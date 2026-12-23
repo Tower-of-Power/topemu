@@ -7,7 +7,8 @@ mod z80;
 
 use top_core::Time;
 use top_host_api::{
-    DebugError, MutationChange, MutationOrigin, Probe, StepUnit, TraceConfig, TraceCpuMask,
+    DebugError, MutationChange, MutationOrigin, NgpProbeExt, Probe, StepUnit, TraceConfig,
+    TraceCpuMask,
 };
 use top_session::{
     NGP_SHARED_RAM, NGP_SOUND_Z80, NGP_SOUND_Z80_SPACE, NgpDebugSession, TLCS900H, TLCS900H_SPACE,

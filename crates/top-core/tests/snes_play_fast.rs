@@ -6,7 +6,8 @@ use core::num::NonZeroU64;
 use top_core::{
     System,
     snes::{
-        Board, DebugObserver, DebugRequest, Snes, SnesAvStage, StopOutcome,
+        Board, DebugObserver, DebugRequest, Snes, SnesAvStage, SnesExt, SnesInputExt, SnesStateExt,
+        StopOutcome,
         board::PowerOnPolicy,
         cart::{GsuRevision, Mapper},
     },

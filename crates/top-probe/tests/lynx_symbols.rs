@@ -4,7 +4,10 @@
 //! resolution (`#434`).
 
 use core::num::NonZeroU64;
-use top_core::{System, lynx::LynxConfig};
+use top_core::{
+    System,
+    lynx::{LynxConfig, LynxExt},
+};
 use top_probe::{
     expression::{
         ParseError,

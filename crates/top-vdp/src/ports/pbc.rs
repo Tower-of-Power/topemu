@@ -28,7 +28,7 @@
 //! [U-0410]: archived source
 //! [U-0411]: archived source
 //!
-//! PBC picture, timing and sound on the MD VDP in Mode 4. Citations refer to the numbered references in `crates/top-core/src/md/pbc.rs`.
+//! PBC picture, timing and sound on the MD VDP in Mode 4. Citations refer to the numbered references in `crates/top-md/src/pbc.rs`.
 //!
 //! ### Timing and clocks
 //!

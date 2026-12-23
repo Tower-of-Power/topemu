@@ -7,7 +7,7 @@ use top_core::{
     Inspect, Play, ProbeEvent, Scratch, Slot, System, TableKind,
     a5200::{
         A5200, A5200ArmedOutput, A5200Field, A5200FileTools, COLOUR_TICKS, Config, Controller,
-        Device, Error, FirmwareRole, Input, Machine, TICKS_PER_SECOND,
+        Device, Error, FirmwareRole, Input, Machine, TICKS_PER_SECOND, prelude::*,
     },
     av,
     cartridge::a5200::{Provenance, Resolution},

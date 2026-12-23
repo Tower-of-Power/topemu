@@ -33,7 +33,7 @@ use crate::{Composition, Exec, Execution, Resource, ResourceTable, TableKind};
 
 mod system;
 
-pub(super) use system::{KEY, drive, finish_pcm, host_edit};
+pub(super) use system::{KEY, drive, finish_pcm};
 
 pub(super) const POLICY: &[u8] = b"tdo/epoch-16/tie-11";
 pub(super) const BEHAVIOUR_EPOCH: u32 = 16;
@@ -154,9 +154,6 @@ fn raster_stamp(clio: &Clio, tick: u64) -> TdoRasterStamp {
 }
 
 /// Delivers system telemetry to a subscribed observer.
-// KERNEL-GAP: `Execution::tdo_system` is the kernel's only 3DO method. This is
-// its only call. Its replacement must keep the `OBSERVED` and `TDO_SYSTEM`
-// guards.
 #[inline]
 fn observe_system<X: Exec>(
     run: &mut Execution<'_, X>,

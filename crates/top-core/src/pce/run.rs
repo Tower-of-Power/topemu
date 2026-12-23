@@ -25,20 +25,18 @@ use top_state::Slot;
 use top_time::{DomainId, PceTimebase as Grid, Time};
 
 use super::{
-    Pce, PceHostInput,
-    board::{CD, CD_DMA, CPU, Machine, TABLE, VIDEO},
+    Pce, PceDebugExt, PceHostInput, PceRunExt,
+    board::{CD, CD_DMA, CPU, Machine, TABLE, VIDEO, owner},
     cpu_bus::{self, CpuBus, CpuMemory, Effect},
     expansion::Expansion,
     state::PceScalars,
     video::{self, Pace},
 };
 use crate::{
-    Exec, Inspect, Rewind, RuleMatch, RunOutcome, System, TableKind,
-    exec::{
-        Composition, DebugHistory, Execution, Pass, ResourceTable, RunMark, flatten, site_order,
-        take_ties,
-    },
+    Composition, Exec, Execution, Inspect, ResourceTable, Rewind, RuleMatch, RunOutcome, System,
+    TableKind,
     profile::{Callbacks, Hooks, Stage},
+    run::{Hit, Pass, Receipts, RunMark, flatten, site_order, take_ties},
 };
 
 /// Profiling of the PC Engine scheduler.
@@ -134,7 +132,7 @@ impl Machine {
             }
             let lines = self.devices.lines();
             let done = {
-                let hooks = run.exec.pce_hooks();
+                let hooks = run.policy().pce_hooks();
                 let _guard = hooks.scope(Stage::PceCpu);
                 let done = self
                     .cpu
@@ -216,11 +214,13 @@ impl Machine {
         sink: &mut dyn FrameSink,
         field: Option<u64>,
     ) {
-        run.irq_at[usize::from(CPU)] = self.board.accepted_irq.map(Time::pce);
+        // The machine state holds the last accepted interrupt, so a handler
+        // entry reports it after any restore.
+        run.set_interrupt_acceptance(CPU, self.board.accepted_irq);
         let pace = self.pace::<X>();
         let mut cursor = from;
         loop {
-            let mut limit = run.stop_at;
+            let mut limit = run.stop_at();
             if let Some(target) = field {
                 let (current, _, end) = self.field_bounds(cursor);
                 if current >= target {
@@ -228,7 +228,7 @@ impl Machine {
                 }
             }
             let at = {
-                let hooks = run.exec.pce_hooks();
+                let hooks = run.policy().pce_hooks();
                 let _guard = hooks.scope(Stage::PceBoard);
                 let at = self.deadline(cursor, limit, pace);
                 if at.is_some() {
@@ -245,7 +245,7 @@ impl Machine {
             }
             if at.is_none() {
                 self.devices.video.sync(limit, sink);
-                run.stop_at = limit;
+                run.limit_stop(limit);
             }
             let Some(at) = at else { break };
             self.service(run, at, sink);
@@ -261,7 +261,7 @@ impl Machine {
         if reset {
             self.devices.video.sync(at, sink);
             if let Some(pins) = self.devices.reset(at) {
-                run.exec.pce_hooks().work(Stage::PceInput, 1);
+                run.policy().pce_hooks().work(Stage::PceInput, 1);
                 fact(run, at, CPU, PceFact::ControllerPins(pins));
             }
             self.board.pending_reset = false;
@@ -272,7 +272,7 @@ impl Machine {
             }
         }
         {
-            let hooks = run.exec.pce_hooks();
+            let hooks = run.policy().pce_hooks();
             let _guard = hooks.scope(Stage::PceSound);
             if self.devices.sound.close_output(at, sink) {
                 hooks.work(Stage::PceSound, 1);
@@ -294,7 +294,7 @@ impl Machine {
         self.service_video(run, at, sink);
         self.service_expansion(run, at);
         if at % Grid::PSG == 0 && master_due {
-            let _guard = run.exec.pce_hooks().scope(Stage::PceSound);
+            let _guard = run.policy().pce_hooks().scope(Stage::PceSound);
             self.devices.sound.service_sources(at);
         }
         self.publish_pins(run, at);
@@ -323,14 +323,14 @@ impl Machine {
                 })
             {
                 tray_changed |= cd.apply_tray();
-                run.exec.pce_hooks().work(Stage::PceExpansion, 1);
+                run.policy().pce_hooks().work(Stage::PceExpansion, 1);
                 continue;
             }
             if host_ordinal.is_none() {
                 break;
             }
             let admitted = {
-                let hooks = run.exec.pce_hooks();
+                let hooks = run.policy().pce_hooks();
                 let _guard = hooks.scope(Stage::PceInput);
                 hooks.work(Stage::PceInput, 1);
                 if from_port {
@@ -375,7 +375,7 @@ impl Machine {
         let due = self.devices.video.next_due(self.pace::<X>()) == at;
         let observe = X::OBSERVED && X::Obs::BUS_STREAMS;
         let (line, status) = {
-            let hooks = run.exec.pce_hooks();
+            let hooks = run.policy().pce_hooks();
             let _guard = hooks.scope(Stage::PceVideo);
             if due {
                 self.devices.video.sync(at, sink);
@@ -473,7 +473,7 @@ impl Machine {
         let wire_due = self.devices.expansion.next_edge() == Some(at);
         let dma_due = self.devices.expansion.dma_edge(CD_DMA) == Some(at);
         if wire_due || dma_due {
-            let hooks = run.exec.pce_hooks();
+            let hooks = run.policy().pce_hooks();
             let guard = hooks.scope(Stage::PceExpansion);
             let adpcm_write = if X::OBSERVED
                 && X::Obs::BUS_STREAMS
@@ -611,7 +611,7 @@ impl Machine {
                 self.devices.video.sync(at + 1, sink);
             }
             let (progress, effect) = {
-                let hooks = run.exec.pce_hooks();
+                let hooks = run.policy().pce_hooks();
                 let _guard = hooks.scope(Stage::PceCpu);
                 let mut bus = CpuBus::with_lines(&mut self.devices, at, budget, lines);
                 let progress = self.cpu.step(&mut bus, budget);
@@ -623,7 +623,7 @@ impl Machine {
                 self.board.request = None;
                 self.board.seq = self.board.seq.wrapping_add(1);
                 if effect.pins.is_some() {
-                    run.exec.pce_hooks().work(Stage::PceInput, 1);
+                    run.policy().pce_hooks().work(Stage::PceInput, 1);
                 }
                 self.publish_pins(run, at);
                 transferred = true;
@@ -754,7 +754,7 @@ impl Machine {
             capture(run, CPU, at, PceFact::IrqTimer(!timer));
         }
         let (progress, effect) = {
-            let hooks = run.exec.pce_hooks();
+            let hooks = run.policy().pce_hooks();
             let _guard = hooks.scope(Stage::PceCpu);
             let mut bus = CpuBus::new(&mut self.devices, at, budget);
             let progress = self.cpu.step(&mut bus, budget);
@@ -879,7 +879,7 @@ impl Machine {
             CycleStatus::Ok
         };
         if let Some(pins) = pins {
-            run.exec.pce_hooks().work(Stage::PceInput, 1);
+            run.policy().pce_hooks().work(Stage::PceInput, 1);
             fact(run, at, CPU, PceFact::ControllerPins(pins));
         }
         if X::OBSERVED && X::Obs::BUS_STREAMS {
@@ -994,7 +994,7 @@ impl Machine {
     ) {
         if X::OBSERVED
             && X::Obs::PCE_DEBUG
-            && let Some(observer) = run.exec.observer()
+            && let Some(observer) = run.policy_mut().observer()
         {
             let r = self.cpu.registers();
             let cpu = self.cpu_sample();
@@ -1077,12 +1077,15 @@ fn fact<X: Exec>(run: &mut Execution<'_, X>, at: u64, master: u8, fact: PceFact)
 fn pce_captures<X: Exec>(run: &mut Execution<'_, X>, wants: impl FnOnce(&X::Obs) -> bool) -> bool {
     X::OBSERVED
         && X::Obs::PCE_CAPTURE
-        && matches!(run.pass, Pass::Run | Pass::Retain)
-        && run.exec.observer().is_some_and(|observer| wants(observer))
+        && matches!(run.pass(), Pass::Run | Pass::Retain)
+        && run
+            .policy_mut()
+            .observer()
+            .is_some_and(|observer| wants(observer))
 }
 
 fn capture<X: Exec>(run: &mut Execution<'_, X>, master: u8, at: u64, fact: PceFact) {
-    if let Some(observer) = run.exec.observer() {
+    if let Some(observer) = run.policy_mut().observer() {
         observer.pce_capture(
             master,
             PceObservation {
@@ -1143,16 +1146,13 @@ impl Machine {
     }
 }
 
-impl System<Pce> {
-    /// Predict the next physical field rollover from the current D2 selection.
-    #[must_use]
-    pub fn pce_field_end(&self) -> Option<Time> {
+impl PceRunExt for System<Pce> {
+    fn pce_field_end(&self) -> Option<Time> {
         let cut = self.cut().edge;
-        let (_, _, end) = self.machine.sys.field_bounds(cut);
+        let (_, _, end) = self.machine().field_bounds(cut);
         let end = if cut == end {
             let lines = self
-                .machine
-                .sys
+                .machine()
                 .devices
                 .video
                 .chips()
@@ -1164,11 +1164,9 @@ impl System<Pce> {
         Machine::live_cut(end).then_some(Time::pce(end))
     }
 
-    /// Describe the current native field from a retained or partial prefix.
-    #[must_use]
-    pub fn pce_field_info(&self, prefix: Time) -> Option<FieldInfo> {
+    fn pce_field_info(&self, prefix: Time) -> Option<FieldInfo> {
         let cut = Grid::edge(prefix).ok()?;
-        let (index, start, end) = self.machine.sys.field_bounds(cut);
+        let (index, start, end) = self.machine().field_bounds(cut);
         // At an exclusive rollover cut a new capture belongs to the
         // pending field. An earlier prefix still addresses the completed field.
         let (index, start, end) = if cut == end && self.cut().edge == end {
@@ -1178,7 +1176,7 @@ impl System<Pce> {
         };
         // A reset restarts the raster inside a capture, which then holds only
         // the new field. Any other prefix must lie within its own field.
-        let cut = if cut < start && self.machine.sys.field_restarted(start) {
+        let cut = if cut < start && self.machine().field_restarted(start) {
             start
         } else {
             cut
@@ -1201,9 +1199,7 @@ impl System<Pce> {
         })
     }
 
-    /// Run to the actual field rollover, reconsidering the boundary after
-    /// each video edge and CPU effect. The next field's edge remains due.
-    pub fn run_pce_field<X: Exec>(
+    fn run_pce_field<X: Exec>(
         &mut self,
         exec: &mut X,
         sink: &mut dyn FrameSink,
@@ -1211,41 +1207,27 @@ impl System<Pce> {
         if exec.stopping() {
             return RunOutcome::InvalidPolicy;
         }
-        if self.machine.sys.devices.video.chips().is_none() {
+        if self.machine().devices.video.chips().is_none() {
             let Some(end) = self.pce_field_end() else {
                 return RunOutcome::InvalidTarget;
             };
             return self.run_pce(exec, end, sink);
         }
         let from = self.cut().edge;
-        let Some((limit, field)) = self.pce_field_run() else {
+        let Some((limit, field)) = field_run(self) else {
             return RunOutcome::InvalidTarget;
         };
         let mut run = Execution::new_reference(exec, limit, &TABLE);
-        self.machine
-            .sys
+        let mut access = self.access(&owner::KEY);
+        let mut pass = access.begin_pass();
+        pass.machine_mut()
             .run_until(&mut run, from, sink, Some(field));
-        let cut = Time::pce(run.stop_at);
-        self.machine.set_cut(cut);
+        let cut = Time::pce(run.stop_at());
+        pass.commit(cut);
         RunOutcome::Reached(cut)
     }
 
-    /// The deadline limit of a run to the actual rollover, and the index of
-    /// the field that run completes. A reset can restart the raster at any
-    /// point, so the limit leaves room for one more whole field.
-    fn pce_field_run(&self) -> Option<(Time, u64)> {
-        let from = self.cut().edge;
-        let (index, start, end) = self.machine.sys.field_bounds(from);
-        let next = from == end;
-        let origin = if next { end } else { start };
-        let limit =
-            Grid::deadline(origin, 2 * 263, Grid::LINE).filter(|&cut| Machine::live_cut(cut))?;
-        Some((Time::pce(limit), index + u64::from(next)))
-    }
-
-    /// Advance the board using the PCE Exact schedule and publish the
-    /// retained native video and canonical PCM directly to the sink.
-    pub fn run_pce<X: Exec>(
+    fn run_pce<X: Exec>(
         &mut self,
         exec: &mut X,
         target: Time,
@@ -1258,14 +1240,14 @@ impl System<Pce> {
             return RunOutcome::InvalidPolicy;
         }
         let mut run = Execution::new_reference(exec, target, &TABLE);
-        self.machine.sys.run(&mut run, from, sink);
-        self.machine.set_cut(target);
+        let mut access = self.access(&owner::KEY);
+        let mut pass = access.begin_pass();
+        pass.machine_mut().run(&mut run, from, sink);
+        pass.commit(target);
         RunOutcome::Reached(target)
     }
 
-    /// Run with ADR-0013 exclusive stops. The provisional pass has no
-    /// A/V sink. Only effects before the selected cut reach the real sink.
-    pub fn run_pce_stoppable<O, R>(
+    fn run_pce_stoppable<O, R>(
         &mut self,
         inspect: &mut Inspect<O>,
         target: Time,
@@ -1276,12 +1258,10 @@ impl System<Pce> {
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
-        self.pce_stoppable(inspect, target, None, recovery, endpoint, sink)
+        stoppable(self, inspect, target, None, recovery, endpoint, sink)
     }
 
-    /// [`Self::run_pce_field`] with ADR-0013 exclusive stops: run to the
-    /// actual field rollover unless a stop comes first.
-    pub fn run_pce_field_stoppable<O, R>(
+    fn run_pce_field_stoppable<O, R>(
         &mut self,
         inspect: &mut Inspect<O>,
         recovery: &mut Slot<Machine>,
@@ -1291,137 +1271,151 @@ impl System<Pce> {
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
-        if self.machine.sys.devices.video.chips().is_none() {
+        if self.machine().devices.video.chips().is_none() {
             let Some(end) = self.pce_field_end() else {
                 return RunOutcome::InvalidTarget;
             };
             return self.run_pce_stoppable(inspect, end, recovery, endpoint, sink);
         }
-        let Some((limit, field)) = self.pce_field_run() else {
+        let Some((limit, field)) = field_run(self) else {
             return RunOutcome::InvalidTarget;
         };
-        self.pce_stoppable(inspect, limit, Some(field), recovery, endpoint, sink)
+        stoppable(self, inspect, limit, Some(field), recovery, endpoint, sink)
     }
+}
 
-    fn pce_stoppable<O, R>(
-        &mut self,
-        inspect: &mut Inspect<O>,
-        target: Time,
-        field: Option<u64>,
-        recovery: &mut Slot<Machine>,
-        endpoint: &mut Slot<Machine>,
-        sink: &mut dyn FrameSink,
-    ) -> RunOutcome<R>
-    where
-        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+/// The deadline limit of a run to the actual rollover, and the index of
+/// the field that run completes. A reset can restart the raster at any
+/// point, so the limit leaves room for one more whole field.
+fn field_run(system: &System<Pce>) -> Option<(Time, u64)> {
+    let from = system.cut().edge;
+    let (index, start, end) = system.machine().field_bounds(from);
+    let next = from == end;
+    let origin = if next { end } else { start };
+    let limit =
+        Grid::deadline(origin, 2 * 263, Grid::LINE).filter(|&cut| Machine::live_cut(cut))?;
+    Some((Time::pce(limit), index + u64::from(next)))
+}
+
+/// Discover the exclusive cut without output, replay into it with the real
+/// sink, then look for more hits at the same instant.
+///
+/// This is not [`run_stoppable`](crate::run::run_stoppable) because the sink
+/// cannot rewind: only the replay may write to it, and the standard driver
+/// keeps its first pass when nothing ran past the cut. An empty interval
+/// also returns here without touching the workspace.
+fn stoppable<O, R>(
+    system: &mut System<Pce>,
+    inspect: &mut Inspect<O>,
+    target: Time,
+    field: Option<u64>,
+    recovery: &mut Slot<Machine>,
+    endpoint: &mut Slot<Machine>,
+    sink: &mut dyn FrameSink,
+) -> RunOutcome<R>
+where
+    O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+{
+    let from = system.cut();
+    if Machine::reference_bounds(from, target).is_none() {
+        return RunOutcome::InvalidTarget;
+    }
+    if !inspect.stopping {
+        return RunOutcome::InvalidPolicy;
+    }
+    if from == target {
+        return RunOutcome::Reached(from);
+    }
+    if let Err(error) = endpoint
+        .check(system.state())
+        .and_then(|()| system.save(recovery))
     {
-        let from = self.cut();
-        if Machine::reference_bounds(from, target).is_none() {
-            return RunOutcome::InvalidTarget;
-        }
-        if !inspect.stopping {
-            return RunOutcome::InvalidPolicy;
-        }
-        if from == target {
-            return RunOutcome::Reached(from);
-        }
-        if let Err(error) = endpoint
-            .check(&self.machine)
-            .and_then(|()| self.save(recovery))
-        {
-            return RunOutcome::StateError(error);
-        }
-        if let Some(history) = inspect.history {
-            if history.instance != self.machine.instance()
-                || history.epoch != self.debug_epoch
-                || history.cut != from
-            {
-                inspect.invalidate_history();
-            } else if history.admissions != self.debug_admissions {
-                inspect.resume.clear();
-            }
-        }
+        return RunOutcome::StateError(error);
+    }
+    inspect.prepare_history(system.history_stamp(), |a, b| a == b);
 
-        let entry = RunMark::take(inspect);
-        let (cut, mut ties) = match self.pce_without_debug_output(|system| {
-            let result = system.pce_probe_pass(inspect, Pass::Armed, from, target, field);
-            entry.restore(inspect);
-            top_state::load(&mut system.machine, recovery).map(|()| result)
+    let entry = RunMark::take(inspect);
+    let (cut, mut ties) = match system.pce_without_debug_output(|system| {
+        let result = probe_pass(system, inspect, Pass::Armed, from, target, field);
+        entry.restore(inspect);
+        system
+            .access(&owner::KEY)
+            .restore_recovery(recovery)
+            .map(|()| result)
+    }) {
+        Ok(result) => result,
+        Err(error) => return RunOutcome::StateError(error),
+    };
+
+    // Replay into the returned cut. The endpoint probe is speculative and
+    // rewound before the host observes its effects.
+    let mut run = Execution::new_reference(inspect, cut, &TABLE).with_rule_matches(
+        from.edge,
+        Pass::Retain,
+        &Receipts::new(),
+    );
+    let mut access = system.access(&owner::KEY);
+    let mut pass = access.begin_pass();
+    pass.machine_mut().run(&mut run, from.edge, sink);
+    pass.commit(cut);
+    take_ties(&mut run.finish().hits, cut.edge, &mut ties);
+    if let Err(error) = system.save(endpoint) {
+        return RunOutcome::StateError(error);
+    }
+    if Machine::live_cut(cut.edge + 1) {
+        let mark = RunMark::take(inspect);
+        if let Err(error) = system.pce_without_debug_output(|system| {
+            let next = Time::pce(cut.edge + 1);
+            let (_, frontier) = probe_pass(system, inspect, Pass::Ties, cut, next, None);
+            ties.extend(frontier);
+            mark.restore(inspect);
+            system.access(&owner::KEY).restore_recovery(endpoint)
         }) {
-            Ok(result) => result,
-            Err(error) => return RunOutcome::StateError(error),
-        };
-
-        // Replay into the returned cut. The endpoint probe is speculative and
-        // rewound before the host observes its effects.
-        let mut run = Execution::new_reference(inspect, cut, &TABLE);
-        run.pass = Pass::Retain;
-        run.from = from.edge;
-        run.with_exact_matches();
-        self.machine.sys.run(&mut run, from.edge, sink);
-        take_ties(&mut run.requests, cut.edge, &mut ties);
-        self.machine.set_cut(cut);
-        if let Err(error) = top_state::save(&mut self.machine, endpoint) {
             return RunOutcome::StateError(error);
         }
-        if Machine::live_cut(cut.edge + 1) {
-            let mark = RunMark::take(inspect);
-            if let Err(error) = self.pce_without_debug_output(|system| {
-                let (_, frontier_requests) =
-                    system.pce_probe_pass(inspect, Pass::Ties, cut, Time::pce(cut.edge + 1), None);
-                ties.extend(frontier_requests);
-                mark.restore(inspect);
-                top_state::load(&mut system.machine, endpoint)
-            }) {
-                return RunOutcome::StateError(error);
-            }
-        }
-
-        inspect.history = Some(DebugHistory {
-            instance: self.machine.instance(),
-            epoch: self.debug_epoch,
-            admissions: self.debug_admissions,
-            cut,
-        });
-        if cut != from {
-            inspect.resume.clear();
-        }
-        let mut stops = flatten(ties, |_| None);
-        stops.sort_by_key(|s| (s.at.edge, site_order(s.site), s.occurrence, s.rule_id));
-        stops.dedup_by_key(|s| (s.at, s.site, s.occurrence, s.rule_id));
-        if stops.is_empty() {
-            RunOutcome::Reached(cut)
-        } else {
-            RunOutcome::Stopped { cut, stops }
-        }
     }
 
-    fn pce_probe_pass<O, R>(
-        &mut self,
-        inspect: &mut Inspect<O>,
-        pass: Pass,
-        from: Time,
-        target: Time,
-        field: Option<u64>,
-    ) -> (Time, Vec<crate::exec::Hit<Vec<RuleMatch<R>>>>)
-    where
-        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
-    {
-        self.machine.begin_provisional();
-        let mut run = Execution::new_reference(inspect, target, &TABLE);
-        run.pass = pass;
-        run.from = from.edge;
-        run.with_exact_matches();
-        self.machine
-            .sys
-            .run_until(&mut run, from.edge, &mut (), field);
-        let edge = if pass == Pass::Ties {
-            from.edge
-        } else {
-            run.stop_at
-        };
-        let mut ties = Vec::new();
-        take_ties(&mut run.requests, edge, &mut ties);
-        (Time::pce(edge), ties)
+    inspect.accept_history(system.history_stamp(), cut != from);
+    let mut stops = flatten(ties, |_| None);
+    stops.sort_by_key(|s| (s.at.edge, site_order(s.site), s.occurrence, s.rule_id));
+    stops.dedup_by_key(|s| (s.at, s.site, s.occurrence, s.rule_id));
+    if stops.is_empty() {
+        RunOutcome::Reached(cut)
+    } else {
+        RunOutcome::Stopped { cut, stops }
     }
+}
+
+/// Run a pass whose machine the caller discards. Returns the cut it selects
+/// and the hits at that cut.
+fn probe_pass<O, R>(
+    system: &mut System<Pce>,
+    inspect: &mut Inspect<O>,
+    pass: Pass,
+    from: Time,
+    target: Time,
+    field: Option<u64>,
+) -> (Time, Vec<Hit<Vec<RuleMatch<R>>>>)
+where
+    O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+{
+    let mut run = Execution::new_reference(inspect, target, &TABLE).with_rule_matches(
+        from.edge,
+        pass,
+        &Receipts::new(),
+    );
+    system
+        .access(&owner::KEY)
+        .begin_pass()
+        .machine_mut()
+        .run_until(&mut run, from.edge, &mut (), field);
+    let mut report = run.finish();
+    let edge = if pass == Pass::Ties {
+        from.edge
+    } else {
+        report.stop_at
+    };
+    let mut ties = Vec::new();
+    take_ties(&mut report.hits, edge, &mut ties);
+    (Time::pce(edge), ties)
 }

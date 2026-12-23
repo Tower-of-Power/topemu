@@ -10,8 +10,8 @@ use alloc::{boxed::Box, vec, vec::Vec};
 use top_core::{
     System, Time,
     gb::{
-        CartInspect, Gb, GbBankedAddress, GbCollectorFlags, GbMemoryRegion, GbObservedEvent,
-        MapperKind, Sm83CycleKind, Sm83CycleRole,
+        CartInspect, Gb, GbBankedAddress, GbCollectorFlags, GbDebugExt, GbExt, GbMemoryRegion,
+        GbObservedEvent, MapperKind, Sm83CycleKind, Sm83CycleRole,
         cart::{CartEepromInspect, CartRtcInspect, CartSensorInspect},
     },
 };

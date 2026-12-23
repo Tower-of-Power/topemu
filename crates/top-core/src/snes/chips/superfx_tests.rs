@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use crate::snes::WithMachine;
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;
 use top_state::{MemClass, Stateful, file::Directory};
@@ -7,7 +8,8 @@ use top_time::Time;
 
 use crate::System;
 use crate::snes::{
-    Board, BusBeat, DebugObserver, DebugRequest, Snes, StopOutcome,
+    Board, BusBeat, DebugObserver, DebugRequest, Snes, SnesDebugExt, SnesExt, SnesRunExt,
+    SnesStateExt, StopOutcome,
     board::PowerOnPolicy,
     cart::{GsuRevision, Mapper},
 };
@@ -39,8 +41,8 @@ fn run(sys: &mut System<Snes>, edge: u64, obs: &mut dyn DebugObserver) {
 }
 
 fn write(sys: &mut System<Snes>, address: u32, value: u8) {
-    let now = sys.machine.sys.state.master;
-    sys.machine.sys.write(address, value, now, false);
+    let now = sys.machine().state.master;
+    sys.with_machine(|m| m.write(address, value, now, false));
 }
 
 fn start(sys: &mut System<Snes>) {
@@ -72,8 +74,7 @@ fn revision_maps_conflicts_irq_and_warm_reset() {
         assert_eq!(sys.snes_gsu().unwrap().registers(), [0; 16]);
         assert_eq!(sys.snes_gsu().unwrap().status(), 0);
         let mut blocks = Vec::new();
-        sys.machine
-            .sys
+        sys.machine()
             .blocks(|b| blocks.push((b.id().key, b.class())));
         assert!(blocks.contains(&(14, MemClass::Volatile)));
         assert!(blocks.contains(&(2, MemClass::Volatile)));
@@ -100,7 +101,7 @@ fn revision_maps_conflicts_irq_and_warm_reset() {
         assert!(!gsu.running() && gsu.irq());
         assert_eq!(gsu.registers()[15], 0x8111);
         assert_ne!(sys.snes_peek(0x3031).unwrap() & 0x80, 0);
-        assert_ne!(sys.machine.sys.read(0x3031) & 0x80, 0);
+        assert_ne!(sys.with_machine(|m| m.read(0x3031)) & 0x80, 0);
         assert!(!sys.snes_gsu().unwrap().irq());
         assert!(sys.snes_reset_at(Time::snes_master(801)));
         run(&mut sys, 803, &mut ());
@@ -109,7 +110,7 @@ fn revision_maps_conflicts_irq_and_warm_reset() {
         assert!(sys.snes_gsu_cache().unwrap().iter().all(|&b| b == 0));
     }
     let mut masked = fixture(GsuRevision::Gsu2, true);
-    assert_eq!(masked.machine.sys.cart.sram.class(), MemClass::Durable);
+    assert_eq!(masked.machine().cart.sram.class(), MemClass::Durable);
     run(&mut masked, 245, &mut ());
     write(&mut masked, 0x3037, 0x80);
     start(&mut masked);

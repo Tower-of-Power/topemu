@@ -13,7 +13,7 @@
 //! contracts live in their own modules: gate array and registers
 //! `top_mcd::gate`, Word RAM `top_mcd::word`, backup RAM
 //! `top_mcd::bram`, BIOS image/identity `crate::mcd::bios`, CDC
-//! `crate::mcd::cdc`, CDD/CD-DA/subcode `crate::mcd::cdd`, PCM
+//! `top_mcd::cdc`, CDD/CD-DA/subcode `top_mcd::cdd`, PCM
 //! `crate::mcd::pcm`, stamp engine `top_mcd::graphics`, Sub CPU
 //! `crate::mcd::sub`. Host disc supply and the tray/session contract are in
 //! `crates/top-content/src/disc/stream.rs` and `crates/top-content/src/firmware.rs`.
@@ -33,14 +33,14 @@
 //! | Word RAM mapping, ownership and refresh profile | `top_mcd::word` | no |
 //! | Stamp engine of the gate array | `top_mcd::graphics`; clock, arbitration and observation in `graphics` | device no |
 //! | RF5C164 PCM | `top_audio::rf5c164`, re-exported by `pcm` | no |
-//! | LC8951 CDC and its 16 KiB buffer | `cdc` | only `diagnostics` and the `cdrom` EDC/ECC helpers |
-//! | CDD drive, fader, subcode, tray | `cdd` | only `diagnostics`; shares its file with the disc media types |
+//! | LC8951 CDC and its 16 KiB buffer | `top_mcd::cdc`; buffer storage and DMA delivery in `sub` and `play` | no |
+//! | CDD drive, fader, subcode, tray | `top_mcd::cdd` | no |
 //! | Internal backup RAM (8 KiB) | `top_mcd::bram`; host import/export in `bram` | store no |
 //! | Boot ROM image, region and model identity | `top_mcd::bios`; board straps and boot configurations in `bios` | image no |
 //! | Cartridge in the console slot, Mode 1 and MSU-MD | `top_cart` board; collision check in `top_mcd::cartridge` | no |
 //! | Backup RAM cartridge | `top_cart` mappers; the 32X CD one in `x32cd::ram_cart` | not a unit of this module |
-//! | `LaserActive` Sega PAC board and field codes | `play::pac`, `vbi`; bridge and player in `crate::mld` | PAC yes, codes no |
-//! | Disc media contract | `CdMedia`, `CdTrack`, `CdSector`, `CdToc`, `Frame`, `FrameSource`, `MediaFault`, `SectorKind` in `cdd` | no; shared with other CD families |
+//! | `LaserActive` Sega PAC board and field codes | `play::pac`; field codes and player in `top_laseractive`, bridge in `top_mld` | PAC yes, codes no |
+//! | Disc media contract | `CdMedia`, `CdTrack`, `CdSector`, `CdToc`, `Frame`, `FrameSource`, `MediaFault`, `SectorKind` in `top_disc`, re-exported here | no; shared with other CD families |
 //!
 //! Mega CD plus Mega Drive is the hand-written composition [`MdCd`]. The
 //! Mega LD reuses it through `CdBoard::SegaPac` and the `PAC` const parameter;
@@ -85,7 +85,7 @@
 //! contracts as implemented. H-INT vector words are in
 //! `crates/top-core/src/mcd/bios.rs`; RES0, Sub-control and timer rules
 //! are in `crates/top-mcd/src/gate.rs`; CDD replies are in
-//! `crates/top-core/src/mcd/cdd.rs`.
+//! `crates/top-mcd/src/cdd.rs`.
 //!
 //! ## 1. Boot select and the Main memory map
 //!
@@ -230,7 +230,7 @@
 //! baseline**. These are labelled hypotheses with unmeasured mechanism/phase details,
 //! not strict accuracy or flashcart no-seek semantics. Seek gaps mute CD-DA while MD
 //! sound effects continue. The drive is shared; no parallel virtual head or mailbox
-//! HLE shortcuts. The fader evidence is drive CD-DA/subcode (`crates/top-core/src/mcd/cdd.rs`)
+//! HLE shortcuts. The fader evidence is drive CD-DA/subcode (`crates/top-mcd/src/cdd.rs`)
 //! (LC7883 attenuation table/Sega H pp.31–32 `official` for legal codes/ramp scale;
 //! sample-edge ordering `single-source`). Fixed seek is the current software profile
 //! at `cdd.rs:262`, with hardware timing U-0020
@@ -356,7 +356,7 @@
 //! Profile identity (summary; strings live in `crate::mcd::bios`): the
 //! disc-boot profile contains the Mode 1 physical profile (11-sector seek
 //! baseline superseded by the adopted seek curve in
-//! `crate::mcd::cdd`, one-step fader, atomic subcode baseline) plus every
+//! `top_mcd::cdd`, one-step fader, atomic subcode baseline) plus every
 //! adopted disc-boot row. Adopting a row bumps both profile versions and
 //! refuses older states with the identity message (pre-release). Strict
 //! mode remains the diagnostic profile and changes no non-strict result.
@@ -433,8 +433,8 @@
 //!
 //! - U-0550 — what the MD front-panel reset does to the Mega CD side (adopted: MD side only, consensus G/B).
 //! - U-0551 — contents of a never-written or battery-dead internal BRAM (`top_mcd::bram`).
-//! - U-0552 — drive response to CDD commands 5, B, E, F (`crate::mcd::cdd`).
-//! - U-0570 — tray travel and TOC read time (`crate::mcd::cdd`); U-0019/U-0020 packet and seek timing.
+//! - U-0552 — drive response to CDD commands 5, B, E, F (`top_mcd::cdd`).
+//! - U-0570 — tray travel and TOC read time (`top_mcd::cdd`); U-0019/U-0020 packet and seek timing.
 //! - U-0023 contention/interrupt latency, U-0124 same-instant write winner, U-0021/U-0024 Word RAM timing/refresh, U-0210-U-0213 drive unknowns, U-0220-U-0225 gate unknowns, U-0230 PCM bus, U-0233/U-0234 graphics — each owned by its module header.
 //!
 //! # References
@@ -445,12 +445,10 @@
 //! 4. **A** — ares at `1875ec6ec4` (archived fork `f14ca405` for disc-boot rows), `ares/md/mcd/{mcd.cpp,cdd.cpp,cdc.cpp}`.
 //! 5. **TM** — TMSS boot-ROM and bus contracts (`crates/top-core/src/md/board.rs`): `/CART` overlay enable, empty-slot float baseline, `/DISK` version bit.
 //! 6. Mode 1 guide (Sik, plutiedev.com/subcpu-in-mode1); `single-source` programmer documentation for the `SEGA` signature probe, `$A10001` bit 5, and BIOS-free software takeover.
-//! 7. Device contracts by module: `top_mcd::gate` (addresses, lanes, registers, Word RAM/PRG-RAM, interrupts, BRAM decode), `crate::mcd::cdd`/`crate::mcd::cdc` (drive), `crate::mcd::pcm` (RF5C164), `top_mcd::graphics` (stamp), `top_mcd::bram`, `crate::mcd::bios`, `top_mcd::word`.
+//! 7. Device contracts by module: `top_mcd::gate` (addresses, lanes, registers, Word RAM/PRG-RAM, interrupts, BRAM decode), `top_mcd::cdd`/`top_mcd::cdc` (drive), `crate::mcd::pcm` (RF5C164), `top_mcd::graphics` (stamp), `top_mcd::bram`, `crate::mcd::bios`, `top_mcd::word`.
 //! 8. Host disc/tray/streaming contract: `crates/top-content/src/disc/stream.rs`, `crates/top-content/src/disc/mod.rs`, `crates/top-content/src/disc/pairing.rs`.
 mod bios;
 mod bram;
-#[cfg(test)]
-use crate::cdrom as ecc;
 use crate::exec::static_table;
 pub use bios::{
     CD_BIOS_LEN, CD_BOOT_NONSTRICT_PROFILE, CdBios, CdBiosError, CdBiosIdentity, CdBiosStatus,
@@ -458,9 +456,11 @@ pub use bios::{
     Mode1Config, Mode2Config, cd_region_from_board, check_cartridge_conflict,
 };
 pub use bram::{CD_BRAM_LEN, CdBramError};
-mod cdc;
-mod cdd;
-pub use cdd::{CdMedia, CdSector, CdToc, CdTrack, Frame, FrameSource, MediaFault, SectorKind};
+#[cfg(test)]
+use top_disc::cdrom as ecc;
+#[cfg(test)]
+mod cdd_tests;
+pub use top_disc::{CdMedia, CdSector, CdToc, CdTrack, Frame, FrameSource, MediaFault, SectorKind};
 mod file;
 pub use file::CdFileTools;
 mod gate;
@@ -470,9 +470,10 @@ mod pcm;
 pub use pcm::CONTRACT_VERSION as PCM_CONTRACT_VERSION;
 pub(crate) mod play;
 mod sub;
-mod vbi;
+pub use top_laseractive::{PictureVbi, VbiEntry, VbiField, VbiTable};
+use top_mcd::cdc;
+use top_mcd::cdd;
 use top_mcd::word;
-pub use vbi::{PictureVbi, VbiEntry, VbiField, VbiTable};
 pub use word::WordRamProfile;
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
@@ -3375,7 +3376,7 @@ impl System<MdCd> {
         })
     }
 
-    /// Front-panel tray event at the current exclusive cut (`crates/top-core/src/mcd/cdd.rs` §3.2).
+    /// Front-panel tray event at the current exclusive cut (`crates/top-mcd/src/cdd.rs` §3.2).
     /// # Errors
     /// Refuses timestamps other than the current cut.
     pub fn set_cd_tray(&mut self, at: Time, open: bool) -> Result<(), SubmitError> {

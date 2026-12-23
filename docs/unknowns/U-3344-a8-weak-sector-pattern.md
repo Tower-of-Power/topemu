@@ -2,15 +2,17 @@
 system: a8
 component: "Bytes returned by a weak sector"
 question: "What byte sequence does a weakly recorded region return?"
-impact: low
-impact_note: protections only require the data to change
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3344 — Bytes returned by a weak sector
 
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
+
 - System — `a8`
 - Impact — low — protections only require the data to change
-- Source keys and contract — [media module](../../crates/top-sio/src/media.rs)
+- Source keys and contract — media module
 
 ## Question
 

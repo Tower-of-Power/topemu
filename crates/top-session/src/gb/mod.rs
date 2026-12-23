@@ -36,7 +36,7 @@ use core::num::{NonZeroU8, NonZeroU64};
 use top_core::{
     Play, Slot, System,
     gb::{
-        BootClass, Gb, GbConfig, GbFrameBoundary, GbFrameWorkspace, GbInput, GbPowerOnError,
+        BootClass, Gb, GbConfig, GbExt, GbFrameBoundary, GbFrameWorkspace, GbInput, GbPowerOnError,
         Machine, gb_buttons,
     },
 };

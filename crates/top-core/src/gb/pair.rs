@@ -788,10 +788,11 @@ use top_gb::{
 
 use super::{
     GB_PIXEL_BLANK, Gb, GbCart, GbFrameBoundary, GbHostEvent, GbHostInputKind, GbInput, GbOutput,
-    GbParameters, GbProfile, GbScalars, GbSerialState, Machine, MapperKind,
+    GbPairExt, GbParameters, GbProfile, GbScalars, GbSerialState, KEY, Machine, MapperKind,
 };
 use crate::{
-    Composition, Exec, Execution, Play, ResourceTable, RunOutcome, SubmitError, System, TableKind,
+    Composition, Exec, Execution, MachineOwner, Play, ResourceTable, RunOutcome, SubmitError,
+    System, TableKind,
 };
 
 /// Fixed delivery grid, independent of both LCDs.
@@ -1353,19 +1354,19 @@ impl GbPairMachine {
                 .min(deadlines[1])
                 .min(wire)
                 .min(self.printer.deadline());
-            let to = at.min(exec.stop_at);
+            let to = at.min(exec.stop_at());
             self.infrared
                 .advance(&self.boards, self.config.1, to - previous);
             for board in &mut self.boards {
                 board.cart.tick_rumble(to - previous);
-                let through = if at < exec.stop_at {
+                let through = if at < exec.stop_at() {
                     to
                 } else {
                     to.saturating_sub(1)
                 };
                 board.cart.tick_rtc(through.saturating_sub(rtc));
             }
-            if at >= exec.stop_at {
+            if at >= exec.stop_at() {
                 break;
             }
             previous = at;
@@ -1380,7 +1381,7 @@ impl GbPairMachine {
                 buffers: &mut self.pictures[i],
                 outward: out,
             };
-            board.advance_audio(exec.stop_at, false, &mut panel);
+            board.advance_audio(exec.stop_at(), false, &mut panel);
         }
     }
 
@@ -1577,25 +1578,26 @@ pub(super) fn panel_lcd(state: PanelState, buffers: &[MemBlock; 2], raster: u8) 
     }
 }
 
-impl System<GbPair> {
-    pub const PRESERVES_STATE_ON_LOAD_FAILURE: bool = true;
+impl MachineOwner for GbPair {
+    type Key = super::owner::Key;
+}
 
-    /// Couple two already resolved cold-boot GB machines on a common cut.
-    ///
-    /// # Errors
-    /// Rejects advanced or provisional seats and incompatible state layouts.
-    pub fn gb_pair_from_seats(
+impl GbPairExt for System<GbPair> {
+    const PRESERVES_STATE_ON_LOAD_FAILURE: bool = true;
+
+    fn gb_pair_from_seats(
         seats: [System<Gb>; 2],
         options: GbPairOptions,
         instance: NonZeroU64,
     ) -> Result<Self, StateError> {
         for seat in &seats {
-            seat.machine.canonical()?;
+            seat.state().canonical()?;
             if seat.cut() != Time::gb(0) {
                 return Err(StateError::InvalidScalar);
             }
         }
-        let mut boards = seats.map(|seat| seat.machine.sys);
+        let [a, b] = seats;
+        let mut boards = [a.into_machine(&KEY)?, b.into_machine(&KEY)?];
         let mut digest = Sha256::new();
         digest.update(b"GB pair v1");
         for (i, board) in boards.iter_mut().enumerate() {
@@ -1631,96 +1633,78 @@ impl System<GbPair> {
             },
         )?;
         machine.set_cut(Time::gb(0));
-        Ok(Self::new(machine))
+        Ok(Self::from_synced(machine))
     }
 
-    #[must_use]
-    pub fn gb_pair_identity(&self) -> GbPairIdentity {
+    fn gb_pair_identity(&self) -> GbPairIdentity {
         GbPairIdentity {
             seats: self
-                .machine
-                .sys
+                .machine()
                 .boards
                 .each_ref()
                 .map(|b| (b.parameters, b.medium.hash)),
-            options: self.machine.sys.config.1,
+            options: self.machine().config.1,
             behaviour_epoch: self.behaviour_epoch(),
-            schema: self.machine.schema_digest(),
-            fingerprint: self.machine.identity_fingerprint(),
+            schema: self.state().schema_digest(),
+            fingerprint: self.state().identity_fingerprint(),
         }
     }
 
-    #[must_use]
-    pub const fn gb_pair_topology(&self) -> SerialTopology {
-        self.machine.sys.topology()
+    fn gb_pair_topology(&self) -> SerialTopology {
+        self.machine().topology()
     }
 
-    /// Set cable presence at the current cut. Printer and optical wiring are fixed.
-    ///
-    /// # Errors
-    /// Rejects a provisional cut or a pair with a different configured accessory.
-    pub fn gb_pair_set_cable(&mut self, connected: bool) -> Result<(), StateError> {
-        self.machine.canonical()?;
-        let m = &mut self.machine.sys;
-        if m.config.1.serial != SerialTopology::PeerConsole {
+    fn gb_pair_set_cable(&mut self, connected: bool) -> Result<(), StateError> {
+        self.state().canonical()?;
+        if self.machine().config.1.serial != SerialTopology::PeerConsole {
             return Err(StateError::InvalidScalar);
         }
-        if m.bridge.cable_unplugged == connected {
-            m.bridge.cable_unplugged = !connected;
-            if let Some(pending) = &mut m.bridge.pending {
-                pending.drives.clocks = [None; 2];
+        self.access(&KEY).drive(|m| {
+            if m.bridge.cable_unplugged == connected {
+                m.bridge.cable_unplugged = !connected;
+                if let Some(pending) = &mut m.bridge.pending {
+                    pending.drives.clocks = [None; 2];
+                }
             }
-        }
+        });
         Ok(())
     }
 
-    #[must_use]
-    pub fn gb_pair_ir(&self, seat: GbSeat) -> IrCapabilities {
-        capabilities(&self.machine.sys.boards[seat as usize])
+    fn gb_pair_ir(&self, seat: GbSeat) -> IrCapabilities {
+        capabilities(&self.machine().boards[seat as usize])
     }
 
-    #[must_use]
-    pub fn gb_pair_lcd(&self, seat: GbSeat) -> GbPairLcd<'_> {
+    fn gb_pair_lcd(&self, seat: GbSeat) -> GbPairLcd<'_> {
         let i = seat as usize;
-        let m = &self.machine.sys;
+        let m = self.machine();
         panel_lcd(m.panels[i], &m.pictures[i], m.boards[i].ppu.line)
     }
 
-    #[must_use]
-    pub fn gb_pair_pcm_positions(&self) -> [u64; 2] {
-        self.machine
-            .sys
+    fn gb_pair_pcm_positions(&self) -> [u64; 2] {
+        self.machine()
             .boards
             .each_ref()
             .map(|board| board.mixer.index)
     }
 
-    #[must_use]
-    pub fn gb_pair_peek(&self, seat: GbSeat, addr: u16) -> u8 {
-        self.machine.sys.boards[seat as usize].peek(addr, self.cut().edge)
+    fn gb_pair_peek(&self, seat: GbSeat, addr: u16) -> u8 {
+        self.machine().boards[seat as usize].peek(addr, self.cut().edge)
     }
 
-    #[must_use]
-    pub const fn gb_pair_cart(&self, seat: GbSeat) -> &GbCart {
-        &self.machine.sys.boards[seat as usize].cart
+    fn gb_pair_cart(&self, seat: GbSeat) -> &GbCart {
+        &self.machine().boards[seat as usize].cart
     }
 
-    pub fn gb_pair_confirm_saved(&mut self, seat: GbSeat, generation: u64) -> bool {
-        self.machine.sys.boards[seat as usize]
-            .cart
-            .confirm_saved(generation)
+    fn gb_pair_confirm_saved(&mut self, seat: GbSeat, generation: u64) -> bool {
+        self.access(&KEY)
+            .with_auxiliary(|m| m.boards[seat as usize].cart.confirm_saved(generation))
     }
 
-    #[must_use]
-    pub fn gb_pair_rumble(&self, seat: GbSeat) -> Option<Level> {
+    fn gb_pair_rumble(&self, seat: GbSeat) -> Option<Level> {
         self.gb_pair_cart(seat).rumble_level(u32::from(seat as u8))
     }
 
-    /// Queue a seat's input in timestamp and acceptance order.
-    ///
-    /// # Errors
-    /// Rejects a foreign domain, provisional cut, past tick or full queue.
-    pub fn gb_pair_submit(
+    fn gb_pair_submit(
         &mut self,
         seat: GbSeat,
         at: Time,
@@ -1732,21 +1716,15 @@ impl System<GbPair> {
         if at.edge < self.cut().edge {
             return Err(SubmitError::Past);
         }
-        self.machine.canonical().map_err(|_| SubmitError::Invalid)?;
-        let events = &mut self.machine.sys.boards[seat as usize].board.events;
-        queue_input(events, at.edge, input)?;
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+        self.access(&KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| queue_input(&mut m.boards[seat as usize].board.events, at.edge, input),
+        )
     }
 
-    /// Queue one reset for both seats with all-or-nothing admission.
-    ///
-    /// # Errors
-    /// Rejects invalid timestamps and full queues.
-    pub fn gb_pair_reset(&mut self, at: Time) -> Result<(), SubmitError> {
+    fn gb_pair_reset(&mut self, at: Time) -> Result<(), SubmitError> {
         if self
-            .machine
-            .sys
+            .machine()
             .boards
             .iter()
             .any(|b| b.board.events.last().is_some_and(|e| e.at.is_some()))
@@ -1757,8 +1735,7 @@ impl System<GbPair> {
         self.gb_pair_submit(GbSeat::B, at, GbInput::Reset)
     }
 
-    #[must_use]
-    pub fn gb_pair_next_cut(&self) -> Time {
+    fn gb_pair_next_cut(&self) -> Time {
         let start = self.cut().edge / PAIR_DELIVERY_TICKS * PAIR_DELIVERY_TICKS;
         Time::gb(
             start
@@ -1767,52 +1744,43 @@ impl System<GbPair> {
         )
     }
 
-    /// Run to an exclusive target, capped by the current pair delivery slice.
-    pub fn gb_pair_run(
+    fn gb_pair_run(
         &mut self,
         exec: &mut Play,
         horizon: Time,
         out: &mut impl GbPairOutput,
     ) -> RunOutcome<Infallible> {
         let from = self.cut();
-        if GbPair::reference_bounds(&self.machine.sys, from, horizon).is_none() {
+        if GbPair::reference_bounds(self.machine(), from, horizon).is_none() {
             return RunOutcome::InvalidTarget;
         }
-        if let Err(error) = self.machine.canonical() {
+        if let Err(error) = self.state().canonical() {
             return RunOutcome::StateError(error);
         }
         let target = Time::gb(horizon.edge.min(self.gb_pair_next_cut().edge));
         if target != from {
-            self.machine.begin_provisional();
+            let mut access = self.access(&KEY);
+            let mut pass = access.begin_pass();
             let mut run = Execution::new_reference(exec, target, &PAIR_TABLE);
-            self.machine.sys.advance(&mut run, from.edge, out);
-            self.machine.set_cut(target);
+            pass.machine_mut().advance(&mut run, from.edge, out);
+            pass.commit(target);
         }
         RunOutcome::Reached(target)
     }
 
-    #[must_use]
-    pub const fn gb_pair_state_len(&self) -> usize {
-        top_state::size_bound(&self.machine)
+    fn gb_pair_state_len(&self) -> usize {
+        top_state::size_bound(self.state())
     }
 
-    /// Encode the ordered pair in the positional state envelope.
-    ///
-    /// # Errors
-    /// Rejects a provisional cut or an undersized output buffer.
-    pub fn gb_pair_encode(
+    fn gb_pair_encode(
         &self,
         out: &mut [u8],
         scratch: &mut Scratch<GbPairMachine>,
     ) -> Result<(), StateError> {
-        top_state::encode(&self.machine, Form::Positional, out, scratch)
+        top_state::encode(self.state(), Form::Positional, out, scratch)
     }
 
-    /// Validate both seat state trees and peripheral state before changing either.
-    ///
-    /// # Errors
-    /// Rejects incompatible identity, schema, malformed data or inconsistent cuts.
-    pub fn gb_pair_decode(
+    fn gb_pair_decode(
         &mut self,
         bytes: &[u8],
         scratch: &mut Scratch<GbPairMachine>,
@@ -1820,15 +1788,15 @@ impl System<GbPair> {
         if bytes.len() != self.gb_pair_state_len() {
             return Err(StateError::Layout);
         }
-        top_state::decode_checked(
-            &mut self.machine,
-            Form::Positional,
-            bytes,
-            scratch,
-            GbPairMachine::validate_cut,
-        )?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+        self.access(&KEY).replace_state(|machine| {
+            top_state::decode_checked(
+                machine,
+                Form::Positional,
+                bytes,
+                scratch,
+                GbPairMachine::validate_cut,
+            )
+        })
     }
 }
 

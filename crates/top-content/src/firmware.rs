@@ -356,8 +356,7 @@ pub enum Slot {
     A7800HscRom,
     A5200Stock,
     A5200Open,
-    A8EarlyOs,
-    A8XlXeOs,
+    A8XegsOs,
     A8Basic,
     A8XegsGame,
     A8XegsCombined,
@@ -374,7 +373,7 @@ impl Slot {
     }
 
     /// Slots for user-installed firmware. The Atari 5200 open BIOS is bundled.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 22] = [
         Self::Tmss,
         Self::Mars68k,
         Self::MarsMaster,
@@ -393,8 +392,7 @@ impl Slot {
         Self::A7800PalBios,
         Self::A7800HscRom,
         Self::A5200Stock,
-        Self::A8EarlyOs,
-        Self::A8XlXeOs,
+        Self::A8XegsOs,
         Self::A8Basic,
         Self::A8XegsGame,
         Self::A8XegsCombined,
@@ -422,8 +420,7 @@ impl Slot {
             Self::A7800HscRom => "a7800-hsc-rom",
             Self::A5200Stock => "a5200-stock-bios",
             Self::A5200Open => "a5200-open-bios",
-            Self::A8EarlyOs => "a8-os-10k",
-            Self::A8XlXeOs => "a8-os-16k",
+            Self::A8XegsOs => "a8-os-16k",
             Self::A8Basic => "a8-basic",
             Self::A8XegsGame => "a8-xegs-game",
             Self::A8XegsCombined => "a8-xegs-combined",
@@ -445,8 +442,7 @@ impl Slot {
             Self::A7800NtscBios => A7800Firmware::NtscBios.bytes(),
             Self::A7800PalBios => A7800Firmware::PalBios.bytes(),
             Self::A7800HscRom => A7800Firmware::HighScore.bytes(),
-            Self::A8EarlyOs => a8::EARLY_OS_LEN as u64,
-            Self::A8XlXeOs => a8::XL_OS_LEN as u64,
+            Self::A8XegsOs => a8::XL_OS_LEN as u64,
             Self::A8Basic => a8::BASIC_LEN as u64,
             Self::A8XegsGame => a8::GAME_LEN as u64,
             Self::A8XegsCombined => a8::COMBINED_LEN as u64,
@@ -454,16 +450,12 @@ impl Slot {
         }
     }
 
-    /// A role of the Atari 8-bit family, which has no machine to launch yet.
+    /// A role of the Atari XEGS, which has no machine to launch yet.
     #[must_use]
     pub const fn is_a8(self) -> bool {
         matches!(
             self,
-            Self::A8EarlyOs
-                | Self::A8XlXeOs
-                | Self::A8Basic
-                | Self::A8XegsGame
-                | Self::A8XegsCombined
+            Self::A8XegsOs | Self::A8Basic | Self::A8XegsGame | Self::A8XegsCombined
         )
     }
 

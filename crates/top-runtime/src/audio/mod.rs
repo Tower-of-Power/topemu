@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 pub mod editor;
 pub mod gba_gsf;
+mod mixer;
 pub mod neogeo_soundtrack;
 pub mod nes_nsf;
 mod resampler;
 mod ring;
 pub mod snes_spc;
 mod volume;
+pub(crate) use mixer::Mixer;
+pub use mixer::{Balance, SeatMix};
 pub use volume::{AudioFamily, MasterVolume};
 use volume::{GainRamp, output_sample};
 
@@ -426,6 +429,11 @@ fn device_fallback(
 #[derive(Clone)]
 pub struct AudioMonitor(Arc<Ring>);
 impl AudioMonitor {
+    /// A monitor of no device, for a session whose sound someone else plays.
+    pub(crate) fn detached() -> Self {
+        Self(Arc::new(Ring::new(1)))
+    }
+
     pub(crate) fn set_volume(&self, volume: MasterVolume) {
         self.0.volume.store(volume.packed(), Relaxed);
     }
@@ -573,6 +581,9 @@ impl Audio {
     pub(crate) fn monitor(&self) -> AudioMonitor {
         AudioMonitor(self.ring.clone())
     }
+    pub(crate) const fn rate(&self) -> NonZeroU32 {
+        self.rate
+    }
     pub(crate) fn status(&self) -> AudioStatus {
         AudioStatus {
             device_rate: self.rate.get(),
@@ -719,6 +730,21 @@ impl PcmQueue {
     pub(crate) fn clear(&mut self) {
         self.batches.clear();
         self.frames.clear();
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+
+    /// The present end, for [`Self::truncate`].
+    pub(crate) fn mark(&self) -> (usize, usize) {
+        (self.batches.len(), self.frames.len())
+    }
+
+    /// Forget what was pushed after `mark`.
+    pub(crate) fn truncate(&mut self, (batches, frames): (usize, usize)) {
+        self.batches.truncate(batches);
+        self.frames.truncate(frames);
     }
 
     fn batches(&self) -> impl Iterator<Item = (Ratio, &[StereoFrame])> {

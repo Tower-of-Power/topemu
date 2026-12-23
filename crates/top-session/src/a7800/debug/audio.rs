@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Retained connector and TIA write candidates, with Sally pin samples.
 
-use top_core::a7800::{BoardEvent, PokeyDebugView};
+use top_core::a7800::{A7800DebugExt, A7800Ext, BoardEvent, PokeyDebugView};
 use top_host_api::{
     A7800AudioMix, A7800AudioView, A7800Page, A7800PokeyAudio, A7800Probe, A7800Ym2151Audio,
     A7800Ym2151Channel, DebugError,

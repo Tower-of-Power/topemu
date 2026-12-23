@@ -34,8 +34,8 @@ use top_state::{
 use top_time::{A7800Timebase, Time};
 
 use super::{
-    A7800, A7800TimingProfile, BusMaster, Config, FRAME_CUT_REVISION, MACHINE_TAG, Machine, POLICY,
-    POSITIONAL_REVISION, System, TIE_REVISION,
+    A7800, A7800StateExt, A7800TimingProfile, BusMaster, Config, FRAME_CUT_REVISION, MACHINE_TAG,
+    Machine, POLICY, POSITIONAL_REVISION, System, TIE_REVISION, owner,
     slots::{BoardState, CpuWait},
 };
 
@@ -948,53 +948,42 @@ pub struct A7800FileTools {
     pub bound: usize,
 }
 
-impl System<A7800> {
-    #[must_use]
-    pub const fn a7800_positional_len(&self) -> usize {
-        top_state::size_bound(&self.machine)
+impl A7800StateExt for System<A7800> {
+    fn a7800_positional_len(&self) -> usize {
+        top_state::size_bound(self.state())
     }
 
-    #[must_use]
-    pub const fn a7800_schema_digest(&self) -> u64 {
-        self.machine.schema_digest()
+    fn a7800_schema_digest(&self) -> u64 {
+        self.state().schema_digest()
     }
 
-    #[must_use]
-    pub fn a7800_fingerprint(&self) -> [u8; 16] {
-        self.machine.sys.parameters.fingerprint()
+    fn a7800_fingerprint(&self) -> [u8; 16] {
+        self.machine().parameters.fingerprint()
     }
 
-    /// # Errors
-    /// Refuses a provisional cut or short output buffer.
-    pub fn a7800_encode(
+    fn a7800_encode(
         &self,
         out: &mut [u8],
         scratch: &mut Scratch<Machine>,
     ) -> Result<(), StateError> {
-        top_state::encode(&self.machine, Form::Positional, out, scratch)
+        top_state::encode(self.state(), Form::Positional, out, scratch)
     }
 
-    /// # Errors
-    /// Rejects incompatible identity or malformed state atomically.
-    pub fn a7800_decode(
+    fn a7800_decode(
         &mut self,
         input: &[u8],
         scratch: &mut Scratch<Machine>,
     ) -> Result<(), StateError> {
-        top_state::decode(&mut self.machine, Form::Positional, input, scratch)?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+        self.access(&owner::KEY)
+            .replace_state(|machine| top_state::decode(machine, Form::Positional, input, scratch))
     }
 
-    /// # Errors
-    /// Refuses unrepresentable state buffer sizes.
-    pub fn a7800_file_tools(&self) -> Result<A7800FileTools, Error> {
+    fn a7800_file_tools(&self) -> Result<A7800FileTools, Error> {
         let mut scratch = self.state_scratch();
         let (bound, chunks) = self
-            .machine
-            .sys
+            .machine()
             .parameters
-            .with_identity(|id| file::buffer_requirements(&self.machine, id, &mut scratch))?;
+            .with_identity(|id| file::buffer_requirements(self.state(), id, &mut scratch))?;
         Ok(A7800FileTools {
             scratch,
             directory: Directory::try_new(chunks)?,
@@ -1002,38 +991,29 @@ impl System<A7800> {
         })
     }
 
-    /// # Errors
-    /// Refuses a provisional cut, unregistered layout or short buffer.
-    pub fn a7800_save_file(
-        &self,
-        out: &mut [u8],
-        tools: &mut A7800FileTools,
-    ) -> Result<usize, Error> {
-        self.machine
-            .sys
+    fn a7800_save_file(&self, out: &mut [u8], tools: &mut A7800FileTools) -> Result<usize, Error> {
+        self.machine()
             .parameters
-            .with_identity(|id| file::encode(&self.machine, id, out, &mut tools.scratch))
+            .with_identity(|id| file::encode(self.state(), id, out, &mut tools.scratch))
     }
 
-    /// # Errors
-    /// Rejects incompatible identity or malformed state atomically.
-    pub fn a7800_load_file(
+    fn a7800_load_file(
         &mut self,
         input: &[u8],
         tools: &mut A7800FileTools,
     ) -> Result<LoadReport, Error> {
-        let identity = self.machine.sys.parameters.copy_identity();
-        let report = identity.with_identity(|id| {
-            file::decode(
-                &mut self.machine,
-                id,
-                input,
-                &mut tools.scratch,
-                &mut tools.directory,
-                MediaPolicy::Require,
-            )
-        })?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(report)
+        self.access(&owner::KEY).replace_state(|machine| {
+            let identity = machine.sys.parameters.copy_identity();
+            identity.with_identity(|id| {
+                file::decode(
+                    machine,
+                    id,
+                    input,
+                    &mut tools.scratch,
+                    &mut tools.directory,
+                    MediaPolicy::Require,
+                )
+            })
+        })
     }
 }

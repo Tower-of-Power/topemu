@@ -6,7 +6,7 @@
 //!
 //! Host disc import (CUE, ISO and CHD all assemble through this timeline;
 //! CHD gap rules are in `chd.rs`). The drive consumes absolute frames
-//! (`crate::mcd::cdd`); filesystem offsets never do.
+//! (`top_mcd::cdd`); filesystem offsets never do.
 //!
 //! # Overview
 //!
@@ -24,7 +24,7 @@
 //!
 //! Use three different coordinates: FILE frame `f` above; signed program LBA `l`;
 //! and absolute drive frame `a = l + 150`. The present `CdToc` uses `a`, including
-//! the bias (`crates/top-core/src/mcd/cdd.rs`, `CdToc::new`). Convert exactly once at
+//! the bias (`crates/top-mcd/src/cdd.rs`, `CdToc::new`). Convert exactly once at
 //! the host boundary. CUE indices contain no extra 150-frame bias. Sector headers,
 //! Q and CDD reports use the same `a`; filesystem offsets never do.
 //!
@@ -90,7 +90,7 @@
 //!
 //! # References
 //!
-//! 1. **H1-H3** — 2352-byte audio sectors (588 pairs, 75/s), Mode 1 sync/header/2048/EDC/ECC, and P-W/Q packing: ECMA-130 recording format and the drive contract in `crates/top-core/src/mcd/cdd.rs`; `official` for formats, gate publication timing U-0213 `unknown`.
+//! 1. **H1-H3** — 2352-byte audio sectors (588 pairs, 75/s), Mode 1 sync/header/2048/EDC/ECC, and P-W/Q packing: ECMA-130 recording format and the drive contract in `crates/top-mcd/src/cdd.rs`; `official` for formats, gate publication timing U-0213 `unknown`.
 
 use std::path::Path;
 

@@ -545,6 +545,7 @@ mod board_view;
 mod cheats;
 mod debug;
 mod dma;
+mod ext;
 mod fault_probe;
 mod machine;
 mod nrom;
@@ -661,6 +662,7 @@ pub use dma::{
     NES_MASTER_DMC_DMA, NES_MASTER_OAM_DMA, ScriptedDmcAction, ScriptedDmcEvent,
     ScriptedDmcRequester, contiguous_controller_oe, next_dmc_addr,
 };
+pub use ext::{NesDebugExt, NesExt, NesStateExt};
 pub use fault_probe::NesFaultProbe;
 pub use machine::{NesMachine, NesPowerOnError, NesRasterPosition};
 pub use nrom::{Mirroring, NromCart, NromLoadError, NromPrgRamPolicy};
@@ -688,3 +690,18 @@ pub use top_nes::vrc7_audio::{NVRC_CHUNK, NVRC_VERSION, Vrc7AudioState};
 
 /// Native NES / Famicom / Dendy family marker for [`crate::System`].
 pub struct Nes;
+
+/// The family's extension traits for [`crate::System`].
+pub mod prelude {
+    pub use super::{NesDebugExt, NesExt, NesStateExt};
+}
+
+mod owner {
+    /// Capability for editing and running the NES machine.
+    pub struct Key(());
+    pub(super) const KEY: Key = Key(());
+}
+
+impl crate::MachineOwner for Nes {
+    type Key = owner::Key;
+}

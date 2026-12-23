@@ -725,6 +725,7 @@ pub(super) fn secondary_access(
 #[cfg(test)]
 mod tests {
     use super::super::Nes;
+    use super::super::{prelude::*, tests::tamper};
     use super::*;
     use crate::{Play, System};
     use alloc::vec;
@@ -776,28 +777,28 @@ mod tests {
                 }
             }
             assert!(view.state().raster.vblank);
-            let before = system.machine.sys.ppu.state;
+            let before = system.machine().ppu.state;
             assert_eq!(view.peek(NesMemory::CpuBus, 0x2002).unwrap() & 0x80, 0x80);
             assert_eq!(
                 view.peek(NesMemory::CpuBus, 0x2007),
                 Some(before.read_buffer)
             );
-            assert_eq!(system.machine.sys.ppu.state, before);
+            assert_eq!(system.machine().ppu.state, before);
         }
     }
 
     #[test]
     fn mapper_peeks_preserve_irq_filter_and_registers() {
         let mut system = system(true, 4);
-        system.machine.sys.cart.write_cpu(0x8000, 0x86, 0);
-        system.machine.sys.cart.write_cpu(0x8001, 0x01, 1);
-        let before = system.machine.sys.cart.save_state().mmc3;
+        tamper(&mut system, |m| m.cart.write_cpu(0x8000, 0x86, 0));
+        tamper(&mut system, |m| m.cart.write_cpu(0x8001, 0x01, 1));
+        let before = system.machine().cart.save_state().mmc3;
         let view = system.nes_debug_view();
         for address in [0x0000, 0x1000, 0x0000, 0x3000] {
             assert!(view.peek(NesMemory::PpuBus, address).is_some());
         }
         assert!(view.peek(NesMemory::CpuBus, 0x8000).is_some());
-        assert_eq!(system.machine.sys.cart.save_state().mmc3, before);
+        assert_eq!(system.machine().cart.save_state().mmc3, before);
     }
     #[derive(Default)]
     struct Signals(u8);
@@ -838,17 +839,18 @@ mod tests {
     #[test]
     fn scheduler_observes_nmi_irq_and_sprite_zero_transitions() {
         let mut system = system(false, 0);
-        let machine = &mut system.machine.sys;
-        let chr = machine.cart.chr_ram_block_mut().unwrap();
-        assert!(chr.write(16, &[0xff; 8]));
-        assert!(chr.write(0x1020, &[0xff; 16]));
-        assert!(machine.ppu.ciram.write(0, &[1; 960]));
-        assert!(machine.ppu.oam.write(0, &[10, 2, 0, 16]));
-        for sprite in 1..64 {
-            assert!(machine.ppu.oam.set(sprite * 4, 0xff));
-        }
-        machine.ppu.state.ctrl = 0x88;
-        machine.ppu.state.mask = 0x1e;
+        tamper(&mut system, |machine| {
+            let chr = machine.cart.chr_ram_block_mut().unwrap();
+            assert!(chr.write(16, &[0xff; 8]));
+            assert!(chr.write(0x1020, &[0xff; 16]));
+            assert!(machine.ppu.ciram.write(0, &[1; 960]));
+            assert!(machine.ppu.oam.write(0, &[10, 2, 0, 16]));
+            for sprite in 1..64 {
+                assert!(machine.ppu.oam.set(sprite * 4, 0xff));
+            }
+            machine.ppu.state.ctrl = 0x88;
+            machine.ppu.state.mask = 0x1e;
+        });
         let mut inspect = crate::Inspect::trace(Signals::default(), crate::TableKind::Exact);
         inspect.stopping = true;
         let mut recovery = system.slot();

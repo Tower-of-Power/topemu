@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-//! XE Game System wiring, and the trigger pins it shares with XL and XE.
+//! XE Game System wiring.
 //!
 //! 1. The built-in game is a third ROM overlay at `$A000–BFFF`, selected by
 //!    PORTB b6 while BASIC is off. Its decode is in [`crate::mmu`].
-//! 2. TRIG2 reads 1 while the detachable keyboard is connected, and always
-//!    on XL and XE. TRIG3 is the live RD5 level on all three families.
+//! 2. TRIG2 reads 1 while the detachable keyboard is connected. TRIG3 is
+//!    the live RD5 level.
 //! 3. The firmware treats Select as "the other built-in program": BASIC is
 //!    the default with a keyboard and the game without one.
 //! 4. A board without the game image still boots the other choices. It
@@ -15,10 +15,7 @@
 
 use core::fmt;
 
-use crate::{
-    keyboard::KeyboardConnector,
-    profile::{BoardProfile, Boot},
-};
+use crate::{keyboard::KeyboardConnector, profile::Boot};
 
 /// The XEGS was launched without its built-in game image.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -33,22 +30,14 @@ impl fmt::Display for MissingGameRom {
 /// Report an empty game socket. Booting the game itself is refused earlier,
 /// as missing firmware.
 #[must_use]
-pub const fn missing_game_rom(profile: BoardProfile, fitted: bool) -> Option<MissingGameRom> {
-    if profile.has_game_rom() && !fitted {
-        Some(MissingGameRom)
-    } else {
-        None
-    }
+pub const fn missing_game_rom(fitted: bool) -> Option<MissingGameRom> {
+    if fitted { None } else { Some(MissingGameRom) }
 }
 
-/// Levels on TRIG2 and TRIG3 of an XL, XE or XEGS board.
+/// Levels on TRIG2 and TRIG3 of the XEGS.
 #[must_use]
-pub const fn sense_levels(
-    profile: BoardProfile,
-    keyboard: KeyboardConnector,
-    rd5: bool,
-) -> [bool; 2] {
-    [!profile.has_game_rom() || keyboard.connected(), rd5]
+pub const fn sense_levels(keyboard: KeyboardConnector, rd5: bool) -> [bool; 2] {
+    [keyboard.connected(), rd5]
 }
 
 /// Whether Select is held at boot to get the requested built-in program.
@@ -67,18 +56,14 @@ mod tests {
         console::ConsolePanel,
         controller::ControllerDevice,
         keyboard::KeyboardMatrix,
-        mmu::{BusMaster, Region, RomImages},
-        profile::{LaunchError, Model, VideoStandard},
+        mmu::{Region, RomImages},
+        profile::{BoardProfile, LaunchError},
     };
     use alloc::vec;
     use top_cart::a8::{CartEdge, Cartridge, Driven, Scheme, Slot};
     use top_pia::Samples;
     use top_state::{MemId, file::PowerOn};
     use top_time::Time;
-
-    fn profile(model: Model) -> BoardProfile {
-        BoardProfile::new(model, VideoStandard::Ntsc, None).unwrap()
-    }
 
     fn keyboard(connected: bool) -> KeyboardConnector {
         KeyboardConnector::Detachable {
@@ -89,7 +74,7 @@ mod tests {
 
     fn board(boot: Boot, game: bool, primary: Slot) -> Result<Board, LaunchError> {
         Board::new(
-            profile(Model::Xegs),
+            BoardProfile::default(),
             boot,
             RomImages {
                 os: Some(vec![0xa0; 0x4000].into()),
@@ -120,7 +105,6 @@ mod tests {
             board(Boot::Game, false, Slot::Empty),
             Err(LaunchError::MissingFirmware { .. })
         ));
-        assert_eq!(missing_game_rom(profile(Model::Atari800Xl), false), None);
     }
 
     #[test]
@@ -165,9 +149,7 @@ mod tests {
             );
             board.publish_after_strobe();
             let before = board.state();
-            let sample = board.peek(BusMaster::Cpu, edge, Samples { pa: 0xff, pb: 0xff }, |_| {
-                Driven::OPEN
-            });
+            let sample = board.peek(edge, Samples { pa: 0xff, pb: 0xff }, |_| Driven::OPEN);
             assert_eq!(sample.region, expected);
             assert_eq!(board.state(), before);
         }
@@ -175,7 +157,7 @@ mod tests {
 
     #[test]
     fn keyboard_and_cartridge_are_sensed_on_the_trigger_pins() {
-        let ports = [ControllerDevice::Empty; 4];
+        let ports = [ControllerDevice::Empty; 2];
         let scheme = Scheme::Standard8;
         let cart = Cartridge::new(scheme, vec![0; scheme.geometry().bytes].into()).unwrap();
         for (slot, rd5) in [(Slot::Empty, false), (Slot::Mounted(cart), true)] {
@@ -187,10 +169,6 @@ mod tests {
                 );
             }
         }
-        assert_eq!(
-            sense_levels(profile(Model::Atari800Xl), keyboard(false), false),
-            [true, false]
-        );
     }
 
     #[test]
@@ -202,7 +180,7 @@ mod tests {
             (Boot::Game, false, false),
         ] {
             let mut panel = ConsolePanel::default();
-            apply_boot_inputs(profile(Model::Xegs), boot, keyboard(connected), &mut panel);
+            apply_boot_inputs(boot, keyboard(connected), &mut panel);
             assert_eq!(panel.consol_levels() & 0b010 == 0, held, "{boot:?}");
         }
     }

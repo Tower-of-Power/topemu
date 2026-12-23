@@ -20,6 +20,8 @@ mod harness {
         pce::{Pce, PceMapper, PceProfile, mapper::PAGE},
     };
 
+    pub use crate::pce::prelude::*;
+
     pub const END: Time = Time::pce(8192 * Grid::MASTER);
 
     /// Map work RAM at `$2000`.

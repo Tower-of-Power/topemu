@@ -8,7 +8,7 @@
 //! Mega Drive / Genesis with a Mega CD (Sega CD) attachment, Model 1 and
 //! Model 2, and the CD side of 32X CD compositions. CDC, CDD, PCM and the
 //! stamp engine are covered here at their address and interrupt boundaries;
-//! their device behaviour lives in `top_core::mcd::cdc`, `top_core::mcd::cdd`,
+//! their device behaviour lives in `crate::cdc`, `crate::cdd`,
 //! `top_core::mcd::pcm` and `crate::graphics`. Word RAM storage mapping is
 //! in `crate::word`; internal backup RAM is in `crate::bram`.
 //!

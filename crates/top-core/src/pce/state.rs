@@ -32,7 +32,7 @@ use top_state::{
 use top_time::{PceTimebase as Grid, Time};
 
 use super::{
-    PceController,
+    PceController, PceStateExt,
     board::{self, MASTER, Machine, Pce, PceAccessories, PceError, PceHostInput, QUEUE},
     cd::{
         self, AdpcmView, CdBoard, adpcm,
@@ -130,7 +130,7 @@ impl Parameters {
                 .collect(),
         );
         for (medium, side) in self.media[1..].iter_mut().zip(sides) {
-            medium.hash = crate::mld::manifest_digest(core::slice::from_ref(side));
+            medium.hash = top_laseractive::manifest_digest(core::slice::from_ref(side));
         }
         if let Some(card) = card {
             self.media.push(Medium {
@@ -1222,53 +1222,38 @@ pub struct PceFileTools {
     pub bound: usize,
 }
 
-impl System<Pce> {
-    #[must_use]
-    pub const fn pce_positional_len(&self) -> usize {
-        top_state::size_bound(&self.machine)
+impl PceStateExt for System<Pce> {
+    fn pce_positional_len(&self) -> usize {
+        top_state::size_bound(self.state())
     }
 
-    #[must_use]
-    pub const fn pce_fingerprint(&self) -> [u8; 16] {
-        self.machine.identity_fingerprint()
+    fn pce_fingerprint(&self) -> [u8; 16] {
+        self.state().identity_fingerprint()
     }
 
-    #[must_use]
-    pub const fn pce_schema_digest(&self) -> u64 {
-        self.machine.schema_digest()
+    fn pce_schema_digest(&self) -> u64 {
+        self.state().schema_digest()
     }
 
-    /// # Errors
-    /// Refuses a provisional cut or short output buffer.
-    pub fn pce_encode(
-        &self,
-        out: &mut [u8],
-        scratch: &mut Scratch<Machine>,
-    ) -> Result<(), StateError> {
-        top_state::encode(&self.machine, Form::Positional, out, scratch)
+    fn pce_encode(&self, out: &mut [u8], scratch: &mut Scratch<Machine>) -> Result<(), StateError> {
+        top_state::encode(self.state(), Form::Positional, out, scratch)
     }
 
-    /// # Errors
-    /// Rejects an incompatible or malformed state before applying it.
-    pub fn pce_decode(
+    fn pce_decode(
         &mut self,
         input: &[u8],
         scratch: &mut Scratch<Machine>,
     ) -> Result<(), StateError> {
-        top_state::decode(&mut self.machine, Form::Positional, input, scratch)?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+        self.access(&board::owner::KEY)
+            .replace_state(|machine| top_state::decode(machine, Form::Positional, input, scratch))
     }
 
-    /// # Errors
-    /// Refuses unregistered schemas or unrepresentable state buffer sizes.
-    pub fn pce_file_tools(&self) -> Result<PceFileTools, Error> {
+    fn pce_file_tools(&self) -> Result<PceFileTools, Error> {
         let mut scratch = self.state_scratch();
         let (bound, chunks) = self
-            .machine
-            .sys
+            .machine()
             .params
-            .with_file(|id| file::buffer_requirements(&self.machine, id, &mut scratch))?;
+            .with_file(|id| file::buffer_requirements(self.state(), id, &mut scratch))?;
         Ok(PceFileTools {
             scratch,
             directory: Directory::try_new(chunks)?,
@@ -1276,34 +1261,29 @@ impl System<Pce> {
         })
     }
 
-    /// # Errors
-    /// Refuses a provisional cut, unregistered schemas or a short output buffer.
-    pub fn pce_save_file(&self, out: &mut [u8], tools: &mut PceFileTools) -> Result<usize, Error> {
-        self.machine
-            .sys
+    fn pce_save_file(&self, out: &mut [u8], tools: &mut PceFileTools) -> Result<usize, Error> {
+        self.machine()
             .params
-            .with_file(|id| file::encode(&self.machine, id, out, &mut tools.scratch))
+            .with_file(|id| file::encode(self.state(), id, out, &mut tools.scratch))
     }
 
-    /// # Errors
-    /// Rejects an incompatible or malformed state before applying it.
-    pub fn pce_load_file(
+    fn pce_load_file(
         &mut self,
         input: &[u8],
         tools: &mut PceFileTools,
     ) -> Result<LoadReport, Error> {
-        let params = self.machine.sys.params.duplicate();
-        let report = params.with_file(|id| {
-            file::decode(
-                &mut self.machine,
-                id,
-                input,
-                &mut tools.scratch,
-                &mut tools.directory,
-                MediaPolicy::Require,
-            )
-        })?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(report)
+        let params = self.machine().params.duplicate();
+        self.access(&board::owner::KEY).replace_state(|machine| {
+            params.with_file(|id| {
+                file::decode(
+                    machine,
+                    id,
+                    input,
+                    &mut tools.scratch,
+                    &mut tools.directory,
+                    MediaPolicy::Require,
+                )
+            })
+        })
     }
 }

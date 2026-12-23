@@ -258,7 +258,7 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
     }
 
     fn interrupt_at(&mut self, accepted: Option<u64>) {
-        super::gaps::set_accepted(self.exec, self.master, accepted);
+        self.exec.set_interrupt_acceptance(self.master, accepted);
     }
 
     fn committed(&mut self, at: u64) {
@@ -270,7 +270,7 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
     }
 
     fn retain_boundary(&mut self, master: u8, at: u64, handler_pc: Option<u32>) {
-        super::gaps::retain_boundary(self.exec, master, at, handler_pc);
+        self.exec.announce_boundary(master, at, handler_pc);
     }
 
     fn probe(&mut self, event: &ProbeEvent) {

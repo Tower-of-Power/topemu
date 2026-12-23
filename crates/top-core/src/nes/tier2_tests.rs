@@ -9,6 +9,7 @@ use super::{
     CpuReadResult, Mirroring, Nes, NesBoard, NesBoardTrait, NesCartState, NesConfig,
     cheats::prg_ram_range, ppu_view::chr_bank_map,
 };
+use super::{prelude::*, tests::tamper};
 use crate::{System, Time};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
@@ -75,7 +76,7 @@ fn digest(sys: &mut System<Nes>) -> StateHash {
 }
 
 fn round_trip_and_refuse_corruption(source: &mut System<Nes>, rom: &[u8]) {
-    let cart = &source.machine.sys.cart;
+    let cart = &source.machine().cart;
     assert_eq!(
         cart.validate_expansion_sample(1, &cart.save_state()),
         Err(StateError::InvalidScalar)
@@ -132,12 +133,15 @@ macro_rules! board_case {
                 chr_8k: $chr,
                 prg_memory: $wram,
                 chr_ram: $cram,
-            }.bytes();
+            }
+            .bytes();
             let mut sys = boot(&rom);
-            let $cart = &mut sys.machine.sys.cart;
-            assert_eq!($cart.prg_rom_len(), usize::from(rom[4]) * 2 * PRG_BANK);
-            assert_eq!($cart.prg_rom_offset(0x7fff), None);
-            $body
+            tamper(&mut sys, |m| {
+                let $cart = &mut m.cart;
+                assert_eq!($cart.prg_rom_len(), usize::from(rom[4]) * 2 * PRG_BANK);
+                assert_eq!($cart.prg_rom_offset(0x7fff), None);
+                $body
+            });
             round_trip_and_refuse_corruption(&mut sys, &rom);
         }
     };
@@ -581,42 +585,46 @@ fn bandai_eeprom(mapper: u8, submapper: u8, prg_memory: u8) {
     }
     .bytes();
     let mut sys = boot(&rom);
-    let cart = &mut sys.machine.sys.cart;
-    assert_eq!(cart.peek_cpu(0x6000, 0xa5).resolve(0xa5), 0xb5);
-    assert_eq!(prg_ram_range(cart), None);
     let address = 0x35;
-    serial_start(cart);
-    if mapper == 16 {
-        serial_byte(cart, 0xa0);
-        serial_byte(cart, address);
-    } else {
-        serial_byte(cart, address << 1);
-    }
-    serial_byte(cart, 0x92);
-    serial_stop(cart);
-    assert!(!cart.nvram_dirty());
+    tamper(&mut sys, |m| {
+        let cart = &mut m.cart;
+        assert_eq!(cart.peek_cpu(0x6000, 0xa5).resolve(0xa5), 0xb5);
+        assert_eq!(prg_ram_range(cart), None);
+        serial_start(cart);
+        if mapper == 16 {
+            serial_byte(cart, 0xa0);
+            serial_byte(cart, address);
+        } else {
+            serial_byte(cart, address << 1);
+        }
+        serial_byte(cart, 0x92);
+        serial_stop(cart);
+        assert!(!cart.nvram_dirty());
+    });
     round_trip_and_refuse_corruption(&mut sys, &rom);
 
-    let cart = &mut sys.machine.sys.cart;
-    cart.tick_m2(10_000);
-    assert!(cart.nvram_dirty());
-    assert_eq!(
-        cart.prg_ram_block().unwrap().get(usize::from(address)),
-        Some(0x92)
-    );
-    serial_start(cart);
-    if mapper == 16 {
-        serial_byte(cart, 0xa0);
-        serial_byte(cart, address);
-        write(cart, 0x800d, 0xa0);
-        write(cart, 0x800d, 0x20);
-        serial_byte(cart, 0xa1);
-    } else {
-        serial_byte(cart, (address << 1) | 1);
-    }
-    assert_eq!(serial_read(cart), 0x92);
-    cart.clear_nvram_dirty();
-    assert!(!cart.nvram_dirty());
+    tamper(&mut sys, |m| {
+        let cart = &mut m.cart;
+        cart.tick_m2(10_000);
+        assert!(cart.nvram_dirty());
+        assert_eq!(
+            cart.prg_ram_block().unwrap().get(usize::from(address)),
+            Some(0x92)
+        );
+        serial_start(cart);
+        if mapper == 16 {
+            serial_byte(cart, 0xa0);
+            serial_byte(cart, address);
+            write(cart, 0x800d, 0xa0);
+            write(cart, 0x800d, 0x20);
+            serial_byte(cart, 0xa1);
+        } else {
+            serial_byte(cart, (address << 1) | 1);
+        }
+        assert_eq!(serial_read(cart), 0x92);
+        cart.clear_nvram_dirty();
+        assert!(!cart.nvram_dirty());
+    });
 }
 
 #[test]
@@ -641,18 +649,20 @@ fn namco340_mirroring_codes_and_no_wram() {
     }
     .bytes();
     let mut sys = boot(&rom);
-    let cart = &mut sys.machine.sys.cart;
-    assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::OpenBus);
-    for (value, mirror) in [
-        (0x03, Mirroring::OneScreenLow),
-        (0x43, Mirroring::Vertical),
-        (0x83, Mirroring::OneScreenHigh),
-        (0xc3, Mirroring::Horizontal),
-    ] {
-        write(cart, 0xe000, value);
-        assert_eq!(cart.mirroring(), mirror);
-        assert_prg(cart, 0x8001, 3);
-    }
+    tamper(&mut sys, |m| {
+        let cart = &mut m.cart;
+        assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::OpenBus);
+        for (value, mirror) in [
+            (0x03, Mirroring::OneScreenLow),
+            (0x43, Mirroring::Vertical),
+            (0x83, Mirroring::OneScreenHigh),
+            (0xc3, Mirroring::Horizontal),
+        ] {
+            write(cart, 0xe000, value);
+            assert_eq!(cart.mirroring(), mirror);
+            assert_prg(cart, 0x8001, 3);
+        }
+    });
 }
 
 #[test]
@@ -667,21 +677,23 @@ fn tqrom_peek_map_combines_rom_and_ram_without_advancing_irq() {
     }
     .bytes();
     let mut sys = boot(&rom);
-    let cart = &mut sys.machine.sys.cart;
-    write(cart, 0x8000, 2);
-    write(cart, 0x8001, 0x47);
-    write(cart, 0xe001, 0);
-    for cycle in 0..3 {
-        cart.tick_m2(cycle);
-    }
+    tamper(&mut sys, |m| {
+        let cart = &mut m.cart;
+        write(cart, 0x8000, 2);
+        write(cart, 0x8001, 0x47);
+        write(cart, 0xe001, 0);
+        for cycle in 0..3 {
+            cart.tick_m2(cycle);
+        }
+    });
     let before = digest(&mut sys);
-    let map = chr_bank_map(&sys.machine.sys);
+    let map = chr_bank_map(sys.machine());
     assert_eq!(map.total_1k_banks, 72);
     assert_eq!(map.mapped_1k_banks[4], 71);
     assert!(map.all_physical_banks_readable);
     assert_eq!(digest(&mut sys), before);
-    sys.machine.sys.cart.observe_ppu_addr(0x1000, 3);
-    assert!(sys.machine.sys.cart.irq_asserted());
+    tamper(&mut sys, |m| m.cart.observe_ppu_addr(0x1000, 3));
+    assert!(sys.machine().cart.irq_asserted());
 }
 
 #[test]
@@ -696,20 +708,22 @@ fn rambo_a12_filter_counts_actual_ppu_dots() {
     }
     .bytes();
     let mut sys = boot(&rom);
-    let cart = &mut sys.machine.sys.cart;
-    write(cart, 0xc001, 0);
-    write(cart, 0xe001, 0);
-    for dots in [30, 31] {
-        cart.observe_ppu_addr(0, 0);
-        for _ in 0..dots {
-            cart.tick_ppu_dot();
+    tamper(&mut sys, |m| {
+        let cart = &mut m.cart;
+        write(cart, 0xc001, 0);
+        write(cart, 0xe001, 0);
+        for dots in [30, 31] {
+            cart.observe_ppu_addr(0, 0);
+            for _ in 0..dots {
+                cart.tick_ppu_dot();
+            }
+            cart.observe_ppu_addr(0x1000, 0);
+            cart.tick_m2(0);
+            assert!(!cart.irq_asserted());
+            cart.tick_m2(1);
+            assert_eq!(cart.irq_asserted(), dots == 31);
         }
-        cart.observe_ppu_addr(0x1000, 0);
-        cart.tick_m2(0);
-        assert!(!cart.irq_asserted());
-        cart.tick_m2(1);
-        assert_eq!(cart.irq_asserted(), dots == 31);
-    }
+    });
 }
 
 #[test]
@@ -724,17 +738,19 @@ fn sunsoft4_licensing_expiry_stops_driving_prg() {
     }
     .bytes();
     let mut sys = boot(&rom);
-    let cart = &mut sys.machine.sys.cart;
-    write(cart, 0xf000, 3);
-    write(cart, 0x6000, 0);
-    for cycle in 0..107_519 {
-        cart.tick_m2(cycle);
-    }
-    assert_prg(cart, 0x8001, 22);
-    cart.tick_m2(107_519);
-    assert_eq!(cart.prg_rom_offset(0x8001), None);
-    assert_eq!(cart.peek_cpu(0x8001, 0), CpuReadResult::OpenBus);
-    assert_prg(cart, 0xc001, 14);
+    tamper(&mut sys, |m| {
+        let cart = &mut m.cart;
+        write(cart, 0xf000, 3);
+        write(cart, 0x6000, 0);
+        for cycle in 0..107_519 {
+            cart.tick_m2(cycle);
+        }
+        assert_prg(cart, 0x8001, 22);
+        cart.tick_m2(107_519);
+        assert_eq!(cart.prg_rom_offset(0x8001), None);
+        assert_eq!(cart.peek_cpu(0x8001, 0), CpuReadResult::OpenBus);
+        assert_prg(cart, 0xc001, 14);
+    });
 }
 
 #[test]

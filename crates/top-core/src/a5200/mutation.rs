@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use top_6502::DebugPokeError;
 pub use top_6502::DebugRegister;
 
-use super::A5200;
+use super::{A5200, owner::KEY};
 use crate::System;
 
 /// Rejection before a debugger edit changes the machine.
@@ -29,104 +29,65 @@ impl From<DebugPokeError> for MutationError {
     }
 }
 
-impl System<A5200> {
-    /// Immutable physical cartridge image in payload order.
-    #[must_use]
-    pub fn a5200_rom(&self) -> &[u8] {
-        self.machine.sys.cart.rom()
-    }
-
-    /// Immutable physical BIOS image without its logical mirror.
-    #[must_use]
-    pub fn a5200_bios(&self) -> &[u8] {
-        &self.machine.sys.bios
-    }
-
-    #[must_use]
-    pub const fn a5200_debug_epoch(&self) -> u64 {
-        self.debug_epoch
-    }
-
-    #[must_use]
-    pub fn a5200_debug_canonical(&self) -> bool {
-        self.machine.canonical().is_ok()
-    }
-
-    /// Apply sorted, disjoint, physical DRAM edits through the page barrier.
-    ///
-    /// # Errors
-    /// Refuses a provisional cut, overlapping or unsorted ranges, and
-    /// ranges that would extend outside DRAM. Nothing is written on refusal.
-    pub fn a5200_debug_write(
-        &mut self,
-        writes: &[(usize, Vec<u8>)],
-    ) -> Result<bool, MutationError> {
-        if !self.a5200_debug_canonical() {
-            return Err(MutationError::Provisional);
-        }
-        let ram = self.a5200_dram();
-        let mut previous_end = 0;
-        for (start, bytes) in writes {
-            if *start < previous_end {
-                return Err(MutationError::InvalidTarget);
+/// Write `writes` as one edit. See `A5200DebugExt::a5200_debug_write`.
+pub(super) fn write_dram(
+    system: &mut System<A5200>,
+    writes: &[(usize, Vec<u8>)],
+) -> Result<bool, MutationError> {
+    system.access(&KEY).edit_with(
+        |_| MutationError::Provisional,
+        |machine| {
+            let ram = &mut machine.dram;
+            let mut previous_end = 0;
+            for (start, bytes) in writes {
+                if *start < previous_end {
+                    return Err(MutationError::InvalidTarget);
+                }
+                previous_end = start
+                    .checked_add(bytes.len())
+                    .filter(|&end| end <= ram.len())
+                    .ok_or(MutationError::InvalidTarget)?;
             }
-            previous_end = start
-                .checked_add(bytes.len())
-                .filter(|&end| end <= ram.len())
-                .ok_or(MutationError::InvalidTarget)?;
-        }
-        let mut changed = false;
-        let ram = &mut self.machine.sys.dram;
-        for (start, bytes) in writes {
-            if ram.bytes()[*start..*start + bytes.len()] != bytes[..] {
-                let stored = ram.write(*start, bytes);
-                debug_assert!(stored);
-                changed = true;
+            let mut changed = false;
+            for (start, bytes) in writes {
+                if ram.bytes()[*start..*start + bytes.len()] != bytes[..] {
+                    let stored = ram.write(*start, bytes);
+                    debug_assert!(stored);
+                    changed = true;
+                }
             }
-        }
-        if changed {
-            self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        }
-        Ok(changed)
-    }
+            Ok((changed, changed))
+        },
+    )
+}
 
-    #[must_use]
-    pub fn a5200_debug_register(&self, register: DebugRegister) -> u16 {
-        self.machine.sys.cpu.debug_register(register)
-    }
-
-    /// Poke architectural registers, with the last value winning for duplicate names.
-    ///
-    /// # Errors
-    /// Refuses a provisional cut, an active instruction, or an out-of-range value.
-    /// No register is applied until every value has been validated.
-    pub fn a5200_debug_poke(
-        &mut self,
-        pokes: &[(DebugRegister, u32)],
-    ) -> Result<Vec<(DebugRegister, u16, u16)>, MutationError> {
-        if !self.a5200_debug_canonical() {
-            return Err(MutationError::Provisional);
-        }
-        let cpu = &mut self.machine.sys.cpu;
-        if !cpu.debug_between_instructions() {
-            return Err(MutationError::Unavailable);
-        }
-        let mut plan = Vec::new();
-        for &(register, value) in pokes {
-            let after = register.masked(value)?;
-            if let Some((_, _, existing)) = plan.iter_mut().find(|(id, _, _)| *id == register) {
-                *existing = after;
-            } else {
-                plan.push((register, cpu.debug_register(register), after));
+/// Poke `pokes` as one edit. See `A5200DebugExt::a5200_debug_poke`.
+pub(super) fn poke(
+    system: &mut System<A5200>,
+    pokes: &[(DebugRegister, u32)],
+) -> Result<Vec<(DebugRegister, u16, u16)>, MutationError> {
+    system.access(&KEY).edit_with(
+        |_| MutationError::Provisional,
+        |machine| {
+            let cpu = &mut machine.cpu;
+            if !cpu.debug_between_instructions() {
+                return Err(MutationError::Unavailable);
             }
-        }
-        plan.retain(|(_, before, after)| before != after);
-        for &(register, _, after) in &plan {
-            cpu.debug_poke(register, u32::from(after))?;
-        }
-        if !plan.is_empty() {
-            self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        }
-        Ok(plan)
-    }
+            let mut plan = Vec::new();
+            for &(register, value) in pokes {
+                let after = register.masked(value)?;
+                if let Some((_, _, existing)) = plan.iter_mut().find(|(id, _, _)| *id == register) {
+                    *existing = after;
+                } else {
+                    plan.push((register, cpu.debug_register(register), after));
+                }
+            }
+            plan.retain(|(_, before, after)| before != after);
+            for &(register, _, after) in &plan {
+                cpu.debug_poke(register, u32::from(after))?;
+            }
+            let changed = !plan.is_empty();
+            Ok((plan, changed))
+        },
+    )
 }

@@ -100,7 +100,6 @@ pub use top_bus::{
     NeoDmaTarget, NeoResetCause, NeoWaitCause, Observer, ProbeEvent, Reservation, Size, SourceId,
     VdpDmaKind, VdpFifoEvent, VdpSpace,
 };
-pub(crate) use top_disc::cdrom;
 pub use top_disc::{
     CdIndex, CdLayout, CdRawStatus, CdSession, CdTrackExtent, EvidenceHasher, IndexEvidence,
     MainChannelEvidence, SectorEvidence, SectorEvidenceSource, SubcodeEvidence, iso9660,

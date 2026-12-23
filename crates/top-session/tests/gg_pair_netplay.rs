@@ -2,7 +2,7 @@
 use std::num::NonZeroU64;
 use top_core::{
     Play, RunOutcome, System, Time,
-    sms::{GgLinkOptions, GgPair, GgPairBoard, GgSeat, SmsInput},
+    sms::{GgLinkOptions, GgPair, GgPairBoard, GgPairExt, GgPairStateExt, GgSeat, SmsInput},
 };
 use top_host_api::{SessionCaps, StateContext};
 

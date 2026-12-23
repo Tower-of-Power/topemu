@@ -245,7 +245,8 @@ mod tests {
         ngp::{BIOS_LEN, Model, NgpExt},
     };
     use top_host_api::{
-        DebugError, NgpBiosForm, NgpChip, NgpFlashBusy, NgpFlashPhase, NgpMixControl, Probe,
+        DebugError, NgpBiosForm, NgpChip, NgpFlashBusy, NgpFlashPhase, NgpMixControl, NgpProbeExt,
+        Probe,
     };
 
     const START: u32 = 0xff_0000;

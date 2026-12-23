@@ -6,6 +6,7 @@
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 
+use top_core::nes::prelude::*;
 use top_core::{
     System,
     av::{
@@ -1141,7 +1142,7 @@ impl NesSession {
     /// `53,203,425 / 1` PAL/Dendy; ADR-0029 §2.2).
     #[must_use]
     pub const fn ticks_per_second_ratio(&self) -> Ratio {
-        match self.system.nes_config().profile {
+        match self.system.machine().config().profile {
             NesConsoleProfile::Nes001
             | NesConsoleProfile::Nes101
             | NesConsoleProfile::FamicomRf
@@ -1153,7 +1154,7 @@ impl NesSession {
     /// Rounded integer tick rate fallback (prefer [`Self::ticks_per_second_ratio`]).
     #[must_use]
     pub const fn ticks_per_second(&self) -> NonZeroU64 {
-        match self.system.nes_config().profile {
+        match self.system.machine().config().profile {
             NesConsoleProfile::Nes001
             | NesConsoleProfile::Nes101
             | NesConsoleProfile::FamicomRf

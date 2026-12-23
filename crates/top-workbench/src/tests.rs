@@ -12,8 +12,10 @@ use top_time::Time;
 
 use crate::*;
 
+mod cable;
 mod file;
 mod hold;
+mod rewind;
 
 const A: SeatIndex = SeatIndex(0);
 const B: SeatIndex = SeatIndex(1);
@@ -199,6 +201,10 @@ impl SeatSink for Silence {
     }
 
     fn video(&mut self, _: VideoOut<'_>) {}
+
+    fn mark(&mut self) {}
+
+    fn take_back(&mut self) {}
 }
 
 impl BenchHost for Host {
@@ -501,8 +507,17 @@ fn the_router_sends_mirrors_and_rebinds() {
     let held = [0x0a5a, 0x0fff, 0b1_0000_0011, 0xffff];
     assert_eq!(pads(A, &held), [(1, 0x0a5a), (0, 0x0fff)]);
     assert_eq!(pads(B, &held), [(1, 0x0fff), (0, 0b1_0000_1001)]);
-    // An absent player holds nothing.
-    assert_eq!(pads(B, &[]), [(1, 0), (0, 0)]);
+    // An absent player sends nothing.
+    assert_eq!(pads(B, &held[..2]), [(1, 0x0fff)]);
+    assert_eq!(pads(B, &[]), []);
+    let sources = |seat| {
+        router
+            .sources(seat)
+            .map(|(player, port, map)| (player, port, map.apply(1)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sources(A), [(0, 1, 1), (1, 0, 1)]);
+    assert_eq!(sources(B), [(1, 1, 1), (2, 0, 1 << 8)]);
     assert_eq!(PadMap::IDENTITY.apply(0xffff), 0xffff);
 }
 

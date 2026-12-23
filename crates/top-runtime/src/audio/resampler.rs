@@ -9,6 +9,25 @@ use super::{StereoFrame, ring::Writer};
 // the full u64 source denominator, a u32 device rate and the phase carry.
 const SCALE: u32 = 1 << 24;
 
+/// Where resampled frames go.
+pub(super) trait FrameOut {
+    /// Returns false when there is no room.
+    fn push(&mut self, frame: StereoFrame) -> bool;
+}
+
+impl FrameOut for Writer<'_> {
+    fn push(&mut self, frame: StereoFrame) -> bool {
+        Writer::push(self, frame)
+    }
+}
+
+impl FrameOut for std::collections::VecDeque<StereoFrame> {
+    fn push(&mut self, frame: StereoFrame) -> bool {
+        self.push_back(frame);
+        true
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Resampler {
     rate: Option<Ratio>,
@@ -30,7 +49,7 @@ impl Resampler {
         frames: &[StereoFrame],
         device_rate: NonZeroU32,
         adjustment: f64,
-        output: &mut Writer<'_>,
+        output: &mut impl FrameOut,
     ) {
         if rate.numerator == 0 || frames.is_empty() {
             return;

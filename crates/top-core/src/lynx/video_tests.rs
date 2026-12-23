@@ -13,7 +13,8 @@ use top_time::Time;
 
 use super::{
     LYNX_HEIGHT, LYNX_PIXEL_BLANK, LYNX_PIXEL_PERIOD, LYNX_WIDTH, Lynx, LynxBoot, LynxConfig,
-    LynxModel, LynxRetain, LynxVideoArena, board::MainCpu, lynx_gbr_pixel,
+    LynxExt, LynxModel, LynxRetain, LynxRunExt, LynxStateExt, LynxVideoArena, board::MainCpu,
+    lynx_gbr_pixel, tests::tamper,
 };
 use crate::{Inspect, Rewind, RuleMatch, RunOutcome, System, TableKind};
 
@@ -38,7 +39,9 @@ fn boot(model: LynxModel, seed: u64, code: &[u8]) -> System<Lynx> {
 
 pub(super) fn fixture(model: LynxModel, code: &[u8]) -> System<Lynx> {
     let mut system = boot(model, 0x394, code);
-    system.machine.sys.bus.mikey = Mikey::power_on(model.lynx_ii(), 0);
+    tamper(&mut system, |machine| {
+        machine.bus.mikey = Mikey::power_on(model.lynx_ii(), 0);
+    });
     system
 }
 
@@ -59,11 +62,13 @@ pub(super) fn until_video(system: &mut System<Lynx>, edge: u64, video: &mut impl
 }
 
 pub(super) fn set_standard_palette(system: &mut System<Lynx>) {
-    let mikey = &mut system.machine.sys.bus.mikey;
-    for pen in 0..16u8 {
-        mikey.write(0xa0 + pen, pen, false);
-        mikey.write(0xb0 + pen, (pen << 4) | pen, false);
-    }
+    tamper(system, |machine| {
+        let mikey = &mut machine.bus.mikey;
+        for pen in 0..16u8 {
+            mikey.write(0xa0 + pen, pen, false);
+            mikey.write(0xb0 + pen, (pen << 4) | pen, false);
+        }
+    });
 }
 
 pub(super) fn setup_display(
@@ -76,16 +81,18 @@ pub(super) fn setup_display(
     dispadr: u16,
 ) {
     let [lo, hi] = dispadr.to_le_bytes();
-    let mikey = &mut system.machine.sys.bus.mikey;
-    mikey.write(0, tim0_bkup, false);
-    mikey.write(1, 0x18, false);
-    mikey.write(8, tim2_bkup, false);
-    mikey.write(10, tim2_cnt, false);
-    mikey.write(9, 0x1f, false);
-    mikey.write(0x92, dispctl, false);
-    mikey.write(0x93, pbkup, false);
-    mikey.write(0x94, lo, false);
-    mikey.write(0x95, hi, false);
+    tamper(system, |machine| {
+        let mikey = &mut machine.bus.mikey;
+        mikey.write(0, tim0_bkup, false);
+        mikey.write(1, 0x18, false);
+        mikey.write(8, tim2_bkup, false);
+        mikey.write(10, tim2_cnt, false);
+        mikey.write(9, 0x1f, false);
+        mikey.write(0x92, dispctl, false);
+        mikey.write(0x93, pbkup, false);
+        mikey.write(0x94, lo, false);
+        mikey.write(0x95, hi, false);
+    });
 }
 
 #[derive(Default)]
@@ -263,7 +270,7 @@ pub(super) fn check_video_tie(
 }
 
 fn receipt(system: &System<Lynx>) -> Option<(Proposal, u64, Timing)> {
-    match &system.machine.sys.cpu {
+    match &system.machine().cpu {
         MainCpu::I(cpu) => cpu.in_flight(),
         MainCpu::II(cpu) => cpu.in_flight(),
     }
@@ -288,10 +295,10 @@ fn lynx_tie_lcd_pixel_and_dma_burst() {
     let make = || {
         let mut s = fixture(LynxModel::LynxII, IDLE);
         for addr in 0x2000..0x2008 {
-            assert!(s.machine.sys.bus.dram.set(addr, 0x12));
+            assert!(tamper(&mut s, |machine| machine.bus.dram.set(addr, 0x12)));
         }
         for addr in 0x2008..0x2010 {
-            assert!(s.machine.sys.bus.dram.set(addr, 0x34));
+            assert!(tamper(&mut s, |machine| machine.bus.dram.set(addr, 0x34)));
         }
         set_standard_palette(&mut s);
         // TIM2CNT = 103 -> VBlank 2 latches 0x2000 at tick 15, Line 0 starts at 2559,
@@ -318,7 +325,7 @@ fn lynx_tie_lcd_pixel_and_dma_burst() {
             );
             assert_eq!(lcd.pens()[16], 3);
             assert_eq!(lcd.pens()[17], 4);
-            assert_eq!(s.machine.sys.bus.board.row, None);
+            assert_eq!(s.machine().bus.board.row, None);
         } else {
             assert_eq!(log.0.len(), 1);
             assert_eq!(
@@ -347,7 +354,7 @@ fn lynx_tie_palette_write_and_lcd_pixel() {
         let code = build_code(odd, nops);
         let mut s = fixture(LynxModel::LynxII, &code);
         for addr in 0x2000..0x2050 {
-            assert!(s.machine.sys.bus.dram.set(addr, 0x11));
+            assert!(tamper(&mut s, |machine| machine.bus.dram.set(addr, 0x11)));
         }
         // TIM0BKUP = 125 -> line_ticks = 2016, offset = 96; TIM2CNT = 103 -> Line 0 at 2031.
         setup_display(&mut s, 125, 32, 104, 103, 0x0d, 0x2000);
@@ -410,7 +417,7 @@ fn lynx_vram_and_palette_writes_before_during_after_dma() {
     let mut s = fixture(LynxModel::LynxII, IDLE);
     set_standard_palette(&mut s);
     for addr in 0x2000..0x3fe0 {
-        assert!(s.machine.sys.bus.dram.set(addr, 0x11));
+        assert!(tamper(&mut s, |machine| machine.bus.dram.set(addr, 0x11)));
     }
     setup_display(&mut s, 158, 41, 104, 0, 0x0d, 0x2000);
     until_video(&mut s, 15, &mut ());
@@ -422,11 +429,11 @@ fn lynx_vram_and_palette_writes_before_during_after_dma() {
 
     // After Line-0 initial fetch (G0) -> must NOT affect Line 0 G0.
     for addr in 0x2000..0x2008 {
-        assert!(s.machine.sys.bus.dram.set(addr, 0x33));
+        assert!(tamper(&mut s, |machine| machine.bus.dram.set(addr, 0x33)));
     }
     // Before Burst k=0 (G1 at 8283) -> MUST affect Line 0 G1.
     for addr in 0x2008..0x2010 {
-        assert!(s.machine.sys.bus.dram.set(addr, 0x22));
+        assert!(tamper(&mut s, |machine| machine.bus.dram.set(addr, 0x22)));
     }
 
     // Advance past Pixel 0 (8271) and strictly before Pixel 1 (8283): mid-byte palette write!
@@ -438,25 +445,25 @@ fn lynx_vram_and_palette_writes_before_during_after_dma() {
     );
 
     // Rewrite pen 1 to $A59 between nibbles of byte 0x2000 (already fetched at 7647).
-    s.machine.sys.bus.mikey.write(0xa1, 0x0a, false);
-    s.machine.sys.bus.mikey.write(0xb1, 0x59, false);
+    tamper(&mut s, |machine| machine.bus.mikey.write(0xa1, 0x0a, false));
+    tamper(&mut s, |machine| machine.bus.mikey.write(0xb1, 0x59, false));
 
     // Advance past Burst k=1 (G2 at 8475), strictly before Burst k=2 (G3 at 8667).
     until_video(&mut s, 8_500, &mut log);
     for addr in 0x2010..0x2018 {
-        assert!(s.machine.sys.bus.dram.set(addr, 0x44)); // G2 already fetched -> ignored
+        assert!(tamper(&mut s, |machine| machine.bus.dram.set(addr, 0x44))); // G2 already fetched -> ignored
     }
     for addr in 0x2018..0x2020 {
-        assert!(s.machine.sys.bus.dram.set(addr, 0x55)); // G3 not yet fetched -> visible
+        assert!(tamper(&mut s, |machine| machine.bus.dram.set(addr, 0x55))); // G3 not yet fetched -> visible
     }
 
     // Advance past Burst k=9 (10011, prefetched Line 1 G0!) and before Line 1 starts (10191).
     until_video(&mut s, 10_100, &mut log);
     for addr in 0x2050..0x2058 {
-        assert!(s.machine.sys.bus.dram.set(addr, 0x66)); // Line 1 G0 already prefetched -> ignored
+        assert!(tamper(&mut s, |machine| machine.bus.dram.set(addr, 0x66))); // Line 1 G0 already prefetched -> ignored
     }
     for addr in 0x2058..0x2060 {
-        assert!(s.machine.sys.bus.dram.set(addr, 0x77)); // Line 1 G1 fetched on Line 1 k=0 -> visible
+        assert!(tamper(&mut s, |machine| machine.bus.dram.set(addr, 0x77))); // Line 1 G1 fetched on Line 1 k=0 -> visible
     }
 
     // Finish Line 0 and Line 1 completely (Line 1 ends at 15 + 5 * 2544 = 12735).
@@ -494,13 +501,13 @@ fn lynx_dispctl_flip_dispadr_latch_and_dma_disable() {
     let mut s = fixture(LynxModel::LynxII, IDLE);
     set_standard_palette(&mut s);
     for addr in 0x2000..0x3fe0 {
-        assert!(s.machine.sys.bus.dram.set(addr, 0x00));
+        assert!(tamper(&mut s, |machine| machine.bus.dram.set(addr, 0x00)));
     }
     // Four distinct asymmetric corners with distinct high/low nibbles.
-    assert!(s.machine.sys.bus.dram.set(0x2000, 0x12)); // Top-left (0, 0)/(1, 0)
-    assert!(s.machine.sys.bus.dram.set(0x204f, 0x34)); // Top-right (158, 0)/(159, 0)
-    assert!(s.machine.sys.bus.dram.set(0x3f90, 0x56)); // Bottom-left (0, 101)/(1, 101)
-    assert!(s.machine.sys.bus.dram.set(0x3fdf, 0x78)); // Bottom-right (158, 101)/(159, 101)
+    assert!(tamper(&mut s, |machine| machine.bus.dram.set(0x2000, 0x12))); // Top-left (0, 0)/(1, 0)
+    assert!(tamper(&mut s, |machine| machine.bus.dram.set(0x204f, 0x34))); // Top-right (158, 0)/(159, 0)
+    assert!(tamper(&mut s, |machine| machine.bus.dram.set(0x3f90, 0x56))); // Bottom-left (0, 101)/(1, 101)
+    assert!(tamper(&mut s, |machine| machine.bus.dram.set(0x3fdf, 0x78))); // Bottom-right (158, 101)/(159, 101)
 
     // Unaligned 0x2003 must latch to 0x2000 on VBlank line 2.
     setup_display(&mut s, 158, 41, 104, 0, 0x0d, 0x2003);
@@ -512,8 +519,8 @@ fn lynx_dispctl_flip_dispadr_latch_and_dma_disable() {
     let mut writer = arena.writer();
     until_video(&mut s, 8_000, &mut writer);
     assert_eq!(s.lynx_lcd().latched_dispadr(), 0x2000);
-    s.machine.sys.bus.mikey.write(0x94, 0xdc, false);
-    s.machine.sys.bus.mikey.write(0x95, 0x3f, false);
+    tamper(&mut s, |machine| machine.bus.mikey.write(0x94, 0xdc, false));
+    tamper(&mut s, |machine| machine.bus.mikey.write(0x95, 0x3f, false));
     assert_eq!(s.lynx_lcd().latched_dispadr(), 0x2000);
     until_video(&mut s, field.target.edge, &mut writer);
     let normal = s.finish_lynx_field(field, writer).unwrap();
@@ -535,7 +542,7 @@ fn lynx_dispctl_flip_dispadr_latch_and_dma_disable() {
     let normal_digest = normal.digest();
 
     // Flipped frame: DISPADR = 0x3FDC already written -> latches 0x3FDC, scans down from 0x3FDF.
-    s.machine.sys.bus.mikey.write(0x92, 0x0f, false);
+    tamper(&mut s, |machine| machine.bus.mikey.write(0x92, 0x0f, false));
     let flipped_field = s.lynx_field();
     let mut writer = arena.writer();
     let mut slot = s.slot();
@@ -556,9 +563,9 @@ fn lynx_dispctl_flip_dispadr_latch_and_dma_disable() {
     assert_ne!(normal_digest, flipped.digest());
 
     // DISPCTL.0 = 0 emits pen 0's live colour code (not SOURCE_BLANK) with no DMA advance.
-    s.machine.sys.bus.mikey.write(0xa0, 0x03, false);
-    s.machine.sys.bus.mikey.write(0xb0, 0x69, false);
-    s.machine.sys.bus.mikey.write(0x92, 0x0c, false);
+    tamper(&mut s, |machine| machine.bus.mikey.write(0xa0, 0x03, false));
+    tamper(&mut s, |machine| machine.bus.mikey.write(0xb0, 0x69, false));
+    tamper(&mut s, |machine| machine.bus.mikey.write(0x92, 0x0c, false));
     let off_field = s.lynx_field();
     let mut writer = arena.writer();
     assert!(matches!(
@@ -580,12 +587,12 @@ fn lynx_i_rest_blanking_vs_lynx_ii() {
     for model in [LynxModel::LynxI, LynxModel::LynxII] {
         let mut s = fixture(model, IDLE);
         // Force REST low FIRST (IODIR.3 = 1, IODAT.3 = 0) so released_rest stays false.
-        s.machine.sys.bus.mikey.write(0x8a, 0x08, false);
-        s.machine.sys.bus.mikey.write(0x8b, 0x00, false);
-        s.machine.sys.bus.mikey.write(0xa0, 0x02, false);
-        s.machine.sys.bus.mikey.write(0xb0, 0x48, false);
+        tamper(&mut s, |machine| machine.bus.mikey.write(0x8a, 0x08, false));
+        tamper(&mut s, |machine| machine.bus.mikey.write(0x8b, 0x00, false));
+        tamper(&mut s, |machine| machine.bus.mikey.write(0xa0, 0x02, false));
+        tamper(&mut s, |machine| machine.bus.mikey.write(0xb0, 0x48, false));
         for addr in 0x2000..0x3fe0 {
-            assert!(s.machine.sys.bus.dram.set(addr, 0x00));
+            assert!(tamper(&mut s, |machine| machine.bus.dram.set(addr, 0x00)));
         }
         setup_display(&mut s, 158, 41, 104, 0, 0x0d, 0x2000);
         until_video(&mut s, 15, &mut ());
@@ -611,7 +618,7 @@ fn lynx_i_rest_blanking_vs_lynx_ii() {
 
         // Release REST on Lynx I -> next frame resumes normal colour output.
         if model == LynxModel::LynxI {
-            s.machine.sys.bus.mikey.write(0x8b, 0x08, false);
+            tamper(&mut s, |machine| machine.bus.mikey.write(0x8b, 0x08, false));
             let next = s.lynx_field();
             let mut writer = arena.writer();
             assert!(matches!(
@@ -640,7 +647,7 @@ fn lynx_video_timing_groups_prefetch_pbkup_and_refresh_coalescing() {
         let mut s = fixture(LynxModel::LynxII, IDLE);
         set_standard_palette(&mut s);
         for addr in 0x2000..0x3fe0 {
-            assert!(s.machine.sys.bus.dram.set(addr, 0x12));
+            assert!(tamper(&mut s, |machine| machine.bus.dram.set(addr, 0x12)));
         }
         setup_display(&mut s, t0, pbkup, 104, 0, 0x0d, 0x2000);
         assert_eq!(s.lynx_lcd().p4h_tick(), p4h);
@@ -696,9 +703,9 @@ fn lynx_video_timing_groups_prefetch_pbkup_and_refresh_coalescing() {
         setup_display(&mut s, 158, 41, 104, tim2_cnt, dispctl, 0x2000);
         // Line starts at 15 (elapsed=0), so elapsed=256 occurs at tick 15 + 256 = 271.
         until_video(&mut s, 271, &mut ());
-        let before_until = s.machine.sys.bus.board.bus_until;
+        let before_until = s.machine().bus.board.bus_until;
         until_video(&mut s, 272, &mut ());
-        let after_until = s.machine.sys.bus.board.bus_until;
+        let after_until = s.machine().bus.board.bus_until;
         assert_eq!(after_until > before_until, expect_refresh);
     }
 }
@@ -713,7 +720,10 @@ fn midline_fixture() -> System<Lynx> {
     for offset in 0..(LYNX_WIDTH * LYNX_HEIGHT / 2) {
         let lo = u8::try_from(offset & 0x0f).unwrap();
         let hi = u8::try_from((offset >> 4) & 0x0f).unwrap();
-        assert!(s.machine.sys.bus.dram.set(0x2000 + offset, (hi << 4) | lo));
+        assert!(tamper(&mut s, |machine| machine
+            .bus
+            .dram
+            .set(0x2000 + offset, (hi << 4) | lo)));
     }
     setup_display(&mut s, 158, 41, 104, 0, 0x0d, 0x2000);
     until_video(&mut s, 15, &mut ());

@@ -8,7 +8,7 @@ use top_6502::{AccessKind, Direction};
 use top_cart::a7800::{self as media, BoardChoice, Region};
 use top_core::{
     System,
-    a7800::{A7800, BiosRole, BoardEvent, BusMaster, Config, FrameEnd, PowerOnError},
+    a7800::{A7800, A7800Ext, BiosRole, BoardEvent, BusMaster, Config, FrameEnd, PowerOnError},
 };
 use top_time::Time;
 

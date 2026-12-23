@@ -46,7 +46,8 @@ pub enum CycleRole {
     OpcodeFetch,
     /// Instruction operand fetch at `PC`.
     OperandFetch,
-    /// Dummy read at `PC` (implied, branch, or stack dummy fetch).
+    /// Read whose byte is discarded: at `PC` (implied, branch, or stack dummy
+    /// fetch) or at the target of a store before its write.
     DummyRead,
     /// Data, stack, or vector read.
     DataRead,
@@ -197,6 +198,7 @@ impl Cpu {
             (Address::Immediate, None) => CycleRole::OperandFetch,
             (Address::Pc, None) => CycleRole::DummyRead,
             (_, Some(_)) => CycleRole::DataWrite,
+            (_, None) if matches!(row.effect, Effect::None) => CycleRole::DummyRead,
             (_, None) => CycleRole::DataRead,
         })
     }

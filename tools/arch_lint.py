@@ -8,7 +8,7 @@ See docs/process/HACKS.md. Standard library only.
 Register families, chips and machines at the end of their Cargo.toml under
 [package.metadata.top-arch], with layer = "family", "chip" or "machine".
 The optional deps list names allowed workspace edges beyond the foundation.
-Families may list only foundation crates, chips, top-audio or top-sio.
+Families may list only foundation crates, chips, top-audio or top-laseractive.
 A family whose console physically contains another family's hardware names that
 family crate in contains = [...]: other family crates only, without cycles.
 Entries become allowed workspace edges like deps. Only families have this key.
@@ -151,7 +151,7 @@ RESERVED_CHIPS = {
 }
 
 # Core layer: no_std, no unsafe, no std-only dependencies.
-SHARED_HARDWARE = {"top-audio", "top-sio"}
+SHARED_HARDWARE = {"top-audio", "top-laseractive"}
 ASSEMBLY_CRATES = {"top-systems"}
 BASE_CORE_LAYER = FOUNDATION | SHARED_HARDWARE | ASSEMBLY_CRATES | {"top-core", "top-sound-rig"}
 
@@ -232,7 +232,8 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-sound-rig": {"top-audio", "top-gb-apu", "top-mikey", "top-ngp", "top-opn2", "top-opnb", "top-psg", "top-state", "top-tia", "top-time"},
     "top-music": {"top-gb-apu", "top-ngp", "top-sound-rig"},
     "top-music-cli": {"top-music"},
-    "top-sio": set(FOUNDATION),
+    # Player shared by the Sega PAC and the NEC PAC, above the disc contract.
+    "top-laseractive": FOUNDATION | {"top-disc"},
     "top-core": FOUNDATION | SHARED_HARDWARE,
     "top-systems": FOUNDATION | {"top-core"},
     # Proc-macro crate (ADR-0003 section 12): build-time only, no
@@ -302,6 +303,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-runtime": FOUNDATION | {
         "top-host-api", "top-gfx", "top-media", "top-probe", "top-session", "top-enhance",
         "top-sound-rig", "top-content", "top-systems", "top-libretro-host",
+        "top-workbench",
     },
     # Debugger panels (ADR-0013/0014) read probe listings/symbols; the
     # Music mode module edits the top-music model (ADR-0018 D1).
@@ -382,7 +384,8 @@ DYN_SITES: dict[str, dict[str, str]] = {
     "crates/top-bus/src/a7800.rs": {"Any": "typed debugger page, opened by the session"},
     "crates/top-bus/src/lib.rs": {"Fn": "side-effect-free peeks given to an observer"},
     "crates/top-bus/src/telemetry.rs": {"FnMut": "diagnostic drain, once per host poll"},
-    "crates/top-core/src/a7800/mod.rs": {"FnMut": "board events of an observed run"},
+    "crates/top-core/src/a7800/ext.rs": {"FnMut": "board events of an observed run"},
+    "crates/top-core/src/a7800/session.rs": {"FnMut": "board events of an observed run"},
     "crates/top-core/src/a7800/slots.rs": {"FnMut": "board events of an observed run"},
     "crates/top-core/src/exec.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/gba/board.rs": {"FnMut": "optional event trace, absent in Play"},
@@ -827,8 +830,8 @@ def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
     machine_deps = family_deps | families | {"top-core"}
     layer_deps = {
         "chip": (FOUNDATION, "foundation crates"),
-        "family": (family_deps, "foundation crates, chips, top-audio or top-sio"),
-        "machine": (machine_deps, "top-core, foundation crates, chips, families, top-audio or top-sio"),
+        "family": (family_deps, "foundation crates, chips, top-audio or top-laseractive"),
+        "machine": (machine_deps, "top-core, foundation crates, chips, families, top-audio or top-laseractive"),
     }
     allowed = dict(ALLOWED_WORKSPACE_DEPS)
     allowed["top-core"] = allowed["top-core"] | chips | families

@@ -3161,7 +3161,6 @@ version = "0.1.0"
 dependencies = [
  "top-cart",
  "top-pia",
- "top-sio",
  "top-state",
  "top-time",
 ]
@@ -3274,6 +3273,7 @@ dependencies = [
 name = "top-bench"
 version = "0.1.0"
 dependencies = [
+ "perf-event",
  "serde",
  "serde_json",
  "sha1",
@@ -3390,6 +3390,7 @@ dependencies = [
  "top-jerry",
  "top-jrisc",
  "top-k2ge",
+ "top-laseractive",
  "top-lspc",
  "top-lynx",
  "top-m68000",
@@ -3399,6 +3400,7 @@ dependencies = [
  "top-mcd",
  "top-md",
  "top-mikey",
+ "top-mld",
  "top-mmi-synth",
  "top-music",
  "top-neogeo",
@@ -3656,6 +3658,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-laseractive"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "top-disc",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-libretro"
 version = "0.0.36-dev"
 dependencies = [
@@ -3755,7 +3767,9 @@ dependencies = [
  "sha2 0.10.9",
  "top-bus",
  "top-cart",
+ "top-disc",
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -3790,6 +3804,19 @@ name = "top-mikey"
 version = "0.1.0"
 dependencies = [
  "top-state",
+]
+
+[[package]]
+name = "top-mld"
+version = "0.1.0"
+dependencies = [
+ "top-audio",
+ "top-bus",
+ "top-disc",
+ "top-laseractive",
+ "top-mcd",
+ "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -4040,6 +4067,7 @@ dependencies = [
  "top-systems",
  "top-test-pattern",
  "top-time",
+ "top-workbench",
  "ureq",
 ]
 
@@ -4095,14 +4123,6 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "librashader",
-]
-
-[[package]]
-name = "top-sio"
-version = "0.1.0"
-dependencies = [
- "sha2 0.10.9",
- "top-state",
 ]
 
 [[package]]

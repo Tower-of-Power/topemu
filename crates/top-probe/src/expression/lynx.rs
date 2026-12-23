@@ -11,7 +11,7 @@
 use alloc::vec::Vec;
 use top_core::{
     System,
-    lynx::{Lynx, LynxMapDebugView, MikeyDebugView, SuzyDebugView},
+    lynx::{Lynx, LynxDebugExt, LynxExt, LynxMapDebugView, MikeyDebugView, SuzyDebugView},
 };
 
 use super::{

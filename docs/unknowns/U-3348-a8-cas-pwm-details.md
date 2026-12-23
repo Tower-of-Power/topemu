@@ -2,12 +2,14 @@
 system: a8
 component: "CAS PWM chunks"
 question: "What fills a PWM gap, which edge and bit order apply before pwms, and how is a turbo signal played?"
-impact: low
-impact_note: "turbo tapes"
-filed_from: "[media module](../../crates/top-sio/src/media.rs) (issue #1836)"
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
+filed_from: "media module (issue #1836)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3348 — CAS PWM chunks
+
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
 
 ## Question
 

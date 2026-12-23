@@ -9,8 +9,8 @@ use core::{any::Any, ops::ControlFlow};
 use top_core::{
     Rewind, Time,
     a7800::{
-        BoardEvent, DebugHit, DebugMatch, DebugObserver, DebugPhase, DebugRun, DebugWorkspace,
-        RunError, Stop,
+        A7800DebugExt, A7800Ext, BoardEvent, DebugHit, DebugMatch, DebugObserver, DebugPhase,
+        DebugRun, DebugWorkspace, RunError, Stop,
     },
 };
 use top_host_api::{

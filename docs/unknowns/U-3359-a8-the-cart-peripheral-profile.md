@@ -2,12 +2,14 @@
 system: a8
 component: The!Cart
 question: "Which flash and EEPROM parts, compatibility bank masks and window permissions apply in each The!Cart mode?"
-impact: medium
-impact_note: "Board configuration and cartridge flash tools can depend on exact chip geometry and legacy window control."
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
 filed_from: "[Atari 8-bit cartridge specification](../../crates/top-cart/src/a8/mod.rs) (issue #1835)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3359 — The!Cart peripheral profile and compatibility mapping
+
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
 
 ## Question
 

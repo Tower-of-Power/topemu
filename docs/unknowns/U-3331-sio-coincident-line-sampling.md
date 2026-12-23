@@ -2,12 +2,14 @@
 system: a8
 component: "SIO wire sampling"
 question: "Which value is captured when an SIO receiver sample coincides with a wire transition?"
-impact: low
-impact_note: "Serial turnaround and command framing at an exact sample edge."
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
 filed_from: "[Atari 8-bit computer family ADR](../adr/0039-atari-8-bit-family.md) (issue #1816)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3331 — Coincident SIO pin changes and receiver samples
+
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
 
 **Question** — What happens at a drive's sample aperture when DATA OUT or
 COMMAND changes, or at the POKEY receive aperture when an attached unit
@@ -17,7 +19,7 @@ changes DATA IN?
 bit of a reply can depend on that ordering at unusual divisors or across
 a subcycle offset.
 
-**What the references say** — The [SIO specification](../../crates/top-sio/src/lib.rs)
+**What the references say** — The SIO specification
 gives the wire protocol and bit sampling. Altirra 4.40's receiver processes
 bytes and their observed timing in `siomanager.cpp:885–964,1674–1760`.
 It does not establish a physical setup/hold interval. See U-3321 for

@@ -21,7 +21,9 @@
 //! | `LaserActive` NEC PAC | `ld` | Mega LD player | No, uses the player and disc types of `top_core` |
 //!
 //! The kernel (`System`, `Execution`, `Composition`) is used by `board`,
-//! `run`, `state`, `debug` and `debug::storage`. The only other family used
+//! `run`, `state`, `debug` and `debug::storage`, through its public interface
+//! only: the methods of `System<Pce>` are the traits of [`prelude`], and
+//! `board::owner` holds the key that changes a machine. The only other family used
 //! is `mld`, for the player that the NEC PAC shares with the Sega PAC. The
 //! disc types (`CdMedia`, `CdToc`, `Frame`, `CdRegion`) come from `mcd`
 //! through the crate root.
@@ -40,6 +42,7 @@ mod cpu_bus;
 mod debug;
 mod decode;
 mod expansion;
+mod ext;
 mod run;
 mod state;
 
@@ -52,6 +55,7 @@ pub use debug::{
     PceCpuView, PcePeek, PcePsgView, PceRasterView, PceResolvedAddress, PceSpaceInfo, PceVideoByte,
     PceVideoView, PceVpcView,
 };
+pub use ext::{PceDebugExt, PceExt, PceRunExt, PceStateExt, PceStorageExt};
 pub use input::view::{PceControllerView, PceMouseView, PceSlotView};
 pub use input::{
     PceButtons, PceController, PceDevice, PceDeviceInput, PcePad3Switch, PcePad6Mode, PceTurbo,
@@ -67,6 +71,11 @@ pub use top_bus::pce_observe::{
 };
 pub use top_pce::decode::PceSpace;
 pub use video::PCE_BLANK;
+
+/// The extension traits of `System<Pce>`, for a glob import.
+pub mod prelude {
+    pub use super::{PceDebugExt, PceExt, PceRunExt, PceStateExt, PceStorageExt};
+}
 
 #[cfg(test)]
 mod tests;

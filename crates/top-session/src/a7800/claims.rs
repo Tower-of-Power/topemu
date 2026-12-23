@@ -15,7 +15,10 @@
 
 use alloc::boxed::Box;
 use sha2::{Digest, Sha256};
-use top_core::{Time, a7800::Config};
+use top_core::{
+    Time,
+    a7800::{A7800Ext, A7800StateExt, Config},
+};
 use top_host_api::{CoreSession, DebugError, EventError, HostEvent, StateContext};
 use top_state::StateHash;
 

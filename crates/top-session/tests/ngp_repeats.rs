@@ -8,8 +8,8 @@ use top_core::{
 };
 use top_host_api::observe::StackFlow;
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, Probe, Rule, RuleAction, RuleSelector, StepUnit,
-    StopDetail, StopReason, TraceRegisters,
+    AccessKind, AccessPhase, AccessSpace, NgpProbeExt, Probe, Rule, RuleAction, RuleSelector,
+    StepUnit, StopDetail, StopReason, TraceRegisters,
 };
 use top_session::{NgpDebugSession, NgpRun, TLCS900H, TLCS900H_SPACE};
 

@@ -2,15 +2,17 @@
 system: a8
 component: "Silence before and after a CAS tape"
 question: "Should the first data block get a minimum leader, and how long is the tail?"
-impact: low
-impact_note: tapes with short first gaps
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3345 — Silence before and after a CAS tape
 
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
+
 - System — `a8`
 - Impact — low — tapes with short first gaps
-- Source keys and contract — [media module](../../crates/top-sio/src/media.rs)
+- Source keys and contract — media module
 
 ## Question
 

@@ -385,24 +385,6 @@ pub trait Exec {
     }
     type Obs: Observer;
     const OBSERVED: bool = Self::Obs::ENABLED;
-    /// Deliver each consumed TLCS-900/H instruction byte. These two items name one system on
-    /// the shared trait. Replace them with a generic instruction-byte hook when a second CPU
-    /// needs byte-level observation.
-    const NGP_TRACE: bool = false;
-    #[doc(hidden)]
-    fn ngp_instruction_byte(&mut self, _: crate::ngp::InstructionByte<'_>) {}
-    #[doc(hidden)]
-    fn ngp_sound_event(&mut self, _: crate::ngp::SoundEvent) {}
-    /// Offer each element boundary of a TLCS-900/H block repeat to `ngp_iteration`. Off, the
-    /// engine never reaches the hook, so an unobserved run keeps its cost.
-    const NGP_ITERATIONS: bool = false;
-    /// Whether the observer currently wants the boundaries offered by `NGP_ITERATIONS`.
-    #[doc(hidden)]
-    fn ngp_iterations(&self) -> bool {
-        false
-    }
-    #[doc(hidden)]
-    fn ngp_iteration(&mut self, _: crate::ngp::InstructionIteration<'_>) {}
     const STEPPED: bool;
     const COUNTED: bool = false;
     #[cfg(feature = "x32-bench")]
@@ -447,8 +429,6 @@ pub(crate) struct SingleStep<'a, X>(pub(crate) &'a mut X);
 impl<'a, X: Exec> Exec for SingleStep<'a, X> {
     type Obs = X::Obs;
     const OBSERVED: bool = X::OBSERVED;
-    const NGP_TRACE: bool = X::NGP_TRACE;
-    const NGP_ITERATIONS: bool = X::NGP_ITERATIONS;
     const STEPPED: bool = true;
     const COUNTED: bool = X::COUNTED;
 
@@ -466,18 +446,6 @@ impl<'a, X: Exec> Exec for SingleStep<'a, X> {
     }
     fn wants_pc_registers(&self, master: u8, pc: u32) -> bool {
         self.0.wants_pc_registers(master, pc)
-    }
-    fn ngp_instruction_byte(&mut self, byte: crate::ngp::InstructionByte<'_>) {
-        self.0.ngp_instruction_byte(byte);
-    }
-    fn ngp_sound_event(&mut self, event: crate::ngp::SoundEvent) {
-        self.0.ngp_sound_event(event);
-    }
-    fn ngp_iterations(&self) -> bool {
-        self.0.ngp_iterations()
-    }
-    fn ngp_iteration(&mut self, event: crate::ngp::InstructionIteration<'_>) {
-        self.0.ngp_iteration(event);
     }
     fn hooks(&self) -> impl crate::profile::Hooks + use<'a, X> {
         self.0.hooks()

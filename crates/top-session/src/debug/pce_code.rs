@@ -7,7 +7,8 @@ use alloc::{string::String, vec::Vec};
 use top_core::{
     MemId, System,
     pce::{
-        Pce, PceCpuSample, PceFact, PceMapper, PceObservation, PceSpace, StorageByte, TransferPhase,
+        Pce, PceCpuSample, PceFact, PceMapper, PceObservation, PceSpace, StorageByte,
+        TransferPhase, prelude::*,
     },
 };
 use top_host_api::{

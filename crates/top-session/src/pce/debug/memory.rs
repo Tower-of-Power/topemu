@@ -5,7 +5,7 @@ use alloc::{collections::BTreeMap, vec::Vec};
 
 use top_core::{
     System,
-    pce::{Pce, PceBase, PceCpuView, PceRegisters, PceSpace, StorageByte},
+    pce::{Pce, PceBase, PceCpuView, PceRegisters, PceSpace, StorageByte, prelude::*},
 };
 use top_host_api::{
     AddressSpace, AppliedWrite, DebugError, FreezeEntry, MemorySearchRefinement,

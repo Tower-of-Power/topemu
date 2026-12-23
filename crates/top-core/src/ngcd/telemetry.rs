@@ -80,9 +80,6 @@
 //! LSPC ports and the palette aperture, and `YmWrite` from the Z80's chip ports. It has
 //! no program DMA and no decoder, so it emits no `Dma`, `CdSector`, `CdDma` and
 //! `CdSectorBuffered`.
-// KERNEL-GAP: `Execution::{wants_neo_bus, neo_bus}`. Every site here asks the first and
-// emits through the second. They are crate-private and name this hardware family in the
-// kernel; a family could reach its observer through `Execution::policy_mut` instead.
 use super::{MAIN, NgcdMachine, SOUND, decoder::Decoder, dma::Provenance};
 use crate::{Exec, Execution};
 use top_bus::{

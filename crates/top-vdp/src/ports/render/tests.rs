@@ -1830,7 +1830,7 @@ fn palette_attribution_marks_operator_gain_and_backdrop_by_layer_not_colour() {
     assert_eq!(p.palette_attribution(PixelCode(1 << 18)), PixelCode(0));
 }
 
-// crates/top-core/src/mld/video.rs note 5 (single-source, ares). Same palette entry and RGB,
+// crates/top-mld/src/video.rs note 5 (single-source, ares). Same palette entry and RGB,
 // alternating opaque and transparent lanes, including operator sprites.
 #[test]
 fn pac_backdrop_follows_the_underlying_winner_in_groups_and_scalar_dots() {

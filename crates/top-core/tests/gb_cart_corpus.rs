@@ -7,7 +7,7 @@ use sha1::{Digest, Sha1};
 use top_cart::gb::{Image, Options, Provenance, resolve};
 use top_core::{
     Play, RunOutcome, System, Time,
-    gb::{CartInspect, Gb, GbCart, GbConfig, MapperKind, RtcSnapshot},
+    gb::{CartInspect, Gb, GbCart, GbConfig, GbExt, MapperKind, RtcSnapshot},
 };
 use top_state::MemId;
 use top_time::GbTimebase;

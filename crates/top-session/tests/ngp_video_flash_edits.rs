@@ -7,7 +7,7 @@ use top_core::{
     System, Time,
     ngp::{BIOS_LEN, Model, NgpExt},
 };
-use top_host_api::{DebugError, MutationChange, MutationOrigin, Probe};
+use top_host_api::{DebugError, MutationChange, MutationOrigin, NgpProbeExt, Probe};
 use top_session::{
     NGP_FLASH0, NGP_FLASH1, NGP_VIDEO, NGP_WORK_RAM, NgpDebugSession, NgpRun, TLCS900H_SPACE,
 };

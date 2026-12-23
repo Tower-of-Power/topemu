@@ -22,7 +22,6 @@ mod dma;
 mod drive;
 mod ext;
 mod firmware;
-mod gaps;
 mod options;
 mod protection_catalogue;
 mod state;
@@ -228,8 +227,7 @@ pub struct NgcdConfig {
 }
 
 pub struct NgcdMachine {
-    // KERNEL-GAP: `diagnostics::{Ring, Signal, lba}`, the drive log this board and
-    // `drive.rs` write for `DiagnosticMachine`. The buffer type is crate-private.
+    /// Drive log that this board and `drive.rs` write for `DiagnosticMachine`.
     diagnostics: top_bus::telemetry::Ring,
     config: NgcdConfig,
     main: M68000,
@@ -382,7 +380,7 @@ impl Composition for Ngcd {
             exec.verify_cut(at);
             m.step_devices(exec, at, &mut deadlines, |_, _| {})
                 .map_err(|fault| (Time::ngcd(at), RunFault::Media(fault)))?;
-            if gaps::device_stopped(exec) {
+            if exec.device_stop().is_some() {
                 break;
             }
             from = at + 1;
@@ -390,7 +388,7 @@ impl Composition for Ngcd {
         // A provisional debugger pass may have executed the stop tick;
         // its replay will integrate only to the retained exclusive cut.
         let cut = exec.stop_at().min(exec.target());
-        if !gaps::device_stopped(exec) && m.audio.mixer.at() <= cut {
+        if exec.device_stop().is_none() && m.audio.mixer.at() <= cut {
             let _scope = exec.policy().hooks().scope(Stage::NgcdMix);
             m.audio.advance_to(cut);
         }
@@ -527,7 +525,7 @@ impl NgcdMachine {
         }
         let data_before_strobe = self.controls.next_data;
         let main = self.effect(exec, MAIN, at);
-        if gaps::device_stopped(exec) {
+        if exec.device_stop().is_some() {
             return Ok(());
         }
         if let Some(req) = main
@@ -719,8 +717,8 @@ impl NgcdMachine {
             top_z80::Registers::power_on(),
             Grid.align_up(&SOUND_CLOCK, Time::ngcd(at)),
         );
-        gaps::forget_boundaries(exec, MAIN);
-        gaps::forget_boundaries(exec, SOUND);
+        exec.forget_announcements(MAIN);
+        exec.forget_announcements(SOUND);
         if X::OBSERVED {
             exec.probe(&ProbeEvent::Accept {
                 master: MAIN,
@@ -739,7 +737,7 @@ impl NgcdMachine {
             top_z80::Registers::power_on(),
             Grid.align_after(&SOUND_CLOCK, Time::ngcd(at)),
         );
-        gaps::forget_boundaries(exec, SOUND);
+        exec.forget_announcements(SOUND);
         if X::OBSERVED {
             exec.probe(&ProbeEvent::Accept {
                 master: SOUND,
@@ -1221,13 +1219,10 @@ impl NgcdExt for System<Ngcd> {
     }
 
     fn import_ngcd_card(&mut self, bytes: &[u8; CARD_LEN]) {
-        // KERNEL-GAP: an owner edit of canonical storage for a host media swap,
-        // called by the frontend's card slot. It must succeed on a provisional
-        // machine too and must leave the debug epoch and admissions unchanged.
-        // `with_auxiliary` does exactly that but is documented for auxiliary data.
+        // The host may swap the card in any state, so debugger history is kept.
         let written = self
             .access(&owner::KEY)
-            .with_auxiliary(|machine| machine.memory.ram[CARD].write(0, bytes));
+            .drive(|machine| machine.memory.ram[CARD].write(0, bytes));
         assert!(written);
     }
 

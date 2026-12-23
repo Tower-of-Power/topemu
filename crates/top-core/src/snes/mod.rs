@@ -15,6 +15,10 @@
 //!
 //! "Kernel" says whether the module uses `System`, `Execution`,
 //! `Composition` or `crate::profile`. Units without it are in `top-snes`.
+//! This directory uses only the public kernel API: the family's `System`
+//! methods are the extension traits [`SnesExt`], [`SnesStateExt`],
+//! [`SnesRunExt`], [`SnesInputExt`] and [`SnesDebugExt`], and changes to the
+//! machine go through its owner key.
 //!
 //! ```text
 //! Physical unit                          | Module                                  | Kernel
@@ -41,7 +45,7 @@
 //! Super Game Boy (contains a Game Boy)   | chips::sgb                              | through `crate::gb`
 //! XBAND modem, pass-through slot         | xband                                   | no; moves later
 //! Bus arbitration, wiring, Play path     | machine, play_fast                      | profile hooks
-//! Run loop and `Composition`             | scheduler (only user of `crate::exec`)  | yes
+//! Run loop and `Composition`             | scheduler                               | yes
 //! Savestates, boot, resets               | state                                   | yes
 //! Field and audio presentation           | video                                   | yes
 //! Debugger                               | debug, hw_debug                         | yes
@@ -83,6 +87,10 @@ pub use top_sppu::PpuPortLatches;
 
 #[cfg(test)]
 mod apu_tests;
+#[cfg(test)]
+mod test_machine;
+#[cfg(test)]
+use test_machine::WithMachine;
 #[cfg(test)]
 mod bsx_tests;
 #[cfg(test)]
@@ -144,15 +152,16 @@ pub use chips::sufami_turbo::{
     synthetic_mini_cart as snes_st_synthetic_mini_cart,
 };
 pub use debug::{
-    Beam, Memory, SnesAddressMap, SnesLogicalTarget, SnesMemoryChange, SnesMemoryWrite,
-    SnesMutationError, logical_access,
+    Beam, Memory, SnesAddressMap, SnesDebugExt, SnesInputExt, SnesLogicalTarget, SnesMemoryChange,
+    SnesMemoryWrite, SnesMutationError, logical_access,
 };
 pub use ipl::{BootMode, IplError, IplIdentity, IplRequest, OPEN_IPL};
 pub use machine::{BusBeat, Machine, Scalars};
 pub use scheduler::{
-    DebugObserver, DebugRequest, DebugStop, Resume, SNES_VIDEO_SOURCE, StopOutcome, StopReasons,
+    DebugObserver, DebugRequest, DebugStop, Resume, SNES_VIDEO_SOURCE, SnesRunExt, StopOutcome,
+    StopReasons,
 };
-pub use state::BootError;
+pub use state::{BootError, SnesExt, SnesStateExt};
 pub use sys::Board;
 pub use top_arm::armv3::{Arm60State as St018Registers, ArmInstruction as St018Instruction};
 pub use top_audio::{SnesMixer, SnesSample};
@@ -257,3 +266,14 @@ pub use xband::{
 
 /// Native SNES family marker for [`crate::System`].
 pub struct Snes;
+
+mod owner {
+    /// Capability for changing an SNES machine outside its scheduler.
+    pub struct Key(());
+    pub(super) const KEY: Key = Key(());
+}
+use owner::KEY;
+
+impl crate::MachineOwner for Snes {
+    type Key = owner::Key;
+}

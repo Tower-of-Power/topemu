@@ -1,0 +1,123 @@
+/// Pump both screens as the event loop does.
+fn pump_compare(app: &mut Desktop) {
+    app.refresh_game();
+    app.refresh_compare();
+}
+
+/// Two different games, one on each screen, that have both run a field.
+fn compared(scratch: &Scratch) -> Desktop {
+    let mut app = desktop(&scratch.0.join("config"));
+    let first = write(&scratch.0, "first.bin", &counter(b'A'));
+    let second = write(&scratch.0, "second.bin", &counter(b'B'));
+    app.open(&first).unwrap();
+    app.open_compare(&top_content::Source::file(&second));
+    assert!(app.dialog.is_none());
+    wait_for("a picture on both screens", || {
+        pump_compare(&mut app);
+        game(&mut app).core.runtime.status().slot_ready
+            && app.compare.as_ref().unwrap().running().core.runtime.status().slot_ready
+    });
+    app
+}
+
+fn locked_command(app: &mut Desktop, command: top_ui::shell::CompareCommand) {
+    app.bench_command(command, SlotNumber::default()).unwrap();
+}
+
+/// Locking and unlocking restarts both games where they were. The counter
+/// cartridge adds one to its save at each power-on, so a game that began again
+/// from its save alone would show a second count.
+#[test]
+fn locked_time_keeps_both_games_where_they_were() {
+    use top_ui::shell::CompareCommand as C;
+    let scratch = Scratch::new("locked-time");
+    let mut app = compared(&scratch);
+    let id = game(&mut app).id;
+    let before = game(&mut app).core.runtime.status().cut;
+
+    locked_command(&mut app, C::LockTime(true));
+    assert!(app.dialog.is_none());
+    let model = app.compare_model().unwrap();
+    assert!(model.locked.is_some());
+    assert_ne!(game(&mut app).id, id, "the game runs on another thread");
+    wait_for("both games to go on", || {
+        pump_compare(&mut app);
+        let model = app.compare_model().unwrap();
+        model.sides.iter().all(|side| side.clock.unwrap() > Duration::from_millis(100))
+    });
+    assert!(game(&mut app).core.runtime.status().cut.edge > before.edge);
+
+    locked_command(&mut app, C::LockTime(false));
+    assert!(app.dialog.is_none());
+    assert!(app.compare_model().unwrap().locked.is_none());
+    app.leave_compare().unwrap();
+    app.close().unwrap();
+    for title in *b"AB" {
+        let save = save_of(&scratch.0.join("config"), &counter(title));
+        assert_eq!(fs::read(save).unwrap()[0], 1, "one power-on by its own count");
+    }
+}
+
+/// Holding, advancing, pausing and the slots act on the shared timeline, and
+/// leaving gives screen 1 back alone.
+#[test]
+fn locked_time_controls_reach_both_games() {
+    use top_ui::shell::CompareCommand as C;
+    use top_ui::shell::Screen;
+    let scratch = Scratch::new("locked-controls");
+    let mut app = compared(&scratch);
+    locked_command(&mut app, C::LockTime(true));
+    let locked = |app: &Desktop| app.compare_model().unwrap().locked.unwrap();
+
+    locked_command(&mut app, C::TogglePauseBoth);
+    wait_for("the pause", || {
+        pump_compare(&mut app);
+        locked(&app).paused
+    });
+    locked_command(&mut app, C::Wait(Screen::Two, true));
+    wait_for("screen 2 to wait", || {
+        pump_compare(&mut app);
+        app.compare_model().unwrap().sides[1].waiting
+    });
+    let cuts = |app: &mut Desktop| {
+        let one = game(app).core.runtime.status().cut;
+        (one, app.compare.as_ref().unwrap().running().core.runtime.status().cut)
+    };
+    let (one, two) = cuts(&mut app);
+    locked_command(&mut app, C::AdvanceOnly(Screen::One));
+    wait_for("one field of screen 1", || {
+        pump_compare(&mut app);
+        cuts(&mut app).0 != one
+    });
+    assert_eq!(cuts(&mut app).1, two, "screen 2 stood still");
+    // Advance frame goes on with whoever does not wait.
+    let (one, two) = cuts(&mut app);
+    locked_command(&mut app, C::Wait(Screen::One, true));
+    wait_for("the screens to change places", || {
+        pump_compare(&mut app);
+        let sides = app.compare_model().unwrap().sides;
+        sides[0].waiting && !sides[1].waiting
+    });
+    app.bench_shell_command(ShellCommand::AdvanceFrame).unwrap();
+    wait_for("one field of screen 2", || {
+        pump_compare(&mut app);
+        cuts(&mut app).1 != two
+    });
+    assert_eq!(cuts(&mut app).0, one, "screen 1 stood still");
+    locked_command(&mut app, C::SaveBoth);
+    wait_for("the slot of both games", || {
+        pump_compare(&mut app);
+        locked(&app).slot_saved
+    });
+    locked_command(&mut app, C::Balance(-100));
+    wait_for("the slider", || {
+        pump_compare(&mut app);
+        locked(&app).balance == -100
+    });
+
+    app.close_screen_two().unwrap();
+    assert!(app.compare.is_none());
+    assert!(app.dialog.is_none());
+    assert!(app.game.is_some());
+    app.close().unwrap();
+}

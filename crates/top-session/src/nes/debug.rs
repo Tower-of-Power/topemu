@@ -7,6 +7,7 @@ use alloc::{
     string::String,
     vec::Vec,
 };
+use top_core::nes::prelude::*;
 use top_core::{
     Inspect, Play, RuleMatch, RunOutcome, TableKind,
     nes::{NesChrBankSelect, NesEditError, NesFrameRun, NesMachine, NesMemory, NesMemoryChange},

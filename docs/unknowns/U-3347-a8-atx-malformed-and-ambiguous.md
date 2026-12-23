@@ -2,16 +2,18 @@
 system: a8
 component: "ATX files the layout does not settle"
 question: "What should a reader do with a short record of another type, two sector data chunks or two sector lists in one track, or more than 65,535 sector copies?"
-impact: low
-impact_note: "malformed images only"
-filed_from: "[media module](../../crates/top-sio/src/media.rs) (issue #1826)"
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
+filed_from: "media module (issue #1826)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3347 — ATX files the layout does not settle
 
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
+
 - System — `a8`
 - Impact — low — malformed images only
-- Source keys and contract — [ATX parser](../../crates/top-sio/src/media/atx.rs)
+- Source keys and contract — ATX parser
 
 ## Question
 

@@ -3,6 +3,7 @@
 #![deny(unsafe_code)]
 pub mod achievements;
 mod audio;
+pub mod bench;
 pub use audio::editor as editor_audio;
 pub use audio::gba_gsf;
 pub use audio::neogeo_soundtrack;
@@ -52,7 +53,7 @@ pub mod x32cd;
 pub use achievements::AchievementHook;
 pub use audio::{
     AudioBand, AudioBufferTarget, AudioConfig, AudioDevice, AudioFamily, AudioMonitor, AudioOutput,
-    AudioStatus, AudioTargetFallback, MasterVolume, NullAudioDevice, StereoFrame,
+    AudioStatus, AudioTargetFallback, Balance, MasterVolume, NullAudioDevice, SeatMix, StereoFrame,
 };
 pub use clock::{Clock, MonotonicClock};
 pub use content::{PceLaunchOptions, PceLiveOptions, PreparedPce};
@@ -539,6 +540,10 @@ pub struct RuntimeOptions {
     /// Optional pure-Rust `RetroAchievements` hook invoked on confirmed frame
     /// cuts, idle ticks, resets, media swaps, and pause rate-limit queries.
     pub achievement_hook: Option<Box<dyn AchievementHook>>,
+    /// Put the session on a bench instead of a thread of its own. The
+    /// [`Runtime`] is then the handle of that seat. See [`bench`] for what a
+    /// seat leaves to the bench.
+    pub bench: Option<bench::Place>,
 }
 
 impl Default for RuntimeOptions {
@@ -551,6 +556,23 @@ impl Default for RuntimeOptions {
             meganet_server: None,
             frame_wake: None,
             achievement_hook: None,
+            bench: None,
+        }
+    }
+}
+
+/// The thread that runs a session.
+enum Host {
+    Core(thread::JoinHandle<io::Result<()>>),
+    /// The thread of a bench, and how closing this seat went.
+    Bench(thread::Thread, mpsc::Receiver<io::Result<()>>),
+}
+
+impl Host {
+    fn unpark(&self) {
+        match self {
+            Self::Core(core) => core.thread().unpark(),
+            Self::Bench(bench, _) => bench.unpark(),
         }
     }
 }
@@ -561,7 +583,7 @@ pub struct Runtime {
     events: EventReceiver,
     status: Arc<Mutex<Status>>,
     pause: Option<PauseHandle>,
-    core: Option<thread::JoinHandle<io::Result<()>>>,
+    core: Option<Host>,
 }
 
 impl Runtime {
@@ -877,11 +899,11 @@ impl Runtime {
             meganet_server,
             frame_wake,
             achievement_hook,
+            bench,
         } = options;
         audio.validate()?;
         let (commands, inbox) = mpsc::channel();
         let (outbox, events) = events::channel();
-        let (starting, ready) = mpsc::sync_channel(0);
         let (video, frames) = video::frames_with_wake(frame_wake);
         let status = Arc::new(Mutex::new(Status::default()));
         let endpoints = driver::Endpoints {
@@ -894,6 +916,19 @@ impl Runtime {
             meganet_server,
             achievement_hook,
         };
+        if let Some(place) = bench {
+            let (bench, closed) = place.install((save_path, auxiliary), create, endpoints)?;
+            let runtime = Self {
+                audio_monitor: AudioMonitor::detached(),
+                commands,
+                events,
+                status,
+                pause: None,
+                core: Some(Host::Bench(bench, closed)),
+            };
+            return Ok((runtime, frames));
+        }
+        let (starting, ready) = mpsc::sync_channel(0);
         let core = thread::Builder::new()
             .name("top-core".into())
             // A four-seat link composition builds its state by value; the
@@ -931,7 +966,7 @@ impl Runtime {
                 events,
                 status,
                 pause,
-                core: Some(core),
+                core: Some(Host::Core(core)),
             },
             frames,
         ))
@@ -984,7 +1019,7 @@ impl Runtime {
             .send(message)
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "core thread disconnected"))?;
         if let Some(core) = &self.core {
-            core.thread().unpark();
+            core.unpark();
         }
         Ok(())
     }
@@ -1029,7 +1064,7 @@ impl Runtime {
             })))
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "core thread disconnected"))?;
         if let Some(core) = &self.core {
-            core.thread().unpark();
+            core.unpark();
         }
         Ok(receiver)
     }
@@ -1257,8 +1292,13 @@ impl Runtime {
         };
         let _ = self.commands.send(Message::Shutdown);
         self.events.close();
-        core.thread().unpark();
-        core.join().map_err(|payload| panicked(&*payload))?
+        core.unpark();
+        match core {
+            Host::Core(core) => core.join().map_err(|payload| panicked(&*payload))?,
+            Host::Bench(_, closed) => closed
+                .recv()
+                .map_err(|_| io::Error::other("the bench thread is gone"))?,
+        }
     }
 }
 

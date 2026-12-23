@@ -34,6 +34,13 @@
 //! assembly uses the kernel to advance all seats on the same timeline and
 //! preserve tie order and recovery across cuts.
 //!
+//! The standalone assembly uses only the public kernel API. `System<Lynx>`
+//! belongs to the kernel, so its methods are the traits declared in `ext`:
+//! `LynxExt` (implemented in `board`), `LynxRunExt` and `LynxDebugExt`
+//! (`system`) and `LynxStateExt` (`state`). Changes to a running machine go
+//! through `System::access` with the family's owner key. The linked assembly
+//! in `link.rs` still uses crate-private kernel items.
+//!
 //! ## Register / port / signal map
 //!
 //! The map lists board-facing fields. R and W indicate the documented CPU
@@ -339,6 +346,7 @@ pub mod link;
 
 mod board;
 mod debug;
+mod ext;
 mod mutation;
 mod state;
 mod system;
@@ -356,6 +364,7 @@ pub use debug::{
     LYNX_APPLY_UART_TICK, LynxCartDebugView, LynxCpuDebugView, LynxMapDebugView, LynxMappedTarget,
     LynxMixerDebugView, lynx_event_trace, lynx_guest_trace, lynx_scb_trace,
 };
+pub use ext::{LynxDebugExt, LynxExt, LynxRunExt, LynxStateExt};
 pub use mutation::{
     DebugPokeError as LynxDebugPokeError, DebugRegister as LynxDebugRegister, LynxMemoryChange,
     LynxMemorySpace, LynxMemoryWrite, LynxMutationError, LynxRegisterChange,
@@ -373,10 +382,27 @@ pub use video::{
     LYNX_VIDEO_SPANS_CAP, LYNX_WIDTH, LynxRetain, LynxVideoArena, lynx_gbr_pixel,
 };
 
+mod owner {
+    /// Proves that a caller belongs to the Atari Lynx assembly.
+    pub struct Key(());
+    pub(super) const KEY: Key = Key(());
+}
+
+impl crate::MachineOwner for Lynx {
+    type Key = owner::Key;
+}
+
+/// The extension traits of `System<Lynx>`, for a glob import.
+pub mod prelude {
+    pub use super::{LynxDebugExt, LynxExt, LynxRunExt, LynxStateExt};
+}
+
 #[cfg(test)]
 mod audio_tests;
 #[cfg(test)]
 mod cart_tests;
+#[cfg(test)]
+mod ownership_tests;
 #[cfg(test)]
 mod suzy_tests;
 #[cfg(test)]

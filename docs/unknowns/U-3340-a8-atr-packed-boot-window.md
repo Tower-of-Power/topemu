@@ -2,15 +2,17 @@
 system: a8
 component: "Packed double-density boot sectors in ATR"
 question: "Which byte windows identify an ATR whose three boot sectors are stored back to back?"
-impact: low
-impact_note: "a few badly built 256-byte ATR images"
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3340 — Packed double-density boot sectors in ATR
 
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
+
 - System — `a8`
 - Impact — low — a few badly built 256-byte ATR images
-- Source keys and contract — [media module](../../crates/top-sio/src/media.rs)
+- Source keys and contract — media module
 
 ## Question
 

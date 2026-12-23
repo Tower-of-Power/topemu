@@ -9,7 +9,10 @@ use top_antic::{PmDelivery, SlotStart};
 use top_bus::{
     CycleKind, Observer, ProbeEvent,
     a5200::{Detail, Interrupt, Owner},
-    av::{Aperture, FieldCut, FieldInfo, FrameSink, Parity, PixelCode, VideoStandard},
+    av::{
+        Aperture, Field, FieldCut, FieldInfo, FieldWriter, FrameSink, Parity, PixelCode,
+        VideoStandard,
+    },
 };
 use top_gtia::{ColourClock, Gtia, Resolved};
 use top_pokey::Pokey;
@@ -20,15 +23,14 @@ use super::board::{Select, select};
 use super::controller::since_input_clock;
 use super::debug::{A5200Observe, ProbePhase, owner};
 use super::output::A5200ArmedOutput;
+use super::owner::KEY;
 use super::state::{Scalars, SlotPhase};
-use super::{A5200, COLOUR_TICKS, DOMAIN, LINE_TICKS, Machine, SLOT_TICKS};
+use super::{A5200, A5200RunExt, COLOUR_TICKS, DOMAIN, LINE_TICKS, Machine, SLOT_TICKS};
 use crate::{
-    Exec, Inspect, Rewind, RuleMatch, RunOutcome, System, TableKind,
+    Composition, Exec, Execution, Inspect, Resource, ResourceTable, ResumeSet, Rewind, RuleMatch,
+    RunOutcome, StateError, System, TableKind,
     atari8_bus::{self, Board, Output, Phase},
-    exec::{
-        Composition, DebugHistory, Execution, Hit, Pass, Resource, ResourceTable, RunMark, flatten,
-        site_order, take_ties,
-    },
+    run::{Hit, Pass, Receipts, RunMark, flatten, site_order, take_ties},
 };
 
 pub(super) const SALLY: u8 = 0;
@@ -545,19 +547,15 @@ pub struct A5200Field {
     start_cut: Option<FieldCut>,
 }
 
-impl System<A5200> {
-    /// SALLY's pending bus effect, when the opening edge already granted it.
-    #[must_use]
-    pub fn a5200_cpu_access(&self) -> Option<(u16, CycleKind)> {
-        let (request, _, timing) = self.machine.sys.cpu.in_flight()?;
+impl A5200RunExt for System<A5200> {
+    fn a5200_cpu_access(&self) -> Option<(u16, CycleKind)> {
+        let (request, _, timing) = self.machine().cpu.in_flight()?;
         timing.effect.filter(|&effect| effect >= self.cut().edge)?;
         Some((request.pin_address, cycle_kind(request)))
     }
 
-    /// Beam coordinate containing the current exclusive cut.
-    #[must_use]
-    pub fn a5200_beam(&self) -> Beam {
-        let machine = &self.machine.sys;
+    fn a5200_beam(&self) -> Beam {
+        let machine = self.machine();
         let beam = machine.antic.beam();
         let next = machine.board.next_half;
         let opening = next - next % SLOT_TICKS;
@@ -568,11 +566,9 @@ impl System<A5200> {
         }
     }
 
-    /// Predict the next exclusive (248,0) cut from the current beam.
-    #[must_use]
-    pub fn a5200_predict_field(&self) -> Option<A5200Field> {
+    fn a5200_predict_field(&self) -> Option<A5200Field> {
         let start = self.cut();
-        let machine = &self.machine.sys;
+        let machine = self.machine();
         let next = machine.board.next_half;
         let beam = machine.antic.beam();
         let opening = next - next % SLOT_TICKS;
@@ -607,10 +603,8 @@ impl System<A5200> {
         })
     }
 
-    /// Report alignment against the retained prediction after reaching its target.
-    #[must_use]
-    pub fn a5200_field_info(&self, field: A5200Field) -> Option<FieldInfo> {
-        let machine = &self.machine.sys;
+    fn a5200_field_info(&self, field: A5200Field) -> Option<FieldInfo> {
+        let machine = self.machine();
         (self.cut() == field.target).then_some(FieldInfo {
             index: field.index,
             complete: machine.board.retime == field.retime
@@ -628,9 +622,7 @@ impl System<A5200> {
         })
     }
 
-    /// Advance to an exclusive target and deliver native video and canonical PCM.
-    /// Append to the same sink across sub-intervals of a retained field.
-    pub fn run_a5200_with_output<X: Exec>(
+    fn run_a5200_with_output<X: Exec>(
         &mut self,
         exec: &mut X,
         target: Time,
@@ -641,55 +633,46 @@ impl System<A5200> {
         X::Obs: Rewind,
     {
         let from = self.cut();
-        if A5200::reference_bounds(&self.machine.sys, from, target).is_none() {
+        if A5200::reference_bounds(self.machine(), from, target).is_none() {
             return RunOutcome::InvalidTarget;
         }
         if exec.stopping() {
             return RunOutcome::InvalidPolicy;
         }
         if let Err(error) = self
-            .machine
+            .state()
             .canonical()
-            .and_then(|()| recovery.check(&self.machine))
+            .and_then(|()| recovery.check(self.state()))
         {
             return RunOutcome::StateError(error);
         }
         if from == target {
             return RunOutcome::Reached(from);
         }
-        self.machine.begin_provisional();
+        let mut access = self.access(&KEY);
+        let mut provisional = access.begin_pass();
         let mut run = Execution::new_reference(exec, target, &TABLE);
-        run.from = from.edge;
         atari8_bus::run_output(
-            &mut self.machine.sys,
+            provisional.machine_mut(),
             &mut run,
             output as &mut dyn FrameSink,
         );
-        let cut = Time::md(run.stop_at);
-        self.machine.set_cut(cut);
+        let cut = Time::md(run.stop_at());
+        provisional.commit(cut);
         RunOutcome::Reached(cut)
     }
 
-    /// Restore the pending receipt waivers from a same-instance session
-    /// checkpoint after restoring its machine and observer journal.
-    pub fn a5200_restore_inspect_resume<O: Observer>(
+    fn a5200_restore_inspect_resume<O: Observer>(
         &self,
         inspect: &mut Inspect<O>,
-        resume: &crate::ResumeSet,
+        resume: &ResumeSet,
     ) {
         inspect.invalidate_history();
         inspect.resume.clone_from(resume);
-        inspect.history = Some(DebugHistory {
-            instance: self.machine.instance(),
-            epoch: self.debug_epoch,
-            admissions: self.debug_admissions,
-            cut: self.cut(),
-        });
+        inspect.accept_history(self.history_stamp(), false);
     }
 
-    /// Run with exclusive debugger stops and reusable rollback slots.
-    /// Pass the resulting cut back unchanged when resuming a retained field.
-    pub fn run_a5200_stoppable<O, R>(
+    fn run_a5200_stoppable<O, R>(
         &mut self,
         inspect: &mut Inspect<O>,
         target: Time,
@@ -702,8 +685,7 @@ impl System<A5200> {
         self.run_a5200_stoppable_with_output(inspect, target, recovery, endpoint, &mut ())
     }
 
-    /// Deliver only the retained prefix of a stop or replay pass.
-    pub fn run_a5200_stoppable_with_output<O, R>(
+    fn run_a5200_stoppable_with_output<O, R>(
         &mut self,
         inspect: &mut Inspect<O>,
         target: Time,
@@ -714,12 +696,10 @@ impl System<A5200> {
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
-        self.a5200_stoppable(inspect, target, recovery, endpoint, output, None)
+        stoppable(self, inspect, target, recovery, endpoint, output, None)
     }
 
-    /// Retain the first pass when its last completed phase precedes the cut.
-    /// The caller lends reusable storage for the unpublished output suffix.
-    pub fn run_a5200_staged<O, R>(
+    fn run_a5200_staged<O, R>(
         &mut self,
         inspect: &mut Inspect<O>,
         target: Time,
@@ -731,154 +711,172 @@ impl System<A5200> {
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
-        self.a5200_stoppable(inspect, target, recovery, endpoint, output, Some(staging))
+        stoppable(
+            self,
+            inspect,
+            target,
+            recovery,
+            endpoint,
+            output,
+            Some(staging),
+        )
     }
 
-    fn a5200_stoppable<O, R>(
-        &mut self,
-        inspect: &mut Inspect<O>,
-        target: Time,
-        recovery: &mut Slot<Machine>,
-        endpoint: &mut Slot<Machine>,
-        output: &mut dyn FrameSink,
-        mut staging: Option<&mut A5200ArmedOutput>,
-    ) -> RunOutcome<R>
-    where
-        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    fn a5200_finish_field<'a>(
+        &self,
+        field: A5200Field,
+        writer: FieldWriter<'a>,
+    ) -> Option<Field<'a>> {
+        super::video::finish_field(self, field, writer)
+    }
+}
+
+/// The three stoppable entries. The board keeps its own loop over the public
+/// run primitives instead of `run::run_stoppable`: staged output can retain
+/// the armed pass without a replay, output without staging always replays, and
+/// the equal-cut probe runs only when a board edge or input falls on the cut.
+fn stoppable<O, R>(
+    system: &mut System<A5200>,
+    inspect: &mut Inspect<O>,
+    target: Time,
+    recovery: &mut Slot<Machine>,
+    endpoint: &mut Slot<Machine>,
+    output: &mut dyn FrameSink,
+    mut staging: Option<&mut A5200ArmedOutput>,
+) -> RunOutcome<R>
+where
+    O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+{
+    let from = system.cut();
+    if A5200::reference_bounds(system.machine(), from, target).is_none() {
+        return RunOutcome::InvalidTarget;
+    }
+    if !inspect.stopping {
+        return RunOutcome::InvalidPolicy;
+    }
+    if from == target {
+        return RunOutcome::Reached(from);
+    }
+    if let Err(error) = endpoint
+        .check(system.state())
+        .and_then(|()| system.save(recovery))
     {
-        let from = self.cut();
-        if A5200::reference_bounds(&self.machine.sys, from, target).is_none() {
-            return RunOutcome::InvalidTarget;
-        }
-        if !inspect.stopping {
-            return RunOutcome::InvalidPolicy;
-        }
-        if from == target {
-            return RunOutcome::Reached(from);
-        }
-        if let Err(error) = endpoint
-            .check(&self.machine)
-            .and_then(|()| self.save(recovery))
-        {
+        return RunOutcome::StateError(error);
+    }
+    inspect.prepare_history(system.history_stamp(), |a, b| a == b);
+    let entry = RunMark::take(inspect);
+    let pixels = output.wants_pixels();
+    let discovery = if let Some(stage) = staging.as_deref_mut() {
+        stage.begin(pixels);
+        run_pass(system, inspect, Pass::Armed, from, target, stage)
+    } else {
+        run_pass(system, inspect, Pass::Armed, from, target, &mut ())
+    };
+    let cut = discovery.cut;
+    let mut ties = discovery.ties;
+    let keep = staging.is_some() && discovery.through.is_none_or(|at| at < cut.edge);
+    if !keep {
+        entry.restore(inspect);
+        if let Err(error) = system.access(&KEY).restore_recovery(recovery) {
             return RunOutcome::StateError(error);
         }
-        if let Some(history) = inspect.history {
-            if history.instance != self.machine.instance()
-                || history.epoch != self.debug_epoch
-                || history.cut != from
-            {
-                inspect.invalidate_history();
-            } else if history.admissions != self.debug_admissions {
-                inspect.resume.clear();
-            }
-        }
-        let entry = RunMark::take(inspect);
-        let pixels = output.wants_pixels();
-        let discovery = if let Some(stage) = staging.as_deref_mut() {
+        let sink = if let Some(stage) = staging.as_deref_mut() {
             stage.begin(pixels);
-            self.a5200_pass(inspect, Pass::Armed, from, target, stage)
+            stage as &mut dyn FrameSink
         } else {
-            self.a5200_pass(inspect, Pass::Armed, from, target, &mut ())
+            &mut *output
         };
-        let cut = discovery.cut;
-        let mut ties = discovery.ties;
-        let keep = staging.is_some() && discovery.through.is_none_or(|at| at < cut.edge);
-        if !keep {
-            entry.restore(inspect);
-            if let Err(error) = top_state::load(&mut self.machine, recovery) {
-                return RunOutcome::StateError(error);
-            }
-            let sink = if let Some(stage) = staging.as_deref_mut() {
-                stage.begin(pixels);
-                stage as &mut dyn FrameSink
-            } else {
-                &mut *output
-            };
-            let retained = self.a5200_pass(inspect, Pass::Retain, from, cut, sink);
-            ties.extend(retained.ties);
-        }
-        self.machine.set_cut(cut);
-        let board = &self.machine.sys.board;
-        if board.next_half.min(board.next_input()) == cut.edge
-            && cut.edge < u64::MAX - SLOT_TICKS
-            && let Err(error) = self.a5200_frontier(inspect, cut, endpoint, &mut ties)
-        {
-            entry.restore(inspect);
-            return RunOutcome::StateError(
-                top_state::load(&mut self.machine, recovery)
-                    .err()
-                    .unwrap_or(error),
-            );
-        }
-        if let Some(stage) = staging {
-            stage.publish(output);
-        }
-        inspect.history = Some(DebugHistory {
-            instance: self.machine.instance(),
-            epoch: self.debug_epoch,
-            admissions: self.debug_admissions,
-            cut,
-        });
-        if from != cut {
-            inspect.resume.clear();
-        }
-        let mut stops = flatten(ties, |_| None);
-        stops.sort_by_key(|s| (s.at.edge, site_order(s.site), s.occurrence, s.rule_id));
-        stops.dedup_by_key(|s| (s.at, s.site, s.occurrence, s.rule_id));
-        if stops.is_empty() {
-            RunOutcome::Reached(cut)
-        } else {
-            RunOutcome::Stopped { cut, stops }
-        }
+        let retained = run_pass(system, inspect, Pass::Retain, from, cut, sink);
+        ties.extend(retained.ties);
     }
-
-    fn a5200_frontier<O, R>(
-        &mut self,
-        inspect: &mut Inspect<O>,
-        cut: Time,
-        endpoint: &mut Slot<Machine>,
-        ties: &mut Vec<Hit<Vec<RuleMatch<R>>>>,
-    ) -> Result<(), crate::StateError>
-    where
-        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    // Publish the prefix that the retained pass left provisional.
+    system.access(&KEY).begin_pass().commit(cut);
+    let board = &system.machine().board;
+    if board.next_half.min(board.next_input()) == cut.edge
+        && cut.edge < u64::MAX - SLOT_TICKS
+        && let Err(error) = frontier(system, inspect, cut, endpoint, &mut ties)
     {
-        top_state::save(&mut self.machine, endpoint)?;
-        let mark = RunMark::take(inspect);
-        let frontier = self.a5200_pass(inspect, Pass::Ties, cut, Time::md(cut.edge + 1), &mut ());
-        ties.extend(frontier.ties);
-        mark.restore(inspect);
-        top_state::load(&mut self.machine, endpoint)
+        entry.restore(inspect);
+        return RunOutcome::StateError(
+            system
+                .access(&KEY)
+                .restore_recovery(recovery)
+                .err()
+                .unwrap_or(error),
+        );
     }
+    if let Some(stage) = staging {
+        stage.publish(output);
+    }
+    inspect.accept_history(system.history_stamp(), from != cut);
+    let mut stops = flatten(ties, |_| None);
+    stops.sort_by_key(|s| (s.at.edge, site_order(s.site), s.occurrence, s.rule_id));
+    stops.dedup_by_key(|s| (s.at, s.site, s.occurrence, s.rule_id));
+    if stops.is_empty() {
+        RunOutcome::Reached(cut)
+    } else {
+        RunOutcome::Stopped { cut, stops }
+    }
+}
 
-    fn a5200_pass<O, R>(
-        &mut self,
-        inspect: &mut Inspect<O>,
-        pass: Pass,
-        from: Time,
-        target: Time,
-        output: &mut dyn FrameSink,
-    ) -> A5200Pass<R>
-    where
-        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
-    {
-        self.machine.begin_provisional();
-        let mut run = Execution::new_reference(inspect, target, &TABLE);
-        run.pass = pass;
-        run.from = from.edge;
-        run.with_matches();
-        atari8_bus::run_output(&mut self.machine.sys, &mut run, output);
-        let edge = if pass == Pass::Ties {
-            from.edge
-        } else {
-            run.stop_at
-        };
-        let mut ties = Vec::new();
-        take_ties(&mut run.requests, edge, &mut ties);
-        A5200Pass {
-            cut: Time::md(edge),
-            through: run.through,
-            ties,
-        }
+fn frontier<O, R>(
+    system: &mut System<A5200>,
+    inspect: &mut Inspect<O>,
+    cut: Time,
+    endpoint: &mut Slot<Machine>,
+    ties: &mut Vec<Hit<Vec<RuleMatch<R>>>>,
+) -> Result<(), StateError>
+where
+    O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+{
+    system.save(endpoint)?;
+    let mark = RunMark::take(inspect);
+    let frontier = run_pass(
+        system,
+        inspect,
+        Pass::Ties,
+        cut,
+        Time::md(cut.edge + 1),
+        &mut (),
+    );
+    ties.extend(frontier.ties);
+    mark.restore(inspect);
+    system.access(&KEY).restore_recovery(endpoint)
+}
+
+/// Run one pass and leave the machine provisional at its bound.
+fn run_pass<O, R>(
+    system: &mut System<A5200>,
+    inspect: &mut Inspect<O>,
+    pass: Pass,
+    from: Time,
+    target: Time,
+    output: &mut dyn FrameSink,
+) -> A5200Pass<R>
+where
+    O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+{
+    let mut access = system.access(&KEY);
+    let mut provisional = access.begin_pass();
+    // This board announces no boundary past a pass, so it holds no receipts.
+    let mut run = Execution::new_reference(inspect, target, &TABLE).with_observer_matches(
+        from.edge,
+        pass,
+        &Receipts::new(),
+    );
+    atari8_bus::run_output(provisional.machine_mut(), &mut run, output);
+    let mut report = run.finish();
+    let edge = if pass == Pass::Ties {
+        from.edge
+    } else {
+        report.stop_at
+    };
+    let mut ties = Vec::new();
+    take_ties(&mut report.hits, edge, &mut ties);
+    A5200Pass {
+        cut: Time::md(edge),
+        through: report.through,
+        ties,
     }
 }
 

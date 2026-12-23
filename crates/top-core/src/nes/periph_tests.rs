@@ -17,6 +17,7 @@ use super::{
     NesHostEvent, NesHostEventError, NesPortDevice, ScriptedDmcEvent, ScriptedDmcRequester,
     VAUS_MAX_POS, VAUS_MIN_POS, dma::sample_joy_port_no_shift, four_score_turbo_half_period_ticks,
 };
+use super::{prelude::*, tests::tamper};
 use crate::{Play, RunOutcome, System};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
@@ -106,7 +107,7 @@ fn four_score_4p_serial_and_atomic_attach_detach() {
 
     // Verify 4P serial reports directly via JoyPortsState at cut2.
     let profile = NesConsoleProfile::Nes001;
-    let mut joy = sys.machine.sys.joy;
+    let mut joy = sys.machine().joy;
     joy.write_4016(1);
     joy.commit_out_on_put(profile);
     joy.write_4016(0);
@@ -219,7 +220,7 @@ fn hori_4_players_on_famicom_and_av_famicom_keeps_console_d0_independent() {
         let _ = run_to_frame_cut(&mut sys);
         assert_eq!(sys.nes_expansion_device(), NesExpansionDevice::Hori4Players);
 
-        let mut joy = sys.machine.sys.joy;
+        let mut joy = sys.machine().joy;
         joy.write_4016(1);
         joy.commit_out_on_put(profile);
         joy.write_4016(0);
@@ -371,7 +372,7 @@ fn rf_famicom_microphone_cadence_direct_level_pad2_mask_and_non_rf_refusal() {
         .unwrap();
     for _ in 0..6 {
         let _ = run_to_frame_cut(&mut rf);
-        let frame = rf.machine.sys.ppu.state.frame_count;
+        let frame = rf.machine().ppu.state.frame_count;
         let expected_d2 = if frame % 3 == 0 { 0x04 } else { 0x00 };
         assert_eq!(
             rf.peek_cpu(0x4016) & 0x04,
@@ -637,16 +638,18 @@ fn dpcm_dma_oe_interaction_shifts_serial_and_mouse_sensitivity_but_not_parallel_
     let mut base = System::<Nes>::nes_power_on(NesConfig::ntsc(), &pp_rom, INSTANCE).unwrap();
     let mut with_dmc = System::<Nes>::nes_power_on(NesConfig::ntsc(), &pp_rom, INSTANCE).unwrap();
     for sys in [&mut base, &mut with_dmc] {
-        sys.machine.sys.joy.attach_port(
-            1,
-            NesPortDevice::PowerPadSideB,
-            0,
-            NesConsoleProfile::Nes001,
-        );
-        sys.machine
-            .sys
-            .joy
-            .set_power_pad(1, (1 << 1) | (1 << 0) | (1 << 3) | (1 << 2));
+        tamper(sys, |m| {
+            m.joy.attach_port(
+                1,
+                NesPortDevice::PowerPadSideB,
+                0,
+                NesConsoleProfile::Nes001,
+            );
+        });
+        tamper(sys, |m| {
+            m.joy
+                .set_power_pad(1, (1 << 1) | (1 << 0) | (1 << 3) | (1 << 2));
+        });
     }
     // Schedule a DMC reload to hit right on the first LDA $4017 read (m2_cycle 22).
     with_dmc.attach_scripted_dmc(ScriptedDmcRequester::from_slice(&[
@@ -654,8 +657,8 @@ fn dpcm_dma_oe_interaction_shifts_serial_and_mouse_sensitivity_but_not_parallel_
     ]));
     run_to(&mut base, Time::nes(24 * 60));
     run_to(&mut with_dmc, Time::nes(24 * 60));
-    assert_eq!(base.machine.sys.joy.power_pads[1].shifts_done, 2);
-    assert_eq!(with_dmc.machine.sys.joy.power_pads[1].shifts_done, 3);
+    assert_eq!(base.machine().joy.power_pads[1].shifts_done, 2);
+    assert_eq!(with_dmc.machine().joy.power_pads[1].shifts_done, 3);
 
     // 2. SNES Mouse with OUT0 high: colliding DMC DMA extra /OE1 advances sensitivity an extra step.
     let mouse_code: &[u8] = &[
@@ -669,18 +672,18 @@ fn dpcm_dma_oe_interaction_shifts_serial_and_mouse_sensitivity_but_not_parallel_
     let mut m_base = System::<Nes>::nes_power_on(NesConfig::ntsc(), &mouse_rom, INSTANCE).unwrap();
     let mut m_dmc = System::<Nes>::nes_power_on(NesConfig::ntsc(), &mouse_rom, INSTANCE).unwrap();
     for sys in [&mut m_base, &mut m_dmc] {
-        sys.machine
-            .sys
-            .joy
-            .attach_port(0, NesPortDevice::SnesMouse, 0, NesConsoleProfile::Nes001);
+        tamper(sys, |m| {
+            m.joy
+                .attach_port(0, NesPortDevice::SnesMouse, 0, NesConsoleProfile::Nes001);
+        });
     }
     m_dmc.attach_scripted_dmc(ScriptedDmcRequester::from_slice(&[
         ScriptedDmcEvent::reload(16, 0xc000),
     ]));
     run_to(&mut m_base, Time::nes(24 * 40));
     run_to(&mut m_dmc, Time::nes(24 * 40));
-    assert_eq!(m_base.machine.sys.joy.mice[0].sensitivity, 1);
-    assert_eq!(m_dmc.machine.sys.joy.mice[0].sensitivity, 2);
+    assert_eq!(m_base.machine().joy.mice[0].sensitivity, 1);
+    assert_eq!(m_dmc.machine().joy.mice[0].sensitivity, 2);
 
     // 3. Family Trainer parallel columns have no read-triggered shift even under repeated DMA reads.
     let ft_code: &[u8] = &[
@@ -699,12 +702,14 @@ fn dpcm_dma_oe_interaction_shifts_serial_and_mouse_sensitivity_but_not_parallel_
         INSTANCE,
     )
     .unwrap();
-    ft.machine.sys.joy.attach_expansion(
-        NesExpansionDevice::FamilyTrainerSideB,
-        0,
-        NesConsoleProfile::FamicomRf,
-    );
-    ft.machine.sys.joy.set_family_trainer(1 << 0); // pos 1 -> D4 low -> $0E
+    tamper(&mut ft, |m| {
+        m.joy.attach_expansion(
+            NesExpansionDevice::FamilyTrainerSideB,
+            0,
+            NesConsoleProfile::FamicomRf,
+        );
+    });
+    tamper(&mut ft, |m| m.joy.set_family_trainer(1 << 0)); // pos 1 -> D4 low -> $0E
     ft.attach_scripted_dmc(ScriptedDmcRequester::from_slice(&[
         ScriptedDmcEvent::reload(16, 0xc000),
     ]));
@@ -781,7 +786,7 @@ fn nes_peripherals_file_and_positional_savestate_round_trip() {
     );
 
     // Validate rejects inconsistent Four Score half-attachment.
-    let mut bad = sys.machine.sys.joy;
+    let mut bad = sys.machine().joy;
     bad.port_devices = [NesPortDevice::FourScore, NesPortDevice::StandardPad];
     assert!(bad.validate(NesConsoleProfile::AvFamicom).is_err());
     // Validate rejects non-cold Four Score state when detached.

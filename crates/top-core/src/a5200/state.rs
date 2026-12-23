@@ -20,11 +20,12 @@ use top_time::Time;
 use super::board::{DRAM, NTSC_SYNC};
 use super::controller::{Device, PotDrive};
 use super::gtia::NTSC_GTIA;
+use super::owner::KEY;
 use super::run::{TABLE, previous};
 use super::video::GtiaVideoState;
 use super::{
-    A5200, BEHAVIOUR_EPOCH, COLOUR_TICKS, Config, DOMAIN, Error, FirmwareRole, Input, MACHINE_TAG,
-    Machine, POSITIONAL_REVISION, SLOT_TICKS, TICKS_PER_SECOND, TIE_REVISION,
+    A5200, A5200StateExt, BEHAVIOUR_EPOCH, COLOUR_TICKS, Config, DOMAIN, Error, FirmwareRole,
+    Input, MACHINE_TAG, Machine, POSITIONAL_REVISION, SLOT_TICKS, TICKS_PER_SECOND, TIE_REVISION,
 };
 use crate::System;
 
@@ -272,22 +273,25 @@ pub(super) struct BoardState {
 }
 
 impl BoardState {
-    pub(super) const COLD: Self = Self {
-        next_half: 0,
-        cpu_bus: 0,
-        shared_bus: 0,
-        held_read: None,
-        phase: SlotPhase::Closed,
-        reset_pending: false,
-        reset_held: false,
-        pads: [Pad::EMPTY; 4],
-        consol: None,
-        queue_len: 0,
-        queue: [StampedInput::VACANT; QUEUE as usize],
-        fields: 0,
-        retime: 0,
-        drive: PotDrive::OFF,
-    };
+    /// Cold board latches with `bus` left on both data buses.
+    pub(super) const fn power_on(bus: u8) -> Self {
+        Self {
+            next_half: 0,
+            cpu_bus: bus,
+            shared_bus: bus,
+            held_read: None,
+            phase: SlotPhase::Closed,
+            reset_pending: false,
+            reset_held: false,
+            pads: [Pad::EMPTY; 4],
+            consol: None,
+            queue_len: 0,
+            queue: [StampedInput::VACANT; QUEUE as usize],
+            fields: 0,
+            retime: 0,
+            drive: PotDrive::OFF,
+        }
+    }
 
     pub(super) fn push_input(&mut self, event: StampedInput) -> Result<(), Error> {
         let len = usize::from(self.queue_len);
@@ -610,54 +614,42 @@ pub struct A5200FileTools {
     pub bound: usize,
 }
 
-impl System<A5200> {
-    /// SHA-256 of the monitor mapped at cold entry.
-    #[must_use]
-    pub const fn a5200_bios_sha256(&self) -> [u8; 32] {
-        self.machine.sys.params.media[0].hash
+impl A5200StateExt for System<A5200> {
+    fn a5200_bios_sha256(&self) -> [u8; 32] {
+        self.machine().params.media[0].hash
     }
 
-    #[must_use]
-    pub const fn a5200_fingerprint(&self) -> [u8; 16] {
-        self.machine.identity_fingerprint()
+    fn a5200_fingerprint(&self) -> [u8; 16] {
+        self.state().identity_fingerprint()
     }
 
-    #[must_use]
-    pub const fn a5200_positional_len(&self) -> usize {
-        top_state::size_bound(&self.machine)
+    fn a5200_positional_len(&self) -> usize {
+        top_state::size_bound(self.state())
     }
 
-    /// # Errors
-    /// Refuses a provisional cut or a short buffer.
-    pub fn a5200_encode(
+    fn a5200_encode(
         &self,
         out: &mut [u8],
         scratch: &mut Scratch<Machine>,
     ) -> Result<(), StateError> {
-        top_state::encode(&self.machine, Form::Positional, out, scratch)
+        top_state::encode(self.state(), Form::Positional, out, scratch)
     }
 
-    /// # Errors
-    /// Refuses malformed or incompatible snapshots before changing the board.
-    pub fn a5200_decode(
+    fn a5200_decode(
         &mut self,
         input: &[u8],
         scratch: &mut Scratch<Machine>,
     ) -> Result<(), StateError> {
-        top_state::decode(&mut self.machine, Form::Positional, input, scratch)?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+        self.access(&KEY)
+            .replace_state(|machine| top_state::decode(machine, Form::Positional, input, scratch))
     }
 
-    /// # Errors
-    /// Refuses an unregistered layout or an unrepresentable state size.
-    pub fn a5200_file_tools(&self) -> Result<A5200FileTools, FileError> {
+    fn a5200_file_tools(&self) -> Result<A5200FileTools, FileError> {
         let mut scratch = self.state_scratch();
         let (bound, chunks) = self
-            .machine
-            .sys
+            .machine()
             .params
-            .with_file(|id| file::buffer_requirements(&self.machine, id, &mut scratch))?;
+            .with_file(|id| file::buffer_requirements(self.state(), id, &mut scratch))?;
         Ok(A5200FileTools {
             scratch,
             directory: Directory::try_new(chunks)?,
@@ -665,38 +657,33 @@ impl System<A5200> {
         })
     }
 
-    /// # Errors
-    /// Refuses a provisional cut or insufficient output space.
-    pub fn a5200_save_file(
+    fn a5200_save_file(
         &self,
         out: &mut [u8],
         tools: &mut A5200FileTools,
     ) -> Result<usize, FileError> {
-        self.machine
-            .sys
+        self.machine()
             .params
-            .with_file(|id| file::encode(&self.machine, id, out, &mut tools.scratch))
+            .with_file(|id| file::encode(self.state(), id, out, &mut tools.scratch))
     }
 
-    /// # Errors
-    /// Refuses malformed data or the wrong identity before changing the board.
-    pub fn a5200_load_file(
+    fn a5200_load_file(
         &mut self,
         input: &[u8],
         tools: &mut A5200FileTools,
     ) -> Result<LoadReport, FileError> {
-        let params = self.machine.sys.params.duplicate();
-        let report = params.with_file(|id| {
-            file::decode(
-                &mut self.machine,
-                id,
-                input,
-                &mut tools.scratch,
-                &mut tools.directory,
-                MediaPolicy::Require,
-            )
-        })?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(report)
+        let params = self.machine().params.duplicate();
+        self.access(&KEY).replace_state(|machine| {
+            params.with_file(|id| {
+                file::decode(
+                    machine,
+                    id,
+                    input,
+                    &mut tools.scratch,
+                    &mut tools.directory,
+                    MediaPolicy::Require,
+                )
+            })
+        })
     }
 }

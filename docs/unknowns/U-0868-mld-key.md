@@ -4,14 +4,14 @@ component: "Video key and faders"
 question: "How do border, equal colours, intensity and near-black transitions affect the key and two transfer curves?"
 impact: medium
 impact_note: "keying errors can hide parts of the HUD"
-filed_from: "[Mega LD](../../crates/top-core/src/mld/bridge.rs) (reference 791, 2026-12-12)"
+filed_from: "[Mega LD](../../crates/top-mld/src/bridge.rs) (reference 791, 2026-12-12)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0868 — Mega LD Video key and faders
 
 - System — `mld`
 - Impact — medium
-- Source keys and contract — [video](../../crates/top-core/src/mld/video.rs) and [audio](../../crates/top-core/src/mld/audio.rs) and P0
+- Source keys and contract — [video](../../crates/top-mld/src/video.rs) and [audio](../../crates/top-mld/src/audio.rs) and P0
 
 ## Question
 

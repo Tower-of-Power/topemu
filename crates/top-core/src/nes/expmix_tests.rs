@@ -7,6 +7,7 @@ use top_bus::av::{AudioSink, PcmBatch, audio_digest};
 use top_state::{Put, Xxh64};
 use top_time::NesTimebase;
 
+use super::prelude::*;
 use super::{
     Core1Snapshot, Core1SnapshotError, ExpansionAudioRouting, Nes, NesConfig, NesConsoleProfile,
     NesMixerRevision, NromCart, NromPrgRamPolicy,

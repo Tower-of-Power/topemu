@@ -7,9 +7,9 @@ use top_core::{
     Inspect, System, TableKind,
     av::FieldWriter,
     lynx::{
-        AudioDebugView, Lynx, LynxCartDebugView, LynxCpuDebugView, LynxMapDebugView,
-        LynxMappedTarget, LynxMixerDebugView, LynxModel, MikeyDebugView, SuzyDebugView,
-        UartDebugView,
+        AudioDebugView, Lynx, LynxCartDebugView, LynxCpuDebugView, LynxDebugExt, LynxExt,
+        LynxMapDebugView, LynxMappedTarget, LynxMixerDebugView, LynxModel, LynxRunExt,
+        MikeyDebugView, SuzyDebugView, UartDebugView,
     },
 };
 use top_host_api::{
@@ -319,7 +319,7 @@ impl LynxSession {
 
     /// Side-effect-free `MAPCTL` and bus-arbitration snapshot.
     #[must_use]
-    pub const fn lynx_map_debug(&self) -> LynxMapDebugView {
+    pub fn lynx_map_debug(&self) -> LynxMapDebugView {
         self.system.lynx_map_debug()
     }
 
@@ -343,7 +343,7 @@ impl LynxSession {
 
     /// Side-effect-free exact rational 48 kHz mixer snapshot.
     #[must_use]
-    pub const fn lynx_mixer_debug(&self) -> LynxMixerDebugView {
+    pub fn lynx_mixer_debug(&self) -> LynxMixerDebugView {
         self.system.lynx_mixer_debug()
     }
 

@@ -96,10 +96,13 @@
 //! 7. `crates/top-core/src/ngcd/board.rs:1003-1012` (2 MiB Program RAM block).
 //! 8. `crates/top-cart/src/sms/mod.rs:150-172` (`SgWiring::ram` decode).
 
+use top_core::a2600::A2600Ext;
 use top_core::ngcd::prelude::*;
+use top_core::snes::{SnesDebugExt, SnesExt};
 use top_core::{
-    Md, MdCd, MdMemoryRegion, S32xCd, S32xProfile, a2600::A2600Ext, cartridge::sms::Mapper,
-    sms::GgSeat,
+    Md, MdCd, MdMemoryRegion, S32xCd, S32xProfile,
+    cartridge::sms::Mapper,
+    sms::{GgPairExt, GgSeat, SmsExt},
 };
 use top_host_api::{AchievementConsole, AchievementMemory, MemoryMap};
 
@@ -581,7 +584,7 @@ mod tests {
         use core::num::{NonZeroU8, NonZeroU64};
         use top_core::{
             cartridge::lynx::{ResolveOptions, resolve},
-            lynx::{LynxBoot, LynxConfig, LynxModel},
+            lynx::{LynxBoot, LynxConfig, LynxExt, LynxModel, LynxRunExt},
         };
         use top_host_api::{
             AchievementConsole, AchievementMemory, CoreSession, ExecutionPhase, HostEvent,

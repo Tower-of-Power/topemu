@@ -11,7 +11,9 @@ pub use top_vdp::{FieldInterval, HackId, RenderError, VideoHackDefaults, VideoHa
 use top_bus::Observer;
 use top_bus::av::Level;
 use top_bus::av::{AudioSink, FieldInfo, FrameSink, PcmBatch};
-use top_cart::{CartError, Cartridge, Format, Image, ImageError, ProfileReason, SelectionError};
+use top_cart::{
+    CartError, Cartridge, Format, Image, ImageError, ProfileReason, SelectionError, SlotPath,
+};
 use top_state::file::FileMachine;
 use top_state::{
     Cursor, DeltaSink, Form, Get, MachineIdentity, MemBlock, PageImportError, Pending, Pod, Put,
@@ -246,6 +248,17 @@ impl crate::DiagnosticMachine for MdMachine {
                 crate::diagnostics::Signal::Tmss,
                 self.island.board.diagnostic_tmss(),
             );
+            if let Some(sha1) = self
+                .chips
+                .cart
+                .native()
+                .and_then(|cart| cart.board().missing_chip())
+            {
+                self.chips.diagnostics.changed(
+                    crate::diagnostics::Signal::Media,
+                    crate::DiagnosticEvent::MissingRom { sha1 },
+                );
+            }
         }
         self.chips.diagnostics.drain(sink)
     }
@@ -646,6 +659,13 @@ const _: () = {
     assert_send::<MdMachine>();
 };
 
+/// The cartridge to fit on the edge of the one in the console slot.
+enum Fitted {
+    None,
+    XbandGame(Image),
+    LockOnTop(Image),
+}
+
 #[derive(Clone)]
 #[expect(
     clippy::large_enum_variant,
@@ -654,6 +674,7 @@ const _: () = {
 enum MediaConfig {
     Native {
         cart: top_cart::CartConfig,
+        /// The cartridge on the edge of `cart`: an XBAND game or a lock-on top.
         xband_game: Option<Arc<top_cart::CartConfig>>,
         file: Arc<file::Configuration>,
     },
@@ -974,7 +995,15 @@ impl MdMachine {
         options: MdOptions,
         disk_present: bool,
     ) -> Result<(Self, [u8; 16]), MdLoadError> {
-        Self::build_configured(board, image, tmss_rom, irom, options, disk_present, None)
+        Self::build_configured(
+            board,
+            image,
+            tmss_rom,
+            irom,
+            options,
+            disk_present,
+            Fitted::None,
+        )
     }
 
     fn build_configured(
@@ -984,23 +1013,24 @@ impl MdMachine {
         irom: &[u8],
         options: MdOptions,
         disk_present: bool,
-        xband_game: Option<Image>,
+        fitted: Fitted,
     ) -> Result<(Self, [u8; 16]), MdLoadError> {
         board.validate(&tmss_rom).map_err(MdLoadError::State)?;
         super::effects::validate(Some(<Chips as super::scheduler::Devices<3>>::extra_route))
             .map_err(|_| MdLoadError::State(StateError::InvalidScalar))?;
         let ms = cartridge_ticks_per_ms(board.pal);
+        let xband = matches!(fitted, Fitted::XbandGame(_));
         let cart_board =
             top_cart::Board::select_explained(&image, ms, options.cartridge_board, None).map_err(
                 |error| {
-                    if xband_game.is_some() {
+                    if xband {
                         MdLoadError::XbandModemImage
                     } else {
                         error.into()
                     }
                 },
             )?;
-        if xband_game.is_some() && cart_board.mapper != top_cart::Mapper::Xband {
+        if xband && cart_board.mapper != top_cart::Mapper::Xband {
             return Err(MdLoadError::XbandModemImage);
         }
         let svp_board = cart_board.mapper == top_cart::Mapper::Svp;
@@ -1028,26 +1058,35 @@ impl MdMachine {
         identity[8..].copy_from_slice(&xxh64(profile, irom).to_le_bytes());
         let mut file =
             file::Configuration::new(board, cart_board, options, image.bytes(), &tmss_rom, irom);
-        let cart = if let Some(game) = xband_game {
-            let game_board = top_cart::Board::select_explained(&game, ms, None, None)
-                .map_err(|_| MdLoadError::XbandGameBoard)?;
-            let offline = options.hacks().used(HackId::XbandOffline);
-            file.add_xband_game(game_board, game.bytes(), offline);
-            identity = file.xband_fingerprint();
-            Cartridge::new_xband(
-                image,
-                cart_board,
-                game,
-                game_board,
-                offline,
-                chips::CART_PATH,
-            )
-            .map_err(|_| MdLoadError::XbandGameBoard)?
-        } else {
-            Cartridge::new(image, cart_board, chips::CART_PATH).map_err(MdLoadError::Cartridge)?
+        let cart = match fitted {
+            Fitted::XbandGame(game) => {
+                let game_board = top_cart::Board::select_explained(&game, ms, None, None)
+                    .map_err(|_| MdLoadError::XbandGameBoard)?;
+                let offline = options.hacks().used(HackId::XbandOffline);
+                file.add_xband_game(game_board, game.bytes(), offline);
+                identity = file.fitted_fingerprint();
+                Cartridge::new_xband(
+                    image,
+                    cart_board,
+                    game,
+                    game_board,
+                    offline,
+                    chips::CART_PATH,
+                )
+                .map_err(|_| MdLoadError::XbandGameBoard)?
+            }
+            Fitted::LockOnTop(top) => {
+                let top_board = top_cart::Board::select_explained(&top, ms, None, None)?;
+                file.add_lock_on_top(top_board, top.bytes());
+                identity = file.fitted_fingerprint();
+                Cartridge::new_lock_on(image, cart_board, top, top_board, chips::CART_PATH)
+                    .map_err(MdLoadError::Cartridge)?
+            }
+            Fitted::None => Cartridge::new(image, cart_board, chips::CART_PATH)
+                .map_err(MdLoadError::Cartridge)?,
         };
         let cart_config = *cart.config();
-        let xband_game = cart.xband_game_config().map(Arc::new);
+        let xband_game = cart.unit_config(SlotPath::THROUGH).map(Arc::new);
         let mut island = MdIsland {
             scheduling: super::scheduler::Scheduling::default(),
             main: top_m68000::M68000::power_on(MAIN_CONFIG, initial_main(), 0),
@@ -1803,7 +1842,7 @@ impl Stateful for MdMachine {
         out.timing = self.chips.timing;
         if let Some(cart) = self.chips.cart.native() {
             cart.save_scalars(&mut out.cart);
-            out.xband_game = cart.xband_game_scalars().map(XbandGameImage);
+            out.xband_game = cart.unit_scalars(SlotPath::THROUGH).map(XbandGameImage);
         } else {
             out.cart = top_cart::CartScalars::power_on();
             out.xband_game = None;
@@ -1841,7 +1880,7 @@ impl Stateful for MdMachine {
             Media::Native(cart) => {
                 cart.load_scalars(&s.cart);
                 if let Some(game) = &s.xband_game {
-                    cart.load_xband_game_scalars(&game.0);
+                    cart.load_unit_scalars(SlotPath::THROUGH, &game.0);
                 }
             }
             Media::Pbc(media) => media.restore(),
@@ -2268,8 +2307,44 @@ impl System<Md> {
             cartridge_board: None,
             ..options
         };
-        let (machine, identity) =
-            MdMachine::build_configured(board, modem, tmss_rom, &[], options, false, Some(game))?;
+        let (machine, identity) = MdMachine::build_configured(
+            board,
+            modem,
+            tmss_rom,
+            &[],
+            options,
+            false,
+            Fitted::XbandGame(game),
+        )?;
+        Self::sync_machine(machine, identity, instance)
+    }
+
+    /// Power on the lock-on unit, with or without a cartridge on top. The
+    /// upper cartridge gets the board it would get by itself.
+    ///
+    /// # Errors
+    /// Refuses upper boards that need the console slot and invalid firmware.
+    pub fn load_lock_on(
+        board: Board,
+        unit: top_cart::LockOnMedia,
+        top: Option<Image>,
+        tmss_rom: Box<[u8]>,
+        options: MdOptions,
+        instance: NonZeroU64,
+    ) -> Result<Self, MdLoadError> {
+        let options = MdOptions {
+            cartridge_board: Some(unit.board(cartridge_ticks_per_ms(board.pal))),
+            ..options
+        };
+        let (machine, identity) = MdMachine::build_configured(
+            board,
+            unit.into_image(),
+            tmss_rom,
+            &[],
+            options,
+            false,
+            top.map_or(Fitted::None, Fitted::LockOnTop),
+        )?;
         Self::sync_machine(machine, identity, instance)
     }
 
@@ -2456,13 +2531,20 @@ impl System<Md> {
         Ok(())
     }
 
-    /// Separate retained bytes of the game fitted to XBAND, if present.
+    /// Separate retained bytes of the game fitted to XBAND or to the lock-on
+    /// unit, if present.
     #[must_use]
     pub fn xband_game_save(&self) -> Option<&[u8]> {
-        self.machine.sys.chips.cart.native()?.xband_game_save()
+        self.machine
+            .sys
+            .chips
+            .cart
+            .native()?
+            .unit_save(SlotPath::THROUGH)
     }
 
-    /// Import the battery image of the game fitted to XBAND.
+    /// Import the battery image of the game fitted to XBAND or to the lock-on
+    /// unit.
     ///
     /// # Errors
     /// Refuses a missing battery device or the wrong byte count.
@@ -2473,7 +2555,7 @@ impl System<Md> {
             .cart
             .native_mut()
             .ok_or(CartError::NoNativeInterface)?
-            .import_xband_game_save(bytes)?;
+            .import_unit_save(SlotPath::THROUGH, bytes)?;
         self.debug_epoch = self.debug_epoch.wrapping_add(1);
         Ok(())
     }
@@ -2778,13 +2860,15 @@ impl System<Md> {
     /// Whether both XBAND cartridge slots are populated.
     #[must_use]
     pub fn is_xband_pair(&self) -> bool {
-        matches!(
-            self.machine.sys.config.media,
-            MediaConfig::Native {
-                xband_game: Some(_),
-                ..
-            }
-        )
+        self.cartridge_board()
+            .is_ok_and(|board| board.mapper == top_cart::Mapper::Xband)
+            && matches!(
+                self.machine.sys.config.media,
+                MediaConfig::Native {
+                    xband_game: Some(_),
+                    ..
+                }
+            )
     }
 
     /// Whether this composition enables the disconnected XBAND modem hypothesis.

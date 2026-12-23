@@ -6,7 +6,8 @@ use core::{num::NonZeroU64, ops::ControlFlow};
 use top_core::{
     System, Time,
     a7800::{
-        A7800, A7800TimingProfile, BoardEvent, DebugRun, DebugWorkspace, FrameBoundary, RunError,
+        A7800, A7800DebugExt, A7800Ext, A7800TimingProfile, BoardEvent, DebugRun, DebugWorkspace,
+        FrameBoundary, RunError,
     },
     av::{self, FrameSink, PixelCode, Retain},
 };

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Atari 8-bit controller jack and its peripherals.
+//! Atari XEGS controller jack and its peripherals.
 //!
 //! The connector carries active-low Up, Down, Left and Right on bits 0–3,
 //! an active-low trigger, and two independent potentiometer inputs.
@@ -12,10 +12,7 @@
 //! References: ADR-0039 §3 and the PORTB inputs and controllers note in
 //! `top-machine-a8/src/lib.rs`.
 
-use crate::controller_peripherals::{
-    amiga_mouse::AmigaMouse, cx85::Cx85, koalapad::KoalaPad, st_mouse::StMouse,
-    trackball::Trackball, xg1::Xg1,
-};
+use crate::controller_peripherals::{trackball::Trackball, xg1::Xg1};
 
 /// Digital joystick direction and its bit position.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -82,10 +79,6 @@ pub enum ControllerDevice {
     /// Lower-numbered paddle first, in POT and Left/Right button order.
     Paddles([Paddle; 2]),
     Trackball(Trackball),
-    StMouse(StMouse),
-    AmigaMouse(AmigaMouse),
-    Cx85(Cx85),
-    KoalaPad(KoalaPad),
     Xg1(Xg1),
 }
 
@@ -101,10 +94,6 @@ impl ControllerDevice {
                     ^ ((second.pressed as u8) << (Direction::Right as u8))
             }
             Self::Trackball(unit) => unit.direction_levels(),
-            Self::StMouse(unit) => unit.direction_levels(),
-            Self::AmigaMouse(unit) => unit.direction_levels(),
-            Self::Cx85(unit) => unit.direction_levels(),
-            Self::KoalaPad(unit) => unit.direction_levels(),
             Self::Xg1(unit) => unit.direction_levels(),
         }
     }
@@ -115,11 +104,8 @@ impl ControllerDevice {
         match self {
             Self::Joystick(stick) => !stick.trigger_pressed,
             Self::Trackball(unit) => unit.trigger_level(),
-            Self::StMouse(unit) => unit.trigger_level(),
-            Self::AmigaMouse(unit) => unit.trigger_level(),
-            Self::Cx85(unit) => unit.trigger_level(),
             Self::Xg1(unit) => unit.trigger_level(),
-            Self::Empty | Self::Paddles(_) | Self::KoalaPad(_) => true,
+            Self::Empty | Self::Paddles(_) => true,
         }
     }
 
@@ -130,10 +116,6 @@ impl ControllerDevice {
             Self::Empty | Self::Joystick(_) | Self::Trackball(_) | Self::Xg1(_) => {
                 [PotDrive::Open; 2]
             }
-            Self::StMouse(unit) => unit.pot_drives(),
-            Self::AmigaMouse(unit) => unit.pot_drives(),
-            Self::Cx85(unit) => unit.pot_drives(),
-            Self::KoalaPad(unit) => unit.pot_drives(),
             Self::Paddles([first, second]) => [first.pot_drive(), second.pot_drive()],
         }
     }

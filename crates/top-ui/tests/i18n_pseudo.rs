@@ -558,6 +558,20 @@ fn common_data() -> Vec<String> {
         ]
         .map(str::to_owned),
     );
+    // The modifiers of a shortcut, from the table `format_shortcut` uses, for
+    // every platform. Only as `Option+`, so that an English "Options" is
+    // still seen.
+    let names = egui::ModifierNames::NAMES;
+    data.extend(
+        [
+            names.alt,
+            names.ctrl,
+            names.shift,
+            names.mac_cmd,
+            names.mac_alt,
+        ]
+        .map(|name| format!("{name}{}", names.concat)),
+    );
     data
 }
 
@@ -617,6 +631,22 @@ fn leak_check_sees_english_and_skips_pseudo_text_and_data() {
         leaks(&shown, &data)
     );
     let english = ["Done".to_owned(), format!("{} Back", xa.t("settings-done"))];
+    assert_eq!(leaks(&english, &data), english);
+}
+
+#[test]
+fn leak_check_accepts_shortcuts_of_every_platform() {
+    let label = pseudo().t("library-view-table");
+    let modifiers = Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT;
+    let shortcut = egui::KeyboardShortcut::new(modifiers, Key::Num1);
+    let shown = [false, true]
+        .map(|mac| shortcut.format(&egui::ModifierNames::NAMES, mac))
+        .map(|shortcut| format!("{label} ({shortcut})"));
+    assert!(shown[0].contains("Ctrl+Alt+Shift+1"), "{shown:?}");
+    assert!(shown[1].contains("Shift+Option+Cmd+1"), "{shown:?}");
+    let data = common_data();
+    assert_eq!(leaks(&shown, &data), Vec::<String>::new());
+    let english = ["Options".to_owned(), format!("{label} (Command+1)")];
     assert_eq!(leaks(&english, &data), english);
 }
 

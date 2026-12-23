@@ -2,15 +2,17 @@
 system: a8
 component: "ATR write-protect byte and high size fields"
 question: "Should header byte 15 write-protect the disk, and do bytes 6-7 count towards the size?"
-impact: low
-impact_note: software that probes write protection
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3341 — ATR write-protect byte and high size fields
 
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
+
 - System — `a8`
 - Impact — low — software that probes write protection
-- Source keys and contract — [media module](../../crates/top-sio/src/media.rs)
+- Source keys and contract — media module
 
 ## Question
 

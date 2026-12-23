@@ -4,7 +4,10 @@ use alloc::{vec, vec::Vec};
 use top_bus::av::{AudioSink, PcmBatch};
 use top_time::Time;
 
-use super::{Sms, SmsBoard, SmsMachine, System, TICK_RATE, Z, tests::hash};
+use super::{
+    Sms, SmsBoard, SmsExt, SmsMachine, SmsStateExt, System, TICK_RATE, Z, owner::KEY,
+    system::capture_pcm, tests::hash,
+};
 use crate::{Play, RunOutcome};
 use top_psg::Variant;
 
@@ -48,7 +51,7 @@ fn sms_family_live_seed_and_periodic_noise() {
         let mut system = boot(board, &[0x76]); // HALT
         let mut recovery = system.slot();
         let mut pcm = Pcm::default();
-        let sound = &system.machine.sys.audio;
+        let sound = &system.machine().audio;
         let view = sound.psg.view();
         assert_eq!(board.psg_config().variant, Variant::SegaVdp);
         assert_eq!(view.periods, [0; 3]);
@@ -57,12 +60,12 @@ fn sms_family_live_seed_and_periodic_noise() {
         assert_eq!((view.latched, view.noise_ctrl, view.flags), (0, 0, 0));
         assert_eq!((view.gate, sound.psg.ticks_until_input()), (0, Z));
         assert_eq!(view.lfsr.reverse_bits(), 0x8000);
-        assert_eq!(system.machine.sys.bus.io.psg_routes(board), [0x0f; 2]);
+        assert_eq!(system.machine().bus.io.psg_routes(board), [0x0f; 2]);
 
         run(&mut system, &mut recovery, &mut pcm, 23 * Z);
-        assert_eq!(system.machine.sys.audio.psg.view().polarity, [false; 3]);
+        assert_eq!(system.machine().audio.psg.view().polarity, [false; 3]);
         run(&mut system, &mut recovery, &mut pcm, 23 * Z + 1);
-        assert_eq!(system.machine.sys.audio.psg.view().polarity, [true; 3]);
+        assert_eq!(system.machine().audio.psg.view().polarity, [true; 3]);
 
         // First fixed-rate rising shift at input clock 251, then one
         // every 512 inputs. The bit-14 left-shift output takes two more
@@ -73,18 +76,15 @@ fn sms_family_live_seed_and_periodic_noise() {
             let after = before.rotate_right(1);
             run(&mut system, &mut recovery, &mut pcm, edge);
             assert_eq!(
-                system.machine.sys.audio.psg.view().lfsr.reverse_bits(),
+                system.machine().audio.psg.view().lfsr.reverse_bits(),
                 before
             );
             run(&mut system, &mut recovery, &mut pcm, edge + 1);
-            assert_eq!(
-                system.machine.sys.audio.psg.view().lfsr.reverse_bits(),
-                after
-            );
+            assert_eq!(system.machine().audio.psg.view().lfsr.reverse_bits(), after);
             run(&mut system, &mut recovery, &mut pcm, edge + 2 * Z);
-            assert_eq!(system.machine.sys.audio.psg.noise_output(), before & 2 != 0);
+            assert_eq!(system.machine().audio.psg.noise_output(), before & 2 != 0);
             run(&mut system, &mut recovery, &mut pcm, edge + 2 * Z + 1);
-            assert_eq!(system.machine.sys.audio.psg.noise_output(), after & 2 != 0);
+            assert_eq!(system.machine().audio.psg.noise_output(), after & 2 != 0);
         }
         assert!(pcm.0.iter().all(|(_, frame)| *frame == [0; 2]));
     }
@@ -102,7 +102,7 @@ fn sms_white_noise_seed_and_feedback_sequence() {
     let mut last = 0;
     for input in (64..=13_000).step_by(16) {
         run(&mut system, &mut recovery, &mut pcm, input * Z);
-        let psg = &system.machine.sys.audio.psg;
+        let psg = &system.machine().audio.psg;
         assert_eq!(psg.view().noise_ctrl, 4);
         let register = psg.view().lfsr.reverse_bits();
         if register != last {
@@ -176,12 +176,12 @@ fn gg_stereo_write_keeps_old_mask_through_coincident_clock() {
         let mut recovery = system.slot();
         let mut pcm = Pcm::default();
         run(&mut system, &mut recovery, &mut pcm, EDGE);
-        assert_eq!(system.machine.sys.bus.io.gg.stereo, first);
-        assert!(system.machine.sys.audio.psg.view().polarity[0]);
+        assert_eq!(system.machine().bus.io.gg.stereo, first);
+        assert!(system.machine().audio.psg.view().polarity[0]);
         run(&mut system, &mut recovery, &mut pcm, EDGE + 1);
-        assert_eq!(system.machine.sys.bus.io.gg.stereo, second);
-        assert!(!system.machine.sys.audio.psg.view().polarity[0]);
-        let remainder = system.machine.sys.audio.mixer.partial_area();
+        assert_eq!(system.machine().bus.io.gg.stereo, second);
+        assert!(!system.machine().audio.psg.view().polarity[0]);
+        let remainder = system.machine().audio.mixer.partial_area();
         run(&mut system, &mut recovery, &mut pcm, 6712);
         // Frame 1 sees 810 high ticks. Frame 2 sees 720 per side.
         assert_eq!(
@@ -204,10 +204,10 @@ fn psg_register_write_follows_coincident_input_clock() {
     let mut recovery = system.slot();
     let mut pcm = Pcm::default();
     run(&mut system, &mut recovery, &mut pcm, EDGE + 1);
-    let attenuation_at_write = system.machine.sys.audio.psg.view().atten[0];
-    let remainder = system.machine.sys.audio.mixer.partial_area();
+    let attenuation_at_write = system.machine().audio.psg.view().atten[0];
+    let remainder = system.machine().audio.mixer.partial_area();
     run(&mut system, &mut recovery, &mut pcm, 6712);
-    assert_eq!(system.machine.sys.audio.psg.view().atten[0], 15);
+    assert_eq!(system.machine().audio.psg.view().atten[0], 15);
     // Applying the write before clock 97 would lose two high inputs
     // from frame 2. Clock 98 stages the byte, and clock 99 applies it.
     assert_eq!(
@@ -275,14 +275,14 @@ fn stopped_pcm_keeps_only_the_retained_prefix() {
     let mut recovery = system.slot();
     let mut pcm = Pcm::default();
     system.save(&mut recovery).unwrap();
-    let outcome = system.capture_pcm(&mut Vec::new(), &mut pcm, |system| {
+    let outcome = capture_pcm(&mut system, &mut Vec::new(), &mut pcm, |system| {
         assert!(matches!(
             system.run_until(&mut Play, Time::md(END), &mut recovery),
             RunOutcome::Reached(_)
         ));
         // Exercise the executor's restore-and-replay sequence. SMS does
         // not arm debugger stops in SESSION1.
-        top_state::load(&mut system.machine, &mut recovery).unwrap();
+        system.access(&KEY).restore_recovery(&mut recovery).unwrap();
         assert!(matches!(
             system.run_until(&mut Play, Time::md(STOP), &mut recovery),
             RunOutcome::Reached(_)
@@ -388,30 +388,21 @@ fn japanese_fm_pcm_and_state_resume_mid_sample_and_across_reset() {
             .unwrap();
     }
     run(&mut system, &mut recovery, &mut Pcm::default(), CUT + 1);
-    assert!(
-        system
-            .machine
-            .sys
-            .audio
-            .fm
-            .as_ref()
-            .unwrap()
-            .valid(CUT, CUT)
-    );
-    assert_eq!(system.machine.sys.bus.io.fm_control, 0);
+    assert!(system.machine().audio.fm.as_ref().unwrap().valid(CUT, CUT));
+    assert_eq!(system.machine().bus.io.fm_control, 0);
     let first = CUT + u64::from(top_ym2413::STEPS) * u64::from(top_ym2413::CLOCKS_PER_STEP) * Z;
     assert_eq!(
-        system.machine.sys.audio.fm.as_ref().unwrap().next_sample(),
+        system.machine().audio.fm.as_ref().unwrap().next_sample(),
         first
     );
     run(&mut system, &mut recovery, &mut Pcm::default(), first);
     assert_eq!(
-        system.machine.sys.audio.fm.as_ref().unwrap().next_sample(),
+        system.machine().audio.fm.as_ref().unwrap().next_sample(),
         first
     );
     run(&mut system, &mut recovery, &mut Pcm::default(), first + 1);
     assert_eq!(
-        system.machine.sys.audio.fm.as_ref().unwrap().next_sample(),
+        system.machine().audio.fm.as_ref().unwrap().next_sample(),
         first + (first - CUT)
     );
 }
@@ -433,7 +424,7 @@ fn pal_tone_period_uses_the_master_divided_by_15_and_16() {
     for input in 100..1500 {
         let at = input * Z;
         run(&mut system, &mut recovery, &mut pcm, at + 1);
-        let psg = &system.machine.sys.audio.psg;
+        let psg = &system.machine().audio.psg;
         assert_eq!(psg.view().periods[0], 16);
         let high = psg.view().polarity[0];
         if high && was_high == Some(false) {
@@ -503,7 +494,7 @@ fn pal_restore_keeps_bus_irq_pixels_pcm_and_hash_across_the_field_wrap() {
         if split {
             advance(&mut system, cut, &mut exec);
             trace_mark = exec.obs.0.len();
-            let audio = &system.machine.sys.audio;
+            let audio = &system.machine().audio;
             assert_eq!(audio.psg.view().atten[0], 0);
             assert_ne!(audio.mixer.partial_area(), [0; 2]);
             system.save(&mut saved).unwrap();
@@ -576,7 +567,7 @@ fn disabled_enhancement_keeps_sms_and_gg_pcm_and_state() {
         let mut explicit_recovery = explicit.slot();
         run(&mut default, &mut recovery, &mut pcm, 6712);
         run(&mut explicit, &mut explicit_recovery, &mut actual, 6712);
-        assert!(explicit.machine.sys.audio.enhanced.is_none());
+        assert!(explicit.machine().audio.enhanced.is_none());
         assert_eq!(default.sms_positional_len(), explicit.sms_positional_len());
         assert_eq!(actual.0, [(0, [0; 2]), (1, expected[0]), (2, expected[1])]);
         assert_eq!(actual.0, pcm.0);

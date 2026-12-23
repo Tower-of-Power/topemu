@@ -81,6 +81,24 @@ shell-chip-game-count = { $count ->
     }
 # Context: Notice over the paused game after the player asked to save the state while no completed picture exists (just after loading a state). The save is written by itself as soon as the game runs again. Room: ~60 characters.
 shell-notice-save-queued = Slot { $slot } is saved when the game resumes.
+# Context: Short-lived notice after the player locked time in the compare view. Room: one or two lines.
+shell-notice-lock-on = Time is locked. Both games run, pause, rewind and save together.
+# Context: Short-lived notice after time was unlocked in the compare view. Room: one line.
+shell-notice-lock-off = Time is unlocked. Each game runs on its own.
+# Context: Short-lived notice; $slot is the slot's number. Room: one line.
+shell-notice-both-saved = Both screens: saved slot { $slot }
+# Context: Short-lived notice; $slot is the slot's number. Room: one line.
+shell-notice-both-loaded = Both screens: loaded slot { $slot }
+# Context: Notice after something failed while time was locked; $error is the technical reason in English. Room: one or two lines.
+shell-notice-both-failed = Both screens: that did not work. { $error }
+# Context: Title of a dialog: locking or unlocking time was not possible. Room: one line.
+shell-notice-lock-refused-title = The Lock time switch was not changed
+# Context: Dialog text: why time cannot be locked. Hardcore is the achievements mode without save states. Room: one or two lines.
+shell-notice-lock-hardcore = Turn off Hardcore first. Two games on one timeline do not count for achievements.
+# Context: Dialog text: why time cannot be locked; $title is a game's name. Room: one or two lines.
+shell-notice-lock-media = “{ $title }” runs with media or a core that this mode cannot restart.
+# Context: Dialog text: why time cannot be locked or unlocked now; $title is a game's name. Room: one or two lines.
+shell-notice-lock-no-state = The place in “{ $title }” could not be kept. Let it run for a moment and try again.
 # Context: Short-lived notice when an Atari 5200 game starts on the built-in open BIOS because the original one is not available. Room: one or two lines.
 shell-notice-a5200-open-bios = Stock BIOS unavailable. Using the built-in Atari 5200 open BIOS.
 
@@ -495,6 +513,14 @@ shell-hotkey-neogeo-coin2 = Neo Geo Coin 2
 shell-hotkey-neogeo-test = Neo Geo Test switch
 # Context: Hotkey action and Game menu item: the Neo Geo arcade cabinet's Service button. Room: ~32 characters.
 shell-hotkey-neogeo-service = Neo Geo Service button
+# Context: Hotkey action: makes screen 1 of the compare view wait while the other plays, or lets it play again. Room: ~32 characters.
+shell-hotkey-compare-hold-one = Compare: screen 1 waits
+# Context: Hotkey action: the same for screen 2. Room: ~32 characters.
+shell-hotkey-compare-hold-two = Compare: screen 2 waits
+# Context: Hotkey action: runs one frame of screen 1 of the compare view while paused. Room: ~32 characters.
+shell-hotkey-compare-advance-one = Compare: advance screen 1
+# Context: Hotkey action: the same for screen 2. Room: ~32 characters.
+shell-hotkey-compare-advance-two = Compare: advance screen 2
 # Context: Hotkey action: enters or leaves fullscreen. Room: ~32 characters.
 shell-hotkey-fullscreen = Fullscreen
 
@@ -806,6 +832,48 @@ shell-compare-change-game = Choose another game for screen 2…
 shell-compare-leave = Leave compare: close screen 2
 # Context: Tooltip of a disabled compare Rewind button. Room: one line.
 shell-compare-no-rewind = This session has no rewind history yet.
+# Context: Name and tooltip of the Lock time button while it is on. While locked, both games run on one shared timeline and pause, rewind and save together. Room: one line.
+shell-compare-lock-on = Lock time: both games share one timeline
+# Context: Name and tooltip of the Lock time button while it is off. Room: one line.
+shell-compare-lock-off = Lock time: each game runs on its own
+# Context: Name and tooltip of the screen button of the screen that has the controllers, while time is locked; $screen is 1 or 2. Room: one line.
+shell-compare-takes-pads = Screen { $screen }: takes the controllers
+# Context: Name and tooltip of the screen button that gives that screen the controllers, while time is locked; $screen is 1 or 2. Room: one line.
+shell-compare-give-pads = Screen { $screen }: give it the controllers
+# Context: Name and tooltip of the button that gives each screen a player of its own, while it is on. Room: one line.
+shell-compare-each-on = One controller each: player 1 on screen 1, player 2 on screen 2
+# Context: Name and tooltip of the button that gives each screen a player of its own, while it is off. Room: one line.
+shell-compare-each-off = One controller each: give player 2 screen 2
+# Context: Name and tooltip of the button that makes one screen wait while the other plays, to line both games up; $screen is 1 or 2. Room: one line.
+shell-compare-hold = Screen { $screen }: wait while the other one plays
+# Context: Name and tooltip of the same button while that screen waits; $screen is 1 or 2. Room: one line.
+shell-compare-release = Screen { $screen }: waiting, let it play again
+# Context: Name and tooltip of the button that runs one frame of one screen while the other stands still; $screen is 1 or 2. Room: one line.
+shell-compare-advance = Screen { $screen }: Advance only this one by a frame
+# Context: Tooltip of a disabled button that only works while both games are paused. Room: one line.
+shell-compare-needs-pause = Pause first.
+# Context: Name and tooltip of the pause button for both games while time is locked. Room: one line.
+shell-compare-both-pause = Both screens: Pause
+# Context: Name and tooltip of the pause button for both games while they are paused. Room: one line.
+shell-compare-both-resume = Both screens: Resume
+# Context: Name and tooltip of a button held to rewind both games together. Room: one line.
+shell-compare-both-rewind = Both screens: Rewind (hold)
+# Context: Name and tooltip of the button that loads both games from one slot; $slot is its number. Room: one line.
+shell-compare-both-load = Both screens: Load state from slot { $slot }
+# Context: Name and tooltip of the button that saves both games to one slot; $slot is its number. Room: one line.
+shell-compare-both-save = Both screens: Save state to slot { $slot }
+# Context: Tooltip of the disabled load button: the two games have no save together in that slot. Room: one line.
+shell-compare-slot-empty = These two games have no save together in this slot.
+# Context: Label over the picture of a screen that waits while the other one plays. Room: ~12 characters.
+shell-compare-waiting = Waiting
+# Context: Label and accessible name of the slider that fades between the sound of the two screens. Room: ~20 characters.
+shell-compare-balance = Sound balance
+# Context: Label at the slider end where only screen 1 is heard. Room: ~12 characters.
+shell-compare-balance-one = Screen 1
+# Context: Label at the slider end where only screen 2 is heard. Room: ~12 characters.
+shell-compare-balance-two = Screen 2
+# Context: Button that puts the sound slider back in the middle: screen 1 in the left speaker, screen 2 in the right one. Room: ~12 characters.
+shell-compare-balance-split = Split
 
 ## Performance panel, Developer view (UX-B1). Numbers arrive formatted.
 

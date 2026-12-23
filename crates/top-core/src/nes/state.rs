@@ -35,7 +35,9 @@ use super::{
     CassetteKey, FamilyBasicKey, FdsBoard, FdsDiskEvent, NESC_CHUNK, NESC_VERSION, Nes, NesBoard,
     NesBoardTrait, NesCartState, RicohCpu, apu_stub,
     dma::DmaState,
+    ext::{NesExt, NesStateExt},
     machine::{NesBoardScalars, NesMachine, NesPowerOnError},
+    owner,
     ppu_regs::PpuRegState,
     profile::{NesConfig, NesConsoleProfile, PowerOnRamPattern},
     shutter::Shutter,
@@ -398,6 +400,12 @@ impl fmt::Display for Core1SnapshotError {
 }
 
 impl core::error::Error for Core1SnapshotError {}
+
+impl From<StateError> for Core1SnapshotError {
+    fn from(error: StateError) -> Self {
+        Self::InvalidState(error)
+    }
+}
 
 /// Private deterministic Core1 snapshot fixture for split/restore tests.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1863,45 +1871,72 @@ impl NesFileTools {
     }
 }
 
-impl System<Nes> {
-    /// Peer compatibility tuple (boot fingerprint, behaviour epoch, Positional schema).
+impl Nes {
+    /// Peer compatibility tuple (boot fingerprint, behaviour epoch, Positional
+    /// schema), for callers in a const context.
     #[must_use]
-    pub const fn nes_state_identity(&self) -> ([u8; 16], u32, u64) {
+    pub const fn state_identity(system: &System<Self>) -> ([u8; 16], u32, u64) {
+        let state = system.state();
         (
-            self.machine.identity_fingerprint(),
-            self.machine.behaviour_epoch(),
-            self.machine.schema_digest(),
+            state.identity_fingerprint(),
+            state.behaviour_epoch(),
+            state.schema_digest(),
         )
     }
 
-    /// Initial battery RAM used in the boot identity.
+    /// Length of a Positional snapshot, for callers in a const context.
     #[must_use]
-    pub fn nes_initial_battery_ram(&self) -> Option<&[u8]> {
-        self.machine.sys.initial_battery_ram.as_deref()
+    pub const fn positional_len(system: &System<Self>) -> usize {
+        top_state::size_bound(system.state())
+    }
+}
+
+impl NesStateExt for System<Nes> {
+    fn nes_capture_core1_snapshot(&self) -> Result<Core1Snapshot, Core1SnapshotError> {
+        self.state()
+            .canonical()
+            .map_err(Core1SnapshotError::InvalidState)?;
+        Core1Snapshot::capture(self.machine(), self.cut())
     }
 
-    /// Recorded power-on RAM seed.
-    #[must_use]
-    pub const fn nes_seed(&self) -> u64 {
+    fn nes_restore_core1_snapshot(
+        &mut self,
+        snapshot: &Core1Snapshot,
+    ) -> Result<(), Core1SnapshotError> {
+        self.access(&owner::KEY).replace_state(|machine| {
+            snapshot.restore_into(&mut machine.sys)?;
+            machine.set_cut(snapshot.cut);
+            Ok(())
+        })
+    }
+
+    fn nes_identity_fingerprint(&self) -> [u8; 16] {
+        self.state().identity_fingerprint()
+    }
+
+    fn nes_state_identity(&self) -> ([u8; 16], u32, u64) {
+        Nes::state_identity(self)
+    }
+
+    fn nes_initial_battery_ram(&self) -> Option<&[u8]> {
+        self.machine().initial_battery_ram.as_deref()
+    }
+
+    fn nes_seed(&self) -> u64 {
         let bytes = self.nes_config().ram_pattern.identity_bytes();
         let [_, b0, b1, b2, b3, b4, b5, b6, b7] = bytes;
         u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7])
     }
 
-    /// Allocate the tools required to stage portable files.
-    ///
-    /// # Errors
-    /// Refuses unrepresentable buffers or an unsupported cartridge.
-    pub fn nes_file_tools(&self) -> Result<NesFileTools, Error> {
+    fn nes_file_tools(&self) -> Result<NesFileTools, Error> {
         let mut scratch = self.state_scratch();
         let identity = self
-            .machine
-            .sys
+            .machine()
             .boot_identity
             .as_ref()
             .ok_or(Error::Identity("NES cartridge"))?;
         let (bound, chunks) =
-            identity.with_file(|id| file::buffer_requirements(&self.machine, id, &mut scratch))?;
+            identity.with_file(|id| file::buffer_requirements(self.state(), id, &mut scratch))?;
         Ok(NesFileTools {
             scratch,
             directory: Directory::try_new(chunks)?,
@@ -1909,25 +1944,16 @@ impl System<Nes> {
         })
     }
 
-    /// Encode a portable File snapshot at the current cut.
-    ///
-    /// # Errors
-    /// Refuses short buffers, provisional state and unregistered layouts.
-    pub fn nes_save_file(&self, out: &mut [u8], tools: &mut NesFileTools) -> Result<usize, Error> {
+    fn nes_save_file(&self, out: &mut [u8], tools: &mut NesFileTools) -> Result<usize, Error> {
         let identity = self
-            .machine
-            .sys
+            .machine()
             .boot_identity
             .as_ref()
             .ok_or(Error::Identity("NES cartridge"))?;
-        identity.with_file(|id| file::encode(&self.machine, id, out, &mut tools.scratch))
+        identity.with_file(|id| file::encode(self.state(), id, out, &mut tools.scratch))
     }
 
-    /// Validate and atomically install a portable File snapshot.
-    ///
-    /// # Errors
-    /// Refuses malformed images and incompatible identity or continuations.
-    pub fn nes_load_file(
+    fn nes_load_file(
         &mut self,
         bytes: &[u8],
         tools: &mut NesFileTools,
@@ -1939,47 +1965,37 @@ impl System<Nes> {
             return Err(Error::Identity("NES behaviour epoch"));
         }
         let identity = self
-            .machine
-            .sys
+            .machine()
             .boot_identity
             .clone()
             .ok_or(Error::Identity("NES cartridge"))?;
-        let report = identity.with_file(|id| {
-            file::decode(
-                &mut self.machine,
-                id,
-                bytes,
-                &mut tools.scratch,
-                &mut tools.directory,
-                MediaPolicy::Require,
-            )
-        })?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(report)
+        self.access(&owner::KEY).replace_state(|machine| {
+            identity.with_file(|id| {
+                file::decode(
+                    machine,
+                    id,
+                    bytes,
+                    &mut tools.scratch,
+                    &mut tools.directory,
+                    MediaPolicy::Require,
+                )
+            })
+        })
     }
 
-    #[must_use]
-    pub const fn nes_positional_len(&self) -> usize {
-        top_state::size_bound(&self.machine)
+    fn nes_positional_len(&self) -> usize {
+        Nes::positional_len(self)
     }
 
-    /// Encode a fixed-size Positional snapshot.
-    ///
-    /// # Errors
-    /// Refuses provisional cuts or short buffers.
-    pub fn nes_encode(
+    fn nes_encode(
         &self,
         out: &mut [u8],
         scratch: &mut Scratch<NesMachine>,
     ) -> Result<(), StateError> {
-        top_state::encode(&self.machine, Form::Positional, out, scratch)
+        top_state::encode(self.state(), Form::Positional, out, scratch)
     }
 
-    /// Validate and install a Positional snapshot.
-    ///
-    /// # Errors
-    /// Refuses mismatched lengths or invalid or incompatible state.
-    pub fn nes_decode(
+    fn nes_decode(
         &mut self,
         bytes: &[u8],
         scratch: &mut Scratch<NesMachine>,
@@ -1987,15 +2003,15 @@ impl System<Nes> {
         if bytes.len() != self.nes_positional_len() {
             return Err(StateError::Layout);
         }
-        top_state::decode_checked(
-            &mut self.machine,
-            Form::Positional,
-            bytes,
-            scratch,
-            NesMachine::validate_cut,
-        )?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+        self.access(&owner::KEY).replace_state(|machine| {
+            top_state::decode_checked(
+                machine,
+                Form::Positional,
+                bytes,
+                scratch,
+                NesMachine::validate_cut,
+            )
+        })
     }
 }
 

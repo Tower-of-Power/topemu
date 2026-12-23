@@ -2,7 +2,7 @@
 use crate::{Discontinuity, Event};
 use std::{
     collections::VecDeque,
-    sync::{Arc, Condvar, Mutex, mpsc},
+    sync::{Arc, Condvar, Mutex, Weak, mpsc},
 };
 
 const CAPACITY: usize = 64;
@@ -21,6 +21,18 @@ struct Queue {
 }
 
 pub(crate) struct EventSender(Arc<Queue>);
+/// Ends the queue from outside, so a sender never waits for a host that has
+/// stopped reading.
+pub(crate) struct EventCloser(Weak<Queue>);
+
+impl EventCloser {
+    pub(crate) fn close(&self) {
+        if let Some(queue) = self.0.upgrade() {
+            queue.close();
+        }
+    }
+}
+
 /// Single consumer of the runtime's ordered events.
 pub struct EventReceiver(Arc<Queue>);
 
@@ -43,6 +55,10 @@ impl Queue {
 }
 
 impl EventSender {
+    pub(crate) fn closer(&self) -> EventCloser {
+        EventCloser(Arc::downgrade(&self.0))
+    }
+
     pub(crate) fn send(&self, event: Event) {
         let mut state = self.0.lock();
         // A slow observer may miss a field. Never park the emulation thread

@@ -12,13 +12,14 @@ use top_antic::{Antic, Timing};
 use top_cart::a5200::{Cartridge, CartridgeError, Scheme};
 use top_gtia::Gtia;
 use top_pokey::Pokey;
-use top_state::{MemBlock, MemClass, MemId, StateError, Synced};
+use top_state::{MemBlock, MemClass, MemId, PAGE, StateError, Synced};
 use top_time::Time;
 
 use super::controller::Device;
 use super::gtia::NTSC_GTIA;
+use super::owner::KEY;
 use super::state::{BoardState, Parameters, StampedInput};
-use super::{A5200, Controller, DOMAIN, SLOT_TICKS};
+use super::{A5200, A5200Ext, A5200RunExt, Controller, DOMAIN, SLOT_TICKS};
 use crate::System;
 
 pub(super) const DRAM: MemId = MemId {
@@ -150,19 +151,19 @@ impl Machine {
     }
 }
 
-impl System<A5200> {
+impl A5200 {
     /// Cold start with a normalized linear cartridge and explicit firmware.
     ///
     /// # Errors
     /// Rejects missing or invalid stock firmware, bad fixed geometry and invalid state layouts.
-    pub fn a5200_power_on(
+    pub fn power_on(
         config: Config,
         scheme: Scheme,
         cart: &[u8],
         role: FirmwareRole,
         firmware: Option<&[u8]>,
         instance: NonZeroU64,
-    ) -> Result<Self, Error> {
+    ) -> Result<System<Self>, Error> {
         let bios = match (role, firmware) {
             (FirmwareRole::Open, None) => &super::OPEN_BIOS,
             (FirmwareRole::Open, Some(_)) => return Err(Error::UnexpectedOpenFirmware),
@@ -198,11 +199,7 @@ impl System<A5200> {
         let mut pokey = Pokey::new();
         pokey.set_serial_inputs(true, false);
         let bus = power.byte(DRAM.path, 2, 1, 0);
-        let board = BoardState {
-            cpu_bus: bus,
-            shared_bus: bus,
-            ..BoardState::COLD
-        };
+        let board = BoardState::power_on(bus);
         let identity = params.machine_identity();
         let mut machine = Machine {
             params,
@@ -223,26 +220,18 @@ impl System<A5200> {
         machine.drive_pots(0);
         let mut machine = Synced::new(machine, instance, &identity).map_err(Error::State)?;
         machine.set_cut(Time::md(0));
-        Ok(Self::new(machine))
+        Ok(System::from_synced(machine))
     }
+}
 
-    /// Queue a host input on the NTSC grid in acceptance order at equal ticks.
-    ///
-    /// A pot keeps the old drive up to the timestamp and the new one from
-    /// there. A key or trigger change is visible to a scan at that tick.
-    ///
-    /// # Errors
-    /// Rejects past or foreign ticks, a jack without a device for the input,
-    /// an axis position its device cannot produce, reserved bits and a full
-    /// queue.
-    pub fn a5200_input(&mut self, at: Option<Time>, input: Input) -> Result<(), Error> {
-        let cut = self.cut();
+impl Machine {
+    /// Validate and queue a host input. A refusal leaves the queue unchanged.
+    fn submit_input(&mut self, cut: Time, at: Option<Time>, input: Input) -> Result<(), Error> {
         let time = at.unwrap_or(cut);
         if time.domain != DOMAIN || time.edge < cut.edge || time.edge > u64::MAX - SLOT_TICKS {
             return Err(Error::InputTime);
         }
-        let machine = &mut self.machine.sys;
-        let config = machine.params.config;
+        let config = self.params.config;
         let accepted = match input {
             Input::Controller(pad) => {
                 let device = config.device(usize::from(pad.port));
@@ -256,35 +245,24 @@ impl System<A5200> {
         if !accepted {
             return Err(Error::ControllerPort);
         }
-        machine
-            .board
-            .push_input(StampedInput::new(time.edge, input))?;
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+        self.board.push_input(StampedInput::new(time.edge, input))
     }
 
-    /// Admit a host CX53 report with fire levels atomically. The returned
-    /// controller record carries the keypad levels already scheduled at that
-    /// tick. A zero delta releases held motion.
-    ///
-    /// # Errors
-    /// Rejects an invalid timestamp, a non-CX53 jack or a full queue.
-    pub fn a5200_trackball_report(
+    /// Queue the fire levels of a CX53 report once its motion also has room.
+    fn submit_trackball_fire(
         &mut self,
+        cut: Time,
         at: Time,
         port: u8,
-        delta: [i16; 2],
         fire: [bool; 2],
     ) -> Result<Controller, Error> {
-        let cut = self.cut();
         if at.domain != DOMAIN || at.edge < cut.edge || at.edge > u64::MAX - SLOT_TICKS {
             return Err(Error::InputTime);
         }
-        let machine = &mut self.machine.sys;
-        if machine.params.config.device(usize::from(port)) != Device::Trackball {
+        if self.params.config.device(usize::from(port)) != Device::Trackball {
             return Err(Error::ControllerPort);
         }
-        let board = &mut machine.board;
+        let board = &mut self.board;
         if board.queue.len() - usize::from(board.queue_len) < 2 {
             return Err(Error::QueueFull);
         }
@@ -297,47 +275,91 @@ impl System<A5200> {
             upper_fire: fire[1],
         };
         board.push_input(StampedInput::new(at.edge, Input::Controller(pad)))?;
-        board.push_input(StampedInput::new(at.edge, Input::Trackball { port, delta }))?;
-        self.debug_admissions = self.debug_admissions.wrapping_add(2);
+        Ok(pad)
+    }
+}
+
+impl A5200Ext for System<A5200> {
+    fn a5200_power_on(
+        config: Config,
+        scheme: Scheme,
+        cart: &[u8],
+        role: FirmwareRole,
+        firmware: Option<&[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, Error> {
+        A5200::power_on(config, scheme, cart, role, firmware, instance)
+    }
+
+    fn a5200_input(&mut self, at: Option<Time>, input: Input) -> Result<(), Error> {
+        let cut = self.cut();
+        self.access(&KEY)
+            .admit_with(Error::State, |machine| machine.submit_input(cut, at, input))
+    }
+
+    fn a5200_trackball_report(
+        &mut self,
+        at: Time,
+        port: u8,
+        delta: [i16; 2],
+        fire: [bool; 2],
+    ) -> Result<Controller, Error> {
+        let cut = self.cut();
+        let mut access = self.access(&KEY);
+        // A report is two queued inputs and counts as two admissions. The
+        // first refuses the report unless the queue has room for both.
+        let pad = access.admit_with(Error::State, |machine| {
+            machine.submit_trackball_fire(cut, at, port, fire)
+        })?;
+        access.admit_with(Error::State, |machine| {
+            machine
+                .board
+                .push_input(StampedInput::new(at.edge, Input::Trackball { port, delta }))
+        })?;
         Ok(pad)
     }
 
-    /// Replace the session's bank-aware cartridge overlays.
-    pub fn a5200_replace_rom_patches(
+    fn a5200_replace_rom_patches(
         &mut self,
         writes: impl IntoIterator<Item = (u16, u8, u8)>,
     ) -> bool {
-        self.machine.sys.cart.replace_patches(writes)
+        // The overlays belong to the host and are not machine state.
+        self.access(&KEY)
+            .with_auxiliary(|machine| machine.cart.replace_patches(writes))
     }
 
-    /// Write a byte to physical DRAM using the snapshot page barrier.
-    pub fn a5200_write_dram(&mut self, address: u16, value: u8) -> bool {
-        self.machine.sys.dram.set(usize::from(address), value)
+    fn a5200_write_dram(&mut self, address: u16, value: u8) -> bool {
+        // A recurring host patch, so it keeps the debugger's history.
+        let offset = usize::from(address);
+        let start = offset - offset % PAGE;
+        let mut page = [0; PAGE];
+        let Some(current) = self.a5200_dram().get(start..start + PAGE) else {
+            return false;
+        };
+        page.copy_from_slice(current);
+        page[offset - start] = value;
+        self.access(&KEY)
+            .patch_page(DRAM, start / PAGE, &page)
+            .is_ok()
     }
 
-    #[must_use]
-    pub fn a5200_dram(&self) -> &[u8] {
-        self.machine.sys.dram.bytes()
+    fn a5200_dram(&self) -> &[u8] {
+        self.machine().dram.bytes()
     }
 
-    #[must_use]
-    pub fn a5200_device(&self, port: u8) -> Device {
-        self.machine.sys.params.config.device(usize::from(port))
+    fn a5200_device(&self, port: u8) -> Device {
+        self.machine().params.config.device(usize::from(port))
     }
 
-    /// A side-effect-free inspect read using the CPU bus retain latch.
-    /// The execution pass settles all pending chip clocks before returning.
-    #[must_use]
-    pub fn a5200_peek(&self, address: u16) -> u8 {
-        let machine = &self.machine.sys;
+    fn a5200_peek(&self, address: u16) -> u8 {
+        let machine = self.machine();
         if select(address) == Select::Antic && address & 0x0f == 0x0b {
             return machine.antic.vcount_at(self.a5200_beam());
         }
         machine.bus_peek(address).unwrap_or(machine.board.cpu_bus)
     }
 
-    #[must_use]
-    pub fn a5200_registers(&self) -> Registers {
-        self.machine.sys.cpu.registers()
+    fn a5200_registers(&self) -> Registers {
+        self.machine().cpu.registers()
     }
 }

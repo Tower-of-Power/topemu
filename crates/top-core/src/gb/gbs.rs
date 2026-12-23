@@ -51,7 +51,9 @@ use top_cart::gb::{BoardProfile, MapperKind, PreferredModel, Provenance};
 use top_state::Slot;
 use top_time::GbTimebase;
 
-use super::{Gb, GbConfig, GbFrameBoundary, GbFrameWorkspace, GbPowerOnError, GbProfile, Machine};
+use super::{
+    Gb, GbConfig, GbExt, GbFrameBoundary, GbFrameWorkspace, GbPowerOnError, GbProfile, Machine,
+};
 use crate::{Play, RunOutcome, System, Time};
 
 const HEADER_LEN: usize = 0x70;

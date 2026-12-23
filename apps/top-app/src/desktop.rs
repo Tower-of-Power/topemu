@@ -40,6 +40,7 @@ mod library_view;
 mod libretro;
 mod living_room;
 mod loading;
+mod locked;
 mod lynx_link;
 mod mdplus;
 mod music;
@@ -830,6 +831,8 @@ struct Desktop<I = SdlInput> {
     /// The compare view's screen 2, beside `game` (issue #291).
     compare: Option<compare::Compare>,
     compare_picker: Option<Receiver<FileChoice>>,
+    /// The bench that the next started games join (`locked`).
+    forming: Option<locked::Forming>,
     /// Every session's controller gate (`compare`).
     gates: compare::Gates,
     cheats: cheats::State,
@@ -1096,6 +1099,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             gba_link: gba_link::LinkDesk::default(),
             compare: None,
             compare_picker: None,
+            forming: None,
             gates: compare::Gates::default(),
             cheats: cheats::State::default(),
             achievements,
@@ -1804,6 +1808,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     #[allow(clippy::too_many_lines)] // One arm per shell command.
     fn command(&mut self, command: ShellCommand, window: &Window) -> io::Result<()> {
+        if self.routes_to_bench(command) {
+            return self.bench_shell_command(command);
+        }
         if self.routes_to_screen_two(command) {
             return self.screen_two_command(command);
         }

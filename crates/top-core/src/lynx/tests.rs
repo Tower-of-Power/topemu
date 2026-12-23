@@ -12,7 +12,8 @@ use top_state::{StateError, file::Error};
 use top_time::Time;
 
 use super::{
-    FIELD_MAX, Lynx, LynxBoot, LynxConfig, LynxError, LynxInput, LynxModel, board::MainCpu,
+    FIELD_MAX, Lynx, LynxBoot, LynxConfig, LynxError, LynxExt, LynxInput, LynxModel, LynxRunExt,
+    LynxStateExt, Machine, board::MainCpu, owner,
 };
 use crate::{Inspect, Play, Rewind, RuleMatch, RunOutcome, System, TableKind};
 
@@ -36,9 +37,16 @@ pub(super) fn boot(model: LynxModel, seed: u64, code: &[u8], cart: &[u8]) -> Sys
     .unwrap()
 }
 
+/// Put the machine in a state the guest would take long to reach.
+pub(super) fn tamper<T>(system: &mut System<Lynx>, op: impl FnOnce(&mut Machine) -> T) -> T {
+    system.access(&owner::KEY).with_auxiliary(op)
+}
+
 fn fixture(code: &[u8]) -> System<Lynx> {
     let mut system = boot(LynxModel::LynxII, 0x393, code, &vec![0; 65536]);
-    system.machine.sys.bus.mikey = Mikey::power_on(true, 0);
+    tamper(&mut system, |machine| {
+        machine.bus.mikey = Mikey::power_on(true, 0);
+    });
     system
 }
 
@@ -189,7 +197,7 @@ pub(super) fn check_tie(
 
 // Stop immediately after grant for a chosen access. Its effects are still pending.
 fn receipt(system: &System<Lynx>) -> Option<(Proposal, u64, Timing)> {
-    match &system.machine.sys.cpu {
+    match &system.machine().cpu {
         MainCpu::I(cpu) => cpu.in_flight(),
         MainCpu::II(cpu) => cpu.in_flight(),
     }
@@ -241,37 +249,39 @@ fn cycle(address: u16, kind: AccessKind, direction: Direction) -> Proposal {
 #[test]
 fn lynx_board_page_mode_and_timer_arbitration_costs() {
     let mut s = fixture(IDLE);
-    let bus = &mut s.machine.sys.bus;
-    let fetch = |address| cycle(address, AccessKind::Opcode, Direction::Read);
-    bus.board.row = Some(0x0200);
-    bus.board.next_fetch = 0x0201;
-    assert_eq!(bus.cost(fetch(0x0201)), 5);
-    bus.board.map_written = true;
-    assert_eq!(bus.cost(fetch(0x0201)), 4);
-    assert_eq!(bus.cost(fetch(0x0200)), 5);
-    bus.board.map = 0x80;
-    assert_eq!(bus.cost(fetch(0x0201)), 5);
-    assert_eq!(bus.peek(0xfff9), 0x70);
-    assert_eq!(
-        bus.cost(cycle(0xfd08, AccessKind::DataRead, Direction::Read)),
-        6
-    );
-    assert_eq!(
-        bus.cost(cycle(0xfd00, AccessKind::DataRead, Direction::Read)),
-        20
-    );
-    assert_eq!(
-        bus.cost(cycle(0xfc88, AccessKind::DataRead, Direction::Read)),
-        8
-    );
-    assert_eq!(
-        bus.cost(cycle(0xfcb2, AccessKind::DataRead, Direction::Read)),
-        15
-    );
-    assert_eq!(
-        bus.cost(cycle(0xfcb3, AccessKind::DataWrite, Direction::Write(0))),
-        5
-    );
+    tamper(&mut s, |machine| {
+        let bus = &mut machine.bus;
+        let fetch = |address| cycle(address, AccessKind::Opcode, Direction::Read);
+        bus.board.row = Some(0x0200);
+        bus.board.next_fetch = 0x0201;
+        assert_eq!(bus.cost(fetch(0x0201)), 5);
+        bus.board.map_written = true;
+        assert_eq!(bus.cost(fetch(0x0201)), 4);
+        assert_eq!(bus.cost(fetch(0x0200)), 5);
+        bus.board.map = 0x80;
+        assert_eq!(bus.cost(fetch(0x0201)), 5);
+        assert_eq!(bus.peek(0xfff9), 0x70);
+        assert_eq!(
+            bus.cost(cycle(0xfd08, AccessKind::DataRead, Direction::Read)),
+            6
+        );
+        assert_eq!(
+            bus.cost(cycle(0xfd00, AccessKind::DataRead, Direction::Read)),
+            20
+        );
+        assert_eq!(
+            bus.cost(cycle(0xfc88, AccessKind::DataRead, Direction::Read)),
+            8
+        );
+        assert_eq!(
+            bus.cost(cycle(0xfcb2, AccessKind::DataRead, Direction::Read)),
+            15
+        );
+        assert_eq!(
+            bus.cost(cycle(0xfcb3, AccessKind::DataWrite, Direction::Write(0))),
+            5
+        );
+    });
 }
 
 fn timer_primed(tick: u64, mask: u8) -> Mikey {
@@ -292,7 +302,7 @@ fn lynx_tie_timer_borrow_and_cpu_reg_access() {
         let delta = tick - s.cut().edge;
         let mut m = timer_primed(delta + 1, 0x18);
         m.write(0, 42, false);
-        s.machine.sys.bus.mikey = m;
+        tamper(&mut s, |machine| machine.bus.mikey = m);
         s
     };
     let tick = receipt(&make()).unwrap().2.effect.unwrap();
@@ -308,12 +318,14 @@ fn lynx_tie_timer_borrow_and_cpu_reg_access() {
 fn lynx_tie_prescaler_domain_and_slot_order() {
     let make = || {
         let mut s = fixture(IDLE);
-        let m = &mut s.machine.sys.bus.mikey;
-        m.write(1, 0x88, false); // Domain 0 fires at phase 17.
-        m.write(9, 0x89, false); // Domain 1 also fires at phase 17.
-        m.write(17, 0x0f, false); // T4 accepts the queued T2 borrow, slot 4.
-        m.write(5, 0x8f, false); // Audio ring's return is serviced at slot 1.
-        m.audio3_borrow();
+        tamper(&mut s, |machine| {
+            let m = &mut machine.bus.mikey;
+            m.write(1, 0x88, false); // Domain 0 fires at phase 17.
+            m.write(9, 0x89, false); // Domain 1 also fires at phase 17.
+            m.write(17, 0x0f, false); // T4 accepts the queued T2 borrow, slot 4.
+            m.write(5, 0x8f, false); // Audio ring's return is serviced at slot 1.
+            m.audio3_borrow();
+        });
         s
     };
     check_tie(make, 15, |s, after| {
@@ -323,14 +335,16 @@ fn lynx_tie_prescaler_domain_and_slot_order() {
 
     let phase_120 = || {
         let mut s = fixture(IDLE);
-        let m = &mut s.machine.sys.bus.mikey;
-        m.write(1, 0x8b, false); // Domain 3.
-        m.write(9, 0x8c, false); // Domain 4.
+        tamper(&mut s, |machine| {
+            let m = &mut machine.bus.mikey;
+            m.write(1, 0x8b, false); // Domain 3.
+            m.write(9, 0x8c, false); // Domain 4.
+        });
         s
     };
     check_tie(phase_120, 118, |s, after| {
         assert_eq!(s.lynx_peek(0xfd80) & 5, if after { 5 } else { 0 });
-        assert_eq!(s.machine.sys.bus.board.fields, u64::from(after));
+        assert_eq!(s.machine().bus.board.fields, u64::from(after));
     });
 }
 
@@ -338,13 +352,15 @@ fn lynx_tie_prescaler_domain_and_slot_order() {
 fn lynx_tie_timer0_borrow_and_timer2_link() {
     let make = || {
         let mut s = fixture(IDLE);
-        let m = &mut s.machine.sys.bus.mikey;
-        m.write(1, 0x18, false);
-        m.write(9, 0x9f, false);
+        tamper(&mut s, |machine| {
+            let m = &mut machine.bus.mikey;
+            m.write(1, 0x18, false);
+            m.write(9, 0x9f, false);
+        });
         s
     };
     check_tie(make, 15, |s, after| {
-        assert_eq!(s.machine.sys.bus.board.fields, u64::from(after));
+        assert_eq!(s.machine().bus.board.fields, u64::from(after));
         assert_eq!(s.lynx_peek(0xfd80) & 4, 0);
     });
     check_tie(make, 16, |s, after| {
@@ -358,7 +374,8 @@ fn lynx_tie_irq_latch_and_cpu_intrst_intset() {
         let make = || {
             let mut s = fixture(&[0xa9, 1, 0x8d, reg, 0xfd, 0x80, 0xfe]);
             let tick = before_access(&mut s, u16::from_le_bytes([reg, 0xfd]));
-            s.machine.sys.bus.mikey = timer_primed(tick - s.cut().edge + 1, 0x88);
+            let mikey = timer_primed(tick - s.cut().edge + 1, 0x88);
+            tamper(&mut s, |machine| machine.bus.mikey = mikey);
             s
         };
         let tick = receipt(&make()).unwrap().2.effect.unwrap();
@@ -377,7 +394,7 @@ fn lynx_tie_dram_refresh_and_cpu_page_mode() {
         s
     };
     check_tie(make, 256, |s, after| {
-        let bus = &s.machine.sys.bus;
+        let bus = &s.machine().bus;
         assert_eq!(bus.board.bus_until > s.cut().edge, after);
         if after {
             assert_eq!(bus.board.row, None);
@@ -386,11 +403,13 @@ fn lynx_tie_dram_refresh_and_cpu_page_mode() {
 }
 
 fn frame_timers(s: &mut System<Lynx>, backup: u8) {
-    let m = &mut s.machine.sys.bus.mikey;
-    m.write(0, backup, false);
-    m.write(1, 0x18, false);
-    m.write(8, 104, false);
-    m.write(9, 0x9f, false);
+    tamper(s, |machine| {
+        let m = &mut machine.bus.mikey;
+        m.write(0, backup, false);
+        m.write(1, 0x18, false);
+        m.write(8, 104, false);
+        m.write(9, 0x9f, false);
+    });
 }
 
 #[test]
@@ -403,7 +422,7 @@ fn lynx_cut_predict_standard_50_60_75hz() {
         assert_eq!(field.target.edge - field.start.edge, expected);
         until(&mut s, field.target.edge);
         assert!(s.lynx_field_info(field).unwrap().aligned);
-        assert_eq!(s.machine.sys.bus.board.fields, 1);
+        assert_eq!(s.machine().bus.board.fields, 1);
     }
 }
 
@@ -430,22 +449,24 @@ fn lynx_cut_midframe_retime_keeps_target() {
 fn lynx_cut_stalled_timers_cap_preserves_pcm_and_effects() {
     for case in 0..3 {
         let mut s = fixture(&[0xa9, 3, 0x85, 0x42, 0x80, 0xfe]);
-        let m = &mut s.machine.sys.bus.mikey;
-        match case {
-            0 => {}
-            1 => {
-                m.write(1, 0x18, false);
-                m.write(0x92, 0x0d, false);
+        tamper(&mut s, |machine| {
+            let m = &mut machine.bus.mikey;
+            match case {
+                0 => {}
+                1 => {
+                    m.write(1, 0x18, false);
+                    m.write(0x92, 0x0d, false);
+                }
+                _ => {
+                    m.write(0, 255, false);
+                    m.write(2, 255, false);
+                    m.write(1, 0x1e, false);
+                    m.write(8, 255, false);
+                    m.write(10, 255, false);
+                    m.write(9, 0x1f, false);
+                }
             }
-            _ => {
-                m.write(0, 255, false);
-                m.write(2, 255, false);
-                m.write(1, 0x1e, false);
-                m.write(8, 255, false);
-                m.write(10, 255, false);
-                m.write(9, 0x1f, false);
-            }
-        }
+        });
         let field = s.lynx_field();
         assert_eq!(field.target.edge, FIELD_MAX);
         let mut out = Pcm::default();

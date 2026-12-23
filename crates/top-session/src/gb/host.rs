@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{format, vec, vec::Vec};
 use core::fmt::Write as _;
+use top_core::gb::GbExt;
 use top_host_api::{
     AddressSpace, AvInfo, ControlError, CoreInfo, CoreSession, EnhancementClass, EventError,
     ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,

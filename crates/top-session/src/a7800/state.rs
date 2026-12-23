@@ -5,7 +5,7 @@ use alloc::{sync::Arc, vec::Vec};
 use sha2::{Digest, Sha256};
 use top_core::{
     Slot, System,
-    a7800::{A7800, A7800FileTools, Machine},
+    a7800::{A7800, A7800Ext, A7800FileTools, A7800StateExt, Machine},
 };
 use top_host_api::{StateContext, StateError};
 use top_state::{HashCache, Scratch, StateHash};

@@ -102,7 +102,9 @@ top-ngp = { path = "../top-ngp" }
 top-gba = { path = "../top-gba" }
 top-nes = { path = "../top-nes" }
 top-md = { path = "../top-md" }
+top-laseractive = { path = "../top-laseractive" }
 top-mcd = { path = "../top-mcd" }
+top-mld = { path = "../top-mld" }
 top-a2600 = { path = "../top-a2600" }
 top-a5200 = { path = "../top-a5200" }
 top-a8 = { path = "../top-a8" }

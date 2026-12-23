@@ -283,7 +283,7 @@ fn rumble_duty_is_normalized_at_each_field_without_dirtying_the_save() {
 fn board_rtc_second_remains_pending_at_an_exclusive_cut() {
     use crate::{
         Play, RunOutcome, System,
-        gb::{Gb, GbConfig},
+        gb::{Gb, GbConfig, GbExt},
     };
 
     let mut rom = vec![0; 0x8000];

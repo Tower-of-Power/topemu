@@ -20,6 +20,7 @@ use top_content::nes::{
     container::{Console, DiskKind, HardwareFields, NesContainer, OtherMedia, Timing},
     loader::{Load, LoadError, Provenance, ResolvedCartridge},
 };
+use top_core::nes::prelude::*;
 pub use top_core::nes::{ExpansionAudioRouting, FdsLoadError, NromPrgRamPolicy};
 use top_core::nes::{FdsBoard, NesBoard, NesBootMedia, NesConfig, NesConsoleProfile, NesTapeImage};
 use top_host_api::DebugError;

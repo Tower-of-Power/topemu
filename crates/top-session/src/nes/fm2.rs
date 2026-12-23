@@ -52,6 +52,7 @@
 
 use alloc::{string::String, vec::Vec};
 use core::fmt;
+use top_core::nes::prelude::*;
 use top_core::nes::{JoyButton, NesConsoleProfile, NesHostEvent};
 use top_host_api::{DomainId, StateContext, StateError, Time};
 

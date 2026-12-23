@@ -29,6 +29,7 @@ top-content = { path = "../top-content" }
 top-core = { package = "top-systems", path = "../top-systems" }
 top-sound-rig = { path = "../top-sound-rig" }
 top-time = { path = "../top-time" }
+top-workbench = { path = "../top-workbench" }
 
 [dev-dependencies]
 top-music = { path = "../top-music" }

@@ -235,7 +235,7 @@
 //! SC-3000 `U-0522`). All 72 keys are independent contacts in the digital
 //! model (full N-key rollover for held chords such as `L-SHIFT`, `R-SHIFT`,
 //! `CTR`, `GRPH`, `KANA`, and `STOP`), matching `TopEmu`'s SC-3000 contact
-//! contract (`crates/top-core/src/sms/io.rs`, `ADR-0015` Q-14). \[1]\[5]\[6]\[8]
+//! contract (`crates/top-sms/src/io.rs`, `ADR-0015` Q-14). \[1]\[5]\[6]\[8]
 //! (consensus for digital model, single-source for RC/ghosting notes).
 //!
 //! ## 4. Distinction from the Subor Keyboard (out of scope)
@@ -316,7 +316,7 @@
 //!
 //! ### Deterministic tape boundary and `#863` save/load round-trip contract
 //!
-//! Follow `TopEmu`'s SC-3000 cassette boundary (`crates/top-core/src/sms/io.rs:107,1199-1215`,
+//! Follow `TopEmu`'s SC-3000 cassette boundary (`crates/top-sms/src/io.rs:107,1238-1286`,
 //! `docs/adr/0015-sms-gg-family.md:542-552`) and the deterministic comparator-bitstream
 //! implementation already proven for the Atari 2600 Supercharger
 //! (`crates/top-a2600/src/cart/tape.rs:1-17,140-150,397-419` and
@@ -383,7 +383,7 @@
 //!   - **`OUT1 = 1` -> Right eye transparent (open), left eye opaque (closed).**
 //!     The upcoming video field is rendered for the **right eye**.
 //!   - **Critical polarity inversion vs SMS `SegaScope` 3-D:** On Master System
-//!     (`crates/top-core/src/sms/bus.rs:657-661`, `crates/top-core/src/sms/io.rs:66,156-162`),
+//!     (`crates/top-core/src/sms/bus.rs:365-369`, `crates/top-sms/src/io.rs:66`),
 //!     `$FFF8–$FFFB` bit 0 `= 0` selects `ShutterEye::Right` and `1` selects
 //!     `ShutterEye::Left`. Famicom `OUT1` is the **exact logical inverse**
 //!     (`0 => Left`, `1 => Right`). Stage 2 (`#864`) must map `OUT1` through
@@ -412,8 +412,8 @@
 //!     at power-on until the first `$4016` write), and snapshots
 //!     `picture_eye: Option<ShutterEye>` at active picture start `(line 0,
 //!     dot 0)`, matching SMS's `sample_video` latch
-//!     (`crates/top-core/src/sms/io.rs:571-574`,
-//!     `crates/top-core/src/sms/mod.rs:2105-2115`).
+//!     (`crates/top-sms/src/io.rs:605-608`,
+//!     `crates/top-core/src/sms/bus.rs:95`).
 //!   - Because ordinary Famicom controller polling writes `$01` then `$00` to
 //!     `$4016` (`OUT1 = 0` continuously), a static `OUT1 = 0` stream never
 //!     produces an opposite-eye field; `EyeHistory` therefore naturally falls
@@ -501,15 +501,15 @@
 //!    `docs/adr/0029-nes-family.md:50-75,115-165` (`ADR-0029`), and
 //!    `crates/top-io/src/keyboard.rs:1-85`.
 //! 8. `TopEmu` contributors, SC-3000 and deterministic cassette boundaries:
-//!    `crates/top-core/src/sms/io.rs:107,1132-1236`,
+//!    `crates/top-sms/src/io.rs:107,1182-1286`,
 //!    `docs/adr/0015-sms-gg-family.md:542-552`,
 //!    `crates/top-a2600/src/cart/tape.rs:1-17,101-150,397-419`, and
 //!    `crates/top-host-api/src/lib.rs:592-637`.
 //! 9. `TopEmu` contributors, SMS `SegaScope` 3-D shutter and presentation
 //!    pipeline:
-//!    `crates/top-core/src/sms/io.rs:66,156-162,345-346,571-574`,
-//!    `crates/top-core/src/sms/bus.rs:657-661`,
-//!    `crates/top-core/src/sms/mod.rs:2105-2115`,
+//!    `crates/top-sms/src/io.rs:66,374,383,605-608`,
+//!    `crates/top-io/src/shutter.rs:10-16`,
+//!    `crates/top-core/src/sms/bus.rs:95,365-369`,
 //!    `crates/top-session/src/video/anaglyph.rs:7-155`,
 //!    `crates/top-session/src/settings.rs:1917-2013,2252-2314`, and
 //!    `crates/top-session/src/sms.rs:238-252,832-890`.

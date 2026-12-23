@@ -11,7 +11,7 @@ pub enum AudioFamily {
 }
 
 impl AudioFamily {
-    const fn makeup(self) -> f64 {
+    pub(super) const fn makeup(self) -> f64 {
         match self {
             Self::MegaDrive => 1.0,
             Self::Sega8Bit => 79.0 / 15.0,

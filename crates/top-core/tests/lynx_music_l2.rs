@@ -20,7 +20,7 @@ use top_core::{
     Apply, CycleKind, Event, Flow, Inspect, Observer, ProbeEvent, Rewind, RuleMatch, RunOutcome,
     System, TableKind, Time,
     av::{AudioSink, PcmBatch},
-    lynx::{Lynx, LynxBoot, LynxConfig, LynxModel},
+    lynx::{Lynx, LynxBoot, LynxConfig, LynxExt, LynxModel, LynxRunExt},
 };
 use top_music::{
     ENGINE, Effect, Expansion, Id, Instrument, LynxInstrument, Note, RenderProfile, Row, SCHEMA,

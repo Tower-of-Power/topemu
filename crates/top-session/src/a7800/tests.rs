@@ -2,6 +2,7 @@
 use super::*;
 use top_core::{
     SubmitError,
+    a7800::A7800StateExt,
     cartridge::a7800::{Controller, Region},
 };
 

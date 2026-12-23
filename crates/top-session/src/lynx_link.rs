@@ -7,8 +7,8 @@ use top_core::{
     Inspect, Observer, Rewind, RuleMatch, RunOutcome, Slot, SubmitError, System, av,
     cartridge::lynx::{BootMode, CatalogueStatus, Model, Resolved, Rotation, SaveWarning},
     lynx::{
-        LYNX_HEIGHT, LYNX_WIDTH, Lynx, LynxBoot, LynxClaim, LynxConfig, LynxInput, LynxModel,
-        check_lynx_claim,
+        LYNX_HEIGHT, LYNX_WIDTH, Lynx, LynxBoot, LynxClaim, LynxConfig, LynxExt, LynxInput,
+        LynxModel, check_lynx_claim,
         link::{LynxLink, LynxLinkMachine, LynxLinkOutput, LynxLinkPicture, LynxSeat},
     },
 };

@@ -225,7 +225,7 @@ fn bus_view(probe: &dyn A7800Probe) -> Option<A7800CpuBusView> {
 use alloc::{boxed::Box, string::String, vec::Vec};
 use top_core::{
     CycleKind, CycleStatus, Time,
-    a7800::{BusMaster, DebugPhase, SallyAccessKind, SallyDirection},
+    a7800::{A7800DebugExt, A7800Ext, BusMaster, DebugPhase, SallyAccessKind, SallyDirection},
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, CpuAccess, CpuActivity, DebugCpu,

@@ -2,11 +2,13 @@
 system: a8
 component: cartridge
 question: "Which RAM-Cart revisions drive CCTL on reads, and how are the stock switch states reflected in the Double and 1–4 MiB latches?"
-impact: medium
-impact_note: "A loader can detect the board or select the wrong battery-backed module based on these inputs."
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
 filed_from: "[Atari 8-bit cartridge specification](../../crates/top-cart/src/a8/mod.rs) (issue #1813)"
 ---
 # U-3355 — RAM-Cart latch readback and switches
+
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
 
 ## Question
 

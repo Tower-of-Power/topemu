@@ -13,6 +13,7 @@ use super::{
     CpuReadResult, Mirroring, Nes, NesBoardTrait, NesCartState, NesConfig, Vrc24Board,
     state::NesScalars,
 };
+use super::{prelude::*, tests::tamper};
 use crate::{Play, RunOutcome, System, Time};
 
 const M2: u64 = NesTimebase::NTSC_CPU_TICKS;
@@ -355,26 +356,28 @@ fn run(machine: &mut System<Nes>, edge: u64) {
 #[test]
 fn console_samples_vrc4_irq_and_writes_acknowledge() {
     let mut system = boot();
-    arm(&mut system.machine.sys.cart, 0xff, 2);
+    tamper(&mut system, |m| arm(&mut m.cart, 0xff, 2));
     run(&mut system, 114 * M2);
-    assert!(!system.machine.sys.sample_lines().irq_low);
+    assert!(!system.machine().sample_lines().irq_low);
     run(&mut system, 114 * M2 + 1);
-    assert!(system.machine.sys.sample_lines().irq_low);
+    assert!(system.machine().sample_lines().irq_low);
     run(&mut system, 160 * M2);
     assert_eq!(system.peek_cpu(0x10), 1);
-    assert!(!system.machine.sys.sample_lines().irq_low);
+    assert!(!system.machine().sample_lines().irq_low);
     run(&mut system, 400 * M2);
     assert_eq!(system.peek_cpu(0x10), 1);
 }
 
 fn start() -> System<Nes> {
     let mut machine = boot();
-    let cart = &mut machine.machine.sys.cart;
-    arm(cart, 0xfe, 3);
-    cart.write_cpu(0x8000, 7, 0);
-    cart.write_cpu(0x6000, 0xa9, 0);
-    cart.write_cpu(0xb000, 3, 0);
-    cart.write_ppu(0, 0x97, &mut [0; 2048], 0);
+    tamper(&mut machine, |m| {
+        let cart = &mut m.cart;
+        arm(cart, 0xfe, 3);
+        cart.write_cpu(0x8000, 7, 0);
+        cart.write_cpu(0x6000, 0xa9, 0);
+        cart.write_cpu(0xb000, 3, 0);
+        cart.write_ppu(0, 0x97, &mut [0; 2048], 0);
+    });
     machine
 }
 
@@ -402,7 +405,7 @@ fn all_snapshot_forms_match_uninterrupted_run_from_mid_prescaler_cuts() {
     for edge in [57 * M2 + 9, 114 * M2 + 1, 227 * M2 + 13, 228 * M2 + 1] {
         let mut source = start();
         run(&mut source, edge);
-        let before = source.machine.sys.cart.save_state();
+        let before = source.machine().cart.save_state();
         let mut tools = source.nes_file_tools().unwrap();
         let mut portable = vec![0; tools.size_bound()];
         let len = source.nes_save_file(&mut portable, &mut tools).unwrap();
@@ -410,7 +413,7 @@ fn all_snapshot_forms_match_uninterrupted_run_from_mid_prescaler_cuts() {
         restored
             .nes_load_file(&portable[..len], &mut tools)
             .unwrap();
-        assert_eq!(restored.machine.sys.cart.save_state(), before);
+        assert_eq!(restored.machine().cart.save_state(), before);
         assert_restored(&mut restored, digest);
 
         let mut scratch = source.state_scratch();
@@ -418,18 +421,20 @@ fn all_snapshot_forms_match_uninterrupted_run_from_mid_prescaler_cuts() {
         source.nes_encode(&mut positional, &mut scratch).unwrap();
         let mut restored = boot();
         restored.nes_decode(&positional, &mut scratch).unwrap();
-        assert_eq!(restored.machine.sys.cart.save_state(), before);
+        assert_eq!(restored.machine().cart.save_state(), before);
         assert_restored(&mut restored, digest);
 
         let mut slot = source.slot();
         source.save(&mut slot).unwrap();
         run(&mut source, edge + 251 * M2);
-        let cart = &mut source.machine.sys.cart;
-        cart.write_cpu(0x8000, 1, 0);
-        cart.write_cpu(0x6000, 0, 0);
-        cart.write_ppu(0, 0, &mut [0; 2048], 0);
+        tamper(&mut source, |m| {
+            let cart = &mut m.cart;
+            cart.write_cpu(0x8000, 1, 0);
+            cart.write_cpu(0x6000, 0, 0);
+            cart.write_ppu(0, 0, &mut [0; 2048], 0);
+        });
         source.load(&mut slot).unwrap();
-        assert_eq!(source.machine.sys.cart.save_state(), before);
+        assert_eq!(source.machine().cart.save_state(), before);
         assert_restored(&mut source, digest);
     }
 }
@@ -465,7 +470,7 @@ fn invalid_nesc_scalars_are_rejected_atomically() {
     let mut target = boot();
     let (mut hash_scratch, mut cache) = target.hash_tools();
     let before = target.state_hash(&mut hash_scratch, &mut cache).unwrap();
-    let valid = source.machine.sys.cart.save_state();
+    let valid = source.machine().cart.save_state();
     let mut wrong_board = NesCartState::cold_nrom();
     wrong_board.kind = 1;
     let mut bad_divider = valid;

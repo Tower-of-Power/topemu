@@ -5,7 +5,7 @@
 
 use core::num::NonZeroU64;
 
-use top_core::gb::{CartInspect, GbConfig};
+use top_core::gb::{CartInspect, GbConfig, GbExt};
 use top_host_api::{
     CoreSession, DebugError, DomainId, ExecutionPhase, FrameOutputs, GbConsoleConfig, Probe,
     RunControl, RunOutcome, StopDetail, Time, VideoOut, WorkspaceCommand,

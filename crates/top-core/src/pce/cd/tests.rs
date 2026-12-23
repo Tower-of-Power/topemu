@@ -11,7 +11,7 @@ use top_time::{PceTimebase as Grid, Time};
 use super::{BusPhase, CdBoard, CdBoot, CdUnit, Drive, FirmwareRole, PlayState, board::STAGED};
 use crate::{
     CdMedia, CdSector, CdTrack, Play, System,
-    pce::{Pce, PceProfile},
+    pce::{Pce, PceProfile, prelude::*, tests::tamper},
 };
 
 fn disc() -> CdMedia {
@@ -386,13 +386,14 @@ fn bram_gate_peeks_format_and_state_roundtrip_with_pending_tray() {
     assert_eq!(sys.pce_peek_physical(port + 3).value, Read::Driven(2));
     assert_eq!(sys.pce_peek_physical(ram).value, Read::Driven(b'H'));
     assert_eq!(sys.pce_peek_physical(ram + 2048).value, Read::OpenBus(0xff));
-    let dev = &mut sys.machine.sys.devices;
-    dev.read(port + 3, 0);
-    dev.write(ram, 0xab, 0);
-    dev.write(port + 7, 0x80, 0);
-    dev.write(ram + 2047, 0x42, 0);
-    dev.write(0x10_ffff, 0x9a, 0);
-    dev.write(port + 7, 0, 0);
+    tamper(&mut sys, |dev| {
+        dev.read(port + 3, 0);
+        dev.write(ram, 0xab, 0);
+        dev.write(port + 7, 0x80, 0);
+        dev.write(ram + 2047, 0x42, 0);
+        dev.write(0x10_ffff, 0x9a, 0);
+        dev.write(port + 7, 0, 0);
+    });
     assert_eq!(sys.pce_bram().unwrap()[0], b'H');
     assert_eq!(sys.pce_bram().unwrap()[2047], 0x42);
     assert_eq!(sys.pce_cd_work_ram().unwrap()[65535], 0x9a);
@@ -432,31 +433,32 @@ impl FrameSink for Pcm {
 #[test]
 fn board_fader_write_restarts_selected_stem() {
     let mut sys = machine(None);
-    let dev = &mut sys.machine.sys.devices;
-    dev.sound.set_cdda(0, [10000, -10000]);
-    // Use the physical write path and compare the selected CD-DA stem.
-    dev.write(0x1f_f80f, 0x0c, 0);
-    let mut pcm = Pcm::default();
-    let later = 25 * Grid::MILLISECOND;
-    // The test samples output through the board mixer, without spinning the drive.
-    for at in (Grid::PCM..=later).step_by(usize::try_from(Grid::PCM).unwrap()) {
-        dev.sound.close_output(at, &mut pcm);
-    }
-    assert_eq!(pcm.0.first(), Some(&[5000, -5000]));
-    let before = dev.sound.mixer().cdda_stem();
-    assert!(before[0] < 10000);
-    dev.write(0x1f_f80f, 0x0c, later);
-    let after = dev.sound.mixer().cdda_stem();
-    assert_eq!(after, [10000, -10000]);
-    assert_eq!(dev.expansion.peek(0x1f_f80f).value, Read::Driven(0x0c));
-    dev.sound.set_adpcm(later, 2548);
-    dev.write(0x1f_f80f, 0x0e, later);
-    for at in (later + Grid::PCM..=2 * later).step_by(usize::try_from(Grid::PCM).unwrap()) {
-        dev.sound.close_output(at, &mut pcm);
-    }
-    let mixer = dev.sound.mixer();
-    assert!(mixer.adpcm_stem() < 5000);
-    assert_eq!(mixer.cdda_stem(), [10000, -10000]);
+    tamper(&mut sys, |dev| {
+        dev.sound.set_cdda(0, [10000, -10000]);
+        // Use the physical write path and compare the selected CD-DA stem.
+        dev.write(0x1f_f80f, 0x0c, 0);
+        let mut pcm = Pcm::default();
+        let later = 25 * Grid::MILLISECOND;
+        // The test samples output through the board mixer, without spinning the drive.
+        for at in (Grid::PCM..=later).step_by(usize::try_from(Grid::PCM).unwrap()) {
+            dev.sound.close_output(at, &mut pcm);
+        }
+        assert_eq!(pcm.0.first(), Some(&[5000, -5000]));
+        let before = dev.sound.mixer().cdda_stem();
+        assert!(before[0] < 10000);
+        dev.write(0x1f_f80f, 0x0c, later);
+        let after = dev.sound.mixer().cdda_stem();
+        assert_eq!(after, [10000, -10000]);
+        assert_eq!(dev.expansion.peek(0x1f_f80f).value, Read::Driven(0x0c));
+        dev.sound.set_adpcm(later, 2548);
+        dev.write(0x1f_f80f, 0x0e, later);
+        for at in (later + Grid::PCM..=2 * later).step_by(usize::try_from(Grid::PCM).unwrap()) {
+            dev.sound.close_output(at, &mut pcm);
+        }
+        let mixer = dev.sound.mixer();
+        assert!(mixer.adpcm_stem() < 5000);
+        assert_eq!(mixer.cdda_stem(), [10000, -10000]);
+    });
 }
 
 #[test]
@@ -472,20 +474,21 @@ fn file_and_positional_restore_the_latched_byte_fifo_and_auto_ack() {
     let port = 0x1f_f800;
     let mut at = Grid::CD_SERVICE;
     run(&mut sys, at);
-    sys.machine.sys.devices.write(port, 0, at);
+    tamper(&mut sys, |dev| dev.write(port, 0, at));
     at += 25_001 * Grid::CD_SERVICE;
     run(&mut sys, at);
     for byte in [3, 0, 0, 0, 0, 0] {
         assert_eq!(sys.pce_cd_view().unwrap().phase, BusPhase::Command);
-        let dev = &mut sys.machine.sys.devices;
-        dev.write(port + 1, byte, at);
-        dev.write(port + 2, 0x80, at);
-        dev.write(port + 2, 0, at);
+        tamper(&mut sys, |dev| {
+            dev.write(port + 1, byte, at);
+            dev.write(port + 2, 0x80, at);
+            dev.write(port + 2, 0, at);
+        });
         at += 1_001 * Grid::CD_SERVICE;
         run(&mut sys, at);
     }
     assert_eq!(
-        sys.machine.sys.devices.read(port + 8, at).value,
+        tamper(&mut sys, |dev| dev.read(port + 8, at).value),
         Read::Driven(0x70)
     );
     run(&mut sys, at + 1);
@@ -530,25 +533,29 @@ fn run_through(sys: &mut System<Pce>, at: u64) {
 fn adpcm_ports_latch_pointers_and_schedule_ram_accesses() {
     let mut sys = machine(None);
     run_through(&mut sys, 0);
-    let dev = &mut sys.machine.sys.devices;
-    dev.write(PORT + 13, 0x0a, 0); // Both strobes, with -1 bias.
+    tamper(&mut sys, |dev| {
+        dev.write(PORT + 13, 0x0a, 0); // Both strobes, with -1 bias.
+    });
     let s = sys.pce_adpcm_view().unwrap();
     assert_eq!((s.read_pointer, s.write_pointer), (0xffff, 0xffff));
-    let dev = &mut sys.machine.sys.devices;
-    dev.write(PORT + 8, 2, 0);
-    dev.write(PORT + 13, 0x0f, 0); // Strobes still high.
+    tamper(&mut sys, |dev| {
+        dev.write(PORT + 8, 2, 0);
+        dev.write(PORT + 13, 0x0f, 0); // Strobes still high.
+    });
     let s = sys.pce_adpcm_view().unwrap();
     assert_eq!((s.read_pointer, s.write_pointer), (0xffff, 0xffff));
-    let dev = &mut sys.machine.sys.devices;
-    dev.write(PORT + 10, 0x39, 0);
-    dev.write(PORT + 10, 0x71, 0); // Replaces the pending write.
+    tamper(&mut sys, |dev| {
+        dev.write(PORT + 10, 0x39, 0);
+        dev.write(PORT + 10, 0x71, 0); // Replaces the pending write.
+    });
     assert_eq!(sys.pce_peek_physical(PORT + 12).value, Read::Driven(4));
     let at = 18 * Grid::MASTER;
     run_through(&mut sys, at);
     assert_eq!(sys.pce_adpcm_ram().unwrap()[65535], 0x71);
     assert_eq!(sys.pce_adpcm_view().unwrap().write_pointer, 0);
-    let dev = &mut sys.machine.sys.devices;
-    assert_eq!(dev.read(PORT + 10, at).value, Read::Driven(0));
+    tamper(&mut sys, |dev| {
+        assert_eq!(dev.read(PORT + 10, at).value, Read::Driven(0));
+    });
     assert_eq!(sys.pce_peek_physical(PORT + 10).value, Read::Driven(0));
     assert_eq!(
         sys.pce_adpcm_view().unwrap().read_at,
@@ -559,10 +566,11 @@ fn adpcm_ports_latch_pointers_and_schedule_ram_accesses() {
     let s = sys.pce_adpcm_view().unwrap();
     assert_eq!(s.read_pointer, 0);
     assert_eq!(s.read_at, None);
-    let dev = &mut sys.machine.sys.devices;
-    dev.write(PORT + 13, 0x10, 54 * Grid::MASTER);
-    dev.write(PORT + 9, 0x80, 54 * Grid::MASTER);
-    dev.write(PORT + 13, 0x0f, 54 * Grid::MASTER);
+    tamper(&mut sys, |dev| {
+        dev.write(PORT + 13, 0x10, 54 * Grid::MASTER);
+        dev.write(PORT + 9, 0x80, 54 * Grid::MASTER);
+        dev.write(PORT + 13, 0x0f, 54 * Grid::MASTER);
+    });
     let s = sys.pce_adpcm_view().unwrap();
     assert_eq!(
         (s.address, s.read_pointer, s.write_pointer, s.length),
@@ -576,23 +584,25 @@ fn adpcm_playback_changes_divider_decodes_high_first_and_drives_both_irqs() {
     // Primary profile's count threshold, decode and phase policy (CD spec §8).
     let mut sys = machine(None);
     run_through(&mut sys, 0);
-    let dev = &mut sys.machine.sys.devices;
-    dev.write(PORT + 13, 3, 0);
-    dev.write(PORT + 10, 0x78, 0);
+    tamper(&mut sys, |dev| {
+        dev.write(PORT + 13, 3, 0);
+        dev.write(PORT + 10, 0x78, 0);
+    });
     run_through(&mut sys, 18 * Grid::MASTER);
     let at = 21 * Grid::MASTER;
-    let dev = &mut sys.machine.sys.devices;
-    dev.write(PORT + 2, 4, at);
-    dev.write(PORT + 13, 0x0c, at);
-    dev.write(PORT + 8, 1, at);
-    dev.write(PORT + 13, 0x10, at);
-    dev.write(PORT + 14, 14, at); // Divider 2.
-    dev.write(PORT + 13, 0x60, at);
+    tamper(&mut sys, |dev| {
+        dev.write(PORT + 2, 4, at);
+        dev.write(PORT + 13, 0x0c, at);
+        dev.write(PORT + 8, 1, at);
+        dev.write(PORT + 13, 0x10, at);
+        dev.write(PORT + 14, 14, at); // Divider 2.
+        dev.write(PORT + 13, 0x60, at);
+    });
     let service = Grid::CD_SERVICE;
     let change = at + 300 * service;
     run_through(&mut sys, change);
     assert!(!sys.pce_adpcm_view().unwrap().playing);
-    sys.machine.sys.devices.write(PORT + 14, 0xaf, change);
+    tamper(&mut sys, |dev| dev.write(PORT + 14, 0xaf, change));
     run_through(&mut sys, change + service);
     let s = sys.pce_adpcm_view().unwrap();
     assert_eq!(
@@ -601,15 +611,16 @@ fn adpcm_playback_changes_divider_decodes_high_first_and_drives_both_irqs() {
     );
     assert_eq!(s.rate, 0xaf);
     assert_eq!(s.phase, 301 * service - 826_875);
-    let mixer = sys.machine.sys.devices.sound.mixer();
+    let mixer = sys.machine().devices.sound.mixer();
     assert_eq!(mixer.adpcm_stem(), 300);
     assert!(sys.pce_cpu().irq_pins.irq2);
     assert_eq!(sys.pce_peek_physical(PORT + 3).value, Read::Driven(6));
 
     let next = at + (2 * 826_875_u64).div_ceil(service) * service;
-    let dev = &mut sys.machine.sys.devices;
-    dev.write(PORT + 2, 8, change + service);
-    assert!(!dev.lines().irq2);
+    tamper(&mut sys, |dev| {
+        dev.write(PORT + 2, 8, change + service);
+        assert!(!dev.lines().irq2);
+    });
     run_through(&mut sys, next);
     let s = sys.pce_adpcm_view().unwrap();
     assert_eq!(
@@ -627,12 +638,13 @@ fn adpcm_playback_changes_divider_decodes_high_first_and_drives_both_irqs() {
 fn adpcm_half_irq_uses_the_inclusive_playback_boundary() {
     let mut sys = machine(None);
     run_through(&mut sys, 0);
-    let dev = &mut sys.machine.sys.devices;
-    dev.write(PORT + 2, 4, 0);
-    dev.write(PORT + 8, 1, 0);
-    dev.write(PORT + 9, 0x80, 0);
-    dev.write(PORT + 13, 0x10, 0);
-    dev.write(PORT + 13, 0x20, 0);
+    tamper(&mut sys, |dev| {
+        dev.write(PORT + 2, 4, 0);
+        dev.write(PORT + 8, 1, 0);
+        dev.write(PORT + 9, 0x80, 0);
+        dev.write(PORT + 13, 0x10, 0);
+        dev.write(PORT + 13, 0x20, 0);
+    });
     let service = Grid::CD_SERVICE;
     let first = Grid::ADPCM_UNIT.div_ceil(service) * service;
     let second = (2 * Grid::ADPCM_UNIT).div_ceil(service) * service;
@@ -648,21 +660,23 @@ fn adpcm_half_irq_uses_the_inclusive_playback_boundary() {
 fn adpcm_dma_restores_during_ack_and_before_the_ram_commit() {
     let mut sys = machine(None);
     run_through(&mut sys, 0);
-    let dev = &mut sys.machine.sys.devices;
-    dev.write(PORT + 13, 3, 0);
-    dev.write(PORT + 11, 3, 0); // Block bit cannot arm on an empty queue.
+    tamper(&mut sys, |dev| {
+        dev.write(PORT + 13, 3, 0);
+        dev.write(PORT + 11, 3, 0); // Block bit cannot arm on an empty queue.
+    });
     assert_eq!(sys.pce_peek_physical(PORT + 11).value, Read::Driven(2));
     let service = Grid::CD_SERVICE;
     let mut at = service;
     run_through(&mut sys, at);
-    sys.machine.sys.devices.write(PORT, 0, at);
+    tamper(&mut sys, |dev| dev.write(PORT, 0, at));
     at += 25_001 * service;
     for byte in [8, 0, 0, 0, 1, 0] {
         run_through(&mut sys, at);
-        let dev = &mut sys.machine.sys.devices;
-        dev.write(PORT + 1, byte, at);
-        dev.write(PORT + 2, 0x80, at);
-        dev.write(PORT + 2, 0, at);
+        tamper(&mut sys, |dev| {
+            dev.write(PORT + 1, byte, at);
+            dev.write(PORT + 2, 0x80, at);
+            dev.write(PORT + 2, 0, at);
+        });
         at += 1_001 * service;
     }
     let ready = super::transport::service_edge(
@@ -673,7 +687,7 @@ fn adpcm_dma_restores_during_ack_and_before_the_ram_commit() {
         sys.pce_adpcm_view().unwrap().dma_at,
         Some(ready + 20 * service)
     );
-    sys.machine.sys.devices.write(PORT + 11, 3, ready);
+    tamper(&mut sys, |dev| dev.write(PORT + 11, 3, ready));
     run_through(&mut sys, ready + 20 * service);
     let inflight = sys.pce_adpcm_view().unwrap();
     assert_eq!(inflight.write_buffer, 1);
@@ -768,28 +782,30 @@ fn each_super_provider_boots_and_maps_192_kib_with_its_own_signature() {
         let start = 0x0d_0000;
         let at = 400 * Grid::MASTER;
         if signature_offset == 0 {
-            let dev = &mut sys.machine.sys.devices;
-            assert_eq!(dev.read(start, at).value, Read::OpenBus(0xff));
-            dev.write(base, 0x55, at);
-            dev.write(start, 0xff, at);
-            assert_eq!(dev.read(start, at).value, Read::OpenBus(0xff));
-            dev.write(base, 0xaa, at);
+            tamper(&mut sys, |dev| {
+                assert_eq!(dev.read(start, at).value, Read::OpenBus(0xff));
+                dev.write(base, 0x55, at);
+                dev.write(start, 0xff, at);
+                assert_eq!(dev.read(start, at).value, Read::OpenBus(0xff));
+                dev.write(base, 0xaa, at);
+            });
 
             // The first half of the onboard key is part of PCSR.
             let mut tools = sys.pce_file_tools().unwrap();
             let mut file = vec![0; tools.bound];
             let len = sys.pce_save_file(&mut file, &mut tools).unwrap();
-            sys.machine.sys.devices.write(base, 0, at);
+            tamper(&mut sys, |dev| dev.write(base, 0, at));
             sys.pce_load_file(&file[..len], &mut tools).unwrap();
-            sys.machine.sys.devices.write(base, 0x55, at);
+            tamper(&mut sys, |dev| dev.write(base, 0x55, at));
         }
         assert_eq!(sys.pce_super_ram().unwrap().len(), 192 * 1024);
-        let dev = &mut sys.machine.sys.devices;
-        for bank in 0..24u8 {
-            let addr = start + u32::from(bank) * 0x2000;
-            dev.write(addr, bank + 1, at);
-            dev.write(addr + 0x1fff, bank + 25, at);
-        }
+        tamper(&mut sys, |dev| {
+            for bank in 0..24u8 {
+                let addr = start + u32::from(bank) * 0x2000;
+                dev.write(addr, bank + 1, at);
+                dev.write(addr + 0x1fff, bank + 25, at);
+            }
+        });
         let ram = sys.pce_super_ram().unwrap();
         for (bank, bytes) in (0..24u8).zip(ram.chunks_exact(0x2000)) {
             assert_eq!((bytes[0], bytes[0x1fff]), (bank + 1, bank + 25));
@@ -799,7 +815,7 @@ fn each_super_provider_boots_and_maps_192_kib_with_its_own_signature() {
         let mut scratch = sys.state_scratch();
         let mut positional = vec![0; sys.pce_positional_len()];
         sys.pce_encode(&mut positional, &mut scratch).unwrap();
-        sys.machine.sys.devices.write(0x0f_ffff, 0, at);
+        tamper(&mut sys, |dev| dev.write(0x0f_ffff, 0, at));
         sys.pce_decode(&positional, &mut scratch).unwrap();
         assert_eq!(sys.pce_peek_physical(0x0f_ffff).value, Read::Driven(48));
     }
@@ -872,10 +888,11 @@ fn games_express_cards_boot_on_ifu_super_cd_and_duo() {
             } else {
                 assert_eq!(sys.pce_super_ram().unwrap().len(), 192 * 1024);
                 assert_eq!(sys.pce_peek_physical(SIGNATURE + 3).value, Read::Driven(3));
-                let dev = &mut sys.machine.sys.devices;
-                dev.write(SIGNATURE, 0xaa, at);
-                dev.write(SIGNATURE, 0x55, at);
-                dev.write(APERTURE, 0x71, at);
+                tamper(&mut sys, |dev| {
+                    dev.write(SIGNATURE, 0xaa, at);
+                    dev.write(SIGNATURE, 0x55, at);
+                    dev.write(APERTURE, 0x71, at);
+                });
                 assert_eq!(sys.pce_peek_physical(APERTURE).value, Read::Driven(0x71));
                 assert_eq!(sys.pce_cd_work_ram().unwrap()[0], sentinel);
             }

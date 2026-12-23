@@ -2,15 +2,17 @@
 system: a8
 component: "ATX status bits and header fields without a public definition"
 question: "What do sector status bits 6 and 7 and the unused header fields mean, and does the angle unit change on MFM tracks?"
-impact: medium
-impact_note: protected disks
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3343 — ATX status bits and header fields without a public definition
 
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
+
 - System — `a8`
 - Impact — medium — protected disks
-- Source keys and contract — [media module](../../crates/top-sio/src/media.rs)
+- Source keys and contract — media module
 
 ## Question
 

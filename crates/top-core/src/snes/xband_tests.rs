@@ -9,6 +9,7 @@
 //! independent XBAND/game SRAM persistence + dual-cart File savestate
 //! identity rejection. Zero retail ROM or firmware bytes.
 
+use crate::snes::WithMachine;
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
 use sha2::{Digest, Sha256};
@@ -28,7 +29,8 @@ use top_upd77c25::{SR_RQM, pack_program_word};
 use crate::{
     System,
     snes::{
-        Board, BootError, BootMode, DebugRequest, IplRequest, Snes, StopOutcome, XBAND_KEYBOARD_ID,
+        Board, BootError, BootMode, DebugRequest, IplRequest, Snes, SnesDebugExt, SnesExt,
+        SnesInputExt, SnesRunExt, SnesStateExt, StopOutcome, XBAND_KEYBOARD_ID,
         XBAND_MAP_FIXED_INTERNAL, XBAND_MAP_INTERNAL_REGS, XBAND_MAP_SNES_EXCEPTIONS,
         XBAND_PATCH_ENABLE_TRANSITION, XBAND_TRANSITION_FORCE, XBAND_TRANSITION_HIDE_GAME,
         board::PowerOnPolicy, chips::nec_dsp, snes_xband_admit_stock_firmware,
@@ -158,7 +160,7 @@ fn run_to(sys: &mut System<Snes>, master: u64) {
 }
 
 fn kb_read_pair(sys: &mut System<Snes>) -> u8 {
-    let raw = sys.machine.sys.read(0x00_4017);
+    let raw = sys.with_machine(|m| m.read(0x00_4017));
     assert_eq!(raw & 0x1c, 0x1c, "$4017 bits 4:2 must remain high");
     (!raw) & 0x03
 }
@@ -202,53 +204,53 @@ fn xband_passthrough_switch_direct_exchange_and_japan_2mib_aperture() {
 
     // At reset, XBAND owns the bus: $00:FFFC..$00:FFFD is XBAND's reset vector ($8000),
     // $D0..$DF reads 1 MiB XBAND ROM, and $E0 reads/writes 64 KiB XBAND SRAM.
-    let reset_lo = sys.machine.sys.read(0x00_fffc);
-    let reset_hi = sys.machine.sys.read(0x00_fffd);
+    let reset_lo = sys.with_machine(|m| m.read(0x00_fffc));
+    let reset_hi = sys.with_machine(|m| m.read(0x00_fffd));
     assert_eq!(u16::from_le_bytes([reset_lo, reset_hi]), 0x8000);
-    assert_eq!(sys.machine.sys.read(0xd0_0000), 0x10);
-    assert_eq!(sys.machine.sys.read(0xdf_0000), 0x1f);
+    assert_eq!(sys.with_machine(|m| m.read(0xd0_0000)), 0x10);
+    assert_eq!(sys.with_machine(|m| m.read(0xdf_0000)), 0x1f);
 
-    sys.machine.sys.write(0xe0_0042, 0x9b, 0, false);
-    assert_eq!(sys.machine.sys.read(0xe0_0042), 0x9b);
+    sys.with_machine(|m| m.write(0xe0_0042, 0x9b, 0, false));
+    assert_eq!(sys.with_machine(|m| m.read(0xe0_0042)), 0x9b);
 
     // Toggle D2 (MAP_HIGH_ROM) via $FB:FE02: exchanges $D0..$DF (now SRAM) and $E0 (now ROM).
     let ctrl_high = XBAND_MAP_FIXED_INTERNAL | XBAND_MAP_INTERNAL_REGS | MAP_HIGH_ROM;
-    sys.machine.sys.write(0xfb_fe02, ctrl_high, 0, false);
+    sys.with_machine(|m| m.write(0xfb_fe02, ctrl_high, 0, false));
     assert!(sys.snes_xband_scalars().unwrap().asic.high_rom());
-    assert_eq!(sys.machine.sys.read(0xd0_0042), 0x9b);
-    assert_eq!(sys.machine.sys.read(0xe0_0000), 0x10);
-    sys.machine.sys.write(0xd0_0042, 0xc3, 0, false);
+    assert_eq!(sys.with_machine(|m| m.read(0xd0_0042)), 0x9b);
+    assert_eq!(sys.with_machine(|m| m.read(0xe0_0000)), 0x10);
+    sys.with_machine(|m| m.write(0xd0_0042, 0xc3, 0, false));
 
     // Clear D2 back to normal direct map and verify write persisted in XBAND SRAM.
     let ctrl_low = XBAND_MAP_FIXED_INTERNAL | XBAND_MAP_INTERNAL_REGS;
-    sys.machine.sys.write(0xfb_fe02, ctrl_low, 0, false);
-    assert_eq!(sys.machine.sys.read(0xe0_0042), 0xc3);
+    sys.with_machine(|m| m.write(0xfb_fe02, ctrl_low, 0, false));
+    assert_eq!(sys.with_machine(|m| m.read(0xe0_0042)), 0xc3);
 
     // Force transition to Game slot ($FB:FE00 = D3 force, D0=0).
-    sys.machine
-        .sys
-        .write(0xfb_fe00, XBAND_TRANSITION_FORCE, 0, false);
+    sys.with_machine(|m| m.write(0xfb_fe00, XBAND_TRANSITION_FORCE, 0, false));
     assert_eq!(
         sys.snes_xband_scalars().unwrap().asic.slot(),
         SlotSelect::Game
     );
-    let game_lo = sys.machine.sys.read(0x00_fffc);
-    let game_hi = sys.machine.sys.read(0x00_fffd);
+    let game_lo = sys.with_machine(|m| m.read(0x00_fffc));
+    let game_hi = sys.with_machine(|m| m.read(0x00_fffd));
     assert_eq!(u16::from_le_bytes([game_lo, game_hi]), 0x9000);
-    assert_eq!(sys.machine.sys.read(0x00_8010), 0x63);
+    assert_eq!(sys.with_machine(|m| m.read(0x00_8010)), 0x63);
 
     // Force transition back to XBAND slot ($FB:FE00 = D3 force | D0 hide game).
-    sys.machine.sys.write(
-        0xfb_fe00,
-        XBAND_TRANSITION_FORCE | XBAND_TRANSITION_HIDE_GAME,
-        0,
-        false,
-    );
+    sys.with_machine(|m| {
+        m.write(
+            0xfb_fe00,
+            XBAND_TRANSITION_FORCE | XBAND_TRANSITION_HIDE_GAME,
+            0,
+            false,
+        );
+    });
     assert_eq!(
         sys.snes_xband_scalars().unwrap().asic.slot(),
         SlotSelect::Xband
     );
-    assert_eq!(sys.machine.sys.read(0xd0_0000), 0x10);
+    assert_eq!(sys.with_machine(|m| m.read(0xd0_0000)), 0x10);
     assert_eq!(sys.snes_media_digest(), game_digest_before);
 
     // Verify Japan 2 MiB XBAND profile exposes the full $C0..=$DF 2 MiB aperture without truncation.
@@ -265,10 +267,10 @@ fn xband_passthrough_switch_direct_exchange_and_japan_2mib_aperture() {
     )
     .expect("boot synthetic Japan 2 MiB XBAND");
     assert_eq!(jp_sys.snes_xband_rom().unwrap().len(), 0x20_0000);
-    assert_eq!(jp_sys.machine.sys.read(0xc0_0000), 0x40);
-    assert_eq!(jp_sys.machine.sys.read(0xcf_0000), 0x4f);
-    assert_eq!(jp_sys.machine.sys.read(0xd0_0000), 0x50);
-    assert_eq!(jp_sys.machine.sys.read(0xdf_0000), 0x5f);
+    assert_eq!(jp_sys.with_machine(|m| m.read(0xc0_0000)), 0x40);
+    assert_eq!(jp_sys.with_machine(|m| m.read(0xcf_0000)), 0x4f);
+    assert_eq!(jp_sys.with_machine(|m| m.read(0xd0_0000)), 0x50);
+    assert_eq!(jp_sys.with_machine(|m| m.read(0xdf_0000)), 0x5f);
 }
 
 #[test]
@@ -289,47 +291,47 @@ fn xband_patch_comparator_exception_vector_and_transition_restore() {
     .expect("boot synthetic XBAND + HiROM");
 
     // Populate XBAND SRAM replacement table (base 0x0010 -> offset 0x0200, slot 0 = 0xA7).
-    sys.machine.sys.write(0xe0_0200, 0xa7, 0, false);
+    sys.with_machine(|m| m.write(0xe0_0200, 0xa7, 0, false));
     // Populate bounded SRAM handler at $8000 (opcode 0x40 RTI) and exception vector $FFEE..$FFEF -> $8000.
-    sys.machine.sys.write(0xe0_8000, 0x40, 0, false);
-    sys.machine.sys.write(0xe0_ffee, 0x00, 0, false);
-    sys.machine.sys.write(0xe0_ffef, 0x80, 0, false);
+    sys.with_machine(|m| m.write(0xe0_8000, 0x40, 0, false));
+    sys.with_machine(|m| m.write(0xe0_ffee, 0x00, 0, false));
+    sys.with_machine(|m| m.write(0xe0_ffef, 0x80, 0, false));
 
     // Program slot 0 comparator for game read $C0:1234.
-    sys.machine.sys.write(0xfb_c000, 0x34, 0, false);
-    sys.machine.sys.write(0xfb_c002, 0x12, 0, false);
-    sys.machine.sys.write(0xfb_c004, 0xc0, 0, false);
+    sys.with_machine(|m| m.write(0xfb_c000, 0x34, 0, false));
+    sys.with_machine(|m| m.write(0xfb_c002, 0x12, 0, false));
+    sys.with_machine(|m| m.write(0xfb_c004, 0xc0, 0, false));
     // Program transition comparator for $00:8000 (inside bounded SRAM handler).
-    sys.machine.sys.write(0xfb_c070, 0x00, 0, false);
-    sys.machine.sys.write(0xfb_c072, 0x80, 0, false);
-    sys.machine.sys.write(0xfb_c074, 0x00, 0, false);
+    sys.with_machine(|m| m.write(0xfb_c070, 0x00, 0, false));
+    sys.with_machine(|m| m.write(0xfb_c072, 0x80, 0, false));
+    sys.with_machine(|m| m.write(0xfb_c074, 0x00, 0, false));
     // Bounded SRAM window: base = 0x0200 ($8000), limit = 0x0204 ($8100).
-    sys.machine.sys.write(0xfb_c0c0, 0x00, 0, false);
-    sys.machine.sys.write(0xfb_c0c2, 0x02, 0, false);
-    sys.machine.sys.write(0xfb_c0c8, 0x04, 0, false);
-    sys.machine.sys.write(0xfb_c0ca, 0x02, 0, false);
+    sys.with_machine(|m| m.write(0xfb_c0c0, 0x00, 0, false));
+    sys.with_machine(|m| m.write(0xfb_c0c2, 0x02, 0, false));
+    sys.with_machine(|m| m.write(0xfb_c0c8, 0x04, 0, false));
+    sys.with_machine(|m| m.write(0xfb_c0ca, 0x02, 0, false));
     // Replacement base = 0x0010 (byte offset 0x0200).
-    sys.machine.sys.write(0xfb_c0d0, 0x10, 0, false);
-    sys.machine.sys.write(0xfb_c0d2, 0x00, 0, false);
+    sys.with_machine(|m| m.write(0xfb_c0d0, 0x10, 0, false));
+    sys.with_machine(|m| m.write(0xfb_c0d2, 0x00, 0, false));
     // Enable patch slot 0 (bit 0) and transition comparator (high byte D6 = 0x40).
-    sys.machine.sys.write(0xfb_c0d8, 0x01, 0, false);
-    sys.machine.sys.write(
-        0xfb_c0da,
-        XBAND_PATCH_ENABLE_TRANSITION.to_le_bytes()[1],
-        0,
-        false,
-    );
+    sys.with_machine(|m| m.write(0xfb_c0d8, 0x01, 0, false));
+    sys.with_machine(|m| {
+        m.write(
+            0xfb_c0da,
+            XBAND_PATCH_ENABLE_TRANSITION.to_le_bytes()[1],
+            0,
+            false,
+        );
+    });
 
     // Enable SNES exception decode (D5) alongside fixed + internal registers, then switch to Game.
     let map_ctrl = XBAND_MAP_SNES_EXCEPTIONS | XBAND_MAP_FIXED_INTERNAL | XBAND_MAP_INTERNAL_REGS;
-    sys.machine.sys.write(0xfb_fe02, map_ctrl, 0, false);
-    sys.machine
-        .sys
-        .write(0xfb_fe00, XBAND_TRANSITION_FORCE, 0, false);
+    sys.with_machine(|m| m.write(0xfb_fe02, map_ctrl, 0, false));
+    sys.with_machine(|m| m.write(0xfb_fe00, XBAND_TRANSITION_FORCE, 0, false));
 
     // Unmatched game read ($C0:1235) reaches the game ROM; matching read ($C0:1234) returns XBAND SRAM.
-    assert_eq!(sys.machine.sys.read(0xc0_1235), 0x62);
-    assert_eq!(sys.machine.sys.read(0xc0_1234), 0xa7);
+    assert_eq!(sys.with_machine(|m| m.read(0xc0_1235)), 0x62);
+    assert_eq!(sys.with_machine(|m| m.read(0xc0_1234)), 0xa7);
     assert!(!sys.snes_xband_scalars().unwrap().in_exception);
 
     // Side-effect-free peek of $00:FFEE sees XBAND vector without entering exception mode.
@@ -337,16 +339,16 @@ fn xband_patch_comparator_exception_vector_and_transition_restore() {
     assert!(!sys.snes_xband_scalars().unwrap().in_exception);
 
     // Real S-CPU vector fetch at $00:FFEE..$00:FFEF enters exception mode and returns XBAND vector $8000.
-    let vec_lo = sys.machine.sys.read(0x00_ffee);
-    let vec_hi = sys.machine.sys.read(0x00_ffef);
+    let vec_lo = sys.with_machine(|m| m.read(0x00_ffee));
+    let vec_hi = sys.with_machine(|m| m.read(0x00_ffef));
     assert_eq!(u16::from_le_bytes([vec_lo, vec_hi]), 0x8000);
     assert!(sys.snes_xband_scalars().unwrap().in_exception);
 
     // Handler fetch at transition address $00:8000 returns XBAND SRAM handler byte (0x40)
     // and exits exception mode so the following read returns the underlying game byte (0x78).
-    assert_eq!(sys.machine.sys.read(0x00_8000), 0x40);
+    assert_eq!(sys.with_machine(|m| m.read(0x00_8000)), 0x40);
     assert!(!sys.snes_xband_scalars().unwrap().in_exception);
-    assert_eq!(sys.machine.sys.read(0x00_8000), 0x78);
+    assert_eq!(sys.with_machine(|m| m.read(0x00_8000)), 0x78);
 
     // Immutable game media digest is untouched.
     assert_eq!(sys.snes_media_digest(), game_digest_before);
@@ -442,41 +444,38 @@ fn xband_dsp1_passthrough_matches_direct_board_and_refuses_missing_firmware() {
 
     // While XBAND owns the bus, hidden DSP-1 ports ($00:6000/$7000) and game SRAM ($20:6000)
     // must NOT be reached.
-    composed.machine.sys.state.mdr = 0x44;
-    assert_eq!(composed.machine.sys.read(0x00_7000), 0x44);
-    composed.machine.sys.write(0x20_6005, 0xee, 0, false);
+    composed.with_machine(|m| m.state.mdr = 0x44);
+    assert_eq!(composed.with_machine(|m| m.read(0x00_7000)), 0x44);
+    composed.with_machine(|m| m.write(0x20_6005, 0xee, 0, false));
     assert_eq!(composed.snes_sram()[5], 0x00);
 
     // Switch XBAND to Game slot and compare DSP-1 SR/DR + bank mirrors + child SRAM
     // directly against the standalone board.
-    composed
-        .machine
-        .sys
-        .write(0xfb_fe00, XBAND_TRANSITION_FORCE, 0, false);
+    composed.with_machine(|m| m.write(0xfb_fe00, XBAND_TRANSITION_FORCE, 0, false));
 
-    let direct_sr = direct.machine.sys.read(0x00_7000);
-    let comp_sr = composed.machine.sys.read(0x00_7000);
+    let direct_sr = direct.with_machine(|m| m.read(0x00_7000));
+    let comp_sr = composed.with_machine(|m| m.read(0x00_7000));
     assert_eq!(comp_sr, direct_sr);
     assert_ne!(comp_sr & SR_RQM.to_le_bytes()[1], 0);
 
     // Bank $80 mirror reaches the exact same DSP-1 SR/DR.
     assert_eq!(
-        composed.machine.sys.read(0x80_7000),
-        direct.machine.sys.read(0x80_7000)
+        composed.with_machine(|m| m.read(0x80_7000)),
+        direct.with_machine(|m| m.read(0x80_7000))
     );
-    let direct_dr_lo = direct.machine.sys.read(0x00_6000);
-    let direct_dr_hi = direct.machine.sys.read(0x80_6000);
-    let comp_dr_lo = composed.machine.sys.read(0x00_6000);
-    let comp_dr_hi = composed.machine.sys.read(0x80_6000);
+    let direct_dr_lo = direct.with_machine(|m| m.read(0x00_6000));
+    let direct_dr_hi = direct.with_machine(|m| m.read(0x80_6000));
+    let comp_dr_lo = composed.with_machine(|m| m.read(0x00_6000));
+    let comp_dr_hi = composed.with_machine(|m| m.read(0x80_6000));
     assert_eq!([comp_dr_lo, comp_dr_hi], [direct_dr_lo, direct_dr_hi]);
     assert_eq!(u16::from_le_bytes([comp_dr_lo, comp_dr_hi]), 0x5a3c);
 
     // Child 2 KiB battery SRAM responds normally via $20:6005 / $A0:6005 mirror.
-    direct.machine.sys.write(0x20_6005, 0x7d, 0, false);
-    composed.machine.sys.write(0x20_6005, 0x7d, 0, false);
+    direct.with_machine(|m| m.write(0x20_6005, 0x7d, 0, false));
+    composed.with_machine(|m| m.write(0x20_6005, 0x7d, 0, false));
     assert_eq!(
-        composed.machine.sys.read(0xa0_6005),
-        direct.machine.sys.read(0xa0_6005)
+        composed.with_machine(|m| m.read(0xa0_6005)),
+        direct.with_machine(|m| m.read(0xa0_6005))
     );
     assert_eq!(composed.snes_sram()[5], 0x7d);
     assert_eq!(composed.snes_xband_sram().unwrap()[5], 0x00);
@@ -499,7 +498,7 @@ fn xband_offline_modem_status_preserves_bus_residue_neighbors_and_game_isolation
     .expect("boot XBAND with offline modem enabled");
 
     // Peek does not mark the hack as fired.
-    sys.machine.sys.state.mdr = 0x00;
+    sys.with_machine(|m| m.state.mdr = 0x00);
     assert_eq!(sys.snes_peek(0xfb_c1bc), Some(0x08));
     assert!(!sys.snes_xband_offline_modem_fired());
 
@@ -510,18 +509,18 @@ fn xband_offline_modem_status_preserves_bus_residue_neighbors_and_game_isolation
         (0x55u8, 0x5du8, 0x55u8),
         (0xaau8, 0xaau8, 0x2au8),
     ] {
-        sys.machine.sys.state.mdr = mdr;
-        assert_eq!(sys.machine.sys.read(0xfb_c1bc), expected_tx);
-        sys.machine.sys.state.mdr = mdr;
-        assert_eq!(sys.machine.sys.read(0xfb_c196), expected_cp);
+        sys.with_machine(|m| m.state.mdr = mdr);
+        assert_eq!(sys.with_machine(|m| m.read(0xfb_c1bc)), expected_tx);
+        sys.with_machine(|m| m.state.mdr = mdr);
+        assert_eq!(sys.with_machine(|m| m.read(0xfb_c196)), expected_cp);
     }
     assert!(sys.snes_xband_offline_modem_fired());
 
     // Software reset write ($FB:C188 D6) and writes to status/neighbor ports do not alter settled bits.
-    sys.machine.sys.write(0xfb_c188, 0x40, 0, false);
+    sys.with_machine(|m| m.write(0xfb_c188, 0x40, 0, false));
     assert!(sys.snes_xband_scalars().unwrap().pump_soft_reset);
-    sys.machine.sys.write(0xfb_c1bc, 0x00, 0, false);
-    sys.machine.sys.write(0xfb_c196, 0xff, 0, false);
+    sys.with_machine(|m| m.write(0xfb_c1bc, 0x00, 0, false));
+    sys.with_machine(|m| m.write(0xfb_c196, 0xff, 0, false));
 
     // Odd addresses and neighboring even addresses remain undriven (return MDR residue).
     for neighbor in [
@@ -532,20 +531,18 @@ fn xband_offline_modem_status_preserves_bus_residue_neighbors_and_game_isolation
         0xfb_c1bd,
         0xfb_c1be,
     ] {
-        sys.machine.sys.state.mdr = 0xa5;
-        assert_eq!(sys.machine.sys.read(neighbor), 0xa5);
+        sys.with_machine(|m| m.state.mdr = 0xa5);
+        assert_eq!(sys.with_machine(|m| m.read(neighbor)), 0xa5);
     }
-    sys.machine.sys.state.mdr = 0x00;
-    assert_eq!(sys.machine.sys.read(0xfb_c1bc), 0x08);
-    sys.machine.sys.state.mdr = 0xff;
-    assert_eq!(sys.machine.sys.read(0xfb_c196), 0x7f);
+    sys.with_machine(|m| m.state.mdr = 0x00);
+    assert_eq!(sys.with_machine(|m| m.read(0xfb_c1bc)), 0x08);
+    sys.with_machine(|m| m.state.mdr = 0xff);
+    assert_eq!(sys.with_machine(|m| m.read(0xfb_c196)), 0x7f);
 
     // When the game owns the bus, $FB:C1BC and $FB:C196 pass through to game ROM (0x51).
-    sys.machine
-        .sys
-        .write(0xfb_fe00, XBAND_TRANSITION_FORCE, 0, false);
-    assert_eq!(sys.machine.sys.read(0xfb_c1bc), 0x51);
-    assert_eq!(sys.machine.sys.read(0xfb_c196), 0x51);
+    sys.with_machine(|m| m.write(0xfb_fe00, XBAND_TRANSITION_FORCE, 0, false));
+    assert_eq!(sys.with_machine(|m| m.read(0xfb_c1bc)), 0x51);
+    assert_eq!(sys.with_machine(|m| m.read(0xfb_c196)), 0x51);
 
     // With offline modem disabled, both status ports stay undriven and hack flag remains false.
     let mut off = boot_synth_xband(
@@ -557,10 +554,10 @@ fn xband_offline_modem_status_preserves_bus_residue_neighbors_and_game_isolation
         0,
     )
     .expect("boot XBAND with offline modem disabled");
-    off.machine.sys.state.mdr = 0x00;
-    assert_eq!(off.machine.sys.read(0xfb_c1bc), 0x00);
-    off.machine.sys.state.mdr = 0xff;
-    assert_eq!(off.machine.sys.read(0xfb_c196), 0xff);
+    off.with_machine(|m| m.state.mdr = 0x00);
+    assert_eq!(off.with_machine(|m| m.read(0xfb_c1bc)), 0x00);
+    off.with_machine(|m| m.state.mdr = 0xff);
+    assert_eq!(off.with_machine(|m| m.read(0xfb_c196)), 0xff);
     assert!(!off.snes_xband_offline_modem_fired());
 }
 
@@ -591,9 +588,9 @@ fn xband_port2_keyboard_id_only_multibyte_port1_and_mid_packet_restore() {
     assert_eq!(sys.snes_xband_keyboard_queued(), 5);
 
     // ID-only probe: lower $4201.7, read pair 0, raise $4201.7, read pairs 1..3.
-    sys.machine.sys.write(0x00_4201, 0x7f, 0, false);
+    sys.with_machine(|m| m.write(0x00_4201, 0x7f, 0, false));
     let p0 = kb_read_pair(&mut sys);
-    sys.machine.sys.write(0x00_4201, 0xff, 0, false);
+    sys.with_machine(|m| m.write(0x00_4201, 0xff, 0, false));
     let p1 = kb_read_pair(&mut sys);
     let p2 = kb_read_pair(&mut sys);
     let p3 = kb_read_pair(&mut sys);
@@ -605,16 +602,16 @@ fn xband_port2_keyboard_id_only_multibyte_port1_and_mid_packet_restore() {
     );
 
     // Port 1 standard pad still works normally while Port 2 holds the XBAND keyboard.
-    sys.machine.sys.write(0x00_4016, 0x01, 0, false);
-    sys.machine.sys.write(0x00_4016, 0x00, 0, false);
+    sys.with_machine(|m| m.write(0x00_4016, 0x01, 0, false));
+    sys.with_machine(|m| m.write(0x00_4016, 0x00, 0, false));
     let mut pad1 = 0u16;
     for _ in 0..16 {
-        pad1 = (pad1 << 1) | u16::from(sys.machine.sys.read(0x00_4016) & 1);
+        pad1 = (pad1 << 1) | u16::from(sys.with_machine(|m| m.read(0x00_4016)) & 1);
     }
     assert_eq!(pad1, 0xa550);
 
     // Full scan: lower $4201.7, read ID ($78), count (5), and first two bytes ($1C, $F0).
-    sys.machine.sys.write(0x00_4201, 0x7f, 0, false);
+    sys.with_machine(|m| m.write(0x00_4201, 0x7f, 0, false));
     assert_eq!(kb_read_byte(&mut sys), XBAND_KEYBOARD_ID);
     assert_eq!(kb_read_nibble(&mut sys), 5);
     assert_eq!(kb_read_byte(&mut sys), 0x1c);
@@ -640,13 +637,13 @@ fn xband_port2_keyboard_id_only_multibyte_port1_and_mid_packet_restore() {
         kb_read_byte(&mut sys),
     ];
     assert_eq!(live_tail, [0x1c, 0xe0, 0x75]);
-    sys.machine.sys.write(0x00_4201, 0xff, 0, false);
+    sys.with_machine(|m| m.write(0x00_4201, 0xff, 0, false));
 
     // Empty scan after drain returns ID $78 and count 0.
-    sys.machine.sys.write(0x00_4201, 0x7f, 0, false);
+    sys.with_machine(|m| m.write(0x00_4201, 0x7f, 0, false));
     assert_eq!(kb_read_byte(&mut sys), XBAND_KEYBOARD_ID);
     assert_eq!(kb_read_nibble(&mut sys), 0);
-    sys.machine.sys.write(0x00_4201, 0xff, 0, false);
+    sys.with_machine(|m| m.write(0x00_4201, 0xff, 0, false));
 
     // Restore mid-packet Positional state and confirm identical remaining bytes.
     sys.load_snes_positional(&pos_buf, &mut scratch)
@@ -704,17 +701,14 @@ fn xband_independent_sram_and_dual_cart_file_identity_rejection() {
     sys_a.snes_import_initial_sram(&game_a_save).unwrap();
 
     // Mutate XBAND SRAM while XBAND owns the bus; Game A SRAM stays untouched.
-    sys_a.machine.sys.write(0xe0_0011, 0xef, 0, false);
+    sys_a.with_machine(|m| m.write(0xe0_0011, 0xef, 0, false));
     assert_eq!(sys_a.snes_xband_sram().unwrap()[0x0010], 0xab);
     assert_eq!(sys_a.snes_xband_sram().unwrap()[0x0011], 0xef);
     assert_eq!(sys_a.snes_sram()[0x0008], 0xcd);
 
     // Switch to Game A and mutate Game A SRAM; XBAND SRAM stays untouched.
-    sys_a
-        .machine
-        .sys
-        .write(0xfb_fe00, XBAND_TRANSITION_FORCE, 0, false);
-    sys_a.machine.sys.write(0x70_0009, 0x55, 0, false);
+    sys_a.with_machine(|m| m.write(0xfb_fe00, XBAND_TRANSITION_FORCE, 0, false));
+    sys_a.with_machine(|m| m.write(0x70_0009, 0x55, 0, false));
     assert_eq!(sys_a.snes_sram()[0x0009], 0x55);
     assert_eq!(sys_a.snes_xband_sram().unwrap()[0x0011], 0xef);
 
@@ -760,7 +754,7 @@ fn xband_independent_sram_and_dual_cart_file_identity_rejection() {
 
     // Helper verifying that loading `saved` into `target` fails WITHOUT mutating `target`.
     let assert_rejected = |target: &mut System<Snes>, label: &str| {
-        target.machine.sys.write(0xe0_0000, 0x99, 0, false);
+        target.with_machine(|m| m.write(0xe0_0000, 0x99, 0, false));
         let before_xband = target.snes_xband_sram().unwrap()[0];
         let mut target_scratch = target.state_scratch();
         let mut dir = Directory::new(entries);
@@ -912,7 +906,7 @@ fn xband_dsp1_file_state_rejects_wrong_dsp_firmware_before_mutating() {
         BootMode::Play,
     )
     .unwrap();
-    dsp_sys_2.machine.sys.write(0xe0_0000, 0x77, 0, false);
+    dsp_sys_2.with_machine(|m| m.write(0xe0_0000, 0x77, 0, false));
     let mut dsp_dir = Directory::new(dsp_entries);
     assert!(
         dsp_sys_2

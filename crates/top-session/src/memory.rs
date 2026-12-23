@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The named memory views of F2 and their imports, for a host that keeps
 //! mirrors of them (frontend plan 3.1.2, ADR-0003 §2.5).
-use top_core::{Md, MdMemoryRegion, RamImport, RamImportError, cartridge::CartError};
+use top_core::{Md, MdMemoryRegion, RamImport, RamImportError, cartridge::CartError, sms::SmsExt};
 use top_host_api::{MemoryDescriptor, MemoryMap};
 
 use crate::NativeSession;

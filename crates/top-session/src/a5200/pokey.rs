@@ -5,7 +5,10 @@
 //! the canonical PCM and its digest never see the selection.
 
 use alloc::vec::Vec;
-use top_core::a5200::chips::{Distortion, DividerClock, Mixer, channel, mix_dac};
+use top_core::a5200::{
+    chips::{Distortion, DividerClock, Mixer, channel, mix_dac},
+    prelude::*,
+};
 use top_host_api::{
     DebugError, PokeyChannelView, PokeyClock, PokeyDistortion, PokeyMix, PokeyPotView, PokeyView,
 };

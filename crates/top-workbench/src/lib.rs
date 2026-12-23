@@ -41,6 +41,12 @@
 //! Where a seat stands is a pair: an edge of its own and the number of its own
 //! ticks from bench power-on to it. The pair starts as `(first cut, phase)`.
 //!
+//! ## Cables
+//!
+//! Seats joined by [`Cable`]s take one turn together. Two schedules run that
+//! turn, with equal results: lockstep is the reference and the definition, the
+//! speculative one saves calls. See [`Cable`] for the rules.
+//!
 //! ## Lining two machines up
 //!
 //! Rule group H of ADR-0040 lets one side run while the other waits, without
@@ -65,14 +71,16 @@
 //!
 //! ## Not here
 //!
-//! Cables and link ends (§2.7) arrive in a later step of ADR-0040 §4. Threads,
-//! pacing, audio and save slots belong to `top-runtime` (§2.11, §2.12).
+//! Cables are fitted at power-on only (§2.7, C7), and a value that a cable
+//! puts on an end outside the bench goes nowhere (C9). Threads, pacing, audio
+//! and save slots belong to `top-runtime` (§2.11, §2.12).
 #![no_std]
 #![deny(clippy::float_arithmetic)]
 
 extern crate alloc;
 
 mod bench;
+mod cable;
 mod file;
 mod identity;
 mod instant;
@@ -83,9 +91,10 @@ mod seat;
 mod wire;
 
 pub use bench::{
-    Bench, BenchError, BenchHost, BenchStatus, HostSample, LoadError, PowerOnError, Refusal,
-    RefusalReason, SaveError, StepError, TurnEnd, TurnReport,
+    Bench, BenchCut, BenchError, BenchHost, BenchStatus, HostSample, LoadError, PowerOnError,
+    Refusal, RefusalReason, SaveError, StepError, TurnEnd, TurnReport,
 };
+pub use cable::{Cable, CableError, Fitting, Levels, Schedule};
 pub use file::{
     Arrival, BENCH_FILE_LAYOUT, BENCH_FILE_MAGIC, BENCH_FILE_VERSION, BenchFile, CableState,
     SeatState,
@@ -101,7 +110,7 @@ pub use movie::{
 };
 pub use router::{InputRouter, PadMap, Route, RouteError};
 pub use seat::{
-    Seat, SeatFault, SeatIdentity, SeatImage, SeatIndex, SeatOutputs, SeatSink, TurnBound,
+    LinkEnd, Seat, SeatFault, SeatIdentity, SeatImage, SeatIndex, SeatOutputs, SeatSink, TurnBound,
     TurnOutcome,
 };
 pub use wire::FileError;

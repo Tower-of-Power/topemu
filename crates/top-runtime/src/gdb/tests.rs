@@ -995,6 +995,9 @@ fn non_blocking_connection_handles_fragmented_packets_nack_noack_and_interrupt()
     server.queue_packet(b"hello", false).unwrap();
     assert_eq!(read_framed_raw(&mut client), b"hello");
     client.write_all(b"-").unwrap();
+    // The `-` may arrive after the first poll (it does on macOS). A blocking
+    // peek would then wait for a resend that only the next poll can send.
+    client.set_nonblocking(true).unwrap();
     wait_until(
         || {
             assert_eq!(server.poll_packet().unwrap(), PollPacket::None);
@@ -1002,6 +1005,7 @@ fn non_blocking_connection_handles_fragmented_packets_nack_noack_and_interrupt()
         },
         "resent packet",
     );
+    client.set_nonblocking(false).unwrap();
     assert_eq!(read_framed_raw(&mut client), b"hello");
     client.write_all(b"+").unwrap();
 

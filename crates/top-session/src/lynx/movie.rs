@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::vec::Vec;
-use top_core::lynx::LynxInput;
+use top_core::lynx::{LynxInput, LynxStateExt};
 use top_host_api::{EventError, StateContext, StateError, Time};
 use top_state::{Put, Xxh64};
 

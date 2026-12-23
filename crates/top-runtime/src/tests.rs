@@ -13,7 +13,7 @@ use top_gfx::FramePacket;
 use top_host_api::*;
 use top_test_pattern::{SOURCE, TestPatternSession};
 
-const FIELD: u64 = 800;
+pub(crate) const FIELD: u64 = 800;
 const HZ: NonZeroU64 = NonZeroU64::new(48_000).unwrap();
 
 #[derive(Clone, Default)]
@@ -48,17 +48,21 @@ fn field_cost(field: u64, percent: u64) -> Duration {
         / 100
 }
 
-struct ScriptedPattern {
-    fps: u64,
-    fixture: TestPatternSession,
-    mark_audio: bool,
-    pad_events: mpsc::Sender<(u64, HostEvent)>,
-    clock: VirtualClock,
-    started: mpsc::Sender<u64>,
-    script: mpsc::Receiver<Duration>,
-    digests: Arc<Mutex<Vec<u64>>>,
+pub(crate) struct ScriptedPattern {
+    pub(crate) fps: u64,
+    pub(crate) fixture: TestPatternSession,
+    pub(crate) mark_audio: bool,
+    pub(crate) pad_events: mpsc::Sender<(u64, HostEvent)>,
+    pub(crate) clock: VirtualClock,
+    pub(crate) started: mpsc::Sender<u64>,
+    pub(crate) script: mpsc::Receiver<Duration>,
+    pub(crate) digests: Arc<Mutex<Vec<u64>>>,
     /// Present for a session that reports the length of each field.
-    cadence: Option<Arc<Mutex<FieldCadence>>>,
+    pub(crate) cadence: Option<Arc<Mutex<FieldCadence>>>,
+    /// The session claims integrity mode.
+    pub(crate) locked: bool,
+    /// The captured fields of a session that can rewind.
+    pub(crate) ring: Option<Vec<u64>>,
 }
 
 impl ScriptedPattern {
@@ -80,6 +84,14 @@ impl RuntimeSession for ScriptedPattern {
         NonZeroU64::new(self.fps * FIELD).unwrap()
     }
 
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (self.locked, false)
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn session::RuntimeRewind> {
+        self.ring.is_some().then_some(self as _)
+    }
+
     fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
         self.cadence.as_ref().map(|_| FixedVsyncField {
             ticks: FIELD,
@@ -91,6 +103,48 @@ impl RuntimeSession for ScriptedPattern {
         self.cadence
             .as_ref()
             .map(|cadence| *cadence.lock().unwrap())
+    }
+}
+
+impl session::RuntimeRewind for ScriptedPattern {
+    fn integrity_mode(&self) -> bool {
+        self.locked
+    }
+    fn configure_rewind(&mut self, _: usize, _: usize) -> bool {
+        self.ring = Some(Vec::new());
+        true
+    }
+    fn disable_rewind(&mut self) {
+        self.ring = Some(Vec::new());
+    }
+    fn rewind_available(&self) -> usize {
+        let field = self.fields();
+        self.ring.as_ref().map_or(0, |ring| {
+            ring.len() - usize::from(ring.last() == Some(&field))
+        })
+    }
+    fn rewind_storage(&self) -> (usize, usize, bool) {
+        (0, 0, false)
+    }
+    fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
+        let field = self.fields();
+        if let Some(ring) = &mut self.ring {
+            ring.push(field);
+        }
+        Ok(None)
+    }
+    fn accept_rewind(&mut self, _: top_session::RewindResult) -> bool {
+        false
+    }
+    fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        let target = self.rewind_available().checked_sub(fields);
+        let target = target.ok_or(StateError::Invalid)?;
+        let ring = self.ring.as_mut().ok_or(StateError::Unsupported)?;
+        let field = ring[target];
+        ring.truncate(target + 1);
+        let image = field.to_be_bytes();
+        self.fixture
+            .load_state(StateContext::File, StateSource::Bytes(&image))
     }
 }
 
@@ -278,6 +332,8 @@ impl Rig {
                 script: costs,
                 digests: fixture_digests,
                 cadence: reported,
+                locked: false,
+                ring: None,
             })
         })
         .unwrap();

@@ -5,8 +5,8 @@ use top_state::file::Error;
 use top_time::Time;
 
 use super::{
-    Lynx, LynxModel, LynxVideoArena,
-    tests::{before_access, check_tie, positional, until},
+    Lynx, LynxExt, LynxModel, LynxRunExt, LynxStateExt, LynxVideoArena,
+    tests::{before_access, check_tie, positional, tamper, until},
     video_tests::{
         Pcm, armed, capture_av, check_video_tie, fixture, set_standard_palette, setup_display,
     },
@@ -17,20 +17,24 @@ const IDLE: &[u8] = &[0x80, 0xfe];
 const VIDEO: u16 = 0x2008;
 
 fn suzy_write(s: &mut System<Lynx>, reg: u8, data: u8) {
-    let bus = &mut s.machine.sys.bus;
-    if bus.suzy.write(reg, data, |_, _| unreachable!()) {
-        bus.mikey.suzy_done();
-    }
+    tamper(s, |machine| {
+        let bus = &mut machine.bus;
+        if bus.suzy.write(reg, data, |_, _| unreachable!()) {
+            bus.mikey.suzy_done();
+        }
+    });
 }
 
 fn mikey_write(s: &mut System<Lynx>, reg: u8, data: u8) {
-    let bus = &mut s.machine.sys.bus;
-    bus.mikey.write(reg, data, bus.suzy.eligible());
+    tamper(s, |machine| {
+        let bus = &mut machine.bus;
+        bus.mikey.write(reg, data, bus.suzy.eligible());
+    });
 }
 
 fn sleep(s: &mut System<Lynx>) -> bool {
     mikey_write(s, 0x91, 0);
-    s.machine.sys.bus.mikey.sleeping()
+    s.machine().bus.mikey.sleeping()
 }
 
 fn busy(s: &System<Lynx>) -> bool {
@@ -38,20 +42,22 @@ fn busy(s: &System<Lynx>) -> bool {
 }
 
 fn prepare(s: &mut System<Lynx>, rows: u16) {
-    let bus = &mut s.machine.sys.bus;
-    // Normal, literal 4 bpp, depth-1 reload, retained palette, no collision.
-    let scb = [0xc4, 0x98, 0x20, 0, 0, 0, 0x12, 0, 0, 0, 0, 0, 1, 0, 1];
-    for (i, byte) in scb.into_iter().enumerate() {
-        assert!(bus.dram.set(0x1000 + i, byte));
-    }
-    for i in 0..usize::from(rows) {
-        for (j, byte) in [3, 0x90, 0].into_iter().enumerate() {
-            assert!(bus.dram.set(0x1200 + i * 3 + j, byte));
+    tamper(s, |machine| {
+        let bus = &mut machine.bus;
+        // Normal, literal 4 bpp, depth-1 reload, retained palette, no collision.
+        let scb = [0xc4, 0x98, 0x20, 0, 0, 0, 0x12, 0, 0, 0, 0, 0, 1, 0, 1];
+        for (i, byte) in scb.into_iter().enumerate() {
+            assert!(bus.dram.set(0x1000 + i, byte));
         }
-        let offset = usize::from(VIDEO) + i * 80;
-        assert!(bus.dram.set(offset, 0x56));
-    }
-    assert!(bus.dram.set(0x1200 + usize::from(rows) * 3, 0));
+        for i in 0..usize::from(rows) {
+            for (j, byte) in [3, 0x90, 0].into_iter().enumerate() {
+                assert!(bus.dram.set(0x1200 + i * 3 + j, byte));
+            }
+            let offset = usize::from(VIDEO) + i * 80;
+            assert!(bus.dram.set(offset, 0x56));
+        }
+        assert!(bus.dram.set(0x1200 + usize::from(rows) * 3, 0));
+    });
     let [lo, hi] = VIDEO.to_le_bytes();
     for (reg, byte) in [(0x08, lo), (0x09, hi), (0x10, 0), (0x11, 0x10)] {
         suzy_write(s, reg, byte);
@@ -69,7 +75,7 @@ fn launch(s: &mut System<Lynx>) {
 fn lynx_suzy_handshake_sdoneack_and_irq_resleep() {
     let mut s = fixture(LynxModel::LynxII, IDLE);
     prepare(&mut s, 4);
-    assert!(s.machine.sys.bus.mikey.done_pending());
+    assert!(s.machine().bus.mikey.done_pending());
     assert!(!sleep(&mut s)); // Idle request.
     suzy_write(&mut s, 0x91, 1);
     assert!(busy(&s));
@@ -77,7 +83,7 @@ fn lynx_suzy_handshake_sdoneack_and_irq_resleep() {
     assert!(!sleep(&mut s)); // Busy without permission.
     suzy_write(&mut s, 0x90, 1);
     mikey_write(&mut s, 0x91, 1);
-    assert!(!s.machine.sys.bus.mikey.sleeping()); // Only zero requests sleep.
+    assert!(!s.machine().bus.mikey.sleeping()); // Only zero requests sleep.
     assert!(sleep(&mut s));
     until(&mut s, 110);
     assert_eq!(s.lynx_peek(VIDEO), 0x96);
@@ -86,10 +92,12 @@ fn lynx_suzy_handshake_sdoneack_and_irq_resleep() {
     mikey_write(&mut s, 0x81, 0x40);
     until(&mut s, 111);
     assert!(busy(&s));
-    assert!(!s.machine.sys.bus.mikey.sleeping());
-    assert!(!s.machine.sys.bus.mikey.done_pending());
+    assert!(!s.machine().bus.mikey.sleeping());
+    assert!(!s.machine().bus.mikey.done_pending());
     assert!(!sleep(&mut s)); // Enabled IRQ wins even with I set.
-    s.machine.sys.bus.suzy.read(0x83, |_, _| unreachable!());
+    tamper(&mut s, |machine| {
+        machine.bus.suzy.read(0x83, |_, _| unreachable!());
+    });
     assert_eq!(s.lynx_peek(0xfc92) & 4, 4);
     suzy_write(&mut s, 0x92, 4);
     assert_eq!(s.lynx_peek(0xfc92) & 4, 0);
@@ -103,18 +111,18 @@ fn lynx_suzy_handshake_sdoneack_and_irq_resleep() {
     until(&mut s, 1000);
     assert_eq!(s.lynx_peek(VIDEO + 80), 0x96);
     assert!(!busy(&s));
-    assert!(s.machine.sys.bus.mikey.done_pending());
-    assert!(!s.machine.sys.bus.mikey.sleeping());
+    assert!(s.machine().bus.mikey.done_pending());
+    assert!(!s.machine().bus.mikey.sleeping());
 
     prepare(&mut s, 1);
     suzy_write(&mut s, 0x91, 1);
     assert!(!sleep(&mut s)); // An unacknowledged completion survives SPRGO.
     suzy_write(&mut s, 0x91, 0);
     assert!(!busy(&s));
-    assert!(s.machine.sys.bus.mikey.done_pending());
+    assert!(s.machine().bus.mikey.done_pending());
     launch(&mut s); // ACK before SPRGO.
     until(&mut s, 1500);
-    assert!(s.machine.sys.bus.mikey.done_pending());
+    assert!(s.machine().bus.mikey.done_pending());
     assert!(!busy(&s));
     // A terminal initial link finishes even without bus permission.
     suzy_write(&mut s, 0x90, 0);
@@ -122,13 +130,13 @@ fn lynx_suzy_handshake_sdoneack_and_irq_resleep() {
     suzy_write(&mut s, 0x11, 0);
     suzy_write(&mut s, 0x91, 1);
     assert!(!busy(&s));
-    assert!(s.machine.sys.bus.mikey.done_pending());
+    assert!(s.machine().bus.mikey.done_pending());
     prepare(&mut s, 1);
     launch(&mut s);
     suzy_write(&mut s, 0x91, 0);
-    assert!(!s.machine.sys.bus.mikey.sleeping());
+    assert!(!s.machine().bus.mikey.sleeping());
     assert!(!busy(&s));
-    assert!(s.machine.sys.bus.mikey.done_pending());
+    assert!(s.machine().bus.mikey.done_pending());
 }
 
 #[test]
@@ -140,14 +148,14 @@ fn lynx_tie_cpusleep_irq_wake_and_suzy_tick() {
         // Pixel 0 would commit at 94. Put Timer 6's sixth borrow there
         // (initial phase 1 + 1 tick = 2; borrows at 14, 30, 46, 62, 78, 94)
         // and start a 400-tick zero-divisor divide to pin Phase 7 math gating.
-        s.machine.sys.bus.mikey.tick_timers();
+        tamper(&mut s, |machine| machine.bus.mikey.tick_timers());
         mikey_write(&mut s, 0x1a, 5);
         mikey_write(&mut s, 0x19, 0x88);
         suzy_write(&mut s, 0x63, 0);
         s
     };
     check_tie(make, 94, |s, after| {
-        let bus = &s.machine.sys.bus;
+        let bus = &s.machine().bus;
         assert!(busy(s));
         assert_eq!(s.lynx_registers().p & 4, 4);
         assert_eq!(bus.mikey.sleeping(), !after);
@@ -174,22 +182,19 @@ fn lynx_tie_suzy_complete_and_cpusleep_sdoneack() {
         let complete = (100..256)
             .find(|&at| {
                 until(&mut edge, at + 1);
-                edge.machine.sys.bus.mikey.done_pending()
+                edge.machine().bus.mikey.done_pending()
             })
             .expect("one active SCB completes");
         check_tie(make, complete, |s, after| {
             assert_eq!(s.lynx_peek(VIDEO), 0x96);
             assert_eq!(busy(s), !after);
-            assert_eq!(s.machine.sys.bus.mikey.sleeping(), !after);
-            assert_eq!(s.machine.sys.bus.mikey.done_pending(), after);
+            assert_eq!(s.machine().bus.mikey.sleeping(), !after);
+            assert_eq!(s.machine().bus.mikey.done_pending(), after);
         });
         let effect = before_access(&mut edge, u16::from_le_bytes([reg, 0xfd]));
         check_tie(make, effect, |s, after| {
-            assert_eq!(
-                s.machine.sys.bus.mikey.done_pending(),
-                !after || reg == 0x91
-            );
-            assert!(!s.machine.sys.bus.mikey.sleeping());
+            assert_eq!(s.machine().bus.mikey.done_pending(), !after || reg == 0x91);
+            assert!(!s.machine().bus.mikey.sleeping());
         });
     }
 }
@@ -209,9 +214,9 @@ fn lynx_tie_suzy_ram_write_and_lcd_dma_burst() {
             0x2000,
         );
         // Keep the CPU at a grant boundary when injecting the sleep request.
-        s.machine.sys.bus.board.bus_until = 3_101;
+        tamper(&mut s, |machine| machine.bus.board.bus_until = 3_101);
         until(&mut s, 3_101);
-        s.machine.sys.bus.board.bus_until = 3_101;
+        tamper(&mut s, |machine| machine.bus.board.bus_until = 3_101);
         prepare(&mut s, 4);
         launch(&mut s);
         s
@@ -220,7 +225,7 @@ fn lynx_tie_suzy_ram_write_and_lcd_dma_burst() {
         || make(true),
         3_195,
         |s, _, after| {
-            let bus = &s.machine.sys.bus;
+            let bus = &s.machine().bus;
             assert!(bus.mikey.sleeping());
             assert_eq!(bus.mikey.lcd_ref().burst_group(), u8::from(after));
             assert_eq!(bus.board.bus_until, if after { 3_195 + 28 } else { 3_101 });
@@ -342,8 +347,8 @@ fn lynx_mid_sprite_irq_stop_split_restore() {
     let grant_cut = after_irq.cut().edge;
     assert!(grant_cut < effect);
     assert!(busy(&after_irq));
-    assert!(!after_irq.machine.sys.bus.mikey.sleeping());
-    assert!(!after_irq.machine.sys.bus.mikey.done_pending());
+    assert!(!after_irq.machine().bus.mikey.sleeping());
+    assert!(!after_irq.machine().bus.mikey.done_pending());
     assert!(matches!(capture_av(
         &mut split, &mut armed(None), grant_cut, &mut writer, &mut split_pcm,
     ), RunOutcome::Reached(t) if t.edge == grant_cut));

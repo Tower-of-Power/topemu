@@ -544,8 +544,9 @@ impl DmaArbiter {
     }
 
     /// Consume and return the most recently completed DMC sample fetch, if any.
+    #[cfg(test)]
     #[must_use]
-    pub fn take_dmc_sample(&mut self) -> Option<DmcTransfer> {
+    pub(crate) fn take_dmc_sample(&mut self) -> Option<DmcTransfer> {
         let sample = self.state.last_dmc_sample()?;
         self.state.dmc_sample_ready = false;
         Some(sample)

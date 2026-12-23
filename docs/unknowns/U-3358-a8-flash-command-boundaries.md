@@ -2,12 +2,14 @@
 system: a8
 component: flash
 question: "What are the remaining flash polling bits, completion latencies and command-window boundaries on the adopted AMD parts?"
-impact: medium
-impact_note: "A flasher can poll a different status bit or expect a different completion edge."
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
 filed_from: "[Atari 8-bit cartridge specification](../../crates/top-cart/src/a8/mod.rs) (issue #1835)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3358 — Flash command boundaries
+
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
 
 ## Question
 

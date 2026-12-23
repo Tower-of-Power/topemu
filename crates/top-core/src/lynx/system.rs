@@ -17,7 +17,7 @@ use top_suzy::SuzyDebugView;
 use top_time::Time;
 
 use super::{
-    Lynx, Machine,
+    Lynx, LynxDebugExt, LynxRunExt, Machine,
     audio::PcmCapture,
     board::{ObserveOpts, TABLE, Target},
     debug::{
@@ -27,11 +27,13 @@ use super::{
         DebugRegister, LynxMemoryChange, LynxMemorySpace, LynxMemoryWrite, LynxMutationError,
         LynxRegisterChange,
     },
+    owner::KEY,
     video::LynxRetain,
 };
 use crate::{
-    Inspect, Play, Rewind, RuleMatch, RunOutcome, System,
-    exec::{Composition, DebugHistory, Execution, Pass, RunMark, flatten, site_order, take_ties},
+    Composition, Execution, Inspect, Play, Rewind, RuleMatch, RunFault, RunOutcome, StopRequest,
+    System,
+    run::{Pass, Receipts, StopPlan, StopWorkspace, run_stoppable, site_order},
 };
 
 pub const FIELD_MAX: u64 = 400_000;
@@ -58,10 +60,8 @@ impl LynxField {
     }
 }
 
-impl System<Lynx> {
-    /// Run with ADR-0013 exclusive cuts. The caller can waive the pending
-    /// rules reported by this run once through `inspect.resume.replace`.
-    pub fn run_lynx_stoppable<O, R>(
+impl LynxRunExt for System<Lynx> {
+    fn run_lynx_stoppable<O, R>(
         &mut self,
         inspect: &mut Inspect<O>,
         target: Time,
@@ -71,7 +71,8 @@ impl System<Lynx> {
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
-        self.run_lynx_stop(
+        stoppable(
+            self,
             inspect,
             target,
             recovery,
@@ -82,9 +83,7 @@ impl System<Lynx> {
         )
     }
 
-    /// Run with ADR-0013 exclusive cuts while capturing rewindable canonical
-    /// `SourceId::LynxLcd` video spans.
-    pub fn run_lynx_stoppable_with_video<O, R, V>(
+    fn run_lynx_stoppable_with_video<O, R, V>(
         &mut self,
         inspect: &mut Inspect<O>,
         target: Time,
@@ -96,7 +95,8 @@ impl System<Lynx> {
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
         V: LynxRetain,
     {
-        self.run_lynx_stop(
+        stoppable(
+            self,
             inspect,
             target,
             recovery,
@@ -107,8 +107,7 @@ impl System<Lynx> {
         )
     }
 
-    /// Publish the PCM interval retained by the stoppable run.
-    pub fn run_lynx_stoppable_with_audio<O, R>(
+    fn run_lynx_stoppable_with_audio<O, R>(
         &mut self,
         inspect: &mut Inspect<O>,
         target: Time,
@@ -119,7 +118,8 @@ impl System<Lynx> {
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
-        self.run_lynx_stop(
+        stoppable(
+            self,
             inspect,
             target,
             recovery,
@@ -130,9 +130,7 @@ impl System<Lynx> {
         )
     }
 
-    /// Publish both canonical video spans and the retained PCM interval for
-    /// a stoppable debugger run.
-    pub fn run_lynx_stoppable_with_av<O, R, V>(
+    fn run_lynx_stoppable_with_av<O, R, V>(
         &mut self,
         inspect: &mut Inspect<O>,
         target: Time,
@@ -145,7 +143,8 @@ impl System<Lynx> {
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
         V: LynxRetain,
     {
-        self.run_lynx_stop(
+        stoppable(
+            self,
             inspect,
             target,
             recovery,
@@ -156,10 +155,7 @@ impl System<Lynx> {
         )
     }
 
-    /// Publish canonical video and audio, with optional Mikey timer and palette
-    /// observations sent through the same observer as the debugger rules.
-    #[allow(clippy::too_many_arguments)] // The AV sinks and Mikey subscription are independent.
-    pub fn run_lynx_stoppable_with_mikey<O, R, V>(
+    fn run_lynx_stoppable_with_mikey<O, R, V>(
         &mut self,
         inspect: &mut Inspect<O>,
         target: Time,
@@ -173,7 +169,8 @@ impl System<Lynx> {
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
         V: LynxRetain,
     {
-        self.run_lynx_stop(
+        stoppable(
+            self,
             inspect,
             target,
             recovery,
@@ -187,10 +184,7 @@ impl System<Lynx> {
         )
     }
 
-    /// Publish canonical video and audio, with optional Mikey panel and event-viewer
-    /// observations routed through the single shared observer (`#421`, `#424`).
-    #[allow(clippy::too_many_arguments)] // The AV sinks and observation toggles are independent.
-    pub fn run_lynx_stoppable_observed<O, R, V>(
+    fn run_lynx_stoppable_observed<O, R, V>(
         &mut self,
         inspect: &mut Inspect<O>,
         target: Time,
@@ -205,7 +199,8 @@ impl System<Lynx> {
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
         V: LynxRetain,
     {
-        self.run_lynx_stop(
+        stoppable(
+            self,
             inspect,
             target,
             recovery,
@@ -219,161 +214,180 @@ impl System<Lynx> {
         )
     }
 
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // Keep the staging and replay transaction in one scope.
-    fn run_lynx_stop<O, R, V>(
+    fn next_frame_cut(&self) -> Time {
+        self.lynx_field().target
+    }
+
+    fn lynx_pcm_index(&self) -> u64 {
+        self.machine().bus.mixer.index()
+    }
+
+    fn lynx_steady_field_ticks(&self) -> Option<u64> {
+        let mikey = &self.machine().bus.mikey;
+        let read = |reg| mikey.read(reg, false, false);
+        let horizontal = read(1) & 0x1f;
+        let vertical = read(9) & 0x1f;
+        if !(0x18..0x1f).contains(&horizontal) || vertical != 0x1f {
+            return None;
+        }
+        let ticks = (u64::from(read(0)) + 1) * (16 << (horizontal & 7)) * (u64::from(read(8)) + 1);
+        (ticks <= FIELD_MAX).then_some(ticks)
+    }
+
+    fn lynx_field(&self) -> LynxField {
+        let start = self.cut();
+        let bus = &self.machine().bus;
+        let mut mikey = bus.mikey;
+        let opened_on_edge = bus.mikey.predict_field(1) == Some(0);
+        mikey.tick_timers();
+        let limit = FIELD_MAX.min((u64::MAX - 1) - start.edge);
+        let predicted = mikey.predict_field(limit).map(|offset| offset + 1);
+        LynxField {
+            start,
+            target: Time::lynx(start.edge + predicted.unwrap_or(limit)),
+            predicted: predicted.is_some(),
+            opened_on_edge,
+            retime: bus.board.retime,
+            index: bus.board.fields,
+            start_cut: if opened_on_edge {
+                None
+            } else {
+                bus.mikey
+                    .visible_cut()
+                    .map(|(raster, offset, line_ticks)| FieldCut {
+                        raster: u16::from(raster),
+                        offset: u64::from(offset),
+                        line_ticks: u64::from(line_ticks),
+                    })
+            },
+        }
+    }
+
+    fn lynx_field_info(&self, field: LynxField) -> Option<FieldInfo> {
+        (self.cut() == field.target).then(|| {
+            let bus = &self.machine().bus;
+            FieldInfo {
+                index: field.index,
+                complete: true,
+                aperture: Aperture::FullRaster,
+                standard: VideoStandard::Ntsc,
+                start: field.start.edge,
+                end: field.target.edge,
+                parity: Parity::Progressive,
+                aligned: field.predicted
+                    && field.opened_on_edge
+                    && bus.board.retime == field.retime
+                    && bus.mikey.predict_field(1) == Some(0),
+                start_cut: field.start_cut,
+            }
+        })
+    }
+
+    fn run_lynx_field(
         &mut self,
-        inspect: &mut Inspect<O>,
-        target: Time,
+        field: LynxField,
         recovery: &mut Slot<Machine>,
-        endpoint: &mut Slot<Machine>,
-        video: &mut V,
-        audio: Option<&mut dyn AudioSink>,
-        observe: ObserveOpts,
-    ) -> RunOutcome<R>
-    where
-        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
-        V: LynxRetain,
-    {
-        let from = self.cut();
-        if Lynx::reference_bounds(&self.machine.sys, from, target).is_none() {
+        sink: &mut impl AudioSink,
+    ) -> RunOutcome<Infallible> {
+        if self.cut().edge < field.start.edge {
             return RunOutcome::InvalidTarget;
         }
-        if !inspect.stopping {
-            return RunOutcome::InvalidPolicy;
+        self.run_lynx_with_audio(field.target, recovery, sink)
+    }
+
+    fn run_lynx_with_audio(
+        &mut self,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        sink: &mut impl AudioSink,
+    ) -> RunOutcome<Infallible> {
+        self.access(&KEY).with_auxiliary(arm_pcm);
+        let outcome = self.run_until(&mut Play, target, recovery);
+        let keep = matches!(outcome, RunOutcome::Reached(_));
+        self.access(&KEY)
+            .with_auxiliary(|machine| machine.bus.pcm.finish(keep, sink));
+        outcome
+    }
+
+    fn lynx_lcd(&self) -> &Lcd {
+        self.machine().bus.mikey.lcd_ref()
+    }
+
+    fn finish_lynx_field<'a>(
+        &self,
+        field: LynxField,
+        writer: FieldWriter<'a>,
+    ) -> Option<Field<'a>> {
+        let info = self.lynx_field_info(field)?;
+        Some(writer.finish_source(info, SourceId::LynxLcd, field.video_origin()))
+    }
+
+    fn run_lynx_until_video(
+        &mut self,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        video: &mut impl FrameSink,
+    ) -> RunOutcome<Infallible> {
+        let from = self.cut();
+        if Lynx::reference_bounds(self.machine(), from, target).is_none() {
+            return RunOutcome::InvalidTarget;
         }
         if let Err(error) = self
-            .machine
+            .state()
             .canonical()
-            .and_then(|()| endpoint.check(&self.machine))
+            .and_then(|()| recovery.check(self.state()))
         {
             return RunOutcome::StateError(error);
         }
         if target == from {
             return RunOutcome::Reached(from);
         }
-        if let Err(error) = self.save(recovery) {
-            return RunOutcome::StateError(error);
-        }
+        let mut access = self.access(&KEY);
+        let mut pass = access.begin_pass();
+        let mut exec = Play;
+        let mut run = Execution::new_reference(&mut exec, target, &TABLE);
+        pass.machine_mut()
+            .run_with_video(&mut run, from.edge, video);
+        pass.commit(target);
+        RunOutcome::Reached(target)
+    }
 
-        if let Some(history) = inspect.history {
-            if history.instance != self.machine.instance()
-                || history.epoch != self.debug_epoch
-                || history.cut != from
-            {
-                inspect.invalidate_history();
-            } else if history.admissions != self.debug_admissions {
-                inspect.resume.clear();
-            }
-        }
-        let entry = RunMark::take(inspect);
-        let video_mark = video.mark();
-        if audio.is_some() {
-            let first = self.machine.sys.bus.mixer.index();
-            self.machine.sys.bus.pcm.arm(first);
-        }
-        self.machine.begin_provisional();
-        let mut run = Execution::new_reference(inspect, target, &TABLE);
-        run.pass = Pass::Armed;
-        run.from = from.edge;
-        run.with_exact_matches();
-        self.machine
-            .sys
-            .run_with_video_observed(&mut run, from.edge, video, observe);
+    fn run_lynx_with_av(
+        &mut self,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        video: &mut impl FrameSink,
+        audio: &mut impl AudioSink,
+    ) -> RunOutcome<Infallible> {
+        self.access(&KEY).with_auxiliary(arm_pcm);
+        let outcome = self.run_lynx_until_video(target, recovery, video);
+        let keep = matches!(outcome, RunOutcome::Reached(_));
+        self.access(&KEY)
+            .with_auxiliary(|machine| machine.bus.pcm.finish(keep, audio));
+        outcome
+    }
 
-        let cut = Time::lynx(run.stop_at);
-        let mut ties = Vec::new();
-        take_ties(&mut run.requests, cut.edge, &mut ties);
-        if run.through.is_some_and(|edge| edge >= cut.edge) {
-            entry.restore(run.exec);
-            video.resume(video_mark);
-            if let Err(error) = top_state::load(&mut self.machine, recovery) {
-                self.machine.sys.bus.pcm.discard();
-                return RunOutcome::StateError(error);
-            }
-            self.machine.begin_provisional();
-            let mut retain = Execution::new_reference(run.exec, cut, &TABLE);
-            retain.pass = Pass::Retain;
-            retain.from = from.edge;
-            retain.with_exact_matches();
-            self.machine
-                .sys
-                .run_with_video_observed(&mut retain, from.edge, video, observe);
-            take_ties(&mut retain.requests, cut.edge, &mut ties);
+    fn run_lynx_field_av(
+        &mut self,
+        field: LynxField,
+        recovery: &mut Slot<Machine>,
+        video: &mut impl FrameSink,
+        audio: &mut impl AudioSink,
+    ) -> RunOutcome<Infallible> {
+        if self.cut().edge < field.start.edge {
+            return RunOutcome::InvalidTarget;
         }
-        self.machine.set_cut(cut);
-
-        // Steal retained PCM before the tie probe runs one tick past the cut.
-        let stolen = audio.is_some().then(|| self.machine.sys.bus.pcm.steal());
-
-        // A probe due at the returned frontier must be reported without
-        // publishing its effects, host inputs, counters, video spans, or observer events.
-        let inspect = run.exec;
-        if let Err(error) = self.save(endpoint) {
-            entry.restore(inspect);
-            video.resume(video_mark);
-            self.machine.sys.bus.pcm.discard();
-            let error = top_state::load(&mut self.machine, recovery)
-                .err()
-                .unwrap_or(error);
-            return RunOutcome::StateError(error);
-        }
-        let mark = RunMark::take(inspect);
-        self.machine.begin_provisional();
-        let mut test = Execution::new_reference(inspect, Time::lynx(cut.edge + 1), &TABLE);
-        test.pass = Pass::Ties;
-        test.from = cut.edge;
-        test.with_exact_matches();
-        self.machine
-            .sys
-            .run_with_video(&mut test, cut.edge, &mut ());
-        take_ties(&mut test.requests, cut.edge, &mut ties);
-        mark.restore(test.exec);
-        if let Err(error) = top_state::load(&mut self.machine, endpoint) {
-            entry.restore(test.exec);
-            video.resume(video_mark);
-            self.machine.sys.bus.pcm.discard();
-            let error = top_state::load(&mut self.machine, recovery)
-                .err()
-                .unwrap_or(error);
-            return RunOutcome::StateError(error);
-        }
-
-        if let (Some(sink), Some((first, frames))) = (audio, stolen) {
-            PcmCapture::publish(first, &frames, sink);
-        }
-
-        let inspect = test.exec;
-        inspect.history = Some(DebugHistory {
-            instance: self.machine.instance(),
-            epoch: self.debug_epoch,
-            admissions: self.debug_admissions,
-            cut,
-        });
-        if cut != from {
-            inspect.resume.clear();
-        }
-        let mut stops = flatten(ties, |_| None);
-        stops.sort_by_key(|s| (s.at.edge, site_order(s.site), s.occurrence, s.rule_id));
-        stops.dedup_by_key(|s| (s.at, s.site, s.occurrence, s.rule_id));
-        if stops.is_empty() {
-            RunOutcome::Reached(cut)
-        } else {
-            RunOutcome::Stopped { cut, stops }
-        }
+        self.run_lynx_with_av(field.target, recovery, video, audio)
     }
 }
 
-impl System<Lynx> {
-    /// Physical DRAM range populated by the direct loader at power-on.
-    #[must_use]
-    pub fn lynx_bll_dram_range(&self) -> core::ops::Range<usize> {
-        self.machine.sys.bus.bll_dram_range()
+impl LynxDebugExt for System<Lynx> {
+    fn lynx_bll_dram_range(&self) -> core::ops::Range<usize> {
+        self.machine().bus.bll_dram_range()
     }
 
-    /// Side-effect-free 65SC02 CPU registers, hold/sleep status, and IRQ line snapshot.
-    #[must_use]
-    pub fn lynx_cpu_debug(&self) -> LynxCpuDebugView {
-        let machine = &self.machine.sys;
+    fn lynx_cpu_debug(&self) -> LynxCpuDebugView {
+        let machine = self.machine();
         LynxCpuDebugView {
             model: machine.parameters.config.model,
             registers: machine.cpu.registers(),
@@ -384,28 +398,20 @@ impl System<Lynx> {
         }
     }
 
-    /// Grant tick of the currently in-flight 65SC02 bus cycle, if any, without side effects.
-    #[must_use]
-    pub fn lynx_in_flight_grant(&self) -> Option<u64> {
-        self.machine.sys.cpu.in_flight_grant()
+    fn lynx_in_flight_grant(&self) -> Option<u64> {
+        self.machine().cpu.in_flight_grant()
     }
 
-    /// Side-effect-free view of the full 64 KiB physical DRAM (`$0000..=$FFFF`),
-    /// bypassing `MAPCTL` overlays.
-    #[must_use]
-    pub fn lynx_dram(&self) -> &[u8] {
-        self.machine.sys.bus.dram.bytes()
+    fn lynx_dram(&self) -> &[u8] {
+        self.machine().bus.dram.bytes()
     }
 
-    /// Read one physical DRAM byte (`$0000..=$FFFF`) without side effects.
-    #[must_use]
-    pub fn lynx_peek_dram(&self, address: u16) -> u8 {
-        self.machine.sys.bus.dram.bytes()[usize::from(address)]
+    fn lynx_peek_dram(&self, address: u16) -> u8 {
+        self.machine().bus.dram.bytes()[usize::from(address)]
     }
 
-    /// Copy physical DRAM bytes starting at `start` (wrapping at 16 bits) without side effects.
-    pub fn lynx_peek_dram_slice(&self, start: u16, out: &mut [u8]) {
-        let dram = self.machine.sys.bus.dram.bytes();
+    fn lynx_peek_dram_slice(&self, start: u16, out: &mut [u8]) {
+        let dram = self.machine().bus.dram.bytes();
         let mut addr = start;
         for slot in out {
             *slot = dram[usize::from(addr)];
@@ -413,10 +419,8 @@ impl System<Lynx> {
         }
     }
 
-    /// Resolve which hardware target `MAPCTL` currently maps at `address`.
-    #[must_use]
-    pub const fn lynx_decode_address(&self, address: u16) -> LynxMappedTarget {
-        match self.machine.sys.bus.board.decode(address) {
+    fn lynx_decode_address(&self, address: u16) -> LynxMappedTarget {
+        match self.machine().bus.board.decode(address) {
             Target::Ram => LynxMappedTarget::Dram,
             Target::Rom => LynxMappedTarget::BootRom,
             Target::Map => LynxMappedTarget::MapCtl,
@@ -425,10 +429,8 @@ impl System<Lynx> {
         }
     }
 
-    /// Side-effect-free `MAPCTL` and bus-arbitration snapshot.
-    #[must_use]
-    pub const fn lynx_map_debug(&self) -> LynxMapDebugView {
-        let bus = &self.machine.sys.bus;
+    fn lynx_map_debug(&self) -> LynxMapDebugView {
+        let bus = &self.machine().bus;
         let map = bus.board.map;
         let readback = if bus.model.lynx_ii() {
             (map | 0x70) ^ 0x80
@@ -446,12 +448,8 @@ impl System<Lynx> {
         }
     }
 
-    /// Side-effect-free Mikey register peek (`$FD00 + reg`) regardless of `MAPCTL`.
-    /// Never pops `SERDAT`, never decrements the EEPROM busy counter, and never
-    /// advances timer or prescaler phase.
-    #[must_use]
-    pub fn lynx_peek_mikey(&self, reg: u8) -> u8 {
-        let bus = &self.machine.sys.bus;
+    fn lynx_peek_mikey(&self, reg: u8) -> u8 {
+        let bus = &self.machine().bus;
         if matches!(reg, 0x20..=0x50) {
             bus.audio.read(reg)
         } else {
@@ -459,11 +457,8 @@ impl System<Lynx> {
         }
     }
 
-    /// Side-effect-free Suzy register peek (`$FC00 + reg`) regardless of `MAPCTL`.
-    /// Never latches `UNSAFE` and never advances the `74HC4040` cartridge ripple counter.
-    #[must_use]
-    pub fn lynx_peek_suzy(&self, reg: u8) -> u8 {
-        let bus = &self.machine.sys.bus;
+    fn lynx_peek_suzy(&self, reg: u8) -> u8 {
+        let bus = &self.machine().bus;
         if matches!(reg, 0xb2 | 0xb3) {
             bus.cart.peek(reg - 0xb2)
         } else {
@@ -471,34 +466,24 @@ impl System<Lynx> {
         }
     }
 
-    /// Side-effect-free read of the 512-byte boot ROM image, when mounted.
-    #[must_use]
-    pub fn lynx_peek_boot_rom(&self) -> Option<&[u8; 512]> {
-        self.machine.sys.bus.boot.as_ref().map(|boot| &boot.bytes)
+    fn lynx_peek_boot_rom(&self) -> Option<&[u8; 512]> {
+        self.machine().bus.boot.as_ref().map(|boot| &boot.bytes)
     }
 
-    /// Side-effect-free Mikey timers, prescaler, IRQs, GPIO, LCD, and UART snapshot.
-    #[must_use]
-    pub fn lynx_mikey_debug(&self) -> MikeyDebugView {
-        self.machine.sys.bus.mikey.debug_view()
+    fn lynx_mikey_debug(&self) -> MikeyDebugView {
+        self.machine().bus.mikey.debug_view()
     }
 
-    /// Side-effect-free Mikey LFSR audio channels and Lynx II stereo mixer snapshot.
-    #[must_use]
-    pub fn lynx_audio_debug(&self) -> AudioDebugView {
-        self.machine.sys.bus.audio.debug_view()
+    fn lynx_audio_debug(&self) -> AudioDebugView {
+        self.machine().bus.audio.debug_view()
     }
 
-    /// Side-effect-free `ComLynx` UART snapshot (never pops `SERDAT`).
-    #[must_use]
-    pub fn lynx_uart_debug(&self) -> UartDebugView {
-        self.machine.sys.bus.mikey.uart_debug_view()
+    fn lynx_uart_debug(&self) -> UartDebugView {
+        self.machine().bus.mikey.uart_debug_view()
     }
 
-    /// Side-effect-free exact rational 48 kHz mixer state snapshot.
-    #[must_use]
-    pub const fn lynx_mixer_debug(&self) -> LynxMixerDebugView {
-        let mixer = &self.machine.sys.bus.mixer;
+    fn lynx_mixer_debug(&self) -> LynxMixerDebugView {
+        let mixer = &self.machine().bus.mixer;
         LynxMixerDebugView {
             index: mixer.index(),
             at: mixer.at(),
@@ -509,17 +494,12 @@ impl System<Lynx> {
         }
     }
 
-    /// Side-effect-free Suzy registers, math unit, sprite engine, and pen table snapshot.
-    /// Never latches `UNSAFE`.
-    #[must_use]
-    pub fn lynx_suzy_debug(&self) -> SuzyDebugView {
-        self.machine.sys.bus.suzy.debug_view()
+    fn lynx_suzy_debug(&self) -> SuzyDebugView {
+        self.machine().bus.suzy.debug_view()
     }
 
-    /// Side-effect-free cartridge bus (`74HC164`/`74HC4040`) and EEPROM snapshot.
-    #[must_use]
-    pub fn lynx_cart_debug(&self) -> LynxCartDebugView {
-        let cart = &self.machine.sys.bus.cart;
+    fn lynx_cart_debug(&self) -> LynxCartDebugView {
+        let cart = &self.machine().bus.cart;
         let state = cart.state();
         LynxCartDebugView {
             block: state.counter.block,
@@ -539,91 +519,60 @@ impl System<Lynx> {
         }
     }
 
-    /// Side-effect-free read-only slice of the cartridge ROM payload bytes.
-    #[must_use]
-    pub fn lynx_cart_rom_bytes(&self) -> &[u8] {
-        self.machine.sys.bus.cart.payload()
+    fn lynx_cart_rom_bytes(&self) -> &[u8] {
+        self.machine().bus.cart.payload()
     }
 
-    /// BLL load address and immutable program bytes, before guest DRAM writes.
-    #[must_use]
-    pub fn lynx_bll_program(&self) -> Option<(u16, &[u8])> {
-        let program = self.machine.sys.bus.bll.as_ref()?;
+    fn lynx_bll_program(&self) -> Option<(u16, &[u8])> {
+        let program = self.machine().bus.bll.as_ref()?;
         Some((program.load_addr, &program.payload))
     }
 
-    /// Byte offsets into [`Self::lynx_cart_rom_bytes`] for each cartridge bank
-    /// (`Bank0`, `Bank0A`, `Bank1`, `Bank1A`).
-    #[must_use]
-    pub const fn lynx_cart_rom_offsets(&self) -> [usize; 4] {
-        self.machine.sys.bus.cart.rom_offsets()
+    fn lynx_cart_rom_offsets(&self) -> [usize; 4] {
+        self.machine().bus.cart.rom_offsets()
     }
 
-    /// Side-effect-free read of cartridge ROM or bank RAM by bank (`0..4`),
-    /// page (`0..bank.blocks`), and byte offset within that page.
-    ///
-    /// Never advances the `74HC4040` ripple counter or clocks EEPROM pins.
-    /// Returns the number of bytes copied into `out`, or `None` when the bank
-    /// is unused or coordinates are out of range.
-    #[must_use]
-    pub fn lynx_peek_cart_page(
+    fn lynx_peek_cart_page(
         &self,
         bank: u8,
         page: u16,
         offset: u16,
         out: &mut [u8],
     ) -> Option<usize> {
-        self.machine
-            .sys
+        self.machine()
             .bus
             .cart
             .peek_bank_page(usize::from(bank), page, offset, out)
     }
 
-    /// Side-effect-free read-only slice of cartridge bank RAM / persistent NVRAM (`bank` in `0..4`).
-    #[must_use]
-    pub fn lynx_cart_bank_ram_bytes(&self, bank: usize) -> Option<&[u8]> {
-        self.machine.sys.bus.cart.bank_ram_bytes(bank)
+    fn lynx_cart_bank_ram_bytes(&self, bank: usize) -> Option<&[u8]> {
+        self.machine().bus.cart.bank_ram_bytes(bank)
     }
 
-    /// Side-effect-free peek of cartridge port `0` (`RCART0`) or `1` (`RCART1`).
-    /// Never advances the `74HC4040` ripple counter or clocks EEPROM pins.
-    #[must_use]
-    pub fn lynx_peek_cart_port(&self, port: u8) -> u8 {
+    fn lynx_peek_cart_port(&self, port: u8) -> u8 {
         if port <= 1 {
-            self.machine.sys.bus.cart.peek(port)
+            self.machine().bus.cart.peek(port)
         } else {
             0xff
         }
     }
-}
 
-impl System<Lynx> {
-    /// Monotonic count of admitted mutations and loads, for stale-history checks.
-    #[must_use]
-    pub const fn lynx_debug_epoch(&self) -> u64 {
-        self.debug_epoch
+    fn lynx_debug_epoch(&self) -> u64 {
+        self.debug_epoch()
     }
 
-    /// Length in bytes of a writable physical space, or `None` when unfitted.
-    #[must_use]
-    pub fn lynx_writable_memory_len(&self, space: LynxMemorySpace) -> Option<usize> {
+    fn lynx_writable_memory_len(&self, space: LynxMemorySpace) -> Option<usize> {
         match space {
-            LynxMemorySpace::Dram => Some(self.machine.sys.bus.dram.len()),
+            LynxMemorySpace::Dram => Some(self.machine().bus.dram.len()),
             LynxMemorySpace::CartNvram => {
-                let len = self.machine.sys.bus.cart.nvram_len();
+                let len = self.machine().bus.cart.nvram_len();
                 (len > 0).then_some(len)
             }
-            LynxMemorySpace::Eeprom => self.machine.sys.bus.cart.eeprom_bytes().map(<[u8]>::len),
+            LynxMemorySpace::Eeprom => self.machine().bus.cart.eeprom_bytes().map(<[u8]>::len),
         }
     }
 
-    /// Read a range from a writable physical space without side effects.
-    ///
-    /// # Errors
-    /// Returns [`LynxMutationError::Unavailable`] when NVRAM/EEPROM is unfitted, or
-    /// [`LynxMutationError::InvalidTarget`] when the range exceeds the space length.
-    pub fn lynx_debug_read_memory(
+    fn lynx_debug_read_memory(
         &self,
         space: LynxMemorySpace,
         offset: u64,
@@ -638,17 +587,15 @@ impl System<Lynx> {
             .filter(|&end| end <= total)
             .ok_or(LynxMutationError::InvalidTarget)?;
         match space {
-            LynxMemorySpace::Dram => Ok(self.machine.sys.bus.dram.bytes()[start..end].to_vec()),
+            LynxMemorySpace::Dram => Ok(self.machine().bus.dram.bytes()[start..end].to_vec()),
             LynxMemorySpace::CartNvram => self
-                .machine
-                .sys
+                .machine()
                 .bus
                 .cart
                 .read_nvram_slice(start, len)
                 .ok_or(LynxMutationError::InvalidTarget),
             LynxMemorySpace::Eeprom => self
-                .machine
-                .sys
+                .machine()
                 .bus
                 .cart
                 .eeprom_bytes()
@@ -658,20 +605,11 @@ impl System<Lynx> {
         }
     }
 
-    /// Atomically validate and apply physical memory writes through the `MemBlock`
-    /// write barrier. No-op writes are omitted; a batch that changes at least one
-    /// byte increments `debug_epoch` once.
-    ///
-    /// # Errors
-    /// Returns [`LynxMutationError::Provisional`] at a provisional cut,
-    /// [`LynxMutationError::Unavailable`] for absent NVRAM/EEPROM, or
-    /// [`LynxMutationError::InvalidTarget`] for out-of-range or overlapping ranges.
-    /// Nothing changes on error.
-    pub fn lynx_debug_write_memory(
+    fn lynx_debug_write_memory(
         &mut self,
         writes: &[LynxMemoryWrite],
     ) -> Result<Vec<LynxMemoryChange>, LynxMutationError> {
-        if self.machine.canonical().is_err() {
+        if self.state().canonical().is_err() {
             return Err(LynxMutationError::Provisional);
         }
         let mut touched: Vec<(u8, u64, u64)> = Vec::new();
@@ -721,61 +659,55 @@ impl System<Lynx> {
             return Ok(changes);
         }
 
-        let bus = &mut self.machine.sys.bus;
-        for change in &changes {
-            let start =
-                usize::try_from(change.offset).map_err(|_| LynxMutationError::InvalidTarget)?;
-            let ok = match change.space {
-                LynxMemorySpace::Dram => bus.dram.write(start, &change.after),
-                LynxMemorySpace::CartNvram => bus.cart.debug_write_nvram(start, &change.after),
-                LynxMemorySpace::Eeprom => bus.cart.debug_write_eeprom(start, &change.after),
-            };
-            if !ok {
-                return Err(LynxMutationError::InvalidTarget);
-            }
-        }
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        self.access(&KEY).edit_with(
+            |_| LynxMutationError::Provisional,
+            |machine| {
+                let bus = &mut machine.bus;
+                for change in &changes {
+                    let start = usize::try_from(change.offset)
+                        .map_err(|_| LynxMutationError::InvalidTarget)?;
+                    let ok = match change.space {
+                        LynxMemorySpace::Dram => bus.dram.write(start, &change.after),
+                        LynxMemorySpace::CartNvram => {
+                            bus.cart.debug_write_nvram(start, &change.after)
+                        }
+                        LynxMemorySpace::Eeprom => {
+                            bus.cart.debug_write_eeprom(start, &change.after)
+                        }
+                    };
+                    if !ok {
+                        return Err(LynxMutationError::InvalidTarget);
+                    }
+                }
+                Ok(((), true))
+            },
+        )?;
         Ok(changes)
     }
 
-    /// Projected value of one 65SC02 architectural register.
-    #[must_use]
-    pub fn lynx_debug_register(&self, register: DebugRegister) -> u16 {
-        self.machine.sys.cpu.debug_register(register)
+    fn lynx_debug_register(&self, register: DebugRegister) -> u16 {
+        self.machine().cpu.debug_register(register)
     }
 
-    /// True when 65SC02 registers may be poked cleanly at this cut: canonical cut,
-    /// CPU awake (not halted by `CPUSLEEP`), standing between instructions, and
-    /// no opcode fetch strobe already latched.
-    #[must_use]
-    pub fn lynx_debug_quiescent(&self) -> bool {
-        if self.machine.canonical().is_err() || self.machine.sys.bus.mikey.sleeping() {
+    fn lynx_debug_quiescent(&self) -> bool {
+        if self.state().canonical().is_err() || self.machine().bus.mikey.sleeping() {
             return false;
         }
-        if !self.machine.sys.cpu.debug_between_instructions() {
+        if !self.machine().cpu.debug_between_instructions() {
             return false;
         }
         let cut = self.cut().edge;
-        self.machine
-            .sys
+        self.machine()
             .cpu
             .in_flight_timing()
             .is_none_or(|timing| timing.effect.is_none_or(|effect| effect >= cut))
     }
 
-    /// Atomically validate and apply 65SC02 register pokes. A register named twice
-    /// in one batch takes its last value. No-op batches do not bump `debug_epoch`.
-    ///
-    /// # Errors
-    /// Returns [`LynxMutationError::Provisional`] at a provisional cut,
-    /// [`LynxMutationError::Unavailable`] unless [`Self::lynx_debug_quiescent`], or
-    /// [`LynxMutationError::InvalidTarget`] for an out-of-range value. Nothing
-    /// changes on error.
-    pub fn lynx_debug_poke_registers(
+    fn lynx_debug_poke_registers(
         &mut self,
         pokes: &[(DebugRegister, u32)],
     ) -> Result<Vec<LynxRegisterChange>, LynxMutationError> {
-        if self.machine.canonical().is_err() {
+        if self.state().canonical().is_err() {
             return Err(LynxMutationError::Provisional);
         }
         if !self.lynx_debug_quiescent() {
@@ -791,7 +723,7 @@ impl System<Lynx> {
         }
         let mut changes = Vec::new();
         for &(register, after) in &plan {
-            let before = self.machine.sys.cpu.debug_register(register);
+            let before = self.machine().cpu.debug_register(register);
             if after != before {
                 changes.push(LynxRegisterChange {
                     register,
@@ -803,211 +735,136 @@ impl System<Lynx> {
         if changes.is_empty() {
             return Ok(changes);
         }
-        let mut pc_changed = false;
-        for change in &changes {
-            self.machine
-                .sys
-                .cpu
-                .debug_poke(change.register, u32::from(change.after))?;
-            if change.register == DebugRegister::Pc {
-                pc_changed = true;
-            }
-        }
-        if pc_changed {
-            self.machine.sys.bus.board.row = None;
-            self.machine.sys.bus.board.jmp = false;
-        }
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        self.access(&KEY).edit_with(
+            |_| LynxMutationError::Provisional,
+            |machine| {
+                let mut pc_changed = false;
+                for change in &changes {
+                    machine
+                        .cpu
+                        .debug_poke(change.register, u32::from(change.after))?;
+                    if change.register == DebugRegister::Pc {
+                        pc_changed = true;
+                    }
+                }
+                if pc_changed {
+                    machine.bus.board.row = None;
+                    machine.bus.board.jmp = false;
+                }
+                Ok(((), true))
+            },
+        )?;
         Ok(changes)
     }
 }
 
-impl System<Lynx> {
-    #[must_use]
-    pub fn next_frame_cut(&self) -> Time {
-        self.lynx_field().target
+/// The six stoppable entries, on the kernel's standard driver. The board has
+/// one reference domain and announces no boundary past a pass, so an empty
+/// receipt store only selects matching of resumed probes against every rule.
+#[allow(clippy::too_many_arguments)] // The slots, sinks and observation toggles are independent.
+fn stoppable<'a, O, R, V>(
+    system: &mut System<Lynx>,
+    inspect: &mut Inspect<O>,
+    target: Time,
+    recovery: &mut Slot<Machine>,
+    endpoint: &mut Slot<Machine>,
+    video: &'a mut V,
+    audio: Option<&'a mut (dyn AudioSink + 'a)>,
+    observe: ObserveOpts,
+) -> RunOutcome<R>
+where
+    O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    V: LynxRetain,
+{
+    let outcome = run_stoppable(
+        system,
+        &KEY,
+        inspect,
+        target,
+        StopWorkspace {
+            recovery,
+            equality: endpoint,
+            receipts: Some(&mut Receipts::new()),
+        },
+        &mut OutputPlan {
+            video,
+            audio,
+            observe,
+            retained: None,
+        },
+    );
+    if !matches!(outcome, RunOutcome::Reached(_) | RunOutcome::Stopped { .. }) {
+        system
+            .access(&KEY)
+            .with_auxiliary(|machine| machine.bus.pcm.discard());
+    }
+    outcome
+}
+
+struct OutputPlan<'a, V> {
+    video: &'a mut V,
+    audio: Option<&'a mut dyn AudioSink>,
+    observe: ObserveOpts,
+    /// PCM of the retained prefix, held back until the cut is accepted.
+    retained: Option<(u64, Vec<[i16; 2]>)>,
+}
+
+impl<O, R, V> StopPlan<Lynx, O, R> for OutputPlan<'_, V>
+where
+    O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    V: LynxRetain,
+{
+    type OutputMark = V::Mark;
+
+    fn mark_output(&mut self) -> V::Mark {
+        self.video.mark()
     }
 
-    /// Index of the next 48 kHz sample on the machine's grid.
-    #[must_use]
-    pub const fn lynx_pcm_index(&self) -> u64 {
-        self.machine.sys.bus.mixer.index()
+    fn rewind_output(&mut self, mark: &V::Mark) {
+        self.video.resume(*mark);
     }
 
-    /// Period of the steady, reloading Timer 0 -> Timer 2 field chain.
-    #[must_use]
-    pub fn lynx_steady_field_ticks(&self) -> Option<u64> {
-        let mikey = &self.machine.sys.bus.mikey;
-        let read = |reg| mikey.read(reg, false, false);
-        let horizontal = read(1) & 0x1f;
-        let vertical = read(9) & 0x1f;
-        if !(0x18..0x1f).contains(&horizontal) || vertical != 0x1f {
-            return None;
-        }
-        let ticks = (u64::from(read(0)) + 1) * (16 << (horizontal & 7)) * (u64::from(read(8)) + 1);
-        (ticks <= FIELD_MAX).then_some(ticks)
-    }
-
-    /// Predict once, assuming no additional guest register writes.
-    #[must_use]
-    pub fn lynx_field(&self) -> LynxField {
-        let start = self.cut();
-        let bus = &self.machine.sys.bus;
-        let mut mikey = bus.mikey;
-        let opened_on_edge = bus.mikey.predict_field(1) == Some(0);
-        mikey.tick_timers();
-        let limit = FIELD_MAX.min((u64::MAX - 1) - start.edge);
-        let predicted = mikey.predict_field(limit).map(|offset| offset + 1);
-        LynxField {
-            start,
-            target: Time::lynx(start.edge + predicted.unwrap_or(limit)),
-            predicted: predicted.is_some(),
-            opened_on_edge,
-            retime: bus.board.retime,
-            index: bus.board.fields,
-            start_cut: if opened_on_edge {
-                None
-            } else {
-                bus.mikey
-                    .visible_cut()
-                    .map(|(raster, offset, line_ticks)| FieldCut {
-                        raster: u16::from(raster),
-                        offset: u64::from(offset),
-                        line_ticks: u64::from(line_ticks),
-                    })
-            },
-        }
-    }
-
-    /// Complete a field after running to its retained target.
-    #[must_use]
-    pub fn lynx_field_info(&self, field: LynxField) -> Option<FieldInfo> {
-        (self.cut() == field.target).then(|| {
-            let bus = &self.machine.sys.bus;
-            FieldInfo {
-                index: field.index,
-                complete: true,
-                aperture: Aperture::FullRaster,
-                standard: VideoStandard::Ntsc,
-                start: field.start.edge,
-                end: field.target.edge,
-                parity: Parity::Progressive,
-                aligned: field.predicted
-                    && field.opened_on_edge
-                    && bus.board.retime == field.retime
-                    && bus.mikey.predict_field(1) == Some(0),
-                start_cut: field.start_cut,
-            }
-        })
-    }
-
-    /// Advance the remaining portion of a selected field and publish its
-    /// retained 48 kHz PCM suffix.
-    pub fn run_lynx_field(
+    fn execute(
         &mut self,
-        field: LynxField,
-        recovery: &mut Slot<Machine>,
-        sink: &mut impl AudioSink,
-    ) -> RunOutcome<core::convert::Infallible> {
-        if self.cut().edge < field.start.edge {
-            return RunOutcome::InvalidTarget;
+        machine: &mut Machine,
+        run: &mut Execution<'_, Inspect<O>>,
+        from: Time,
+        _target: Time,
+    ) -> Result<(), (Time, RunFault)> {
+        if run.pass() == Pass::Ties {
+            // The probe runs one tick past the cut and publishes nothing, so
+            // take the retained PCM before it.
+            self.retained = self.audio.is_some().then(|| machine.bus.pcm.steal());
+            machine.run_with_video(run, from.edge, &mut ());
+            return Ok(());
         }
-        self.run_lynx_with_audio(field.target, recovery, sink)
+        if self.audio.is_some() && run.pass() == Pass::Armed {
+            arm_pcm(machine);
+        }
+        machine.run_with_video_observed(run, from.edge, self.video, self.observe);
+        Ok(())
     }
 
-    pub fn run_lynx_with_audio(
-        &mut self,
-        target: Time,
-        recovery: &mut Slot<Machine>,
-        sink: &mut impl AudioSink,
-    ) -> RunOutcome<core::convert::Infallible> {
-        let first = self.machine.sys.bus.mixer.index();
-        self.machine.sys.bus.pcm.arm(first);
-        let outcome = self.run_until(&mut Play, target, recovery);
-        let keep = matches!(outcome, RunOutcome::Reached(_));
-        self.machine.sys.bus.pcm.finish(keep, sink);
-        outcome
+    fn equality_target(&self, _: &Machine, cut: Time) -> Option<Time> {
+        Some(Time::lynx(cut.edge + 1))
+    }
+
+    fn finish_stops(&mut self, _: &Machine, _: Time, _: Time, stops: &mut Vec<StopRequest<R>>) {
+        stops.sort_by_key(|s| (s.at.edge, site_order(s.site), s.occurrence, s.rule_id));
+        stops.dedup_by_key(|s| (s.at, s.site, s.occurrence, s.rule_id));
+    }
+
+    fn publish(&mut self, _: &mut Machine, _: Time) {
+        if let (Some(sink), Some((first, frames))) =
+            (self.audio.as_deref_mut(), self.retained.take())
+        {
+            PcmCapture::publish(first, &frames, sink);
+        }
     }
 }
 
-impl System<Lynx> {
-    /// Side-effect-free inspection of Mikey's LCD DMA, palette, and scanout state.
-    #[must_use]
-    pub const fn lynx_lcd(&self) -> &Lcd {
-        self.machine.sys.bus.mikey.lcd_ref()
-    }
-
-    /// Finalize a captured `FieldWriter` at `field.target` into a canonical
-    /// `SourceId::LynxLcd` `Field` for `VID2` digests and presentation.
-    #[must_use]
-    pub fn finish_lynx_field<'a>(
-        &self,
-        field: LynxField,
-        writer: FieldWriter<'a>,
-    ) -> Option<Field<'a>> {
-        let info = self.lynx_field_info(field)?;
-        Some(writer.finish_source(info, SourceId::LynxLcd, field.video_origin()))
-    }
-
-    /// Advance in `Play` mode to `target`, emitting canonical timed colour
-    /// spans on `SourceId::LynxLcd`.
-    pub fn run_lynx_until_video(
-        &mut self,
-        target: Time,
-        recovery: &mut Slot<Machine>,
-        video: &mut impl FrameSink,
-    ) -> RunOutcome<Infallible> {
-        let from = self.cut();
-        if Lynx::reference_bounds(&self.machine.sys, from, target).is_none() {
-            return RunOutcome::InvalidTarget;
-        }
-        if let Err(error) = self
-            .machine
-            .canonical()
-            .and_then(|()| recovery.check(&self.machine))
-        {
-            return RunOutcome::StateError(error);
-        }
-        if target == from {
-            return RunOutcome::Reached(from);
-        }
-        self.machine.begin_provisional();
-        let mut exec = Play;
-        let mut run = Execution::new_reference(&mut exec, target, &TABLE);
-        self.machine.sys.run_with_video(&mut run, from.edge, video);
-        self.machine.set_cut(target);
-        RunOutcome::Reached(target)
-    }
-
-    /// Advance in `Play` mode to `target`, publishing canonical video spans
-    /// and retained PCM samples.
-    pub fn run_lynx_with_av(
-        &mut self,
-        target: Time,
-        recovery: &mut Slot<Machine>,
-        video: &mut impl FrameSink,
-        audio: &mut impl AudioSink,
-    ) -> RunOutcome<Infallible> {
-        let first = self.machine.sys.bus.mixer.index();
-        self.machine.sys.bus.pcm.arm(first);
-        let outcome = self.run_lynx_until_video(target, recovery, video);
-        let keep = matches!(outcome, RunOutcome::Reached(_));
-        self.machine.sys.bus.pcm.finish(keep, audio);
-        outcome
-    }
-
-    /// Advance the remaining portion of a selected `LynxField`, publishing
-    /// canonical `SourceId::LynxLcd` video spans and retained PCM samples.
-    pub fn run_lynx_field_av(
-        &mut self,
-        field: LynxField,
-        recovery: &mut Slot<Machine>,
-        video: &mut impl FrameSink,
-        audio: &mut impl AudioSink,
-    ) -> RunOutcome<Infallible> {
-        if self.cut().edge < field.start.edge {
-            return RunOutcome::InvalidTarget;
-        }
-        self.run_lynx_with_av(field.target, recovery, video, audio)
-    }
+/// Keep the PCM of the coming run from the next sample on.
+fn arm_pcm(machine: &mut Machine) {
+    let first = machine.bus.mixer.index();
+    machine.bus.pcm.arm(first);
 }

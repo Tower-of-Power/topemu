@@ -6,7 +6,7 @@
 
 use core::num::NonZeroU64;
 
-use top_core::gb::{GbConfig, GbMemoryRegion, RtcSnapshot};
+use top_core::gb::{GbConfig, GbDebugExt, GbExt, GbMemoryRegion, RtcSnapshot};
 use top_host_api::{
     CdlConfig, CdlFlags, CoreSession, DebugError, ExecutionPhase, FrameOutputs, GB_CAMERA_PIXELS,
     GB_SM83_MASK, GbMapperRtcDebug, GbMapperSensorDebug, HostEvent, HostEventKind, LastWriter,

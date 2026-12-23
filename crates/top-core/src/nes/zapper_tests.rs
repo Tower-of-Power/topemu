@@ -16,6 +16,7 @@ use super::{
     dma::sample_joy_port_no_shift, zapper_luminance_mv, zapper_persistence_dots,
     zapper_trigger_release_ticks,
 };
+use super::{prelude::*, tests::tamper};
 use crate::{Play, RunOutcome, System};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
@@ -111,11 +112,11 @@ fn setup_bright_target_scene(sys: &mut System<Nes>, target_color: u8, mask: u8) 
     // Black backdrop ($0F), bright target tile at col=4, row=3 (x=32..=39, y=24..=31).
     let mut nt = [0u8; 960];
     nt[3 * 32 + 4] = 1;
-    assert!(sys.machine.sys.ppu.ciram.write(0, &nt));
-    assert!(sys.machine.sys.ppu.palette.set(0, 0x0f));
-    assert!(sys.machine.sys.ppu.palette.set(1, target_color));
-    sys.machine.sys.ppu.state.ctrl = 0x00;
-    sys.machine.sys.ppu.state.mask = mask;
+    assert!(tamper(sys, |m| m.ppu.ciram.write(0, &nt)));
+    assert!(tamper(sys, |m| m.ppu.palette.set(0, 0x0f)));
+    assert!(tamper(sys, |m| m.ppu.palette.set(1, target_color)));
+    tamper(sys, |m| m.ppu.state.ctrl = 0x00);
+    tamper(sys, |m| m.ppu.state.mask = mask);
 }
 
 fn save_file(sys: &System<Nes>) -> Vec<u8> {
@@ -278,8 +279,8 @@ fn zapper_sees_forced_blank_backdrop_and_ignores_pal_blanking_gate() {
     {
         let mut sys = System::<Nes>::nes_power_on(NesConfig::ntsc(), &rom, INSTANCE).unwrap();
         let cut = run_to_frame_cut(&mut sys);
-        assert!(sys.machine.sys.ppu.palette.set(0, 0x30));
-        sys.machine.sys.ppu.state.mask = 0x00; // Rendering disabled (forced blank)
+        assert!(tamper(&mut sys, |m| m.ppu.palette.set(0, 0x30)));
+        tamper(&mut sys, |m| m.ppu.state.mask = 0x00); // Rendering disabled (forced blank)
         sys.nes_push_event(
             cut,
             NesHostEvent::AttachPort {
@@ -309,8 +310,8 @@ fn zapper_sees_forced_blank_backdrop_and_ignores_pal_blanking_gate() {
     //    while an inner PAL pixel uses 10-tick dot scaling.
     let mut sys = System::<Nes>::nes_power_on(NesConfig::pal(), &rom, INSTANCE).unwrap();
     let cut = run_to_frame_cut(&mut sys);
-    assert!(sys.machine.sys.ppu.palette.set(0, 0x30));
-    sys.machine.sys.ppu.state.mask = 0x00;
+    assert!(tamper(&mut sys, |m| m.ppu.palette.set(0, 0x30)));
+    tamper(&mut sys, |m| m.ppu.state.mask = 0x00);
     sys.nes_push_event(
         cut,
         NesHostEvent::AttachPort {
@@ -590,7 +591,7 @@ fn zapper_famicom_da15_coexists_with_pad2_and_refuses_jack_zapper() {
         assert_eq!(sys.nes_port_device(1), NesPortDevice::StandardPad);
         assert_eq!(sys.nes_expansion_device(), NesExpansionDevice::Zapper);
         // Set strobe high so live Pad 2 A bit appears on D0 alongside DA-15 Zapper D3/D4.
-        sys.machine.sys.joy.out_latched = 1;
+        tamper(&mut sys, |m| m.joy.out_latched = 1);
         assert_eq!(sys.peek_cpu(0x4017) & 0x19, 0x19);
     }
 }
@@ -602,7 +603,7 @@ fn zapper_hot_plug_at_frame_cut_preserves_running_game_and_state() {
 
     // Advance mid-frame and write a sentinel into WRAM to prove no game restart occurs.
     run_to(&mut sys, Time::nes(5_000));
-    assert!(sys.machine.sys.wram.set(0x0100, 0x5a));
+    assert!(tamper(&mut sys, |m| m.wram.set(0x0100, 0x5a)));
     assert_eq!(sys.nes_port_device(1), NesPortDevice::StandardPad);
     assert_eq!(sys.peek_cpu(0x4017) & 0x18, 0x00);
 
@@ -724,7 +725,9 @@ fn zapper_savestate_round_trip_and_determinism_mid_pulse_and_trigger_tail() {
 
     // Tampered expired optical deadline in a File snapshot must be rejected atomically.
     let mut tampered = split;
-    tampered.machine.sys.joy.zappers[1].light_until = mid_cut.edge;
+    tamper(&mut tampered, |m| {
+        m.joy.zappers[1].light_until = mid_cut.edge;
+    });
     let bad_file = save_file(&tampered);
     let mut guard = build();
     let before = save_file(&guard);

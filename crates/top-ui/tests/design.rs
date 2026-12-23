@@ -6196,7 +6196,7 @@ fn jaguar_and_jaguar_cd_are_two_library_systems() {
     let shown = gallery.see().page([], |ui| {
         list.show(ui);
     });
-    for name in ["Jaguar, 1 game", "Jaguar CD, 1 game"] {
+    for name in ["Atari - Jaguar, 1 game", "Atari - Jaguar CD, 1 game"] {
         shown.node(Role::Button, name);
     }
     shown.dump("jaguar-library");

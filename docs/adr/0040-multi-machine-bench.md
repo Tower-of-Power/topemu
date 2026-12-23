@@ -197,6 +197,14 @@ the rules of §2.9.1. The bench instant of seat edge `e` is
   accepts its seats' rates, anchors and phases and refuses the bench
   otherwise, as the fused pair refuses unequal reset origins today
   (`crates/top-core/src/sms/pair.rs:237`, `crates/top-sms/src/link.rs:596`).
+- T5. **Declared limit of law revision 1.** Every cabled component has equal
+  rates and phases, also across families. Power-on refuses anything else with
+  a typed error that says "unequal clocks". This is a limit of this law, not
+  a property of cables: it excludes a handheld cabled to a home console of
+  another family, such as the Neo Geo Pocket to Dreamcast cable and the Game
+  Boy Advance to GameCube cable. The reason is H4: a release moves a component
+  by one count of ticks, which keeps only equal grids aligned. Lifting the
+  limit needs a release rule for unequal grids and a new law revision.
 
 ### 2.4 Seat contract
 
@@ -213,9 +221,11 @@ pub trait Seat {
     fn turn(&mut self, bound: TurnBound, out: &mut dyn SeatSink) -> TurnOutcome;
     fn checkpoint(&mut self) -> Result<SeatImage, StateError>;
     fn restore(&mut self, image: &SeatImage) -> Result<(), StateError>;
-    /// Link ends, keyed by a connector name that is opaque to the bench.
-    /// Empty until §2.7.
-    fn link_ends(&mut self) -> &mut [(ConnectorName, Box<dyn LinkEnd>)];
+    /// Arm a stop again that a taken-back run used up (C6).
+    fn rearm(&mut self, stop: &StopReason);
+    /// The link end with this connector name, which is opaque to the bench.
+    /// `None` for a seat without it (§2.7).
+    fn link_end(&mut self, name: ConnectorName) -> Option<&mut dyn LinkEnd>;
 }
 
 /// Chosen by the family; the bench only compares and stores it.
@@ -248,11 +258,21 @@ for the first slice.
   a turn; it may not reorder one.
 - S5. A component with cables takes its turn as a whole. To the turn rule it
   is one participant at the instant of its least advanced seat. Its turn
-  ends at a bound the cable declares: a fixed grid from power-on (the Game
-  Boy pair's 280,896-tick slice today) or the next field of its anchor seat
-  (Lynx and Game Boy Advance today). It never waits for every seat to reach
-  its own picture boundary, which can stall when one console has its
-  display off (`crates/top-core/src/gb/pair.rs:350-353`).
+  ends on a fixed grid from the component's anchor at power-on, declared by
+  the cable in ticks (the Game Boy pair's 280,896-tick slice today). The grid
+  is no longer than one nominal field of its seats, because the bound is also
+  the component's input sampling period (S3). A turn never waits for every
+  seat to reach its own picture boundary, which can stall when one console
+  has its display off (`crates/top-core/src/gb/pair.rs:350-353`).
+  - There is no second bound. The fused Lynx ends a slice at the anchor
+    seat's next field. That was a convenience of presentation: a picture
+    reaches the host through its seat's sink when a field completes, not when
+    a turn ends. The bound may not be observable in any seat's state (S6 and
+    the reference schedule of C5).
+  - Lynx therefore moves to such a grid in step 10 of §4. If its differential
+    test shows that the grid changes a state hash, that is a defect of split
+    invariance to report, not a reason for another bound. The Game Boy
+    Advance stays fused (C8).
 - S6. ADR-0002's split invariance holds inside each seat at any bound. At
   the bench it is claimed at bench cuts only: any way of grouping whole
   turns into host calls gives the same states.
@@ -327,7 +347,11 @@ sees only the connector's pins or bytes.
   connector or reaches the window end, run its peers to that frontier, and
   on a peer's earlier drive restore the checkpoint and replay to the
   delivery edge. `GbaLink` already rolls seats back inside the kernel
-  (`crates/top-core/src/gba/link.rs:212`, `:445`).
+  (`crates/top-core/src/gba/link.rs:212`, `:445`). Nothing that a speculative
+  turn emitted (picture, sound, effects, save requests) may reach the host
+  before the speculation is confirmed, and a taken-back turn leaves no trace
+  in any sink. `SeatSink::mark` and `take_back` serve this rule, and
+  `Seat::rearm` keeps a one-shot stop that only a taken-back run met.
 - C7. **Fitting or removing a cable is a bench event**, logged like input
   and applied at a bench cut. The first cable work supports power-on only.
   A family whose fused model already changes attachment while running
@@ -408,6 +432,11 @@ composition is written for a link partner stands.
   today.
 - A seat fault pauses the bench and reports. Removing or resetting a seat is
   a logged bench event.
+- When a seat of a component fails, its peers run exactly as far as the failed
+  seat's cut allows (C5), so where they stand does not depend on the schedule.
+  The component's turn stays open. After the seat was reset the next step
+  finishes that turn, and a save is refused until then. A cabled seat cannot
+  be removed while cables are fitted at power-on only (C7).
 - Run-ahead stays private to a seat and works unchanged for unlinked seats.
   It is refused on a cabled seat at first.
 - Rewind is a bench operation: the ring holds bench cuts, each a tuple of
@@ -640,7 +669,8 @@ Ordering, set by the architecture guardian:
    dump.
 6. Bench rewind and bench save slots. Check: `cargo test -p top-runtime bench`.
 7. Bench mode in `tools/top-bench`; then parallel components behind the
-   delay-injection test.
+   delay-injection test. The second half is deferred until the one-thread
+   measurement exists (#2078).
 8. Cable contract, reference schedule and speculative schedule on synthetic
    seats, with the latency mutants. Check: `cargo test -p top-workbench`.
 9. Game Gear pilot: link connector on the single console, `Until` turns,

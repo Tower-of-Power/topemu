@@ -15,7 +15,7 @@ const TARGET: f64 = 20.0;
 const INSN_TICKS: u64 = 4 * 16;
 const WIDTH: u32 = 160;
 
-fn cartridge() -> Vec<u8> {
+pub(super) fn cartridge() -> Vec<u8> {
     let mut rom = vec![0; 0x8000];
     rom[0x100..0x103].copy_from_slice(&[0xc3, 0x00, 0x01]);
     // ROM-only, 32 KiB, no cartridge RAM. Calculate the header complement.

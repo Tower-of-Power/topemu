@@ -144,9 +144,12 @@ fn tone_period_uses_t6w28_n_plus_one_visit_rule_and_clamps_to_10_bits() {
     assert_eq!(tone_period(i32::from(A4) * 256), 217);
     // An octave higher halves (N + 1): 96_000 / 880 = 109.09 -> period 108.
     assert_eq!(tone_period(i32::from(A4 + 12) * 256), 108);
-    // Very low notes clamp at 1023, very high notes clamp at 0.
+    // The highest pattern note, B-9, is still in range: 96_000 / 15_804 = 6.07 -> period 5.
+    assert_eq!(tone_period(119 * 256), 5);
+    // Very low notes clamp at 1023. Songs stop at B-9, so only a direct call reaches the
+    // clamp at 0, above 64 kHz.
     assert_eq!(tone_period(0), 1023);
-    assert_eq!(tone_period(119 * 256), 0);
+    assert_eq!(tone_period(144 * 256), 0);
 }
 
 #[test]
@@ -154,7 +157,7 @@ fn compiler_emits_t6w28_stereo_pan_dedicated_rate3_noise_and_exclusive_dac_sourc
     // Tone 3 and Noise rate 3 coexist without conflict because the T6W28 has a
     // dedicated right-port noise period (selection 4).
     let pcm = vec![20, 60, 120, 180, 240, 160, 80, 40];
-    let s = song(
+    let mut s = song(
         2,
         [
             vec![
@@ -224,10 +227,18 @@ fn compiler_emits_t6w28_stereo_pan_dedicated_rate3_noise_and_exclusive_dac_sourc
         byte: 0xC0 | u8::try_from(noise_p & 15).unwrap(),
     }));
 
-    // Field 4 (row 2, tick 0): DAC L and DAC R activate -> source switches to $AA
-    // and both sides receive interleaved DAC writes.
+    // Field 2 (row 1, tick 0): the last PSG voice stops -> source returns to $AA.
+    // Field 4 (row 2, tick 0): the source is already $AA, so DAC L and DAC R only
+    // receive interleaved DAC writes.
+    let source = |fields: &[Vec<NgpWrite>], field: usize| {
+        fields[field].iter().find_map(|write| match write {
+            NgpWrite::Source(byte) => Some(*byte),
+            _ => None,
+        })
+    };
+    assert_eq!(source(&compiled.fields, 2), Some(0xAA));
+    assert_eq!(source(&compiled.fields, 4), None);
     let f4 = &compiled.fields[4];
-    assert!(f4.contains(&NgpWrite::Source(0xAA)));
     assert!(f4.iter().any(|w| matches!(
         w,
         NgpWrite::Dac {
@@ -242,6 +253,12 @@ fn compiler_emits_t6w28_stereo_pan_dedicated_rate3_noise_and_exclusive_dac_sourc
             ..
         }
     )));
+
+    // With Tone 3 still held, the DACs take the source from the PSG in field 4.
+    s.subsongs[0].patterns[2].get_mut(&Id(0)).unwrap()[1] = Row::default();
+    let held = ngp::compile(&s, 0, compiler::Options::default()).unwrap();
+    assert_eq!(source(&held.fields, 2), None);
+    assert_eq!(source(&held.fields, 4), Some(0xAA));
 }
 
 #[test]
@@ -503,7 +520,7 @@ fn schema_six_round_trips_rejects_older_ngp_and_validates_effects() {
 fn midi_import_targets_ngp_psg_channels_and_compiles() {
     // Minimal format-0 SMF with one C-4 note.
     let smf = [
-        b'M', b'T', b'h', b'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96, b'M', b'T', b'r', b'k', 0, 0, 0, 15,
+        b'M', b'T', b'h', b'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96, b'M', b'T', b'r', b'k', 0, 0, 0, 12,
         0, 0x90, 60, 100, 96, 0x80, 60, 0, 0, 0xFF, 0x2F, 0,
     ];
     let imported = midi::import_smf(

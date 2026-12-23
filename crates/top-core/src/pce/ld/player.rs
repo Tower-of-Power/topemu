@@ -4,16 +4,14 @@
 use alloc::boxed::Box;
 
 use top_bus::av::PceLdLine;
+use top_laseractive::transport::{
+    Picture, Transport, bcd, decimal, landing_track, msf, picture, reported_picture, seek_ticks,
+    video_aba,
+};
 use top_state::pod_struct;
 use top_time::PceTimebase as Grid;
 
-use crate::{
-    CdMedia, CdTrack, Frame, LdFormat, LdSide, SectorKind,
-    mld::transport::{
-        Picture, Transport, bcd, decimal, landing_track, msf, picture, reported_picture,
-        seek_ticks, video_aba,
-    },
-};
+use crate::{CdMedia, CdTrack, Frame, LdFormat, LdSide, SectorKind};
 
 use super::{COMPOSITE_LINE_OFFSET, COMPOSITE_LINES};
 
@@ -890,8 +888,13 @@ mod tests {
 
     use super::*;
     use crate::{
-        CdRegion, CdSector, System,
-        pce::ld::{LdBootMedia, NEC_PAC_BIOS_LEN},
+        CdRegion, CdSector,
+        pce::{
+            Pce,
+            ld::{LdBootMedia, NEC_PAC_BIOS_LEN},
+            prelude::*,
+            tests::tamper,
+        },
     };
 
     fn disc() -> CdMedia {
@@ -920,7 +923,7 @@ mod tests {
     #[test]
     fn nec_bank_and_cd_register_aliases_round_trip_through_pcld() {
         let media = LdBootMedia::Cd(Box::new([disc()]));
-        let mut system = System::new_pce_ld_checked(
+        let mut system = Pce::power_on_ld_checked(
             &vec![0; NEC_PAC_BIOS_LEN],
             CdRegion::Japan,
             media,
@@ -929,32 +932,34 @@ mod tests {
             NonZeroU64::MIN,
         )
         .unwrap();
-        let devices = &mut system.machine.sys.devices;
-        assert_eq!(devices.read(0x1f_f947, 0).value, Read::Driven(0));
-        assert_eq!(devices.read(0x1f_f944, 0).value, Read::Driven(0x20));
-        devices.write(0x1f_f920, 0, 0);
-        devices.write(0x1f_f923, 0x36, 0);
-        assert_eq!(devices.read(0x1f_f947, 0).value, Read::Driven(0));
-        devices.write(0x1f_f920, 0x80, 0);
-        assert_eq!(devices.read(0x1f_f947, 0).value, Read::Driven(0x36));
-        devices.write(0x1f_f947, 0x45, 0);
-        assert_eq!(
-            devices.read(0x1f_f8d0, 0).value,
-            devices.read(0x1f_f800, 0).value
-        );
+        tamper(&mut system, |devices| {
+            assert_eq!(devices.read(0x1f_f947, 0).value, Read::Driven(0));
+            assert_eq!(devices.read(0x1f_f944, 0).value, Read::Driven(0x20));
+            devices.write(0x1f_f920, 0, 0);
+            devices.write(0x1f_f923, 0x36, 0);
+            assert_eq!(devices.read(0x1f_f947, 0).value, Read::Driven(0));
+            devices.write(0x1f_f920, 0x80, 0);
+            assert_eq!(devices.read(0x1f_f947, 0).value, Read::Driven(0x36));
+            devices.write(0x1f_f947, 0x45, 0);
+            assert_eq!(
+                devices.read(0x1f_f8d0, 0).value,
+                devices.read(0x1f_f800, 0).value
+            );
+        });
         let mut tools = system.pce_file_tools().unwrap();
         let mut bytes = vec![0; tools.bound];
         let count = system.pce_save_file(&mut bytes, &mut tools).unwrap();
         assert!(bytes[..count].windows(4).any(|tag| tag == TAG));
         assert_eq!(top_state::file::layout::<PacState>(), 0xdac6_297b_b89b_51a4);
-        let devices = &mut system.machine.sys.devices;
-        for _ in 0..5 {
-            assert_eq!(devices.read(0x1f_f947, 0).value, Read::Driven(0x45));
-        }
-        assert_eq!(devices.read(0x1f_f947, 0).value, Read::Driven(0x36));
+        tamper(&mut system, |devices| {
+            for _ in 0..5 {
+                assert_eq!(devices.read(0x1f_f947, 0).value, Read::Driven(0x45));
+            }
+            assert_eq!(devices.read(0x1f_f947, 0).value, Read::Driven(0x36));
+        });
         system.pce_load_file(&bytes[..count], &mut tools).unwrap();
         assert_eq!(
-            system.machine.sys.devices.read(0x1f_f947, 0).value,
+            tamper(&mut system, |dev| dev.read(0x1f_f947, 0).value),
             Read::Driven(0x45)
         );
     }

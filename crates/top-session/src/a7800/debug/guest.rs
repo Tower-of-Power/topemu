@@ -11,8 +11,8 @@ use core::any::Any;
 use top_core::{
     Time,
     a7800::{
-        BoardEvent, GuestBoardEvent, GuestRam, GuestStrobe, MariaCutoff, MariaFetchKind,
-        SallyAccessKind, SallyDirection,
+        A7800DebugExt, BoardEvent, GuestBoardEvent, GuestRam, GuestStrobe, MariaCutoff,
+        MariaFetchKind, SallyAccessKind, SallyDirection,
     },
     cartridge::a7800::{Conflict, Conflicts},
 };

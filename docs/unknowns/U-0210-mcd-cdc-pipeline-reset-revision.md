@@ -11,7 +11,7 @@ impact_note: "loaders time header reads from DECI"
 - Component: LC8951-class CDC (decoder, registers, reset)
 - Impact: **medium** — boot and loader code that polls HEAD/STAT/DECI right after enabling the decoder or after reset
 - Source keys: see *What the references say* (confidence per `docs/process/CLEAN-ROOM.md`).
-- Filed by: R-MCD-CD review (opus-5.5), 2026-11-30, from spec item N1 of [`crates/top-core/src/mcd/cdd.rs`](../../crates/top-core/src/mcd/cdd.rs)
+- Filed by: R-MCD-CD review (opus-5.5), 2026-11-30, from spec item N1 of [`crates/top-mcd/src/cdd.rs`](../../crates/top-mcd/src/cdd.rs)
 
 ## Question
 
@@ -44,7 +44,7 @@ include this path before certifying a driver that relies on it.
 - **Genesis Plus GX @2499cd3, cdc.c:482–493** (`single-source`) — uses a fixed 267000-cycle window (~5.34 ms at 50 MHz), fitted to that test. Its cdc.c:72–85 uses a four-bit selector on LC8951/LC89515 and a five-bit selector on LC89513K boards (CDX, Wondermega M2, X'Eye).
 - **BlastEm @1935a96, lc8951.c:90–105, 174–191** (`single-source`) — five-bit selector on all models. A comment records inconclusive tests of the PT-write trigger.
 - **Sega Mega-CD Software Development Manual, `$FF8004`** (`official`) — the gate exposes CA3–CA0, and the text sends readers to the *LC89510* manual. The desk documents do not name the CDC part on each board.
-- **[Drive spec, “CD-DA and subcode”](../../crates/top-core/src/mcd/cdd.rs)** —
+- **[Drive spec, “CD-DA and subcode”](../../crates/top-mcd/src/cdd.rs)** —
   inherited research records differing audio/pause/seek decoder models and an
   internally generated-sync probe. Sanyo §§11.8–11.16,12.5–12.6 and Appendix E
   describe decoder/sync controls (`official`), but do not establish the Sega

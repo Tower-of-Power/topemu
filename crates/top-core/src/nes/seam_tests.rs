@@ -11,6 +11,7 @@ use super::{
     AudioStrobe, Core1Snapshot, CpuBusOp, CpuReadResult, Mirroring, Nes, NesBoard, NesBoardTrait,
     NesConfig, NesMachine,
 };
+use super::{prelude::*, tests::tamper};
 use crate::{Play, RunOutcome, System};
 
 const TIMING: NesTimingProfile = NesTimingProfile::Ntsc;
@@ -352,77 +353,80 @@ fn mmc3_address_only_edges_filter_m2_and_feed_irq() {
 #[test]
 fn mmc5_snoops_cpu_mirrors_routes_ppu_and_forwards_audio() {
     let mut system = nrom_system(0, true);
-    system.machine.sys.cart = NesBoard::StandInMmc5(StandInMmc5 {
-        cpu_accesses: Vec::new(),
-        ppu_regs: [None; 3],
-        ppu_reads: Vec::new(),
-        pending_audio: None,
+    tamper(&mut system, |m| {
+        m.cart = NesBoard::StandInMmc5(StandInMmc5 {
+            cpu_accesses: Vec::new(),
+            ppu_regs: [None; 3],
+            ppu_reads: Vec::new(),
+            pending_audio: None,
+        });
     });
     run_to(&mut system, 25);
-    let machine = &mut system.machine.sys;
-    assert_eq!(
-        machine.last_audio_strobe(),
-        Some(AudioStrobe::TickM2 { m2_cycle: 1 })
-    );
-    machine.ppu.state.flags = 0;
-    let initial_accesses = mmc5(machine).cpu_accesses.len();
-    assert!(initial_accesses > 0);
-    cpu_write(machine, 0x0000, 0x12);
-    cpu_write(machine, 0x2000, 0x80);
-    cpu_write(machine, 0x3ff9, 0x01);
-    let _ = cpu_read(machine, 0x3ffa);
-    assert_eq!(
-        mmc5(machine).ppu_regs,
-        [
-            Some((CpuBusOp::Write, 0x80)),
-            Some((CpuBusOp::Write, 0x01)),
-            Some((CpuBusOp::Read, 0x01)),
-        ]
-    );
-    let latch = machine.board.open_bus;
-    let _ = cpu_read(machine, 0x4015);
-    assert_eq!(machine.board.open_bus, latch);
-    assert_eq!(mmc5(machine).cpu_accesses.len(), initial_accesses + 4);
-    cpu_write(machine, 0x4015, 0);
-    assert_eq!(
-        mmc5(machine).cpu_accesses.last(),
-        Some(&(0x4015, CpuBusOp::Write, 0, 1))
-    );
+    tamper(&mut system, |machine| {
+        assert_eq!(
+            machine.last_audio_strobe(),
+            Some(AudioStrobe::TickM2 { m2_cycle: 1 })
+        );
+        machine.ppu.state.flags = 0;
+        let initial_accesses = mmc5(machine).cpu_accesses.len();
+        assert!(initial_accesses > 0);
+        cpu_write(machine, 0x0000, 0x12);
+        cpu_write(machine, 0x2000, 0x80);
+        cpu_write(machine, 0x3ff9, 0x01);
+        let _ = cpu_read(machine, 0x3ffa);
+        assert_eq!(
+            mmc5(machine).ppu_regs,
+            [
+                Some((CpuBusOp::Write, 0x80)),
+                Some((CpuBusOp::Write, 0x01)),
+                Some((CpuBusOp::Read, 0x01)),
+            ]
+        );
+        let latch = machine.board.open_bus;
+        let _ = cpu_read(machine, 0x4015);
+        assert_eq!(machine.board.open_bus, latch);
+        assert_eq!(mmc5(machine).cpu_accesses.len(), initial_accesses + 4);
+        cpu_write(machine, 0x4015, 0);
+        assert_eq!(
+            mmc5(machine).cpu_accesses.last(),
+            Some(&(0x4015, CpuBusOp::Write, 0, 1))
+        );
 
-    write_ppu_addr(machine, 0x2000);
-    ppu_dots(machine, 3);
-    assert_eq!(cpu_read(machine, 0x2007), 0);
-    assert_eq!(machine.ppu.state.read_buffer, 0x2a);
-    write_ppu_addr(machine, 0x23c0);
-    ppu_dots(machine, 6);
-    assert_eq!(cpu_read(machine, 0x2007), 0x2a);
-    assert_eq!(machine.ppu.state.read_buffer, 0xe4);
-    assert_eq!(mmc5(machine).ppu_reads, [0x2000, 0x23c0]);
+        write_ppu_addr(machine, 0x2000);
+        ppu_dots(machine, 3);
+        assert_eq!(cpu_read(machine, 0x2007), 0);
+        assert_eq!(machine.ppu.state.read_buffer, 0x2a);
+        write_ppu_addr(machine, 0x23c0);
+        ppu_dots(machine, 6);
+        assert_eq!(cpu_read(machine, 0x2007), 0x2a);
+        assert_eq!(machine.ppu.state.read_buffer, 0xe4);
+        assert_eq!(mmc5(machine).ppu_reads, [0x2000, 0x23c0]);
 
-    cpu_write(machine, 0x5000, 0xa5);
-    assert_eq!(
-        machine.last_audio_strobe(),
-        Some(AudioStrobe::WriteReg {
-            addr: 0x5000,
-            value: 0xa5
-        })
-    );
-    assert_eq!(machine.peek_cpu(0x5001), 0xa3);
-    assert_eq!(machine.board.open_bus, 0xa5);
-    assert_eq!(cpu_read(machine, 0x5001), 0xa3);
-    assert_eq!(cpu_read(machine, 0x5002), 0xa3);
-    let accesses = mmc5(machine).cpu_accesses.len();
-    assert_eq!(machine.peek_cpu(0x8000), 0x5a);
-    assert_eq!(machine.peek_ppu(0x23c0), 0xe4);
-    assert_eq!(mmc5(machine).cpu_accesses.len(), accesses);
-    assert_eq!(mmc5(machine).ppu_reads, [0x2000, 0x23c0]);
-    assert_eq!(mmc5(machine).pending_audio, None);
-    assert_eq!(machine.board.open_bus, 0xa3);
-    assert_eq!(cpu_read(machine, 0x8000), 0x5a);
-    assert_eq!(
-        machine.last_audio_strobe(),
-        Some(AudioStrobe::Mmc5PcmRead { byte: 0x5a })
-    );
+        cpu_write(machine, 0x5000, 0xa5);
+        assert_eq!(
+            machine.last_audio_strobe(),
+            Some(AudioStrobe::WriteReg {
+                addr: 0x5000,
+                value: 0xa5
+            })
+        );
+        assert_eq!(machine.peek_cpu(0x5001), 0xa3);
+        assert_eq!(machine.board.open_bus, 0xa5);
+        assert_eq!(cpu_read(machine, 0x5001), 0xa3);
+        assert_eq!(cpu_read(machine, 0x5002), 0xa3);
+        let accesses = mmc5(machine).cpu_accesses.len();
+        assert_eq!(machine.peek_cpu(0x8000), 0x5a);
+        assert_eq!(machine.peek_ppu(0x23c0), 0xe4);
+        assert_eq!(mmc5(machine).cpu_accesses.len(), accesses);
+        assert_eq!(mmc5(machine).ppu_reads, [0x2000, 0x23c0]);
+        assert_eq!(mmc5(machine).pending_audio, None);
+        assert_eq!(machine.board.open_bus, 0xa3);
+        assert_eq!(cpu_read(machine, 0x8000), 0x5a);
+        assert_eq!(
+            machine.last_audio_strobe(),
+            Some(AudioStrobe::Mmc5PcmRead { byte: 0x5a })
+        );
+    });
 }
 
 #[test]
@@ -430,40 +434,44 @@ fn fds_memory_and_timer_irq_through_scheduler() {
     let mut system = nrom_system(0, true);
     let mut bios = vec![0xea; 0x2000].into_boxed_slice();
     bios[0x1ffc..0x1ffe].copy_from_slice(&[0, 0xe0]);
-    system.machine.sys.cart = NesBoard::StandInFds(StandInFds {
-        ram: vec![0; 0x8000].into_boxed_slice(),
-        bios,
-        reload: 0,
-        counter: 0,
-        io_enabled: false,
-        enabled: false,
-        repeat: false,
-        irq: false,
-        last_tick: 0,
+    tamper(&mut system, |m| {
+        m.cart = NesBoard::StandInFds(StandInFds {
+            ram: vec![0; 0x8000].into_boxed_slice(),
+            bios,
+            reload: 0,
+            counter: 0,
+            io_enabled: false,
+            enabled: false,
+            repeat: false,
+            irq: false,
+            last_tick: 0,
+        });
     });
-    let machine = &mut system.machine.sys;
-    cpu_write(machine, 0x6000, 0x6a);
-    cpu_write(machine, 0xdfff, 0xdf);
-    cpu_write(machine, 0xe000, 0);
-    assert_eq!(cpu_read(machine, 0x6000), 0x6a);
-    assert_eq!(cpu_read(machine, 0xdfff), 0xdf);
-    assert_eq!(cpu_read(machine, 0xe000), 0xea);
-    assert_eq!(machine.peek_cpu(0xffff), 0xea);
+    tamper(&mut system, |machine| {
+        cpu_write(machine, 0x6000, 0x6a);
+        cpu_write(machine, 0xdfff, 0xdf);
+        cpu_write(machine, 0xe000, 0);
+        assert_eq!(cpu_read(machine, 0x6000), 0x6a);
+        assert_eq!(cpu_read(machine, 0xdfff), 0xdf);
+        assert_eq!(cpu_read(machine, 0xe000), 0xea);
+        assert_eq!(machine.peek_cpu(0xffff), 0xea);
 
-    cpu_write(machine, 0x4023, 1);
-    cpu_write(machine, 0x4020, 1);
-    cpu_write(machine, 0x4021, 0);
-    cpu_write(machine, 0x4022, 2);
+        cpu_write(machine, 0x4023, 1);
+        cpu_write(machine, 0x4020, 1);
+        cpu_write(machine, 0x4021, 0);
+        cpu_write(machine, 0x4022, 2);
+    });
     run_to(&mut system, 48);
-    assert!(!system.machine.sys.sample_lines().irq_low);
+    assert!(!system.machine().sample_lines().irq_low);
     run_to(&mut system, 49);
-    let machine = &mut system.machine.sys;
-    assert_eq!(machine.m2_cycle(), 2);
-    assert!(machine.sample_lines().irq_low);
-    assert_eq!(machine.peek_cpu(0x4030) & 1, 1);
-    assert!(machine.sample_lines().irq_low);
-    assert_eq!(cpu_read(machine, 0x4030) & 1, 1);
-    assert!(!machine.sample_lines().irq_low);
+    tamper(&mut system, |machine| {
+        assert_eq!(machine.m2_cycle(), 2);
+        assert!(machine.sample_lines().irq_low);
+        assert_eq!(machine.peek_cpu(0x4030) & 1, 1);
+        assert!(machine.sample_lines().irq_low);
+        assert_eq!(cpu_read(machine, 0x4030) & 1, 1);
+        assert!(!machine.sample_lines().irq_low);
+    });
 }
 
 #[test]
@@ -479,20 +487,21 @@ fn nrom_seam_preserves_four_screen_chr_and_core1_snapshot_digest() {
     }
 
     let mut uninterrupted = nrom_system(0x0a, false);
-    initialize(&mut uninterrupted.machine.sys);
-    let machine = &mut uninterrupted.machine.sys;
-    assert_eq!(machine.peek_ppu(0x0010), 0xa0);
-    assert_eq!(machine.peek_ppu(0x2000), 0xb0);
-    assert_eq!(machine.peek_ppu(0x2800), 0xc0);
-    assert_eq!(machine.peek_ppu(0x3800), 0xc0);
-    assert!(machine.cart.nvram_dirty());
-    machine.cart.clear_nvram_dirty();
-    assert!(!machine.cart.nvram_dirty());
-    cpu_write(machine, 0x6000, 0x67);
-    assert!(!machine.cart.nvram_dirty());
+    tamper(&mut uninterrupted, initialize);
+    tamper(&mut uninterrupted, |machine| {
+        assert_eq!(machine.peek_ppu(0x0010), 0xa0);
+        assert_eq!(machine.peek_ppu(0x2000), 0xb0);
+        assert_eq!(machine.peek_ppu(0x2800), 0xc0);
+        assert_eq!(machine.peek_ppu(0x3800), 0xc0);
+        assert!(machine.cart.nvram_dirty());
+        machine.cart.clear_nvram_dirty();
+        assert!(!machine.cart.nvram_dirty());
+        cpu_write(machine, 0x6000, 0x67);
+        assert!(!machine.cart.nvram_dirty());
+    });
 
     let mut split = nrom_system(0x0a, false);
-    initialize(&mut split.machine.sys);
+    tamper(&mut split, initialize);
     run_to(&mut split, 1003);
     let encoded = split.nes_capture_core1_snapshot().unwrap().encode();
     let snapshot = Core1Snapshot::decode(&encoded).unwrap();

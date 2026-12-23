@@ -13,6 +13,7 @@ use super::{
     CpuReadResult, LoadError, Mirroring, Mmc24Board, Mmc24Variant, Nes, NesBoardTrait,
     NesCartState, NesConfig, state::NesScalars,
 };
+use super::{prelude::*, tests::tamper};
 use crate::{Play, RunOutcome, System, Time};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
@@ -276,7 +277,7 @@ fn boot(variant: Mmc24Variant) -> System<Nes> {
     rom[HEADER + PRG_LEN - 6..HEADER + PRG_LEN].copy_from_slice(&[0, 0xe0, 0, 0xe0, 0, 0xe0]);
     let mut system = System::nes_power_on_ines(NesConfig::ntsc(), &rom, INSTANCE).unwrap();
     // Allow the short fixture to write PPUADDR immediately after reset.
-    system.machine.sys.ppu.state.flags &= !top_ppu::FLAG_WARM_UP;
+    tamper(&mut system, |m| m.ppu.state.flags &= !top_ppu::FLAG_WARM_UP);
     system
 }
 
@@ -291,7 +292,7 @@ fn mid_latch_cut(machine: &mut System<Nes>, latch_fe: [bool; 2]) -> Time {
     for cycle in 1..128 {
         let cut = Time::nes(cycle * NesTimebase::NTSC_CPU_TICKS);
         run(machine, cut);
-        if machine.machine.sys.cart.save_state().mmc24.latch_fe == latch_fe {
+        if machine.machine().cart.save_state().mmc24.latch_fe == latch_fe {
             assert_eq!(machine.peek_ppu(0), 1 + u8::from(latch_fe[0]));
             assert_eq!(machine.peek_ppu(0x1000), 3 + u8::from(latch_fe[1]));
             assert_eq!(machine.peek_cpu(0x6000), 0xa5);

@@ -13,7 +13,7 @@ use alloc::{boxed::Box, format, vec::Vec};
 
 use top_core::{
     Inspect, Observer, ProbeEvent, RunOutcome as Core, StopRequest, StopSite, System, TableKind,
-    pce::{Pce, PceRead, PceSpace},
+    pce::{Pce, PceRead, PceSpace, prelude::*},
     profile::{Callbacks, Hooks, Stage},
 };
 use top_host_api::{

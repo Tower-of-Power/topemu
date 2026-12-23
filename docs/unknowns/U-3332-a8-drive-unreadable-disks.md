@@ -2,11 +2,14 @@
 system: a8
 component: "SIO drives"
 question: "How does a drive react to a disk its hardware cannot use, and which geometry bits does its status report?"
-impact: low
-filed_from: "[Atari 8-bit disk drive specification](../../crates/top-a8/src/drive.rs) (issue #1825) on 2026-12-22"
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
+filed_from: "Atari 8-bit disk drive specification (issue #1825) on 2026-12-22"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3332 — A disk the drive cannot use
+
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
 
 **Question** — What do an 810 and a 1050 return for a double-density, large-sector or two-sided disk, and an 810 for an enhanced-density one? Do status byte 0 bits 5-7 follow the drive or the disk?
 

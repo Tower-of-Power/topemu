@@ -5,7 +5,7 @@ use alloc::{collections::VecDeque, vec::Vec};
 
 use top_core::{
     Apply, System,
-    lynx::{FIELD_MAX, Lynx, MikeyDebugView, UartDebugView},
+    lynx::{FIELD_MAX, Lynx, LynxDebugExt, MikeyDebugView, UartDebugView},
 };
 use top_host_api::{
     LYNX_EVEN_TIMER_CHAIN, LYNX_ODD_TIMER_RING, LynxMikeyColor, LynxMikeyGpio, LynxMikeyHistory,

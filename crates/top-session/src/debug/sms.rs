@@ -14,7 +14,7 @@ use top_probe::listing::{self, Cpu};
 
 use top_core::{
     CycleKind, Flow, Observer, Rewind, RuleMatch, SubmitError,
-    sms::{LINE_TICKS, Sms, SmsDebugMemory, SmsInput, SmsVdpRevision},
+    sms::{LINE_TICKS, Sms, SmsDebugExt, SmsDebugMemory, SmsExt, SmsInput, SmsVdpRevision},
 };
 use top_host_api::{AccessKind, AccessPhase, AccessSpace, SmsVdpDebug};
 use top_probe::Z80Access;

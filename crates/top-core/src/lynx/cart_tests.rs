@@ -12,8 +12,9 @@ use top_state::file::Error;
 use top_cart::lynx::cart::{Cart, EEPROM_BUSY_POLLS, EepromPhase, LynxSaveError};
 
 use super::{
-    Lynx, LynxBoot, LynxClaim, LynxConfig, LynxError, LynxInput, LynxModel, check_lynx_claim,
-    tests::{before_access, boot, check_tie, positional, until},
+    Lynx, LynxBoot, LynxClaim, LynxConfig, LynxError, LynxExt, LynxInput, LynxModel, LynxStateExt,
+    check_lynx_claim,
+    tests::{before_access, boot, check_tie, positional, tamper, until},
 };
 use crate::System;
 
@@ -38,7 +39,7 @@ fn sequence() -> System<Lynx> {
 }
 
 fn latches(system: &System<Lynx>) -> (u8, u16, bool, bool) {
-    let counter = system.machine.sys.bus.cart.counter;
+    let counter = system.machine().bus.cart.counter;
     (counter.block, counter.offset, counter.strobe, counter.audin)
 }
 
@@ -279,15 +280,15 @@ fn check_eeprom_clk_tie(eeprom_lnx: &[u8]) {
         .unwrap()
     };
     let mut locate = make_clk();
-    while !(locate.machine.sys.bus.cart.counter.offset == 0x80
-        && locate.machine.sys.bus.cart.counter.audin)
+    while !(locate.machine().bus.cart.counter.offset == 0x80
+        && locate.machine().bus.cart.counter.audin)
     {
         let next = locate.cut().edge + 4;
         until(&mut locate, next);
     }
     let tick_80_81 = before_access(&mut locate, 0xfcb2);
     check_tie(make_clk, tick_80_81, |s, effected| {
-        let cart = &s.machine.sys.bus.cart;
+        let cart = &s.machine().bus.cart;
         assert_eq!(cart.counter.offset, if effected { 0x81 } else { 0x80 });
         assert_eq!(cart.eeprom.phase, EepromPhase::Idle);
         assert!(cart.eeprom.prev_cs);
@@ -296,7 +297,7 @@ fn check_eeprom_clk_tie(eeprom_lnx: &[u8]) {
     until(&mut locate, tick_80_81 + 1);
     let tick_81_82 = before_access(&mut locate, 0xfcb2);
     check_tie(make_clk, tick_81_82, |s, effected| {
-        let cart = &s.machine.sys.bus.cart;
+        let cart = &s.machine().bus.cart;
         assert_eq!(cart.counter.offset, if effected { 0x82 } else { 0x81 });
         assert_eq!(
             cart.eeprom.phase,
@@ -320,24 +321,26 @@ fn check_eeprom_busy_poll_tie(eeprom_lnx: &[u8]) {
             NonZeroU64::MIN,
         )
         .unwrap();
-        let cart = &mut s.machine.sys.bus.cart;
-        eeprom_ewen(cart, EepromChip::C46, EepromOrg::X16);
-        eeprom_erase(cart, EepromChip::C46, EepromOrg::X16, 0);
-        assert_eq!(cart.eeprom.busy_polls, EEPROM_BUSY_POLLS);
+        tamper(&mut s, |machine| {
+            let cart = &mut machine.bus.cart;
+            eeprom_ewen(cart, EepromChip::C46, EepromOrg::X16);
+            eeprom_erase(cart, EepromChip::C46, EepromOrg::X16, 0);
+            assert_eq!(cart.eeprom.busy_polls, EEPROM_BUSY_POLLS);
+        });
         s
     };
     let mut locate_busy = make_busy();
     for _ in 0..10 {
         assert_eq!(locate_busy.lynx_peek(0xfd8b) & 0x10, 0);
         assert_eq!(
-            locate_busy.machine.sys.bus.cart.eeprom.busy_polls,
+            locate_busy.machine().bus.cart.eeprom.busy_polls,
             EEPROM_BUSY_POLLS
         );
     }
     let read_dir_out = before_access(&mut locate_busy, 0xfd8b);
     until(&mut locate_busy, read_dir_out + 1);
     assert_eq!(
-        locate_busy.machine.sys.bus.cart.eeprom.busy_polls,
+        locate_busy.machine().bus.cart.eeprom.busy_polls,
         EEPROM_BUSY_POLLS
     );
     let poll_1 = before_access(&mut locate_busy, 0xfd8b);
@@ -346,20 +349,17 @@ fn check_eeprom_busy_poll_tie(eeprom_lnx: &[u8]) {
             assert_eq!(s.lynx_peek(0xfd8b) & 0x10, 0);
         }
         assert_eq!(
-            s.machine.sys.bus.cart.eeprom.busy_polls,
+            s.machine().bus.cart.eeprom.busy_polls,
             if effected { 99 } else { 100 }
         );
     });
-    while locate_busy.machine.sys.bus.cart.eeprom.busy_polls > 1 {
+    while locate_busy.machine().bus.cart.eeprom.busy_polls > 1 {
         let next = locate_busy.cut().edge + 4;
         until(&mut locate_busy, next);
     }
     let poll_100 = before_access(&mut locate_busy, 0xfd8b);
     check_tie(make_busy, poll_100, |s, effected| {
-        assert_eq!(
-            s.machine.sys.bus.cart.eeprom.busy_polls,
-            u8::from(!effected)
-        );
+        assert_eq!(s.machine().bus.cart.eeprom.busy_polls, u8::from(!effected));
         assert_eq!(s.lynx_peek(0xfd8b) & 0x10, if effected { 0x10 } else { 0 });
     });
     until(&mut locate_busy, poll_100 + 100);
@@ -399,27 +399,50 @@ fn check_eeprom_chip_roundtrip(chip: EepromChip, org: EepromOrg) {
     };
 
     // Write-protect reset default (EWDS): WRITE ignored, stays clean.
-    eeprom_write(&mut s.machine.sys.bus.cart, chip, org, 0, val0);
+    tamper(&mut s, |machine| {
+        eeprom_write(&mut machine.bus.cart, chip, org, 0, val0);
+    });
     assert!(!s.lynx_battery_dirty());
-    assert_eq!(s.machine.sys.bus.cart.eeprom.busy_polls, 0);
+    assert_eq!(s.machine().bus.cart.eeprom.busy_polls, 0);
     assert_eq!(
-        eeprom_read(&mut s.machine.sys.bus.cart, chip, org, 0),
+        tamper(&mut s, |machine| eeprom_read(
+            &mut machine.bus.cart,
+            chip,
+            org,
+            0
+        )),
         (false, blank)
     );
 
     // EWEN -> WRITE addr 0 & last_addr -> 100 busy polls -> READ.
-    eeprom_ewen(&mut s.machine.sys.bus.cart, chip, org);
-    eeprom_write(&mut s.machine.sys.bus.cart, chip, org, 0, val0);
+    tamper(&mut s, |machine| {
+        eeprom_ewen(&mut machine.bus.cart, chip, org);
+    });
+    tamper(&mut s, |machine| {
+        eeprom_write(&mut machine.bus.cart, chip, org, 0, val0);
+    });
     assert!(s.lynx_battery_dirty());
-    eeprom_drain_busy(&mut s.machine.sys.bus.cart);
+    tamper(&mut s, |machine| eeprom_drain_busy(&mut machine.bus.cart));
     assert_eq!(
-        eeprom_read(&mut s.machine.sys.bus.cart, chip, org, 0),
+        tamper(&mut s, |machine| eeprom_read(
+            &mut machine.bus.cart,
+            chip,
+            org,
+            0
+        )),
         (false, val0)
     );
-    eeprom_write(&mut s.machine.sys.bus.cart, chip, org, last_addr, val_last);
-    eeprom_drain_busy(&mut s.machine.sys.bus.cart);
+    tamper(&mut s, |machine| {
+        eeprom_write(&mut machine.bus.cart, chip, org, last_addr, val_last);
+    });
+    tamper(&mut s, |machine| eeprom_drain_busy(&mut machine.bus.cart));
     assert_eq!(
-        eeprom_read(&mut s.machine.sys.bus.cart, chip, org, last_addr),
+        tamper(&mut s, |machine| eeprom_read(
+            &mut machine.bus.cart,
+            chip,
+            org,
+            last_addr
+        )),
         (false, val_last)
     );
 
@@ -450,24 +473,42 @@ fn check_eeprom_chip_roundtrip(chip: EepromChip, org: EepromOrg) {
 
     let mut clean_slot = s.slot();
     s.save(&mut clean_slot).unwrap();
-    eeprom_erase(&mut s.machine.sys.bus.cart, chip, org, 0);
-    eeprom_drain_busy(&mut s.machine.sys.bus.cart);
+    tamper(&mut s, |machine| {
+        eeprom_erase(&mut machine.bus.cart, chip, org, 0);
+    });
+    tamper(&mut s, |machine| eeprom_drain_busy(&mut machine.bus.cart));
     assert!(s.lynx_battery_dirty());
     s.load(&mut clean_slot).unwrap();
     assert!(!s.lynx_battery_dirty());
     assert_eq!(s.lynx_eeprom_bytes().unwrap(), e2p_saved.as_ref());
 
     // ERASE -> EWDS -> protected WRITE ignored; re-import into fresh machine.
-    eeprom_erase(&mut s.machine.sys.bus.cart, chip, org, 0);
-    eeprom_drain_busy(&mut s.machine.sys.bus.cart);
+    tamper(&mut s, |machine| {
+        eeprom_erase(&mut machine.bus.cart, chip, org, 0);
+    });
+    tamper(&mut s, |machine| eeprom_drain_busy(&mut machine.bus.cart));
     assert_eq!(
-        eeprom_read(&mut s.machine.sys.bus.cart, chip, org, 0),
+        tamper(&mut s, |machine| eeprom_read(
+            &mut machine.bus.cart,
+            chip,
+            org,
+            0
+        )),
         (false, blank)
     );
-    eeprom_ewds(&mut s.machine.sys.bus.cart, chip, org);
-    eeprom_write(&mut s.machine.sys.bus.cart, chip, org, 0, val0);
+    tamper(&mut s, |machine| {
+        eeprom_ewds(&mut machine.bus.cart, chip, org);
+    });
+    tamper(&mut s, |machine| {
+        eeprom_write(&mut machine.bus.cart, chip, org, 0, val0);
+    });
     assert_eq!(
-        eeprom_read(&mut s.machine.sys.bus.cart, chip, org, 0),
+        tamper(&mut s, |machine| eeprom_read(
+            &mut machine.bus.cart,
+            chip,
+            org,
+            0
+        )),
         (false, blank)
     );
 
@@ -481,7 +522,12 @@ fn check_eeprom_chip_roundtrip(chip: EepromChip, org: EepromOrg) {
     assert_eq!(fresh.lynx_import_eeprom(Some(&e2p_saved)), Ok(None));
     assert!(!fresh.lynx_battery_dirty());
     assert_eq!(
-        eeprom_read(&mut fresh.machine.sys.bus.cart, chip, org, 0),
+        tamper(&mut fresh, |machine| eeprom_read(
+            &mut machine.bus.cart,
+            chip,
+            org,
+            0
+        )),
         (false, val0)
     );
     assert_eq!(
@@ -511,8 +557,11 @@ fn check_nvram_and_lnx2_ram_roundtrip() {
     )
     .unwrap();
     assert!(!eob.lynx_battery_dirty());
-    assert_eq!(eob.machine.sys.bus.cart.peek(1), 0x00);
-    assert_eq!(eob.machine.sys.bus.cart.access(1, Some(0x9a)), 0xff);
+    assert_eq!(eob.machine().bus.cart.peek(1), 0x00);
+    assert_eq!(
+        tamper(&mut eob, |machine| machine.bus.cart.access(1, Some(0x9a))),
+        0xff
+    );
     assert!(eob.lynx_battery_dirty());
     let snap = eob.lynx_durable_snapshot().unwrap();
     assert!(snap.eeprom.is_none());
@@ -525,7 +574,7 @@ fn check_nvram_and_lnx2_ram_roundtrip() {
     let before = eob.cut();
     eob.submit_lynx(before, LynxInput::PowerOn).unwrap();
     until(&mut eob, before.edge + 1);
-    assert_eq!(eob.machine.sys.bus.cart.peek(1), 0x9a);
+    assert_eq!(eob.machine().bus.cart.peek(1), 0x9a);
 
     let mut lnx2 = vec![0u8; 64 + 64];
     lnx2[..8].copy_from_slice(&[b'L', b'N', b'X', b'2', 0xc1, 0, 0x80, 0]);
@@ -537,16 +586,22 @@ fn check_nvram_and_lnx2_ram_roundtrip() {
         NonZeroU64::MIN,
     )
     .unwrap();
-    assert_eq!(ram_sys.machine.sys.bus.cart.peek(1), 0xff);
-    ram_sys.machine.sys.bus.cart.access(1, Some(0x33));
+    assert_eq!(ram_sys.machine().bus.cart.peek(1), 0xff);
+    tamper(&mut ram_sys, |machine| {
+        machine.bus.cart.access(1, Some(0x33));
+    });
     assert!(!ram_sys.lynx_battery_dirty());
-    ram_sys.machine.sys.bus.cart.pins(true, false, None);
-    ram_sys.machine.sys.bus.cart.pins(false, false, None);
-    assert_eq!(ram_sys.machine.sys.bus.cart.peek(1), 0x33);
+    tamper(&mut ram_sys, |machine| {
+        machine.bus.cart.pins(true, false, None);
+    });
+    tamper(&mut ram_sys, |machine| {
+        machine.bus.cart.pins(false, false, None);
+    });
+    assert_eq!(ram_sys.machine().bus.cart.peek(1), 0x33);
     let cut = ram_sys.cut();
     ram_sys.submit_lynx(cut, LynxInput::PowerOn).unwrap();
     until(&mut ram_sys, cut.edge + 1);
-    assert_eq!(ram_sys.machine.sys.bus.cart.peek(1), 0xff);
+    assert_eq!(ram_sys.machine().bus.cart.peek(1), 0xff);
 }
 
 #[test]
@@ -619,9 +674,9 @@ fn check_mailbox_bll_vs_lnx() {
     assert_eq!(bll_sys.lynx_peek(0xfd01), 0x18);
     assert_eq!(bll_sys.lynx_peek(0xfd08), 0x68);
     assert_eq!(bll_sys.lynx_peek(0xfd09), 0x1f);
-    assert_eq!(bll_sys.machine.sys.bus.mikey.lcd_ref().control(), 0x09);
-    assert_eq!(bll_sys.machine.sys.bus.mikey.lcd_ref().pbkup(), 0x29);
-    assert_eq!(bll_sys.machine.sys.bus.board.map, 0x0c);
+    assert_eq!(bll_sys.machine().bus.mikey.lcd_ref().control(), 0x09);
+    assert_eq!(bll_sys.machine().bus.mikey.lcd_ref().pbkup(), 0x29);
+    assert_eq!(bll_sys.machine().bus.board.map, 0x0c);
     assert_eq!(bll_sys.lynx_peek(0xfff9), 0xfc);
     until(&mut bll_sys, 1_000);
     assert_eq!(

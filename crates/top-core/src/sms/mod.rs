@@ -28,7 +28,7 @@
 //! | VDP fitted on the board (Sega or discrete TI) | `top_sms::board::BoardVideo` over `top_vdp::{sms, ti}` | No |
 //! | Power Base Converter and its slot | `crate::md::pbc` uses the SMS memory strobe and Pause helpers | MD assembly yes; SMS helpers no |
 //!
-//! What stays here needs the kernel: `SmsMachine`, its `Composition` and state wiring (this file), the scheduled bus (`bus`), the state-file image (`file`), the Game Gear pair (`pair`) and the `System<Sms>` methods (`system`). Host capture of video and PCM is `top_sms::output`.
+//! What stays here needs the kernel: `SmsMachine`, its `Composition` and state wiring (this file), the scheduled bus (`bus`), the state-file image (`file`), the Game Gear pair (`pair`) and the `System` extension traits (declared in `ext`, implemented in `system` and `pair`). Host capture of video and PCM is `top_sms::output`.
 //!
 //! Edges with other families: `md::pbc` takes `bus::store_and_strobe` and `io::set_pause_level`, and the NES 3-D shutter takes `top_io::ShutterEye` through this module's re-export. This family imports no other family's module.
 //!
@@ -67,16 +67,16 @@
 //!
 //! **Pause.** Sega describes one NMI per press. The `Z80 NMI contract` (`crates/top-z80/src/engine.rs` §7.2) specifies acceptance at an eligible instruction boundary, saving the return PC, clearing IFF1 and vectoring to $0066. **SMS2 demo policy:** latch a pending NMI at the scheduler tick of a released-to-pressed input transition. Process timestamped input in recorded order *before* CPU interrupt acceptance at that tick. A release re-arms without cancelling an already pending NMI. A held press cannot retrigger. A press and release wholly between `VBlanks` still requests service. This follows the button-level description. MAME instead samples Pause at `VBlank` end and also samples GG Start there in SMS mode. Use its `VBlank` sample provisionally for GG SMS mode. Native GG Start is always a polled $00 bit 7 and never causes an NMI. \[4] “NMI”, \[3] “System control port” (official for button functions), `ref: mame@14a711c:src/devices/video/315_5124.cpp:538-564`, `ref: mame@14a711c:src/mame/sega/sms_m.cpp:148-178`, [U-0455] (unknown for physical sampling).
 //!
-//! **Reset.** The export SMS1 Reset button is a polled active-low $DD bit 4. SMS2, Mark III, Japanese SMS, GG and PBC lack that SMS button. GG $DD bit 4 is a fixed high read bit. For MD host Reset after cartridge entry, see the `PBC warm-reset policy` (`crates/top-core/src/md/pbc.rs`). The physical reset domains remain unresolved. \[13], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-495`, [U-0448] (single-source for button wiring).
+//! **Reset.** The export SMS1 Reset button is a polled active-low $DD bit 4. SMS2, Mark III, Japanese SMS, GG and PBC lack that SMS button. GG $DD bit 4 is a fixed high read bit. For MD host Reset after cartridge entry, see the `PBC warm-reset policy` (`crates/top-md/src/pbc.rs`). The physical reset domains remain unresolved. \[13], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-495`, [U-0448] (single-source for button wiring).
 //! **Region and TV detection.** Use TH output readback for SMS nationality (§1.3). Native GG supplies region and TV bits in $00. To identify TV timing, count physical lines between successive frame boundaries, or use the discontinuity for the *current* height. In 192-line mode the NTSC V sequence is $00–$DA then $D5–$FF. A single sample greater than $DA is therefore inconclusive. The `companion V-counter table` (`crates/top-vdp/src/sms/mod.rs`) covers PAL, extended modes and the unresolved NTSC 240 case. \[2] §11 (hw-measured on switched SMS2), \[3] pp. 33–34 (official for GG).
 //!
 //! **Pause.** Sega describes one NMI per press. The `Z80 NMI contract` (`crates/top-z80/src/engine.rs` §7.2) specifies acceptance at an eligible instruction boundary, saving the return PC, clearing IFF1 and vectoring to $0066. **SMS2 demo policy:** latch a pending NMI at the scheduler tick of a released-to-pressed input transition. Process timestamped input in recorded order *before* CPU interrupt acceptance at that tick. A release re-arms without cancelling an already pending NMI. A held press cannot retrigger. A press and release wholly between `VBlanks` still requests service. This follows the button-level description. MAME instead samples Pause at `VBlank` end and also samples GG Start there in SMS mode. Use its `VBlank` sample provisionally for GG SMS mode. Native GG Start is always a polled $00 bit 7 and never causes an NMI. \[4] “NMI”, \[3] “System control port” (official for button functions), `ref: mame@14a711c:src/devices/video/315_5124.cpp:538-564`, `ref: mame@14a711c:src/mame/sega/sms_m.cpp:148-178`, [U-0455] (unknown for physical sampling).
 //!
-//! **Reset.** The export SMS1 Reset button is a polled active-low $DD bit 4. SMS2, Mark III, Japanese SMS, GG and PBC lack that SMS button. GG $DD bit 4 is a fixed high read bit. For MD host Reset after cartridge entry, see the `PBC warm-reset policy` (`crates/top-core/src/md/pbc.rs`). The physical reset domains remain unresolved. \[13], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-495`, [U-0448] (single-source for button wiring).
+//! **Reset.** The export SMS1 Reset button is a polled active-low $DD bit 4. SMS2, Mark III, Japanese SMS, GG and PBC lack that SMS button. GG $DD bit 4 is a fixed high read bit. For MD host Reset after cartridge entry, see the `PBC warm-reset policy` (`crates/top-md/src/pbc.rs`). The physical reset domains remain unresolved. \[13], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-495`, [U-0448] (single-source for button wiring).
 //! **Pause.** Sega describes one NMI per press. The `Z80 NMI contract` (`crates/top-z80/src/engine.rs` §7.2) specifies acceptance at an eligible instruction boundary, saving the return PC, clearing IFF1 and vectoring to $0066. **SMS2 demo policy:** latch a pending NMI at the scheduler tick of a released-to-pressed input transition. Process timestamped input in recorded order *before* CPU interrupt acceptance at that tick. A release re-arms without cancelling an already pending NMI. A held press cannot retrigger. A press and release wholly between `VBlanks` still requests service. This follows the button-level description. MAME instead samples Pause at `VBlank` end and also samples GG Start there in SMS mode. Use its `VBlank` sample provisionally for GG SMS mode. Native GG Start is always a polled $00 bit 7 and never causes an NMI. \[4] “NMI”, \[3] “System control port” (official for button functions), `ref: mame@14a711c:src/devices/video/315_5124.cpp:538-564`, `ref: mame@14a711c:src/mame/sega/sms_m.cpp:148-178`, [U-0455] (unknown for physical sampling).
 //!
-//! **Reset.** The export SMS1 Reset button is a polled active-low $DD bit 4. SMS2, Mark III, Japanese SMS, GG and PBC lack that SMS button. GG $DD bit 4 is a fixed high read bit. For MD host Reset after cartridge entry, see the `PBC warm-reset policy` (`crates/top-core/src/md/pbc.rs`). The physical reset domains remain unresolved. \[13], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-495`, [U-0448] (single-source for button wiring).
-//! **Reset.** The export SMS1 Reset button is a polled active-low $DD bit 4. SMS2, Mark III, Japanese SMS, GG and PBC lack that SMS button. GG $DD bit 4 is a fixed high read bit. For MD host Reset after cartridge entry, see the `PBC warm-reset policy` (`crates/top-core/src/md/pbc.rs`). The physical reset domains remain unresolved. \[13], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-495`, [U-0448] (single-source for button wiring).
+//! **Reset.** The export SMS1 Reset button is a polled active-low $DD bit 4. SMS2, Mark III, Japanese SMS, GG and PBC lack that SMS button. GG $DD bit 4 is a fixed high read bit. For MD host Reset after cartridge entry, see the `PBC warm-reset policy` (`crates/top-md/src/pbc.rs`). The physical reset domains remain unresolved. \[13], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-495`, [U-0448] (single-source for button wiring).
+//! **Reset.** The export SMS1 Reset button is a polled active-low $DD bit 4. SMS2, Mark III, Japanese SMS, GG and PBC lack that SMS button. GG $DD bit 4 is a fixed high read bit. For MD host Reset after cartridge entry, see the `PBC warm-reset policy` (`crates/top-md/src/pbc.rs`). The physical reset domains remain unresolved. \[13], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-495`, [U-0448] (single-source for button wiring).
 //! #### 3.2 Direct boot through the first fetch
 //!
 //! **Demo policy for both NTSC profiles.** With no supplied BIOS, perform the following once at cold start, before any emulated instruction, I/O strobe, input sampling or raster advance. Cartridge selection and any supplied battery save are inputs to this preset.
@@ -226,7 +226,11 @@ pub(crate) mod bus;
 #[cfg(test)]
 mod debugger_tests;
 use top_sms::enhanced_psg;
+mod ext;
+pub use ext::{GgPairExt, GgPairStateExt, SmsDebugExt, SmsExt, SmsStateExt};
 mod file;
+#[cfg(test)]
+mod ownership_tests;
 pub use file::{GgPairFileTools, SmsFileTools};
 pub use top_sms::bios::SmsBios;
 pub(crate) use top_sms::io;
@@ -260,7 +264,9 @@ use top_z80::{Registers, Z80, Z80State};
 
 #[cfg(test)]
 use crate::System;
-use crate::{Composition, Exec, Execution, Resource, ResourceTable, SubmitError, TableKind};
+use crate::{
+    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, SubmitError, TableKind,
+};
 
 use self::bus::{SmsBus, Target};
 use top_audio::sms::Fm;
@@ -322,6 +328,21 @@ static TABLE: ResourceTable =
 const TIMEBASE: DomainTimebase = DomainTimebase::new(Epoch::NTSC_CD);
 
 pub struct Sms;
+
+mod owner {
+    /// Capability of the Sega 8-bit family to edit, run and recover its machines.
+    pub struct Key(());
+    pub(super) const KEY: Key = Key(());
+}
+
+impl MachineOwner for Sms {
+    type Key = owner::Key;
+}
+
+/// The extension traits of `System<Sms>` and `System<GgPair>`, for a glob import.
+pub mod prelude {
+    pub use super::{GgPairExt, GgPairStateExt, SmsDebugExt, SmsExt, SmsStateExt};
+}
 
 type BoardConfig = (SmsBoard, cart::Board, bool, Option<ti::Config>);
 
@@ -786,13 +807,13 @@ impl SmsMachine {
     ) -> Result<(), (Time, &'static str)> {
         loop {
             let next = self.next_deadline();
-            if next.at >= exec.target {
+            if next.at >= exec.target() {
                 break;
             }
             debug_assert!(next.at >= from);
             self.step::<_, CPU>(next, exec, None)?;
         }
-        self.finish_cut(from, exec.target);
+        self.finish_cut(from, exec.target());
         Ok(())
     }
 
@@ -1168,15 +1189,6 @@ impl SmsSessionIdentity {
             Ok(())
         }
     }
-}
-
-fn z80_continuation_digest() -> u64 {
-    top_z80::ENTRIES.iter().fold(0, |seed, entry| {
-        top_state::xxh64(
-            top_state::xxh64(seed, &entry.id.to_le_bytes()),
-            &entry.continuation.to_le_bytes(),
-        )
-    })
 }
 
 #[derive(Clone, Copy)]

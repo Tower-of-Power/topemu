@@ -313,6 +313,7 @@ mod mutation;
 pub use mutation::{DebugRegister, MutationError};
 mod controller;
 mod debug;
+mod ext;
 mod gtia;
 mod output;
 mod run;
@@ -330,6 +331,7 @@ pub mod chips {
 
 pub use board::{Config, Error, FirmwareRole, Input, Machine, Model};
 pub use controller::Device;
+pub use ext::{A5200DebugExt, A5200Ext, A5200RunExt, A5200StateExt};
 pub use output::A5200ArmedOutput;
 pub use run::A5200Field;
 pub use state::A5200FileTools;
@@ -340,6 +342,21 @@ pub use top_bus::a5200 as debug_bus;
 
 /// Static NTSC Atari 5200 composition.
 pub struct A5200;
+
+mod owner {
+    /// Proves that a caller belongs to the Atari 5200 assembly.
+    pub struct Key(());
+    pub(super) const KEY: Key = Key(());
+}
+
+impl crate::MachineOwner for A5200 {
+    type Key = owner::Key;
+}
+
+/// The extension traits of `System<A5200>`, for a glob import.
+pub mod prelude {
+    pub use super::{A5200DebugExt, A5200Ext, A5200RunExt, A5200StateExt};
+}
 
 #[cfg(test)]
 mod tests;

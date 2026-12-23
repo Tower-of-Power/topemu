@@ -536,7 +536,7 @@ Mega CD advances to behaviour epoch **17** and the non-strict identities
 `mcd-cd-boot-nonstrict-v4` / `msu-md-physical-nonstrict-v4`. Both bind the
 12-report-plus-distance seek model, paused/no-move track jump, stored DEF
 without a filter and interval-averaged CD-DA output at 48 kHz
-([`crates/top-core/src/mcd/cdd.rs` §4–5](../../crates/top-core/src/mcd/cdd.rs)).
+([`crates/top-mcd/src/cdd.rs` §4–5](../../crates/top-mcd/src/cdd.rs)).
 Earlier profile identities are refused before scalar decoding; strict
 identities also bind epoch 17. Pre-release v8 Files are not migrated.
 

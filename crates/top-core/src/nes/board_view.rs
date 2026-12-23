@@ -1481,6 +1481,7 @@ mod tests {
         Mmc3Board, Mmc3Config, Mmc5Config, Mmc24Board, Mmc24Config, N163Board, N163Config, Nes,
         NesBootMedia, NesConfig, Vrc6Config, Vrc7Config, Vrc24Board, Vrc24Config,
     };
+    use super::super::{prelude::*, tests::tamper};
     use super::*;
     use crate::System;
     use alloc::{vec, vec::Vec};
@@ -1574,7 +1575,7 @@ mod tests {
         )
         .unwrap();
         let mut sys = boot_board(NesBoard::Discrete(uxrom));
-        sys.machine.sys.cart.write_cpu(0x8000, 2, 0);
+        tamper(&mut sys, |m| m.cart.write_cpu(0x8000, 2, 0));
         let snap = assert_peek_preserves_hash(&mut sys);
         assert_eq!(snap.kind, NesBoardKind::Discrete(DiscreteVariant::Uxrom));
         assert_eq!(snap.mapper, 2);
@@ -1604,7 +1605,7 @@ mod tests {
         let mut sys = boot_board(NesBoard::Mmc1(mmc1));
         for bit_idx in 0..5u64 {
             let bit = u8::try_from((3u64 >> bit_idx) & 1).unwrap_or(0);
-            sys.machine.sys.cart.write_cpu(0xe000, bit, bit_idx * 2);
+            tamper(&mut sys, |m| m.cart.write_cpu(0xe000, bit, bit_idx * 2));
         }
         let snap = assert_peek_preserves_hash(&mut sys);
         assert_eq!(snap.kind, NesBoardKind::Mmc1(Mmc1Variant::Standard));
@@ -1644,15 +1645,15 @@ mod tests {
         )
         .unwrap();
         let mut sys = boot_board(NesBoard::Mmc3(mmc3));
-        {
-            let cart = &mut sys.machine.sys.cart;
+        tamper(&mut sys, |m| {
+            let cart = &mut m.cart;
             cart.write_cpu(0x8000, 0x46, 0);
             cart.write_cpu(0x8001, 0x03, 1);
             cart.write_cpu(0xa001, 0xc0, 2);
             cart.write_cpu(0xc000, 0x05, 3);
             cart.write_cpu(0xc001, 0x00, 4);
             cart.write_cpu(0xe001, 0x00, 5);
-        }
+        });
         let snap = assert_peek_preserves_hash(&mut sys);
         assert_eq!(snap.kind, NesBoardKind::Mmc3(Mmc3Revision::Standard));
         assert_eq!(snap.irq.reload_value(), Some(5));
@@ -1683,15 +1684,15 @@ mod tests {
         )
         .unwrap();
         let mut sys = boot_board(NesBoard::Fme7(fme7));
-        {
-            let cart = &mut sys.machine.sys.cart;
+        tamper(&mut sys, |m| {
+            let cart = &mut m.cart;
             for (cmd, val, cyc) in [(8u8, 2u8, 0u64), (14, 1, 2), (15, 0, 4), (13, 0x81, 6)] {
                 cart.write_cpu(0x8000, cmd, cyc);
                 cart.write_cpu(0xa000, val, cyc + 1);
             }
             cart.tick_m2(8);
             cart.tick_m2(9);
-        }
+        });
         let snap = assert_peek_preserves_hash(&mut sys);
         assert_eq!(snap.mapper, 69);
         assert_eq!(snap.irq.counter(), Some(0xffff));
@@ -1711,7 +1712,7 @@ mod tests {
         )
         .unwrap();
         let mut sys = boot_board(NesBoard::Mmc24(mmc2));
-        sys.machine.sys.cart.write_cpu(0xa000, 3, 0);
+        tamper(&mut sys, |m| m.cart.write_cpu(0xa000, 3, 0));
         let snap = assert_peek_preserves_hash(&mut sys);
         assert_eq!(snap.kind, NesBoardKind::Mmc24(Mmc24Variant::Mmc2));
         assert!(snap.prg_windows[2].fixed);
@@ -1742,14 +1743,14 @@ mod tests {
         )
         .unwrap();
         let mut sys = boot_board(NesBoard::Vrc24(vrc4));
-        {
-            let cart = &mut sys.machine.sys.cart;
+        tamper(&mut sys, |m| {
+            let cart = &mut m.cart;
             cart.write_cpu(0xf000, 0x0e, 0);
             cart.write_cpu(0xf002, 0x0f, 1);
             cart.write_cpu(0xf004, 0x07, 2);
             cart.tick_m2(3);
             cart.tick_m2(4);
-        }
+        });
         let snap = assert_peek_preserves_hash(&mut sys);
         assert_eq!(snap.mapper, 21);
         assert_eq!(snap.irq.reload_value(), Some(0xfe));
@@ -1772,14 +1773,14 @@ mod tests {
         )
         .unwrap();
         let mut sys = boot_board(NesBoard::N163(n163));
-        {
-            let cart = &mut sys.machine.sys.cart;
+        tamper(&mut sys, |m| {
+            let cart = &mut m.cart;
             cart.write_cpu(0xc000, 0x03, 0);
             cart.write_cpu(0xc800, 0xe1, 1);
             cart.write_cpu(0x5000, 0xfe, 2);
             cart.write_cpu(0x5800, 0xff, 3);
             cart.tick_m2(4);
-        }
+        });
         let snap = assert_peek_preserves_hash(&mut sys);
         assert_eq!(snap.nametable_map[0], NesNametableSlot::ChrBank1k(3));
         assert_eq!(snap.nametable_map[1], NesNametableSlot::CiramPage(1));
@@ -1801,8 +1802,8 @@ mod tests {
         )
         .unwrap();
         let mut sys = boot_board(NesBoard::Vrc6(vrc6));
-        {
-            let cart = &mut sys.machine.sys.cart;
+        tamper(&mut sys, |m| {
+            let cart = &mut m.cart;
             cart.write_cpu(0x8000, 0x02, 0);
             cart.write_cpu(0xb003, 0x90, 1); // WRAM enable + CHR nametables
             cart.write_cpu(0xe002, 0x05, 2); // R6 = 5
@@ -1810,7 +1811,7 @@ mod tests {
             cart.write_cpu(0xf001, 0x07, 4); // cycle mode + enable + after-ack
             cart.tick_m2(5);
             cart.tick_m2(6);
-        }
+        });
         let snap = assert_peek_preserves_hash(&mut sys);
         assert_eq!(
             snap.kind,
@@ -1835,15 +1836,15 @@ mod tests {
         disk[56] = 2;
         let fds = FdsBoard::mount_verified(Some(&bios), bios_hash, &disk, None, false).unwrap();
         let mut sys = boot_board(NesBoard::Fds(fds));
-        {
-            let cart = &mut sys.machine.sys.cart;
+        tamper(&mut sys, |m| {
+            let cart = &mut m.cart;
             cart.write_cpu(0x4023, 0x03, 0);
             cart.write_cpu(0x4020, 0x01, 1);
             cart.write_cpu(0x4021, 0x00, 2);
             cart.write_cpu(0x4022, 0x03, 3);
             cart.tick_m2(4);
             cart.tick_m2(5);
-        }
+        });
         let snap = assert_peek_preserves_hash(&mut sys);
         assert_eq!(snap.kind, NesBoardKind::Fds);
         assert_eq!(snap.kind.name(), "FDS");
@@ -1874,15 +1875,15 @@ mod tests {
         )
         .unwrap();
         let mut sys = boot_board(NesBoard::Vrc7(vrc7));
-        {
-            let cart = &mut sys.machine.sys.cart;
+        tamper(&mut sys, |m| {
+            let cart = &mut m.cart;
             cart.write_cpu(0x8000, 0x03, 0);
             cart.write_cpu(0xe000, 0x81, 1);
             cart.write_cpu(0xe010, 0xfe, 2);
             cart.write_cpu(0xf000, 0x07, 3);
             cart.tick_m2(4);
             cart.tick_m2(5);
-        }
+        });
         let snap = assert_peek_preserves_hash(&mut sys);
         assert_eq!(snap.mapper, 85);
         assert_eq!(snap.mirroring, Mirroring::Horizontal);
@@ -1909,8 +1910,8 @@ mod tests {
         )
         .unwrap();
         let mut sys = boot_board(NesBoard::Mmc5(mmc5));
-        {
-            let cart = &mut sys.machine.sys.cart;
+        tamper(&mut sys, |m| {
+            let cart = &mut m.cart;
             cart.write_cpu(0x5100, 0x03, 0);
             cart.write_cpu(0x5102, 0x02, 1);
             cart.write_cpu(0x5103, 0x01, 2);
@@ -1920,7 +1921,7 @@ mod tests {
             cart.write_cpu(0x5114, 0x00, 6);
             cart.write_cpu(0x5203, 0x20, 7);
             cart.write_cpu(0x5204, 0x80, 8);
-        }
+        });
         let snap = assert_peek_preserves_hash(&mut sys);
         assert_eq!(snap.mapper, 5);
         assert_eq!(snap.kind.name(), "MMC5A");
@@ -1950,15 +1951,15 @@ mod tests {
         let rom16 = nes2_rom(16, 5, 4, 2, 0x20);
         let mut sys16 =
             System::<Nes>::nes_power_on_ines(NesConfig::ntsc(), &rom16, NonZeroU64::MIN).unwrap();
-        {
-            let cart = &mut sys16.machine.sys.cart;
+        tamper(&mut sys16, |m| {
+            let cart = &mut m.cart;
             cart.write_cpu(0x8008, 0x02, 0);
             cart.write_cpu(0x800b, 0x01, 1);
             cart.write_cpu(0x800c, 0x00, 2);
             cart.write_cpu(0x800a, 0x01, 3);
             cart.tick_m2(4);
             cart.tick_m2(5);
-        }
+        });
         let snap16 = assert_peek_preserves_hash(&mut sys16);
         assert_eq!(
             snap16.kind,
@@ -1978,11 +1979,11 @@ mod tests {
         let rom68 = nes2_rom(68, 0, 4, 16, 0x07);
         let mut sys68 =
             System::<Nes>::nes_power_on_ines(NesConfig::ntsc(), &rom68, NonZeroU64::MIN).unwrap();
-        {
-            let cart = &mut sys68.machine.sys.cart;
+        tamper(&mut sys68, |m| {
+            let cart = &mut m.cart;
             cart.write_cpu(0xc000, 0x05, 0); // NT0 -> CHR 0x85
             cart.write_cpu(0xe000, 0x10, 1); // ROM nametables enabled, vertical
-        }
+        });
         let snap68 = assert_peek_preserves_hash(&mut sys68);
         assert_eq!(snap68.mapper, 68);
         assert_eq!(snap68.nametable_map[0], NesNametableSlot::ChrBank1k(5));
@@ -1992,13 +1993,13 @@ mod tests {
         let rom118 = nes2_rom(118, 0, 4, 16, 0x00);
         let mut sys118 =
             System::<Nes>::nes_power_on_ines(NesConfig::ntsc(), &rom118, NonZeroU64::MIN).unwrap();
-        {
-            let cart = &mut sys118.machine.sys.cart;
+        tamper(&mut sys118, |m| {
+            let cart = &mut m.cart;
             cart.write_cpu(0x8000, 0x00, 0);
             cart.write_cpu(0x8001, 0x80, 1); // R0 bit 7 = 1 -> NT0/NT1 -> CIRAM page 1
             cart.write_cpu(0xc000, 0x04, 2);
             cart.write_cpu(0xe001, 0x00, 3);
-        }
+        });
         let snap118 = assert_peek_preserves_hash(&mut sys118);
         assert_eq!(snap118.mapper, 118);
         assert_eq!(snap118.nametable_map[0], NesNametableSlot::CiramPage(1));

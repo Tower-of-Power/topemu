@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Atari 8-bit keyboard panel and its six-bit POKEY scan connector.
+//! Atari XEGS keyboard panel and its six-bit POKEY scan connector.
 //!
 //! The low three scan bits select the KR1 column, and the high three select
 //! the driven row. The additional column reaches KR2. Control, Shift and
@@ -7,7 +7,7 @@
 //!
 //! 1. Switches have no diodes. A selected row can reach either sense
 //!    column through any chain of closed switches, including via KR2.
-//! 2. Help is fitted on XL/XE/XEGS. The two Shift keys share one contact.
+//! 2. Help is fitted on the detachable panel. The two Shift keys share one contact.
 //! 3. An unplugged XEGS panel opens both returns. POKEY owns debounce,
 //!    modifier sampling, KBCODE and IRQs.
 //!
@@ -127,10 +127,6 @@ impl KeyboardMatrix {
 /// Panel fitted to the keyboard connector.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum KeyboardConnector {
-    /// Fixed panel with no Help switch.
-    Early(KeyboardMatrix),
-    /// Fixed panel with a Help switch.
-    Fixed(KeyboardMatrix),
     /// Detachable panel with a Help switch and an independent presence level.
     Detachable {
         matrix: KeyboardMatrix,
@@ -143,23 +139,18 @@ impl KeyboardConnector {
     #[must_use]
     pub const fn connected(self) -> bool {
         match self {
-            Self::Early(_) | Self::Fixed(_) => true,
             Self::Detachable { connected, .. } => connected,
         }
     }
 
     /// Change the detachable panel's presence while retaining its held keys.
     pub fn set_connected(&mut self, present: bool) {
-        if let Self::Detachable { connected, .. } = self {
-            *connected = present;
-        }
+        let Self::Detachable { connected, .. } = self;
+        *connected = present;
     }
 
-    /// Set a matrix contact. An early panel has no Help switch.
+    /// Set a matrix contact.
     pub fn set_key(&mut self, key: Key, pressed: bool) {
-        if matches!(self, Self::Early(_)) && key == Key::Help {
-            return;
-        }
         let matrix = self.matrix_mut();
         let mask = 1 << (key as u8);
         matrix.keys = (matrix.keys & !mask) | (u64::from(pressed) * mask);
@@ -179,17 +170,13 @@ impl KeyboardConnector {
             Self::Detachable {
                 connected: false, ..
             } => (false, false),
-            Self::Early(matrix) => {
-                let keys = matrix.keys & !(1 << (Key::Help as u8));
-                KeyboardMatrix { keys, ..matrix }.scan(code)
-            }
-            Self::Fixed(matrix) | Self::Detachable { matrix, .. } => matrix.scan(code),
+            Self::Detachable { matrix, .. } => matrix.scan(code),
         }
     }
 
     fn matrix_mut(&mut self) -> &mut KeyboardMatrix {
         match self {
-            Self::Early(matrix) | Self::Fixed(matrix) | Self::Detachable { matrix, .. } => matrix,
+            Self::Detachable { matrix, .. } => matrix,
         }
     }
 }
@@ -200,7 +187,10 @@ mod tests {
 
     #[test]
     fn three_switches_form_a_phantom_help_contact() {
-        let mut keyboard = KeyboardConnector::Fixed(KeyboardMatrix::default());
+        let mut keyboard = KeyboardConnector::Detachable {
+            matrix: KeyboardMatrix::default(),
+            connected: true,
+        };
         for key in [Key::L, Key::J, Key::V, Key::A] {
             keyboard.set_key(key, true);
             assert!(keyboard.scan(key as u8).0);
@@ -219,14 +209,20 @@ mod tests {
             (Modifier::Shift, 0x10),
             (Modifier::Break, 0x30),
         ] {
-            let mut keyboard = KeyboardConnector::Fixed(KeyboardMatrix::default());
+            let mut keyboard = KeyboardConnector::Detachable {
+                matrix: KeyboardMatrix::default(),
+                connected: true,
+            };
             keyboard.set_modifier(modifier, true);
             for sampled_code in [0, 0x10, 0x30] {
                 assert_eq!(keyboard.scan(sampled_code), (false, code == sampled_code));
             }
         }
 
-        let mut keyboard = KeyboardConnector::Fixed(KeyboardMatrix::default());
+        let mut keyboard = KeyboardConnector::Detachable {
+            matrix: KeyboardMatrix::default(),
+            connected: true,
+        };
         keyboard.set_modifier(Modifier::Control, true);
         keyboard.set_modifier(Modifier::Shift, true);
         keyboard.set_key(Key::J, true);
@@ -240,7 +236,7 @@ mod tests {
     }
 
     #[test]
-    fn presence_gates_the_detachable_panel_and_help_is_unfitted_on_early_panels() {
+    fn presence_gates_the_detachable_panel() {
         let mut keyboard = KeyboardConnector::Detachable {
             matrix: KeyboardMatrix::default(),
             connected: false,
@@ -254,11 +250,5 @@ mod tests {
         assert_eq!(keyboard.scan(Key::Help as u8), (true, true));
         keyboard.set_connected(false);
         assert_eq!(keyboard.scan(Key::Help as u8), (false, false));
-
-        let mut early = KeyboardConnector::Early(KeyboardMatrix::default());
-        early.set_connected(false);
-        assert!(early.connected());
-        early.set_key(Key::Help, true);
-        assert_eq!(early.scan(Key::Help as u8), (false, false));
     }
 }

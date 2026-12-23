@@ -37,6 +37,7 @@ use sha2::{Digest, Sha256};
 use top_cart::identify::{
     Family, FamilyError, FamilyProvenance, FileName, Foreign, PBC_KEY, PBC_LABEL, identify_family,
 };
+use top_core::nes::prelude::*;
 use top_core::{Md, MdLoadError, cartridge::Format};
 use top_host_api::{
     CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, OptionSet, PixelFormat,
@@ -1566,7 +1567,7 @@ mod tests {
         for (extension, image, system) in [
             ("a52", rom.clone(), "Atari 5200"),
             ("car", cart(19), "Atari 5200"),
-            ("car", cart(1), "Atari 8-bit"),
+            ("car", cart(1), "Atari XEGS"),
             ("car", rom.clone(), "Atari 5200"),
         ] {
             let name = FileName {

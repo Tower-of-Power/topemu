@@ -13,14 +13,15 @@ use top_state::{
 use top_time::{DomainId, GbTimebase, Time};
 
 use super::{
-    Gb, GbCart, GbFrameBoundary, GbInput, GbParameters, GbScalars, Machine,
+    Gb, GbCart, GbFrameBoundary, GbInput, GbParameters, GbQuadExt, GbScalars, KEY, Machine,
     pair::{
         GbPairLcd, Panel, PanelState, SeatPanelOutput, describe, hash_scalar, panel_buffers,
         panel_lcd, queue_input, scoped_copy, seat_path, step_seat,
     },
 };
 use crate::{
-    Composition, Exec, Execution, Play, ResourceTable, RunOutcome, SubmitError, System, TableKind,
+    Composition, Exec, Execution, MachineOwner, Play, ResourceTable, RunOutcome, SubmitError,
+    System, TableKind,
 };
 
 use top_gb::dmg07::{DEADLINE_NONE, HubControl, WireDelivery};
@@ -164,8 +165,8 @@ impl GbQuadMachine {
                     .map_or(DEADLINE_NONE, Machine::next_event_tick)
             });
             let at = deadlines.into_iter().fold(self.hub.deadline(), u64::min);
-            let to = at.min(exec.stop_at);
-            let through = if at < exec.stop_at {
+            let to = at.min(exec.stop_at());
+            let through = if at < exec.stop_at() {
                 to
             } else {
                 to.saturating_sub(1)
@@ -174,7 +175,7 @@ impl GbQuadMachine {
                 board.cart.tick_rumble(to - previous);
                 board.cart.tick_rtc(through.saturating_sub(rtc));
             }
-            if at >= exec.stop_at {
+            if at >= exec.stop_at() {
                 break;
             }
             previous = at;
@@ -190,7 +191,7 @@ impl GbQuadMachine {
                     buffers,
                     outward: out,
                 };
-                board.advance_audio(exec.stop_at, false, &mut panel);
+                board.advance_audio(exec.stop_at(), false, &mut panel);
             }
         }
     }
@@ -417,14 +418,24 @@ impl Composition for GbQuad {
     }
 }
 
-impl System<GbQuad> {
-    pub const PRESERVES_STATE_ON_LOAD_FAILURE: bool = true;
+impl MachineOwner for GbQuad {
+    type Key = super::owner::Key;
+}
 
-    /// Couple the occupied cold-boot seats. A console is required in Seat A.
-    ///
-    /// # Errors
-    /// Rejects advanced seats, invalid options and incompatible layouts.
-    pub fn gb_quad_from_seats(
+fn check_input_time(system: &System<GbQuad>, at: Time) -> Result<(), SubmitError> {
+    if !GbTimebase.is_live(at) {
+        return Err(SubmitError::Invalid);
+    }
+    if at.edge < system.cut().edge {
+        return Err(SubmitError::Past);
+    }
+    system.state().canonical().map_err(|_| SubmitError::Invalid)
+}
+
+impl GbQuadExt for System<GbQuad> {
+    const PRESERVES_STATE_ON_LOAD_FAILURE: bool = true;
+
+    fn gb_quad_from_seats(
         seats: [Option<System<Gb>>; 4],
         mut options: Dmg07Options,
         instance: NonZeroU64,
@@ -435,7 +446,7 @@ impl System<GbQuad> {
         let mut occupied = 0;
         for seat in GbQuadSeat::ALL {
             if let Some(system) = &seats[seat as usize] {
-                system.machine.canonical()?;
+                system.state().canonical()?;
                 if system.cut() != Time::gb(0) {
                     return Err(StateError::InvalidScalar);
                 }
@@ -443,7 +454,13 @@ impl System<GbQuad> {
             }
         }
         options.attached &= occupied;
-        let mut boards = seats.map(|seat| seat.map(|system| system.machine.sys));
+        let mut boards = seats.map(|seat| {
+            seat.map(|system| {
+                system
+                    .into_machine(&KEY)
+                    .expect("seat checked as canonical")
+            })
+        });
         let mut digest = Sha256::new();
         digest.update(b"GB four-seat DMG-07 v1");
         digest.update([occupied, options.attached]);
@@ -479,12 +496,11 @@ impl System<GbQuad> {
             },
         )?;
         machine.set_cut(Time::gb(0));
-        Ok(Self::new(machine))
+        Ok(Self::from_synced(machine))
     }
 
-    #[must_use]
-    pub fn gb_quad_identity(&self) -> GbQuadIdentity {
-        let m = &self.machine.sys;
+    fn gb_quad_identity(&self) -> GbQuadIdentity {
+        let m = self.machine();
         GbQuadIdentity {
             seats: m
                 .boards
@@ -492,19 +508,17 @@ impl System<GbQuad> {
                 .map(|board| board.as_ref().map(|b| (b.parameters, b.medium.hash))),
             options: m.options,
             behaviour_epoch: self.behaviour_epoch(),
-            schema: self.machine.schema_digest(),
-            fingerprint: self.machine.identity_fingerprint(),
+            schema: self.state().schema_digest(),
+            fingerprint: self.state().identity_fingerprint(),
         }
     }
 
-    #[must_use]
-    pub const fn gb_quad_hub(&self) -> &Dmg07Hub {
-        &self.machine.sys.hub
+    fn gb_quad_hub(&self) -> &Dmg07Hub {
+        &self.machine().hub
     }
 
-    #[must_use]
-    pub fn gb_quad_lcd(&self, seat: GbQuadSeat) -> Option<GbPairLcd<'_>> {
-        let m = &self.machine.sys;
+    fn gb_quad_lcd(&self, seat: GbQuadSeat) -> Option<GbPairLcd<'_>> {
+        let m = self.machine();
         let i = seat as usize;
         let board = m.boards[i].as_ref()?;
         Some(panel_lcd(
@@ -514,129 +528,109 @@ impl System<GbQuad> {
         ))
     }
 
-    #[must_use]
-    pub fn gb_quad_pcm_positions(&self) -> [Option<u64>; 4] {
-        self.machine
-            .sys
+    fn gb_quad_pcm_positions(&self) -> [Option<u64>; 4] {
+        self.machine()
             .boards
             .each_ref()
             .map(|board| board.as_ref().map(|board| board.mixer.index))
     }
 
-    #[must_use]
-    pub const fn gb_quad_cart(&self, seat: GbQuadSeat) -> Option<&GbCart> {
-        match &self.machine.sys.boards[seat as usize] {
+    fn gb_quad_cart(&self, seat: GbQuadSeat) -> Option<&GbCart> {
+        match &self.machine().boards[seat as usize] {
             Some(board) => Some(&board.cart),
             None => None,
         }
     }
 
-    pub fn gb_quad_confirm_saved(&mut self, seat: GbQuadSeat, generation: u64) -> bool {
-        self.machine.sys.boards[seat as usize]
-            .as_mut()
-            .is_some_and(|board| board.cart.confirm_saved(generation))
+    fn gb_quad_confirm_saved(&mut self, seat: GbQuadSeat, generation: u64) -> bool {
+        self.access(&KEY).with_auxiliary(|m| {
+            m.boards[seat as usize]
+                .as_mut()
+                .is_some_and(|board| board.cart.confirm_saved(generation))
+        })
     }
 
-    #[must_use]
-    pub fn gb_quad_rumble(&self, seat: GbQuadSeat) -> Option<Level> {
+    fn gb_quad_rumble(&self, seat: GbQuadSeat) -> Option<Level> {
         self.gb_quad_cart(seat)?.rumble_level(u32::from(seat as u8))
     }
 
-    #[must_use]
-    pub fn gb_quad_peek(&self, seat: GbQuadSeat, addr: u16) -> Option<u8> {
-        self.machine.sys.boards[seat as usize]
+    fn gb_quad_peek(&self, seat: GbQuadSeat, addr: u16) -> Option<u8> {
+        self.machine().boards[seat as usize]
             .as_ref()
             .map(|board| board.peek(addr, self.cut().edge))
     }
 
-    /// Queue a cable change at the current cut, ahead of any wire delivery.
-    ///
-    /// # Errors
-    /// Rejects an empty seat or a provisional cut.
-    pub fn gb_quad_set_cable(
-        &mut self,
-        seat: GbQuadSeat,
-        attached: bool,
-    ) -> Result<(), StateError> {
-        self.machine.canonical()?;
+    fn gb_quad_set_cable(&mut self, seat: GbQuadSeat, attached: bool) -> Result<(), StateError> {
+        self.state().canonical()?;
         let at = self.cut().edge;
-        let m = &mut self.machine.sys;
-        if m.boards[seat as usize].is_none() {
+        if self.machine().boards[seat as usize].is_none() {
             return Err(StateError::InvalidScalar);
         }
-        let control = m.hub.control.get_or_insert(HubControl {
-            at,
-            attached: m.hub.port_attached,
-            reset: false,
+        self.access(&KEY).drive(|m| {
+            let control = m.hub.control.get_or_insert(HubControl {
+                at,
+                attached: m.hub.port_attached,
+                reset: false,
+            });
+            if attached {
+                control.attached |= seat.mask();
+            } else {
+                // An unplug and replug admitted at the same tick still loses power.
+                control.reset |= seat == GbQuadSeat::A && control.attached & seat.mask() != 0;
+                control.attached &= !seat.mask();
+            }
         });
-        if attached {
-            control.attached |= seat.mask();
-        } else {
-            // An unplug and replug admitted at the same tick still loses power.
-            control.reset |= seat == GbQuadSeat::A && control.attached & seat.mask() != 0;
-            control.attached &= !seat.mask();
-        }
         Ok(())
     }
 
-    /// Queue a controller event in timestamp and acceptance order.
-    ///
-    /// # Errors
-    /// Rejects a past/foreign cut or a full queue.
-    pub fn gb_quad_submit(
+    fn gb_quad_submit(
         &mut self,
         seat: GbQuadSeat,
         at: Time,
         input: GbInput,
     ) -> Result<(), SubmitError> {
-        self.check_input_time(at)?;
-        if let Some(board) = &mut self.machine.sys.boards[seat as usize] {
-            queue_input(&mut board.board.events, at.edge, input)?;
-            self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        check_input_time(self, at)?;
+        if self.machine().boards[seat as usize].is_none() {
+            return Ok(());
         }
-        Ok(())
+        self.access(&KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| {
+                m.boards[seat as usize].as_mut().map_or(Ok(()), |board| {
+                    queue_input(&mut board.board.events, at.edge, input)
+                })
+            },
+        )
     }
 
-    fn check_input_time(&self, at: Time) -> Result<(), SubmitError> {
-        if !GbTimebase.is_live(at) {
-            return Err(SubmitError::Invalid);
-        }
-        if at.edge < self.cut().edge {
-            return Err(SubmitError::Past);
-        }
-        self.machine.canonical().map_err(|_| SubmitError::Invalid)
-    }
-
-    /// Soft-reset all occupied consoles and the adapter at the current cut.
-    ///
-    /// # Errors
-    /// Rejects a provisional cut or a full seat event queue.
-    pub fn gb_quad_reset(&mut self) -> Result<(), SubmitError> {
+    fn gb_quad_reset(&mut self) -> Result<(), SubmitError> {
         let at = self.cut();
-        self.check_input_time(at)?;
-        let m = &mut self.machine.sys;
-        if m.boards
-            .iter()
-            .flatten()
-            .any(|board| board.board.events.last().is_some_and(|e| e.at.is_some()))
-        {
-            return Err(SubmitError::Full);
-        }
-        for board in m.boards.iter_mut().flatten() {
-            queue_input(&mut board.board.events, at.edge, GbInput::Reset)?;
-        }
-        let control = m.hub.control.get_or_insert(HubControl {
-            at: at.edge,
-            attached: m.hub.port_attached,
-            reset: false,
-        });
-        control.reset = true;
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+        check_input_time(self, at)?;
+        self.access(&KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| {
+                if m.boards
+                    .iter()
+                    .flatten()
+                    .any(|board| board.board.events.last().is_some_and(|e| e.at.is_some()))
+                {
+                    return Err(SubmitError::Full);
+                }
+                for board in m.boards.iter_mut().flatten() {
+                    queue_input(&mut board.board.events, at.edge, GbInput::Reset)?;
+                }
+                let control = m.hub.control.get_or_insert(HubControl {
+                    at: at.edge,
+                    attached: m.hub.port_attached,
+                    reset: false,
+                });
+                control.reset = true;
+                Ok(())
+            },
+        )
     }
 
-    #[must_use]
-    pub fn gb_quad_next_cut(&self) -> Time {
+    fn gb_quad_next_cut(&self) -> Time {
         let start = self.cut().edge / QUAD_DELIVERY_TICKS * QUAD_DELIVERY_TICKS;
         Time::gb(
             start
@@ -645,40 +639,35 @@ impl System<GbQuad> {
         )
     }
 
-    /// Run to an exclusive target within the current delivery slice.
-    pub fn gb_quad_run(
+    fn gb_quad_run(
         &mut self,
         exec: &mut Play,
         horizon: Time,
         out: &mut impl GbQuadOutput,
     ) -> RunOutcome<Infallible> {
         let from = self.cut();
-        if GbQuad::reference_bounds(&self.machine.sys, from, horizon).is_none() {
+        if GbQuad::reference_bounds(self.machine(), from, horizon).is_none() {
             return RunOutcome::InvalidTarget;
         }
-        if let Err(error) = self.machine.canonical() {
+        if let Err(error) = self.state().canonical() {
             return RunOutcome::StateError(error);
         }
         let target = Time::gb(horizon.edge.min(self.gb_quad_next_cut().edge));
         if target != from {
-            self.machine.begin_provisional();
+            let mut access = self.access(&KEY);
+            let mut pass = access.begin_pass();
             let mut run = Execution::new_reference(exec, target, &QUAD_TABLE);
-            self.machine.sys.advance(&mut run, from.edge, out);
-            self.machine.set_cut(target);
+            pass.machine_mut().advance(&mut run, from.edge, out);
+            pass.commit(target);
         }
         RunOutcome::Reached(target)
     }
 
-    #[must_use]
-    pub const fn gb_quad_state_len(&self) -> usize {
-        FILE_HEADER.len() + top_state::size_bound(&self.machine) + 8
+    fn gb_quad_state_len(&self) -> usize {
+        FILE_HEADER.len() + top_state::size_bound(self.state()) + 8
     }
 
-    /// Encode a complete GB4P v1 image.
-    ///
-    /// # Errors
-    /// Rejects a provisional cut or an incorrectly sized output.
-    pub fn gb_quad_encode(
+    fn gb_quad_encode(
         &self,
         out: &mut [u8],
         scratch: &mut Scratch<GbQuadMachine>,
@@ -689,7 +678,7 @@ impl System<GbQuad> {
         let (body, trailer) = out.split_at_mut(out.len() - 8);
         body[..FILE_HEADER.len()].copy_from_slice(FILE_HEADER);
         top_state::encode(
-            &self.machine,
+            self.state(),
             Form::Positional,
             &mut body[FILE_HEADER.len()..],
             scratch,
@@ -698,11 +687,7 @@ impl System<GbQuad> {
         Ok(())
     }
 
-    /// Validate the complete GB4P image before changing any seat or the hub.
-    ///
-    /// # Errors
-    /// Rejects corrupted state, mismatched identities and inconsistent cuts.
-    pub fn gb_quad_decode(
+    fn gb_quad_decode(
         &mut self,
         input: &[u8],
         scratch: &mut Scratch<GbQuadMachine>,
@@ -715,14 +700,14 @@ impl System<GbQuad> {
             return Err(StateError::Envelope);
         }
         let payload = body.strip_prefix(FILE_HEADER).ok_or(StateError::Envelope)?;
-        top_state::decode_checked(
-            &mut self.machine,
-            Form::Positional,
-            payload,
-            scratch,
-            GbQuadMachine::validate_cut,
-        )?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+        self.access(&KEY).replace_state(|machine| {
+            top_state::decode_checked(
+                machine,
+                Form::Positional,
+                payload,
+                scratch,
+                GbQuadMachine::validate_cut,
+            )
+        })
     }
 }

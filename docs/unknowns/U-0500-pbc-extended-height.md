@@ -15,4 +15,4 @@ impact: unrated
 
 **How to settle it.** Boot the same synthetic SMS program through an original PBC on PAL and NTSC boards. Use the 192-line selection as a control, then try each extended selection with Mode 5 disabled. Distinguish tile rows around lines 191, 223 and 239, record the active raster, and log V transitions and frame IRQ per field. Repeat on a 315-5246. Record MD revision, region, converter and register settings with each capture.
 
-**Current choice.** The `PBC spec` (`crates/top-core/src/md/pbc.rs`) follows 192-line Mode 4 provisionally. The extended selection outputs remain `unknown`. This ledger adds no implementation or hack.
+**Current choice.** The `PBC spec` (`crates/top-md/src/pbc.rs`) follows 192-line Mode 4 provisionally. The extended selection outputs remain `unknown`. This ledger adds no implementation or hack.

@@ -30,8 +30,8 @@ use super::{
         secondary_access,
     },
     dma::{
-        DmaArbiter, DmaBusContext, DmaState, DmaStepOutcome, DmcRequestKind, DmcTransfer,
-        NES_MASTER_DMC_DMA, NES_MASTER_OAM_DMA, ScriptedDmcRequester, contiguous_controller_oe,
+        DmaArbiter, DmaBusContext, DmaState, DmaStepOutcome, DmcRequestKind, NES_MASTER_DMC_DMA,
+        NES_MASTER_OAM_DMA, ScriptedDmcRequester, contiguous_controller_oe,
         sample_joy_port_no_shift_at,
     },
     fault_probe::{BusAccess, NesFaultProbe},
@@ -44,7 +44,7 @@ use super::{
     sunsoft5b::{Sunsoft5bAudio, scale_sunsoft5b},
     vrc7_audio::Vrc7Audio,
 };
-use crate::exec::{Exec, Execution, Resource, Storage};
+use crate::{Exec, Execution, Resource, Storage};
 
 pub(crate) const BOARD_MEM_PATH: [u8; 4] = [0, 0, 0, 0];
 pub(crate) const WRAM_KEY: u8 = 1;
@@ -208,7 +208,7 @@ impl NesMachine {
         let line = self.ppu.state.line;
         let dot = self.ppu.state.dot;
         if hook(
-            exec.exec,
+            exec.policy_mut(),
             NesDebugView(self),
             NesDebugEvent::Raster { line, dot },
             at,
@@ -232,7 +232,7 @@ impl NesMachine {
         if !X::OBSERVED {
             return;
         }
-        if hook(exec.exec, NesDebugView(self), event, at) {
+        if hook(exec.policy_mut(), NesDebugView(self), event, at) {
             let (addr, value) = event.operand().unwrap_or_default();
             let kind = if matches!(
                 event,
@@ -428,12 +428,6 @@ impl NesMachine {
     /// Detach any scripted DMC requester.
     pub fn clear_scripted_dmc(&mut self) {
         self.dma.clear_scripted_dmc();
-    }
-
-    /// Consume and return the most recently completed DMC sample fetch, if any.
-    #[must_use]
-    pub fn take_dmc_sample(&mut self) -> Option<DmcTransfer> {
-        self.dma.take_dmc_sample()
     }
 
     /// Submit a DMC DMA request directly to the shared arbiter (for APU integration).
@@ -646,6 +640,21 @@ impl NesMachine {
         Time::nes(edge)
     }
 
+    /// Whether `cut` stands at the unexecuted `VBlank` frame cut.
+    pub(super) fn at_vblank_frame_cut(&self, cut: Time) -> bool {
+        let tb = self.config.profile.timebase();
+        self.board.next_ppu_dot_at == cut.edge
+            && self.ppu.state.line == tb.vblank_start_line()
+            && self.ppu.state.dot == 1
+    }
+
+    /// Whether `cut` stands at the unexecuted first dot of line `raster`.
+    pub(super) fn at_line_start(&self, cut: Time, raster: u16) -> bool {
+        self.board.next_ppu_dot_at == cut.edge
+            && self.ppu.state.line == raster
+            && self.ppu.state.dot == 0
+    }
+
     pub(crate) fn advance<X: Exec>(
         &mut self,
         exec: &mut Execution<'_, X>,
@@ -703,7 +712,7 @@ impl NesMachine {
         let mut exp_sample = hook.map(|_| self.expansion_audio_sample());
         if let (Some(hook), Some(expansion_sample)) = (hook, exp_sample) {
             hook(
-                exec.exec,
+                exec.policy_mut(),
                 NesDebugView(self),
                 NesDebugEvent::Audio {
                     stems,
@@ -731,7 +740,7 @@ impl NesMachine {
                 .min(host_at)
                 .min(vrc7_at);
             // Phase 0: exclusive cut check before any mutation at `at`.
-            if at >= exec.stop_at {
+            if at >= exec.stop_at() {
                 break;
             }
             // Exclusive frame cut at start of VBlank (line 241/291, dot 1),
@@ -742,7 +751,7 @@ impl NesMachine {
                 && self.ppu.state.line == vbl_line
                 && self.ppu.state.dot == 1
             {
-                exec.stop_at = exec.stop_at.min(at);
+                exec.limit_stop(at);
                 break;
             }
             // Exclusive LineStart cut at start of the requested scanline (`dot == 0`).
@@ -751,7 +760,7 @@ impl NesMachine {
                 && at > from
                 && self.ppu.state.dot == 0
             {
-                exec.stop_at = exec.stop_at.min(at);
+                exec.limit_stop(at);
                 break;
             }
 
@@ -780,7 +789,7 @@ impl NesMachine {
                     let next_exp = self.expansion_audio_sample();
                     exp_sample = Some(next_exp);
                     hook(
-                        exec.exec,
+                        exec.policy_mut(),
                         NesDebugView(self),
                         NesDebugEvent::Audio {
                             stems,
@@ -913,7 +922,7 @@ impl NesMachine {
                     if stems_changed || exp_sample != Some(next_exp_sample) {
                         exp_sample = Some(next_exp_sample);
                         hook(
-                            exec.exec,
+                            exec.policy_mut(),
                             NesDebugView(self),
                             NesDebugEvent::Audio {
                                 stems,
@@ -927,10 +936,10 @@ impl NesMachine {
         }
         // A cut can fall anywhere inside a held DAC span or at a sample boundary.
         self.mixer
-            .advance(exec.stop_at, timing, &mut PcmOutput(output));
-        self.joy.expire_zappers(exec.stop_at);
+            .advance(exec.stop_at(), timing, &mut PcmOutput(output));
+        self.joy.expire_zappers(exec.stop_at());
         if let Some(device) = &mut self.family_basic {
-            device.flush(exec.stop_at);
+            device.flush(exec.stop_at());
         }
     }
 
@@ -1301,7 +1310,7 @@ impl NesMachine {
             if proposal.kind == AccessKind::Opcode {
                 if let Some(hook) = hook {
                     hook(
-                        exec.exec,
+                        exec.policy_mut(),
                         NesDebugView(self),
                         NesDebugEvent::Instruction(proposal.logical_address),
                         at,
