@@ -1547,9 +1547,9 @@ fn advance_stage(
     let Some(callbacks) = hooks.sampling else {
         return stage.run_field_with_hooks(system, request, observer, hooks);
     };
-    let state = profile::SampleState::new(callbacks);
-    let outcome = stage.run_field_with_hooks(system, request, observer, state.hooks());
-    state.finish();
+    let sampled = profile::SampleState::new(callbacks);
+    let outcome = stage.run_field_with_hooks(system, request, observer, sampled.hooks());
+    sampled.finish();
     outcome
 }
 

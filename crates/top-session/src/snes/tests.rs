@@ -1554,7 +1554,7 @@ fn live_breakpoint_and_step_continue_the_same_field() {
         .submit_input(cut, SnesInputEvent::Pad { port: 0, buttons })
         .unwrap();
     debugged.probe().unwrap().clear_rule(rule).unwrap();
-    let step = debugged
+    let step_rule = debugged
         .probe()
         .unwrap()
         .step(StepUnit::Instruction { master: CPU })
@@ -1563,7 +1563,7 @@ fn live_breakpoint_and_step_continue_the_same_field() {
     let RunOutcome::Stopped(stop) = outcome else {
         panic!("the step did not stop");
     };
-    assert_eq!(stop.stops[0].rule_id, step);
+    assert_eq!(stop.stops[0].rule_id, step_rule);
     assert!(!stop.step_pending);
     assert_eq!(debugged.system().snes_pc(), pc + 3);
     assert!(!debugged.probe().unwrap().armed());
