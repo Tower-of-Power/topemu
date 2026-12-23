@@ -1369,7 +1369,7 @@ mod tests {
         drive.format = 3;
         drive.report(&second).unwrap();
         let mut expected = [0; 6];
-        msf(&mut expected, second.lead_out);
+        msf(&mut expected, second.lead_out());
         assert_eq!(drive.packet[2..8], expected);
         drive.tray(&second, true);
         drive.tray(&CdToc::default(), false);
