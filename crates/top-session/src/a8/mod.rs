@@ -27,6 +27,7 @@ use crate::{
     system::{SAMPLE_RATE, stopped},
 };
 
+mod cheats;
 mod claims;
 mod input;
 mod movie;
@@ -195,6 +196,17 @@ impl SessionSystem for System<A8> {
     type Staging = A8Staging;
     type Media = A8Identity;
     type Settings = A8Settings;
+
+    fn try_install_cheats(
+        &mut self,
+        staging: &A8Staging,
+        patches: &top_cheats::Patches,
+    ) -> Option<top_cheats::Support> {
+        if staging.cheats_locked() || !cheats::install(self, patches) {
+            return None;
+        }
+        Some(top_cheats::Support::FULL)
+    }
 
     fn cut(&self) -> Time {
         self.cut()
@@ -425,6 +437,8 @@ impl A8Session {
         let staged = &mut *self.staging;
         let previous = staged.partial.map(|(_, prefix)| prefix);
         if previous.is_none() {
+            cheats::apply_ram(&mut self.system, &self.cheats)
+                .map_err(|_| stopped(self.system.cut(), field.target))?;
             self.capture.view = None;
             self.field_info = None;
             self.digests = None;
@@ -494,6 +508,7 @@ impl A8Session {
         let result = (|| {
             for _ in 0..ahead.depth.get() {
                 let field = self.system.a8_field_target()?;
+                cheats::apply_ram(&mut self.system, &self.cheats).ok()?;
                 let mut writer = av::FieldWriter::new(
                     &mut ahead.capture.lines,
                     &mut ahead.capture.spans,
@@ -561,6 +576,19 @@ impl A8Session {
             stop.field_finalized = true;
             RunOutcome::Stopped(stop)
         })
+    }
+
+    /// Advance one field without waiting for a host clock.
+    ///
+    /// # Errors
+    /// Refuses unpaced execution in claims that require a paced host.
+    pub fn run_unpaced_frame<'frame>(
+        &'frame mut self,
+        ctl: RunControl,
+        out: &mut FrameOutputs<'_, 'frame>,
+    ) -> Result<RunOutcome, A8Refusal> {
+        self.check_operation(A8Operation::Unpaced)?;
+        Ok(self.run_frame_to(None, ctl, out))
     }
 
     fn run_to_cut(
@@ -693,7 +721,13 @@ impl CoreSession for A8Session {
     fn release_state(&mut self, _: StateToken) {}
     fn integrity(&self) -> IntegrityReport {
         let identity = self.boot_identity();
+        let enhancements = if self.integrity_gate.outside_writes == 0 {
+            vec![]
+        } else {
+            vec![top_host_api::EnhancementClass::MachineAltering]
+        };
         IntegrityReport {
+            enhancements,
             options: vec![
                 (
                     "firmware".into(),

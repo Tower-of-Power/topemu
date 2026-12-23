@@ -1438,3 +1438,38 @@ fn pc_engine_ram_codes_reach_work_ram_in_either_address_form() {
         assert!(decode(system, kind, "2000:63").is_err(), "{kind:?}");
     }
 }
+
+#[test]
+fn xegs_uses_byte_wide_ram_and_physical_cartridge_offsets() {
+    let system = System::AtariXegs;
+    assert_eq!(system.key(), "a8");
+    assert_eq!(System::from_key("a8"), Some(system));
+    let ram = decode(system, Kind::Ram, "FFFF:a5").unwrap();
+    assert_eq!(
+        ram,
+        Patch::RamByte {
+            address: 0xffff,
+            value: 0xa5
+        }
+    );
+    assert_eq!(validate(system, ram), Ok(()));
+    assert_eq!(
+        decode(system, Kind::Ram, "FFFF:1234"),
+        Err(DecodeError::ValueTooWide)
+    );
+
+    let rom = decode(system, Kind::Rom, "1FFFFF:7f").unwrap();
+    assert_eq!(
+        rom,
+        Patch::RomByte {
+            address: 0x1f_ffff,
+            value: 0x7f,
+            compare: None
+        }
+    );
+    assert_eq!(validate(system, rom), Ok(()));
+    assert!(matches!(
+        validate(system, decode(system, Kind::Rom, "200000:7f").unwrap()),
+        Err(DecodeError::OutOfRange(_))
+    ));
+}
