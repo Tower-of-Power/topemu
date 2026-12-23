@@ -15,7 +15,8 @@
       "topemu": {
         "build_command": "cargo build --locked --release -p top-app --bin topemu",
         "binary_sha256": "3403ee3a63525582c25ed7c591c036b78400b4dda71d11e5e6fa804eea15560a",
-        "n0": 88,
+        "n0": 89,
+        "n0_reason": "88 measured, plus one observed Mega CD run for the debugger (#2202), accepted by the architecture guardian on 2026-12-23. Not measured yet.",
         "run_window": {
           "distinct": 83,
           "symbols": 88
