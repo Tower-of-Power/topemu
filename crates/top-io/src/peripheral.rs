@@ -155,6 +155,7 @@ impl Peripheral {
                 }
             }
             Accessory::XbandKeyboard => self.xband.drive(old, new, console, at),
+            Accessory::Activator => self.activator.drive((old ^ new) & TH != 0, console),
             Accessory::Empty | Accessory::SmsPad => (),
         }
     }
@@ -292,6 +293,7 @@ impl Peripheral {
             Accessory::Menacer => return self.guns.menacer_pins(),
             Accessory::Justifier => return self.guns.justifier_pins(console),
             Accessory::XbandKeyboard => return self.xband.pins(console),
+            Accessory::Activator => return self.activator.pins(console),
             Accessory::Empty => return Pins::OPEN,
         };
         Pins::nibble(self.handshake, nibble)

@@ -4,7 +4,7 @@
 //! # Used in
 //!
 //! Mega Drive / Genesis (NTSC and PAL), including Mega CD, 32X and combined compositions.
-//! Peripheral protocols live in the `pad`, `nibble`, `gun`, `keyboard` and `uart` submodule headers;
+//! Peripheral protocols live in the `activator`, `pad`, `nibble`, `gun`, `keyboard` and `uart` submodule headers;
 //! bus lane handling is owned by the MD bus header in `crates/top-core/src/md/board.rs`.
 //!
 //! # Overview
@@ -106,7 +106,7 @@
 //! 2. **Legacy pads and accessory notes.**
 //!
 //! - **Master System passive pad.** With MD parallel pins as inputs, D5/D4 are button 2/1 and D3–D0 Right/Left/Down/Up, active low. TH is left open on the passive pad and changing its level does not change the data. A native MD three-button pad can supply SMS button 1/2 via B/C when the SMS host leaves TH high. Software that drives TH low can see A/Start and two forced-low direction lines from the MD pad, so reverse compatibility depends on software port configuration. On the MD compatibility-mode I/O route, the PBC TH control is separate from the 68000 register map above. \[24\] Control Pad and PAL VA1 schematic (`official` for pad wiring), \[29\] and \[8\] 386–421, 442–450 (`single-source` for compatibility findings).
-//! - **Activator.** Uses TH to delimit a transaction and D0/D1 handshake instead of TR/TL. GX represents the ring as sixteen active-low sensor bits returned through D5–D2 in four groups. Its reset phase drives identification on D2 and later D1 acknowledges D0. No timing claim beyond the GX behavior is made here. \[30\] 47–113 (`single-source`).
+//! - **Activator.** Sixteen sensors behind a D0/D1 handshake, with a 3-button pad mode. See the `activator` submodule header.
 //! - **XBAND modem and keyboard.** A separate cartridge/modem system and keyboard protocol. No assumption that either implements the direct MD UART or Saturn keyboard packet is required. See \[13\] 1372–1432, 1719–1784 and \[28\] (`single-source` documentation leads).
 //!
 //!

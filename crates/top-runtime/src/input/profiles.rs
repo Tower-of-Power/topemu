@@ -261,7 +261,7 @@ impl Profile {
                 .collect(),
             Self::Activator => top_host_api::keyboard::ACTIVATOR
                 .iter()
-                .map(|&(bit, name, usage)| (bit, name, Some(usage)))
+                .map(|&(bit, name, usage, _)| (bit, name, Some(usage)))
                 .collect(),
             Self::TeamPlayer | Self::EaTap | Self::NeoGeoKizuna4p => {
                 Self::multitap_actions(Self::Md6, None)

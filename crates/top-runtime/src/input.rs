@@ -1555,7 +1555,7 @@ impl Input {
                         .devices
                         .get(&(port as usize, Profile::Activator));
                     let mut sensors = 0;
-                    for &(bit, _, usage) in top_host_api::keyboard::ACTIVATOR {
+                    for &(bit, _, usage, _) in top_host_api::keyboard::ACTIVATOR {
                         let control = map
                             .and_then(|m| m.get(&bit))
                             .copied()
