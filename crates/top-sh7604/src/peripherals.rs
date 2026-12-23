@@ -455,6 +455,18 @@ impl Wdt {
         }
     }
 
+    /// [`Self::advance`] for one Play step in interval mode. Between counter
+    /// ticks only the prescaler moves, so the division waits for a tick.
+    #[inline]
+    fn play_interval(&mut self, clocks: u8) {
+        let phase = u64::from(self.phase) + u64::from(clocks);
+        if self.pulse | self.reset_clocks == 0 && phase < self.divisor() {
+            self.phase = phase as u16;
+        } else {
+            self.advance(u64::from(clocks));
+        }
+    }
+
     pub(crate) fn retain_during_self_reset(self) -> Self {
         Self {
             reset: self.reset,
@@ -1089,7 +1101,7 @@ impl PeripheralState {
             }
         }
         if self.wdt.control & 0x60 == 0x20 {
-            self.wdt.advance(u64::from(clocks));
+            self.wdt.play_interval(clocks);
         }
     }
 
@@ -1248,5 +1260,51 @@ mod tests {
         assert!(!state.boundary_frt_only());
         state.standby = 1;
         assert!(state.boundary_frt_only());
+    }
+}
+
+#[cfg(test)]
+mod play_interval_tests {
+    use super::Wdt;
+
+    #[test]
+    fn interval_steps_match_the_general_advance() {
+        for select in 0..8 {
+            for (count, pulse, reset_clocks) in [
+                (0, 0, 0),
+                (0xff, 0, 0),
+                (0xfe, 3, 0),
+                (0x80, 0, 500),
+                (0xff, 128, 512),
+            ] {
+                let mut fast = Wdt {
+                    control: 0x38 | select,
+                    count,
+                    pulse,
+                    reset_clocks,
+                    ..Wdt::POWER
+                };
+                let mut slow = fast;
+                for step in 0..40_000_u32 {
+                    let clocks = [1, 1, 2, 12, 6, 1, 4, 13][step as usize % 8];
+                    fast.play_interval(clocks);
+                    slow.advance(u64::from(clocks));
+                    assert_eq!(fields(&fast), fields(&slow), "{select} {step}");
+                }
+            }
+        }
+    }
+
+    fn fields(w: &Wdt) -> (u8, u8, u8, u16, u8, u16, u16, bool) {
+        (
+            w.control,
+            w.count,
+            w.reset,
+            w.phase,
+            w.seen,
+            w.pulse,
+            w.reset_clocks,
+            w.reset_pending,
+        )
     }
 }

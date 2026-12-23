@@ -3,8 +3,8 @@
 //! The board owns the continuation alongside the two independent clocks.
 #![allow(clippy::cast_possible_truncation)]
 use super::{Action, CycleKind, Operand, Sh7604, Size, cache};
-use crate::decode::{decode, system_transfer};
-use crate::isa::{Load, branch, register_only, store};
+use crate::decode::{class, classes, decode};
+use crate::isa::Load;
 use top_state::{pod_enum, pod_struct};
 
 const TICK: u64 = top_time::SH2_TICKS as u64;
@@ -191,7 +191,10 @@ impl Sh7604 {
         }
         self.endpoint(p, n)
     }
-    #[inline]
+    // Every guest instruction pays this step. Left to itself the inliner
+    // moves it out of the loop whenever the loop changes size.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
     fn endpoint(&mut self, p: &mut PlayState, n: u8) -> bool {
         self.s.peripherals.play_step(n);
         let offer = p.peer <= n;
@@ -307,8 +310,9 @@ impl Sh7604 {
                         }
                     }
                     let op = decode(s.word);
+                    let kind = classes(op);
                     let pc = s.regs.pc;
-                    if register_only(op) {
+                    if kind & class::REGISTER != 0 {
                         s.regs.register_effect(op, s.word);
                         s.regs.pc = s.slot.take().unwrap_or(pc.wrapping_add(2));
                     } else if matches!(op, crate::decode::Instruction::Sleep) && s.slot.is_none() {
@@ -317,9 +321,11 @@ impl Sh7604 {
                         if p.irq {
                             s.regs.pc = pc.wrapping_add(2);
                         }
-                    } else if s.slot.is_none() && branch(op) {
+                    } else if s.slot.is_none() && kind & class::BRANCH != 0 {
                         (s.regs.pc, s.slot, _) = s.regs.branch_flow(op, s.word, false);
-                    } else if let Some(load) = Load::decode(op) {
+                    } else if kind & class::LOAD != 0
+                        && let Some(load) = Load::decode(op)
+                    {
                         let value = if s.operand == 0 {
                             let base = s.slot.map_or(pc.wrapping_add(4), |v| v.wrapping_add(2));
                             let operand = load.address(&s.regs, s.word, base);
@@ -343,7 +349,7 @@ impl Sh7604 {
                         };
                         load.writeback(&mut s.regs, s.word, value);
                         s.regs.pc = s.slot.take().unwrap_or(pc.wrapping_add(2));
-                    } else if store(op) {
+                    } else if kind & class::STORE != 0 {
                         if s.operand == 0 {
                             let operand = s.regs.store_operand(op, s.word);
                             let Some(value) = p.immediate_sdram(port, operand, s.now) else {
@@ -380,7 +386,7 @@ impl Sh7604 {
                             }
                         }
                     }
-                    s.irq_defer = system_transfer(op);
+                    s.irq_defer = kind & class::SYSTEM_TRANSFER != 0;
                     s.retired = s.retired.wrapping_add(1);
                     if P::OBSERVED {
                         port.retired(s.now);
