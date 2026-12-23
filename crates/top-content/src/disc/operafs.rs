@@ -202,7 +202,7 @@
 //!    components. Implement from this spec and project tests. No program
 //!    was run against a BIOS, disc image or hardware. \[1]\[2]\[3]\[4]\[7]
 //!
-//! 7. **The label is also a file** (`high`, retail disc). The root of
+//! 7. **The label is also a file** (`high`, retail discs). Each root in
 //!    \[8] ends with a file named `Disc label`, type tag `*lbl`, 0x84 bytes
 //!    in one block, whose two copies start at volume blocks 0 and 225: the
 //!    primary label and its first backup. Block 0 is therefore a valid
@@ -238,9 +238,11 @@
 //!    §14 (Mode 1 payload), §§20–22 (track positions).
 //! 7. trapexit, [3dt filesystem survey](https://github.com/trapexit/3dt/blob/165693605f3c49af7ad44c05237b875bc7e11c57/docs/filesystem.md),
 //!    `docs/filesystem.md:45-94` (documentation read only).
-//! 8. Root directory read from a retail disc, "Pretty Soldier `SailorMoon` S
-//!    (Japan)": CHD SHA-1 06054a2a31eb20e488c4c9fbf933d29650aa8244, one
-//!    Mode 1 track of 291,992 frames, entry at offset 0x390 of the root block.
+//! 8. Root directories read from retail discs, by CHD SHA-1:
+//!    06054a2a31eb20e488c4c9fbf933d29650aa8244 ("Pretty Soldier `SailorMoon`
+//!    S (Japan)", entry at offset 0x390 of the root block) and
+//!    8ef8e70e98f283c4a0dee069339c94a642f5e2c7 ("Road & Track Presents - The
+//!    Need for Speed (USA, Europe)", offset 0x2c0).
 //!
 //! [U-1068]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1068-operafs-interleaving-and-cache.md
 //! [U-1069]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1069-operafs-label-and-directory-recovery.md
