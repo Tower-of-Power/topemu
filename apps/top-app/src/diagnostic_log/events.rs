@@ -139,6 +139,8 @@ impl Writer {
             } => {
                 self.health(speed, p50.zip(p99), &audio, drive);
             }
+            Entry::Rewind(activity) => self.detail(format_args!("{activity}")),
+            Entry::Pictures(activity) => self.detail(format_args!("{activity}")),
         }
     }
 

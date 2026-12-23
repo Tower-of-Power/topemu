@@ -473,6 +473,27 @@ impl Arm60 {
         }
     }
 
+    /// Address of the instruction in progress at any cut, or of the next one
+    /// between instructions. A branch is in progress until its refill ends.
+    /// From the start of an exception entry, this is the handler's vector.
+    /// `None` while reset is held.
+    ///
+    /// # Panics
+    /// Never panics by construction: register 15 is in the fixed register array.
+    #[inline]
+    #[must_use]
+    pub const fn current_pc(&self) -> Option<u32> {
+        match (self.s.stage, self.s.refill) {
+            (Stage::Boundary, _) => Some(self.pc(self.s.r[15].wrapping_sub(8))),
+            (Stage::RefillFirst | Stage::RefillSecond, Refill::Initial | Refill::Handler) => {
+                Some(self.s.refill_pc)
+            }
+            (Stage::ExceptionLead, _) => Some(self.s.exception.vector()),
+            (Stage::ResetHeld, _) => None,
+            _ => Some(self.s.insn_pc),
+        }
+    }
+
     /// Return the prefetched instruction at a synchronous boundary.
     ///
     /// # Panics
