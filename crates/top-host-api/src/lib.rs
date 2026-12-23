@@ -28,6 +28,8 @@ pub mod a8;
 /// Registered SVP clock enhancement, shared by session and host settings.
 pub const SVP_CLOCK_KEY: &str = "HACK-0021";
 pub const X32_FAST_CARTRIDGE_ROM_KEY: &str = "HACK-0027";
+/// Construction-time execution profile for the Jaguar.
+pub const JAG_EXECUTION_PROFILE_KEY: &str = "jag_execution_profile";
 
 pub const ENHANCED_PSG_KEY: &str = "sms_enhanced_psg";
 pub const ENHANCED_PSG_LABEL: &str = "Enhanced PSG (Enhancement)";

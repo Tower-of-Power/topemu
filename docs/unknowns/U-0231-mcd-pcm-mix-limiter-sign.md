@@ -34,4 +34,4 @@ Capture the DAC serial stream, with LRCLK, for `$01` and `$81` at ENV=31 and PAN
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-audio/src/rf5c164.rs`.

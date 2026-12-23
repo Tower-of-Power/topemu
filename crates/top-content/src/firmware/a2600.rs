@@ -7,9 +7,9 @@
 //! console takes the NTSC image. No PAL digest is verified yet (U-1446), so a
 //! PAL or SECAM console reports the firmware as unqualified rather than
 //! accepting an image it cannot check.
-use super::{open_image, read_image};
+use super::images;
 use sha1::{Digest, Sha1};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use top_core::a2600::VideoStandard;
 
 pub const BIOS_LEN: usize = 2048;
@@ -112,12 +112,23 @@ pub fn resolve(region: Region, bytes: Option<&[u8]>) -> Result<Entry, Diagnostic
 /// # Errors
 /// Reports filesystem failures. A wrong-size or unrecognized file is `None`.
 pub fn inspect(path: &Path) -> std::io::Result<Option<Entry>> {
-    let file = open_image(path)?;
-    if file.metadata()?.len() != BIOS_LEN as u64 {
+    let file = images::open(path)?;
+    if file.size() != BIOS_LEN as u64 {
         return Ok(None);
     }
-    let bytes = read_image(file, BIOS_LEN as u64)?;
+    let bytes = images::read_exact(file, BIOS_LEN as u64)?;
     Ok(identify(&bytes).ok())
+}
+
+/// The catalogued images of the BIOS folder and its ZIP archives, loose files
+/// first ([`images::visit`]).
+#[must_use]
+pub fn scan(folder: &Path) -> Vec<(Entry, PathBuf)> {
+    images::scan(
+        folder,
+        |len| len == BIOS_LEN as u64,
+        |bytes| identify(bytes).ok(),
+    )
 }
 
 #[cfg(test)]
