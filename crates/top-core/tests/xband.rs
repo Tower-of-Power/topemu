@@ -221,7 +221,13 @@ fn xband_authored_game_file_and_boot_picture() {
         format!("picture {}", picture.row()),
         format!("last field codes {}", picture.codes.len()),
     ];
-    let expected = ["unpinned"];
+    let expected = [
+        "saves modem=65536 game=16",
+        "identity 9c213e704648fdcecbb6a1567b05ce9c",
+        "file 03229ca5f82a5908",
+        "picture aebccb01febb8c91/aebccb01febb8c91",
+        "last field codes 2",
+    ];
     assert!(
         rows.iter().eq(&expected),
         "witness moved, actual rows:\n{}",

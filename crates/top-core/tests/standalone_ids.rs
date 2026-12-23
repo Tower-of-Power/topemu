@@ -611,7 +611,14 @@ fn mld_authored_tables_files_and_probes() {
         System::power_on_authored_pac(disc_boot(cd_bios(&code)), INSTANCE, Vec::new(), None)
             .unwrap()
     };
-    assert_rows(&pac_rows(make, 0b1001), &["unpinned"]);
+    assert_rows(
+        &pac_rows(make, 0b1001),
+        &[
+            "Fast table=0cb0cf9edb6a1c68 identity=d858f0704b6211dd641fe81e83edc05c trace=61bac23be3b31a4c file=e97093ec821aaee2",
+            "Exact table=84cb618c5e940aab identity=d858f0704b6211dd641fe81e83edc05c trace=61bac23be3b31a4c file=e97093ec821aaee2",
+            "Audit table=f2febc0192369782 identity=d858f0704b6211dd641fe81e83edc05c trace=80cc66b77184875a file=e97093ec821aaee2",
+        ],
+    );
 }
 
 /// The Sega PAC board under the owner's USA 1.04 firmware, looked up by hash.
@@ -632,7 +639,31 @@ fn mld_tables_files_and_probes() {
             "Fast table=0cb0cf9edb6a1c68 identity=e268db78a608bf063205d727c0fdfaad trace=ede75a15fd72f11e file=58a6fc748fbb1b8b",
             "Exact table=84cb618c5e940aab identity=e268db78a608bf063205d727c0fdfaad trace=ede75a15fd72f11e file=58a6fc748fbb1b8b",
             "Audit table=f2febc0192369782 identity=e268db78a608bf063205d727c0fdfaad trace=4876110ca01c5246 file=58a6fc748fbb1b8b",
-            "unpinned",
+            "epoch 28",
+            r"\x00\x00\x00\x00 IDEN v1 8ae3df273dc6da27",
+            r"\x00\x00\x00\x00 MD   v4 4414688812112d4a",
+            r"\x00\x00\x00\x01 M68K v4 686ee6c06b079e5d",
+            r"\x00\x00\x00\x02 Z80  v4 5157b522a061be0a",
+            "CLK  MACH v6 02cc121c1ffc6a56",
+            "CART CART v4 0d7524667befc4cb",
+            "FM   OPN2 v2 8c94822369a190d0",
+            "IO   MDIO v2 eb015abe15632681",
+            "PSG  PSG  v2 65abc99ca622ca43",
+            "VDP  VDP  v5 a8bba79859fda54a",
+            "CSUB M68K v4 686ee6c06b079e5d",
+            "MCD  MCD  v18 e636d7fac62ae76a",
+            "MLD  MLD  v3 61f04fb70078f3ac",
+            r"\x00\x00\x00\x00 MEM\x01 v1 21571fce91f84b09",
+            r"\x00\x00\x00\x00 MEM\x02 v1 21571fce91f84b09",
+            r"VDP  MEM\x01 v1 21571fce91f84b09",
+            r"VDP  MEM\x02 v1 21571fce91f84b09",
+            r"VDP  MEM\x03 v1 21571fce91f84b09",
+            r"scd  MEM\x01 v1 21571fce91f84b09",
+            r"scd  MEM\x02 v1 21571fce91f84b09",
+            r"scd  MEM\x03 v1 21571fce91f84b09",
+            r"scd  MEM\x04 v1 21571fce91f84b09",
+            r"scd  MEM\x05 v1 21571fce91f84b09",
+            r"\x00\x00\x00\x00 END  v1 f697682f0ad8fd7b",
         ],
     );
 }

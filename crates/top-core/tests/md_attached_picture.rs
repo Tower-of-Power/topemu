@@ -94,7 +94,16 @@ fn idle_32x_keeps_the_console_picture() {
             rows.push(format!("{name}, {machine}: {}", picture.row()));
         }
     }
-    let expected = ["unpinned"];
+    let expected = [
+        "index 0, console Play: d10f6abc055b905f/d10f6abc055b905f",
+        "index 0, console Exact: d10f6abc055b905f/d10f6abc055b905f",
+        "index 0, 32X Play: b0c0d43bbd6fa9af/d10f6abc055b905f",
+        "index 0, 32X Exact: b0c0d43bbd6fa9af/d10f6abc055b905f",
+        "index 1, console Play: da9ae0bc40a6a0c6/da9ae0bc40a6a0c6",
+        "index 1, console Exact: da9ae0bc40a6a0c6/da9ae0bc40a6a0c6",
+        "index 1, 32X Play: 45fb2cf6c127a2d8/da9ae0bc40a6a0c6",
+        "index 1, 32X Exact: 45fb2cf6c127a2d8/da9ae0bc40a6a0c6",
+    ];
     assert!(
         rows.iter().eq(&expected),
         "witness moved, actual rows:\n{}",
