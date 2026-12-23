@@ -163,6 +163,24 @@ fn step_to(system: &mut System<Gba>, to: GbaCut, out: &mut Output) {
     pass.commit(to.into());
 }
 
+/// Run both forms to the same random cuts, at most `gap` cycles apart.
+fn compare(quiet: &mut System<Gba>, single: &mut System<Gba>, seed: u32, until: u64, gap: u32) {
+    let mut random = Random(seed);
+    let (mut fast, mut slow) = (Output::default(), Output::default());
+    let mut cycle = 0;
+    while cycle < until {
+        cycle += 1 + u64::from(random.next() % gap);
+        let to = GbaCut::new(cut(cycle).edge() + u64::from(random.next() % 3));
+        while quiet.gba_cut() < to {
+            let field = quiet.gba_field();
+            quiet.run_gba_field_prefix(field, to, &mut fast).unwrap();
+        }
+        step_to(single, to, &mut slow);
+        assert!(state(quiet) == state(single), "{seed}: {cycle}");
+    }
+    assert!(fast == slow, "{seed}");
+}
+
 #[test]
 fn quiet_stretches_match_single_steps() {
     for seed in 1..=6_u32 {
@@ -176,19 +194,62 @@ fn quiet_stretches_match_single_steps() {
             system
         };
         let (mut quiet, mut single) = (mounted(), mounted());
-        let mut random = Random(seed);
-        let (mut fast, mut slow) = (Output::default(), Output::default());
-        let mut cycle = 0;
-        while cycle < 24_000 {
-            cycle += 1 + u64::from(random.next() % 3000);
-            let to = GbaCut::new(cut(cycle).edge() + u64::from(random.next() % 3));
-            while quiet.gba_cut() < to {
-                let field = quiet.gba_field();
-                quiet.run_gba_field_prefix(field, to, &mut fast).unwrap();
-            }
-            step_to(&mut single, to, &mut slow);
-            assert!(state(&mut quiet) == state(&mut single), "{seed}: {cycle}");
+        compare(&mut quiet, &mut single, seed, 24_000, 3000);
+    }
+}
+
+/// An endless Thumb loop of register work, multiplies, IWRAM and literal
+/// accesses and short branches, so that the opcode stream saturates, is taken
+/// in flight, skipped into and dropped.
+fn thumb_program(seed: u32) -> Vec<u16> {
+    let mut random = Random(seed);
+    // MOV r5, #3; LSL r5, r5, #24.
+    let mut code = vec![0x2503, 0x062d];
+    while code.len() < 160 {
+        let word = random.pick(&[
+            0x3301, // ADD r3, #1
+            0x43db, // MVN r3, r3
+            0x40a3, // LSL r3, r4
+            0x435c, // MUL r4, r3
+            0x435c, 0x682b, // LDR r3, [r5]
+            0x606b, // STR r3, [r5, #4]
+            0xcd0c, // LDMIA r5!, {r2, r3}
+            0x4b02, // LDR r3, [PC, #8]
+            0xe000, // B over the next opcode
+            0xe002, // B over three opcodes
+        ]);
+        code.push((word & 0xffff) as u16);
+        if word == 0xcd0c {
+            code.push(0x3d08);
         }
-        assert!(fast == slow, "{seed}");
+    }
+    // Room for the longest branch, then B to the third opcode.
+    code.extend([0x46c0; 4]);
+    let back = 2_i32 - (i32::try_from(code.len()).unwrap() + 2);
+    code.push(0xe000 | u16::try_from(back & 0x7ff).unwrap());
+    code.extend([0x46c0; 16]);
+    code
+}
+
+/// Cuts every few cycles land inside the prefetch of each opcode.
+#[test]
+fn prefetch_bursts_match_single_steps() {
+    // Prefetch with each speed of the first window, and without.
+    for (nth, waitcnt) in [0x4000, 0x4014, 0x4008, 0x4317, 0x0014]
+        .into_iter()
+        .enumerate()
+    {
+        let seed = 0x1905 + u32::try_from(nth).unwrap();
+        let mounted = |program: &[u16], thumb| {
+            let mut system = rom_cpu(program, thumb, true);
+            setup(&mut system, |m| m.board.waitcnt = waitcnt);
+            system
+        };
+        let thumb = thumb_program(seed);
+        let arm = program(seed, &[0x204]);
+        for (code, is_thumb) in [(&thumb, true), (&arm, false)] {
+            let (mut quiet, mut single) = (mounted(code, is_thumb), mounted(code, is_thumb));
+            compare(&mut quiet, &mut single, seed, 6_000, 40);
+        }
     }
 }

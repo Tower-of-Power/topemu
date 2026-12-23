@@ -379,6 +379,10 @@ pub struct Cartridge {
 /// Lowest window offset that any EEPROM wiring decodes.
 const EEPROM_FIRST: u32 = 0x0100_0000;
 
+/// The window offsets of the GPIO registers.
+const GPIO_FIRST: u32 = 0xc4;
+const GPIO_END: u32 = 0xca;
+
 /// Byte offset in a wait-state window of a latched halfword address.
 const fn bus_offset(halfword_addr: u32) -> u32 {
     (halfword_addr << 1) & WINDOW_MASK
@@ -700,6 +704,26 @@ impl Cartridge {
         let index = (offset & self.mask) as usize;
         let pair = self.rom.get(index..index + 2)?;
         Some(u16::from_le_bytes([pair[0], pair[1]]))
+    }
+
+    /// `len` bytes from the even window offset `offset`, if [`Self::plain_read`]
+    /// answers every halfword of them.
+    #[must_use]
+    pub fn plain_run(&self, offset: u32, len: u32) -> Option<&[u8]> {
+        let end = offset.checked_add(len)?;
+        if self.reader.is_some()
+            || self.video_pak.is_some()
+            || !self.rom_overlay.is_empty()
+            || self.scalars.deadline().is_some()
+            || self.wiring.gpio.is_some() && offset < GPIO_END && end > GPIO_FIRST
+            || end > EEPROM_FIRST && self.eeprom_selected(end - 1)
+        {
+            return None;
+        }
+        // A mirror repeats a power of two, so a run past its end is not
+        // contiguous and has no slice.
+        let index = (offset & self.mask) as usize;
+        self.rom.get(index..index + len as usize)
     }
 
     /// ROM data, or the address pattern where no chip drives the bus.

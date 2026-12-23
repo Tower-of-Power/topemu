@@ -401,7 +401,8 @@ struct MemoryPort<'a> {
     result: Option<(u32, Cycle)>,
     /// Collects overwritten RAM for a seat that may have to fall back.
     undo: Option<&'a mut Vec<Overwritten>>,
-    /// The last cycle whose prefetch clock has run.
+    /// The last cycle whose prefetch clock has run. It may lie behind the CPU
+    /// until [`Self::prefetch_to`].
     prefetched: u64,
     power: Power,
     console: GbaConsole,
@@ -415,8 +416,31 @@ struct MemoryPort<'a> {
 }
 
 impl MemoryPort<'_> {
+    /// Bring the prefetch stream to `cycle`. Nothing but a Game Pak access
+    /// reads it or moves it otherwise, so other accesses leave it behind.
+    #[inline]
     fn prefetch_to(&mut self, cycle: u64) {
+        if self.prefetched >= cycle {
+            return;
+        }
         let enabled = self.board.waitcnt & WAIT_PREFETCH != 0;
+        let (board, cart) = (&mut *self.board, &*self.cart);
+        let clocks = cycle - self.prefetched;
+        if board
+            .prefetch
+            .advance(clocks, enabled, &mut board.pak_latch, |addr, len| {
+                cart.plain_run(addr, len)
+            })
+        {
+            self.prefetched = cycle;
+        } else {
+            self.prefetch_step_to(cycle, enabled);
+        }
+    }
+
+    /// [`Self::prefetch_to`] for a cartridge that has to see each read.
+    #[cold]
+    fn prefetch_step_to(&mut self, cycle: u64, enabled: bool) {
         while self.prefetched < cycle {
             let stream = &mut self.board.prefetch;
             let idle = stream.countdown();
@@ -501,6 +525,7 @@ impl MemoryPort<'_> {
         let (size, addr) = (req.size, aligned(req.addr, req.size));
         let (clocks, data) = match Region::at(req.addr, self.board.wram) {
             Region::Rom(window) if req.kind == CycleKind::Fetch => 'fetch: {
+                self.prefetch_to(at);
                 let Some(clocks) = self.board.prefetch.wait(addr, size) else {
                     break 'fetch self.fetch_rom(req, window, at)?;
                 };
@@ -617,7 +642,6 @@ impl MemoryPort<'_> {
 impl Bus for MemoryPort<'_> {
     fn cycle(&mut self, req: &CycleReq) -> Access {
         let at = req.request.edge;
-        self.prefetch_to(at);
         if self.direct {
             if let Some(cycle) = self.shortcut(req, at) {
                 return Access::Done(cycle);
@@ -625,6 +649,7 @@ impl Bus for MemoryPort<'_> {
             self.direct = false;
             return Access::Posted;
         }
+        self.prefetch_to(at);
         let context = self.board.context;
         let tx = self
             .board

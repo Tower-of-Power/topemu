@@ -1091,3 +1091,50 @@ fn boards_without_devices_ignore_samples_and_the_motor_pin() {
     write(&mut cart, DIRECTION, 0xf);
     assert_eq!(write(&mut cart, DATA, 8).rumble, None);
 }
+
+/// A run is the plain reads of its halfwords, and is refused where one of
+/// them is.
+#[test]
+fn plain_runs_are_plain_reads() {
+    let rom: Vec<u8> = (0..0x200_u32)
+        .map(|at| (at * 7 / 2).to_le_bytes()[0])
+        .collect();
+    let mirrored = CartWiring {
+        mirroring: true,
+        ..PLAIN
+    };
+    for wiring in [PLAIN, RTC_BOARD, mirrored, board(SaveHardware::Eeprom512B)] {
+        let cart = mount(rom.clone(), wiring);
+        for base in [0, 0x1f0, 0x200, 0x00ff_fff0, 0x0100_0000, 0x01ff_fff0] {
+            for (first, count) in (0..0x100).flat_map(|at| (1..=8).map(move |n| (at, n))) {
+                let offset = base + 2 * first;
+                if offset >= 0x0200_0000 {
+                    continue;
+                }
+                let reads: Option<Vec<u8>> = (0..count)
+                    .map(|nth| cart.plain_read((offset >> 1) + nth))
+                    .collect::<Option<Vec<u16>>>()
+                    .map(|halves| halves.iter().flat_map(|half| half.to_le_bytes()).collect());
+                let run = cart.plain_run(offset, 2 * count);
+                let wraps = wiring.mirroring && (offset & 0x1ff) + 2 * count > 0x200;
+                if wraps || offset + 2 * count > 0x0200_0000 {
+                    assert_eq!(run, None, "{offset:#x} {count}");
+                } else {
+                    assert_eq!(run, reads.as_deref(), "{offset:#x} {count}");
+                }
+            }
+        }
+    }
+    let mut cart = mount(rom, PLAIN);
+    assert!(cart.plain_run(0, 4).is_some());
+    cart.install_overlay(
+        [RawPatch {
+            kind: top_cheats::gba::Target::Rom,
+            address: 0x0800_0100,
+            width: top_cheats::gba::Width::Byte,
+            value: 1,
+        }]
+        .into_iter(),
+    );
+    assert_eq!(cart.plain_run(0, 4), None);
+}
