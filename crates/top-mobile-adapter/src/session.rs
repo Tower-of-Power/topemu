@@ -361,7 +361,7 @@ impl MobileAdapter {
             return Outcome::Fail(2);
         };
         let (start, length) = (usize::from(offset), usize::from(length));
-        match self.memory.get(start..start + length) {
+        match self.memory.as_slice().get(start..start + length) {
             Some(bytes) if length <= MEMORY_ACCESS => {
                 out[0] = offset;
                 out[1..=length].copy_from_slice(bytes);
