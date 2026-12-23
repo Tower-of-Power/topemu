@@ -160,6 +160,7 @@ mod board;
 mod cart_envelope;
 mod eeprom;
 mod flash;
+pub mod gamedrive;
 pub mod gb;
 pub mod gba;
 #[cfg(feature = "identify")]

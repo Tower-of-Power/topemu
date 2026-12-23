@@ -36,5 +36,7 @@ with bus captures of autoselect, CFI query and the bank-select sequence.
 ## Current implementation choice
 
 The generic NOR model takes a concrete descriptor. The `FL` declaration
-on its own returns `NeedsProfile`. The generic chip erase modeling choice
+on its own loads with saves disabled. The Cartridge board menu offers a flash
+save for it, with the data-sheet values of the `S29GL064N` model 04, which is the
+part Genesis Plus GX uses for every such header. The generic chip erase modeling choice
 is recorded in [U-0163](U-0163-md-everdrive-model-firmware-map.md).

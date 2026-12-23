@@ -1,7 +1,7 @@
-behaviour_rev 1 0eaf0d99b49d91ef Cpu::leap now also serves uncached fetches and an armed address trap, and still reaches the states of Cpu::advance.
+behaviour_rev 1 34f64a4890318cdb The power-on state is written out field by field. Every value is the same.
 Decode 1 Short,Long,Illegal
 Execute 1 Clock,Commit,Exception,Abort,Bus,String,Maintenance ca2b4b6d185a00df load_system only became visible to the debugger register edit.
-Transfer 1 Clock,Request,Grant,Complete,NextBeat 86a92b346df9213b cpu.rs only gained debugger register edits, which restart an uncommitted instruction from decode, and read-only queries.
-String 1 Clock,Read,Write,Progress,Commit,Abort
-Cache 1 Hit,Refill,Bypass,Clear,Dump,Restore a166477624c61c3e Only read-only occupancy and displacement counters for the debugger, and their test, were added.
-Exception 1 Regular,Duplex,Fatal,Interrupt,Nmi,Reset bd3d2d040b866961 cpu.rs only gained debugger register edits, which restart an uncommitted instruction from decode, and read-only queries.
+Transfer 1 Clock,Request,Grant,Complete,NextBeat dbda594002bebe69 The power-on state is written out field by field. Every value is the same.
+String 1 Clock,Read,Write,Progress,Commit,Abort 64b758e5a9384bc6 The power-on state is written out field by field. Every value is the same.
+Cache 1 Hit,Refill,Bypass,Clear,Dump,Restore 169e74ca4408f46a The power-on state is written out field by field. Every value is the same.
+Exception 1 Regular,Duplex,Fatal,Interrupt,Nmi,Reset 10a5ae2aba301eab The power-on state is written out field by field. Every value is the same.

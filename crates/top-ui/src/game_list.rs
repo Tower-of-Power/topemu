@@ -22,7 +22,9 @@ pub use media::{
     BackdropChoice, ImageVariant, MediaEffect, MediaGame, MediaKey, MediaPlan, MediaRequest,
     MediaSlot,
 };
-pub use sidebar::{SidebarData, SidebarFacts, SidebarSlot};
+pub use sidebar::{
+    AddedPack, RefusedPack, SidebarData, SidebarFacts, SidebarSlot, SidebarVariant, VariantLink,
+};
 pub use soundtrack::{
     AudioTrack, NOW_PLAYING_HEIGHT, SECTORS_PER_SECOND, Soundtrack, SoundtrackCommand, Transport,
     album_time, track_time,
@@ -182,6 +184,12 @@ impl Game {
 pub enum GameListCommand {
     FindHacks(GameId),
     FindHack(GameId, usize),
+    /// Start an entry of [`SidebarFacts::variants`].
+    PlayVariant(GameId, usize),
+    /// Choose a pack outside the Packs folder for this game.
+    AddPack(GameId),
+    /// Forget an entry of [`SidebarFacts::added_packs`].
+    RemovePack(GameId, usize),
     /// Choose a local patch file for this game.
     ApplyPatchFile(GameId),
     GameSettings(GameId),

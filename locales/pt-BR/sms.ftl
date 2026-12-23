@@ -31,3 +31,7 @@ debug-sms-fault-prompt = Me ajude a encontrar a causa deste resultado no Master 
 debug-sms-fault-spacing = Dados enviados rápido demais ao VDP
 # Context: Master System Guest faults panel, description (also in the copied prompt): $line is a picture line; the other values are CPU cycle counts, with $bound the minimum Sega documents. VDP is the video chip. Room: a paragraph.
 debug-sms-fault-spacing-text = Na linha { $line } da imagem, o Z80 usou de novo a porta de dados do VDP depois de { $measured } ciclos. A Sega documenta um mínimo de { $bound } enquanto a imagem é desenhada. Menor intervalo visto: { $worst }. O hardware real pode perder os dados. Transfira no apagamento vertical ou deixe o laço mais lento.
+# Context: Master System Guest faults panel, title: the game changed colours while the picture was drawn. Room: ~48 characters.
+debug-sms-fault-palette = Paleta alterada dentro da imagem
+# Context: Master System Guest faults panel, description (also in the copied prompt): $line and $column are the position in the picture. Room: a paragraph.
+debug-sms-fault-palette-text = Na linha { $line } da imagem, perto do pixel { $column }, o Z80 escreveu na memória de cores. O manual do Game Gear da Sega diz que escrever na paleta enquanto a imagem é desenhada causa cintilação. A cor é armazenada. Escreva na paleta durante o apagamento vertical ou horizontal.

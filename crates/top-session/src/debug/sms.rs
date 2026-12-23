@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::PaletteEdit;
-use super::sms_faults::{Anchor, Spacing};
+use super::sms_faults::{Anchor, PALETTE_CODE, Spacing};
 use super::{
     DEBUG_PAUSE, FIELD_PAUSE, PauseHandle, VDP, Z80, Z80_SPACE, field_stop, z80_registers,
 };
@@ -223,6 +223,7 @@ impl SmsDebugger {
                 command: vdp
                     .second_command_byte
                     .then_some(vdp.address.to_le_bytes()[0]),
+                palette: vdp.code == PALETTE_CODE,
             });
         }
     }

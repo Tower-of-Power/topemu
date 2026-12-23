@@ -34,7 +34,6 @@ pub mod mdcd;
 pub mod meganet;
 pub mod megasd;
 pub mod mld;
-pub mod movie;
 pub mod nes;
 pub mod ngp_desktop;
 pub mod ngp_store;

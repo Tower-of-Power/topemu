@@ -22,17 +22,22 @@ pub struct FoundPack {
 }
 
 impl FoundPack {
-    /// Whether this is an overlay of a cartridge that lists this image.
+    /// Whether this is an overlay of a cartridge.
     #[must_use]
-    pub fn overlays_rom(&self, sha1: &[u8; 20]) -> bool {
+    pub const fn is_rom_overlay(&self) -> bool {
         matches!(
             self.manifest.body,
             Body::Overlay(Overlay::Bytes { .. } | Overlay::Patch { .. })
-        ) && self
-            .manifest
-            .games
-            .iter()
-            .any(|game| matches!(&game.identity, GameIdentity::RomSha1(listed) if listed == sha1))
+        )
+    }
+
+    /// Whether this is an overlay of a cartridge that lists this image.
+    #[must_use]
+    pub fn overlays_rom(&self, sha1: &[u8; 20]) -> bool {
+        self.is_rom_overlay()
+            && self.manifest.games.iter().any(
+                |game| matches!(&game.identity, GameIdentity::RomSha1(listed) if listed == sha1),
+            )
     }
 }
 
@@ -42,6 +47,23 @@ pub struct PackScan {
     pub packs: Vec<FoundPack>,
     /// Packs that cannot be used, and why.
     pub refused: Vec<(PathBuf, Vec<PackError>)>,
+}
+
+impl PackScan {
+    /// Add a pack that lies elsewhere. What holds no pack is refused.
+    pub fn include(&mut self, path: PathBuf) {
+        let known = self.packs.iter().map(|pack| &pack.path);
+        if known
+            .chain(self.refused.iter().map(|(path, _)| path))
+            .any(|known| *known == path)
+        {
+            return;
+        }
+        match open(path) {
+            Ok(pack) => self.packs.push(pack),
+            Err(refused) => self.refused.push(refused),
+        }
+    }
 }
 
 /// Find every pack in `root`, to a depth of three folders. A name that begins
@@ -96,13 +118,20 @@ fn holds_manifest(folder: &Path) -> bool {
     })
 }
 
-fn add(path: PathBuf, found: &mut PackScan) {
+fn open(path: PathBuf) -> Result<FoundPack, (PathBuf, Vec<PackError>)> {
     match Pack::open(&path) {
-        Ok(pack) => found.packs.push(FoundPack {
+        Ok(pack) => Ok(FoundPack {
             manifest: pack.manifest().clone(),
             path,
         }),
-        Err(errors) => {
+        Err(errors) => Err((path, errors)),
+    }
+}
+
+fn add(path: PathBuf, found: &mut PackScan) {
+    match open(path) {
+        Ok(pack) => found.packs.push(pack),
+        Err((path, errors)) => {
             let no_pack = errors
                 .iter()
                 .all(|error| matches!(error.problem, Problem::NoManifest { found: None }));

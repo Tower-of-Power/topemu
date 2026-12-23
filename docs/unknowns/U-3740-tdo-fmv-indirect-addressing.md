@@ -23,7 +23,7 @@ mapping stops the device at its first step.
 
 ## What the references say
 
-- Survey in `crates/top-core/src/tdo/pbus.rs` §8 (`official (vendor source)`): names the ports and
+- Survey in `crates/top-machine-tdo/src/pbus.rs` §8 (`official (vendor source)`): names the ports and
   says `VIDREG` reaches CL450 registers or the low DRAM port. It gives no address layout.
 - CL450 manual §4.1, table 4-1 (`official`): the chip decodes bits 20:19 of a byte address and
   registers use bits 7:1.

@@ -769,6 +769,17 @@ pub(crate) struct Inspected {
     disc: Option<ResidentDisc>,
 }
 
+impl Inspected {
+    /// A disc that is open already and need not match the file at `image`.
+    pub(crate) fn opened(image: &Path, disc: ResidentDisc) -> Result<Self, top_content::DiscError> {
+        Ok(Self {
+            image: image.to_owned(),
+            evidence: top_content::identify_disc(Some(&disc))?,
+            disc: Some(disc),
+        })
+    }
+}
+
 pub(crate) fn inspect(
     path: &Path,
     options: &ImportOptions<'_>,

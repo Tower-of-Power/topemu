@@ -4,7 +4,7 @@ component: "GameDrive GDBIOS files"
 question: "Which negative values do the GDBIOS file functions return, how do they treat short reads and paths, and which layout do the date and time words have?"
 impact: low
 impact_note: "file functions of a TopEmu block"
-filed_from: "[GameDrive](../specs/jag/gamedrive.md) (issue #797)"
+filed_from: "[GameDrive](../../crates/top-cart/src/gamedrive.rs) (issue #797)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3775 — GameDrive file results and formats

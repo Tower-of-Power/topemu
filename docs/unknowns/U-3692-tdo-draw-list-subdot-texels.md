@@ -12,7 +12,7 @@ filed_from: "[ADR-0044](../adr/0044-draw-list-enhancement-contract.md) (issue #9
 ## Question
 
 The first producer taps the CEL engine where the board commits a bus beat
-(`crates/top-core/src/tdo/machine.rs`, `commit_cel_beat`). A source texel
+(`crates/top-machine-tdo/src/machine.rs`, `commit_cel_beat`). A source texel
 whose projected quad covers no top-left dot sample writes nothing, so it
 commits no beat and the tap never sees it. The engine skips it inside
 `Madam::begin_sample_quad` (`crates/top-madam/src/cel.rs`).

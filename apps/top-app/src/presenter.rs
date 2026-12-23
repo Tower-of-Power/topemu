@@ -146,6 +146,17 @@ pub(crate) struct Presenter<B> {
     clean_ui: Option<(Vec<top_ui::ClippedPrimitive>, f32, Option<Rect>)>,
     size: [u32; 2],
     pub shader: Option<Box<dyn ShaderChain>>,
+    /// The refresh rate the display announces, while the picture is locked
+    /// to it. `None` on the timer: the cadence below is forgotten.
+    pub refresh_rate: Option<top_gfx::Ratio>,
+    /// The cadence of synchronized presentations, validated from the times
+    /// they came back on the runtime's clock (issue 1011).
+    refresh: top_gfx::RefreshPredictor,
+    /// Whether a validated estimate is sent to the runtime as the next
+    /// vblank, which turns its frame delay on. Off: no platform's phase
+    /// between a return and the display is measured yet
+    /// (`top_gfx::refresh`), so every pass keeps the fallback it had.
+    pub vblank_estimates: bool,
 }
 
 impl<B: GfxBackend> Presenter<B> {
@@ -181,6 +192,9 @@ impl<B: GfxBackend> Presenter<B> {
             clean_ui: None,
             size: [0; 2],
             shader: None,
+            refresh_rate: None,
+            refresh: top_gfx::RefreshPredictor::default(),
+            vblank_estimates: false,
         }
     }
 
@@ -416,10 +430,27 @@ impl<B: GfxBackend> Presenter<B> {
             } else {
                 "loading_ui_present"
             });
-        let mut feedback = self
-            .backend
-            .end_frame(frame, PresentRequest { vsync })
-            .map_err(DrawError::Surface)?;
+        let presented = self.backend.end_frame(frame, PresentRequest { vsync });
+        let returned_ns = clock.and_then(|clock| u64::try_from(clock.now().as_nanos()).ok());
+        // A cadence is kept only across synchronized presentations that
+        // came back, each with a time, a rate and a swap plan. Anything
+        // else (the timer, a lost surface, a backend that cannot say, no
+        // clock) forgets it.
+        match (
+            presented.is_ok() && vsync == Vsync::On,
+            returned_ns,
+            self.refresh_rate,
+            self.backend.synced_present(),
+        ) {
+            (true, Some(returned_ns), Some(rate), Some(plan)) => {
+                self.refresh.returned(returned_ns, rate, plan);
+            }
+            _ => self.refresh.reset(),
+        }
+        let mut feedback = presented.map_err(DrawError::Surface)?;
+        if self.vblank_estimates {
+            feedback.next_vblank_ns = self.vblank_estimate();
+        }
         drop(present_span);
         if game_frame {
             self.load_trace.presented(self.defer_load_finish);
@@ -435,6 +466,13 @@ impl<B: GfxBackend> Presenter<B> {
         self.timing.encode += encode;
         feedback.submitted_ns = submitted_ns;
         Ok(feedback)
+    }
+
+    /// The validated estimate of when the next field must be submitted, on
+    /// the runtime's clock. `None` on the timer and until the cadence of
+    /// synchronized presentations is proven (`top_gfx::refresh`).
+    pub fn vblank_estimate(&self) -> Option<u64> {
+        self.refresh.next_boundary_ns()
     }
 
     fn paint_ui(&mut self, frame: &mut top_gfx::FrameCtx, ui: UiFrame) -> Result<(), DrawError> {
@@ -710,6 +748,43 @@ pub(crate) fn shell_status<'a>(
         hosted_core: None,
         board: None,
         shader_off: None,
+    }
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::*;
+    use std::num::NonZeroU64;
+    use top_gfx::reference::Reference;
+
+    /// Issue 1011: a presenter that cannot say how it used the display
+    /// keeps the fallback. No estimate is made, and none reaches the
+    /// runtime even when estimates are turned on.
+    #[test]
+    fn a_backend_without_a_swap_plan_sends_no_vblank_estimate() {
+        let mut presenter = Presenter::new(Reference::default());
+        presenter.vblank_estimates = true;
+        presenter.refresh_rate = Some(top_gfx::Ratio {
+            numerator: 60,
+            denominator: NonZeroU64::MIN,
+        });
+        let mut bridge = top_ui::UiBridge::default();
+        let input = top_ui::UiInput {
+            size: [64, 64],
+            scale: 1.,
+            time: 0.,
+            focused: true,
+        };
+        for _ in 0..2 * top_gfx::refresh::WINDOW {
+            let frame = bridge.run(input, [], |ui| {
+                ui.label("Test");
+            });
+            let feedback = presenter
+                .draw([64, 64], None, frame, Vsync::Off, None, None)
+                .unwrap();
+            assert_eq!(feedback.next_vblank_ns, None);
+            assert_eq!(presenter.vblank_estimate(), None);
+        }
     }
 }
 

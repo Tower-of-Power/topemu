@@ -18,10 +18,6 @@ impl Tier2Board {
                     self.set_mirroring(hv(value & 0x80 == 0));
                 }
             }
-            77 if addr >= 0x8000 => {
-                regs.prg[0] = value & 15;
-                regs.chr[0] = value >> 4;
-            }
             148 if addr >= 0x8000 => {
                 regs.prg[0] = (value >> 3) & 1;
                 regs.chr[0] = value & 7;
@@ -161,16 +157,16 @@ impl Tier2Board {
                 prg16,
             ),
             79 | 87 | 113 | 140 | 148 | 184 => (bank, 32 * KIB),
-            77 => (bank, 32 * KIB),
             72 => (if upper { len / prg16 - 1 } else { bank }, prg16),
             86 => (bank, 32 * KIB),
+            137..=139 | 141 | 150 | 243 => (usize::from(regs.chr[5]), 32 * KIB),
             92 => (if upper { bank } else { 0 }, prg16),
+            36 | 132 | 136 => (bank, 32 * KIB),
+            172 | 173 => (0, 32 * KIB),
             13 => (0, 32 * KIB),
             89 => (if upper { len / prg16 - 1 } else { bank }, prg16),
             97 => (if upper { bank } else { len / prg16 - 1 }, prg16),
             185 => (0, 32 * KIB),
-            177 | 240 | 241 => (bank, 32 * KIB),
-            227 | 242 => return Some(self.address_latch_prg_offset(addr)),
             _ => (self.prg_8k_bank(usize::from((addr >> 13) & 3)), 8 * KIB),
         };
         Some((bank * bytes + (usize::from(addr) & (bytes - 1))) % len)
@@ -183,6 +179,7 @@ impl Tier2Board {
             118 | 119 => self.state.mmc3.prg_bank(slot, count),
             37 => self.multicart37_prg_bank(slot),
             47 => self.multicart47_prg_bank(slot),
+            74 | 114 | 115 | 189 | 192 => self.mmc3_clone_prg_bank(slot, count),
             32 if regs.mode != 0 && slot == 2 => usize::from(regs.prg[0]),
             32 if regs.mode != 0 && slot == 0 => count - 2,
             32 | 33 | 48 | 88 | 154 if slot == 2 => count - 2,
