@@ -294,6 +294,91 @@ fn mapper_206_fixed_windows_and_strict_decode() {
     assert!(!cart.irq_asserted());
 }
 
+/// Mapper 206 image with the first 32 KiB of PRG-ROM only.
+fn image_206_32k(submapper: u8) -> Vec<u8> {
+    let mut rom = image(206, submapper, true, 1);
+    rom[4] = 2;
+    drop(rom.drain(HEADER + 32 * 1024..HEADER + PRG));
+    rom
+}
+
+fn prg_pages(cart: &NesBoard) -> [CpuReadResult; 4] {
+    [0x8003, 0xa003, 0xc003, 0xe003].map(|addr| cart.peek_cpu(addr, 0))
+}
+
+#[test]
+fn mapper_206_submapper_1_does_not_bank_prg_rom() {
+    let direct = [0, 1, 2, 3].map(CpuReadResult::Driven);
+    let mut cart = board(&image_206_32k(1));
+    let mut banked = board(&image_206_32k(0));
+    assert_eq!(prg_pages(&cart), direct);
+    for (register, value) in [(6, 3), (7, 0), (2, 5), (0, 9)] {
+        for target in [&mut cart, &mut banked] {
+            write(target, 0x8000, register);
+            write(target, 0x8001, value);
+        }
+    }
+    assert_eq!(prg_pages(&cart), direct);
+    assert_eq!(prg_pages(&banked), [3, 0, 2, 3].map(CpuReadResult::Driven));
+    // Bits 7 and 6 of the select register do not exist on this chip.
+    write(&mut cart, 0x9ffe, 0xc6);
+    write(&mut cart, 0x9fff, 0xff);
+    assert_eq!(prg_pages(&cart), direct);
+    assert_eq!(cart.save_state().mmc3.banks[6], 0x0f);
+
+    // CHR banks, pads, RAM and IRQ are those of submapper 0.
+    assert_eq!(cart.peek_ppu(0x1000, &CIRAM), 5);
+    assert_eq!(cart.peek_ppu(0x0000, &CIRAM), 8);
+    assert_eq!(cart.peek_ppu(0x0400, &CIRAM), 9);
+    let state = cart.save_state();
+    for addr in [0xa000, 0xa001, 0xc000, 0xc001, 0xe001] {
+        write(&mut cart, addr, 1);
+    }
+    clock(&mut cart);
+    assert_eq!(cart.save_state(), state);
+    assert!(!cart.irq_asserted());
+    assert_eq!(cart.mirroring(), Mirroring::Vertical);
+    assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::OpenBus);
+
+    assert_ne!(cart.board_identity_bytes(), banked.board_identity_bytes());
+    let mut restored = board(&image_206_32k(1));
+    restored.load_state(&state).unwrap();
+    assert_eq!(restored.save_state(), state);
+    let mut invalid = state;
+    invalid.mmc3.irq_latch = 1;
+    assert_eq!(
+        restored.load_state(&invalid),
+        Err(StateError::InvalidScalar)
+    );
+}
+
+#[test]
+fn mapper_206_submapper_1_requires_32_kib_and_other_submappers_stay_refused() {
+    let load = |rom: &[u8]| loader::load(rom, &HardwareFields::default()).map(drop);
+    assert_eq!(
+        load(&image(206, 1, true, 0)),
+        Err(LoadError::Geometry(loader::GeometryError::PrgRom {
+            bytes: PRG
+        }))
+    );
+    let mut with_ram = image_206_32k(1);
+    with_ram[10] = 4; // 1 KiB, which only the mapper 4.1 chip has.
+    assert_eq!(
+        load(&with_ram),
+        Err(LoadError::Geometry(loader::GeometryError::PrgMemory {
+            ram: 1024,
+            nvram: 0
+        }))
+    );
+    assert_eq!(
+        load(&image_206_32k(2)),
+        Err(LoadError::UnsupportedSubmapper {
+            mapper: 206,
+            submapper: 2
+        })
+    );
+}
+
 #[test]
 fn mapper_4_refuses_unknown_submappers() {
     for submapper in [2, 5, 15] {

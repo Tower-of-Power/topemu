@@ -367,6 +367,229 @@ board_case!(
 );
 
 board_case!(
+    mapper_067_sunsoft3_bank_registers,
+    (67, 0, 8, 16, 0, 0),
+    |cart| {
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
+        assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::OpenBus);
+        // Data bits 7-6 have no CHR bank pin.
+        for (addr, value) in [
+            (0x8800, 0x03),
+            (0x9fff, 0xc5),
+            (0xa800, 0x3f),
+            (0xbfff, 0x51),
+        ] {
+            write(cart, addr, value);
+        }
+        write(cart, 0xf800, 0xf5);
+        write(cart, 0xe800, 0xfe);
+        // Acknowledge addresses (A11 low) and one below $8000 change no bank.
+        for addr in [0x8000, 0x97ff, 0xa000, 0xb7ff, 0xe000, 0xf7ff, 0x7800] {
+            write(cart, addr, 0);
+        }
+        for (addr, page) in [
+            (0x0000, 6),
+            (0x0400, 7),
+            (0x0800, 10),
+            (0x0c00, 11),
+            (0x1000, 126),
+            (0x1400, 127),
+            (0x1800, 34),
+            (0x1c00, 35),
+        ] {
+            assert_eq!(cart.peek_ppu(addr, &CIRAM), page);
+        }
+        assert_prg(cart, 0x8001, 10);
+        assert_prg(cart, 0xa001, 11);
+        assert_prg(cart, 0xc001, 14);
+        assert_prg(cart, 0xe001, 15);
+        assert_eq!(cart.mirroring(), Mirroring::OneScreenLow);
+        for (value, mirroring) in [
+            (0, Mirroring::Vertical),
+            (3, Mirroring::OneScreenHigh),
+            (1, Mirroring::Horizontal),
+        ] {
+            write(cart, 0xefff, value);
+            assert_eq!(cart.mirroring(), mirroring);
+        }
+    }
+);
+
+board_case!(
+    mapper_067_sunsoft3_wraps_small_roms,
+    (67, 0, 2, 2, 0, 0),
+    |cart| {
+        write(cart, 0xf800, 5);
+        assert_prg(cart, 0x8001, 2);
+        assert_prg(cart, 0xc001, 2);
+        write(cart, 0x8800, 0x3f);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 14);
+    }
+);
+
+board_case!(
+    mapper_067_sunsoft3_prg_latch_has_four_bank_bits,
+    (67, 0, 16, 16, 0, 0),
+    |cart| {
+        write(cart, 0xf800, 0x1e);
+        assert_prg(cart, 0x8001, 28);
+        assert_prg(cart, 0xc001, 30);
+    }
+);
+
+fn sunsoft3_raise_irq(cart: &mut NesBoard) {
+    write(cart, 0xd800, 0);
+    write(cart, 0xc800, 0);
+    write(cart, 0xc800, 0);
+    write(cart, 0xd800, 0x10);
+    cart.tick_m2(0);
+    assert!(cart.irq_asserted());
+}
+
+board_case!(
+    mapper_067_sunsoft3_irq_fires_once_on_wrap,
+    (67, 0, 8, 16, 0, 0),
+    |cart| {
+        // High byte, then low byte: $0102.
+        write(cart, 0xc800, 1);
+        write(cart, 0xcfff, 2);
+        // Only bit 4 enables the counter.
+        write(cart, 0xd800, 0xef);
+        for cycle in 0..0x200 {
+            cart.tick_m2(cycle);
+        }
+        write(cart, 0xdfff, 0x10);
+        for cycle in 0..0x100 {
+            cart.tick_m2(cycle);
+        }
+        // A pause keeps the count.
+        write(cart, 0xd800, 0);
+        for cycle in 0..0x200 {
+            cart.tick_m2(cycle);
+        }
+        write(cart, 0xd800, 0x10);
+        cart.tick_m2(0);
+        cart.tick_m2(1);
+        assert!(!cart.irq_asserted());
+        cart.tick_m2(2);
+        assert!(cart.irq_asserted());
+        write(cart, 0x8000, 0);
+        // The wrap paused the counter, so a full period raises nothing.
+        for cycle in 0..0x1_0001 {
+            cart.tick_m2(cycle);
+        }
+        assert!(!cart.irq_asserted());
+        // It stopped at $FFFF.
+        write(cart, 0xd800, 0x10);
+        for cycle in 0..0xffff {
+            cart.tick_m2(cycle);
+        }
+        assert!(!cart.irq_asserted());
+        cart.tick_m2(0);
+        assert!(cart.irq_asserted());
+    }
+);
+
+board_case!(
+    mapper_067_sunsoft3_irq_acknowledge_decode,
+    (67, 0, 8, 16, 0, 0),
+    |cart| {
+        for block in 8..=15_u16 {
+            for offset in [0, 0x7ff] {
+                sunsoft3_raise_irq(cart);
+                write(cart, (block << 12) | offset, 0xff);
+                assert!(!cart.irq_asserted());
+            }
+        }
+        sunsoft3_raise_irq(cart);
+        for block in 8..=15_u16 {
+            write(cart, (block << 12) | 0x0800, 0);
+        }
+        write(cart, 0x7000, 0);
+        assert!(cart.irq_asserted());
+    }
+);
+
+board_case!(
+    mapper_067_sunsoft3_irq_load_toggle,
+    (67, 0, 8, 16, 0, 0),
+    |cart| {
+        // The control write makes the second load start at the high byte again.
+        write(cart, 0xc800, 0x12);
+        write(cart, 0xd800, 0x10);
+        write(cart, 0xc800, 0);
+        write(cart, 0xc800, 2);
+        cart.tick_m2(0);
+        cart.tick_m2(1);
+        assert!(!cart.irq_asserted());
+        // Each byte reaches the running counter: $0000 becomes $0100, one
+        // cycle later $00FF becomes $0001.
+        write(cart, 0xc800, 1);
+        cart.tick_m2(2);
+        write(cart, 0xc800, 1);
+        cart.tick_m2(3);
+        assert!(!cart.irq_asserted());
+        cart.tick_m2(4);
+        assert!(cart.irq_asserted());
+        // Keep a half-loaded counter and a raised IRQ for the savestate check.
+        write(cart, 0xc800, 0x34);
+    }
+);
+
+#[test]
+fn mapper_067_refuses_hardware_the_chip_cannot_address() {
+    use top_cart::nes::{
+        container::HardwareFields,
+        loader::{GeometryError, LoadError, load},
+    };
+
+    let refusal = |submapper, prg_16k, chr_8k, prg_memory, chr_ram| {
+        let rom = Image {
+            mapper: 67,
+            submapper,
+            prg_16k,
+            chr_8k,
+            prg_memory,
+            chr_ram,
+        }
+        .bytes();
+        load(&rom, &HardwareFields::default()).err()
+    };
+    assert_eq!(refusal(0, 16, 16, 0, 0), None);
+    assert_eq!(
+        refusal(1, 8, 16, 0, 0),
+        Some(LoadError::UnsupportedSubmapper {
+            mapper: 67,
+            submapper: 1
+        })
+    );
+    assert_eq!(
+        refusal(0, 17, 16, 0, 0),
+        Some(LoadError::Geometry(GeometryError::PrgRom {
+            bytes: 17 * 0x4000
+        }))
+    );
+    assert_eq!(
+        refusal(0, 8, 17, 0, 0),
+        Some(LoadError::Geometry(GeometryError::ChrRom {
+            bytes: 17 * 0x2000
+        }))
+    );
+    assert_eq!(
+        refusal(0, 8, 0, 0, 7),
+        Some(LoadError::Geometry(GeometryError::ChrRom { bytes: 0 }))
+    );
+    assert_eq!(
+        refusal(0, 8, 16, 7, 0),
+        Some(LoadError::Geometry(GeometryError::PrgMemory {
+            ram: 0x2000,
+            nvram: 0
+        }))
+    );
+}
+
+board_case!(
     mapper_070_bandai_fixed_mirroring,
     (70, 0, 8, 16, 0, 0),
     |cart| {
@@ -975,6 +1198,155 @@ board_case!(
         assert_eq!(cart.peek_ppu(0, &CIRAM), 72);
     }
 );
+
+board_case!(
+    mapper_072_jaleco_strobed_latches,
+    (72, 0, 8, 16, 0, 0),
+    |cart| {
+        // Power-on banks, then a write just below the latch.
+        assert_prg(cart, 0x8001, 0);
+        assert_prg(cart, 0xc001, 14);
+        write(cart, 0x7fff, 0xc5);
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        // P alone loads three PRG bits and leaves CHR alone.
+        write(cart, 0x8000, 0x8d);
+        assert_prg(cart, 0x8001, 10);
+        assert_prg(cart, 0xa001, 11);
+        assert_prg(cart, 0xe001, 15);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        // P stays high: no edge. C rises in the same write.
+        write(cart, 0xffff, 0xc9);
+        assert_prg(cart, 0x8001, 10);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 72);
+        assert_eq!(cart.peek_ppu(0x1c00, &CIRAM), 79);
+        // Both stay high: nothing loads.
+        write(cart, 0x8000, 0xc2);
+        assert_prg(cart, 0x8001, 10);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 72);
+        // The falling edge and the speech bits load nothing.
+        write(cart, 0x8000, 0x33);
+        assert_prg(cart, 0x8001, 10);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 72);
+        // Both strobes rise together.
+        write(cart, 0x8000, 0xc6);
+        assert_prg(cart, 0x8001, 12);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 48);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+    }
+);
+
+board_case!(
+    mapper_072_jaleco_bus_conflict,
+    (72, 0, 8, 16, 0, 0),
+    |cart| {
+        // PRG page 15 drives $0F at $E001: the strobes read as 0.
+        write(cart, 0xe001, 0xc3);
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        write(cart, 0x8000, 0xc3);
+        assert_prg(cart, 0x8001, 6);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 24);
+        // The conflict byte at $E001 also releases both strobes.
+        write(cart, 0xe001, 0xc5);
+        assert_prg(cart, 0x8001, 6);
+        write(cart, 0x8000, 0xc5);
+        assert_prg(cart, 0x8001, 10);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 40);
+    }
+);
+
+board_case!(
+    mapper_092_jaleco_switches_the_upper_window,
+    (92, 0, 16, 16, 0, 0),
+    |cart| {
+        assert_prg(cart, 0xc001, 0);
+        write(cart, 0x7fff, 0xcb);
+        assert_prg(cart, 0xc001, 0);
+        // All four data bits reach the PRG bank.
+        write(cart, 0x8000, 0x8b);
+        assert_prg(cart, 0x8001, 0);
+        assert_prg(cart, 0xa001, 1);
+        assert_prg(cart, 0xc001, 22);
+        assert_prg(cart, 0xe001, 23);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        write(cart, 0xffff, 0xce);
+        assert_prg(cart, 0xc001, 22);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 112);
+        // Page 1 drives $01 at $A001 and releases the strobes.
+        write(cart, 0xa001, 0xc4);
+        assert_prg(cart, 0xc001, 22);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 112);
+        write(cart, 0x8000, 0xc4);
+        assert_prg(cart, 0xc001, 8);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 32);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+    }
+);
+
+board_case!(
+    mapper_086_jaleco_low_register_and_copies,
+    (86, 0, 8, 8, 0, 0),
+    |cart| {
+        write(cart, 0x5fff, 0x73);
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        write(cart, 0x6000, 0x62);
+        assert_prg(cart, 0x8001, 8);
+        assert_prg(cart, 0xe001, 11);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 48);
+        assert_eq!(cart.peek_ppu(0x1c00, &CIRAM), 55);
+        // Bits 7, 3 and 2 are not connected.
+        write(cart, 0x6fff, 0x8c);
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        // The speech register, its copy and the rest of ROM space bank nothing.
+        for addr in [0x7000, 0x7fff, 0x8000, 0xdfff, 0xf000, 0xffff] {
+            write(cart, addr, 0x73);
+            assert_prg(cart, 0x8001, 0);
+            assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        }
+        // The copy has no bus conflict: page 3 holds $03 at $E001.
+        write(cart, 0xe001, 0x51);
+        assert_prg(cart, 0x8001, 4);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 40);
+        write(cart, 0xefff, 0x73);
+        assert_prg(cart, 0x8001, 12);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 56);
+        assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::OpenBus);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+    }
+);
+
+#[test]
+fn jaleco_speech_boards_wrap_small_roms_and_keep_the_mirroring_pads() {
+    // (mapper, PRG 16 KiB units, bank write, switched window, page after wrap)
+    for (mapper, prg_16k, addr, value, window, page) in [
+        (72, 2, 0x8000, 0xc7, 0x8001, 2),
+        (92, 2, 0x8000, 0xcf, 0xc001, 2),
+        (86, 2, 0x6000, 0x73, 0x8001, 0),
+    ] {
+        let mut rom = Image {
+            mapper,
+            submapper: 0,
+            prg_16k,
+            chr_8k: 2,
+            prg_memory: 0,
+            chr_ram: 0,
+        }
+        .bytes();
+        rom[6] |= 1;
+        let mut sys = boot(&rom);
+        tamper(&mut sys, |m| {
+            let cart = &mut m.cart;
+            write(cart, addr, value);
+            assert_prg(cart, window, page);
+            assert_eq!(cart.peek_ppu(0, &CIRAM), 8);
+            assert_eq!(cart.mirroring(), Mirroring::Vertical);
+        });
+        round_trip_and_refuse_corruption(&mut sys, &rom);
+    }
+}
 
 board_case!(mapper_088_namco_chr_a16, (88, 0, 8, 16, 0, 0), |cart| {
     write(cart, 0x8000, 2);

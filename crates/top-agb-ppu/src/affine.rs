@@ -24,7 +24,7 @@ impl Default for AffineBg {
             current: [0; 2],
             reload: 3,
             packet: None,
-            pixels: [Color::default(); WIDTH],
+            pixels: [Color::TRANSPARENT; WIDTH],
         }
     }
 }
@@ -88,7 +88,7 @@ impl AgbPpu {
             affine.reload = 0;
             affine.current = affine.origin;
             affine.packet = None;
-            affine.pixels.fill(Color::default());
+            affine.pixels.fill(Color::TRANSPARENT);
         }
     }
 
@@ -208,7 +208,7 @@ impl AgbPpu {
 
     fn affine_pattern(&mut self, layer: usize) -> Color {
         let Some(packet) = self.state.affine[layer].packet.take() else {
-            return Color::default();
+            return Color::TRANSPARENT;
         };
         let character = u32::from(self.state.base.regs[6 + layer] & 0x0c) * 0x1000;
         let index =

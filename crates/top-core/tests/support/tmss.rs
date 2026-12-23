@@ -341,7 +341,12 @@ fn check_stall(md: &System<Md>) {
     assert_eq!(board.mode[0], scheduler::Mode::Waiting);
 }
 fn rejected(fw: &[u8]) {
-    for h in [b"XSEGA TEST CART ", b"OPEN HOMEBREW   "] {
+    // The last header matches " SEG" and fails only on the fifth byte.
+    for h in [
+        b"XSEGA TEST CART ",
+        b"OPEN HOMEBREW   ",
+        b" SEGX TEST CART ",
+    ] {
         let mut md = boot(fw, h, false, 1);
         let mut t = Inspect::trace(Trace::default(), TableKind::Fast);
         trace_to(&mut md, &mut t, 3 * 10_000_000);
@@ -440,6 +445,9 @@ fn tmss_differential() {
         }
     }
     rejected(&reference);
+}
+#[test]
+fn open_image_rejects_other_headers_and_stalls_on_a_locked_vdp() {
     rejected(OPEN_TMSS_ROM);
 }
 #[test]

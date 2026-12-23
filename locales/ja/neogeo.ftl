@@ -39,3 +39,7 @@ debug-neo-fault-sprites-text = 画面のライン { $line } に最大 { $worst }
 debug-neo-fault-command = NMI が無効のときにサウンドコマンドを送信
 # Context: Neo Geo Guest faults panel, description (also in the copied prompt): $value is the command byte in hex. NMI is the name of a CPU signal. Room: a paragraph.
 debug-neo-fault-command-text = Z80 の NMI が無効の間に、68000 がサウンドコマンド { $value } を送りました。そのため、コマンドはサウンドプログラムに割り込みませんでした。先にサウンドプログラムの準備ができているか確認してください。
+# Context: Neo Geo Guest faults panel, title: a write to a video chip register had no effect. LSPC is the chip name. Room: ~48 characters.
+debug-neo-fault-low-byte = LSPC レジスターの半分へのバイト書き込み
+# Context: Neo Geo Guest faults panel, description (also in the copied prompt): $address is the hex address of the ignored write. Room: a paragraph.
+debug-neo-fault-low-byte-text = 68000 が LSPC レジスターの下位側 { $address } に1バイトを書きました。チップはこの書き込みを無視します。レジスター全体を16ビットで書いてください。
