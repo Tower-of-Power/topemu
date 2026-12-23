@@ -20,10 +20,11 @@ use super::{
 use crate::{
     folders::Folders,
     game_key,
-    load_error::{self, PairingProblem, Problem},
+    load_error::{self, PairingProblem, Problem, ProblemKind},
     pairing::Mode1,
 };
 
+pub(crate) mod moved;
 #[cfg(test)]
 mod tests;
 
@@ -354,7 +355,19 @@ fn load_discs(
             )?;
             Ok((path, disc))
         })
-        .collect()
+        .collect::<Result<_, Refusal>>()
+        .map_err(|mut refusal| {
+            // Only a disc that is gone. One with other content may have been
+            // replaced on purpose, so that stays the player's choice.
+            refusal.problem.find_disc = matches!(
+                refusal.problem.kind,
+                ProblemKind::X32CdPairing(PairingProblem::Disc {
+                    kind: ErrorKind::MissingMember,
+                    ..
+                })
+            );
+            refusal
+        })
 }
 
 fn mode1_label(pro: bool, model: Option<ProFpgaModel>) -> &'static str {

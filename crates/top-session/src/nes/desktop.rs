@@ -71,10 +71,8 @@ pub const NES_3D_KEY: &str = "nes.3d";
 pub const NES_RUN_AHEAD_KEY: &str = "nes.run_ahead";
 /// Non-stock expansion-audio hardware mod (`off`, `nes001-mod`, `adapter-passthrough`).
 pub const NES_EXPANSION_AUDIO_MOD_KEY: &str = "nes.expansion_audio_mod";
-/// Non-stock sprite-limit removal toggle (`off`, `on`; refused under claims).
+/// Shows the sprites past the eighth on a line (`off`, `on`; refused under claims).
 pub const NES_SPRITE_LIMIT_KEY: &str = "nes.sprite_limit_removal";
-/// Non-stock CPU overclock toggle (`off`, `on`; refused under claims).
-pub const NES_OVERCLOCK_KEY: &str = "nes.cpu_overclock";
 /// Controller port 1 peripheral (`pad`, `zapper`; hot-plugged at frame cut).
 pub const NES_PORT1_KEY: &str = "nes.port1";
 /// Controller port 2 / Famicom DA-15 peripheral (`pad`, `zapper`; hot-plugged at frame cut).
@@ -1073,6 +1071,7 @@ impl NesSession {
             symbols: None,
             desktop,
         };
+        session.sync_extra_sprites();
         for (port, device) in initial_ports.into_iter().enumerate() {
             if device != NES_JOYPAD {
                 let _ = session.set_port_device(port, device, None);
@@ -1562,7 +1561,7 @@ impl NesSession {
                     routing.unwrap_or_else(|| next.profile.default_expansion_routing());
                 self.reboot_with_config(next)
             }
-            NES_SPRITE_LIMIT_KEY | NES_OVERCLOCK_KEY => {
+            NES_SPRITE_LIMIT_KEY => {
                 let enabled = match value {
                     "off" => false,
                     "on" => true,
@@ -1584,6 +1583,8 @@ impl NesSession {
                         .machine_altering_options
                         .retain(|item| item != key);
                 }
+                self.sync_extra_sprites();
+                self.invalidate_prediction();
                 Ok(())
             }
             NES_REGION_KEY | NES_CONSOLE_KEY => {
@@ -1623,6 +1624,16 @@ impl NesSession {
             }
             _ => Err(EventError::Unsupported),
         }
+    }
+
+    /// Apply the sprite-limit option to the running machine.
+    fn sync_extra_sprites(&mut self) {
+        let show = self
+            .desktop
+            .machine_altering_options
+            .iter()
+            .any(|key| key == NES_SPRITE_LIMIT_KEY);
+        self.system.nes_show_extra_sprites(show);
     }
 
     fn reboot_with_config(&mut self, mut config: NesConfig) -> Result<(), EventError> {
@@ -1685,6 +1696,7 @@ impl NesSession {
         if !self.cheats.is_empty() {
             let _ = self.system.set_cheats(&self.cheats);
         }
+        self.sync_extra_sprites();
         *self.states = super::state::States::new(&self.system);
         if let Some(debug) = &mut self.debugger {
             debug.timeline_change();
@@ -2213,7 +2225,7 @@ impl OptionSet for NesSession {
                 ExpansionAudioRouting::AdapterPassthrough => "adapter-passthrough",
                 _ => "off",
             }),
-            NES_SPRITE_LIMIT_KEY | NES_OVERCLOCK_KEY => Some(
+            NES_SPRITE_LIMIT_KEY => Some(
                 if self
                     .desktop
                     .machine_altering_options
@@ -2696,6 +2708,27 @@ pub fn nes_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
                 OptionValue {
                     key: "adapter-passthrough".into(),
                     label: "Adapter audio passthrough".into(),
+                },
+            ],
+            default: "off".into(),
+            takes_effect_on_load: false,
+            enhancement: Some(EnhancementClass::MachineAltering),
+        },
+        OptionDef {
+            key: NES_SPRITE_LIMIT_KEY.into(),
+            label: "Show more than 8 sprites per line".into(),
+            description:
+                "Draw the sprites the console drops, which reduces flicker (refused under integrity claims)."
+                    .into(),
+            category: Some("hacks".into()),
+            values: vec![
+                OptionValue {
+                    key: "off".into(),
+                    label: "Off".into(),
+                },
+                OptionValue {
+                    key: "on".into(),
+                    label: "On".into(),
                 },
             ],
             default: "off".into(),

@@ -6,7 +6,9 @@
 - Deciders: owner, delegated to the architecture guardian, who approved the
   design with amendments on 2026-12-22 (§6). Amended the same day: lining
   machines up (§2.9.1) and split sound (§2.11) are owner requirements; the
-  router and the origin leave the bench identity (§2.10, I4)
+  router and the origin leave the bench identity (§2.10, I4). Amended on
+  2026-12-23: early starts, the rule that lets stage 2 of §2.12 run seats on
+  worker threads (§2.12.1)
 - Inputs: [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0003](0003-state-model.md),
   [ADR-0006](0006-frontend-core-contract-and-video-backends.md),
   [ADR-0010](0010-island-threads.md), [ADR-0013](0013-debugger-stop-and-replay.md),
@@ -590,6 +592,101 @@ available, never what it is.
   and the published bench cuts required equal to the one-thread run.
 - Nothing in `top-core` or `top-workbench` spawns, parks or reads a clock.
 
+#### 2.12.1 Early starts (amendment of 2026-12-23)
+
+Stage 2 needs an answer to one question first: when may a seat start a turn
+before the turn ahead of it has been merged (#2078)? Without an early start
+nothing runs side by side. The architecture guardian ordered the work on
+2026-12-23; the one-thread measurement that step 7 of §4 asked for first was
+not waited for and is still owed (§7). The whole of stage 2 stays off unless
+the host asks for it.
+
+**The law (`top-workbench`).**
+
+- E1. **Who may start early.** When a turn begins at bench instant `t`, every
+  other unlinked, running seat that stands at `t` may begin its own next turn
+  at once. A cabled seat never does; its component takes its turn as a whole
+  (S5).
+- E2. **Why the order is already known.** Seats that stand at `t` take the
+  next turns in index order (S1). Until the last of them has gone, no seat can
+  stand before `t`, so every turn in between starts at `t` too, also the
+  repeated turn of a seat that failed without progress and was reset. All of
+  them use the one sample of `t` (S3), which the bench already holds. The
+  controls of an early seat are therefore the same values that the one-thread
+  order hands it later. Nothing is predicted and nothing is ever taken back.
+- E3. **What an early start does.** The bench routes the sample of `t` to the
+  seat, admits the events and calls `Seat::begin`. It keeps the accepted
+  events and the refusals aside. When the order reaches the seat, the accepted
+  events enter the log with the turn number of that moment, the refusals go
+  into that turn's report, and `Seat::turn` returns the outcome. Turn numbers,
+  log records, reports and the host's samples are those of the one-thread run,
+  in the same order.
+- E4. **Nothing early is heard.** What a begun turn emits (picture, sound,
+  effects, save requests) reaches the seat's sink only inside `Seat::turn`,
+  that is at the seat's place in the order.
+- E5. **Changes wait.** While any seat is early the bench refuses host
+  events, changes of route, holds, releases, resets, removals, imports, saves,
+  cuts, loads and rewinds as it does inside a turn (`MidTurn`). The host
+  finishes the turns that have begun and then applies the change, which the
+  log records with the turn counter as always. One exception: a reset, removal
+  or import that names the *faulted* seat is accepted, since it is the way out
+  of the fault and reaches only a seat whose turn is over.
+- E6. **A stop or a fault ahead of an early turn** (the second open point of
+  #2078). The early turn stays unmerged and its seat is *early*
+  (`Bench::is_early`): it may stand anywhere inside its field, ahead of the
+  published cut, and must not be read, saved or debugged. The bench says which
+  seats these are; the host answers a request for one of them with a typed
+  refusal. After the stop was resumed, or the fault cleared, the order reaches
+  the seat and its turn is merged. A checkpoint before every early turn, which
+  would allow giving the turn back, was rejected: it costs one state per field
+  at all times.
+- E7. **Limit of this rule.** Seats start early only when they stand at the
+  same instant: equal field rates and equal phases, which is two consoles of
+  one television standard side by side. Seats of unequal rates meet rarely and
+  run one after the other in between. Lifting this needs a lower bound on a
+  seat's next field, so that the bench knows a later turn cannot be overtaken;
+  it also needs the list of seats that are due at a later sample to be known
+  before the turn ahead has ended. Both are open (§7).
+- E8. **Replay is not concerned.** A replay feeds the log and takes turns one
+  at a time. It reproduces a run made with early starts because that run's log
+  is the one-thread log.
+
+The law has no thread in it. `Seat::begin` has a default that does nothing, so
+every existing seat runs its turn when asked, exactly as before. The law's own
+tests compare a bench with early starts against the one-thread bench step by
+step, with seats that run a begun turn at once and seats that run it only when
+asked: the two ends of every possible arrival order.
+
+**The threads (`top-runtime`).**
+
+- R1. **Resident seats.** A seat that may start early is built by its factory
+  on a worker thread and stays there until it is closed. The bench thread
+  holds a handle that implements `Seat`. Every call is a message: the handle
+  sends it and waits for the answer, except `begin`, which sends the turn and
+  returns.
+- R2. **The join point** is the handle's `turn`: it waits for the worker's
+  answer and only then plays the recorded output into the sink (E4). The
+  bench thread calls it at the seat's place in the order, so results are
+  merged in law order whatever the arrival order was. No thread reads a clock
+  to decide anything, and none is read at all inside `top-core`.
+- R3. **The lowest seat of an instant** takes its turn while the bench thread
+  waits for it; the bench thread does no emulation of its own in this mode.
+  Two seats need two workers.
+- R4. **One thread as an option, and for the debugger.** Early starts are off
+  by default. The host also switches them off while a debugger is attached to
+  any seat or a breakpoint is armed, so that a stop finds every peer at the
+  published cut and E6 stays the rare case of a stop nobody planned. With
+  early starts off a resident seat is called one turn at a time, which is the
+  one-thread order on other threads.
+- R5. **The test of §2.12** runs resident seats with delays injected into the
+  workers' turns and requires the state hash of every seat, the bench log and
+  every report equal to the one-thread run.
+
+Order of work: the law with this amendment; the resident seat with its test;
+then the bench thread's own use of the seats (status, saves, rewind captures
+and the debugger, about twenty direct reads) moves behind the handle and the
+option reaches `BenchOptions`.
+
 ### 2.13 Cost budget
 
 The bench adds a comparison and a virtual call per turn; the target is under
@@ -669,8 +766,10 @@ Ordering, set by the architecture guardian:
    dump.
 6. Bench rewind and bench save slots. Check: `cargo test -p top-runtime bench`.
 7. Bench mode in `tools/top-bench`; then parallel components behind the
-   delay-injection test. The second half is deferred until the one-thread
-   measurement exists (#2078).
+   delay-injection test. The second half was deferred until the one-thread
+   measurement exists (#2078); it was started on 2026-12-23 without it, off
+   by default (§2.12.1). Checks: `cargo test -p top-workbench early`,
+   `cargo test -p top-runtime resident`.
 8. Cable contract, reference schedule and speculative schedule on synthetic
    seats, with the latency mutants. Check: `cargo test -p top-workbench`.
 9. Game Gear pilot: link connector on the single console, `Until` turns,
@@ -742,6 +841,11 @@ delegation.
   at `crates/top-core/src/gb/dmg07.rs:1295-1296`, not traced.
 - The exact layout of the bench container and whether it is expressed as a
   registered schema row.
+- §2.12.1 was written and merged during a run without builds: neither the law
+  change nor its tests had been compiled when it was accepted. The one-thread
+  cost of a bench, which decides whether stage 2 is worth its threads, was not
+  measured. A lower bound on a seat's next field (E7) was not looked for in
+  any family.
 
 ## 8. References
 

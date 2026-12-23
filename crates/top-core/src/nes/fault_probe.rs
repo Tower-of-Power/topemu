@@ -7,6 +7,7 @@
 //! |---|---|
 //! | $0000–$1FFF | First write and consumed reads of mirrored 2 KiB WRAM |
 //! | $2000–$3FFF | Mirrored PPU ports, raster, warm-up, `VBlank` and sprite-0 |
+//! | $4014 | OAM DMA started on a rendering line |
 //! | $4015–$4017 | DMC sample activity, OUT0 and controller D0 |
 //! | $6000–$7FFF | Mapper PRG-RAM write gate on battery-backed cartridges |
 //! | $8000–$FFFF | MMC3 IRQ enable (also samples PPUCTRL pattern selection) |
@@ -48,15 +49,24 @@
 //! 7. A write to battery-backed PRG-RAM is checked against the board's live
 //!    gate. MMC1's serial latch, MMC3/MMC6 protection, FME-7 RAM/ROM selection
 //!    and VRC2/4 WRAM enable are sampled before the write. \[5]–\[8]
+//! 8. On a line with rendering active, a $2004 write stores nothing and moves
+//!    OAMADDR by four (hw-measured). An OAM DMA started there is a run of such
+//!    writes. A $2003 write there can copy or corrupt an OAM row, and the
+//!    model shows only the pointer change (U-1116). The forced refresh of the
+//!    RP2C07 with rendering off is not covered. \[1]
+//! 9. Clearing both PPUMASK rendering bits on visible lines 0–239, dots 65–256,
+//!    stops the PPU in sprite evaluation. That can leave OAMADDR moved and
+//!    corrupt a row (single-source model, U-1116). Turning rendering off in
+//!    dots 257–340 or in `VBlank` is not reported. \[1]
 //!
 //! ## Known unknowns
 //!
-//! U-1110 (exact warm-up release alignment) and U-1400/U-1401 (part-dependent
+//! U-1116 covers the row and phase of OAM corruption. U-1110 (exact warm-up release alignment) and U-1400/U-1401 (part-dependent
 //! unstable opcodes) remain as documented by the PPU and CPU specifications.
 //!
 //! ## References
 //!
-//! \[1] S-NES-PPU, `crates/top-ppu/src/lib.rs:61`, `:94`, `:134`, `:175`, `:360` (see confidence per section).
+//! \[1] S-NES-PPU, `crates/top-ppu/src/lib.rs:61`, `:94`, `:134`, `:175`, `:317`, `:349`, `:360` (see confidence per section).
 //! \[2] S-NES-SYS, `crates/top-core/src/nes/mod.rs:63`, `:106`, `:293` and `crates/top-core/src/nes/machine.rs:439`.
 //! \[3] S-NES-APU, `crates/top-apu/src/lib.rs:379`, `:457` and `crates/top-core/src/nes/dma.rs:32`.
 //! \[4] S-6502, `crates/top-6502/src/lib.rs:666`, `:751` (oracle and silicon confidence in §§8–9).
@@ -78,6 +88,10 @@ use crate::System;
 
 const INITIAL_RESET_M2: u64 = 7;
 const CONSENSUS_M2: u64 = 512;
+/// PPUMASK bits that show the background or the sprites.
+const RENDERING: u8 = 0x18;
+/// Dots of a visible line where the PPU evaluates the sprites of the next one.
+const EVALUATION_DOTS: core::ops::RangeInclusive<u16> = 65..=256;
 const _: () = assert!(WRAM_LEN.is_power_of_two() && WRAM_LEN >= 8);
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -285,6 +299,9 @@ impl NesFaultProbe {
         match address {
             0x0000..=0x1fff => self.wram_write(address),
             0x2000..=0x3fff => self.ppu_write(machine, bus),
+            0x4014 if rendering_line(machine) => {
+                self.emit(bus.diagnostic(machine, Rule::NesOamWriteWhileRendering, None));
+            }
             0x6000..=0x7fff => {
                 if self.tracking.latch.wants(Rule::NesBatteryRamWriteBlocked)
                     && let Some(mapper) = blocked_battery_mapper(&machine.cart, address)
@@ -303,8 +320,22 @@ impl NesFaultProbe {
     fn ppu_write(&mut self, machine: &NesMachine, bus: BusAccess) {
         let state = &machine.ppu.state;
         let reg = bus.address & 7;
-        if matches!(reg, 6 | 7) && state.rendering_line(machine.config.profile.timing()) {
-            self.emit(bus.diagnostic(machine, Rule::NesPpuWriteWhileRendering, None));
+        if rendering_line(machine) {
+            match reg {
+                1 if bus.value & RENDERING == 0
+                    && state.line < 240
+                    && EVALUATION_DOTS.contains(&machine.raster_position().dot) =>
+                {
+                    self.emit(bus.diagnostic(machine, Rule::NesRenderingOffInEvaluation, None));
+                }
+                3 | 4 => {
+                    self.emit(bus.diagnostic(machine, Rule::NesOamWriteWhileRendering, None));
+                }
+                6 | 7 => {
+                    self.emit(bus.diagnostic(machine, Rule::NesPpuWriteWhileRendering, None));
+                }
+                _ => {}
+            }
         }
         if state.in_warm_up() {
             if matches!(reg, 0 | 1 | 5 | 6) {
@@ -490,6 +521,13 @@ impl NesFaultProbe {
             at,
         )
     }
+}
+
+const fn rendering_line(machine: &NesMachine) -> bool {
+    machine
+        .ppu
+        .state
+        .rendering_line(machine.config.profile.timing())
 }
 
 fn blocked_battery_mapper(cart: &NesBoard, address: u16) -> Option<&'static str> {

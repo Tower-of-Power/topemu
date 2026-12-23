@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: MPL-2.0
+//! POKEY and TIA register stream for the Atari 7800: tuning, packing and the
+//! round trip through the chip.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use top_music::{
+    RenderProfile,
+    compiler::{pokey, tia},
+    rom::a7800::{self, Frame},
+};
+use top_sound_rig::{
+    a2600::{TiaRegister, TiaWrite},
+    pokey::{AudioOutput, NTSC_INPUT_HZ, PokeyRegister, PokeyRig, PokeyWrite},
+};
+
+const A4: i32 = 57 * 256;
+/// Input clocks between two calls of the routine, about one NTSC frame.
+const FRAME_CLOCKS: u64 = 29_850;
+const ORIGIN: u16 = 0x9000;
+
+fn scratch() -> tempfile::TempDir {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
+}
+
+fn have(tool: &str) -> bool {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .chain([home.join(".local/bin")])
+        .any(|dir| dir.join(tool).is_file())
+}
+
+fn pokey_write(register: PokeyRegister, value: u8) -> PokeyWrite {
+    PokeyWrite { register, value }
+}
+
+fn tia_write(register: TiaRegister, value: u8) -> TiaWrite {
+    TiaWrite { register, value }
+}
+
+/// A short tune: a joined pair on the input clock, an 8-bit voice at 64 kHz,
+/// a rest, a second note and a release, with the TIA under it.
+fn tune() -> Vec<Frame> {
+    let audctl = 0x50;
+    let pair = pokey::tuning(NTSC_INPUT_HZ, audctl, 1, A4).unwrap();
+    let (pair_high, pair_low) = pair.audf();
+    let solo = pokey::tuning(NTSC_INPUT_HZ, audctl, 2, A4 + 7 * 256).unwrap();
+    let next = pokey::tuning(NTSC_INPUT_HZ, audctl, 2, A4 + 12 * 256).unwrap();
+    let bass = tia::tuning(RenderProfile::A2600Ntsc, 12, A4 - 12 * 256).unwrap();
+    let mut frames = vec![Frame::default(); 40];
+    frames[0] = Frame {
+        pokey: vec![
+            pokey_write(PokeyRegister::Audctl, audctl),
+            pokey_write(PokeyRegister::Audf1, pair_low.unwrap()),
+            pokey_write(PokeyRegister::Audf2, pair_high),
+            pokey_write(PokeyRegister::Audc2, 0xA8),
+            pokey_write(PokeyRegister::Audf3, solo.audf().0),
+            pokey_write(PokeyRegister::Audc3, 0xA6),
+        ],
+        tia: vec![
+            tia_write(TiaRegister::Audc0, 12),
+            tia_write(TiaRegister::Audf0, bass.audf),
+            tia_write(TiaRegister::Audv0, 9),
+        ],
+    };
+    frames[1].pokey = vec![pokey_write(PokeyRegister::Audc3, 0xA4)];
+    frames[20] = Frame {
+        pokey: vec![
+            pokey_write(PokeyRegister::Audf3, next.audf().0),
+            pokey_write(PokeyRegister::Audc3, 0xA6),
+        ],
+        tia: vec![tia_write(TiaRegister::Audv0, 4)],
+    };
+    frames[30].tia = vec![tia_write(TiaRegister::Audv0, 0)];
+    frames[39].pokey = vec![
+        pokey_write(PokeyRegister::Audc2, 0xA0),
+        pokey_write(PokeyRegister::Audc3, 0xA0),
+    ];
+    frames
+}
+
+fn levels(frames: &[Frame]) -> Vec<AudioOutput> {
+    let log = a7800::pokey_events(frames, FRAME_CLOCKS, 0);
+    let mut rig = PokeyRig::new(&log);
+    let mut out = Vec::new();
+    rig.render_until(frames.len() as u64 * FRAME_CLOCKS, |_, output| {
+        out.push(output);
+    });
+    out
+}
+
+#[test]
+fn the_stream_round_trips_and_replays_like_the_preview() {
+    let frames = tune();
+    let stream = a7800::pack(&frames, None, ORIGIN).unwrap();
+    // Six POKEY and three TIA writes, then one write, two idle runs around
+    // the second note and the stop.
+    assert_eq!(stream[0], 0x36);
+    assert_eq!(stream[19], 0x01);
+    assert_eq!(stream[22], 0x80 | 18);
+    assert_eq!(*stream.last().unwrap(), a7800::STOP);
+    let replayed = a7800::read_frames(&stream, ORIGIN, frames.len() + 5);
+    assert_eq!(replayed[..frames.len()], frames[..]);
+    assert!(replayed[frames.len()..].iter().all(Frame::is_empty));
+
+    // The preview plays the frames the editor compiled. The replay plays the
+    // frames read back from the stream. Both run the same chip model.
+    let preview = levels(&frames);
+    let replay = levels(&replayed[..frames.len()]);
+    let halves = 2 * frames.len() as u64 * FRAME_CLOCKS;
+    assert_eq!(preview.len() as u64, halves);
+    assert_eq!(replay, preview);
+    // Channels 2 and 3 sound and channels 1 and 4 stay silent.
+    for channel in [1, 2] {
+        assert!(preview.iter().any(|output| output.stems[channel] != 0));
+    }
+    for channel in [0, 3] {
+        assert!(preview.iter().all(|output| output.stems[channel] == 0));
+    }
+    // The release in the last frame silences both.
+    assert_eq!(preview.last().unwrap().stems, [0; 4]);
+}
+
+#[test]
+fn the_chip_plays_the_period_the_tuning_reports() {
+    for (audctl, index, pitch) in [
+        (0x00, 0, A4),
+        (0x01, 3, A4 - 24 * 256),
+        (0x40, 0, A4 + 36 * 256),
+        (0x50, 1, A4),
+        (0x28, 3, A4 - 12 * 256),
+    ] {
+        let found = pokey::tuning(NTSC_INPUT_HZ, audctl, index, pitch).unwrap();
+        assert!(found.in_range, "{audctl:#04x}: {found:?}");
+        let (own, low) = found.audf();
+        let mut writes = vec![pokey_write(PokeyRegister::Audctl, audctl)];
+        if let Some(low) = low {
+            writes.push(pokey_write(PokeyRegister::audf(index - 1), low));
+        }
+        writes.push(pokey_write(PokeyRegister::audf(index), own));
+        writes.push(pokey_write(PokeyRegister::audc(index), 0xAF));
+        let frames = [Frame {
+            pokey: writes,
+            tia: Vec::new(),
+        }];
+        let log = a7800::pokey_events(&frames, FRAME_CLOCKS, 0);
+        let mut rig = PokeyRig::new(&log);
+        let mut last = 0;
+        let mut edges = Vec::new();
+        rig.render_until(u64::from(found.period) * 12 + 2_000, |half, output| {
+            if output.stems[index] != last {
+                last = output.stems[index];
+                edges.push(half);
+            }
+        });
+        assert!(edges.len() >= 8, "{audctl:#04x}: {edges:?}");
+        for pair in edges[3..].windows(2) {
+            assert_eq!(
+                pair[1] - pair[0],
+                2 * u64::from(found.period),
+                "{audctl:#04x}: {edges:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_loop_jumps_to_its_frame_and_idle_runs_stop_there() {
+    let mut frames = vec![Frame::default(); 300];
+    frames[0].pokey = vec![pokey_write(PokeyRegister::Audc1, 0xA8)];
+    frames[299].tia = vec![tia_write(TiaRegister::Audv1, 3)];
+    let stream = a7800::pack(&frames, Some(100), ORIGIN).unwrap();
+    // One write, 99 idle frames up to the loop, then runs of 125, 74 and the
+    // last write, and the jump to the record of frame 100.
+    assert_eq!(stream[..3], [0x01, 1, 0xA8]);
+    assert_eq!(stream[3..6], [0x80 | 99, 0x80 | 125, 0x80 | 74]);
+    assert_eq!(stream[6..9], [0x10, 5, 3]);
+    assert_eq!(stream[9..], [a7800::JUMP, 0x04, 0x90]);
+    let replayed = a7800::read_frames(&stream, ORIGIN, 700);
+    assert_eq!(replayed[..300], frames[..]);
+    assert_eq!(replayed[300..500], frames[100..]);
+    assert_eq!(replayed[500..700], frames[100..]);
+}
+
+#[test]
+fn the_source_form_leaves_the_jump_to_the_linker() {
+    let mut frames = vec![Frame::default(); 20];
+    frames[0].pokey = vec![pokey_write(PokeyRegister::Audc1, 0xA8)];
+    frames[19].tia = vec![tia_write(TiaRegister::Audv1, 3)];
+    let looped = a7800::to_ca65(&frames, Some(1), "song").unwrap();
+    assert_eq!(
+        looped,
+        "; TopSound register stream: 20 frames\n\
+         .export song\n\
+         song:\n    .byte $01, $01, $A8, $92, $10, $05, $03\n    .byte $FE\n    .word song + 3\n"
+    );
+    let once = a7800::to_ca65(&frames, None, "song").unwrap();
+    assert!(once.ends_with("    .byte $01, $01, $A8, $92, $10, $05, $03, $FF\n"));
+    assert!(!once.contains(".word"));
+    assert_eq!(
+        a7800::to_ca65(&frames, Some(20), "song"),
+        Err(a7800::Error::Loop { frame: 20 })
+    );
+}
+
+#[test]
+fn bad_songs_are_refused() {
+    let twice = [Frame {
+        pokey: vec![
+            pokey_write(PokeyRegister::Audf1, 1),
+            pokey_write(PokeyRegister::Audf1, 2),
+        ],
+        tia: Vec::new(),
+    }];
+    assert_eq!(
+        a7800::pack(&twice, None, ORIGIN),
+        Err(a7800::Error::Writes { frame: 0 })
+    );
+    let one = [Frame::default()];
+    assert_eq!(
+        a7800::pack(&one, Some(1), ORIGIN),
+        Err(a7800::Error::Loop { frame: 1 })
+    );
+    assert_eq!(a7800::pack(&[], None, ORIGIN), Ok(vec![a7800::STOP]));
+    let busy: Vec<Frame> = (0..40)
+        .map(|_| Frame {
+            pokey: vec![pokey_write(PokeyRegister::Audf1, 1)],
+            tia: Vec::new(),
+        })
+        .collect();
+    assert_eq!(
+        a7800::pack(&busy, None, 0xFFF0),
+        Err(a7800::Error::Capacity { frame: 4 })
+    );
+}
+
+#[test]
+fn the_costs_match_the_routine() {
+    assert_eq!(a7800::frame_cycles(0, 0), 65);
+    assert_eq!(a7800::frame_cycles(1, 0), 95);
+    assert_eq!(a7800::frame_cycles(0, 1), 94);
+    assert_eq!(a7800::frame_cycles(9, 6), 496);
+    assert_eq!(a7800::pokey_write_cycle(0), 55);
+    assert_eq!(a7800::pokey_write_cycle(8), 287);
+    assert_eq!(a7800::tia_write_cycle(0, 0), 68);
+    assert_eq!(a7800::tia_write_cycle(9, 5), 470);
+    // The last write of a full frame ends before the tail of the call.
+    assert!(a7800::tia_write_cycle(9, 5) < a7800::frame_cycles(9, 6));
+    assert_eq!(a7800::REPLAY[a7800::REPLAY_INIT], 0x85);
+    assert_eq!(a7800::REPLAY[a7800::REPLAY_FRAME..][..2], [0xA5, 0xE2]);
+    assert!(a7800::REPLAY_SOURCE.contains("ts_frame:"));
+}
+
+#[test]
+fn the_tia_pitch_set_is_the_real_one() {
+    let profile = RenderProfile::A2600Ntsc;
+    // AUDC 4 divides by two: 3,579,545 / 114 / 2 = 15,699.8 Hz at AUDF 0,
+    // just under B9 (note 119).
+    let top = tia::sounding_pitch(profile, 4, 0).unwrap();
+    assert!((118 * 256..119 * 256).contains(&top), "{top}");
+    for audc in 1..16 {
+        let Some(mut last) = tia::sounding_pitch(profile, audc, 0) else {
+            assert_eq!(audc, 11);
+            continue;
+        };
+        for audf in 1..32 {
+            let pitch = tia::sounding_pitch(profile, audc, audf).unwrap();
+            assert!(pitch < last, "AUDC {audc} AUDF {audf}");
+            last = pitch;
+        }
+    }
+    assert_eq!(tia::sounding_pitch(profile, 0, 3), None);
+    // A5 on AUDC 4 is AUDF 17: 872.2 Hz, 15 cents flat.
+    let a5 = A4 + 12 * 256;
+    assert_eq!(tia::tuning(profile, 4, a5).unwrap().audf, 17);
+    let error = tia::tuning_error(profile, 4, a5).unwrap();
+    assert!((-42..=-37).contains(&error), "{error}");
+}
+
+#[test]
+fn replay_matches_source() {
+    if !have("ca65") || !have("ld65") {
+        eprintln!("skipped: cc65 is not installed");
+        return;
+    }
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../firmware/a7800-sound/build-runtime.sh");
+    let out = scratch();
+    let status = Command::new("bash")
+        .arg(script)
+        .arg(out.path())
+        .status()
+        .unwrap();
+    assert!(status.success(), "build-runtime.sh failed");
+    let built = std::fs::read(out.path().join("a7800-replay.bin")).unwrap();
+    assert_eq!(a7800::REPLAY, &built[..]);
+}

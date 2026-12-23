@@ -169,6 +169,65 @@ fn mirrored_ppuaddr_and_ppudata_warn_only_on_rendering_lines() {
 }
 
 #[test]
+fn sprite_memory_writes_warn_only_on_rendering_lines() {
+    let kind = Kind::NesOamWriteWhileRendering;
+    for address in [0x2003, 0x3ffc, 0x4014] {
+        for mask in [0, 0x10] {
+            let mut program = Program::default();
+            program.wait_until_warm();
+            program.write(0x2001, mask);
+            let loop_at = program.pc().to_le_bytes();
+            program.write(address, 0x02);
+            program.bytes(&[0x4c, loop_at[0], loop_at[1]]);
+            let session = pair(
+                &program.image(0, 0, false, false),
+                NesConsoleProfile::Nes001,
+                3,
+            );
+            if mask == 0 {
+                assert!(find(&session, kind).is_none());
+            } else {
+                assert_report(&session, kind, address, GuestAccess::Write);
+            }
+        }
+    }
+}
+
+#[test]
+fn rendering_turned_off_in_sprite_evaluation_warns() {
+    let kind = Kind::NesRenderingOffInEvaluation;
+    // The loop moves by 45 dots each time, so it reaches the evaluation dots.
+    let mut program = Program::default();
+    program.wait_until_warm();
+    let loop_at = program.pc().to_le_bytes();
+    program.write(0x2001, 0x18);
+    program.write(0x2001, 0);
+    program.bytes(&[0x4c, loop_at[0], loop_at[1]]);
+    let session = pair(
+        &program.image(0, 0, false, false),
+        NesConsoleProfile::Nes001,
+        3,
+    );
+    assert_report(&session, kind, 0x2001, GuestAccess::Write);
+    let GuestDetail::Nes { line, dot, .. } = find(&session, kind).unwrap().detail else {
+        panic!("NES detail");
+    };
+    assert!(line < 240 && (65..=256).contains(&dot));
+
+    let mut program = Program::default();
+    program.wait_until_warm();
+    program.write(0x2001, 0x18);
+    program.status_loop(0x10);
+    program.write(0x2001, 0);
+    let session = pair(
+        &program.image(0, 0, false, false),
+        NesConsoleProfile::Nes001,
+        4,
+    );
+    assert!(find(&session, kind).is_none());
+}
+
+#[test]
 fn the_warm_up_rule_uses_the_ppu_write_gate() {
     for (address, gated) in [
         (0x2000, true),

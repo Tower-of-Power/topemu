@@ -336,17 +336,30 @@ pub(super) fn stage(
     resolution: top_content::FamilyResolution,
 ) -> Result<Staged, Refusal> {
     let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
-    let choice = chosen(config, &key, &bytes);
+    let mut choice = chosen(config, &key, &bytes);
     let picked = saved_board(config, &key).is_some_and(|board| A7800_BOARDS.contains(&board));
     let expansion = hsc_choice(config, &key).expansion();
     let loose = source.member.is_none().then_some(source.path.as_path());
+    // The player's own choice comes before a CDF.
+    let listed = loose
+        .filter(|_| choice == BoardChoice::Auto)
+        .and_then(|rom| rt::cdf_board(&bytes, rom));
+    if let Some(board) = listed {
+        choice = BoardChoice::Explicit(board);
+    }
     let (music, music_error) = match rt::cartridge_music(&bytes, choice, expansion, loose) {
         Ok(music) => (music, None),
         Err(error) => (None, Some(error)),
     };
     let (region, board) = match rt::resolve_with_music(&bytes, choice, expansion, music.is_some()) {
         Ok(resolved) => {
-            let mut status = build_board_status(resolution, &resolved, picked);
+            let mut status = build_board_status(resolution, &resolved, picked || listed.is_some());
+            if listed.is_some() {
+                status.full = format!(
+                    "{}. Identified by the CDF file next to the game.",
+                    describe(resolved.board())
+                );
+            }
             if music.is_some() {
                 status.full.push_str(" BupChip music loaded.");
             } else if let Some(error) = &music_error {

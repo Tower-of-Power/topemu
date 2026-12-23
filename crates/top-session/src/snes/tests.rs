@@ -1629,15 +1629,23 @@ fn live_watch_and_logs_do_not_change_the_machine() {
     ));
 }
 
-/// The OBC1 board plays in the core's reference loop, which skips its per-edge
-/// hooks for a quiet observer. Arming a tool between two fields must bring
-/// them all back, and removing it must leave the machine unchanged.
+/// A console with an armed external latch plays in the core's reference loop,
+/// which skips its per-edge hooks for a quiet observer. Arming a tool between two fields
+/// must bring them all back, and removing it must leave the machine unchanged.
 #[test]
 fn live_tools_armed_after_a_quiet_field_hear_the_reference_loop() {
     let boot = || {
-        let mapper = Mapper::Obc1 { mirrors: false };
-        let rom = all_devices_lorom();
-        boot_session(Board::Ntsc3Chip213, mapper, rom, 0x2000, true, false)
+        let mut session = boot_session(
+            Board::Ntsc3Chip213,
+            LOROM,
+            all_devices_lorom(),
+            0x2000,
+            true,
+            false,
+        );
+        // No field has this line, so the latch stays armed.
+        assert!(session.system_mut().snes_schedule_external_latch(312, 0));
+        session
     };
     let mut plain = boot();
     let mut debugged = boot();

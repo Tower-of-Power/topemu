@@ -30,17 +30,9 @@ pub(super) struct Risc<'a> {
     pub reschedule: bool,
 }
 
-impl PlayMemory for Risc<'_> {
-    fn peek_code(&self, address: u32) -> Option<u16> {
-        if !self.quiet_operand(address, Width::Word, Kind::Fetch) {
-            return None;
-        }
-        let offset = (address & super::super::board::DRAM_MASK) as usize;
-        let bytes = self.board.dram.bytes().get(offset..offset + 2)?;
-        Some(u16::from_be_bytes([bytes[0], bytes[1]]))
-    }
-
-    fn quiet_operand(&self, address: u32, width: Width, kind: Kind) -> bool {
+impl Risc<'_> {
+    /// DRAM in the current map. Its data needs no device callback.
+    fn quiet_dram(&self, address: u32, width: Width, kind: Kind) -> bool {
         let high = self.bus.state.memcon1 & 1 != 0;
         let physical = if high {
             address
@@ -53,6 +45,42 @@ impl PlayMemory for Risc<'_> {
             0x80_0000
         };
         self.board.state.overlay_done && physical.saturating_add(width as u32) <= limit
+    }
+
+    /// A read that lies wholly in ROM no access can change: the cartridge
+    /// outside the Memory Track pass-through width, and the CD boot ROM.
+    /// The 68000 port keeps the same reads inside its budget.
+    fn immutable_rom(&self, address: u32, width: Width) -> bool {
+        let memcon1 = self.bus.state.memcon1;
+        let owner = match self.variant {
+            Variant::Dsp => DSP,
+            Variant::Gpu => GPU,
+        };
+        let last = address.saturating_add(width as u32 - 1);
+        self.board.state.overlay_done
+            && [address, last].into_iter().all(|addr| {
+                match self.board.decode(addr, owner, CycleKind::Read, 0, memcon1) {
+                    Target::Expansion => true,
+                    Target::Cart => self.board.cd.is_none() || memcon1 & 7 != 3,
+                    _ => false,
+                }
+            })
+    }
+}
+
+impl PlayMemory for Risc<'_> {
+    fn peek_code(&self, address: u32) -> Option<u16> {
+        if !self.quiet_dram(address, Width::Word, Kind::Fetch) {
+            return None;
+        }
+        let offset = (address & super::super::board::DRAM_MASK) as usize;
+        let bytes = self.board.dram.bytes().get(offset..offset + 2)?;
+        Some(u16::from_be_bytes([bytes[0], bytes[1]]))
+    }
+
+    fn quiet_operand(&self, address: u32, width: Width, kind: Kind) -> bool {
+        self.quiet_dram(address, width, kind)
+            || (kind == Kind::Read && self.immutable_rom(address, width))
     }
 
     fn stable_local_read(&self, address: u32, width: Width) -> bool {
