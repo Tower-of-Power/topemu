@@ -26,7 +26,8 @@ class `OpenFirmware`.
 | Answers for tags `0x10001` and `0x30002`, result of slots 7 to 9 | §6 | **Owed**, [U-3889](../../docs/unknowns/U-3889-tdo-resident-service-reply-form.md) |
 | Low words `0x28`, `0x2C`, `0x30`, `0x38` | §5.4 | Done |
 | Kernel entry, boot form by kernel version | §5.1 to §5.3 | Done as the routine `enter_kernel`. Nothing calls it yet |
-| Drive start, label, record table, loader, placement, screens | §3, §4 | **Owed** (cut T5). The ROM parks after the cold setup |
+| Loader: file lists, structural checks, placement of fixed and relocatable systems, clearing, entry | §4.1 to §4.4, §4.7 | Done as the routine `load_system`, which works on components already in memory. Nothing calls it yet, and it has never run. Owed: the name check of a relocatable system |
+| Drive start, label, record table, screens | §3 | **Owed** (cut T5). The ROM parks after the cold setup |
 | Warm DIPIR | §7 | Entry and return only. Every request answers 1. **Owed** (cut T6): latch decode, digest of the booted disc, hard reset |
 
 Until the loader exists, the ROM is selectable only by an explicit call of
@@ -51,6 +52,26 @@ down. A new finding about a version is one new row.
 The version is the byte at offset `0x94` of the kernel image and the revision
 the byte at `0x95`: the item node at the start of the 3DO header (§4.2, and
 §1 of the [Portfolio debugging specification](../../docs/specs/3do-portfolio-os-debug.md)).
+
+## Loader
+
+`load_system` takes the two system components as the drive reader will leave
+them in a scratch area (R0 and R1: component `0x07` and its size; R2 and R3:
+component `0x10` and its size, or 0; R4: the lowest address of the scratch
+area). It fills a table of four files in placement order (helper code,
+kernel, operator, filesystem), checks it, copies and clears, and jumps to
+`enter_kernel`. The kernel's relocation word selects the placement:
+
+- a no-operation: every file goes to the address stored in front of it;
+- a branch: a cursor from the end of the resident part, with the rounding of
+  §4.3. The kernel gets at least 10 KiB of stack room below it, and the
+  filesystem starts at the first 32 KiB page at or after the operator's end
+  plus the operator's stack size.
+
+Every placed file must be word aligned, lie above the resident part, end at
+or below the scratch area and overlap no other file. A failed check returns 1
+before anything is copied. The page size is fixed at 32 KiB, which is right
+for 2 MiB of DRAM only.
 
 ## Resident part
 

@@ -3,10 +3,12 @@
 //! palette rules and windows. The dot renderer comes with ticket VID1 and
 //! later; nothing here draws. Citation numbers refer to the crate header.
 
+pub mod line;
 pub mod regs;
 pub mod sprite;
 pub mod tile;
 
+pub use line::{LINE_DOTS, compose_line};
 pub use regs::{DisplayControl, IconLatch, LcdControl, LcdIcons, Registers};
 pub use sprite::{LineSprites, SPRITES_PER_LINE, SpriteEntry, select_line};
 pub use tile::{TileFormat, packed4_row, planar2_row, planar4_row};
