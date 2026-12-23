@@ -105,6 +105,8 @@ pub struct GbaLinkSession {
     recording: Option<GbaLinkMovie>,
     replay: Option<Playback>,
     saves_detached: bool,
+    /// The player was told that a save is detached.
+    detach_told: bool,
 }
 
 impl GbaLinkSession {
@@ -190,6 +192,7 @@ impl GbaLinkSession {
             recording: None,
             replay: None,
             saves_detached: false,
+            detach_told: false,
         })
     }
 
@@ -237,6 +240,20 @@ impl GbaLinkSession {
             return None;
         }
         self.save_at_cut(seat)
+    }
+
+    /// The notice that battery writes stopped, once per session.
+    pub fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        if self.detach_told
+            || !self.saves_detached
+            || !(0u8..)
+                .take(self.seats.len())
+                .any(|seat| self.save_at_cut(SeatId(seat)).is_some())
+        {
+            return None;
+        }
+        self.detach_told = true;
+        Some(crate::save_notice::detached(self.cut().into()))
     }
 
     fn save_at_cut(&self, seat: SeatId) -> Option<GbaLinkSave<'_>> {
