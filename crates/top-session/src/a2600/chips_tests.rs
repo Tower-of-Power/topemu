@@ -5,6 +5,7 @@
 //! program wrote, and what a read through the bus would return.
 
 use alloc::vec;
+use top_core::a2600::A2600Ext;
 use top_host_api::{A2600Object, A2600Source, A2600Waveform, DebugError, Probe};
 
 use super::{

@@ -96,6 +96,7 @@
 //! 7. `crates/top-core/src/ngcd/board.rs:1003-1012` (2 MiB Program RAM block).
 //! 8. `crates/top-cart/src/sms/mod.rs:150-172` (`SgWiring::ram` decode).
 
+use top_core::a2600::A2600Ext;
 use top_core::ngcd::prelude::*;
 use top_core::snes::{SnesDebugExt, SnesExt};
 use top_core::{
