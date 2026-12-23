@@ -349,6 +349,7 @@ fn patch_chain_digest(patches: &[SnesPatchStep]) -> [u8; 32] {
             PatchFormat::Ips => 0,
             PatchFormat::Bps => 1,
             PatchFormat::Ups => 2,
+            PatchFormat::Vcdiff => 3,
         };
         let dir_tag: u8 = match step.ups_direction {
             None => 0,
