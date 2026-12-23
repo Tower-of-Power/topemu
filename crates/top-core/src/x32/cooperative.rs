@@ -59,6 +59,10 @@ impl Probes for () {
 pub(crate) trait Host {
     const CARTRIDGE_SLOT: CartridgeSlot = CartridgeSlot::Inserted;
     fn cart(&mut self, req: &CycleReq, offset: u32, at: u64) -> u32;
+    /// A cache line that is plain cartridge ROM, equal to its eight `cart` words.
+    fn cart_line(&self, _offset: u32) -> Option<[u8; 16]> {
+        None
+    }
     fn pro_cart(&mut self, req: &CycleReq, offset: u32, at: u64) -> u32 {
         self.cart(req, offset, at)
     }

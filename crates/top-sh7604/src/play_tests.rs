@@ -9,6 +9,8 @@ struct TestMemory<const PRO: bool> {
     words: alloc::vec::Vec<(u32, u64)>,
     backing: u32,
     rv: bool,
+    free: bool,
+    line: bool,
 }
 type Memory = TestMemory<false>;
 
@@ -35,8 +37,15 @@ impl<const PRO: bool> PlayPort for TestMemory<PRO> {
         if PRO && self.rv {
             Admission::InvalidCartridge
         } else {
-            Admission::Word(6)
+            Admission::Word(if self.free { 0 } else { 6 })
         }
+    }
+    fn external_fill_tail(&self, _: u32) -> u8 {
+        if self.free { 0 } else { 12 }
+    }
+    fn free_line(&self, _: u32) -> Option<[u32; 4]> {
+        self.line
+            .then_some([self.backing & 0xffff | self.backing << 16; 4])
     }
     fn effect(&mut self, op: Operand, at: u64, _: bool) -> u32 {
         self.words.push((op.address, at));
@@ -292,5 +301,50 @@ fn sleep_repeats_until_sampled_irq_without_skipping_the_issue_clock() {
         assert_eq!(cpu.s.regs.pc, pc + if irq { 2 } else { 0 });
         assert_eq!((cpu.s.retired, p.owed, p.peer), (1, 1, 4));
         assert!(p.matches_cpu(&cpu.s, TICK));
+    }
+}
+
+#[test]
+fn a_free_line_leaves_the_state_of_its_eight_free_words() {
+    for cut in 1..=40 * TICK {
+        let run = |line| {
+            let (mut cpu, mut p) = machine(0x0200_0000);
+            let mut bus = Memory {
+                backing: 0x7001, // ADD #1,R0
+                free: true,
+                line,
+                ..Memory::default()
+            };
+            let mut at = 0;
+            while at < cut {
+                at = cpu.play_turn(&mut p, &mut bus, at, cut, true);
+            }
+            (
+                bus.words.len(),
+                cpu.s.now,
+                cpu.s.retired,
+                cpu.s.regs.r,
+                cpu.s.regs.pc,
+                cpu.s.cache.tags,
+                cpu.s.cache.lru,
+                cpu.data.bytes().to_vec(),
+                (
+                    p.phase as u8,
+                    p.beat as u8,
+                    p.index,
+                    p.fill,
+                    p.value,
+                    p.line,
+                ),
+                (p.owed, p.peer, p.md),
+            )
+        };
+        let (words, lines) = (run(false), run(true));
+        assert_eq!(lines.0, 0);
+        assert_eq!(
+            (words.1, words.2, words.3, words.4, words.5, words.6),
+            (lines.1, lines.2, lines.3, lines.4, lines.5, lines.6)
+        );
+        assert_eq!((words.7, words.8, words.9), (lines.7, lines.8, lines.9));
     }
 }
