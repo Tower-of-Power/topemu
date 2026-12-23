@@ -12,8 +12,9 @@
 //!
 //! This crate holds what belongs to the board and to no single chip: the
 //! address decode ([`map`]), the clock tree and raster constants
-//! ([`timing`]), the console profiles ([`profile`]) and the peripheral report
-//! formats ([`controller`]). Machine execution
+//! ([`timing`]), the console profiles ([`profile`]), the peripheral report
+//! formats ([`controller`]) and the identification block of a disc
+//! ([`system_area`]). Machine execution
 //! belongs to `top-machine-saturn` (plan, crate map).
 //!
 //! ## Address decode
@@ -62,6 +63,7 @@
 pub mod controller;
 pub mod map;
 pub mod profile;
+pub mod system_area;
 pub mod timing;
 
 /// The family machine tag for chunked state files. Provisional: the tag is
