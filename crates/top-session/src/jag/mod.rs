@@ -670,6 +670,18 @@ impl JagSession {
             }
         }
     }
+
+    fn event_cut(&self, requested: Option<Time>) -> Result<Time, EventError> {
+        let current = self.cut();
+        let at = requested.unwrap_or(current);
+        if !self.system.jag_timebase().is_live(at) {
+            return Err(EventError::Unsupported);
+        }
+        if at.edge < current.edge {
+            return Err(EventError::Past);
+        }
+        self.system.jag_turn_cut(at).ok_or(EventError::Unsupported)
+    }
 }
 
 impl CoreSession for JagSession {
@@ -724,17 +736,7 @@ impl CoreSession for JagSession {
         if self.playback.is_some() {
             return Err(EventError::Refused);
         }
-        let at = event.at.unwrap_or(self.cut());
-        if !self.system.jag_timebase().is_live(at) {
-            return Err(EventError::Unsupported);
-        }
-        if at.edge < self.cut().edge {
-            return Err(EventError::Past);
-        }
-        let at = self
-            .system
-            .jag_turn_cut(at)
-            .ok_or(EventError::Unsupported)?;
+        let at = self.event_cut(event.at)?;
         let kind = event.kind;
         let input = match kind {
             HostEventKind::Option { key, value } if key == RUN_AHEAD_KEY && at == self.cut() => {
