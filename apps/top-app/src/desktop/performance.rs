@@ -95,11 +95,37 @@ impl System {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel)
                 || top_runtime::performance::PCE_STAGES.contains(&stage);
         }
-        if matches!(
-            self,
-            Self::Tdo | Self::GameBoyAdvance | Self::Atari5200 | Self::Jaguar
-        ) {
+        if matches!(self, Self::Tdo) {
+            return matches!(
+                stage,
+                Presentation
+                    | Scheduler
+                    | Idle
+                    | Ui
+                    | Panel
+                    | Video
+                    | Stage::TdoArm
+                    | Stage::TdoCel
+                    | Stage::TdoDspp
+            );
+        }
+        if matches!(self, Self::GameBoyAdvance | Self::Atari5200) {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);
+        }
+        if matches!(self, Self::Jaguar) {
+            return matches!(
+                stage,
+                Presentation
+                    | Scheduler
+                    | Idle
+                    | Ui
+                    | Panel
+                    | M68000
+                    | Stage::JagGpu
+                    | Stage::JagDsp
+                    | Stage::JagBlitter
+                    | Stage::JagObjects
+            );
         }
         if matches!(self, Self::Atari7800) {
             return matches!(
@@ -177,7 +203,14 @@ impl System {
             | Stage::MariaDma
             | Stage::A7800Raster
             | Stage::A7800Audio
-            | Stage::A7800Io => false,
+            | Stage::A7800Io
+            | Stage::JagGpu
+            | Stage::JagDsp
+            | Stage::JagBlitter
+            | Stage::JagObjects
+            | Stage::TdoArm
+            | Stage::TdoCel
+            | Stage::TdoDspp => false,
         }
     }
 
@@ -200,7 +233,10 @@ impl System {
             }
             Stage::Scheduler if matches!(self, Self::Snes) => "Coordination (board, DMA, audio)",
             Stage::Scheduler if matches!(self, Self::Nes) => "Console (2A03/2A07, PPU, APU)",
-            Stage::Scheduler if matches!(self, Self::Jaguar) => "Console (68000, Tom, Jerry)",
+            Stage::Scheduler if matches!(self, Self::Tdo) => "Console (CLIO, scanout, DMA, drive)",
+            Stage::Scheduler if matches!(self, Self::Jaguar) => {
+                "Console (bus, video timing, Jerry I/O)"
+            }
             _ => stage.label(),
         }
     }

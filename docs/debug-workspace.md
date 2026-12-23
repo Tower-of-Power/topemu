@@ -100,13 +100,14 @@ and select **Start detectors**, then run or step. Each rule keeps one finding
 with a count and its worst measurement. **Copy prompt** includes the spec
 statement.
 
-### NES and SNES guest-fault detectors
+### NES, SNES and 3DO guest-fault detectors
 
-On the NES, Famicom and SNES, opening **Guest faults** starts the detectors, and
-leaving the page or closing the debugger stops them and drops the findings.
-There is no start button. They are off in a new session, because observing every access slows the
-game down. The uninitialised-memory rule needs the detectors to run from
-power-on, so it stays off when the page opens later; the page says so.
+On the NES, Famicom, SNES and 3DO, opening **Guest faults** starts the detectors,
+and leaving the page or closing the debugger stops them and drops the findings.
+There is no start button. They are off in a new session, because observing every
+access slows the game down. The uninitialised-memory rule of the NES and SNES
+needs the detectors to run from power-on, so it stays off when the page opens
+later; the page says so.
 
 ## Connect a local debugger
 

@@ -134,9 +134,13 @@ pub const WORK_LEN: usize = 0x3000;
 pub const SHARED_LEN: usize = 0x1000;
 /// Five emulated seconds: the close budget and the marker fence timeout.
 pub const FENCE_TICKS: u64 = 61_440_000;
-/// How long the host holds Power: 30 default fields, half a second. Both World
-/// BIOS images ignore a press of 25 fields and act on one of 26 (U-1329).
+/// How long the host holds Power to switch the console on: 30 default fields,
+/// half a second. Both World BIOS images ignore a press of 25 fields and act on one of 26 (U-1329).
 pub const RELEASE_TICKS: u64 = 30 * 204_970;
+/// How long a close holds Power, 40 default fields. A running BIOS counts the
+/// `VBlanks` that find the button down and shuts down at the 31st, and a release
+/// clears the count (U-1329). The switch-on hold is one field too short.
+pub const CLOSE_HOLD_TICKS: u64 = 40 * 204_970;
 /// When the host presses Power after a cold boot or a reset: 90 default fields
 /// later. By then the stock BIOS has opened the Power gate (`$B3` bit 2) and
 /// halted in its battery-insertion wait (U-1329).
