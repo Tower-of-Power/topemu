@@ -97,7 +97,7 @@
 //!
 //! The pink gun attaches through the blue gun (\[7\] pp. 3, 5, `official` for that wiring). Selecting pink with no second pointer yields no optical target. Two guns of the same colour are outside this model.
 //!
-//! ```
+//! ```text
 //! if TR is not driven or TL is not driven:
 //!     armed = false
 //! else:
