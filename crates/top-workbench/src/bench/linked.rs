@@ -459,10 +459,17 @@ impl<S: Seat> Bench<S> {
         }
         // `end` only moves back, and never to `from`: a drive is at `from` or
         // later and the latency is at least one tick.
-        while progress.places.iter().any(|place| place.done != end) {
+        let open = |place: &Place, end| place.done != end || place.given > end;
+        while progress.places.iter().any(|place| open(place, end)) {
             for (which, start) in kept.iter().enumerate() {
-                if progress.places[which].given > end {
-                    self.take_back(link, progress, which, from, start, host)?;
+                let Place { done, given, .. } = progress.places[which];
+                if given > end {
+                    if done <= end && !self.is_awaited(link, which, &(end..given)) {
+                        // It yielded in time and holds nothing for later.
+                        progress.places[which].given = end;
+                    } else {
+                        self.take_back(link, progress, which, from, start, host)?;
+                    }
                 }
                 while progress.places[which].done < end && progress.places[which].given <= end {
                     if let Err((halted, cause)) = self.run_seat(link, progress, which, end, host) {
@@ -483,6 +490,21 @@ impl<S: Seat> Bench<S> {
         }
         self.settle(link, progress, end)?;
         Ok(true)
+    }
+
+    /// Whether an arrival for this seat lies within these ticks.
+    fn is_awaited(&self, link: &Link, which: usize, ticks: &Range<u64>) -> bool {
+        let index = link.seats[which];
+        link.cables.iter().any(|&cable| {
+            let Fitted { ends, arrivals, .. } = &self.cables[cable];
+            arrivals.iter().any(|arrival| {
+                ticks.contains(&arrival.at)
+                    && matches!(
+                        ends[usize::from(arrival.end)],
+                        CableEnd::Seat { seat, .. } if seat == index
+                    )
+            })
+        })
     }
 
     /// The first tick, up to `end`, that an unsettled drive can influence.
