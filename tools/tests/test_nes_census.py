@@ -14,7 +14,7 @@ from tools import nes_census as census
 
 
 SCRIPT = Path(census.__file__).resolve()
-CORE = (0, 1, 2, 3, 4, 7, 9, 10, 11, 21, 22, 23, 25, 34, 66, 69, 71, 206)
+CORE = (0, 1, 2, 3, 4, 7, 9, 10, 11, 21, 22, 23, 25, 34, 66, 69, 71, 155, 206)
 EXPANSION = (5, 19, 24, 26, 85)
 
 
@@ -92,13 +92,19 @@ class CensusTests(unittest.TestCase):
 
     def test_implemented_tier_2_header_coverage(self):
         for index, mapper in enumerate(sorted(census.IMPLEMENTED_TIER_2)):
-            self.write(f"board-{index}.nes", ines(mapper), 16 + 16_384)
+            self.write(f"board-{index}.nes", ines(mapper, nes2=mapper > 255), 16 + 16_384)
         self.write("sunsoft-4.unif", unif(b"SUNSOFT-4\0"))
         self.write("taito.unif", unif(b"TAITO-X1-005A\0"))
         self.write("unknown.nes", ines(254), 16 + 16_384)
         summary = self.summary()
-        self.assert_count(summary, "tiers", "Tier 2", 35)
-        self.assertEqual(summary["implemented_tier_2"], {"count": 34, "percent": 97.14})
+        # The two UNIF boards are implemented; the last image is not.
+        implemented = len(census.IMPLEMENTED_TIER_2) + 2
+        tier_2 = implemented + 1
+        self.assert_count(summary, "tiers", "Tier 2", tier_2)
+        self.assertEqual(summary["implemented_tier_2"], {
+            "count": implemented,
+            "percent": round(100 * implemented / tier_2, 2),
+        })
         self.assert_count(summary, "submappers", "68:0", 1)
         self.assert_count(summary, "submappers", "207:0", 1)
 

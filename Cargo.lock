@@ -2828,6 +2828,7 @@ dependencies = [
  "symphonia-bundle-flac",
  "symphonia-bundle-mp3",
  "symphonia-codec-pcm",
+ "symphonia-codec-vorbis",
  "symphonia-core",
  "symphonia-format-riff",
  "symphonia-metadata",
@@ -2863,6 +2864,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e04ba75686acbe43542fdd374571195f0530c0b7785ca25cc6840e9c6c4b6eea"
 dependencies = [
  "log",
+ "symphonia-core",
+]
+
+[[package]]
+name = "symphonia-codec-vorbis"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73d90b4fcf796137cc683c538282804ff9629f8ad9dbfd881fcbba331ac4e986"
+dependencies = [
+ "log",
+ "symphonia-common",
  "symphonia-core",
 ]
 
@@ -3341,10 +3353,12 @@ dependencies = [
  "sha2 0.10.9",
  "symphonia",
  "tempfile",
+ "toml 0.9.12+spec-1.1.0",
  "top-cart",
  "top-mmi-synth",
  "top-music",
  "top-systems",
+ "unicode-normalization",
  "zip",
 ]
 
@@ -3839,6 +3853,21 @@ dependencies = [
  "serde_json",
  "tempfile",
  "zip",
+]
+
+[[package]]
+name = "top-mobile-adapter"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-mpeg1"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+ "top-time",
 ]
 
 [[package]]

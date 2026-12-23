@@ -97,7 +97,8 @@ use top_core::{
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, CpuAccess, CpuActivity, DebugCpu,
     DebugError, DebugStop, Field, LastWriter, ListingLine, Location, Probe, Register,
-    RegisterChange, Rule, RuleId, RuleSelector, SourceId, StepUnit, StopDetail, StopReason, Time,
+    RegisterChange, RegisterFlag, Rule, RuleId, RuleSelector, SourceId, StepUnit, StopDetail,
+    StopReason, Time,
 };
 use top_probe::rules::{Admission, ConditionalRules as Book, RuleObserver, Subscription};
 use top_probe::{
@@ -586,6 +587,12 @@ impl DebugState {
     pub(crate) fn writer_counts(&self) -> (usize, usize) {
         let writers = self.writers.as_ref().unwrap();
         (writers.applications, writers.publications)
+    }
+
+    /// Whether a run took the stoppable entry, which allocates this slot.
+    #[cfg(test)]
+    pub(crate) const fn took_stoppable_entry(&self) -> bool {
+        self.ceiling.is_some()
     }
 
     pub(crate) fn tracking_writers(&self) -> bool {
@@ -2121,7 +2128,31 @@ fn physical_storage(system: &System<Md>, space: AddressSpace) -> Result<&[u8], D
     })
 }
 
+impl top_host_api::MdProbeExt for DebugSession {
+    fn md_raster_line(&self) -> Option<u16> {
+        // The Power Base Converter raster is a different machine's.
+        let [_, line] = Probe::vdp(self).filter(|_| !self.is_pbc())?.raster;
+        Some(line)
+    }
+
+    fn md_read_watch_note(&self, _: SourceId) -> Option<&'static str> {
+        None
+    }
+}
+
 impl Probe for DebugSession {
+    fn md_ext(&self) -> Option<&dyn top_host_api::MdProbeExt> {
+        Some(self)
+    }
+
+    fn md_ext_mut(&mut self) -> Option<&mut dyn top_host_api::MdProbeExt> {
+        Some(self)
+    }
+
+    fn register_flags(&self, master: SourceId, register: &str) -> &'static [RegisterFlag] {
+        register_flags(master, register)
+    }
+
     fn md_audio_view(&self) -> Result<top_host_api::MdAudioDebug, DebugError> {
         audio::view(self)
     }
@@ -3093,6 +3124,44 @@ impl Probe for DebugSession {
 }
 
 pub(crate) mod sms;
+mod sms_faults;
+
+const M68K_SR: &[RegisterFlag] = &[
+    flag("T", 15),
+    flag("S", 13),
+    flag("I2", 10),
+    flag("I1", 9),
+    flag("I0", 8),
+    flag("X", 4),
+    flag("N", 3),
+    flag("Z", 2),
+    flag("V", 1),
+    flag("C", 0),
+];
+/// Y and X are the undocumented copies of bits 5 and 3.
+const Z80_F: &[RegisterFlag] = &[
+    flag("S", 7),
+    flag("Z", 6),
+    flag("Y", 5),
+    flag("H", 4),
+    flag("X", 3),
+    flag("P/V", 2),
+    flag("N", 1),
+    flag("C", 0),
+];
+
+const fn flag(name: &'static str, bit: u8) -> RegisterFlag {
+    RegisterFlag { name, bit }
+}
+
+/// The named bits of SR and F on the 68000s and the Z80 of this family.
+pub(crate) fn register_flags(master: SourceId, register: &str) -> &'static [RegisterFlag] {
+    match (master, register) {
+        (M68K | crate::SUB_68K, "SR") => M68K_SR,
+        (Z80, "F") => Z80_F,
+        _ => &[],
+    }
+}
 
 pub(crate) fn m68k_registers(r: top_core::M68kRegisters, pc: Option<u32>) -> Vec<Register> {
     let mut regs = Vec::new();

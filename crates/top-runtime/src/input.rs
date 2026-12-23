@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Host controls are sampled together at the start of a field.
+//!
+//! Opposite directions held together both reach the machine: a keyboard can
+//! hold them, and nothing here picks one.
 use std::collections::{BTreeMap, BTreeSet};
 
 mod a5200;
@@ -1021,9 +1024,35 @@ pub struct ControlChange {
     pub pressed: bool,
 }
 
+/// One change of a game control, on the runtime's host clock.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InputChange {
+    /// Counts the changes; says nothing about which control it was.
+    pub sequence: u64,
+    /// When the host read it from its event queue. The device or the system
+    /// may have held it for longer.
+    pub dequeued: std::time::Duration,
+    /// When the provider first offered it to a field.
+    pub published: std::time::Duration,
+}
+
+/// Which publication of the host's controls a poll sampled. Measurement
+/// only: it never reaches a session.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct InputStamp {
+    pub publication: u64,
+    /// The newest change it holds, if any was ever published.
+    pub change: Option<InputChange>,
+}
+
 /// Nonblocking core-thread view of the input device. A platform event pump
 /// can queue changes for this view without moving its device to the core thread.
 pub trait InputProvider: Send {
+    /// The publication that the last poll sampled. `None` from a host that
+    /// does not number them.
+    fn stamp(&self) -> Option<InputStamp> {
+        None
+    }
     /// A complete pointer sample from the same host pump as the pad sample.
     fn gun(&mut self) -> Option<top_host_api::GunInput> {
         None
@@ -1126,6 +1155,11 @@ enum InputBoard {
 }
 
 impl Input {
+    /// The publication behind the last latch.
+    pub(crate) fn stamp(&self) -> Option<InputStamp> {
+        self.provider.stamp()
+    }
+
     #[must_use]
     pub fn new(provider: impl InputProvider + 'static, bindings: Vec<Binding>) -> Self {
         Self::for_layout(provider, bindings, Layout::MegaDrive)
@@ -1549,6 +1583,25 @@ impl Input {
                         at: Some(cut),
                         kind: HostEventKind::TenKey { port, rows },
                     })?;
+                } else if device == Some(top_session::MD_ACTIVATOR) {
+                    let map = self
+                        .profiles
+                        .devices
+                        .get(&(port as usize, Profile::Activator));
+                    let mut sensors = 0;
+                    for &(bit, _, usage, _) in top_host_api::keyboard::ACTIVATOR {
+                        let control = map
+                            .and_then(|m| m.get(&bit))
+                            .copied()
+                            .unwrap_or(Some(Control::Key(usage)));
+                        if control.is_some_and(|c| self.pressed.contains(&c)) {
+                            sensors |= 1 << bit;
+                        }
+                    }
+                    push(HostEvent {
+                        at: Some(cut),
+                        kind: HostEventKind::Activator { port, sensors },
+                    })?;
                 }
             }
             let mouse = self.provider.mouse();
@@ -1615,7 +1668,14 @@ impl Input {
         }
         if self.layout == Layout::MasterSystem {
             let input = self.provider.gun().unwrap_or_default();
-            let trackball = self.provider.trackball();
+            // Hovering reports through the trackball, a captured pointer
+            // through the mouse. One pointer moves one Sports Pad: the first.
+            let mut trackball = self.provider.trackball();
+            let mouse = self.provider.mouse();
+            for (sum, delta) in trackball.delta.iter_mut().zip(mouse.delta) {
+                *sum = sum.saturating_add(delta);
+            }
+            trackball.buttons |= mouse.buttons;
             for (port, device) in [0, 1].into_iter().zip(devices) {
                 let kind = match device {
                     Some(top_session::SMS_PHASER | top_session::SMS_PADDLE) => HostEventKind::Gun {
@@ -1631,18 +1691,21 @@ impl Input {
                             ..input
                         },
                     },
-                    Some(top_session::SMS_SPORTS_PAD) => HostEventKind::Trackball {
-                        port,
-                        input: TrackballInput {
-                            buttons: self.profiles.pointer(
-                                port as usize,
-                                profiles[port as usize],
-                                trackball.buttons,
-                                &self.pressed,
-                            ),
-                            ..trackball
-                        },
-                    },
+                    Some(top_session::SMS_SPORTS_PAD) => {
+                        let pointer = std::mem::take(&mut trackball);
+                        HostEventKind::Trackball {
+                            port,
+                            input: TrackballInput {
+                                buttons: self.profiles.pointer(
+                                    port as usize,
+                                    profiles[port as usize],
+                                    pointer.buttons,
+                                    &self.pressed,
+                                ),
+                                ..pointer
+                            },
+                        }
+                    }
                     _ => continue,
                 };
                 push(HostEvent {

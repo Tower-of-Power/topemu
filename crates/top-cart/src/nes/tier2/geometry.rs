@@ -49,7 +49,7 @@ impl Profile {
         {
             return Err(LoadError::Geometry(GeometryError::Mirroring(mirroring)));
         }
-        if board.bus_conflicts.value && !matches!(mapper, 70 | 78 | 93 | 94 | 148 | 152 | 180) {
+        if board.bus_conflicts.value && !always_conflicts(mapper) && !matches!(mapper, 94 | 180) {
             return Err(LoadError::Geometry(GeometryError::BusConflicts));
         }
         Ok(())
@@ -71,14 +71,26 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         33 => (1, (32, 8, 512), (1, 512, true)),
         48 => (3, (32, 8, 512), (1, 512, true)),
         64 => (1, (32, 8, 2048), (1, 256, true)),
+        105 => (1, (256, 256, 256), (8, 0, false)),
         65 | 80 | 207 => (1, (32, 8, 512), (1, 256, true)),
+        552 => (1, (32, 8, 512), (1, 256, true)),
         68 => (3, (32, 16, 256), (2, 512, false)),
+        67 => (1, (32, 16, 256), (2, 128, true)),
         70 | 152 => (1, (32, 16, 128), (8, 128, true)),
         75 => (1, (32, 8, 2048), (4, 128, false)),
+        73 => (1, (32, 16, 128), (8, 0, false)),
         79 | 148 => (1, (32, 32, 64), (8, 64, true)),
+        13 => (1, (32, 32, 32), (8, 0, false)),
+        89 => (1, (32, 16, 128), (8, 128, true)),
+        97 => (1, (32, 16, 256), (8, 0, false)),
+        // Submappers 4..=7. The enable value of submapper 0 is not known.
+        185 => (0xf0, (16, 16, 32), (8, 8, true)),
         113 => (1, (32, 32, 256), (8, 128, true)),
         87 => (1, (16, 16, 32), (8, 32, true)),
         140 => (1, (32, 32, 128), (8, 128, true)),
+        72 => (1, (32, 16, 128), (8, 128, true)),
+        86 => (1, (32, 32, 128), (8, 64, true)),
+        92 => (1, (32, 16, 256), (8, 128, true)),
         88 | 154 => (1, (32, 8, 128), (1, 128, true)),
         93 => (1, (32, 16, 128), (8, 0, false)),
         94 => (7, (32, 16, 128), (8, 0, false)),
@@ -98,6 +110,23 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
     })
 }
 
+/// Whether a register write always meets the ROM output on the data bus.
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub(in crate::nes) const fn always_conflicts(mapper: u16) -> bool {
+    match mapper {
+        70 | 152 => true,
+        72 => true,
+        78 => true,
+        92 => true,
+        93 => true,
+        148 => true,
+        13 => true,
+        89 => true,
+        185 => true,
+        _ => false,
+    }
+}
+
 pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool {
     matches!(
         (mapper, submapper),
@@ -107,11 +136,15 @@ pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool
                 | 33
                 | 48
                 | 64
+                | 105
                 | 65
                 | 68
+                | 67
                 | 75
                 | 78
                 | 80
+                | 89
+                | 97
                 | 113
                 | 118
                 | 119
@@ -123,6 +156,7 @@ pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool
             _
         ) | (32, 0)
             | (210, 2)
+            | (552, _)
     )
 }
 
@@ -133,10 +167,13 @@ pub(in crate::nes) const fn memory_aperture(
 ) -> Option<(u16, u16, usize)> {
     let capacity = match (mapper, submapper) {
         (80 | 207, _) => return Some((0x7f00, 0x0100, 128)),
+        (552, _) => return Some((0x6000, 0x1400, 5 * KIB)),
         (16, 0 | 5) => 256,
         (159, _) => 128,
         (210, 1) => 2 * KIB,
+        (73, _) => 8 * KIB,
         (18 | 32 | 68 | 118 | 153, _) => 8 * KIB,
+        (105, _) => 8 * KIB,
         _ => return None,
     };
     Some((0x6000, 0x2000, capacity))
@@ -154,7 +191,9 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (16, 5) => ram == 0 && matches!(nvram, 0 | 256),
         (159, _) => ram == 0 && nvram == 128,
         (153, _) => capacity == 8 * KIB,
+        (73, _) => matches!(capacity, 0 | 8192),
         (80 | 207, _) => matches!(capacity, 0 | 128),
+        (552, _) => capacity == 5 * KIB,
         (210, 1) => matches!(capacity, 0 | 2048),
         _ => capacity <= memory_aperture(mapper, submapper).map_or(0, |(_, _, cap)| cap),
     };
@@ -173,6 +212,7 @@ fn validate_chr_memory(board: &BoardProfile, chr: usize) -> Result<(), LoadError
     let ram = board.chr_ram_bytes.value;
     let nvram = board.chr_nvram_bytes.value;
     let valid = match (board.mapper.value, chr) {
+        (13, _) => ram == 16 * KIB,
         (28, 0) => matches!(ram, 8192 | 16384 | 32768),
         (119, _) | (_, 0) => ram == 8 * KIB,
         (_, 1..) => ram == 0,

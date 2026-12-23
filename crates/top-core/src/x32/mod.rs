@@ -27,7 +27,7 @@
 //! | System ASIC: input visibility for each SH-2 (contract B/3) | `input` | constants only: `M_MASTERS` and `MASTERS`, derived from `MasterSlot` |
 //! | 32X VDP: registers, two framebuffers, CRAM, raster | `video` | constants only: `Storage`; also `diagnostics::Ring` |
 //! | Video cable and pixel switch | `video::scanout` | no, but takes the console's `MdOutput` |
-//! | Audio mix of PWM with the console | `crates/top-core/src/md/chips.rs` | yes: it is part of the console mixer |
+//! | Audio mix of PWM with the console | `crates/top-core/src/md/chips/av.rs` | yes: it is part of the console mixer |
 //! | Two SH7604, 256 KiB SDRAM, two boot ROMs, SCI cross-link | `top_sh7604` cores in `pair` | yes: `Execution`, `MasterSlot`, `Storage` |
 //! | Mega `EverDrive` PRO: mapper and bus delivery | `pro` | no; held here by `MdOptions` and the M92 window, which `top-cart` cannot name |
 //! | Mega `EverDrive` PRO: FPGA renderers, SD card, MD+ music | `top_cart::x32` | no |
@@ -609,6 +609,21 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Composition
             );
             return;
         }
+        Self::run_admitted(machine, exec, from);
+    }
+}
+
+impl<const LINK: bool, const GRID: bool, const PEER: bool> S32xProfile<LINK, GRID, PEER> {
+    /// [`Composition::run`] without the HACK-0027 refusal of a global Exact
+    /// table. Only the debugger calls it directly, to replay one edge on
+    /// disposable state and see what each CPU did there.
+    #[allow(clippy::inline_always)] // Every Play run passes here; it must not become a call.
+    #[inline(always)]
+    fn run_admitted<X: Exec>(
+        machine: &mut S32xMachine<LINK, GRID, PEER>,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+    ) {
         machine.m.board.settle_guest_diagnostics(from);
         System::<Self>::run_serial(machine, exec, from);
     }
@@ -2090,15 +2105,15 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
         };
         let identity = machine.config.fingerprint();
         let behaviour_epoch = if machine.config.pro.is_some() {
-            41
+            46
         } else if machine.config.cooperative {
-            40
+            45
         } else if PEER {
-            39
+            44
         } else if GRID {
-            38
+            43
         } else {
-            37
+            42
         };
         Synced::new(
             machine,

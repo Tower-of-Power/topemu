@@ -79,7 +79,7 @@ fn palette_preview_is_discarded_before_a_field_step() {
     let rom = write(&scratch.0, "game.bin", &counter(b'P'));
     app.open(&rom).unwrap();
     settle(&mut app);
-    app.presenter.preview = Some(
+    app.presenter.preview.set(Some(
         top_host_api::FrameRef {
             pixels: &[0; 4],
             width: 1,
@@ -93,7 +93,7 @@ fn palette_preview_is_discarded_before_a_field_step() {
             field: None,
         }
         .into(),
-    );
+    ));
     assert!(app.presenter.preview.is_some());
     app.debug(debugger::Command::Step(top_host_api::StepUnit::Field))
         .unwrap();
@@ -242,7 +242,6 @@ fn diagnostic_log_records_a_synthetic_md_run() {
         "Disc track layout:",
         "BIOS / firmware:",
         "Board:",
-        "Execution profile: Play",
         "Behaviour epoch:",
         "Active settings:",
         "Controllers per port:",
@@ -257,6 +256,7 @@ fn diagnostic_log_records_a_synthetic_md_run() {
     ] {
         assert!(log.contains(field), "missing {field}: {log}");
     }
+    assert!(!log.contains("Execution profile:"));
     assert!(log.contains(&crate::games_index::rom_sha1(&counter(b'L'))));
     if home.file_name().is_some() {
         assert!(log.contains("/run/media/<user>"));

@@ -80,7 +80,7 @@ impl Default for Voice {
             write_pos: 0,
             interp_pos: 0,
             key_delay: 0,
-            envelope: Envelope::default(),
+            envelope: Envelope::RELEASED,
             env_output: 0,
         }
     }
@@ -358,7 +358,7 @@ pub enum EnvelopeMode {
     Sustain,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Envelope {
     mode: EnvelopeMode,
     level: i32,
@@ -371,6 +371,14 @@ pod_struct!(Envelope {
 });
 
 impl Envelope {
+    /// FLG starts at $E0, whose soft-reset bit holds every voice released at
+    /// level zero.
+    const RELEASED: Self = Self {
+        mode: EnvelopeMode::Release,
+        level: 0,
+        previous_unclamped: 0,
+    };
+
     fn advance(&mut self, counter: u16, adsr1: u8, adsr2: u8, gain: u8) {
         if self.mode == EnvelopeMode::Release {
             self.level = (self.level - 8).max(0);
@@ -531,7 +539,7 @@ mod tests {
     fn adsr_attack_decay_sustain_and_release() {
         let mut env = Envelope {
             mode: EnvelopeMode::Attack,
-            ..Envelope::default()
+            ..Envelope::RELEASED
         };
         env.advance(1, 0x80, 0, 0);
         assert_eq!(env.level, 0);
@@ -560,7 +568,7 @@ mod tests {
     fn gain_curves_preclamp_bend_and_attack_underflow() {
         let mut env = Envelope {
             mode: EnvelopeMode::Attack,
-            ..Envelope::default()
+            ..Envelope::RELEASED
         };
         for (gain, level) in [(0x20, 512), (0x9f, 480), (0xbf, 478), (0xdf, 510)] {
             env.advance(0, 0, 0, gain);

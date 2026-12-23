@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
-out=$(realpath -m "${1:?pass an empty output directory}")
+out=${1:?pass an empty output directory}
+[[ $out == /* ]] || out=$PWD/$out
 cd "$(dirname "$0")"
 mkdir -p "$out"
 if [[ -n $(ls -A "$out") ]]; then

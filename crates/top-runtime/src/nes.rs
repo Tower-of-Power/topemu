@@ -393,6 +393,7 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (9, _) => "MMC2",
         (10, _) => "MMC4",
         (11, _) => "Color Dreams",
+        (19, 2) => "Namco 163 (no expansion sound)",
         (19, _) => "Namco 163",
         (21 | 22 | 23 | 25, _) => "Konami VRC2/VRC4",
         (24 | 26, _) => "Konami VRC6",
@@ -404,6 +405,8 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (71, 1) => "BF9097",
         (71, _) => "BF9093",
         (85, _) => "Konami VRC7",
+        (155, _) => "MMC1A / SxROM",
+        (206, 1) => "Namcot 3407/3417/3451",
         (206, _) => "DxROM",
         (16, 4) => "Bandai FCG",
         (16 | 153 | 159, _) => "Bandai LZ93D50",
@@ -414,14 +417,18 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (33, _) => "Taito TC0190",
         (48, _) => "Taito TC0690",
         (64, _) => "Tengen RAMBO-1",
+        (105, _) => "NES-EVENT",
         (65, _) => "Irem H3001",
         (68, _) => "Sunsoft-4",
+        (67, _) => "Sunsoft-3",
         (70 | 152, _) => "Bandai 74x161/161/32",
         (75, _) => "Konami VRC1",
+        (73, _) => "Konami VRC3",
         (78, 3) => "Irem IF-12",
         (78, _) => "Jaleco JF-16",
         (79, _) => "AVE NINA-03/06",
         (80, _) => "Taito X1-005",
+        (552, _) => "Taito X1-017",
         (87, _) => "Jaleco JF-05/10",
         (88, _) => "Namco 3433/3443",
         (93, _) => "Sunsoft-2",
@@ -430,7 +437,14 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (118, _) => "TxSROM",
         (119, _) => "TQROM",
         (140, _) => "Jaleco JF-11/14",
+        (72, _) => "Jaleco JF-17",
+        (86, _) => "Jaleco JF-13",
+        (92, _) => "Jaleco JF-17 variant",
         (148, _) => "Tengen 800008 / Sachen SA-008-A",
+        (13, _) => "CPROM",
+        (89, _) => "Sunsoft-2 (Sunsoft-3 board)",
+        (97, _) => "Irem TAM-S1",
+        (185, _) => "CNROM (CHR-ROM disable)",
         (154, _) => "Namco 3453",
         (180, _) => "HVC-UNROMA",
         (184, _) => "Sunsoft-1",
@@ -807,7 +821,6 @@ fn build_fds_session(bytes: &[u8], launch: &NesLaunch<'_>) -> Result<NesSession,
     // The Famicom default uses NTSC. An explicit timing override changes the
     // CPU clock while the drive retains its 150-M2 byte period (S-NES-FDS §3).
     let profile = match launch.region {
-        NesRegionChoice::Auto => console,
         NesRegionChoice::Pal => NesConsoleProfile::PalNes,
         NesRegionChoice::Dendy => NesConsoleProfile::Dendy,
         NesRegionChoice::Ntsc
@@ -818,7 +831,7 @@ fn build_fds_session(bytes: &[u8], launch: &NesLaunch<'_>) -> Result<NesSession,
         {
             NesConsoleProfile::FamicomRf
         }
-        NesRegionChoice::Ntsc => console,
+        NesRegionChoice::Auto | NesRegionChoice::Ntsc => console,
     };
     let config = launch_config(profile, launch);
     check_runtime_integrity(config, false, launch).map_err(NesLaunchError::Integrity)?;

@@ -432,7 +432,7 @@ pub fn neogeo_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             vec![val("0", "Off"), val("1", "1 frame"), val("2", "2 frames")],
             "0",
             false,
-            EnhancementClass::Configuration,
+            EnhancementClass::InformedPresentation,
         ),
         opt(
             NEOGEO_CROP_304_KEY,

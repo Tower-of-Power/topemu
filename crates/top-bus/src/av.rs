@@ -1296,6 +1296,49 @@ mod tests {
     }
 
     #[test]
+    fn a_resumed_field_keeps_its_completeness() {
+        let mut lines = [SourceLine::default(); 1];
+        let mut spans = [SourceSpan::default(); 1];
+        let mut codes = [PixelCode(0); 2];
+        let span = |start| Span {
+            raster: 0,
+            start,
+            period: 1,
+        };
+        let ends = |p: FieldPrefix| {
+            let last = (p.last_line_spans, p.last_span_count);
+            (p.lines, p.spans, p.codes, last, p.complete)
+        };
+        let mut writer = FieldWriter::new(&mut lines, &mut spans, &mut codes);
+        writer.span(span(0), &[PixelCode(1)]);
+        let whole = writer.prefix();
+        assert_eq!(ends(whole), (1, 1, 1, (1, 1), true));
+        // Two more codes do not fit. The prefix keeps the loss.
+        writer.span(span(1), &[PixelCode(2); 2]);
+        let cut = writer.prefix();
+        assert_eq!(ends(cut), (1, 1, 1, (1, 1), false));
+        // Going back to before the overflow forgets it.
+        writer.resume(whole);
+        assert_eq!(ends(writer.prefix()), ends(whole));
+        // Resuming at the cut restores it, and what follows is not appended.
+        writer.resume(cut);
+        writer.span(span(1), &[PixelCode(3)]);
+        assert_eq!(ends(writer.prefix()), ends(cut));
+        // A prefix the arenas cannot hold is incomplete too.
+        writer.resume(FieldPrefix { codes: 3, ..whole });
+        assert!(!writer.prefix().complete);
+
+        let mut writer = FieldWriter::new(&mut lines, &mut spans, &mut codes);
+        writer.resume(cut);
+        let field = writer.finish(INFO);
+        assert!(!field.info.complete);
+        assert_eq!(field.codes, &[PixelCode(1)]);
+        let mut writer = FieldWriter::new(&mut lines, &mut spans, &mut codes);
+        writer.resume(whole);
+        assert!(writer.finish(INFO).info.complete);
+    }
+
+    #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
         const SOURCES: [SourceId; 24] = [
             SourceId::MegaDrive,

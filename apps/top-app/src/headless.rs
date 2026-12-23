@@ -117,6 +117,9 @@ enum Action {
         xband_keyboard: bool,
         #[serde(default)]
         xband_no_offline_modem: bool,
+        /// ROM overlay packs, in the order they apply.
+        #[serde(default)]
+        overlays: Vec<PathBuf>,
     },
     VideoView {
         view: String,
@@ -382,10 +385,13 @@ struct Runner<'a, B> {
 }
 
 fn report_cd_import(prepared: &top_runtime::PreparedMdCd) {
-    if prepared.manifest.provenance.files.iter().any(|f| {
-        f.audio
-            .is_some_and(|a| a.trim != top_content::TrimRecord::NotApplicable)
-    }) {
+    if prepared
+        .manifest
+        .provenance
+        .files
+        .iter()
+        .any(|f| f.audio.is_some_and(|a| a.trim.is_mp3()))
+    {
         eprintln!("topemu: MP3 cross-platform normalization is unqualified");
     }
     if !prepared.manifest.provenance.source_status.is_empty() {
@@ -426,8 +432,25 @@ impl<B: GfxBackend> Runner<'_, B> {
                 xband_game,
                 xband_keyboard,
                 xband_no_offline_modem,
+                overlays,
             } => {
                 let path = base.join(rom);
+                if !overlays.is_empty() {
+                    if xband_game.is_some()
+                        || adapter.is_some()
+                        || symbols.is_some()
+                        || device.is_some()
+                        || cue.is_some()
+                        || firmware.is_some()
+                        || profile.is_some()
+                    {
+                        return Err(io::Error::other(
+                            "Overlays cannot be combined with xband_game, adapter, device, cue, firmware, symbols, or synthetic_dac.",
+                        ));
+                    }
+                    let packs: Vec<_> = overlays.iter().map(|pack| base.join(pack)).collect();
+                    return self.open_overlaid(&path, &packs, config);
+                }
                 if let Some(game) = xband_game {
                     if adapter.is_some()
                         || symbols.is_some()
@@ -652,7 +675,7 @@ impl<B: GfxBackend> Runner<'_, B> {
                 given,
                 &rom,
             );
-            let firmware = crate::bios::MdFirmware::resolve(Some(config), path, None);
+            let firmware = crate::bios::MdFirmware::resolve(Some(config), &key, path, None);
             return self.open_mars(rom, settings, firmware, adapter, profile, pro);
         }
         if resolution.family.is_pocket() {
@@ -736,7 +759,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         let settings = config.map_or_else(top_session::MdSettings::default, |config| {
             automatic_region(settings(config, &key), true, &rom)
         });
-        let firmware = crate::bios::MdFirmware::resolve(config, path, None);
+        let firmware = crate::bios::MdFirmware::resolve(config, &key, path, None);
         let imports = if let Some(path) = symbols {
             let mut imports = crate::launch::Sidecars::default();
             imports.load(&path);
@@ -819,6 +842,42 @@ impl<B: GfxBackend> Runner<'_, B> {
                 .map_err(|refusal| io::Error::other(refusal.problem.summary))?,
         );
         self.field_step_only = true;
+        Ok(())
+    }
+
+    /// A cartridge under a chain of overlay packs, staged as a patched game.
+    fn open_overlaid(
+        &mut self,
+        rom: &Path,
+        packs: &[PathBuf],
+        config: Option<&top_runtime::config::Config>,
+    ) -> io::Result<()> {
+        if self.shutdown || self.game.is_some() {
+            return Err(io::Error::other(
+                "open requires a script with no loaded cartridge",
+            ));
+        }
+        let defaults = top_runtime::config::Config::default();
+        let folders = crate::folders::headless_folders()?;
+        let mut staged =
+            crate::launch::overlay::stage(config.unwrap_or(&defaults), &folders, rom, packs)?;
+        if let Some(saves) = &self.saves
+            && let Some(name) = staged.files.save.file_name()
+        {
+            staged.files.save = saves.join(name);
+        }
+        self.game = Some(
+            staged
+                .spawn(
+                    MonotonicClock::default(),
+                    RuntimeOptions {
+                        audio_device: Box::new(NullAudioDevice::default()),
+                        ..RuntimeOptions::default()
+                    },
+                )
+                .map_err(|refusal| io::Error::other(refusal.problem.summary))?,
+        );
+        self.field_step_only = staged.family != top_content::Family::MegaDrive;
         Ok(())
     }
 
@@ -941,7 +1000,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         self.game = Some(GameRuntime::new(runtime));
         self.breakpoint = None;
         self.mars_view = None;
-        self.presenter.picture = None;
+        self.presenter.picture.set(None);
         self.presenter.video_rotation = top_gfx::Rotation::R0;
         self.transcript.a8_frames.extend(frames);
         self.field_step_only = true;
@@ -1057,7 +1116,7 @@ impl<B: GfxBackend> Runner<'_, B> {
             top_runtime::megasd::MegaSdMedia::import(&cue, &top_content::ImportOptions::new())
                 .map_err(io::Error::other)?;
         let settings = automatic_region(settings(config, &key), given, &rom);
-        let bios = crate::bios::MdFirmware::resolve(Some(config), rom_path, None);
+        let bios = crate::bios::MdFirmware::resolve(Some(config), &key, rom_path, None);
         let replacement = Runtime::spawn_with(
             MonotonicClock::default(),
             None,
@@ -1213,7 +1272,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         self.breakpoint = None;
         self.field_step_only = false;
         self.mars_view = None;
-        self.presenter.picture = None;
+        self.presenter.picture.set(None);
         Ok(())
     }
 
@@ -1273,7 +1332,8 @@ impl<B: GfxBackend> Runner<'_, B> {
         let settings = config.map_or_else(top_session::MdSettings::default, |config| {
             settings(config, &crate::game_key(&rom))
         });
-        let firmware = crate::bios::MdFirmware::resolve(config, rom_path, None);
+        let firmware =
+            crate::bios::MdFirmware::resolve(config, &crate::game_key(&rom), rom_path, None);
         let mut prepared = top_runtime::build_mdcd_session(top_runtime::MdCdLaunch {
             settings: &settings,
             rom: &rom,
@@ -1331,7 +1391,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         self.breakpoint = None;
         self.field_step_only = false;
         self.mars_view = None;
-        self.presenter.picture = None;
+        self.presenter.picture.set(None);
         Ok(())
     }
 
@@ -1419,7 +1479,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         self.breakpoint = None;
         self.field_step_only = true;
         self.mars_view = None;
-        self.presenter.picture = None;
+        self.presenter.picture.set(None);
         self.presenter.video_rotation = top_gfx::Rotation::R0;
         Ok(())
     }
@@ -2067,6 +2127,41 @@ pub(crate) fn run_cartridge_device(
                     xband_game: None,
                     xband_keyboard: false,
                     xband_no_offline_modem: false,
+                    overlays: Vec::new(),
+                },
+                Action::Play {
+                    fields,
+                    input: Vec::new(),
+                },
+                Action::Quit,
+            ],
+        },
+        Presenter::new(Reference::default()),
+        "Reference",
+    )
+}
+
+/// Command-line launch of a cartridge under a chain of ROM overlay packs.
+pub(crate) fn run_overlay(rom: &Path, packs: Vec<PathBuf>, fields: u32) -> io::Result<()> {
+    run_on(
+        Path::new("."),
+        Script {
+            config: None,
+            synthetic_dac: false,
+            #[cfg(target_os = "linux")]
+            opengl: None,
+            commands: vec![
+                Action::Open {
+                    rom: rom.into(),
+                    symbols: None,
+                    adapter: None,
+                    device: None,
+                    cue: None,
+                    firmware: None,
+                    xband_game: None,
+                    xband_keyboard: false,
+                    xband_no_offline_modem: false,
+                    overlays: packs,
                 },
                 Action::Play {
                     fields,
@@ -2106,6 +2201,7 @@ pub(crate) fn run_snes_xband(
                     xband_game: Some(game.into()),
                     xband_keyboard: keyboard,
                     xband_no_offline_modem: !offline_modem,
+                    overlays: Vec::new(),
                 },
                 Action::Play {
                     fields,

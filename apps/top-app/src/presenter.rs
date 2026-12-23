@@ -2,7 +2,7 @@
 use std::io;
 
 use top_gfx::{
-    FramePacket, FrameParams, FrameRef, GfxBackend, GfxError, OwnedFrame, PresentFeedback,
+    FramePacket, FrameParams, FrameRef, GfxBackend, GfxError, OwnedFrame, Picture, PresentFeedback,
     PresentRequest, ReadTarget, Rect, Rotation, ShaderChain, SourceRef, SurfaceConfig,
     SurfaceEvent, Vsync,
 };
@@ -83,19 +83,19 @@ fn neogeo_view(mut frame: FrameRef<'_>, crop_304: bool) -> FrameRef<'_> {
 /// Keep a mailbox packet's picture in `picture`, recycling the one it
 /// replaces. Returns whether the picture changed, and the packet's ticket.
 fn keep_packet(
-    picture: &mut Option<OwnedFrame>,
+    picture: &mut Picture,
     frames: &mut FrameReceiver,
     packet: Option<(FramePacket, Option<u64>)>,
 ) -> (bool, Option<u64>) {
     match packet {
         Some((FramePacket::Software(frame), ticket)) => {
-            if let Some(previous) = picture.replace(frame) {
+            if let Some(previous) = picture.set(Some(frame)) {
                 frames.recycle(previous);
             }
             (true, ticket)
         }
         Some((FramePacket::Blank, ticket)) => {
-            let previous = picture.take();
+            let previous = picture.set(None);
             let changed = previous.is_some();
             if let Some(frame) = previous {
                 frames.recycle(frame);
@@ -115,10 +115,12 @@ pub(crate) struct Presenter<B> {
     pub timing_enabled: bool,
     pub timing: top_gfx::PresentTiming,
     pub field_timing: Option<top_runtime::performance::FieldTiming>,
+    /// The input behind the picture about to be drawn for the first time.
+    pub field_input: Option<top_runtime::performance::latency::FieldInput>,
 
     pub backend: B,
     pub painter: Painter,
-    pub picture: Option<OwnedFrame>,
+    pub picture: Picture,
     pub dither_geometry: Option<top_host_api::GunGeometry>,
     pub dither_system: Option<top_content::Family>,
     pub dither: top_gfx::dither::Mode,
@@ -130,7 +132,7 @@ pub(crate) struct Presenter<B> {
     /// Active source frame rotation for the compare view's second screen.
     pub compare_rotation: Rotation,
     /// Presentation-only palette preview. Capture paths always redraw `picture`.
-    pub preview: Option<OwnedFrame>,
+    pub preview: Picture,
     pub external_preview: bool,
     pub crosshair: Option<([f32; 2], Rect)>,
     pub shot_marker: Option<(ShotMarker, Rect)>,
@@ -138,7 +140,7 @@ pub(crate) struct Presenter<B> {
     /// and no dithering, from its first pass (issue #291).
     pub compare_active: bool,
     /// The compare view's second picture, drawn plain into `compare_rect`.
-    pub compare: Option<OwnedFrame>,
+    pub compare: Picture,
     pub compare_rect: Option<Rect>,
     #[cfg(test)]
     clean_ui: Option<(Vec<top_ui::ClippedPrimitive>, f32, Option<Rect>)>,
@@ -157,8 +159,9 @@ impl<B: GfxBackend> Presenter<B> {
             timing_enabled: false,
             timing: top_gfx::PresentTiming::default(),
             field_timing: None,
+            field_input: None,
             painter: Painter::default(),
-            picture: None,
+            picture: Picture::default(),
             dither_geometry: None,
             dither_system: None,
             dither: top_gfx::dither::Mode::Off,
@@ -167,12 +170,12 @@ impl<B: GfxBackend> Presenter<B> {
             neogeo_crop_304: false,
             video_rotation: Rotation::R0,
             compare_rotation: Rotation::R0,
-            preview: None,
+            preview: Picture::default(),
             external_preview: false,
             crosshair: None,
             shot_marker: None,
             compare_active: false,
-            compare: None,
+            compare: Picture::default(),
             compare_rect: None,
             #[cfg(test)]
             clean_ui: None,
@@ -185,6 +188,7 @@ impl<B: GfxBackend> Presenter<B> {
         let packet = frames.take_for_present();
         if packet.is_some() {
             self.field_timing = frames.timing.take();
+            self.field_input = frames.input.take();
         }
         keep_packet(&mut self.picture, frames, packet)
     }
@@ -287,12 +291,15 @@ impl<B: GfxBackend> Presenter<B> {
             });
         let mut frame = self.backend.begin_frame().map_err(DrawError::Surface)?;
         drop(begin_span);
-        let source = source.or_else(|| {
-            self.preview
-                .as_ref()
-                .or(self.picture.as_ref())
-                .map(OwnedFrame::as_frame)
+        // A caller's own pixels have no identity, so they are always read.
+        let stored = source.is_none().then(|| {
+            if self.preview.is_some() {
+                &self.preview
+            } else {
+                &self.picture
+            }
         });
+        let source = source.or_else(|| stored?.as_ref().map(OwnedFrame::as_frame));
         if let Some((source, dst)) = source.zip(rect) {
             let _source = self
                 .load_trace
@@ -304,6 +311,7 @@ impl<B: GfxBackend> Presenter<B> {
                     "preview_texture_upload_and_draw"
                 });
             let source = neogeo_view(gg_view(source, self.gg_view), self.neogeo_crop_304);
+            let content = stored.and_then(|picture| picture.content(source));
             let dither = self.dither_settings(source);
             // Compare draws both pictures plain: the same path on both sides,
             // and a preset's history belongs to one source (issue #291).
@@ -321,6 +329,7 @@ impl<B: GfxBackend> Presenter<B> {
                     &FrameParams {
                         rotation: self.video_rotation,
                         dither,
+                        content,
                     },
                 )
                 .map_err(DrawError::Graphics)?;
@@ -369,6 +378,7 @@ impl<B: GfxBackend> Presenter<B> {
                 None,
                 &FrameParams {
                     rotation: self.compare_rotation,
+                    content: self.compare.content(source),
                     dither: top_gfx::dither::Dither::displayed(
                         top_gfx::dither::Mode::Off,
                         source.width,
@@ -501,6 +511,7 @@ impl<B: GfxBackend> Presenter<B> {
                     &FrameParams {
                         rotation: self.video_rotation,
                         dither,
+                        content: None,
                     },
                 )
                 .map_err(io::Error::other)?;
@@ -653,6 +664,7 @@ pub(crate) fn shell_status<'a>(
         stick_calibration: false,
         loose_cartridge: false,
         no_disc: false,
+        patched_rom: false,
         can_link_gg: false,
         linked_gg: None,
         cd: None,
@@ -765,7 +777,7 @@ mod gun_overlay_tests {
     fn crosshair_is_presented_but_clean_capture_matches_the_picture() {
         let mut presenter = Presenter::new(Reference::default());
         let pixels = vec![0x44; 64 * 64 * 4];
-        presenter.picture = Some(
+        presenter.picture.set(Some(
             FrameRef {
                 pixels: &pixels,
                 width: 64,
@@ -779,7 +791,7 @@ mod gun_overlay_tests {
                 field: None,
             }
             .into(),
-        );
+        ));
         let mut bridge = top_ui::UiBridge::default();
         let input = top_ui::UiInput {
             size: [64, 64],
@@ -866,7 +878,7 @@ mod palette_preview_tests {
                 },
                 field: None,
             };
-            presenter.picture = Some(core.into());
+            presenter.picture.set(Some(core.into()));
             let mut bridge = top_ui::UiBridge::default();
             let input = top_ui::UiInput {
                 size: [64, 64],
@@ -893,7 +905,7 @@ mod palette_preview_tests {
             if borrowed {
                 presenter.external_preview = true;
             } else {
-                presenter.preview = Some(preview.into());
+                presenter.preview.set(Some(preview.into()));
             }
             let ui = bridge.run(input, [], |_| {});
             presenter
@@ -952,13 +964,13 @@ mod native_capture_tests {
             field: None,
         }
         .into();
-        presenter.preview = Some(picture.as_frame().into());
+        presenter.preview.set(Some(picture.as_frame().into()));
         picture.gun_geometry = Some(top_host_api::GunGeometry {
             source: [1288, 3],
             active: [4, 1, 1280, 1],
             beam: [320, 1],
         });
-        presenter.picture = Some(picture);
+        presenter.picture.set(Some(picture));
         let bytes = presenter.capture_png().unwrap();
         let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
         let mut decoded = vec![0; reader.output_buffer_size().unwrap()];
@@ -1012,14 +1024,16 @@ mod native_capture_tests {
                 },
                 field: None,
             };
-            presenter.picture = Some(frame.into());
+            presenter.picture.set(Some(frame.into()));
             let bytes = presenter.capture_png().unwrap();
             let layout = frame.into();
             let end = 4 + pixels.len();
             let mut raster = vec![0x88; 4];
             raster.extend(pixels);
             raster.extend([0x99; 4]);
-            presenter.picture = Some(OwnedFrame::from_raster(raster, 4..end, layout));
+            presenter
+                .picture
+                .set(Some(OwnedFrame::from_raster(raster, 4..end, layout)));
             assert_eq!(presenter.capture_png().unwrap(), bytes);
             let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
             let mut decoded = vec![0; reader.output_buffer_size().unwrap()];
@@ -1069,13 +1083,13 @@ mod load_trace_tests {
             width: 32,
             height: 32,
         });
-        presenter.preview = Some(source.into());
+        presenter.preview.set(Some(source.into()));
         let ui = bridge.run(input, [], |_| {});
         presenter
             .draw([32, 32], rect, ui, Vsync::Off, None, None)
             .unwrap();
         assert!(trace.step("still_waiting_after_preview").is_some());
-        presenter.preview = None;
+        presenter.preview.set(None);
         let ui = bridge.run(input, [], |_| {});
         assert!(
             presenter
@@ -1149,7 +1163,7 @@ mod dither_tests {
             field: None,
         };
         let mut presenter = Presenter::new(Reference::default());
-        presenter.picture = Some(OwnedFrame::from(source));
+        presenter.picture.set(Some(OwnedFrame::from(source)));
         let capture = presenter.capture_png().unwrap();
         let dump = std::env::var_os("TOP_DITHER_DUMP").map(std::path::PathBuf::from);
         if let Some(dir) = &dump {
@@ -1263,7 +1277,7 @@ mod dither_view_switch_tests {
                     };
                     let mut picture = OwnedFrame::from(source);
                     picture.gun_geometry = Some(geometry);
-                    presenter.picture = Some(picture);
+                    presenter.picture.set(Some(picture));
                     presenter.mars_view = S32xView::SideBySideComposite; // Requested before its frame arrives.
                     let settings = presenter.dither_settings(source);
                     assert_eq!(settings.panes, panes);
@@ -1315,5 +1329,192 @@ mod dither_view_switch_tests {
                 assert_eq!(presenter.dither_settings(source), Dither::default());
             }
         }
+    }
+}
+
+/// What reaches the renderer while pictures repeat and change. The same
+/// steps run on the reference rasteriser, which reads the source on every
+/// draw, so a picture that stays when it should change differs from it.
+#[cfg(test)]
+mod upload_tests {
+    use super::*;
+    use top_gfx::{Loss, dither::Mode, reference::Reference};
+    use top_gfx_sdl::SdlBackend;
+    use top_ui::shell::GgView;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        /// The same pictures again, as a UI-only repaint does.
+        Repeat,
+        Field(u32, u32),
+        Blank,
+        Preview(Option<u32>),
+        Compare(Option<u32>),
+        View(GgView),
+        Crop(bool),
+        Turn(Rotation),
+        Dither(Mode),
+        Resize([u32; 2]),
+    }
+
+    fn picture(seed: u32, height: u32) -> OwnedFrame {
+        let pixels: Vec<u8> = (0..320 * height)
+            .flat_map(|i| {
+                ((i.wrapping_mul(2_654_435_761) ^ (seed << 12)) & 0x00ff_ffff).to_ne_bytes()
+            })
+            .collect();
+        FrameRef {
+            pixels: &pixels,
+            width: 320,
+            height,
+            pitch: 320 * 4,
+            format: top_host_api::PixelFormat::Xrgb8888,
+            aspect: top_host_api::Ratio {
+                numerator: 4,
+                denominator: std::num::NonZeroU64::new(3).unwrap(),
+            },
+            field: None,
+        }
+        .into()
+    }
+
+    struct Screen<B> {
+        presenter: Presenter<B>,
+        bridge: top_ui::UiBridge,
+        size: [u32; 2],
+    }
+
+    impl<B: GfxBackend> Screen<B> {
+        fn new(backend: B) -> Self {
+            Self {
+                presenter: Presenter::new(backend),
+                bridge: top_ui::UiBridge::default(),
+                size: [640, 224],
+            }
+        }
+
+        fn step(&mut self, step: Step) -> Vec<u8> {
+            let presenter = &mut self.presenter;
+            match step {
+                Step::Repeat => {}
+                Step::Field(seed, height) => {
+                    presenter.picture.set(Some(picture(seed, height)));
+                }
+                Step::Blank => {
+                    presenter.picture.set(None);
+                }
+                Step::Preview(seed) => {
+                    presenter.preview.set(seed.map(|seed| picture(seed, 144)));
+                }
+                Step::Compare(seed) => {
+                    presenter.compare.set(seed.map(|seed| picture(seed, 144)));
+                    presenter.compare_active = seed.is_some();
+                    presenter.compare_rect = seed.map(|_| Rect {
+                        x: 320,
+                        y: 0,
+                        width: 320,
+                        height: 144,
+                    });
+                }
+                Step::View(view) => presenter.gg_view = view,
+                Step::Crop(crop) => presenter.neogeo_crop_304 = crop,
+                Step::Turn(rotation) => presenter.video_rotation = rotation,
+                Step::Dither(mode) => presenter.dither = mode,
+                Step::Resize(size) => self.size = size,
+            }
+            // Whole-number scales only: there SDL picks the reference's texel.
+            let height = presenter
+                .picture
+                .as_ref()
+                .map_or(144, |picture| picture.as_frame().height);
+            let width = if height == 224 && presenter.neogeo_crop_304 {
+                304
+            } else {
+                320
+            };
+            let ui = self.bridge.run(
+                top_ui::UiInput {
+                    size: self.size,
+                    scale: 1.,
+                    time: 0.,
+                    focused: true,
+                },
+                [],
+                |_| {},
+            );
+            let rect = Rect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            };
+            presenter
+                .draw(self.size, Some(rect), ui, Vsync::Off, None, None)
+                .unwrap();
+            presenter.composed_rgb().unwrap()
+        }
+    }
+
+    #[test]
+    fn only_a_change_of_what_is_shown_uploads_and_no_old_picture_stays() {
+        let mut sdl = Screen::new(SdlBackend::default());
+        let mut reference = Screen::new(Reference::default());
+        for (index, (step, uploads)) in [
+            (Step::Field(1, 144), 1),
+            (Step::Repeat, 0),
+            (Step::Field(2, 144), 1),
+            (Step::Repeat, 0),
+            // Halves of one composite: equal in size, not in pixels.
+            (Step::View(GgView::AOnly), 1),
+            (Step::Repeat, 0),
+            (Step::View(GgView::BOnly), 1),
+            (Step::View(GgView::SideBySide), 1),
+            (Step::Turn(Rotation::R180), 1),
+            (Step::Repeat, 0),
+            (Step::Turn(Rotation::R0), 1),
+            (Step::Dither(Mode::Blend), 1),
+            (Step::Repeat, 0),
+            (Step::Dither(Mode::Off), 1),
+            // A palette preview comes, changes and goes.
+            (Step::Preview(Some(3)), 1),
+            (Step::Repeat, 0),
+            (Step::Preview(Some(4)), 1),
+            (Step::Preview(None), 1),
+            // The compare view adds a picture and keeps both.
+            (Step::Compare(Some(5)), 1),
+            (Step::Repeat, 0),
+            (Step::Compare(Some(6)), 1),
+            (Step::Field(7, 144), 1),
+            (Step::Repeat, 0),
+            (Step::Compare(None), 0),
+            (Step::Blank, 0),
+            (Step::Field(8, 224), 1),
+            (Step::Crop(true), 1),
+            (Step::Repeat, 0),
+            (Step::Crop(false), 1),
+            // The surface in memory is a new renderer after a resize.
+            (Step::Resize([660, 240]), 1),
+            (Step::Repeat, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let before = sdl.presenter.backend.source_uploads();
+            let shown = sdl.step(step);
+            assert!(shown == reference.step(step), "step {index}: {step:?}");
+            assert_eq!(
+                sdl.presenter.backend.source_uploads() - before,
+                uploads,
+                "step {index}: {step:?}"
+            );
+        }
+        let expected = reference.step(Step::Repeat);
+        sdl.presenter.backend.invalidate(Loss::Surface);
+        let size = sdl.size;
+        sdl.presenter
+            .backend
+            .configure_surface(&SurfaceConfig { size })
+            .unwrap();
+        assert!(sdl.step(Step::Repeat) == expected, "after a lost surface");
     }
 }

@@ -1,13 +1,47 @@
 // SPDX-License-Identifier: MPL-2.0
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering, fence},
-    mpsc,
+use serde::{Deserialize, Serialize};
+use std::{
+    fmt,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering, fence},
+        mpsc,
+    },
 };
 use top_gfx::{FramePacket, Mailbox, MailboxPacket, OwnedFrame};
 use top_host_api::{FrameRef, Parity};
 
+use crate::performance::latency::{FieldInput, ShownInput};
 use top_session::{SealedField, SealedFieldResolver};
+
+/// Pictures the core has handed to the shell since the game started.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PictureActivity {
+    /// Pictures put in the mailbox, duplicates included.
+    pub posted: u64,
+    /// Pictures whose pixels were copied out of the session on the core
+    /// thread, and the bytes of those copies. A Mega Drive picture travels as
+    /// shared colour codes and is not copied.
+    pub copied: u64,
+    pub copied_bytes: u64,
+    /// Pictures that a newer one replaced before the shell took them. Two can
+    /// wait at once, so the older one counts when the shell takes the newer.
+    pub displaced: u64,
+}
+
+impl fmt::Display for PictureActivity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Pictures: posted {} | copied {}, {} MiB | displaced {}",
+            self.posted,
+            self.copied,
+            crate::rewind_worker::Mib(self.copied_bytes),
+            self.displaced,
+        )
+    }
+}
 
 pub(crate) enum Picture {
     Frame(FramePacket),
@@ -18,6 +52,7 @@ struct Delivery {
     picture: Picture,
     ticket: Option<u64>,
     timing: Option<crate::performance::FieldTiming>,
+    input: Option<FieldInput>,
 }
 
 impl MailboxPacket for Delivery {
@@ -36,6 +71,9 @@ pub struct FrameReceiver {
     codes: mpsc::SyncSender<Arc<SealedField>>,
     resolver: Option<SealedFieldResolver>,
     pub timing: Option<crate::performance::FieldTiming>,
+    /// The input behind the last packet taken, if it was a new picture.
+    pub input: Option<FieldInput>,
+    shown_input: ShownInput,
 }
 
 impl FrameReceiver {
@@ -53,6 +91,7 @@ impl FrameReceiver {
             picture,
             ticket,
             timing,
+            input,
         } = self.mailbox.take(|packet| match packet.picture {
             Picture::Frame(FramePacket::Software(frame)) => {
                 let _ = self.buffers.try_send(frame);
@@ -63,6 +102,10 @@ impl FrameReceiver {
             Picture::Frame(_) => {}
         })?;
         self.timing = timing;
+        // A repeated picture cannot show what its field latched.
+        self.input = input
+            .filter(|_| !matches!(picture, Picture::Frame(FramePacket::Duplicate)))
+            .and_then(|input| self.shown_input.take(input));
         let frame = match picture {
             Picture::Frame(frame) => frame,
             Picture::Native(field, lines) => {
@@ -97,7 +140,10 @@ impl FrameReceiver {
 
 pub(crate) struct FrameSender {
     pub duplicated: u64,
+    /// Without `displaced`, which the mailbox counts.
+    activity: PictureActivity,
     pub timing: Option<crate::performance::FieldTiming>,
+    pub input: Option<FieldInput>,
     mailbox: Arc<Mailbox<Delivery>>,
     woken: Arc<AtomicBool>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -122,7 +168,9 @@ pub(crate) fn frames_with_wake(
     (
         FrameSender {
             duplicated: 0,
+            activity: PictureActivity::default(),
             timing: None,
+            input: None,
             mailbox: Arc::clone(&mailbox),
             woken: Arc::clone(&woken),
             wake,
@@ -133,6 +181,8 @@ pub(crate) fn frames_with_wake(
         },
         FrameReceiver {
             timing: None,
+            input: None,
+            shown_input: ShownInput::default(),
             mailbox,
             woken,
             buffers,
@@ -143,7 +193,16 @@ pub(crate) fn frames_with_wake(
 }
 
 impl FrameSender {
+    pub(crate) fn activity(&self) -> PictureActivity {
+        PictureActivity {
+            displaced: self.dropped(),
+            ..self.activity
+        }
+    }
+
     pub(crate) fn copy(&mut self, frame: FrameRef<'_>) -> OwnedFrame {
+        self.activity.copied += 1;
+        self.activity.copied_bytes += frame.pixels.len() as u64;
         refill(
             self.spare.take().or_else(|| self.returned.try_recv().ok()),
             frame,
@@ -172,10 +231,12 @@ impl FrameSender {
         if matches!(packet, Picture::Frame(FramePacket::Duplicate)) {
             self.duplicated += 1;
         }
+        self.activity.posted += 1;
         let delivery = Delivery {
             picture: packet,
             ticket,
             timing: self.timing.take(),
+            input: self.input.take(),
         };
         let displaced = self.mailbox.post(delivery);
         fence(Ordering::SeqCst);
@@ -251,7 +312,17 @@ mod tests {
             format: PixelFormat::Rgb565,
             ..original
         };
+        assert_eq!(video.activity().copied_bytes, 32);
         let reused = video.copy(smaller);
+        assert_eq!(
+            video.activity(),
+            PictureActivity {
+                posted: 1,
+                copied: 2,
+                copied_bytes: 40,
+                displaced: 0,
+            }
+        );
         assert_eq!(allocation, reused.as_frame().pixels.as_ptr());
         assert_eq!(reused.as_frame(), smaller);
     }
@@ -267,7 +338,9 @@ mod tests {
             });
             video.post(Picture::Frame(FramePacket::Duplicate), None, Some(ticket));
         }
+        assert_eq!(video.activity().posted, 2);
         assert!(matches!(receiver.take_for_present(), Some((_, Some(2)))));
+        assert_eq!(video.activity().displaced, 1);
         assert_eq!(
             receiver.timing.take().unwrap().emulation,
             Duration::from_millis(9)
@@ -275,6 +348,42 @@ mod tests {
         video.post(Picture::Frame(FramePacket::Duplicate), None, Some(3));
         assert!(receiver.take_for_present().is_some());
         assert!(receiver.timing.is_none(), "never reuse prior field timing");
+    }
+
+    #[test]
+    fn a_repeated_picture_leaves_its_input_change_to_the_next_one() {
+        use crate::{
+            input::{InputChange, InputStamp},
+            performance::latency::InputTrace,
+        };
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        let (mut video, mut receiver) = frames();
+        let mut trace = InputTrace::default();
+        let stamp = InputStamp {
+            publication: 1,
+            change: Some(InputChange {
+                sequence: 1,
+                dequeued: ms(10),
+                published: ms(11),
+            }),
+        };
+        video.input = Some(trace.latch(ms(16), stamp));
+        video.post(Picture::Frame(FramePacket::Duplicate), None, Some(1));
+        assert!(receiver.take_for_present().is_some());
+        assert_eq!(receiver.input, None);
+
+        video.input = Some(trace.latch(ms(32), stamp));
+        video.post(Picture::Frame(FramePacket::Blank), None, Some(2));
+        assert!(receiver.take_for_present().is_some());
+        let shown = receiver.input.unwrap();
+        assert_eq!(shown.latched, ms(32));
+        assert_eq!(shown.change.unwrap().latched, ms(16));
+
+        // A picture posted outside a field has no input.
+        video.post(Picture::Frame(FramePacket::Blank), None, None);
+        assert!(receiver.take_for_present().is_some());
+        assert_eq!(receiver.input, None);
     }
 
     #[test]

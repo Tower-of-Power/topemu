@@ -14,18 +14,34 @@ use super::{TdoOperaIndex, TdoSystemCapture, parse_tdo_nvram, tdo_nvram_view, td
 
 const READ: [u8; 7] = [0x10, 0, 2, 3, 0, 0, 1];
 
+const CLIO: u32 = 0x0340_0000;
+
+const fn store(address: u32, value: u32) -> [u32; 6] {
+    [
+        0xe59f_0008, // ldr r0, [pc, #8]
+        0xe59f_1008, // ldr r1, [pc, #8]
+        0xe580_1000, // str r1, [r0]
+        0xea00_0001, // b past both literals
+        address,
+        value,
+    ]
+}
+
 fn synthetic_system() -> System<Tdo> {
-    let clio = 0x0340_0000;
-    let store = |address, value| {
-        [
-            0xe59f_0008, // ldr r0, [pc, #8]
-            0xe59f_1008, // ldr r1, [pc, #8]
-            0xe580_1000, // str r1, [r0]
-            0xea00_0001, // b past both literals
-            address,
-            value,
-        ]
-    };
+    let mut writes = vec![
+        (CLIO + 0x08, 12), // VINT0 at line 12.
+        (CLIO + 0x48, 1),  // Unmask that source in CLIO.
+    ];
+    for (offset, value) in [(0x570, 0x400), (0x574, 4), (0x578, 0x800), (8, 1 << 15)] {
+        writes.push((0x0330_0000 + offset, value)); // PBUS DMA.
+    }
+    writes.push((CLIO + 0x580, 8)); // Single-byte MEI Abort produces a response.
+    writes.extend(READ.map(|byte| (CLIO + 0x580, u32::from(byte))));
+    system_writing(&writes)
+}
+
+/// Boots a program that acknowledges the disc, performs `writes` and idles.
+fn system_writing(writes: &[(u32, u32)]) -> System<Tdo> {
     let mut arm: Vec<u32> = vec![0xe51f_f004, 0x0300_0008];
     // A cold drive reports media access, and the first command would only latch
     // DIPIR. Acknowledge it and soft reset once, as the boot firmware does.
@@ -35,19 +51,13 @@ fn synthetic_system() -> System<Tdo> {
         0xe311_0901, // tst r1, #0x4000 (DIPIR1 already handled)
         0x1a00_000e, // bne past the acknowledgement
         0xea00_0000, // b past the literal
-        clio + 0x410,
+        CLIO + 0x410,
     ]);
-    arm.extend(store(clio + 0x540, 0x80)); // Acknowledge media access.
-    arm.extend(store(clio + 0x28, 0x30)); // Soft reset and clear DIPIR.
+    arm.extend(store(CLIO + 0x540, 0x80)); // Acknowledge media access.
+    arm.extend(store(CLIO + 0x28, 0x30)); // Soft reset and clear DIPIR.
     arm.push(0xeaff_fffe); // b .
-    arm.extend(store(clio + 0x08, 12)); // VINT0 at line 12.
-    arm.extend(store(clio + 0x48, 1)); // Unmask that source in CLIO.
-    for (offset, value) in [(0x570, 0x400), (0x574, 4), (0x578, 0x800), (8, 1 << 15)] {
-        arm.extend(store(0x0330_0000 + offset, value)); // PBUS DMA.
-    }
-    arm.extend(store(clio + 0x580, 8)); // Single-byte MEI Abort produces a response.
-    for byte in READ {
-        arm.extend(store(clio + 0x580, u32::from(byte)));
+    for &(address, value) in writes {
+        arm.extend(store(address, value));
     }
     arm.push(0xeaff_fffe); // b .
     let mut rom = vec![0; ROM_LEN];
@@ -240,6 +250,37 @@ fn all_views_preserve_an_exclusive_stopped_cut() {
     assert_eq!(positional(&system), before);
     assert_eq!(file_state(&system), file_before);
     assert_eq!(state_hash(&mut system), digest);
+}
+
+#[test]
+fn cd_view_omits_an_abort_dropped_by_either_reset() {
+    let abort = (CLIO + 0x580, 8);
+    let drive_reset = (CLIO + 0x540, 8); // Poll register bit 3.
+    let xbus_reset = (CLIO + 0x400, 0x8000); // Set EXPRST.
+    for (reset, accepted) in [(None, 1), (Some(drive_reset), 0), (Some(xbus_reset), 0)] {
+        let writes: Vec<_> = reset.into_iter().chain([abort]).collect();
+        let mut system = system_writing(&writes);
+        let mut capture = Inspect::trace(TdoSystemCapture::new(&system), TableKind::Fast);
+        let mut slot = system.slot();
+        let target = Time::tdo(system.tdo_timebase().field());
+        assert_eq!(
+            system.run_until(&mut capture, target, &mut slot),
+            RunOutcome::Reached(target)
+        );
+        assert_eq!(system.tdo_clio().xbus_in_reset(), reset == Some(xbus_reset));
+        assert_eq!(
+            system.tdo_drive().state().poll_ctrl & 8 != 0,
+            reset == Some(drive_reset)
+        );
+        let commands = capture
+            .obs
+            .cd(&system)
+            .entries
+            .iter()
+            .filter(|row| matches!(row.record, TdoCdRecord::Command(_)))
+            .count();
+        assert_eq!(commands, accepted, "{reset:x?}");
+    }
 }
 
 #[test]

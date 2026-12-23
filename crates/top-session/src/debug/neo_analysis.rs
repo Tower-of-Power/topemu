@@ -78,7 +78,7 @@
 //!
 //! # Guest-fault detectors
 //!
-//! Four passive checks, each with the spec statement it rests on
+//! Five passive checks, each with the spec statement it rests on
 //! ([`top_host_api::NeoFaultKind::evidence`]). A detector reports what the evidence
 //! supports and nothing else; where the evidence is open the point is an unknown.
 //!
@@ -110,6 +110,10 @@
 //!    U-2405). The detector reports a command posted while the gate was known to be closed.
 //!    The gate is unknown from the start of a capture and after a reset (U-2439), and an
 //!    unknown gate reports nothing.
+//! 5. **Byte write to the low half of an LSPC register.** The chip ignores a byte write to
+//!    an odd address in its window, and copies one to an even address into both halves
+//!    (S-NG-SYS quirk 8, LSPC §1, consensus). The detector reports the ignored write with
+//!    its address. The even write takes effect, so it is not reported.
 //!
 //! Each detector keeps one finding per capture and counts the rest.
 
@@ -878,22 +882,45 @@ impl NeoFaults {
         );
     }
 
-    /// A word access of the 68000 to one of the LSPC's ports.
+    /// An access of the 68000 to one of the LSPC's ports. With the code/data log on, the
+    /// facts also carry every other access of both CPUs.
     fn port(&mut self, fact: &Fact) {
         let Fact::Access {
+            cpu: NeoCpu::M68k,
             addr,
             size,
             data,
             write,
             at,
             pc,
-            ..
         } = *fact
         else {
             return;
         };
+        if self.profile.lspc_ports != Some(addr & 0xff_fff0) {
+            return;
+        }
+        if write && size == 1 && addr & 1 != 0 {
+            self.record(
+                NeoFaultKind::LspcLowByteWrite,
+                at,
+                Some(NeoCpu::M68k.source()),
+                pc,
+                (u64::from(addr), 0),
+                None,
+                None,
+            );
+            return;
+        }
+        if size == 2 {
+            self.spacing(addr, data, write, at, pc);
+        }
+    }
+
+    /// The minimum time between two word accesses of the 68000 to the VRAM ports.
+    fn spacing(&mut self, addr: u32, data: u32, write: bool, at: u64, pc: Option<u32>) {
         let cycle = self.profile.cpu_cycle_ticks;
-        if size != 2 || cycle == 0 {
+        if cycle == 0 {
             return;
         }
         let port = (addr >> 1) & 7;
@@ -1555,6 +1582,53 @@ mod tests {
         assert_eq!(view.found[0].count, 2);
         assert_eq!(view.found[0].worst, 11);
         assert_eq!(view.found[0].rule, Some(NeoSpacingRule::DataToNext));
+    }
+
+    #[test]
+    fn only_a_low_byte_write_is_ignored_by_the_chip() {
+        let mut f = faults();
+        let byte = |addr, write| Fact::Access {
+            cpu: NeoCpu::M68k,
+            addr,
+            size: 1,
+            data: 0x5a,
+            write,
+            at: 100,
+            pc: Some(0x1000),
+        };
+        f.port(&byte(0x3c_0002, true));
+        f.port(&byte(0x3c_0003, false));
+        f.port(&word(1, 0x5a5a, true, 200));
+        assert!(f.found.is_empty());
+        f.port(&byte(0x3c_0003, true));
+        f.port(&byte(0x3c_0001, true));
+        let found = f.view().found[0];
+        assert_eq!(found.kind, NeoFaultKind::LspcLowByteWrite);
+        assert_eq!((found.measured, found.count), (0x3c_0003, 2));
+        assert_eq!(found.pc, Some(0x1000));
+    }
+
+    #[test]
+    fn accesses_outside_the_lspc_ports_are_not_its_accesses() {
+        let mut f = faults();
+        let access = |cpu, addr, size, at| Fact::Access {
+            cpu,
+            addr,
+            size,
+            data: 0,
+            write: true,
+            at,
+            pc: None,
+        };
+        // A watchdog kick, and a Z80 store at an address with the same low bits.
+        f.port(&access(NeoCpu::M68k, 0x30_0001, 1, 100));
+        f.port(&access(NeoCpu::Z80, 0xf801, 1, 110));
+        // Work RAM words one cycle apart, at offsets that would select the address and
+        // data ports.
+        f.port(&access(NeoCpu::M68k, 0x10_0000, 2, 120));
+        f.port(&access(NeoCpu::M68k, 0x10_0002, 2, 130));
+        f.port(&access(NeoCpu::M68k, 0x10_0000, 2, 140));
+        assert!(f.found.is_empty());
     }
 
     #[test]

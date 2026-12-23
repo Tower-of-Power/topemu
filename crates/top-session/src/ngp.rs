@@ -63,10 +63,27 @@
 //!    `TopEmu`, reports `ngp.hle_bios = on` and `MachineAltering` in the run
 //!    report, and is refused under `Hardcore`, `Ranked` and `Verify`.
 //!
+//! 10. **Power.** A stock BIOS initializes the board after a cold boot and
+//!     halts until the player presses Power. Launching a game means switching
+//!     the console on, so [`NgpSession::boot`] queues that press as guest
+//!     input: down 90 default fields after tick zero, up 30 fields later. The
+//!     BIOS ignores a short press. With virgin RAM, the Color image (SHA-1
+//!     `edc13192054a59be49c6d55f83b70e2510968e86`) and the monochrome World
+//!     image (`470781ddb614d4eca11e5a3d8a97be0e04314af6`) both return to the
+//!     wait after 25 fields and switch on after 26 (our own runs, U-1329).
+//!     The two events are at fixed ticks and sit in the machine's own queue.
+//!     Savestates, rewind and movies therefore hold them while they are due
+//!     and never replay them afterwards. A soft reset returns the BIOS to the
+//!     same wait and queues the same press. The HLE BIOS starts the cartridge
+//!     by itself and treats Power as "off", so it gets neither press. The
+//!     player still answers the first-boot setup screens.
+//!     [`NGP_POWER_KEY`] switches on a console that waits, without a fence,
+//!     and closes one that is on.
+//!
 //! # Known unknowns
 //!
 //! None of its own. The field cut follows ADR-0019; the raster, power and
-//! flash behaviour it relies on are U-1332, U-1336 and U-1352.
+//! flash behaviour it relies on are U-1329, U-1332, U-1336 and U-1352.
 //!
 //! # References
 //!
@@ -127,8 +144,8 @@ pub const NGP_LCD_GHOSTING_KEY: &str = "ngp.lcd.ghosting";
 /// enhancement, off by default, read at boot, refused under Hardcore, Ranked
 /// and Verify.
 pub const NGP_HLE_BIOS_KEY: &str = "ngp.hle_bios";
-/// An event, not a setting: the frontend presses Power. It fences publication
-/// and presses the switch for a fixed span, as a close does ([`NgpSession::request_close`]).
+/// An event, not a setting: the frontend presses Power. It switches a waiting
+/// console on ([`NgpSession::press_power`]) and closes a running one.
 pub const NGP_POWER_KEY: &str = "ngp.power";
 
 // The panel is 160 × 152.
@@ -502,6 +519,9 @@ impl NgpSession {
     /// # Errors
     /// A store member that does not fit this model or cartridge, or a machine
     /// that refuses its inputs. Nothing in the store is touched.
+    ///
+    /// # Panics
+    /// Never: a fresh machine has room for the two Power events.
     pub fn boot(boot: NgpBoot<'_>) -> Result<Self, NgpBootError> {
         let NgpBoot {
             model,
@@ -516,7 +536,7 @@ impl NgpSession {
             RtcChoice::Host { now, .. } => now,
             RtcChoice::Fixed(_) => 0,
         };
-        let (system, saves, warnings) = if let Some(loaded) = loaded {
+        let (mut system, saves, warnings) = if let Some(loaded) = loaded {
             let opened = if factory {
                 open_factory(model, cartridge.as_ref(), loaded, rtc)
             } else {
@@ -555,6 +575,19 @@ impl NgpSession {
             .map_err(NgpBootError::Boot)?;
             (system, None, Vec::new())
         };
+        // Before the session captures anything, so that a cold-boot claim and
+        // every state of this machine include the press.
+        if !system.ngp_hle() {
+            let down = persist::POWER_ON_TICKS;
+            for (at, input) in [
+                (down, Input::Power(true)),
+                (down + persist::RELEASE_TICKS, Input::Power(false)),
+            ] {
+                system
+                    .submit_ngp(Time::ngp(at), input)
+                    .expect("a fresh machine has an empty event queue");
+            }
+        }
         let mut session = Self::from_system(system);
         session.saves = saves;
         session.anchor = anchor;
@@ -786,6 +819,35 @@ impl NgpSession {
         }
         self.cold_boot_invalidated = true;
         Ok(())
+    }
+
+    /// The player presses Power. A console that is on is closed
+    /// ([`Self::request_close`]). One that waits in its BIOS is switched on,
+    /// which is ordinary guest input and never fences publication.
+    ///
+    /// # Errors
+    /// Refuses under Verify, and when the Power events cannot be queued.
+    pub fn press_power(&mut self) -> Result<(), EventError> {
+        if self.system.ngp_hle() || self.system.ngp_powered_on() {
+            return self.request_close();
+        }
+        self.hold_power(self.cut().edge)
+    }
+
+    /// Hold Power from tick `at` for long enough that the BIOS accepts it. The
+    /// release goes first, so a full queue never leaves the button down.
+    fn hold_power(&mut self, at: u64) -> Result<(), EventError> {
+        self.submit_input(Time::ngp(at + persist::RELEASE_TICKS), Input::Power(false))?;
+        self.submit_input(Time::ngp(at), Input::Power(true))
+    }
+
+    /// Reset the machine and, with a real BIOS, switch it on again.
+    fn soft_reset(&mut self, at: Time) -> Result<(), EventError> {
+        self.submit_input(at, Input::Reset)?;
+        if self.system.ngp_hle() {
+            return Ok(());
+        }
+        self.hold_power(at.edge + persist::POWER_ON_TICKS)
     }
 
     /// Replace the session's enabled cheat patches. Only RAM codes apply, and
@@ -1321,8 +1383,8 @@ impl CoreSession for NgpSession {
                 }
                 Ok(())
             }
-            HostEventKind::Option { key, .. } if key == NGP_POWER_KEY => self.request_close(),
-            HostEventKind::Reset(ResetKind::Soft) => self.submit_input(at, Input::Reset),
+            HostEventKind::Option { key, .. } if key == NGP_POWER_KEY => self.press_power(),
+            HostEventKind::Reset(ResetKind::Soft) => self.soft_reset(at),
             _ => Err(EventError::Unsupported),
         }
     }
@@ -1564,7 +1626,7 @@ pub fn ngp_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         "host",
     );
     rtc.takes_effect_on_load = true;
-    let run_ahead = def(
+    let mut run_ahead = def(
         "general",
         NGP_RUN_AHEAD_KEY,
         "Run-ahead",
@@ -1572,6 +1634,7 @@ pub fn ngp_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         &[("0", "Off"), ("1", "1 field"), ("2", "2 fields")],
         "0",
     );
+    run_ahead.enhancement = Some(EnhancementClass::InformedPresentation);
     let lcd = |key: &str, label: &str, description: &str| {
         let mut row = def(
             "video",

@@ -149,13 +149,11 @@ impl CoreSession for GbSession {
                 .into_iter()
                 .filter_map(|key| self.value(key).map(|value| (key.into(), value.into()))),
         );
-        let mut enhancements = Vec::new();
-        if self.presentation != super::GbPresentation::default() {
-            enhancements.push(EnhancementClass::FinalPresentation);
-        }
-        if !self.cheats.is_empty() || self.run_ahead.is_some() || !firmware.claim_eligible() {
-            enhancements.push(EnhancementClass::MachineAltering);
-        }
+        let enhancements = enhancements(
+            self.presentation != super::GbPresentation::default(),
+            self.run_ahead.is_some(),
+            !self.cheats.is_empty() || !firmware.claim_eligible(),
+        );
         IntegrityReport {
             options,
             hacks: Vec::new(),
@@ -278,7 +276,7 @@ pub(super) fn option_schema() -> Vec<OptionDef> {
             RUN_AHEAD,
             "Run-ahead",
             &[("0", "Off"), ("1", "One frame"), ("2", "Two frames")],
-            EnhancementClass::MachineAltering,
+            EnhancementClass::InformedPresentation,
         ),
     ]
 }
@@ -323,6 +321,19 @@ impl PortSet for GbSession {
             Err(ControlError::Unsupported)
         }
     }
+}
+
+/// The classes a report declares. Run-ahead shows a later frame to the player
+/// and leaves the retained timeline alone, so it does not alter the machine.
+pub(super) fn enhancements(styled: bool, run_ahead: bool, altered: bool) -> Vec<EnhancementClass> {
+    [
+        (styled, EnhancementClass::FinalPresentation),
+        (run_ahead, EnhancementClass::InformedPresentation),
+        (altered, EnhancementClass::MachineAltering),
+    ]
+    .into_iter()
+    .filter_map(|(on, class)| on.then_some(class))
+    .collect()
 }
 
 impl MemoryMap for GbSession {

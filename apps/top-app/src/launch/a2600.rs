@@ -19,7 +19,7 @@ use std::{
 use top_content::{
     Family, Source,
     a2600::{self, MapperSource, ResolveError, Scheme},
-    firmware::a2600 as firmware,
+    firmware::{a2600 as firmware, images},
 };
 use top_runtime::{Clock, Runtime, RuntimeOptions, config::Config};
 use top_session::{
@@ -110,38 +110,21 @@ impl Cassette {
     }
 }
 
-/// The BIOS file the player chose, else the first file in the BIOS folder
+/// The BIOS file the player chose, else the first image in the BIOS folder
 /// that the firmware catalogue verifies.
 pub(crate) fn find_bios(config: &Config, folder: &Path) -> Option<PathBuf> {
     if let Some(chosen) = crate::bios::path(config, BIOS_KEY) {
         return Some(chosen.to_owned());
     }
-    let mut verified: Vec<PathBuf> = fs::read_dir(folder)
+    firmware::scan(folder)
         .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            entry
-                .file_type()
-                .is_ok_and(|kind| kind.is_file() || kind.is_symlink())
-        })
-        .map(|entry| entry.path())
-        .filter(|path| firmware::inspect(path).ok().flatten().is_some())
-        .collect();
-    verified.sort();
-    verified.into_iter().next()
+        .next()
+        .map(|(_, path)| path)
 }
 
 fn read_bios(path: &Path) -> io::Result<Vec<u8>> {
-    let file = fs::File::open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other("Choose a regular file."));
-    }
-    let mut bytes = Vec::new();
     // A longer file is read whole enough to report its real size.
-    file.take(firmware::BIOS_LEN as u64 * 64)
-        .read_to_end(&mut bytes)?;
-    Ok(bytes)
+    images::read(path, firmware::BIOS_LEN as u64 * 64).map(|(bytes, _)| bytes)
 }
 
 /// Check a file chosen in Settings → BIOS before it is stored.
@@ -161,16 +144,11 @@ pub(crate) fn inspect_bios(path: &Path) -> io::Result<()> {
 pub(crate) fn bios_row(config: &Config, folder: &Path) -> BiosRow {
     let explicit = crate::bios::path(config, BIOS_KEY);
     let found = find_bios(config, folder);
-    let name = |path: &Path| {
-        path.file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy()
-            .into_owned()
-    };
+    let name = images::label;
     let (status, warning) = match found.as_deref().map(|path| (path, firmware::inspect(path))) {
         Some((path, Ok(Some(_)))) => (format!("{} · Verified NTSC", name(path)), false),
         Some((path, Ok(None))) => (format!("{} · Not the Supercharger BIOS", name(path)), true),
-        Some((path, Err(error))) => (format!("{} · {error}", name(path)), true),
+        Some((path, Err(error))) => (format!("{} · {error}", path.display()), true),
         None => (format!("Missing · {BIOS_FILES}"), true),
     };
     BiosRow {

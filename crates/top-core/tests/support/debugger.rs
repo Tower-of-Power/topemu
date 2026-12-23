@@ -248,7 +248,7 @@ fn device_stop_keeps_other_eligible_sources_at_the_fault_cut() {
             TableKind::Fast,
         );
         exec.stopping = true;
-        md.machine.sys.chips.fault_at = Some(FIRST);
+        md.machine.sys.chips.console.fault_at = Some(FIRST);
         reference.run_until(&mut Play, Time::md(FIRST), &mut reference.slot());
         let result = run(&mut md, &mut exec, horizon);
         let RunOutcome::DeviceStopped { cut, errors, stops } = result else {
@@ -293,7 +293,7 @@ fn deferred_quiet_dots_keep_the_device_stop_at_the_horizon() {
         let expect = hash(&mut reference);
 
         let mut streaming_md = machine();
-        streaming_md.machine.sys.chips.fault_at = Some(FIRST);
+        streaming_md.machine.sys.chips.console.fault_at = Some(FIRST);
         let mut streaming = Inspect::trace(
             Counts {
                 breaks: true,
@@ -305,7 +305,7 @@ fn deferred_quiet_dots_keep_the_device_stop_at_the_horizon() {
         let streaming_result = run(&mut streaming_md, &mut streaming, horizon);
 
         let mut quiet_md = machine();
-        quiet_md.machine.sys.chips.fault_at = Some(FIRST);
+        quiet_md.machine.sys.chips.console.fault_at = Some(FIRST);
         let mut quiet = Inspect::trace(
             QuietCounts {
                 inner: Counts {
@@ -656,7 +656,7 @@ fn an_equal_host_change_can_remove_a_reported_pending_start() {
 #[test]
 fn the_earlier_breakpoint_wins_over_the_device_fault() {
     let mut md = machine();
-    md.machine.sys.chips.fault_at = Some(FIRST + 30);
+    md.machine.sys.chips.console.fault_at = Some(FIRST + 30);
     let mut exec = Inspect::trace(
         Counts {
             breaks: true,

@@ -61,6 +61,8 @@ impl PceSave {
 pub struct ShellStatus<'a> {
     pub loose_cartridge: bool,
     pub no_disc: bool,
+    /// The running game started from a patched ROM the host still holds.
+    pub patched_rom: bool,
     pub can_link_gg: bool,
     pub mars_view: Option<top_host_api::S32xView>,
     pub linked_gg: Option<super::GgPresentation>,
@@ -162,9 +164,19 @@ pub enum DiscKind {
 }
 
 impl DiscKind {
+    /// Every disc system keeps a rewind history today. The list is explicit so
+    /// that a new kind has to decide.
     #[must_use]
     pub const fn supports_rewind(self) -> bool {
-        !matches!(self, Self::MegaCd | Self::X32Cd { .. })
+        match self {
+            Self::MegaCd
+            | Self::X32Cd { .. }
+            | Self::MegaLd
+            | Self::NeoGeoCd
+            | Self::Tdo
+            | Self::PcFx { .. }
+            | Self::Fds => true,
+        }
     }
 
     pub(super) fn debugger_notice(self) -> Option<String> {

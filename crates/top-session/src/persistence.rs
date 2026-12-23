@@ -331,8 +331,10 @@ impl NativeSession<MdCd> {
         }
         self.integrity_gate.check_entry(self.cut().edge)?;
         self.clear_cheats_for_integrity();
+        self.disable_rewind();
         self.palette = None;
         self.staging.swap_movie = None;
+        self.staging.debug = None;
         self.integrity_gate.enter(claim);
         self.system.set_audio_mix(top_core::MdAudioMix::VA3);
         Ok(())
@@ -371,8 +373,10 @@ impl NativeSession<MdCd> {
                 .is_err()
             {
                 self.clear_cheats_for_integrity();
+                self.disable_rewind();
                 self.palette = None;
                 self.staging.swap_movie = None;
+                self.staging.debug = None;
                 self.integrity_gate.force_without_claim();
                 self.system.set_audio_mix(top_core::MdAudioMix::VA3);
             }

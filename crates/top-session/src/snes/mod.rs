@@ -26,6 +26,14 @@
 //!    clean cold boot, explicitly refuse [`IplIdentity::OpenIpl`], and refuse
 //!    any machine-altering option or active cheat. `Hardcore` lookup hashes
 //!    strictly the resolved normalized PRG image.
+//! 5. **Debugger.** The session owns a [`SnesDebugSession`], which holds the
+//!    machine and answers every probe request. A field with nothing armed runs
+//!    with the no-op observer, on the same scheduler path as a session without
+//!    a debugger. A stop inside a field keeps the staged picture and sound, and
+//!    the next run completes that field. A stop on its last cut also publishes
+//!    it. Predictions run without rules or logs, and are skipped while a tool
+//!    observes. A debugger write counts as an outside write and ends a movie
+//!    recording. A claim removes every tool and the probe itself.
 //!
 //! # References
 //!
@@ -60,9 +68,8 @@ use top_host_api::{
 };
 use top_state::file::{FillProfile, LoadReport};
 
-use crate::{FrameDigests, IntegrityClaim, state::Buffer, system::stopped};
+use crate::{FrameDigests, IntegrityClaim, SnesDebugSession, state::Buffer, system::stopped};
 
-mod hardware;
 mod movie;
 mod netplay;
 mod saves;
@@ -428,14 +435,14 @@ struct Prediction {
 /// Native Super Nintendo / Super Famicom session.
 #[allow(clippy::struct_excessive_bools)] // Independent session gate and state flags.
 pub struct SnesSession {
-    pub(crate) system: System<Snes>,
+    /// The machine and the debugger that observes it.
+    pub(crate) debug: SnesDebugSession,
     pub(crate) states: Box<state::States>,
     stage: SnesAvStage,
     picture: Picture,
     prediction: Option<Box<Prediction>>,
     run_ahead: Option<NonZeroU8>,
     pcm_scratch: Vec<[i16; 2]>,
-    hardware: hardware::Tools,
     digests: Option<FrameDigests>,
     last_audio_complete: bool,
     pub(crate) next_index: u64,
@@ -450,6 +457,8 @@ pub struct SnesSession {
     pub(crate) claim: Option<IntegrityClaim>,
     pub(crate) cold_boot_invalidated: bool,
     outside_writes: u64,
+    /// Debugger writes this session has already accounted for.
+    debugger_writes: u64,
     cheats_active: bool,
     cheats: top_cheats::Patches,
     machine_altering_options: Vec<String>,
@@ -799,11 +808,12 @@ impl SnesSession {
         // State loading and rewind can restore an older generation on a new
         // timeline. Only acknowledge the live clock if its registers agree.
         if self
+            .debug
             .system
             .snes_rtc_persistence()
             .is_some_and(|(record, _)| record.nibbles == written.nibbles)
         {
-            self.system.snes_confirm_rtc_flushed(generation);
+            self.debug.system.snes_confirm_rtc_flushed(generation);
         }
     }
 
@@ -861,14 +871,13 @@ impl SnesSession {
         }
         let states = Box::new(state::States::new(&system));
         Self {
-            system,
+            debug: SnesDebugSession::for_play(system),
             states,
             stage: SnesAvStage::new(),
             picture: Picture::new(),
             prediction: None,
             run_ahead: None,
             pcm_scratch: Vec::with_capacity(1024),
-            hardware: hardware::Tools::default(),
             digests: None,
             last_audio_complete: false,
             next_index: 0,
@@ -883,6 +892,7 @@ impl SnesSession {
             claim: None,
             cold_boot_invalidated: false,
             outside_writes: 0,
+            debugger_writes: 0,
             cheats_active: false,
             cheats: top_cheats::Patches::new(),
             machine_altering_options: Vec::new(),
@@ -915,71 +925,75 @@ impl SnesSession {
 
     #[must_use]
     pub const fn system(&self) -> &System<Snes> {
-        &self.system
+        &self.debug.system
     }
 
     pub fn system_mut(&mut self) -> &mut System<Snes> {
-        &mut self.system
+        &mut self.debug.system
     }
 
     #[must_use]
     pub const fn cut(&self) -> Time {
-        self.system.cut()
+        self.debug.system.cut()
     }
 
     #[must_use]
     pub fn board(&self) -> Board {
-        self.system.snes_board()
+        self.debug.system.snes_board()
     }
 
     #[must_use]
     pub fn mapper(&self) -> Mapper {
-        self.system.snes_mapper()
+        self.debug.system.snes_mapper()
     }
 
     #[must_use]
     pub fn multitap_enabled(&self) -> bool {
-        self.system.snes_multitap_enabled()
+        self.debug.system.snes_multitap_enabled()
     }
 
     #[must_use]
     pub fn has_xband(&self) -> bool {
-        self.system.snes_has_xband()
+        self.debug.system.snes_has_xband()
     }
 
     #[must_use]
     pub fn has_sgb(&self) -> bool {
-        self.system.snes_sgb_boot_identity().is_some()
+        self.debug.system.snes_sgb_boot_identity().is_some()
     }
 
     #[must_use]
     pub fn set_xband_keyboard(&mut self, attached: bool) -> bool {
-        self.system.snes_set_xband_keyboard(attached)
+        self.debug.system.snes_set_xband_keyboard(attached)
     }
 
     #[must_use]
     pub fn xband_keyboard_attached(&self) -> bool {
-        self.system.snes_xband_keyboard_attached()
+        self.debug.system.snes_xband_keyboard_attached()
     }
 
     #[must_use]
     pub fn xband_keyboard_push_scancode(&mut self, byte: u8) -> bool {
-        self.system.snes_xband_keyboard_push_scancode(byte)
+        self.debug.system.snes_xband_keyboard_push_scancode(byte)
     }
 
     #[must_use]
     pub fn xband_keyboard_push_make(&mut self, code: u8, extended: bool) -> bool {
-        self.system.snes_xband_keyboard_push_make(code, extended)
+        self.debug
+            .system
+            .snes_xband_keyboard_push_make(code, extended)
     }
 
     #[must_use]
     pub fn xband_keyboard_push_break(&mut self, code: u8, extended: bool) -> bool {
-        self.system.snes_xband_keyboard_push_break(code, extended)
+        self.debug
+            .system
+            .snes_xband_keyboard_push_break(code, extended)
     }
 
     #[must_use]
     pub fn ticks_per_second(&self) -> NonZeroU64 {
-        if self.system.snes_board().pal() {
+        if self.debug.system.snes_board().pal() {
             PAL_TICKS_PER_SECOND
         } else {
             NTSC_TICKS_PER_SECOND
@@ -990,7 +1004,7 @@ impl SnesSession {
     /// `21,281,370 / 1` PAL).
     #[must_use]
     pub fn ticks_per_second_ratio(&self) -> Ratio {
-        if self.system.snes_board().pal() {
+        if self.debug.system.snes_board().pal() {
             ratio(21_281_370, 1)
         } else {
             ratio(236_250_000, 11)
@@ -1046,13 +1060,13 @@ impl SnesSession {
     /// (never the raw copier-prefixed file digest).
     #[must_use]
     pub fn hardcore_lookup_digest(&self) -> [u8; 32] {
-        self.system.snes_media_digest()
+        self.debug.system.snes_media_digest()
     }
 
     /// Resolved normalized PRG bytes used for `Hardcore` achievement hashing.
     #[must_use]
     pub fn hardcore_lookup_rom(&self) -> &[u8] {
-        self.system.snes_memory(Memory::Rom)
+        self.debug.system.snes_memory(Memory::Rom)
     }
 
     /// Snapshot the current `#882` [`SnesAvPrefix`] for internal stop/replay.
@@ -1074,17 +1088,21 @@ impl SnesSession {
 
     /// Advance the machine to an arbitrary mid-field cut through [`SnesAvStage`],
     /// preserving `#882` prefix staging. Intended for exact continuation fixtures
-    /// and debugger/stop workflows.
+    /// and debugger/stop workflows. Rules and logs do not see this run.
     #[must_use]
     pub fn run_to_cut(&mut self, target: Time) -> StopOutcome {
-        self.stage
-            .run_to(&mut self.system, target, DebugRequest::default(), &mut ())
+        self.stage.run_to(
+            &mut self.debug.system,
+            target,
+            DebugRequest::default(),
+            &mut (),
+        )
     }
 
     /// Build a [`SnesPeerIdentity`] for netplay handshake compatibility checks.
     #[must_use]
     pub fn peer_identity(&self, ranked: bool) -> SnesPeerIdentity {
-        let board = self.system.snes_board();
+        let board = self.debug.system.snes_board();
         let ipl = self.effective_ipl();
         SnesPeerIdentity {
             machine_fingerprint: self.identity.machine_fingerprint,
@@ -1093,12 +1111,12 @@ impl SnesSession {
             board,
             pal: board.pal(),
             warm_apu: matches!(board, Board::Ntsc3Chip21332040 | Board::Pal3Chip21332040),
-            mapper: self.system.snes_mapper(),
+            mapper: self.debug.system.snes_mapper(),
             ipl,
             firmware: SnesFirmwareClass::from_ipl(ipl),
-            normalized_media_sha256: self.system.snes_media_digest(),
+            normalized_media_sha256: self.debug.system.snes_media_digest(),
             initial_sram_sha256: self.initial_sram_sha256,
-            multitap_port2: self.system.snes_multitap_enabled(),
+            multitap_port2: self.debug.system.snes_multitap_enabled(),
             peripherals: self.identity.peripherals,
             ranked,
             machine_altering_active: self.machine_altering_active(),
@@ -1134,6 +1152,7 @@ impl SnesSession {
     #[must_use]
     pub const fn outside_writes(&self) -> u64 {
         self.outside_writes
+            .wrapping_add(self.debug.outside_writes())
     }
 
     #[must_use]
@@ -1175,12 +1194,13 @@ impl SnesSession {
             return Err(DebugError::IntegrityOption(CLAIM_CHEATS));
         }
         if self.cold_boot_invalidated
-            || self.outside_writes != 0
+            || self.outside_writes() != 0
             || self.cut() != Time::snes_master(0)
         {
             return Err(DebugError::IntegrityRequiresColdBoot);
         }
         self.claim = Some(claim);
+        self.debug.disarm();
         self.run_ahead = None;
         self.prediction = None;
         self.states.rewind = None;
@@ -1210,8 +1230,8 @@ impl SnesSession {
     /// # Errors
     /// Returns [`SnesCheatError`] explaining why the target is unsupported.
     pub fn validate_cheat(&self, patch: top_cheats::Patch) -> Result<(), SnesCheatError> {
-        let map = self.system.snes_address_map();
-        let sram_len = self.system.snes_sram().len();
+        let map = self.debug.system.snes_address_map();
+        let sram_len = self.debug.system.snes_sram().len();
         match patch {
             top_cheats::Patch::RomByte { address, .. } => {
                 top_cheats::validate(top_cheats::System::Snes, patch)
@@ -1292,7 +1312,7 @@ impl SnesSession {
             self.record_outside_write();
             self.movie = None;
         }
-        self.system.snes_set_cheats(patches.clone());
+        self.debug.system.snes_set_cheats(patches.clone());
         self.cheats_active = !patches.is_empty();
         self.cheats = patches;
         self.refresh_identity();
@@ -1327,7 +1347,7 @@ impl SnesSession {
             self.record_outside_write();
             self.movie = None;
         }
-        self.system.snes_set_cheats(filtered.clone());
+        self.debug.system.snes_set_cheats(filtered.clone());
         self.cheats_active = !filtered.is_empty();
         self.cheats = filtered;
         self.refresh_identity();
@@ -1340,8 +1360,8 @@ impl SnesSession {
     }
 
     fn collect_par_writes(&self) -> Vec<SnesMemoryWrite> {
-        let map = self.system.snes_address_map();
-        let sram_len = self.system.snes_sram().len();
+        let map = self.debug.system.snes_address_map();
+        let sram_len = self.debug.system.snes_sram().len();
         let mut writes = Vec::new();
         for patch in self.cheats.ram_writes() {
             match *patch {
@@ -1384,7 +1404,7 @@ impl SnesSession {
         if writes.is_empty() {
             return false;
         }
-        match self.system.snes_debug_write_memory(&writes) {
+        match self.debug.system.snes_debug_write_memory(&writes) {
             Ok(changes) if !changes.is_empty() => {
                 self.record_outside_write();
                 true
@@ -1409,7 +1429,7 @@ impl SnesSession {
         at: Time,
         event: SnesInputEvent,
     ) -> Result<(), EventError> {
-        let grid = self.system.snes_board().clocks();
+        let grid = self.debug.system.snes_board().clocks();
         let cut = self.cut();
         if !grid
             .compare(cut, at)
@@ -1419,32 +1439,40 @@ impl SnesSession {
         }
         match event {
             SnesInputEvent::Pad { port, buttons } => {
-                if !self.system.snes_pad(usize::from(port), buttons) {
+                if !self.debug.system.snes_pad(usize::from(port), buttons) {
                     return Err(EventError::Unsupported);
                 }
             }
             SnesInputEvent::Port2Multitap { enabled } => {
-                self.system.snes_set_multitap(enabled);
+                self.debug.system.snes_set_multitap(enabled);
                 self.refresh_identity();
             }
             SnesInputEvent::MultitapPad { subport, buttons } => {
-                if !self.system.snes_multitap_pad(usize::from(subport), buttons) {
+                if !self
+                    .debug
+                    .system
+                    .snes_multitap_pad(usize::from(subport), buttons)
+                {
                     return Err(EventError::Unsupported);
                 }
             }
             SnesInputEvent::Peripheral { port, kind } => {
-                if !self.system.snes_set_peripheral(usize::from(port), kind) {
+                if !self
+                    .debug
+                    .system
+                    .snes_set_peripheral(usize::from(port), kind)
+                {
                     return Err(EventError::Unsupported);
                 }
                 self.refresh_identity();
             }
             SnesInputEvent::Mouse { port, input } => {
-                if !self.system.snes_mouse(usize::from(port), input) {
+                if !self.debug.system.snes_mouse(usize::from(port), input) {
                     return Err(EventError::Unsupported);
                 }
             }
             SnesInputEvent::Gun { secondary, input } => {
-                if !self.system.snes_gun(secondary, input) {
+                if !self.debug.system.snes_gun(secondary, input) {
                     return Err(EventError::Unsupported);
                 }
             }
@@ -1455,7 +1483,7 @@ impl SnesSession {
                     let (master, _) = grid.frontiers(at).ok_or(EventError::Unsupported)?;
                     Time::snes_master(master)
                 };
-                if !self.system.snes_reset_at(reset_edge) {
+                if !self.debug.system.snes_reset_at(reset_edge) {
                     return Err(EventError::Full);
                 }
             }
@@ -1505,47 +1533,48 @@ impl SnesSession {
             SnesPort2Input::DualJustifier(_) => SnesPeripheral::DualJustifier,
         };
         if self.identity.peripherals != [kind1, kind2] {
-            let _ = self.system.snes_set_peripheral(0, kind1);
-            let _ = self.system.snes_set_peripheral(1, kind2);
+            let _ = self.debug.system.snes_set_peripheral(0, kind1);
+            let _ = self.debug.system.snes_set_peripheral(1, kind2);
             self.refresh_identity();
         }
         match input.port1 {
             SnesPort1Input::Standard(pad) => {
-                let _ = self.system.snes_pad(0, pad);
+                let _ = self.debug.system.snes_pad(0, pad);
             }
             SnesPort1Input::Mouse(mouse) => {
-                let _ = self.system.snes_mouse(0, mouse);
+                let _ = self.debug.system.snes_mouse(0, mouse);
             }
         }
         match input.port2 {
             SnesPort2Input::Standard(pad) => {
-                let _ = self.system.snes_pad(1, pad);
+                let _ = self.debug.system.snes_pad(1, pad);
             }
             SnesPort2Input::Multitap(subports) => {
                 for (idx, pad) in subports.into_iter().enumerate() {
-                    let _ = self.system.snes_multitap_pad(idx, pad);
+                    let _ = self.debug.system.snes_multitap_pad(idx, pad);
                 }
             }
             SnesPort2Input::Mouse(mouse) => {
-                let _ = self.system.snes_mouse(1, mouse);
+                let _ = self.debug.system.snes_mouse(1, mouse);
             }
             SnesPort2Input::SuperScope(gun) | SnesPort2Input::Justifier(gun) => {
-                let _ = self.system.snes_gun(false, gun);
+                let _ = self.debug.system.snes_gun(false, gun);
             }
             SnesPort2Input::DualJustifier([blue, pink]) => {
-                let _ = self.system.snes_gun(false, blue);
-                let _ = self.system.snes_gun(true, pink);
+                let _ = self.debug.system.snes_gun(false, blue);
+                let _ = self.debug.system.snes_gun(true, pink);
             }
         }
         if input.warm_reset {
             let cut = self.cut();
             let master = self
+                .debug
                 .system
                 .snes_board()
                 .clocks()
                 .frontiers(cut)
                 .map_or(cut.edge, |(m, _)| m);
-            let _ = self.system.snes_reset_at(Time::snes_master(master));
+            let _ = self.debug.system.snes_reset_at(Time::snes_master(master));
         }
     }
 
@@ -1557,6 +1586,7 @@ impl SnesSession {
         if self.claim.is_some() {
             return Err(StateError::Refused);
         }
+        self.note_debugger_writes();
         let mut checkpoint = Buffer(Vec::new());
         let _ = self.save_state(StateContext::File, &mut checkpoint)?;
         self.movie = Some(SnesMovie {
@@ -1569,7 +1599,19 @@ impl SnesSession {
 
     /// Finish recording and return the completed [`SnesMovie`].
     pub fn finish_movie(&mut self) -> Option<SnesMovie> {
+        self.note_debugger_writes();
         self.movie.take()
+    }
+
+    /// Account for the writes a debugger made since the last call. A recording
+    /// holds input only, so it cannot span one.
+    fn note_debugger_writes(&mut self) {
+        let writes = self.debug.outside_writes();
+        if writes != self.debugger_writes {
+            self.debugger_writes = writes;
+            self.cold_boot_invalidated = true;
+            self.movie = None;
+        }
     }
 
     pub(super) fn record_outside_write(&mut self) {
@@ -1585,18 +1627,18 @@ impl SnesSession {
     }
 
     pub(super) fn restored_external_file_timeline(&mut self) {
-        self.hardware.clear_timeline();
+        self.debug.note_timeline_changed();
         self.digests = None;
         self.last_audio_complete = false;
         self.picture.clear();
         self.prediction = None;
         self.movie = None;
-        let _ = self.stage.on_external_file_restore(&self.system);
+        let _ = self.stage.on_external_file_restore(&self.debug.system);
         self.refresh_identity();
     }
 
     pub(super) fn restored_internal_timeline(&mut self) {
-        self.hardware.clear_timeline();
+        self.debug.note_timeline_changed();
         self.digests = None;
         self.last_audio_complete = false;
         self.picture.clear();
@@ -1608,7 +1650,7 @@ impl SnesSession {
 
     fn refresh_identity(&mut self) {
         self.identity = build_identity(
-            &self.system,
+            &self.debug.system,
             self.initial_sram_sha256,
             self.cheats_active,
             self.machine_altering_active(),
@@ -1620,90 +1662,52 @@ impl SnesSession {
         if let Some(override_ipl) = self.test_claim_ipl_override {
             return override_ipl;
         }
-        self.system.snes_ipl_identity()
+        self.debug.system.snes_ipl_identity()
     }
 
-    // Coordinates field-entry cheats, optional monitor/observer wiring, profiling hooks, and publication.
+    // Coordinates field-entry writes, the optional monitor, the debugger's run and publication.
     #[allow(clippy::too_many_lines)]
     fn advance_field(
         &mut self,
         ctl: RunControl,
         audio_sink: &mut dyn top_host_api::AudioSink,
     ) -> RunOutcome {
-        use top_core::snes::DebugObserver as _;
-
-        // Apply per-field PAR writes at field entry (including speculative run-ahead).
-        if ctl.phase == ExecutionPhase::Speculative {
-            self.apply_par_cheats_speculative();
-        } else {
-            let _ = self.apply_par_cheats_field();
+        let retained = ctl.phase == ExecutionPhase::Retained;
+        // Cheats and freezes write where a field opens (including speculative
+        // run-ahead), never where a debugger stop left one half done.
+        if self
+            .stage
+            .active_field()
+            .is_none_or(|field| field.start == self.cut())
+        {
+            if ctl.phase == ExecutionPhase::Speculative {
+                self.apply_par_cheats_speculative();
+            } else {
+                let _ = self.apply_par_cheats_field();
+            }
+            self.debug.freeze_field(retained);
+            self.pcm_scratch.clear();
         }
+        self.note_debugger_writes();
 
         let target = match self.stage.active_field() {
             Some(field) => field.target,
-            None => self.stage.begin_field(&self.system).target,
+            None => self.stage.begin_field(&self.debug.system).target,
         };
-        let monitor = ctl.audio
-            && ctl.phase == ExecutionPhase::Retained
-            && self.hardware.audio.mix.audible() != u8::MAX;
-        if monitor {
-            self.pcm_scratch.clear();
-        }
-        let mut idle = ();
-        let mut tools = crate::debug::snes_hw::HardwareObserver {
-            tools: &mut self.hardware.audio,
-            events: self.hardware.events.as_deref_mut(),
-            monitor: monitor.then_some(&mut self.pcm_scratch),
+        let monitor = ctl.audio && retained && self.debug.audio_tools.mix.audible() != u8::MAX;
+        let stop = match self.debug.run_field(
+            &mut self.stage,
+            target,
+            monitor.then_some(&mut self.pcm_scratch),
+            self.profiling,
+            retained,
+        ) {
+            Ok(Some(stop)) if !stop.field_finalized => return RunOutcome::Stopped(stop),
+            Ok(stop) => stop,
+            Err(cut) => return RunOutcome::Stopped(stopped(cut, target)),
         };
-        let observer: &mut dyn top_core::snes::DebugObserver = if ctl.phase
-            == ExecutionPhase::Retained
-            && (monitor || tools.wants_raster_events() || tools.wants_spc_capture())
-        {
-            &mut tools
-        } else {
-            &mut idle
-        };
-        let outcome = if let Some(hooks) = self.profiling {
-            use top_core::profile::{Hooks as _, SampleState, Stage};
-            let _core = hooks.scope(Stage::Scheduler);
-            if let Some(callbacks) = hooks.sampling {
-                let state = SampleState::new(callbacks);
-                let outcome = self.stage.run_field_with_hooks(
-                    &mut self.system,
-                    DebugRequest::default(),
-                    observer,
-                    state.hooks(),
-                );
-                state.finish();
-                outcome
-            } else {
-                self.stage.run_field_with_hooks(
-                    &mut self.system,
-                    DebugRequest::default(),
-                    observer,
-                    hooks,
-                )
-            }
-        } else {
-            self.stage
-                .run_field(&mut self.system, DebugRequest::default(), observer)
-        };
-        match outcome {
-            StopOutcome::Reached(_) => {}
-            StopOutcome::Stopped(stop) => {
-                return RunOutcome::Stopped(stopped(stop.cut, target));
-            }
-            StopOutcome::MediaFault { cut, .. } => {
-                return RunOutcome::Stopped(stopped(cut, target));
-            }
-            StopOutcome::InvalidTarget
-            | StopOutcome::InvalidResume
-            | StopOutcome::StateError(_) => {
-                return RunOutcome::Stopped(stopped(self.cut(), target));
-            }
-        }
 
-        let Some(published) = self.stage.finish(&self.system) else {
+        let Some(published) = self.stage.finish(&self.debug.system) else {
             return RunOutcome::Stopped(stopped(self.cut(), target));
         };
         let host_info = FieldInfo {
@@ -1742,16 +1746,16 @@ impl SnesSession {
                 &published.video,
                 published.overscan,
                 host_info,
-                self.hardware.ppu_layer_mask,
-                &self.system,
+                self.debug.ppu_layer_mask,
+                &self.debug.system,
             );
         }
 
-        if ctl.phase == ExecutionPhase::Retained && self.digests.is_some() {
+        if retained && self.digests.is_some() {
             self.confirm_retained_sram();
-            self.confirmed_rtc = self.system.snes_rtc_persistence();
+            self.confirmed_rtc = self.debug.system.snes_rtc_persistence();
         }
-        RunOutcome::FrameDone
+        stop.map_or(RunOutcome::FrameDone, RunOutcome::Stopped)
     }
 
     fn apply_par_cheats_speculative(&mut self) {
@@ -1760,7 +1764,7 @@ impl SnesSession {
         }
         let writes = self.collect_par_writes();
         if !writes.is_empty() {
-            let _ = self.system.snes_debug_write_memory(&writes);
+            let _ = self.debug.system.snes_debug_write_memory(&writes);
         }
     }
 
@@ -1769,27 +1773,28 @@ impl SnesSession {
     fn predict(&mut self, depth: NonZeroU8) -> bool {
         let mut pred = self.prediction.take().unwrap_or_else(|| {
             Box::new(Prediction {
-                slot: self.system.slot(),
+                slot: self.debug.system.slot(),
                 stage: SnesAvStage::new(),
                 picture: Picture::new(),
             })
         });
-        if self.system.save(&mut pred.slot).is_err() {
+        if self.debug.system.save(&mut pred.slot).is_err() {
             self.prediction = Some(pred);
             return false;
         }
         let mut ok = true;
         for step in 0..depth.get() {
             self.apply_par_cheats_speculative();
-            let _ = pred.stage.begin_field(&self.system);
-            let outcome = pred
-                .stage
-                .run_field(&mut self.system, DebugRequest::default(), &mut ());
+            self.debug.freeze_field(false);
+            let _ = pred.stage.begin_field(&self.debug.system);
+            let outcome =
+                pred.stage
+                    .run_field(&mut self.debug.system, DebugRequest::default(), &mut ());
             if !matches!(outcome, StopOutcome::Reached(_)) {
                 ok = false;
                 break;
             }
-            if let Some(published) = pred.stage.finish(&self.system) {
+            if let Some(published) = pred.stage.finish(&self.debug.system) {
                 if step + 1 == depth.get() {
                     let host_info = FieldInfo {
                         index: published.video.info.index,
@@ -1806,8 +1811,8 @@ impl SnesSession {
                         &published.video,
                         published.overscan,
                         host_info,
-                        self.hardware.ppu_layer_mask,
-                        &self.system,
+                        self.debug.ppu_layer_mask,
+                        &self.debug.system,
                     );
                 }
             } else {
@@ -1815,7 +1820,8 @@ impl SnesSession {
                 break;
             }
         }
-        self.system
+        self.debug
+            .system
             .load(&mut pred.slot)
             .expect("restore SNES run-ahead private slot");
         pred.stage.discard_prefix();
@@ -1918,31 +1924,31 @@ pub const fn snes_pad_from_host_buttons(mut buttons: u16) -> u16 {
 
 impl SnesSession {
     fn attach_xband_keyboard(&mut self) -> Result<(), EventError> {
-        if !self.system.snes_has_xband() {
+        if !self.debug.system.snes_has_xband() {
             return Err(EventError::Unsupported);
         }
         if self.claim == Some(IntegrityClaim::Verify) {
             return Err(EventError::Refused);
         }
-        let _ = self.system.snes_set_xband_keyboard(true);
+        let _ = self.debug.system.snes_set_xband_keyboard(true);
         self.refresh_identity();
         self.cold_boot_invalidated = true;
         Ok(())
     }
 
     fn push_xband_key(&mut self, scan: [u8; 8]) -> Result<(), EventError> {
-        if !self.system.snes_xband_keyboard_attached() {
+        if !self.debug.system.snes_xband_keyboard_attached() {
             return Err(EventError::Unsupported);
         }
         if self.claim == Some(IntegrityClaim::Verify) {
             return Err(EventError::Refused);
         }
         let len = scan.iter().position(|&b| b == 0).unwrap_or(scan.len());
-        if self.system.snes_xband_keyboard_queued() + len > XBAND_KEYBOARD_QUEUE_CAP {
+        if self.debug.system.snes_xband_keyboard_queued() + len > XBAND_KEYBOARD_QUEUE_CAP {
             return Err(EventError::Full);
         }
         for &byte in &scan[..len] {
-            let _ = self.system.snes_xband_keyboard_push_scancode(byte);
+            let _ = self.debug.system.snes_xband_keyboard_push_scancode(byte);
         }
         self.cold_boot_invalidated = true;
         Ok(())
@@ -1959,7 +1965,7 @@ impl CoreSession for SnesSession {
     }
 
     fn av_info(&self) -> AvInfo {
-        let fps = if self.system.snes_board().pal() {
+        let fps = if self.debug.system.snes_board().pal() {
             PAL_FPS
         } else {
             NTSC_FPS
@@ -2091,23 +2097,23 @@ impl CoreSession for SnesSession {
             self.checkpoint_rewind();
         }
         let result = self.advance_field(ctl, out.audio);
-        let done = result == RunOutcome::FrameDone && retained;
+        let finished = match &result {
+            RunOutcome::FrameDone => true,
+            RunOutcome::Stopped(stop) => stop.field_finalized,
+        };
+        let done = finished && retained;
         if done {
             self.checkpoint_rewind();
         }
         let predicted = ctl.video
             && done
             && self.claim.is_none()
+            && !self.debug.is_observing()
             && self.digests.is_some()
             && self.run_ahead.is_some_and(|depth| self.predict(depth));
 
-        let field_step = if done {
-            self.hardware.field_step.take()
-        } else {
-            None
-        };
         let this: &'frame Self = self;
-        out.video = if !ctl.video || result != RunOutcome::FrameDone {
+        out.video = if !ctl.video || !finished {
             VideoOut::None
         } else if predicted {
             this.prediction
@@ -2119,26 +2125,6 @@ impl CoreSession for SnesSession {
                 .frame()
                 .map_or(VideoOut::None, VideoOut::Software)
         };
-        if let Some(rule_id) = field_step {
-            let cut = self.cut();
-            return RunOutcome::Stopped(top_host_api::StopReason {
-                cut,
-                field_target: cut,
-                stops: alloc::vec![top_host_api::DebugStop {
-                    source: top_host_api::snes::CPU,
-                    at: cut,
-                    occurrence: 0,
-                    rule_id,
-                    pending: false,
-                    detail: top_host_api::StopDetail::Step(top_host_api::StepUnit::Field),
-                    location: None,
-                    activity: None,
-                }],
-                device_errors: alloc::vec::Vec::new(),
-                step_pending: false,
-                field_finalized: true,
-            });
-        }
         result
     }
 
@@ -2173,7 +2159,7 @@ impl CoreSession for SnesSession {
         let mut options = vec![
             (
                 SNES_BOARD_KEY.into(),
-                self.system.snes_board().name().into(),
+                self.debug.system.snes_board().name().into(),
             ),
             (SNES_IPL_KEY.into(), firmware.as_str().into()),
             (
@@ -2186,7 +2172,7 @@ impl CoreSession for SnesSession {
             ),
             (
                 "snes.normalized_media_sha256".into(),
-                hex32(&self.system.snes_media_digest()),
+                hex32(&self.debug.system.snes_media_digest()),
             ),
         ];
         for opt in &self.machine_altering_options {
@@ -2203,8 +2189,13 @@ impl CoreSession for SnesSession {
         }
     }
 
+    fn take_guest_diagnostics(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
+        self.debug.take_guest_diagnostics()
+    }
+
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        Some(self)
+        // An integrity claim refuses the debugger, as on the other systems.
+        self.claim.is_none().then_some(&mut self.debug)
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
@@ -2223,19 +2214,19 @@ impl OptionSet for SnesSession {
 
     fn value(&self, key: &str) -> Option<&str> {
         match key {
-            SNES_REGION_KEY => Some(if self.system.snes_board().pal() {
+            SNES_REGION_KEY => Some(if self.debug.system.snes_board().pal() {
                 "pal"
             } else {
                 "ntsc-u"
             }),
-            SNES_BOARD_KEY => Some(self.system.snes_board().name()),
+            SNES_BOARD_KEY => Some(self.debug.system.snes_board().name()),
             SNES_RUN_AHEAD_KEY => Some(match self.run_ahead.map(NonZeroU8::get) {
                 None => "0",
                 Some(1) => "1",
                 Some(_) => "2",
             }),
             SNES_PORT1_KEY => Some(peripheral_key(self.identity.peripherals[0])),
-            SNES_PORT2_KEY => Some(if self.system.snes_xband_keyboard_attached() {
+            SNES_PORT2_KEY => Some(if self.debug.system.snes_xband_keyboard_attached() {
                 "xband-keyboard"
             } else {
                 peripheral_key(self.identity.peripherals[1])
@@ -2243,6 +2234,7 @@ impl OptionSet for SnesSession {
             SNES_IPL_KEY => Some(SnesFirmwareClass::from_ipl(self.effective_ipl()).as_str()),
             SNES_XBAND_OFFLINE_MODEM_KEY => Some(
                 if self
+                    .debug
                     .system
                     .snes_xband_boot_identity()
                     .is_none_or(|id| id.offline_modem)
@@ -2267,10 +2259,13 @@ impl PortSet for SnesSession {
     }
 
     fn device(&self, port: u32) -> Option<u32> {
-        if port == 1 && self.system.snes_xband_keyboard_attached() {
+        if port == 1 && self.debug.system.snes_xband_keyboard_attached() {
             return Some(SNES_XBAND_KEYBOARD);
         }
-        let kind = self.system.snes_peripheral(usize::try_from(port).ok()?)?;
+        let kind = self
+            .debug
+            .system
+            .snes_peripheral(usize::try_from(port).ok()?)?;
         PERIPHERALS
             .iter()
             .find(|row| row.0 == kind)
@@ -2279,13 +2274,13 @@ impl PortSet for SnesSession {
 
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
         if port == 1 && device == SNES_XBAND_KEYBOARD {
-            if !self.system.snes_has_xband() {
+            if !self.debug.system.snes_has_xband() {
                 return Err(ControlError::Unsupported);
             }
             if self.claim == Some(IntegrityClaim::Verify) {
                 return Err(ControlError::Refused);
             }
-            let _ = self.system.snes_set_xband_keyboard(true);
+            let _ = self.debug.system.snes_set_xband_keyboard(true);
             self.refresh_identity();
             self.cold_boot_invalidated = true;
             return Ok(());
@@ -2307,8 +2302,9 @@ impl PortSet for SnesSession {
     }
 
     fn keyboard_capacity(&self, port: u32) -> usize {
-        if port == 1 && self.system.snes_xband_keyboard_attached() {
-            XBAND_KEYBOARD_QUEUE_CAP.saturating_sub(self.system.snes_xband_keyboard_queued()) / 3
+        if port == 1 && self.debug.system.snes_xband_keyboard_attached() {
+            XBAND_KEYBOARD_QUEUE_CAP.saturating_sub(self.debug.system.snes_xband_keyboard_queued())
+                / 3
         } else {
             0
         }
@@ -2343,9 +2339,9 @@ impl MemoryMap for SnesSession {
 
     fn view(&self, region: usize) -> Option<&[u8]> {
         match region {
-            0 => Some(self.system.snes_memory(Memory::Wram)),
-            1 => Some(self.system.snes_memory(Memory::Sram)),
-            2 => Some(self.system.snes_memory(Memory::Aram)),
+            0 => Some(self.debug.system.snes_memory(Memory::Wram)),
+            1 => Some(self.debug.system.snes_memory(Memory::Sram)),
+            2 => Some(self.debug.system.snes_memory(Memory::Aram)),
             _ => None,
         }
     }
@@ -2526,7 +2522,7 @@ pub fn snes_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             ],
             default: "0".into(),
             takes_effect_on_load: false,
-            enhancement: None,
+            enhancement: Some(EnhancementClass::InformedPresentation),
         },
     ];
     (categories, defs)

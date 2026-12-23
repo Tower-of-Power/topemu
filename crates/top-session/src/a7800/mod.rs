@@ -497,6 +497,59 @@ impl A7800Session {
         }
     }
 
+    /// Replace the enabled RAM cheats, which write the console's SRAM at the
+    /// start of every field. ROM patches cannot be installed live: they change
+    /// the cartridge image, so the launch's own stay and new ones are dropped,
+    /// as are RAM writes outside the SRAM. A changed set ends a recording.
+    ///
+    /// Answers [`top_cheats::Support::NONE`] and changes nothing under an
+    /// integrity claim, and for a 2600 cartridge, whose codes name another
+    /// console's memory.
+    pub fn set_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
+        let compatibility = self
+            .cold
+            .as_ref()
+            .is_some_and(|cold| cold.scheme_2600.is_some());
+        if compatibility || self.integrity_gate.check().is_err() {
+            return top_cheats::Support::NONE;
+        }
+        let installed = self
+            .patches
+            .rom_bytes()
+            .iter()
+            .map(|&(address, value, compare)| top_cheats::Patch::RomByte {
+                address,
+                value,
+                compare,
+            });
+        let writes =
+            patches.ram_writes().iter().copied().filter(|&patch| {
+                top_cheats::validate(top_cheats::System::Atari7800, patch).is_ok()
+            });
+        let patches = top_cheats::Patches::from_patches(installed.chain(writes));
+        if patches != self.patches {
+            self.patches = patches;
+            self.movie = None;
+            self.predicted = None;
+            if !self.patches.ram_is_empty() {
+                self.integrity_gate.record_outside_write();
+                if let Some(debugger) = &mut self.debugger {
+                    debugger.forget_ram();
+                }
+            }
+        }
+        top_cheats::Support {
+            rom: false,
+            ram: true,
+        }
+    }
+
+    /// The enabled cheat patches, with the launch's ROM patches.
+    #[must_use]
+    pub const fn cheats(&self) -> &top_cheats::Patches {
+        &self.patches
+    }
+
     /// The controllers "From the game" plugs in: those of the header or the
     /// catalogue, without the player's choice.
     pub fn set_authored_controllers(&mut self, controllers: [Controller; 2]) {
@@ -830,13 +883,12 @@ impl CoreSession for A7800Session {
                 .options
                 .push(("a7800_claim".into(), alloc::format!("{claim:?}")));
         }
-        if self.capture.audio_mix().is_some() {
+        if self.capture.audio_mix().is_some() || self.run_ahead.is_some() {
             report
                 .enhancements
                 .push(EnhancementClass::InformedPresentation);
         }
         if !self.patches.is_empty()
-            || self.run_ahead.is_some()
             || self.has_debug_freezes()
             || self.qualification.forced_standard
             || !self.qualification.stock_seed
