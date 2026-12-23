@@ -14,7 +14,7 @@
 //!   §10.5) and a [`media::DiscCdReader`] adapter over `top-content`'s unified
 //!   CUE/BIN, ISO, and CHD [`top_content::ResidentDisc`].
 //! - [`policy::EligibilityPolicy`]: allowlist over `(build_id, console,
-//!   content, IntegrityReport, hosted_core)` with an empty ADR-0006 Q19
+//!   content, entries, hosted_core)` with an empty ADR-0006 Q19
 //!   hosted-core allowlist layered ahead of `rc_libretro` denylist checks.
 //! - [`badge::BadgeCache`]: bounded disk cache with safe filename validation
 //!   and in-flight deduplication.

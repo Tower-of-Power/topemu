@@ -487,7 +487,7 @@ pub fn a7800_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         EnhancementClass::MachineAltering,
     ))];
     for (port, key) in A7800_PORT_KEYS.into_iter().enumerate() {
-        let mut row = def(
+        rows.push(def(
             "controls",
             key,
             if port == 0 { "Left jack" } else { "Right jack" },
@@ -498,9 +498,7 @@ pub fn a7800_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             },
             if port == 0 { &devices } else { &right_devices },
             EnhancementClass::Configuration,
-        );
-        row.enhancement = None;
-        rows.push(row);
+        ));
     }
     for (port, key) in A7800_DIFFICULTY_KEYS.into_iter().enumerate() {
         rows.push(at_start(def(
@@ -535,7 +533,7 @@ pub fn a7800_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         "Run-ahead",
         "Show the picture a field or two ahead of the controls, to hide input delay. It costs the same processing time again for each field.",
         &[("0", "Off"), ("1", "1 field"), ("2", "2 fields")],
-        EnhancementClass::MachineAltering,
+        EnhancementClass::InformedPresentation,
     ));
     rows.push(def(
         "video",

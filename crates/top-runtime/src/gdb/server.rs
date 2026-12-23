@@ -186,6 +186,13 @@ impl GdbServer {
                             conn.set_ack_mode(false);
                         }),
                         PacketAction::Resume { .. } => {
+                            let noted = handler
+                                .take_note()
+                                .map_or(Ok(()), |note| conn.send_packet(note.as_bytes()));
+                            if let Err(error) = noted {
+                                handler.clear_all(session);
+                                return Err(error);
+                            }
                             match run_blocking(&mut handler, &mut conn, session, &mut advance) {
                                 Ok(Some(reply)) => conn.send_packet(reply.as_bytes()),
                                 Ok(None) => {
@@ -268,6 +275,9 @@ pub(super) struct Handler {
     resume_thread: Option<usize>,
     running_thread: usize,
     last_thread: usize,
+    /// Limits of the installed watchpoints that the client was not told yet.
+    note: Option<&'static str>,
+    noted: Vec<&'static str>,
 }
 
 impl Handler {
@@ -281,7 +291,18 @@ impl Handler {
             resume_thread: None,
             running_thread: 1,
             last_thread: 1,
+            note: None,
+            noted: Vec::new(),
         }
+    }
+
+    /// A console packet for the client. The protocol accepts console text only
+    /// while the target runs, so the transport sends it after a resume. A client
+    /// installs its watchpoints again on every resume, so each text goes out once.
+    pub(super) fn take_note(&mut self) -> Option<String> {
+        let note = self.note.take()?;
+        self.noted.push(note);
+        Some(format!("O{}", hex_encode(format!("{note}\n").as_bytes())))
     }
 
     pub(super) const fn is_stepping(&self) -> bool {
@@ -848,6 +869,12 @@ impl Handler {
                 }
             }
             self.watchpoints.insert(key, installed);
+            if kinds.contains(&AccessKind::Read) {
+                self.note = session
+                    .md_ext()
+                    .and_then(|md| md.md_read_watch_note(arch.master()))
+                    .filter(|note| !self.noted.contains(note));
+            }
             return "OK".to_owned();
         }
         let Some(ids) = self.watchpoints.remove(&key) else {

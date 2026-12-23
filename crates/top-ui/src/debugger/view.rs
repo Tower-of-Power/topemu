@@ -2,9 +2,9 @@
 use super::{LISTING_ROWS, memory, memory_bounds, parse_address};
 use std::collections::HashMap;
 use top_host_api::{
-    AddressSpace, DebugCpu, DebugError, FieldInfo, LastWriter, ListingLine, Location,
-    NgpBiosLogView, NgpHardwareView, NgpProbeExt, NgpProfilerView, Probe, Register, Rule, RuleId,
-    RuleSelector, SourceId, SourceView, StepUnit, Time, TraceCpuMask, WriterOrigin,
+    AddressSpace, DebugCpu, DebugError, FieldInfo, LastWriter, ListingLine, Location, MdProbeExt,
+    NgpBiosLogView, NgpHardwareView, NgpProbeExt, NgpProfilerView, Probe, Register, RegisterFlag,
+    Rule, RuleId, RuleSelector, SourceId, SourceView, StepUnit, Time, TraceCpuMask, WriterOrigin,
 };
 
 /// An owned request for the debugger's visible data. Capture it on the core
@@ -45,6 +45,14 @@ impl ViewRequest {
         self.tools
             .as_ref()
             .is_some_and(super::tools::Request::a7800_audio)
+    }
+
+    /// Whether the Guest faults page is visible.
+    #[must_use]
+    pub fn guest_faults(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::guest_faults)
     }
 
     /// Whether the Jaguar arbitration timeline is visible.
@@ -210,6 +218,7 @@ impl ViewRequest {
         View {
             tool_panels: super::tools::panels(probe),
             a5200_video_tracking: probe.a5200_video_tracking(),
+            fault_switch: super::tools::fault_switch(probe),
             editable: probe.editable_spaces(),
             tools: self.tools.and_then(|request| request.capture(probe)),
             console,
@@ -240,6 +249,7 @@ impl ViewRequest {
                 .field()
                 .map(|field| field.info)
                 .or_else(|| probe.field_info()),
+            md_raster_line: probe.md_ext().and_then(MdProbeExt::md_raster_line),
             iterations: probe.ngp_ext().and_then(NgpProbeExt::ngp_iterations),
             steps_fields: probe.steps_fields(),
             trace_cpus: probe.trace_cpus(),
@@ -289,9 +299,12 @@ struct CpuView {
     source: Option<SourceView>,
     branch_step: bool,
     ram_watch: Option<(std::ops::RangeInclusive<u64>, u8)>,
+    read_watch_note: Option<&'static str>,
     location: Result<Location, DebugError>,
     listing: Result<Vec<ListingLine>, DebugError>,
     registers: Result<Vec<Register>, DebugError>,
+    /// The registers that have named bits.
+    flags: HashMap<&'static str, &'static [RegisterFlag]>,
 }
 
 impl CpuView {
@@ -312,6 +325,13 @@ impl CpuView {
             .and_then(|pc| probe.listing(master, pc, LISTING_ROWS));
         let history = probe.call_history(master);
         let navigation = history.is_some() || probe.supports_navigation(master);
+        let registers = probe.registers(master);
+        let flags = registers
+            .iter()
+            .flatten()
+            .map(|register| (register.name, probe.register_flags(master, register.name)))
+            .filter(|(_, flags)| !flags.is_empty())
+            .collect();
         Self {
             history,
             navigation,
@@ -323,9 +343,11 @@ impl CpuView {
             source: probe.source_view(master, current_pc, interleaved),
             branch_step: probe.steps_branch_delay_slot(master),
             ram_watch: probe.ram_write_watch(master),
+            read_watch_note: probe.md_ext().and_then(|md| md.md_read_watch_note(master)),
             location,
             listing,
-            registers: probe.registers(master),
+            registers,
+            flags,
         }
     }
 }
@@ -337,6 +359,8 @@ pub struct View {
     /// The tool panels the session supports.
     pub(super) tool_panels: Vec<super::tools::Panel>,
     a5200_video_tracking: Option<bool>,
+    /// See [`Self::fault_switch`].
+    fault_switch: Option<fn(bool) -> top_host_api::WorkspaceCommand>,
     /// The physical views that accept edits, freezes and a search.
     editable: Vec<AddressSpace>,
     pub(super) console: Option<top_host_api::ConsoleView>,
@@ -360,6 +384,8 @@ pub struct View {
     rule_hits: Vec<top_host_api::RuleHit>,
     armed: bool,
     field: Option<FieldInfo>,
+    /// The Mega Drive raster line at the captured cut.
+    md_raster_line: Option<u16>,
     /// `Some` when the session can report each element of a block repeat, and whether that is on.
     iterations: Option<bool>,
     /// Whether Step field is a real command. Captured with the view the desktop paints.
@@ -371,6 +397,13 @@ pub struct View {
 }
 
 impl View {
+    /// The command that starts or stops the guest-fault detectors, for a session that
+    /// runs them only while the Guest faults page is open.
+    #[must_use]
+    pub const fn fault_switch(&self) -> Option<fn(bool) -> top_host_api::WorkspaceCommand> {
+        self.fault_switch
+    }
+
     /// Whether this workspace offers Jaguar capture tools.
     #[must_use]
     pub fn jag_capture_supported(&self) -> bool {
@@ -429,6 +462,15 @@ impl View {
 }
 
 impl Probe for View {
+    fn md_ext(&self) -> Option<&dyn MdProbeExt> {
+        let answers = self.md_raster_line.is_some()
+            || self
+                .cpus()
+                .iter()
+                .any(|cpu| self.md_read_watch_note(cpu.source).is_some());
+        answers.then_some(self as &dyn MdProbeExt)
+    }
+
     fn ngp_ext(&self) -> Option<&dyn NgpProbeExt> {
         self.iterations.map(|_| self as &dyn NgpProbeExt)
     }
@@ -517,6 +559,12 @@ impl Probe for View {
     fn registers(&self, source: SourceId) -> Result<Vec<Register>, DebugError> {
         self.cpu(source)?.registers.clone()
     }
+    fn register_flags(&self, source: SourceId, register: &str) -> &'static [RegisterFlag] {
+        self.cpu(source)
+            .ok()
+            .and_then(|view| view.flags.get(register).copied())
+            .unwrap_or_default()
+    }
     fn rule_status(&self, id: RuleId) -> Option<top_host_api::RuleStatus> {
         self.rule_status.get(&id).copied()
     }
@@ -595,6 +643,16 @@ impl Probe for View {
     }
     fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
+    }
+}
+
+impl MdProbeExt for View {
+    fn md_raster_line(&self) -> Option<u16> {
+        self.md_raster_line
+    }
+
+    fn md_read_watch_note(&self, source: SourceId) -> Option<&'static str> {
+        self.cpu(source).ok()?.read_watch_note
     }
 }
 

@@ -583,7 +583,7 @@ impl PpuBus for PpuBusCapture<'_> {
             (Some((revision, before)), _) => {
                 let was_high = (before.signals & 0x01) != 0;
                 let clocked = match revision {
-                    super::Mmc3Revision::DxRom => false,
+                    super::Mmc3Revision::DxRom | super::Mmc3Revision::DxRomFixed => false,
                     super::Mmc3Revision::McAcc => !high && was_high && before.prescaler == 0,
                     super::Mmc3Revision::Standard
                     | super::Mmc3Revision::Mmc6

@@ -45,12 +45,22 @@ pub struct TimedWrite {
 
 /// Fetched BG tilemap word, effective vertical scroll, optional OPT horizontal
 /// subtile parity, and up to four character plane words for one 8-dot fetch group.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BgTileSlot {
     pub map_word: u16,
     pub v_scroll: u16,
     pub opt_h_sub: Option<bool>,
     pub planes: [u16; 4],
+}
+
+impl BgTileSlot {
+    /// Nothing fetched yet for this 8-dot group. Each line starts here.
+    pub(crate) const EMPTY: Self = Self {
+        map_word: 0,
+        v_scroll: 0,
+        opt_h_sub: None,
+        planes: [0; 4],
+    };
 }
 
 pod_struct!(BgTileSlot {
@@ -61,7 +71,7 @@ pod_struct!(BgTileSlot {
 });
 
 /// Held BG pixel sample repeated across a horizontal mosaic block (spec §5).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MosaicBgSample {
     pub opaque: bool,
     pub priority_hi: bool,
@@ -80,7 +90,7 @@ pod_struct!(MosaicBgSample {
 
 /// Sampled OAM position and size held between the even read (`H=2k`) and odd
 /// compare (`H=2k+1`) slots of OBJ evaluation (spec §4).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ObjEvalSample {
     pub valid: bool,
     pub entry: u8,
@@ -88,6 +98,18 @@ pub struct ObjEvalSample {
     pub y: u8,
     pub width: u8,
     pub height: u8,
+}
+
+impl ObjEvalSample {
+    /// No entry sampled. `valid` gates the other fields.
+    pub(crate) const NONE: Self = Self {
+        valid: false,
+        entry: 0,
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+    };
 }
 
 pod_struct!(ObjEvalSample {
@@ -101,7 +123,7 @@ pod_struct!(ObjEvalSample {
 
 /// Sampled OAM position/size held between even and odd OBJ fetch setup slots
 /// (`H=270..=339`, spec §4).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ObjSetupPos {
     pub valid: bool,
     pub entry: u8,
@@ -110,6 +132,19 @@ pub struct ObjSetupPos {
     pub width: u8,
     pub height: u8,
     pub col: u8,
+}
+
+impl ObjSetupPos {
+    /// No entry sampled. `valid` gates the other fields.
+    pub(crate) const NONE: Self = Self {
+        valid: false,
+        entry: 0,
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        col: 0,
+    };
 }
 
 pod_struct!(ObjSetupPos {
@@ -123,7 +158,7 @@ pod_struct!(ObjSetupPos {
 });
 
 /// One OBJ tile row currently fetching its two VRAM plane words (`H=272..=339`).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ObjFetchJob {
     pub valid: bool,
     pub x: i16,
@@ -132,6 +167,19 @@ pub struct ObjFetchJob {
     pub priority: u8,
     pub hflip: bool,
     pub plane01: u16,
+}
+
+impl ObjFetchJob {
+    /// No tile row in flight. `valid` gates the other fields.
+    pub(crate) const NONE: Self = Self {
+        valid: false,
+        x: 0,
+        vram_addr: 0,
+        palette: 0,
+        priority: 0,
+        hflip: false,
+        plane01: 0,
+    };
 }
 
 pod_struct!(ObjFetchJob {
@@ -436,16 +484,16 @@ impl PpuCore {
             obj_range_overflow: false,
             obj_time_overflow: false,
             oam_active_entry: 0,
-            bg_slots: [[BgTileSlot::default(); 4]; 4],
+            bg_slots: [[BgTileSlot::EMPTY; 4]; 4],
             obj_eval_start: 0,
-            obj_eval_sample: ObjEvalSample::default(),
+            obj_eval_sample: ObjEvalSample::NONE,
             obj_selected: [0; 32],
             obj_selected_count: 0,
             obj_fetch_spr_rem: 0,
             obj_fetch_col: 0,
             obj_fetch_count: 0,
-            obj_setup_pos: ObjSetupPos::default(),
-            obj_in_flight: ObjFetchJob::default(),
+            obj_setup_pos: ObjSetupPos::NONE,
+            obj_in_flight: ObjFetchJob::NONE,
             obj_cur_line: [0; 256],
             obj_next_line: [0; 256],
             staged_pixel: None,
@@ -457,7 +505,7 @@ impl PpuCore {
             mosaic_v_start: 1,
             mosaic_v_count: 0,
             mosaic_h_rem: 0,
-            mosaic_bg: [MosaicBgSample::default(); 4],
+            mosaic_bg: [MosaicBgSample::TRANSPARENT; 4],
             prev_main_bgr: 0,
             prev_main_eligible: false,
             prev_sub_covered: false,
@@ -590,8 +638,9 @@ impl PpuCore {
             })
     }
 
-    /// Generic monomorphized counterpart to [`Self::tick_clock`], avoiding
-    /// per-pixel dynamic dispatch when the caller supplies a concrete sink.
+    /// Execute any autonomous PPU work due at master clock `now` for the current `raster`
+    /// coordinate (Order 2 of ADR-0028 §1: runs before any CPU/DMA/HDMA strobe at `now`).
+    /// The sink is a type parameter, so a pixel costs no indirect call.
     pub fn tick_clock_with<S: PixelSink + ?Sized>(
         &mut self,
         raster: &mut Raster,
@@ -613,18 +662,6 @@ impl PpuCore {
         if let Some(dot) = raster.dot_at_start() {
             self.tick_dot_with(*raster, ram, dot, now, sink);
         }
-    }
-
-    /// Execute any autonomous PPU work due at master clock `now` for the current `raster`
-    /// coordinate (Order 2 of ADR-0028 §1: runs before any CPU/DMA/HDMA strobe at `now`).
-    pub fn tick_clock(
-        &mut self,
-        raster: &mut Raster,
-        ram: &PpuRam,
-        now: u64,
-        sink: &mut dyn PixelSink,
-    ) {
-        self.tick_clock_with(raster, ram, now, sink);
     }
 
     /// Advance `self` and `raster` over `[*master, target_master)` by jumping
@@ -1176,7 +1213,7 @@ impl Ppu {
     }
 
     /// Execute `[self.master, target_master)` one master clock at a time (`Exact`).
-    pub fn advance_exact_to(&mut self, target_master: u64, sink: &mut dyn PixelSink) {
+    pub fn advance_exact_to(&mut self, target_master: u64, sink: &mut impl PixelSink) {
         while self.master < target_master {
             let now = self.master;
             if now != self.line_start {
@@ -1185,14 +1222,15 @@ impl Ppu {
                     self.line_start = now;
                 }
             }
-            self.core.tick_clock(&mut self.raster, &self.ram, now, sink);
+            self.core
+                .tick_clock_with(&mut self.raster, &self.ram, now, sink);
             self.master += 1;
         }
     }
 
     /// Execute `[self.master, target_master)` by jumping directly between
     /// autonomous PPU deadlines (`Play` catch-up), bit-identical to [`Self::advance_exact_to`].
-    pub fn advance_catch_up_to(&mut self, target_master: u64, sink: &mut dyn PixelSink) {
+    pub fn advance_catch_up_to(&mut self, target_master: u64, sink: &mut impl PixelSink) {
         self.core.catch_up_to(
             &mut self.raster,
             &self.ram,
@@ -1207,7 +1245,7 @@ impl Ppu {
     /// Consume a timed PPU write strobe at `write.master`: advance through
     /// `write.master` inclusive (applying due work with the old inputs), then
     /// apply the write (ADR-0028 §1).
-    pub fn apply_timed_write(&mut self, write: TimedWrite, sink: &mut dyn PixelSink) {
+    pub fn apply_timed_write(&mut self, write: TimedWrite, sink: &mut impl PixelSink) {
         if let Some(after) = write.master.checked_add(1) {
             self.advance_catch_up_to(after, sink);
         }
@@ -1230,7 +1268,7 @@ impl Ppu {
         reg: u16,
         cpu_mdr: u8,
         latch_enabled: bool,
-        sink: &mut dyn PixelSink,
+        sink: &mut impl PixelSink,
     ) -> u8 {
         if let Some(after) = at.checked_add(1) {
             self.advance_catch_up_to(after, sink);

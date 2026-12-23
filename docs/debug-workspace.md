@@ -93,12 +93,20 @@ On the Neo Geo family the probe also offers passive guest-fault detectors
 (`Probe::set_neo_faults`, `neo_faults_view`). They report where a program leans
 on behaviour the hardware does not promise: VRAM accesses closer than the SNK
 minimum, a watchdog left unkicked for most of its period, more than 96 sprites
-on a line, and a Z80 command posted with the NMI disabled. Each finding names
-the spec statement behind it, and the 7/8 watchdog threshold is the debugger's
-own policy. They are opt-in and read-only. On the desktop, open **Guest faults**
+on a line, a Z80 command posted with the NMI disabled, and a byte write to the
+low half of an LSPC register. Each finding names the spec statement behind it,
+and the 7/8 watchdog threshold is the debugger's own policy. They are opt-in and read-only. On the desktop, open **Guest faults**
 and select **Start detectors**, then run or step. Each rule keeps one finding
 with a count and its worst measurement. **Copy prompt** includes the spec
 statement.
+
+### NES and SNES guest-fault detectors
+
+On the NES, Famicom and SNES, opening **Guest faults** starts the detectors, and
+leaving the page or closing the debugger stops them and drops the findings.
+There is no start button. They are off in a new session, because observing every access slows the
+game down. The uninitialised-memory rule needs the detectors to run from
+power-on, so it stays off when the page opens later; the page says so.
 
 ## Connect a local debugger
 

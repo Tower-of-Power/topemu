@@ -148,6 +148,8 @@ impl Tier2Board {
             ),
             28 => (self.action53_bank(upper), prg16),
             68 => (self.sunsoft_prg_bank(upper)?, prg16),
+            105 => (self.event_prg_bank(upper), prg16),
+            67 => (if upper { len / prg16 - 1 } else { bank }, prg16),
             73 => (if upper { len / prg16 - 1 } else { bank }, prg16),
             180 => (if upper { bank } else { 0 }, prg16),
             232 => (
@@ -155,6 +157,9 @@ impl Tier2Board {
                 prg16,
             ),
             79 | 87 | 113 | 140 | 148 | 184 => (bank, 32 * KIB),
+            72 => (if upper { len / prg16 - 1 } else { bank }, prg16),
+            86 => (bank, 32 * KIB),
+            92 => (if upper { bank } else { 0 }, prg16),
             13 => (0, 32 * KIB),
             89 => (if upper { len / prg16 - 1 } else { bank }, prg16),
             97 => (if upper { bank } else { len / prg16 - 1 }, prg16),
@@ -169,9 +174,13 @@ impl Tier2Board {
         let regs = &self.state.regs;
         match self.config.mapper {
             118 | 119 => self.state.mmc3.prg_bank(slot, count),
+            37 => self.multicart37_prg_bank(slot),
+            47 => self.multicart47_prg_bank(slot),
             32 if regs.mode != 0 && slot == 2 => usize::from(regs.prg[0]),
             32 if regs.mode != 0 && slot == 0 => count - 2,
             32 | 33 | 48 | 88 | 154 if slot == 2 => count - 2,
+            76 if slot == 2 => count - 2,
+            95 if slot == 2 => count - 2,
             _ if slot == 3 => count - 1,
             64 if regs.select & 0x40 != 0 => usize::from(regs.prg[(slot + 2) % 3]),
             _ => usize::from(regs.prg[slot]),

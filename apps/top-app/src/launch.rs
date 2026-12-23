@@ -51,6 +51,7 @@ pub(crate) mod neogeo;
 pub(crate) mod nes;
 pub(crate) mod ngcd;
 pub(crate) mod ngp;
+pub(crate) mod overlay;
 pub(crate) mod pce;
 pub(crate) mod pcecd;
 pub(crate) mod pceld;
@@ -256,6 +257,16 @@ fn stage_tray(
         save_enabled: false,
         bytes: Vec::new(),
     })
+}
+
+/// Whether the game is one ROM image, which a cartridge patch can change: not
+/// a disc, a PC-FX program or a Neo Geo set. Reads the disk.
+pub(crate) fn is_single_rom(source: &Source) -> bool {
+    source.member.is_some()
+        || !(mld::is_mmi(&source.path)
+            || pcfx::is_huexe(&source.path)
+            || disc_launch_path(&source.path)
+            || neogeo::scan_file(&source.path).is_some())
 }
 
 pub(crate) fn disc_launch_path(path: &Path) -> bool {
@@ -1715,6 +1726,7 @@ fn stage_bytes_with_key(
                     FamilyError::Foreign(
                         top_content::Foreign::OtherSystem(_)
                             | top_content::Foreign::NotCartridge
+                            | top_content::Foreign::NotJaguar
                             | top_content::Foreign::DiscFile(_)
                             | top_content::Foreign::Archive(_)
                     )
@@ -1773,7 +1785,9 @@ fn stage_bytes_with_key(
                     error,
                     FamilyError::Ambiguous { .. }
                         | FamilyError::AmbiguousAtari
-                        | FamilyError::Foreign(top_content::Foreign::NotCartridge)
+                        | FamilyError::Foreign(
+                            top_content::Foreign::NotCartridge | top_content::Foreign::NotJaguar
+                        )
                 ),
                 ..refuse(Some(&key), load_error::family_problem(error))
             };
@@ -1824,6 +1838,18 @@ fn stage_bytes_with_key(
         return nes::stage(config, folders, source, key, bytes, resolution);
     }
     if resolution.family == Family::Jaguar {
+        let extension = source.game_path().extension().and_then(|ext| ext.to_str());
+        let media = top_content::jaguar::classify_declared(extension, &bytes, bytes.len() as u64);
+        // These need a development boot ROM and an upload, which the desktop
+        // cannot arrange yet. As a cartridge they would only show a black screen.
+        if media != top_content::jaguar::Media::Cartridge {
+            return Err(refuse(
+                Some(&key),
+                load_error::unsupported_family(top_session::UnsupportedCartridgeFamily(
+                    "Jaguar executable and headerless",
+                )),
+            ));
+        }
         return jag::stage_cartridge(config, folders, source, key, &bytes, resolution);
     }
     if resolution.family == Family::Lynx {
