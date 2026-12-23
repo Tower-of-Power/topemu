@@ -1552,6 +1552,25 @@ impl Input {
                         at: Some(cut),
                         kind: HostEventKind::TenKey { port, rows },
                     })?;
+                } else if device == Some(top_session::MD_ACTIVATOR) {
+                    let map = self
+                        .profiles
+                        .devices
+                        .get(&(port as usize, Profile::Activator));
+                    let mut sensors = 0;
+                    for &(bit, _, usage, _) in top_host_api::keyboard::ACTIVATOR {
+                        let control = map
+                            .and_then(|m| m.get(&bit))
+                            .copied()
+                            .unwrap_or(Some(Control::Key(usage)));
+                        if control.is_some_and(|c| self.pressed.contains(&c)) {
+                            sensors |= 1 << bit;
+                        }
+                    }
+                    push(HostEvent {
+                        at: Some(cut),
+                        kind: HostEventKind::Activator { port, sensors },
+                    })?;
                 }
             }
             let mouse = self.provider.mouse();

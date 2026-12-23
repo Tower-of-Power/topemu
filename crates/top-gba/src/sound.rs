@@ -266,7 +266,7 @@ const FIFO_A: u16 = 0xa0;
 const FIFO_END: u16 = 0xa8;
 
 /// One Direct Sound stream: seven writable words and the playback word.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DirectFifo {
     words: [u32; 7],
     read: u8,
@@ -283,6 +283,16 @@ pod_struct!(DirectFifo {
 });
 
 impl DirectFifo {
+    /// Queue, pipe and held PCM start at zero (note 1).
+    const COLD: Self = Self {
+        words: [0; 7],
+        read: 0,
+        count: 0,
+        pipe: 0,
+        pipe_bytes: 0,
+        sample: 0,
+    };
+
     /// Words waiting behind the playback word.
     #[must_use]
     pub const fn queued_words(&self) -> u8 {
@@ -377,14 +387,7 @@ impl SoundState {
     pub const COLD: Self = Self {
         cnt_h: 0,
         bias: BIAS_RESET,
-        fifos: [DirectFifo {
-            words: [0; 7],
-            read: 0,
-            count: 0,
-            pipe: 0,
-            pipe_bytes: 0,
-            sample: 0,
-        }; 2],
+        fifos: [DirectFifo::COLD; 2],
         psg_ticks: 0,
         next_latch: FIRST_LATCH,
         hold: [0; 2],

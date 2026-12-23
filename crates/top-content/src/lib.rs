@@ -41,6 +41,7 @@ mod identify;
 pub mod mmi;
 pub mod neogeo;
 pub mod nes;
+pub mod pack;
 pub mod patch;
 pub mod pce;
 pub mod pcfx;
@@ -76,7 +77,7 @@ pub use identify::{
     has_rom_extension, identify, identify_family, resolve_atari_cartridge, sms_payload,
 };
 pub use region::{cartridge_region, preferred_region};
-pub use top_cart::lynx::has_bll_signature;
+pub use top_cart::{jaguar, lynx::has_bll_signature};
 /// Nintendo Sound Format (`NSF` / `NSF2` / `NSFe`) parser re-export for host callers.
 pub use top_music::nsf;
 

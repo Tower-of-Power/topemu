@@ -383,6 +383,8 @@ pub enum Form {
     Positional,
 }
 
+/// Length of the Positional form, fixed for a built machine. A buffer that must
+/// also hold the File form is sized by [`file::buffer_requirements`].
 #[must_use]
 pub const fn size_bound<S: Stateful>(machine: &Synced<S>) -> usize {
     machine.len
