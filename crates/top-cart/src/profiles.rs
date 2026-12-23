@@ -237,7 +237,7 @@
 //! Missing `top-cart` type | Hardware requiring it | Citations
 //! `Mapper::Flatmap64` | `doragasu` Flatmap64 — 8 MiB flat linear (`$000000–$7FFFFF` via `A22` tied to `#CART`) | \[35\], \[34\] (`official`)
 //! `ParallelKind::ParallelEeprom` | Accolade `ACSGEE1191 REV A` boards (*Summer Challenge* `KM28C16-15`, *Winter Challenge* `KM28C16-20`, *Jack Nicklaus' Power Challenge Golf*) — 2 KiB × 8 parallel EEPROM, battery-less; built in `eeprom::parallel` | \[25\], \[37\] (`hw-measured`)
-//! `Mapper::Codemasters2In1` | Codemasters `SR16V7-2` (*2 Games on One Cart*: *Fantastic Dizzy* 512 KiB + *Cosmic Spacehead* Rev 1 1 MiB) — 7400 + 7474 reset-triggered ROM `/CE` toggle (paired board only) | \[25\] (`hw-measured`)
+//! `Mapper::Codemasters2In1` | Codemasters `SR16V7-2` (*2 Games on One Cart*: *Fantastic Dizzy* 512 KiB + *Cosmic Spacehead* Rev 1 1 MiB) — 7400 + 7474 reset-triggered ROM `/CE` toggle (paired board only); built in `reset_pair` | \[25\] (`hw-measured`)
 //!```
 //!
 //! Explicitly **not** missing / **not** to build:
