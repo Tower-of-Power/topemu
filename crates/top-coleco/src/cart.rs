@@ -578,3 +578,165 @@ impl Cartridge {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    extern crate alloc;
+
+    use alloc::{sync::Arc, vec::Vec};
+
+    use super::*;
+
+    /// An image whose every byte is the number of its 16 KiB bank.
+    fn banked(banks: usize) -> Arc<[u8]> {
+        let mut bytes = Vec::with_capacity(banks * BANK_LEN);
+        for bank in 0..banks {
+            bytes.extend(core::iter::repeat_n(u8::try_from(bank).unwrap(), BANK_LEN));
+        }
+        Arc::from(bytes)
+    }
+
+    #[test]
+    fn standard_reads_its_rom_and_leaves_the_rest_undriven() {
+        let mut bytes = Vec::from([0u8; SELECT_LEN]);
+        bytes[0] = 0xaa;
+        bytes[1] = 0x55;
+        bytes[SELECT_LEN - 1] = 0x42;
+        let board = Standard::new(Arc::from(bytes)).unwrap();
+        assert_eq!(board.read(0x8000), Some(0xaa));
+        assert_eq!(board.read(0x9fff), Some(0x42));
+        assert_eq!(board.read(0xa000), None);
+        assert_eq!(board.read(0x7fff), None);
+        let cartridge = Cartridge::Standard(board);
+        assert_eq!(cartridge.header(), Header::TitleScreen);
+    }
+
+    #[test]
+    fn standard_refuses_empty_and_oversized_images() {
+        assert_eq!(
+            Standard::new(Arc::from(Vec::new())).unwrap_err(),
+            CartridgeError::Empty
+        );
+        let len = STANDARD_MAX_LEN + 1;
+        assert_eq!(
+            Standard::new(Arc::from(
+                core::iter::repeat_n(0u8, len).collect::<Vec<_>>()
+            ))
+            .unwrap_err(),
+            CartridgeError::TooLargeForStandard { len }
+        );
+    }
+
+    #[test]
+    fn header_patterns() {
+        assert_eq!(Header::classify(0xaa, 0x55), Header::TitleScreen);
+        assert_eq!(Header::classify(0x55, 0xaa), Header::DirectStart);
+        assert_eq!(Header::classify(0xff, 0xff), Header::Absent);
+        assert_eq!(Cartridge::Empty.header(), Header::Absent);
+    }
+
+    #[test]
+    fn megacart_fixes_the_last_bank_and_selects_by_low_address_bits() {
+        let mut board = MegaCart::new(banked(16)).unwrap();
+        assert_eq!(board.banks(), 16);
+        assert_eq!(board.peek(0x8000), Some(15));
+        assert_eq!(board.peek(0xbfff), Some(15));
+        assert_eq!(board.peek(0xc000), Some(0));
+        // The select happens before the read is answered.
+        assert_eq!(board.access(0xffc5, Access::Read), Some(5));
+        assert_eq!(board.state().bank(), 5);
+        // The bank number is masked with the bank count.
+        assert_eq!(board.access(0xfff3, Access::Read), Some(3));
+        // A write to a hot address selects too and drives nothing.
+        assert_eq!(board.access(0xffc9, Access::Write(0)), None);
+        assert_eq!(board.peek(0xc000), Some(9));
+        // The fixed window never moves.
+        assert_eq!(board.peek(0x8000), Some(15));
+        // An address below the hot range selects nothing.
+        assert_eq!(board.access(0xffbf, Access::Read), Some(9));
+        assert_eq!(board.state().bank(), 9);
+    }
+
+    #[test]
+    fn megacart_refuses_other_bank_counts_and_foreign_state() {
+        for banks in [1, 4, 12, 128] {
+            assert_eq!(
+                MegaCart::new(banked(banks)).unwrap_err(),
+                CartridgeError::UnsupportedBankCount {
+                    board: BoardKind::MegaCart,
+                    banks
+                }
+            );
+        }
+        let mut board = MegaCart::new(banked(8)).unwrap();
+        assert!(board.set_state(MegaCartState { bank: 7 }).is_ok());
+        assert!(board.set_state(MegaCartState { bank: 8 }).is_err());
+    }
+
+    #[test]
+    fn activision_fixes_bank_zero_and_selects_on_writes_only() {
+        let mut board = Activision::new(banked(4), None).unwrap();
+        assert_eq!(board.peek(0x8000), Some(0));
+        assert_eq!(board.peek(0xc000), Some(0));
+        assert_eq!(
+            board.access(Activision::SELECT_BANK_2, Access::Read, true),
+            Some(0)
+        );
+        assert_eq!(board.state().bank(), 0);
+        assert_eq!(
+            board.access(Activision::SELECT_BANK_2, Access::Write(0), true),
+            None
+        );
+        assert_eq!(board.peek(0xc000), Some(2));
+        assert_eq!(board.peek(0x8000), Some(0));
+        let _ = board.access(Activision::SELECT_BANK_3, Access::Write(0), true);
+        assert_eq!(board.state().bank(), 3);
+        let _ = board.access(Activision::SELECT_BANK_1, Access::Write(0), true);
+        assert_eq!(board.state().bank(), 1);
+    }
+
+    #[test]
+    fn activision_eeprom_lines_and_read_bit() {
+        let mut board = Activision::new(banked(4), Some(EepromPart::C24c08)).unwrap();
+        assert_eq!(
+            board.state().lines(),
+            EepromLines {
+                scl: true,
+                sda: true
+            }
+        );
+        let _ = board.access(Activision::SCL_LOW, Access::Write(0), true);
+        let _ = board.access(Activision::SDA_LOW, Access::Write(0), true);
+        assert_eq!(
+            board.state().lines(),
+            EepromLines {
+                scl: false,
+                sda: false
+            }
+        );
+        // The board pulls the line low: the read bit is 0 whatever the part does.
+        let _ = board.access(Activision::SELECT_BANK_3, Access::Write(0), true);
+        assert_eq!(
+            board.access(Activision::EEPROM_READ, Access::Read, true),
+            Some(2)
+        );
+        let _ = board.access(Activision::SDA_HIGH, Access::Write(0), true);
+        let _ = board.access(Activision::SCL_HIGH, Access::Write(0), true);
+        assert_eq!(
+            board.access(Activision::EEPROM_READ, Access::Read, true),
+            Some(3)
+        );
+        // The part pulls the released line low.
+        assert_eq!(
+            board.access(Activision::EEPROM_READ, Access::Read, false),
+            Some(2)
+        );
+        // Without a part the address is plain ROM.
+        let mut plain = Activision::new(banked(4), None).unwrap();
+        let _ = plain.access(Activision::SELECT_BANK_3, Access::Write(0), true);
+        assert_eq!(
+            plain.access(Activision::EEPROM_READ, Access::Read, false),
+            Some(3)
+        );
+    }
+}
