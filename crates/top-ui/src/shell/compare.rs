@@ -756,22 +756,25 @@ fn compare_side(
         // What the shared timeline says of this screen stands at the right.
         let mut room = bar;
         if let Some(at) = side.clock {
-            let mut text = clock_text(at);
-            if side.waiting {
-                text = format!("{} · {text}", t!("shell-compare-waiting"));
-            }
             let color = if side.waiting {
                 DARK.accent
             } else {
                 DARK.muted
             };
-            let galley = ui.painter().layout_no_wrap(text, font.clone(), color);
-            let left = bar.right() - space::MD - galley.size().x;
-            ui.painter().with_clip_rect(bar).galley(
-                pos2(left, bar.center().y - galley.size().y / 2.),
-                galley,
-                Color32::PLACEHOLDER,
-            );
+            let painter = ui.painter().with_clip_rect(bar);
+            let paint = |right: f32, text: String| {
+                let at = pos2(right, bar.center().y);
+                let font = font.clone();
+                crate::i18n::paint_text(&painter, at, Align2::RIGHT_CENTER, text, font, color)
+                    .left()
+            };
+            let right = bar.right() - space::MD;
+            let left = if side.waiting {
+                let clock = paint(right, format!(" · {}", clock_text(at)));
+                paint(clock, t!("shell-compare-waiting"))
+            } else {
+                paint(right, clock_text(at))
+            };
             room.max.x = (left - space::MD).max(bar.left());
         }
         let label = format!("{} · {} — {}", screen.number(), side.system, side.title);
