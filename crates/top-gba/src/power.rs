@@ -20,7 +20,7 @@ pub const KEYPAD: u16 = 1 << 12;
 pub const GAME_PAK: u16 = 1 << 13;
 const WAKE_MASK: u16 = SIO | KEYPAD | GAME_PAK;
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub struct Power {
     /// Reference edges subtracted from elapsed time to obtain oscillator time.
     #[id(1)]
@@ -40,6 +40,21 @@ pub struct Power {
 }
 
 impl Power {
+    /// Running clock at power-on.
+    pub const COLD: Self = Self {
+        // Oscillator time and elapsed time start together.
+        offset: 0,
+        // The CPU starts running at the reset vector. Only a HALTCNT write
+        // enters HALT or STOP.
+        stopped: false,
+        halt_at: None,
+        halted: false,
+        // No wake is pending before the first HALT or STOP.
+        wake: 0,
+        halt_wake_at: None,
+        restart_after: None,
+    };
+
     pub const fn edge(self, cycle: u64) -> u64 {
         reference(cycle).saturating_add(self.offset)
     }
@@ -114,7 +129,7 @@ mod tests {
     fn only_enabled_async_sources_resume_on_the_old_phase_grid() {
         let mut power = Power {
             stopped: true,
-            ..Power::default()
+            ..Power::COLD
         };
         // An edge just after 2 * 375 resumes on the following grid edge, 3 * 375.
         power.wake(751, 2, GAME_PAK, SIO);

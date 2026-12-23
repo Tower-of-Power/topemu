@@ -123,7 +123,7 @@ fn final_clamp_mute_and_t27_sample() {
         Some(SampleStems {
             echo: [18_000, -20_000],
             output: [i16::MAX, i16::MIN],
-            ..SampleStems::default()
+            ..SampleStems::SILENT
         })
     );
     assert_eq!(dsp.main, [0; 2]);
