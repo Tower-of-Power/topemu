@@ -757,14 +757,7 @@ fn b3_exact_hint_pin_probe_records_the_first_contract_difference() {
     for cut in cuts {
         run(&mut sys, &mut exact, cut);
         let levels = sys.machine.sys.x.pair.irq_levels();
-        let retired = sys
-            .machine
-            .sys
-            .x
-            .pair
-            .cpu
-            .each_ref()
-            .map(|cpu| cpu.retired());
+        let retired = sys.machine.sys.x.pair.benchmark_retirements();
         let read = CycleReq {
             master: 3,
             addr: 0x4004,
