@@ -130,7 +130,7 @@ impl Parameters {
                 .collect(),
         );
         for (medium, side) in self.media[1..].iter_mut().zip(sides) {
-            medium.hash = crate::mld::manifest_digest(core::slice::from_ref(side));
+            medium.hash = top_laseractive::manifest_digest(core::slice::from_ref(side));
         }
         if let Some(card) = card {
             self.media.push(Medium {

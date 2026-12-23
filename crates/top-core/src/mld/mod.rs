@@ -28,14 +28,14 @@
 //! ```
 //!
 //! Connectors: the PAC slot is `CdBoard` plus `Option<Bridge>` in `mcd`; the
-//! disc tray is `LdSide`. The PC Engine's NEC PAC (`pce::ld`) reuses
-//! `transport`, `LdSide` and `manifest_digest` through this module.
+//! disc tray is `LdSide`. The PC Engine's NEC PAC (`pce::ld`) uses
+//! `top-laseractive` directly.
 mod output;
 
 #[cfg(test)]
 pub(crate) use top_laseractive::Transport;
+pub(crate) use top_laseractive::manifest_digest;
 pub use top_laseractive::{LdFormat, LdRegion, LdRegions, LdSide, PictureKey};
-pub(crate) use top_laseractive::{manifest_digest, transport};
 pub(crate) use top_mld::{Access, Bridge, Levels, Tracks, VideoInput, WINDOW, sub_address};
 pub use top_mld::{LdLine, LdMix, LdRun, LdVideo, SegaPacBios};
 
