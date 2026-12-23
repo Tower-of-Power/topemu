@@ -71,7 +71,7 @@ impl CpuSlot {
     }
 }
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub(super) struct BoardState {
     #[id(1)]
     pub(super) slot: Option<CpuSlot>,
@@ -92,6 +92,22 @@ pub(super) struct BoardState {
 }
 
 impl BoardState {
+    /// The board calendar at master tick zero.
+    pub(super) const COLD: Self = Self {
+        // Nothing has been granted, latched or queued before the first tick.
+        slot: None,
+        inputs: [None; HOST_SLOTS],
+        dma_grant: None,
+        nmi_edge: false,
+        // No frame has closed. The first one opens at tick zero, and the
+        // first displayed dot records which chip drives the picture.
+        boundary: None,
+        tia_selected: false,
+        maria_selected: false,
+        // MARIA times the frames until the 2600 lock (`board.rs`, U-1824).
+        handoff: None,
+    };
+
     pub(super) fn end_frame(&mut self, end: u64, reason: FrameEnd, aligned: bool, tia: bool) {
         let (sequence, start) = self.boundary.map_or((1, 0), |b| (b.sequence + 1, b.end));
         self.boundary = Some(FrameBoundary {

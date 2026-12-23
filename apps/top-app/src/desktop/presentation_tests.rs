@@ -361,3 +361,147 @@ fn audio_output_edits_persist_and_reopen_the_output_at_once() {
         assert!(!text.contains(key), "{key}: {text}");
     }
 }
+
+/// A host whose event pump publishes a number, and that records the number
+/// each field latched.
+#[derive(Clone, Default)]
+struct PumpedInput {
+    published: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    latched: std::sync::Arc<std::sync::Mutex<Vec<u64>>>,
+}
+
+impl PumpedInput {
+    fn publish(&self, pump: u64) {
+        self.published
+            .store(pump, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn latched(&self) -> Vec<u64> {
+        self.latched.lock().unwrap().clone()
+    }
+}
+
+impl input::InputProvider for PumpedInput {
+    fn poll(&mut self, _: u64, _: &mut dyn FnMut(input::ControlChange)) {
+        let pump = self.published.load(std::sync::atomic::Ordering::SeqCst);
+        self.latched.lock().unwrap().push(pump);
+    }
+}
+
+const TEST_REFRESH: Ratio = Ratio {
+    numerator: 60,
+    denominator: std::num::NonZeroU64::MIN,
+};
+
+/// Wait for the next picture that the core wants acknowledged. The core is
+/// parked when this returns.
+fn next_ticket(app: &mut Desktop<PumpedInput>) -> u64 {
+    let mut ticket = None;
+    wait_for("a synchronized field", || {
+        ticket = app.refresh_game().1;
+        ticket.is_some()
+    });
+    ticket.unwrap()
+}
+
+#[test]
+fn input_pumped_after_a_swap_reaches_the_very_next_field() {
+    let scratch = Scratch::new("desktop-held-present");
+    let rom = write(&scratch.0, "test.bin", &synthetic_cartridge());
+    let input = PumpedInput::default();
+    let mut app = desktop_with_input(&scratch.0.join("config"), input.clone());
+    app.open(&rom).unwrap();
+    app.set_refresh(Some(TEST_REFRESH)).unwrap();
+
+    let mut ticket = next_ticket(&mut app);
+    for pump in 1..=5 {
+        let before = input.latched();
+        // The swap returned. The core stays parked until the next pump.
+        app.hold_present(Some(ticket), top_gfx::PresentFeedback::default());
+        assert!(app.holds_present());
+        barrier(&mut app);
+        assert_eq!(input.latched(), before, "latched before the pump");
+
+        input.publish(pump);
+        app.release_present();
+        assert!(!app.holds_present());
+        let acknowledged = ticket;
+        ticket = next_ticket(&mut app);
+        let mut expected = before;
+        expected.push(pump);
+        assert_eq!(input.latched(), expected, "one field, with this pump");
+
+        // Nothing is left to release, and a second acknowledgement of the
+        // same picture does not start a field.
+        app.release_present();
+        game(&mut app)
+            .core
+            .runtime
+            .presented(acknowledged, top_gfx::PresentFeedback::default())
+            .unwrap();
+        barrier(&mut app);
+        assert_eq!(input.latched(), expected);
+    }
+
+    // A picture of a game on the timer has nothing to hold.
+    app.hold_present(None, top_gfx::PresentFeedback::default());
+    assert!(!app.holds_present());
+    // Quitting with the core parked on a held picture still closes it.
+    app.hold_present(Some(ticket), top_gfx::PresentFeedback::default());
+    app.close().unwrap();
+    app.release_present();
+}
+
+#[test]
+fn a_held_present_never_stalls_the_core_or_reaches_another_game() {
+    let scratch = Scratch::new("desktop-held-present-paths");
+    let first = write(&scratch.0, "first.bin", &synthetic_cartridge());
+    let second = write(&scratch.0, "second.bin", &counter(b'H'));
+    let input = PumpedInput::default();
+    let mut app = desktop_with_input(&scratch.0.join("config"), input.clone());
+    app.open(&first).unwrap();
+    app.set_refresh(Some(TEST_REFRESH)).unwrap();
+
+    // The refresh is withdrawn (minimized window, lost renderer, a shader
+    // preset, compare): the timer runs without the acknowledgement.
+    let ticket = next_ticket(&mut app);
+    app.hold_present(Some(ticket), top_gfx::PresentFeedback::default());
+    app.set_refresh(None).unwrap();
+    let fields = input.latched().len();
+    wait_for("fields on the timer", || input.latched().len() > fields + 2);
+    // Back in sync before the stale one goes out: it starts nothing.
+    app.set_refresh(Some(TEST_REFRESH)).unwrap();
+    let ticket = next_ticket(&mut app);
+    let parked = input.latched();
+    app.release_present();
+    barrier(&mut app);
+    assert_eq!(input.latched(), parked);
+
+    // A pause between the swap and the pump, then a resume after it.
+    app.hold_present(Some(ticket), top_gfx::PresentFeedback::default());
+    command(&mut game(&mut app).core, Command::Pause);
+    app.release_present();
+    command(&mut game(&mut app).core, Command::Resume);
+    let ticket = next_ticket(&mut app);
+    // Both between the swap and the pump.
+    app.hold_present(Some(ticket), top_gfx::PresentFeedback::default());
+    command(&mut game(&mut app).core, Command::Pause);
+    command(&mut game(&mut app).core, Command::Resume);
+    let ticket = next_ticket(&mut app);
+    app.release_present();
+
+    // Another game starts between the swap and the pump. Its own first
+    // ticket is not the one that was held.
+    app.hold_present(Some(ticket), top_gfx::PresentFeedback::default());
+    app.open(&second).unwrap();
+    app.set_refresh(Some(TEST_REFRESH)).unwrap();
+    let ticket = next_ticket(&mut app);
+    let parked = input.latched();
+    app.release_present();
+    barrier(&mut app);
+    assert_eq!(input.latched(), parked);
+    app.hold_present(Some(ticket), top_gfx::PresentFeedback::default());
+    app.release_present();
+    next_ticket(&mut app);
+    assert_eq!(input.latched().len(), parked.len() + 1);
+    app.close().unwrap();
+}
