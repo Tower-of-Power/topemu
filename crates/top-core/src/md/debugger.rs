@@ -139,7 +139,7 @@ impl MdMachine {
         storage_only: bool,
     ) -> Result<u8, PeekError> {
         use super::decode::Target;
-        let cart = self.chips.cart.native().expect("native MD cartridge");
+        let cart = self.chips.slot.cart.native().expect("native MD cartridge");
         let index = route.address as usize;
         match route.target {
             Target::SoundRam => self.sound_ram().get(index & 0x1fff).copied(),
@@ -229,19 +229,19 @@ impl System<Md> {
             return None;
         }
         let chips = &self.machine.sys.chips;
-        Some((&chips.fm, &chips.psg))
+        Some((&chips.console.fm, &chips.console.psg))
     }
 
     /// The native cartridge's ROM image, independent of the current mapping.
     #[must_use]
     pub fn debug_cart_rom(&self) -> Option<&[u8]> {
-        Some(self.machine.sys.chips.cart.native()?.debug_rom())
+        Some(self.machine.sys.chips.slot.cart.native()?.debug_rom())
     }
 
     /// The native cartridge's SRAM, when fitted.
     #[must_use]
     pub fn debug_cart_sram(&self) -> Option<&[u8]> {
-        self.machine.sys.chips.cart.native()?.debug_sram()
+        self.machine.sys.chips.slot.cart.native()?.debug_sram()
     }
 
     /// Resolve a CPU memory view to its physical RAM byte at the current cut.
@@ -319,7 +319,7 @@ impl System<Md> {
         }
         let sys = &self.machine.sys;
         let board = &sys.island.board;
-        if let super::pbc::Media::Pbc(media) = &sys.chips.cart {
+        if let super::pbc::Media::Pbc(media) = &sys.chips.slot.cart {
             if master != crate::MasterSlot::Z80 {
                 return Err(PeekError::UnsupportedSpace);
             }
@@ -415,11 +415,12 @@ impl System<Md> {
             match phys {
                 Phys::Work => sys.island.board.work.bytes()[offset],
                 Phys::Sound => sys.island.board.sound.bytes()[offset],
-                Phys::Vram => sys.chips.vdp.debug_view().vram[offset],
-                Phys::Cram => sys.chips.vdp.debug_view().cram[offset],
-                Phys::Vsram => sys.chips.vdp.debug_view().vsram[offset],
+                Phys::Vram => sys.chips.console.vdp.debug_view().vram[offset],
+                Phys::Cram => sys.chips.console.vdp.debug_view().cram[offset],
+                Phys::Vsram => sys.chips.console.vdp.debug_view().vsram[offset],
                 Phys::Sram => sys
                     .chips
+                    .slot
                     .cart
                     .native()
                     .and_then(top_cart::Cartridge::debug_sram)
@@ -578,7 +579,7 @@ impl System<Md> {
                         let after = word.to_be_bytes();
                         let palette_stale =
                             phys == Phys::Cram
-                                && self.machine.sys.chips.vdp.debug_palette_word(
+                                && self.machine.sys.chips.console.vdp.debug_palette_word(
                                     u8::try_from(word_index).expect("word index"),
                                 ) != Some(word);
                         if before == after && !palette_stale {
@@ -708,11 +709,12 @@ impl System<Md> {
                         .machine
                         .sys
                         .chips
+                        .console
                         .vdp
                         .debug_set_vram_byte(byte.offset, byte.after);
                 }
                 Phys::Sram => {
-                    if let Some(cart) = self.machine.sys.chips.cart.native_mut() {
+                    if let Some(cart) = self.machine.sys.chips.slot.cart.native_mut() {
                         let _ = cart.debug_set_sram_byte(byte.offset, byte.after);
                     }
                 }
@@ -725,6 +727,7 @@ impl System<Md> {
                     self.machine
                         .sys
                         .chips
+                        .console
                         .vdp
                         .debug_set_cram(word.index, word.word);
                 }
@@ -733,6 +736,7 @@ impl System<Md> {
                         .machine
                         .sys
                         .chips
+                        .console
                         .vdp
                         .debug_set_vsram(word.index, word.word);
                 }
@@ -1005,7 +1009,11 @@ impl System<Md> {
             size: top_bus::Size::Byte,
             ..Default::default()
         };
-        Some(sys.chips.peek_pbc_port(sys.island.board.route(&req).target))
+        Some(
+            sys.chips
+                .console
+                .peek_pbc_port(sys.island.board.route(&req).target),
+        )
     }
 
     /// The current or pending 68000 instruction at a debugger instruction cut.
@@ -1069,7 +1077,7 @@ impl System<Md> {
         }
         self.validate_receipts();
         self.stage_output();
-        if let Some(output) = &mut self.machine.sys.chips.output {
+        if let Some(output) = &mut self.machine.sys.chips.av.output {
             output.capture_palette(video.wants_palette());
         }
         let entry = RunMark::take(exec);
@@ -1137,14 +1145,14 @@ impl System<Md> {
                 return RunOutcome::StateError(error);
             }
             let mark = RunMark::take(exec);
-            let output = self.machine.sys.chips.output.take();
+            let output = self.machine.sys.chips.av.output.take();
             let mut instant =
                 self.probe_pass(exec, cut.edge, cut.edge + 1, Pass::Ties, discovery.irq_at);
             mark.restore(exec);
             if let Err(error) = top_state::load(&mut self.machine, at_ceiling) {
                 return RunOutcome::StateError(error);
             }
-            self.machine.sys.chips.output = output;
+            self.machine.sys.chips.av.output = output;
             if let Some(error) = instant.audit_error {
                 return RunOutcome::AuditError(error);
             }

@@ -43,14 +43,15 @@ fn boot(firmware: &[u8], header: &[u8; 16], pal: bool, version: u8) -> System<Md
     assert!(m.island.board.work.write(0, &pattern(65536)));
     assert!(m.island.board.sound.write(0, &pattern(8192)));
     m.chips
+        .console
         .vdp
         .blocks_mut(|block| assert!(block.write(0, &pattern(block.len()))));
     // Exercise non-muted PSG registers. The chip sees the writes on its own clocks.
     for command in [
         0x85, 0x04, 0xa9, 0x02, 0xc3, 0x01, 0xe4, 0x91, 0xb2, 0xd3, 0xf4,
     ] {
-        m.chips.psg.write(command);
-        m.chips.psg.advance_master_ticks(720);
+        m.chips.console.psg.write(command);
+        m.chips.console.psg.advance_master_ticks(720);
     }
     md
 }
@@ -234,7 +235,7 @@ fn check_ram(md: &System<Md>, pass: bool) {
     );
 }
 fn check_video(md: &System<Md>, pass: bool) {
-    let vdp = &md.machine.sys.chips.vdp;
+    let vdp = &md.machine.sys.chips.console.vdp;
     let port = vdp.inspect_ports();
     assert_eq!(port.registers[1], 4);
     assert!(!port.second_word);
@@ -329,7 +330,7 @@ fn handoff(md: &System<Md>, trace: &Trace) {
     );
     assert!(m.island.board.state.awaiting_release[1]);
     assert_eq!(m.island.board.state.busreq.level, 0);
-    let psg = m.chips.psg.view();
+    let psg = m.chips.console.psg.view();
     assert_eq!((psg.atten, psg.latched), ([15; 4], 7));
     check_ram(md, true);
     check_video(md, true);
@@ -412,12 +413,26 @@ fn tmss_differential() {
             handoff(&reference_md, &a);
             handoff(&open_md, &b);
             assert_eq!(
-                reference_md.machine.sys.chips.vdp.inspect_ports().registers,
-                open_md.machine.sys.chips.vdp.inspect_ports().registers
+                reference_md
+                    .machine
+                    .sys
+                    .chips
+                    .console
+                    .vdp
+                    .inspect_ports()
+                    .registers,
+                open_md
+                    .machine
+                    .sys
+                    .chips
+                    .console
+                    .vdp
+                    .inspect_ports()
+                    .registers
             );
             if a.entry == b.entry {
-                let vdp_a = &reference_md.machine.sys.chips.vdp;
-                let vdp_b = &open_md.machine.sys.chips.vdp;
+                let vdp_a = &reference_md.machine.sys.chips.console.vdp;
+                let vdp_b = &open_md.machine.sys.chips.console.vdp;
                 assert_eq!(vdp_a.inspect_ports(), vdp_b.inspect_ports());
                 assert_eq!(vdp_a.raster().scalars(), vdp_b.raster().scalars());
             }
@@ -428,11 +443,11 @@ fn tmss_differential() {
             }
             let m = &reference_md.machine.sys;
             let n = &open_md.machine.sys;
-            assert_eq!(m.chips.psg.view(), n.chips.psg.view());
-            assert_eq!(m.chips.fm.state(), n.chips.fm.state());
+            assert_eq!(m.chips.console.psg.view(), n.chips.console.psg.view());
+            assert_eq!(m.chips.console.fm.state(), n.chips.console.fm.state());
             assert_eq!(m.island.sound.state(), n.island.sound.state());
             assert!(
-                io_bytes(&m.chips.io) == io_bytes(&n.chips.io),
+                io_bytes(&m.chips.console.io) == io_bytes(&n.chips.console.io),
                 "I/O state at common cut"
             );
             assert!(visible(&a).abs_diff(visible(&b)) <= 3 * 140);
