@@ -29,6 +29,7 @@ Crate rules (the effective core layer and workspace edges are derived per run):
     library root may consist entirely of module docs until implementation.
   * The facade may depend on the foundation, top-core and declared
     machines. Crates at or below top-core cannot name the facade or machines.
+    Crates above the machine layer name the facade, never top-core itself.
   * The pure frontend crates use no_std, deny float arithmetic, and may
     not resolve a std feature or an unapproved non-workspace dependency.
     The check covers what links into them: it stops at a proc-macro and
@@ -199,16 +200,16 @@ TEST_ONLY_WORKSPACE_DEPS: dict[str, set[str]] = {
     # Dev-only test edges of the composition crate (sound-rig conformance,
     # synth/music render fixtures); none of them ship in the core layer.
     "top-core": {"top-sound-rig", "top-mmi-synth", "top-music"},
-    "top-ui": {"top-core", "top-session", "top-test-pattern"},
+    "top-ui": {"top-systems", "top-session", "top-test-pattern"},
     "top-gfx-sdl": {"top-ui"},
     "top-libretro": {"top-test-pattern"},
-    "top-libretro-host": {"top-content", "top-core", "top-session"},
+    "top-libretro-host": {"top-content", "top-systems", "top-session"},
     "top-gfx-gl": {"top-ui"},
-    "top-app": {"top-core", "top-mmi-synth"},
+    "top-app": {"top-systems", "top-mmi-synth"},
     # top-cart/top-io/top-music are dev-dependencies of the runtime (tests
-    # and fixtures); top-content/top-core ship and are allowed edges below.
+    # and fixtures); top-content/top-systems ship and are allowed edges below.
     "top-runtime": {"top-cart", "top-io", "top-music", "top-test-pattern", "top-mmi-synth"},
-    "top-platform-sdl": {"top-host-api", "top-test-pattern", "top-core", "top-session",
+    "top-platform-sdl": {"top-host-api", "top-test-pattern", "top-systems", "top-session",
                          "top-sound-rig"},
 }
 
@@ -251,30 +252,30 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # Host-side table generator (ADR-0004 section 5.2): in the workspace
     # under tools/tablegen, outside CORE_LAYER, no top-* dependencies.
     "tablegen": set(),
-    "md-bench": {"top-core", "top-host-api", "top-probe", "top-session", "top-state",
+    "md-bench": {"top-systems", "top-host-api", "top-probe", "top-session", "top-state",
                  "top-runtime", "top-gfx"},
     "join-bench": set(),
     # Host bench tool: loads media through top-content like the desktop does.
-    "top-bench": {"top-core", "top-runtime", "top-session", "top-host-api", "top-content"},
+    "top-bench": {"top-systems", "top-runtime", "top-session", "top-host-api", "top-content"},
     # Shared audio options and firmware lookup. The Atari 2600 runner drives
     # the session through the host API and decodes cheat codes.
     "top-run": {
         "top-cheats",
         "top-content",
-        "top-core",
+        "top-systems",
         "top-host-api",
         "top-runtime",
         "top-session",
     },
     # Headless sweep tool driving cartridge systems through core/session.
-    "compat-sweep": {"top-core", "top-session", "top-cart", "top-host-api"},
+    "compat-sweep": {"top-systems", "top-session", "top-cart", "top-host-api"},
     "top-tablegen": set(),
     # Pure-logic session/media layer (ADR-0001 layer 2).
-    "top-media": FOUNDATION | {"top-core"},
+    "top-media": FOUNDATION | {"top-systems"},
     # V810 listings share the CPU decoder before the PC-FX board exists.
     # CDL and symbol exports share the host API's no_std address types.
-    "top-probe": FOUNDATION | {"top-core", "top-v810", "top-host-api"},
-    "top-session": FOUNDATION | {"top-core", "top-media", "top-probe", "top-host-api", "top-enhance"},
+    "top-probe": FOUNDATION | {"top-systems", "top-v810", "top-host-api"},
+    "top-session": FOUNDATION | {"top-systems", "top-media", "top-probe", "top-host-api", "top-enhance"},
     "top-libretro-abi": set(),
     "top-libretro-host": {"top-libretro-abi", "top-host-api"},
     "top-rcheevos": set(),
@@ -287,7 +288,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # The disc importer produces the core's normalized media types
     # (ADR-0016: a typed media interface carries the normalized frame to
     # the board; the core never depends on top-content).
-    "top-content": {"top-cart", "top-core", "top-music"},
+    "top-content": {"top-cart", "top-systems", "top-music"},
     "top-mmi-synth": set(),
     # Desktop Music mode wiring (ADR-0018 D1) sits in the app shell.
     "top-app": {"top-content", "top-host-api", "top-session", "top-runtime", "top-ui",
@@ -300,7 +301,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # top-runtime owns the worker and the run driver above the session).
     "top-runtime": FOUNDATION | {
         "top-host-api", "top-gfx", "top-media", "top-probe", "top-session", "top-enhance",
-        "top-sound-rig", "top-content", "top-core", "top-libretro-host",
+        "top-sound-rig", "top-content", "top-systems", "top-libretro-host",
     },
     # Debugger panels (ADR-0013/0014) read probe listings/symbols; the
     # Music mode module edits the top-music model (ADR-0018 D1).
@@ -309,18 +310,18 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # only top-ui and top-app may name it.
     "top-i18n": set(),
     "top-ffi": FOUNDATION | {
-        "top-core", "top-media", "top-probe", "top-session", "top-enhance",
+        "top-systems", "top-media", "top-probe", "top-session", "top-enhance",
         "top-runtime",
     },
     # Front-ends sit on the session layer, never on top-runtime.
     "top-libretro": FOUNDATION | {
-        "top-cart", "top-host-api", "top-libretro-abi", "top-core", "top-media", "top-probe", "top-session", "top-enhance", "top-gfx",
+        "top-cart", "top-host-api", "top-libretro-abi", "top-systems", "top-media", "top-probe", "top-session", "top-enhance", "top-gfx",
     },
     "top-cli": FOUNDATION | {
-        "top-core", "top-media", "top-probe", "top-session", "top-enhance",
+        "top-systems", "top-media", "top-probe", "top-session", "top-enhance",
     },
     "top-mcp": FOUNDATION | {
-        "top-host-api", "top-core", "top-media", "top-probe", "top-session", "top-enhance",
+        "top-host-api", "top-systems", "top-media", "top-probe", "top-session", "top-enhance",
     },
 }
 
@@ -380,12 +381,12 @@ DYN_ALLOWLIST: dict[str, str] = {
 DYN_SITES: dict[str, dict[str, str]] = {
     "crates/top-bus/src/a7800.rs": {"Any": "typed debugger page, opened by the session"},
     "crates/top-bus/src/lib.rs": {"Fn": "side-effect-free peeks given to an observer"},
+    "crates/top-bus/src/telemetry.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/a7800/mod.rs": {"FnMut": "board events of an observed run"},
     "crates/top-core/src/a7800/slots.rs": {"FnMut": "board events of an observed run"},
-    "crates/top-core/src/diagnostics.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/exec.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/gba/board.rs": {"FnMut": "optional event trace, absent in Play"},
-    "crates/top-core/src/iso9660.rs": {"FnMut": "2,048-byte block reads at identification"},
+    "crates/top-disc/src/iso9660.rs": {"FnMut": "2,048-byte block reads at identification"},
     "crates/top-core/src/mcd/mod.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/md/chips.rs": {"FnMut": "raster and FIFO events of an observed run"},
     "crates/top-core/src/md/machine.rs": {"FnMut": "diagnostic drain, once per host poll"},
@@ -405,11 +406,11 @@ DYN_SITES: dict[str, dict[str, str]] = {
         "Fn": "board factory, once per cartridge mount",
         "M92Host": "M92 board behind a cartridge window",
     },
-    "crates/top-core/src/x32/pro/m92.rs": {"Host": "M92 board behind a cartridge window"},
     "crates/top-huc6272/src/king.rs": {"FnMut": "KRAM grant observer (#1919)"},
     "crates/top-lspc/src/fetch.rs": {"Fn": "VRAM reader of the fix-bank rule (#1919)"},
     "crates/top-neogeo/src/fetch.rs": {"Fn": "VRAM reader of the fix-bank rule (#1919)"},
     "crates/top-vdp/src/ports/render.rs": {"FnMut": "raster events of an observed run"},
+    "crates/top-x32/src/m92.rs": {"Host": "M92 board behind a cartridge window"},
 }
 
 # `Inspect` observers shipped beside `Mux`, one per family debugger, and the
@@ -443,6 +444,10 @@ ISLAND_LOCAL_CELLS: dict[str, tuple[str, str]] = {
 # Bound state structs that still derive Default (ADR-0007 section 9, #1919).
 # Only shrink this list: state each power-on value and delete the entry.
 DERIVED_POWER_ON: dict[str, set[str]] = {
+    "crates/top-a7800/src/audio.rs": {"Mixer"},
+    "crates/top-a7800/src/decode.rs": {"Control"},
+    "crates/top-a7800/src/gun.rs": {"Gun"},
+    "crates/top-a7800/src/ports.rs": {"SnesShift"},
     "crates/top-agb-ppu/src/compose.rs": {"Color", "Mix"},
     "crates/top-agb-ppu/src/obj.rs": {"ObjEngine"},
     "crates/top-agb-ppu/src/state.rs": {"AgbPpuState"},
@@ -454,27 +459,25 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-cart/src/microwire.rs": {"Continuation"},
     "crates/top-cart/src/neogeo/mod.rs": {"PWindows"},
     "crates/top-cart/src/ngp/flash.rs": {"ChipState", "Flash"},
-    "crates/top-core/src/a7800/audio.rs": {"Mixer"},
-    "crates/top-core/src/a7800/decode.rs": {"Control"},
-    "crates/top-core/src/a7800/gun.rs": {"Gun"},
-    "crates/top-core/src/a7800/ports.rs": {"SnesShift"},
+    "crates/top-cart/src/pce/card/arcade.rs": {"PceArcadePort", "PceArcadeView"},
+    "crates/top-cart/src/pce/card/mod.rs": {"CardState"},
     "crates/top-core/src/a7800/slots.rs": {"BoardState"},
     "crates/top-core/src/gb/cart/mbc3.rs": {"RtcSnapshot"},
     "crates/top-core/src/gb/pair.rs": {"Drives"},
     "crates/top-core/src/gba/board.rs": {"Context"},
-    "crates/top-core/src/gba/cart/eeprom.rs": {"Eeprom"},
-    "crates/top-core/src/gba/cart/flash.rs": {"Flash"},
-    "crates/top-core/src/gba/cart/gpio.rs": {"Gpio"},
-    "crates/top-core/src/gba/cart/rtc.rs": {"Rtc"},
+    "crates/top-cart/src/gba/cart/eeprom.rs": {"Eeprom"},
+    "crates/top-cart/src/gba/cart/flash.rs": {"Flash"},
+    "crates/top-cart/src/gba/cart/gpio.rs": {"Gpio"},
+    "crates/top-cart/src/gba/cart/rtc.rs": {"Rtc"},
     "crates/top-core/src/gba/cheats.rs": {"Cheats"},
-    "crates/top-core/src/gba/dma.rs": {"Channel", "Dma"},
-    "crates/top-core/src/gba/firmware.rs": {"Firmware"},
-    "crates/top-core/src/gba/irq.rs": {"Irq", "Registers"},
-    "crates/top-core/src/gba/power.rs": {"Power"},
-    "crates/top-core/src/gba/prefetch.rs": {"Prefetch"},
-    "crates/top-core/src/gba/sio.rs": {"Sio"},
-    "crates/top-core/src/gba/sound.rs": {"DirectFifo"},
-    "crates/top-core/src/gba/timers.rs": {"Timer", "Timers"},
+    "crates/top-gba/src/dma.rs": {"Channel", "Dma"},
+    "crates/top-gba/src/firmware.rs": {"Firmware"},
+    "crates/top-gba/src/irq.rs": {"Irq", "Registers"},
+    "crates/top-gba/src/power.rs": {"Power"},
+    "crates/top-gba/src/prefetch.rs": {"Prefetch"},
+    "crates/top-gba/src/sio.rs": {"Sio"},
+    "crates/top-gba/src/sound.rs": {"DirectFifo"},
+    "crates/top-gba/src/timers.rs": {"Timer", "Timers"},
     "crates/top-core/src/jag/board.rs": {"BoardState"},
     "crates/top-core/src/jag/op.rs": {"ObjectProcessor"},
     "crates/top-core/src/jag/ports.rs": {"Ports"},
@@ -484,14 +487,7 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-core/src/ngp/mcu/serial.rs": {"Serial"},
     "crates/top-core/src/ngp/mcu/timers.rs": {"Pair", "Timers"},
     "crates/top-core/src/pce/cd/adpcm.rs": {"AdpcmView"},
-    "crates/top-core/src/pce/cd/board.rs": {"SuperState"},
-    "crates/top-core/src/pce/input/mod.rs": {"PadState"},
-    "crates/top-core/src/pce/input/port.rs": {"PortEvent", "SlotState"},
-    "crates/top-core/src/pce/mapper/arcade.rs": {"PceArcadePort", "PceArcadeView"},
-    "crates/top-core/src/pce/mapper/mod.rs": {"CardState"},
-    "crates/top-core/src/pce/sound.rs": {"SoundState"},
     "crates/top-core/src/pce/state.rs": {"StampedInput"},
-    "crates/top-core/src/pce/video/mod.rs": {"Raster"},
     "crates/top-core/src/pcfx/bus.rs": {"Gates"},
     "crates/top-core/src/pcfx/input.rs": {"KPort", "Port"},
     "crates/top-core/src/pcfx/machine.rs": {"ClockState"},
@@ -554,6 +550,11 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
         "SpriteLine", "Tile",
     },
     "crates/top-w65c816/src/lib.rs": {"InterruptLines"},
+    "crates/top-pce/src/cd.rs": {"SuperState"},
+    "crates/top-pce/src/input/mod.rs": {"PadState"},
+    "crates/top-pce/src/input/port.rs": {"PortEvent", "SlotState"},
+    "crates/top-pce/src/sound.rs": {"SoundState"},
+    "crates/top-pce/src/video/mod.rs": {"Raster"},
 }
 
 # Checked-in generator lock files at the repository root (ADR-0003

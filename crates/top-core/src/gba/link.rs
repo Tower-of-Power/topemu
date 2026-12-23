@@ -12,6 +12,7 @@ use top_bus::{
     Size,
     av::{FrameSink, PcmBatch, PixelCode, Span},
 };
+use top_gba::link_cable::{BAUD, Cable, FRAME_BITS, Round};
 use top_state::{MachineIdentity, MemBlock, Pod, StateError, Stateful, Synced, file};
 use top_time::{DomainId, Time};
 
@@ -27,6 +28,7 @@ use crate::exec::{Composition, Exec, Execution, ResourceTable, TableKind, static
 
 mod state;
 pub use state::{GbaLinkFileTools, GbaLinkSlot, gba_link_layout};
+pub use top_gba::link_cable::GbaLinkTopology;
 
 const MAX_SEATS: usize = 4;
 pub const GBA_LINK_TAG: [u8; 4] = *b"GBLK";
@@ -37,18 +39,6 @@ static TABLE: &ResourceTable = static_table!(ResourceTable::exact::<
     { board::MASTER_COUNT },
     { crate::exec::Resource::Global as usize + 1 },
 >(|seed| seed ^ 0x4742_4c4b_0001_0001));
-
-/// Routing of Normal / General-purpose data pins.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(u8)]
-pub enum GbaLinkTopology {
-    /// Each end receives the other end's SO. Requires two seats.
-    #[default]
-    Crossed,
-    /// Seat zero's SI is grounded in Normal mode. Each following seat
-    /// receives its predecessor's SO.
-    Chain,
-}
 
 pub struct GbaLinkConfig {
     pub instance: NonZeroU64,
@@ -105,88 +95,6 @@ impl FrameSink for SeatOutput<'_> {
     fn pcm(&mut self, batch: PcmBatch<'_>) {
         self.out.pcm(self.seat, batch);
     }
-}
-
-const BAUD: [u64; 4] = [9_600, 38_400, 57_600, 115_200];
-const BUDGET: [[u64; 4]; 4] = [
-    [31_976, 63_427, 94_884, 125_829],
-    [8_378, 16_241, 24_104, 31_457],
-    [5_750, 10_998, 16_241, 20_972],
-    [3_140, 5_755, 8_376, 10_486],
-];
-const FRAME_BITS: u8 = 18;
-
-/// Parent oscillator continuation. The next edge is derived from the exact
-/// bit index and baud, so fractional phase survives cuts and STOP.
-#[derive(Clone, Copy, Default, Pod)]
-struct Round {
-    #[id(1)]
-    start: u64,
-    #[id(2)]
-    baud: u8,
-    #[id(3)]
-    bit: u8,
-    #[id(4)]
-    children_busy: bool,
-    #[id(5)]
-    send: u16,
-    #[id(6)]
-    recv: u16,
-    #[id(7)]
-    error: bool,
-}
-
-impl Round {
-    fn bit_edge(self, bit: u8, seats: u8) -> u64 {
-        let total = seats * FRAME_BITS;
-        let budget = BUDGET[usize::from(self.baud)][usize::from(seats - 1)];
-        if bit == total {
-            return self.start.saturating_add(budget);
-        }
-        let cycles = |n| u64::from(n) * 16_777_216 / BAUD[usize::from(self.baud)];
-        let slack = budget.saturating_sub(cycles(total));
-        let gaps = u64::from(bit / FRAME_BITS);
-        self.start
-            .saturating_add(cycles(bit) + slack * gaps / u64::from(seats))
-    }
-
-    fn next(self, seats: u8) -> u64 {
-        if self.children_busy {
-            self.bit_edge(self.bit + 1, seats)
-        } else {
-            self.start.saturating_add(3)
-        }
-    }
-
-    const fn slot(self) -> usize {
-        (self.bit / FRAME_BITS) as usize
-    }
-
-    fn sd(self) -> bool {
-        match self.bit % FRAME_BITS {
-            0 => false,
-            17 => true,
-            bit => self.send & (1 << (bit - 1)) != 0,
-        }
-    }
-
-    fn sample(&mut self, sd: bool) {
-        match self.bit % FRAME_BITS {
-            0 => self.error |= sd,
-            17 => self.error |= !sd,
-            bit => self.recv |= u16::from(sd) << (bit - 1),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Pod)]
-struct Cable {
-    #[id(1)]
-    count: u8,
-    #[id(2)]
-    topology: u8,
-    #[id(3)]
-    round: Option<Round>,
 }
 
 #[derive(Clone, Copy, Pod)]

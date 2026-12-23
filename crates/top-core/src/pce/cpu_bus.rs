@@ -7,9 +7,10 @@ use top_huc6280::{
 };
 
 use super::{
+    PceSpace,
     board::Devices,
     debug::IoView,
-    decode::{PceSpace, PortRead, PortWrite, Target as Decoded},
+    decode::{PortRead, PortWrite, Target as Decoded},
     video::Port,
 };
 

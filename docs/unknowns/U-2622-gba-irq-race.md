@@ -14,7 +14,7 @@ pipeline?
 
 **What the references say.** NanoBoyAdvance sequences pending requests and writes by event
 dispatch and explicitly leaves hardware tie priority open. See the [irq
-header](../../crates/top-core/src/gba/irq.rs) for pinned line citations and the confidence
+header](../../crates/top-gba/src/irq.rs) for pinned line citations and the confidence
 of the baseline.
 
 One public fixture differs from us: row #3 of hw-test `archive/irq/cancel-irq-ie` expects an

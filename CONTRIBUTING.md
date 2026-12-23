@@ -47,6 +47,11 @@ that family's hardware inside it, as the Atari 7800 has the Atari 2600's. It
 is not a way to share convenient code, and containment cannot form a cycle.
 Adding an entry needs the architecture guardian's agreement in the pull request.
 
+CD media types (`CdMedia`, `FrameSource`, `MediaFault`, disc layout, sector
+evidence, Mode 1 error correction and ISO 9660 discovery) live in `top-disc`,
+a chip-layer crate. Family and machine crates name it directly; `top-core`
+re-exports the same types.
+
 ## Machine assemblies and consumer imports
 
 A `top-machine-<family>` crate declares `layer = "machine"` under
@@ -54,9 +59,14 @@ A `top-machine-<family>` crate declares `layer = "machine"` under
 and any hardware dependencies beyond the default foundation. Machines may
 name chip and family crates, `top-audio` and `top-sio`.
 
-Consumers migrating to the assembly facade use the Cargo dependency alias
-below. The key preserves Rust imports such as `top_core::System` and feature
-references such as `top-core/identify`.
+Every crate above the machine layer (session, runtime, UI, app, content,
+front-ends and tools) depends on the assembly facade `top-systems`, never on
+`top-core` directly. Use the Cargo dependency alias below, also for
+dev-dependencies (from `apps/` and `tools/` the path is
+`../../crates/top-systems`). The key preserves Rust imports such as `top_core::System` and
+feature references such as `top-core/identify`. A new `top-core` feature that a
+consumer enables needs a forwarding line in `crates/top-systems/Cargo.toml`.
+`tools/arch_lint.py` rejects a direct `top-core` edge.
 
 ```toml
 top-core = { package = "top-systems", path = "../top-systems" }
@@ -77,6 +87,12 @@ Extension methods have no default body unless the capability really varies
 between that family's sessions. Shared capabilities (CPU, trace, CDL, search,
 profiler) stay on `Probe`. The per-family methods already on `Probe` migrate
 later, one family per pull request.
+
+## Host events
+
+A new `HostEventKind` variant takes the next free tag in
+`crates/top-host-api/src/wire.rs` and a golden row in its tests; the crate does
+not compile without the tag. Tags and their fields are append-only.
 
 ## Const conversions and masked indexing in chip crates
 
