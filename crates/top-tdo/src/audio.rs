@@ -163,31 +163,38 @@ impl TdoAudioState {
     }
 
     /// Validates resampler and DSPP clock frontiers against `cut` on `timebase`.
+    /// `serviced` is the oldest tick the devices may still wait at. It equals
+    /// `cut` unless the machine services devices in turns.
     ///
     /// # Errors
     /// Returns [`StateError::InvalidScalar`] if any frontier falls outside the live
     /// cut window or violates the legal `XACLK` divider range.
-    pub fn validate_cut(&self, cut: u64, timebase: TdoTimebase) -> Result<(), StateError> {
+    pub fn validate_cut(
+        &self,
+        serviced: u64,
+        cut: u64,
+        timebase: TdoTimebase,
+    ) -> Result<(), StateError> {
         self.validate()?;
         let out_period = u64::from(timebase.output_pair());
         let next_out = self
             .output_index
             .checked_mul(out_period)
             .ok_or(StateError::InvalidScalar)?;
-        if next_out < cut || next_out - cut >= out_period {
+        if next_out < serviced || next_out.saturating_sub(cut) >= out_period {
             return Err(StateError::InvalidScalar);
         }
         let xaclk = u64::from(timebase.xaclk());
         let dac_span = self.next_dac_tick - self.last_dac_tick;
         if self.last_dac_tick > cut
-            || self.next_dac_tick < cut
+            || self.next_dac_tick < serviced
             || dac_span < MIN_XACLK_DIVIDER * xaclk
             || dac_span > MAX_XACLK_DIVIDER * xaclk
         {
             return Err(StateError::InvalidScalar);
         }
         let dspp_period = u64::from(timebase.dspp());
-        if self.dspp_next_tick < cut || self.dspp_next_tick - cut > dspp_period {
+        if self.dspp_next_tick < serviced || self.dspp_next_tick.saturating_sub(cut) > dspp_period {
             return Err(StateError::InvalidScalar);
         }
         Ok(())

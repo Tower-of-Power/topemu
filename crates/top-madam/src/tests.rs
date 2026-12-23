@@ -1057,6 +1057,30 @@ fn cel_sprstop_and_packed_boundary_handling() {
 }
 
 #[test]
+fn cel_waits_for_whole_cpu_cycles_in_pauses_and_after_a_burst() {
+    let wait = |phase, burst, pause: u64, idle| {
+        let mut madam = Madam::power_on(MadamRevision::Green);
+        madam.state.cel_phase = phase;
+        madam.state.cel_burst_count = burst;
+        madam.state.cel_ready_at = 1000 + pause;
+        madam.yield_cel_to_cpu(1000, 30, idle);
+        let state = madam.state();
+        (state.cel_ready_at() - 1000, state.cel_burst_count())
+    };
+    let scan = CelPhase::ScanPixel;
+    // No pause: only a full burst gives the bus away, for one cycle.
+    assert_eq!(wait(scan, 3, 0, false), (0, 3));
+    assert_eq!(wait(scan, CEL_BURST_MAX, 0, false), (30, 0));
+    // A pause ends with a CPU cycle, unless the CPU is off the bus.
+    assert_eq!(wait(scan, 1, 10, false), (30, 1));
+    assert_eq!(wait(scan, 1, 30, false), (30, 1));
+    assert_eq!(wait(scan, 1, 40, false), (60, 1));
+    assert_eq!(wait(scan, 1, 10, true), (10, 1));
+    // Setup and list fetches do not wait here.
+    assert_eq!(wait(CelPhase::SetupWait, 1, 10, false), (10, 1));
+}
+
+#[test]
 fn cel_state_validation_rejects_malformed_states() {
     let madam = Madam::power_on(MadamRevision::Green);
     let mutations: [fn(&mut MadamState); 10] = [
