@@ -90,7 +90,7 @@ fn jaguar_slot_and_continue_use_the_selected_profile() {
     let key = "a".repeat(64);
     let slot = SlotNumber::new(3).unwrap();
     let later = SlotNumber::new(4).unwrap();
-    let files = |config| {
+    let files = |config: &top_runtime::config::Config| {
         super::library_details::save_files(
             &folders, config, &key, Some(top_content::Family::Jaguar), false,
         ).unwrap()
@@ -105,7 +105,7 @@ fn jaguar_slot_and_continue_use_the_selected_profile() {
             .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(seconds))
             .unwrap();
     };
-    let latest = |config| {
+    let latest = |config: &top_runtime::config::Config| {
         super::recent_saves::latest_save_thumbnails(&[(GameId(7), files(config).slots.to_vec())], 1)
             .pop().unwrap().latest.unwrap().slot
     };
