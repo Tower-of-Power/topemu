@@ -780,6 +780,19 @@ pub(crate) struct NeoGeoStart {
 }
 
 impl NeoGeoStart {
+    /// The 68000 program of the one game this start runs, which names its
+    /// cheats: they write that program's work RAM. `None` with no cartridge,
+    /// and in a cabinet with several games, where a code written for one
+    /// would also run in the others.
+    pub(crate) fn cheat_program(&self) -> Option<&[u8]> {
+        let mut cartridges = self
+            .cartridge
+            .iter()
+            .chain(self.extra_cartridges.iter().flatten());
+        let only = cartridges.next()?;
+        cartridges.next().is_none().then(|| only.p())
+    }
+
     pub(crate) fn spawn(
         &self,
         clock: impl Clock + Send + 'static,

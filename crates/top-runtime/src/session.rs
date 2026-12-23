@@ -1782,6 +1782,29 @@ mod tests {
         );
         assert_eq!(session.ports().keyboard_capacity(0), 16);
     }
+
+    #[test]
+    fn pc_engine_cheats_are_refused_in_integrity_mode() {
+        let mut rom = vec![0; 8192];
+        rom[..3].copy_from_slice(&[0x4c, 0x00, 0xe0]);
+        rom[0x1ffe..].copy_from_slice(&0xe000u16.to_le_bytes());
+        let mut session = top_session::PceSession::boot(
+            top_core::pce::PceProfile::default(),
+            &rom,
+            std::num::NonZeroU64::MIN,
+        )
+        .unwrap();
+        let session: &mut dyn RuntimeSession = &mut session;
+        let codes = || {
+            top_cheats::Patches::from_patches([top_cheats::Patch::RamByte {
+                address: 0x2010,
+                value: 5,
+            }])
+        };
+        assert!(session.set_cheats(codes()).ram);
+        session.set_integrity_mode(true).unwrap();
+        assert_eq!(session.set_cheats(codes()), top_cheats::Support::NONE);
+    }
 }
 
 runtime_rewind!(
@@ -2557,6 +2580,9 @@ impl RuntimeSession for top_session::PceSession {
         crate::performance::Stage::PceBoard
     }
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        if top_session::PceSession::integrity_mode(self) {
+            return top_cheats::Support::NONE;
+        }
         // HuCards are ROM: only work RAM codes apply.
         let mut patches = patches;
         let support = top_cheats::Support {
