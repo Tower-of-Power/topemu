@@ -29,7 +29,7 @@ fn a8_xegs_resource_and_cold_identity() {
     assert_eq!(identity.behaviour_epoch, 1);
     assert_eq!(
         identity.fingerprint,
-        0x9f45_44f6_4707_f93c_fc3d_e2f8_f13d_d651_u128.to_be_bytes()
+        0x0401_7758_8d9b_3fc8_fc88_897c_a321_192f_u128.to_be_bytes()
     );
 
     let mut changed = config;
@@ -111,6 +111,8 @@ fn a8_xegs_file_instances_are_registered() {
     assert_eq!(layouts.0[5], ([5, 0, 0, 0], *b"PIA "));
     assert_eq!(layouts.0[6], ([6, 0, 0, 0], *b"A8IO"));
     assert_eq!(layouts.0[7], ([7, 0, 0, 0], *b"A8AV"));
-    assert_eq!(layouts.0.len(), 8);
+    assert_eq!(layouts.0[8], ([8, 0, 0, 0], *b"A8KB"));
+    assert_eq!(layouts.0[9], ([9, 0, 0, 0], *b"A8MP"));
+    assert_eq!(layouts.0.len(), 10);
     assert!(layouts.0.windows(2).all(|pair| pair[0].0 < pair[1].0));
 }

@@ -119,6 +119,10 @@ impl Mmu {
         &self.ram
     }
 
+    pub(crate) const fn rom_images(&self) -> &RomImages {
+        &self.rom
+    }
+
     pub(crate) const fn has_game_image(&self) -> bool {
         self.rom.game.is_some()
     }

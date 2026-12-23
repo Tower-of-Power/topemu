@@ -227,13 +227,14 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod cartridge;
 mod input;
 mod machine;
 mod run;
 mod state;
 mod video;
 
-pub use input::{ConsoleInput, InputError};
+pub use input::{ConsoleInput, InputError, KeyboardInput};
 pub use machine::{Config, Machine};
 pub use run::{A8, A8Ext, FieldTarget, PowerOnError};
 pub use state::{Parameters, Scalars};
@@ -241,6 +242,7 @@ pub use top_a8::{
     MACHINE_TAG,
     board::BusSample,
     console::ConsoleKey,
+    keyboard::{Key as MatrixKey, Modifier as KeyboardModifier},
     mmu::{Region, RomImages},
     profile::{BoardProfile, Boot, LaunchError, Model, VideoStandard},
     xegs::MissingGameRom,
