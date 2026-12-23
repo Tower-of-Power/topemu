@@ -4,7 +4,7 @@ component: "XM 128 KiB RAM"
 question: "What does XM RAM hold at power-on, and is any of it retained?"
 impact: low
 impact_note: "inspect the board for a backup cell."
-filed_from: "[HSC and XM specification](../../crates/top-core/src/a7800/expansion.rs) (issue #594) on 2026-12-21"
+filed_from: "[HSC and XM specification](../../crates/top-a7800/src/expansion.rs) (issue #594) on 2026-12-21"
 ---
 # U-1852 — XM RAM power-on contents and retention
 

@@ -1,7 +1,7 @@
 ; SPDX-License-Identifier: MPL-2.0
 ; Atari 7800 cartridge template: 16 KiB at $C000. It locks the console into
 ; 7800 mode, publishes a mailbox at $1800 and shows a solid green screen.
-; Register and footer facts: crates/top-core/src/a7800/board.rs.
+; Register and footer facts: crates/top-a7800/src/board.rs.
 
 INPTCTRL = $01
 BACKGRND = $20

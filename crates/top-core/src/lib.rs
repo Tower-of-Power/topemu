@@ -21,15 +21,11 @@ pub mod a7800;
 mod access;
 #[doc(hidden)]
 pub mod atari8_bus;
-mod cd_layout;
-mod cdrom;
 mod contracts;
 pub mod cpu_identity;
-mod diagnostics;
 mod exec;
 pub mod gb;
 pub mod gba;
-pub mod iso9660;
 pub mod jag;
 pub mod lynx;
 mod mcd;
@@ -51,11 +47,6 @@ mod scheduler_path;
 pub mod sms;
 pub mod snes;
 pub mod tdo;
-pub use cd_layout::{CdIndex, CdLayout, CdRawStatus, CdSession, CdTrackExtent};
-pub use cdrom::{
-    EvidenceHasher, IndexEvidence, MainChannelEvidence, SectorEvidence, SectorEvidenceSource,
-    SubcodeEvidence, q_position_index,
-};
 pub use mcd::{
     CD_BIOS_LEN, CD_BOOT_NONSTRICT_PROFILE, CD_BRAM_LEN, CdBios, CdBiosError, CdBiosIdentity,
     CdBiosStatus, CdBoard, CdBramError, CdCartridgeConflict, CdFileTools, CdLoadError, CdMachine,
@@ -79,7 +70,6 @@ pub use x32cd::{
 
 pub use access::{HistoryStamp, MachineAccess, MachineOwner, Provisional};
 pub use contracts::{ArbiterId, MasterSlot, Resource, Storage};
-pub use diagnostics::{DiagnosticEvent, DiagnosticMachine, Drive, DriveState, DriveStatus};
 pub use exec::{
     AddressRegister, AuditDeclaration, AuditError, BusCounters, Composition, Counters, DeviceStop,
     Exec, Execution, Inspect, IssuedAccess, MasterActivity, MasterCounters, Play, ProbeRules,
@@ -101,12 +91,20 @@ pub use md::{
     VideoObservations, application_rank, cartridge_ticks_per_ms,
 };
 pub use top_a8::MACHINE_TAG as A8_MACHINE_TAG;
+pub(crate) use top_bus::telemetry as diagnostics;
+pub use top_bus::telemetry::{DiagnosticEvent, DiagnosticMachine, Drive, DriveState, DriveStatus};
 pub use top_bus::{
     AdapterObservation, Apply, AudioStem, BusIrqEvent, BusWaitCategory, Class as ApplyClass,
     CycleBacking, CycleFact, CycleKind, CycleRole, CycleStatus, DreqChannel, Event, Flow,
     InputKind, IrqSource, MdRam, MdRamWrite, NeoBusEvent, NeoDmaMode, NeoDmaOutcome, NeoDmaSource,
     NeoDmaTarget, NeoResetCause, NeoWaitCause, Observer, ProbeEvent, Reservation, Size, SourceId,
     VdpDmaKind, VdpFifoEvent, VdpSpace,
+};
+pub(crate) use top_disc::cdrom;
+pub use top_disc::{
+    CdIndex, CdLayout, CdRawStatus, CdSession, CdTrackExtent, EvidenceHasher, IndexEvidence,
+    MainChannelEvidence, SectorEvidence, SectorEvidenceSource, SubcodeEvidence, iso9660,
+    q_position_index,
 };
 pub use top_huc6270::{Port as Huc6270Port, Vdc as Huc6270};
 pub use top_m68000::DebugRegister as M68kDebugRegister;
