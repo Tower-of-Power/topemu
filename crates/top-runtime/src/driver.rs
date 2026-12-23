@@ -2146,7 +2146,6 @@ impl Driver<'_> {
             self.field = self.field.wrapping_add(1);
             finished = true;
         }
-        self.end_turn(finished);
         let mut packet = match output.video {
             VideoOut::Software(frame) => Delivery::Packet(Picture::Frame(FramePacket::Software(
                 self.io.video.copy(frame),
@@ -2160,6 +2159,8 @@ impl Driver<'_> {
         if let Delivery::Packet(Picture::Frame(FramePacket::Software(frame))) = &mut packet {
             frame.gun_geometry = self.session.software_gun_geometry();
         }
+        // The picture above is the last use of the session borrow of this run.
+        self.end_turn(finished);
         if finished {
             self.session.finish_field();
         }
