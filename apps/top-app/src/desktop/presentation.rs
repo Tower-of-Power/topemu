@@ -313,11 +313,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         match drawn {
             gl::Drawn::Shown { feedback, notice } => {
                 self.presenter.timing = screen.presenter.timing;
+                let estimate = screen.presenter.vblank_estimate();
                 if let Some(notice) = notice {
                     self.report(notice);
                 }
                 self.hold_present(ticket, feedback);
-                self.record_presented(feedback.submitted_ns);
+                self.record_presented(feedback.submitted_ns, estimate);
                 false
             }
             gl::Drawn::Stop(message) => {
@@ -353,7 +354,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         {
             Ok(feedback) => {
                 self.hold_present(ticket, feedback);
-                self.record_presented(feedback.submitted_ns);
+                self.record_presented(feedback.submitted_ns, self.presenter.vblank_estimate());
                 Ok(false)
             }
             Err(DrawError::Surface(error)) => {
