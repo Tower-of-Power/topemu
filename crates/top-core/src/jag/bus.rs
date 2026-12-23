@@ -130,8 +130,8 @@
 //!    7  DSP normal
 //!    8  68000 with Tom interrupt boost
 //!    9  GPU normal
-//!   10  Blitter normal
-//!   11  68000 normal
+//!    10 Blitter normal
+//!    11 68000 normal
 //!    ```
 //!
 //!    GPU/DSP DMAEN affects external operand transfers. Fetches retain
@@ -157,7 +157,7 @@
 //!    software reprograms the blitter right after a launch without
 //!    polling and depends on that wait. The OP may hold across
 //!    fetch gaps or offer them to lower-ranked requesters with RELEASE.
-//!    The RISC BUS_HOG control can retain a request in external fetch
+//!    The RISC `BUS_HOG` control can retain a request in external fetch
 //!    gaps. A higher-ranked eligible master can take over at a boundary
 //!    in all these cases. No owner may use shared memory until granted.
 //!    A 68000 TAS reserves the bus between its read and write halves.

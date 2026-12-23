@@ -37,6 +37,8 @@ pub(super) enum PanelInput {
 pub enum InputError {
     Time,
     QueueFull,
+    /// The board has no such controller jack.
+    Port,
     State(StateError),
 }
 
