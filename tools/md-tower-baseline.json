@@ -1,0 +1,286 @@
+{
+  "about": "ADR-0041 baseline for migration steps 3 to 6: invariant I-1 (section 2.3.1) and performance (section 5). Compare a step with these numbers, built and run the same way.",
+  "commit": "3984fb9b977f95d6f68a474bddad9a95390bf3e9",
+  "date": "2026-12-23",
+  "commit_note": "main after steps 1 and 2 (#2056, #2073, #2080) and the LaserActive and Mega CD device moves (#2081, #2087).",
+  "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "profile": "release (fat LTO, codegen-units=1)",
+  "host_target": "x86_64-unknown-linux-gnu",
+  "host_cpu": "AMD Ryzen 5 PRO 4650GE with Radeon Graphics",
+  "specialisations": {
+    "command": "tools/md-tower-specialisations.sh BINARY",
+    "nm_pattern": "nm -C BINARY | sed -n 's/^[0-9a-f]* *[tTwW] \\(<top_core::md::scheduler::Runtime<.*\\)$/\\1/p'",
+    "n0_is": "distinct argument lists of the matched type; the bracket walk is in the script",
+    "binaries": {
+      "topemu": {
+        "build_command": "cargo build --locked --release -p top-app --bin topemu",
+        "binary_sha256": "3403ee3a63525582c25ed7c591c036b78400b4dda71d11e5e6fa804eea15560a",
+        "n0": 88,
+        "run_window": {
+          "distinct": 83,
+          "symbols": 88
+        },
+        "per_wrapper": {
+          "top_core::md::adapter::Devices32x": 5,
+          "top_core::md::adapter::Devices32xCd<false, false>": 6,
+          "top_core::md::adapter::Devices32xCd<false, true>": 6,
+          "top_core::md::adapter::Devices32xCd<true, false>": 6,
+          "top_core::md::adapter::Devices32xCd<true, true>": 6,
+          "top_core::md::adapter::Devices32x<false, true>": 5,
+          "top_core::md::adapter::Devices32x<true>": 5,
+          "top_core::md::adapter::Devices32x<true, true>": 5,
+          "top_core::md::cd_adapter::DevicesCd<false, false>": 6,
+          "top_core::md::cd_adapter::DevicesCd<false, true>": 6,
+          "top_core::md::cd_adapter::DevicesCd<true, false>": 6,
+          "top_core::md::cd_adapter::DevicesCd<true, true>": 6,
+          "top_core::md::chips::Chips": 20
+        }
+      },
+      "md-bench": {
+        "build_command": "cargo build --locked --release -p md-bench",
+        "binary_sha256": "38aaa674883af4b62cc32714a6600637369aa2b5ec3bf03103ea967a6f04e1d8",
+        "n0": 24,
+        "run_window": {
+          "distinct": 22,
+          "symbols": 26
+        },
+        "per_wrapper": {
+          "()": 2,
+          "top_core::md::benchmark::DormantMaster": 2,
+          "top_core::md::chips::Chips": 20
+        }
+      },
+      "x32-bench": {
+        "build_command": "cargo build --locked --release -p top-bench --features x32-bench --bin x32-bench",
+        "binary_sha256": "355331583a748848bf65047bff64f84e4a5b6a616729ccfb709c34d9706f8944",
+        "n0": 66,
+        "run_window": {
+          "distinct": 64,
+          "symbols": 65
+        },
+        "per_wrapper": {
+          "top_core::md::adapter::Devices32x": 6,
+          "top_core::md::adapter::Devices32x<false, true>": 6,
+          "top_core::md::adapter::Devices32x<true>": 6,
+          "top_core::md::adapter::Devices32x<true, true>": 6,
+          "top_core::md::cd_adapter::DevicesCd<false, false>": 6,
+          "top_core::md::cd_adapter::DevicesCd<false, true>": 6,
+          "top_core::md::cd_adapter::DevicesCd<true, false>": 6,
+          "top_core::md::cd_adapter::DevicesCd<true, true>": 6,
+          "top_core::md::chips::Chips": 18
+        }
+      }
+    },
+    "invariant_i1": {
+      "expected_combinations": 15,
+      "observed_combinations": 15,
+      "matches": true,
+      "observed_in": "topemu, from its run_window symbols: wrapper, LOOKAHEAD, PBC",
+      "combinations": [
+        "Chips true false",
+        "Chips true true",
+        "Chips false false",
+        "Devices32x<false, false> false false",
+        "Devices32x<false, true> false false",
+        "Devices32x<true, false> true false",
+        "Devices32x<true, true> true false",
+        "DevicesCd<false, false> false false",
+        "DevicesCd<false, true> false false",
+        "DevicesCd<true, false> true false",
+        "DevicesCd<true, true> true false",
+        "Devices32xCd<false, false> false false",
+        "Devices32xCd<false, true> false false",
+        "Devices32xCd<true, false> true false",
+        "Devices32xCd<true, true> true false"
+      ],
+      "notes": [
+        "x32-bench shows eleven of the fifteen: it does not contain Devices32xCd. md-bench shows two, plus its own DormantMaster and () wrappers, which are outside the invariant.",
+        "run_window can be inlined into its caller. LOOKAHEAD cannot be read for such a copy, but every wrapper and PBC value in the binary also has a surviving run_window symbol."
+      ]
+    }
+  },
+  "md_bench_gate": {
+    "command": "TOP_MD_TESTROM_DIR=DIR taskset -c 7 python3 tools/md-bench-gate.py --binary target/release/md-bench",
+    "inputs": "The cartridges pinned by cartridge_sha256 in tools/md-bench-baseline.json, built from testroms (full-machine, ordinary, game-workloads).",
+    "protocol": "median of 9 runs of 3 emulated seconds, user-mode instructions",
+    "rows": {
+      "full": {
+        "median_instructions": 18576243902,
+        "per_emulated_second": 6192081300.67,
+        "change_from_md_bench_baseline_percent": -16.06
+      },
+      "ordinary": {
+        "median_instructions": 11930438063,
+        "per_emulated_second": 3976812687.67,
+        "change_from_md_bench_baseline_percent": -30.03
+      },
+      "both": {
+        "median_instructions": 12195504596,
+        "per_emulated_second": 4065168198.67,
+        "change_from_md_bench_baseline_percent": 7.14
+      },
+      "game": {
+        "median_instructions": 15269940890,
+        "per_emulated_second": 5089980296.67,
+        "change_from_md_bench_baseline_percent": -22.87
+      },
+      "game-nosram": {
+        "median_instructions": 15269853445,
+        "per_emulated_second": 5089951148.33,
+        "change_from_md_bench_baseline_percent": -22.87
+      },
+      "full-sinks": {
+        "median_instructions": 19240455032,
+        "per_emulated_second": 6413485010.67,
+        "change_from_md_bench_baseline_percent": -15.94
+      },
+      "game-sinks": {
+        "median_instructions": 15825191502,
+        "per_emulated_second": 5275063834.0,
+        "change_from_md_bench_baseline_percent": -22.49
+      },
+      "full-session": {
+        "median_instructions": 19390704543,
+        "per_emulated_second": 6463568181.0
+      },
+      "game-session": {
+        "median_instructions": 16021993764,
+        "per_emulated_second": 5340664588.0
+      },
+      "h40-resolver": {
+        "median_instructions": 820897694,
+        "per_field": 4560542.74,
+        "budget_per_field": 3000000
+      },
+      "h32-resolver": {
+        "median_instructions": 579697429,
+        "per_field": 3220541.27,
+        "budget_per_field": 1850000
+      }
+    },
+    "result_on_this_commit": "FAIL, in both passes: both, h40-resolver and h32-resolver are over the limits recorded on 2026-12-08. These are known excesses of main, not of a migration step.",
+    "suspects": {
+      "h40-resolver, h32-resolver": "UNCONFIRMED suspect: 44c393102, which put the choice of the Jaguar decoder inside the colour conversion of each dot.",
+      "both": "UNCONFIRMED suspect: 325523456, which widened clock and raster timing. The baseline commit 83a6c941 is outside the public history."
+    },
+    "note": "tools/md-bench-baseline.json is not refreshed here. Its other rows are 16 to 30% above this commit, so a PASS against it does not show that a step is neutral."
+  },
+  "x32_bench": {
+    "command": "python3 -c \"import importlib.util as u;s=u.spec_from_file_location('m','tools/md-profile.py');m=u.module_from_spec(s);s.loader.exec_module(m);m.WORKLOADS+=('ROW',);print(m.gate_count('target/release/x32-bench','ROW',seconds=FIELDS,runs=3,cpu=CPU))\"",
+    "environment": {
+      "TOP_X32_REPORT": "output file for the report that holds final_hash",
+      "TOP_MCD_FIXTURE_DIR": "output of testroms/mcd/build.sh (mode1 rows)",
+      "TOP_X32_CORPUS": "private folder of files named by SHA-1 (sonic2, after-burner, virtua-racing); the program and boot ROM hashes are in tools/top-bench/src/x32.rs"
+    },
+    "protocol": "median of 3 runs, user-mode instructions; ROW, FIELDS and the hashes are below",
+    "rows": {
+      "synthetic": {
+        "fields": 300,
+        "warmup_fields": 60,
+        "median_instructions": 77497736148,
+        "per_field": 258325787.2,
+        "final_hash": "a4c078f3191bb1d6",
+        "program_sha1": "f65a0684a0868499140d9df6331303a4f2757b14"
+      },
+      "md": {
+        "fields": 300,
+        "warmup_fields": 60,
+        "median_instructions": 19347160528,
+        "per_field": 64490535.1,
+        "final_hash": "3ea105c0eb6c6d9a",
+        "native_digests": "Some(FrameDigests { vid2: 12494277567444012396, aud1: 5041280995283656354 })",
+        "program_sha1": "c7eb8ad6f776e0899be15c15890b1246318590bf"
+      },
+      "pbc": {
+        "fields": 300,
+        "warmup_fields": 60,
+        "median_instructions": 42812229329,
+        "per_field": 142707431.1,
+        "final_hash": "658f3b39d8f667d7",
+        "native_digests": "Some(FrameDigests { vid2: 11893557156655582978, aud1: 2753764190126351329 })",
+        "program_sha1": "e6514865404c7bcceff3c711d5b499907412ce78"
+      },
+      "mode1": {
+        "fields": 300,
+        "warmup_fields": 60,
+        "median_instructions": 17864283238,
+        "per_field": 59547610.8,
+        "final_hash": "1b3bfa56a4f805c6",
+        "native_digests": "Some(FrameDigests { vid2: 5153563383025452125, aud1: 5041280995283656354 })",
+        "program_sha1": "2a46a528309c97d37696336f7966d205328eb4fc"
+      },
+      "mode1-active": {
+        "fields": 300,
+        "warmup_fields": 60,
+        "median_instructions": 39255650845,
+        "per_field": 130852169.5,
+        "final_hash": "91eb1fcdedcd41e4",
+        "native_digests": "Some(FrameDigests { vid2: 5153563383025452125, aud1: 5041280995283656354 })",
+        "program_sha1": "8e394b8bcc43e5185fcca784f9551819891cb203"
+      },
+      "sonic2": {
+        "fields": 300,
+        "warmup_fields": 720,
+        "median_instructions": 25761729590,
+        "per_field": 85872432.0,
+        "final_hash": "5a496c3e6c8bd24d",
+        "native_digests": "Some(FrameDigests { vid2: 11264583294670241571, aud1: 12146995790307612554 })",
+        "program_sha1": "14dd06fc3aa19a59a818ea1f6de150c9061b14d4"
+      },
+      "after-burner": {
+        "fields": 300,
+        "warmup_fields": 720,
+        "median_instructions": 92215814780,
+        "per_field": 307386049.3,
+        "final_hash": "c9b5e97993df4b25",
+        "program_sha1": "9cf575feb036e2f26e78350154d5eb2fd3825325"
+      },
+      "virtua-racing": {
+        "fields": 240,
+        "warmup_fields": 720,
+        "median_instructions": 72592115310,
+        "per_field": 302467147.1,
+        "final_hash": "53d21dce4e22145c",
+        "program_sha1": "18dfdeb50780c2623e60a6587d7ed701a1cf81f1"
+      }
+    },
+    "missing": "No row runs the combined 32X + Mega CD machine, so that machine has no performance baseline. A headless benchmark mode that covers it is planned."
+  },
+  "x32_play_price": {
+    "command": "TOP_X32_CORPUS=DIR python3 tools/x32-play-price.py target/release/x32-bench GUEST.json --cpu 7 --row ROW",
+    "protocol": "one run; the total is counted, the split per component is sampled",
+    "rows": {
+      "after-burner": {
+        "fields": 300,
+        "instructions": 92215823563,
+        "samples": 46107,
+        "millions_per_field": {
+          "32X devices/output": 35.65,
+          "Coordination": 8.78,
+          "MD island": 99.42,
+          "Other": 5.24,
+          "SH cores": 158.29
+        },
+        "final_hash": "c9b5e97993df4b25"
+      },
+      "virtua-racing": {
+        "fields": 240,
+        "instructions": 72592173963,
+        "samples": 36296,
+        "millions_per_field": {
+          "32X devices/output": 28.41,
+          "Coordination": 11.28,
+          "MD island": 84.82,
+          "Other": 5.38,
+          "SH cores": 172.58
+        },
+        "final_hash": "53d21dce4e22145c"
+      }
+    }
+  },
+  "sh2_pair_bench": {
+    "command": "taskset -c 5 python3 tools/sh2-pair-bench.py",
+    "protocol": "median of 9 runs, user-mode instructions",
+    "rows": "PENDING"
+  }
+}
