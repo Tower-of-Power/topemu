@@ -64,6 +64,7 @@ impl<S: Seat> Bench<S> {
 
     /// Go back to an earlier cut of this same timeline. `back` moves one
     /// machine to where it stood then. The log keeps what led to that cut.
+    /// A fault that came later is gone with it.
     ///
     /// Returns how many records of the log that [`Self::take_log`] had already
     /// handed over lie behind the cut. A host that records drops that many
