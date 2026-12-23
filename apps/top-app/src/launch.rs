@@ -2425,13 +2425,22 @@ impl Staged {
                 let mode1 = launch.mode1.is_some();
                 let label = if mode1 { "32X CD Mode 1" } else { "32X CD" };
                 diagnostic_sega_cd(&mut info, label, &launch.media.cd);
+                info.execution_profile = Some(if self.x32cd_play() { "Play" } else { "Exact" });
                 info.is_disc_boot = !mode1;
                 info.firmware.extend(diagnostic_adapter(&launch.media));
             }
             Launch::Ngcd(media) => return media.diagnostic_media(),
             Launch::Tdo(media) => return media.diagnostic_media(),
             Launch::Pcfx(media) => return media.diagnostic_media(),
-            Launch::Jag(_) => info.system = "jag",
+            Launch::Jag(jaguar) => {
+                use top_runtime::launch::jag::ExecutionProfile;
+
+                info.system = "jag";
+                info.execution_profile = Some(match jaguar.launch.machine_options.execution {
+                    ExecutionProfile::Exact => "Exact",
+                    ExecutionProfile::Play => "Play",
+                });
+            }
             Launch::Mld(media) => return media.diagnostic_media(),
             Launch::A2600(a2600) => info.region = Some(a2600.region()),
             Launch::A7800(a7800) => {

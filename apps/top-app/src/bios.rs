@@ -3,7 +3,6 @@
 use std::{
     borrow::Cow,
     fs, io,
-    io::Read,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, Sender},
 };
@@ -13,7 +12,7 @@ use top_host_api::OptionSet;
 use top_platform_sdl::{Window, choose_firmware, choose_folder};
 use top_runtime::{
     config::{Config, ConfigFile},
-    firmware::{Dump, Folder, Slot},
+    firmware::{Dump, Folder, Slot, images},
 };
 use top_session::{CdRegion, MdSettings, SmsBios, SmsBoard, TMSS_KEY};
 use top_ui::settings::{AlternativeBoot, BiosEdit, BiosPage, BiosRow};
@@ -80,17 +79,49 @@ const SMS_BIOS_BOARDS: [SmsBoard; 4] = [
 
 fn read_sms_bios(board: SmsBoard, path: &Path) -> io::Result<SmsBios> {
     let read = || {
-        let file = fs::File::open(path)?;
-        if !file.metadata()?.is_file() {
-            return Err(io::Error::other("Choose a regular BIOS file."));
-        }
-        let mut bytes = Vec::new();
-        file.take(board.bios_capacity() as u64 + 1)
-            .read_to_end(&mut bytes)?;
+        let (bytes, _) = images::read(path, board.bios_capacity() as u64 + 1)?;
         SmsBios::new(board, bytes.into_boxed_slice())
             .map_err(|_| io::Error::other("The BIOS file size does not fit this board profile."))
     };
     read().map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+}
+
+/// The catalogued revisions that shipped in the console `board` stands for,
+/// the preferred one first (`crates/top-sms/src/bios.rs` §3.1).
+fn sms_revisions(board: SmsBoard) -> &'static [&'static str] {
+    match board {
+        SmsBoard::Sms1ExportNtsc | SmsBoard::Sms1ExportPal => &[
+            "Master System v1.3 (Snail Maze)",
+            "Hang On v3.4",
+            "Hang On & Safari Hunt v2.4",
+            "Missile Defense 3-D v4.4",
+        ],
+        SmsBoard::Sms2ExportNtsc | SmsBoard::Sms2ExportPal => {
+            &["Alex Kidd (export)", "Sonic the Hedgehog (Europe)"]
+        }
+        SmsBoard::SmsJapanNtsc => &["Master System v2.1 (Japan)"],
+        SmsBoard::GameGear3155378Ntsc => &["Game Gear TMSS (USA)"],
+        _ => &[],
+    }
+}
+
+/// A BIOS for `board` in the folder or its archives, whatever its name.
+fn find_sms_bios(board: SmsBoard, folder: &Path) -> Option<(SmsBios, PathBuf)> {
+    let revisions = sms_revisions(board);
+    let found = images::scan(
+        folder,
+        |len| matches!(len, 0x400 | 0x2000 | 0x2_0000 | 0x4_0000),
+        |bytes| {
+            let bios = SmsBios::new(board, bytes.into()).ok()?;
+            let name = bios.revision()?;
+            let rank = revisions.iter().position(|revision| *revision == name)?;
+            Some((rank, bios))
+        },
+    );
+    found
+        .into_iter()
+        .min_by_key(|((rank, _), _)| *rank)
+        .map(|((_, bios), path)| (bios, path))
 }
 
 pub(crate) fn sms_firmware(
@@ -98,6 +129,16 @@ pub(crate) fn sms_firmware(
     config: &Config,
     default_folder: Option<&Path>,
 ) -> io::Result<Option<SmsBios>> {
+    located_sms_firmware(board, config, default_folder).map(|found| found.map(|(bios, _)| bios))
+}
+
+/// The chosen file, else the file with the slot's name in the BIOS folder,
+/// else an image found there by content.
+fn located_sms_firmware(
+    board: SmsBoard,
+    config: &Config,
+    default_folder: Option<&Path>,
+) -> io::Result<Option<(SmsBios, PathBuf)>> {
     let Some(name) = board.bios_filename() else {
         return Ok(None);
     };
@@ -105,14 +146,15 @@ pub(crate) fn sms_firmware(
         return Ok(None);
     }
     if let Some(selected) = path(config, name) {
-        return read_sms_bios(board, selected).map(Some);
+        return read_sms_bios(board, selected).map(|bios| Some((bios, selected.to_owned())));
     }
     let Some(folder) = path(config, FOLDER).or(default_folder) else {
         return Ok(None);
     };
-    match read_sms_bios(board, &folder.join(name)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        result => result.map(Some),
+    let named = folder.join(name);
+    match read_sms_bios(board, &named) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(find_sms_bios(board, folder)),
+        result => result.map(|bios| Some((bios, named))),
     }
 }
 
@@ -839,10 +881,7 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
 }
 
 fn name(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned()
+    images::label(path)
 }
 
 fn file_label(dump: &Dump) -> String {
@@ -1006,11 +1045,16 @@ fn page_with_sms_rows(
 
 fn sms_row(board: SmsBoard, config: &Config, default_folder: &Path) -> BiosRow {
     let key = board.bios_filename().expect("SMS firmware slot");
-    let (status, warning, supplied) = match sms_firmware(board, config, Some(default_folder)) {
-        Ok(Some(bios)) => (bios.notice(), bios.revision().is_none(), true),
-        Ok(None) => ("Direct cartridge boot".into(), false, false),
-        Err(error) => (format!("Unavailable · {error}"), true, true),
-    };
+    let (status, warning, supplied) =
+        match located_sms_firmware(board, config, Some(default_folder)) {
+            Ok(Some((bios, path))) => (
+                format!("{} · {}", name(&path), bios.notice()),
+                bios.revision().is_none(),
+                true,
+            ),
+            Ok(None) => ("Direct cartridge boot".into(), false, false),
+            Err(error) => (format!("Unavailable · {error}"), true, true),
+        };
     BiosRow {
         key,
         label: board.label(),
@@ -1060,6 +1104,28 @@ mod tests {
             sms_firmware(board, &config, Some(&scratch.0))
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn an_archive_in_the_folder_supplies_firmware_and_its_name_is_shown() {
+        use std::io::Write as _;
+
+        let scratch = launch::tests::Scratch::new("bios-archive");
+        let mut zip = zip::ZipWriter::new(fs::File::create(scratch.0.join("set.zip")).unwrap());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("sub/any name", options).unwrap();
+        // The project's own monitor: the only catalogued image in the tree.
+        zip.write_all(&top_core::a5200::OPEN_BIOS).unwrap();
+        zip.finish().unwrap();
+
+        let folder = Folder::scan(&scratch.0).unwrap();
+        let dump = folder.detected(Slot::A5200Open).unwrap();
+        assert_eq!(name(&dump.path), "set.zip / sub/any name");
+        assert_eq!(
+            Slot::A5200Open.read(&dump.path).unwrap(),
+            top_core::a5200::OPEN_BIOS
         );
     }
 
