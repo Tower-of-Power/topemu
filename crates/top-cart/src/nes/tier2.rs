@@ -1340,6 +1340,7 @@ mod txc;
 mod vrc3;
 mod waixing;
 mod x1_017;
+mod yoko;
 
 use irq::Irq;
 pub use irq::Tier2IrqDebug;
@@ -1486,6 +1487,7 @@ impl Registers {
             73 => self.only_latches(7, [0, 0]),
             79 | 148 => simple && bank <= 1 && self.chr[0] <= 7,
             36 | 132 | 136 | 147 | 172 | 173 => txc::registers_valid(&self, mapper),
+            83 => yoko::registers_valid(&self),
             13 => self.only_latches(0, [0, 3]),
             89 => {
                 self.only_latches(7, [15, 0])
@@ -1920,6 +1922,7 @@ impl Tier2Board {
             92 => [true, true, false, false],
             36 | 132 | 136 | 147 => [false, false, false, false],
             172 | 173 => [true, true, true, true],
+            83 => self.yoko_prg_fixed(),
             13 => [true, true, true, true],
             89 => [false, false, true, true],
             97 => [true, true, false, false],
@@ -1997,6 +2000,9 @@ impl Tier2Board {
     fn ram_offset(&self, addr: u16, write: bool) -> Option<usize> {
         if self.prg_ram.is_none() || !(0x6000..0x8000).contains(&addr) {
             return None;
+        }
+        if self.config.mapper == 83 {
+            return Some(self.yoko_ram_offset(addr));
         }
         let control = self.state.regs.ram_control;
         let enabled = match self.config.mapper {
@@ -2086,6 +2092,7 @@ impl Tier2Board {
             77 => usize::from(regs.chr[0]) * 2 + slot,
             93 if regs.ram_control == 0 => return None,
             173 => self.txc173_chr_bank()? * 8 + slot,
+            83 => self.yoko_chr_bank(slot),
             13 => usize::from(regs.chr[slot / 4]) * 4 + slot % 4,
             185 if regs.chr[0] + 4 != self.config.submapper => return None,
             185 => slot,
@@ -2135,6 +2142,8 @@ impl Tier2Board {
             77 => 2 * KIB,
             67 => 2 * KIB,
             75 | 184 => 4 * KIB,
+            83 if self.config.submapper == 1 => 2 * KIB,
+            83 => KIB,
             13 => 4 * KIB,
             _ => 8 * KIB,
         }
@@ -2193,6 +2202,7 @@ impl NesBoardTrait for Tier2Board {
             64 | 88 | 118 | 119 | 154 | 210 => self.write_namco_tengen(addr, value),
             105 => self.write_event(addr, value),
             36 | 132 | 136 | 147 | 172 | 173 => self.write_txc(addr, value),
+            83 => self.write_yoko(addr, value),
             72 => self.write_jf17(addr, value),
             86 => self.write_jf13(addr, value),
             92 => self.write_jf17(addr, value),
@@ -2213,6 +2223,7 @@ impl NesBoardTrait for Tier2Board {
                 .state
                 .irq
                 .observe(self.config.mapper, self.config.submapper, addr14),
+            83 => self.observe_yoko(addr14),
             118 | 119 => self
                 .state
                 .mmc3
@@ -2236,6 +2247,7 @@ impl NesBoardTrait for Tier2Board {
             16 | 159 => self.advance_eeprom(m2_cycle),
             68 => self.state.regs.rom_timer = self.state.regs.rom_timer.saturating_sub(1),
             105 => self.tick_event(),
+            83 => self.tick_yoko(),
             118 | 119 => self.state.mmc3.tick_a12_low(),
             37 | 47 => self.state.mmc3.tick_a12_low(),
             74 | 114 | 115 | 189 | 192 => self.state.mmc3.tick_a12_low(),
@@ -2252,7 +2264,10 @@ impl NesBoardTrait for Tier2Board {
         // Banking latches and the EEPROM retain their state.
         self.state.irq = Irq::cold();
         self.state.mmc3.reset_irq();
-        self.state.regs.rom_timer = 0;
+        if self.config.mapper != 83 {
+            // Mapper 83 keeps its RAM in this field.
+            self.state.regs.rom_timer = 0;
+        }
         if self.config.mapper == 37 {
             // The console restarts the lockout chips, which clear this latch.
             self.state.regs.outer = 0;
@@ -2277,7 +2292,8 @@ impl NesBoardTrait for Tier2Board {
     }
 
     fn prg_rom_offset(&self, addr: u16) -> Option<usize> {
-        (addr >= 0x8000).then(|| self.prg_offset(addr)).flatten()
+        let selected = addr >= 0x8000 || (self.config.mapper == 83 && self.yoko_low_window(addr));
+        selected.then(|| self.prg_offset(addr)).flatten()
     }
 
     fn peek_cpu(&self, addr: u16, _open_bus: u8) -> CpuReadResult {
@@ -2288,6 +2304,11 @@ impl NesBoardTrait for Tier2Board {
             && let Some(value) = self.sachen_read(addr)
         {
             return CpuReadResult::Partial { value, mask: 7 };
+        }
+        if self.config.mapper == 83
+            && let Some(read) = self.yoko_read(addr)
+        {
+            return read;
         }
         if let Some(value) = self.waixing_feedback(addr) {
             return CpuReadResult::Partial { value, mask: 4 };

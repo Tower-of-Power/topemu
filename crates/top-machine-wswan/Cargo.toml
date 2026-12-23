@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-machine-wswan"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Bandai WonderSwan family machine assembly for TopEmu"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-v30mz = { path = "../top-v30mz" }
+top-wswan = { path = "../top-wswan" }
+
+[package.metadata.top-arch]
+layer = "machine"
+deps = ["top-v30mz", "top-wswan"]
