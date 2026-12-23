@@ -158,8 +158,8 @@ settings-video-renderer-help = TopEmu picks the renderer: OpenGL while a shader 
 settings-video-vsync = VSync
 # Context: Video settings page, help line under the VSync toggle. Room: one line.
 settings-video-vsync-help = Locks the picture to the display's refresh to avoid tearing. Applies at once.
-# Context: Video settings page, note under VSync while a shader preset or compare mode paces the picture with a timer instead. Room: one line.
-settings-video-vsync-timer = A timer paces the picture while a shader preset or compare is on.
+# Context: Video settings page, note under VSync while compare mode paces the picture with a timer instead. Room: one line.
+settings-video-vsync-timer = A timer paces the picture while compare is on.
 # Context: Video settings page, note under VSync when the display driver refused it. Room: one line.
 settings-video-vsync-unsupported = This display driver did not accept VSync, so a timer paces the picture.
 # Context: Video settings page, heading of the custom shader preset section. Room: ~32 characters.
@@ -340,6 +340,8 @@ settings-folder-logs = Logs
 settings-folder-performance = Performance
 # Context: Folders page, the folder of BIOS files. BIOS is a hardware term. Room: ~24 characters.
 settings-folder-bios = BIOS
+# Context: Folders page, the folder of packs: replacement graphics and changes to a game. Room: ~24 characters.
+settings-folder-packs = Packs
 # Context: Folders page, the folder the file picker opens for games. Room: ~24 characters.
 settings-folder-roms = Default ROM folder
 # Context: Folders page, button under a folder's path: pick another folder. Room: ~18 characters.

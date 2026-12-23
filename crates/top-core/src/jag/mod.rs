@@ -319,6 +319,7 @@ mod options;
 mod play;
 mod save;
 mod sideload;
+mod stages;
 mod state;
 mod tom;
 

@@ -12,7 +12,8 @@ use top_core::{
 use top_host_api::{
     Probe, RegisterPoke,
     guest::{
-        GuestDetail, GuestDiagnostic, GuestDiagnosticKind as Kind, PromptContext, notice, prompt,
+        GuestAccess, GuestDetail, GuestDiagnostic, GuestDiagnosticKind as Kind, PromptContext,
+        notice, prompt,
     },
     snes::{ARAM, SMP},
 };
@@ -291,6 +292,94 @@ fn scpu_a_inidisp_hdma_suppresses_the_next_mdma() {
                 .any(|d| d.kind == Kind::SnesDmaRevision && d.address == 0x420b),
             failed
         );
+    }
+}
+
+#[test]
+fn arithmetic_registers_used_before_the_result_is_ready_are_reported() {
+    let multiply = [(0x4202u16, 0x17u8), (0x4203, 3)];
+    let divide = [(0x4204u16, 0x34u8), (0x4205, 0x12), (0x4206, 3)];
+    // Three cycles of LDA absolute complete before its data read.
+    for (setup, port, cycles) in [
+        (&multiply[..], 0x16u8, 8u8),
+        (&divide[..], 0x14, 16),
+        (&divide[..], 0x16, 16),
+    ] {
+        let mut program = Vec::new();
+        stores(&mut program, setup);
+        let mut patient = program.clone();
+        program.extend([0xad, port, 0x42, 0xdb]);
+        let mut session = boot(Board::default(), &program);
+        session.set_guest_diagnostics(true);
+        run(&mut session, 2_000);
+        let early = take(&mut session, Kind::SnesMathBusy);
+        assert_eq!(early.address, 0x4200 | u32::from(port));
+        assert_eq!(early.access, GuestAccess::Read);
+        assert_eq!(
+            early.detail,
+            GuestDetail::SnesMath {
+                dividing: cycles == 16,
+                remaining: cycles - 3
+            }
+        );
+        assert!(notice(&early).body.contains("partial result"));
+
+        patient.extend(core::iter::repeat_n(0xea, usize::from(cycles / 2)));
+        patient.extend([0xad, port, 0x42, 0xdb]);
+        let mut session = boot(Board::default(), &patient);
+        session.set_guest_diagnostics(true);
+        run(&mut session, 2_000);
+        assert!(
+            session
+                .take_guest_diagnostics()
+                .iter()
+                .all(|d| d.kind != Kind::SnesMathBusy)
+        );
+    }
+}
+
+#[test]
+fn an_operation_started_over_a_running_one_is_reported() {
+    let mut program = Vec::new();
+    // LDA immediate and STA absolute put the second start six cycles after the first.
+    stores(&mut program, &[(0x4202, 0x17), (0x4203, 3), (0x4203, 5)]);
+    program.push(0xdb);
+    let mut session = boot(Board::default(), &program);
+    session.set_guest_diagnostics(true);
+    run(&mut session, 2_000);
+    let found = take(&mut session, Kind::SnesMathBusy);
+    assert_eq!((found.address, found.access), (0x4203, GuestAccess::Write));
+    assert_eq!(found.cause.unwrap().value, 5);
+    assert!(notice(&found).body.contains("did not start"));
+}
+
+#[test]
+fn dma_addresses_the_a_bus_cannot_reach_are_reported() {
+    for (reverse, a) in [(false, 0x2100u16), (true, 0x4300)] {
+        let [lo, hi] = a.to_le_bytes();
+        let port = if reverse { 0x3e } else { 0x26 };
+        let mut program = Vec::new();
+        channel(
+            &mut program,
+            0,
+            [u8::from(reverse) << 7, port, lo, hi, 0, 1, 0],
+        );
+        stores(&mut program, &[(0x420b, 1)]);
+        program.push(0xdb);
+        let mut session = boot(Board::default(), &program);
+        session.set_guest_diagnostics(true);
+        run(&mut session, 2_000);
+        let found = take(&mut session, Kind::SnesDmaForbidden);
+        assert_eq!(found.address, u32::from(a));
+        assert_eq!(
+            found.access,
+            if reverse {
+                GuestAccess::Write
+            } else {
+                GuestAccess::Read
+            }
+        );
+        assert!(notice(&found).body.contains("MDMA channel 0"));
     }
 }
 

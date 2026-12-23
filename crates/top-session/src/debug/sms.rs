@@ -461,6 +461,7 @@ impl crate::SmsSession {
                 self.staging.debug.exec.obs.faults = None;
                 self.staging.debug.clear_palette_edits();
                 self.system.sms_discard_debug_edits();
+                self.disable_rewind();
                 self.integrity_gate.force_without_claim();
             }
         } else {
@@ -491,6 +492,7 @@ impl crate::SmsSession {
         self.staging.debug.exec.obs.faults = None;
         self.staging.debug.clear_palette_edits();
         self.system.sms_discard_debug_edits();
+        self.disable_rewind();
         self.integrity_gate.enter(claim);
         Ok(())
     }

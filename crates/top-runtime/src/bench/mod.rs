@@ -248,7 +248,8 @@ enum BenchMessage {
         reply: mpsc::Sender<io::Result<()>>,
     },
     Command(u64, BenchCommand),
-    Shutdown,
+    /// The sender is dropped as the bench takes the message.
+    Shutdown(mpsc::Sender<()>),
 }
 
 /// A free place on a bench, for one session. See the module text.
@@ -346,7 +347,8 @@ impl BenchRuntime {
 
     /// The place of the next seat. `system` names the machine, and the digests
     /// name its media and firmware and the options that change its state: they
-    /// are the identity that a bench file is checked against.
+    /// are the identity that a bench file is checked against. A session that
+    /// gives a manifest names itself, and its digests replace these two.
     #[must_use]
     pub fn place(&self, system: String, media: [u8; 32], options: [u8; 32]) -> Option<Place> {
         Some(Place {
@@ -416,25 +418,38 @@ impl BenchRuntime {
     /// # Errors
     /// Returns an error if the bench thread panicked.
     pub fn shutdown(mut self) -> io::Result<()> {
-        self.join()
+        self.join(None)
     }
 
-    fn join(&mut self) -> io::Result<()> {
+    /// Close like [`Self::shutdown`], but leave a bench that does not take the
+    /// request within `limit`.
+    ///
+    /// # Errors
+    /// Returns an error if the bench thread panicked or did not respond.
+    pub fn shutdown_within(mut self, limit: Duration) -> io::Result<()> {
+        self.join(Some(limit))
+    }
+
+    fn join(&mut self, limit: Option<Duration>) -> io::Result<()> {
         let Some(thread) = self.thread.take() else {
             return Ok(());
         };
-        let _ = self.messages.send(BenchMessage::Shutdown);
+        let (sender, request) = mpsc::channel();
+        let _ = self.messages.send(BenchMessage::Shutdown(sender));
         for queue in &*self.closers.lock().unwrap_or_else(PoisonError::into_inner) {
             queue.close();
         }
         thread.thread().unpark();
+        if !crate::taken(&request, limit) {
+            return Err(crate::unresponsive());
+        }
         thread.join().map_err(|payload| crate::panicked(&*payload))
     }
 }
 
 impl Drop for BenchRuntime {
     fn drop(&mut self) {
-        let _ = self.join();
+        let _ = self.join(None);
     }
 }
 

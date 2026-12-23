@@ -4,7 +4,7 @@ component: "Mobile Adapter GB: wake-up and sleep"
 question: "What does the adapter return while it wakes up, how long does that take, when exactly does it sleep, and what powers it?"
 impact: low
 impact_note: "programs that skip the documented wait"
-filed_from: "[Mobile Adapter GB](../specs/gb/mobile-adapter.md) (issue #842)"
+filed_from: "[Mobile Adapter GB](../../crates/top-mobile-adapter/src/lib.rs) (issue #842)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3780 — Mobile Adapter GB: wake-up and sleep

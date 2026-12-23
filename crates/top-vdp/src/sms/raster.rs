@@ -169,7 +169,7 @@ impl Revision {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(super) struct Raster {
     pub(super) next_dot: u64,
     line_counter: u8,
@@ -178,6 +178,8 @@ pub(super) struct Raster {
 pod_struct!(Raster { 1 => next_dot: u64, 2 => line_counter: u8 });
 
 impl Raster {
+    /// Start at line 0, dot 0 with the running line count equal to the seed
+    /// of RA. The cold raster phase is a project choice (U-0403).
     pub(super) const fn new(line_counter: u8) -> Self {
         Self {
             next_dot: 0,
@@ -187,6 +189,13 @@ impl Raster {
 
     pub(super) const fn valid(self) -> bool {
         self.next_dot <= MAX_DOT + 1
+    }
+}
+
+impl Default for Raster {
+    /// Blank target for decoding an old state, which overwrites both fields.
+    fn default() -> Self {
+        Self::new(0)
     }
 }
 
