@@ -58,3 +58,5 @@
 41555241 1 ff8a71261c4f0e15
 # Atari 8-bit 6520 PIA (ADR-0039, M-A8).
 50494120 1 9091989b8b03c95d
+# MPEG-1 video decoder scalars (3DO FMV cartridge, #903).
+4d503156 1 49e7a24825bcbb53
