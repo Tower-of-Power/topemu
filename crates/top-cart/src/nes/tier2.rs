@@ -1157,6 +1157,14 @@ impl Registers {
             rom_timer: 0,
         }
     }
+    /// Whether only the first PRG bank, the first CHR bank and `mode` are in use.
+    fn single_banks(self) -> bool {
+        self.prg[1..] == [0; 2]
+            && self.chr[1..] == [0; 7]
+            && self.select == 0
+            && self.outer == 0
+            && self.ram_control == 0
+    }
     fn valid(self, mapper: u16, submapper: u8) -> bool {
         let bank = self.prg[0];
         let simple = self.rom_timer == 0 && self.nametables == [0; 2];
@@ -1217,9 +1225,13 @@ impl Registers {
             93 => simple && bank <= 7 && self.chr[0] == 0 && self.ram_control <= 1,
             94 => simple && bank <= 7 && self.chr[0] == 0,
             140 => simple && bank <= 3 && self.chr[0] <= 15,
-            72 => simple && bank <= 7 && self.chr[0] <= 15 && self.mode <= 15,
-            86 => simple && bank <= 3 && self.chr[0] <= 7 && self.mode == 0,
-            92 => simple && bank <= 15 && self.chr[0] <= 15 && self.mode <= 15,
+            72 => {
+                simple && self.single_banks() && bank <= 7 && self.chr[0] <= 15 && self.mode <= 15
+            }
+            86 => simple && self.single_banks() && bank <= 3 && self.chr[0] <= 7 && self.mode == 0,
+            92 => {
+                simple && self.single_banks() && bank <= 15 && self.chr[0] <= 15 && self.mode <= 15
+            }
             184 => simple && bank == 0 && self.chr[0] <= 7 && (4..=7).contains(&self.chr[1]),
             210 => {
                 simple
