@@ -1715,7 +1715,7 @@ fn atari_5200_baseline_registration() {
 
 #[test]
 fn atari_5200_file_layout() {
-    use top_core::a5200::{Config, FirmwareRole};
+    use top_core::a5200::{Config, FirmwareRole, prelude::*};
     use top_core::cartridge::a5200::Scheme;
     use top_state::file;
 
