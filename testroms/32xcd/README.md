@@ -200,6 +200,19 @@ and echoes its first word in COMM+12. Main compares that word with the
 returned bank. The 14-clock control runs `same` with a test-only cadence
 change.
 
+### Fixture-only variant
+
+`same_line_fixture_only` runs the `same` disc on fixed cuts and needs only
+the built fixtures, not the interpreter capture:
+
+```sh
+TOP_32XCD_FIXTURE_DIR="$out" cargo test -p top-core --lib same_line_fixture_only -- --ignored --nocapture
+```
+
+It checks the work attributed to each stage and that the same cuts with the
+profiling hooks off reach the same state. The comparison with the
+interpreter stays in `same_line_differential`.
+
 ### Reproduce the interpreter capture
 
 Use Linux x86-64, GCC, Ninja, GDB with Python and the headless
