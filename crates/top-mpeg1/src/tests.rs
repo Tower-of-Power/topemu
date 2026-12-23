@@ -934,6 +934,16 @@ fn pictures_without_their_references_are_skipped() {
     w.start(0);
     w.put(2 << 16, 29);
     w.put(0, 5);
+    // The closed group ends with its sequence, and so does its flag.
+    w.start(0xb7);
+    write_picture(&mut w, &flat(B, 110, 1), 1, random);
+    write_picture(&mut w, &flat(I, 120, 1), 1, random);
+    write_picture(&mut w, &flat(B, 130, 1), 1, random);
+    // A change of size does the same.
+    write_group(&mut w, true, false);
+    write_picture(&mut w, &flat(I, 140, 1), 1, random);
+    write_sequence(&mut w, 32, 16, [None; 2]);
+    write_picture(&mut w, &flat(B, 150, 2), 2, random);
     w.start(0xb7);
     let mut video = Video::new();
     video.push(&w.bytes);
@@ -949,7 +959,7 @@ fn pictures_without_their_references_are_skipped() {
             _ => {}
         }
     }
-    assert_eq!(order, [20, 40, 50, 80, 70, 100, 90]);
+    assert_eq!(order, [20, 40, 50, 80, 70, 100, 90, 120, 140]);
     assert_eq!(
         skips,
         [
@@ -959,6 +969,9 @@ fn pictures_without_their_references_are_skipped() {
             Skip::BrokenLink,
             Skip::UnsupportedPicture,
             Skip::UnsupportedPicture,
+            Skip::MissingReference,
+            Skip::MissingReference,
+            Skip::MissingReference,
         ]
     );
 }

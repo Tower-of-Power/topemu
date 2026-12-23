@@ -186,6 +186,14 @@ pub struct Group {
     pub broken_link: bool,
 }
 
+impl Group {
+    const NONE: Self = Self {
+        time_code: 0,
+        closed: false,
+        broken_link: false,
+    };
+}
+
 /// Scalar state of [`Video`]. Coded data and samples live in memory blocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct VideoState {
@@ -226,11 +234,7 @@ impl VideoState {
     /// State after power-on, also usable as a seed for snapshot slots.
     pub const COLD: Self = Self {
         sequence: Sequence::NONE,
-        group: Group {
-            time_code: 0,
-            closed: false,
-            broken_link: false,
-        },
+        group: Group::NONE,
         pictures: [PictureInfo::NONE; 3],
         offset: 0,
         fill: 0,
@@ -361,7 +365,8 @@ impl Video {
         }
     }
 
-    /// The last group of pictures header.
+    /// The last group of pictures header. A sequence end or a change of size
+    /// clears it.
     #[must_use]
     pub const fn group(&self) -> Group {
         self.state.group
@@ -413,7 +418,7 @@ impl Video {
                     if self.flush() {
                         return Step::Flush;
                     }
-                    self.state.references = 0;
+                    self.forget_references();
                     self.consume(length);
                     return Step::End;
                 }
@@ -507,6 +512,14 @@ impl Video {
         pending
     }
 
+    /// Nothing after this point may predict from an earlier picture. The group
+    /// ends too, so its flags cannot apply to later pictures.
+    const fn forget_references(&mut self) {
+        self.state.references = 0;
+        self.state.group_references = 0;
+        self.state.group = Group::NONE;
+    }
+
     fn sequence_header(&mut self, length: usize) -> Step {
         let sequence = Sequence::parse(&self.coded.bytes()[4..length]);
         let old = &self.state.sequence;
@@ -514,7 +527,7 @@ impl Video {
             if self.flush() {
                 return Step::Flush;
             }
-            self.state.references = 0;
+            self.forget_references();
             self.state.shown = NOTHING;
         }
         if !sequence.supported() {
@@ -675,7 +688,7 @@ impl Stateful for Video {
             || (!sized && (s.sequence.height != 0 || s.shown != NOTHING || s.references != 0))
             || s.newer > 1
             || s.references > 2
-            || s.group_references > 2
+            || s.group_references > s.references
             || (s.pending && s.references == 0)
             || s.shown > NOTHING
         {

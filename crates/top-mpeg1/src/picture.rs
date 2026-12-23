@@ -432,7 +432,8 @@ impl Slice<'_, '_> {
     fn residual_block(&mut self) -> Decode<[i32; 64]> {
         let mut block = [0; 64];
         let mut next = 0;
-        // A leading 1 is run 0, level 1 here, because a block is never empty.
+        // A leading 1 is run 0, level 1 here instead of 11, because a block is
+        // never empty \[2] §7.2.2.2 and table B.14, notes 3 and 4.
         if self.bits.peek(1) == 1 {
             self.bits.skip(1);
             let negative = self.bits.flag();

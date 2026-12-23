@@ -63,7 +63,8 @@
 //!    reference is dropped. So is a B picture without two of them, unless it
 //!    follows the first reference of a group with `closed_gop`, where only
 //!    backward prediction is legal. With `broken_link` set, B pictures before
-//!    the second reference of the group are dropped \[1] §2.4.3.3.
+//!    the second reference of the group are dropped \[1] §2.4.3.3. A sequence
+//!    end code or a change of size ends the group.
 //! 5. **Inverse quantization** \[1] §2.4.4.1 and §2.4.4.2. With level `l`, scale
 //!    `q` and matrix entry `w`, the magnitude is `(2 * |l| * q * w) >> 4` for
 //!    intra coefficients and `((2 * |l| + 1) * q * w) >> 4` for the others. An
