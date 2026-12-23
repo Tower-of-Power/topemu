@@ -210,7 +210,7 @@ impl ControllerKind {
 
 /// Live state of the `$380001` controller-select register and the four
 /// S-NG-MVS special peripherals.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Peripherals {
     /// Latched low 6 bits written to `$380001` (power-on 0, quirk 10, U-2463).
     select: u8,
@@ -243,6 +243,12 @@ pod_struct!(Peripherals {
     8 => extra_starts: u8,
     9 => dial: [u8; 2],
 });
+
+impl Default for Peripherals {
+    fn default() -> Self {
+        Self::power_on()
+    }
+}
 
 impl Peripherals {
     /// Power-on state: select lines zero, all inputs released, counters zero.
