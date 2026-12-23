@@ -1163,7 +1163,8 @@ changed the shape of every pixel.
    Both widths are in reference ticks and the active width is always 7680. The
    raster width is that of the surface's grid: 10080 ticks on the native H40
    grid and 10260 on the others.
-3. The raster rows are those of the progressive raster, 262 or 313. The one row
+3. The raster rows are those of the progressive raster: 262, 313, or 512 for
+   NTSC with 240 rows, whose line counter never jumps. The one row
    more or less of an interlaced field does not move the rectangle.
 4. A 32X view with several panes multiplies the aspect by the number of panes.
 5. Mega LD follows the same rule, through the shared constant.
@@ -1173,6 +1174,7 @@ changed the shape of every pixel.
 | Full raster | H40 native grid | H32 and fine grid |
 | --- | --- | --- |
 | NTSC, 224 rows | 1.496 | 1.523 |
+| NTSC, 240 rows (512-line raster) | 0.820 | 0.835 |
 | PAL, 224 rows | 1.252 | 1.275 |
 | PAL, 240 rows | 1.342 | 1.366 |
 
