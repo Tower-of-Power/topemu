@@ -1074,6 +1074,7 @@ pub(super) mod geometry;
 mod irq;
 mod licensed;
 mod namco;
+mod vrc3;
 
 use irq::Irq;
 pub use irq::Tier2IrqDebug;
@@ -1195,6 +1196,15 @@ impl Registers {
             }
             70 | 78 | 113 | 152 => simple && bank <= 7 && self.chr[0] <= 15,
             75 => simple && self.chr[..2].iter().all(|&bank| bank <= 31),
+            73 => {
+                bank <= 7
+                    && self
+                        == Self {
+                            prg: [bank, 0, 0],
+                            mirroring: self.mirroring,
+                            ..Self::cold(Mirroring::Horizontal)
+                        }
+            }
             79 | 148 => simple && bank <= 1 && self.chr[0] <= 7,
             80 | 207 => {
                 self.rom_timer == 0
@@ -1552,6 +1562,7 @@ impl Tier2Board {
                     [false, false, true, true]
                 }
             }
+            73 => [false, false, true, true],
             79 | 113 | 140 | 148 => [false, false, false, false],
             87 | 184 => [true, true, true, true],
             118 | 119 => {
@@ -1614,6 +1625,7 @@ impl Tier2Board {
         let enabled = match self.config.mapper {
             18 | 32 => true,
             68 | 153 => control != 0,
+            73 => true,
             80 | 207 => addr >= 0x7f00 && control == 0xa3,
             118 => self.state.mmc3.tier2_ram_enabled(write),
             210 => !write || control != 0,
@@ -1738,6 +1750,7 @@ impl NesBoardTrait for Tier2Board {
         match self.config.mapper {
             16 | 153 | 159 => self.write_bandai(addr, value, m2_cycle),
             18 | 32 | 33 | 48 | 65 | 68 | 75 | 80 | 207 => self.write_licensed(addr, value),
+            73 => self.write_vrc3(addr, value),
             64 | 88 | 118 | 119 | 154 | 210 => self.write_namco_tengen(addr, value),
             _ => self.write_discrete(addr, value),
         }

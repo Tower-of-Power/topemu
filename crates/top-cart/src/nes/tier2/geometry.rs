@@ -75,6 +75,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         68 => (3, (32, 16, 256), (2, 512, false)),
         70 | 152 => (1, (32, 16, 128), (8, 128, true)),
         75 => (1, (32, 8, 2048), (4, 128, false)),
+        73 => (1, (32, 16, 128), (8, 0, false)),
         79 | 148 => (1, (32, 32, 64), (8, 64, true)),
         113 => (1, (32, 32, 256), (8, 128, true)),
         87 => (1, (16, 16, 32), (8, 32, true)),
@@ -148,6 +149,7 @@ pub(in crate::nes) const fn memory_aperture(
         (16, 0 | 5) => 256,
         (159, _) => 128,
         (210, 1) => 2 * KIB,
+        (73, _) => 8 * KIB,
         (18 | 32 | 68 | 118 | 153, _) => 8 * KIB,
         _ => return None,
     };
@@ -166,6 +168,7 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (16, 5) => ram == 0 && matches!(nvram, 0 | 256),
         (159, _) => ram == 0 && nvram == 128,
         (153, _) => capacity == 8 * KIB,
+        (73, _) => matches!(capacity, 0 | 8192),
         (80 | 207, _) => matches!(capacity, 0 | 128),
         (210, 1) => matches!(capacity, 0 | 2048),
         _ => capacity <= memory_aperture(mapper, submapper).map_or(0, |(_, _, cap)| cap),
