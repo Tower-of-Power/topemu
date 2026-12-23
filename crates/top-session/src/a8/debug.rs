@@ -47,9 +47,9 @@ use top_host_api::{
     A8ProbeExt, A5200DisplayListView, A5200DmaView, AddressSpace, BeamPosition, BeamTarget,
     DebugCpu, DebugError, FreezeEntry, GtiaRenderFrame, GtiaRenderOptions, GtiaView, LastWriter,
     ListingLine, Location, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
-    MemorySearchRevision, MemorySearchSummary, MutationOrigin, PokeyView, Probe, Register,
-    RegisterPoke, Rule, RuleHit, RuleId, RuleOptions, RuleSelector, RuleStatus, RuleTrigger,
-    SourceId, StepUnit, TranscriptView,
+    MemorySearchRevision, MemorySearchSummary, MutationOrigin, PokeyMix, PokeyView, Probe,
+    Register, RegisterPoke, Rule, RuleHit, RuleId, RuleOptions, RuleSelector, RuleStatus,
+    RuleTrigger, SourceId, StepUnit, TranscriptView,
 };
 use top_probe::{
     expression::{
@@ -622,6 +622,10 @@ impl Probe for A8Session {
 
     fn pokey_view(&self) -> Result<PokeyView, DebugError> {
         self.pokey_snapshot()
+    }
+
+    fn set_pokey_mix(&mut self, mix: PokeyMix) -> Result<(), DebugError> {
+        self.set_pokey_presentation(mix)
     }
 
     fn field(&self) -> Option<top_host_api::Field<'_>> {

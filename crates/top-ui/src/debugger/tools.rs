@@ -300,8 +300,13 @@ pub(super) enum Data {
     },
     Pokey(Option<Box<PokeyView>>),
     LynxAudio(Option<Box<top_host_api::LynxAudioView>>),
-    /// In the order of `LynxTrackedBuffer::ALL`.
-    LynxBuffers(Box<[Option<top_host_api::LynxBufferView>; 3]>),
+    /// The pictures in the order of `LynxTrackedBuffer::ALL`, whether the
+    /// base moves are tracked, and the kept moves.
+    LynxBuffers(
+        Box<[Option<top_host_api::LynxBufferView>; 3]>,
+        Option<bool>,
+        Option<Box<top_host_api::LynxBufferFlipLog>>,
+    ),
     LynxMikey(Option<Box<top_host_api::LynxMikeyView>>),
     LynxScb {
         on: bool,
@@ -865,10 +870,14 @@ impl Request {
             Panel::PceTiming => Data::PceTiming(Box::new(probe.pce_timing()?)),
             Panel::PceFaults => Data::PceFaults(probe.pce_faults_view().ok().map(Box::new)),
             Panel::LynxAudio => Data::LynxAudio(probe.lynx_audio_view().ok().map(Box::new)),
-            Panel::LynxBuffers => Data::LynxBuffers(Box::new(
-                top_host_api::LynxTrackedBuffer::ALL
-                    .map(|buffer| probe.lynx_buffer_view(buffer.follow_mode()).ok()),
-            )),
+            Panel::LynxBuffers => Data::LynxBuffers(
+                Box::new(
+                    top_host_api::LynxTrackedBuffer::ALL
+                        .map(|buffer| probe.lynx_buffer_view(buffer.follow_mode()).ok()),
+                ),
+                probe.lynx_buffer_flip_tracking(),
+                probe.lynx_buffer_flips().ok().map(Box::new),
+            ),
             Panel::LynxMikey => {
                 Data::LynxMikey(probe.lynx_ext()?.lynx_mikey_view().ok().map(Box::new))
             }
@@ -1726,10 +1735,9 @@ impl Tools {
             (Panel::PceTiming, Data::PceTiming(view)) => pce_timing::show(ui, view),
             (Panel::PceFaults, Data::PceFaults(view)) => pce_faults::show(ui, view.as_deref()),
             (Panel::LynxAudio, Data::LynxAudio(view)) => lynx_audio::show(ui, view.as_deref()),
-            (Panel::LynxBuffers, Data::LynxBuffers(views)) => {
-                self.lynx_buffers.show(ui, views);
-                None
-            }
+            (Panel::LynxBuffers, Data::LynxBuffers(views, tracking, flips)) => self
+                .lynx_buffers
+                .show(ui, views, *tracking, flips.as_deref()),
             (Panel::LynxMikey, Data::LynxMikey(view)) => lynx_mikey::show(ui, view.as_deref()),
             (Panel::LynxScb, Data::LynxScb { on, launches }) => {
                 lynx_scb::show(ui, *on, launches.as_deref())

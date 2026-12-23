@@ -63,14 +63,32 @@ fn cold_boot_installs_the_resident_service_table() {
         assert_eq!(word >> 24, 0xEA, "slot {slot} is not a branch: {word:08X}");
     }
     assert_eq!(system.tdo_peek_word(TABLE + 6 * 4), 11);
-    // Slots 1 and 2 share one routine, as do 3 and 4, and 5 with 7 to 9.
+    // Slots 1 and 2 share one routine, as do 5 and 7 to 9.
     let target = |slot: u32| {
         let at = TABLE + slot * 4;
         let offset = (system.tdo_peek_word(at) & 0x00FF_FFFF) << 2;
         at + 8 + offset
     };
     assert_eq!(target(1), target(2));
-    assert_eq!(target(3), target(4));
+    // Slot 4 answers "unknown tag" to everything: mvn r0, #0.
+    assert_eq!(system.tdo_peek_word(target(4)), 0xE3E0_0000);
+    // Slot 3 (spec §6) answers two tags in R0 and falls into slot 4's routine
+    // for the others: tag 0x10001 gives 60, tag 0x30002 gives 0.
+    let query = target(3);
+    assert_eq!(query + 0x20, target(4));
+    let expected = [
+        0xE240_0801, // sub   r0, r0, #0x10000
+        0xE350_0001, // cmp   r0, #1
+        0x03A0_003C, // moveq r0, #60
+        0x01A0_F00E, // moveq pc, lr
+        0xE240_0802, // sub   r0, r0, #0x20000
+        0xE350_0002, // cmp   r0, #2
+        0x03A0_0000, // moveq r0, #0
+        0x01A0_F00E, // moveq pc, lr
+    ];
+    for (word, at) in expected.into_iter().zip((query..).step_by(4)) {
+        assert_eq!(system.tdo_peek_word(at), word, "slot 3 at {at:08X}");
+    }
     assert_eq!(target(5), target(7));
     assert_eq!(target(8), target(9));
     // Slot 1 answers "valid": mov r0, #1 then mov pc, lr.
@@ -87,19 +105,19 @@ fn cold_boot_sets_the_low_words_and_parks() {
     // No kernel yet; the ROM's record table is one terminator record.
     assert_eq!(system.tdo_peek_word(0x28), 0);
     let table = system.tdo_peek_word(0x2C);
-    assert_eq!(table, 0x0000_0264);
+    assert_eq!(table, 0x0000_0284);
     for word in 0..8 {
         assert_eq!(system.tdo_peek_word(table + word * 4), 0);
     }
     // Word 0x30 branches to the resident restart stub.
-    assert_eq!(system.tdo_peek_word(0x30), branch(0x30, 0x0000_0254));
+    assert_eq!(system.tdo_peek_word(0x30), branch(0x30, 0x0000_0274));
     assert_eq!(system.tdo_peek_word(0x38) & 1, 0);
     // Boot data: structure version 1 and a pointer to the label buffer.
-    assert_eq!(system.tdo_peek_word(0x0000_0284), 1);
-    assert_eq!(system.tdo_peek_word(0x0000_0288), 0x0000_0290);
+    assert_eq!(system.tdo_peek_word(0x0000_02A4), 1);
+    assert_eq!(system.tdo_peek_word(0x0000_02A8), 0x0000_02B0);
     // The resident part ends below the limit that fixed kernels impose.
     let registers = system.tdo_registers();
-    assert_eq!(registers.r[13], 0x0000_0B14);
+    assert_eq!(registers.r[13], 0x0000_0B34);
     assert!(registers.r[13] <= 0xD800);
 }
 
@@ -113,8 +131,8 @@ fn cold_boot_sets_the_low_words_and_parks() {
 // `OpenFirmware`), never the project ROM.
 
 /// ROM offsets of two labels of `boot.s`. They move with the ROM source.
-const PARK: usize = 0x9D0;
-const LOAD_SYSTEM: u32 = 0x0300_0A48;
+const PARK: usize = 0x9F0;
+const LOAD_SYSTEM: u32 = 0x0300_0A68;
 const ROM_BASE: u32 = 0x0300_0000;
 const STUB: usize = 0x4_0000;
 const OS_COMPONENT: usize = 0x8_0000;
@@ -254,7 +272,7 @@ fn assert_entered(system: &System<Tdo>, placed: [u32; 4], form: u32, pointer: u3
     assert_eq!(registers.r[6], form, "boot form in R6");
     assert_eq!(registers.r[7], pointer, "R7");
     assert_eq!(registers.r[8], placed[0], "helper code in R8");
-    assert_eq!(registers.r[13], 0x0000_0B14);
+    assert_eq!(registers.r[13], 0x0000_0B34);
     assert_eq!(registers.r[15] & !0xF, placed[1], "spinning in the kernel");
     // Supervisor mode with both interrupt masks set.
     assert_eq!(registers.cpsr & 0xDF, 0xD3);
@@ -262,10 +280,10 @@ fn assert_entered(system: &System<Tdo>, placed: [u32; 4], form: u32, pointer: u3
 }
 
 /// Label buffer and boot data of the resident part.
-const LABEL: u32 = 0x0000_0290;
-const BOOT_DATA: u32 = 0x0000_0284;
+const LABEL: u32 = 0x0000_02B0;
+const BOOT_DATA: u32 = 0x0000_02A4;
 /// Slot 10 reads this word.
-const OS_VERSION: u32 = 0x0000_025C;
+const OS_VERSION: u32 = 0x0000_027C;
 
 #[test]
 fn relocatable_version_24_is_placed_by_cursor_and_gets_boot_data() {
@@ -273,7 +291,7 @@ fn relocatable_version_24_is_placed_by_cursor_and_gets_boot_data() {
     // Helper code after the resident part; kernel on 1,024 bytes plus 10 KiB
     // of stack room; operator on the next 32 KiB page; filesystem on the
     // first page at or after operator end (0x8300) plus its stack (0x1000).
-    let placed = [0x0000_0B14, 0x0000_3800, 0x0000_8000, 0x0001_0000];
+    let placed = [0x0000_0B34, 0x0000_3800, 0x0000_8000, 0x0001_0000];
     assert_entered(&system, placed, 0x101, BOOT_DATA);
     assert_eq!(system.tdo_peek_word(OS_VERSION), (24 << 8) | 225);
     // Everything between two files is cleared, the stack room included.
@@ -285,7 +303,7 @@ fn relocatable_version_24_is_placed_by_cursor_and_gets_boot_data() {
 #[test]
 fn relocatable_version_23_gets_the_old_form() {
     let system = boot_system((23, 10), true);
-    let placed = [0x0000_0B14, 0x0000_3800, 0x0000_8000, 0x0001_0000];
+    let placed = [0x0000_0B34, 0x0000_3800, 0x0000_8000, 0x0001_0000];
     assert_entered(&system, placed, 0x100, LABEL);
     assert_eq!(system.tdo_peek_word(OS_VERSION), (23 << 8) | 10);
 }
