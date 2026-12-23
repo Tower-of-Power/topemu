@@ -110,6 +110,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             };
         self.options
             .set_automatic_region(self.shown_console().and_then(|console| console.region));
+        self.options.set_paired_profile(
+            self.settings_window
+                .game()
+                .is_some_and(|key| crate::pairing::Mode1::exists(&self.config.settings, key)),
+        );
         let cd_bios = self.shown_console().and_then(|console| {
             crate::bios::cd_option(
                 &self.config.settings,

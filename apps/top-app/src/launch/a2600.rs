@@ -148,7 +148,7 @@ pub(crate) fn bios_row(config: &Config, folder: &Path) -> BiosRow {
     let (status, warning) = match found.as_deref().map(|path| (path, firmware::inspect(path))) {
         Some((path, Ok(Some(_)))) => (format!("{} · Verified NTSC", name(path)), false),
         Some((path, Ok(None))) => (format!("{} · Not the Supercharger BIOS", name(path)), true),
-        Some((path, Err(error))) => (format!("{} · {error}", name(path)), true),
+        Some((path, Err(error))) => (format!("{} · {error}", path.display()), true),
         None => (format!("Missing · {BIOS_FILES}"), true),
     };
     BiosRow {
