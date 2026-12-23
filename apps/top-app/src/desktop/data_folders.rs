@@ -186,6 +186,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     self.publish_library();
                     self.scan_folders(added);
                 }
+                if location == DataFolder::Packs {
+                    self.invalidate_library_details();
+                }
                 if matches!(location, DataFolder::Saves | DataFolder::States) {
                     self.library_data.check_saves();
                     self.invalidate_library_details();

@@ -7,3 +7,4 @@
 
 pub use top_core::*;
 pub use top_machine_a8 as a8;
+pub use top_machine_tdo as tdo;

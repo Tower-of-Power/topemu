@@ -24,10 +24,61 @@ use crate::{folders::Folders, load_error};
 pub(crate) struct Overlaid {
     pub image: Vec<u8>,
     /// The packs' names, in the order they apply.
-    title: String,
+    pub title: String,
+    pub source: Source,
+    pub family: top_content::Family,
+    pub card: Option<top_content::pce::Options>,
+}
+
+/// The unpatched cartridge that a chain stands on.
+pub(crate) struct Base {
+    /// The image that an overlay's `rom-sha1` names.
+    pub image: Vec<u8>,
     source: Source,
-    family: top_content::Family,
+    pub family: top_content::Family,
     card: Option<top_content::pce::Options>,
+}
+
+impl Base {
+    /// # Errors
+    /// Refuses what is not one ROM image.
+    pub fn read(config: &Config, source: &Source) -> io::Result<Self> {
+        if !super::is_single_rom(source) {
+            return Err(io::Error::other(
+                "An overlay of a ROM needs a cartridge image.",
+            ));
+        }
+        let (bytes, source) = super::read(source)?;
+        let key = crate::game_key(&bytes);
+        let family = super::resolve(&source, &bytes, config, &key)
+            .map_err(|error| io::Error::other(load_error::family_problem(error).summary))?
+            .payload
+            .family;
+        let options = super::pce::card_options(config, &key);
+        let BaseImage { bytes, card } =
+            patch::base_image(Arc::new(bytes), family, options).map_err(io::Error::other)?;
+        Ok(Self {
+            image: Arc::unwrap_or_clone(bytes),
+            source,
+            family,
+            card,
+        })
+    }
+}
+
+/// Apply one pack to the image beneath it.
+///
+/// # Errors
+/// Every fault of the pack or of its place in the chain.
+pub(crate) fn link(
+    path: &Path,
+    beneath: &[u8],
+    family: top_content::Family,
+) -> io::Result<(Vec<u8>, Pack)> {
+    let mut pack = crate::pack::open(path)?;
+    let image = rom_overlay::apply(&mut pack, beneath, family)
+        .map_err(|error| io::Error::other(crate::pack::printable(&error.to_string())))?;
+    Ok((image, pack))
 }
 
 /// Apply `packs` in order to a cartridge. Nothing is written.
@@ -35,31 +86,17 @@ pub(crate) struct Overlaid {
 /// # Errors
 /// Refuses what is not one ROM image, and every fault of a pack or of its
 /// place in the chain. The base never stands in for a refused result.
-pub(crate) fn apply(config: &Config, base: &Path, packs: &[PathBuf]) -> io::Result<Overlaid> {
-    let source = Source::file(base);
-    if !super::is_single_rom(&source) {
-        return Err(io::Error::other(
-            "An overlay of a ROM needs a cartridge image.",
-        ));
-    }
-    let (bytes, source) = super::read(&source)?;
-    let key = crate::game_key(&bytes);
-    let family = super::resolve(&source, &bytes, config, &key)
-        .map_err(|error| io::Error::other(load_error::family_problem(error).summary))?
-        .payload
-        .family;
-    let options = super::pce::card_options(config, &key);
-    let BaseImage { bytes, card } =
-        patch::base_image(Arc::new(bytes), family, options).map_err(io::Error::other)?;
-    let mut image = Arc::unwrap_or_clone(bytes);
+pub(crate) fn apply(config: &Config, base: &Source, packs: &[PathBuf]) -> io::Result<Overlaid> {
+    let Base {
+        mut image,
+        source,
+        family,
+        card,
+    } = Base::read(config, base)?;
     let mut names = Vec::with_capacity(packs.len());
     for path in packs {
-        let mut pack = Pack::open(path).map_err(|errors| {
-            let lines: Vec<_> = errors.iter().map(line).collect();
-            io::Error::other(lines.join("\n"))
-        })?;
-        image = rom_overlay::apply(&mut pack, &image, family)
-            .map_err(|error| io::Error::other(line(&error)))?;
+        let (result, pack) = link(path, &image, family)?;
+        image = result;
         names.push(pack.manifest().name.clone());
     }
     Ok(Overlaid {
@@ -69,10 +106,6 @@ pub(crate) fn apply(config: &Config, base: &Path, packs: &[PathBuf]) -> io::Resu
         family,
         card,
     })
-}
-
-fn line(error: &impl ToString) -> String {
-    crate::pack::printable(&error.to_string())
 }
 
 /// Make the result ready to start under its own identity.
@@ -91,7 +124,7 @@ pub(crate) fn stage(
         source,
         family,
         card,
-    } = apply(config, base, packs)?;
+    } = apply(config, &Source::file(base), packs)?;
     let bytes = image.clone();
     let staged = match card {
         Some(card) => super::stage_pce_patched(config, folders, source, bytes, card, family),

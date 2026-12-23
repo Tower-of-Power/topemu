@@ -121,3 +121,30 @@ fn locked_time_controls_reach_both_games() {
     assert!(app.game.is_some());
     app.close().unwrap();
 }
+
+/// Another game for screen 1 waits until the bench has ended, and screen 2
+/// plays on beside it.
+#[test]
+fn a_launch_while_locked_waits_for_both_games_to_go_on() {
+    use top_ui::shell::CompareCommand as C;
+    let scratch = Scratch::new("locked-launch-waits");
+    let mut app = compared(&scratch);
+    locked_command(&mut app, C::LockTime(true));
+    assert!(app.bench().is_some());
+    let third = write(&scratch.0, "third.bin", &counter(b'C'));
+    app.start_in_place = false;
+    app.open(&third).unwrap();
+    assert!(app.queued.is_some());
+    assert_eq!(app.launch_pending().unwrap().title, "third");
+    wait_for("the third game", || {
+        app.poll_start();
+        app.poll_screen_two();
+        app.poll_queued();
+        app.queued.is_none() && app.starting.is_none() && app.starting_two.is_none()
+    });
+    assert_eq!(game(&mut app).title, "third");
+    assert_eq!(app.compare.as_ref().unwrap().running().title, "second");
+    assert!(app.bench().is_none());
+    app.leave_compare().unwrap();
+    app.close().unwrap();
+}

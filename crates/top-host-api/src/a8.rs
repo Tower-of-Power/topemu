@@ -57,6 +57,23 @@ pub enum Controller {
     Empty,
     Joystick,
     Paddles,
+    /// Atari XG-1.
+    LightGun,
+}
+
+/// Aim and trigger of the light gun on one jack.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LightGunInput {
+    /// Zero-based physical jack. The board decides which jacks are fitted.
+    pub port: u8,
+    /// `GTIA` color clock, 34 to 222.
+    pub x: u8,
+    /// Physical scanline, 8 to 248. The gun samples a window centered three
+    /// lines lower.
+    pub y: u8,
+    /// Whether the gun points away from the screen. `x` and `y` are then ignored.
+    pub offscreen: bool,
+    pub trigger: bool,
 }
 
 /// Contact levels of the joystick on one jack, true while closed.
@@ -88,6 +105,7 @@ pub enum Input {
     KeyboardConnected(bool),
     Paddles(PaddleInput),
     Joystick(JoystickInput),
+    LightGun(LightGunInput),
     /// Swap the device on a jack at the event tick. The new one starts
     /// released. Levels for a device that is not fitted have no effect.
     Attach {
