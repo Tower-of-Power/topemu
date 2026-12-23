@@ -228,9 +228,12 @@ pub fn resolve(
     Ok(resolved)
 }
 
+/// Whether a mapper signature hints at the family. A blank image is not
+/// evidence: its equal pages pass the mirror and extra-RAM probes.
 pub(crate) fn suggests_family(bytes: &[u8], len: u64) -> bool {
     arm_elf_header(bytes)
         || (bytes.len() as u64 == len
+            && bytes.windows(2).any(|pair| pair[0] != pair[1])
             && detection::probe(bytes).is_some_and(|(_, source)| source == MapperSource::Signature))
 }
 
