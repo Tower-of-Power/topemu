@@ -63,6 +63,7 @@ mod slots;
 mod soundtrack;
 mod starting;
 mod tdo_nvram;
+mod variants;
 mod vdp;
 mod visual;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -1914,6 +1915,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::ApplyPatchFile(id) => self.choose_patch_file(id, window)?,
             ShellCommand::ExportPatchedRom => self.export_patched_rom(window)?,
             ShellCommand::FindLibraryHack(id, index) => self.find_library_hack(id, index)?,
+            ShellCommand::PlayVariant(id, index) => self.play_variant(id, index)?,
             ShellCommand::RevealLibraryGame(id) => self.reveal_library_game(id)?,
             ShellCommand::Launch(id) => self.launch(id),
             ShellCommand::ResumeFromState { game, slot } => self.resume_from_state(game, slot),

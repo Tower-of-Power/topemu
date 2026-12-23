@@ -3,7 +3,10 @@
 
 use std::{ffi::OsString, io, path::Path};
 
-use top_content::pack::{self, Report};
+use top_content::{
+    Source,
+    pack::{self, Report},
+};
 use top_runtime::config::Config;
 
 use crate::{games_index::rom_sha1, launch::overlay};
@@ -29,7 +32,8 @@ pub(crate) fn check(args: &[OsString]) -> io::Result<()> {
     match report.errors.len() {
         0 => {
             if let Some(base) = base {
-                let result = overlay::apply(&Config::default(), base, &[path.into()])?;
+                let result =
+                    overlay::apply(&Config::default(), &Source::file(base), &[path.into()])?;
                 println!("rom-sha1 of the result: {}", rom_sha1(&result.image));
             }
             Ok(())
