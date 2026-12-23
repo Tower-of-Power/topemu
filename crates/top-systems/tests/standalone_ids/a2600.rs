@@ -6,7 +6,7 @@ use super::common::{INSTANCE, KINDS, run};
 
 #[test]
 fn a2600_tables_files_and_probes() {
-    use top_systems::a2600::{A2600, Config};
+    use top_systems::a2600::{A2600, A2600Ext, A2600StateExt, Config};
 
     let ids = KINDS.map(|kind| {
         let mut rom = vec![0xea; 4096];
