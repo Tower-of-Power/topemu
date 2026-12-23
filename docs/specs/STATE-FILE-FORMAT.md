@@ -186,10 +186,12 @@ with no continuation the segment latch is 0 and the condition latch is
 `Next`. Its id is 15 on the 68000 and 2 on the Z80.
 
 The `cond` latch is a `u8` stable id declared in the CPU's
-`microprogram.json` under `condition_ids`. Keep assigned ids reserved
-when removing a condition. New conditions get unused ids. The supported
-ids are validated as scalar values; the layout descriptor covers the
-field's width and never the current set of conditions.
+`microprogram.json` under `condition_ids`. That map is append-only: a
+name keeps its id, a condition that is no longer used stays in the map with
+its id reserved, and a new condition gets an unused id.
+`tools/check_schema_history.py` enforces this against the merge base. The
+supported ids are validated as scalar values; the layout descriptor covers
+the field's width and never the current set of conditions.
 
 A reader does the following.
 
@@ -398,7 +400,7 @@ A writer runs only at a canonical cut (ADR-0002 §7): it refuses a
 provisional pass. A state has **one** file: equal states of equal machines
 give equal bytes, and a reader accepts no second spelling of a chunk. The
 largest file of a built machine is fixed when it is built
-(`file::size_bound`), and no file exceeds it.
+(`file::buffer_requirements`), and no file exceeds it.
 
 Some board latches are cleared lazily, when the scheduler next enters
 the CPU they belong to, so their live value depends on where a run call
@@ -417,11 +419,13 @@ release, and the reader refuses an image where one does.
 | add, remove or retype a field; change a range or an enum's discriminants; change a nested type | a higher chunk `version`, a new row in `schemas/*.lock`, the old struct kept next to the new one, and a migration from it with a fixture. A removed id goes into `#[retired(..)]` and is not used again |
 | change what a hand-written action or helper does | the action's `rev` or the CPU's `behaviour_rev` (ADR-0007 §12.1). Every continuation of that CPU is then a new one |
 | change an instruction form's sequence | a new continuation digest. From 1.0, a migration or a legacy sequence for the old one |
+| add a CPU condition | an unused id in `condition_ids` (§4.1). An assigned id never changes and is never reused |
 | change any emulation result | the behaviour epoch |
 
-CI holds the first two columns of that table together: `schemas/*.lock` may
-only gain rows relative to the merge base (`tools/check_schema_history.py`),
-and a struct that changed under its version cannot write or read a chunk.
+CI holds the first two columns of that table together: `schemas/*.lock` and
+the `condition_ids` maps may only gain rows relative to the merge base
+(`tools/check_schema_history.py`), and a struct that changed under its
+version cannot write or read a chunk.
 
 The MD `MACH` chunk v2 adds the PSG filter history at field 11. Loading
 v1 preserves all timing and mixer counters and starts the missing history

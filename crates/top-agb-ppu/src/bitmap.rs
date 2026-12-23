@@ -27,7 +27,7 @@ impl AgbPpu {
         if (0..width).contains(&u) && (0..height).contains(&v) {
             pixel
         } else {
-            Color::default()
+            Color::TRANSPARENT
         }
     }
 }

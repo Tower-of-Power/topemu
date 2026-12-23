@@ -290,7 +290,7 @@ impl Mode {
 
 /// A shifter with board-local clock deadlines. Pin levels are active-low
 /// in storage so the cold and disconnected state has pulled-up inputs.
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub struct Sio {
     #[id(1)]
     control: u16,
@@ -325,10 +325,36 @@ pub struct Sio {
 }
 
 impl Sio {
+    /// Port at power-on with no cable. The detached readings of the test suite
+    /// start from this state.
+    pub const COLD: Self = Self {
+        // Normal8 with nothing started. The references give no reset value for
+        // SIOCNT and RCNT, and initial register latches are U-2670.
+        control: 0,
+        rcnt: 0,
+        // The receive words are zero until a round completes (note 3). The
+        // other data latches use the same baseline value.
+        data32: 0,
+        send: 0,
+        words: [0; 4],
+        // No transfer is running.
+        remaining: 0,
+        shift: 0,
+        half_period: 0,
+        clock_low: false,
+        next: None,
+        multi_status: 0,
+        multi_start: false,
+        output_bit: false,
+        // Active-low storage: no pin is pulled low.
+        pins_low: 0,
+        external_low: 0,
+    };
+
     pub fn reset(&mut self) {
         *self = Self {
             external_low: self.external_low,
-            ..Self::default()
+            ..Self::COLD
         };
     }
 
@@ -668,7 +694,7 @@ mod tests {
             (0, 0xc000, [0, 0, 0, 0, 0x4f8f, 0xffff, 0xc1fc, 0]),
         ] {
             for (offset, expected) in OFFSETS.into_iter().zip(expected) {
-                let mut sio = Sio::default();
+                let mut sio = Sio::COLD;
                 write(&mut sio, 0x134, rcnt);
                 write(&mut sio, 0x128, control);
                 let value = match offset {
