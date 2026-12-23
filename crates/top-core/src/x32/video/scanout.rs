@@ -91,9 +91,9 @@
 //! bitmap rows. Each code has source ID 3 in bits 24–30. Runs can split inside a
 //! row or a dot period at a debugger cut. Concatenating the timestamped dots
 //! across calls reproduces an uninterrupted capture. The first omitted active
-//! span is reported as U-0051 for unsupported raster phase or U-0055 for a
-//! fetch crossing the page end. Capture buffers are disposable and outside
-//! canonical state. Runs without video delivery allocate no MARS output or decoded rows.
+//! span is reported as U-0051 for unsupported raster phase. A fetch crossing the
+//! page end wraps (see "Page end" in `video.rs`) and omits nothing. Capture
+//! buffers are disposable and outside canonical state. Runs without video delivery allocate no MARS output or decoded rows.
 //!
 //! **Field delivery and host layer tap (4g-2b).** Call
 //! `top_session::run_s32x_field` with the serial board, a composite frame sink
@@ -227,7 +227,8 @@ impl Capture {
             if first < last && u64::from(line) < video.active() {
                 if !video.regs.synced && video.regs.line_mode & 3 != 0 {
                     self.missing.get_or_insert(AdapterObservation::VdpPhase);
-                } else if let Some(row) = video.native_line(line) {
+                } else {
+                    let row = video.native_line(line);
                     let span = Span {
                         raster: line,
                         start: self.cursor + (first * period - phase),
@@ -236,8 +237,6 @@ impl Capture {
                     let codes = &row[first as usize..last as usize];
                     self.codes.extend_from_slice(codes);
                     self.spans.push((span, codes.len()));
-                } else {
-                    self.missing.get_or_insert(AdapterObservation::VdpTiming);
                 }
             }
             self.cursor += ticks;
@@ -299,36 +298,40 @@ impl Video {
         }
     }
 
-    /// Sample a row using the current display page, line latch and common CRAM.
-    /// U-0055 leaves a fetch crossing the end of the page unspecified.
-    pub fn native_line(&self, line: u16) -> Option<[PixelCode; 320]> {
-        if u64::from(line) >= self.active() {
-            return None;
-        }
+    /// Sample an active row using the current display page, line latch and
+    /// common CRAM. The word address wraps at the end of the page (U-0055).
+    /// The caller must pass a line inside the active height.
+    pub fn native_line(&self, line: u16) -> [PixelCode; 320] {
+        debug_assert!(u64::from(line) < self.active());
         let mode = self.regs.line_mode & 3;
         let flags =
             SourceId::MarsVdp.pixel_tag() | u32::from(self.regs.line_mode & 0x80 != 0) << 20;
         let mut pixels = [PixelCode(flags | (1 << 18)); 320];
         if mode == 0 {
-            return Some(pixels);
+            return pixels;
         }
 
         let page = self.pages[usize::from(self.regs.display)].bytes();
         let pointer = usize::from(word_at(page, usize::from(line)));
         let skip = usize::from(self.regs.line_shift && pointer & 255 != 255);
-        let source = &page[2 * pointer..];
+        // No mode reads more than 320 words and the shifted extra pixel.
+        let mut source = [0; 2 * 321];
+        let before = &page[2 * pointer..];
+        let (head, wrapped) = source.split_at_mut(before.len().min(2 * 321));
+        head.copy_from_slice(&before[..head.len()]);
+        wrapped.copy_from_slice(&page[..wrapped.len()]);
         let colour = |word: u16| {
             PixelCode(flags | u32::from(word & 0x7fff) | (u32::from(word & 0x8000) << 4))
         };
         let palette = |index: u8| colour(word_at(self.cram.bytes(), usize::from(index)));
         match mode {
             1 => {
-                for (out, &index) in pixels.iter_mut().zip(source.get(skip..skip + 320)?) {
+                for (out, &index) in pixels.iter_mut().zip(&source[skip..skip + 320]) {
                     *out = palette(index);
                 }
             }
             2 => {
-                let words = source.get(2 * skip..2 * (skip + 320))?.chunks_exact(2);
+                let words = source[2 * skip..2 * (skip + 320)].chunks_exact(2);
                 for (out, w) in pixels.iter_mut().zip(words) {
                     *out = colour(u16::from_be_bytes([w[0], w[1]]));
                 }
@@ -341,15 +344,14 @@ impl Video {
                     let (span, rest) = out.split_at_mut(count);
                     span.fill(palette(run[1]));
                     if rest.is_empty() {
-                        return Some(pixels);
+                        break;
                     }
                     out = rest;
                     skip = 0;
                 }
-                return None;
             }
         }
-        Some(pixels)
+        pixels
     }
 }
 

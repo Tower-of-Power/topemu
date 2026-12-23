@@ -32,6 +32,8 @@ use crate::{
     native, settings,
 };
 
+pub(crate) use settings_key::{cartridge_key, neogeo_key, settings_key};
+
 pub(crate) mod a2600;
 pub(crate) mod a5200;
 pub(crate) mod a7800;
@@ -54,6 +56,7 @@ pub(crate) mod pcecd;
 pub(crate) mod pceld;
 pub(crate) mod pcfx;
 mod pcfx_symbols;
+mod settings_key;
 pub(crate) mod snes;
 mod source;
 pub(crate) mod tdo;
@@ -66,7 +69,7 @@ pub(crate) struct Refusal {
     pub source: Box<Source>,
     pub key: Option<String>,
     pub choose_system: bool,
-    pub disc_choice: Option<Box<ngcd::Choice>>,
+    pub disc_choice: Option<Box<ngcd::Candidate>>,
     pub lynx_geometry: Option<Box<lynx::GeometryChoice>>,
     pub libretro_choice: Option<Box<libretro::LibretroChoice>>,
     /// An Atari 5200 file that fits two cartridge types.
@@ -722,18 +725,6 @@ pub(crate) fn read(source: &Source) -> io::Result<(Vec<u8>, Source)> {
     source.read_library_payload()
 }
 
-/// The settings key of a cartridge file, or `None` for a disc image.
-pub(crate) fn cartridge_key(source: &Source) -> io::Result<Option<String>> {
-    if source.member.is_none()
-        && (mld::is_mmi(&source.path)
-            || pcfx::is_huexe(&source.path)
-            || disc_launch_path(source.game_path()))
-    {
-        return Ok(None);
-    }
-    read(source).map(|(bytes, _)| Some(game_key(&bytes)))
-}
-
 fn enhanced_psg(config: &Config, key: &str) -> bool {
     use top_host_api::{ENHANCED_PSG_KEY, EnhancedPsgOverride};
 
@@ -938,7 +929,7 @@ pub(crate) fn stage_game_traced(
         && source.member.is_none()
         && let Some(scan) = neogeo::scan_file(&source.path)
     {
-        let key = format!("neogeo-{}", scan.set);
+        let key = neogeo::settings_key(&scan);
         let resolution = top_content::FamilyResolution {
             family: Family::NeoGeo,
             conflicting_hints: false,
@@ -1057,7 +1048,7 @@ pub(crate) fn stage_disc(
             .ok()
             .and_then(|members| members.into_iter().next())
             .and_then(|member| {
-                ngcd::probe(
+                ngcd::inspect(
                     &member,
                     &top_content::ImportOptions::new(),
                     &ngcd::stream_options(folders, config),
@@ -1069,7 +1060,7 @@ pub(crate) fn stage_disc(
             });
         let (choice, family) = match pcfx {
             Some(probe) => (
-                Some(ngcd::Choice {
+                Some(ngcd::Candidate {
                     path: source.path.clone(),
                     probe,
                 }),
@@ -1094,7 +1085,7 @@ pub(crate) fn stage_disc(
     };
     let path = top_runtime::mdcd::disc_image_path(&source.path)
         .map_err(|error| refuse(error.to_string()))?;
-    let probe = ngcd::probe(
+    let probe = ngcd::inspect(
         &path,
         &top_content::ImportOptions::new(),
         &ngcd::stream_options(folders, config),
@@ -1151,7 +1142,7 @@ pub(crate) fn stage_disc(
                 ))
             .then_some(DiscFamily::Sega)
         });
-    let choice = ngcd::Choice { path, probe };
+    let choice = ngcd::Candidate { path, probe };
     if let Some(family) = family {
         return stage_selected_disc(config, folders, source, Some(choice), family, trace);
     }
@@ -1212,7 +1203,7 @@ pub(crate) fn stage_selected_disc(
     config: &Config,
     folders: &crate::folders::Folders,
     source: &Source,
-    imported: Option<ngcd::Choice>,
+    imported: Option<ngcd::Candidate>,
     family: top_content::DiscFamily,
     trace: &crate::load_trace::Trace,
 ) -> Result<Staged, Refusal> {
@@ -1231,6 +1222,12 @@ pub(crate) fn stage_selected_disc(
                 Refusal::new(source, None, Problem::new(error.to_string(), "Disc import"))
             })?;
     }
+    let imported = imported
+        .map(|choice| choice.open(&ngcd::stream_options(folders, config)))
+        .transpose()
+        .map_err(|error| {
+            Refusal::new(source, None, Problem::new(error.to_string(), "Disc import"))
+        })?;
     match family {
         top_content::DiscFamily::NeoGeoCd => ngcd::stage(config, folders, source, imported, trace),
         top_content::DiscFamily::Sega => {

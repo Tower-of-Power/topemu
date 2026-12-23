@@ -154,6 +154,7 @@ struct Meter {
     stack: Vec<Stage>,
     start: Instant,
     sampling: Option<Sampling>,
+    disc: Duration,
     #[cfg(target_os = "linux")]
     counters: [Option<perf_event::Counter>; STAGES],
 }
@@ -168,6 +169,7 @@ impl Meter {
             stack: Vec::with_capacity(8),
             start: Instant::now(),
             sampling: None,
+            disc: top_content::disc_read_time(),
             #[cfg(target_os = "linux")]
             counters: std::array::from_fn(|_| None),
         }
@@ -212,7 +214,10 @@ impl Meter {
 
     fn finish(mut self) -> Measurement {
         if let Some(sampling) = self.sampling.take() {
-            let core = std::mem::take(&mut self.totals.wall[Stage::Scheduler as usize]);
+            // Disc reads have an account of their own, see `FieldParts`.
+            let disc = top_content::disc_read_time().saturating_sub(self.disc);
+            let core = std::mem::take(&mut self.totals.wall[Stage::Scheduler as usize])
+                .saturating_sub(disc);
             for (total, sampled) in self.totals.wall.iter_mut().zip(sampling.partition(core)) {
                 *total += sampled;
             }
@@ -415,6 +420,8 @@ pub struct LiveFrame {
     pub emulation: Duration,
     pub stages: Option<Measurement>,
     pub plain_instructions: Option<u64>,
+    /// The account of the field before this one, up to this one's start.
+    pub previous: Option<crate::diagnostics::FieldParts>,
 }
 
 #[derive(Default)]
@@ -422,6 +429,7 @@ pub(crate) struct Live {
     pub previous: Option<Instant>,
     pub idle: Duration,
     pub index: u64,
+    pub closed: Option<crate::diagnostics::FieldParts>,
 }
 
 /// Timing attached to the exact mailbox picture, never a coalesced event.

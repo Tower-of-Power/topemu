@@ -131,6 +131,13 @@ thread_local! {
     pub(super) static PAYLOAD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The name a Neo Geo set keeps its settings under.
+fn neogeo_key(job: &Job) -> Option<String> {
+    (job.family == Some(Family::NeoGeo))
+        .then(|| crate::launch::neogeo_key(&job.source))
+        .flatten()
+}
+
 #[cfg(test)]
 fn lookup(job: &Job, prev: Option<&CachedHash>) -> io::Result<CachedHash> {
     lookup_with(job, prev, None)
@@ -152,6 +159,8 @@ fn lookup_with(
             && entry.cartridge_layout.unwrap_or(CartridgeLayout::Raw) == layout
             && (!entry.normalize_md || entry.cartridge_layout.is_some())
             && entry.disc_kind() == job.disc
+            // Older indexes keyed a Neo Geo set by its bytes.
+            && neogeo_key(job).is_none_or(|key| key == entry.save_key)
             // CUE/ISO file stamps only cover the sheet file, not sibling binary tracks,
             // so `Media::Read` re-probes discs instead of reusing a single-file stamp.
             && (job.disc.is_none() || matches!(job.media, Media::Saved(_)))
@@ -170,7 +179,7 @@ fn lookup_with(
     let (bytes, _) = job.source.read_library_payload_bounded()?;
     let payload = cartridge_payload(&bytes, &job.source, layout)?;
     let CartridgeHashes { crc32, md5, sha1 } = digests(&payload);
-    let save_key = crate::game_key(&bytes);
+    let save_key = neogeo_key(job).unwrap_or_else(|| crate::game_key(&bytes));
     if Some(stamp) != Stamp::read(&job.source.path) {
         return Err(io::Error::other("Cartridge changed while hashing"));
     }

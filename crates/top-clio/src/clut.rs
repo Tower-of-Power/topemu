@@ -63,14 +63,13 @@ const fn bypass_table() -> [u8; 32] {
 
 const BYPASS: [u8; 32] = bypass_table();
 
-pub(crate) fn bypass(pens: Rgb, replicate: bool, noise: Option<Rgb>) -> Rgb {
+/// Expands bypass pens. The low bits are zero unless replicated, so dither
+/// noise can be merged later.
+pub(crate) fn bypass(pens: Rgb, replicate: bool) -> Rgb {
     let high = pens.map(|pen| BYPASS[usize::from(pen & 31)]);
-    let low = noise.unwrap_or_else(|| {
-        if replicate {
-            high.map(|v| v >> 5)
-        } else {
-            [0; 3]
-        }
-    });
-    core::array::from_fn(|i| high[i] | low[i])
+    if replicate {
+        high.map(|v| v | v >> 5)
+    } else {
+        high
+    }
 }

@@ -707,16 +707,33 @@
 //!     - `FIFOINIT` (`0x0300`) resets the selected audio FIFOs (bits `12:0` EI,
 //!       bits `19:16` EO), clears their `BADBITS` underflow/overflow flags, and
 //!       clears their matching `DMAREQEN` bits (official \[2] p. 25, 29).
-//!     - `AUDOUT` (`0x0024`) configures the serial I2S output clock dividers
-//!       from `XACLK` (`16.9344 MHz` on FZ-1): `AUDBCK = XACLK / ((BITCLKR + 1) * 2)`,
+//!     - `AUDOUT` (`0x0024`) configures the serial I2S output clock dividers.
+//!       The bit clock divides the audio input clock by `(BITCLKR + 1) * 2`,
 //!       and each half-word (L or R) spans `(WRDREL + 1) * 2` bit clocks
-//!       (`AUDWS` full stereo period = `2 * (WRDREL + 1) * 2` bit clocks).
-//!       Retail FZ-1 boot writes `0xC002_0F0F` (`ENABLE=1`, `LEFTHIGH=1`,
-//!       `POSHIGH=0`, `BITCLKR=2` -> `/6` = `2.8224 MHz`, `WRDREL=15` -> `32`
-//!       bit clocks per side = `64` bit clocks per stereo frame = exact
-//!       **44,100.000 Hz**). The `AUDWS` right-to-left transition drives DSPP
-//!       frame restart when `AUDLOCK = 1` (official \[1] §3.13.1 p. 73–74,
-//!       \[2] p. 22, \[3] §3-1-8 p. 3-5).
+//!       (`AUDWS` full stereo period = `2 * (WRDREL + 1) * 2` bit clocks)
+//!       (official \[1] §3.13.1 p. 73–74, \[2] p. 22). The `AUDWS`
+//!       right-to-left transition drives DSPP frame restart when
+//!       `AUDLOCK = 1`.
+//!
+//!       **The retail boot word is `0xC005_0F0F`** (`ENABLE=1`, `LEFTHIGH=1`,
+//!       `POSHIGH=0`, `BITCLKR=5`, `WRDREL=15`), and it gives 44,100 Hz
+//!       (`high`). The FZ-1 US system ROM (SHA-1
+//!       `34bf189111295f74d7b7dfc1f304d98b8d36325a`) writes it on both reset
+//!       paths without a condition, and the ten retail and arcade system ROMs
+//!       inspected all contain it. The audio folio of that ROM keeps the ROM's
+//!       word unless it is started with a clock option, and its DSPP limits are
+//!       565 ticks and 44,100 frames per second in both cases. A film whose
+//!       header declares 22,050 Hz (disc data track SHA-1
+//!       `d0e83eabd8347fa9ad693017167e4639bbf624ad`) plays at that rate only
+//!       if this word means 44,100 Hz.
+//!
+//!       Those 768 input clocks per frame imply an input of 33.8688 MHz, twice
+//!       the 16.9344 MHz that \[3] §3-1-8 p. 3-5 gives for the FZ-1. The model
+//!       keeps `XACLK` at 16.9344 MHz and counts `4 * (BITCLKR + 1) *
+//!       (WRDREL + 1)` of its ticks per frame. `0xC002_0F0F` is the folio's
+//!       optional word and a ROM diagnostic writes it too. It would give
+//!       44,100 Hz on a board with a 16.9344 MHz input, and gives 88,200 Hz
+//!       here (`low`, see U-1058).
 //!     - **`AUDIN` (`0x0020`) and `AUDOUT` (`0x0024`) reset vs read semantics
 //!       (official + consensus):** The `(R)->go to 0` annotation in *Opera
 //!       Hardware Addresses* (\[2] pp. 22–23) denotes hardware real reset (`PON`
@@ -845,6 +862,7 @@
 //! - U-1049 — CLIO XBUS `TYPE0..4` timing, `CREADY` abort timeout ticks, and non-word-aligned `XFRCNT` behaviour.
 //! - U-1050 — CLIO watchdog RC timing, `SOFTRES` register retention, `ADBIO` pad readback, and Anvil `0x0010..0x0024` extensions.
 //! - U-1051 — CLIO internal DMA requester priority order and 14-tick inter-burst `DMAREQ`/`CLIOCODE` timing.
+//! - U-1058 — CLIO `AUDOUT` input clock on retail boards and the exact meaning of `BITCLKR`.
 //! - U-1078 — Stock FZ-1 BIOS / Portfolio XBUS `ExpCtl` arbitration, DIPIR handoff, and MEI cold-boot contracts.
 //!
 //! # References

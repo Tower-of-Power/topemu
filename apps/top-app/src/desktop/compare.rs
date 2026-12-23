@@ -542,7 +542,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.notify("Start a game first: it becomes screen 1.".into(), 5.);
             return;
         };
-        let staged = match self.stage(source) {
+        // Screen 2 has a trace of its own; screen 1's stays with its launch.
+        let first = std::mem::replace(&mut self.load_trace, crate::load_trace::Trace::start());
+        let staged = self.stage(source);
+        self.load_trace = first;
+        let staged = match staged {
             Ok(staged) => staged,
             Err(refusal) => {
                 self.refuse_compare(
@@ -603,19 +607,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     /// Start a staged game for screen 2: running, or waiting for its bench to
-    /// be powered on while one forms.
+    /// be powered on while one forms. Resume goes last, so a slow slot read
+    /// cannot make the game play unseen. No game is held for this one, so a
+    /// core that has gone by then is simply refused.
     pub(super) fn start_screen_two(
         &mut self,
         staged: launch::Staged,
         focus: (bool, bool),
     ) -> Result<Running, launch::Refusal> {
         let (options, audio, input_gate) = self.start_options(&staged, focus);
-        let mut core = staged.spawn(self.clock.clone(), options)?;
-        let launch_resume = if self.forming.is_some() {
-            None
-        } else {
-            Some(core.send(Command::Resume).map_err(|e| staged.refusal(&e))?)
-        };
+        let trace = staged.trace.clone();
+        let startup_span = trace.step("runtime_startup");
+        let core = staged.spawn(self.clock.clone(), options)?;
+        drop(startup_span);
+        // Resume can still fail once `staged` has become the running game.
+        let gone = staged.refusal(&io::ErrorKind::BrokenPipe.into());
+        let assemble_span = trace.step("assemble_running");
         let media = (
             super::game_switch::staged_disc(&staged),
             super::game_switch::staged_mdplus(&staged),
@@ -633,10 +640,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 None,
             ),
         );
-        // The launch Resume is still on its way to the new core.
-        running.pause_intent = launch_resume.map(|tag| (tag, false));
+        drop(assemble_span);
         drop(running.load_wait.take());
-        running.load_trace.finish("compare");
+        let slots_span = trace.step("savestate_slots");
         for number in 1..=10 {
             let slot = SlotNumber::new(number).expect("ten slots");
             match slots::Slot::read(&running.slot_path(slot)) {
@@ -644,6 +650,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => self.report(error),
             }
         }
+        drop(slots_span);
+        if self.forming.is_none() && running.send_pause(Command::Resume, false).is_err() {
+            return Err(gone);
+        }
+        self.log_slow_launch(&trace, &running.source.path.display().to_string());
+        running.load_trace.finish("compare");
         Ok(running)
     }
 

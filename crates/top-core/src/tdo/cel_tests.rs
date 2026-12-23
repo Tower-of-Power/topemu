@@ -2346,7 +2346,7 @@ fn make_cel4_matrix_scene(enable_early_busy: bool) -> System<Tdo> {
     tamper(&mut sys, |m| {
         m.bus.dspp.set_running(true);
         m.bus.sync_dspp_to_clio();
-        let _ = m.bus.clio.write_word(0x0024, 0xC002_0F0F);
+        let _ = m.bus.clio.write_word(0x0024, 0xC005_0F0F);
     });
 
     write_dram_words(&mut sys, 0x0400, DRAM_CEL4_MATRIX_SCENE);
