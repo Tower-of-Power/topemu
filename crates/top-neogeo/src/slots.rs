@@ -224,7 +224,7 @@ const _: () = {
 /// the EL marquee lamp state (S-NG-MVS slots quirks 1, 2, 8 and 9).
 ///
 /// Outputs only: displays and marquee lamps never feed back into the machine.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SlotDisplays {
     active_slot: u8,
     data_latch: u8,

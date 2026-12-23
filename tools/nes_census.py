@@ -15,7 +15,7 @@ from pathlib import Path
 
 EXTENSIONS = {".nes", ".unf", ".unif", ".fds", ".qd", ".nsf", ".nsfe"}
 TIMINGS = ("NTSC", "PAL", "Multi-region", "Dendy")
-CORE = {0, 1, 2, 3, 4, 7, 9, 10, 11, 21, 22, 23, 25, 34, 66, 69, 71, 206}
+CORE = {0, 1, 2, 3, 4, 7, 9, 10, 11, 21, 22, 23, 25, 34, 66, 69, 71, 155, 206}
 EXPANSION_AUDIO = {5, 19, 24, 26, 85}
 IMPLEMENTED_TIER_2 = {
     13,
@@ -28,15 +28,19 @@ IMPLEMENTED_TIER_2 = {
     64,
     65,
     68,
+    67,
     70,
+    72,
     75,
     73,
     78,
     79,
     80,
+    86,
     87,
     88,
     89,
+    92,
     93,
     94,
     97,
@@ -114,6 +118,8 @@ UNIF_EXACT_BOARDS = {
     "JALECO-JF-10": (87, 0),
     "JALECO-JF-11": (140, 0),
     "JALECO-JF-14": (140, 0),
+    "JALECO-JF-13": (86, 0),
+    "JALECO-JF-17": (72, 0),
     "JALECO-JF-16": (78, 1),
     "JALECO-JF-23": (18, 0),
     "JALECO-JF-24": (18, 0),

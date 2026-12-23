@@ -317,6 +317,44 @@ fn profiles_route_each_multitap_socket_and_ten_key_matrix_independently() {
 }
 
 #[test]
+fn activator_beams_use_their_default_keys_and_bindings() {
+    let mut host = ScriptedInput::default();
+    for usage in [0x14, 0x25, 0x04] {
+        host.push(
+            0,
+            ControlChange {
+                control: Control::Key(usage),
+                pressed: true,
+            },
+        );
+    }
+    let mut input = Input::new(host, vec![]);
+    let mut bindings = ProfileBindings::default();
+    bindings
+        .devices
+        .entry((1, Profile::Activator))
+        .or_default()
+        .insert(5, Some(Control::Key(0x04)));
+    input.set_profiles(bindings);
+    let mut rings = vec![];
+    input
+        .latch(
+            0,
+            Time::md(11),
+            [Some(top_session::MD_ACTIVATOR); 2],
+            |event| {
+                if let HostEventKind::Activator { port, sensors } = event.kind {
+                    rings.push((port, sensors));
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    // Panel 1 low, panel 8 high, and panel 3 high where it is bound.
+    assert_eq!(rings, [(0, 0x8001), (1, 0x8021)]);
+}
+
+#[test]
 fn same_pad_on_two_ports_uses_each_players_own_binding() {
     let north = Control::Gamepad(0, Button::X);
     let west = Control::Gamepad(1, Button::Y);

@@ -13,6 +13,9 @@ const FORCE_CLOCK: u8 = 32;
 /// `X1-017` interrupt flag, kept in `width` above the three control bits.
 const X1_017_FLAG: u8 = 8;
 
+/// `Irq::width` bit of the Sunsoft-3: the next `$C800` write loads the low byte.
+const LOW_BYTE: u8 = 1;
+
 /// `VRC3` control bits that [`Irq::width`] holds, at their register positions.
 const VRC3_ENABLE_AFTER_ACK: u8 = 1;
 const VRC3_BYTE_MODE: u8 = 4;
@@ -87,6 +90,11 @@ const fn limits(mapper: u16, submapper: u8) -> Option<Limits> {
             width: 0x0f,
             latch: 255,
             counter: 4112,
+            ..Limits::M2
+        },
+        67 => Limits {
+            width: LOW_BYTE,
+            latch: 0,
             ..Limits::M2
         },
         73 => Limits {
@@ -346,6 +354,22 @@ impl Irq {
         }
     }
 
+    /// Sunsoft-3 IRQ registers. `reg` is the address masked with `$F800`.
+    pub(super) fn write_sunsoft3(&mut self, reg: u16, value: u8) {
+        match reg {
+            0xc800 => {
+                set_byte(&mut self.counter, self.width & LOW_BYTE == 0, value);
+                self.width ^= LOW_BYTE;
+            }
+            0xd800 => {
+                self.width = 0;
+                self.enable(value & 0x10 != 0);
+            }
+            _ if reg & 0x0800 == 0 => self.acknowledge(),
+            _ => {}
+        }
+    }
+
     pub(super) fn observe(&mut self, mapper: u16, submapper: u8, addr: u16) {
         if addr & 0x1000 == 0 {
             self.flags &= !A12_HIGH;
@@ -419,6 +443,12 @@ impl Irq {
                 }
             }
             552 if self.has(ENABLED) => self.tick_x1_017(),
+            67 if self.has(ENABLED) => {
+                if self.counter == 0 {
+                    self.flags = (self.flags | PENDING) & !ENABLED;
+                }
+                self.counter = self.counter.wrapping_sub(1);
+            }
             73 if self.has(ENABLED) => self.tick_vrc3(),
             _ => {}
         }
