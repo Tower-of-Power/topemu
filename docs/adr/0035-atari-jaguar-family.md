@@ -266,19 +266,37 @@ anchored to power-on. Public cuts round up to a turn boundary. The
 [Play scheduler](../../crates/top-core/src/jag/play/mod.rs) documents
 which timings and arbitration the profile approximates.
 
-The two profiles share the machine and all state layouts. Exact keeps
-epoch 18. Play uses epoch 19 and adds the epoch, schedule version and
-turn length to its fingerprint. File and positional states are
-incompatible across the profiles in both directions.
+The two profiles share the machine and state layouts. Exact keeps
+epoch 18 and its existing identity. Play uses epoch 1000 and binds the
+epoch, schedule version and turn length into its fingerprint. File and
+positional states require the matching profile. A verified File from
+the other profile reports the required profile before applying any
+state. Play Files from epoch 19 require that older Play revision.
+
+Timing observation requires Exact. Play refuses breakpoints, access
+watches, instruction stepping, execution profiling and timing capture
+before changing guest state. Passive register and memory inspection,
+disassembly, and a pause at the retained cut remain available.
 
 Build `top-run` with `--features jag-play-stats` and add
-`--turns --blitter-fallback-stats` to an unobserved run to measure exact
-blitter slot work entered from Play. The output counts each command by
-its first inline refusal. Charged system ticks include retired local
-slots and bus service from grant through release. Inline work,
-arbitration waits and collision pauses do not contribute. The counts
-live outside savestates. A restore keeps the collected totals and
-starts attribution again from the restored cut.
+`--turns --play-fallback-stats` to an unobserved run. The counters cover
+the timed work entered from Play.
+
+- Blitter counts commands by first inline refusal. Charged system
+  ticks include retired local slots and bus service from grant through
+  release. Inline work, arbitration waits and collision pauses are
+  excluded.
+- OP counts each HDB pass left partly or wholly to the timed engine.
+  Causes include an unavailable bus, a device target, a missing HDB
+  budget and exhaustion of that budget.
+- CPU counts exact-path system edges per master. The 68000 counters
+  distinguish bus continuation from the sideload ready-PC path. GPU
+  and DSP counters include pipeline drain and guest hardware step.
+  One edge can contribute even when no instruction retires.
+
+`--blitter-fallback-stats` prints just the blitter counters. The totals
+live outside savestates and persist through restore. A restore clears
+attribution for an in-flight blit.
 
 ### Native video and audio
 

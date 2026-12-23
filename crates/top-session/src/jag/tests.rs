@@ -76,6 +76,57 @@ fn state_movie_and_peer_identity_refuse_different_launch_options() {
 }
 
 #[test]
+fn file_load_names_the_required_jaguar_profile() {
+    let mut exact = boot(JagOptions::default());
+    let mut play = boot(JagOptions {
+        execution: top_core::jag::ExecutionProfile::Play,
+        ..Default::default()
+    });
+    let exact_file = image(&mut exact, StateContext::File);
+    let play_file = image(&mut play, StateContext::File);
+    for (target, bytes, required) in [
+        (&mut exact, play_file, STATE_REQUIRES_PLAY),
+        (&mut play, exact_file, STATE_REQUIRES_EXACT),
+    ] {
+        let before = native(target);
+        assert_eq!(
+            target.load_state(StateContext::File, StateSource::Bytes(&bytes)),
+            Err(StateError::IncompatibleOption(required))
+        );
+        assert_eq!(native(target), before);
+    }
+}
+
+#[test]
+fn play_refuses_breakpoints_without_changing_pc_or_state() {
+    use top_host_api::{DebugError, Probe, Rule, RuleSelector, StepUnit};
+
+    let mut session = boot(JagOptions {
+        execution: top_core::jag::ExecutionProfile::Play,
+        ..Default::default()
+    });
+    let initial = native(&session);
+    let pc = session.location(GPU).unwrap().pc;
+    assert_eq!(
+        session.set_rule(Rule {
+            source: GPU,
+            selector: RuleSelector::Instruction { pc }
+        }),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(
+        session.step(StepUnit::Instruction { master: GPU }),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(session.set_profiler(true), Err(DebugError::Refused));
+    assert!(!session.armed());
+    assert!(session.rules().is_empty());
+    assert_eq!(session.location(GPU).unwrap().pc, pc);
+    assert!(!session.listing(GPU, pc, 1).unwrap().is_empty());
+    assert_eq!(native(&session), initial);
+}
+
+#[test]
 fn claims_refuse_each_machine_option_and_unqualified_stock() {
     let stock = JagOptions::default();
     assert_eq!(options::option_claim_refusal(stock), None);

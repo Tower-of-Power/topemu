@@ -154,27 +154,88 @@ fn exact_and_play_refuse_each_others_states() {
     let exact_file = file_image(&exact);
     let play_file = file_image(&play);
 
-    for (sys, foreign_file, foreign_pos, original, error) in [
-        (&mut exact, &play_file, &play_pos, &exact_pos, Error::Newer),
+    for (sys, foreign_file, foreign_pos, original, required) in [
+        (
+            &mut exact,
+            &play_file,
+            &play_pos,
+            &exact_pos,
+            super::STATE_REQUIRES_PLAY,
+        ),
         (
             &mut play,
             &exact_file,
             &exact_pos,
             &play_pos,
-            Error::Identity("fingerprint"),
+            super::STATE_REQUIRES_EXACT,
         ),
     ] {
         let mut tools = sys.jag_file_tools().unwrap();
         assert_eq!(
-            sys.jag_load_file(foreign_file, &mut tools).unwrap_err(),
-            error
+            sys.jag_load_file(foreign_file, &mut tools),
+            Err(Error::Scalar(StateError::IncompatibleOption(required)))
         );
+        let mut damaged = foreign_file.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        assert!(matches!(
+            sys.jag_load_file(&damaged, &mut tools),
+            Err(Error::Checksum(_))
+        ));
         assert_eq!(
             sys.jag_decode(foreign_pos, &mut sys.state_scratch()),
             Err(StateError::Layout)
         );
         assert_eq!(&position(sys), original);
     }
+}
+
+#[test]
+fn file_profile_refusal_requires_a_verified_jaguar_identity() {
+    use top_state::file::Error;
+
+    let mut exact = system(0);
+    let initial = position(&exact);
+    let mut bytes = file_image(&exact);
+    let mut tools = exact.jag_file_tools().unwrap();
+    // Alter only the epoch in the envelope. The identity chunk still
+    // describes the original Exact file.
+    bytes[6..10].copy_from_slice(&super::PLAY_BEHAVIOUR_EPOCH.to_be_bytes());
+    assert_eq!(
+        exact.jag_load_file(&bytes, &mut tools),
+        Err(Error::Malformed)
+    );
+    bytes[6..10].copy_from_slice(&(super::PLAY_BEHAVIOUR_EPOCH + 1).to_be_bytes());
+    assert_eq!(exact.jag_load_file(&bytes, &mut tools), Err(Error::Newer));
+    assert_eq!(position(&exact), initial);
+}
+
+#[test]
+fn play_rejects_an_observed_core_run_without_advancing() {
+    let mut sys = play_system();
+    let before = position(&sys);
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    let period = sys.jag_timebase().system_period().get();
+    let mut slot = sys.slot();
+    assert_eq!(
+        sys.run_until(&mut trace, Time::jag(64 * period), &mut slot),
+        RunOutcome::InvalidPolicy
+    );
+    let mut capture = DebugCapture::default();
+    assert_eq!(
+        sys.jag_run_debug_until_av(
+            Time::jag(64 * period),
+            &mut slot,
+            &mut capture,
+            &mut (),
+            &mut ()
+        ),
+        Err(top_state::StateError::IncompatibleOption(
+            super::STATE_REQUIRES_EXACT
+        ))
+    );
+    assert!(capture.retained.is_empty());
+    assert!(trace.obs.0.is_empty());
+    assert_eq!(position(&sys), before);
 }
 
 #[test]

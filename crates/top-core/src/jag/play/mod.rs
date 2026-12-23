@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Jaguar's opt-in Play schedule on the same board and register map as Exact.
-//! Observed and stepped execution passes use the Exact schedule.
+//! Timing observation and debugger stepping require the Exact profile.
+//! Guest hardware stepping still uses the timed RISC pipeline.
 //!
 //! ## Scheduling rules and quirks
 //!
@@ -49,10 +50,10 @@
 //! [2] ADR-0035, "Bus, execution and tie policy revision 1", and the Jaguar
 //! family module references for clocks and arbitration constraints.
 pub(super) mod blit;
-#[cfg(feature = "jag-play-stats")]
-pub(super) mod blitter_stats;
 mod bus;
 mod sound;
+#[cfg(feature = "jag-play-stats")]
+pub(super) mod stats;
 pub(super) mod video;
 
 use alloc::boxed::Box;
@@ -77,7 +78,7 @@ use super::{
 pub(super) const TURN_CLOCKS: u64 = 64;
 pub(super) const MAX_RISC_LEAD: u64 = 1024;
 /// Behaviour epoch of the opt-in Play profile.
-pub const PLAY_BEHAVIOUR_EPOCH: u32 = 19;
+pub const PLAY_BEHAVIOUR_EPOCH: u32 = 1000;
 pub(super) const SCHEDULE_VERSION: u32 = 1;
 
 pub(super) const fn epoch(profile: ExecutionProfile) -> u32 {
@@ -283,6 +284,14 @@ pub(super) fn risc_edge(
             continue;
         }
         if !cpu.play_ready() {
+            #[cfg(feature = "jag-play-stats")]
+            if let Some(stats) = &mut board.play_counters {
+                let count = match variant {
+                    Variant::Dsp => &mut stats.cpu.dsp_pipeline,
+                    Variant::Gpu => &mut stats.cpu.gpu_pipeline,
+                };
+                *count = count.saturating_add(1);
+            }
             match variant {
                 Variant::Dsp => {
                     // The exact drain consumes the pending collision flag.

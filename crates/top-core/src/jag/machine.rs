@@ -444,14 +444,10 @@ impl JagMachine {
                     &mut self.av.video,
                 )
             } else {
-                Self::clock_risc(
-                    board,
-                    &mut self.bus,
-                    self.play_spare.is_some(),
-                    at,
-                    &mut signals,
-                    debug,
-                )
+                board.tick_gpu::<D, false>(at, &mut self.bus, &mut signals, debug);
+                board
+                    .jerry
+                    .tick::<D, false>(at, &mut self.bus, &board.wave, debug)
             };
         board.observe_irqs(&signals, debug);
         board.settle(at, &mut signals, &mut self.bus);
@@ -466,6 +462,18 @@ impl JagMachine {
         } else if PLAY && !self.bus.cpu_in_flight() && self.pending_ready_pc().is_none() {
             play::main_edge(self, at, cpu_wait, same_ipl)
         } else {
+            #[cfg(feature = "jag-play-stats")]
+            if PLAY && self.cpu.now() <= at {
+                let bus = self.bus.cpu_in_flight();
+                if let Some(stats) = &mut self.board.play_counters {
+                    let count = if bus {
+                        &mut stats.cpu.m68k_bus
+                    } else {
+                        &mut stats.cpu.m68k_sideload
+                    };
+                    *count = count.saturating_add(1);
+                }
+            }
             (self.tick_cpu(at, &inputs, run, debug), false)
         };
         let wait = if self.post_and_grant::<X, D, PLAY>(at, run, debug) || !same_ipl {
@@ -474,24 +482,6 @@ impl JagMachine {
             wait
         };
         (wait, jerry_write || main_io)
-    }
-
-    fn clock_risc<D: Capture>(
-        board: &mut Board,
-        bus: &mut Arbiter,
-        from_play: bool,
-        at: u64,
-        signals: &mut Signals,
-        debug: &mut D,
-    ) -> bool {
-        // An observed pass entered from Play waits out already
-        // charged instruction work before starting the exact pipe.
-        let clock = at / bus.period;
-        if !from_play || board.gpu.now() <= clock {
-            board.tick_gpu::<D, false>(at, bus, signals, debug);
-        }
-        (!from_play || board.jerry.dsp.now() <= clock)
-            && board.jerry.tick::<D, false>(at, bus, &board.wave, debug)
     }
 
     fn tick_cpu<X: Exec, D: Capture>(
@@ -758,6 +748,11 @@ impl Composition for Jag {
         &TABLE
     }
 
+    fn admits<X: Exec>(machine: &JagMachine, exec: &X, _: TableKind) -> bool {
+        machine.params.options.execution == ExecutionProfile::Exact
+            || !(X::OBSERVED || X::STEPPED || exec.stopping())
+    }
+
     fn normalize_target(machine: &JagMachine, target: Time) -> Option<Time> {
         play::publication_cut(&machine.params, target)
     }
@@ -769,8 +764,7 @@ impl Composition for Jag {
     fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>, from: u64) {
         machine.av.begin_pass();
         let mut cursor = from;
-        if !X::OBSERVED && !X::STEPPED && machine.params.options.execution == ExecutionProfile::Play
-        {
+        if machine.params.options.execution == ExecutionProfile::Play {
             play::run(machine, run, from);
         } else if X::OBSERVED || X::STEPPED {
             while let Some(at) = machine.next(cursor, run.target) {
@@ -986,25 +980,39 @@ impl System<Jag> {
         play::publication_cut(&self.machine.sys.params, at)
     }
 
-    /// Start a new interval of Play blitter fallback measurements.
+    /// Start a new interval of Play fallback measurements.
     /// Enable it at power-on or after loading a starting state.
     #[cfg(feature = "jag-play-stats")]
-    pub fn jag_start_blitter_fallback_stats(&mut self) {
-        self.machine.sys.board.blitter.stats = Some(play::blitter_stats::BlitterStats::default());
+    pub fn jag_start_play_fallback_stats(&mut self) {
+        self.machine.sys.board.blitter.stats = Some(Default::default());
+        self.machine.sys.board.play_counters = Some(Default::default());
     }
 
-    /// Totals since collection began. Reset and state restore keep the totals
-    /// and discard the attribution of any in-flight command.
+    /// Totals since collection began. Hardware reset and state restore keep
+    /// the host counters and clear attribution of an in-flight blit.
+    #[cfg(feature = "jag-play-stats")]
+    #[must_use]
+    pub fn jag_play_fallback_stats(&self) -> Option<super::PlayFallbackStats> {
+        let board = &self.machine.sys.board;
+        let counters = board.play_counters.as_ref()?;
+        Some(super::PlayFallbackStats {
+            blitter: board.blitter.stats.as_ref()?.totals,
+            object_processor: counters.object_processor,
+            cpu: counters.cpu,
+        })
+    }
+
+    /// Start measurement, including the blitter fallback counters.
+    #[cfg(feature = "jag-play-stats")]
+    pub fn jag_start_blitter_fallback_stats(&mut self) {
+        self.jag_start_play_fallback_stats();
+    }
+
+    /// Totals for blitter fallback since collection began.
     #[cfg(feature = "jag-play-stats")]
     #[must_use]
     pub fn jag_blitter_fallback_stats(&self) -> Option<super::BlitterFallbackStats> {
-        self.machine
-            .sys
-            .board
-            .blitter
-            .stats
-            .as_ref()
-            .map(|stats| stats.totals)
+        self.jag_play_fallback_stats().map(|stats| stats.blitter)
     }
 
     /// Whether this machine was started as a development sideload.

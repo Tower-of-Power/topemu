@@ -146,6 +146,15 @@ fn decode_risc(cpu: &RiscCpu, pc: u32, words: &[u16]) -> Option<Disassembly> {
     disassemble(cpu.variant(), pc, words, cpu.active_bank(), scoreboard)
 }
 
+impl JagSession {
+    fn admit_timing_debugger(&self, enable: bool) -> Result<(), DebugError> {
+        if enable && !self.system.jag_timing_debugger_supported() {
+            return Err(DebugError::Refused);
+        }
+        Ok(())
+    }
+}
+
 impl Probe for JagSession {
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
@@ -242,6 +251,7 @@ impl Probe for JagSession {
     }
 
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
+        self.admit_timing_debugger(true)?;
         let space = source_space(rule.source)?;
         match &rule.selector {
             RuleSelector::Instruction { pc } => validate_pc(*pc)?,
@@ -285,6 +295,7 @@ impl Probe for JagSession {
     }
 
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
+        self.admit_timing_debugger(true)?;
         let in_irq = match unit {
             StepUnit::Instruction { master: M68K } => self.system.jag_debug_m68k_in_irq(),
             StepUnit::Instruction { master } | StepUnit::BranchAndDelaySlot { master } => self
@@ -360,10 +371,13 @@ impl Probe for JagSession {
     }
 
     fn profiler_enabled(&self) -> Option<bool> {
-        Some(self.debug.profile.is_some())
+        self.system
+            .jag_timing_debugger_supported()
+            .then_some(self.debug.profile.is_some())
     }
 
     fn set_profiler(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_timing_debugger(enabled)?;
         if enabled != self.debug.profile.is_some() {
             self.debug.profile_epoch = self.debug.profile_epoch.wrapping_add(1);
             self.debug.profile = enabled.then(|| {
@@ -395,10 +409,13 @@ impl Probe for JagSession {
     }
 
     fn jag_load_enabled(&self) -> Option<bool> {
-        Some(self.debug.load.is_some())
+        self.system
+            .jag_timing_debugger_supported()
+            .then_some(self.debug.load.is_some())
     }
 
     fn set_jag_load(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_timing_debugger(enabled)?;
         if enabled != self.debug.load.is_some() {
             self.debug.load =
                 enabled.then(|| Box::new(Load::new(self.cut(), self.system.jag_debug_bus_hold())));
@@ -419,6 +436,7 @@ impl Probe for JagSession {
     }
 
     fn set_jag_device_capture(&mut self, page: Option<JagDeviceCapture>) -> Result<(), DebugError> {
+        self.admit_timing_debugger(page.is_some())?;
         if page == Some(JagDeviceCapture::Cd) && self.jag_devices() != Some(true) {
             return Err(DebugError::Unsupported);
         }
@@ -443,10 +461,11 @@ impl Probe for JagSession {
     }
 
     fn jag_bus_timeline_supported(&self) -> bool {
-        true
+        self.system.jag_timing_debugger_supported()
     }
 
     fn set_jag_bus_timeline(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_timing_debugger(enabled)?;
         if enabled != self.debug.bus_timeline.is_some() {
             let cut = self.cut();
             self.debug.bus_timeline = enabled.then(|| {
@@ -474,10 +493,13 @@ impl Probe for JagSession {
     }
 
     fn jag_faults_tracking(&self) -> Option<bool> {
-        Some(self.debug.faults.is_some())
+        self.system
+            .jag_timing_debugger_supported()
+            .then_some(self.debug.faults.is_some())
     }
 
     fn set_jag_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_timing_debugger(enabled)?;
         if enabled {
             if self.integrity_mode() {
                 return Err(DebugError::Refused);
@@ -504,10 +526,13 @@ impl Probe for JagSession {
     }
 
     fn jag_video_tracking(&self) -> Option<bool> {
-        Some(self.debug.video.is_some())
+        self.system
+            .jag_timing_debugger_supported()
+            .then_some(self.debug.video.is_some())
     }
 
     fn set_jag_video(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_timing_debugger(enabled)?;
         if enabled != self.debug.video.is_some() {
             self.debug.video = enabled.then(Recorder::default);
         }
@@ -525,10 +550,13 @@ impl Probe for JagSession {
     }
 
     fn last_writer_tracking(&self) -> Option<bool> {
-        Some(self.debug.track_writes)
+        self.system
+            .jag_timing_debugger_supported()
+            .then_some(self.debug.track_writes)
     }
 
     fn set_last_writer_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_timing_debugger(enabled)?;
         let cut = self.cut();
         self.debug.track_writes = enabled;
         self.debug.sync_writes(cut);
