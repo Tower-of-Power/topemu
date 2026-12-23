@@ -857,7 +857,7 @@
 //!     0`, `frame_open == true`, prohibited by Errata DMA #6 p. 120)
 //!     update aligned descriptors for subsequent beats without a mid-frame
 //!     `Load`; re-arming during the 4-scanline tail waits for the wire to
-//!     finish before opening a fresh `Load`. See `top-core/src/tdo/pbus.rs`
+//!     finish before opening a fresh `Load`. See `top-machine-tdo/src/pbus.rs`
 //!     §§1–2 for the full Event Broker login/debounce audit and Opera/MAME
 //!     divergences. \[1]\[2]\[3]\[7]\[8]\[18]
 //!
@@ -1292,8 +1292,8 @@ pub use cel::{
     CEL_BURST_MAX, CEL_CCB_FETCH_B_TICKS, CEL_CCB_SETUP_B_TICKS, CEL_CLIPPED_B_TICKS,
     CEL_PACKED_EOL_B_TICKS, CEL_PACKED_PKT_HDR_B_TICKS, CEL_PACKED_ROW_HDR_B_TICKS,
     CEL_PACKED_TRANSPARENT_PKT_B_TICKS, CEL_PIXEL_READ_B_TICKS, CEL_PIXEL_WRITE_B_TICKS,
-    CEL_TRANSPARENT_B_TICKS, CelCommitOutcome, CelCornerEngineMode, CelEndRecord, CelFbRead,
-    CelFetchRecord, CelFetchWord, CelPacketMode, CelPhase, CelPixelCommit, CelRmwState,
+    CEL_TRANSPARENT_B_TICKS, CelCommitOutcome, CelCornerEngineMode, CelDraw, CelEndRecord,
+    CelFbRead, CelFetchRecord, CelFetchWord, CelPacketMode, CelPhase, CelPixelCommit, CelRmwState,
     CelSnapshot, CelTimingPolicy, FAST_CEL_CCB_FETCH_B_TICKS, FAST_CEL_PIXEL_READ_B_TICKS,
     MAX_CEL_DELAY_B_TICKS, MAX_CEL_FETCH_WORDS, PRIV_CEL_ARITH, PRIV_CEL_RANGE, ccb_flags,
     cel_corner_engine_mode, cel_ctl0, cel_status, decode_regctl0_width,

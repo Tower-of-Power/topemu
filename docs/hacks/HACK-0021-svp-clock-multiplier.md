@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # HACK-0021 — SVP clock multiplier
 
-- Status: active
+- Status: enhancement (intentional user option, not debt), default 1× (off)
 - Owner: project owner (requested enhancement; 2026-12-10)
 - Affects: SVP cartridges, including Virtua Racing; selected by cartridge board,
   never filename. No content bytes or hashes are needed for this general option.
@@ -23,7 +23,7 @@
   settle. Synthetic programs verify clock scaling, split/save determinism and
   the unchanged 1× hashes. Hardware measurements improve the baseline separately.
 - References: owner request; frontend enhancement policy.
-- Issue: #2260
+- Issue: #2260 (closed: the option stays, reclassified as an enhancement)
 
 The integer edge sequence for accelerated clocks is `ceil(k × 14 / h)` MD
 master ticks, where `h` is twice the selected multiplier. The saved next edge

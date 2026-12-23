@@ -13,6 +13,7 @@ use top_time::Time;
 use crate::*;
 
 mod cable;
+mod early;
 mod file;
 mod hold;
 mod movie;
@@ -59,6 +60,13 @@ struct Pulse {
     mute: bool,
     /// Refuse this many images.
     reject: u8,
+    /// Run a begun turn at once, as a seat on its own thread would have by
+    /// the time the bench asks for it. Otherwise it runs when asked.
+    eager: bool,
+    /// The outcome of a turn that ran when it began.
+    ran: Option<TurnOutcome>,
+    /// Turns that began early.
+    begun: u32,
 }
 
 impl Pulse {
@@ -76,7 +84,36 @@ impl Pulse {
             refuse: None,
             mute: false,
             reject: 0,
+            eager: false,
+            ran: None,
+            begun: 0,
         }
+    }
+
+    /// One field, or less if the machine pauses.
+    fn run(&mut self) -> TurnOutcome {
+        if self.stuck {
+            return TurnOutcome::Reached;
+        }
+        if let Some(edges) = self.pause.take() {
+            self.cut.edge = self.field_end - self.field + edges;
+            return TurnOutcome::Stopped(StopReason {
+                cut: self.cut,
+                stops: Vec::new(),
+                device_errors: Vec::new(),
+                step_pending: false,
+                field_target: Time::md(self.field_end),
+                field_finalized: false,
+            });
+        }
+        self.cut.edge = self.field_end;
+        self.field_end += self.field;
+        let pads = u64::from(self.pads[0]) << 16 | u64::from(self.pads[1]);
+        self.state = mix(self.state ^ self.cut.edge ^ pads << 32);
+        if self.fail_at.is_some_and(|edge| self.cut.edge >= edge) {
+            return TurnOutcome::Failed(SeatFault::Reported("halt".to_string()));
+        }
+        TurnOutcome::Reached
     }
 }
 
@@ -120,28 +157,18 @@ impl Seat for Pulse {
 
     fn turn(&mut self, bound: TurnBound, _: &mut dyn SeatSink) -> TurnOutcome {
         assert_eq!(bound, TurnBound::Field);
-        if self.stuck {
-            return TurnOutcome::Reached;
+        self.ran.take().unwrap_or_else(|| self.run())
+    }
+
+    fn begin(&mut self) {
+        assert!(
+            self.ran.is_none(),
+            "a turn began before the last one was taken"
+        );
+        self.begun += 1;
+        if self.eager {
+            self.ran = Some(self.run());
         }
-        if let Some(edges) = self.pause.take() {
-            self.cut.edge = self.field_end - self.field + edges;
-            return TurnOutcome::Stopped(StopReason {
-                cut: self.cut,
-                stops: Vec::new(),
-                device_errors: Vec::new(),
-                step_pending: false,
-                field_target: Time::md(self.field_end),
-                field_finalized: false,
-            });
-        }
-        self.cut.edge = self.field_end;
-        self.field_end += self.field;
-        let pads = u64::from(self.pads[0]) << 16 | u64::from(self.pads[1]);
-        self.state = mix(self.state ^ self.cut.edge ^ pads << 32);
-        if self.fail_at.is_some_and(|edge| self.cut.edge >= edge) {
-            return TurnOutcome::Failed(SeatFault::Reported("halt".to_string()));
-        }
-        TurnOutcome::Reached
     }
 
     fn checkpoint(&mut self) -> Result<SeatImage, StateError> {

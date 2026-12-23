@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bit-exact Play-mode scheduler fast path for SNES (`SnesAvStage` with `()`,
-//! empty `DebugRequest`, no cartridge overlay or media device,
-//! and no external latch).
+//! empty `DebugRequest`, no Super Game Boy, and no external latch).
 //!
-//! Combines five semantics-preserving optimizations:
+//! Combines six semantics-preserving optimizations:
 //! 1. Concrete `DirectVideoSink` scanline run batching (eliminates per-pixel
 //!    `dyn DebugObserver` / `FieldWriter::span` dispatch).
 //! 2. Lazy PPU catch-up via monomorphized `PpuCore::catch_up_to`, synchronized
@@ -23,8 +22,15 @@
 //!    Cx4 also drives `/IRQ`, so it runs before every interrupt sample.
 //! 6. Lazy counting of the S-RTC and the RTC-4513 in closed form, up to and
 //!    including the edge of each access to their ports and of a warm reset.
+//!
+//! An MSU-1 bounds the lazy work. Its next 44.1 kHz sample ends every skip and
+//! CPU segment, and the S-APU meets it there, because the sample takes the mute
+//! state of the S-DSP. A sample or a data byte that the host cannot give ends
+//! the run at the same cut as in the reference loop.
 
 use alloc::vec::Vec;
+use core::cmp::Ordering;
+use top_cart::snes::Msu1ReadError;
 use top_time::{SnesTimebase, Time};
 use top_w65c816::{CycleCompletion, CycleKind, Dormant, InterruptLines};
 
@@ -32,7 +38,10 @@ use super::{
     SnesSample,
     audio::AudioClock,
     board::{BusSpeed, CpuStepping},
-    chips::cx4::is_host_window as cx4_host_window,
+    chips::{
+        cx4::is_host_window as cx4_host_window,
+        msu1::{Msu1Scalars, SUBTICKS_PER_IN, SUBTICKS_PER_OUT, mix_stereo},
+    },
     dma::Phase,
     fault_probe::{BusAccess, FaultEvent},
     machine::{
@@ -42,12 +51,47 @@ use super::{
     witness::BusSource,
 };
 
+/// Publish each closed output interval, with the MSU-1 in it.
+fn output<'s>(
+    pcm: &'s mut Vec<SnesSample>,
+    pcm_stereo: &'s mut Vec<[i16; 2]>,
+    msu1: &'s mut Option<Msu1Scalars>,
+) -> impl FnMut(SnesSample) + 's {
+    move |mut sample| {
+        if let Some(msu1) = msu1.as_mut() {
+            sample.stereo = mix_stereo(sample.stereo, msu1.close_output_interval());
+        }
+        pcm.push(sample);
+        pcm_stereo.push(sample.stereo);
+    }
+}
+
+/// The next MSU-1 sample.
+#[derive(Clone, Copy)]
+struct Msu1Sample {
+    /// Its instant, in `1/SUBTICKS_PER_OUT` of the audio clock coordinate.
+    point: u128,
+    /// The first master edge at or after it.
+    master: u64,
+}
+
+/// MSU-1 media that the host could not give.
+struct Msu1Fault {
+    cut: Time,
+    error: Msu1ReadError,
+    /// Whether the reference loop had brought the other chips and the mixer to
+    /// the cut. It had not if the sample is older than the cut, because it
+    /// reads such a sample first.
+    settled: bool,
+}
+
 struct PlayBus<'a, 'b, 'w> {
     grid: SnesTimebase,
     audio: AudioClock,
     pal: bool,
     /// The first master edge that the cartridge clock has not counted.
     clock_master: u64,
+    msu1_sample: Option<Msu1Sample>,
     ppu_master: u64,
     ppu_raster: top_sppu::Raster,
     ppu_line_start: u64,
@@ -79,10 +123,7 @@ impl PlayBus<'_, '_, '_> {
                 self.audio,
                 m.state.apu,
                 end_apu,
-                &mut |sample| {
-                    self.pcm.push(sample);
-                    self.pcm_stereo.push(sample.stereo);
-                },
+                &mut output(self.pcm, self.pcm_stereo, &mut m.state.msu1),
             );
             m.state.apu = end_apu;
         }
@@ -108,10 +149,7 @@ impl PlayBus<'_, '_, '_> {
                 &mut m.state.mixer,
                 self.audio,
                 a_tie,
-                &mut |sample| {
-                    self.pcm.push(sample);
-                    self.pcm_stereo.push(sample.stereo);
-                },
+                &mut output(self.pcm, self.pcm_stereo, &mut m.state.msu1),
             );
             m.state.apu = a_tie + 1;
             Some(a_tie)
@@ -126,6 +164,103 @@ impl PlayBus<'_, '_, '_> {
             chip.advance(m.board, end - self.clock_master);
         }
         self.clock_master = end;
+    }
+
+    /// The instant of `at` on the scale of [`Msu1Sample::point`].
+    fn msu1_point(&self, at: Time) -> u128 {
+        self.audio.position(at) * u128::from(SUBTICKS_PER_OUT)
+    }
+
+    fn next_msu1_sample(&self, m: &Machine) -> Option<Msu1Sample> {
+        let edge = m.state.msu1.as_ref()?.sample_edge;
+        let point = u128::from(edge) * u128::from(self.audio.width()) * u128::from(SUBTICKS_PER_IN);
+        let master = point.div_ceil(self.msu1_point(Time::snes_master(1)));
+        Some(Msu1Sample {
+            point,
+            master: u64::try_from(master).unwrap_or(u64::MAX),
+        })
+    }
+
+    /// Execute the MSU-1 sample at `sample`. The master edges before it have
+    /// run; the APU edges before it run here.
+    fn step_msu1_sample(
+        &mut self,
+        m: &mut Machine,
+        sample: Msu1Sample,
+    ) -> Result<(), Msu1ReadError> {
+        let apu = sample.point.div_ceil(self.msu1_point(Time::snes_apu(1)));
+        self.catch_up_apu_to(m, u64::try_from(apu).unwrap_or(u64::MAX));
+        let width = self.audio.width();
+        let interval = u128::from(width) * u128::from(SUBTICKS_PER_OUT);
+        // An interval that ends at the same instant closes first.
+        while u128::from(m.state.mixer.index() + 1) * interval <= sample.point {
+            let closed = m.state.mixer.close(width);
+            output(self.pcm, self.pcm_stereo, &mut m.state.msu1)(closed);
+        }
+        let start = u128::from(m.state.mixer.index()) * u128::from(SUBTICKS_PER_OUT);
+        let muted = m.apu.dsp.muted();
+        if let (Some(msu1), Some(device)) = (&mut m.state.msu1, &m.msu1) {
+            let edge = u128::from(msu1.sample_edge) * u128::from(SUBTICKS_PER_IN);
+            let offset = u16::try_from(edge.saturating_sub(start)).unwrap_or(SUBTICKS_PER_OUT);
+            msu1.step_sample_edge(offset, muted, device.source())?;
+        }
+        Ok(())
+    }
+
+    /// Execute every MSU-1 sample before `at`.
+    fn catch_up_msu1(&mut self, m: &mut Machine, at: Time) -> Result<(), Msu1Fault> {
+        let end = self.msu1_point(at);
+        while let Some(sample) = self.msu1_sample.filter(|sample| sample.point < end) {
+            if let Err(error) = self.step_msu1_sample(m, sample) {
+                // The reference loop finds out at the first edge from here on.
+                let edges = [
+                    Time::snes_master(sample.master),
+                    Time::snes_apu(m.state.apu),
+                ];
+                let cut = edges.into_iter().fold(at, |first, edge| {
+                    if self.grid.compare(edge, first) == Some(Ordering::Less) {
+                        edge
+                    } else {
+                        first
+                    }
+                });
+                return Err(Msu1Fault {
+                    cut: self.grid.normalize(cut).unwrap_or(cut),
+                    error,
+                    settled: self.msu1_point(cut) == sample.point,
+                });
+            }
+            self.msu1_sample = self.next_msu1_sample(m);
+        }
+        Ok(())
+    }
+
+    /// The MSU-1 work due at master edge `now`, in the order of the reference
+    /// loop: older samples, the data byte that this edge reads, and a sample at
+    /// the very same instant.
+    fn sync_msu1(&mut self, m: &mut Machine, now: u64) -> Result<(), Msu1Fault> {
+        let at = Time::snes_master(now);
+        m.clear_msu1_preflight();
+        self.catch_up_msu1(m, at)?;
+        if m.will_read_msu1_data(now) {
+            m.preflight_msu1_data().map_err(|error| Msu1Fault {
+                cut: at,
+                error,
+                settled: true,
+            })?;
+        }
+        if let Some(sample) = self.msu1_sample.filter(|sample| sample.master == now) {
+            if let Err(error) = self.step_msu1_sample(m, sample) {
+                m.clear_msu1_preflight();
+                return Err(Msu1Fault {
+                    cut: at,
+                    error,
+                    settled: true,
+                });
+            }
+            self.msu1_sample = self.next_msu1_sample(m);
+        }
+        Ok(())
     }
 
     /// Bring the chip that answers `address` to master edge `edge`. The ST018
@@ -220,29 +355,40 @@ const CO_CX4: u8 = 3;
 
 impl Machine {
     pub(super) fn can_run_play_fast(&self) -> bool {
-        self.sgb.is_none()
-            && self.msu1.is_none()
-            && self.xband.is_none()
-            && self.state.xband.is_none()
-            && self.bsx.is_none()
-            && self.state.bsx.is_none()
-            && self.sufami_turbo.is_none()
-            && self.state.sufami_turbo.is_none()
-            && !self.state.ppu.has_external_latch()
+        self.sgb.is_none() && !self.state.ppu.has_external_latch()
     }
 
-    /// Run the chips with their own oscillator to the last edge before the warm
-    /// reset at master edge `reset_at`. Their memories survive the reset, so
-    /// the work of the interval must not be lost. The caller has retired the
-    /// APU edges before `reset_at`, and none at the same instant.
-    fn catch_up_chips_before_reset(&mut self, reset_at: u64) {
-        let master = reset_at.checked_sub(1).map(Time::snes_master);
+    /// Run the chips with their own oscillator to the last edge before master
+    /// edge `edge`, for a warm reset there or a fault found there. Their
+    /// memories survive a reset, so the work of the interval must not be lost.
+    /// The caller has retired the APU edges before `edge`, and none at the same
+    /// instant.
+    fn catch_up_chips_before(&mut self, edge: u64) {
+        let master = edge.checked_sub(1).map(Time::snes_master);
         let apu = self.state.apu.checked_sub(1).map(Time::snes_apu);
         for at in [master, apu].into_iter().flatten() {
             self.catch_up_nec(at);
             self.catch_up_cx4(at);
         }
-        self.catch_up_st018_master(reset_at);
+        self.catch_up_st018_master(edge);
+    }
+
+    /// Whether another board decodes the cartridge bus ahead of the plain ROM.
+    fn has_cartridge_overlay(&self) -> bool {
+        self.xband.is_some() || self.bsx.is_some() || self.sufami_turbo.is_some()
+    }
+
+    /// A CPU read in the upper half of a bank through the Satellaview or the
+    /// Sufami Turbo. Neither decodes by the clock. `None` leaves the read to
+    /// the full decode, which the XBAND always takes.
+    fn read_cartridge_overlay(&mut self, address: u32) -> Option<u8> {
+        if offset(address) < 0x8000 {
+            return None;
+        }
+        if let (Some(scalars), Some(bsx)) = (&mut self.state.bsx, &self.bsx) {
+            return bsx.read_cart(scalars, &self.cart, address);
+        }
+        self.sufami_turbo.as_ref()?.peek_cart(&self.cart, address)
     }
 
     fn next_master_event(&self, now: u64, target_master: u64, pal: bool) -> u64 {
@@ -405,6 +551,7 @@ impl Machine {
         let mut synced_h = h0;
         let mut t = now;
         let mut co_t = now;
+        let overlay = self.has_cartridge_overlay();
         let sync_at = |s: &mut super::machine::Scalars, synced_h: &mut u16, edge: u64| {
             let new_h = h0 + u16::try_from(edge - m0).unwrap_or(0) + 1;
             if new_h != *synced_h {
@@ -443,12 +590,21 @@ impl Machine {
                             .sa1
                             .as_ref()
                             .and_then(|sa1| sa1.host_read_plain_rom(&self.cart, pins.addr))
+                    } else if overlay {
+                        self.read_cartridge_overlay(pins.addr)
                     } else {
                         self.cart.read_plain_rom(pins.addr, self.state.gsu.as_ref())
                     };
                     if let Some(byte) = fast_rom {
                         pending.data = byte;
                         self.state.mdr = byte;
+                    } else if self.msu1.is_some()
+                        && system_bank(pins.addr)
+                        && offset(pins.addr) == 0x2001
+                    {
+                        // The host must have the byte before this edge begins.
+                        self.state.cycle = Some(pending);
+                        break;
                     } else {
                         if MODE == CO_SA1
                             && let (Some(sa1), Some(iram)) =
@@ -612,10 +768,10 @@ impl Machine {
         video: &mut DirectVideoSink<'_, '_>,
         pcm: &mut Vec<SnesSample>,
         pcm_stereo: &mut Vec<[i16; 2]>,
-    ) -> Time {
+    ) -> Result<Time, (Time, Msu1ReadError)> {
         let grid = self.board.clocks();
         let Some((target_master, target_apu)) = grid.frontiers(target) else {
-            return target;
+            return Ok(target);
         };
         let pal = self.board.pal();
         let mut bus = PlayBus {
@@ -623,6 +779,7 @@ impl Machine {
             audio: AudioClock::new(self.board),
             pal,
             clock_master: self.state.master,
+            msu1_sample: None,
             ppu_master: self.state.master,
             ppu_raster: self.state.raster.inner(),
             ppu_line_start: self.state.line_start,
@@ -630,20 +787,32 @@ impl Machine {
             pcm,
             pcm_stereo,
         };
+        bus.msu1_sample = bus.next_msu1_sample(self);
+        let mut fault = None;
         let mut wai_observed: Option<InterruptLines> = None;
         while self.state.master < target_master {
             let now = self.state.master;
+            if self.msu1.is_some()
+                && let Err(found) = bus.sync_msu1(self, now)
+            {
+                fault = Some(found);
+                break;
+            }
+            let stop = bus
+                .msu1_sample
+                .map_or(target_master, |msu1| msu1.master.min(target_master));
             if self.state.reset == Some(now) {
                 bus.catch_up_ppu(self, now);
                 let tied = bus.catch_up_apu_strict_before_master(self, now);
-                self.catch_up_chips_before_reset(now);
+                self.catch_up_chips_before(now);
                 bus.catch_up_clock(self, now + 1);
                 let at = Time::snes_master(now);
-                bus.audio
-                    .publish(&mut self.state.mixer, at, true, &mut |sample| {
-                        bus.pcm.push(sample);
-                        bus.pcm_stereo.push(sample.stereo);
-                    });
+                bus.audio.publish(
+                    &mut self.state.mixer,
+                    at,
+                    true,
+                    &mut output(bus.pcm, bus.pcm_stereo, &mut self.state.msu1),
+                );
                 self.apu.reset(&mut self.state.apu_phase, self.state.apu);
                 bus.audio.change(&mut self.state.mixer, at, [0; 2]);
                 let tied_edge = if tied {
@@ -671,12 +840,12 @@ impl Machine {
                 && self.state.dma.mask == 0
                 && now >= self.state.startup
                 && self.state.cycle.is_some()
-                && self.run_cpu_segment(now, target_master, pal, &mut bus)
+                && self.run_cpu_segment(now, stop, pal, &mut bus)
             {
                 wai_observed = None;
                 continue;
             }
-            if self.try_skip_master(now, target_master, pal, wai_observed) > 0 {
+            if self.try_skip_master(now, stop, pal, wai_observed) > 0 {
                 continue;
             }
             wai_observed = None;
@@ -810,18 +979,34 @@ impl Machine {
             }
             self.state.master += 1;
         }
-        bus.catch_up_clock(self, target_master);
-        self.catch_up_nec(target);
-        self.catch_up_cx4(target);
-        self.catch_up_st018_master(target_master);
-        bus.catch_up_apu_to(self, target_apu);
-        bus.catch_up_ppu(self, target_master);
+        if fault.is_none() {
+            fault = bus.catch_up_msu1(self, target).err();
+        }
+        let cut = fault.as_ref().map_or(target, |fault| fault.cut);
+        let (end_master, end_apu) = grid.frontiers(cut).unwrap_or((target_master, target_apu));
+        let settled = fault.as_ref().is_none_or(|fault| fault.settled);
+        bus.catch_up_clock(self, end_master);
+        bus.catch_up_apu_to(self, end_apu);
+        if settled {
+            self.catch_up_nec(cut);
+            self.catch_up_cx4(cut);
+            self.catch_up_st018_master(end_master);
+        } else {
+            self.catch_up_chips_before(end_master);
+        }
+        bus.catch_up_ppu(self, end_master);
         bus.video.flush();
-        bus.audio
-            .publish(&mut self.state.mixer, target, false, &mut |sample| {
-                bus.pcm.push(sample);
-                bus.pcm_stereo.push(sample.stereo);
-            });
-        target
+        if settled {
+            bus.audio.publish(
+                &mut self.state.mixer,
+                cut,
+                false,
+                &mut output(bus.pcm, bus.pcm_stereo, &mut self.state.msu1),
+            );
+        }
+        match fault {
+            None => Ok(cut),
+            Some(fault) => Err((cut, fault.error)),
+        }
     }
 }

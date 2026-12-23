@@ -303,13 +303,21 @@ fn compare(case: &str, events: &[Event], trace: &str, expected: [u64; 5]) {
             assert_eq!(first, [15_151_400, 15_151_416]);
         }
         "hold" => {
-            assert!(
-                events
-                    .iter()
-                    .filter(|e| e.who == "offer" && e.at < poll)
-                    .count()
-                    > 200
+            // Recording starts at Main's command. The VDP DMA starts after
+            // it and holds Main until the first poll, so the offers listed
+            // here end with the hold.
+            let held: Vec<_> = events
+                .iter()
+                .filter(|e| e.who == "offer" && e.at < poll)
+                .map(|e| e.at)
+                .collect();
+            std::eprintln!(
+                "hold: {} offers before the first poll at {poll}, {:?} to {:?}",
+                held.len(),
+                held.first(),
+                held.last()
             );
+            assert!(held.len() > 200);
             assert!(publish * 567 < poll * 176);
         }
         _ => {
@@ -377,6 +385,77 @@ fn same_line_differential() {
     ]
     .map(|(case, expected)| (case, Some(run_case(case, expected))));
     assert_eq!(deltas, ACCEPT_DELTAS);
+}
+
+/// One Tower raster line in MD edges (`line` puts its command on a multiple).
+const LINE: u64 = 10_260;
+/// Fixed cuts of the fixture-only variant: a save point before Main's
+/// command at 48,777,120, then equal steps until the disc reports its result.
+const FIXED_SAVE: u64 = 4_678 * LINE;
+const FIXED_STEP: u64 = 25 * LINE;
+const FIXED_LIMIT: u64 = 56_000_000;
+
+// The attribution and hooks on/off checks of `run_case` on the `same` disc,
+// on fixed cuts. It needs the built fixtures and no interpreter capture.
+#[test]
+#[ignore = "build testroms/32xcd"]
+fn same_line_fixture_only() {
+    let mut power = fixture::disc_fixture(
+        "same/pure-disc.bin",
+        ["doubles/sh-master.bin", "doubles/sh-slave.bin"],
+    );
+    power.profile = Profile::Play;
+    let mut system = build(power).unwrap();
+    let mut recovery = system.slot();
+    let mut before = system.slot();
+    let mut hash = system.hash_tools();
+    let totals = core::array::from_fn(|_| Cell::new(0));
+    let save = Time::md(FIXED_SAVE);
+    assert_eq!(
+        system.run_until(&mut ProfiledPlay(Work(&totals)), save, &mut recovery),
+        RunOutcome::Reached(save)
+    );
+    assert_ne!(&system.machine.sys.md.work_ram()[..4], b"PASS");
+    system.save(&mut before).unwrap();
+    let mut cuts = Vec::new();
+    let mut edge = FIXED_SAVE;
+    while &system.machine.sys.md.work_ram()[..4] != b"PASS" {
+        edge += FIXED_STEP;
+        assert!(edge < FIXED_LIMIT, "no result by the last fixed cut");
+        let at = Time::md(edge);
+        assert_eq!(
+            system.run_until(&mut ProfiledPlay(Work(&totals)), at, &mut recovery),
+            RunOutcome::Reached(at)
+        );
+        assert_ne!(&system.machine.sys.md.work_ram()[..4], b"FAIL");
+        cuts.push(at);
+    }
+    let counts = [
+        Stage::ShMaster,
+        Stage::ShSlave,
+        Stage::Sub68000,
+        Stage::CdDrive,
+        Stage::XDevices,
+    ]
+    .map(|s| totals[s as usize].get());
+    std::eprintln!("fixture-only work {counts:?} after {} cuts", cuts.len());
+    assert!(counts.iter().all(|n| *n > 0));
+    // Per-turn counting assumes no turn was rolled back by a recovery rewind.
+    assert_eq!(counts[..2], system.sh_retirements());
+
+    // The same cuts with the hooks off reach the same state.
+    let expected_hash = system.state_hash(&mut hash.0, &mut hash.1).unwrap();
+    system.load(&mut before).unwrap();
+    for at in cuts {
+        assert_eq!(
+            system.run_until(&mut Play, at, &mut recovery),
+            RunOutcome::Reached(at)
+        );
+    }
+    assert_eq!(
+        system.state_hash(&mut hash.0, &mut hash.1).unwrap(),
+        expected_hash
+    );
 }
 
 /// Runs one case and returns its [`accept_delta`].

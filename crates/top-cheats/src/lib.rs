@@ -443,6 +443,30 @@ pub enum Patch {
     RamWord { address: u32, value: u16 },
 }
 
+/// The notation of the active-entry list (ADR-0042 §2.4): `rom:` or `ram:`,
+/// the address, and the value in as many digits as it has. A byte the
+/// cartridge must drive first stands before the value and a `?`. Movies keep
+/// this text, so it never changes.
+impl fmt::Display for Patch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::RomWord { address, value } => write!(f, "rom:{address:06X}:{value:04X}"),
+            Self::RomByte {
+                address,
+                value,
+                compare: None,
+            } => write!(f, "rom:{address:06X}:{value:02X}"),
+            Self::RomByte {
+                address,
+                value,
+                compare: Some(compare),
+            } => write!(f, "rom:{address:06X}:{compare:02X}?{value:02X}"),
+            Self::RamByte { address, value } => write!(f, "ram:{address:06X}:{value:02X}"),
+            Self::RamWord { address, value } => write!(f, "ram:{address:06X}:{value:04X}"),
+        }
+    }
+}
+
 /// Why a code could not be decoded. Messages are written for display
 /// beside the code entry field.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1419,6 +1443,24 @@ impl Patches {
             }
         }
         set
+    }
+
+    /// Every patch: ROM words, ROM bytes, then RAM, each kind in list order.
+    /// [`Self::from_patches`] builds the same set from it.
+    pub fn patches(&self) -> impl Iterator<Item = Patch> + '_ {
+        let words = self
+            .rom_words
+            .iter()
+            .map(|&(address, value)| Patch::RomWord { address, value });
+        let bytes = self
+            .rom_bytes
+            .iter()
+            .map(|&(address, value, compare)| Patch::RomByte {
+                address,
+                value,
+                compare,
+            });
+        words.chain(bytes).chain(self.ram.iter().copied())
     }
 
     /// True when nothing is enabled. The hot paths test this first and

@@ -692,6 +692,7 @@ impl ProfileState {
                     functions,
                     resets: 0,
                     loss: self.loss.clone(),
+                    ..ProfileCpu::default()
                 },
             )],
         }
