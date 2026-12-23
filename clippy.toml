@@ -4,6 +4,7 @@ doc-valid-idents = [
     "..",
     "AtariAge",
     "BankSet",
+    "BlastEm",
     "CodeBreaker",
     "ComLynx",
     "GameShark",

@@ -118,7 +118,7 @@ impl Cpu {
                 self.s.clocks = 0;
                 self.execute();
             }
-            self.s.frame = Frame::default();
+            self.s.frame = Frame::EMPTY;
             self.s.phase = Phase::Boundary;
             run.retired += 1;
         }
