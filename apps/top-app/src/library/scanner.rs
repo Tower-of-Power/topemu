@@ -716,7 +716,7 @@ fn is_candidate(path: &Path) -> bool {
     ![
         "png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "avif", "tif", "tiff", "ico", "ppm",
         "jfif", "heic", "txt", "md5", "sha1", "pdf", "nfo", "html", "flac", "wav", "mp3", "ogg",
-        "m4a", "aac", "ips", "bps", "ups", "xdelta",
+        "m4a", "aac", "ips", "bps", "ups", "xdelta", "xdelta3", "vcdiff",
     ]
     .iter()
     .any(|ext| extension(path, ext))
