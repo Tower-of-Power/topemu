@@ -82,7 +82,7 @@ fn serves_both_processors_in_the_order_of_gdb() {
         "a write watch reports everything"
     );
     assert_eq!(reply(&mut handler, &mut session, "Z3,6000000,4"), "OK");
-    assert!(handler.take_note().unwrap().starts_with('O'));
+    assert_eq!(handler.take_note(), None, "a read watch does too");
     assert!(
         session
             .rules()
