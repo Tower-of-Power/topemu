@@ -1294,6 +1294,7 @@ mod sachen;
 mod sunsoft3;
 mod txc;
 mod vrc3;
+mod waixing;
 mod x1_017;
 
 use irq::Irq;
@@ -1463,6 +1464,7 @@ impl Registers {
             }
             552 => self.valid_x1_017(),
             137..=139 | 141 | 150 | 243 => self.valid_sachen(),
+            162 | 163 | 178 | 551 => self.valid_waixing(mapper),
             87 => simple && bank == 0 && self.chr[0] <= 3,
             88 | 154 => {
                 simple
@@ -1881,6 +1883,11 @@ impl Tier2Board {
                 [swap, false, !swap, true]
             }
             74 | 114 | 115 | 189 | 192 => self.mmc3_clone_prg_fixed(),
+            162 | 163 => [false, false, false, false],
+            178 | 551 => {
+                let fixed = regs.mode >> 1 == 1;
+                [false, false, fixed, fixed]
+            }
             37 | 47 => {
                 let swap = (self.state.mmc3.select & 0x40) != 0;
                 [swap, false, !swap, true]
@@ -1951,12 +1958,17 @@ impl Tier2Board {
             73 => true,
             80 | 207 => addr >= 0x7f00 && control == 0xa3,
             552 => self.x1_017_ram_enabled(addr),
+            162 | 163 | 178 | 551 => true,
             118 => self.state.mmc3.tier2_ram_enabled(write),
             74 | 192 => self.state.mmc3.tier2_ram_enabled(write),
             210 => !write || control != 0,
             _ => false,
         };
-        enabled.then(|| usize::from(addr - 0x6000) % self.config.prg_ram)
+        let bank = match self.config.mapper {
+            178 => usize::from(self.state.regs.select),
+            _ => 0,
+        };
+        enabled.then(|| (bank * 8 * KIB + usize::from(addr - 0x6000)) % self.config.prg_ram)
     }
 
     fn nametable_offset(&self, addr: u16) -> usize {
@@ -1989,6 +2001,7 @@ impl Tier2Board {
             80 | 207 => paired_chr_bank(regs.chr, slot),
             552 => self.x1_017_chr_bank(slot),
             137..=139 | 141 | 150 | 243 => self.sachen_chr_bank(slot),
+            162 | 163 => self.waixing_chr_bank(slot),
             64 => self.rambo_chr_bank(slot),
             105 => slot,
             68 => usize::from(regs.chr[slot / 2]) * 2 + slot % 2,
@@ -2050,6 +2063,7 @@ impl Tier2Board {
             74 | 114 | 115 | 189 | 192 => KIB,
             76 => 2 * KIB,
             552 => KIB,
+            162 | 163 => 4 * KIB,
             137 => KIB,
             138 | 139 | 141 => 2 * KIB,
             68 => 2 * KIB,
@@ -2107,6 +2121,7 @@ impl NesBoardTrait for Tier2Board {
             18 | 32 | 33 | 48 | 65 | 68 | 75 | 80 | 207 => self.write_licensed(addr, value),
             552 => self.write_x1_017(addr, value),
             137..=139 | 141 | 150 | 243 => self.write_sachen(addr, value),
+            162 | 163 | 178 | 551 => self.write_waixing(addr, value),
             67 => self.write_sunsoft3(addr, value),
             73 => self.write_vrc3(addr, value),
             64 | 88 | 118 | 119 | 154 | 210 => self.write_namco_tengen(addr, value),
@@ -2142,6 +2157,7 @@ impl NesBoardTrait for Tier2Board {
                 .state
                 .mmc3
                 .observe_a12(mmc3_clones::revision(self.config.mapper), addr14),
+            162 | 163 => self.observe_waixing(addr14),
             _ => {}
         }
     }
@@ -2176,6 +2192,9 @@ impl NesBoardTrait for Tier2Board {
         if self.config.mapper == 105 {
             self.state.regs.outer = 0;
         }
+        if matches!(self.config.mapper, 162 | 163) {
+            self.reset_waixing();
+        }
     }
 
     fn prg_rom_len(&self) -> usize {
@@ -2198,6 +2217,9 @@ impl NesBoardTrait for Tier2Board {
             && let Some(value) = self.sachen_read(addr)
         {
             return CpuReadResult::Partial { value, mask: 7 };
+        }
+        if let Some(value) = self.waixing_feedback(addr) {
+            return CpuReadResult::Partial { value, mask: 4 };
         }
         if self.reads_solder_pads(addr) {
             return CpuReadResult::Partial { value: 0, mask: 7 };

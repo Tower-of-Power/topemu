@@ -3028,3 +3028,183 @@ fn rejects_tier2_memory_and_submapper_mismatches() {
         })
     ));
 }
+
+board_case!(
+    mapper_162_modes_and_pattern_switch,
+    (162, 0, 128, 0, 0x70, 7),
+    |cart| {
+        // 32 KiB bank 2 after power-on.
+        assert_prg(cart, 0x8001, 8);
+        write(cart, 0x5000, 0x0d);
+        write(cart, 0x52ff, 0x01);
+        // (mode, $5100, 32 KiB bank): $5000 gives A18-A15 = 1101.
+        for (mode, alternative, bank) in [
+            (0, 0, 0x1e),
+            (0, 2, 0x1f),
+            (1, 0, 0x1f),
+            (4, 0, 0x1c),
+            (4, 2, 0x1d),
+            (5, 0, 0x1d),
+            (7, 0, 0x1d),
+        ] {
+            write(cart, 0x5300, mode);
+            write(cart, 0x5100, alternative);
+            assert_prg(cart, 0x8001, bank * 4);
+            assert_prg(cart, 0xe001, bank * 4 + 3);
+        }
+        assert_eq!(cart.peek_cpu(0x5100, 0), CpuReadResult::OpenBus);
+
+        let mut ciram = CIRAM;
+        write(cart, 0x5000, 0);
+        cart.write_ppu(0x0010, 0x11, &mut ciram, 0);
+        cart.write_ppu(0x1010, 0x22, &mut ciram, 0);
+        // PPU A9 is taken when A13 rises, and later addresses do not matter.
+        cart.observe_ppu_addr(0x0000, 0);
+        cart.observe_ppu_addr(0x2200, 0);
+        cart.observe_ppu_addr(0x2000, 0);
+        assert_eq!(cart.peek_ppu(0x0010, &CIRAM), 0x11);
+        write(cart, 0x5000, 0x80);
+        assert_eq!(cart.peek_ppu(0x0010, &CIRAM), 0x22);
+        assert_eq!(cart.peek_ppu(0x1010, &CIRAM), 0x22);
+        cart.observe_ppu_addr(0x0010, 0);
+        assert_eq!(cart.peek_ppu(0x0010, &CIRAM), 0x22);
+        cart.observe_ppu_addr(0x2de0, 0);
+        assert_eq!(cart.peek_ppu(0x1010, &CIRAM), 0x11);
+        write(cart, 0x7000, 0x5a);
+        cart.reset_m2_only();
+        assert_prg(cart, 0x8001, 8);
+        assert_eq!(cart.peek_ppu(0x1010, &CIRAM), 0x22);
+        assert_eq!(cart.peek_cpu(0x7000, 0), CpuReadResult::Driven(0x5a));
+    }
+);
+
+board_case!(
+    mapper_163_mode_swap_and_feedback,
+    (163, 0, 128, 0, 0x70, 7),
+    |cart| {
+        let feedback = |cart: &NesBoard, addr| cart.peek_cpu(addr, 0);
+        let bit = |value| CpuReadResult::Partial { value, mask: 4 };
+        assert_prg(cart, 0x8001, 12);
+        write(cart, 0x5000, 0x09);
+        assert_prg(cart, 0x8001, 11 * 4);
+        write(cart, 0x5300, 4);
+        assert_prg(cart, 0x8001, 9 * 4);
+        write(cart, 0x5200, 1);
+        assert_prg(cart, 0x8001, 25 * 4);
+        // Bit 0 of the mode swaps later writes, not the stored values.
+        write(cart, 0x5300, 5);
+        assert_prg(cart, 0x8001, 25 * 4);
+        write(cart, 0x5000, 0x09);
+        assert_prg(cart, 0x8001, 26 * 4);
+
+        assert_eq!(feedback(cart, 0x5500), bit(4));
+        write(cart, 0x5100, 4);
+        assert_eq!(feedback(cart, 0x5500), bit(0));
+        assert_eq!(feedback(cart, 0x5101), bit(0));
+        assert_eq!(feedback(cart, 0x5000), CpuReadResult::OpenBus);
+        // The enable bit of a flip is swapped too.
+        write(cart, 0x5101, 1);
+        assert_eq!(feedback(cart, 0x5500), bit(0));
+        write(cart, 0x5101, 2);
+        assert_eq!(feedback(cart, 0x5500), bit(4));
+        write(cart, 0x5300, 4);
+        write(cart, 0x5101, 1);
+        assert_eq!(feedback(cart, 0x5500), bit(0));
+        cart.reset_m2_only();
+        assert_eq!(feedback(cart, 0x5500), bit(4));
+        assert_prg(cart, 0x8001, 12);
+    }
+);
+
+board_case!(
+    mapper_163_joined_high_address_lines,
+    (163, 0, 64, 0, 0x70, 7),
+    |cart| {
+        write(cart, 0x5300, 4);
+        for high in [1, 2, 3] {
+            write(cart, 0x5200, high);
+            assert_prg(cart, 0x8001, 64);
+        }
+        write(cart, 0x5200, 0);
+        assert_prg(cart, 0x8001, 0);
+    }
+);
+
+board_case!(
+    mapper_178_prg_modes_and_ram_banks,
+    (178, 0, 64, 0, 0x90, 7),
+    |cart| {
+        // Outer bank 5, inner bank 3: 16 KiB bank 43.
+        write(cart, 0x4802, 5);
+        write(cart, 0x4801, 3);
+        for (mode, low, high) in [(0, 42, 43), (2, 43, 47), (4, 43, 43), (6, 43, 47)] {
+            write(cart, 0x4800, mode);
+            assert_prg(cart, 0x8001, low * 2);
+            assert_prg(cart, 0xe001, high * 2 + 1);
+        }
+        write(cart, 0x4801, 2);
+        assert_prg(cart, 0xc001, 46 * 2);
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
+        write(cart, 0x4800, 1);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        for bank in 0..4u8 {
+            write(cart, 0x4803, bank);
+            write(cart, 0x6001, 0x40 + bank);
+        }
+        write(cart, 0x4803, 6);
+        assert_eq!(cart.peek_cpu(0x6001, 0), CpuReadResult::Driven(0x42));
+        write(cart, 0x4804, 0xff);
+        assert_prg(cart, 0x8001, 42 * 2);
+    }
+);
+
+board_case!(
+    mapper_551_chr_rom_and_fixed_mirroring,
+    (551, 0, 32, 16, 7, 0),
+    |cart| {
+        write(cart, 0x4803, 0x1b);
+        assert_eq!(cart.peek_ppu(0x0400, &CIRAM), 11 * 8 + 1);
+        write(cart, 0x4800, 3);
+        write(cart, 0x4801, 4);
+        write(cart, 0x4802, 1);
+        assert_prg(cart, 0x8001, 12 * 2);
+        assert_prg(cart, 0xc001, 15 * 2);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        write(cart, 0x4800, 2);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        write(cart, 0x7fff, 0x5a);
+        assert_eq!(cart.peek_cpu(0x7fff, 0), CpuReadResult::Driven(0x5a));
+    }
+);
+
+#[test]
+fn waixing_boards_legacy_memory() {
+    use top_cart::nes::{
+        container::HardwareFields,
+        loader::{Load, load},
+    };
+
+    for (mapper, bytes) in [(162, 8192), (163, 8192), (178, 32768)] {
+        for battery in [false, true] {
+            let mut rom = Image {
+                mapper,
+                submapper: 0,
+                prg_16k: 32,
+                chr_8k: 0,
+                prg_memory: 0,
+                chr_ram: 0,
+            }
+            .bytes();
+            rom[6] |= u8::from(battery) * 2;
+            rom[7] &= !8;
+            rom[8..16].fill(0);
+            let Load::Cartridge(cart) = load(&rom, &HardwareFields::default()).unwrap() else {
+                panic!("expected iNES cartridge");
+            };
+            let expected = if battery { (0, bytes) } else { (bytes, 0) };
+            assert_eq!(cart.board.prg_ram_bytes.value, expected.0);
+            assert_eq!(cart.board.prg_nvram_bytes.value, expected.1);
+            assert!(cart.to_tier2().is_ok());
+        }
+    }
+}
