@@ -22,7 +22,8 @@ const MAX_FRAMES: u64 = 1_000_000;
 #[derive(Default)]
 struct Outcome {
     frames: u64,
-    /// The breakpoint, watchpoint or machine event that ended the run.
+    /// The breakpoint, watchpoint, machine event or failed condition that ended
+    /// the run.
     halt: Option<Value>,
     step: StepEnd,
     log_limit: bool,
@@ -78,12 +79,19 @@ impl Session {
             let Some(reason) = self.machine.run_field()? else {
                 outcome.frames += 1;
                 self.frame += 1;
+                outcome.halt = self.condition_fault()?;
+                if outcome.halt.is_some() {
+                    break;
+                }
                 continue;
             };
             self.stop(&reason, step, &mut outcome);
             if reason.field_finalized {
                 outcome.frames += 1;
                 self.frame += 1;
+                if outcome.halt.is_none() {
+                    outcome.halt = self.condition_fault()?;
+                }
             }
             if step.is_some() && outcome.step == StepEnd::Pending && !reason.step_pending {
                 outcome.step = StepEnd::Lost;

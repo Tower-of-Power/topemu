@@ -5,19 +5,19 @@
 //! continues by itself when the point only logs or still skips hits, so
 //! logging works the same on systems whose rules can only stop.
 
-use std::ops::RangeInclusive;
+use std::{collections::BTreeMap, ops::RangeInclusive};
 
 use serde_json::{Value, json};
 use top_host_api::{
     AccessFilter, AccessKind, AccessPhase, AccessSpace, DebugError, GBA_ARM_BUS, GbaWatch, Probe,
-    Rule, RuleAction, RuleId, RuleOptions, RuleSelector, RuleTrigger,
+    Rule, RuleAction, RuleHitCategory, RuleId, RuleOptions, RuleSelector, RuleTrigger,
 };
 
 use crate::{
     Result, Server, ToolError,
     args::Args,
     catalog::{self, Cpu},
-    server::Output,
+    server::{Output, Session},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,6 +42,106 @@ pub(crate) struct Point {
     pub skip: u64,
     pub log: bool,
     pub hits: u64,
+    /// A run already ended to say that the condition could not be read.
+    pub fault_reported: bool,
+}
+
+/// A condition the session could not evaluate. The session records it on the
+/// rule and lets the machine run on, so nothing stops by itself.
+struct ConditionFault {
+    offset: usize,
+    reason: &'static str,
+    /// Clock edge of the attempt, when the session still holds its record.
+    edge: Option<u64>,
+    /// The session switched the rule off.
+    disabled: bool,
+}
+
+impl ConditionFault {
+    fn text(&self) -> String {
+        let mut text = format!(
+            "The condition could not be evaluated at character {}: {}.",
+            self.offset, self.reason
+        );
+        if self.disabled {
+            text.push_str(" The debugger switched this point off. Create it again with another condition, or without one.");
+        }
+        text
+    }
+}
+
+fn condition_faults(probe: &dyn Probe, rules: &[RuleId]) -> BTreeMap<RuleId, ConditionFault> {
+    rules
+        .iter()
+        .filter_map(|&id| {
+            let status = probe
+                .rule_status(id)
+                .filter(|status| status.unavailable != 0)?;
+            let mut fault = ConditionFault {
+                offset: 0,
+                reason: "operand unavailable",
+                edge: None,
+                disabled: status.disabled,
+            };
+            // A rule that stays on can match again, so its last record may be
+            // a normal hit.
+            let record = status.last.into_iter().chain(
+                probe
+                    .rule_hits()
+                    .into_iter()
+                    .rev()
+                    .filter(|hit| hit.rule_id == id),
+            );
+            for hit in record {
+                if let RuleHitCategory::Unavailable { offset, reason } = hit.category {
+                    fault.offset = offset;
+                    fault.reason = reason;
+                    fault.edge = Some(hit.at.edge);
+                    break;
+                }
+            }
+            Some((id, fault))
+        })
+        .collect()
+}
+
+impl Session {
+    /// The first point whose condition could not be evaluated, in the shape of
+    /// a stop. Each point is returned once, until its rule starts afresh.
+    pub(crate) fn condition_fault(&mut self) -> Result<Option<Value>> {
+        let rules: Vec<RuleId> = self
+            .points
+            .iter()
+            .filter(|point| point.condition.is_some())
+            .flat_map(|point| point.rules.iter().copied())
+            .collect();
+        if rules.is_empty() {
+            return Ok(None);
+        }
+        let faults = self.probe(move |probe| Ok(condition_faults(probe, &rules)))?;
+        let mut report = None;
+        for point in &mut self.points {
+            let Some(fault) = point.rules.iter().find_map(|id| faults.get(id)) else {
+                point.fault_reported = false;
+                continue;
+            };
+            if point.fault_reported || report.is_some() {
+                continue;
+            }
+            point.fault_reported = true;
+            report = Some(json!({
+                "hit": false,
+                "handle": point.handle,
+                "name": point.name,
+                "cpu": point.cpu.id,
+                "condition": point.condition,
+                "error": fault.text(),
+                "frame": self.frame,
+                "masterClock": fault.edge,
+            }));
+        }
+        Ok(report)
+    }
 }
 
 pub(crate) const fn access_name(kind: AccessKind) -> &'static str {
@@ -328,6 +428,7 @@ fn create(server: &mut Server, args: &Args, defaults: &Defaults) -> Result<Outpu
         skip: args.int("break_after_hits").unwrap_or(0),
         log,
         hits: 0,
+        fault_reported: false,
     };
     let description = point.describe();
     session.points.push(point);
@@ -376,12 +477,13 @@ fn list(server: &mut Server, args: &Args, group: Group) -> Result<Vec<Value>> {
     if session.points.is_empty() {
         return Ok(Vec::new());
     }
-    let (cpu, armed) = session.probe(move |probe| {
+    let (cpu, armed, faults) = session.probe(move |probe| {
         let cpu = want
             .map(|want| catalog::find_cpu(probe, Some(&want)))
             .transpose()?;
         let armed: Vec<RuleId> = probe.rules().into_iter().map(|(id, _)| id).collect();
-        Ok((cpu, armed))
+        let faults = condition_faults(probe, &armed);
+        Ok((cpu, armed, faults))
     })?;
     Ok(session
         .points
@@ -390,7 +492,11 @@ fn list(server: &mut Server, args: &Args, group: Group) -> Result<Vec<Value>> {
         .filter(|point| cpu.as_ref().is_none_or(|cpu| cpu.id == point.cpu.id))
         .map(|point| {
             let mut value = point.describe();
-            value["armed"] = point.rules.iter().all(|id| armed.contains(id)).into();
+            let fault = point.rules.iter().find_map(|id| faults.get(id));
+            value["armed"] = (point.rules.iter().all(|id| armed.contains(id))
+                && fault.is_none_or(|fault| !fault.disabled))
+            .into();
+            value["condition_error"] = fault.map(ConditionFault::text).into();
             value
         })
         .collect())
