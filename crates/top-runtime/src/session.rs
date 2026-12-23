@@ -107,7 +107,6 @@ runtime_rewind!(
     top_session::PcfxSession::integrity_mode
 );
 runtime_rewind!(DebugSession, DebugSession::integrity_mode);
-runtime_rewind!(GgPairSession, GgPairSession::integrity_mode);
 runtime_rewind!(
     top_session::SmsSession,
     top_session::SmsSession::integrity_mode
@@ -1909,14 +1908,6 @@ impl RuntimeSession for LinkedGgSession {
 
     fn ticks_per_second(&self) -> NonZeroU64 {
         self.pair.ticks_per_second()
-    }
-
-    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
-        Some(&mut self.pair)
-    }
-
-    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
-        self.pair.retained_picture()
     }
 
     fn slot_ready(&self) -> bool {

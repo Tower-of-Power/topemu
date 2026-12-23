@@ -97,12 +97,6 @@ impl PairPresentation {
         self.prefix.is_some()
     }
 
-    /// Show the picture of a cut that a rewind went back to.
-    pub(crate) fn restore(&mut self, pixels: &[u8], info: top_host_api::FieldInfo) {
-        self.composite.restore(pixels);
-        self.info = Some(info);
-    }
-
     pub(crate) fn copy_picture_from(&mut self, other: &Self) {
         self.composite.copy_picture_from(&other.composite);
     }
@@ -233,7 +227,8 @@ impl GgPairSession {
         self.gate.check_entry(self.cut().edge)?;
         self.gate.enter(claim);
         self.prediction = None;
-        self.disable_rewind();
+        self.clear_rewind();
+        self.states.rewind = None;
         Ok(())
     }
 
