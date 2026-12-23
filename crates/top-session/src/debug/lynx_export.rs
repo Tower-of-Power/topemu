@@ -2,7 +2,11 @@
 //! Mount-time container bytes and read-only glue for Lynx CDL export.
 
 use alloc::{boxed::Box, string::String, vec::Vec};
-use top_core::{System, cartridge::lynx::Resolved, lynx::Lynx};
+use top_core::{
+    System,
+    cartridge::lynx::Resolved,
+    lynx::{Lynx, LynxDebugExt},
+};
 use top_host_api::{CdlFlags, DebugError, lynx as api};
 use top_probe::{
     lynx_export::{export_bll, export_cartridge},
