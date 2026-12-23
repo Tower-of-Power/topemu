@@ -2,9 +2,10 @@
 use super::{LISTING_ROWS, memory, memory_bounds, parse_address};
 use std::collections::HashMap;
 use top_host_api::{
-    AddressSpace, DebugCpu, DebugError, FieldInfo, LastWriter, ListingLine, Location, MdProbeExt,
-    NgpBiosLogView, NgpHardwareView, NgpProbeExt, NgpProfilerView, Probe, Register, RegisterFlag,
-    Rule, RuleId, RuleSelector, SourceId, SourceView, StepUnit, Time, TraceCpuMask, WriterOrigin,
+    AddressSpace, DebugCpu, DebugError, FieldInfo, GuestFaultsView, LastWriter, ListingLine,
+    Location, MdProbeExt, NgpBiosLogView, NgpHardwareView, NgpProbeExt, NgpProfilerView, Probe,
+    Register, RegisterFlag, Rule, RuleId, RuleSelector, SourceId, SourceView, StepUnit, Time,
+    TraceCpuMask, WriterOrigin,
 };
 
 /// An owned request for the debugger's visible data. Capture it on the core
@@ -693,6 +694,18 @@ impl NgpProbeExt for View {
         Err(DebugError::Unsupported)
     }
     fn clear_ngp_bios_log(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    fn ngp_faults_tracking(&self) -> Option<bool> {
+        None
+    }
+    fn set_ngp_faults(&mut self, _: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    fn ngp_faults_view(&self) -> Result<GuestFaultsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    fn clear_ngp_faults(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 }
