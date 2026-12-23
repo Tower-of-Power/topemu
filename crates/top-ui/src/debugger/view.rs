@@ -21,8 +21,9 @@ pub struct ViewRequest {
     pub(super) vdp: Option<crate::vdp::Capture>,
     pub(super) windows: Vec<Option<memory::Request>>,
     pub(super) console: bool,
-    /// The storage, address and length of each RAM watch on screen.
-    pub(super) watches: Vec<(AddressSpace, u64, usize)>,
+    /// The storage, address and length of each RAM watch, while the list is
+    /// on screen.
+    pub(super) watches: Option<Vec<(AddressSpace, u64, usize)>>,
 }
 
 impl ViewRequest {
@@ -134,7 +135,7 @@ impl ViewRequest {
             vdp: Some(capture),
             windows: Vec::new(),
             console: false,
-            watches: Vec::new(),
+            watches: None,
         }
     }
     #[must_use]
@@ -151,7 +152,7 @@ impl ViewRequest {
         }
         let console = self.console.then(|| probe.kdebug_console()).flatten();
         let pce_print_address = probe.pce_print_address();
-        if !self.cpus && self.windows.is_empty() {
+        if !self.cpus && self.windows.is_empty() && self.watches.is_none() {
             return View {
                 console,
                 pce_print_address,
@@ -169,7 +170,7 @@ impl ViewRequest {
             .filter_map(|cpu| Some((cpu.source, probe.io_space(cpu.source)?)))
             .collect();
         let mut memory = memory::Bytes::new();
-        for (space, start, len) in self.watches {
+        for (space, start, len) in self.watches.into_iter().flatten() {
             let mut bytes = vec![0; len];
             if probe.peek(space, start, &mut bytes).is_ok() {
                 memory.extend((start..).zip(bytes).map(|(at, byte)| ((space, at), byte)));

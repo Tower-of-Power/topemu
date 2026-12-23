@@ -14,7 +14,7 @@ use std::{
 use top_runtime::atomic_replace;
 use top_ui::shell::SlotNumber;
 
-use super::Desktop;
+use super::{Desktop, input};
 
 /// A list of 64 full rows is far below this.
 const MAX_FILE: u64 = 64 * 1024;
@@ -45,7 +45,7 @@ fn write(path: &Path, text: &str) -> io::Result<()> {
     }
 }
 
-impl Desktop {
+impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     fn watch_file(&self) -> Option<PathBuf> {
         let first = SlotNumber::new(1)?;
         file(&self.game.as_ref()?.slot_path(first))

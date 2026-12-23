@@ -168,6 +168,10 @@ impl Tier2Board {
             92 => (if upper { bank } else { 0 }, prg16),
             36 | 132 | 136 | 147 => (bank, 32 * KIB),
             172 | 173 => (0, 32 * KIB),
+            38 | 41 | 107 | 133 | 143 | 144 | 145 | 149 => (bank, 32 * KIB),
+            81 => (if upper { len / prg16 - 1 } else { bank }, prg16),
+            190 => (if upper { 0 } else { bank }, prg16),
+            228 | 246 => return self.unlicensed_prg_offset(addr),
             83 | 264 => return Some(self.yoko_prg_offset(addr)),
             13 => (0, 32 * KIB),
             89 => (if upper { len / prg16 - 1 } else { bank }, prg16),
@@ -177,6 +181,7 @@ impl Tier2Board {
             177 | 240 | 241 => (bank, 32 * KIB),
             227 | 242 => return Some(self.address_latch_prg_offset(addr)),
             176 => return Some(self.prg_offset_8025(addr)),
+            91 | 156 | 518 => return Some(self.small_asic_prg_offset(addr)),
             _ => (self.prg_8k_bank(usize::from((addr >> 13) & 3)), 8 * KIB),
         };
         Some((bank * bytes + (usize::from(addr) & (bytes - 1))) % len)
@@ -196,6 +201,7 @@ impl Tier2Board {
             32 if regs.mode != 0 && slot == 0 => count - 2,
             32 | 33 | 48 | 88 | 154 if slot == 2 => count - 2,
             76 if slot == 2 => count - 2,
+            193 if slot != 0 => count - 4 + slot,
             95 if slot == 2 => count - 2,
             112 if slot == 2 => count - 2,
             _ if slot == 3 => count - 1,

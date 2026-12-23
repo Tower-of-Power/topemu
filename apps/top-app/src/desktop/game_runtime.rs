@@ -65,6 +65,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.debugger.clear_tools();
             self.show_debugger = false;
             self.debugger.close_memory_windows();
+            self.debugger.close_watch_overlay();
             if self.vdp_viewers.any_open() {
                 self.vdp_viewers.close_all();
             }
@@ -147,7 +148,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let memory_open = self.debugger.memory_windows_open();
         let request = if self.show_debugger {
             Some(self.debugger.view_request())
-        } else if memory_open || self.debugger.console_open() {
+        } else if memory_open || self.debugger.console_open() || self.debugger.watch_overlay_open()
+        {
             Some(self.debugger.memory_view_request())
         } else {
             None

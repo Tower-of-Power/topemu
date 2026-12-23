@@ -226,7 +226,7 @@ enum Mode {
     /// The script has not switched the sample on, or it ended.
     #[default]
     Silent = 0,
-    Once = 1,
+    OneShot = 1,
     Loop = 2,
 }
 
@@ -323,7 +323,7 @@ impl Voice {
     fn execute(&mut self, command: u8, bytes: &[u8]) -> Option<()> {
         let script = &mut self.script;
         match command {
-            1 => self.mode = Mode::Once,
+            1 => self.mode = Mode::OneShot,
             2 => {
                 let region = [script.half(bytes)?, script.half(bytes)?];
                 let [start, end] = region;
@@ -377,7 +377,7 @@ impl Voice {
             .wrapping_add_signed(self.pitch);
         self.position = self.position.wrapping_add(step);
         let at = self.position >> 16;
-        if self.mode == Mode::Once {
+        if self.mode == Mode::OneShot {
             if at >= sample.len {
                 self.mode = Mode::Silent;
             }

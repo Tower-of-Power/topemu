@@ -484,6 +484,13 @@ impl A8Session {
                 Goal::Timing(at) if at.edge <= target.edge => Some((step, at)),
                 _ => None,
             });
+        if let Some(monitor) = staged
+            .inspect
+            .as_mut()
+            .and_then(|inspect| inspect.obs.monitor.as_mut())
+        {
+            monitor.seed(self.system.machine().mixer());
+        }
         let result = observe::play(
             &mut self.system,
             staged,
@@ -492,6 +499,13 @@ impl A8Session {
             &mut self.capture.pcm,
         );
         staged.partial = Some((field, writer.prefix()));
+        if let Some(monitor) = staged
+            .inspect
+            .as_mut()
+            .and_then(|inspect| inspect.obs.monitor.as_mut())
+        {
+            monitor.finish(self.system.cut().edge);
+        }
         let mut reason = result.err();
         if let Some((step, at)) = timed
             && self.cut() == at
@@ -641,7 +655,13 @@ impl A8Session {
             out.audio.push(PcmBatch {
                 first: self.capture.pcm.first,
                 rate: ratio(u64::from(SAMPLE_RATE), 1),
-                frames: &self.capture.pcm.frames,
+                // Mute and solo replace host playback only.
+                frames: self
+                    .monitor()
+                    .and_then(|monitor| {
+                        monitor.remixed(self.capture.pcm.first, self.capture.pcm.frames.len())
+                    })
+                    .unwrap_or(&self.capture.pcm.frames),
             });
         }
         if ctl.video && ctl.phase != ExecutionPhase::Speculative {

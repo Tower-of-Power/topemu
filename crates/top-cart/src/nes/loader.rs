@@ -1031,6 +1031,10 @@ fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirrori
         (97, _, _) => Mirroring::Horizontal,
         (95, _, _) => Mirroring::OneScreenLow,
         (83 | 264, _, _) => Mirroring::Vertical,
+        (156, _, _) => Mirroring::OneScreenLow,
+        (518, _, _) => Mirroring::Vertical,
+        (41, _, _) => Mirroring::Vertical,
+        (228, _, _) => Mirroring::Vertical,
         (172, _, _) => Mirroring::Horizontal,
         (210, 2, _) => Mirroring::OneScreenLow,
         (178, _, _) => Mirroring::Vertical,
@@ -1593,9 +1597,12 @@ fn tier2_legacy_memory(
         (552, _) => split_memory(5 * KIB, battery),
         (153, _) if legacy => (0, 8 * KIB),
         (73, _) if legacy => split_memory(8 * KIB, battery),
+        (190, _) if legacy => split_memory(8 * KIB, battery),
+        (246, _) if legacy => split_memory(2 * KIB, battery),
         (74 | 192, _) if legacy => split_memory(8 * KIB, battery),
         (195, _) if legacy => split_memory(8 * KIB, battery),
         (176, _) if legacy => split_memory(8 * KIB, battery),
+        (156 | 518, _) if legacy => split_memory(8 * KIB, battery),
         (199, _) if legacy => split_memory(32 * KIB, battery),
         (224 | 268, _) if legacy => split_memory(8 * KIB, battery),
         (210, 1) if legacy => split_memory(2 * KIB, battery),
@@ -1611,7 +1618,9 @@ fn tier2_legacy_memory(
     // These boards use specific chip capacities. iNES 1.0 units cannot
     // represent the sub-8 KiB chips.
     let mut hints = *inputs.header;
-    if input.container == NesContainer::Ines1 && matches!(mapper, 16 | 80 | 153 | 159 | 207 | 210) {
+    if input.container == NesContainer::Ines1
+        && matches!(mapper, 16 | 80 | 153 | 159 | 207 | 210 | 246)
+    {
         hints.prg_ram_bytes = None;
         hints.prg_nvram_bytes = None;
     }
@@ -1805,6 +1814,9 @@ fn tier2_unif_board(name: &str) -> Option<(u16, u8)> {
         "ACTION53" => (28, 0),
         "UNL-22211" => (132, 0),
         "UNL-YOKO" => (264, 0),
+        "UNL-DANCE2000" => (518, 0),
+        "UNL-PCI556" => (38, 0),
+        "UNL-SA-72008" => (133, 0),
         "COOLBOY" => (268, 0),
         "MINDKIDS" => (268, 1),
         _ => return None,

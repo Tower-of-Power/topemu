@@ -1,0 +1,16 @@
+---
+system: dc
+component: "SH-4 timing"
+question: "Which SH-4 timing detail can a program observe: cache misses, store-queue write-back, and the bus cost of each area as the boot ROM configures it?"
+impact: medium
+impact_note: "the Exact profile counts cycles per instruction without a cache or pipeline model"
+filed_from: "[hardware research](../research/dc/README.md)"
+---
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-5204 — SH-4: timing a program can observe
+
+- **Question** — Whether any title depends on instruction-cache or operand-cache miss cost, on the duration of a store-queue write-back to the tile accelerator, or on the wait states the boot ROM programs for each area, beyond the per-instruction figures of the manual.
+- **Why it matters** — The plan (decision D3) sums the manual's issue-rate and latency figures per instruction and models the cache only functionally.
+- **What the references say** — The software manual tabulates issue rates and latencies; the hardware manual gives the bus timing per area setting. Neither says what software on this console depends on.
+- **How it could be settled** — Timing probes on a console against the on-chip timer; the reference emulator's cycle model as contract meanwhile.
+- **Current implementation choice** — None. `top-sh7750` carries no cycle counts yet.

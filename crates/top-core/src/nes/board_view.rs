@@ -246,6 +246,7 @@ impl NesBoardKind {
     }
 }
 
+#[allow(clippy::too_many_lines, reason = "one table names every board")]
 const fn tier2_name(mapper: u16, submapper: u8) -> &'static str {
     match (mapper, submapper) {
         (16, 4) => "Bandai FCG-1/2",
@@ -288,6 +289,22 @@ const fn tier2_name(mapper: u16, submapper: u8) -> &'static str {
         (136, _) => "Sachen 3011",
         (83, _) => "Cony / Yoko",
         (264, _) => "Yoko NC-14",
+        (91, _) => "J.Y. Company JY830623C",
+        (156, _) => "Daou DIS23C01",
+        (518, _) => "Subor UNL-DANCE2000",
+        (38, _) => "Bit Corp. PCI556",
+        (41, _) => "Caltron 6-in-1",
+        (107, _) => "Magicseries",
+        (133, _) => "Sachen SA-72008",
+        (143, _) => "Sachen NROM (143)",
+        (144, _) => "Death Race 50282",
+        (145, _) => "Sachen SA-72007",
+        (149, _) => "Sachen SA-0036",
+        (193, _) => "NTDEC TC-112",
+        (81, _) => "NTDEC N715021",
+        (190, _) => "Zemina (190)",
+        (228, _) => "Active Enterprises",
+        (246, _) => "G0151-1",
         (147, _) => "Sachen 3018",
         (172, _) => "Super Mega P-4070",
         (173, _) => "Idea-Tek (TXC 05-00002-010)",
