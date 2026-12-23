@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Atomic guest input admission and state I/O for the native session.
+
+use top_a8::controller::ControllerDevice;
+use top_core::System;
+use top_state::{
+    Scratch, Slot, StateError,
+    file::{self, Directory, LoadReport, MediaPolicy},
+};
+use top_time::Time;
+
+use crate::{
+    A8, ConsoleInput, ControllerInput, ControllerKind, InputError, KeyboardInput, Machine,
+    input::PanelInput, machine::MAX_CUT, run::owner::KEY,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GuestInput {
+    Console(ConsoleInput),
+    Keyboard(KeyboardInput),
+    Controller(ControllerInput),
+}
+
+pub trait A8SessionExt {
+    /// Fit released devices on the cold launch before admitting input.
+    ///
+    /// # Errors
+    /// Refuses a running, provisional or previously edited machine.
+    fn a8_fit_boot_ports(&mut self, ports: [ControllerKind; 2]) -> Result<(), StateError>;
+
+    /// Queue the already ordered events as one admission.
+    ///
+    /// # Errors
+    /// Invalid ticks, ports and queue overflow leave both input queues intact.
+    fn a8_admit_batch(&mut self, events: &[(Time, GuestInput)]) -> Result<(), InputError>;
+
+    fn a8_port(&self, port: usize) -> Option<ControllerKind>;
+
+    /// # Errors
+    /// Returns the canonical File codec's capacity or layout error.
+    fn a8_file_requirements(
+        &self,
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(usize, usize), file::Error>;
+
+    /// # Errors
+    /// Refuses a short buffer or an invalid machine cut.
+    fn a8_save_file(
+        &self,
+        output: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<usize, file::Error>;
+
+    /// # Errors
+    /// Refuses incompatible or invalid states before replacing the live cut.
+    fn a8_load_file(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+        directory: &mut Directory,
+    ) -> Result<LoadReport, file::Error>;
+
+    /// Restore the entry slot of a discarded prediction.
+    ///
+    /// # Errors
+    /// Refuses an invalid or foreign recovery slot.
+    fn a8_discard_prediction(&mut self, slot: &mut Slot<Machine>) -> Result<(), StateError>;
+}
+
+impl A8SessionExt for System<A8> {
+    fn a8_fit_boot_ports(&mut self, ports: [ControllerKind; 2]) -> Result<(), StateError> {
+        let history = self.history_stamp();
+        if history.cut() != Time::md(0) || history.epoch() != 0 || history.admissions() != 0 {
+            return Err(StateError::InvalidScalar);
+        }
+        self.access(&KEY).admit(|machine| {
+            machine.controllers.fit_boot_ports(ports);
+            machine.ports = machine.controllers.devices();
+            machine.publish_triggers();
+            machine.drive_pots();
+            Ok(())
+        })
+    }
+
+    fn a8_admit_batch(&mut self, events: &[(Time, GuestInput)]) -> Result<(), InputError> {
+        let cut = self.cut();
+        if events
+            .iter()
+            .any(|(at, _)| at.domain != cut.domain || at.edge < cut.edge || at.edge > MAX_CUT)
+        {
+            return Err(InputError::Time);
+        }
+        self.access(&KEY).admit(|machine| {
+            let mut panel = machine.inputs;
+            let mut controllers = machine.controllers;
+            for &(at, input) in events {
+                match input {
+                    GuestInput::Console(input) => {
+                        panel.insert(at.edge, PanelInput::Console(input))?;
+                    }
+                    GuestInput::Keyboard(input) => {
+                        panel.insert(at.edge, PanelInput::Keyboard(input))?;
+                    }
+                    GuestInput::Controller(input) => controllers.insert(at.edge, input)?,
+                }
+            }
+            machine.inputs = panel;
+            machine.controllers = controllers;
+            Ok(())
+        })
+    }
+
+    fn a8_port(&self, port: usize) -> Option<ControllerKind> {
+        Some(match self.machine().ports.get(port)? {
+            ControllerDevice::Empty => ControllerKind::Empty,
+            ControllerDevice::Joystick(_) => ControllerKind::Joystick,
+            ControllerDevice::Paddles(_) => ControllerKind::Paddles,
+            ControllerDevice::Trackball(_) | ControllerDevice::Xg1(_) => return None,
+        })
+    }
+
+    fn a8_file_requirements(
+        &self,
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(usize, usize), file::Error> {
+        self.machine()
+            .params
+            .with_file_identity(|id| file::buffer_requirements(self.state(), id, scratch))
+    }
+
+    fn a8_save_file(
+        &self,
+        output: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<usize, file::Error> {
+        self.machine()
+            .params
+            .with_file_identity(|id| file::encode(self.state(), id, output, scratch))
+    }
+
+    fn a8_load_file(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+        directory: &mut Directory,
+    ) -> Result<LoadReport, file::Error> {
+        let params = self.machine().params.clone();
+        params.with_file_identity(|id| {
+            self.access(&KEY).replace_state(|state| {
+                file::decode(state, id, input, scratch, directory, MediaPolicy::Require)
+            })
+        })
+    }
+
+    fn a8_discard_prediction(&mut self, slot: &mut Slot<Machine>) -> Result<(), StateError> {
+        self.access(&KEY).restore_recovery(slot)
+    }
+}

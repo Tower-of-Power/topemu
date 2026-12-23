@@ -1,0 +1,581 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Atari XEGS native session contracts using project-authored guest code.
+
+use std::num::{NonZeroU8, NonZeroU64};
+
+use top_core::{
+    a8::{BoardProfile, Config, ControllerKind, InputError, Model, RomImages, VideoStandard},
+    cartridge::a8::{Fact, Scheme, resolve},
+};
+use top_host_api::{
+    AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, HostEvent,
+    HostEventKind, PcmBatch, PortSet, ResetKind, RunControl, RunOutcome, StateContext, StateError,
+    StopDetail, Time, VideoOut, a8,
+};
+use top_session::{
+    FrameDigests, IntegrityClaim,
+    a8::{
+        A8Boot, A8Crop, A8EventError, A8FirmwareOrigin, A8MovieError, A8Operation, A8Refusal,
+        A8RefusalReason, A8Seed, A8Session, a8_pal_colour,
+    },
+};
+
+const FILE: StateContext = StateContext::File;
+const RETAIN: RunControl = RunControl {
+    video: true,
+    audio: true,
+    audio_never_needed: false,
+    phase: ExecutionPhase::Retained,
+};
+const STOCK: A8FirmwareOrigin = A8FirmwareOrigin::Stock {
+    sources: [Some([1; 32]), None, None],
+};
+
+fn firmware(extra: u8) -> RomImages {
+    // SEI keeps the witness independent of its synthetic interrupt vectors.
+    // Read CCTL to select bank 3, set a visible background and program a
+    // volume-only POKEY channel. Then sample CONSOL and the jack 0 trigger.
+    let code = [
+        0x78, 0xad, 0x03, 0xd5, // SEI; select cartridge bank 3.
+        0xa9, 0x36, 0x8d, 0x1a, 0xd0, // COLBK.
+        0xa9, 0x03, 0x8d, 0x0f, 0xd2, // SKCTL.
+        0xa9, 0x1f, 0x8d, 0x01, 0xd2, // AUDC1.
+        0xa9, 0x04, 0x8d, 0x02, 0xd3, // PIA control A: read port levels.
+        0xad, 0x1f, 0xd0, 0x85, 0x80, // Loop at $D815: CONSOL.
+        0xad, 0x10, 0xd0, 0x85, 0x81, // TRIG0.
+        0x4c, 0x15, 0xd8,
+    ];
+    let mut os = vec![0xea; 0x4000];
+    os[0x1800..0x1800 + code.len()].copy_from_slice(&code);
+    os[0x1000] = extra;
+    os[0x3ffc..0x3ffe].copy_from_slice(&0xd800_u16.to_le_bytes());
+    RomImages {
+        os: Some(os.into()),
+        ..RomImages::default()
+    }
+}
+
+fn config(video: VideoStandard) -> A8Boot {
+    let mut config = Config {
+        profile: BoardProfile::new(Model::Xegs, video, None).unwrap(),
+        ..Config::default()
+    };
+    config.power.profile = top_state::file::FillProfile::Zeros;
+    A8Boot {
+        config,
+        ..A8Boot::default()
+    }
+}
+
+fn build(
+    boot: A8Boot,
+    origin: A8FirmwareOrigin,
+    firmware_byte: u8,
+    cart_byte: Option<u8>,
+    catalogued: bool,
+) -> A8Session {
+    let payload = cart_byte.map(|base| {
+        (0..0x1_0000_usize)
+            .map(|offset| base + (offset / 0x2000).to_le_bytes()[0])
+            .collect::<Vec<_>>()
+    });
+    let cart = payload.as_deref().map(|bytes| {
+        let type_id = Scheme::Williams64.cart_type();
+        let explicit = resolve(bytes, Some(type_id), &[]).unwrap();
+        if catalogued {
+            resolve(
+                bytes,
+                None,
+                &[Fact {
+                    sha1: explicit.sha1,
+                    payload_len: bytes.len(),
+                    type_id,
+                }],
+            )
+            .unwrap()
+        } else {
+            explicit
+        }
+    });
+    A8Session::boot(
+        boot,
+        firmware(firmware_byte),
+        origin,
+        cart.as_ref(),
+        NonZeroU64::MIN,
+    )
+    .unwrap()
+}
+
+fn session(video: VideoStandard) -> A8Session {
+    build(config(video), A8FirmwareOrigin::Test, 0, Some(0x40), false)
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Output {
+    first: Option<u64>,
+    pcm: Vec<[i16; 2]>,
+    pixels: Vec<u8>,
+    index: Option<u64>,
+    digests: Option<FrameDigests>,
+}
+impl AudioSink for Output {
+    fn push(&mut self, batch: PcmBatch<'_>) {
+        assert_eq!(self.first, None, "one audio delivery per completed field");
+        self.first = Some(batch.first);
+        self.pcm.extend_from_slice(batch.frames);
+    }
+}
+struct Effects;
+impl EffectSink for Effects {
+    fn stage(&mut self, effect: Effect) {
+        panic!("unexpected XEGS effect: {effect:?}");
+    }
+}
+
+fn run(machine: &mut A8Session, limit: Option<u64>, phase: ExecutionPhase) -> (RunOutcome, Output) {
+    let mut audio = Output::default();
+    let mut effects = Effects;
+    let (result, pixels, index) = {
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut audio,
+            effects: &mut effects,
+        };
+        let ctl = RunControl { phase, ..RETAIN };
+        let result = if let Some(tick) = limit {
+            machine.run_frame_to(Some(Time::md(tick)), ctl, &mut out)
+        } else {
+            machine.run_frame(ctl, &mut out)
+        };
+        match out.video {
+            VideoOut::Software(frame) => (
+                result,
+                frame.pixels.to_vec(),
+                frame.field.map(|field| field.index),
+            ),
+            VideoOut::None => (result, Vec::new(), None),
+            _ => panic!("expected software output"),
+        }
+    };
+    audio.pixels = pixels;
+    audio.index = index;
+    audio.digests = machine.digests();
+    (result, audio)
+}
+
+fn frame(machine: &mut A8Session) -> Output {
+    let (outcome, output) = run(machine, None, ExecutionPhase::Retained);
+    assert_eq!(outcome, RunOutcome::FrameDone);
+    output
+}
+
+fn peek(session: &A8Session, address: u16) -> u8 {
+    session
+        .machine()
+        .machine()
+        .peek(session.cut().edge, address)
+        .value
+}
+
+fn event(tick: u64, input: a8::Input) -> HostEvent {
+    HostEvent {
+        at: Some(Time::md(tick)),
+        kind: HostEventKind::Atari8Bit(input),
+    }
+}
+
+fn trigger(tick: u64) -> HostEvent {
+    event(
+        tick,
+        a8::Input::Joystick(a8::JoystickInput {
+            port: 0,
+            up: true,
+            down: false,
+            left: false,
+            right: false,
+            trigger: true,
+        }),
+    )
+}
+
+fn attach(tick: u64, port: u8, device: a8::Controller) -> HostEvent {
+    event(tick, a8::Input::Attach { port, device })
+}
+
+#[test]
+fn continuous_split_checkpoint_and_file_restore_match_on_both_standards() {
+    for video in [VideoStandard::Ntsc, VideoStandard::Pal] {
+        let mut straight = session(video);
+        let mut split = session(video);
+        for machine in [&mut straight, &mut split] {
+            machine
+                .push_events(&[trigger(151), attach(151, 0, a8::Controller::Joystick)])
+                .unwrap();
+        }
+        let first = frame(&mut straight);
+        assert!(first.digests.is_some());
+        assert_eq!(first.first, Some(0));
+        assert!(first.pcm.iter().flatten().any(|&value| value != 0));
+        let expected = a8_pal_colour(0x36).to_ne_bytes();
+        assert!(first.pixels.chunks_exact(4).any(|pixel| pixel == expected));
+        for cut in [1, 150, 151, 152, 100_007] {
+            let (outcome, output) = run(&mut split, Some(cut), ExecutionPhase::Retained);
+            let RunOutcome::Stopped(reason) = outcome else {
+                panic!("missed stop at {cut}");
+            };
+            assert_eq!(reason.cut, Time::md(cut));
+            assert_eq!(output, Output::default());
+        }
+        let mut middle = split.checkpoint().unwrap();
+        assert_eq!(frame(&mut split), first);
+        split.restore_checkpoint(&mut middle).unwrap();
+        assert_eq!(frame(&mut split), first);
+        let saved = straight.save_bytes(FILE).unwrap();
+        assert_eq!(split.save_bytes(FILE).unwrap(), saved);
+        assert_eq!(peek(&straight, 0xa000), 0x43);
+        assert_eq!(peek(&straight, 0x81), 0);
+
+        let next = frame(&mut straight);
+        assert!(next.digests.is_some());
+        let next_file = straight.save_bytes(FILE).unwrap();
+        let mut restored = session(video);
+        assert_eq!(peek(&restored, 0xa000), 0x40);
+        restored.load_bytes(FILE, &saved).unwrap();
+        assert_eq!(peek(&restored, 0xa000), 0x43);
+        assert_eq!(frame(&mut restored), next);
+        assert_eq!(restored.save_bytes(FILE).unwrap(), next_file);
+    }
+}
+
+#[test]
+fn stopping_sally_retains_the_same_raster_and_audio_prefix() {
+    let mut straight = session(VideoStandard::Ntsc);
+    let mut observed = session(VideoStandard::Ntsc);
+    observed.inspect(Some(0xd810)).unwrap();
+    let (result, output) = run(&mut observed, None, ExecutionPhase::Retained);
+    let RunOutcome::Stopped(reason) = result else {
+        panic!("SALLY did not stop");
+    };
+    assert_eq!(
+        reason.stops[0].detail,
+        StopDetail::Instruction { pc: 0xd810 }
+    );
+    assert!(reason.cut.edge > 0 && reason.cut.edge < reason.field_target.edge);
+    assert_eq!(output, Output::default());
+    observed.detach_inspect();
+    assert_eq!(frame(&mut observed), frame(&mut straight));
+    assert_eq!(
+        observed.save_bytes(FILE).unwrap(),
+        straight.save_bytes(FILE).unwrap()
+    );
+}
+
+#[test]
+fn rewind_replays_pending_levels_and_prediction_is_disposable() {
+    let mut plain = session(VideoStandard::Ntsc);
+    let mut ahead = session(VideoStandard::Ntsc);
+    let depth = NonZeroU8::MIN;
+    ahead.set_run_ahead(Some(depth)).unwrap();
+    ahead.configure_rewind(3).unwrap();
+    let tick = 2_550_000;
+    let inputs = [trigger(tick), attach(tick, 0, a8::Controller::Joystick)];
+    plain.push_events(&inputs).unwrap();
+    ahead.push_events(&inputs).unwrap();
+
+    let first = frame(&mut plain);
+    let predicted = frame(&mut ahead);
+    assert_eq!(first.digests, predicted.digests);
+    assert_eq!(first.pcm, predicted.pcm);
+    let history = [plain.machine(), ahead.machine()].map(|machine| {
+        let stamp = machine.history_stamp();
+        (
+            stamp.cut(),
+            stamp.epoch(),
+            stamp.admissions(),
+            stamp.instance(),
+        )
+    });
+    assert_eq!(history[0], history[1]);
+    assert_eq!(
+        plain.save_bytes(FILE).unwrap(),
+        ahead.save_bytes(FILE).unwrap()
+    );
+    assert_eq!(peek(&ahead, 0x81), 1);
+    let second = frame(&mut plain);
+    assert_eq!(predicted.index, second.index);
+    assert_ne!(predicted.index, first.index);
+    assert_eq!(predicted.pixels, second.pixels);
+    ahead.set_run_ahead(None).unwrap();
+    assert_eq!(frame(&mut ahead), second);
+    assert_eq!(peek(&ahead, 0x81), 0);
+    assert_eq!(ahead.rewind_available(), 2);
+    ahead.rewind(1).unwrap();
+    assert_eq!(peek(&ahead, 0x81), 1);
+    assert_eq!(frame(&mut ahead), second);
+}
+
+#[test]
+fn state_identity_refusals_leave_the_live_cut_and_state_intact() {
+    let mut source = session(VideoStandard::Ntsc);
+    frame(&mut source);
+    let original = source.save_bytes(FILE).unwrap();
+    let mut wrong_machine = original.clone();
+    wrong_machine[0] ^= 1;
+    assert_eq!(
+        source.load_bytes(FILE, &wrong_machine),
+        Err(StateError::Incompatible)
+    );
+
+    let mut other_ports = config(VideoStandard::Ntsc);
+    other_ports.ports[0] = ControllerKind::Joystick;
+    for mut destination in [
+        build(
+            config(VideoStandard::Ntsc),
+            A8FirmwareOrigin::Test,
+            1,
+            Some(0x40),
+            false,
+        ),
+        build(
+            config(VideoStandard::Ntsc),
+            A8FirmwareOrigin::Test,
+            0,
+            Some(0x60),
+            false,
+        ),
+        build(
+            config(VideoStandard::Ntsc),
+            A8FirmwareOrigin::Test,
+            0,
+            None,
+            false,
+        ),
+        build(other_ports, A8FirmwareOrigin::Test, 0, Some(0x40), false),
+        session(VideoStandard::Pal),
+    ] {
+        let before = destination.save_bytes(FILE).unwrap();
+        assert_eq!(
+            destination.load_bytes(FILE, &original),
+            Err(StateError::Incompatible)
+        );
+        assert_eq!(destination.cut(), Time::md(0));
+        assert_eq!(destination.save_bytes(FILE).unwrap(), before);
+    }
+}
+
+#[test]
+fn rejected_batch_leaves_both_queues_intact_and_attach_precedes_levels() {
+    let mut machine = session(VideoStandard::Ntsc);
+    machine.begin_movie().unwrap();
+    let before = machine.save_bytes(FILE).unwrap();
+    let option = event(
+        90,
+        a8::Input::Console {
+            key: a8::ConsoleKey::Option,
+            pressed: true,
+        },
+    );
+    assert_eq!(
+        machine.push_events(&[option, attach(90, 2, a8::Controller::Joystick)]),
+        Err(A8EventError::Machine(InputError::Port)),
+    );
+    let foreign = HostEvent {
+        at: Some(Time::pce(90)),
+        kind: HostEventKind::Reset(ResetKind::Soft),
+    };
+    assert_eq!(
+        machine.push_events(&[foreign]),
+        Err(A8EventError::Timestamp)
+    );
+    let overfull = vec![trigger(90); 65];
+    assert_eq!(
+        machine.push_events(&overfull),
+        Err(A8EventError::Machine(InputError::QueueFull))
+    );
+    assert_eq!(machine.save_bytes(FILE).unwrap(), before);
+    machine
+        .push_events(&[trigger(90), attach(90, 0, a8::Controller::Joystick)])
+        .unwrap();
+    frame(&mut machine);
+    assert_eq!(peek(&machine, 0x81), 0);
+    assert_eq!(PortSet::device(&machine, 0), Some(1));
+    let movie = machine.finish_movie().unwrap().unwrap();
+    assert_eq!(movie.events.len(), 2);
+    for (ordinal, entry) in movie.events.iter().enumerate() {
+        assert_eq!(entry.ordinal, ordinal);
+        assert_eq!(entry.batch, 0);
+        assert_eq!(entry.accepted.tick, 0);
+    }
+}
+
+#[test]
+fn replay_reproduces_reset_power_cycle_and_event_admission_after_a_split() {
+    let mut record = session(VideoStandard::Ntsc);
+    record.begin_movie().unwrap();
+    let first = frame(&mut record);
+    assert_eq!(peek(&record, 0xa000), 0x43);
+    record.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(record.cut(), Time::md(0));
+    assert_eq!(peek(&record, 0xa000), 0x40);
+    let (result, _) = run(&mut record, Some(20_001), ExecutionPhase::Retained);
+    assert!(matches!(result, RunOutcome::Stopped(_)));
+    record.inspect(None).unwrap();
+    record.reset(ResetKind::Soft).unwrap();
+    record
+        .push_events(&[
+            event(
+                31_008,
+                a8::Input::Console {
+                    key: a8::ConsoleKey::Start,
+                    pressed: true,
+                },
+            ),
+            event(31_009, a8::Input::KeyboardConnected(true)),
+            event(31_010, a8::keyboard::by_character('A', true).unwrap()),
+            event(
+                31_011,
+                a8::Input::Paddles(a8::PaddleInput {
+                    port: 1,
+                    positions: [6, 250],
+                    buttons: [true, false],
+                }),
+            ),
+            attach(31_011, 1, a8::Controller::Paddles),
+        ])
+        .unwrap();
+    let second = frame(&mut record);
+    assert!(
+        record
+            .observer_journal()
+            .iter()
+            .any(|probe| { matches!(probe, top_core::ProbeEvent::Insn { pc: 0xd800, .. }) }),
+        "System Reset must take the guest back through its reset vector"
+    );
+    assert_eq!(peek(&record, 0xd012), 1);
+    assert_eq!(peek(&record, 0xd209), 0x3f);
+    assert_eq!(peek(&record, 0xd300) & 0xc0, 0x80);
+    assert_eq!(peek(&record, 0x80) & 1, 0);
+    let saved = record.save_bytes(FILE).unwrap();
+    let movie = record.finish_movie().unwrap().unwrap();
+    assert_eq!(movie.events[1].accepted.tick, 20_001);
+    assert_eq!(movie.events[1].accepted.generation, 1);
+
+    let mut replay = session(VideoStandard::Ntsc);
+    replay.start_movie(movie, false).unwrap();
+    assert_eq!(frame(&mut replay), first);
+    assert_eq!(frame(&mut replay), second);
+    assert!(replay.movie_finished());
+    assert_eq!(replay.save_bytes(FILE).unwrap(), saved);
+}
+
+#[test]
+fn verify_checks_dispatch_and_claim_entry_is_atomic() {
+    let mut boot = config(VideoStandard::Ntsc);
+    boot.seed = A8Seed::User(123);
+    let mut machine = build(boot, STOCK, 0, Some(0x40), false);
+    let before = machine.save_bytes(FILE).unwrap();
+    let refusal = |claim, reason| {
+        Err(A8Refusal {
+            claim: Some(claim),
+            reason,
+        })
+    };
+    assert_eq!(
+        machine.enter_integrity_claim(IntegrityClaim::Hardcore),
+        refusal(
+            IntegrityClaim::Hardcore,
+            A8RefusalReason::CartridgeProvenance
+        )
+    );
+    let catalogued = build(boot, STOCK, 0, Some(0x40), true);
+    assert_eq!(
+        catalogued.enter_integrity_claim(IntegrityClaim::Ranked),
+        refusal(IntegrityClaim::Ranked, A8RefusalReason::UserSeed)
+    );
+    let eligible = build(config(VideoStandard::Ntsc), STOCK, 0, Some(0x40), true);
+    assert_eq!(
+        eligible.enter_integrity_claim(IntegrityClaim::Ranked),
+        refusal(
+            IntegrityClaim::Ranked,
+            A8RefusalReason::RequiresApprovedDriver
+        )
+    );
+    assert_eq!(
+        machine.enter_integrity_claim(IntegrityClaim::Verify),
+        refusal(IntegrityClaim::Verify, A8RefusalReason::RequiresMovie)
+    );
+    let synthetic = session(VideoStandard::Ntsc);
+    assert_eq!(
+        synthetic.enter_integrity_claim(IntegrityClaim::Verify),
+        refusal(IntegrityClaim::Verify, A8RefusalReason::Firmware)
+    );
+    assert_eq!(machine.save_bytes(FILE).unwrap(), before);
+
+    let mut recorder = build(boot, STOCK, 0, Some(0x40), false);
+    recorder.begin_movie().unwrap();
+    recorder
+        .push_events(&[trigger(90), attach(90, 0, a8::Controller::Joystick)])
+        .unwrap();
+    let frame_one = frame(&mut recorder);
+    let movie = recorder.finish_movie().unwrap().unwrap();
+    let mut bad = movie.clone();
+    bad.events[1].ordinal = 0;
+    assert_eq!(machine.start_movie(bad, true), Err(A8MovieError::Invalid));
+    assert_eq!(machine.save_bytes(FILE).unwrap(), before);
+    assert_eq!(machine.active_integrity_claim(), None);
+    machine.start_movie(movie, true).unwrap();
+    assert_eq!(
+        machine.active_integrity_claim(),
+        Some(IntegrityClaim::Verify)
+    );
+    for (operation, reason) in [
+        (A8Operation::LiveInput, A8RefusalReason::RequiresSealedInput),
+        (
+            A8Operation::PeerInput,
+            A8RefusalReason::RequiresConfirmedPeer,
+        ),
+        (A8Operation::Load, A8RefusalReason::PublicLoad),
+        (A8Operation::Rewind, A8RefusalReason::PublicRewind),
+        (A8Operation::Predict, A8RefusalReason::Prediction),
+        (A8Operation::DebugAttach, A8RefusalReason::DebugAttachment),
+        (A8Operation::Mutation, A8RefusalReason::Mutation),
+        (
+            A8Operation::InformedPresentation,
+            A8RefusalReason::InformedPresentation,
+        ),
+    ] {
+        assert_eq!(
+            machine.check_operation(operation),
+            refusal(IntegrityClaim::Verify, reason)
+        );
+    }
+    assert!(matches!(
+        machine.push_events(&[trigger(90)]),
+        Err(A8EventError::Refused(_))
+    ));
+    assert!(machine.reset(ResetKind::PowerOn).is_err());
+    assert_eq!(machine.load_bytes(FILE, &before), Err(StateError::Refused));
+    assert_eq!(machine.configure_rewind(3), Err(StateError::Refused));
+    assert!(machine.set_run_ahead(Some(NonZeroU8::MIN)).is_err());
+    assert!(machine.inspect(Some(0xd810)).is_err());
+    assert!(machine.check_operation(A8Operation::Unpaced).is_ok());
+    let (outcome, output) = run(&mut machine, None, ExecutionPhase::Speculative);
+    assert!(matches!(outcome, RunOutcome::Stopped(_)));
+    assert_eq!(output, Output::default());
+    assert_eq!(machine.save_bytes(FILE).unwrap(), before);
+    machine.inspect(None).unwrap();
+    machine.set_crop(A8Crop::FullRaster);
+    let (outcome, output) = run(&mut machine, None, ExecutionPhase::Replay);
+    assert_eq!(outcome, RunOutcome::FrameDone);
+    assert_eq!(output.digests, frame_one.digests);
+    assert_eq!(output.pcm, frame_one.pcm);
+    assert_ne!(output.pixels.len(), frame_one.pixels.len());
+    assert!(!machine.observer_journal().is_empty());
+    assert!(machine.movie_finished());
+    machine.leave_integrity_claim();
+    assert_eq!(
+        machine.check_claim(IntegrityClaim::Verify),
+        refusal(IntegrityClaim::Verify, A8RefusalReason::RequiresColdBoot)
+    );
+}

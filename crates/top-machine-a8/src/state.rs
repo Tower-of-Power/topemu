@@ -39,6 +39,7 @@ const POSITIONAL_REVISION: u16 = 4;
 const WIRING: &[u8] = b"XEGS 64 KiB SALLY/ANTIC/GTIA/POKEY/PIA; detachable keyboard, console, two controller jacks (empty, joystick or paddle pair), primary cart slot";
 
 /// Immutable launch inputs used by continuation validation.
+#[derive(Clone)]
 pub struct Parameters {
     config: Config,
     medium: [Medium; 4],
