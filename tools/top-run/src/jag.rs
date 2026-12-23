@@ -476,6 +476,15 @@ fn print_fallback_stats(session: &JagSession, report: FallbackReport) {
         ] {
             println!("cpu_fallback cpu={cpu} cause={cause} system_edges={edges}");
         }
+        let edges = stats.edges;
+        for (cause, count) in [
+            ("video", edges.video),
+            ("peripheral", edges.peripheral),
+            ("bus", edges.bus),
+            ("actor", edges.actor),
+        ] {
+            println!("play_edge cause={cause} edges={count}");
+        }
     }
 }
 

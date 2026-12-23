@@ -305,9 +305,12 @@ pub enum GuestDiagnosticKind {
     NesRenderingOffInEvaluation = 121,
     /// The TMP95C061 watchdog ran out because the program did not restart it.
     NgpWatchdogExpired = 122,
+    /// The V810 read or wrote an address that no device of the PC-FX answers
+    /// (PC-FX board spec, memory and I/O maps).
+    PcfxUnansweredAccess = 123,
 }
 
-const _: () = assert!((GuestDiagnosticKind::NgpWatchdogExpired as u32) < u128::BITS);
+const _: () = assert!((GuestDiagnosticKind::PcfxUnansweredAccess as u32) < u128::BITS);
 
 impl GuestDiagnosticKind {
     /// Whether this rule belongs to the Jaguar detector set.
@@ -447,6 +450,12 @@ impl GuestDiagnosticKind {
                 | Self::NesOamWriteWhileRendering
                 | Self::NesRenderingOffInEvaluation
         )
+    }
+
+    /// Whether this rule applies to the PC-FX.
+    #[must_use]
+    pub const fn is_pcfx(self) -> bool {
+        matches!(self, Self::PcfxFatalException | Self::PcfxUnansweredAccess)
     }
 
     /// Whether this rule applies to the Neo Geo Pocket family.
@@ -605,6 +614,7 @@ impl GuestDiagnosticKind {
             Self::NesOamWriteWhileRendering => "nes-oam-write-while-rendering",
             Self::NesRenderingOffInEvaluation => "nes-rendering-off-in-evaluation",
             Self::NgpWatchdogExpired => "ngp-watchdog-expired",
+            Self::PcfxUnansweredAccess => "pcfx-unanswered-access",
         }
     }
 
@@ -839,6 +849,9 @@ pub enum GuestDetail {
     },
     /// ECR cause of a fatal V810 exception.
     PcfxFatal { code: u16 },
+    /// The instruction of a PC-FX access that no device answered, and whether
+    /// `address` is an I/O port.
+    PcfxUnanswered { pc: Option<u32>, io: bool },
     /// Atari Lynx observation and the instruction responsible, when available.
     Lynx {
         pc: Option<u16>,

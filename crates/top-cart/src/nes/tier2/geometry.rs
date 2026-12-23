@@ -122,8 +122,13 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         112 => (1, (32, 8, 512), (1, 256, true)),
         74 | 192 => (1, (32, 8, 512), (1, 256, true)),
         189 => (1, (32, 32, 256), (8, 256, true)),
+        121 => (1, (32, 8, 512), (8, 512, true)),
+        195 => (1, (32, 8, 512), (1, 256, true)),
+        199 => (1, (32, 8, 1024), (8, 0, false)),
         115 => (1, (32, 16, 512), (8, 512, true)),
         114 => (3, (32, 16, 256), (8, 512, true)),
+        224 => (1, (32, 16, 32768), (8, 0, false)),
+        268 => (0x0f, (32, 16, 32768), (8, 1024, false)),
         76 => (1, (32, 8, 128), (2, 128, true)),
         95 => (1, (32, 8, 128), (1, 64, true)),
         162 => (1, (32, 32, 2048), (8, 0, false)),
@@ -210,6 +215,8 @@ pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool
             | (112, _)
             | (45 | 74 | 114 | 115 | 189 | 192 | 215, _)
             | (178, _)
+            | (121 | 195 | 199, _)
+            | (224 | 268, _)
             | (137..=139 | 141 | 150 | 243, _)
     )
 }
@@ -222,6 +229,7 @@ pub(in crate::nes) const fn memory_aperture(
     let capacity = match (mapper, submapper) {
         (80 | 207, _) => return Some((0x7f00, 0x0100, 128)),
         (552, _) => return Some((0x6000, 0x1400, 5 * KIB)),
+        (199, _) => return Some((0x5000, 0x3000, 32 * KIB)),
         (16, 0 | 5) => 256,
         (159, _) => 128,
         (210, 1) => 2 * KIB,
@@ -232,6 +240,8 @@ pub(in crate::nes) const fn memory_aperture(
         (162 | 163 | 551, _) => 8 * KIB,
         (178, _) => 32 * KIB,
         (74 | 192, _) => 8 * KIB,
+        (195, _) => 8 * KIB,
+        (224 | 268, _) => 8 * KIB,
         (177, _) => 32 * KIB,
         (227 | 240 | 241 | 242, _) => 8 * KIB,
         _ => return None,
@@ -258,6 +268,8 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (83, 2) => matches!(capacity, 0 | 8192 | 32768),
         (162 | 163 | 551, _) => matches!(capacity, 0 | 8192),
         (178, _) => matches!(capacity, 0 | 8192 | 16384 | 32768),
+        (199, _) => matches!(capacity, 0 | 8192 | 32768),
+        (195, _) => matches!(capacity, 0 | 8192),
         (177, _) => matches!(capacity, 0 | 8192 | 16384 | 32768),
         (227 | 240 | 241 | 242, _) => matches!(capacity, 0 | 8192),
         _ => capacity <= memory_aperture(mapper, submapper).map_or(0, |(_, _, cap)| cap),
@@ -282,6 +294,8 @@ fn validate_chr_memory(board: &BoardProfile, chr: usize) -> Result<(), LoadError
         (74, _) => ram == 2 * KIB,
         (77, _) => ram == 8 * KIB,
         (192, _) => ram == 4 * KIB,
+        (195, _) => ram == 8 * KIB,
+        (224 | 268, 0) => ram.is_power_of_two() && (8 * KIB..=256 * KIB).contains(&ram),
         (119, _) | (_, 0) => ram == 8 * KIB,
         (_, 1..) => ram == 0,
     };

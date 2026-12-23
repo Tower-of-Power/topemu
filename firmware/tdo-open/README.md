@@ -26,7 +26,7 @@ class `OpenFirmware`.
 | Answers for tags `0x10001` and `0x30002`, result of slots 7 to 9 | §6 | **Owed**, [U-3889](../../docs/unknowns/U-3889-tdo-resident-service-reply-form.md) |
 | Low words `0x28`, `0x2C`, `0x30`, `0x38` | §5.4 | Done |
 | Kernel entry, boot form by kernel version | §5.1 to §5.3 | Done as the routine `enter_kernel`. Nothing calls it yet |
-| Loader: file lists, structural checks, placement of fixed and relocatable systems, clearing, entry | §4.1 to §4.4, §4.7 | Done as the routine `load_system`, which works on components already in memory. Nothing calls it yet, and it has never run. Owed: the name check of a relocatable system |
+| Loader: file lists, structural checks, placement of fixed and relocatable systems, clearing, entry | §4.1 to §4.4, §4.7 | Done as the routine `load_system`, which works on components already in memory. Nothing in the ROM calls it yet; the tests enter it through a patched copy. Owed: the name check of a relocatable system |
 | Drive start, label, record table, screens | §3 | **Owed** (cut T5). The ROM parks after the cold setup |
 | Warm DIPIR | §7 | Entry and return only. Every request answers 1. **Owed** (cut T6): latch decode, digest of the booted disc, hard reset |
 
@@ -99,4 +99,10 @@ and update the two resident addresses in
 ## Tests
 
 `crates/top-machine-tdo/src/open_rom_tests.rs`: class and digest, the
-resident table after a cold boot, the low words and the parked state.
+resident table after a cold boot, the low words and the parked state. Three
+more tests run `load_system` and `enter_kernel` on synthetic systems (a
+relocatable version 24, a relocatable version 23 and a fixed version 20) and
+check the placement, the clearing and the registers at kernel entry. They
+patch a copy of the image so that the parked branch enters the loader, and
+pin the ROM offsets of `park` and `load_system`: update both after a change
+of `boot.s`.

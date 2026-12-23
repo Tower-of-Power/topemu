@@ -664,7 +664,7 @@ impl GbQuadExt for System<GbQuad> {
     }
 
     fn gb_quad_state_len(&self) -> usize {
-        FILE_HEADER.len() + top_state::size_bound(self.state()) + 8
+        FILE_HEADER.len() + self.gb_quad_positional_len() + 8
     }
 
     fn gb_quad_encode(
@@ -700,11 +700,26 @@ impl GbQuadExt for System<GbQuad> {
             return Err(StateError::Envelope);
         }
         let payload = body.strip_prefix(FILE_HEADER).ok_or(StateError::Envelope)?;
+        self.gb_quad_restore(payload, scratch)
+    }
+
+    fn gb_quad_positional_len(&self) -> usize {
+        top_state::size_bound(self.state())
+    }
+
+    fn gb_quad_restore(
+        &mut self,
+        image: &[u8],
+        scratch: &mut Scratch<GbQuadMachine>,
+    ) -> Result<(), StateError> {
+        if image.len() != self.gb_quad_positional_len() {
+            return Err(StateError::Layout);
+        }
         self.access(&KEY).replace_state(|machine| {
             top_state::decode_checked(
                 machine,
                 Form::Positional,
-                payload,
+                image,
                 scratch,
                 GbQuadMachine::validate_cut,
             )

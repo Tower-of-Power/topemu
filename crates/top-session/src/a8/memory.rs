@@ -118,6 +118,11 @@ impl Writers {
         }
     }
 
+    /// A poked register file belongs to no instruction seen so far.
+    pub(super) const fn forget_instruction(&mut self) {
+        self.pc = None;
+    }
+
     pub(super) fn mark(&self) -> (usize, Option<u32>) {
         (self.pending.len(), self.pc)
     }
@@ -205,7 +210,7 @@ impl A8Session {
         if space == DRAM {
             return usize::try_from(offset)
                 .ok()
-                .and_then(|offset| self.system.machine().ram_byte(offset))
+                .and_then(|offset| self.dram().get(offset).copied())
                 .ok_or(DebugError::InvalidTarget);
         }
         match self.writer(space, offset)? {

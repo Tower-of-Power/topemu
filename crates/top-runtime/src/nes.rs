@@ -377,6 +377,7 @@ pub fn fds_side_labels(side_count: usize) -> Vec<String> {
 
 /// Short human-readable mapper label for status bar and library details.
 #[must_use]
+#[allow(clippy::too_many_lines, reason = "one table names every board")]
 pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
     match (mapper, submapper) {
         (0, _) => "NROM",
@@ -459,6 +460,11 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (115, _) => "Kasheng SFC-02B",
         (189, _) => "TXC 01-22017-000",
         (192, _) => "Waixing FS308",
+        (121, _) => "Kasheng A9711 / A9713",
+        (195, _) => "Waixing FS303",
+        (199, _) => "Waixing FS309",
+        (224, _) => "Jncota KT-008",
+        (268, _) => "AA6023",
         (137, _) => "Sachen 8259D",
         (138, _) => "Sachen 8259B",
         (139, _) => "Sachen 8259C",

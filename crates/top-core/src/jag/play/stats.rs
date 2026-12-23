@@ -30,6 +30,22 @@ pub struct PlayFallbackStats {
     pub blitter: BlitterFallbackStats,
     pub object_processor: OpFallbackStats,
     pub cpu: CpuFallbackStats,
+    pub edges: EdgeStats,
+}
+
+/// Device edges of the Play schedule, each under the first cause that
+/// applies in this order. Every edge runs one whole board step.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EdgeStats {
+    /// The video event was due: an HDB, half-line or PIT edge, or a clock
+    /// of a span the Object Processor has to be stepped through.
+    pub video: u64,
+    /// A sound, port, cartridge, CD or reset deadline was due.
+    pub peripheral: u64,
+    /// An exact bus effect, a refresh, a bus release or a blitter deadline.
+    pub bus: u64,
+    /// A processor ended its budget before the next device deadline.
+    pub actor: u64,
 }
 
 /// HDB passes left partly or wholly to the timed engine. Each pass counts once.
@@ -71,6 +87,7 @@ pub struct CpuFallbackStats {
 pub(in crate::jag) struct PlayCounters {
     pub object_processor: OpFallbackStats,
     pub cpu: CpuFallbackStats,
+    pub edges: EdgeStats,
 }
 
 impl BlitterFallbackStats {

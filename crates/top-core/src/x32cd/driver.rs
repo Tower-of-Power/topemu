@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Joint Exact frontier and cooperative Play windows (32xcd-composition.md, D3/D6).
 use super::{Machine, Profile};
+use crate::mcd::MegaCdUnit;
 use crate::x32::cooperative::{deliver_play_irqs, next_irq};
 use crate::x32::map::CartridgeSlot;
-use crate::{Exec, Execution, RunFault, Time, x32::Serial};
+use crate::x32::{S32xUnit, Serial};
+use crate::{Exec, Execution, RunFault, Time};
 
 impl Machine {
     pub(super) fn advance<X: Exec>(
@@ -35,7 +37,7 @@ impl Machine {
         let mut cd = self.expansion.port(&config.cd);
         let link = &mut self.slot.link;
         if config.profile == Profile::Play {
-            return cd.advance_slices::<false, true, _>(
+            return cd.advance_slices::<false, S32xUnit, _>(
                 &mut self.md,
                 exec,
                 from,
@@ -117,7 +119,7 @@ impl Machine {
                     main_service: config.service,
                     corrected_wdt: false,
                 }
-                .run_adapter::<true, _>(exec, at, limit, Some(port))
+                .run_adapter::<MegaCdUnit, _>(exec, at, limit, Some(port))
             },
         );
         self.md.materialize_adapter(exec);
