@@ -3,7 +3,13 @@
 
 use alloc::{vec, vec::Vec};
 
-use top_bus::av::{FrameSink, PcmBatch, PixelCode, Span};
+use top_bus::{
+    av::{FrameSink, PcmBatch, PixelCode, Span},
+    guest::{
+        GbaGuestFact, GbaMemoryWatch, GuestAccess, GuestDetail, GuestDiagnostic,
+        GuestDiagnosticKind as Kind,
+    },
+};
 
 use super::{cut, rom_cpu, setup};
 use crate::gba::{Gba, GbaCut, GbaExt, GbaFieldExt, GbaStateExt, OWNER, System};
@@ -251,5 +257,153 @@ fn prefetch_bursts_match_single_steps() {
             let (mut quiet, mut single) = (mounted(code, is_thumb), mounted(code, is_thumb));
             compare(&mut quiet, &mut single, seed, 6_000, 40);
         }
+    }
+}
+
+/// Keeps the first diagnostic of each kind, as a session does.
+struct Collector {
+    output: Output,
+    batched: bool,
+    written: Vec<u8>,
+    found: Vec<GuestDiagnostic>,
+    ram_facts: u32,
+}
+
+impl Collector {
+    fn new(batched: bool) -> Self {
+        Self {
+            output: Output::default(),
+            batched,
+            written: vec![0; 0x48000 / 8],
+            found: Vec::new(),
+            ram_facts: 0,
+        }
+    }
+
+    fn has(&self, kind: Kind) -> bool {
+        self.found.iter().any(|found| found.kind == kind)
+    }
+
+    fn report(&mut self, diagnostic: GuestDiagnostic) {
+        if !self.has(diagnostic.kind) {
+            self.found.push(diagnostic);
+        }
+    }
+}
+
+impl FrameSink for Collector {
+    fn span(&mut self, span: Span, codes: &[PixelCode]) {
+        self.output.span(span, codes);
+    }
+
+    fn pcm(&mut self, batch: PcmBatch<'_>) {
+        self.output.pcm(batch);
+    }
+
+    fn wants_gba_guest_facts(&self) -> bool {
+        true
+    }
+
+    fn gba_memory_watch(&mut self) -> Option<GbaMemoryWatch<'_>> {
+        self.batched.then(|| GbaMemoryWatch {
+            misaligned_word: !self.has(Kind::GbaMisalignedWord),
+            protected_bios: !self.has(Kind::GbaProtectedBiosRead),
+            written: Some(&mut self.written),
+        })
+    }
+
+    fn gba_guest_fact(&mut self, fact: GbaGuestFact) {
+        match fact {
+            GbaGuestFact::Diagnostic(diagnostic) => self.report(diagnostic),
+            GbaGuestFact::Wram { offset, diagnostic } => {
+                self.ram_facts += 1;
+                let GuestDetail::Gba { width, dma, .. } = diagnostic.detail else {
+                    unreachable!()
+                };
+                for byte in offset..offset + usize::from(width) {
+                    let mask = 1 << (byte & 7);
+                    if diagnostic.access == GuestAccess::Write {
+                        self.written[byte / 8] |= mask;
+                    } else if diagnostic.access == GuestAccess::Read
+                        && dma.is_none()
+                        && self.written[byte / 8] & mask == 0
+                    {
+                        self.report(diagnostic);
+                    }
+                }
+            }
+            GbaGuestFact::TimerPoll { .. } => {}
+        }
+    }
+}
+
+/// Mostly clean RAM traffic, with a few accesses that raise a fact.
+fn suspicious(random: &mut Random) -> Vec<u16> {
+    let mut words = Vec::new();
+    for _ in 0..160 {
+        let bank = random.pick(&[0x0200_0000, 0x0300_0000]);
+        let address = bank | random.next() & 0x1c;
+        match random.next() % 40 {
+            // LDR from unaligned RAM and ROM, and from the BIOS.
+            0 => load(&mut words, 2, address | 1 + random.next() % 3),
+            1 => load(&mut words, 2, 0x0800_0042),
+            2 => load(&mut words, 2, 0x20),
+            _ => load(&mut words, 2, address),
+        }
+        // STR, STRH, STRB, STM, SWP, LDR, LDRH, LDRB and LDM.
+        words.push(random.pick(&[
+            0xe582_3000,
+            0xe582_3000,
+            0xe1c2_30b0,
+            0xe5c2_3000,
+            0xe882_0018,
+            0xe102_3093,
+            0xe592_3000,
+            0xe1d2_30b0,
+            0xe5d2_3000,
+            0xe892_0018,
+        ]));
+    }
+    words
+        .iter()
+        .flat_map(|word| [(word & 0xffff) as u16, (word >> 16) as u16])
+        .collect()
+}
+
+#[test]
+fn batched_accesses_report_the_same_guest_facts() {
+    let mut kinds = Vec::new();
+    for seed in 1..=24_u32 {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9));
+        let mut code = suspicious(&mut random);
+        code.extend(program(random.next(), IO));
+        let run = |batched| {
+            let mut system = rom_cpu(&code, false, seed & 1 != 0);
+            setup(&mut system, |m| {
+                m.bios[0x18..0x1c].copy_from_slice(&0xe25e_f004_u32.to_le_bytes());
+            });
+            let mut out = Collector::new(batched);
+            while system.gba_cut() < cut(24_000) {
+                let field = system.gba_field();
+                system
+                    .run_gba_field_prefix(field, cut(24_000), &mut out)
+                    .unwrap();
+            }
+            (state(&mut system), out)
+        };
+        let ((batched, fast), (stepped, slow)) = (run(true), run(false));
+        assert!(batched == stepped, "{seed}");
+        assert!(fast.output == slow.output, "{seed}");
+        assert_eq!(fast.found, slow.found, "{seed}");
+        assert!(fast.written == slow.written, "{seed}");
+        assert!(fast.ram_facts < slow.ram_facts, "{seed}");
+        kinds.extend(fast.found.iter().map(|found| found.kind));
+    }
+    for kind in [
+        Kind::GbaMisalignedWord,
+        Kind::GbaUninitialisedRam,
+        Kind::GbaProtectedBiosRead,
+    ] {
+        assert!(kinds.contains(&kind), "{kind:?}");
     }
 }

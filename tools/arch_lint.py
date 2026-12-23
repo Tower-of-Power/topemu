@@ -407,8 +407,6 @@ DYN_SITES: dict[str, dict[str, str]] = {
         "Fn": "board factory, once per cartridge mount",
         "M92Host": "M92 board behind a cartridge window",
     },
-    "crates/top-lspc/src/fetch.rs": {"Fn": "VRAM reader of the fix-bank rule (#1919)"},
-    "crates/top-neogeo/src/fetch.rs": {"Fn": "VRAM reader of the fix-bank rule (#1919)"},
     "crates/top-vdp/src/ports/render.rs": {"FnMut": "raster events of an observed run"},
     "crates/top-x32/src/m92.rs": {"Host": "M92 board behind a cartridge window"},
 }
@@ -446,38 +444,14 @@ ISLAND_LOCAL_CELLS: dict[str, tuple[str, str]] = {
 # Bound state structs that still derive Default (ADR-0007 section 9, #1919).
 # Only shrink this list: state each power-on value and delete the entry.
 DERIVED_POWER_ON: dict[str, set[str]] = {
-    "crates/top-audio/src/pce.rs": {"PceMixState"},
-    "crates/top-cart/src/ngp/flash.rs": {"ChipState", "Flash"},
-    "crates/top-cart/src/pce/card/arcade.rs": {"PceArcadePort", "PceArcadeView"},
-    "crates/top-cart/src/pce/card/mod.rs": {"CardState"},
-    "crates/top-core/src/ngp/mcu/adc.rs": {"Adc"},
-    "crates/top-core/src/ngp/mcu/interrupt.rs": {"Interrupts"},
-    "crates/top-core/src/ngp/mcu/serial.rs": {"Serial"},
-    "crates/top-core/src/ngp/mcu/timers.rs": {"Pair", "Timers"},
-    "crates/top-core/src/pce/state.rs": {"StampedInput"},
     "crates/top-core/src/x32/cooperative.rs": {"Devices", "State"},
     "crates/top-core/src/x32/peer.rs": {"Turns"},
     "crates/top-core/src/x32/turn.rs": {"Turns"},
     "crates/top-core/src/x32/video.rs": {"IrqRaster", "RasterPhase"},
-    "crates/top-hucpsg/src/chip.rs": {"ChannelState"},
-    "crates/top-k2ge/src/chip.rs": {"Sprite"},
     "crates/top-v810/src/cache.rs": {"Entry"},
     "crates/top-v810/src/cpu.rs": {"InterruptLines"},
     "crates/top-v810/src/state.rs": {"Frame"},
     "crates/top-v810/src/string.rs": {"Cursor", "StringWork"},
-    "crates/top-vdp/src/sms/legacy.rs": {"Cell", "Picture", "Sprite", "SpriteLine"},
-    "crates/top-vdp/src/sms/mod.rs": {"Scalars"},
-    "crates/top-vdp/src/sms/raster.rs": {"Raster"},
-    "crates/top-vdp/src/sms/render.rs": {
-        "MdMode4Picture", "PatternFetch", "Picture", "SatEntry", "SatScan", "Sprite",
-        "SpriteLine", "Tile",
-    },
-    "crates/top-pce/src/cd/adpcm.rs": {"AdpcmView"},
-    "crates/top-pce/src/cd/board.rs": {"SuperState"},
-    "crates/top-pce/src/input/mod.rs": {"PadState"},
-    "crates/top-pce/src/input/port.rs": {"PortEvent", "SlotState"},
-    "crates/top-pce/src/sound.rs": {"SoundState"},
-    "crates/top-pce/src/video/mod.rs": {"Raster"},
 }
 
 # Checked-in generator lock files at the repository root (ADR-0003

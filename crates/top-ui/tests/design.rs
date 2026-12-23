@@ -6030,6 +6030,47 @@ fn jag_cd_page_shows_fifo_and_dsa() {
 }
 
 #[test]
+fn jag_cd_bios_page_lists_calls_with_their_documented_arguments() {
+    use top_host_api::{
+        JagCdBiosCall, JagCdBiosEnd, JagCdBiosResult, JagCdBiosRow, JagCdBiosView, JagHistory,
+    };
+    let row = |start, call, d0, end| JagCdBiosRow {
+        start,
+        call,
+        return_pc: Some(0x5000),
+        data: [d0, 0, 0],
+        address: [0x4000, 0x8000],
+        version: Some(0x0405),
+        end,
+    };
+    let view = JagCdBiosView {
+        calls: JagHistory {
+            entries: vec![
+                row(
+                    100,
+                    JagCdBiosCall::Mode,
+                    3,
+                    JagCdBiosEnd::Returned {
+                        at: 350,
+                        result: JagCdBiosResult::ErrFlag(0),
+                    },
+                ),
+                row(400, JagCdBiosCall::Ack, 0, JagCdBiosEnd::Running),
+            ],
+            omitted: 0,
+        },
+        ..JagCdBiosView::default()
+    };
+    let mut viewers = top_ui::debugger::JagViewers::default();
+    let state = jag_device_page(|ui| viewers.show_cd_bios(ui, &view));
+    state.node(Role::Label, "D0 $0003  double speed, data");
+    state.node(Role::Label, "err_flag $00000000");
+    state.node(Role::Label, "250");
+    state.node(Role::Label, "running");
+    state.dump("jag-cd-bios");
+}
+
+#[test]
 fn jag_save_page_browses_the_private_image() {
     use top_host_api::{JagSaveDevice, JagSaveView};
     let view = JagSaveView {

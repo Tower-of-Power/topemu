@@ -798,3 +798,35 @@ fn shoulder_presses_switch_the_gba_view_and_leave_the_game_boy_view_alone() {
     assert_eq!(press(&mut session, 0), GbScreen::Stretched);
     assert_eq!(press(&mut session, R), GbScreen::Centred);
 }
+
+/// The schema the running session publishes, which the active-entry list
+/// reads, not the one of the settings page.
+#[test]
+fn every_session_option_has_a_class() {
+    for def in super::host::option_schema() {
+        assert!(def.enhancement.is_some(), "{} has no class", def.key);
+        if def.key.ends_with("run_ahead") {
+            assert_eq!(
+                def.enhancement,
+                Some(top_host_api::EnhancementClass::InformedPresentation)
+            );
+        }
+    }
+}
+
+/// The fixture's boot handover alters the machine by itself, so the classes
+/// are also checked without it.
+#[test]
+fn run_ahead_does_not_alter_the_machine() {
+    use top_host_api::EnhancementClass::{InformedPresentation, MachineAltering};
+    assert_eq!(
+        super::host::enhancements(false, true, false),
+        [InformedPresentation]
+    );
+    let mut session = boot(0, 0, false);
+    let mut expected = session.integrity().enhancements;
+    assert_eq!(expected, [MachineAltering], "the boot handover");
+    session.set_run_ahead(2).unwrap();
+    expected.insert(0, InformedPresentation);
+    assert_eq!(session.integrity().enhancements, expected);
+}

@@ -4,27 +4,46 @@
 use std::{ffi::OsString, io, path::Path};
 
 use top_content::pack::{self, Report};
+use top_runtime::config::Config;
 
-/// Print every fault of the pack and, when it has one, its digest.
+use crate::{games_index::rom_sha1, launch::overlay};
+
+/// Print every fault of the pack and, when it has one, its digest. With a base
+/// game, also apply the overlay and print the identity of the result.
 ///
 /// # Errors
-/// Wrong arguments, or a pack with a fault, so that the exit code tells.
+/// Wrong arguments, a pack with a fault or an overlay that does not apply, so
+/// that the exit code tells.
 pub(crate) fn check(args: &[OsString]) -> io::Result<()> {
-    let [path] = args else {
-        return Err(io::Error::other(
-            "Expected one folder or zip file: topemu pack check FOLDER|ZIP",
-        ));
+    let (path, base) = match args {
+        [path] => (path, None),
+        [path, flag, base] if flag == "--base" => (path, Some(Path::new(base))),
+        _ => {
+            return Err(io::Error::other(
+                "Expected one folder or zip file: topemu pack check FOLDER|ZIP [--base ROM]",
+            ));
+        }
     };
     let report = pack::check(Path::new(path));
     println!("{}", text(&report));
     match report.errors.len() {
-        0 => Ok(()),
+        0 => {
+            if let Some(base) = base {
+                let result = overlay::apply(&Config::default(), base, &[path.into()])?;
+                println!("rom-sha1 of the result: {}", rom_sha1(&result.image));
+            }
+            Ok(())
+        }
         1 => Err(io::Error::other("The pack has 1 error.")),
         count => Err(io::Error::other(format!("The pack has {count} errors."))),
     }
 }
 
 /// A pack is a stranger's file: its text may not steer the terminal.
+pub(crate) fn printable(line: &str) -> String {
+    line.replace(char::is_control, "\u{fffd}")
+}
+
 fn text(report: &Report) -> String {
     let mut lines: Vec<String> = report.errors.iter().map(ToString::to_string).collect();
     if let Some(digest) = report.digest {
@@ -35,7 +54,7 @@ fn text(report: &Report) -> String {
     }
     lines
         .iter()
-        .map(|line| line.replace(char::is_control, "\u{fffd}"))
+        .map(|line| printable(line))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -66,5 +85,6 @@ mod tests {
     fn pack_check_takes_exactly_one_path() {
         assert!(check(&[]).is_err());
         assert!(check(&["a".into(), "b".into()]).is_err());
+        assert!(check(&["a".into(), "--base".into()]).is_err());
     }
 }

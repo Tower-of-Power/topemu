@@ -165,6 +165,10 @@ impl Drop for Scope {
     }
 }
 
+const SEEN_BITS: usize = u64::BITS as usize;
+/// Words of the set of stages already entered, one bit for each stage.
+const SEEN_WORDS: usize = Stage::ALL.len().div_ceil(SEEN_BITS);
+
 /// Deterministic profiling bookkeeping, outside the machine image. There are
 /// no clocks here: occasional adjacent boundaries call the host sampler.
 pub struct SampleState {
@@ -173,7 +177,7 @@ pub struct SampleState {
     pending: core::cell::Cell<bool>,
     remaining: core::cell::Cell<u32>,
     sequence: core::cell::Cell<u32>,
-    seen: core::cell::Cell<u64>,
+    seen: [core::cell::Cell<u64>; SEEN_WORDS],
     segments: [core::cell::Cell<u64>; Stage::ALL.len()],
     work: [core::cell::Cell<u64>; Stage::ALL.len()],
 }
@@ -187,7 +191,7 @@ impl SampleState {
             pending: core::cell::Cell::new(false),
             remaining: core::cell::Cell::new(0),
             sequence: core::cell::Cell::new(0),
-            seen: core::cell::Cell::new(0),
+            seen: core::array::from_fn(|_| core::cell::Cell::new(0)),
             segments: core::array::from_fn(|_| core::cell::Cell::new(0)),
             work: core::array::from_fn(|_| core::cell::Cell::new(0)),
         }
@@ -203,9 +207,11 @@ impl SampleState {
         let previous = self.current.replace(next);
         let count = &self.segments[previous as usize];
         count.set(count.get() + 1);
-        let bit = 1_u64 << next as u8;
-        let first = self.seen.get() & bit == 0;
-        self.seen.set(self.seen.get() | bit);
+        let index = next as usize;
+        let seen = &self.seen[index / SEEN_BITS];
+        let bit = 1_u64 << (index % SEEN_BITS);
+        let first = seen.get() & bit == 0;
+        seen.set(seen.get() | bit);
         let remaining = self.remaining.get();
         let sample = remaining == 0 || first;
         if self.pending.replace(sample) || sample {
