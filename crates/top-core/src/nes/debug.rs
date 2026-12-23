@@ -363,6 +363,15 @@ fn ppu_storage(machine: &NesMachine, address: u16) -> Option<(NesMemory, usize)>
             };
             Some((space, usize::from(address)))
         }
+        0x2000..=0x3eff if matches!(&machine.cart, NesBoard::Tier2(board) if board.splits_nametables()) =>
+        {
+            let offset = usize::from(address & 0x7ff);
+            match address {
+                0x2000..=0x27ff => Some((M::ChrRam, offset)),
+                0x2800..=0x2fff => Some((M::Ciram, offset)),
+                _ => None,
+            }
+        }
         0x2000..=0x3eff => {
             let offset = usize::from(address & 0xfff);
             let page = match machine.cart.mirroring() {
