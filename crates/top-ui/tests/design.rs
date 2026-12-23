@@ -564,7 +564,10 @@ fn settings_window_opens_from_the_toolbar() {
     assert!(
         matches!(
             &edits[..],
-            [SettingsEdit::BrowseShaderFile, SettingsEdit::ClearShaderFile]
+            [
+                SettingsEdit::BrowseShaderFile,
+                SettingsEdit::ClearShaderFile
+            ]
         ),
         "{edits:?}"
     );
@@ -4993,7 +4996,7 @@ fn neogeo_music_tab_gallery() {
 
 #[test]
 fn ngcd_universe_card_prep_button_emits_edit_and_respects_busy_and_running_states() {
-    use top_ui::settings::{NgcdCardPrepPage, SettingsEdit};
+    use top_ui::settings::NgcdCardPrepPage;
 
     fn draw(
         gallery: &mut Gallery,
@@ -5100,7 +5103,7 @@ fn ngcd_universe_card_prep_button_emits_edit_and_respects_busy_and_running_state
 
 #[test]
 fn audio_latency_page_renders_fallback_and_emits_target_edit() {
-    use top_ui::settings::{AudioBufferFallback, AudioLatencyPage, SettingsEdit};
+    use top_ui::settings::{AudioBufferFallback, AudioLatencyPage};
 
     fn draw(
         gallery: &mut Gallery,
