@@ -96,7 +96,8 @@ impl Forming {
     /// The options that make another machine of the same game are those chosen
     /// for the game itself, so they are part of its name. A general option
     /// that changes the machine is checked by the state of the machine when it
-    /// is loaded, as in the slots of a single game.
+    /// is loaded, as in the slots of a single game. The bench uses these names
+    /// only for a machine that gives no manifest.
     pub(super) fn place(&self, config: &Config, staged: &launch::Staged) -> Option<Place> {
         let mut options = Sha256::new();
         let chosen = config.game_options.get(&staged.key).into_iter().flatten();
