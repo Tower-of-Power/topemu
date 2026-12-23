@@ -1,10 +1,15 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0043 — Graphics packs, content overlays and FMV replacement
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
-- Deciders: owner, delegated to the architecture guardian, who approves or
-  amends this text. Implementation threads are launched from §10 after that
+- Deciders: owner, delegated to the architecture guardian, who accepted this
+  text on 2026-12-23 after one read-only review, with the seven decisions of
+  §12 and two conditions on the Mega Drive `Tapped` instantiation (§7.2):
+  the step that adds it lands after step 6 of
+  [ADR-0041](0041-pluggable-connections-mega-drive.md), and the count of
+  invariant I-1 changes only with the guardian's approval of the measured
+  numbers. Implementation threads are launched from §10
 - Inputs: [ADR-0003](0003-state-model.md) (identity),
   [ADR-0004](0004-cpu-core-form.md) §8 (execution policies),
   [ADR-0005](0005-presentation-enhancement-integrity.md) §6, §7, §8 and §10,
@@ -22,6 +27,12 @@
   and which bytes they mean, and what happens to a file with several names
   (§4.3, §4.5); the identity claim is qualified (§4.2). Two findings were
   not adopted and are answered in the pull request
+- Revision 3 (2026-12-23): the guardian's acceptance. Status; the two
+  conditions on the Mega Drive `Tapped` instantiation and the order they
+  give the cut list (§7.2, §10); ADR-0042 is accepted, so the two places
+  that said "if accepted" now rely on it (§6.1, §10); `top-content` is
+  stated as a correction of the crate name ADR-0005 used (§1.2); §12 records
+  the answers
 
 Every statement about today's code was read at commit `26162cf19` and carries
 a path and line. Nothing here was compiled or run. Every key name, layout and
@@ -123,7 +134,9 @@ Three gaps decide the work:
   graphics operation produced. A pack is a second source.
 - ADR-0005 §8.2 gives the content chain to a crate called `top-media`. No
   such crate exists. `top-content` does that job today (disc import, patches,
-  archives), and this ADR places the overlay there.
+  archives), and this ADR places the overlay there. This corrects the crate
+  name ADR-0005 used: where ADR-0005 §8.2 says `top-media`, read
+  `top-content`.
 
 ### 1.3 What a good format has to survive
 
@@ -1105,7 +1118,7 @@ carries `EnhancementClass::InformedPresentation`
 (`crates/top-session/src/settings.rs:808`) and the integrity report
 (`crates/top-session/src/mdcd.rs:730`). Each enabled pack is one listed
 entry: class, `pack.id`, `pack.version`, `pack-digest-v1`. The list recorded
-in movies and states is the one ADR-0042 defines, if accepted.
+in movies and states is the active-entry list ADR-0042 defines.
 
 ### 6.2 Overlays, disc or ROM
 
@@ -1203,6 +1216,22 @@ decided and not discovered.
   stops and the guardian decides between the cost and a narrower first
   target (Mega CD only, where the instantiation already exists).
 - 32X compositions gain nothing from this ADR.
+
+**Conditions of acceptance.** The guardian accepted the instantiation with
+two conditions.
+
+1. **Order.** The step that adds it (G2 in §10) lands after step 6 of
+   ADR-0041 is on main. That step turns the four Mega Drive `Composition`
+   implementations into one generic driver nest; an instantiation added
+   before it would have to be rebuilt by hand.
+2. **The count.** ADR-0041 keeps the number of scheduler-loop copies as
+   invariant I-1, recorded as `n0` in `tools/md-tower-baseline.json` and
+   counted by `tools/md-tower-specialisations.sh`. G2 changes that number.
+   It reports the count, the build wall time, the peak memory and the frame
+   cost before and after, and the baseline file is updated only when the
+   guardian has approved those numbers. If one is over budget, G2 narrows
+   to the Mega CD first, as written above, and the Mega Drive cartridge arm
+   waits for a decision.
 
 ---
 
@@ -1337,7 +1366,7 @@ compiling anything.
 | # | Content | Size | Needs |
 |---|---|---|---|
 | G1 | Envelope in `top-content`: folder and zip, manifest, errors with lines, `pack-digest-v1`, PNG decoding, `topemu pack check`. No effect on a running game. | L, about 1,300 | — |
-| G2 | First picture on screen: keys and `match = "cell"` with `colours = "game"` in `top-enhance`; one presentation observer in `top-session`; the Mega Drive `Tapped` arm with the build and frame measurements of §7.2; the session facet; the authored test cartridge. | L, about 1,800 | G1, and the guardian's answer on §7.2 |
+| G2 | First picture on screen: keys and `match = "cell"` with `colours = "game"` in `top-enhance`; one presentation observer in `top-session`; the Mega Drive `Tapped` arm with the build and frame measurements of §7.2; the session facet; the authored test cartridge. | L, about 1,800 | G1; step 6 of ADR-0041 on main; the guardian's approval of the measured numbers before it merges (§7.2) |
 | G3 | `match = "group"`, `flip`, `palette`, `palette-line`, `priority`. | M, about 700 | G2 |
 | G4 | `colours = "own"`: blending, shadow and highlight rule, combining scales. | M, about 800 | G2 |
 | G5 | Desktop: Packs folder, per-game list and order, live switch, key, status, every message of §8.4 in the five locales, folder reload. | L, about 1,500 | G2 |
@@ -1355,7 +1384,7 @@ Mode 4 for Master System and Game Gear; every other system of §3.8.
 | O2 | Directory tree walk in `top-disc`; `iso-place-v1`, the report and the `files` form in `top-content`; the ISO generator for tests. | L, about 1,500 | O1 |
 | O3 | ROM forms `bytes` and `patch` through the patch chain; `md-checksum`. | M, about 500 | G1 |
 | O4 | Desktop: overlay variants in the library, chain order, compile report, details, the messages of §4.6 in the five locales. | L, about 1,400 | O2, O3 |
-| O5 | Evidence: base, chain and result in states, movies and the integrity report; achievements identification from the resolved image. | M, about 600 | O1, and ADR-0042 if accepted |
+| O5 | Evidence: base, chain and result in states, movies and the integrity report; achievements identification from the resolved image. | M, about 600 | O1; the active-entry list of ADR-0042 |
 
 **FMV drawn over playback**: no pull request. One research issue with the
 four requirements of §5.
@@ -1364,6 +1393,10 @@ About 13,000 lines in twelve pull requests. G1 comes first for both issues.
 After it the two lines of work do not touch the same files and can run in
 parallel. G2 is the step with risk: it is the only one that adds build cost
 and the only one whose result (the frame cost) could change the plan.
+
+Order. G1, O1 and O3 wait for nothing outside this list and start first. G2
+waits for G1 and for step 6 of ADR-0041 (§7.2), and G3 to G7 follow it. O2,
+O4 and O5 depend only on the overlay line and on G1.
 
 ---
 
@@ -1450,20 +1483,25 @@ Filed with this ADR:
   written from the public algorithm description and checked against three
   published values. G2 confirms them with the workspace's own XXH64.
 
-**Decisions the guardian is asked to check**, because they reach outside the
-two issues:
+**Decisions the guardian checked**, because they reach outside the two
+issues. All seven were accepted on 2026-12-23:
 
 1. One more scheduler instantiation for the Mega Drive composition, with one
-   shared presentation observer type (§7.2).
+   shared presentation observer type (§7.2). Accepted with the two
+   conditions of §7.2.
 2. A new optional facet on `CoreSession` for handing packs to a session
-   (§7.1).
-3. A new data folder, Packs (§8.1).
+   (§7.1). Accepted; G2 brings the signature to the guardian.
+3. A new data folder, Packs (§8.1). Accepted.
 4. Extending `top-disc`'s ISO 9660 reader to the whole directory tree (§7.1).
+   Accepted, on the condition that it stays pure, with a block callback.
 5. Overlays live in `top-content`, where ADR-0005 wrote `top-media` (§1.2).
+   Accepted as a correction of that crate name.
 6. The frozen definitions: the two keys of §3.1, `pack-digest-v1` and
-   `iso-place-v1`.
+   `iso-place-v1`. Accepted. They freeze when the steps that land them
+   merge (G1, G2 and O2), and after that change only under a new version
+   name.
 7. An overlay result is treated by RetroAchievements identification exactly
-   as a pre-patched image (§6.2, U-3803).
+   as a pre-patched image (§6.2, U-3803). Accepted; U-3803 stays open.
 
 ## 13. What this ADR does not decide
 
@@ -1477,4 +1515,5 @@ core's way of receiving a pack.
 ## Supersession
 
 None. This ADR fills "the pack format", which ADR-0005 §13 left open, and
-gives the content chain of ADR-0005 §8.2 its disc and ROM overlay forms.
+gives the content chain of ADR-0005 §8.2 its disc and ROM overlay forms. It
+corrects one crate name of ADR-0005 §8.2 (§1.2) without editing that text.
