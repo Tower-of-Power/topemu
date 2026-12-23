@@ -188,6 +188,7 @@ impl Tier2Board {
             37 => self.multicart37_prg_bank(slot),
             47 => self.multicart47_prg_bank(slot),
             74 | 114 | 115 | 189 | 192 => self.mmc3_clone_prg_bank(slot, count),
+            121 | 195 | 199 => self.mmc3_board_prg_bank(slot, count),
             32 if regs.mode != 0 && slot == 2 => usize::from(regs.prg[0]),
             32 if regs.mode != 0 && slot == 0 => count - 2,
             32 | 33 | 48 | 88 | 154 if slot == 2 => count - 2,
