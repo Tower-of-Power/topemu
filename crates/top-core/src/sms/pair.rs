@@ -6,7 +6,9 @@ use super::{
     SmsBoard, SmsInput, SmsMachine, SmsOutput, SmsScalars, StateError, Stateful, Time,
     VideoAperture,
     bus::{self, LinkPort},
-    cart, enhanced_psg, pod_struct, publish_sms_pcm, z80_continuation_digest,
+    cart, enhanced_psg,
+    file::GgPairFileTools,
+    pod_struct, z80_continuation_digest,
 };
 use crate::{
     Composition, Exec, Execution, Play, Resource, ResourceTable, RunOutcome, Slot, SubmitError,
@@ -18,7 +20,11 @@ use core::num::NonZeroU64;
 use top_bus::{Apply, Class, CycleStatus, Event, HackId, SourceId};
 use top_cart::sms::PayloadIdentity;
 use top_sms::link::{Cable, GG_LINK_MODEL_REVISION, GgLinkOptions};
-use top_state::{MachineIdentity, Synced};
+use top_sms::output::publish_sms_pcm;
+use top_state::{
+    Form, MachineIdentity, Scratch, Synced,
+    file::{self, Directory, Error, FileMachine, LoadReport, MediaPolicy},
+};
 use top_time::DomainId;
 
 const BOARD: SmsBoard = SmsBoard::GameGear3155378Ntsc;
@@ -315,6 +321,7 @@ impl Stateful for GgPairMachine {
 
 impl Composition for GgPair {
     type Machine = GgPairMachine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
 
     fn table(_: TableKind) -> &'static ResourceTable {
         &TABLE
@@ -653,7 +660,8 @@ impl System<GgPair> {
         let origin = self.gg_field_origin();
         let first = self.gg_audio_positions();
         for (board, output) in self.machine.sys.boards.iter_mut().zip(&mut *workspace) {
-            output.start_capture(board);
+            board.video_output = Some(core::mem::take(&mut output.samples));
+            board.audio.output = Some(core::mem::take(&mut output.pcm));
         }
         let outcome = self.run_until(&mut Play, target, recovery);
         let end = self.cut().edge;
@@ -740,6 +748,112 @@ impl System<GgPair> {
             return Err(SubmitError::Full);
         }
         self.machine.sys.reset_pending = true;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(())
+    }
+}
+
+impl System<GgPair> {
+    /// # Errors
+    /// Refuses unrepresentable state buffer sizes or invalid CPU continuations.
+    pub fn gg_pair_file_tools(&self) -> Result<GgPairFileTools, Error> {
+        let mut scratch = self.state_scratch();
+        let (bound, chunks) =
+            self.machine.sys.manifest().with_file_identity(|id| {
+                file::buffer_requirements(&self.machine, id, &mut scratch)
+            })?;
+        Ok(GgPairFileTools {
+            scratch,
+            directory: Directory::try_new(chunks.max(32))?,
+            bound,
+        })
+    }
+
+    /// # Errors
+    /// Refuses provisional cuts and short output buffers.
+    pub fn gg_pair_save_file(
+        &self,
+        out: &mut [u8],
+        tools: &mut GgPairFileTools,
+    ) -> Result<usize, Error> {
+        self.gg_pair_save_file_with_session(out, tools, &[])
+    }
+
+    /// Encode the pair and host metadata in one File image.
+    ///
+    /// # Errors
+    /// Refuses provisional cuts and short output buffers.
+    pub fn gg_pair_save_file_with_session(
+        &self,
+        out: &mut [u8],
+        tools: &mut GgPairFileTools,
+        chunks: &[file::SessionChunk<'_>],
+    ) -> Result<usize, Error> {
+        self.machine.sys.manifest().with_file_identity(|id| {
+            file::encode_with_session(&self.machine, id, out, &mut tools.scratch, chunks)
+        })
+    }
+
+    /// # Errors
+    /// Refuses incompatible or invalid Files before committing either seat.
+    pub fn gg_pair_load_file(
+        &mut self,
+        input: &[u8],
+        tools: &mut GgPairFileTools,
+    ) -> Result<LoadReport, Error> {
+        if file::image_epoch(input)? != BEHAVIOUR_EPOCH {
+            return Err(Error::Identity("Game Gear pair behaviour epoch"));
+        }
+        let report = self.machine.sys.manifest().with_file_identity(|id| {
+            file::decode(
+                &mut self.machine,
+                id,
+                input,
+                &mut tools.scratch,
+                &mut tools.directory,
+                MediaPolicy::Require,
+            )
+        })?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(report)
+    }
+
+    #[must_use]
+    pub const fn gg_pair_positional_len(&self) -> usize {
+        top_state::size_bound(&self.machine)
+    }
+
+    /// Save a Positional recovery image, including for Netplay.
+    ///
+    /// # Errors
+    /// Refuses provisional cuts and short output buffers.
+    pub fn gg_pair_encode(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<GgPairMachine>,
+    ) -> Result<(), StateError> {
+        top_state::encode(&self.machine, Form::Positional, out, scratch)
+    }
+
+    /// Restore a Positional recovery image, including for Netplay.
+    ///
+    /// # Errors
+    /// Refuses incompatible or invalid images before committing either seat.
+    pub fn gg_pair_decode(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<GgPairMachine>,
+    ) -> Result<(), StateError> {
+        if input.len() != self.gg_pair_positional_len() {
+            return Err(StateError::Layout);
+        }
+        top_state::decode_checked(
+            &mut self.machine,
+            Form::Positional,
+            input,
+            scratch,
+            GgPairMachine::validate_image,
+        )?;
         self.debug_epoch = self.debug_epoch.wrapping_add(1);
         Ok(())
     }

@@ -31,7 +31,7 @@ The interval formula `(n+1) × 384` Sub clocks is established for a word or even
 - **M `ASIC.vhd:965–967,1246–1268`** — The timer latches `DI(7 downto 0)` with no lane check, and the divider reloads when the count equals 411. Stopwatch clear is deferred to that edge.
 - **B `segacd.c:549–557,778–782,924–929,945–950,1040–1058`** — Byte writes to the timer and stopwatch are treated word-wide: the timer stores the byte, and the stopwatch clears after running its divider, which keeps its phase. Byte reads return half of the current word. The timer counts on the shared divider.
 - **A `io-internal.cpp:49–52,69–72,240–242,260–264`** — Any write to `$FF800C` clears the stopwatch. Any write to `$FF8030` stores the low byte, whatever the lane.
-- **F8 trace** (report, this project's emulation): the Europe and Japan retail BIOSes write a single byte to odd `$FF8031` during Sub initialization and stop on this unknown. A diagnostic build that applies the reference rules boots both to the memory manager ([`crates/top-core/src/mcd/gate.rs` §14.3](../../crates/top-core/src/mcd/gate.rs)).
+- **F8 trace** (report, this project's emulation): the Europe and Japan retail BIOSes write a single byte to odd `$FF8031` during Sub initialization and stop on this unknown. A diagnostic build that applies the reference rules boots both to the memory manager ([`crates/top-mcd/src/gate.rs` §14.3](../../crates/top-mcd/src/gate.rs)).
 
 ## How it could be settled
 
@@ -39,7 +39,7 @@ A Sub program writes each of `$0000`, `$00FF`, `$FF00` and `$FFFF` to `$FF800C`,
 
 ## Current implementation choice
 
-[`crates/top-core/src/mcd/gate.rs` §14](../../crates/top-core/src/mcd/gate.rs) (2026-12-10, after F8) is the implementation contract for both non-strict profiles:
+[`crates/top-mcd/src/gate.rs` §14](../../crates/top-mcd/src/gate.rs) (2026-12-10, after F8) is the implementation contract for both non-strict profiles:
 
 - An odd-byte timer write reloads like the even byte and restarts the interval at the write. Value `consensus`; phase G plus K's even byte.
 - Any stopwatch write (word of any value, or a byte to either address) clears the count without restarting the divider (`consensus`).

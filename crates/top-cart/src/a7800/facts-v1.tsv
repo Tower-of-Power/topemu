@@ -23,7 +23,7 @@
 # https://github.com/mamedev/mame/blob/492ba87b59b1c76884736f05c209c36cf4d59270/hash/a7800.xml
 # ProSystem is supporting evidence, matched to locally computed payload MD5 (ProSystem:a–b is core/Database.c):
 # https://github.com/libretro/prosystem-libretro/blob/8a88014287c7a01cd568067e5a557d0a2b2a051f/core/Database.c
-# Mapper/RAM/IRQ shorthand refers to the board specification in top-core/src/a7800/cart/mod.rs.
+# Mapper/RAM/IRQ shorthand refers to the board specification in top-a7800/src/cart/mod.rs.
 # Jindroush board inventory: https://www.atarimax.com/jindroush.atari.org/7800cart.html
 # Stolberg notes: https://7800.8bitdev.org/index.php/ATARI_7800_BANKSWITCHING_GUIDE
 # Boris/Guru traced schematics: https://atarihq.com/danb/7800cart/a7800cart.shtml

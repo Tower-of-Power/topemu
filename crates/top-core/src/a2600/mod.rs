@@ -491,6 +491,7 @@ pub struct FrameWorkspace<'a> {
 
 impl Composition for A2600 {
     type Machine = Machine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
 
     fn table(kind: TableKind) -> &'static ResourceTable {
         match kind {

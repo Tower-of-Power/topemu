@@ -16,8 +16,8 @@ and display changes during a draw?
 frame. ORDBG also records what the host actually placed on the bus.
 
 **Evidence.** The ORFX kit 14 contract
-([`orfx.rs`](../../crates/top-core/src/x32/pro/orfx.rs)) and the CartFX-HUR
-contract ([`cartfx.rs`](../../crates/top-core/src/x32/pro/cartfx.rs)) module
+([`orfx.rs`](../../crates/top-cart/src/x32/orfx.rs)) and the CartFX-HUR
+contract ([`cartfx.rs`](../../crates/top-cart/src/x32/cartfx.rs)) module
 headers document the reference
 fork, timing estimates and related RTL with line references. Treat both
 as single-source. The HUR v4 status fields differ from the reference at
