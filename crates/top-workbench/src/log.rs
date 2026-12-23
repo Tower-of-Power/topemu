@@ -94,6 +94,11 @@ impl BenchLog {
     pub(crate) fn push(&mut self, record: Record) {
         self.records.push(record);
     }
+
+    /// Keep the first `count` records and drop the rest.
+    pub fn truncate(&mut self, count: usize) {
+        self.records.truncate(count);
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

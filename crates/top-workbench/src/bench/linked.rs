@@ -733,14 +733,14 @@ impl<S: Seat> Bench<S> {
         Ok(())
     }
 
-    /// Take the rest of the checked cable records of a file.
-    pub(super) fn adopt_cables(&mut self, file: &BenchFile) {
-        for (fitted, state) in self.cables.iter_mut().zip(&file.cables) {
+    /// Take the rest of the checked cable records.
+    pub(super) fn adopt_cables(&mut self, cables: &[CableState]) {
+        for (fitted, state) in self.cables.iter_mut().zip(cables) {
             fitted.outside.clone_from(&state.outside);
             fitted.arrivals.clone_from(&state.arrivals);
         }
         for link in &mut self.links {
-            link.run = file.cables[link.cables[0]].run;
+            link.run = cables[link.cables[0]].run;
             link.progress = None;
         }
     }

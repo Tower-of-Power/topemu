@@ -91,8 +91,8 @@ mod seat;
 mod wire;
 
 pub use bench::{
-    Bench, BenchError, BenchHost, BenchStatus, HostSample, LoadError, PowerOnError, Refusal,
-    RefusalReason, SaveError, StepError, TurnEnd, TurnReport,
+    Bench, BenchCut, BenchError, BenchHost, BenchStatus, HostSample, LoadError, PowerOnError,
+    Refusal, RefusalReason, SaveError, StepError, TurnEnd, TurnReport,
 };
 pub use cable::{Cable, CableError, Fitting, Levels, Schedule};
 pub use file::{
