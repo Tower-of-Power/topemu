@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Movies of running machines (ADR-0042): what a machine says about itself,
+//! and whether it is the one a movie was made on.
+use std::fmt;
+
+use sha2::{Digest as _, Sha256};
+use top_host_api::{
+    EnhancementClass,
+    wire::{Entry, EntryKind},
+};
+use top_workbench::{Console, Manifest, Medium, SeatIdentity, SeatIndex, SeatManifest};
+
+use crate::{RuntimeSession, session::Inspected};
+
+/// The manifest row of a machine that has not run yet. `None` for one that
+/// cannot record.
+///
+/// `content` holds the rows only the host knows
+/// ([`RuntimeOptions::content`](crate::RuntimeOptions::content)).
+pub fn seat_manifest(
+    session: &mut dyn RuntimeSession,
+    system: &str,
+    content: &[Entry],
+) -> Option<SeatManifest> {
+    let law = session.replay_law()?;
+    let consoles = session.manifest_consoles()?;
+    Some(SeatManifest {
+        system: system.to_owned(),
+        law,
+        entries: Inspected::of(session, content).entries,
+        consoles,
+    })
+}
+
+/// The digests of ADR-0042 §2.4.
+#[must_use]
+pub fn seat_identity(row: &SeatManifest) -> SeatIdentity {
+    SeatIdentity {
+        system: row.system.clone(),
+        media: Sha256::digest(row.media_bytes()).into(),
+        options: Sha256::digest(row.options_bytes()).into(),
+        law: short(&Sha256::digest(row.law_bytes()).into()),
+    }
+}
+
+pub(crate) fn short(digest: &[u8; 32]) -> [u8; 16] {
+    let mut short = [0; 16];
+    short.copy_from_slice(&digest[..16]);
+    short
+}
+
+/// A manifest whose digests are not those of what it holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BadManifest {
+    /// The identity and the row of this seat disagree.
+    Seat(SeatIndex),
+    /// A durable image of this seat does not have its digest.
+    Durable(SeatIndex),
+}
+
+impl fmt::Display for BadManifest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Seat(seat) => write!(f, "the identity of machine {} is damaged", seat.0 + 1),
+            Self::Durable(seat) => write!(f, "a save of machine {} is damaged", seat.0 + 1),
+        }
+    }
+}
+
+impl std::error::Error for BadManifest {}
+
+/// Recompute every digest of a manifest, which the decoder of the file cannot
+/// do. Nothing of a movie is used before this.
+///
+/// # Errors
+/// Names the first seat that disagrees with itself.
+pub fn check_digests(manifest: &Manifest) -> Result<(), BadManifest> {
+    let Manifest::Bound { identity, seats } = manifest else {
+        return Ok(());
+    };
+    for (index, (placed, row)) in (0..=u8::MAX)
+        .map(SeatIndex)
+        .zip(identity.seats.iter().zip(seats))
+    {
+        if placed.seat != seat_identity(row) {
+            return Err(BadManifest::Seat(index));
+        }
+        let mut images = row.consoles.iter().flat_map(|console| &console.durable);
+        if images.any(|image| <[u8; 32]>::from(Sha256::digest(&image.bytes)) != image.sha256) {
+            return Err(BadManifest::Durable(index));
+        }
+    }
+    Ok(())
+}
+
+/// The first part of a machine that is not the movie's. The texts are the
+/// names that the family wrote into the manifest.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Mismatch {
+    System,
+    Core,
+    /// The movie needs this execution profile.
+    Profile(String),
+    /// The movie needs the build line with this behaviour epoch.
+    Epoch(u32),
+    Schema,
+    FieldCut,
+    /// Another number or another kind of consoles.
+    Consoles,
+    /// A medium, by its role.
+    Medium(String),
+    /// A firmware image, by its role.
+    Firmware(String),
+    /// A save, by its role.
+    Durable(String),
+    /// A value of the boot record, by its key.
+    Boot(String),
+    Ports,
+    /// An option, hack, cheat, patch or pack, by its id.
+    Entry(String),
+}
+
+impl fmt::Display for Mismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::System => f.write_str("the movie is of another system"),
+            Self::Core => f.write_str("the movie is of another core"),
+            Self::Profile(profile) => write!(f, "the movie needs the profile {profile}"),
+            Self::Epoch(epoch) => write!(f, "the movie needs a build with epoch {epoch}"),
+            Self::Schema => f.write_str("the movie needs a build with another state schema"),
+            Self::FieldCut => f.write_str("the movie ends its fields elsewhere"),
+            Self::Consoles => f.write_str("the movie has other consoles"),
+            Self::Medium(role) => write!(f, "another medium: {role}"),
+            Self::Firmware(role) => write!(f, "another firmware: {role}"),
+            Self::Durable(role) => write!(f, "another save: {role}"),
+            Self::Boot(key) => write!(f, "another start value: {key}"),
+            Self::Ports => f.write_str("other ports"),
+            Self::Entry(id) => write!(f, "another setting: {id}"),
+        }
+    }
+}
+
+impl std::error::Error for Mismatch {}
+
+impl Mismatch {
+    /// Whether the user may still ask for an unchecked playback (V1).
+    #[must_use]
+    pub const fn is_law(&self) -> bool {
+        matches!(
+            self,
+            Self::Core | Self::Profile(_) | Self::Epoch(_) | Self::Schema | Self::FieldCut
+        )
+    }
+}
+
+/// Compare a live machine with the row of a movie, field by field (V1).
+/// Entries that only alter the presentation do not bind.
+///
+/// # Errors
+/// Names the first difference.
+pub fn compare(movie: &SeatManifest, live: &SeatManifest) -> Result<(), Mismatch> {
+    let same = |equal, mismatch: Mismatch| if equal { Ok(()) } else { Err(mismatch) };
+    same(movie.system == live.system, Mismatch::System)?;
+    let (law, own) = (&movie.law, &live.law);
+    same(law.core == own.core, Mismatch::Core)?;
+    if law.profile != own.profile {
+        return Err(Mismatch::Profile(law.profile.clone()));
+    }
+    same(law.epoch == own.epoch, Mismatch::Epoch(law.epoch))?;
+    same(law.schema == own.schema, Mismatch::Schema)?;
+    same(law.field_cut == own.field_cut, Mismatch::FieldCut)?;
+    same(
+        movie.consoles.len() == live.consoles.len(),
+        Mismatch::Consoles,
+    )?;
+    for (theirs, ours) in movie.consoles.iter().zip(&live.consoles) {
+        compare_console(theirs, ours)?;
+    }
+    compare_entries(&movie.entries, &live.entries)
+}
+
+fn compare_console(movie: &Console, live: &Console) -> Result<(), Mismatch> {
+    let role = |medium: &Medium| medium.role.clone();
+    if movie.name != live.name {
+        return Err(Mismatch::Consoles);
+    }
+    if let Some(medium) = first_difference(&movie.media, &live.media) {
+        return Err(Mismatch::Medium(role(medium)));
+    }
+    if let Some(medium) = first_difference(&movie.firmware, &live.firmware) {
+        return Err(Mismatch::Firmware(role(medium)));
+    }
+    if let Some(image) = first_difference(&movie.durable, &live.durable) {
+        return Err(Mismatch::Durable(image.role.clone()));
+    }
+    if let Some((key, _)) = first_difference(&movie.boot, &live.boot) {
+        return Err(Mismatch::Boot(key.clone()));
+    }
+    if movie.ports == live.ports {
+        Ok(())
+    } else {
+        Err(Mismatch::Ports)
+    }
+}
+
+/// The first element of `movie` that `live` does not have at its place, or the
+/// first one that `live` has besides.
+fn first_difference<'a, T: PartialEq>(movie: &'a [T], live: &'a [T]) -> Option<&'a T> {
+    let at = movie.iter().zip(live).take_while(|(a, b)| a == b).count();
+    movie.get(at).or_else(|| live.get(at))
+}
+
+/// Whether an entry of this class changes the guest and so binds a replay.
+#[must_use]
+pub const fn binds(class: EnhancementClass) -> bool {
+    matches!(
+        class,
+        EnhancementClass::Content
+            | EnhancementClass::Configuration
+            | EnhancementClass::MachineAltering
+    )
+}
+
+/// A content patch is not compared: its result is a medium, which is.
+fn compare_entries(movie: &[Entry], live: &[Entry]) -> Result<(), Mismatch> {
+    let missing = |from: &[Entry], other: &[Entry]| {
+        from.iter()
+            .filter(|entry| binds(entry.class) && entry.kind != EntryKind::ContentPatch)
+            .find(|entry| !other.contains(entry))
+            .map(|entry| entry.id.clone())
+    };
+    match missing(movie, live).or_else(|| missing(live, movie)) {
+        Some(id) => Err(Mismatch::Entry(id)),
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row() -> SeatManifest {
+        seat_manifest(&mut crate::tests::native(None), "md", &[]).unwrap()
+    }
+
+    #[test]
+    fn a_comparison_names_the_first_difference() {
+        let movie = row();
+        assert_eq!(compare(&movie, &row()), Ok(()));
+        let changed = |change: fn(&mut SeatManifest)| {
+            let mut live = row();
+            change(&mut live);
+            compare(&movie, &live)
+        };
+        assert_eq!(
+            changed(|live| live.law.epoch += 1),
+            Err(Mismatch::Epoch(movie.law.epoch))
+        );
+        assert_eq!(
+            changed(|live| live.consoles[0].media[0].digest[0] ^= 1),
+            Err(Mismatch::Medium("cartridge".into()))
+        );
+        assert_eq!(
+            changed(|live| live.consoles[0].durable.clear()),
+            Err(Mismatch::Durable("save".into()))
+        );
+        assert_eq!(
+            changed(|live| live.consoles[0].boot[1].1[0] ^= 1),
+            Err(Mismatch::Boot("straps".into()))
+        );
+        assert_eq!(
+            changed(|live| live.entries.clear()),
+            Err(Mismatch::Entry(
+                movie
+                    .entries
+                    .iter()
+                    .find(|entry| binds(entry.class))
+                    .unwrap()
+                    .id
+                    .clone()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_presentation_entry_does_not_bind() {
+        let movie = row();
+        let mut live = row();
+        let entry = live
+            .entries
+            .iter_mut()
+            .find(|entry| !binds(entry.class))
+            .unwrap();
+        entry.value = "another".into();
+        assert_eq!(compare(&movie, &live), Ok(()));
+    }
+
+    #[test]
+    fn a_patched_image_and_its_result_are_the_same_medium() {
+        let movie = SeatManifest {
+            entries: vec![top_host_api::patch_entry(0, vec![[1; 32], [2; 32]])],
+            ..row()
+        };
+        let live = SeatManifest {
+            entries: Vec::new(),
+            ..row()
+        };
+        assert_eq!(compare(&movie, &live), Ok(()));
+        assert_eq!(compare(&live, &movie), Ok(()));
+    }
+}

@@ -152,6 +152,9 @@ impl NesSession {
         }
         if let Some(debug) = &mut self.debugger {
             debug.admitted_event();
+            if event == NesHostEvent::Reset {
+                debug.clear_search();
+            }
         }
         self.invalidate_prediction();
         Ok(())

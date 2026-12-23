@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
-use sha2::{Digest as _, Sha256};
 use std::{
     io,
     num::NonZeroU64,
     path::{Path, PathBuf},
 };
+
+use sha2::{Digest as _, Sha256};
 use top_host_api::{
     CoreSession, IntegrityReport, OptionDef, StateContext, StateError, StateSink, StateSource,
     StateToken, Time, cheat_entry, entry_list_with, wire::Entry,
 };
 use top_session::{
-    A2600Session, DebugSession, GgPairSession, GgSeat, GuardError, PauseHandle, WriteAck,
-    guarded_load,
+    A2600Session, DebugSession, GgPairSession, GgSeat, GuardError, MediumIdentity, PauseHandle,
+    WriteAck, guarded_load,
 };
 use top_workbench::{Console, DigestScheme, DurableImage, Medium, ReplayLaw};
+
+use crate::launch::md;
 
 /// What a session says about its own settings, read at one command boundary.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -25,11 +28,13 @@ pub struct Inspected {
 }
 
 impl Inspected {
-    pub(crate) fn of(session: &mut dyn RuntimeSession) -> Self {
+    /// `content` holds the rows only the host knows
+    /// ([`RuntimeOptions::content`](crate::RuntimeOptions::content)).
+    pub(crate) fn of(session: &mut dyn RuntimeSession, content: &[Entry]) -> Self {
         let hosted = session.hosted_snapshot().is_some();
         let texts = session.cheat_texts().into_iter().enumerate();
         let cheats = texts.map(|(index, text)| cheat_entry(index, text));
-        let cheats = cheats.collect();
+        let others = cheats.chain(content.iter().cloned()).collect();
         let core = session.core();
         let report = core.integrity();
         let options = core.options();
@@ -47,7 +52,7 @@ impl Inspected {
         // of ours. Without its schema they are listed as configuration with
         // the value in use, which `rc_libretro` judges.
         let schema: &[OptionDef] = if hosted { &[] } else { options.schema() };
-        let entries = entry_list_with(schema, &full, cheats);
+        let entries = entry_list_with(schema, &full, others);
         Self { report, entries }
     }
 }
@@ -946,25 +951,30 @@ impl RuntimeSession for DebugSession {
 
     fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
         let cartridge = self.sole_cartridge()?;
+        let firmware = self.firmware();
+        let medium = |role: &str, identity: MediumIdentity| Medium {
+            role: role.into(),
+            scheme: DigestScheme::Sha256,
+            digest: identity.sha256,
+            size: identity.bytes,
+        };
         let save = self.persisted_save();
         let durable = (!save.is_empty()).then(|| DurableImage {
-            role: "save".into(),
+            role: md::SAVE.into(),
             sha256: Sha256::digest(save).into(),
             bytes: save.to_vec(),
         });
         Some(vec![Console {
             name: "md".into(),
-            media: vec![Medium {
-                role: "cartridge".into(),
-                scheme: DigestScheme::Sha256,
-                digest: cartridge.sha256,
-                size: cartridge.bytes,
-            }],
-            firmware: Vec::new(),
+            media: vec![medium(md::CARTRIDGE, cartridge)],
+            firmware: [(md::TMSS, firmware.tmss), (md::SVP, firmware.svp)]
+                .into_iter()
+                .filter_map(|(role, identity)| Some(medium(role, identity?)))
+                .collect(),
             durable: durable.into_iter().collect(),
             boot: vec![
                 (
-                    "cartridge_board".into(),
+                    md::BOARD.into(),
                     self.settings().cartridge_board().key.into(),
                 ),
                 ("straps".into(), straps(self.board_straps())),

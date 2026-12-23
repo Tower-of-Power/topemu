@@ -84,6 +84,10 @@ are CPU wall times, **not GPU execution timestamps or physical scanout times**.
   presentations in a row hold one grid of the announced refresh period (see
   the header of `crates/top-gfx/src/refresh.rs`, which also gives the
   procedure to validate it on a real display from these three fields).
+  The summary sets each estimate against the next presentation:
+  `vblank_estimate.submit_margin_ms` is how long before the estimated
+  boundary that picture was submitted, and `vblank_estimate.return_after_ms`
+  how long after the boundary its present call came back.
 * `sample`: the existing once-per-30-fields core instrumentation, independent
   of whether that picture survives the mailbox. Contains `host_ns`, the
   runtime `field` counter, `wall_ms` (estimated exclusive stage CPU wall times),

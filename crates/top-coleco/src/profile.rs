@@ -93,10 +93,17 @@ impl From<CartridgeError> for LaunchError {
 }
 
 /// Model and field rate for one power cycle.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BoardProfile {
     model: Model,
     video: VideoStandard,
+}
+
+impl Default for BoardProfile {
+    /// The 60 Hz console.
+    fn default() -> Self {
+        Self::new(Model::ColecoVision, VideoStandard::Ntsc)
+    }
 }
 
 impl BoardProfile {

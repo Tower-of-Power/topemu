@@ -71,6 +71,13 @@ fn notice(found: &SmsFinding) -> (String, String) {
                 column = found.measured.to_string(),
             ),
         ),
+        Kind::UnclaimedPortRead => (
+            t!("debug-sms-fault-port"),
+            t!(
+                "debug-sms-fault-port-text",
+                port = format!("${:02X}", found.measured),
+            ),
+        ),
     };
     body.push('\n');
     if let Some(pc) = found.pc {
@@ -119,5 +126,18 @@ mod tests {
         });
         assert!(!title.starts_with("debug-sms"), "{title}");
         assert!(body.contains("58") && body.contains("134"), "{body}");
+        let (title, body) = notice(&SmsFinding {
+            kind: Kind::UnclaimedPortRead,
+            first: Time::md(1),
+            last: Time::md(2),
+            count: 5,
+            pc: Some(0x40),
+            line: 0,
+            measured: 0xde,
+            bound: 0,
+            worst: 0,
+        });
+        assert!(!title.starts_with("debug-sms"), "{title}");
+        assert!(body.contains("$DE") && body.contains("$0040"), "{body}");
     }
 }
