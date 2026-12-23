@@ -183,7 +183,7 @@ default = true
 [[hacks]]
 id = "HACK-0021"
 title = "SVP clock multiplier"
-status = "active"
+status = "enhancement"
 component = "top-svp"
 issue = 2260
 default = false
