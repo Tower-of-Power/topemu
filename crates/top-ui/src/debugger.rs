@@ -655,6 +655,11 @@ impl Debugger {
             vdp: None,
             windows: self.memory_windows.requests(),
             console: true,
+            watches: if cpus {
+                self.tools.watched_bytes()
+            } else {
+                Vec::new()
+            },
         }
     }
 

@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Keyboard matrix, joysticks and external RAM. Note numbers refer to
+//! the crate header.
+
+use top_state::Pod;
+
+use crate::{
+    EXTERNAL_RAM_LEN,
+    ports::{p2, scan_enabled},
+};
+
+/// Keyboard rows.
+pub const ROWS: usize = 6;
+/// Keys per row.
+pub const COLUMNS: u8 = 8;
+
+/// The 48 keys of the membrane keyboard. The value is the key code,
+/// `row × 8 + column` (note 2). Positions 10 and 11 have no key. RESET
+/// is not in the matrix.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Key {
+    Digit0 = 0,
+    Digit1 = 1,
+    Digit2 = 2,
+    Digit3 = 3,
+    Digit4 = 4,
+    Digit5 = 5,
+    Digit6 = 6,
+    Digit7 = 7,
+    Digit8 = 8,
+    Digit9 = 9,
+    Space = 12,
+    Question = 13,
+    L = 14,
+    P = 15,
+    Plus = 16,
+    W = 17,
+    E = 18,
+    R = 19,
+    T = 20,
+    U = 21,
+    I = 22,
+    O = 23,
+    Q = 24,
+    S = 25,
+    D = 26,
+    F = 27,
+    G = 28,
+    H = 29,
+    J = 30,
+    K = 31,
+    A = 32,
+    Z = 33,
+    X = 34,
+    C = 35,
+    V = 36,
+    B = 37,
+    M = 38,
+    Period = 39,
+    Minus = 40,
+    Multiply = 41,
+    Divide = 42,
+    Equals = 43,
+    Yes = 44,
+    No = 45,
+    Clear = 46,
+    Enter = 47,
+}
+
+impl Key {
+    /// The key code.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    /// The matrix row, 0 to 5.
+    #[must_use]
+    pub const fn row(self) -> u8 {
+        self.code() / COLUMNS
+    }
+
+    /// The matrix column, 0 to 7.
+    #[must_use]
+    pub const fn column(self) -> u8 {
+        self.code() % COLUMNS
+    }
+}
+
+/// Keys held down, one bit per column in each row.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+pub struct Keyboard {
+    #[id(1)]
+    rows: [u8; ROWS],
+}
+
+impl Keyboard {
+    /// Presses or releases a key.
+    pub fn set_key(&mut self, key: Key, pressed: bool) {
+        let row = &mut self.rows[usize::from(key.row())];
+        let bit = 1 << key.column();
+        if pressed {
+            *row |= bit;
+        } else {
+            *row &= !bit;
+        }
+    }
+
+    /// Whether a key is held.
+    #[must_use]
+    pub const fn pressed(&self, key: Key) -> bool {
+        self.rows[key.row() as usize] & (1 << key.column()) != 0
+    }
+
+    /// The level the keyboard encoder puts on the port 2 pins, given the
+    /// two port latches. Lines it does not drive read 1.
+    ///
+    /// With the scanner enabled and a key of the selected row down, b4
+    /// is 0 and b5–b7 carry the column number. With several keys down
+    /// the lowest column is reported, and b5 is taken as the low bit of
+    /// the number (both provisional, U-4193).
+    #[must_use]
+    pub fn port2_pins(&self, port1: u8, port2: u8) -> u8 {
+        if !scan_enabled(port1) {
+            return 0xff;
+        }
+        let row = usize::from(port2 & p2::ROW_MASK);
+        let Some(&keys) = self.rows.get(row) else {
+            return 0xff;
+        };
+        if keys == 0 {
+            return 0xff;
+        }
+        let column = keys.trailing_zeros().to_le_bytes()[0];
+        !(p2::KEY_N | p2::COLUMN_MASK) | (column << p2::COLUMN_SHIFT)
+    }
+}
+
+/// Joystick contacts (note 3).
+pub mod stick {
+    pub const UP: u8 = 0x01;
+    pub const RIGHT: u8 = 0x02;
+    pub const DOWN: u8 = 0x04;
+    pub const LEFT: u8 = 0x08;
+    pub const BUTTON: u8 = 0x10;
+    /// All five contacts.
+    pub const MASK: u8 = 0x1f;
+}
+
+/// Both joysticks: one byte of closed contacts each, bits as in
+/// [`stick`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+pub struct Joysticks {
+    #[id(1)]
+    closed: [u8; 2],
+}
+
+impl Joysticks {
+    /// Sets the closed contacts of joystick 0 (first) or 1 (second).
+    pub fn set(&mut self, joystick: usize, closed: u8) {
+        if let Some(entry) = self.closed.get_mut(joystick) {
+            *entry = closed & stick::MASK;
+        }
+    }
+
+    /// The byte a joystick buffer puts on the data bus for `INS A,BUS`,
+    /// or `None` when no buffer is enabled.
+    ///
+    /// The board calls this only when neither the video chip nor the RAM
+    /// is selected. Row select 1 enables the first joystick and 0 the
+    /// second (note 3, U-4193). Contacts read 0 when closed; the three
+    /// upper bits are not driven and read 1.
+    #[must_use]
+    pub const fn bus(&self, port1: u8, port2: u8) -> Option<u8> {
+        if !scan_enabled(port1) {
+            return None;
+        }
+        match port2 & p2::ROW_MASK {
+            0 => Some(!self.closed[1]),
+            1 => Some(!self.closed[0]),
+            _ => None,
+        }
+    }
+}
+
+/// The 128 bytes of external RAM (note 5).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct ExternalRam {
+    #[id(1)]
+    bytes: [u8; EXTERNAL_RAM_LEN],
+}
+
+impl ExternalRam {
+    /// RAM filled with zeros, so that a run is reproducible.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            bytes: [0; EXTERNAL_RAM_LEN],
+        }
+    }
+
+    /// Reads a byte, or `None` for `$80–$FF`, which the RAM does not
+    /// drive (U-4192).
+    #[must_use]
+    pub fn read(&self, address: u8) -> Option<u8> {
+        self.bytes.get(usize::from(address)).copied()
+    }
+
+    /// Writes a byte. Returns `false` for `$80–$FF`: the write belongs to
+    /// an add-on or a cartridge latch.
+    pub fn write(&mut self, address: u8, data: u8) -> bool {
+        match self.bytes.get_mut(usize::from(address)) {
+            Some(byte) => {
+                *byte = data;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl Default for ExternalRam {
+    fn default() -> Self {
+        Self::new()
+    }
+}

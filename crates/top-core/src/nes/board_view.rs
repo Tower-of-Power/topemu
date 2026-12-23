@@ -303,6 +303,8 @@ const fn tier2_name(mapper: u16, submapper: u8) -> &'static str {
         (121, _) => "Kasheng A9711 / A9713",
         (195, _) => "Waixing FS303",
         (199, _) => "Waixing FS309",
+        (224, _) => "Jncota KT-008",
+        (268, _) => "AA6023",
         (137, _) => "Sachen 8259D",
         (138, _) => "Sachen 8259B",
         (139, _) => "Sachen 8259C",
