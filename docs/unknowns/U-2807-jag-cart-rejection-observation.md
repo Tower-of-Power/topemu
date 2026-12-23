@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Cartridge boot"
 question: "Which observable events identify a retail rejection across Series K and Model M?"
 impact: low

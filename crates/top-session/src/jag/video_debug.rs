@@ -219,7 +219,7 @@ impl Recorder {
 }
 
 fn rgb16(word: u16, vmode: u16) -> [u8; 3] {
-    colour::rgb8(if vmode & 0x100 != 0 {
+    colour::rgb8(if vmode & 0x106 == 0x100 {
         JagSample::Mixed(word)
     } else if vmode & 6 == 6 {
         JagSample::Rgb16(word)

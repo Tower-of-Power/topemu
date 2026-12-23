@@ -200,10 +200,13 @@
 //!    restores SMODE `$15`, Jerry supplies the internal bit clock
 //!    `system clock / (2 × (SCLK + 1))`. The reference models external
 //!    SSI at 44.1 kHz in both modes. ADR-0035 uses 588 pairs per data sector
-//!    at 75 or 150 sectors/s, with CD-DA fixed at 44.1 kHz. External
-//!    clock-switch and idle timing remain U-2867.
+//!    at 75 or 150 sectors/s, with CD-DA fixed at 44.1 kHz. A powered
+//!    mechanism keeps clocking zero words at 44.1 kHz when paused, stopped,
+//!    seeking or empty. The idle signal feeds slave Jerry through the serial
+//!    route and leaves the FIFO and sector status alone. Hardware timing
+//!    when entering or leaving idle or switching clocks remains U-2867.
 //!    (**official** \[1]\[2]\[8], **single-source (Virtual Jaguar)** for
-//!    current external SSI cadence \[4])
+//!    the external SSI cadence and idle behavior \[4])
 //!
 //! 7. **Data within audio tracks.** Jaguar game data uses the raw audio
 //!    sector stream. The TOC and 2,352-byte frames do not contain a
@@ -211,7 +214,11 @@
 //!    each 16-bit sample most-significant bit first. For little-endian
 //!    raw samples, swap the byte pair as it reaches the big-endian guest.
 //!    A raw pair `22 11 44 33` gives guest words `$1122, $3344` in that
-//!    order. Keep sector byte-order normalization at the image boundary so
+//!    order. Each 32-bit FIFO entry holds a right word and the left word
+//!    after it, so the first entry after a seek starts at byte 2 of the
+//!    sector. Discs are mastered for this: their markers sit at byte offsets
+//!    that leave remainder 2 when divided by 4 (observed on two retail
+//!    discs, consensus with \[4]). Keep sector byte-order normalization at the image boundary so
 //!    that the media model supplies equivalent BIN bytes. Convert those
 //!    bytes to Jaguar word order once at the Butch consumer boundary, as
 //!    specified by S-JAG-MEDIA and ADR-0035. Atari defines a partition

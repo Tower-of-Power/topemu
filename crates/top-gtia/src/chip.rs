@@ -405,13 +405,131 @@ enum Look {
     Eleven,
 }
 
+/// Register-derived object inputs and the objects whose saved state can change.
+#[derive(Clone)]
+struct ObjectInputs {
+    triggers: [u8; LINE_CLOCKS as usize],
+    image: [u8; 8],
+    size: [u8; 8],
+    sized: u8,
+    running: u8,
+}
+
+impl ObjectInputs {
+    const POWER_ON: Self = {
+        let mut triggers = [0; LINE_CLOCKS as usize];
+        triggers[0] = 0xff;
+        Self {
+            triggers,
+            image: [0; 8],
+            size: [0; 8],
+            sized: 0,
+            running: 0,
+        }
+    };
+
+    fn move_trigger(&mut self, n: usize, old: u8, new: u8) {
+        let bit = 1 << n;
+        if let Some(at) = self.triggers.get_mut(usize::from(old)) {
+            *at &= !bit;
+        }
+        if let Some(at) = self.triggers.get_mut(usize::from(new)) {
+            *at |= bit;
+        }
+    }
+
+    fn track(&mut self, n: usize, object: Object) {
+        // A counter left over from a size write can still require one step.
+        let running = object.shift != 0 || (object.count != 0 && self.size[n] == 0);
+        self.running = self.running & !(1 << n) | (u8::from(running) << n);
+    }
+
+    fn set_size(&mut self, n: usize, size: u8, object: Object) {
+        self.size[n] = size;
+        self.sized = self.sized & !(1 << n) | (u8::from(size != 0) << n);
+        self.track(n, object);
+    }
+
+    fn set_missile_sizes(&mut self, sizes: u8, objects: &[Object; 8]) {
+        for n in 0..4 {
+            self.set_size(n + 4, sizes >> (2 * n) & 3, objects[n + 4]);
+        }
+    }
+
+    fn set_missile_images(&mut self, graphics: u8) {
+        for n in 0..4 {
+            self.image[n + 4] = (graphics >> (2 * n)) << 6;
+        }
+    }
+
+    fn from_state(s: &State) -> Self {
+        let mut inputs = Self::POWER_ON;
+        let r = &s.registers;
+        for n in 0..4 {
+            inputs.move_trigger(n, 0, r.player_x[n]);
+            inputs.move_trigger(n + 4, 0, r.missile_x[n]);
+            inputs.set_size(n, r.player_size[n], s.objects[n]);
+            inputs.image[n] = r.player_graphics[n];
+        }
+        inputs.set_missile_sizes(r.missile_sizes, &s.objects);
+        inputs.set_missile_images(r.missile_graphics);
+        inputs
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PlainColour {
+    hue: u8,
+    luma: [u8; 2],
+}
+
+impl PlainColour {
+    const ZERO: Self = Self {
+        hue: 0,
+        luma: [0; 2],
+    };
+
+    fn new(r: &Registers, hires: bool, code: u8) -> Self {
+        let colour = match code {
+            0..4 => r.background,
+            _ if hires => r.playfield_colours[2],
+            _ => r.playfield_colours[usize::from(data(code))],
+        };
+        let mut luma = [colour & 0x0f; 2];
+        if hires {
+            let pf1_luma = r.playfield_colours[1] & 0x0f;
+            if data(code) & 2 != 0 {
+                luma[0] = pf1_luma;
+            }
+            if data(code) & 1 != 0 {
+                luma[1] = pf1_luma;
+            }
+        }
+        Self {
+            hue: colour >> 4,
+            luma,
+        }
+    }
+}
+
 /// One GTIA or CTIA.
 ///
 /// See the crate docs, "Interface", for the order of calls.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Gtia {
     config: Config,
     state: State,
+    objects: ObjectInputs,
+    plain: [[PlainColour; 8]; 2],
+}
+
+impl core::fmt::Debug for Gtia {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Gtia")
+            .field("config", &self.config)
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Gtia {
@@ -420,6 +538,8 @@ impl Gtia {
         Self {
             config,
             state: State::POWER_ON,
+            objects: ObjectInputs::POWER_ON,
+            plain: [[PlainColour::ZERO; 8]; 2],
         }
     }
 
@@ -437,13 +557,134 @@ impl Gtia {
         self.clock_tap(x, code, None::<fn(Signals)>)
     }
 
+    /// Advance consecutive clocks, converting completed colours into output words.
+    ///
+    /// The batch stays within one line and is limited to the shorter slice.
+    /// The final word stays untouched if its colour still needs the next AN
+    /// code. A colour held before the batch is returned separately.
+    pub fn clock_bulk<T>(
+        &mut self,
+        x: u8,
+        codes: &[u8],
+        words: &mut [T],
+        mut pack: impl FnMut(ColourClock) -> T,
+    ) -> Option<ColourClock> {
+        let x = x % LINE_CLOCKS;
+        let start = usize::from(x);
+        let len = codes
+            .len()
+            .min(words.len())
+            .min(usize::from(LINE_CLOCKS) - start);
+        let mut i = 0;
+        let mut preceding = None;
+        while i < len {
+            let at = x + i.to_le_bytes()[0];
+            let in_window = (WINDOW_FIRST..WINDOW_END).contains(&at);
+            if self.state.queued == 0
+                && self.state.mode_age == SETTLED
+                && self.state.held.kind == HeldKind::None
+                && self.objects.running == 0
+                && (!in_window || self.state.registers.mode() == OFF)
+            {
+                let edge = if at < WINDOW_FIRST {
+                    WINDOW_FIRST
+                } else if in_window {
+                    WINDOW_END
+                } else {
+                    LINE_CLOCKS
+                };
+                let limit = (len - i).min(usize::from(edge - at));
+                let triggers = &self.objects.triggers[start + i..][..limit];
+                let count = triggers.iter().position(|&mask| mask != 0).unwrap_or(limit);
+                if count != 0 {
+                    self.clock_plain(
+                        at,
+                        &codes[i..i + count],
+                        &mut words[i..i + count],
+                        in_window,
+                        &mut pack,
+                    );
+                    i += count;
+                    continue;
+                }
+            }
+
+            let result = self.clock(at, codes[i]);
+            if let Some(held) = result.held {
+                if i == 0 {
+                    preceding = Some(held);
+                } else {
+                    words[i - 1] = pack(held);
+                }
+            }
+            if let Some(current) = result.current {
+                words[i] = pack(current);
+            }
+            i += 1;
+        }
+        preceding
+    }
+
+    fn clock_plain<T>(
+        &mut self,
+        x: u8,
+        codes: &[u8],
+        words: &mut [T],
+        in_window: bool,
+        pack: &mut impl FnMut(ColourClock) -> T,
+    ) {
+        // The window samples the marker before decoding its first clock.
+        self.latch_resolution(x, codes[0] & 7);
+        let palette = &self.plain[usize::from(self.state.hires)];
+        let mut blank_hires = self.state.blank_hires;
+        let count = codes.len().to_le_bytes()[0];
+        let end = x + count;
+        for ((x, &code), word) in (x..end).zip(codes).zip(words) {
+            let code = code & 7;
+            let colour = if in_window && (code == 0 || code >= 4) {
+                let plain = palette[usize::from(code)];
+                lit(x, plain.hue, plain.luma)
+            } else {
+                if code == 2 || code == 3 {
+                    blank_hires = code == 3;
+                }
+                blank(x, code)
+            };
+            *word = pack(colour);
+        }
+        self.state.blank_hires = blank_hires;
+        self.state.codes = [
+            codes[codes.len() - 1] & 7,
+            if count == 1 {
+                self.state.codes[0]
+            } else {
+                codes[codes.len() - 2] & 7
+            },
+        ];
+        self.state.next_x = if end == LINE_CLOCKS { 0 } else { end };
+        if self.objects.sized != 0 {
+            for (object, size) in self.state.objects.iter_mut().zip(self.objects.size) {
+                // With a zero shifter only the counter runs. Mask 2 reaches
+                // a fixed point on the first step, unlike masks 1 and 3.
+                let first = (object.count + 1) & size;
+                object.count = if size == 2 {
+                    first
+                } else {
+                    first.wrapping_add(count - 1) & size
+                };
+            }
+        }
+    }
+
     /// [`Gtia::clock`], also handing the debug render the priority inputs of
     /// this colour clock. Without a tap they are not computed.
     #[inline]
     pub fn clock_tap(&mut self, x: u8, code: u8, tap: Option<impl FnOnce(Signals)>) -> Resolved {
-        let x = x % LINE_CLOCKS;
+        let x = if x < LINE_CLOCKS { x } else { x - LINE_CLOCKS };
         let code = code & 7;
-        self.apply_due();
+        if self.state.queued != 0 {
+            self.apply_due();
+        }
         let (players, missiles) = self.step_objects(x);
         self.latch_resolution(x, code);
 
@@ -457,21 +698,19 @@ impl Gtia {
             tap(self.signals(x, code, players, missiles, !active));
         }
         let current = if active {
-            self.collide(x, code, players, missiles);
+            if players | missiles != 0 {
+                self.collide(x, code, players, missiles);
+            }
             self.colour(x, code, players, missiles)
         } else {
-            Some(ColourClock {
-                x,
-                hue: 0,
-                luma: [0; 2],
-                blank: true,
-                vsync: code == 1,
-            })
+            Some(blank(x, code))
         };
 
         self.state.codes = [code, self.state.codes[0]];
-        self.state.mode_age = (self.state.mode_age + 1).min(SETTLED);
-        self.state.next_x = (x + 1) % LINE_CLOCKS;
+        if self.state.mode_age != SETTLED {
+            self.state.mode_age = (self.state.mode_age + 1).min(SETTLED);
+        }
+        self.state.next_x = if x == LINE_CLOCKS - 1 { 0 } else { x + 1 };
         Resolved { held, current }
     }
 
@@ -666,6 +905,7 @@ impl Gtia {
         self.state.queued += 1;
     }
 
+    #[cold]
     fn apply_due(&mut self) {
         let queued = self.state.queued;
         let mut kept = 0_u8;
@@ -693,15 +933,52 @@ impl Gtia {
         let r = &mut self.state.registers;
         let index = |base: u8| usize::from(register - base);
         match register {
-            HPOSP0..HPOSM0 => r.player_x[index(HPOSP0)] = value,
-            HPOSM0..SIZEP0 => r.missile_x[index(HPOSM0)] = value,
-            SIZEP0..SIZEM => r.player_size[index(SIZEP0)] = value & 3,
-            SIZEM => r.missile_sizes = value,
-            GRAFP0..GRAFM => r.player_graphics[index(GRAFP0)] = value,
-            GRAFM => r.missile_graphics = (r.missile_graphics & !mask) | (value & mask),
+            HPOSP0..HPOSM0 => {
+                let n = index(HPOSP0);
+                self.objects.move_trigger(n, r.player_x[n], value);
+                r.player_x[n] = value;
+            }
+            HPOSM0..SIZEP0 => {
+                let n = index(HPOSM0);
+                self.objects.move_trigger(n + 4, r.missile_x[n], value);
+                r.missile_x[n] = value;
+            }
+            SIZEP0..SIZEM => {
+                let n = index(SIZEP0);
+                r.player_size[n] = value & 3;
+                self.objects.set_size(n, value & 3, self.state.objects[n]);
+            }
+            SIZEM => {
+                r.missile_sizes = value;
+                self.objects.set_missile_sizes(value, &self.state.objects);
+            }
+            GRAFP0..GRAFM => {
+                let n = index(GRAFP0);
+                r.player_graphics[n] = value;
+                self.objects.image[n] = value;
+            }
+            GRAFM => {
+                r.missile_graphics = (r.missile_graphics & !mask) | (value & mask);
+                self.objects.set_missile_images(r.missile_graphics);
+            }
             COLPM0..COLPF0 => r.player_colours[index(COLPM0)] = value,
-            COLPF0..COLBK => r.playfield_colours[index(COLPF0)] = value,
-            COLBK => r.background = value,
+            COLPF0..COLBK => {
+                let field = index(COLPF0);
+                r.playfield_colours[field] = value;
+                self.plain[0][field + 4] = PlainColour::new(r, false, register - COLPF0 + 4);
+                // Hires takes its luminance from PF1 and its hue from PF2.
+                if matches!(field, 1 | 2) {
+                    for code in 4..8 {
+                        self.plain[1][usize::from(code)] = PlainColour::new(r, true, code);
+                    }
+                }
+            }
+            COLBK => {
+                r.background = value;
+                let background = PlainColour::new(r, false, 0);
+                self.plain[0][..4].fill(background);
+                self.plain[1][..4].fill(background);
+            }
             PRIOR => {
                 let old = r.mode();
                 r.prior = (r.prior & !mask) | (value & mask);
@@ -716,26 +993,50 @@ impl Gtia {
         }
     }
 
+    fn refresh_plain(&mut self) {
+        self.plain = [false, true].map(|hires| {
+            [0, 1, 2, 3, 4, 5, 6, 7]
+                .map(|code| PlainColour::new(&self.state.registers, hires, code))
+        });
+    }
+
     /// Returns the player and missile pixel masks of clock `x`.
+    #[inline]
     fn step_objects(&mut self, x: u8) -> (u8, u8) {
-        let r = &self.state.registers;
-        let (players, missiles) = self.state.objects.split_at_mut(4);
-        let mut player_mask = 0;
-        let mut missile_mask = 0;
-        for (n, object) in players.iter_mut().enumerate() {
-            if object.step(x == r.player_x[n], r.player_graphics[n], r.player_size[n]) {
-                player_mask |= 1 << n;
+        let triggers = self.objects.triggers[usize::from(x)];
+        let running = triggers | self.objects.running;
+        if running == 0 {
+            if self.objects.sized != 0 {
+                self.advance_idle_counts();
             }
+            return (0, 0);
         }
-        for (n, object) in missiles.iter_mut().enumerate() {
-            // The pair of missile `n`, moved to the top two bits.
-            let image = (r.missile_graphics >> (2 * n)) << 6;
-            let size = (r.missile_sizes >> (2 * n)) & 3;
-            if object.step(x == r.missile_x[n], image, size) {
-                missile_mask |= 1 << n;
+        let mut pending = running | self.objects.sized;
+        let mut pixels = 0;
+        while pending != 0 {
+            let n = pending.trailing_zeros() as usize;
+            pending &= pending - 1;
+            let bit = 1 << n;
+            let object = &mut self.state.objects[n];
+            if object.step(
+                triggers & bit != 0,
+                self.objects.image[n],
+                self.objects.size[n],
+            ) {
+                pixels |= bit;
             }
+            self.objects.track(n, *object);
         }
-        (player_mask, missile_mask)
+        (pixels & 0x0f, pixels >> 4)
+    }
+
+    fn advance_idle_counts(&mut self) {
+        // Each counter is at most 3, so adding one cannot carry into its neighbour.
+        let counts = u64::from_le_bytes(self.state.objects.map(|object| object.count));
+        let next = (counts + 0x0101_0101_0101_0101) & u64::from_le_bytes(self.objects.size);
+        for (object, count) in self.state.objects.iter_mut().zip(next.to_le_bytes()) {
+            object.count = count;
+        }
     }
 
     /// The mode that decodes this clock's data (note 23).
@@ -755,7 +1056,7 @@ impl Gtia {
             self.state.line_hires = self.state.blank_hires;
             self.state.hires = self.state.blank_hires;
         }
-        if self.data_mode() != OFF {
+        if self.state.hires && self.data_mode() != OFF {
             self.state.hires = false;
         }
     }
@@ -843,8 +1144,19 @@ impl Gtia {
     }
 
     /// The colour of an active clock, or `None` if it has to wait.
+    #[inline]
     fn colour(&mut self, x: u8, code: u8, players: u8, missiles: u8) -> Option<ColourClock> {
-        let r = self.state.registers;
+        if players | missiles == 0 && self.state.registers.mode() == OFF && self.state.mode_age >= 2
+        {
+            // With a single field and no objects, priority always selects that field.
+            let plain = self.plain[usize::from(self.state.hires)][usize::from(code)];
+            return Some(lit(x, plain.hue, plain.luma));
+        }
+        self.colour_mixed(x, code, players, missiles)
+    }
+
+    fn colour_mixed(&mut self, x: u8, code: u8, players: u8, missiles: u8) -> Option<ColourClock> {
+        let r = &self.state.registers;
         let palette = Palette {
             players: r.player_colours,
             playfields: r.playfield_colours,
@@ -928,6 +1240,16 @@ const fn data(code: u8) -> u8 {
     code.saturating_sub(4)
 }
 
+const fn blank(x: u8, code: u8) -> ColourClock {
+    ColourClock {
+        x,
+        hue: 0,
+        luma: [0; 2],
+        blank: true,
+        vsync: code == 1,
+    }
+}
+
 const fn lit(x: u8, hue: u8, luma: [u8; 2]) -> ColourClock {
     ColourClock {
         x,
@@ -958,6 +1280,8 @@ impl Stateful for Gtia {
 
     fn load_scalars(&mut self, src: &Self::Scalars) {
         self.state = *src;
+        self.objects = ObjectInputs::from_state(src);
+        self.refresh_plain();
     }
 
     fn validate(s: &Self::Scalars, config: &Self::Config) -> Result<(), StateError> {
@@ -1014,3 +1338,7 @@ impl Stateful for Gtia {
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "reference.rs"]
+mod reference;

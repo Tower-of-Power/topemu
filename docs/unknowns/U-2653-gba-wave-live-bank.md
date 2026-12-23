@@ -2,8 +2,8 @@
 system: gba
 component: "Native wave bank selection and live writes"
 question: "Does a 64-sample retrigger always start in bank zero and how does a live bank/dimension write interact with the current fetch?"
-impact: unrated
-filed_from: "[GBA sound specification](../../crates/top-core/src/gba/sound.rs) (S-GBA-SOUND #470)"
+impact: medium
+filed_from: "[GBA sound specification](../../crates/top-gba/src/sound.rs) (S-GBA-SOUND #470)"
 ---
 # U-2653 — Native wave bank selection and live writes
 
@@ -17,4 +17,4 @@ filed_from: "[GBA sound specification](../../crates/top-core/src/gba/sound.rs) (
 
 **Current implementation choice.** Use the NanoBoyAdvance fetch order and trigger bank, and apply live bank writes to subsequent fetches without restarting phase. Gain applies to the latched nibble as soon as it is written. A retrigger holds the previous nibble until its first fetch, and a channel that has not fetched since power-on is silent.
 
-Reference revisions and line numbers are in the [sound spec](../../crates/top-core/src/gba/sound.rs) and [native PSG spec](../../crates/top-gb-apu/src/lib.rs).
+Reference revisions and line numbers are in the [sound spec](../../crates/top-gba/src/sound.rs) and [native PSG spec](../../crates/top-gb-apu/src/lib.rs).

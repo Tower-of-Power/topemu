@@ -8,8 +8,10 @@
 use super::{HYPOTHESIS_SOURCE, MAIN, Ngcd, NgcdMachine, SOUND, TABLE, board};
 use crate::{
     Composition, DebugRegisterChange, DebugRegisterId, DebugRegisterPoke, DebugRegisterPokeError,
-    DebugWriteMemoryError, Execution, Inspect, Rewind, RuleMatch, RunOutcome, System,
-    exec::{DebugHistory, Pass, RunMark, flatten, match_announced, site_order, take_ties},
+    DebugWriteMemoryError, Exec, Execution, Inspect, Rewind, RuleMatch, RunOutcome, System,
+    exec::{
+        Boundary, DebugHistory, Pass, RunMark, flatten, match_announced, site_order, take_ties,
+    },
 };
 use alloc::vec::Vec;
 use top_bus::Observer;
@@ -101,6 +103,21 @@ pub struct NgcdMemoryChange {
     pub address: u64,
     pub before: Vec<u8>,
     pub after: Vec<u8>,
+}
+
+pub(super) fn retain_boundary<X: Exec>(
+    exec: &mut Execution<'_, X>,
+    master: u8,
+    at: u64,
+    handler_pc: Option<u32>,
+) {
+    let index = usize::from(master) * 2 + usize::from(handler_pc.is_some());
+    exec.boundaries[index] = Some(Boundary::with_time(
+        master,
+        exec.time(at),
+        handler_pc,
+        exec.irq_at[usize::from(master)],
+    ));
 }
 
 impl System<Ngcd> {

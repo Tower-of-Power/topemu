@@ -23,7 +23,6 @@ mod faults;
 pub mod machine;
 mod nvram;
 pub mod pbus;
-mod pbus_chain;
 pub mod state;
 pub mod video;
 pub mod xbus;
@@ -39,10 +38,13 @@ mod gameplay_tests;
 #[cfg(test)]
 mod opt_tests;
 #[cfg(test)]
+mod pbus_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod video_tests;
 
+use top_tdo::pbus_chain;
 pub use top_tdo::{audio, config};
 
 pub use audio::{

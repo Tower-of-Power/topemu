@@ -2,8 +2,8 @@
 system: gba
 component: "Sound DMA pending requests and channel routing"
 question: "How are repeated assertions handled while activation or a burst is outstanding, and does switching the programmed destination alter request routing?"
-impact: unrated
-filed_from: "[GBA sound specification](../../crates/top-core/src/gba/sound.rs) (S-GBA-SOUND #470)"
+impact: medium
+filed_from: "[GBA sound specification](../../crates/top-gba/src/sound.rs) (S-GBA-SOUND #470)"
 ---
 # U-2649 — Sound DMA pending requests and channel routing
 
@@ -17,4 +17,4 @@ filed_from: "[GBA sound specification](../../crates/top-core/src/gba/sound.rs) (
 
 **Current implementation choice.** Coalesce requests until the current activation or burst completes. Requests target DMA1 for A and DMA2 for B, and transfers use the programmed aligned destination.
 
-Reference revisions and line numbers are in the [sound spec](../../crates/top-core/src/gba/sound.rs) and [native PSG spec](../../crates/top-gb-apu/src/lib.rs).
+Reference revisions and line numbers are in the [sound spec](../../crates/top-gba/src/sound.rs) and [native PSG spec](../../crates/top-gb-apu/src/lib.rs).

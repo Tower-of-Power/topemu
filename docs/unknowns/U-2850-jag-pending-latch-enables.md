@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Jerry: interrupt controller"
 question: "Do timer, serial, UART and DSP events set their `JINTCTRL` pending bit while their enable is clear, and does Tom's enable affect Jerry's latch?"
 impact: low

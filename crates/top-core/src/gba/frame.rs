@@ -12,6 +12,7 @@ use top_bus::av::{
 use super::{
     GBA_VIDEO_SOURCE, Gba, GbaCut, MasterCycle, RunError, System,
     board::{FIELD, reference},
+    power::Power,
 };
 
 /// Width of the canonical GBA LCD aperture.
@@ -30,21 +31,21 @@ const LCD_PAIRS: usize = GBA_LCD_WIDTH * GBA_LCD_HEIGHT / 2;
 pub(super) struct PixelOutput<'a> {
     out: &'a mut dyn FrameSink,
     even: PixelCode,
-    edge: u64,
+    power: Power,
 }
 
 impl<'a> PixelOutput<'a> {
-    pub(super) fn new(out: &'a mut dyn FrameSink, edge: u64) -> Self {
+    pub(super) fn new(out: &'a mut dyn FrameSink, power: Power) -> Self {
         Self {
             out,
             even: PixelCode(0),
-            edge,
+            power,
         }
     }
 }
 
 impl AgbPixelSink for PixelOutput<'_> {
-    fn pixel(&mut self, _: MasterCycle, x: u16, y: u16, bgr555: u16) {
+    fn pixel(&mut self, at: MasterCycle, x: u16, y: u16, bgr555: u16) {
         if self.out.wants_pixels() {
             let code = PixelCode(GBA_VIDEO_SOURCE.pixel_tag() | u32::from(bgr555));
             if x & 1 == 0 {
@@ -54,7 +55,7 @@ impl AgbPixelSink for PixelOutput<'_> {
                 // starts a distinct span eight oscillator cycles later.
                 let span = Span {
                     raster: y,
-                    start: self.edge,
+                    start: self.power.edge(at.0),
                     period: 0,
                 };
                 self.out.positioned_span(x - 1, span, &[self.even, code]);
@@ -182,6 +183,7 @@ impl System<Gba> {
         self.machine.sys.mutation_admitted = false;
         loop {
             let target = self.gba_field_target(field).min(limit);
+            self.machine.sys.run_quiet(target.edge(), out);
             let edge = self.machine.sys.next();
             if edge >= target.edge() {
                 self.machine.set_cut(target.into());

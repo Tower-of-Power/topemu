@@ -2,7 +2,7 @@
 system: gba
 component: "Does the OBJ vertical mosaic phase keep advancing when HBlank-free shortens the evaluator run, including across line 227"
 question: "Does the OBJ vertical mosaic phase keep advancing when HBlank-free shortens the evaluator run, including across line 227?"
-impact: unrated
+impact: low
 filed_from: "S-GBA-PPU (#468)"
 ---
 # U-2640 — Does the OBJ vertical mosaic phase keep advancing when HBlank-free shortens the evaluator run, including across line 227

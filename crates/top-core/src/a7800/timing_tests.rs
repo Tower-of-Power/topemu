@@ -2,7 +2,7 @@
 
 use alloc::{vec, vec::Vec};
 
-use top_bus::av::{PcmBatch, PixelCode, Span};
+use top_bus::av::{PcmBatch, PixelCode, SourceId, Span};
 use top_maria::{Cutoff, FetchKind};
 use top_time::Time;
 
@@ -75,7 +75,7 @@ fn inject(system: &mut System<A7800>, g: u64, prefix: &[u8], a: u8) {
     let m = &mut system.machine.sys;
     m.cpu = proposal(prefix, a);
     m.board.slot = None;
-    m.arbitrate(
+    m.arbitrate::<true>(
         g,
         false,
         &mut Trace {
@@ -371,7 +371,7 @@ fn dli_held_on_brk_status_push_uses_the_sally_cycle_five_rule() {
     let vectors: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
-            BoardEvent::CpuStrobe { proposal, .. } if proposal.pin_address >= 0xfffa => {
+            BoardEvent::CpuStrobe { proposal, .. } if proposal.kind == AccessKind::Vector => {
                 Some(proposal.pin_address)
             }
             _ => None,
@@ -418,7 +418,8 @@ fn slow_phase_carries_through_a_charged_spill_and_wsync_release() {
         inject(&mut system, end - 132, &[0x8d, 0x80, 2], 0x47);
         system.machine.sys.maria.write_register(0x24, 0);
         let next_line = 18 * LINE;
-        let events = collect(&mut system, next_line + 178);
+        // The latest release waits out one held slot before its strobe.
+        let events = collect(&mut system, next_line + 2 * DOT + 88 + 78);
         let (g, p) = events
             .iter()
             .find_map(|e| match e {
@@ -520,7 +521,7 @@ fn holey_direct_bytes_and_indirect_characters_keep_distinct_bus_costs() {
     assert!(
         m.bus
             .ram
-            .write(0x100, &[0xff, 0x3d, 0x8f, 0, 0, 0x20, 0x1a, 0x3e, 8, 0, 0])
+            .write(0x100, &[0xff, 0x3d, 0x8f, 0, 0, 0x60, 0x1a, 0x3e, 8, 0, 0])
     );
     assert!(m.bus.ram.write(0x200, &[0x01, 0x02]));
     let trace = collect(&mut system, REQUEST + 177);
@@ -622,6 +623,395 @@ fn positional(system: &System<A7800>) -> Vec<u8> {
         .a7800_encode(&mut state, &mut system.state_scratch())
         .unwrap();
     state
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+struct BatchCapture {
+    pixels: [Vec<CapturedPixel>; 2],
+    pcm: Vec<(u64, [i16; 2])>,
+    mux: Vec<(u64, SourceId)>,
+    stop_on_frame: bool,
+}
+
+type CapturedPixel = (u64, u16, u64, PixelCode, bool);
+
+impl FrameSink for BatchCapture {
+    fn relaxed_stream_order(&self) -> bool {
+        true
+    }
+
+    fn a7800_stop_after_frame(&self) -> bool {
+        self.stop_on_frame
+    }
+
+    fn span(&mut self, _: Span, _: &[PixelCode]) {
+        panic!("Atari 7800 raster spans carry source and origin");
+    }
+
+    fn a7800_raster(&mut self, origin: u64, span: Span, codes: &[PixelCode], selected: bool) {
+        let source = usize::from(span.period == Clock::TIA_COLOUR);
+        self.pixels[source].extend(codes.iter().enumerate().map(|(i, &code)| {
+            (
+                origin,
+                span.raster,
+                span.start + i as u64 * span.period,
+                code,
+                selected,
+            )
+        }));
+    }
+
+    fn a7800_select(&mut self, at: u64, source: SourceId) {
+        if self.mux.last().is_none_or(|&(_, prior)| source != prior) {
+            self.mux.push((at, source));
+        }
+    }
+
+    fn pcm(&mut self, batch: PcmBatch<'_>) {
+        self.pcm.extend(
+            batch
+                .frames
+                .iter()
+                .enumerate()
+                .map(|(i, &frame)| (batch.first + i as u64, frame)),
+        );
+    }
+}
+
+fn batch_fixture(region: A7800TimingProfile) -> System<A7800> {
+    let base: u16 = if region == A7800TimingProfile::Ntsc {
+        0xf000
+    } else {
+        0xc000
+    };
+    let mut program = vec![
+        0xa2, 0xff, 0x9a, // Stack in SRAM for DLI.
+        0xa9, 0x0a, 0x85, 8, // Open the MARIA gate and show TIA.
+        0xa9, 3, 0x85, 8, // Switch back to MARIA and lock. The TIA is now reachable.
+        0xa9, 0x82, 0x85, 1, // VBLANK, including delayed video blank.
+        0xa9, 0, 0x85, 1, // Release VBLANK.
+        0xa9, 0x0f, 0x85, 0x19, // TIA volume.
+        0xa9, 4, 0x85, 0x15, // AUDC0.
+        0xa9, 2, 0x85, 0x17, // AUDF0.
+        0xa9, 0xff, 0x8d, 0x96, 0x02, // RIOT TIM64T spans the first DMA holds.
+        0xa9, 0x18, 0x85, 0x2c, // DLL at $1800.
+        0xa9, 0x40, 0x85, 0x3c, // DMA.
+    ];
+    let loop_pc = base + u16::try_from(program.len()).unwrap();
+    program.extend_from_slice(&[
+        0xe6, 0x40, // Retired RAM write, also the next palette value.
+        0xa5, 0x40, 0x85, 0x21, // Update palette.
+        0xa5, 0x28, // Read MSTAT.
+        0xa2, 24, 0xca, 0xd0, 0xfd, // Delay into the active picture.
+        0x85, 0x20, // Mid-line background write.
+        0x85, 0x24, // WSYNC.
+        0x4c,
+    ]);
+    program.extend_from_slice(&loop_pc.to_le_bytes());
+    let nmi_pc = base + u16::try_from(program.len()).unwrap();
+    program.push(0x40);
+
+    let mut system = fixture(region, &program);
+    let m = &mut system.machine.sys;
+    let mut bios = m.bus.bios.bytes().to_vec();
+    let vector = bios.len() - 6;
+    bios[vector..vector + 2].copy_from_slice(&nmi_pc.to_le_bytes());
+    m.bus.bios = super::super::Bios::synthetic(&bios);
+    for zone in 0..20 {
+        assert!(m.bus.ram.write(3 * zone, &[0x8f, 0x19, 0]));
+    }
+    assert!(
+        m.bus
+            .ram
+            .write(0x100, &[0, 0x21, 0x1a, 8, 0, 0x21, 0x1a, 80, 0, 0])
+    );
+    assert!(m.bus.ram.write(0x200, &[0x55; 512]));
+    system
+}
+
+#[test]
+fn batched_calendar_matches_reference_at_random_exclusive_cuts() {
+    for region in [A7800TimingProfile::Ntsc, A7800TimingProfile::Pal] {
+        for capture in [false, true] {
+            let mut fast = batch_fixture(region);
+            let mut exact = batch_fixture(region);
+            let field = fast.a7800_timebase().maria_field();
+            let end = 2 * field + 111;
+            for system in [&mut fast, &mut exact] {
+                for (at, pressed) in [(0, true), (REQUEST, false), (field, true)] {
+                    system
+                        .a7800_submit_input(Time::a7800(at), super::super::Input::Pause { pressed })
+                        .unwrap();
+                }
+            }
+            let mut a = BatchCapture::default();
+            let mut b = BatchCapture::default();
+            let (mut fast_state, mut fast_cache) = fast.hash_tools();
+            let (mut exact_state, mut exact_cache) = exact.hash_tools();
+            let mut events = vec![];
+            let mut edge = 0;
+            let mut seed = 0x1903_7800_u32;
+            while edge < end {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                edge = (edge + 1 + u64::from(seed % 37_991)).min(end);
+                let target = Time::a7800(edge);
+                if capture {
+                    assert_eq!(fast.a7800_run_until_av(target, &mut a), Ok(target));
+                } else {
+                    assert_eq!(fast.a7800_run_until(target), Ok(target));
+                }
+                assert_eq!(
+                    exact.a7800_run_observed(
+                        target,
+                        capture.then_some(&mut b as &mut dyn FrameSink),
+                        &mut |event| {
+                            if !matches!(event, BoardEvent::MariaDot { .. }) {
+                                events.push(event);
+                            }
+                            ControlFlow::Continue(())
+                        },
+                    ),
+                    Ok(target)
+                );
+                assert_eq!(
+                    fast.state_hash(&mut fast_state, &mut fast_cache).unwrap(),
+                    exact
+                        .state_hash(&mut exact_state, &mut exact_cache)
+                        .unwrap(),
+                    "{region:?}, capture={capture}, cut={edge}"
+                );
+            }
+            assert_eq!(a, b);
+            assert_eq!(positional(&fast), positional(&exact));
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, BoardEvent::DmaRead { .. }))
+            );
+            assert!(events.iter().any(|e| matches!(e, BoardEvent::Dli { .. })));
+            assert!(events.iter().any(|e| matches!(
+                e,
+                BoardEvent::CpuHold {
+                    wait: CpuWait::Rdy,
+                    ..
+                }
+            )));
+            if capture {
+                assert!(a.mux.iter().any(|&(_, source)| source == SourceId::Tia));
+                assert!(a.pcm.iter().any(|&(_, sample)| sample != [0; 2]));
+            }
+        }
+    }
+}
+
+fn fused_cycle_fixture() -> System<A7800> {
+    let program = [
+        0xa2, 0xff, 0x9a, // Set up the SRAM stack for NMI.
+        0xa9, 2, 0x85, 8, 0xa9, 7, 0x85, 8, // Enable MARIA and switch BIOS to cartridge.
+        0xa9, 3, 0x8d, 0x94, 2, // TIM1T.
+        0xad, 0x84, 2, // INTIM on the fourth strobe, at the wrap.
+        0x8d, 0x40, 0x18, // Store that sample in console SRAM.
+        0xad, 0x84, 2, // INTIM after wrap protection expires.
+        0x8d, 0x41, 0x18, 0x4c, 0x10, 0xf0,
+    ];
+    let mut bios = vec![0xea; 0x1000];
+    bios[..program.len()].copy_from_slice(&program);
+    bios[0xffc..0xffe].copy_from_slice(&0xf000_u16.to_le_bytes());
+    let mut cart = vec![0xea; 0x8000];
+    cart[0x7000..0x7000 + program.len()].copy_from_slice(&program);
+    cart[0x7080] = 0x40; // RTI.
+    cart[0x7ffa..0x7ffc].copy_from_slice(&0xf080_u16.to_le_bytes());
+    cart[0x7ffe..].copy_from_slice(&0xf080_u16.to_le_bytes());
+    System::<A7800>::power_on(
+        super::super::Config::default(),
+        &cart,
+        super::super::Bios::synthetic(&bios),
+        core::num::NonZeroU64::MIN,
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn fused_cycles_match_at_every_tick_across_riot_wrap_and_pending_nmi() {
+    let setup = collect(&mut fused_cycle_fixture(), LINE);
+    let start = setup
+        .iter()
+        .find_map(|&event| match event {
+            BoardEvent::CpuStrobe { at, proposal, .. }
+                if proposal.pin_address == 0x0294 && proposal.direction == Direction::Write(3) =>
+            {
+                Some(at + Clock::MASTER_PERIOD)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(setup.iter().any(|event| matches!(event,
+        BoardEvent::CpuStrobe { proposal, data: 0xff, .. }
+            if proposal.pin_address == 0x0284 && proposal.direction == Direction::Read
+    )));
+
+    for nmi in [false, true] {
+        let mut fast = fused_cycle_fixture();
+        let mut exact = fused_cycle_fixture();
+        collect(&mut exact, start);
+        exact.machine.sys.board.nmi_edge = nmi;
+        let checkpoint = positional(&exact);
+        let mut scratch = fast.state_scratch();
+        let mut took_nmi = false;
+        for at in start + 1..=start + 13 * Clock::CPU_FAST {
+            fast.a7800_decode(&checkpoint, &mut scratch).unwrap();
+            advance(&mut fast, at);
+            took_nmi |= collect(&mut exact, at)
+                .iter()
+                .any(|event| matches!(event, BoardEvent::CpuInterrupt { nmi: true, .. }));
+            assert_eq!(positional(&fast), positional(&exact), "NMI={nmi}, cut={at}");
+        }
+        assert_eq!(took_nmi, nmi);
+        if !nmi {
+            assert_eq!(fast.a7800_peek(BusMaster::Sally, 0x1840), 0xff);
+        }
+    }
+}
+
+#[test]
+fn batched_maria_strobe_splits_the_two_halves_of_a_cell() {
+    let at = 17 * LINE + 135 * DOT;
+    let mut fast = idle();
+    let mut exact = idle();
+    for machine in [&mut fast, &mut exact] {
+        inject(
+            machine,
+            at + Clock::MASTER_PERIOD - Clock::CPU_FAST,
+            &[0x8d, 0x20, 0],
+            0x36,
+        );
+    }
+    let mut a = BatchCapture::default();
+    let mut b = BatchCapture::default();
+    for tick in [at, at + 1, at + 2 * DOT] {
+        let cut = Time::a7800(tick);
+        fast.a7800_run_until_av(cut, &mut a).unwrap();
+        exact
+            .a7800_run_observed(cut, Some(&mut b), &mut |_| ControlFlow::Continue(()))
+            .unwrap();
+    }
+    assert_eq!(a, b);
+    let dac = |tick| {
+        a.pixels[0]
+            .iter()
+            .find(|pixel| pixel.2 == tick)
+            .unwrap()
+            .3
+            .0
+            & 255
+    };
+    assert_eq!(dac(at - DOT), 0);
+    assert_eq!(dac(at), 0x36);
+}
+
+#[test]
+fn batched_input_and_tia_write_share_the_audio_closure_edge() {
+    let at = 37 * Clock::TIA_COLOUR;
+    for pending in [[1, 0x82], [0x19, 15]] {
+        let mut fast = idle();
+        let mut exact = idle();
+        for machine in [&mut fast, &mut exact] {
+            advance(machine, at);
+            machine.machine.sys.bus.tia.pending = Some(pending);
+            machine
+                .a7800_submit_input(
+                    Time::a7800(at),
+                    super::super::Input::Pause { pressed: true },
+                )
+                .unwrap();
+        }
+        let mut a = BatchCapture::default();
+        let mut b = BatchCapture::default();
+        for tick in [at + 1, at + Clock::TIA_COLOUR, at + LINE] {
+            let cut = Time::a7800(tick);
+            fast.a7800_run_until_av(cut, &mut a).unwrap();
+            exact
+                .a7800_run_observed(cut, Some(&mut b), &mut |_| ControlFlow::Continue(()))
+                .unwrap();
+            assert_eq!(positional(&fast), positional(&exact));
+        }
+        assert_eq!(a, b);
+    }
+}
+
+#[test]
+fn batched_dma_release_and_dli_keep_the_next_cpu_events() {
+    let mut fast = with_list(0x80, 0);
+    let mut exact = with_list(0x80, 0);
+    for machine in [&mut fast, &mut exact] {
+        machine
+            .a7800_submit_input(
+                Time::a7800(0),
+                super::super::Input::Attach {
+                    port: 0,
+                    controller: top_cart::a7800::Controller::ProLine,
+                },
+            )
+            .unwrap();
+        machine
+            .a7800_submit_input(
+                Time::a7800(REQUEST + 5 * Clock::CPU_FAST),
+                super::super::Input::Pad {
+                    port: 0,
+                    buttons: 0x80,
+                },
+            )
+            .unwrap();
+    }
+    let release = REQUEST + 24 * DOT;
+    for cut in [REQUEST, REQUEST + 1, release - 1, release] {
+        advance(&mut fast, cut);
+        collect(&mut exact, cut);
+        assert_eq!(positional(&fast), positional(&exact));
+    }
+    let a = collect(&mut fast, release + 2000);
+    let b = collect(&mut exact, release + 2000);
+    assert_eq!(a, b);
+    assert!(a.contains(&BoardEvent::Dli { at: release }));
+    assert_eq!(positional(&fast), positional(&exact));
+}
+
+#[test]
+fn batched_calendar_hands_off_at_the_first_compatibility_cut() {
+    let program = [0xa9, 9, 0x85, 8, 0x85, 8, 0x4c, 6, 0xf0];
+    let mut fast = fixture(A7800TimingProfile::Ntsc, &program);
+    let mut exact = fixture(A7800TimingProfile::Ntsc, &program);
+    let mut a = BatchCapture {
+        stop_on_frame: true,
+        ..BatchCapture::default()
+    };
+    let mut b = BatchCapture {
+        stop_on_frame: true,
+        ..BatchCapture::default()
+    };
+    let target = Time::a7800(3 * LINE);
+    let cut = fast.a7800_run_until_av(target, &mut a).unwrap();
+    assert_eq!(
+        exact.a7800_run_observed(target, Some(&mut b), &mut |_| ControlFlow::Continue(())),
+        Ok(cut)
+    );
+    assert!(cut.edge < target.edge);
+    assert_eq!(
+        fast.a7800_boundary().unwrap().reason,
+        super::FrameEnd::Atari2600HandOff
+    );
+    assert_eq!(positional(&fast), positional(&exact));
+    a.stop_on_frame = false;
+    b.stop_on_frame = false;
+    fast.a7800_run_until_av(target, &mut a).unwrap();
+    exact
+        .a7800_run_observed(target, Some(&mut b), &mut |_| ControlFlow::Continue(()))
+        .unwrap();
+    assert_eq!(a, b);
+    assert_eq!(positional(&fast), positional(&exact));
 }
 
 fn replay_fixture() -> System<A7800> {
@@ -731,7 +1121,7 @@ fn split_and_restored_dma_and_pixel_cuts_match_play() {
 }
 
 #[test]
-#[ignore = "M-A78 general check: fill golden"]
+#[ignore = "needs the cartridge built by testroms/a7800"]
 fn maria_timing_oracle_golden() {
     extern crate std;
     let path =
@@ -761,10 +1151,22 @@ fn maria_timing_oracle_golden() {
         .filter(|(line, at, _)| (16..259).contains(line) && at % LINE >= 134 * DOT && *at >= field)
         .map(|(_, _, code)| code.0.to_le_bytes()[0])
         .collect();
-    panic!(
-        "replace with qualified oracle digest for the NTSC native crop: {:016x}",
-        top_state::xxh64(0, &cropped)
-    );
+    // A7800 v5.2 draws rows 1 to 239 of this picture with the same cells: two
+    // zones whose last pass shows a hole, then the overrunning list in black.
+    // Row 0 is background here and the previous field's last pass there (U-1816).
+    let notched = |row| row == 9 || row == 17;
+    let expected: Vec<u8> = (0..243usize)
+        .flat_map(|row| {
+            (0..320usize).map(move |x| {
+                if row >= 18 || notched(row) && x < 8 {
+                    0
+                } else {
+                    6
+                }
+            })
+        })
+        .collect();
+    assert_eq!(cropped, expected);
 }
 
 #[test]

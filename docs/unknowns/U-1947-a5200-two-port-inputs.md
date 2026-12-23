@@ -2,7 +2,8 @@
 system: a5200
 component: "5200 two-port selector and absent inputs"
 question: "What are the effective keypad/upper-trigger paths with CONSOL values 2 and 3, and what voltages and POT/TRIG outcomes do the unpopulated channels have?"
-impact: unrated
+impact: low
+impact_note: "the two missing jacks only"
 filed_from: "[5200 board](../../crates/top-core/src/a5200/mod.rs) and [cartridge](../../crates/top-cart/src/a5200/mod.rs) specifications (#466)"
 ---
 # U-1947 — 5200 two-port selector and absent inputs

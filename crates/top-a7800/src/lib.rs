@@ -53,6 +53,12 @@ pub enum Scheme {
 /// character A and B, Souper mode, and Souper EXRAM pages A and B.
 pub type Latches = [u8; 7];
 
+/// Current fully mapped 16 KiB windows of a linear or SuperGame ROM.
+/// Reacquire after a mapper write or latch restore. The slot must apply
+/// its other devices' read priority before using the ROM projection.
+#[derive(Clone, Copy)]
+pub struct SallyRomWindows([usize; 4]);
+
 /// Passive ROM and its mapper latches. RAM storage and external device priority are
 /// supplied by the slot.
 pub struct Rom {
@@ -116,6 +122,33 @@ impl Rom {
     #[must_use]
     pub fn read(&self, master: BusMaster, address: u16) -> Option<u8> {
         self.bytes.get(self.rom_offset(master, address)?).copied()
+    }
+
+    /// Resolve whole linear windows once for a burst of Sally reads.
+    #[must_use]
+    pub fn sally_rom_windows(&self) -> Option<SallyRomWindows> {
+        if !matches!(self.scheme, Scheme::Flat | Scheme::SuperGame(_)) {
+            return None;
+        }
+        Some(SallyRomWindows(core::array::from_fn(|i| {
+            let start = u16::try_from(i).unwrap_or_default() << 14;
+            self.rom_offset(BusMaster::Sally, start)
+                .filter(|&offset| offset + BANK <= self.bytes.len())
+                .unwrap_or(usize::MAX)
+        })))
+    }
+
+    /// Read from a whole window resolved by [`Self::sally_rom_windows`].
+    /// Partial and unclaimed windows return `None` for the regular lookup.
+    #[must_use]
+    #[inline]
+    pub fn read_sally_window(&self, windows: &SallyRomWindows, address: u16) -> Option<u8> {
+        let address = usize::from(address);
+        let base = windows.0[address >> 14];
+        if base == usize::MAX {
+            return None;
+        }
+        self.bytes.get(base + (address & (BANK - 1))).copied()
     }
 
     /// Apply a granted SALLY write.

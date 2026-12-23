@@ -332,8 +332,12 @@ impl Machine {
         if matches!(master, BusMaster::Maria) && address < 0x20 {
             return 0;
         }
-        self.bus
-            .peek(decode, master, self.maria.read_register(8), at)
+        let maria_status = if decode.target == Target::Maria && decode.address == 8 {
+            self.maria.read_register(8)
+        } else {
+            0
+        };
+        self.bus.peek(decode, master, maria_status, at)
     }
 
     pub(super) fn transfer_cpu(&mut self, decoded: Decode, mut proposal: Proposal, at: u64) -> u8 {

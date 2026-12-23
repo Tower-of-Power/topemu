@@ -13,7 +13,7 @@
 //!
 //! A nametable entry is one word:
 //!
-//! ```
+//! ```text
 //! bit 15     priority
 //! bits 14–13 palette
 //! bit 12     vertical flip
@@ -377,10 +377,9 @@ impl VideoHacks {
     pub const DEFAULT: Self = Self::STRICT
         .with(HackId::DisplayTransition, true)
         .with(HackId::DebugForcing, true)
-        .with(HackId::DebugUnresolved, true)
-        .with(HackId::NativeMode4Timing, true);
+        .with(HackId::DebugUnresolved, true);
     /// Registry defaults for the PBC video profile.
-    pub const PBC_DEFAULT: Self = Self::DEFAULT.with(HackId::NativeMode4Timing, false);
+    pub const PBC_DEFAULT: Self = Self::DEFAULT;
 
     #[must_use]
     pub const fn with(self, id: HackId, enabled: bool) -> Self {
@@ -548,18 +547,21 @@ impl Ports {
         };
         u32::from(self.raster.state.reg[5] & mask) << 9
     }
+    /// Every mode passes the Mode 5 address, so the sprite cache keeps
+    /// matching VRAM across a native Mode 4 session.
     pub(super) fn store_byte(&mut self, address: u32, data: u8) {
         let _ = self.vram.set(address as usize & 0xffff, data);
         self.cache_byte(address, data);
     }
-    /// Store one byte of a FIFO word, `lane` 1 for the high half. Outside
-    /// Mode 4 the sprite cache takes the port lane (phase 1, U-0109).
+    /// Store one byte of a FIFO word, `lane` 1 for the high half. With M5
+    /// set the sprite cache takes the port lane (phase 1, U-0109). With M5 clear
+    /// the address order changes and the cache follows the Mode 5 address.
     pub(super) fn store_word_half(&mut self, address: u32, lane: u32, data: u8) {
-        if self.raster.mode4() {
-            self.store_byte(self.vram_address(address) ^ lane, data);
-        } else {
+        if self.raster.mode5() {
             let _ = self.vram.set((address ^ lane) as usize & 0xffff, data);
             self.cache_byte((address & !1) | lane, data);
+        } else {
+            self.store_byte(self.vram_address(address) ^ lane, data);
         }
     }
     pub(super) fn cache_byte(&mut self, address: u32, data: u8) {
@@ -1023,7 +1025,7 @@ impl Ports {
         read: impl FnOnce(u32) -> Option<u16>,
     ) -> Result<(), RenderError> {
         if self.raster.mode4() {
-            self.native_mode4_hypothesis(VideoHacks::STRICT)?;
+            self.native_mode4_ready()?;
         }
         let line = if slot == 0 {
             self.raster.state.v
@@ -1304,8 +1306,8 @@ impl Ports {
         read: impl FnOnce(u32) -> Option<u16>,
     ) -> Result<VideoDot, RenderError> {
         if self.raster.mode4() {
-            let required = self.native_mode4_hypothesis(hack)?;
-            let dot = self.native_mode4_dot(required, tap, read);
+            self.native_mode4_ready()?;
+            let dot = self.native_mode4_dot(tap, read);
             self.tick_pixel();
             return Ok(dot);
         }
@@ -1340,7 +1342,7 @@ impl Ports {
         sink: &mut S,
     ) -> Result<(), RenderError> {
         if self.raster.mode4() {
-            return self.sample_native_mode4(hack, next, until, sink, |_, _| {});
+            return self.sample_native_mode4(next, until, sink, |_, _| {});
         }
         if sink.wants_palette() {
             return self.sample_palette_dots(hack, next, until, sink);
@@ -1367,7 +1369,7 @@ impl Ports {
         emit: &mut dyn FnMut(MdRasterEvent),
     ) -> Result<(), RenderError> {
         if self.raster.mode4() {
-            return self.sample_native_mode4(hack, next, until, sink, |ports, tick| {
+            return self.sample_native_mode4(next, until, sink, |ports, tick| {
                 if ports.raster.state.h == 0 {
                     emit(MdRasterEvent {
                         tick,
@@ -1562,7 +1564,6 @@ impl Ports {
     #[cold]
     fn sample_native_mode4(
         &mut self,
-        hacks: VideoHacks,
         mut next: u64,
         until: u64,
         sink: &mut impl DotSink,
@@ -1574,11 +1575,11 @@ impl Ports {
         if next != 0 {
             self.tick_for(sink, next);
         }
-        let required = self.native_mode4_hypothesis(hacks)?;
+        self.native_mode4_ready()?;
         loop {
             observe(self, next);
             self.native_mode4_slot(|address| sink.source(address, next));
-            self.emit_mode4_dot(next, required, sink);
+            self.emit_mode4_dot(next, VideoHacks::STRICT, sink);
             next = next.saturating_add(u64::from(super::pbc::DOT_TICKS));
             if next >= until {
                 return Ok(());
@@ -1587,26 +1588,21 @@ impl Ports {
         }
     }
 
-    pub(crate) fn native_mode4_hypothesis(
-        &self,
-        hacks: VideoHacks,
-    ) -> Result<VideoHacks, RenderError> {
+    /// Debug-register effects are only modelled for Mode 5.
+    pub(crate) const fn native_mode4_ready(&self) -> Result<(), RenderError> {
         if self.picture.debug != 0 {
             return Err(RenderError::DebugMode);
         }
-        let required = VideoHacks::STRICT.with(HackId::NativeMode4Timing, true);
-        required.require(hacks)?;
-        Ok(required)
+        Ok(())
     }
 
     pub(crate) fn native_mode4_dot<T: LayerSink>(
         &mut self,
-        required: VideoHacks,
         tap: &mut T,
         read: impl FnOnce(u32) -> Option<u16>,
     ) -> VideoDot {
         self.native_mode4_slot(read);
-        let (dot, _, _) = self.mode4_output(required);
+        let (dot, _, _) = self.mode4_output(VideoHacks::STRICT);
         if T::ENABLED {
             tap.native(
                 Position {
@@ -1680,13 +1676,16 @@ impl Ports {
         let region = self.raster.config.region;
         let line = self.mode4_output_line();
         let h = s.h;
-        let x = h.wrapping_sub(PICTURE_START);
+        // The borders and the blanking move with the picture.
+        let start = self.mode4_picture_start();
+        let border = H32_TIMING.border_start + start - PICTURE_START;
+        let x = h.wrapping_sub(start);
         let mode4 = self.raster.mode4();
         let physical = pbc::physical_row(region, line);
         let blank = !mode4
             || crate::sms::vertical_blank(HEIGHT, region == crate::Region::Pal).contains(&physical)
-            || h < H32_TIMING.border_start
-            || h >= PICTURE_START + 256 + 14;
+            || h < border
+            || h >= start + 256 + 14;
         let backdrop = crate::sms::render::backdrop_index(&s.reg);
         let active =
             line < HEIGHT && x < 256 && s.reg[1] & 0x40 != 0 && (x >= 8 || s.reg[0] & 0x20 == 0);
@@ -1712,6 +1711,15 @@ impl Ports {
             palette,
             different,
         )
+    }
+
+    /// The converter keeps the Mode 5 origin.
+    const fn mode4_picture_start(&self) -> u16 {
+        if self.pbc.is_some() {
+            PICTURE_START
+        } else {
+            crate::mode4::NATIVE_PICTURE_START
+        }
     }
 
     fn mode4_colour(&self, index: u8) -> u16 {
@@ -2331,12 +2339,14 @@ impl Ports {
     #[must_use]
     pub fn beam_position(&self) -> Option<(u16, u16)> {
         let w = self.raster.width();
-        let x = self.raster.state.h.checked_sub(PICTURE_START)?;
+        let h = self.raster.state.h;
         if self.raster.mode4() {
+            let x = h.checked_sub(self.mode4_picture_start())?;
             let y = self.mode4_output_line();
             return (x < 256 && y < super::pbc::HEIGHT && self.raster.state.reg[1] & 64 != 0)
                 .then_some((x, y));
         }
+        let x = h.checked_sub(PICTURE_START)?;
         let y = self.picture.line;
         (x < w.pixels() && self.raster.state.reg[1] & 64 != 0 && self.raster.picture_active(y))
             .then_some((x, y))
@@ -2885,9 +2895,9 @@ impl Raster {
         if r.interlace() != 0 {
             return None;
         }
-        let (timing, jump, resume, vstep, line) = match r.clock_select() {
-            0 => (&H32_TIMING, 0x127, 0x1d2, 0x10a, 3420 * 3),
-            0x81 => (&H40_TIMING, 0x16c, 0x1c9, 0x14a, 3420 * 3),
+        let (timing, jump, resume, line) = match r.clock_select() {
+            0 => (&H32_TIMING, 0x127, 0x1d2, 3420 * 3),
+            0x81 => (&H40_TIMING, 0x16c, 0x1c9, 3420 * 3),
             _ => return None,
         };
         let h = r.state.h;
@@ -2905,10 +2915,15 @@ impl Raster {
         } else {
             return None;
         };
-        let row = (u64::from(row) + rows - u64::from(h >= vstep)) % rows;
+        let row = (u64::from(row) + rows - u64::from(h >= r.v_step())) % rows;
         let period = line * rows;
         // The beam phase above is counted from H = 0, not capture slot zero.
-        let origin = u64::from(PICTURE_START * timing.picture_period);
+        let start = if r.mode4() {
+            crate::mode4::NATIVE_PICTURE_START
+        } else {
+            PICTURE_START
+        };
+        let origin = u64::from(start * timing.picture_period);
         Some((
             (row * line + horizontal + period - origin) % period,
             period,

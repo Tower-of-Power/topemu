@@ -5,6 +5,7 @@ use top_time::gba::MasterCycle;
 
 use crate::{
     AgbPpu, AgbPpuState, HEIGHT,
+    compose::Compositor,
     ports::{AgbPixelSink, CaptureControl, PpuSignals},
     text::TextBg,
 };
@@ -13,6 +14,17 @@ pub(super) const LINE_CYCLES: u16 = 1232;
 pub(super) const LINES: u8 = 228;
 pub(super) const RESET_CYCLE: u16 = LINE_CYCLES - 226;
 const HBLANK: u16 = 1007;
+
+/// The next cycle after `cycle` at which [`AgbPpu::raster_edge`] acts.
+pub(super) const fn next_raster_edge(cycle: u16) -> u16 {
+    match cycle {
+        0 => 1,
+        1..=2 => 3,
+        3..=39 => 40,
+        40..HBLANK => HBLANK,
+        _ => LINE_CYCLES,
+    }
+}
 
 impl AgbPpu {
     /// Last settled line and offset, in oscillator cycles.
@@ -48,6 +60,27 @@ impl AgbPpu {
         MasterCycle(self.state.base.at).checked_add(1)
     }
 
+    /// The next cycle at which [`Self::advance_edge`] can report a signal or
+    /// the raster enters a new line. Until then a board may settle the device
+    /// late, but before the next port, register or state access.
+    #[must_use]
+    pub const fn next_strobe(&self) -> MasterCycle {
+        let base = &self.state.base;
+        let cycle = base.cycle;
+        let next = if base.pending_irq != 0 {
+            cycle + 1
+        } else if cycle < 1 && base.regs[2] & 0x20 != 0 {
+            1
+        } else if cycle < 3 && self.state.capture_armed {
+            3
+        } else if cycle < HBLANK {
+            HBLANK
+        } else {
+            LINE_CYCLES
+        };
+        MasterCycle(base.at.saturating_add((next - cycle) as u64))
+    }
+
     /// Predict the next line-160 entry in oscillator time without advancing.
     #[must_use]
     pub fn next_field_edge(&self) -> MasterCycle {
@@ -67,6 +100,7 @@ impl AgbPpu {
     pub fn advance_edge(&mut self, at: MasterCycle, out: &mut impl AgbPixelSink) -> PpuSignals {
         let mut signals = PpuSignals::default();
         while self.state.base.at < at.0 {
+            self.run_span(at, out);
             self.state.base.at += 1;
             self.state.base.busy = 0;
             signals.irq_bits |= self.state.base.pending_irq;
@@ -170,8 +204,9 @@ impl AgbPpu {
                 self.object_slot(LINE_CYCLES - 40 + sample);
             }
         }
-        if line < HEIGHT {
-            self.composition_slot(cycle, out);
+        if line < HEIGHT && cycle & 1 != 0 && (47..=1005).contains(&cycle) {
+            let at = MasterCycle(self.state.base.at);
+            self.composition_slot(cycle, at, &Compositor::new(self), out);
         }
     }
 

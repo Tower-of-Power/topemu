@@ -312,6 +312,7 @@
 //! 4. This repository's launch code at the time of the contract: `apps/top-app/src/{bios.rs,headless.rs,launch.rs}`, `crates/top-libretro/src/ffi.rs` (desktop/headless/libretro entry points named in section 3).
 //! 5. Machine identity and core inputs for the resolved BIOS: `crates/top-core/src/mcd/bios.rs`. BRAM contract: `crates/top-core/src/mcd/bram.rs`.
 pub mod a2600;
+pub mod a8;
 pub mod fds;
 pub mod gb;
 pub mod gba;
@@ -355,6 +356,11 @@ pub enum Slot {
     A7800HscRom,
     A5200Stock,
     A5200Open,
+    A8EarlyOs,
+    A8XlXeOs,
+    A8Basic,
+    A8XegsGame,
+    A8XegsCombined,
 }
 
 impl Slot {
@@ -368,7 +374,7 @@ impl Slot {
     }
 
     /// Slots for user-installed firmware. The Atari 5200 open BIOS is bundled.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 23] = [
         Self::Tmss,
         Self::Mars68k,
         Self::MarsMaster,
@@ -387,6 +393,11 @@ impl Slot {
         Self::A7800PalBios,
         Self::A7800HscRom,
         Self::A5200Stock,
+        Self::A8EarlyOs,
+        Self::A8XlXeOs,
+        Self::A8Basic,
+        Self::A8XegsGame,
+        Self::A8XegsCombined,
     ];
 
     #[must_use]
@@ -411,6 +422,11 @@ impl Slot {
             Self::A7800HscRom => "a7800-hsc-rom",
             Self::A5200Stock => "a5200-stock-bios",
             Self::A5200Open => "a5200-open-bios",
+            Self::A8EarlyOs => "a8-os-10k",
+            Self::A8XlXeOs => "a8-os-16k",
+            Self::A8Basic => "a8-basic",
+            Self::A8XegsGame => "a8-xegs-game",
+            Self::A8XegsCombined => "a8-xegs-combined",
         }
     }
 
@@ -429,8 +445,24 @@ impl Slot {
             Self::A7800NtscBios => A7800Firmware::NtscBios.bytes(),
             Self::A7800PalBios => A7800Firmware::PalBios.bytes(),
             Self::A7800HscRom => A7800Firmware::HighScore.bytes(),
+            Self::A8EarlyOs => a8::EARLY_OS_LEN as u64,
+            Self::A8XlXeOs => a8::XL_OS_LEN as u64,
+            Self::A8Basic => a8::BASIC_LEN as u64,
+            Self::A8XegsGame => a8::GAME_LEN as u64,
+            Self::A8XegsCombined => a8::COMBINED_LEN as u64,
             Self::CdUsa | Self::CdEurope | Self::CdJapan => 131_072,
         }
+    }
+
+    const fn is_a8(self) -> bool {
+        matches!(
+            self,
+            Self::A8EarlyOs
+                | Self::A8XlXeOs
+                | Self::A8Basic
+                | Self::A8XegsGame
+                | Self::A8XegsCombined
+        )
     }
 
     /// Check the size on the opened file and bound the read, including if the
@@ -896,6 +928,7 @@ impl Dump {
             .copied()
             .or_else(|| lynx::identify(size, &hash))
             .or_else(|| gba::identify(size, &hash))
+            .or_else(|| a8::identify(size, &hash))
             .or_else(|| {
                 sha256_hex
                     .as_deref()
@@ -915,14 +948,16 @@ impl Dump {
     }
 
     fn validate_slot(&self, slot: Slot) -> io::Result<()> {
-        if matches!(
-            slot,
-            Slot::A7800NtscBios
-                | Slot::A7800PalBios
-                | Slot::A7800HscRom
-                | Slot::A5200Stock
-                | Slot::A5200Open
-        ) && self.known.is_none()
+        if (slot.is_a8()
+            || matches!(
+                slot,
+                Slot::A7800NtscBios
+                    | Slot::A7800PalBios
+                    | Slot::A7800HscRom
+                    | Slot::A5200Stock
+                    | Slot::A5200Open
+            ))
+            && self.known.is_none()
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -1052,20 +1087,21 @@ impl Folder {
         self.dumps.iter().filter(move |dump| {
             dump.size == slot.size()
                 && dump.known.map_or(
-                    !matches!(
-                        slot,
-                        Slot::LynxBoot
-                            | Slot::GbaBios
-                            | Slot::SnesIpl
-                            | Slot::SgbBios
-                            | Slot::Sgb2Bios
-                            | Slot::FdsBios
-                            | Slot::A7800NtscBios
-                            | Slot::A7800PalBios
-                            | Slot::A7800HscRom
-                            | Slot::A5200Stock
-                            | Slot::A5200Open
-                    ),
+                    !slot.is_a8()
+                        && !matches!(
+                            slot,
+                            Slot::LynxBoot
+                                | Slot::GbaBios
+                                | Slot::SnesIpl
+                                | Slot::SgbBios
+                                | Slot::Sgb2Bios
+                                | Slot::FdsBios
+                                | Slot::A7800NtscBios
+                                | Slot::A7800PalBios
+                                | Slot::A7800HscRom
+                                | Slot::A5200Stock
+                                | Slot::A5200Open
+                        ),
                     |known| {
                         known.slot == slot
                             && known
@@ -1337,7 +1373,7 @@ impl Folder {
         allow_c2: bool,
     ) -> Result<(top_core::S32xCdFirmware, Dump), S32xCdFirmwareError> {
         use S32xCdFirmwareError::{InvalidDump, Missing, UnsupportedBoard};
-        let region = CdRegion::from_board(board).ok_or(UnsupportedBoard)?;
+        let region = top_core::cd_region_from_board(board).ok_or(UnsupportedBoard)?;
         let resolve = |slot| {
             self.resolve(slot, override_path(slot).as_deref(), None)
                 .ok_or(Missing(slot))

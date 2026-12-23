@@ -26,6 +26,23 @@
 //! There are 262 scanlines. POKEY audio and GTIA's console speaker control
 //! feed the television audio path. (Consensus \[2\]\[3\]\[4\]\[5\].)
 //!
+//! ## Physical units
+//!
+//! | Unit | Code | Joined through | Kernel |
+//! | --- | --- | --- | --- |
+//! | Main board: DRAM, decode, clocks, reset, state | `board`, `run`, `state`, `video`, `gtia` | assembly | yes |
+//! | SALLY, ANTIC, GTIA, POKEY | `top-6502`, `top-antic`, `top-gtia`, `top-pokey` | chip pins | no |
+//! | Boot BIOS, stock or open | image lent at power-on, `top_a5200::open_bios` | ROM socket | no |
+//! | Cartridge | `top_cart::a5200` | cartridge slot, `Scheme` | no |
+//! | CX52, CX53, Wico, Masterplay, with keypad | `top_a5200::controller` | jacks 1–4, `Device` | no |
+//! | Jack wiring and pot drive | `controller` | POKEY pot pins | no |
+//! | Television audio path | `top_audio::a5200` | POKEY DAC, CONSOL bit 3 | no |
+//! | Expansion connector, CX55 | not modelled | | |
+//!
+//! `output`, `debug` and `mutation` are host-side. `controller`, `gtia` and
+//! `output` do not touch the scheduler. No module imports another console
+//! family, and the family has no combined or linked composition.
+//!
 //! ## Register / port map
 //!
 //! Board aperture and chip-register masks (consensus \[2\]\[3\]\[4\]).
@@ -211,10 +228,11 @@
 //!     monitor's subsequent initialization writes are observable traffic.
 //!     Use port 1 selected and POT supply initially off as in Altirra's
 //!     cold-reset callback. RAM, undefined chip state and initial open-bus
-//!     charge are distinct from the fixed reset controls. Model undefined
-//!     values reproducibly from an explicit power-on seed, using only
-//!     deterministic emulated state. A controller Reset press merely
-//!     changes the keypad state. (Official on reset wiring \[1\],
+//!     charge are distinct from the fixed reset controls. Start DRAM in
+//!     Altirra's 5200 stripes, four bytes of ones then four of zeros, and
+//!     take other undefined values from an explicit power-on seed. The
+//!     monitor clears only page zero and `$3000-$3CFF`. A controller Reset
+//!     press merely changes the keypad state. (Official on reset wiring \[1\],
 //!     single-source Altirra on cold defaults \[6\]\[10\]\[11\],
 //!     U-1951.)
 //!
@@ -302,8 +320,6 @@ mod run;
 mod state;
 mod video;
 
-mod open_bios;
-
 /// The chips' inspection types, which the session reads through this crate.
 pub mod chips {
     pub use top_audio::a5200::Mixer;
@@ -315,27 +331,15 @@ pub mod chips {
 
 pub use board::{Config, Error, FirmwareRole, Input, Machine, Model};
 pub use controller::Device;
-pub use open_bios::{OPEN_BIOS, OPEN_BIOS_SHA1};
 pub use output::A5200ArmedOutput;
 pub use run::A5200Field;
 pub use state::A5200FileTools;
+pub use top_a5200::controller::Controller;
+pub use top_a5200::open_bios::{OPEN_BIOS, OPEN_BIOS_SHA1};
 pub use top_bus::a5200 as debug_bus;
 
 /// Static NTSC Atari 5200 composition.
 pub struct A5200;
-
-/// The levels for one physical jack, in the guest input encoding.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Controller {
-    /// Zero-based physical jack.
-    pub port: u8,
-    /// Stick position. A Trak-Ball jack ignores it.
-    pub axes: [u8; 2],
-    /// Key bits in keypad row order as specified by `top_host_api::a5200`.
-    pub keys: u16,
-    pub lower_fire: bool,
-    pub upper_fire: bool,
-}
 
 #[cfg(test)]
 mod tests;

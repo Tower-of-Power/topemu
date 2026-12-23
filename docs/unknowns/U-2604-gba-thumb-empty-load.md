@@ -2,7 +2,7 @@
 system: gba
 component: block loads
 question: "Does empty Thumb POP/LDMIA have a load I clock, when is base write-back visible, and do the loaded PC low bits remain visible during refill?"
-impact: unrated
+impact: low
 impact_note: "The rare empty-list forms are a direct bus and pipeline conformance check."
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->

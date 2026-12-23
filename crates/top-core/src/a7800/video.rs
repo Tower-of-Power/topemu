@@ -2,7 +2,7 @@
 //! Board frame receipts and canonical MARIA and TIA raster capture.
 
 use top_bus::av::{Aperture, FieldInfo, FrameSink, Parity, PixelCode, Span, VideoStandard};
-use top_maria::RasterSpan;
+use top_maria::{ColourCode, RasterSpan};
 use top_state::Pod;
 use top_time::{A7800Timebase, A7800TimingProfile};
 
@@ -81,12 +81,6 @@ impl BoardState {
 }
 
 pub(super) fn emit(sink: &mut dyn FrameSink, at: u64, dot: RasterSpan, selected: bool) {
-    let code = dot.code;
-    let payload = if code.blank {
-        PixelCode::SOURCE_BLANK
-    } else {
-        u32::from(code.dac) | (u32::from(code.border) << 19) | (u32::from(code.colour_kill) << 20)
-    };
     sink.a7800_raster(
         at - u64::from(dot.beam.dot) * A7800Timebase::MARIA_DOT,
         Span {
@@ -94,7 +88,16 @@ pub(super) fn emit(sink: &mut dyn FrameSink, at: u64, dot: RasterSpan, selected:
             start: at,
             period: A7800Timebase::MARIA_DOT,
         },
-        &[PixelCode(MARIA_SOURCE.pixel_tag() | payload)],
+        &[pixel(dot.code)],
         selected,
     );
+}
+
+pub(super) fn pixel(code: ColourCode) -> PixelCode {
+    let payload = if code.blank {
+        PixelCode::SOURCE_BLANK
+    } else {
+        u32::from(code.dac) | (u32::from(code.border) << 19) | (u32::from(code.colour_kill) << 20)
+    };
+    PixelCode(MARIA_SOURCE.pixel_tag() | payload)
 }

@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "CHD session geometry"
 question: "Which writers preserve enough information to determine absolute session geometry?"
 impact: medium

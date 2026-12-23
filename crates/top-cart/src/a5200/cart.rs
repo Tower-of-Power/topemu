@@ -85,6 +85,9 @@ pub struct Cartridge {
     patches: Arc<[(usize, u8)]>,
     /// Live bank registers, laid out as in [`CartState`].
     banks: [u8; 2],
+    // Payload base for each 4 KiB CPU page. An undriven page starts past ROM.
+    page_base: [usize; 16],
+    first_hotspot: u32,
 }
 
 impl Cartridge {
@@ -99,12 +102,22 @@ impl Cartridge {
                 len: rom.len(),
             });
         }
-        Ok(Self {
+        let mut cart = Self {
             scheme,
             rom,
             patches: Arc::default(),
             banks: [0; 2],
-        })
+            page_base: [0; 16],
+            first_hotspot: 0,
+        };
+        cart.first_hotspot = cart
+            .hotspots()
+            .iter()
+            .map(|pin| u32::from(pin.first))
+            .min()
+            .unwrap_or(0x1_0000);
+        cart.map_pages();
+        Ok(cart)
     }
 
     /// The payload, in its original order.
@@ -122,6 +135,7 @@ impl Cartridge {
     /// Reset bank state for a cold start: every register selects bank 0.
     pub fn power_on(&mut self) {
         self.banks = [0; 2];
+        self.map_pages();
     }
 
     /// Whether a selecting read drives the newly selected bank.
@@ -131,7 +145,15 @@ impl Cartridge {
     }
 
     /// A real bus read, including any bank switch it causes.
+    #[inline]
     pub fn read(&mut self, address: u16) -> Option<u8> {
+        if u32::from(address) >= self.first_hotspot {
+            return self.read_with_switch(address);
+        }
+        self.peek(address)
+    }
+
+    fn read_with_switch(&mut self, address: u16) -> Option<u8> {
         if self.reads_from_switched_bank() {
             // The byte comes from the newly selected bank.
             self.access(address);
@@ -146,13 +168,24 @@ impl Cartridge {
 
     /// The byte a read would return, leaving the mapper alone.
     #[must_use]
+    #[inline]
     pub fn peek(&self, address: u16) -> Option<u8> {
-        let offset = self.window(address)?.offset;
-        let byte = self
-            .patches
-            .binary_search_by_key(&offset, |&(key, _)| key)
-            .map_or_else(|_| self.rom[offset], |index| self.patches[index].1);
+        let offset = self.page_base[usize::from(address >> 12)] + usize::from(address & 0x0fff);
+        let byte = self.rom.get(offset).copied()?;
+        if !self.patches.is_empty()
+            && let Ok(index) = self.patches.binary_search_by_key(&offset, |&(key, _)| key)
+        {
+            return Some(self.patches[index].1);
+        }
         Some(byte)
+    }
+
+    fn map_pages(&mut self) {
+        for page in 0..16u16 {
+            self.page_base[usize::from(page)] = self
+                .window(page << 12)
+                .map_or(self.rom.len(), |window| window.offset);
+        }
     }
 
     /// Atomically replace byte overlays, validating each logical window and bank.
@@ -162,6 +195,7 @@ impl Cartridge {
         let mut patches = alloc::collections::BTreeMap::new();
         for (address, bank, value) in writes {
             probe.banks = [bank; 2];
+            // Introspection reads the probe's selectors directly.
             let Some(window) = probe.window(address).filter(|window| bank < window.banks) else {
                 return false;
             };
@@ -199,6 +233,7 @@ impl Cartridge {
             return Err(StateError::InvalidScalar);
         }
         self.banks = state.banks;
+        self.map_pages();
         Ok(())
     }
 
@@ -215,6 +250,7 @@ impl Cartridge {
 
     /// The bank switch caused by a real access to `address`.
     fn access(&mut self, address: u16) {
+        let previous = self.banks;
         if let Some(count) = self.super_cart_banks() {
             // Address bits 3:2 carry the two bank bits being replaced.
             let [bank, _] = self.banks;
@@ -235,6 +271,9 @@ impl Cartridge {
             };
             // The low nibble of each group runs 6 to 9.
             self.banks[window] = (address.to_le_bytes()[0] & 0x0f) - 6;
+        }
+        if self.banks != previous {
+            self.map_pages();
         }
     }
 
@@ -350,6 +389,63 @@ mod tests {
             .map(|i| u8::try_from(i >> 12).unwrap())
             .collect::<Vec<_>>();
         Cartridge::new(scheme, rom.into()).unwrap()
+    }
+
+    fn uncached_byte(cart: &Cartridge, address: u16) -> Option<u8> {
+        let offset = cart.window(address)?.offset;
+        Some(
+            cart.patches
+                .binary_search_by_key(&offset, |&(key, _)| key)
+                .map_or_else(|_| cart.rom[offset], |index| cart.patches[index].1),
+        )
+    }
+
+    #[test]
+    fn page_lookup_matches_uncached_windows_for_every_scheme() {
+        for scheme in (0..=255).filter_map(Scheme::from_cart_type) {
+            let rom = (0..scheme.payload_len())
+                .map(|offset| {
+                    let chunk = (offset >> 12).to_le_bytes()[0];
+                    let [low, high, ..] = offset.to_le_bytes();
+                    chunk.wrapping_mul(3) ^ low ^ high.rotate_left(4)
+                })
+                .collect::<Vec<_>>();
+            let mut cart = Cartridge::new(scheme, rom.into()).unwrap();
+            let first = cart.window(0x4000).unwrap().banks;
+            let second = if first == 4 && !cart.reads_from_switched_bank() {
+                4
+            } else {
+                1
+            };
+            for active in 0..first {
+                for other in 0..second {
+                    let mut state = cart.state();
+                    state.banks = [active, other];
+                    cart.restore(state).unwrap();
+                    for address in 0..=u16::MAX {
+                        assert_eq!(
+                            cart.peek(address),
+                            uncached_byte(&cart, address),
+                            "{scheme:?} at {address:04x}"
+                        );
+                    }
+                }
+            }
+
+            let [lower, upper] = cart.banks();
+            let upper = if second == 1 { lower } else { upper };
+            assert!(cart.replace_patches([(0x4abc, lower, 0x5a), (0x5def, upper, 0xa5)]));
+            for address in 0..=u16::MAX {
+                let before = uncached_byte(&cart, address);
+                let actual = cart.read(address);
+                let expected = if cart.reads_from_switched_bank() {
+                    uncached_byte(&cart, address)
+                } else {
+                    before
+                };
+                assert_eq!(actual, expected, "{scheme:?} at {address:04x}");
+            }
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Prefetch, branch redirect and single-step"
 question: "Which prefetch phases corrupt external branches and MOVEI single-stepping, and how long is a local refill?"
 impact: high

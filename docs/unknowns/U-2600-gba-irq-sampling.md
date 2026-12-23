@@ -2,7 +2,7 @@
 system: gba
 component: timing
 question: "Which CPU-visible edge accepts or loses an IRQ when IF, IME or CPSR.I changes at the end of a stretched cycle, during DMA, or at a branch refill?"
-impact: unrated
+impact: medium
 impact_note: "IRQ handlers can start an instruction earlier or later. DMA and IRQ-heavy programs can observe the difference."
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->

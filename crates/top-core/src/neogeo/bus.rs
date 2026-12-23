@@ -270,13 +270,7 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
     }
 
     fn retain_boundary(&mut self, master: u8, at: u64, handler_pc: Option<u32>) {
-        let index = usize::from(master) * 2 + usize::from(handler_pc.is_some());
-        self.exec.boundaries[index] = Some(crate::exec::Boundary::with_time(
-            master,
-            self.exec.time(at),
-            handler_pc,
-            self.exec.irq_at[usize::from(master)],
-        ));
+        super::debugger::retain_boundary(self.exec, master, at, handler_pc);
     }
 
     fn probe(&mut self, event: &ProbeEvent) {

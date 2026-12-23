@@ -268,7 +268,7 @@
 //! ## References
 //!
 //! 1. Avery Lee, [Altirra Hardware Reference Manual, 2026-01-02](https://virtualdub.org/downloads/Altirra%20Hardware%20Reference%20Manual.pdf), §§7.1–7.5, 7.7.
-//! 2. TopEmu ADR-0039 §3 and board controller note, `crates/top-core/src/a8/mod.rs`.
+//! 2. TopEmu ADR-0039 §3 and board controller note, `crates/top-machine-a8/src/lib.rs`.
 //! 3. Atari, [CX22 Trakball Service Manual, Rev. 01](https://atari8bit.net/db/?b=y&d=cd&f=service-manual-cx22-trakball&g=Games), introduction and circuit theory.
 //! 4. Martin Korth, [Atari 2600 specifications](https://problemkaputt.de/2k6spec.htm), Trak-Ball schematic and variants.
 //! 5. Jindroush, [Joystick ports](https://www.atarimax.com/jindroush.atari.org/atjoy.html), light gun, Trackball CX-22, ST Mouse and Amiga Mouse.
