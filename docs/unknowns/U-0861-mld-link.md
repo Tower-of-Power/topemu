@@ -4,14 +4,14 @@ component: "Player link and polling"
 question: "When do status, packet errors and interrupts become visible relative to a PAC command?"
 impact: high
 impact_note: busy polling can stall boot
-filed_from: "[Mega LD](../../crates/top-core/src/mld/bridge.rs) (reference 791, 2026-12-12)"
+filed_from: "[Mega LD](../../crates/top-mld/src/bridge.rs) (reference 791, 2026-12-12)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0861 — Mega LD Player link and polling
 
 - System — `mld`
 - Impact — high
-- Source keys and contract — [pac-bridge](../../crates/top-core/src/mld/bridge.rs) and P0
+- Source keys and contract — [pac-bridge](../../crates/top-mld/src/bridge.rs) and P0
 
 ## Question
 

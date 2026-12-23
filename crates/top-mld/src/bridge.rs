@@ -16,7 +16,7 @@
 //! The bridge stages Sub-CPU input writes, snapshots live outputs, commits
 //! staged groups in a fixed order, and reports mechanism, transport and
 //! stop state through 32 input (`I`) and 32 output (`O`) bytes. Transport
-//! motion is in [`super::transport`]; picture/field acceptance and the
+//! motion is in [`top_laseractive::transport`]; picture/field acceptance and the
 //! video mix are in [`super::video`]; disc-sound routing levels are in
 //! [`super::audio`]. The Mega CD gate array owns the surrounding CD
 //! banking, grants and local resets (`crates/top-core/src/mcd/gate.rs`).
@@ -134,7 +134,7 @@
 //!    unambiguous addresses. Latching requires media and both current and
 //!    requested state 5. Invalid state or track sets O09=11. Stop programming
 //!    is independent \[1] (`megald.cpp:1822–1952,2334–2382`). Transport target
-//!    decoding is in [`super::transport`].
+//!    decoding is in [`top_laseractive::transport`].
 //! 6. **Output writes and echoes.** Live writes echo the whole byte on the next
 //!    five reads of that index, ahead of even a snapshot. A frozen write edits
 //!    its snapshot, preserving O00.7. In either case O00 bits 5–1 and all
@@ -262,24 +262,26 @@
 //! [U-0862]: archived source
 //! [U-0863]: archived source
 use top_bus::CycleReq;
+use top_disc::CdTrack;
 use top_state::pod_struct;
 use top_time::Time;
 
-use super::audio::Sound;
-use super::transport::{
+use top_laseractive::transport::{
     Picture, bcd, decimal, landing_track, msf, picture, reported_picture, video_aba,
 };
-use super::{LdFormat, LdSide, Transport};
+use top_laseractive::{LdFormat, LdSide, PictureKey, Transport};
+
+use crate::{LdMix, audio::Sound};
 
 #[derive(Clone, Copy)]
-pub(crate) struct Access<'a> {
+pub struct Access<'a> {
     pub side: Option<&'a LdSide>,
     pub edge: u64,
     pub when: Time,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct VideoInput {
+pub struct VideoInput {
     picture: Option<Picture>,
     control: u8,
     mode: u8,
@@ -289,9 +291,9 @@ pub(crate) struct VideoInput {
 
 #[derive(Clone, Copy)]
 #[allow(clippy::struct_excessive_bools)] // Independent bridge latches.
-pub(crate) struct Bridge {
-    pub(super) input: [u8; 32],
-    pub(crate) sound: Sound,
+pub struct Bridge {
+    pub(crate) input: [u8; 32],
+    pub sound: Sound,
     staged: [u8; 32],
     frozen: [u8; 32],
     echo: [u8; 32],
@@ -304,8 +306,8 @@ pub(crate) struct Bridge {
     reported: u8,
     busy_left: u8,
     error: u8,
-    pub(crate) word_switch: bool,
-    pub(crate) transport: Transport,
+    pub word_switch: bool,
+    pub transport: Transport,
     side_status: u8,
 }
 
@@ -324,8 +326,8 @@ impl Default for Bridge {
 }
 
 impl Bridge {
-    pub(crate) const TAG: [u8; 4] = *b"MLD ";
-    pub(crate) const VERSION: u16 = 3;
+    pub const TAG: [u8; 4] = *b"MLD ";
+    pub const VERSION: u16 = 3;
 
     const COLD: Self = Self {
         input: {
@@ -354,7 +356,7 @@ impl Bridge {
         side_status: 0,
     };
 
-    pub(crate) fn gate_reset(&mut self) {
+    pub fn gate_reset(&mut self) {
         let old = *self;
         *self = Self::COLD;
         self.input[0x0c..].copy_from_slice(&old.input[0x0c..]);
@@ -369,11 +371,11 @@ impl Bridge {
         self.transport.raster_at = old.transport.raster_at;
     }
 
-    pub(crate) fn tray_open(&self) -> bool {
+    pub fn tray_open(&self) -> bool {
         self.mechanism == 1
     }
 
-    pub(crate) fn valid(&self, sides: &[LdSide], selected: Option<u32>) -> bool {
+    pub fn valid(&self, sides: &[LdSide], selected: Option<u32>) -> bool {
         matches!(self.mechanism, 1..=5)
             && self.reported <= 5
             && (self.side_status == 0 || !self.tray_open())
@@ -389,8 +391,8 @@ impl Bridge {
 
     /// The caller supplies incoming bus data in physical lanes. A word with
     /// both lanes asserted exposes the reference's zero-extended byte.
-    #[cfg(test)]
-    pub(crate) fn access(&mut self, req: &CycleReq, incoming: u16) -> u16 {
+    /// This form has no disc side and stands at Drive edge zero.
+    pub fn access(&mut self, req: &CycleReq, incoming: u16) -> u16 {
         self.access_at(
             req,
             incoming,
@@ -402,7 +404,7 @@ impl Bridge {
         )
     }
 
-    pub(crate) fn access_at(&mut self, req: &CycleReq, incoming: u16, at: Access<'_>) -> u16 {
+    pub fn access_at(&mut self, req: &CycleReq, incoming: u16, at: Access<'_>) -> u16 {
         if !req.strobes().1 {
             return incoming;
         }
@@ -587,7 +589,7 @@ impl Bridge {
         }
     }
 
-    pub(crate) fn host_tray(&mut self, open: bool) {
+    pub fn host_tray(&mut self, open: bool) {
         self.set_tray_state(if open { 1 } else { 2 });
         self.transport.media_events = self.transport.media_events.wrapping_add(1);
     }
@@ -671,7 +673,7 @@ impl Bridge {
         }
     }
 
-    pub(crate) fn deadline(&self) -> Option<u64> {
+    pub fn deadline(&self) -> Option<u64> {
         self.transport
             .service
             .into_iter()
@@ -680,7 +682,7 @@ impl Bridge {
             .min()
     }
 
-    pub(crate) fn service(&mut self, clock: bool, edge: u64) {
+    pub fn service(&mut self, clock: bool, edge: u64) {
         self.transport.service(clock, self.playing(), edge);
     }
 
@@ -688,15 +690,15 @@ impl Bridge {
         self.mechanism == 5 && !self.paused && self.transport.stopped == 0
     }
 
-    pub(crate) fn loaded(&self) -> bool {
+    pub fn loaded(&self) -> bool {
         self.mechanism >= 4
     }
 
-    pub(crate) fn hold(&self) -> bool {
+    pub fn hold(&self) -> bool {
         self.input[0x0c] & 0x20 != 0
     }
 
-    pub(crate) fn video(&self) -> VideoInput {
+    pub fn video(&self) -> VideoInput {
         VideoInput {
             picture: self.transport.picture,
             control: self.input[0x0c],
@@ -706,9 +708,9 @@ impl Bridge {
         }
     }
 
-    pub(crate) fn mix(&self, video: VideoInput, sides: &[LdSide]) -> super::LdMix {
+    pub fn mix(&self, video: VideoInput, sides: &[LdSide]) -> LdMix {
         let p = &self.transport;
-        super::LdMix {
+        LdMix {
             picture: p.displayed.map(|image| image.key(sides)),
             second: p
                 .displayed
@@ -722,14 +724,14 @@ impl Bridge {
         }
     }
 
-    pub(crate) fn prefetch_pictures(
+    pub fn prefetch_pictures(
         &self,
         sides: &[LdSide],
         selected: Option<u32>,
-    ) -> [Option<super::PictureKey>; 3] {
+    ) -> [Option<PictureKey>; 3] {
         let mut keys = [None; 3];
         // I01[7:6] selects the picture mode and I0C.2 disables LD video
-        // (crates/top-core/src/mld/video.rs notes 1-2). Neither case needs a disc picture.
+        // (crates/top-mld/src/video.rs notes 1-2). Neither case needs a disc picture.
         if self.input[1] >> 6 == 0 || self.input[0x0c] & 4 != 0 {
             return keys;
         }
@@ -766,7 +768,7 @@ impl Bridge {
         keys
     }
 
-    pub(crate) fn latch_raster(&mut self, at: u64, video: VideoInput) {
+    pub fn latch_raster(&mut self, at: u64, video: VideoInput) {
         let p = &mut self.transport;
         p.raster_at = Some(at);
         if p.displayed != video.picture {
@@ -778,7 +780,7 @@ impl Bridge {
         p.raster_blank = video.control & 4 != 0 || video.paused && video.control & 0x20 == 0;
     }
 
-    pub(crate) fn pair(&mut self, edge: u64, index: u32, side: &LdSide) -> bool {
+    pub fn pair(&mut self, edge: u64, index: u32, side: &LdSide) -> bool {
         let first = self.transport.period_start;
         if !self.transport.tick_pair(edge) {
             return false;
@@ -964,7 +966,7 @@ impl Bridge {
         }
     }
 
-    pub(crate) fn track<'a>(&self, side: &'a LdSide) -> Option<&'a crate::CdTrack> {
+    pub fn track<'a>(&self, side: &'a LdSide) -> Option<&'a CdTrack> {
         usize::from(self.transport.track)
             .checked_sub(1)
             .and_then(|i| side.digital.tracks().get(i))
@@ -986,7 +988,7 @@ impl Bridge {
             };
         };
         let tracks = side.digital.tracks();
-        let reply = |track: Option<&crate::CdTrack>, aba| {
+        let reply = |track: Option<&CdTrack>, aba| {
             let [m, s, f] = msf(aba);
             [
                 track.map_or(0xf1, |t| if t.data { 0x41 } else { 1 }),

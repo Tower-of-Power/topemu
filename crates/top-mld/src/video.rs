@@ -5,7 +5,7 @@
 //!
 //! Mega LD (`LaserActive` with the Sega PAC). Registers follow
 //! [`super::bridge`]; the transport cursor and stops are in
-//! [`super::transport`]; disc-sound levels are in [`super::audio`]. Geometry
+//! [`top_laseractive::transport`]; disc-sound levels are in [`super::audio`]. Geometry
 //! is in integer samples and lines, zero-based origins. Inclusive ranges
 //! assign single-source (ares) \[1] unless marked otherwise.
 //!
@@ -185,9 +185,9 @@
 //! [U-0867]: archived source
 //! [U-0868]: archived source
 //! [U-0869]: archived source
-use super::PictureKey;
 use alloc::vec::Vec;
 use top_bus::av::Field;
+use top_laseractive::PictureKey;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct LdMix {
@@ -214,7 +214,7 @@ pub struct LdLine {
 }
 
 #[derive(Default)]
-pub(crate) struct Tracks {
+pub struct Tracks {
     pub backdrop: Vec<u8>,
     edges: Vec<(u64, LdMix)>,
     // A provisional run may replace its opening edge when a control
@@ -226,13 +226,13 @@ pub(crate) struct Tracks {
 
 impl Tracks {
     /// Empty the tracks for a new field of at most `codes` backdrop codes.
-    pub(super) fn start(&mut self, codes: usize) {
+    pub fn start(&mut self, codes: usize) {
         self.backdrop.clear();
         self.edges.clear();
         self.backdrop.reserve(codes);
     }
 
-    pub(crate) fn checkpoint(&mut self) {
+    pub fn checkpoint(&mut self) {
         self.prefix = (
             self.backdrop.len(),
             self.edges.len(),
@@ -240,7 +240,7 @@ impl Tracks {
         );
     }
 
-    pub(crate) fn rollback(&mut self) {
+    pub fn rollback(&mut self) {
         let (codes, count, last) = self.prefix;
         self.backdrop.truncate(codes);
         self.edges.truncate(count.saturating_sub(1));
@@ -256,7 +256,7 @@ impl Tracks {
         }
     }
 
-    pub(super) fn resolve(&mut self, field: &Field<'_>) -> Option<LdVideo<'_>> {
+    pub fn resolve(&mut self, field: &Field<'_>) -> Option<LdVideo<'_>> {
         self.lines.clear();
         self.runs.clear();
         if !field.info.complete

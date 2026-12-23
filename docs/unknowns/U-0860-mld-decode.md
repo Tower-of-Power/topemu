@@ -4,14 +4,14 @@ component: "Sub bus decode"
 question: "Can Sub read aliases safely, and what drives the upper lane on byte and word cycles?"
 impact: high
 impact_note: "a wrong lane or alias can hang Sub"
-filed_from: "[Mega LD](../../crates/top-core/src/mld/bridge.rs) (reference 791, 2026-12-12)"
+filed_from: "[Mega LD](../../crates/top-mld/src/bridge.rs) (reference 791, 2026-12-12)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0860 — Mega LD Sub bus decode
 
 - System — `mld`
 - Impact — high
-- Source keys and contract — [pac-bridge](../../crates/top-core/src/mld/bridge.rs) and P0
+- Source keys and contract — [pac-bridge](../../crates/top-mld/src/bridge.rs) and P0
 
 ## Question
 

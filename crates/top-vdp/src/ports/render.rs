@@ -1656,7 +1656,7 @@ impl Ports {
         }
     }
 
-    // crates/top-core/src/mld/video.rs note 5: CRAM dots and generated fill key as backdrop.
+    // crates/top-mld/src/video.rs note 5: CRAM dots and generated fill key as backdrop.
     // No DAC signal has no marker.
     fn ld_backdrop(&self, code: PixelCode) -> bool {
         code.0 & (1 << 18) == 0

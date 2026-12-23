@@ -2,7 +2,7 @@
 //! Synthetic Mega LD `.mmi` fixture builder (`crates/top-mmi-synth`).
 //!
 //! Clean-room dev-only crate authored strictly from `crates/top-content/src/mmi/mod.rs`,
-//! `crates/top-core/src/mld/transport.rs`, `crates/top-content/src/disc/mod.rs`, and
+//! `crates/top-laseractive/src/transport.rs`, `crates/top-content/src/disc/mod.rs`, and
 //! `docs/adr/0017-mega-ld-composition.md`.
 //!
 //! Generates deterministic `.mmi` ZIP64 archives containing `MediaInfo.json`,

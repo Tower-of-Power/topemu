@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Authored register vectors from crates/top-core/src/mld/bridge.rs (single-source, ares).
+//! Authored register vectors from crates/top-mld/src/bridge.rs (single-source, ares).
 use super::Bridge;
 use top_bus::{CycleKind, CycleReq, Size};
 

@@ -4,7 +4,7 @@ component: "MMI qualification"
 question: "Which capture and tool versions reproduce region counts, field order, EFM boundaries and VBI codes?"
 impact: high
 impact_note: misaligned streams can break boot or stop detection
-filed_from: "[Mega LD](../../crates/top-core/src/mld/bridge.rs) (reference 791, 2026-12-12)"
+filed_from: "[Mega LD](../../crates/top-mld/src/bridge.rs) (reference 791, 2026-12-12)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0870 — Mega LD MMI qualification

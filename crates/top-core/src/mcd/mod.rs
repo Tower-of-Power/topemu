@@ -39,7 +39,7 @@
 //! | Boot ROM image, region and model identity | `top_mcd::bios`; board straps and boot configurations in `bios` | image no |
 //! | Cartridge in the console slot, Mode 1 and MSU-MD | `top_cart` board; collision check in `top_mcd::cartridge` | no |
 //! | Backup RAM cartridge | `top_cart` mappers; the 32X CD one in `x32cd::ram_cart` | not a unit of this module |
-//! | `LaserActive` Sega PAC board and field codes | `play::pac`, `vbi`; bridge and player in `crate::mld` | PAC yes, codes no |
+//! | `LaserActive` Sega PAC board and field codes | `play::pac`; field codes and player in `top_laseractive`, bridge in `top_mld` | PAC yes, codes no |
 //! | Disc media contract | `CdMedia`, `CdTrack`, `CdSector`, `CdToc`, `Frame`, `FrameSource`, `MediaFault`, `SectorKind` in `top_disc`, re-exported here | no; shared with other CD families |
 //!
 //! Mega CD plus Mega Drive is the hand-written composition [`MdCd`]. The
@@ -470,11 +470,10 @@ mod pcm;
 pub use pcm::CONTRACT_VERSION as PCM_CONTRACT_VERSION;
 pub(crate) mod play;
 mod sub;
-mod vbi;
+pub use top_laseractive::{PictureVbi, VbiEntry, VbiField, VbiTable};
 use top_mcd::cdc;
 use top_mcd::cdd;
 use top_mcd::word;
-pub use vbi::{PictureVbi, VbiEntry, VbiField, VbiTable};
 pub use word::WordRamProfile;
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};

@@ -4,9 +4,9 @@
 //! # Used in
 //!
 //! Mega LD (`LaserActive` with the Sega PAC). Register names and hex values
-//! follow [`super::bridge`]; picture/VBI inputs come from the MMI reader
+//! follow `top_mld::bridge`; picture/VBI inputs come from the MMI reader
 //! (`top-content` `mmi` module); field acceptance and the mix are in
-//! [`super::video`] and [`super::audio`]. Inclusive ranges assign
+//! `top_mld::video` and `top_mld::audio`. Inclusive ranges assign
 //! single-source (ares) \[1] unless marked otherwise.
 //!
 //! # Overview
@@ -95,7 +95,7 @@
 //!    (Pioneer ARP2757 p. 99, official \[4]) advances ABA. Field cadence is
 //!    official: 60,000/1001 fields/s, two fields per picture, hence
 //!    30,000/1001 pictures/s \[5][6]. See field selection in
-//!    [`super::video`].
+//!    `top_mld::video`.
 //! 5. **Address conversion** \[1][2][7] (`session.hpp:12–78`,
 //!    `megald.cpp:947–1046,2445–2523,2574–2604,2801–2813`,
 //!    `cdd.cpp:649–689`). ABA = LBA + 150. Use nearest integer, ties away
@@ -120,7 +120,7 @@
 //! 7. **Seek target decode** \[1][2]
 //!    (`megald.cpp:1822–1952,2321–2487`, `cdd.cpp:599–631`). For an LD with a
 //!    digital stream read BCD bytes, most significant first. Trigger,
-//!    staging and failure flags are in [`super::bridge`] §§2–3.
+//!    staging and failure flags are in `top_mld::bridge` §§2–3.
 //!
 //!    ```text
 //!    I06 low 3 bits   Destination
@@ -205,14 +205,14 @@
 //!     subtracting 150 (e.g. 00:02:00 stops at ABA 150). I07=FF disables the
 //!     comparator. Changing repeat alone does not program a fresh address.
 //!     Reprogramming a stop while already stopped can call the stop action
-//!     immediately. See O1A–1F readback in [`super::bridge`].
+//!     immediately. See O1A–1F readback in `top_mld::bridge`.
 //! 11. **Landing order** \[1][2] (`cdd.cpp:152–164`,
 //!     `megald.cpp:2525–2572,2574–2800`). These events are guest-visible
 //!     even with host video off: (1) qualify the picture — unchanged
 //!     candidates (except still), skipped pictures, an already latched hold
 //!     or LD blank can return before VBI; current step speed is resolved
 //!     before testing stops. (2) On a newly accepted CAV picture with
-//!     I0C.7 clear, check both fields in the VBI table (see `super::video`
+//!     I0C.7 clear, check both fields in the VBI table (see `top_mld::video`
 //!     and the MMI reader header), regardless of displayed field: either
 //!     `$82CFFF` pauses CDD, marks stopped, sets O07=20 and O09=01 and
 //!     disables the programmed comparator without rewriting O1A–1F; a
@@ -270,7 +270,7 @@
 //! - [U-0864] — Latency, rates and search.
 //! - [U-0865] — Chapters, boundaries and BCD.
 //! - [U-0866] — Stop ordering and visible field.
-//! - [U-0863] — Reset retention across tray/side events (see [`super::bridge`]).
+//! - [U-0863] — Reset retention across tray/side events (see `top_mld::bridge`).
 //!
 //! # References
 //!
@@ -302,20 +302,20 @@
 use top_state::pod_struct;
 use top_time::DriveClock;
 
-use super::{LdFormat, LdSide};
+use crate::{LdFormat, LdSide};
 
 // 434 * 384 clocks at 12.5 MHz, converted to the 16.9344 MHz Drive
 // domain. Keep the fractional remainder rather than rounding every tick.
 const SERVICE_WHOLE: u64 = 225_777;
 const SERVICE_FRACTION: u16 = 8_583;
 const SERVICE_DENOMINATOR: u16 = 15_625;
-pub(crate) const LEAD_IN_LBA: i32 = -7350;
+pub const LEAD_IN_LBA: i32 = -7350;
 const DIVISORS: [u8; 8] = [1, 1, 2, 4, 8, 16, 30, 90];
 const STRIDES: [i32; 8] = [1, 2, 3, 8, 14, 20, 1, 1];
 
 /// A zero-based QON index paired with the side that owns it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Picture {
+pub struct Picture {
     pub side: u32,
     pub index: u32,
     pub field: Option<bool>,
@@ -324,7 +324,7 @@ pod_struct!(Picture { 1 => side: u32, 2 => index: u32, 3 => field: Option<bool> 
 
 #[derive(Clone, Copy)]
 #[allow(clippy::struct_excessive_bools)] // Independent transport and raster latches.
-pub(crate) struct Transport {
+pub struct Transport {
     pub aba: i32,
     pub track: u8,
     pub pair: u16,
@@ -580,7 +580,7 @@ impl Transport {
     }
 }
 
-pub(crate) fn landing_track(side: &LdSide, aba: i32) -> Option<u8> {
+pub fn landing_track(side: &LdSide, aba: i32) -> Option<u8> {
     let aba = u32::try_from(aba)
         .ok()
         .filter(|&aba| aba < side.digital.lead_out())?;
@@ -588,11 +588,11 @@ pub(crate) fn landing_track(side: &LdSide, aba: i32) -> Option<u8> {
     (track != 0).then(|| u8::try_from(track).expect("admitted TOC"))
 }
 
-pub(crate) fn reported_picture(aba: i32) -> u32 {
+pub fn reported_picture(aba: i32) -> u32 {
     u32::try_from(nearest(i64::from(aba.max(0)) * 400, 1001)).unwrap() + 1
 }
 
-pub(crate) fn picture(side: &LdSide, aba: i32) -> Option<u32> {
+pub fn picture(side: &LdSide, aba: i32) -> Option<u32> {
     let index = nearest(i64::from(aba) * 400, 1001);
     let regions = side.regions;
     if aba < 0 {
@@ -612,7 +612,7 @@ fn nearest(num: i64, den: i64) -> i64 {
     num.signum() * ((num.abs() + den / 2) / den)
 }
 
-pub(crate) fn video_aba(format: LdFormat, input: &[u8; 32], stop: bool) -> i32 {
+pub fn video_aba(format: LdFormat, input: &[u8; 32], stop: bool) -> i32 {
     let frame = match format {
         LdFormat::Cav => {
             let high = if stop { input[8] & 15 } else { input[8] };
@@ -627,20 +627,20 @@ pub(crate) fn video_aba(format: LdFormat, input: &[u8; 32], stop: bool) -> i32 {
     i32::try_from(nearest(i64::from(frame) * 1001, 400)).unwrap()
 }
 
-pub(crate) fn decimal(bcd: u8) -> i32 {
+pub fn decimal(bcd: u8) -> i32 {
     i32::from((bcd >> 4) * 10 + (bcd & 15))
 }
 
-pub(crate) fn bcd(value: u32) -> u8 {
+pub fn bcd(value: u32) -> u8 {
     let value = value % 100;
     u8::try_from((value / 10) * 16 + value % 10).unwrap()
 }
 
-pub(crate) fn msf(aba: u32) -> [u8; 3] {
+pub fn msf(aba: u32) -> [u8; 3] {
     [bcd(aba / 4500), bcd(aba / 75 % 60), bcd(aba % 75)]
 }
 
-pub(crate) fn seek_ticks(old_aba: i32, target_aba: i32) -> u8 {
+pub fn seek_ticks(old_aba: i32, target_aba: i32) -> u8 {
     // Fixed point floor(sqrt(radial square)) at 32 fractional bits.
     // The admitted ABI uses a normalized lead-in LBA of -7350 (§2).
     let radius = |aba: i32| {

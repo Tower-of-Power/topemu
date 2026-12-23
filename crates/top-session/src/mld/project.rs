@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Native, single-field, integer projection per crates/top-core/src/mld/video.rs notes 1-6.
+//! Native, single-field, integer projection per crates/top-mld/src/video.rs notes 1-6.
 use crate::{DacProfile, MD_VIDEO, md::ASPECT, video::colour};
 use alloc::{sync::Arc, vec, vec::Vec};
 use top_core::{
