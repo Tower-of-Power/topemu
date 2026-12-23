@@ -94,10 +94,10 @@ fn load_ticks(ticks_per_ms: u32) -> u64 {
 
 impl Serial {
     /// Whether these latches describe an idle part or one pending page.
-    pub(crate) fn valid_page(&self) -> bool {
-        if self.deadline.is_none() {
+    pub(crate) fn valid_page(&self, ticks_per_ms: u32) -> bool {
+        let Some(edge) = self.deadline else {
             return *self == Self::cold();
-        }
+        };
         let unused = Self {
             shift: 0,
             base: 0,
@@ -107,6 +107,7 @@ impl Serial {
             ..*self
         };
         unused == Self::cold()
+            && edge >= write_ticks(ticks_per_ms)
             && self.dirty != 0
             && self.dirty >> PAGE == 0
             && u32::from(self.base) < CAPACITY
@@ -116,6 +117,12 @@ impl Serial {
                 .iter()
                 .enumerate()
                 .all(|(slot, &value)| value == 0 || self.dirty & (1 << slot) != 0)
+            // The last byte loaded is still one of the staged bytes.
+            && self
+                .staged
+                .iter()
+                .enumerate()
+                .any(|(slot, &value)| value == self.shift && self.dirty & (1 << slot) != 0)
     }
 
     /// D7 of a read while a write is pending, or `None` when the array drives.
@@ -148,8 +155,9 @@ impl Serial {
         self.finish_page(now, mem);
         let write = write_ticks(ticks_per_ms);
         if let Some(edge) = self.deadline {
-            let last = edge.saturating_sub(write);
-            if now.saturating_sub(last) > load_ticks(ticks_per_ms) {
+            // A last byte in the future is possible only in a forged state.
+            let gap = now.checked_sub(edge.saturating_sub(write));
+            if gap.is_none_or(|gap| gap > load_ticks(ticks_per_ms)) {
                 return false;
             }
         }
@@ -163,5 +171,46 @@ impl Serial {
         self.shift = value;
         self.deadline = Some(now.saturating_add(write));
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use top_state::{MemClass, MemId};
+
+    use super::*;
+
+    #[test]
+    fn validation_takes_reachable_pages_only() {
+        let mut mem = MemBlock::new(
+            MemId {
+                path: [0; 4],
+                key: 0,
+            },
+            MemClass::Durable,
+            2048,
+        );
+        let mut page = Serial::cold();
+        assert!(page.valid_page(1000));
+        assert!(page.load_byte(0x25, 0x81, 0, 1000, &mut mem));
+        assert!(page.valid_page(1000));
+        assert!(page.load_byte(0x26, 0, 100, 1000, &mut mem));
+        assert!(page.valid_page(1000));
+        let forgeries: [(&str, fn(&mut Serial)); 9] = [
+            ("idle", |p| p.deadline = None),
+            ("early", |p| p.deadline = Some(1999)),
+            ("empty", |p| p.dirty = 0),
+            ("slot", |p| p.dirty |= 1 << 32),
+            ("unaligned", |p| p.base += 1),
+            ("range", |p| p.base = 2048),
+            ("clean", |p| p.staged[0] = 1),
+            ("last", |p| p.shift = 0x80),
+            ("serial", |p| p.scl = false),
+        ];
+        for (name, forge) in forgeries {
+            let mut forged = page;
+            forge(&mut forged);
+            assert!(!forged.valid_page(1000), "{name}");
+        }
     }
 }

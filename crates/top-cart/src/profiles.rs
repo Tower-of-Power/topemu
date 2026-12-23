@@ -477,19 +477,18 @@ fn lookup_in(rows: &[BoardProfileRow], image: &Image, ticks_per_ms: u32) -> Prof
 
 impl Profile {
     fn board(self, ticks_per_ms: u32) -> Board {
-        let (save, provenance) = match self.save {
-            ProfileSave::None => (Save::None, Provenance::Exception),
-            ProfileSave::Serial(part, wiring) => (
-                Save::Eeprom(Eeprom::new(part, wiring, 0, ticks_per_ms)),
-                Provenance::Exception,
-            ),
-            ProfileSave::Parallel(save) => (Save::Parallel(save), Provenance::Exception),
+        let save = match self.save {
+            ProfileSave::None => Save::None,
+            ProfileSave::Serial(part, wiring) => {
+                Save::Eeprom(Eeprom::new(part, wiring, 0, ticks_per_ms))
+            }
+            ProfileSave::Parallel(save) => Save::Parallel(save),
         };
         Board {
             mapper: self.mapper,
             save,
             jcart: self.jcart,
-            provenance,
+            provenance: Provenance::Exception,
             ..Board::linear(ticks_per_ms)
         }
     }

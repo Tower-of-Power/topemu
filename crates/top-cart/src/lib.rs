@@ -2154,7 +2154,7 @@ impl Stateful for Cartridge {
         let serial_valid = match config.save {
             Save::Eeprom(e) => scalars.serial.valid(e.part),
             Save::Parallel(p) if p.kind == ParallelKind::ParallelEeprom => {
-                scalars.serial.valid_page()
+                scalars.serial.valid_page(config.ticks_per_ms)
             }
             _ => scalars.serial.deadline.is_none(),
         };
