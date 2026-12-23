@@ -674,7 +674,7 @@ impl GlWindow {
             if context.is_null() {
                 return Err(sdl_error());
             }
-            // The runtime paces by its timer; a swap waits for nothing.
+            // A swap waits for nothing until the presenter asks for it.
             let _ = SDL_GL_SetSwapInterval(0);
             let egl_display = SDL_EGL_GetCurrentDisplay();
             let egl_make_current = SDL_EGL_GetProcAddress(c"eglMakeCurrent".as_ptr());
@@ -787,6 +787,23 @@ impl GlWindow {
     pub fn swap(&self) -> io::Result<()> {
         // SAFETY: the window is live; SDL checks the current context.
         sdl_ok(unsafe { sdl3_sys::video::SDL_GL_SwapWindow(self.window) })
+    }
+
+    /// Ask that a swap wait for `interval` display refreshes, and return
+    /// the interval SDL then reports. A video driver can grant less. On the
+    /// main thread only, with the context current.
+    ///
+    /// # Errors
+    /// SDL refused the interval or cannot report it.
+    #[allow(unsafe_code)]
+    pub fn set_swap_interval(&self, interval: i32) -> io::Result<i32> {
+        let mut granted = 0;
+        // SAFETY: SDL checks the current context, and writes one integer.
+        unsafe {
+            sdl_ok(sdl3_sys::video::SDL_GL_SetSwapInterval(interval))?;
+            sdl_ok(sdl3_sys::video::SDL_GL_GetSwapInterval(&raw mut granted))?;
+        }
+        Ok(granted)
     }
 }
 

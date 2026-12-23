@@ -549,7 +549,7 @@ fn capture_field(
     if matches!(replay, FieldRun::Split | FieldRun::Restored) {
         let middle = Time::tdo(spec.start.edge.midpoint(spec.target.edge));
         assert_eq!(
-            system.run_tdo_until_av(middle, &mut recovery, &mut writer, &mut audio),
+            system.run_tdo_until_av(&mut Play, middle, &mut recovery, &mut writer, &mut audio),
             RunOutcome::Reached(middle)
         );
         if matches!(replay, FieldRun::Restored) {
@@ -565,7 +565,13 @@ fn capture_field(
         }
     }
     assert_eq!(
-        system.run_tdo_until_av(spec.target, &mut recovery, &mut writer, &mut audio),
+        system.run_tdo_until_av(
+            &mut Play,
+            spec.target,
+            &mut recovery,
+            &mut writer,
+            &mut audio
+        ),
         RunOutcome::Reached(spec.target)
     );
     let field = system.finish_tdo_field(spec, writer).unwrap();
