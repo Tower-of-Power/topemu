@@ -81,3 +81,59 @@ pub fn manifest_digest(sides: &[LdSide]) -> [u8; 32] {
     }
     hash.finalize().into()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_media::{digital, side, sides, vbi};
+
+    #[test]
+    fn side_admission_rejects_incomplete_media() {
+        assert!(side(LdFormat::Cav).valid());
+        assert!(side(LdFormat::Clv).valid());
+        let rejected = |change: fn(&mut LdSide)| {
+            let mut side = side(LdFormat::Cav);
+            change(&mut side);
+            !side.valid()
+        };
+        // No importer fingerprint, no tracks, no active picture.
+        assert!(rejected(|s| s.digital = Arc::new(digital())));
+        assert!(rejected(|s| {
+            s.digital = Arc::new(CdMedia::default().with_fingerprint([1; 32]));
+        }));
+        assert!(rejected(|s| {
+            s.regions.lead_in += s.regions.active;
+            s.regions.active = 0;
+        }));
+        // The field codes must cover the three regions exactly.
+        let count = side(LdFormat::Cav).regions.total().unwrap();
+        for wrong in [count - 1, count + 1] {
+            let mut side = side(LdFormat::Cav);
+            side.vbi = vbi(wrong);
+            assert!(!side.valid());
+        }
+        assert!(rejected(|s| s.regions.lead_out = u32::MAX));
+    }
+
+    #[test]
+    fn manifest_digest_binds_format_order_and_field_codes() {
+        let digest = |change: fn(&mut LdSide)| {
+            let mut sides = sides();
+            change(&mut sides[0]);
+            manifest_digest(&sides)
+        };
+        let base = manifest_digest(&sides());
+        assert_eq!(digest(|_| {}), base);
+        assert_ne!(digest(|s| s.format = LdFormat::Clv), base);
+        assert_ne!(digest(|s| s.sequence = 1), base);
+        assert_ne!(digest(|s| s.vbi = vbi(1)), base);
+        assert_ne!(manifest_digest(&[]), base);
+
+        let first = side(LdFormat::Cav);
+        let second = side(LdFormat::Clv);
+        assert_ne!(
+            manifest_digest(&[first.clone(), second.clone()]),
+            manifest_digest(&[second, first])
+        );
+    }
+}

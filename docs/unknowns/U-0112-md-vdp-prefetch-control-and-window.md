@@ -32,6 +32,6 @@ Nemesis's VDP FIFO Testing ROM on hardware, with the control write swept against
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-vdp/src/ports.rs` (`write_control`).
 
 Spec interim (`crates/top-vdp/src/lib.rs`, control port): the AND is a real hazard. The register write still happens. The window width, and whether the AND is before or after the increment, are not chosen.
