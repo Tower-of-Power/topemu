@@ -79,8 +79,9 @@ pub(super) struct Point {
 impl Point {
     /// Count a match, and return the hit when the rule acts on it.
     fn act(&mut self, rule_id: RuleId, at: Time) -> Option<RuleHit> {
-        // One cut can hold several matches of a rule that acts once.
-        if self.status.disabled {
+        // One cut can hold several matches of a rule that acts once. A failed
+        // condition also disables a rule, but keeps the match it met before.
+        if self.once && self.status.disabled {
             return None;
         }
         self.status.matches += 1;
