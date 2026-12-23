@@ -2,12 +2,14 @@
 system: a8
 component: "410/1010 program audio"
 question: "What gain and switching transients reach AUDIO IN, and what happens to recorded program audio during a data overdub?"
-impact: low
-impact_note: "Analog mix fidelity and audio in overwritten intervals"
-filed_from: "[SIO specification](../../crates/top-sio/src/lib.rs) (issue #1836)"
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
+filed_from: "SIO specification (issue #1836)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3339 — Tape program-audio response
+
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
 
 ## Question
 

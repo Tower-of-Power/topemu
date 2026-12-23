@@ -3,11 +3,13 @@ system: a8
 component: "Tape recording and audio track"
 question: "How does a 410 or 1010 store what CSAVE sends, and what does the tape audio track play?"
 impact: resolved
-impact_note: "The recorder spec defines the CSAVE and program-audio contracts"
-filed_from: "[SIO specification](../../crates/top-sio/src/lib.rs) (issue #1836)"
+impact_note: "retired: hardware out of scope since 2026-12-23"
+filed_from: "SIO specification (issue #1836)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3336 — Tape recording and audio track
+
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
 
 ## Question
 
@@ -20,7 +22,7 @@ need a separate input to the board mixer.
 
 ## What the references say
 
-Quirks 46–52 of the [recorder specification](../../crates/top-sio/src/lib.rs)
+Quirks 46–52 of the recorder specification
 give the sources, confidence levels and test vectors. Atari documents
 two-tone serial recording and separate data and audio tracks
 (official). Altirra 4.40 supplies the emulation baseline for releasing

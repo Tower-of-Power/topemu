@@ -8,7 +8,7 @@ See docs/process/HACKS.md. Standard library only.
 Register families, chips and machines at the end of their Cargo.toml under
 [package.metadata.top-arch], with layer = "family", "chip" or "machine".
 The optional deps list names allowed workspace edges beyond the foundation.
-Families may list only foundation crates, chips, top-audio or top-sio.
+Families may list only foundation crates, chips and top-audio.
 A family whose console physically contains another family's hardware names that
 family crate in contains = [...]: other family crates only, without cycles.
 Entries become allowed workspace edges like deps. Only families have this key.
@@ -151,7 +151,7 @@ RESERVED_CHIPS = {
 }
 
 # Core layer: no_std, no unsafe, no std-only dependencies.
-SHARED_HARDWARE = {"top-audio", "top-sio"}
+SHARED_HARDWARE = {"top-audio"}
 ASSEMBLY_CRATES = {"top-systems"}
 BASE_CORE_LAYER = FOUNDATION | SHARED_HARDWARE | ASSEMBLY_CRATES | {"top-core", "top-sound-rig"}
 
@@ -232,7 +232,6 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-sound-rig": {"top-audio", "top-gb-apu", "top-mikey", "top-ngp", "top-opn2", "top-opnb", "top-psg", "top-state", "top-tia", "top-time"},
     "top-music": {"top-gb-apu", "top-ngp", "top-sound-rig"},
     "top-music-cli": {"top-music"},
-    "top-sio": set(FOUNDATION),
     "top-core": FOUNDATION | SHARED_HARDWARE,
     "top-systems": FOUNDATION | {"top-core"},
     # Proc-macro crate (ADR-0003 section 12): build-time only, no
@@ -827,8 +826,8 @@ def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
     machine_deps = family_deps | families | {"top-core"}
     layer_deps = {
         "chip": (FOUNDATION, "foundation crates"),
-        "family": (family_deps, "foundation crates, chips, top-audio or top-sio"),
-        "machine": (machine_deps, "top-core, foundation crates, chips, families, top-audio or top-sio"),
+        "family": (family_deps, "foundation crates, chips and top-audio"),
+        "machine": (machine_deps, "top-core, foundation crates, chips, families and top-audio"),
     }
     allowed = dict(ALLOWED_WORKSPACE_DEPS)
     allowed["top-core"] = allowed["top-core"] | chips | families
