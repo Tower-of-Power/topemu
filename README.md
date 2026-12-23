@@ -51,8 +51,8 @@ compatibility, discovery and save behaviour.
 ## What the library lists
 
 The library lists a file when it can tell which system it is for. A file whose
-header or signature fits two systems is listed under one of them until you
-start it and choose. A cartridge takes the first of its systems in the
+header, signature or known hash fits several systems is listed under one of
+them, then under the one you start it on. A cartridge takes the first of its systems in the
 sidebar's order, with Master System ahead of Game Gear. A disc takes the first
 system that the dialog offers.
 

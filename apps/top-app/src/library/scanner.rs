@@ -475,10 +475,14 @@ impl Scanner {
                 file.games.push(row);
             }
         }
+        self.recount();
+        self.dirty = true;
+    }
+
+    fn recount(&mut self) {
         for folder in &mut self.folders {
             folder.games = listed_under(&self.files, &folder.path);
         }
-        self.dirty = true;
     }
 
     /// Neo Geo cartridge games currently in the library, sorted by display title.
@@ -573,6 +577,7 @@ impl Scanner {
                 file.games.push(game);
             }
             file.automatic_companion = automatic;
+            self.recount();
             self.persist();
         }
     }
