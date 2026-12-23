@@ -37,7 +37,7 @@ use crate::{
 
 const SALLY: u8 = 0;
 
-/// The static Atari 8-bit computer composition.
+/// The static Atari XEGS composition.
 pub struct A8;
 
 /// Construction failed before the machine reached its first edge.

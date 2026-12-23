@@ -9,7 +9,7 @@ use top_state::{
     Pod, Stateful,
     file::{self, FileMachine, Schema, Visitor},
 };
-use top_systems::a8::{Config, Machine, RomImages};
+use top_systems::a8::{BoardProfile, Boot, Config, Machine, Model, RomImages, VideoStandard};
 
 #[test]
 fn a8_xegs_resource_and_cold_identity() {
@@ -49,11 +49,24 @@ fn a8_xegs_resource_and_cold_identity() {
         config,
         RomImages {
             game: Some(vec![0xcd; 0x2000].into()),
-            ..rom
+            ..rom.clone()
         },
     )
     .unwrap();
     assert_ne!(identity.fingerprint, new_game.identity().fingerprint);
+
+    let pal = Config {
+        profile: BoardProfile::new(Model::Xegs, VideoStandard::Pal, None).unwrap(),
+        ..config
+    };
+    let new_region = Machine::new(pal, rom.clone()).unwrap();
+    assert_ne!(identity.fingerprint, new_region.identity().fingerprint);
+    let basic = Config {
+        boot: Boot::Basic,
+        ..config
+    };
+    let new_boot = Machine::new(basic, rom).unwrap();
+    assert_ne!(identity.fingerprint, new_boot.identity().fingerprint);
 }
 
 #[test]
