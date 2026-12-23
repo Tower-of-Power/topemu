@@ -375,7 +375,7 @@ impl Tier2Board {
         } else if outer & PRG_32K == 0 {
             usize::from(outer & 15) * 2 + slot % 2
         } else {
-            usize::from(outer & 14) * 2 + slot
+            usize::from(outer & 0x0e) * 2 + slot
         }
     }
 

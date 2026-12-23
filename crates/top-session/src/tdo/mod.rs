@@ -231,6 +231,7 @@ impl TdoSession {
             playback: None,
             private: false,
             gate: IntegrityGate::default(),
+            debug: LiveDebug::new(settings.execution),
             settings,
             replay_identity,
             option_categories,
@@ -239,7 +240,6 @@ impl TdoSession {
             faults: None,
             portfolio_swi_resolver: None,
             portfolio_swi: SwiTrace::default(),
-            debug: LiveDebug::new(settings.execution),
         })
     }
 

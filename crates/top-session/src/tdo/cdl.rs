@@ -12,8 +12,6 @@
 //! A DSPP word that is fetched and never issued counts as an operand. That
 //! includes the word after a taken branch, when it is not a legal delay slot.
 
-use alloc::vec::Vec;
-
 use top_core::tdo::debug::{Access, Cpu, RamBlock, Space, Touch};
 use top_host_api::{AddressSpace, CdlConfig, CdlFlags};
 
@@ -125,6 +123,7 @@ fn place(touch: &Touch, ram: Option<RamMap>) -> Option<(AddressSpace, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
 
     fn touch(space: Space, access: Access, units: u8, address: u32) -> Touch {
         Touch {

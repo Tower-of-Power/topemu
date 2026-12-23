@@ -12,8 +12,9 @@ use top_core::{
 };
 use top_host_api::{
     AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, HostEvent,
-    HostEventKind, PcmBatch, RunControl, RunOutcome, StateContext, Time, VideoOut, WriteAck,
+    HostEventKind, PcmBatch, RunControl, RunOutcome, StateContext, Time, VideoOut,
 };
+use top_session::WriteAck;
 use top_session::gb_pair::{
     GbPairInput, GbPairSession, ServiceAnswer, ServiceEvent, mobile_save_filename,
 };

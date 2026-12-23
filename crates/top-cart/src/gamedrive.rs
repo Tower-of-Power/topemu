@@ -426,9 +426,9 @@ impl GameDrive {
         let state = &self.state;
         match address {
             CONTROL => Some(
-                u16::from(state.line) * LINE
-                    | u16::from(state.full) * FULL
-                    | u16::from(state.exchange_until.is_some()) * BUSY,
+                (u16::from(state.line) * LINE)
+                    | (u16::from(state.full) * FULL)
+                    | (u16::from(state.exchange_until.is_some()) * BUSY),
             ),
             DATA => Some(u16::from(state.latch)),
             gdbios::ARGUMENT_HIGH => u16::try_from(state.service >> 16).ok(),

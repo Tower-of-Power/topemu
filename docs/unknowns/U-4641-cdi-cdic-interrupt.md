@@ -1,0 +1,32 @@
+---
+system: cdi
+component: "CDIC disc interface"
+question: "What raises the CDIC interrupt, at which processor level, how is it cleared, and how is the interrupt vector register used?"
+impact: high
+impact_note: "the disc driver waits on this interrupt for every sector"
+filed_from: "[CDIC disc interface chip](../../crates/top-cdic/src/lib.rs)"
+---
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-4641 — CDIC interrupt causes, level and vector
+
+## Question
+
+What raises the CDIC interrupt, at which processor level, how is it cleared, and how is the interrupt vector register used?
+
+## Why it matters
+
+The system software is driven by the chip's interrupt for sector arrival and audio buffer turnover. A wrong cause or a missing acknowledge stops the boot or breaks audio.
+
+## What the references say
+
+cdifan, *cdichips*, `ims66490cdic.md` is the only public description. It was made by studying
+the players' disc drivers, says that no datasheet or technical summary is public, and leaves
+its register description section unwritten. It names an interrupt vector register and says nothing about causes, level or acknowledge (write-up, single source). The board wiring is U-4605.
+
+## Current behaviour
+
+No interrupt is raised.
+
+## How to resolve
+
+Take a reference emulator's behaviour as the contract; confirm the level from a service-manual schematic and the causes with a logic capture.

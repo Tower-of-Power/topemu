@@ -73,6 +73,9 @@
 pub mod map;
 pub mod pad;
 
+#[cfg(test)]
+mod tests;
+
 pub use top_aga::beam::Standard;
 
 /// The family machine tag for chunked state files (plan decision D15).
