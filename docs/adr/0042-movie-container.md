@@ -1,10 +1,12 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0042 — One movie container: recording, replay and the active-entry list
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
-- Deciders: owner, delegated to the architecture guardian, who approves or
-  amends this text. Implementation threads are launched from §4 after that
+- Deciders: owner, delegated to the architecture guardian, who approved the
+  direction, named seven points (revision 2) and accepted revision 3 on
+  2026-12-23 after one read-only review, confirming decisions 3, 13 and 14
+  of §6. Implementation threads are launched from §4
 - Inputs: [ADR-0002](0002-timebase-and-scheduling.md) §3.6 and §7,
   [ADR-0003](0003-state-model.md) §5.4, §6.3, §7 and §10,
   [ADR-0005](0005-presentation-enhancement-integrity.md) §6, §8 and §10,
@@ -1148,6 +1150,8 @@ parallel by row.
   The period is the recorder's policy and can be widened per family.
 
 ## 6. Decisions taken (the guardian or the owner may override)
+
+The guardian confirmed decisions 3, 13 and 14 by name at acceptance.
 
 1. The common container is the bench movie at version 2, not a new file
    type.
