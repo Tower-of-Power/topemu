@@ -112,6 +112,18 @@ impl Parameters {
         self.cartridge
     }
 
+    // Take the immutable launch identity off the live board before the
+    // File decoder borrows the system mutably to replace its state.
+    pub(super) fn copy_for_file(&self) -> Self {
+        Self {
+            medium: self.medium.each_ref().map(|medium| Medium {
+                hash: medium.hash,
+                len: medium.len,
+            }),
+            ..*self
+        }
+    }
+
     /// Pass the cold identity to the chunked File encoder or decoder.
     pub fn with_file_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
         f(&Identity {

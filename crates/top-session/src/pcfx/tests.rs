@@ -111,6 +111,59 @@ fn boots_with_a_pad_and_delivers_fields() {
 }
 
 #[test]
+fn interlaced_fields_declare_one_rate() {
+    assert_interlaced_rate(4);
+}
+
+#[test]
+#[ignore = "600-field headless cadence measurement"]
+fn interlaced_rate_replay() {
+    assert_interlaced_rate(600);
+}
+
+fn assert_interlaced_rate(fields: u64) {
+    let mut asm = fixture::Asm::new();
+    asm.op32(0x3d, 0, 0, 0x300); // OUT.H: select the encoder's control register.
+    asm.op32(0x28, 0, 1, 2); // MOVEA: interlaced display mode.
+    asm.op32(0x3d, 0, 1, 0x304); // OUT.H: write the mode.
+    asm.op16(0x1a, 0, 0); // HALT.
+    let bios = PcfxBios::synthetic(fixture::boot_image(&asm.finish()).into_boxed_slice()).unwrap();
+    let mut session =
+        PcfxSession::boot(PcfxBoot::disc(bios, false, Vec::new()), NonZeroU64::MIN).unwrap();
+
+    let advance = |session: &mut PcfxSession| {
+        let control = RunControl {
+            video: false,
+            audio: false,
+            audio_never_needed: false,
+            phase: ExecutionPhase::Retained,
+        };
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Collect::default(),
+            effects: &mut Ignore,
+        };
+        assert_eq!(session.run_frame(control, &mut out), RunOutcome::FrameDone);
+        session.take_field_cadence().unwrap()
+    };
+
+    let line = PcfxTimebase::LINE;
+    advance(&mut session); // Finish the power-on field and enter interlace.
+    assert_eq!(advance(&mut session), (262 * line, true));
+    let mut rate = session.av_info().fps;
+    let mut changes = 0;
+    for field in 0..fields {
+        assert_eq!(advance(&mut session), ((263 - field % 2) * line, true));
+        let next = session.av_info().fps;
+        assert_eq!(session.fixed_field_ticks(), next.denominator.get());
+        changes += usize::from(next != rate);
+        rate = next;
+    }
+    assert_eq!(changes, 0, "declared rate changes in {fields} fields");
+    assert_eq!(rate.denominator.get(), 525 * line / 2);
+}
+
+#[test]
 fn discs_are_swapped_through_the_tray() {
     let mut session = boot_discs();
     assert!(!session.ejected());

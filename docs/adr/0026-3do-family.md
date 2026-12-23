@@ -321,9 +321,11 @@ and one delivery per due sample or dot.
 
 ### Execution and presentation
 
-Play and Exact share one resumable CEL and DSPP schedule. The same unit of
-work, grants, commit edges, latches and continuation apply to `Slot`,
-`Positional` and `File`. Preserve the in-flight CEL fetch/writer, pending
+Under the Exact profile, observed and unobserved runs share one resumable
+CEL and DSPP schedule. The same unit of work, grants, commit edges, latches
+and continuation apply to `Slot`, `Positional` and `File`. The opt-in
+[Play profile](#opt-in-play-execution-profile) is a separate machine policy
+with a coarser schedule. For Exact, preserve the in-flight CEL fetch/writer, pending
 DMA, DSPP PC/pipeline/FIFO and VDL line. Batch only across intervals shown
 equivalent at **every intermediate cut**. In MADAM, the bound includes
 register observation, CCB/PLUT/source reads, VRAM visibility at RAM commit,
@@ -377,6 +379,169 @@ the exclusive end goes to the next interval. Host board LPF, gain, analog
 mute and DAC coloring use a separate versioned presentation profile
 (U-1057). Keep guest-visible control latch semantics and digital silence
 separate from that analog transfer. [DSPP] §4, [CLIO] §5, [ADR-0005] §§4, 6.
+
+### Opt-in Play execution profile
+
+Status: accepted 2026-12-23, not implemented.
+
+The profile takes its synchronisation granularity from the [reference
+emulator]. Select it at power-on. Exact remains the default and does not
+change: its schedule, epoch, goldens and states stay as they are. In this
+section a **tick** is one 25 MHz bus tick, so one ARM60 clock is two ticks,
+a DSPP frame at 44.1 kHz is about 567 ticks and an NTSC line is about 1,586.
+
+#### What changes for the guest
+
+**P1. A CEL list is drawn when it starts.**
+
+- *Exact:* the engine takes the bus one beat or short burst at a time. The
+  guest can read a half-drawn frame buffer, change a CCB that has not been
+  fetched, or pause the list between beats. Granted beats stretch ARM60
+  cycles.
+- *Reference:* the whole list is fetched and drawn before the next CPU
+  instruction. The engine then reports busy until a computed deadline, based
+  on the larger of the pixel and texel counts plus 22 cycles per CCB. An
+  FIQ does not suspend it, and it takes no bus time from the CPU. [R1]
+- *Play:* when a start is accepted, fetch and draw the whole list from RAM as
+  it is at that tick. Keep the engine busy until
+  `start + the setup, fetch, read and write charges Exact would apply to the
+  same work without contention`. This uses our own documented charges and
+  not the reference's formula.
+- *Guest-visible difference:* pixels appear early, by up to the busy time.
+  Later CPU writes to a source, PLUT or CCB of that list no longer affect it.
+  Pause and stop change the reported status and the deadline, but cannot
+  undraw pixels. ARM60 cycles are no longer stretched by CEL beats, so CPU
+  work that overlaps a list finishes sooner than under Exact.
+- *Bound:* a list can be circular. Stop fetching once the accumulated charge
+  reaches one field, and continue from that CCB at the deadline.
+- *Faults:* record a fetch or write fault while drawing and make it visible
+  at the deadline.
+
+**P2. The DSPP program runs whole, once per sample.**
+
+- *Exact:* instructions issue on their own ticks across the frame. FIFO pops
+  and pushes, audio DMA beats and CPU accesses interleave with them.
+- *Reference:* each sample runs the program from start to sleep in no
+  emulated time. Each input FIFO read by the program fetches its halfword
+  from RAM on the spot. [R2] [R4]
+- *Play:* at each frame restart, run the program to its sleep. Service FIFO
+  requests inside the run from RAM as it is at that tick, with the same
+  addresses, counts, reload and end-of-buffer interrupts as Exact. Raise
+  DSPP and DMA interrupts at the restart tick. Keep the DAC grid, so the
+  sample rate and the number of samples do not change.
+- *Guest-visible difference:* an EI or N-mem write during a frame takes effect
+  on the next frame. EO, semaphore and FIFO status values settle at the
+  start of the frame, up to 567 ticks early. Audio DMA no longer
+  stretches ARM60 cycles.
+- *Bound:* a program that does not sleep stops when it has used the issue
+  ticks of one frame. The next restart then follows Exact's overrun rule.
+- *Without restarts:* with `AUDLOCK = 0` and `DSPPRLD = 0` there is no frame.
+  At each turn boundary (P3), issue the instructions Exact would have
+  issued up to that tick.
+
+**P3. Devices are serviced on a fixed grid.**
+
+- *Exact:* every device deadline is resolved at its own tick, in the
+  six-step tie order above.
+- *Reference:* the CPU runs one instruction at a time and devices are
+  serviced once 32 ARM clocks have accumulated. One service runs at most one
+  audio sample and one scanline. [R3]
+- *Play:* divide time into turns of 64 ticks anchored to power-on. That is 32
+  ARM clocks at stock speed. The turn stays 64 ticks with an admitted ARM
+  multiplier, and ARM60 fits more clocks into it. A field edge also ends a
+  turn, at its own tick, and the grid continues unchanged after it. ARM60 runs alone inside a turn. At the boundary, service what
+  fell due during the turn, in the six-step order. Every due sample, dot,
+  timer slot, sector and DMA beat is still counted, and each keeps its own
+  timestamp.
+- *Register accesses are tighter than the reference:* before an ARM60 access
+  outside plain RAM or ROM, bring timers, raster and DSPP up to that tick. A
+  read of `HCNT`, `VCNT` or a timer therefore has the same resolution as
+  under Exact.
+- *Guest-visible difference:* `nFIQ` changes caused by a device reach ARM60 up
+  to 64 ticks late. XBUS and PBUS DMA beats land at the boundary, up to 64
+  ticks late. A frame-buffer write may land on the other side of
+  a line capture when both fall in the same turn. An interrupt acknowledge
+  by ARM60 takes effect at its own tick.
+
+ARM60 instruction and bus-cycle charges are those of Exact without DMA
+contention. Timer rates, the drive's rate, the raster and the DAC grid do
+not change.
+
+#### Identity and states
+
+- Play numbers its behaviour epochs in its own range, starting at 1000. Exact
+  continues its present sequence. A bump of one profile can therefore never
+  take a number the other needs.
+- Its fingerprint adds the epoch, a schedule version and the turn length.
+  Changing any rule above needs a new schedule version.
+- Both profiles use the same machine and the same state layouts. A CEL list
+  that is drawn but still busy must fit the existing engine continuation
+  fields. If it does not, append a layout through `schemas/tdo.lock` in the
+  same pull request.
+- `Slot`, `Positional` and `File` states, movies and netplay sessions are
+  refused across the two profiles, in both directions and without changing
+  the running machine. **Every 3DO state saved before this profile exists is
+  an Exact state, so Play refuses it.** NVRAM files hold guest data and stay
+  shared.
+- A public cut rounds up to the next turn boundary. Field edges are turn
+  boundaries, so a field is still delivered exactly at its edge. A state is
+  only taken at a boundary, and splitting a run must not change its result.
+- Tracing, exclusive stops and replay ([ADR-0013]) require Exact at first. When
+  one of them is requested on a Play machine, the session refuses it with a
+  message that names the Play profile, and does not touch the running machine.
+
+#### Pinned gameplay fields
+
+Exact keeps every pinned field digest, and those tests keep running on Exact.
+Play never uses an Exact pin as its expected value. It gets its own
+pins for the same discs, input scripts and checkpoints, added only after
+these checks pass:
+
+1. Two cold boots, and one run split and restored at uneven cuts, give the
+   same video, audio and state digests.
+2. The input scripts reach the same scene as under Exact, checked by looking
+   at the checkpoint pictures.
+3. In the race scene, the number of frame-buffer swaps per 600 fields is
+   within 2% of Exact's. Otherwise the bus-stealing rule below applies.
+4. The PCM has the same length as under Exact and no new gaps.
+
+#### Bus stealing
+
+P1 and P2 first charge ARM60 nothing for CEL and audio DMA beats, as in the
+reference. If check 3 then differs from Exact by more than 2%, Play charges
+the stolen bus time to ARM60: one lump per CEL list and per audio DMA burst,
+from the total number of beats known at its start, spread over the busy
+window. The comparison is then repeated. Play must not show a higher frame
+rate than the hardware.
+
+#### Becoming the default
+
+Play becomes the desktop default only after the four checks pass and the
+race scene's p99 on the target machine is measured under 12.5 ms per field,
+through the real runtime with rewind on. Exact stays selectable for good.
+
+#### Order of implementation
+
+P3, then P2, then P1, each in its own pull request behind the same option.
+Each step bumps the schedule version and reports host instructions per
+field for both profiles from the same build, the digests of check 1 and the
+swap count of check 3. P3 also reports how many register accesses per field
+bring the devices up to date.
+
+#### Open questions
+
+- **Bus stealing.** How closely the lump charge matches real contention is not
+  known. The pull request that implements P3 records it as an unknown.
+- **List start.** A guest that starts a list and then edits a later CCB
+  works under Exact and breaks under P1. The reference has the same limit. We
+  have not found a title that does this, and have not searched for one. The
+  pull request that implements P1 records it as an unknown.
+
+[R1]: https://github.com/libretro/opera-libretro/blob/ad9d717a44076282f059830ddf52f716bbd844d2/libopera/opera_madam.c#L488-L556
+[R2]: https://github.com/libretro/opera-libretro/blob/ad9d717a44076282f059830ddf52f716bbd844d2/libopera/opera_dsp.c#L1049-L1068
+[R3]: https://github.com/libretro/opera-libretro/blob/ad9d717a44076282f059830ddf52f716bbd844d2/libopera/opera_3do.c#L177-L241
+[R4]: https://github.com/libretro/opera-libretro/blob/ad9d717a44076282f059830ddf52f716bbd844d2/libopera/opera_clio.c#L1122-L1145
+[reference emulator]: https://github.com/libretro/opera-libretro/tree/ad9d717a44076282f059830ddf52f716bbd844d2
 
 ### Drive options and claims
 
@@ -587,9 +752,10 @@ or continuation must revise the corresponding identity and goldens.
   fields. A common stock-only grid would fit, at the PAL unit cost for
   every NTSC run. Separate standard grids retain integer comparisons and
   profile-specific horizons.
-- A whole-CEL or whole-audio-block ordinary Play path exposes different
-  RAM/FIFO state at intervening reads. The resumable schedule supports
-  optimization under the same visible boundaries.
+- A whole-CEL or whole-audio-block path exposes different RAM/FIFO state at
+  intervening reads, so Exact rejects it: the resumable schedule supports
+  optimization under the same visible boundaries. The opt-in Play profile
+  accepts that difference under its own identity.
 - Host-side CD-DA mixing would skip the guest DSPP path. The digital path
   also has direct period documentation and determines canonical PCM.
 - Fixed disc-probe precedence would silently choose one candidate on a

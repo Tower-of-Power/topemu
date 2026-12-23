@@ -673,6 +673,30 @@ fn correction_tiers_are_validated_and_board_evidence_wins_per_field() {
 }
 
 #[test]
+fn board_refusals_name_the_family_when_the_census_knows_it() {
+    use alloc::string::ToString;
+    let board = |mapper, submapper| LoadError::UnsupportedBoard { mapper, submapper }.to_string();
+    let variant =
+        |mapper, submapper| LoadError::UnsupportedSubmapper { mapper, submapper }.to_string();
+    assert_eq!(
+        board(185, 4),
+        "NES cartridge refused: Nintendo CNROM with CHR-ROM disable, mapper 185.4 is unsupported"
+    );
+    assert_eq!(
+        board(1024, 0),
+        "NES cartridge refused: mapper 1024.0 is unsupported"
+    );
+    assert_eq!(
+        variant(206, 1),
+        "NES cartridge refused: Namcot 3407 / 3417 / 3451, submapper 1 of mapper 206 is unsupported"
+    );
+    assert_eq!(
+        variant(4, 2),
+        "NES cartridge refused: submapper 2 of mapper 4 is unsupported"
+    );
+}
+
+#[test]
 fn unknown_board_unknown_submapper_and_invalid_override_are_distinct() {
     let mut image = ines(true);
     image[8] = 4;

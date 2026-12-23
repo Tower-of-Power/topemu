@@ -83,8 +83,7 @@ impl BoxAspect {
             | System::Tdo
             | System::PcFx
             | System::NeoGeoCd
-            | System::MegaLd
-            | System::Unidentified => Self::Standard,
+            | System::MegaLd => Self::Standard,
         }
     }
 
@@ -100,9 +99,9 @@ impl BoxAspect {
 
 /// The system a library label names. A Master System cartridge listed for
 /// the Power Base Converter is a Master System game. A name this build
-/// does not know is [`System::Unidentified`].
-fn system_of(system: &str) -> System {
-    match system {
+/// does not know is `None`.
+fn system_of(system: &str) -> Option<System> {
+    Some(match system {
         "Mega Drive" | "Genesis" => System::MegaDrive,
         "LD-ROM²" => System::PcEngineLd,
         "Mega LD" => System::MegaLd,
@@ -140,8 +139,13 @@ fn system_of(system: &str) -> System {
         "Game Gear" => System::GameGear,
         "SG-1000" => System::Sg1000,
         "SC-3000" => System::Sc3000,
-        _ => System::Unidentified,
-    }
+        name => {
+            return System::ROWS.into_iter().skip(1).find(|system| {
+                let info = system.info();
+                name == info.short || name == info.label
+            });
+        }
+    })
 }
 
 /// A system's colour and its short mark, by the name the library shows.
@@ -149,8 +153,10 @@ fn system_of(system: &str) -> System {
 /// question mark.
 #[must_use]
 pub fn system_mark(system: &str) -> (Color32, &'static str) {
-    let info = system_of(system).info();
-    (info.color, info.mark)
+    system_of(system).map_or((DARK.system[5], "?"), |system| {
+        let info = system.info();
+        (info.color, info.mark)
+    })
 }
 
 /// The library's label for a Master System cartridge run through the Power
@@ -498,7 +504,6 @@ mod tests {
             System::MegaLd,
             System::Jaguar,
             System::JaguarCd,
-            System::Unidentified,
             System::All,
         ] {
             assert_eq!(BoxAspect::of(system), BoxAspect::Standard, "{system:?}");
@@ -638,7 +643,7 @@ mod tests {
     #[test]
     fn lynx_cover_uses_lynx_mark_and_standard_aspect() {
         for label in ["Atari - Lynx", "Atari Lynx", "LYNX"] {
-            assert_eq!(system_of(label), System::Lynx, "{label}");
+            assert_eq!(system_of(label), Some(System::Lynx), "{label}");
             let (color, mark) = system_mark(label);
             assert_eq!(color, System::Lynx.info().color);
             assert_eq!(mark, "LYNX");
@@ -654,7 +659,7 @@ mod tests {
             "NES",
             "Famicom",
         ] {
-            assert_eq!(system_of(label), System::Nes, "{label}");
+            assert_eq!(system_of(label), Some(System::Nes), "{label}");
             let (color, mark) = system_mark(label);
             assert_eq!(color, System::Nes.info().color);
             assert_eq!(mark, "NES");
@@ -669,7 +674,7 @@ mod tests {
             "Nintendo - Famicom Disk System",
             "FDS",
         ] {
-            assert_eq!(system_of(label), System::Fds, "{label}");
+            assert_eq!(system_of(label), Some(System::Fds), "{label}");
             let (color, mark) = system_mark(label);
             assert_eq!(color, System::Fds.info().color);
             assert_eq!(mark, "FDS");

@@ -385,7 +385,7 @@ mod peripheral;
 mod serial;
 
 pub use peripheral::{ChipSelect, DspIrqs, Jerry, Sample, chip_select};
-pub use serial::{SerialInput, SerialOutput};
+pub use serial::{SerialInput, SerialOutput, SerialRun};
 
 #[cfg(test)]
 mod tests;

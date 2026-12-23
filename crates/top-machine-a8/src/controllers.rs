@@ -66,6 +66,10 @@ impl Controllers {
         len: 0,
     };
 
+    pub(super) fn fit_boot_ports(&mut self, ports: [top_a8::controller::ControllerKind; 2]) {
+        self.jacks = ports.map(ControllerPort::fitted);
+    }
+
     /// The jacks as a power cycle finds them: the same devices are plugged
     /// in and held, and no change is pending.
     pub(super) const fn cold_boot(&self) -> Self {

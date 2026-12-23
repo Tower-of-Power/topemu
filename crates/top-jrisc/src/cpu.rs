@@ -8,7 +8,10 @@ use crate::state::{
 use crate::{Bus, Kind, State, Variant, Width};
 
 mod memory;
+mod play;
 mod ports;
+
+pub use play::{PlayAccess, PlayCache, PlayMemory, PlayReply, PlayStep};
 
 /// Opcode issue. For MOVEI this record is emitted when its final literal
 /// arrives, with both literal words and the original opcode address.
@@ -408,7 +411,19 @@ impl Cpu {
         let Some(mut div) = self.st.divider else {
             return;
         };
-        for _ in 0..2 {
+        Self::divide_bits(&mut div, 2);
+        if self.now() < div.result.ready {
+            self.st.divider = Some(div);
+        } else {
+            self.st.remain = div.work as u32;
+            div.result.value = div.shift;
+            self.st.divider = None;
+            self.schedule(div.result);
+        }
+    }
+
+    fn divide_bits(div: &mut Divide, count: u8) {
+        for _ in 0..count {
             if div.left == 0 {
                 break;
             }
@@ -422,13 +437,16 @@ impl Cpu {
             div.shift = (div.shift << 1) | u32::from(div.work >= 0);
             div.left -= 1;
         }
-        if self.now() < div.result.ready {
-            self.st.divider = Some(div);
-        } else {
-            self.st.remain = div.work as u32;
-            div.result.value = div.shift;
-            self.st.divider = None;
-            self.schedule(div.result);
+    }
+
+    fn new_divide(&self, result: ResultLatch, s: u32, d: u32) -> Divide {
+        let fixed = self.st.divctrl == DivideMode::Fixed;
+        Divide {
+            result,
+            divisor: i64::from(s),
+            work: if fixed { i64::from(d >> 16) } else { 0 },
+            shift: if fixed { d << 16 } else { d },
+            left: 32,
         }
     }
 
@@ -703,23 +721,7 @@ impl Cpu {
                 };
                 self.st.acc = ((self.st.acc + i64::from(alu::product(s, d))) << shift) >> shift;
             }
-            Op::Div => {
-                self.st.divider = Some(Divide {
-                    result,
-                    divisor: i64::from(s),
-                    work: if self.st.divctrl == DivideMode::Fixed {
-                        i64::from(d >> 16)
-                    } else {
-                        0
-                    },
-                    shift: if self.st.divctrl == DivideMode::Fixed {
-                        d << 16
-                    } else {
-                        d
-                    },
-                    left: 32,
-                });
-            }
+            Op::Div => self.st.divider = Some(self.new_divide(result, s, d)),
             Op::Jump | Op::Jr if !in_slot && alu::condition(inst.b, self.flags()) => {
                 let relative = inst.op == Op::Jr;
                 let target = if relative {
@@ -737,18 +739,22 @@ impl Cpu {
         }
     }
 
-    fn try_irq(&mut self, tick: &mut Tick) -> bool {
+    fn interrupt_source(&self) -> Option<u8> {
         let enables = (((self.st.flags >> 4) & 31) as u8) | (((self.st.flags >> 11) & 32) as u8);
         let eligible = self.st.irq & enables;
-        if eligible == 0
-            || self.st.flags & IMASK != 0
-            || self.st.mac_chain
-            || self.st.redirect.is_some()
-            || self.st.old_bank.is_some()
-            || self.st.ctrl & STEP != 0
-        {
+        (eligible != 0
+            && self.st.flags & IMASK == 0
+            && !self.st.mac_chain
+            && self.st.redirect.is_none()
+            && self.st.old_bank.is_none()
+            && self.st.ctrl & STEP == 0)
+            .then(|| 7 - (eligible.leading_zeros() & 7) as u8)
+    }
+
+    fn try_irq(&mut self, tick: &mut Tick) -> bool {
+        let Some(source) = self.interrupt_source() else {
             return false;
-        }
+        };
         let sp = self.register(31).wrapping_sub(4);
         let memory = self.normalize(
             Memory {
@@ -768,7 +774,6 @@ impl Cpu {
         if !self.can_enqueue(memory) || self.pending_registers() & (3 << 30) != 0 {
             return true;
         }
-        let source = 7 - (eligible.leading_zeros() & 7) as u8;
         let vector = self.variant().sram_base() + u32::from(source) * 16;
         self.st.flags |= IMASK;
         self.set_register(0, 31, sp);
@@ -839,7 +844,7 @@ impl Cpu {
     /// core's local port on behalf of a host access already applied by the
     /// board. The bus can acknowledge one external transaction per call.
     pub fn tick(&mut self, bus: &mut impl Bus, host_local_busy: bool) -> Tick {
-        self.tick_inner::<false>(bus, host_local_busy, None)
+        self.tick_inner::<false, false>(bus, host_local_busy, None)
     }
 
     /// Advance with instruction start and retirement observations.
@@ -858,11 +863,25 @@ impl Cpu {
             faults_enabled,
             ..DebugTick::default()
         };
-        let tick = self.tick_inner::<true>(bus, host_local_busy, Some(&mut debug));
+        let tick = self.tick_inner::<true, false>(bus, host_local_busy, Some(&mut debug));
         (tick, debug)
     }
 
-    fn tick_inner<const DEBUG: bool>(
+    /// Drain issued Exact work before switching to instruction retirement.
+    /// A literal or delay slot already owed by an instruction can still issue.
+    pub fn drain_play(&mut self, bus: &mut impl Bus, host_local_busy: bool) -> Tick {
+        if self.st.ctrl & STEP != 0 {
+            self.tick(bus, host_local_busy)
+        } else {
+            self.tick_inner::<false, true>(bus, host_local_busy, None)
+        }
+    }
+
+    fn owes_instruction_word(&self) -> bool {
+        self.st.redirect.is_some() || self.st.immediate.is_some()
+    }
+
+    fn tick_inner<const DEBUG: bool, const DRAIN: bool>(
         &mut self,
         bus: &mut impl Bus,
         host_local_busy: bool,
@@ -882,7 +901,7 @@ impl Cpu {
             return tick;
         }
         self.advance_divider();
-        let local_busy = self.advance_memory::<DEBUG>(
+        let local_busy = self.advance_memory::<DEBUG, DRAIN>(
             bus,
             host_local_busy,
             &mut tick,
@@ -910,7 +929,8 @@ impl Cpu {
                 if tick.commit.is_none() {
                     tick.commit = self.ready_result().and_then(|slot| self.commit(slot));
                 }
-            } else if !self.try_irq(&mut tick)
+            } else if (!DRAIN || self.st.redirect.is_some())
+                && (DRAIN || !self.try_irq(&mut tick))
                 && self.st.words_ready > 0
                 && !late_operand
                 && (retiring.is_none() || self.ready_result().is_none())
@@ -931,7 +951,12 @@ impl Cpu {
                 }
             }
         }
-        if !local_busy && !matrix_busy && !self.irq_stack_pending() && tick.transfer.is_none() {
+        if (!DRAIN || self.owes_instruction_word())
+            && !local_busy
+            && !matrix_busy
+            && !self.irq_stack_pending()
+            && tick.transfer.is_none()
+        {
             self.fetch_local(&mut tick);
         }
         self.st.now += 1;

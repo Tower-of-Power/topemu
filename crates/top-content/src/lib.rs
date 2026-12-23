@@ -44,6 +44,7 @@ pub mod nes;
 pub mod patch;
 pub mod pce;
 pub mod pcfx;
+mod region;
 pub mod snes;
 mod snes_msu1;
 
@@ -64,9 +65,9 @@ pub use disc::{
     PcfxBoard, PcfxBootRecord, PcfxBootVerdict, PcfxDisc, PcfxRecordFault, Provenance,
     RESIDENT_CAP, ResidentDisc, SCRATCH_CAP, SECTOR_BYTES, SESSION_SCHEMA, SUBCODE_POLICY,
     SegaDiscTargetHint, SessionCatalogue, SessionDiagnostic, StreamOptions, TRACK_META_BOUND,
-    TRIM_POLICY, TextRecord, TrimRecord, cue_bin_members, cue_watch_paths, identify_disc,
-    import_cooked_iso, import_cue, import_mdplus_cue, import_pro_cue, open_paired_disc, probe_disc,
-    probe_disc_file, read_disc_playlist, stream_disc,
+    TRIM_POLICY, TextRecord, TrimRecord, cue_bin_members, cue_watch_paths, disc_read_time,
+    identify_disc, import_cooked_iso, import_cue, import_mdplus_cue, import_pro_cue,
+    open_paired_disc, probe_disc, probe_disc_file, read_disc_playlist, stream_disc,
 };
 pub use identify::{
     AtariChoice, AtariResolution, AtariResolveError, CartridgeLaunch, DeclaredSystem, Family,
@@ -74,6 +75,7 @@ pub use identify::{
     PBC_KEY, PBC_LABEL, ROM_EXTENSIONS, SmsImageFormat, SmsPayloadError, XegsCartFact,
     has_rom_extension, identify, identify_family, resolve_atari_cartridge, sms_payload,
 };
+pub use region::{cartridge_region, preferred_region};
 pub use top_cart::lynx::has_bll_signature;
 /// Nintendo Sound Format (`NSF` / `NSF2` / `NSFe`) parser re-export for host callers.
 pub use top_music::nsf;

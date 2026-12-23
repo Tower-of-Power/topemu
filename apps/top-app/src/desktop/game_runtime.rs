@@ -607,6 +607,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             _ => t!("jaguar-state-invalid", slot = slot.get()),
                         });
                     }
+                    // A cartridge can start on another console than the one
+                    // that saved the slot, such as after a Region change.
+                    (
+                        Some(Pending::Load(slot)),
+                        Err(CommandError::Load(top_session::GuardError::Load(
+                            top_host_api::StateError::Incompatible,
+                        ))),
+                    ) if matches!(
+                        game.family,
+                        top_content::Family::MegaDrive | top_content::Family::S32x
+                    ) && game.hosted.is_none() =>
+                    {
+                        self.report(t!("md-state-machine-mismatch", slot = slot.get()));
+                    }
                     // The cut moved between the check and the save: at a
                     // Developer stop inside a field, say why; anywhere
                     // else, wait for the next completed field (UX-A3).

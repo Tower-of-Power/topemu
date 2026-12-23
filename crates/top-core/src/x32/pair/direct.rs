@@ -130,6 +130,17 @@ impl<H: Host, P: Probes, M: Hooks> PlayPort for Port<'_, '_, H, P, M> {
             12
         }
     }
+    fn free_line(&self, base: u32) -> Option<[u32; 4]> {
+        // HACK-0027 waives both the word charge and the fill tail. RV makes
+        // every word wait, so it keeps the word path.
+        if !self.fast_cartridge_rom || !CARTRIDGE.contains(&base) || self.board.map.rv {
+            return None;
+        }
+        let line = self.board.host.cart_line(base & 0x3f_ffff)?;
+        Some(core::array::from_fn(|i| {
+            u32::from_be_bytes(core::array::from_fn(|j| line[4 * i + j]))
+        }))
+    }
     fn effect(&mut self, op: Operand, at: u64, dma: bool) -> u32 {
         #[cfg(test)]
         if op.kind.is_write() && (0x4020..=0x402f).contains(&op.address) {

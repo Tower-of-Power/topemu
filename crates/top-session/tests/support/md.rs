@@ -901,7 +901,7 @@ fn port_selection_is_live_while_region_and_hardware_hacks_apply_on_load() {
         .load(&idle(), Format::Auto, Box::new([]), &[], NonZeroU64::MIN)
         .unwrap();
     for (key, value) in [
-        ("md_region", "pal"),
+        ("md_region", "europe"),
         ("md_pad_2", "6"),
         ("HACK-0009", "off"),
     ] {
@@ -1463,8 +1463,8 @@ fn same_payload_sms_and_gg_states_are_incompatible_with_pbc() {
 #[test]
 fn pbc_preserves_selections_from_native_settings() {
     let mut settings = MdSettings::default();
+    settings.select("md_region", "europe").unwrap();
     let choices = [
-        ("md_region", "pal"),
         ("md_psg_volume", "150"),
         ("md_mix_profile", "custom"),
         ("md_aperture", "aperture"),
@@ -1484,6 +1484,7 @@ fn pbc_preserves_selections_from_native_settings() {
     for (key, value) in choices {
         assert_eq!(session.settings().value(key), Some(value));
     }
+    assert_eq!(session.settings().value("md_region"), Some("pal"));
     assert_eq!(session.settings().audio_mix().psg_percent, 150);
     assert_eq!(session.settings().value("HACK-0012"), None);
 }

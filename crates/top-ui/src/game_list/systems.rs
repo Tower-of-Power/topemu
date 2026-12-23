@@ -31,7 +31,6 @@ pub enum System {
     Sg1000,
     NeoGeo,
     NeoGeoCd,
-    Unidentified,
     Atari2600,
     Atari7800,
     NeoGeoPocket,
@@ -80,7 +79,7 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 34] = [
+    pub const ROWS: [Self; 33] = [
         Self::All,
         Self::Tdo,
         Self::Atari2600,
@@ -114,7 +113,6 @@ impl System {
         Self::NeoGeoCd,
         Self::NeoGeoPocket,
         Self::NeoGeoPocketColor,
-        Self::Unidentified,
     ];
 
     #[must_use]
@@ -317,7 +315,6 @@ impl System {
                 Color32::from_rgb(208, 120, 164),
                 "NGPC",
             ),
-            Self::Unidentified => info("unidentified", "Unidentified", "Unidentified", sg, "?"),
         }
     }
 
@@ -998,9 +995,8 @@ mod tests {
     fn catalogue_keys_are_unique_and_systems_are_in_label_order() {
         let entries = System::ROWS.map(System::info);
         assert_eq!(entries[0].label, "All Games");
-        assert_eq!(entries.last().unwrap().label, "Unidentified");
         assert!(
-            entries[1..entries.len() - 1]
+            entries[1..]
                 .windows(2)
                 .all(|pair| pair[0].label.to_ascii_lowercase() < pair[1].label.to_ascii_lowercase())
         );
@@ -1017,7 +1013,7 @@ mod tests {
         }
         let expected_catalog: Vec<_> = System::ROWS
             .into_iter()
-            .filter(|&s| !matches!(s, System::All | System::Unidentified | System::Atari8Bit))
+            .filter(|&s| !matches!(s, System::All | System::Atari8Bit))
             .collect();
         assert_eq!(System::CATALOG.as_slice(), expected_catalog.as_slice());
     }
