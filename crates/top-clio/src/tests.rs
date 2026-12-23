@@ -59,7 +59,7 @@ fn cold_latches_and_revision_registers() {
 #[test]
 fn passive_peeks_and_read_side_effects() {
     let mut clio = ntsc();
-    for (offset, value) in [(0x0020, 3), (0x0024, 0xc002_0f0f)] {
+    for (offset, value) in [(0x0020, 3), (0x0024, 0xc005_0f0f)] {
         write(&mut clio, offset, value);
         assert_eq!(clio.peek_word(offset), value);
         assert_eq!(clio.peek_word(offset), value);
@@ -945,10 +945,12 @@ fn dspp_host_helpers_sync_latches_irqs_and_audout_divider() {
     assert_eq!(clio.exp_ctl() & ((1 << 10) | (1 << 7)), 1 << 10);
 
     assert!(!clio.audout_enabled());
-    write(&mut clio, 0x0024, 0xC002_0F0F);
+    write(&mut clio, 0x0024, 0xC005_0F0F);
     assert!(clio.audout_enabled());
-    assert_eq!(clio.audout(), 0xC002_0F0F);
+    assert_eq!(clio.audout(), 0xC005_0F0F);
     assert_eq!(clio.audout_xaclk_divider(), STOCK_AUDOUT_DIVIDER);
+    write(&mut clio, 0x0024, 0xC002_0F0F);
+    assert_eq!(clio.audout_xaclk_divider(), STOCK_AUDOUT_DIVIDER / 2);
     write(&mut clio, 0x0020, 0x0003);
     assert_eq!(clio.audin(), 3);
 
