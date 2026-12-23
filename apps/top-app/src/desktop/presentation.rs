@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::{io, path::PathBuf, time::Duration};
-use top_gfx::{GfxBackend, Loss, PresentFeedback, Rect, Vsync};
+use top_gfx::{BackendCaps, GfxBackend, Loss, PresentFeedback, Rect, Vsync};
 use top_host_api::Ratio;
 use top_i18n::t;
 use top_platform_sdl::{Window, display_refresh, recover_renderer};
@@ -274,12 +274,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         size: [u32; 2],
         rect: Option<Rect>,
         frame: UiFrame,
+        vsync: Vsync,
         ticket: Option<u64>,
     ) -> bool {
         let field = self.field_period();
         let Some(screen) = &mut self.gl else {
             return false;
         };
+        screen.vsync = vsync;
         let source = self
             .presenter
             .preview
@@ -338,7 +340,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     ) -> io::Result<bool> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self.gl.is_some() {
-            return Ok(self.draw_gl(window, size, rect, frame, ticket));
+            return Ok(self.draw_gl(window, size, rect, frame, vsync, ticket));
         }
         self.presenter.timing_enabled = self.performance.is_some() || self.recording.is_some();
         match self
@@ -420,10 +422,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn select_pacing(&mut self, window: &Window, drawable: bool) -> io::Result<()> {
-        if self.gl_active() || self.compare.is_some() {
-            // The `gl` presenter swaps without waiting; the timer paces.
-            // So it does in compare: two content rates cannot both lock to
-            // the display.
+        if self.compare.is_some() {
+            // Two content rates cannot both lock to the display, so the
+            // timer paces.
             return self.set_refresh(None);
         }
         // The Video page's VSync toggle (UX-A9): off, the timer paces, as
@@ -437,16 +438,32 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 let content = game.core.runtime.status().content_rate?;
                 let display = display_refresh(window)?;
                 // SDL reports fixed refresh and has no VRR presentation capability.
-                let interval =
-                    vsync_interval(self.presenter.backend.caps(), display, content, false)?;
+                let interval = vsync_interval(self.window_caps(), display, content, false)?;
                 Some((display, interval))
             });
-        let supported = self
-            .presenter
-            .backend
-            .prepare_vsync(candidate.map_or(0, |(_, interval)| interval.get()));
+        let supported =
+            self.prepare_window_vsync(candidate.map_or(0, |(_, interval)| interval.get()));
         self.vsync_refused = candidate.is_some() && !supported;
         self.set_refresh(candidate.filter(|_| supported).map(|(display, _)| display))
+    }
+
+    /// What the presenter that has the window can do.
+    fn window_caps(&self) -> BackendCaps {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(screen) = &self.gl {
+            return screen.presenter.backend.caps();
+        }
+        self.presenter.backend.caps()
+    }
+
+    /// Ask the presenter that has the window to hold each picture for
+    /// `interval` refreshes, zero for none. Whether it can.
+    fn prepare_window_vsync(&mut self, interval: u32) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(screen) = &mut self.gl {
+            return screen.presenter.backend.prepare_vsync(interval);
+        }
+        self.presenter.backend.prepare_vsync(interval)
     }
 
     /// Turn `VSync` on or off from the Video page: saved, and applied by
@@ -514,7 +531,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             vsync: self.config.settings.vsync,
             vsync_note: vsync_note(
                 self.config.settings.vsync,
-                self.gl_active() || self.compare.is_some(),
+                self.compare.is_some(),
                 self.vsync_refused,
             ),
             shader_file: Some(top_ui::settings::ShaderFilePage {
