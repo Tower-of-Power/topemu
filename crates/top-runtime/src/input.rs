@@ -1021,8 +1021,6 @@ pub struct ControlChange {
     pub pressed: bool,
 }
 
-/// Nonblocking core-thread view of the input device. A platform event pump
-/// can queue changes for this view without moving its device to the core thread.
 /// One change of a game control, on the runtime's host clock.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InputChange {
@@ -1044,6 +1042,8 @@ pub struct InputStamp {
     pub change: Option<InputChange>,
 }
 
+/// Nonblocking core-thread view of the input device. A platform event pump
+/// can queue changes for this view without moving its device to the core thread.
 pub trait InputProvider: Send {
     /// The publication that the last poll sampled. `None` from a host that
     /// does not number them.
