@@ -1062,6 +1062,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
     pub(super) fn close(&mut self) -> io::Result<()> {
+        self.finish_movie();
         self.rumble = (0, 0);
         self.input.release_sc_capture();
         let two = self.starting_two.take();

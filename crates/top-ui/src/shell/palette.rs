@@ -488,6 +488,9 @@ impl Shell {
                 ShellCommand::ExportPatchedRom,
             );
         }
+        if let Some(label) = model.status.movie_label() {
+            list.player(Tools, label, true, ShellCommand::ToggleMovieRecording);
+        }
         if let Some(compare) = &self.compare {
             let locked = compare.locked.is_some();
             list.player(

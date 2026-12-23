@@ -67,6 +67,7 @@ impl Profile {
     }
 }
 
+#[allow(clippy::too_many_lines, reason = "one table holds every board")]
 pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
     let (submappers, prg, chr) = match mapper {
         16 => (0x31, (32, 16, 256), (1, 256, true)),
@@ -110,6 +111,10 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         144 => (1, (32, 32, 128), (8, 128, true)),
         145 | 149 => (1, (16, 16, 32), (8, 16, true)),
         193 => (1, (32, 8, 128), (4, 256, true)),
+        81 => (1, (32, 16, 64), (8, 32, true)),
+        190 => (1, (32, 16, 256), (2, 512, true)),
+        228 => (1, (32, 32, 1536), (8, 512, true)),
+        246 => (1, (32, 8, 512), (2, 512, true)),
         13 => (1, (32, 32, 32), (8, 0, false)),
         137 => (1, (32, 32, 128), (8, 32, true)),
         138 | 243 => (1, (32, 32, 128), (8, 128, true)),
@@ -134,6 +139,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         215 => (3, (32, 16, 2048), (8, 2048, true)),
         112 => (1, (32, 8, 512), (1, 256, true)),
         74 | 192 => (1, (32, 8, 512), (1, 256, true)),
+        250 => (1, (32, 8, 512), (1, 256, true)),
         189 => (1, (32, 32, 256), (8, 256, true)),
         121 => (1, (32, 8, 512), (8, 512, true)),
         195 => (1, (32, 8, 512), (1, 256, true)),
@@ -224,13 +230,13 @@ pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool
         ) | (32, 0)
             | (83 | 264, _)
             | (156 | 518, _)
-            | (41 | 193, _)
+            | (41 | 193 | 228, _)
             | (172, _)
             | (177 | 227 | 242, _)
             | (210, 2)
             | (552, _)
             | (112, _)
-            | (45 | 74 | 114 | 115 | 189 | 192 | 215, _)
+            | (45 | 74 | 114 | 115 | 189 | 192 | 215 | 250, _)
             | (178, _)
             | (121 | 195 | 199, _)
             | (176, _)
@@ -247,6 +253,8 @@ pub(in crate::nes) const fn memory_aperture(
     let capacity = match (mapper, submapper) {
         (80 | 207, _) => return Some((0x7f00, 0x0100, 128)),
         (552, _) => return Some((0x6000, 0x1400, 5 * KIB)),
+        (246, _) => return Some((0x6800, 0x0800, 2 * KIB)),
+        (190, _) => 8 * KIB,
         (199, _) => return Some((0x5000, 0x3000, 32 * KIB)),
         (176, 2) => return Some((0x5000, 0x3000, 32 * KIB)),
         (16, 0 | 5) => 256,

@@ -45,6 +45,7 @@ mod loading;
 mod locked;
 mod lynx_link;
 mod mdplus;
+mod movies;
 mod music;
 mod nav_sounds;
 mod patch_file;
@@ -845,6 +846,10 @@ enum Pending {
     GbaCheats,
     Save(SlotNumber),
     Load(SlotNumber),
+    /// Start or end a movie recording.
+    Movie,
+    /// End a recording, if there is one, before the game closes.
+    MovieAtClose,
     Debug(debugger::Command),
 }
 
@@ -1947,6 +1952,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::FindHacks(id) => self.find_hacks(id)?,
             ShellCommand::ApplyPatchFile(id) => self.choose_patch_file(id, window)?,
             ShellCommand::ExportPatchedRom => self.export_patched_rom(window)?,
+            ShellCommand::ToggleMovieRecording => self.toggle_movie_recording()?,
             ShellCommand::FindLibraryHack(id, index) => self.find_library_hack(id, index)?,
             ShellCommand::PlayVariant(id, index) => self.play_variant(id, index)?,
             ShellCommand::AddPack(id) => self.choose_pack(id, window)?,
