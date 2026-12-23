@@ -186,6 +186,10 @@ impl RuntimeSession for JagRuntime {
         &mut self.session
     }
 
+    fn performance_root(&self) -> crate::performance::Stage {
+        crate::performance::Stage::Scheduler
+    }
+
     fn cut(&self) -> Time {
         self.session.cut()
     }

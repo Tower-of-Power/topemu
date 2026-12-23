@@ -5589,7 +5589,7 @@ fn tdo_missing_kanji_firmware_gallery() {
     let lines = [top_i18n::t!(
         "tdo-firmware-required",
         role = "3DO Kanji ROM2",
-        files = "panafz1j-kanji.bin, panafz1-kanji.bin"
+        model = "Panasonic FZ-1J (Japan)"
     )];
     let message = Message {
         title: "Synthetic Opera Volume did not start",
