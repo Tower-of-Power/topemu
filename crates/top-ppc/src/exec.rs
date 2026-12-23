@@ -670,7 +670,7 @@ impl Cpu {
                     O::Crandc => a & !b,
                     _ => a | !b,
                 };
-                let mask = 0x8000_0000 >> i.d();
+                let mask = 0x8000_0000_u32 >> i.d();
                 self.reg.cr = (self.reg.cr & !mask) | if value { mask } else { 0 };
             }
             O::Mcrf => {
@@ -684,8 +684,8 @@ impl Cpu {
             O::Mfcr => self.reg.gpr[i.d()] = self.reg.cr,
             O::Mtcrf => {
                 let mut mask = 0;
-                for field in 0..8 {
-                    if i.crm() & (0x80 >> field) != 0 {
+                for field in 0..8_u32 {
+                    if i.crm() & (0x80_u32 >> field) != 0 {
                         mask |= 0xF000_0000_u32 >> (4 * field);
                     }
                 }
