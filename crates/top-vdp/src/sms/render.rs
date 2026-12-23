@@ -379,10 +379,10 @@ impl Sprite {
     };
 
     fn pixel(self, x: u16) -> u8 {
-        let offset = i32::from(x) - i32::from(self.x);
-        usize::try_from(offset)
-            .ok()
-            .and_then(|offset| self.pixels.get(offset >> usize::from(self.zoom)))
+        // A dot left of the sprite wraps to an offset past its last pixel.
+        let offset = x.wrapping_sub(u16::from_ne_bytes(self.x.to_ne_bytes()));
+        self.pixels
+            .get(usize::from(offset >> u8::from(self.zoom)))
             .copied()
             .unwrap_or(0)
     }
@@ -421,7 +421,7 @@ impl SpriteLine {
     }
 
     fn collides(&self, x: u16) -> bool {
-        self.opaque_pixels(x).nth(1).is_some()
+        self.count > 1 && self.opaque_pixels(x).nth(1).is_some()
     }
 
     fn opaque_pixels(&self, x: u16) -> impl Iterator<Item = u8> + '_ {
@@ -784,7 +784,7 @@ impl Vdp {
     pub(super) fn step_picture(&mut self, line: u16, dot: u16, slot: Option<u16>, height: u16) {
         let lines = self.config.lines_per_field();
         let pal = self.config.pal;
-        let next_line = (line + 1) % lines;
+        let next_line = if line + 1 == lines { 0 } else { line + 1 };
         let mode4 = self.state.legacy.mode == Mode::Mode4
             && stable_mode4(self.mode4_bits(), height, self.config);
         let registers = &self.state.registers;

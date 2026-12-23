@@ -806,6 +806,9 @@ impl SmsMachine {
         from: u64,
     ) -> Result<(), (Time, &'static str)> {
         loop {
+            if !X::OBSERVED {
+                self.run_video(exec.target());
+            }
             let next = self.next_deadline();
             if next.at >= exec.target() {
                 break;
@@ -932,6 +935,43 @@ impl SmsMachine {
         BoardDeadline {
             at,
             video_due: at == video,
+        }
+    }
+
+    /// Process the Sega VDP dots that start before the next CPU, bus or host
+    /// event in one run. The dot due at that event stays with [`Self::step`],
+    /// which orders the two. An observed run takes every dot through `step`.
+    fn run_video(&mut self, target: u64) {
+        let BoardVideo::Sega(vdp) = &mut self.vdp else {
+            return;
+        };
+        if u8::from(vdp.irq_asserted()) != self.bus.irq.level {
+            return; // `step` settles a level that an edit left behind.
+        }
+        let end = self
+            .cpu
+            .now()
+            .min(self.bus.host[0].map_or(u64::MAX, |change| change.at))
+            .min(self.bus.transaction.pending_effect().unwrap_or(u64::MAX))
+            .min(target);
+        let (board, reset_at) = (self.config.0, self.bus.reset_at);
+        let (io, output) = (&mut self.bus.io, &mut self.video_output);
+        let Some(end) = end.checked_sub(reset_at) else {
+            return;
+        };
+        while let Some(at) = vdp.advance_dots_with_video(end, |sample| {
+            let latch = io.sample_video(board, sample, reset_at + sample.tick);
+            if let Some(output) = output.as_mut() {
+                output.push(sample);
+            }
+            latch
+        }) {
+            self.bus.irq.drive(
+                &TIMEBASE,
+                &board.irq_receiver(),
+                u8::from(vdp.irq_asserted()),
+                Time::md(reset_at + at),
+            );
         }
     }
 
