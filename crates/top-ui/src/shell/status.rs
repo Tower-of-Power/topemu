@@ -56,6 +56,31 @@ impl PceSave {
     pub const ALL: [Self; 3] = [Self::BackupRam, Self::TennokoeBank, Self::MemoryBase];
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MovieMode {
+    Recording,
+    Playing,
+    /// Played to its end, and paused there.
+    Ended,
+}
+
+/// Where the movie that records or plays stands.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MovieReading {
+    pub mode: MovieMode,
+    /// Complete fields since the movie's start.
+    pub turn: u64,
+    /// The field where the movie ends.
+    pub end: u64,
+    pub rerecords: u64,
+    /// The debugger changed the machine during the recording.
+    pub tainted: bool,
+    /// The game is not compared with the movie, or not any more.
+    pub unchecked: bool,
+    /// The game went another way than the movie.
+    pub diverged: bool,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 #[allow(clippy::struct_excessive_bools)] // Independent indicators can appear together.
 pub struct ShellStatus<'a> {
@@ -63,6 +88,10 @@ pub struct ShellStatus<'a> {
     pub no_disc: bool,
     /// The running game started from a patched ROM the host still holds.
     pub patched_rom: bool,
+    /// The running game's machine can be recorded in a movie.
+    pub can_record_movie: bool,
+    /// The movie that records or plays.
+    pub movie: Option<MovieReading>,
     pub can_link_gg: bool,
     pub mars_view: Option<top_host_api::S32xView>,
     pub linked_gg: Option<super::GgPresentation>,
@@ -110,6 +139,16 @@ pub struct ShellStatus<'a> {
 }
 
 impl ShellStatus<'_> {
+    /// The name of the command that starts a recording or ends the movie, where
+    /// there is one.
+    pub(super) fn movie_label(&self) -> Option<String> {
+        match self.movie {
+            Some(movie) if movie.mode == MovieMode::Recording => Some(t!("shell-menu-stop-movie")),
+            Some(_) => Some(t!("shell-menu-stop-playback")),
+            None => self.can_record_movie.then(|| t!("shell-menu-record-movie")),
+        }
+    }
+
     /// The running Atari 2600's console switches.
     #[must_use]
     pub fn console(&self) -> Option<super::ConsoleReading> {
@@ -334,6 +373,9 @@ pub(super) fn chips(
         {
             speed(out, model, games);
         }
+        if let Some(movie) = status.movie {
+            out.push(movie_chip(movie));
+        }
         playback(out, model);
         video(out, &status, player);
         if let Some(audio) = status.audio {
@@ -545,6 +587,55 @@ fn debug_status(out: &mut Vec<Chip>, model: &ShellModel<'_>) {
             t!("shell-chip-debugger-armed-description"),
             Tone::Warning,
         );
+    }
+}
+
+fn movie_chip(movie: MovieReading) -> Chip {
+    let (label, mut description) = match movie.mode {
+        MovieMode::Recording => (
+            t!("shell-chip-movie", turn = movie.turn),
+            t!(
+                "shell-chip-movie-description",
+                turn = movie.turn,
+                rerecords = movie.rerecords
+            ),
+        ),
+        MovieMode::Playing => (
+            t!("shell-chip-movie-playing", turn = movie.turn),
+            t!(
+                "shell-chip-movie-playing-description",
+                turn = movie.turn,
+                end = movie.end,
+                rerecords = movie.rerecords
+            ),
+        ),
+        MovieMode::Ended => (
+            t!("shell-chip-movie-ended"),
+            t!("shell-chip-movie-ended-description", end = movie.end),
+        ),
+    };
+    let notes = [
+        (movie.tainted, "shell-chip-movie-tainted"),
+        (movie.diverged, "shell-chip-movie-diverged"),
+        (
+            movie.unchecked && !movie.diverged,
+            "shell-chip-movie-unchecked",
+        ),
+    ];
+    for (_, note) in notes.into_iter().filter(|(shown, _)| *shown) {
+        description.push(' ');
+        description.push_str(&t!(note));
+    }
+    Chip {
+        label,
+        short: None,
+        description,
+        tone: if notes.iter().any(|(shown, _)| *shown) {
+            Tone::Warning
+        } else {
+            Tone::Primary
+        },
+        command: Some(super::ShellCommand::ToggleMovie),
     }
 }
 
@@ -1006,6 +1097,46 @@ mod mdplus_tests {
             assert_eq!(chip.label, reading.short);
             assert_eq!(chip.description, reading.detail);
             assert_eq!(matches!(chip.tone, Tone::Warning), warning);
+        }
+    }
+
+    #[test]
+    fn a_movie_chip_names_its_turn_and_warns_of_what_weakens_the_movie() {
+        let plain = MovieReading {
+            mode: MovieMode::Recording,
+            turn: 42,
+            end: 99,
+            rerecords: 3,
+            tainted: false,
+            unchecked: false,
+            diverged: false,
+        };
+        for mode in [MovieMode::Recording, MovieMode::Playing] {
+            let chip = movie_chip(MovieReading { mode, ..plain });
+            assert!(chip.label.contains("42"));
+            assert!(chip.description.contains('3'));
+            assert!(matches!(chip.tone, Tone::Primary));
+            assert_eq!(chip.command, Some(super::super::ShellCommand::ToggleMovie));
+        }
+        let mode = MovieMode::Ended;
+        let chip = movie_chip(MovieReading { mode, ..plain });
+        assert!(chip.description.contains("99"));
+        for weak in [
+            MovieReading {
+                tainted: true,
+                ..plain
+            },
+            MovieReading {
+                unchecked: true,
+                ..plain
+            },
+            MovieReading {
+                diverged: true,
+                unchecked: true,
+                ..plain
+            },
+        ] {
+            assert!(matches!(movie_chip(weak).tone, Tone::Warning));
         }
     }
 }

@@ -189,31 +189,33 @@ fn put_file(
 }
 
 /// Addresses stored in front of the files, in the order helper code, kernel,
-/// operator, filesystem (the fixed case of spec §4.3).
-const STORED: [u32; 4] = [0x0001_E000, 0x0001_0000, 0x0002_0000, 0x0002_8000];
+/// operator, filesystem: the two layouts of spec §4.3.
+const FIXED: [u32; 4] = [0x0001_E000, 0x0001_0000, 0x0002_0000, 0x0002_8000];
+const RELOCATABLE: [u32; 4] = [0x0001_4000, 0x0001_8000, 0x0002_8000, 0x0003_8000];
 const MARKERS: [u32; 4] = [0x4845_4C50, 0x4B45_524E, 0x4F50_4552, 0x4653_5953];
 
 fn boot_system(version: (u8, u8), relocatable: bool) -> System<Tdo> {
+    let stored = if relocatable { RELOCATABLE } else { FIXED };
     let mut rom = top_tdo::open_rom::image();
     // Component 0x07: header, three files, terminator, signature trailer.
     let mut at = OS_COMPONENT + 8;
-    at = put_file(&mut rom, at, STORED[1], relocatable, version, 0, MARKERS[1]);
+    at = put_file(&mut rom, at, stored[1], relocatable, version, 0, MARKERS[1]);
     at = put_file(
         &mut rom,
         at,
-        STORED[2],
+        stored[2],
         relocatable,
         version,
         0x1000,
         MARKERS[2],
     );
-    at = put_file(&mut rom, at, STORED[3], relocatable, version, 0, MARKERS[3]);
+    at = put_file(&mut rom, at, stored[3], relocatable, version, 0, MARKERS[3]);
     let os_len = u32::try_from(at + 4 + 64 - OS_COMPONENT).unwrap();
     // Component 0x10: header, one file, signature trailer.
     let at = put_file(
         &mut rom,
         HELPER_COMPONENT + 8,
-        STORED[0],
+        stored[0],
         relocatable,
         version,
         0,
@@ -258,7 +260,8 @@ fn boot_system(version: (u8, u8), relocatable: bool) -> System<Tdo> {
     system
 }
 
-/// Checks that the four files were copied to `placed` and that the kernel
+/// Checks that the four files were copied to `placed`, the address stored in
+/// front of each (spec §4.3), and that the kernel
 /// stand-in runs with the registers of spec §5.1.
 fn assert_entered(system: &System<Tdo>, placed: [u32; 4], form: u32, pointer: u32) {
     for (dest, marker) in placed.into_iter().zip(MARKERS) {
@@ -286,31 +289,30 @@ const BOOT_DATA: u32 = 0x0000_02A4;
 const OS_VERSION: u32 = 0x0000_027C;
 
 #[test]
-fn relocatable_version_24_is_placed_by_cursor_and_gets_boot_data() {
+fn relocatable_version_24_gets_boot_data() {
     let system = boot_system((24, 225), true);
-    // Helper code after the resident part; kernel on 1,024 bytes plus 10 KiB
-    // of stack room; operator on the next 32 KiB page; filesystem on the
-    // first page at or after operator end (0x8300) plus its stack (0x1000).
-    let placed = [0x0000_0B34, 0x0000_3800, 0x0000_8000, 0x0001_0000];
-    assert_entered(&system, placed, 0x101, BOOT_DATA);
-    assert_eq!(system.tdo_peek_word(OS_VERSION), (24 << 8) | 225);
-    // Everything between two files is cleared, the stack room included.
-    assert_eq!(system.tdo_peek_word(0x0000_1000), 0);
-    assert_eq!(system.tdo_peek_word(0x0000_7FFC), 0);
-    assert_eq!(system.tdo_peek_word(0x0000_FFFC), 0);
+    assert_entered(&system, RELOCATABLE, 0x101, BOOT_DATA);
+    assert_eq!(system.tdo_peek_word(OS_VERSION), 24 * 256 + 225);
+    // The gap below each next file is cleared, the kernel's stack room included.
+    assert_eq!(system.tdo_peek_word(0x0001_7FFC), 0);
+    assert_eq!(system.tdo_peek_word(0x0002_7FFC), 0);
+    assert_eq!(system.tdo_peek_word(0x0003_7FFC), 0);
 }
 
 #[test]
 fn relocatable_version_23_gets_the_old_form() {
     let system = boot_system((23, 10), true);
-    let placed = [0x0000_0B34, 0x0000_3800, 0x0000_8000, 0x0001_0000];
-    assert_entered(&system, placed, 0x100, LABEL);
-    assert_eq!(system.tdo_peek_word(OS_VERSION), (23 << 8) | 10);
+    assert_entered(&system, RELOCATABLE, 0x100, LABEL);
+    assert_eq!(system.tdo_peek_word(OS_VERSION), 23 * 256 + 10);
 }
 
 #[test]
-fn fixed_kernel_is_placed_at_the_stored_addresses() {
+fn fixed_kernel_gets_the_old_form() {
     let system = boot_system((20, 20), false);
-    assert_entered(&system, STORED, 0x100, LABEL);
-    assert_eq!(system.tdo_peek_word(OS_VERSION), (20 << 8) | 20);
+    assert_entered(&system, FIXED, 0x100, LABEL);
+    assert_eq!(system.tdo_peek_word(OS_VERSION), 20 * 256 + 20);
+    // In address order: kernel, helper code, operator, filesystem.
+    assert_eq!(system.tdo_peek_word(0x0001_DFFC), 0);
+    assert_eq!(system.tdo_peek_word(0x0001_FFFC), 0);
+    assert_eq!(system.tdo_peek_word(0x0002_7FFC), 0);
 }

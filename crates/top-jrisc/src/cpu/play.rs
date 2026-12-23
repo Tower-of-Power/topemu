@@ -71,6 +71,24 @@ pub trait PlayMemory {
     fn sram_write(&mut self, _address: u32, _value: u32) {}
 }
 
+/// Why a batch returned to the board.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlayStop {
+    /// The clock limit was reached, or the core could not start a batch.
+    Limit,
+    /// An instruction or literal word lies outside own SRAM and quiet
+    /// memory, or the instruction's memory operand could not be formed.
+    Code,
+    /// A load or store to the core's own control registers.
+    Control,
+    /// A load or store to a device on the core's local bus.
+    LocalDevice,
+    /// A load or store that needs the shared bus or a board device.
+    External,
+    /// An interrupt is recognisable, or a delayed bank switch is pending.
+    Interrupt,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PlayStep {
     Retired { clocks: u64 },
@@ -220,13 +238,19 @@ impl Cpu {
     /// Retire straight-line and branch groups until the next sync point.
     /// The caller handles the instruction at the returned clock if it is
     /// earlier than the requested end. No device callbacks occur in this run.
-    pub fn play_run(&mut self, until: u64, cache: &mut PlayCache, bus: &mut impl PlayMemory) {
+    /// The result says why the batch ended and has no effect on the guest.
+    pub fn play_run(
+        &mut self,
+        until: u64,
+        cache: &mut PlayCache,
+        bus: &mut impl PlayMemory,
+    ) -> PlayStop {
         if !self.running()
             || !self.play_ready()
             || self.interrupt_source().is_some()
             || self.st.cpu_irq
         {
-            return;
+            return PlayStop::Limit;
         }
         if self.st.words_ready != 0 || self.st.refill != 0 {
             self.flush_fetch(self.pc());
@@ -235,12 +259,15 @@ impl Cpu {
         let mut repeat: Option<WaitLoop> = None;
         let mut clock = self.st.now;
         let mut pc = self.pc();
+        let mut stop = PlayStop::Limit;
         while clock < until {
             let Some(word) = self.peek_play_code(bus, pc) else {
+                stop = PlayStop::Code;
                 break;
             };
             let inst = cache.decode(self.variant(), pc, word);
             let Some(operand) = self.turn_prepare(bus, pc, inst) else {
+                stop = self.play_stop(inst, pc);
                 break;
             };
             let slot = if matches!(inst.form, Form::Branch)
@@ -248,13 +275,16 @@ impl Cpu {
             {
                 let slot_pc = pc.wrapping_add(2) & ADDRESS;
                 let Some(raw) = self.peek_play_code(bus, slot_pc) else {
+                    stop = PlayStop::Code;
                     break;
                 };
                 let slot = cache.decode(self.variant(), slot_pc, raw);
                 let Some(arg) = self.turn_prepare(bus, slot_pc, slot) else {
+                    stop = self.play_stop(slot, slot_pc);
                     break;
                 };
                 if self.st.old_bank.is_some() {
+                    stop = PlayStop::Interrupt;
                     break;
                 }
                 Some((slot, arg))
@@ -284,6 +314,7 @@ impl Cpu {
             // A retirement can consume the delayed bank or end a MAC chain.
             // Yield at the next issue edge so the board can order IRQ entry.
             if self.st.irq != 0 && self.interrupt_source().is_some() {
+                stop = PlayStop::Interrupt;
                 break;
             }
             if slot.is_some()
@@ -303,6 +334,17 @@ impl Cpu {
             }
         }
         self.st.now = clock;
+        stop
+    }
+
+    /// The class of the instruction that `turn_prepare` kept out of a batch.
+    fn play_stop(&self, inst: Instruction, pc: u32) -> PlayStop {
+        match self.turn_operand(inst, pc, false) {
+            None => PlayStop::Code,
+            Some(m) if self.control_offset(m.address).is_some() => PlayStop::Control,
+            Some(m) if self.local_device(m.address) => PlayStop::LocalDevice,
+            Some(_) => PlayStop::External,
+        }
     }
 
     fn play_instruction(

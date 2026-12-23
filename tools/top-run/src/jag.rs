@@ -485,6 +485,17 @@ fn print_fallback_stats(session: &JagSession, report: FallbackReport) {
         ] {
             println!("play_edge cause={cause} edges={count}");
         }
+        let stops = stats.stops;
+        for (cause, count) in [
+            ("limit", stops.limit),
+            ("code", stops.code),
+            ("control", stops.control),
+            ("local_device", stops.local_device),
+            ("external", stops.external),
+            ("interrupt", stops.interrupt),
+        ] {
+            println!("play_batch_stop cause={cause} batches={count}");
+        }
     }
 }
 

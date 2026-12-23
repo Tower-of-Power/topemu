@@ -318,7 +318,7 @@ impl Tier2Board {
         let swap = self.state.mmc3.select & 0x40 != 0 && slot & 1 == 0;
         let bank = match slot ^ if swap { 2 } else { 0 } {
             0 => banks[6] | ((regs.outer & 3) << 6),
-            1 => banks[7] | ((regs.outer & 12) << 4),
+            1 => banks[7] | ((regs.outer & 0x0c) << 4),
             2 if self.extended_8025() => regs.prg[0],
             2 => 0xfe,
             _ if self.extended_8025() => regs.prg[1],

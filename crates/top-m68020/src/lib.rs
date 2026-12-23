@@ -81,7 +81,12 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+pub mod cond;
 pub mod decode;
+pub mod ea;
 pub mod exception;
 pub mod ext;
 pub mod state;
+
+#[cfg(test)]
+mod tests;

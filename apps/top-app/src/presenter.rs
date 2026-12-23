@@ -683,6 +683,23 @@ impl<B: GfxBackend> Presenter<B> {
     }
 }
 
+fn movie_reading(movie: top_runtime::movie::MovieStatus) -> shell::MovieReading {
+    use top_runtime::movie::{MovieMode, Outcome};
+    shell::MovieReading {
+        mode: match movie.mode {
+            MovieMode::Recording => shell::MovieMode::Recording,
+            MovieMode::Playing => shell::MovieMode::Playing,
+            MovieMode::Ended => shell::MovieMode::Ended,
+        },
+        turn: movie.turn,
+        end: movie.end,
+        rerecords: movie.rerecords,
+        tainted: movie.tainted,
+        unchecked: movie.unchecked,
+        diverged: matches!(movie.outcome, Some(Outcome::Diverged { .. })),
+    }
+}
+
 #[allow(clippy::cast_precision_loss)] // A display reading rounded to tenths of a second.
 pub(crate) fn shell_status<'a>(
     status: &Status,
@@ -703,6 +720,8 @@ pub(crate) fn shell_status<'a>(
         loose_cartridge: false,
         no_disc: false,
         patched_rom: false,
+        can_record_movie: false,
+        movie: status.movie.map(movie_reading),
         can_link_gg: false,
         linked_gg: None,
         cd: None,

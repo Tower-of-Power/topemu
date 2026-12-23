@@ -39,6 +39,7 @@ impl A5200Session {
 
 /// The view of one frame's events. The layout is ANTIC's character sets,
 /// player/missile areas and player resolution.
+#[allow(clippy::type_complexity)]
 pub(crate) fn view(
     events: &[A5200VideoEvent],
     (charset, player_missile, single_line): ([(u16, u16); 2], [(u16, u16); 5], bool),

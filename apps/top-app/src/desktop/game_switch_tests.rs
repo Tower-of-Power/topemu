@@ -641,7 +641,7 @@ fn a_hung_game_can_be_closed_and_keeps_its_save_to_itself() {
     assert!(app.game.is_some(), "another game starts");
 
     release.send(()).expect("closing did not wait for the core");
-    wait_for("the core to end", || app.left.iter().all(|left| left.finished()));
+    wait_for("the core to end", || app.left.iter().all(super::leaving::Left::finished));
     app.open(&first).unwrap();
     assert!(app.dialog.is_none());
     assert!(app.game.is_some());

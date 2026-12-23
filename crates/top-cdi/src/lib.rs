@@ -44,6 +44,10 @@
 //! 4. **Pointing devices.** Two ports speak the serial protocol in
 //!    [`pointing`]; the SLAVE receives them, not the processor's UART.
 //!    Write-up \[6].
+//! 5. **Sectors.** The Mode 2 sector layout and the subheader are in
+//!    [`sector`]; reading and checking sectors is the disc reader's work.
+//! 6. **SLAVE.** The channels and the documented messages of the control
+//!    microcontroller are in [`slave`]; nothing answers them yet.
 //!
 //! ## Known unknowns
 //!
@@ -78,4 +82,6 @@
 
 pub mod board;
 pub mod pointing;
+pub mod sector;
+pub mod slave;
 pub mod timing;

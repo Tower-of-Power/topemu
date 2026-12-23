@@ -10,6 +10,7 @@
 //! This cut holds the state only: [`consts`] (the enumerant values used by the state),
 //! [`limits`] (what this machine's implementation offered) and [`state`] (every table of
 //! the specification's state chapter as a savestate structure with its initial value).
+//! [`client`] holds the vertex array state and [`egl`] the surface and context state.
 //! There is no entry point, no transform and no rasteriser yet (phase G of the plan).
 //!
 //! # Numbered rules (choices the specification leaves to the implementation)
@@ -56,6 +57,8 @@
     reason = "surface dimensions are small positive constants stored in the signed fields of the specification"
 )]
 
+pub mod client;
 pub mod consts;
+pub mod egl;
 pub mod limits;
 pub mod state;

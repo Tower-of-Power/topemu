@@ -231,8 +231,8 @@ mod tests {
         image
     }
 
-    fn pack(letters: &[u8; 4]) -> Vec<u8> {
-        [&letters[..], &[0; 4]].concat()
+    fn pack(letters: [u8; 4]) -> Vec<u8> {
+        [letters, [0; 4]].concat()
     }
 
     fn found(image: &[u8], rom: Option<&Path>) -> Result<Option<Music>, String> {
@@ -248,9 +248,9 @@ mod tests {
 
         let write = |name: &str, bytes: &[u8]| fs::write(dir.path().join(name), bytes).unwrap();
         fs::create_dir(dir.path().join("Music")).unwrap();
-        write("Music/samples.smp", &pack(b"CSMP"));
-        write("Music/inst.ins", &pack(b"CINS"));
-        write("Music/one.sng", &pack(b"CMUS"));
+        write("Music/samples.smp", &pack(*b"CSMP"));
+        write("Music/inst.ins", &pack(*b"CINS"));
+        write("Music/one.sng", &pack(*b"CMUS"));
         let list = "CORETONE\nmusic\\SAMPLES.SMP\nmusic\\inst.ins\nmusic\\one.sng";
         // A list for another game is not ours.
         write(
@@ -263,7 +263,7 @@ mod tests {
             format!("ProSystem\nSUBLET\nOurs\ngame.A78\n{list}").as_bytes(),
         );
         let music = found(&image, Some(&rom)).unwrap().unwrap();
-        let (samples, instruments, song) = (pack(b"CSMP"), pack(b"CINS"), pack(b"CMUS"));
+        let (samples, instruments, song) = (pack(*b"CSMP"), pack(*b"CINS"), pack(*b"CMUS"));
         let expected = Music::new(Board::Sublet, &samples, &instruments, &[&song]).unwrap();
         assert_eq!(music.identity(), expected.identity());
         // An unusable list does not hide a good one behind it.
@@ -319,7 +319,7 @@ mod tests {
         for at in [start, start + 8, start + 16].into_iter().chain([0; 31]) {
             image.extend(u32::to_le_bytes(at));
         }
-        for letters in [b"CSMP", b"CINS", b"CMUS"] {
+        for letters in [*b"CSMP", *b"CINS", *b"CMUS"] {
             image.extend(pack(letters));
         }
         let music = found(&image, None).unwrap().unwrap();

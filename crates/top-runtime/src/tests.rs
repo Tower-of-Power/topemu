@@ -1040,6 +1040,19 @@ fn existing_save_file_keeps_its_clean_pages_when_one_page_changes() {
     assert_eq!(std::fs::read(path).unwrap(), expected);
 }
 
+/// Enough of a session for a core thread that never runs a field.
+impl RuntimeSession for TestPatternSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+    fn cut(&self) -> Time {
+        Time::md(0)
+    }
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        HZ
+    }
+}
+
 struct PanicsOnPost(TestPatternSession);
 
 impl RuntimeSession for PanicsOnPost {

@@ -33,7 +33,9 @@ members = [
     "crates/top-a5200",
     "crates/top-a8",
     "crates/top-machine-a8",
+    "crates/top-coleco",
     "crates/top-machine-tdo",
+    "crates/top-odyssey",
     "crates/top-a7800",
     "crates/top-sms",
     "crates/top-probe",
@@ -124,6 +126,7 @@ members = [
     "tools/top-bench",
     "tools/top-run",
     "tools/compat-sweep",
+    "tools/top-movie",
     "tools/top-music-cli",
 ]
 # Crates are created only when their first code lands (Fable review §5);

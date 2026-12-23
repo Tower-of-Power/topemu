@@ -1372,6 +1372,7 @@ impl Args {
         Ok(firmware)
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn stage(self, folders: &Folders, config: &Config) -> io::Result<Staged> {
         let profile = Profile {
             board: if self.cd.is_some() {
@@ -1846,7 +1847,7 @@ mod tests {
         assert_eq!(cartridge.board(), CartridgeBoard::Skunkboard);
         assert_eq!(&cartridge.bytes()[..0x2000], &firmware[..]);
         assert_eq!(&cartridge.bytes()[0x2000..], &image[0x2000..]);
-        let source = Source::file(path.into());
+        let source = Source::file(path);
         assert_eq!(eeprom_len(&config, "game", &image, &source), None);
 
         // An image without its boot header gives the same flash.

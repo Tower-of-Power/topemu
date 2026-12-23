@@ -487,6 +487,8 @@ pub(crate) struct MdLaunch {
     pub symbols: Sidecars,
     xband: Option<xband::Game>,
     pro: Option<top_session::ProMount>,
+    /// The movie to play on the machine of its manifest, without a save.
+    movie: Option<std::sync::Arc<top_runtime::movie::BenchMovie>>,
 }
 
 #[derive(Default)]
@@ -1975,6 +1977,7 @@ fn stage_bytes_with_key(
             symbols,
             xband: None,
             pro,
+            movie: None,
         })),
         save_enabled,
         bytes,
@@ -2965,6 +2968,63 @@ impl Staged {
             .map(std::sync::Arc::new)
     }
 
+    /// Start the machine of `movie` instead. False if this is no cartridge
+    /// that a movie can hold.
+    pub fn set_movie(&mut self, movie: top_runtime::movie::BenchMovie) -> bool {
+        if self.family != Family::MegaDrive || self.mdplus.is_some() {
+            return false;
+        }
+        let Launch::Md(md) = &mut self.launch else {
+            return false;
+        };
+        if md.xband.is_some() || md.pro.is_some() {
+            return false;
+        }
+        md.movie = Some(std::sync::Arc::new(movie));
+        true
+    }
+
+    /// The movie that this start is to play.
+    pub fn movie(&self) -> Option<&top_runtime::movie::BenchMovie> {
+        self.md().and_then(|md| md.movie.as_deref())
+    }
+
+    #[allow(clippy::result_large_err)] // Cold launch-error path.
+    fn spawn_replay(
+        &self,
+        clock: impl Clock + Send + 'static,
+        options: RuntimeOptions,
+        md: &MdLaunch,
+        movie: &std::sync::Arc<top_runtime::movie::BenchMovie>,
+    ) -> Result<GameRuntime, Refusal> {
+        let refuse = |error: io::Error| self.refusal(&error);
+        let movie = movie.clone();
+        let settings = md.settings.clone();
+        let symbols = md.symbols.symbols.clone();
+        let bytes = self.bytes.clone();
+        // Another image than the movie's is left aside by its hash, so what
+        // the user has is offered whatever the settings say.
+        let tmss = md.firmware.tmss(&settings).map_err(refuse)?;
+        let svp = match &md.firmware.svp {
+            Some(path) => crate::svp_irom(path).map_err(refuse)?,
+            None => Vec::new(),
+        };
+        // No save path: a playback writes nothing to the user's files.
+        Runtime::spawn_with(clock, None, options, move |_| {
+            let media = top_runtime::launch::md::MdMedia {
+                cartridge: &bytes,
+                tmss: &tmss,
+                svp: &svp,
+            };
+            let mut session = top_runtime::launch::md::from_movie(&movie, media, &settings)
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            *session.symbols() = symbols;
+            Ok(session)
+        })
+        .map(GameRuntime::new)
+        .map_err(refuse)
+    }
+
     pub fn is_linked(&self) -> bool {
         matches!(self.launch, Launch::Linked(_))
     }
@@ -3345,6 +3405,9 @@ impl Staged {
         let md = self.md().expect("staged Mega Drive");
         if let Some(game) = &md.xband {
             return self.spawn_xband(clock, options, game);
+        }
+        if let Some(movie) = &md.movie {
+            return self.spawn_replay(clock, options, md, movie);
         }
         let settings = md.settings.clone();
         let firmware = md.firmware.clone();

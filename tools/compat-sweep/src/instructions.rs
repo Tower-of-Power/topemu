@@ -27,6 +27,7 @@ impl Instructions {
         Self::default()
     }
 
+    #[cfg_attr(not(target_os = "linux"), allow(clippy::unused_self))]
     pub fn pause(&mut self) {
         #[cfg(target_os = "linux")]
         if self
@@ -38,6 +39,7 @@ impl Instructions {
         }
     }
 
+    #[cfg_attr(not(target_os = "linux"), allow(clippy::unused_self))]
     pub fn resume(&mut self) {
         #[cfg(target_os = "linux")]
         if self

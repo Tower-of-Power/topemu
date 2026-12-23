@@ -136,6 +136,9 @@ pub mod object;
 pub mod registers;
 pub mod timing;
 
+#[cfg(test)]
+mod tests;
+
 /// The sixteen colours, by register value (official \[1], names per \[2]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 #[repr(u8)]

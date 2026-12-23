@@ -590,7 +590,7 @@ fn a_headerless_image_runs_from_the_cartridge_window_and_keeps_an_eeprom() {
     run(&mut plain, &mut Play, end);
     let mut expected = plain.jag_dram().to_vec();
     expected[0x2000..0x2002].copy_from_slice(&[0x12, 0x34]);
-    assert!(dense.jag_dram() == expected);
+    assert_eq!(dense.jag_dram(), expected);
 
     let split = 300 * s + 1;
     let mut sliced = headerless_system();
@@ -741,7 +741,7 @@ fn a_skunkboard_is_another_machine_and_starts_from_its_saved_flash() {
     assert!(!board.jag_seed_save(super::SaveKind::Cartridge, &flash[1..]));
     assert!(board.jag_seed_save(super::SaveKind::Cartridge, &flash));
     let save = board.jag_save_image(super::SaveKind::Cartridge).unwrap();
-    assert!(save.bytes == flash);
+    assert_eq!(save.bytes, flash);
 
     // Memory Track is a cartridge of its own.
     firmware = self::firmware(Profile {
@@ -1722,7 +1722,7 @@ fn measured_stages_change_nothing_and_count_the_work_of_each_component() {
                 start(&mut sys);
                 sys
             };
-            let [mut plain, mut measured] = [boot(), boot()];
+            let (mut plain, mut measured) = (boot(), boot());
             let end = 8192 * plain.jag_timebase().system_period().get();
             run(&mut plain, &mut Play, end);
             let cells = core::array::from_fn(|_| core::cell::Cell::default());
@@ -1930,7 +1930,8 @@ fn the_topemu_boot_rom_starts_a_cartridge() {
     firmware.console = Image::new(&open_boot::image());
     firmware.console_class = Console::TopEmu;
     let cartridge = Cartridge::parse(&image, CartridgeFormat::J64).unwrap();
-    let mut system = System::jag_power_on(firmware, Some(cartridge), 0, NonZeroU64::MIN).unwrap();
+    let mut system =
+        System::jag_power_on_cartridge(firmware, Some(cartridge), 0, NonZeroU64::MIN).unwrap();
     assert!(system.jag_uses_open_boot());
     let second = 26_590_906 * system.jag_timebase().system_period().get();
     run(&mut system, &mut Play, second);

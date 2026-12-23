@@ -958,13 +958,31 @@ impl Driver<'_> {
         self.session.edit_palette(edit).map_err(CommandError::Debug)
     }
 
-    fn set_cheats(&mut self, patches: top_cheats::Patches) -> Reply {
+    fn cheats_command(&mut self, patches: top_cheats::Patches) -> Reply {
+        let cut = self.session.cut();
+        let event = self.movie.recorder().map(|_| HostEvent {
+            at: None,
+            kind: HostEventKind::Cheats {
+                codes: patches.patches().map(|patch| patch.to_string()).collect(),
+            },
+        });
+        let support = self.set_cheats(patches);
+        self.reopen_rewind();
+        if support != top_cheats::Support::NONE
+            && let (Some(recorder), Some(event)) = (self.movie.recorder(), event)
+        {
+            recorder.input(SEAT, cut, event);
+        }
+        Reply::Cheats(support)
+    }
+
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         self.set_rewinding(false);
         let support = self.session.set_cheats(patches.clone());
         if support != top_cheats::Support::NONE {
             self.cheats = Some(Cheats::Patches(patches));
         }
-        Reply::Cheats(support)
+        support
     }
 
     fn set_gba_cheats(
@@ -1179,9 +1197,7 @@ impl Driver<'_> {
                 ));
             }
             Command::SetCheats(patches) => {
-                let reply = self.set_cheats(patches);
-                self.reopen_rewind();
-                return Ok(reply);
+                return Ok(self.cheats_command(patches));
             }
             Command::SetGbaCheats(program) => self.set_gba_cheats(program)?,
             Command::SwipeGbaCards(cards) => self.swipe_gba_cards(&cards)?,
@@ -1223,7 +1239,10 @@ impl Driver<'_> {
             Command::SetPlayback(playback) => self.set_playback(playback),
             Command::RewindHold(enabled) => self.rewind_hold(enabled)?,
             Command::Input(event) => self.input(event)?,
-            Command::SetPortDevice { port, device } => self.set_port_device(port, device)?,
+            Command::SetPortDevice { port, device } => self.input(HostEvent {
+                at: None,
+                kind: HostEventKind::PortDevice { port, device },
+            })?,
             Command::Console(action) => self.update_input(|input| input.console_action(action)),
             Command::A5200Keypad { port, keys } => {
                 self.update_input(|input| input.set_a5200_keys(port, keys));
@@ -1247,22 +1266,13 @@ impl Driver<'_> {
                     .ok_or(CommandError::State(StateError::Unsupported));
             }
             Command::Save { label } => {
-                return self
-                    .session
-                    .save_user(&label)
-                    .map(Reply::State)
-                    .map_err(CommandError::State);
+                return self.save_state(&label);
             }
             Command::Load(bytes) => {
                 if self.integrity_active() {
                     return Err(CommandError::Load(GuardError::Load(StateError::Refused)));
                 }
-                if self.pce_save_dir.is_some() {
-                    self.load_pce_file(&bytes)?;
-                } else {
-                    self.session.load_user(&bytes).map_err(CommandError::Load)?;
-                }
-                self.after_load();
+                self.load_state(&bytes)?;
             }
             Command::UndoLoad => {
                 if self.integrity_active() {
@@ -1486,14 +1496,12 @@ impl Driver<'_> {
         }
     }
 
-    fn set_port_device(&mut self, port: u32, device: u32) -> Result<(), CommandError> {
+    fn set_port_device(&mut self, port: u32, device: u32) -> Result<(), EventError> {
         self.session
             .set_port_device(port, device)
-            .map_err(|error| {
-                CommandError::Input(match error {
-                    ControlError::Invalid | ControlError::Unsupported => EventError::Unsupported,
-                    ControlError::Refused => EventError::Refused,
-                })
+            .map_err(|error| match error {
+                ControlError::Invalid | ControlError::Unsupported => EventError::Unsupported,
+                ControlError::Refused => EventError::Refused,
             })?;
         if let Some(input) = &mut self.io.input {
             let ports = self.session.core().ports();
@@ -1514,6 +1522,27 @@ impl Driver<'_> {
 
     /// Hand an event to the machine and update what follows it.
     fn admit(&mut self, event: HostEvent) -> Result<(), EventError> {
+        // These two change at the boundary where the session stands.
+        let here = event.at.is_none_or(|at| at == self.session.cut());
+        match &event.kind {
+            HostEventKind::PortDevice { .. } | HostEventKind::Cheats { .. } if !here => {
+                return Err(EventError::Unsupported);
+            }
+            HostEventKind::PortDevice { port, device } => {
+                return self.set_port_device(*port, *device);
+            }
+            HostEventKind::Cheats { codes } => {
+                let patches = crate::movie::patches(codes).ok_or(EventError::Unsupported)?;
+                let support = self.set_cheats(patches);
+                self.reopen_rewind();
+                return if support == top_cheats::Support::NONE {
+                    Err(EventError::Unsupported)
+                } else {
+                    Ok(())
+                };
+            }
+            _ => {}
+        }
         let video_view = matches!(&event.kind, HostEventKind::Option { key, .. }
             if key == top_session::S32X_VIDEO_VIEW_KEY);
         let port_change = matches!(&event.kind, HostEventKind::Option { key,.. }
@@ -2146,7 +2175,6 @@ impl Driver<'_> {
             self.field = self.field.wrapping_add(1);
             finished = true;
         }
-        self.end_turn(finished);
         let mut packet = match output.video {
             VideoOut::Software(frame) => Delivery::Packet(Picture::Frame(FramePacket::Software(
                 self.io.video.copy(frame),
@@ -2160,6 +2188,8 @@ impl Driver<'_> {
         if let Delivery::Packet(Picture::Frame(FramePacket::Software(frame))) = &mut packet {
             frame.gun_geometry = self.session.software_gun_geometry();
         }
+        // The picture above is the last use of the session borrow of this run.
+        self.end_turn(finished);
         if finished {
             self.session.finish_field();
         }
@@ -2192,6 +2222,7 @@ impl Driver<'_> {
         };
         worker.store(native);
         let capture = native.capture_rewind();
+        self.movie.note_cut(self.session.cut().edge);
         match capture {
             Ok(Some(capture)) => worker.offer(capture),
             Ok(None) => {}
@@ -2217,6 +2248,12 @@ impl Driver<'_> {
             let fields = u128::from(seconds) * u128::from(rate.numerator)
                 / u128::from(rate.denominator.get());
             let fields = usize::try_from(fields).unwrap_or(usize::MAX).max(1);
+            if !self.movie.idle() {
+                // Some sessions keep the old fields, and the movie would no
+                // longer know where they stand.
+                native.disable_rewind();
+                self.movie.forget();
+            }
             if !native.configure_rewind(PlaybackConfig::REWIND_BYTES, fields) {
                 self.status.rewind_memory_limited = true;
                 return;
@@ -2298,11 +2335,16 @@ impl Driver<'_> {
     }
 
     fn restore_rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        if !self.movie.reaches(self.session.cut().edge, fields) {
+            return Err(StateError::Refused);
+        }
         let native = self
             .session
             .rewind_session()
             .ok_or(StateError::Unsupported)?;
         native.rewind(fields)?;
+        self.movie.rewound(self.session.cut().edge);
+        self.follow_movie_cheats();
         let packet = restored_picture(&mut *self.session, &mut self.io.video);
         if let Some(packet) = packet {
             self.io.video.timing = None;

@@ -149,12 +149,11 @@ pub(super) struct Base {
 
 impl Base {
     pub fn read(target: &Target, config: &Config) -> io::Result<Self> {
-        let (bytes, source) = match &target.memory {
-            Some(bytes) => (Arc::clone(bytes), target.source.clone()),
-            None => {
-                let (bytes, source) = launch::read(&target.source)?;
-                (Arc::new(bytes), source)
-            }
+        let (bytes, source) = if let Some(bytes) = &target.memory {
+            (Arc::clone(bytes), target.source.clone())
+        } else {
+            let (bytes, source) = launch::read(&target.source)?;
+            (Arc::new(bytes), source)
         };
         let key = crate::game_key(&bytes);
         let family = match &target.running {

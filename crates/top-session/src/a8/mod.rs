@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari XEGS native session (ADR-0039 §§6–8).
 
-use alloc::{boxed::Box, collections::VecDeque, vec};
+use alloc::{boxed::Box, collections::VecDeque, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU16, NonZeroU64};
 use sha2::{Digest, Sha256};
 use top_core::{
@@ -179,6 +179,8 @@ pub struct A8Staging {
     inspect: Option<top_core::Inspect<observe::A8Observer>>,
     debug_serial: u64,
     memory: mutation::Memory,
+    /// The debugger's address spaces, fixed by the fitted ROMs.
+    spaces: Vec<(top_host_api::AddressSpace, &'static str)>,
     partial: Option<(FieldTarget, av::FieldPrefix)>,
     picture: Picture,
     ahead: Option<Prediction>,
@@ -239,6 +241,7 @@ impl SessionSystem for System<A8> {
             inspect: None,
             debug_serial: 0,
             memory: mutation::Memory::default(),
+            spaces: memory::spaces(self.machine()),
             partial: None,
             picture: Picture::default(),
             ahead: None,
@@ -534,6 +537,7 @@ impl A8Session {
     }
 
     /// A step that finds no goal ends after a bounded number of fields.
+    #[allow(clippy::similar_names)]
     fn expire_step(&mut self, field: FieldTarget, stop: &mut Option<StopReason>) {
         let Some(inspect) = &mut self.staging.inspect else {
             return;

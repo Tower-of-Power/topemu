@@ -109,9 +109,9 @@ and use the aggregate tier counts and percentages from the report.
 
 ## Implemented tier-2 cartridge mappers
 
-The staged loader and core implement 85 tier-2 mapper IDs. Together with the
+The staged loader and core implement 107 tier-2 mapper IDs. Together with the
 19 Tier 1 Core IDs and five Tier 1 Expansion Audio IDs, these account for
-109 cartridge mapper IDs.
+131 cartridge mapper IDs.
 The census reports `implemented_tier_2` as a count and percentage of all
 scanned files based on mapper ID. Retail file coverage remains unmeasured.
 
@@ -131,6 +131,7 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 | Irem G-101, H3001 and TAM-S1 | 32.0/1, 65.0, 97.0 |
 | Irem board with split nametable RAM (77) | 77.0 |
 | Cony and Yoko boards | 83.0/1/2, 264.0 |
+| J.Y. Company JY830623C, Daou DIS23C01 and Subor DANCE2000 | 91.0, 156.0, 518.0 |
 | Taito TC0190, TC0690, X1-005, X1-005A and X1-017 | 33.0, 48.0/1, 80.0, 207.0, 552.0 |
 | Tengen RAMBO-1 and 800008 | 64.0, 148.0 |
 | Sunsoft-1, Sunsoft-2, Sunsoft-3 and Sunsoft-4 | 184.0, 93.0 and 89.0, 67.0, 68.0/1 |
@@ -140,6 +141,7 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 | Namco 3433/3443, 3453, 175 and 340 | 88.0, 154.0, 210.0/1/2 |
 | Namcot 3446 and 3425 | 76.0, 95.0 |
 | Camerica Quattro | 232.0/1 |
+| Small unlicensed latch boards | 38.0, 41.0, 107.0, 133.0, 143.0, 144.0, 145.0, 149.0, 193.0 |
 | Waixing FS304 and FS305, Nanjing FC-001, Jncota | 162.0, 178.0, 163.0, 551.0 |
 | Sachen 8259A/B/C/D | 141.0, 138.0, 139.0, 137.0 |
 | Sachen SA-015/SA-630 and SA-020A | 150.0, 243.0 |
@@ -147,6 +149,7 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 | Waixing 43-393 and FS308 (MMC3 clones with CHR-RAM) | 74.0, 192.0 |
 | Kasheng A9711/A9713, Waixing FS303 and FS309 (MMC3 clones) | 121.0, 195.0, 199.0 |
 | 8025 enhanced MMC3 | 176.0/1/2/3/4/5 |
+| MMC3 clones with one extra latch or wire | 12.0, 187.0, 191.0/1, 194.0, 245.0 |
 | AA6023 (enhanced MMC3) | 268.0/1/2/3, 224.0 |
 | TXC 01-22017-000, Kasheng SFC-02B and scrambled MMC3 clones | 189.0, 115.0, 114.0/1 |
 | GA23C multicart, UNL-8237 and UNL-8237A | 45.0, 215.0/1 |

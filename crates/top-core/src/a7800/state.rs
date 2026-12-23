@@ -84,7 +84,7 @@ pub(super) const LINE_RAM: MemId = MemId {
 pub struct Parameters {
     pub(super) timebase: A7800Timebase,
     config: Config,
-    /// BIOS, cartridge, then the fitted HSC firmware and BupChip music.
+    /// BIOS, cartridge, then the fitted HSC firmware and `BupChip` music.
     media: Vec<Medium>,
     bupchip: bool,
     initial_hsc: Option<[u8; 40]>,
@@ -94,6 +94,7 @@ pub struct Parameters {
 }
 
 impl Parameters {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         config: Config,
         bios: &Bios,

@@ -13,8 +13,8 @@ use alloc::{borrow::ToOwned, format, string::String};
 use top_core::{
     MdLoadError,
     cartridge::{
-        Board, CartError, Eeprom, Format, Image, Lane, Mapper, ParallelKind, ParallelSave, Part,
-        Save, SaveGate, Wiring,
+        Board, CartError, Eeprom, Format, Header, Image, Lane, Mapper, ParallelKind, ParallelSave,
+        Part, Save, SaveGate, Wiring,
     },
     cartridge_ticks_per_ms,
 };
@@ -231,7 +231,7 @@ impl BoardChoice {
                 let image = Image::load(bytes, format).map_err(MdLoadError::Image)?;
                 let flash = image
                     .header()
-                    .and_then(|header| header.flash_save())
+                    .and_then(Header::flash_save)
                     .ok_or(MdLoadError::Cartridge(CartError::Board))?;
                 Board {
                     save: Save::Flash(flash),
