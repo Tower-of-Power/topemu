@@ -9,7 +9,7 @@
 use alloc::{vec, vec::Vec};
 use top_core::gba::GbaExt;
 use top_host_api::guest::{
-    GbaGuestFact, GuestAccess, GuestCpu, GuestDetail, GuestDiagnostic, GuestDiagnosticKind as Kind,
+    GbaGuestFact, GbaMemoryWatch, GuestAccess, GuestCpu, GuestDetail, GuestDiagnostic, GuestDiagnosticKind as Kind,
 };
 
 use super::GbaSession;
@@ -21,6 +21,8 @@ pub(super) struct Faults {
     reported: u128,
     pending: Vec<GuestDiagnostic>,
     poll: Option<Poll>,
+    /// RAM accesses that arrived one by one instead of in a batch.
+    stepped: u64,
 }
 
 struct Poll {
@@ -36,7 +38,21 @@ impl Faults {
             reported: 0,
             pending: Vec::new(),
             poll: None,
+            stepped: 0,
         }
+    }
+
+    /// Each kind is reported once, so a reported kind needs no more evidence.
+    pub fn watch(&mut self) -> GbaMemoryWatch<'_> {
+        GbaMemoryWatch {
+            misaligned_word: !self.has(Kind::GbaMisalignedWord),
+            protected_bios: !self.has(Kind::GbaProtectedBiosRead),
+            written: self.written.as_deref_mut(),
+        }
+    }
+
+    const fn has(&self, kind: Kind) -> bool {
+        self.reported & 1 << kind as u8 != 0
     }
 
     pub fn invalidate_wram(&mut self) {
@@ -52,7 +68,10 @@ impl Faults {
     pub fn observe(&mut self, fact: GbaGuestFact) {
         match fact {
             GbaGuestFact::Diagnostic(diagnostic) => self.report(diagnostic),
-            GbaGuestFact::Wram { offset, diagnostic } => self.wram(offset, diagnostic),
+            GbaGuestFact::Wram { offset, diagnostic } => {
+                self.stepped += 1;
+                self.wram(offset, diagnostic);
+            }
             GbaGuestFact::TimerPoll {
                 diagnostic,
                 target,
@@ -117,15 +136,15 @@ impl Faults {
                 *bits |= mask;
             } else if diagnostic.access == GuestAccess::Read && dma.is_none() && *bits & mask == 0 {
                 self.report(diagnostic);
+                self.written = None;
                 return;
             }
         }
     }
 
     fn report(&mut self, diagnostic: GuestDiagnostic) {
-        let bit = 1_u128 << diagnostic.kind as u8;
-        if self.reported & bit == 0 {
-            self.reported |= bit;
+        if !self.has(diagnostic.kind) {
+            self.reported |= 1 << diagnostic.kind as u8;
             self.pending.push(diagnostic);
         }
     }
@@ -136,6 +155,14 @@ impl Faults {
 }
 
 impl GbaSession {
+    /// RAM accesses that reached the diagnostics through a bus transfer of
+    /// their own. Batched accesses are not counted. `None` with diagnostics
+    /// off.
+    #[must_use]
+    pub fn stepped_ram_accesses(&self) -> Option<u64> {
+        self.faults.as_ref().map(|faults| faults.stepped)
+    }
+
     /// Enable or disable passive GBA hardware compatibility notices.
     pub fn set_guest_diagnostics(&mut self, enabled: bool) {
         if enabled && self.faults.is_none() {

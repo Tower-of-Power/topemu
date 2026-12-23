@@ -629,6 +629,10 @@ impl FrameSink for CaptureSink<'_> {
         }
     }
 
+    fn gba_memory_watch(&mut self) -> Option<top_host_api::guest::GbaMemoryWatch<'_>> {
+        self.faults.as_deref_mut().map(faults::Faults::watch)
+    }
+
     fn debug_log(&mut self, edge: u64, level: Option<u8>, text: &[u8]) {
         self.log.message(edge, level, text);
     }
