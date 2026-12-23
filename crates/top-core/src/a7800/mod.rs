@@ -25,9 +25,15 @@
 //!
 //! # Kernel contact
 //!
-//! `impl System<A7800>` blocks: `mod` (power-on and runs), `debug`, `input`,
-//! `mutation`, `session` and `state`. Only `mod` imports `crate::exec`.
+//! The assembly uses only the public kernel API. `System<A7800>` belongs to the
+//! kernel, so its Atari 7800 methods are the traits declared in `ext`:
+//! `A7800Ext` (implemented in `session`), `A7800StateExt` (`state`) and
+//! `A7800DebugExt` (`debug`). Changes to a running machine go through
+//! `System::access` with the family's owner key.
 
+mod ext;
+#[cfg(feature = "native-bench")]
+mod fixtures;
 mod guest;
 mod input;
 
@@ -47,10 +53,12 @@ mod cart_tests;
 #[cfg(test)]
 mod io_tests;
 #[cfg(test)]
+mod ownership_tests;
+#[cfg(test)]
 mod tests;
 
 use alloc::boxed::Box;
-use core::{num::NonZeroU64, ops::ControlFlow};
+use core::num::NonZeroU64;
 
 use top_6502::{Cpu, Direction, Registers, Sally};
 use top_a7800::{
@@ -61,11 +69,11 @@ use top_a7800::{
 use top_bus::{Apply, Class, CycleStatus, Observer, SourceId, av::FrameSink};
 use top_maria::Maria;
 use top_state::{MachineIdentity, MemBlock, MemClass, MemId, StateError, Synced, file::PowerOn};
-use top_time::{A7800Timebase, Time};
+use top_time::Time;
 
 use crate::{
-    Resource, System,
-    exec::{Composition, Exec, Execution, ResourceTable, RunFault, TableKind},
+    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, RunFault, System,
+    TableKind,
 };
 use decode::Decode;
 use state::Parameters;
@@ -74,6 +82,7 @@ pub use debug::{
     DebugHit, DebugMatch, DebugObserver, DebugPhase, DebugRun, DebugWorkspace, InputPins,
 };
 pub use decode::{MemoryLocation, Target as BoardTarget};
+pub use ext::{A7800DebugExt, A7800Ext, A7800StateExt};
 pub use guest::{GuestBoardEvent, GuestRam, GuestStrobe};
 pub use mutation::{
     A7800Memory, A7800MemoryChange, A7800MemoryWrite, A7800MutationError, A7800RegisterChange,
@@ -116,14 +125,11 @@ const POLICY: &[u8] =
     b"A780/cart-v1/tie-v2/inptctrl-v1/pokey-phi2-v1/pcm-v2/frame-cut-v3/optical-v2/io-v2/compat-v1";
 const SRAM_LEN: usize = 4096;
 
-static TABLE: ResourceTable =
-    ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
-        top_state::xxh64(seed, POLICY)
-    });
-static AUDIT: ResourceTable = ResourceTable {
-    audit: true,
-    ..TABLE
-};
+const EXACT: ResourceTable = ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
+    top_state::xxh64(seed, POLICY)
+});
+static TABLE: ResourceTable = EXACT;
+static AUDIT: ResourceTable = EXACT.with_audit();
 
 /// Cold media for the High Score Cartridge and controller EEPROM.
 #[derive(Clone, Copy, Default)]
@@ -133,6 +139,21 @@ pub struct SaveMedia<'a> {
 }
 
 pub enum A7800 {}
+
+mod owner {
+    /// Proves that a caller belongs to the Atari 7800 assembly.
+    pub struct Key(());
+    pub(super) const KEY: Key = Key(());
+}
+
+impl MachineOwner for A7800 {
+    type Key = owner::Key;
+}
+
+/// The extension traits of `System<A7800>`, for a glob import.
+pub mod prelude {
+    pub use super::{A7800DebugExt, A7800Ext, A7800StateExt};
+}
 
 /// Cold board configuration. Cartridge hardware and region come from the
 /// resolved, header-stripped media configuration.
@@ -237,7 +258,7 @@ impl Composition for A7800 {
     }
 
     fn run<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, from: u64) {
-        let _ = Self::run_interval(machine, exec, from, Time::a7800(exec.target));
+        let _ = Self::run_interval(machine, exec, from, Time::a7800(exec.target()));
     }
 
     fn run_interval<X: Exec>(
@@ -246,7 +267,7 @@ impl Composition for A7800 {
         from: u64,
         _: Time,
     ) -> Result<(), (Time, RunFault)> {
-        let limit = exec.stop_at;
+        let limit = exec.stop_at();
         let mut trace = |event, _: Option<&Machine>| {
             if let BoardEvent::CpuStrobe {
                 at,
@@ -292,20 +313,20 @@ impl Composition for A7800 {
     }
 }
 
-impl System<A7800> {
+impl A7800 {
     /// Resolve a stock BIOS by role, length and catalogue SHA-1, and power on
     /// with a stripped payload and the resolved cartridge configuration.
     /// An empty flat payload denotes an empty slot.
     ///
     /// # Errors
     /// Refuses invalid BIOS media, cartridge configurations and state geometry.
-    pub fn a7800_power_on(
+    pub fn power_on(
         config: Config,
         payload: &[u8],
         bios_candidates: &[&[u8]],
         instance: NonZeroU64,
-    ) -> Result<Self, PowerOnError> {
-        Self::a7800_power_on_with_battery(config, payload, bios_candidates, instance, None)
+    ) -> Result<System<Self>, PowerOnError> {
+        Self::power_on_with_battery(config, payload, bios_candidates, instance, None)
     }
 
     /// Power on with an optional host image for guest-visible battery RAM.
@@ -314,14 +335,14 @@ impl System<A7800> {
     /// # Errors
     /// Refuses invalid BIOS media, cartridge configurations, battery image
     /// geometry and state geometry.
-    pub fn a7800_power_on_with_battery(
+    pub fn power_on_with_battery(
         config: Config,
         payload: &[u8],
         bios_candidates: &[&[u8]],
         instance: NonZeroU64,
         battery: Option<&[u8]>,
-    ) -> Result<Self, PowerOnError> {
-        Self::power_on(
+    ) -> Result<System<Self>, PowerOnError> {
+        Self::power_on_with_bios(
             config,
             payload,
             Bios::resolve(config.timing(), bios_candidates)?,
@@ -330,13 +351,13 @@ impl System<A7800> {
         )
     }
 
-    fn power_on(
+    fn power_on_with_bios(
         config: Config,
         payload: &[u8],
         bios: Bios,
         instance: NonZeroU64,
         battery: Option<&[u8]>,
-    ) -> Result<Self, PowerOnError> {
+    ) -> Result<System<Self>, PowerOnError> {
         Self::power_on_expanded(
             config,
             payload,
@@ -352,15 +373,15 @@ impl System<A7800> {
     /// # Errors
     /// Refuses invalid or missing firmware, invalid cartridge and save geometry,
     /// and invalid state geometry.
-    pub fn a7800_power_on_with_hsc(
+    pub fn power_on_with_hsc(
         config: Config,
         payload: &[u8],
         bios_candidates: &[&[u8]],
         instance: NonZeroU64,
         battery: Option<&[u8]>,
         hsc: HscMedia<'_>,
-    ) -> Result<Self, PowerOnError> {
-        Self::a7800_power_on_with_saves(
+    ) -> Result<System<Self>, PowerOnError> {
+        Self::power_on_with_saves(
             config,
             payload,
             bios_candidates,
@@ -374,14 +395,14 @@ impl System<A7800> {
     ///
     /// # Errors
     /// Refuses unsupported hardware, invalid firmware or invalid save geometry.
-    pub fn a7800_power_on_with_saves(
+    pub fn power_on_with_saves(
         config: Config,
         payload: &[u8],
         bios_candidates: &[&[u8]],
         instance: NonZeroU64,
         battery: Option<&[u8]>,
         media: SaveMedia<'_>,
-    ) -> Result<Self, PowerOnError> {
+    ) -> Result<System<Self>, PowerOnError> {
         Self::power_on_expanded(
             config,
             payload,
@@ -397,14 +418,14 @@ impl System<A7800> {
     /// # Errors
     /// Refuses unqualified firmware, unsupported cartridge schemes and invalid
     /// controller or cartridge media.
-    pub fn a7800_power_on_2600_cart(
+    pub fn power_on_2600_cart(
         config: Config,
         scheme: top_cart::A2600Scheme,
         payload: &[u8],
         bios_candidates: &[&[u8]],
         instance: NonZeroU64,
         eeprom: Option<&[u8]>,
-    ) -> Result<Self, PowerOnError> {
+    ) -> Result<System<Self>, PowerOnError> {
         let BoardConfig {
             region,
             controllers,
@@ -438,7 +459,7 @@ impl System<A7800> {
         instance: NonZeroU64,
         battery: Option<&[u8]>,
         media: SaveMedia<'_>,
-    ) -> Result<Self, PowerOnError> {
+    ) -> Result<System<Self>, PowerOnError> {
         use top_cart::a7800::Expansion;
 
         let hsc = match config.cartridge.expansion {
@@ -468,7 +489,7 @@ impl System<A7800> {
         hsc: Option<expansion::HighScore>,
         initial_eeprom: Option<&[u8]>,
         scheme_2600: Option<top_cart::A2600Scheme>,
-    ) -> Result<Self, PowerOnError> {
+    ) -> Result<System<Self>, PowerOnError> {
         let power = config.power();
         let slot_payload = if scheme_2600.is_some() {
             &[][..]
@@ -577,197 +598,29 @@ impl System<A7800> {
         };
         let mut synced = Synced::new(machine, instance, &identity).map_err(PowerOnError::State)?;
         synced.set_cut(Time::a7800(0));
-        Ok(Self::new(synced))
+        Ok(System::from_synced(synced))
     }
+}
 
-    #[must_use]
-    pub const fn a7800_timebase(&self) -> A7800Timebase {
-        self.machine.sys.parameters.timebase
-    }
+fn live_target(system: &System<A7800>, target: Time) -> Result<u64, RunError> {
+    A7800::reference_bounds(system.machine(), system.cut(), target)
+        .ok_or(RunError::InvalidTarget)?;
+    system.state().canonical().map_err(RunError::State)?;
+    Ok(target.edge)
+}
 
-    #[must_use]
-    pub const fn a7800_inptctrl(&self) -> u8 {
-        self.machine.sys.bus.control.bits
-    }
-
-    #[must_use]
-    pub fn a7800_registers(&self) -> Registers {
-        self.machine.sys.cpu.registers()
-    }
-
-    #[must_use]
-    pub const fn a7800_maria(&self) -> &Maria {
-        &self.machine.sys.maria
-    }
-
-    /// Grant timestamp of the active MARIA pass, including its charged hold.
-    #[must_use]
-    pub fn a7800_dma_grant(&self) -> Option<Time> {
-        self.machine.sys.board.dma_grant.map(Time::a7800)
-    }
-
-    /// Current denied CPU slot, which can extend past a logical pin release.
-    #[must_use]
-    pub fn a7800_cpu_wait(&self) -> Option<(CpuWait, Time)> {
-        let slot = self.machine.sys.board.slot?;
-        Some((slot.wait?, Time::a7800(slot.end)))
-    }
-
-    /// Inspect cartridge wiring and mapping without issuing a bus strobe.
-    #[must_use]
-    pub fn a7800_cartridge(&self) -> &dyn CartridgeInspect {
-        &self.machine.sys.bus
-    }
-
-    /// Battery RAM working bytes at the current cut. The session writer
-    /// consumes these only at confirmed, retained frame ends.
-    #[must_use]
-    pub fn a7800_hsc_sram(&self) -> Option<&[u8]> {
-        self.machine
-            .sys
-            .bus
-            .hsc
-            .as_ref()
-            .map(|hsc| hsc.sram.bytes())
-    }
-
-    #[must_use]
-    pub fn a7800_cartridge_battery(&self) -> Option<&[u8]> {
-        self.machine.sys.bus.cart.battery()
-    }
-
-    /// Guest-visible right-jack EEPROM working bytes at the current cut.
-    #[must_use]
-    pub fn a7800_eeprom(&self) -> Option<&[u8]> {
-        self.machine.sys.bus.eeprom.as_ref().map(MemBlock::bytes)
-    }
-
-    /// Inspect the current selected target without strobing it or changing residue.
-    #[must_use]
-    pub fn a7800_peek(&self, master: BusMaster, address: u16) -> u8 {
-        let machine = &self.machine.sys;
-        machine.peek(
-            Decode::new(machine.bus.control, address, master, true),
-            address,
-            master,
-            self.cut().edge,
-        )
-    }
-
-    #[must_use]
-    pub const fn a7800_boundary(&self) -> Option<FrameBoundary> {
-        self.machine.sys.board.boundary
-    }
-
-    /// Next fixed boundary or the latest possible detected TIA boundary.
-    #[must_use]
-    pub fn a7800_next_frame_cut(&self) -> Option<Time> {
-        let m = &self.machine.sys;
-        let cut = Time::a7800(m.next_frame(self.cut().edge));
-        A7800Timebase::is_live(cut).then_some(cut)
-    }
-
-    /// Advance without capture, returning a typed Atari 7800 stop.
-    ///
-    /// # Errors
-    /// Refuses invalid target times or provisional state, and returns a
-    /// typed stop on time exhaustion.
-    pub fn a7800_run_until(&mut self, target: Time) -> Result<Time, RunError> {
-        self.run_board(
-            None,
-            slots::Trace {
-                target: self.live_target(target)?,
-                callback: None,
-                guest: false,
-            },
-        )
-    }
-
-    /// Advance the board and stream native MARIA and TIA spans and indexed PCM.
-    ///
-    /// # Errors
-    /// Refuses invalid target times or provisional state, and returns a
-    /// typed stop at the current cut on time exhaustion.
-    pub fn a7800_run_until_av(
-        &mut self,
-        target: Time,
-        output: &mut dyn FrameSink,
-    ) -> Result<Time, RunError> {
-        self.run_board(
-            Some(output),
-            slots::Trace {
-                target: self.live_target(target)?,
-                callback: None,
-                guest: false,
-            },
-        )
-    }
-
-    /// Stream ordered board events with optional native video and PCM.
-    ///
-    /// A break returned on a DMA read leaves an in-grant debugger cut with
-    /// that read consumed. Later ordinals resume before time advances.
-    /// Breaks on other events have no effect. Exact target cuts are exclusive.
-    ///
-    /// # Errors
-    /// Returns typed board stops, including `MariaDmaRead`, or refuses
-    /// invalid target times or provisional state.
-    pub fn a7800_run_observed(
-        &mut self,
-        target: Time,
-        output: Option<&mut dyn FrameSink>,
-        observe: &mut dyn FnMut(BoardEvent) -> ControlFlow<()>,
-    ) -> Result<Time, RunError> {
-        self.a7800_run_observed_with_guest(target, output, false, observe)
-    }
-
-    /// Stream board events with optional guest diagnostic evidence.
-    ///
-    /// # Errors
-    /// Returns the same typed stops and validation errors as
-    /// [`Self::a7800_run_observed`].
-    pub fn a7800_run_observed_with_guest(
-        &mut self,
-        target: Time,
-        output: Option<&mut dyn FrameSink>,
-        guest: bool,
-        observe: &mut dyn FnMut(BoardEvent) -> ControlFlow<()>,
-    ) -> Result<Time, RunError> {
-        let target = self.live_target(target)?;
-        let mut callback = |event, _: Option<&Machine>| match observe(event) {
-            ControlFlow::Continue(()) => slots::TraceControl::Continue,
-            ControlFlow::Break(()) => slots::TraceControl::BreakDma,
-        };
-        self.run_board(
-            output,
-            slots::Trace {
-                target,
-                callback: Some(&mut callback),
-                guest,
-            },
-        )
-    }
-
-    fn live_target(&self, target: Time) -> Result<u64, RunError> {
-        A7800::reference_bounds(&self.machine.sys, self.cut(), target)
-            .ok_or(RunError::InvalidTarget)?;
-        self.machine.canonical().map_err(RunError::State)?;
-        Ok(target.edge)
-    }
-
-    fn run_board(
-        &mut self,
-        output: Option<&mut dyn FrameSink>,
-        trace: slots::Trace<'_>,
-    ) -> Result<Time, RunError> {
-        let from = self.cut();
-        self.machine.begin_provisional();
-        let m = &mut self.machine.sys;
-        let (cut, stop) = match m.advance(from.edge, output, trace) {
-            Ok(edge) => (Time::a7800(edge), None),
-            Err((edge, reason)) => (Time::a7800(edge), Some(reason)),
-        };
-        self.machine.set_cut(cut);
-        stop.map_or(Ok(cut), |reason| Err(RunError::Stopped { cut, reason }))
-    }
+fn run_board(
+    system: &mut System<A7800>,
+    output: Option<&mut dyn FrameSink>,
+    trace: slots::Trace<'_>,
+) -> Result<Time, RunError> {
+    let from = system.cut();
+    let mut access = system.access(&owner::KEY);
+    let mut pass = access.begin_pass();
+    let (cut, stop) = match pass.machine_mut().advance(from.edge, output, trace) {
+        Ok(edge) => (Time::a7800(edge), None),
+        Err((edge, reason)) => (Time::a7800(edge), Some(reason)),
+    };
+    pass.commit(cut);
+    stop.map_or(Ok(cut), |reason| Err(RunError::Stopped { cut, reason }))
 }

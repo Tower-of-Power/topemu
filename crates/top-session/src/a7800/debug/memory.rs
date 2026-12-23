@@ -12,8 +12,8 @@ use core::any::Any;
 use top_core::{
     Time,
     a7800::{
-        BoardEvent, CartridgeInspect, MariaFetchKind, MemoryLocation, MemoryRegion,
-        SallyAccessKind, SallyDirection,
+        A7800DebugExt, A7800Ext, BoardEvent, CartridgeInspect, MariaFetchKind, MemoryLocation,
+        MemoryRegion, SallyAccessKind, SallyDirection,
     },
 };
 use top_host_api::{

@@ -4,7 +4,9 @@
 use alloc::vec::Vec;
 use top_core::{
     System, Time,
-    a7800::{A7800, A7800Memory, A7800MemoryWrite, A7800MutationError, DebugRegister},
+    a7800::{
+        A7800, A7800DebugExt, A7800Memory, A7800MemoryWrite, A7800MutationError, DebugRegister,
+    },
 };
 use top_host_api::{
     AddressSpace, DebugError, FreezeEntry, MutationChange, MutationOrigin, RegisterPoke,
