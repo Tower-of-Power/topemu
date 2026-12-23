@@ -160,8 +160,8 @@ impl Default for Scalars {
             startup: RESET_WAIT,
             reset: None,
             witness: Witness::default(),
-            apu_phase: ApuPhase::default(),
-            mixer: Mixer::default(),
+            apu_phase: ApuPhase::COLD,
+            mixer: Mixer::COLD,
             smp: SmpState::default(),
             dsp: Dsp::default(),
             ppu: PpuCore::cold(),
@@ -775,7 +775,7 @@ impl Machine {
         self.tick_master_video(
             now,
             &mut BoardBus {
-                strobe: bus,
+                strobe: Some(bus),
                 faults: None,
                 events: None,
             },
@@ -788,11 +788,11 @@ impl Machine {
     /// emissions to `video`.
     // Keep bus strobe, refresh and DMA ordering together within the master edge.
     #[allow(clippy::too_many_lines)]
-    pub(super) fn tick_master_video<H: Hooks>(
+    pub(super) fn tick_master_video<H: Hooks, S: PixelSink>(
         &mut self,
         now: u64,
         bus: &mut BoardBus<'_>,
-        video: &mut dyn PixelSink,
+        video: &mut S,
         hooks: H,
     ) {
         if let Some(chip) = &mut self.state.misc {
@@ -939,10 +939,10 @@ impl Machine {
         )
     }
 
-    fn tick_devices<H: Hooks>(
+    fn tick_devices<H: Hooks, S: PixelSink>(
         &mut self,
         now: u64,
-        video: &mut dyn PixelSink,
+        video: &mut S,
         hooks: H,
         events: Option<&mut alloc::vec::Vec<super::RasterEvent>>,
     ) {
@@ -961,7 +961,7 @@ impl Machine {
                 hooks.work(Stage::SnesPpu, 1);
             }
             s.ppu
-                .tick_clock(s.raster.inner_mut(), &self.ppu_ram, now, video);
+                .tick_clock_with(s.raster.inner_mut(), &self.ppu_ram, now, video);
         }
         let gun = s.io.tick_light_gun(&mut s.raster);
         let before = events.as_ref().map(|_| (s.io.nmi_pending, s.io.irq_pin));

@@ -1000,7 +1000,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         self.game = Some(GameRuntime::new(runtime));
         self.breakpoint = None;
         self.mars_view = None;
-        self.presenter.picture = None;
+        self.presenter.picture.set(None);
         self.presenter.video_rotation = top_gfx::Rotation::R0;
         self.transcript.a8_frames.extend(frames);
         self.field_step_only = true;
@@ -1272,7 +1272,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         self.breakpoint = None;
         self.field_step_only = false;
         self.mars_view = None;
-        self.presenter.picture = None;
+        self.presenter.picture.set(None);
         Ok(())
     }
 
@@ -1391,7 +1391,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         self.breakpoint = None;
         self.field_step_only = false;
         self.mars_view = None;
-        self.presenter.picture = None;
+        self.presenter.picture.set(None);
         Ok(())
     }
 
@@ -1479,7 +1479,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         self.breakpoint = None;
         self.field_step_only = true;
         self.mars_view = None;
-        self.presenter.picture = None;
+        self.presenter.picture.set(None);
         self.presenter.video_rotation = top_gfx::Rotation::R0;
         Ok(())
     }

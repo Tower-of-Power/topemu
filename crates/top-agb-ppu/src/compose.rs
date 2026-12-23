@@ -11,7 +11,7 @@ use crate::{
     ports::AgbPixelSink,
 };
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(super) struct Color {
     // 0 is transparent, 1..=512 select palette entries 0..=511, and bit
     // 16 marks a direct color, which retains all 16 bits until effects.
@@ -21,6 +21,9 @@ pub(super) struct Color {
 pod_struct!(Color { 1 => code: u32 });
 
 impl Color {
+    /// Code zero, the pixel of a line buffer that nothing has drawn.
+    pub(super) const TRANSPARENT: Self = Self { code: 0 };
+
     pub(super) const fn bg(index: u8) -> Self {
         Self {
             code: if index == 0 { 0 } else { index as u32 + 1 },
@@ -56,15 +59,14 @@ struct Layer {
     alpha: bool,
 }
 
-impl Default for Layer {
-    fn default() -> Self {
-        Self {
-            color: Color { code: 1 },
-            id: 5,
-            priority: 4,
-            alpha: false,
-        }
-    }
+impl Layer {
+    /// Palette entry 0, behind every background and object.
+    const BACKDROP: Self = Self {
+        color: Color { code: 1 },
+        id: 5,
+        priority: 4,
+        alpha: false,
+    };
 }
 
 pod_struct!(Layer {
@@ -74,7 +76,7 @@ pod_struct!(Layer {
     4 => alpha: bool,
 });
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Mix {
     layers: [Layer; 2],
     window: u8,
@@ -88,6 +90,13 @@ pod_struct!(Mix {
 });
 
 impl Mix {
+    /// Backdrop only, before any layer of the pixel is found.
+    const BACKDROP: Self = Self {
+        layers: [Layer::BACKDROP; 2],
+        window: 0,
+        blank: false,
+    };
+
     fn add(&mut self, layer: Layer) {
         if layer.color.code == 0 {
             return;
@@ -129,7 +138,7 @@ impl Default for Composition {
             horizontal: 0,
             vertical: 0,
             coverage: [0; WIDTH],
-            mix: Mix::default(),
+            mix: Mix::BACKDROP,
         }
     }
 }
@@ -372,7 +381,7 @@ impl AgbPpu {
                 });
             let mut mix = Mix {
                 window,
-                ..Mix::default()
+                ..Mix::BACKDROP
             };
             let mut found = 0;
             let wanted = if effect == 1 || obj.alpha { 2 } else { 1 };
@@ -449,7 +458,7 @@ impl AgbPpu {
         let mask = self.window_mask(window) & visibility;
         let mut mix = Mix {
             window,
-            ..Mix::default()
+            ..Mix::BACKDROP
         };
         if obj.index != 0 && compositor.objects && mask & 0x10 != 0 {
             mix.add(Layer {
@@ -481,7 +490,7 @@ impl AgbPpu {
     fn background_at(&self, bg: Background, x: usize, phase: u8) -> Color {
         let phase = if bg.mosaic { phase } else { 0 };
         let Some(src) = x.checked_sub(usize::from(phase)) else {
-            return Color::default();
+            return Color::TRANSPARENT;
         };
         let index = usize::from(bg.id);
         if bg.text {

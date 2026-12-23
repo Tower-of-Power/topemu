@@ -128,7 +128,7 @@ pub(super) fn schema() -> Vec<OptionDef> {
             RUN_AHEAD_KEY,
             "Run-ahead",
             &[("0", "Off"), ("1", "One frame"), ("2", "Two frames")],
-            EnhancementClass::MachineAltering,
+            EnhancementClass::InformedPresentation,
         ),
     ]
 }

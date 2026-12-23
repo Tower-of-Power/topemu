@@ -149,6 +149,10 @@ pub enum SourceRef<'a> {
 pub struct FrameParams {
     pub rotation: Rotation,
     pub dither: dither::Dither,
+    /// What the source shows, from [`Picture::content`]. A backend may show
+    /// its copy of an earlier draw with the same identity, layout and
+    /// parameters. `None` makes it read the source on every draw.
+    pub content: Option<Content>,
 }
 pub trait ShaderChain: 'static {
     /// Lets the drawing backend identify its own chain without exposing GPU handles.

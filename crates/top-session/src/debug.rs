@@ -2134,6 +2134,10 @@ impl top_host_api::MdProbeExt for DebugSession {
         let [_, line] = Probe::vdp(self).filter(|_| !self.is_pbc())?.raster;
         Some(line)
     }
+
+    fn md_read_watch_note(&self, _: SourceId) -> Option<&'static str> {
+        None
+    }
 }
 
 impl Probe for DebugSession {
