@@ -3140,6 +3140,23 @@ impl System<MdCd> {
         self.machine.sys.md.set_audio_mix(mix);
     }
 
+    /// The board whose analogue output filter this machine models
+    /// (`top_audio::md::filter`). It is saved and hashed state: movie and
+    /// netplay compatibility must compare it like the audio projection.
+    /// States saved before the filter existed load as the bypass.
+    #[must_use]
+    pub const fn board_filter(&self) -> top_audio::MdBoardFilter {
+        self.machine.sys.md.board_filter()
+    }
+
+    /// Select the board output filter between two runs. A new value drops
+    /// the filter history, and the next kept sample starts from its own
+    /// input. Power-on is the bypass; `MdBoardFilter::COMMON` is the usual
+    /// console.
+    pub fn set_board_filter(&mut self, board: top_audio::MdBoardFilter) {
+        self.machine.sys.md.set_board_filter(board);
+    }
+
     fn check_md_event_time(&self, at: Time) -> Result<u64, SubmitError> {
         if at.domain != DomainId::Md || at.edge == u64::MAX {
             return Err(SubmitError::Invalid);

@@ -5,7 +5,10 @@ use alloc::vec::Vec;
 pub(crate) use top_audio::md::ticks_per_second;
 pub(super) use top_audio::md::{FM_CONFIG, PSG_CONFIG};
 use top_audio::md::{MdAudioFrontEnd, MdAudioHooks, MdAudioStage, POWER_ON_PROJECTION};
-use top_audio::{FmReconstruction, MdAudioMix, MdMixer, MdProjection, PsgFilter, StemHistory};
+use top_audio::{
+    FmReconstruction, MdAudioMix, MdBoardFilter, MdMixer, MdOutputFilter, MdProjection, PsgFilter,
+    StemHistory,
+};
 use top_bus::guest::{GuestAccess, GuestCpu, GuestDiagnosticKind as GuestKind};
 use top_bus::observe::{self as obs, Detail, ObservationFact};
 use top_bus::{
@@ -163,6 +166,8 @@ pub(super) struct TimingState {
     debug_selector: u8,
     fm_reconstruction: FmReconstruction,
     projection: MdProjection,
+    /// The board output filter and its history (`top_audio::md::filter`).
+    board_filter: MdOutputFilter,
     pub hacks: u16,
     pub hazard: Option<u64>,
     pub copy_cd4_clear: Option<u64>,
@@ -188,7 +193,7 @@ macro_rules! clock_codec {
             fn from(s: TimingState) -> Self { Self { $($field: s.$field),+, psg_filter: s.psg_filter, stems: s.stems, debug_selector: s.debug_selector } }
         }
         impl From<TimingStateV4> for TimingState {
-            fn from(s: TimingStateV4) -> Self { Self { $($field: s.$field),+, psg_filter: s.psg_filter, stems: s.stems, debug_selector: s.debug_selector, fm_reconstruction: FmReconstruction::MISSING, projection: MdProjection::RawSlots } }
+            fn from(s: TimingStateV4) -> Self { Self { $($field: s.$field),+, psg_filter: s.psg_filter, stems: s.stems, debug_selector: s.debug_selector, fm_reconstruction: FmReconstruction::MISSING, projection: MdProjection::RawSlots, board_filter: MdOutputFilter::BYPASS } }
         }
         impl From<TimingStateV4> for TimingStateV3 {
             fn from(s: TimingStateV4) -> Self { Self { $($field: s.$field),+, psg_filter: s.psg_filter, stems: s.stems } }
@@ -203,9 +208,19 @@ macro_rules! clock_codec {
             fn from(s: TimingState) -> Self { Self { $($field: s.$field),+, psg_filter: s.psg_filter, stems: s.stems, debug_selector: s.debug_selector, fm_reconstruction: s.fm_reconstruction } }
         }
         impl From<TimingStateV5> for TimingState {
-            fn from(s: TimingStateV5) -> Self { Self { $($field: s.$field),+, psg_filter: s.psg_filter, stems: s.stems, debug_selector: s.debug_selector, fm_reconstruction: s.fm_reconstruction, projection: MdProjection::CompleteFrames } }
+            fn from(s: TimingStateV5) -> Self { Self { $($field: s.$field),+, psg_filter: s.psg_filter, stems: s.stems, debug_selector: s.debug_selector, fm_reconstruction: s.fm_reconstruction, projection: MdProjection::CompleteFrames, board_filter: MdOutputFilter::BYPASS } }
         }
-        pod_struct!(TimingState { $($id => $field: $ty),+, 11 => psg_filter: PsgFilter, 12 => stems: StemHistory, 13 => debug_selector: u8 => 0..16, 14 => fm_reconstruction: FmReconstruction, 15 => projection: MdProjection });
+        // MACH v6, and v7 on native MD and 32X: the layout before the board output filter.
+        #[derive(Clone, Copy)]
+        pub(super) struct TimingStateV6 { $($field: $ty),+, psg_filter: PsgFilter, stems: StemHistory, debug_selector: u8, fm_reconstruction: FmReconstruction, projection: MdProjection }
+        pod_struct!(TimingStateV6 { $($id => $field: $ty),+, 11 => psg_filter: PsgFilter, 12 => stems: StemHistory, 13 => debug_selector: u8 => 0..16, 14 => fm_reconstruction: FmReconstruction, 15 => projection: MdProjection });
+        impl From<TimingState> for TimingStateV6 {
+            fn from(s: TimingState) -> Self { Self { $($field: s.$field),+, psg_filter: s.psg_filter, stems: s.stems, debug_selector: s.debug_selector, fm_reconstruction: s.fm_reconstruction, projection: s.projection } }
+        }
+        impl From<TimingStateV6> for TimingState {
+            fn from(s: TimingStateV6) -> Self { Self { $($field: s.$field),+, psg_filter: s.psg_filter, stems: s.stems, debug_selector: s.debug_selector, fm_reconstruction: s.fm_reconstruction, projection: s.projection, board_filter: MdOutputFilter::BYPASS } }
+        }
+        pod_struct!(TimingState { $($id => $field: $ty),+, 11 => psg_filter: PsgFilter, 12 => stems: StemHistory, 13 => debug_selector: u8 => 0..16, 14 => fm_reconstruction: FmReconstruction, 15 => projection: MdProjection, 16 => board_filter: MdOutputFilter });
         impl From<TimingStateV3> for TimingStateV2 {
             fn from(s: TimingStateV3) -> Self { Self { $($field: s.$field),+, psg_filter: s.psg_filter } }
         }
@@ -238,6 +253,14 @@ impl TimingState {
     pub const fn projection(&self) -> MdProjection {
         self.projection
     }
+    pub const fn board_filter(&self) -> MdBoardFilter {
+        self.board_filter.board()
+    }
+    /// Select the board whose output filter the machine models. A new
+    /// value drops the filter history; the next kept sample seeds it.
+    pub fn set_board_filter(&mut self, board: MdBoardFilter) {
+        self.board_filter.select(board);
+    }
     pub fn seed_fm_history(&mut self, slot: u8) {
         self.fm_reconstruction.seed_missing(slot);
     }
@@ -255,6 +278,7 @@ impl TimingState {
             || !self.stems.valid()
             || !self.psg_filter.valid()
             || !self.fm_reconstruction.valid()
+            || !self.board_filter.valid()
             || !self.audio.valid(ticks_per_second(board.pal))
             || (self.dma.request.is_some() && self.dma.word.is_some())
             || (!self.dma.held && (self.dma.request.is_some() || self.dma.word.is_some()))
@@ -333,6 +357,7 @@ impl TimingState {
             psg_filter: PsgFilter::SILENT,
             fm_reconstruction: FmReconstruction::POWER,
             projection: POWER_ON_PROJECTION,
+            board_filter: MdOutputFilter::BYPASS,
             stems: StemHistory::EMPTY,
             debug_selector: 0,
             hacks: 0,
@@ -883,6 +908,7 @@ impl Chips {
             cdda,
             cd_mix_mode,
             pending_cd_audio,
+            audible_filter,
             ..
         } = av;
         let mut audio = MdAudioFrontEnd {
@@ -893,6 +919,8 @@ impl Chips {
             stems: &mut timing.stems,
             reconstruction: &mut timing.fm_reconstruction,
             projection: timing.projection,
+            board_filter: &mut timing.board_filter,
+            audible_filter,
             mix: *mix,
             next_tick: pcm_next,
             hz: *hz,
@@ -2604,5 +2632,10 @@ fn hl_pending_uses_the_line_sinks_time_and_only_real_transitions() {
 #[test]
 fn current_clock_schema_is_registered() {
     let digest = top_state::file::layout::<TimingState>();
-    top_state::file::assert_locked_layout(*b"MACH", 6, digest);
+    top_state::file::assert_locked_layout(*b"MACH", 8, digest);
+    // Native MD and 32X Files carry the same layout under their own number.
+    top_state::file::assert_locked_layout(*b"MACH", 9, digest);
+    let filterless = top_state::file::layout::<TimingStateV6>();
+    top_state::file::assert_locked_layout(*b"MACH", 6, filterless);
+    top_state::file::assert_locked_layout(*b"MACH", 7, filterless);
 }
