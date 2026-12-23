@@ -6,8 +6,22 @@ use top_6502::{Cpu, Direction, Lines, Registers, Sally, Snapshot};
 use top_a2600::cart::{
     Geometry as CompatGeometry, Latches as CompatLatches, Scheme as CompatScheme,
 };
-use top_a7800::Latches;
-use top_cart::a7800::{Controller, Window};
+use top_a7800::{
+    audio::Mixer,
+    bios::Bios,
+    board::{Tia, maria_region},
+    cart::{self, CART_PATH},
+    decode::{Control, Decode},
+    eeprom::{self, Serial},
+    expansion::{HSC_PATH, HighScore, XM_PATH, Xm, XmState},
+    ports::{Ports, jack_time},
+    sound::ConnectorSound,
+    video::FrameEnd,
+};
+use top_cart::a7800::{
+    Controller, Window,
+    mapper::{self, Latches},
+};
 use top_maria::{DmaBus, LINE_CELLS, Maria};
 use top_pokey::PokeyState;
 use top_state::{
@@ -22,16 +36,7 @@ use top_time::{A7800Timebase, Time};
 use super::{
     A7800, A7800TimingProfile, BusMaster, Config, FRAME_CUT_REVISION, MACHINE_TAG, Machine, POLICY,
     POSITIONAL_REVISION, System, TIE_REVISION,
-    audio::Mixer,
-    board::{Bios, Tia, maria_region},
-    cart::{self, CART_PATH},
-    decode::{Control, Decode},
-    eeprom::{self, Serial},
-    expansion::{HSC_PATH, HighScore, XM_PATH, Xm, XmState},
-    ports::{Ports, jack_time},
     slots::{BoardState, CpuWait},
-    sound::ConnectorSound,
-    video::FrameEnd,
 };
 
 pub(super) const BOARD_PATH: [u8; 4] = [0; 4];
@@ -178,7 +183,7 @@ impl Parameters {
     fn valid_cart_latches(&self, latches: Latches) -> bool {
         let len = usize::try_from(self.media[1].len).unwrap_or_default();
         cart::scheme(self.config.cartridge)
-            .is_some_and(|scheme| top_a7800::valid_latches(scheme, len, latches))
+            .is_some_and(|scheme| mapper::valid_latches(scheme, len, latches))
     }
 
     pub(super) fn fingerprint(&self) -> [u8; 16] {

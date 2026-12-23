@@ -4,14 +4,14 @@ component: "PRO music and SD"
 question: "Which MD+ timings, queue rules and SD effects apply to each firmware and FPGA configuration?"
 impact: medium
 impact_note: music and saves
-filed_from: "[32X CD RAM carts](../../crates/top-core/src/x32cd/ram_cart.rs and ../../crates/top-core/src/x32/pro.rs) (reference 798, 2026-12-12)"
+filed_from: "[32X CD RAM carts](../../crates/top-cart/src/x32cd/ram_cart.rs and ../../crates/top-core/src/x32/pro.rs) (reference 798, 2026-12-12)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0822 — PRO MD+ and SD behavior on the 32X
 
 - System — `32x` and `32xcd`
 - Impact — medium, music sequencing and file-backed saves
-- Pins and contract — [RAM carts §§4–7](../../crates/top-core/src/x32cd/ram_cart.rs and ../../crates/top-core/src/x32/pro.rs)
+- Pins and contract — [RAM carts §§4–7](../../crates/top-cart/src/x32cd/ram_cart.rs and ../../crates/top-core/src/x32/pro.rs)
 
 ## Question
 
@@ -50,5 +50,5 @@ and bank 31 markers after a return to the menu and cold restart.
 C9b uses the fork's MD+ command subset, CUE numbering, and EDIO ports in
 the explicit PRO board. The command queue, playback cursor, SD bytes, and
 in-flight EDIO transactions are saved. The bounded card uses the capacity
-rule in [RAM carts §6](../../crates/top-core/src/x32/pro/edio.rs).
+rule in [RAM carts §6](../../crates/top-cart/src/x32/edio.rs).
 Hardware confirmation is open.

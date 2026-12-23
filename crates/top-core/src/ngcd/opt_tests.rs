@@ -337,7 +337,8 @@ fn send_obs(m: &mut NgcdMachine, exec: &mut Inspect<Trace>, mut bytes: [u8; 10],
             at,
             m.audio.mixer.cdda(),
         );
-        let mut ctx = crate::Execution::new(exec, at, Ngcd::table(TableKind::Fast));
+        let mut ctx =
+            crate::Execution::new_reference(exec, Time::ngcd(at), Ngcd::table(TableKind::Fast));
         m.drive_strobe(&mut ctx, req_clk, at).unwrap();
     }
 }

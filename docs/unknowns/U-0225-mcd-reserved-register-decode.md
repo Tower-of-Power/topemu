@@ -17,7 +17,7 @@ A mirror can issue a second write to a real register. A selected but undriven la
 
 ## What the references say
 
-The gate-array spec identifies the documented register ranges, reserved offsets and version field from the Mega-CD Hardware Manual, pp. 15, 20–22 and 55–59 (`official`). It records disagreement on the Sub selects beyond the canonical register window. The driven data and timing on reserved selects are `unknown`. See [the decode tables and divergences](../../crates/top-core/src/mcd/gate.rs).
+The gate-array spec identifies the documented register ranges, reserved offsets and version field from the Mega-CD Hardware Manual, pp. 15, 20–22 and 55–59 (`official`). It records disagreement on the Sub selects beyond the canonical register window. The driven data and timing on reserved selects are `unknown`. See [the decode tables and divergences](../../crates/top-mcd/src/gate.rs).
 
 ## How it could be settled
 
