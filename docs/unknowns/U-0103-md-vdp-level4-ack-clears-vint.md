@@ -32,6 +32,6 @@ A self-measuring ROM: arrange one line where both pending bits are set, execute 
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-vdp/src/lib.rs` (`Level4Ack`). The Mega Drive selects it in `crates/top-md/src/board.rs` (`vdp_config`).
 
 Spec interim (`crates/top-vdp/src/lib.rs`, acknowledge quirk): not adopted. A level-4 acknowledge clears the horizontal pending bit. Do not clear vertical pending on that acknowledge unless the ROM says so.

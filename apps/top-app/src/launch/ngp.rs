@@ -16,15 +16,17 @@
 //! one-shot choice that the next boot consumes.
 use std::{
     fmt::Write as _,
-    fs,
-    io::{self, Read},
+    io,
     num::NonZeroU8,
     path::{Path, PathBuf},
 };
 
 use top_content::{
     Source,
-    firmware::ngp::{self as firmware, Role},
+    firmware::{
+        images,
+        ngp::{self as firmware, Role},
+    },
 };
 use top_runtime::{
     Clock, NgpCartridgeProblem, NgpDesktop, Runtime, RuntimeOptions, config::Config,
@@ -133,31 +135,14 @@ pub(crate) fn model(config: &Config, key: &str) -> Role {
     }
 }
 
-/// The BIOS file the player chose, else the first file in the BIOS folder
+/// The BIOS file the player chose, else the first image in the BIOS folder
 /// that the firmware catalogue verifies for `role`, the preferred revision
 /// first.
 pub(crate) fn find_bios(config: &Config, folder: &Path, role: Role) -> Option<PathBuf> {
     if let Some(chosen) = crate::bios::path(config, bios_key(role)) {
         return Some(chosen.to_owned());
     }
-    let mut found: Vec<(firmware::Entry, PathBuf)> = fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            entry
-                .file_type()
-                .is_ok_and(|kind| kind.is_file() || kind.is_symlink())
-        })
-        .map(|entry| entry.path())
-        .filter_map(|path| {
-            firmware::inspect(&path)
-                .ok()
-                .flatten()
-                .map(|entry| (entry, path))
-        })
-        .collect();
-    found.sort_by(|a, b| a.1.cmp(&b.1));
+    let found = firmware::scan(folder);
     let inventory: Vec<_> = found.iter().map(|(entry, _)| *entry).collect();
     let chosen = firmware::select(role, None, &inventory).ok()?;
     found
@@ -167,15 +152,8 @@ pub(crate) fn find_bios(config: &Config, folder: &Path, role: Role) -> Option<Pa
 }
 
 fn read_bios(path: &Path) -> io::Result<Vec<u8>> {
-    let file = fs::File::open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other("Choose a regular file."));
-    }
-    let mut bytes = Vec::new();
     // A longer file is read whole enough to report its real size.
-    file.take(firmware::BIOS_LEN as u64 * 8)
-        .read_to_end(&mut bytes)?;
-    Ok(bytes)
+    images::read(path, firmware::BIOS_LEN as u64 * 8).map(|(bytes, _)| bytes)
 }
 
 fn revision(revision: firmware::Revision) -> &'static str {
@@ -211,12 +189,7 @@ fn bios_row(config: &Config, folder: &Path, role: Role) -> BiosRow {
     let key = bios_key(role);
     let explicit = crate::bios::path(config, key);
     let found = find_bios(config, folder, role);
-    let name = |path: &Path| {
-        path.file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy()
-            .into_owned()
-    };
+    let name = images::label;
     let (status, warning) = match found.as_deref().map(|path| (path, firmware::inspect(path))) {
         Some((path, Ok(Some(entry)))) if entry.role == role => (
             format!("{} · Verified: {}", name(path), revision(entry.revision)),

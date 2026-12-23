@@ -24,6 +24,67 @@ pub struct Tier2IrqDebug {
     pub divider: u8,
 }
 
+/// Largest register values that one mapper can reach. `flags` and `width` are
+/// masks, the other fields are inclusive maxima.
+struct Limits {
+    flags: u8,
+    width: u8,
+    delay: u8,
+    low: u8,
+    divider: u8,
+    latch: u16,
+    counter: u16,
+}
+
+impl Limits {
+    /// A 16-bit M2 counter with an enable bit and a pending bit.
+    const M2: Self = Self {
+        flags: ENABLED | PENDING,
+        width: 0,
+        delay: 0,
+        low: 0,
+        divider: 0,
+        latch: u16::MAX,
+        counter: u16::MAX,
+    };
+}
+
+/// Counter limits of a mapper, or `None` when the board has no counter here.
+const fn limits(mapper: u16, submapper: u8) -> Option<Limits> {
+    Some(match mapper {
+        16 | 153 | 159 => Limits::M2,
+        18 => Limits {
+            width: 0x0e,
+            ..Limits::M2
+        },
+        48 => Limits {
+            flags: ENABLED | PENDING | RELOAD | A12_HIGH,
+            width: 0,
+            delay: if submapper == 0 { 22 } else { 6 },
+            low: 3,
+            divider: 0,
+            latch: 255,
+            counter: 255,
+        },
+        64 => Limits {
+            flags: ENABLED | PENDING | RELOAD | A12_HIGH | CPU_MODE | FORCE_CLOCK,
+            width: 0,
+            delay: 2,
+            low: 31,
+            divider: 3,
+            latch: 255,
+            counter: 256,
+        },
+        65 => Limits::M2,
+        _ => return None,
+    })
+}
+
+/// Whether the mapper uses the shared IRQ counter.
+pub(super) const fn has_counter(mapper: u16) -> bool {
+    limits(mapper, 0).is_some()
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub(super) struct Irq {
     #[id(1)]
@@ -56,33 +117,18 @@ impl Irq {
     }
 
     pub(super) fn valid(self, mapper: u16, submapper: u8) -> bool {
-        let mask = match mapper {
-            16 | 18 | 65 | 153 | 159 => ENABLED | PENDING,
-            48 => ENABLED | PENDING | RELOAD | A12_HIGH,
-            64 => ENABLED | PENDING | RELOAD | A12_HIGH | CPU_MODE | FORCE_CLOCK,
-            _ => return self == Self::cold(),
+        let Some(limits) = limits(mapper, submapper) else {
+            return self == Self::cold();
         };
-        self.flags & !mask == 0
-            && self.width & if mapper == 18 { !0x0e } else { 0xff } == 0
-            && self.delay
-                <= match mapper {
-                    48 if submapper == 0 => 22,
-                    48 => 6,
-                    64 => 2,
-                    _ => 0,
-                }
-            && self.low
-                <= match mapper {
-                    48 => 3,
-                    64 => 31,
-                    _ => 0,
-                }
-            && self.divider <= if mapper == 64 { 3 } else { 0 }
+        self.flags & !limits.flags == 0
+            && self.width & !limits.width == 0
+            && self.delay <= limits.delay
+            && self.low <= limits.low
+            && self.divider <= limits.divider
+            && self.latch <= limits.latch
+            && self.counter <= limits.counter
             && (self.delay == 0 || self.has(ENABLED))
             && (!self.has(A12_HIGH) || self.low == 0)
-            && (!matches!(mapper, 48 | 64) || self.latch <= 255)
-            && (mapper != 48 || self.counter <= 255)
-            && (mapper != 64 || self.counter <= 256)
     }
 
     const fn has(self, bits: u8) -> bool {

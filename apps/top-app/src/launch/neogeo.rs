@@ -25,7 +25,10 @@ use std::{
 use sha2::{Digest, Sha256};
 use top_content::{
     Family, FamilyResolution, Source,
-    firmware::neogeo::{self as fw, Cause, Class, Diagnostic, Entry, Paths, Role, Row},
+    firmware::{
+        images,
+        neogeo::{self as fw, Cause, Class, Diagnostic, Entry, Paths, Role, Row},
+    },
     neogeo::{
         self as ng_content, Collection, DirStore, FileKind, Importer, ZipStore, file_kind,
         inventory, recipe,
@@ -337,25 +340,6 @@ fn filename(path: &Path) -> String {
         .into_owned()
 }
 
-/// Scan regular files in `folder` for catalogued Neo Geo firmware images.
-fn scan_folder(folder: &Path) -> Vec<(Entry, PathBuf)> {
-    let mut found: Vec<(Entry, PathBuf)> = fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            let kind = entry.file_type().ok()?;
-            if !(kind.is_file() || kind.is_symlink()) {
-                return None;
-            }
-            let path = entry.path();
-            Some((fw::inspect(&path).ok()??, path))
-        })
-        .collect();
-    found.sort_by(|(_, ap), (_, bp)| ap.cmp(bp));
-    found
-}
-
 fn region_matches(entry: Entry, region: &str) -> bool {
     let name = entry.name;
     match region {
@@ -435,7 +419,7 @@ fn pick_firmware_path(
 
 /// Settings → BIOS rows for all four Neo Geo firmware roles.
 pub(crate) fn bios_rows(config: &Config, folder: &Path) -> [BiosRow; 4] {
-    let found = scan_folder(folder);
+    let found = fw::scan(folder);
     Role::ALL.map(|role| {
         let key = bios_key(role);
         let explicit = crate::bios::path(config, key);
@@ -455,14 +439,14 @@ pub(crate) fn bios_rows(config: &Config, folder: &Path) -> [BiosRow; 4] {
                     Class::Unadopted => "Unadopted image",
                 };
                 (
-                    format!("{} · {note} ({})", filename(path), entry.name),
+                    format!("{} · {note} ({})", images::label(path), entry.name),
                     !entry.class.vendor_claims(),
                 )
             }
             Some((path, Ok(Some(entry)))) => (
                 format!(
                     "{} is a {} image, not {}.",
-                    filename(path),
+                    images::label(path),
                     entry.role.name(),
                     role.name()
                 ),
@@ -471,7 +455,7 @@ pub(crate) fn bios_rows(config: &Config, folder: &Path) -> [BiosRow; 4] {
             Some((path, Ok(None))) => (
                 format!(
                     "{} · Not a recognized Neo Geo {} image.",
-                    filename(path),
+                    images::label(path),
                     role.name()
                 ),
                 true,
@@ -1171,7 +1155,7 @@ pub(super) fn stage(
     let bios_pref = option(config, &key, NEOGEO_BIOS_KEY).unwrap_or("auto");
     let region_pref = option(config, &key, NEOGEO_REGION_KEY).unwrap_or("auto");
     let row = firmware_row_for_controller(board, bios_pref, controller);
-    let inventory = scan_folder(&bios_dir);
+    let inventory = fw::scan(&bios_dir);
     let bios_path = pick_firmware_path(
         config,
         &inventory,
@@ -1405,7 +1389,7 @@ pub(crate) fn stage_cabinet(
     let extra_cartridges: Vec<Option<ng_content::Cartridge>> = iter.collect();
     let bios_pref = option(config, &key, NEOGEO_BIOS_KEY).unwrap_or("auto");
     let region_pref = option(config, &key, NEOGEO_REGION_KEY).unwrap_or("auto");
-    let inventory = scan_folder(&bios_dir);
+    let inventory = fw::scan(&bios_dir);
     let controller = NeoGeoControllerKind::Standard;
     let bios_path = pick_firmware_path(
         config,

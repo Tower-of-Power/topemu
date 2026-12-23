@@ -729,6 +729,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         let played = (!launch::jag::game_key(&running.key)).then(|| running.source.clone());
         let tdo = running.is_tdo();
+        if running.family == top_content::Family::Jaguar {
+            self.invalidate_library_details();
+        }
         if !self.library.settled(&running.source)
             && let Some(system) = super::settings_ui::listed_system(&running)
         {
