@@ -22,7 +22,7 @@
 //!    After expiry, the tied MMIO effect sees the reloaded counter. (U-2841)
 //!
 //! **Known unknowns:** U-2838 (alias/clear order), U-2839 (raster edges),
-//! U-2840 (colour), U-2841 (PIT readback/reload).
+//! U-2840 (colour), U-2841 (PIT readback/reload), U-3700 (HC/VC reset).
 //!
 //! **References:** [OP spec](crate::op), references 1, 3, 5 and 6.
 
@@ -60,12 +60,18 @@ pub struct Pass {
     pub start: u64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, top_state::Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, top_state::Pod)]
 struct Beam {
     #[id(1)]
     hc: u16,
     #[id(2)]
     vc: u16,
+}
+
+impl Beam {
+    /// Provisional: HC and VC start at the first tick of the first halfline.
+    /// The specification has no reset values for them (U-3700).
+    const RESET: Self = Self { hc: 0, vc: 0 };
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, top_state::Pod)]
@@ -143,8 +149,8 @@ impl Raster {
             regs: [0; 25],
             clut: [0; 256],
             buffers: [[0; WORDS as usize]; 2],
-            beam: Beam::default(),
-            next: Beam::default(),
+            beam: Beam::RESET,
+            next: Beam::RESET,
             scan_b: false,
             pass_start: None,
             word: None,

@@ -9,6 +9,10 @@ The server drives the same session and debugger as the desktop app. Emulated
 time passes only inside a `run.*` call, so every other tool sees a stopped
 machine.
 
+The [agent skills](../../skills/README.md) teach a coding agent to use this
+server. They link to [Support by system](#support-by-system), so keep that
+heading and its table current.
+
 ## Running
 
 ```sh
