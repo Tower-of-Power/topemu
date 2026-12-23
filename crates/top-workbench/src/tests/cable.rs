@@ -593,7 +593,7 @@ fn a_component_takes_its_turn_whole_beside_an_unlinked_seat() {
     let hold = |seats| BenchEvent::Hold { seats };
     assert_eq!(bench.apply(hold(vec![A])), Err(BenchError::NotAComponent));
     let mut plain = linked(nodes(2, 50), Bus::new(2, 200, None));
-    let mut held = Bench::power_on_with(
+    let mut waited = Bench::power_on_with(
         nodes(3, 50).into_iter().map(|node| (node, 0)).collect(),
         vec![fitting(Bus::new(2, 200, None), &[A, B], true)],
         InputRouter::default(),
@@ -601,22 +601,23 @@ fn a_component_takes_its_turn_whole_beside_an_unlinked_seat() {
     .unwrap();
     let still = &mut Still(Silence::default());
     run(&mut plain, still, 12);
-    run(&mut held, still, 6);
-    held.apply(hold(vec![A, B])).unwrap();
-    run(&mut held, still, 9);
-    held.apply(BenchEvent::Release { seats: vec![A, B] })
+    run(&mut waited, still, 6);
+    waited.apply(hold(vec![A, B])).unwrap();
+    run(&mut waited, still, 9);
+    waited
+        .apply(BenchEvent::Release { seats: vec![A, B] })
         .unwrap();
-    while held.seat(A).unwrap().cut != plain.seat(A).unwrap().cut {
-        run(&mut held, still, 1);
+    while waited.seat(A).unwrap().cut != plain.seat(A).unwrap().cut {
+        run(&mut waited, still, 1);
     }
-    assert_eq!(machines(&held)[..2], machines(&plain)[..]);
+    assert_eq!(machines(&waited)[..2], machines(&plain)[..]);
 
     // A cabled seat stays where it is.
-    let image = held.seat_mut(C).unwrap().checkpoint().unwrap();
+    let image = waited.seat_mut(C).unwrap().checkpoint().unwrap();
     let import = BenchEvent::Import { seat: A, image };
-    assert_eq!(held.apply(import), Err(BenchError::Cabled(A)));
+    assert_eq!(waited.apply(import), Err(BenchError::Cabled(A)));
     let remove = BenchEvent::Remove { seat: B };
-    assert_eq!(held.apply(remove), Err(BenchError::Cabled(B)));
+    assert_eq!(waited.apply(remove), Err(BenchError::Cabled(B)));
 }
 
 #[test]
