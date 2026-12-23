@@ -208,7 +208,7 @@ impl Sh7604 {
         s.vector = vector;
         if level != 0 {
             s.regs.sr = (s.regs.sr & !0xf0) | (u32::from(level) << 4);
-            s.last_interrupt = Some(s.now);
+            self.last_interrupt = Some(s.now);
         }
         p.phase = Phase::PushSr;
     }
@@ -381,7 +381,7 @@ impl Sh7604 {
                         }
                     }
                     s.irq_defer = system_transfer(op);
-                    s.retired = s.retired.wrapping_add(1);
+                    self.retired = self.retired.wrapping_add(1);
                     if P::OBSERVED {
                         port.retired(s.now);
                     }

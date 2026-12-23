@@ -2090,15 +2090,15 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
         };
         let identity = machine.config.fingerprint();
         let behaviour_epoch = if machine.config.pro.is_some() {
-            41
+            46
         } else if machine.config.cooperative {
-            40
+            45
         } else if PEER {
-            39
+            44
         } else if GRID {
-            38
+            43
         } else {
-            37
+            42
         };
         Synced::new(
             machine,
