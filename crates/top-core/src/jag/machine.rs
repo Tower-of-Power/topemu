@@ -1086,6 +1086,12 @@ impl System<Jag> {
         self.jag_play_fallback_stats().map(|stats| stats.blitter)
     }
 
+    /// Whether the machine started from the boot ROM that TopEmu carries.
+    #[must_use]
+    pub fn jag_uses_open_boot(&self) -> bool {
+        self.machine.sys.params.console == super::Console::TopEmu
+    }
+
     /// Whether this machine was started as a development sideload.
     #[must_use]
     pub fn jag_is_sideload(&self) -> bool {

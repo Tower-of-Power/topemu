@@ -71,6 +71,7 @@ use top_state::Pod;
 
 use crate::{
     backplane::{AddressRegisters, BusUse},
+    interrupt::{InterruptLogic, SOURCE_NONE},
     romc::Romc,
 };
 
@@ -78,24 +79,6 @@ use crate::{
 pub const ROM_LEN: usize = 1024;
 const ROM_MASK: usize = ROM_LEN - 1;
 const _: () = assert!(ROM_LEN.is_power_of_two());
-
-/// Periods of Φ per timer shift.
-const PRESCALE: u8 = 31;
-/// The state outside the timer sequence: the timer does not run.
-const TIMER_STOPPED: u8 = 0xff;
-/// The state in which the time-out is decoded.
-const TIMER_TIME_OUT: u8 = 0xfe;
-/// Divider value after a timer load: the first shift comes two periods later
-/// (quirk 4, U-4065).
-const LOAD_PRESET: u8 = PRESCALE - 2;
-const CONTROL_MASK: u8 = 0b11;
-const CONTROL_EXTERNAL: u8 = 0b01;
-const CONTROL_TIMER: u8 = 0b11;
-const SOURCE_NONE: u8 = 0;
-const SOURCE_TIMER: u8 = 1;
-const SOURCE_EXTERNAL: u8 = 2;
-/// Vector bit that tells the two sources apart.
-const VECTOR_SOURCE_BIT: u16 = 0x0080;
 
 /// The mask options of one 3851 that emulation needs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -131,25 +114,9 @@ pub struct PsuState {
     /// The data bus byte of the previous cycle: the pending port address.
     #[id(3)]
     pub bus_latch: u8,
-    /// The timer shift register.
+    /// Timer, control port and interrupt latches.
     #[id(4)]
-    pub timer: u8,
-    /// Periods of Φ counted towards the next shift, 0 to 30.
-    #[id(5)]
-    pub divider: u8,
-    /// Interrupt control, two bits.
-    #[id(6)]
-    pub control: u8,
-    #[id(7)]
-    pub timer_latch: bool,
-    #[id(8)]
-    pub external_latch: bool,
-    /// EXT INT as seen in the previous cycle, for the edge.
-    #[id(9)]
-    pub external_level: bool,
-    /// The source being acknowledged between ROMC 0F and 13.
-    #[id(10)]
-    pub acknowledged: u8,
+    pub interrupt: InterruptLogic,
 }
 
 /// One 3851. The ROM contents are media and stay with the board, which
@@ -172,13 +139,7 @@ impl Psu3851 {
                 address: AddressRegisters::new(false),
                 port: [0; 2],
                 bus_latch: 0,
-                timer: TIMER_STOPPED,
-                divider: 0,
-                control: 0,
-                timer_latch: false,
-                external_latch: false,
-                external_level: false,
-                acknowledged: SOURCE_NONE,
+                interrupt: InterruptLogic::POWER_ON,
             },
         }
     }
@@ -204,19 +165,10 @@ impl Psu3851 {
         address.to_be_bytes()[0] >> 2 == self.mask.page & 0x3f
     }
 
-    /// The source that requests service now.
-    const fn pending(&self) -> u8 {
-        match self.state.control & CONTROL_MASK {
-            CONTROL_TIMER if self.state.timer_latch => SOURCE_TIMER,
-            CONTROL_EXTERNAL if self.state.external_latch => SOURCE_EXTERNAL,
-            _ => SOURCE_NONE,
-        }
-    }
-
     /// The device pulls INT REQ.
     #[must_use]
     pub const fn int_req(&self) -> bool {
-        self.pending() != SOURCE_NONE
+        self.state.interrupt.int_req()
     }
 
     /// Which of the device's four ports the previous cycle addressed.
@@ -228,31 +180,24 @@ impl Psu3851 {
         }
     }
 
-    const fn vector(&self, source: u8) -> u16 {
-        let base = self.mask.vector & !VECTOR_SOURCE_BIT;
-        if source == SOURCE_EXTERNAL {
-            base | VECTOR_SOURCE_BIT
-        } else {
-            base
-        }
-    }
-
     /// The byte the device puts on the data bus in this cycle, or `None`
     /// when it does not drive.
     #[must_use]
     pub fn drive(&self, romc: Romc, rom: &[u8; ROM_LEN], pins: PsuPins) -> Option<u8> {
+        let interrupt = &self.state.interrupt;
         match self.state.address.bus_use(romc) {
             BusUse::MemoryRead(address) => self
                 .selects(address)
                 .then(|| rom[usize::from(address) & ROM_MASK]),
             BusUse::Register { value, selected_by } => self.selects(selected_by).then_some(value),
             BusUse::VectorLow => {
-                let source = self.pending();
+                let source = interrupt.pending();
                 (pins.priority_in && source != SOURCE_NONE)
-                    .then(|| self.vector(source).to_be_bytes()[1])
+                    .then(|| InterruptLogic::vector(self.mask.vector, source).to_be_bytes()[1])
             }
-            BusUse::VectorHigh => (self.state.acknowledged != SOURCE_NONE)
-                .then(|| self.vector(self.state.acknowledged).to_be_bytes()[0]),
+            BusUse::VectorHigh => (interrupt.acknowledged != SOURCE_NONE).then(|| {
+                InterruptLogic::vector(self.mask.vector, interrupt.acknowledged).to_be_bytes()[0]
+            }),
             BusUse::PortRead => match self.addressed_port() {
                 Some(index @ 0..=1) => {
                     let index = usize::from(index);
@@ -269,61 +214,20 @@ impl Psu3851 {
     /// cycle's length in periods of Φ.
     pub fn commit(&mut self, romc: Romc, phi: u8, data: u8, pins: PsuPins) {
         let port = self.addressed_port();
-        self.run_timer(phi);
+        self.state.interrupt.run_timer(phi);
         self.state.address.commit(romc, data);
         match romc {
             Romc::PortWrite => match port {
                 Some(index @ 0..=1) => self.state.port[usize::from(index)] = data,
-                Some(2) => {
-                    self.state.control = data & CONTROL_MASK;
-                    self.state.external_latch = false;
-                }
-                Some(_) => {
-                    self.state.timer = data;
-                    self.state.divider = LOAD_PRESET;
-                    self.state.timer_latch = false;
-                }
+                Some(2) => self.state.interrupt.write_control(data),
+                Some(_) => self.state.interrupt.load_timer(data),
                 None => {}
             },
-            Romc::InterruptVectorLow => {
-                self.state.acknowledged = if pins.priority_in {
-                    self.pending()
-                } else {
-                    SOURCE_NONE
-                };
-            }
-            Romc::InterruptVectorHigh => {
-                match self.state.acknowledged {
-                    SOURCE_TIMER => self.state.timer_latch = false,
-                    SOURCE_EXTERNAL => self.state.external_latch = false,
-                    _ => {}
-                }
-                self.state.acknowledged = SOURCE_NONE;
-            }
+            Romc::InterruptVectorLow => self.state.interrupt.begin_acknowledge(pins.priority_in),
+            Romc::InterruptVectorHigh => self.state.interrupt.end_acknowledge(),
             _ => {}
         }
         self.state.bus_latch = data;
-        let enabled = self.state.control & CONTROL_MASK == CONTROL_EXTERNAL;
-        if enabled && pins.ext_int && !self.state.external_level {
-            self.state.external_latch = true;
-        }
-        self.state.external_level = pins.ext_int;
-    }
-
-    fn run_timer(&mut self, phi: u8) {
-        let mut count = self.state.divider.saturating_add(phi);
-        while count >= PRESCALE {
-            count -= PRESCALE;
-            let timer = self.state.timer;
-            if timer == TIMER_STOPPED {
-                continue;
-            }
-            let feedback = !((timer >> 7) ^ (timer >> 5) ^ (timer >> 4) ^ (timer >> 3)) & 1;
-            self.state.timer = (timer << 1) | feedback;
-            if self.state.timer == TIMER_TIME_OUT {
-                self.state.timer_latch = true;
-            }
-        }
-        self.state.divider = count;
+        self.state.interrupt.sample_external(pins.ext_int);
     }
 }

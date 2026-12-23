@@ -6,13 +6,15 @@ use top_bus::{Apply, CycleKind, Event, Flow, Observer, ProbeEvent};
 use top_time::Time;
 
 use super::{
-    Board, Console, Executable, Expansion, Firmware, Jag, Profile, Sideload, SideloadError,
+    Board, BootError, Cartridge, CartridgeFormat, Console, Executable, Expansion, Firmware, Jag,
+    OPEN_BOOT_SHA1, Profile, Sideload, SideloadError,
     board::Board as FittedBoard,
     bus::{Arbiter, Beat, Target, arbiter::Request},
     debug::{DebugEvent, Variant},
     device::Signals,
     firmware::Image,
     machine::{BLITTER, CPU, DSP, GPU, OP, REFRESH},
+    open_boot,
 };
 use crate::{
     Exec, Inspect, Play, ProfiledPlay, Rewind, RunOutcome, System, TableKind,
@@ -1833,6 +1835,111 @@ fn firmware_missing_role_diagnostic_names_selection() {
     .err()
     .unwrap();
     assert!(alloc::format!("{err}").contains("jag-console-boot (Model M, 131072 bytes"));
+}
+
+/// The role that stops a resolution without a wave image, or the refusal.
+fn console_verdict(board: Board, console: Console, bytes: Option<&[u8]>) -> BootError {
+    let profile = Profile {
+        board,
+        ..Profile::default()
+    };
+    Firmware::resolve(profile, console, Expansion::Retail, bytes, None, None)
+        .err()
+        .unwrap()
+}
+
+#[test]
+fn the_topemu_boot_rom_is_bundled_and_only_matches_its_own_class() {
+    let image = open_boot::image();
+    let pinned = include_str!("../../../../firmware/jag-open/sha256");
+    let digest = alloc::format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&image));
+    assert_eq!(pinned.split_whitespace().next(), Some(digest.as_str()));
+    assert_eq!(
+        alloc::format!("{:x}", <sha1::Sha1 as sha1::Digest>::digest(&image)),
+        OPEN_BOOT_SHA1
+    );
+
+    let accepted = |error: BootError| {
+        matches!(
+            error,
+            BootError::Image {
+                role: super::Role::Wave,
+                ..
+            }
+        )
+    };
+    let refused = |error: BootError, wanted: super::Role| matches!(error, BootError::Image { role, found: Some(_), .. } if role == wanted);
+    let cart = Board::Cart;
+    assert!(accepted(console_verdict(cart, Console::TopEmu, None)));
+    assert!(accepted(console_verdict(
+        cart,
+        Console::TopEmu,
+        Some(&image)
+    )));
+    let other = vec![0xff; image.len()];
+    assert!(refused(
+        console_verdict(cart, Console::TopEmu, Some(&other)),
+        super::Role::Console
+    ));
+    assert!(accepted(console_verdict(cart, Console::Open, Some(&other))));
+    for (board, console, bytes) in [
+        (cart, Console::Open, Some(image.as_slice())),
+        (Board::Cd, Console::TopEmu, None),
+        (Board::Cd, Console::Open, Some(other.as_slice())),
+    ] {
+        assert!(matches!(
+            console_verdict(board, console, bytes),
+            BootError::Pairing { .. }
+        ));
+    }
+}
+
+#[test]
+fn boot_rom_classes_keep_their_identity_numbers() {
+    let classes = [
+        Console::SeriesK,
+        Console::ModelM,
+        Console::Stubulator93,
+        Console::Stubulator94,
+        Console::Open,
+        Console::TopEmu,
+    ];
+    assert_eq!(classes.map(|class| class as u8), [0, 1, 2, 3, 4, 5]);
+    assert!(!super::sideload::development(Console::TopEmu));
+}
+
+#[test]
+#[ignore = "runs about one emulated second"]
+fn the_topemu_boot_rom_starts_a_cartridge() {
+    // Stores SR, SSP and the vector at $100, then a marker. All bytes authored
+    // for this test. The header asks for a 32-bit bus and a short start.
+    let code = [
+        0x23, 0xc8, 0x00, 0x10, 0x00, 0x00, // MOVE.L A0,$100000
+        0x40, 0xf9, 0x00, 0x10, 0x00, 0x04, // MOVE.W SR,$100004
+        0x23, 0xcf, 0x00, 0x10, 0x00, 0x08, // MOVE.L SP,$100008
+        0x33, 0xfc, 0x58, 0x07, 0x00, 0x10, 0x00, 0x0c, // MOVE.W #$5807,$10000c
+        0x60, 0xfe,
+    ];
+    let mut image = vec![0xff; 0x10_0000];
+    image[0x400..0x404].fill(4);
+    image[0x404..0x408].copy_from_slice(&0x0080_2000_u32.to_be_bytes());
+    image[0x408..0x40c].copy_from_slice(&1_u32.to_be_bytes());
+    image[0x2000..0x2000 + code.len()].copy_from_slice(&code);
+
+    let mut firmware = firmware(Profile::default());
+    firmware.console = Image::new(&open_boot::image());
+    firmware.console_class = Console::TopEmu;
+    let cartridge = Cartridge::parse(&image, CartridgeFormat::J64).unwrap();
+    let mut system = System::jag_power_on(firmware, Some(cartridge), 0, NonZeroU64::MIN).unwrap();
+    assert!(system.jag_uses_open_boot());
+    let second = 26_590_906 * system.jag_timebase().system_period().get();
+    run(&mut system, &mut Play, second);
+
+    let result = &system.jag_dram()[0x10_0000..0x10_000e];
+    assert_eq!(result[..4], 0x0080_2000_u32.to_be_bytes());
+    assert_eq!(result[4..6], [0x20, 0x00]);
+    assert_eq!(result[8..12], 0x4000_u32.to_be_bytes());
+    assert_eq!(result[12..], [0x58, 0x07]);
 }
 
 #[test]

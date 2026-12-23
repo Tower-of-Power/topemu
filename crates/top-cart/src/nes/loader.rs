@@ -1595,6 +1595,7 @@ fn tier2_legacy_memory(
         (73, _) if legacy => split_memory(8 * KIB, battery),
         (74 | 192, _) if legacy => split_memory(8 * KIB, battery),
         (195, _) if legacy => split_memory(8 * KIB, battery),
+        (176, _) if legacy => split_memory(8 * KIB, battery),
         (199, _) if legacy => split_memory(32 * KIB, battery),
         (224 | 268, _) if legacy => split_memory(8 * KIB, battery),
         (210, 1) if legacy => split_memory(2 * KIB, battery),

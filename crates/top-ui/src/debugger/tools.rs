@@ -1716,10 +1716,7 @@ impl Tools {
                 self.lynx_buffers.show(ui, views);
                 None
             }
-            (Panel::LynxMikey, Data::LynxMikey(view)) => {
-                lynx_mikey::show(ui, view.as_deref());
-                None
-            }
+            (Panel::LynxMikey, Data::LynxMikey(view)) => lynx_mikey::show(ui, view.as_deref()),
             (Panel::LynxScb, Data::LynxScb { on, launches }) => {
                 lynx_scb::show(ui, *on, launches.as_deref())
             }
