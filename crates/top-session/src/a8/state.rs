@@ -90,6 +90,7 @@ impl A8Session {
         self.system
             .load(&mut checkpoint.slot)
             .map_err(positional_error)?;
+        self.staging.memory.freezes.clear();
         self.after_restore();
         self.capture.clone_from(&checkpoint.capture);
         self.staging.partial = checkpoint.partial;
@@ -171,6 +172,7 @@ impl A8Session {
             .a8_load_file(bytes, &mut scratch, &mut directory)
             .map_err(file_error)?;
         self.integrity_gate.record_load_report(report);
+        self.staging.memory.freezes.clear();
         self.after_restore();
         self.staging.rewind.clear();
         self.remember_rewind();
@@ -277,6 +279,7 @@ impl A8Session {
     fn clear_output(&mut self) {
         let cut = self.cut();
         self.staging.partial = None;
+        self.staging.memory.timeline_changed();
         if let Some(inspect) = &mut self.staging.inspect {
             inspect.invalidate_history();
             inspect.obs.clear_history(cut);

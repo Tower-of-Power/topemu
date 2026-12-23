@@ -35,6 +35,8 @@ use crate::{
     system::stopped,
 };
 
+mod rewind;
+
 pub use crate::gb_pair::GB_AUDIO_FOCUS_KEY;
 pub const GB_QUAD_CABLE_KEYS: [&str; 4] = [
     "gb.link.dmg07.cable.a",
@@ -134,6 +136,7 @@ pub struct GbQuadSession {
     saves_detached: bool,
     unconfirmed_timeline: bool,
     movie: Option<GbQuadMovie>,
+    rewind: Option<crate::rewind::Ring>,
 }
 
 impl GbQuadSession {
@@ -183,6 +186,7 @@ impl GbQuadSession {
             saves_detached: false,
             unconfirmed_timeline: false,
             movie: None,
+            rewind: None,
         };
         session.refresh_presentation();
         session
@@ -438,11 +442,10 @@ impl GbQuadSession {
         self.system
             .gb_quad_decode(bytes, &mut self.scratch)
             .map_err(state_error)?;
-        self.captured_audio.frames.clear();
-        self.capture_phase = None;
-        self.audio = Samples::default();
-        self.field = None;
-        self.unconfirmed_timeline = false;
+        if let Some(ring) = &mut self.rewind {
+            ring.clear();
+        }
+        self.restored();
         for seat in GbQuadSeat::ALL {
             self.writers[seat as usize].ignored_generation = self
                 .system
@@ -453,8 +456,17 @@ impl GbQuadSession {
             self.saves_detached = true;
             self.movie = None;
         }
-        self.refresh_presentation();
         Ok(())
+    }
+
+    /// Drop the output of the replaced timeline and show the restored cut.
+    fn restored(&mut self) {
+        self.captured_audio.frames.clear();
+        self.capture_phase = None;
+        self.audio = Samples::default();
+        self.field = None;
+        self.unconfirmed_timeline = false;
+        self.refresh_presentation();
     }
 
     /// Begin recording admissions at the current cut.

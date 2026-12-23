@@ -831,6 +831,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.library_meta.ran_as(&running.source, system);
         }
         self.game = Some(running);
+        self.read_watch_list();
         if tdo {
             let _systems = trace.step("update_library_systems");
             self.update_library_systems();
@@ -1109,6 +1110,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.stop_recording();
         self.performance = None;
         self.show_debugger = false;
+        self.keep_watch_list();
         self.vdp_viewers.close_all();
         self.events = top_ui::events::Viewer::default();
         self.debugger = Debugger::default();

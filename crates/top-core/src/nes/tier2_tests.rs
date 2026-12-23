@@ -3807,12 +3807,151 @@ fn waixing_boards_legacy_memory() {
     }
 }
 
-/// 1 KiB CHR page behind a pattern-table address.
 fn chr_page(cart: &NesBoard, addr: u16) -> Option<u16> {
     let NesBoard::Tier2(board) = cart else {
-        panic!("AA6023 boards are tier-2 boards");
+        panic!("MMC3 boards are tier-2 boards");
     };
     board.mapped_chr_page(addr)
+}
+
+board_case!(
+    mapper_121_kasheng_a9713_protection_and_outer_bank,
+    (121, 0, 32, 64, 0, 0),
+    |cart| {
+        mmc3_banks(cart, [2, 4, 6, 7, 8, 9, 5, 6]);
+        assert_prg_pages(cart, [5, 6, 30, 31]);
+        for (index, value) in (0..).zip([0x83, 0x83, 0x42, 0x00]) {
+            write(cart, 0x5000, index);
+            assert_eq!(cart.peek_cpu(0x5fff, 0), CpuReadResult::Driven(value));
+        }
+        // Data bits 0-5 arrive in reverse order: $28 is bank 5.
+        write(cart, 0x8003, 0x26);
+        write(cart, 0x8001, 0x28);
+        assert_prg(cart, 0xe001, 5);
+        write(cart, 0x8003, 0x28);
+        write(cart, 0x8001, 0x30);
+        assert_prg(cart, 0xc001, 3);
+        write(cart, 0x8003, 0x2a);
+        write(cart, 0x8001, 0x04);
+        assert_prg(cart, 0xa001, 8);
+        assert_prg(cart, 0xe001, 5);
+        write(cart, 0x8003, 0x2f);
+        assert_prg(cart, 0xa001, 8);
+        write(cart, 0x8003, 0x3c);
+        assert_prg(cart, 0xe001, 8);
+        // A value of zero changes nothing at index $2C.
+        write(cart, 0x8001, 0);
+        write(cart, 0x8003, 0x2c);
+        assert_prg(cart, 0xe001, 8);
+        write(cart, 0x8003, 0);
+        mmc3_banks(cart, [2, 4, 6, 7, 8, 9, 5, 6]);
+        assert_prg_pages(cart, [5, 6, 30, 31]);
+        write(cart, 0x5180, 0x80);
+        assert_prg_pages(cart, [37, 38, 62, 63]);
+        assert_eq!(chr_page(cart, 0), Some(258));
+        assert_eq!(chr_page(cart, 0x1000), Some(262));
+        write(cart, 0x5200, 0);
+        assert_prg_pages(cart, [37, 38, 62, 63]);
+    }
+);
+
+board_case!(
+    mapper_121_kasheng_a9711_chr_a18_is_ppu_a12,
+    (121, 0, 16, 64, 0, 0),
+    |cart| {
+        mmc3_banks(cart, [2, 4, 6, 7, 8, 9, 5, 6]);
+        write(cart, 0x5180, 0x80);
+        assert_prg_pages(cart, [5, 6, 30, 31]);
+        assert_eq!(chr_page(cart, 0), Some(2));
+        assert_eq!(chr_page(cart, 0x1000), Some(262));
+        write(cart, 0x8000, 0x80);
+        assert_eq!(chr_page(cart, 0), Some(6));
+        assert_eq!(chr_page(cart, 0x1000), Some(258));
+    }
+);
+
+board_case!(
+    mapper_195_chr_rom_write_moves_the_ram_window,
+    (195, 0, 32, 32, 0x70, 7),
+    |cart| {
+        let mut ciram = CIRAM;
+        // Power-on: banks $28-$2B are RAM.
+        mmc3_banks(cart, [0, 0x82, 0x28, 0x29, 0x4c, 0xca, 1, 2]);
+        cart.write_ppu(0x1000, 0xd0, &mut ciram, 0);
+        cart.write_ppu(0x1400, 0xd1, &mut ciram, 0);
+        assert_eq!(cart.peek_ppu(0x1000, &ciram), 0xd0);
+        assert_eq!(cart.peek_ppu(0x1400, &ciram), 0xd1);
+        assert_eq!(cart.peek_ppu(0, &ciram), 0);
+        // A write to bank $82 moves the window to $00-$03, the same RAM pages.
+        cart.write_ppu(0x0800, 0xee, &mut ciram, 0);
+        assert_eq!(cart.peek_ppu(0x0800, &ciram), 0x82);
+        assert_eq!(cart.peek_ppu(0x1000, &ciram), 0x28);
+        assert_eq!(cart.peek_ppu(0, &ciram), 0xd0);
+        assert_eq!(cart.peek_ppu(0x400, &ciram), 0xd1);
+        // A write to bank $CA disconnects the RAM.
+        cart.write_ppu(0x1c00, 0xee, &mut ciram, 0);
+        assert_eq!(cart.peek_ppu(0, &ciram), 0);
+        assert_eq!(cart.peek_ppu(0x1800, &ciram), 0x4c);
+        // Bank $88 selects $4C-$4F, the upper 4 KiB of the RAM.
+        mmc3_banks(cart, [0, 0x82, 0x28, 0x88, 0x4c, 0xca, 1, 2]);
+        cart.write_ppu(0x1400, 0xee, &mut ciram, 0);
+        cart.write_ppu(0x1800, 0xd4, &mut ciram, 0);
+        assert_eq!(cart.peek_ppu(0x1800, &ciram), 0xd4);
+        assert_eq!(cart.peek_ppu(0x1000, &ciram), 0x28);
+    }
+);
+
+board_case!(
+    mapper_199_large_prg_and_work_ram_below_6000,
+    (199, 0, 64, 0, 0x90, 7),
+    |cart| {
+        mmc3_banks(cart, [9, 9, 9, 9, 9, 9, 0x45, 0x7a]);
+        assert_prg_pages(cart, [0x45, 0x7a, 0x7e, 0x7f]);
+        write(cart, 0x8000, 0x46);
+        assert_prg_pages(cart, [0x7e, 0x7a, 0x45, 0x7f]);
+        write(cart, 0x8001, 5);
+        assert_prg_pages(cart, [0x7e, 0x7a, 5, 0x7f]);
+        // The CHR registers do not bank the RAM.
+        let mut ciram = CIRAM;
+        for (slot, value) in (0u16..8).zip(0xc0..) {
+            cart.write_ppu(slot * 0x400, value, &mut ciram, 0);
+        }
+        for (slot, value) in (0u16..8).zip(0xc0..) {
+            assert_eq!(cart.peek_ppu(slot * 0x400, &ciram), value);
+        }
+        for (addr, value) in [(0x5000, 1), (0x6000, 2), (0x7000, 3)] {
+            write(cart, addr, value);
+        }
+        for (addr, value) in [(0x5000, 1), (0x6000, 2), (0x7000, 3)] {
+            assert_eq!(cart.peek_cpu(addr, 0), CpuReadResult::Driven(value));
+        }
+        assert_eq!(cart.peek_cpu(0x4fff, 0), CpuReadResult::OpenBus);
+    }
+);
+
+#[test]
+fn waixing_mmc3_boards_legacy_memory() {
+    for (mapper, chr_8k, bytes) in [(195, 32, 0x2000), (199, 0, 0x8000)] {
+        let mut rom = Image {
+            mapper,
+            submapper: 0,
+            prg_16k: 32,
+            chr_8k,
+            prg_memory: 0x70,
+            chr_ram: 0,
+        }
+        .bytes();
+        // An iNES 1.0 header states neither RAM size.
+        rom[7] &= !8;
+        rom[8..16].fill(0);
+        let sys = boot(&rom);
+        let NesBoard::Tier2(board) = &sys.machine().cart else {
+            panic!("mapper {mapper} is a tier-2 board");
+        };
+        assert_eq!(board.chr_ram_block().unwrap().len(), 0x2000);
+        assert_eq!(board.prg_ram_len(), bytes);
+        assert!(board.battery());
+    }
 }
 
 board_case!(
