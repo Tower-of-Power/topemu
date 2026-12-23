@@ -10,7 +10,7 @@ impact_note: affects disc and side changes
 
 - System — `pce`
 - Impact — low
-- Source keys and contract — [pac-ld](../../crates/top-core/src/pce/ld.rs) quirk 11
+- Source keys and contract — [pac-ld](../../crates/top-pce/src/ld.rs) quirk 11
 
 ## Question
 

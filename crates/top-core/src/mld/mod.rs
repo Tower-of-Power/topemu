@@ -28,7 +28,7 @@
 //! ```
 //!
 //! Connectors: the PAC slot is `CdBoard` plus `Option<Bridge>` in `mcd`; the
-//! disc tray is `LdSide`. The PC Engine's NEC PAC (`pce::ld`) uses
+//! disc tray is `LdSide`. The PC Engine's NEC PAC (`top_pce::ld`) uses
 //! `top-laseractive` directly.
 mod output;
 

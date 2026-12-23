@@ -3919,12 +3919,15 @@ dependencies = [
 name = "top-pce"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
  "top-audio",
  "top-bus",
  "top-cart",
+ "top-disc",
  "top-huc6270",
  "top-huc6280",
  "top-hucpsg",
+ "top-laseractive",
  "top-state",
  "top-time",
 ]

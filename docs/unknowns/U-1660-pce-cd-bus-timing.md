@@ -4,7 +4,7 @@ component: "CD bus"
 question: "Which CD port mirrors, reset levels and SEL/re-SEL timings are visible on the original dock, Super add-on and Duo?"
 impact: high
 impact_note: "command selection and reset recovery."
-filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493)"
+filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-pce/src/cd.rs) (#493)"
 ---
 # U-1660: CD interface decode, reset pins and phase timing
 
@@ -18,7 +18,7 @@ Firmware wait loops and an interrupted READ can distinguish a new selection, a h
 
 ## What the references say
 
-Mesen2 uses exact addresses and delayed phase events including the eight-byte READ interruption response. Mednafen decodes the low nibble widely and selects from Bus Free immediately. Both are single-source timing models for the disputed paths. The revisions and source locations are listed in the [CD interface specification](../../crates/top-core/src/pce/cd.rs).
+Mesen2 uses exact addresses and delayed phase events including the eight-byte READ interruption response. Mednafen decodes the low nibble widely and selects from Bus Free immediately. Both are single-source timing models for the disputed paths. The revisions and source locations are listed in the [CD interface specification](../../crates/top-pce/src/cd.rs).
 
 ## How it could be settled
 

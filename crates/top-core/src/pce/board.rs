@@ -495,7 +495,8 @@ use crate::{MachineOwner, Resource, ResourceTable, System};
 use top_bus::arbitration::DmaChannel;
 
 pub use top_pce::PceError;
-pub(super) use top_pce::input::QUEUE;
+use top_pce::clock::live_cut;
+pub(super) use top_pce::{clock::MASTER, input::QUEUE};
 
 crate::register_masters!(PceMaster { Cpu, Video, Cd });
 
@@ -511,7 +512,6 @@ pub(super) const PATH: [u8; 4] = *b"PCE0";
 pub(super) const WRAM: MemId = MemId { path: PATH, key: 1 };
 pub(super) const POLICY: &[u8] =
     b"PCE CORE1 synthetic; master lattice; tie order 1; VCE tap 1; mixer 1";
-pub(super) const MASTER: NonZeroU64 = NonZeroU64::new(Grid::MASTER).unwrap();
 pub(super) static TABLE: ResourceTable = ResourceTable::exact::<
     { PceMaster::COUNT },
     { Resource::Global as usize + 1 },
@@ -563,7 +563,7 @@ impl PceSaveStore {
     #[must_use]
     pub const fn byte_len(self) -> usize {
         match self {
-            Self::Bram => cd::board::BRAM_LEN,
+            Self::Bram => cd::BRAM_LEN,
             Self::TennokoeBank => mapper::PAGE,
             Self::MemoryBase => super::input::memory_base::LEN,
         }
@@ -1142,10 +1142,7 @@ impl Machine {
     }
 
     pub(super) fn live_cut(tick: u64) -> bool {
-        tick < Grid::HORIZON
-            && Grid::align(tick, MASTER, 0).is_some()
-            && Grid::align(tick, NonZeroU64::new(Grid::FIELD).unwrap(), 0).is_some()
-            && Grid::align(tick.max(Grid::PCM), NonZeroU64::new(Grid::PCM).unwrap(), 0).is_some()
+        live_cut(tick)
     }
 
     pub(super) fn reference_bounds(from: Time, to: Time) -> Option<(u64, u64)> {

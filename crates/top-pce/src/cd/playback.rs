@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! CD-DA, directory and subcode position, specified in CD notes 4–6.
 
+use top_disc::{CdMedia, Frame};
 use top_state::Pod;
 use top_time::PceTimebase as Grid;
 
 use super::transport::service_edge;
-use crate::{CdMedia, Frame};
 
 pub(super) const BIAS: u32 = 150;
 const FRAMES: u16 = 588;
@@ -22,7 +22,7 @@ pub enum PlayState {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
-pub(in crate::pce) struct AudioState {
+pub struct AudioState {
     #[id(1)]
     next_pair: u64,
     #[id(2)]
