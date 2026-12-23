@@ -16,8 +16,6 @@ use crate::WriteAck;
 
 const SRAM_BYTE: usize = 0x100;
 const TEST_VALUE: u8 = 0x5a;
-/// Blank lines before the reference line, from the first PAL list row (8).
-const PAL_LEAD: u32 = 11;
 
 fn fixture_firmware(marker: u8) -> TdoFirmware {
     // Poll CLIO VCNT.F0 until the odd field, then write one SlowBus word.
@@ -836,7 +834,7 @@ fn portfolio_swi_and_guest_faults_share_retained_execution() {
 fn reference_line_firmware(pal: bool, lead: u32, rows: u32) -> TdoFirmware {
     const BITMAP: u32 = 1 << 21;
     let program = [
-        0xe28f_8030_u32, // adr r8, consts
+        0xe28f_803c_u32, // adr r8, consts
         0xe8b8_00cf,     // ldmia r8!, {r0-r3, r6, r7}
         0xe480_2004,     // fill: str r2, [r0], #4
         0xe150_0001,     // cmp r0, r1
@@ -847,6 +845,9 @@ fn reference_line_firmware(pal: bool, lead: u32, rows: u32) -> TdoFirmware {
         0xe484_2004,     // str r2, [r4], #4
         0xe255_5001,     // subs r5, r5, #1
         0x1aff_fffb,     // bne copy
+        0xe3a0_1634,     // mov r1, #0x03400000
+        0xe3a0_2020,     // mov r2, #32
+        0xe581_2080,     // str r2, [r1, #0x80] ; HDELAY
         0xe586_3580,     // str r3, [r6, #0x580]
         0xe586_7008,     // str r7, [r6, #8]
         0xeaff_fffe,     // b .
@@ -877,9 +878,9 @@ fn reference_line_firmware(pal: bool, lead: u32, rows: u32) -> TdoFirmware {
 
 #[test]
 fn the_picture_is_the_active_area_without_the_reference_line() {
-    for (profile, lead, [width, height]) in [
-        (TdoProfile::Fz1Usa, 13, [640_u16, 240_u16]),
-        (TdoProfile::Fz10EuropeAnvil, PAL_LEAD, [768, 288]),
+    for (profile, [width, height]) in [
+        (TdoProfile::Fz1Usa, [640_u16, 240_u16]),
+        (TdoProfile::Fz10EuropeAnvil, [768, 288]),
     ] {
         let pal = profile == TdoProfile::Fz10EuropeAnvil;
         // One line short at each end shows that the window has no slack.
@@ -887,7 +888,7 @@ fn the_picture_is_the_active_area_without_the_reference_line() {
             let rows = u32::from(height) - 2 * short;
             let mut session = TdoSession::boot(
                 TdoConfig::stock(profile),
-                reference_line_firmware(pal, lead + short, rows),
+                reference_line_firmware(pal, 13 + short, rows),
                 None,
                 NonZeroU64::MIN,
                 None,
@@ -912,14 +913,10 @@ fn the_picture_is_the_active_area_without_the_reference_line() {
                 }
             }
             let gun = session.gun_geometry().unwrap();
-            let (top, beam) = if pal {
-                (24, [384, 264])
-            } else {
-                (0, [320, 240])
-            };
+            let [left, top] = if pal { [94, 25] } else { [0, 0] };
             assert_eq!(gun.source, [u32::from(width), u32::from(height)]);
-            assert_eq!(gun.active, [0, top, u32::from(width), u32::from(beam[1])]);
-            assert_eq!(gun.beam, beam);
+            assert_eq!(gun.active, [left, top, 640, 240]);
+            assert_eq!(gun.beam, [320, 240]);
             let info = session.av_info();
             assert_eq!([info.max_width, info.max_height], [768, 288]);
         }

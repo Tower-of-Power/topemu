@@ -8,8 +8,8 @@
 //!
 //! ```text
 //!        Rows (VCNT, inclusive)  Dots (HCNT, inclusive)  Raster
-//! NTSC   21..=260 (240)          120..=759 (640)         780 x 263
-//! PAL    22..=309 (288)          144..=911 (768)         944 x 313
+//! NTSC   21..=260 (240)          140..=779 (640)         780 x 263
+//! PAL    24..=311 (288)          176..=943 (768)         944 x 313
 //! ```
 //!
 //! Both fields of a frame show the same rows. The window keeps the 4:3
@@ -19,11 +19,18 @@
 //! - **Rows, NTSC** (`high`). The vendor counts active lines 22 through 261
 //!   from 1 (`top-madam` \[2], quirk 18), which is 21 through 260 of the
 //!   modeled `VCNT` (`top-clio`, quirk 11). Opera shows the same rows.
-//! - **Rows, PAL** (`medium`). 288 lines, first row as in Opera's 384-pixel
-//!   region (`libopera/opera_region.c:16-19`). Not confirmed by a board
-//!   trace, see U-1043.
-//! - **Dots** (`medium`). The modeled active start with `HDELAY` 0 and the
-//!   widest line of each standard (`top-clio`, quirk 11). See U-1043.
+//! - **Rows, PAL** (`medium`). The last 288 rows that the display list can
+//!   drive (`top-clio`, quirk 11). On the FZ-10 European firmware a 240-line
+//!   disc shows its picture on rows 49 through 288, so this window centers it
+//!   within a row. Opera starts at row 21 or 22
+//!   (`libopera/opera_region.c:16-19`). No board trace settles it, see U-1043.
+//! - **Dots** (`medium`). The last dots of the line, as wide as the widest
+//!   mode. The modeled start is `120 + HDELAY` (NTSC) or `144 + HDELAY`
+//!   (PAL), limited so that the picture ends inside the line (`top-clio`,
+//!   quirk 11). The boot screens of the US and Japanese FZ-1 and one disc on each
+//!   start at dot 140, which is that limit. A 320-pixel picture on PAL starts
+//!   at dot 270 and keeps a border on each side. A smaller NTSC `HDELAY` would
+//!   lose dots on the left. Physical apertures stay open in U-1043.
 //! - **The line above the picture** (`high`). Portfolio's display list turns
 //!   the bitmap on for one line in the vertical interval, the vendor's line
 //!   19, for the vertical reference signal (`top-clio`, quirk 11). The
@@ -111,28 +118,22 @@ impl TdoPresentation {
 
 impl super::TdoSession {
     /// The SDK turns the gun counter into framebuffer columns and rows
-    /// (`top-core` `tdo/pbus.rs` §6), so the beam grid follows the picture at
-    /// two dots per column. The PBUS device still validates the hit time.
-    ///
-    /// The PAL constants put row 0 on raster 46 (58995 / 1279.6), which is
-    /// where a 240-line picture centred in 288 lines starts. The rows above it
-    /// have no counter value. Raster phase stays open in U-1072.
+    /// (`top-core` `tdo/pbus.rs` §6), so the beam grid is the 320 x 240
+    /// picture. On PAL that picture starts at raster 49 and dot 270 (module
+    /// header). The PBUS device still validates the hit time, and the counter
+    /// phase stays open in U-1072.
     #[must_use]
     pub fn gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
         let frame = self.retained_picture()?;
-        let top = if self.video_standard() == VideoStandard::Pal {
-            24
+        let [left, top] = if self.video_standard() == VideoStandard::Pal {
+            [94, 25]
         } else {
-            0
+            [0, 0]
         };
-        let rows = frame.height.checked_sub(top)?;
         Some(top_host_api::GunGeometry {
             source: [frame.width, frame.height],
-            active: [0, top, frame.width, rows],
-            beam: [
-                u16::try_from(frame.width / 2).ok()?,
-                u16::try_from(rows).ok()?,
-            ],
+            active: [left, top, 640, 240],
+            beam: [320, 240],
         })
     }
 }
@@ -148,9 +149,9 @@ struct Window {
 impl Window {
     const fn new(standard: VideoStandard) -> Self {
         let (x, y, width, height) = if matches!(standard, VideoStandard::Pal) {
-            (144, 22, 768, 288)
+            (176, 24, 768, 288)
         } else {
-            (120, 21, 640, 240)
+            (140, 21, 640, 240)
         };
         Self {
             x,
