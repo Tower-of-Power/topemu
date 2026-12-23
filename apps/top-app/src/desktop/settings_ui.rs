@@ -832,12 +832,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         options.insert(other.to_owned(), value.to_owned());
     }
 
-    #[allow(clippy::too_many_lines)] // Keep each settings change with its persistence and runtime effects.
     /// The game whose settings are open, if it is a Mega Drive family one.
     pub(super) fn shown_console(&self) -> Option<&launch::GameConsole> {
         self.consoles.get(self.settings_window.game()?)
     }
 
+    #[allow(clippy::too_many_lines)] // Keep each settings change with its persistence and runtime effects.
     pub(super) fn apply(&mut self, mut change: SettingsChange) -> io::Result<()> {
         if MACHINE_KEYS.contains(&change.key.as_str())
             && let Some(console) = change.game.as_ref().and_then(|key| self.consoles.get(key))
