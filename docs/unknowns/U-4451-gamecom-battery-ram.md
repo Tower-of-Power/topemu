@@ -1,0 +1,16 @@
+---
+system: gamecom
+component: "Console save memory"
+question: "How large is the battery-backed RAM of the Game.com, where is it mapped, and does the Pocket Pro have it?"
+impact: medium
+impact_note: "scores and built-in application data"
+filed_from: "[Game.com board](../../crates/top-gamecom/src/lib.rs)"
+---
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-4451 — Battery RAM size and mapping
+
+- **Question** — How large is the battery-backed RAM of the Game.com, where is it mapped, and does the Pocket Pro have it?
+- **Why it matters** — Scores, the phone book and the calendar are lost without it.
+- **What the references say** — Community sources say the console keeps its data with a lithium cell. A third-party summary of an emulator driver calls `E000h..FFFFh` extended RAM and I/O. Size, exact range and the Pocket Pro case are not stated.
+- **How it could be settled** — A research read of the reference emulator, then a board inspection.
+- **Current implementation choice** — Not modelled. `map::Region::Extended` names the range.

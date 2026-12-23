@@ -1039,7 +1039,21 @@ fn field_stop(rule_id: RuleId, cut: Time) -> DebugStop {
     }
 }
 
+impl top_host_api::LynxProbeExt for LynxSession {
+    fn lynx_mikey_view(&self) -> Result<LynxMikeyView, DebugError> {
+        self.lynx_mikey_panels()
+    }
+}
+
 impl Probe for LynxSession {
+    fn lynx_ext(&self) -> Option<&dyn top_host_api::LynxProbeExt> {
+        Some(self)
+    }
+
+    fn lynx_ext_mut(&mut self) -> Option<&mut dyn top_host_api::LynxProbeExt> {
+        Some(self)
+    }
+
     fn evaluate_address(&self, space: AddressSpace, text: &str) -> Result<u64, DebugError> {
         self.allow_mutation()?;
         lynx_cpu::evaluate_address(&self.system, &self.symbols, space, text)
