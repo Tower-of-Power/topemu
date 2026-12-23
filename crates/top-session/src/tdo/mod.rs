@@ -24,11 +24,12 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AddressSpace, AvInfo, ControlError, CoreInfo, CoreSession, DebugError, EnhancementClass,
-    EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport,
-    LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef,
-    OptionSet, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
-    StateContext, StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
+    AddressSpace, AvInfo, ControlError, CoreInfo, CoreSession, DebugError, DebugStop,
+    EnhancementClass, EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent, HostEventKind,
+    IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap, OptionCategory,
+    OptionDef, OptionSet, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome,
+    SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken, StopReason, Time,
+    VideoOut,
 };
 
 use crate::{
@@ -448,7 +449,7 @@ impl TdoSession {
             return Err(StateError::Invalid);
         }
         if target != self.cut() {
-            self.debug.state.forget_cut();
+            self.debug.moved();
             self.open_capture();
             self.advance(target, !self.private, false)?;
         }
@@ -667,14 +668,14 @@ impl TdoSession {
         self.cadence = None;
     }
 
-    fn stopped(&self, field_target: Time, stops: &[Stop]) -> RunOutcome {
+    fn stopped(&self, field_target: Time, stops: Vec<DebugStop>) -> RunOutcome {
         RunOutcome::Stopped(StopReason {
             cut: self.cut(),
-            stops: self.debug_stops(stops),
             device_errors: Vec::new(),
             step_pending: self.debug.state.step_pending(),
             field_target,
             field_finalized: !stops.is_empty() && self.cut() == field_target,
+            stops,
         })
     }
 }
@@ -784,7 +785,7 @@ impl CoreSession for TdoSession {
             || (self.integrity_mode() && ctl.phase != ExecutionPhase::Retained)
             || (self.recording.is_some() && ctl.phase != ExecutionPhase::Retained)
         {
-            return self.stopped(target, &[]);
+            return self.stopped(target, Vec::new());
         }
 
         // Any advancement on a caller's private timeline stays private until a
@@ -794,15 +795,21 @@ impl CoreSession for TdoSession {
         let show = ctl.video;
         // Only the retained timeline can stop. Anything else moves the machine
         // away from the cut that the debugger knows.
-        let debug = ctl.phase == ExecutionPhase::Retained && self.debug.active();
+        let debug = ctl.phase == ExecutionPhase::Retained
+            && self.debug.active()
+            && self.admit_debug().is_ok();
         if !debug {
             self.debug.state.forget_cut();
         }
         let Ok(stops) = self.finish_field(show, confirmed, debug) else {
-            return self.stopped(target, &[]);
+            return self.stopped(target, Vec::new());
         };
+        let mut stops = self.debug_stops(&stops);
         if self.cut() != target {
-            return self.stopped(target, &stops);
+            return self.stopped(target, stops);
+        }
+        if debug {
+            stops.extend(self.step_limit());
         }
         let disposition = if confirmed {
             TdoFrameDisposition::Confirmed
@@ -820,7 +827,7 @@ impl CoreSession for TdoSession {
             .filter(|_| show && confirmed && stops.is_empty())
         {
             let Ok(rendered) = self.predict(depth) else {
-                return self.stopped(target, &[]);
+                return self.stopped(target, Vec::new());
             };
             predicted = rendered;
         }
@@ -837,7 +844,7 @@ impl CoreSession for TdoSession {
         if stops.is_empty() {
             RunOutcome::FrameDone
         } else {
-            self.stopped(target, &stops)
+            self.stopped(target, stops)
         }
     }
 

@@ -116,6 +116,7 @@ fn a_breakpoint_stops_inside_the_field_and_changes_nothing_it_shows() {
     let rows = debugged.listing(ARM60, ROM + 0x64, 2).unwrap();
     assert_eq!(rows[1].pc, IDLE);
     assert!(rows[0].text.starts_with("str"), "{}", rows[0].text);
+    assert_eq!((rows[0].target, rows[1].target), (None, Some(IDLE)));
 
     // The rest of the field, and the next one.
     for _ in 0..2 {
@@ -219,6 +220,36 @@ fn steps_go_one_instruction_or_to_an_address() {
 }
 
 #[test]
+fn a_step_that_does_not_arrive_ends_at_the_field_limit() {
+    let mut session = boot_program();
+    // The program never goes back to its start, and never starts the DSPP.
+    for unit in [
+        StepUnit::RunTo {
+            master: ARM60,
+            pc: ROM + 0x40,
+        },
+        StepUnit::Instruction { master: DSPP },
+    ] {
+        run(&mut session, ExecutionPhase::Retained);
+        let id = session.step(unit).unwrap();
+        session.debug.step.as_mut().unwrap().remaining = 2;
+        run(&mut session, ExecutionPhase::Retained);
+        let mut audio = Output::default();
+        let RunOutcome::Stopped(reason) = field(&mut session, &mut audio) else {
+            panic!("the step did not end")
+        };
+        assert!(reason.field_finalized && !reason.step_pending);
+        assert_eq!(reason.stops.len(), 1);
+        assert_eq!(reason.stops[0].rule_id, id);
+        assert_eq!(
+            reason.stops[0].detail,
+            StopDetail::StepLimit { unit, fields: 60 }
+        );
+        assert!(!session.armed() && !audio.pcm.is_empty());
+    }
+}
+
+#[test]
 fn the_trace_has_each_retained_instruction_once() {
     let config = TraceConfig {
         capture_registers: true,
@@ -301,7 +332,9 @@ fn edits_reach_the_machine_and_are_counted() {
     );
 
     // Byte offset 4 is program word 2.
-    session.edit_memory(DSPP_PROGRAM, 4, &[0x82, 0]).unwrap();
+    session
+        .edit_memory(DSPP_PROGRAM, 4, &[0x82, 0, 0x12, 0x34])
+        .unwrap();
     let row = session.listing(DSPP, 2, 1).unwrap().remove(0);
     assert_eq!((row.pc, row.bytes.as_slice()), (2, [0x82, 0].as_slice()));
     assert_eq!(row.text, "rts");
@@ -338,9 +371,14 @@ fn a_movie_refuses_edits_but_not_the_debugger() {
     let movie = Arc::new(session.finish_movie().unwrap());
 
     session.play_movie(movie).unwrap();
-    break_at(&mut session, IDLE);
+    let id = break_at(&mut session, IDLE);
     stop(&mut session);
     assert!(!session.movie_finished());
+    assert!(matches!(
+        session.edit_memory(DSPP_PROGRAM, 0, &[0x82, 0]),
+        Err(DebugError::RefusedBecause(_))
+    ));
+    session.clear_rule(id).unwrap();
     run(&mut session, ExecutionPhase::Retained);
     assert!(session.movie_finished());
 }

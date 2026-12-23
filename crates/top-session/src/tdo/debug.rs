@@ -11,7 +11,8 @@
 //! views are byte offsets into big-endian words, like every other memory view.
 //!
 //! A stop stands on an exclusive cut before the field ends. The session keeps
-//! the picture and sound so far and goes on from there.
+//! the picture and sound so far and goes on from there. A step that does not
+//! arrive ends after [`STEP_FIELDS`] fields.
 //!
 //! Not offered: the code and data log, and the last writer of an address.
 
@@ -30,7 +31,7 @@ use top_host_api::{
 use top_probe::tdo as decode;
 
 use super::TdoSession;
-use crate::debug::trace::TraceBuffer;
+use crate::debug::{STEP_FIELDS, trace::TraceBuffer};
 
 /// The ARM60, and its bus as a byte space.
 pub const ARM60: SourceId = SourceId(0x3344_0000);
@@ -73,11 +74,21 @@ const ARM_REGISTERS: [&str; 17] = [
 const DSPP_WORDS: u32 = 0x400;
 const DSPP_BYTES: u64 = 0x800;
 
+/// A step and the fields it can still run.
+pub(super) struct LiveStep {
+    id: RuleId,
+    unit: StepUnit,
+    source: SourceId,
+    pub(super) remaining: u8,
+}
+
 /// The debugger of a [`TdoSession`], idle until a rule, a step or the trace.
 pub(super) struct LiveDebug {
     pub(super) state: Box<DebugState>,
     rules: Vec<(RuleId, Rule)>,
     pub(super) trace: Option<TraceBuffer>,
+    /// The last step asked for. Stale once [`DebugState`] has none pending.
+    pub(super) step: Option<LiveStep>,
     epoch: u64,
     next_seq: u64,
 }
@@ -88,6 +99,7 @@ impl LiveDebug {
             state: Box::new(DebugState::new(false)),
             rules: Vec::new(),
             trace: None,
+            step: None,
             epoch: 0,
             next_seq: 0,
         }
@@ -262,6 +274,18 @@ fn compile(rule: &Rule) -> Result<MachineRule, DebugError> {
     }
 }
 
+/// The text of an instruction and the address it branches to.
+fn decoded(cpu: Cpu, pc: u32, bytes: &[u8]) -> Option<(String, Option<u32>)> {
+    match cpu {
+        Cpu::Arm => decode::arm(pc, bytes).map(|row| (row.text, row.target)),
+        Cpu::Dspp => {
+            let word = u16::from_be_bytes(bytes.get(..2)?.try_into().ok()?);
+            let row = decode::dspp(word);
+            Some((row.text, row.target.map(u32::from)))
+        }
+    }
+}
+
 fn stop_detail(stop: &Stop, source: SourceId) -> StopDetail {
     let event = stop.event;
     if let Some(step) = stop.step {
@@ -302,7 +326,7 @@ impl TdoSession {
     /// Whether this session lets a debugger in. Every debugger entry asks
     /// here, except a pause, so a machine that cannot be debugged (such as one
     /// that runs a fast profile, ADR-0026) is refused in this one place.
-    fn admit_debug(&self) -> Result<(), DebugError> {
+    pub(super) fn admit_debug(&self) -> Result<(), DebugError> {
         if self.integrity_mode() {
             return Err(DebugError::Refused);
         }
@@ -356,6 +380,34 @@ impl TdoSession {
             .collect()
     }
 
+    /// Count a finished field against a pending step. The step that used its
+    /// last one is cancelled, and the stop that says so comes back.
+    pub(super) fn step_limit(&mut self) -> Option<DebugStop> {
+        if !self.debug.state.step_pending() {
+            self.debug.step = None;
+        }
+        let step = self.debug.step.as_mut()?;
+        step.remaining = step.remaining.saturating_sub(1);
+        if step.remaining != 0 {
+            return None;
+        }
+        let step = self.debug.step.take()?;
+        self.debug.state.cancel_step();
+        Some(DebugStop {
+            source: step.source,
+            at: self.cut(),
+            occurrence: 0,
+            rule_id: step.id,
+            pending: false,
+            detail: StopDetail::StepLimit {
+                unit: step.unit,
+                fields: STEP_FIELDS,
+            },
+            location: self.location(step.source).ok(),
+            activity: None,
+        })
+    }
+
     fn peek_unit(&self, space: Space, address: u32) -> Result<u32, DebugError> {
         self.debug
             .state
@@ -388,15 +440,25 @@ impl TdoSession {
             return Err(DebugError::InvalidTarget);
         }
         let first = u16::try_from(offset / 2).map_err(|_| DebugError::InvalidTarget)?;
+        let mut changed = false;
+        let mut result = Ok(());
         for (word, pair) in (first..).zip(bytes.chunks_exact(2)) {
             let value = u16::from_be_bytes([pair[0], pair[1]]);
-            let changed = self
+            match self
                 .debug
                 .state
-                .write_dspp_program(&mut self.system, word, value);
-            self.edited(changed)?;
+                .write_dspp_program(&mut self.system, word, value)
+            {
+                Ok(new) => changed |= new,
+                Err(error) => {
+                    result = Err(map_error(&error));
+                    break;
+                }
+            }
         }
-        Ok(())
+        // One edit, however many words it has.
+        self.edited(Ok(changed))?;
+        result
     }
 }
 
@@ -489,10 +551,18 @@ impl Probe for TdoSession {
             }
             _ => return Err(DebugError::Unsupported),
         };
-        self.debug
+        let id = self
+            .debug
             .state
             .step(&self.system, cpu(master)?, step)
-            .map_err(|error| map_error(&error))
+            .map_err(|error| map_error(&error))?;
+        self.debug.step = Some(LiveStep {
+            id,
+            unit,
+            source: master,
+            remaining: STEP_FIELDS,
+        });
+        Ok(id)
     }
 
     fn pause(&mut self) -> Result<Time, DebugError> {
@@ -611,13 +681,13 @@ impl Probe for TdoSession {
                 Err(error) if lines.is_empty() => return Err(error),
                 Err(_) => break,
             };
-            let text = self.disassemble(master, pc, &bytes).unwrap_or_default();
+            let (text, target) = decoded(cpu, pc, &bytes).unwrap_or_default();
             lines.push(ListingLine {
                 pc,
                 bytes,
                 label: None,
                 text,
-                target: None,
+                target,
             });
             let Some(next) = pc.checked_add(step) else {
                 break;
@@ -628,13 +698,7 @@ impl Probe for TdoSession {
     }
 
     fn disassemble(&self, master: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {
-        match cpu(master).ok()? {
-            Cpu::Arm => decode::arm(pc, bytes).map(|row| row.text),
-            Cpu::Dspp => {
-                let word = u16::from_be_bytes(bytes.get(..2)?.try_into().ok()?);
-                Some(decode::dspp(word).text)
-            }
-        }
+        decoded(cpu(master).ok()?, pc, bytes).map(|(text, _)| text)
     }
 
     fn last_writer(&self, _storage: AddressSpace, _offset: u64) -> Result<LastWriter, DebugError> {
