@@ -123,6 +123,16 @@ pub(crate) fn thumbnail(frame: FrameRef<'_>) -> Vec<u8> {
     rgb
 }
 
+/// Whether a 32X picture covers a whole field, so its cut can become a slot.
+///
+/// `complete` also requires the mux to have a qualified 32X source on every
+/// active row. A game can point a row past the end of the framebuffer page for
+/// as long as it likes (U-0055), or leave the qualified raster phase (U-0051).
+/// That withholds the digests. The machine state is still exact at the cut.
+fn whole_x32_field(info: &top_host_api::FieldInfo) -> bool {
+    info.complete || info.aligned
+}
+
 pub(crate) fn positional_error(error: top_state::StateError) -> StateError {
     match error {
         top_state::StateError::IncompatibleOption(option) => StateError::IncompatibleOption(option),
@@ -173,13 +183,13 @@ impl NativeSession<S32xCd> {
 
     fn slot_field(&self) -> Option<top_host_api::FieldInfo> {
         self.field_info
-            .filter(|i| i.complete && i.end == self.cut())
+            .filter(|i| whole_x32_field(i) && i.end == self.cut())
     }
 
-    /// Encode the completed field as a desktop slot, including its picture.
+    /// Encode a whole field as a desktop slot, including its picture.
     ///
     /// # Errors
-    /// Refuses a cut without a complete picture or a failed File encode.
+    /// Refuses a cut that does not end a whole field, or a failed File encode.
     pub fn save_slot(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
         let info = self.slot_field().ok_or(StateError::Invalid)?;
         let content = self.system.x32cd_identity().1;
@@ -1264,10 +1274,10 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
 
     fn slot_field(&self) -> Option<top_host_api::FieldInfo> {
         self.field_info
-            .filter(|i| !self.has_accelerator() && i.complete && i.end == self.cut())
+            .filter(|i| !self.has_accelerator() && whole_x32_field(i) && i.end == self.cut())
     }
 
-    /// Encode a user slot at the end of a complete field.
+    /// Encode a user slot at the end of a whole field.
     /// # Errors
     /// Refuses a missing field or a failed core encode.
     pub fn save_slot(&mut self, label: &str) -> Result<Vec<u8>, StateError> {

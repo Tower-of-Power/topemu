@@ -32,6 +32,8 @@ use crate::{
     native, settings,
 };
 
+pub(crate) use settings_key::{cartridge_key, neogeo_key, settings_key};
+
 pub(crate) mod a2600;
 pub(crate) mod a5200;
 pub(crate) mod a7800;
@@ -53,6 +55,7 @@ pub(crate) mod pcecd;
 pub(crate) mod pceld;
 pub(crate) mod pcfx;
 mod pcfx_symbols;
+mod settings_key;
 pub(crate) mod snes;
 mod source;
 pub(crate) mod tdo;
@@ -721,18 +724,6 @@ pub(crate) fn read(source: &Source) -> io::Result<(Vec<u8>, Source)> {
     source.read_library_payload()
 }
 
-/// The settings key of a cartridge file, or `None` for a disc image.
-pub(crate) fn cartridge_key(source: &Source) -> io::Result<Option<String>> {
-    if source.member.is_none()
-        && (mld::is_mmi(&source.path)
-            || pcfx::is_huexe(&source.path)
-            || disc_launch_path(source.game_path()))
-    {
-        return Ok(None);
-    }
-    read(source).map(|(bytes, _)| Some(game_key(&bytes)))
-}
-
 fn enhanced_psg(config: &Config, key: &str) -> bool {
     use top_host_api::{ENHANCED_PSG_KEY, EnhancedPsgOverride};
 
@@ -937,7 +928,7 @@ pub(crate) fn stage_game_traced(
         && source.member.is_none()
         && let Some(scan) = neogeo::scan_file(&source.path)
     {
-        let key = format!("neogeo-{}", scan.set);
+        let key = neogeo::settings_key(&scan);
         let resolution = top_content::FamilyResolution {
             family: Family::NeoGeo,
             conflicting_hints: false,

@@ -229,6 +229,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// Write "Launch started", and what took the time if it was slow.
     pub(super) fn log_launch_started(&self, trace: &Trace, path: &str) {
         self.log_launch(format_args!("Launch started: {path}"));
+        self.log_slow_launch(trace, path);
+    }
+
+    /// Write what took the time in a launch that was slow.
+    pub(super) fn log_slow_launch(&self, trace: &Trace, path: &str) {
         let Some(slow) = trace.launched() else {
             return;
         };

@@ -892,6 +892,11 @@ pub(crate) struct ScanInfo {
     pub publisher: Option<String>,
 }
 
+/// The key a set's settings and saves are stored under.
+pub(crate) fn settings_key(scan: &ScanInfo) -> String {
+    format!("neogeo-{}", scan.set)
+}
+
 /// Identify a Neo Geo cartridge file for the library scanner without reading member ROM bytes.
 pub(crate) fn scan_file(path: &Path) -> Option<ScanInfo> {
     let ext = path
