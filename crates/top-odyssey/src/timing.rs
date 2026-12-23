@@ -44,7 +44,7 @@ pub const fn nanoseconds(ns: u64) -> u64 {
 /// Time constant of a resistor and a capacitor, in reference ticks.
 ///
 /// The product must stay below 2^64 / [`TICKS_PER_SECOND`]; the parts of
-/// this console are far below it (11.7 kΩ and 220 µF is the largest pair).
+/// this console are far below it (33 kΩ and 220 µF is the largest pair).
 #[must_use]
 pub const fn rc_ticks(ohms: u64, microfarads: u64) -> u64 {
     ohms * microfarads * TICKS_PER_SECOND / 1_000_000

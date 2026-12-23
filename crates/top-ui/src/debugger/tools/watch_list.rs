@@ -2,7 +2,9 @@
 //! RAM watch: physical addresses and the values they hold now.
 //!
 //! A row names a storage, a byte offset and a format. Its value is read with
-//! [`Probe::peek`], which has no side effect, each time the panel is drawn. A
+//! [`Probe::peek`], which has no side effect, each time the panel is drawn. The
+//! application draws from a captured view, so [`WatchList::bytes`] tells the
+//! next capture what to read, and a new row has its value one capture later. A
 //! row also shows the value it held before its last change. A freeze goes
 //! through the debugger's freeze table, like one from a search result, and a
 //! new value through the debugger's memory edits.
@@ -11,7 +13,7 @@
 //! are separated by tabs: storage name, hexadecimal offset, width in bits,
 //! `big` or `little`, `unsigned` or `signed`, label. The label may be missing.
 //! The storage names are the ones the system shows, so a list belongs to the
-//! system that wrote it.
+//! system that wrote it. The application keeps this text for each game.
 
 use egui::{Button, ComboBox, TextEdit, Ui};
 use top_host_api::{
@@ -31,6 +33,8 @@ const MAX_IMPORT: usize = 16 * 1024;
 
 struct Watch {
     space: AddressSpace,
+    /// The storage name, which the text form needs without a probe.
+    name: &'static str,
     address: u64,
     format: MemorySearchFormat,
     label: String,
@@ -63,6 +67,10 @@ pub(super) struct WatchList {
     /// The text to import, and what the last import did.
     import: String,
     imported: Option<Imported>,
+    /// Kept text that waits for the first probe that is shown.
+    kept: Option<String>,
+    /// The text of the list as it was read back.
+    read: String,
 }
 
 impl Default for WatchList {
@@ -79,6 +87,8 @@ impl Default for WatchList {
             },
             import: String::new(),
             imported: None,
+            kept: None,
+            read: String::new(),
         }
     }
 }
@@ -217,6 +227,7 @@ impl WatchList {
     /// whether it was added.
     pub(super) fn add(
         &mut self,
+        probe: &dyn Probe,
         space: AddressSpace,
         address: u64,
         format: MemorySearchFormat,
@@ -231,6 +242,7 @@ impl WatchList {
         }
         self.rows.push(Watch {
             space,
+            name: storage(probe, space),
             address,
             format,
             label,
@@ -240,6 +252,14 @@ impl WatchList {
             entry: String::new(),
         });
         true
+    }
+
+    /// The storage, address and length of every row.
+    pub(super) fn bytes(&self) -> Vec<(AddressSpace, u64, usize)> {
+        self.rows
+            .iter()
+            .map(|row| (row.space, row.address, row.format.width.bytes()))
+            .collect()
     }
 
     /// Read every row where the machine stands.
@@ -256,14 +276,39 @@ impl WatchList {
     }
 
     /// The rows as text, in the order of the list.
-    fn export(&self, probe: &dyn Probe) -> String {
+    fn export(&self) -> String {
         self.rows
             .iter()
-            .map(|row| {
-                let name = storage(probe, row.space);
-                write_row(name, row.address, row.format, &row.label)
-            })
+            .map(|row| write_row(row.name, row.address, row.format, &row.label))
             .collect()
+    }
+
+    /// Replace the list by the one that was kept for this game. The rows are
+    /// read when the panel is next drawn, because the names need a probe.
+    pub(super) fn restore(&mut self, text: String) {
+        self.rows.clear();
+        self.imported = None;
+        self.kept = Some(text);
+        self.read.clear();
+    }
+
+    /// The text to keep, if the user changed the list since it was restored.
+    pub(super) fn changed(&self) -> Option<String> {
+        // Text that no panel has read yet is still what is stored.
+        if self.kept.is_some() {
+            return None;
+        }
+        let text = self.export();
+        (text != self.read).then_some(text)
+    }
+
+    /// Read the kept text. Rows this console cannot show are left out, and
+    /// that alone does not count as a change.
+    fn take_kept(&mut self, probe: &dyn Probe) {
+        if let Some(text) = self.kept.take() {
+            self.import(probe, &text);
+            self.read = self.export();
+        }
     }
 
     /// Add the rows that `text` holds.
@@ -283,7 +328,7 @@ impl WatchList {
                 continue;
             };
             let label = label.chars().take(MAX_LABEL).collect();
-            if self.add(space, address, format, label) {
+            if self.add(probe, space, address, format, label) {
                 result.added += 1;
             } else {
                 result.skipped += 1;
@@ -298,7 +343,7 @@ impl WatchList {
                 .add_enabled(!self.rows.is_empty(), Button::new("Copy watch list"))
                 .clicked()
             {
-                ui.ctx().copy_text(self.export(probe));
+                ui.ctx().copy_text(self.export());
             }
             let title = ui.label("Watch list to import");
             ui.add(
@@ -363,7 +408,7 @@ impl WatchList {
             let add = ui.add_enabled(address.is_some() && room, Button::new("Add watch"));
             if let Some(address) = address.filter(|_| add.clicked()) {
                 let label = std::mem::take(&mut self.label);
-                self.add(selected, address, self.format, label);
+                self.add(probe, selected, address, self.format, label);
             }
         });
     }
@@ -373,6 +418,7 @@ impl WatchList {
     pub(super) fn show(&mut self, ui: &mut Ui, probe: &dyn Probe, running: bool) -> Option<Action> {
         ui.separator();
         ui.heading("RAM watch");
+        self.take_kept(probe);
         self.form(ui, probe);
         self.exchange(ui, probe);
         if self.rows.is_empty() {
@@ -396,7 +442,7 @@ impl WatchList {
                 ui.ctx().accesskit_node_builder(label.id, |node| {
                     node.set_label(format!("Label of watch {address}"));
                 });
-                ui.label(storage(probe, row.space));
+                ui.label(row.name);
                 ui.monospace(address.as_str());
                 ui.label(width(row.format.width));
                 match row.value {
@@ -459,7 +505,8 @@ impl WatchList {
 #[cfg(test)]
 mod tests {
     use super::{
-        Endian, MemorySearchFormat, Sign, Width, decode, encode, parse_row, shown, typed, write_row,
+        Endian, MemorySearchFormat, Sign, WatchList, Width, decode, encode, parse_row, shown,
+        typed, write_row,
     };
 
     const fn format(width: Width, endian: Endian, signedness: Sign) -> MemorySearchFormat {
@@ -573,5 +620,13 @@ mod tests {
         ] {
             assert_eq!(parse_row(line), None, "{line}");
         }
+    }
+
+    #[test]
+    fn a_kept_list_that_no_panel_showed_is_not_written_again() {
+        let mut list = WatchList::default();
+        assert_eq!(list.changed(), None);
+        list.restore("Work RAM\t$7\t8\tlittle\tunsigned\tlives\n".into());
+        assert_eq!(list.changed(), None);
     }
 }

@@ -1156,6 +1156,19 @@ impl Debugger {
 }
 
 impl Tools {
+    pub(super) fn watches(&mut self) -> &mut watch_list::WatchList {
+        &mut self.search.watch
+    }
+
+    /// The bytes that the RAM watch list shows, while its panel is open.
+    pub(super) fn watched_bytes(&self) -> Vec<(AddressSpace, u64, usize)> {
+        if self.panel == Panel::Search {
+            self.search.watch.bytes()
+        } else {
+            Vec::new()
+        }
+    }
+
     pub(super) fn apply_preset(&mut self, preset: DebuggerPreset) {
         self.preset = Some(preset);
         self.preset_pending = true;

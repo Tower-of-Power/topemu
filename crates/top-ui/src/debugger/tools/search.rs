@@ -20,7 +20,7 @@ pub(super) struct Search {
     format: MemorySearchFormat,
     value: String,
     comparison: Compare,
-    watch: super::watch_list::WatchList,
+    pub(super) watch: super::watch_list::WatchList,
 }
 
 impl Default for Search {
@@ -296,7 +296,7 @@ impl Search {
             });
         if let Some(address) = watched {
             self.watch
-                .add(summary.space, address, summary.format, String::new());
+                .add(probe, summary.space, address, summary.format, String::new());
         }
         action
     }

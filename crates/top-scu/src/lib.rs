@@ -74,11 +74,11 @@
 //!    accepted or software clears it by writing 0 to its bit; writing 1
 //!    leaves it. Whether acceptance clears the bit at the acknowledge cycle
 //!    or at the level change is not stated: U-4833.
-//! 4. **Reset values.** The address add registers reset to 101h, the mode
-//!    registers to 7 and the mask register to BFFFh (every source masked).
+//! 4. **Reset values.** The address add registers reset to `101h`, the mode
+//!    registers to 7 and the mask register to `BFFFh` (every source masked).
 //!    Reading of \[1], page owed.
 //! 5. **DMA count.** Level 0 counts 20 bits, levels 1 and 2 count 12 bits; a
-//!    count of zero means the maximum (100000h or 1000h bytes). Official \[1].
+//!    count of zero means the maximum (`100000h` or `1000h` bytes). Official \[1].
 //! 6. **DMA legality.** Which source and destination areas, add values and
 //!    modes are legal on each bus, and what an illegal setup does (the "DMA
 //!    illegal" interrupt), is only partly documented: U-4830. This crate
