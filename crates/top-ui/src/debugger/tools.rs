@@ -25,6 +25,7 @@ mod lynx_audio;
 mod lynx_buffers;
 mod lynx_events;
 mod lynx_mikey;
+mod lynx_scb;
 mod neo_bus;
 mod neo_events;
 mod neo_faults;
@@ -120,6 +121,8 @@ pub(super) enum Panel {
     LynxBuffers,
     /// Mikey's timers, interrupts, LCD position, UART and I/O pins.
     LynxMikey,
+    /// The sprite control blocks Suzy processed, per launch of the sprite engine.
+    LynxScb,
     PceAudio,
     PceCd,
     PceTiming,
@@ -300,6 +303,11 @@ pub(super) enum Data {
     /// In the order of `LynxTrackedBuffer::ALL`.
     LynxBuffers(Box<[Option<top_host_api::LynxBufferView>; 3]>),
     LynxMikey(Option<Box<top_host_api::LynxMikeyView>>),
+    LynxScb {
+        on: bool,
+        /// Oldest first. Absent while inspection is off.
+        launches: Option<Vec<top_host_api::LynxScbLaunch>>,
+    },
     PceAudio(Box<top_host_api::PceAudioView>),
     PceCd(Box<top_host_api::PceCdView>),
     PceTiming(Box<top_host_api::PceTimingView>),
@@ -512,6 +520,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.lynx_ext().is_some() {
         panels.push(Panel::LynxMikey);
+        panels.push(Panel::LynxScb);
     }
     if probe.gb_apu_supported() {
         panels.push(Panel::GbApu);
@@ -863,6 +872,13 @@ impl Request {
             Panel::LynxMikey => {
                 Data::LynxMikey(probe.lynx_ext()?.lynx_mikey_view().ok().map(Box::new))
             }
+            Panel::LynxScb => {
+                let lynx = probe.lynx_ext()?;
+                Data::LynxScb {
+                    on: lynx.lynx_scb_inspection(),
+                    launches: lynx.lynx_scb_view().ok(),
+                }
+            }
             Panel::GbApu => Data::GbApu(probe.gb_apu_view().ok().map(Box::new)),
             Panel::Gtia => Data::Gtia {
                 view: probe.gtia_view().ok().map(Box::new),
@@ -1160,6 +1176,15 @@ impl Tools {
         &mut self.search.watch
     }
 
+    /// The bytes that the RAM watch list shows, while its panel is open.
+    pub(super) fn watched_bytes(&self) -> Vec<(AddressSpace, u64, usize)> {
+        if self.panel == Panel::Search {
+            self.search.watch.bytes()
+        } else {
+            Vec::new()
+        }
+    }
+
     pub(super) fn apply_preset(&mut self, preset: DebuggerPreset) {
         self.preset = Some(preset);
         self.preset_pending = true;
@@ -1281,6 +1306,7 @@ impl Tools {
                 (Panel::LynxAudio, "Mikey audio"),
                 (Panel::LynxBuffers, "Buffers"),
                 (Panel::LynxMikey, "Mikey"),
+                (Panel::LynxScb, "Sprites"),
                 (Panel::NeoSystem, "System"),
                 (Panel::Events, "Events"),
                 (Panel::GbEvents, "GB events"),
@@ -1693,6 +1719,9 @@ impl Tools {
             (Panel::LynxMikey, Data::LynxMikey(view)) => {
                 lynx_mikey::show(ui, view.as_deref());
                 None
+            }
+            (Panel::LynxScb, Data::LynxScb { on, launches }) => {
+                lynx_scb::show(ui, *on, launches.as_deref())
             }
             (Panel::A7800Audio, Data::A7800Audio(view)) => a7800_audio::show(ui, view),
             (Panel::GbApu, Data::GbApu(view)) => gb_apu::show(ui, view.as_deref()),

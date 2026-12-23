@@ -116,8 +116,9 @@ On the Neo Geo family the probe also offers passive guest-fault detectors
 (`Probe::set_neo_faults`, `neo_faults_view`). They report where a program leans
 on behaviour the hardware does not promise: VRAM accesses closer than the SNK
 minimum, a watchdog left unkicked for most of its period, more than 96 sprites
-on a line, a Z80 command posted with the NMI disabled, and a byte write to the
-low half of an LSPC register, and a palette access while the picture is drawn. Each finding names the spec statement behind it,
+on a line, a Z80 command posted with the NMI disabled, a byte write to the
+low half of an LSPC register, a palette access while the picture is drawn, and a
+read of an address that nothing drives. Each finding names the spec statement behind it,
 and the 7/8 watchdog threshold is the debugger's own policy. They are opt-in and read-only. On the desktop, open **Guest faults**
 and select **Start detectors**, then run or step. Each rule keeps one finding
 with a count and its worst measurement. **Copy prompt** includes the spec

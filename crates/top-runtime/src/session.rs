@@ -2193,6 +2193,10 @@ impl RuntimeSession for top_session::GbSession {
         Some((write.id(), write.into_bytes()))
     }
 
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        top_session::GbSession::take_save_notice(self)
+    }
+
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
         self.acknowledge_save(id, ack);
     }

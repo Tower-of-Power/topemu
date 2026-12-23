@@ -1030,7 +1030,7 @@ fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirrori
         (89, _, _) => Mirroring::OneScreenLow,
         (97, _, _) => Mirroring::Horizontal,
         (95, _, _) => Mirroring::OneScreenLow,
-        (83, _, _) => Mirroring::Vertical,
+        (83 | 264, _, _) => Mirroring::Vertical,
         (172, _, _) => Mirroring::Horizontal,
         (210, 2, _) => Mirroring::OneScreenLow,
         (178, _, _) => Mirroring::Vertical,
@@ -1389,6 +1389,7 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
             13 => 16 * KIB,
             74 => 2 * KIB,
             192 => 4 * KIB,
+            224 | 268 => 256 * KIB,
             _ => 8 * KIB,
         }
     } else {
@@ -1596,6 +1597,7 @@ fn tier2_legacy_memory(
         (195, _) if legacy => split_memory(8 * KIB, battery),
         (176, _) if legacy => split_memory(8 * KIB, battery),
         (199, _) if legacy => split_memory(32 * KIB, battery),
+        (224 | 268, _) if legacy => split_memory(8 * KIB, battery),
         (210, 1) if legacy => split_memory(2 * KIB, battery),
         (162 | 163, _) if legacy => split_memory(8 * KIB, battery),
         (178, _) if legacy => split_memory(32 * KIB, battery),
@@ -1802,6 +1804,9 @@ fn tier2_unif_board(name: &str) -> Option<(u16, u8)> {
         "CAMERICA-BF9096A" => (232, 1),
         "ACTION53" => (28, 0),
         "UNL-22211" => (132, 0),
+        "UNL-YOKO" => (264, 0),
+        "COOLBOY" => (268, 0),
+        "MINDKIDS" => (268, 1),
         _ => return None,
     })
 }

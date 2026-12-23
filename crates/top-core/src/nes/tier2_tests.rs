@@ -1087,6 +1087,42 @@ board_case!(
 );
 
 board_case!(
+    mapper_264_moved_address_lines,
+    (264, 0, 32, 64, 0, 0),
+    |cart| {
+        write(cart, 0x8000, 0x19);
+        assert_prg(cart, 0x8001, 50);
+        assert_prg(cart, 0xe001, 63);
+        // $8100 is the base register here, and $8400 is the mode register.
+        write(cart, 0x8100, 0x12);
+        assert_prg(cart, 0x8001, 36);
+        assert_prg(cart, 0xc001, 46);
+        write(cart, 0x8400, 0x11);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        write(cart, 0x8c00, 0x13);
+        assert_prg(cart, 0x8001, 35);
+        assert_prg(cart, 0xe001, 47);
+        for (addr, value) in [(0x8c10, 1), (0x8c11, 5), (0x8c16, 0x89), (0x8c17, 0x0f)] {
+            write(cart, addr, value);
+        }
+        for (slot, page) in [2, 3, 10, 11, 0x112, 0x113, 30, 31].into_iter().enumerate() {
+            let addr = u16::try_from(slot).unwrap() << 10;
+            assert_eq!(chr_page(cart, addr), Some(page));
+        }
+        write(cart, 0x5400, 0xa5);
+        assert_eq!(cart.peek_cpu(0x5400, 0), CpuReadResult::Driven(0xa5));
+        assert_chip_read(cart, 0x5100, 0, 3);
+        write(cart, 0x8400, 0x80);
+        write(cart, 0x8800, 0xff);
+        write(cart, 0x8801, 0xff);
+        cart.tick_m2(0);
+        assert!(cart.irq_asserted());
+        write(cart, 0x8800, 0);
+        assert!(!cart.irq_asserted());
+    }
+);
+
+board_case!(
     mapper_132_txc_adder_and_banks,
     (132, 0, 4, 4, 0, 0),
     |cart| {
@@ -3953,6 +3989,134 @@ fn waixing_mmc3_boards_legacy_memory() {
         assert!(board.battery());
     }
 }
+
+board_case!(
+    mapper_268_0_outer_banks_and_lockout,
+    (268, 0, 128, 0, 0x07, 0x0c),
+    |cart| {
+        // Power-on: the MMC3 drives PRG A18 to A13, and CHR A17 to A10.
+        assert_prg(cart, 0xe001, 63);
+        mmc3_banks(cart, [2, 0x84, 6, 7, 8, 9, 0x85, 0x46]);
+        assert_prg_pages(cart, [5, 6, 62, 63]);
+        assert_eq!(chr_page(cart, 0x0800), Some(0x84));
+        assert_eq!(chr_page(cart, 0x1c00), Some(9));
+        // The MMC3 also drives A19 and A20, with eight-bit bank numbers.
+        write(cart, 0x6ff9, 0x60);
+        assert_prg_pages(cart, [0x85, 0x46, 0xfe, 0xff]);
+        // A20 to A17 from the outer registers: a 128 KiB window.
+        write(cart, 0x6000, 0x45);
+        write(cart, 0x6001, 0x90);
+        assert_prg_pages(cart, [0xd5, 0xd6, 0xde, 0xdf]);
+        // CHR A17 from bit 3 of the first register.
+        write(cart, 0x6000, 0xc8);
+        assert_eq!(chr_page(cart, 0), Some(0x82));
+        assert_eq!(chr_page(cart, 0x0800), Some(0x84));
+        write(cart, 0x6000, 0xc0);
+        assert_eq!(chr_page(cart, 0x0800), Some(4));
+        assert_prg_pages(cart, [0x85, 0x86, 0x8e, 0x8f]);
+        // Other addresses do not reach the registers.
+        write(cart, 0x7000, 0x47);
+        write(cart, 0x5000, 0x47);
+        assert_prg_pages(cart, [0x85, 0x86, 0x8e, 0x8f]);
+        write(cart, 0x6003, 0x80);
+        for register in [0x6000, 0x6001, 0x6003] {
+            write(cart, register, 0x17);
+        }
+        assert_prg_pages(cart, [0x85, 0x86, 0x8e, 0x8f]);
+        // PRG-RAM ignores the write-protect bit.
+        write(cart, 0xa001, 0xc0);
+        write(cart, 0x6000, 0x5a);
+        assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::Driven(0x5a));
+        write(cart, 0xa001, 0);
+        assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::OpenBus);
+        // A console reset ends the lockout and returns to the first window.
+        cart.reset_m2_only();
+        assert_prg_pages(cart, [5, 6, 62, 63]);
+    }
+);
+
+board_case!(mapper_268_1_nrom_mode, (268, 1, 128, 0, 0, 0x0c), |cart| {
+    write(cart, 0x5000, 0x41);
+    write(cart, 0x5001, 0x80);
+    // 16 KiB bank 5 of the 128 KiB block.
+    write(cart, 0x5003, 0x1a);
+    assert_prg_pages(cart, [26, 27, 26, 27]);
+    write(cart, 0x5001, 0x82);
+    assert_prg_pages(cart, [24, 25, 26, 27]);
+    write(cart, 0x5002, 0x0f);
+    assert_eq!(chr_page(cart, 0x1c00), Some(0x7f));
+    // The three line enables are active low, and the lock keeps them.
+    write(cart, 0x5002, 0xaf);
+    assert_eq!(chr_page(cart, 0), Some(0x58));
+    write(cart, 0x5002, 0x04);
+    assert_eq!(chr_page(cart, 0), Some(0x00));
+    write(cart, 0x5002, 0x02);
+    assert_eq!(chr_page(cart, 0), Some(0x10));
+    // No interrupt leaves the chip in this mode.
+    write(cart, 0xc000, 1);
+    write(cart, 0xc001, 0);
+    write(cart, 0xe001, 0);
+    clock_a12(cart);
+    clock_a12(cart);
+    assert!(!cart.irq_asserted());
+    write(cart, 0x5003, 0);
+    assert!(cart.irq_asserted());
+});
+
+board_case!(mapper_268_weird_mode, (268, 1, 128, 0, 0, 0x0c), |cart| {
+    mmc3_banks(cart, [3, 0x85, 6, 7, 8, 9, 5, 6]);
+    assert_eq!(chr_page(cart, 0), Some(2));
+    write(cart, 0x5003, 0x40);
+    assert_prg_pages(cart, [5, 6, 0, 0]);
+    for (addr, page) in [(0, 3), (0x400, 0), (0x800, 0x85), (0xc00, 0), (0x1000, 6)] {
+        assert_eq!(chr_page(cart, addr), Some(page));
+    }
+    write(cart, 0x8000, 0x40);
+    assert_prg_pages(cart, [62, 6, 5, 63]);
+});
+
+board_case!(
+    mapper_268_2_revision_b_layout,
+    (268, 2, 128, 0, 0, 0x0c),
+    |cart| {
+        write(cart, 0x7000, 0x40);
+        // PRG A20 is bit 3, and a clear bit 4 selects a 32 KiB bank.
+        write(cart, 0x7001, 0x88);
+        write(cart, 0x7003, 0x12);
+        assert_prg_pages(cart, [0x80, 0x81, 0x82, 0x83]);
+        write(cart, 0x7001, 0x98);
+        assert_prg_pages(cart, [0x82, 0x83, 0x82, 0x83]);
+        write(cart, 0x6001, 0);
+        assert_prg_pages(cart, [0x82, 0x83, 0x82, 0x83]);
+    }
+);
+
+board_case!(
+    mapper_268_3_chr_rom_offset,
+    (268, 3, 8, 128, 0, 0),
+    |cart| {
+        write(cart, 0x5000, 0xb8);
+        mmc3_banks(cart, [2, 4, 6, 7, 8, 9, 5, 6]);
+        assert_eq!(chr_page(cart, 0), Some(0x382));
+        write(cart, 0x5000, 0x90);
+        assert_eq!(chr_page(cart, 0x1000), Some(0x106));
+    }
+);
+
+board_case!(
+    mapper_224_registers_and_latch_zero,
+    (224, 0, 128, 0, 0x70, 0x0c),
+    |cart| {
+        write(cart, 0x6001, 0x60);
+        assert_prg(cart, 0xe001, 63);
+        write(cart, 0x5001, 0x60);
+        assert_prg(cart, 0xe001, 255);
+        assert_eq!(
+            irqs_with_latch_zero(cart, 0xc000, 0xc001),
+            [true, false, false]
+        );
+    }
+);
 
 board_case!(
     mapper_176_outer_bank_modes,
