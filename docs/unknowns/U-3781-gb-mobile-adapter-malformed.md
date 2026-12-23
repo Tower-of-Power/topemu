@@ -4,7 +4,7 @@ component: "Mobile Adapter GB: malformed and early packets"
 question: "What does the adapter return for a command before the session opens, for a length above 255, and for a wrong device byte in the acknowledge?"
 impact: medium
 impact_note: "error recovery of drivers; wrong answers could hide a fault in homebrew"
-filed_from: "[Mobile Adapter GB](../specs/gb/mobile-adapter.md) (issue #842)"
+filed_from: "[Mobile Adapter GB](../../crates/top-mobile-adapter/src/lib.rs) (issue #842)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3781 — Mobile Adapter GB: malformed and early packets

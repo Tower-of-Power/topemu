@@ -6,16 +6,19 @@ use top_jrisc::{Cpu, Kind, PlayAccess, PlayMemory, PlayReply, Variant, Width};
 
 use super::video;
 
-use crate::jag::{
-    av::VideoCapture,
-    board::Board,
-    bus::{
-        Arbiter, Target,
-        arbiter::{Request, local_beats},
-        deadline, risc_kind,
+use crate::{
+    jag::{
+        av::VideoCapture,
+        board::Board,
+        bus::{
+            Arbiter, Target,
+            arbiter::{Request, local_beats},
+            deadline, risc_kind,
+        },
+        jerry::Jerry,
+        machine::{DSP, GPU},
     },
-    jerry::Jerry,
-    machine::{DSP, GPU},
+    profile::{Hooks, Stage},
 };
 
 pub(super) struct Risc<'a> {
@@ -140,7 +143,7 @@ impl PlayMemory for Risc<'_> {
     }
 }
 
-pub(super) struct Main<'a, const QUIET: bool> {
+pub(super) struct Main<'a, H, const QUIET: bool> {
     pub board: &'a mut Board,
     pub bus: &'a mut Arbiter,
     pub at: u64,
@@ -148,9 +151,10 @@ pub(super) struct Main<'a, const QUIET: bool> {
     pub until: u64,
     pub reschedule: bool,
     pub writes: u64,
+    pub hooks: H,
 }
 
-impl Main<'_, true> {
+impl<H> Main<'_, H, true> {
     pub fn repeat_stamp(&self, at: u64) -> Option<([Option<u32>; 2], u64)> {
         if at < self.at {
             return None;
@@ -171,7 +175,11 @@ fn sync_video(board: &mut Board, bus: &Arbiter, at: u64, video: &mut VideoCaptur
     video::advance(board, bus.period, deadline(at, 1, bus.period), video);
 }
 
-impl<const QUIET: bool> Bus for Main<'_, QUIET> {
+impl<H: Hooks, const QUIET: bool> Bus for Main<'_, H, QUIET> {
+    fn instruction_retired(&mut self, _: u64) {
+        self.hooks.work(Stage::M68000, 1);
+    }
+
     fn cycle(&mut self, req: &CycleReq) -> Access {
         let at = if QUIET {
             self.at.max(req.request.edge)

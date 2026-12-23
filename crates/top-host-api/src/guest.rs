@@ -13,9 +13,9 @@ use alloc::{format, string::String};
 use core::fmt::Write;
 
 pub use top_bus::guest::{
-    A7800Evidence, GbaGuestFact, GuestAccess, GuestCause, GuestCpu, GuestDetail, GuestDiagnostic,
-    GuestDiagnosticKind, GuestLatch, LynxEepromViolation, LynxEvidence, LynxRamReader,
-    SnesFaultSource,
+    A7800Evidence, GbaGuestFact, GbaMemoryWatch, GuestAccess, GuestCause, GuestCpu, GuestDetail,
+    GuestDiagnostic, GuestDiagnosticKind, GuestLatch, LynxEepromViolation, LynxEvidence,
+    LynxRamReader, SnesFaultSource,
 };
 
 /// The first message, for every player: no jargon.

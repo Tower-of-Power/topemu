@@ -691,6 +691,21 @@ pub struct GuestDiagnostic {
     pub detail: GuestDetail,
 }
 
+/// What a collector of [`GbaGuestFact`]s still needs from memory accesses
+/// that the board completes without a bus transfer record.
+///
+/// The board marks CPU writes in `written`. An access that raises a fact
+/// takes the full bus path, which reports it like any other. The default
+/// needs nothing.
+#[derive(Debug, Default)]
+pub struct GbaMemoryWatch<'a> {
+    /// One bit for each byte of EWRAM, then of IWRAM: written since power-on.
+    /// `None` when reads of unwritten memory are no longer of interest.
+    pub written: Option<&'a mut [u8]>,
+    pub misaligned_word: bool,
+    pub protected_bios: bool,
+}
+
 /// Retained-only GBA evidence destined for the debugger's host collector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GbaGuestFact {
