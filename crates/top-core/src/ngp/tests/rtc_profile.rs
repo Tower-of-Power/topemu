@@ -313,8 +313,8 @@ fn a_retained_profile_boots_with_its_ram_and_the_time_spent_off() {
     assert!(!int0(&b));
     assert_eq!(b.ngp_boot_record()[..16], Inputs::host(SEED, 45).to_bytes());
 
-    // Replay inputs are identity. Another elapsed time, seed or profile is
-    // another machine, and a state never loads across them.
+    // Replay inputs are recorded, not identity. Another elapsed time, seed or
+    // profile is the same machine, and a state loads across them (#2279).
     let id = |s: &System<Ngp>| s.ngp_state_identity();
     let other_time = boot(&start(46)).unwrap();
     let mut other_seed = start(45);
@@ -328,17 +328,17 @@ fn a_retained_profile_boots_with_its_ram_and_the_time_spent_off() {
     })
     .unwrap();
     for other in [&other_time, &other_seed, &other_ram] {
-        assert_ne!(id(&b).0, id(other).0);
+        assert_eq!(id(&b), id(other));
         assert_ne!(b.ngp_boot_record(), other.ngp_boot_record());
     }
     assert_eq!(calendar(&other_seed), calendar(&b));
     assert_eq!(id(&b), id(&boot(&start(45)).unwrap()));
     let mut fresh = boot(&start(45)).unwrap();
     let mut scratch = fresh.state_scratch();
-    assert_eq!(
-        fresh.load_ngp_positional(&snapshot(&other_time), &mut scratch),
-        Err(StateError::Identity)
-    );
+    fresh
+        .load_ngp_positional(&snapshot(&other_ram), &mut scratch)
+        .unwrap();
+    assert_eq!(snapshot(&fresh), snapshot(&other_ram));
 
     // Fixed: the configured calendar and phase zero, with the control byte
     // and alarm kept. Setting the calendar alone never fires a match.
@@ -483,7 +483,7 @@ fn replay_is_deterministic_for_both_policies_and_binds_its_inputs() {
         assert_eq!(hash(&mut straight), hash(&mut resumed), "{:?}", start.rtc);
         assert_eq!(calendar(&straight), calendar(&resumed));
         seen.push((
-            straight.ngp_state_identity().0,
+            straight.ngp_boot_record(),
             hash(&mut straight),
             calendar(&straight),
         ));

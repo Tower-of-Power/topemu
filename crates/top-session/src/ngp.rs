@@ -17,7 +17,9 @@
 //! 2. **States.** A Positional image is valid at any cut. A File and a named
 //!    slot are taken at field cuts only. Every load stages the whole image
 //!    first: a refusal changes neither the machine, the output nor either
-//!    durable image. A load or a rewind ends any recording in progress.
+//!    durable image. A load or a rewind ends any recording in progress. A state
+//!    of an earlier launch loads: the clock, console settings and cartridge
+//!    save it holds replace this launch's, and the session is detached.
 //! 3. **Confirmed saves.** Only a completed, retained, non-speculative field
 //!    feeds the durable writer. Run-ahead and rewind never do. An external
 //!    restore (File or Positional bytes, a rewind whose cut holds different
@@ -317,16 +319,12 @@ pub struct NgpMovie {
 }
 
 impl NgpMovie {
-    /// Restore the starting cut.
+    /// Restore the starting cut. The checkpoint holds the clock, console
+    /// profile and flash, so the launch that replays it may have other inputs.
     ///
     /// # Errors
-    /// Refuses a different RTC start or flash origin, and any incompatible File.
+    /// Refuses a checkpoint of another board, BIOS or cartridge.
     pub fn restore_start(&self, session: &mut NgpSession) -> Result<(), StateError> {
-        if self.boot != session.system.ngp_boot_record()
-            || self.flash != session.system.ngp_flash_record()
-        {
-            return Err(StateError::Incompatible);
-        }
         session.load_state(StateContext::File, StateSource::Bytes(&self.checkpoint))
     }
 
