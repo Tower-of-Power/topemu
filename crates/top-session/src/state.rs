@@ -729,6 +729,9 @@ impl NativeSession<MdCd> {
         if let Some(hd) = &mut self.staging.hd {
             hd.clear();
         }
+        if let Some(debug) = &mut self.staging.debug {
+            debug.reset_timeline();
+        }
         self.staging.partial = None;
         self.field_info = None;
         self.digests = None;

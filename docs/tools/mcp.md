@@ -146,6 +146,7 @@ debugger tools depend on the system:
 | Mega Drive, PC Engine, PC-FX, Game Boy, Game Boy Advance, Neo Geo, Neo Geo CD, Neo Geo Pocket, Atari 2600, Atari 5200, Atari Lynx | Breakpoints, watchpoints, steps, trace, code and data log |
 | Atari 7800 | Breakpoints, watchpoints and steps. No generic trace or code and data log. |
 | Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |
+| Mega CD | Main 68000, Z80 and sub 68000: breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. No code and data log. Mega LD has no debugger. |
 | 32X cartridge | Both SH-2s, with execution breakpoints and steps only |
 | 32X CD | Breakpoints and steps on the main 68000 and the Z80. No trace or code and data log. |
 | SNES | Registers and memory reads only. The session that plays games has no rules, steps, disassembly, trace, log or memory writes. |

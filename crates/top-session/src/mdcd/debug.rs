@@ -1,0 +1,1112 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Debugger of the live Mega CD session.
+//!
+//! One observer carries rules, steps, the instruction trace and the Word RAM
+//! writers. It runs only while something is armed or traced. Otherwise a field
+//! takes the same Play path as a session that never opened the debugger.
+//!
+//! Master IDs are those of the combined machine: 0 main 68000, 1 Z80, 7 sub
+//! 68000. Access rules match the address the CPU issues, so a mirror needs a
+//! rule of its own. A long access is two word cycles.
+
+use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
+use top_core::{
+    CdMachine, CycleKind, CycleStatus, DebugWriteMemoryError, Flow, Inspect, MdCd, Observer,
+    ProbeEvent, Rewind, RuleMatch, RunOutcome, Size, Slot, StopRequest, StopSite, System,
+    TableKind, Time, observe::RegisterSample,
+};
+use top_host_api::{
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, DebugStop,
+    LastWriter, ListingLine, Location, MAX_TRACE_BYTES, Probe, Register, Rule, RuleAction, RuleId,
+    RuleSelector, SourceId, StepUnit, StopDetail, StopReason, TraceConfig, TraceCpuMask,
+    TraceEntry, TraceLogView, TraceRegisters,
+};
+use top_probe::listing::{self, Cpu};
+
+use super::{SUB_68K, SUB_CPU, WORD_RAM_SPACE, WordWriterMark, WordWriters};
+use crate::{
+    NativeSession,
+    debug::{
+        M68K, M68K_SPACE, Z80, Z80_SPACE, cpu_activity, decode_location, field_stop,
+        m68k_registers,
+        trace::{TraceBuffer, convert_registers},
+        z80_registers,
+    },
+    system::{MdCdStaging, cd_outcome, stopped},
+};
+
+const CPUS: [DebugCpu; 3] = [
+    DebugCpu {
+        source: M68K,
+        name: "Main 68000",
+        space: M68K_SPACE,
+        address_digits: 6,
+        ram_start: 0xff_0000,
+    },
+    DebugCpu {
+        source: Z80,
+        name: "Z80",
+        space: Z80_SPACE,
+        address_digits: 4,
+        ram_start: 0,
+    },
+    SUB_CPU,
+];
+/// Core master ID and trace mask of each entry of [`CPUS`].
+const MASTERS: [u8; 3] = [0, 1, 7];
+const SUB_TRACE: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);
+const TRACE: [TraceCpuMask; 3] = [TraceCpuMask::M68K, TraceCpuMask::Z80, SUB_TRACE];
+const WORD_RAM_LEN: u32 = 0x4_0000;
+
+fn slot(source: SourceId) -> Result<usize, DebugError> {
+    CPUS.iter()
+        .position(|cpu| cpu.source == source)
+        .ok_or(DebugError::Unsupported)
+}
+
+fn slot_of(master: u8) -> Option<usize> {
+    MASTERS.iter().position(|&id| id == master)
+}
+
+const fn decoder(slot: usize) -> Cpu {
+    if slot == 1 { Cpu::Z80 } else { Cpu::M68k }
+}
+
+const fn address_mask(slot: usize) -> u32 {
+    if slot == 1 { 0xffff } else { 0xff_ffff }
+}
+
+/// The last program reads of one CPU. They hold the prefetched words too, so an
+/// entry gets the bytes that ran even if the code is overwritten later.
+#[derive(Clone, Copy)]
+struct Fetched {
+    reads: [(u32, [u8; 2], u8); Self::LEN],
+    next: usize,
+}
+
+impl Fetched {
+    const LEN: usize = 16;
+    const EMPTY: Self = Self {
+        reads: [(0, [0; 2], 0); Self::LEN],
+        next: 0,
+    };
+
+    fn push(&mut self, address: u32, bytes: [u8; 2], len: u8) {
+        self.reads[self.next] = (address, bytes, len);
+        self.next = (self.next + 1) % Self::LEN;
+    }
+
+    fn byte(&self, address: u32) -> Option<u8> {
+        (1..=Self::LEN).find_map(|age| {
+            let (start, bytes, len) = self.reads[(self.next + Self::LEN - age) % Self::LEN];
+            let offset = address.checked_sub(start)?;
+            (offset < u32::from(len)).then(|| bytes[offset as usize])
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Started {
+    at: Time,
+    pc: u32,
+    registers: Option<TraceRegisters>,
+}
+
+struct Traced {
+    slot: usize,
+    start: Started,
+    bytes: [Option<u8>; MAX_TRACE_BYTES],
+}
+
+/// Instructions seen since the last commit.
+struct Capture {
+    config: TraceConfig,
+    fetched: [Fetched; 3],
+    open: [Option<Started>; 3],
+    registers: Option<TraceRegisters>,
+    done: Vec<Traced>,
+}
+
+impl Capture {
+    const fn new(config: TraceConfig) -> Self {
+        Self {
+            config,
+            fetched: [Fetched::EMPTY; 3],
+            open: [None; 3],
+            registers: None,
+            done: Vec::new(),
+        }
+    }
+
+    fn close(&mut self, slot: usize) {
+        if let Some(start) = self.open[slot].take() {
+            let bytes = core::array::from_fn(|i| {
+                let offset = u32::try_from(i).expect("instruction length");
+                self.fetched[slot].byte((start.pc + offset) & address_mask(slot))
+            });
+            self.done.push(Traced { slot, start, bytes });
+        }
+    }
+
+    fn instruction(&mut self, slot: usize, pc: u32, at: Time) {
+        self.close(slot);
+        let registers = self.registers.take();
+        if self.config.cpus.contains(TRACE[slot]) {
+            self.open[slot] = Some(Started { at, pc, registers });
+        }
+    }
+
+    fn access(&mut self, slot: usize, address: u32, size: Size, kind: CycleKind, data: u32) {
+        // Z80 operands are ordinary reads. A 68000 fetches every program word.
+        let program = kind == CycleKind::Fetch || slot == 1 && kind == CycleKind::Read;
+        if program && self.config.cpus.contains(TRACE[slot]) {
+            let [_, _, high, low] = data.to_be_bytes();
+            if size == Size::Word {
+                self.fetched[slot].push(address, [high, low], 2);
+            } else {
+                self.fetched[slot].push(address, [low, 0], 1);
+            }
+        }
+    }
+}
+
+struct Access {
+    slot: usize,
+    address: u32,
+    lanes: u8,
+    write: bool,
+    data: u32,
+    status: Option<CycleStatus>,
+}
+
+impl Access {
+    fn new(
+        slot: usize,
+        address: u32,
+        size: Size,
+        kind: CycleKind,
+        data: u32,
+        status: Option<CycleStatus>,
+    ) -> Option<Self> {
+        let write = match kind {
+            CycleKind::Read | CycleKind::RmwRead => false,
+            CycleKind::Write | CycleKind::RmwWrite => true,
+            _ => return None,
+        };
+        // Bit 1 is the upper (even) byte, bit 0 the lower (odd) byte.
+        let lanes = if slot == 1 {
+            1
+        } else if size == Size::Word {
+            3
+        } else {
+            2 >> (address & 1)
+        };
+        Some(Self {
+            slot,
+            address,
+            lanes,
+            write,
+            data,
+            status,
+        })
+    }
+
+    fn matches(&self, rule: &Rule) -> bool {
+        let RuleSelector::Access {
+            addresses,
+            kind,
+            lanes,
+            value,
+            status,
+            ..
+        } = &rule.selector
+        else {
+            return false;
+        };
+        let wanted = match kind {
+            AccessKind::Read => !self.write,
+            AccessKind::Write => self.write,
+            AccessKind::Execute => false,
+        };
+        let first = u64::from(self.address);
+        let selected = self.lanes & lanes;
+        let addressed = if self.lanes == 3 {
+            selected & 2 != 0 && addresses.contains(&first)
+                || selected & 1 != 0 && addresses.contains(&(first + 1))
+        } else {
+            selected != 0 && addresses.contains(&first)
+        };
+        wanted
+            && addressed
+            && rule.source == CPUS[self.slot].source
+            && value.is_none_or(|value| value == u64::from(self.data))
+            && status.is_none_or(|status| self.status.is_some_and(|s| u32::from(s as u8) == status))
+    }
+
+    fn detail(&self) -> StopDetail {
+        StopDetail::Access {
+            space: AccessSpace::Architectural(CPUS[self.slot].space),
+            address: u64::from(self.address),
+            kind: if self.write {
+                AccessKind::Write
+            } else {
+                AccessKind::Read
+            },
+            lanes: self.lanes,
+            phase: AccessPhase::Post,
+            value: Some(u64::from(self.data)),
+            status: self.status.map(|status| u32::from(status as u8)),
+        }
+    }
+}
+
+pub(crate) struct McdObserver {
+    rules: BTreeMap<RuleId, Rule>,
+    step: Option<(RuleId, StepUnit)>,
+    next: RuleId,
+    writers: Option<WordWriters>,
+    capture: Option<Capture>,
+}
+
+impl McdObserver {
+    fn access(
+        &mut self,
+        master: u8,
+        address: u32,
+        size: Size,
+        kind: CycleKind,
+        data: u32,
+        status: Option<CycleStatus>,
+    ) -> Vec<RuleMatch<StopDetail>> {
+        let Some(slot) = slot_of(master) else {
+            return Vec::new();
+        };
+        if let Some(capture) = &mut self.capture {
+            capture.access(slot, address, size, kind, data);
+        }
+        if self.rules.is_empty() {
+            return Vec::new();
+        }
+        let Some(access) = Access::new(slot, address, size, kind, data, status) else {
+            return Vec::new();
+        };
+        self.rules
+            .iter()
+            .filter(|(_, rule)| access.matches(rule))
+            .map(|(&rule_id, _)| RuleMatch {
+                rule_id,
+                reason: access.detail(),
+            })
+            .collect()
+    }
+
+    fn instruction(&mut self, master: u8, pc: u32, at: u64) -> Vec<RuleMatch<StopDetail>> {
+        let Some(slot) = slot_of(master) else {
+            return Vec::new();
+        };
+        let source = CPUS[slot].source;
+        let pc = pc & address_mask(slot);
+        if let Some(writers) = &mut self.writers {
+            writers.pc(source, pc);
+        }
+        if let Some(capture) = &mut self.capture {
+            let domain = if slot == 2 {
+                top_host_api::DomainId::Cd
+            } else {
+                top_host_api::DomainId::Md
+            };
+            capture.instruction(slot, pc, Time { domain, edge: at });
+        }
+        self.rules
+            .iter()
+            .filter(|(_, rule)| {
+                rule.source == source
+                    && match &rule.selector {
+                        RuleSelector::Instruction { pc: wanted } => *wanted == pc,
+                        RuleSelector::Access {
+                            kind: AccessKind::Execute,
+                            addresses,
+                            ..
+                        } => addresses.contains(&u64::from(pc)),
+                        _ => false,
+                    }
+            })
+            .map(|(&rule_id, _)| RuleMatch {
+                rule_id,
+                reason: StopDetail::Instruction { pc },
+            })
+            .collect()
+    }
+}
+
+impl Observer for McdObserver {
+    const ENABLED: bool = true;
+    const RULE_EVENTS: bool = true;
+    const BUS_PROBES: u8 = top_core::bus_probes::ALL | top_core::bus_probes::READ;
+    type Reason = Vec<RuleMatch<StopDetail>>;
+
+    fn event(&mut self, _: u8, _: &top_core::Event) {}
+
+    fn apply(&mut self, storage: u16, effect: &top_core::Apply) {
+        if storage == top_core::Storage::CdWordRam as u16
+            && let Some(writers) = &mut self.writers
+        {
+            writers.apply(effect);
+        }
+    }
+
+    fn wants_pc_registers(&self, master: u8, _: u32) -> bool {
+        self.capture.as_ref().is_some_and(|capture| {
+            capture.config.capture_registers
+                && slot_of(master).is_some_and(|slot| capture.config.cpus.contains(TRACE[slot]))
+        })
+    }
+
+    fn md_registers(&mut self, sample: Option<RegisterSample>) {
+        if let Some(capture) = &mut self.capture {
+            capture.registers = sample.map(convert_registers);
+        }
+    }
+
+    fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        let matches = match *event {
+            ProbeEvent::Insn { master, pc, at } => self.instruction(master, pc, at),
+            ProbeEvent::InsnEnd { master, .. } | ProbeEvent::HandlerEntry { master, .. } => self
+                .step
+                .filter(|(_, unit)| {
+                    matches!(unit, StepUnit::Instruction { master: source }
+                        if slot_of(master).is_some_and(|slot| CPUS[slot].source == *source))
+                })
+                .map(|(rule_id, unit)| RuleMatch {
+                    rule_id,
+                    reason: StopDetail::Step(unit),
+                })
+                .into_iter()
+                .collect(),
+            ProbeEvent::After {
+                master,
+                addr,
+                size,
+                data,
+                kind,
+                ..
+            } => self.access(master, addr, size, kind, data, None),
+            ProbeEvent::AfterWithStatus {
+                master,
+                addr,
+                size,
+                data,
+                status,
+                kind,
+                ..
+            } => self.access(master, addr, size, kind, data, Some(status)),
+            _ => return Flow::Continue,
+        };
+        if matches.is_empty() {
+            Flow::Continue
+        } else {
+            Flow::Stop(matches)
+        }
+    }
+}
+
+pub(crate) struct CaptureMark {
+    done: usize,
+    fetched: [Fetched; 3],
+    open: [Option<Started>; 3],
+    registers: Option<TraceRegisters>,
+}
+
+impl Rewind for McdObserver {
+    type Mark = (Option<WordWriterMark>, Option<CaptureMark>);
+
+    fn mark(&mut self) -> Self::Mark {
+        (
+            self.writers.as_ref().map(WordWriters::mark),
+            self.capture.as_ref().map(|capture| CaptureMark {
+                done: capture.done.len(),
+                fetched: capture.fetched,
+                open: capture.open,
+                registers: capture.registers,
+            }),
+        )
+    }
+
+    fn rewind(&mut self, (writers, capture): &Self::Mark) {
+        if let Some((live, mark)) = self.writers.as_mut().zip(writers.as_ref()) {
+            live.rewind(mark);
+        }
+        if let Some((live, mark)) = self.capture.as_mut().zip(capture.as_ref()) {
+            live.done.truncate(mark.done);
+            live.fetched = mark.fetched;
+            live.open = mark.open;
+            live.registers = mark.registers;
+        }
+    }
+}
+
+pub(crate) struct McdDebugger {
+    exec: Inspect<McdObserver>,
+    equality: Option<Slot<CdMachine>>,
+    trace: Option<TraceBuffer>,
+    trace_epoch: u64,
+    trace_seq: u64,
+}
+
+impl Default for McdDebugger {
+    fn default() -> Self {
+        let mut exec = Inspect::trace(
+            McdObserver {
+                rules: BTreeMap::new(),
+                step: None,
+                next: 0,
+                writers: None,
+                capture: None,
+            },
+            TableKind::Fast,
+        );
+        exec.stopping = true;
+        Self {
+            exec,
+            equality: None,
+            trace: None,
+            trace_epoch: 0,
+            trace_seq: 0,
+        }
+    }
+}
+
+impl McdDebugger {
+    fn armed(&self) -> bool {
+        !self.exec.obs.rules.is_empty() || self.exec.obs.step.is_some()
+    }
+
+    /// Whether the next field needs the observed run.
+    pub(crate) fn active(&self) -> bool {
+        self.armed() || self.trace.is_some()
+    }
+
+    /// A Play field ran, or is about to: observation has a gap here.
+    pub(crate) fn unobserved(&mut self) {
+        self.exec.obs.writers = None;
+    }
+
+    /// The machine jumped to another timeline. Rules and the trace setting stay.
+    pub(crate) fn reset_timeline(&mut self) {
+        self.exec.obs.step = None;
+        self.exec.obs.writers = None;
+        self.exec.invalidate_history();
+        self.clear_trace();
+    }
+
+    fn clear_trace(&mut self) {
+        if let Some(trace) = &mut self.trace {
+            self.trace_epoch = self.trace_epoch.wrapping_add(1);
+            trace.clear(self.trace_epoch);
+            self.exec.obs.capture = Some(Capture::new(trace.config()));
+        }
+    }
+
+    fn set_trace(&mut self, config: Option<TraceConfig>) {
+        let old = self.trace.as_ref().map(TraceBuffer::config);
+        if old == config {
+            return;
+        }
+        if let Some(trace) = self.trace.take() {
+            self.trace_seq = trace.next_seq();
+            self.trace_epoch = self.trace_epoch.wrapping_add(1);
+        }
+        self.trace =
+            config.map(|config| TraceBuffer::new(config, self.trace_epoch, self.trace_seq));
+        self.exec.obs.capture = config.map(Capture::new);
+    }
+
+    fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
+        validate(&rule)?;
+        let obs = &mut self.exec.obs;
+        obs.next += 1;
+        obs.rules.insert(obs.next, rule);
+        Ok(obs.next)
+    }
+
+    fn clear_rule(&mut self, id: RuleId) -> Result<(), DebugError> {
+        let obs = &mut self.exec.obs;
+        if obs.step.is_some_and(|(step, _)| step == id) {
+            obs.step = None;
+        } else if obs.rules.remove(&id).is_none() {
+            return Err(DebugError::UnknownRule);
+        }
+        self.exec.invalidate_rule(id);
+        Ok(())
+    }
+
+    fn step(&mut self, unit: StepUnit) -> RuleId {
+        if let Some((old, _)) = self.exec.obs.step.take() {
+            self.exec.invalidate_rule(old);
+        }
+        let obs = &mut self.exec.obs;
+        obs.next += 1;
+        obs.step = Some((obs.next, unit));
+        obs.next
+    }
+
+    /// Move the retained run's instructions into the ring, in time order.
+    fn commit_trace(&mut self, system: &System<MdCd>) {
+        let (Some(trace), Some(capture)) = (&mut self.trace, &mut self.exec.obs.capture) else {
+            return;
+        };
+        for slot in 0..CPUS.len() {
+            capture.close(slot);
+        }
+        let mut entries: Vec<_> = capture
+            .done
+            .drain(..)
+            .map(|entry| (system.debug_md_time(entry.start.at), entry))
+            .collect();
+        entries.sort_by_key(|(at, entry)| (at.edge, entry.slot));
+        for (cut, entry) in entries {
+            let (bytes, len) = instruction_bytes(system, &entry);
+            trace.record(TraceEntry {
+                seq: 0,
+                cut,
+                source: CPUS[entry.slot].source,
+                pc: entry.start.pc,
+                bank: None,
+                bytes,
+                len,
+                registers: entry.start.registers,
+                snes: None,
+            });
+        }
+    }
+
+    fn project(
+        &mut self,
+        system: &System<MdCd>,
+        reason: &mut StopReason,
+        hits: Vec<StopRequest<StopDetail>>,
+    ) {
+        system.replace_debug_resume(&mut self.exec.resume, &hits);
+        for hit in hits {
+            let top_core::SourceId::Master(master) = hit.source else {
+                continue;
+            };
+            let Some(slot) = slot_of(master) else {
+                continue;
+            };
+            let source = CPUS[slot].source;
+            if self
+                .exec
+                .obs
+                .step
+                .is_some_and(|(step, _)| step == hit.rule_id)
+            {
+                let _ = self.clear_rule(hit.rule_id);
+            }
+            let detail = match hit.site {
+                StopSite::HandlerEntry {
+                    pc, accepted_at, ..
+                } => StopDetail::HandlerEntry { pc, accepted_at },
+                _ => hit.reason,
+            };
+            let location = match detail {
+                StopDetail::Instruction { pc } | StopDetail::HandlerEntry { pc, .. } => {
+                    Some(location_at(system, slot, pc))
+                }
+                StopDetail::Step(_) => location(system, slot).ok(),
+                _ => None,
+            };
+            reason.stops.push(DebugStop {
+                source,
+                at: hit.at,
+                occurrence: hit.occurrence,
+                rule_id: hit.rule_id,
+                pending: hit.pending,
+                detail,
+                location,
+                activity: hit.activity.map(cpu_activity),
+            });
+        }
+    }
+}
+
+/// Captured bytes of one instruction. A byte the CPU has not fetched yet, or
+/// that was fetched before the trace began, comes from memory at the cut.
+fn instruction_bytes(system: &System<MdCd>, entry: &Traced) -> ([u8; MAX_TRACE_BYTES], u8) {
+    let byte = |i: usize| {
+        entry.bytes[i].or_else(|| {
+            let offset = u32::try_from(i).ok()?;
+            let address = (entry.start.pc + offset) & address_mask(entry.slot);
+            system.debug_cpu_byte(MASTERS[entry.slot], address)
+        })
+    };
+    let mut bytes = [0; MAX_TRACE_BYTES];
+    let mut len = 0;
+    let mut limit = if entry.slot == 1 { 4 } else { MAX_TRACE_BYTES };
+    while len < limit {
+        let Some(value) = byte(len) else { break };
+        bytes[len] = value;
+        len += 1;
+        if entry.slot == 1 {
+            if listing::decode(Cpu::Z80, entry.start.pc, &bytes[..len]).is_some() {
+                break;
+            }
+        } else if len == 2 {
+            let opcode = u16::from_be_bytes([bytes[0], bytes[1]]);
+            limit = usize::from(listing::m68k_bytes(opcode)).min(MAX_TRACE_BYTES);
+        }
+    }
+    (bytes, u8::try_from(len).expect("instruction length"))
+}
+
+fn validate(rule: &Rule) -> Result<(), DebugError> {
+    let slot = slot(rule.source)?;
+    let mask = address_mask(slot);
+    match &rule.selector {
+        RuleSelector::Instruction { pc } if *pc <= mask => Ok(()),
+        RuleSelector::Instruction { .. } => Err(DebugError::InvalidTarget),
+        RuleSelector::Access {
+            space: AccessSpace::Architectural(space),
+            addresses,
+            kind,
+            lanes,
+            phase: AccessPhase::Post,
+            value,
+            status,
+            action: RuleAction::Stop,
+        } if *space == CPUS[slot].space => {
+            if addresses.is_empty() || *addresses.end() > u64::from(mask) {
+                return Err(DebugError::InvalidTarget);
+            }
+            if *kind == AccessKind::Execute {
+                return if *lanes == 0 && value.is_none() && status.is_none() {
+                    Ok(())
+                } else {
+                    Err(DebugError::InvalidTarget)
+                };
+            }
+            // Only the main 68000 reports the outcome of a cycle.
+            if status.is_some() && slot != 0 {
+                return Err(DebugError::Unsupported);
+            }
+            let (all, widest) = if slot == 1 { (1, 0xff) } else { (3, 0xffff) };
+            if *lanes == 0
+                || lanes & !all != 0
+                || value.is_some_and(|value| value > widest)
+                || status.is_some_and(|status| status > 2)
+            {
+                return Err(DebugError::InvalidTarget);
+            }
+            Ok(())
+        }
+        _ => Err(DebugError::Unsupported),
+    }
+}
+
+/// Run one field with the debugger, up to a stop or the field end.
+pub(crate) fn play(
+    system: &mut System<MdCd>,
+    target: Time,
+    staging: &mut MdCdStaging,
+    video: &mut impl top_core::av::FrameSink,
+    audio: &mut impl top_core::av::AudioSink,
+) -> Result<(), StopReason> {
+    let debug = staging.debug.as_deref_mut().expect("active debugger");
+    let from = system.cut();
+    debug
+        .exec
+        .obs
+        .writers
+        .get_or_insert_with(|| WordWriters::new(from));
+    let equality = debug.equality.get_or_insert_with(|| system.slot());
+    let outcome = system.run_stoppable(
+        &mut debug.exec,
+        target,
+        &mut staging.recovery,
+        equality,
+        &mut staging.output,
+        video,
+        audio,
+    );
+    if let Some(writers) = &mut debug.exec.obs.writers {
+        writers.retain();
+    }
+    debug.commit_trace(system);
+    let cut = system.cut();
+    let mut reason = match outcome {
+        RunOutcome::Stopped { stops, .. } => {
+            let mut reason = stopped(cut, target);
+            debug.project(system, &mut reason, stops);
+            Some(reason)
+        }
+        RunOutcome::DeviceStopped { errors, stops, .. } => {
+            let mut reason = crate::md::device_stop(cut, target, errors);
+            debug.project(system, &mut reason, stops);
+            Some(reason)
+        }
+        outcome => cd_outcome(outcome, cut, target, 3).err(),
+    };
+    if cut == target
+        && let Some((id, StepUnit::Field)) = debug.exec.obs.step
+    {
+        let _ = debug.clear_rule(id);
+        reason
+            .get_or_insert_with(|| stopped(cut, target))
+            .stops
+            .push(field_stop(id, cut));
+    }
+    if let Some(reason) = &mut reason {
+        reason.step_pending = debug.exec.obs.step.is_some();
+    }
+    reason.map_or(Ok(()), Err)
+}
+
+fn location_at(system: &System<MdCd>, slot: usize, pc: u32) -> Location {
+    decode_location(decoder(slot), pc, |address| {
+        system.debug_cpu_byte(MASTERS[slot], address)
+    })
+}
+
+fn location(system: &System<MdCd>, slot: usize) -> Result<Location, DebugError> {
+    let pc = if slot == 1 {
+        system.debug_z80().1
+    } else {
+        system.debug_68k(slot == 2).1
+    };
+    Ok(location_at(
+        system,
+        slot,
+        pc.ok_or(DebugError::Unavailable)?,
+    ))
+}
+
+impl NativeSession<MdCd> {
+    /// Whether the session offers a debugger. The LaserActive's laser output
+    /// has no staging for a stop inside a field, so Mega LD has none.
+    pub(crate) fn debugger_admitted(&self) -> bool {
+        !self.integrity_gate.forced && self.staging.ld.is_none()
+    }
+
+    fn admit_debugger(&self) -> Result<(), DebugError> {
+        if self.staging.ld.is_some() {
+            return Err(DebugError::Unsupported);
+        }
+        if self.integrity_gate.forced {
+            return Err(DebugError::Refused);
+        }
+        Ok(())
+    }
+
+    fn debugger(&mut self) -> Result<&mut McdDebugger, DebugError> {
+        self.admit_debugger()?;
+        Ok(self.staging.debug.get_or_insert_with(Box::default))
+    }
+
+    /// Core master of a memory view, or `None` for physical Word RAM.
+    fn view(space: AddressSpace) -> Result<Option<u8>, DebugError> {
+        if space == WORD_RAM_SPACE {
+            return Ok(None);
+        }
+        CPUS.iter()
+            .position(|cpu| cpu.space == space)
+            .map(|slot| Some(MASTERS[slot]))
+            .ok_or(DebugError::Unsupported)
+    }
+
+    fn store(&mut self, space: AddressSpace, address: u64, bytes: &[u8]) -> Result<(), DebugError> {
+        self.admit_debugger()?;
+        let view = Self::view(space)?;
+        let address = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+        let changed =
+            self.system
+                .debug_write_ram(view, address, bytes)
+                .map_err(|error| match error {
+                    DebugWriteMemoryError::Provisional | DebugWriteMemoryError::Unavailable => {
+                        DebugError::Unavailable
+                    }
+                    DebugWriteMemoryError::Refused => DebugError::RefusedBecause(
+                        "Only RAM that this processor can reach now accepts writes.",
+                    ),
+                    DebugWriteMemoryError::InvalidTarget => DebugError::InvalidTarget,
+                })?;
+        if changed {
+            self.integrity_gate.record_outside_write();
+            // The recorded inputs no longer lead to this state.
+            self.staging.swap_movie = None;
+            self.port_movie = None;
+        }
+        Ok(())
+    }
+
+    fn check_write_time(&self, at: Time) -> Result<(), DebugError> {
+        match self.system.compare_cd_cuts(at, self.cut()) {
+            Some(core::cmp::Ordering::Equal) => Ok(()),
+            Some(core::cmp::Ordering::Less) => Err(DebugError::Refused),
+            _ => Err(DebugError::InvalidTarget),
+        }
+    }
+}
+
+impl Probe for NativeSession<MdCd> {
+    fn cpus(&self) -> &[DebugCpu] {
+        &CPUS
+    }
+
+    fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
+        &[(WORD_RAM_SPACE, "Word RAM (physical)")]
+    }
+
+    fn memory_len(&self, space: AddressSpace) -> Option<u64> {
+        (space == WORD_RAM_SPACE).then_some(u64::from(WORD_RAM_LEN))
+    }
+
+    fn armed(&self) -> bool {
+        self.staging
+            .debug
+            .as_ref()
+            .is_some_and(|debug| debug.armed())
+    }
+
+    fn rules(&self) -> Vec<(RuleId, Rule)> {
+        self.staging.debug.as_ref().map_or_else(Vec::new, |debug| {
+            let rules = &debug.exec.obs.rules;
+            rules.iter().map(|(&id, rule)| (id, rule.clone())).collect()
+        })
+    }
+
+    fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
+        self.debugger()?.set_rule(rule)
+    }
+
+    fn replace_rule(&mut self, id: RuleId, rule: Rule) -> Result<RuleId, DebugError> {
+        let debug = self.debugger()?;
+        if !debug.exec.obs.rules.contains_key(&id) {
+            return Err(DebugError::UnknownRule);
+        }
+        let next = debug.set_rule(rule)?;
+        debug.clear_rule(id)?;
+        Ok(next)
+    }
+
+    fn clear_rule(&mut self, id: RuleId) -> Result<(), DebugError> {
+        self.debugger()?.clear_rule(id)
+    }
+
+    fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
+        match unit {
+            StepUnit::Instruction { master } => {
+                slot(master)?;
+            }
+            StepUnit::Field => {}
+            _ => return Err(DebugError::Unsupported),
+        }
+        Ok(self.debugger()?.step(unit))
+    }
+
+    fn pause(&mut self) -> Result<Time, DebugError> {
+        self.admit_debugger()?;
+        Ok(self.cut())
+    }
+
+    fn ram_write_watch(&self, master: SourceId) -> Option<(core::ops::RangeInclusive<u64>, u8)> {
+        let slot = slot(master).ok()?;
+        Some((
+            0..=u64::from(address_mask(slot)),
+            if slot == 1 { 1 } else { 3 },
+        ))
+    }
+
+    fn registers(&self, source: SourceId) -> Result<Vec<Register>, DebugError> {
+        self.admit_debugger()?;
+        let slot = slot(source)?;
+        if slot == 1 {
+            return Ok(z80_registers(self.system.debug_z80().0));
+        }
+        let (registers, location, pc) = self.system.debug_68k(slot == 2);
+        Ok(m68k_registers(registers, location.map(|_| pc)))
+    }
+
+    fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
+        self.admit_debugger()?;
+        let view = Self::view(space)?;
+        let start = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+        let bytes = (0..out.len())
+            .map(|i| {
+                let address = start.checked_add(u32::try_from(i).ok()?)?;
+                match view {
+                    Some(master) => self.system.debug_cpu_byte(master, address),
+                    None => self.system.debug_word_byte(address as usize),
+                }
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or(DebugError::Unavailable)?;
+        out.copy_from_slice(&bytes);
+        Ok(())
+    }
+
+    fn location(&self, source: SourceId) -> Result<Location, DebugError> {
+        self.admit_debugger()?;
+        location(&self.system, slot(source)?)
+    }
+
+    fn listing(
+        &self,
+        source: SourceId,
+        mut pc: u32,
+        rows: usize,
+    ) -> Result<Vec<ListingLine>, DebugError> {
+        self.admit_debugger()?;
+        let slot = slot(source)?;
+        let mut lines = Vec::new();
+        for _ in 0..rows {
+            let location = location_at(&self.system, slot, pc);
+            let Some(row) = listing::decode(decoder(slot), location.pc, &location.bytes) else {
+                break;
+            };
+            let length = u32::try_from(row.bytes.len()).expect("instruction length");
+            let text = row.instruction;
+            pc = (location.pc + length) & address_mask(slot);
+            lines.push(ListingLine {
+                pc: location.pc,
+                bytes: location.bytes,
+                text,
+                label: None,
+                target: None,
+            });
+        }
+        Ok(lines)
+    }
+
+    fn disassemble(&self, master: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {
+        listing::decode(decoder(slot(master).ok()?), pc, bytes).map(|row| row.instruction)
+    }
+
+    fn last_writer(&self, space: AddressSpace, offset: u64) -> Result<LastWriter, DebugError> {
+        self.admit_debugger()?;
+        if space != WORD_RAM_SPACE {
+            return Err(DebugError::Unsupported);
+        }
+        let offset = u32::try_from(offset)
+            .ok()
+            .filter(|&offset| offset < WORD_RAM_LEN)
+            .ok_or(DebugError::InvalidTarget)?;
+        let cut = self.cut();
+        let writers = self
+            .staging
+            .debug
+            .as_ref()
+            .and_then(|debug| debug.exec.obs.writers.as_ref());
+        Ok(writers.map_or(
+            LastWriter::UnknownBeforeCoverage {
+                from: cut,
+                through: cut,
+            },
+            |writers| writers.last_writer(offset, cut),
+        ))
+    }
+
+    fn write(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        lanes: u8,
+        value: u64,
+        at: Time,
+    ) -> Result<(), DebugError> {
+        self.check_write_time(at)?;
+        if lanes == 0 || lanes > 3 || value > 0xffff {
+            return Err(DebugError::InvalidTarget);
+        }
+        // Bit 1 selects the high byte, bit 0 the low byte, high byte first.
+        let [.., high, low] = value.to_be_bytes();
+        let bytes: Vec<u8> = [(2, high), (1, low)]
+            .into_iter()
+            .filter(|(lane, _)| lanes & lane != 0)
+            .map(|(_, byte)| byte)
+            .collect();
+        self.store(space, address, &bytes)
+    }
+
+    fn write_bytes(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+        at: Time,
+    ) -> Result<(), DebugError> {
+        self.check_write_time(at)?;
+        self.store(space, address, bytes)
+    }
+
+    fn edit_memory(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), DebugError> {
+        self.store(space, address, bytes)
+    }
+
+    fn trace_cpus(&self) -> TraceCpuMask {
+        if self.debugger_admitted() {
+            TraceCpuMask::BOTH.union(SUB_TRACE)
+        } else {
+            TraceCpuMask::NONE
+        }
+    }
+
+    fn trace_cpu_choices(&self) -> Vec<(TraceCpuMask, &'static str)> {
+        let supported = self.trace_cpus();
+        TRACE
+            .into_iter()
+            .zip(CPUS)
+            .filter(|&(mask, _)| supported.contains(mask))
+            .map(|(mask, cpu)| (mask, cpu.name))
+            .collect()
+    }
+
+    fn trace_config(&self) -> Option<TraceConfig> {
+        let debug = self.staging.debug.as_ref()?;
+        debug.trace.as_ref().map(TraceBuffer::config)
+    }
+
+    fn set_trace_logging(&mut self, config: Option<TraceConfig>) -> Result<(), DebugError> {
+        let supported = self.trace_cpus();
+        let debug = self.debugger()?;
+        if config.is_some_and(|config| !config.is_valid_for(supported)) {
+            return Err(DebugError::InvalidTarget);
+        }
+        debug.set_trace(config);
+        Ok(())
+    }
+
+    fn trace_log(&self) -> Result<TraceLogView, DebugError> {
+        self.admit_debugger()?;
+        let Some(debug) = &self.staging.debug else {
+            return Ok(TraceLogView::default());
+        };
+        Ok(debug.trace.as_ref().map_or_else(
+            || TraceLogView {
+                epoch: debug.trace_epoch,
+                ..TraceLogView::default()
+            },
+            TraceBuffer::view,
+        ))
+    }
+
+    fn clear_trace_log(&mut self) -> Result<(), DebugError> {
+        let debug = self.debugger()?;
+        if debug.trace.is_none() {
+            return Err(DebugError::Unavailable);
+        }
+        debug.clear_trace();
+        Ok(())
+    }
+
+    fn field(&self) -> Option<top_host_api::Field<'_>> {
+        self.capture.field()
+    }
+}
+
+#[cfg(test)]
+mod tests;

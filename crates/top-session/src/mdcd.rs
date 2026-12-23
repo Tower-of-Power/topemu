@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! `NativeSession<MdCd>`: Mode 1 (cartridge + Mega CD) session.
 //!
-//! Debugger, run-ahead and rewind are explicitly unavailable for `MdCd`:
-//! `caps().probe` is false, `probe()` returns `None`, and the rewind /
-//! run-ahead helpers report unavailability instead of silently no-oping.
-//! Memory import is likewise unavailable; named RAM is read-only here.
+//! The debugger is in `mdcd/debug.rs`. `probe()` returns `None` in integrity
+//! mode and for Mega LD.
+//!
+//! Run-ahead and rewind are explicitly unavailable for `MdCd`: their helpers
+//! report unavailability instead of silently no-oping. Memory import is
+//! likewise unavailable; named RAM is read-only outside the debugger.
 use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 
@@ -23,6 +25,8 @@ use crate::{
     settings::{APERTURE_KEY, DAC_PROFILE_KEY},
     system::stopped,
 };
+
+pub(crate) mod debug;
 
 pub const SUB_68K: top_host_api::SourceId = top_host_api::SourceId(8);
 pub const SUB_68K_SPACE: top_host_api::AddressSpace = top_host_api::AddressSpace(5);
@@ -277,7 +281,7 @@ impl NativeSession<MdCd> {
                 },
             },
             caps: SessionCaps {
-                probe: false,
+                probe: !ld,
                 timestamped_input: true,
                 determinism_claim: true,
                 preserves_state_on_load_failure: true,
@@ -580,7 +584,14 @@ impl CoreSession for NativeSession<MdCd> {
             return RunOutcome::Stopped(stopped(cut, cut));
         };
         let target = Time::md(interval.end);
-        let resolution = self.internal_resolution();
+        // The debugger's run feeds no enhancement, so it shows the native picture.
+        let resolution = self.internal_resolution().filter(|_| {
+            !self
+                .staging
+                .debug
+                .as_ref()
+                .is_some_and(|debug| debug.active())
+        });
         if self.staging.hd.as_ref().map(|hd| hd.scale()) != resolution {
             let word_ram = self.system.cd_expansion_base() + 0x20_0000;
             self.staging.hd = resolution.map(|scale| Box::new(crate::hd::Hd::new(scale, word_ram)));
@@ -753,7 +764,11 @@ impl CoreSession for NativeSession<MdCd> {
         report
     }
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        if self.debugger_admitted() {
+            Some(self)
+        } else {
+            None
+        }
     }
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         None
