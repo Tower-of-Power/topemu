@@ -18,7 +18,8 @@ pub use top_core::{
     gb::{
         Gb, GbConfig, GbExt, GbPairExt, GbProfile,
         pair::{
-            Adapter, Fitting, GbPair, GbPairOptions, GbSeat, IrRoute, Phone, SerialTopology,
+            Adapter, Fitting, GbPair, GbPairOptions, GbSeat, IrRoute, MEMORY_BYTES, Phone,
+            SerialTopology,
         },
     },
 };
@@ -88,6 +89,23 @@ impl Writer {
         });
         self.next_id = self.next_id.wrapping_add(1);
     }
+
+    fn take(&mut self) -> Option<GbPairSaveWrite> {
+        if self.flight.is_some() {
+            return None;
+        }
+        self.flight = self.queued.take();
+        self.flight.clone()
+    }
+
+    fn acknowledge(&mut self, id: u64, ack: WriteAck) {
+        if let Some(write) = self.flight.take_if(|job| job.id == id)
+            && ack == WriteAck::Incomplete
+            && self.queued.is_none()
+        {
+            self.queued = Some(write);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -128,6 +146,9 @@ pub struct GbPairSession {
     digests: Option<[FrameDigests; 2]>,
     confirmed: BTreeSet<(u64, u64, u32, u16)>,
     writers: [Writer; 2],
+    /// The adapter memory that its writer already has.
+    mobile_saved: Option<[u8; MEMORY_BYTES]>,
+    mobile_writer: Writer,
     writers_detached: bool,
     writer_epoch: u64,
     movie: Option<GbPairMovie>,
@@ -138,6 +159,7 @@ impl GbPairSession {
     #[must_use]
     pub fn from_gb_pair_system(system: System<GbPair>) -> Self {
         let scratch = Box::new(system.state_scratch());
+        let mobile_saved = system.gb_pair_mobile().map(|mobile| *mobile.memory());
         let mut session = Self {
             system: Box::new(system),
             scratch,
@@ -177,6 +199,8 @@ impl GbPairSession {
             digests: None,
             confirmed: BTreeSet::new(),
             writers: core::array::from_fn(|_| Writer::default()),
+            mobile_saved,
+            mobile_writer: Writer::default(),
             writers_detached: false,
             writer_epoch: 0,
             movie: None,
@@ -251,23 +275,30 @@ impl GbPairSession {
     }
 
     pub fn take_save_write(&mut self, seat: GbSeat) -> Option<GbPairSaveWrite> {
-        let writer = &mut self.writers[seat as usize];
-        if writer.flight.is_some() {
-            return None;
-        }
-        let write = writer.queued.take()?;
-        writer.flight = Some(write.clone());
-        Some(write)
+        self.writers[seat as usize].take()
     }
 
     pub fn acknowledge_save(&mut self, seat: GbSeat, id: u64, ack: WriteAck) {
-        let writer = &mut self.writers[seat as usize];
-        if let Some(write) = writer.flight.take_if(|job| job.id == id)
-            && ack == WriteAck::Incomplete
-            && writer.queued.is_none()
-        {
-            writer.queued = Some(write);
-        }
+        self.writers[seat as usize].acknowledge(id, ack);
+    }
+
+    /// The save file of the attached Mobile Adapter GB. An adapter keeps its
+    /// memory when it moves to the other seat, so the seat is not in the name.
+    #[must_use]
+    pub fn mobile_save_filename(&self) -> Option<&'static str> {
+        self.system.gb_pair_mobile()?;
+        Some(mobile_save_filename(
+            self.session_identity().options.mobile.adapter,
+        ))
+    }
+
+    /// The next image of the adapter's memory, from confirmed frames only.
+    pub fn take_mobile_write(&mut self) -> Option<GbPairSaveWrite> {
+        self.mobile_writer.take()
+    }
+
+    pub fn acknowledge_mobile_write(&mut self, id: u64, ack: WriteAck) {
+        self.mobile_writer.acknowledge(id, ack);
     }
 
     fn confirm_saves(&mut self) {
@@ -281,6 +312,12 @@ impl GbPairSession {
                 self.writers[seat as usize].queue(bytes);
                 let _ = self.system.gb_pair_confirm_saved(seat, snapshot.generation);
             }
+        }
+        if let Some(memory) = self.system.gb_pair_mobile().map(|mobile| *mobile.memory())
+            && self.mobile_saved != Some(memory)
+        {
+            self.mobile_saved = Some(memory);
+            self.mobile_writer.queue(memory.to_vec());
         }
     }
 
@@ -567,6 +604,17 @@ pub fn gb_seat_save_filename(system: &System<Gb>, seat: GbSeat) -> Option<String
         Sha256::digest(cart.rom()).into(),
         seat,
     )
+}
+
+/// The save file of one Mobile Adapter GB. Each colour is its own adapter.
+#[must_use]
+pub const fn mobile_save_filename(adapter: Adapter) -> &'static str {
+    match adapter {
+        Adapter::Blue => "mobile-adapter-gb-blue.sav",
+        Adapter::Yellow => "mobile-adapter-gb-yellow.sav",
+        Adapter::Green => "mobile-adapter-gb-green.sav",
+        Adapter::Red => "mobile-adapter-gb-red.sav",
+    }
 }
 
 fn save_filename(

@@ -17,6 +17,7 @@ mod driver;
 mod events;
 pub mod gb;
 pub mod gb_camera;
+mod gb_mobile;
 pub mod gb_quad;
 pub mod gb_tilt;
 pub mod gba_sensors;
