@@ -322,4 +322,48 @@ mod tests {
             .expect("another disc's pack");
         assert!(error.to_string().starts_with("Boot: "), "{error}");
     }
+
+    #[test]
+    fn overlaid_disc_starts_as_the_result_without_the_base_achievements() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(dir.path().join("data"));
+        let mut config = Config::default();
+        let bios = dir.path().join("bios.bin");
+        fs::write(&bios, crate::launch::no_disc_tests::stand_in()).unwrap();
+        crate::bios::set_path(&mut config, "mega_cd_usa", bios.to_str());
+        let write = |name: &str, image: &[u8]| {
+            let path = dir.path().join(name);
+            fs::write(&path, image).unwrap();
+            path
+        };
+        let mut image = [0; 2 * 2048];
+        image[..14].copy_from_slice(b"SEGADISCSYSTEM");
+        let base = write("base.iso", &image);
+        image[2048..].fill(7);
+        let mastered = write("mastered.iso", &image);
+        let disc = top_content::import_cooked_iso(&fs::read(&base).unwrap()).unwrap();
+        let pack = dir.path().join("pack");
+        fs::create_dir(&pack).unwrap();
+        fs::write(pack.join("data.bin"), [7; 2048]).unwrap();
+        fs::write(
+            pack.join("pack.toml"),
+            format!(
+                "format = 1\nkind = \"overlay\"\n[pack]\nid = \"data\"\nname = \"Data\"\n\
+                 version = \"1\"\n[[game]]\ndisc = \"{}\"\n[overlay]\nform = \"sectors\"\n\
+                 [[sectors]]\nlba = 1\nmode = \"mode1\"\nfile = \"data.bin\"\n",
+                crate::pack::identity(&disc)
+            ),
+        )
+        .unwrap();
+
+        let plain = |path: &Path| {
+            super::super::stage_game(&config, &folders, &Source::file(path), None).unwrap()
+        };
+        let overlaid = stage(&config, &folders, &base, &[pack]).unwrap();
+        assert_eq!(overlaid.patch_title.as_deref(), Some("Data"));
+        assert_eq!(overlaid.key, plain(&mastered).key);
+        assert_ne!(overlaid.key, plain(&base).key);
+        assert!(plain(&base).achievement_media().is_some());
+        assert!(overlaid.achievement_media().is_none());
+    }
 }
