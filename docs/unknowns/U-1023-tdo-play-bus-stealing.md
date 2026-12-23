@@ -40,6 +40,8 @@ The constants are averages of our Exact schedule, not of hardware. The test `cel
 
 An ARM60 cycle of 3 ticks, and ARM60 off the bus in one pause out of five. Play then gives 2.77 and 2.95 ticks in the same scenes. DMA time is charged to ARM60 per service.
 
+The averages depend on what the program does with the bus. In the synthetic list of that test, whose program works from a few DRAM words, Exact waits 2.48 and 2.72 ticks and Play 2.66 and 2.81: the engine is up to 0.17 ticks slower per pause under Play. A program with long runs without bus access would differ more.
+
 ## How it could be settled
 
 1. On hardware, time a CEL list of known size with ARM60 in a DRAM loop, and again with ARM60 waiting on a register.

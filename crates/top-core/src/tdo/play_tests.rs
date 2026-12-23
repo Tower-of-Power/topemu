@@ -273,20 +273,23 @@ fn play_result_does_not_depend_on_cuts() {
     }
 }
 
-// Starts a CEL list, then works in DRAM for ever.
-const WORKER: [u32; 14] = [
-    0xE59F_8028, // ldr r8, [pc, #40]     ; MADAM
+// Starts a CEL list, then works in DRAM for ever. A counter without a short
+// period picks the accesses, so that the loop cannot lock to the engine.
+const WORKER: [u32; 16] = [
+    0xE59F_8030, // ldr r8, [pc, #48]     ; MADAM
     0xE3A0_9C02, // mov r9, #0x200        ; CCB
-    0xE59F_A024, // ldr r10, [pc, #36]    ; data
+    0xE59F_A02C, // ldr r10, [pc, #44]    ; data
     0xE588_95A4, // str r9, [r8, #0x5A4]  ; NEXTCCB
     0xE588_9100, // str r9, [r8, #0x100]  ; SPRSTRT
     0xE59A_6000, // loop: ldr r6, [r10]
+    0xE085_5105, // add r5, r5, r5, lsl #2
     0xE285_5007, // add r5, r5, #7
-    0xE205_503F, // and r5, r5, #0x3f
-    0xE58A_6010, // str r6, [r10, #16]
-    0xE286_6018, // add r6, r6, #24
-    0xE285_5007, // add r5, r5, #7
-    0xEAFF_FFF8, // b loop
+    0xE315_0201, // tst r5, #0x10000000
+    0x158A_6010, // strne r6, [r10, #16]
+    0xE315_0101, // tst r5, #0x40000000
+    0x0286_6018, // addeq r6, r6, #24
+    0x159A_6004, // ldrne r6, [r10, #4]
+    0xEAFF_FFF6, // b loop
     0x0330_0000,
     0x0000_8000,
 ];
@@ -309,9 +312,15 @@ fn cel_waits(execution: TdoExecutionProfile) -> CelWaits {
     const NEXT: u32 = 0x40;
     let mut sys = boot(false, execution);
     write_dram(&mut sys, 0x1000, &WORKER);
-    let mut row = [0x7C01_03E0; 32];
-    row[8..20].fill(0);
-    write_dram(&mut sys, CEL_PIXELS, &row.repeat(ROWS as usize));
+    let mut pixels = vec![];
+    for i in 0..ROWS as usize {
+        // Another transparent run in every row.
+        let (from, len) = (6 + i * 5 % 8, 4 + i * 7 % 12);
+        let mut row = [0x7C01_03E0; 32];
+        row[from..from + len].fill(0);
+        pixels.extend(row);
+    }
+    write_dram(&mut sys, CEL_PIXELS, &pixels);
     for (i, left) in [16_u32, 12, 8].into_iter().enumerate() {
         let ccb = CCB + NEXT * u32::try_from(i).unwrap();
         let last = if i == 2 { ccb_flags::LAST } else { 0 };
@@ -363,14 +372,34 @@ fn cel_waits(execution: TdoExecutionProfile) -> CelWaits {
 }
 
 /// Guards `ARM_CYCLE_TICKS` and `ARM_IDLE_SLOT` (U-1023). They are averages of
-/// the Exact schedule: derive them again if its arbitration changes.
+/// the Exact schedule over real scenes. This program has another mix of
+/// accesses, so Play is only near Exact here. The narrow check is the one on
+/// Exact itself: if it fails, its arbitration changed and the constants must be
+/// derived again.
 #[test]
 fn cel_waits_for_arm60_as_long_as_under_exact() {
     let [exact, play] = [TdoExecutionProfile::Exact, TdoExecutionProfile::Play].map(cel_waits);
-    std::eprintln!("{exact:?}\n{play:?}");
+    let both = std::format!("{exact:?} {play:?}");
+    assert!(exact.after_clipped.abs_diff(2_482) <= 30, "{both}");
+    assert!(exact.after_transparent.abs_diff(2_718) <= 30, "{both}");
+
     assert_eq!(exact.beats, play.beats);
     assert_eq!(exact.clipped, play.clipped);
     assert_eq!(exact.transparent, play.transparent);
+    // Exact does not wait after a burst that finds ARM60 off the bus.
+    assert!(
+        exact.yields.abs_diff(play.yields) * 100 <= exact.yields,
+        "{both}"
+    );
+    // A fifth of a tick.
+    assert!(
+        exact.after_clipped.abs_diff(play.after_clipped) <= 200,
+        "{both}"
+    );
+    assert!(
+        exact.after_transparent.abs_diff(play.after_transparent) <= 200,
+        "{both}"
+    );
 }
 
 #[test]
