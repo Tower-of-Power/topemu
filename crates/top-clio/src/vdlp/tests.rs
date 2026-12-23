@@ -621,3 +621,96 @@ fn vid2_serializes_source_and_unmodified_rgb_payload() {
         ]
     );
 }
+
+#[test]
+fn dot_runs_match_single_dots_for_every_display_control() {
+    let mut seed = 0x1357_9bdfu32;
+    let mut next = || {
+        seed = crate::regs::next_rand(seed);
+        seed
+    };
+    for round in 0..600u32 {
+        // Fields that enable a path stay likely; reserved selector 3 retains.
+        let mut display = next() & 0x0fff_ffff;
+        if round % 5 != 0 {
+            display &= !DIGITAL_OVERLAY;
+        }
+        if round % 40 == 0 {
+            display |= NULL;
+        }
+        let mut words = [0u32; 12];
+        entry(&mut words, round % 17 != 0);
+        for word in &mut words[4..9] {
+            *word = next() & 0x7fff_ffff;
+        }
+        words[9] = 0xe000_0000 | (next() & 0x00ff_ffff);
+        words[10] = 0xc000_0000 | display;
+        words[11] = 0xc000_0000 | (next() & 0x0fff_ffff);
+        // The second line sees the first one's palette and controls as previous.
+        let width = [1, 2, 3, 17, 320][usize::try_from(round % 5).unwrap()];
+        let geometry = VdlpLine {
+            width,
+            double_horizontal: next() & 1 != 0,
+            odd: next() & 1 != 0,
+            blank: round % 97 == 0,
+        };
+        let row_pixels = if round % 11 == 0 { 1 } else { width };
+        let mut rows = [[0u16; 320]; 2];
+        for word in rows.iter_mut().flatten() {
+            // Small pens make color zero and equal neighbors common.
+            let value = next().to_le_bytes();
+            *word = u16::from_le_bytes([value[0], value[1]]);
+            if value[2] & 3 == 0 {
+                *word &= 0x8021;
+            }
+        }
+        let mut single = Vdlp::power_on();
+        single.seed_dither(next());
+        single.begin_line(line(1), Some(&words)).unwrap();
+        let _ = single.render_dot(input(0));
+        words[4] ^= 0x00ff_ffff;
+        words.swap(10, 11);
+        single.begin_line(geometry, Some(&words)).unwrap();
+        let mut run = single.state;
+
+        let mut left = geometry.dots();
+        while left != 0 {
+            let count = (1 + u16::try_from(next() % 90).unwrap()).min(left);
+            left -= count;
+            let mut output = [PixelCode::rgb888(TDO_CLIO_SOURCE_ID, None); 90];
+            let output = &mut output[..usize::from(count)];
+            run.render_dots(output, row_pixels, |x, previous| {
+                rows[usize::from(previous)][usize::from(x)]
+            });
+            for &code in output.iter() {
+                let x = single.source_column().unwrap();
+                let columns = [x.saturating_sub(1), x, (x + 1).min(row_pixels - 1)];
+                let [current, previous] = rows.map(|row| columns.map(|x| row[usize::from(x)]));
+                let expected = single.render_dot(VdlpDot {
+                    current,
+                    previous,
+                    overlay: None,
+                });
+                assert_eq!(Some(code), expected, "round {round}, column {x}");
+            }
+            assert_eq!(run, single.state, "round {round}");
+        }
+    }
+}
+
+#[test]
+fn packed_thirds_match_per_channel_division() {
+    for near in 0..=255u32 {
+        for far in 0..=255u32 {
+            let third = |a: u32, b: u32| (2 * a + b) / 3;
+            // Different neighbors in each channel expose carries between lanes.
+            let (near_g, far_g) = (255 - near, far ^ 0x55);
+            let got = super::blend_third(
+                near << 16 | near_g << 8 | far,
+                far << 16 | far_g << 8 | near,
+            );
+            let want = third(near, far) << 16 | third(near_g, far_g) << 8 | third(far, near);
+            assert_eq!(got, want);
+        }
+    }
+}
