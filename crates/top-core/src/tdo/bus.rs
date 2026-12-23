@@ -212,11 +212,12 @@ impl TdoBoardState {
         Ok(())
     }
 
-    /// Validates board frontiers against `cut` on `TdoTimebase`.
+    /// Validates board frontiers against `cut` on `TdoTimebase`. `held` is how
+    /// far after the cut a CPU cycle can be granted.
     ///
     /// # Errors
-    /// Returns [`StateError::InvalidScalar`] if any frontier exceeds `cut`.
-    pub const fn validate_cut(&self, cut: u64) -> Result<(), StateError> {
+    /// Returns [`StateError::InvalidScalar`] if any frontier exceeds its limit.
+    pub const fn validate_cut(&self, cut: u64, held: u64) -> Result<(), StateError> {
         if let Err(err) = self.validate() {
             return Err(err);
         }
@@ -224,7 +225,9 @@ impl TdoBoardState {
         {
             return Err(StateError::InvalidScalar);
         }
-        if self.in_flight_active && (self.in_flight_grant > cut || cut > self.in_flight_effect) {
+        if self.in_flight_active
+            && (self.in_flight_grant > cut.saturating_add(held) || cut > self.in_flight_effect)
+        {
             return Err(StateError::InvalidScalar);
         }
         Ok(())

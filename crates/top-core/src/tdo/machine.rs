@@ -758,6 +758,9 @@ impl TdoMachine {
             }
         } else {
             self.commit_cel_beat(run, at, debug);
+            if PLAY {
+                self.yield_cel(at);
+            }
         }
         self.service_cel_internal(run, at);
         self.arbitrate_dma::<B, PLAY>(run, at);
@@ -864,13 +867,26 @@ impl TdoMachine {
         let cpu_waiting = self.bus.board.arm_retry_at == Some(at);
         let fiq_yield = self.bus.clio.fiq_asserted() && burst > 0;
         let yield_to_cpu = !PLAY && ((cpu_waiting && burst >= CEL_BURST_MAX) || fiq_yield);
-        let _ = self.bus.madam.grant_cel(
+        let ready = self.bus.madam.state().cel_ready_at();
+        #[cfg(test)]
+        let scanning = self.bus.madam.state().cel_phase() == CelPhase::ScanPixel;
+        let granted = self.bus.madam.grant_cel(
             at,
             self.bus.bus_period,
             &self.bus.dram,
             &self.bus.vram,
             yield_to_cpu,
         );
+        #[cfg(test)]
+        if scanning && ready <= at && !yield_to_cpu {
+            let state = self.bus.madam.state();
+            let end = state.cel_effect().unwrap_or_else(|| state.cel_ready_at());
+            super::play_tests::log_cel_step(at, end, granted);
+        }
+        if PLAY && !granted && ready <= at {
+            // A pixel without a bus beat. Its pause is ARM60's too.
+            self.yield_cel(at);
+        }
         if self.bus.madam.state().cel_phase() == CelPhase::EndCcb {
             self.service_cel_internal(run, at);
         }
@@ -1832,7 +1848,8 @@ impl<X: Exec, D: super::debug::Tap, const MODE: u8> Bus for TdoArmBus<'_, '_, X,
             self.bus.board.arm_retry_at = Some(effect);
             return Access::Posted;
         }
-        self.bus.board.arm_retry_at = None;
+        // Play holds this request back by the bus time DMA took.
+        let held = self.bus.board.arm_retry_at.take();
         if req.kind == CycleKind::RmwRead {
             self.bus.board.arm_swap_locked = true;
         }
@@ -1850,7 +1867,7 @@ impl<X: Exec, D: super::debug::Tap, const MODE: u8> Bus for TdoArmBus<'_, '_, X,
             .cpu_cycle_b_ticks(region, sequential, after_internal);
         let duration = u64::from(b_ticks).saturating_mul(self.bus.bus_period);
         let grant = if MODE == TURN {
-            req.request.edge
+            req.request.edge.max(held.unwrap_or(0))
         } else {
             self.now
         };

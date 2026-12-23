@@ -13,9 +13,13 @@
 //! 3. Before an ARM60 access to anything else, all devices are served up to
 //!    and including the tick of the access. Work that the access makes
 //!    possible starts at that same tick. The grid does not move.
-//! 4. No DMA channel waits for ARM60 and ARM60 waits for none. The channels
-//!    still exclude each other. CEL does not leave a bus slot free for a
-//!    pending `nFIQ`, because ARM60 does not need one.
+//! 4. ARM60 and DMA do not meet on the bus, so each pays for the other. The
+//!    bus time granted to DMA in a service holds back ARM60's next request.
+//!    CEL waits for one ARM60 cycle after a full burst, and in a pause between
+//!    pixels until the first end of a cycle at which it is ready. A cycle is
+//!    [`ARM_CYCLE_TICKS`], and ARM60 is off the bus in one pause out of
+//!    [`ARM_IDLE_SLOT`]. The other channels wait for each other only. CEL does
+//!    not leave a slot free for a pending `nFIQ`.
 //! 5. A deferred soft reset is served at its own tick. A watchdog reset found
 //!    while serving devices reaches ARM60 at the tick being served up to.
 //! 6. A cut serves nothing. Every device keeps its own position in the state,
@@ -28,7 +32,7 @@
 //!
 //! ## Known unknowns
 //!
-//! The bus time that DMA takes from ARM60 is not charged (U-1023).
+//! Rule 4 uses averages of the Exact schedule, not of hardware (U-1023).
 
 use super::{
     CelPhase, Exec, Execution, FULL_LINE, PixelCode, TURN, Tap, TdoArmBus, TdoMachine, VideoOut,
@@ -39,6 +43,10 @@ use top_time::TdoTimebase;
 
 /// Turn length in 25 MHz bus ticks.
 pub(in crate::tdo) const TURN_TICKS: u64 = 64;
+/// ARM60 bus cycle that a CEL pause waits for, in 25 MHz bus ticks (U-1023).
+const ARM_CYCLE_TICKS: u64 = 3;
+/// One CEL pause in this many finds ARM60 off the bus (U-1023).
+const ARM_IDLE_SLOT: u32 = 5;
 /// First behaviour epoch of the range reserved for Play.
 pub(in crate::tdo) const BEHAVIOUR_EPOCH: u32 = 1000;
 /// Names the epoch, the schedule version and [`TURN_TICKS`].
@@ -53,6 +61,12 @@ const fn turn_period(timebase: TdoTimebase) -> u64 {
 /// Start of the grid turn that contains `cut`, or `cut` itself on a boundary.
 pub(in crate::tdo) const fn turn_start(cut: u64, timebase: TdoTimebase) -> u64 {
     cut - cut % turn_period(timebase)
+}
+
+/// Longest time after a cut that DMA can hold ARM60 off the bus: a service
+/// covers at most a turn, and its last beat can end after it.
+pub(in crate::tdo) const fn max_hold(timebase: TdoTimebase) -> u64 {
+    2 * turn_period(timebase)
 }
 
 impl TdoMachine {
@@ -141,8 +155,11 @@ impl TdoMachine {
     /// Completes the access pending at `at`, once the devices are there too.
     fn run_access<X: Exec, D: Tap>(&mut self, run: &mut Execution<'_, X>, at: u64, debug: &mut D) {
         while self.arm_turn_call(run, at + 1, Some(at), debug).1 && D::ENABLED {}
+        let grant = self.bus.madam.state().active_dma_effect();
         self.service_cel_internal(run, at);
         self.arbitrate_dma::<X, true>(run, at);
+        let taken = self.granted_since(grant, at);
+        self.hold_arm(at, taken);
         self.step_xbus_dma(run, at, XBUS_DMA_MASTER_ID);
         self.settle_fiq(at);
     }
@@ -187,6 +204,7 @@ impl TdoMachine {
         codes: &mut [PixelCode; FULL_LINE],
     ) {
         let mut cursor = turn_start(limit - 1, self.bus.timebase);
+        let mut taken = 0;
         loop {
             let deferred = self.defers_line();
             let timers = self.bus.clio.timers_enabled();
@@ -210,7 +228,7 @@ impl TdoMachine {
             // DSPP issue and CEL beats up to that deadline are independent of
             // each other. A DSPP event becomes the deadline.
             let at = self.run_dspp_window(end).unwrap_or(end).max(cursor);
-            self.run_cel_beats(run, cursor, at, debug);
+            taken += self.run_cel_beats(run, cursor, at, debug);
             if at >= limit {
                 break;
             }
@@ -222,9 +240,12 @@ impl TdoMachine {
             if deferred && sync_raster {
                 self.flush_scanline_before(at, video, codes);
             }
+            let grant = self.bus.madam.state().active_dma_effect();
             self.service_scheduled_edge::<X, V, D, true>(run, at, video, debug, sync_raster);
+            taken += self.granted_since(grant, at);
             cursor = at + 1;
         }
+        self.hold_arm(arm_at, taken);
 
         let xbus = self.bus.xbus.state();
         if xbus.dma_armed && xbus.dma_active {
@@ -242,7 +263,8 @@ impl TdoMachine {
         }
     }
 
-    /// Steps the CEL engine through its deadlines before `end`.
+    /// Steps the CEL engine through its deadlines before `end`. Returns the
+    /// bus time it was granted.
     #[inline]
     fn run_cel_beats<X: Exec, D: Tap>(
         &mut self,
@@ -250,19 +272,49 @@ impl TdoMachine {
         mut cursor: u64,
         end: u64,
         debug: &mut D,
-    ) {
+    ) -> u64 {
+        let mut taken = 0;
         if self.bus.madam.state().cel_phase() == CelPhase::Idle {
-            return;
+            return taken;
         }
         while let Some(at) = self.next_cel_tick::<true>(cursor).filter(|&at| at < end) {
             // A DMA beat of another channel is a device deadline, so the
             // engine owns the bus or finds it free here.
             self.commit_cel_beat(run, at, debug);
+            self.yield_cel(at);
             self.service_cel_internal(run, at);
             if self.bus.madam.state().active_dma_effect().is_none() {
                 self.arbitrate_cel::<X, true>(run, at);
+                taken += self.granted_since(None, at);
             }
             cursor = at + 1;
+        }
+        taken
+    }
+
+    /// Lets the engine wait as long as ARM60 makes it wait under Exact.
+    pub(super) fn yield_cel(&mut self, at: u64) {
+        let period = self.bus.bus_period;
+        // Scrambled, because the engine has a rhythm of a few ticks itself.
+        #[allow(clippy::cast_possible_truncation, reason = "only mixes low bits")]
+        let mix = ((at / period) as u32).wrapping_mul(0x9E37_79B1) >> 16;
+        let idle = mix % ARM_IDLE_SLOT == 0;
+        self.bus
+            .madam
+            .yield_cel_to_cpu(at, ARM_CYCLE_TICKS * period, idle);
+    }
+
+    /// Bus time of the DMA beat granted at `at`, if it is not `before`.
+    fn granted_since(&self, before: Option<u64>, at: u64) -> u64 {
+        let grant = self.bus.madam.state().active_dma_effect();
+        grant.filter(|_| grant != before).map_or(0, |end| end - at)
+    }
+
+    /// Holds ARM60's next bus request back by the bus time DMA took.
+    fn hold_arm(&mut self, at: u64, taken: u64) {
+        if taken != 0 {
+            let held = &mut self.bus.board.arm_retry_at;
+            *held = Some(held.map_or(at, |edge| edge.max(at)) + taken);
         }
     }
 

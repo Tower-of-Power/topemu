@@ -294,7 +294,7 @@ impl Stateful for TdoMachine {
         if (s.pbus.frame_open() && !s.madam.pbus_requested())
             || (s.madam.pbus_effect().is_some() && s.pbus.next_edge().is_some())
             || (exact && grant.is_some() && (s.board.in_flight_active || s.board.arm_swap_locked))
-            || (s.board.arm_retry_at.is_some() && (!exact || s.board.arm_retry_at != grant))
+            || (exact && s.board.arm_retry_at.is_some() && s.board.arm_retry_at != grant)
             || ((s.board.in_flight_active || s.board.arm_swap_locked)
                 && s.board.arm_swap_locked != matches!(s.board.in_flight_kind, 6 | 7))
             || (s.xbus.dma_active
@@ -328,6 +328,8 @@ impl Stateful for TdoMachine {
         } else {
             play::turn_start(cut.edge, timebase)
         };
+        // DMA time that a Play service can hold back the next ARM60 cycle.
+        let held = if exact { 0 } else { play::max_hold(timebase) };
         let bad_matrix_cut = match matrix_phase {
             MatrixPhase::Idle => false,
             MatrixPhase::Running => {
@@ -355,11 +357,15 @@ impl Stateful for TdoMachine {
             || s.board.in_flight_end
                 > cut
                     .edge
-                    .saturating_add(MAX_CPU_B_TICKS * u64::from(bus_period))
+                    .saturating_add(MAX_CPU_B_TICKS * u64::from(bus_period) + held)
+            || (!exact
+                && s.board
+                    .arm_retry_at
+                    .is_some_and(|edge| edge > cut.edge.saturating_add(held)))
         {
             return Err(StateError::InvalidScalar);
         }
-        s.board.validate_cut(cut.edge)?;
+        s.board.validate_cut(cut.edge, held)?;
         s.pbus
             .validate_cut(serviced, cut.edge, u64::from(timebase.dspp()))?;
         s.audio.validate_cut(serviced, cut.edge, timebase)

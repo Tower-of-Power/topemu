@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Tests of the opt-in Play schedule (ADR-0026): a run gives the same result
-//! however it is cut, field edges stay settled, and Exact states, stops and
-//! traces are refused.
+//! however it is cut, field edges stay settled, bus waits match Exact, and
+//! Exact states, stops and traces are refused.
 //!
 //! The inline `ARMv3` words were assembled by hand from the encodings used in
 //! `video_tests.rs` and `cel_tests.rs`.
 
+extern crate std;
+
 use alloc::{vec, vec::Vec};
-use core::num::NonZeroU64;
+use core::{cell::RefCell, num::NonZeroU64};
 
 use top_bus::av::{AudioSink, PcmBatch};
 use top_madam::ccb_flags;
@@ -25,6 +27,18 @@ use super::{
 use crate::{RunOutcome, System};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
+
+/// A CEL pixel step: its tick, when the engine is done with it and whether it
+/// took a bus beat.
+type CelStep = (u64, u64, bool);
+
+std::thread_local! {
+    static CEL_STEPS: RefCell<Vec<CelStep>> = const { RefCell::new(vec![]) };
+}
+
+pub(super) fn log_cel_step(at: u64, end: u64, beat: bool) {
+    CEL_STEPS.with_borrow_mut(|steps| steps.push((at, end, beat)));
+}
 
 const CCB: u32 = 0x200;
 const CEL_PIXELS: u32 = 0x3000;
@@ -257,6 +271,106 @@ fn play_result_does_not_depend_on_cuts() {
             "state differs, move_raster {move_raster}"
         );
     }
+}
+
+// Starts a CEL list, then works in DRAM for ever.
+const WORKER: [u32; 14] = [
+    0xE59F_8028, // ldr r8, [pc, #40]     ; MADAM
+    0xE3A0_9C02, // mov r9, #0x200        ; CCB
+    0xE59F_A024, // ldr r10, [pc, #36]    ; data
+    0xE588_95A4, // str r9, [r8, #0x5A4]  ; NEXTCCB
+    0xE588_9100, // str r9, [r8, #0x100]  ; SPRSTRT
+    0xE59A_6000, // loop: ldr r6, [r10]
+    0xE285_5007, // add r5, r5, #7
+    0xE205_503F, // and r5, r5, #0x3f
+    0xE58A_6010, // str r6, [r10, #16]
+    0xE286_6018, // add r6, r6, #24
+    0xE285_5007, // add r5, r5, #7
+    0xEAFF_FFF8, // b loop
+    0x0330_0000,
+    0x0000_8000,
+];
+
+/// What the engine did in one list, and its mean waits in
+/// thousandths of a bus tick.
+#[derive(Debug)]
+struct CelWaits {
+    beats: usize,
+    clipped: usize,
+    transparent: usize,
+    yields: usize,
+    after_clipped: u64,
+    after_transparent: u64,
+}
+
+/// Draws three CELs with clipped, transparent and opaque runs in each row.
+fn cel_waits(execution: TdoExecutionProfile) -> CelWaits {
+    const ROWS: u32 = 64;
+    const NEXT: u32 = 0x40;
+    let mut sys = boot(false, execution);
+    write_dram(&mut sys, 0x1000, &WORKER);
+    let mut row = [0x7C01_03E0; 32];
+    row[8..20].fill(0);
+    write_dram(&mut sys, CEL_PIXELS, &row.repeat(ROWS as usize));
+    for (i, left) in [16_u32, 12, 8].into_iter().enumerate() {
+        let ccb = CCB + NEXT * u32::try_from(i).unwrap();
+        let last = if i == 2 { ccb_flags::LAST } else { 0 };
+        let flags = last
+            | ccb_flags::NPABS
+            | ccb_flags::SPABS
+            | ccb_flags::LDSIZE
+            | ccb_flags::CCBPRE
+            | ccb_flags::YOXY
+            | ccb_flags::ACW;
+        let left = (left << 16).wrapping_neg();
+        #[rustfmt::skip]
+        let words = [
+            flags, ccb + NEXT, CEL_PIXELS, 0, left, 0, 1 << 20, 0, 0, 1 << 16,
+            ((ROWS - 1) << 6) | (1 << 4) | 6, (30 << 16) | (1 << 12) | 63,
+        ];
+        write_dram(&mut sys, ccb, &words);
+    }
+
+    CEL_STEPS.with_borrow_mut(Vec::clear);
+    let field = sys.next_tdo_field_cut().edge;
+    run_to(&mut sys, field);
+    assert!(!sys.tdo_cel_busy());
+    let steps = CEL_STEPS.take();
+    let tick = u64::from(sys.tdo_timebase().dspp());
+    let mean = |pause: u64| {
+        let waits = steps.windows(2).filter_map(|pair| {
+            let [(at, end, beat), (next, ..)] = pair else {
+                return None;
+            };
+            (!beat && end - at == pause * tick).then_some(next - at)
+        });
+        let (count, sum) = waits.fold((0, 0), |(n, sum), wait| (n + 1, sum + wait));
+        (count, sum * 1_000 / (count * tick))
+    };
+    let (clipped, after_clipped) = mean(1);
+    let (transparent, after_transparent) = mean(2);
+    CelWaits {
+        beats: steps.iter().filter(|step| step.2).count(),
+        clipped: usize::try_from(clipped).unwrap(),
+        transparent: usize::try_from(transparent).unwrap(),
+        yields: steps
+            .windows(2)
+            .filter(|pair| pair[0].2 && pair[1].0 > pair[0].1)
+            .count(),
+        after_clipped,
+        after_transparent,
+    }
+}
+
+/// Guards `ARM_CYCLE_TICKS` and `ARM_IDLE_SLOT` (U-1023). They are averages of
+/// the Exact schedule: derive them again if its arbitration changes.
+#[test]
+fn cel_waits_for_arm60_as_long_as_under_exact() {
+    let [exact, play] = [TdoExecutionProfile::Exact, TdoExecutionProfile::Play].map(cel_waits);
+    std::eprintln!("{exact:?}\n{play:?}");
+    assert_eq!(exact.beats, play.beats);
+    assert_eq!(exact.clipped, play.clipped);
+    assert_eq!(exact.transparent, play.transparent);
 }
 
 #[test]

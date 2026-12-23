@@ -412,8 +412,13 @@ a DSPP frame at 44.1 kHz is about 567 ticks and an NTSC line is about 1,586.
 - *Guest-visible difference:* pixels appear early, by up to the busy time.
   Later CPU writes to a source, PLUT or CCB of that list no longer affect it.
   Pause and stop change the reported status and the deadline, but cannot
-  undraw pixels. ARM60 cycles are no longer stretched by CEL beats, so CPU
-  work that overlaps a list finishes sooner than under Exact.
+  undraw pixels. *Superseded 2026-12-23:* ARM60 cycles are no longer stretched
+  by CEL beats, so CPU work that overlaps a list finishes sooner than under
+  Exact.
+- *Amended 2026-12-23:* the busy time also includes the waits for ARM60 of the
+  [bus-stealing](#bus-stealing) rule, and the list's bus time is charged to
+  ARM60. Without them a guest that waits for its list draws more frames than
+  under Exact.
 - *Bound:* a list can be circular. Stop fetching once the accumulated charge
   reaches one field, and continue from that CCB at the deadline.
 - *Faults:* record a fetch or write fault while drawing and make it visible
@@ -463,9 +468,11 @@ a DSPP frame at 44.1 kHz is about 567 ticks and an NTSC line is about 1,586.
   timer therefore has the same resolution as under Exact, and a
   device-caused `nFIQ` that this service finds reaches ARM60 right after the
   access.
-- *Bus:* the DMA channels still exclude each other. They do not wait for
-  ARM60, and ARM60 does not wait for them. CEL no longer leaves a bus slot
-  free while `nFIQ` is pending.
+- *Bus:* the DMA channels still exclude each other. ARM60 and DMA no longer
+  meet on the bus, so each is charged for the other by the
+  [bus-stealing](#bus-stealing) rule. CEL no longer leaves a bus slot free
+  while `nFIQ` is pending. Amended 2026-12-23. The original text said that
+  neither side waits for the other.
 - *Resets:* a soft reset takes effect at its own tick. A watchdog reset found
   by a service reaches ARM60 at the tick of that service.
 - *Guest-visible difference:* `nFIQ` changes caused by a device reach ARM60 up
@@ -480,9 +487,9 @@ a DSPP frame at 44.1 kHz is about 567 ticks and an NTSC line is about 1,586.
   devices then catch up from their last service and see the new value up to
   64 ticks early.
 
-ARM60 instruction and bus-cycle charges are those of Exact without DMA
-contention. Timer rates, the drive's rate, the raster and the DAC grid do
-not change.
+ARM60 instruction and bus-cycle charges are those of Exact, with DMA
+contention charged by the bus-stealing rule. Timer rates, the drive's rate, the
+raster and the DAC grid do not change.
 
 #### Identity and states
 
@@ -529,17 +536,43 @@ these checks pass:
 2. The input scripts reach the same scene as under Exact, checked by looking
    at the checkpoint pictures.
 3. In the race scene, the number of frame-buffer swaps per 600 fields is
-   within 2% of Exact's. Otherwise the bus-stealing rule below applies.
+   within 2% of Exact's. The bus-stealing rule below is there for this.
 4. The PCM has the same length as under Exact and no new gaps.
 
 #### Bus stealing
 
-P1 and P2 first charge ARM60 nothing for CEL and audio DMA beats, as in the
-reference. If check 3 then differs from Exact by more than 2%, Play charges
-the stolen bus time to ARM60: one lump per CEL list and per audio DMA burst,
-from the total number of beats known at its start, spread over the busy
-window. The comparison is then repeated. Play must not show a higher frame
-rate than the hardware.
+*Original text, superseded 2026-12-23:* P1 and P2 first charge ARM60 nothing
+for CEL and audio DMA beats, as in the reference. If check 3 then differs from
+Exact by more than 2%, Play charges the stolen bus time to ARM60: one lump per
+CEL list and per audio DMA burst, from the total number of beats known at its
+start, spread over the busy window.
+
+Amended 2026-12-23, from the measurements of P3.
+
+ARM60 and DMA share one bus. P3 runs them one after the other, so each has to
+be charged for the other. Without a charge the CEL engine finishes too soon,
+and Play drew 47% more frames than Exact at the start line of the race scene.
+Charging only ARM60, the first form of this rule, did not change that.
+
+- *ARM60 waits for DMA:* the bus time granted to CEL, audio and PBUS beats in
+  one service holds back the next ARM60 bus request by the same time. The
+  charge is per service and not one lump per list, because P3 does not know
+  the total of a list when it starts.
+- *CEL waits for ARM60:* after a full burst of four beats the engine leaves the
+  bus for one ARM60 cycle, as under Exact. In a pause between pixels ARM60
+  takes the bus, so the engine continues at the first end of an ARM60 cycle at
+  which it is ready. The cycle is 3 ticks, and in one pause out of five ARM60
+  is off the bus and the engine does not wait. Which pause it is, is a pure
+  function of the tick, with no state behind it. A restore, a rewind and a
+  movie replay therefore make the same choice.
+
+Both numbers are averages of our Exact schedule, not of hardware, and they do
+not change per title. A test with a synthetic CEL list compares both profiles
+and fails if Exact's arbitration moves away from them (U-1023). Exact gives the
+same averages in the race and in the fighting scene, which are different games.
+Play must not show a higher frame rate than the hardware, and
+Exact is the closest reference we have for it. Later steps that draw a list at
+its start (P1) have to keep the same total time.
 
 #### Becoming the default
 
@@ -557,8 +590,8 @@ bring the devices up to date.
 
 #### Open questions
 
-- **Bus stealing.** How closely the lump charge matches real contention is not
-  known. The pull request that implements P3 records it as an unknown.
+- **Bus stealing.** The two averages come from Exact and have not been compared
+  with hardware (U-1023).
 - **List start.** A guest that starts a list and then edits a later CCB
   works under Exact and breaks under P1. The reference has the same limit. We
   have not found a title that does this, and have not searched for one. The
