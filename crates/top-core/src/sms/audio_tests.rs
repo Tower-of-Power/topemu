@@ -282,7 +282,11 @@ fn stopped_pcm_keeps_only_the_retained_prefix() {
         ));
         // Exercise the executor's restore-and-replay sequence. SMS does
         // not arm debugger stops in SESSION1.
+        assert_ne!(system.machine().audio.output, Some(vec![]));
         system.access(&KEY).restore_recovery(&mut recovery).unwrap();
+        // The replay repeats the same frames, so the published prefix alone
+        // cannot show output left over from the first pass.
+        assert_eq!(system.machine().audio.output, Some(vec![]));
         assert!(matches!(
             system.run_until(&mut Play, Time::md(STOP), &mut recovery),
             RunOutcome::Reached(_)
@@ -649,6 +653,95 @@ fn enhanced_state_resumes_at_opening_and_mid_attack_and_echo() {
             assert_eq!(actual.0, expected.0);
             assert_eq!(hash(&mut system), expected_hash);
         }
+    }
+}
+
+struct Bytes(Vec<u8>);
+
+impl top_state::Put for Bytes {
+    fn put(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+}
+
+/// The Enhanced PSG state as its positional block stores it.
+fn enhanced_bytes(system: &System<Sms>) -> Vec<u8> {
+    let mut bytes = Bytes(vec![]);
+    let effects = system.machine().audio.enhanced.as_deref().unwrap();
+    top_state::Pod::put(effects, &mut bytes);
+    bytes.0
+}
+
+/// PCM intervals since tone 0 was last articulated.
+fn tone_0_age(system: &System<Sms>) -> u16 {
+    let bytes = enhanced_bytes(system);
+    u16::from_le_bytes([bytes[8], bytes[9]])
+}
+
+/// Play tone 0 at attenuation 6, then write `value` to `port`.
+fn articulation_program(port: u8, value: u8) -> Vec<u8> {
+    let mut program = vec![];
+    out(&mut program, 0x7f, 0x80);
+    out(&mut program, 0x7f, 0x10); // Tone 0 period 256.
+    out(&mut program, 0x7f, 0x96);
+    // LD BC,400; DEC BC; LD A,B; OR C; JR NZ,loop. About 139 PCM intervals.
+    program.extend([0x01, 0x90, 0x01, 0x0b, 0x78, 0xb1, 0x20, 0xfb]);
+    out(&mut program, port, value);
+    program.push(0x76);
+    program
+}
+
+#[test]
+fn psg_writes_from_every_port_reach_the_enhanced_observer() {
+    for board in [SMS, GG] {
+        for port in [0x40, 0x41, 0x7e, 0x7f] {
+            // A latch byte and a continuation byte loudening by six steps
+            // articulate the tone. Two steps do not.
+            for (value, articulates) in [(0x90, true), (0x00, true), (0x94, false)] {
+                let mut system = configured(board, &articulation_program(port, value), true);
+                let mut recovery = system.slot();
+                let mut restarts = vec![];
+                let mut last = 0;
+                for index in 1..=200 {
+                    let cut = top_audio::grid_tick(index, TICK_RATE) + 1;
+                    run(&mut system, &mut recovery, &mut Pcm::default(), cut);
+                    let age = tone_0_age(&system);
+                    if last > 100 && age < last {
+                        restarts.push(age);
+                    }
+                    last = age;
+                }
+                let case = (board, port, value);
+                assert_eq!(
+                    system.machine().audio.psg.view().atten[0],
+                    value & 15,
+                    "{case:?}"
+                );
+                assert_eq!(restarts.len(), usize::from(articulates), "{case:?}");
+                assert!(restarts.iter().all(|&age| age <= 1), "{case:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn warm_reset_clears_the_enhanced_observer() {
+    for board in [SMS, GG] {
+        let mut system = configured(board, &articulation_program(0x7f, 0x90), true);
+        let mut recovery = system.slot();
+        let mut pcm = Pcm::default();
+        let mut boot_state = enhanced_bytes(&system);
+        let cut = top_audio::grid_tick(100, TICK_RATE) + 1500;
+        run(&mut system, &mut recovery, &mut pcm, cut);
+        assert!(tone_0_age(&system) > 50);
+        system
+            .submit_input(Time::md(cut), crate::sms::SmsInput::WarmReset)
+            .unwrap();
+        run(&mut system, &mut recovery, &mut pcm, cut + 1);
+        let mut state = enhanced_bytes(&system);
+        // The last byte schedules the next evaluation and follows the PCM phase.
+        assert_eq!((boot_state.pop(), state.pop()), (Some(1), Some(0)));
+        assert_eq!(state, boot_state);
     }
 }
 

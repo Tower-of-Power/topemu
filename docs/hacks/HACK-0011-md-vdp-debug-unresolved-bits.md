@@ -2,7 +2,7 @@
 # HACK-0011 — Omit unresolved VDP debug-register-0 effects
 
 - Status: active, default `true`.
-- Owner: MD VDP maintainers; removal tracked by reference 364 and U-0003.
+- Owner: MD VDP maintainers; removal tracked by #2258 and U-0003.
 - Component: `top-vdp`; `HackId::DebugUnresolved`.
 - Affects: selector-0 writes in Mode 5 / 64 KiB on the current early-MD profile;
   general mechanism, no title-name or hash conditional. reference 364 debug candidate:
@@ -33,4 +33,4 @@
   [Plutiedev debug port](https://plutiedev.com/vdp-debug), and
   [U-0003](../unknowns/U-0003-md-vdp-debug-register-per-revision.md).
   Confidence of this fallback: `unknown`.
-- prior discussion (`tech-debt:hack`).
+- Issue: #2258

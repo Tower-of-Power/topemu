@@ -34,4 +34,4 @@ Mode 1 probe on NTSC hardware. Sweep write strides 15/16/17/18 and 47/48/49/385 
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-audio/src/rf5c164.rs`.
