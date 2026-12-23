@@ -72,7 +72,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if new_picture {
             drop(game.load_wait.take());
             if game.core.diagnostic_log.is_some()
-                && let Some(frame) = &self.presenter.picture
+                && let Some(frame) = self.presenter.picture.as_ref()
             {
                 game.diagnostic_run.video_mode(frame.as_frame());
             }
@@ -132,7 +132,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if new_picture || !status.paused {
             self.vdp_viewers.clear_preview();
-            self.presenter.preview = None;
+            self.presenter.preview.set(None);
         }
         super::vdp::sync_capture(game, self.vdp_viewers.palette_open());
         let viewers_open = self.vdp_viewers.any_open();
@@ -1114,7 +1114,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             debugger::Command::Continue | debugger::Command::Step(_)
         ) {
             self.vdp_viewers.clear_preview();
-            self.presenter.preview = None;
+            self.presenter.preview.set(None);
         }
         let Some(game) = &mut self.game else {
             return Ok(());
