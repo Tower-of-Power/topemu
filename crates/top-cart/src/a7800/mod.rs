@@ -170,7 +170,7 @@ pub use header::{Header, Image, Malformed, RawHardware, Unsupported};
 #[cfg(any(feature = "identify", feature = "board-exceptions"))]
 pub use resolver::{
     BoardChoice, Conflict, Conflicts, Firmware, Identity, MediaRole, Resolution, ResolveError,
-    probe_length, resolve, resolve_with_expansion,
+    probe_length, resolve, resolve_with_expansion, resolve_with_music,
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

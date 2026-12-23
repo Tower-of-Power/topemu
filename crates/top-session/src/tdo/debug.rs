@@ -14,24 +14,40 @@
 //! the picture and sound so far and goes on from there. A step that does not
 //! arrive ends after [`STEP_FIELDS`] fields.
 //!
+//! DRAM and VRAM are also physical views, whatever the ARM60 bus maps now. The
+//! memory search and the freezes work on them. A freeze is written back at the
+//! start of each field, like a cheat, and rests while a movie records or plays.
+//!
 //! Not offered: the code and data log, and the last writer of an address.
 
-use alloc::{boxed::Box, string::String, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, string::String, vec::Vec};
 use core::ops::RangeInclusive;
 
-use top_core::tdo::debug::{
-    Access, Cpu, DebugState, Error, Issue, Phase, Rule as MachineRule, Space, Step, Stop,
+use top_core::tdo::{
+    DRAM_LEN, VRAM_LEN,
+    debug::{
+        Access, Cpu, DebugState, Error, Issue, Phase, RamBlock, Rule as MachineRule, Space, Step,
+        Stop,
+    },
+    prelude::*,
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, DebugStop,
-    LastWriter, ListingLine, Location, MAX_TRACE_BYTES, Probe, Register, RegisterPoke, Rule,
-    RuleAction, RuleId, RuleOptions, RuleSelector, RuleTrigger, SourceId, StepUnit, StopDetail,
-    Time, TraceConfig, TraceCpuMask, TraceEntry, TraceLogView, TraceRegisters,
+    FreezeEntry, LastWriter, ListingLine, Location, MAX_TRACE_BYTES, MemorySearchPage,
+    MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, Probe,
+    Register, RegisterPoke, Rule, RuleAction, RuleId, RuleOptions, RuleSelector, RuleTrigger,
+    SourceId, StepUnit, StopDetail, Time, TraceConfig, TraceCpuMask, TraceEntry, TraceLogView,
+    TraceRegisters,
 };
 use top_probe::tdo as decode;
 
 use super::TdoSession;
-use crate::debug::{STEP_FIELDS, trace::TraceBuffer};
+use crate::debug::{
+    STEP_FIELDS,
+    memory_search::Search,
+    mutation::{MAX_FREEZE_BYTES, MAX_FREEZE_ENTRIES},
+    trace::TraceBuffer,
+};
 
 /// The ARM60, and its bus as a byte space.
 pub const ARM60: SourceId = SourceId(0x3344_0000);
@@ -40,6 +56,9 @@ pub const ARM60_BUS: AddressSpace = AddressSpace(0x3344_0000);
 pub const DSPP: SourceId = SourceId(0x3344_0001);
 pub const DSPP_PROGRAM: AddressSpace = AddressSpace(0x3344_0001);
 pub const DSPP_DATA: AddressSpace = AddressSpace(0x3344_0002);
+/// The RAM blocks at their physical offsets.
+pub const DRAM: AddressSpace = AddressSpace(0x3344_0003);
+pub const VRAM: AddressSpace = AddressSpace(0x3344_0004);
 
 // `Probe::trace_cpu_choices` pairs these with `CPUS` in order.
 const ARM60_TRACE: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);
@@ -62,10 +81,12 @@ const CPUS: [DebugCpu; 2] = [
     },
 ];
 const SOURCES: [(SourceId, &str); 2] = [(ARM60, "ARM60"), (DSPP, "DSPP")];
-const SPACES: [(AddressSpace, &str); 3] = [
+const SPACES: [(AddressSpace, &str); 5] = [
     (ARM60_BUS, "ARM60 bus"),
     (DSPP_PROGRAM, "DSPP program"),
     (DSPP_DATA, "DSPP data"),
+    (DRAM, "DRAM"),
+    (VRAM, "VRAM"),
 ];
 const ARM_REGISTERS: [&str; 17] = [
     "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14",
@@ -89,6 +110,9 @@ pub(super) struct LiveDebug {
     pub(super) trace: Option<TraceBuffer>,
     /// The last step asked for. Stale once [`DebugState`] has none pending.
     pub(super) step: Option<LiveStep>,
+    search: Option<Search>,
+    freezes: Vec<FreezeEntry>,
+    next_freeze: u64,
     epoch: u64,
     next_seq: u64,
 }
@@ -100,6 +124,9 @@ impl LiveDebug {
             rules: Vec::new(),
             trace: None,
             step: None,
+            search: None,
+            freezes: Vec::new(),
+            next_freeze: 0,
             epoch: 0,
             next_seq: 0,
         }
@@ -110,14 +137,17 @@ impl LiveDebug {
         self.state.armed() || self.trace.is_some()
     }
 
-    /// The machine moved to another point of its timeline. Rules stay.
+    /// The machine moved to another point of its timeline. Rules and freezes
+    /// stay.
     pub(super) fn moved(&mut self) {
+        self.search = None;
         self.state.forget_cut();
         self.clear_trace();
     }
 
-    /// Another machine took the place of this one. Rules stay.
+    /// Another machine took the place of this one. Rules and freezes stay.
     pub(super) fn replaced(&mut self) {
+        self.search = None;
         self.state.rebind();
         self.clear_trace();
     }
@@ -196,6 +226,14 @@ fn space(id: AddressSpace) -> Result<Space, DebugError> {
         DSPP_PROGRAM => Ok(Space::Program),
         DSPP_DATA => Ok(Space::Data),
         _ => Err(DebugError::InvalidTarget),
+    }
+}
+
+const fn ram_block(id: AddressSpace) -> Option<RamBlock> {
+    match id {
+        DRAM => Some(RamBlock::Dram),
+        VRAM => Some(RamBlock::Vram),
+        _ => None,
     }
 }
 
@@ -338,6 +376,48 @@ impl TdoSession {
         self.gate.outside_writes
     }
 
+    /// Write the frozen bytes back at the start of a field.
+    pub(super) fn apply_freezes(&mut self) {
+        if self.debug.freezes.is_empty() || self.recording.is_some() || self.playback.is_some() {
+            return;
+        }
+        let mut changed = false;
+        for freeze in &self.debug.freezes {
+            let Ok(offset) = u32::try_from(freeze.address) else {
+                continue;
+            };
+            let (ram, base) = if freeze.space == VRAM {
+                (self.system.tdo_vram(), 0x0020_0000)
+            } else {
+                (self.system.tdo_dram(), 0)
+            };
+            let start = offset as usize;
+            if ram.get(start..start + freeze.bytes.len()) != Some(freeze.bytes.as_slice()) {
+                changed |= self.system.tdo_write_host_ram(base + offset, &freeze.bytes);
+            }
+        }
+        if changed {
+            self.gate.record_outside_write();
+        }
+    }
+
+    /// The bytes of a view that a search or a freeze can use.
+    fn storage(&self, space: AddressSpace) -> Result<Cow<'_, [u8]>, DebugError> {
+        match space {
+            DRAM => Ok(Cow::Borrowed(self.system.tdo_dram())),
+            VRAM => Ok(Cow::Borrowed(self.system.tdo_vram())),
+            DSPP_PROGRAM => {
+                let mut bytes = [0; 0x800];
+                self.peek(space, 0, &mut bytes)?;
+                Ok(Cow::Owned(bytes.to_vec()))
+            }
+            ARM60_BUS => Err(DebugError::RefusedBecause(
+                "Use the DRAM or VRAM memory instead of the ARM60 bus.",
+            )),
+            _ => Err(DebugError::InvalidTarget),
+        }
+    }
+
     fn edited(&mut self, changed: Result<bool, Error>) -> Result<(), DebugError> {
         if changed.map_err(|error| map_error(&error))? {
             self.gate.record_outside_write();
@@ -451,6 +531,14 @@ impl TdoSession {
 }
 
 impl Probe for TdoSession {
+    fn tdo_ext(&self) -> Option<&dyn top_host_api::TdoProbeExt> {
+        Some(self)
+    }
+
+    fn tdo_ext_mut(&mut self) -> Option<&mut dyn top_host_api::TdoProbeExt> {
+        Some(self)
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
     }
@@ -467,12 +555,14 @@ impl Probe for TdoSession {
         match space {
             ARM60_BUS => Some(1 << 32),
             DSPP_PROGRAM | DSPP_DATA => Some(DSPP_BYTES),
+            DRAM => Some(DRAM_LEN as u64),
+            VRAM => Some(VRAM_LEN as u64),
             _ => None,
         }
     }
 
     fn editable_spaces(&self) -> Vec<AddressSpace> {
-        [ARM60_BUS, DSPP_PROGRAM].into()
+        [DRAM, VRAM, DSPP_PROGRAM].into()
     }
 
     fn ram_write_watch(&self, master: SourceId) -> Option<(RangeInclusive<u64>, u8)> {
@@ -561,6 +651,18 @@ impl Probe for TdoSession {
 
     fn peek(&self, id: AddressSpace, start: u64, out: &mut [u8]) -> Result<(), DebugError> {
         self.admit_debug()?;
+        if let Some(block) = ram_block(id) {
+            let ram = match block {
+                RamBlock::Dram => self.system.tdo_dram(),
+                RamBlock::Vram => self.system.tdo_vram(),
+            };
+            let bytes = usize::try_from(start)
+                .ok()
+                .and_then(|start| ram.get(start..start.checked_add(out.len())?))
+                .ok_or(DebugError::InvalidTarget)?;
+            out.copy_from_slice(bytes);
+            return Ok(());
+        }
         let space = space(id)?;
         let len = self.memory_len(id).ok_or(DebugError::InvalidTarget)?;
         if start
@@ -731,6 +833,14 @@ impl Probe for TdoSession {
         bytes: &[u8],
     ) -> Result<(), DebugError> {
         self.admit_edit()?;
+        if let Some(block) = ram_block(id) {
+            let offset = usize::try_from(start).map_err(|_| DebugError::InvalidTarget)?;
+            let changed = self
+                .debug
+                .state
+                .write_ram(&mut self.system, block, offset, bytes);
+            return self.edited(changed);
+        }
         match space(id)? {
             Space::Arm => {
                 let changed =
@@ -763,6 +873,124 @@ impl Probe for TdoSession {
         }
         let changed = self.debug.state.poke_arm(&mut self.system, &values);
         self.edited(changed)
+    }
+
+    fn memory_search_start(
+        &mut self,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_debug()?;
+        let search = Search::start(request, self.cut(), &self.storage(request.space)?)?;
+        let summary = search.summary();
+        self.debug.search = Some(search);
+        Ok(summary)
+    }
+
+    fn memory_search_refine(
+        &mut self,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_debug()?;
+        let mut search = self.debug.search.take().ok_or(DebugError::Unavailable)?;
+        let result = self
+            .storage(search.space())
+            .and_then(|storage| search.refine(refinement, self.cut(), &storage));
+        self.debug.search = Some(search);
+        result
+    }
+
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        self.admit_debug()?;
+        self.debug
+            .search
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .page(offset, limit)
+    }
+
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.search = None;
+        Ok(())
+    }
+
+    fn freeze_memory_search_result(
+        &mut self,
+        revision: &MemorySearchRevision,
+        address: u64,
+    ) -> Result<u64, DebugError> {
+        self.admit_debug()?;
+        let search = self.debug.search.as_ref().ok_or(DebugError::Unavailable)?;
+        let space = search.space();
+        let len = search.verify_freeze(revision, self.cut(), address, &self.storage(space)?)?;
+        self.add_freeze(space, address, len)
+    }
+
+    fn add_freeze(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        len: u64,
+    ) -> Result<u64, DebugError> {
+        self.admit_edit()?;
+        if space == DSPP_PROGRAM {
+            return Err(DebugError::RefusedBecause(
+                "A freeze works on DRAM and VRAM only.",
+            ));
+        }
+        let start = usize::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+        let len = usize::try_from(len)
+            .ok()
+            .filter(|len| (1..=MAX_FREEZE_BYTES).contains(len))
+            .ok_or(DebugError::InvalidTarget)?;
+        let end = start.checked_add(len).ok_or(DebugError::InvalidTarget)?;
+        let bytes = self
+            .storage(space)?
+            .get(start..end)
+            .ok_or(DebugError::InvalidTarget)?
+            .to_vec();
+        let debug = &mut self.debug;
+        let frozen: usize = debug.freezes.iter().map(|entry| entry.bytes.len()).sum();
+        if debug.freezes.len() >= MAX_FREEZE_ENTRIES || frozen + len > MAX_FREEZE_BYTES {
+            return Err(DebugError::QueueFull);
+        }
+        let id = debug
+            .next_freeze
+            .checked_add(1)
+            .ok_or(DebugError::QueueFull)?;
+        debug.next_freeze = id;
+        debug.freezes.push(FreezeEntry {
+            id,
+            space,
+            address,
+            bytes,
+        });
+        Ok(id)
+    }
+
+    fn remove_freeze(&mut self, id: u64) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let freezes = &mut self.debug.freezes;
+        let index = freezes
+            .iter()
+            .position(|entry| entry.id == id)
+            .ok_or(DebugError::InvalidTarget)?;
+        freezes.remove(index);
+        Ok(())
+    }
+
+    fn freezes(&self) -> Vec<FreezeEntry> {
+        self.debug.freezes.clone()
+    }
+
+    fn clear_freezes(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.freezes.clear();
+        Ok(())
     }
 
     fn trace_cpus(&self) -> TraceCpuMask {
