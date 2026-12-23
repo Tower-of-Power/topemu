@@ -842,10 +842,10 @@ tdo-clock-help = Los multiplicadores superiores a 1× cambian la temporización 
 # Context: 3DO system settings label for choosing where BIOS firmware is loaded from.
 tdo-firmware-source = Origen del firmware
 # Context: 3DO system settings help text for the firmware source selector.
-tdo-firmware-source-help = Usa el firmware configurado en los ajustes de BIOS o busca los archivos originales del modelo por su nombre en la carpeta de BIOS.
+tdo-firmware-source-help = Usa el firmware configurado en los ajustes de BIOS o busca los archivos originales del modelo en la carpeta de BIOS. Los archivos se identifican por su contenido.
 # Context: 3DO firmware source option that uses the files chosen in BIOS settings.
 tdo-firmware-configured = Ajustes de BIOS
-# Context: 3DO firmware source option that scans the BIOS folder by filename.
+# Context: 3DO firmware source option that scans the BIOS folder and identifies files by content.
 tdo-firmware-folder = Carpeta de BIOS
 # Context: 3DO BIOS settings validation error when an unsupported file is chosen; $role is the firmware slot name.
 tdo-firmware-invalid = Elige un archivo original compatible para { $role }.
@@ -855,8 +855,8 @@ tdo-firmware-missing = Falta el archivo
 tdo-firmware-optional = Se usa en los modelos japoneses
 # Context: 3DO refusal message pointing the user to Settings → BIOS.
 tdo-firmware-setup = Revisa el firmware de 3DO en Ajustes → BIOS.
-# Context: 3DO refusal detail listing accepted filenames; $role is the firmware slot and $files lists matching filenames.
-tdo-firmware-required = Elige { $role } en Ajustes → BIOS o coloca un archivo compatible en la carpeta de BIOS: { $files }.
+# Context: 3DO refusal detail for missing firmware; $role is the firmware slot and $model is the console model.
+tdo-firmware-required = Elige { $role } para { $model } en Ajustes → BIOS o coloca el archivo en la carpeta de BIOS. El archivo puede tener cualquier nombre.
 # Context: 3DO refusal detail when no compatible stock firmware is known; $model is the selected console model.
 tdo-firmware-unqualified = Elige otro modelo de consola. No hay firmware original compatible catalogado para { $model }.
 # Context: 3DO controls page heading for a physical daisy-chained control port; $number is the port number.

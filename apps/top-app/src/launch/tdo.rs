@@ -3,7 +3,7 @@
 
 use std::{
     fmt::Write as _,
-    io,
+    fs, io,
     num::NonZeroU64,
     path::{Path, PathBuf},
 };
@@ -11,7 +11,9 @@ use std::{
 use sha2::{Digest, Sha256};
 use top_content::{
     ResidentDisc,
-    firmware::tdo::{TdoModel, TdoPaths, TdoRequest, TdoRole, accepted_stock, inspect, load},
+    firmware::tdo::{
+        TdoEntry, TdoModel, TdoPaths, TdoRequest, TdoRole, accepted_stock, inspect, load,
+    },
 };
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue, PortSet as _};
 use top_i18n::t;
@@ -299,7 +301,13 @@ impl Slot {
             .ok_or_else(|| io::Error::other(t!("tdo-firmware-invalid", role = self.label())))
     }
 
-    fn path(self, config: &Config, folder: &Path, model: TdoModel, game: &str) -> Option<PathBuf> {
+    fn path(
+        self,
+        config: &Config,
+        found: &[(TdoEntry, PathBuf)],
+        model: TdoModel,
+        game: &str,
+    ) -> Option<PathBuf> {
         if !model.roles().contains(&self.role()) {
             return None;
         }
@@ -311,14 +319,14 @@ impl Slot {
         configured.map(Path::to_owned).or_else(|| {
             accepted_stock(model, self.role())
                 .into_iter()
-                .map(|entry| folder.join(entry.label))
-                .find(|path| path.is_file())
+                .find_map(|entry| found.iter().find(|(image, _)| *image == entry))
+                .map(|(_, path)| path.clone())
         })
     }
 
-    fn row(self, config: &Config, folder: &Path) -> BiosRow {
+    fn row(self, config: &Config, found: &[(TdoEntry, PathBuf)]) -> BiosRow {
         let (_, model, _) = profile(config, "");
-        let path = self.path(config, folder, model, "");
+        let path = self.path(config, found, model, "");
         let detail = accepted_names(model, self.role());
         let status = path.as_ref().map_or_else(
             || {
@@ -349,7 +357,29 @@ impl Slot {
 }
 
 pub(crate) fn bios_rows(config: &Config, folder: &Path) -> [BiosRow; 2] {
-    Slot::ALL.map(|slot| slot.row(config, folder))
+    let found = scan(folder);
+    Slot::ALL.map(|slot| slot.row(config, &found))
+}
+
+/// Catalogued 3DO images in `folder`, whatever their file names.
+fn scan(folder: &Path) -> Vec<(TdoEntry, PathBuf)> {
+    scan_with(folder, inspect)
+}
+
+fn scan_with(
+    folder: &Path,
+    identify: impl Fn(&Path) -> io::Result<Option<TdoEntry>>,
+) -> Vec<(TdoEntry, PathBuf)> {
+    let mut found: Vec<_> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|file| file.path())
+        .filter(|path| path.is_file())
+        .filter_map(|path| Some((identify(&path).ok()??, path)))
+        .collect();
+    found.sort_by(|(_, a), (_, b)| a.cmp(b));
+    found
 }
 
 fn accepted_names(model: TdoModel, role: TdoRole) -> String {
@@ -390,8 +420,9 @@ fn machine(
     game: &str,
 ) -> Result<(TdoConfig, TdoFirmware, String), Box<Problem>> {
     let (_, model, profile) = profile(config, game);
-    let system = Slot::System.path(config, folder, model, game);
-    let kanji = Slot::Kanji.path(config, folder, model, game);
+    let found = scan(folder);
+    let system = Slot::System.path(config, &found, model, game);
+    let kanji = Slot::Kanji.path(config, &found, model, game);
     let resolved = load(
         TdoRequest::stock(model),
         TdoPaths {
@@ -417,11 +448,14 @@ fn machine(
         } else {
             Slot::Kanji
         };
-        let names = accepted_names(model, role);
-        let summary = if names.is_empty() {
+        let summary = if accepted_stock(model, role).is_empty() {
             t!("tdo-firmware-unqualified", model = model.name())
         } else {
-            t!("tdo-firmware-required", role = slot.label(), files = names)
+            t!(
+                "tdo-firmware-required",
+                role = slot.label(),
+                model = model.name()
+            )
         };
         let mut problem = Problem::new(summary, format!("{error}\n{}", folder.display()));
         problem.firmware = true;
@@ -613,7 +647,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut config = Config::default();
         for (model, expected) in [
-            ("fz1-japan", "panafz1j.bin"),
+            ("fz1-japan", "3DO System ROM1"),
             ("fz10-japan-anvil", "No compatible stock firmware"),
         ] {
             config.options.insert(MODEL.into(), model.into());
@@ -622,7 +656,59 @@ mod tests {
             };
             assert_eq!(problem.firmware_system, Some(System::Tdo));
             assert!(problem.summary.contains(expected), "{}", problem.summary);
+            assert!(!problem.summary.contains(".bin"), "{}", problem.summary);
         }
+    }
+
+    #[test]
+    fn folder_images_are_found_by_content_and_an_explicit_choice_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalogued = |name: &str| {
+            *top_content::firmware::tdo::CATALOG
+                .iter()
+                .find(|entry| entry.label == name)
+                .unwrap()
+        };
+        // Stand-ins: each file holds the name of the image it plays.
+        for (file, plays) in [
+            ("my console.rom", "panafz1.bin"),
+            ("patched.bin", "panafz1j-norsa.bin"),
+            ("panafz1j.bin", "something else"),
+            ("tipos.dat", "panafz1j-kanji.bin"),
+            ("z.rom", "panafz1j.bin"),
+        ] {
+            std::fs::write(dir.path().join(file), plays).unwrap();
+        }
+        let found = scan_with(dir.path(), |path| {
+            let plays = std::fs::read_to_string(path)?;
+            Ok((plays != "something else").then(|| catalogued(&plays)))
+        });
+        assert_eq!(found.len(), 4);
+
+        let mut config = Config::default();
+        let resolve = |config: &Config, slot: Slot, model| {
+            slot.path(config, &found, model, "tdo-empty")
+                .map(|path| path.file_name().unwrap().to_owned())
+        };
+        let (usa, japan) = (TdoModel::PanasonicFz1Usa, TdoModel::PanasonicFz1Japan);
+        assert_eq!(
+            resolve(&config, Slot::System, usa).unwrap(),
+            "my console.rom"
+        );
+        assert_eq!(resolve(&config, Slot::System, japan).unwrap(), "z.rom");
+        assert_eq!(resolve(&config, Slot::Kanji, japan).unwrap(), "tipos.dat");
+        assert_eq!(resolve(&config, Slot::Kanji, usa), None);
+
+        let chosen = dir.path().join("chosen.rom");
+        config
+            .bios
+            .insert(Slot::System.key().into(), chosen.to_str().unwrap().into());
+        assert_eq!(resolve(&config, Slot::System, usa).unwrap(), "chosen.rom");
+        config.options.insert(FIRMWARE.into(), "folder".into());
+        assert_eq!(
+            resolve(&config, Slot::System, usa).unwrap(),
+            "my console.rom"
+        );
     }
 
     #[test]
