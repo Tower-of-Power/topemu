@@ -73,6 +73,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         64 => (1, (32, 8, 2048), (1, 256, true)),
         65 | 80 | 207 => (1, (32, 8, 512), (1, 256, true)),
         68 => (3, (32, 16, 256), (2, 512, false)),
+        67 => (1, (32, 16, 256), (2, 128, true)),
         70 | 152 => (1, (32, 16, 128), (8, 128, true)),
         75 => (1, (32, 8, 2048), (4, 128, false)),
         79 | 148 => (1, (32, 32, 64), (8, 64, true)),
@@ -121,6 +122,7 @@ pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool
                 | 64
                 | 65
                 | 68
+                | 67
                 | 75
                 | 78
                 | 80
