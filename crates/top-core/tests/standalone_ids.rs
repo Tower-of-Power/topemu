@@ -206,6 +206,7 @@ fn jaguar_core_state_identity() {
             (*b"JDRV", [7, 1, 0, 0]),
             (*b"JNVM", [7, 2, 0, 0]),
             (*b"JSKB", [6, 1, 0, 0]),
+            (*b"JGDV", [6, 2, 0, 0]),
         ]
     );
     assert_eq!(AUDIO_CHUNK, (*b"JAUD", [8, 0, 0, 0]));

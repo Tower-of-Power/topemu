@@ -15,7 +15,7 @@ use top_host_api::{
 use top_probe::listing::{self, Cpu};
 
 use top_core::{
-    CycleKind, Flow, Observer, Rewind, RuleMatch, SubmitError,
+    CycleKind, CycleStatus, Flow, Observer, Rewind, RuleMatch, SubmitError,
     sms::{LINE_TICKS, Sms, SmsDebugExt, SmsDebugMemory, SmsExt, SmsInput, SmsVdpRevision},
 };
 use top_host_api::{AccessKind, AccessPhase, AccessSpace, SmsFaultsView, SmsProbeExt, SmsVdpDebug};
@@ -54,6 +54,25 @@ pub(crate) struct MuxSms {
     faults: Option<Spacing>,
 }
 
+impl MuxSms {
+    fn watch_faults(&mut self, event: &ProbeEvent) {
+        let Some(faults) = &mut self.faults else {
+            return;
+        };
+        faults.event(event);
+        if let ProbeEvent::After {
+            at,
+            addr,
+            kind: CycleKind::IoRead,
+            ..
+        } = *event
+            && self.last_apply == Some((Time::md(at), addr, CycleStatus::OpenBus as u32))
+        {
+            faults.unclaimed(at, addr.to_le_bytes()[0]);
+        }
+    }
+}
+
 impl Observer for MuxSms {
     type Reason = Vec<RuleMatch<StopDetail>>;
     const ENABLED: bool = true;
@@ -66,9 +85,7 @@ impl Observer for MuxSms {
     }
 
     fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
-        if let Some(faults) = &mut self.faults {
-            faults.event(event);
-        }
+        self.watch_faults(event);
         let access = Z80Access::from_event(*event).map(|a| {
             let space = AccessSpace::Architectural(if a.port { PORTS } else { Z80_SPACE });
             let kind = match a.kind {

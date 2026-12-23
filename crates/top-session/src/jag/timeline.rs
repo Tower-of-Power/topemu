@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bounded field rewind and isolated video prediction (ADR-0035).
 
-use alloc::vec::Vec;
 use core::{mem, num::NonZeroU8};
 use top_core::{Slot, jag::JagMachine};
 use top_host_api::{
@@ -10,7 +9,7 @@ use top_host_api::{
 };
 
 use super::{JagSession, presentation::Video};
-use crate::{RewindCapture, RewindResult, state::Buffer};
+use crate::{RewindCapture, RewindResult};
 
 pub(super) struct Prediction {
     slot: Slot<JagMachine>,
@@ -122,11 +121,11 @@ impl JagSession {
         {
             return Ok(None);
         }
-        let mut buffer = Buffer(Vec::new());
-        self.save_bytes(StateContext::SameBinary, &mut buffer)?;
+        let mut image = self.history.image_buffer();
+        self.write_positional(&mut image)?;
         Ok(self
             .history
-            .capture(self.cut(), &buffer.0, self.video.picture()))
+            .capture_image(self.cut(), image, self.video.picture()))
     }
 
     pub fn accept_rewind(&mut self, result: RewindResult) -> bool {

@@ -28,11 +28,13 @@ pub struct Inspected {
 }
 
 impl Inspected {
-    pub(crate) fn of(session: &mut dyn RuntimeSession) -> Self {
+    /// `content` holds the rows only the host knows
+    /// ([`RuntimeOptions::content`](crate::RuntimeOptions::content)).
+    pub(crate) fn of(session: &mut dyn RuntimeSession, content: &[Entry]) -> Self {
         let hosted = session.hosted_snapshot().is_some();
         let texts = session.cheat_texts().into_iter().enumerate();
         let cheats = texts.map(|(index, text)| cheat_entry(index, text));
-        let cheats = cheats.collect();
+        let others = cheats.chain(content.iter().cloned()).collect();
         let core = session.core();
         let report = core.integrity();
         let options = core.options();
@@ -50,7 +52,7 @@ impl Inspected {
         // of ours. Without its schema they are listed as configuration with
         // the value in use, which `rc_libretro` judges.
         let schema: &[OptionDef] = if hosted { &[] } else { options.schema() };
-        let entries = entry_list_with(schema, &full, cheats);
+        let entries = entry_list_with(schema, &full, others);
         Self { report, entries }
     }
 }
