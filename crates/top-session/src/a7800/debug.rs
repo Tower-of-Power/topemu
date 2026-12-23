@@ -4,7 +4,12 @@
 //! Page collectors subscribe independently to the ordered board stream. Rules,
 //! collector journals and recovery slots live outside the canonical machine.
 
-use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
+use alloc::{
+    boxed::Box,
+    collections::{BTreeMap, VecDeque},
+    vec,
+    vec::Vec,
+};
 use core::{any::Any, ops::ControlFlow};
 use top_core::{
     Rewind, Time,
@@ -15,8 +20,9 @@ use top_core::{
 };
 use top_host_api::{
     A7800Device, A7800Page, A7800Probe, DebugError, DebugStop, DeviceFault, Diagnostic, Probe,
-    Rule, RuleId, SourceId, StepUnit, StopDetail, StopReason,
+    Rule, RuleHit, RuleHitCategory, RuleId, RuleStatus, SourceId, StepUnit, StopDetail, StopReason,
 };
+use top_probe::expression::{self, Unavailable};
 
 use super::A7800Session;
 
@@ -40,7 +46,20 @@ type Predicate = dyn Fn(BoardEvent) -> Option<(DebugPhase, StopDetail)> + Send +
 pub(super) struct RuleCapture {
     pub(super) original: Rule,
     pub(super) matches: Box<Predicate>,
-    pub(super) condition: Option<top_probe::expression::Expression>,
+    pub(super) condition: Option<expression::Expression>,
+    pub(super) status: RuleStatus,
+}
+
+/// Newest rule hits kept for the front end.
+const MAX_HITS: usize = 128;
+
+/// A condition that could not be evaluated, not yet known to be at a cut the
+/// run keeps.
+struct Failure {
+    rule: RuleId,
+    event: BoardEvent,
+    offset: usize,
+    reason: &'static str,
 }
 
 #[derive(Clone, Copy)]
@@ -155,6 +174,10 @@ pub struct A7800SharedObserver {
     pub(super) rules: BTreeMap<RuleId, RuleCapture>,
     pub(super) step: Option<Step>,
     waived: Vec<(BoardEvent, RuleId)>,
+    /// Failures of the current run. A rewind keeps them: the replay evaluates
+    /// no condition, and `finish_run` drops those past the final cut.
+    failures: Vec<Failure>,
+    pub(super) hits: VecDeque<RuleHit>,
     pub(super) symbols: symbols::A7800Symbols,
 }
 
@@ -227,38 +250,117 @@ impl DebugObserver for A7800SharedObserver {
                 matches.push(step);
             }
             for (&rule, capture) in &self.rules {
-                if !self.waived.contains(&(event, rule))
-                    && let Some((phase, reason)) = (capture.matches)(event)
-                    && capture.condition.as_ref().is_none_or(|condition| {
-                        inspection.is_some_and(|view| {
-                            condition
-                                .evaluate(&top_probe::expression::Context::A7800(view))
-                                .is_ok_and(|value| value != 0)
-                        })
-                    })
+                if capture.status.disabled
+                    || self.waived.contains(&(event, rule))
+                    || self.failures.iter().any(|failure| failure.rule == rule)
                 {
-                    matches.push(DebugMatch {
+                    continue;
+                }
+                let Some((phase, reason)) = (capture.matches)(event) else {
+                    continue;
+                };
+                match capture.evaluate(inspection) {
+                    Ok(true) => matches.push(DebugMatch {
                         rule,
                         phase,
                         reason,
-                    });
+                    }),
+                    Ok(false) => {}
+                    Err((offset, reason)) => self.failures.push(Failure {
+                        rule,
+                        event,
+                        offset,
+                        reason,
+                    }),
                 }
             }
         }
     }
 }
 
+impl RuleCapture {
+    /// Whether the condition holds, or where and why it cannot be evaluated.
+    fn evaluate(&self, inspection: Option<&dyn A7800Probe>) -> Result<bool, (usize, &'static str)> {
+        let Some(condition) = &self.condition else {
+            return Ok(true);
+        };
+        let view = inspection.ok_or((0, diagnostic(Unavailable::NotCaptured)))?;
+        condition
+            .evaluate(&expression::Context::A7800(view))
+            .map(|value| value != 0)
+            .map_err(|error| (error.offset, diagnostic(error.reason)))
+    }
+}
+
+const fn diagnostic(reason: Unavailable) -> &'static str {
+    match reason {
+        Unavailable::DivisionByZero => "division by zero",
+        Unavailable::ByteBudget => "peek byte limit",
+        Unavailable::Storage(_) => "peek address unavailable",
+        _ => "not captured",
+    }
+}
+
 impl A7800SharedObserver {
+    /// An installed rule that the debugger has not switched off.
+    pub(super) fn rule_enabled(&self) -> bool {
+        self.rules.values().any(|rule| !rule.status.disabled)
+    }
+
     fn stopping(&self) -> bool {
-        !self.rules.is_empty()
-            || matches!(self.step, Some(Step::Event { .. } | Step::Opcode { .. }))
+        self.rule_enabled() || matches!(self.step, Some(Step::Event { .. } | Step::Opcode { .. }))
     }
 
     fn active(&self) -> bool {
         self.collectors.active() || self.stopping() || self.step.is_some()
     }
 
+    fn record_hit(&mut self, rule: RuleId, event: BoardEvent, category: RuleHitCategory) {
+        let Some(capture) = self.rules.get_mut(&rule) else {
+            return;
+        };
+        let status = &mut capture.status;
+        if matches!(category, RuleHitCategory::Unavailable { .. }) {
+            status.unavailable = status.unavailable.saturating_add(1);
+            status.disabled = true;
+        } else {
+            status.matches = status.matches.saturating_add(1);
+            status.actions = status.actions.saturating_add(1);
+        }
+        let (source, _, occurrence) = ordering(event);
+        let hit = RuleHit {
+            rule_id: rule,
+            source: source as u16,
+            at: Time::a7800(event.edge()),
+            occurrence: u64::from(occurrence),
+            category,
+        };
+        status.last = Some(hit);
+        if self.hits.len() == MAX_HITS {
+            self.hits.pop_front();
+        }
+        self.hits.push_back(hit);
+    }
+
     fn finish_run(&mut self, cut: Time, hits: &[DebugHit<StopDetail>]) {
+        for failure in core::mem::take(&mut self.failures) {
+            // The next run meets the events at the cut and after it again.
+            if failure.event.edge() < cut.edge {
+                let category = RuleHitCategory::Unavailable {
+                    offset: failure.offset,
+                    reason: failure.reason,
+                };
+                self.record_hit(failure.rule, failure.event, category);
+            }
+        }
+        for (index, hit) in hits.iter().enumerate() {
+            if !hits[..index]
+                .iter()
+                .any(|other| (other.event, other.rule) == (hit.event, hit.rule))
+            {
+                self.record_hit(hit.rule, hit.event, RuleHitCategory::Stop);
+            }
+        }
         self.waived.retain(|(event, _)| event.edge() == cut.edge);
         self.waived.extend(
             hits.iter()
@@ -305,6 +407,10 @@ impl Debugger {
         self.observer.collectors.guest.restart(false);
         self.invalidate_resume();
         self.observer.step = None;
+        self.observer.hits.clear();
+        for rule in self.observer.rules.values_mut() {
+            rule.status = RuleStatus::default();
+        }
     }
 
     pub(super) fn clear_freezes(&mut self) {
@@ -323,6 +429,7 @@ impl Debugger {
 
     pub(super) fn forget_rule(&mut self, id: RuleId) {
         self.observer.waived.retain(|&(_, rule)| rule != id);
+        self.observer.hits.retain(|hit| hit.rule_id != id);
     }
 
     pub(super) fn end_field_step(&mut self, cut: Time) -> Option<DebugStop> {

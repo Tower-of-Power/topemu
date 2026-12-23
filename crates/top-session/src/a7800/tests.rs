@@ -1186,6 +1186,72 @@ fn sally_condition_and_bus_capture_retain_only_completed_fetches() {
 }
 
 #[test]
+fn a_condition_that_cannot_be_evaluated_is_recorded_and_disables_the_rule() {
+    use top_host_api::{
+        Rule, RuleHitCategory, RuleOptions, RuleSelector, RuleStatus, RuleTrigger, SourceId,
+    };
+
+    let mut session = fixture(|_| {});
+    let start = session.save_bytes(StateContext::SameBinary).unwrap();
+    let debug = session.open_debugger().unwrap();
+    let failing = debug
+        .set_rule(Rule {
+            source: SourceId(0),
+            selector: RuleSelector::Conditional {
+                trigger: RuleTrigger::Pc(0xf008),
+                options: RuleOptions {
+                    condition: Some("frame / 0 == 0".into()),
+                    ..RuleOptions::default()
+                },
+            },
+        })
+        .unwrap();
+    let plain = debug
+        .set_rule(Rule {
+            source: SourceId(0),
+            selector: RuleSelector::Instruction { pc: 0xf008 },
+        })
+        .unwrap();
+
+    // Both rules meet the same fetch. It is still ahead of the machine at this
+    // stop, so the failure is not part of the history yet.
+    let RunOutcome::Stopped(stop) = run_debug_frame(&mut session) else {
+        panic!("breakpoint missed");
+    };
+    assert_eq!(stop.stops.len(), 1);
+    assert_eq!(stop.stops[0].rule_id, plain);
+    assert_eq!(session.rule_status(plain).unwrap().actions, 1);
+    assert_eq!(session.rule_status(failing).unwrap().unavailable, 0);
+    session.clear_rule(plain).unwrap();
+
+    for _ in 0..2 {
+        assert_eq!(run_debug_frame(&mut session), RunOutcome::FrameDone);
+        let status = session.rule_status(failing).unwrap();
+        assert!(status.disabled);
+        assert_eq!((status.unavailable, status.matches), (1, 0));
+        assert!(matches!(
+            status.last.unwrap().category,
+            RuleHitCategory::Unavailable {
+                reason: "division by zero",
+                ..
+            }
+        ));
+        assert_eq!(session.rule_hits().last(), status.last.as_ref());
+        assert!(!session.armed());
+    }
+
+    // A loaded state keeps the rule and starts its history again.
+    session
+        .load_bytes(StateContext::SameBinary, &start)
+        .unwrap();
+    assert!(session.armed());
+    assert!(session.rule_hits().is_empty());
+    assert_eq!(session.rule_status(failing), Some(RuleStatus::default()));
+    assert_eq!(run_debug_frame(&mut session), RunOutcome::FrameDone);
+    assert_eq!(session.rule_status(failing).unwrap().unavailable, 1);
+}
+
+#[test]
 fn sally_debug_transport_write_uses_the_physical_mutation_journal() {
     let mut session = fixture(|_| {});
     let bus = AddressSpace(0);
