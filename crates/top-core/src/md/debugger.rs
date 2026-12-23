@@ -11,6 +11,7 @@ use crate::exec::{
     Boundaries, DebugHistory, Execution, Hit, Pass, RunMark, flatten, match_announced, site_order,
     take_ties,
 };
+use crate::md::MdPass;
 use crate::{Composition, Inspect, Rewind, RuleMatch, RunOutcome, StopRequest, StopSite, System};
 
 use super::{Md, MdMachine};

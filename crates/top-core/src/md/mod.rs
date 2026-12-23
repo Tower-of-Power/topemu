@@ -70,6 +70,20 @@ mod decode;
 
 pub(crate) const VDP_FAULT_SOURCE: top_bus::SourceId =
     top_bus::SourceId::Device(decode::Target::VdpData as u16);
+
+/// Starts a pass on the Mega Drive grid from a bare edge. Every Sega machine
+/// in the kernel runs on this grid.
+pub(crate) trait MdPass<'a, X> {
+    fn new(exec: &'a mut X, target: u64, table: &'static ResourceTable) -> Self;
+}
+
+impl<'a, X: crate::Exec> MdPass<'a, X> for Execution<'a, X> {
+    #[inline]
+    fn new(exec: &'a mut X, target: u64, table: &'static ResourceTable) -> Self {
+        Self::new_reference(exec, Time::md(target), table)
+    }
+}
+
 mod effects;
 mod guest;
 mod machine;
@@ -258,6 +272,7 @@ pub struct Md;
 
 impl Composition for Md {
     type Machine = MdMachine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
 
     fn table(kind: TableKind) -> &'static ResourceTable {
         match kind {

@@ -9,6 +9,7 @@ use crate::exec::{
     Boundaries, DebugHistory, Execution, Hit, Pass, RunMark, flatten, match_announced, site_order,
     take_ties,
 };
+use crate::md::MdPass;
 use crate::{Composition, Inspect, Rewind, RuleMatch, RunOutcome, StopRequest, StopSite, System};
 
 type Profile<const L: bool, const GRID: bool, const PEER: bool> = super::S32xProfile<L, GRID, PEER>;

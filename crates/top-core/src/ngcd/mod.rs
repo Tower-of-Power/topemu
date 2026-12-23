@@ -323,6 +323,7 @@ const fn batched<X: Exec>() -> bool {
 impl Composition for Ngcd {
     type Machine = NgcdMachine;
     const REFERENCE_DOMAIN: DomainId = DomainId::Ngcd;
+    const PROFILE_RECOVERY: bool = true;
 
     fn table(_kind: TableKind) -> &'static ResourceTable {
         &TABLE

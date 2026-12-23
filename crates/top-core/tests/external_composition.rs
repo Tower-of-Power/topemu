@@ -102,6 +102,7 @@ mod declaration {
 
 impl Composition for Synthetic {
     type Machine = Machine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
 
     fn table(kind: TableKind) -> &'static ResourceTable {
         match kind {
@@ -832,6 +833,7 @@ struct Faulty;
 
 impl Composition for Faulty {
     type Machine = Machine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
 
     fn table(kind: TableKind) -> &'static ResourceTable {
         Synthetic::table(kind)

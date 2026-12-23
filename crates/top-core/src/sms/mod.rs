@@ -658,6 +658,7 @@ impl Stateful for SmsMachine {
 
 impl Composition for Sms {
     type Machine = SmsMachine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
 
     fn reference_bounds(m: &SmsMachine, from: Time, target: Time) -> Option<(u64, u64)> {
         (from.domain == DomainId::Md
