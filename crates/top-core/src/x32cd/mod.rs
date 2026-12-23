@@ -178,9 +178,23 @@
 //!    \[1][2] (`vdp/dma.cpp:1–18`, `bus/bus.hpp:13`,
 //!    `mcd/bus-external.cpp:17–46`; G `vdp_ctrl.c:885–899`). First word and
 //!    end state unknown, U-0021; combined pin-level priority unknown, U-0800.
-//! 6. **Reset fan-out.** Use the **A button action** for the composed
-//!    reference \[1] (`system/system.cpp:67–72,179–195`,
-//!    `mcd/io-external.cpp:72–110`, `m32x/io-external.cpp:176–191`). Keep an
+//! 6. **Reset fan-out.** The composed button is **each board's documented
+//!    pulse, not the A button action**: Main restarts as on a bare Mega
+//!    Drive, both SHs receive the VRES request of the "VRES (documented)"
+//!    row with ADEN and RES left as software set them, and the CD side
+//!    keeps running (G, the Mega CD reference;
+//!    `crates/top-core/src/mcd/mod.rs` §4, U-0550). A instead treats the
+//!    button as a second power-on of the whole stack and has no VRES
+//!    request at all \[1] (`system/system.cpp:67–72,179–195`,
+//!    `mcd/io-external.cpp:72–110`, `m32x/io-external.cpp:176–191`); its
+//!    row stays in the table below as the recorded divergence. Reason: the
+//!    reference-emulator rule settles what the manuals leave open, and here
+//!    they are not silent. R pp. 29, 71, 83–87 (official \[7]) gives the
+//!    button a VRES request and a hot path chosen from ADEN and RES still
+//!    being set, and TB #33 (official \[9], note 13) writes CD software
+//!    obligations for a reset taken with ADEN=1 and names the SH VRES
+//!    handler; neither can happen after a re-power. What A adds beyond the
+//!    manuals, the state of a pending grant or transfer, is U-0801. Keep an
 //!    actual VRES request and software reset writes distinct in traces;
 //!    neither a software reset of Sub nor an adapter RES write means a
 //!    second button press.
@@ -245,7 +259,8 @@
 //!    (official) for adapter RES.
 //! 7. **SH restart detail.** A takes cold PC/SP from ROM offsets 0 and 4,
 //!    warm pair from 8 and 12; both front reset and a low RES write select
-//!    warm restart. Cache, on-chip DMA and timers are reinitialized even
+//!    warm restart. Tower's button raises VRES and does not restart the SHs
+//!    (note 6), so here only a RES write reaches the warm pair. Cache, on-chip DMA and timers are reinitialized even
 //!    when the adapter FIFO survives; a subsequent push/pop updates the two
 //!    DREQ0 inputs (§10). Restart through RES preserves the SH scheduling
 //!    clock \[1] (`m32x/bus-internal.cpp:1–9`, `m32x/sh7604.cpp:117–137`,
