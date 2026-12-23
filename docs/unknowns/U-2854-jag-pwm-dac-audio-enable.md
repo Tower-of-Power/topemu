@@ -22,7 +22,7 @@ A mute would silence software that never sets the bit.
 
 ## What the references say
 
-Neither manual lists bit 8; both emulators mention it in notes and do not mute. Both ignore PWM DAC writes.
+The Jerry hardware manuals do not list bit 8; both emulators mention it in notes and do not mute. Both ignore PWM DAC writes.
 
 Atari's *Technical Reference Manual* V10, p. 4, does list the `JOYSTICK` bit: audio is mute after a
 power-on reset until a program sets bit 8 (official). Both retail console ROMs set it before they enter a
