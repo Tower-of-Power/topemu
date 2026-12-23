@@ -32,4 +32,4 @@ Once the hardware lab exists: register-write sweep ROMs (E1.7 style, results and
 
 ## Current implementation choice
 
-`crates/top-opn2` and `crates/top-psg` implement the register rules numbered in their module headers, each with its confidence level. The cases listed there as open have no hardware timing behind them, and no hack is registered.
+`crates/top-opn2` and `crates/top-psg` implement the register rules numbered in their module headers, each with its confidence level. The headers cite hardware measurements where they exist, such as PCM sampling once per FM frame, which varies between MD1 and MD2. The cases they list as open, such as the exact PCM sampling aperture, stay unresolved. No hack is registered.

@@ -32,4 +32,4 @@ Document route: owner-acquire the RF5C164 datasheet (docs-census §11 item 8). I
 
 ## Current implementation choice
 
-`crates/top-audio/src/rf5c164.rs` implements the PCM contract in `crates/top-core/src/mcd/pcm.rs`: all eight channels advance once per frame, and the loop-marker rules follow the reference implementations. No RF5C68A difference is modelled, and no hack is registered.
+`crates/top-audio/src/rf5c164.rs` implements the PCM contract in `crates/top-core/src/mcd/pcm.rs`: enabled channels advance once per frame while global sound is on, and the loop-marker rules follow the reference implementations. No RF5C68A difference is modelled, and no hack is registered.

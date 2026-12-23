@@ -32,4 +32,4 @@ Make every E1.7 self-measuring ROM region-dual from day one (test-rom-census gap
 
 ## Current implementation choice
 
-PAL and NTSC share one per-line slot schedule in `crates/top-vdp`. The region changes only the vertical counter, field length and V30 handling, and no rate-dependent divergence is modelled. No hack is registered.
+PAL and NTSC share one per-line slot schedule in `crates/top-vdp`. The region changes the vertical counter, field length, V30 handling and the vertical blanking range of the picture. No rate-dependent divergence is modelled. No hack is registered.
