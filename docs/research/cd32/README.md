@@ -139,7 +139,7 @@ Every `recalled` row is covered by U-4910..U-4919 and must be confirmed from doc
 | --- | --- | --- |
 | `$000000..$1FFFFF` | 2 MiB Chip RAM. The ROM is overlaid at `$000000` while `OVL` is high after reset | official for the mechanism [R1]; size consensus [R6] |
 | `$200000..$9FFFFF` | Zorro II memory space, empty on the stock console | official [R1] |
-| `$B80000..$B8003F` | Akiko (mirroring in the block: U-4911) | consensus |
+| `$B80000..$B8003F` | Akiko (mirroring in the block: U-4910) | consensus |
 | `$BFD000..$BFDF00` | CIA-B, even addresses | official [R1] |
 | `$BFE001..$BFEF01` | CIA-A, odd addresses | official [R1] |
 | `$DFF000..$DFF1FF` | Custom chip registers (Alice, Lisa, Paula) | official [R1][R2] |
