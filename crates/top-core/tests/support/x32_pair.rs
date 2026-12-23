@@ -109,7 +109,7 @@ fn seed_serial<const LINK: bool, const PEER: bool>(
     reverse: bool,
 ) -> System<S32xProfile<LINK, true, PEER>> {
     let mut system = serial_machine(reverse, 1);
-    let pair = &mut system.machine.sys.x.pair;
+    let pair = &mut system.machine.sys.slot.island.pair;
     pair.released = true;
     pair.fixture = true;
     for (i, program) in programs.into_iter().enumerate() {
@@ -288,12 +288,12 @@ fn compare<const LINK: bool>(
     let mut at = 0;
     let mut rng = 0x4d12_c0de_u32;
     for &end in boundaries {
-        pins(&mut play.machine.sys.x.pair, at);
-        pins(&mut counted.machine.sys.x.pair, at);
-        pins(&mut fast.machine.sys.x.pair, at);
-        pins(&mut exact.machine.sys.x.pair, at);
-        pins(&mut audit.machine.sys.x.pair, at);
-        pins(&mut reload.machine.sys.x.pair, at);
+        pins(&mut play.machine.sys.slot.island.pair, at);
+        pins(&mut counted.machine.sys.slot.island.pair, at);
+        pins(&mut fast.machine.sys.slot.island.pair, at);
+        pins(&mut exact.machine.sys.slot.island.pair, at);
+        pins(&mut audit.machine.sys.slot.island.pair, at);
+        pins(&mut reload.machine.sys.slot.island.pair, at);
         while at < end {
             rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             at = (at + u64::from(1 + rng % 173)).min(end);
@@ -318,7 +318,7 @@ fn compare<const LINK: bool>(
     let mut whole = init();
     let mut from = 0;
     for &end in boundaries {
-        pins(&mut whole.machine.sys.x.pair, from);
+        pins(&mut whole.machine.sys.slot.island.pair, from);
         run(&mut whole, &mut Play, end);
         from = end;
     }
@@ -329,7 +329,7 @@ fn compare<const LINK: bool>(
 #[test]
 fn mailbox_contends_then_exchanges_uncached_values() {
     let (play, trace, paths) = exchange(mailbox, 0);
-    let pair = &play.machine.sys.x.pair;
+    let pair = &play.machine.sys.slot.island.pair;
     check_exchange_dma(pair, &trace, 0, 0x4568);
     assert_eq!(pair.cpu[0].state().regs.r[4], 0x4568);
     assert_eq!(pair.cpu[1].state().regs.r[4], 0x4567);
@@ -398,7 +398,7 @@ fn mailbox_contends_then_exchanges_uncached_values() {
 #[test]
 fn byte_lane_program_and_rotated_mid_fill_cuts_match() {
     let (play, trace, _) = exchange(lanes, 1);
-    let pair = &play.machine.sys.x.pair;
+    let pair = &play.machine.sys.slot.island.pair;
     check_exchange_dma(pair, &trace, 1, 0x8347_3344);
     assert_eq!(read(pair, SHARED), 0x8347_3344);
     assert_eq!(pair.cpu[0].state().regs.r[4], 0x47);
@@ -519,8 +519,8 @@ fn inline_sdram_holds_off_a_peer_select_until_release() {
     let peer = select + 2 * TICK;
     for machine in [&mut play, &mut exact] {
         run_pair(machine, &mut Play, select - 1);
-        assert!(machine.machine.sys.x.pair.dormant[1]);
-        start_peer_at(&mut machine.machine.sys.x.pair, peer);
+        assert!(machine.machine.sys.slot.island.pair.dormant[1]);
+        start_peer_at(&mut machine.machine.sys.slot.island.pair, peer);
     }
     let mut paths = CountedPlay(RefCell::new(Vec::new()));
     let mut reference = CountedExact(RefCell::new(Vec::new()));
@@ -528,7 +528,7 @@ fn inline_sdram_holds_off_a_peer_select_until_release() {
     run_pair(&mut play, &mut paths, end + 1);
     run_pair(&mut exact, &mut reference, end + 1);
     assert_eq!(hash(&mut play), hash(&mut exact));
-    let record = &play.machine.sys.x.pair.records[1];
+    let record = &play.machine.sys.slot.island.pair.records[1];
     assert_eq!(record.req().request.edge, peer);
     assert_eq!(record.timing().grant, end);
     need(&paths.0.into_inner(), &[SchedulerPath::X32PairInline]);
@@ -625,7 +625,7 @@ fn dma_program() -> Program {
 }
 
 fn install_handler<const LINK: bool>(system: &mut System<S32xProfile<LINK>>) {
-    let pair = &mut system.machine.sys.x.pair;
+    let pair = &mut system.machine.sys.slot.island.pair;
     let handler = SDRAM_BASE + 0x1800;
     assert!(pair.sdram.write(0x600 + 0x55 * 4, &handler.to_be_bytes()));
     let mut code = Program::default();
@@ -694,7 +694,7 @@ fn later_eligible_dreq_runs_in_its_own_slot_and_wakes_the_cpu() {
         ],
         dma_pins,
     );
-    let pair = &play.machine.sys.x.pair;
+    let pair = &play.machine.sys.slot.island.pair;
     let dma: Vec<_> = trace
         .cycles()
         .filter_map(|(id, event)| match event {
@@ -749,18 +749,21 @@ fn exclusive_dma_cut_leaves_select_unposted() {
     let mut system = dma_fixture();
     for at in [0, DREQ_AT, DREQ_AT + TICK, DREQ_AT + 2 * TICK] {
         run(&mut system, &mut Play, at);
-        dma_pins(&mut system.machine.sys.x.pair, at);
+        dma_pins(&mut system.machine.sys.slot.island.pair, at);
     }
     let at = DREQ_AT + 5 * TICK;
     let floor = at + 2 * TICK;
-    assert_eq!(system.machine.sys.x.pair.dma_frontiers(floor)[0], floor);
+    assert_eq!(
+        system.machine.sys.slot.island.pair.dma_frontiers(floor)[0],
+        floor
+    );
     run(&mut system, &mut Play, at);
     assert_eq!(
-        system.machine.sys.x.pair.records[2].phase(),
+        system.machine.sys.slot.island.pair.records[2].phase(),
         RecordPhase::Idle
     );
     run(&mut system, &mut Play, at + 1);
-    let record = &system.machine.sys.x.pair.records[2];
+    let record = &system.machine.sys.slot.island.pair.records[2];
     assert_eq!(record.phase(), RecordPhase::Granted);
     assert_eq!(record.req().request.edge, at);
 }
@@ -829,7 +832,7 @@ fn sci_bit_at_the_private_window_edge() {
         let table = S32xProfile::<true>::table(TableKind::Fast);
         let mut runner = Play;
         let exec = Execution::for_test(&mut runner, NEVER, table);
-        let pair = &play.machine.sys.x.pair;
+        let pair = &play.machine.sys.slot.island.pair;
         // An unseen uncontended select has exactly the grant-to-effect
         // interval available. A granted write has only its remaining time.
         assert_eq!(grant, select);
@@ -840,7 +843,7 @@ fn sci_bit_at_the_private_window_edge() {
             effect
         );
         run_pair(&mut play, &mut Play, effect);
-        let pair = &play.machine.sys.x.pair;
+        let pair = &play.machine.sys.slot.island.pair;
         assert!(pair.cpu[source].serial_txd());
         assert_eq!(
             pair.private_limit(&exec, peer, NEVER, pair.ready_retry(), NEVER, NEVER),
@@ -849,18 +852,18 @@ fn sci_bit_at_the_private_window_edge() {
         assert_eq!(pair.cpu[source].next_sci_edge(), None);
         run_pair(&mut play, &mut Play, effect + 1);
         assert_eq!(
-            play.machine.sys.x.pair.cpu[source].serial_txd(),
+            play.machine.sys.slot.island.pair.cpu[source].serial_txd(),
             source == 0
         );
         let period = 16 * (7 + 1) * TICK;
         let bit1 = effect + period;
         let bit8 = effect + 8 * period;
         assert_eq!(
-            play.machine.sys.x.pair.cpu[source].next_sci_edge(),
+            play.machine.sys.slot.island.pair.cpu[source].next_sci_edge(),
             Some(bit1)
         );
         run_pair(&mut play, &mut Play, bit8);
-        let pair = &play.machine.sys.x.pair;
+        let pair = &play.machine.sys.slot.island.pair;
         assert_eq!(pair.cpu[source].next_sci_edge(), Some(bit8));
         assert_eq!(pair.cpu[source].serial_txd(), source == 0);
         assert_eq!(
@@ -868,7 +871,9 @@ fn sci_bit_at_the_private_window_edge() {
             0
         );
         run_pair(&mut play, &mut Play, bit8 + 1);
-        let rx = &play.machine.sys.x.pair.cpu[peer].state().peripherals;
+        let rx = &play.machine.sys.slot.island.pair.cpu[peer]
+            .state()
+            .peripherals;
         assert_eq!(rx.serial_register(4) & 0x40, 0x40);
         assert_eq!(rx.serial_register(5), [0x93, 0x6a][source]);
     }
@@ -888,7 +893,7 @@ fn active_sci_profiles_match_at_seeded_cuts() {
             seed_profile::<LINK>([source, receiver], false)
         };
         let (play, _, paths) = compare(init, &[15_000], |_, _| {});
-        let rx = &play.machine.sys.x.pair.cpu[1].state().peripherals;
+        let rx = &play.machine.sys.slot.island.pair.cpu[1].state().peripherals;
         assert_eq!(rx.serial_register(4) & 0x40 != 0, LINK);
         assert_eq!(rx.serial_register(5), if LINK { 0x93 } else { 0 });
         assert_eq!(
@@ -920,7 +925,7 @@ fn peer_turns_preserve_the_optional_sci_wire() {
         for cut in [349, 350, 351, 2_412, 6_003, 8_947, 15_000] {
             run(&mut play, &mut Play, cut);
         }
-        let rx = &play.machine.sys.x.pair.cpu[1].state().peripherals;
+        let rx = &play.machine.sys.slot.island.pair.cpu[1].state().peripherals;
         assert_eq!(rx.serial_register(4) & 0x40 != 0, LINK);
         assert_eq!(rx.serial_register(5), if LINK { 0x93 } else { 0 });
         assert_eq!(hash(&mut play), hash(&mut exact));
@@ -937,9 +942,9 @@ fn sci_clocks_the_old_peer_bit_on_the_ssr_write_edge() {
     const SCK: u64 = 9688;
     const SELECT: u64 = SCK - 11 * TICK;
     let mut system = serial_fixture(0);
-    start_chip_at(&mut system.machine.sys.x.pair, 1, 7532);
+    start_chip_at(&mut system.machine.sys.slot.island.pair, 1, 7532);
     run_pair(&mut system, &mut Play, SELECT);
-    let pair = &system.machine.sys.x.pair;
+    let pair = &system.machine.sys.slot.island.pair;
     let frontier = pair.cpu_frontiers()[1];
     let mut runner = Play;
     let exec = Execution::for_test(
@@ -955,7 +960,7 @@ fn sci_clocks_the_old_peer_bit_on_the_ssr_write_edge() {
     );
 
     run_pair(&mut system, &mut Play, SCK);
-    let pair = &system.machine.sys.x.pair;
+    let pair = &system.machine.sys.slot.island.pair;
     let write = &pair.records[1];
     assert_eq!(
         (
@@ -970,7 +975,7 @@ fn sci_clocks_the_old_peer_bit_on_the_ssr_write_edge() {
 
     // SCK samples idle high as bit 7 before the write drives 0x6a bit 0 low.
     run_pair(&mut system, &mut Play, SCK + 1);
-    let pair = &system.machine.sys.x.pair;
+    let pair = &system.machine.sys.slot.island.pair;
     assert!(!pair.cpu[1].serial_txd());
     assert_eq!(pair.cpu[0].state().peripherals.serial_register(5), 0xff);
     assert_ne!(pair.cpu[0].state().peripherals.serial_register(4) & 0x40, 0);
@@ -1054,7 +1059,7 @@ fn cached_receiver_takes_rxi_on_the_peer_clock_edge() {
         run_pair(&mut play, &mut Play, cut);
         run_pair(&mut exact, &mut reference, cut);
         assert_eq!(hash(&mut play), hash(&mut exact), "cut {cut}");
-        let pair = &play.machine.sys.x.pair;
+        let pair = &play.machine.sys.slot.island.pair;
         let receiver = pair.cpu[1].state();
         if cut < SCK {
             assert_eq!(pair.cpu[0].next_sci_edge(), Some(SCK));
@@ -1067,7 +1072,7 @@ fn cached_receiver_takes_rxi_on_the_peer_clock_edge() {
             assert_eq!(pair.cpu[1].last_interrupt(), Some(SCK - TICK));
         }
     }
-    assert_eq!(read(&play.machine.sys.x.pair, IRQ_OUT), 0x5a);
+    assert_eq!(read(&play.machine.sys.slot.island.pair, IRQ_OUT), 0x5a);
 }
 
 /// A window may pass the peer's frontier by the SCI lead and no further.
@@ -1106,7 +1111,7 @@ fn sck_one_clock_after_a_peer_write_meets_the_receiver_in_time() {
             .unwrap();
         assert_eq!(effect - select, 11 * TICK);
         // SCK at effect + 1 S clock, accepted by the ID sample before it.
-        let receiver = &play.machine.sys.x.pair.cpu[1];
+        let receiver = &play.machine.sys.slot.island.pair.cpu[1];
         assert_eq!(receiver.last_interrupt(), Some(effect), "{spins} spins");
         let receiver = receiver.state();
         assert_ne!(receiver.peripherals.serial_register(4) & 0x40, 0);
@@ -1119,7 +1124,7 @@ fn either_chip_can_clock_the_synchronous_pair() {
         let mut system = serial_fixture(source);
         let mut paths = CountedPlay(RefCell::new(Vec::new()));
         run(&mut system, &mut paths, 12000);
-        let pair = &system.machine.sys.x.pair;
+        let pair = &system.machine.sys.slot.island.pair;
         for (cpu, byte) in pair.cpu.iter().zip([0x6a, 0x93]) {
             assert_eq!(cpu.state().peripherals.serial_register(4) & 0x64, 0x44);
             assert_eq!(cpu.state().peripherals.serial_register(5), byte);
@@ -1150,7 +1155,8 @@ fn fti_capture_and_external_frt_clock_are_distinct_on_either_chip() {
         let before = system
             .machine
             .sys
-            .x
+            .slot
+            .island
             .pair
             .cpu
             .each_ref()
@@ -1162,14 +1168,14 @@ fn fti_capture_and_external_frt_clock_are_distinct_on_either_chip() {
             (1821, None),
         ] {
             run(&mut system, &mut Play, at);
-            let cpu = &mut system.machine.sys.x.pair.cpu[chip];
+            let cpu = &mut system.machine.sys.slot.island.pair.cpu[chip];
             if let Some(rising) = capture {
                 cpu.frt_capture(rising, at);
             } else {
                 cpu.frt_clock(at);
             }
         }
-        let pair = &system.machine.sys.x.pair;
+        let pair = &system.machine.sys.slot.island.pair;
         assert_eq!(
             pair.cpu[chip].state().peripherals.frt_count_capture(),
             (before[chip].0 + 2, before[chip].0 + 1)
@@ -1214,7 +1220,7 @@ fn simultaneous_select_and_same_edge_handover_follow_wired_priority() {
             ]
         );
         assert_eq!(
-            system.machine.sys.x.pair.records[1].pending_effect(),
+            system.machine.sys.slot.island.pair.records[1].pending_effect(),
             Some(336)
         );
     }
@@ -1224,7 +1230,7 @@ fn simultaneous_select_and_same_edge_handover_follow_wired_priority() {
 fn pair_image_checks_posted_tokens_and_occupancy() {
     let mut system = seed([sleep_program(), sleep_program()]);
     run(&mut system, &mut Play, 1);
-    let valid = system.machine.sys.x.pair.state();
+    let valid = system.machine.sys.slot.island.pair.state();
     assert_eq!(Sh2Pair::validate(&valid), Ok(()));
     let mut tampered = valid;
     tampered.edge = 0;
@@ -1232,7 +1238,7 @@ fn pair_image_checks_posted_tokens_and_occupancy() {
     let mut tampered = valid;
     tampered.records[1] = tampered.records[0];
     assert_eq!(Sh2Pair::validate(&tampered), Err(StateError::InvalidScalar));
-    let pair = &mut system.machine.sys.x.pair;
+    let pair = &mut system.machine.sys.slot.island.pair;
     let req = *pair.records[1].req();
     let timing = pair_timing(&req, None, 0);
     assert!(pair.records[1].grant(Storage::X32Sdram as u16, timing, 1));
@@ -1264,7 +1270,7 @@ fn unmapped_pair_read_does_not_wrap_the_sdram() {
     let mut system = seed([p, sleep_program()]);
     let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
     run_pair(&mut system, &mut trace, 3000);
-    let pair = &system.machine.sys.x.pair;
+    let pair = &system.machine.sys.slot.island.pair;
     assert_eq!(pair.cpu[0].state().regs.r[6], u32::MAX);
     assert_eq!(pair.cpu[0].state().regs.r[0], u32::MAX);
     assert_eq!(read(pair, SHARED), ORIGINAL);
@@ -1336,7 +1342,7 @@ fn private_windows_follow_the_active_cpu_rows() {
         run_pair(&mut system, &mut Play, 8400);
         let mut paths = CountedPlay(RefCell::new(Vec::new()));
         let mut exec = Execution::for_test(&mut paths, 16800, table);
-        system.machine.sys.x.pair.run(&mut exec, 16800);
+        system.machine.sys.slot.island.pair.run(&mut exec, 16800);
         let paths = paths.0.into_inner();
         let batches = paths
             .iter()
@@ -1358,9 +1364,9 @@ fn private_window_stops_for_dma_on_the_chip_that_samples_its_irq() {
     let grant = DREQ_AT + 5 * TICK;
     for cut in [DREQ_AT, DREQ_AT + TICK, DREQ_AT + 2 * TICK, grant + 1] {
         run_pair(&mut system, &mut Play, cut);
-        dma_pins(&mut system.machine.sys.x.pair, cut);
+        dma_pins(&mut system.machine.sys.slot.island.pair, cut);
     }
-    let pair = &mut system.machine.sys.x.pair;
+    let pair = &mut system.machine.sys.slot.island.pair;
     let retry = pair.ready_retry().unwrap();
     assert_eq!(retry.slot(), CHIP);
     let cut = retry.at + 20 * TICK;
@@ -1417,7 +1423,7 @@ fn private_window_stops_for_dma_on_the_chip_that_samples_its_irq() {
 #[test]
 fn private_window_respects_a_linked_peer_that_can_arm_its_serial_clock() {
     let mut system = seed([cached_loop(), cached_loop()]);
-    let pair = &mut system.machine.sys.x.pair;
+    let pair = &mut system.machine.sys.slot.island.pair;
     let mut play = Play;
     let exec = Execution::for_test(&mut play, 100, S32x::table(TableKind::Fast));
     let req = CycleReq {
@@ -1570,7 +1576,7 @@ fn private_window_stops_at_its_own_dma_start_and_takes_the_irq() {
             (CycleKind::Write, read_end, read_end, write_end),
         ]
     );
-    let pair = &play.machine.sys.x.pair;
+    let pair = &play.machine.sys.slot.island.pair;
     assert_eq!(read(pair, DMA_DEST + 4), ORIGINAL);
     assert_eq!(read(pair, IRQ_OUT), 0x5a);
     need(
@@ -1600,7 +1606,7 @@ fn private_window_stops_at_its_own_watchdog_reset() {
     let wrap = loop {
         cut += 16 * TICK;
         run_pair(&mut armed, &mut Play, cut);
-        if let Some(wrap) = armed.machine.sys.x.pair.cpu[0].next_watchdog_event() {
+        if let Some(wrap) = armed.machine.sys.slot.island.pair.cpu[0].next_watchdog_event() {
             break wrap;
         }
     };
@@ -1674,7 +1680,7 @@ fn bench_profile<const LINK: bool>() {
         },
         false,
     );
-    let pair = &mut system.machine.sys.x.pair;
+    let pair = &mut system.machine.sys.slot.island.pair;
     let fast = S32xProfile::<LINK>::table(TableKind::Fast);
     pair.run(&mut Execution::for_test(&mut Play, WARM, fast), WARM);
     if std::env::var_os("TOP_PAIR_MEASURE").is_none() {
@@ -1737,7 +1743,7 @@ fn grant_is_in_the_blocked_cpu_continuation_at_g_plus_one() {
         assert_eq!(hash(&mut reload), canonical);
         reload.save(&mut slot).unwrap();
         reload.load(&mut slot).unwrap();
-        let pair = &reload.machine.sys.x.pair;
+        let pair = &reload.machine.sys.slot.island.pair;
         let chip = pair.cpu[1].state();
         let transfer = chip.pending_transfers()[0];
         let record = &pair.records[1];
@@ -1807,11 +1813,11 @@ fn grant_is_in_the_dmac_continuation_at_g_plus_one() {
         run(&mut play, &mut Play, at);
         run(&mut exact, &mut audit, at);
         assert_eq!(hash(&mut play), hash(&mut exact));
-        dma_pins(&mut play.machine.sys.x.pair, at);
-        dma_pins(&mut exact.machine.sys.x.pair, at);
+        dma_pins(&mut play.machine.sys.slot.island.pair, at);
+        dma_pins(&mut exact.machine.sys.slot.island.pair, at);
         play.save(&mut slot).unwrap();
         play.load(&mut slot).unwrap();
-        let pair = &play.machine.sys.x.pair;
+        let pair = &play.machine.sys.slot.island.pair;
         let pending = pair.cpu[0].state().pending_transfers()[1];
         if at == g {
             assert!(pending.is_none());
@@ -1881,7 +1887,7 @@ fn check_watchdog_deadlines(pending_cycle: bool) {
         assert_eq!(hash(&mut play), hash(&mut exact), "watchdog cut {at}");
         play.save(&mut slot).unwrap();
         play.load(&mut slot).unwrap();
-        let pair = &play.machine.sys.x.pair;
+        let pair = &play.machine.sys.slot.island.pair;
         assert_eq!(
             pair.cpu[0].watchdog_pin(),
             at > rise && at <= fall,
@@ -1966,7 +1972,7 @@ fn external_clock_rxi_wakes_a_sleeping_receiver() {
             .collect::<Vec<_>>();
         assert!(!sci_accesses.is_empty());
         assert!(sci_accesses.iter().all(|&clocks| clocks == 11 * TICK));
-        let pair = &play.machine.sys.x.pair;
+        let pair = &play.machine.sys.slot.island.pair;
         assert_ne!(pair.cpu[1].state().peripherals.serial_register(4) & 0x40, 0);
         // U-0331 pins the sleeping case to the pair's same-edge SCI ordering.
         assert_eq!(pair.cpu[1].last_interrupt(), Some(accepted));
@@ -1978,9 +1984,9 @@ fn external_clock_rxi_wakes_a_sleeping_receiver() {
 fn pair_image_rejects_bad_wake_select_and_grant_continuations() {
     let g = 12 * TICK;
     let mut system = seed([sleep_program(), sleep_program()]);
-    let mut image = system.machine.sys.x.pair.state();
+    let mut image = system.machine.sys.slot.island.pair.state();
     run(&mut system, &mut Play, g);
-    let at_grant = system.machine.sys.x.pair.state();
+    let at_grant = system.machine.sys.slot.island.pair.state();
 
     // Isolate the waiting slave's select so no other grant can reject
     // this image on an earlier predicate.
@@ -2003,7 +2009,7 @@ fn pair_image_rejects_bad_wake_select_and_grant_continuations() {
     invalid(bad);
 
     run(&mut system, &mut Play, g + 1);
-    let granted = system.machine.sys.x.pair.state();
+    let granted = system.machine.sys.slot.island.pair.state();
     image = granted;
     assert_eq!(Sh2Pair::validate(&image), Ok(()));
 
@@ -2037,7 +2043,8 @@ fn run_pair<const LINK: bool, X: Exec>(
     system
         .machine
         .sys
-        .x
+        .slot
+        .island
         .pair
         .run(&mut Execution::for_test(runner, cut, table), cut);
 }
@@ -2077,18 +2084,18 @@ fn batch_cannot_overtake_a_peer_select() {
     reference.steps = NonZeroU32::MIN;
     for system in [&mut play, &mut exact] {
         run_pair(system, &mut Play, CUT);
-        let pair = &mut system.machine.sys.x.pair;
+        let pair = &mut system.machine.sys.slot.island.pair;
         assert!(pair.records.iter().all(|r| r.phase() == RecordPhase::Idle));
         assert_eq!(pair.cpu[0].now(), CUT);
         start_peer_at(pair, PEER);
     }
     let mut uncut = init();
     run_pair(&mut uncut, &mut Play, CUT);
-    start_peer_at(&mut uncut.machine.sys.x.pair, PEER);
+    start_peer_at(&mut uncut.machine.sys.slot.island.pair, PEER);
     run_pair(&mut uncut, &mut Play, CUT + 32 * TICK);
     let select = CUT + 6 * TICK;
     run_pair(&mut play, &mut Play, select + 1);
-    let pair = &play.machine.sys.x.pair;
+    let pair = &play.machine.sys.slot.island.pair;
     assert_eq!(pair.records[0].phase(), RecordPhase::Posted);
     assert_eq!(pair.records[0].req().request.edge, select);
     assert_eq!(pair.records[1].phase(), RecordPhase::Granted);
@@ -2134,7 +2141,7 @@ fn batch_cannot_overtake_a_peer_select() {
 #[test]
 fn a_future_post_is_ineligible_even_on_an_idle_bus() {
     let mut system = seed([sleep_program(), sleep_program()]);
-    let pair = &mut system.machine.sys.x.pair;
+    let pair = &mut system.machine.sys.slot.island.pair;
     let select = 3 * TICK;
     start_chip_at(pair, 0, select);
     start_chip_at(pair, 1, select + TICK);
@@ -2193,7 +2200,7 @@ fn simultaneous_peer_select_preserves_wired_priority() {
     reference.steps = NonZeroU32::MIN;
     for system in [&mut play, &mut exact] {
         run_pair(system, &mut Play, cut);
-        let pair = &mut system.machine.sys.x.pair;
+        let pair = &mut system.machine.sys.slot.island.pair;
         assert!(pair.records.iter().all(|r| r.phase() == RecordPhase::Idle));
         assert!(pair.dormant[0]);
         // The master's reset-PC select lands on the slave's select edge.
@@ -2202,7 +2209,7 @@ fn simultaneous_peer_select_preserves_wired_priority() {
     run_pair(&mut play, &mut Play, select + 1);
     run_pair(&mut exact, &mut reference, select + 1);
     assert_eq!(hash(&mut play), hash(&mut exact));
-    let pair = &exact.machine.sys.x.pair;
+    let pair = &exact.machine.sys.slot.island.pair;
     assert_eq!(pair.records[0].phase(), RecordPhase::Granted);
     assert_eq!(pair.records[0].timing().grant, select);
     assert_eq!(pair.records[1].phase(), RecordPhase::Posted);
@@ -2256,7 +2263,7 @@ fn equal_edge_inline<const LINK: bool>() {
     let mut exact = init();
     for system in [&mut play, &mut exact] {
         run_pair(system, &mut Play, cut);
-        let pair = &mut system.machine.sys.x.pair;
+        let pair = &mut system.machine.sys.slot.island.pair;
         assert!(pair.records.iter().all(|r| r.phase() == RecordPhase::Idle));
         assert!(pair.dormant[0]);
         // The master's reset-PC select lands on the slave's select edge.
@@ -2298,7 +2305,7 @@ fn inline_beats_match_one_step_exact_at_drifting_offsets() {
     const END: u64 = 20000;
     let init = |offset: u64| {
         let mut system = seed_profile::<true>([bus_loop(), reader(40)], false);
-        start_chip_at(&mut system.machine.sys.x.pair, 1, offset);
+        start_chip_at(&mut system.machine.sys.slot.island.pair, 1, offset);
         system
     };
     let mut inline = 0;
@@ -2433,9 +2440,9 @@ fn sck_one_clock_after_a_peer_write_meets_a_receiver_window_from_a_receipt() {
                 "{spins} spins, pad {pad}, cut {cut}"
             );
         }
-        let receiver = play.machine.sys.x.pair.cpu[1].state();
+        let receiver = play.machine.sys.slot.island.pair.cpu[1].state();
         assert_ne!(receiver.peripherals.serial_register(4) & 0x40, 0);
-        assert_eq!(read(&play.machine.sys.x.pair, IRQ_OUT), 0x5a);
+        assert_eq!(read(&play.machine.sys.slot.island.pair, IRQ_OUT), 0x5a);
     }
     need(&paths.0.into_inner(), &[SchedulerPath::X32PairInline]);
 }
@@ -2503,7 +2510,7 @@ fn batch_cannot_grant_a_cpu_ahead_of_a_due_dma_start() {
         let mut system = seed(programs);
         run_pair(&mut system, &mut Play, DREQ_AT);
         let at = DREQ_AT + 5 * TICK;
-        let pair = &mut system.machine.sys.x.pair;
+        let pair = &mut system.machine.sys.slot.island.pair;
         pair.cpu[chip].sample_dreq(1, true, at - 3 * TICK);
         assert_eq!(pair.dma_frontiers(DREQ_AT)[chip], at);
         assert_eq!(pair.frontier(), at);
@@ -2520,7 +2527,7 @@ fn batch_cannot_grant_a_cpu_ahead_of_a_due_dma_start() {
                 .iter()
                 .any(|p| matches!(p, SchedulerPath::X32PairBatch))
         );
-        let pair = &system.machine.sys.x.pair;
+        let pair = &system.machine.sys.slot.island.pair;
         let (winner, waiter) = if chip == 0 { (2, 1) } else { (0, 3) };
         assert_eq!(pair.records[winner].phase(), RecordPhase::Granted);
         assert_eq!(pair.records[winner].timing().grant, at);
@@ -2537,13 +2544,13 @@ fn batch_cannot_grant_a_cpu_before_a_due_watchdog_event() {
     program.sleep();
     let mut system = seed([program, sleep_program()]);
     run_pair(&mut system, &mut Play, 5000);
-    let pair = &mut system.machine.sys.x.pair;
+    let pair = &mut system.machine.sys.slot.island.pair;
     let wrap = pair.cpu[0].next_watchdog_event().unwrap();
     assert!(wrap > pair.edge);
     assert!(pair.dormant[0]);
 
     run_pair(&mut system, &mut Play, wrap + 1);
-    let pair = &mut system.machine.sys.x.pair;
+    let pair = &mut system.machine.sys.slot.island.pair;
     assert!(!pair.dormant[0]);
     let fall = wrap + 128 * TICK;
     assert!(pair.cpu[0].watchdog_pin());
@@ -2556,7 +2563,7 @@ fn batch_cannot_grant_a_cpu_before_a_due_watchdog_event() {
 
     let mut counted = CountedPlay(RefCell::new(Vec::new()));
     run_pair(&mut system, &mut counted, fall + 2);
-    assert!(!system.machine.sys.x.pair.cpu[0].watchdog_pin());
+    assert!(!system.machine.sys.slot.island.pair.cpu[0].watchdog_pin());
     let paths = counted.0.into_inner();
     let win = paths
         .iter()
@@ -2580,13 +2587,13 @@ fn dma_unit_retains_the_bus_between_read_and_write() {
     run_pair(&mut system, &mut Play, DREQ_AT);
     let at = DREQ_AT + 5 * TICK;
     let write = at + 12 * TICK;
-    let pair = &mut system.machine.sys.x.pair;
+    let pair = &mut system.machine.sys.slot.island.pair;
     pair.cpu[0].sample_dreq(1, true, at - 3 * TICK);
     start_peer_at(pair, at + TICK);
 
     let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
     run_pair(&mut system, &mut trace, write + 1);
-    let pair = &system.machine.sys.x.pair;
+    let pair = &system.machine.sys.slot.island.pair;
     assert_eq!(pair.records[1].phase(), RecordPhase::Posted);
     assert_eq!(pair.records[2].phase(), RecordPhase::Granted);
     assert_eq!(pair.records[2].timing().grant, write);
@@ -2597,12 +2604,12 @@ fn dma_unit_retains_the_bus_between_read_and_write() {
 fn dma_respects_the_pair_cut_as_its_floor() {
     let mut system = dma_fixture();
     run_pair(&mut system, &mut Play, DREQ_AT);
-    let pair = &mut system.machine.sys.x.pair;
+    let pair = &mut system.machine.sys.slot.island.pair;
     // The line is eligible before the pair's next runnable edge.
     pair.cpu[0].sample_dreq(1, true, DREQ_AT - 4 * TICK);
     assert_eq!(pair.dma_frontiers(0)[0], DREQ_AT - TICK);
     run_pair(&mut system, &mut Play, DREQ_AT + 1);
-    let pair = &system.machine.sys.x.pair;
+    let pair = &system.machine.sys.slot.island.pair;
     assert_eq!(pair.records[2].req().request.edge, DREQ_AT);
     assert_eq!(pair.records[2].timing().grant, DREQ_AT);
 }
@@ -2611,7 +2618,7 @@ fn dma_respects_the_pair_cut_as_its_floor() {
 fn dma_discovery_runs_after_the_cpu_effect_on_the_same_edge() {
     let init = || {
         let mut system = dma_fixture();
-        system.machine.sys.x.pair.cpu[0].sample_dreq(1, true, 0);
+        system.machine.sys.slot.island.pair.cpu[0].sample_dreq(1, true, 0);
         system
     };
     let mut discovery = init();
@@ -2633,11 +2640,11 @@ fn dma_discovery_runs_after_the_cpu_effect_on_the_same_edge() {
 
     let mut system = init();
     run_pair(&mut system, &mut Play, enabled);
-    let pair = &mut system.machine.sys.x.pair;
+    let pair = &mut system.machine.sys.slot.island.pair;
     assert!(pair.dormant[1]);
     start_peer_at(pair, enabled);
     run_pair(&mut system, &mut Play, enabled + 1);
-    let pair = &system.machine.sys.x.pair;
+    let pair = &system.machine.sys.slot.island.pair;
     assert_eq!(pair.records[1].phase(), RecordPhase::Posted);
     assert_eq!(pair.records[2].phase(), RecordPhase::Granted);
     assert_eq!(pair.records[2].timing().grant, enabled);
@@ -2686,12 +2693,12 @@ fn watchdog_wins_over_the_cpu_at_the_same_edge() {
         .unwrap();
     let mut system = init(count);
     run_pair(&mut system, &mut Play, wrap);
-    let pair = &system.machine.sys.x.pair;
+    let pair = &system.machine.sys.slot.island.pair;
     assert_eq!(pair.records[0].pending_effect(), Some(wrap));
     assert_eq!(pair.cpu[0].next_watchdog_event(), Some(wrap));
 
     run_pair(&mut system, &mut Play, wrap + 1);
-    let pair = &system.machine.sys.x.pair;
+    let pair = &system.machine.sys.slot.island.pair;
     assert!(pair.cpu[0].watchdog_pin());
     assert_eq!(pair.cpu[0].now(), wrap + 512 * TICK);
     assert_eq!(pair.records[0].phase(), RecordPhase::Idle);
@@ -2702,11 +2709,11 @@ fn dormant_cut_advances_the_running_frt_to_the_last_clock() {
     let mut system = seed([sleep_program(), sleep_program()]);
     run_pair(&mut system, &mut Play, 1000);
     let at = 1000 + 8 * TICK;
-    let pair = &system.machine.sys.x.pair;
+    let pair = &system.machine.sys.slot.island.pair;
     assert!(pair.dormant[0]);
     let frc = pair.cpu[0].state().peripherals.frt_count_capture().0;
     run_pair(&mut system, &mut Play, at);
-    let pair = &system.machine.sys.x.pair;
+    let pair = &system.machine.sys.slot.island.pair;
     assert_eq!(
         pair.cpu[0].state().peripherals.frt_count_capture().0,
         frc + 1
@@ -2718,7 +2725,7 @@ fn external_input_frontier_includes_dormant_and_posted_slots() {
     // At cut 1 the master owns pair and the slave reset-vector read is Posted.
     let mut system = seed([Program::default(), Program::default()]);
     run(&mut system, &mut Play, 1);
-    let pair = &mut system.machine.sys.x.pair;
+    let pair = &mut system.machine.sys.slot.island.pair;
     assert_eq!(pair.records[1].phase(), RecordPhase::Posted);
     let at = TICK;
     let mut lines = pair.lines[1];
@@ -2738,7 +2745,7 @@ fn external_input_frontier_includes_dormant_and_posted_slots() {
     assert_eq!(pair.frontier(), at);
     let mut paths = crate::x32::tests::CountPlay::default();
     run(&mut system, &mut paths, at + 1);
-    let pair = &mut system.machine.sys.x.pair;
+    let pair = &mut system.machine.sys.slot.island.pair;
     assert_eq!(pair.records[1].phase(), RecordPhase::Idle);
     assert!(pair.dormant[1]);
     assert_eq!(pair.lines[1].irl.level, 6);
@@ -2748,7 +2755,7 @@ fn external_input_frontier_includes_dormant_and_posted_slots() {
     pair.schedule_lines(1, 2 * at, lines);
     assert_eq!(pair.frontier(), 2 * at);
     run(&mut system, &mut paths, 2 * at + 1);
-    assert!(!system.machine.sys.x.pair.dormant[1]);
+    assert!(!system.machine.sys.slot.island.pair.dormant[1]);
     assert!(paths.0.borrow().contains(&SchedulerPath::X32ExternalInput));
 }
 
@@ -2757,16 +2764,19 @@ fn external_input_frontier_times_a_sleeping_nmi_from_delivery() {
     let mut system = seed([sleep_program(), sleep_program()]);
     let at = 7000;
     run_pair(&mut system, &mut Play, at);
-    let pair = &mut system.machine.sys.x.pair;
+    let pair = &mut system.machine.sys.slot.island.pair;
     assert!(pair.dormant[1]);
     let mut lines = pair.lines[1];
     lines.nmi = false;
     pair.schedule_lines(1, at, lines);
     run_pair(&mut system, &mut Play, at + 1);
     let due = at + 2 * TICK;
-    assert_eq!(system.machine.sys.x.pair.frontier(), due);
+    assert_eq!(system.machine.sys.slot.island.pair.frontier(), due);
     run_pair(&mut system, &mut Play, due + 1);
-    assert_eq!(system.machine.sys.x.pair.cpu[1].last_interrupt(), Some(due));
+    assert_eq!(
+        system.machine.sys.slot.island.pair.cpu[1].last_interrupt(),
+        Some(due)
+    );
 }
 
 #[test]
@@ -2779,7 +2789,7 @@ fn adapter_peer_frontier_includes_the_serial_clock_between_cpu_phases() {
     let mut system = seed_profile::<true>([sender, sleep_program()], false);
     for cut in (1..12000).step_by(7) {
         run_pair(&mut system, &mut Play, cut);
-        let pair = &system.machine.sys.x.pair;
+        let pair = &system.machine.sys.slot.island.pair;
         let edge = pair.sci_deadlines()[0];
         let other = pair
             .cpu_frontiers()
@@ -2849,10 +2859,10 @@ fn reset_at_dma_effect_discards_the_dma_receipt() {
     let mut system = dma_fixture();
     run_pair(&mut system, &mut Play, DREQ_AT);
     let at = DREQ_AT + 5 * TICK;
-    let pair = &mut system.machine.sys.x.pair;
+    let pair = &mut system.machine.sys.slot.island.pair;
     pair.cpu[0].sample_dreq(1, true, at - 3 * TICK);
     run_pair(&mut system, &mut Play, at + 1);
-    let pair = &mut system.machine.sys.x.pair;
+    let pair = &mut system.machine.sys.slot.island.pair;
     let due = pair.records[CHIP].pending_effect().unwrap();
     let mut lines = pair.lines[0];
     lines.reset = AsyncIn {
@@ -2863,7 +2873,7 @@ fn reset_at_dma_effect_discards_the_dma_receipt() {
     };
     pair.schedule_lines(0, due, lines);
     run_pair(&mut system, &mut Play, due + 1);
-    let pair = &system.machine.sys.x.pair;
+    let pair = &system.machine.sys.slot.island.pair;
     assert_eq!(pair.records[CHIP], Transaction::default());
     assert!(pair.cpu[0].state().pending_transfers()[1].is_none());
 }
@@ -2877,7 +2887,7 @@ fn reset_preserves_a_granted_on_chip_register_write() {
     let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
     for cut in (1..5000).step_by(7) {
         run_pair(&mut system, &mut trace, cut);
-        let pair = &mut system.machine.sys.x.pair;
+        let pair = &mut system.machine.sys.slot.island.pair;
         let record = pair.records[0];
         if record.req().addr != 0xffff_fe01 || record.phase() != RecordPhase::Granted {
             continue;
@@ -2893,7 +2903,7 @@ fn reset_preserves_a_granted_on_chip_register_write() {
         };
         pair.schedule_lines(0, at, lines);
         run_pair(&mut system, &mut trace, due + 1);
-        let pair = &system.machine.sys.x.pair;
+        let pair = &system.machine.sys.slot.island.pair;
         assert_eq!(pair.cpu[0].state().peripherals.serial_register(1), 7);
         assert!(pair.cpu[0].state().pending_transfers()[0].is_none());
         return;
@@ -2971,7 +2981,7 @@ fn boot_comm_uncontested_grant_is_in_the_cpu_at_the_next_cut() {
 
     let mut system = boot_machine(1);
     // Hold the slave at reset so the master's real COMM select has no wait.
-    let pair = &mut system.machine.sys.x.pair;
+    let pair = &mut system.machine.sys.slot.island.pair;
     let mut lines = pair.lines[1];
     lines.reset = AsyncIn {
         level: 1,
@@ -2984,7 +2994,7 @@ fn boot_comm_uncontested_grant_is_in_the_cpu_at_the_next_cut() {
     for clock in 0..300 {
         let grant = clock * TICK;
         run(&mut system, &mut audit, grant + 1);
-        let pair = &system.machine.sys.x.pair;
+        let pair = &system.machine.sys.slot.island.pair;
         let record = pair.records[0];
         if record.phase() != RecordPhase::Granted || record.target() != Storage::X32Comm as u16 {
             continue;
@@ -3072,9 +3082,9 @@ fn check_cart_hold_and_internal_io<const PEER: bool>() {
         slave.emit(0x6100); // MOV.B @R0,R1 (FRT)
         slave.sleep();
         let mut system = seed_serial::<false, PEER>([master, slave], false);
-        system.machine.sys.fixture_endpoints = false;
-        system.machine.sys.map.aden = true;
-        system.machine.sys.map.rv = true;
+        system.machine.sys.slot.harness.fixture_endpoints = false;
+        system.machine.sys.slot.link.map.aden = true;
+        system.machine.sys.slot.link.map.rv = true;
         system
     };
     let mut play = make();
@@ -3086,7 +3096,7 @@ fn check_cart_hold_and_internal_io<const PEER: bool>() {
     for cut in (1..=1800).step_by(21) {
         run(&mut play, &mut Play, cut);
         run(&mut exact, &mut reference, cut);
-        let pair = &play.machine.sys.x.pair;
+        let pair = &play.machine.sys.slot.island.pair;
         let peer = &pair.records[1];
         let held = pair
             .cart_cycle()
@@ -3129,9 +3139,9 @@ fn live_cart_fill_and_dma_beats_match_exact_and_reload() {
         }
         slave.sleep();
         let mut system = seed([master, slave]);
-        system.machine.sys.fixture_endpoints = false;
-        system.machine.sys.map.aden = true;
-        system.machine.sys.map.rv = true;
+        system.machine.sys.slot.harness.fixture_endpoints = false;
+        system.machine.sys.slot.link.map.aden = true;
+        system.machine.sys.slot.link.map.rv = true;
         system
     };
     let mut play = make();
@@ -3144,7 +3154,7 @@ fn live_cart_fill_and_dma_beats_match_exact_and_reload() {
     let mut last = None;
     let cuts = (1..=8000).step_by(17);
     run(&mut continuous, &mut Play, RV_CLEAR);
-    continuous.machine.sys.map.rv = false;
+    continuous.machine.sys.slot.link.map.rv = false;
     run(&mut continuous, &mut Play, cuts.clone().last().unwrap());
     for cut in cuts {
         run(&mut play, &mut Play, cut);
@@ -3153,10 +3163,10 @@ fn live_cart_fill_and_dma_beats_match_exact_and_reload() {
         play.save(&mut slot).unwrap();
         play.load(&mut slot).unwrap();
         if cut == RV_CLEAR {
-            play.machine.sys.map.rv = false;
-            exact.machine.sys.map.rv = false;
+            play.machine.sys.slot.link.map.rv = false;
+            exact.machine.sys.slot.link.map.rv = false;
         }
-        let pair = &play.machine.sys.x.pair;
+        let pair = &play.machine.sys.slot.island.pair;
         if let Some(record) = pair.cart_cycle() {
             let req = record.req();
             dma_open |= req.master == master(2) && record.timing().end.is_none();
@@ -3168,7 +3178,7 @@ fn live_cart_fill_and_dma_beats_match_exact_and_reload() {
         }
     }
     assert_eq!(hash(&mut continuous), hash(&mut play));
-    let pair = &play.machine.sys.x.pair;
+    let pair = &play.machine.sys.slot.island.pair;
     assert!(dma_open && fill > 1 && dma > 0, "fill {fill}, DMA {dma}");
     assert_eq!(pair.chip_regs(0).r[3], 0x60fe_0000);
     assert_eq!(pair.chip_regs(0).r[4], 0x60fe_0000);
@@ -3187,10 +3197,10 @@ fn sleeping_cart_dma_fixture() -> System<S32x> {
     program.write_register(0xffff_ffb0, 1, Size::Long);
     program.sleep();
     let mut system = seed([program, sleep_program()]);
-    system.machine.sys.fixture_endpoints = false;
-    system.machine.sys.map.aden = true;
-    system.machine.sys.map.rv = false;
-    system.machine.sys.m.board.seed_writer(
+    system.machine.sys.slot.harness.fixture_endpoints = false;
+    system.machine.sys.slot.link.map.aden = true;
+    system.machine.sys.slot.link.map.rv = false;
+    system.machine.sys.md.seed_writer(
         &[0x00, 0xff, 0xff, 0xf0, 0x00, 0xff, 0x10, 0x00],
         &[0x30, 0x39, 0x00, 0x88, 0x01, 0x00, 0x60, 0xf8],
     );
@@ -3235,7 +3245,17 @@ impl Observer for SleepingDmaTrace {
 fn sleeping_cpu_dma_cart_floor_matches_actual_selects_at_every_cut() {
     let mut scout = sleeping_cart_dma_fixture();
     run(&mut scout, &mut Play, DREQ_AT);
-    assert!(scout.machine.sys.x.pair.dormant.iter().all(|&d| d));
+    assert!(
+        scout
+            .machine
+            .sys
+            .slot
+            .island
+            .pair
+            .dormant
+            .iter()
+            .all(|&d| d)
+    );
     // Find a real future M select without using any X floor query. Align the
     // independent DREQ synchronizer so the first DMAC select ties this select.
     let tied_at = (DREQ_AT + 1..DREQ_AT + 1000)
@@ -3244,8 +3264,7 @@ fn sleeping_cpu_dma_cart_floor_matches_actual_selects_at_every_cut() {
             scout
                 .machine
                 .sys
-                .m
-                .board
+                .md
                 .cart_cycle()
                 .filter(|r| r.timing().grant >= DREQ_AT + 3 * TICK)
                 .map(|r| r.timing().grant)
@@ -3256,10 +3275,20 @@ fn sleeping_cpu_dma_cart_floor_matches_actual_selects_at_every_cut() {
     let make = || {
         let mut system = sleeping_cart_dma_fixture();
         run(&mut system, &mut Play, input);
-        assert!(system.machine.sys.x.pair.dormant.iter().all(|&d| d));
-        system.machine.sys.x.pair.cpu[0].sample_dreq(1, true, input);
+        assert!(
+            system
+                .machine
+                .sys
+                .slot
+                .island
+                .pair
+                .dormant
+                .iter()
+                .all(|&d| d)
+        );
+        system.machine.sys.slot.island.pair.cpu[0].sample_dreq(1, true, input);
         assert_eq!(
-            system.machine.sys.x.pair.cpu[0].next_dma_start(input),
+            system.machine.sys.slot.island.pair.cpu[0].next_dma_start(input),
             Some(tied_at)
         );
         system
@@ -3308,7 +3337,7 @@ fn sleeping_cpu_dma_cart_floor_matches_actual_selects_at_every_cut() {
     let (mut checked, mut overlap) = (0, false);
     for cut in input..=end {
         run(&mut candidate, &mut Play, cut);
-        let pair = &candidate.machine.sys.x.pair;
+        let pair = &candidate.machine.sys.slot.island.pair;
         let mut play = Play;
         let exec = Execution::new(&mut play, end, S32x::table(TableKind::Fast));
         if let Some(&(actual, _)) = selects.iter().find(|&&(at, _)| at >= cut) {
@@ -3318,7 +3347,7 @@ fn sleeping_cpu_dma_cart_floor_matches_actual_selects_at_every_cut() {
                 "cart promise {promise} skips first actual DMAC cart select {actual} at decision cut {cut}"
             );
             checked += 1;
-            overlap |= pair.dormant[0] && candidate.machine.sys.m.board.cart_cycle().is_some();
+            overlap |= pair.dormant[0] && candidate.machine.sys.md.cart_cycle().is_some();
         }
         run(&mut stepped, &mut step, cut);
         assert_eq!(
@@ -3568,7 +3597,7 @@ fn adapter_calendar_retains_hits_across_a_mid_window_sci_rearm() {
         run(&mut continuous, &mut Play, 14_000);
         assert_eq!(hash(&mut play), hash(&mut continuous));
         if LINK {
-            assert_eq!(read(&play.machine.sys.x.pair, IRQ_OUT), 0x5a);
+            assert_eq!(read(&play.machine.sys.slot.island.pair, IRQ_OUT), 0x5a);
         }
     }
     for reverse in [false, true] {
@@ -3680,7 +3709,7 @@ fn owner_milestone_bounds_every_private_cached_prefix_cut() {
             due,
             stopped: false,
         };
-        let end = owner.machine.sys.x.pair.run_owned(
+        let end = owner.machine.sys.slot.island.pair.run_owned(
             &mut Execution::for_test(&mut Play, WARM + 1000, S32x::table(TableKind::Fast)),
             WARM + 1000,
             &mut device,
@@ -3707,15 +3736,15 @@ fn play_lead_spinner() -> Program {
 }
 fn play_lead_fixture() -> System<S32x> {
     let mut sys = seed_profile::<false>([play_lead_spinner(), play_lead_spinner()], false);
-    sys.machine.sys.fixture_endpoints = false;
-    sys.machine.sys.m.board.seed_writer(
+    sys.machine.sys.slot.harness.fixture_endpoints = false;
+    sys.machine.sys.md.seed_writer(
         &[0, 0xff, 0xff, 0xf0, 0, 0xff, 0x10, 0],
         &[0x4e, 0x72, 0x27, 0],
     );
     let mut exact = Inspect::trace(Silent, TableKind::Exact);
     exact.steps = NonZeroU32::MIN;
     run(&mut sys, &mut exact, 4001);
-    sys.machine.sys.x.pair.fixture = false;
+    sys.machine.sys.slot.island.pair.fixture = false;
     sys
 }
 #[test]
@@ -3749,8 +3778,8 @@ fn play_lead_sdram_fills_io_and_dma_match_seeded_exact_cuts() {
             [bus_loop(), if dma { dma_program() } else { bus_loop() }],
             false,
         );
-        sys.machine.sys.fixture_endpoints = false;
-        sys.machine.sys.m.board.seed_writer(
+        sys.machine.sys.slot.harness.fixture_endpoints = false;
+        sys.machine.sys.md.seed_writer(
             &[0, 0xff, 0xff, 0xf0, 0, 0xff, 0x10, 0],
             &[0x4e, 0x72, 0x27, 0],
         );
@@ -3760,13 +3789,14 @@ fn play_lead_sdram_fills_io_and_dma_match_seeded_exact_cuts() {
         assert!(
             sys.machine
                 .sys
-                .x
+                .slot
+                .island
                 .pair
                 .records
                 .iter()
                 .all(|r| r.phase() == RecordPhase::Idle || r.req().addr >= 8)
         );
-        sys.machine.sys.x.pair.fixture = false;
+        sys.machine.sys.slot.island.pair.fixture = false;
         sys
     };
     for dma in [false, true] {
@@ -3827,8 +3857,8 @@ fn peer_private_read_sees_the_leading_turn_across_every_tick_cut() {
             crate::RunOutcome::Reached(_)
         ));
     }
-    assert_eq!(uncut.machine.sys.x.pair.chip_regs(1).r[2], 0x5a);
-    assert_eq!(ticked.machine.sys.x.pair.chip_regs(1).r[2], 0x5a);
+    assert_eq!(uncut.machine.sys.slot.island.pair.chip_regs(1).r[2], 0x5a);
+    assert_eq!(ticked.machine.sys.slot.island.pair.chip_regs(1).r[2], 0x5a);
     assert_eq!(hash(&mut uncut), hash(&mut ticked));
 }
 
@@ -3875,7 +3905,7 @@ fn peer_line_fill_costs_twelve_clocks_and_through_read_has_no_wait() {
         ]
     );
     assert_eq!(
-        system.machine.sys.x.pair.chip_regs(0).r[2..5],
+        system.machine.sys.slot.island.pair.chip_regs(0).r[2..5],
         [ORIGINAL; 3]
     );
 }
@@ -3890,11 +3920,11 @@ impl crate::x32::cooperative::Host for NoMd {
 }
 
 fn release_cooperative_pair(machine: &mut crate::x32::S32xMachine<false, true, false>) {
-    let x = &mut machine.x;
+    let x = &mut machine.slot.island;
     let vectors = core::array::from_fn(|i| x.pair.sdram.bytes()[8 * i..8 * i + 8].into());
     x.pair.cold_boot(vectors);
-    machine.map.aden = true;
-    machine.map.released = true;
+    machine.slot.link.map.aden = true;
+    machine.slot.link.map.released = true;
 }
 
 #[test]
@@ -3923,18 +3953,24 @@ fn cooperative_clear_before_rte_counts_each_pwm_interrupt_once() {
         handler.emit(0x2201); // MOV.W R0,@R2 (clear PWM)
         handler.emit(0x002b); // RTE
         handler.emit(0x0009); // NOP
-        let ram = &mut machine.x.pair.sdram;
+        let ram = &mut machine.slot.island.pair.sdram;
         handler.assemble(ram, 0x800);
         assert!(ram.write(0x600 + 67 * 4, &(SDRAM_BASE + 0x800).to_be_bytes()));
         release_cooperative_pair(machine);
 
         // Wake a sleeping SH one clock later in each ten-clock peer period.
-        let x = &mut machine.x;
+        let x = &mut machine.slot.island;
         for phase in 0..10 {
             let at = (200 * (phase + 1) + phase) * TICK;
-            x.catch_up(&mut machine.map, &mut NoMd, at, (), &mut ());
-            assert!(!machine.map.irq.raise(1)[chip]);
-            x.catch_up(&mut machine.map, &mut NoMd, at + 100 * TICK, (), &mut ());
+            x.catch_up(&mut machine.slot.link.map, &mut NoMd, at, (), &mut ());
+            assert!(!machine.slot.link.map.irq.raise(1)[chip]);
+            x.catch_up(
+                &mut machine.slot.link.map,
+                &mut NoMd,
+                at + 100 * TICK,
+                (),
+                &mut (),
+            );
             assert_eq!(
                 u64::from(read(&x.pair, IRQ_OUT)),
                 phase + 1,
@@ -3960,8 +3996,8 @@ fn cooperative_edge_requested_dma_drains_a_prefilled_fifo_while_cpu_sleeps() {
     let mut system = seed([program, sleep_program()]);
     let machine = &mut system.machine.sys;
     release_cooperative_pair(machine);
-    let x = &mut machine.x;
-    x.catch_up(&mut machine.map, &mut NoMd, DREQ_AT, (), &mut ());
+    let x = &mut machine.slot.island;
+    x.catch_up(&mut machine.slot.link.map, &mut NoMd, DREQ_AT, (), &mut ());
     for (addr, data) in [(0xa1_5110, 8), (0xa1_5106, 4)]
         .into_iter()
         .chain((1..=8).map(|word| (0xa1_5112, 0x1200 + word)))
@@ -3974,7 +4010,7 @@ fn cooperative_edge_requested_dma_drains_a_prefilled_fifo_while_cpu_sleeps() {
             ..CycleReq::default()
         };
         assert!(
-            x.md_access((), &mut machine.map, &mut NoMd, &q, DREQ_AT)
+            x.md_access((), &mut machine.slot.link.map, &mut NoMd, &q, DREQ_AT)
                 .is_some()
         );
     }
@@ -3982,7 +4018,13 @@ fn cooperative_edge_requested_dma_drains_a_prefilled_fifo_while_cpu_sleeps() {
     assert!(view.pin && view.programmed && !view.armed);
     assert_eq!((view.ready, view.count), (3, 0));
     assert_eq!(read(&x.pair, DMA_DEST), 0);
-    x.catch_up(&mut machine.map, &mut NoMd, DREQ_AT * 2, (), &mut ());
+    x.catch_up(
+        &mut machine.slot.link.map,
+        &mut NoMd,
+        DREQ_AT * 2,
+        (),
+        &mut (),
+    );
     assert_eq!(read(&x.pair, DMA_DEST), 0x1201_1202);
     assert_eq!(read(&x.pair, DMA_DEST + 4), 0x1203_1204);
     assert_eq!(read(&x.pair, DMA_DEST + 8), 0x1205_1206);

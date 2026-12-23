@@ -46,8 +46,9 @@
 //! | EXT port | The same `top_io` port model; no EXT-only unit is implemented | `top_io::PortId::Ext` |
 //!
 //! The `Md` composition covers the console with a native cartridge or the
-//! Power Base Converter. The add-ons are separate hand-written compositions
-//! that own an [`MdMachine`]: `S32x`, `MdCd` and `S32xCd`.
+//! Power Base Converter. The add-ons are separate hand-written compositions,
+//! `S32x`, `MdCd` and `S32xCd`. Their machine is a `tower::Tower`: an
+//! [`MdMachine`] with the unit of each edge.
 
 mod adapter;
 mod attached;
@@ -55,8 +56,11 @@ mod attached;
 pub(super) mod benchmark;
 #[path = "../mcd/adapter.rs"]
 mod cd_adapter;
+mod tower;
 pub(crate) use adapter::AdapterWindow;
+pub(crate) use attached::{ConsoleSlot, NoExpansion};
 pub(crate) use cd_adapter::CdPort;
+pub(crate) use tower::Tower;
 mod board;
 mod chips;
 pub(crate) use crate::cpu_identity::{continuation_identity, initial_main};
