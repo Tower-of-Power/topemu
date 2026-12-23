@@ -334,7 +334,7 @@ pub use options::{CdSpeed, ClockScale, ExecutionProfile, JagOptions};
 pub use play::PLAY_BEHAVIOUR_EPOCH;
 #[cfg(feature = "jag-play-stats")]
 pub use play::stats::{
-    BlitterFallbackCount, BlitterFallbackStats, CpuFallbackStats, OpFallbackStats,
+    BlitterFallbackCount, BlitterFallbackStats, CpuFallbackStats, EdgeStats, OpFallbackStats,
     PlayFallbackStats,
 };
 pub use ports::{Controller, Pad};
