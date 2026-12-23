@@ -446,20 +446,15 @@ ISLAND_LOCAL_CELLS: dict[str, tuple[str, str]] = {
 # Bound state structs that still derive Default (ADR-0007 section 9, #1919).
 # Only shrink this list: state each power-on value and delete the entry.
 DERIVED_POWER_ON: dict[str, set[str]] = {
-    "crates/top-audio/src/pce.rs": {"PceMixState"},
     "crates/top-cart/src/ngp/flash.rs": {"ChipState", "Flash"},
-    "crates/top-cart/src/pce/card/arcade.rs": {"PceArcadePort", "PceArcadeView"},
-    "crates/top-cart/src/pce/card/mod.rs": {"CardState"},
     "crates/top-core/src/ngp/mcu/adc.rs": {"Adc"},
     "crates/top-core/src/ngp/mcu/interrupt.rs": {"Interrupts"},
     "crates/top-core/src/ngp/mcu/serial.rs": {"Serial"},
     "crates/top-core/src/ngp/mcu/timers.rs": {"Pair", "Timers"},
-    "crates/top-core/src/pce/state.rs": {"StampedInput"},
     "crates/top-core/src/x32/cooperative.rs": {"Devices", "State"},
     "crates/top-core/src/x32/peer.rs": {"Turns"},
     "crates/top-core/src/x32/turn.rs": {"Turns"},
     "crates/top-core/src/x32/video.rs": {"IrqRaster", "RasterPhase"},
-    "crates/top-hucpsg/src/chip.rs": {"ChannelState"},
     "crates/top-k2ge/src/chip.rs": {"Sprite"},
     "crates/top-v810/src/cache.rs": {"Entry"},
     "crates/top-v810/src/cpu.rs": {"InterruptLines"},
@@ -472,12 +467,6 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
         "MdMode4Picture", "PatternFetch", "Picture", "SatEntry", "SatScan", "Sprite",
         "SpriteLine", "Tile",
     },
-    "crates/top-pce/src/cd/adpcm.rs": {"AdpcmView"},
-    "crates/top-pce/src/cd/board.rs": {"SuperState"},
-    "crates/top-pce/src/input/mod.rs": {"PadState"},
-    "crates/top-pce/src/input/port.rs": {"PortEvent", "SlotState"},
-    "crates/top-pce/src/sound.rs": {"SoundState"},
-    "crates/top-pce/src/video/mod.rs": {"Raster"},
 }
 
 # Checked-in generator lock files at the repository root (ADR-0003
