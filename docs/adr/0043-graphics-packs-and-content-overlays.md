@@ -720,6 +720,9 @@ the message the author gets.
 - The `sectors` form holds its replaced sectors in memory, at most 256 MiB for
   one chain, counting 2,352 bytes per sector. This is a limit of this form.
   Large replacements, such as a movie, are what the `files` form is for.
+- The cache key of §4.2 also holds the evidence digest of the base. A cooked
+  and a raw image of one disc share a fingerprint but not their sector
+  evidence, which the same cache entry stores.
 
 ### 4.2 The chain and the identity of the result
 
