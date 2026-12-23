@@ -9,6 +9,7 @@ fn fixtures(dir: &Path) {
         0xa9, 3, 0x8d, 0x0f, 0xd2, // POKEY SKCTL.
         0xa9, 0x1f, 0x8d, 0x01, 0xd2, // Volume-only channel 1.
         0xad, 0x10, 0xd0, // Read TRIG0.
+        0x0a, // ASL: GTIA ignores bit 0 of a colour register.
         0x8d, 0x1a, 0xd0, // Draw the sampled level as the background.
         0x4c, lo, hi,
     ];
