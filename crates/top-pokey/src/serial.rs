@@ -17,7 +17,7 @@ const TWO_TONE_CLOCK: u8 = 16;
 const TX_BIT: u8 = 32;
 const ASYNC_RUNNING: u8 = 64;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Serial {
     pub(crate) serin: u8,
     tx_queue: Option<u8>,
@@ -45,12 +45,32 @@ const fn mode(skctl: u8) -> u8 {
 }
 
 impl Serial {
-    pub(crate) fn cold() -> Self {
-        Self {
-            pins: SID,
-            ..Self::default()
-        }
-    }
+    /// All fields zero, for a scalar buffer that a save or load overwrites.
+    pub(crate) const BLANK: Self = Self {
+        serin: 0,
+        tx_queue: None,
+        tx_shift: 0,
+        tx_cell: 0,
+        tx_rising: 0,
+        rx_shift: 0,
+        rx_cell: 0,
+        pins: 0,
+    };
+
+    /// Cold profile of quirk 1 (U-1935).
+    pub(crate) const COLD: Self = Self {
+        serin: 0,
+        // SEROUT holds no byte, and INIT keeps both frame machines idle.
+        tx_queue: None,
+        tx_shift: 0,
+        tx_cell: 0,
+        tx_rising: 0,
+        rx_shift: 0,
+        rx_cell: 0,
+        // SID is high. The external clock, the clock dividers and the stored
+        // output bit are zero.
+        pins: SID,
+    };
 
     pub(crate) const fn write(&mut self, value: u8) {
         self.tx_queue = Some(value);

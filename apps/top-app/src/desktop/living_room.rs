@@ -472,7 +472,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let system = super::settings_ui::running_system(game);
         let setting =
             shading::resolve_shader(&self.config.settings, Some(key.as_str()), Some(system));
-        let next = shading::step_preset(setting.preset(), forward);
+        let next = shading::step_preset(
+            setting.preset(),
+            forward,
+            self.config.settings.shader_file.is_some(),
+        );
         let change = SettingsChange {
             game: (setting.layer == shading::ShaderLayer::Game).then_some(key),
             key: if setting.layer == shading::ShaderLayer::Game {
@@ -496,10 +500,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let system = super::settings_ui::running_system(game);
             shading::chosen(&self.config.settings, Some(game.key.as_str()), Some(system))
         });
-        let shader = shading::preset_label(preset).map_or_else(
-            || top_i18n::t!("living-room-quick-value-off"),
-            str::to_owned,
-        );
+        let shader = if preset == Some(shading::CUSTOM) {
+            top_i18n::t!("option-shader-custom")
+        } else {
+            shading::preset_label(preset).map_or_else(
+                || top_i18n::t!("living-room-quick-value-off"),
+                str::to_owned,
+            )
+        };
         (self.integer_scaling, shader)
     }
 

@@ -21,10 +21,10 @@ impl Evidence {
 pub(crate) mod project;
 mod session;
 use alloc::{boxed::Box, sync::Arc};
-pub(crate) use project::Settings;
 pub use project::{
     COMPOSITOR_REVISION, Completion, DecodeStats, Decoder, Fault, Pass, Projection, Request, Worker,
 };
+pub(crate) use project::{Settings, aspect};
 pub use session::{
     Checkpoint, CheckpointMismatch, ClaimError, MldSession, MldSlot, ReplayError, ReplayIdentity,
 };

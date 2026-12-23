@@ -266,7 +266,7 @@ impl PcfxProfile {
     }
 }
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub(super) struct ClockState {
     #[id(1)]
     pub cpu_at: u64,
@@ -286,6 +286,26 @@ pub(super) struct ClockState {
     pub host: [Option<host::Event>; HOST_SLOTS],
     #[id(9)]
     pub king_at: u64,
+}
+
+impl ClockState {
+    const POWER_ON: Self = Self {
+        // Emulated time starts at tick 0, where the CPU and KING both have
+        // their first clock due.
+        cpu_at: 0,
+        king_at: 0,
+        // The CPU has issued no beat: nothing is granted, numbered or locked.
+        receipt: None,
+        ordinal: 0,
+        locked: false,
+        // The CPU is built in its reset state, so no reset is pending and no
+        // exception handler has been entered.
+        reset: false,
+        handler: None,
+        // The host has queued nothing.
+        host_ordinal: 0,
+        host: [None; HOST_SLOTS],
+    };
 }
 
 pub struct PcfxMachine {
@@ -371,10 +391,10 @@ impl System<Pcfx> {
         let id = params.fingerprint();
         let mut machine = PcfxMachine {
             params,
-            clock: ClockState::default(),
+            clock: ClockState::POWER_ON,
             cpu: Cpu::new(),
             bus: BoardBus {
-                gates: Gates::default(),
+                gates: Gates::RESET,
                 bios: bios.bytes,
                 dram: MemBlock::new(
                     MemId {
@@ -386,7 +406,7 @@ impl System<Pcfx> {
                 ),
                 internal: Backup::new(PcfxSaveStore::Internal),
                 card: profile.fxbmp.then(|| Backup::new(PcfxSaveStore::FxBmp)),
-                kport: KPort::default(),
+                kport: KPort::POWER_ON,
                 encoder: Huc6261::new(),
                 video: VideoClock::new(0, 0),
                 vdc: core::array::from_fn(vdc::new),
