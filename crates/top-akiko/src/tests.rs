@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Unit tests for the converter and the I²C line model.
+
+use crate::{ChunkyToPlanar, I2C_CLOCK, I2C_DATA, I2cLines};
+
+/// Pixels 0 to 31 hold their own index.
+fn counted() -> ChunkyToPlanar {
+    let mut converter = ChunkyToPlanar::new();
+    for word in [
+        0x0001_0203,
+        0x0405_0607,
+        0x0809_0A0B,
+        0x0C0D_0E0F,
+        0x1011_1213,
+        0x1415_1617,
+        0x1819_1A1B,
+        0x1C1D_1E1F,
+    ] {
+        converter.write(word);
+    }
+    converter
+}
+
+#[test]
+fn converter_returns_planes_in_order() {
+    let mut converter = counted();
+    let planes = [
+        0x5555_5555,
+        0x3333_3333,
+        0x0F0F_0F0F,
+        0x00FF_00FF,
+        0x0000_FFFF,
+        0,
+        0,
+        0,
+    ];
+    for plane in planes {
+        assert_eq!(converter.read(), plane);
+    }
+    assert_eq!(converter.read(), 0x5555_5555);
+}
+
+#[test]
+fn converter_write_restarts_reading() {
+    let mut converter = counted();
+    assert_eq!(converter.read(), 0x5555_5555);
+    assert_eq!(converter.read(), 0x3333_3333);
+    converter.write(0xFFFF_FFFF);
+    assert_eq!(converter.read(), 0xF555_5555);
+    assert_eq!(converter.plane(7), 0xF000_0000);
+}
+
+#[test]
+fn i2c_lines_are_open_drain() {
+    let mut lines = I2cLines::released();
+    assert!(lines.clock_level());
+    assert!(lines.data_level(false));
+    assert!(!lines.data_level(true));
+    lines.direction = I2C_CLOCK | I2C_DATA;
+    assert!(!lines.clock_level());
+    assert!(!lines.data_level(false));
+    lines.output = I2C_DATA;
+    assert!(!lines.clock_level());
+    assert!(lines.data_level(false));
+}
