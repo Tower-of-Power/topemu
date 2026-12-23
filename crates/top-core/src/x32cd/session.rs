@@ -14,18 +14,18 @@ impl System<S32xCd> {
 
     #[must_use]
     pub fn export_cd_bram(&self) -> &[u8] {
-        self.machine.sys.cd.export_bram()
+        self.machine.sys.expansion.island.export_bram()
     }
 
     #[must_use]
     pub const fn cd_bram_generation(&self) -> u64 {
-        self.machine.sys.cd.bram_generation()
+        self.machine.sys.expansion.island.bram_generation()
     }
 
     /// # Errors
     /// Refuses a length other than 8,192 bytes.
     pub fn import_cd_bram(&mut self, bytes: &[u8]) -> Result<(), CdBramError> {
-        self.machine.sys.cd.import_bram(bytes)?;
+        self.machine.sys.expansion.island.import_bram(bytes)?;
         self.debug_epoch = self.debug_epoch.wrapping_add(1);
         Ok(())
     }
@@ -129,7 +129,7 @@ impl System<S32xCd> {
 
     #[must_use]
     pub fn sh_retirements(&self) -> [u64; 2] {
-        self.machine.sys.x.retirements()
+        self.machine.sys.slot.island.retirements()
     }
 
     /// Submit input at the first MD edge at or after the canonical cut.
@@ -155,8 +155,8 @@ impl System<S32xCd> {
     pub fn x32cd_media(&self) -> (bool, Option<u32>, u32) {
         let m = &self.machine.sys;
         (
-            m.cd.tray_open(),
-            m.cd.disc_index(),
+            m.expansion.island.tray_open(),
+            m.expansion.island.disc_index(),
             m.config.cd.disc_count(),
         )
     }
@@ -164,22 +164,24 @@ impl System<S32xCd> {
     pub fn set_x32cd_tray(&mut self, open: bool) {
         let at = self.cut();
         let m = &mut self.machine.sys;
-        m.cd.set_tray(&m.config.cd, &mut m.md, at, open);
+        m.expansion
+            .island
+            .set_tray(&m.config.cd, &mut m.md, at, open);
     }
 
     /// # Errors
     /// Refuses a closed tray or a member outside the admitted set.
     pub fn select_x32cd_disc(&mut self, index: Option<u32>) -> Result<(), SubmitError> {
         let m = &mut self.machine.sys;
-        m.cd.select_disc(&m.config.cd, index)
+        m.expansion.island.select_disc(&m.config.cd, index)
     }
 
     pub fn measure_x32cd_sectors(&mut self, enabled: bool) {
-        self.machine.sys.cd.measure_sectors(enabled);
+        self.machine.sys.expansion.island.measure_sectors(enabled);
     }
 
     pub fn drain_x32cd_sector_reads(&mut self, visit: impl FnMut(i32)) -> u64 {
-        self.machine.sys.cd.drain_sector_reads(visit)
+        self.machine.sys.expansion.island.drain_sector_reads(visit)
     }
 
     /// Live PCB battery bytes.

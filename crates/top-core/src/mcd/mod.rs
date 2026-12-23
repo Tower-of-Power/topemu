@@ -44,7 +44,7 @@
 //!
 //! Mega CD plus Mega Drive is the hand-written composition [`MdCd`]. The
 //! Mega LD reuses it through `CdBoard::SegaPac` and the `PAC` const parameter;
-//! `x32cd` composes `CdIsland` and `CdLink` with the 32X.
+//! `x32cd` composes `MegaCdUnit` with the 32X.
 //!
 //! # Overview
 //!
@@ -770,14 +770,17 @@ fn reset_tray_audio(
     }
 }
 
-/// CD-only state for a host with another expansion installed.
+/// The devices of the Mega CD, without the console and the connector.
 pub(crate) struct CdIsland {
     c: Island,
     next_sub: u64,
+    // Host-only: never serialized or hashed; every cut/load refetches on demand.
     frame_cache: Option<(u32, Frame)>,
+    // Host event has no execution observer; deliver its stem at the next run.
     pending_cdda_mute: Option<Time>,
 }
 
+/// The console side of the expansion connector.
 pub(crate) struct CdLink {
     dma_latch: u16,
     crossings: [Crossing; 3],
@@ -794,22 +797,51 @@ impl CdLink {
     }
 }
 
-impl CdMachine {
-    pub(crate) fn into_parts(self) -> (MdMachine, CdIsland, CdLink, CdConfig) {
-        (
-            self.md,
-            CdIsland {
-                c: self.c,
-                next_sub: self.next_sub,
-                frame_cache: self.frame_cache,
-                pending_cdda_mute: self.pending_cdda_mute,
-            },
-            CdLink {
-                dma_latch: self.dma_latch,
-                crossings: self.crossings,
-            },
-            self.config,
+/// What a Mega CD puts on the expansion edge: its own devices and its side of
+/// the connector.
+pub struct MegaCdUnit {
+    pub(crate) island: CdIsland,
+    pub(crate) link: CdLink,
+}
+
+impl MegaCdUnit {
+    pub(crate) fn begin_interval<X: Exec>(
+        &mut self,
+        config: &CdConfig,
+        exec: &mut Execution<'_, X>,
+    ) {
+        self.island.frame_cache = None;
+        if let Some(at) = self.island.pending_cdda_mute.take() {
+            self.port(config).publish_cdda_at(exec, at);
+        }
+    }
+
+    pub(crate) fn capture(&self, md: &MdMachine, config: &CdConfig) -> CdScalars {
+        CdScalars::capture(
+            md,
+            &self.island.c,
+            config,
+            self.island.next_sub,
+            self.link.dma_latch,
+            &self.link.crossings,
         )
+    }
+
+    pub(crate) fn port<'a>(&'a mut self, config: &'a CdConfig) -> CdPlayView<'a> {
+        CdPlayView {
+            c: &mut self.island.c,
+            next_sub: &mut self.island.next_sub,
+            frame_cache: &mut self.island.frame_cache,
+            config,
+            dma_latch: &mut self.link.dma_latch,
+            crossings: &mut self.link.crossings,
+            poll: None,
+        }
+    }
+
+    pub(crate) fn restore(&mut self, md: &mut MdMachine, config: &CdConfig, s: &CdScalars) {
+        self.island.pending_cdda_mute = None;
+        self.port(config).restore(md, s);
     }
 }
 
@@ -979,53 +1011,6 @@ impl CdIsland {
         })
     }
 
-    pub(crate) fn begin_interval<X: Exec>(
-        &mut self,
-        config: &CdConfig,
-        link: &mut CdLink,
-        exec: &mut Execution<'_, X>,
-    ) {
-        self.frame_cache = None;
-        if let Some(at) = self.pending_cdda_mute.take() {
-            self.port(config, link).publish_cdda_at(exec, at);
-        }
-    }
-
-    pub(crate) fn capture(&self, md: &MdMachine, config: &CdConfig, link: &CdLink) -> CdScalars {
-        CdScalars::capture(
-            md,
-            &self.c,
-            config,
-            self.next_sub,
-            link.dma_latch,
-            &link.crossings,
-        )
-    }
-    pub(crate) fn port<'a>(
-        &'a mut self,
-        config: &'a CdConfig,
-        link: &'a mut CdLink,
-    ) -> CdPlayView<'a> {
-        CdPlayView {
-            c: &mut self.c,
-            next_sub: &mut self.next_sub,
-            frame_cache: &mut self.frame_cache,
-            config,
-            dma_latch: &mut link.dma_latch,
-            crossings: &mut link.crossings,
-            poll: None,
-        }
-    }
-    pub(crate) fn restore(
-        &mut self,
-        md: &mut MdMachine,
-        config: &CdConfig,
-        link: &mut CdLink,
-        s: &CdScalars,
-    ) {
-        self.pending_cdda_mute = None;
-        self.port(config, link).restore(md, s);
-    }
     pub(crate) fn blocks(&self, f: impl FnMut(&MemBlock)) {
         self.c.blocks(f);
     }
@@ -1188,18 +1173,8 @@ impl CdPlayView<'_> {
     }
 }
 
-pub struct CdMachine {
-    md: MdMachine,
-    c: Island,
-    config: CdConfig,
-    next_sub: u64,
-    dma_latch: u16,
-    crossings: [Crossing; 3],
-    // Host-only: never serialized or hashed; every cut/load refetches on demand.
-    frame_cache: Option<(u32, Frame)>,
-    // Host event has no execution observer; deliver its stem at the next run.
-    pending_cdda_mute: Option<Time>,
-}
+/// A Mega Drive with a Mega CD.
+pub type CdMachine = md::Tower<md::ConsoleSlot, MegaCdUnit, CdConfig>;
 
 /// Borrowed CD island and link records. MD is lent separately, so a caller
 /// can run one host window with both this view and another expansion.
@@ -1215,18 +1190,7 @@ pub(crate) struct CdPlayView<'a> {
 
 impl CdMachine {
     pub(crate) fn split_port(&mut self) -> (&mut MdMachine, CdPlayView<'_>) {
-        (
-            &mut self.md,
-            CdPlayView {
-                c: &mut self.c,
-                dma_latch: &mut self.dma_latch,
-                crossings: &mut self.crossings,
-                next_sub: &mut self.next_sub,
-                frame_cache: &mut self.frame_cache,
-                config: &self.config,
-                poll: None,
-            },
-        )
+        (&mut self.md, self.expansion.port(&self.config))
     }
 }
 
@@ -1315,11 +1279,11 @@ impl Composition for MdCd {
     fn scalar_seed(m: &CdMachine) -> CdScalars {
         CdScalars::capture(
             &m.md,
-            &m.c,
+            &m.expansion.island.c,
             &m.config,
-            m.next_sub,
-            m.dma_latch,
-            &m.crossings,
+            m.expansion.island.next_sub,
+            m.expansion.link.dma_latch,
+            &m.expansion.link.crossings,
         )
     }
     fn run_interval<X: Exec>(
@@ -1328,7 +1292,7 @@ impl Composition for MdCd {
         from: u64,
         target: Time,
     ) -> Result<(), (Time, crate::RunFault)> {
-        m.frame_cache = None;
+        m.expansion.island.frame_cache = None;
         m.advance(exec, from, target)
     }
     fn run<X: Exec>(m: &mut CdMachine, exec: &mut Execution<'_, X>, from: u64) {
@@ -1811,7 +1775,7 @@ impl CdMachine {
         result
     }
     fn publish_pending_cdda<X: Exec>(&mut self, exec: &mut Execution<X>) {
-        if let Some(at) = self.pending_cdda_mute.take() {
+        if let Some(at) = self.expansion.island.pending_cdda_mute.take() {
             self.split_port().1.publish_cdda_at(exec, at);
         }
     }
@@ -2518,28 +2482,48 @@ impl CdPlayView<'_> {
 impl crate::DiagnosticMachine for CdMachine {
     fn set_diagnostics(&mut self, enabled: bool) {
         self.md.set_diagnostics(enabled);
-        self.c.diagnostics.enable(enabled);
+        self.expansion.island.c.diagnostics.enable(enabled);
         if enabled {
-            gate::note_word_ram(&self.c.gate, &mut self.c.diagnostics);
-            self.c.cdd.note_fader(&mut self.c.diagnostics);
+            gate::note_word_ram(
+                &self.expansion.island.c.gate,
+                &mut self.expansion.island.c.diagnostics,
+            );
+            self.expansion
+                .island
+                .c
+                .cdd
+                .note_fader(&mut self.expansion.island.c.diagnostics);
         }
     }
 
     fn suspend_diagnostics(&mut self, suspended: bool) {
         self.md.suspend_diagnostics(suspended);
-        self.c.diagnostics.suspend(suspended);
+        self.expansion.island.c.diagnostics.suspend(suspended);
     }
 
     fn drain_diagnostics(&mut self, sink: &mut dyn FnMut(crate::DiagnosticEvent)) -> u64 {
-        if self.c.diagnostics.enabled() {
-            self.c
+        if self.expansion.island.c.diagnostics.enabled() {
+            self.expansion.island.c.cdd.note_drive(
+                self.config.media(self.expansion.island.c.inserted),
+                &mut self.expansion.island.c.diagnostics,
+            );
+            self.expansion
+                .island
+                .c
                 .cdd
-                .note_drive(self.config.media(self.c.inserted), &mut self.c.diagnostics);
-            self.c.cdd.note_fader(&mut self.c.diagnostics);
-            gate::note_word_ram(&self.c.gate, &mut self.c.diagnostics);
-            gate::note_control(&self.c.gate, &mut self.c.diagnostics);
+                .note_fader(&mut self.expansion.island.c.diagnostics);
+            gate::note_word_ram(
+                &self.expansion.island.c.gate,
+                &mut self.expansion.island.c.diagnostics,
+            );
+            gate::note_control(
+                &self.expansion.island.c.gate,
+                &mut self.expansion.island.c.diagnostics,
+            );
         }
-        self.c
+        self.expansion
+            .island
+            .c
             .diagnostics
             .drain(sink)
             .saturating_add(self.md.drain_diagnostics(sink))
@@ -2547,9 +2531,11 @@ impl crate::DiagnosticMachine for CdMachine {
 
     fn diagnostic_drive(&self) -> Option<crate::DriveStatus> {
         Some(
-            self.c
+            self.expansion
+                .island
+                .c
                 .cdd
-                .diagnostic_status(self.config.media(self.c.inserted)),
+                .diagnostic_status(self.config.media(self.expansion.island.c.inserted)),
         )
     }
 }
@@ -2566,7 +2552,7 @@ impl Stateful for CdMachine {
         *out = MdCd::scalar_seed(self);
     }
     fn load_scalars(&mut self, s: &CdScalars) {
-        self.pending_cdda_mute = None;
+        self.expansion.island.pending_cdda_mute = None;
         let (md, mut port) = self.split_port();
         port.restore(md, s);
     }
@@ -2716,11 +2702,11 @@ impl Stateful for CdMachine {
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         self.md.blocks(&mut f);
-        self.c.blocks(f);
+        self.expansion.island.c.blocks(f);
     }
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         self.md.blocks_mut(&mut f);
-        self.c.blocks_mut(f);
+        self.expansion.island.c.blocks_mut(f);
     }
     fn describe_instances<W: Put>(w: &mut W) {
         MdMachine::describe_instances(w);
@@ -2865,7 +2851,7 @@ impl System<MdCd> {
         X::Obs: crate::Rewind,
     {
         let m = &self.machine.sys;
-        if let (Some(pac), Some(tracks)) = (&m.c.pac, &mut output.ld) {
+        if let (Some(pac), Some(tracks)) = (&m.expansion.island.c.pac, &mut output.ld) {
             tracks.record(
                 self.next_md_tick().edge,
                 pac.mix(pac.video(), &m.config.sides),
@@ -3006,7 +2992,7 @@ impl System<MdCd> {
         self.machine
             .sys
             .config
-            .media(self.machine.sys.c.inserted)
+            .media(self.machine.sys.expansion.island.c.inserted)
             .fingerprint()
     }
 
@@ -3077,7 +3063,7 @@ impl System<MdCd> {
     /// Read-only view of the 512 KiB Sub-CPU PRG RAM in native big-endian byte order.
     #[must_use]
     pub fn cd_prg_ram(&self) -> &[u8] {
-        self.machine.sys.c.ram.bytes()
+        self.machine.sys.expansion.island.c.ram.bytes()
     }
 
     /// Side-effect-free read of the lower 128 KiB Main-CPU Word RAM window
@@ -3090,10 +3076,12 @@ impl System<MdCd> {
     pub fn cd_main_word_ram_byte(&self, offset: u32) -> Option<u8> {
         self.machine
             .sys
+            .expansion
+            .island
             .c
             .gate
             .word
-            .peek_main_window(offset, &self.machine.sys.c.word)
+            .peek_main_window(offset, &self.machine.sys.expansion.island.c.word)
     }
 
     #[must_use]
@@ -3338,7 +3326,16 @@ impl System<MdCd> {
     /// # Panics
     /// Requires a Sega PAC fixture.
     pub fn authored_pac_position(&self) -> (u8, i32) {
-        let transport = &self.machine.sys.c.pac.as_ref().unwrap().transport;
+        let transport = &self
+            .machine
+            .sys
+            .expansion
+            .island
+            .c
+            .pac
+            .as_ref()
+            .unwrap()
+            .transport;
         (transport.seek_left, transport.aba)
     }
 
@@ -3423,12 +3420,12 @@ impl System<MdCd> {
     /// Selected member, including while the tray is open.
     #[must_use]
     pub fn cd_disc_index(&self) -> Option<u32> {
-        self.machine.sys.c.inserted
+        self.machine.sys.expansion.island.c.inserted
     }
 
     #[must_use]
     pub fn cd_tray_open(&self) -> bool {
-        let c = &self.machine.sys.c;
+        let c = &self.machine.sys.expansion.island.c;
         c.pac.as_ref().map_or(c.cdd.state == 5, Bridge::tray_open)
     }
 
@@ -3436,9 +3433,15 @@ impl System<MdCd> {
     #[must_use]
     pub fn ld_prefetch_pictures(&self) -> [Option<crate::mld::PictureKey>; 3] {
         let machine = &self.machine.sys;
-        machine.c.pac.as_ref().map_or([None; 3], |pac| {
-            pac.prefetch_pictures(&machine.config.sides, machine.c.inserted)
-        })
+        machine
+            .expansion
+            .island
+            .c
+            .pac
+            .as_ref()
+            .map_or([None; 3], |pac| {
+                pac.prefetch_pictures(&machine.config.sides, machine.expansion.island.c.inserted)
+            })
     }
 
     /// Front-panel tray event at the current exclusive cut (`crates/top-mcd/src/cdd.rs` §3.2).
@@ -3462,7 +3465,7 @@ impl System<MdCd> {
             };
         }
         let m = &mut self.machine.sys;
-        if let Some(pac) = &mut m.c.pac {
+        if let Some(pac) = &mut m.expansion.island.c.pac {
             pac.host_tray(open);
             for input in &mut pac.sound.inputs {
                 if input.held() != [0; 2] {
@@ -3470,11 +3473,21 @@ impl System<MdCd> {
                 }
             }
         } else {
-            m.c.cdd.tray(m.config.media(m.c.inserted), open);
+            m.expansion
+                .island
+                .c
+                .cdd
+                .tray(m.config.media(m.expansion.island.c.inserted), open);
         }
-        reset_tray_audio(&mut m.c, &m.config, &mut m.md, at, &mut m.pending_cdda_mute);
-        m.frame_cache = None;
-        m.c.pac_cache = None;
+        reset_tray_audio(
+            &mut m.expansion.island.c,
+            &m.config,
+            &mut m.md,
+            at,
+            &mut m.expansion.island.pending_cdda_mute,
+        );
+        m.expansion.island.frame_cache = None;
+        m.expansion.island.c.pac_cache = None;
         self.debug_admissions = self.debug_admissions.wrapping_add(1);
         Ok(())
     }
@@ -3489,13 +3502,13 @@ impl System<MdCd> {
         {
             return Err(SubmitError::Invalid);
         }
-        let c = &mut self.machine.sys.c;
+        let c = &mut self.machine.sys.expansion.island.c;
         c.inserted = index;
         if let Some(pac) = &mut c.pac {
             pac.transport.media_events = pac.transport.media_events.wrapping_add(1);
         }
         c.pac_cache = None;
-        self.machine.sys.frame_cache = None;
+        self.machine.sys.expansion.island.frame_cache = None;
         self.debug_admissions = self.debug_admissions.wrapping_add(1);
         Ok(())
     }
@@ -3667,23 +3680,28 @@ impl System<MdCd> {
             strict,
             word,
         };
+        let mut c = Island::new(config.media(inserted));
+        c.inserted = inserted;
+        if cd_board == CdBoard::SegaPac {
+            c.pac = Some(Bridge::default());
+            c.cdd = cdd::Cdd::power_pac(0);
+        }
         let m = CdMachine {
             md,
-            c: {
-                let mut c = Island::new(config.media(inserted));
-                c.inserted = inserted;
-                if cd_board == CdBoard::SegaPac {
-                    c.pac = Some(Bridge::default());
-                    c.cdd = cdd::Cdd::power_pac(0);
-                }
-                c
+            slot: md::ConsoleSlot,
+            expansion: MegaCdUnit {
+                island: CdIsland {
+                    c,
+                    next_sub: 0,
+                    frame_cache: None,
+                    pending_cdda_mute: None,
+                },
+                link: CdLink {
+                    dma_latch: word.dma_power_word,
+                    crossings: [Crossing::idle(); 3],
+                },
             },
             config,
-            next_sub: 0,
-            dma_latch: word.dma_power_word,
-            crossings: [Crossing::idle(); 3],
-            frame_cache: None,
-            pending_cdda_mute: None,
         };
         Ok((m, identity))
     }

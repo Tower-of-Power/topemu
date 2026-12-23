@@ -45,12 +45,12 @@ pub(super) fn serial_machine<const LINK: bool, const PEER: bool>(
         NonZeroU64::new(id).unwrap(),
     )
     .unwrap();
-    system.machine.sys.fixture_endpoints = true;
+    system.machine.sys.slot.harness.fixture_endpoints = true;
     system
 }
 
 fn queue(md: &mut System<S32x>, master: u8, at: u64, addr: u32, write: Option<u32>) {
-    md.machine.sys.fixture_endpoints = true;
+    md.machine.sys.slot.harness.fixture_endpoints = true;
     let req = CycleReq {
         master,
         addr,
@@ -67,9 +67,9 @@ fn queue(md: &mut System<S32x>, master: u8, at: u64, addr: u32, write: Option<u3
     };
     let i = usize::from(master);
     if i < M_MASTERS {
-        md.machine.sys.m.port.queued[i] = Some(req);
+        md.machine.sys.slot.harness.port.queued[i] = Some(req);
     } else {
-        md.machine.sys.x.port.queued[i - M_MASTERS] = Some(req);
+        md.machine.sys.slot.island.port.queued[i - M_MASTERS] = Some(req);
     }
 }
 
@@ -90,10 +90,16 @@ fn follow_up(md: &mut System<S32x>, master: u8, data: u32) {
     let i = usize::from(master);
     let sys = &mut md.machine.sys;
     let (queued, follow_up) = if i < M_MASTERS {
-        (sys.m.port.queued[i], &mut sys.m.port.follow_up[i])
+        (
+            sys.slot.harness.port.queued[i],
+            &mut sys.slot.harness.port.follow_up[i],
+        )
     } else {
         let i = i - M_MASTERS;
-        (sys.x.port.queued[i], &mut sys.x.port.follow_up[i])
+        (
+            sys.slot.island.port.queued[i],
+            &mut sys.slot.island.port.follow_up[i],
+        )
     };
     *follow_up = Some(CycleReq {
         seq: 200 + u32::from(master),
@@ -264,22 +270,22 @@ fn crossings_apply_and_resume_once_at_exclusive_cuts() {
     queue(&mut md, 3, 11, decode::CART, None);
     let mut audit = Inspect::trace(Trace::default(), TableKind::Audit);
     run(&mut md, &mut audit, 10);
-    assert_eq!(md.machine.sys.m.port.blocked[0], None);
+    assert_eq!(md.machine.sys.slot.harness.port.blocked[0], None);
     assert!(audit.obs.applies.is_empty());
     run(&mut md, &mut audit, 11);
-    assert_eq!(md.machine.sys.m.port.blocked[0], Some(100));
-    assert_eq!(md.machine.sys.x.port.latch, 0);
+    assert_eq!(md.machine.sys.slot.harness.port.blocked[0], Some(100));
+    assert_eq!(md.machine.sys.slot.island.port.latch, 0);
     run(&mut md, &mut audit, 12);
-    assert_eq!(md.machine.sys.x.port.latch, 0x71);
-    assert_eq!(md.machine.sys.x.port.blocked[0], Some(103));
+    assert_eq!(md.machine.sys.slot.island.port.latch, 0x71);
+    assert_eq!(md.machine.sys.slot.island.port.blocked[0], Some(103));
     assert!(audit.obs.cycles.is_empty());
 
-    md.machine.sys.m.port.latch = 0x83;
+    md.machine.sys.slot.harness.port.latch = 0x83;
     let mut slot = md.slot();
     md.save(&mut slot).unwrap();
     run(&mut md, &mut audit, 13);
-    assert_eq!(md.machine.sys.m.port.result[0], Some(0x71));
-    assert_eq!(md.machine.sys.x.port.result[0], None);
+    assert_eq!(md.machine.sys.slot.harness.port.result[0], Some(0x71));
+    assert_eq!(md.machine.sys.slot.island.port.result[0], None);
     assert_eq!(
         audit
             .obs
@@ -293,21 +299,21 @@ fn crossings_apply_and_resume_once_at_exclusive_cuts() {
         ]
     );
 
-    md.machine.sys.m.port.latch = 0x97;
+    md.machine.sys.slot.harness.port.latch = 0x97;
     run(&mut md, &mut audit, 20);
-    assert_eq!(md.machine.sys.x.port.result[0], Some(0x83));
-    assert_eq!(md.machine.sys.x.port.blocked[0], None);
+    assert_eq!(md.machine.sys.slot.island.port.result[0], Some(0x83));
+    assert_eq!(md.machine.sys.slot.island.port.blocked[0], None);
     assert_eq!(audit.obs.applies.len(), 2);
     assert_eq!(audit.obs.cycles.len(), 2);
 
     md.load(&mut slot).unwrap();
     let mut replay = Inspect::trace(Trace::default(), TableKind::Audit);
     run(&mut md, &mut replay, 13);
-    md.machine.sys.m.port.latch = 0x97;
+    md.machine.sys.slot.harness.port.latch = 0x97;
     run(&mut md, &mut replay, 20);
     assert_eq!(replay.obs.applies, audit.obs.applies[1..]);
     assert_eq!(replay.obs.cycles, audit.obs.cycles);
-    assert_eq!(md.machine.sys.x.port.result[0], Some(0x83));
+    assert_eq!(md.machine.sys.slot.island.port.result[0], Some(0x83));
 }
 
 #[test]
@@ -336,7 +342,8 @@ fn x_is_the_only_peer_start_bound_and_wins_same_edge_cart_select() {
         bound_fixture
             .machine
             .sys
-            .m
+            .slot
+            .harness
             .port
             .run(limits, reverse, &mut post, || {});
         assert!(post.0.is_none(), "X prevents an M start at 20");
@@ -345,7 +352,8 @@ fn x_is_the_only_peer_start_bound_and_wins_same_edge_cart_select() {
         bound_fixture
             .machine
             .sys
-            .m
+            .slot
+            .harness
             .port
             .run(no_x, reverse, &mut post, || {});
         assert_eq!(post.0.unwrap().request.edge, 20);
@@ -357,13 +365,23 @@ fn x_is_the_only_peer_start_bound_and_wins_same_edge_cart_select() {
         let mut trace = Inspect::trace(Trace::default(), TableKind::Audit);
         run(&mut md, &mut trace, 21);
         assert_eq!(
-            md.machine.sys.transfers.records[0].phase(),
+            md.machine.sys.slot.harness.transfers.records[0].phase(),
             RecordPhase::Granted
         );
-        assert_eq!(md.machine.sys.transfers.records[0].timing().end, None);
-        assert_eq!(md.machine.sys.transfers.records[4].timing().end, Some(22));
+        assert_eq!(
+            md.machine.sys.slot.harness.transfers.records[0]
+                .timing()
+                .end,
+            None
+        );
+        assert_eq!(
+            md.machine.sys.slot.harness.transfers.records[4]
+                .timing()
+                .end,
+            Some(22)
+        );
         run(&mut md, &mut trace, 30);
-        assert_eq!(md.machine.sys.m.port.result[0], Some(0x4d));
+        assert_eq!(md.machine.sys.slot.harness.port.result[0], Some(0x4d));
         let cart: Vec<_> = trace
             .obs
             .reserves
@@ -568,13 +586,13 @@ fn check_resource_row_omissions<const LINK: bool>() {
 #[test]
 fn same_edge_samples_precede_ranked_writes() {
     let mut md = machine(false, 1);
-    md.machine.sys.x.port.latch = 7;
+    md.machine.sys.slot.island.port.latch = 7;
     queue(&mut md, 0, 20, decode::COMM, Some(9));
     queue(&mut md, 3, 20, decode::COMM, None);
     let mut audit = Inspect::trace(Trace::default(), TableKind::Audit);
     run(&mut md, &mut audit, 23);
-    assert_eq!(md.machine.sys.x.port.result[0], Some(7));
-    assert_eq!(md.machine.sys.x.port.latch, 9);
+    assert_eq!(md.machine.sys.slot.island.port.result[0], Some(7));
+    assert_eq!(md.machine.sys.slot.island.port.latch, 9);
     assert_eq!(
         audit
             .obs
@@ -663,7 +681,7 @@ fn an_older_cart_waiter_precedes_a_later_x_select() {
         .map(|(_, reservation)| (reservation.master, reservation.grant.edge))
         .collect();
     assert_eq!(cart, [(3, 20), (0, 22), (4, 24)]);
-    assert_eq!(md.machine.sys.x.port.result[1], Some(0x10));
+    assert_eq!(md.machine.sys.slot.island.port.result[1], Some(0x10));
 }
 
 fn reserved(trace: &Trace, resource: Resource) -> Vec<(u8, u64, Option<u64>)> {
@@ -705,7 +723,7 @@ fn a_resumed_sh_select_contends_with_the_68000_at_cycle_end() {
             [(4, 20, Some(22)), (4, 22, Some(24)), (0, 24, Some(26))],
             "reverse={reverse}",
         );
-        assert_eq!(md.machine.sys.m.port.result[0], Some(0x22));
+        assert_eq!(md.machine.sys.slot.harness.port.result[0], Some(0x22));
     }
 }
 
@@ -802,7 +820,7 @@ fn same_edge_changes_and_initiator_ties_follow_the_configured_rank() {
             ([(21, 0, Change, 0x11), (21, 3, Change, 0x33)], 0x33)
         };
         assert_eq!(applied(&audit.obs), expected, "reverse={reverse}");
-        assert_eq!(md.machine.sys.x.port.latch, stands);
+        assert_eq!(md.machine.sys.slot.island.port.latch, stands);
 
         // The 68000 and the VDP DMA request main at one edge. Rank names
         // the first holder. The bank bridge then takes main and sound.
@@ -824,13 +842,13 @@ fn same_edge_changes_and_initiator_ties_follow_the_configured_rank() {
         );
         assert_eq!(reserved(&audit.obs, Resource::Sound), [(1, 34, Some(36))]);
         assert!(reserved(&audit.obs, Resource::PairBus).is_empty());
-        assert_eq!(md.machine.sys.m.port.result[1], Some(read));
+        assert_eq!(md.machine.sys.slot.harness.port.result[1], Some(read));
     }
 }
 
 fn staggered_comm(id: u64) -> System<S32x> {
     let mut md = machine(false, id);
-    md.machine.sys.x.port.latch = 0x07;
+    md.machine.sys.slot.island.port.latch = 0x07;
     // The slow write is granted at 10. Its change is due at 13, where it
     // meets a one-tick read granted at 12.
     queue(&mut md, 0, 10, decode::SLOW | decode::COMM, Some(0x51));
@@ -847,24 +865,24 @@ fn staggered_multi_tick_cycles_keep_their_own_effect_and_end_edges() {
     let mut audit = Inspect::trace(Trace::default(), TableKind::Audit);
     // The effect at 13 stays pending across the events at 11 and 12.
     run(&mut md, &mut audit, 13);
-    assert_eq!(md.machine.sys.x.port.latch, 0x07);
+    assert_eq!(md.machine.sys.slot.island.port.latch, 0x07);
     assert!(audit.obs.applies.is_empty());
     run(&mut md, &mut audit, 14);
-    assert_eq!(md.machine.sys.x.port.latch, 0x51);
+    assert_eq!(md.machine.sys.slot.island.port.latch, 0x51);
     assert_eq!(
         applied(&audit.obs),
         [(13, 3, Sample, 0x07), (13, 0, Change, 0x51)]
     );
-    assert_eq!(md.machine.sys.x.port.blocked[0], Some(103));
+    assert_eq!(md.machine.sys.slot.island.port.blocked[0], Some(103));
     // Reload with one cycle between its effect and its end.
     let mut slot = md.slot();
     md.save(&mut slot).unwrap();
     md.load(&mut slot).unwrap();
     run(&mut md, &mut audit, 15);
-    assert_eq!(md.machine.sys.x.port.result[0], Some(0x07));
-    assert_eq!(md.machine.sys.m.port.blocked[0], Some(100));
+    assert_eq!(md.machine.sys.slot.island.port.result[0], Some(0x07));
+    assert_eq!(md.machine.sys.slot.harness.port.blocked[0], Some(100));
     run(&mut md, &mut audit, 16);
-    assert_eq!(md.machine.sys.m.port.result[0], Some(0x51));
+    assert_eq!(md.machine.sys.slot.harness.port.result[0], Some(0x51));
     run(&mut md, &mut audit, 25);
     assert_eq!(
         applied(&audit.obs),
@@ -884,8 +902,8 @@ fn staggered_multi_tick_cycles_keep_their_own_effect_and_end_edges() {
         reserved(&audit.obs, Resource::PairBus),
         [(3, 12, Some(14)), (4, 14, Some(16))]
     );
-    assert_eq!(md.machine.sys.x.port.result[1], Some(0x51));
-    assert_eq!(md.machine.sys.m.port.result[2], Some(0x62));
+    assert_eq!(md.machine.sys.slot.island.port.result[1], Some(0x51));
+    assert_eq!(md.machine.sys.slot.harness.port.result[2], Some(0x62));
 
     let mut uncut = staggered_comm(2);
     run(&mut uncut, &mut Play, 25);
@@ -905,9 +923,9 @@ fn a_long_cartridge_hold_keeps_both_waiting_initiators() {
     let mut md = build(1);
     let mut audit = Inspect::trace(Trace::default(), TableKind::Audit);
     run(&mut md, &mut audit, 13);
-    assert_eq!(md.machine.sys.m.port.latch, 0);
+    assert_eq!(md.machine.sys.slot.harness.port.latch, 0);
     run(&mut md, &mut audit, 15);
-    assert_eq!(md.machine.sys.m.port.latch, 0x77);
+    assert_eq!(md.machine.sys.slot.harness.port.latch, 0x77);
     // The 68000 holds main, open, from 11. The slave still waits for pair.
     assert_eq!(reserved(&audit.obs, Resource::Main), [(0, 11, None)]);
     assert_eq!(
@@ -915,7 +933,7 @@ fn a_long_cartridge_hold_keeps_both_waiting_initiators() {
         [(3, 10, Some(15))]
     );
     assert_eq!(
-        md.machine.sys.transfers.records[4].phase(),
+        md.machine.sys.slot.harness.transfers.records[4].phase(),
         RecordPhase::Posted
     );
     run(&mut md, &mut audit, 30);
@@ -936,9 +954,9 @@ fn a_long_cartridge_hold_keeps_both_waiting_initiators() {
             (4, 15, Some(19))
         ]
     );
-    assert_eq!(md.machine.sys.m.port.result[0], Some(0x77));
-    assert_eq!(md.machine.sys.m.port.latch, 0x44);
-    assert_eq!(md.machine.sys.x.port.latch, 5);
+    assert_eq!(md.machine.sys.slot.harness.port.result[0], Some(0x77));
+    assert_eq!(md.machine.sys.slot.harness.port.latch, 0x44);
+    assert_eq!(md.machine.sys.slot.island.port.latch, 5);
     // One grant per cycle on each arbiter, however long the wait.
     assert_eq!(
         audit.counters.buses[crate::ArbiterId::Pair as usize].grants,
@@ -1004,8 +1022,8 @@ fn every_cut_through_both_apertures_matches_exact_and_reloads() {
         assert_eq!(audit_exec.obs, exact_exec.obs);
         assert_eq!(exact_exec.obs.cycles.len(), 7);
         for port in [
-            &play.machine.sys.m.port.result[..],
-            &play.machine.sys.x.port.result,
+            &play.machine.sys.slot.harness.port.result[..],
+            &play.machine.sys.slot.island.port.result,
         ] {
             assert!(port.iter().all(Option::is_some));
         }
@@ -1081,17 +1099,23 @@ fn a_probe_stop_leaves_crossing_phases_at_the_cut_pending() {
     assert_eq!(stop(&mut md), cut);
     let sys = &md.machine.sys;
     // The slave's write is due at the cut. The 68000 waits behind it.
-    assert_eq!(sys.transfers.records[4].pending_effect(), Some(cut));
-    assert_eq!(sys.m.port.latch, 0);
-    assert_eq!(sys.transfers.records[0].phase(), RecordPhase::Granted);
-    assert_eq!(sys.transfers.records[0].timing().end, None);
-    assert_eq!(sys.x.port.blocked[0], None);
-    assert_eq!(sys.x.port.queued[0].unwrap().request.edge, cut);
+    assert_eq!(
+        sys.slot.harness.transfers.records[4].pending_effect(),
+        Some(cut)
+    );
+    assert_eq!(sys.slot.harness.port.latch, 0);
+    assert_eq!(
+        sys.slot.harness.transfers.records[0].phase(),
+        RecordPhase::Granted
+    );
+    assert_eq!(sys.slot.harness.transfers.records[0].timing().end, None);
+    assert_eq!(sys.slot.island.port.blocked[0], None);
+    assert_eq!(sys.slot.island.port.queued[0].unwrap().request.edge, cut);
 
     run(&mut md, &mut Play, cut + 8);
     let sys = &md.machine.sys;
-    assert_eq!(sys.m.port.result[0], Some(0x2b));
-    assert_eq!(sys.x.port.latch, 0x5a);
+    assert_eq!(sys.slot.harness.port.result[0], Some(0x2b));
+    assert_eq!(sys.slot.island.port.latch, 0x5a);
     let mut uncut = build(3);
     run(&mut uncut, &mut Play, cut + 8);
     assert_eq!(hash(&mut uncut), hash(&mut md));
@@ -1114,73 +1138,81 @@ fn load_rejects_crossing_state_the_driver_cannot_produce() {
     };
     let mut md = build();
     let sys = &md.machine.sys;
-    assert_eq!(sys.transfers.records[0].pending_effect(), Some(13));
-    assert_eq!(sys.transfers.records[4].phase(), RecordPhase::Effected);
+    assert_eq!(
+        sys.slot.harness.transfers.records[0].pending_effect(),
+        Some(13)
+    );
+    assert_eq!(
+        sys.slot.harness.transfers.records[4].phase(),
+        RecordPhase::Effected
+    );
     let mut slot = md.slot();
     md.save(&mut slot).unwrap();
     md.load(&mut slot).unwrap();
 
     let cases: [(&str, Damage); 10] = [
-        ("lost retry token", |sys| sys.m.port.blocked[0] = None),
+        ("lost retry token", |sys| {
+            sys.slot.harness.port.blocked[0] = None
+        }),
         ("foreign retry token", |sys| {
-            sys.m.port.blocked[0] = Some(999);
+            sys.slot.harness.port.blocked[0] = Some(999);
         }),
         ("start too late for the longest cycle", |sys| {
-            sys.m.port.queued[2].as_mut().unwrap().request = Time::md(u64::MAX - 3);
+            sys.slot.harness.port.queued[2].as_mut().unwrap().request = Time::md(u64::MAX - 3);
         }),
         ("request queued behind its own cycle", |sys| {
-            sys.m.port.queued[0] = Some(*sys.transfers.records[0].req());
+            sys.slot.harness.port.queued[0] = Some(*sys.slot.harness.transfers.records[0].req());
         }),
         ("record in another master's slot", |sys| {
-            sys.transfers.records[1] = sys.transfers.records[0];
-            sys.transfers.records[0] = Transaction::default();
-            sys.m.port.blocked[1] = sys.m.port.blocked[0].take();
+            sys.slot.harness.transfers.records[1] = sys.slot.harness.transfers.records[0];
+            sys.slot.harness.transfers.records[0] = Transaction::default();
+            sys.slot.harness.port.blocked[1] = sys.slot.harness.port.blocked[0].take();
         }),
         ("two holders of main", |sys| {
-            let req = sys.m.port.queued[2].take().unwrap();
+            let req = sys.slot.harness.port.queued[2].take().unwrap();
             let mut record = Transaction::posted(CycleReq {
                 request: Time::md(11),
                 ..req
             });
             let timing = decode::timing(decode::route(&req).unwrap(), 11, 11);
             assert!(record.grant(Storage::X32Comm as u16, timing, 1));
-            sys.m.port.blocked[2] = Some(req.seq);
-            sys.transfers.records[2] = record;
+            sys.slot.harness.port.blocked[2] = Some(req.seq);
+            sys.slot.harness.transfers.records[2] = record;
         }),
         ("another object's latched target", |sys| {
-            let mut record = Transaction::posted(*sys.transfers.records[0].req());
-            let timing = sys.transfers.records[0].timing();
+            let mut record = Transaction::posted(*sys.slot.harness.transfers.records[0].req());
+            let timing = sys.slot.harness.transfers.records[0].timing();
             assert!(record.grant(Storage::X32Sdram as u16, timing, 1));
-            sys.transfers.records[0] = record;
+            sys.slot.harness.transfers.records[0] = record;
         }),
         ("effect before the route's lead", |sys| {
-            let mut record = Transaction::posted(*sys.transfers.records[0].req());
+            let mut record = Transaction::posted(*sys.slot.harness.transfers.records[0].req());
             let timing = Timing {
                 effect: Some(12),
                 end: Some(14),
-                ..sys.transfers.records[0].timing()
+                ..sys.slot.harness.transfers.records[0].timing()
             };
             assert!(record.grant(Storage::X32Comm as u16, timing, 1));
-            sys.transfers.records[0] = record;
+            sys.slot.harness.transfers.records[0] = record;
         }),
         ("end off the route's hold", |sys| {
-            let mut record = Transaction::posted(*sys.transfers.records[0].req());
+            let mut record = Transaction::posted(*sys.slot.harness.transfers.records[0].req());
             let timing = Timing {
                 end: Some(14),
-                ..sys.transfers.records[0].timing()
+                ..sys.slot.harness.transfers.records[0].timing()
             };
             assert!(record.grant(Storage::X32Comm as u16, timing, 1));
-            sys.transfers.records[0] = record;
+            sys.slot.harness.transfers.records[0] = record;
         }),
         ("open wait off the cartridge", |sys| {
-            let mut record = Transaction::posted(*sys.transfers.records[0].req());
+            let mut record = Transaction::posted(*sys.slot.harness.transfers.records[0].req());
             let timing = Timing {
                 effect: None,
                 end: None,
-                ..sys.transfers.records[0].timing()
+                ..sys.slot.harness.transfers.records[0].timing()
             };
             assert!(record.grant(Storage::X32Comm as u16, timing, 1));
-            sys.transfers.records[0] = record;
+            sys.slot.harness.transfers.records[0] = record;
         }),
     ];
     for (name, damage) in cases {
@@ -1201,28 +1233,30 @@ fn load_rejects_slot_and_record_state_outside_the_protocol() {
         let mut req = CycleReq {
             seq: 202,
             request: Time::md(0),
-            ..sys.m.port.queued[2].unwrap()
+            ..sys.slot.harness.port.queued[2].unwrap()
         };
         change(&mut req);
-        sys.m.port.follow_up[2] = Some(req);
+        sys.slot.harness.port.follow_up[2] = Some(req);
     }
     fn regrant(sys: &mut S32xMachine, timing: Timing, charged: u32) {
-        let mut record = Transaction::posted(*sys.transfers.records[0].req());
+        let mut record = Transaction::posted(*sys.slot.harness.transfers.records[0].req());
         assert!(record.grant(Storage::X32Comm as u16, timing, charged));
-        sys.transfers.records[0] = record;
+        sys.slot.harness.transfers.records[0] = record;
     }
     let cases: [(&str, Damage); 13] = [
         ("well-formed follow-up", |sys| follow(sys, |_| {})),
-        ("lost retry token on X", |sys| sys.x.port.blocked[1] = None),
+        ("lost retry token on X", |sys| {
+            sys.slot.island.port.blocked[1] = None
+        }),
         ("request queued in another master's slot", |sys| {
-            sys.m.port.queued[1] = sys.m.port.queued[2].take();
+            sys.slot.harness.port.queued[1] = sys.slot.harness.port.queued[2].take();
         }),
         ("queued request without a route", |sys| {
-            sys.m.port.queued[2].as_mut().unwrap().addr = decode::SDRAM;
+            sys.slot.harness.port.queued[2].as_mut().unwrap().addr = decode::SDRAM;
         }),
         ("follow-up behind no request", |sys| {
             follow(sys, |req| req.master = 1);
-            sys.m.port.follow_up[1] = sys.m.port.follow_up[2].take();
+            sys.slot.harness.port.follow_up[1] = sys.slot.harness.port.follow_up[2].take();
         }),
         ("follow-up with its predecessor's token", |sys| {
             follow(sys, |req| req.seq = 102);
@@ -1237,23 +1271,23 @@ fn load_rejects_slot_and_record_state_outside_the_protocol() {
             follow(sys, |req| req.addr = decode::SDRAM);
         }),
         ("abandoned cycle", |sys| {
-            assert_eq!(sys.transfers.records[0].abandon(), Some(15));
+            assert_eq!(sys.slot.harness.transfers.records[0].abandon(), Some(15));
         }),
         ("posted start too late for the longest cycle", |sys| {
             let req = CycleReq {
                 request: Time::md(u64::MAX - 3),
-                ..sys.m.port.queued[2].take().unwrap()
+                ..sys.slot.harness.port.queued[2].take().unwrap()
             };
-            sys.m.port.blocked[2] = Some(req.seq);
-            sys.transfers.records[2] = Transaction::posted(req);
+            sys.slot.harness.port.blocked[2] = Some(req.seq);
+            sys.slot.harness.transfers.records[2] = Transaction::posted(req);
         }),
         ("two charges for one grant", |sys| {
-            regrant(sys, sys.transfers.records[0].timing(), 2);
+            regrant(sys, sys.slot.harness.transfers.records[0].timing(), 2);
         }),
         ("in-cycle sample the seam never grants", |sys| {
             let timing = Timing {
                 sample: SampleAt::At(12),
-                ..sys.transfers.records[0].timing()
+                ..sys.slot.harness.transfers.records[0].timing()
             };
             regrant(sys, timing, 1);
         }),
@@ -1520,7 +1554,7 @@ fn a_device_stop_inside_a_window_blocks_crossing_discovery() {
             .iter()
             .any(|path| matches!(path, SchedulerPath::X32XPost))
     );
-    assert_eq!(md.machine.sys.x.port.blocked[1], None);
+    assert_eq!(md.machine.sys.slot.island.port.blocked[1], None);
     let mut reference = on_the_cut();
     run(&mut reference, &mut Play, cut.edge);
     assert_eq!(hash(&mut md), hash(&mut reference));
@@ -1555,13 +1589,17 @@ fn the_state_image_and_hash_cover_slots_follow_ups_and_records() {
     let mut md = build();
     let at_cut = hash(&mut md);
     let changes: [(&str, Change); 6] = [
-        ("M latch", |sys| sys.m.port.latch ^= 1),
-        ("X latch", |sys| sys.x.port.latch ^= 1),
-        ("SDRAM", |sys| sys.x.sdram_fixture ^= 1),
-        ("M follow-up", |sys| sys.m.port.follow_up[0] = None),
-        ("X follow-up", |sys| sys.x.port.follow_up[1] = None),
+        ("M latch", |sys| sys.slot.harness.port.latch ^= 1),
+        ("X latch", |sys| sys.slot.island.port.latch ^= 1),
+        ("SDRAM", |sys| sys.slot.island.sdram_fixture ^= 1),
+        ("M follow-up", |sys| {
+            sys.slot.harness.port.follow_up[0] = None
+        }),
+        ("X follow-up", |sys| {
+            sys.slot.island.port.follow_up[1] = None
+        }),
         ("transfer record", |sys| {
-            sys.transfers.records[0] = top_bus::Transaction::default();
+            sys.slot.harness.transfers.records[0] = top_bus::Transaction::default();
         }),
     ];
     for (name, change) in changes {
@@ -1580,9 +1618,9 @@ fn the_state_image_and_hash_cover_slots_follow_ups_and_records() {
     top_state::encode(&md.machine, form, &mut image, &mut scratch).unwrap();
     run(&mut md, &mut Play, 30);
     let end = hash(&mut md);
-    assert_eq!(md.machine.sys.x.port.latch, 0x22);
-    assert_eq!(md.machine.sys.x.sdram_fixture, 0x44);
-    assert_eq!(md.machine.sys.m.port.follow_up[0], None);
+    assert_eq!(md.machine.sys.slot.island.port.latch, 0x22);
+    assert_eq!(md.machine.sys.slot.island.sdram_fixture, 0x44);
+    assert_eq!(md.machine.sys.slot.harness.port.follow_up[0], None);
     md.load(&mut slot).unwrap();
     assert_eq!(hash(&mut md), at_cut);
     run(&mut md, &mut Play, 30);
@@ -1661,10 +1699,16 @@ fn the_board_between_crossings_is_the_plain_machine() {
                 let i = usize::from(master);
                 let sys = &md.machine.sys;
                 let (queued, blocked) = if i < M_MASTERS {
-                    (sys.m.port.queued[i], sys.m.port.blocked[i])
+                    (
+                        sys.slot.harness.port.queued[i],
+                        sys.slot.harness.port.blocked[i],
+                    )
                 } else {
                     let i = i - M_MASTERS;
-                    (sys.x.port.queued[i], sys.x.port.blocked[i])
+                    (
+                        sys.slot.island.port.queued[i],
+                        sys.slot.island.port.blocked[i],
+                    )
                 };
                 if queued.is_some() || blocked.is_some() {
                     continue;
@@ -1688,7 +1732,7 @@ fn the_board_between_crossings_is_the_plain_machine() {
             run(&mut md, &mut Play, at);
             assert_eq!(
                 board_digest(&plain.machine.sys),
-                board_digest(&md.machine.sys.m.board),
+                board_digest(&md.machine.sys.md),
                 "at {at}, reverse={reverse}"
             );
         }
@@ -1731,13 +1775,13 @@ fn boot_comm_record() {
     let mut oracle = Inspect::trace(Silent, TableKind::Exact);
     oracle.steps = NonZeroU32::MIN;
     let sys = &play.machine.sys;
-    let regs = sys.m.board.main_registers();
+    let regs = sys.md.main_registers();
     assert_eq!(
         (regs.au - 4, regs.ssp, regs.sr),
         (0xff_1000, 0xff_fffc, 0x2700)
     );
-    assert!(sys.map.aden && sys.map.released && !sys.map.rv);
-    for v in sys.overlay[8..].chunks_exact(4) {
+    assert!(sys.slot.link.map.aden && sys.slot.link.map.released && !sys.slot.link.map.rv);
+    for v in sys.slot.harness.overlay[8..].chunks_exact(4) {
         assert_eq!(v, &0xff_1200u32.to_be_bytes());
     }
     let mut counted = boot_machine(3);
@@ -1780,14 +1824,14 @@ fn boot_comm_record() {
     }
     let sys = &play.machine.sys;
     for (chip, sp, vbr) in [(0, 0x0603_f000, 0x0600_0000), (1, 0x0603_e000, 0x0600_0400)] {
-        let regs = sys.x.pair.chip_regs(chip);
+        let regs = sys.slot.island.pair.chip_regs(chip);
         assert_eq!((regs.r[15], regs.vbr), (sp, vbr));
     }
     assert_eq!(
-        &sys.x.pair.comm.bytes[..8],
+        &sys.slot.island.pair.comm.bytes[..8],
         &[0x4d, 0x31, 0, 0x7e, 0x53, 0x32, 0, 0x85]
     );
-    assert!(sys.map.rv);
+    assert!(sys.slot.link.map.rv);
     let mut record = Vec::new();
     sys.blocks(|b| {
         if b.class() == top_state::MemClass::Durable {
@@ -1819,9 +1863,9 @@ fn boot_comm_lanes() {
             (0xff_1320, [0, if reverse { 0xa5 } else { 0x85 }]),
         ] {
             let mut play = ranked_boot_machine(1, reverse);
-            play.machine.sys.m.board.start_writer(pc, 0xff_fffc, 1176);
+            play.machine.sys.md.start_writer(pc, 0xff_fffc, 1176);
             run(&mut play, &mut Play, 1512);
-            let pending = play.machine.sys.comm_cycle;
+            let pending = play.machine.sys.slot.link.comm_cycle;
             assert_eq!(pending.pending_effect(), Some(1512));
             let mut paths = CountPlay::default();
             run(&mut play, &mut paths, 1513);
@@ -1830,9 +1874,9 @@ fn boot_comm_lanes() {
             } else {
                 SchedulerPath::X32CommOverlap
             }));
-            assert_eq!(play.machine.sys.x.pair.comm.bytes[6..8], expected);
+            assert_eq!(play.machine.sys.slot.island.pair.comm.bytes[6..8], expected);
             let mut traced = ranked_boot_machine(2, reverse);
-            traced.machine.sys.m.board.start_writer(pc, 0xff_fffc, 1176);
+            traced.machine.sys.md.start_writer(pc, 0xff_fffc, 1176);
             let mut audit = Inspect::trace(Trace::default(), TableKind::Audit);
             run(&mut traced, &mut audit, 1513);
             let mut writes = [
@@ -1906,7 +1950,7 @@ fn boot_comm_grant_and_tied_start() {
             assert_eq!(r.timing().effect, Some(g + 84));
         }
         if g == 1512 {
-            assert_eq!(sys.x.pair.comm.bytes[7], 0x85);
+            assert_eq!(sys.slot.island.pair.comm.bytes[7], 0x85);
             assert_eq!(audit.obs.tied_order, ["slave checksum", "68000 start"]);
         }
         let mut slot = system.slot();
@@ -1919,16 +1963,17 @@ fn boot_comm_grant_and_tied_start() {
 #[ignore = "requires the pinned cross-assembled images; explicitly run in CI"]
 fn boot_comm_aden_delivery() {
     let mut system = boot_machine(1);
-    system
-        .machine
-        .sys
-        .m
-        .board
-        .start_writer(0xff_1340, 0xff_fffc, 0);
+    system.machine.sys.md.start_writer(0xff_1340, 0xff_fffc, 0);
     run(&mut system, &mut Play, 336);
-    assert_eq!(system.machine.sys.map.select(0), map::Select::Adapter);
+    assert_eq!(
+        system.machine.sys.slot.link.map.select(0),
+        map::Select::Adapter
+    );
     run(&mut system, &mut Play, 337);
-    assert_eq!(system.machine.sys.map.select(0), map::Select::Host);
+    assert_eq!(
+        system.machine.sys.slot.link.map.select(0),
+        map::Select::Host
+    );
     run(&mut system, &mut Play, 1000);
 }
 
@@ -1942,7 +1987,7 @@ fn boot_comm_reset_during_grant_discards_only_the_receipt() {
     let make = |id| {
         let mut s = boot_machine(id);
         let sys = &mut s.machine.sys;
-        sys.m.board.seed_writer(&sys.overlay, &writer);
+        sys.md.seed_writer(&sys.slot.harness.overlay, &writer);
         s
     };
     let mut play = make(1);
@@ -1957,7 +2002,7 @@ fn boot_comm_reset_during_grant_discards_only_the_receipt() {
         play.save(&mut slot).unwrap();
         play.load(&mut slot).unwrap();
     }
-    assert!(play.machine.sys.map.released);
+    assert!(play.machine.sys.slot.link.map.released);
     for chip in [3, 4] {
         let first = audit
             .obs
@@ -2006,12 +2051,13 @@ fn boot_comm_tied_sample_precedes_change() {
         let mut s = ranked_boot_machine(1, reverse);
         let sys = &mut s.machine.sys;
         // Distinguish the sampled byte from its neighbour and the incoming SH write.
-        sys.x.pair.comm.bytes[7] = 0x37;
+        sys.slot.island.pair.comm.bytes[7] = 0x37;
         // MOVE.B $A15127,D0; BRA.S *
-        sys.m
-            .board
-            .seed_writer(&sys.overlay, &[0x10, 0x39, 0, 0xa1, 0x51, 0x27, 0x60, 0xfe]);
-        sys.m.board.start_writer(0xff_1000, 0xff_fffc, 1260);
+        sys.md.seed_writer(
+            &sys.slot.harness.overlay,
+            &[0x10, 0x39, 0, 0xa1, 0x51, 0x27, 0x60, 0xfe],
+        );
+        sys.md.start_writer(0xff_1000, 0xff_fffc, 1260);
         let mut audit = Inspect::trace(Trace::default(), TableKind::Audit);
         run(&mut s, &mut audit, 1513);
         assert_eq!(
@@ -2027,16 +2073,12 @@ fn boot_comm_tied_sample_precedes_change() {
             0xd102u16, 0x8412, 0x8013, 0xaffc, 0x0009, 0x0009, 0x2000, 0x4024,
         ];
         let payload: Vec<_> = code.into_iter().flat_map(u16::to_be_bytes).collect();
-        s.machine.sys.x.pair.blocks_mut(|block| {
+        s.machine.sys.slot.island.pair.blocks_mut(|block| {
             if block.id().path == *b"X32 " && block.id().key == 1 {
                 assert!(block.write(0x2000, &payload));
             }
         });
-        s.machine
-            .sys
-            .m
-            .board
-            .start_writer(0xff_1300, 0xff_fffc, 1218);
+        s.machine.sys.md.start_writer(0xff_1300, 0xff_fffc, 1218);
         let mut audit = Inspect::trace(Trace::default(), TableKind::Audit);
         run(&mut s, &mut audit, 2479);
         assert_eq!(
@@ -2054,7 +2096,7 @@ fn boot_comm_tied_sample_precedes_change() {
             comm_trace(&audit.obs, 2478),
             [(SourceId::Master(4), Class::Change, 0xa5)]
         );
-        assert_eq!(s.machine.sys.x.pair.comm.bytes[7], 0xa5);
+        assert_eq!(s.machine.sys.slot.island.pair.comm.bytes[7], 0xa5);
     }
 }
 
@@ -2211,12 +2253,7 @@ fn deferred_quiet_spans_and_reset_chatter_have_canonical_exclusive_cuts() {
             (2043, true),
             (2111, false),
         ] {
-            system
-                .machine
-                .sys
-                .m
-                .board
-                .queue_reset_for_test(at, asserted);
+            system.machine.sys.md.queue_reset_for_test(at, asserted);
         }
     }
     let mut one = Inspect::trace(Silent, TableKind::Exact);
@@ -2247,7 +2284,7 @@ fn live_md_reset_matches_one_step_exact_at_every_cut() {
         let mut play = live_reset_machine(writer.clone(), 1);
         let mut exact = live_reset_machine(writer.clone(), 2);
         for system in [&mut play, &mut exact] {
-            let board = &mut system.machine.sys.m.board;
+            let board = &mut system.machine.sys.md;
             board.queue_reset_for_test(assertion, true);
             board.queue_reset_for_test(assertion + 64, false);
         }
@@ -2338,8 +2375,7 @@ fn live_cart_open_ready_and_reload() {
         machine
             .machine
             .sys
-            .m
-            .board
+            .md
             .start_writer(0xff_1000, 0xff_fff0, 147);
         machine
     };
@@ -2363,16 +2399,19 @@ fn live_cart_open_ready_and_reload() {
         run(&mut exact, &mut one, cut);
         let sys = &play.machine.sys;
         if cut == 316 {
-            let cart = sys.x.pair.cart_cycle().unwrap();
+            let cart = sys.slot.island.pair.cart_cycle().unwrap();
             assert_eq!(cart.timing().grant, 315);
             assert!(cart.timing().effect.is_none());
-            assert!(sys.m.board.cart_cycle().unwrap().timing().effect.is_none());
+            assert!(sys.md.cart_cycle().unwrap().timing().effect.is_none());
         }
         if cut == 317 {
-            assert_eq!(sys.x.pair.cart_cycle().unwrap().timing().effect, Some(371));
-            assert!(sys.m.board.cart_cycle().unwrap().timing().effect.is_none());
+            assert_eq!(
+                sys.slot.island.pair.cart_cycle().unwrap().timing().effect,
+                Some(371)
+            );
+            assert!(sys.md.cart_cycle().unwrap().timing().effect.is_none());
         }
-        if let Some(record) = sys.m.board.cart_cycle() {
+        if let Some(record) = sys.md.cart_cycle() {
             assert_eq!(record.timing().grant, 315);
             if record.timing().effect.is_none() {
                 open_md = true;
@@ -2380,7 +2419,7 @@ fn live_cart_open_ready_and_reload() {
                 ready_md = true;
             }
         }
-        if let Some(record) = sys.x.pair.cart_cycle() {
+        if let Some(record) = sys.slot.island.pair.cart_cycle() {
             if record.timing().effect.is_none() {
                 open_sh = true;
             } else {
@@ -2398,10 +2437,7 @@ fn live_cart_open_ready_and_reload() {
         play.load(&mut slot).unwrap();
     }
     assert!(open_md && ready_md && open_sh && ready_sh);
-    assert_eq!(
-        play.machine.sys.m.board.main_registers().d[0] & 0xffff,
-        0xaffe
-    );
+    assert_eq!(play.machine.sys.md.main_registers().d[0] & 0xffff, 0xaffe);
     run(&mut continuous, &mut Play, 550);
     assert_eq!(hash(&mut play), hash(&mut continuous));
     assert_eq!(hash(&mut play), hash(&mut counted));
@@ -2475,7 +2511,7 @@ fn live_rv_set_from_high_rom_unmaps_the_next_fetch() {
         );
         let mut trace = Inspect::trace(RvWindowTrace::default(), kind);
         run(&mut machine, &mut trace, 5000);
-        assert!(machine.machine.sys.map.rv, "{kind:?}");
+        assert!(machine.machine.sys.slot.link.map.rv, "{kind:?}");
         let changed = trace
             .obs
             .0
@@ -2523,7 +2559,7 @@ fn live_rv_set_from_high_rom_unmaps_the_next_fetch() {
                 .all(|&&(_, status)| status == top_bus::CycleStatus::OpenBus),
             "RV must unmap the high window on the next new fetch: {kind:?}, {after:?}"
         );
-        assert_ne!(machine.machine.sys.m.board.main_registers().d[7], 0x63);
+        assert_ne!(machine.machine.sys.md.main_registers().d[7], 0x63);
     }
 }
 
@@ -2586,7 +2622,7 @@ fn live_cart_rv_hole_selects_dma_but_floats_for_cpu() {
     assert_eq!(beats.len(), 2);
     for beat in beats {
         run(&mut continuous, &mut Play, beat.end.unwrap().edge);
-        let pending = continuous.machine.sys.m.board.cart_cycle().unwrap();
+        let pending = continuous.machine.sys.md.cart_cycle().unwrap();
         assert_eq!((pending.req().master, pending.req().seq), (dma, beat.seq));
         assert_eq!(pending.charged(), 18);
     }
@@ -2623,7 +2659,7 @@ fn live_sh_save_lane_marks_the_selected_beat() {
         let mut machine = live_cart_image(id, &writer, &slave, |cart| {
             cart[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\x00\x20\x00\x01\x00\x20\x00\x03");
         });
-        machine.machine.sys.map.rv = true;
+        machine.machine.sys.slot.link.map.rv = true;
         machine
     };
     let mut play = make(1);
@@ -2674,7 +2710,7 @@ fn live_sh_save_lane_reports_a_write() {
                 0x00, 0x00,
             ]);
         });
-        machine.machine.sys.map.rv = true;
+        machine.machine.sys.slot.link.map.rv = true;
         machine
     };
     let mut play = make(1);
@@ -2764,7 +2800,7 @@ fn live_cart_later_dma_clock_preserves_ready_marker() {
     let seed = |id| {
         let mut machine = make(id);
         run(&mut machine, &mut Play, ready);
-        let board = &mut machine.machine.sys.m.board;
+        let board = &mut machine.machine.sys.md;
         let open = board.cart_cycle().unwrap();
         assert_eq!((open.req().master, open.req().seq), (dma, first.seq));
         assert_eq!(open.timing().effect, None);
@@ -2793,7 +2829,7 @@ fn live_cart_later_dma_clock_preserves_ready_marker() {
         play.save(&mut slot).unwrap();
         play.load(&mut slot).unwrap();
         assert_eq!(
-            play.machine.sys.m.board.dma_ready_marker(),
+            play.machine.sys.md.dma_ready_marker(),
             (cut <= now).then_some(ready)
         );
         run(&mut play, &mut Play, end + 2);
@@ -2827,7 +2863,7 @@ fn live_cart_res_cancels_open_sh_select() {
                 0x60fe,
             ],
         );
-        machine.machine.sys.map.rv = true;
+        machine.machine.sys.slot.link.map.rv = true;
         machine
     };
     let mut play = make(1);
@@ -2844,7 +2880,7 @@ fn live_cart_res_cancels_open_sh_select() {
     for cut in [84, 85, 336, 337, 343, 344, 350, 351, 500, 700, 1000, 1400] {
         run(&mut play, &mut Play, cut);
         run(&mut exact, &mut trace, cut);
-        let cycle = play.machine.sys.x.pair.cart_cycle();
+        let cycle = play.machine.sys.slot.island.pair.cart_cycle();
         if (85..=343).contains(&cut) {
             assert_eq!(cycle.unwrap().timing().effect, None, "cut {cut}");
         }
@@ -2932,12 +2968,12 @@ fn live_adapter_z80_hazards_and_pin_edges() {
             play.load(&mut slot).unwrap();
         }
         assert_eq!(hash(&mut play), hash(&mut continuous));
-        let heartbeat = play.machine.sys.m.board.main_registers().d[7];
+        let heartbeat = play.machine.sys.md.main_registers().d[7];
         run(&mut play, &mut Play, 68_021);
         run(&mut exact, &mut audit, 68_021);
         assert_eq!(hash(&mut play), hash(&mut exact));
         assert_eq!(
-            play.machine.sys.m.board.main_registers().d[7] == heartbeat,
+            play.machine.sys.md.main_registers().d[7] == heartbeat,
             lock,
             "bank {bank:x}"
         );
@@ -3038,7 +3074,7 @@ fn live_busreq_reports_level_changes_only() {
         play.load(&mut slot).unwrap();
     }
     // All four writes ran: the 68000 is in its final BRA.S *.
-    assert_eq!(play.machine.sys.m.board.main_registers().ird, 0x60fe);
+    assert_eq!(play.machine.sys.md.main_registers().ird, 0x60fe);
     assert_eq!(
         trace
             .obs
@@ -3099,7 +3135,7 @@ fn live_cart_z80_hold_outlives_its_record_and_binds_the_image() {
     // Only the Z80 reaches the cartridge from the MD side in this fixture.
     let mut scout = live_cart_machine(1, &writer);
     let mut first = 0;
-    while scout.machine.sys.m.board.cart_cycle().is_none() {
+    while scout.machine.sys.md.cart_cycle().is_none() {
         first += 45;
         run(&mut scout, &mut Play, first);
     }
@@ -3118,10 +3154,10 @@ fn live_cart_z80_hold_outlives_its_record_and_binds_the_image() {
         play.save(&mut slot).unwrap();
         play.load(&mut slot).unwrap();
         let sys = &play.machine.sys;
-        let record = sys.m.board.cart_cycle();
+        let record = sys.md.cart_cycle();
         open |= record.is_some_and(|r| r.timing().end.is_none());
         ready |= record.is_some_and(|r| r.timing().end.is_some());
-        if let (None, Some(end)) = (record, sys.sound_cart_end) {
+        if let (None, Some(end)) = (record, sys.slot.link.sound_cart_end) {
             // The Z80 has its byte. The bridge keeps both buses and the
             // cartridge through the end of the cycle. A cut on that edge
             // leaves the release pending.
@@ -3334,8 +3370,7 @@ mod measured {
         machine
             .machine
             .sys
-            .m
-            .board
+            .md
             .start_writer(0xff_1000, 0xff_fff0, 147);
         let mut sink = MeasuredPlay::default();
         run(&mut machine, &mut sink, 550);
@@ -3575,7 +3610,7 @@ fn peer_tas_lock_survives_the_turn_and_restore() {
     emit(&mut writer, &[0x60fe, 0x4e71]);
     let mut sys = interrupt_board::<true, true>(1, boot, false, writer);
     run(&mut sys, &mut Play, 147);
-    let turns = sys.machine.sys.x.pair.turns;
+    let turns = sys.machine.sys.slot.island.pair.turns;
     let contender = sys.inspect_32x().sh_transactions[1];
     let mut slot = sys.slot();
     sys.save(&mut slot).unwrap();
@@ -3628,11 +3663,21 @@ fn peer_host_line_admission_is_independent_of_midturn_cut() {
         .max()
         .unwrap();
     assert_eq!(
-        late.machine.sys.x.pair.drive_irq_at([8, 8], t + 1),
+        late.machine
+            .sys
+            .slot
+            .island
+            .pair
+            .drive_irq_at([8, 8], t + 1),
         Err(pair::LineError::Past { earliest })
     );
     assert_eq!(
-        late.machine.sys.x.pair.deliver_reset(false, t + 1),
+        late.machine
+            .sys
+            .slot
+            .island
+            .pair
+            .deliver_reset(false, t + 1),
         Err(pair::LineError::Past { earliest })
     );
     for sys in [&mut early, &mut late] {
@@ -3643,13 +3688,16 @@ fn peer_host_line_admission_is_independent_of_midturn_cut() {
     run(&mut early, &mut Play, 350);
     assert_eq!(hash(&mut early), hash(&mut late));
     assert_eq!(
-        late.machine.sys.irq_edges[S32xIrq::Vertical as usize],
+        late.machine.sys.slot.link.irq_edges[S32xIrq::Vertical as usize],
         Some(350)
     );
     run(&mut early, &mut Play, 701);
     run(&mut late, &mut Play, 701);
     assert_eq!(hash(&mut early), hash(&mut late));
-    assert_eq!(late.machine.sys.irq_edges[S32xIrq::Vertical as usize], None);
+    assert_eq!(
+        late.machine.sys.slot.link.irq_edges[S32xIrq::Vertical as usize],
+        None
+    );
 }
 
 #[test]
@@ -3669,11 +3717,11 @@ fn peer_turns_survive_every_tick_and_state_restore() {
         );
         if cut % 53 == 1 {
             ticked.save(&mut slot).unwrap();
-            ticked.machine.sys.x.pair.peer_cap = cut;
+            ticked.machine.sys.slot.island.pair.peer_cap = cut;
             ticked
                 .load(&mut slot)
                 .unwrap_or_else(|e| panic!("cut {cut}: {e:?}"));
-            assert_eq!(ticked.machine.sys.x.pair.peer_cap, u64::MAX);
+            assert_eq!(ticked.machine.sys.slot.island.pair.peer_cap, u64::MAX);
         }
     }
     run(&mut continuous, &mut Play, 2400);
@@ -3794,7 +3842,7 @@ fn peer_watchdog_reaches_md_only_on_its_exact_edge() {
     ] {
         run(&mut replay, &mut Play, cut);
         assert_eq!(
-            replay.machine.sys.m.board.system_reset_asserted(),
+            replay.machine.sys.md.system_reset_asserted(),
             asserted,
             "cut {cut}"
         );
@@ -3869,7 +3917,7 @@ fn live_encoder_five_sources_and_local_clears() {
     let mut seen = [Vec::new(), Vec::new()];
     let mut independent_vres = false;
     let trace = interrupt_cuts(make, &cuts, |sys, _| {
-        let levels = sys.machine.sys.x.pair.irq_levels();
+        let levels = sys.machine.sys.slot.island.pair.irq_levels();
         independent_vres |= levels == [12, 14];
         for (seq, level) in seen.iter_mut().zip(levels) {
             if seq.last() != Some(&level) {
@@ -3922,14 +3970,14 @@ fn live_master_wdt_board_wiring() {
             make,
             &(5..2800).step_by(14).collect::<Vec<_>>(),
             |sys, at| {
-                if sys.machine.sys.x.pair.master_watchdog() {
+                if sys.machine.sys.slot.island.pair.master_watchdog() {
                     high.push(at);
                 }
                 assert_eq!(
-                    sys.machine.sys.m.board.system_reset_asserted(),
-                    corrected && sys.machine.sys.x.pair.master_watchdog()
+                    sys.machine.sys.md.system_reset_asserted(),
+                    corrected && sys.machine.sys.slot.island.pair.master_watchdog()
                 );
-                assert!(sys.machine.sys.map.vres_at.is_none());
+                assert!(sys.machine.sys.slot.link.map.vres_at.is_none());
             },
         );
         assert!(!high.is_empty());
@@ -4012,9 +4060,9 @@ fn live_encoder_masks_and_command_readback() {
     let mut sequence = Vec::new();
     let mut master_levels = Vec::new();
     let trace = interrupt_cuts(make, &cuts, |sys, cut| {
-        let map = &sys.machine.sys.map;
+        let map = &sys.machine.sys.slot.link.map;
         let sample = (
-            sys.machine.sys.x.pair.irq_levels(),
+            sys.machine.sys.slot.island.pair.irq_levels(),
             map.read(&[], &map::Comm::EMPTY, 0xa1_5103),
         );
         master_levels.push((cut, sample.0[0]));
@@ -4228,12 +4276,12 @@ fn live_wdt_and_button_compose_md_reset() {
     let cuts: Vec<_> = (5..fall + 1500).step_by(14).collect();
     let mut checked = [false; 2];
     let trace = interrupt_cuts(make, &cuts, |sys, at| {
-        let wdt = sys.machine.sys.x.pair.master_watchdog();
+        let wdt = sys.machine.sys.slot.island.pair.master_watchdog();
         let button = presses.iter().any(|&(on, off)| (on..off).contains(&at));
         checked[0] |= wdt && !button;
         checked[1] |= button && !wdt && at > fall;
         assert_eq!(
-            sys.machine.sys.m.board.system_reset_asserted(),
+            sys.machine.sys.md.system_reset_asserted(),
             wdt || button,
             "cut {at}"
         );
@@ -4292,7 +4340,11 @@ fn live_encoder_clear_tied_with_arrival() {
             .collect();
         let trace = interrupt_cuts(make, &cuts, |sys, at| {
             if at > clear + 30 {
-                assert_eq!(sys.machine.sys.x.pair.irq_levels(), levels, "cut {at}");
+                assert_eq!(
+                    sys.machine.sys.slot.island.pair.irq_levels(),
+                    levels,
+                    "cut {at}"
+                );
             }
         });
         let tied = trace.adapter.iter().any(|e| {
@@ -4333,6 +4385,8 @@ fn live_cmd_reaches_only_its_cpu_on_the_absolute_grid() {
             probe
                 .machine
                 .sys
+                .slot
+                .link
                 .map
                 .read(&[], &map::Comm::EMPTY, 0xa1_5103)
                 != 0
@@ -4345,8 +4399,14 @@ fn live_cmd_reaches_only_its_cpu_on_the_absolute_grid() {
     cuts.sort_unstable();
     cuts.dedup();
     interrupt_cuts(make, &cuts, |sys, at| {
-        let levels = sys.machine.sys.x.pair.irq_levels();
-        let readback = sys.machine.sys.map.read(&[], &map::Comm::EMPTY, 0xa1_5103);
+        let levels = sys.machine.sys.slot.island.pair.irq_levels();
+        let readback = sys
+            .machine
+            .sys
+            .slot
+            .link
+            .map
+            .read(&[], &map::Comm::EMPTY, 0xa1_5103);
         assert_eq!(levels, if at <= due { [0, 0] } else { [8, 0] }, "cut {at}");
         assert_eq!(readback, u8::from(at > write), "register readback at {at}");
     });
@@ -4460,7 +4520,8 @@ fn check_peer_cartridge<const PEER: bool>() {
             if play
                 .machine
                 .sys
-                .x
+                .slot
+                .island
                 .pair
                 .turns
                 .fills
@@ -4610,7 +4671,7 @@ fn cold_comm_survives_aden_and_both_sh_cpus_read_it_after_release() {
         after.sh.map(|s| [s.regs.r[2], s.regs.r[3]]),
         [[0x1357, 0x2468]; 2]
     );
-    assert!(replay.machine.sys.x.cooperative.active);
+    assert!(replay.machine.sys.slot.island.cooperative.active);
 }
 
 fn strict_options() -> MdOptions {
@@ -4625,7 +4686,7 @@ fn strict_cold_start_reaches_release_and_both_sh_cpus_read_comm() {
     for poll_first in [false, true] {
         let mut strict = cold_start_probe(strict_options(), poll_first);
         run(&mut strict, &mut Play, 60_000);
-        assert!(!strict.machine.sys.x.cooperative.active);
+        assert!(!strict.machine.sys.slot.island.cooperative.active);
         let view = strict.inspect_32x();
         assert!(view.adapter.aden && view.adapter.released);
         assert_eq!(
@@ -4699,7 +4760,7 @@ fn cold_comm_reads_back_to_the_68000_before_aden() {
     };
     let mut play = cold_start_writer(MdOptions::default(), writer());
     run(&mut play, &mut Play, 60_000);
-    assert!(play.machine.sys.x.cooperative.active);
+    assert!(play.machine.sys.slot.island.cooperative.active);
     check(&play);
 
     let mut strict = cold_start_writer(strict_options(), writer());
@@ -4724,7 +4785,7 @@ fn cold_comm_reads_back_to_the_68000_before_aden() {
     // Save while the first read waits for its effect on the posted path.
     let mut resumed = cold_start_writer(strict_options(), writer());
     run(&mut resumed, &mut Play, effects[2].0);
-    let pending = resumed.machine.sys.comm_cycle;
+    let pending = resumed.machine.sys.slot.link.comm_cycle;
     assert_eq!(pending.phase(), RecordPhase::Granted);
     assert_eq!(pending.req().addr, 0xa1_5128);
     let timing = pending.timing();
@@ -4776,13 +4837,13 @@ fn ren_reads_one_before_aden_after_aden_and_with_res_low() {
 fn states_with_the_retired_firing_bits_load_and_other_bits_do_not() {
     let mut system = cold_start_probe(MdOptions::default(), false);
     run(&mut system, &mut Play, 60_000);
-    assert_eq!(system.machine.sys.map.boot_fired, 0);
+    assert_eq!(system.machine.sys.slot.link.map.boot_fired, 0);
     assert_eq!(map::RETIRED_BOOT_BITS, 1 << 17 | 1 << 18);
     let mut tools = system.file_tools(0).unwrap();
     for bit in 0..32 {
-        system.machine.sys.map.boot_fired = 1 << bit;
+        system.machine.sys.slot.link.map.boot_fired = 1 << bit;
         let bytes = state::file_image(&system);
-        system.machine.sys.map.boot_fired = 0;
+        system.machine.sys.slot.link.map.boot_fired = 0;
         let loaded = system.load_file(&bytes, &mut tools);
         if map::RETIRED_BOOT_BITS & 1 << bit != 0 {
             loaded.unwrap();
@@ -4811,12 +4872,9 @@ fn sh_system_longword_strobes_high_then_low_and_orders_tied_md_read() {
     let make = |start| {
         // MOVE.W $A15122,D0; BRA.S *
         let mut s = live_cart_boot(1, &[0x3039, 0x00a1, 0x5122, 0x60fe], &slave);
-        s.machine.sys.x.pair.comm.bytes[..4].copy_from_slice(&0x7711_8822_u32.to_be_bytes());
-        s.machine
-            .sys
-            .m
-            .board
-            .start_writer(0xff_1000, 0xff_fff0, start);
+        s.machine.sys.slot.island.pair.comm.bytes[..4]
+            .copy_from_slice(&0x7711_8822_u32.to_be_bytes());
+        s.machine.sys.md.start_writer(0xff_1000, 0xff_fff0, start);
         s
     };
     let mut system = make(0);
@@ -4928,8 +4986,7 @@ fn certified_md_empty_floor_is_audited_at_every_prefix_cut_including_timing_writ
         let floor = candidate
             .machine
             .sys
-            .m
-            .board
+            .md
             .adapter_outward_floor(&exec, cut)
             .min(4800);
         if floor > cut {
@@ -5053,7 +5110,8 @@ fn aggregate_cart_floor_includes_actual_pending_selects_at_every_cut() {
         if let Some(record) = candidate
             .machine
             .sys
-            .x
+            .slot
+            .island
             .pair
             .cart_cycle()
             .filter(|r| r.timing().end.is_none())
@@ -5077,7 +5135,13 @@ fn aggregate_cart_floor_includes_actual_pending_selects_at_every_cut() {
                 .expect("independent Exact path completed this select");
             let mut play = Play;
             let exec = Execution::new(&mut play, 6000, S32x::table(TableKind::Fast));
-            let promise = candidate.machine.sys.x.pair.cart_floor(&exec, cut - 1);
+            let promise = candidate
+                .machine
+                .sys
+                .slot
+                .island
+                .pair
+                .cart_floor(&exec, cut - 1);
             assert!(
                 promise <= actual,
                 "cart promise {promise} skips first actual pending select {actual} at decision cut {}",
@@ -5117,7 +5181,7 @@ fn banked_read_finishes_while_main_polls_busack() {
             160_000,
         );
         assert_eq!(
-            &machine.machine.sys.m.board.work_ram()[..2],
+            &machine.machine.sys.md.work_ram()[..2],
             &[0xca, 0xfe],
             "delay {delay}"
         );
@@ -5166,7 +5230,7 @@ fn cooperative_observer_attaches_to_both_live_sh_cpus() {
     run(&mut system, &mut Play, 1);
     let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
     run(&mut system, &mut trace, 60_000);
-    assert!(system.machine.sys.x.cooperative.active);
+    assert!(system.machine.sys.slot.island.cooperative.active);
     assert_eq!(trace.obs.sh_seen, [true; 2]);
 }
 
@@ -5205,7 +5269,7 @@ fn palette_wait_precedes_the_banked_z80_byte() {
         let limit = 160_000;
         run(&mut machine, &mut bounded::Bounded::new(&mut trace), limit);
         assert_eq!(
-            machine.machine.sys.x.cooperative.active,
+            machine.machine.sys.slot.island.cooperative.active,
             table == TableKind::Fast
         );
         let Event::Cycle {
