@@ -129,7 +129,8 @@ pod_struct!(PceMixState {
 });
 
 impl PceMixState {
-    /// The mixer is our output stage. ADR-0033 section 5 fixes these values.
+    /// A silent mixer at tick 0. It is our output stage, not a chip (ADR-0033
+    /// section 5).
     const POWER_ON: Self = Self {
         // Pair 0 starts at tick 0 with nothing integrated.
         at: 0,
@@ -143,7 +144,7 @@ impl PceMixState {
         fader: 0,
         fade_origin: 0,
         fade_left: 0,
-        // DC block history starts at zero.
+        // Section 5 starts the DC block history at zero on cold power.
         filter_in: [0; 2],
         filter_out: [0; 2],
     };
