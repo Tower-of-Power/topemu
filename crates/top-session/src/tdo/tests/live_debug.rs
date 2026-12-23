@@ -464,7 +464,7 @@ fn the_play_profile_refuses_the_debugger_and_runs_on() {
 fn prediction_does_not_stop_and_rules_outlive_a_reset() {
     // This program stores to SRAM in the odd field, so the field predicted
     // after the first one reaches the store before the retained timeline does.
-    let mut session = boot(0, None, None, 1);
+    let mut session = super::boot(0, None, None, 1);
     session.set_run_ahead(NonZeroU8::new(1)).unwrap();
     let id = break_at(&mut session, 0x18);
     run(&mut session, ExecutionPhase::Retained);

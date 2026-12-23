@@ -902,7 +902,7 @@ fn rewind_replays_dirty_pages_and_digests_on_a_new_branch() {
     let mut prefix = None;
     let mut suffix = None;
     let mut target_picture = None;
-    let shown = |s: &NativeSession| {
+    let shown = |s: &NativeSession<Md>| {
         let field = s.sealed_video().unwrap();
         let mut surface = crate::Surface::md();
         let frame = field.resolve(&mut surface);
