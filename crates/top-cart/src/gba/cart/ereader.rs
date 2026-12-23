@@ -558,12 +558,15 @@
 //! [Mesen2]: https://github.com/SourMesen/Mesen2/tree/b9fa69ddc6d0a331fb103fdb5eef6904305703c2
 
 use alloc::boxed::Box;
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
 use sha2::{Digest, Sha256};
 use top_state::{MemBlock, Pod};
 
-use crate::gba::CardId;
+use crate::gba::ports::CardId;
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+use crate::gba::ports::InputError;
 
-pub(crate) const QUEUE: usize = 64;
+pub const QUEUE: usize = 64;
 
 /// Immutable, canonical optical raster, with geometry implied by byte length.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -575,11 +578,12 @@ pub struct Swipe {
 impl Swipe {
     /// # Errors
     /// Rejects inconsistent dimensions, padding or content identity.
-    pub fn from_attachment(id: CardId, dots: Box<[u8]>) -> Result<Self, crate::gba::InputError> {
+    #[cfg(any(feature = "board-exceptions", feature = "identify"))]
+    pub fn from_attachment(id: CardId, dots: Box<[u8]>) -> Result<Self, InputError> {
         let padding = match dots.len() {
             3200 => 0x1f,
             4960 => 0x7f,
-            _ => return Err(crate::gba::InputError::UnsupportedInput),
+            _ => return Err(InputError::UnsupportedInput),
         };
         if id.len != dots.len() as u64
             || id.sha256 != <[u8; 32]>::from(Sha256::digest(&dots))
@@ -587,7 +591,7 @@ impl Swipe {
                 .chunks_exact(dots.len() / 40)
                 .any(|row| row[row.len() - 1] & padding != 0)
         {
-            return Err(crate::gba::InputError::UnsupportedInput);
+            return Err(InputError::UnsupportedInput);
         }
         Ok(Self { id, dots })
     }
@@ -796,7 +800,7 @@ impl Camera {
 
 /// Mutable PGA, camera and swipe cursor state (GBAE).
 #[derive(Clone, Copy, Debug, Pod)]
-pub(crate) struct ReaderState {
+pub struct ReaderState {
     #[id(1)]
     latch: u8,
     #[id(2)]
@@ -840,7 +844,8 @@ impl Default for ReaderState {
 }
 
 impl ReaderState {
-    pub(crate) fn new(kind: u8) -> Self {
+    #[must_use]
+    pub fn new(kind: u8) -> Self {
         Self {
             latch: 0,
             reset: 0,
@@ -862,7 +867,8 @@ impl ReaderState {
         }
     }
 
-    pub(crate) fn valid(&self) -> bool {
+    #[must_use]
+    pub fn valid(&self) -> bool {
         self.latch <= 15
             && self.reset & !0x10a == 0
             && self.control < 128
@@ -885,21 +891,23 @@ impl ReaderState {
                 .all(|pair| pair[0].is_some() || pair[1].is_none())
     }
 
-    pub(crate) fn cards(&self) -> impl Iterator<Item = CardId> + '_ {
+    pub fn cards(&self) -> impl Iterator<Item = CardId> + '_ {
         self.pending.iter().flatten().copied().chain(self.active)
     }
 
-    pub(crate) fn queued(&self) -> usize {
+    #[must_use]
+    pub fn queued(&self) -> usize {
         self.pending.iter().flatten().count()
     }
 
-    pub(crate) fn enqueue(&mut self, card: CardId) {
+    pub fn enqueue(&mut self, card: CardId) {
         if let Some(slot) = self.pending.iter_mut().find(|slot| slot.is_none()) {
             *slot = Some(card);
         }
     }
 
-    pub(crate) fn read_word(&self, offset: u32) -> Option<u16> {
+    #[must_use]
+    pub fn read_word(&self, offset: u32) -> Option<u16> {
         Some(match offset {
             0x1f8_0000..=0x1f9_ffff => u16::from(self.latch),
             0x1fa_0000..=0x1fb_ffff => self.reset | 4,
@@ -916,7 +924,7 @@ impl ReaderState {
         })
     }
 
-    pub(crate) fn write_word(&mut self, offset: u32, value: u16) {
+    pub fn write_word(&mut self, offset: u32, value: u16) {
         match offset {
             0x1f8_0000..=0x1f9_ffff => self.latch = value.to_le_bytes()[0] & 15,
             0x1fa_0000..=0x1fb_ffff => {
@@ -931,7 +939,8 @@ impl ReaderState {
         }
     }
 
-    pub(crate) fn read_byte(&self, register: u8) -> u8 {
+    #[must_use]
+    pub fn read_byte(&self, register: u8) -> u8 {
         match register {
             0..=47 => self.thresholds[usize::from(register)],
             48 if self.control & 4 == 0 => (self.control & !1) | u8::from(self.camera.sda),
@@ -943,7 +952,7 @@ impl ReaderState {
         }
     }
 
-    pub(crate) fn write_byte<'a>(
+    pub fn write_byte<'a>(
         &mut self,
         register: u8,
         value: u8,
@@ -1089,8 +1098,6 @@ pub(super) fn initialize_flash(block: &mut MemBlock) {
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
-
     use super::*;
 
     fn send(camera: &mut Camera, byte: u8) {
@@ -1150,8 +1157,11 @@ mod tests {
         assert_eq!(&reader.line[1..38], &[0xff; 37]);
     }
 
+    #[cfg(any(feature = "board-exceptions", feature = "identify"))]
     #[test]
     fn reset_mirrors_and_fifo_scan_acknowledgement() {
+        use alloc::vec;
+
         let mut reader = ReaderState::default();
         assert_eq!(reader.read_word(0x1fa_0000), Some(4));
         assert_eq!(reader.read_byte(49), 0x80);

@@ -13,8 +13,7 @@ use std::{
 use sha2::{Digest, Sha256};
 use top_content::firmware::{Folder, S32xCdFirmwareError, Slot};
 use top_core::{
-    Board, CdLoadError, CdRegion, CdToc, PortId, S32xCd, S32xCdFirmware, S32xCdProfile, System,
-    Time,
+    Board, CdLoadError, CdToc, PortId, S32xCd, S32xCdFirmware, S32xCdProfile, System, Time,
 };
 use top_runtime::performance::{STAGES, Stage, X32CdGroup, measure};
 use top_session::{NativeSession, X32CdCapture, X32CdCheckpoint, X32CdField, X32CdRunError};
@@ -235,7 +234,7 @@ impl Prepared {
             .map(|dir| Folder::scan(dir).map_err(|error| Error::Io(dir.clone(), error)))
             .transpose()?
             .unwrap_or_default();
-        let region = CdRegion::from_board(options.board)
+        let region = top_core::cd_region_from_board(options.board)
             .ok_or(Error::Firmware(S32xCdFirmwareError::UnsupportedBoard))?;
         let override_path = |slot| {
             [

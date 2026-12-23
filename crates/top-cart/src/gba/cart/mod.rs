@@ -95,7 +95,7 @@
 //! byte lanes for wide accesses. The RTC is a function of the cut. The end of
 //! an EEPROM write is the only deadline, and an access also settles it. The
 //! board mounts the pak in its slot (`gba::devices`). The resolver and header
-//! reader are in `top_cart::gba`. A [`video_pak`] board replaces the ROM data
+//! reader are in [`super`]. A [`video_pak`] board replaces the ROM data
 //! path with its mapper and accepts images up to [`video_pak::IMAGE_MAX`].
 //!
 //! The [`sensors`] devices drive and sample pins beside the RTC, take
@@ -160,10 +160,13 @@ pub mod video_pak;
 mod tests;
 
 use alloc::{boxed::Box, collections::BTreeMap};
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
 use sha1::{Digest, Sha1};
 
 use top_bus::Size;
+use top_cheats::gba::RawPatch;
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful};
+use top_time::GbaCut;
 
 use self::{
     eeprom::Eeprom,
@@ -174,23 +177,24 @@ use self::{
     sensors::SensorState,
     video_pak::RegisterWrite,
 };
-use super::{
-    ByteOp, CartAccess, CartInput, CartSignals, DmaChannel, GbaCut, PakBeat, PakInitiator,
+use super::ports::{
+    ByteOp, CardId, CartAccess, CartInput, CartSignals, DmaChannel, PakBeat, PakInitiator,
     PakWindow, RomOp,
 };
 
 pub use self::{gpio::GpioReadback, rtc::RtcSeed, video_pak::VideoPakState};
-pub use top_cart::gba::{
+pub use super::{
     BoardProfile, CatalogRecord, EReader, FlashId, Header, Overrides, SaveHardware, SaveMarker,
     SaveResolution, SaveSource, SaveStatus, Sensors, header, resolve, scan_markers,
 };
 
 /// Match a retail e-Reader image against the cartridge catalog.
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
 #[must_use]
 pub fn ereader_catalog(rom: &[u8]) -> Option<CatalogRecord> {
     // Limit hashing to the two ROM sizes in the catalog.
     if matches!(rom.len(), 0x40_0000 | 0x80_0000) {
-        top_cart::gba::ereader_record(&Sha1::digest(rom).into())
+        super::ereader_record(&Sha1::digest(rom).into())
     } else {
         None
     }
@@ -366,7 +370,7 @@ pub struct Cartridge {
     scalars: CartScalars,
     video_pak: Option<VideoPakState>,
     sensors: Option<SensorState>,
-    pub(in crate::gba) reader: Option<ReaderState>,
+    pub reader: Option<ReaderState>,
     cards: BTreeMap<[u8; 32], Swipe>,
     /// Loader diagnostic, outside the machine state.
     eeprom_hint: Option<SaveHardware>,
@@ -532,11 +536,14 @@ impl Cartridge {
         }
     }
 
-    pub(in crate::gba) fn attach_card(&mut self, swipe: Swipe) {
+    /// Keep a verified swipe for later scans.
+    pub fn attach_card(&mut self, swipe: Swipe) {
         self.cards.entry(swipe.id().sha256).or_insert(swipe);
     }
 
-    pub(in crate::gba) fn card(&self, id: super::CardId) -> Option<&Swipe> {
+    /// The attached swipe with this identity.
+    #[must_use]
+    pub fn card(&self, id: CardId) -> Option<&Swipe> {
         self.cards.get(&id.sha256).filter(|swipe| swipe.id() == id)
     }
 
@@ -618,7 +625,9 @@ impl Cartridge {
         }
     }
 
-    pub(super) fn eeprom_selected(&self, offset: u32) -> bool {
+    /// Whether the EEPROM answers this window offset.
+    #[must_use]
+    pub fn eeprom_selected(&self, offset: u32) -> bool {
         let first = if self.rom.len() > EEPROM_SMALL_ROM_MAX {
             0x01ff_ff00
         } else {
@@ -645,11 +654,9 @@ impl Cartridge {
         self.scalars.rtc.drive() | sensors
     }
 
-    pub(in crate::gba) fn cheat_address(
-        &self,
-        address: u32,
-        width: top_cheats::gba::Width,
-    ) -> Option<u32> {
+    /// The canonical address of an overlay patch inside the image.
+    #[must_use]
+    pub fn cheat_address(&self, address: u32, width: top_cheats::gba::Width) -> Option<u32> {
         // Raw overlays target an unbanked physical cartridge offset.
         if self.video_pak.is_some() {
             return None;
@@ -659,10 +666,11 @@ impl Cartridge {
             .then_some(0x0800_0000 | offset)
     }
 
+    /// Replace the ROM overlay. Returns whether it changed.
     // The enabled list lives in the machine image. This index is derived.
-    pub(in crate::gba) fn install_overlay(&mut self, list: &super::cheats::PatchList) -> bool {
+    pub fn install_overlay(&mut self, patches: impl Iterator<Item = RawPatch>) -> bool {
         let mut overlay = alloc::collections::BTreeMap::new();
-        for patch in list.rom_patches() {
+        for patch in patches {
             let start = patch.address & WINDOW_MASK;
             for (lane, byte) in (0..u32::from(patch.width as u8)).zip(patch.value.to_le_bytes()) {
                 overlay.insert(start + lane, byte);
@@ -677,7 +685,8 @@ impl Cartridge {
 
     /// A halfword read that only the ROM chip answers and that changes
     /// nothing. Other addresses and cartridges need [`Self::rom_beat`].
-    pub(in crate::gba) fn plain_read(&self, halfword_addr: u32) -> Option<u16> {
+    #[must_use]
+    pub fn plain_read(&self, halfword_addr: u32) -> Option<u16> {
         let offset = bus_offset(halfword_addr);
         if self.reader.is_some()
             || self.video_pak.is_some()

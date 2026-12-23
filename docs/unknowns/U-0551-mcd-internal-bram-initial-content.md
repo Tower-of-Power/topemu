@@ -33,4 +33,4 @@ Remove the battery (or discharge the backup capacitor) on a Model 1 and a Model 
 
 ## Current implementation choice
 
-Spec [`crates/top-core/src/mcd/bram.rs` §5.1](../../crates/top-core/src/mcd/bram.rs) adopts G's zero fill for an absent save file and forbids host-side formatting. No code yet. No hack is registered.
+Spec [`crates/top-mcd/src/bram.rs` §5.1](../../crates/top-mcd/src/bram.rs) adopts G's zero fill for an absent save file and forbids host-side formatting. No code yet. No hack is registered.
