@@ -10,6 +10,7 @@ use crate::{
 };
 use alloc::vec::Vec;
 use top_core::{CdRegion, S32xCd};
+use top_host_api::{RunOutcome, StepUnit};
 
 fn session() -> NativeSession<S32xCd> {
     with_program(CdRegion::Usa, [7, 8], &boot_program(), None)
@@ -64,4 +65,21 @@ fn x32cd_claims_refuse_rewind() {
 #[test]
 fn x32cd_state_load_clears_the_history() {
     cases::state_load_clears(&mut session());
+}
+
+#[test]
+fn x32cd_rewind_resets_the_debugger_timeline() {
+    // Main loops while the Sub stays in reset, so the step stays pending.
+    let mut session = super::exact(&[0x60, 0xfe]);
+    assert!(session.configure_rewind(64 << 20, 10));
+    session.capture_rewind().unwrap().unwrap();
+    let start = session.cut();
+    assert_eq!(super::debug_frame(&mut session), RunOutcome::FrameDone);
+    let probe = session.attach_x32cd_debugger().unwrap();
+    let master = crate::SUB_68K;
+    probe.step(StepUnit::Instruction { master }).unwrap();
+    assert!(probe.armed());
+    session.rewind(1).unwrap();
+    assert_eq!(session.cut(), start);
+    assert!(!session.attach_x32cd_debugger().unwrap().armed());
 }
