@@ -333,8 +333,7 @@ pub fn choose_picture(
     )
 }
 
-/// Choose an IPS, BPS, UPS or xdelta patch, or a ZIP that holds one, with the
-/// native file picker.
+/// Choose an IPS, BPS, UPS or xdelta patch with the native file picker.
 /// # Errors
 /// Returns an error initiating the dialog.
 pub fn choose_patch(
@@ -344,8 +343,8 @@ pub fn choose_patch(
     choose_file(
         window,
         &[sdl3::dialog::DialogFileFilter {
-            name: "IPS, BPS, UPS, xdelta, ZIP",
-            pattern: "ips;bps;ups;xdelta;xdelta3;vcdiff;zip",
+            name: "IPS, BPS, UPS, xdelta",
+            pattern: "ips;bps;ups;xdelta;xdelta3;vcdiff",
         }],
         finished,
     )

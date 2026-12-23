@@ -43,7 +43,6 @@ pub mod neogeo;
 pub mod nes;
 pub mod pack;
 pub mod patch;
-pub mod patch_file;
 pub mod pce;
 pub mod pcfx;
 mod region;
