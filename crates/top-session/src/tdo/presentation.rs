@@ -1,5 +1,33 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Integer projection of CLIO's ADR-0030 encoder-input raster.
+//!
+//! # Visible window
+//!
+//! The machine emits the full raster and `VID2` hashes it. The player's
+//! picture is the active display only, as on a television:
+//!
+//! ```text
+//!        Rows (VCNT, inclusive)  Dots (HCNT, inclusive)  Raster
+//! NTSC   21..=260 (240)          120..=759 (640)         780 x 263
+//! PAL    22..=309 (288)          144..=911 (768)         944 x 313
+//! ```
+//!
+//! Both fields of a frame show the same rows. The window keeps the 4:3
+//! display aspect of the active area. A dot is half a framebuffer pixel wide
+//! and a row is one line of one field.
+//!
+//! - **Rows, NTSC** (`high`). The vendor counts active lines 22 through 261
+//!   from 1 (`top-madam` \[2], quirk 18), which is 21 through 260 of the
+//!   modeled `VCNT` (`top-clio`, quirk 11). Opera shows the same rows.
+//! - **Rows, PAL** (`medium`). 288 lines, first row as in Opera's 384-pixel
+//!   region (`libopera/opera_region.c:16-19`). Not confirmed by a board
+//!   trace, see U-1043.
+//! - **Dots** (`medium`). The modeled active start with `HDELAY` 0 and the
+//!   widest line of each standard (`top-clio`, quirk 11). See U-1043.
+//! - **The line above the picture** (`high`). Portfolio's display list turns
+//!   the bitmap on for one line in the vertical interval, the vendor's line
+//!   19, for the vertical reference signal (`top-clio`, quirk 11). The
+//!   machine emits it at row 18. A television hides it, and so does the window.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
@@ -12,7 +40,7 @@ use top_state::Xxh64;
 
 use crate::{FrameDigests, HostedRewindPicture};
 
-pub const TDO_RGB_REVISION: u8 = 1;
+pub const TDO_RGB_REVISION: u8 = 2;
 
 pub(super) const ASPECT: Ratio = Ratio {
     numerator: 4,
@@ -36,7 +64,8 @@ impl TdoPresentation {
     }
 
     pub(super) fn render(&mut self, field: &Field<'_>, dot: u64) {
-        let (width, height) = dimensions(field.info.standard);
+        let window = Window::new(field.info.standard);
+        let (width, height) = (window.width, window.height);
         let pitch = width * 4;
         if self.image.width != width || self.image.height != height {
             self.image = new_image(width, height);
@@ -44,11 +73,9 @@ impl TdoPresentation {
         let pitch = pitch as usize;
         self.image.pixels.fill(0);
         for line in field.lines {
-            let Some(row) = self
-                .image
-                .pixels
-                .chunks_exact_mut(pitch)
-                .nth(usize::from(line.raster))
+            let Some(row) = usize::from(line.raster)
+                .checked_sub(window.y)
+                .and_then(|row| self.image.pixels.chunks_exact_mut(pitch).nth(row))
             else {
                 continue;
             };
@@ -60,11 +87,14 @@ impl TdoPresentation {
                 .take(line.span_count as usize);
             for span in spans {
                 let first = span.first as usize;
-                let codes = field.codes.iter().skip(first).take(usize::from(span.count));
                 let Ok(column) = usize::try_from(span.start / dot) else {
                     continue;
                 };
-                let columns = row.chunks_exact_mut(4).skip(column);
+                let hidden = window.x.saturating_sub(column);
+                let codes = field.codes.iter().skip(first);
+                let codes = codes.take(usize::from(span.count)).skip(hidden);
+                let columns = row.chunks_exact_mut(4);
+                let columns = columns.skip(column.saturating_sub(window.x));
                 for (pixel, code) in columns.zip(codes) {
                     let rgb = if code.0 & 0x8000_0000 == 0 {
                         code.0 & 0x00ff_ffff
@@ -80,43 +110,60 @@ impl TdoPresentation {
 }
 
 impl super::TdoSession {
-    /// Project the SDK gun coordinate origin and horizontal sweep onto the
-    /// retained encoder raster. The PBUS device still validates the hit time.
+    /// The SDK turns the gun counter into framebuffer columns and rows
+    /// (`top-core` `tdo/pbus.rs` §6), so the beam grid follows the picture at
+    /// two dots per column. The PBUS device still validates the hit time.
     ///
-    /// # Panics
-    /// Never panics. The fixed timer rate is nonzero and raster divisors are checked.
+    /// The PAL constants put row 0 on raster 46 (58995 / 1279.6), which is
+    /// where a 240-line picture centred in 288 lines starts. The rows above it
+    /// have no counter value. Raster phase stays open in U-1072.
     #[must_use]
     pub fn gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
         let frame = self.retained_picture()?;
-        // Match the catalogue calibration in the PBUS spec and gun timing model.
-        let (origin, sweep, columns) = if self.video_standard() == VideoStandard::Pal {
-            (58_995_u64, 1051_u64, 388)
+        let top = if self.video_standard() == VideoStandard::Pal {
+            24
         } else {
-            (12_835, 1030, 320)
+            0
         };
-        let timing = self.system.tdo_timebase();
-        let counter = timing.ticks_per_second() / 20_000_000;
-        let dot = u64::from(timing.dot());
-        let line = u64::from(frame.width);
-        let start = (origin * counter).checked_div(dot)?;
-        let x = u32::try_from(start.checked_rem(line)?).ok()?;
-        let y = u32::try_from(start.checked_div(line)?).ok()?;
-        let width = u32::try_from((sweep * counter).checked_div(dot)?).ok()?;
-        let height = frame.height.saturating_sub(y);
+        let rows = frame.height.checked_sub(top)?;
         Some(top_host_api::GunGeometry {
             source: [frame.width, frame.height],
-            active: [x, y, width.min(frame.width.saturating_sub(x)), height],
-            beam: [columns, u16::try_from(height).ok()?],
+            active: [0, top, frame.width, rows],
+            beam: [
+                u16::try_from(frame.width / 2).ok()?,
+                u16::try_from(rows).ok()?,
+            ],
         })
     }
 }
 
-pub(super) fn dimensions(standard: VideoStandard) -> (u32, u32) {
-    if standard == VideoStandard::Pal {
-        (944, 313)
-    } else {
-        (780, 263)
+/// The active display inside the emitted raster (module header).
+struct Window {
+    x: usize,
+    y: usize,
+    width: u32,
+    height: u32,
+}
+
+impl Window {
+    const fn new(standard: VideoStandard) -> Self {
+        let (x, y, width, height) = if matches!(standard, VideoStandard::Pal) {
+            (144, 22, 768, 288)
+        } else {
+            (120, 21, 640, 240)
+        };
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
     }
+}
+
+pub(super) fn dimensions(standard: VideoStandard) -> (u32, u32) {
+    let window = Window::new(standard);
+    (window.width, window.height)
 }
 
 pub(super) fn new_image(width: u32, height: u32) -> HostedRewindPicture {

@@ -16,6 +16,8 @@ use crate::WriteAck;
 
 const SRAM_BYTE: usize = 0x100;
 const TEST_VALUE: u8 = 0x5a;
+/// Blank lines before the reference line, from the first PAL list row (8).
+const PAL_LEAD: u32 = 11;
 
 fn fixture_firmware(marker: u8) -> TdoFirmware {
     // Poll CLIO VCNT.F0 until the odd field, then write one SlowBus word.
@@ -33,6 +35,10 @@ fn fixture_firmware(marker: u8) -> TdoFirmware {
         0x0340_0034,
         0x0314_0400,
     ];
+    firmware(&words)
+}
+
+fn firmware(words: &[u32]) -> TdoFirmware {
     let mut rom = vec![0; ROM_LEN].into_boxed_slice();
     for (slot, word) in rom.chunks_exact_mut(4).zip(words) {
         slot.copy_from_slice(&word.to_be_bytes());
@@ -821,5 +827,101 @@ fn portfolio_swi_and_guest_faults_share_retained_execution() {
             assert_eq!(entry.function_name, Some("OS_GetEnv"));
         }
         assert_eq!(watched.state_hash().unwrap(), expected);
+    }
+}
+
+/// Boot code that fills the framebuffer with white, then installs a display
+/// list shaped like Portfolio's: `lead` blank lines, one bitmap line for the
+/// vertical reference, two blank lines, `rows` picture lines, blank.
+fn reference_line_firmware(pal: bool, lead: u32, rows: u32) -> TdoFirmware {
+    const BITMAP: u32 = 1 << 21;
+    let program = [
+        0xe28f_8030_u32, // adr r8, consts
+        0xe8b8_00cf,     // ldmia r8!, {r0-r3, r6, r7}
+        0xe480_2004,     // fill: str r2, [r0], #4
+        0xe150_0001,     // cmp r0, r1
+        0x3aff_fffc,     // blo fill
+        0xe1a0_4003,     // mov r4, r3
+        0xe3a0_5028,     // mov r5, #40
+        0xe498_2004,     // copy: ldr r2, [r8], #4
+        0xe484_2004,     // str r2, [r4], #4
+        0xe255_5001,     // subs r5, r5, #1
+        0x1aff_fffb,     // bne copy
+        0xe586_3580,     // str r3, [r6, #0x580]
+        0xe586_7008,     // str r7, [r6, #8]
+        0xeaff_fffe,     // b .
+        0x0020_0000,     // framebuffer
+        0x0024_0000,     // framebuffer end
+        0x7fff_7fff,     // white
+        0x0025_0000,     // display list
+        0x0330_0000,     // MADAM
+        0x0000_6000,     // MCTL: CLUT and video DMA
+    ];
+    let (modulo, wide) = if pal { (1 << 23, 1 << 27) } else { (0, 0) };
+    let mut words = program.to_vec();
+    for (lines, bitmap) in [(lead, 0), (1, BITMAP), (2, 0), (rows, BITMAP), (0, 0)] {
+        words.extend([
+            // Relative link, load both row addresses, four palette words.
+            modulo | bitmap | 1 << 18 | 1 << 16 | 1 << 15 | 4 << 9 | lines,
+            0x0020_0000,
+            0x0020_0000,
+            16,
+            0x1eff_ffff,
+            0x1fff_ffff,
+            0xe000_0000,
+            0xc000_0000 | wide,
+        ]);
+    }
+    firmware(&words)
+}
+
+#[test]
+fn the_picture_is_the_active_area_without_the_reference_line() {
+    for (profile, lead, [width, height]) in [
+        (TdoProfile::Fz1Usa, 13, [640_u16, 240_u16]),
+        (TdoProfile::Fz10EuropeAnvil, PAL_LEAD, [768, 288]),
+    ] {
+        let pal = profile == TdoProfile::Fz10EuropeAnvil;
+        // One line short at each end shows that the window has no slack.
+        for short in [0, 1] {
+            let rows = u32::from(height) - 2 * short;
+            let mut session = TdoSession::boot(
+                TdoConfig::stock(profile),
+                reference_line_firmware(pal, lead + short, rows),
+                None,
+                NonZeroU64::MIN,
+                None,
+            )
+            .unwrap();
+            for _ in 0..12 {
+                let _ = run(&mut session, ExecutionPhase::Retained);
+            }
+            for _field in 0..2 {
+                let _ = run(&mut session, ExecutionPhase::Retained);
+                let picture = session.retained_picture().unwrap();
+                assert_eq!(picture.width, u32::from(width));
+                assert_eq!(picture.height, u32::from(height));
+                let pitch = usize::from(width) * 4;
+                for (y, row) in picture.pixels.chunks_exact(pitch).enumerate() {
+                    let edge = y == 0 || y + 1 == usize::from(height);
+                    let lit = !(short == 1 && edge);
+                    assert!(
+                        row.chunks_exact(4).all(|dot| (dot[0] != 0) == lit),
+                        "{profile:?} short {short} row {y}"
+                    );
+                }
+            }
+            let gun = session.gun_geometry().unwrap();
+            let (top, beam) = if pal {
+                (24, [384, 264])
+            } else {
+                (0, [320, 240])
+            };
+            assert_eq!(gun.source, [u32::from(width), u32::from(height)]);
+            assert_eq!(gun.active, [0, top, u32::from(width), u32::from(beam[1])]);
+            assert_eq!(gun.beam, beam);
+            let info = session.av_info();
+            assert_eq!([info.max_width, info.max_height], [768, 288]);
+        }
     }
 }
