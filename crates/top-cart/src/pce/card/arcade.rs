@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Arcade Card Pro and Duo: 2 MiB of DRAM behind four indirect ports and a
 //! 32-bit shift/rotate unit. Both cards share this logic. The register map
-//! and arithmetic are note 11 of [`crate::pce::cd::board`], and the parts
-//! each card brings are note 2 of [`crate::pce::board`].
+//! and arithmetic are note 11 of `crates/top-pce/src/cd.rs`, and the parts
+//! each card brings are note 2 of `crates/top-core/src/pce/board.rs`.
 //!
 //! Banks `$40..$43` are the data apertures of ports 0 to 3 at every offset.
 //! The registers sit in page `FF` at `$1A00..$1AFF`. Addresses the card does
@@ -14,21 +14,21 @@
 use top_bus::pce_observe::StorageByte;
 use top_state::{MemBlock, MemClass, MemId, Pod};
 
-use crate::pce::decode::{PortRead, PortWrite};
+use super::{CardRead, CardWrite};
 
-pub(in crate::pce) const PATH: [u8; 4] = *b"ARCD";
-pub(in crate::pce) const CHUNK: [u8; 4] = *b"PCAE";
-pub(in crate::pce) const RAM: MemId = MemId { path: PATH, key: 1 };
-pub(in crate::pce) const RAM_LEN: usize = 0x20_0000;
+pub const PATH: [u8; 4] = *b"ARCD";
+pub const CHUNK: [u8; 4] = *b"PCAE";
+pub const RAM: MemId = MemId { path: PATH, key: 1 };
+pub const RAM_LEN: usize = 0x20_0000;
 const RAM_MASK: u32 = 0x1f_ffff;
 const BASE_MASK: u32 = 0xff_ffff;
 
 const DATA_START: u32 = 0x08_0000;
 const DATA_END: u32 = 0x08_7fff;
 /// Physical address of register offset 0, CPU page `FF` offset `$1A00`.
-pub(in crate::pce) const REGISTERS: u32 = 0x1f_fa00;
+pub const REGISTERS: u32 = 0x1f_fa00;
 /// Bytes of the register window.
-pub(in crate::pce) const REGISTERS_LEN: u32 = 0x100;
+pub const REGISTERS_LEN: u32 = 0x100;
 
 const INCREMENT: u8 = 0x01;
 const ADD_OFFSET: u8 = 0x02;
@@ -156,11 +156,11 @@ pub struct PceArcadeView {
 }
 
 impl PceArcadeView {
-    pub(in crate::pce) const fn present(self) -> bool {
+    pub const fn present(self) -> bool {
         self.fitted
     }
 
-    pub(in crate::pce) fn valid(self, fitted: bool) -> bool {
+    pub fn valid(self, fitted: bool) -> bool {
         if fitted {
             self.fitted
                 && self
@@ -172,7 +172,7 @@ impl PceArcadeView {
         }
     }
 
-    fn power_on() -> Self {
+    pub fn power_on() -> Self {
         Self {
             fitted: true,
             ports: [PceArcadePort::default(); 4],
@@ -216,7 +216,7 @@ fn register(address: u32) -> Option<Register> {
 }
 
 /// The installed card.
-pub(in crate::pce) struct ArcadeCard {
+pub struct ArcadeCard {
     pub state: PceArcadeView,
     pub ram: MemBlock,
 }
@@ -239,18 +239,18 @@ impl ArcadeCard {
         data_port(address).is_some()
     }
 
-    fn stored(&self, port: usize) -> PortRead {
+    fn stored(&self, port: usize) -> CardRead {
         let offset = self.state.ports[port].address();
-        PortRead::stored(self.ram.bytes()[offset as usize], storage(offset))
+        CardRead::stored(self.ram.bytes()[offset as usize], storage(offset))
     }
 
     /// `None` when the card does not decode the address.
-    pub fn peek(&self, address: u32) -> Option<PortRead> {
+    pub fn peek(&self, address: u32) -> Option<CardRead> {
         if let Some(port) = data_port(address) {
             return Some(self.stored(port));
         }
         let state = &self.state;
-        Some(PortRead::driven(match register(address)? {
+        Some(CardRead::driven(match register(address)? {
             Register::Port {
                 port,
                 register: 0 | 1,
@@ -265,7 +265,7 @@ impl ArcadeCard {
     }
 
     /// A guest read: a data access also advances its port.
-    pub fn read(&mut self, address: u32) -> Option<PortRead> {
+    pub fn read(&mut self, address: u32) -> Option<CardRead> {
         let value = self.peek(address)?;
         let port = data_port(address).or_else(|| match register(address) {
             Some(Register::Port {
@@ -280,7 +280,7 @@ impl ArcadeCard {
         Some(value)
     }
 
-    pub fn write(&mut self, address: u32, data: u8) -> Option<PortWrite> {
+    pub fn write(&mut self, address: u32, data: u8) -> Option<CardWrite> {
         if let Some(port) = data_port(address) {
             return Some(self.write_data(port, data));
         }
@@ -318,19 +318,18 @@ impl ArcadeCard {
             }
             Register::VersionHigh | Register::Id => {}
         }
-        Some(PortWrite::IGNORED)
+        Some(CardWrite::IGNORED)
     }
 
-    fn write_data(&mut self, port: usize, data: u8) -> PortWrite {
+    fn write_data(&mut self, port: usize, data: u8) -> CardWrite {
         let offset = self.state.ports[port].address();
         assert!(
             self.ram.write(offset as usize, &[data]),
             "the port address is masked to the DRAM"
         );
         self.state.ports[port].advance();
-        PortWrite {
+        CardWrite {
             storage: Some(storage(offset)),
-            pins: None,
         }
     }
 }
@@ -345,35 +344,15 @@ fn storage(offset: u32) -> StorageByte {
 
 #[cfg(test)]
 mod tests {
-    use alloc::{boxed::Box, vec};
-    use core::num::NonZeroU64;
-
-    use top_huc6280::Read;
-
-    use super::{
-        super::harness::{byte, copy, image, map_window, run, store},
-        *,
-    };
-    use crate::{
-        System,
-        pce::{
-            Pce, PceError, PceMapper, PceProfile, PceSpace,
-            cd::{CdBoard, CdBoot, CdUnit, FirmwareRole},
-        },
-    };
-
-    const PORT: u32 = REGISTERS;
-    const FIRMWARE_LEN: usize = 0x4_0000;
+    use super::*;
 
     fn poke(card: &mut ArcadeCard, offset: u32, data: u8) {
         card.write(REGISTERS + offset, data).unwrap();
     }
 
     fn get(card: &ArcadeCard, offset: u32) -> u8 {
-        match card.peek(REGISTERS + offset).unwrap().value {
-            Read::Driven(value) => value,
-            Read::OpenBus(value) => panic!("open {offset:#x}, {value:#x}"),
-        }
+        let read = card.peek(REGISTERS + offset).unwrap();
+        read.value.unwrap_or_else(|| panic!("open {offset:#x}"))
     }
 
     fn setup(card: &mut ArcadeCard, base: u32, offset: u16, increment: u16, control: u8) {
@@ -539,155 +518,5 @@ mod tests {
             poke(&mut card, 0xe5, command);
             assert_eq!((alu(&card), get(&card, 0xe5)), (rotated, command));
         }
-    }
-
-    fn board(unit: CdUnit, firmware: FirmwareRole) -> CdBoard {
-        CdBoard { unit, firmware }
-    }
-
-    fn machine(profile: PceProfile, cd: CdBoard, firmware: &[u8]) -> Result<System<Pce>, PceError> {
-        System::new_pce_cd(
-            profile,
-            CdBoot {
-                board: cd,
-                firmware,
-                discs: Box::default(),
-                bram: None,
-            },
-            NonZeroU64::MIN,
-        )
-    }
-
-    const CARDS: [(CdUnit, FirmwareRole); 4] = [
-        (CdUnit::Ifu30, FirmwareRole::ArcadePro),
-        (CdUnit::Duo, FirmwareRole::ArcadePro),
-        (CdUnit::SuperCd, FirmwareRole::ArcadeDuo),
-        (CdUnit::Duo, FirmwareRole::ArcadeDuo),
-    ];
-
-    #[test]
-    fn impossible_compositions_are_refused_by_name() {
-        let rom = vec![0; FIRMWARE_LEN];
-        for unit in [CdUnit::Ifu30, CdUnit::TurboGrafxCd] {
-            assert_eq!(
-                machine(
-                    PceProfile::default(),
-                    board(unit, FirmwareRole::ArcadeDuo),
-                    &rom
-                )
-                .err(),
-                Some(PceError::ArcadeDuoNeedsSuperCd)
-            );
-        }
-        for (unit, firmware) in CARDS {
-            for mapper in [PceMapper::Sf2, PceMapper::Populous] {
-                let profile = PceProfile {
-                    mapper,
-                    ..PceProfile::default()
-                };
-                assert_eq!(
-                    machine(profile, board(unit, firmware), &rom).err(),
-                    Some(PceError::ArcadeSlotOccupied)
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn only_arcade_boards_fit_the_dram_ports_and_spaces() {
-        let rom = vec![0; FIRMWARE_LEN];
-        for (unit, firmware) in CARDS {
-            let sys = machine(PceProfile::default(), board(unit, firmware), &rom).unwrap();
-            assert_eq!(sys.pce_arcade_ram().unwrap().len(), RAM_LEN);
-            assert_eq!(sys.pce_super_ram().unwrap().len(), 192 * 1024);
-            assert_eq!(byte(&sys, PORT + 0xff), 0x51);
-            let spaces = sys.pce_spaces();
-            for (space, len) in [
-                (PceSpace::ArcadeRam, 0x20_0000),
-                (PceSpace::ArcadePorts, 0x100),
-            ] {
-                assert!(spaces.iter().any(|s| s.id == space && s.len == len));
-            }
-        }
-        let sys = machine(
-            PceProfile::default(),
-            board(CdUnit::Duo, FirmwareRole::IntegratedSystem3),
-            &rom,
-        )
-        .unwrap();
-        assert!(sys.pce_arcade().is_none() && sys.pce_arcade_ram().is_none());
-        assert_eq!(
-            sys.pce_peek_physical(PORT + 0xff).value,
-            Read::OpenBus(0xff)
-        );
-        assert!(sys.pce_spaces().iter().all(|s| s.id != PceSpace::ArcadeRam));
-    }
-
-    /// Firmware that writes through bank `$40` and reads back through the
-    /// `$1A00` data register, leaving what it saw in work RAM.
-    fn program() -> vec::Vec<u8> {
-        // MPR1 work RAM, MPR2 bank $40, MPR3 I/O.
-        let mut code = vec![0xa9, 0xf8, 0x53, 0x02];
-        code.extend(map_window(0x40));
-        code.extend([0xa9, 0xff, 0x53, 0x08]);
-        code.extend(store(1, 0x7a07));
-        code.extend(store(0x11, 0x7a09));
-        code.extend(store(0xc3, 0x4123));
-        code.extend(store(0x3c, 0x5fff));
-        code.extend(store(0, 0x7a02));
-        code.extend(copy(0x7a00, 0x2000));
-        code.extend(copy(0x4000, 0x2001));
-        image(FIRMWARE_LEN / 0x2000, |_| 0xee, &code)
-    }
-
-    #[test]
-    fn firmware_reaches_the_dram_and_peeks_do_not_advance() {
-        for (unit, firmware) in CARDS {
-            let mut sys =
-                machine(PceProfile::default(), board(unit, firmware), &program()).unwrap();
-            run(&mut sys);
-            assert_eq!(&sys.pce_arcade_ram().unwrap()[..3], &[0xc3, 0x3c, 0]);
-            assert_eq!([byte(&sys, 0x1f_0000), byte(&sys, 0x1f_0001)], [0xc3, 0x3c]);
-            let base = sys.pce_arcade().unwrap().ports[0].base;
-            assert_eq!(base, 2);
-            for address in [DATA_START, PORT, PORT + 1] {
-                assert_eq!(byte(&sys, address), 0);
-                let peek = sys.pce_peek_physical(address);
-                assert_eq!(peek.storage.map(|s| (s.id, s.offset)), Some((RAM, 2)));
-            }
-            assert_eq!(sys.pce_arcade().unwrap().ports[0].base, base);
-        }
-    }
-
-    #[test]
-    fn states_restore_the_dram_and_registers_and_reset_clears_them() {
-        let mut sys = machine(
-            PceProfile::default(),
-            board(CdUnit::Duo, FirmwareRole::ArcadeDuo),
-            &program(),
-        )
-        .unwrap();
-        run(&mut sys);
-        let dev = &mut sys.machine.sys.devices;
-        dev.write(PORT + 0xe1, 0x12, 0);
-        dev.write(PORT + 0xe5, 4, 0);
-        let view = sys.pce_arcade().unwrap();
-        let mut scratch = sys.state_scratch();
-        let mut positional = vec![0; sys.pce_positional_len()];
-        sys.pce_encode(&mut positional, &mut scratch).unwrap();
-        let mut tools = sys.pce_file_tools().unwrap();
-        let mut file = vec![0; tools.bound];
-        let len = sys.pce_save_file(&mut file, &mut tools).unwrap();
-
-        sys.machine.sys.devices.reset(0);
-        assert_eq!(sys.pce_arcade().unwrap(), PceArcadeView::power_on());
-        assert!(sys.pce_arcade_ram().unwrap().iter().all(|&b| b == 0));
-        sys.pce_load_file(&file[..len], &mut tools).unwrap();
-        assert_eq!(sys.pce_arcade().unwrap(), view);
-        assert_eq!(&sys.pce_arcade_ram().unwrap()[..2], &[0xc3, 0x3c]);
-        sys.machine.sys.devices.reset(0);
-        sys.pce_decode(&positional, &mut scratch).unwrap();
-        assert_eq!(sys.pce_arcade().unwrap(), view);
-        assert_eq!(&sys.pce_arcade_ram().unwrap()[..2], &[0xc3, 0x3c]);
     }
 }
