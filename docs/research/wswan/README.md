@@ -306,7 +306,7 @@ different video mode.
 |---|---|
 | Bandai 2001 | four bank registers, optional serial EEPROM, ROM up to 16 MiB |
 | Bandai 2003 | the same plus 16-bit bank registers (ROM up to 64 MiB), real-time clock port, four output pins, flash write enable |
-| KARNAK | the 2001 set plus a timer and an ADPCM decoder at `0xD6-0xD9` |
+| KARNAK | believed to be a 2003 revision without the clock, plus a timer and an ADPCM decoder at `0xD6-0xD9`; used only by Pocket Challenge V2 cartridges \[W-KARNAK] |
 
 ### 9.2 Ports
 
@@ -328,19 +328,40 @@ different video mode.
 | `0xD6` | KARNAK timer: 7 enable, 6..0 period |
 | `0xD8` / `0xD9` | KARNAK ADPCM nibble pair in / decoded sample out |
 
-The boot ROM leaves `0xC2 = 0xFF` and `0xC3 = 0xFF` \[W-BOOT]. Bank numbers
-address the ROM from its end: an image smaller than the addressable space is
-aligned to the top, and a file that is not a power of two is padded at the
-front \[W-HDR].
+The boot ROM leaves `0xC2 = 0xFF` and `0xC3 = 0xFF` \[W-BOOT], and the mono
+console expects `0xC3` to power up as `0xFF` \[W-MAP]. The linear register
+selects a 1 MiB bank of which only the top 768 KiB is visible \[W-MAP]. A file
+that is not a power of two is padded at the front \[W-HDR]. From these and the
+reset vector at `0xFFFF0`, bank numbers are taken to address the ROM aligned to
+its end (bank `0xFF` is the last 64 KiB): `inferred`, the pages do not state
+the rule.
+
+KARNAK timer: when enabled it raises the cartridge interrupt every
+`(period + 1) × 2` cartridge clocks (384 kHz). Its ADPCM decoder follows the
+NEC uPD775x family algorithm with a 10-bit accumulator, saturating output and
+one nibble decoded per write to `0xD8` \[W-KARNAK].
 
 ### 9.3 Saves, clock and flash
 
 - Save RAM: 32 KiB up to 512 KiB, battery backed.
-- Serial EEPROM (Microwire, 16-bit words): 1 kbit, 8 kbit or 16 kbit.
-- Real-time clock: Seiko S-3511A behind the 2003 ports; commands reset, status,
-  date and time, time, alarm. It can raise the cartridge interrupt.
-- Flash: the development cartridge of the official homebrew kit exposes a NOR
-  flash through the save window when `0xCE` bit 0 is set.
+- Serial EEPROM (93LCx6 compatible Microwire, 16-bit words): 1 kbit (93LC46,
+  6 address bits), 8 kbit (93LC76) or 16 kbit (93LC86, 10 address bits). The
+  port interface sends a whole 16-bit command word (start bit, 2-bit opcode,
+  address) and then moves 16 data bits; the control port starts a read, a
+  write or a short operation, and setting more than one of them is invalid
+  \[W-EEP]. No busy time is documented.
+- Real-time clock: Seiko S-3511A behind the 2003 ports. Commands `0x10 + n`:
+  reset (0, 1), write / read configuration (2, 3; one byte), write / read date
+  and time (4, 5; seven BCD bytes: year, month, day, weekday, hour with a PM
+  bit, minute, second), write / read time (6, 7; three bytes), alarm (8; two
+  bytes). The first payload byte is written to `0xCB` before the command. The
+  configuration byte selects 12 or 24 hours and the interrupt mode (alarm,
+  selected frequency, once per minute), which drives the cartridge interrupt.
+  Power-on: date 00-01-01, configuration `0x82`, alarm `0x8000` \[W-RTC].
+- Flash: the development cartridge of the official homebrew kit is a 2003
+  board with the clock and a Fujitsu MBM29DL400TC NOR flash, visible through
+  the save window when `0xCE` bit 0 is set \[W-WW]. The command set comes from
+  the part's data sheet (not read yet).
 
 ### 9.4 Footer
 
@@ -384,8 +405,13 @@ The last 16 bytes of the ROM \[W-HDR]:
   mono sum (readable at `0x96`, `0x98`, `0x9A`). The speaker gets the mono sum
   shifted and cut to 8 bits; the headphones get 16-bit stereo. No adder clamps.
   Output rate 24 000 Hz.
-- Hyper Voice (colour, headphones only): a 16-bit stereo sample channel fed by
-  ports `0x64-0x6B` or by sound DMA, mixed into the headphone output.
+- Hyper Voice (colour, headphones only) \[W-HV]: `0x64` / `0x66` are the
+  16-bit left and right output samples; `0x69` takes an 8-bit sample, normally
+  from sound DMA. Control word `0x6A`: 14..13 channel layout (stereo
+  alternating, left, right, both), 12 restart at the left channel, 7 enable,
+  6..4 rate divisor of 24 kHz (1, 2, 3, 4, 5, 6, 8, 12), 3..2 extension of the
+  8-bit sample (unsigned, unsigned negated, signed, raw), 1..0 volume shift
+  (0..3). The sample is placed 8 bits up, extended, then shifted right.
 - Sound DMA (colour), ports `0x4A-0x52`: copies one byte to channel 2 or to
   Hyper Voice at 4, 6, 12 or 24 kHz, with repeat and hold. It takes `6 + n`
   processor clocks each time, starting at clock 117 of every 128 \[W-DMA].
@@ -396,14 +422,18 @@ The last 16 bytes of the ROM \[W-HDR]:
 ## 11. Controls, serial port, EEPROM, firmware
 
 - Keys \[W-KEY]: a 3 × 4 matrix at port `0xB5`. Writing bits 6..4 selects a
-  group, reading bits 3..0 returns it: group bit 4 = Y1..Y4, bit 5 = X1..X4,
-  bit 6 = Start, A, B. A new press raises interrupt 1. The volume and power
+  group, reading bits 3..0 returns it: group bit 4 = Y1..Y4 (bits 0..3),
+  bit 5 = X1..X4, bit 6 = Start, A, B. The page's drawing and its bit-mask
+  convention disagree on the exact bits of Start, A and B, and the polarity is
+  not stated (U-4373). A new press raises interrupt 1. The volume and power
   buttons are not readable.
 - Serial port \[W-UART]: `0xB1` data, `0xB3` control (7 enable, 6 speed,
   5 clear overrun; read 2 send ready, 1 overrun, 0 receive ready). 8 data bits,
   no parity. Used by the link cable and by the infrared and mobile adapters.
 - Internal EEPROM \[W-IEEP]: Microwire, ports `0xBA` data, `0xBC` command,
   `0xBE` control (7 protect, 6 erase, 5 write, 4 read; read 1 ready, 0 done).
+  The part is a 93LC46 (mono) or 93LC86 (colour) \[W-EEP]. The protect bit
+  cannot be cleared once set and blocks writes from word `0x30` up.
   Bytes `0x00-0x5F` are free for programs; from `0x60` the owner's name, birth
   date, sex and blood type, boot counters and, on colour, the volume, contrast
   and custom splash. The region from `0x60` is write-protected unless the
@@ -414,7 +444,8 @@ The last 16 bytes of the ROM \[W-HDR]:
   documented in \[W-BOOT], so the machine can start a cartridge without the
   boot ROM from that documented state. The three images are identified by
   SHA-1 only; no hash is printed in the documentation read here (U-4370). No
-  free replacement was found in the sources read.
+  free replacement is named in the wiki or in the community's curated list
+  \[L-AWE]; that list names an MIT-licensed dumping tool for owners.
 
 ## 12. Accessories
 
@@ -456,6 +487,8 @@ cores stay separate crates for now.
 | `WSTimingTest` \[T-TIME] | clocks per instruction | not stated |
 | `WSHWTest` \[T-HW] | interrupts, timers, sound, start-up port values | not stated |
 | FPGA core test programs | sprite priority and window cases (named in \[T-SUITE]) | not checked |
+| `rtctest` \[L-AWE] | 2003 mapper and S-3511A protocol | not checked |
+| `KarnakTest` \[W-KARNAK] | KARNAK timer and ADPCM decoder | not checked |
 
 Programs without a stated licence are run from a local copy and referenced by
 hash; they are never committed.
@@ -492,6 +525,9 @@ written.
 | U-4370 | SHA-1 of the three boot ROMs from a citable catalogue; whether the boot ROM verifies the checksum |
 | U-4371 | Cartridge clock speed bit (`0x60` bit 0) |
 | U-4372 | Per-chip values of the officially undefined flags (the multiply zero flag is known) |
+| U-4373 | Key matrix polarity and the exact bits of Start, A and B |
+| U-4374 | Cost of the repeat prefixes per iteration (the section is empty in \[W-CPUI]) |
+| U-4375 | Busy time of the serial EEPROM operations and its power-on write-enable state |
 
 ## References
 
@@ -521,6 +557,13 @@ written.
 - \[W-SND] WSdev wiki, "Sound", <https://ws.nesdev.org/wiki/Sound>
 - \[W-2001] WSdev wiki, "Bandai 2001", <https://ws.nesdev.org/wiki/Bandai_2001>
 - \[W-2003] WSdev wiki, "Bandai 2003", <https://ws.nesdev.org/wiki/Bandai_2003>
+- \[W-MAP] WSdev wiki, "Mapper", <https://ws.nesdev.org/wiki/Mapper>
+- \[W-KARNAK] WSdev wiki, "KARNAK", <https://ws.nesdev.org/wiki/KARNAK>
+- \[W-EEP] WSdev wiki, "EEPROM", <https://ws.nesdev.org/wiki/EEPROM>
+- \[W-RTC] WSdev wiki, "Real-Time Clock", <https://ws.nesdev.org/wiki/Real-Time_Clock>
+- \[W-WW] WSdev wiki, "WonderWitch", <https://ws.nesdev.org/wiki/WonderWitch>
+- \[W-HV] WSdev wiki, "Hyper Voice", <https://ws.nesdev.org/wiki/Hyper_Voice>
+- \[L-AWE] `awesome-wsdev` curated list, <https://github.com/WonderfulToolchain/awesome-wsdev>
 - \[W-HDR] WSdev wiki, "ROM header", <https://ws.nesdev.org/wiki/ROM_header>
 - \[T-SUITE] `ws-test-suite` README, <https://github.com/asiekierka/ws-test-suite>
 - \[T-CPU] `WSCpuTest` README (v0.7.6), <https://github.com/FluBBaOfWard/WSCpuTest>
