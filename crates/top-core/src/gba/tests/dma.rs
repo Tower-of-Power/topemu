@@ -2,7 +2,10 @@
 //! Direct entry and the Game Pak burst that both ends of a DMA share.
 
 use super::{boot::direct, cut};
-use crate::{System, gba::Gba};
+use crate::{
+    System,
+    gba::{Gba, GbaDebugExt, GbaExt},
+};
 use top_bus::Size;
 
 fn run(words: &[u32]) -> System<Gba> {

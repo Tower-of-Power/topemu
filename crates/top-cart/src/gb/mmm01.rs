@@ -138,7 +138,7 @@
 use top_state::Pod;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(super) struct Registers {
+pub struct Registers {
     #[id(1)]
     enable: u8,
     #[id(2)]
@@ -157,14 +157,17 @@ impl Registers {
         mode: 0,
     };
 
+    #[must_use]
     pub fn valid(self) -> bool {
         (self.enable | self.rom | self.ram | self.mode) < 128 && self.mode & 2 == 0
     }
 
+    #[must_use]
     pub const fn locked(self) -> bool {
         self.enable & 0x40 != 0
     }
 
+    #[must_use]
     pub const fn ram_enabled(self) -> bool {
         self.locked() && self.enable & 15 == 10
     }
@@ -181,6 +184,7 @@ impl Registers {
         self.mode & 0x40 != 0
     }
 
+    #[must_use]
     pub fn rom_bank(self, upper: bool, banks: u16) -> u16 {
         if !self.locked() {
             return banks - 2 + u16::from(upper);
@@ -205,6 +209,7 @@ impl Registers {
         (u16::from(self.ram & 0x30) << 3) | (u16::from(middle) << 5) | u16::from(low)
     }
 
+    #[must_use]
     pub fn ram_bank(self) -> u8 {
         let low = if self.multiplex() {
             self.rom >> 5
