@@ -375,7 +375,7 @@ impl Family {
             Self::PcEngine => PC_ENGINE_LABEL,
             Self::SuperGrafx => "SuperGrafx",
             Self::Jaguar => "Jaguar",
-            Self::Atari8Bit => "Atari 8-bit",
+            Self::Atari8Bit => "Atari XEGS",
         }
     }
 

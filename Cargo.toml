@@ -82,7 +82,6 @@ members = [
     "crates/top-gtia",
     "crates/top-pia",
     "crates/top-pokey",
-    "crates/top-sio",
     "crates/top-arm",
     "crates/top-v810",
     "crates/top-huc6272",

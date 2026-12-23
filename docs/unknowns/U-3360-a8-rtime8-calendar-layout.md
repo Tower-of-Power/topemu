@@ -2,12 +2,14 @@
 system: a8
 component: R-Time 8
 question: "Which BCD registers and weekday encoding does R-Time 8 use, and what happens on mixed-direction or boundary strobes?"
-impact: medium
-impact_note: "Clock readers can interpret a date incorrectly or observe mismatched nibbles."
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
 filed_from: "[Atari 8-bit cartridge specification](../../crates/top-cart/src/a8/mod.rs) (issue #1835)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3360 — R-Time 8 calendar layout and nibble boundaries
+
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
 
 ## Question
 

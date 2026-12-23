@@ -3147,7 +3147,6 @@ version = "0.1.0"
 dependencies = [
  "top-cart",
  "top-pia",
- "top-sio",
  "top-state",
  "top-time",
 ]
@@ -4054,14 +4053,6 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "librashader",
-]
-
-[[package]]
-name = "top-sio"
-version = "0.1.0"
-dependencies = [
- "sha2 0.10.9",
- "top-state",
 ]
 
 [[package]]

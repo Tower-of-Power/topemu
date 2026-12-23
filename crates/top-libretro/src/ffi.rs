@@ -1566,7 +1566,7 @@ mod tests {
         for (extension, image, system) in [
             ("a52", rom.clone(), "Atari 5200"),
             ("car", cart(19), "Atari 5200"),
-            ("car", cart(1), "Atari 8-bit"),
+            ("car", cart(1), "Atari XEGS"),
             ("car", rom.clone(), "Atari 5200"),
         ] {
             let name = FileName {

@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Atari 8-bit board memory decode, ROM overlays and fitted DRAM.
+//! Atari XEGS memory decode, ROM overlays and fitted DRAM.
 //!
 //! The hardware page at $D000–D7FF remains selected with the OS off.
-//! Cartridge selects take precedence over BASIC and the XEGS game at
-//! $8000–BFFF. Self-test at $5000–57FF overrides either RAM view. CPU
-//! writes under selected ROM never reach DRAM. The banked window at
-//! $4000–7FFF, and the overlays it suppresses, follow the tables in
-//! [`crate::expansion`]. See ADR-0039 §2 and the board address/PORTB
-//! tables in `top-machine-a8/src/lib.rs`.
+//! Cartridge selects take precedence over BASIC and the built-in game at
+//! $8000–BFFF. Self-test at $5000–57FF overrides RAM. CPU writes under
+//! selected ROM leave DRAM intact. See the address and PORTB tables in
+//! `top-machine-a8/src/lib.rs`.
 
 extern crate alloc;
 
@@ -17,7 +15,7 @@ use top_state::{MemBlock, MemClass, MemId, file::PowerOn};
 
 use crate::{
     pia_wiring,
-    profile::{BoardProfile, Boot, FirmwareRole, LaunchError},
+    profile::{Boot, FirmwareRole, LaunchError},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -48,7 +46,6 @@ pub enum Region {
     Game(u16),
     Cartridge(Select),
     Io(Io),
-    Unmapped,
 }
 
 /// Firmware slices already resolved by content identity. The XEGS
@@ -61,37 +58,18 @@ pub struct RomImages {
 }
 
 impl RomImages {
-    fn validate(&self, profile: BoardProfile, boot: Boot) -> Result<(), LaunchError> {
+    fn validate(&self, boot: Boot) -> Result<(), LaunchError> {
         let sockets = [
-            (
-                FirmwareRole::Os,
-                &self.os,
-                true,
-                true,
-                if profile.has_mmu() { 0x4000 } else { 0x2800 },
-            ),
+            (FirmwareRole::Os, &self.os, true, 0x4000),
             (
                 FirmwareRole::Basic,
                 &self.basic,
-                profile.has_mmu(),
                 boot == Boot::Basic,
                 0x2000,
             ),
-            (
-                FirmwareRole::Game,
-                &self.game,
-                profile.has_game_rom(),
-                boot == Boot::Game,
-                0x2000,
-            ),
+            (FirmwareRole::Game, &self.game, boot == Boot::Game, 0x2000),
         ];
-        for (role, image, fitted, required, expected) in sockets {
-            if !fitted && (required || image.is_some()) {
-                return Err(LaunchError::IncompatibleFirmware {
-                    model: profile.model(),
-                    role,
-                });
-            }
+        for (role, image, required, expected) in sockets {
             if let Some(image) = image {
                 if image.len() != expected {
                     return Err(LaunchError::WrongFirmwareSize {
@@ -108,12 +86,15 @@ impl RomImages {
     }
 }
 
+const BASE_RAM_SIZE: usize = 0x10000;
 const WINDOW_SIZE: usize = 0x4000;
 const WARM_START_FIRST: usize = 0x033d;
 
 /// Motherboard memory sockets and fitted writable storage.
 pub struct Mmu {
-    profile: BoardProfile,
+    // Retain the stock split CPU/ANTIC window decoder. The XEGS profile
+    // has only base RAM and never enables this window.
+    banked_window: bool,
     rom: RomImages,
     ram: MemBlock,
 }
@@ -123,22 +104,17 @@ impl Mmu {
     ///
     /// # Errors
     ///
-    /// Refuses missing, wrong-size and physically incompatible firmware.
+    /// Refuses missing or wrong-size firmware.
     pub fn new(
-        profile: BoardProfile,
         boot: Boot,
         rom: RomImages,
         power: PowerOn,
         ram_id: MemId,
     ) -> Result<Self, LaunchError> {
-        rom.validate(profile, boot)?;
-        let mut ram = MemBlock::new(
-            ram_id,
-            MemClass::Volatile,
-            usize::from(profile.ram_kib()) * 1024,
-        );
+        rom.validate(boot)?;
+        let mut ram = MemBlock::new(ram_id, MemClass::Volatile, BASE_RAM_SIZE);
         for offset in 0..ram.len() {
-            let byte = if profile.has_mmu() && offset == WARM_START_FIRST {
+            let byte = if offset == WARM_START_FIRST {
                 0
             } else {
                 power.byte(ram_id.path, 0, u16::from(ram_id.key), offset as u64)
@@ -146,7 +122,11 @@ impl Mmu {
             let written = ram.set(offset, byte);
             debug_assert!(written);
         }
-        Ok(Self { profile, rom, ram })
+        Ok(Self {
+            banked_window: false,
+            rom,
+            ram,
+        })
     }
 
     #[must_use]
@@ -166,15 +146,10 @@ impl Mmu {
     /// Decode from already published PORTB and cartridge claims.
     #[must_use]
     pub fn decode(&self, master: BusMaster, address: u16, portb: u8, claims: Claims) -> Region {
-        let xl = self.profile.has_mmu();
-        let os = !xl || portb & 1 != 0;
-        // ROM suppression comes from either master's window, before any
-        // overlay is chosen.
-        let window = self.profile.bank_scheme().map(|s| s.resolve(portb));
-        let off = window.map(|w| w.suppressed).unwrap_or_default();
-        let basic_selected = xl && portb & 2 == 0 && !off.basic;
-        let self_test_selected = xl && os && portb & 0x80 == 0 && !off.self_test;
-        let game_selected = self.profile.has_game_rom() && !basic_selected && portb & 0x40 == 0;
+        let os = portb & 1 != 0;
+        let basic_selected = portb & 2 == 0;
+        let self_test_selected = os && portb & 0x80 == 0;
+        let game_selected = !basic_selected && portb & 0x40 == 0;
         match address {
             0xd000..=0xd0ff => Region::Io(Io::Gtia((address & 0x1f) as u8)),
             0xd100..=0xd1ff | 0xd600..=0xd7ff => Region::Io(Io::Expansion),
@@ -190,44 +165,24 @@ impl Mmu {
             0xa000..=0xbfff if game_selected && self.rom.game.is_some() => {
                 Region::Game(address - 0xa000)
             }
-            0xc000..=0xcfff if xl && os => Region::Os(address - 0xc000),
-            0xd800..=0xffff if os => Region::Os(address - if xl { 0xc000 } else { 0xd800 }),
+            0xc000..=0xcfff | 0xd800..=0xffff if os => Region::Os(address - 0xc000),
             0x5000..=0x57ff if self_test_selected => Region::SelfTest(address - 0x4000),
-            0x4000..=0x7fff => match window {
-                Some(window)
-                    if match master {
-                        BusMaster::Cpu => window.cpu,
-                        BusMaster::Antic => window.antic,
-                    } =>
-                {
-                    Region::ExtendedRam {
-                        bank: window.bank,
-                        offset: address - 0x4000,
-                    }
+            0x4000..=0x7fff if self.banked_window && portb & bank_enable(master) == 0 => {
+                Region::ExtendedRam {
+                    bank: (!portb >> 2) & 3,
+                    offset: address - 0x4000,
                 }
-                _ => self.base_ram(address),
-            },
-            _ => self.base_ram(address),
+            }
+            _ => Region::Ram(usize::from(address)),
         }
     }
 
-    fn base_ram(&self, address: u16) -> Region {
-        let offset = usize::from(address);
-        if offset < self.profile.base_ram_bytes() {
-            Region::Ram(offset)
-        } else {
-            Region::Unmapped
-        }
-    }
-
-    fn ram_offset(&self, region: Region) -> Option<usize> {
+    fn ram_offset(region: Region) -> Option<usize> {
         match region {
             Region::Ram(offset) => Some(offset),
-            Region::ExtendedRam { bank, offset } => Some(
-                self.profile.base_ram_bytes()
-                    + usize::from(bank) * WINDOW_SIZE
-                    + usize::from(offset),
-            ),
+            Region::ExtendedRam { bank, offset } => {
+                Some(BASE_RAM_SIZE + usize::from(bank) * WINDOW_SIZE + usize::from(offset))
+            }
             _ => None,
         }
     }
@@ -242,19 +197,24 @@ impl Mmu {
             }
             Region::Basic(offset) => rom_byte(self.rom.basic.as_deref(), offset),
             Region::Game(offset) => rom_byte(self.rom.game.as_deref(), offset),
-            _ => self
-                .ram_offset(region)
-                .and_then(|offset| self.ram.get(offset)),
+            _ => Self::ram_offset(region).and_then(|offset| self.ram.get(offset)),
         };
         value.map_or(Driven::OPEN, Driven::byte)
     }
 
     /// Write only through a decoded RAM select.
     pub(crate) fn write(&mut self, region: Region, value: u8) {
-        if let Some(offset) = self.ram_offset(region) {
+        if let Some(offset) = Self::ram_offset(region) {
             let written = self.ram.set(offset, value);
             debug_assert!(written);
         }
+    }
+}
+
+const fn bank_enable(master: BusMaster) -> u8 {
+    match master {
+        BusMaster::Cpu => 0x10,
+        BusMaster::Antic => 0x20,
     }
 }
 
@@ -265,82 +225,60 @@ fn rom_byte(image: Option<&[u8]>, offset: u16) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::expansion::Expansion;
-    use crate::pia_wiring;
-    use crate::profile::{Model, VideoStandard};
     use alloc::vec;
 
-    fn expected_ram(kib: u16, address: u16) -> Region {
-        let offset = usize::from(address);
-        if offset < usize::from(kib) * 1024 {
-            Region::Ram(offset)
-        } else {
-            Region::Unmapped
-        }
+    const RAM_ID: MemId = MemId {
+        path: [1, 0, 0, 0],
+        key: 1,
+    };
+
+    fn build(power: PowerOn) -> Mmu {
+        let rom = RomImages {
+            os: Some(vec![0x11; 0x4000].into()),
+            basic: Some(vec![0x22; 0x2000].into()),
+            game: Some(vec![0x33; 0x2000].into()),
+        };
+        Mmu::new(Boot::BasicOff, rom, power, RAM_ID).unwrap()
     }
 
     #[test]
     fn stock_bank_matrix_for_every_portb_byte_and_both_masters() {
-        let profiles = [
-            (Model::Atari400, 16, false, false, false),
-            (Model::Atari800, 48, false, false, false),
-            (Model::Atari600Xl, 16, true, false, false),
-            (Model::Atari800Xl, 64, true, false, false),
-            (Model::Atari65Xe, 64, true, false, false),
-            (Model::Atari800Xe, 64, true, false, false),
-            (Model::Atari130Xe, 64, true, true, false),
-            (Model::Xegs, 64, true, false, true),
-        ];
-        for stock @ (model, kib, xl, extended, xegs) in profiles {
-            let profile = BoardProfile::new(model, VideoStandard::Ntsc, None).unwrap();
-            assert_eq!(profile.ram_kib(), if extended { 128 } else { kib });
-            let rom = RomImages {
-                os: Some(vec![0x11; if xl { 0x4000 } else { 0x2800 }].into()),
-                basic: xl.then(|| vec![0x22; 0x2000].into()),
-                game: xegs.then(|| vec![0x33; 0x2000].into()),
-            };
-            let mmu = Mmu::new(
-                profile,
-                Boot::BasicOff,
-                rom,
-                PowerOn::default(),
-                MemId {
-                    path: [1, 0, 0, 0],
-                    key: 1,
-                },
-            )
-            .unwrap();
+        let xegs = build(PowerOn::default());
+        let mut banked = build(PowerOn::default());
+        banked.banked_window = true;
+        banked.ram = MemBlock::new(RAM_ID, MemClass::Volatile, BASE_RAM_SIZE + 4 * WINDOW_SIZE);
+        assert_eq!(xegs.ram().len(), BASE_RAM_SIZE);
 
+        for mmu in [&xegs, &banked] {
             for portb in 0..=u8::MAX {
                 for (master, enable) in [(BusMaster::Cpu, 0x10), (BusMaster::Antic, 0x20)] {
                     for rd4 in [false, true] {
                         for rd5 in [false, true] {
-                            check_map(&mmu, stock, portb, master, enable, Claims { rd4, rd5 });
+                            check_map(mmu, portb, master, enable, Claims { rd4, rd5 });
                         }
                     }
                 }
             }
         }
+        let bank_zero = banked.decode(BusMaster::Cpu, 0x4000, 0x2c, Claims::default());
+        let bank_three = banked.decode(BusMaster::Antic, 0x4000, 0x10, Claims::default());
+        banked.write(bank_zero, 1);
+        banked.write(bank_three, 2);
+        assert_eq!(banked.peek(bank_zero), Driven::byte(1));
+        assert_eq!(banked.peek(bank_three), Driven::byte(2));
     }
 
-    fn check_map(
-        mmu: &Mmu,
-        (model, kib, xl, extended, xegs): (Model, u16, bool, bool, bool),
-        portb: u8,
-        master: BusMaster,
-        enable: u8,
-        claims: Claims,
-    ) {
-        let os = !xl || portb & 1 == 1;
-        let self_test = xl && os && portb < 0x80;
-        let basic = xl && portb & 2 == 0;
-        let game = xegs && !basic && portb & 0x40 == 0;
+    fn check_map(mmu: &Mmu, portb: u8, master: BusMaster, enable: u8, claims: Claims) {
+        let os = portb & 1 == 1;
+        let self_test = os && portb < 0x80;
+        let basic = portb & 2 == 0;
+        let game = !basic && portb & 0x40 == 0;
         let bank = [3, 2, 1, 0][usize::from(portb / 4 % 4)];
         let check = |address, expected| {
             assert_eq!(
                 mmu.decode(master, address, portb, claims),
                 expected,
-                "{model:?} {master:?} PB={portb:02x} {claims:?} address={address:04x}"
+                "{master:?} PB={portb:02x} {claims:?} address={address:04x}"
             );
         };
 
@@ -350,13 +288,13 @@ mod tests {
         for address in [0x4000, 0x4fff, 0x5000, 0x57ff, 0x5800, 0x7fff] {
             let expected = if self_test && (0x5000..=0x57ff).contains(&address) {
                 Region::SelfTest(0x1000 + (address & 0x07ff))
-            } else if extended && portb & enable == 0 {
+            } else if mmu.banked_window && portb & enable == 0 {
                 Region::ExtendedRam {
                     bank,
                     offset: address & 0x3fff,
                 }
             } else {
-                expected_ram(kib, address)
+                Region::Ram(usize::from(address))
             };
             check(address, expected);
         }
@@ -366,7 +304,7 @@ mod tests {
                 if claims.rd4 {
                     Region::Cartridge(Select::Lower)
                 } else {
-                    expected_ram(kib, address)
+                    Region::Ram(usize::from(address))
                 },
             );
         }
@@ -378,17 +316,17 @@ mod tests {
             } else if game {
                 Region::Game(address & 0x1fff)
             } else {
-                expected_ram(kib, address)
+                Region::Ram(usize::from(address))
             };
             check(address, expected);
         }
         for address in [0xc000, 0xcfff] {
             check(
                 address,
-                if xl && os {
+                if os {
                     Region::Os(address & 0x0fff)
                 } else {
-                    expected_ram(kib, address)
+                    Region::Ram(usize::from(address))
                 },
             );
         }
@@ -397,9 +335,9 @@ mod tests {
             check(
                 address,
                 if os {
-                    Region::Os(if xl { offset } else { offset - 0x1800 })
+                    Region::Os(offset)
                 } else {
-                    expected_ram(kib, address)
+                    Region::Ram(usize::from(address))
                 },
             );
         }
@@ -424,70 +362,37 @@ mod tests {
     }
 
     #[test]
-    fn fitted_ram_and_seed_are_independent_of_firmware() {
-        let early = BoardProfile::new(Model::Atari800, VideoStandard::Pal, Some(24)).unwrap();
-        let xl = BoardProfile::default();
-        let id = MemId {
-            path: [7, 0, 0, 0],
-            key: 1,
-        };
-        let build = |profile: BoardProfile, power| {
-            let rom = RomImages {
-                os: Some(vec![0xff; if profile.has_mmu() { 0x4000 } else { 0x2800 }].into()),
-                ..RomImages::default()
-            };
-            Mmu::new(profile, Boot::BasicOff, rom, power, id).unwrap()
-        };
-        let mmu = build(early, PowerOn::default());
-        let claims = Claims::default();
-        assert_eq!(mmu.ram().len(), 24 * 1024);
-        assert_eq!(
-            mmu.decode(BusMaster::Cpu, 0x5fff, 0, claims),
-            Region::Ram(0x5fff)
-        );
-        assert_eq!(
-            mmu.decode(BusMaster::Antic, 0x6000, 0, claims),
-            Region::Unmapped
-        );
-        let same_a = build(xl, PowerOn::default());
-        let same_b = build(xl, PowerOn::default());
-        let other = build(
-            xl,
-            PowerOn {
-                seed: 1,
-                ..PowerOn::default()
-            },
-        );
+    fn power_on_invalidates_the_warm_start_signature() {
+        let same_a = build(PowerOn::default());
+        let same_b = build(PowerOn::default());
+        let other = build(PowerOn {
+            seed: 1,
+            ..PowerOn::default()
+        });
         assert_eq!(same_a.ram().bytes(), same_b.ram().bytes());
         assert_ne!(same_a.ram().bytes(), other.ram().bytes());
-        let ones = build(
-            xl,
-            PowerOn {
-                profile: top_state::file::FillProfile::Ones,
-                ..PowerOn::default()
-            },
-        );
+        let ones = build(PowerOn {
+            profile: top_state::file::FillProfile::Ones,
+            ..PowerOn::default()
+        });
         assert_eq!(&ones.ram().bytes()[0x033c..=0x033e], &[0xff, 0, 0xff]);
     }
 
     #[test]
     fn ram_and_firmware_refusals_are_typed() {
+        use crate::profile::{BoardProfile, Model, VideoStandard};
         use FirmwareRole::{Basic, Game, Os};
+        assert_eq!("800XL".parse::<Model>(), Err(LaunchError::UnsupportedModel));
         assert_eq!(
-            "1200XL".parse::<Model>(),
-            Err(LaunchError::UnsupportedModel)
-        );
-        assert_eq!(
-            BoardProfile::new(Model::Atari130Xe, VideoStandard::Ntsc, Some(64)),
+            BoardProfile::new(Model::Xegs, VideoStandard::Ntsc, Some(128)),
             Err(LaunchError::InvalidRamProfile {
-                model: Model::Atari130Xe,
-                kib: 64
+                model: Model::Xegs,
+                kib: 128
             }),
         );
-        let profile = BoardProfile::default();
         let missing = RomImages::default();
         assert_eq!(
-            missing.validate(profile, Boot::BasicOff),
+            missing.validate(Boot::BasicOff),
             Err(LaunchError::MissingFirmware { role: Os })
         );
         let short = RomImages {
@@ -495,7 +400,7 @@ mod tests {
             ..RomImages::default()
         };
         assert_eq!(
-            short.validate(profile, Boot::BasicOff),
+            short.validate(Boot::BasicOff),
             Err(LaunchError::WrongFirmwareSize {
                 role: Os,
                 actual: 1,
@@ -507,255 +412,12 @@ mod tests {
             ..RomImages::default()
         };
         assert_eq!(
-            os_only.validate(profile, Boot::Basic),
+            os_only.validate(Boot::Basic),
             Err(LaunchError::MissingFirmware { role: Basic })
         );
         assert_eq!(
-            os_only.validate(profile, Boot::Game),
-            Err(LaunchError::IncompatibleFirmware {
-                model: Model::Atari800Xl,
-                role: Game
-            })
-        );
-        let xegs = BoardProfile::new(Model::Xegs, VideoStandard::Ntsc, None).unwrap();
-        assert_eq!(
-            os_only.validate(xegs, Boot::Game),
+            os_only.validate(Boot::Game),
             Err(LaunchError::MissingFirmware { role: Game })
         );
-    }
-
-    /// Selector bits from the least significant, CPU enable, ANTIC enable,
-    /// BASIC suppressed, self-test suppressed. Restated from the spec.
-    type Row = (&'static [u8], u8, u8, bool, bool);
-
-    fn row(expansion: Expansion) -> Row {
-        match expansion {
-            Expansion::Rambo320 => (&[2, 3, 5, 6], 4, 4, false, false),
-            Expansion::Compy320 => (&[2, 3, 6, 7], 4, 5, false, true),
-            Expansion::Rambo576 => (&[2, 3, 5, 6, 1], 4, 4, true, false),
-            Expansion::Compy576 => (&[2, 3, 6, 7, 1], 4, 5, true, true),
-            Expansion::Rambo1088 => (&[2, 3, 5, 6, 1, 7], 4, 4, true, true),
-        }
-    }
-
-    const HOSTS: [Model; 5] = [
-        Model::Atari800Xl,
-        Model::Atari65Xe,
-        Model::Atari800Xe,
-        Model::Atari130Xe,
-        Model::Xegs,
-    ];
-
-    fn expanded(model: Model, expansion: Expansion) -> Mmu {
-        let profile = BoardProfile::new(model, VideoStandard::Ntsc, None)
-            .and_then(|profile| profile.expanded(expansion))
-            .unwrap();
-        let rom = RomImages {
-            os: Some(vec![0x11; 0x4000].into()),
-            basic: Some(vec![0x22; 0x2000].into()),
-            game: profile.has_game_rom().then(|| vec![0x33; 0x2000].into()),
-        };
-        let id = MemId {
-            path: [1, 0, 0, 0],
-            key: 1,
-        };
-        Mmu::new(profile, Boot::BasicOff, rom, PowerOn::default(), id).unwrap()
-    }
-
-    #[test]
-    fn expansion_bank_matrix_for_every_portb_byte_and_both_masters() {
-        for expansion in Expansion::ALL {
-            for model in HOSTS {
-                let mmu = expanded(model, expansion);
-                for portb in 0..=u8::MAX {
-                    for master in [BusMaster::Cpu, BusMaster::Antic] {
-                        for claimed in [false, true] {
-                            check_expanded(&mmu, expansion, portb, master, claimed);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fn check_expanded(
-        mmu: &Mmu,
-        expansion: Expansion,
-        portb: u8,
-        master: BusMaster,
-        claimed: bool,
-    ) {
-        let (selectors, cpu, antic, no_basic, no_self_test) = row(expansion);
-        let low = |bit: u8| portb & (1 << bit) == 0;
-        let extended = low(cpu) || low(antic);
-        let banked = match master {
-            BusMaster::Cpu => low(cpu),
-            BusMaster::Antic => low(antic),
-        };
-        let mut bank = 0;
-        for (index, &bit) in selectors.iter().enumerate() {
-            bank += u8::from(low(bit)) << index;
-        }
-        let os = !low(0);
-        let self_test = os && low(7) && !(no_self_test && extended);
-        let basic = low(1) && !(no_basic && extended);
-        let game = mmu.profile.has_game_rom() && !basic && low(6);
-        let claims = Claims {
-            rd4: claimed,
-            rd5: claimed,
-        };
-        let check = |address: u16, expected| {
-            assert_eq!(
-                mmu.decode(master, address, portb, claims),
-                expected,
-                "{expansion:?} {:?} {master:?} PB={portb:02x} {claimed} {address:04x}",
-                mmu.profile.model()
-            );
-        };
-        for address in [0x0000, 0x3fff] {
-            check(address, Region::Ram(usize::from(address)));
-        }
-        for address in [0x4000, 0x4fff, 0x5000, 0x57ff, 0x5800, 0x7fff] {
-            check(
-                address,
-                if self_test && (0x5000..=0x57ff).contains(&address) {
-                    Region::SelfTest(address - 0x4000)
-                } else if banked {
-                    Region::ExtendedRam {
-                        bank,
-                        offset: address - 0x4000,
-                    }
-                } else {
-                    Region::Ram(usize::from(address))
-                },
-            );
-        }
-        for address in [0x8000, 0x9fff] {
-            check(
-                address,
-                if claimed {
-                    Region::Cartridge(Select::Lower)
-                } else {
-                    Region::Ram(usize::from(address))
-                },
-            );
-        }
-        for address in [0xa000, 0xbfff] {
-            check(
-                address,
-                if claimed {
-                    Region::Cartridge(Select::Upper)
-                } else if basic {
-                    Region::Basic(address - 0xa000)
-                } else if game {
-                    Region::Game(address - 0xa000)
-                } else {
-                    Region::Ram(usize::from(address))
-                },
-            );
-        }
-        for address in [0xc000, 0xd800, 0xffff] {
-            check(
-                address,
-                if os {
-                    Region::Os(address - 0xc000)
-                } else {
-                    Region::Ram(usize::from(address))
-                },
-            );
-        }
-        check_io(check);
-    }
-
-    #[test]
-    fn expansion_banks_have_their_own_storage_for_both_masters() {
-        for expansion in Expansion::ALL {
-            let (selectors, cpu, antic, ..) = row(expansion);
-            let mut mmu = expanded(Model::Atari800Xl, expansion);
-            let banks = 1_u8 << selectors.len();
-            assert_eq!(mmu.ram().len(), usize::from(expansion.ram_kib()) * 1024);
-            assert_eq!(usize::from(banks) * 16 + 64, mmu.ram().len() / 1024);
-            // Both enables low, selectors encode the bank.
-            let portb = |bank: u8| {
-                let mut value = !(1_u8 << cpu | 1 << antic);
-                for (index, &bit) in selectors.iter().enumerate() {
-                    if bank & (1 << index) != 0 {
-                        value &= !(1 << bit);
-                    }
-                }
-                value
-            };
-            let at = |mmu: &Mmu, master, bank, address| {
-                mmu.decode(master, address, portb(bank), Claims::default())
-            };
-            mmu.write(Region::Ram(0x4000), 0xee);
-            for bank in 0..banks {
-                for address in [0x4000, 0x7fff] {
-                    let region = at(&mmu, BusMaster::Cpu, bank, address);
-                    mmu.write(region, bank);
-                }
-            }
-            for bank in 0..banks {
-                for master in [BusMaster::Cpu, BusMaster::Antic] {
-                    for address in [0x4000, 0x7fff] {
-                        let region = at(&mmu, master, bank, address);
-                        assert_eq!(mmu.peek(region), Driven::byte(bank), "{expansion:?}");
-                    }
-                }
-            }
-            assert_eq!(mmu.peek(Region::Ram(0x4000)), Driven::byte(0xee));
-        }
-    }
-
-    #[test]
-    fn expansion_ram_extends_the_seeded_fill_of_the_stock_board() {
-        let stock = {
-            let rom = RomImages {
-                os: Some(vec![0x11; 0x4000].into()),
-                ..RomImages::default()
-            };
-            let id = MemId {
-                path: [1, 0, 0, 0],
-                key: 1,
-            };
-            let power = PowerOn::default();
-            Mmu::new(BoardProfile::default(), Boot::BasicOff, rom, power, id).unwrap()
-        };
-        let big = expanded(Model::Atari800Xl, Expansion::Rambo1088);
-        let (base, extra) = big.ram().bytes().split_at(0x10000);
-        assert_eq!(base, stock.ram().bytes());
-        // The extension is filled, not left clear or mirrored from the base.
-        assert_ne!(&extra[..0x10000], base);
-        assert!(extra[extra.len() - 0x4000..].iter().any(|&byte| byte != 0));
-    }
-
-    #[test]
-    fn expansion_hosts_refusals_and_pull_ups() {
-        for expansion in Expansion::ALL {
-            for model in [Model::Atari400, Model::Atari800, Model::Atari600Xl] {
-                let profile = BoardProfile::new(model, VideoStandard::Ntsc, None).unwrap();
-                assert_eq!(
-                    profile.expanded(expansion),
-                    Err(LaunchError::InvalidRamProfile {
-                        model,
-                        kib: expansion.ram_kib()
-                    })
-                );
-            }
-            for model in HOSTS {
-                let profile = expanded(model, expansion).profile;
-                assert_eq!(profile.expansion(), Some(expansion));
-                assert_eq!(profile.ram_kib(), expansion.ram_kib());
-                let (selectors, cpu, antic, ..) = row(expansion);
-                let mut mask = 0x83 | 1 << cpu | 1 << antic;
-                if model == Model::Xegs {
-                    mask |= 0x40;
-                }
-                for &bit in selectors {
-                    mask |= 1 << bit;
-                }
-                assert_eq!(pia_wiring::mapping_mask(profile), mask);
-            }
-        }
     }
 }
