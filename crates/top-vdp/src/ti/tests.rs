@@ -474,7 +474,12 @@ fn pending_request_and_frame_edge_replay_after_positional_and_file_restore() {
             manifest: &[],
         };
         let mut scratch = Scratch::new(seed);
-        let mut bytes = vec![0; file::size_bound(&split, &identity, &mut scratch).unwrap()];
+        let mut bytes = vec![
+            0;
+            file::buffer_requirements(&split, &identity, &mut scratch)
+                .unwrap()
+                .0
+        ];
         let length = file::encode(&split, &identity, &mut bytes, &mut scratch).unwrap();
         assert!(bytes[..length].windows(4).any(|tag| tag == b"TIVD"));
         let mut restored = machine();

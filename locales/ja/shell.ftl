@@ -1787,6 +1787,14 @@ debug-fxga-command = Aurora コマンド { $code } · データ { $words } ワ�
 
 # Context: Debugger tab that opens the panel listing likely bugs in the running game (the guest), not faults of the emulator. Room: ~24 characters.
 debug-guest-faults = プログラムの不具合
+# Context: Guest faults debugger panel: button that empties the list and lets every rule report again. Room: ~24 characters.
+debug-guest-fault-again = 再検出を許可
+# Context: Guest faults debugger panel: note above the findings, on systems where the detectors have no start button. Room: one or two lines.
+debug-guest-fault-open = このページを開いている間だけ検出します。各ルールの報告は1回です。
+# Context: Guest faults debugger panel: note when reads of memory the game never wrote cannot be detected. Room: one or two lines.
+debug-guest-fault-no-ram = 未初期化メモリの検査は無効です。電源投入時から検出が動作している必要があります。
+# Context: Guest faults debugger panel: empty state while the detectors run. Room: one line.
+debug-guest-fault-empty = まだ検出されていません。
 # Context: Button in the Atari 5200 code and data coverage panel: copy the disassembly as source for the MADS assembler (a program name). Room: ~24 characters.
 shell-a5200-cdl-copy-mads = MADS ソースをコピー
 # Context: Note in the Atari 5200 code and data coverage panel after the assembler source was copied. Room: one line.
