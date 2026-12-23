@@ -958,8 +958,8 @@ mod tests {
 
     struct Discard;
 
-    impl top_bus::av::AudioSink for Discard {
-        fn push(&mut self, _: top_bus::av::PcmBatch<'_>) {}
+    impl top_host_api::AudioSink for Discard {
+        fn push(&mut self, _: top_host_api::PcmBatch<'_>) {}
     }
 
     impl top_host_api::EffectSink for Discard {
