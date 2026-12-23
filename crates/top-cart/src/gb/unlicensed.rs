@@ -177,7 +177,7 @@ use top_state::Pod;
 use super::{MapperKind as M, mbc5};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(super) struct Registers {
+pub struct Registers {
     #[id(1)]
     bank: u8,
     #[id(2)]
@@ -205,6 +205,7 @@ pub(super) struct Registers {
 }
 
 impl Registers {
+    #[must_use]
     pub fn cold(mapper: M) -> Self {
         Self {
             bank: u8::from(matches!(
@@ -245,6 +246,7 @@ impl Registers {
         swapped: false,
     };
 
+    #[must_use]
     pub fn valid(self, mapper: M) -> bool {
         let cold = Self::cold(mapper);
         match mapper {
@@ -341,6 +343,7 @@ impl Registers {
         }
     }
 
+    #[must_use]
     pub fn rom_bank(self, mapper: M, upper: bool, mbc5: mbc5::Registers) -> u16 {
         match mapper {
             M::WisdomTree | M::M161 => u16::from(self.bank) * 2 + u16::from(upper),
@@ -360,6 +363,7 @@ impl Registers {
         }
     }
 
+    #[must_use]
     pub fn rom_offset(self, mapper: M, addr: u16, bank: usize, rom_banks: usize) -> usize {
         if let Some(banks) = self.split.filter(|_| addr >= 0x4000) {
             let bank = usize::from(banks[usize::from(addr >= 0x6000)]) & (rom_banks * 2 - 1);
@@ -382,6 +386,7 @@ impl Registers {
         bank * 0x4000 + usize::from(offset)
     }
 
+    #[must_use]
     pub fn read(self, mapper: M, addr: u16, value: u8) -> u8 {
         if mapper == M::Sintax && addr >= 0x4000 {
             value ^ self.xor[usize::from(self.bank & 3)]

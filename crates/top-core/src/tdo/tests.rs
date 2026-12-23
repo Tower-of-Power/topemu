@@ -13,8 +13,8 @@ use top_state::xxh64;
 use top_time::Time;
 
 use super::{
-    ROM_LEN, Tdo, TdoBootError, TdoClockMultiplier, TdoConfig, TdoFirmware, TdoProfile,
-    UNCLAIMED_WORD,
+    ROM_LEN, Tdo, TdoBootError, TdoClockMultiplier, TdoConfig, TdoFirmware, TdoMachine, TdoProfile,
+    UNCLAIMED_WORD, machine::KEY, prelude::*,
 };
 use crate::{Play, RunOutcome, System};
 
@@ -323,11 +323,23 @@ pub(super) fn boot_synthetic(profile: TdoProfile, words: &[(u32, u32)]) -> Syste
     System::<Tdo>::tdo_power_on(TdoConfig::stock(profile), firmware, INSTANCE).unwrap()
 }
 
+/// Edits the machine behind its bus, at the current cut.
+pub(super) fn tamper<T>(system: &mut System<Tdo>, op: impl FnOnce(&mut TdoMachine) -> T) -> T {
+    let cut = system.cut();
+    let mut access = system.access(&KEY);
+    let mut pass = access.begin_pass();
+    let out = op(pass.machine_mut());
+    pass.commit(cut);
+    out
+}
+
 pub(super) fn park_vint_comparators(sys: &mut System<Tdo>) {
     // Program both comparators to a raster beyond the end of the field.
-    let clio = &mut sys.machine.sys.bus.clio;
-    let _ = clio.write_word(0x0008, 0x01FF);
-    let _ = clio.write_word(0x000C, 0x01FF);
+    tamper(sys, |m| {
+        let clio = &mut m.bus.clio;
+        let _ = clio.write_word(0x0008, 0x01FF);
+        let _ = clio.write_word(0x000C, 0x01FF);
+    });
 }
 
 pub(super) fn run_to(sys: &mut System<Tdo>, edge: u64) {
@@ -446,8 +458,8 @@ fn vint0_vint1_and_madam_pcsc_tie_witnesses() {
     // with `fiq_since = t_vint0 + 1`.
     run_to(&mut sys, t_vint0 + 1);
     assert!(sys.tdo_clio().fiq_asserted());
-    assert!(sys.machine.sys.bus.board.fiq_line);
-    assert_eq!(sys.machine.sys.bus.board.fiq_since, t_vint0 + 1);
+    assert!(sys.machine().bus.board.fiq_line);
+    assert_eq!(sys.machine().bus.board.fiq_since, t_vint0 + 1);
     assert_eq!(sys.tdo_registers().r[5], 0);
 
     // Next legal ARM60 sample edge after `t_vint0 + 1` accepts FIQ and runs W1C ack.
@@ -460,7 +472,7 @@ fn vint0_vint1_and_madam_pcsc_tie_witnesses() {
 fn boot_xbus_probe() -> System<Tdo> {
     let mut system = boot_synthetic(TdoProfile::Fz1Usa, ROM_XBUS_READ_ID_AND_CLIOT);
     // This probe starts after the firmware has acknowledged the cold drive.
-    system.machine.sys.bus.drive.write_poll(0x80);
+    tamper(&mut system, |m| m.bus.drive.write_poll(0x80));
     system
 }
 
@@ -490,20 +502,20 @@ fn softres_preserves_dram_reinstalls_overlay_and_defers_until_cycle_end() {
     for _ in 0..4000 {
         edge += bus_period;
         run_to(&mut sys, edge);
-        if sys.machine.sys.bus.board.pending_soft_reset {
+        if sys.machine().bus.board.pending_soft_reset {
             saw_deferred = true;
             assert!(!sys.tdo_overlay_active());
-            let reset_at = sys.machine.sys.bus.board.soft_reset_at;
+            let reset_at = sys.machine().bus.board.soft_reset_at;
             assert!(reset_at >= edge);
             // Right before `reset_at`, reset has not applied yet.
             if reset_at > edge {
                 run_to(&mut sys, reset_at);
-                assert!(sys.machine.sys.bus.board.pending_soft_reset);
+                assert!(sys.machine().bus.board.pending_soft_reset);
                 assert!(!sys.tdo_overlay_active());
             }
             // At `reset_at` (Step 1), SOFTRES applies and reinstalls the ROM shadow.
             run_to(&mut sys, reset_at + 1);
-            assert!(!sys.machine.sys.bus.board.pending_soft_reset);
+            assert!(!sys.machine().bus.board.pending_soft_reset);
             assert!(sys.tdo_overlay_active());
             break;
         }
@@ -741,8 +753,7 @@ fn memory_visitors_preserve_positional_order() {
     let mut system = boot_synthetic(TdoProfile::Fz1Usa, ROM_MEMORY_MAP);
     let mut ids = Vec::new();
     system
-        .machine
-        .sys
+        .machine()
         .blocks(|b| ids.push((b.id().path, b.id().key)));
     assert_eq!(
         ids,
@@ -755,10 +766,9 @@ fn memory_visitors_preserve_positional_order() {
         ]
     );
     let mut writable = Vec::new();
-    system
-        .machine
-        .sys
-        .blocks_mut(|b| writable.push((b.id().path, b.id().key)));
+    tamper(&mut system, |m| {
+        m.blocks_mut(|b| writable.push((b.id().path, b.id().key)));
+    });
     assert_eq!(writable, ids);
 }
 
@@ -820,7 +830,9 @@ fn post_overlay_ram_and_slowbus_cpu_cycles() {
     use super::bus::CpuTransfer;
 
     let mut system = boot_synthetic(TdoProfile::Fz1Usa, ROM_MEMORY_MAP);
-    let bus = &mut system.machine.sys.bus;
+    let mut access = system.access(&KEY);
+    let mut pass = access.begin_pass();
+    let bus = &mut pass.machine_mut().bus;
     let transfer = |kind, addr, size, data, privileged| CpuTransfer {
         kind,
         addr,
@@ -912,7 +924,9 @@ fn post_audout_read_leaves_dac_phase_around_sample_edge() {
     use super::bus::CpuTransfer;
 
     let mut system = boot_synthetic(TdoProfile::Fz1Usa, ROM_MEMORY_MAP);
-    let bus = &mut system.machine.sys.bus;
+    let mut access = system.access(&KEY);
+    let mut pass = access.begin_pass();
+    let bus = &mut pass.machine_mut().bus;
     let dac = bus.audio.next_dac_tick;
     let audout = 0xE001_1F1F;
     let _ = bus.clio.write_word(0x0024, audout);
@@ -1047,14 +1061,16 @@ fn guest_faults_report_only_new_dspp_fifo_errors() {
         (EO_ONCE, false, None),
     ] {
         let mut sys = boot_synthetic(TdoProfile::Fz1Usa, &[(0, 0xEAFF_FFFE)]);
-        let bus = &mut sys.machine.sys.bus;
-        for (addr, &word) in (0u16..).zip(program) {
-            bus.dspp.write_n(addr, word);
-        }
-        if feed_ei {
-            assert!(bus.dspp.push_ei(0, 0x1234));
-        }
-        bus.dspp.set_running(true);
+        tamper(&mut sys, |m| {
+            let bus = &mut m.bus;
+            for (addr, &word) in (0u16..).zip(program) {
+                bus.dspp.write_n(addr, word);
+            }
+            if feed_ei {
+                assert!(bus.dspp.push_ei(0, 0x1234));
+            }
+            bus.dspp.set_running(true);
+        });
         let mut faults = super::TdoFaultProbe::default();
         let budget = 100 * u64::from(sys.tdo_timebase().dspp());
         run_faults_to(&mut sys, budget, &mut faults);

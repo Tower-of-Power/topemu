@@ -2,8 +2,8 @@
 //! Common host entry points for the standalone GBA session.
 
 use top_core::gba::{
-    CartInput, GbaContent, GbaCut, GbaDebugView, GbaInput, GbaRegion, InputError, KeyMask,
-    SensorSample, U12,
+    CartInput, GbaContent, GbaCut, GbaDebugExt, GbaDebugView, GbaExt, GbaInput, GbaRegion,
+    InputError, KeyMask, SensorSample, U12,
 };
 use top_host_api::{
     AddressSpace, AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionPhase,

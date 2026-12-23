@@ -4,7 +4,7 @@
 
 use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
 
-use top_core::gba::{GbaCut, GbaInput, InputError, cart::RtcSeed};
+use top_core::gba::{GbaCut, GbaExt, GbaInput, InputError, cart::RtcSeed};
 use top_host_api::{FrameRef, PcmBatch, StateContext, StateError};
 
 use crate::IntegrityClaim;

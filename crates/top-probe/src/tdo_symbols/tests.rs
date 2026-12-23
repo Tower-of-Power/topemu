@@ -4,7 +4,7 @@ use alloc::vec;
 use core::{convert::Infallible, num::NonZeroU64};
 use top_core::{
     System,
-    tdo::{ROM_LEN, TdoConfig, TdoFirmware, TdoProfile, debug::Outcome},
+    tdo::{ROM_LEN, TdoConfig, TdoFirmware, TdoProfile, debug::Outcome, prelude::*},
 };
 
 use super::*;
