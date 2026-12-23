@@ -351,7 +351,7 @@ fn a_closed_seat_leaves_and_the_others_go_on() {
 fn a_refused_power_on_retires_the_bench() {
     let clock = VirtualClock::default();
     let bench = BenchRuntime::start(clock.clone(), BenchOptions::default()).unwrap();
-    let place = || Player::place(&bench, &clock, 60, false, |_| Duration::ZERO);
+    let place = || Player::place(&bench, &clock, 60, false, true, |_| Duration::ZERO);
     let _player = place().unwrap();
     let nowhere = InputRouter::new(vec![Route::Seat {
         seat: SeatIndex(5),
