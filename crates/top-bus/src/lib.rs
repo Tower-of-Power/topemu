@@ -1601,6 +1601,11 @@ pub trait Observer {
     /// Whether this observer follows Mega CD graphics operations.
     const MCD_STAMPS: bool = false;
     fn mcd_stamp(&mut self, _job: av::md_layers::StampJob<'_>) {}
+    /// Whether this observer consumes the draw list of a machine that draws
+    /// primitives into a framebuffer (ADR-0044). Default false: every
+    /// producer erases its records, so Play has no draw-list code.
+    const DRAW_LIST: bool = false;
+    fn draw(&mut self, _record: av::draw::DrawRecord) {}
     /// Whether this observer consumes the per-cycle bus streams
     /// (`event`/`apply`/`reserve`). Observers that only match CPU probes
     /// set this to `false` so the scheduler can skip constructing bus
