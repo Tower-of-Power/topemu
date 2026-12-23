@@ -1126,7 +1126,7 @@ UnlkStep2ReadLow 2 ed64543942fcdc6a
 UnlkStep3Fetch 2 011bbddd8d167e7e
 # z80 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 2 2b73614333bedd98
+behaviour_rev 2 1ebdc2fa1d0372c9
 AdcByteDataStep2 1 884b29fb997c770a
 AdcByteDataStep4 1 52a0d7510d29144c
 AdcByteDisplacementStep2 1 b29f9bbe2c1782b0
@@ -1383,7 +1383,7 @@ XorByteIndexAddressStep3 1 7429b834501b9c8d
 XorByteOpcodeStep1 1 e1b6e9f3cb4c4627
 # tlcs900 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 4 2b2b1d3c15eebf4e
+behaviour_rev 4 4544b3b443c56cbc
 Adc 1 68ca01f27e49357e
 Add 1 1494cfb11195fa78
 And 1 191258950077e4b0
@@ -1475,17 +1475,17 @@ Xorcf 2 5744c9ebf11cb872
 Zcf 1 68e2455208eba36c
 # sh7604 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 9 2119ead3d55b7ddc
-Dma 3 19ffc7bbd0e60d37
-Instruction 1 7045ec54b68bd624
-Transfer 7 861217f36f5b3997
+behaviour_rev 10 96c41e3a425c756e
+Dma 4 849dba64c14e6231
+Instruction 1 f32ebe3b7b3e9868
+Transfer 7 bdf199735d6a1225
 # arm60 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 1 977b83f2b29a18df
-Bus 1 42bb4c4ac84229c5
-Core 1 4be92112c64a07bf
-Decode 1 a6c9b3c9edfd72bc
-Execute 1 e9468e7e6400055d
+behaviour_rev 1 79dd4a685576cff7
+Bus 1 bf655badc53e36a9
+Core 1 b23d35695434c500
+Decode 1 c1e735393b960dc0
+Execute 1 5eeabc56a8455c31
 # v810 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
 behaviour_rev 1 0eaf0d99b49d91ef
@@ -1497,9 +1497,9 @@ String 1 c170ec2d269a48c1
 Transfer 1 86a92b346df9213b
 # huc6280 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 1 426cf053f1848316
+behaviour_rev 1 737fb4185521589b
 Alu 1 2263a1b6f7935142
-Bus 1 4f41dfe94d29d99d
-Core 1 3e6c2db7641f2184
+Bus 1 c4cdfcfe272676fa
+Core 1 2857cbc76b5770c8
 Io 1 1bf9b8c2bc155cc5
 Micro 1 5834917b1d0d35d7

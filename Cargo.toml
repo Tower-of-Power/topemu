@@ -56,6 +56,7 @@ members = [
     "crates/top-workbench",
     "crates/top-io",
     "crates/top-m92",
+    "crates/top-mpeg1",
     "crates/top-x32",
     "crates/top-m68000",
     "crates/top-vdp",

@@ -39,3 +39,7 @@ debug-neo-fault-sprites-text = Up to { $worst } sprites covered picture line { $
 debug-neo-fault-command = Sound command sent with the NMI off
 # Context: Neo Geo Guest faults panel, description (also in the copied prompt): $value is the command byte in hex. NMI is the name of a CPU signal. Room: a paragraph.
 debug-neo-fault-command-text = The 68000 sent sound command { $value } while the Z80 had its NMI disabled, so the command did not interrupt the sound program. Check that the sound program is ready first.
+# Context: Neo Geo Guest faults panel, title: a write to a video chip register had no effect. LSPC is the chip name. Room: ~48 characters.
+debug-neo-fault-low-byte = Byte write to half an LSPC register
+# Context: Neo Geo Guest faults panel, description (also in the copied prompt): $address is the hex address of the ignored write. Room: a paragraph.
+debug-neo-fault-low-byte-text = The 68000 wrote a byte to { $address }, the low half of an LSPC register. The chip ignores that write. Write the whole register as a word.

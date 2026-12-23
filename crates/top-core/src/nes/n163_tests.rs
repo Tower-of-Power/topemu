@@ -468,8 +468,8 @@ fn wavetable_single_channel_phase_writeback_and_sound_disable() {
 
 #[test]
 fn multichannel_multiplexing_order_and_submapper_gain_levels() {
-    // Verify invalid submappers (1, 2, 6) are refused with UnsupportedSubmapper.
-    for bad_sub in [1u8, 2, 6] {
+    // Verify invalid submappers (1, 6) are refused with UnsupportedSubmapper.
+    for bad_sub in [1u8, 6] {
         let rom = image(bad_sub, 4, 8, 0, false);
         assert_eq!(
             loader::load(&rom, &HardwareFields::default()),
@@ -527,6 +527,57 @@ fn multichannel_multiplexing_order_and_submapper_gain_levels() {
             assert_ne!(lhs, rhs);
         }
     }
+}
+
+#[test]
+fn submapper_2_keeps_the_chip_and_has_no_expansion_sound() {
+    let rom = image(2, 4, 8, 0, true);
+    let Load::Cartridge(resolved) = loader::load(&rom, &HardwareFields::default()).unwrap() else {
+        panic!("fixture must resolve as a cartridge");
+    };
+    assert!(!resolved.board.expansion_audio.value);
+    assert!(resolved.battery_ram().is_none());
+    assert!(resolved.internal_battery_ram().is_some());
+    let mut cart = resolved.to_n163().unwrap();
+    assert_eq!(cart.audio_level(), N163AudioLevel::Silent);
+    assert_eq!(cart.audio_level().gain(), 0);
+    for audible in [0, 3, 4, 5] {
+        assert_ne!(
+            cart.board_identity_bytes(),
+            board(&image(audible, 4, 8, 0, true)).board_identity_bytes()
+        );
+    }
+
+    // A channel that would sound on the other boards: one channel, full volume.
+    write_sound_ram(&mut cart, 0x00, &[0x0f]);
+    let channel = [0x00, 0x00, 0x80, 0x00, 0xfc, 0x00, 0x00, 0x0f];
+    write_sound_ram(&mut cart, 0x78, &channel);
+    assert_eq!(cart.write_cpu(0xe000, 0x02, 0), None);
+    let before = cart.save_state();
+    for cycle in 1..=600 {
+        cart.tick_m2(cycle);
+        assert_eq!(cart.audio_strobe(), None);
+        assert_eq!(cart.audio_sample(), Some(0));
+    }
+    assert_eq!(cart.save_state(), before);
+    assert_eq!(cart.sound_ram()[0x78..], channel);
+
+    // Data port, banking and IRQ work as on the other submappers.
+    let _ = cart.write_cpu(0xf800, 0x80, 0);
+    assert_eq!(cart.read_cpu(0x4800, 0, 0), CpuReadResult::Driven(0x0f));
+    assert_eq!(cart.peek_cpu(0x8000, 0), CpuReadResult::Driven(2));
+    let _ = cart.write_cpu(0x5000, 0xfe, 0);
+    let _ = cart.write_cpu(0x5800, 0xff, 0);
+    assert!(!cart.irq_asserted());
+    cart.tick_m2(601);
+    assert!(cart.irq_asserted());
+
+    // The synthesizer never runs, so a state with a moved slot is not valid.
+    let state = cart.save_state();
+    assert_eq!(cart.load_state(&state), Ok(()));
+    let mut moved = state;
+    moved.audio_timer = 1;
+    assert_eq!(cart.load_state(&moved), Err(StateError::InvalidScalar));
 }
 
 fn audio_irq_rom(submapper: u8) -> Vec<u8> {
