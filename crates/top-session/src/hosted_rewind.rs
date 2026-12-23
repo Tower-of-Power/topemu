@@ -631,17 +631,17 @@ mod tests {
         // Changed ranges around the 128-byte run limit and the image ends.
         for ranges in [
             &[][..],
-            &[0..1],
-            &[999..1000],
-            &[127..128],
-            &[128..129],
-            &[1..129, 257..258],
-            &[5..200, 328..329, 457..460],
-            &[0..127, 128..255, 872..1000],
+            &[(0, 1)],
+            &[(999, 1000)],
+            &[(127, 128)],
+            &[(128, 129)],
+            &[(1, 129), (257, 258)],
+            &[(5, 200), (328, 329), (457, 460)],
+            &[(0, 127), (128, 255), (872, 1000)],
         ] {
             let mut current = previous;
-            for range in ranges {
-                current[range.clone()].fill(0xa5);
+            for &(start, end) in ranges {
+                current[start..end].fill(0xa5);
             }
             assert_eq!(
                 encode_delta(&previous, &current).unwrap().as_ref(),
