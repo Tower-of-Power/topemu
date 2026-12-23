@@ -329,6 +329,60 @@ fn page_import_uses_tracked_writes_and_typed_errors() {
 }
 
 #[test]
+fn page_patch_uses_tracked_writes_and_keeps_history() {
+    let mut system = system(4);
+    system
+        .access(&KEY)
+        .edit::<_, StateError>(|_| Ok(((), true)))
+        .unwrap();
+    system
+        .access(&KEY)
+        .admit::<_, StateError>(|_| Ok(()))
+        .unwrap();
+    let history = system.history_stamp();
+    let (mut scratch, mut cache) = system.hash_tools();
+    let initial_hash = system.state_hash(&mut scratch, &mut cache).unwrap();
+
+    let mut access = system.access(&KEY);
+    assert_eq!(
+        access.patch_page(BLOCK, 1, &[1, 2]),
+        Err(PageImportError::InvalidPage)
+    );
+    assert_eq!(
+        access.patch_page(BLOCK, 0, &[1]),
+        Err(PageImportError::InvalidLength)
+    );
+    assert_eq!(
+        access.patch_page(MemId { key: 2, ..BLOCK }, 0, &[1, 2]),
+        Err(PageImportError::MissingBlock)
+    );
+    assert_eq!(access.patch_page(BLOCK, 0, &[0, 0]), Ok(false));
+    assert_eq!(access.patch_page(BLOCK, 0, &[1, 2]), Ok(true));
+    assert_eq!(access.patch_page(BLOCK, 0, &[1, 2]), Ok(false));
+    assert_eq!(system.machine().bytes.bytes(), &[1, 2]);
+    assert!(system.history_stamp() == history);
+    // The primed cache rehashes a page only when its stamp has moved.
+    assert_ne!(
+        system.state_hash(&mut scratch, &mut cache).unwrap(),
+        initial_hash
+    );
+}
+
+#[test]
+fn driven_levels_change_canonical_state_and_keep_history() {
+    let mut system = system(4);
+    system.access(&KEY).begin_pass().commit(time(17));
+    let history = system.history_stamp();
+    let previous = system
+        .access(&KEY)
+        .drive(|machine| core::mem::replace(&mut machine.scalars.value, 9));
+    assert_eq!(previous, 0);
+    assert_eq!(system.machine().scalars.value, 9);
+    assert_eq!(system.cut(), time(17));
+    assert!(system.history_stamp() == history);
+}
+
+#[test]
 fn provisional_pass_requires_commit_or_recovery() {
     let mut system = system(4);
     {
@@ -365,6 +419,10 @@ fn provisional_pass_requires_commit_or_recovery() {
         assert_eq!(access.canonical(), Err(StateError::Provisional));
         assert_eq!(
             access.import_page(BLOCK, 0, &[0, 0]),
+            Err(PageImportError::Provisional)
+        );
+        assert_eq!(
+            access.patch_page(BLOCK, 0, &[0, 0]),
             Err(PageImportError::Provisional)
         );
         assert_eq!(

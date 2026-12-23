@@ -13,7 +13,7 @@
 //!
 //! **Latch clear, word bits 15–14 ≠ `10`:** first half of a command.
 //!
-//! ```
+//! ```text
 //! bit 15 14 | 13 12 11 10 9 8 7 6 5 4 3 2 1 0
 //!    CD1 CD0 | A13 …………………………… A0
 //! ```
@@ -22,7 +22,7 @@
 //!
 //! **Latch set:** this word is the second half, even if bits 15–14 look like a register write.
 //!
-//! ```
+//! ```text
 //! bit 15–8 ignored in practice (write 0)
 //! bit 7     CD5   DMA arm
 //! bit 6     CD4
@@ -306,7 +306,7 @@
 //!
 //! Kabuto's remap, from a 128 KiB-mode write address `a` to the 64 KiB byte that actually changes on a Model 1:
 //!
-//! ```
+//! ```text
 //! (((a & 2) >> 1) XOR 1) | ((a & 0x400) >> 9) | (a & 0x3FC) | ((a & 0x1F800) >> 1)
 //! ```
 //!
