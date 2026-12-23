@@ -1022,6 +1022,7 @@ fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirrori
         (28, _, _) => Mirroring::OneScreenLow,
         (32, 1, _) => Mirroring::OneScreenLow,
         (78, 0 | 1, _) => Mirroring::OneScreenLow,
+        (105, _, _) => Mirroring::OneScreenLow,
         (152, _, _) => Mirroring::OneScreenLow,
         (154, _, _) => Mirroring::OneScreenLow,
         (89, _, _) => Mirroring::OneScreenLow,
@@ -1561,6 +1562,10 @@ fn resolve_prg_memory(
     (prg_ram_bytes, prg_nvram_bytes)
 }
 
+#[allow(
+    clippy::match_same_arms,
+    reason = "each board keeps its own arm, so that two boards never share a line"
+)]
 fn tier2_legacy_memory(
     inputs: &Inputs<'_>,
     input: &Parsed<'_>,
@@ -1577,6 +1582,7 @@ fn tier2_legacy_memory(
         (153, _) if legacy => (0, 8 * KIB),
         (73, _) if legacy => split_memory(8 * KIB, battery),
         (210, 1) if legacy => split_memory(2 * KIB, battery),
+        (105, _) if input.container == NesContainer::Ines1 => split_memory(8 * KIB, battery),
         (118, _) if input.container == NesContainer::Ines1 => split_memory(8 * KIB, battery),
         (18 | 32 | 68, _) if legacy && battery => (0, 8 * KIB),
         _ => return None,

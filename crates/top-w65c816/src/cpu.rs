@@ -178,7 +178,7 @@ impl Cpu {
             len: 0,
             proposal: None,
             last_address: 0,
-            lines: InterruptLines::default(),
+            lines: InterruptLines::RELEASED,
             nmi_edges: 0,
             nmi_accepted: 0,
             abort_pending: false,
@@ -192,7 +192,7 @@ impl Cpu {
     pub fn reset(&mut self) {
         self.proposal = None;
         self.reset_pending = true;
-        self.lines = InterruptLines::default();
+        self.lines = InterruptLines::RELEASED;
     }
 
     /// Construct a powered-on core using the board's deterministic register fill.

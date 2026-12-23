@@ -61,6 +61,11 @@ fn rewind_restores_machine_and_preserves_confirmed_save() {
     session.run_frame().unwrap();
     let second = session.state_hash().unwrap();
     assert_eq!(session.rewind_available(), 2);
+    // The field has captured itself; the worker gets those bytes.
+    let capture = session.capture_rewind_for_worker().unwrap().unwrap();
+    if let Some(result) = capture.compress() {
+        assert!(session.accept_rewind(result));
+    }
 
     session.rewind(1).unwrap();
     assert_eq!(session.state_hash().unwrap(), first);
@@ -705,6 +710,51 @@ fn desktop_guest_faults_respect_integrity_claims() {
         .unwrap();
     assert_eq!(session.set_nes_faults(true), Err(DebugError::Refused));
     assert!(!session.nes_faults_enabled());
+}
+
+/// The debugger page reaches the detectors through the probe. A new session has them off, and
+/// stopping them returns it to the unobserved run.
+#[test]
+fn debugger_guest_faults_are_off_until_asked_for() {
+    use top_host_api::{CoreSession, DebugError, guest::GuestDiagnosticKind};
+
+    let boot = || {
+        let mut rom = battery_rom();
+        rom[16..21].copy_from_slice(&[0x8b, 0xff, 0x4c, 0x02, 0xc0]);
+        boot_desktop_session(
+            &rom,
+            NesConfig::ntsc(),
+            super::NesBootOptions::default(),
+            None,
+        )
+        .unwrap()
+    };
+    let mut plain = boot();
+    let mut watched = boot();
+    let probe = watched.probe().unwrap();
+    let nes = probe.nes_ext_mut().unwrap();
+    assert!(!nes.nes_faults_tracking());
+    assert_eq!(nes.nes_faults_view(), Err(DebugError::Unavailable));
+    assert_eq!(nes.clear_nes_faults(), Err(DebugError::Unavailable));
+
+    nes.set_nes_faults(true).unwrap();
+    plain.run_frame().unwrap();
+    watched.run_frame().unwrap();
+    assert_eq!(plain.state_hash().unwrap(), watched.state_hash().unwrap());
+    let unstable = GuestDiagnosticKind::NesUnstableOpcode;
+    let taken = CoreSession::take_guest_diagnostics(&mut watched);
+    assert_eq!(taken[0].kind, unstable);
+
+    let probe = watched.probe().unwrap();
+    let nes = probe.nes_ext_mut().unwrap();
+    let found = nes.nes_faults_view().unwrap().found;
+    assert_eq!(found[0].kind, unstable, "delivery keeps the page's list");
+    nes.clear_nes_faults().unwrap();
+    assert!(nes.nes_faults_view().unwrap().found.is_empty());
+
+    nes.set_nes_faults(false).unwrap();
+    assert!(!nes.nes_faults_tracking());
+    assert!(CoreSession::take_guest_diagnostics(&mut plain).is_empty());
 }
 
 #[test]
