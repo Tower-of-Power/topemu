@@ -72,6 +72,7 @@ pub use observe::{PacketIdentity, SharedObservation};
 pub use pacing::vsync_interval;
 pub use pce_cd::PreparedPceCd;
 pub use pcfx::{PcfxLaunch, PcfxRuntimeSession};
+pub use rewind_worker::{CaptureKind, RewindActivity};
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
 pub use tdo::{TdoLaunch, TdoRuntimeSession};
 pub use top_core::pce::ld::{NEC_PAC_BIOS_LEN, NEC_PACS, NecPac, NecPacRegion, identify_nec_pac};
@@ -108,7 +109,7 @@ pub use top_session::{
     neogeo_option_schema, nes_option_schema, ngcd_card_filename, snes_option_schema,
     snes_pad_from_host_buttons,
 };
-pub use video::FrameReceiver;
+pub use video::{FrameReceiver, PictureActivity};
 
 use std::{
     io,
@@ -424,6 +425,7 @@ pub struct Status {
     pub slips: u64,
     pub dropped_frames: u64,
     pub duplicated_frames: u64,
+    pub pictures: PictureActivity,
     pub behaviour_epoch: Option<u32>,
     /// Number of older field boundaries available to rewind to.
     pub rewind_fields: usize,
@@ -431,6 +433,8 @@ pub struct Status {
     /// Number and bytes of retained cuts, including the keyframe prefix.
     pub rewind_storage: (usize, usize),
     pub rewind_memory_limited: bool,
+    /// Stays at zero on a bench, whose seats share one history.
+    pub rewind_activity: RewindActivity,
     pub fast_forward: Option<FastForwardSpeed>,
     pub audio: AudioStatus,
     /// Consecutive save-RAM failures, reset on a successful write. Each

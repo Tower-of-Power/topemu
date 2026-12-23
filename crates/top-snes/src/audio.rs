@@ -98,7 +98,7 @@ mod tests {
     #[test]
     fn exclusive_grid_boundary_and_signed_area() {
         let clock = AudioClock::new(Board::Ntsc3Chip213);
-        let mut mixer = SnesMixer::default();
+        let mut mixer = SnesMixer::COLD;
         let mut output = alloc::vec::Vec::new();
         clock.change(&mut mixer, Time::snes_apu(128), [7, -7]);
         clock.publish(&mut mixer, Time::snes_apu(512), false, &mut |sample| {
