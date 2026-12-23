@@ -264,26 +264,34 @@ fn a_new_board_is_checked_against_the_save_on_disk() {
     app.close().unwrap();
 }
 /// Hold the running game's core at a command boundary until the
-/// returned sender is dropped or sent to, as a busy core would be.
+/// returned sender is dropped or sent to, as a busy core would be. The
+/// core gives up after a while, so a switch that never lets it go fails
+/// its test instead of hanging it.
 fn block(app: &mut Desktop) -> mpsc::Sender<()> {
     let (gate, wait) = mpsc::channel::<()>();
     let (entered, held) = mpsc::channel::<()>();
     let _ = game(app).core.runtime.inspect(move |_, _| {
         let _ = entered.send(());
-        let _ = wait.recv();
+        let _ = wait.recv_timeout(Duration::from_secs(20));
     });
     held.recv_timeout(Duration::from_secs(20))
         .expect("the core reaches the inspection");
     gate
 }
 
-/// Let the core go once `open` is waiting on it, well after `open`
-/// has checked the new file.
-fn release_later(gate: mpsc::Sender<()>) -> thread::JoinHandle<()> {
-    thread::spawn(move || {
-        thread::sleep(Duration::from_millis(300));
-        let _ = gate.send(());
-    })
+/// Let the core go once the next switch has queued its hold behind what
+/// the core has still to do, and let the core answer all of it before the
+/// switch looks. The switch then finds the hold's reply at once, with the
+/// earlier replies still in the event queue.
+fn release_at_hold(app: &mut Desktop, gate: mpsc::Sender<()>) {
+    app.after_hold_sent = Some(Box::new(move |runtime| {
+        gate.send(()).expect("the core is still held");
+        runtime
+            .inspect(|_, _| ())
+            .unwrap()
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the core answers the hold");
+    }));
 }
 /// Astra's case (reference 341): the player's Pause, Resume or frame step is
 /// still queued when a switch starts, and the new game cannot start.
@@ -320,9 +328,9 @@ fn a_failed_switch_keeps_the_players_last_command() {
         let games = root.join("games");
         fs::set_permissions(&games, fs::Permissions::from_mode(0o555)).unwrap();
         let blocked = fs::create_dir(games.join("probe")).is_err();
-        let releaser = release_later(gate);
+        release_at_hold(&mut app, gate);
         app.open(&second).unwrap();
-        releaser.join().unwrap();
+        assert!(app.after_hold_sent.is_none(), "{asked:?}: the hold");
         fs::set_permissions(&games, fs::Permissions::from_mode(0o755)).unwrap();
         if !blocked {
             // A superuser makes folders through the mode bits.

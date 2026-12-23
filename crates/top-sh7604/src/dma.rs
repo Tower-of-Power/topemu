@@ -10,12 +10,14 @@
 //!
 //! | State or control | Transition and observable action |
 //! |---|---|
-//! | Eligible | DMAOR.DME (0) and CHCR.DE (0) set, TE clear, DMAOR.AE/NMIF clear. AR=1 provides internal auto-request, else DRCR chooses external (0), SCI RXI (1) or TXI (2). External DS selects level/edge, DL selects low/high or falling/rising |
+//! | Eligible | DMAOR.DME (0) and CHCR.DE (0) set, TE clear, DMAOR.AE/NMIF clear. AR=1 provides internal auto-request, else DRCR chooses external (0), SCI RXI (1) or TXI (2). External DS selects level/edge, DL selects low/high or falling/rising (bit layout below) |
 //! | Transfer | CHCR[11:10] selects byte, word, long or 16 bytes. [15:14] and [13:12] select destination/source fixed, increment, decrement, prohibited. Dual-address transfer reads source then writes destination. Four-long mode reads all four first, source always advances 16, destination follows its mode. TCR uses low 24 bits, zero initially means 2^24 transfers. Four-long mode consumes four counts. On a final short block of 1–3 counts all four source reads occur but only the remaining writes occur (\[2] §9.3.8) |
 //! | Bus grant | TB=0 gives up bus after a **unit** (including its write), TB=1 retains until transfer ends or qualifying request is withdrawn as specified for level request. DMAOR.PR chooses fixed (0 first) or rotating priority. Time each granted read/write at its region cost. No universal cycles/byte. CPU cache hits can continue |
 //! | Terminate | On count exhausted set TE, request interrupt if IE. Clear TE by reading set then writing zero. NMI/address error latch DMAOR flags, suspend transfer without TE. Disabling DE/DME interrupts operation. DMA writes do not invalidate cache |
 //! | DREQ0 on 32X | 68K fills FIFO, check full every four words. Channel 0 reads fixed 20004012, write incrementing memory, word size, CHCR=44E0 plus low controls, DRCR=0. TCR matches length at 20004010. DS=DL=1 requests rising edge |
 //! | DREQ1 on 32X | Memory to fixed PWM port 20004034/36/38 on channel 1, CHCR pattern 00xx 0100 1110 0xxx (word) or 00xx 1000 1110 0xxx (long), DRCR=0. S restricts simultaneous auto-request, PWM and H-handler use because DMA delays exception service |
+//!
+//! **Official · \[2] §9.2.4, printed pp. 237–240, and table 9.5, p. 248.** CHCR bit 7 is AL (DACK level), bit 6 is DS (0 level, 1 edge) and bit 5 is DL (0 low level or falling edge, 1 high level or rising edge). DACK is not modelled, so AL has no effect. The prose on p. 248 gives the two edge polarities the other way round. It contradicts table 9.5 on the same page and the DL description on p. 240, so the table and the bit description are used here. Sega's 44E0 recipe sets all three bits.
 //!
 //! **Official · \[2] §§10–14, S interrupt and CPU precautions.**
 //!
@@ -37,6 +39,11 @@ use crate::ubc::{Sample, Ubc};
 use top_bus::{Access, Bus, Cycle, CycleKind, CycleReq, Finish, Limit, Size, Stop};
 use top_state::pod_struct;
 use top_time::{SH2_TICKS, Time};
+/// CHCR bit 6, DREQ select: 0 level, 1 edge.
+const DS: u32 = 0x40;
+/// CHCR bit 5, DREQ level: 0 low or falling, 1 high or rising.
+const DL: u32 = 0x20;
+
 #[derive(Clone, Copy, Debug)]
 struct Channel {
     src: u32,
@@ -253,7 +260,7 @@ impl Dma {
     }
     pub fn sample_dreq(&mut self, channel: usize, pin: bool, at: u64) {
         if let Some(c) = self.channels.get_mut(channel) {
-            let rising = c.control & 0x40 != 0;
+            let rising = c.control & DL != 0;
             let asserted = pin == rising;
             if asserted && pin != c.pin {
                 c.pending = true;
@@ -375,10 +382,10 @@ impl Dma {
                     || match c.request & 3 {
                         0 => {
                             at >= c.eligible
-                                && if c.control & 0x80 != 0 {
+                                && if c.control & DS != 0 {
                                     c.pending
                                 } else {
-                                    c.pin == (c.control & 0x40 != 0)
+                                    c.pin == (c.control & DL != 0)
                                 }
                         }
                         1 => serial[0],
@@ -690,7 +697,7 @@ mod tests {
                 channel.src = 0x100 + u32::try_from(i).unwrap() * 0x40;
                 channel.dst = 0x300 + u32::try_from(i).unwrap() * 0x40;
                 channel.count = 4;
-                channel.control = flags & 0x0ed3;
+                channel.control = flags & 0x0ef3;
                 channel.request = (random() & 3).to_le_bytes()[0];
                 channel.pin = random() & 1 != 0;
             }
@@ -712,8 +719,8 @@ mod tests {
                         match (ch.control & 0x200 != 0, ch.request) {
                             (true, _) => Some(earliest),
                             (false, 0)
-                                if if ch.control & 0x80 == 0 {
-                                    ch.pin == (ch.control & 0x40 != 0)
+                                if if ch.control & 0x40 == 0 {
+                                    ch.pin == (ch.control & 0x20 != 0)
                                 } else {
                                     ch.pending
                                 } =>
@@ -810,7 +817,7 @@ mod tests {
             ..Dma::POWER
         };
         dma.channels[1] = Channel {
-            control: 0x41,
+            control: 0x21,
             src: 0xa2,
             ..Channel::POWER
         };
@@ -825,6 +832,46 @@ mod tests {
         step(&mut dma, &mut bus, [false; 2], u64::MAX, 0);
         let req = bus.request.unwrap();
         assert_eq!((req.request.edge, req.addr), (42, 0xa2));
+    }
+
+    /// H table 9.5 (p. 248) and the DS/DL descriptions (pp. 239-240).
+    #[test]
+    fn dreq_select_and_level_follow_the_manual() {
+        // The pin leaves `from` at 21. A pulse returns to it at 28.
+        let start = |select: u32, from: bool, pulse: bool| {
+            let mut dma = Dma {
+                operation: 1,
+                ..Dma::POWER
+            };
+            dma.channels[1] = Channel {
+                control: 1 | select,
+                pin: from,
+                ..Channel::POWER
+            };
+            dma.sample_dreq(1, !from, 21);
+            if pulse {
+                dma.sample_dreq(1, from, 28);
+            }
+            dma.next_start(0, [false; 2])
+        };
+        for ack_level in [0, 0x80] {
+            for (name, select, active, latched) in [
+                ("low level", 0, false, false),
+                ("high level", 0x20, true, false),
+                ("falling edge", 0x40, false, true),
+                ("rising edge", 0x60, true, true),
+            ] {
+                let select = select | ack_level;
+                let request = Some(42);
+                assert_eq!(start(select, !active, false), request, "{name}, held");
+                assert_eq!(
+                    start(select, !active, true),
+                    request.filter(|_| latched),
+                    "{name}, pulse"
+                );
+                assert_eq!(start(select, active, false), None, "{name}, other way");
+            }
+        }
     }
 
     #[test]
