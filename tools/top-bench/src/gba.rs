@@ -224,6 +224,13 @@ impl Console {
         }
     }
 
+    fn inner_mut(&mut self) -> &mut GbaSession {
+        match self {
+            Self::Session(session) => session,
+            Self::Desktop(desktop) => desktop.session_mut(),
+        }
+    }
+
     fn core(&mut self) -> &mut dyn CoreSession {
         match self {
             Self::Session(session) => &mut **session,
@@ -297,7 +304,7 @@ pub(super) fn run(opts: &Options, cpu: Option<usize>) -> Result<(), String> {
         width: 240,
         vdp_columns: 0,
         state: console
-            .inner()
+            .inner_mut()
             .state_hash()
             .map_err(|error| format!("Game Boy Advance state: {error:?}"))?,
         plain_instructions_per_second: normalized,
