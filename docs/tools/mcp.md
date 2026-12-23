@@ -95,8 +95,7 @@ Advance list also has `BIOS`, `Palette RAM`, `VRAM`, `OAM`, `Cartridge ROM` and
   `"hit": false` and an `error` that names the reason. The three `list` tools
   for points keep that text in `condition_error`, and `armed` is false if the
   debugger switched the point off. A point that stays on ends a run again each
-  time its condition fails, so delete it to run on. The Atari 7800 debugger
-  does not record a failed condition, so there nothing reports it.
+  time its condition fails, so delete it to run on.
 - `break_after_hits` passes that many hits before the first stop.
 - `watchpoint.create` stops and logs. `watch.create` only logs. `watch.list`
   returns the newest 2048 logged hits.
