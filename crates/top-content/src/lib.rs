@@ -65,9 +65,9 @@ pub use disc::{
     PcfxBoard, PcfxBootRecord, PcfxBootVerdict, PcfxDisc, PcfxRecordFault, Provenance,
     RESIDENT_CAP, ResidentDisc, SCRATCH_CAP, SECTOR_BYTES, SESSION_SCHEMA, SUBCODE_POLICY,
     SegaDiscTargetHint, SessionCatalogue, SessionDiagnostic, StreamOptions, TRACK_META_BOUND,
-    TRIM_POLICY, TextRecord, TrimRecord, cue_bin_members, cue_watch_paths, identify_disc,
-    import_cooked_iso, import_cue, import_mdplus_cue, import_pro_cue, open_paired_disc,
-    probe_disc_file, read_disc_playlist, stream_disc,
+    TRIM_POLICY, TextRecord, TrimRecord, cue_bin_members, cue_watch_paths, disc_read_time,
+    identify_disc, import_cooked_iso, import_cue, import_mdplus_cue, import_pro_cue,
+    open_paired_disc, probe_disc, probe_disc_file, read_disc_playlist, stream_disc,
 };
 pub use identify::{
     AtariChoice, AtariResolution, AtariResolveError, CartridgeLaunch, DeclaredSystem, Family,
