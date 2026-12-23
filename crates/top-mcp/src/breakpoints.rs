@@ -42,8 +42,8 @@ pub(crate) struct Point {
     pub skip: u64,
     pub log: bool,
     pub hits: u64,
-    /// A run already ended to say that the condition could not be read.
-    pub fault_reported: bool,
+    /// Failed evaluations of the condition that ended a run already.
+    pub faults_reported: u64,
 }
 
 /// A condition the session could not evaluate. The session records it on the
@@ -55,6 +55,8 @@ struct ConditionFault {
     edge: Option<u64>,
     /// The session switched the rule off.
     disabled: bool,
+    /// Failed evaluations since the rule started or restarted.
+    count: u64,
 }
 
 impl ConditionFault {
@@ -82,6 +84,7 @@ fn condition_faults(probe: &dyn Probe, rules: &[RuleId]) -> BTreeMap<RuleId, Con
                 reason: "operand unavailable",
                 edge: None,
                 disabled: status.disabled,
+                count: status.unavailable,
             };
             // A rule that stays on can match again, so its last record may be
             // a normal hit.
@@ -107,7 +110,8 @@ fn condition_faults(probe: &dyn Probe, rules: &[RuleId]) -> BTreeMap<RuleId, Con
 
 impl Session {
     /// The first point whose condition could not be evaluated, in the shape of
-    /// a stop. Each point is returned once, until its rule starts afresh.
+    /// a stop. A point is returned again only after another failure, so a rule
+    /// that the session switched off is returned once.
     pub(crate) fn condition_fault(&mut self) -> Result<Option<Value>> {
         let rules: Vec<RuleId> = self
             .points
@@ -121,14 +125,17 @@ impl Session {
         let faults = self.probe(move |probe| Ok(condition_faults(probe, &rules)))?;
         let mut report = None;
         for point in &mut self.points {
-            let Some(fault) = point.rules.iter().find_map(|id| faults.get(id)) else {
-                point.fault_reported = false;
-                continue;
-            };
-            if point.fault_reported || report.is_some() {
+            let failed: Vec<&ConditionFault> =
+                point.rules.iter().filter_map(|id| faults.get(id)).collect();
+            let count: u64 = failed.iter().map(|fault| fault.count).sum();
+            // A count that fell belongs to a history that started again.
+            if count == point.faults_reported || report.is_some() {
                 continue;
             }
-            point.fault_reported = true;
+            point.faults_reported = count;
+            let Some(fault) = failed.into_iter().max_by_key(|fault| fault.edge) else {
+                continue;
+            };
             report = Some(json!({
                 "hit": false,
                 "handle": point.handle,
@@ -141,6 +148,14 @@ impl Session {
             }));
         }
         Ok(report)
+    }
+
+    /// A reset or a loaded state starts the history of every rule again. The
+    /// next failure is new even if it brings the same count as before.
+    pub(crate) fn forget_condition_faults(&mut self) {
+        for point in &mut self.points {
+            point.faults_reported = 0;
+        }
     }
 }
 
@@ -428,7 +443,7 @@ fn create(server: &mut Server, args: &Args, defaults: &Defaults) -> Result<Outpu
         skip: args.int("break_after_hits").unwrap_or(0),
         log,
         hits: 0,
-        fault_reported: false,
+        faults_reported: 0,
     };
     let description = point.describe();
     session.points.push(point);

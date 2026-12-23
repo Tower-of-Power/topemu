@@ -166,6 +166,7 @@ impl Session {
             kind: HostEventKind::Reset(kind),
         })?;
         self.stopped = None;
+        self.forget_condition_faults();
         self.seen.clear();
         // input.set holds its buttons until the next call, across a reset too.
         for (&port, &buttons) in &self.pads {

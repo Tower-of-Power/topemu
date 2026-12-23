@@ -27,7 +27,7 @@ struct Fake {
     fields: u64,
     memory: Vec<u8>,
     rules: Vec<(RuleId, Rule)>,
-    /// Rules whose condition could not be evaluated. Every condition here fails.
+    /// Failed evaluations. Every condition here fails.
     faults: Vec<RuleHit>,
     step: Option<RuleId>,
     next: RuleId,
@@ -104,6 +104,19 @@ impl Fake {
     }
 }
 
+/// A condition whose rule stays on after a failure, as on some systems.
+const STAYS_ON: &str = "value == 2";
+
+impl Fake {
+    fn stays_on(&self, id: RuleId) -> bool {
+        self.rules.iter().any(|(other, rule)| {
+            *other == id
+                && matches!(&rule.selector, RuleSelector::Conditional { options, .. }
+                    if options.condition.as_deref() == Some(STAYS_ON))
+        })
+    }
+}
+
 impl Probe for Fake {
     fn set_rule(&mut self, rule: Rule) -> std::result::Result<RuleId, DebugError> {
         match &rule.selector {
@@ -129,13 +142,21 @@ impl Probe for Fake {
     }
     fn rule_status(&self, id: RuleId) -> Option<RuleStatus> {
         self.rules.iter().find(|(other, _)| *other == id)?;
-        let last = self.faults.iter().copied().find(|hit| hit.rule_id == id);
+        let failed: Vec<&RuleHit> = self.faults.iter().filter(|hit| hit.rule_id == id).collect();
+        // Without `last`, the reason comes from the retained hits.
+        let last = failed
+            .last()
+            .map(|hit| **hit)
+            .filter(|_| !self.stays_on(id));
         Some(RuleStatus {
             disabled: last.is_some(),
-            unavailable: last.is_some().into(),
+            unavailable: failed.len() as u64,
             last,
             ..RuleStatus::default()
         })
+    }
+    fn rule_hits(&self) -> Vec<RuleHit> {
+        self.faults.clone()
     }
     fn step(&mut self, _: StepUnit) -> std::result::Result<RuleId, DebugError> {
         self.next += 1;
@@ -333,8 +354,8 @@ impl Machine for Fake {
                 trigger: RuleTrigger::Pc(pc),
                 ..
             } = &rule.selector
-                && *pc == self.pc
-                && self.faults.iter().all(|hit| hit.rule_id != *id)
+                && *pc <= self.pc
+                && (self.stays_on(*id) || self.faults.iter().all(|hit| hit.rule_id != *id))
             {
                 self.faults.push(RuleHit {
                     rule_id: *id,
@@ -392,6 +413,7 @@ impl Machine for Fake {
             HostEventKind::Reset(_) => {
                 self.pc = 0x20;
                 self.fields = 0;
+                self.faults.clear();
             }
             _ => return Err(ToolError::new("not here")),
         }
@@ -413,6 +435,7 @@ impl Machine for Fake {
     }
     fn load_state(&mut self, state: Vec<u8>) -> Result<()> {
         self.pc = state[0].into();
+        self.faults.clear();
         Ok(())
     }
 }
@@ -579,6 +602,51 @@ fn a_condition_that_cannot_be_evaluated_ends_the_run_once() {
     let run = call(&mut server, "run.step_frames", json!({"frames": 10})).unwrap();
     assert_eq!(run["frames"], 10);
     assert_eq!(run["breakpoint_hit"], Value::Null);
+}
+
+#[test]
+fn a_failed_condition_is_new_again_after_a_reset_or_a_loaded_state() {
+    let mut server = open();
+    call(
+        &mut server,
+        "breakpoint.create",
+        json!({"address": "0x22", "condition": "value == 1"}),
+    )
+    .unwrap();
+    call(&mut server, "state.save", json!({})).unwrap();
+    for restart in [None, Some("session.reset"), Some("state.load")] {
+        if let Some(tool) = restart {
+            call(&mut server, tool, json!({})).unwrap();
+        }
+        let run = call(&mut server, "run.step_frames", json!({"frames": 10})).unwrap();
+        assert_eq!(run["frames"], 1, "after {restart:?}");
+        assert_eq!(run["breakpoint_hit"]["hit"], false, "after {restart:?}");
+    }
+}
+
+#[test]
+fn a_condition_that_keeps_failing_ends_every_run() {
+    let mut server = open();
+    for name in ["one", "two"] {
+        call(
+            &mut server,
+            "breakpoint.create",
+            json!({"address": "0x22", "condition": STAYS_ON, "name": name}),
+        )
+        .unwrap();
+    }
+    for _ in 0..2 {
+        let run = call(&mut server, "run.step_frames", json!({"frames": 10})).unwrap();
+        assert_eq!(run["frames"], 1);
+        let report = &run["breakpoint_hit"];
+        assert_eq!(report["name"], "one");
+        assert!(report["error"].as_str().unwrap().contains("not captured"));
+    }
+    let list = call(&mut server, "breakpoint.list", json!({})).unwrap();
+    for point in list["breakpoints"].as_array().unwrap() {
+        assert_eq!(point["armed"], true);
+        assert!(point["condition_error"].is_string());
+    }
 }
 
 #[test]
