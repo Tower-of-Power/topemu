@@ -182,7 +182,7 @@ fn cdda_publication_after_a_coincident_md_tick_keeps_exact_time() {
     }
 }
 
-/// No-move is consensus G/A; paused/mute follows G (`crates/top-core/src/mcd/cdd.rs` §6).
+/// No-move is consensus G/A; paused/mute follows G (`crates/top-mcd/src/cdd.rs` §6).
 #[test]
 fn track_jump_pauses_without_moving_and_strict_keeps_its_stop() {
     let toc = media(3, |_| [12345, -23456]);
@@ -263,7 +263,7 @@ fn track_jump_keeps_an_open_tray_and_preserves_no_disc_reply_payload() {
     }
 }
 
-/// The latency curve is single-source G (`crates/top-core/src/mcd/cdd.rs` §4.1), shared by MSU-MD.
+/// The latency curve is single-source G (`crates/top-mcd/src/cdd.rs` §4.1), shared by MSU-MD.
 #[test]
 fn seek_latency_vectors_count_report_periods_in_both_directions() {
     let toc = CdMedia::new(
