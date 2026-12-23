@@ -101,7 +101,8 @@
 //! 3. "ADAM I/O Port Address Map" v3.2 (community analysis).
 //! 4. Hardware appendix and overview page of the "`ColecoVision` Coding
 //!    Guide", citing Coleco's programmers' manual. Only those pages were
-//!    used; the rest of that document is off limits to implementers.
+//!    used. The document also holds a firmware listing: evidence to read,
+//!    never to copy.
 
 #![no_std]
 #![forbid(unsafe_code)]

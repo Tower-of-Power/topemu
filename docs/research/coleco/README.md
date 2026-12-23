@@ -16,9 +16,10 @@ emulator source, no vendor source and no firmware listing was used. One
 community PDF that two research helpers searched for its hardware appendix
 (the "ColecoVision Coding Guide", \[CG]) also carries a commented listing of
 the console firmware; a few lines of it reached the helpers' search output.
-Nothing in this note comes from that listing, the author of this note did not
-see it, and the PDF is **not** to be handed to anyone who implements the
-firmware-facing parts. The forum threads cited as \[AA-*] were read only as
+Nothing in this note comes from that listing and the author of this note did
+not see it. Under the project's clean-room rule the document may be read as
+evidence by anyone, implementers included; nothing in it may be copied,
+pasted or transliterated. The forum threads cited as \[AA-*] were read only as
 search-result excerpts (the forum refused automated fetches), so they are
 leads, never more than `single-source`.
 
@@ -383,8 +384,8 @@ Filed as unknown files when the code that depends on them is written (phase
   Processors Data Manual*, November 1982.
 - \[SN] Texas Instruments, *SN76489A* data sheet.
 - \[CG] "ColecoVision Coding Guide", hardware appendix only (extracted from
-  the ADAM Technical Reference Manual). **Contains a firmware listing; see
-  the provenance note.**
+  the ADAM Technical Reference Manual). **Also contains a firmware listing: evidence to read, never
+  to copy; see the provenance note.**
 - \[ADAM-IO] "ADAM I/O Port Address Map" v3.2, adamarchive.org.
 - \[JT] Jay Tilton, ColecoVision controller notes.
   <https://arcarc.xmission.com/Web%20Archives/Deathskull%20(May-2006)/games/tech/cvcont.html>
