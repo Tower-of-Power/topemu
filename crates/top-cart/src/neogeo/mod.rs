@@ -493,12 +493,18 @@ impl Cartridge {
 /// The state is the *effective* bank: a written value that the P size cannot
 /// map has already fallen back to bank 0 (quirk 4), so equal states always
 /// show equal windows.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PWindows {
     bank: u8,
 }
 
 pod_struct!(PWindows { 1 => bank: u8 => 0..8 });
+
+impl Default for PWindows {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl PWindows {
     /// Power-on and slot-switch state: bank 0 (quirk 3).
