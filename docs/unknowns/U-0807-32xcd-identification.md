@@ -1,41 +1,49 @@
 ---
 system: 32xcd
 component: disc target hints
-question: "Which additional designations or hybrid discs make the hardware field ambiguous or incomplete?"
-impact: medium
-impact_note: library classification
-filed_from: "[32X CD composition](../../crates/top-core/src/x32cd/mod.rs) (reference 792, 2026-12-12)"
+question: "Which 32X CD discs carry neither the SEGA 32X designation nor the ID fields of a known release?"
+impact: low
+impact_note: library classification, the player can choose the console
+filed_from: "[32X CD composition](../../crates/top-core/src/x32cd/mod.rs) (reference 792, 2026-12-12), narrowed by issue #2126"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0807 — 32X CD disc target hints
 
 - System — `32xcd`
-- Impact — medium — library classification
-- Source keys and contract — [composition §9](../../crates/top-core/src/x32cd/mod.rs (note 14))
+- Impact — low — library classification
+- Contract and survey — [disc family resolver](../../crates/top-content/src/disc/family.rs), "32X CD discs within the Sega family"
 
 ## Question
 
-Which additional designations or hybrid discs make the hardware field ambiguous or incomplete?
+Which 32X CD discs carry neither the `SEGA 32X` designation nor the ID fields
+of a known release?
 
 ## Why it matters
 
-False negatives hide enhanced software. A false positive can launch the wrong machine.
+A missed disc starts on a Mega CD without the 32X. A false positive starts a
+Mega-CD disc on the wrong machine.
 
-## What the references say
+## What is settled
 
-F pp. 18–21 (`official`) separates disc and hardware identification.
-Observation O in §9 (`single-source`) has a 32X designation and no CD
-peripheral marker. A/ `mia/medium/mega-cd.cpp:38–90`, G
-`cd_hw/cdd.c:610–635` and P `media.c:218–256` recognize discs without
-proving a target (each `single-source`). Coverage beyond O is `unknown`.
+A survey of 60 images on 2026-12-23 covered the six retail 32X CD titles and
+their Mega-CD releases. The designation is not reliable: 6 of the 20 32X CD
+discs say `SEGA GENESIS`. No Mega-CD disc says `SEGA 32X`. The ID block alone
+separates every 32X CD disc in the survey from its Mega-CD release.
+
+## What is still unknown
+
+- Pressings outside the survey: prototypes, regional variants without a
+  public image and later revisions. Wikipedia's list of 32X games dates a
+  Fahrenheit release in Brazil, which was not read.
+- Homebrew. A disc built with a usual CD loader has no 32X mark in the boot
+  area, so it cannot be told from a Mega-CD disc.
 
 ## How it could be settled
 
-For separately authorized samples, compare field classifications by
-hash against documented releases and observed enhanced or fallback boot.
-Include ordinary discs, homebrew, alternate pressings and later discs
-of a set. Record false positives and negatives without sector bytes.
+Read the ID block of each further pressing, compare it with the survey table
+and add an entry only when a field separates it from the Mega-CD release.
 
 ## Current implementation choice
 
-Use the §9 positive hint plus per-game override. Preserve Sega family independently of the hint. This is an M6 specification decision. No new hack.
+The designation first, then the table of known releases. Everything else is a
+Mega-CD disc until the player sets "Disc system" in the game details. No hack.

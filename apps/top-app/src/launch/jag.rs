@@ -194,6 +194,7 @@ fn machine_options(config: &Config, game: &str) -> JagOptions {
             ClockScale::Stock
         },
         idle_loop_skip: option(config, game, "jag_idle_loop_skip") == Some("on"),
+        ..JagOptions::default()
     }
 }
 
@@ -738,6 +739,7 @@ fn staged(config: &Config, staging: Staging) -> Staged {
         svp_cartridge_boot: false,
         family: top_content::Family::Jaguar,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::Jag(Box::new(Start { launch, discs })),
         save_enabled: false,
         bytes: Vec::new(),
@@ -1050,6 +1052,7 @@ impl Args {
             svp_cartridge_boot: false,
             family: top_content::Family::Jaguar,
             disc_targets: Vec::new(),
+            machine_key: None,
             launch: Launch::Jag(Box::new(Start {
                 launch: JagLaunch {
                     firmware,
@@ -1323,7 +1326,8 @@ mod tests {
             JagOptions {
                 cd_speed: CdSpeed::X2,
                 clock_scale: ClockScale::FiveFour,
-                idle_loop_skip: true
+                idle_loop_skip: true,
+                ..JagOptions::default()
             },
         );
         for pair in [

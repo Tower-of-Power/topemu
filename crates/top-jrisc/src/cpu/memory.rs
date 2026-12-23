@@ -26,7 +26,7 @@ impl Cpu {
 
     /// Board devices on the core's own local bus: the blitter for the GPU,
     /// Jerry's audio registers and the wave ROM for the DSP.
-    fn local_device(&self, address: u32) -> bool {
+    pub(super) fn local_device(&self, address: u32) -> bool {
         match self.variant() {
             Variant::Gpu => matches!(address, 0xf0_2200..=0xf0_229f),
             Variant::Dsp => matches!(address, 0xf1_a124..=0xf1_afff | 0xf1_d000..=0xf1_dfff),
@@ -251,12 +251,15 @@ impl Cpu {
         request
     }
 
-    fn start_gateway(&mut self) -> Option<Gateway> {
+    fn start_gateway<const DRAIN: bool>(&mut self) -> Option<Gateway> {
         let operand = self.st.external[0].filter(|m| m.ready <= self.now() && !m.late_read);
         let request = if let Some(m) = operand {
             self.st.external = [self.st.external[1], None];
             self.request(m.address, m.kind, m.width, m.data)
         } else {
+            if DRAIN && !self.owes_instruction_word() {
+                return None;
+            }
             let address = self.fetch_address().filter(|a| !self.own_sram(*a))?;
             self.request(address & !3, Kind::Fetch, Width::Long, 0)
         };
@@ -292,7 +295,7 @@ impl Cpu {
         clippy::cast_possible_truncation,
         reason = "SRAM is addressed in 32-bit rows"
     )]
-    fn service_local(&mut self, memory: Memory) -> u64 {
+    pub(super) fn service_local(&mut self, memory: Memory) -> u64 {
         let address = memory.address;
         if memory.kind == Kind::Read {
             let high = u64::from(self.read_local(address).unwrap_or(0));
@@ -354,14 +357,18 @@ impl Cpu {
         clippy::cast_possible_truncation,
         reason = "paired instruction data occupies the low 32 bits"
     )]
-    pub(super) fn advance_memory<const DEBUG: bool>(
+    pub(super) fn advance_memory<const DEBUG: bool, const DRAIN: bool>(
         &mut self,
         bus: &mut impl Bus,
         host_busy: bool,
         tick: &mut Tick,
         debug: Option<&mut DebugTick>,
     ) -> bool {
-        let gateway = self.st.gateway.take().or_else(|| self.start_gateway());
+        let gateway = self
+            .st
+            .gateway
+            .take()
+            .or_else(|| self.start_gateway::<DRAIN>());
         if let Some(mut gateway) = gateway {
             gateway.response = gateway
                 .response

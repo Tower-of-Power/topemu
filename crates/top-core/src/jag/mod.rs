@@ -315,6 +315,7 @@ mod nvm;
 mod occupancy;
 mod op;
 mod options;
+mod play;
 mod save;
 mod sideload;
 mod state;
@@ -325,7 +326,10 @@ pub use firmware::{Board, BootError, Console, Expansion, Firmware, Profile, Role
 pub use machine::{EPOCH as BEHAVIOUR_EPOCH, Jag, JagBootError, JagMachine};
 pub use nvm::MemoryTrack;
 pub use occupancy::{BUS_MASTERS, BusOccupancy, MasterOccupancy};
-pub use options::{CdSpeed, ClockScale, JagOptions};
+pub use options::{CdSpeed, ClockScale, ExecutionProfile, JagOptions};
+pub use play::PLAY_BEHAVIOUR_EPOCH;
+#[cfg(feature = "jag-play-stats")]
+pub use play::blitter_stats::{BlitterFallbackCount, BlitterFallbackStats};
 pub use ports::{Controller, Pad};
 pub use save::{SaveImage, SaveKind};
 pub use sideload::{Executable, ExecutableFormat, MAX_EXECUTABLE_LEN, Sideload, SideloadError};

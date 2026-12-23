@@ -421,6 +421,7 @@ pub(super) fn stage(
         svp_cartridge_boot: false,
         family: resolution.family,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::A5200(Box::new(start)),
         // No cartridge of this console keeps a save.
         save_enabled: false,

@@ -28,7 +28,7 @@ fn cartridge_board(
     bytes: &[u8],
 ) {
     if matches!(family, Family::MegaDrive | Family::S32x) {
-        let settings = settings(config, key);
+        let settings = crate::cartridge_settings(config, key, family, bytes);
         page.choices = BOARD_CHOICES
             .iter()
             .map(|choice| (choice.key.to_owned(), choice.label.to_owned()))
@@ -832,8 +832,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         options.insert(other.to_owned(), value.to_owned());
     }
 
+    /// The game whose settings are open, if it is a Mega Drive family one.
+    pub(super) fn shown_console(&self) -> Option<&launch::GameConsole> {
+        self.consoles.get(self.settings_window.game()?)
+    }
+
     #[allow(clippy::too_many_lines)] // Keep each settings change with its persistence and runtime effects.
-    pub(super) fn apply(&mut self, change: SettingsChange) -> io::Result<()> {
+    pub(super) fn apply(&mut self, mut change: SettingsChange) -> io::Result<()> {
+        if MACHINE_KEYS.contains(&change.key.as_str())
+            && let Some(console) = change.game.as_ref().and_then(|key| self.consoles.get(key))
+            && let Some(machine) = &console.machine_key
+        {
+            change.game = Some(machine.clone());
+        }
         self.diagnostic(format_args!(
             "Setting changed for {}: {} = {:?} ({:?})",
             if change.game.is_some() {
@@ -857,7 +868,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Ok(());
         }
         let cd_region_changed =
-            change.game.is_none() && matches!(change.key.as_str(), "md_region" | "md_board");
+            change.game.is_none() && MACHINE_KEYS.contains(&change.key.as_str());
         if let Some(game) = &mut self.game
             && let Some(hosted) = &mut game.hosted
             && change.game.as_deref() == Some(game.key.as_str())
@@ -1235,10 +1246,40 @@ fn cartridge_launch_options(
     settings(config, key)
         .schema()
         .iter()
-        .filter(|option| option.key == "md_region")
+        .filter(|option| option.key == top_session::MD_REGION_KEY)
         .cloned()
         .chain(top_session::PbcLaunch::options())
         .collect()
+}
+
+/// The choices that decide which machine a Mega CD disc runs on. The game's
+/// key follows that machine, so they are kept under the disc's own key.
+pub(super) const MACHINE_KEYS: [&str; 2] = [top_session::MD_REGION_KEY, top_session::MD_BOARD_KEY];
+
+type GameOptions = std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>;
+
+/// Per-game options as the settings window reads them, by the game's key.
+pub(super) fn per_game_options<'a>(
+    options: &'a GameOptions,
+    console: Option<&launch::GameConsole>,
+) -> std::borrow::Cow<'a, GameOptions> {
+    let Some((key, machine)) =
+        console.and_then(|console| Some((&console.key, console.machine_key.as_ref()?)))
+    else {
+        return std::borrow::Cow::Borrowed(options);
+    };
+    let mut shown = options.clone();
+    let row = shown.entry(key.clone()).or_default();
+    for name in MACHINE_KEYS {
+        match options.get(machine).and_then(|kept| kept.get(name)) {
+            Some(value) => row.insert(name.into(), value.clone()),
+            None => row.remove(name),
+        };
+    }
+    if row.is_empty() {
+        shown.remove(key);
+    }
+    std::borrow::Cow::Owned(shown)
 }
 
 pub(super) fn running_system(game: &Running) -> System {
@@ -1271,6 +1312,21 @@ pub(super) fn running_system(game: &Running) -> System {
     }
 }
 
+/// The system the library lists this file under because it ran there.
+/// `None` when no file started or a hosted core, which names no system, ran it.
+pub(super) fn listed_system(game: &Running) -> Option<System> {
+    if game.hosted.is_some() || game.no_disc {
+        None
+    } else if crate::library::disc_scan_path(&game.source.path) {
+        Some(running_system(game))
+    } else if game.is_pbc() {
+        Some(System::MasterSystem)
+    } else {
+        // A cartridge paired with a disc is still that cartridge.
+        Some(shading::system_for_family(game.family))
+    }
+}
+
 pub(super) fn open_settings(
     settings: &mut SettingsWindow,
     output: &top_ui::shell::ShellOutput,
@@ -1291,11 +1347,11 @@ pub(super) fn open_settings(
         return;
     }
     if output.commands.contains(&ShellCommand::OpenControls) {
-        // All Games and Unidentified have no Controls tab of their own: open
-        // Mega Drive's, as the BIOS shortcut below does (UX-A7 #1222 nit 3).
+        // All Games has no Controls tab of its own: open Mega Drive's, as
+        // the BIOS shortcut below does (UX-A7 #1222 nit 3).
         let system = game.map_or_else(
             || {
-                if matches!(library_system, System::All | System::Unidentified) {
+                if library_system == System::All {
                     System::MegaDrive
                 } else {
                     library_system
@@ -1307,7 +1363,7 @@ pub(super) fn open_settings(
     } else if output.commands.contains(&ShellCommand::OpenBios) {
         let system = game.map_or_else(
             || {
-                if matches!(library_system, System::All | System::Unidentified) {
+                if library_system == System::All {
                     System::MegaDrive
                 } else {
                     library_system

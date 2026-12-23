@@ -414,6 +414,8 @@
 //!      - `UnsupportedBoard { mapper, submapper }` / `UnsupportedUnifBoard(String)`
 //!      - `UnsupportedSubmapper { mapper, submapper }` (explicitly refuses
 //!        unknown/unqualified submappers rather than guessing)
+//!      - The text of the two refusals above names the board family when the
+//!        header census knows it (`loader/families.rs`, `#2131`).
 //!      - `UnsupportedPeripheral(code)` (warning or refusal per host policy)
 //!      - `InvalidImage` (truncated, zero PRG, invalid shift `15`, bad UNIF chunk)
 //!      - `Foreign::OtherSystem` (preserved for any non-NES / unvalidated input)

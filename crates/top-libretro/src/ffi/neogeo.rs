@@ -609,14 +609,10 @@ fn load_firmware(
         },
     )
     .map_err(|diag| format_firmware_diagnostic(&diag))?;
-    let firmware = Firmware::new(
-        board,
-        Box::from(resolved.firmware.bios()),
-        resolved.firmware.sm1().map(Box::from),
-        resolved.firmware.sfix().map(Box::from),
-        Box::from(resolved.firmware.l0()),
-    )
-    .map_err(|error| format!("Invalid Neo Geo firmware set: {error:?}"))?;
+    let firmware = resolved
+        .firmware
+        .to_core(board)
+        .map_err(|error| format!("Invalid Neo Geo firmware set: {error}"))?;
     let bios_sha256: [u8; 32] = Sha256::digest(resolved.firmware.bios()).into();
     Ok((firmware, resolved.bios, bios_sha256))
 }

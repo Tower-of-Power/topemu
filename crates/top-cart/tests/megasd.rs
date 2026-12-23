@@ -601,3 +601,17 @@ fn sector_ranges_are_corrected_against_the_track_list() {
         tick += 100;
     }
 }
+
+#[test]
+fn rom_runs_leave_the_megasd_board_to_the_general_path() {
+    let c = Cartridge::new(
+        Image::load(&[0x5a; 0x400], Format::Raw).unwrap(),
+        Board {
+            megasd: Some(config()),
+            ..Board::linear(160_000)
+        },
+        *b"test",
+    )
+    .unwrap();
+    assert_eq!(c.rom_run(0x100, 16), None);
+}

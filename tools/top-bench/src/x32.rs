@@ -2,7 +2,7 @@
 //! Native 32X benchmark. stdout is exclusively the md-profile READY/DONE protocol.
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
-use std::{env, fs, hint::black_box, io, num::NonZeroU64, time::Instant};
+use std::{collections::BTreeMap, env, fs, hint::black_box, io, num::NonZeroU64, time::Instant};
 use top_host_api::{
     AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, PcmBatch, RunControl,
     RunOutcome, VideoOut,
@@ -31,7 +31,20 @@ fn verified(path: &std::path::Path, hash: &str) -> Vec<u8> {
     assert_eq!(sha(&bytes), hash, "wrong decoded corpus identity");
     bytes
 }
+/// Edges of a recorded pad movie: one `FIELD MASK` pair per line.
+fn movie() -> Option<BTreeMap<u32, u16>> {
+    let text = fs::read_to_string(env::var_os("TOP_X32_MOVIE")?).expect("movie unavailable");
+    Some(
+        text.lines()
+            .map(|line| {
+                let (field, mask) = line.split_once(' ').expect("FIELD MASK");
+                (field.parse().unwrap(), mask.trim().parse().unwrap())
+            })
+            .collect(),
+    )
+}
 fn load(row: &str) -> (Session, Value) {
+    let corpus_hash = env::var("TOP_X32_CART").unwrap_or_default();
     let (cart, firmware) = if row == "synthetic" {
         (fixture::cartridge(), fixture::firmware())
     } else {
@@ -42,6 +55,7 @@ fn load(row: &str) -> (Session, Value) {
             "star-wars" => "f4ffaaf1d8330ea971643021be3f3203e1ea065d",
             "chaotix" => "0c2fff7bc79ed26507c08ac47464c3af19f7ced7",
             "brutal" => "40aa2c787f37772cdbd7280b8be06b15421fabae",
+            "corpus" => corpus_hash.as_str(),
             _ => panic!("unknown 32X row"),
         };
         let root = std::path::PathBuf::from(
@@ -85,7 +99,17 @@ fn load(row: &str) -> (Session, Value) {
             );
         }
     }
-    let session = MdSettings::default()
+    let mut settings = MdSettings::default();
+    if env::var_os("TOP_X32_FAST_ROM").is_some() {
+        settings.add_s32x_hacks();
+        settings
+            .select(top_host_api::X32_FAST_CARTRIDGE_ROM_KEY, "on")
+            .unwrap();
+    }
+    if env::var_os("TOP_X32_PAD6").is_some() {
+        settings.select("md_pad_1", "6").unwrap();
+    }
+    let session = settings
         .load_s32x_profile::<PEER>(
             &cart,
             top_core::cartridge::Format::Raw,
@@ -177,7 +201,16 @@ fn native_media(s: &mut Session) -> String {
     )
 }
 
-fn input(s: &mut Session, index: u32) {
+fn input(s: &mut Session, row: &str, movie: Option<&BTreeMap<u32, u16>>, index: u32) {
+    if let Some(movie) = movie {
+        if let Some(&buttons) = movie.get(&index) {
+            s.sample_pad(0, buttons).unwrap();
+        }
+        return;
+    }
+    if matches!(row, "brutal" | "virtua-racing" | "corpus") {
+        return;
+    }
     let buttons = match index {
         600 => Some(8),
         602 | 662 | 692 => Some(0),
@@ -269,6 +302,7 @@ fn run() {
     let counted = env::var_os("TOP_X32_COUNTERS").is_some();
     let digest = env::var_os("TOP_X32_NO_DIGEST").is_none();
     let exact = env::var_os("TOP_X32_EXACT").is_some();
+    let movie = movie();
     let cold = Instant::now();
     let (mut session, identities) = load(row);
     let cold_ns = cold.elapsed().as_nanos();
@@ -278,16 +312,14 @@ fn run() {
         });
     session.benchmark_configure(false, true, exact);
     for i in 0..warmup {
-        if !matches!(row.as_str(), "brutal" | "virtua-racing") {
-            input(&mut session, i);
-        }
+        input(&mut session, row, movie.as_ref(), i);
         // VR switches display geometry during startup. The measured
         // window still requires complete native fields.
         field_control(
             &mut session,
             &mut Sink::default(),
             CONTROL,
-            row != "virtua-racing",
+            !matches!(row.as_str(), "virtua-racing" | "corpus"),
         );
     }
     session.benchmark_configure(counted, digest, exact);
@@ -304,14 +336,26 @@ fn run() {
     let mut pixels = 0;
     let mut hashes = Vec::new();
     let mut media = Vec::new();
+    let mut per_field = env::var_os("TOP_X32_PER_FIELD").map(|_| {
+        let mut counter = perf_event::Builder::new().observe_self().build().unwrap();
+        counter.enable().unwrap();
+        (counter, Vec::new())
+    });
     println!("READY {}", std::process::id());
     handshake();
     let timer = Instant::now();
     for i in 0..fields {
-        if !matches!(row.as_str(), "brutal" | "virtua-racing") {
-            input(&mut session, warmup + i);
+        input(&mut session, row, movie.as_ref(), warmup + i);
+        let before = per_field
+            .as_mut()
+            .map(|(counter, _)| (counter.read().unwrap(), session.benchmark_retirements()));
+        pixels += field_control(&mut session, &mut audio, CONTROL, row != "corpus");
+        if let Some((counter, rows)) = &mut per_field {
+            let (count, [master, slave]) = before.unwrap();
+            let count = counter.read().unwrap() - count;
+            let after = session.benchmark_retirements();
+            rows.push([count, after[0] - master, after[1] - slave]);
         }
-        pixels += field(&mut session, &mut audio);
         if validate {
             hashes.push(format!("{:016x}", session.state_hash().unwrap()));
             media.push(native_media(&mut session));
@@ -384,7 +428,7 @@ fn run() {
         "ticks":session.cut().edge-start,"pcm_frames":audio.frames,"pixels":pixels,"retirements":retirements,
         "wall":wall,"fields_per_second":f64::from(fields)/wall,"cold_setup_ns":cold_ns,
         "debugger_attach_ns":attach_ns,"debugger_detach_ns":detach_ns,
-        "digest":digest,"counted":counted,"exact":exact,"field_hashes":hashes,"native_media":media,
+        "digest":digest,"per_field":per_field.map(|(_, rows)| rows),"counted":counted,"exact":exact,"field_hashes":hashes,"native_media":media,
         "pcm_sha1":audio.hash.map(|h|format!("{:x}",h.finalize())),"final_hash":format!("{:016x}",session.state_hash().unwrap()),"structural":counts});
     if env::var_os("TOP_X32_PROFILE").is_some() {
         session.load_slot(&anchor).unwrap();
@@ -394,9 +438,7 @@ fn run() {
             |hooks| {
                 session.benchmark_profile(Some(hooks.with_inclusive_regions()));
                 for i in 0..fields {
-                    if !matches!(row.as_str(), "brutal" | "virtua-racing") {
-                        input(&mut session, warmup + i);
-                    }
+                    input(&mut session, row, movie.as_ref(), warmup + i);
                     field(&mut session, &mut Sink::default());
                 }
                 session.benchmark_profile(None);

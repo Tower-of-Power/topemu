@@ -33,7 +33,7 @@ const CTRL: u32 = Variant::Dsp.control_base() + 0x14;
 
 pub(super) struct Jerry {
     pub chip: Peripherals,
-    pub dsp: Cpu,
+    pub dsp: alloc::boxed::Box<Cpu>,
     pub ram: MemBlock,
     pub audio: StereoBox,
     control: Option<(u16, u16)>,
@@ -46,7 +46,7 @@ impl Jerry {
     pub fn new() -> Self {
         Self {
             chip: Peripherals::default(),
-            dsp: Cpu::new(Variant::Dsp),
+            dsp: alloc::boxed::Box::new(Cpu::new(Variant::Dsp)),
             ram: MemBlock::new(DSP_RAM, MemClass::Volatile, RAM_LEN),
             audio: StereoBox::default(),
             control: None,
@@ -56,7 +56,7 @@ impl Jerry {
 
     pub fn reset(&mut self, at: u64) {
         self.chip = Peripherals::default();
-        self.dsp = Cpu::new(Variant::Dsp);
+        *self.dsp = Cpu::new(Variant::Dsp);
         let written = self.ram.write(0, &[0; RAM_LEN]);
         debug_assert!(written);
         self.audio.advance(at);
@@ -71,7 +71,7 @@ impl Jerry {
             *dst = u32::from_be_bytes([src[0], src[1], src[2], src[3]]);
         }
         self.chip = chip;
-        self.dsp =
+        *self.dsp =
             Cpu::from_state(&State::with_sram(*dsp, words)).expect("validated DSP continuation");
         self.audio = audio;
         self.host_busy = false;
@@ -117,6 +117,7 @@ impl Jerry {
         write: bool,
         at: u64,
         system: u64,
+        source: Option<&mut Cpu>,
     ) -> Option<u64> {
         let addr = beat.addr;
         let (data, lanes) = beat.word();
@@ -124,15 +125,19 @@ impl Jerry {
             if owner != DSP {
                 self.host_busy = true;
             }
+            let dsp = source
+                .filter(|core| core.variant() == Variant::Dsp)
+                .unwrap_or(&mut self.dsp);
             if write {
                 if beat.len == 2 && lanes == u16::MAX {
-                    self.dsp.host_write_word(addr, data);
-                    self.sync_word(addr);
+                    dsp.host_write_word(addr, data);
+                    if let Some(word) = dsp.read_local(addr) {
+                        Self::mirror_word(&mut self.ram, addr, word);
+                    }
                 }
                 return None;
             }
-            return self
-                .dsp
+            return dsp
                 .host_read_word(addr & !1)
                 .map(|word| beat.select_word(word));
         }
@@ -152,17 +157,52 @@ impl Jerry {
     }
 
     fn sync_word(&mut self, addr: u32) {
+        if let Some(word) = self.dsp.read_local(addr) {
+            Self::mirror_word(&mut self.ram, addr, word);
+        }
+    }
+
+    pub fn mirror_word(ram: &mut MemBlock, addr: u32, word: u32) {
         if (RAM_BASE..=RAM_END).contains(&addr) {
-            if let Some(word) = self.dsp.read_local(addr) {
-                let index = ((addr - RAM_BASE) & !3) as usize;
-                let written = self.ram.write(index, &word.to_be_bytes());
-                debug_assert!(written);
-            }
+            let index = ((addr - RAM_BASE) & !3) as usize;
+            let written = ram.write(index, &word.to_be_bytes());
+            debug_assert!(written);
+        }
+    }
+
+    pub fn mark_host_busy(&mut self) {
+        self.host_busy = true;
+    }
+
+    pub fn take_host_busy(&mut self) -> bool {
+        core::mem::take(&mut self.host_busy)
+    }
+
+    pub fn local(
+        chip: &mut Peripherals,
+        wave: &Image,
+        beat: Beat,
+        write: bool,
+        at: u64,
+        system: u64,
+    ) -> Option<u64> {
+        if beat.addr >= WAVE_BASE {
+            return (!write).then(|| read_image(Some(wave), beat, WAVE_BASE));
+        }
+        let [_, _, high, low] = beat.addr.to_be_bytes();
+        let offset = u16::from_be_bytes([high, low]);
+        if write {
+            let (data, lanes) = beat.word();
+            chip.write(offset, data, lanes, at, system);
+            None
+        } else {
+            chip.read(offset, at, system)
+                .map(|word| beat.select_word(word))
         }
     }
 
     /// Return whether a local register write could have changed a deadline.
-    pub fn tick<D: Capture>(
+    pub fn tick<D: Capture, const DRAIN: bool>(
         &mut self,
         at: u64,
         bus: &mut Arbiter,
@@ -176,20 +216,8 @@ impl Jerry {
             bus,
             at,
             device: |beat: Beat, write: bool| {
-                if beat.addr >= WAVE_BASE {
-                    return (!write).then(|| read_image(Some(wave), beat, WAVE_BASE));
-                }
-                let [_, _, high, low] = beat.addr.to_be_bytes();
-                let offset = u16::from_be_bytes([high, low]);
-                if write {
-                    let (data, lanes) = beat.word();
-                    chip.write(offset, data, lanes, at, system);
-                    wrote_register = true;
-                    None
-                } else {
-                    chip.read(offset, at, system)
-                        .map(|word| beat.select_word(word))
-                }
+                wrote_register |= write && beat.addr < WAVE_BASE;
+                Self::local(chip, wave, beat, write, at, system)
             },
         };
         let busy = core::mem::take(&mut self.host_busy);
@@ -199,6 +227,8 @@ impl Jerry {
                 .tick_debug_faults(&mut port, busy, debug.faults_enabled());
             observe_risc(debug, Variant::Dsp, tick, trace);
             tick
+        } else if DRAIN {
+            self.dsp.drain_play(&mut port, busy)
         } else {
             self.dsp.tick(&mut port, busy)
         };
