@@ -435,6 +435,7 @@ impl MobileAdapter {
     /// The open connection with this number.
     fn connection(&self, number: u8) -> Option<Connection> {
         self.connections
+            .as_slice()
             .get(usize::from(number))
             .copied()
             .filter(|&kind| self.logged_in && kind != Connection::Free)
