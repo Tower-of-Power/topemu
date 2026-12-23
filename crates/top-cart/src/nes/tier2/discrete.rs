@@ -160,6 +160,8 @@ impl Tier2Board {
             72 => (if upper { len / prg16 - 1 } else { bank }, prg16),
             86 => (bank, 32 * KIB),
             92 => (if upper { bank } else { 0 }, prg16),
+            36 | 132 | 136 => (bank, 32 * KIB),
+            172 | 173 => (0, 32 * KIB),
             13 => (0, 32 * KIB),
             89 => (if upper { len / prg16 - 1 } else { bank }, prg16),
             97 => (if upper { bank } else { len / prg16 - 1 }, prg16),
