@@ -100,18 +100,14 @@ and select **Start detectors**, then run or step. Each rule keeps one finding
 with a count and its worst measurement. **Copy prompt** includes the spec
 statement.
 
-### NES, SNES, 3DO and Neo Geo Pocket guest-fault detectors
+### NES, SNES and 3DO guest-fault detectors
 
-On the NES, Famicom, SNES, 3DO and Neo Geo Pocket, opening **Guest faults** starts the detectors,
+On the NES, Famicom, SNES and 3DO, opening **Guest faults** starts the detectors,
 and leaving the page or closing the debugger stops them and drops the findings.
 There is no start button. They are off in a new session, because observing every
 access slows the game down. The uninitialised-memory rule of the NES and SNES
 needs the detectors to run from power-on, so it stays off when the page opens
 later; the page says so.
-
-The Neo Geo Pocket has one rule: the watchdog ran out because the program did not
-restart it in time. It needs a console BIOS, because the detector recognises the
-watchdog by the handlers that the BIOS names.
 
 ## Connect a local debugger
 
