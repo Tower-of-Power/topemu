@@ -32,6 +32,39 @@
 //! | [`SlotHooks::bars_boot_rom`] | slot | merge | The boot ROM cannot use the linear cartridge path |
 //! | [`SlotHooks::floats_expansion`] | slot | merge | The slot holds the expansion window undriven |
 //! | [`SlotHooks::contend`] | slot | merge | The slot drives the bus together with the expansion unit |
+//!
+//! # The combined console, hook by hook
+//!
+//! The 32X with a Mega CD had its own wrapper before this module. This is the
+//! comparison of that wrapper with the merge, made by reading both. "Same"
+//! means the same terms in the same order after the constants of the pair
+//! are put in: `ACTIVE` and `PRESENT` are true, both edges carry one `PLAY`,
+//! and the PAC never meets a 32X. The number is the item of ADR-0041,
+//! section 2.3.
+//!
+//! | Hook | Combined wrapper | Merge |
+//! |---|---|---|
+//! | Console hooks | Forwarded to the chip block | Same |
+//! | `irq_sources`, `observe_open_main`, `observe_sound_denial` | Defaults of the trait | Same |
+//! | `sample`, `route` with a flash cartridge that does not boot (1) | The CD window floats | `floats_expansion` |
+//! | `sample` with a bootable flash cartridge, ADEN and RV (2) | AND with the CD answer | `contend` |
+//! | RAM cartridge in the CD boot window, `system_reset_level` (3) | SH-2 side caught up before the change | `AdapterEdge::catch_up`, selected by the slot content |
+//! | `HAS_CD_WORD_RAM` (4) | `PLAY && !PRO` | `RAW_STROBES` switches it off |
+//! | `play_rom`, `linear_rom`, `inline_cart` (5) | Inserted cartridge, else the CD BIOS, and none with a flash cartridge | `supplies_rom` and `RAW_STROBES` |
+//! | `local_decode`, `play_closed_cycle` (5) | None with a flash cartridge or outside Play | Same |
+//! | `route` (6) | Flash cartridge, its boot half, then one select for both edges; a CD select floats with an inserted cartridge | `claim_route`, then the select, then `bars_boot_rom` |
+//! | `crossing_route`, `crossing_posted`, `post_adapter_at` (7) | CD first, only on a floating route | `ACTIVE` in `expansion_selects` |
+//! | `sample` (8) | Float, CD crossing, BIOS, flash cartridge, RAM cartridge, 32X | Same |
+//! | `apply` (8) | Flash cartridge, CD crossing, BIOS, RAM cartridge, 32X | Same |
+//! | `advance` (9) | PWM staged late | The tail is settled only without an expansion unit |
+//! | `response`, `next_change`, `semantic_deadline`, `change` (10) | 32X side only | The slot's term; the CD side has never had one of its own |
+//! | `DEFER_TAIL` (10) | Not set | Off with an expansion unit |
+//! | `adapter_effect` (11) | Real slot content | `AdapterEdge::held` |
+//! | `md_wait` (12) | Always asks the window, which acts only in Play | Same |
+//! | `play_dma_request` (12) | `PLAY` guard | The split of the expansion edge |
+//! | `play_word_ram_ready` (12) | No guard of its own | The CD edge guards it with `PLAY`. It is only asked under `HAS_CD_WORD_RAM`, which already needs `PLAY` |
+//! | `post_adapter` (12) | Default of the trait | The slot's post. The scheduler calls only `post_adapter_at` |
+//! | `advance_tail` (12) | Default: `advance` | Same |
 use super::{
     MdExt,
     board::HostInput,
