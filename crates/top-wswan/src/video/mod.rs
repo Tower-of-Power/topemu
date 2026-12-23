@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Video generator: register file, cell and sprite formats, tile decode,
-//! palette rules and windows. The dot renderer comes with ticket VID1 and
-//! later; nothing here draws. Citation numbers refer to the crate header.
+//! palette rules and windows. `line` composes a whole line at once; the dot
+//! renderer comes with ticket VID1 and later. Citation numbers refer to the
+//! crate header.
 
 pub mod line;
 pub mod regs;

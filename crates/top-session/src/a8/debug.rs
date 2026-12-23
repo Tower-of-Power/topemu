@@ -28,7 +28,7 @@
 //! armed, because ANTIC's raster runs freely. A System Reset during such a step
 //! restarts the raster, and the step still ends at its tick.
 //!
-//! The memory views and the PIA are in the `memory` module, and edits in
+//! The GTIA and POKEY inspectors are in the `chips` module. The memory views and the PIA are in the `memory` module, and edits in
 //! `mutation`.
 //!
 //! Interrupt selectors are not offered: the board reports an NMI and an `/IRQ`
@@ -45,10 +45,10 @@ use top_core::{
 };
 use top_host_api::{
     A8ProbeExt, AddressSpace, BeamPosition, BeamTarget, DebugCpu, DebugError, FreezeEntry,
-    LastWriter, ListingLine, Location, MemorySearchPage, MemorySearchRefinement,
-    MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, MutationOrigin, Probe,
-    Register, RegisterPoke, Rule, RuleHit, RuleId, RuleOptions, RuleSelector, RuleStatus,
-    RuleTrigger, SourceId, StepUnit, TranscriptView,
+    GtiaRenderFrame, GtiaRenderOptions, GtiaView, LastWriter, ListingLine, Location,
+    MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision,
+    MemorySearchSummary, MutationOrigin, PokeyView, Probe, Register, RegisterPoke, Rule, RuleHit,
+    RuleId, RuleOptions, RuleSelector, RuleStatus, RuleTrigger, SourceId, StepUnit, TranscriptView,
 };
 use top_probe::{
     expression::{
@@ -140,7 +140,7 @@ impl A8Session {
         Ok(())
     }
 
-    fn debugger(&mut self) -> &mut Inspect<A8Observer> {
+    pub(super) fn debugger(&mut self) -> &mut Inspect<A8Observer> {
         self.staging
             .inspect
             .get_or_insert_with(|| Inspect::trace(A8Observer::default(), TableKind::Exact))
@@ -572,6 +572,34 @@ impl Probe for A8Session {
             return None;
         }
         mos6502::decode(u16::try_from(pc).ok()?, bytes).map(|row| row.marked_text())
+    }
+
+    fn gtia_supported(&self) -> bool {
+        true
+    }
+
+    fn gtia_view(&self) -> Result<GtiaView, DebugError> {
+        self.gtia_snapshot()
+    }
+
+    fn gtia_render(&self) -> Option<GtiaRenderOptions> {
+        Some(self.render_options())
+    }
+
+    fn set_gtia_render(&mut self, options: GtiaRenderOptions) -> Result<(), DebugError> {
+        self.set_render_options(options)
+    }
+
+    fn gtia_render_frame(&self) -> Result<GtiaRenderFrame, DebugError> {
+        self.render_frame()
+    }
+
+    fn pokey_supported(&self) -> bool {
+        true
+    }
+
+    fn pokey_view(&self) -> Result<PokeyView, DebugError> {
+        self.pokey_snapshot()
     }
 
     fn field(&self) -> Option<top_host_api::Field<'_>> {

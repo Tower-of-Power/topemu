@@ -2,7 +2,9 @@
 //! RAM watch: physical addresses and the values they hold now.
 //!
 //! A row names a storage, a byte offset and a format. Its value is read with
-//! [`Probe::peek`], which has no side effect, each time the panel is drawn. A
+//! [`Probe::peek`], which has no side effect, each time the panel is drawn. The
+//! application draws from a captured view, so [`WatchList::bytes`] tells the
+//! next capture what to read, and a new row has its value one capture later. A
 //! row also shows the value it held before its last change. A freeze goes
 //! through the debugger's freeze table, like one from a search result, and a
 //! new value through the debugger's memory edits.
@@ -250,6 +252,14 @@ impl WatchList {
             entry: String::new(),
         });
         true
+    }
+
+    /// The storage, address and length of every row.
+    pub(super) fn bytes(&self) -> Vec<(AddressSpace, u64, usize)> {
+        self.rows
+            .iter()
+            .map(|row| (row.space, row.address, row.format.width.bytes()))
+            .collect()
     }
 
     /// Read every row where the machine stands.

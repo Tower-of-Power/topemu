@@ -7,12 +7,13 @@
 //! shifts, compares, condition register logic, branches, traps, system
 //! call and `rfi`, register moves, byte / halfword / word loads and stores
 //! with their update, indexed and byte-reversed forms, `lmw` / `stmw`,
-//! `lwarx` / `stwcx.`, the TLB instructions and `dcbz`.
+//! the string instructions, `lwarx` / `stwcx.`, the TLB instructions and
+//! `dcbz`.
 //!
 //! Not implemented, reported as [`Step::Unimplemented`] with the state
 //! untouched: every floating-point instruction (it needs the shared
-//! soft-float library, KERNEL-GAP K1), the string instructions, `eciwx` /
-//! `ecowx` and `tlbia` (U-5004). Not modelled: instruction timing (the
+//! soft-float library, KERNEL-GAP K1), `eciwx` / `ecowx` and `tlbia`
+//! (U-5004). Not modelled: instruction timing (the
 //! executor counts instructions only), the caches (the cache instructions
 //! other than `dcbz` do nothing), little-endian mode, trace exceptions and
 //! the instruction address breakpoint.
@@ -28,6 +29,12 @@
 //!    second is U-5010.
 //! 3. `rfi` restores the `MSR` bits listed in `reg::msr::SAVED` and clears
 //!    `TGPR` and `POW`. Whether it restores other bits is U-5007.
+//! 4. The string instructions move one byte at a time, so an exception
+//!    part of the way through leaves the registers or the memory already
+//!    moved changed; the architecture allows this and the instruction is
+//!    restarted from its beginning \[2] ch. 8. A load string whose range
+//!    of registers includes `rA` or `rB` is an invalid form; this executor
+//!    performs it as written (U-5006).
 
 use top_state::Pod;
 
@@ -324,6 +331,18 @@ impl Cpu {
     /// `rA` as a base register: zero when the field is 0.
     const fn base(&self, i: Insn) -> u32 {
         if i.a() == 0 { 0 } else { self.reg.gpr[i.a()] }
+    }
+
+    /// First address and byte count of a string instruction: `NB` (0 means
+    /// 32) for the immediate forms, `XER` bits 25-31 for the indexed forms.
+    fn string_operands(&self, i: Insn, immediate: bool) -> (u32, u32) {
+        if immediate {
+            let count = if i.b() == 0 { 32 } else { i.b() as u32 };
+            (self.base(i), count)
+        } else {
+            let ea = self.base(i).wrapping_add(self.reg.gpr[i.b()]);
+            (ea, self.reg.xer & xer::COUNT)
+        }
     }
 
     fn privileged(&self) -> Result<(), Exception> {
@@ -991,8 +1010,48 @@ impl Cpu {
                 return Ok(Flow::Unimplemented);
             }
 
+            // String instructions (note 4). Bytes fill each register from
+            // its most significant end; the unused end of the last
+            // register loaded is zero.
+            O::Lswi | O::Lswx => {
+                let (mut ea, mut count) = self.string_operands(i, op == O::Lswi);
+                let mut register = i.d();
+                let mut shift = 24;
+                let mut word = 0;
+                while count > 0 {
+                    word |= self.load(bus, ea, Size::Byte)? << shift;
+                    self.reg.gpr[register] = word;
+                    if shift == 0 {
+                        shift = 24;
+                        word = 0;
+                        register = (register + 1) & 31;
+                    } else {
+                        shift -= 8;
+                    }
+                    ea = ea.wrapping_add(1);
+                    count -= 1;
+                }
+            }
+            O::Stswi | O::Stswx => {
+                let (mut ea, mut count) = self.string_operands(i, op == O::Stswi);
+                let mut register = i.d();
+                let mut shift = 24;
+                while count > 0 {
+                    let byte = (self.reg.gpr[register] >> shift) & 0xFF;
+                    self.store(bus, ea, Size::Byte, byte)?;
+                    if shift == 0 {
+                        shift = 24;
+                        register = (register + 1) & 31;
+                    } else {
+                        shift -= 8;
+                    }
+                    ea = ea.wrapping_add(1);
+                    count -= 1;
+                }
+            }
+
             // Not implemented in this cut.
-            O::Lswi | O::Lswx | O::Stswi | O::Stswx | O::Eciwx | O::Ecowx | O::Tlbia => {
+            O::Eciwx | O::Ecowx | O::Tlbia => {
                 return Ok(Flow::Unimplemented);
             }
         }

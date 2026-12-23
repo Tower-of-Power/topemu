@@ -1056,6 +1056,27 @@ impl Madam {
         }
     }
 
+    /// Delays the engine for CPU bus cycles of `cycle` ticks, for a schedule
+    /// that does not run the CPU beside it. After a full burst the CPU takes
+    /// one cycle. In a pause between pixels it takes the bus until the first
+    /// end of a cycle at which the engine is ready, unless it is `idle`.
+    pub fn yield_cel_to_cpu(&mut self, at: u64, cycle: u64, idle: bool) {
+        let state = &mut self.state;
+        if state.cel_phase != CelPhase::ScanPixel {
+            return;
+        }
+        let pause = state.cel_ready_at.saturating_sub(at);
+        let burst = state.cel_burst_count >= CEL_BURST_MAX;
+        if (pause == 0 && !burst) || (pause != 0 && idle) {
+            return;
+        }
+        if burst {
+            state.cel_burst_count = 0;
+        }
+        let cycles = pause.div_ceil(cycle).max(1);
+        state.cel_ready_at = at.saturating_add(cycles * cycle).min(u64::MAX - 1);
+    }
+
     fn commit_ccb_fetch<const CHECK: bool>(
         &mut self,
         at: u64,

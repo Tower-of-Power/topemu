@@ -88,7 +88,7 @@ const ROM_SPORT_TIE: &[(u32, u32)] = &[
     (0x00CC, 0x0330_0000), // MADAM base
 ];
 
-fn build_rom(words: &[(u32, u32)]) -> Box<[u8]> {
+pub(super) fn build_rom(words: &[(u32, u32)]) -> Box<[u8]> {
     let mut rom = vec![0u8; ROM_LEN];
     for &(offset, word) in words {
         let start = offset as usize;
@@ -102,7 +102,7 @@ fn boot_synthetic(profile: TdoProfile, words: &[(u32, u32)]) -> System<Tdo> {
     System::<Tdo>::tdo_power_on(TdoConfig::stock(profile), firmware, INSTANCE).unwrap()
 }
 
-fn write_vram_word(sys: &mut System<Tdo>, offset: usize, word: u32) {
+pub(super) fn write_vram_word(sys: &mut System<Tdo>, offset: usize, word: u32) {
     assert!(tamper(sys, |m| m
         .bus
         .vram
@@ -127,7 +127,7 @@ fn file_bytes(sys: &System<Tdo>) -> Vec<u8> {
 /// Installs a multi-feature VDL + LRFORM framebuffer in VRAM covering CLUT,
 /// background, bypass with MSB replication, H/V interpolation, and a
 /// persistence-driven line-boundary VDL change.
-fn install_rich_vdl_fixture(sys: &mut System<Tdo>, pal_select: bool) {
+pub(super) fn install_rich_vdl_fixture(sys: &mut System<Tdo>, pal_select: bool) {
     let width: usize = if pal_select { 384 } else { 320 };
     for x in 0..width {
         let word = match x {
@@ -363,7 +363,7 @@ impl Rewind for DmaTrace {
 }
 
 #[derive(Default)]
-struct DotLog(Vec<(u16, u64, PixelCode)>);
+pub(super) struct DotLog(pub(super) Vec<(u16, u64, PixelCode)>);
 
 impl FrameSink for DotLog {
     fn span(&mut self, span: Span, codes: &[PixelCode]) {
@@ -1162,7 +1162,7 @@ fn play_and_observed_field_av_agree_across_mid_scanline_restores() {
 }
 
 // Clears the reset overlay with one RAM write, then enters the DRAM loop.
-const ROM_ENTER_DRAM: &[(u32, u32)] = &[
+pub(super) const ROM_ENTER_DRAM: &[(u32, u32)] = &[
     (0x0000, 0xE59F_F018), // reset: ldr pc, [pc, #24]
     (0x0004, 0xEAFF_FFFE), // undef: b .
     (0x0008, 0xEAFF_FFFE), // swi: b .

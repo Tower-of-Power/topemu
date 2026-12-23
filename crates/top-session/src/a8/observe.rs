@@ -26,6 +26,7 @@ use top_probe::{
 use super::{A8Operation, A8Refusal, A8Session, A8Staging, debug::SALLY, memory::Writers};
 use crate::{
     Pcm,
+    a5200::gtia::Render,
     a5200::rules::{self, ArmedRule, Condition, Goal, PendingStep, Sample},
     system::stopped,
 };
@@ -45,6 +46,7 @@ pub(super) struct A8Observer {
     pub hits: VecDeque<RuleHit>,
     pub step: Option<PendingStep>,
     pub writers: Option<Writers>,
+    pub render: Option<Render>,
 }
 
 impl A8Observer {
@@ -65,6 +67,7 @@ impl A8Observer {
     fn enabled(&self) -> bool {
         self.collect
             || self.writers.is_some()
+            || self.render.is_some()
             || self.stopping()
             || self.rules.keys().any(|id| self.live(*id))
     }
@@ -76,6 +79,7 @@ impl A8Observer {
     pub fn idle(&self) -> bool {
         !self.collect
             && self.writers.is_none()
+            && self.render.is_none()
             && self.stop_pc.is_none()
             && self.step.is_none()
             && self.rules.is_empty()
@@ -90,6 +94,17 @@ impl A8Observer {
         self.step = None;
         if self.writers.is_some() {
             self.writers = Some(Writers::new(cut));
+        }
+        if let Some(render) = &mut self.render {
+            render.clear_history();
+        }
+    }
+
+    /// A field starts.
+    pub fn clear_field(&mut self) {
+        self.journal.clear();
+        if let Some(render) = &mut self.render {
+            render.clear_field();
         }
     }
 }
@@ -121,6 +136,12 @@ impl Observer for A8Observer {
 
     fn probe(&mut self, _: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
         Flow::Continue
+    }
+
+    fn a5200_colour_clock(&mut self, line: u16, x: u8, signals: u32) {
+        if let Some(render) = &mut self.render {
+            render.record(line, x, signals);
+        }
     }
 
     fn a5200_probe<P: Fn(u16) -> u8>(
@@ -176,6 +197,7 @@ impl Observer for A8Observer {
 pub(super) struct Mark {
     probes: usize,
     writers: Option<(usize, Option<u32>)>,
+    render: usize,
     statuses: BTreeMap<RuleId, RuleStatus>,
     hits: VecDeque<RuleHit>,
 }
@@ -187,6 +209,7 @@ impl Rewind for A8Observer {
         Mark {
             probes: self.journal.len(),
             writers: self.writers.as_ref().map(Writers::mark),
+            render: self.render.as_ref().map_or(0, Render::mark),
             statuses: self.statuses.clone(),
             hits: self.hits.clone(),
         }
@@ -196,6 +219,9 @@ impl Rewind for A8Observer {
         self.journal.truncate(mark.probes);
         if let (Some(writers), Some(mark)) = (&mut self.writers, mark.writers) {
             writers.rewind(mark);
+        }
+        if let Some(render) = &mut self.render {
+            render.rewind(mark.render);
         }
         self.statuses.clone_from(&mark.statuses);
         self.hits.clone_from(&mark.hits);

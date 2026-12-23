@@ -74,6 +74,18 @@ impl Machine {
         self.board.decode(address)
     }
 
+    /// The GTIA, for an inspector.
+    #[must_use]
+    pub const fn gtia(&self) -> &top_gtia::Gtia {
+        &self.gtia
+    }
+
+    /// The POKEY, for an inspector.
+    #[must_use]
+    pub const fn pokey(&self) -> &top_pokey::Pokey {
+        &self.pokey
+    }
+
     /// All DRAM, whatever PORTB maps over it.
     #[must_use]
     pub fn ram(&self) -> &[u8] {

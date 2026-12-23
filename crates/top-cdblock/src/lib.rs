@@ -1,0 +1,580 @@
+// SPDX-License-Identifier: MPL-2.0
+//! # Sega Saturn CD block, host interface
+//!
+//! ## Used in
+//!
+//! Sega Saturn, all console models.
+//!
+//! ## Overview
+//!
+//! The CD block is a subsystem with its own processor (an SH-1 with mask
+//! ROM firmware), a double-speed drive, an interface chip towards the
+//! A-bus and buffer RAM for 200 sectors. The main processors never see the
+//! drive: they write commands into four 16-bit registers, read the answer
+//! from the same registers and move sector data through a transfer
+//! register. Official \[1].
+//!
+//! This crate models that host interface and, in later tickets, the
+//! behaviour behind it (plan decision D7). It contains no firmware and does
+//! not execute any. A low-level block can replace it behind the same
+//! registers.
+//!
+//! ## Register / port map
+//!
+//! Offsets from `0589_0000h` (inside A-bus CS2); 16-bit registers. Official
+//! \[1].
+//!
+//! ```text
+//! 00 DATATRNS  data transfer
+//! 08 HIRQ      interrupt factors; a bit is cleared by writing 0 to it
+//! 0C HIRQMASK  interrupt factor mask
+//! 18 CR1       command / response word 1 (command code in the high byte)
+//! 1C CR2       command / response word 2
+//! 20 CR3       command / response word 3
+//! 24 CR4       command / response word 4
+//! 28 MPEGRGB   MPEG picture data (Video CD card only)
+//!
+//! HIRQ  0001 CMOK  ready for a command     0002 DRDY  data transfer ready
+//!       0004 CSCT  one sector read         0008 BFUL  buffer full
+//!       0010 PEND  play ended              0020 DCHG  disc changed
+//!       0040 ESEL  selector settings done  0080 EHST  host I/O done
+//!       0100 ECPY  copy or move done       0200 EFLS  file system done
+//!       0400 SCDQ  subcode Q updated       0800 MPED  MPEG ended
+//!       1000 MPCM  MPEG command done       2000 MPST  MPEG status
+//!
+//! Standard response (and the periodic report):
+//! CR1  high byte status, low byte flags (high nibble) and repeat count
+//! CR2  high byte control / ADR, low byte track number
+//! CR3  high byte index, low byte frame address bits 23..16
+//! CR4  frame address bits 15..0
+//! ```
+//!
+//! ## Behaviour and quirks
+//!
+//! 1. **Command handshake.** Software waits for CMOK, clears it, writes CR1
+//!    to CR4 and waits for CMOK again; the answer is then in CR1 to CR4. The
+//!    command starts when the last register is written. Official \[1] for
+//!    the handshake; that the write of CR4 is the trigger is community
+//!    level \[3].
+//! 2. **Periodic report.** Without a command the block writes its standard
+//!    status into the registers at intervals, with the "periodic" flag set.
+//!    Official \[1]; the period in each drive state is U-4861.
+//! 3. **Frame address.** Positions are frame addresses: the logical block
+//!    number plus 150. Official \[1].
+//! 4. **Selector.** 24 filters and 24 buffer partitions. The drive output is
+//!    connected to one filter; each filter tests a sector (frame address
+//!    range, and for form sectors the file number, channel, submode and
+//!    coding information) and passes it to its partition or to the filter
+//!    connected to its false output. The pool holds 200 sectors in total.
+//!    Official \[1].
+//! 5. **Reset contents.** After reset CR1 to CR4 hold the characters of
+//!    "CDBLOCK", one zero byte first. Community level \[3].
+//! 6. **Timing.** Seek time, the delay before the first sector and the
+//!    command durations are not in \[1]: U-4860. The crate takes them from
+//!    a board-supplied table when the drive model exists (ticket CDB-02).
+//! 7. **Authentication.** A disc is accepted as a Saturn disc after the
+//!    authentication command has verified a physical feature of the disc
+//!    that an image does not carry; the command model answers from the
+//!    disc's system area instead. Community level \[2]; plan ticket CDB-11.
+//!
+//! ## Known unknowns
+//!
+//! - U-4860: seek and command timing.
+//! - U-4861: period and content of the periodic report per drive state.
+//!
+//! ## References
+//!
+//! 1. Sega, *CD Communication Interface User's Manual*: registers, status,
+//!    command reference. Page numbers are owed (research ticket R-01 in
+//!    `docs/research/saturn/plan.md`).
+//! 2. J. Laird-Wah, public talk and write-ups on the Saturn CD block and
+//!    its disc authentication.
+//! 3. Community hardware notes on the CD block registers (the "CDBLOCK"
+//!    reset text, the trigger register); to be pinned to a URL in R-01.
+//! 4. Tower of Power, `docs/research/saturn/README.md` §8.
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
+
+use top_state::{StateError, Stateful, pod_struct};
+
+/// Number of filters.
+pub const FILTERS: usize = 24;
+/// Number of buffer partitions.
+pub const PARTITIONS: usize = 24;
+/// Sectors in the buffer pool.
+pub const BLOCKS: usize = 200;
+/// Bytes of a raw sector.
+pub const SECTOR_BYTES: usize = 2352;
+/// Frame address of logical block 0.
+pub const FAD_OFFSET: u32 = 150;
+/// "No connection" value of the connection fields.
+pub const DISCONNECTED: u8 = 0xFF;
+
+/// Register offsets from `0589_0000h`.
+pub mod reg {
+    pub const DATATRNS: u32 = 0x00;
+    pub const HIRQ: u32 = 0x08;
+    pub const HIRQMASK: u32 = 0x0C;
+    pub const CR1: u32 = 0x18;
+    pub const CR2: u32 = 0x1C;
+    pub const CR3: u32 = 0x20;
+    pub const CR4: u32 = 0x24;
+    pub const MPEGRGB: u32 = 0x28;
+}
+
+/// HIRQ bits.
+pub mod hirq {
+    pub const CMOK: u16 = 0x0001;
+    pub const DRDY: u16 = 0x0002;
+    pub const CSCT: u16 = 0x0004;
+    pub const BFUL: u16 = 0x0008;
+    pub const PEND: u16 = 0x0010;
+    pub const DCHG: u16 = 0x0020;
+    pub const ESEL: u16 = 0x0040;
+    pub const EHST: u16 = 0x0080;
+    pub const ECPY: u16 = 0x0100;
+    pub const EFLS: u16 = 0x0200;
+    pub const SCDQ: u16 = 0x0400;
+    pub const MPED: u16 = 0x0800;
+    pub const MPCM: u16 = 0x1000;
+    pub const MPST: u16 = 0x2000;
+    /// Every bit that exists.
+    pub const ALL: u16 = 0x3FFF;
+}
+
+/// Drive status codes, the high byte of CR1 in a standard response.
+/// Official \[1].
+pub mod status {
+    pub const BUSY: u8 = 0x00;
+    pub const PAUSE: u8 = 0x01;
+    pub const STANDBY: u8 = 0x02;
+    pub const PLAY: u8 = 0x03;
+    pub const SEEK: u8 = 0x04;
+    pub const SCAN: u8 = 0x05;
+    pub const OPEN: u8 = 0x06;
+    pub const NO_DISC: u8 = 0x07;
+    pub const RETRY: u8 = 0x08;
+    pub const ERROR: u8 = 0x09;
+    pub const FATAL: u8 = 0x0A;
+    /// Flag: this is a periodic report, not a command response.
+    pub const PERIODIC: u8 = 0x20;
+    /// Flag: a data transfer is requested.
+    pub const TRANSFER: u8 = 0x40;
+    /// Flag: waiting.
+    pub const WAIT: u8 = 0x80;
+    /// The command was rejected.
+    pub const REJECT: u8 = 0xFF;
+}
+
+/// Command codes, the high byte of CR1. Official \[1].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Command {
+    GetStatus = 0x00,
+    GetHardwareInfo = 0x01,
+    GetToc = 0x02,
+    GetSessionInfo = 0x03,
+    InitializeSystem = 0x04,
+    OpenTray = 0x05,
+    EndDataTransfer = 0x06,
+    Play = 0x10,
+    Seek = 0x11,
+    Scan = 0x12,
+    GetSubcode = 0x20,
+    SetDeviceConnection = 0x30,
+    GetDeviceConnection = 0x31,
+    GetLastBufferDestination = 0x32,
+    SetFilterRange = 0x40,
+    GetFilterRange = 0x41,
+    SetFilterSubheader = 0x42,
+    GetFilterSubheader = 0x43,
+    SetFilterMode = 0x44,
+    GetFilterMode = 0x45,
+    SetFilterConnection = 0x46,
+    GetFilterConnection = 0x47,
+    ResetSelector = 0x48,
+    GetBufferSize = 0x50,
+    GetSectorNumber = 0x51,
+    CalculateActualSize = 0x52,
+    GetActualSize = 0x53,
+    GetSectorInfo = 0x54,
+    ExecuteFadSearch = 0x55,
+    GetFadSearchResults = 0x56,
+    SetSectorLength = 0x60,
+    GetSectorData = 0x61,
+    DeleteSectorData = 0x62,
+    GetThenDeleteSectorData = 0x63,
+    PutSectorData = 0x64,
+    CopySectorData = 0x65,
+    MoveSectorData = 0x66,
+    GetCopyError = 0x67,
+    ChangeDirectory = 0x70,
+    ReadDirectory = 0x71,
+    GetFileSystemScope = 0x72,
+    GetFileInfo = 0x73,
+    ReadFile = 0x74,
+    AbortFile = 0x75,
+    Authenticate = 0xE0,
+    IsAuthenticated = 0xE1,
+}
+
+impl Command {
+    /// Every command of the base block, in code order. The MPEG commands
+    /// (`90h` to `AFh`) belong to the Video CD card and are out of scope.
+    pub const ALL: [Self; 46] = [
+        Self::GetStatus,
+        Self::GetHardwareInfo,
+        Self::GetToc,
+        Self::GetSessionInfo,
+        Self::InitializeSystem,
+        Self::OpenTray,
+        Self::EndDataTransfer,
+        Self::Play,
+        Self::Seek,
+        Self::Scan,
+        Self::GetSubcode,
+        Self::SetDeviceConnection,
+        Self::GetDeviceConnection,
+        Self::GetLastBufferDestination,
+        Self::SetFilterRange,
+        Self::GetFilterRange,
+        Self::SetFilterSubheader,
+        Self::GetFilterSubheader,
+        Self::SetFilterMode,
+        Self::GetFilterMode,
+        Self::SetFilterConnection,
+        Self::GetFilterConnection,
+        Self::ResetSelector,
+        Self::GetBufferSize,
+        Self::GetSectorNumber,
+        Self::CalculateActualSize,
+        Self::GetActualSize,
+        Self::GetSectorInfo,
+        Self::ExecuteFadSearch,
+        Self::GetFadSearchResults,
+        Self::SetSectorLength,
+        Self::GetSectorData,
+        Self::DeleteSectorData,
+        Self::GetThenDeleteSectorData,
+        Self::PutSectorData,
+        Self::CopySectorData,
+        Self::MoveSectorData,
+        Self::GetCopyError,
+        Self::ChangeDirectory,
+        Self::ReadDirectory,
+        Self::GetFileSystemScope,
+        Self::GetFileInfo,
+        Self::ReadFile,
+        Self::AbortFile,
+        Self::Authenticate,
+        Self::IsAuthenticated,
+    ];
+
+    /// The command with this code, or `None` for a code this model does not
+    /// know; the block then answers with the reject status.
+    #[must_use]
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|command| *command as u8 == code)
+    }
+}
+
+/// One selector filter. Official \[1] for the fields.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Filter {
+    /// First frame address accepted.
+    pub fad_start: u32,
+    /// Number of frame addresses accepted.
+    pub fad_range: u32,
+    /// Which tests are active (the filter mode byte).
+    pub mode: u8,
+    pub file: u8,
+    pub channel: u8,
+    pub submode_mask: u8,
+    pub coding_mask: u8,
+    pub submode_value: u8,
+    pub coding_value: u8,
+    /// Buffer partition that receives accepted sectors.
+    pub true_connection: u8,
+    /// Filter that receives rejected sectors.
+    pub false_connection: u8,
+}
+
+pod_struct!(Filter {
+    1 => fad_start: u32,
+    2 => fad_range: u32,
+    3 => mode: u8,
+    4 => file: u8,
+    5 => channel: u8,
+    6 => submode_mask: u8,
+    7 => coding_mask: u8,
+    8 => submode_value: u8,
+    9 => coding_value: u8,
+    10 => true_connection: u8,
+    11 => false_connection: u8,
+});
+
+impl Filter {
+    /// Filter `number` after a selector reset: no test, connected to the
+    /// partition of the same number. Reading of \[1].
+    #[must_use]
+    pub const fn reset(number: u8) -> Self {
+        Self {
+            fad_start: 0,
+            fad_range: 0,
+            mode: 0,
+            file: 0,
+            channel: 0,
+            submode_mask: 0,
+            coding_mask: 0,
+            submode_value: 0,
+            coding_value: 0,
+            true_connection: number,
+            false_connection: DISCONNECTED,
+        }
+    }
+}
+
+/// Host-visible registers and the selector and drive position.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CdBlockState {
+    pub hirq: u16,
+    pub hirq_mask: u16,
+    /// CR1 to CR4 as the host reads them (the response).
+    pub response: [u16; 4],
+    /// CR1 to CR4 as the host wrote them (the command).
+    pub command: [u16; 4],
+    /// Drive status code, see [`status`].
+    pub status: u8,
+    /// Status flags (the high nibble of the low byte of CR1) and repeat
+    /// count (the low nibble).
+    pub flags_repeat: u8,
+    pub control_adr: u8,
+    pub track: u8,
+    pub index: u8,
+    /// Current frame address, 24 bits.
+    pub fad: u32,
+    /// Filter the drive output is connected to.
+    pub device_connection: u8,
+    pub filters: [Filter; FILTERS],
+    /// Partition that holds each block of the pool, or [`DISCONNECTED`]
+    /// when the block is free.
+    pub block_partition: [u8; BLOCKS],
+    /// Frame address of the sector in each block.
+    pub block_fad: [u32; BLOCKS],
+    /// The disc passed authentication.
+    pub authenticated: bool,
+}
+
+pod_struct!(CdBlockState {
+    1 => hirq: u16,
+    2 => hirq_mask: u16,
+    3 => response: [u16; 4],
+    4 => command: [u16; 4],
+    5 => status: u8,
+    6 => flags_repeat: u8,
+    7 => control_adr: u8,
+    8 => track: u8,
+    9 => index: u8,
+    10 => fad: u32,
+    11 => device_connection: u8,
+    12 => filters: [Filter; FILTERS],
+    13 => block_partition: [u8; BLOCKS],
+    14 => block_fad: [u32; BLOCKS],
+    15 => authenticated: bool,
+});
+
+/// CR1 to CR4 after reset: a zero byte, then "CDBLOCK" (quirk 5).
+pub const RESET_RESPONSE: [u16; 4] = [0x0043, 0x4442, 0x4C4F, 0x434B];
+
+impl CdBlockState {
+    /// State after reset with no disc.
+    #[must_use]
+    pub const fn power_on() -> Self {
+        let mut filters = [Filter::reset(0); FILTERS];
+        let mut number: u8 = 0;
+        while (number as usize) < FILTERS {
+            filters[number as usize] = Filter::reset(number);
+            number += 1;
+        }
+        Self {
+            hirq: hirq::CMOK,
+            hirq_mask: 0,
+            response: RESET_RESPONSE,
+            command: [0; 4],
+            status: status::NO_DISC,
+            flags_repeat: 0,
+            control_adr: 0,
+            track: 0,
+            index: 0,
+            fad: FAD_OFFSET,
+            device_connection: DISCONNECTED,
+            filters,
+            block_partition: [DISCONNECTED; BLOCKS],
+            block_fad: [0; BLOCKS],
+            authenticated: false,
+        }
+    }
+
+    /// The four words of a standard response for the current position.
+    /// `extra_flags` adds [`status::PERIODIC`], [`status::TRANSFER`] or
+    /// [`status::WAIT`].
+    #[must_use]
+    pub fn standard_response(&self, extra_flags: u8) -> [u16; 4] {
+        let fad = self.fad.to_be_bytes();
+        [
+            u16::from_be_bytes([self.status | extra_flags, self.flags_repeat]),
+            u16::from_be_bytes([self.control_adr, self.track]),
+            u16::from_be_bytes([self.index, fad[1]]),
+            u16::from_be_bytes([fad[2], fad[3]]),
+        ]
+    }
+
+    /// Free blocks in the pool.
+    #[must_use]
+    pub fn free_blocks(&self) -> usize {
+        self.block_partition
+            .iter()
+            .map(|partition| usize::from(*partition == DISCONNECTED))
+            .sum()
+    }
+}
+
+/// What a register write asks for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Effect {
+    None,
+    /// The fourth command word was written: run the command in
+    /// [`CdBlockState::command`]. `None` is a code this model does not know.
+    Command(Option<Command>),
+    /// The interrupt line towards the SCU may have changed.
+    Interrupt,
+}
+
+/// Board identity of the fitted CD block. Nothing varies yet; the drive
+/// timing table joins it with the drive model (ticket CDB-02).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Config;
+
+/// The CD block as the host sees it.
+#[derive(Clone, Debug)]
+pub struct CdBlock {
+    config: Config,
+    state: CdBlockState,
+}
+
+impl CdBlock {
+    #[must_use]
+    pub const fn new(config: Config) -> Self {
+        Self {
+            config,
+            state: CdBlockState::power_on(),
+        }
+    }
+
+    #[must_use]
+    pub const fn state(&self) -> &CdBlockState {
+        &self.state
+    }
+
+    /// The interrupt line towards the SCU (an A-bus external interrupt).
+    #[must_use]
+    pub const fn interrupt(&self) -> bool {
+        self.state.hirq & self.state.hirq_mask != 0
+    }
+
+    /// Word read of the register at `offset`. The data transfer register
+    /// and offsets with no register return `None` until the transfer model
+    /// exists (ticket CDB-09); the board decides the bus value (U-4801).
+    #[must_use]
+    pub const fn read(&self, offset: u32) -> Option<u16> {
+        let s = &self.state;
+        match offset {
+            reg::HIRQ => Some(s.hirq),
+            reg::HIRQMASK => Some(s.hirq_mask),
+            reg::CR1 => Some(s.response[0]),
+            reg::CR2 => Some(s.response[1]),
+            reg::CR3 => Some(s.response[2]),
+            reg::CR4 => Some(s.response[3]),
+            _ => None,
+        }
+    }
+
+    /// Word write of the register at `offset`.
+    pub fn write(&mut self, offset: u32, value: u16) -> Effect {
+        let s = &mut self.state;
+        match offset {
+            reg::HIRQ => {
+                // Writing 0 clears a factor; writing 1 keeps it.
+                s.hirq &= value;
+                Effect::Interrupt
+            }
+            reg::HIRQMASK => {
+                s.hirq_mask = value & hirq::ALL;
+                Effect::Interrupt
+            }
+            reg::CR1 => {
+                s.command[0] = value;
+                Effect::None
+            }
+            reg::CR2 => {
+                s.command[1] = value;
+                Effect::None
+            }
+            reg::CR3 => {
+                s.command[2] = value;
+                Effect::None
+            }
+            reg::CR4 => {
+                s.command[3] = value;
+                Effect::Command(Command::from_code(s.command[0].to_be_bytes()[0]))
+            }
+            _ => Effect::None,
+        }
+    }
+}
+
+impl Stateful for CdBlock {
+    type Scalars = CdBlockState;
+    type Config = Config;
+    /// Provisional: the tag is assigned at integration (plan decision D16).
+    const CHUNK: [u8; 4] = *b"SCDB";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &Self::Config {
+        &self.config
+    }
+
+    fn save_scalars(&self, out: &mut Self::Scalars) {
+        *out = self.state;
+    }
+
+    fn load_scalars(&mut self, source: &Self::Scalars) {
+        self.state = *source;
+    }
+
+    fn validate(st: &Self::Scalars, _: &Self::Config) -> Result<(), StateError> {
+        let connection_fits = |connection: u8, limit: usize| {
+            connection == DISCONNECTED || usize::from(connection) < limit
+        };
+        let filters_fit = st.filters.iter().all(|filter| {
+            connection_fits(filter.true_connection, PARTITIONS)
+                && connection_fits(filter.false_connection, FILTERS)
+        });
+        let blocks_fit = st
+            .block_partition
+            .iter()
+            .all(|partition| connection_fits(*partition, PARTITIONS));
+        if filters_fit
+            && blocks_fit
+            && connection_fits(st.device_connection, FILTERS)
+            && st.hirq & !hirq::ALL == 0
+            && st.hirq_mask & !hirq::ALL == 0
+            && st.fad <= 0x00FF_FFFF
+        {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+}

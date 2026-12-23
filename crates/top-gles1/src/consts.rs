@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Enumerant values used by the state tables. Values are those of the public Khronos `gl.h`
+//! for OpenGL ES 1.1; names drop the `GL_` prefix. Only what [`crate::state`] needs is
+//! listed: the full enumerant set arrives with the entry points (ticket G-01).
+
+/// Error codes (`glGetError`).
+pub mod error {
+    pub const NO_ERROR: u32 = 0;
+    pub const INVALID_ENUM: u32 = 0x0500;
+    pub const INVALID_VALUE: u32 = 0x0501;
+    pub const INVALID_OPERATION: u32 = 0x0502;
+    pub const STACK_OVERFLOW: u32 = 0x0503;
+    pub const STACK_UNDERFLOW: u32 = 0x0504;
+    pub const OUT_OF_MEMORY: u32 = 0x0505;
+}
+
+/// Comparison functions (alpha, depth and stencil tests).
+pub mod func {
+    pub const NEVER: u32 = 0x0200;
+    pub const LESS: u32 = 0x0201;
+    pub const EQUAL: u32 = 0x0202;
+    pub const LEQUAL: u32 = 0x0203;
+    pub const GREATER: u32 = 0x0204;
+    pub const NOTEQUAL: u32 = 0x0205;
+    pub const GEQUAL: u32 = 0x0206;
+    pub const ALWAYS: u32 = 0x0207;
+}
+
+/// Blend factors.
+pub mod blend {
+    pub const ZERO: u32 = 0;
+    pub const ONE: u32 = 1;
+    pub const SRC_COLOR: u32 = 0x0300;
+    pub const ONE_MINUS_SRC_COLOR: u32 = 0x0301;
+    pub const SRC_ALPHA: u32 = 0x0302;
+    pub const ONE_MINUS_SRC_ALPHA: u32 = 0x0303;
+    pub const DST_ALPHA: u32 = 0x0304;
+    pub const ONE_MINUS_DST_ALPHA: u32 = 0x0305;
+    pub const DST_COLOR: u32 = 0x0306;
+    pub const ONE_MINUS_DST_COLOR: u32 = 0x0307;
+    pub const SRC_ALPHA_SATURATE: u32 = 0x0308;
+}
+
+/// Stencil operations.
+pub mod stencil_op {
+    pub const ZERO: u32 = 0;
+    pub const KEEP: u32 = 0x1E00;
+    pub const REPLACE: u32 = 0x1E01;
+    pub const INCR: u32 = 0x1E02;
+    pub const DECR: u32 = 0x1E03;
+    pub const INVERT: u32 = 0x150A;
+}
+
+/// Logical operations (`glLogicOp`): `CLEAR` + n for the sixteen operations.
+pub mod logic_op {
+    pub const CLEAR: u32 = 0x1500;
+    pub const COPY: u32 = 0x1503;
+    pub const SET: u32 = 0x150F;
+}
+
+/// Matrix modes.
+pub mod matrix_mode {
+    pub const MODELVIEW: u32 = 0x1700;
+    pub const PROJECTION: u32 = 0x1701;
+    pub const TEXTURE: u32 = 0x1702;
+    pub const MATRIX_PALETTE_OES: u32 = 0x8840;
+}
+
+/// Face selection and winding.
+pub mod face {
+    pub const FRONT: u32 = 0x0404;
+    pub const BACK: u32 = 0x0405;
+    pub const FRONT_AND_BACK: u32 = 0x0408;
+    pub const CW: u32 = 0x0900;
+    pub const CCW: u32 = 0x0901;
+}
+
+/// Shading models.
+pub mod shade {
+    pub const FLAT: u32 = 0x1D00;
+    pub const SMOOTH: u32 = 0x1D01;
+}
+
+/// Fog modes.
+pub mod fog {
+    pub const EXP: u32 = 0x0800;
+    pub const EXP2: u32 = 0x0801;
+    pub const LINEAR: u32 = 0x2601;
+}
+
+/// Texture environment modes and combiner terms.
+pub mod tex_env {
+    pub const MODULATE: u32 = 0x2100;
+    pub const DECAL: u32 = 0x2101;
+    pub const BLEND: u32 = 0x0BE2;
+    pub const ADD: u32 = 0x0104;
+    pub const REPLACE: u32 = 0x1E01;
+    pub const COMBINE: u32 = 0x8570;
+    pub const TEXTURE: u32 = 0x1702;
+    pub const CONSTANT: u32 = 0x8576;
+    pub const PRIMARY_COLOR: u32 = 0x8577;
+    pub const PREVIOUS: u32 = 0x8578;
+}
+
+/// Texture filters and wrap modes.
+pub mod tex_param {
+    pub const NEAREST: u32 = 0x2600;
+    pub const LINEAR: u32 = 0x2601;
+    pub const NEAREST_MIPMAP_NEAREST: u32 = 0x2700;
+    pub const LINEAR_MIPMAP_NEAREST: u32 = 0x2701;
+    pub const NEAREST_MIPMAP_LINEAR: u32 = 0x2702;
+    pub const LINEAR_MIPMAP_LINEAR: u32 = 0x2703;
+    pub const REPEAT: u32 = 0x2901;
+    pub const CLAMP_TO_EDGE: u32 = 0x812F;
+}
+
+/// Primitive modes (`glDrawArrays`, `glDrawElements`).
+pub mod primitive {
+    pub const POINTS: u32 = 0;
+    pub const LINES: u32 = 1;
+    pub const LINE_LOOP: u32 = 2;
+    pub const LINE_STRIP: u32 = 3;
+    pub const TRIANGLES: u32 = 4;
+    pub const TRIANGLE_STRIP: u32 = 5;
+    pub const TRIANGLE_FAN: u32 = 6;
+}
+
+/// Component data types.
+pub mod data_type {
+    pub const BYTE: u32 = 0x1400;
+    pub const UNSIGNED_BYTE: u32 = 0x1401;
+    pub const SHORT: u32 = 0x1402;
+    pub const UNSIGNED_SHORT: u32 = 0x1403;
+    pub const FLOAT: u32 = 0x1406;
+    pub const FIXED: u32 = 0x140C;
+    pub const UNSIGNED_SHORT_4_4_4_4: u32 = 0x8033;
+    pub const UNSIGNED_SHORT_5_5_5_1: u32 = 0x8034;
+    pub const UNSIGNED_SHORT_5_6_5: u32 = 0x8363;
+}
+
+/// Pixel formats.
+pub mod format {
+    pub const ALPHA: u32 = 0x1906;
+    pub const RGB: u32 = 0x1907;
+    pub const RGBA: u32 = 0x1908;
+    pub const LUMINANCE: u32 = 0x1909;
+    pub const LUMINANCE_ALPHA: u32 = 0x190A;
+}
+
+/// Hint values.
+pub mod hint {
+    pub const DONT_CARE: u32 = 0x1100;
+    pub const FASTEST: u32 = 0x1101;
+    pub const NICEST: u32 = 0x1102;
+}
+
+/// First texture unit selector (`GL_TEXTURE0`); unit `n` is `TEXTURE0 + n`.
+pub const TEXTURE0: u32 = 0x84C0;

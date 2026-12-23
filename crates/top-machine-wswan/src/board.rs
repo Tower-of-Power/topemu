@@ -13,12 +13,16 @@ use top_wswan::{
     system::{SystemControl, SystemControl2},
     timer::{Control, Timer},
     timing,
+    video::{Registers, VideoMode},
 };
 
 /// Value read where nothing documented drives the bus: unmapped ports in
 /// colour mode, holes of the internal address space, an empty cartridge
 /// window. A stand-in, not a measurement (U-4376).
 pub const UNDOCUMENTED_OPEN_VALUE: u8 = 0x90;
+
+/// Bytes of the sprite table: 128 entries of four bytes.
+pub const SPRITE_TABLE_BYTES: usize = 0x200;
 
 /// Number of system chip ports, `0x00-0xB7`.
 pub const SOC_PORTS: usize = 0xB8;
@@ -45,6 +49,9 @@ pub struct Board {
     pub key_select: u8,
     /// Current line, port `0x02`.
     pub line: u8,
+    /// Copy of the sprite table taken at line 144, which the next frame
+    /// draws from (quirk 5 of the crate header).
+    pub sprite_table: [u8; SPRITE_TABLE_BYTES],
     /// Wait-state clocks collected since the processor last asked.
     wait: u32,
 }
@@ -75,6 +82,7 @@ impl Board {
             held: Held(0),
             key_select: 0,
             line: 0,
+            sprite_table: [0; SPRITE_TABLE_BYTES],
             wait: 0,
         }
     }
@@ -83,6 +91,52 @@ impl Board {
     #[must_use]
     pub const fn colour_mode(&self) -> bool {
         self.model.is_colour() && self.system2.colour()
+    }
+
+    /// Video mode selected by port `0x60`; the mono chip has no such port.
+    #[must_use]
+    pub const fn video_mode(&self) -> VideoMode {
+        if self.model.is_colour() {
+            VideoMode::from_control(self.system2)
+        } else {
+            VideoMode::Mono
+        }
+    }
+
+    /// The display register file, read out of the raw port values. No write
+    /// mask is applied on the way; the decode helpers of `top-wswan` take the
+    /// bits they need.
+    #[must_use]
+    pub fn video_registers(&self) -> Registers {
+        let ports = &self.ports;
+        let four = |at: usize| [ports[at], ports[at + 1], ports[at + 2], ports[at + 3]];
+        let mut mono_palettes = [0; 16];
+        for (index, word) in mono_palettes.iter_mut().enumerate() {
+            *word = u16::from_le_bytes([ports[0x20 + 2 * index], ports[0x21 + 2 * index]]);
+        }
+        let mut panel_timing = [0; 8];
+        panel_timing.copy_from_slice(&ports[0x70..0x78]);
+        Registers {
+            control: ports[0x00],
+            back_colour: ports[0x01],
+            line: self.line,
+            line_compare: ports[0x03],
+            sprite_base: ports[0x04],
+            sprite_first: ports[0x05],
+            sprite_count: ports[0x06],
+            screen_base: ports[0x07],
+            screen2_window: four(0x08),
+            sprite_window: four(0x0C),
+            scroll: four(0x10),
+            lcd_control: ports[0x14],
+            lcd_icons: ports[0x15],
+            last_line: ports[0x16],
+            back_porch: ports[0x17],
+            icon_latch: ports[0x1A],
+            shade_table: four(0x1C),
+            mono_palettes,
+            panel_timing,
+        }
     }
 
     /// Level of the processor's maskable interrupt input.
@@ -121,6 +175,9 @@ impl Board {
             self.irq.raise(Source::LineMatch);
         }
         if u32::from(self.line) == timing::VBLANK_LINE {
+            let base = usize::from(self.video_registers().sprite_table(self.colour_mode()));
+            self.sprite_table
+                .copy_from_slice(&self.ram[base..base + SPRITE_TABLE_BYTES]);
             self.irq.raise(Source::Vblank);
             if self.vblank_timer.tick(
                 self.timer_control.vblank_enable(),
