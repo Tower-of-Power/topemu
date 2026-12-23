@@ -6,7 +6,7 @@ use std::{
     sync::mpsc,
     time::Duration,
 };
-use top_content::Source;
+use top_content::{MemberId, Source};
 use top_platform_sdl::SdlAudio;
 use top_runtime::{
     Command, RuntimeOptions,
@@ -92,6 +92,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     pub(super) fn open_source(&mut self, source: &Source) -> io::Result<()> {
         self.begin_launch();
+        self.opened_whole = source.member.is_none().then(|| source.path.clone());
         self.load_trace = crate::load_trace::Trace::start();
         let staged = self.stage(source);
         self.finish_open(staged)
@@ -173,6 +174,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         mut notice: Option<String>,
     ) -> io::Result<()> {
         self.loading = None;
+        let opened_whole = self.opened_whole.take();
         if self.bench().is_some() {
             // Nobody joins a running bench, and screen 2 is to play on.
             self.regroup(false, super::locked::Second::Keep);
@@ -352,6 +354,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         );
         drop(assemble_span);
         let started = running.source.path.display().to_string();
+        let first_of_several = opened_whole.is_some_and(|path| path == running.source.path)
+            && running
+                .source
+                .member
+                .as_ref()
+                .is_some_and(MemberId::shows_member_name);
+        let archive_game = first_of_several.then(|| running.source.title());
         // Ending a bench above gives `self.load_trace` to other launches.
         let trace = running.load_trace.clone();
         self.install_game(running, svp_cartridge_boot);
@@ -359,6 +368,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return closed;
         }
         self.log_launch_started(&trace, &started);
+        if let Some(title) = archive_game {
+            // Nothing else says that the archive holds other games.
+            self.notify(
+                top_i18n::t!("shell-notice-archive-first", title = title),
+                8.,
+            );
+        }
         if let Some(reason) = notice {
             self.notify(format!("CD not attached. {reason}"), 9.);
         }

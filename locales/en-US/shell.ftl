@@ -101,6 +101,8 @@ shell-notice-lock-media = “{ $title }” runs with media or a core that this m
 shell-notice-lock-no-state = The place in “{ $title }” could not be kept. Let it run for a moment and try again.
 # Context: Short-lived notice when an Atari 5200 game starts on the built-in open BIOS because the original one is not available. Room: one or two lines.
 shell-notice-a5200-open-bios = Stock BIOS unavailable. Using the built-in Atari 5200 open BIOS.
+# Context: Short-lived notice when the player opens an archive that holds several games and the first one starts; $title is that game's name. Room: two lines.
+shell-notice-archive-first = “{ $title }” started, the first of several games in this archive. Add its folder to the library to choose another.
 
 ## Quick menu and background session (UX-A4).
 
