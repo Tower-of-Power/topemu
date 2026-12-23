@@ -199,11 +199,7 @@ impl A5200 {
         let mut pokey = Pokey::new();
         pokey.set_serial_inputs(true, false);
         let bus = power.byte(DRAM.path, 2, 1, 0);
-        let board = BoardState {
-            cpu_bus: bus,
-            shared_bus: bus,
-            ..BoardState::COLD
-        };
+        let board = BoardState::power_on(bus);
         let identity = params.machine_identity();
         let mut machine = Machine {
             params,
