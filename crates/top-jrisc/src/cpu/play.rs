@@ -274,6 +274,11 @@ impl Cpu {
             clock = clock.saturating_add(fetch.saturating_add(cost));
             let branch = pc;
             pc = self.pc();
+            // A retirement can consume the delayed bank or end a MAC chain.
+            // Yield at the next issue edge so the board can order IRQ entry.
+            if self.st.irq != 0 && self.interrupt_source().is_some() {
+                break;
+            }
             if slot.is_some()
                 && pc <= branch
                 && let Some(rows) = bus.repeat_stamp(clock)

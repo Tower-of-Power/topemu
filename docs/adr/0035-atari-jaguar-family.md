@@ -259,26 +259,57 @@ U-2853 and U-2862.
 
 ### Opt-in Play execution profile
 
-Select Play at power-on through the Jaguar machine options or use
-`top-run --jag … --turns`. Exact remains the default. Play schedules
+Select **Execution profile** in the advanced Jaguar General settings,
+globally or per game. The choice applies when the game is opened, and the
+running board detail shows the profile. Exact is the default.
+Use `topemu --jaguar … --execution-profile exact|play` for direct desktop
+launches or `top-run --jag … --turns` for headless Play runs. Play schedules
 instruction budgets and inline device work on 64-system-clock turns
 anchored to power-on. Public cuts round up to a turn boundary. The
 [Play scheduler](../../crates/top-core/src/jag/play/mod.rs) documents
 which timings and arbitration the profile approximates.
 
-The two profiles share the machine and all state layouts. Exact keeps
-epoch 18. Play uses epoch 19 and adds the epoch, schedule version and
-turn length to its fingerprint. File and positional states are
-incompatible across the profiles in both directions.
+The two profiles share the machine and state layouts. Exact keeps
+epoch 18 and its existing identity. Its epoch sequence skips 19, which
+belongs to the first Play release, and stays below 1000. Play uses
+epochs 1000 and above for subsequent releases. Its fingerprint binds
+the epoch, schedule version and turn length. File and positional states
+require the matching profile. A verified File from the other profile
+reports the required profile before applying any state. Play Files
+from epoch 19 require the earlier Play build that recorded them. The
+desktop keeps Play numbered slots in a profile-specific directory keyed
+by media. Exact uses its existing slot paths. The profiles share guest
+EEPROM and Memory Track storage.
+
+Timing observation requires Exact. Play refuses breakpoints, access
+watches, instruction stepping, execution profiling and timing capture
+before changing guest state. Passive register and memory inspection,
+disassembly, and a pause at the retained cut remain available.
+
+Rewind, recordings and private peers use the running profile's identity.
+A recording carries the machine fingerprint and behaviour epoch of its
+profile. Integrity claims require Exact and a qualified firmware and media
+combination.
 
 Build `top-run` with `--features jag-play-stats` and add
-`--turns --blitter-fallback-stats` to an unobserved run to measure exact
-blitter slot work entered from Play. The output counts each command by
-its first inline refusal. Charged system ticks include retired local
-slots and bus service from grant through release. Inline work,
-arbitration waits and collision pauses do not contribute. The counts
-live outside savestates. A restore keeps the collected totals and
-starts attribution again from the restored cut.
+`--turns --play-fallback-stats` to an unobserved run. The counters cover
+the timed work entered from Play.
+
+- Blitter counts commands by first inline refusal. Charged system
+  ticks include retired local slots and bus service from grant through
+  release. Inline work, arbitration waits and collision pauses are
+  excluded.
+- OP counts each HDB pass left partly or wholly to the timed engine.
+  Causes include an unavailable bus, a device target, a missing HDB
+  budget and exhaustion of that budget.
+- CPU counts exact-path system edges per master. The 68000 counters
+  distinguish bus continuation from the sideload ready-PC path. GPU
+  and DSP counters include pipeline drain and guest hardware step.
+  One edge can contribute even when no instruction retires.
+
+`--blitter-fallback-stats` prints just the blitter counters. The totals
+live outside savestates and persist through restore. A restore clears
+attribution for an in-flight blit.
 
 ### Native video and audio
 

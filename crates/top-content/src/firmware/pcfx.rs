@@ -8,9 +8,10 @@
 //! card ROM. The FX-SCSI ROM is catalogued for identification (U-1720).
 //! Board-specific admission delegates to `PcfxBios` in `top-core`.
 
-use super::{image_size, open_image, read_image};
+use super::images;
+use sha1::{Digest, Sha1};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 pub use top_core::pcfx::PcfxBiosQualification;
 use top_core::pcfx::board::{PCFX_BIOS_SHA1, PCFX_BIOS_SIZE, PCFX_FXGA_BIOS_SHA1};
 use top_core::pcfx::{PcfxBios, PcfxBiosError, PcfxBiosRevision, PcfxBoard};
@@ -68,6 +69,17 @@ pub fn identify(size: u64, sha1: &str) -> Option<PcfxFirmware> {
         .find(|entry| entry.size as u64 == size && entry.sha1 == sha1)
 }
 
+/// The catalogued images of the BIOS folder and its ZIP archives, loose files
+/// first ([`images::visit`]).
+#[must_use]
+pub fn scan(folder: &Path) -> Vec<(PcfxFirmware, PathBuf)> {
+    images::scan(
+        folder,
+        |len| CATALOG.iter().any(|entry| entry.size as u64 == len),
+        |bytes| identify(bytes.len() as u64, &format!("{:x}", Sha1::digest(bytes))),
+    )
+}
+
 /// Why the chosen file cannot boot the selected board.
 #[derive(Debug, Eq, PartialEq)]
 pub enum PcfxLoadError {
@@ -105,15 +117,15 @@ pub fn load_for_board(board: PcfxBoard, path: Option<&Path>) -> Result<PcfxBios,
         None => None,
         Some(path) => {
             let unreadable = |error: std::io::Error| PcfxLoadError::Unreadable(error.to_string());
-            let found = image_size(path).map_err(unreadable)?;
+            let found = images::size(path).map_err(unreadable)?;
             // Bound the read: a wrong size is refused before reading.
             if found != PCFX_BIOS_SIZE as u64 {
                 let found = usize::try_from(found).unwrap_or(usize::MAX);
                 return Err(PcfxLoadError::Refused(PcfxBiosError::Size(found)));
             }
-            let file = open_image(path).map_err(unreadable)?;
+            let file = images::open(path).map_err(unreadable)?;
             Some(
-                read_image(file, found)
+                images::read_exact(file, found)
                     .map_err(unreadable)?
                     .into_boxed_slice(),
             )

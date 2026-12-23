@@ -28,6 +28,109 @@ fn a_slot_save_queued_before_a_switch_is_written() {
     app.close().unwrap();
 }
 #[test]
+fn jaguar_slot_and_continue_use_the_selected_profile() {
+    use std::{num::NonZeroU64, sync::Arc, time::UNIX_EPOCH};
+
+    use top_host_api::{
+        AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, PcmBatch,
+        RunControl, RunOutcome, StateContext, StateSource, VideoOut,
+    };
+    use top_runtime::launch::jag::{ExecutionProfile, Firmware, JagOptions};
+    use top_session::jag::{EXECUTION_PROFILE_KEY, JagSession};
+
+    struct Discard;
+    impl AudioSink for Discard {
+        fn push(&mut self, _: PcmBatch<'_>) {}
+    }
+    impl EffectSink for Discard {
+        fn stage(&mut self, _: Effect) {}
+    }
+
+    let mut rom = vec![0xff; 0x102];
+    rom[..4].copy_from_slice(&0x20_0000_u32.to_be_bytes());
+    rom[4..8].copy_from_slice(&0xe0_0100_u32.to_be_bytes());
+    rom[0x100..].copy_from_slice(&[0x60, 0xfe]); // BRA.S to itself.
+    let firmware = Firmware::synthetic(&rom);
+    let boot = |execution| {
+        JagSession::boot_with_options(
+            firmware.clone(),
+            None,
+            Arc::from([]),
+            0,
+            NonZeroU64::MIN,
+            ("Jaguar fixture", &Default::default()),
+            JagOptions { execution, ..JagOptions::default() },
+        )
+        .unwrap()
+    };
+    let save = |profile, label| {
+        let mut session = boot(profile);
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Discard,
+            effects: &mut Discard,
+        };
+        assert_eq!(
+            session.run_frame(
+                RunControl {
+                    video: false,
+                    audio: false,
+                    audio_never_needed: true,
+                    phase: ExecutionPhase::Retained,
+                },
+                &mut out,
+            ),
+            RunOutcome::FrameDone,
+        );
+        session.save_named_slot(label).unwrap()
+    };
+    let root = tempfile::tempdir().unwrap();
+    let folders = Folders::legacy(root.path().to_owned());
+    let mut config = top_runtime::config::Config::default();
+    let key = "a".repeat(64);
+    let slot = SlotNumber::new(3).unwrap();
+    let later = SlotNumber::new(4).unwrap();
+    let files = |config: &top_runtime::config::Config| {
+        super::library_details::save_files(
+            &folders, config, &key, Some(top_content::Family::Jaguar), false,
+        ).unwrap()
+    };
+    let write = |path: &Path, bytes: &[u8], seconds| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+            .unwrap();
+    };
+    let latest = |config: &top_runtime::config::Config| {
+        super::recent_saves::latest_save_thumbnails(&[(GameId(7), files(config).slots.to_vec())], 1)
+            .pop().unwrap().latest.unwrap().slot
+    };
+
+    let exact = files(&config);
+    let before = save(ExecutionProfile::Exact, "Exact checkpoint");
+    write(&exact.slots[slot.index()], &before, 10);
+
+    config.options.insert(EXECUTION_PROFILE_KEY.into(), "play".into());
+    let play = files(&config);
+    let play_bytes = save(ExecutionProfile::Play, "Play checkpoint");
+    write(&play.slots[slot.index()], &play_bytes, 20);
+    write(&play.slots[later.index()], &play_bytes, 30);
+    assert_eq!(latest(&config), later);
+
+    config.options.insert(EXECUTION_PROFILE_KEY.into(), "exact".into());
+    assert_eq!(latest(&config), slot);
+    let loaded = fs::read(&files(&config).slots[slot.index()]).unwrap();
+    assert_eq!(loaded, before);
+    boot(ExecutionProfile::Exact)
+        .load_state(StateContext::File, StateSource::Bytes(&loaded))
+        .unwrap();
+}
+
+#[test]
 fn x32cd_desktop_slot_restores_the_selected_disc() {
     let scratch = Scratch::new("x32cd-slot");
     let mut app = desktop(&scratch.0.join("config"));

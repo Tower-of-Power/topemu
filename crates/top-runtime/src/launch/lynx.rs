@@ -5,15 +5,14 @@
 
 use std::{
     fmt::{self, Write as _},
-    fs,
-    io::{self, Read},
+    fs, io,
     num::NonZeroU64,
     path::{Path, PathBuf},
 };
 
 use sha1::{Digest, Sha1};
 use top_content::{
-    firmware::{Folder, Slot},
+    firmware::{Folder, Slot, images},
     lynx::{
         BOOT_ROM_LEN, BOOT_ROM_SHA1, Bank, BankKind, Eeprom, Geometry, Model, ResolveOptions,
         Resolved, Rotation, resolve,
@@ -116,7 +115,7 @@ pub fn resolve_firmware(
 
 fn load_verified_boot_file(path: &Path) -> Result<ResolvedLynxBoot, LynxFirmwareError> {
     let (bytes, file_len) =
-        read_boot_bytes(path).map_err(|error| LynxFirmwareError::Unreadable {
+        images::read(path, BOOT_ROM_LEN * 8).map_err(|error| LynxFirmwareError::Unreadable {
             path: path.to_path_buf(),
             message: error.to_string(),
         })?;
@@ -150,19 +149,6 @@ fn load_verified_boot_file(path: &Path) -> Result<ResolvedLynxBoot, LynxFirmware
         sha1,
         revision,
     })
-}
-
-fn read_boot_bytes(path: &Path) -> io::Result<(Vec<u8>, u64)> {
-    let file = fs::File::open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(io::Error::other("Choose a regular file."));
-    }
-    let file_len = meta.len();
-    let cap = BOOT_ROM_LEN.saturating_mul(8);
-    let mut bytes = Vec::new();
-    file.take(cap).read_to_end(&mut bytes)?;
-    Ok((bytes, file_len))
 }
 
 fn hex_sha1(bytes: &[u8]) -> String {
