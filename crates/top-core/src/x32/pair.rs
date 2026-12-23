@@ -1360,7 +1360,7 @@ impl Sh2Pair {
     }
 
     pub(super) fn benchmark_retirements(&self) -> [u64; 2] {
-        self.cpu.each_ref().map(|cpu| cpu.state().retired)
+        self.cpu.each_ref().map(Sh7604::retired)
     }
 
     pub(super) fn blocks(&self, mut f: impl FnMut(&MemBlock)) {
@@ -1706,7 +1706,7 @@ impl Sh2Pair {
                     }
                 }
                 #[cfg(feature = "x32-bench")]
-                let before = self.cpu[slot].state().retired;
+                let before = self.cpu[slot].retired();
                 self.run_slot(slot, receipt, at, bound, exec);
                 #[cfg(feature = "x32-bench")]
                 if X::STRUCTURAL && bounded_receipt {
@@ -1723,7 +1723,7 @@ impl Sh2Pair {
                     ));
                     exec.structural(crate::structural::Record::Count(
                         "serial.receipt.retired",
-                        self.cpu[slot].state().retired - before,
+                        self.cpu[slot].retired() - before,
                     ));
                 }
                 if self.cpu[slot]
@@ -2233,7 +2233,7 @@ impl Sh2Pair {
         };
         #[cfg(feature = "x32-bench")]
         let structural_retired = if X::STRUCTURAL && slot < CHIP {
-            self.cpu[slot].state().retired
+            self.cpu[slot].retired()
         } else {
             0
         };
@@ -2266,7 +2266,7 @@ impl Sh2Pair {
             let cpu = &mut self.cpu[slot];
 
             #[cfg(feature = "serial-measurement")]
-            let before = if X::MEASURE { cpu.state().retired } else { 0 };
+            let before = if X::MEASURE { cpu.retired() } else { 0 };
             if self.dormant[slot] {
                 self.wake[slot] = None;
                 pair_hit!(port.exec, X32PairWake);
@@ -2340,12 +2340,12 @@ impl Sh2Pair {
                 }
             }
             #[cfg(feature = "serial-measurement")]
-            if X::MEASURE && cpu.state().retired != before {
+            if X::MEASURE && cpu.retired() != before {
                 port.exec.measure(
                     at,
                     Mark::Retired {
                         master: master(slot),
-                        count: cpu.state().retired.wrapping_sub(before),
+                        count: cpu.retired().wrapping_sub(before),
                     },
                 );
             }
@@ -2390,10 +2390,7 @@ impl Sh2Pair {
                         },
                     });
                 }
-                let retired = self.cpu[slot]
-                    .state()
-                    .retired
-                    .wrapping_sub(structural_retired);
+                let retired = self.cpu[slot].retired().wrapping_sub(structural_retired);
                 if port.records[slot].phase() == RecordPhase::Posted {
                     let req = port.records[slot].req();
                     port.exec.structural(Record::LeadPost {

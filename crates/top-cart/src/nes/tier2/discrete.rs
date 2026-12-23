@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Tier-2 discrete latches and Action 53. See the parent module §§2.3–2.5,
-//! 3.7, 3.9, 3.11, 3.13, 3.15 and 3.16 for pin maps and references.
+//! 3.7, 3.9, 3.11, 3.13 and 3.15–3.20 for pin maps and references.
 
 use super::{KIB, Mirroring, Tier2Board, hv, one_screen};
 
@@ -22,6 +22,17 @@ impl Tier2Board {
                 regs.prg[0] = (value >> 3) & 1;
                 regs.chr[0] = value & 7;
             }
+            13 if addr >= 0x8000 => regs.chr[1] = value & 3,
+            89 if addr >= 0x8000 => {
+                regs.prg[0] = (value >> 4) & 7;
+                regs.chr[0] = ((value >> 4) & 8) | (value & 7);
+                self.set_mirroring(one_screen(value & 8 != 0));
+            }
+            97 if (0x8000..0xc000).contains(&addr) => {
+                regs.prg[0] = value & 15;
+                self.set_mirroring(hv(value & 0x80 == 0));
+            }
+            185 if addr >= 0x8000 => regs.chr[0] = value & 3,
             87 | 140 | 184 if (0x6000..0x8000).contains(&addr) => match mapper {
                 87 => regs.chr[0] = ((value & 1) << 1) | ((value & 2) >> 1),
                 140 => {
@@ -138,12 +149,17 @@ impl Tier2Board {
             28 => (self.action53_bank(upper), prg16),
             68 => (self.sunsoft_prg_bank(upper)?, prg16),
             67 => (if upper { len / prg16 - 1 } else { bank }, prg16),
+            73 => (if upper { len / prg16 - 1 } else { bank }, prg16),
             180 => (if upper { bank } else { 0 }, prg16),
             232 => (
                 usize::from(regs.outer) * 4 + if upper { 3 } else { bank },
                 prg16,
             ),
             79 | 87 | 113 | 140 | 148 | 184 => (bank, 32 * KIB),
+            13 => (0, 32 * KIB),
+            89 => (if upper { len / prg16 - 1 } else { bank }, prg16),
+            97 => (if upper { bank } else { len / prg16 - 1 }, prg16),
+            185 => (0, 32 * KIB),
             _ => (self.prg_8k_bank(usize::from((addr >> 13) & 3)), 8 * KIB),
         };
         Some((bank * bytes + (usize::from(addr) & (bytes - 1))) % len)

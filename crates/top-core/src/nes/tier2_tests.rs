@@ -623,6 +623,249 @@ board_case!(
     }
 );
 
+fn vrc3_latch(cart: &mut NesBoard, value: u16) {
+    for (addr, shift) in [(0x8000, 0), (0x9000, 4), (0xa000, 8), (0xb000, 12)] {
+        // D7-D4 are not connected.
+        write(
+            cart,
+            addr,
+            0xf0 | u8::try_from((value >> shift) & 15).unwrap(),
+        );
+    }
+}
+
+fn vrc3_counter(cart: &NesBoard) -> u16 {
+    let NesBoard::Tier2(board) = cart else {
+        panic!("expected a tier-2 board");
+    };
+    board.debug_snapshot().irq.unwrap().counter
+}
+
+board_case!(mapper_073_vrc3_banks_and_ram, (73, 0, 8, 0, 7, 7), |cart| {
+    let mut ciram = CIRAM;
+    assert_prg(cart, 0x8001, 0);
+    assert_prg(cart, 0xa001, 1);
+    assert_prg(cart, 0xc001, 14);
+    assert_prg(cart, 0xe001, 15);
+    // Only D2-D0 select the bank, over the whole 4 KiB register block.
+    write(cart, 0xf000, 0xfb);
+    assert_prg(cart, 0x8001, 6);
+    assert_prg(cart, 0xa001, 7);
+    assert_prg(cart, 0xc001, 14);
+    write(cart, 0xffff, 5);
+    assert_prg(cart, 0x8001, 10);
+    // No other block reaches the bank latch.
+    for addr in [
+        0x7fff, 0x8000, 0x9000, 0xa000, 0xb000, 0xc000, 0xd000, 0xefff,
+    ] {
+        write(cart, addr, 0);
+        assert_prg(cart, 0x8001, 10);
+    }
+    write(cart, 0x6000, 0x5a);
+    write(cart, 0x7fff, 0xa5);
+    assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::Driven(0x5a));
+    assert_eq!(cart.peek_cpu(0x7fff, 0), CpuReadResult::Driven(0xa5));
+    assert_eq!(cart.peek_cpu(0x5fff, 0), CpuReadResult::OpenBus);
+    cart.write_ppu(0x1fff, 0x3c, &mut ciram, 0);
+    assert_eq!(cart.peek_ppu(0x1fff, &ciram), 0x3c);
+    assert_eq!(cart.peek_ppu(0x0fff, &ciram), 0);
+    assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+});
+
+board_case!(mapper_073_vrc3_word_counter, (73, 0, 8, 0, 7, 7), |cart| {
+    vrc3_latch(cart, 0xfffd);
+    // Latch writes do not reach the counter, and it is still disabled.
+    cart.tick_m2(0);
+    assert_eq!(vrc3_counter(cart), 0);
+    write(cart, 0xcfff, 0xfa);
+    assert_eq!(vrc3_counter(cart), 0xfffd);
+    cart.tick_m2(1);
+    cart.tick_m2(2);
+    assert_eq!(vrc3_counter(cart), 0xffff);
+    assert!(!cart.irq_asserted());
+    cart.tick_m2(3);
+    assert!(cart.irq_asserted());
+    assert_eq!(vrc3_counter(cart), 0xfffd);
+    // The count goes on while the IRQ is pending.
+    cart.tick_m2(4);
+    assert!(cart.irq_asserted());
+    assert_eq!(vrc3_counter(cart), 0xfffe);
+    // An $E000 write has no effect.
+    write(cart, 0xe000, 0x0f);
+    assert!(cart.irq_asserted());
+    assert_eq!(vrc3_counter(cart), 0xfffe);
+    // A is clear, so the acknowledge also stops the counter.
+    write(cart, 0xdfff, 0xff);
+    assert!(!cart.irq_asserted());
+    for cycle in 5..10 {
+        cart.tick_m2(cycle);
+    }
+    assert!(!cart.irq_asserted());
+    assert_eq!(vrc3_counter(cart), 0xfffe);
+});
+
+board_case!(
+    mapper_073_vrc3_acknowledge_keeps_counting,
+    (73, 0, 8, 0, 7, 7),
+    |cart| {
+        vrc3_latch(cart, 0xfffd);
+        write(cart, 0xc000, 3);
+        for round in 0..3 {
+            for step in 0..3 {
+                assert!(!cart.irq_asserted());
+                cart.tick_m2(round * 3 + step);
+            }
+            assert!(cart.irq_asserted());
+            write(cart, 0xd000, 0);
+            assert_eq!(vrc3_counter(cart), 0xfffd);
+        }
+        // Without E, a control write acknowledges and leaves the counter alone.
+        for cycle in 9..12 {
+            cart.tick_m2(cycle);
+        }
+        cart.tick_m2(12);
+        assert!(cart.irq_asserted());
+        write(cart, 0xc000, 1);
+        assert!(!cart.irq_asserted());
+        cart.tick_m2(13);
+        assert_eq!(vrc3_counter(cart), 0xfffe);
+        // A was set, so the acknowledge enables the counter without a reload.
+        write(cart, 0xd000, 0);
+        cart.tick_m2(14);
+        assert_eq!(vrc3_counter(cart), 0xffff);
+    }
+);
+
+board_case!(mapper_073_vrc3_byte_counter, (73, 0, 8, 0, 7, 7), |cart| {
+    vrc3_latch(cart, 0x12fe);
+    write(cart, 0xc000, 6);
+    assert_eq!(vrc3_counter(cart), 0x12fe);
+    // The reload takes the latch value of its own cycle, low byte only.
+    vrc3_latch(cart, 0x34fc);
+    cart.tick_m2(0);
+    assert_eq!(vrc3_counter(cart), 0x12ff);
+    assert!(!cart.irq_asserted());
+    cart.tick_m2(1);
+    assert!(cart.irq_asserted());
+    assert_eq!(vrc3_counter(cart), 0x12fc);
+    // A control write with E set reloads all 16 bits in this mode too.
+    write(cart, 0xc000, 6);
+    assert!(!cart.irq_asserted());
+    assert_eq!(vrc3_counter(cart), 0x34fc);
+    // In 16-bit mode the same low-byte overflow carries and raises no IRQ.
+    write(cart, 0xc000, 2);
+    for cycle in 2..6 {
+        cart.tick_m2(cycle);
+    }
+    assert!(!cart.irq_asserted());
+    assert_eq!(vrc3_counter(cart), 0x3500);
+});
+
+board_case!(mapper_073_vrc3_console_reset, (73, 0, 8, 0, 7, 7), |cart| {
+    write(cart, 0xf000, 3);
+    write(cart, 0x6000, 0x5a);
+    vrc3_latch(cart, 0xffff);
+    write(cart, 0xc000, 3);
+    cart.tick_m2(0);
+    assert!(cart.irq_asserted());
+    cart.reset_m2_only();
+    assert!(!cart.irq_asserted());
+    cart.tick_m2(1);
+    assert_eq!(vrc3_counter(cart), 0);
+    assert_prg(cart, 0x8001, 6);
+    assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::Driven(0x5a));
+});
+
+#[test]
+fn mapper_073_wraps_small_roms_without_bus_conflicts_or_ram() {
+    let mut rom = Image {
+        mapper: 73,
+        submapper: 0,
+        prg_16k: 3,
+        chr_8k: 0,
+        prg_memory: 0,
+        chr_ram: 7,
+    }
+    .bytes();
+    rom[6] |= 1;
+    let mut sys = boot(&rom);
+    tamper(&mut sys, |m| {
+        let cart = &mut m.cart;
+        assert_prg(cart, 0xc001, 4);
+        write(cart, 0xf000, 7);
+        assert_prg(cart, 0x8001, 2);
+        write(cart, 0xf000, 2);
+        assert_prg(cart, 0x8001, 4);
+        // PRG page 0 drives $00 at $8001: a bus conflict would clear the latch.
+        write(cart, 0xf000, 0);
+        assert_prg(cart, 0x8001, 0);
+        write(cart, 0x8001, 0x0f);
+        write(cart, 0xc000, 2);
+        assert_eq!(vrc3_counter(cart), 0x000f);
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
+        write(cart, 0x6000, 0x5a);
+        assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::OpenBus);
+    });
+    round_trip_and_refuse_corruption(&mut sys, &rom);
+}
+
+#[test]
+fn mapper_073_loader_memory_rules() {
+    use top_cart::nes::{
+        container::HardwareFields,
+        loader::{GeometryError, Load, LoadError, load},
+    };
+
+    let image = |prg_16k, chr_8k, submapper, prg_memory, chr_ram| {
+        Image {
+            mapper: 73,
+            submapper,
+            prg_16k,
+            chr_8k,
+            prg_memory,
+            chr_ram,
+        }
+        .bytes()
+    };
+    // An iNES 1.0 header cannot say that the board has RAM.
+    for (flags, ram, nvram) in [(0, 8192, 0), (2, 0, 8192)] {
+        let mut rom = image(8, 0, 0, 0, 0);
+        rom[6] |= flags;
+        rom[7] &= !8;
+        let Load::Cartridge(cart) = load(&rom, &HardwareFields::default()).unwrap() else {
+            panic!("expected iNES cartridge");
+        };
+        assert_eq!(cart.board.prg_ram_bytes.value, ram);
+        assert_eq!(cart.board.prg_nvram_bytes.value, nvram);
+        assert_eq!(cart.board.chr_ram_bytes.value, 8192);
+        assert!(cart.to_tier2().is_ok());
+    }
+    assert!(matches!(
+        load(&image(8, 0, 0, 6, 7), &HardwareFields::default()),
+        Err(LoadError::Geometry(GeometryError::PrgMemory {
+            ram: 4096,
+            nvram: 0
+        }))
+    ));
+    assert!(matches!(
+        load(&image(16, 0, 0, 7, 7), &HardwareFields::default()),
+        Err(LoadError::Geometry(GeometryError::PrgRom {
+            bytes: 0x4_0000
+        }))
+    ));
+    assert!(matches!(
+        load(&image(8, 1, 0, 7, 0), &HardwareFields::default()),
+        Err(LoadError::Geometry(GeometryError::ChrRom { bytes: 0x2000 }))
+    ));
+    assert!(matches!(
+        load(&image(8, 0, 1, 7, 7), &HardwareFields::default()),
+        Err(LoadError::UnsupportedSubmapper {
+            mapper: 73,
+            submapper: 1
+        })
+    ));
+}
+
 board_case!(mapper_079_ave_address_decode, (79, 0, 4, 8, 0, 0), |cart| {
     write(cart, 0x4000, 0x0b);
     assert_prg(cart, 0x8001, 0);
@@ -682,6 +925,224 @@ fn mapper_148_wraps_small_roms_and_keeps_the_mirroring_pads() {
     });
     round_trip_and_refuse_corruption(&mut sys, &rom);
 }
+
+board_case!(
+    mapper_185_disables_chr_rom_and_reads_an_open_bus,
+    (185, 5, 2, 1, 0, 0),
+    |cart| {
+        // The cold latch is 0 and submapper 5 enables the ROM for 1. An open
+        // read returns the low address byte with bit 0 pulled high.
+        assert_eq!(cart.peek_ppu(0x0000, &CIRAM), 0x01);
+        assert_eq!(cart.peek_ppu(0x1c00, &CIRAM), 0x01);
+        assert_eq!(cart.peek_ppu(0x1ff0, &CIRAM), 0xf1);
+        assert_eq!(cart.peek_ppu(0x0707, &CIRAM), 0x07);
+        // The latch is outside $6000-$7FFF.
+        write(cart, 0x7fff, 1);
+        assert_eq!(cart.peek_ppu(0x1c00, &CIRAM), 0x01);
+        // Bits 7-2 do not change the chip select value.
+        write(cart, 0x8000, 0xfd);
+        assert_eq!(cart.peek_ppu(0x0000, &CIRAM), 0);
+        assert_eq!(cart.peek_ppu(0x1c00, &CIRAM), 7);
+        write(cart, 0xffff, 3);
+        assert_eq!(cart.peek_ppu(0x1c00, &CIRAM), 0x01);
+        // PRG page 1 drives $01 at $A001: $03 AND $01 enables the ROM.
+        write(cart, 0xa001, 3);
+        assert_eq!(cart.peek_ppu(0x1c00, &CIRAM), 7);
+        // Page 2 drives $02 at $C001: $03 AND $02 disables it.
+        write(cart, 0xc001, 3);
+        assert_eq!(cart.peek_ppu(0x1c00, &CIRAM), 0x01);
+        assert_prg(cart, 0x8001, 0);
+        assert_prg(cart, 0xe001, 3);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+    }
+);
+
+#[test]
+fn mapper_185_submapper_selects_the_only_enabling_value() {
+    for submapper in 4..=7 {
+        // 16 KiB of PRG-ROM is mirrored.
+        let rom = Image {
+            mapper: 185,
+            submapper,
+            prg_16k: 1,
+            chr_8k: 1,
+            prg_memory: 0,
+            chr_ram: 0,
+        }
+        .bytes();
+        let mut sys = boot(&rom);
+        tamper(&mut sys, |m| {
+            let cart = &mut m.cart;
+            assert_prg(cart, 0xc001, 0);
+            for value in 0..4 {
+                write(cart, 0x8000, value);
+                let expected = if value == submapper - 4 { 7 } else { 1 };
+                assert_eq!(cart.peek_ppu(0x1c00, &CIRAM), expected);
+            }
+        });
+        round_trip_and_refuse_corruption(&mut sys, &rom);
+    }
+}
+
+#[test]
+fn mapper_185_and_013_refuse_unknown_wiring_and_memory() {
+    for (mapper, submapper, chr_8k, chr_ram) in [
+        (185, 0, 1, 0),
+        (185, 3, 1, 0),
+        (185, 8, 1, 0),
+        (185, 4, 2, 0),
+        (185, 4, 0, 7),
+        (13, 0, 0, 7),
+        (13, 0, 0, 9),
+        (13, 0, 1, 0),
+        (13, 1, 0, 8),
+    ] {
+        let rom = Image {
+            mapper,
+            submapper,
+            prg_16k: 2,
+            chr_8k,
+            prg_memory: 0,
+            chr_ram,
+        }
+        .bytes();
+        assert!(
+            System::nes_power_on_ines(NesConfig::ntsc(), &rom, INSTANCE).is_err(),
+            "{mapper}.{submapper} with CHR {chr_8k} and CHR-RAM {chr_ram}"
+        );
+    }
+}
+
+board_case!(
+    mapper_013_switches_only_the_upper_chr_ram_page,
+    (13, 0, 2, 0, 0, 8),
+    |cart| {
+        let mut ciram = CIRAM;
+        // Page 0 is visible in both halves with a latch of 0.
+        cart.write_ppu(0x0123, 0x11, &mut ciram, 0);
+        assert_eq!(cart.peek_ppu(0x1123, &ciram), 0x11);
+        write(cart, 0x7fff, 2);
+        assert_eq!(cart.peek_ppu(0x1123, &ciram), 0x11);
+        // Bits 7-2 are not connected: $FE selects page 2.
+        write(cart, 0x8000, 0xfe);
+        cart.write_ppu(0x1123, 0x5a, &mut ciram, 0);
+        assert_eq!(cart.peek_ppu(0x0123, &ciram), 0x11);
+        // PRG page 1 drives $01 at $A001: $03 AND $01 selects page 1.
+        write(cart, 0xa001, 3);
+        assert_eq!(cart.peek_ppu(0x1123, &ciram), 0);
+        write(cart, 0xffff, 3);
+        cart.write_ppu(0x1fff, 0x77, &mut ciram, 0);
+        write(cart, 0x8000, 2);
+        assert_eq!(cart.peek_ppu(0x1123, &ciram), 0x5a);
+        let ram = cart.chr_ram_block().unwrap().bytes();
+        assert_eq!(ram.len(), 0x4000);
+        assert_eq!((ram[0x0123], ram[0x2123], ram[0x3fff]), (0x11, 0x5a, 0x77));
+        assert_prg(cart, 0x8001, 0);
+        assert_prg(cart, 0xe001, 3);
+    }
+);
+
+#[test]
+fn mapper_013_infers_its_chr_ram_from_an_old_header() {
+    let mut rom = Image {
+        mapper: 13,
+        submapper: 0,
+        prg_16k: 2,
+        chr_8k: 0,
+        prg_memory: 0,
+        chr_ram: 0,
+    }
+    .bytes();
+    rom[6] |= 1;
+    rom[7] &= 0xf0;
+    let mut sys = boot(&rom);
+    tamper(&mut sys, |m| {
+        let cart = &mut m.cart;
+        assert_eq!(cart.chr_ram_block().unwrap().len(), 0x4000);
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
+        write(cart, 0x8000, 3);
+    });
+    round_trip_and_refuse_corruption(&mut sys, &rom);
+}
+
+board_case!(
+    mapper_089_sunsoft2_split_chr_field,
+    (89, 0, 8, 16, 0, 0),
+    |cart| {
+        assert_eq!(cart.mirroring(), Mirroring::OneScreenLow);
+        write(cart, 0x7fff, 0xff);
+        assert_prg(cart, 0x8001, 0);
+        // $A3: CHR bank 8 + 3, PRG bank 2, low nametable page.
+        write(cart, 0x8000, 0xa3);
+        assert_prg(cart, 0x8001, 4);
+        assert_prg(cart, 0xa001, 5);
+        assert_prg(cart, 0xc001, 14);
+        assert_prg(cart, 0xe001, 15);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 88);
+        assert_eq!(cart.peek_ppu(0x1c00, &CIRAM), 95);
+        assert_eq!(cart.mirroring(), Mirroring::OneScreenLow);
+        // Bit 3 is the nametable page and not a CHR bit.
+        write(cart, 0x8000, 0x0c);
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 32);
+        assert_eq!(cart.mirroring(), Mirroring::OneScreenHigh);
+        // PRG page 1 drives $01 at $A001: only CHR bit 0 stays.
+        write(cart, 0xa001, 0xff);
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 8);
+        assert_eq!(cart.mirroring(), Mirroring::OneScreenLow);
+        write(cart, 0xffff, 0x7f);
+        assert_prg(cart, 0x8001, 14);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 56);
+        assert_eq!(cart.mirroring(), Mirroring::OneScreenHigh);
+    }
+);
+
+board_case!(mapper_089_wraps_small_roms, (89, 0, 2, 2, 0, 0), |cart| {
+    write(cart, 0x8000, 0xff);
+    assert_prg(cart, 0x8001, 2);
+    assert_prg(cart, 0xc001, 2);
+    assert_eq!(cart.peek_ppu(0, &CIRAM), 8);
+});
+
+board_case!(
+    mapper_097_irem_tam_s1_switches_the_upper_bank,
+    (97, 0, 16, 0, 0, 7),
+    |cart| {
+        assert_prg(cart, 0x8001, 30);
+        assert_prg(cart, 0xa001, 31);
+        assert_prg(cart, 0xc001, 0);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        write(cart, 0x8000, 0x85);
+        assert_prg(cart, 0x8001, 30);
+        assert_prg(cart, 0xc001, 10);
+        assert_prg(cart, 0xe001, 11);
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
+        // Only $8000-$BFFF decodes.
+        write(cart, 0x7fff, 3);
+        write(cart, 0xc000, 3);
+        write(cart, 0xffff, 3);
+        assert_prg(cart, 0xc001, 10);
+        // Bits 6-4 have no effect.
+        write(cart, 0xbfff, 0x72);
+        assert_prg(cart, 0xc001, 4);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        // No bus conflict: the ROM byte at $8001 is $1E.
+        write(cart, 0x8001, 5);
+        assert_prg(cart, 0xc001, 10);
+        let mut ciram = CIRAM;
+        cart.write_ppu(0x1fff, 0x5a, &mut ciram, 0);
+        assert_eq!(cart.peek_ppu(0x1fff, &ciram), 0x5a);
+    }
+);
+
+board_case!(mapper_097_wraps_small_roms, (97, 0, 2, 0, 0, 7), |cart| {
+    write(cart, 0x8000, 4);
+    assert_prg(cart, 0xc001, 0);
+    write(cart, 0x8000, 5);
+    assert_prg(cart, 0xc001, 2);
+    assert_prg(cart, 0x8001, 2);
+});
 
 board_case!(mapper_113_hes_latch, (113, 0, 16, 16, 0, 0), |cart| {
     write(cart, 0x4100, 0xd3);

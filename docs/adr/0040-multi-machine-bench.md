@@ -17,7 +17,7 @@
   connections inside one Mega Drive tower, Accepted). Its rule D6 is the
   boundary with this document: a bench cable ends on an external connector
   of a unit and never reaches inside a machine
-  (`docs/adr/0041-pluggable-connections-mega-drive.md:509-522`).
+  (`docs/adr/0041-pluggable-connections-mega-drive.md:509-522`). [ADR-0042](0042-movie-container.md) (one movie container, Accepted) grows the bench movie of §2.10 to version 2 for every family and derives the seat digests of I4 from a manifest; version 1 keeps its row and fixture.
 
 Every statement about today's code was read at commit `67ef0d9d3` and carries
 a `file:line`. Statements that could not be checked are marked **UNVERIFIED**

@@ -117,7 +117,19 @@
 //! Written for issue `#2131` by Claude Opus 5.6 from the three public documents
 //! above. No emulator source was opened for this board.
 
-use super::{Tier2Board, vh_screen};
+use super::{Mirroring, Registers, Tier2Board, vh_screen};
+
+impl Registers {
+    /// Whether the chip can reach these latch values. The caller checks the
+    /// mirroring value.
+    pub(super) fn valid_sunsoft3(self) -> bool {
+        let mut cold = Self::cold(Mirroring::Vertical);
+        cold.prg[0] = self.prg[0];
+        cold.chr[..4].copy_from_slice(&self.chr[..4]);
+        cold.mirroring = self.mirroring;
+        self == cold && self.prg[0] <= 15 && self.chr[..4].iter().all(|&bank| bank <= 0x3f)
+    }
+}
 
 impl Tier2Board {
     pub(super) fn write_sunsoft3(&mut self, addr: u16, value: u8) {

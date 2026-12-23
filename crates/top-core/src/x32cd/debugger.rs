@@ -115,7 +115,7 @@ impl System<S32xCd> {
                 address,
                 self.next_md_tick(),
                 m.config.cd.boot(),
-                (&m.links.x.map, m.config.slot),
+                Some((&m.links.x.map, m.config.slot)),
                 |select, address, req| match select {
                     MdSelect::CdBios | MdSelect::CdPort => {
                         m.cd.debug_main_byte(&m.config.cd, address)
@@ -444,11 +444,11 @@ impl System<S32xCd> {
     }
 }
 
-fn earlier(t: DomainTimebase, a: Time, b: Time) -> Time {
+pub(crate) fn earlier(t: DomainTimebase, a: Time, b: Time) -> Time {
     if t.cmp(a, b).is_gt() { b } else { a }
 }
 
-fn after_instant(t: DomainTimebase, at: Time) -> Option<Time> {
+pub(crate) fn after_instant(t: DomainTimebase, at: Time) -> Option<Time> {
     [DomainId::Md, DomainId::Cd, DomainId::Drive]
         .into_iter()
         .map(|domain| {
@@ -465,7 +465,7 @@ fn after_instant(t: DomainTimebase, at: Time) -> Option<Time> {
         .reduce(|a, b| earlier(t, a, b))
 }
 
-fn matching_receipts<O, R>(
+pub(crate) fn matching_receipts<O, R>(
     exec: &mut Inspect<O>,
     receipts: &BoundaryHistory,
     from: Time,
@@ -587,7 +587,7 @@ fn needs_activity<R>(t: DomainTimebase, hit: &Hit<R>, from: Time, cut: Time) -> 
             .is_eq()
 }
 
-fn ordered_stops<R>(
+pub(crate) fn ordered_stops<R>(
     hits: Vec<Hit<Matches<R>>>,
     reverse: bool,
     activity: impl Fn(&Hit<Matches<R>>) -> Option<crate::MasterActivity>,
