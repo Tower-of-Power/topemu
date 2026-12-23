@@ -20,8 +20,10 @@
 //! - **Serial peripherals**: Nintendo / Seiko Instruments **Game Boy Printer**
 //!   (`MGB-007`) attached as an in-core external-clock serial slave on a single
 //!   console's link port. \[1]\[2]
+//! - **Mobile Adapter GB** (`CGB-005`), attached in the same way. Its
+//!   specification is the header of the `top-mobile-adapter` crate.
 //! - **Reserved future extensions (out of scope here)**: `DMG-07` four-player
-//!   adapter (`#839`), network link cable (`#841`), Mobile Adapter GB (`#842`),
+//!   adapter (`#839`), network link cable (`#841`),
 //!   Barcode Boy / Pocket Sonar (`#821`), and non-console IR emitters (TV
 //!   remotes, Pocket Pikachu 2, Pocket Sakura, Full Changer).
 //!
@@ -194,7 +196,7 @@
 //!
 //! Packet framing, command IDs, `PRINT` payload fields and lower status bits
 //! 3..0 are consensus \[1]\[2]\[5]. Upper status bits 7..4 follow Pan Docs \[2];
-//! mGBA assigns bits 7..4 differently (see §11 and `U-2069`).
+//! mGBA assigns bits 7..4 differently (see §12 and `U-2069`).
 //!
 //! # Behaviour and quirks
 //!
@@ -662,7 +664,20 @@
 //!      epoch), guaranteeing that rewind, replay, savestate reload and
 //!      run-ahead **never double-print** a strip.
 //!
-//! ## 11. Where the references disagree
+//! ## 11. Mobile Adapter GB attachment
+//!
+//! 1. The adapter is an external-clock slave on one seat's port, as the
+//!    printer is. The console samples its next bit before each edge, and the
+//!    edge reaches it one tick later.
+//! 2. The peer seat has no cable then and reads `$FF`.
+//! 3. A console reset does not reset the adapter (`U-3780`).
+//! 4. Its whole state, with the 256-byte configuration memory, is the
+//!    `GBMA` part of the pair snapshot. The adapter's colour and phone are
+//!    part of the pair fingerprint only while an adapter is attached.
+//! 5. The answers of an outside service enter only at a cut
+//!    (`gb_pair_deliver_mobile`), and a movie records them as inputs.
+//!
+//! ## 12. Where the references disagree
 //!
 //! ```text
 //! Topic                     SameBoy (contract) [1]             Gambatte [4] / mGBA [5] / ares [6]
@@ -785,6 +800,10 @@ use top_gb::{
     link::IrReceiver,
     printer::{PRINTER_RAM, Packet, Printer},
 };
+pub use top_mobile_adapter::{
+    Adapter, Fitting, MEMORY_BYTES, MobileAdapter, Phone, ServiceAnswer, ServiceEvent,
+    ServiceRequest,
+};
 
 use super::{
     GB_PIXEL_BLANK, Gb, GbCart, GbFrameBoundary, GbHostEvent, GbHostInputKind, GbInput, GbOutput,
@@ -810,6 +829,8 @@ pub struct GbPairOptions {
     pub serial: SerialTopology,
     pub infrared: IrRoute,
     pub ambient_light: bool,
+    /// Used only with [`SerialTopology::MobileAdapter`].
+    pub mobile: Fitting,
 }
 
 impl Default for GbPairOptions {
@@ -818,6 +839,7 @@ impl Default for GbPairOptions {
             serial: SerialTopology::PeerConsole,
             infrared: IrRoute::Disconnected,
             ambient_light: false,
+            mobile: Fitting::default(),
         }
     }
 }
@@ -1154,6 +1176,22 @@ pub struct GbPairScalars {
     infrared: IrMedium,
     #[id(4)]
     printer: Printer,
+    #[id(5)]
+    mobile: MobileAdapter,
+}
+
+/// File layouts of the pair's own scalars and of its Mobile Adapter GB.
+#[must_use]
+pub fn pair_layouts() -> [([u8; 4], u16, u64); 2] {
+    use top_state::file::layout;
+    [
+        (
+            GbPairMachine::CHUNK,
+            GbPairMachine::VERSION,
+            layout::<PairState>(),
+        ),
+        (*b"GBMA", 1, layout::<MobileAdapter>()),
+    ]
 }
 
 pub struct GbPairMachine {
@@ -1165,13 +1203,14 @@ pub struct GbPairMachine {
     pictures: [[MemBlock; 2]; 2],
     printer: Printer,
     image: Option<MemBlock>,
+    mobile: MobileAdapter,
 }
 
 impl Stateful for GbPairMachine {
     type Scalars = GbPairScalars;
     type Config = ([GbParameters; 2], GbPairOptions);
     const CHUNK: [u8; 4] = *b"GBPR";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &Self::Config {
         &self.config
@@ -1189,6 +1228,7 @@ impl Stateful for GbPairMachine {
         self.infrared = src.infrared;
         self.panels = src.pair.panels;
         self.printer = src.printer;
+        self.mobile = src.mobile;
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
@@ -1198,6 +1238,7 @@ impl Stateful for GbPairMachine {
         }
         describe::<IrMedium, _>(w, *b"IR\0\0", *b"GBIR", 1);
         describe::<Printer, _>(w, *b"PT\0\0", *b"GBPT", 1);
+        describe::<MobileAdapter, _>(w, *b"MA\0\0", *b"GBMA", 1);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Self::Scalars, mut f: F) {
@@ -1207,6 +1248,7 @@ impl Stateful for GbPairMachine {
         }
         hash_scalar(&mut f, *b"IR\0\0", *b"GBIR", &s.infrared);
         hash_scalar(&mut f, *b"PT\0\0", *b"GBPT", &s.printer);
+        hash_scalar(&mut f, *b"MA\0\0", *b"GBMA", &s.mobile);
     }
 
     fn validate(s: &Self::Scalars, config: &Self::Config) -> Result<(), StateError> {
@@ -1246,6 +1288,10 @@ impl Stateful for GbPairMachine {
             || !s.printer.valid(cut.edge)
             || (!matches!(config.1.serial, SerialTopology::Printer(_))
                 && (s.printer.packet != Packet::Magic || s.printer.deadline() != u64::MAX))
+            || match config.1.serial {
+                SerialTopology::MobileAdapter(_) => !s.mobile.valid(config.1.mobile, cut.edge),
+                _ => s.mobile != MobileAdapter::COLD,
+            }
         {
             return Err(StateError::InvalidScalar);
         }
@@ -1337,6 +1383,7 @@ impl GbPairMachine {
             },
             infrared: self.infrared,
             printer: self.printer,
+            mobile: self.mobile,
         }
     }
 
@@ -1362,7 +1409,8 @@ impl GbPairMachine {
             let at = deadlines[0]
                 .min(deadlines[1])
                 .min(wire)
-                .min(self.printer.deadline());
+                .min(self.printer.deadline())
+                .min(self.mobile.deadline());
             let to = at.min(exec.stop_at());
             self.infrared
                 .advance(&self.boards, self.config.1, to - previous);
@@ -1416,6 +1464,7 @@ impl GbPairMachine {
         }
         self.deliver(at, out);
         self.printer.advance(at);
+        self.mobile.advance(at);
         self.infrared.receive(&mut self.boards, self.config.1);
         let topology = self.topology();
         let drives = self.bridge.drives;
@@ -1425,8 +1474,12 @@ impl GbPairMachine {
             board.serial.incoming_line = match topology {
                 SerialTopology::PeerConsole => drives.sample_peer(seat),
                 SerialTopology::Printer(attached) if attached == seat => self.printer.reply(),
+                SerialTopology::MobileAdapter(attached) if attached == seat => {
+                    self.mobile.reply(self.config.1.mobile)
+                }
                 SerialTopology::Disconnected
                 | SerialTopology::Printer(_)
+                | SerialTopology::MobileAdapter(_)
                 | SerialTopology::FourPlayerAdapter => true,
             };
             if due[i] {
@@ -1482,8 +1535,12 @@ impl GbPairMachine {
                         }
                     }
                 }
+                SerialTopology::MobileAdapter(attached) if attached == seat => {
+                    self.mobile.shift(self.config.1.mobile, bit, at);
+                }
                 SerialTopology::Disconnected
                 | SerialTopology::Printer(_)
+                | SerialTopology::MobileAdapter(_)
                 | SerialTopology::FourPlayerAdapter => {}
             }
         }
@@ -1620,6 +1677,8 @@ impl GbPairExt for System<GbPair> {
             SerialTopology::PeerConsole => 1,
             SerialTopology::Printer(GbSeat::A) => 2,
             SerialTopology::Printer(GbSeat::B) => 3,
+            SerialTopology::MobileAdapter(GbSeat::A) => 4,
+            SerialTopology::MobileAdapter(GbSeat::B) => 5,
             SerialTopology::FourPlayerAdapter => return Err(StateError::InvalidScalar),
         };
         digest.update([
@@ -1627,6 +1686,9 @@ impl GbPairExt for System<GbPair> {
             u8::from(options.infrared == IrRoute::PairFacing),
             u8::from(options.ambient_light),
         ]);
+        if matches!(options.serial, SerialTopology::MobileAdapter(_)) {
+            digest.update([options.mobile.adapter as u8, options.mobile.phone as u8]);
+        }
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&digest.finalize()[..16]);
         let machine = GbPairMachine::new(boards, options);
@@ -1677,6 +1739,33 @@ impl GbPairExt for System<GbPair> {
             }
         });
         Ok(())
+    }
+
+    fn gb_pair_mobile(&self) -> Option<&MobileAdapter> {
+        let machine = self.machine();
+        matches!(machine.config.1.serial, SerialTopology::MobileAdapter(_))
+            .then_some(&machine.mobile)
+    }
+
+    fn gb_pair_load_mobile_memory(&mut self, memory: [u8; MEMORY_BYTES]) -> Result<(), StateError> {
+        self.state().canonical()?;
+        if self.gb_pair_mobile().is_none() || self.cut() != Time::gb(0) {
+            return Err(StateError::InvalidScalar);
+        }
+        self.access(&KEY)
+            .drive(|m| m.mobile = MobileAdapter::with_memory(memory));
+        Ok(())
+    }
+
+    fn gb_pair_deliver_mobile(&mut self, event: &ServiceEvent) -> Result<(), StateError> {
+        self.state().canonical()?;
+        if self.gb_pair_mobile().is_none() {
+            return Err(StateError::InvalidScalar);
+        }
+        let at = self.cut().edge;
+        self.access(&KEY)
+            .drive(|m| m.mobile.deliver(m.config.1.mobile, event, at))
+            .map_err(|_| StateError::InvalidScalar)
     }
 
     fn gb_pair_ir(&self, seat: GbSeat) -> IrCapabilities {
@@ -1837,6 +1926,7 @@ impl GbPairMachine {
                     PRINTER_RAM,
                 )
             }),
+            mobile: MobileAdapter::COLD,
         }
     }
 }

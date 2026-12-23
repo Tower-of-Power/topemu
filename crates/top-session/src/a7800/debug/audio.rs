@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Retained connector and TIA write candidates, with Sally pin samples.
 
-use top_core::a7800::{A7800DebugExt, A7800Ext, BoardEvent, PokeyDebugView};
+use top_core::a7800::{A7800DebugExt, A7800Ext, BoardEvent, PokeyDebugView, bupchip::BupChip};
 use top_host_api::{
-    A7800AudioMix, A7800AudioView, A7800Page, A7800PokeyAudio, A7800Probe, A7800Ym2151Audio,
-    A7800Ym2151Channel, DebugError,
+    A7800AudioMix, A7800AudioView, A7800BupChipAudio, A7800BupChipVoice, A7800Page,
+    A7800PokeyAudio, A7800Probe, A7800Ym2151Audio, A7800Ym2151Channel, DebugError,
 };
 use top_time::A7800Timebase;
 
@@ -93,6 +93,7 @@ impl super::A7800Session {
                         stereo,
                     }
                 }),
+            bupchip: self.system.a7800_bupchip().map(bupchip_view),
             mix: self.capture.audio_mix().unwrap_or_default(),
         })
     }
@@ -130,6 +131,24 @@ impl super::A7800Session {
         self.capture
             .configure_listening(Some(mix), (enabled != fitted).then_some(enabled));
         Ok(())
+    }
+}
+
+fn bupchip_view(chip: &BupChip) -> A7800BupChipAudio {
+    let player = chip.player();
+    A7800BupChipAudio {
+        song: player.song(),
+        volume: player.amplitude(),
+        paused: player.paused(),
+        voices: player.voices().map(|voice| A7800BupChipVoice {
+            active: voice.active,
+            sounding: voice.sounding,
+            instrument: voice.instrument,
+            level: voice.level,
+            pan: voice.pan,
+            position: voice.position,
+        }),
+        stereo: chip.stereo(),
     }
 }
 

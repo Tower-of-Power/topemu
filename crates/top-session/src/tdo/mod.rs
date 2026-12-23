@@ -11,15 +11,18 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use core::num::{NonZeroU8, NonZeroU64};
+use core::{
+    convert::Infallible,
+    num::{NonZeroU8, NonZeroU64},
+};
 use top_core::{
-    Slot, System,
-    av::VideoStandard,
+    Exec, Play, Slot, System,
+    av::{FieldWriter, VideoStandard},
     profile::{Callbacks, Hooks, Stage},
     tdo::{
         DRAM_LEN, NVRAM_LEN, PBUS_SLOTS, Tdo, TdoConfig, TdoDisc, TdoFaultProbe, TdoFirmware,
         TdoFirmwareClass, TdoFrameDisposition, TdoMachine, TdoProfile, VRAM_LEN,
-        debug::{Outcome, Stop, SwiResolver, SwiTrace, Taps},
+        debug::{DebugState, Outcome, Stop, SwiResolver, SwiTrace, Taps},
         prelude::*,
     },
 };
@@ -34,8 +37,10 @@ use top_host_api::{
 
 use crate::{
     FrameDigests, HostedRewindRing, IntegrityClaim, IntegrityGate, state::positional_error,
+    system::profiled_play,
 };
 
+mod cdl;
 mod cheats;
 mod debug;
 mod faults;
@@ -48,7 +53,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-pub use debug::{ARM60, ARM60_BUS, DSPP, DSPP_DATA, DSPP_PROGRAM};
+pub use debug::{ARM60, ARM60_BUS, DRAM, DSPP, DSPP_DATA, DSPP_PROGRAM, ROM_WINDOW, VRAM};
 pub use input::{TdoInput, TdoMovieEntry};
 pub use movie::TdoMovie;
 pub use nvram::{TdoLaunchError, TdoNvramProfiles, TdoNvramStatus, tdo_nvram_filename};
@@ -66,7 +71,7 @@ use debug::LiveDebug;
 use input::{Port, control_error, initial_ports, port_slot};
 use movie::Playback;
 use nvram::Nvram;
-use presentation::{ASPECT, Capture, dimensions, new_image};
+use presentation::{ASPECT, Capture, Pcm, dimensions, new_image};
 
 const CAPS: SessionCaps = SessionCaps {
     probe: true,
@@ -115,6 +120,49 @@ pub struct TdoSession {
     portfolio_swi_resolver: Option<SwiResolver>,
     portfolio_swi: SwiTrace,
     debug: LiveDebug,
+}
+
+/// Passive guest captures of one retained interval.
+struct Captures<'a> {
+    faults: Option<&'a mut TdoFaultProbe>,
+    resolve: Option<SwiResolver>,
+    swi: &'a mut SwiTrace,
+}
+
+impl Captures<'_> {
+    fn run(
+        self,
+        exec: &mut impl Exec,
+        system: &mut System<Tdo>,
+        stop: Time,
+        recovery: &mut Slot<TdoMachine>,
+        video: &mut FieldWriter<'_>,
+        pcm: &mut Pcm,
+    ) -> top_core::RunOutcome<Infallible> {
+        let Self {
+            faults,
+            resolve,
+            swi,
+        } = self;
+        match (faults, resolve) {
+            (Some(faults), Some(resolve)) => system.run_tdo_until_av_with_faults_and_swi(
+                exec,
+                stop,
+                recovery,
+                video,
+                pcm,
+                faults,
+                (swi, resolve),
+            ),
+            (Some(faults), None) => {
+                system.run_tdo_until_av_with_faults(exec, stop, recovery, video, pcm, faults)
+            }
+            (None, Some(resolve)) => {
+                system.run_tdo_until_av_with_swi(exec, stop, recovery, video, pcm, swi, resolve)
+            }
+            (None, None) => system.run_tdo_until_av(exec, stop, recovery, video, pcm),
+        }
+    }
 }
 
 struct Predictor {
@@ -421,6 +469,7 @@ impl TdoSession {
             let field = self.system.tdo_field();
             if field.start_cut().is_none() {
                 self.apply_field_cheats();
+                self.apply_freezes();
             }
             self.capture
                 .reset(field, self.system.tdo_audio().output_index);
@@ -507,37 +556,18 @@ impl TdoSession {
 
     fn advance_plain(&mut self, stop: Time, record: bool) -> Result<(), StateError> {
         let (mut video, pcm) = self.capture.sinks();
-        let result = match (
-            self.faults.as_deref_mut().filter(|_| record),
-            self.portfolio_swi_resolver.filter(|_| record),
-        ) {
-            (Some(faults), Some(resolve)) => self.system.run_tdo_until_av_with_faults_and_swi(
-                stop,
-                &mut self.states.recovery,
-                &mut video,
-                pcm,
-                faults,
-                (&mut self.portfolio_swi, resolve),
-            ),
-            (Some(faults), None) => self.system.run_tdo_until_av_with_faults(
-                stop,
-                &mut self.states.recovery,
-                &mut video,
-                pcm,
-                faults,
-            ),
-            (None, Some(resolve)) => self.system.run_tdo_until_av_with_swi(
-                stop,
-                &mut self.states.recovery,
-                &mut video,
-                pcm,
-                &mut self.portfolio_swi,
-                resolve,
-            ),
-            (None, None) => {
-                self.system
-                    .run_tdo_until_av(stop, &mut self.states.recovery, &mut video, pcm)
-            }
+        let captures = Captures {
+            faults: self.faults.as_deref_mut().filter(|_| record),
+            resolve: self.portfolio_swi_resolver.filter(|_| record),
+            swi: &mut self.portfolio_swi,
+        };
+        let system = &mut self.system;
+        let recovery = &mut self.states.recovery;
+        let result = if let Some(hooks) = self.profiling {
+            profiled_play!(hooks, |exec| captures
+                .run(exec, system, stop, recovery, &mut video, pcm))
+        } else {
+            captures.run(&mut Play, system, stop, recovery, &mut video, pcm)
         };
         if !matches!(result, top_core::RunOutcome::Reached(reached) if reached == stop) {
             return Err(StateError::Invalid);
@@ -550,6 +580,12 @@ impl TdoSession {
     /// before `stop`, or on it when the event is due there.
     fn advance_debugged(&mut self, stop: Time, record: bool) -> Result<Vec<Stop>, StateError> {
         let mut issues = Vec::new();
+        let mut touches = Vec::new();
+        let ram = self
+            .debug
+            .cdl
+            .is_some()
+            .then(|| DebugState::ram_map(&self.system));
         let swi = match self.portfolio_swi_resolver {
             Some(resolve) if record => Some((&mut self.portfolio_swi, resolve)),
             _ => None,
@@ -562,6 +598,7 @@ impl TdoSession {
             pcm,
             Taps {
                 instructions: self.debug.trace.is_some().then_some(&mut issues),
+                touches: self.debug.cdl.is_some().then_some(&mut touches),
                 faults: self.faults.as_deref_mut().filter(|_| record),
                 swi,
             },
@@ -572,6 +609,10 @@ impl TdoSession {
             _ => return Err(StateError::Invalid),
         };
         self.capture.prefix = Some(video.prefix());
+        if let Some(log) = self.debug.cdl.as_mut() {
+            let ram = ram.filter(|ram| *ram == DebugState::ram_map(&self.system));
+            cdl::record(log, &touches, ram);
+        }
         if let Some(trace) = self.debug.trace.as_mut() {
             for issue in issues {
                 debug::record(trace, issue);

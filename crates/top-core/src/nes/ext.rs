@@ -256,6 +256,15 @@ pub trait NesExt: Sized {
     #[must_use]
     fn cheats(&self) -> &top_cheats::Patches;
 
+    /// Show the sprites that the hardware drops after the eighth on a line.
+    /// Host presentation only: guest-visible state, timing and savestates stay
+    /// the same.
+    fn nes_show_extra_sprites(&mut self, show: bool);
+
+    /// Whether [`Self::nes_show_extra_sprites`] is on.
+    #[must_use]
+    fn nes_shows_extra_sprites(&self) -> bool;
+
     /// Apply one field of NES PAR / raw RAM cheat writes at the current cut
     /// through the `Synced::import_page` barrier. Returns `true` when at least
     /// one memory page changed.

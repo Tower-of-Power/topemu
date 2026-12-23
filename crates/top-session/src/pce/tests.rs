@@ -192,6 +192,34 @@ fn run_ahead_keeps_authoritative_audio_and_rewind_repeats_digests() {
 }
 
 #[test]
+fn a_packed_rewind_picture_is_small_and_comes_back_exactly() {
+    let mut session = boot();
+    session.set_viewport(PceViewport::FullRaster);
+    assert!(session.configure_rewind(8 << 20, 4));
+    frame(&mut session, &mut Audio::default());
+    let shown = session.retained_picture().unwrap();
+    let (pixels, info) = (shown.pixels.to_vec(), *shown.field.unwrap());
+    let shape = (shown.width, shown.height, shown.pitch);
+
+    let capture = session.capture_rewind().unwrap().unwrap();
+    let raw = session.rewind_storage().1;
+    assert!(raw > pixels.len());
+    assert!(session.accept_rewind(capture.compress().unwrap()));
+    let packed = session.rewind_storage().1;
+    assert!(packed + pixels.len() / 2 < raw, "{packed} of {raw}");
+
+    frame(&mut session, &mut Audio::default());
+    // The next capture counts what the packed picture takes.
+    let counters = session.capture_rewind().unwrap().unwrap().counters();
+    assert!(counters.picture_bytes < 2 * pixels.len());
+    session.rewind(1).unwrap();
+    let back = session.retained_picture().unwrap();
+    assert_eq!((back.width, back.height, back.pitch), shape);
+    assert_eq!(*back.field.unwrap(), info);
+    assert!(back.pixels == pixels.as_slice());
+}
+
+#[test]
 fn movie_replays_timed_pad_and_reset_in_acceptance_order() {
     let mut recorded = boot();
     let mut replayed = boot();
