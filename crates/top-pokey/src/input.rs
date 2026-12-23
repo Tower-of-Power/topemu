@@ -3,7 +3,7 @@
 
 use top_state::pod_struct;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Keyboard {
     pub(crate) code: u8,
     pub(crate) kbcode: u8,
@@ -26,6 +26,19 @@ const HELD: u8 = 2;
 const CONFIRM_RELEASE: u8 = 3;
 
 impl Keyboard {
+    /// Cold profile of quirk 1 (U-1935).
+    pub(crate) const COLD: Self = Self {
+        // SKCTL zero disables the scan, which holds the counter at zero and
+        // the state machine idle (quirk 8).
+        code: 0,
+        phase: IDLE,
+        // Written when a press is first seen, before it is compared.
+        captured: 0,
+        kbcode: 0,
+        // Shift, Control and BREAK as last sampled: released.
+        modifiers: 0,
+    };
+
     pub(crate) fn disable(&mut self, status: &mut u8) {
         self.code = 0;
         self.phase = IDLE;
@@ -146,7 +159,7 @@ impl PotInput {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Pots {
     inputs: [u32; 8],
     charges: [u32; 8],
@@ -206,6 +219,24 @@ impl PotClock {
 }
 
 impl Pots {
+    /// Cold profile of quirk 1 (U-1935).
+    pub(crate) const COLD: Self = Self {
+        // `PotInput::Open` on every line until the board publishes its pins.
+        inputs: [0; 8],
+        // Idle in slow mode keeps the discharge switch on (quirk 9).
+        charges: [0; 8],
+        latches: [0; 8],
+        // ALLPOT reads zero: no scan has started.
+        tracking: 0,
+        count: 0,
+        active: false,
+        start_delay: 0,
+        // SKCTL[2] is zero, with no mode change in progress.
+        fast: false,
+        requested_fast: false,
+        mode_delay: 0,
+    };
+
     pub(crate) fn state(&self) -> [PotState; 8] {
         core::array::from_fn(|i| PotState {
             charge: self.charges[i],
