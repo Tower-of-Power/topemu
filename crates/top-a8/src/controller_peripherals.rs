@@ -28,8 +28,8 @@
 //!   CX80 units offer joystick and native trackball modes. A reported
 //!   later CX80 variant substitutes ST-compatible quadrature for native
 //!   trackball mode. Use the existing digital joystick interface for JS
-//!   readback and the ST profile below for ST-compatible readback. The
-//!   native profile here represents the common CX22-style TB mode.
+//!   readback. The native profile here represents the common CX22-style
+//!   TB mode. ST-compatible quadrature is outside the XEGS scope.
 //!   The hardware's JS mode gates active-low direction outputs with
 //!   motion; its speed-dependent pulse shaping is open (U-3375).
 //!   [3][4]
