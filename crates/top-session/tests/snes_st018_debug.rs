@@ -6,7 +6,7 @@ use top_core::{
     System, Time,
     snes::{
         Board, BootMode, IplRequest, ST018_CART_ROM_BYTES, ST018_DATA_ROM_BYTES,
-        ST018_PROGRAM_ROM_BYTES, St018FirmwareInput, St018FirmwareSpec, St018RomDigests,
+        ST018_PROGRAM_ROM_BYTES, SnesExt, St018FirmwareInput, St018FirmwareSpec, St018RomDigests,
         board::PowerOnPolicy,
     },
 };

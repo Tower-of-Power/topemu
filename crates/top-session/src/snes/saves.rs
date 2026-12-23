@@ -12,7 +12,7 @@ use core::fmt::Write as _;
 use sha2::{Digest, Sha256};
 use top_core::{
     gb::{CartError, DurableImport, DurableSnapshot, GbCart},
-    snes::Snes,
+    snes::{Snes, SnesDebugExt, SnesExt},
 };
 use top_host_api::Time;
 

@@ -5,7 +5,7 @@
 use core::num::NonZeroU64;
 use top_core::{
     System, Time,
-    snes::{Board, Snes, board::PowerOnPolicy, cart::Mapper},
+    snes::{Board, Snes, SnesExt, board::PowerOnPolicy, cart::Mapper},
 };
 use top_host_api::{
     DebugError, Probe, SourceView, StopDetail,

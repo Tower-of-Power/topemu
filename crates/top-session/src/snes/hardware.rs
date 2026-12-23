@@ -3,7 +3,7 @@
 
 use alloc::{boxed::Box, vec::Vec};
 
-use top_core::snes::Memory;
+use top_core::snes::{Memory, SnesDebugExt, SnesRunExt};
 use top_host_api::{
     AddressSpace, DebugCpu, DebugError, LastWriter, Probe, Register, Rule, RuleId,
     SnesPpuLayerMask, SnesPpuView, SourceId, StepUnit, Time,

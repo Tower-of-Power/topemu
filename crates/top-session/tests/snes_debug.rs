@@ -5,7 +5,7 @@ use core::num::NonZeroU64;
 use top_core::{
     System, Time,
     snes::{
-        Board, CpuDormant, Memory, Snes, SpcHalt,
+        Board, CpuDormant, Memory, Snes, SnesDebugExt, SnesExt, SnesStateExt, SpcHalt,
         board::PowerOnPolicy,
         cart::{GsuRevision, Mapper},
     },

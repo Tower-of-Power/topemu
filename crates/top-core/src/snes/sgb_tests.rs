@@ -6,6 +6,7 @@
 //! module: all SNES BIOSes, GB boot stubs, GB cartridges, and SPC700 payloads
 //! are project-authored synthetic test programs.
 
+use crate::snes::WithMachine;
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
 
@@ -23,9 +24,9 @@ use crate::{
     gb::{BootSource, sgb::SgbClock},
     snes::{
         Board, BootError, BootMode, DebugObserver, DebugRequest, IplRequest, Memory, SgbAudioMixer,
-        SgbBootError, SgbComposition, Snes, SnesLogicalTarget, SnesSample, StopOutcome,
-        audio::AudioClock, board::PowerOnPolicy, snes_sgb_audio_level, snes_sgb_digest_bios,
-        snes_sgb_synthetic_bios,
+        SgbBootError, SgbComposition, Snes, SnesDebugExt, SnesExt, SnesLogicalTarget, SnesRunExt,
+        SnesSample, SnesStateExt, StopOutcome, audio::AudioClock, board::PowerOnPolicy,
+        snes_sgb_audio_level, snes_sgb_digest_bios, snes_sgb_synthetic_bios,
     },
 };
 
@@ -1297,12 +1298,12 @@ fn fixture5_timing_dividers_apu_cut_reset_and_restoration() {
     run_to(&mut sys, Time::snes_master(100));
     assert_eq!(sys.snes_sgb_gb_cut(), Some(Time::gb(0)));
     // Write $81 to $6003 directly at cut 100 via internal machine write helper.
-    sys.machine.sys.write(0x00_6003, 0x81, 100, false);
+    sys.with_machine(|m| m.write(0x00_6003, 0x81, 100, false));
     assert_eq!(sys.snes_sgb_next_edge().unwrap().subticks, 100 * scale);
     run_to(&mut sys, Time::snes_master(105));
     assert_eq!(sys.snes_sgb_gb_cut(), Some(Time::gb(4)));
     assert_eq!(sys.snes_sgb_next_edge().unwrap().subticks, 105 * scale);
-    sys.machine.sys.write(0x00_6003, 0x83, 105, false); // ÷9 preserves tied edge at 105
+    sys.with_machine(|m| m.write(0x00_6003, 0x83, 105, false)); // ÷9 preserves tied edge at 105
     assert_eq!(sys.snes_sgb_next_edge().unwrap().subticks, 105 * scale);
     run_to(&mut sys, Time::snes_master(106));
     assert_eq!(sys.snes_sgb_gb_cut(), Some(Time::gb(5)));
@@ -1322,10 +1323,10 @@ fn fixture5_timing_dividers_apu_cut_reset_and_restoration() {
         None,
     );
     run_to(&mut sys_sw, Time::snes_master(100));
-    sys_sw.machine.sys.write(0x00_6003, 0x81, 100, false);
+    sys_sw.with_machine(|m| m.write(0x00_6003, 0x81, 100, false));
     run_to(&mut sys_sw, Time::snes_master(101));
     assert_eq!(sys_sw.snes_sgb_gb_cut(), Some(Time::gb(1)));
-    sys_sw.machine.sys.write(0x00_6003, 0x83, 101, false);
+    sys_sw.with_machine(|m| m.write(0x00_6003, 0x83, 101, false));
     assert_eq!(
         sys_sw.snes_sgb_next_edge().unwrap().subticks,
         101 * scale + 9 * scale / 20
@@ -1351,7 +1352,7 @@ fn fixture5_timing_dividers_apu_cut_reset_and_restoration() {
         for (code, div) in [(0u8, 4u128), (1, 5), (2, 7), (3, 9)] {
             let mut s = boot_synth(board, model, &[0xdb], &[0x76], false, None);
             run_to(&mut s, Time::snes_master(100));
-            s.machine.sys.write(0x00_6003, 0x80 | code, 100, false);
+            s.with_machine(|m| m.write(0x00_6003, 0x80 | code, 100, false));
             run_to(&mut s, Time::snes_master(50_100));
             let expected_edges = (50_000u128 * s_den).div_ceil(l_num * div);
             assert_eq!(
@@ -1469,15 +1470,12 @@ fn fixture5_timing_dividers_apu_cut_reset_and_restoration() {
     assert_eq!(split.snes_sgb_cart_ram().unwrap()[0], 0x5c);
     assert_eq!(split.snes_peek(0x00_6002), Some(1));
     let held_cut = split.snes_sgb_gb_cut().unwrap();
-    split.machine.sys.write(0x00_6003, 0x01, end.edge, false);
+    split.with_machine(|m| m.write(0x00_6003, 0x01, end.edge, false));
     assert_eq!(split.snes_sgb_scalars().unwrap().audio.gb_held, [0, 0]);
     run_to(&mut split, Time::snes_master(end.edge + 10_000));
     assert_eq!(split.snes_sgb_gb_cut(), Some(held_cut));
     // Re-release GB: packet receiver clears, GB re-enters boot stub, battery RAM survives.
-    split
-        .machine
-        .sys
-        .write(0x00_6003, 0x81, end.edge + 10_000, false);
+    split.with_machine(|m| m.write(0x00_6003, 0x81, end.edge + 10_000, false));
     assert_eq!(split.snes_peek(0x00_6002), Some(0));
     assert_eq!(split.snes_sgb_cart_ram().unwrap()[0], 0x5c);
 
