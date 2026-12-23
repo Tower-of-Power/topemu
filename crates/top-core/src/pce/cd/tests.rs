@@ -456,9 +456,9 @@ fn board_fader_write_restarts_selected_stem() {
             dev.sound.close_output(at, &mut pcm);
         }
         let mixer = dev.sound.mixer();
+        assert!(mixer.adpcm_stem() < 5000);
+        assert_eq!(mixer.cdda_stem(), [10000, -10000]);
     });
-    assert!(mixer.adpcm_stem() < 5000);
-    assert_eq!(mixer.cdda_stem(), [10000, -10000]);
 }
 
 #[test]

@@ -2205,6 +2205,7 @@ fn pce_laseractive_rejects_unidentified_firmware() {
     use top_core::pce::{
         PceAccessories, PceError,
         ld::{LdBoot, LdBootMedia, NEC_PAC_BIOS_LEN},
+        prelude::*,
     };
 
     for (firmware, expected) in [
