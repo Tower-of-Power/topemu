@@ -552,7 +552,7 @@ fn the_speculative_schedule_cannot_be_told_from_the_reference() {
 fn a_seat_that_yields_at_the_new_end_of_a_round_stays_there() {
     let quiet = 1 << 40;
     let mut alone = Node::new(1, 40);
-    let drive = (0..).find(|_| alone.tick(None).is_some()).unwrap();
+    let drive = (0..1000).find(|_| alone.tick(None).is_some()).unwrap();
     let [reference, ahead] = [Schedule::Lockstep, Schedule::Speculative].map(|schedule| {
         let nodes = vec![Node::new(1, 40), Node::new(2, quiet)];
         let mut bench = linked(nodes, Bus::new(1, drive + 2, None));
