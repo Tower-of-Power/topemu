@@ -593,7 +593,7 @@ fn a_variable_length_session_stays_on_the_timer_when_the_window_never_qualifies(
     begin(&rig, 0);
     timer_fields(&rig, 0, 40);
 
-    // A 262/263-style alternation never fills a window of qualified fields.
+    // One field of twice the length in eight never lets the window fill.
     let rig = Rig::fixed_vsync();
     rig.runtime.set_vsync(Some(ratio(60, 1))).unwrap();
     rig.command(Command::Resume);

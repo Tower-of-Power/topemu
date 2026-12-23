@@ -225,6 +225,8 @@ impl TdoSession {
         self.system.tdo_timebase().field()
     }
 
+    /// Farthest a regular field is from [`Self::fixed_field_ticks`]: NTSC
+    /// fields alternate between 262 and 263 lines around a mean of 262.5.
     #[must_use]
     pub fn cadence_tolerance(&self) -> u64 {
         u64::from(self.system.tdo_timebase().half_line())
