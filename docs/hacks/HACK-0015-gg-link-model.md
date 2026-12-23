@@ -9,4 +9,4 @@
 - Hypothesis about the real hardware behaviour: nominal baud timing, cable levels and propagation, and the ordering of register strobes, flags and interrupt requests are provisionally modelled by the rules in system §5.3. The exact timing and coincident effects remain unknown.
 - Evidence that would settle it: run paired test programs at all four baud settings. Capture TX, RX, PC6 and /NMI on two hardware units, sweep reads and re-arming around receive completion and PC6 falls, and measure pin levels under contention and propagation through the cable.
 - References: `System §5.3` (`crates/top-sms/src/link.rs`), [ADR-0015 Q-8 to Q-11](../adr/0015-sms-gg-family.md#hardware-question-resolutions), [U-0444](../unknowns/U-0444-gg-link-port-serial-timing-and-nmi.md).
-- prior discussion.
+- Issue: #2259
