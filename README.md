@@ -4,11 +4,23 @@
 
 TopEmu stands for Tower of Power Emulator, named after the “Tower of Power”
 nickname for a Mega Drive, Mega CD and 32X stacked together.
-TopEmu is a pre-release emulator focused on hardware accuracy. It covers the Sega Mega Drive / Genesis, Mega CD / Sega CD, 32X and 32X
-CD, Master System, Game Gear, SG-1000, SC-3000, Neo Geo CD, and 3DO Interactive
-Multiplayer. Support for Pioneer LaserActive with the Sega PAC (Mega LD) and
-Super Nintendo / Super Famicom is in development. Atari Jaguar and Atari Jaguar CD
-are implemented and have yet to be verified with real software.
+
+TopEmu is a pre-release emulator focused on hardware accuracy. The library
+covers these systems:
+
+| Maker | Systems |
+| --- | --- |
+| Sega | Mega Drive / Genesis, Mega CD / Sega CD, 32X, 32X CD, Master System, Game Gear, SG-1000, SC-3000, Mega LD (Pioneer LaserActive with the Sega PAC) |
+| Nintendo | NES / Famicom, Famicom Disk System, Super Nintendo / Super Famicom, Game Boy, Game Boy Color, Game Boy Advance |
+| NEC | PC Engine / TurboGrafx-16, SuperGrafx, CD-ROM² / TurboGrafx-CD, LD-ROM² (LaserActive), PC-FX |
+| SNK | Neo Geo (AES and MVS), Neo Geo CD, Neo Geo Pocket, Neo Geo Pocket Color |
+| Atari | 2600, 5200, 7800, XEGS (cartridges), Lynx, Jaguar, Jaguar CD |
+| 3DO | 3DO Interactive Multiplayer |
+
+Being listed does not mean that every game runs. The
+[compatibility pages](docs/compatibility/README.md) record what has been
+tested, and most systems have no sweep yet. Jaguar and Jaguar CD have yet to
+be verified with real software.
 
 ## Build from source
 
@@ -94,7 +106,8 @@ Music** editor before listening.
 Choose **Debug → Open debugger**. The [workspace guide](docs/debug-workspace.md)
 covers memory search, edits, CPU profiling, hardware diagnostics and local GDB.
 Agents can run and debug games without a window through the
-[MCP server](docs/tools/mcp.md) (`topemu --mcp`).
+[MCP server](docs/tools/mcp.md) (`topemu --mcp`). The [agent skills](skills/README.md)
+teach a coding agent to use it.
 For an Atari 2600 game, see the [Atari 2600 debugger guide](docs/debug-atari-2600.md).
 For a Game Boy or Game Boy Color game, see the [Game Boy debugger guide](docs/debug-game-boy.md).
 For an Atari 5200 game, see the [Atari 5200 debugger guide](docs/debug-atari-5200.md).

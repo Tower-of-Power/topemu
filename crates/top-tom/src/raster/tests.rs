@@ -266,3 +266,67 @@ fn hdb_samples_before_tied_bank_and_mode_writes() {
         &[0x1100_abcd, 0x1101_0001, 0x1101_3e00, 0x1101_001f].map(PixelCode),
     );
 }
+
+#[test]
+fn advance_scanout_matches_tick_with_live_writes_and_split_fields() {
+    fn capture(mode: u16, batched: bool, period: u64) -> (Raster, Option<u64>) {
+        let mut raster = setup(mode);
+        for (reg, value) in [(HP, 31), (0x38, 3), (0x3a, 0x40b), (0x3c, 0x41a)] {
+            raster.write(reg, value, u16::MAX);
+        }
+        let mut lines = [SourceLine::default(); 2];
+        let mut spans = [SourceSpan::default(); 96];
+        let mut codes = [PixelCode(0); 96];
+        let mut writer = FieldWriter::new(&mut lines, &mut spans, &mut codes);
+        let mut void = raster;
+        let (mut tick, mut advanced) = (0, 0);
+        for cut in [5, 11, 33, 45, 59, 64] {
+            while tick < cut {
+                let at = tick * period;
+                let clocks = if batched {
+                    let clocks = raster.advance_scanout(at, period, cut - tick, &mut writer);
+                    assert_eq!(
+                        clocks,
+                        void.advance_scanout(at, period, cut - tick, &mut ())
+                    );
+                    clocks
+                } else {
+                    0
+                };
+                if clocks == 0 {
+                    assert_eq!(
+                        raster.tick(at, period, &mut writer),
+                        void.tick(at, period, &mut ())
+                    );
+                    tick += 1;
+                } else {
+                    advanced += clocks;
+                    tick += clocks;
+                }
+                assert_eq!(raster, void);
+            }
+            // Model a tied write after the previous span closes. Both the
+            // line-buffer contents and pixel-width setting can change.
+            for target in [&mut raster, &mut void] {
+                match cut {
+                    11 => target.write(0x1004, 0x12ab, u16::MAX),
+                    33 => target.write(VMODE, 0x601 | mode, u16::MAX),
+                    45 => target.write(0x800, 0xab74, u16::MAX),
+                    _ => {}
+                }
+            }
+        }
+        assert!(!batched || advanced > 1);
+        let info = raster.field_info(64 * period, false, period).unwrap();
+        let digest = writer.finish_source(info, SourceId::JagTom, 0).digest();
+        (raster, digest)
+    }
+
+    for mode in [0, 2, 6, 0x100] {
+        for period in [3, 1 << 32] {
+            let exact = capture(mode, false, period);
+            assert!(exact.1.is_some());
+            assert_eq!(capture(mode, true, period), exact);
+        }
+    }
+}

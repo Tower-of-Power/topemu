@@ -225,7 +225,7 @@ impl GbaCpu {
                 rd,
                 result: value,
                 flags: Some(nzcv(value >> 31 != 0, value == 0, c, v)),
-                ..Continuation::default()
+                ..Continuation::IDLE
             };
             self.internal(clocks as u16, Body::Result);
         }
@@ -273,7 +273,7 @@ impl GbaCpu {
             rd,
             signed,
             result: self.reg(rd),
-            ..Continuation::default()
+            ..Continuation::IDLE
         });
     }
 

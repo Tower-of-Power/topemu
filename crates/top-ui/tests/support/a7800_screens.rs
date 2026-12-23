@@ -197,7 +197,7 @@ fn options() -> GalleryOptions {
     )
 }
 
-fn settings_model<'a>(
+pub(super) fn settings_model<'a>(
     options: &'a GalleryOptions,
     global: &'a BTreeMap<String, String>,
     per_game: &'a BTreeMap<String, BTreeMap<String, String>>,
