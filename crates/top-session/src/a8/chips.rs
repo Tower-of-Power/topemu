@@ -3,6 +3,8 @@
 //! and the debug render are the Atari 5200's. A PAL field has 312 lines, and each standard has its
 //! own POKEY clock and palette.
 
+use core::num::NonZeroU32;
+
 use top_host_api::{
     A5200DisplayListView, A5200DisplayPicture, A5200DmaView, A5200VideoEvent, DebugError,
     GtiaRenderFrame, GtiaRenderOptions, GtiaView, PokeyMix, PokeyPotView, PokeyView,
@@ -12,7 +14,7 @@ use super::{A8Crop, A8Session, VideoStandard, palette::a8_pal_colour};
 use crate::a5200::{
     display_list, dma,
     gtia::{self, Render},
-    pokey,
+    pokey::{self, Monitor},
 };
 
 /// Ticks of one POKEY input clock.
@@ -99,8 +101,33 @@ impl A8Session {
             &chip.inspect(),
             pots,
             u32::try_from(clock).map_err(|_| DebugError::Unavailable)?,
-            PokeyMix::default(),
+            self.monitor()
+                .map_or_else(PokeyMix::default, |monitor| monitor.mix),
         ))
+    }
+
+    /// The host playback mixer, present only while a channel is silenced.
+    pub(super) fn monitor(&self) -> Option<&Monitor> {
+        self.staging.inspect.as_ref()?.obs.monitor.as_ref()
+    }
+
+    pub(super) fn set_pokey_presentation(&mut self, mix: PokeyMix) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if mix.audible() != [true; 4] {
+            let grid = u32::try_from(self.staging.identity.video.ticks_per_second())
+                .ok()
+                .and_then(NonZeroU32::new)
+                .ok_or(DebugError::Unavailable)?;
+            match &mut self.debugger().obs.monitor {
+                Some(monitor) => monitor.mix = mix,
+                none => *none = Some(Monitor::new(mix, grid)),
+            }
+        } else if let Some(inspect) = &mut self.staging.inspect {
+            // A selection that silences nothing needs no second mixer.
+            inspect.obs.monitor = None;
+            self.detach_idle_observer();
+        }
+        Ok(())
     }
 
     fn render(&self) -> Option<&Render> {

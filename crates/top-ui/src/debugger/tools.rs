@@ -300,8 +300,13 @@ pub(super) enum Data {
     },
     Pokey(Option<Box<PokeyView>>),
     LynxAudio(Option<Box<top_host_api::LynxAudioView>>),
-    /// In the order of `LynxTrackedBuffer::ALL`.
-    LynxBuffers(Box<[Option<top_host_api::LynxBufferView>; 3]>),
+    /// The pictures in the order of `LynxTrackedBuffer::ALL`, whether the
+    /// base moves are tracked, and the kept moves.
+    LynxBuffers(
+        Box<[Option<top_host_api::LynxBufferView>; 3]>,
+        Option<bool>,
+        Option<Box<top_host_api::LynxBufferFlipLog>>,
+    ),
     LynxMikey(Option<Box<top_host_api::LynxMikeyView>>),
     LynxScb {
         on: bool,
@@ -865,10 +870,14 @@ impl Request {
             Panel::PceTiming => Data::PceTiming(Box::new(probe.pce_timing()?)),
             Panel::PceFaults => Data::PceFaults(probe.pce_faults_view().ok().map(Box::new)),
             Panel::LynxAudio => Data::LynxAudio(probe.lynx_audio_view().ok().map(Box::new)),
-            Panel::LynxBuffers => Data::LynxBuffers(Box::new(
-                top_host_api::LynxTrackedBuffer::ALL
-                    .map(|buffer| probe.lynx_buffer_view(buffer.follow_mode()).ok()),
-            )),
+            Panel::LynxBuffers => Data::LynxBuffers(
+                Box::new(
+                    top_host_api::LynxTrackedBuffer::ALL
+                        .map(|buffer| probe.lynx_buffer_view(buffer.follow_mode()).ok()),
+                ),
+                probe.lynx_buffer_flip_tracking(),
+                probe.lynx_buffer_flips().ok().map(Box::new),
+            ),
             Panel::LynxMikey => {
                 Data::LynxMikey(probe.lynx_ext()?.lynx_mikey_view().ok().map(Box::new))
             }
@@ -1172,17 +1181,31 @@ impl Debugger {
 }
 
 impl Tools {
-    pub(super) fn watches(&mut self) -> &mut watch_list::WatchList {
-        &mut self.search.watch
+    pub(super) fn restore_watch_list(&mut self, text: String) {
+        self.search.watch.restore(text);
     }
 
-    /// The bytes that the RAM watch list shows, while its panel is open.
-    pub(super) fn watched_bytes(&self) -> Vec<(AddressSpace, u64, usize)> {
-        if self.panel == Panel::Search {
-            self.search.watch.bytes()
-        } else {
-            Vec::new()
-        }
+    pub(super) fn changed_watch_list(&self) -> Option<String> {
+        self.search.watch.changed()
+    }
+
+    pub(super) const fn close_watch_overlay(&mut self) {
+        self.search.watch.overlay = false;
+    }
+
+    pub(super) fn show_watch_overlay(&mut self, ui: &Ui, probe: &dyn Probe) {
+        self.search.watch.show_overlay(ui, probe);
+    }
+
+    /// The bytes that the RAM watch list shows, while its panel or its small
+    /// window is open. `workspace` tells whether the panels are drawn.
+    pub(super) fn watched_bytes(&self, workspace: bool) -> Option<Vec<(AddressSpace, u64, usize)>> {
+        let panel = workspace && self.panel == Panel::Search;
+        (panel || self.watch_overlay_open()).then(|| self.search.watch.bytes())
+    }
+
+    pub(super) const fn watch_overlay_open(&self) -> bool {
+        self.search.watch.overlay
     }
 
     pub(super) fn apply_preset(&mut self, preset: DebuggerPreset) {
@@ -1712,10 +1735,9 @@ impl Tools {
             (Panel::PceTiming, Data::PceTiming(view)) => pce_timing::show(ui, view),
             (Panel::PceFaults, Data::PceFaults(view)) => pce_faults::show(ui, view.as_deref()),
             (Panel::LynxAudio, Data::LynxAudio(view)) => lynx_audio::show(ui, view.as_deref()),
-            (Panel::LynxBuffers, Data::LynxBuffers(views)) => {
-                self.lynx_buffers.show(ui, views);
-                None
-            }
+            (Panel::LynxBuffers, Data::LynxBuffers(views, tracking, flips)) => self
+                .lynx_buffers
+                .show(ui, views, *tracking, flips.as_deref()),
             (Panel::LynxMikey, Data::LynxMikey(view)) => lynx_mikey::show(ui, view.as_deref()),
             (Panel::LynxScb, Data::LynxScb { on, launches }) => {
                 lynx_scb::show(ui, *on, launches.as_deref())

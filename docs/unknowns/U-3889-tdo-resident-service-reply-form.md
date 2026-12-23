@@ -31,4 +31,4 @@ By reading the vendor source on the specification side. No console measurement w
 
 ## Current implementation choice
 
-Slots 3 and 4 return `0xFFFFFFFF` for every tag, which selects the kernel's defaults. Slots 7 to 9 return 0. The second is what the specification asks for. The first remains valid but keeps the defaults for `0x10001` and `0x30002` until the ROM follows §6.
+The ROM follows §6. Slot 3 returns 60 for tag `0x10001` and 0 for tag `0x30002`, without writing the buffer, and `0xFFFFFFFF` for every other tag. Slot 4 returns `0xFFFFFFFF` for every tag. Slots 7 to 9 return 0.

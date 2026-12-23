@@ -548,6 +548,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             {
                 self.show_debugger = true;
             }
+            if !status_model.integrity
+                && self.audience.is_developer()
+                && let Some(game) = &self.game
+            {
+                self.debugger.show_watch_overlay(ui, &game.view);
+            }
             if self
                 .hack_browser
                 .as_mut()

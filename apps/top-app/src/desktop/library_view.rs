@@ -613,6 +613,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.show_debugger = false;
             self.events.open = false;
             self.debugger.close_memory_windows();
+            self.debugger.close_watch_overlay();
             self.debugger.close_console();
             // A performance recording has no control in the Player view:
             // finish it the way its own button does, so it is still saved.

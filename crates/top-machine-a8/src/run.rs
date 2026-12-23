@@ -602,7 +602,17 @@ impl Board for Machine {
     fn observe_colour<X: Exec>(&self, run: &mut Execution<'_, X>, beam: Beam, x: u8, signals: u32) {
         run.observe(|observer| Observer::a5200_colour_clock(observer, beam.line, x, signals));
     }
-    fn observe_audio<X: Exec>(&self, _: &mut Execution<'_, X>, _: u64) {}
+
+    fn observe_audio<X: Exec>(&self, run: &mut Execution<'_, X>, at: u64) {
+        run.observe(|observer| {
+            Observer::a5200_audio(
+                observer,
+                Time::md(at),
+                self.pokey.audio().stems,
+                self.output.audio.speaker(),
+            );
+        });
+    }
 
     fn observe_insn<X: Exec>(
         &self,

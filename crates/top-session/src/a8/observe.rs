@@ -27,7 +27,11 @@ use super::{A8Operation, A8Refusal, A8Session, A8Staging, debug::SALLY, memory::
 use crate::{
     Pcm,
     a5200::rules::{self, ArmedRule, Condition, Goal, PendingStep, Sample},
-    a5200::{dma, gtia::Render},
+    a5200::{
+        dma,
+        gtia::Render,
+        pokey::{Monitor, MonitorMark},
+    },
     system::stopped,
 };
 
@@ -48,6 +52,7 @@ pub(super) struct A8Observer {
     pub writers: Option<Writers>,
     pub render: Option<Render>,
     pub video: Option<dma::Capture>,
+    pub monitor: Option<Monitor>,
     /// The source of the NMI edge SALLY has not taken yet, and of the one it took.
     nmi: [Option<Interrupt>; 2],
 }
@@ -72,6 +77,7 @@ impl A8Observer {
             || self.writers.is_some()
             || self.render.is_some()
             || self.video.is_some()
+            || self.monitor.is_some()
             || self.stopping()
             || self.rules.keys().any(|id| self.live(*id))
     }
@@ -85,6 +91,7 @@ impl A8Observer {
             && self.writers.is_none()
             && self.render.is_none()
             && self.video.is_none()
+            && self.monitor.is_none()
             && self.stop_pc.is_none()
             && self.step.is_none()
             && self.rules.is_empty()
@@ -107,6 +114,9 @@ impl A8Observer {
         if self.video.is_some() {
             self.video = Some(dma::Capture::default());
         }
+        if let Some(monitor) = &mut self.monitor {
+            monitor.clear_history();
+        }
     }
 
     /// A field starts.
@@ -117,6 +127,9 @@ impl A8Observer {
         }
         if let Some(video) = &mut self.video {
             video.events.clear();
+        }
+        if let Some(monitor) = &mut self.monitor {
+            monitor.clear_field();
         }
     }
 }
@@ -171,6 +184,12 @@ impl Observer for A8Observer {
         }
         if let Some(video) = &mut self.video {
             video.record(event);
+        }
+    }
+
+    fn a5200_audio(&mut self, at: Time, stems: [u8; 4], speaker: bool) {
+        if let Some(monitor) = &mut self.monitor {
+            monitor.edge(at.edge, stems, speaker);
         }
     }
 
@@ -238,6 +257,7 @@ pub(super) struct Mark {
     writers: Option<(usize, Option<u32>)>,
     render: usize,
     video: Option<dma::Mark>,
+    monitor: Option<MonitorMark>,
     nmi: [Option<Interrupt>; 2],
     statuses: BTreeMap<RuleId, RuleStatus>,
     hits: VecDeque<RuleHit>,
@@ -252,6 +272,7 @@ impl Rewind for A8Observer {
             writers: self.writers.as_ref().map(Writers::mark),
             render: self.render.as_ref().map_or(0, Render::mark),
             video: self.video.as_ref().map(dma::Capture::mark),
+            monitor: self.monitor.as_ref().map(Monitor::mark),
             nmi: self.nmi,
             statuses: self.statuses.clone(),
             hits: self.hits.clone(),
@@ -268,6 +289,9 @@ impl Rewind for A8Observer {
         }
         if let (Some(video), Some(mark)) = (&mut self.video, mark.video) {
             video.rewind(mark);
+        }
+        if let (Some(monitor), Some(mark)) = (&mut self.monitor, mark.monitor) {
+            monitor.rewind(mark);
         }
         self.nmi = mark.nmi;
         self.statuses.clone_from(&mark.statuses);
