@@ -63,13 +63,13 @@ A tile is valid only while both of these hold:
 
 The second test is not enough by itself. It proves that the anchor is right and says nothing about the other sub-samples. A CPU clear that writes black over a black pixel would pass it and leave a stale fringe from an earlier edge. Every rule below therefore rests on a record of what happened, and the anchor test is only a second check.
 
-A CEL can also cover part of a tile. An invalid tile has no usable content, so a partial write must not make it valid. A tile becomes valid only when all `S × S` sub-samples are defined: by a full write, or by a known flat value that fills the tile first. Two flat values are known without guessing, a colour fill of the page and a value the machine read from the frame buffer. An edge drawn over a cleared page is then enhanced on both sides.
+A CEL can also cover part of a tile. An invalid tile has no usable content, so a partial write must not make it valid. A tile becomes valid only when all `S × S` sub-samples are defined: by a full write, or by a known flat value that fills the tile first. Two flat values are known without guessing: a colour fill of the page, and a value the machine read from that same location just before the write. MADAM has separate base addresses and widths for frame buffer reads and writes. A value read from another address says nothing about the pixel being written, so it never fills the destination tile. An edge drawn over a cleared page is then enhanced on both sides.
 
 | What breaks it | How it is detected | Result |
 | --- | --- | --- |
 | The CPU draws or edits pixels | Write record on the location | Native for those pixels. The rest of the picture stays enhanced |
 | Video or image data arrives by DMA | Write record | Native |
-| A blend or shadow reads the destination | Frame buffer read record | The tile is the destination if its anchor equals the value read. Otherwise the read value fills all sub-samples |
+| A blend or shadow reads the destination | Frame buffer read record | The blend input is the tile at the read address, if that tile is valid and its anchor equals the value read. Otherwise the input is the read value for all sub-samples. The tile at the write address follows the full-tile rule above |
 | A blend covers finer sub-samples of a pixel but not its anchor | No read record, because the machine never read that pixel | Use the tile at the read address if it is valid. Otherwise invalidate the destination tile |
 | Registers change during a CEL | Register write record | The rest of that CEL is not enhanced, and the tiles it covers become invalid |
 | A CEL uses the frame buffer as its source | Source address falls on valid tiles | First version: the native sample as one flat texel. Later: the source quad is split into the finer pixels |

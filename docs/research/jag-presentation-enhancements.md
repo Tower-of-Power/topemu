@@ -37,7 +37,7 @@ Pixels that the GPU, DSP or 68000 store directly have no command at all.
 | Image | Same point | The current source row, and the rows up to the next line's row. The Object Processor skips rows when it shrinks, so the capture copies them from memory without a bus access, within the object's remaining height |
 | Pass end | When the list stops, suspends or loses the line buffer | The last object and the last pixel position committed |
 | Palette | At the start of a pass and on each change | The 256 colour entries |
-| Background | When the line buffer is cleared after display | Whether the clear is enabled, and its colour |
+| Background | When a display segment ends | Whether the clear is enabled, and its colour |
 | Line buffer writes by others | At commit | Range |
 
 **Blitter**, once for each command:
@@ -103,16 +103,18 @@ in modular 16.16 arithmetic. This holds when the destination advances **pixel by
 
 The first version accepts a command only if all of these are true:
 
-- The destination is a 16-bit window in pixel mode and returns to the same column on the next row.
-- The source generator uses the fractional step without the unit Y step or the wrap mask. The command has more than one row and a non-zero inner count.
+- The source read is enabled (`SRCEN`). Without it, a plain copy writes the constant source register and never reads the image.
+- The source is A1, the only address generator with a fractional step, and its unit Y step is off. The destination is therefore A2.
+- The destination is a 16-bit window that advances by exactly one pixel and returns to the same column on the next row. Its wrap mask (`A2_FLAGS` bit 15) is off.
+- The command has more than one row and a non-zero inner count.
 - There is no extra source read at the start of a row (`SRCENX`). It moves the source by one step before the first pixel.
 - Clipping (`CLIP_A1`) is off.
-- The output is a plain source copy, with or without the transparent-colour comparison.
+- The output is a plain source copy, with or without the transparent-colour comparison. That comparison tests the source, so `CMPDST` is off.
 - There is no depth test, no bit expansion, no collision stop and no read of the destination.
 - Background write (`BKGWREN`) is off. With it, a pixel that fails the colour comparison is overwritten and not left alone.
 - The source and destination ranges do not overlap, and no other writer touches the source before the command ends.
 
-The result goes to the same shadow surface as in the 3DO design: a tile of finer pixels for a 16-bit location in memory, valid while no one else wrote the location and the first sub-sample equals the native value. A transparent blit can cover part of a tile, and the shared rule applies: a partial write never makes an invalid tile valid. An unscaled 16-bit object that shows the location reads the tile, with its columns reversed for a reflected object. A pixel-for-pixel copy blit moves tiles from one buffer to another. Everything else invalidates them.
+The result goes to the same shadow surface as in the 3DO design: a tile of finer pixels for a 16-bit location in memory, valid while no one else wrote the location and the first sub-sample equals the native value. A transparent blit can cover part of a tile, and the shared rule applies: a partial write never makes an invalid tile valid. An unscaled 16-bit object that shows the location reads the tile, with its columns reversed for a reflected object. A pixel-for-pixel copy blit moves tiles from one buffer to another, again only with the wrap mask off. Everything else invalidates them.
 
 | What breaks it | How it is detected | Result |
 | --- | --- | --- |
@@ -158,7 +160,7 @@ Both accepted enhancements are **informed presentation**, because they read draw
 | Movies and netplay | The option is listed and is not part of compatibility | §8.1, §10.5 |
 | `Hardcore`, `Ranked`, `Verify` | Informed presentation is refused in an epoch | §10.3 |
 
-The field check of ADR-0005 §7.2 applies on top of the per-pixel tests. The first sub-samples of a replayed line must reproduce the canonical line. If they do not, the field is shown native.
+The field check of ADR-0005 §7.2 applies on top of the per-pixel tests. The first sub-samples of a replayed line must reproduce the canonical line. In a reflected tile, the first sub-sample is the one that was first before the reflection. If they do not, the field is shown native.
 
 ## 5. Cut list
 
