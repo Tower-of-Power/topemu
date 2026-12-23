@@ -9,7 +9,7 @@ use crate::{
     tests::VirtualClock,
 };
 use top_cheats::{Patch, Patches, Support};
-use top_host_api::WorkspaceCommand;
+use top_host_api::{AddressSpace, WorkspaceCommand};
 
 fn game_boy() -> GbDesktop {
     let rom = synthetic_rom("REWINDTEST", 0x80, false, 0x03, 0x02);
@@ -105,7 +105,8 @@ fn a_game_boy_rewinds_after_a_debugger_edit() {
     let clock = VirtualClock::default();
     let mut driver = driver(&clock, PlaybackConfig::default());
     run_fields(&mut driver);
-    let edit = WorkspaceCommand::Write(top_session::debug::gb::WRAM, 0x10, vec![5]);
+    // The console's work RAM.
+    let edit = WorkspaceCommand::Write(AddressSpace(4), 0x10, vec![5]);
     driver.command(Command::Workspace(edit)).unwrap();
     assert_eq!(driver.status.rewind_fields, 0);
     assert_rewinds(&mut driver);
