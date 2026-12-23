@@ -177,7 +177,7 @@ fn continuous_split_and_restored_mid_cycle_have_equal_raster_pcm_and_state() {
         let prefix = split_output.mark();
         split.save(&mut checkpoint).unwrap();
         run(&mut split, &mut split_recovery, END, &mut split_output);
-        assert!(output == split_output);
+        assert_eq!(output, split_output);
         split.load(&mut checkpoint).unwrap();
         split_output.resume(prefix);
 
@@ -186,7 +186,7 @@ fn continuous_split_and_restored_mid_cycle_have_equal_raster_pcm_and_state() {
         }
         assert!(!output.raster.is_empty());
         assert!(output.pcm.iter().any(|(_, frame)| *frame != [0; 2]));
-        assert!(output == split_output);
+        assert_eq!(output, split_output);
         let (mut scratch, mut cache) = straight.hash_tools();
         let hash = straight.state_hash(&mut scratch, &mut cache).unwrap();
         let (mut scratch, mut cache) = split.hash_tools();
@@ -227,7 +227,7 @@ impl Observer for WriteStop {
 impl Rewind for WriteStop {
     type Mark = ();
     fn mark(&mut self) {}
-    fn rewind(&mut self, _: &()) {}
+    fn rewind(&mut self, (): &()) {}
 }
 
 #[test]
@@ -263,7 +263,7 @@ fn stoppable_run_retains_the_exclusive_prefix_and_resumes_once() {
         cut.edge,
         &mut straight_output,
     );
-    assert!(straight_output == output);
+    assert_eq!(straight_output, output);
     run(&mut machine, &mut recovery, END, &mut output);
     run(
         &mut straight,
@@ -271,7 +271,7 @@ fn stoppable_run_retains_the_exclusive_prefix_and_resumes_once() {
         END,
         &mut straight_output,
     );
-    assert!(straight_output == output);
+    assert_eq!(straight_output, output);
     assert_eq!(peek(&machine, 0x80), 0x42);
 }
 

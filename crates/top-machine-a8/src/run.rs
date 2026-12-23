@@ -238,7 +238,7 @@ impl Board for Machine {
             self.output
                 .audio
                 .finish_at_rate(grid(self.profile().video()), at, |index, pcm| {
-                    output.pcm(index, pcm)
+                    output.pcm(index, pcm);
                 });
         }
     }
@@ -418,7 +418,7 @@ impl Board for Machine {
         self.output
             .audio
             .finish_at_rate(grid(self.profile().video()), cut, |index, pcm| {
-                output.pcm(index, pcm)
+                output.pcm(index, pcm);
             });
     }
 
