@@ -109,11 +109,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 false
             };
         self.options
-            .set_automatic_region(self.game.as_ref().and_then(|game| {
-                (self.settings_window.game() == Some(&game.key))
-                    .then_some(game.automatic_region)
-                    .flatten()
-            }));
+            .set_automatic_region(self.shown_console().and_then(|console| console.region));
         let controls = self.controls_page();
         let hotkeys = self.hotkey_rows();
         let locations =
@@ -611,7 +607,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             };
             let per_game = super::settings_ui::per_game_options(
                 &config.game_options,
-                self.game.as_ref().filter(|_| self.settings_window.is_open()),
+                self.shown_console(),
             );
             let system_note = (active_system == System::X32Cd
                 && self

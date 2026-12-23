@@ -266,7 +266,7 @@ fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
 pub(super) struct PendingSettings {
     opener: top_ui::Response,
     id: GameId,
-    result: mpsc::Receiver<io::Result<(String, top_content::Source)>>,
+    result: mpsc::Receiver<io::Result<(crate::launch::GameConsole, top_content::Source)>>,
 }
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
@@ -538,17 +538,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let worker = thread::Builder::new()
             .name("library game settings".into())
             .spawn(move || {
+                let mut region = None;
                 let settings = match disc {
                     Some(ListedDisc::MegaCd | ListedDisc::X32Cd) => {
-                        crate::launch::stage_game_traced(
-                            &config,
-                            &folders,
-                            &source,
-                            None,
-                            &crate::load_trace::Trace::default(),
-                        )
-                        .map(|staged| (staged.key, staged.source))
-                        .map_err(|refusal| io::Error::other(refusal.problem.summary))
+                        let result = crate::launch::sega_disc_console(&config, &folders, &source)
+                            .map(|console| (console, source));
+                        let _ = send.send(result);
+                        if let Some(wake) = wake {
+                            wake();
+                        }
+                        return;
                     }
                     Some(ListedDisc::NeoGeoCd | ListedDisc::Tdo | ListedDisc::JaguarCd) => {
                         crate::launch::ngcd::probe(
@@ -619,9 +618,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     Some(ListedDisc::Ambiguous) => {
                         unreachable!("checked before spawning")
                     }
-                    None => crate::launch::read(&source)
-                        .map(|(bytes, source)| (crate::game_key(&bytes), source)),
+                    None => crate::launch::read(&source).map(|(bytes, source)| {
+                        region = Some(
+                            top_content::cartridge_region(&bytes, bytes.len() as u64)
+                                .unwrap_or(top_session::CdRegion::Usa),
+                        );
+                        (crate::game_key(&bytes), source)
+                    }),
                 };
+                let settings = settings.map(|(key, source)| {
+                    let console = crate::launch::GameConsole {
+                        key,
+                        machine_key: None,
+                        region,
+                    };
+                    (console, source)
+                });
                 if send.send(settings).is_ok()
                     && let Some(wake) = wake
                 {
@@ -653,7 +665,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         let pending = self.library_settings.take().unwrap();
         match result {
-            Ok((key, source)) if self.library.source_of(pending.id) == Some(&source) => {
+            Ok((console, source)) if self.library.source_of(pending.id) == Some(&source) => {
+                let key = console.key.clone();
+                self.consoles.insert(key.clone(), console);
                 self.show_library_settings(&pending.opener, pending.id, key, source);
             }
             Ok(_) => {}

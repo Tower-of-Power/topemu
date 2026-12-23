@@ -430,7 +430,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let pce_saves = staged.pce_saves();
         let ereader = staged.gba_ereader();
         let gba_game_id = staged.gba_game_id();
-        let automatic_region = staged.automatic_region();
+        self.consoles.insert(
+            staged.key.clone(),
+            launch::GameConsole {
+                key: staged.key.clone(),
+                machine_key: staged.machine_key.clone(),
+                region: staged.automatic_region(),
+            },
+        );
         Running {
             gba_sensors: staged.gba_sensors(),
             live_m92,
@@ -467,9 +474,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             patched: staged.take_patch_bytes(),
             title,
             source: staged.source,
-            automatic_region,
             key: staged.key,
-            machine_key: staged.machine_key,
             files: staged.files,
             pcb_path,
             a7800_stores,

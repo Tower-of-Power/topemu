@@ -284,9 +284,11 @@ fn a_disc_shows_the_region_it_chose_and_keeps_its_own_choice() {
     assert_eq!(region(&tree).as_deref(), Some("Japan"));
     app.open(&cue).unwrap();
     assert!(game(&mut app).board.full.contains("Japan"));
-    // Another machine has another key. The choice follows the disc.
+    // Another machine has another key. The choice follows the disc, also
+    // when the game no longer runs.
     let japanese = game(&mut app).key.clone();
     assert_ne!(japanese, key);
+    app.close().unwrap();
     app.apply(SettingsChange {
         game: Some(japanese),
         key: "md_region".into(),
@@ -297,4 +299,16 @@ fn a_disc_shows_the_region_it_chose_and_keeps_its_own_choice() {
     app.open(&cue).unwrap();
     assert_eq!(game(&mut app).key, key);
     app.close().unwrap();
+
+    // A region without a BIOS stops the game, not its settings.
+    choose(&mut app, Some("usa"));
+    let source = top_content::Source::file(&cue);
+    let console =
+        crate::launch::sega_disc_console(&app.config.settings, &app.folders, &source).unwrap();
+    assert_eq!(console.region, Some(top_session::CdRegion::Europe));
+    assert_eq!(console.machine_key, None);
+    assert_eq!(
+        app.config.settings.game_options[&console.key]["md_region"],
+        "usa"
+    );
 }

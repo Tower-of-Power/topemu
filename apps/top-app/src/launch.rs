@@ -1286,24 +1286,35 @@ fn stage_jaguar_disc(
     Ok(staged)
 }
 
-#[allow(clippy::too_many_lines)] // Classify and stage one ordered disc set.
-fn stage_sega_disc_set(
+/// One ordered set of Sega discs, before any firmware is chosen.
+struct SegaDiscSet {
+    targets: Vec<crate::disc_target::Member>,
+    imported: Vec<(std::path::PathBuf, top_content::ResidentDisc)>,
+    initial: usize,
+    region: Option<top_session::CdRegion>,
+}
+
+impl SegaDiscSet {
+    fn x32cd_key(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let mut digest = Sha256::new();
+        digest.update(b"tower-of-power/32x-cd-disc-set/v1\0");
+        for (_, disc) in &self.imported {
+            digest.update(disc.fingerprint());
+        }
+        format!("32x-cd-{:x}", digest.finalize())
+    }
+}
+
+fn import_sega_disc_set(
     config: &Config,
     folders: &crate::folders::Folders,
     source: &Source,
     mut selected: Option<ngcd::Choice>,
-    trace: &crate::load_trace::Trace,
-) -> Result<Staged, Refusal> {
+) -> io::Result<SegaDiscSet> {
     use top_content::{DiscFamily, DiscIdentification};
 
-    let refuse = |error: io::Error| {
-        Refusal::new(
-            source,
-            None,
-            Problem::new(error.to_string(), "Sega disc boot preflight"),
-        )
-    };
-    let (paths, initial) = top_runtime::mdcd::disc_set_selection(&source.path).map_err(refuse)?;
+    let (paths, initial) = top_runtime::mdcd::disc_set_selection(&source.path)?;
     let options = top_content::ImportOptions::new();
     let streaming = ngcd::stream_options(folders, config);
     let mut imported = Vec::with_capacity(paths.len());
@@ -1315,34 +1326,98 @@ fn stage_sega_disc_set(
             selected.take().unwrap().probe
         } else {
             ngcd::probe(&path, &options, &streaming)
-                .map_err(|error| refuse(io::Error::other(format!("{}: {error}", path.display()))))?
+                .map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?
         };
         if !explicit && !probe.evidence.allows_sega_tray() {
             if probe.evidence.identification == DiscIdentification::Identified(DiscFamily::PceCd) {
-                return Err(refuse(io::Error::other(format!(
+                return Err(io::Error::other(format!(
                     "{} is a PC Engine CD. Open it separately to play it.",
                     path.display(),
-                ))));
+                )));
             }
-            return Err(refuse(io::Error::other(format!(
+            return Err(io::Error::other(format!(
                 "{} cannot be selected in a Sega CD tray. Open it separately to choose its system.",
                 path.display(),
-            ))));
+            )));
         }
         let member = crate::disc_target::Member::new(&path, probe.evidence.sega_target_hint);
         targets.push(member);
         regions.push(probe.evidence.sega_region);
         imported.push((path, probe.disc));
     }
-    let region = regions.get(initial).copied().flatten();
-    let mut staged = if crate::disc_target::uses_32x_cd(&targets, config) {
-        use sha2::{Digest, Sha256};
-        let mut digest = Sha256::new();
-        digest.update(b"tower-of-power/32x-cd-disc-set/v1\0");
-        for (_, disc) in &imported {
-            digest.update(disc.fingerprint());
+    Ok(SegaDiscSet {
+        targets,
+        imported,
+        initial,
+        region: regions.get(initial).copied().flatten(),
+    })
+}
+
+/// Where a game's settings are kept, and the region Automatic gives it.
+pub(crate) struct GameConsole {
+    pub key: String,
+    /// [`DiscGame::key`], when it is not `key`.
+    pub machine_key: Option<String>,
+    pub region: Option<top_session::CdRegion>,
+}
+
+/// The settings of a Mega CD or 32X CD game that is not running. A disc that
+/// cannot start, such as one whose chosen region has no BIOS, still has them:
+/// they are where that choice is undone.
+pub(crate) fn sega_disc_console(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    source: &Source,
+) -> io::Result<GameConsole> {
+    let trace = crate::load_trace::Trace::default();
+    let refusal = match stage_game_traced(config, folders, source, None, &trace) {
+        Ok(staged) => {
+            return Ok(GameConsole {
+                region: staged.automatic_region(),
+                key: staged.key,
+                machine_key: staged.machine_key,
+            });
         }
-        let key = format!("32x-cd-{:x}", digest.finalize());
+        Err(refusal) => refusal,
+    };
+    let set = import_sega_disc_set(config, folders, source, None)
+        .map_err(|_| io::Error::other(refusal.problem.summary))?;
+    let key = if crate::disc_target::uses_32x_cd(&set.targets, config) {
+        set.x32cd_key()
+    } else {
+        DiscGame::new(set.imported.iter().map(|(_, disc)| disc), set.region).key
+    };
+    Ok(GameConsole {
+        key,
+        machine_key: None,
+        region: Some(set.region.unwrap_or(top_session::CdRegion::Usa)),
+    })
+}
+
+#[allow(clippy::too_many_lines)] // Classify and stage one ordered disc set.
+fn stage_sega_disc_set(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    source: &Source,
+    selected: Option<ngcd::Choice>,
+    trace: &crate::load_trace::Trace,
+) -> Result<Staged, Refusal> {
+    let refuse = |error: io::Error| {
+        Refusal::new(
+            source,
+            None,
+            Problem::new(error.to_string(), "Sega disc boot preflight"),
+        )
+    };
+    let set = import_sega_disc_set(config, folders, source, selected).map_err(refuse)?;
+    let x32cd_key = crate::disc_target::uses_32x_cd(&set.targets, config).then(|| set.x32cd_key());
+    let SegaDiscSet {
+        targets,
+        imported,
+        initial,
+        region,
+    } = set;
+    let mut staged = if let Some(key) = x32cd_key {
         let mut settings = MdSettings::default();
         settings.add_x32cd_options();
         let mut settings = crate::configure_settings(settings, config, &key);

@@ -33,8 +33,8 @@
 //!    says which wording a key has, so the lookup never reads the English
 //!    label. A contextual id that is missing falls back to the schema's
 //!    English label, never to the context-free translation, whose meaning
-//!    differs (the supplied board of an export console is not the one of a
-//!    Japanese console).
+//!    differs ("Automatic (Europe)" names the region of one game, and
+//!    "Automatic" does not).
 //! 2. The generic off/on ids apply only to a two-choice option whose keys
 //!    are exactly `off` and `on`; a key-specific id still wins.
 //! 3. When an option applies is typed ([`ApplyTiming`]), not read from its

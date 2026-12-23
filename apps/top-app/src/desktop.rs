@@ -684,10 +684,6 @@ struct Running {
     palette_notice_seen: bool,
     id: GameId,
     key: String,
-    /// Where a disc game keeps [`settings_ui::MACHINE_KEYS`].
-    machine_key: Option<String>,
-    /// The region Automatic gives a Mega Drive family game.
-    automatic_region: Option<top_session::CdRegion>,
     title: String,
     files: crate::folders::GameFiles,
     pcb_path: Option<PathBuf>,
@@ -933,6 +929,8 @@ struct Desktop<I = SdlInput> {
     /// Each game key opened in this session, and its file, so a game's
     /// Cartridge page can read its header.
     known: HashMap<String, top_content::Source>,
+    /// Mega Drive family games seen in this session, by settings key.
+    consoles: HashMap<String, crate::launch::GameConsole>,
     disc_prompt: Option<(
         top_content::Source,
         launch::ngcd::Choice,
@@ -1187,6 +1185,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             folder_chooser,
             folders_chosen,
             known: HashMap::new(),
+            consoles: HashMap::new(),
             disc_prompt: None,
             lynx_geometry_prompt: None,
             a5200_scheme_prompt: None,

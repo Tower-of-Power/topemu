@@ -833,11 +833,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     #[allow(clippy::too_many_lines)] // Keep each settings change with its persistence and runtime effects.
+    /// The game whose settings are open, if it is a Mega Drive family one.
+    pub(super) fn shown_console(&self) -> Option<&launch::GameConsole> {
+        self.consoles.get(self.settings_window.game()?)
+    }
+
     pub(super) fn apply(&mut self, mut change: SettingsChange) -> io::Result<()> {
         if MACHINE_KEYS.contains(&change.key.as_str())
-            && let Some(game) = &self.game
-            && change.game.as_ref() == Some(&game.key)
-            && let Some(machine) = &game.machine_key
+            && let Some(console) = change.game.as_ref().and_then(|key| self.consoles.get(key))
+            && let Some(machine) = &console.machine_key
         {
             change.game = Some(machine.clone());
         }
@@ -1257,9 +1261,10 @@ type GameOptions = std::collections::BTreeMap<String, std::collections::BTreeMap
 /// Per-game options as the settings window reads them, by the game's key.
 pub(super) fn per_game_options<'a>(
     options: &'a GameOptions,
-    game: Option<&Running>,
+    console: Option<&launch::GameConsole>,
 ) -> std::borrow::Cow<'a, GameOptions> {
-    let Some((key, machine)) = game.and_then(|game| Some((&game.key, game.machine_key.as_ref()?)))
+    let Some((key, machine)) =
+        console.and_then(|console| Some((&console.key, console.machine_key.as_ref()?)))
     else {
         return std::borrow::Cow::Borrowed(options);
     };
