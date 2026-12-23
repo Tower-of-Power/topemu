@@ -1855,3 +1855,217 @@ fn header_from_prefix_matches_a_full_load() {
     // Too short to hold a header.
     assert_eq!(header_from_prefix(&rom[..0x100], 0x100), None);
 }
+
+#[test]
+fn rom_runs_equal_their_bus_words_on_every_board_and_latch_state() {
+    let sram = |start: u32, end: u32, gate| {
+        Save::Parallel(ParallelSave {
+            start,
+            end,
+            bytes: 0x8000,
+            lane: Lane::Odd,
+            gate,
+            kind: ParallelKind::Sram,
+            retained: true,
+            other_lane_rom: false,
+        })
+    };
+    let standard = SaveGate::Standard {
+        protect_wired: false,
+    };
+    let mut resolved = 0;
+    for mapper in [
+        Mapper::Linear,
+        Mapper::Ssf,
+        Mapper::SsfWide8,
+        Mapper::Sf002,
+        Mapper::MulticartRotate,
+    ] {
+        for save in [
+            Save::None,
+            sram(RAM + 1, RAM + 0xffff, SaveGate::Always),
+            sram(RAM + 1, RAM + 0xffff, standard),
+            // A save aperture may start and end inside a cache line.
+            sram(RAM + 5, RAM + 0x25, standard),
+        ] {
+            // Whole banks, then an image that ends inside a cache line.
+            let banks = if matches!(mapper, Mapper::Linear | Mapper::Sf002) {
+                8 // The largest image these boards take.
+            } else {
+                10
+            };
+            for bytes in [
+                banks * WINDOW as usize,
+                (banks - 1) * WINDOW as usize + 0x106,
+            ] {
+                let rom: Vec<u8> = (0..bytes)
+                    .map(|i| (i ^ (i >> 7) ^ (i >> 17)).to_le_bytes()[0])
+                    .collect();
+                let mut cart = cart(
+                    &rom,
+                    Board {
+                        save,
+                        ..board(mapper)
+                    },
+                );
+                for step in 0..4 {
+                    match step {
+                        1 => byte(&mut cart, REG + 1, 1),  // Open the save gate.
+                        2 => byte(&mut cart, REG + 9, 9),  // Window 4.
+                        3 => byte(&mut cart, REG + 15, 1), // Window 7.
+                        _ => {}
+                    }
+                    for base in [
+                        0,
+                        0x100,
+                        WINDOW - 16,
+                        WINDOW,
+                        RAM - 16,
+                        RAM,
+                        RAM + 0x20,
+                        RAM + 0x30,
+                        RAM + 0x100,
+                        RAM + 0xfff0,
+                        RAM + 0x1_0000,
+                        7 * WINDOW,
+                        8 * WINDOW - 16,
+                        8 * WINDOW,
+                    ] {
+                        for len in [1, 2, 4, 16] {
+                            for addr in (base..base + 16).step_by(len as usize) {
+                                let Some(run) = cart.rom_run(addr, len) else {
+                                    continue;
+                                };
+                                resolved += 1;
+                                assert_eq!(run.len(), len as usize);
+                                for (i, &expected) in (0_u32..).zip(run) {
+                                    let request = req(addr + i, Size::Byte, CycleKind::Read, 0);
+                                    let bus = cart.read_driven(&request, T);
+                                    assert!(!cart.selects_save(&request));
+                                    assert_eq!(
+                                        (bus.data, bus.mask),
+                                        (u16::from(expected), 0xff),
+                                        "{mapper:?} {save:?} step {step} {:06x}",
+                                        addr + i
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        resolved > 10_000,
+        "the plain path must be exercised: {resolved}"
+    );
+}
+
+#[test]
+fn rom_runs_follow_the_bank_registers_and_refuse_odd_shapes() {
+    let mut cart = cart(&tagged(8, WINDOW as usize), board(Mapper::Ssf));
+    assert_eq!(cart.rom_run(4 * WINDOW, 16), Some(&[4; 16][..]));
+    byte(&mut cart, REG + 9, 6);
+    assert_eq!(cart.rom_run(4 * WINDOW, 16), Some(&[6; 16][..]));
+    assert_eq!(cart.rom_run(2, 16), None);
+    assert_eq!(cart.rom_run(0, 32), None);
+    assert_eq!(cart.rom_run(0, 0), None);
+    assert_eq!(cart.rom_run(8 * WINDOW, 2), None);
+}
+
+#[test]
+fn rom_runs_leave_an_active_cheat_to_the_general_path() {
+    let mut cart = cart(&tagged(1, WINDOW as usize), board(Mapper::Linear));
+    assert!(cart.rom_run(0x100, 16).is_some());
+    cart.set_cheats(top_cheats::Patches::from_patches([
+        top_cheats::Patch::RomWord {
+            address: 0x4000,
+            value: 0x1234,
+        },
+    ]));
+    assert!(cart.rom_patched());
+    assert_eq!(cart.rom_run(0x100, 16), None);
+    cart.set_cheats(top_cheats::Patches::new());
+    assert!(cart.rom_run(0x100, 16).is_some());
+}
+
+#[test]
+fn rom_runs_leave_an_open_save_aperture_to_the_general_path() {
+    let save = ParallelSave {
+        start: RAM + 5,
+        end: RAM + 0x25,
+        bytes: 0x100,
+        lane: Lane::Odd,
+        gate: SaveGate::Standard {
+            protect_wired: false,
+        },
+        kind: ParallelKind::Sram,
+        retained: true,
+        other_lane_rom: false,
+    };
+    let mut cart = cart(
+        &tagged(5, WINDOW as usize),
+        Board {
+            save: Save::Parallel(save),
+            ..board(Mapper::Ssf)
+        },
+    );
+    assert!(cart.rom_run(RAM, 16).is_some());
+    byte(&mut cart, REG + 1, 1);
+    for line in [RAM, RAM + 0x10, RAM + 0x20] {
+        assert_eq!(cart.rom_run(line, 16), None);
+        assert_eq!(cart.rom_run(line, 2), None);
+    }
+    assert!(cart.rom_run(RAM + 0x30, 16).is_some());
+    assert!(cart.rom_run(RAM - 16, 16).is_some());
+    byte(&mut cart, REG + 1, 0);
+    assert!(cart.rom_run(RAM, 16).is_some());
+}
+
+#[test]
+fn rom_runs_stop_at_the_end_of_the_image() {
+    let bytes = WINDOW as usize + 0x106;
+    let cart = cart(&vec![0x5a; bytes], board(Mapper::Linear));
+    assert!(cart.rom_run(WINDOW + 0xf0, 16).is_some());
+    // Whatever the padding holds, a resolved run equals its bus bytes.
+    for addr in (WINDOW + 0x100..WINDOW + 0x120).step_by(2) {
+        if let Some(run) = cart.rom_run(addr, 2) {
+            assert_eq!(
+                [value(&cart, addr), value(&cart, addr + 1)],
+                [u16::from(run[0]), u16::from(run[1])]
+            );
+        }
+    }
+}
+
+#[test]
+fn rom_runs_leave_other_boards_and_serial_saves_to_the_general_path() {
+    let rom = tagged(8, WINDOW as usize);
+    for mapper in [Mapper::Sf002, Mapper::Flatmap64, Mapper::MulticartRotate] {
+        assert_eq!(cart(&rom, board(mapper)).rom_run(0, 16), None, "{mapper:?}");
+    }
+    for changed in [
+        Board {
+            jcart: true,
+            ..board(Mapper::Linear)
+        },
+        Board {
+            md_plus: true,
+            ..board(Mapper::Linear)
+        },
+    ] {
+        assert_eq!(cart(&rom, changed).rom_run(0, 16), None, "{changed:?}");
+    }
+    let small = tagged(1, WINDOW as usize);
+    assert_eq!(cart(&small, xband_board()).rom_run(0, 16), None);
+    let serial = cart(
+        &rom,
+        Board {
+            save: Save::Eeprom(Eeprom::new(Part::X24c01, Wiring::Sega, 0, 1000)),
+            ..board(Mapper::Linear)
+        },
+    );
+    assert!(serial.rom_run(RAM - 16, 16).is_some());
+    assert_eq!(serial.rom_run(RAM, 16), None);
+}

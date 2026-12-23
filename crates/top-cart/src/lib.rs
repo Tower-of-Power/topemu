@@ -563,6 +563,9 @@ pub struct Cartridge {
 }
 
 /// Durable backup memory a flash cartridge carries beside its save device.
+/// Longest run [`Cartridge::rom_run`] resolves at once: one SH-2 cache line.
+const ROM_RUN: u32 = 16;
+
 const fn backup_len(mapper: Mapper) -> usize {
     match mapper {
         Mapper::EverDriveV2 => 0x8000,
@@ -1142,6 +1145,81 @@ impl Cartridge {
             mask: self.config.board.rom_mask,
             cheats: (!self.cheats.rom_is_empty()).then_some(&self.cheats),
         })
+    }
+
+    /// The bytes of an aligned run that is nothing but stored ROM right now, or
+    /// `None` when any of it needs [`Self::read_driven`].
+    ///
+    /// A run can be one bus beat or a whole SH-2 cache line. The bank and save
+    /// latches are read here on every call, so there is no resolved mapping to
+    /// keep in step with their writes.
+    ///
+    /// The general path keeps every other case:
+    /// - a run that is unaligned, longer than [`ROM_RUN`], or outside the
+    ///   cartridge aperture;
+    /// - a mapper other than linear, standard SSF or wide SSF;
+    /// - a board with a device of its own: J-Cart, MegaSD, writable ROM, a
+    ///   command transport (MD+ and MSU), Paprium or a modem;
+    /// - a cartridge plugged into this one;
+    /// - an active ROM cheat;
+    /// - an open parallel save aperture anywhere in the 16-byte line, and the
+    ///   whole upper 2 MiB of a serial save board;
+    /// - a flash save board;
+    /// - an address past the end of the image.
+    #[must_use]
+    #[inline]
+    pub fn rom_run(&self, addr: u32, len: u32) -> Option<&[u8]> {
+        let board = &self.config.board;
+        if !len.is_power_of_two()
+            || len > ROM_RUN
+            || addr & (len - 1) != 0
+            || addr >= APERTURE
+            || board.rom_mask & (len - 1) != len - 1
+            || !matches!(
+                board.mapper,
+                Mapper::Linear | Mapper::Ssf | Mapper::SsfWide8
+            )
+            || board.jcart
+            || board.megasd.is_some()
+            || self.writable.is_some()
+            || self.transport.is_some()
+            || self.paprium.is_some()
+            || self.meganet.is_some()
+            || self.through.cart().is_some()
+            || !self.cheats.rom_is_empty()
+        {
+            return None;
+        }
+        match board.save {
+            Save::None => {}
+            Save::Parallel(save) => {
+                // Both bounds are widened to whole runs of the largest size.
+                if addr | (ROM_RUN - 1) >= save.start
+                    && addr & !(ROM_RUN - 1) <= save.end | 1
+                    && self.parallel_open(save)
+                {
+                    return None;
+                }
+            }
+            // Every supported serial wiring leaves the first 2 MiB to ROM.
+            Save::Eeprom(_) if addr < 0x20_0000 => {}
+            Save::Eeprom(_) | Save::Flash(_) => return None,
+        }
+        // The banks are far larger than a run and aligned to their own size,
+        // so the first byte's mapping holds for all of it.
+        let physical = self
+            .scalars
+            .mapper
+            .rom_index(board.mapper, addr, self.rom.len())?;
+        let start = (physical & board.rom_mask) as usize;
+        self.rom.get(start..start + len as usize)
+    }
+
+    fn parallel_open(&self, save: ParallelSave) -> bool {
+        self.scalars
+            .mapper
+            .save_gate(self.config.board, save.gate)
+            .0
     }
 
     /// Immutable backing for a window whose addresses the caller has certified
