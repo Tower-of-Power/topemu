@@ -99,7 +99,8 @@
 //! For parallel saves (`sram`, `fram`, `parallel_eeprom`), `ParallelSave::gate`
 //! follows crates/top-cart/src/lib.rs D9 (`SaveGate::Standard { protect_wired: true }`)
 //! unless a verified PCB profile under [U-0161]
-//! establishes `SaveGate::Always`. For `i2c_eeprom` rows, `Eeprom::straps` defaults
+//! establishes `SaveGate::Always`. The `parallel_eeprom` boards are that case: their
+//! only logic is a 7400, which leaves no latch for `$A130F1`. For `i2c_eeprom` rows, `Eeprom::straps` defaults
 //! to `0` pending physical strap confirmation ([U-0162]).
 //!
 //!
@@ -112,7 +113,7 @@
 //! 3. **Exception table lookup in board-profiles.csv** by
 //!    normalized image SHA-1:
 //!    - If a unique `role=exception` row matches → select that board
-//!      (`Provenance::Exception`, or `Provenance::SaveDisabled` if only its save device is unsupported).
+//!      (`Provenance::Exception`).
 //!    - `role=unresolved` and `role=reference` rows leave selection to the same header
 //!      rules used for an absent image. An unresolved match can mark the resulting
 //!      board as unverified. It has no effect on mapping, saves or state identity.
@@ -235,7 +236,7 @@
 //!```text
 //! Missing `top-cart` type | Hardware requiring it | Citations
 //! `Mapper::Flatmap64` | `doragasu` Flatmap64 — 8 MiB flat linear (`$000000–$7FFFFF` via `A22` tied to `#CART`) | \[35\], \[34\] (`official`)
-//! `ParallelKind::ParallelEeprom` | Accolade `ACSGEE1191 REV A` boards (*Summer Challenge* `KM28C16-15`, *Winter Challenge* `KM28C16-20`, *Jack Nicklaus' Power Challenge Golf*) — 2 KiB × 8 parallel EEPROM, battery-less; write-cycle timing stays `unknown` (needs a registered default per `HACKS.md`) | \[25\], \[37\] (`hw-measured`)
+//! `ParallelKind::ParallelEeprom` | Accolade `ACSGEE1191 REV A` boards (*Summer Challenge* `KM28C16-15`, *Winter Challenge* `KM28C16-20`, *Jack Nicklaus' Power Challenge Golf*) — 2 KiB × 8 parallel EEPROM, battery-less; built in `eeprom::parallel` | \[25\], \[37\] (`hw-measured`)
 //! `Mapper::Codemasters2In1` | Codemasters `SR16V7-2` (*2 Games on One Cart*: *Fantastic Dizzy* 512 KiB + *Cosmic Spacehead* Rev 1 1 MiB) — 7400 + 7474 reset-triggered ROM `/CE` toggle (paired board only) | \[25\] (`hw-measured`)
 //!```
 //!
@@ -422,7 +423,6 @@ use crate::{
 #[derive(Clone, Copy)]
 enum ProfileSave {
     None,
-    Unsupported,
     Serial(Part, Wiring),
     Parallel(ParallelSave),
 }
@@ -477,20 +477,18 @@ fn lookup_in(rows: &[BoardProfileRow], image: &Image, ticks_per_ms: u32) -> Prof
 
 impl Profile {
     fn board(self, ticks_per_ms: u32) -> Board {
-        let (save, provenance) = match self.save {
-            ProfileSave::None => (Save::None, Provenance::Exception),
-            ProfileSave::Unsupported => (Save::None, Provenance::SaveDisabled),
-            ProfileSave::Serial(part, wiring) => (
-                Save::Eeprom(Eeprom::new(part, wiring, 0, ticks_per_ms)),
-                Provenance::Exception,
-            ),
-            ProfileSave::Parallel(save) => (Save::Parallel(save), Provenance::Exception),
+        let save = match self.save {
+            ProfileSave::None => Save::None,
+            ProfileSave::Serial(part, wiring) => {
+                Save::Eeprom(Eeprom::new(part, wiring, 0, ticks_per_ms))
+            }
+            ProfileSave::Parallel(save) => Save::Parallel(save),
         };
         Board {
             mapper: self.mapper,
             save,
             jcart: self.jcart,
-            provenance,
+            provenance: Provenance::Exception,
             ..Board::linear(ticks_per_ms)
         }
     }
@@ -587,7 +585,7 @@ mod tests {
     }
 
     #[test]
-    fn accolade_parallel_eeprom_exceptions_load_with_saves_disabled() {
+    fn accolade_exceptions_select_the_parallel_eeprom() {
         // Summer Challenge, Winter Challenge revisions 0 and 1, and
         // Jack Nicklaus' Power Challenge Golf. These are hash identifiers.
         for sha1 in [
@@ -611,8 +609,20 @@ mod tests {
             let profile = find(ROWS, sha1).unwrap().profile.unwrap();
             let board = profile.board(1000);
             assert_eq!(board.mapper, Mapper::Linear);
-            assert_eq!(board.save, Save::None);
-            assert_eq!(board.provenance, Provenance::SaveDisabled);
+            assert_eq!(
+                board.save,
+                Save::Parallel(ParallelSave {
+                    kind: ParallelKind::ParallelEeprom,
+                    start: 0x20_0001,
+                    end: 0x20_0fff,
+                    bytes: 2048,
+                    lane: Lane::Odd,
+                    retained: true,
+                    gate: SaveGate::Always,
+                    other_lane_rom: true,
+                })
+            );
+            assert_eq!(board.provenance, Provenance::Exception);
         }
     }
 
@@ -643,9 +653,6 @@ mod tests {
             board.save,
             Save::Eeprom(Eeprom::new(Part::X24c02, Wiring::Acclaim16, 0, 1000))
         );
-        row.profile.as_mut().unwrap().save = ProfileSave::Unsupported;
-        assert!(matches!(select(&row, None, None), Ok(board)
-            if board.provenance == Provenance::SaveDisabled && board.save == Save::None));
         let linear = Board::linear(1000);
         let explicit = Some(linear);
         let revision = Some(Board {

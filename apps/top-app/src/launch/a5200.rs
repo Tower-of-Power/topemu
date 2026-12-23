@@ -502,7 +502,11 @@ pub(crate) fn option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             .collect(),
         default: default.into(),
         takes_effect_on_load,
-        enhancement: (area == "video").then_some(EnhancementClass::FinalPresentation),
+        enhancement: Some(if area == "video" {
+            EnhancementClass::FinalPresentation
+        } else {
+            EnhancementClass::Configuration
+        }),
     };
     let mut rows = vec![row(
         "general",

@@ -391,7 +391,7 @@ impl Session {
     /// Run a command after which the last picture is no longer the machine's.
     /// The core may publish the restored one with its reply.
     fn discontinuity(&mut self, command: Command) -> Result<()> {
-        let before = self.presenter.picture.take();
+        let before = std::mem::take(&mut self.presenter.picture);
         let result = self.command(command);
         if result.is_err() && self.presenter.picture.is_none() {
             self.presenter.picture = before;

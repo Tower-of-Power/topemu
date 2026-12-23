@@ -133,9 +133,14 @@ pub const WARM_RESET_Z80_ONLY: bool = true;
 // Positional images still bind the current behaviour epoch and descriptor.
 pub const PROFILE_EPOCH: u32 = if WARM_RESET_Z80_ONLY { 5 } else { 6 };
 // The second prior epoch precedes the die-model Mode 4 slot phase and blank
-// refreshes. Its state layout is unchanged.
-pub const PRIOR_EPOCHS: [u32; 2] = if WARM_RESET_Z80_ONLY { [7, 9] } else { [8, 10] };
-pub const BEHAVIOUR_EPOCH: u32 = if WARM_RESET_Z80_ONLY { 11 } else { 12 };
+// refreshes. The third precedes the V increment, line event and frame flag at
+// d=318; the VDP converts its images by their block version. The layouts match.
+pub const PRIOR_EPOCHS: [u32; 3] = if WARM_RESET_Z80_ONLY {
+    [7, 9, 11]
+} else {
+    [8, 10, 12]
+};
+pub const BEHAVIOUR_EPOCH: u32 = if WARM_RESET_Z80_ONLY { 13 } else { 14 };
 pub const PBC_VIDEO_ACCURACY: &str = "Picture timing is approximate in this build (U-0002/U-0503)";
 
 pub const STATE: MemId = MemId {

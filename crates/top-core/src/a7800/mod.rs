@@ -7,6 +7,7 @@
 //! | --- | --- | --- | --- |
 //! | Console board: SALLY, MARIA, TIA, RIOT, RAM, BIOS, `INPTCTRL` | owns every connector below | `top_a7800::{board, decode, bios, video, audio}`; `slots`, `batch`, `decode`, `audio` (calendar and CPU transfers); chips in `top-6502`, `top-maria`, `top-tia`, `top-riot` | Yes for the calendar and assembly; no for the rest |
 //! | Game cartridge: mapper, RAM and battery RAM | cartridge slot | `top_a7800::cart`, `top_cart::a7800::mapper` | No |
+//! | `BupChip` music device | the Souper cartridge that carries it | `top_a7800::bupchip` | No |
 //! | Cartridge POKEY | the cartridge that carries it | `top_a7800::sound`, `top-pokey` | No |
 //! | High Score Cartridge | cartridge slot, passes a game cartridge through | `top_a7800::expansion` | No |
 //! | XM expansion module: RAM, POKEY, YM2151 | cartridge slot, passes a game cartridge through | `top_a7800::expansion`, `top-pokey`, `top-ym2151` | No |
@@ -49,6 +50,8 @@ mod slots;
 mod state;
 
 #[cfg(test)]
+mod bupchip_tests;
+#[cfg(test)]
 mod cart_tests;
 #[cfg(test)]
 mod io_tests;
@@ -64,6 +67,7 @@ use top_6502::{Cpu, Direction, Registers, Sally};
 use top_a7800::{
     bios::Bios,
     board::{self, Bus},
+    bupchip::{BupChip, Music},
     cart, eeprom, expansion, ports, sound, video,
 };
 use top_bus::{Apply, Class, CycleStatus, Observer, SourceId, av::FrameSink};
@@ -95,6 +99,7 @@ pub use top_6502::{
     Registers as SallyRegisters,
 };
 pub use top_a7800::{
+    bupchip,
     cart::{CartridgeInspect, cartridge_battery_key},
     decode::DmaTarget,
     eeprom::EEPROM_LEN,
@@ -131,11 +136,13 @@ const EXACT: ResourceTable = ResourceTable::exact::<2, { Resource::Global as usi
 static TABLE: ResourceTable = EXACT;
 static AUDIT: ResourceTable = EXACT.with_audit();
 
-/// Cold media for the High Score Cartridge and controller EEPROM.
+/// Cold media beside the cartridge image.
 #[derive(Clone, Copy, Default)]
 pub struct SaveMedia<'a> {
     pub hsc: HscMedia<'a>,
     pub eeprom: Option<&'a [u8]>,
+    /// Music data of a Souper cartridge. The BupChip is fitted when present.
+    pub bupchip: Option<&'a Music>,
 }
 
 pub enum A7800 {}
@@ -387,7 +394,10 @@ impl A7800 {
             bios_candidates,
             instance,
             battery,
-            SaveMedia { hsc, eeprom: None },
+            SaveMedia {
+                hsc,
+                ..SaveMedia::default()
+            },
         )
     }
 
@@ -448,6 +458,7 @@ impl A7800 {
             None,
             None,
             eeprom,
+            None,
             Some(scheme),
         )
     }
@@ -475,6 +486,7 @@ impl A7800 {
             battery,
             hsc,
             media.eeprom,
+            media.bupchip,
             None,
         )
     }
@@ -488,8 +500,12 @@ impl A7800 {
         battery: Option<&[u8]>,
         hsc: Option<expansion::HighScore>,
         initial_eeprom: Option<&[u8]>,
+        music: Option<&Music>,
         scheme_2600: Option<top_cart::A2600Scheme>,
     ) -> Result<System<Self>, PowerOnError> {
+        if music.is_some() && config.cartridge.mapper != top_cart::a7800::Mapper::Souper {
+            return Err(PowerOnError::UnsupportedScheme(config.cartridge));
+        }
         let power = config.power();
         let slot_payload = if scheme_2600.is_some() {
             &[][..]
@@ -515,6 +531,7 @@ impl A7800 {
             cart.battery(),
             hsc.as_ref(),
             image.as_ref().map(MemBlock::bytes),
+            music,
             scheme_2600.zip(geometry),
         );
         let identity = MachineIdentity {
@@ -577,6 +594,7 @@ impl A7800 {
             xm: (config.cartridge.expansion == top_cart::a7800::Expansion::Xm)
                 .then(|| Box::new(expansion::Xm::new())),
             sound: sound::ConnectorSound::new(config.cartridge, payload.len()),
+            bupchip: music.map(|music| Box::new(BupChip::new(music.clone()))),
             bios,
         };
         bus.publish_jacks(0);

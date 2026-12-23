@@ -577,7 +577,6 @@ impl MdSettings {
         if self.index(X32CD_PROFILE_KEY).is_none() {
             self.schema.push(OptionDef {
                 description: "Exact enables the debugger. Changing the profile takes effect when the disc is opened again.".into(),
-                enhancement: None,
                 ..option(
                     X32CD_PROFILE_KEY, "Execution profile", "general",
                     &[("play", "Play"), ("exact", "Exact")], 0,

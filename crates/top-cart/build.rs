@@ -58,9 +58,7 @@ mod profiles {
             let save = match self.field("save_kind") {
                 "none" => "ProfileSave::None".into(),
                 "i2c_eeprom" => self.serial(),
-                "sram" | "fram" => self.parallel(),
-                // A physical match does not establish a write-cycle model.
-                "parallel_eeprom" | "flash" => "ProfileSave::Unsupported".into(),
+                "sram" | "fram" | "parallel_eeprom" => self.parallel(),
                 value => panic!("unsupported exception save {value}"),
             };
             let jcart: bool = self.read("jcart");
@@ -101,10 +99,10 @@ mod profiles {
         }
 
         fn parallel(&self) -> String {
-            let kind = if self.field("save_kind") == "fram" {
-                "Fram"
-            } else {
-                "Sram"
+            let kind = match self.field("save_kind") {
+                "fram" => "Fram",
+                "parallel_eeprom" => "ParallelEeprom",
+                _ => "Sram",
             };
             let lane = self.field("lane");
             let start = self.address("save_start");
@@ -118,7 +116,8 @@ mod profiles {
                 "Both" => true,
                 _ => false,
             });
-            let gate = if self.field("mapper") == "Xband" {
+            // The parallel EEPROM boards have no latch for the `$A130F1` bits.
+            let gate = if self.field("mapper") == "Xband" || kind == "ParallelEeprom" {
                 "SaveGate::Always"
             } else {
                 "SaveGate::Standard { protect_wired: true }"

@@ -16,11 +16,11 @@
 //! | Bus arbiter, Z80 bridge, TMSS latches, work and sound RAM | `board::BoardState`, `scheduler`, `play`, `effects` | Yes |
 //! | 68000 and Z80 | `top_m68000`, `top_z80`; clocks and entry state in this module | Chips no; wiring yes |
 //! | VDP and its DMA bus master | `top_vdp`; `chips::Dma`, `chips::Dots` | Chip no; bus master and output yes |
-//! | YM2612 / YM3438, PSG and analogue mix | `top_opn2`, `top_psg`, `top_audio::md`; mix cursor in `chips` | Devices no; cursor yes |
+//! | YM2612 / YM3438, PSG and analogue mix | `top_opn2`, `top_psg`, `top_audio::md`; mix cursor in `chips`, expansion stems and staged frames in `chips::av` | Devices no; cursor yes |
 //! | I/O controller and its UARTs | `top_io::{Io, uart}` | No |
 //! | Pads, mice, taps, keyboards, light guns, XBAND keyboard | `top_io` (`pad`, `nibble`, `keyboard`, `gun`, `xband`) | No |
 //! | Cartridge boards, mappers, saves and flash cartridges | `top_cart` (`board`, `mapper`, `eeprom`, `flash`, `transport`, `megasd`) | No |
-//! | Sega Virtua Processor cartridge | `top_svp`; its bus grants in `chips` and `scheduler` | Chip no; grants yes |
+//! | Sega Virtua Processor cartridge | `top_svp`; its bus grants in `chips` and `scheduler`; the chip is held by `chips::slot::SlotContents` | Chip no; grants yes |
 //! | Sonic & Knuckles lock-on cartridge | `top_cart` (`lock_on`), a unit with its own cartridge edge; `Mapper::LockOn` is the superseded one-image form | No |
 //! | XBAND modem cartridge | `top_cart` (`xband`, `xband_asic`) | No |
 //! | Mega Net cartridge | `top_cart` (`meganet`); its host modem is in `top-runtime` | No |
@@ -35,7 +35,7 @@
 //! | --- | --- | --- |
 //! | Cartridge slot | Native cartridge or Power Base Converter | `pbc::Media` |
 //! | Cartridge slot | 32X adapter, `crate::x32` | `adapter::AdapterWindow` and the `S32x` composition |
-//! | 32X cartridge slot (pass-through) | Native cartridge, Mega `EverDrive` PRO, paged RAM board, or nothing | `crate::x32::map::CartridgeSlot`; the medium is held by `chips::Chips` (`cart`, `pro`, `pcb_ram_cart`) |
+//! | 32X cartridge slot (pass-through) | Native cartridge, Mega `EverDrive` PRO, paged RAM board, or nothing | `crate::x32::map::CartridgeSlot`; the medium is held by `chips::slot::SlotContents` (`cart`, `pro`, `pcb_ram_cart`) |
 //! | XBAND cartridge slot (pass-through) | One native game cartridge | `top_cart::Cartridge::new_xband` |
 //! | Lock-on slot (pass-through) | One native cartridge | `top_cart::Cartridge::new_lock_on` |
 //! | Power Base Converter slots (pass-through) | One SMS cartridge or Sega Card | `top_md::pbc::PbcMedia` |
@@ -305,7 +305,7 @@ impl Composition for Md {
             );
             return;
         }
-        machine.chips.observation = 0;
+        machine.chips.console.observation = 0;
         if machine.island.board.pbc {
             scheduler::Runtime::<_, _, 3, true>::new_profile(
                 &mut machine.island,
