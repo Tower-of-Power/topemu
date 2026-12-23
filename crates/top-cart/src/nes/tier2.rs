@@ -79,6 +79,8 @@
 //!   soft console reset unless a board includes explicit `M2`-loss reset
 //!   circuitry; none of the 32 boards specified here reset latches on soft
 //!   reset (`consensus` \[1]\[2]\[10]).
+//! - **Exception, Mapper `37` (added later):** the lockout chip's reset line
+//!   clears its outer latch, so a console reset clears it (item 21).
 //!
 //! # Register / port map
 //!
