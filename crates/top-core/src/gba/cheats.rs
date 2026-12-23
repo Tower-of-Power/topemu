@@ -110,7 +110,7 @@ pub(super) struct Pending {
     pub(super) patches: PatchList,
 }
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub(super) struct Cheats {
     #[id(1)]
     pub(super) active: PatchList,
@@ -119,6 +119,15 @@ pub(super) struct Cheats {
 }
 
 impl Cheats {
+    /// No cheat is installed until the session queues a list. An all-zero
+    /// record ends the list.
+    pub(super) const NONE: Self = Self {
+        active: PatchList {
+            records: [0; GBA_MAX_CHEATS],
+        },
+        pending: None,
+    };
+
     pub(super) fn valid(&self, identity: &GbaIdentity, mapped_rom: bool) -> bool {
         self.active.valid(identity, mapped_rom, false)
             && self
