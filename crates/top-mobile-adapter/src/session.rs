@@ -269,7 +269,7 @@ impl MobileAdapter {
                 Outcome::Reply(command)
             }
             0x12 => self.dial(fitting, data),
-            0x13 if !self.line.in_call() => Outcome::Fail(1),
+            0x13 | 0x15 if !self.line.in_call() => Outcome::Fail(1),
             0x13 => {
                 self.hang_up();
                 Outcome::Reply(command)
@@ -279,7 +279,6 @@ impl MobileAdapter {
                 Line::Ringing => Outcome::Service,
                 Line::Dialled | Line::Answered => Outcome::Fail(1),
             },
-            0x15 if !self.line.in_call() => Outcome::Fail(1),
             0x15 => match data.first() {
                 None => Outcome::Fail(0),
                 Some(&number) if self.logged_in && self.connection(number).is_none() => {
@@ -830,7 +829,7 @@ mod tests {
     fn offline_commands_fail_with_the_code_of_their_state() {
         for phone in [Phone::None, Phone::NoService] {
             let mut console = Console::open(Fitting { phone, ..BLUE });
-            console.fails(0x12, b"\0123", 3);
+            console.fails(0x12, b"\x00123", 3);
             console.fails(0x12, b"\x10123", 3);
             console.fails(0x12, b"\x01123", 2);
             console.fails(0x13, &[], 1);
@@ -906,12 +905,12 @@ mod tests {
     #[test]
     fn a_dialled_call_carries_data_until_the_line_drops() {
         let mut console = Console::open(ONLINE);
-        console.send(0x12, b"\0123");
+        console.send(0x12, b"\x00123");
         console.answer(ServiceAnswer::Busy);
         assert_eq!(console.receive(), (0xee, vec![0x12, 0]));
-        console.served(0x12, b"\0123", ServiceAnswer::Connected);
+        console.served(0x12, b"\x00123", ServiceAnswer::Connected);
         assert_eq!(console.call(0x17, &[]).1[0], 4);
-        console.fails(0x12, b"\0123", 1);
+        console.fails(0x12, b"\x00123", 1);
         console.fails(0x14, &[], 1);
         console.fails(0x3f, &[], 1);
         console.fails(0x22, &[], 0);
@@ -1011,7 +1010,7 @@ mod tests {
             Err(Refused)
         );
         let mut console = Console::open(ONLINE);
-        console.send(0x12, b"\0123");
+        console.send(0x12, b"\x00123");
         let request = console.device.service_request().unwrap();
         for (ticket, answer) in [
             (request.ticket + 1, ServiceAnswer::Connected),
