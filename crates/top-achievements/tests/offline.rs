@@ -20,7 +20,7 @@ use top_achievements::{
 };
 use top_content::import_cooked_iso;
 use top_host_api::achievements::{AchievementConsole, AchievementMemory};
-use top_host_api::{EnhancementClass, IntegrityReport};
+use top_host_api::{EnhancementClass, IntegrityReport, entry_list};
 use top_rcheevos::hash::hash_from_buffer;
 
 const LOGIN_JSON: &str = r#"{"Success":true,"User":"TestPlayer","Token":"mock-token-secret","Score":100,"SoftcoreScore":50,"Messages":0,"AvatarUrl":"https://example.invalid/u.png","AvatarUpdatedAt":1700000000}"#;
@@ -302,12 +302,12 @@ fn cartridge_and_synthetic_disc_hashing_and_unsupported_console() {
     let mut service = AchievementsService::with_transport(test_config("native-1", true), mock)
         .expect("create service");
     let virtual_id = ContentIdentity::unhashed_virtual("virtual-patch");
-    let clean_report = IntegrityReport::default();
     let virtual_req = EligibilityRequest {
         build_id: "native-1",
         console: Some(AchievementConsole::MegaDrive),
         content: &virtual_id,
-        integrity: &clean_report,
+        entries: &[],
+        hardcore_blocker: None,
         hosted_core: None,
     };
     let err = service
@@ -331,7 +331,8 @@ fn cartridge_and_synthetic_disc_hashing_and_unsupported_console() {
         build_id: "native-1",
         console: None,
         content: &valid_id,
-        integrity: &clean_report,
+        entries: &[],
+        hardcore_blocker: None,
         hosted_core: None,
     };
     let err = service
@@ -373,12 +374,12 @@ fn achievement_trigger_reset_event_pause_gate_and_softcore_progress() {
 
     let rom = b"synthetic-game-rom";
     let content = ContentIdentity::from_resolved_bytes("game.md", rom, false);
-    let report = IntegrityReport::default();
     let req = EligibilityRequest {
         build_id: "native-1",
         console: Some(AchievementConsole::MegaDrive),
         content: &content,
-        integrity: &report,
+        entries: &[],
+        hardcore_blocker: None,
         hosted_core: None,
     };
 
@@ -471,12 +472,12 @@ fn eligibility_policy_enforces_integrity_and_q19_hosted_allowlist() {
         .with_release_approval(true);
 
     // Clean native approved build passes.
-    let clean = IntegrityReport::default();
     let ok = policy.evaluate(&EligibilityRequest {
         build_id: "topemu-1.0",
         console: Some(AchievementConsole::MegaDrive),
         content: &content,
-        integrity: &clean,
+        entries: &[],
+        hardcore_blocker: None,
         hosted_core: None,
     });
     assert_eq!(ok, EligibilityDecision::HardcoreAllowed);
@@ -492,7 +493,8 @@ fn eligibility_policy_enforces_integrity_and_q19_hosted_allowlist() {
             build_id: "topemu-1.0",
             console: Some(AchievementConsole::MegaDrive),
             content: &content,
-            integrity: &final_pres,
+            entries: &entry_list(&[], &final_pres),
+            hardcore_blocker: None,
             hosted_core: None,
         }),
         EligibilityDecision::HardcoreAllowed
@@ -508,7 +510,8 @@ fn eligibility_policy_enforces_integrity_and_q19_hosted_allowlist() {
         build_id: "topemu-1.0",
         console: Some(AchievementConsole::MegaDrive),
         content: &content,
-        integrity: &machine_alt,
+        entries: &entry_list(&[], &machine_alt),
+        hardcore_blocker: None,
         hosted_core: None,
     });
     assert!(matches!(decision, EligibilityDecision::SoftcoreOnly { .. }));
@@ -526,11 +529,24 @@ fn eligibility_policy_enforces_integrity_and_q19_hosted_allowlist() {
             build_id: "topemu-1.0",
             console: Some(AchievementConsole::MegaDrive),
             content: &content,
-            integrity: &informed,
+            entries: &entry_list(&[], &informed),
+            hardcore_blocker: None,
             hosted_core: None,
         }),
         EligibilityDecision::SoftcoreOnly { .. }
     ));
+
+    // The host's own reason refuses Hardcore with an empty list.
+    let blocked = policy.evaluate(&EligibilityRequest {
+        build_id: "topemu-1.0",
+        console: Some(AchievementConsole::MegaDrive),
+        content: &content,
+        entries: &[],
+        hardcore_blocker: Some("Rewind is enabled."),
+        hosted_core: None,
+    });
+    assert!(blocked.softcore_allowed());
+    assert_eq!(blocked.reason(), Some("Rewind is enabled."));
 
     // Unknown/empty hosted core is NOT approved despite rc_libretro returning
     // allowed for empty names (ADR-0006 Q19).
@@ -544,7 +560,8 @@ fn eligibility_policy_enforces_integrity_and_q19_hosted_allowlist() {
             build_id: "topemu-1.0",
             console: Some(AchievementConsole::MegaDrive),
             content: &content,
-            integrity: &clean,
+            entries: &[],
+            hardcore_blocker: None,
             hosted_core: Some(&unknown_hosted),
         }),
         EligibilityDecision::SoftcoreOnly { .. }
@@ -567,7 +584,8 @@ fn eligibility_policy_enforces_integrity_and_q19_hosted_allowlist() {
             build_id: "topemu-1.0",
             console: Some(AchievementConsole::MegaDrive),
             content: &content,
-            integrity: &clean,
+            entries: &[],
+            hardcore_blocker: None,
             hosted_core: Some(&bad_setting_core),
         }),
         EligibilityDecision::SoftcoreOnly { .. }
@@ -580,7 +598,8 @@ fn eligibility_policy_enforces_integrity_and_q19_hosted_allowlist() {
             build_id: "topemu-1.0",
             console: Some(AchievementConsole::MegaDrive),
             content: &content,
-            integrity: &clean,
+            entries: &[],
+            hardcore_blocker: None,
             hosted_core: None,
         }),
         EligibilityDecision::SoftcoreOnly { .. }

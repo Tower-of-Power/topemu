@@ -5,12 +5,47 @@ use std::{
     path::{Path, PathBuf},
 };
 use top_host_api::{
-    CoreSession, StateContext, StateError, StateSink, StateSource, StateToken, Time,
+    CoreSession, IntegrityReport, OptionDef, StateContext, StateError, StateSink, StateSource,
+    StateToken, Time, entry_list, wire::Entry,
 };
 use top_session::{
     A2600Session, DebugSession, GgPairSession, GgSeat, GuardError, PauseHandle, WriteAck,
     guarded_load,
 };
+
+/// What a session says about its own settings, read at one command boundary.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Inspected {
+    pub report: IntegrityReport,
+    /// The active-entry list (ADR-0042 §2.4). A host that needs the list takes
+    /// this one and never builds its own.
+    pub entries: Vec<Entry>,
+}
+
+impl Inspected {
+    pub(crate) fn of(session: &mut dyn RuntimeSession) -> Self {
+        let hosted = session.hosted_snapshot().is_some();
+        let core = session.core();
+        let report = core.integrity();
+        let options = core.options();
+        // A report may leave out an option the session has away from its
+        // default, and the list would then call it default.
+        let mut full = report.clone();
+        for def in options.schema() {
+            if !full.options.iter().any(|(key, _)| *key == def.key)
+                && let Some(value) = options.value(&def.key)
+            {
+                full.options.push((def.key.clone(), value.to_owned()));
+            }
+        }
+        // The options of a hosted core are another program's and have no class
+        // of ours. Without its schema they are listed as configuration with
+        // the value in use, which `rc_libretro` judges.
+        let schema: &[OptionDef] = if hosted { &[] } else { options.schema() };
+        let entries = entry_list(schema, &full);
+        Self { report, entries }
+    }
+}
 
 /// Rewind services shared by native cartridge sessions.
 pub trait RuntimeRewind {
