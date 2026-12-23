@@ -901,8 +901,8 @@ fn batched_scanout_preserves_pixels_and_discarded_dot_state() {
         let mut batched = Clio::from_state(state).unwrap();
         let mut discarded = Clio::from_state(state).unwrap();
         let input = |col: u16| VdlpDot {
-            current: [0x8000 | col; 3],
-            previous: [0x8000 | (col ^ 0x03e0); 3],
+            current: [col.wrapping_sub(1), col, col + 1].map(|x| 0x8000 | x),
+            previous: [col.wrapping_sub(1), col, col + 1].map(|x| 0x8000 | (x ^ 0x03e0)),
             overlay: None,
         };
         let mut pixels = [blank; 944];
@@ -910,10 +910,10 @@ fn batched_scanout_preserves_pixels_and_discarded_dot_state() {
         for end in [35, 198, 499, last] {
             let dots = end - exact.hcnt();
             let output = &mut pixels[..usize::from(dots)];
-            batched.render_scanline_dots(output, |col, previous, tap| {
+            batched.render_scanline_dots(output, 320, |col, previous| {
                 let dot = input(col);
                 let row = if previous { dot.previous } else { dot.current };
-                row[tap]
+                row[1]
             });
             discarded.discard_scanline_dots(dots);
             for &pixel in output.iter() {

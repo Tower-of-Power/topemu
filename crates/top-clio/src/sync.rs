@@ -284,8 +284,8 @@ impl Clio {
     }
 
     /// Renders the next dots within a scanline after VINT, including blanking.
-    /// The sampler receives a source column, a previous-row selector, and
-    /// the left, center or right tap index (0, 1 or 2).
+    /// The sampler receives a source column and a previous-row selector.
+    /// `row_pixels` is the captured row width, which bounds right neighbors.
     ///
     /// # Panics
     /// The current dot must be emitted, VINT sampled, and the run bounded
@@ -293,7 +293,8 @@ impl Clio {
     pub fn render_scanline_dots(
         &mut self,
         output: &mut [PixelCode],
-        mut read: impl FnMut(u16, bool, usize) -> u16,
+        row_pixels: u16,
+        read: impl FnMut(u16, bool) -> u16,
     ) {
         let dots = u16::try_from(output.len()).unwrap_or(u16::MAX);
         let (first, last) = self.scanline_dot_range(dots);
@@ -308,13 +309,7 @@ impl Clio {
             let (active, trailing) = tail.split_at_mut(end - start);
             leading.fill(blank);
             trailing.fill(blank);
-            for pixel in active {
-                *pixel = self
-                    .state
-                    .vdlp
-                    .render_dot_from(None, &mut read)
-                    .unwrap_or(blank);
-            }
+            self.state.vdlp.render_dots(active, row_pixels, read);
         }
         self.state.hcnt += dots;
     }
