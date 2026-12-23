@@ -11,6 +11,7 @@ description = "Fairchild Channel F console hardware modules for TopEmu"
 workspace = true
 
 [dependencies]
+top-f8 = { path = "../top-f8" }
 top-state = { path = "../top-state" }
 
 [package.metadata.top-arch]

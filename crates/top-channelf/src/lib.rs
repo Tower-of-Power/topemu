@@ -79,6 +79,12 @@
 //!    about 50 ms unless the program rewrites the port. \[2] sheet 1
 //!    (derived), \[4] `Outputting_Sound`. The analogue stage belongs to the
 //!    audio wiring and is not in this crate yet.
+//! 7. The cartridge connector has no address bus: data, the five ROMC lines,
+//!    the two clocks, INT REQ and power. A cartridge is a set of F8 memory
+//!    devices ([`slot::Cartridge`]); [`board::Board`] walks the CPU, the two
+//!    firmware chips and the cartridge in every machine cycle. Neither
+//!    firmware chip has its interrupt pins wired; INT REQ comes only from the
+//!    connector. \[2] sheet 1 (derived), \[4] `Pinouts`.
 //!
 //! # Known unknowns
 //!
@@ -86,6 +92,7 @@
 //! - U-4081 — Row palette encoding and the colour values.
 //! - U-4082 — Write sequencer: the retrace phase in which the cell is written and what happens to overlapping requests.
 //! - U-4083 — 65 or 66 rows per frame on the first NTSC board. Use 66.
+//! - U-4084 — The data bus value when no device drives or several do, and the firmware chips' priority input.
 //!
 //! # References
 //!
@@ -104,7 +111,11 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+extern crate alloc;
+
+pub mod board;
 pub mod ports;
+pub mod slot;
 pub mod timing;
 pub mod tone;
 pub mod video;
