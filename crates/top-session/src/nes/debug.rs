@@ -7,6 +7,7 @@ use alloc::{
     string::String,
     vec::Vec,
 };
+use core::num::NonZeroU8;
 use top_core::nes::prelude::*;
 use top_core::{
     Inspect, Play, RuleMatch, RunOutcome, TableKind,
@@ -14,7 +15,7 @@ use top_core::{
 };
 use top_host_api::{
     DebugError, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
-    MemorySearchRevision, MemorySearchSummary, RuleId, SourceView, StateError, Time,
+    MemorySearchRevision, MemorySearchSummary, RuleHit, RuleId, SourceView, StateError, Time,
 };
 use top_probe::{
     NesExpression, NesExpressionContext,
@@ -25,10 +26,11 @@ use top_state::Slot;
 use super::{NesOutput, NesSession, horizon};
 use crate::{
     debug::{
+        STEP_FIELDS,
         memory_search::Search,
         nes::{
             NesAccess, NesBreak, NesCdl, NesProfileEntry, NesProfileKey, NesSharedObserver,
-            NesStep, NesStop, NesTraceEntry, Rule,
+            NesStep, NesStop, NesTraceEntry, Rule, returns,
         },
         nes_apu::{NesApuMix, NesApuView, NesDmcFetchLogView, build_apu_view},
         nes_board::{NesA12LogView, NesBoardView, build_board_view, initial_a12_high},
@@ -43,6 +45,8 @@ use crate::{
     },
     nes_video::NesPalette,
 };
+
+mod probe;
 
 const MAX_RULES: usize = 256;
 const MAX_LOCKS: usize = 256;
@@ -74,20 +78,36 @@ pub(super) struct Debugger {
     edits: VecDeque<NesEditRecord>,
     search: Option<(NesMemory, Search)>,
     pub(super) last_run: Option<NesFrameRun<NesStop>>,
+    /// Fields left before an armed step gives up.
+    step_fields: u8,
+    /// A step that gave up in the last run.
+    expired: Option<(RuleId, NesStep)>,
+    /// Attached by the generic probe, which lets go when it has nothing armed.
+    transient: bool,
+    /// Prediction depth to restore when a transient debugger lets go.
+    pub(super) run_ahead: Option<NonZeroU8>,
+    points: BTreeMap<RuleId, probe::Point>,
+    hits: VecDeque<RuleHit>,
 }
 
 impl Debugger {
-    fn new() -> Self {
+    fn new(next_id: RuleId) -> Self {
         let mut inspect = Inspect::trace(NesSharedObserver::new(), TableKind::Exact);
         inspect.stopping = true;
         Self {
             inspect,
             anchor: None,
-            next_id: 1,
+            next_id,
             freeze: BTreeMap::new(),
             edits: VecDeque::new(),
             search: None,
             last_run: None,
+            step_fields: 0,
+            expired: None,
+            transient: false,
+            run_ahead: None,
+            points: BTreeMap::new(),
+            hits: VecDeque::new(),
         }
     }
 
@@ -97,8 +117,40 @@ impl Debugger {
         Ok(id)
     }
 
+    /// A fresh log epoch. Epochs and rule IDs share one counter, which the
+    /// session carries from one debugger to the next.
+    const fn epoch(&mut self) -> u64 {
+        let epoch = self.next_id;
+        self.next_id = epoch.saturating_add(1);
+        epoch
+    }
+
+    fn arm(&mut self, step: NesStep, start: Time, returning: bool) -> Result<RuleId, DebugError> {
+        let id = self.id()?;
+        self.inspect.obs.step = Some((id, step, start));
+        self.inspect.obs.returning = returning;
+        self.step_fields = STEP_FIELDS;
+        self.expired = None;
+        Ok(id)
+    }
+
+    /// Mark a break in the generic logs. A trace starts over. Coverage of a
+    /// ROM stays true on every timeline, so the code/data log keeps it.
+    fn break_logs(&mut self) {
+        let epoch = self.epoch();
+        let obs = &mut self.inspect.obs;
+        obs.last_pc = None;
+        if let Some(log) = obs.trace_log.as_mut() {
+            log.clear(epoch);
+        }
+        if let Some(log) = obs.access_log.as_mut() {
+            log.table.set_epoch(epoch);
+        }
+    }
+
     fn has_active_state(&self) -> bool {
         self.inspect.obs.has_active_tools()
+            || !self.inspect.obs.rules.is_empty()
             || !self.freeze.is_empty()
             || !self.edits.is_empty()
             || self.search.is_some()
@@ -115,6 +167,9 @@ impl Debugger {
         self.inspect.invalidate_history();
         self.search = None;
         self.last_run = None;
+        self.expired = None;
+        self.restart_rules();
+        self.break_logs();
         for edit in &mut self.edits {
             edit.historical = true;
         }
@@ -142,9 +197,10 @@ impl NesSession {
         self.gate.invalidate_cold_boot();
         self.invalidate_prediction();
         self.run_ahead = None;
+        let next_id = self.next_debug_id;
         Ok(self
             .debugger
-            .get_or_insert_with(|| Box::new(Debugger::new())))
+            .get_or_insert_with(|| Box::new(Debugger::new(next_id))))
     }
 
     /// Inspect CPU registers, jam state, raster, and interrupt lines.
@@ -213,7 +269,9 @@ impl NesSession {
     pub fn nes_evaluate(&self, text: &str) -> Result<i64, DebugError> {
         self.debug_admit()?;
         NesExpression::compile(text)
-            .map_err(|_| DebugError::InvalidTarget)?
+            .map_err(|error| DebugError::InvalidCondition {
+                offset: error.offset,
+            })?
             .evaluate(NesExpressionContext {
                 view: self.system.nes_debug_view(),
                 tick: self.cut().edge,
@@ -246,11 +304,16 @@ impl NesSession {
         }
         let debug = self.attach_debug()?;
         let id = debug.id()?;
-        debug
-            .inspect
-            .obs
-            .rules
-            .insert(id, Rule { select, condition });
+        debug.inspect.obs.rules.insert(
+            id,
+            Rule {
+                select,
+                condition,
+                value: None,
+                data_only: false,
+                disabled: false,
+            },
+        );
         Ok(id)
     }
 
@@ -314,22 +377,35 @@ impl NesSession {
         Ok(())
     }
 
-    /// Step to the next instruction, scanline start or field boundary,
-    /// or report an intervening breakpoint.
+    /// Whether the instruction about to run, or running now, is a return.
+    fn next_returns(&self) -> bool {
+        let view = self.system.nes_debug_view();
+        let pc = if self.system.cpu_between_instructions() {
+            Some(view.registers().pc)
+        } else {
+            self.debugger
+                .as_ref()
+                .and_then(|debug| debug.inspect.obs.last_pc)
+        };
+        pc.is_some_and(|pc| returns(view, pc))
+    }
+
+    /// Run to the end of `step`, or to an intervening breakpoint. A step that
+    /// does not end within 60 fields gives up.
     ///
     /// # Errors
     /// Refuses claim/recording mode or an invalid execution horizon.
     pub fn nes_step(&mut self, step: NesStep) -> Result<NesFrameRun<NesStop>, DebugError> {
-        let target = horizon(&self.system).map_err(|_| DebugError::InvalidTarget)?;
+        self.debug_admit()?;
         let start = self.cut();
-        let debug = self.attach_debug()?;
-        let id = debug.id()?;
-        debug.inspect.obs.step = Some((id, step, start));
+        let returning = self.next_returns();
+        self.attach_debug()?.arm(step, start, returning)?;
         loop {
+            let target = horizon(&self.system).map_err(|_| DebugError::InvalidTarget)?;
             let result = self.nes_debug_continue(target)?;
-            if !result.frame_cut
-                || !matches!(result.outcome, RunOutcome::Reached(cut) if cut != target)
-            {
+            let debug = self.debugger.as_mut().ok_or(DebugError::Unavailable)?;
+            let expired = debug.expired.take().is_some();
+            if expired || !matches!(result.outcome, RunOutcome::Reached(_)) {
                 return Ok(result);
             }
         }
@@ -384,6 +460,9 @@ impl NesSession {
     ) -> Result<NesFrameRun<NesStop>, StateError> {
         if self.cut() == self.opening {
             self.capture_rewind()?;
+            if horizon.domain == self.opening.domain && horizon.edge > self.opening.edge {
+                self.apply_cheats_at_cut();
+            }
         }
         self.apply_nes_freezes();
         let from = self.cut();
@@ -454,6 +533,16 @@ impl NesSession {
             config,
             aligned_resampler,
         );
+        debug.record_failures();
+        if result.frame_cut
+            && let Some((id, step, _)) = debug.inspect.obs.step
+        {
+            debug.step_fields = debug.step_fields.saturating_sub(1);
+            if debug.step_fields == 0 {
+                debug.inspect.obs.step = None;
+                debug.expired = Some((id, step));
+            }
+        }
         if cut != from {
             self.observed_field = true;
             self.invalidate_prediction();
@@ -515,6 +604,7 @@ impl NesSession {
             .trace
             .retain(|row| row.at.edge < target.edge);
         debug.inspect.obs.step = None;
+        debug.break_logs();
         debug.inspect.obs.reset_profile_span();
         let baseline_a12 = initial_a12_high(self.system.nes_debug_view());
         debug.inspect.obs.truncate_events_from(target);
@@ -535,7 +625,12 @@ impl NesSession {
 
     /// Detach the debugger and release its rules, locks and analysis history.
     pub fn nes_detach_debugger(&mut self) {
-        self.debugger = None;
+        if let Some(debug) = self.debugger.take() {
+            self.next_debug_id = debug.next_id;
+            if debug.transient {
+                self.run_ahead = debug.run_ahead;
+            }
+        }
     }
 
     /// Read bytes without touching the live CPU or PPU bus.
@@ -932,7 +1027,7 @@ impl NesSession {
         } else if let Some(debug) = self.debugger.as_mut() {
             debug.inspect.obs.set_events_enabled(false, timing, cut);
             if !debug.has_active_state() {
-                self.debugger = None;
+                self.nes_detach_debugger();
             }
         }
         Ok(())
@@ -1010,7 +1105,7 @@ impl NesSession {
         } else if let Some(debug) = self.debugger.as_mut() {
             debug.inspect.obs.set_a12_log_enabled(false, initial_high);
             if !debug.has_active_state() {
-                self.debugger = None;
+                self.nes_detach_debugger();
             }
         }
         Ok(())
@@ -1097,7 +1192,7 @@ impl NesSession {
         } else if let Some(debug) = self.debugger.as_mut() {
             debug.inspect.obs.set_apu_mix(mix);
             if !debug.has_active_state() {
-                self.debugger = None;
+                self.nes_detach_debugger();
             }
         }
         Ok(())
@@ -1114,7 +1209,7 @@ impl NesSession {
         } else if let Some(debug) = self.debugger.as_mut() {
             debug.inspect.obs.set_dmc_log_enabled(false);
             if !debug.has_active_state() {
-                self.debugger = None;
+                self.nes_detach_debugger();
             }
         }
         Ok(())

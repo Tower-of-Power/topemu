@@ -1112,7 +1112,8 @@ impl MeiDrive {
         }
     }
 
-    const fn local_reset_held(&self) -> bool {
+    /// Whether the host holds the drive in local reset, which discards commands.
+    pub(super) const fn local_reset_held(&self) -> bool {
         self.state.poll_ctrl & POLL_RESET_CTL != 0
     }
 

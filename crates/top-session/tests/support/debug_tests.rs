@@ -244,6 +244,55 @@ fn partial_peek_and_refused_commands_leave_the_caller_and_rules_intact() {
     assert_eq!(debug.step(StepUnit::Field), Err(DebugError::Refused));
 }
 
+/// The stoppable entry costs more than Play and gives the same digests, so
+/// only the slot it allocates tells the two apart.
+#[test]
+fn an_unarmed_session_never_takes_the_stoppable_entry() {
+    let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &journey(), 1));
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    for _ in 0..2 {
+        assert_eq!(frame(&mut debug, &mut audio), RunOutcome::FrameDone);
+        assert!(!debug.staging.debug.took_stoppable_entry());
+    }
+    // A pause handle alone changes the chunk length, not the entry.
+    let handle = debug.pause_handle().unwrap();
+    assert_eq!(frame(&mut debug, &mut audio), RunOutcome::FrameDone);
+    assert!(!debug.staging.debug.took_stoppable_entry());
+    drop(handle);
+    debug.step(StepUnit::Instruction { master: M68K }).unwrap();
+    next_stop(&mut debug, &mut audio);
+    assert!(debug.staging.debug.took_stoppable_entry());
+}
+
+/// A load starts a new history, so a pause asked for in the old one is gone.
+#[test]
+fn a_load_drops_a_pending_pause_request() {
+    let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &journey(), 1));
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    assert_eq!(frame(&mut debug, &mut audio), RunOutcome::FrameDone);
+    let handle = debug.pause_handle().unwrap();
+    for context in [StateContext::SameBinary, StateContext::File] {
+        let mut image = Image::default();
+        debug.save_state(context, &mut image).unwrap();
+        handle.request();
+        debug
+            .load_state(context, StateSource::Bytes(&image.0))
+            .unwrap();
+        audio.first = debug.system.audio_position();
+        audio.frames.clear();
+        assert_eq!(frame(&mut debug, &mut audio), RunOutcome::FrameDone);
+    }
+    // The same request without a load does stop the run.
+    handle.request();
+    assert!(next_stop(&mut debug, &mut audio).stops.is_empty());
+}
+
 #[test]
 fn a_field_rule_stops_at_the_end_of_its_own_field_only() {
     let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &journey(), 1));

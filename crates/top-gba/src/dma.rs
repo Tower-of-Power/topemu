@@ -178,7 +178,7 @@ use top_time::gba::MasterCycle;
 use crate::bus::{Region, merge_bytes};
 use crate::ports::{DmaFraming, DmaRequest};
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub struct Channel {
     #[id(1)]
     pub sad: u32,
@@ -205,6 +205,26 @@ pub struct Channel {
 }
 
 impl Channel {
+    /// Channel at power-on and after a console reset.
+    const COLD: Self = Self {
+        // Reset clears the programmed registers (register map).
+        sad: 0,
+        dad: 0,
+        count: 0,
+        control: 0,
+        // Reset clears the working latches. The enable edge captures them
+        // from the registers before the first unit (note 1).
+        source: 0,
+        dest: 0,
+        remaining: 0,
+        total: 0,
+        // The deterministic initial residue of an invalid source (U-2618).
+        data: 0,
+        // Reset clears transfer requests.
+        ready: None,
+        runnable: false,
+    };
+
     fn enabled(self) -> bool {
         self.control & 0x8000 != 0
     }
@@ -266,7 +286,7 @@ impl Channel {
     }
 }
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub struct Dma {
     #[id(1)]
     pub channels: [Channel; 4],
@@ -287,6 +307,21 @@ pub struct Dma {
 }
 
 impl Dma {
+    /// Controller at power-on and after a console reset.
+    pub const COLD: Self = Self {
+        channels: [Channel::COLD; 4],
+        // Video capture arms only as line 162 ends (note 5).
+        capture_armed: false,
+        // No channel owns the bus, so no transfer is in progress.
+        unit: None,
+        segment: None,
+        pak_sequential: false,
+        startup: None,
+        drain: None,
+        // The transaction count starts at zero.
+        seq: 0,
+    };
+
     /// Accept a peripheral request using the controls at this edge.
     pub fn request(&mut self, at: MasterCycle, line: DmaRequest) {
         for (index, ch) in self.channels.iter_mut().enumerate() {
@@ -486,7 +521,7 @@ mod tests {
             let mut channel = Channel {
                 control: 0x8480,
                 source: first,
-                ..Channel::default()
+                ..Channel::COLD
             };
             let mut sum = 0;
             for unit in 0..4 {
@@ -509,7 +544,7 @@ mod tests {
             let channel = Channel {
                 control: 0x8500,
                 source,
-                ..Channel::default()
+                ..Channel::COLD
             };
             assert_eq!(channel.follows_block_end(0x0d00_0020), n, "{source:08x}");
         }

@@ -15,6 +15,7 @@ use crate::*;
 mod cable;
 mod file;
 mod hold;
+mod movie;
 mod rewind;
 
 const A: SeatIndex = SeatIndex(0);
