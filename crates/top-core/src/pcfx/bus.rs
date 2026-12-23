@@ -20,7 +20,6 @@ use super::{
         PCFX_IRQ_KING, PCFX_IRQ_KPORT, PCFX_IRQ_TIMER, PCFX_IRQ_VDC_A, PCFX_IRQ_VDC_B,
     },
     cd::Drive,
-    devices::Device,
     fxga::Fxga,
     huc6261::Huc6261,
     input::KPort,
@@ -369,7 +368,7 @@ impl BoardBus {
             chip.reset();
         }
         self.king.reset();
-        self.rainbow.reset(at);
+        self.rainbow.reset();
         self.sound.reset(at / PcfxTimebase::CLOCK);
         self.psg.reset();
         self.drive.chip.reset();
@@ -393,22 +392,6 @@ impl BoardBus {
             | (u8::from(self.gates.timer.irq()) << PCFX_IRQ_TIMER)
     }
 
-    fn chip(&self, chip: Chip) -> Option<&dyn Device> {
-        match chip {
-            Chip::Sound => Some(&self.sound),
-            Chip::Rainbow => Some(&self.rainbow),
-            Chip::VdcA | Chip::VdcB | Chip::King | Chip::Encoder => None,
-        }
-    }
-
-    fn chip_mut(&mut self, chip: Chip) -> Option<&mut dyn Device> {
-        match chip {
-            Chip::Sound => Some(&mut self.sound),
-            Chip::Rainbow => Some(&mut self.rainbow),
-            Chip::VdcA | Chip::VdcB | Chip::King | Chip::Encoder => None,
-        }
-    }
-
     fn lane(value: u16, address: u32, width: Width) -> u32 {
         if width == Width::Byte {
             u32::from(value.to_le_bytes()[(address & 1) as usize])
@@ -428,7 +411,11 @@ impl BoardBus {
         let value = match target {
             Target::Dram => read_bytes(self.dram.bytes(), address as usize, width),
             Target::Bios => read_bytes(&self.bios, (address & 0xf_ffff) as usize, width),
-            Target::IoHole | Target::ApertureWriteOnly => 0,
+            // The SoundBox and the HuC6271 are write-only: a guest read is zero.
+            Target::IoHole
+            | Target::ApertureWriteOnly
+            | Target::Chip(Chip::Sound | Chip::Rainbow, _)
+            | Target::Data(Chip::Sound | Chip::Rainbow, _) => 0,
             Target::DramHole | Target::MemHole => return None,
             Target::Chip(Chip::Encoder, port) | Target::Data(Chip::Encoder, port) => {
                 Self::lane(self.encoder.peek(port), 0, width)
@@ -442,9 +429,6 @@ impl BoardBus {
                 0,
                 width,
             ),
-            Target::Chip(chip, port) | Target::Data(chip, port) => {
-                chip_value(chip, port, width, self.chip(chip)?.peek(port, width, at))?
-            }
             Target::KPort(port) => Self::lane(self.kport.peek(port), port, width),
             Target::Irq(port) => Self::lane(self.gates.irq.read(port, self.lines()), port, width),
             Target::Timer(port) => Self::lane(self.gates.timer.read(port, at), port, width),
@@ -643,16 +627,7 @@ impl BoardBus {
                 matches!(target, Target::IoHole | Target::DramHole | Target::MemHole),
             ))
         } else {
-            let value = match target {
-                Target::Chip(chip, port) | Target::Data(chip, port) if chip != Chip::Encoder => {
-                    let width = beat.width;
-                    let raw = self
-                        .chip_mut(chip)
-                        .and_then(|device| device.read(port, width, at));
-                    chip_value(chip, port, width, raw)
-                }
-                _ => self.peek_target(target, beat.space, beat.address, beat.width, at),
-            };
+            let value = self.peek_target(target, beat.space, beat.address, beat.width, at);
             if let Target::KPort(port) = target {
                 self.kport.acknowledge(port);
             }
@@ -681,10 +656,8 @@ impl BoardBus {
                     self.psg.write(register, value);
                 }
             }
-            Target::Chip(chip, port) | Target::Data(chip, port) => {
-                if let Some(device) = self.chip_mut(chip) {
-                    device.write(port, beat.width, low, at);
-                }
+            Target::Chip(Chip::Rainbow, port) | Target::Data(Chip::Rainbow, port) => {
+                self.rainbow.write(port, beat.width, low);
             }
             Target::KPort(port) => self.kport.write(port, bytes[0], at),
             Target::Irq(port) => self.gates.irq.write(port, low),
@@ -734,13 +707,6 @@ impl Memory for Private<'_> {
     fn access(&mut self, address: u32, width: Width, write: Option<u32>) -> (u32, u8) {
         *self.ordinal += 1;
         self.bus.private_access(address, width, write)
-    }
-}
-
-fn chip_value(chip: Chip, _port: u32, width: Width, raw: Option<u16>) -> Option<u32> {
-    match chip {
-        Chip::Sound | Chip::Rainbow => Some(0),
-        _ => raw.map(|value| BoardBus::lane(value, 0, width)),
     }
 }
 

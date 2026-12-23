@@ -836,16 +836,9 @@ fn psg_register(offset: u32) -> u8 {
     offset.to_le_bytes()[0] >> 1
 }
 
-impl super::devices::Device for SoundBox {
-    fn peek(&self, port: u32, _: top_v810::Width, _: u64) -> Option<u16> {
-        Some(u16::from(SoundBox::peek(self, port).unwrap_or_default()))
-    }
-
-    fn write(&mut self, port: u32, _: top_v810::Width, value: u16, _: u64) {
-        SoundBox::write(self, port, value);
-    }
-
-    fn next_edge(&self) -> u64 {
+impl SoundBox {
+    /// Exact time of the next base tick, in timebase ticks.
+    pub(super) fn next_edge(&self) -> u64 {
         self.next_due_half() * (super::Q / 2)
     }
 }

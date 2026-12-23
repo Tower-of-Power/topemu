@@ -395,7 +395,6 @@ DYN_SITES: dict[str, dict[str, str]] = {
     "crates/top-core/src/md/machine.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/md/scheduler.rs": {"FnMut": "bus and interrupt events of an observed run"},
     "crates/top-core/src/ngcd/drive.rs": {"FnMut": "diagnostic drain, once per host poll"},
-    "crates/top-core/src/pcfx/bus.rs": {"Device": "one call per I/O device access (#1919)"},
     "crates/top-core/src/snes/apu.rs": {
         "Aram": "echo writes, only while an observer asks for them",
         "FnMut": "echo writes, only while an observer asks for them",
@@ -409,7 +408,6 @@ DYN_SITES: dict[str, dict[str, str]] = {
         "Fn": "board factory, once per cartridge mount",
         "M92Host": "M92 board behind a cartridge window",
     },
-    "crates/top-huc6272/src/king.rs": {"FnMut": "KRAM grant observer (#1919)"},
     "crates/top-lspc/src/fetch.rs": {"Fn": "VRAM reader of the fix-bank rule (#1919)"},
     "crates/top-neogeo/src/fetch.rs": {"Fn": "VRAM reader of the fix-bank rule (#1919)"},
     "crates/top-vdp/src/ports/render.rs": {"FnMut": "raster events of an observed run"},
