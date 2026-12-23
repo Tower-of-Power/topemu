@@ -935,6 +935,158 @@ fn assert_chip_read(cart: &NesBoard, addr: u16, value: u8, mask: u8) {
 }
 
 board_case!(
+    mapper_083_banks_mirroring_and_ram,
+    (83, 0, 16, 32, 0, 0),
+    |cart| {
+        // Mode 0: base bank, then the last bank of the 256 KiB block.
+        assert_prg(cart, 0xe001, 31);
+        write(cart, 0x8000, 5);
+        assert_prg(cart, 0x8001, 10);
+        assert_prg(cart, 0xa001, 11);
+        assert_prg(cart, 0xc001, 30);
+        write(cart, 0x8100, 0x08);
+        assert_prg(cart, 0xc001, 10);
+        assert_prg(cart, 0xe001, 11);
+        for (addr, value) in [(0x8300, 3), (0x8301, 4), (0x8302, 0xe5), (0x8303, 7)] {
+            write(cart, addr, value);
+        }
+        for mode in [0x10, 0x18] {
+            write(cart, 0x8100, mode);
+            for (addr, page) in [(0x8001, 3), (0xa001, 4), (0xc001, 5), (0xe001, 31)] {
+                assert_prg(cart, addr, page);
+            }
+        }
+        assert_eq!(cart.peek_cpu(0x6001, 0), CpuReadResult::OpenBus);
+        write(cart, 0x8100, 0x20);
+        assert_prg(cart, 0x6001, 7);
+        for slot in 0..8u8 {
+            write(cart, 0x8310 + u16::from(slot), 0xf0 + slot);
+        }
+        for slot in 0..8u8 {
+            assert_eq!(cart.peek_ppu(u16::from(slot) << 10, &CIRAM), 0xf0 + slot);
+        }
+        for (mode, mirroring) in [
+            (1, Mirroring::Horizontal),
+            (2, Mirroring::OneScreenLow),
+            (3, Mirroring::OneScreenHigh),
+            (0, Mirroring::Vertical),
+        ] {
+            write(cart, 0x8100, mode);
+            assert_eq!(cart.mirroring(), mirroring);
+        }
+        for index in 0..4u8 {
+            write(cart, 0x5100 + u16::from(index), 0xa0 + index);
+        }
+        cart.reset_m2_only();
+        for index in 0..4u8 {
+            assert_eq!(
+                cart.peek_cpu(0x5100 + u16::from(index), 0),
+                CpuReadResult::Driven(0xa0 + index)
+            );
+        }
+        assert_chip_read(cart, 0x5000, 0, 3);
+        assert_eq!(cart.peek_cpu(0x4100, 0), CpuReadResult::OpenBus);
+    }
+);
+
+board_case!(
+    mapper_083_irq_counts_both_ways_and_from_a12,
+    (83, 0, 16, 32, 0, 0),
+    |cart| {
+        // Without bit 7 of the mode register a load does not start the counter.
+        write(cart, 0x8100, 0x40);
+        write(cart, 0x8200, 1);
+        write(cart, 0x8201, 0);
+        cart.tick_m2(0);
+        assert!(!cart.irq_asserted());
+        write(cart, 0x8100, 0xc0);
+        write(cart, 0x8200, 2);
+        write(cart, 0x8201, 0);
+        cart.tick_m2(0);
+        assert!(!cart.irq_asserted());
+        cart.tick_m2(0);
+        assert!(cart.irq_asserted());
+        // Only the low byte acknowledges, and counting has stopped.
+        write(cart, 0x8201, 0);
+        assert!(cart.irq_asserted());
+        write(cart, 0x8200, 0xfe);
+        assert!(!cart.irq_asserted());
+        write(cart, 0x8100, 0x80);
+        write(cart, 0x8201, 0xff);
+        cart.tick_m2(0);
+        assert!(!cart.irq_asserted());
+        cart.tick_m2(0);
+        assert!(cart.irq_asserted());
+        // Rising edges of A12, not a level and not M2.
+        write(cart, 0x8318, 0xff);
+        write(cart, 0x8100, 0xc0);
+        write(cart, 0x8200, 2);
+        write(cart, 0x8201, 0);
+        for addr in [0x0000, 0x1000, 0x1ff0, 0x0ff0] {
+            cart.tick_m2(0);
+            cart.observe_ppu_addr(addr, 0);
+        }
+        assert!(!cart.irq_asserted());
+        cart.observe_ppu_addr(0x1000, 0);
+        assert!(cart.irq_asserted());
+    }
+);
+
+board_case!(
+    mapper_083_1_two_kib_chr_banks,
+    (83, 1, 16, 32, 0, 0),
+    |cart| {
+        for (addr, value) in [
+            (0x8310, 1),
+            (0x8311, 5),
+            (0x8312, 0x40),
+            (0x8316, 9),
+            (0x8317, 0x0f),
+        ] {
+            write(cart, addr, value);
+        }
+        for (slot, page) in [2, 3, 10, 11, 18, 19, 30, 31].into_iter().enumerate() {
+            let addr = u16::try_from(slot).unwrap() << 10;
+            assert_eq!(cart.peek_ppu(addr, &CIRAM), page);
+        }
+    }
+);
+
+board_case!(
+    mapper_083_2_multicart_and_banked_ram,
+    (83, 2, 32, 32, 0x90, 0),
+    |cart| {
+        write(cart, 0x8000, 0x52);
+        assert_prg(cart, 0x8001, 36);
+        assert_prg(cart, 0xc001, 62);
+        // The board forces RAM into the low window.
+        write(cart, 0x8100, 0x20);
+        write(cart, 0x6000, 0xaa);
+        assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::Driven(0xaa));
+        write(cart, 0x8000, 0x12);
+        assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::Driven(0));
+        write(cart, 0x8000, 0x52);
+        assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::Driven(0xaa));
+    }
+);
+
+board_case!(
+    mapper_083_3_inner_block_is_128_kib,
+    (83, 3, 16, 32, 0, 0),
+    |cart| {
+        write(cart, 0x8000, 1);
+        assert_prg(cart, 0x8001, 2);
+        assert_prg(cart, 0xe001, 15);
+        write(cart, 0x8000, 9);
+        assert_prg(cart, 0xc001, 30);
+        write(cart, 0x8300, 0x15);
+        write(cart, 0x8100, 0x10);
+        assert_prg(cart, 0x8001, 21);
+        assert_prg(cart, 0xe001, 31);
+    }
+);
+
+board_case!(
     mapper_132_txc_adder_and_banks,
     (132, 0, 4, 4, 0, 0),
     |cart| {

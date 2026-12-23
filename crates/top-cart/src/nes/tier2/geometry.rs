@@ -38,6 +38,15 @@ impl Profile {
         if chr > max * KIB || chr % (unit * KIB) != 0 || (required && chr == 0) {
             return Err(LoadError::Geometry(GeometryError::ChrRom { bytes: chr }));
         }
+        if board.mapper.value == 83 {
+            let (prg_max, chr_max) = super::yoko::rom_limits(board.submapper.value);
+            if prg > prg_max {
+                return Err(LoadError::Geometry(GeometryError::PrgRom { bytes: prg }));
+            }
+            if chr > chr_max {
+                return Err(LoadError::Geometry(GeometryError::ChrRom { bytes: chr }));
+            }
+        }
         validate_chr_memory(board, chr)?;
         validate_prg_memory(board, trainer)?;
 
@@ -87,6 +96,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         147 => (1, (32, 32, 128), (8, 128, true)),
         172 => (1, (32, 32, 32), (8, 32, true)),
         173 => (1, (16, 16, 32), (8, 32, true)),
+        83 => (0x0f, (32, 16, 4096), (8, 1024, true)),
         13 => (1, (32, 32, 32), (8, 0, false)),
         137 => (1, (32, 32, 128), (8, 32, true)),
         138 | 243 => (1, (32, 32, 128), (8, 128, true)),
@@ -189,6 +199,7 @@ pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool
                 | 207,
             _
         ) | (32, 0)
+            | (83, _)
             | (172, _)
             | (177 | 227 | 242, _)
             | (210, 2)
@@ -213,6 +224,7 @@ pub(in crate::nes) const fn memory_aperture(
         (73, _) => 8 * KIB,
         (18 | 32 | 68 | 118 | 153, _) => 8 * KIB,
         (105, _) => 8 * KIB,
+        (83, 2) => 32 * KIB,
         (162 | 163 | 551, _) => 8 * KIB,
         (178, _) => 32 * KIB,
         (74 | 192, _) => 8 * KIB,
@@ -239,6 +251,7 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (80 | 207, _) => matches!(capacity, 0 | 128),
         (552, _) => capacity == 5 * KIB,
         (210, 1) => matches!(capacity, 0 | 2048),
+        (83, 2) => matches!(capacity, 0 | 8192 | 32768),
         (162 | 163 | 551, _) => matches!(capacity, 0 | 8192),
         (178, _) => matches!(capacity, 0 | 8192 | 16384 | 32768),
         (177, _) => matches!(capacity, 0 | 8192 | 16384 | 32768),
