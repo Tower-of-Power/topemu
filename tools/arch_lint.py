@@ -420,6 +420,7 @@ DYN_SITES: dict[str, dict[str, str]] = {
 # files that may name them (ADR-0004 section 8, ADR-0013).
 INSPECT_OBSERVERS: dict[str, set[str]] = {
     "Breakpoints": {"crates/top-session/src/mars_debug.rs"},
+    "McdObserver": {"crates/top-session/src/mdcd/debug.rs"},
     "MuxSms": {"crates/top-session/src/debug/sms.rs"},
     "SharedObserver": {"crates/top-session/src/debug.rs"},
     "A2600SharedObserver": {"crates/top-session/src/debug/a2600.rs"},
@@ -454,8 +455,6 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-audio/src/snes.rs": {"SnesMixer"},
     "crates/top-cart/src/neogeo/mod.rs": {"PWindows"},
     "crates/top-cart/src/ngp/flash.rs": {"ChipState", "Flash"},
-    "crates/top-cart/src/gb/mbc3.rs": {"RtcSnapshot"},
-    "crates/top-core/src/gb/pair.rs": {"Drives"},
     "crates/top-core/src/gba/board.rs": {"Context"},
     "crates/top-cart/src/gba/cart/eeprom.rs": {"Eeprom"},
     "crates/top-cart/src/gba/cart/flash.rs": {"Flash"},
@@ -475,7 +474,6 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-core/src/ngp/mcu/interrupt.rs": {"Interrupts"},
     "crates/top-core/src/ngp/mcu/serial.rs": {"Serial"},
     "crates/top-core/src/ngp/mcu/timers.rs": {"Pair", "Timers"},
-    "crates/top-sms/src/io.rs": {"GgIo", "HostChangeState", "PeripheralState"},
     "crates/top-core/src/snes/apu.rs": {"ApuPhase"},
     "crates/top-core/src/snes/dma.rs": {"Hdma"},
     "crates/top-snes/src/peripheral.rs": {"Peripheral", "SnesGunInput", "SnesMouseInput"},
@@ -497,8 +495,6 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-sdsp/src/dsp.rs": {"Pipeline", "SampleStems"},
     "crates/top-sdsp/src/echo.rs": {"Echo"},
     "crates/top-sdsp/src/voice.rs": {"Envelope"},
-    "crates/top-sh7604/src/isa.rs": {"Operand"},
-    "crates/top-sh7604/src/play.rs": {"PlayState"},
     "crates/top-spc700/src/cpu.rs": {"Registers"},
     "crates/top-spc700/src/smp.rs": {"Timer"},
     "crates/top-sppu/src/ppu.rs": {
