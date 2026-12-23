@@ -337,7 +337,7 @@ struct Cell {
 
 pod_struct!(Cell { 1 => level: u8, 2 => stage: Stage });
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Gate {
     key: bool,
     floor: bool,
@@ -346,7 +346,16 @@ struct Gate {
 
 pod_struct!(Gate { 1 => key: bool, 2 => floor: bool, 3 => restart: bool });
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+impl Gate {
+    /// Key, floor and restart histories are clear (C16c).
+    const COLD: Self = Self {
+        key: false,
+        floor: false,
+        restart: false,
+    };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Rate {
     number: u8,
     inhibited: bool,
@@ -354,7 +363,16 @@ struct Rate {
 
 pod_struct!(Rate { 1 => number: u8, 2 => inhibited: bool });
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+impl Rate {
+    /// The first rate sample sets the inhibit; zero registers alone do not
+    /// (C16c).
+    const COLD: Self = Self {
+        number: 0,
+        inhibited: false,
+    };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Strobes {
     rate_hi: u8,
     high: u8,
@@ -364,7 +382,17 @@ struct Strobes {
 
 pod_struct!(Strobes { 1 => rate_hi: u8, 2 => high: u8, 3 => low: u8, 4 => sustain: u8 });
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+impl Strobes {
+    /// No rate has been sampled (C16c).
+    const COLD: Self = Self {
+        rate_hi: 0,
+        high: 0,
+        low: 0,
+        sustain: 0,
+    };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Timer {
     word: u32,
     carry: u8,
@@ -382,6 +410,19 @@ pod_struct!(Timer {
 });
 
 impl Timer {
+    /// The die schedule's reset (C16c). What a real `IC` pulse leaves here is
+    /// U-0487.
+    const COLD: Self = Self {
+        word: 0,
+        carry: 0,
+        running_shift: 0,
+        locked_shift: 0,
+        locked_low: 0,
+        stopped: false,
+        phase: 0,
+        sampled_phase: 0,
+    };
+
     fn clock(&mut self, step: u8, test_bit: Option<u8>) {
         let before = self.word;
         let increment = if self.phase != 3 {
@@ -540,26 +581,6 @@ pub(super) struct Envelope {
     level_bias: u8,
 }
 
-impl Default for Envelope {
-    fn default() -> Self {
-        Self {
-            cells: [Cell {
-                level: 127,
-                stage: Stage::Release,
-            }; STEPS as usize],
-            rate: Rate::default(),
-            strobes: Strobes::default(),
-            next_update: Gate::default(),
-            current_update: Gate::default(),
-            restarts: 0,
-            timer: Timer::default(),
-            attenuation: 127,
-            silent: false,
-            level_bias: 0,
-        }
-    }
-}
-
 pod_struct!(Envelope {
     1 => cells: [Cell; STEPS as usize], 2 => rate: Rate, 3 => strobes: Strobes,
     4 => next_update: Gate, 5 => current_update: Gate, 6 => restarts: u16,
@@ -567,6 +588,24 @@ pod_struct!(Envelope {
 });
 
 impl Envelope {
+    /// The die schedule's reset (C16c): all operators released at the floor.
+    pub(super) const COLD: Self = Self {
+        cells: [Cell {
+            level: 127,
+            stage: Stage::Release,
+        }; STEPS as usize],
+        rate: Rate::COLD,
+        strobes: Strobes::COLD,
+        next_update: Gate::COLD,
+        current_update: Gate::COLD,
+        restarts: 0,
+        timer: Timer::COLD,
+        attenuation: 127,
+        // Not inferred from the levels: the first operator still reads 0.
+        silent: false,
+        level_bias: 0,
+    };
+
     pub(super) fn restart(&self, carrier_style: bool) -> bool {
         let bit = if carrier_style { 0 } else { 15 };
         self.restarts & (1 << bit) != 0
