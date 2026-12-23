@@ -900,12 +900,8 @@ where
     let receipts = system.receipts();
     let mut access = system.access(&KEY);
     let pass = access.begin_pass();
-    let mut run = Execution::new_reference(
-        &mut inspect,
-        time(cut.edge),
-        Synthetic::table(TableKind::Fast),
-    )
-    .with_observer_matches(from, Pass::Armed, &receipts);
+    let mut run = Execution::new_reference(&mut inspect, time(cut.edge), C::table(TableKind::Fast))
+        .with_observer_matches(from, Pass::Armed, &receipts);
     commit(&mut run);
     let report = run.finish();
     assert!(report.hits.is_empty());
