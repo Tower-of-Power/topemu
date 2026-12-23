@@ -26,8 +26,8 @@ pub(super) struct Serial {
 }
 
 impl Serial {
-    /// The register map resets the defined bits of SCnCR, SCnMOD and BRnCR to
-    /// zero. RB8 and TB8, bit 7 of the first two, are indeterminate (U-3695).
+    /// The register map resets the defined bits of `SCnCR`, `SCnMOD` and `BRnCR`
+    /// to zero. RB8 and TB8, bit 7 of the first two, are indeterminate (U-3695).
     pub const RESET: Self = Self {
         control: 0,
         mode: 0,

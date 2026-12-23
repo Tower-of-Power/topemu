@@ -40,7 +40,7 @@ struct Pair {
     ff: bool,
 }
 impl Pair {
-    /// TxxMOD resets to zero and a stopped counter holds zero (note 7). The
+    /// `TxxMOD` resets to zero and a stopped counter holds zero (note 7). The
     /// TREG pair is indeterminate at reset and the FF level is not stated
     /// (U-3695).
     const RESET: Self = Self {
