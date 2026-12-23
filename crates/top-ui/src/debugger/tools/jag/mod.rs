@@ -174,7 +174,7 @@ impl Viewers {
     pub fn show_video(&mut self, ui: &mut Ui, page: Page, view: &JagVideoView) -> Option<Save> {
         if !matches!(
             page,
-            Page::Objects | Page::LineBuffers | Page::Clut | Page::Timing
+            Page::Objects | Page::LineBuffers | Page::Clut | Page::Timing | Page::Blits
         ) {
             return None;
         }
