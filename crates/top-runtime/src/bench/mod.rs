@@ -325,9 +325,9 @@ impl BenchRuntime {
             .stack_size(8 * 1024 * 1024)
             .spawn(move || {
                 thread_priority::interactive();
-                let mut stage = stage::Stage::new(&clock, options, inbox, outbox, shared, queues);
-                if starting.send(stage.audio_monitor()).is_ok() {
-                    stage.drive();
+                let mut driver = stage::Stage::new(&clock, options, inbox, outbox, shared, queues);
+                if starting.send(driver.audio_monitor()).is_ok() {
+                    driver.drive();
                 }
             })?;
         let audio = ready.recv().map_err(|_| gone())?;
