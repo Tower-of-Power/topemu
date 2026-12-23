@@ -256,17 +256,16 @@
 //!
 //! The loader uses the inferred mapper with `Save::None` and
 //! `Provenance::SaveDisabled`. A supplied board can select a verified flash
-//! descriptor.
+//! descriptor, and the Cartridge board menu offers the one of
+//! `Header::flash_save`.
 //!
 //! Rationale: `top_cart::Flash` requires a concrete NOR descriptor carrying
 //! manufacturer/device autoselect IDs, CFI query table words, unlock addresses,
 //! and exact sector/aperture geometry (4 MiB linear vs 8 MiB `Flatmap64`). The
 //! `FL` header carries only `\[save_start, save_end\]`, and \[34\] documents example
 //! sector layouts without supplying autoselect IDs or CFI query tables. An `FL`
-//! default cannot be built cleanly until
-//! [U-0265] supplies verified
-//! chip IDs, CFI query tables, and aperture rules from manufacturer datasheets and
-//! bus captures.
+//! default therefore stays off while [U-0265] is open. The data-sheet values of
+//! one part are in `flash`, rule 2, with the costs that also speak against it.
 //!
 //!
 //! **2.3 Odd or malformed `RA` ranges**
