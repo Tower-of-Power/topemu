@@ -742,7 +742,7 @@
 //! [U-0007]: archived source
 //! [U-0058]: archived source
 
-mod debugger;
+pub(crate) mod debugger;
 mod driver;
 pub(super) mod file;
 pub(crate) mod ids;
