@@ -231,6 +231,7 @@ impl NeoBoard for System<NeoGeo> {
         #[allow(clippy::cast_lossless)]
         cpu_cycle_ticks: top_core::neogeo::NeoGeoTimebase::MVS.m68000().get() as u64,
         lspc_ports: Some(0x3c_0000),
+        grid: Some(neogeo_beam_grid(Board::Mvs)),
     };
 
     fn bus_time(edge: u64) -> Time {

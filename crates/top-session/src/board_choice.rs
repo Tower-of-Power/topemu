@@ -42,6 +42,7 @@ enum Kind {
     Ssf,
     SsfWide8,
     CodemastersPair,
+    HeaderFlash,
     Eeprom(Wiring, Part),
 }
 
@@ -65,6 +66,11 @@ pub const BOARD_CHOICES: &[BoardChoice] = &[
         "codemasters-2in1",
         "Codemasters two games, changed by reset",
         Kind::CodemastersPair,
+    ),
+    choice(
+        "flash-header",
+        "Flash save at the header's range (homebrew)",
+        Kind::HeaderFlash,
     ),
     choice(
         "eeprom-sega-x24c01",
@@ -129,8 +135,8 @@ impl BoardChoice {
     /// The explicit board this choice stands for, or `None` for "Auto".
     ///
     /// # Errors
-    /// The image cannot be decoded, or "SRAM at the header's range" was
-    /// chosen for a header that declares no standard SRAM
+    /// The image cannot be decoded, or it does not fit the choice: a header
+    /// that declares no such save, or an image that is not both ROMs of the pair
     /// (`CartError::Board`).
     pub fn board(
         &self,
@@ -167,6 +173,17 @@ impl BoardChoice {
                     mapper: Mapper::Codemasters2In1 {
                         split: CODEMASTERS_FIRST_ROM,
                     },
+                    ..rom
+                }
+            }
+            Kind::HeaderFlash => {
+                let image = Image::load(bytes, format).map_err(MdLoadError::Image)?;
+                let flash = image
+                    .header()
+                    .and_then(|header| header.flash_save())
+                    .ok_or(MdLoadError::Cartridge(CartError::Board))?;
+                Board {
+                    save: Save::Flash(flash),
                     ..rom
                 }
             }
@@ -391,6 +408,25 @@ mod tests {
         assert_eq!(describe_board(&board), "Two ROMs changed by reset, no save");
         assert_eq!(short_board(&board), "2 in 1");
         assert!(select_board(&both, Format::Auto, false, Some(board)).is_ok());
+    }
+
+    #[test]
+    fn the_flash_save_needs_the_header_declaration() {
+        let choice = board_choice("flash-header").unwrap();
+        for refused in [
+            header(None),
+            header(Some((b"FL\0\x20", 0x3e_0000, 0x40_ffff))),
+            header(Some((b"FL\0\x20", 0x3e_0001, 0x3f_ffff))),
+        ] {
+            assert_eq!(
+                choice.board(&refused, Format::Auto, false),
+                Err(MdLoadError::Cartridge(CartError::Board))
+            );
+        }
+        let rom = header(Some((b"FL\0\x20", 0x3e_0000, 0x3f_ffff)));
+        let board = choice.board(&rom, Format::Auto, false).unwrap().unwrap();
+        assert_eq!(describe_board(&board), "ROM, flash save");
+        assert!(select_board(&rom, Format::Auto, false, Some(board)).is_ok());
     }
 
     #[test]

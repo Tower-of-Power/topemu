@@ -70,7 +70,7 @@ option-hack-0021-4 = 4×
 
 # Context: 32X game settings, check box that removes cartridge wait states for homebrew. Room: ~40 characters.
 option-hack-0027 = Acesso rápido à ROM do cartucho (homebrew)
-    .help = Remove os wait states de leitura do cartucho do 32X. Alguns homebrews feitos em emuladores precisam disso para rodar na taxa de quadros total. Não é fiel ao hardware real; deixe desligado em jogos comerciais. As mudanças valem no próximo início, porque o tempo do cartucho faz parte do estado salvo da máquina e da identidade de replay.
+    .help = Remove os wait states de leitura do cartucho do 32X. Alguns homebrews feitos em emuladores precisam disso para rodar na taxa de quadros total. Os processadores do 32X passam a executar mais código em cada quadro, então a emulação exige mais CPU deste computador e pode cair abaixo da velocidade total. Não é fiel ao hardware real; deixe desligado em jogos comerciais. As mudanças valem no próximo início, porque o tempo do cartucho faz parte do estado salvo da máquina e da identidade de replay.
 
 ## Mega Drive family: controllers.
 

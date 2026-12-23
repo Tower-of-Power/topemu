@@ -448,10 +448,6 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-core/src/x32/peer.rs": {"Turns"},
     "crates/top-core/src/x32/turn.rs": {"Turns"},
     "crates/top-core/src/x32/video.rs": {"IrqRaster", "RasterPhase"},
-    "crates/top-v810/src/cache.rs": {"Entry"},
-    "crates/top-v810/src/cpu.rs": {"InterruptLines"},
-    "crates/top-v810/src/state.rs": {"Frame"},
-    "crates/top-v810/src/string.rs": {"Cursor", "StringWork"},
 }
 
 # Checked-in generator lock files at the repository root (ADR-0003

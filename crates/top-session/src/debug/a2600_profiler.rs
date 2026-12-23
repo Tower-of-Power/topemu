@@ -367,6 +367,7 @@ impl Profiler {
                 functions,
                 resets: self.resets,
                 loss: self.loss.clone(),
+                ..ProfileCpu::default()
             },
         }
     }

@@ -24,7 +24,7 @@
 //! debugger write. They become rows too, so the list never admits what the
 //! report refuses.
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
 
 use crate::{
     EnhancementClass, IntegrityReport, OptionDef,
@@ -72,25 +72,18 @@ pub fn refused_class(claim: IntegrityClaim, entries: &[Entry]) -> Option<Enhance
 /// those would refuse every claim (ADR-0042 §2.4, amendment).
 #[must_use]
 pub fn entry_list(schema: &[OptionDef], report: &IntegrityReport) -> Vec<Entry> {
-    entry_list_with(schema, report, Vec::new())
-}
-
-/// [`entry_list`] with the rows that are not options: cheats, patches, packs
-/// and alternative firmware.
-#[must_use]
-pub fn entry_list_with(
-    schema: &[OptionDef],
-    report: &IntegrityReport,
-    mut entries: Vec<Entry>,
-) -> Vec<Entry> {
-    entries.extend(report.options.iter().map(|(key, value)| {
-        let def = schema.iter().find(|def| def.key == *key);
-        let default = def.is_some_and(|def| def.default == *value);
-        let class = def.map_or(EnhancementClass::Configuration, |def| {
-            value_class(def.enhancement, default)
-        });
-        row(key, class, value, default)
-    }));
+    let mut entries: Vec<Entry> = report
+        .options
+        .iter()
+        .map(|(key, value)| {
+            let def = schema.iter().find(|def| def.key == *key);
+            let default = def.is_some_and(|def| def.default == *value);
+            let class = def.map_or(EnhancementClass::Configuration, |def| {
+                value_class(def.enhancement, default)
+            });
+            row(key, class, value, default)
+        })
+        .collect();
     for def in schema {
         if !report.options.iter().any(|(key, _)| *key == def.key) {
             let class = value_class(def.enhancement, true);
@@ -132,19 +125,6 @@ const fn unlisted(class: EnhancementClass) -> &'static str {
         EnhancementClass::MachineAltering => "unlisted:machine-altering",
         EnhancementClass::FinalPresentation => "unlisted:final-presentation",
         EnhancementClass::InformedPresentation => "unlisted:informed-presentation",
-    }
-}
-
-/// The row of the cheat at place `index` of the enabled set, from its text.
-#[must_use]
-pub fn cheat_entry(index: usize, value: String) -> Entry {
-    Entry {
-        id: format!("cheat:{index}"),
-        kind: EntryKind::Cheat,
-        class: EnhancementClass::MachineAltering,
-        value,
-        default: false,
-        digests: Vec::new(),
     }
 }
 
@@ -261,21 +241,6 @@ mod tests {
         );
         assert_eq!(entries[2].kind, EntryKind::Hack);
         assert_eq!(entries[0].kind, EntryKind::Option);
-    }
-
-    #[test]
-    fn a_cheat_has_its_row_and_explains_the_class_of_the_report() {
-        let mut report = report(&[("key", "off")]);
-        report.enhancements = vec![C::MachineAltering];
-        let cheats = vec![
-            cheat_entry(1, "ram:000011:06".into()),
-            cheat_entry(0, "ram:000010:05".into()),
-        ];
-        let entries = entry_list_with(&[def("key", None)], &report, cheats);
-        let ids: Vec<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
-        assert_eq!(ids, ["key", "cheat:0", "cheat:1"]);
-        assert_eq!(refused_class(Hardcore, &entries), Some(C::MachineAltering));
-        assert_eq!(refused_class(Verify, &entries), Some(C::MachineAltering));
     }
 
     #[test]

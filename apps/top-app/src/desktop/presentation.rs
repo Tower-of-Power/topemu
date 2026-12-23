@@ -343,6 +343,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Ok(self.draw_gl(window, size, rect, frame, vsync, ticket));
         }
         self.presenter.timing_enabled = self.performance.is_some() || self.recording.is_some();
+        // The rate the runtime was told, so only while the lock is granted.
+        self.presenter.refresh_rate = self.game.as_ref().and_then(|game| game.display_rate);
         match self
             .presenter
             .draw(size, rect, frame, vsync, Some(&self.clock), None)

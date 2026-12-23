@@ -186,27 +186,6 @@ fn a_loop_jumps_to_its_frame_and_idle_runs_stop_there() {
 }
 
 #[test]
-fn the_source_form_leaves_the_jump_to_the_linker() {
-    let mut frames = vec![Frame::default(); 20];
-    frames[0].pokey = vec![pokey_write(PokeyRegister::Audc1, 0xA8)];
-    frames[19].tia = vec![tia_write(TiaRegister::Audv1, 3)];
-    let looped = a7800::to_ca65(&frames, Some(1), "song").unwrap();
-    assert_eq!(
-        looped,
-        "; TopSound register stream: 20 frames\n\
-         .export song\n\
-         song:\n    .byte $01, $01, $A8, $92, $10, $05, $03\n    .byte $FE\n    .word song + 3\n"
-    );
-    let once = a7800::to_ca65(&frames, None, "song").unwrap();
-    assert!(once.ends_with("    .byte $01, $01, $A8, $92, $10, $05, $03, $FF\n"));
-    assert!(!once.contains(".word"));
-    assert_eq!(
-        a7800::to_ca65(&frames, Some(20), "song"),
-        Err(a7800::Error::Loop { frame: 20 })
-    );
-}
-
-#[test]
 fn bad_songs_are_refused() {
     let twice = [Frame {
         pokey: vec![

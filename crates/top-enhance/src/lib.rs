@@ -58,7 +58,7 @@ pub mod stamp;
 mod vram;
 
 pub use compose::{Compositor, Patch};
-pub use draw::{Canvas, DrawList};
+pub use draw::{Canvas, DrawList, Mark};
 pub use journal::Journal;
 
 /// Output samples per native dot, on each axis.
