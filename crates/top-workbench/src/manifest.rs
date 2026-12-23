@@ -308,6 +308,7 @@ fn read_entries(from: &mut Reader<'_>) -> Result<Vec<Entry>, FileError> {
         WireError::UnknownTag(tag) => FileError::UnknownEntry(tag),
         WireError::Malformed => FileError::Malformed,
     })?;
+    // Both enums are declared in the order of their bytes.
     let key = |entry: &Entry| (entry.class as u8, entry.kind as u8);
     if entries.is_sorted_by(|a, b| (key(a), &a.id) <= (key(b), &b.id)) {
         Ok(entries)
