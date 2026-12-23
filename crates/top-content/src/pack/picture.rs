@@ -89,7 +89,7 @@ pub(super) fn decode(bytes: &[u8], wanted: &Wanted<'_>) -> Result<Picture, Vec<P
     let mut reader = decoder.read_info().map_err(broken)?;
     let palette: Vec<[u8; 3]> = if kind == ColorType::Indexed {
         let stored = reader.info().palette.as_deref().unwrap_or_default();
-        stored.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect()
+        stored.as_chunks::<3>().0.to_vec()
     } else {
         Vec::new()
     };
@@ -115,19 +115,19 @@ pub(super) fn decode(bytes: &[u8], wanted: &Wanted<'_>) -> Result<Picture, Vec<P
             }
             Pixels::Indexed { indices, palette }
         }
-        ColorType::Rgba => Pixels::Rgba(
-            data.chunks_exact(4)
-                .map(|p| [p[0], p[1], p[2], p[3]])
-                .collect(),
-        ),
+        ColorType::Rgba => Pixels::Rgba(data.as_chunks::<4>().0.to_vec()),
         ColorType::Rgb => Pixels::Rgba(
-            data.chunks_exact(3)
-                .map(|p| [p[0], p[1], p[2], u8::MAX])
+            data.as_chunks::<3>()
+                .0
+                .iter()
+                .map(|&[red, green, blue]| [red, green, blue, u8::MAX])
                 .collect(),
         ),
         ColorType::GrayscaleAlpha => Pixels::Rgba(
-            data.chunks_exact(2)
-                .map(|p| [p[0], p[0], p[0], p[1]])
+            data.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[grey, alpha]| [grey, grey, grey, alpha])
                 .collect(),
         ),
         ColorType::Grayscale => return Err(vec![form(PictureForm::Grey)]),

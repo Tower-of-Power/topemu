@@ -3,7 +3,7 @@
 //! contents are read one file at a time and never unpacked to disk.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, btree_map},
     fs::{self, File},
     io::{self, BufReader, Read},
     path::{Path, PathBuf},
@@ -249,10 +249,13 @@ fn insert(
         }]);
     }
     let path = normalised(&spelling);
-    if listing.contains_key(&path) {
-        problems.push(Problem::DuplicatePath { path });
-    } else {
-        listing.insert(path, Entry { spelling, node });
+    match listing.entry(path) {
+        btree_map::Entry::Vacant(place) => {
+            place.insert(Entry { spelling, node });
+        }
+        btree_map::Entry::Occupied(taken) => problems.push(Problem::DuplicatePath {
+            path: taken.key().clone(),
+        }),
     }
     Ok(())
 }

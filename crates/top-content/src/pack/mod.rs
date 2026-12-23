@@ -65,7 +65,7 @@ mod source;
 mod tests;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, btree_map},
     fmt,
     io::{self, Read},
     path::Path,
@@ -186,9 +186,8 @@ impl Pack {
         let mut files = BTreeMap::from([(MANIFEST.to_owned(), self.manifest_digest)]);
         for index in 0..self.assets.len() {
             let asset = self.assets[index].clone();
-            if !files.contains_key(&asset.path) {
-                let digest = self.read_with(&asset, |reader, _| hash(reader))?;
-                files.insert(asset.path, digest);
+            if let btree_map::Entry::Vacant(place) = files.entry(asset.path.clone()) {
+                place.insert(self.read_with(&asset, |reader, _| hash(reader))?);
             }
         }
         let count = |length: usize| u32::try_from(length).unwrap_or(u32::MAX).to_le_bytes();
