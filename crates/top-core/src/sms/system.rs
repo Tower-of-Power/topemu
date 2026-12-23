@@ -8,7 +8,7 @@ use core::num::NonZeroU64;
 
 use sha2::{Digest, Sha256};
 use top_bus::av::{AudioSink, FrameSink};
-use top_bus::{Observer, RecordPhase};
+use top_bus::{Master, Observer, RecordPhase};
 use top_cart::sms::{self as cart, BatterySave};
 use top_sms::{
     bios::SmsBios,
