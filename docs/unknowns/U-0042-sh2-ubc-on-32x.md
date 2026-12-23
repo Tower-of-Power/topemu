@@ -30,4 +30,4 @@ Document route: 32X service-manual pinout/schematics. Software survey: scan the 
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-sh7604/src/master.rs` (`Config::external_break`).

@@ -33,6 +33,6 @@ A self-measuring ROM plants different values in the next prefetch, the last data
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-core/src/md/effects.rs` (`residue`).
 
 The bus spec’s interim is a per-target mask with a prefetch fallback, and MacDonald’s zero-low observation kept as a candidate for the regions he measured. It is not a claim that every board decays the same way.

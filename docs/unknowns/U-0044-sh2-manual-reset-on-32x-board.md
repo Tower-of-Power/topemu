@@ -30,4 +30,4 @@ Document route: 32X schematics for the RES/NMI nets (scope-trace equivalent on p
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-sh7604/src/master.rs` (`Config::manual_reset`).

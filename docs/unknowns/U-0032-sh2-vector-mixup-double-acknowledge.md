@@ -31,4 +31,4 @@ Document route first: obtain and read Bulletin #27's PDF (desk FILE-ONLY; Exodus
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-sh7604/src/master.rs` (`Config::resample_vector`).

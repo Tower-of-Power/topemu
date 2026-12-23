@@ -30,4 +30,4 @@ Self-measuring SH-2 ROM (E1.7): time RTE-plus-slot sequences against BRA-plus-sl
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-sh7604/src/master.rs` (`Config::rte_id_stall`).

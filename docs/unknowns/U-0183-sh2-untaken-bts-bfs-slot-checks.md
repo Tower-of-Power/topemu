@@ -33,4 +33,4 @@ Put a branch, and separately an undefined opcode, in the successor of BT/S and o
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-sh7604/src/isa.rs` (`IsaHypotheses::untaken_slot`).

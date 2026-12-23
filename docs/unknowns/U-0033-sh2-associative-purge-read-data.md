@@ -31,4 +31,4 @@ Self-measuring SH-2 ROM (E1.7): write known SDRAM patterns, read purge space in 
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-sh7604/src/master.rs` (`Config::purge_read`).
