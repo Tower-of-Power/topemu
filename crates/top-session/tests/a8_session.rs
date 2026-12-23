@@ -10,7 +10,7 @@ use top_core::{
 use top_host_api::{
     A8Storage, A5200EventDetail, A5200SlotOwner, AddressSpace, AudioSink, BeamTarget, CoreSession,
     DebugError, Effect, EffectSink, ExecutionPhase, FrameOutputs, GtiaRenderOptions, HostEvent,
-    HostEventKind, LastWriter, PcmBatch, PortSet, Probe, ResetKind, Rule, RuleOptions,
+    HostEventKind, LastWriter, PcmBatch, PokeyMix, PortSet, Probe, ResetKind, Rule, RuleOptions,
     RuleSelector, RuleTrigger, RunControl, RunOutcome, SourceId, StateContext, StateError,
     StepUnit, StopDetail, StopReason, Time, VideoOut, WriterOrigin, a8,
 };
@@ -1361,5 +1361,45 @@ fn the_dma_map_covers_a_field_of_each_standard_and_leaves_the_run_unchanged() {
 
         machine.set_a5200_video_tracking(false).unwrap();
         assert_eq!(machine.a5200_dma().unwrap().frame, None);
+    }
+}
+
+#[test]
+fn mute_and_solo_change_host_playback_only() {
+    const MUTE: PokeyMix = PokeyMix {
+        muted: [true; 4],
+        solo: [false; 4],
+    };
+    const SOLO: PokeyMix = PokeyMix {
+        muted: [true; 4],
+        solo: [true, false, false, false],
+    };
+    for video in [VideoStandard::Ntsc, VideoStandard::Pal] {
+        let mut straight = session(video);
+        let mut muted = session(video);
+        let mut solo = session(video);
+        muted.set_pokey_mix(MUTE).unwrap();
+        solo.set_pokey_mix(SOLO).unwrap();
+        assert_eq!(muted.pokey_view().unwrap().mix, MUTE);
+        for _ in 0..3 {
+            let expected = frame(&mut straight);
+            let seen = frame(&mut muted);
+            assert_eq!(seen.digests, expected.digests);
+            assert_eq!(seen.pixels, expected.pixels);
+            assert_eq!(
+                (seen.first, seen.pcm.len()),
+                (expected.first, expected.pcm.len())
+            );
+            // The guest drives channel 1 only, so its solo is the whole mix.
+            assert_ne!(seen.pcm, expected.pcm);
+            assert_eq!(frame(&mut solo), expected);
+        }
+        assert_eq!(
+            muted.save_bytes(FILE).unwrap(),
+            straight.save_bytes(FILE).unwrap()
+        );
+
+        muted.set_pokey_mix(PokeyMix::default()).unwrap();
+        assert_eq!(frame(&mut muted), frame(&mut straight));
     }
 }

@@ -31,6 +31,7 @@ pub use top_6502::DebugRegister;
 use top_6502::{DebugPokeError, Direction, Proposal};
 use top_a8::mmu::{Io, Region};
 use top_antic::{Beam, DmaKind, MemoryLayout};
+use top_audio::a5200::Mixer;
 use top_bus::{
     CycleBacking, Observer, ProbeEvent,
     a5200::{
@@ -98,6 +99,12 @@ impl Machine {
     #[must_use]
     pub const fn pokey(&self) -> &top_pokey::Pokey {
         &self.pokey
+    }
+
+    /// The board mixer, to seed a second one for host playback.
+    #[must_use]
+    pub const fn mixer(&self) -> Mixer {
+        self.output.audio
     }
 
     /// All DRAM, whatever PORTB maps over it.
