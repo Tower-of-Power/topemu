@@ -8,9 +8,7 @@ use top_core::{
     av::{self, PixelCode},
     gb::{
         GbInput, gb_buttons,
-        pair::{
-            GbPairIdentity, GbPairMachine, GbPairOutput, LcdState, PAIR_DELIVERY_TICKS, PrintedPage,
-        },
+        pair::{GbPairIdentity, GbPairMachine, GbPairOutput, LcdState, PrintedPage, Signal},
     },
 };
 pub use top_core::{
@@ -18,8 +16,9 @@ pub use top_core::{
     gb::{
         Gb, GbConfig, GbExt, GbPairExt, GbProfile,
         pair::{
-            Adapter, Fitting, GbPair, GbPairOptions, GbSeat, IrRoute, MEMORY_BYTES, Phone,
-            SerialTopology, ServiceAnswer, ServiceEvent, ServiceRequest,
+            Adapter, Exchange, Fitting, GbPair, GbPairOptions, GbSeat, Handset, IrRoute,
+            LINE_LATENCY_TICKS, MEMORY_BYTES, PAIR_DELIVERY_TICKS, Phone, SerialTopology,
+            ServiceAnswer, ServiceEvent, ServiceRequest,
         },
     },
 };
@@ -34,6 +33,8 @@ use top_host_api::{
 use top_state::Scratch;
 
 use crate::{FrameDigests, WriteAck, md::event_error, system::stopped};
+
+mod line;
 
 const WIDTH: usize = 160;
 const HEIGHT: usize = 144;
@@ -129,6 +130,28 @@ impl GbPairOutput for SliceOutput {
     }
 }
 
+/// Where one advance puts its output.
+struct Outward<'a> {
+    capture: &'a mut SliceOutput,
+    handset: Option<&'a mut Handset>,
+}
+
+impl GbPairOutput for Outward<'_> {
+    fn pcm(&mut self, seat: GbSeat, batch: av::PcmBatch<'_>) {
+        self.capture.pcm(seat, batch);
+    }
+
+    fn printed(&mut self, page: PrintedPage) {
+        self.capture.printed(page);
+    }
+
+    fn phone(&mut self, at: u64, signal: Signal<'_>) {
+        if let Some(handset) = &mut self.handset {
+            handset.signal(signal, at);
+        }
+    }
+}
+
 /// A pair delivery front end. Durable writes and the print journal are host state.
 pub struct GbPairSession {
     system: Box<System<GbPair>>,
@@ -153,6 +176,10 @@ pub struct GbPairSession {
     writer_epoch: u64,
     movie: Option<GbPairMovie>,
     prediction: Option<Box<Slot<GbPairMachine>>>,
+    /// The phone on the adapter, if a telephone line is plugged in.
+    handset: Option<Handset>,
+    /// The end of the sound that [`Self::advance_on_line`] has handed out.
+    played: u64,
 }
 
 impl GbPairSession {
@@ -205,6 +232,8 @@ impl GbPairSession {
             writer_epoch: 0,
             movie: None,
             prediction: None,
+            handset: None,
+            played: 0,
         };
         session.refresh_levels();
         session.compose();
@@ -343,9 +372,15 @@ impl GbPairSession {
             self.capture = SliceOutput::default();
             self.capture_phase = Some(phase);
         }
-        let outcome = self
-            .system
-            .gb_pair_run(&mut Play, target, &mut self.capture);
+        let mut out = Outward {
+            capture: &mut self.capture,
+            // The other phone hears only what is retained.
+            handset: self
+                .handset
+                .as_mut()
+                .filter(|_| phase == ExecutionPhase::Retained),
+        };
+        let outcome = self.system.gb_pair_run(&mut Play, target, &mut out);
         let CoreOutcome::Reached(cut) = outcome else {
             return Err(StateError::Invalid);
         };
@@ -547,6 +582,10 @@ impl GbPairSession {
         self.capture = SliceOutput::default();
         self.capture_phase = None;
         self.audio.1.clear();
+        self.played = 0;
+        if let Some(handset) = &mut self.handset {
+            *handset = Handset::default();
+        }
         self.field = None;
         self.digests = None;
         if ctx == StateContext::File {
