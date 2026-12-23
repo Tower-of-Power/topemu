@@ -32,18 +32,13 @@ impl MemoryFile {
     /// Take a finished write and offer the next one, without waiting. A
     /// failure is reported once, until a write succeeds again.
     pub(crate) fn poll(&mut self, pair: &mut GbPairSession) {
-        match self
-            .receive(pair, false)
-            .and_then(|done| self.offer(pair).map(|()| done))
+        let result = self.receive(pair, false).and_then(|()| self.offer(pair));
+        if let Err(error) = result
+            && !self.reported
         {
-            Ok(true) => self.reported = false,
-            Ok(false) => {}
-            Err(error) => {
-                if !self.reported {
-                    self.reported = true;
-                    let _ = self.failures.send(error);
-                }
-            }
+            self.reported = true;
+            let text = format!("The Mobile Adapter GB memory could not be saved: {error}");
+            let _ = self.failures.send(io::Error::new(error.kind(), text));
         }
     }
 
@@ -52,7 +47,7 @@ impl MemoryFile {
         // A failed earlier write is queued again and gets this one more try.
         let _ = self.receive(pair, true);
         self.offer(pair)?;
-        self.receive(pair, true).map(|_| ())
+        self.receive(pair, true)
     }
 
     pub(crate) fn close(self) -> io::Result<()> {
@@ -74,10 +69,9 @@ impl MemoryFile {
         Ok(())
     }
 
-    /// Returns true when a write finished.
-    fn receive(&mut self, pair: &mut GbPairSession, wait: bool) -> io::Result<bool> {
+    fn receive(&mut self, pair: &mut GbPairSession, wait: bool) -> io::Result<()> {
         let Some(expected) = self.pending else {
-            return Ok(false);
+            return Ok(());
         };
         let replies = &self.worker.replies;
         let reply = if wait {
@@ -88,17 +82,18 @@ impl MemoryFile {
         let result = match reply {
             Ok((id, result)) if id == expected => result,
             Ok(_) => Err(io::Error::other("unexpected write acknowledgment")),
-            Err(TryRecvError::Empty) => return Ok(false),
+            Err(TryRecvError::Empty) => return Ok(()),
             Err(TryRecvError::Disconnected) => Err(io::Error::other("the save writer stopped")),
         };
         self.pending = None;
         let ack = if result.is_ok() {
+            self.reported = false;
             WriteAck::Complete
         } else {
             WriteAck::Incomplete
         };
         pair.acknowledge_mobile_write(expected, ack);
-        result.map(|()| true)
+        result
     }
 }
 
@@ -177,5 +172,31 @@ mod tests {
         file.close().unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), [2; MEMORY_BYTES]);
         assert!(notices.try_recv().is_err());
+    }
+
+    #[test]
+    fn each_run_of_failures_is_reported_once() {
+        let folder = tempfile::tempdir().unwrap();
+        // The missing folder makes every write fail until it exists.
+        let missing = folder.path().join("missing");
+        let (failures, notices) = mpsc::channel();
+        let mut file = MemoryFile::open(missing.join("adapter.sav"), failures).unwrap();
+        let mut session = pair([0; MEMORY_BYTES]);
+        for memory in [1, 2] {
+            change(&mut session, [memory; MEMORY_BYTES]);
+            file.poll(&mut session);
+            // Each poll takes one failure and offers the image again.
+            while notices.try_recv().is_err() {
+                std::thread::yield_now();
+                file.poll(&mut session);
+            }
+            assert!(file.flush(&mut session).is_err());
+            file.poll(&mut session);
+            assert!(notices.try_recv().is_err());
+            std::fs::create_dir(&missing).unwrap();
+            file.flush(&mut session).unwrap();
+            std::fs::remove_dir_all(&missing).unwrap();
+        }
+        file.close().unwrap();
     }
 }
