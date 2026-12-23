@@ -38,6 +38,7 @@ pub mod ngp_desktop;
 pub mod ngp_store;
 mod observe;
 mod pacing;
+pub mod packs;
 mod pce_cd;
 pub mod pcfx;
 pub mod performance;
