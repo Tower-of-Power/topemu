@@ -1069,6 +1069,7 @@ impl System<Jag> {
             blitter: board.blitter.stats.as_ref()?.totals,
             object_processor: counters.object_processor,
             cpu: counters.cpu,
+            edges: counters.edges,
         })
     }
 
