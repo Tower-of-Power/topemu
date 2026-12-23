@@ -4,20 +4,23 @@
 use alloc::boxed::Box;
 
 use top_bus::av::PceLdLine;
-use top_laseractive::transport::{
-    Picture, Transport, bcd, decimal, landing_track, msf, picture, reported_picture, seek_ticks,
-    video_aba,
+use top_cart::pce::card::SlotCard;
+use top_disc::{CdMedia, CdTrack, Frame, SectorKind};
+use top_laseractive::{
+    LdFormat, LdSide,
+    transport::{
+        Picture, Transport, bcd, decimal, landing_track, msf, picture, reported_picture,
+        seek_ticks, video_aba,
+    },
 };
 use top_state::pod_struct;
 use top_time::PceTimebase as Grid;
 
-use crate::{CdMedia, CdTrack, Frame, LdFormat, LdSide, SectorKind};
-
 use super::{COMPOSITE_LINE_OFFSET, COMPOSITE_LINES};
 
-pub(in crate::pce) const PATH: [u8; 4] = *b"LD00";
-pub(in crate::pce) const TAG: [u8; 4] = *b"PCLD";
-pub(in crate::pce) const VERSION: u16 = 1;
+pub const PATH: [u8; 4] = *b"LD00";
+pub const TAG: [u8; 4] = *b"PCLD";
+pub const VERSION: u16 = 1;
 
 #[derive(Clone, Copy, Default)]
 struct Seek {
@@ -29,7 +32,7 @@ pod_struct!(Seek { 1 => aba: u32, 2 => due: u64 });
 
 #[derive(Clone, Copy)]
 #[allow(clippy::struct_excessive_bools)] // Independent register and pickup latches.
-pub(in crate::pce) struct PacState {
+pub struct PacState {
     input: [u8; 32],
     staged: Option<[u8; 32]>,
     frozen: Option<[u8; 32]>,
@@ -99,7 +102,7 @@ impl Default for PacState {
 }
 
 impl PacState {
-    pub(in crate::pce) fn valid(&self, cut: u64, pictures: &[u32]) -> bool {
+    pub fn valid(&self, cut: u64, pictures: &[u32]) -> bool {
         let picture_in_manifest = |p: Picture| {
             pictures
                 .get(p.side as usize)
@@ -133,10 +136,10 @@ impl PacState {
     }
 }
 
-pub(in crate::pce) struct Pac {
+pub struct Pac {
     pub state: PacState,
     pub sides: Box<[LdSide]>,
-    pub card: Option<crate::pce::mapper::SlotCard>,
+    pub card: Option<SlotCard>,
     pub slot: Option<u8>,
     digital: Option<(u32, Frame)>,
     analog: Option<(u32, Frame)>,
@@ -881,21 +884,12 @@ fn cached_pair(
 
 #[cfg(test)]
 mod tests {
-    use alloc::{boxed::Box, vec};
-    use core::num::NonZeroU64;
+    use alloc::{boxed::Box, sync::Arc, vec};
 
-    use top_huc6280::Read;
+    use top_disc::{CdSector, FrameSource, MediaFault};
+    use top_laseractive::{LdRegions, PictureVbi, VbiEntry, VbiField, VbiTable};
 
     use super::*;
-    use crate::{
-        CdRegion, CdSector,
-        pce::{
-            Pce,
-            ld::{LdBootMedia, NEC_PAC_BIOS_LEN},
-            prelude::*,
-            tests::tamper,
-        },
-    };
 
     fn disc() -> CdMedia {
         CdMedia::new(
@@ -921,54 +915,7 @@ mod tests {
     }
 
     #[test]
-    fn nec_bank_and_cd_register_aliases_round_trip_through_pcld() {
-        let media = LdBootMedia::Cd(Box::new([disc()]));
-        let mut system = Pce::power_on_ld_checked(
-            &vec![0; NEC_PAC_BIOS_LEN],
-            CdRegion::Japan,
-            media,
-            None,
-            crate::pce::PceAccessories::default(),
-            NonZeroU64::MIN,
-        )
-        .unwrap();
-        tamper(&mut system, |devices| {
-            assert_eq!(devices.read(0x1f_f947, 0).value, Read::Driven(0));
-            assert_eq!(devices.read(0x1f_f944, 0).value, Read::Driven(0x20));
-            devices.write(0x1f_f920, 0, 0);
-            devices.write(0x1f_f923, 0x36, 0);
-            assert_eq!(devices.read(0x1f_f947, 0).value, Read::Driven(0));
-            devices.write(0x1f_f920, 0x80, 0);
-            assert_eq!(devices.read(0x1f_f947, 0).value, Read::Driven(0x36));
-            devices.write(0x1f_f947, 0x45, 0);
-            assert_eq!(
-                devices.read(0x1f_f8d0, 0).value,
-                devices.read(0x1f_f800, 0).value
-            );
-        });
-        let mut tools = system.pce_file_tools().unwrap();
-        let mut bytes = vec![0; tools.bound];
-        let count = system.pce_save_file(&mut bytes, &mut tools).unwrap();
-        assert!(bytes[..count].windows(4).any(|tag| tag == TAG));
-        assert_eq!(top_state::file::layout::<PacState>(), 0xdac6_297b_b89b_51a4);
-        tamper(&mut system, |devices| {
-            for _ in 0..5 {
-                assert_eq!(devices.read(0x1f_f947, 0).value, Read::Driven(0x45));
-            }
-            assert_eq!(devices.read(0x1f_f947, 0).value, Read::Driven(0x36));
-        });
-        system.pce_load_file(&bytes[..count], &mut tools).unwrap();
-        assert_eq!(
-            tamper(&mut system, |dev| dev.read(0x1f_f947, 0).value),
-            Read::Driven(0x45)
-        );
-    }
-
-    #[test]
     fn picture_stop_follows_a_sector_delivered_by_the_cd_port() {
-        use crate::{FrameSource, LdRegions, MediaFault, PictureVbi, VbiEntry, VbiField, VbiTable};
-        use alloc::sync::Arc;
-
         struct Analog;
         impl FrameSource for Analog {
             fn identity(&self) -> [u8; 32] {

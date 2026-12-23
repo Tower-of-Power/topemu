@@ -86,7 +86,7 @@ owners below keep their contracts there.
 | `top-pce` `video/mod.rs` | #514 device adapter, `video/single.rs` #530 VDC/VCE wiring, `video/supergrafx.rs` #547 extends topology. `top-huc6270` owns chip sequencing, display/DMA slot rules and machine-independent register/state interfaces for reuse by PC-FX. VCE clocks both VDCs. VPC chooses a palette index before the VCE converts it. |
 | `top-pce` `sound.rs` | #514 routing and timed sink, #536 adds `top-hucpsg` plus `top-audio::pce`. PSG shares the CPU package in hardware and owns independent state in the core. |
 | `top-pce` `input/mod.rs` | #514 single digital pad and port latch, #568 implements tap, Avenue and mouse in sibling files. A serial memory accessory intercepts SEL/CLR and composes with the downstream device here. |
-| `expansion.rs`, `cd.rs`, `cd/board.rs`, `cd/audio.rs`, `top-pce` `cd.rs` and `tennokoe2.rs` | #514 expansion interface and absent implementation. #555 adds transport, CD-DA and BRAM, with subsequent ADPCM and Arcade cuts in `cd/adpcm.rs` and `top-cart` `pce/card/arcade.rs`. Keep merged CD spec headers. The expansion owns its IRQ and page/port claims. |
+| `top-pce` `expansion.rs`, `cd.rs`, `cd/board.rs`, `cd/audio.rs`, `ld.rs` and `tennokoe2.rs` | #514 expansion interface and absent implementation. #555 adds transport, CD-DA and BRAM, with subsequent ADPCM and Arcade cuts in `cd/adpcm.rs` and `top-cart` `pce/card/arcade.rs`. Keep merged CD spec headers. The expansion owns its IRQ and page/port claims. |
 | Outside the core | #539 owns `top-session/src/pce.rs` and `pce/{state,video}.rs`, prepared content and driver routing in `top-runtime`, and `top-run`. Reuse existing rewind, run-ahead, movie and I/O services. |
 
 ### What #514 lands
@@ -578,8 +578,8 @@ is consulted in `top-core`.
   [HuC6202](../../crates/top-huc6270/src/vpc.rs) (#481).
 - [HuC6280 PSG](../../crates/top-hucpsg/src/lib.rs) (#477).
 - [Board, HuCard and controller](../../crates/top-core/src/pce/board.rs)
-  (#486), [CD-ROM²](../../crates/top-core/src/pce/cd.rs) and
-  [CD audio and ADPCM](../../crates/top-core/src/pce/cd/audio.rs) (#493).
+  (#486), [CD-ROM²](../../crates/top-pce/src/cd.rs) and
+  [CD audio and ADPCM](../../crates/top-pce/src/cd/audio.rs) (#493).
 - [ADR-0003 state](0003-state-model.md),
   [ADR-0005 integrity](0005-presentation-enhancement-integrity.md),
   [ADR-0013 exclusive stops](0013-debugger-stop-and-replay.md),

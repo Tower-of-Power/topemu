@@ -4,7 +4,7 @@ component: "Games Express"
 question: "Which pressings share the strong Games Express signatures, and which combinations of card revision and Super hardware complete boot?"
 impact: medium
 impact_note: "resolver admission and boot combinations."
-filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493)"
+filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-pce/src/cd.rs) (#493)"
 ---
 # U-1673: Games Express pressing coverage and boot
 
@@ -18,7 +18,7 @@ Many unrelated CD formats have a primary ISO-9660 descriptor. A false positive s
 
 ## What the references say
 
-Mesen2 uses generic ISO prefix evidence, while Mednafen requires the Hacker marker or a second per-sector fingerprint. Ares identifies two distinct firmware images; both local digests were verified. The revisions and source locations are listed in the [CD interface specification](../../crates/top-core/src/pce/cd.rs).
+Mesen2 uses generic ISO prefix evidence, while Mednafen requires the Hacker marker or a second per-sector fingerprint. Ares identifies two distinct firmware images; both local digests were verified. The revisions and source locations are listed in the [CD interface specification](../../crates/top-pce/src/cd.rs).
 
 ## How it could be settled
 

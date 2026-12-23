@@ -30,8 +30,8 @@ impl PceStorageExt for System<Pce> {
             PceSpace::ArcadeRam => mapper::arcade::RAM,
             PceSpace::CardRam => devices.card.ram()?.id(),
             PceSpace::BackupRam => devices.expansion.bram()?.0.id(),
-            PceSpace::CdWorkRam => cd::board::WORK,
-            PceSpace::SuperRam => cd::board::SUPER_RAM,
+            PceSpace::CdWorkRam => cd::WORK,
+            PceSpace::SuperRam => cd::SUPER_RAM,
             PceSpace::AdpcmRam => cd::adpcm::RAM,
             _ => return None,
         })
@@ -42,8 +42,8 @@ impl PceStorageExt for System<Pce> {
             board::WRAM => PceSpace::Wram,
             mapper::ROM => PceSpace::Card,
             mapper::RAM | mapper::TENNOKOE_RAM => PceSpace::CardRam,
-            cd::board::WORK => PceSpace::CdWorkRam,
-            cd::board::SUPER_RAM => PceSpace::SuperRam,
+            cd::WORK => PceSpace::CdWorkRam,
+            cd::SUPER_RAM => PceSpace::SuperRam,
             cd::adpcm::RAM => PceSpace::AdpcmRam,
             mapper::arcade::RAM => PceSpace::ArcadeRam,
             video::VRAM => PceSpace::Vram,
@@ -102,8 +102,8 @@ impl PceStorageExt for System<Pce> {
                         },
                         PceSpace::CdWorkRam | PceSpace::SuperRam | PceSpace::AdpcmRam => {
                             let id = match space {
-                                PceSpace::CdWorkRam => cd::board::WORK,
-                                PceSpace::SuperRam => cd::board::SUPER_RAM,
+                                PceSpace::CdWorkRam => cd::WORK,
+                                PceSpace::SuperRam => cd::SUPER_RAM,
                                 _ => cd::adpcm::RAM,
                             };
                             let mut changed = false;
