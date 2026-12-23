@@ -669,7 +669,8 @@ Ordering, set by the architecture guardian:
    dump.
 6. Bench rewind and bench save slots. Check: `cargo test -p top-runtime bench`.
 7. Bench mode in `tools/top-bench`; then parallel components behind the
-   delay-injection test.
+   delay-injection test. The second half is deferred until the one-thread
+   measurement exists (#2078).
 8. Cable contract, reference schedule and speculative schedule on synthetic
    seats, with the latency mutants. Check: `cargo test -p top-workbench`.
 9. Game Gear pilot: link connector on the single console, `Until` turns,
