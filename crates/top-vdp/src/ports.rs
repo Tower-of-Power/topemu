@@ -1735,6 +1735,7 @@ impl Stateful for Ports {
         self.locked = s.locked;
         self.dma = s.dma;
         self.picture = s.picture;
+        self.upgrade_pbc();
         self.refresh_plane_size();
         self.refresh_line();
         self.refresh_sample_plan();
