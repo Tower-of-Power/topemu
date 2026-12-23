@@ -149,7 +149,8 @@ revisions. They must come from an owner's copy.
       apply the slides, then render 200 frames.
    6. If paused, or if no voice sounds, output 200 frames of zero.
 4. Requests of one kind overwrite each other: the last one before the tick
-   wins. Because stop is handled before play, **play followed by stop inside
+   wins. (The original engine applies pause and resume at once to a flag that the
+   tick reads, which gives the same output.) Because stop is handled before play, **play followed by stop inside
    one tick still starts the song.** Reset behaves like stop here. Pause and
    resume take the last value.
 
@@ -189,7 +190,11 @@ The data is signed 8-bit mono.
 | 4 | u32 | start of the script, from the start of the pack |
 | 8 | u32 | release point, from the start of **this script** |
 
-A sample number outside the pack gives a voice that is silent.
+A sample number outside the pack gives a voice that is silent. The original
+engine checks nothing else, so these are choices: a note on whose instrument
+number is outside the pack ends the note that sounds and starts nothing; a
+release point outside the pack ends the instrument; a `Bf` of 0 gives a step
+of 0.
 
 ### 8. Song
 
@@ -229,7 +234,7 @@ to wait for or has ended.
 | 0 | u8 | Set priority. 0 ends the track and silences its voice |
 | 1 | s8, s8 | Set pan: left, right |
 | 2 | u8 | Select the instrument for later notes |
-| 3 | u8 | Note on, MIDI note number 0–127 |
+| 3 | u8 | Note on, MIDI note number 0–127. For 128–255 the byte is consumed and nothing else happens (choice) |
 | 4 | — | Note off: the instrument script jumps to its release point |
 | 5 | 16.16 signed, 16.16 signed | Set the pitch offset and the pitch slide per tick, both as phase step (section 10) |
 | 6 | s8 | Loop start with a count |
@@ -247,7 +252,7 @@ to wait for or has ended.
 |---|---|---|
 | 0 | — | End: the voice becomes silent and free |
 | 1 | — | Play the sample once, from the current position |
-| 2 | u16, u16 | Loop the region from start (inclusive) to end (exclusive) |
+| 2 | s16, s16 | Loop the region from start (inclusive) to end (exclusive), from the current position |
 | 3 | s8, s16 | Set the level, and the level slide per tick in 1/256 |
 | 4 | 16.16 signed, 16.16 signed | Set the frequency offset and its slide per tick, both as phase step |
 | 5 | s8 | Loop start with a count |
@@ -294,7 +299,7 @@ frame. The parts are computed with integers:
 ```text
 F(n)  = floor(440 × 2^((n − 69) / 12) × 65536)            note n, 16.16 Hz
 R     = floor(Sf × 2^33 / (48000 × Bf))                   Sf, Bf as raw 16.16
-base  = floor(F(n) × R / 2^32)                            16.16
+base  = floor(F(n) × R / 2^32)                            low 32 bits, 16.16
 step  = base + pitch offset + frequency offset            wraps at 32 bits
 ```
 
@@ -306,7 +311,10 @@ step  = base + pitch offset + frequency offset            wraps at 32 bits
    happens after the scripts and before rendering, so the first tick after a
    command already contains one slide step. The pitch slide stands still while
    the voice has no instrument.
-3. `F(n)` is a table of 128 constants. Produce it offline, with enough
+3. `Sf × 2^33` does not fit in 64 bits when `Sf` is above about 32.8 kHz. Use
+   a 128-bit intermediate for R. R itself fits in 64 bits. Compute it once,
+   when the pack is loaded.
+4. `F(n)` is a table of 128 constants. Produce it offline, with enough
    precision, and store it. Do not use floating point at run time.
 
 ### 11. Level
@@ -337,7 +345,8 @@ The position is an unsigned 16.16 number. For each of the 200 frames:
 2. Add the step to the position, modulo 2^32.
 3. **Single shot:** if the integer part is now at or past the length, the
    voice stops for the rest of the tick and stays silent. Its script keeps
-   running and can start the sample again with command 1 or 2.
+   running and can switch it on again with command 1 or 2. Those commands do
+   not move the position. Only note on sets it to 0.
 4. **Loop, step ≥ 0:** while the integer part is at or past the loop end,
    subtract the loop length.
 5. **Loop, step < 0:** while the integer part is before the loop start, add
@@ -352,8 +361,8 @@ Edge cases:
   the length, or when a stopped single shot is started again.
 - Such reads return the pack bytes that follow the sample. Beyond the pack,
   return 0 (choice; on the cartridge it is other flash content).
-- A loop whose end is not after its start, or whose end is above 32,767, can
-  hang the original engine. Silence the voice (choice).
+- A loop whose end is not after its start, or with a negative bound, can hang
+  the original engine. Silence the voice (choice).
 
 ### 13. Output and mix
 
@@ -428,7 +437,7 @@ means the comparison described under [Test expectations](#test-expectations).
 | 5 | Each write inverts the request line, which is high after reset; the byte resets to 0 | \[1] `souper.v:250-264`; \[2] `sublet.v:256-268` | `official` |
 | 6 | The byte is taken on the falling edge, so a command needs two writes | \[4] "SOUPER Cartridges", audio expansion | `official` |
 | 7 | Command codes; bit 5 unused | \[4] same section | `official` |
-| 8 | Undefined codes in group `%00` have no effect | `ref: prosystem-libretro@8a88014:core/BupChip.c:157-189`; \[11] observed behaviour | `consensus` |
+| 8 | Undefined codes in group `%00` have no effect | `ref: prosystem-libretro@8a88014:core/BupChip.c:157-189`; \[11] code at `$0200–$0218`, which acts on `$00`, `$02` and `$03` only | `consensus` |
 | 9 | An undefined or empty song gives silence | \[4] same section; `ref: prosystem-libretro@8a88014:core/BupChip.c:122-132` | `official` |
 | 10 | Volume 4V, plus 3 for odd V | `ref: prosystem-libretro@8a88014:core/BupChip.c:146-155`, which states that it matches the author's emulator | `single-source` |
 | 11 | Reset stops, cancels the pause and restores full volume | `ref: prosystem-libretro@8a88014:core/BupChip.c:164-170` | `single-source` |
@@ -481,7 +490,7 @@ self-made packs, songs and command sequences. In 110 runs, 67,589 ticks of 200
 stereo frames, every sample was equal. In 40 more runs with backward playback
 every sample was equal up to the first read outside the packs, where the
 original reads memory it does not own. Not covered: undefined instrument
-commands, full stacks, negative priorities and loop ends above 32,767. These
+commands, full stacks, negative priorities and negative loop bounds. These
 come from reading the source.
 
 Tests for the implementation, all with self-made data:
