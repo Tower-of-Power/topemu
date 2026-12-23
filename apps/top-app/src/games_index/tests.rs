@@ -184,7 +184,9 @@ fn the_cache_drops_its_oldest_downloads_past_the_budget() {
     let length = |bytes: &[u8]| -> io::Result<usize> { Ok(bytes.len()) };
     let age = |path: &Path, hours: u64| {
         let time = std::time::SystemTime::now() - Duration::from_secs(hours * 3600);
-        fs::File::open(path).unwrap().set_modified(time).unwrap();
+        // Windows changes the time only through a handle that can write.
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(time).unwrap();
     };
     for (name, hours) in [("old", 9), ("middle", 6), ("new", 3)] {
         cache_file(dir.path(), &url(name), &[0; 30]);

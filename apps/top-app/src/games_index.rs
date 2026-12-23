@@ -305,13 +305,15 @@ fn trim(dir: &Path, keep: &Path, budget: u64) {
             continue;
         }
         let (name, path) = (entry.file_name(), entry.path());
-        let name = name.to_string_lossy();
-        if hex(&name, 64) {
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if hex(name, 64) {
             total = total.saturating_add(metadata.len());
             if path != keep {
                 entries.push((modified, path, metadata.len()));
             }
-        } else if temporary(&name) && modified.elapsed().is_ok_and(|age| age > TTL) {
+        } else if temporary(name) && modified.elapsed().is_ok_and(|age| age > TTL) {
             let _ = fs::remove_file(path);
         }
     }
@@ -323,8 +325,10 @@ fn trim(dir: &Path, keep: &Path, budget: u64) {
         if total <= budget / 10 * 9 {
             break;
         }
-        if fs::remove_file(path).is_ok() {
-            total -= size;
+        // Another writer may have trimmed the same entry: it is gone too.
+        let removed = fs::remove_file(path);
+        if removed.is_ok() || removed.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+            total = total.saturating_sub(size);
         }
     }
 }
@@ -335,7 +339,13 @@ fn temporary(name: &str) -> bool {
     name.strip_prefix('.')
         .and_then(|name| name.strip_suffix(".tmp"))
         .and_then(|name| name.split_once('.'))
-        .is_some_and(|(entry, _)| hex(entry, 64))
+        .is_some_and(|(entry, rest)| {
+            let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+            hex(entry, 64)
+                && rest
+                    .split_once('.')
+                    .is_some_and(|(process, number)| digits(process) && digits(number))
+        })
 }
 
 #[derive(Deserialize)]

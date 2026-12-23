@@ -386,6 +386,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         staged.trace = self.load_trace.clone();
         staged.patch_title = Some(title);
         self.import = None;
+        self.opened_whole = None;
         self.switch(staged, None, None)
     }
 }
