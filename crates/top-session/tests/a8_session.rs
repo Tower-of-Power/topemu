@@ -352,31 +352,21 @@ fn state_identity_refusals_leave_the_live_cut_and_state_intact() {
 
     let mut other_ports = config(VideoStandard::Ntsc);
     other_ports.ports[0] = ControllerKind::Joystick;
-    for mut destination in [
-        build(
-            config(VideoStandard::Ntsc),
-            A8FirmwareOrigin::Test,
-            1,
-            Some(0x40),
-            false,
-        ),
-        build(
-            config(VideoStandard::Ntsc),
-            A8FirmwareOrigin::Test,
-            0,
-            Some(0x60),
-            false,
-        ),
-        build(
-            config(VideoStandard::Ntsc),
-            A8FirmwareOrigin::Test,
-            0,
-            None,
-            false,
-        ),
-        build(other_ports, A8FirmwareOrigin::Test, 0, Some(0x40), false),
-        session(VideoStandard::Pal),
+    let ntsc = config(VideoStandard::Ntsc);
+    for (boot, firmware_byte, cartridge_byte) in [
+        (ntsc, 1, Some(0x40)),
+        (ntsc, 0, Some(0x60)),
+        (ntsc, 0, None),
+        (other_ports, 0, Some(0x40)),
+        (config(VideoStandard::Pal), 0, Some(0x40)),
     ] {
+        let mut destination = build(
+            boot,
+            A8FirmwareOrigin::Test,
+            firmware_byte,
+            cartridge_byte,
+            false,
+        );
         let before = destination.save_bytes(FILE).unwrap();
         assert_eq!(
             destination.load_bytes(FILE, &original),
