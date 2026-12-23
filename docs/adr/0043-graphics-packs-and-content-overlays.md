@@ -1347,6 +1347,22 @@ two conditions.
 - **Export** writes the resulting ROM, as pull request #2201 does for a hack.
   Exporting a resulting disc image is not in the first cut.
 
+**Amendment (2026-12-23, step O4, cartridges).** The library lists the
+variants of a cartridge in its ROM hacks tab.
+
+- **The chains are found, not composed.** Each ROM overlay lists the image
+  beneath it, so the hashes give the order: a pack that lists the game's image
+  begins a chain, and a pack that lists a result continues it. Every chain is
+  shown, each after the one it continues. A result that is already an image of
+  its own chain makes no variant.
+- **Limits.** A chain has at most 8 links and a game shows at most 32
+  variants. The command line has neither limit.
+- **Add a pack…** (§8.1) is a button of that tab for a cartridge, since the
+  result appears there. The paths are kept in the per-game option `packs`, one
+  on each line, for overlays and graphics packs alike.
+- An overlay that does not apply is shown with its reason and cannot be
+  started. Packs with errors are listed in a fold of the same tab.
+
 ### 8.4 Errors a player can act on
 
 Every message names the pack and says what to do. A graphics pack with an
