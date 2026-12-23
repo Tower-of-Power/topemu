@@ -3,21 +3,39 @@
 Tower of Power's code is written by us. Other emulators, FPGA cores and
 documents are **evidence about hardware behaviour**, not a code source.
 
-## The two-stage pipeline
+## The rule (owner, restated 2026-12-23)
 
-1. **Research → spec.** A research agent reads references (manuals, die-shot
-   analyses, test ROMs, emulator source, FPGA HDL, forum threads) and writes a
-   **behaviour spec**. For new hardware documentation, use the device's
-   source comments as described below. A spec describes what the hardware
-   does — registers, timings, edge cases, ordering — in prose, tables and
-   pseudo-code. Every claim carries a citation and a confidence level (below).
-2. **Spec → code.** An implementation agent writes code from the spec and the
-   tests, **without the reference source open**. If the spec is insufficient,
-   the implementer files a question against the spec; it does not go read
-   another emulator's code to fill the gap.
+We do not care where the information comes from. We do not copy and paste it,
+and we do not use other people's code. We learn, and we write it our way.
 
-The same agent may not do stage 1 and stage 2 for the same component in the
-same session.
+- **Any source may be read to learn how the hardware behaves**: manuals,
+  die-shot analyses, test ROMs, other emulators' source, FPGA HDL, forum
+  threads, period or leaked vendor source, firmware disassembly, our own
+  reverse engineering. What matters is that the system works and is accurate.
+- **Whoever reads may implement.** There is no separation between a reader and
+  an implementer, and reading a reference never disqualifies anyone from
+  writing a component.
+- **The one hard line: no copied code.** Never copy, paste or transliterate
+  someone else's code into this repository, an issue or a pull request: no
+  source text, no line-by-line translation into Rust, no comments, no
+  identifiers that exist only in their code, no tables of their making. Tables
+  that are hardware facts (values measured from silicon, a ROM's documented
+  contents described by hash) are facts, and are cited.
+
+## From research to code
+
+1. **Research → spec.** Read the references and write a **behaviour spec**. For
+   new hardware documentation, use the device's source comments as described
+   below. A spec describes what the hardware does — registers, timings, edge
+   cases, ordering — in prose, tables and pseudo-code, in our own words. Every
+   claim carries a citation and a confidence level (below).
+2. **Spec → code.** Write the code from that understanding and the tests, in
+   our own structure. Closing the reference before writing is the simple way to
+   keep the code ours; when the spec turns out to be insufficient, go back and
+   read more, then update the spec.
+
+The spec exists for accuracy and for the next reader, not as a legal barrier:
+it records what we believe the hardware does and why.
 
 ## Writing hardware documentation
 
@@ -100,8 +118,7 @@ others and what our own research should check.
 
 Afterwards, our own research looks for defects and missing behaviour in
 that baseline: hardware measurements, test ROMs, owner reports. Code is
-still ours. The two-stage pipeline above, with no pasted or transliterated
-code, still applies.
+still ours: the rule above, no pasted or transliterated code, still applies.
 
 ### 3DO reference settings and sources
 
@@ -130,8 +147,7 @@ becomes part of the contract.
 and [patents](https://3dodev.com/documentation/patents), along with
 [Opera hardware pages](https://3dodev.com/documentation/hardware).
 Period source code follows the [original vendor source rule](#original-vendor-source-owner-2026-12-11).
-It is for research only, nothing from it is copied, and anyone who reads it
-never implements the component they read about. Use `3do` as the knowledge
+We learn from it and nothing from it is copied. Use `3do` as the knowledge
 desk platform tag.
 
 ### Atari Lynx reference settings and sources
@@ -164,9 +180,9 @@ independent emulator (Felix or Holani) as `consensus`, and Gearlynx-only rules
 without independent capture confirmation as `single-source (Gearlynx)` (with a
 known unknown when hardware confirmation is still wanted).
 
-Holani is written in Rust, so transliteration risk is high: only Stage 1
-research agents may read Holani as a comparison voice, and Stage 2 implementers
-never open Holani, Felix, or Gearlynx source or run the Gearlynx oracle. See
+Holani is written in Rust, so the risk of transliterating it without noticing
+is higher than with a C or C++ reference: read it as a comparison voice, close
+it, and write our own structure. See
 [docs/tools/LYNX-ORACLE.md](../tools/LYNX-ORACLE.md) for the pinned oracle
 build and run recipe.
 
@@ -184,9 +200,7 @@ black-box observations and exclude its compatibility tweaks from the contract.
 
 The Nintendo source folder in the owner's corpus and the Catapult XBAND source
 follow the [original vendor source rule](#original-vendor-source-owner-2026-12-11).
-Only research agents may read them. Record the exposure in the spec provenance,
-keep vendor material out of project artifacts, and assign implementation of the
-component to someone who has never read its vendor source. Use `snes` as the
+Keep vendor material out of project artifacts. Use `snes` as the
 knowledge desk platform tag.
 
 ### NEC PC-FX reference settings and sources
@@ -275,10 +289,11 @@ where each copy came from. Period source code follows the
 
 Original source from the era — for example the Catapult XBAND source that has
 circulated publicly for years — is evidence like any other reference: we learn
-from it and never use it. The two-stage pipeline applies with these extra
-rules:
+from it and never use it. It follows the rule at the top of this page, with
+these notes:
 
-- Only a research agent opens it. The spec cites it as
+- Anyone working on the component may read it, and may then implement the
+  component. The spec cites it as
   `ref: <archive name> <path inside the archive>` with confidence
   `official (vendor source)` for what the vendor's own code does; whether the
   hardware behaves that way still follows the normal levels.
@@ -286,8 +301,6 @@ rules:
   no source text, comments, identifiers, file excerpts, tables, binaries or
   data files (ROMs, patches, resources). Specs describe behaviour in our own
   words, like every other spec.
-- An agent that has read it never implements the component it read about.
-  Record the exposure in the spec's provenance note.
 - Data the vendor shipped to users (for example XBAND game patches) is user
   content: the emulator may load it from the user's own files at run time,
   never bundled.
@@ -376,8 +389,8 @@ tagged as such, so we know which green tests are only "agrees with X".
 
 `tools/similarity_scan.py` compares this repository with the references of the
 baseline table and reports the places that are suspiciously close. It is a
-safety net behind the two-stage pipeline, not a replacement for it: a clean
-scan does not prove that a component was written from its spec.
+safety net behind the no-copied-code rule, not a replacement for it: a clean
+scan does not prove that a component was written in our own words.
 
 **What it compares.** The code pass compares functions after removing comments,
 names, types and literal values, across C, C++ and Rust. The table pass looks
@@ -404,12 +417,10 @@ or at another revision. Status 2 is never a pass. When a row of the baseline
 table changes, change the manifest in the same pull request.
 
 **Who may read what.** The report holds only paths, line ranges, scores, the kind
-of match and an id, so anyone may read it, including the implementer of the
-component. Opening the reference at a reported range is stage 1 reading. Only a
-reviewer who does not implement that component may do it, and from then on that
-reviewer does not implement it. The reviewer reports a verdict in their own
-words and never quotes the reference to the implementer, in an issue or in a
-pull request.
+of match and an id, so anyone may read it. Anyone may also open the reference at
+a reported range to judge the match, the author of the component included. The
+verdict is written in our own words and never quotes the reference in an issue
+or in a pull request.
 
 **What happens to a match.**
 

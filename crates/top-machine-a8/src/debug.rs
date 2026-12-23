@@ -28,6 +28,7 @@ use top_bus::{
     a5200::{BIOS_BACKING, Context, Interrupt, Position, RAM_BACKING, ROM_BACKING},
 };
 use top_core::{Exec, Execution};
+use top_pia::Side;
 
 use crate::{
     Machine,
@@ -49,7 +50,52 @@ pub(crate) struct Facts {
     pub write: bool,
 }
 
+/// One PIA port, read without acknowledging its interrupt flags.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PiaPort {
+    /// The byte SALLY would read at the port address.
+    pub read: u8,
+    pub output: u8,
+    pub direction: u8,
+    pub control: u8,
+    pub irq: bool,
+}
+
 impl Machine {
+    /// The select SALLY and ANTIC share at an address.
+    #[must_use]
+    pub fn region(&self, address: u16) -> Region {
+        self.board.decode(address)
+    }
+
+    /// A DRAM byte, whatever PORTB maps over it.
+    #[must_use]
+    pub fn ram_byte(&self, offset: usize) -> Option<u8> {
+        self.board.ram().get(offset)
+    }
+
+    /// PORTB as the memory mapper senses it.
+    #[must_use]
+    pub const fn mapping_levels(&self) -> u8 {
+        self.board.state().portb()
+    }
+
+    /// Port A, then port B.
+    #[must_use]
+    pub fn pia_ports(&self, at: u64) -> [PiaPort; 2] {
+        [(Side::A, 0xd300), (Side::B, 0xd301)].map(|(side, address)| {
+            let pia = self.board.pia();
+            let drive = pia.port(side);
+            PiaPort {
+                read: self.peek(at, address).value,
+                output: drive.value,
+                direction: drive.mask,
+                control: self.peek(at, address + 2).value,
+                irq: pia.irq(side),
+            }
+        })
+    }
+
     /// The storage mapped at a CPU address.
     #[must_use]
     pub fn backing(&self, address: u16) -> Option<CycleBacking> {
