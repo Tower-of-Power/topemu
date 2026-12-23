@@ -9,7 +9,7 @@ use top_huc6280::{Access, Cpu, Io, Lines, Phase, Read, Registers, Snapshot, Spee
 use top_hucpsg::ChannelView;
 use top_state::{Pod, Put};
 
-use super::{Pce, PceSpace, decode::PortRead, mapper::arcade, video};
+use super::{Pce, PceSpace, decode::PortRead, input::view, mapper::arcade, video};
 mod storage;
 use crate::System;
 
@@ -232,6 +232,11 @@ impl System<Pce> {
             level: psg.level(),
             stem: sound.mixer().psg_stem(),
         }
+    }
+
+    #[must_use]
+    pub fn pce_controllers(&self) -> view::PceControllerView {
+        view::controllers(&self.machine.sys.devices.input)
     }
 
     /// Resolve a CPU address for a listing, symbol, or debugger query.
@@ -744,7 +749,7 @@ impl System<Pce> {
             .as_ref()?;
         Some(
             card.peek(arcade::REGISTERS + offset)
-                .map_or(PortRead::OPEN.value, |port| port.value),
+                .map_or(PortRead::OPEN.value, |port| PortRead::from(port).value),
         )
     }
 }

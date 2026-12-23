@@ -8,8 +8,8 @@ use top_audio::sms::Board as AudioBoard;
 use top_bus::{EdgeRule, Filter, Receiver};
 use top_cart::sms as cart;
 use top_time::{ClockDef, DomainId, PalScClock, Ratio, Z80_TICKS};
-use top_vdp::sms::{self as video, DOT_TICKS, DOTS_PER_LINE, LINES_PER_FIELD};
-use top_vdp::ti::{self, TiPart};
+use top_vdp::sms::{self as video, DOT_TICKS, DOTS_PER_LINE, LINES_PER_FIELD, Vdp};
+use top_vdp::ti::{self, TiPart, TiVdp};
 use top_vdp::{HackId, VideoHacks};
 use top_z80::{Silicon, Z80Config};
 
@@ -42,6 +42,33 @@ const IRQ_RECEIVER: Receiver = Receiver {
     filter: Filter::Direct,
     edge_rule: EdgeRule::Into(1),
 };
+
+/// The VDP fitted on the board.
+#[allow(clippy::large_enum_variant)] // Keep each chip inline with its existing RAM ownership.
+pub enum BoardVideo {
+    Sega(Vdp),
+    Ti(TiVdp),
+}
+
+impl BoardVideo {
+    #[must_use]
+    pub fn sega(&self) -> Option<&Vdp> {
+        match self {
+            Self::Sega(vdp) => Some(vdp),
+            Self::Ti(_) => None,
+        }
+    }
+
+    /// # Panics
+    /// Panics on a board with the discrete TI VDP.
+    pub fn sega_mut(&mut self) -> &mut Vdp {
+        match self {
+            Self::Sega(vdp) => vdp,
+            Self::Ti(_) => unreachable!("a Sega-only operation reached the TI VDP"),
+        }
+    }
+}
+
 /// Native board and television profiles in the SMS/GG family.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]

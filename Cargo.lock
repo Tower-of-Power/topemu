@@ -3130,6 +3130,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-a5200"
+version = "0.1.0"
+dependencies = [
+ "top-pokey",
+ "top-state",
+]
+
+[[package]]
 name = "top-a7800"
 version = "0.1.0"
 dependencies = [
@@ -3349,6 +3357,7 @@ dependencies = [
  "tempfile",
  "top-6502",
  "top-a2600",
+ "top-a5200",
  "top-a7800",
  "top-a8",
  "top-agb-ppu",
@@ -3362,9 +3371,11 @@ dependencies = [
  "top-cart",
  "top-cheats",
  "top-clio",
+ "top-disc",
  "top-dspp",
  "top-gb-apu",
  "top-gb-ppu",
+ "top-gba",
  "top-gsu",
  "top-gtia",
  "top-hg51b",
@@ -3383,6 +3394,7 @@ dependencies = [
  "top-m92",
  "top-madam",
  "top-maria",
+ "top-mcd",
  "top-md",
  "top-mikey",
  "top-mmi-synth",
@@ -3393,6 +3405,7 @@ dependencies = [
  "top-ngp",
  "top-opn2",
  "top-opnb",
+ "top-pce",
  "top-pokey",
  "top-ppu",
  "top-psg",
@@ -3429,6 +3442,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-disc"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "top-dspp"
 version = "0.1.0"
 dependencies = [
@@ -3456,6 +3476,21 @@ name = "top-gb-ppu"
 version = "0.1.0"
 dependencies = [
  "top-bus",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
+name = "top-gba"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "top-agb-ppu",
+ "top-arm",
+ "top-audio",
+ "top-bus",
+ "top-cart",
+ "top-gb-apu",
  "top-state",
  "top-time",
 ]
@@ -3689,6 +3724,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-mcd"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "top-bus",
+ "top-cart",
+ "top-state",
+]
+
+[[package]]
 name = "top-mcp"
 version = "0.1.0"
 dependencies = [
@@ -3704,8 +3749,15 @@ dependencies = [
 name = "top-md"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
+ "top-audio",
  "top-bus",
+ "top-cart",
+ "top-io",
+ "top-sms",
  "top-state",
+ "top-time",
+ "top-vdp",
 ]
 
 [[package]]
@@ -3806,6 +3858,20 @@ dependencies = [
 name = "top-opnb"
 version = "0.1.0"
 dependencies = [
+ "top-state",
+ "top-time",
+]
+
+[[package]]
+name = "top-pce"
+version = "0.1.0"
+dependencies = [
+ "top-audio",
+ "top-bus",
+ "top-cart",
+ "top-huc6270",
+ "top-huc6280",
+ "top-hucpsg",
  "top-state",
  "top-time",
 ]

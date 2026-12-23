@@ -4,6 +4,7 @@ extern crate std;
 use super::super::{Boot, MdCd, Mode1Config, WordRamProfile};
 use super::*;
 use crate::{Inspect, Play, RunOutcome, Silent, TableKind, Time};
+use alloc::{boxed::Box, vec::Vec};
 use core::num::{NonZeroU32, NonZeroU64};
 use top_bus::{CycleKind, Size};
 
@@ -69,7 +70,7 @@ fn power(toc: &CdMedia, pal: bool, phase: u64, boot: Boot, id: u64) -> crate::Sy
     bios[0x200..0x202].copy_from_slice(&[0x60, 0xfe]);
     let bios = super::super::CdBios::new(
         bios.into_boxed_slice(),
-        super::super::CdRegion::from_board(board).unwrap(),
+        super::super::cd_region_from_board(board).unwrap(),
         super::super::CdModel::Model1,
         super::super::CdBiosStatus::Candidate,
     )
