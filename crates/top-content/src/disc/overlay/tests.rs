@@ -14,6 +14,8 @@ use std::{
 use tempfile::TempDir;
 use zip::{ZipWriter, write::SimpleFileOptions};
 
+mod files;
+
 use super::*;
 use crate::{import_cue, stream_disc};
 
@@ -420,7 +422,8 @@ fn other_packs_are_refused() {
                 "{}disc = \"{disc}\"\n[overlay]\nform = \"files\"\nvolume = \"iso9660\"\n[[file]]\npath = \"A\"\nwith = \"f\"\n",
                 common("overlay")
             ),
-            OverlayProblem::FilesForm,
+            // Its first track is too short for a volume.
+            OverlayProblem::NoVolume,
         ),
         (
             format!(

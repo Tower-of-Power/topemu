@@ -38,6 +38,12 @@
 //! - Interlace mode 2, 128 KiB VRAM, Mode 4 and dots the VDP does not decide
 //!   with the ordinary mux have no replacement.
 //!
+//! # Draw lists
+//!
+//! A machine that draws primitives into a framebuffer reports them as a draw
+//! list (ADR-0044). [`DrawList`] keeps the records of a run and [`Canvas`]
+//! renders them at several samples per dot. The rules are in [`draw`].
+//!
 //! # Limits
 //!
 //! Source art is not redrawn. A stamp texel has a sharper edge, and no more
@@ -46,11 +52,13 @@
 extern crate alloc;
 
 mod compose;
+pub mod draw;
 mod journal;
 pub mod stamp;
 mod vram;
 
 pub use compose::{Compositor, Patch};
+pub use draw::{Canvas, DrawList};
 pub use journal::Journal;
 
 /// Output samples per native dot, on each axis.

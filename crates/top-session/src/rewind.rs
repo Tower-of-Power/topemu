@@ -12,15 +12,14 @@ use top_state::{Cursor, Put, Scratch, ack};
 
 use crate::{
     NativeSession,
+    cd_rewind::FieldPicture,
     hosted_rewind::{HostedRewindPicture, PackedPicture, StoredPicture},
+    sealed::{PackedField, SealedField, SealedPicture},
     state::positional_error,
 };
 
 const DEFAULT_FIELDS: usize = 600;
 pub(crate) const KEY_INTERVAL: usize = 60;
-
-/// Both Game Gear screens, side by side.
-pub(crate) type PairPicture = StoredPicture<top_host_api::FieldInfo>;
 
 struct Tag {
     branch: Arc<()>,
@@ -68,9 +67,35 @@ impl RewindCounters {
 pub struct RewindCapture {
     tag: Tag,
     raw: Arc<Box<[u8]>>,
-    /// Picture of a hosted machine, packed by the same job.
-    picture: Option<Arc<HostedRewindPicture>>,
+    /// Picture to pack in the same job.
+    picture: Option<RawPicture>,
     counters: RewindCounters,
+}
+
+/// A picture that the worker packs.
+pub(crate) enum RawPicture {
+    /// Drawn pixels.
+    Drawn(Arc<HostedRewindPicture>),
+    /// Mega Drive colour codes, shared with the presenter.
+    Sealed(Arc<SealedField>),
+}
+
+impl RawPicture {
+    /// `None` when packing saves no space.
+    fn pack(&self) -> Option<SmallPicture> {
+        match self {
+            Self::Drawn(picture) => PackedPicture::new(picture).map(SmallPicture::Drawn),
+            Self::Sealed(field) => PackedField::new(field)
+                .map(Box::new)
+                .map(SmallPicture::Sealed),
+        }
+    }
+}
+
+/// A picture that the worker has packed.
+pub(crate) enum SmallPicture {
+    Drawn(PackedPicture),
+    Sealed(Box<PackedField>),
 }
 
 impl RewindCapture {
@@ -84,7 +109,7 @@ impl RewindCapture {
         Self {
             tag: Tag { branch, cut },
             raw,
-            picture,
+            picture: picture.map(RawPicture::Drawn),
             counters,
         }
     }
@@ -104,7 +129,7 @@ impl RewindCapture {
     #[must_use]
     pub fn compress(self) -> Option<RewindResult> {
         let packed = pack(&self.raw);
-        let picture = self.picture.as_deref().and_then(PackedPicture::new);
+        let picture = self.picture.as_ref().and_then(RawPicture::pack);
         (packed.is_some() || picture.is_some()).then_some(RewindResult {
             tag: self.tag,
             packed,
@@ -117,12 +142,12 @@ impl RewindCapture {
 pub struct RewindResult {
     tag: Tag,
     packed: Option<Box<[u8]>>,
-    picture: Option<PackedPicture>,
+    picture: Option<SmallPicture>,
 }
 
 /// The cut a result belongs to, its packed payload and its packed picture.
 /// A part that did not shrink is absent.
-type ResultParts = (Time, Option<Box<[u8]>>, Option<PackedPicture>);
+type ResultParts = (Time, Option<Box<[u8]>>, Option<SmallPicture>);
 
 impl RewindResult {
     pub(crate) fn into_parts_for(self, branch: &Arc<()>) -> Option<ResultParts> {
@@ -173,25 +198,23 @@ pub(crate) trait RewindPicture {
     fn retained_bytes(&self) -> usize;
 
     /// Raw pixels that the worker packs in the same job as the state.
-    fn unpacked(&self) -> Option<Arc<HostedRewindPicture>> {
+    fn unpacked(&self) -> Option<RawPicture> {
         None
     }
 
     /// This picture with the worker's packed pixels in place of its raw ones.
-    fn with_packed(&self, _packed: PackedPicture) -> Option<Self>
+    fn with_packed(&self, _packed: SmallPicture) -> Option<Self>
     where
         Self: Sized,
     {
         None
     }
 }
-impl RewindPicture for crate::SealedField {
-    fn retained_bytes(&self) -> usize {
-        self.retained_bytes()
-    }
-}
 
-pub(crate) struct Ring<P = crate::SealedField> {
+/// The history of two linked Game Gears, with one picture of both screens.
+pub(crate) type PairRing = Ring<StoredPicture<top_host_api::FieldInfo>>;
+
+pub(crate) struct Ring<P = SealedPicture> {
     entries: VecDeque<Entry<P>>,
     cursor: Cursor,
     branch: Arc<()>,
@@ -478,7 +501,7 @@ impl NativeSession<Md> {
 
     /// Start a ring bounded by payload bytes and the number of older cuts.
     pub fn configure_rewind(&mut self, byte_limit: usize, field_limit: usize) -> bool {
-        if self.positional_len() + core::mem::size_of::<Entry<crate::SealedField>>() > byte_limit
+        if self.positional_len() + core::mem::size_of::<Entry<SealedPicture>>() > byte_limit
             || self.check_load().is_err()
         {
             return false;
@@ -548,7 +571,9 @@ impl NativeSession<Md> {
             return Ok(None);
         }
         let cut = self.cut();
-        let picture = self.sealed_video();
+        let picture = self
+            .sealed_video()
+            .map(|field| Arc::new(SealedPicture::Raw(field)));
         let len = self.positional_len();
         let states = &mut self.staging.states;
         let Some(ring) = &mut states.rewind else {
@@ -622,7 +647,10 @@ impl NativeSession<Md> {
             .decode(&image, &mut states.scratch)
             .map_err(positional_error)?;
         self.next_index = ring.entries[target].index;
-        let picture = ring.entries[target].picture.clone();
+        let picture = ring.entries[target]
+            .picture
+            .as_ref()
+            .and_then(|picture| picture.restore());
         ring.drop_newer(target);
         ring.fork();
         states.undo = None;
@@ -644,8 +672,7 @@ impl crate::NgcdSession {
     pub fn configure_rewind(&mut self, byte_limit: usize, field_limit: usize) -> bool {
         if self.integrity_claim.is_some()
             || field_limit == 0
-            || self.positional_len() + core::mem::size_of::<Entry<crate::SealedField>>()
-                > byte_limit
+            || self.positional_len() + core::mem::size_of::<Entry<SealedPicture>>() > byte_limit
         {
             self.disable_rewind();
             return false;
@@ -749,8 +776,7 @@ impl crate::NeoGeoSession {
     pub fn configure_rewind(&mut self, byte_limit: usize, field_limit: usize) -> bool {
         if self.integrity_claim.is_some()
             || field_limit == 0
-            || self.positional_len() + core::mem::size_of::<Entry<crate::SealedField>>()
-                > byte_limit
+            || self.positional_len() + core::mem::size_of::<Entry<SealedPicture>>() > byte_limit
         {
             self.disable_rewind();
             return false;
@@ -974,14 +1000,15 @@ impl crate::GgPairSession {
         true
     }
 
-    /// Set the byte and older-cut limits. Refuses limits that cannot hold one
-    /// checkpoint, and a closed integrity gate.
+    /// Set the byte and older-cut limits, and keep the history that fits.
+    /// Refuses limits that cannot hold one state, and a closed integrity gate.
     pub fn configure_rewind(&mut self, byte_limit: usize, field_limit: usize) -> bool {
         if self.gate.forced
             || field_limit == 0
-            || self.positional_len() + core::mem::size_of::<Entry<PairPicture>>() > byte_limit
+            || self.positional_len()
+                + core::mem::size_of::<Entry<StoredPicture<top_host_api::FieldInfo>>>()
+                > byte_limit
         {
-            self.disable_rewind();
             return false;
         }
         let field_limit = field_limit.min(usize::MAX - 1);
@@ -997,30 +1024,29 @@ impl crate::GgPairSession {
         self.states.rewind = None;
     }
 
-    pub(crate) fn clear_rewind(&mut self) {
-        if let Some(ring) = &mut self.states.rewind {
-            ring.clear();
-        }
-    }
-
-    /// Retained common cuts strictly before the live cut.
+    /// Retained cuts strictly before the live cut.
     #[must_use]
     pub fn rewind_available(&self) -> usize {
         let ring = self.states.rewind.as_ref();
         ring.map_or(0, |ring| ring.available(self.cut()))
     }
 
-    /// Retained cuts, their bytes with pictures, and whether the byte limit
-    /// has shortened the requested history.
+    /// Retained cuts and their size, including pictures, plus whether the byte
+    /// limit has shortened the requested history.
     #[must_use]
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
         let ring = self.states.rewind.as_ref();
         ring.map_or((0, 0, false), Ring::usage)
     }
 
-    /// Capture one common field boundary, with the picture of both screens.
-    /// The returned job may compress the checkpoint off-thread, just like a
-    /// native MD rewind capture.
+    pub(crate) fn clear_rewind(&mut self) {
+        if let Some(ring) = &mut self.states.rewind {
+            ring.clear();
+        }
+    }
+
+    /// Capture one common field boundary. The returned job may compress the
+    /// checkpoint off-thread, just like a native MD rewind capture.
     ///
     /// # Errors
     /// Refuses a provisional or incompatible state.
@@ -1032,29 +1058,16 @@ impl crate::GgPairSession {
         else {
             return Ok(None);
         };
-        let ring = self.states.rewind.as_ref();
-        if ring.is_none_or(|ring| ring.ends_at(cut)) {
-            return Ok(None);
-        }
-        let picture = self.retained_picture().and_then(|frame| {
-            let about = *frame.field.filter(|info| info.end == cut)?;
-            let pixels = HostedRewindPicture {
-                width: frame.width,
-                height: frame.height,
-                pitch: frame.pitch,
-                format: frame.format,
-                aspect: frame.aspect,
-                pixels: frame.pixels.into(),
-            };
-            Some(Arc::new(StoredPicture::new(Arc::new(pixels), about)))
-        });
-        let states = &mut *self.states;
-        let Some(ring) = &mut states.rewind else {
+        let Some(ring) = &mut self.states.rewind else {
             return Ok(None);
         };
+        if ring.entries.back().is_some_and(|last| last.cut == cut) {
+            return Ok(None);
+        }
+        let picture = self.presentation.store().map(Arc::new);
         ring.capture(
             &mut self.system,
-            &mut states.scratch,
+            &mut self.states.scratch,
             (info.index, len),
             picture,
         )
@@ -1068,35 +1081,41 @@ impl crate::GgPairSession {
             .is_some_and(|ring| ring.accept(result))
     }
 
-    /// Atomically recover both machines and the cable, then fork the ring.
-    /// Both battery images of that cut become the ones to save.
+    /// Atomically recover both machines and the cable, then fork the ring. The
+    /// battery images of that cut become the ones to save.
     ///
     /// # Errors
     /// Refuses a gated load, an unavailable cut, or an invalid image.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         self.gate.check().map_err(|_| StateError::Refused)?;
         let cut = self.cut();
-        let system = &mut self.system;
         let states = &mut *self.states;
-        let scratch = &mut states.scratch;
         let ring = states.rewind.as_mut().ok_or(StateError::Unsupported)?;
         let (_, picture) = ring.restore_cut(cut, fields, |image| {
-            system
-                .gg_pair_decode(image, scratch)
+            self.system
+                .gg_pair_decode(image, &mut states.scratch)
                 .map_err(positional_error)
         })?;
-        self.gate.invalidate_cold_boot();
+        self.gate.cold_boot_invalidated = true;
         self.discard_pair_output();
         self.saves.confirm(&self.system);
-        // A damaged picture loses only itself: the machine state is intact.
-        if let Some(stored) = picture
-            && let Ok(pixels) = stored.pixels()
-        {
-            self.presentation.restore(&pixels.pixels, stored.about);
+        if let Some(picture) = picture {
+            self.presentation.restore(&picture);
         }
         Ok(())
     }
+
+    /// Both screens of the last completed field or of the cut that a rewind
+    /// went back to.
+    #[must_use]
+    pub fn retained_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        match self.presentation.frame() {
+            top_host_api::VideoOut::Software(frame) => Some(frame),
+            _ => None,
+        }
+    }
 }
+
 impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
     /// Start a fresh rewind ring with at most this many stored payload bytes
     /// and 600 fields of history. Returns false if a keyframe exceeds the limit.
@@ -1111,8 +1130,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
 
     /// Start a ring bounded by payload bytes and the number of older cuts.
     pub fn configure_rewind(&mut self, byte_limit: usize, field_limit: usize) -> bool {
-        if self.positional_len() + core::mem::size_of::<Entry<crate::video::MarsSnapshot>>()
-            > byte_limit
+        if self.positional_len() + core::mem::size_of::<Entry<FieldPicture>>() > byte_limit
             || self.check_load().is_err()
         {
             return false;
@@ -1175,8 +1193,8 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         }
         let picture = self
             .native_composite()
-            .is_some()
-            .then(|| Arc::new(self.staging.native.snapshot()));
+            .and_then(|frame| FieldPicture::new(&frame))
+            .map(Arc::new);
         let len = self.positional_len();
         let states = &mut self.staging.states;
         let Some(ring) = &mut states.rewind else {
@@ -1239,7 +1257,6 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
             .map_err(positional_error)?;
         let entry = &ring.entries[target];
         let picture = entry.picture.clone();
-        let info = picture.as_ref().map(|picture| picture.info);
         self.next_index = entry.index;
 
         ring.drop_newer(target);
@@ -1247,10 +1264,11 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         states.undo = None;
         self.integrity_gate.invalidate_cold_boot();
         self.restored_timeline();
-        if let Some(picture) = picture {
-            self.staging.native.restore(&picture);
-            self.staging.picture.restore(&picture);
-            self.field_info = info;
+        if let Some((info, picture)) = picture.and_then(|picture| picture.restore()) {
+            let frame = picture.as_frame();
+            self.staging.native.restore_frame(&info, &frame);
+            self.staging.picture.restore_frame(&info, &frame);
+            self.field_info = Some(info);
         }
         Ok(())
     }

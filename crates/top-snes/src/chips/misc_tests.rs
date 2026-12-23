@@ -285,3 +285,46 @@ fn rtc_rational_lifecycle() {
         }
     }
 }
+
+/// Uneven spans must land on the same state as one tick per master edge,
+/// through seconds, a held and a stopped clock, a busy port and a 30-second
+/// adjustment that ends between two crystal edges.
+#[test]
+fn rtc_spans_match_single_edges() {
+    const SPANS: [u64; 7] = [1, 2, 81, 654, 656, 2_617, 40_001];
+    for board in [Board::default(), Board::Pal3Chip213] {
+        let sharp_seed = SharpRtc::new(RtcBootPolicy::FixedEpoch).battery.nibbles;
+        let seed = seed_policy(RtcChipKind::SharpSrtc, sharp_seed, 0x7ffe, 0);
+        let mut sharp = [SharpRtc::new(seed); 2];
+        for edges in SPANS {
+            sharp[0].advance_edges(board, edges);
+            for _ in 0..edges {
+                sharp[1].tick(board);
+            }
+            assert_eq!(sharp[0], sharp[1], "{edges}");
+        }
+
+        let mut nibbles = Rtc4513::new(RtcBootPolicy::FixedEpoch).battery.nibbles;
+        for (control_d, control_f) in [(2, 4), (3, 4), (2, 6)] {
+            nibbles[13] = control_d;
+            nibbles[15] = control_f;
+            let seed = seed_policy(RtcChipKind::EpsonRtc4513, nibbles, 0x7ffe, 0);
+            let mut epson = [Rtc4513::new(seed); 2];
+            for rtc in &mut epson {
+                rtc.write(board, 0x4840, 1);
+                rtc.index = 13;
+                rtc.write_register(board, 8 | control_d);
+                rtc.write(board, 0x4841, 3);
+                assert!(rtc.busy != 0 && rtc.adjust != 0);
+            }
+            for edges in SPANS {
+                epson[0].advance_edges(board, edges);
+                for _ in 0..edges {
+                    epson[1].tick(board);
+                }
+                assert_eq!(epson[0], epson[1], "{edges}");
+            }
+            assert_eq!((epson[0].busy, epson[0].adjust), (0, 0));
+        }
+    }
+}

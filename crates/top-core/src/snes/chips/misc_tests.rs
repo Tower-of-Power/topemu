@@ -10,7 +10,7 @@ use crate::{
     snes::{
         Board, BootMode, BusBeat, DebugObserver, DebugRequest, IplRequest, RtcBootPolicy,
         RtcChipKind, RtcPersistRecord, Snes, SnesDebugExt, SnesExt, SnesRunExt, SnesStateExt,
-        StopOutcome, board::PowerOnPolicy, cart::Mapper,
+        StopOutcome, assert_play_matches_reference, board::PowerOnPolicy, cart::Mapper,
     },
 };
 
@@ -583,6 +583,93 @@ fn rtc_lifecycle_determinism_and_persistence() {
             assert_eq!(input(&mut replay, reg), 15);
         } else {
             assert_eq!(input(&mut replay, 0x4840), 0);
+        }
+    }
+}
+
+/// The CPU polls each clock through its ports while a second passes. The reset
+/// falls on an edge that the S-CPU clock shares with the APU, and on one that
+/// it does not.
+#[test]
+#[allow(clippy::too_many_lines)] // Two port programs and one comparison.
+fn play_fast_counts_cartridge_clocks_like_the_reference() {
+    const WAIT: [u8; 5] = [0xad, 0x42, 0x48, 0x10, 0xfb]; // LDA $4842 / BPL -5
+    fn store(code: &mut Vec<u8>, reg: u16, value: u8) {
+        let [lo, hi] = reg.to_le_bytes();
+        code.extend([0xa9, value, 0x8d, lo, hi]);
+    }
+    fn branch_back(code: &mut Vec<u8>, opcode: u8, start: usize) {
+        let back = u8::try_from(256 - (code.len() + 2 - start)).unwrap();
+        code.extend([opcode, back]);
+    }
+    /// `LDX #count`, then `LDA port / STA $10,X`, `wait`, `DEX / BNE`.
+    fn read_all(code: &mut Vec<u8>, port: u16, count: u8, wait: &[u8]) {
+        let [lo, hi] = port.to_le_bytes();
+        code.extend([0xa2, count]);
+        let start = code.len();
+        code.extend([0xad, lo, hi, 0x95, 0x10]);
+        code.extend(wait);
+        code.push(0xca);
+        branch_back(code, 0xd0, start);
+    }
+
+    let mut epson = vec![0x78, 0xd8]; // SEI / CLD
+    store(&mut epson, 0x4840, 1);
+    for nibble in [3, 13, 10] {
+        // Write control D: start a 30-second adjustment, calendar on.
+        store(&mut epson, 0x4841, nibble);
+        epson.extend(WAIT);
+    }
+    let start = epson.len();
+    store(&mut epson, 0x4840, 0);
+    store(&mut epson, 0x4840, 1);
+    for nibble in [12, 0] {
+        store(&mut epson, 0x4841, nibble);
+        epson.extend(WAIT);
+    }
+    read_all(&mut epson, 0x4841, 16, &WAIT);
+    branch_back(&mut epson, 0x80, start);
+
+    let mut sharp = vec![0x78, 0xd8];
+    let start = sharp.len();
+    store(&mut sharp, 0x2801, 13);
+    read_all(&mut sharp, 0x2800, 15, &[]);
+    branch_back(&mut sharp, 0x80, start);
+
+    for (mapper, chip, len, code) in [
+        (
+            Mapper::Spc7110 { rtc: true },
+            RtcChipKind::EpsonRtc4513,
+            2 * MIB,
+            epson,
+        ),
+        (Mapper::SharpRtc, RtcChipKind::SharpSrtc, 5 * MIB, sharp),
+    ] {
+        // The same 32 KiB in every half bank, whichever way the board wires it.
+        let mut half = vec![0; 0x8000];
+        half[..code.len()].copy_from_slice(&code);
+        half[0x7ffc..0x7ffe].copy_from_slice(&0x8000u16.to_le_bytes());
+        let rom: Vec<u8> = half.iter().copied().cycle().take(len).collect();
+        let play = |policy| {
+            System::snes_boot_with_rtc(
+                Board::default(),
+                mapper,
+                rom.clone().into_boxed_slice(),
+                RAM,
+                PowerOnPolicy::Zeroed,
+                NonZeroU64::MIN,
+                IplRequest::OpenIpl,
+                BootMode::Play,
+                policy,
+            )
+            .unwrap()
+        };
+        let (seed, _) = play(RtcBootPolicy::FixedEpoch)
+            .snes_rtc_persistence()
+            .unwrap();
+        let policy = seed_policy(chip, seed.nibbles, 0x7fff - 50, 0);
+        for reset_at in [None, Some(25_001), Some(39_375)] {
+            assert_play_matches_reference(|| play(policy), reset_at);
         }
     }
 }

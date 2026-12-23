@@ -107,6 +107,36 @@ takes effect on the first colour clock at or after its tick, and the rig
 shares the board's closure and 48 kHz projection. The song time zero is the
 start of the first field, after the driver's two boot scanlines.
 
+### Atari 7800: POKEY and TIA register stream
+
+A program for the Atari 7800 can play the POKEY of its cartridge and the
+console's TIA from one stream (issue #814). This is a chip-level target: the
+pitch model, the stream and the replay routine exist, and the tracker does
+not offer it as a song target yet.
+
+A POKEY channel plays what AUDCTL allows
+([`compiler::pokey`](../../../crates/top-music/src/compiler/pokey.rs)): the
+64 kHz or 15 kHz clock for every slow divider, the 1.79 MHz input clock on
+channels 1 and 3, 16-bit pairs 1+2 and 3+4 that sound on the high channel,
+and the high-pass of channel 1 by 3 and 2 by 4. `tuning` picks the divider
+whose pure tone is nearest to the note and returns the error in 1/256
+semitones, so the editor can show how far an 8-bit divider is from the
+note. The periods come from the decoder in `top-pokey`. The gated tone and
+the polynomial distortions have no nominal pitch yet. The TIA keeps the
+model of the Atari 2600 target: `tia::sounding_pitch` gives the 32 pitches
+of a waveform and `tia::tuning_error` the error of a note.
+
+The stream ([`rom::a7800`](../../../crates/top-music/src/rom/a7800.rs))
+holds one record per video frame with the registers that changed, runs of
+idle frames, a jump for the loop and a stop. The 0BSD routine
+`firmware/a7800-sound/replay.s` plays it in 67 + 29p + 28t CPU cycles for p
+POKEY and t TIA writes, 496 for all fifteen registers.
+
+The rig is [`PokeyRig`](../../../crates/top-sound-rig/src/pokey.rs). A tick
+is one POKEY input clock, which is one CPU cycle on the Atari boards, and a
+write is dated at the clock boundary after its last cycle. The rig emits the
+chip's pin level per half clock and has no 48 kHz projection yet.
+
 ### Neo Geo Pocket
 
 The Neo Geo Pocket uses the 12,288,000 Hz scheduler grid

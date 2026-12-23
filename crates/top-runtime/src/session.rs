@@ -1,22 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
+use sha2::{Digest as _, Sha256};
 use std::{
     io,
     num::NonZeroU64,
     path::{Path, PathBuf},
 };
-
-use sha2::{Digest as _, Sha256};
 use top_host_api::{
     CoreSession, IntegrityReport, OptionDef, StateContext, StateError, StateSink, StateSource,
     StateToken, Time, entry_list, wire::Entry,
 };
 use top_session::{
-    A2600Session, DebugSession, GgPairSession, GgSeat, GuardError, MediumIdentity, PauseHandle,
-    WriteAck, guarded_load,
+    A2600Session, DebugSession, GgPairSession, GgSeat, GuardError, PauseHandle, WriteAck,
+    guarded_load,
 };
 use top_workbench::{Console, DigestScheme, DurableImage, Medium, ReplayLaw};
-
-use crate::launch::md;
 
 /// What a session says about its own settings, read at one command boundary.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -915,30 +912,25 @@ impl RuntimeSession for DebugSession {
 
     fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
         let cartridge = self.sole_cartridge()?;
-        let firmware = self.firmware();
-        let medium = |role: &str, identity: MediumIdentity| Medium {
-            role: role.into(),
-            scheme: DigestScheme::Sha256,
-            digest: identity.sha256,
-            size: identity.bytes,
-        };
         let save = self.persisted_save();
         let durable = (!save.is_empty()).then(|| DurableImage {
-            role: md::SAVE.into(),
+            role: "save".into(),
             sha256: Sha256::digest(save).into(),
             bytes: save.to_vec(),
         });
         Some(vec![Console {
             name: "md".into(),
-            media: vec![medium(md::CARTRIDGE, cartridge)],
-            firmware: [(md::TMSS, firmware.tmss), (md::SVP, firmware.svp)]
-                .into_iter()
-                .filter_map(|(role, identity)| Some(medium(role, identity?)))
-                .collect(),
+            media: vec![Medium {
+                role: "cartridge".into(),
+                scheme: DigestScheme::Sha256,
+                digest: cartridge.sha256,
+                size: cartridge.bytes,
+            }],
+            firmware: Vec::new(),
             durable: durable.into_iter().collect(),
             boot: vec![
                 (
-                    md::BOARD.into(),
+                    "cartridge_board".into(),
                     self.settings().cartridge_board().key.into(),
                 ),
                 ("straps".into(), straps(self.board_straps())),
@@ -1880,6 +1872,14 @@ impl LinkedGgSession {
 }
 
 impl RuntimeSession for LinkedGgSession {
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(&mut self.pair)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.pair.retained_picture()
+    }
+
     fn diagnostic_epoch(&self) -> Option<u32> {
         Some(self.pair.session_identity().behaviour_epoch)
     }
@@ -1909,14 +1909,6 @@ impl RuntimeSession for LinkedGgSession {
 
     fn ticks_per_second(&self) -> NonZeroU64 {
         self.pair.ticks_per_second()
-    }
-
-    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
-        Some(&mut self.pair)
-    }
-
-    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
-        self.pair.retained_picture()
     }
 
     fn slot_ready(&self) -> bool {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::num::NonZeroU64;
 use top_core::{
     System,
@@ -17,7 +17,8 @@ use top_host_api::{
 };
 
 use crate::{
-    Capture, IntegrityClaim, IntegrityGate,
+    Capture, HostedRewindPicture, IntegrityClaim, IntegrityGate,
+    hosted_rewind::StoredPicture,
     md::event_error,
     persistence::PairSaves,
     sms::{PCM_RATE, pad_bits},
@@ -93,14 +94,32 @@ impl PairPresentation {
         })
     }
 
-    pub(crate) const fn stopped_mid_field(&self) -> bool {
-        self.prefix.is_some()
+    /// Both screens for the rewind history. `None` without a picture.
+    pub(crate) fn store(&self) -> Option<StoredPicture<top_host_api::FieldInfo>> {
+        let info = self.info?;
+        let frame = self.composite.frame(&info);
+        let pixels = HostedRewindPicture {
+            width: frame.width,
+            height: frame.height,
+            pitch: frame.pitch,
+            format: frame.format,
+            aspect: frame.aspect,
+            pixels: frame.pixels.into(),
+        };
+        Some(StoredPicture::new(Arc::new(pixels), info))
     }
 
-    /// Show the picture of a cut that a rewind went back to.
-    pub(crate) fn restore(&mut self, pixels: &[u8], info: top_host_api::FieldInfo) {
-        self.composite.restore(pixels);
-        self.info = Some(info);
+    /// Show the screens of a rewind cut. A damaged picture loses only itself:
+    /// the machine state is intact.
+    pub(crate) fn restore(&mut self, stored: &StoredPicture<top_host_api::FieldInfo>) {
+        if let Ok(picture) = stored.pixels() {
+            self.composite.show(&picture.pixels);
+            self.info = Some(stored.about);
+        }
+    }
+
+    pub(crate) const fn stopped_mid_field(&self) -> bool {
+        self.prefix.is_some()
     }
 
     pub(crate) fn copy_picture_from(&mut self, other: &Self) {
@@ -233,7 +252,8 @@ impl GgPairSession {
         self.gate.check_entry(self.cut().edge)?;
         self.gate.enter(claim);
         self.prediction = None;
-        self.disable_rewind();
+        self.clear_rewind();
+        self.states.rewind = None;
         Ok(())
     }
 

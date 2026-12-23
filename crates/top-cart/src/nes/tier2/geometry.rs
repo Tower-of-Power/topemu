@@ -45,7 +45,8 @@ impl Profile {
         let submapper = board.submapper.value;
         let mirroring = board.mirroring.value;
         if (mirroring == Nametables::MapperControlled && !mapper_mirroring(mapper, submapper))
-            || (mirroring == Nametables::Fixed(Mirroring::FourScreen) && !matches!(mapper, 75 | 77))
+            || (mirroring == Nametables::Fixed(Mirroring::FourScreen)
+                && !matches!(mapper, 75 | 137))
         {
             return Err(LoadError::Geometry(GeometryError::Mirroring(mirroring)));
         }
@@ -81,12 +82,16 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         73 => (1, (32, 16, 128), (8, 0, false)),
         79 | 148 => (1, (32, 32, 64), (8, 64, true)),
         13 => (1, (32, 32, 32), (8, 0, false)),
+        137 => (1, (32, 32, 128), (8, 32, true)),
+        138 | 243 => (1, (32, 32, 128), (8, 128, true)),
+        139 => (1, (32, 32, 128), (8, 512, true)),
+        141 => (1, (32, 32, 128), (8, 256, false)),
+        150 => (1, (32, 32, 128), (8, 64, true)),
         89 => (1, (32, 16, 128), (8, 128, true)),
         97 => (1, (32, 16, 256), (8, 0, false)),
         // Submappers 4..=7. The enable value of submapper 0 is not known.
         185 => (0xf0, (16, 16, 32), (8, 8, true)),
         113 => (1, (32, 32, 256), (8, 128, true)),
-        77 => (1, (32, 32, 512), (8, 32, true)),
         87 => (1, (16, 16, 32), (8, 32, true)),
         140 => (1, (32, 32, 128), (8, 128, true)),
         72 => (1, (32, 16, 128), (8, 128, true)),
@@ -124,7 +129,6 @@ pub(in crate::nes) const fn always_conflicts(mapper: u16) -> bool {
         78 => true,
         92 => true,
         93 => true,
-        77 => true,
         148 => true,
         13 => true,
         89 => true,
@@ -166,6 +170,7 @@ pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool
         ) | (32, 0)
             | (210, 2)
             | (552, _)
+            | (137..=139 | 141 | 150 | 243, _)
     )
 }
 
@@ -223,7 +228,6 @@ fn validate_chr_memory(board: &BoardProfile, chr: usize) -> Result<(), LoadError
     let valid = match (board.mapper.value, chr) {
         (13, _) => ram == 16 * KIB,
         (28, 0) => matches!(ram, 8192 | 16384 | 32768),
-        (77, _) => ram == 8 * KIB,
         (119, _) | (_, 0) => ram == 8 * KIB,
         (_, 1..) => ram == 0,
     };

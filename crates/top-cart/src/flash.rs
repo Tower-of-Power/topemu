@@ -61,6 +61,31 @@
 //! any MD board fits a Microwire part is
 //! [U-0260]; see D10.
 //!
+//! 2. **The part for an `FL` declaration.**
+//!
+//! The header names no chip. `Header::flash_save` fits the `S29GL064N` model 04,
+//! which is what the reference uses for every such header (\[8\],
+//! `single-source`). BlastEm does not handle the marker. The values come from the
+//! data sheet (\[9\], `official`):
+//!
+//! ```text
+//! Item           | Value
+//! Capacity       | 8 MiB. This board wires the lower 4 MiB only
+//! Sectors        | 8 of 8 KiB, then 127 of 64 KiB
+//! Autoselect     | word $00 = $0001, $01 = $227E, $0E = $2210, $0F = $2200
+//! Unlock         | $AA to word $555, $55 to word $2AA
+//! CFI            | $98 to word $55; table at words $10-$50
+//! ```
+//!
+//! - The devkit library reads CFI words `$10–$4F` and never the autoselect words
+//!   (\[10\]). It wants the save area to be exactly two adjacent sectors of one
+//!   size. A header made for a top-boot chip can fail that test here, as it would
+//!   on a real cartridge with this chip.
+//! - Program and erase finish at once, as in the reference (\[1\]).
+//! - The player selects this board in the Cartridge board menu. It is not the
+//!   default because the whole array goes into every savestate, and because all ROM
+//!   reads leave the fast path.
+//!
 //!
 //! # Known unknowns
 //!
@@ -84,6 +109,12 @@
 //! 6. Jesús Alonso (`doragasu`), *SGDK Flash Save Manager README* (`https://github.com/Stephane-D/SGDK/blob/394ceb05e28f86d29725397a4c58cf7b99fe63a4/src/ext/flash-save/README.md`, commit `394ceb0`, 2026-01-29) | `official` (devkit/hardware author)
 //!
 //! 7. Jesús Alonso (`doragasu`), *Flatmap64* cartridge hardware README (`https://gitlab.com/doragasu/flatmap64/-/blob/7cbf3ca5ecba14c668f87765fb7a05601dfb894a/README.md`, commit `7cbf3ca5`, 2025-02-05) | `official` (hardware author)
+//!
+//! 8. Part chosen for every `FL` header | ref: Genesis-Plus-GX@6f6d34f4:core/cart_hw/sram.c:138–152, `flash_cfi.c`:91–108 | `single-source`
+//!
+//! 9. Cypress/Infineon, *S29GL064N, S29GL032N* data sheet, 001-98525 Rev *B, Tables 8, 10, 13–17 and 19 | `official`
+//!
+//! 10. SGDK@d63c5bd2:src/ext/flash-save/ (`flash.c`:68–172, 208–241; `saveman.c`:114–140) | `official` for what the library needs
 //!
 //! [U-0260]: archived source
 //! [U-0263]: archived source
@@ -123,7 +154,57 @@ pub struct Flash {
     pub bank: Option<FlashBank>,
 }
 
+/// `S29GL064N` model 04: the CFI table, from word `$10`.
+const S29GL064N_QUERY: [u16; 0x41] = [
+    0x51, 0x52, 0x59, 0x02, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, // $10
+    0x27, 0x36, 0x00, 0x00, 0x07, 0x07, 0x0a, 0x00, 0x03, 0x05, 0x04, 0x00, // $1B
+    0x17, 0x02, 0x00, 0x05, 0x00, 0x02, // $27
+    0x07, 0x00, 0x20, 0x00, 0x7e, 0x00, 0x00, 0x01, // $2D
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // $35
+    0x50, 0x52, 0x49, 0x31, 0x33, 0x10, 0x02, 0x01, 0x00, 0x08, 0x00, 0x00, 0x02, 0xb5, 0xc5, 0x02,
+    0x01, // $40
+];
+
+const fn query_words(table: &[u16; 0x41]) -> [(u32, u16); 0x41] {
+    let mut words = [(0, 0); 0x41];
+    let mut i = 0;
+    let mut word = 0x10;
+    while i < words.len() {
+        words[i] = (word, table[i]);
+        i += 1;
+        word += 1;
+    }
+    words
+}
+
 impl Flash {
+    /// The board of an `FL` header: an `S29GL064N` with its lower half wired.
+    pub(crate) fn s29gl064n(save_start: u32, save_end: u32) -> Self {
+        const QUERY: &[(u32, u16)] = &query_words(&S29GL064N_QUERY);
+        Self {
+            bytes: 0x80_0000,
+            aperture: 0x40_0000,
+            upper_rom: false,
+            unlock: [0x555, 0x2aa],
+            query_address: 0x55,
+            autoselect: &[(0, 0x0001), (1, 0x227e), (0x0e, 0x2210), (0x0f, 0x2200)],
+            query: QUERY,
+            sectors: &[
+                SectorRegion {
+                    count: 8,
+                    bytes_per_sector: 0x2000,
+                },
+                SectorRegion {
+                    count: 127,
+                    bytes_per_sector: 0x1_0000,
+                },
+            ],
+            save_start,
+            save_end,
+            bank: None,
+        }
+    }
+
     pub(crate) fn valid(self) -> bool {
         self.bytes != 0
             && self.bytes <= 0x80_0000

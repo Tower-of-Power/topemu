@@ -182,8 +182,6 @@ pub enum LivingRoomHook {
     MediaCancelled,
     /// The first-run screens are done.
     FirstRunDone,
-    /// Search the library for the failed game's moved disc.
-    FindDisc,
     /// A recovery screen closed without another answer.
     RecoveryClosed,
     /// Give a player of the running game the controller that pressed
@@ -441,17 +439,6 @@ impl LivingRoom {
         self.close_screen(Screen::Recovery);
         self.recovery = Some(recovery);
         self.focus.push(Screen::Recovery);
-    }
-
-    /// Shows the host's progress. A progress screen already open keeps its
-    /// focus and changes its words.
-    pub fn set_working(&mut self, title: String, message: String) {
-        let working = Recovery::Working { title, message };
-        if matches!(self.recovery, Some(Recovery::Working { .. })) {
-            self.recovery = Some(working);
-        } else {
-            self.open_recovery(working);
-        }
     }
 
     /// Closes the recovery screen, and the folder browser over it, if open.
@@ -1005,10 +992,6 @@ impl LivingRoom {
                 self.close_recovery();
                 out.hooks.push(LivingRoomHook::RecoveryClosed);
                 out.commands.push(ShellCommand::Launch(game));
-            }
-            Choice::FindDisc => {
-                self.close_recovery();
-                out.hooks.push(LivingRoomHook::FindDisc);
             }
             Choice::Back => {
                 let media = matches!(self.recovery, Some(Recovery::MediaChoice { .. }));

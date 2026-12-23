@@ -3385,9 +3385,7 @@ dependencies = [
  "top-butch",
  "top-cart",
  "top-cheats",
- "top-clio",
  "top-disc",
- "top-dspp",
  "top-gb",
  "top-gb-apu",
  "top-gb-ppu",
@@ -3410,7 +3408,6 @@ dependencies = [
  "top-lynx",
  "top-m68000",
  "top-m92",
- "top-madam",
  "top-maria",
  "top-mcd",
  "top-md",
@@ -3441,7 +3438,6 @@ dependencies = [
  "top-state",
  "top-suzy",
  "top-svp",
- "top-tdo",
  "top-tia",
  "top-time",
  "top-tlcs900",
@@ -3767,6 +3763,23 @@ dependencies = [
  "top-pia",
  "top-pokey",
  "top-state",
+ "top-time",
+]
+
+[[package]]
+name = "top-machine-tdo"
+version = "0.1.0"
+dependencies = [
+ "sha1",
+ "sha2 0.10.9",
+ "top-arm",
+ "top-bus",
+ "top-clio",
+ "top-core",
+ "top-dspp",
+ "top-madam",
+ "top-state",
+ "top-tdo",
  "top-time",
 ]
 
@@ -4222,6 +4235,7 @@ dependencies = [
  "top-ngp",
  "top-opn2",
  "top-opnb",
+ "top-pokey",
  "top-psg",
  "top-state",
  "top-tia",
@@ -4281,6 +4295,7 @@ version = "0.1.0"
 dependencies = [
  "top-core",
  "top-machine-a8",
+ "top-machine-tdo",
  "top-state",
 ]
 
