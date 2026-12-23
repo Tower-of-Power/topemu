@@ -17,7 +17,7 @@ mod events;
 mod fonts;
 mod game_runtime;
 mod game_switch;
-mod gb_camera;
+pub(crate) mod gb_camera;
 mod gb_pair;
 mod gba_link;
 mod gba_sensors;
@@ -26,6 +26,7 @@ pub(crate) mod gl;
 mod guest;
 mod gun;
 mod hack_browser;
+mod input_latency;
 mod input_profiles;
 mod input_profiles_pads;
 mod jag_saves;
@@ -45,6 +46,7 @@ mod lynx_link;
 mod mdplus;
 mod music;
 mod nav_sounds;
+mod patched_rom;
 mod pce_saves;
 mod performance;
 mod playback;
@@ -304,6 +306,7 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
         wanted.driver.clear();
         app.audio.configure(wanted);
     }
+    platform.set_clock(app.clock.clone());
     let waker: std::sync::Arc<dyn Fn() + Send + Sync> =
         std::sync::Arc::new(top_platform_sdl::repaint_waker(&sdl)?);
     app.library_data.repaint = Some(std::sync::Arc::clone(&waker));
@@ -394,6 +397,9 @@ impl shutdown::Shutdown for Desktop {
     fn settle_builds(&mut self, limit: Duration) -> bool {
         self.finish_shader_builds(limit)
     }
+    fn keep_builds(&mut self) {
+        self.keep_shader_builds();
+    }
     fn release_window(&mut self) {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
@@ -472,6 +478,10 @@ fn event_loop(
             editor.as_mut().map(music::EditorWindow::target),
         );
         drop(pump_span);
+        // The core latches as soon as this arrives, so it follows the pump
+        // that published the input of the last swap, and precedes every way
+        // out of the pass.
+        app.release_present();
         // Pump, including the runtime drain, precedes every skip, resize,
         // paused repaint and drawable frame. The core counts any wait for it.
         debug_assert_eq!(
@@ -637,7 +647,8 @@ fn event_loop(
         }
         // The synchronized swap already waited. Wait on SDL events instead of
         // sleeping blindly so OS input and newly posted frames wake at once.
-        if !synced || ticket.is_none() {
+        // A held acknowledgement goes out after the next pump, at once.
+        if !app.holds_present() && (!synced || ticket.is_none()) {
             let wait_instant = if painted { Instant::now() } else { now_instant };
             let max_wait = if drawable && !awaiting_field {
                 redraw_state.wait_cap(
@@ -733,9 +744,13 @@ struct Running {
     a7800_audio_panel: bool,
     jag_device_capture: Option<top_host_api::JagDeviceCapture>,
     jag_bus_timeline_capture: bool,
+    /// The command that stops the guest-fault detectors the open page started.
+    guest_faults_capture: Option<fn(bool) -> top_host_api::WorkspaceCommand>,
     event_feed: Option<events::Reader>,
     refresh: bool,
     display_rate: Option<Ratio>,
+    /// Input latency since the session log's last line about it.
+    input_latency: input_latency::Window,
     board: launch::BoardStatus,
     playback: playback::Buttons,
     last_port_two_device: Option<u32>,
@@ -846,6 +861,10 @@ struct Desktop<I = SdlInput> {
     frontend_sleep: Duration,
     recording_conversion: Duration,
     launch_id: u64,
+    /// Runs once a switch has queued its hold and before it waits for the
+    /// answer, so a test can order the core's work against that point.
+    #[cfg(test)]
+    after_hold_sent: Option<game_switch::AfterHoldSent>,
     presenter: Presenter<SdlBackend>,
     bridge: UiBridge,
     shell: Shell,
@@ -857,6 +876,9 @@ struct Desktop<I = SdlInput> {
     vdp_viewers: top_ui::vdp::Viewers,
     events: top_ui::events::Viewer,
     settings_window: SettingsWindow,
+    /// How often a pass built the settings pages.
+    #[cfg(test)]
+    settings_page_builds: std::cell::Cell<usize>,
     neogeo_manager: top_ui::neogeo_manager::ManagerWindow,
     neogeo_manager_note: Option<String>,
     controls_layout: input::Layout,
@@ -879,6 +901,8 @@ struct Desktop<I = SdlInput> {
     /// `VSync` is on in the Video page, but the presenter refused it, so
     /// the timer paces (UX-A9).
     vsync_refused: bool,
+    /// The last synchronized picture, acknowledged after the next pump.
+    held_present: Option<presentation::HeldPresent>,
     /// Whether the UI has made its first pass, which makes the font atlas.
     laid_out: bool,
     /// The `gl` presenter, which has the window while a preset is in effect.
@@ -898,6 +922,10 @@ struct Desktop<I = SdlInput> {
     folders: Folders,
     location_choice: (Sender<LocationChoice>, Receiver<LocationChoice>),
     pick_location: Option<DataFolder>,
+    /// The custom shader preset's file dialog: its answer, and whether to
+    /// open it.
+    shader_choice: (Sender<FileChoice>, Receiver<FileChoice>),
+    pick_shader: bool,
     /// A missing library file the player asked to locate: the picker opens
     /// on the next pass that has the window (UX-A5).
     locate_missing: Option<top_content::Source>,
@@ -910,6 +938,9 @@ struct Desktop<I = SdlInput> {
     continue_playing: recent_saves::ContinuePlaying,
     frame_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     loading: Option<loading::Load>,
+    /// The file last asked for as a whole, without naming a game inside it.
+    /// `switch` takes it; a caller that starts a game some other way clears it.
+    opened_whole: Option<PathBuf>,
     load_trace: crate::load_trace::Trace,
     picker_trace: Option<crate::load_trace::Trace>,
     picker_span: Option<crate::load_trace::Span>,
@@ -981,6 +1012,8 @@ struct Desktop<I = SdlInput> {
     /// The recording being chosen for Game → Open tape.
     tape_picker: Option<Receiver<FileChoice>>,
     recent_xband: HashMap<GameId, top_content::Source>,
+    /// The patched ROM being written for Tools → Export patched ROM.
+    patched_export: Option<patched_rom::Exported>,
     notice: Option<(String, f64)>,
     screenshot_file: Option<PathBuf>,
     vdp_exports: (Sender<VdpExportChoice>, Receiver<VdpExportChoice>),
@@ -1110,6 +1143,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             achievements,
             libretro: libretro::DesktopLibretro::default(),
             launch_id: 0,
+            #[cfg(test)]
+            after_hold_sent: None,
             performance: None,
             recording: None,
             last_present: None,
@@ -1132,6 +1167,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             vdp_viewers: top_ui::vdp::Viewers::default(),
             events: top_ui::events::Viewer::default(),
             settings_window: SettingsWindow::default(),
+            #[cfg(test)]
+            settings_page_builds: std::cell::Cell::new(0),
             neogeo_manager: top_ui::neogeo_manager::ManagerWindow::default(),
             neogeo_manager_note: None,
             soundtrack: soundtrack::Player::default(),
@@ -1150,6 +1187,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             shader: None,
             shader_off: None,
             vsync_refused: false,
+            held_present: None,
             laid_out: false,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             gl: None,
@@ -1166,12 +1204,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             locate_missing: None,
             relink_missing: None,
             location_choice: mpsc::channel(),
+            shader_choice: mpsc::channel(),
+            pick_shader: false,
             library: Scanner::default(),
             library_settings: None,
             library_data: library_data::LibraryData::default(),
             continue_playing: recent_saves::ContinuePlaying::default(),
             frame_wake: None,
             loading: None,
+            opened_whole: None,
             load_trace: crate::load_trace::Trace::default(),
             picker_trace: None,
             picker_span: None,
@@ -1209,6 +1250,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             xband_file_picker: None,
             tape_picker: None,
             recent_xband: HashMap::new(),
+            patched_export: None,
             notice: None,
             screenshot_file: None,
             vdp_exports: mpsc::channel(),
@@ -1453,6 +1495,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             changed = true;
         }
+        if let Ok(choice) = self.shader_choice.1.try_recv() {
+            match choice {
+                Ok(Some(path)) => self.set_shader_file(Some(path)),
+                Ok(None) => (),
+                Err(error) => self.report(error),
+            }
+            changed = true;
+        }
         if let Ok(choice) = self.folders_chosen.try_recv() {
             match choice {
                 Ok(folders) => self.add_folders(folders),
@@ -1526,6 +1576,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed |= self.poll_music_file();
         changed |= self.poll_libretro();
         changed |= self.poll_hacks();
+        changed |= self.poll_patched_export();
         changed |= self.poll_library_data();
         changed |= self.poll_library_details();
         changed |= self.poll_soundtrack();
@@ -1743,6 +1794,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 let _ = sender.send((location, choice));
             });
         }
+        if std::mem::take(&mut self.pick_shader) {
+            let sender = self.shader_choice.0.clone();
+            if let Err(error) = top_platform_sdl::choose_shader_preset(window, move |choice| {
+                let _ = sender.send(choice);
+            }) {
+                self.report(error);
+            }
+        }
         if let Some(missing) = self.locate_missing.take() {
             self.begin_game_picker();
             self.relink_missing = Some(missing);
@@ -1842,6 +1901,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::DiscTarget(id, target) => self.set_disc_target(id, target)?,
             ShellCommand::Disc(id, choice) => self.choose_disc(id, choice, window)?,
             ShellCommand::FindHacks(id) => self.find_hacks(id)?,
+            ShellCommand::ExportPatchedRom => self.export_patched_rom(window)?,
             ShellCommand::FindLibraryHack(id, index) => self.find_library_hack(id, index)?,
             ShellCommand::RevealLibraryGame(id) => self.reveal_library_game(id)?,
             ShellCommand::Launch(id) => self.launch(id),

@@ -207,6 +207,7 @@ impl Room {
                 renderer: "Test renderer".into(),
                 vsync: true,
                 vsync_note: None,
+                shader_file: None,
             },
         }
     }

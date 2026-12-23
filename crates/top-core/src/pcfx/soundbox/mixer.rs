@@ -26,7 +26,7 @@ const DC_FEEDBACK: i64 = 64768;
 const MAX_HELD: i32 = (32768 + 2 * 16384 + 16384) * 256;
 
 /// Integrator state: the `FXMX` chunk.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mixer {
     pub(super) index: u64,
     pub(super) at: u64,
@@ -34,6 +34,12 @@ pub struct Mixer {
     pub(super) held: [i32; 2],
     pub(super) previous_in: [i64; 2],
     pub(super) previous_out: [i64; 2],
+}
+
+impl Default for Mixer {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
 }
 
 top_state::pod_struct!(Mixer {
@@ -46,6 +52,20 @@ top_state::pod_struct!(Mixer {
 });
 
 impl Mixer {
+    /// The integrator is our output stage, not a console part. ADR-0037
+    /// section 7 fixes these values.
+    const POWER_ON: Self = Self {
+        // Pair 0 starts at grid tick 0 with nothing integrated.
+        index: 0,
+        at: 0,
+        area: [0; 2],
+        // Silence until the board publishes the first level.
+        held: [0; 2],
+        // DC block history starts at zero.
+        previous_in: [0; 2],
+        previous_out: [0; 2],
+    };
+
     /// Index of the next pair to be published.
     #[must_use]
     pub const fn index(&self) -> u64 {

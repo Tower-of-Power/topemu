@@ -88,7 +88,8 @@ impl MarsPicture {
         }
         self.width = u32::try_from(width).expect("native raster width");
         self.height = u32::try_from(height).expect("native raster height");
-        self.aspect = presented.aspect;
+        // The active picture alone, whatever part `presented` shows.
+        self.aspect = Some(layout.aspect);
         self.info = Some(*info);
         true
     }
@@ -148,6 +149,18 @@ impl MarsPicture {
                 .flat_map(|p| u32::from_be_bytes([0, p[0], p[1], p[2]]).to_ne_bytes()),
         );
     }
+
+    /// Show a stored picture without padding between its rows.
+    pub(crate) fn restore_frame(&mut self, info: &top_host_api::FieldInfo, frame: &FrameRef<'_>) {
+        self.composite_grid = None;
+        self.info = Some(*info);
+        self.width = frame.width;
+        self.height = frame.height;
+        self.aspect = Some(frame.aspect);
+        self.pixels.clear();
+        self.pixels.extend_from_slice(frame.pixels);
+    }
+
     pub(crate) fn frame<'a>(&'a self, info: &'a top_host_api::FieldInfo) -> FrameRef<'a> {
         FrameRef {
             pixels: &self.pixels,
@@ -256,7 +269,7 @@ impl MarsPicture {
                 }
             }
         }
-        let mut aspect = surface.aspect;
+        let mut aspect = surface.aspect();
         aspect.numerator *= panes as u64;
         self.info = Some(*info);
         self.width = u32::try_from(stride).expect("one raster with at most three panes");

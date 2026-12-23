@@ -4,7 +4,7 @@
 //! here that the document does not describe fails
 //! `tools/tests/test_state_file_format.py`.
 //! At construction, allocate scalar scratch, a directory and a buffer with
-//! [`size_bound`]. Pass the same ordered config fields, manifest and power-on
+//! [`buffer_requirements`]. Pass the same ordered config fields, manifest and power-on
 //! identity to both ends. The fingerprint supplied to `Synced::new` must
 //! cover those values, including every writable block's base image.
 //! Save at a confirmed frame cut, after the provisional scheduler pass.
@@ -299,6 +299,32 @@ fn check_identity(
         return Err(Error::Malformed);
     }
     Ok(cut)
+}
+
+/// Check a File's framing, checksums and identity without importing it.
+///
+/// # Errors
+/// Returns the same framing and identity errors as a File decode.
+pub fn validate_identity(
+    input: &[u8],
+    id: &Identity<'_>,
+    fingerprint: [u8; 16],
+    directory: &mut Directory,
+) -> Result<(), Error> {
+    let (epoch, schema, chunks) = header(input, id.release)?;
+    format::directory(input, chunks, &mut directory.0)?;
+    let mut reader = Reader {
+        input,
+        entries: &mut directory.0,
+        compatibility: Compatibility::Exact,
+    };
+    check_identity(
+        id,
+        (epoch, schema),
+        fingerprint,
+        reader.fixed(IDENTITY, xxh64(0, ID_FORMAT))?,
+    )?;
+    Ok(())
 }
 
 /// Per-chip format. A migration decodes its immediate predecessor with
@@ -840,19 +866,9 @@ impl Visitor for Bound {
     }
     fn migrated(&mut self) {}
 }
-/// Maximum frontend buffer for both File and Positional forms, fixed by the
-/// identity and schema even when every page or patch cell changes.
-/// # Errors
-/// Rejects a layout exceeding the addressable buffer size.
-pub fn size_bound<S: FileMachine>(
-    machine: &Synced<S>,
-    id: &Identity<'_>,
-    scratch: &mut Scratch<S>,
-) -> Result<usize, Error> {
-    Ok(buffer_requirements(machine, id, scratch)?.0)
-}
-
-/// Maximum byte buffer and directory entries for every core chunk. A host
+/// Maximum byte buffer and directory entries for every core chunk. The buffer
+/// holds both the File and Positional forms, and its size is fixed by the
+/// identity and schema even when every page or patch cell changes. A host
 /// accepting session extensions may reserve additional directory entries.
 /// # Errors
 /// Rejects a layout exceeding the addressable buffer size.

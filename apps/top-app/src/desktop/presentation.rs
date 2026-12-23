@@ -1,16 +1,28 @@
 // SPDX-License-Identifier: MPL-2.0
-use std::{io, time::Duration};
-use top_gfx::{GfxBackend, Loss, Rect, Vsync};
+use std::{io, path::PathBuf, time::Duration};
+use top_gfx::{GfxBackend, Loss, PresentFeedback, Rect, Vsync};
 use top_host_api::Ratio;
 use top_i18n::t;
 use top_platform_sdl::{Window, display_refresh, recover_renderer};
 use top_runtime::{PacingMode, input, vsync_interval};
-use top_ui::UiFrame;
+use top_ui::{UiFrame, game_list::GameId};
 
 use super::Desktop;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::gl;
 use crate::{presenter::DrawError, shading};
+
+/// A presented picture whose core has not been told yet.
+///
+/// The core latches the next field as soon as it gets the acknowledgement,
+/// and a synchronized swap can block for most of a field. Input that arrives
+/// during the swap waits in SDL's queue, so the event loop pumps it first and
+/// acknowledges after ([`Desktop::release_present`]).
+pub(super) struct HeldPresent {
+    game: GameId,
+    ticket: u64,
+    feedback: PresentFeedback,
+}
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     fn reset_viewer_textures(&mut self) {
@@ -87,7 +99,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 return;
             }
         }
-        if want == self.gl.as_ref().map(|screen| screen.preset) {
+        let stale = self.gl.as_ref().is_some_and(|screen| screen.stale);
+        if !stale && want == self.gl.as_ref().map(|screen| screen.preset) {
             return;
         }
         let retire = self.load_trace.step("gpu_previous_presenter_retire");
@@ -97,8 +110,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.restore_sdl(window);
         }
         let Some(name) = want else { return };
+        let file = self.config.settings.shader_file.clone();
+        if name == shading::CUSTOM && file.is_none() {
+            self.turn_off(name, t!("settings-video-shader-file-missing"));
+            return;
+        }
         let (width, height) = window.size_in_pixels();
-        match gl::compile_traced(window, name, [width, height], self.load_trace.clone()) {
+        match gl::compile_traced(
+            window,
+            name,
+            file,
+            [width, height],
+            self.load_trace.clone(),
+        ) {
             Ok(compile) => {
                 self.presenter.defer_load_finish = true;
                 self.builds.start(compile);
@@ -192,6 +216,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    /// Quit found the shader builds unsettled: never drop them.
+    pub(super) fn keep_shader_builds(&mut self) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.builds.keep_until_exit();
+    }
+
     pub(super) const fn gl_active(&self) -> bool {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         return self.gl.is_some();
@@ -245,10 +275,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         rect: Option<Rect>,
         frame: UiFrame,
         ticket: Option<u64>,
-    ) -> io::Result<bool> {
+    ) -> bool {
         let field = self.field_period();
         let Some(screen) = &mut self.gl else {
-            return Ok(false);
+            return false;
         };
         let source = self
             .presenter
@@ -282,11 +312,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 if let Some(notice) = notice {
                     self.report(notice);
                 }
-                if let Some((game, ticket)) = self.game.as_ref().zip(ticket) {
-                    game.core.runtime.presented(ticket, feedback)?;
-                }
-                self.record_presented();
-                Ok(false)
+                self.hold_present(ticket, feedback);
+                self.record_presented(feedback.submitted_ns);
+                false
             }
             gl::Drawn::Stop(message) => {
                 // Plain from here on, until it is chosen again or turned
@@ -295,7 +323,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.gl = None;
                 self.restore_sdl(window);
                 self.turn_off(preset, message);
-                Ok(true)
+                true
             }
         }
     }
@@ -310,7 +338,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     ) -> io::Result<bool> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self.gl.is_some() {
-            return self.draw_gl(window, size, rect, frame, ticket);
+            return Ok(self.draw_gl(window, size, rect, frame, ticket));
         }
         self.presenter.timing_enabled = self.performance.is_some() || self.recording.is_some();
         match self
@@ -318,10 +346,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .draw(size, rect, frame, vsync, Some(&self.clock), None)
         {
             Ok(feedback) => {
-                if let Some((game, ticket)) = self.game.as_ref().zip(ticket) {
-                    game.core.runtime.presented(ticket, feedback)?;
-                }
-                self.record_presented();
+                self.hold_present(ticket, feedback);
+                self.record_presented(feedback.submitted_ns);
                 Ok(false)
             }
             Err(DrawError::Surface(error)) => {
@@ -345,6 +371,43 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Ok(true)
             }
             Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Keep the acknowledgement of a picture that reached the window until
+    /// the next event pump. A picture without a ticket is not waited for.
+    pub(super) fn hold_present(&mut self, ticket: Option<u64>, feedback: PresentFeedback) {
+        if let Some((game, ticket)) = self.game.as_ref().zip(ticket) {
+            self.held_present = Some(HeldPresent {
+                game: game.id,
+                ticket,
+                feedback,
+            });
+        }
+    }
+
+    /// The core waits for [`Self::release_present`], so the event loop must
+    /// not sleep.
+    pub(super) const fn holds_present(&self) -> bool {
+        self.held_present.is_some()
+    }
+
+    /// Acknowledge the last picture, now that the controls pumped since its
+    /// swap are published. The event loop calls this once per pass, right
+    /// after its pump and before anything can skip the rest of the pass.
+    ///
+    /// The acknowledgement is dropped with the game it belongs to. One that
+    /// the core no longer waits for (pause, load, a pacing change) is ignored
+    /// there by its ticket.
+    pub(super) fn release_present(&mut self) {
+        let Some(held) = self.held_present.take() else {
+            return;
+        };
+        if let Some(game) = self.game.as_ref().filter(|game| game.id == held.game) {
+            // This fails only when the core thread has ended, for example on
+            // a damaged state load sent after the swap. It waits for nothing
+            // then, and its own event reports it.
+            let _ = game.core.runtime.presented(held.ticket, held.feedback);
         }
     }
 
@@ -398,9 +461,50 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    /// The Video page's read-only facts: the presenter in use and `VSync`.
+    /// Choose or clear the file of the custom preset: saved, and drawn at
+    /// once when the preset is in effect. Choosing the same file again reads
+    /// it again.
+    pub(super) fn set_shader_file(&mut self, file: Option<PathBuf>) {
+        self.config.settings.shader_file = file;
+        self.save_config();
+        if matches!(self.shader_off, Some((shading::CUSTOM, _))) {
+            self.shader_off = None;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            if self.builds.current() == Some(shading::CUSTOM) {
+                self.builds.supersede();
+                self.clear_compile_notice();
+            }
+            if let Some(screen) = &mut self.gl {
+                screen.stale |= screen.preset == shading::CUSTOM;
+            }
+        }
+    }
+
+    /// Why the custom preset is not drawn, while it is the one in effect.
+    fn shader_file_error(&self) -> Option<String> {
+        if let Some((shading::CUSTOM, reason)) = &self.shader_off {
+            return Some(reason.clone());
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(screen) = &self.gl
+            && screen.preset == shading::CUSTOM
+        {
+            return screen.build_failure().map(str::to_owned);
+        }
+        None
+    }
+
+    /// The Video page's facts: the presenter in use, `VSync`, and the custom
+    /// shader preset.
     pub(super) fn video_page(&self) -> top_ui::settings::VideoPage {
-        let shader_off = self.shader_off.as_ref().map(|(preset, _)| *preset);
+        // The custom preset has its own error line on this page.
+        let shader_off = self
+            .shader_off
+            .as_ref()
+            .map(|(preset, _)| *preset)
+            .filter(|preset| *preset != shading::CUSTOM);
         top_ui::settings::VideoPage {
             renderer: renderer_label(
                 self.gl_active(),
@@ -413,6 +517,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.gl_active() || self.compare.is_some(),
                 self.vsync_refused,
             ),
+            shader_file: Some(top_ui::settings::ShaderFilePage {
+                path: self
+                    .config
+                    .settings
+                    .shader_file
+                    .as_ref()
+                    .map(|path| path.display().to_string()),
+                error: self.shader_file_error(),
+            }),
         }
     }
 

@@ -18,21 +18,19 @@ pub(super) struct Interrupt {
     level1: u16,
 }
 
-impl Default for Interrupt {
-    fn default() -> Self {
-        Self {
-            mask: 0xffff,
-            level0: 0,
-            level1: 0,
-        }
-    }
-}
-
 impl Interrupt {
+    /// Reset masks every source and clears both level registers (board note 21).
+    /// The manual gives nonzero levels (U-1714).
+    pub const RESET: Self = Self {
+        mask: 0xffff,
+        level0: 0,
+        level1: 0,
+    };
+
     pub fn fxga() -> Self {
         Self {
             level0: 7,
-            ..Self::default()
+            ..Self::RESET
         }
     }
 

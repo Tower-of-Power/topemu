@@ -22,6 +22,8 @@ use crate::{
     diagnostics::{Buttons, Capture, Entry, FieldAccount, FieldParts},
     io_worker::{self, SaveWorker},
     pacing::{CadenceWindow, Pacer, SpeedMeter, VSYNC_SPEED_LIMIT, VsyncPacer, cadence_locks},
+    performance::latency::{FieldInput, InputTrace},
+    performance::recording::{Field as FieldRow, Row},
     rewind_worker::RewindWorker,
     video::FrameSender,
 };
@@ -496,12 +498,14 @@ fn setup<S: RuntimeSession + 'static>(
         performance: None,
         diagnostics: None,
         account: FieldAccount::default(),
+        counted: crate::RewindActivity::default(),
         recording: None,
         io: endpoints,
         fixed: session.fixed_vsync_field(),
         session: Box::new(session),
         saves,
         pce_save_dir: None,
+        cheats: None,
         rewind,
         status: Status {
             video_accuracy_label,
@@ -521,6 +525,7 @@ fn setup<S: RuntimeSession + 'static>(
         ticket: 0,
         field_period,
         field_start: (Duration::ZERO, cut.edge),
+        input_trace: InputTrace::default(),
         anchored: Duration::ZERO,
         speed: SpeedMeter::default(),
         audio,
@@ -553,16 +558,25 @@ fn field_period(rate: top_host_api::Ratio) -> Duration {
     )
 }
 
+/// The cheats the host last switched on, kept to send again after a load.
+enum Cheats {
+    Patches(top_cheats::Patches),
+    Gba(Box<top_cheats::gba::Program>),
+}
+
 struct Driver<'a> {
     recording: Option<crate::performance::recording::Sink>,
     performance: Option<crate::performance::Live>,
     diagnostics: Option<Box<Capture>>,
     account: FieldAccount,
+    /// The rewind counts when the present field started.
+    counted: crate::RewindActivity,
     clock: &'a dyn Clock,
     io: Endpoints,
     session: Box<dyn RuntimeSession>,
     saves: Vec<SaveRam>,
     pce_save_dir: Option<PathBuf>,
+    cheats: Option<Cheats>,
     rewind: Option<RewindWorker>,
     status: Status,
     pacer: Pacer,
@@ -577,6 +591,8 @@ struct Driver<'a> {
     field_period: Duration,
     /// Host time and emulated edge at which the latest field started.
     field_start: (Duration, u64),
+    /// Host-only: which field latched the newest control change first.
+    input_trace: InputTrace,
     anchored: Duration,
     speed: SpeedMeter,
     audio: Audio,
@@ -630,6 +646,7 @@ impl Driver<'_> {
                     now,
                     speed,
                     self.audio.status(),
+                    (self.status.rewind_activity, self.io.video.activity()),
                 );
             }
             let retry = self.poll_save(now)?;
@@ -841,9 +858,8 @@ impl Driver<'_> {
                     let _ = reply.send(self.session.hosted_snapshot());
                 }
                 Ok(Message::Inspect(read)) => {
-                    let core = self.session.core();
-                    let integrity = core.integrity();
-                    read(core.probe().map(|probe| &*probe), integrity);
+                    let inspected = crate::Inspected::of(&mut *self.session);
+                    read(self.session.core().probe().map(|probe| &*probe), inspected);
                 }
                 Ok(Message::Mld(operation)) => {
                     operation(self.session.mld());
@@ -928,7 +944,47 @@ impl Driver<'_> {
 
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> Reply {
         self.set_rewinding(false);
-        Reply::Cheats(self.session.set_cheats(patches))
+        let support = self.session.set_cheats(patches.clone());
+        if support != top_cheats::Support::NONE {
+            self.cheats = Some(Cheats::Patches(patches));
+        }
+        Reply::Cheats(support)
+    }
+
+    fn set_gba_cheats(
+        &mut self,
+        program: Box<top_cheats::gba::Program>,
+    ) -> Result<(), CommandError> {
+        self.set_rewinding(false);
+        self.session
+            .set_gba_cheats(&program)
+            .map_err(CommandError::Debug)?;
+        self.cheats = Some(Cheats::Gba(program));
+        Ok(())
+    }
+
+    /// Put the host's cheats back over a restored state. They are session
+    /// input: the state does not choose them, even where its bytes carry a
+    /// set, as on the GBA.
+    ///
+    /// Every other session holds its patches outside the state, so a rewind
+    /// step cannot change them. Those are not sent again on one: installing a
+    /// set clears the rewind history of the XEGS and the Game Boy.
+    fn resend_cheats(&mut self, reason: Discontinuity) {
+        match &self.cheats {
+            Some(Cheats::Gba(program)) => {
+                // The same cartridge took this list before.
+                if let Err(error) = self.session.set_gba_cheats(program) {
+                    crate::diagnostic_log(&format!("cheats after a load: {error:?}"));
+                }
+            }
+            Some(Cheats::Patches(patches)) if reason != Discontinuity::Rewind => {
+                self.session.set_cheats(patches.clone());
+            }
+            // On a rewind step: the set did not change, and sending it again
+            // would end the rewind it is part of on the sessions named above.
+            Some(Cheats::Patches(_)) | None => {}
+        }
     }
 
     fn swipe_gba_cards(
@@ -1095,13 +1151,12 @@ impl Driver<'_> {
                     self.session.native_capture().map(|f| Box::new(f.into())),
                 ));
             }
-            Command::SetCheats(patches) => return Ok(self.set_cheats(patches)),
-            Command::SetGbaCheats(program) => {
-                self.set_rewinding(false);
-                self.session
-                    .set_gba_cheats(&program)
-                    .map_err(CommandError::Debug)?;
+            Command::SetCheats(patches) => {
+                let reply = self.set_cheats(patches);
+                self.reopen_rewind();
+                return Ok(reply);
             }
+            Command::SetGbaCheats(program) => self.set_gba_cheats(program)?,
             Command::SwipeGbaCards(cards) => self.swipe_gba_cards(&cards)?,
             Command::Palette(edit) => self.palette(edit)?,
             Command::CapturePalettePixels(enable) => self.capture_palette_pixels(enable)?,
@@ -1184,6 +1239,7 @@ impl Driver<'_> {
                 self.status.rewinding = false;
                 self.loaded(Discontinuity::Load);
                 self.capture_rewind();
+                self.reopen_rewind();
             }
             Command::UndoLoad => {
                 if self.integrity_active() {
@@ -1194,6 +1250,7 @@ impl Driver<'_> {
                 self.status.rewinding = false;
                 self.loaded(Discontinuity::Load);
                 self.capture_rewind();
+                self.reopen_rewind();
             }
             Command::Rewind { fields } => {
                 if self.integrity_active() {
@@ -1220,7 +1277,10 @@ impl Driver<'_> {
                 if self.status.rewinding || (action.requires_pause() && !self.status.paused) {
                     return Err(CommandError::MustBePaused);
                 }
-                action.apply(self.probe()?).map_err(CommandError::Debug)?;
+                let applied = action.apply(self.probe()?);
+                // Also after an error: part of the edit may have been made.
+                self.reopen_rewind();
+                applied.map_err(CommandError::Debug)?;
             }
             Command::TrackLastWriter(enabled) => self
                 .probe()?
@@ -1336,6 +1396,9 @@ impl Driver<'_> {
         let Some(poll) = poll else {
             return;
         };
+        if poll.dirty {
+            self.reopen_rewind();
+        }
         let mut changed = poll.dirty;
         match poll.event {
             crate::gdb::live::LiveEvent::None => {}
@@ -1454,6 +1517,7 @@ impl Driver<'_> {
                 self.session.active_lines(),
                 ticket,
             );
+            self.status.pictures = self.io.video.activity();
         }
         if let Some(capture) = &mut self.diagnostics {
             if reset || port_change {
@@ -1600,11 +1664,12 @@ impl Driver<'_> {
                 .video
                 .post(Picture::Frame(FramePacket::Blank), None, None);
         }
-        self.timeline_changed();
+        self.timeline_changed(reason);
         self.anchor(reason);
     }
 
-    fn timeline_changed(&mut self) {
+    fn timeline_changed(&mut self, reason: Discontinuity) {
+        self.resend_cheats(reason);
         self.stepping = None;
         if let Some(gdb) = &mut self.live_gdb {
             gdb.on_step_cancelled();
@@ -1694,6 +1759,7 @@ impl Driver<'_> {
             .with_multiplier(multiplier.unwrap_or(1));
         self.vsync = VsyncPacer::default();
         self.anchored = now;
+        self.input_trace.reset(now);
         self.account.reset();
         let old_rate = self.status.content_rate;
         if self.update_av_config() || reason != Discontinuity::PacingChanged {
@@ -1779,6 +1845,13 @@ impl Driver<'_> {
         let disc = top_content::disc_read_time();
         self.field_start = (self.clock.now(), self.session.cut().edge);
         self.latch_input();
+        let input = self
+            .io
+            .input
+            .as_ref()
+            .filter(|_| !single)
+            .and_then(crate::input::Input::stamp)
+            .map(|stamp| self.input_trace.latch(self.field_start.0, stamp));
         let (outcome, packet) = if self.performance.is_some() {
             self.measured_frame()
         } else {
@@ -1816,6 +1889,11 @@ impl Driver<'_> {
             });
         match packet {
             Delivery::Packet(packet) => {
+                let measuring = self.recording.is_some() || self.diagnostics.is_some();
+                self.io.video.input = input.map(|input| FieldInput {
+                    posted: measuring.then(|| self.clock.now()),
+                    ..input
+                });
                 self.io
                     .video
                     .post(packet, self.session.active_lines(), ticket);
@@ -1843,6 +1921,7 @@ impl Driver<'_> {
         self.status.cut = self.session.cut();
         self.status.dropped_frames = self.io.video.dropped();
         self.status.duplicated_frames = self.io.video.duplicated;
+        self.status.pictures = self.io.video.activity();
         if self.report_core_shutdown() {
             return;
         }
@@ -1895,6 +1974,9 @@ impl Driver<'_> {
     /// Close the account of the previous field and open this one's. Plain
     /// Play, with neither a log nor the performance panel, keeps none.
     fn account_field(&mut self, single: bool) {
+        let rewind = self.status.rewind_activity;
+        let captured = rewind.captured_since(&self.counted);
+        self.counted = rewind;
         if single || (self.diagnostics.is_none() && self.performance.is_none()) {
             self.account.reset();
             return;
@@ -1902,6 +1984,15 @@ impl Driver<'_> {
         let closed = self.account.open(self.clock.now());
         if let (Some(capture), Some(parts)) = (&self.diagnostics, closed) {
             capture.note(&*self.session, self.field, Entry::Field(parts));
+        }
+        if let (Some(sink), Some(parts)) = (&self.recording, closed) {
+            sink.push(Row::Field(FieldRow::new(
+                self.clock.now(),
+                self.field,
+                &parts,
+                captured,
+                &self.status,
+            )));
         }
         if let Some(live) = &mut self.performance {
             live.closed = closed;
@@ -2054,9 +2145,7 @@ impl Driver<'_> {
         let Some(native) = self.session.rewind_session() else {
             return;
         };
-        if let Some(result) = worker.poll() {
-            native.accept_rewind(result);
-        }
+        worker.store(native);
         let capture = native.capture_rewind();
         match capture {
             Ok(Some(capture)) => worker.offer(capture),
@@ -2090,8 +2179,27 @@ impl Driver<'_> {
             self.capture_rewind();
         } else {
             native.disable_rewind();
+            if let Some(worker) = &mut self.rewind {
+                worker.reset_activity();
+            }
             self.set_rewinding(false);
             self.rewind_status();
+        }
+    }
+
+    /// Configure rewind again after a call that may have cleared it. Some
+    /// sessions drop the whole history there, not only its fields, and then
+    /// capture nothing until they are configured again.
+    ///
+    /// A history that still holds a field is left alone, because
+    /// configuring replaces it on some sessions.
+    fn reopen_rewind(&mut self) {
+        let empty = self
+            .session
+            .rewind_session()
+            .is_some_and(|native| native.rewind_storage().0 == 0);
+        if empty && self.io.playback.rewind_enabled {
+            self.configure_rewind();
         }
     }
 
@@ -2101,6 +2209,15 @@ impl Driver<'_> {
             let (cuts, bytes, limited) = native.rewind_storage();
             self.status.rewind_storage = (cuts, bytes);
             self.status.rewind_memory_limited = limited;
+            self.status.rewind_activity = crate::RewindActivity {
+                cuts,
+                bytes,
+                ..self
+                    .rewind
+                    .as_ref()
+                    .map(RewindWorker::activity)
+                    .unwrap_or_default()
+            };
         }
     }
 
@@ -2148,11 +2265,12 @@ impl Driver<'_> {
         } else {
             self.io.video.discard_pending();
         }
-        self.timeline_changed();
+        self.timeline_changed(Discontinuity::Rewind);
         self.status.cut = self.session.cut();
         self.refresh_av();
         self.status.dropped_frames = self.io.video.dropped();
         self.status.duplicated_frames = self.io.video.duplicated;
+        self.status.pictures = self.io.video.activity();
         self.rewind_status();
         Ok(())
     }
@@ -2850,7 +2968,7 @@ mod tests {
         );
     }
 
-    fn positional_bytes(core: &mut dyn CoreSession) -> Vec<u8> {
+    pub(super) fn positional_bytes(core: &mut dyn CoreSession) -> Vec<u8> {
         use top_host_api::{StateContext, StateError, StateSink};
 
         #[derive(Default)]
@@ -3578,4 +3696,10 @@ mod tests {
 #[cfg(test)]
 mod achievement_tests;
 #[cfg(test)]
+mod cheat_tests;
+#[cfg(test)]
+mod history_bench;
+#[cfg(test)]
 mod pause_tests;
+#[cfg(test)]
+mod rewind_tests;

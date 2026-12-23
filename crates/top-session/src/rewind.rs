@@ -24,6 +24,42 @@ struct Tag {
     cut: Time,
 }
 
+/// What a rewind history has stored and dropped since it was last configured.
+/// Reconfiguring a session can start a new history, which counts from zero.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RewindCounters {
+    /// Cuts stored as a full image, and those bytes before compression.
+    pub full: u64,
+    pub full_bytes: u64,
+    /// Cuts stored as the difference from the cut before, likewise.
+    pub deltas: u64,
+    pub delta_bytes: u64,
+    /// Oldest cuts dropped for age or space, and the bytes that freed. Cuts
+    /// dropped by going back or by clearing the history are not included.
+    pub evicted: u64,
+    pub evicted_bytes: u64,
+    /// Bytes the pictures of the retained cuts take now, within the byte
+    /// limit. Zero for a machine that draws its picture from its state.
+    pub picture_bytes: usize,
+}
+
+impl RewindCounters {
+    pub(crate) const fn captured(&mut self, full: bool, bytes: usize) {
+        if full {
+            self.full += 1;
+            self.full_bytes += bytes as u64;
+        } else {
+            self.deltas += 1;
+            self.delta_bytes += bytes as u64;
+        }
+    }
+
+    pub(crate) const fn evicted(&mut self, bytes: usize) {
+        self.evicted += 1;
+        self.evicted_bytes += bytes as u64;
+    }
+}
+
 /// Owned capture bytes. The embedder can move these to a worker while the
 /// session keeps using its raw copy through a shared allocation.
 pub struct RewindCapture {
@@ -31,6 +67,7 @@ pub struct RewindCapture {
     raw: Arc<Box<[u8]>>,
     /// Picture of a hosted machine, packed by the same job.
     picture: Option<Arc<HostedRewindPicture>>,
+    counters: RewindCounters,
 }
 
 impl RewindCapture {
@@ -39,12 +76,20 @@ impl RewindCapture {
         cut: Time,
         raw: Arc<Box<[u8]>>,
         picture: Option<Arc<HostedRewindPicture>>,
+        counters: RewindCounters,
     ) -> Self {
         Self {
             tag: Tag { branch, cut },
             raw,
             picture,
+            counters,
         }
+    }
+
+    /// The history's counters just after this capture.
+    #[must_use]
+    pub const fn counters(&self) -> RewindCounters {
+        self.counters
     }
 
     #[must_use]
@@ -113,14 +158,29 @@ struct Entry<P> {
 
 impl<P: RewindPicture> Entry<P> {
     fn len(&self) -> usize {
-        core::mem::size_of::<Self>()
-            + self.payload.len()
-            + self.picture.as_ref().map_or(0, |p| p.retained_bytes())
+        core::mem::size_of::<Self>() + self.payload.len() + self.picture_len()
+    }
+
+    fn picture_len(&self) -> usize {
+        self.picture.as_ref().map_or(0, |p| p.retained_bytes())
     }
 }
 
 pub(crate) trait RewindPicture {
     fn retained_bytes(&self) -> usize;
+
+    /// Raw pixels that the worker packs in the same job as the state.
+    fn unpacked(&self) -> Option<Arc<HostedRewindPicture>> {
+        None
+    }
+
+    /// This picture with the worker's packed pixels in place of its raw ones.
+    fn with_packed(&self, _packed: PackedPicture) -> Option<Self>
+    where
+        Self: Sized,
+    {
+        None
+    }
 }
 impl RewindPicture for crate::SealedField {
     fn retained_bytes(&self) -> usize {
@@ -138,6 +198,7 @@ pub(crate) struct Ring<P = crate::SealedField> {
     field_limit: usize,
     hidden: usize,
     memory_limited: bool,
+    counters: RewindCounters,
 }
 
 impl<P: RewindPicture> Ring<P> {
@@ -152,6 +213,7 @@ impl<P: RewindPicture> Ring<P> {
             field_limit,
             hidden: 0,
             memory_limited: false,
+            counters: RewindCounters::default(),
         }
     }
 
@@ -170,6 +232,7 @@ impl<P: RewindPicture> Ring<P> {
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
         self.bytes = 0;
+        self.counters.picture_bytes = 0;
         self.hidden = 0;
         self.memory_limited = false;
         self.fork();
@@ -195,11 +258,22 @@ impl<P: RewindPicture> Ring<P> {
 
     fn evict_group(&mut self) {
         while let Some(entry) = self.entries.pop_front() {
-            self.bytes -= entry.len();
+            let len = entry.len();
+            self.bytes -= len;
+            self.counters.picture_bytes -= entry.picture_len();
+            self.counters.evicted(len);
             self.hidden = self.hidden.saturating_sub(1);
             if self.entries.front().is_none_or(|next| next.distance == 0) {
                 break;
             }
+        }
+    }
+
+    /// Drop the cuts newer than `target`, which becomes the newest.
+    fn drop_newer(&mut self, target: usize) {
+        for entry in self.entries.drain(target + 1..) {
+            self.bytes -= entry.len();
+            self.counters.picture_bytes -= entry.picture_len();
         }
     }
 
@@ -237,8 +311,8 @@ impl<P: RewindPicture> Ring<P> {
         (index, len): (u64, usize),
         picture: Option<Arc<P>>,
     ) -> Result<Option<RewindCapture>, StateError> {
-        let overhead =
-            core::mem::size_of::<Entry<P>>() + picture.as_ref().map_or(0, |p| p.retained_bytes());
+        let picture_bytes = picture.as_ref().map_or(0, |p| p.retained_bytes());
+        let overhead = core::mem::size_of::<Entry<P>>() + picture_bytes;
         if len + overhead > self.byte_limit {
             self.clear();
             self.memory_limited = true;
@@ -276,7 +350,10 @@ impl<P: RewindPicture> Ring<P> {
             (bytes, mark)
         };
         let raw = Arc::new(bytes);
+        let unpacked = picture.as_ref().and_then(|picture| picture.unpacked());
         self.bytes += raw.len() + overhead;
+        self.counters.picture_bytes += picture_bytes;
+        self.counters.captured(distance == 0, raw.len());
         self.entries.push_back(Entry {
             cut: system.cut(),
             index,
@@ -293,31 +370,42 @@ impl<P: RewindPicture> Ring<P> {
                 cut: system.cut(),
             },
             raw,
-            picture: None,
+            picture: unpacked,
+            counters: self.counters,
         }))
     }
 
+    /// Replace a raw payload and a raw picture with the worker's packed ones.
+    /// Returns whether either was replaced.
     pub(crate) fn accept(&mut self, result: RewindResult) -> bool {
-        if !Arc::ptr_eq(&result.tag.branch, &self.branch) {
+        let Some((cut, payload, picture)) = result.into_parts_for(&self.branch) else {
             return false;
+        };
+        let Some(entry) = self.entries.iter_mut().rev().find(|e| e.cut == cut) else {
+            return false;
+        };
+        let before = entry.len();
+        let picture_before = entry.picture_len();
+        let mut replaced = false;
+        if let Some(packed) = payload
+            && let Payload::Raw(raw) = &entry.payload
+        {
+            entry.payload = Payload::Packed(packed, raw.len());
+            replaced = true;
         }
-        let Some(packed) = result.packed else {
-            return false;
-        };
-        let Some(entry) = self
-            .entries
-            .iter_mut()
-            .rev()
-            .find(|e| e.cut == result.tag.cut)
-        else {
-            return false;
-        };
-        let Payload::Raw(raw) = &entry.payload else {
-            return false;
-        };
-        self.bytes -= raw.len() - packed.len();
-        entry.payload = Payload::Packed(packed, raw.len());
-        true
+        if let Some(packed) = picture
+            && let Some(small) = entry
+                .picture
+                .as_ref()
+                .and_then(|picture| picture.with_packed(packed))
+        {
+            entry.picture = Some(Arc::new(small));
+            replaced = true;
+        }
+        // Both parts are only ever replaced by smaller ones.
+        self.bytes -= before - entry.len();
+        self.counters.picture_bytes -= picture_before - entry.picture_len();
+        replaced
     }
 
     pub(crate) fn latest_capture(&self) -> Option<RewindCapture> {
@@ -332,6 +420,7 @@ impl<P: RewindPicture> Ring<P> {
             },
             raw: Arc::clone(raw),
             picture: None,
+            counters: self.counters,
         })
     }
 
@@ -357,9 +446,7 @@ impl<P: RewindPicture> Ring<P> {
         load(&self.restore(target)?)?;
         let entry = &self.entries[target];
         let restored = (entry.index, entry.picture.clone());
-        for entry in self.entries.drain(target + 1..) {
-            self.bytes -= entry.len();
-        }
+        self.drop_newer(target);
         self.fork();
         Ok(restored)
     }
@@ -533,9 +620,7 @@ impl NativeSession<Md> {
             .map_err(positional_error)?;
         self.next_index = ring.entries[target].index;
         let picture = ring.entries[target].picture.clone();
-        for entry in ring.entries.drain(target + 1..) {
-            ring.bytes -= entry.len();
-        }
+        ring.drop_newer(target);
         ring.fork();
         states.undo = None;
         self.integrity_gate.invalidate_cold_boot();
@@ -578,9 +663,10 @@ impl crate::NgcdSession {
 
     #[must_use]
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
-        self.states.rewind.as_ref().map_or((0, 0, false), |ring| {
-            (ring.payload_bytes(), ring.byte_limit, ring.memory_limited)
-        })
+        self.states
+            .rewind
+            .as_ref()
+            .map_or((0, 0, false), Ring::usage)
     }
 
     /// # Errors
@@ -642,9 +728,7 @@ impl crate::NgcdSession {
         self.system
             .load_ngcd_positional(&image, &mut self.states.scratch)
             .map_err(positional_error)?;
-        for entry in ring.entries.drain(target + 1..) {
-            ring.bytes -= entry.len();
-        }
+        ring.drop_newer(target);
         ring.fork();
         self.cold_boot_invalidated = true;
         self.restored_timeline();
@@ -682,12 +766,14 @@ impl crate::NeoGeoSession {
         }
     }
 
-    /// `(payload_bytes, byte_limit, memory_limited)`.
+    /// Retained cuts, their bytes, and whether the byte limit has shortened
+    /// the requested history.
     #[must_use]
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
-        self.states.rewind.as_ref().map_or((0, 0, false), |ring| {
-            (ring.payload_bytes(), ring.byte_limit, ring.memory_limited)
-        })
+        self.states
+            .rewind
+            .as_ref()
+            .map_or((0, 0, false), Ring::usage)
     }
 
     /// Capture the current aligned field cut once into the rewind ring.
@@ -757,9 +843,7 @@ impl crate::NeoGeoSession {
         self.system
             .load_neogeo_positional(&image, &mut self.states.scratch)
             .map_err(positional_error)?;
-        for entry in ring.entries.drain(target + 1..) {
-            ring.bytes -= entry.len();
-        }
+        ring.drop_newer(target);
         ring.fork();
         self.cold_boot_invalidated = true;
         self.restored_timeline();
@@ -949,9 +1033,7 @@ impl crate::GgPairSession {
         self.system
             .gg_pair_decode(&image, &mut self.states.scratch)
             .map_err(positional_error)?;
-        for entry in ring.entries.drain(target + 1..) {
-            ring.bytes -= entry.len();
-        }
+        ring.drop_newer(target);
         ring.fork();
         self.gate.cold_boot_invalidated = true;
         self.discard_pair_output();
@@ -1103,9 +1185,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         let info = picture.as_ref().map(|picture| picture.info);
         self.next_index = entry.index;
 
-        for entry in ring.entries.drain(target + 1..) {
-            ring.bytes -= entry.len();
-        }
+        ring.drop_newer(target);
         ring.fork();
         states.undo = None;
         self.integrity_gate.invalidate_cold_boot();

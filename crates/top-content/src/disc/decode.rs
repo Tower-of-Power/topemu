@@ -5,7 +5,7 @@
 //!
 //! # Used in
 //!
-//! Host import of compressed audio members (FLAC, MP3) in MSU-MD packs and
+//! Host import of compressed audio members (FLAC, MP3, Ogg Vorbis) in MSU-MD packs and
 //! mixed CUE discs. The hashing reader borrows the original descriptor:
 //! no reopen, no unsafe adapter, no filesystem object reaches the core.
 //! WAVE members take the `wave.rs` path; raw BINARY members are never
@@ -29,7 +29,7 @@
 //!
 //! ## MP3 trim policy `mp3-gapless-v1`
 //!
-//! Pin Symphonia **=0.6.1**, defaults off, features `wav`, `pcm`, `flac`, `mp3`;
+//! Pin Symphonia **=0.6.1**, defaults off, features `wav`, `pcm`, `flac`, `mp3`, `vorbis`;
 //! disable **all** `opt-simd*` through the resolved feature closure. C2 audits and
 //! records transitive features, math dependencies and license inventory. The pin
 //! is a software reproducibility choice; it proves no cross-platform float parity.
@@ -85,7 +85,7 @@
 //! ## Decoder and license audit
 //!
 //! The direct dependency is exactly `symphonia = "=0.6.1"`, defaults disabled,
-//! features `flac,mp3,pcm,wav`. The locked Symphonia family is all 0.6.1. Resolved
+//! features `flac,mp3,pcm,vorbis,wav`. The locked Symphonia family is all 0.6.1. Resolved
 //! family features: `symphonia-core: default` (empty default feature),
 //! `symphonia-bundle-mp3: mp3`, `symphonia-format-riff: wav`,
 //! `symphonia-metadata: flac,riff-info,vorbis`; FLAC/common/PCM have no enabled
@@ -180,6 +180,14 @@
 //! fixture result measures the test process and does not qualify near-cap RSS or
 //! turn the 256 MiB admission formula into a whole-process guarantee.
 //!
+//! ## Ogg Vorbis
+//!
+//! Vorbis members use the same pinned decoder family with their own container
+//! reader and the `vorbis-granule-v1` length policy, documented in
+//! `decode/vorbis.rs`. The `vorbis` feature adds one package to the closure
+//! above: `symphonia-codec-vorbis 0.6.1`, MPL-2.0, with no enabled optional
+//! features. The backend's `ogg` feature stays off.
+//!
 //! # Known unknowns
 //!
 //!
@@ -211,6 +219,8 @@ use super::model::{AudioCounts, TrimRecord};
 use super::normalize::{self, Normalizer, PAIRS_PER_SECTOR, PcmSink};
 use super::source::HashingFile;
 
+mod vorbis;
+
 /// What the CUE declared, or what a WAVE member's magic selected.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Expect {
@@ -218,6 +228,8 @@ pub(crate) enum Expect {
     Flac,
     /// `fLaC` bytes declared as WAVE.
     WaveFlac,
+    /// Ogg Vorbis, decoded by [`vorbis`].
+    Vorbis,
 }
 
 /// One already-open member. Decode and encoded hash use this descriptor.
@@ -273,6 +285,9 @@ pub(crate) fn decode_member(
         ));
     }
     declaration_gate(file, path, expect)?;
+    if expect == Expect::Vorbis {
+        return vorbis::decode_member(file, path, len, cancelled, admit, sink);
+    }
     let structure = if expect == Expect::Mp3 {
         Some(super::mpeg::inspect(file, path, cancelled)?)
     } else {
@@ -338,6 +353,12 @@ pub(crate) fn decode_member(
         ));
     }
     drop(format);
+    decoded.hash = sealed_hash(&mut hashed, path)?;
+    Ok(decoded)
+}
+
+/// Hash the rest of the member and prove that a second read sees the same bytes.
+fn sealed_hash(hashed: &mut HashingFile<'_>, path: &Path) -> Result<[u8; 32], DiscError> {
     let hash = hashed.finish()?;
     if hash != hashed.replay()? {
         return Err(DiscError::new(
@@ -345,14 +366,14 @@ pub(crate) fn decode_member(
             format!("{}: member bytes changed during decode", path.display()),
         ));
     }
-    decoded.hash = hash;
-    Ok(decoded)
+    Ok(hash)
 }
 
 fn extension(expect: Expect) -> &'static str {
     match expect {
         Expect::Mp3 => "mp3",
         Expect::Flac | Expect::WaveFlac => "flac",
+        Expect::Vorbis => "ogg",
     }
 }
 
@@ -366,13 +387,20 @@ fn declaration_gate(file: &mut File, path: &Path, expect: Expect) -> Result<(), 
     let head = &head[..read];
     let flac = head.starts_with(b"fLaC");
     let wave = head.len() >= 12 && head.starts_with(b"RIFF") && &head[8..12] == b"WAVE";
-    let mp3 = crate::classify::binary_conflict(head) == Some("MP3");
+    let conflict = crate::classify::binary_conflict(head);
+    let mp3 = conflict == Some("MP3");
+    let ogg = conflict == Some("OGG");
     match expect {
-        Expect::Flac | Expect::WaveFlac if wave || mp3 => {
-            Err(mismatch(path, "FLAC member probed as WAVE or MP3"))
+        Expect::Flac | Expect::WaveFlac if wave || mp3 || ogg => {
+            Err(mismatch(path, "FLAC member probed as WAVE, MP3 or OGG"))
         }
-        Expect::Mp3 if flac || wave => Err(mismatch(path, "MP3 member probed as FLAC or WAVE")),
-        Expect::Mp3 | Expect::Flac | Expect::WaveFlac => Ok(()),
+        Expect::Mp3 if flac || wave || ogg => {
+            Err(mismatch(path, "MP3 member probed as FLAC, WAVE or OGG"))
+        }
+        Expect::Vorbis if flac || wave || mp3 => {
+            Err(mismatch(path, "OGG member probed as FLAC, WAVE or MP3"))
+        }
+        Expect::Mp3 | Expect::Flac | Expect::WaveFlac | Expect::Vorbis => Ok(()),
     }
 }
 
@@ -429,6 +457,7 @@ fn check_codec(path: &Path, expect: Expect, codec: AudioCodecId) -> Result<(), D
         Expect::Flac | Expect::WaveFlac if codec != CODEC_ID_FLAC => {
             Err(mismatch(path, "FLAC member probed as another codec"))
         }
+        Expect::Vorbis => Err(not_shared(path)),
         Expect::Mp3 | Expect::Flac | Expect::WaveFlac => Ok(()),
     }
 }
@@ -735,7 +764,13 @@ fn classify_trim(
     match expect {
         Expect::Flac | Expect::WaveFlac => classify_flac(path, info, leading, trailing, retained),
         Expect::Mp3 => classify_mp3(path, info, leading, trailing, retained),
+        Expect::Vorbis => Err(not_shared(path)),
     }
+}
+
+/// Vorbis members leave [`decode_member`] before the shared packet loop.
+fn not_shared(path: &Path) -> DiscError {
+    mismatch(path, "OGG member reached the MP3/FLAC decoder")
 }
 
 fn classify_flac(
@@ -801,6 +836,7 @@ fn probed_label(expect: Expect, info: &TrackInfo, trim: TrimRecord) -> String {
             trim.as_str()
         ),
         Expect::Flac | Expect::WaveFlac => format!("FLAC {} Hz {} ch", info.rate, info.channels),
+        Expect::Vorbis => format!("Ogg Vorbis {} Hz {} ch", info.rate, info.channels),
     }
 }
 

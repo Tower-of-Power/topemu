@@ -281,6 +281,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// queued cartridge request before doing any fallible work.
     pub(super) fn begin_launch(&mut self) {
         self.discard_load("superseded");
+        self.opened_whole = None;
         self.library_settings = None;
         self.disc_prompt = None;
         self.lynx_geometry_prompt = None;
@@ -357,6 +358,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         trace: crate::load_trace::Trace,
     ) {
         self.begin_launch();
+        self.opened_whole = source.member.is_none().then(|| source.path.clone());
         trace.requested();
         self.load_trace = trace;
         let trace = self.load_trace.clone();

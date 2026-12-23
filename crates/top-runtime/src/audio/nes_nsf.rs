@@ -814,7 +814,7 @@ mod tests {
     use super::*;
     use top_content::nsf::{NSF_HEADER_LEN, NSF_MAGIC, NSFE_MAGIC};
 
-    fn push_chunk(dst: &mut Vec<u8>, id: &[u8; 4], payload: &[u8]) {
+    fn push_chunk(dst: &mut Vec<u8>, id: &[u8], payload: &[u8]) {
         dst.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
         dst.extend_from_slice(id);
         dst.extend_from_slice(payload);
@@ -848,7 +848,7 @@ mod tests {
         push_chunk(&mut raw, b"DATA", &pulse_tone_program());
         push_chunk(&mut raw, b"tlbl", b"Overworld\0Boss Theme\0");
         push_chunk(&mut raw, b"taut", b"Composer A\0Composer B\0");
-        push_chunk(&mut raw, b"auth", b"Test Quest\0Studio\01988\0Unit\0");
+        push_chunk(&mut raw, b"auth", b"Test Quest\0Studio\x001988\0Unit\0");
         let mut times = Vec::new();
         times.extend_from_slice(&play_ms.to_le_bytes());
         times.extend_from_slice(&120_000i32.to_le_bytes());

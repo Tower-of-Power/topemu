@@ -103,6 +103,10 @@
 //! So a `.jag` file is a cartridge when it matches row 6 and otherwise falls to rows 7 and 8. An exact-MiB
 //! `.rom` without a marker is Alpine; with a marker it is a cartridge.
 //!
+//! These are the reference's rules for a file already known to be for the Jaguar. The evidence a library
+//! scan needs before it calls a file Jaguar is in the `jaguar` module. It also accepts retail dumps in
+//! `.rom` form: they are the Alpine layout, a whole image without its first 8 KiB.
+//!
 //! 9. **Cartridge (row 6: raw, J64, JAG).** The bytes map at `$800000`. Unbanked image admission
 //!    allows bytes through `$DFFEFF`. The board owns the full ROM1 select on the bare cart profile,
 //!    including the final 256 bytes without Butch. Reject images above the admission bound. The long at
@@ -252,7 +256,7 @@ enum Phase {
 }
 
 /// Serial continuation. Time is an absolute edge on the caller's emulated grid.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Continuation {
     #[id(1)]
     phase: Phase,
@@ -270,7 +274,26 @@ pub struct Continuation {
     pub generation: u64,
 }
 
+impl Default for Continuation {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
 impl Continuation {
+    const POWER_ON: Self = Self {
+        // Waiting for a start bit, with no command shifted in (note 1).
+        phase: Phase::Idle,
+        bits: 0,
+        shift: 0,
+        address: 0,
+        // The part powers on write-protected (note 3).
+        enabled: false,
+        // No programming cycle is running, so DO reads 1 (notes 5 and 6).
+        busy_until: 0,
+        generation: 0,
+    };
+
     #[must_use]
     pub fn valid_at(self, part: Option<Part>, at: u64, max_busy: u64) -> bool {
         let Some(part) = part else {

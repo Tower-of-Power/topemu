@@ -14,18 +14,38 @@ use top_core::{
         NesExpansionAudioSample, NesMemory, NesTimingProfile, Resampler,
     },
 };
-use top_host_api::{DebugError, RuleId};
-use top_probe::{NesExpression, NesExpressionContext};
+use top_host_api::{
+    AddressSpace, CdlConfig, CdlFlags, DebugError, RuleId, SourceId, TraceConfig, TraceEntry,
+    TraceRegisters,
+};
+use top_probe::{
+    NesExpression, NesExpressionContext,
+    expression::{Diagnostic, Unavailable},
+    mos6502,
+};
 
 use super::{
+    cdl::{PhysicalCdl, PhysicalCdlSpace},
     nes_apu::{NesApuMix, NesApuMonitor, NesDmcFetchLogView, PendingDmcFetch},
     nes_board::{NesA12EdgeDirection, NesA12EdgeLog, NesA12LogView, PendingA12Edge},
     nes_cpu::instruction_bytes,
     nes_events::{NesEventsLog, NesEventsView, PendingNesEvent, classify_event},
+    trace::TraceBuffer,
 };
 
 const TRACE_LIMIT: usize = 16_384;
 const HISTORY_LIMIT: usize = 131_072;
+
+/// Source of the RP2A03 or RP2A07 in the generic debugger contract.
+pub(crate) const CPU: SourceId = SourceId(0);
+/// Trace banks are 8 KiB PRG pages, the smallest window common to every
+/// board, so a page and a CPU address name one ROM byte.
+pub(crate) const PRG_PAGE: usize = 0x2000;
+
+/// The generic debugger's ID of a NES memory: its place in [`NesMemory::ALL`].
+pub(crate) const fn space_id(space: NesMemory) -> AddressSpace {
+    AddressSpace(space as u32)
+}
 
 /// Watch direction, including real instruction fetches.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -66,6 +86,19 @@ pub enum NesStep {
     Instruction,
     Scanline,
     Frame,
+    /// A taken call runs to its return address with the stack it started from.
+    Over {
+        pc: u16,
+        s: u8,
+    },
+    /// Stop after the return that leaves the current call.
+    Out {
+        s: u8,
+    },
+    /// Run to an instruction address.
+    RunTo {
+        pc: u16,
+    },
 }
 
 /// Reason carried by each retained scheduler stop.
@@ -156,7 +189,7 @@ impl NesCdl {
                     *byte |= flags;
                 }
             }
-            Fact::Instruction { .. } => {}
+            Fact::Instruction { .. } | Fact::Access { .. } => {}
         }
     }
 }
@@ -164,6 +197,110 @@ impl NesCdl {
 pub(crate) struct Rule {
     pub(crate) select: NesBreak,
     pub(crate) condition: Option<NesExpression>,
+    /// Match only this data byte.
+    pub(crate) value: Option<u8>,
+    /// Ignore reads that fetch the program.
+    pub(crate) data_only: bool,
+    /// Switched off by a failed condition or after its only action. A new
+    /// timeline switches it on again.
+    pub(crate) disabled: bool,
+}
+
+/// A condition that could not be evaluated.
+#[derive(Clone, Copy)]
+pub(crate) struct Failure {
+    pub(crate) rule_id: RuleId,
+    pub(crate) at: Time,
+    pub(crate) error: Diagnostic<Unavailable>,
+}
+
+impl Rule {
+    fn admits(&self, event: NesDebugEvent) -> bool {
+        let fetch = matches!(
+            event,
+            NesDebugEvent::Cpu {
+                access: Some(
+                    NesCpuAccess::Opcode | NesCpuAccess::Operand | NesCpuAccess::DiscardedOpcode
+                ),
+                ..
+            }
+        );
+        !(self.data_only && fetch)
+            && self
+                .value
+                .is_none_or(|value| event.operand().is_some_and(|(_, byte)| byte == value))
+    }
+}
+
+/// A flat cartridge RAM window: its first CPU address and its length.
+pub(crate) type RamWindow = (u16, usize);
+
+/// The generic code/data log, beside the raw FCEUX image in [`NesCdl`].
+pub(crate) struct AccessLog {
+    pub(crate) table: PhysicalCdl,
+    ram: Option<RamWindow>,
+}
+
+impl AccessLog {
+    pub(crate) fn new(
+        view: NesDebugView<'_>,
+        config: CdlConfig,
+        ram: Option<RamWindow>,
+        epoch: u64,
+    ) -> Self {
+        let mut memories = vec![(NesMemory::PrgRom, false), (NesMemory::Wram, true)];
+        if ram.is_some() {
+            memories.push((NesMemory::PrgRam, true));
+        }
+        let spaces: Vec<_> = memories
+            .into_iter()
+            .map(|(memory, writable)| PhysicalCdlSpace {
+                space: space_id(memory),
+                len: view.memory_len(memory),
+                writable,
+            })
+            .filter(|space| space.len != 0)
+            .collect();
+        Self {
+            table: PhysicalCdl::new(config, &spaces, epoch),
+            ram,
+        }
+    }
+
+    fn fact(&self, view: NesDebugView<'_>, event: NesDebugEvent) -> Option<Fact> {
+        let (address, write, flags) = match event {
+            NesDebugEvent::Cpu {
+                address,
+                write: true,
+                ..
+            } => (address, true, CdlFlags::DATA_WRITE),
+            NesDebugEvent::Cpu {
+                address, access, ..
+            } => (
+                address,
+                false,
+                match access {
+                    Some(NesCpuAccess::Opcode) => CdlFlags::CODE,
+                    Some(NesCpuAccess::Operand) => CdlFlags::OPERAND,
+                    Some(NesCpuAccess::DiscardedOpcode | NesCpuAccess::DummyRead) => return None,
+                    _ => CdlFlags::DATA_READ,
+                },
+            ),
+            NesDebugEvent::Dmc { address, .. } => (address, false, CdlFlags::DATA_READ),
+            _ => return None,
+        };
+        let (space, offset) = view.cpu_storage(address, write).or_else(|| {
+            let (start, len) = self.ram?;
+            let offset = usize::from(address.checked_sub(start)?);
+            (offset < len).then_some((NesMemory::PrgRam, offset))
+        })?;
+        Some(Fact::Access {
+            space,
+            offset,
+            flags,
+            write,
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -181,11 +318,23 @@ enum Fact {
         offset: usize,
         flags: u8,
     },
+    Access {
+        space: NesMemory,
+        offset: usize,
+        flags: CdlFlags,
+        write: bool,
+    },
 }
 
 pub(crate) struct NesSharedObserver {
     pub(crate) rules: BTreeMap<RuleId, Rule>,
     pub(crate) step: Option<(RuleId, NesStep, Time)>,
+    /// The instruction before the next one is a return, for [`NesStep::Out`].
+    pub(crate) returning: bool,
+    /// Address of the last retained instruction start.
+    pub(crate) last_pc: Option<u16>,
+    pub(crate) trace_log: Option<TraceBuffer>,
+    pub(crate) access_log: Option<AccessLog>,
     pub(crate) trace: VecDeque<NesTraceEntry>,
     pub(crate) tracing: bool,
     pub(crate) cdl: Option<NesCdl>,
@@ -200,6 +349,9 @@ pub(crate) struct NesSharedObserver {
     apu_monitor: NesApuMonitor,
     previous: Option<(NesProfileKey, u64)>,
     pending: Vec<(u64, Fact)>,
+    pending_failures: Vec<Failure>,
+    /// Failures of the retained run, for the session to record.
+    pub(crate) failures: Vec<Failure>,
     pending_events: Vec<(u64, PendingNesEvent)>,
     pending_a12: Vec<(u64, PendingA12Edge)>,
     pending_dmc: Vec<(u64, PendingDmcFetch)>,
@@ -212,6 +364,10 @@ impl NesSharedObserver {
         Self {
             rules: BTreeMap::new(),
             step: None,
+            returning: false,
+            last_pc: None,
+            trace_log: None,
+            access_log: None,
             trace: VecDeque::new(),
             tracing: false,
             cdl: None,
@@ -226,6 +382,8 @@ impl NesSharedObserver {
             apu_monitor: NesApuMonitor::new(),
             previous: None,
             pending: Vec::new(),
+            pending_failures: Vec::new(),
+            failures: Vec::new(),
             pending_events: Vec::new(),
             pending_a12: Vec::new(),
             pending_dmc: Vec::new(),
@@ -255,9 +413,11 @@ impl NesSharedObserver {
     }
 
     pub(crate) fn has_active_tools(&self) -> bool {
-        !self.rules.is_empty()
+        self.rules.values().any(|rule| !rule.disabled)
             || self.step.is_some()
             || self.tracing
+            || self.trace_log.is_some()
+            || self.access_log.is_some()
             || self.cdl.is_some()
             || self.profiling
             || self.events.is_some()
@@ -424,12 +584,33 @@ impl NesSharedObserver {
             if let Some(cdl) = self.cdl.as_mut() {
                 cdl.record(fact);
             }
-            if let Fact::Instruction { entry, cycle } = fact {
-                self.commit_instruction(entry, cycle);
+            match fact {
+                Fact::Instruction { entry, cycle } => self.commit_instruction(entry, cycle),
+                Fact::Access {
+                    space,
+                    offset,
+                    flags,
+                    write,
+                } => {
+                    if let Some(log) = self.access_log.as_mut() {
+                        log.table.mark(space_id(space), offset as u64, flags, write);
+                    }
+                }
+                Fact::Prg { .. } | Fact::Chr { .. } => {}
             }
         }
         pending.clear();
         self.pending = pending;
+
+        for failure in self.pending_failures.drain(..) {
+            // The next run meets an event at the cut again.
+            if failure.at.edge < cut.edge
+                && let Some(rule) = self.rules.get_mut(&failure.rule_id)
+            {
+                rule.disabled = true;
+                self.failures.push(failure);
+            }
+        }
 
         let mut pending_events = core::mem::take(&mut self.pending_events);
         if let Some(log) = self.events.as_mut() {
@@ -472,6 +653,11 @@ impl NesSharedObserver {
 
     fn commit_instruction(&mut self, entry: NesTraceEntry, cycle: u64) {
         push_bounded(&mut self.history, entry.at, HISTORY_LIMIT);
+        self.last_pc = Some(entry.pc);
+        if let Some(log) = self.trace_log.as_mut() {
+            let row = trace_row(&entry, log.config());
+            log.record(row);
+        }
         if self.tracing {
             push_bounded(&mut self.trace, entry, TRACE_LIMIT);
         }
@@ -545,13 +731,14 @@ impl NesSharedObserver {
         }
         let fact = if let NesDebugEvent::Instruction(pc) = event {
             let prg_offset = offset(view.cpu_storage(pc, false), NesMemory::PrgRom);
-            let bytes = if self.tracing {
+            let captured = self.tracing || self.trace_log.is_some();
+            let bytes = if captured {
                 instruction_bytes(view, pc)
             } else {
                 [0; 3]
             };
-            let len = if self.tracing {
-                u8::try_from(top_probe::mos6502::instruction_len(bytes[0])).unwrap_or(0)
+            let len = if captured {
+                u8::try_from(mos6502::instruction_len(bytes[0])).unwrap_or(0)
             } else {
                 0
             };
@@ -574,6 +761,13 @@ impl NesSharedObserver {
         if let Some(fact) = fact {
             self.pending.push((at, fact));
         }
+        if let Some(fact) = self
+            .access_log
+            .as_ref()
+            .and_then(|log| log.fact(view, event))
+        {
+            self.pending.push((at, fact));
+        }
     }
 
     pub(crate) fn observe(
@@ -586,32 +780,90 @@ impl NesSharedObserver {
         obs.matches.clear();
         obs.collect(view, event, at);
         for (&rule_id, rule) in &obs.rules {
-            if rule.select.matches(view, event)
-                && rule.condition.as_ref().is_none_or(|expr| {
-                    expr.evaluate(NesExpressionContext {
-                        view,
-                        tick: at,
-                        event: Some(event),
-                    })
-                    .is_ok_and(|value| value != 0)
-                })
+            if rule.disabled
+                || !rule.select.matches(view, event)
+                || !rule.admits(event)
+                || obs
+                    .pending_failures
+                    .iter()
+                    .any(|failure| failure.rule_id == rule_id)
             {
-                obs.matches.push(RuleMatch {
+                continue;
+            }
+            let value = rule.condition.as_ref().map_or(Ok(1), |expr| {
+                expr.evaluate(NesExpressionContext {
+                    view,
+                    tick: at,
+                    event: Some(event),
+                })
+            });
+            match value {
+                Ok(0) => {}
+                Ok(_) => obs.matches.push(RuleMatch {
                     rule_id,
                     reason: NesStop::Hit(event),
+                }),
+                Err(error) => obs.pending_failures.push(Failure {
+                    rule_id,
+                    at: Time::nes(at),
+                    error,
+                }),
+            }
+        }
+        if let Some((rule_id, step, start)) = obs.step
+            && let NesDebugEvent::Instruction(pc) = event
+        {
+            let s = view.registers().s;
+            let reached = match step {
+                NesStep::Instruction => true,
+                NesStep::Over { pc: to, s: from } => pc == to && s == from,
+                NesStep::RunTo { pc: to } => pc == to,
+                NesStep::Out { s: from } => {
+                    let returned = core::mem::replace(&mut obs.returning, returns(view, pc));
+                    // The stack pointer wraps inside page one.
+                    returned && (1..=127).contains(&s.wrapping_sub(from))
+                }
+                NesStep::Scanline | NesStep::Frame => false,
+            };
+            if reached && at > start.edge {
+                obs.matches.push(RuleMatch {
+                    rule_id,
+                    reason: NesStop::Step(step),
                 });
             }
         }
-        if let Some((rule_id, NesStep::Instruction, start)) = obs.step
-            && at > start.edge
-            && matches!(event, NesDebugEvent::Instruction(_))
-        {
-            obs.matches.push(RuleMatch {
-                rule_id,
-                reason: NesStop::Step(NesStep::Instruction),
-            });
-        }
         !obs.matches.is_empty()
+    }
+}
+
+/// Whether the instruction at `pc` returns from a call or an interrupt.
+pub(crate) fn returns(view: NesDebugView<'_>, pc: u16) -> bool {
+    view.peek(NesMemory::CpuBus, usize::from(pc))
+        .is_some_and(|opcode| mos6502::flow(opcode) == mos6502::Flow::Return)
+}
+
+fn trace_row(entry: &NesTraceEntry, config: TraceConfig) -> TraceEntry {
+    let mut bytes = [0; top_host_api::MAX_TRACE_BYTES];
+    bytes[..3].copy_from_slice(&entry.bytes);
+    let r = entry.registers;
+    TraceEntry {
+        seq: 0,
+        cut: entry.at,
+        source: CPU,
+        pc: u32::from(entry.pc),
+        bank: entry
+            .prg_offset
+            .and_then(|offset| u16::try_from(offset / PRG_PAGE).ok()),
+        bytes,
+        len: entry.len,
+        registers: config.capture_registers.then_some(TraceRegisters::Mos6502 {
+            a: r.a,
+            x: r.x,
+            y: r.y,
+            s: r.s,
+            p: r.p,
+        }),
+        snes: None,
     }
 }
 
@@ -782,11 +1034,13 @@ fn cpu_offset(
 #[derive(Clone, Copy)]
 pub(crate) struct NesObserverMark {
     facts: usize,
+    failures: usize,
     events: usize,
     a12: usize,
     a12_high: Option<bool>,
     dmc: usize,
     audio: usize,
+    returning: bool,
 }
 
 impl Rewind for NesSharedObserver {
@@ -794,20 +1048,24 @@ impl Rewind for NesSharedObserver {
     fn mark(&mut self) -> Self::Mark {
         NesObserverMark {
             facts: self.pending.len(),
+            failures: self.pending_failures.len(),
             events: self.pending_events.len(),
             a12: self.pending_a12.len(),
             a12_high: self.speculative_a12_high,
             dmc: self.pending_dmc.len(),
             audio: self.pending_audio.len(),
+            returning: self.returning,
         }
     }
     fn rewind(&mut self, mark: &Self::Mark) {
         self.pending.truncate(mark.facts);
+        self.pending_failures.truncate(mark.failures);
         self.pending_events.truncate(mark.events);
         self.pending_a12.truncate(mark.a12);
         self.speculative_a12_high = mark.a12_high;
         self.pending_dmc.truncate(mark.dmc);
         self.pending_audio.truncate(mark.audio);
+        self.returning = mark.returning;
         self.matches.clear();
     }
 }

@@ -766,7 +766,7 @@ fn top_up_bytes(
     buf[usize::from(*len)..].fill(0);
 }
 
-const fn convert_registers(sample: RegisterSample) -> TraceRegisters {
+pub(crate) const fn convert_registers(sample: RegisterSample) -> TraceRegisters {
     match sample {
         RegisterSample::M68k {
             data, address, sr, ..

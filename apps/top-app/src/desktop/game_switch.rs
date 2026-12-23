@@ -6,7 +6,7 @@ use std::{
     sync::mpsc,
     time::Duration,
 };
-use top_content::Source;
+use top_content::{MemberId, Source};
 use top_platform_sdl::SdlAudio;
 use top_runtime::{
     Command, RuntimeOptions,
@@ -23,6 +23,10 @@ use crate::{
     launch,
     load_error::{self, Problem},
 };
+
+/// What a test runs between a switch's hold and its answer.
+#[cfg(test)]
+pub(super) type AfterHoldSent = Box<dyn FnOnce(&top_runtime::Runtime)>;
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Say why a file did not start, in a dialog that waits for the player.
@@ -92,6 +96,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     pub(super) fn open_source(&mut self, source: &Source) -> io::Result<()> {
         self.begin_launch();
+        self.opened_whole = source.member.is_none().then(|| source.path.clone());
         self.load_trace = crate::load_trace::Trace::start();
         let staged = self.stage(source);
         self.finish_open(staged)
@@ -173,6 +178,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         mut notice: Option<String>,
     ) -> io::Result<()> {
         self.loading = None;
+        let opened_whole = self.opened_whole.take();
         if self.bench().is_some() {
             // Nobody joins a running bench, and screen 2 is to play on.
             self.regroup(false, super::locked::Second::Keep);
@@ -236,25 +242,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let achievements_span = staged.trace.step("achievements_prepare");
             let rewind_enabled = playback::config(&self.config.settings).rewind_enabled;
             // A game on a bench earns no achievements (ADR-0040 §2.9).
-            let mut enter_integrity = false;
             if on_bench {
                 self.achievements.unload_game();
             } else {
-                self.achievements.block_hardcore(staged.hardcore_blocker());
-                let ra_prep = self.achievements.prepare_launch(
-                    &self.config.settings,
-                    &staged.key,
-                    cheats_enabled,
-                    rewind_enabled,
-                    self.show_debugger,
-                    staged.achievement_media(),
-                );
-                options.achievement_hook = ra_prep.hook;
-                enter_integrity = ra_prep.enter_integrity;
+                options.achievement_hook = self
+                    .achievements
+                    .launch_hook(&self.config.settings, staged.achievement_media().as_ref());
             }
-            for line in self.achievements.drain_logs() {
-                self.diagnostic(format_args!("{line}"));
-            }
+            let judged = self.config.settings.retroachievements.enabled
+                && staged.achievement_media().is_some();
             drop(achievements_span);
             let startup_span = staged.trace.step("runtime_startup");
             let result = if let Some(cd) = &attachment {
@@ -275,15 +271,42 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     core.send(Command::Performance(true))
                         .map_err(|e| staged.refusal(&e))?;
                 }
+                let entries = core
+                    .runtime
+                    .inspect(|_, inspected| inspected.entries)
+                    .map_err(|e| staged.refusal(&e))?;
+                // Hardcore is judged from the settings the session runs with,
+                // so the launch waits for them. No answer means that the core
+                // thread has gone, which is a failed start.
+                let entries = if judged {
+                    entries.recv().map_err(|_| {
+                        staged.refusal(&io::Error::new(
+                            io::ErrorKind::BrokenPipe,
+                            "The core stopped while the game was starting.",
+                        ))
+                    })?
+                } else {
+                    Vec::new()
+                };
+                self.achievements.block_hardcore(staged.hardcore_blocker());
+                let enter_integrity = self.achievements.prepare_launch(
+                    &self.config.settings,
+                    &staged.key,
+                    cheats_enabled,
+                    rewind_enabled,
+                    self.show_debugger,
+                    staged.achievement_media(),
+                    entries,
+                );
                 if enter_integrity {
                     core.send(Command::SetIntegrityMode(true))
                         .map_err(|e| staged.refusal(&e))?;
                 }
-                core.runtime
-                    .inspect(|_, _| ())
-                    .map_err(|e| staged.refusal(&e))?;
                 Ok(core)
             });
+            for line in self.achievements.drain_logs() {
+                self.diagnostic(format_args!("{line}"));
+            }
             match result {
                 Ok(started) => break (started, audio, gate),
                 Err(refusal) => {
@@ -352,6 +375,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         );
         drop(assemble_span);
         let started = running.source.path.display().to_string();
+        let first_of_several = opened_whole.is_some_and(|path| path == running.source.path)
+            && running
+                .source
+                .member
+                .as_ref()
+                .is_some_and(MemberId::shows_member_name);
+        let archive_game = first_of_several.then(|| running.source.title());
         // Ending a bench above gives `self.load_trace` to other launches.
         let trace = running.load_trace.clone();
         self.install_game(running, svp_cartridge_boot);
@@ -359,6 +389,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return closed;
         }
         self.log_launch_started(&trace, &started);
+        if let Some(title) = archive_game {
+            // Nothing else says that the archive holds other games.
+            self.notify(
+                top_i18n::t!("shell-notice-archive-first", title = title),
+                8.,
+            );
+        }
         if let Some(reason) = notice {
             self.notify(format!("CD not attached. {reason}"), 9.);
         }
@@ -464,6 +501,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             });
         let cheat_sha1 = if staged.tdo_titles().is_some() || staged.pcfx().is_some() {
             diagnostic_media.content_sha1()
+        } else if !staged.names_one_game() {
+            None
         } else {
             staged.pce_disc_sha1().map(String::from).or(rom_sha1)
         };
@@ -473,12 +512,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let pce_saves = staged.pce_saves();
         let ereader = staged.gba_ereader();
         let gba_game_id = staged.gba_game_id();
+        if let Some(disc) = &staged.machine_key {
+            super::settings_ui::adopt_disc_options(
+                &mut self.config.settings.game_options,
+                disc,
+                &staged.key,
+            );
+        }
         self.consoles.insert(
             staged.key.clone(),
             launch::GameConsole {
                 key: staged.key.clone(),
                 machine_key: staged.machine_key.clone(),
                 region: staged.automatic_region(),
+                cd: staged.automatic_region().is_some()
+                    && (cd.is_some() || staged.sega_cd().is_some()),
             },
         );
         Running {
@@ -551,9 +599,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             a7800_audio_panel: false,
             jag_device_capture: None,
             jag_bus_timeline_capture: false,
+            guest_faults_capture: None,
             event_feed: None,
             refresh: true,
             display_rate: None,
+            input_latency: super::input_latency::Window::default(),
             board: staged.board,
             playback: playback::Buttons::default(),
         }
@@ -720,6 +770,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         let played = (!launch::jag::game_key(&running.key)).then(|| running.source.clone());
         let tdo = running.is_tdo();
+        if running.family == top_content::Family::Jaguar {
+            self.invalidate_library_details();
+        }
         if !self.library.settled(&running.source)
             && let Some(system) = super::settings_ui::listed_system(&running)
         {
@@ -798,6 +851,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Ok(false);
         };
         let reply = game.core.runtime.hold()?;
+        #[cfg(test)]
+        if let Some(then) = self.after_hold_sent.take() {
+            then(&game.core.runtime);
+        }
         // The core may wait for room in the event queue before it reaches
         // the hold, so keep draining while waiting.
         let mut events = Vec::new();
@@ -832,6 +889,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Route each kind of refusal to its page."
+    )]
     pub(super) fn refused(&mut self, mut refusal: launch::Refusal) {
         self.load_trace.finish("refused");
         if let Some(choice) = refusal.disc_choice.take() {
@@ -977,7 +1038,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.vdp_viewers.close_all();
         self.events = top_ui::events::Viewer::default();
         self.debugger = Debugger::default();
-        self.presenter.picture = None;
+        self.presenter.picture.set(None);
         self.presenter.video_rotation = top_gfx::Rotation::R0;
         self.presenter.mars_view = top_host_api::S32xView::default();
         self.presenter.gg_view = top_ui::shell::GgView::SideBySide;
@@ -993,6 +1054,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.update_library_systems();
             }
             let closed = if let Some(log) = game.core.diagnostic_log.take() {
+                if let Some(line) = game.input_latency.finish() {
+                    log.detail(format_args!("{line}"));
+                }
                 let (mut status, closed) = game.core.runtime.shutdown_with_status();
                 status.dropped_frames = game.core.frames.dropped();
                 let outcome = if let Err(error) = &closed {

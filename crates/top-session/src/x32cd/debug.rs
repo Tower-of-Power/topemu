@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 use top_core::{S32xCd, S32xCdProfile, Time};
 use top_host_api::{
-    AddressSpace, DebugCpu, DebugError, LastWriter, ListingLine, Location, Probe, Register, Rule,
-    RuleId, SourceId, StepUnit,
+    AddressSpace, DebugCpu, DebugError, LastWriter, ListingLine, Location, MdProbeExt, Probe,
+    Register, Rule, RuleId, SourceId, StepUnit, TraceConfig, TraceCpuMask, TraceLogView,
 };
 use top_probe::listing::{self, Cpu};
 
@@ -97,7 +97,81 @@ impl NativeSession<S32xCd> {
     }
 }
 
+impl MdProbeExt for NativeSession<S32xCd> {
+    fn md_raster_line(&self) -> Option<u16> {
+        None
+    }
+
+    fn md_read_watch_note(&self, source: SourceId) -> Option<&'static str> {
+        mars_debug::read_watch_note(source)
+    }
+}
+
 impl Probe for NativeSession<S32xCd> {
+    fn md_ext(&self) -> Option<&dyn MdProbeExt> {
+        Some(self)
+    }
+
+    fn md_ext_mut(&mut self) -> Option<&mut dyn MdProbeExt> {
+        Some(self)
+    }
+
+    /// Watchpoints and the trace cover the SH-2s only.
+    fn ram_write_watch(&self, source: SourceId) -> Option<(core::ops::RangeInclusive<u64>, u8)> {
+        mars_debug::watch_range(source)
+    }
+
+    fn trace_cpus(&self) -> TraceCpuMask {
+        if self.admit_x32cd_debugger().is_ok() {
+            mars_debug::TRACE_CPUS
+        } else {
+            TraceCpuMask::NONE
+        }
+    }
+
+    fn trace_cpu_choices(&self) -> Vec<(TraceCpuMask, &'static str)> {
+        if self.trace_cpus().is_empty() {
+            Vec::new()
+        } else {
+            mars_debug::trace_cpu_choices()
+        }
+    }
+
+    fn trace_config(&self) -> Option<TraceConfig> {
+        self.staging.debugger.as_ref()?.trace_config()
+    }
+
+    fn set_trace_logging(&mut self, config: Option<TraceConfig>) -> Result<(), DebugError> {
+        self.admit_x32cd_debugger()?;
+        self.staging
+            .debugger
+            .as_mut()
+            .unwrap()
+            .set_trace_logging(config)
+    }
+
+    fn trace_log(&self) -> Result<TraceLogView, DebugError> {
+        self.admit_x32cd_debugger()?;
+        Ok(self.staging.debugger.as_ref().unwrap().trace_log())
+    }
+
+    fn clear_trace_log(&mut self) -> Result<(), DebugError> {
+        self.admit_x32cd_debugger()?;
+        self.staging.debugger.as_mut().unwrap().clear_trace()
+    }
+
+    fn disassemble(&self, source: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {
+        mars_debug::disassemble(source, pc, bytes)
+    }
+
+    fn register_flags(
+        &self,
+        master: SourceId,
+        register: &str,
+    ) -> &'static [top_host_api::RegisterFlag] {
+        crate::debug::register_flags(master, register)
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
     }

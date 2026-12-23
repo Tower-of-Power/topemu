@@ -44,6 +44,7 @@ pub mod performance;
 pub mod pro;
 mod rewind_worker;
 mod session;
+pub use session::Inspected;
 pub mod snes;
 pub mod tdo;
 pub mod thread_priority;
@@ -71,6 +72,7 @@ pub use observe::{PacketIdentity, SharedObservation};
 pub use pacing::vsync_interval;
 pub use pce_cd::PreparedPceCd;
 pub use pcfx::{PcfxLaunch, PcfxRuntimeSession};
+pub use rewind_worker::{CaptureKind, RewindActivity};
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
 pub use tdo::{TdoLaunch, TdoRuntimeSession};
 pub use top_core::pce::ld::{NEC_PAC_BIOS_LEN, NEC_PACS, NecPac, NecPacRegion, identify_nec_pac};
@@ -107,7 +109,7 @@ pub use top_session::{
     neogeo_option_schema, nes_option_schema, ngcd_card_filename, snes_option_schema,
     snes_pad_from_host_buttons,
 };
-pub use video::FrameReceiver;
+pub use video::{FrameReceiver, PictureActivity};
 
 use std::{
     io,
@@ -423,6 +425,7 @@ pub struct Status {
     pub slips: u64,
     pub dropped_frames: u64,
     pub duplicated_frames: u64,
+    pub pictures: PictureActivity,
     pub behaviour_epoch: Option<u32>,
     /// Number of older field boundaries available to rewind to.
     pub rewind_fields: usize,
@@ -430,6 +433,8 @@ pub struct Status {
     /// Number and bytes of retained cuts, including the keyframe prefix.
     pub rewind_storage: (usize, usize),
     pub rewind_memory_limited: bool,
+    /// Stays at zero on a bench, whose seats share one history.
+    pub rewind_activity: RewindActivity,
     pub fast_forward: Option<FastForwardSpeed>,
     pub audio: AudioStatus,
     /// Consecutive save-RAM failures, reset on a successful write. Each
@@ -492,8 +497,7 @@ type MldOperation = Box<dyn FnOnce(Option<&mut top_session::mld::MldSession>) + 
 
 type DebugOperation = Box<dyn FnOnce(Result<&mut dyn top_host_api::Probe, CommandError>) + Send>;
 
-type Inspection =
-    Box<dyn FnOnce(Option<&dyn top_host_api::Probe>, top_host_api::IntegrityReport) + Send>;
+type Inspection = Box<dyn FnOnce(Option<&dyn top_host_api::Probe>, Inspected) + Send>;
 
 pub type EventPacket = std::sync::Weak<top_host_api::observe::ObservationPacket>;
 
@@ -1007,6 +1011,8 @@ impl Runtime {
     }
 
     /// Acknowledge a successfully presented packet by its mailbox ticket.
+    /// The core may latch the next field's input at once, so publish what
+    /// arrived during the swap first.
     ///
     /// # Errors
     /// Returns an error if the core thread has exited.
@@ -1053,14 +1059,12 @@ impl Runtime {
     /// Returns an error if the core thread has exited.
     pub fn inspect<T: Send + 'static>(
         &self,
-        read: impl FnOnce(Option<&dyn top_host_api::Probe>, top_host_api::IntegrityReport) -> T
-        + Send
-        + 'static,
+        read: impl FnOnce(Option<&dyn top_host_api::Probe>, Inspected) -> T + Send + 'static,
     ) -> io::Result<mpsc::Receiver<T>> {
         let (sender, receiver) = mpsc::channel();
         self.commands
-            .send(Message::Inspect(Box::new(move |probe, integrity| {
-                let _ = sender.send(read(probe, integrity));
+            .send(Message::Inspect(Box::new(move |probe, inspected| {
+                let _ = sender.send(read(probe, inspected));
             })))
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "core thread disconnected"))?;
         if let Some(core) = &self.core {

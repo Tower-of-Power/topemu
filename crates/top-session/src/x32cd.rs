@@ -26,7 +26,7 @@ use top_host_api::{
 use crate::{
     Capture, MdSettings, NativeSession, S32X_VIDEO_VIEW_KEY, S32xLayers, S32xView, Surface,
     mars_debug::MarsDebugger,
-    md::{ASPECT, NoMemory, PCM_RATE, RASTER_ROWS, event_error, md_buttons, md_port},
+    md::{NoMemory, PCM_RATE, RASTER_ROWS, event_error, md_buttons, md_port},
     persistence::{CdBramSave, PcbBatterySave, SaveRam},
     settings::{APERTURE_KEY, DAC_PROFILE_KEY},
     system::{SessionSystem, cd_outcome, stopped},
@@ -48,7 +48,7 @@ pub struct X32CdCheckpoint {
 
 pub struct Staging {
     pub(crate) recovery: Slot<S32xCdMachine>,
-    hash: (Scratch<S32xCdMachine>, HashCache),
+    pub(crate) hash: (Scratch<S32xCdMachine>, HashCache),
     pub(crate) layers: S32xLayers,
     pub(crate) view: S32xView,
     pub(crate) picture: crate::video::MarsPicture,
@@ -61,7 +61,7 @@ pub struct Staging {
     fired_video_hacks: u16,
     debugger: Option<MarsDebugger<S32xCdMachine>>,
     pending_pcb: BTreeSet<usize>,
-    prefix: Option<(FieldInterval, top_core::av::FieldPrefix, bool)>,
+    pub(crate) prefix: Option<(FieldInterval, top_core::av::FieldPrefix, bool)>,
 }
 
 impl Staging {
@@ -426,6 +426,7 @@ impl NativeSession<S32xCd> {
         self.system
             .decode_x32cd(&checkpoint.bytes, &mut self.staging.hash.0)?;
         self.next_index = checkpoint.index;
+        self.clear_rewind();
         self.discard_x32cd_output();
         Ok(())
     }
@@ -510,6 +511,7 @@ impl NativeSession<S32xCd> {
     }
 
     fn detach_for_integrity(&mut self) {
+        self.disable_rewind();
         self.clear_cheats_for_integrity();
         self.palette = None;
         if let Some(debug) = &mut self.staging.debugger {
@@ -660,7 +662,7 @@ impl NativeSession<S32xCd> {
                     .staging
                     .debugger
                     .as_ref()
-                    .is_some_and(MarsDebugger::armed)
+                    .is_some_and(MarsDebugger::active)
         {
             self.stage_live_pcb_battery();
         }
@@ -673,7 +675,7 @@ impl NativeSession<S32xCd> {
         );
         let debug = self.staging.debugger.as_mut().expect("Exact debugger");
         let layers = ctl.video.then_some(&mut self.staging.layers);
-        let (mut reason, complete) = if debug.armed() {
+        let (mut reason, complete) = if debug.active() {
             debug
                 .exec
                 .obs
@@ -920,14 +922,15 @@ impl CoreSession for NativeSession<S32xCd> {
             262
         };
         let panes = u32::try_from(self.staging.view.panes()).unwrap();
+        let aspect = self.surface.aspect();
         AvInfo {
             width: self.surface.width() * panes,
             height: self.surface.height(),
             max_width: 3 * u32::from(crate::system::LINE_TICKS / 6),
             max_height: u32::from(RASTER_ROWS) * 2,
             aspect: Ratio {
-                numerator: ASPECT.numerator * u64::from(panes),
-                ..ASPECT
+                numerator: aspect.numerator * u64::from(panes),
+                ..aspect
             },
             fps: Ratio {
                 numerator: self.ticks_per_second().get() / 3,
@@ -1065,6 +1068,7 @@ impl CoreSession for NativeSession<S32xCd> {
     ) -> HostOutcome {
         self.apply_cheats_at_cut();
         out.video = VideoOut::None;
+        self.staging.native.info = None;
         self.field_info = None;
         if self.integrity_gate.check().is_ok() && self.staging.debugger.is_some() {
             return self.run_exact_frame(ctl, out);
@@ -1212,6 +1216,8 @@ mod tests {
     };
     use top_host_api::{AudioSink as HostAudioSink, Effect, EffectSink};
 
+    mod rewind;
+
     fn session() -> NativeSession<S32xCd> {
         with_discs(CdRegion::Usa, [7, 8])
     }
@@ -1314,6 +1320,66 @@ mod tests {
         }
         .unwrap();
         NativeSession::new_x32cd(system)
+    }
+
+    /// A Mode 1 cartridge whose board keeps state outside the checkpoint.
+    fn graphics_board() -> NativeSession<S32xCd> {
+        let firmware = S32xCdFirmware {
+            cd: CdBios::new(
+                vec![0; top_core::CD_BIOS_LEN].into_boxed_slice(),
+                CdRegion::Usa,
+                CdModel::Model1,
+                CdBiosStatus::Candidate,
+            )
+            .unwrap(),
+            adapter: S32xFirmware {
+                overlay: Box::new([0; 256]),
+                master: Box::new([0; 2048]),
+                slave: Box::new([0; 1024]),
+            },
+        };
+        let system = System::<S32xCd>::power_on_32xcd_pro(
+            top_core::S32xCdMode1Config::new(
+                Board::EARLY_NTSC,
+                top_core::MdOptions::default(),
+                S32xCdProfile::Play,
+                firmware,
+                Vec::new(),
+                None,
+            ),
+            Some(crate::Image::from_raw(vec![0; 0x400].into())),
+            Box::default(),
+            top_core::ProMount {
+                fpga: top_core::ProFpgaModel::CartFxHur,
+                ..top_core::ProMount::default()
+            },
+            None,
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        NativeSession::new_x32cd(system)
+    }
+
+    /// The desktop reads `Invalid` as "save needs a picture", which would
+    /// send the player to wait for one that never helps.
+    #[test]
+    fn x32cd_graphics_board_refuses_every_state_as_unsupported() {
+        let mut session = graphics_board();
+        assert!(session.has_graphics_board() && !session.slot_ready());
+        let refused = HostStateError::Unsupported;
+        assert_eq!(session.save_slot("slot"), Err(refused));
+        assert_eq!(session.load_slot(&[]), Err(refused));
+        assert_eq!(session.undo_load(), Err(refused));
+        let mut file = crate::state::Buffer(Vec::new());
+        assert_eq!(
+            session.save_state(StateContext::File, &mut file),
+            Err(refused)
+        );
+        assert!(file.0.is_empty());
+        assert_eq!(
+            session.load_state(StateContext::File, StateSource::Bytes(&[])),
+            Err(refused)
+        );
     }
 
     #[derive(Default)]

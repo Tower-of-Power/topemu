@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! `NativeSession<MdCd>`: Mode 1 (cartridge + Mega CD) session.
 //!
-//! Debugger, run-ahead and rewind are explicitly unavailable for `MdCd`:
-//! `caps().probe` is false, `probe()` returns `None`, and the rewind /
-//! run-ahead helpers report unavailability instead of silently no-oping.
-//! Memory import is likewise unavailable; named RAM is read-only here.
+//! The debugger is in `mdcd/debug.rs`. `probe()` returns `None` in integrity
+//! mode and for Mega LD. Rewind is in `cd_rewind.rs`.
+//!
+//! Run-ahead is explicitly unavailable for `MdCd`: its helper reports
+//! unavailability instead of silently no-oping. Memory import is likewise
+//! unavailable; named RAM is read-only outside the debugger.
 use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 
@@ -18,11 +20,13 @@ use top_host_api::{
 
 use crate::{
     Capture, FrameDigests, MdSettings, NativeSession, SessionSystem, Surface,
-    md::{ASPECT, NoMemory, PCM_RATE, RASTER_ROWS, event_error, md_buttons, md_port},
+    md::{NoMemory, PCM_RATE, RASTER_ROWS, event_error, md_buttons, md_port},
     project,
     settings::{APERTURE_KEY, DAC_PROFILE_KEY},
     system::stopped,
 };
+
+pub(crate) mod debug;
 
 pub const SUB_68K: top_host_api::SourceId = top_host_api::SourceId(8);
 pub const SUB_68K_SPACE: top_host_api::AddressSpace = top_host_api::AddressSpace(5);
@@ -243,9 +247,7 @@ impl NativeSession<MdCd> {
         let (last, first) = system.video_field_rows(top_host_api::Parity::Progressive);
         surface.set_md_raster_order(last, first);
         let crop_active = settings.value(APERTURE_KEY) == Some("active");
-        if crop_active {
-            surface.set_active_area(Some(system.video_active_area()));
-        }
+        surface.show_area(system.video_active_area(), crop_active);
         let ld = system.cd_board() == top_core::CdBoard::SegaPac;
         Self {
             staging: Box::new(system.staging(fingerprint)),
@@ -277,7 +279,7 @@ impl NativeSession<MdCd> {
                 },
             },
             caps: SessionCaps {
-                probe: false,
+                probe: !ld,
                 timestamped_input: true,
                 determinism_claim: true,
                 preserves_state_on_load_failure: true,
@@ -368,12 +370,6 @@ impl NativeSession<MdCd> {
     pub const fn run_ahead_depth(&self) -> Option<NonZeroU8> {
         None
     }
-
-    /// # Errors
-    /// Always `Unsupported`: rewind is unavailable for `MdCd`.
-    pub fn rewind(&mut self, _fields: usize) -> Result<(), StateError> {
-        Err(StateError::Unsupported)
-    }
 }
 
 impl MediaControl for NativeSession<MdCd> {
@@ -430,7 +426,11 @@ impl CoreSession for NativeSession<MdCd> {
             max_width: u32::from(crate::system::LINE_TICKS / 6),
             // 313 rows at the largest internal resolution.
             max_height: u32::from(RASTER_ROWS) * 4,
-            aspect: ASPECT,
+            aspect: if self.staging.ld.is_some() {
+                crate::mld::aspect(self.crop_active)
+            } else {
+                self.surface.aspect()
+            },
             fps: Ratio {
                 numerator: self.ticks_per_second().get() / 3,
                 denominator: NonZeroU64::new(3420 * lines).unwrap(),
@@ -565,6 +565,7 @@ impl CoreSession for NativeSession<MdCd> {
         self.capture.view = None;
         self.digests = None;
         self.field_info = None;
+        self.staging.rewound = None;
         let cut = self.cut();
         let partial = self.staging.partial.take();
         if let Some(ld) = &mut self.staging.ld {
@@ -580,7 +581,14 @@ impl CoreSession for NativeSession<MdCd> {
             return RunOutcome::Stopped(stopped(cut, cut));
         };
         let target = Time::md(interval.end);
-        let resolution = self.internal_resolution();
+        // The debugger's run feeds no enhancement, so it shows the native picture.
+        let resolution = self.internal_resolution().filter(|_| {
+            !self
+                .staging
+                .debug
+                .as_ref()
+                .is_some_and(|debug| debug.active())
+        });
         if self.staging.hd.as_ref().map(|hd| hd.scale()) != resolution {
             let word_ram = self.system.cd_expansion_base() + 0x20_0000;
             self.staging.hd = resolution.map(|scale| Box::new(crate::hd::Hd::new(scale, word_ram)));
@@ -663,7 +671,7 @@ impl CoreSession for NativeSession<MdCd> {
                 self.profile,
             );
             self.surface
-                .set_active_area(self.crop_active.then(|| self.system.video_active_area()));
+                .show_area(self.system.video_active_area(), self.crop_active);
             let info = self.field_info.insert(info);
             // Bob and weave expect native rows.
             let hd = self
@@ -753,7 +761,11 @@ impl CoreSession for NativeSession<MdCd> {
         report
     }
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        if self.debugger_admitted() {
+            Some(self)
+        } else {
+            None
+        }
     }
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         None
