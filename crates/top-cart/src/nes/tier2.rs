@@ -1496,6 +1496,7 @@ impl Registers {
             36 | 132 | 136 | 147 | 172 | 173 => txc::registers_valid(&self, mapper),
             83 | 264 => yoko::registers_valid(&self),
             38 | 41 | 107 | 133 | 143 | 144 | 145 | 149 | 193 => self.valid_unlicensed(mapper),
+            81 | 190 | 228 | 246 => self.valid_unlicensed(mapper),
             13 => self.only_latches(0, [0, 3]),
             89 => {
                 self.only_latches(7, [15, 0])
@@ -1670,6 +1671,7 @@ impl Tier2Board {
                 regs.mode = event::PRG_MODE_3;
             }
             65 => regs.prg = [0, 1, 0xfe],
+            246 => regs.outer = unlicensed::LAST_BANK_246,
             184 => regs.chr[1] = 4,
             118 | 119 => {
                 state.mmc3 = Mmc3State::cold(config.mirroring);
@@ -1788,6 +1790,7 @@ impl Tier2Board {
     pub const fn protected_prg_ram(&self) -> bool {
         self.config.mapper == 105
             || self.config.mapper == 552
+            || self.config.mapper == 246
             || matches!(self.config.mapper, 74 | 192)
             || self.config.mapper == 195
             || self.config.mapper == 176
@@ -1974,6 +1977,7 @@ impl Tier2Board {
             83 | 264 => self.yoko_prg_fixed(),
             91 | 156 | 518 => self.small_asic_prg_fixed(),
             38 | 41 | 107 | 133 | 143 | 144 | 145 | 149 | 193 => self.unlicensed_prg_fixed(),
+            81 | 190 | 228 | 246 => self.unlicensed_prg_fixed(),
             13 => [true, true, true, true],
             89 => [false, false, true, true],
             97 => [true, true, false, false],
@@ -2082,6 +2086,8 @@ impl Tier2Board {
             162 | 163 | 178 | 551 => true,
             156 | 518 => true,
             177 | 227 | 240 | 241 | 242 => true,
+            190 => true,
+            246 => (0x6800..0x7000).contains(&addr),
             118 => self.state.mmc3.tier2_ram_enabled(write),
             74 | 192 => self.state.mmc3.tier2_ram_enabled(write),
             195 => self.state.mmc3.tier2_ram_enabled(write),
@@ -2169,7 +2175,7 @@ impl Tier2Board {
             173 => self.txc173_chr_bank()? * 8 + slot,
             83 | 264 => self.yoko_chr_bank(slot),
             91 | 156 | 518 => self.small_asic_chr_bank(slot),
-            41 | 193 => self.unlicensed_chr_bank(slot),
+            41 | 190 | 193 | 246 => self.unlicensed_chr_bank(slot),
             13 => usize::from(regs.chr[slot / 4]) * 4 + slot % 4,
             185 if regs.chr[0] + 4 != self.config.submapper => return None,
             185 => slot,
@@ -2229,7 +2235,7 @@ impl Tier2Board {
             91 => 2 * KIB,
             156 => KIB,
             518 => 4 * KIB,
-            193 => 2 * KIB,
+            190 | 193 | 246 => 2 * KIB,
             83 => KIB,
             13 => 4 * KIB,
             _ => 8 * KIB,
@@ -2292,6 +2298,7 @@ impl NesBoardTrait for Tier2Board {
             83 | 264 => self.write_yoko(addr, value),
             91 | 156 | 518 => self.write_small_asic(addr, value),
             38 | 41 | 107 | 133 | 143 | 144 | 145 | 149 | 193 => self.write_unlicensed(addr, value),
+            81 | 190 | 228 | 246 => self.write_unlicensed(addr, value),
             72 => self.write_jf17(addr, value),
             86 => self.write_jf13(addr, value),
             92 => self.write_jf17(addr, value),
