@@ -396,6 +396,25 @@ fn synthetic_ccb_list_golden_renders_pixel_exact_through_vid2() {
     assert!(field.digest().is_some());
 }
 
+#[test]
+fn a_debugger_sees_every_cel_write_to_ram() {
+    use super::debug::{RamBlock, RamWriter, checked_ram_writes};
+
+    let mut sys = boot_cel_rom(ROM_CEL_SPR_FIQ);
+    super::tests::park_vint_comparators(&mut sys);
+    install_vid2_golden_ccb_list(&mut sys);
+    let target = sys.tdo_field().target;
+    let writes = checked_ram_writes(&mut sys, target);
+    let mut cel = writes
+        .iter()
+        .filter(|write| write.writer == RamWriter::Cel)
+        .peekable();
+    assert!(cel.peek().is_some());
+    assert!(
+        cel.all(|write| { (write.block, write.lanes, write.pc) == (RamBlock::Vram, 0b11, None) })
+    );
+}
+
 fn install_64x2_ccb(sys: &mut System<Tdo>) {
     // 64x2 unpacked uncoded 16bpp CEL at DRAM 0x1000:
     // Row 0 = 64 pixels of 0x7C00 (col 0 = 0x7C01), Row 1 = 64 pixels of 0x03E0.

@@ -74,6 +74,9 @@ pub struct Machine {
     // Both phases of a strobe run at the same tick. This flag is clear at
     // every exclusive cut, including cuts between the two slot edges.
     pub(super) publish_pins: bool,
+    /// Next light gun deadline, or `u64::MAX`. `schedule_guns` derives it
+    /// from the controllers and the beam.
+    pub(super) gun_edge: u64,
 }
 
 impl Machine {
@@ -137,6 +140,7 @@ impl Machine {
             inputs: Inputs::COLD,
             output: OutputState::COLD,
             publish_pins: false,
+            gun_edge: u64::MAX,
         };
         apply_boot_inputs(config.boot, machine.keyboard, &mut machine.console);
         // The XEGS starts with the CONSOL latch clear (GTIA note 31).

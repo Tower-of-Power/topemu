@@ -1257,6 +1257,50 @@ fn pbc_battery() -> NativeSession<Md> {
         .unwrap()
 }
 
+#[test]
+fn pbc_pad_swaps_live_and_a_port_movie_replays_the_swap() {
+    let choose = |value: &str| HostEvent {
+        at: None,
+        kind: HostEventKind::Option {
+            key: crate::PbcLaunch::PAD.into(),
+            value: value.into(),
+        },
+    };
+    let mut session = pbc_battery();
+    assert_eq!(session.settings().value(crate::PbcLaunch::PAD), Some("sms"));
+    assert!(!session.pbc_uses_md_pad());
+    session.begin_port_movie().unwrap();
+    session.push_event(choose("md3")).unwrap();
+    assert!(session.pbc_uses_md_pad());
+    assert_eq!(session.settings().value(crate::PbcLaunch::PAD), Some("md3"));
+    assert_eq!(
+        [0, 1].map(|port| PortSet::device(&session, port)),
+        [Some(257); 2]
+    );
+    // The converter reads two pad kinds. Anything else changes nothing.
+    assert!(PortSet::set_device(&mut session, 0, 513).is_err());
+    assert!(session.push_event(choose("6")).is_err());
+    assert!(session.pbc_uses_md_pad());
+    let movie = session.finish_port_movie().unwrap();
+    assert_eq!(
+        movie
+            .events
+            .iter()
+            .map(|change| (change.port, change.device))
+            .collect::<Vec<_>>(),
+        [(0, 257), (1, 257)]
+    );
+
+    let mut replay = pbc_battery();
+    movie.restore_start(&mut replay).unwrap();
+    assert!(!replay.pbc_uses_md_pad());
+    for &change in &movie.events {
+        replay.replay_port_change(change).unwrap();
+    }
+    assert!(replay.pbc_uses_md_pad());
+    assert_eq!(replay.settings().value(crate::PbcLaunch::PAD), Some("md3"));
+}
+
 fn run_battery_field(
     session: &mut dyn CoreSession,
     phase: ExecutionPhase,

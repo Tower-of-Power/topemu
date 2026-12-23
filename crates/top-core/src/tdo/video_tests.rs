@@ -459,6 +459,28 @@ fn discover_sport_effect(addr: u32, kind: CycleKind) -> u64 {
 }
 
 #[test]
+fn a_debugger_gives_a_filled_page_to_the_store_that_started_it() {
+    use super::debug::{RamBlock, RamWriter, checked_ram_writes};
+
+    let mut sys = setup_sport_tie_machine(SPORT_FLASH, CycleKind::Write);
+    let target = Time::tdo(12 * u64::from(sys.tdo_timebase().line()));
+    let writes = checked_ram_writes(&mut sys, target);
+    let page: Vec<_> = writes
+        .iter()
+        .filter(|write| write.block == RamBlock::Vram)
+        .collect();
+    assert_eq!(page.len(), 512);
+    for (write, offset) in page.iter().zip((0..).step_by(4)) {
+        assert_eq!(
+            (write.writer, write.pc),
+            (RamWriter::Arm, Some(0x0300_0074))
+        );
+        assert_eq!((write.offset, write.lanes), (offset, 0xf));
+        assert_eq!(write.bytes, 0x0842_0842_u32.to_be_bytes());
+    }
+}
+
+#[test]
 fn sport_effect_vs_vdl_sam_capture_and_pcsc_tie_witnesses() {
     let t_sport = discover_sport_effect(SPORT_FLASH, CycleKind::Write);
     let tb = boot_synthetic(TdoProfile::Fz1Usa, ROM_SPORT_TIE).tdo_timebase();
