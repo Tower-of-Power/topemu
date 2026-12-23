@@ -258,24 +258,24 @@ impl Canvas {
     /// `out` untouched, when the canvas cannot vouch for the dot (rule 5).
     #[must_use]
     pub fn dot(&self, surface: u32, x: u16, y: u16, native: u32, out: &mut [u32]) -> bool {
-        let n = self.scale.factor();
-        let Some(surface) = self.surfaces.iter().find(|s| s.id == surface) else {
+        let side = self.scale.factor();
+        let Some(surface) = self.surfaces.iter().find(|held| held.id == surface) else {
             return false;
         };
         let (x, y) = (usize::from(x), usize::from(y));
-        if x >= surface.width || y >= surface.height || out.len() < n * n {
+        if x >= surface.width || y >= surface.height || out.len() < side * side {
             return false;
         }
-        let pitch = surface.width * n;
-        let first = surface.samples[y * n * pitch + x * n];
+        let pitch = surface.width * side;
+        let first = surface.samples[y * side * pitch + x * side];
         let known = first == native
             || (first == NONE && surface.reached[y * surface.width + x] == surface.generation);
         if !known {
             return false;
         }
-        for (j, row) in out.chunks_exact_mut(n).take(n).enumerate() {
-            let start = (y * n + j) * pitch + x * n;
-            for (sample, &code) in row.iter_mut().zip(&surface.samples[start..start + n]) {
+        for (line, row) in out.chunks_exact_mut(side).take(side).enumerate() {
+            let start = (y * side + line) * pitch + x * side;
+            for (sample, &code) in row.iter_mut().zip(&surface.samples[start..start + side]) {
                 *sample = if code == NONE { native } else { code };
             }
         }
@@ -410,6 +410,83 @@ impl Surface {
             }
         }
     }
+}
+
+/// Paints scanned lines from a [`Canvas`] (ADR-0044, rules 13 and 20).
+///
+/// A dot the canvas vouches for is drawn from its samples, any other dot in
+/// its native colour. A sample is painted in the colour that its code has on
+/// the same line of the native picture. A code that the line does not show,
+/// or shows in two colours, has no witness: the native colour of the dot is
+/// used. No colour is computed that the machine did not show.
+#[derive(Default)]
+pub struct Painter {
+    /// The codes of the line with their colours, sorted by code.
+    witnesses: Vec<(u32, u32)>,
+    block: Vec<u32>,
+}
+
+impl Painter {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            witnesses: Vec::new(),
+            block: Vec::new(),
+        }
+    }
+
+    /// Paint one line. `native` holds, for each dot from dot `first` of line
+    /// `y` of `surface`, the code the display read and the colour the
+    /// machine showed. `out` receives `scale` rows of `native.len() × scale`
+    /// colours, row-major. Returns the number of dots drawn from the canvas;
+    /// `out` is untouched, and the count zero, when it is too short.
+    pub fn line(
+        &mut self,
+        canvas: &Canvas,
+        surface: u32,
+        [first, y]: [u16; 2],
+        native: &[(u32, u32)],
+        out: &mut [u32],
+    ) -> usize {
+        let side = canvas.scale().factor();
+        let width = native.len() * side;
+        if out.len() < width * side {
+            return 0;
+        }
+        self.witnesses.clear();
+        self.witnesses.extend_from_slice(native);
+        self.witnesses.sort_unstable();
+        self.witnesses.dedup();
+        self.block.clear();
+        self.block.resize(side * side, 0);
+        let mut drawn = 0;
+        for (index, &(code, colour)) in native.iter().enumerate() {
+            let known = u16::try_from(usize::from(first) + index)
+                .is_ok_and(|x| canvas.dot(surface, x, y, code, &mut self.block));
+            drawn += usize::from(known);
+            for row in 0..side {
+                let start = row * width + index * side;
+                let samples = &self.block[row * side..(row + 1) * side];
+                for (pixel, &sample) in out[start..start + side].iter_mut().zip(samples) {
+                    *pixel = if known && sample != code {
+                        witness(&self.witnesses, sample).unwrap_or(colour)
+                    } else {
+                        colour
+                    };
+                }
+            }
+        }
+        drawn
+    }
+}
+
+/// The one colour `code` has in `witnesses`, which is sorted and holds each
+/// pair once.
+fn witness(witnesses: &[(u32, u32)], code: u32) -> Option<u32> {
+    let at = witnesses.partition_point(|&(other, _)| other < code);
+    let &(found, colour) = witnesses.get(at)?;
+    let again = witnesses.get(at + 1).is_some_and(|&(next, _)| next == code);
+    (found == code && !again).then_some(colour)
 }
 
 /// Enlarged samples that the span of `values` can reach, below `limit`.
@@ -625,6 +702,62 @@ mod tests {
         assert_eq!(list.scans().count(), 2);
         list.clear();
         assert_eq!(list.scans().count(), 0);
+    }
+
+    /// Dot (2, 1) holds code 7 on its left half over code 3.
+    fn half_covered() -> Canvas {
+        canvas(&[
+            target(),
+            quad([32, 48], [16, 32], false),
+            dot(2, 1, 3),
+            quad([32, 40], [16, 32], false),
+            dot(2, 1, 7),
+        ])
+    }
+
+    #[test]
+    fn a_line_is_painted_in_colours_the_machine_showed() {
+        // Dot 3 shows code 3 in colour 300: the witness for the right half.
+        let native = [(0, 100), (0, 100), (7, 700), (3, 300)];
+        let mut out = [0; 16];
+        let drawn = Painter::new().line(&half_covered(), SURFACE, [0, 1], &native, &mut out);
+        assert_eq!(drawn, 1);
+        let row = [100, 100, 100, 100, 700, 300, 300, 300];
+        assert_eq!(out[..8], row);
+        assert_eq!(out[8..], row);
+    }
+
+    #[test]
+    fn a_code_without_a_witness_takes_the_native_colour() {
+        // Nothing on the line shows code 3.
+        let native = [(0, 100), (0, 100), (7, 700), (9, 900)];
+        let mut out = [0; 16];
+        let _ = Painter::new().line(&half_covered(), SURFACE, [0, 1], &native, &mut out);
+        assert_eq!(out[..8], [100, 100, 100, 100, 700, 700, 900, 900]);
+    }
+
+    #[test]
+    fn a_code_shown_in_two_colours_is_no_witness() {
+        let native = [(3, 301), (0, 100), (7, 700), (3, 300)];
+        let mut out = [0; 16];
+        let _ = Painter::new().line(&half_covered(), SURFACE, [0, 1], &native, &mut out);
+        assert_eq!(out[..8], [301, 301, 100, 100, 700, 700, 300, 300]);
+    }
+
+    #[test]
+    fn a_dot_the_canvas_cannot_vouch_for_is_native() {
+        // The display read code 8 where the canvas remembers 7.
+        let native = [(8, 800)];
+        let mut out = [0; 4];
+        let drawn = Painter::new().line(&half_covered(), SURFACE, [2, 1], &native, &mut out);
+        assert_eq!((drawn, out), (0, [800; 4]));
+        // An output that is too short is left alone.
+        let mut short = [5; 3];
+        assert_eq!(
+            Painter::new().line(&half_covered(), SURFACE, [2, 1], &native, &mut short),
+            0
+        );
+        assert_eq!(short, [5; 3]);
     }
 
     #[test]

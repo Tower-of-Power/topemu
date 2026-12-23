@@ -95,7 +95,7 @@ fn one(found: &[GuestDiagnostic], kind: Kind) -> GuestDiagnostic {
 }
 
 fn d0(machine: &System<S32x>) -> u16 {
-    u16::try_from(machine.machine.sys.m.board.main_registers().d[0] & 0xffff).unwrap()
+    u16::try_from(machine.machine.sys.md.main_registers().d[0] & 0xffff).unwrap()
 }
 
 #[test]

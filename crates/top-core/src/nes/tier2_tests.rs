@@ -1035,6 +1035,34 @@ board_case!(
 );
 
 board_case!(
+    mapper_147_jv001_on_the_high_data_lines,
+    (147, 0, 8, 16, 0, 0),
+    |cart| {
+        // PRG bank 2 is bit 7, CHR bank 9 is bits 6 and 3.
+        write(cart, 0x4102, 0xcb);
+        assert_chip_read(cart, 0x4100, 0, 0xfc);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0xc8, 0xfc);
+        write(cart, 0x8000, 0);
+        assert_prg(cart, 0x8001, 8);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 72);
+        // V and C are on CPU D2.
+        write(cart, 0x4103, 0xfb);
+        write(cart, 0x4101, 0xfb);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0xc8, 0xfc);
+        write(cart, 0x4103, 4);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0xcc, 0xfc);
+        write(cart, 0x4101, 4);
+        assert_chip_read(cart, 0x4100, 0x0c, 0xfc);
+        write(cart, 0x8000, 0);
+        assert_prg(cart, 0x8001, 12);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 72);
+    }
+);
+
+board_case!(
     mapper_172_reversed_data_lines_and_mirroring,
     (172, 0, 2, 4, 0, 0),
     |cart| {

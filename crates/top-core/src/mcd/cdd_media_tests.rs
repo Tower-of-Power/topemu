@@ -87,7 +87,14 @@ fn injected(code: u32) -> (CdMedia, Arc<InjectedSource>) {
 }
 fn reading(toc: &CdMedia, id: u64, pos: u32) -> crate::System<crate::MdCd> {
     let mut machine = transport(toc, id);
-    machine.machine.sys.c.cdd.acquiring(pos, 80);
+    machine
+        .machine
+        .sys
+        .expansion
+        .island
+        .c
+        .cdd
+        .acquiring(pos, 80);
     machine
 }
 #[derive(Default, Debug, Eq, PartialEq)]
@@ -214,7 +221,7 @@ fn frame_source_fault_recovery_file_state_and_identity() {
         let n = play.save_cd_file(&mut bytes, &mut tools).unwrap();
         let mut copy = reading(&media, 4, pos);
         copy.load_cd_file(&bytes[..n], &mut tools).unwrap();
-        assert!(copy.machine.sys.frame_cache.is_none());
+        assert!(copy.machine.sys.expansion.island.frame_cache.is_none());
         source.fail.store(u32::MAX, Ordering::Relaxed);
         source.changed.store(true, Ordering::Relaxed);
         let before = super::super::tests::digest(&mut copy);
@@ -284,13 +291,13 @@ fn frame_source_cache_is_refetched_after_cut_and_load() {
     );
     assert_eq!(*source.reads.lock().unwrap(), [150, 150]);
     machine.load(&mut slot).unwrap();
-    assert!(machine.machine.sys.frame_cache.is_none());
+    assert!(machine.machine.sys.expansion.island.frame_cache.is_none());
     source.fail.store(150, Ordering::Relaxed);
     let stopped = machine.run_until(&mut Play, Time::drive(177), &mut machine.slot());
     assert!(
         matches!(stopped, RunOutcome::MediaFault { cut, fault } if cut == Time::drive(176) && fault.frame == 150)
     );
-    assert_eq!(machine.machine.sys.c.stream.index, 1);
+    assert_eq!(machine.machine.sys.expansion.island.c.stream.index, 1);
     source.fail.store(u32::MAX, Ordering::Relaxed);
     assert_eq!(
         machine.run_until(&mut Play, Time::drive(178), &mut machine.slot()),
@@ -305,16 +312,23 @@ fn frame_source_fault_precedes_edge_effects_in_both_profiles() {
         source.fail.store(150, Ordering::Relaxed);
         let mut machine = reading(&media, 1, 150);
         machine.machine.sys.config.strict = strict;
-        machine.machine.sys.c.cdd.acquiring(150, 384);
-        machine.machine.sys.c.stream.fade = Some(384);
-        machine.machine.sys.c.stream.gain = 42;
+        machine
+            .machine
+            .sys
+            .expansion
+            .island
+            .c
+            .cdd
+            .acquiring(150, 384);
+        machine.machine.sys.expansion.island.c.stream.fade = Some(384);
+        machine.machine.sys.expansion.island.c.stream.gain = 42;
         let result = machine.run_until(&mut Play, Time::drive(385), &mut machine.slot());
         assert!(
             matches!(result, RunOutcome::MediaFault { cut, .. } if cut == Time::drive(384)),
             "{result:?}"
         );
-        assert_eq!(machine.machine.sys.c.stream.gain, 42);
-        assert_eq!(machine.machine.sys.c.stream.next, None);
-        assert_eq!(machine.machine.sys.c.stream.held, [0; 2]);
+        assert_eq!(machine.machine.sys.expansion.island.c.stream.gain, 42);
+        assert_eq!(machine.machine.sys.expansion.island.c.stream.next, None);
+        assert_eq!(machine.machine.sys.expansion.island.c.stream.held, [0; 2]);
     }
 }

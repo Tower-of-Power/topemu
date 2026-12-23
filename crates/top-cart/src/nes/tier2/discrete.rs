@@ -161,7 +161,7 @@ impl Tier2Board {
             86 => (bank, 32 * KIB),
             137..=139 | 141 | 150 | 243 => (usize::from(regs.chr[5]), 32 * KIB),
             92 => (if upper { bank } else { 0 }, prg16),
-            36 | 132 | 136 => (bank, 32 * KIB),
+            36 | 132 | 136 | 147 => (bank, 32 * KIB),
             172 | 173 => (0, 32 * KIB),
             13 => (0, 32 * KIB),
             89 => (if upper { len / prg16 - 1 } else { bank }, prg16),

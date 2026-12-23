@@ -1440,7 +1440,7 @@ impl Registers {
             75 => simple && self.chr[..2].iter().all(|&bank| bank <= 31),
             73 => self.only_latches(7, [0, 0]),
             79 | 148 => simple && bank <= 1 && self.chr[0] <= 7,
-            36 | 132 | 136 | 172 | 173 => txc::registers_valid(&self, mapper),
+            36 | 132 | 136 | 147 | 172 | 173 => txc::registers_valid(&self, mapper),
             13 => self.only_latches(0, [0, 3]),
             89 => {
                 self.only_latches(7, [15, 0])
@@ -1870,7 +1870,7 @@ impl Tier2Board {
             72 => [false, false, true, true],
             86 => [false, false, false, false],
             92 => [true, true, false, false],
-            36 | 132 | 136 => [false, false, false, false],
+            36 | 132 | 136 | 147 => [false, false, false, false],
             172 | 173 => [true, true, true, true],
             13 => [true, true, true, true],
             89 => [false, false, true, true],
@@ -2118,7 +2118,7 @@ impl NesBoardTrait for Tier2Board {
             73 => self.write_vrc3(addr, value),
             64 | 88 | 118 | 119 | 154 | 210 => self.write_namco_tengen(addr, value),
             105 => self.write_event(addr, value),
-            36 | 132 | 136 | 172 | 173 => self.write_txc(addr, value),
+            36 | 132 | 136 | 147 | 172 | 173 => self.write_txc(addr, value),
             72 => self.write_jf17(addr, value),
             86 => self.write_jf13(addr, value),
             92 => self.write_jf17(addr, value),
@@ -2223,7 +2223,7 @@ impl NesBoardTrait for Tier2Board {
         let byte = self
             .ram_offset(addr, false)
             .and_then(|offset| self.prg_ram.as_ref()?.bytes().get(offset));
-        if matches!(self.config.mapper, 36 | 132 | 136 | 172 | 173) {
+        if matches!(self.config.mapper, 36 | 132 | 136 | 147 | 172 | 173) {
             return self.peek_txc(addr);
         }
         // The X1-017 pulls the data bus down, so nothing below ROM floats.

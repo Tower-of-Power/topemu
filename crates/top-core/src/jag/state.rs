@@ -3,7 +3,10 @@
 
 use alloc::{sync::Arc, vec::Vec};
 use sha2::{Digest, Sha256};
-use top_cart::microwire::{Continuation as EepromState, Part, Timing};
+use top_cart::{
+    microwire::{Continuation as EepromState, Part, Timing},
+    skunkboard::{Skunkboard, State as SkunkboardState},
+};
 use top_m68000::M68000;
 use top_state::{
     Form, Get, MemBlock, Pod, Put, Scratch, StateError, Stateful,
@@ -39,8 +42,9 @@ const BUS: ([u8; 4], [u8; 4]) = (*b"JBUS", [1, 0, 0, 0]);
 const CPU: ([u8; 4], [u8; 4]) = (*b"JG68", [2, 0, 0, 0]);
 
 /// Reserved Jaguar scalar chunk tags and their zero-padded numeric paths.
-/// The expansion adapters activate their chunks only on the CD profile.
-pub const DEVICE_CHUNKS: [([u8; 4], [u8; 4]); 14] = [
+/// The expansion adapters activate their chunks only on the CD profile, and
+/// the Skunkboard its own only while that board is fitted.
+pub const DEVICE_CHUNKS: [([u8; 4], [u8; 4]); 15] = [
     BOARD,
     BUS,
     CPU,
@@ -55,6 +59,7 @@ pub const DEVICE_CHUNKS: [([u8; 4], [u8; 4]); 14] = [
     super::cdunit::CHUNK,
     super::cdunit::DRIVE_CHUNK,
     super::cdunit::NVM_CHUNK,
+    super::cart::SKUNKBOARD,
 ];
 
 /// Canonical audio continuation.
@@ -81,6 +86,7 @@ pub struct Parameters {
     pub(super) options: super::JagOptions,
     eeprom: Option<Part>,
     memory_track: Option<MemoryTrack>,
+    skunkboard: bool,
     seed: u64,
     geometry: [u8; 42],
     media: Vec<Medium>,
@@ -161,6 +167,7 @@ impl Parameters {
             console: firmware.console_class,
             eeprom,
             memory_track,
+            skunkboard: cart.is_some_and(Cartridge::is_skunkboard),
             grid,
             options,
             seed,
@@ -278,6 +285,8 @@ pub struct JagScalars {
     base: BoardScalars,
     #[id(2)]
     cd: Option<CdScalars>,
+    #[id(3)]
+    skunkboard: Option<SkunkboardState>,
 }
 
 #[derive(Clone, Copy, Default, Pod)]
@@ -328,6 +337,7 @@ impl JagMachine {
                 drive: cd.drive.state,
                 nvm: cd.nvm.state(),
             }),
+            skunkboard: self.board.cart.skunkboard.as_ref().map(Skunkboard::state),
             base: BoardScalars {
                 cpu,
                 board: self.board.state,
@@ -373,6 +383,9 @@ impl Stateful for JagMachine {
             cd.drive.state = saved.drive;
             cd.nvm.restore(saved.nvm);
         }
+        if let (Some(board), Some(saved)) = (&mut self.board.cart.skunkboard, s.skunkboard) {
+            board.restore(saved);
+        }
         let s = &s.base;
         self.board.state = s.board;
         self.bus.state = s.bus;
@@ -413,6 +426,9 @@ impl Stateful for JagMachine {
 
     fn describe_positional<W: Put>(&self, w: &mut W) {
         Self::describe_instances(w);
+        if self.params.skunkboard {
+            describe::<SkunkboardState>(w, cart::SKUNKBOARD, cart::SKUNKBOARD_VERSION);
+        }
         if self.params.has_cd() {
             describe::<top_butch::Butch>(w, cdunit::CHUNK, 1);
             describe::<DriveState>(w, cdunit::DRIVE_CHUNK, cdunit::DRIVE_VERSION);
@@ -421,11 +437,16 @@ impl Stateful for JagMachine {
     }
 
     fn positional_scalar_len(&self) -> usize {
-        BoardScalars::WIRE_LEN + usize::from(self.params.has_cd()) * CdScalars::WIRE_LEN
+        BoardScalars::WIRE_LEN
+            + usize::from(self.params.skunkboard) * SkunkboardState::WIRE_LEN
+            + usize::from(self.params.has_cd()) * CdScalars::WIRE_LEN
     }
 
     fn put_positional<W: Put>(&self, s: &JagScalars, w: &mut W) {
         s.base.put(w);
+        if let Some(board) = &s.skunkboard {
+            board.put(w);
+        }
         if let Some(cd) = &s.cd {
             cd.put(w);
         }
@@ -433,6 +454,12 @@ impl Stateful for JagMachine {
 
     fn get_positional<R: Get>(&self, s: &mut JagScalars, r: &mut R) -> Result<(), StateError> {
         s.base.get(r)?;
+        s.skunkboard = None;
+        if self.params.skunkboard {
+            let mut board = SkunkboardState::POWER_ON;
+            board.get(r)?;
+            s.skunkboard = Some(board);
+        }
         s.cd = None;
         if self.params.has_cd() {
             let mut cd = CdScalars::default();
@@ -450,6 +477,7 @@ impl Stateful for JagMachine {
             }};
         }
         let cd = s.cd.as_ref();
+        let skunkboard = s.skunkboard;
         let s = &s.base;
         hash!(BOARD, s.board);
         hash!(BUS, s.bus);
@@ -462,6 +490,9 @@ impl Stateful for JagMachine {
         hash!(jerry::DSP_CHUNK, s.dsp);
         hash!(super::ports::CHUNK, s.ports);
         hash!(cart::CHUNK, s.cart);
+        if let Some(board) = skunkboard {
+            hash!(cart::SKUNKBOARD, board);
+        }
         if let Some(cd) = cd {
             hash!(cdunit::CHUNK, cd.chip);
             hash!(cdunit::DRIVE_CHUNK, cd.drive);
@@ -471,7 +502,7 @@ impl Stateful for JagMachine {
     }
 
     fn validate(s: &JagScalars, config: &Parameters) -> Result<(), StateError> {
-        if s.cd.is_some() != config.has_cd() {
+        if s.cd.is_some() != config.has_cd() || s.skunkboard.is_some() != config.skunkboard {
             return Err(StateError::InvalidScalar);
         }
         let s = &s.base;
@@ -495,6 +526,11 @@ impl Stateful for JagMachine {
 
     fn validate_cut(s: &JagScalars, config: &Parameters, cut: Time) -> Result<(), StateError> {
         Self::validate(s, config)?;
+        if s.skunkboard
+            .is_some_and(|board| !board.valid_at(cut.edge, config.grid.ticks_per_second()))
+        {
+            return Err(StateError::InvalidScalar);
+        }
         if let Some(cd) = &s.cd {
             let turn = config.grid.ticks_per_second() / 1000;
             if !cd.drive.valid_at(
@@ -556,6 +592,10 @@ impl Stateful for JagMachine {
         if let Some(eeprom) = &self.board.cart.eeprom {
             f(&eeprom.memory);
         }
+        if let Some(board) = &self.board.cart.skunkboard {
+            f(&board.flash);
+            f(&board.ram);
+        }
         if let Some(cd) = &self.board.cd {
             f(&cd.drive.sector);
             f(&cd.nvm.eeprom.memory);
@@ -571,6 +611,10 @@ impl Stateful for JagMachine {
         f(&mut self.board.jerry.ram);
         if let Some(eeprom) = &mut self.board.cart.eeprom {
             f(&mut eeprom.memory);
+        }
+        if let Some(board) = &mut self.board.cart.skunkboard {
+            f(&mut board.flash);
+            f(&mut board.ram);
         }
         if let Some(cd) = &mut self.board.cd {
             f(&mut cd.drive.sector);
@@ -626,6 +670,12 @@ impl FileMachine for JagMachine {
 
     fn visit_configured<V: Visitor>(&self, s: &mut JagScalars, v: &mut V) -> Result<(), Error> {
         Self::visit(s, v)?;
+        if self.params.skunkboard {
+            let board = s.skunkboard.get_or_insert(SkunkboardState::POWER_ON);
+            visit(v, cart::SKUNKBOARD, cart::SKUNKBOARD_VERSION, board)?;
+        } else {
+            s.skunkboard = None;
+        }
         if self.params.has_cd() {
             let cd = s.cd.get_or_insert_with(CdScalars::default);
             visit(v, cdunit::CHUNK, 1, &mut cd.chip)?;
@@ -766,6 +816,7 @@ impl System<Jag> {
             options: src.options,
             eeprom: src.eeprom,
             memory_track: src.memory_track,
+            skunkboard: src.skunkboard,
             seed: src.seed,
             geometry: src.geometry,
             media: src
@@ -884,6 +935,11 @@ fn registered_file_layouts_match_descriptors() {
     );
     assert_locked_layout(op::CHUNK.0, op::VERSION, layout::<op::ObjectProcessor>());
     assert_locked_layout(cart::CHUNK.0, cart::VERSION, layout::<EepromState>());
+    assert_locked_layout(
+        cart::SKUNKBOARD.0,
+        cart::SKUNKBOARD_VERSION,
+        layout::<SkunkboardState>(),
+    );
     assert_locked_layout(super::tom::CHUNK.0, super::tom::VERSION, layout::<Tom>());
     assert_locked_layout(
         blitter::CHUNK.0,

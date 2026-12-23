@@ -18,7 +18,7 @@ def group(symbol):
     boundary = (
         # On the serial board these functions drive grants, handoffs and input delivery.
         "top_core::x32::driver::", "top_core::x32::pair::", "top_core::x32::input::",
-        "top_core::x32::S32xMachine>::", "top_core::x32::devices::sh_ready",
+        "top_core::x32::S32xConfig>>::", "top_core::x32::devices::sh_ready",
         "top_core::x32::turn::", "::direct_turn", "XIsland>::catch_up",
         "XIsland>::offer", ">::md_wait", ">::run_cooperative",
         "::cooperative::Board<",
