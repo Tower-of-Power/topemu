@@ -65,7 +65,7 @@ impl RewindCounters {
 pub struct RewindCapture {
     tag: Tag,
     raw: Arc<Box<[u8]>>,
-    /// Picture of a hosted machine, packed by the same job.
+    /// Picture to pack in the same job.
     picture: Option<Arc<HostedRewindPicture>>,
     counters: RewindCounters,
 }
@@ -168,6 +168,19 @@ impl<P: RewindPicture> Entry<P> {
 
 pub(crate) trait RewindPicture {
     fn retained_bytes(&self) -> usize;
+
+    /// Pixels for the worker to pack, from a picture that is stored drawn.
+    fn raw_pixels(&self) -> Option<&Arc<HostedRewindPicture>> {
+        None
+    }
+
+    /// This picture with the worker's packed pixels in place of the raw ones.
+    fn with_packed(&self, _pixels: PackedPicture) -> Option<Self>
+    where
+        Self: Sized,
+    {
+        None
+    }
 }
 impl RewindPicture for crate::SealedField {
     fn retained_bytes(&self) -> usize {
@@ -337,6 +350,7 @@ impl<P: RewindPicture> Ring<P> {
             (bytes, mark)
         };
         let raw = Arc::new(bytes);
+        let pixels = picture.as_ref().and_then(|p| p.raw_pixels()).cloned();
         self.bytes += raw.len() + overhead;
         self.counters.picture_bytes += picture_bytes;
         self.counters.captured(distance == 0, raw.len());
@@ -356,32 +370,37 @@ impl<P: RewindPicture> Ring<P> {
                 cut: system.cut(),
             },
             raw,
-            picture: None,
+            picture: pixels,
             counters: self.counters,
         }))
     }
 
+    /// Replace a retained raw payload and picture with the worker's packed
+    /// ones. Returns whether either was replaced.
     pub(crate) fn accept(&mut self, result: RewindResult) -> bool {
-        if !Arc::ptr_eq(&result.tag.branch, &self.branch) {
+        let Some((cut, payload, pixels)) = result.into_parts_for(&self.branch) else {
             return false;
+        };
+        let Some(entry) = self.entries.iter_mut().rev().find(|e| e.cut == cut) else {
+            return false;
+        };
+        let (before, picture_before) = (entry.len(), entry.picture_len());
+        let mut replaced = false;
+        if let Some(packed) = payload
+            && let Payload::Raw(raw) = &entry.payload
+        {
+            entry.payload = Payload::Packed(packed, raw.len());
+            replaced = true;
         }
-        let Some(packed) = result.packed else {
-            return false;
-        };
-        let Some(entry) = self
-            .entries
-            .iter_mut()
-            .rev()
-            .find(|e| e.cut == result.tag.cut)
-        else {
-            return false;
-        };
-        let Payload::Raw(raw) = &entry.payload else {
-            return false;
-        };
-        self.bytes -= raw.len() - packed.len();
-        entry.payload = Payload::Packed(packed, raw.len());
-        true
+        if let Some(packed) = pixels
+            && let Some(picture) = entry.picture.as_ref().and_then(|p| p.with_packed(packed))
+        {
+            entry.picture = Some(Arc::new(picture));
+            replaced = true;
+        }
+        self.bytes -= before - entry.len();
+        self.counters.picture_bytes -= picture_before - entry.picture_len();
+        replaced
     }
 
     pub(crate) fn latest_capture(&self) -> Option<RewindCapture> {
@@ -395,7 +414,7 @@ impl<P: RewindPicture> Ring<P> {
                 cut: entry.cut,
             },
             raw: Arc::clone(raw),
-            picture: None,
+            picture: entry.picture.as_ref().and_then(|p| p.raw_pixels()).cloned(),
             counters: self.counters,
         })
     }
