@@ -693,6 +693,16 @@ impl IrqRaster {
 }
 
 impl Video {
+    /// Debugger use only: the stored byte that an SH-2 frame buffer address
+    /// selects in the page being drawn, whoever owns the VDP now. The upper half
+    /// is the overwrite image of the same bytes. The flag tells it apart.
+    pub(super) fn debug_draw_byte(&self, address: u32) -> Option<(&MemBlock, usize, bool)> {
+        let Some(Port::Page(offset)) = Port::decode(address, true) else {
+            return None;
+        };
+        let page = &self.pages[usize::from(!self.regs.display)];
+        Some((page, (offset & 0x1_ffff) as usize, offset >= 0x2_0000))
+    }
     pub(super) fn raster_phase(&self) -> RasterPhase {
         RasterPhase {
             origin: self.regs.origin,

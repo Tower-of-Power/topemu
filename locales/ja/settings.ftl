@@ -161,8 +161,8 @@ settings-video-renderer-help = TopEmu がレンダラーを選びます。シェ
 settings-video-vsync = VSync
 # Context: Video settings page, help line under the VSync toggle. Room: one line.
 settings-video-vsync-help = 画面のリフレッシュに映像を合わせてティアリングを防ぎます。すぐに反映されます。
-# Context: Video settings page, note under VSync while a shader preset or compare mode paces the picture with a timer instead. Room: one line.
-settings-video-vsync-timer = シェーダープリセットか比較が有効な間は、タイマーが映像のタイミングを取ります。
+# Context: Video settings page, note under VSync while compare mode paces the picture with a timer instead. Room: one line.
+settings-video-vsync-timer = 比較が有効な間は、タイマーが映像のタイミングを取ります。
 # Context: Video settings page, note under VSync when the display driver refused it. Room: one line.
 settings-video-vsync-unsupported = このディスプレイドライバーは VSync を受け付けなかったため、タイマーが映像のタイミングを取ります。
 # Context: Video settings page, heading of the custom shader preset section. Room: ~32 characters.
@@ -343,6 +343,8 @@ settings-folder-logs = ログ
 settings-folder-performance = パフォーマンス
 # Context: Folders page, the folder of BIOS files. BIOS is a hardware term. Room: ~24 characters.
 settings-folder-bios = BIOS
+# Context: Folders page, the folder of packs: replacement graphics and changes to a game. Room: ~24 characters.
+settings-folder-packs = パック
 # Context: Folders page, the folder the file picker opens for games. Room: ~24 characters.
 settings-folder-roms = 既定のROMフォルダー
 # Context: Folders page, button under a folder's path: pick another folder. Room: ~18 characters.

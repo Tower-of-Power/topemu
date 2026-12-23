@@ -180,17 +180,19 @@ fn contents(head: &[u8], len: u64, jag: bool) -> Option<Media> {
 /// The kind of an image the player or a catalogue says is for the Jaguar. Its
 /// contents decide under any name, except that `.j64` is always a cartridge.
 /// Without evidence it is a cartridge, headerless when a `.rom` has that size.
+/// A `.abs` or `.cof` stays an executable, so that its loader says what is wrong.
 #[must_use]
 pub fn classify_declared(extension: Option<&str>, head: &[u8], len: u64) -> Media {
+    let named = |known: &str| extension.is_some_and(|ext| ext.eq_ignore_ascii_case(known));
     let evidence = match extension.filter(|extension| known(extension)) {
         Some(extension) => classify(Some(extension), head, len),
         None => contents(head, len, false),
     };
     evidence.unwrap_or_else(|| {
-        if extension.is_some_and(|extension| extension.eq_ignore_ascii_case("rom"))
-            && headerless_len(len)
-        {
+        if named("rom") && headerless_len(len) {
             Media::Headerless
+        } else if named("abs") || named("cof") {
+            Media::Executable
         } else {
             Media::Cartridge
         }

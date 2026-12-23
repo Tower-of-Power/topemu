@@ -1651,6 +1651,7 @@ fn atari7800_audio_inspector_shows_only_fitted_xm_chips() {
     let view = plain.a7800_audio().unwrap();
     assert!(view.xm_pokey.is_none());
     assert!(view.ym2151.is_none());
+    assert!(view.bupchip.is_none());
 
     let xm = fixture(|config| config.cartridge.expansion = Expansion::Xm);
     let view = xm.a7800_audio().unwrap();

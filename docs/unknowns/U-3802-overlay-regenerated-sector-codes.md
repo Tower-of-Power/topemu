@@ -60,6 +60,10 @@ know that it should not.
 
 ## Current implementation choice
 
-None: no overlay code exists. ADR-0043 provides `mode = "raw"` for sectors
-whose codes must stay as supplied. Step O2 of ADR-0043 should adopt point 1
-above unless its implementation finds a reason not to.
+The `sectors` form (`crates/top-content/src/disc/overlay/mod.rs`) gives every
+`mode1` sector correct codes for its position. It does not examine or copy the
+codes of the sector it replaces, so a marked sector becomes a clean one. It
+refuses `mode1` on a sector whose header says Mode 2 (candidate 3), and offers
+`mode = "raw"` for sectors whose codes must stay as supplied. The `files` form
+does not exist yet: step O2 of ADR-0043 should adopt point 1 above unless its
+implementation finds a reason not to.

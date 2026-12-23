@@ -48,6 +48,9 @@ impl WindowContext for SdlContext {
     fn swap(&self) -> Result<(), String> {
         self.0.swap().map_err(|error| error.to_string())
     }
+    fn set_swap_interval(&self, interval: i32) -> Option<i32> {
+        self.0.set_swap_interval(interval).ok()
+    }
 }
 
 /// A preset built on a helper thread, on its way to the main thread.
@@ -434,6 +437,8 @@ pub(crate) struct GlScreen {
     pub driver: String,
     /// The preset's file was changed: build it again.
     pub stale: bool,
+    /// Whether the next picture waits for the display.
+    pub vsync: Vsync,
     watchdog: Watchdog,
     failure: Option<String>,
 }
@@ -488,6 +493,7 @@ impl GlScreen {
             preset,
             driver: built.driver,
             stale: false,
+            vsync: Vsync::Off,
             #[cfg(target_os = "macos")]
             drawable,
             watchdog: Watchdog::default(),
@@ -540,7 +546,7 @@ impl GlScreen {
         drop(drawable_span);
         let feedback = match self
             .presenter
-            .draw(size, rect, frame, Vsync::Off, clock, source)
+            .draw(size, rect, frame, self.vsync, clock, source)
         {
             Ok(feedback) => feedback,
             Err(error) => {

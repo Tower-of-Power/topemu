@@ -4,7 +4,7 @@
 use alloc::boxed::Box;
 
 use top_core::tdo::TdoFaultProbe;
-use top_host_api::{DebugError, GuestFaultsView};
+use top_host_api::{DebugError, GuestFaultsView, TdoProbeExt};
 
 use super::TdoSession;
 
@@ -43,9 +43,40 @@ impl TdoSession {
         })
     }
 
+    /// Drop the findings and let every rule report again.
+    ///
+    /// # Errors
+    /// Returns `Unavailable` while observation is disabled.
+    pub fn clear_tdo_faults(&mut self) -> Result<(), DebugError> {
+        if self.faults.is_none() {
+            return Err(DebugError::Unavailable);
+        }
+        self.reset_faults();
+        Ok(())
+    }
+
     pub(super) fn reset_faults(&mut self) {
         if let Some(faults) = &mut self.faults {
             **faults = TdoFaultProbe::default();
         }
+    }
+}
+
+/// The debugger page starts and stops the detectors through the inherent methods.
+impl TdoProbeExt for TdoSession {
+    fn tdo_faults_tracking(&self) -> bool {
+        self.tdo_faults_enabled()
+    }
+
+    fn set_tdo_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        Self::set_tdo_faults(self, enabled)
+    }
+
+    fn tdo_faults_view(&self) -> Result<GuestFaultsView, DebugError> {
+        Self::tdo_faults_view(self)
+    }
+
+    fn clear_tdo_faults(&mut self) -> Result<(), DebugError> {
+        Self::clear_tdo_faults(self)
     }
 }

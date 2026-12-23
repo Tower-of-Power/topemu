@@ -30,7 +30,15 @@
 //! A FIFO write while 68S=0 is ignored (\[3] §2 `official`; \[11] memory.c:382–385
 //! reports it "tested"). Writing 68S=0 during a transfer forces DREQ0 low and invalidates the producer
 //! position according to \[3]. At reset the software initialization can use this
-//! force-clear path before arming both sides again. The phase and pulse width
+//! force-clear path before arming both sides again. The clear depends only on
+//! the 68S bit of the value written: any write with 68S=0 after the producer has
+//! finished also throws away the words the SH-2 has not read yet, even when the
+//! program only meant to change RV. Strict inspection reports it as U-0203.
+//! Writing the length while 68S=1 replaces the live count without touching the
+//! blocks; no source describes that case, so strict inspection reports U-0203.
+//! When a 68000 access and an SH-2 pop take effect on the same edge, the 68000
+//! sees the FIFO as it was before the pop: a status read still reports FULL and
+//! a write to a full FIFO is still lost. The phase and pulse width
 //! of DREQ0, behavior of two active receivers, a CPU pop from an empty block,
 //! and recovery after mid-block abort are U-0056
 //! and U-0203, `unknown`. [SpritesMind t=3206](https://gendev.spritesmind.net/forum/viewtopic.php?t=3206)
@@ -210,6 +218,8 @@ impl Fifo {
             }
             16 => {
                 if md && write {
+                    // The new count applies from the next accepted word.
+                    unknown = self.armed.then_some(Unknown::DreqCount);
                     self.count = word & !3;
                     self.programmed = true;
                 } else if !write && !self.programmed {
@@ -393,6 +403,46 @@ mod tests {
             assert_eq!(effect(0x2000_4012, false, 0), (0x10 + i, None));
         }
         assert_eq!(effect(0x4012, false, 0).1, Some(Unknown::DreqSignal));
+    }
+
+    #[test]
+    fn length_write_during_a_transfer_and_rv_write_after_it_are_reported() {
+        let mut fifo = Fifo::POWER;
+        let mut rv = false;
+        let mut effect = |addr, write, data| {
+            fifo.access(
+                &CycleReq {
+                    addr,
+                    size: Size::Word,
+                    kind: if write {
+                        CycleKind::Write
+                    } else {
+                        CycleKind::Read
+                    },
+                    data,
+                    ..CycleReq::default()
+                },
+                &mut rv,
+                0,
+            )
+        };
+        // With 68S clear, programming the length is the documented order.
+        assert_eq!(effect(0xa1_5110, true, 8).1, None);
+        assert_eq!(effect(0xa1_5106, true, 4).1, None);
+        assert_eq!(effect(0xa1_5110, true, 4).1, Some(Unknown::DreqCount));
+        for i in 0..4 {
+            assert_eq!(effect(0xa1_5112, true, 0x20 + i).1, None);
+        }
+        // The new count of four ended the producer side, so 68S is clear.
+        assert_eq!(effect(0xa1_5106, false, 0), (0, None));
+        assert_eq!(effect(0x2000_4012, false, 0), (0x20, None));
+        // Setting only RV writes 68S=0 again and drops the three unread words.
+        assert_eq!(effect(0xa1_5106, true, 1).1, Some(Unknown::DreqCount));
+        assert_eq!(effect(0x2000_4012, false, 0).1, Some(Unknown::DreqSignal));
+        // Nothing is queued now, so clearing RV reports nothing.
+        assert_eq!(effect(0xa1_5106, true, 0).1, None);
+        // With the producer finished, a new length needs no report.
+        assert_eq!(effect(0xa1_5110, true, 8).1, None);
     }
 
     #[test]
