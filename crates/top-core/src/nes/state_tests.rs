@@ -58,7 +58,7 @@ fn save(machine: &System<Nes>) -> Vec<u8> {
 
 #[test]
 fn famicom_shutter_commits_out1_and_latches_at_picture_start() {
-    use crate::sms::ShutterEye::{Left, Right};
+    use top_io::ShutterEye::{Left, Right};
 
     // Single-source OUT1 polarity per S-NES-FAMIBASIC §6 and U-1179.
     let image = rom(&[

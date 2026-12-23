@@ -9,6 +9,7 @@ use core::{convert::Infallible, num::NonZeroU64};
 use top_6502::{DebugPokeError, DebugRegister, Registers};
 use top_bus::{Observer, av};
 use top_cart::nes::loader::ResolvedCartridge;
+use top_io::ShutterEye;
 use top_state::{
     Scratch, StateError,
     file::{Error, LoadReport},
@@ -22,7 +23,7 @@ use super::{
     NesMemoryChange, NesPowerOnError, NesRasterPosition, NromCart, ScriptedDmcRequester,
     Sunsoft5bAudio,
 };
-use crate::{Inspect, Play, Rewind, RuleMatch, RunOutcome, sms::ShutterEye};
+use crate::{Inspect, Play, Rewind, RuleMatch, RunOutcome};
 
 /// Power-on, host input, inspection and frame runs of an NES console.
 pub trait NesExt: Sized {

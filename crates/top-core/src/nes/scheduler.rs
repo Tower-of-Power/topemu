@@ -520,12 +520,12 @@ impl NesExt for System<Nes> {
             .drive(|machine| machine.set_expansion_sample(sample));
     }
 
-    fn nes_shutter_eye(&self) -> Option<crate::sms::ShutterEye> {
+    fn nes_shutter_eye(&self) -> Option<top_io::ShutterEye> {
         let machine = self.machine();
         machine.shutter.live_eye(machine.joy.out_latched)
     }
 
-    fn nes_picture_shutter(&self) -> (Option<crate::sms::ShutterEye>, u64) {
+    fn nes_picture_shutter(&self) -> (Option<top_io::ShutterEye>, u64) {
         let shutter = &self.machine().shutter;
         (shutter.picture_eye, shutter.reset_generation)
     }
