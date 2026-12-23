@@ -192,6 +192,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    /// Quit found the shader builds unsettled: never drop them.
+    pub(super) fn keep_shader_builds(&mut self) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.builds.keep_until_exit();
+    }
+
     pub(super) const fn gl_active(&self) -> bool {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         return self.gl.is_some();
