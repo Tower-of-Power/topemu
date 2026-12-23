@@ -166,11 +166,11 @@
 //! the supplied BIOS pool. No other emulator's source code was consulted and
 //! no ROM or BIOS bytes are embedded.
 
-use super::{open_image, read_image};
+use super::images;
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Revision of [`CATALOG`]. Bump whenever entries or model assignments change.
 pub const CATALOG_REVISION: u16 = 1;
@@ -1404,15 +1404,12 @@ pub fn inspect(path: &Path) -> std::io::Result<Option<TdoEntry>> {
 }
 
 fn inspect_in(catalogue: &[TdoEntry], path: &Path) -> std::io::Result<Option<TdoEntry>> {
-    let file = open_image(path)?;
-    let len = file.metadata()?.len();
-    if !TdoRole::ALL
-        .iter()
-        .any(|role| role.stored_lengths().iter().any(|&l| l as u64 == len))
-    {
+    let file = images::open(path)?;
+    let len = file.size();
+    if !is_stored_length(len) {
         return Ok(None);
     }
-    let bytes = read_image(file, len)?;
+    let bytes = images::read_exact(file, len)?;
     Ok(inspect_bytes_in(catalogue, &bytes))
 }
 
@@ -1448,8 +1445,8 @@ fn load_with(
             role,
             source,
         };
-        let file = open_image(path).map_err(io_err)?;
-        let actual = file.metadata().map_err(io_err)?.len();
+        let file = images::open(path).map_err(io_err)?;
+        let actual = file.size();
         if !role.stored_lengths().iter().any(|&l| l as u64 == actual) {
             return Err(TdoFirmwareError::WrongLength {
                 model: request.model,
@@ -1459,8 +1456,22 @@ fn load_with(
                 accepted: accepted_in(catalogue, request, role),
             });
         }
-        read_image(file, actual).map_err(io_err)
+        images::read_exact(file, actual).map_err(io_err)
     })
+}
+
+/// Whether some role is stored in files of this size.
+fn is_stored_length(len: u64) -> bool {
+    TdoRole::ALL
+        .iter()
+        .any(|role| role.stored_lengths().iter().any(|&l| l as u64 == len))
+}
+
+/// The catalogued images of the BIOS folder and its ZIP archives, loose files
+/// first ([`images::visit`]).
+#[must_use]
+pub fn scan(folder: &Path) -> Vec<(TdoEntry, PathBuf)> {
+    images::scan(folder, is_stored_length, inspect_bytes)
 }
 
 #[cfg(test)]
