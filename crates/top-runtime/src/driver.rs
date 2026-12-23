@@ -502,6 +502,7 @@ fn setup<S: RuntimeSession + 'static>(
         session: Box::new(session),
         saves,
         pce_save_dir: None,
+        cheats: None,
         rewind,
         status: Status {
             video_accuracy_label,
@@ -553,6 +554,12 @@ fn field_period(rate: top_host_api::Ratio) -> Duration {
     )
 }
 
+/// The cheats the host last switched on, kept to send again after a load.
+enum Cheats {
+    Patches(top_cheats::Patches),
+    Gba(Box<top_cheats::gba::Program>),
+}
+
 struct Driver<'a> {
     recording: Option<crate::performance::recording::Sink>,
     performance: Option<crate::performance::Live>,
@@ -563,6 +570,7 @@ struct Driver<'a> {
     session: Box<dyn RuntimeSession>,
     saves: Vec<SaveRam>,
     pce_save_dir: Option<PathBuf>,
+    cheats: Option<Cheats>,
     rewind: Option<RewindWorker>,
     status: Status,
     pacer: Pacer,
@@ -928,7 +936,45 @@ impl Driver<'_> {
 
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> Reply {
         self.set_rewinding(false);
-        Reply::Cheats(self.session.set_cheats(patches))
+        let support = self.session.set_cheats(patches.clone());
+        if support != top_cheats::Support::NONE {
+            self.cheats = Some(Cheats::Patches(patches));
+        }
+        Reply::Cheats(support)
+    }
+
+    fn set_gba_cheats(
+        &mut self,
+        program: Box<top_cheats::gba::Program>,
+    ) -> Result<(), CommandError> {
+        self.set_rewinding(false);
+        self.session
+            .set_gba_cheats(&program)
+            .map_err(CommandError::Debug)?;
+        self.cheats = Some(Cheats::Gba(program));
+        Ok(())
+    }
+
+    /// Put the host's cheats back over a restored state. They are session
+    /// input: the state does not choose them, even where its bytes carry a
+    /// set, as on the GBA.
+    ///
+    /// Every other session holds its patches outside the state, so a rewind
+    /// step cannot change them. Those are not sent again on one: installing a
+    /// set clears the XEGS rewind history.
+    fn resend_cheats(&mut self, reason: Discontinuity) {
+        match &self.cheats {
+            Some(Cheats::Gba(program)) => {
+                // The same cartridge took this list before.
+                if let Err(error) = self.session.set_gba_cheats(program) {
+                    crate::diagnostic_log(&format!("cheats after a load: {error:?}"));
+                }
+            }
+            Some(Cheats::Patches(patches)) if reason != Discontinuity::Rewind => {
+                self.session.set_cheats(patches.clone());
+            }
+            Some(Cheats::Patches(_)) | None => {}
+        }
     }
 
     fn swipe_gba_cards(
@@ -1096,12 +1142,7 @@ impl Driver<'_> {
                 ));
             }
             Command::SetCheats(patches) => return Ok(self.set_cheats(patches)),
-            Command::SetGbaCheats(program) => {
-                self.set_rewinding(false);
-                self.session
-                    .set_gba_cheats(&program)
-                    .map_err(CommandError::Debug)?;
-            }
+            Command::SetGbaCheats(program) => self.set_gba_cheats(program)?,
             Command::SwipeGbaCards(cards) => self.swipe_gba_cards(&cards)?,
             Command::Palette(edit) => self.palette(edit)?,
             Command::CapturePalettePixels(enable) => self.capture_palette_pixels(enable)?,
@@ -1600,11 +1641,12 @@ impl Driver<'_> {
                 .video
                 .post(Picture::Frame(FramePacket::Blank), None, None);
         }
-        self.timeline_changed();
+        self.timeline_changed(reason);
         self.anchor(reason);
     }
 
-    fn timeline_changed(&mut self) {
+    fn timeline_changed(&mut self, reason: Discontinuity) {
+        self.resend_cheats(reason);
         self.stepping = None;
         if let Some(gdb) = &mut self.live_gdb {
             gdb.on_step_cancelled();
@@ -2148,7 +2190,7 @@ impl Driver<'_> {
         } else {
             self.io.video.discard_pending();
         }
-        self.timeline_changed();
+        self.timeline_changed(Discontinuity::Rewind);
         self.status.cut = self.session.cut();
         self.refresh_av();
         self.status.dropped_frames = self.io.video.dropped();
@@ -3577,5 +3619,7 @@ mod tests {
 
 #[cfg(test)]
 mod achievement_tests;
+#[cfg(test)]
+mod cheat_tests;
 #[cfg(test)]
 mod pause_tests;
