@@ -50,7 +50,8 @@ pub trait PlayMemory {
         None
     }
 
-    /// Whether this operand uses ordinary memory and can stay in a turn.
+    /// Whether this operand uses ordinary memory, or reads ROM that no
+    /// access can change, and can stay in a turn.
     fn quiet_operand(&self, _address: u32, _width: Width, _kind: Kind) -> bool {
         false
     }

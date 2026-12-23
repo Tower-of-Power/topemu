@@ -18,7 +18,7 @@ Each item below is marked:
 - **Inferred:** it follows from specified facts, with the reasoning given.
 - **Unknown:** our specifications do not say.
 
-"Board note N" means the numbered note in the [board specification](../../crates/top-core/src/tdo/board.rs). The same style is used for the [drive](../../crates/top-core/src/tdo/drive.rs), [CLIO](../../crates/top-clio/src/lib.rs), [MADAM](../../crates/top-madam/src/lib.rs) and [ARM60](../../crates/top-arm/src/armv3/mod.rs) specifications. "OS spec" is the [Portfolio debugging specification](../specs/3do-portfolio-os-debug.md).
+"Board note N" means the numbered note in the [board specification](../../crates/top-machine-tdo/src/board.rs). The same style is used for the [drive](../../crates/top-machine-tdo/src/drive.rs), [CLIO](../../crates/top-clio/src/lib.rs), [MADAM](../../crates/top-madam/src/lib.rs) and [ARM60](../../crates/top-arm/src/armv3/mod.rs) specifications. "OS spec" is the [Portfolio debugging specification](../specs/3do-portfolio-os-debug.md).
 
 ## Two jobs, not one
 
@@ -64,7 +64,7 @@ The first product is case A. The ROM must detect B and C where the boot records 
 | VDL address and display at handoff | Not recorded. Addresses in U-1078 are later observations | unknown | U-3818 |
 | Audio output | `AUDOUT`=`0xC0050F0F`, which gives 44,100 Hz. Retail firmware writes it on every reset, and the audio folio normally keeps it | specified | CLIO note 16. The input clock is U-1058 |
 | DSPP program and FIFOs | Not recorded | unknown | U-3818 |
-| NVRAM | A formatted 32 KiB volume. Stock firmware changes the image early in boot | format specified, the bytes it changes are not | [NVRAM specification](../../crates/top-core/src/tdo/pbus.rs) §§6 and 9, U-1079 |
+| NVRAM | A formatted 32 KiB volume. Stock firmware changes the image early in boot | format specified, the bytes it changes are not | [NVRAM specification](../../crates/top-machine-tdo/src/pbus.rs) §§6 and 9, U-1079 |
 
 ## What an open ROM must provide
 
@@ -169,7 +169,7 @@ This follows [firmware/a5200-open](../../firmware/a5200-open/README.md) for an e
 
 Assembly fits cases A and D. A ROM with its own Portfolio would need a compiler and a new toolchain decision.
 
-Tests use only discs written for this repository. The [drive tests](../../crates/top-core/src/tdo/drive_tests.rs) already build an OperaFS image in memory.
+Tests use only discs written for this repository. The [drive tests](../../crates/top-machine-tdo/src/drive_tests.rs) already build an OperaFS image in memory.
 
 - **Handoff probe disc:** a fake kernel component records CPU, memory and readable device state.
 - **Loader set:** records out of order, at the last sector, overlapping, too long, and pointing outside DRAM.

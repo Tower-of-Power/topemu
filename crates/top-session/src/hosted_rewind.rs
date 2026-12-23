@@ -9,7 +9,8 @@ use top_host_api::{FrameRef, PixelFormat, Ratio, StateError, Time};
 use crate::{
     picture_codec,
     rewind::{
-        self, KEY_INTERVAL, Payload, RewindCapture, RewindCounters, RewindPicture, RewindResult,
+        self, KEY_INTERVAL, Payload, RawPicture, RewindCapture, RewindCounters, RewindPicture,
+        RewindResult, SmallPicture,
     },
 };
 
@@ -143,14 +144,17 @@ impl<T: Copy> RewindPicture for StoredPicture<T> {
         size_of::<Self>() + self.pixels.retained_bytes()
     }
 
-    fn unpacked(&self) -> Option<Arc<HostedRewindPicture>> {
+    fn unpacked(&self) -> Option<RawPicture> {
         match &self.pixels {
-            Picture::Raw(picture) => Some(Arc::clone(picture)),
+            Picture::Raw(picture) => Some(RawPicture::Drawn(Arc::clone(picture))),
             Picture::Packed(_) => None,
         }
     }
 
-    fn with_packed(&self, packed: PackedPicture) -> Option<Self> {
+    fn with_packed(&self, packed: SmallPicture) -> Option<Self> {
+        let SmallPicture::Drawn(packed) = packed else {
+            return None;
+        };
         matches!(self.pixels, Picture::Raw(_)).then(|| Self {
             pixels: Picture::Packed(Box::new(packed)),
             about: self.about,
@@ -338,7 +342,7 @@ impl HostedRewindRing {
             entry.payload = Payload::Packed(packed, raw.len());
             replaced = true;
         }
-        if let Some(packed) = picture
+        if let Some(SmallPicture::Drawn(packed)) = picture
             && let Some(Picture::Raw(_)) = &entry.picture
         {
             entry.picture = Some(Picture::Packed(Box::new(packed)));

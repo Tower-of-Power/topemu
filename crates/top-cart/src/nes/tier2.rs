@@ -1100,7 +1100,8 @@
 //! `NAMCO-3433`/`NAMCO-3443` -> `88.0`, `NAMCO-3453` -> `154.0`,
 //! `NAMCO-175` -> `210.1`, `NAMCO-340` -> `210.2`, `HVC-UN1ROM` -> `94.0`,
 //! `HVC-UNROMA` -> `180.0`, `CAMERICA-BF9096` -> `232.0`,
-//! `CAMERICA-BF9096A` -> `232.1`, `ACTION53` -> `28.0`. (`NES-TKSROM`,
+//! `CAMERICA-BF9096A` -> `232.1`, `ACTION53` -> `28.0`,
+//! `UNL-Sachen-8259A`/`B`/`C`/`D` -> `141.0`/`138.0`/`139.0`/`137.0`. (`NES-TKSROM`,
 //! `NES-TLSROM`, and `NES-TQROM` are already mapped in
 //! `crates/top-cart/src/nes/loader.rs:692-693`.)
 //!
@@ -1288,6 +1289,7 @@ mod irq;
 mod jaleco;
 mod licensed;
 mod namco;
+mod sachen;
 mod sunsoft3;
 mod vrc3;
 mod x1_017;
@@ -1465,6 +1467,7 @@ impl Registers {
                     && self.chr[..2].iter().all(|bank| bank & 1 == 0)
             }
             552 => self.valid_x1_017(),
+            137..=139 | 141 | 150 | 243 => self.valid_sachen(),
             87 => simple && bank == 0 && self.chr[0] <= 3,
             88 | 154 => {
                 simple
@@ -1475,8 +1478,7 @@ impl Registers {
             }
             37 => simple && self.outer <= 7,
             47 => simple && self.outer <= 1,
-            76 => simple && self.namco108_reachable(),
-            95 => simple && self.namco108_reachable(),
+            76 | 95 => simple && self.namco108_reachable(),
             93 => simple && bank <= 7 && self.chr[0] == 0 && self.ram_control <= 1,
             94 => simple && bank <= 7 && self.chr[0] == 0,
             140 => simple && bank <= 3 && self.chr[0] <= 15,
@@ -1862,6 +1864,7 @@ impl Tier2Board {
             105 => event::prg_fixed(regs),
             73 => [false, false, true, true],
             79 | 113 | 140 | 148 => [false, false, false, false],
+            137..=139 | 141 | 150 | 243 => [false, false, false, false],
             72 => [false, false, true, true],
             86 => [false, false, false, false],
             92 => [true, true, false, false],
@@ -1907,7 +1910,8 @@ impl Tier2Board {
             || (state.mapper == 119 && state.mmc3.mirroring == Mirroring::FourScreen as u8)
             || (matches!(state.mapper, 37 | 47)
                 && state.mmc3.mirroring == Mirroring::FourScreen as u8)
-            || (state.mapper == 95 && state.regs.mirroring != self.config.mirroring as u8)
+            || (matches!(state.mapper, 95 | 137..=139 | 141 | 150 | 243)
+                && state.regs.mirroring != self.config.mirroring as u8)
             || (state.mapper == 68 && state.regs.outer != 0 && self.prg.len() <= 128 * KIB)
         {
             return Err(StateError::InvalidScalar);
@@ -1956,6 +1960,7 @@ impl Tier2Board {
             118 => self.state.mmc3.chr_bank(page) >> 7,
             207 => self.state.regs.nametables[page / 2],
             95 => self.namcot3425_ciram_page(addr),
+            137..=139 | 141 | 150 | 243 => self.sachen_ciram_page(addr),
             _ => return ciram_index(addr, self.mirroring()) & 0x07ff,
         };
         usize::from(bank) * KIB + usize::from(addr & 0x03ff)
@@ -1978,6 +1983,7 @@ impl Tier2Board {
             33 | 48 => self.tc_chr_bank(slot),
             80 | 207 => paired_chr_bank(regs.chr, slot),
             552 => self.x1_017_chr_bank(slot),
+            137..=139 | 141 | 150 | 243 => self.sachen_chr_bank(slot),
             64 => self.rambo_chr_bank(slot),
             105 => slot,
             68 => usize::from(regs.chr[slot / 2]) * 2 + slot % 2,
@@ -2034,6 +2040,8 @@ impl Tier2Board {
             37 | 47 | 95 => KIB,
             76 => 2 * KIB,
             552 => KIB,
+            137 => KIB,
+            138 | 139 | 141 => 2 * KIB,
             68 => 2 * KIB,
             67 => 2 * KIB,
             75 | 184 => 4 * KIB,
@@ -2088,6 +2096,7 @@ impl NesBoardTrait for Tier2Board {
             16 | 153 | 159 => self.write_bandai(addr, value, m2_cycle),
             18 | 32 | 33 | 48 | 65 | 68 | 75 | 80 | 207 => self.write_licensed(addr, value),
             552 => self.write_x1_017(addr, value),
+            137..=139 | 141 | 150 | 243 => self.write_sachen(addr, value),
             67 => self.write_sunsoft3(addr, value),
             73 => self.write_vrc3(addr, value),
             64 | 88 | 118 | 119 | 154 | 210 => self.write_namco_tengen(addr, value),
@@ -2168,6 +2177,11 @@ impl NesBoardTrait for Tier2Board {
         if let Some(offset) = self.prg_rom_offset(addr) {
             return CpuReadResult::Driven(self.prg[offset]);
         }
+        if matches!(self.config.mapper, 137..=139 | 141 | 150 | 243)
+            && let Some(value) = self.sachen_read(addr)
+        {
+            return CpuReadResult::Partial { value, mask: 7 };
+        }
         if (0x6000..0x8000).contains(&addr) && self.eeprom.is_some() {
             return CpuReadResult::Partial {
                 value: u8::from(self.state.serial.line()) << 4,
@@ -2226,6 +2240,7 @@ impl NesBoardTrait for Tier2Board {
             119 => self.state.mmc3.mirroring,
             37 | 47 => self.state.mmc3.mirroring,
             95 => return self.namcot3425_mirroring(),
+            137..=139 | 141 | 150 | 243 => return self.sachen_mirroring(),
             _ => self.state.regs.mirroring,
         };
         Mirroring::from_u8(raw).unwrap_or(self.config.mirroring)
