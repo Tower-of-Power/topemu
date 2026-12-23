@@ -26,8 +26,8 @@
 //!   reason).
 //! - `neogeo_region`: `auto` | `europe` | `usa` | `japan` | `asia`.
 //! - `neogeo_bios`: `auto` | `stock` | `universe` | `debug` (advertised with
-//!   `enhancement: None` at the libretro option layer so Universe/debug choices
-//!   stay conservatively outside Hardcore, matching `top_ngcd_bios`).
+//!   `EnhancementClass::MachineAltering` at the libretro option layer so
+//!   Universe/debug choices stay outside Hardcore, matching `top_ngcd_bios`).
 //! - `neogeo_rtc`: `host` | `fixed` (MVS uPD4990A seed policy; ignored on AES).
 //! - Boot-class MVS DIPs (next load): `neogeo_dip_setting` (SW1),
 //!   `neogeo_dip_chutes` (SW2), `neogeo_dip_controller` (SW3),
@@ -296,10 +296,10 @@ pub(super) fn definitions() -> Vec<OptionDef> {
     ];
     let (_, mut session_defs) = neogeo_option_schema();
     for def in &mut session_defs {
-        // Keep BIOS conservative (None) because Universe/debug choices are
-        // refused under Hardcore (ADR-0022 §4), matching `top_ngcd_bios`.
+        // Universe/debug choices are refused under Hardcore (ADR-0022 §4),
+        // matching `top_ngcd_bios`.
         if def.key == NEOGEO_BIOS_KEY {
-            def.enhancement = None;
+            def.enhancement = Some(EnhancementClass::MachineAltering);
         }
     }
     defs.extend(session_defs);
@@ -1053,7 +1053,16 @@ mod tests {
 
         for def in &defs {
             match def.key.as_str() {
-                NEOGEO_BIOS_KEY => assert_eq!(def.enhancement, None),
+                NEOGEO_BIOS_KEY => {
+                    assert_eq!(def.enhancement, Some(EnhancementClass::MachineAltering));
+                    assert!(!def.allowed_in_integrity_mode());
+                }
+                NEOGEO_RUN_AHEAD_KEY => {
+                    assert_eq!(
+                        def.enhancement,
+                        Some(EnhancementClass::InformedPresentation)
+                    );
+                }
                 NEOGEO_CROP_304_KEY => {
                     assert_eq!(def.enhancement, Some(EnhancementClass::FinalPresentation));
                 }
