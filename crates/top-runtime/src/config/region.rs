@@ -28,7 +28,9 @@ impl Old {
         let pal = match options.get(REGION).map(String::as_str) {
             Some("ntsc") => Some(false),
             Some("pal") => Some(true),
-            _ => None,
+            // A newer region is the user's choice, whatever board is beside it.
+            Some(_) => return None,
+            None => None,
         };
         let domestic = match options.get(BOARD).map(String::as_str) {
             Some("early" | "supplied") => Some(false),
@@ -86,6 +88,13 @@ pub(super) fn migrate(config: &mut Config) {
 /// 50 Hz, which this scope has to undo.
 fn write(options: &mut Options, old: Old, inherited_strap: bool) {
     options.insert(REGION.into(), old.region().into());
+    if options
+        .get(BOARD)
+        .is_some_and(|board| !matches!(board.as_str(), "supplied" | "early" | "early-japan"))
+    {
+        // Not a value the older version wrote.
+        return;
+    }
     if old.mismatched() {
         options.insert(BOARD.into(), "domestic".into());
     } else if inherited_strap {
@@ -171,9 +180,15 @@ mod tests {
             &[("md_region", "auto")],
             &[("md_region", "japan"), ("md_board", "export")],
             &[("md_region", "from-a-newer-version")],
+            &[("md_region", "from-a-newer-version"), ("md_board", "early")],
         ] {
             assert_eq!(migrated(kept, kept), (options(kept), options(kept)));
         }
+        let newer_board = ("md_board", "from-a-newer-version");
+        assert_eq!(
+            migrated(&[("md_region", "pal"), newer_board], &[]).0,
+            options(&[("md_region", "europe"), newer_board, ("sms_tv", "pal")])
+        );
         let pal = options(&[("md_region", "pal")]);
         let mut config = Config::default();
         config

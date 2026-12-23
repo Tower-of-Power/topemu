@@ -90,7 +90,7 @@ pod_enum!(Body: u8 {
     SwapRead = 6, SwapWrite = 7, Block = 8, SignedStore = 9, SignedStoreTail = 10
 });
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 struct Continuation {
     #[id(1)]
     body: Body,
@@ -118,6 +118,27 @@ struct Continuation {
     unprivileged: bool,
     #[id(13)]
     rd_hi: u8,
+}
+
+impl Continuation {
+    /// No instruction body in progress, as at reset release and after every
+    /// retirement. A decoder starts from it and writes only the fields its body
+    /// needs. None of it is a register the program can read.
+    const IDLE: Self = Self {
+        body: Body::None,
+        address: 0,
+        result: 0,
+        second_result: 0,
+        flags: None,
+        rd: 0,
+        rd_hi: 0,
+        writeback: None,
+        list: 0,
+        block: 0,
+        signed: false,
+        size: Size::Byte,
+        unprivileged: false,
+    };
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
@@ -260,7 +281,7 @@ impl GbaCpu {
                 invalid_shared: [0; 5],
                 invalid_spsr: 0,
                 idle: ArmInternalWork::default(),
-                cont: Continuation::default(),
+                cont: Continuation::IDLE,
                 pc_writeback: None,
             },
         }
@@ -680,7 +701,7 @@ impl GbaCpu {
 
     fn retire<B: Bus>(&mut self, bus: &mut B, edge: u64) {
         self.s.phase = Phase::Boundary;
-        self.s.cont = Continuation::default();
+        self.s.cont = Continuation::IDLE;
         self.s.idle = ArmInternalWork::default();
         self.s.regs.r[15] = self.s.next_fetch;
         bus.instruction_retired(self.s.now);

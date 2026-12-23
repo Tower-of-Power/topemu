@@ -60,6 +60,8 @@ shell-menu-living-room = リビング
 
 # Context: Tools menu item that looks up fan-made ROM hacks of the running game. Never the emulator's Accuracy workarounds. Room: ~24 characters.
 shell-menu-rom-hacks = ROM ハック…
+# Context: Tools menu item, shown while a patched game runs. Asks where to write a copy of the patched ROM. Room: ~28 characters.
+shell-menu-export-patched-rom = パッチ適用済み ROM をエクスポート…
 
 ## Status line chips (UX-A2).
 
@@ -89,6 +91,12 @@ shell-notice-lock-off = 時間の固定を解除しました。それぞれの�
 shell-notice-both-saved = 両方の画面: スロット { $slot } にセーブしました
 # Context: Short-lived notice; $slot is the slot's number. Room: one line.
 shell-notice-both-loaded = 両方の画面: スロット { $slot } をロードしました
+# Context: Short-lived notice after Export patched ROM wrote the file; $file is its name. Room: one line.
+shell-notice-patched-rom-exported = { $file } をエクスポートしました
+# Context: Notice when the file chosen for Export patched ROM is the unpatched game itself, which is never overwritten. Room: one or two lines.
+shell-notice-patched-rom-original = 別のファイルを選んでください。これは元のゲームです。
+# Context: Notice when Export patched ROM ended without a result. Room: one or two lines.
+shell-notice-patched-rom-stopped = パッチ適用済み ROM は保存されませんでした。エクスポートが中断されました。
 # Context: Notice after something failed while time was locked; $error is the technical reason in English. Room: one or two lines.
 shell-notice-both-failed = 両方の画面: 実行できませんでした。{ $error }
 # Context: Title of a dialog: locking or unlocking time was not possible. Room: one line.
@@ -101,6 +109,8 @@ shell-notice-lock-media = 「{ $title }」は、このモードでは再起動�
 shell-notice-lock-no-state = 「{ $title }」の現在の位置を保持できませんでした。少し動かしてから、もう一度お試しください。
 # Context: Short-lived notice when an Atari 5200 game starts on the built-in open BIOS because the original one is not available. Room: one or two lines.
 shell-notice-a5200-open-bios = 純正 BIOS が利用できないため、内蔵の Atari 5200 オープン BIOS を使用します。
+# Context: Short-lived notice when the player opens an archive that holds several games and the first one starts; $title is that game's name. Room: two lines.
+shell-notice-archive-first = 「{ $title }」を起動しました。このアーカイブに含まれる複数のゲームの最初の 1 本です。ほかのゲームを選ぶには、フォルダーをライブラリに追加してください。
 
 ## Quick menu and background session (UX-A4).
 
@@ -934,8 +944,8 @@ shell-cheats-no-rom = このセッションでは ROM コードを使えませ�
 shell-cheats-add-title = コードを追加
 # Context: Placeholder of the cheat name field. "Infinite rings" is an example cheat name. Room: ~36 characters.
 shell-cheats-name-hint = 名前（例: リング無限）
-# Context: Placeholder of the cheat code field. SCRA-BJX0 is an example code, never translated. Room: ~36 characters.
-shell-cheats-code-hint = コード（例: SCRA-BJX0）
+# Context: Placeholder of the cheat code field. $code is an example code. Room: ~36 characters.
+shell-cheats-code-hint = コード（例: { $code }）
 # Context: Cheat code format: Game Genie, a product name, normally kept. Room: ~20 characters.
 shell-cheats-kind-game-genie = Game Genie
 # Context: Cheat code format: Pro Action Replay, a product name, normally kept. Room: ~20 characters.

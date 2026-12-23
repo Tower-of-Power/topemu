@@ -11,7 +11,7 @@ use std::{
     fs,
     io::{self, Read},
     num::NonZeroU64,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -23,6 +23,9 @@ use top_content::patch::{self, PatchError, PatchFormat};
 const ROOT: &str = "https://tower-of-power.github.io/games/";
 const TTL: Duration = Duration::from_secs(3600);
 const INDEX_LIMIT: u64 = 32 << 20;
+/// Most bytes the cached downloads may take on disk. It holds several of the
+/// largest single entries.
+const DISK_BUDGET: u64 = 512 << 20;
 pub(crate) const IMAGE_LIMIT: u64 = 8 << 20;
 pub(crate) const TDO: &str = "tdo";
 pub(crate) const JAGUAR: &str = "jag";
@@ -151,6 +154,7 @@ impl Transport {
 pub(crate) struct Cache {
     pub dir: PathBuf,
     pub online: Arc<AtomicBool>,
+    budget: u64,
     transport: Transport,
     failures: Option<Arc<Mutex<HashMap<String, Instant>>>>,
     cancelled: Option<Arc<AtomicBool>>,
@@ -161,6 +165,7 @@ impl Cache {
         Self {
             dir,
             online,
+            budget: DISK_BUDGET,
             transport: Transport::default(),
             failures: None,
             cancelled: None,
@@ -258,8 +263,10 @@ impl Cache {
         }
         match fetch().and_then(|bytes| Ok((validate(&bytes)?, bytes))) {
             Ok((data, bytes)) if !self.cancelled() => {
-                if fs::create_dir_all(&self.dir).is_ok() {
-                    let _ = top_runtime::atomic_replace(&path, &bytes);
+                if fs::create_dir_all(&self.dir).is_ok()
+                    && top_runtime::atomic_replace(&path, &bytes).is_ok()
+                {
+                    trim(&self.dir, &path, self.budget);
                 }
                 Ok(data)
             }
@@ -274,6 +281,71 @@ impl Cache {
             }
         }
     }
+}
+
+/// Bring the cache back under `budget` after a write, oldest downloads
+/// first, and never the entry just written, `keep`. It stops at nine tenths,
+/// so a full cache is not trimmed on every download. Only files the cache
+/// names are counted or removed. A temporary file left by a write that never
+/// finished goes after an hour.
+fn trim(dir: &Path, keep: &Path, budget: u64) {
+    let Ok(listing) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut total = 0_u64;
+    let mut entries = Vec::new();
+    for entry in listing.flatten() {
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        let Ok(modified) = metadata.modified() else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let (name, path) = (entry.file_name(), entry.path());
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if hex(name, 64) {
+            total = total.saturating_add(metadata.len());
+            if path != keep {
+                entries.push((modified, path, metadata.len()));
+            }
+        } else if temporary(name) && modified.elapsed().is_ok_and(|age| age > TTL) {
+            let _ = fs::remove_file(path);
+        }
+    }
+    if total <= budget {
+        return;
+    }
+    entries.sort_unstable();
+    for (_, path, size) in entries {
+        if total <= budget / 10 * 9 {
+            break;
+        }
+        // Another writer may have trimmed the same entry: it is gone too.
+        let removed = fs::remove_file(path);
+        if removed.is_ok() || removed.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+            total = total.saturating_sub(size);
+        }
+    }
+}
+
+/// A sibling that `atomic_replace` writes before it renames it to an entry:
+/// `.<entry>.<process>.<number>.tmp`.
+fn temporary(name: &str) -> bool {
+    name.strip_prefix('.')
+        .and_then(|name| name.strip_suffix(".tmp"))
+        .and_then(|name| name.split_once('.'))
+        .is_some_and(|(entry, rest)| {
+            let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+            hex(entry, 64)
+                && rest
+                    .split_once('.')
+                    .is_some_and(|(process, number)| digits(process) && digits(number))
+        })
 }
 
 #[derive(Deserialize)]

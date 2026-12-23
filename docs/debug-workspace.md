@@ -95,8 +95,10 @@ on behaviour the hardware does not promise: VRAM accesses closer than the SNK
 minimum, a watchdog left unkicked for most of its period, more than 96 sprites
 on a line, and a Z80 command posted with the NMI disabled. Each finding names
 the spec statement behind it, and the 7/8 watchdog threshold is the debugger's
-own policy. They are opt-in and read-only, and the desktop has no panel for
-them yet.
+own policy. They are opt-in and read-only. On the desktop, open **Guest faults**
+and select **Start detectors**, then run or step. Each rule keeps one finding
+with a count and its worst measurement. **Copy prompt** includes the spec
+statement.
 
 ## Connect a local debugger
 
