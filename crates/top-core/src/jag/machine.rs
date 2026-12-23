@@ -1070,6 +1070,7 @@ impl System<Jag> {
             object_processor: counters.object_processor,
             cpu: counters.cpu,
             edges: counters.edges,
+            stops: counters.stops,
         })
     }
 

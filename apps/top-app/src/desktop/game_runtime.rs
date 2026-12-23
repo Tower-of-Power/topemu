@@ -2,7 +2,9 @@
 use std::{fs, io, sync::mpsc, time::Instant};
 use top_host_api::{DebugError, EffectKind, MessageTarget, RunOutcome, StepUnit};
 use top_i18n::t;
-use top_runtime::{Clock, Command, CommandError, Event, Reply, atomic_replace, input};
+use top_runtime::{
+    Clock, Command, CommandError, Event, Reply, atomic_replace, input, movie::MovieRefusal,
+};
 use top_session::M68K;
 use top_ui::{
     debugger::{self, View, ViewRequest},
@@ -540,6 +542,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         };
                         self.report(message);
                     }
+                    (_, Ok(Reply::Movie(movie))) => self.save_movie(&movie),
+                    // Nothing was recording any more when the game closed.
+                    (
+                        Some(Pending::MovieAtClose),
+                        Err(CommandError::Movie(MovieRefusal::Idle)),
+                    ) => {}
+                    (_, Err(CommandError::Movie(refusal))) => self.report(t!(
+                        "shell-notice-movie-refused",
+                        reason = refusal.to_string()
+                    )),
                     (Some(Pending::ExportBram(path)), Ok(Reply::State(bytes))) => {
                         match atomic_replace(&path, &bytes) {
                             Ok(()) => self.notify("Exported backup RAM".into(), 2.),

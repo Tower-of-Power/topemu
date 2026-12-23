@@ -1115,6 +1115,7 @@ fn status_bar<'a>(
         });
         model.no_disc = game.is_some_and(|game| game.no_disc);
         model.patched_rom = game.is_some_and(|game| game.patched.is_some());
+        model.can_record_movie = game.is_some_and(super::movies::can_record);
         model.sms_vdp = game.is_some_and(|game| {
             game.hosted.is_none()
                 && matches!(

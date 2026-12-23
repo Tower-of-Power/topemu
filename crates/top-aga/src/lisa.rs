@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Lisa: display control fields and the colour table.
+//!
+//! ```text
+//! BPLCON0  15 HIRES  14-12 BPU2-0  11 HAM  10 DPF  9 COLOR  8 GAUD
+//!          7 UHRES   6 SHRES  5 BYPASS  4 BPU3  3 LPEN  2 LACE  1 ERSY
+//!          0 ECSENA
+//! BPLCON2  9 KILLEHB  8 RDRAM  6 PF2PRI  5-3 PF2P  2-0 PF1P
+//! BPLCON3  15-13 BANK  12-10 PF2OF  9 LOCT  7-6 SPRES  5 BRDRBLNK
+//!          4 BRDNTRAN  2 ZDCLKEN  1 BRDSPRT  0 EXTBLKEN
+//! BPLCON4  15-8 BPLAM  7-4 ESPRM  3-0 OSPRM
+//! FMODE    15 SSCAN2  14 BSCAN2  3 SPAGEM  2 SPR32  1 BPAGEM  0 BPL32
+//! ```
+//!
+//! (Official \[2].)
+//!
+//! # Behaviour and quirks
+//!
+//! 1. The plane count is `BPU2..0`, or eight when `BPU3` is set with
+//!    `BPU2..0` zero. (Official \[2].)
+//! 2. The colour table has 256 entries of 24 bits. The 32 `COLORxx`
+//!    addresses reach the bank of 32 entries that `BANK` selects.
+//!    (Official \[2].)
+//! 3. A colour write carries four bits per component. With `LOCT` clear
+//!    it sets the high four bits of each component and copies them into
+//!    the low four, so software for the older chipsets gets the colour it
+//!    expects; with `LOCT` set it replaces only the low four bits.
+//!    (Official \[2].)
+//! 4. Bit 15 of a colour write made with `LOCT` clear is the entry's
+//!    genlock transparency bit. (Official \[2].)
+//! 5. `BPLAM` is exclusive-ored with the eight-bit pixel value before
+//!    the table lookup. `ESPRM` and `OSPRM` give the high four bits of
+//!    the table index for even and odd sprites. (Official \[2].)
+//! 6. The delay from a write to the first pixel that shows it is
+//!    `U-4902`.
+//!
+//! References are numbered in the crate header.
+
+use top_state::pod_struct;
+
+/// `BPLCON0`: high resolution.
+pub const HIRES: u16 = 0x8000;
+/// `BPLCON0`: hold-and-modify.
+pub const HAM: u16 = 0x0800;
+/// `BPLCON0`: dual playfield.
+pub const DPF: u16 = 0x0400;
+/// `BPLCON0`: super-high resolution.
+pub const SHRES: u16 = 0x0040;
+/// `BPLCON0`: the fourth plane-count bit (eight planes).
+pub const BPU3: u16 = 0x0010;
+/// `BPLCON0`: interlace.
+pub const LACE: u16 = 0x0004;
+/// `BPLCON0`: enables the `BPLCON3` features.
+pub const ECSENA: u16 = 0x0001;
+
+/// `BPLCON2`: disables extra-half-brite.
+pub const KILLEHB: u16 = 0x0200;
+
+/// `BPLCON3`: colour writes go to the low four bits of each component.
+pub const LOCT: u16 = 0x0200;
+/// `BPLCON3`: border is blanked.
+pub const BRDRBLNK: u16 = 0x0020;
+/// `BPLCON3`: sprites are shown in the border.
+pub const BRDSPRT: u16 = 0x0002;
+
+/// `FMODE`: 32-bit bit-plane fetches.
+pub const BPL32: u16 = 0x0001;
+/// `FMODE`: double the bit-plane fetch width again.
+pub const BPAGEM: u16 = 0x0002;
+/// `FMODE`: 32-bit sprite fetches.
+pub const SPR32: u16 = 0x0004;
+/// `FMODE`: double the sprite fetch width again.
+pub const SPAGEM: u16 = 0x0008;
+
+/// Entries of the colour table.
+pub const COLORS: usize = 256;
+/// The genlock transparency bit of a stored entry (quirk 4).
+pub const TRANSPARENT: u32 = 0x0100_0000;
+
+/// Number of bit planes `BPLCON0` selects, 0 to 8 (quirk 1). The values
+/// the plane-count field cannot express legally are returned as written.
+#[must_use]
+pub fn plane_count(bplcon0: u16) -> u8 {
+    let [high, _] = bplcon0.to_be_bytes();
+    let low_bits = (high >> 4) & 7;
+    if bplcon0 & BPU3 != 0 && low_bits == 0 {
+        8
+    } else {
+        low_bits
+    }
+}
+
+/// The colour bank `BPLCON3` selects, 0 to 7.
+#[must_use]
+pub fn bank(bplcon3: u16) -> u8 {
+    let [high, _] = bplcon3.to_be_bytes();
+    high >> 5
+}
+
+/// Spreads the three nibbles of a 12-bit colour to the high nibble of
+/// each byte of a 24-bit colour.
+fn spread(value: u16) -> u32 {
+    let value = u32::from(value);
+    ((value & 0x0F00) << 12) | ((value & 0x00F0) << 8) | ((value & 0x000F) << 4)
+}
+
+/// The colour table (quirks 2 to 4).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Palette {
+    /// Entries as `0x00RR_GGBB`, plus [`TRANSPARENT`].
+    pub entry: [u32; COLORS],
+}
+
+pod_struct!(Palette {
+    1 => entry: [u32; COLORS],
+});
+
+impl Palette {
+    /// A table of black entries. The power-on contents of the table are
+    /// not documented; software loads it before use.
+    #[must_use]
+    pub const fn black() -> Self {
+        Self { entry: [0; COLORS] }
+    }
+
+    /// A write of `value` to `COLORxx` number `index` (0 to 31) with the
+    /// current `BPLCON3` (quirk 3).
+    pub fn write(&mut self, bplcon3: u16, index: u8, value: u16) {
+        let slot = usize::from(bank(bplcon3)) * 32 + usize::from(index & 31);
+        let nibbles = spread(value);
+        self.entry[slot] = if bplcon3 & LOCT == 0 {
+            let transparent = if value & 0x8000 == 0 { 0 } else { TRANSPARENT };
+            nibbles | (nibbles >> 4) | transparent
+        } else {
+            (self.entry[slot] & !0x000F_0F0F) | (nibbles >> 4)
+        };
+    }
+
+    /// The 24-bit colour of table entry `index`, without the
+    /// transparency bit.
+    #[must_use]
+    pub fn rgb(&self, index: u8) -> u32 {
+        self.entry[usize::from(index)] & 0x00FF_FFFF
+    }
+}
