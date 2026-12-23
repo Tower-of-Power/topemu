@@ -21,7 +21,7 @@ HRAM-based DMA routines, color tile streaming and device-detection homebrew can 
 
 ## What the references say
 
-[R-SYS board](../../crates/top-core/src/gb/board.rs) notes 1, 3 and 7 cite SameBoy for the early color prohibited-window alias masks, RP, compatibility read gating and byte-slot conflict behavior (single-source (SameBoy)). Pan Docs distinguishes broad prohibited-window families and gives different compatibility read and HDMA cancellation rules (single-source where unmeasured). The pinned Mooneye CGB boot I/O fixture reports FF6C as FF, consistent with the boot-set priority bit, while the programmed behavior remains unverified across revisions. Gambatte supplies named DMA tests without a confirmed full model matrix.
+[R-SYS board](../../crates/top-gb/src/board.rs) notes 1, 3 and 7 cite SameBoy for the early color prohibited-window alias masks, RP, compatibility read gating and byte-slot conflict behavior (single-source (SameBoy)). Pan Docs distinguishes broad prohibited-window families and gives different compatibility read and HDMA cancellation rules (single-source where unmeasured). The pinned Mooneye CGB boot I/O fixture reports FF6C as FF, consistent with the boot-set priority bit, while the programmed behavior remains unverified across revisions. Gambatte supplies named DMA tests without a confirmed full model matrix.
 
 ## How it could be settled
 

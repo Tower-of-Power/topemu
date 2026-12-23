@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use top_cheats::{Memory, Patches, Support, System as CheatSystem, apply_ram};
+use top_core::tdo::prelude::*;
 
 use super::{System, Tdo, TdoSession};
 

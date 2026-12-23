@@ -4,14 +4,14 @@ component: "5A22 MDR & reset"
 question: "Which $4000–$4FFF reads skip MDR updates, what is the exact cycle breakdown of the 186-clock reset delay, and which cold power-on registers float?"
 impact: low
 impact_note: "expansion-range open bus, boot frame-0 phase, and cold-boot tests."
-filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-core/src/snes/board.rs) specifications (issue #778) on 2026-12-20"
+filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-snes/src/board.rs) specifications (issue #778) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1512 — 5A22 internal-register MDR isolation bounds, cold power-on state, and exact 186-clock reset startup sequence
 
 - System — `snes`
 - Impact — low
-- Source keys and contract — 5A22 board specification (`crates/top-core/src/snes/board.rs`), S-SNES-CPU #778, M-SNES epic #651
+- Source keys and contract — 5A22 board specification (`crates/top-snes/src/board.rs`), S-SNES-CPU #778, M-SNES epic #651
 
 ## Question
 

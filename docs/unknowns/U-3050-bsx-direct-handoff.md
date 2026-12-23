@@ -10,7 +10,7 @@ impact_note: "A direct launch could enter a guest program with different initial
 
 - System — snes
 - Impact — medium
-- Source keys and contract — [BS-X and Sufami Turbo specification](../../crates/top-core/src/snes/chips/bsx_st.rs), S-SNES-BSX-ST #918, M-SNES #651. Numbered references below use the specification's keys.
+- Source keys and contract — [BS-X and Sufami Turbo specification](../../crates/top-snes/src/chips/bsx_st.rs), S-SNES-BSX-ST #918, M-SNES #651. Numbered references below use the specification's keys.
 
 ## Question
 

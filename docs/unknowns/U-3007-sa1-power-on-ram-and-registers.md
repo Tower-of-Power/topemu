@@ -4,14 +4,14 @@ component: "SA-1 power-on and region"
 question: "What do cold volatile I-RAM/BW-RAM and unmapped `$2200–$23FF` holes read on silicon, and does PAL pin 127 (`Region`) affect anything beyond CIC lockout?"
 impact: low
 impact_note: "uninitialized-RAM reads, stray MMIO probes, and PAL SA-1 boards"
-filed_from: "[SA-1 coprocessor specification](../../crates/top-core/src/snes/chips/sa1.rs) (issue #904) on 2026-12-20"
+filed_from: "[SA-1 coprocessor specification](../../crates/top-snes/src/chips/sa1.rs) (issue #904) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3007 — Cold power-on RAM/register state, unmapped $2200–$23FF hole readback, and PAL Region pin effects
 
 - System — `snes`
 - Impact — low
-- Source keys and contract — SA-1 coprocessor specification (`crates/top-core/src/snes/chips/sa1.rs`), S-SNES-SA1 #904, M-SNES epic #651
+- Source keys and contract — SA-1 coprocessor specification (`crates/top-snes/src/chips/sa1.rs`), S-SNES-SA1 #904, M-SNES epic #651
 
 ## Question
 
@@ -31,4 +31,4 @@ Dump cold-boot I-RAM and volatile BW-RAM on real NTSC and PAL SA-1 PCBs before i
 
 ## Current implementation choice
 
-Zero-fill volatile I-RAM and uninitialized BW-RAM by default (with optional deterministic seeded configuration for testing), follow Mesen2's open-bus readback for unmapped `$2200–$23FF` holes, and select 262/312 H/V timer scanlines from the board's region profile (`crates/top-core/src/snes/chips/sa1.rs`, notes 9–10).
+Zero-fill volatile I-RAM and uninitialized BW-RAM by default (with optional deterministic seeded configuration for testing), follow Mesen2's open-bus readback for unmapped `$2200–$23FF` holes, and select 262/312 H/V timer scanlines from the board's region profile (`crates/top-snes/src/chips/sa1.rs`, notes 9–10).

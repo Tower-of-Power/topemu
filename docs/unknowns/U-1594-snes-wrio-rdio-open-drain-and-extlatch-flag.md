@@ -4,14 +4,14 @@ component: "WRIO/RDIO & STAT78"
 question: "Does `$4213` read live wired-AND external pull-downs on Port 1/2 Pin 6, and is `$213F.6` forced high or edge-latched when `$4201.7 = 0` without a prior latch?"
 impact: low
 impact_note: "homebrew I/O probes and `$4201`/`$213F` edge cases."
-filed_from: "[SNES system specification](../../crates/top-core/src/snes/sys.rs) (S-SNES-SYS #865) on 2026-12-20"
+filed_from: "[SNES system specification](../../crates/top-snes/src/sys.rs) (S-SNES-SYS #865) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1594 — WRIO/RDIO ($4201/$4213) open-drain readback and STAT78 ($213F.6) while $4201.7 is low
 
 - System — `snes`
 - Impact — low
-- Source keys and contract — [SNES system specification](../../crates/top-core/src/snes/sys.rs), S-SNES-SYS #865, M-SNES epic #651
+- Source keys and contract — [SNES system specification](../../crates/top-snes/src/sys.rs), S-SNES-SYS #865, M-SNES epic #651
 
 ## Question
 

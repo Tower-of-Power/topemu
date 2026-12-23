@@ -10,7 +10,7 @@ impact_note: "Software that branches on serial acknowledgement or uses sideband 
 
 - System — `snes`
 - Impact — low
-- Source keys and contract — [S-SNES-NEC](../../crates/top-core/src/snes/chips/nec_dsp.rs), #908, M-SNES D1/D6 (#651)
+- Source keys and contract — [S-SNES-NEC](../../crates/top-snes/src/chips/nec_dsp.rs), #908, M-SNES D1/D6 (#651)
 
 ## Question
 

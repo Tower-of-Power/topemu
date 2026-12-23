@@ -7,7 +7,7 @@ use top_bus::a5200::{
     AccessRole, BIOS_BACKING, Chip, Context, Detail, Event, Interrupt, Owner, Position,
     RAM_BACKING, ROM_BACKING,
 };
-use top_bus::{CycleBacking, Size};
+use top_bus::{CycleBacking, Flow, Observer, Size, SourceId};
 use top_cart::a5200::{Introspect, Window};
 use top_time::Time;
 
@@ -17,7 +17,10 @@ use super::{
     run::{SALLY, cycle_kind},
     state::SlotPhase,
 };
-use crate::{Exec, ProbeEvent, System, exec::Execution};
+use crate::{
+    Exec, ProbeEvent, StopSite, System,
+    exec::{Execution, Hit},
+};
 
 #[derive(Clone, Copy)]
 pub(super) enum ProbePhase {
@@ -391,5 +394,48 @@ pub(super) const fn register(address: u16) -> Option<(Chip, u8)> {
         Select::Gtia => Some((Chip::Gtia, low & 0x1f)),
         Select::Pokey => Some((Chip::Pokey, low & 0x0f)),
         _ => None,
+    }
+}
+
+/// Matching of Atari 5200 beam positions and SALLY phases.
+pub(super) trait A5200Observe {
+    /// Match an exclusive beam coordinate. A `reset` stops after its edge.
+    fn a5200_timing(&mut self, position: Position, odd: bool, edge: u64, reset: bool);
+    fn a5200_probe<P: Fn(u16) -> u8>(&mut self, event: &ProbeEvent, context: &Context<P>);
+}
+
+impl<X: Exec> A5200Observe for Execution<'_, X> {
+    fn a5200_timing(&mut self, position: Position, odd: bool, edge: u64, reset: bool) {
+        if !self.matching() {
+            return;
+        }
+        let at = self.time(edge);
+        let clock = u16::from(position.cycle) * 2 + u16::from(odd);
+        let Some(Flow::Stop(reason)) =
+            self.observe(|obs| Observer::a5200_timing(obs, position, clock, at))
+        else {
+            return;
+        };
+        self.submit_hit(Hit {
+            site: if clock == 0 {
+                StopSite::LineStart {
+                    raster: position.scanline,
+                }
+            } else {
+                StopSite::Observed { kind: clock }
+            },
+            source: SourceId::Device(0),
+            at,
+            cut: self.time(edge + u64::from(reset)),
+            occurrence: 0,
+            reason,
+            pending: !reset,
+        });
+    }
+
+    fn a5200_probe<P: Fn(u16) -> u8>(&mut self, event: &ProbeEvent, context: &Context<P>) {
+        self.probe_contextual(event, None, |obs, resumed, waived| {
+            Observer::a5200_probe(obs, event, context, resumed, waived)
+        });
     }
 }

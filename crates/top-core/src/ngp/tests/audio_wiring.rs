@@ -207,8 +207,8 @@ fn every_voice_with_intermediate_attenuations_matches_the_independent_model() {
     assert_eq!(frames, expected(&writes, end));
 
     // Routing: ports, selections and gains landed where the program put them.
-    let psg = &s.machine.sys.audio.psg;
-    assert!(s.machine.sys.audio.mixer.psg_selected());
+    let psg = &s.machine().audio.psg;
+    assert!(s.machine().audio.mixer.psg_selected());
     assert_eq!(psg.tone_periods(), [0x002 | 0x10, 0x007, 0x00b]);
     assert_eq!(psg.noise_control(), 4);
     assert_eq!(psg.attenuation(Port::Left), [1, 5, 8, 6]);
@@ -243,7 +243,7 @@ fn cuts_around_visits_and_deadlines_restore_to_the_same_pairs() {
         let (_, so_far) = sink.frames();
         // `[0, T)` holds exactly `ceil(T / 256)` pairs, a deadline at `T` stays pending.
         assert_eq!(so_far.len() as u64, cut.div_ceil(PAIR_TICKS), "cut {cut}");
-        assert_eq!(split.machine.sys.audio.mixer.frontier(), cut);
+        assert_eq!(split.machine().audio.mixer.frontier(), cut);
         split = restore_guest(&split, &program);
     }
     assert_eq!(sink.frames().1, reference);
@@ -256,8 +256,8 @@ fn a_file_cut_inside_an_interval_continues_identically() {
     let mut a = guest(Model::Ngpc, &program);
     let mut a_pairs = Pairs::default();
     run_play(&mut a, 16_000 + 77, &mut a_pairs);
-    assert!(a.machine.sys.audio.mixer.psg_selected());
-    assert_ne!(a.machine.sys.audio.mixer.frontier() % PAIR_TICKS, 0);
+    assert!(a.machine().audio.mixer.psg_selected());
+    assert_ne!(a.machine().audio.mixer.frontier() % PAIR_TICKS, 0);
 
     let mut scratch = a.state_scratch();
     let (len, chunks) = a.ngp_file_requirements(&mut scratch).unwrap();
@@ -266,8 +266,8 @@ fn a_file_cut_inside_an_interval_continues_identically() {
     let mut b = guest(Model::Ngpc, &program);
     b.load_ngp_file(&bytes[..actual], &mut scratch, &mut Directory::new(chunks))
         .unwrap();
-    assert_eq!(b.machine.sys.audio.mixer, a.machine.sys.audio.mixer);
-    assert_eq!(b.machine.sys.audio.psg, a.machine.sys.audio.psg);
+    assert_eq!(b.machine().audio.mixer, a.machine().audio.mixer);
+    assert_eq!(b.machine().audio.psg, a.machine().audio.psg);
 
     let mut b_pairs = Pairs::default();
     run_play(&mut a, 20_000, &mut a_pairs);
@@ -314,7 +314,7 @@ fn a_word_store_is_two_ordered_dac_beats_and_the_holds_survive_psg_mode() {
 
     let frames = sink.frames().1;
     assert_eq!(frames, expected(&writes, end));
-    let mixer = &s.machine.sys.audio.mixer;
+    let mixer = &s.machine().audio.mixer;
     assert!(!mixer.psg_selected());
     assert_eq!(
         (mixer.dac(Port::Right), mixer.dac(Port::Left)),
@@ -329,13 +329,17 @@ fn a_word_store_is_two_ordered_dac_beats_and_the_holds_survive_psg_mode() {
 
 /// A poke between two runs still delivers the pairs its tick completes.
 fn poke_pairs(s: &mut System<Ngp>, address: u32, value: u8, sink: &mut Pairs) {
-    let first = s.machine.sys.audio.mixer.index();
-    s.machine.sys.audio.output = Some(Capture {
-        first,
-        frames: Vec::new(),
+    let first = s.machine().audio.mixer.index();
+    s.access(&KEY).with_auxiliary(|m| {
+        m.audio.output = Some(Capture {
+            first,
+            frames: Vec::new(),
+        });
     });
     poke(s, address, value);
-    let capture = s.machine.sys.audio.output.take().unwrap();
+    let capture = s
+        .access(&KEY)
+        .with_auxiliary(|m| m.audio.output.take().unwrap());
     if !capture.frames.is_empty() {
         sink.push(PcmBatch {
             first: capture.first,
@@ -362,7 +366,7 @@ fn dac_write_against_a_visit_and_the_pair_deadline_at_tick_1024() {
         run_play(&mut s, 1_300, &mut sink);
         let (first, frames) = sink.frames();
         assert_eq!(first, 0);
-        assert_eq!(s.machine.sys.audio.mixer.dac(Port::Right), 0xff);
+        assert_eq!(s.machine().audio.mixer.dac(Port::Right), 0xff);
         assert_eq!(
             (frames[4][1], frames[5][1]),
             (four, five),
@@ -378,16 +382,16 @@ fn b9_never_touches_the_sound_devices() {
     let mut s = guest(Model::Ngpc, &program);
     let mut sink = Pairs::default();
     run_play(&mut s, 9_001, &mut sink);
-    let (psg, mixer) = (s.machine.sys.audio.psg, s.machine.sys.audio.mixer);
+    let (psg, mixer) = (s.machine().audio.psg, s.machine().audio.mixer);
     assert!(mixer.psg_selected());
     poke(&mut s, 0xb9, 0x55);
     poke(&mut s, 0xb9, 0xaa);
     poke(&mut s, 0xb9, 0x12);
-    assert_eq!(s.machine.sys.audio.psg, psg);
-    assert_eq!(s.machine.sys.audio.mixer, mixer);
+    assert_eq!(s.machine().audio.psg, psg);
+    assert_eq!(s.machine().audio.mixer, mixer);
     // A reset of the sound CPU through the gate leaves the chip running on.
     run_play(&mut s, 9_500, &mut sink);
-    assert_ne!(s.machine.sys.audio.psg, psg);
+    assert_ne!(s.machine().audio.psg, psg);
 }
 
 /// Z80 program: latch and data bytes to `$4001` (left) and `$4000` (right).
@@ -414,7 +418,8 @@ fn z80_psg(pad: usize, latch: u8) -> Vec<u8> {
 
 fn with_z80(code: &[u8]) -> System<Ngp> {
     let mut s = fixture(Model::Ngpc);
-    assert!(s.machine.sys.memory.shared.write(0, code));
+    s.access(&KEY)
+        .with_auxiliary(|m| assert!(m.memory.shared.write(0, code)));
     s
 }
 
@@ -439,7 +444,7 @@ fn the_sound_cpu_writes_the_same_ports_at_its_own_effect_ticks() {
         ]
     );
     assert!(writes.windows(2).all(|w| w[0].0 < w[1].0));
-    let psg = &s.machine.sys.audio.psg;
+    let psg = &s.machine().audio.psg;
     assert_eq!(psg.tone_periods()[0], 5);
     assert_eq!(psg.attenuation(Port::Left)[0], 1);
     assert_eq!(psg.attenuation(Port::Right)[0], 3);
@@ -465,7 +470,8 @@ fn a_simultaneous_sound_cpu_write_wins_the_common_selector() {
             let mut code = vec![0x00; z80_pad];
             code.extend([0x3e, 0xd3, 0x32, 0x01, 0x40, 0x76]);
             let mut s = guest(Model::Ngpc, &main);
-            assert!(s.machine.sys.memory.shared.write(0, &code));
+            s.access(&KEY)
+                .with_auxiliary(|m| assert!(m.memory.shared.write(0, &code)));
             let mut exec = Inspect::trace(Trace::default(), TableKind::Exact);
             let mut sink = Pairs::default();
             run_audio(&mut s, &mut exec, 12_000, &mut sink);
@@ -481,13 +487,9 @@ fn a_simultaneous_sound_cpu_write_wins_the_common_selector() {
             hits += 1;
             // The Z80 latch lands last, so selection 5 stays and the same
             // tick never reorders the pair of writes.
+            assert_eq!(s.machine().audio.psg.selection(), 5, "{main_pad}/{z80_pad}");
             assert_eq!(
-                s.machine.sys.audio.psg.selection(),
-                5,
-                "{main_pad}/{z80_pad}"
-            );
-            assert_eq!(
-                s.machine.sys.audio.psg.attenuation(Port::Left),
+                s.machine().audio.psg.attenuation(Port::Left),
                 [3, 15, 3, 15]
             );
             assert_eq!(sink.frames().1, expected(&writes, 12_000));
@@ -547,13 +549,13 @@ fn host_reset_leaves_the_sound_devices_alone() {
     ] {
         poke_pairs(&mut s, address, byte, &mut sink);
     }
-    let (psg, mixer) = (s.machine.sys.audio.psg, s.machine.sys.audio.mixer);
+    let (psg, mixer) = (s.machine().audio.psg, s.machine().audio.mixer);
     assert_eq!(psg.tone_periods()[0], 3);
     s.submit_ngp(Time::ngp(200), Input::Reset).unwrap();
     run_play(&mut s, 199, &mut sink);
-    let before = s.machine.sys.audio.psg;
+    let before = s.machine().audio.psg;
     run_play(&mut s, 4_000, &mut sink);
-    let after = &s.machine.sys.audio;
+    let after = &s.machine().audio;
     // The visits keep running. Everything a reset could have touched is intact.
     assert!(after.mixer.psg_selected());
     assert_eq!(after.mixer.dac(Port::Left), mixer.dac(Port::Left));

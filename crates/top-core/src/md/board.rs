@@ -2222,7 +2222,7 @@ impl<const N: usize> BoardState<N> {
                     Storage::Residue,
                     req.master,
                     at,
-                    crate::AuditDeclaration::Witness(bus),
+                    crate::AuditDeclaration::Witness(bus as u8),
                 );
             }
             self.state.residue
@@ -2250,7 +2250,7 @@ impl<const N: usize> BoardState<N> {
         );
         if audit_foreign.is_some() {
             let storage = match route.target {
-                Target::Cartridge | Target::Svp if !exec.serial_cart_stream() => {
+                Target::Cartridge | Target::Svp if !exec.serial_stream() => {
                     Some((Storage::Cartridge, master_mask::<N>()))
                 }
                 Target::TmssRom => Some((Storage::TmssRom, master_mask::<N>())),
