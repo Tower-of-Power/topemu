@@ -218,7 +218,8 @@ impl RtcSnapshot {
         phase: 0,
     };
 
-    pub(super) fn valid(self) -> bool {
+    #[must_use]
+    pub fn valid(self) -> bool {
         u64::from(self.phase) < GbTimebase::TICKS_PER_SECOND
             && self
                 .live
@@ -232,7 +233,8 @@ impl RtcSnapshot {
                 .all(|(byte, mask)| byte & !mask == 0)
     }
 
-    pub(super) fn normalized(mut self) -> Self {
+    #[must_use]
+    pub fn normalized(mut self) -> Self {
         for (reg, mask) in MASKS.into_iter().enumerate() {
             self.live[reg] &= mask;
             self.latched[reg] &= mask;
@@ -244,13 +246,13 @@ impl RtcSnapshot {
         self.live[4] & 0x40 != 0
     }
 
-    pub(super) fn latch(&mut self) -> bool {
+    pub fn latch(&mut self) -> bool {
         let changed = self.latched != self.live;
         self.latched = self.live;
         changed
     }
 
-    pub(super) fn write(&mut self, register: usize, value: u8) -> bool {
+    pub fn write(&mut self, register: usize, value: u8) -> bool {
         let previous = *self;
         self.live[register] = value & MASKS[register];
         if register == 0 {
@@ -260,7 +262,7 @@ impl RtcSnapshot {
     }
 
     /// Returns whether counters changed at a second boundary.
-    pub(super) fn tick(&mut self, ticks: u64) -> bool {
+    pub fn tick(&mut self, ticks: u64) -> bool {
         if self.halted() {
             return false;
         }
@@ -270,7 +272,7 @@ impl RtcSnapshot {
         self.advance(ticks / hz + phase / hz)
     }
 
-    pub(super) fn advance(&mut self, seconds: u64) -> bool {
+    pub fn advance(&mut self, seconds: u64) -> bool {
         if self.halted() || seconds == 0 {
             return false;
         }
@@ -305,7 +307,7 @@ fn advance_counter(value: &mut u8, mut steps: u64, modulus: u8, width: u8) -> u6
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(super) struct Registers {
+pub struct Registers {
     #[id(1)]
     pub ram_enable: bool,
     #[id(2)]
@@ -340,14 +342,17 @@ impl Registers {
         false
     }
 
+    #[must_use]
     pub fn bank(self) -> u16 {
         u16::from(self.bank.max(1))
     }
 
+    #[must_use]
     pub fn rtc_register(self) -> Option<usize> {
         (self.ram_enable && (8..=12).contains(&self.select)).then(|| usize::from(self.select - 8))
     }
 
+    #[must_use]
     pub const fn ram_bank(self, wide: bool) -> Option<u8> {
         if self.select <= ram_mask(wide) {
             Some(self.select)
@@ -356,6 +361,7 @@ impl Registers {
         }
     }
 
+    #[must_use]
     pub const fn valid(self, wide: bool, clock: bool) -> bool {
         (wide || self.bank < 128)
             && if clock {

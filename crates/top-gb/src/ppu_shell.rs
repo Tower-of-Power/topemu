@@ -20,7 +20,7 @@ pub use top_gb_ppu::{
     GB_PIXEL_BLANK, GbPpu, OamCorruptionKind, PpuBus, PpuModel, cgb_rgb555_pixel, dmg_shade_pixel,
 };
 
-use crate::gb::board::GbProfile;
+use crate::board::GbProfile;
 
 /// Map board-level [`GbProfile`] onto the chip-crate [`PpuModel`].
 #[must_use]

@@ -20,6 +20,7 @@ members = [
     "crates/top-enhance",
     "crates/top-neogeo",
     "crates/top-ngcd",
+    "crates/top-lynx",
     "crates/top-ngp",
     "crates/top-gba",
     "crates/top-nes",
@@ -92,6 +93,7 @@ members = [
     "crates/top-cortexm",
     "crates/top-sm83",
     "crates/top-agb-ppu",
+    "crates/top-gb",
     "crates/top-gb-ppu",
     "crates/top-gb-apu",
     "crates/top-jrisc",
@@ -130,7 +132,7 @@ lto = "fat"
 codegen-units = 1
 
 [workspace.package]
-version = "0.0.35-dev"
+version = "0.0.36-dev"
 edition = "2024"
 license = "MPL-2.0"
 rust-version = "1.85"

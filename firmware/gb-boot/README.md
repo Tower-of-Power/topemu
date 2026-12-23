@@ -594,7 +594,7 @@ image. Conflicting evidence falls under the cited unknown.
 [R-SYS #761]: https://github.com/Tower-of-Power/topemu/issues/761
 [#793]: https://github.com/Tower-of-Power/topemu/issues/793
 [#804]: https://github.com/Tower-of-Power/topemu/issues/804
-[boot module]: ../../crates/top-core/src/gb/boot.rs
+[boot module]: ../../crates/top-gb/src/boot.rs
 [open TMSS]: ../md-tmss/README.md
 [ADR-0005]: ../../docs/adr/0005-presentation-enhancement-integrity.md#102-entering-holding-leaving
 [GB-CTR]: https://github.com/Gekkio/gb-ctr/blob/8a7a0128e6cf3ca59cdfdf802d08cf9c53c01d21/chapter/peripherals/boot-rom.typ#L3-L58
