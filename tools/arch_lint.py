@@ -424,6 +424,7 @@ INSPECT_OBSERVERS: dict[str, set[str]] = {
     "SharedObserver": {"crates/top-session/src/debug.rs"},
     "A2600SharedObserver": {"crates/top-session/src/debug/a2600.rs"},
     "A5200SharedObserver": {"crates/top-session/src/a5200/mod.rs"},
+    "A8Observer": {"crates/top-session/src/a8/mod.rs"},
     "NesSharedObserver": {
         "crates/top-session/src/nes/debug.rs", "crates/top-session/src/debug/nes.rs",
     },

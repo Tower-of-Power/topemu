@@ -101,7 +101,7 @@ impl CadenceWindow {
     /// from the declared length than the tolerance, empties the window.
     /// Returns the total ticks of a full window of qualified fields.
     pub(crate) fn observe(&mut self, nominal: FixedVsyncField, field: FieldCadence) -> Option<u64> {
-        if !field.aligned || field.ticks.abs_diff(nominal.ticks) >= nominal.tolerance {
+        if !field.aligned || field.ticks.abs_diff(nominal.ticks) > nominal.tolerance {
             self.clear();
             return None;
         }
@@ -382,7 +382,7 @@ mod tests {
 
     const NOMINAL: FixedVsyncField = FixedVsyncField {
         ticks: 10_260 * 262,
-        tolerance: 5_130,
+        tolerance: 5_129,
     };
 
     fn field(ticks: u64, aligned: bool) -> FieldCadence {
@@ -420,6 +420,31 @@ mod tests {
             window.observe(NOMINAL, field(NOMINAL.ticks - 5_129, true)),
             Some(full + 5_129 - 5_129)
         );
+    }
+
+    /// The 3DO's NTSC field is 262.5 lines and its fields alternate between
+    /// 262 and 263, each exactly half a line away.
+    #[test]
+    fn cadence_window_holds_alternating_fields_and_refuses_a_line_off_the_pattern() {
+        const LINE: u64 = 16_816_800;
+        const NTSC: FixedVsyncField = FixedVsyncField {
+            ticks: 262 * LINE + LINE / 2,
+            tolerance: LINE / 2,
+        };
+        for off in [261, 264] {
+            let mut window = CadenceWindow::default();
+            let mut lines = [262, 263].into_iter().cycle();
+            let mut next = || field(lines.next().unwrap() * LINE, true);
+            for index in 1..=3 * CADENCE_FIELDS {
+                let full = (index >= CADENCE_FIELDS).then_some(16 * NTSC.ticks);
+                assert_eq!(window.observe(NTSC, next()), full, "field {index}");
+            }
+            assert_eq!(window.observe(NTSC, field(off * LINE, true)), None);
+            for index in 1..CADENCE_FIELDS {
+                assert_eq!(window.observe(NTSC, next()), None, "{off}: {index}");
+            }
+            assert_eq!(window.observe(NTSC, next()), Some(16 * NTSC.ticks));
+        }
     }
 
     #[test]

@@ -95,6 +95,8 @@ pub struct LoadRequest {
     pub bios: Option<PathBuf>,
     /// Where the session keeps its saves. Without it they are discarded.
     pub base_dir: Option<PathBuf>,
+    /// Explicit Atari XEGS launch options interpreted by the host.
+    pub a8: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -118,6 +120,16 @@ pub type ProbeOperation = Box<dyn FnOnce(&mut dyn Probe) + Send>;
 /// One open, stopped game.
 pub trait Machine {
     fn info(&self) -> MachineInfo;
+
+    /// Fields advanced by the host while opening an explicit launch script.
+    fn initial_fields(&self) -> u64 {
+        0
+    }
+
+    /// Canonical video and audio digests of the last retained field.
+    fn field_digests(&self) -> Option<(u64, u64)> {
+        None
+    }
 
     /// The current cut.
     fn cut(&self) -> Time;
@@ -156,7 +168,7 @@ pub trait Machine {
 }
 
 pub trait Opener {
-    /// Open a game, stopped before its first field.
+    /// Open a stopped game at its initial cut or after explicit scripted fields.
     ///
     /// # Errors
     /// The file did not start. The message says why.

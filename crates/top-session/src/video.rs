@@ -164,7 +164,10 @@ fn resolve_colour(colour: Colour<'_>, code: PixelCode) -> [u8; 4] {
     let Colour::Indexed(table) = colour else {
         return top_core::jag::present::xrgb8888(top_core::av::PixelCode(code.0));
     };
-    // Indexed sources use bit 18 for blanking. Jaguar dispatch precedes it.
+    indexed_colour(table, code)
+}
+
+fn indexed_colour(table: Option<&DacTable>, code: PixelCode) -> [u8; 4] {
     if code.0 & (1 << 18) != 0 {
         return [0; 4];
     }
@@ -900,14 +903,30 @@ fn paint_table(
     for (x, pixel) in (from..to).zip(dest.chunks_exact_mut(PIXEL_BYTES)) {
         let centre = x * period + period / 2;
         let code = codes[(centre - left) / dot];
-        pixel.copy_from_slice(&resolve_colour(colour, code));
+        pixel.copy_from_slice(&match colour {
+            Colour::Indexed(table) => indexed_colour(table, code),
+            Colour::Jaguar => resolve_colour(colour, code),
+        });
     }
 }
 
 /// Only invoked for spans whose dots each cover an equal number of cells.
 fn paint_aligned<const BYTES: usize>(dest: &mut [u8], colour: Colour<'_>, codes: &[PixelCode]) {
+    match colour {
+        Colour::Indexed(table) => {
+            fill_dots::<BYTES>(dest, codes, |code| indexed_colour(table, code));
+        }
+        Colour::Jaguar => fill_dots::<BYTES>(dest, codes, |code| resolve_colour(colour, code)),
+    }
+}
+
+fn fill_dots<const BYTES: usize>(
+    dest: &mut [u8],
+    codes: &[PixelCode],
+    resolve: impl Fn(PixelCode) -> [u8; 4],
+) {
     for (run, &code) in dest.chunks_exact_mut(BYTES).zip(codes) {
-        let pixel = resolve_colour(colour, code);
+        let pixel = resolve(code);
         for dst in run.chunks_exact_mut(PIXEL_BYTES) {
             dst.copy_from_slice(&pixel);
         }

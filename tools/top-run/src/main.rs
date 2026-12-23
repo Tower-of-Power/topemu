@@ -2,6 +2,7 @@
 mod a2600;
 mod a5200;
 mod a7800;
+mod a8;
 mod gb;
 mod gdb;
 mod jag;
@@ -547,6 +548,9 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     if args.next_if(|arg| arg == "--lynx").is_some() {
         return lynx::dispatch(args);
     }
+    if args.next_if(|arg| arg == "--a8").is_some() {
+        return a8::dispatch(args);
+    }
     if args.next_if(|arg| arg == "--a7800").is_some() {
         return a7800::dispatch(args);
     }
@@ -632,7 +636,12 @@ fn main() -> ExitCode {
             a5200::USAGE,
             pce::USAGE
         );
-        println!("       {}\n       {}", a7800::USAGE, jag::USAGE);
+        println!(
+            "       {}\n       {}\n       {}",
+            a7800::USAGE,
+            a8::USAGE,
+            jag::USAGE
+        );
         return ExitCode::SUCCESS;
     }
     match dispatch(env::args_os().skip(1)) {

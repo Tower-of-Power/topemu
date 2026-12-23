@@ -576,13 +576,12 @@ impl<'a> Stage<'a> {
         }
         let limit = limit.flatten().map_or(f64::INFINITY, f64::from);
         let speed = (self.speed > 0.0).then_some(self.speed.min(limit));
+        let silent = crate::audio::PcmQueue::default();
+        let pcm = self.mixer.as_mut().map_or(&silent, |mixer| mixer.mix());
         self.audio
-            .observe_speed(now, speed, self.fast_forward.is_some());
-        if let Some(mixer) = &mut self.mixer {
-            let pcm = mixer.mix();
-            if !pcm.is_empty() {
-                self.audio.submit(speed, pcm);
-            }
+            .observe_speed(now, speed, self.fast_forward.is_some(), pcm);
+        if !pcm.is_empty() {
+            self.audio.submit(speed, pcm);
         }
     }
 

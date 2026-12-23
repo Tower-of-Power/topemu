@@ -114,6 +114,8 @@ mod pairing;
 pub use pairing::{PairedDisc, open_paired_disc, read_disc_playlist};
 mod pro;
 pub use pro::import_pro_cue;
+mod read_time;
+pub use read_time::disc_read_time;
 mod session;
 mod source;
 pub use session::{SessionCatalogue, SessionDiagnostic};
@@ -138,7 +140,7 @@ pub use family::{
 };
 pub use import::{
     DiscFileProbe, ImportOptions, ResidentDisc, StreamOptions, import_cooked_iso, import_cue,
-    probe_disc_file, stream_disc,
+    probe_disc, probe_disc_file, stream_disc,
 };
 pub use model::{
     AudioCounts, CANON_SCHEMA, DECODER, DECODER_FEATURES, DECODER_OPTIONS, DiscManifest,

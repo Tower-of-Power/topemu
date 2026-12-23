@@ -14,8 +14,8 @@ pub use a5200::{
     A5200Artifact, A5200Aspect, A5200Checkpoint, A5200Crop, A5200Identity, A5200Movie,
     A5200Palette, A5200Presentation, A5200Seed, A5200Session, A5200SharedObserver,
 };
-mod a8;
-pub use a8::{A8Crop, A8PalPicture, a8_pal_colour};
+pub mod a8;
+pub use a8::{A8Crop, A8NtscPicture, A8PalPicture, A8Session, a8_pal_colour};
 mod achievements;
 pub use a2600::{
     A2600_AMIGA_MOUSE, A2600_ASPECT_KEY, A2600_ATARI_MOUSE, A2600_BOOSTER_GRIP, A2600_COMPUMATE,
@@ -253,6 +253,7 @@ pub use pce::{
     PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceCheckpoint, PceMovie, PceMovieEntry,
     PcePadSwitches, PceSession, PceViewport, pce_option_schema, pce_save_filename,
 };
+mod picture_codec;
 mod rewind;
 mod sms;
 mod snes;

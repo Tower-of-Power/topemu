@@ -59,7 +59,7 @@ fn cold_latches_and_revision_registers() {
 #[test]
 fn passive_peeks_and_read_side_effects() {
     let mut clio = ntsc();
-    for (offset, value) in [(0x0020, 3), (0x0024, 0xc002_0f0f)] {
+    for (offset, value) in [(0x0020, 3), (0x0024, 0xc005_0f0f)] {
         write(&mut clio, offset, value);
         assert_eq!(clio.peek_word(offset), value);
         assert_eq!(clio.peek_word(offset), value);
@@ -901,8 +901,8 @@ fn batched_scanout_preserves_pixels_and_discarded_dot_state() {
         let mut batched = Clio::from_state(state).unwrap();
         let mut discarded = Clio::from_state(state).unwrap();
         let input = |col: u16| VdlpDot {
-            current: [0x8000 | col; 3],
-            previous: [0x8000 | (col ^ 0x03e0); 3],
+            current: [col.wrapping_sub(1), col, col + 1].map(|x| 0x8000 | x),
+            previous: [col.wrapping_sub(1), col, col + 1].map(|x| 0x8000 | (x ^ 0x03e0)),
             overlay: None,
         };
         let mut pixels = [blank; 944];
@@ -910,10 +910,10 @@ fn batched_scanout_preserves_pixels_and_discarded_dot_state() {
         for end in [35, 198, 499, last] {
             let dots = end - exact.hcnt();
             let output = &mut pixels[..usize::from(dots)];
-            batched.render_scanline_dots(output, |col, previous, tap| {
+            batched.render_scanline_dots(output, 320, |col, previous| {
                 let dot = input(col);
                 let row = if previous { dot.previous } else { dot.current };
-                row[tap]
+                row[1]
             });
             discarded.discard_scanline_dots(dots);
             for &pixel in output.iter() {
@@ -945,10 +945,12 @@ fn dspp_host_helpers_sync_latches_irqs_and_audout_divider() {
     assert_eq!(clio.exp_ctl() & ((1 << 10) | (1 << 7)), 1 << 10);
 
     assert!(!clio.audout_enabled());
-    write(&mut clio, 0x0024, 0xC002_0F0F);
+    write(&mut clio, 0x0024, 0xC005_0F0F);
     assert!(clio.audout_enabled());
-    assert_eq!(clio.audout(), 0xC002_0F0F);
+    assert_eq!(clio.audout(), 0xC005_0F0F);
     assert_eq!(clio.audout_xaclk_divider(), STOCK_AUDOUT_DIVIDER);
+    write(&mut clio, 0x0024, 0xC002_0F0F);
+    assert_eq!(clio.audout_xaclk_divider(), STOCK_AUDOUT_DIVIDER / 2);
     write(&mut clio, 0x0020, 0x0003);
     assert_eq!(clio.audin(), 3);
 

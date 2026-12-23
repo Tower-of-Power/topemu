@@ -461,15 +461,32 @@ compositions of `md-bench` use two more implementors, `DormantMaster` and
 and stay inside the binary baseline.
 
 Each is compiled once per execution type that reaches it, and that product is
-what the build budget counts (`CONTRIBUTING.md:18-32`). Fifteen is UNVERIFIED
-against a binary. Step 1 records the measured number, N0: the count of
-distinct scheduler-loop symbols in the release binaries (`top-app --bin
-topemu`, `md-bench`, `x32-bench`), with the exact `nm` pattern stored next
-to the number in a baseline file beside `tools/md-bench-baseline.json`. The
-invariant, checked on every step that touches the scheduler, a wrapper or a
-driver: **for each recorded binary the count stays at or below N0, and the
+what the build budget counts (`CONTRIBUTING.md:18-32`). The fifteen were
+verified in the release `topemu` binary at `3984fb9b9`: its scheduler-loop
+symbols name exactly these combinations (`invariant_i1` in
+`tools/md-tower-baseline.json`). Step 1 records the measured number, N0: the
+count of distinct scheduler-loop symbols in the release binaries (`top-app
+--bin topemu`, `md-bench`, `x32-bench`), with the exact `nm` pattern stored
+next to the number in a baseline file beside `tools/md-bench-baseline.json`.
+The invariant, checked on every step that touches the scheduler, a wrapper or
+a driver: **for each recorded binary the count stays at or below N0, and the
 set of wrapper combinations stays the fifteen above.** A step that needs a
 sixteenth stops and comes back to this ADR.
+
+The pattern is the one `tools/md-tower-specialisations.sh` applies. It reads
+the text symbols of `nm -C BINARY` whose name starts with
+`<top_core::md::scheduler::Runtime<` and takes the argument list of that type
+(wrapper, execution type, master count, and `PBC` when it is `true`):
+
+```sh
+nm -C BINARY | sed -n 's/^[0-9a-f]* *[tTwW] \(<top_core::md::scheduler::Runtime<.*\)$/\1/p'
+```
+
+N is the number of distinct argument lists, over every method of the type and
+not only `run_window`, because the optimizer can inline the loop into its
+caller. `LOOKAHEAD` belongs to `run_window` and not to the type, so N does not
+separate it; the script prints the surviving `run_window` symbols on their own
+line. N0 is recorded in `tools/md-tower-baseline.json`.
 
 ### 2.4 Assembly at power-on
 
@@ -738,10 +755,10 @@ Compilation of every sketch; the performance of every step; the picture path
 of a Mega Drive game under an idle 32X; cartridge-slot signals not present in
 our headers; expansion-port interrupt and reset lines; whether the Power Base
 Converter and the SVP cartridge fit the 32X on real hardware; whether a 32X
-fits a LaserActive PAC; the count of fifteen wrapper combinations against a
-binary; the completeness of the kernel inventory of §2.7 beyond what one
-review read; the three-class split of the hooks against a compiled split; the
-kernel interface names of §5, which were not on main at `67ef0d9d3`.
+fits a LaserActive PAC; the completeness of the kernel inventory of §2.7
+beyond what one review read; the three-class split of the hooks against a
+compiled split; the kernel interface names of §5, which were not on main at
+`67ef0d9d3`.
 
 ## 8. Decisions taken (the owner may override)
 

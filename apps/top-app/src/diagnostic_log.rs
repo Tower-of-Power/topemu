@@ -2,6 +2,7 @@
 //! Desktop-only, bounded text logs. The active writer is shared with the
 //! console, and each write is immediately available to attach to a report.
 mod events;
+mod field_time;
 #[cfg(test)]
 #[path = "diagnostic_log/tests.rs"]
 mod headless_tests;
@@ -17,6 +18,7 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
+use field_time::FieldTimes;
 use sha2::{Digest, Sha256};
 use top_content::Source;
 use top_runtime::{
@@ -27,7 +29,7 @@ use top_runtime::{
 const PREFIX: &str = "TopEmu diagnostic log";
 const LEGACY_PREFIX: &str = "Tower of Power diagnostic log";
 const MAX_BYTES: u64 = 20_000_000;
-const FOOTER_BYTES: u64 = 512;
+const FOOTER_BYTES: u64 = 1024;
 const MAX_FILES: usize = 50;
 const TRUNCATED: &str = "[Detail limit reached]\n";
 
@@ -52,6 +54,10 @@ struct Writer {
     detail_mode: DetailMode,
     stamp: Stamp,
     summary: events::Summary,
+    /// Since the last health line, and over the whole run.
+    recent: FieldTimes,
+    run: FieldTimes,
+    band_changes: u64,
 }
 
 #[derive(Default)]
@@ -271,6 +277,22 @@ impl Writer {
         } else {
             self.bytes += text.len() as u64 + 1;
         }
+    }
+
+    fn field_time_summary(&self) -> String {
+        let (slips, lost) = self.run.slips();
+        let mut text = format!(
+            "\nAudio band changes: {}\nPacer slips: {slips} ({:.0} ms lost)",
+            self.band_changes,
+            lost.as_secs_f64() * 1000.0
+        );
+        if !self.run.is_empty() {
+            let _ = fmt::Write::write_fmt(
+                &mut text,
+                format_args!("\nField time p50/p99: {}", self.run),
+            );
+        }
+        text
     }
 
     fn footer(&mut self, footer: fmt::Arguments<'_>) -> io::Result<()> {
@@ -706,6 +728,7 @@ struct Totals {
     speed: f64,
     active_seconds: f64,
     underruns: u64,
+    audio_dropped: u64,
     dropped: u64,
     duplicated: u64,
 }
@@ -770,6 +793,9 @@ impl Run {
                 detail_mode: DetailMode::Header,
                 stamp: Stamp::default(),
                 summary: events::Summary::default(),
+                recent: FieldTimes::default(),
+                run: FieldTimes::default(),
+                band_changes: 0,
             })));
             log.detail(format_args!("{PREFIX}"));
             if let Some(key) = key {
@@ -849,6 +875,10 @@ impl Run {
             .audio
             .underruns
             .saturating_sub(self.baseline.audio.underruns);
+        totals.audio_dropped += status
+            .audio
+            .dropped
+            .saturating_sub(self.baseline.audio.dropped);
         totals.dropped += status
             .dropped_frames
             .saturating_sub(self.baseline.dropped_frames);
@@ -861,9 +891,14 @@ impl Run {
             0.
         };
         if let Some(log) = &self.log {
-            log.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).footer(format_args!(
-                "\nRun summary ({outcome})\nLogged duration: {:.3} s\nAverage emulation speed: {average:.2}%\nAudio underruns: {}\nDropped frames: {}\nDuplicated frames: {}",
-                totals.logged_seconds, totals.underruns, totals.dropped, totals.duplicated,
+            let mut log = log
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let timing = log.field_time_summary();
+            log.footer(format_args!(
+                "\nRun summary ({outcome})\nLogged duration: {:.3} s\nAverage emulation speed: {average:.2}%\nAudio underruns: {}\nAudio frames dropped, queue full: {}\nDropped frames: {}\nDuplicated frames: {}{timing}",
+                totals.logged_seconds, totals.underruns, totals.audio_dropped, totals.dropped, totals.duplicated,
             ))?;
         }
         Ok(())
@@ -921,6 +956,9 @@ mod tests {
             detail_mode: DetailMode::Header,
             stamp: Stamp::default(),
             summary: events::Summary::default(),
+            recent: FieldTimes::default(),
+            run: FieldTimes::default(),
+            band_changes: 0,
         };
         writer.detail(format_args!("source: /home/example/games/game.md"));
         writer.detail(format_args!("{}", "x".repeat(900)));

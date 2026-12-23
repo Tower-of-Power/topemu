@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: MPL-2.0
+//! XEGS state, checkpoints and retained rewind cuts.
+
+use alloc::{vec, vec::Vec};
+use top_core::{
+    ProbeEvent, ResumeSet, Slot,
+    a8::{A8SessionExt, FieldTarget, Machine},
+    av,
+};
+use top_host_api::{StateContext, StateError};
+use top_state::file::{self, Directory};
+
+use super::{A8Identity, A8Operation, A8Session};
+use crate::{
+    Capture, FrameDigests,
+    state::{file_error, positional_error},
+};
+
+const MAGIC: &[u8; 8] = b"TOPXEGS\x01";
+const HEADER: usize = MAGIC.len() + 2 + 8;
+
+/// Same-instance state including the native AV prefix of a stopped field.
+pub struct A8Checkpoint {
+    identity: A8Identity,
+    instance: u64,
+    slot: Slot<Machine>,
+    capture: Capture,
+    partial: Option<(FieldTarget, av::FieldPrefix)>,
+    digests: Option<FrameDigests>,
+    observer: Option<ObserverCheckpoint>,
+}
+
+struct ObserverCheckpoint {
+    stop_pc: Option<u16>,
+    resume: ResumeSet,
+    journal: Vec<ProbeEvent>,
+}
+
+impl A8Session {
+    fn check_restore(&self, operation: A8Operation) -> Result<(), StateError> {
+        self.check_operation(operation)
+            .map_err(|_| StateError::Refused)?;
+        if self.staging.recording.is_some() {
+            return Err(StateError::Refused);
+        }
+        Ok(())
+    }
+
+    /// # Errors
+    /// Refuses a provisional or incompatible machine cut.
+    pub fn checkpoint(&mut self) -> Result<A8Checkpoint, StateError> {
+        let mut slot = self.system.slot();
+        self.system.save(&mut slot).map_err(positional_error)?;
+        let observer = self.staging.inspect.as_mut().map(|inspect| {
+            inspect.prepare_history(self.system.history_stamp(), |a, b| a == b);
+            ObserverCheckpoint {
+                stop_pc: inspect.obs.stop_pc,
+                resume: inspect.resume.clone(),
+                journal: inspect.obs.journal.clone(),
+            }
+        });
+        Ok(A8Checkpoint {
+            identity: *self.boot_identity(),
+            instance: self.system.state().instance(),
+            slot,
+            capture: self.capture.clone(),
+            partial: self.staging.partial,
+            digests: self.digests,
+            observer,
+        })
+    }
+
+    /// # Errors
+    /// Refuses claims, movies and checkpoints from a foreign instance.
+    pub fn restore_checkpoint(&mut self, checkpoint: &mut A8Checkpoint) -> Result<(), StateError> {
+        self.check_restore(A8Operation::Load)?;
+        if checkpoint.identity != *self.boot_identity()
+            || checkpoint.instance != self.system.state().instance()
+        {
+            return Err(StateError::Incompatible);
+        }
+        self.system
+            .load(&mut checkpoint.slot)
+            .map_err(positional_error)?;
+        self.after_restore();
+        self.capture.clone_from(&checkpoint.capture);
+        self.staging.partial = checkpoint.partial;
+        self.digests = checkpoint.digests;
+        self.field_info = self.capture.view.map(|(info, _, _)| info);
+        if let (Some(inspect), Some(observer)) = (&mut self.staging.inspect, &checkpoint.observer) {
+            inspect.obs.journal.clone_from(&observer.journal);
+            // The refreshed machine history still represents the checkpoint's
+            // pending occurrence. A different rule gets no waiver.
+            if inspect.obs.stop_pc == observer.stop_pc {
+                inspect.resume.clone_from(&observer.resume);
+                inspect.accept_history(self.system.history_stamp(), false);
+            }
+        }
+        self.staging.rewind.clear();
+        self.remember_rewind();
+        Ok(())
+    }
+
+    /// # Errors
+    /// Refuses saves away from a field cut or in an unsupported context.
+    pub fn save_bytes(&self, context: StateContext) -> Result<Vec<u8>, StateError> {
+        let instance = self.file_instance(context)?;
+        if self.staging.partial.is_some() {
+            return Err(StateError::Invalid);
+        }
+        let mut scratch = self.system.state_scratch();
+        let (bound, _) = self
+            .system
+            .a8_file_requirements(&mut scratch)
+            .map_err(file_error)?;
+        let mut bytes = vec![
+            0;
+            HEADER
+                .checked_add(bound)
+                .ok_or(StateError::BufferTooSmall)?
+        ];
+        bytes[..MAGIC.len()].copy_from_slice(MAGIC);
+        bytes[MAGIC.len()..MAGIC.len() + 2]
+            .copy_from_slice(&self.staging.identity.ports.map(|kind| kind as u8));
+        bytes[HEADER - 8..HEADER].copy_from_slice(&instance.to_be_bytes());
+        let len = self
+            .system
+            .a8_save_file(&mut bytes[HEADER..], &mut scratch)
+            .map_err(file_error)?;
+        bytes.truncate(HEADER + len);
+        Ok(bytes)
+    }
+
+    /// # Errors
+    /// Refuses foreign boot identities, unsupported contexts, invalid files
+    /// or public loads in a restricted epoch.
+    pub fn load_bytes(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), StateError> {
+        self.check_restore(A8Operation::Load)?;
+        let instance = self.file_instance(context)?;
+        let (header, bytes) = bytes.split_at_checked(HEADER).ok_or(StateError::Invalid)?;
+        if &header[..MAGIC.len()] != MAGIC
+            || header[MAGIC.len()..MAGIC.len() + 2]
+                != self.staging.identity.ports.map(|kind| kind as u8)
+            || header[HEADER - 8..] != instance.to_be_bytes()
+            || file::image_epoch(bytes).map_err(file_error)? != self.behaviour_epoch()
+        {
+            return Err(StateError::Incompatible);
+        }
+        let mut scratch = self.system.state_scratch();
+        let (_, chunks) = self
+            .system
+            .a8_file_requirements(&mut scratch)
+            .map_err(file_error)?;
+        let mut directory = Directory::try_new(chunks).map_err(file_error)?;
+        let report = self
+            .system
+            .a8_load_file(bytes, &mut scratch, &mut directory)
+            .map_err(file_error)?;
+        self.integrity_gate.record_load_report(report);
+        self.after_restore();
+        self.staging.rewind.clear();
+        self.remember_rewind();
+        Ok(())
+    }
+
+    fn file_instance(&self, context: StateContext) -> Result<u64, StateError> {
+        match context {
+            StateContext::File | StateContext::SameBinary => Ok(0),
+            StateContext::SameInstance => Ok(self.system.state().instance()),
+            StateContext::Netplay | StateContext::SameInstanceManaged => {
+                Err(StateError::Unsupported)
+            }
+        }
+    }
+
+    /// # Errors
+    /// Refuses to enable a rewind ring during a claim or movie.
+    pub fn configure_rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        if fields != 0 {
+            self.check_restore(A8Operation::Rewind)?;
+        }
+        self.staging.rewind_capacity = fields;
+        self.staging.rewind.clear();
+        self.remember_rewind();
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn rewind_available(&self) -> usize {
+        self.staging
+            .rewind
+            .len()
+            .saturating_sub(usize::from(self.rewind_at_present()))
+    }
+
+    #[must_use]
+    pub const fn slot_ready(&self) -> bool {
+        self.staging.partial.is_none()
+    }
+
+    #[must_use]
+    pub const fn positional_size(&self) -> usize {
+        top_state::size_bound(self.system.state())
+    }
+
+    #[must_use]
+    pub fn rewind_storage(&self) -> (usize, usize) {
+        let count = self.staging.rewind.len();
+        (count, count.saturating_mul(self.positional_size()))
+    }
+
+    /// # Errors
+    /// Refuses restricted operations and unavailable cuts.
+    pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        self.check_restore(A8Operation::Rewind)?;
+        if fields == 0 {
+            return Ok(());
+        }
+        let index = self
+            .rewind_available()
+            .checked_sub(fields)
+            .ok_or(StateError::Invalid)?;
+        self.system
+            .load(&mut self.staging.rewind[index].1)
+            .map_err(positional_error)?;
+        self.staging.rewind.truncate(index + 1);
+        self.after_restore();
+        Ok(())
+    }
+
+    fn rewind_at_present(&self) -> bool {
+        self.staging
+            .rewind
+            .back()
+            .is_some_and(|(cut, _)| *cut == self.cut())
+    }
+
+    pub(super) fn remember_rewind(&mut self) {
+        let cut = self.cut();
+        let capacity = self.staging.rewind_capacity;
+        if capacity == 0
+            || self.staging.partial.is_some()
+            || self.rewind_at_present()
+            || self.check_restore(A8Operation::Rewind).is_err()
+        {
+            return;
+        }
+        let mut slot = if self.staging.rewind.len() > capacity {
+            self.staging.rewind.pop_front().expect("full ring").1
+        } else {
+            self.system.slot()
+        };
+        if self.system.save(&mut slot).is_ok() {
+            self.staging.rewind.push_back((cut, slot));
+        }
+    }
+
+    fn after_restore(&mut self) {
+        self.integrity_gate.invalidate_cold_boot();
+        self.clear_output();
+    }
+
+    fn clear_output(&mut self) {
+        self.staging.partial = None;
+        if let Some(inspect) = &mut self.staging.inspect {
+            inspect.invalidate_history();
+            inspect.obs.journal.clear();
+        }
+        self.staging.picture.clear();
+        self.capture.view = None;
+        self.field_info = None;
+        self.digests = None;
+    }
+
+    pub(super) fn after_power_cycle(&mut self) {
+        self.clear_output();
+        self.staging.generation += 1;
+        self.staging.recovery = self.system.slot();
+        self.staging.equality = self.system.slot();
+        self.staging.rewind.clear();
+        if let Some(ahead) = &mut self.staging.ahead {
+            ahead.slot = self.system.slot();
+        }
+        self.remember_rewind();
+    }
+}

@@ -6,7 +6,7 @@
 //! All inline `ARMv3` big-endian instruction words below were assembled with
 //! `/usr/bin/llvm-mc --triple=armeb-none-eabi --show-encoding`.
 
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::convert::Infallible;
 use core::num::NonZeroU64;
 
@@ -1057,7 +1057,7 @@ fn play_and_observed_field_av_agree_across_mid_scanline_restores() {
             let bus = &mut m.bus;
             bus.dspp.set_running(true);
             bus.sync_dspp_to_clio();
-            let _ = bus.clio.write_word(0x0024, 0xC002_0F0F);
+            let _ = bus.clio.write_word(0x0024, 0xC005_0F0F);
         });
         sys
     };
@@ -1130,5 +1130,154 @@ fn play_and_observed_field_av_agree_across_mid_scanline_restores() {
         assert!(play_pcm.frames.iter().any(|&frame| frame != [0, 0]));
         assert_eq!(play_pcm.first, obs_pcm.first);
         assert_eq!(play_pcm.frames, obs_pcm.frames);
+    }
+}
+
+// Clears the reset overlay with one RAM write, then enters the DRAM loop.
+const ROM_ENTER_DRAM: &[(u32, u32)] = &[
+    (0x0000, 0xE59F_F018), // reset: ldr pc, [pc, #24]
+    (0x0004, 0xEAFF_FFFE), // undef: b .
+    (0x0008, 0xEAFF_FFFE), // swi: b .
+    (0x000C, 0xEAFF_FFFE), // pabort: b .
+    (0x0010, 0xEAFF_FFFE), // dabort: b .
+    (0x0014, 0xEAFF_FFFE), // addrexc: b .
+    (0x0018, 0xEAFF_FFFE), // irq: b .
+    (0x001C, 0xEAFF_FFFE), // fiq: b .
+    (0x0020, 0x0300_0040), // reset target
+    (0x0040, 0xE59F_2008), // ldr r2, [pc, #8]   ; =0x0000_2000
+    (0x0044, 0xE582_0000), // str r0, [r2]       ; clear the overlay
+    (0x0048, 0xE59F_F004), // ldr pc, [pc, #4]   ; =0x0000_1000
+    (0x0050, 0x0000_2000),
+    (0x0054, 0x0000_1000),
+];
+
+// Reads and moves the raster and rewrites displayed RAM several times a line.
+const DRAM_RASTER_LOOP: [u32; 24] = [
+    0xE59F_1048, // ldr r1, [pc, #72]     ; CLIO
+    0xE59F_2048, // ldr r2, [pc, #72]     ; framebuffer
+    0xE59F_3048, // ldr r3, [pc, #72]     ; first palette command of the VDL
+    0xE59F_4048, // ldr r4, [pc, #72]     ; its value
+    0xE3A0_5000, // mov r5, #0
+    0xE591_6030, // loop: ldr r6, [r1, #0x30] ; HCNT
+    0xE582_6010, // str r6, [r2, #16]     ; displayed pixels
+    0xE591_7034, // ldr r7, [r1, #0x34]   ; VCNT
+    0xE582_7014, // str r7, [r2, #20]
+    0xE224_40FF, // eor r4, r4, #0xff
+    0xE583_4000, // str r4, [r3]          ; palette entry
+    0xE285_5007, // add r5, r5, #7
+    0xE205_503F, // and r5, r5, #0x3f
+    0xE581_5080, // str r5, [r1, #0x80]   ; HDELAY
+    0xE286_6018, // add r6, r6, #24
+    0xE581_6030, // str r6, [r1, #0x30]   ; HCNT, moves the raster
+    0xEAFF_FFF3, // b loop
+    0xE1A0_0000, // nop
+    0xE1A0_0000, // nop
+    0xE1A0_0000, // nop
+    0x0340_0000,
+    0x0020_0000,
+    0x0021_0010,
+    0x0160_6000,
+];
+
+/// Word index of the HCNT write in [`DRAM_RASTER_LOOP`].
+const RASTER_LOOP_HCNT_WRITE: usize = 15;
+
+fn boot_raster_loop(move_raster: bool) -> System<Tdo> {
+    let mut sys = boot_synthetic(TdoProfile::Fz1Usa, ROM_ENTER_DRAM);
+    install_rich_vdl_fixture(&mut sys, false);
+    // Transfer VDL #1 again on every line, so palette writes keep mattering.
+    write_vram_word(
+        &mut sys,
+        0x0001_0000,
+        VdlDmaControl::BITMAP
+            | VdlDmaControl::LOAD_CURRENT
+            | VdlDmaControl::LOAD_PREVIOUS
+            | (5 << 9)
+            | 1,
+    );
+    write_vram_word(&mut sys, 0x0001_000C, 0x0021_0000);
+    let mut program = DRAM_RASTER_LOOP;
+    if !move_raster {
+        program[RASTER_LOOP_HCNT_WRITE] = 0xE1A0_0000;
+    }
+    for (i, word) in program.iter().enumerate() {
+        assert!(tamper(&mut sys, |m| m
+            .bus
+            .dram
+            .write(0x1000 + i * 4, &word.to_be_bytes())));
+    }
+    sys
+}
+
+/// Asserts equal scalars and RAM, except the ARM60's `request_edge`. A granted
+/// cycle keeps the edge of its last posted request there, which nothing reads
+/// again and which differs between Play and observed runs at a cut inside
+/// the cycle (#2167).
+fn assert_same_machine(play: &mut System<Tdo>, observed: &mut System<Tdo>, context: &str) {
+    let [play, observed] = [play, observed].map(|sys| {
+        tamper(sys, |m| {
+            let ram = (m.bus.dram.bytes().to_vec(), m.bus.vram.bytes().to_vec());
+            (m.scalars(), ram)
+        })
+    });
+    // The field is private to the CPU, so compare its other fields as text.
+    let [play_arm, observed_arm] = [&play, &observed].map(|(scalars, _)| {
+        let text = format!("{:#?}", scalars.arm);
+        let edges = text.matches("request_edge:").count();
+        assert_eq!(edges, 1, "only one field may be left out");
+        let kept = text.lines().filter(|line| !line.contains("request_edge:"));
+        kept.map(String::from).collect::<Vec<_>>()
+    });
+    assert_eq!(play_arm, observed_arm, "{context}: ARM60");
+    let mut scalars = observed.0;
+    scalars.arm = play.0.arm;
+    assert!(play.0 == scalars, "{context}: device state differs");
+    assert!(play.1 == observed.1, "{context}: RAM differs");
+}
+
+#[test]
+fn mid_line_palette_and_clio_writes_match_observed_at_every_cut() {
+    for move_raster in [false, true] {
+        let mut play = boot_raster_loop(move_raster);
+        let mut observed = boot_raster_loop(move_raster);
+        let timebase = play.tdo_timebase();
+        let line = u64::from(timebase.line());
+        let dot = u64::from(timebase.dot());
+        let mut play_log = DotLog::default();
+        let mut obs_log = DotLog::default();
+        let mut play_slot = play.slot();
+        let mut obs_slot = observed.slot();
+        let mut inspect = Inspect::trace(DmaTrace::default(), TableKind::Exact);
+        // Public cuts fall at a different place in each line. The first
+        // is long, to pass the start of the first active line.
+        let mut edge = 25 * line;
+        for cut in 0..40 {
+            edge += line + 37 * dot + cut % 3;
+            let target = Time::tdo(edge);
+            assert_eq!(
+                play.run_tdo_until_video(target, &mut play_slot, &mut play_log),
+                RunOutcome::Reached(target)
+            );
+            assert_eq!(
+                observed.run_tdo_observed_with_video(
+                    &mut inspect,
+                    target,
+                    &mut obs_slot,
+                    &mut obs_log
+                ),
+                RunOutcome::Reached(target)
+            );
+            let context = format!("move_raster {move_raster}, cut {cut}");
+            assert_same_machine(&mut play, &mut observed, &context);
+            assert!(
+                play_log.0 == obs_log.0,
+                "move_raster {move_raster}, cut {cut}: dots differ"
+            );
+        }
+        let mut colors: Vec<_> = play_log.0.iter().map(|&(_, _, code)| code).collect();
+        colors.sort_unstable_by_key(|code| code.0);
+        colors.dedup();
+        assert!(colors.len() > 4, "the fixture must display changing pixels");
+        assert!(play.tdo_clio().raster_retime() > 0 || !move_raster);
     }
 }

@@ -6,7 +6,10 @@ use core::mem::size_of;
 
 use top_host_api::{FrameRef, PixelFormat, Ratio, StateError, Time};
 
-use crate::rewind::{KEY_INTERVAL, Payload, RewindCapture, RewindResult};
+use crate::{
+    picture_codec,
+    rewind::{self, KEY_INTERVAL, Payload, RewindCapture, RewindResult},
+};
 
 /// An owned software frame associated with a hosted rewind cut.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -40,21 +43,84 @@ impl HostedRewindPicture {
     }
 }
 
+/// A picture whose pixels the worker has packed.
+pub(crate) struct PackedPicture {
+    /// The picture without its pixels.
+    shape: HostedRewindPicture,
+    len: usize,
+    bytes: Box<[u8]>,
+}
+
+impl PackedPicture {
+    /// `None` when packing saves no space.
+    pub(crate) fn new(picture: &HostedRewindPicture) -> Option<Self> {
+        let bytes = if picture.format == PixelFormat::Xrgb8888 {
+            picture_codec::pack(&picture.pixels)
+        } else {
+            rewind::pack(&picture.pixels)
+        }?;
+        let packed = Self {
+            shape: HostedRewindPicture {
+                pixels: Box::default(),
+                ..*picture
+            },
+            len: picture.pixels.len(),
+            bytes,
+        };
+        (packed.retained_bytes() < picture.retained_bytes()).then_some(packed)
+    }
+
+    fn unpack(&self) -> Result<HostedRewindPicture, StateError> {
+        let pixels = if self.shape.format == PixelFormat::Xrgb8888 {
+            picture_codec::unpack(&self.bytes, self.len)
+        } else {
+            rewind::unpack(&self.bytes, self.len)
+        }?;
+        Ok(HostedRewindPicture {
+            pixels: pixels.into_boxed_slice(),
+            ..self.shape
+        })
+    }
+
+    fn retained_bytes(&self) -> usize {
+        size_of::<Self>() + self.bytes.len()
+    }
+}
+
+enum Picture {
+    /// Shared with the worker until it has packed the picture.
+    Raw(Arc<HostedRewindPicture>),
+    Packed(Box<PackedPicture>),
+}
+
+impl Picture {
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Raw(picture) => picture.retained_bytes(),
+            Self::Packed(picture) => picture.retained_bytes(),
+        }
+    }
+
+    fn unpack(&self) -> Result<HostedRewindPicture, StateError> {
+        match self {
+            Self::Raw(picture) => Ok(HostedRewindPicture::clone(picture)),
+            Self::Packed(picture) => picture.unpack(),
+        }
+    }
+}
+
 struct Entry {
     cut: Time,
     distance: usize,
     payload: Payload,
-    picture: Option<Box<HostedRewindPicture>>,
+    picture: Option<Picture>,
 }
 
 impl Entry {
     fn retained_bytes(&self) -> usize {
         size_of::<Self>()
             + self.payload.len()
-            + self
-                .picture
-                .as_deref()
-                .map_or(0, HostedRewindPicture::retained_bytes)
+            + self.picture.as_ref().map_or(0, Picture::retained_bytes)
     }
 }
 
@@ -180,33 +246,49 @@ impl HostedRewindRing {
         let raw = Arc::new(raw);
         // choose_payload has already made room for this entry.
         self.bytes += overhead + raw.len();
+        let picture = picture.map(Arc::new);
         self.entries.push_back(Entry {
             cut,
             distance,
             payload: Payload::Raw(Arc::clone(&raw)),
-            picture: picture.map(Box::new),
+            picture: picture.clone().map(Picture::Raw),
         });
         self.trim_length();
         self.key_next = false;
-        Some(RewindCapture::for_cut(Arc::clone(&self.branch), cut, raw))
+        Some(RewindCapture::for_cut(
+            Arc::clone(&self.branch),
+            cut,
+            raw,
+            picture,
+        ))
     }
 
-    /// Replace a retained raw payload with its compressed worker result.
+    /// Replace a retained raw payload and picture with the worker's packed
+    /// ones. Returns whether either was replaced.
     pub fn accept(&mut self, result: RewindResult) -> bool {
-        let Some((cut, packed)) = result.into_parts_for(&self.branch) else {
+        let Some((cut, payload, picture)) = result.into_parts_for(&self.branch) else {
             return false;
         };
         let Some(entry) = self.entries.iter_mut().rev().find(|entry| entry.cut == cut) else {
             return false;
         };
-        let Payload::Raw(raw) = &entry.payload else {
-            return false;
-        };
-        self.bytes = self
-            .bytes
-            .saturating_sub(raw.len().saturating_sub(packed.len()));
-        entry.payload = Payload::Packed(packed, raw.len());
-        true
+        let before = entry.retained_bytes();
+        let mut replaced = false;
+        if let Some(packed) = payload
+            && let Payload::Raw(raw) = &entry.payload
+        {
+            entry.payload = Payload::Packed(packed, raw.len());
+            replaced = true;
+        }
+        if let Some(packed) = picture
+            && let Some(Picture::Raw(_)) = &entry.picture
+        {
+            entry.picture = Some(Picture::Packed(Box::new(packed)));
+            replaced = true;
+        }
+        let saved = before.saturating_sub(entry.retained_bytes());
+        self.bytes = self.bytes.saturating_sub(saved);
+        replaced
     }
 
     /// Restore an older cut and discard newer history. One field restores
@@ -216,7 +298,7 @@ impl HostedRewindRing {
     ///
     /// # Errors
     /// Returns [`StateError::Invalid`] for zero fields, unavailable history,
-    /// or a malformed payload. History is preserved on error.
+    /// or a malformed payload or picture. History is preserved on error.
     pub fn rewind(
         &mut self,
         cut: Time,
@@ -233,18 +315,13 @@ impl HostedRewindRing {
             .saturating_sub(fields);
         let image = self.restore(target)?;
         let entry = &self.entries[target];
-        let restored = (entry.cut, image, entry.picture.as_deref().cloned());
+        let picture = entry.picture.as_ref().map(Picture::unpack).transpose()?;
+        let restored = (entry.cut, image, picture);
         for entry in self.entries.drain(target.saturating_add(1)..) {
             self.bytes = self.bytes.saturating_sub(entry.retained_bytes());
         }
         self.fork();
         Ok(restored)
-    }
-
-    /// Picture stored at the newest retained cut, if that cut has one.
-    #[must_use]
-    pub fn latest_picture(&self) -> Option<&HostedRewindPicture> {
-        self.entries.back()?.picture.as_deref()
     }
 
     fn fork(&mut self) {
@@ -457,14 +534,13 @@ mod tests {
         assert_eq!(ring.entries[2].distance, 2);
         assert_eq!(ring.available(third), 2);
         assert_eq!(ring.available(Time::nes(4)), 3);
-        assert_eq!(ring.latest_picture(), None);
+        assert!(ring.entries[2].picture.is_none());
         let (cut, bytes, restored) = ring.rewind(third, 1).unwrap();
         assert_eq!(cut, second);
         assert_eq!(bytes.as_slice(), expected.as_slice());
         assert_eq!(restored.as_ref(), Some(&picture));
-        let frame = ring.latest_picture().unwrap().as_frame();
         assert_eq!(
-            frame,
+            restored.unwrap().as_frame(),
             FrameRef {
                 width: 2,
                 height: 1,
@@ -782,5 +858,103 @@ mod tests {
         assert_eq!(ring.rewind(Time::nes(2), 1), Err(StateError::Invalid));
         assert_eq!(ring.usage(), before);
         assert_eq!(ring.available(Time::nes(2)), 2);
+    }
+
+    /// A drawn picture: flat areas and a slow gradient. `pitch` leaves room
+    /// for bytes that are not part of the picture.
+    fn drawn(format: PixelFormat, seed: u8) -> HostedRewindPicture {
+        let pixels = (0..64_u8)
+            .flat_map(|y| (0..68_u8).map(move |x| if x < 40 { [seed; 4] } else { [x, y, seed, 0] }))
+            .flatten();
+        HostedRewindPicture {
+            width: 64,
+            height: 64,
+            pitch: 68 * 4,
+            format,
+            aspect: picture().aspect,
+            pixels: pixels.collect(),
+        }
+    }
+
+    #[test]
+    fn packs_pictures_and_restores_them_byte_for_byte() {
+        for format in [
+            PixelFormat::Xrgb8888,
+            PixelFormat::Rgb1555,
+            PixelFormat::Rgb565,
+        ] {
+            let mut ring = HostedRewindRing::new(1 << 20, 10);
+            for edge in 1..=4 {
+                let picture = drawn(format, u8::try_from(edge).unwrap());
+                let job = ring
+                    .capture(Time::nes(edge), &[0; 256], Some(picture))
+                    .unwrap();
+                let before = ring.usage().1;
+                assert!(ring.accept(job.compress().unwrap()));
+                let retained: usize = ring.entries.iter().map(Entry::retained_bytes).sum();
+                assert_eq!(ring.usage().1, retained);
+                assert!(retained < before);
+            }
+            for edge in (1..4).rev() {
+                let (cut, state, picture) = ring.rewind(Time::nes(edge + 1), 1).unwrap();
+                assert_eq!((cut, state.as_slice()), (Time::nes(edge), &[0; 256][..]));
+                assert_eq!(
+                    picture,
+                    Some(drawn(format, u8::try_from(edge).unwrap())),
+                    "{format:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn packs_the_picture_of_a_state_that_does_not_shrink() {
+        let mut ring = HostedRewindRing::new(1 << 20, 10);
+        let state = core::array::from_fn::<_, 256, _>(|i| u8::try_from(i).unwrap());
+        let picture = drawn(PixelFormat::Xrgb8888, 1);
+        let job = ring.capture(Time::nes(1), &state, Some(picture)).unwrap();
+        assert!(ring.accept(job.compress().unwrap()));
+        assert!(matches!(ring.entries[0].payload, Payload::Raw(_)));
+        assert!(matches!(ring.entries[0].picture, Some(Picture::Packed(_))));
+        // Nothing to gain from either part.
+        let job = ring.capture(Time::nes(2), &[1], Some(self::picture()));
+        assert!(job.unwrap().compress().is_none());
+    }
+
+    #[test]
+    fn packed_pictures_make_the_history_longer() {
+        let limit = 10 * drawn(PixelFormat::Xrgb8888, 0).retained_bytes();
+        let history = |pack: bool| {
+            let mut ring = HostedRewindRing::new(limit, 1000);
+            for edge in 0..200 {
+                let picture = drawn(PixelFormat::Xrgb8888, u8::try_from(edge).unwrap());
+                let job = ring.capture(Time::nes(edge), &[0; 256], Some(picture));
+                if pack {
+                    assert!(ring.accept(job.unwrap().compress().unwrap()));
+                }
+                assert!(ring.usage().1 <= limit);
+            }
+            ring.usage().0
+        };
+        assert!(history(true) >= 3 * history(false));
+    }
+
+    #[test]
+    fn a_damaged_picture_leaves_the_history_alone() {
+        let mut ring = HostedRewindRing::new(1 << 20, 10);
+        let picture = drawn(PixelFormat::Xrgb8888, 1);
+        let job = ring
+            .capture(Time::nes(1), &[0; 256], Some(picture))
+            .unwrap();
+        assert!(ring.accept(job.compress().unwrap()));
+        assert!(ring.capture(Time::nes(2), &[0; 256], None).is_some());
+        let Some(Picture::Packed(packed)) = &mut ring.entries[0].picture else {
+            panic!("the picture is packed");
+        };
+        packed.len += 4;
+        let before = ring.usage();
+        assert_eq!(ring.rewind(Time::nes(2), 1), Err(StateError::Invalid));
+        assert_eq!(ring.usage(), before);
+        assert_eq!(ring.available(Time::nes(2)), 1);
     }
 }
