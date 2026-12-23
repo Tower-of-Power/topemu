@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish, ProbeEvent, SampleAt,
-    Timing,
+    Timing, observe::RegisterSample,
 };
 use top_state::Pod;
 use top_time::Time;
@@ -862,6 +862,15 @@ pub(in crate::jag) struct Port<'a, D> {
 
 impl<D: Capture> Bus for Port<'_, D> {
     const OBSERVED: bool = D::ENABLED;
+    const RULE_REGISTERS: bool = D::ENABLED;
+
+    fn wants_pc_registers(&self, _: u8, pc: u32) -> bool {
+        self.debug.wants_registers(pc & 0x00ff_ffff)
+    }
+
+    fn pc_registers(&mut self, sample: RegisterSample) {
+        self.debug.registers(sample);
+    }
 
     fn fold_start(&self) -> bool {
         true
@@ -1009,6 +1018,15 @@ impl<'a, D> ReadyPort<'a, D> {
 impl<D: Capture> Bus for ReadyPort<'_, D> {
     const OBSERVED: bool = true;
     const ACCESS_PROBES: bool = D::ENABLED;
+    const RULE_REGISTERS: bool = D::ENABLED;
+
+    fn wants_pc_registers(&self, master: u8, pc: u32) -> bool {
+        self.port.wants_pc_registers(master, pc)
+    }
+
+    fn pc_registers(&mut self, sample: RegisterSample) {
+        self.port.pc_registers(sample);
+    }
 
     fn fold_start(&self) -> bool {
         self.port.fold_start()

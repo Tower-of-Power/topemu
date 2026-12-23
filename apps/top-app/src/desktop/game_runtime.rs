@@ -69,6 +69,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         let started = (self.performance.is_some() || self.recording.is_some()).then(Instant::now);
         let (new_picture, ticket) = self.presenter.take(&mut game.core.frames);
+        if (self.recording.is_some() || game.core.diagnostic_log.is_some())
+            && let Some(input) = &mut self.presenter.field_input
+            && input.taken.is_none()
+        {
+            input.taken = Some(self.clock.now());
+        }
         if new_picture {
             drop(game.load_wait.take());
             if game.core.diagnostic_log.is_some()

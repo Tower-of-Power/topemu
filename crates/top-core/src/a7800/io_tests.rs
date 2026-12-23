@@ -533,6 +533,7 @@ fn cold_eeprom_image_is_checked_and_bound_to_the_state_identity() {
             super::SaveMedia {
                 hsc: super::HscMedia::default(),
                 eeprom,
+                bupchip: None,
             },
         )
     };
