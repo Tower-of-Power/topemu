@@ -393,8 +393,11 @@
 //! sources above and must not implement this component.
 use alloc::boxed::Box;
 
+use sha2::{Digest, Sha256};
 use top_disc::CdMedia;
 use top_laseractive::LdSide;
+
+use crate::profile::{PceBase, PceMapper, PceProfile, PceRegion, PceRevision};
 
 /// I/O-page offset of `I[$00]`; `I[n]` is at this plus `n`.
 pub const LD_INPUT_OFFSET: u16 = 0x1920;
@@ -414,6 +417,58 @@ pub const COMPOSITE_VCE_SAMPLE: usize = 26;
 /// Composite line minus the line counted from vertical sync, modulo the height.
 pub const COMPOSITE_LINE_OFFSET: usize = 3;
 
+/// Market of a NEC PAC. PACs exist for the US and Japan only, so other
+/// regions have no value here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum NecPacRegion {
+    Japan = 0,
+    Usa = 1,
+}
+
+/// One boot ROM row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NecPac {
+    pub name: &'static str,
+    pub region: NecPacRegion,
+    pub crc32: u32,
+    pub sha256: [u8; 32],
+}
+
+/// Known NEC PAC boot ROMs, in the preference order of quirk 25.
+pub const NEC_PACS: [NecPac; 3] = [
+    NecPac {
+        name: "PAC-N10",
+        region: NecPacRegion::Usa,
+        crc32: 0x0122_3dd5,
+        sha256: [
+            0x0e, 0x87, 0xa3, 0x38, 0x5a, 0x27, 0xb3, 0xa4, 0xca, 0xc5, 0x19, 0x34, 0x81, 0x9b,
+            0x7e, 0xef, 0xa5, 0xb3, 0xd6, 0x90, 0x76, 0x8d, 0x24, 0x95, 0x63, 0x38, 0x38, 0x48,
+            0x8c, 0xd0, 0xe2, 0xe4,
+        ],
+    },
+    NecPac {
+        name: "PAC-N1",
+        region: NecPacRegion::Japan,
+        crc32: 0xa8cb_694c,
+        sha256: [
+            0x45, 0x93, 0x25, 0x69, 0x0a, 0x45, 0x8b, 0xae, 0xbd, 0x77, 0x49, 0x5c, 0x91, 0xe3,
+            0x7c, 0x4d, 0xdd, 0xfd, 0xd5, 0x42, 0xba, 0x13, 0xa8, 0x21, 0xce, 0x95, 0x4e, 0x5b,
+            0xb2, 0x45, 0x62, 0x7f,
+        ],
+    },
+    NecPac {
+        name: "PCE-LP1",
+        region: NecPacRegion::Japan,
+        crc32: 0x7611_6a02,
+        sha256: [
+            0x3f, 0x43, 0xb3, 0xb5, 0x77, 0x11, 0x7d, 0x84, 0x00, 0x2e, 0x99, 0xcb, 0x0b, 0xae,
+            0xb9, 0x7b, 0x0d, 0x65, 0xb1, 0xd7, 0x0b, 0x4a, 0xda, 0xdc, 0x68, 0x81, 0x71, 0x85,
+            0xc6, 0xa6, 0x87, 0xf0,
+        ],
+    },
+];
+
 mod player;
 
 pub use player::{PATH, Pac, PacState, TAG, VERSION};
@@ -430,4 +485,36 @@ pub struct LdBoot<'a> {
     pub media: LdBootMedia,
     /// Optional CPU-order linear `HuCard` in the physical slot.
     pub hucard: Option<&'a [u8]>,
+}
+
+/// Identify a headerless NEC PAC boot image by content.
+#[must_use]
+pub fn identify_nec_pac(rom: &[u8]) -> Option<NecPac> {
+    if rom.len() != NEC_PAC_BIOS_LEN {
+        return None;
+    }
+    let sha: [u8; 32] = Sha256::digest(rom).into();
+    NEC_PACS.into_iter().find(|row| row.sha256 == sha)
+}
+
+/// Console wiring selected by the fitted NEC PAC. Every PAC that is not the US
+/// one selects the Japanese console.
+#[must_use]
+pub fn nec_pac_profile(region: NecPacRegion) -> PceProfile {
+    let (base, region, revision) = if region == NecPacRegion::Usa {
+        (
+            PceBase::TurboGrafx16,
+            PceRegion::UnitedStates,
+            PceRevision::Huc6280A,
+        )
+    } else {
+        (PceBase::PcEngine, PceRegion::Japan, PceRevision::Huc6280)
+    };
+    PceProfile {
+        base,
+        region,
+        revision,
+        mapper: PceMapper::LinearFlat512,
+        ..PceProfile::default()
+    }
 }

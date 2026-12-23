@@ -73,7 +73,7 @@ pub use pce_cd::PreparedPceCd;
 pub use pcfx::{PcfxLaunch, PcfxRuntimeSession};
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
 pub use tdo::{TdoLaunch, TdoRuntimeSession};
-pub use top_core::pce::ld::{NEC_PAC_BIOS_LEN, NEC_PACS, NecPac, identify_nec_pac};
+pub use top_core::pce::ld::{NEC_PAC_BIOS_LEN, NEC_PACS, NecPac, NecPacRegion, identify_nec_pac};
 pub use top_core::pce::{
     PceAccessories, PceBase, PceController, PceDevice, PceError, PceProfile, PceRegion,
     cd::{CdBoard, CdUnit, FirmwareRole, GamesExpressHardwareError},
