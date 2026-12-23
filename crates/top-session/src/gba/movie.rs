@@ -5,7 +5,8 @@ use alloc::{boxed::Box, vec::Vec};
 
 use top_cheats::gba::{Operation, Program};
 use top_core::gba::{
-    GBA_MAX_CHEATS, GbaCut, GbaInput, GbaInputEvent, InputError, SeatId, cart::RtcSeed,
+    GBA_MAX_CHEATS, GbaCheatExt, GbaCut, GbaExt, GbaInput, GbaInputEvent, InputError, SeatId,
+    cart::RtcSeed,
 };
 
 use super::{

@@ -18,6 +18,7 @@ use top_core::{
     tdo::{
         Tdo,
         debug::{ArmMemory, Debugger, Error, SwiTrace},
+        prelude::*,
     },
 };
 use top_host_api::{
