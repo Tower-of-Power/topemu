@@ -11,8 +11,8 @@ use top_host_api::{
     StateToken, Time, cheat_entry, entry_list_with, wire::Entry,
 };
 use top_session::{
-    A2600Session, DebugSession, GgPairSession, GgSeat, GuardError, MediumIdentity, PauseHandle,
-    WriteAck, guarded_load,
+    A2600Session, DebugSession, Directory, GgPairSession, GgSeat, GuardError, MediumIdentity,
+    PauseHandle, WriteAck, guarded_load, inspect_slot,
 };
 use top_workbench::{Console, DigestScheme, DurableImage, Medium, ReplayLaw};
 
@@ -858,6 +858,31 @@ impl RuntimeSession for top_session::SnesSession {
             self.acknowledge_save(id, ack);
         }
     }
+}
+
+/// The user state of a session at a field boundary.
+pub(crate) fn checkpoint(session: &mut dyn RuntimeSession) -> Result<Vec<u8>, StateError> {
+    // A user save holds a picture. A machine that has run no field since
+    // power-on or since a load has none.
+    if session.slot_ready() {
+        session.save_user("")
+    } else {
+        save_file(session.core())
+    }
+}
+
+/// Load what [`checkpoint`] gave.
+pub(crate) fn restore(session: &mut dyn RuntimeSession, image: &[u8]) -> Result<(), GuardError> {
+    let result = session.load_user(image);
+    // Some sessions want the label and picture that `checkpoint` had to leave
+    // out. A refused load has changed nothing.
+    if matches!(result, Err(GuardError::Load(StateError::Invalid)))
+        && inspect_slot(image, &mut Directory::new(128)).is_err()
+    {
+        let source = StateSource::Bytes(image);
+        return guarded_load(session.core(), StateContext::File, source);
+    }
+    result
 }
 
 /// The core's File state, without the label and picture of a user save.
