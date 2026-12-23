@@ -72,6 +72,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         48 => (3, (32, 8, 512), (1, 512, true)),
         64 => (1, (32, 8, 2048), (1, 256, true)),
         65 | 80 | 207 => (1, (32, 8, 512), (1, 256, true)),
+        552 => (1, (32, 8, 512), (1, 256, true)),
         68 => (3, (32, 16, 256), (2, 512, false)),
         70 | 152 => (1, (32, 16, 128), (8, 128, true)),
         75 => (1, (32, 8, 2048), (4, 128, false)),
@@ -135,6 +136,7 @@ pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool
             _
         ) | (32, 0)
             | (210, 2)
+            | (552, _)
     )
 }
 
@@ -145,6 +147,7 @@ pub(in crate::nes) const fn memory_aperture(
 ) -> Option<(u16, u16, usize)> {
     let capacity = match (mapper, submapper) {
         (80 | 207, _) => return Some((0x7f00, 0x0100, 128)),
+        (552, _) => return Some((0x6000, 0x1400, 5 * KIB)),
         (16, 0 | 5) => 256,
         (159, _) => 128,
         (210, 1) => 2 * KIB,
@@ -167,6 +170,7 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (159, _) => ram == 0 && nvram == 128,
         (153, _) => capacity == 8 * KIB,
         (80 | 207, _) => matches!(capacity, 0 | 128),
+        (552, _) => capacity == 5 * KIB,
         (210, 1) => matches!(capacity, 0 | 2048),
         _ => capacity <= memory_aperture(mapper, submapper).map_or(0, |(_, _, cap)| cap),
     };

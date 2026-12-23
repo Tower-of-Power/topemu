@@ -1024,6 +1024,7 @@ fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirrori
         (152, _, _) => Mirroring::OneScreenLow,
         (154, _, _) => Mirroring::OneScreenLow,
         (210, 2, _) => Mirroring::OneScreenLow,
+        (552, _, _) => Mirroring::Horizontal,
         (_, _, Nametables::Fixed(mirroring)) => mirroring,
         (_, _, Nametables::MapperControlled) => Mirroring::Vertical,
     }
@@ -1559,6 +1560,7 @@ fn tier2_legacy_memory(
         (159, _) => (0, 128),
         (16, 5) if legacy => (0, usize::from(battery) * 256),
         (80 | 207, _) if legacy => split_memory(128, battery),
+        (552, _) => split_memory(5 * KIB, battery),
         (153, _) if legacy => (0, 8 * KIB),
         (210, 1) if legacy => split_memory(2 * KIB, battery),
         (118, _) if input.container == NesContainer::Ines1 => split_memory(8 * KIB, battery),
@@ -1571,6 +1573,9 @@ fn tier2_legacy_memory(
     if input.container == NesContainer::Ines1 && matches!(mapper, 16 | 80 | 153 | 159 | 207 | 210) {
         hints.prg_ram_bytes = None;
         hints.prg_nvram_bytes = None;
+    }
+    if mapper == 552 {
+        x1_017_memory_hints(&mut hints);
     }
     if (mapper, submapper) == (16, 0) && hints.prg_nvram_bytes == Some(0) {
         hints.prg_nvram_bytes = None;
@@ -1585,6 +1590,20 @@ fn tier2_legacy_memory(
         inputs.pick(|f| f.prg_ram_bytes, inferred_ram(ram), inputs.source),
         inputs.pick(|f| f.prg_nvram_bytes, inferred_ram(nvram), inputs.source),
     ))
+}
+
+/// Headers cannot state the 5 KiB inside the Taito X1-017. Read 8 KiB as that
+/// chip, and no memory at all as "not stated".
+fn x1_017_memory_hints(hints: &mut HardwareFields) {
+    let fields = [&mut hints.prg_ram_bytes, &mut hints.prg_nvram_bytes];
+    let stated = fields.iter().any(|bytes| bytes.unwrap_or(0) != 0);
+    for bytes in fields {
+        *bytes = match *bytes {
+            Some(size) if size == 8 * KIB => Some(5 * KIB),
+            other if stated => other,
+            _ => None,
+        };
+    }
 }
 
 const fn split_memory(size: usize, battery: bool) -> (usize, usize) {

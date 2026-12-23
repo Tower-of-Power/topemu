@@ -422,6 +422,7 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (78, _) => "Jaleco JF-16",
         (79, _) => "AVE NINA-03/06",
         (80, _) => "Taito X1-005",
+        (552, _) => "Taito X1-017",
         (87, _) => "Jaleco JF-05/10",
         (88, _) => "Namco 3433/3443",
         (93, _) => "Sunsoft-2",
