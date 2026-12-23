@@ -13,6 +13,7 @@ mod library;
 mod load_error;
 mod load_trace;
 mod mcp;
+mod pack;
 mod pairing;
 mod presenter;
 mod shading;
@@ -41,7 +42,8 @@ topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan]\n       \
 topemu --headless-cd ROM CUE|- BIOS [FIELDS]\n       \
 topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04]\n       \
 topemu --headless ROM --device m92 [--cue PATH] [--fields N]\n       \
-topemu --headless XBAND --xband-game GAME [--fields N] [--no-offline-modem] [--keyboard]";
+topemu --headless XBAND --xband-game GAME [--fields N] [--no-offline-modem] [--keyboard]\n       \
+topemu pack check FOLDER|ZIP";
 
 const USAGE_INLINE: &str = "usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--gdb-write] [--living-room] [--core PATH], \
 topemu --mcp [--config PATH] [--bios-dir DIR], \
@@ -52,7 +54,8 @@ topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan], \
 topemu --headless-cd ROM CUE|- BIOS [FIELDS], \
 topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04], \
 topemu --headless ROM --device m92 [--cue PATH] [--fields N], \
-or topemu --headless XBAND --xband-game GAME [--fields N] [--no-offline-modem] [--keyboard]";
+topemu --headless XBAND --xband-game GAME [--fields N] [--no-offline-modem] [--keyboard], \
+or topemu pack check FOLDER|ZIP";
 
 const DEFAULT_HEADLESS_LIBRETRO_FIELDS: u32 = 60;
 
@@ -440,6 +443,7 @@ fn run_other_mode(args: &[OsString]) -> io::Result<()> {
         [mode, script, options @ ..] if mode == "--mcp-script" => {
             mcp::run_script(Path::new(script), options)
         }
+        [command, action, rest @ ..] if command == "pack" && action == "check" => pack::check(rest),
         _ => desktop::run(parse_desktop_args(args)?),
     }
 }
@@ -619,7 +623,12 @@ fn game_mix_inherits_global_and_overrides_only_its_entries() {
 fn svp_irom(path: &Path) -> io::Result<Vec<u8>> {
     top_runtime::firmware::Slot::Svp
         .read(path)
-        .map_err(|_| io::Error::other(load_error::SvpIromFile(path.to_owned())))
+        .map_err(|cause| {
+            io::Error::other(load_error::SvpIromFile {
+                path: path.to_owned(),
+                cause,
+            })
+        })
 }
 
 fn native(

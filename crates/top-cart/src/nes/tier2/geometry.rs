@@ -73,6 +73,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         64 => (1, (32, 8, 2048), (1, 256, true)),
         65 | 80 | 207 => (1, (32, 8, 512), (1, 256, true)),
         68 => (3, (32, 16, 256), (2, 512, false)),
+        67 => (1, (32, 16, 256), (2, 128, true)),
         70 | 152 => (1, (32, 16, 128), (8, 128, true)),
         75 => (1, (32, 8, 2048), (4, 128, false)),
         73 => (1, (32, 16, 128), (8, 0, false)),
@@ -85,6 +86,9 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         113 => (1, (32, 32, 256), (8, 128, true)),
         87 => (1, (16, 16, 32), (8, 32, true)),
         140 => (1, (32, 32, 128), (8, 128, true)),
+        72 => (1, (32, 16, 128), (8, 128, true)),
+        86 => (1, (32, 32, 128), (8, 64, true)),
+        92 => (1, (32, 16, 256), (8, 128, true)),
         88 | 154 => (1, (32, 8, 128), (1, 128, true)),
         93 => (1, (32, 16, 128), (8, 0, false)),
         94 => (7, (32, 16, 128), (8, 0, false)),
@@ -109,7 +113,9 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
 pub(in crate::nes) const fn always_conflicts(mapper: u16) -> bool {
     match mapper {
         70 | 152 => true,
+        72 => true,
         78 => true,
+        92 => true,
         93 => true,
         148 => true,
         13 => true,
@@ -130,6 +136,7 @@ pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool
                 | 64
                 | 65
                 | 68
+                | 67
                 | 75
                 | 78
                 | 80

@@ -1180,8 +1180,10 @@ mod bandai;
 mod discrete;
 pub(super) mod geometry;
 mod irq;
+mod jaleco;
 mod licensed;
 mod namco;
+mod sunsoft3;
 mod vrc3;
 
 use irq::Irq;
@@ -1280,6 +1282,10 @@ impl Registers {
             && self.nametables == [0; 2]
             && self.rom_timer == 0
     }
+    /// The Jaleco `JF-17` latches: two banks and the four `74161` outputs in `mode`.
+    fn strobed_latches(self, prg: u8) -> bool {
+        self.mode <= 15 && Self { mode: 0, ..self }.only_latches(prg, [15, 0])
+    }
     fn valid(self, mapper: u16, submapper: u8) -> bool {
         let bank = self.prg[0];
         let simple = self.rom_timer == 0 && self.nametables == [0; 2];
@@ -1317,6 +1323,7 @@ impl Registers {
                     && (self.rom_timer == 0
                         || (submapper == 1 && self.rom_timer <= licensed::LICENSING_TICKS))
             }
+            67 => self.valid_sunsoft3(),
             70 | 78 | 113 | 152 => simple && bank <= 7 && self.chr[0] <= 15,
             75 => simple && self.chr[..2].iter().all(|&bank| bank <= 31),
             73 => {
@@ -1361,6 +1368,9 @@ impl Registers {
             93 => simple && bank <= 7 && self.chr[0] == 0 && self.ram_control <= 1,
             94 => simple && bank <= 7 && self.chr[0] == 0,
             140 => simple && bank <= 3 && self.chr[0] <= 15,
+            72 => self.strobed_latches(7),
+            86 => self.only_latches(3, [7, 0]),
+            92 => self.strobed_latches(15),
             184 => simple && bank == 0 && self.chr[0] <= 7 && (4..=7).contains(&self.chr[1]),
             210 => {
                 simple
@@ -1679,6 +1689,7 @@ impl Tier2Board {
             16 | 33 | 48 | 68 | 70 | 78 | 88 | 93 | 94 | 152 | 153 | 154 | 159 | 232 => {
                 [false, false, true, true]
             }
+            67 => [false, false, true, true],
             28 => {
                 if regs.ram_control != 0 {
                     [true, true, true, true]
@@ -1699,6 +1710,9 @@ impl Tier2Board {
             }
             73 => [false, false, true, true],
             79 | 113 | 140 | 148 => [false, false, false, false],
+            72 => [false, false, true, true],
+            86 => [false, false, false, false],
+            92 => [true, true, false, false],
             13 => [true, true, true, true],
             89 => [false, false, true, true],
             97 => [true, true, false, false],
@@ -1801,6 +1815,7 @@ impl Tier2Board {
             80 | 207 => paired_chr_bank(regs.chr, slot),
             64 => self.rambo_chr_bank(slot),
             68 => usize::from(regs.chr[slot / 2]) * 2 + slot % 2,
+            67 => usize::from(regs.chr[slot / 2]) * 2 + slot % 2,
             75 | 184 => usize::from(regs.chr[slot / 4]) * 4 + slot % 4,
             88 | 154 => paired_chr_bank(regs.chr, slot) | if slot >= 4 { 64 } else { 0 },
             118 | 119 => usize::from(self.state.mmc3.chr_bank(slot)),
@@ -1842,6 +1857,7 @@ impl Tier2Board {
         match self.config.mapper {
             16 | 18 | 32 | 33 | 48 | 64 | 65 | 80 | 88 | 118 | 119 | 154 | 159 | 207 | 210 => KIB,
             68 => 2 * KIB,
+            67 => 2 * KIB,
             75 | 184 => 4 * KIB,
             13 => 4 * KIB,
             _ => 8 * KIB,
@@ -1893,8 +1909,12 @@ impl NesBoardTrait for Tier2Board {
         match self.config.mapper {
             16 | 153 | 159 => self.write_bandai(addr, value, m2_cycle),
             18 | 32 | 33 | 48 | 65 | 68 | 75 | 80 | 207 => self.write_licensed(addr, value),
+            67 => self.write_sunsoft3(addr, value),
             73 => self.write_vrc3(addr, value),
             64 | 88 | 118 | 119 | 154 | 210 => self.write_namco_tengen(addr, value),
+            72 => self.write_jf17(addr, value),
+            86 => self.write_jf13(addr, value),
+            92 => self.write_jf17(addr, value),
             _ => self.write_discrete(addr, value),
         }
         None

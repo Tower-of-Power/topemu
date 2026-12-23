@@ -41,6 +41,7 @@ mod identify;
 pub mod mmi;
 pub mod neogeo;
 pub mod nes;
+pub mod pack;
 pub mod patch;
 pub mod pce;
 pub mod pcfx;

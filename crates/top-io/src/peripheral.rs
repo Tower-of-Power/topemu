@@ -2,7 +2,8 @@
 use top_state::pod_struct;
 
 use crate::{
-    Accessory, Attachment, Config, Event, NEVER, TH, TR,
+    Accessory, AccessoryV1, AccessoryV2, Attachment, Config, Event, NEVER, TH, TR,
+    activator::Activator,
     gun::Guns,
     keyboard::{Ps2Keyboard, SaturnKeyboard},
     nibble::{self, Handshake, Mouse, Pins, TapSlot},
@@ -24,7 +25,8 @@ pub const fn sms_pad_pins(pressed: u16) -> u8 {
     !pressed.to_le_bytes()[0] & 0x3f
 }
 
-// Keep the pre-XBAND payload available for MDIO v1 file migration.
+// Keep the older payloads available for MDIO File migration: v1 is before
+// the XBAND keyboard, v2 before the Activator.
 macro_rules! peripheral_state {
     ($name:ident, $kind:ty $(, $id:literal => $field:ident : $ty:ty)*) => {
         #[derive(Clone, Copy)]
@@ -52,45 +54,41 @@ macro_rules! peripheral_state {
     };
 }
 
-peripheral_state!(Peripheral, Accessory, 12 => xband: XbandKeyboard);
-peripheral_state!(PeripheralV1, crate::AccessoryV1);
+peripheral_state!(Peripheral, Accessory, 12 => xband: XbandKeyboard, 13 => activator: Activator);
+peripheral_state!(PeripheralV2, AccessoryV2, 12 => xband: XbandKeyboard);
+peripheral_state!(PeripheralV1, AccessoryV1);
 
-impl From<Peripheral> for PeripheralV1 {
-    fn from(p: Peripheral) -> Self {
-        Self {
-            kind: crate::AccessoryV1::Empty,
-            pad: p.pad,
-            mouse: p.mouse,
-            handshake: p.handshake,
-            start: p.start,
-            keypad: p.keypad,
-            keypad_phase: p.keypad_phase,
-            slots: p.slots,
-            saturn: p.saturn,
-            ps2: p.ps2,
-            guns: p.guns,
+macro_rules! convert_peripheral {
+    ($from:ident => $to:ident, $p:ident, $kind:expr $(, $field:ident: $value:expr)*) => {
+        impl From<$from> for $to {
+            fn from($p: $from) -> Self {
+                Self {
+                    kind: $kind,
+                    pad: $p.pad,
+                    mouse: $p.mouse,
+                    handshake: $p.handshake,
+                    start: $p.start,
+                    keypad: $p.keypad,
+                    keypad_phase: $p.keypad_phase,
+                    slots: $p.slots,
+                    saturn: $p.saturn,
+                    ps2: $p.ps2,
+                    guns: $p.guns,
+                    $($field: $value,)*
+                }
+            }
         }
-    }
+    };
 }
 
-impl From<PeripheralV1> for Peripheral {
-    fn from(p: PeripheralV1) -> Self {
-        Self {
-            kind: p.kind.into(),
-            pad: p.pad,
-            mouse: p.mouse,
-            handshake: p.handshake,
-            start: p.start,
-            keypad: p.keypad,
-            keypad_phase: p.keypad_phase,
-            slots: p.slots,
-            saturn: p.saturn,
-            ps2: p.ps2,
-            guns: p.guns,
-            xband: XbandKeyboard::power(),
-        }
-    }
-}
+// The narrowing direction only seeds the value a File read then overwrites.
+convert_peripheral!(Peripheral => PeripheralV2, p, AccessoryV2::Empty, xband: p.xband);
+convert_peripheral!(PeripheralV2 => PeripheralV1, p, AccessoryV1::Empty);
+convert_peripheral!(PeripheralV1 => PeripheralV2, p, p.kind.into(), xband: XbandKeyboard::power());
+convert_peripheral!(
+    PeripheralV2 => Peripheral, p, p.kind.into(),
+    xband: p.xband, activator: Activator::power()
+);
 
 impl Peripheral {
     pub(crate) fn attach(attachment: Attachment, at: u64, config: &Config) -> Self {
@@ -118,6 +116,7 @@ impl Peripheral {
             ps2: Ps2Keyboard::power(),
             guns: Guns::power(),
             xband: XbandKeyboard::power(),
+            activator: Activator::power(),
         }
     }
 
@@ -156,6 +155,7 @@ impl Peripheral {
                 }
             }
             Accessory::XbandKeyboard => self.xband.drive(old, new, console, at),
+            Accessory::Activator => self.activator.drive((old ^ new) & TH != 0, console),
             Accessory::Empty | Accessory::SmsPad => (),
         }
     }
@@ -242,7 +242,8 @@ impl Peripheral {
                 | Accessory::TenKey
                 | Accessory::Menacer
                 | Accessory::Justifier
-                | Accessory::XbandKeyboard => (),
+                | Accessory::XbandKeyboard
+                | Accessory::Activator => (),
             }
         }
         let inhibit = !console.level(1 << self.ps2_shift());
@@ -292,6 +293,7 @@ impl Peripheral {
             Accessory::Menacer => return self.guns.menacer_pins(),
             Accessory::Justifier => return self.guns.justifier_pins(console),
             Accessory::XbandKeyboard => return self.xband.pins(console),
+            Accessory::Activator => return self.activator.pins(console),
             Accessory::Empty => return Pins::OPEN,
         };
         Pins::nibble(self.handshake, nibble)
@@ -357,6 +359,12 @@ impl Peripheral {
                 }
                 self.keypad = bytes;
             }
+            Event::Activator(sensors) => {
+                if self.kind != Accessory::Activator {
+                    return false;
+                }
+                self.activator.sensors = sensors;
+            }
             Event::Gun { secondary, input } => {
                 if !(self.kind == Accessory::Justifier
                     || self.kind == Accessory::Menacer && !secondary)
@@ -391,7 +399,8 @@ impl Peripheral {
             | Accessory::Ps2Low
             | Accessory::Ps2High
             | Accessory::TenKey
-            | Accessory::XbandKeyboard => None,
+            | Accessory::XbandKeyboard
+            | Accessory::Activator => None,
         }
     }
     pub(crate) fn beam(&mut self, x: u16, y: u16, at: u64, cfg: &Config) {
