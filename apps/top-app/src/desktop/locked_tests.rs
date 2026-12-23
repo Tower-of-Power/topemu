@@ -45,7 +45,7 @@ fn locked_time_keeps_both_games_where_they_were() {
         let model = app.compare_model().unwrap();
         model.sides.iter().all(|side| side.clock.unwrap() > Duration::from_millis(100))
     });
-    assert!(game(&mut app).core.runtime.status().cut > before);
+    assert!(game(&mut app).core.runtime.status().cut.edge > before.edge);
 
     locked_command(&mut app, C::LockTime(false));
     assert!(app.dialog.is_none());

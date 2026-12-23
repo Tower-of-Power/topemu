@@ -95,6 +95,7 @@ pub enum Controllers {
 
 /// What both screens share while time is locked.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // Independent readings of the shared timeline.
 pub struct LockedTime {
     pub paused: bool,
     pub rewinding: bool,
@@ -408,7 +409,7 @@ impl Shell {
     /// frame are Developer commands (plan §3): the Player view lists neither.
     fn compare_tools(&self, model: &CompareModel, audience: Audience) -> Vec<Tool> {
         use CompareCommand as C;
-        if let Some(locked) = &model.locked {
+        if let Some(locked) = model.locked {
             return self.locked_tools(model, locked, audience);
         }
         let slot = self.slot.get();
@@ -477,7 +478,7 @@ impl Shell {
     fn locked_tools(
         &self,
         model: &CompareModel,
-        locked: &LockedTime,
+        locked: LockedTime,
         audience: Audience,
     ) -> Vec<Tool> {
         use CompareCommand as C;

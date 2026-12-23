@@ -139,7 +139,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             screen_two.map_or(top_gfx::Rotation::R0, |s| s.video_rotation);
         // With time locked, a slot holds both games.
         let slots = self
-            .bench()
+            .compare
+            .as_ref()
+            .and_then(|compare| compare.bench.as_deref())
             .map(super::locked::Bench::slots)
             .or_else(|| two.or(self.game.as_ref()).map(|game| &game.slots))
             .map_or([None; SLOT_COUNT], |slots| {
