@@ -2,7 +2,7 @@
 //! Host event adapter for the native Atari 2600 board (ADR-0020).
 use top_core::{
     SubmitError, System,
-    a2600::{A2600, Controller, Input, TapeKey},
+    a2600::{A2600, A2600Ext, Controller, Input, TapeKey},
 };
 use top_host_api::{EventError, HostEvent, HostEventKind, ResetKind, TapeKey as DeckKey};
 

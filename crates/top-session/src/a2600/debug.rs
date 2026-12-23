@@ -10,7 +10,7 @@
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use top_core::{
     RunOutcome as Core,
-    a2600::{FrameRun, FrameWorkspace, MAX_FIELD_TICKS, Retain},
+    a2600::{A2600DebugExt, A2600Ext, FrameRun, FrameWorkspace, MAX_FIELD_TICKS, Retain},
     av::{FieldPrefix, FieldWriter, FrameSink, PixelCode, Span},
 };
 use top_host_api::{

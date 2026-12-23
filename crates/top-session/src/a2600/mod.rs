@@ -28,8 +28,8 @@ use core::num::{NonZeroU8, NonZeroU64};
 use top_core::{
     Play, Slot, System,
     a2600::{
-        A2600, A2600FileTools, BootBanks, Config, Controller, EEPROM_LEN, FrameWorkspace,
-        MAX_FIELD_TICKS, Machine, PowerOnError, Scheme, TapeMedia, VideoStandard,
+        A2600, A2600Ext, A2600FileTools, A2600StateExt, BootBanks, Config, Controller, EEPROM_LEN,
+        FrameWorkspace, MAX_FIELD_TICKS, Machine, PowerOnError, Scheme, TapeMedia, VideoStandard,
     },
     av::{self, Field, FieldWriter, PixelCode, SourceLine, SourceSpan},
 };

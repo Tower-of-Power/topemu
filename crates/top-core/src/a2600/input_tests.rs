@@ -3,7 +3,7 @@
 extern crate std;
 
 use super::{
-    tests::{boot, file, play, positional, program},
+    tests::{boot, file, play, positional, program, tamper},
     *,
 };
 use alloc::vec::Vec;
@@ -101,7 +101,9 @@ fn a2600_keypad_scans_rows_and_uses_ddr_release() {
         },
     );
     play(&mut system, 1);
-    let m = &mut system.machine.sys;
+    let mut access = system.access(&owner::KEY);
+    let mut pass = access.begin_pass();
+    let m = pass.machine_mut();
     let read = |m: &Machine, at| {
         [8, 9, 12].map(|reg| m.ports.tia_read(&m.tia, reg, 0xff, at, m.parameters.config))
     };
@@ -111,7 +113,7 @@ fn a2600_keypad_scans_rows_and_uses_ddr_release() {
     // Column two is also keyed high in this matrix. Use an idle row
     // configuration for the slower pull-up threshold.
     let idle = boot(with_devices(Controller::Keypad, Controller::Joystick), &rom);
-    let idle = &idle.machine.sys;
+    let idle = idle.machine();
     assert_eq!(read(idle, 560 * COLOUR_TICKS)[1], 0x3f);
     assert_eq!(read(idle, 561 * COLOUR_TICKS)[1], 0xbf);
     assert_eq!(read(m, 600 * COLOUR_TICKS), [0xbf; 3]);
@@ -185,7 +187,9 @@ fn a2600_paddle_thresholds_and_movement() {
 
         // A short dump retains charge. Switching the pot preserves it too.
         let at = system.cut().edge;
-        let m = &mut system.machine.sys;
+        let mut access = system.access(&owner::KEY);
+        let mut pass = access.begin_pass();
+        let m = pass.machine_mut();
         m.tia.timing.start_clock(Some((1, 0x80)));
         m.ports.vblank(config, 0xff, at, m.tia.timing.vblank_pins());
         assert_eq!(m.ports.tia_read(&m.tia, 8, 0, at, config), 0);
@@ -357,7 +361,7 @@ impl Master<'_> {
             (0x280, pins)
         };
         let at = (self.cycle + 1) * CPU_TICKS - 1;
-        write(&mut self.system.machine.sys, addr, value, at);
+        tamper(self.system, |m| write(m, addr, value, at));
         self.cycle += 1;
     }
 
@@ -452,8 +456,8 @@ fn a2600_eeprom_ack_page_wrap_random_current_and_sequential_read() {
         let mut system = boot(config, &rom);
         assert!(system.a2600_eeprom_dirty().is_none());
         if !ddr {
-            write(&mut system.machine.sys, 0x280, 12, 0);
-            write(&mut system.machine.sys, 0x281, 12, 0);
+            tamper(&mut system, |m| write(m, 0x280, 12, 0));
+            tamper(&mut system, |m| write(m, 0x281, 12, 0));
         }
         let mut master = Master {
             system: &mut system,
@@ -588,8 +592,8 @@ fn a2600_power_reapplies_cartridge_boot_banks_and_ram() {
     let mut system = boot(config, &alloc::vec![0xea; 8192]);
     let initial_bank = system.a2600_cartridge().banks()[1];
     let initial_ram = system.a2600_cartridge().ram()[0];
-    write(&mut system.machine.sys, 0x1ff8, 0, 0);
-    write(&mut system.machine.sys, 0x1000, !initial_ram, 0);
+    tamper(&mut system, |m| write(m, 0x1ff8, 0, 0));
+    tamper(&mut system, |m| write(m, 0x1000, !initial_ram, 0));
     assert_ne!(system.a2600_cartridge().banks()[1], initial_bank);
     assert_ne!(system.a2600_cartridge().ram()[0], initial_ram);
     input(&mut system, 0, Input::PowerOn);
@@ -605,7 +609,7 @@ fn a2600_power_reapplies_cartridge_boot_banks_and_ram() {
     rom[0] = 0x15;
     let mut system = boot(config, &rom);
     assert_eq!(system.a2600_cartridge().ram()[0], 0x15);
-    write(&mut system.machine.sys, 0x1400, 0x38, 0);
+    tamper(&mut system, |m| write(m, 0x1400, 0x38, 0));
     assert_eq!(system.a2600_cartridge().ram()[0], 0x38);
     input(&mut system, 0, Input::PowerOn);
     play(&mut system, 1);
@@ -619,7 +623,7 @@ pub(super) fn check_controller_roms(load: &impl Fn(&str) -> Vec<u8>) {
         &rom,
     );
     play(&mut system, 30_000 * CPU_TICKS);
-    let ram = system.machine.sys.riot.ram.bytes();
+    let ram = system.machine().riot.ram.bytes();
     assert_eq!(&ram[..7], &[0x10, 0xa5, 0xff, 0x81, 0x3c, 0x7e, 0x42]);
     assert_ne!(ram[7], 0, "busy polling must observe a NAK");
 
@@ -634,7 +638,7 @@ pub(super) fn check_controller_roms(load: &impl Fn(&str) -> Vec<u8>) {
         },
     );
     play(&mut system, 5_000 * CPU_TICKS);
-    assert_eq!(&system.machine.sys.riot.ram.bytes()[..4], &[3, 5, 6, 3]);
+    assert_eq!(&system.machine().riot.ram.bytes()[..4], &[3, 5, 6, 3]);
 
     let rom = load("driving.a26");
     let mut system = boot(
@@ -654,7 +658,7 @@ pub(super) fn check_controller_roms(load: &impl Fn(&str) -> Vec<u8>) {
     }
     play(&mut system, 6 * LINE_TICKS);
     assert_eq!(
-        &system.machine.sys.riot.ram.bytes()[..5],
+        &system.machine().riot.ram.bytes()[..5],
         &[0x30, 0x10, 0, 0x20, 0x30]
     );
     check_tier_b_roms(load);
@@ -680,7 +684,7 @@ fn pointer_rom(
         );
     }
     play(&mut system, 14 * LINE_TICKS);
-    system.machine.sys.riot.ram.bytes()[..12].to_vec()
+    system.machine().riot.ram.bytes()[..12].to_vec()
 }
 
 fn check_tier_b_roms(load: &impl Fn(&str) -> Vec<u8>) {
@@ -740,7 +744,7 @@ fn check_tier_b_roms(load: &impl Fn(&str) -> Vec<u8>) {
     for bit in 0..16 {
         expected[bit + 1] = u8::from(0x2a00 >> bit & 1 != 0) << 7;
     }
-    assert_eq!(&system.machine.sys.riot.ram.bytes()[..20], &expected);
+    assert_eq!(&system.machine().riot.ram.bytes()[..20], &expected);
     // A host reload presents bit 0 at once; the word then runs out, no wrap.
     let mut system = boot(
         with_devices(Controller::MindLink, Controller::Joystick),
@@ -758,7 +762,7 @@ fn check_tier_b_roms(load: &impl Fn(&str) -> Vec<u8>) {
     for (bit, slot) in expected.iter_mut().enumerate() {
         *slot = u8::from(bit < 16 && 0xa5c3_u16 >> bit & 1 != 0) << 7;
     }
-    assert_eq!(&system.machine.sys.riot.ram.bytes()[..20], &expected);
+    assert_eq!(&system.machine().riot.ram.bytes()[..20], &expected);
 
     check_compumate_rom(load);
 }
@@ -791,7 +795,7 @@ fn check_compumate_rom(load: &impl Fn(&str) -> Vec<u8>) {
         },
     );
     play(&mut system, 6_000 * CPU_TICKS);
-    let ram = system.machine.sys.riot.ram.bytes();
+    let ram = system.machine().riot.ram.bytes();
     let mut swcha = [0x0c; 10];
     swcha[3] = 0x00;
     swcha[9] = 0x04;
@@ -828,7 +832,7 @@ fn a2600_guest_reads_observe_pin_changes_at_the_strobe() {
             );
             play(&mut system, 20 * CPU_TICKS);
             assert_eq!(
-                system.machine.sys.riot.ram.bytes()[0] & mask != 0,
+                system.machine().riot.ram.bytes()[0] & mask != 0,
                 at > strobe
             );
         }
@@ -860,7 +864,7 @@ fn a2600_latch_pulses_tied_to_vblank_pin_writes() {
                 );
             }
             play(&mut system, 50 * CPU_TICKS);
-            let ram = system.machine.sys.riot.ram.bytes();
+            let ram = system.machine().riot.ram.bytes();
             assert_eq!(ram[0] & 0x80 == 0, edge == enable && at >= edge);
             assert_eq!(ram[1] & 0x80, 0x80);
         }
@@ -873,13 +877,13 @@ fn a2600_power_tied_to_cpu_boundary() {
     let edge = 20 * CPU_TICKS;
     for at in [edge - 1, edge, edge + 1] {
         let mut system = boot(Config::default(), &rom);
-        let cold = system.machine.sys.riot.ram.bytes()[0];
+        let cold = system.machine().riot.ram.bytes()[0];
         input(&mut system, at, Input::PowerOn);
         play(&mut system, edge + 2);
         let expected = if at <= edge { cold } else { 0x42 };
-        assert_eq!(system.machine.sys.riot.ram.bytes()[0], expected);
+        assert_eq!(system.machine().riot.ram.bytes()[0], expected);
         play(&mut system, edge + CPU_TICKS + 1);
-        assert_eq!(system.machine.sys.riot.ram.bytes()[0], cold);
+        assert_eq!(system.machine().riot.ram.bytes()[0], cold);
     }
 }
 
@@ -895,7 +899,7 @@ fn a2600_secam_tv_type_reads_output_latch() {
     };
     let mut system = boot(config, &rom);
     play(&mut system, 40 * CPU_TICKS);
-    let ram = system.machine.sys.riot.ram.bytes();
+    let ram = system.machine().riot.ram.bytes();
     assert_eq!([ram[0] & 8, ram[1] & 8], [0, 8]);
 }
 
@@ -1047,9 +1051,10 @@ fn a2600_live_attach_swaps_joystick_paddles_keypad_without_rebuild() {
     assert_eq!(system.a2600_peek(0x0c) & 0x80, 0x80);
     // Drive row 1 low. The key now grounds pin 6.
     let at = system.cut().edge;
-    let m = &mut system.machine.sys;
-    write(m, 0x280, 0, at);
-    write(m, 0x281, 0x10, at);
+    tamper(&mut system, |m| {
+        write(m, 0x280, 0, at);
+        write(m, 0x281, 0x10, at);
+    });
     assert_eq!(system.a2600_peek(0x0c) & 0x80, 0);
 
     // The same machine keeps its swapped devices through a power cycle.
@@ -1256,7 +1261,7 @@ fn a2600_malformed_queue_for_the_swapped_device_is_refused() {
         fire: [false; 2],
     });
     sample.at = Some(5);
-    source.machine.sys.board.events[0] = sample;
+    tamper(&mut source, |m| m.board.events[0] = sample);
     let mut live = live;
     assert_eq!(
         live.a2600_decode(&positional(&source), &mut live.state_scratch()),
@@ -1460,7 +1465,10 @@ fn a2600_mindlink_presents_one_word_bit_per_swcha_write() {
     );
     play(&mut system, 11);
     assert_eq!(left_pins(&system), 0b1011, "pin 3 low, pin 4 = bit 0");
-    let machine = &mut system.machine.sys;
+    let cut = system.cut();
+    let mut access = system.access(&owner::KEY);
+    let mut pass = access.begin_pass();
+    let machine = pass.machine_mut();
     // Pin 1 as an input is effectively high, so writes step the word.
     let mut seen = alloc::vec::Vec::new();
     for at in 0..17 {
@@ -1478,6 +1486,7 @@ fn a2600_mindlink_presents_one_word_bit_per_swcha_write() {
     assert_eq!(machine.ports.digital() >> 7, 0, "blocked by pin 1 low");
     write(machine, 0x280, 0x10, 80);
     assert_eq!(machine.ports.digital() >> 7, 0, "position stays exhausted");
+    pass.commit(cut);
     input(
         &mut system,
         100,
@@ -1516,7 +1525,10 @@ fn a2600_compumate_counter_resets_with_d5_and_advances_on_d6_edges() {
     }
     play(&mut system, 1);
     let row1 = |system: &System<A2600>| system.a2600_peek(0x280) & 4 == 0;
-    let machine = &mut system.machine.sys;
+    let cut = system.cut();
+    let mut access = system.access(&owner::KEY);
+    let mut pass = access.begin_pass();
+    let machine = pass.machine_mut();
     let mut at = 10;
     let mut pulse = |machine: &mut Machine, value: u8| {
         at += 1;
@@ -1548,6 +1560,7 @@ fn a2600_compumate_counter_resets_with_d5_and_advances_on_d6_edges() {
     pulse(machine, 0x00);
     pulse(machine, 0x40);
     // 0x40 once from 0x00 -> column 1, then one more rising edge -> column 2.
+    pass.commit(cut);
     assert!(row1(&system));
 }
 
@@ -1701,9 +1714,9 @@ fn a2600_tier_b_state_round_trips_through_file_and_positional() {
             input(&mut system, 20, event);
         }
         play(&mut system, 21);
-        write(&mut system.machine.sys, 0x281, 0x70, 22);
-        write(&mut system.machine.sys, 0x280, 0x00, 23);
-        write(&mut system.machine.sys, 0x280, 0x40, 24);
+        tamper(&mut system, |m| write(m, 0x281, 0x70, 22));
+        tamper(&mut system, |m| write(m, 0x280, 0x00, 23));
+        tamper(&mut system, |m| write(m, 0x280, 0x40, 24));
         let saved = file(&system);
         let image = positional(&system);
         let mut restored = boot(config, &rom);
