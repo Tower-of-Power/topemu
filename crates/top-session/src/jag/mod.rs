@@ -24,7 +24,7 @@ use top_host_api::{
     StateToken, StopReason, Time, VideoOut,
 };
 
-use crate::{PauseHandle, WriteAck, md::NoMemory};
+use crate::{PauseHandle, WriteAck, md::NoMemory, profile::Callbacks, system::profiled_play};
 
 mod blit_debug;
 mod bus_debug;
@@ -154,9 +154,16 @@ pub struct JagSession {
     run_ahead: Option<NonZeroU8>,
     prediction: Option<timeline::Prediction>,
     debug: stops::Debug,
+    profiling: Option<Callbacks>,
 }
 
 impl JagSession {
+    /// Mark where the following fields spend their host time. A field that a
+    /// debugger observes keeps all of it in the enclosing scheduler stage.
+    pub fn set_profiling(&mut self, hooks: Option<Callbacks>) {
+        self.profiling = hooks;
+    }
+
     /// Start a new interval of Play fallback measurements.
     #[cfg(feature = "jag-play-stats")]
     pub fn start_play_fallback_stats(&mut self) {
@@ -348,6 +355,7 @@ impl JagSession {
                 label: device_labels[code].clone(),
             }),
             debug: stops::Debug::default(),
+            profiling: None,
         }
     }
 
@@ -645,13 +653,23 @@ impl JagSession {
                 if !predicting {
                     self.debug.idle();
                 }
-                let result = self.system.jag_run_until_av(
-                    &mut Play,
-                    end,
-                    &mut self.recovery,
-                    &mut self.video,
-                    &mut audio,
-                );
+                let result = if let Some(hooks) = self.profiling {
+                    profiled_play!(hooks, |exec| self.system.jag_run_until_av(
+                        exec,
+                        end,
+                        &mut self.recovery,
+                        &mut self.video,
+                        &mut audio,
+                    ))
+                } else {
+                    self.system.jag_run_until_av(
+                        &mut Play,
+                        end,
+                        &mut self.recovery,
+                        &mut self.video,
+                        &mut audio,
+                    )
+                };
                 let top_core::RunOutcome::Reached(cut) = result else {
                     return self.stopped(target);
                 };

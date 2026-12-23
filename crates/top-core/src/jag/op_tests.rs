@@ -878,7 +878,7 @@ fn isolated_op_edges(sys: &mut System<Jag>, inline: bool, edges: core::ops::Rang
             .op
             .sample_video(at, &board.tom.raster, &mut m.bus, &mut ());
         if inline {
-            crate::jag::play::video::handoff(board, &mut m.bus, at, &mut signals);
+            crate::jag::play::video::handoff(board, &mut m.bus, at, &mut signals, ());
         }
         m.bus.effect(at, board, &mut run);
         board.op.engine.tick_pixels(&mut board.tom.raster, at);

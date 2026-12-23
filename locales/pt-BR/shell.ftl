@@ -2917,7 +2917,7 @@ gba-link-keys-hint-third = Numérico 8 4 6 2 · 0 . · 7 9 · + · Enter
 # Context: Performance panel heading: how the Jaguar processors share the memory bus. Room: ~32 characters.
 shell-performance-jag-bus = Barramento por processador
 # Context: Performance panel note under the Jaguar bus heading. Room: two lines.
-shell-performance-jag-note = Parcela de cada campo com o barramento ocupado. A contagem custa um pouco de velocidade enquanto o painel está aberto.
+shell-performance-jag-note = Parcela de um campo com o barramento ocupado. A contagem é feita em um campo a cada poucos segundos.
 # Context: Performance panel line under one Jaguar processor; $percent of a field waiting for the bus, $transfers a count. Room: one line.
 shell-performance-jag-wait = espera { $percent }% · { $transfers } transferências
 

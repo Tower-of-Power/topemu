@@ -2917,7 +2917,7 @@ gba-link-keys-hint-third = Ziffernblock 8 4 6 2 · 0 . · 7 9 · + · Eingabe
 # Context: Performance panel heading: how the Jaguar processors share the memory bus. Room: ~32 characters.
 shell-performance-jag-bus = Speicherbus je Prozessor
 # Context: Performance panel note under the Jaguar bus heading. Room: two lines.
-shell-performance-jag-note = Anteil jedes Halbbilds, in dem der Bus belegt ist. Das Zählen kostet etwas Tempo, solange dieses Fenster offen ist.
+shell-performance-jag-note = Anteil eines Halbbilds, in dem der Bus belegt ist. Alle paar Sekunden wird ein Halbbild gezählt.
 # Context: Performance panel line under one Jaguar processor; $percent of a field waiting for the bus, $transfers a count. Room: one line.
 shell-performance-jag-wait = Wartezeit { $percent }% · { $transfers } Übertragungen
 
