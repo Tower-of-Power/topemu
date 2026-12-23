@@ -498,7 +498,10 @@ fn bios_calls_match_single_steps() {
         let mut random = Random(seed);
         let mut handler: Vec<u32> = (0..24).map(|_| random.pick(INSIDE)).collect();
         handler.push(0xe1b0_f00e); // MOVS PC, LR
+        // What the pipeline leaves in the latch, unlike the word at 0.
+        handler.extend([0x1234_5678, 0x9abc_def0]);
         compare_program(&picked_program(seed, &outside), seed, |m| {
+            m.bios[..4].copy_from_slice(&0xa5a5_5a5a_u32.to_le_bytes());
             m.bios[0x08..0x0c].copy_from_slice(&branch(2, 0x40).to_le_bytes());
             for (word, bytes) in handler.iter().zip(m.bios[0x100..].chunks_exact_mut(4)) {
                 bytes.copy_from_slice(&word.to_le_bytes());
