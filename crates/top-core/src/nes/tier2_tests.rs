@@ -384,7 +384,7 @@ board_case!(
         }
         write(cart, 0xf800, 0xf5);
         write(cart, 0xe800, 0xfe);
-        // With A11 low the same blocks hold the acknowledge register.
+        // Acknowledge addresses (A11 low) and one below $8000 change no bank.
         for addr in [0x8000, 0x97ff, 0xa000, 0xb7ff, 0xe000, 0xf7ff, 0x7800] {
             write(cart, addr, 0);
         }
