@@ -23,8 +23,8 @@ use top_ui::{
     game_list::{CartridgeDetails, Game, GameId, LastPlayed, LibraryStatus},
     notice::{Answer, Message, ask},
     settings::{
-        AudioOutputPage, DataFolder, MasterVolumePage, PlaybackPage, SettingsModel, SettingsWindow,
-        VideoPage,
+        AudioOutputPage, DataFolder, MasterVolumePage, PlaybackPage, SettingsEdit, SettingsModel,
+        SettingsWindow, ShaderFilePage, VideoPage,
     },
     shell::{
         AudioBand, AudioState, BoardReading, BoardSource, ConsoleReading, ConsoleSwitch, GameVideo,
@@ -466,6 +466,10 @@ fn settings_window_opens_from_the_toolbar() {
         renderer: "SDL (opengl); OpenGL while a shader preset is on".into(),
         vsync: true,
         vsync_note: None,
+        shader_file: Some(ShaderFilePage {
+            path: Some("/shaders/mine.slangp".into()),
+            error: Some("Line 3 is wrong.".into()),
+        }),
     };
     let model = SettingsModel {
         options: &options,
@@ -547,6 +551,23 @@ fn settings_window_opens_from_the_toolbar() {
     assert!(shown.find(Role::ComboBox, "Renderer").is_none());
     shown.node(Role::Label, &video.renderer);
     shown.node(Role::CheckBox, "VSync");
+
+    // The custom shader preset: its file, its error and its buttons.
+    shown.node(Role::Label, "/shaders/mine.slangp");
+    shown.node(Role::Label, "Line 3 is wrong.");
+    draw(
+        &mut gallery,
+        vec![shown.click(Role::Button, "Choose file…")],
+    );
+    draw(&mut gallery, vec![shown.click(Role::Button, "Clear")]);
+    let edits = window.take_edits();
+    assert!(
+        matches!(
+            &edits[..],
+            [SettingsEdit::BrowseShaderFile, SettingsEdit::ClearShaderFile]
+        ),
+        "{edits:?}"
+    );
 }
 
 #[test]

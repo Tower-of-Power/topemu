@@ -11,6 +11,7 @@
 //! build. The finished backend comes back and the main thread adopts it.
 use std::{
     ffi::{CStr, c_void},
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU8, Ordering},
@@ -29,7 +30,7 @@ use top_ui::UiFrame;
 use super::say;
 use crate::{
     presenter::{DrawError, Presenter},
-    shading::Watchdog,
+    shading::{CUSTOM, Watchdog},
 };
 
 pub(crate) struct SdlContext(GlWindow);
@@ -298,20 +299,33 @@ pub(crate) fn compile(
     preset: &'static str,
     size: [u32; 2],
 ) -> Result<Compile<Built>, String> {
-    compile_traced(window, preset, size, crate::load_trace::Trace::default())
+    compile_traced(
+        window,
+        preset,
+        None,
+        size,
+        crate::load_trace::Trace::default(),
+    )
 }
 
+/// [`compile`]; `file` is what the preset [`CUSTOM`] draws with.
 pub(crate) fn compile_traced(
     window: &Window,
     preset: &'static str,
+    file: Option<PathBuf>,
     size: [u32; 2],
     trace: crate::load_trace::Trace,
 ) -> Result<Compile<Built>, String> {
     let context_span = trace.step("gpu_context_setup");
-    let built_in = BuiltIn::ALL
-        .into_iter()
-        .find(|built_in| built_in.name() == preset)
-        .ok_or_else(|| format!("{preset} is not a built-in preset"))?;
+    let source = if preset == CUSTOM {
+        Preset::File(file.ok_or("no preset file is chosen")?)
+    } else {
+        BuiltIn::ALL
+            .into_iter()
+            .find(|built_in| built_in.name() == preset)
+            .map(Preset::BuiltIn)
+            .ok_or_else(|| format!("{preset} is not a built-in preset"))?
+    };
     let context = Arc::new(SdlContext(
         GlWindow::new(window).map_err(|error| error.to_string())?,
     ));
@@ -324,7 +338,7 @@ pub(crate) fn compile_traced(
     let complete = std::convert::identity;
     drop(context_span);
     Ok(start_build_traced(
-        preset, context, built_in, size, complete, trace,
+        preset, context, source, size, complete, trace,
     ))
 }
 
@@ -342,7 +356,7 @@ fn start_build<T: Send + 'static>(
     start_build_traced(
         preset,
         context,
-        built_in,
+        Preset::BuiltIn(built_in),
         size,
         complete,
         crate::load_trace::Trace::default(),
@@ -352,7 +366,7 @@ fn start_build<T: Send + 'static>(
 fn start_build_traced<T: Send + 'static>(
     preset: &'static str,
     context: Arc<dyn WindowContext>,
-    built_in: BuiltIn,
+    source: Preset,
     size: [u32; 2],
     complete: impl FnOnce(Prepared) -> T + Send + 'static,
     trace: crate::load_trace::Trace,
@@ -360,7 +374,7 @@ fn start_build_traced<T: Send + 'static>(
     let owned: Box<dyn std::any::Any + Send> = Box::new(Arc::clone(&context));
     Compile::start_owning(preset, Some(owned), move |exit| {
         let _build = trace.step("gpu_pipeline_shader_build");
-        build(&context, exit, built_in, size).map(complete)
+        build(&context, exit, source, size).map(complete)
     })
 }
 
@@ -368,7 +382,7 @@ fn start_build_traced<T: Send + 'static>(
 fn build(
     context: &Arc<dyn WindowContext>,
     exit: &Exit,
-    preset: BuiltIn,
+    preset: Preset,
     size: [u32; 2],
 ) -> Result<Prepared, String> {
     // Before the first bind, so that it releases after everything below.
@@ -376,7 +390,7 @@ fn build(
     let mut backend =
         GlBackend::on_window(Arc::clone(context)).map_err(|error| error.to_string())?;
     let driver = backend.renderer().unwrap_or("OpenGL").to_owned();
-    let mut shader = Shader::new(Preset::BuiltIn(preset));
+    let mut shader = Shader::new(preset);
     let pixels = vec![0; 320 * 224 * 4];
     let source = FrameRef {
         pixels: &pixels,
@@ -410,6 +424,8 @@ pub(crate) struct GlScreen {
     pub preset: &'static str,
     /// The driver's `GL_RENDERER`, for the status bar and messages.
     pub driver: String,
+    /// The preset's file was changed: build it again.
+    pub stale: bool,
     watchdog: Watchdog,
     failure: Option<String>,
 }
@@ -463,6 +479,7 @@ impl GlScreen {
             presenter,
             preset,
             driver: built.driver,
+            stale: false,
             #[cfg(target_os = "macos")]
             drawable,
             watchdog: Watchdog::default(),

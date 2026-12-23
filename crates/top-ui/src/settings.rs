@@ -184,6 +184,17 @@ pub struct VideoPage {
     pub vsync: bool,
     /// Why `VSync` is not in effect although it is on, if it is not.
     pub vsync_note: Option<String>,
+    /// The file behind the shader choice Custom preset.
+    pub shader_file: Option<ShaderFilePage>,
+}
+
+/// The Video page's custom shader preset.
+#[derive(Clone, Debug, Default)]
+pub struct ShaderFilePage {
+    /// The full path, or `None` when no file is chosen.
+    pub path: Option<String>,
+    /// Why the preset is not drawn, when it failed.
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -343,6 +354,9 @@ pub enum SettingsEdit {
     AudioLatency(u16),
     /// Lock the picture to the display's refresh.
     Vsync(bool),
+    /// Choose the file of the custom shader preset.
+    BrowseShaderFile,
+    ClearShaderFile,
     SaveDiagnosticLogs(bool),
     RewindEnabled(bool),
     RewindSeconds(u32),
@@ -3397,6 +3411,42 @@ fn video_page(ui: &mut Ui, page: &VideoPage, edits: &mut Vec<SettingsEdit>) {
     if let Some(note) = &page.vsync_note {
         ui.label(text::help(note.as_str()));
     }
+    if let Some(shader) = &page.shader_file {
+        ui.add_space(space::MD);
+        shader_file_section(ui, shader, edits);
+    }
+}
+
+/// The custom shader preset: its file, why it failed, and its two buttons.
+fn shader_file_section(ui: &mut Ui, page: &ShaderFilePage, edits: &mut Vec<SettingsEdit>) {
+    ui.label(text::label(top_i18n::t!("settings-video-shader-file")));
+    match &page.path {
+        Some(path) => ui.label(path.as_str()),
+        None => ui.label(top_i18n::t!("settings-video-shader-file-none")),
+    };
+    if let Some(error) = &page.error {
+        let colour = ui.visuals().warn_fg_color;
+        let shown = ui.label(RichText::new(error.as_str()).color(colour));
+        ui.ctx().accesskit_node_builder(shown.id, |node| {
+            node.set_live(egui::accesskit::Live::Polite);
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
+        let choose = ui.button(top_i18n::t!("settings-video-shader-file-choose"));
+        focus_ring(ui, &choose);
+        if choose.clicked() {
+            edits.push(SettingsEdit::BrowseShaderFile);
+        }
+        let clear = ui.add_enabled(
+            page.path.is_some(),
+            egui::Button::new(top_i18n::t!("settings-video-shader-file-clear")),
+        );
+        focus_ring(ui, &clear);
+        if clear.clicked() {
+            edits.push(SettingsEdit::ClearShaderFile);
+        }
+    });
+    ui.label(text::help(top_i18n::t!("settings-video-shader-file-help")));
 }
 
 /// The living room's preferences at the end of the Library page (UX-D5):

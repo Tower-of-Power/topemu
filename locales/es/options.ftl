@@ -235,6 +235,8 @@ option-shader-scanlines = Scanlines
 option-shader-scale2x = Scale2x
 # Context: Shader preset; Scale2x and Scale4x are algorithm names. Room: ~32 characters.
 option-shader-scale4x = Scale4x
+# Context: Shader preset choice that draws the player's own preset file. Also the living room's Display panel value. Room: ~32 characters.
+option-shader-custom = Preajuste personalizado
 
 # Context: Neo Geo Pocket Video tab, the same shader row named for the handheld's LCD. Room: ~24 characters.
 option-shader-for-ngp = Presentación LCD
