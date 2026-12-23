@@ -4,6 +4,7 @@
 use alloc::{sync::Arc, vec::Vec};
 use sha2::{Digest, Sha256};
 use top_cart::{
+    gamedrive::{GameDrive, State as GameDriveState},
     microwire::{Continuation as EepromState, Part, Timing},
     skunkboard::{Skunkboard, State as SkunkboardState},
 };
@@ -21,7 +22,7 @@ use super::{
     ExecutionProfile, Jag, JagMachine, JagStandard, JagTimebase, Profile, blitter,
     board::BoardState,
     bus::BusState,
-    cart::{self, Cartridge},
+    cart::{self, Cartridge, CartridgeBoard},
     cdunit,
     drive::DriveState,
     firmware::{Console, Firmware, Image},
@@ -43,8 +44,8 @@ const CPU: ([u8; 4], [u8; 4]) = (*b"JG68", [2, 0, 0, 0]);
 
 /// Reserved Jaguar scalar chunk tags and their zero-padded numeric paths.
 /// The expansion adapters activate their chunks only on the CD profile, and
-/// the Skunkboard its own only while that board is fitted.
-pub const DEVICE_CHUNKS: [([u8; 4], [u8; 4]); 15] = [
+/// the development cartridges theirs only while that board is fitted.
+pub const DEVICE_CHUNKS: [([u8; 4], [u8; 4]); 16] = [
     BOARD,
     BUS,
     CPU,
@@ -60,6 +61,7 @@ pub const DEVICE_CHUNKS: [([u8; 4], [u8; 4]); 15] = [
     super::cdunit::DRIVE_CHUNK,
     super::cdunit::NVM_CHUNK,
     super::cart::SKUNKBOARD,
+    super::cart::GAMEDRIVE,
 ];
 
 /// Canonical audio continuation.
@@ -86,7 +88,7 @@ pub struct Parameters {
     pub(super) options: super::JagOptions,
     eeprom: Option<Part>,
     memory_track: Option<MemoryTrack>,
-    skunkboard: bool,
+    cart_board: CartridgeBoard,
     seed: u64,
     geometry: [u8; 42],
     media: Vec<Medium>,
@@ -167,7 +169,7 @@ impl Parameters {
             console: firmware.console_class,
             eeprom,
             memory_track,
-            skunkboard: cart.is_some_and(Cartridge::is_skunkboard),
+            cart_board: cart.map(Cartridge::board).unwrap_or_default(),
             grid,
             options,
             seed,
@@ -180,6 +182,14 @@ impl Parameters {
 
     fn has_cd(&self) -> bool {
         self.profile.board == super::Board::Cd
+    }
+
+    fn has_skunkboard(&self) -> bool {
+        self.cart_board == CartridgeBoard::Skunkboard
+    }
+
+    fn has_gamedrive(&self) -> bool {
+        self.cart_board == CartridgeBoard::GameDrive
     }
 
     pub(super) fn fingerprint(&self) -> [u8; 16] {
@@ -287,6 +297,8 @@ pub struct JagScalars {
     cd: Option<CdScalars>,
     #[id(3)]
     skunkboard: Option<SkunkboardState>,
+    #[id(4)]
+    gamedrive: Option<GameDriveState>,
 }
 
 #[derive(Clone, Copy, Default, Pod)]
@@ -338,6 +350,7 @@ impl JagMachine {
                 nvm: cd.nvm.state(),
             }),
             skunkboard: self.board.cart.skunkboard.as_ref().map(Skunkboard::state),
+            gamedrive: self.board.cart.gamedrive.as_ref().map(GameDrive::state),
             base: BoardScalars {
                 cpu,
                 board: self.board.state,
@@ -386,6 +399,9 @@ impl Stateful for JagMachine {
         if let (Some(board), Some(saved)) = (&mut self.board.cart.skunkboard, s.skunkboard) {
             board.restore(saved);
         }
+        if let (Some(board), Some(saved)) = (&mut self.board.cart.gamedrive, s.gamedrive) {
+            board.restore(saved);
+        }
         let s = &s.base;
         self.board.state = s.board;
         self.bus.state = s.bus;
@@ -426,8 +442,11 @@ impl Stateful for JagMachine {
 
     fn describe_positional<W: Put>(&self, w: &mut W) {
         Self::describe_instances(w);
-        if self.params.skunkboard {
+        if self.params.has_skunkboard() {
             describe::<SkunkboardState>(w, cart::SKUNKBOARD, cart::SKUNKBOARD_VERSION);
+        }
+        if self.params.has_gamedrive() {
+            describe::<GameDriveState>(w, cart::GAMEDRIVE, cart::GAMEDRIVE_VERSION);
         }
         if self.params.has_cd() {
             describe::<top_butch::Butch>(w, cdunit::CHUNK, 1);
@@ -438,13 +457,17 @@ impl Stateful for JagMachine {
 
     fn positional_scalar_len(&self) -> usize {
         BoardScalars::WIRE_LEN
-            + usize::from(self.params.skunkboard) * SkunkboardState::WIRE_LEN
+            + usize::from(self.params.has_skunkboard()) * SkunkboardState::WIRE_LEN
+            + usize::from(self.params.has_gamedrive()) * GameDriveState::WIRE_LEN
             + usize::from(self.params.has_cd()) * CdScalars::WIRE_LEN
     }
 
     fn put_positional<W: Put>(&self, s: &JagScalars, w: &mut W) {
         s.base.put(w);
         if let Some(board) = &s.skunkboard {
+            board.put(w);
+        }
+        if let Some(board) = &s.gamedrive {
             board.put(w);
         }
         if let Some(cd) = &s.cd {
@@ -455,10 +478,16 @@ impl Stateful for JagMachine {
     fn get_positional<R: Get>(&self, s: &mut JagScalars, r: &mut R) -> Result<(), StateError> {
         s.base.get(r)?;
         s.skunkboard = None;
-        if self.params.skunkboard {
+        if self.params.has_skunkboard() {
             let mut board = SkunkboardState::POWER_ON;
             board.get(r)?;
             s.skunkboard = Some(board);
+        }
+        s.gamedrive = None;
+        if self.params.has_gamedrive() {
+            let mut board = GameDriveState::RESET;
+            board.get(r)?;
+            s.gamedrive = Some(board);
         }
         s.cd = None;
         if self.params.has_cd() {
@@ -477,7 +506,7 @@ impl Stateful for JagMachine {
             }};
         }
         let cd = s.cd.as_ref();
-        let skunkboard = s.skunkboard;
+        let (skunkboard, gamedrive) = (s.skunkboard, s.gamedrive);
         let s = &s.base;
         hash!(BOARD, s.board);
         hash!(BUS, s.bus);
@@ -493,6 +522,9 @@ impl Stateful for JagMachine {
         if let Some(board) = skunkboard {
             hash!(cart::SKUNKBOARD, board);
         }
+        if let Some(board) = gamedrive {
+            hash!(cart::GAMEDRIVE, board);
+        }
         if let Some(cd) = cd {
             hash!(cdunit::CHUNK, cd.chip);
             hash!(cdunit::DRIVE_CHUNK, cd.drive);
@@ -502,7 +534,10 @@ impl Stateful for JagMachine {
     }
 
     fn validate(s: &JagScalars, config: &Parameters) -> Result<(), StateError> {
-        if s.cd.is_some() != config.has_cd() || s.skunkboard.is_some() != config.skunkboard {
+        if s.cd.is_some() != config.has_cd()
+            || s.skunkboard.is_some() != config.has_skunkboard()
+            || s.gamedrive.is_some() != config.has_gamedrive()
+        {
             return Err(StateError::InvalidScalar);
         }
         let s = &s.base;
@@ -526,8 +561,11 @@ impl Stateful for JagMachine {
 
     fn validate_cut(s: &JagScalars, config: &Parameters, cut: Time) -> Result<(), StateError> {
         Self::validate(s, config)?;
+        let rate = config.grid.ticks_per_second();
         if s.skunkboard
-            .is_some_and(|board| !board.valid_at(cut.edge, config.grid.ticks_per_second()))
+            .is_some_and(|board| !board.valid_at(cut.edge, rate))
+            || s.gamedrive
+                .is_some_and(|board| !board.valid_at(cut.edge, rate))
         {
             return Err(StateError::InvalidScalar);
         }
@@ -596,6 +634,9 @@ impl Stateful for JagMachine {
             f(&board.flash);
             f(&board.ram);
         }
+        if let Some(board) = &self.board.cart.gamedrive {
+            f(&board.memory);
+        }
         if let Some(cd) = &self.board.cd {
             f(&cd.drive.sector);
             f(&cd.nvm.eeprom.memory);
@@ -615,6 +656,9 @@ impl Stateful for JagMachine {
         if let Some(board) = &mut self.board.cart.skunkboard {
             f(&mut board.flash);
             f(&mut board.ram);
+        }
+        if let Some(board) = &mut self.board.cart.gamedrive {
+            f(&mut board.memory);
         }
         if let Some(cd) = &mut self.board.cd {
             f(&mut cd.drive.sector);
@@ -670,7 +714,13 @@ impl FileMachine for JagMachine {
 
     fn visit_configured<V: Visitor>(&self, s: &mut JagScalars, v: &mut V) -> Result<(), Error> {
         Self::visit(s, v)?;
-        if self.params.skunkboard {
+        if self.params.has_gamedrive() {
+            let board = s.gamedrive.get_or_insert(GameDriveState::RESET);
+            visit(v, cart::GAMEDRIVE, cart::GAMEDRIVE_VERSION, board)?;
+        } else {
+            s.gamedrive = None;
+        }
+        if self.params.has_skunkboard() {
             let board = s.skunkboard.get_or_insert(SkunkboardState::POWER_ON);
             visit(v, cart::SKUNKBOARD, cart::SKUNKBOARD_VERSION, board)?;
         } else {
@@ -816,7 +866,7 @@ impl System<Jag> {
             options: src.options,
             eeprom: src.eeprom,
             memory_track: src.memory_track,
-            skunkboard: src.skunkboard,
+            cart_board: src.cart_board,
             seed: src.seed,
             geometry: src.geometry,
             media: src
@@ -939,6 +989,11 @@ fn registered_file_layouts_match_descriptors() {
         cart::SKUNKBOARD.0,
         cart::SKUNKBOARD_VERSION,
         layout::<SkunkboardState>(),
+    );
+    assert_locked_layout(
+        cart::GAMEDRIVE.0,
+        cart::GAMEDRIVE_VERSION,
+        layout::<GameDriveState>(),
     );
     assert_locked_layout(super::tom::CHUNK.0, super::tom::VERSION, layout::<Tom>());
     assert_locked_layout(
