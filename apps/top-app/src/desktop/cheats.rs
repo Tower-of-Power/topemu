@@ -2,8 +2,9 @@
 //! The running game's cheats: the games-index entries for its content
 //! SHA-1, the user's own codes, and the patch set sent to the core
 //! thread. User codes live in the configuration folder at
-//! `cheats/<sha1>.toml`, using the mounted 3DO disc's Redump data-track SHA-1
-//! or the primary cartridge's SHA-1.
+//! `cheats/<sha1>.toml`, using the mounted 3DO disc's Redump data-track SHA-1,
+//! the SHA-1 of a Neo Geo cartridge's 68000 program, or the primary
+//! cartridge's SHA-1.
 
 use std::{fs, io, path::PathBuf};
 
@@ -26,8 +27,8 @@ use super::Desktop;
 use top_runtime::input::InputProvider;
 
 /// The cheat system for a console family, when it has one. The 32X
-/// and Mega CD run their codes on the Mega Drive side; a linked
-/// Game Gear pair and Neo Geo CD have no cheat engine yet.
+/// and Mega CD run their codes on the Mega Drive side. A linked Game Gear
+/// pair, the Neo Geo CD and the Jaguar have no cheat engine yet.
 fn cheat_system(family: Family) -> Option<System> {
     match family {
         Family::MegaDrive | Family::S32x => Some(System::MegaDrive),
@@ -40,17 +41,17 @@ fn cheat_system(family: Family) -> Option<System> {
         Family::Snes => Some(System::Snes),
         Family::PcEngine | Family::SuperGrafx => Some(System::PcEngine),
         Family::GameBoyAdvance => Some(System::GameBoyAdvance),
-        // Neo Geo cartridge cheats arrive with F-NG-CHEATS (#954); Pocket with #341; NES with #694.
-        Family::NeoGeo
-        | Family::NeoGeoCd
-        | Family::Atari2600
-        | Family::NeoGeoPocket
-        | Family::NeoGeoPocketColor
-        | Family::Nes
+        Family::NeoGeo => Some(System::NeoGeo),
+        Family::NeoGeoPocket | Family::NeoGeoPocketColor => Some(System::NeoGeoPocket),
+        Family::Atari8Bit => Some(System::AtariXegs),
+        // The sessions of the first four have an engine; the runtime does not
+        // forward the codes to it yet.
+        Family::Nes
         | Family::Fds
+        | Family::Atari2600
         | Family::Atari7800
-        | Family::Jaguar
-        | Family::Atari8Bit => None,
+        | Family::NeoGeoCd
+        | Family::Jaguar => None,
     }
 }
 
@@ -215,11 +216,28 @@ impl State {
         &self.index_enabled
     }
 
-    /// Why an entry cannot be enabled, if it cannot: an unknown
-    /// kind, a code that does not decode or is out of range for
-    /// this system, or a ROM code in a session that reported it
-    /// cannot apply ROM patches.
+    /// Why an entry cannot be enabled, if it cannot: what
+    /// [`Self::code_error`] says, or a kind the session reported it cannot
+    /// apply.
     fn entry_error(&self, kind_key: &str, codes: &[&str]) -> Option<String> {
+        if let Some(error) = self.code_error(kind_key, codes) {
+            return Some(error);
+        }
+        let support = self.support?;
+        match Kind::from_index_key(self.system?, kind_key)? {
+            Kind::GameGenie | Kind::Rom if !support.rom => {
+                Some("ROM codes are not available for this session.".into())
+            }
+            Kind::Par | Kind::Ram if !support.ram => {
+                Some("RAM codes are not available for this session.".into())
+            }
+            _ => None,
+        }
+    }
+
+    /// What is wrong with an entry in itself: an unknown kind, or a code
+    /// that does not decode or is out of range for this system.
+    fn code_error(&self, kind_key: &str, codes: &[&str]) -> Option<String> {
         let system = self.system?;
         let Some(kind) = Kind::from_index_key(system, kind_key) else {
             return Some(format!("Unknown code type '{kind_key}'."));
@@ -237,17 +255,6 @@ impl State {
             match decode(system, kind, code).and_then(|patch| validate(system, patch)) {
                 Ok(()) => {}
                 Err(error) => return Some(error.to_string()),
-            }
-        }
-        if let Some(support) = self.support {
-            match kind {
-                Kind::GameGenie if !support.rom => {
-                    return Some("ROM codes are not available for this session.".into());
-                }
-                Kind::Par | Kind::Ram if !support.ram => {
-                    return Some("RAM codes are not available for this session.".into());
-                }
-                _ => {}
             }
         }
         None
@@ -348,9 +355,10 @@ impl State {
         program
     }
 
-    /// The patches the enabled entries decode to. An entry the
-    /// panel shows as invalid never contributes, even if its saved
-    /// enable flag is on.
+    /// The patches the enabled entries decode to. An invalid entry never
+    /// contributes, even if its saved enable flag is on. The session drops
+    /// what it cannot apply itself: a set it refused earlier must not keep
+    /// good codes out of the next one.
     fn patches(&self) -> Patches {
         let Some(system) = self.system else {
             return Patches::new();
@@ -367,7 +375,7 @@ impl State {
             .filter(|(_, on)| **on)
             .filter(|(cheat, _)| {
                 let codes: Vec<&str> = cheat.codes.iter().map(String::as_str).collect();
-                self.entry_error(&cheat.kind, &codes).is_none()
+                self.code_error(&cheat.kind, &codes).is_none()
             })
             .filter_map(|(cheat, _)| Some((Kind::from_key(&cheat.kind)?, cheat)));
         let decoded = index
@@ -382,7 +390,7 @@ impl State {
                 self.user
                     .iter()
                     .filter(|cheat| cheat.enabled)
-                    .filter(|cheat| self.entry_error(cheat.kind.key(), &[&cheat.code]).is_none())
+                    .filter(|cheat| self.code_error(cheat.kind.key(), &[&cheat.code]).is_none())
                     .filter_map(|cheat| valid(cheat.kind, &cheat.code)),
             );
         Patches::from_patches(decoded)
@@ -424,7 +432,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         } else if tdo {
             sha1.as_ref().map(|_| System::Tdo)
         } else {
-            cheat_system(family)
+            // Without a game to name, a Neo Geo start has no cheats.
+            cheat_system(family).filter(|&system| system != System::NeoGeo || sha1.is_some())
         };
         if let Some(key) = sha1.as_deref().and_then(sha1_key)
             && let Some(record) = if tdo {
@@ -735,7 +744,38 @@ mod tests {
     }
 
     #[test]
-    fn snes_maps_to_snes_cheat_system() {
-        assert_eq!(cheat_system(Family::Snes), Some(System::Snes));
+    fn families_map_to_their_cheat_system() {
+        for (family, system) in [
+            (Family::Snes, Some(System::Snes)),
+            (Family::NeoGeo, Some(System::NeoGeo)),
+            (Family::NeoGeoPocket, Some(System::NeoGeoPocket)),
+            (Family::NeoGeoPocketColor, Some(System::NeoGeoPocket)),
+            (Family::Atari8Bit, Some(System::AtariXegs)),
+            (Family::NeoGeoCd, None),
+            (Family::Jaguar, None),
+        ] {
+            assert_eq!(cheat_system(family), system, "{family:?}");
+        }
+    }
+
+    #[test]
+    fn removing_a_refused_code_sends_the_others_again() {
+        let user = |code: &str| UserCheat {
+            name: "Synthetic".into(),
+            kind: Kind::Rom,
+            code: code.into(),
+            enabled: true,
+        };
+        let mut state = State {
+            system: Some(System::AtariXegs),
+            // The session refused the set: the second offset is past the
+            // end of this cartridge.
+            support: Some(Support::NONE),
+            user: vec![user("0010:05"), user("1FFFFF:05")],
+            ..State::default()
+        };
+        assert!(state.entries().iter().all(|entry| entry.error.is_some()));
+        state.user.pop();
+        assert_eq!(state.patches().rom_bytes(), &[(0x10, 5, None)]);
     }
 }
