@@ -30,7 +30,6 @@ pub mod board;
 mod bus;
 mod cd;
 pub mod debug;
-mod devices;
 mod events;
 mod frame;
 mod fxga;
