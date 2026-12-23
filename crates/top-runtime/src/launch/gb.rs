@@ -968,7 +968,7 @@ pub fn gb_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             values: vec![val("0", "Off"), val("1", "One frame"), val("2", "Two frames")],
             default: "0".into(),
             takes_effect_on_load: false,
-            enhancement: Some(EnhancementClass::MachineAltering),
+            enhancement: Some(EnhancementClass::InformedPresentation),
         },
         OptionDef {
             key: GB_PALETTE_KEY.into(),
