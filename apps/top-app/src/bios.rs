@@ -98,9 +98,27 @@ fn cd_image(
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                t!("md-bios-missing-for-game", hash = short_hash(own)),
+                MissingChoice(t!("md-bios-missing-for-game", hash = short_hash(own))),
             )
         })
+}
+
+/// The image a game chose for itself is gone. Its text is the whole refusal.
+#[derive(Debug)]
+struct MissingChoice(String);
+
+impl std::fmt::Display for MissingChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for MissingChoice {}
+
+pub(crate) fn is_missing_choice(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(<dyn std::error::Error + Send + Sync>::is::<MissingChoice>)
 }
 
 fn short_hash(sha1: &str) -> &str {
