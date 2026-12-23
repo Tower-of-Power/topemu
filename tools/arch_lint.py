@@ -384,7 +384,7 @@ DYN_SITES: dict[str, dict[str, str]] = {
     "crates/top-core/src/diagnostics.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/exec.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/gba/board.rs": {"FnMut": "optional event trace, absent in Play"},
-    "crates/top-core/src/iso9660.rs": {"FnMut": "2,048-byte block reads at identification"},
+    "crates/top-disc/src/iso9660.rs": {"FnMut": "2,048-byte block reads at identification"},
     "crates/top-core/src/mcd/mod.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/md/chips.rs": {"FnMut": "raster and FIFO events of an observed run"},
     "crates/top-core/src/md/machine.rs": {"FnMut": "diagnostic drain, once per host poll"},
