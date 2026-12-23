@@ -163,7 +163,8 @@ pub(crate) fn file_error(error: file::Error) -> StateError {
 #[derive(Default)]
 pub(crate) struct X32CdStates {
     file: Option<S32xCdFileTools>,
-    undo: Option<(Slot<S32xCdMachine>, u64)>,
+    pub(crate) rewind: Option<crate::cd_rewind::CdRing>,
+    pub(crate) undo: Option<(Slot<S32xCdMachine>, u64)>,
 }
 
 impl X32CdStates {
@@ -227,6 +228,7 @@ impl NativeSession<S32xCd> {
         self.integrity_gate.record_load_report(report);
         self.staging.states.undo = Some((before, self.next_index));
         self.next_index = next;
+        self.clear_rewind();
         self.restore_x32cd_timeline();
         Ok(())
     }
@@ -248,6 +250,7 @@ impl NativeSession<S32xCd> {
         self.integrity_gate.invalidate_cold_boot();
         self.next_index = *index;
         self.staging.states.undo = None;
+        self.clear_rewind();
         self.restore_x32cd_timeline();
         Ok(())
     }
@@ -286,15 +289,16 @@ impl NativeSession<S32xCd> {
             .map_err(file_error)?;
         self.integrity_gate.record_load_report(report);
         self.staging.states.undo = None;
+        self.clear_rewind();
         self.restore_x32cd_timeline();
         Ok(())
     }
 
-    fn check_x32cd_load(&self) -> Result<(), StateError> {
+    pub(crate) fn check_x32cd_load(&self) -> Result<(), StateError> {
         self.integrity_gate.check().map_err(|_| StateError::Refused)
     }
 
-    fn restore_x32cd_timeline(&mut self) {
+    pub(crate) fn restore_x32cd_timeline(&mut self) {
         self.port_movie = None;
         self.confirm_cartridge_save();
         self.staging.bram.restore(
@@ -580,6 +584,7 @@ impl NativeSession<Md> {
 pub(crate) struct CdStates {
     file: Option<CdFileTools>,
     pub(crate) scratch: Scratch<CdMachine>,
+    pub(crate) rewind: Option<crate::cd_rewind::CdRing>,
     bytes: Vec<u8>,
     pub(crate) undo: Option<(Slot<CdMachine>, u64)>,
 }
@@ -589,6 +594,7 @@ impl CdStates {
         Self {
             file: None,
             scratch: system.state_scratch(),
+            rewind: None,
             bytes: Vec::new(),
             undo: None,
         }
@@ -630,7 +636,7 @@ impl NativeSession<MdCd> {
                 |projection| thumbnail(projection.frame()),
             )
         } else {
-            thumbnail(self.surface.frame(&info))
+            thumbnail(self.picture().ok_or(StateError::Invalid)?)
         };
         let tools = self.staging.states.tools(&self.system)?;
         encode_slot(
@@ -677,6 +683,7 @@ impl NativeSession<MdCd> {
         self.staging.states.undo = Some((before, self.next_index));
         self.next_index = next;
         self.integrity_gate.record_load_report(report);
+        self.clear_rewind();
         self.restored_timeline(false);
         Ok(report)
     }
@@ -695,6 +702,7 @@ impl NativeSession<MdCd> {
         self.integrity_gate.invalidate_cold_boot();
         self.next_index = *index;
         self.staging.states.undo = None;
+        self.clear_rewind();
         self.restored_timeline(true);
         Ok(())
     }
@@ -730,6 +738,7 @@ impl NativeSession<MdCd> {
             hd.clear();
         }
         self.staging.partial = None;
+        self.staging.rewound = None;
         self.field_info = None;
         self.digests = None;
         self.surface.clear();
@@ -770,6 +779,7 @@ impl NativeSession<MdCd> {
         self.check_load()?;
         self.decode_cd_bytes(ctx, src)?;
         self.staging.states.undo = None;
+        self.clear_rewind();
         self.restored_timeline(true);
         Ok(())
     }

@@ -48,7 +48,7 @@ pub struct X32CdCheckpoint {
 
 pub struct Staging {
     pub(crate) recovery: Slot<S32xCdMachine>,
-    hash: (Scratch<S32xCdMachine>, HashCache),
+    pub(crate) hash: (Scratch<S32xCdMachine>, HashCache),
     pub(crate) layers: S32xLayers,
     pub(crate) view: S32xView,
     pub(crate) picture: crate::video::MarsPicture,
@@ -61,7 +61,7 @@ pub struct Staging {
     fired_video_hacks: u16,
     debugger: Option<MarsDebugger<S32xCdMachine>>,
     pending_pcb: BTreeSet<usize>,
-    prefix: Option<(FieldInterval, top_core::av::FieldPrefix, bool)>,
+    pub(crate) prefix: Option<(FieldInterval, top_core::av::FieldPrefix, bool)>,
 }
 
 impl Staging {
@@ -426,6 +426,7 @@ impl NativeSession<S32xCd> {
         self.system
             .decode_x32cd(&checkpoint.bytes, &mut self.staging.hash.0)?;
         self.next_index = checkpoint.index;
+        self.clear_rewind();
         self.discard_x32cd_output();
         Ok(())
     }
@@ -510,6 +511,7 @@ impl NativeSession<S32xCd> {
     }
 
     fn detach_for_integrity(&mut self) {
+        self.disable_rewind();
         self.clear_cheats_for_integrity();
         self.palette = None;
         if let Some(debug) = &mut self.staging.debugger {
@@ -1065,6 +1067,7 @@ impl CoreSession for NativeSession<S32xCd> {
     ) -> HostOutcome {
         self.apply_cheats_at_cut();
         out.video = VideoOut::None;
+        self.staging.native.info = None;
         self.field_info = None;
         if self.integrity_gate.check().is_ok() && self.staging.debugger.is_some() {
             return self.run_exact_frame(ctl, out);
@@ -1211,6 +1214,8 @@ mod tests {
         S32xFirmware,
     };
     use top_host_api::{AudioSink as HostAudioSink, Effect, EffectSink};
+
+    mod rewind;
 
     fn session() -> NativeSession<S32xCd> {
         with_discs(CdRegion::Usa, [7, 8])

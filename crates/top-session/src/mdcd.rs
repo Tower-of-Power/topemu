@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! `NativeSession<MdCd>`: Mode 1 (cartridge + Mega CD) session.
 //!
-//! Debugger, run-ahead and rewind are explicitly unavailable for `MdCd`:
-//! `caps().probe` is false, `probe()` returns `None`, and the rewind /
-//! run-ahead helpers report unavailability instead of silently no-oping.
+//! Debugger and run-ahead are explicitly unavailable for `MdCd`:
+//! `caps().probe` is false, `probe()` returns `None`, and the run-ahead
+//! helper reports unavailability instead of silently no-oping.
+//! Rewind lives in `cd_rewind.rs`.
 //! Memory import is likewise unavailable; named RAM is read-only here.
 use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
@@ -368,12 +369,6 @@ impl NativeSession<MdCd> {
     pub const fn run_ahead_depth(&self) -> Option<NonZeroU8> {
         None
     }
-
-    /// # Errors
-    /// Always `Unsupported`: rewind is unavailable for `MdCd`.
-    pub fn rewind(&mut self, _fields: usize) -> Result<(), StateError> {
-        Err(StateError::Unsupported)
-    }
 }
 
 impl MediaControl for NativeSession<MdCd> {
@@ -565,6 +560,7 @@ impl CoreSession for NativeSession<MdCd> {
         self.capture.view = None;
         self.digests = None;
         self.field_info = None;
+        self.staging.rewound = None;
         let cut = self.cut();
         let partial = self.staging.partial.take();
         if let Some(ld) = &mut self.staging.ld {

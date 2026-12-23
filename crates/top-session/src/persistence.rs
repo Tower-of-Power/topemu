@@ -331,6 +331,7 @@ impl NativeSession<MdCd> {
         }
         self.integrity_gate.check_entry(self.cut().edge)?;
         self.clear_cheats_for_integrity();
+        self.disable_rewind();
         self.palette = None;
         self.staging.swap_movie = None;
         self.integrity_gate.enter(claim);
@@ -371,6 +372,7 @@ impl NativeSession<MdCd> {
                 .is_err()
             {
                 self.clear_cheats_for_integrity();
+                self.disable_rewind();
                 self.palette = None;
                 self.staging.swap_movie = None;
                 self.integrity_gate.force_without_claim();
