@@ -2598,6 +2598,11 @@ impl System<Md> {
 
     /// Run an exclusive interval, then lend its canonical pixels and PCM
     /// to the supplied sinks. Consecutive calls can append to a `FieldWriter`.
+    ///
+    /// A run that stops before its target (an observer stop, a device stop,
+    /// unknown hardware or a media fault) lends what it produced up to its
+    /// cut, and the next call continues the same field. Only a refused run
+    /// lends nothing. The machine never depends on the sinks.
     pub fn run_with_sinks<X: Exec>(
         &mut self,
         exec: &mut X,
