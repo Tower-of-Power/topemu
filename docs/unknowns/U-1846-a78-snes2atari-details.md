@@ -3,14 +3,14 @@ system: a7800
 component: "SNES2Atari left jack, data polarity and detection"
 question: "Which bits and INPT register does the adapter use on the left jack, is the data line uninverted, and does the documented presence test read the 17th sample as described?"
 impact: low
-filed_from: "[Atari 7800 I/O specification](../../crates/top-core/src/a7800/io.rs) (S-A78-IO #588) on 2026-12-21"
+filed_from: "[Atari 7800 I/O specification](../../crates/top-a7800/src/io.rs) (S-A78-IO #588) on 2026-12-21"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1846 — SNES2Atari left jack, data polarity and detection
 
 - System — `a7800`
 - Impact — low
-- Source keys and contract — Atari 7800 I/O specification (`crates/top-core/src/a7800/io.rs`, issue #588), M-A78 epic #535
+- Source keys and contract — Atari 7800 I/O specification (`crates/top-a7800/src/io.rs`, issue #588), M-A78 epic #535
 
 ## Question
 

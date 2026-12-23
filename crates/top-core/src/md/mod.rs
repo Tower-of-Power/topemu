@@ -59,7 +59,6 @@ pub(crate) use cd_adapter::CdPort;
 mod board;
 mod chips;
 pub(crate) use crate::cpu_identity::{continuation_identity, initial_main};
-pub(crate) use chips::ticks_per_second;
 mod debugger;
 pub(crate) use debugger::M68kPhaseRegisters;
 pub use debugger::{
