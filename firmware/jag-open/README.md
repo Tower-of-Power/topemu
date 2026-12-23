@@ -1,6 +1,6 @@
 # TopEmu open boot ROM for the Atari Jaguar
 
-An original 128 KiB console ROM that starts cartridges. It replaces a stock boot ROM only when the player selects it. **TopEmu does not embed it yet** ([#791](https://github.com/Tower-of-Power/topemu/issues/791), cut J4). It cannot start discs ([#2338](https://github.com/Tower-of-Power/topemu/issues/2338)).
+An original 128 KiB console ROM that starts cartridges. TopEmu carries it and uses it only when the player selects it. The wave ROM of the DSP is still needed as a file. It cannot start discs ([#2338](https://github.com/Tower-of-Power/topemu/issues/2338)).
 
 ## What it does
 
@@ -43,7 +43,7 @@ Written for TopEmu. The author learned the hardware and the hand-over state from
 firmware/jag-open/build.sh OUTPUT.bin
 ```
 
-This needs the m68k-elf Binutils 2.44 from `tools/build-x32-binutils.sh`. The script compares the image with [sha256](sha256). After a deliberate change, update that file.
+This needs the m68k-elf Binutils 2.44 from `tools/build-x32-binutils.sh`. The script compares the image with [sha256](sha256). After a deliberate change, update that file and `crates/top-core/src/jag/open_boot.rs`, which holds the image without its padding.
 
 ## Checked
 
