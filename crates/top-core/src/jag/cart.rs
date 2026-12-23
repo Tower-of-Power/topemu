@@ -60,6 +60,16 @@ const DEFAULT_EEPROM: Part = Part::C46;
 
 const PROFILES: [([u8; 20], CartridgeProfile); 0] = [];
 
+fn profile(sha1: [u8; 20], rom_bytes: usize) -> CartridgeProfile {
+    PROFILES
+        .iter()
+        .find_map(|(hash, profile)| (*hash == sha1).then_some(*profile))
+        .unwrap_or(CartridgeProfile {
+            rom_bytes,
+            eeprom: Some(DEFAULT_EEPROM),
+        })
+}
+
 /// Resolved retail cartridge. The container declaration is excluded from
 /// media identity because both formats expose the same guest bytes.
 #[derive(Clone)]
@@ -96,18 +106,25 @@ impl Cartridge {
             return Err(JagBootError::CartridgeLength(bytes.len()));
         }
         let sha1: [u8; 20] = Sha1::digest(bytes).into();
-        let profile = PROFILES
-            .iter()
-            .find_map(|(hash, profile)| (*hash == sha1).then_some(*profile))
-            .unwrap_or(CartridgeProfile {
-                rom_bytes: bytes.len(),
-                eeprom: Some(DEFAULT_EEPROM),
-            });
         Ok(Self {
             image: Image::new(bytes),
             sha1,
-            profile,
+            profile: profile(sha1, bytes.len()),
         })
+    }
+
+    /// Fit an upload `offset` bytes into the window, with `$FF` below it. The
+    /// profile table is keyed by the uploaded bytes, because the filler is not
+    /// part of any dump. The caller has checked the range.
+    pub(super) fn fitted(offset: usize, upload: &[u8]) -> Self {
+        let mut bytes = alloc::vec![0xff; offset];
+        bytes.extend_from_slice(upload);
+        let sha1 = Sha1::digest(&bytes).into();
+        Self {
+            profile: profile(Sha1::digest(upload).into(), bytes.len()),
+            image: Image::new(&bytes),
+            sha1,
+        }
     }
 
     /// The ROM1 payload after copier header normalization.

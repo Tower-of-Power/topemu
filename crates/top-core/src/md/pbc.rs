@@ -217,7 +217,7 @@ mod tests {
     fn pbc_mode4_ipl_leaves_main_dormant_during_a_z80_reset() {
         for kind in [TableKind::Fast, TableKind::Exact] {
             let mut md = power_on(Host::Md1, &[0x76], Board::LINEAR);
-            let vdp = &mut md.machine.sys.chips.vdp;
+            let vdp = &mut md.machine.sys.chips.console.vdp;
             vdp.pbc_write_control(0x14).unwrap();
             vdp.pbc_write_control(0x80).unwrap();
             // Select Mode 4 with the display blank, so only the counters run.
@@ -238,9 +238,9 @@ mod tests {
             assert!(md.machine.sys.island.sound.held_in_reset());
             let sound_before = exec.counters.masters[usize::from(SOUND)].cycles;
             run(&mut md, &mut exec, 19_000);
-            assert_eq!(md.machine.sys.chips.vdp.raster().ipl(), 4);
+            assert_eq!(md.machine.sys.chips.console.vdp.raster().ipl(), 4);
             assert!(exec.obs.ipl4_rise.get());
-            assert_eq!(md.machine.sys.chips.timing.z80_int(), 1);
+            assert_eq!(md.machine.sys.chips.console.timing.z80_int(), 1);
             assert!(matches!(&exec.obs.int_edges.borrow()[..], [(_, 0, 1)]));
             assert_eq!(
                 md.pad_buttons(top_io::PortId::One),
@@ -255,7 +255,7 @@ mod tests {
             run(&mut md, &mut exec, 24_000);
             assert!(!md.machine.sys.island.sound.held_in_reset());
             assert!(exec.counters.masters[usize::from(SOUND)].cycles > sound_before);
-            assert_eq!(md.machine.sys.chips.vdp.raster().ipl(), 4);
+            assert_eq!(md.machine.sys.chips.console.vdp.raster().ipl(), 4);
             check_main_held(&md, &exec);
         }
     }
@@ -549,7 +549,7 @@ mod tests {
             let a_low = if md_pad { 0xd2 } else { 0xde };
             assert_eq!(reads, [a_low, 0x9f, 0, 0xde, 0xdf, h, 0xfe, 0xdf, h]);
             assert_eq!(exec.obs.psg_writes.get(), 1);
-            let psg = md.machine.sys.chips.psg.view();
+            let psg = md.machine.sys.chips.console.psg.view();
             assert_eq!((psg.latched, psg.atten[0]), (1, 3));
         }
     }
@@ -578,7 +578,7 @@ mod tests {
         run(&mut md, &mut exec, 18_000);
         check_zero_waits(&exec.obs);
         assert_eq!(md.sound_registers().hl, 0xa564);
-        let vdp = &md.machine.sys.chips.vdp;
+        let vdp = &md.machine.sys.chips.console.vdp;
         assert_eq!(vdp.mode4_fetch(0x3ffe).0.to_le_bytes()[0], 0xa5);
         assert_eq!(vdp.mode4_fetch(0).0, 0x64c9);
         assert_eq!(vdp.inspect_ports().registers[7], 0x35);
@@ -602,9 +602,12 @@ mod tests {
             .unwrap();
         let mut split = power_on(Host::Md1, &rom, Board::LINEAR);
         run(&mut split, &mut Play, first);
-        let before = split.machine.sys.chips.vdp.mode4_fetch(0x3ffe).0;
+        let before = split.machine.sys.chips.console.vdp.mode4_fetch(0x3ffe).0;
         run(&mut split, &mut Play, first + 1);
-        assert_eq!(split.machine.sys.chips.vdp.mode4_fetch(0x3ffe).0, before);
+        assert_eq!(
+            split.machine.sys.chips.console.vdp.mode4_fetch(0x3ffe).0,
+            before
+        );
         let mut slot = split.slot();
         split.save(&mut slot).unwrap();
         run(&mut split, &mut Play, first + 61);
@@ -613,6 +616,7 @@ mod tests {
                 .machine
                 .sys
                 .chips
+                .console
                 .vdp
                 .mode4_fetch(0x3ffe)
                 .0
@@ -620,7 +624,10 @@ mod tests {
             0xa5
         );
         split.load(&mut slot).unwrap();
-        assert_eq!(split.machine.sys.chips.vdp.mode4_fetch(0x3ffe).0, before);
+        assert_eq!(
+            split.machine.sys.chips.console.vdp.mode4_fetch(0x3ffe).0,
+            before
+        );
         run(&mut split, &mut Play, 18_000);
         let (mut scratch, mut cache) = split.hash_tools();
         assert_eq!(
@@ -1073,7 +1080,7 @@ mod tests {
             let mut source = seed(TableKind::Fast);
             run(&mut source, &mut Play, *cut);
             if *cut >= pause {
-                let Media::Pbc(media) = &source.machine.sys.chips.cart else {
+                let Media::Pbc(media) = &source.machine.sys.chips.slot.cart else {
                     unreachable!()
                 };
                 assert_eq!((media.pause.level, media.pause.edge_id), (1, 1));
@@ -1382,17 +1389,17 @@ mod tests {
         let mut md = power_on(Host::Md1, &rom, Board::LINEAR);
         run(&mut md, &mut Play, EDGE);
         let chips = &mut md.machine.sys.chips;
-        assert_eq!(chips.vdp.inspect_ports().pending & 6, 2);
-        assert!(chips.vdp.pbc_irq());
-        assert_eq!(chips.peek_pbc_port(Target::PbcVdpStatus), 0);
+        assert_eq!(chips.console.vdp.inspect_ports().pending & 6, 2);
+        assert!(chips.console.vdp.pbc_irq());
+        assert_eq!(chips.console.peek_pbc_port(Target::PbcVdpStatus), 0);
         // Supply a coincident strobe to the MD device stages directly. The
         // cold Z80 grid does not place an instruction's I/O edge at this dot.
         Devices::<3>::before_samples(chips, (), EDGE);
-        assert_eq!(chips.peek_pbc_port(Target::PbcVdpStatus), 0x80);
-        assert_eq!(chips.vdp.inspect_ports().pending & 6, 6);
-        chips.vdp.pbc_acknowledge_status();
-        assert_eq!(chips.peek_pbc_port(Target::PbcVdpStatus), 0);
-        assert!(!chips.vdp.pbc_irq());
+        assert_eq!(chips.console.peek_pbc_port(Target::PbcVdpStatus), 0x80);
+        assert_eq!(chips.console.vdp.inspect_ports().pending & 6, 6);
+        chips.console.vdp.pbc_acknowledge_status();
+        assert_eq!(chips.console.peek_pbc_port(Target::PbcVdpStatus), 0);
+        assert!(!chips.console.vdp.pbc_irq());
     }
 
     #[test]
@@ -1436,7 +1443,10 @@ mod tests {
             [(FRAME_IRQ, 0, 1), (status, 1, 0)]
         );
         assert_eq!(md.sound_registers().bc, 0x8000);
-        assert_eq!(md.machine.sys.chips.vdp.inspect_ports().registers[0], 0x81);
+        assert_eq!(
+            md.machine.sys.chips.console.vdp.inspect_ports().registers[0],
+            0x81
+        );
         check_zero_waits(&exec.obs);
 
         let mut split = power_on(Host::Md1, &rom, Board::LINEAR);
@@ -1445,16 +1455,22 @@ mod tests {
         let before = split.state_hash(&mut scratch, &mut cache).unwrap();
         for port in [0xbf, 0x81, 0x57bf, 0xffbf] {
             assert_eq!(split.debug_z80_port(port), Some(0x80));
-            assert_eq!(split.machine.sys.chips.timing.z80_int(), 1);
-            assert_eq!(split.machine.sys.chips.vdp.inspect_ports().pending & 6, 6);
+            assert_eq!(split.machine.sys.chips.console.timing.z80_int(), 1);
+            assert_eq!(
+                split.machine.sys.chips.console.vdp.inspect_ports().pending & 6,
+                6
+            );
             assert_eq!(split.state_hash(&mut scratch, &mut cache).unwrap(), before);
         }
         run(&mut split, &mut Play, status);
         assert_eq!(split.debug_z80_port(0xbf), Some(0x80));
         run(&mut split, &mut Play, status + 1);
         assert_eq!(split.debug_z80_port(0xbf), Some(0));
-        assert_eq!(split.machine.sys.chips.vdp.inspect_ports().pending & 6, 0);
-        assert_eq!(split.machine.sys.chips.timing.z80_int(), 0);
+        assert_eq!(
+            split.machine.sys.chips.console.vdp.inspect_ports().pending & 6,
+            0
+        );
+        assert_eq!(split.machine.sys.chips.console.timing.z80_int(), 0);
         run(&mut split, &mut Play, FRAME_IRQ + 5_000);
         assert_eq!(
             split.state_hash(&mut scratch, &mut cache).unwrap(),
@@ -1619,7 +1635,7 @@ mod tests {
         image[vdpb + 12] = 2; // The older VRAM write can coexist with the granted write.
         md.decode(&image, &mut scratch).unwrap();
         run(&mut md, &mut Play, strobe + 180);
-        assert_eq!(md.machine.sys.chips.vdp.mode4_fetch(0).0, 0xff52);
+        assert_eq!(md.machine.sys.chips.console.vdp.mode4_fetch(0).0, 0xff52);
     }
 
     #[test]
@@ -1653,8 +1669,11 @@ mod tests {
                 assert_eq!(byte(md, 0x8000), 0x6b);
                 assert_eq!(byte(md, 0xc040), 0xff);
                 assert_eq!(md.sound_ram()[0x40], 0x63);
-                assert_eq!(md.machine.sys.chips.vdp.inspect_ports().registers[7], 0x1d);
-                assert_eq!(md.machine.sys.chips.psg.view().atten[0], 2);
+                assert_eq!(
+                    md.machine.sys.chips.console.vdp.inspect_ports().registers[7],
+                    0x1d
+                );
+                assert_eq!(md.machine.sys.chips.console.psg.view().atten[0], 2);
                 assert_eq!(md.debug_z80_port(0xdd), Some(0x9f));
             };
             check(&md);
@@ -1664,7 +1683,7 @@ mod tests {
             run(&mut md, &mut exec, 30_550);
             assert!(!md.machine.sys.island.sound.held_in_reset());
             check(&md);
-            let Media::Pbc(media) = &md.machine.sys.chips.cart else {
+            let Media::Pbc(media) = &md.machine.sys.chips.slot.cart else {
                 unreachable!()
             };
             assert_eq!((media.pause.level, media.pause.edge_id), (1, 1));
@@ -1672,8 +1691,18 @@ mod tests {
             assert_eq!(byte(&fresh, 0x8000), 0);
             assert_eq!(byte(&fresh, 0xc040), 0);
             assert_eq!(fresh.debug_z80_port(0xdd), Some(0xdf));
-            assert_eq!(fresh.machine.sys.chips.vdp.inspect_ports().registers[7], 0);
-            assert_ne!(fresh.machine.sys.chips.psg.view().atten[0], 2);
+            assert_eq!(
+                fresh
+                    .machine
+                    .sys
+                    .chips
+                    .console
+                    .vdp
+                    .inspect_ports()
+                    .registers[7],
+                0
+            );
+            assert_ne!(fresh.machine.sys.chips.console.psg.view().atten[0], 2);
             assert_eq!(
                 fresh.submit_input(
                     Time::md(0),
@@ -1716,7 +1745,7 @@ mod tests {
         .unwrap();
         assert_eq!(md.accessory(top_io::PortId::One), top_io::Accessory::Pad3);
         assert_eq!([0, 0x4000, 0x8000].map(|addr| byte(&md, addr)), [0, 1, 2]);
-        let Media::Pbc(media) = &md.machine.sys.chips.cart else {
+        let Media::Pbc(media) = &md.machine.sys.chips.slot.cart else {
             unreachable!()
         };
         assert!(media.cart.sram().is_none());

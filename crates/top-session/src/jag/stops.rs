@@ -264,8 +264,8 @@ impl Debug {
             **timeline = Load::new(cut, hold).with_timeline();
         }
         self.video = self.video.as_ref().map(|_| Recorder::default());
-        if let Some((_, recorder)) = &mut self.devices {
-            *recorder = super::device_debug::Recorder::default();
+        if let Some((page, recorder)) = &mut self.devices {
+            *recorder = super::device_debug::Recorder::new(*page);
         }
         self.faults = self.faults.as_ref().map(|_| Box::default());
     }
@@ -476,7 +476,15 @@ impl Debugger for Debug {
     }
 
     fn cd_enabled(&self) -> bool {
-        matches!(self.devices, Some((JagDeviceCapture::Cd, _)))
+        matches!(
+            self.devices,
+            Some((JagDeviceCapture::Cd | JagDeviceCapture::CdBios, _))
+        )
+    }
+
+    fn cd_bios_returns(&self) -> Option<Vec<u32>> {
+        let (_, recorder) = self.devices.as_ref()?;
+        Some(recorder.calls.as_ref()?.returns())
     }
 
     fn faults_enabled(&self) -> bool {

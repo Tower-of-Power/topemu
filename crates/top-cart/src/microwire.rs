@@ -145,10 +145,14 @@
 //!     BSS is zeroed. The 68000 starts in supervisor mode at the entry address with the stack pointer at
 //!     `$200000`. `single-source (Virtual Jaguar)` \[9\]\[11\]; the rest of the machine state at entry
 //!     (video setup the boot ROM leaves) is `U-2878`. ADR-0035 requires the console firmware
-//!     to reach the developer-ready boundary first; no ROM has a qualified
-//!     ready PC yet, so the user declares it (`U-2809`). A console reset re-arms
-//!     the sideload for that boundary. No cartridge EEPROM is attached unless the
-//!     user picks one.
+//!     to reach the developer-ready boundary first; the sideload module lists
+//!     the ready PC of both Stubulator ROMs, and for any other ROM the user
+//!     declares it (`U-2809`). A console reset re-arms the sideload for that
+//!     boundary. An upload into DRAM gets no cartridge EEPROM. *Amendment
+//!     (#2137):* an image in the cartridge window stands in for the cartridge,
+//!     so it gets the part of note 8: a table row for the SHA-1 of the uploaded
+//!     bytes, else the default 93C46. Its BSS is not zeroed, because the BSS of a program
+//!     in ROM is elsewhere and the header gives no address this loader reads.
 //!
 //! # Test vectors
 //!
