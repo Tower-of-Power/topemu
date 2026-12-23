@@ -1178,6 +1178,7 @@ use crate::eeprom::{Part, Wiring};
 
 mod bandai;
 mod discrete;
+mod event;
 pub(super) mod geometry;
 mod irq;
 mod jaleco;
@@ -1185,6 +1186,7 @@ mod licensed;
 mod namco;
 mod sunsoft3;
 mod vrc3;
+mod x1_017;
 
 use irq::Irq;
 pub use irq::Tier2IrqDebug;
@@ -1313,6 +1315,7 @@ impl Registers {
             }
             33 | 48 => simple && self.prg[..2].iter().all(|&bank| bank <= 63),
             64 => simple && self.select & 0x10 == 0,
+            105 => event::registers_valid(&self),
             65 => simple && self.mode == 0,
             68 => {
                 bank <= 7
@@ -1357,6 +1360,7 @@ impl Registers {
                     && self.prg.iter().all(|&bank| bank <= 63)
                     && self.chr[..2].iter().all(|bank| bank & 1 == 0)
             }
+            552 => self.valid_x1_017(),
             87 => simple && bank == 0 && self.chr[0] <= 3,
             88 | 154 => {
                 simple
@@ -1418,6 +1422,7 @@ impl Tier2State {
             && Mirroring::from_u8(self.regs.mirroring).is_some()
             && self.regs.valid(self.mapper, self.submapper)
             && self.irq.valid(self.mapper, self.submapper)
+            && (self.mapper != 105 || event::request_valid(&self.regs, self.irq))
             && if matches!(self.mapper, 118 | 119) {
                 self.mmc3.valid_tier2() && self.regs == Self::cold().regs
             } else {
@@ -1466,6 +1471,12 @@ impl Tier2Board {
                 regs.outer = 0xff;
                 // Keep the menu at the physical end even for uneven ROM geometry.
                 regs.ram_control = 1;
+            }
+            105 => {
+                regs.prg[0] = event::WRAM_DISABLE;
+                regs.chr[0] = event::TIMER_RESET;
+                regs.select = event::SERIAL_EMPTY;
+                regs.mode = event::PRG_MODE_3;
             }
             65 => regs.prg = [0, 1, 0xfe],
             184 => regs.chr[1] = 4,
@@ -1566,10 +1577,12 @@ impl Tier2Board {
     /// Whether a raw RAM write would bypass mapper address decoding or protection.
     #[must_use]
     pub const fn protected_prg_ram(&self) -> bool {
-        matches!(
-            self.config.mapper,
-            16 | 68 | 80 | 118 | 153 | 159 | 207 | 210
-        )
+        self.config.mapper == 105
+            || self.config.mapper == 552
+            || matches!(
+                self.config.mapper,
+                16 | 68 | 80 | 118 | 153 | 159 | 207 | 210
+            )
     }
 
     /// Whether a write to populated parallel RAM is blocked by a protection latch.
@@ -1577,7 +1590,9 @@ impl Tier2Board {
     pub fn prg_ram_write_blocked(&self, addr: u16) -> bool {
         let start = match self.config.mapper {
             80 | 207 => 0x7f00,
+            552 if addr < x1_017::RAM_END => 0x6000,
             68 | 118 | 153 | 210 => 0x6000,
+            105 => 0x6000,
             _ => return false,
         };
         (start..0x8000).contains(&addr)
@@ -1708,6 +1723,7 @@ impl Tier2Board {
                     [false, false, true, true]
                 }
             }
+            105 => event::prg_fixed(regs),
             73 => [false, false, true, true],
             79 | 113 | 140 | 148 => [false, false, false, false],
             72 => [false, false, true, true],
@@ -1778,8 +1794,10 @@ impl Tier2Board {
         let enabled = match self.config.mapper {
             18 | 32 => true,
             68 | 153 => control != 0,
+            105 => self.state.regs.prg[0] & event::WRAM_DISABLE == 0,
             73 => true,
             80 | 207 => addr >= 0x7f00 && control == 0xa3,
+            552 => self.x1_017_ram_enabled(addr),
             118 => self.state.mmc3.tier2_ram_enabled(write),
             210 => !write || control != 0,
             _ => false,
@@ -1813,7 +1831,9 @@ impl Tier2Board {
             16 | 159 | 18 | 32 | 65 | 210 => usize::from(regs.chr[slot]),
             33 | 48 => self.tc_chr_bank(slot),
             80 | 207 => paired_chr_bank(regs.chr, slot),
+            552 => self.x1_017_chr_bank(slot),
             64 => self.rambo_chr_bank(slot),
+            105 => slot,
             68 => usize::from(regs.chr[slot / 2]) * 2 + slot % 2,
             67 => usize::from(regs.chr[slot / 2]) * 2 + slot % 2,
             75 | 184 => usize::from(regs.chr[slot / 4]) * 4 + slot % 4,
@@ -1856,6 +1876,7 @@ impl Tier2Board {
     pub const fn chr_bank_size(&self) -> usize {
         match self.config.mapper {
             16 | 18 | 32 | 33 | 48 | 64 | 65 | 80 | 88 | 118 | 119 | 154 | 159 | 207 | 210 => KIB,
+            552 => KIB,
             68 => 2 * KIB,
             67 => 2 * KIB,
             75 | 184 => 4 * KIB,
@@ -1909,9 +1930,11 @@ impl NesBoardTrait for Tier2Board {
         match self.config.mapper {
             16 | 153 | 159 => self.write_bandai(addr, value, m2_cycle),
             18 | 32 | 33 | 48 | 65 | 68 | 75 | 80 | 207 => self.write_licensed(addr, value),
+            552 => self.write_x1_017(addr, value),
             67 => self.write_sunsoft3(addr, value),
             73 => self.write_vrc3(addr, value),
             64 | 88 | 118 | 119 | 154 | 210 => self.write_namco_tengen(addr, value),
+            105 => self.write_event(addr, value),
             72 => self.write_jf17(addr, value),
             86 => self.write_jf13(addr, value),
             92 => self.write_jf17(addr, value),
@@ -1939,6 +1962,7 @@ impl NesBoardTrait for Tier2Board {
         match self.config.mapper {
             16 | 159 => self.advance_eeprom(m2_cycle),
             68 => self.state.regs.rom_timer = self.state.regs.rom_timer.saturating_sub(1),
+            105 => self.tick_event(),
             118 | 119 => self.state.mmc3.tick_a12_low(),
             _ => {}
         }
@@ -1954,6 +1978,9 @@ impl NesBoardTrait for Tier2Board {
         self.state.irq = Irq::cold();
         self.state.mmc3.reset_irq();
         self.state.regs.rom_timer = 0;
+        if self.config.mapper == 105 {
+            self.state.regs.outer = 0;
+        }
     }
 
     fn prg_rom_len(&self) -> usize {
@@ -1981,6 +2008,10 @@ impl NesBoardTrait for Tier2Board {
         let byte = self
             .ram_offset(addr, false)
             .and_then(|offset| self.prg_ram.as_ref()?.bytes().get(offset));
+        // The X1-017 pulls the data bus down, so nothing below ROM floats.
+        if byte.is_none() && self.config.mapper == 552 {
+            return CpuReadResult::Driven(0);
+        }
         byte.map_or(CpuReadResult::OpenBus, |&value| {
             CpuReadResult::Driven(value)
         })

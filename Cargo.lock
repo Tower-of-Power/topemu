@@ -3856,6 +3856,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-mobile-adapter"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-mpeg1"
 version = "0.1.0"
 dependencies = [

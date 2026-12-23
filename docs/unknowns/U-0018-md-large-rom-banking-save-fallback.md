@@ -40,8 +40,8 @@ Modern homebrew (*Demons of Asteborg*, *Pier Solar* class, SGDK/SSF-FS builds up
 2. **> 32 MiB banking standardization beyond Sega TB #20 (`unknown`):** Sega TB #20 specifies a 6-bit bank register (32 MiB maximum), and Krikzz's `SSF-FS` README (`K11`) states only that emulator mode switches banks "as in the regular SSF mapper" and that ROM size is "limited by the emulator" without defining a register width. Whether any documented > 32 MiB standard exists (for example, 8-bit odd-byte bank indices up to 128 MiB vs 16-bit word bank indices up to 32 GiB) — or whether > 32 MiB requires a registered project decision — remains open. Until a source or decision settles this, images > 32 MiB return `Selection::NeedsProfile`.
 3. **`SEGA SSF` header ambiguity when no `RA` header is present (`unknown`):** Both SGDK/Plutiedev (standard Sega TB #20) and Krikzz Extended-SSF v2 use `"SEGA SSF        "` at `$100`. Defaulting to `Mapper::Ssf` serves SGDK, *Overdrive 2*, and `SSF-FS`, while legacy Extended-SSF-only ROMs relying on bank-31 backup RAM, writable ROM, or slot-0 remapping require explicit selection.
 4. **Runtime I²C EEPROM bus-activity inference (`unknown`):** Physical cartridge boards are fixed hardware and every documented flash cart selects save profiles before boot; no hardware rule exists for runtime I²C wiring detection. If an emulator heuristic is ever desired for unrecognized images, it must be designed separately and registered under `docs/process/HACKS.md`.
-5. **Parallel EEPROM write-cycle timing & unverified standalone boards (`unknown`):**
-   - Accolade `ACSGEE1191` Samsung `KM28C16` parallel EEPROM write-cycle timing (*Summer Challenge*, *Winter Challenge*, *Jack Nicklaus' Power Challenge Golf*) is unmeasured (any modeled timing default needs a `HACKS.md` registration).
+5. **Unverified standalone boards (`unknown`):**
+   - The Accolade parallel EEPROM boards now have saves, with the write cycle of the Samsung data books. What a real cartridge takes moved to [U-3630](U-3630-md-parallel-eeprom-write-cycle.md).
    - Direct physical PCB teardown is still missing for *Blockbuster World Video Game Championship II (USA)* (`T-81406-00`, listed in Eke-Eke v1, removed in v2, unconfirmed in Black Falcon Games) and Tectoy *Turma da Mônica na Terra dos Monstros (Brazil)* (currently `single-source` EEPROM via Krikzz `MEGAOS-V4.20`; board equivalence with `171-6111A` is inferred).
 6. **Related component unknowns (tracked in their own files, not duplicated here):**
    - [U-0161](U-0161-md-sram-fram-aperture-lanes.md) — SRAM/FRAM capacity (*Sonic 3* `FM1208S` 512×8 vs 2 KiB×8), aperture, D1 protect, and unverified bad/missing-`RA` retail SRAM PCBs.
@@ -69,7 +69,7 @@ The loader gives explicit and verified revision boards precedence, then
 uses applicable exception rows and finally the header rules. Unresolved
 catalog rows only add diagnostic context and use the same mapping and save
 rules as images absent from the catalog. When only save hardware is unknown,
-including the parallel-EEPROM exceptions, the selected mapper boots with
+the selected mapper boots with
 `Save::None` and `Provenance::SaveDisabled`. Inferred mappings that cannot fit
 the image still return `NeedsProfile`. See [board profiles](../../crates/top-cart/src/board.rs)
 §6 for the selection rules.

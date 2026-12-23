@@ -31,7 +31,7 @@ const INDEX_DELTA: [i8; 8] = [-1, -1, -1, -1, 2, 4, 6, 8];
 
 /// Live ADPCM registers, decoder and pending transfers. Deadlines are on the
 /// PCE reference grid. A set `phase_at` marks an active playback clock.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct AdpcmView {
     #[id(1)]
     pub address: u16,
@@ -77,7 +77,46 @@ pub struct AdpcmView {
     pub phase: u64,
 }
 
+impl Default for AdpcmView {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
 impl AdpcmView {
+    /// ADPCM stopped (board note 16). The `$180D` reset bit gives the same
+    /// values for the state it clears (`audio.rs` section 8).
+    const POWER_ON: Self = Self {
+        // Address, pointers, length and the half and end flags are clear.
+        address: 0,
+        read_pointer: 0,
+        write_pointer: 0,
+        length: 0,
+        flags: 0,
+        // No control bit is set and nothing plays. The first nibble is high.
+        control: 0,
+        playing: false,
+        low_nibble: false,
+        phase_at: None,
+        phase: 0,
+        // Rate reads back zero, but the period is 32 kHz until the first rate
+        // write (U-1668).
+        rate: 0,
+        divider_minus_one: 0,
+        // The decoder starts at the midpoint with the smallest step.
+        predictor: 0,
+        step_index: 0,
+        // The buffers' cold contents are not known. Zero is the deterministic
+        // board baseline (U-1650).
+        read_buffer: 0,
+        write_buffer: 0,
+        // No CPU access or DMA is pending.
+        read_at: None,
+        write_at: None,
+        dma_control: 0,
+        dma_at: None,
+    };
+
     pub fn valid(&self, cut: u64) -> bool {
         self.length <= LENGTH_MASK
             && self.flags & !(HALF | END) == 0

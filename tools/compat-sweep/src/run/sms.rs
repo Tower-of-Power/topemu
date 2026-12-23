@@ -634,6 +634,7 @@ mod tests {
                         script: Vec::new(),
                         japan: false,
                         s32x_bios: None,
+                        svp_irom: None,
                     },
                     &SgHints::default(),
                 )

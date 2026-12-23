@@ -712,6 +712,51 @@ fn desktop_guest_faults_respect_integrity_claims() {
     assert!(!session.nes_faults_enabled());
 }
 
+/// The debugger page reaches the detectors through the probe. A new session has them off, and
+/// stopping them returns it to the unobserved run.
+#[test]
+fn debugger_guest_faults_are_off_until_asked_for() {
+    use top_host_api::{CoreSession, DebugError, guest::GuestDiagnosticKind};
+
+    let boot = || {
+        let mut rom = battery_rom();
+        rom[16..21].copy_from_slice(&[0x8b, 0xff, 0x4c, 0x02, 0xc0]);
+        boot_desktop_session(
+            &rom,
+            NesConfig::ntsc(),
+            super::NesBootOptions::default(),
+            None,
+        )
+        .unwrap()
+    };
+    let mut plain = boot();
+    let mut watched = boot();
+    let probe = watched.probe().unwrap();
+    let nes = probe.nes_ext_mut().unwrap();
+    assert!(!nes.nes_faults_tracking());
+    assert_eq!(nes.nes_faults_view(), Err(DebugError::Unavailable));
+    assert_eq!(nes.clear_nes_faults(), Err(DebugError::Unavailable));
+
+    nes.set_nes_faults(true).unwrap();
+    plain.run_frame().unwrap();
+    watched.run_frame().unwrap();
+    assert_eq!(plain.state_hash().unwrap(), watched.state_hash().unwrap());
+    let unstable = GuestDiagnosticKind::NesUnstableOpcode;
+    let taken = CoreSession::take_guest_diagnostics(&mut watched);
+    assert_eq!(taken[0].kind, unstable);
+
+    let probe = watched.probe().unwrap();
+    let nes = probe.nes_ext_mut().unwrap();
+    let found = nes.nes_faults_view().unwrap().found;
+    assert_eq!(found[0].kind, unstable, "delivery keeps the page's list");
+    nes.clear_nes_faults().unwrap();
+    assert!(nes.nes_faults_view().unwrap().found.is_empty());
+
+    nes.set_nes_faults(false).unwrap();
+    assert!(!nes.nes_faults_tracking());
+    assert!(CoreSession::take_guest_diagnostics(&mut plain).is_empty());
+}
+
 #[test]
 fn desktop_guest_faults_report_retained_frames_and_restart_on_cold_boot() {
     use top_host_api::{

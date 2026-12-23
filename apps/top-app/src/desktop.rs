@@ -17,7 +17,7 @@ mod events;
 mod fonts;
 mod game_runtime;
 mod game_switch;
-mod gb_camera;
+pub(crate) mod gb_camera;
 mod gb_pair;
 mod gba_link;
 mod gba_sensors;
@@ -26,6 +26,7 @@ pub(crate) mod gl;
 mod guest;
 mod gun;
 mod hack_browser;
+mod input_latency;
 mod input_profiles;
 mod input_profiles_pads;
 mod jag_saves;
@@ -305,6 +306,7 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
         wanted.driver.clear();
         app.audio.configure(wanted);
     }
+    platform.set_clock(app.clock.clone());
     let waker: std::sync::Arc<dyn Fn() + Send + Sync> =
         std::sync::Arc::new(top_platform_sdl::repaint_waker(&sdl)?);
     app.library_data.repaint = Some(std::sync::Arc::clone(&waker));
@@ -747,6 +749,8 @@ struct Running {
     event_feed: Option<events::Reader>,
     refresh: bool,
     display_rate: Option<Ratio>,
+    /// Input latency since the session log's last line about it.
+    input_latency: input_latency::Window,
     board: launch::BoardStatus,
     playback: playback::Buttons,
     last_port_two_device: Option<u32>,

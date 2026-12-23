@@ -600,3 +600,170 @@ fn a_variable_length_session_stays_on_the_timer_when_the_window_never_qualifies(
     let expected = (40.0 / 60.0) / (39.0 / 60.0 + EMULATE.as_secs_f64());
     assert!((status.speed - expected).abs() < 0.000_001, "{status:?}");
 }
+
+/// A host with an idle controller whose publications are numbered by hand.
+#[derive(Clone, Default)]
+struct Stamped {
+    published: Arc<Mutex<input::InputStamp>>,
+    sampled: Option<input::InputStamp>,
+}
+
+impl Stamped {
+    fn publish(&self, publication: u64, dequeued: Duration, published: Duration) {
+        *self.published.lock().unwrap() = input::InputStamp {
+            publication,
+            change: Some(input::InputChange {
+                sequence: publication,
+                dequeued,
+                published,
+            }),
+        };
+    }
+
+    fn rig(&self, measured: bool) -> Rig {
+        let input = input::Input::new(self.clone(), input::default_bindings());
+        let rig = Rig::with(
+            RuntimeOptions {
+                input: Some(input),
+                ..RuntimeOptions::default()
+            },
+            false,
+        );
+        if measured {
+            rig.runtime
+                .set_diagnostic_sink(Some(Box::new(|_, _| {})))
+                .unwrap();
+        }
+        rig
+    }
+}
+
+impl input::InputProvider for Stamped {
+    fn stamp(&self) -> Option<input::InputStamp> {
+        self.sampled
+    }
+    fn poll(&mut self, _: u64, _: &mut dyn FnMut(input::ControlChange)) {
+        self.sampled = Some(*self.published.lock().unwrap());
+    }
+}
+
+#[test]
+fn a_change_is_followed_to_the_swap_of_the_field_that_latched_it() {
+    let ms = Duration::from_millis;
+    let host = Stamped::default();
+    let mut rig = host.rig(true);
+    rig.runtime.set_vsync(Some(ratio(60, 1))).unwrap();
+    rig.command(Command::Resume);
+    begin(&rig, 0);
+    rig.script.send(EMULATE).unwrap();
+    barrier(&rig.runtime);
+    let (_, ticket) = rig.frames.take_for_present().unwrap();
+    assert_eq!(rig.frames.input.unwrap().change, None);
+
+    // Read and published during the swap, which returns at 16 ms.
+    host.publish(1, ms(10), ms(11));
+    rig.clock.wait_until(ms(16));
+    rig.runtime
+        .presented(ticket.unwrap(), PresentFeedback::default())
+        .unwrap();
+    begin(&rig, 1);
+    rig.script.send(EMULATE).unwrap();
+    barrier(&rig.runtime);
+    let (_, ticket) = rig.frames.take_for_present().unwrap();
+    let mut shown = rig.frames.input.unwrap();
+    shown.taken = Some(ms(18));
+    let latency = shown.latency(Some(ms(19)), ms(33));
+    assert_eq!(latency.input_change, Some(1));
+    assert_eq!(latency.dequeue_to_publish_ms, Some(1.));
+    assert_eq!(latency.dequeue_to_latch_ms, Some(6.));
+    assert_eq!(latency.latch_to_post_ms, Some(2.));
+    assert_eq!(latency.post_to_take_ms, Some(0.));
+    assert_eq!(latency.latch_to_submit_ms, Some(3.));
+    assert_eq!(latency.dequeue_to_return_ms, Some(23.));
+    assert_eq!(latency.missed_latch, Some(false));
+
+    // The next field still holds the control, and its picture is not a
+    // second answer to the same change.
+    rig.clock.wait_until(ms(33));
+    rig.runtime
+        .presented(ticket.unwrap(), PresentFeedback::default())
+        .unwrap();
+    begin(&rig, 2);
+    rig.script.send(EMULATE).unwrap();
+    barrier(&rig.runtime);
+    assert!(rig.frames.take_for_present().is_some());
+    assert_eq!(rig.frames.input.unwrap().change, None);
+}
+
+#[test]
+fn a_change_on_the_timer_survives_an_overtaken_picture_and_changes_no_output() {
+    let run = |measured: bool| {
+        let host = Stamped::default();
+        let mut rig = host.rig(measured);
+        rig.command(Command::Resume);
+        begin(&rig, 0);
+        host.publish(1, Duration::from_millis(1), Duration::from_millis(1));
+        // Field 1 latches the change. Nobody takes its picture before field
+        // 2 posts the next one.
+        for field in 0..3 {
+            rig.script.send(EMULATE).unwrap();
+            begin(&rig, field + 1);
+        }
+        assert!(rig.frames.take_for_present().is_some());
+        let shown = rig.frames.input.unwrap();
+        assert_eq!(shown.latched, duration(2));
+        assert_eq!(shown.posted.is_some(), measured);
+        assert_eq!(shown.change.unwrap().latched, duration(1));
+        let read = Duration::from_millis(1);
+        let ms = |time: Duration| Some(time.as_secs_f64() * 1_000.);
+        let latency = shown.latency(Some(duration(3)), duration(4));
+        assert_eq!(latency.dequeue_to_publish_ms, Some(0.));
+        assert_eq!(
+            latency.dequeue_to_latch_ms,
+            ms(duration(1).saturating_sub(read))
+        );
+        assert_eq!(
+            latency.dequeue_to_return_ms,
+            ms(duration(4).saturating_sub(read))
+        );
+        assert_eq!(
+            latency.latch_to_submit_ms,
+            ms(duration(3).saturating_sub(duration(2)))
+        );
+        assert_eq!(latency.latch_to_post_ms, measured.then_some(2.));
+
+        rig.script.send(EMULATE).unwrap();
+        begin(&rig, 4);
+        assert!(rig.frames.take_for_present().is_some());
+        assert_eq!(rig.frames.input.unwrap().change, None);
+        // Nothing new to take: a redraw has no input of its own.
+        assert!(rig.frames.take_for_present().is_none());
+        rig.digests.lock().unwrap().clone()
+    };
+    assert_eq!(run(true), run(false));
+}
+
+#[test]
+fn a_change_from_before_a_game_started_is_never_its_input() {
+    let ms = Duration::from_millis;
+    let host = Stamped::default();
+    // The controls outlive a game: this change launched the new one.
+    host.publish(1, ms(900), ms(901));
+    let mut rig = host.rig(true);
+    rig.clock.wait_until(ms(5_000));
+    rig.command(Command::Resume);
+    begin(&rig, 0);
+    rig.script.send(EMULATE).unwrap();
+    begin(&rig, 1);
+    assert!(rig.frames.take_for_present().is_some());
+    let first = rig.frames.input.unwrap();
+    assert_eq!((first.publication, first.change), (1, None));
+
+    host.publish(2, ms(5_001), ms(5_001));
+    for field in 1..3 {
+        rig.script.send(EMULATE).unwrap();
+        begin(&rig, field + 1);
+    }
+    assert!(rig.frames.take_for_present().is_some());
+    assert_eq!(rig.frames.input.unwrap().change.unwrap().sequence, 2);
+}

@@ -1374,7 +1374,7 @@ mod tests {
     #[test]
     fn pbc_status_samples_the_coincident_vdp_edge_before_acknowledgement() {
         use crate::md::scheduler::Devices;
-        const EDGE: u64 = (191 * 342 + 322) * 30;
+        const EDGE: u64 = (191 * 342 + 328) * 30;
         let mut rom = Vec::new();
         register(&mut rom, 0, 0x14);
         register(&mut rom, 1, 0x20);
@@ -1397,7 +1397,7 @@ mod tests {
 
     #[test]
     fn pbc_irq_stays_asserted_across_iack_and_status_peeks_single_source() {
-        const FRAME_IRQ: u64 = (191 * 342 + 322) * 30;
+        const FRAME_IRQ: u64 = (191 * 342 + 328) * 30;
         let mut rom = Vec::new();
         register(&mut rom, 0, 4);
         register(&mut rom, 1, 0x20);

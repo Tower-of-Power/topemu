@@ -164,9 +164,19 @@ pub enum DiscKind {
 }
 
 impl DiscKind {
+    /// Every disc system keeps a rewind history today. The list is explicit so
+    /// that a new kind has to decide.
     #[must_use]
     pub const fn supports_rewind(self) -> bool {
-        !matches!(self, Self::MegaCd | Self::X32Cd { .. })
+        match self {
+            Self::MegaCd
+            | Self::X32Cd { .. }
+            | Self::MegaLd
+            | Self::NeoGeoCd
+            | Self::Tdo
+            | Self::PcFx { .. }
+            | Self::Fds => true,
+        }
     }
 
     pub(super) fn debugger_notice(self) -> Option<String> {
