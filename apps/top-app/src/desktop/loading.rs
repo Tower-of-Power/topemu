@@ -301,6 +301,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.pce_order_prompt = None;
         self.a7800_board_prompt = None;
         self.import = None;
+        self.disc_search = None;
         self.mdplus_failure = None;
         self.mdplus_prompt = None;
         self.mdplus_import = None;

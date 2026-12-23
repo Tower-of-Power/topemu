@@ -51,6 +51,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             None
         };
         let mega_cd_retry = problem.mega_cd_retry.then(|| source.clone());
+        let find_disc = problem.find_disc.then(|| source.clone());
         let missing_file =
             (!problem.missing_file_actions().is_empty()).then(|| super::MissingFile {
                 source: source.clone(),
@@ -61,6 +62,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.dialog = Some(Dialog {
             cartridge_action: action,
             mega_cd_retry,
+            find_disc,
             missing_file,
             ..Dialog::launch_failure(super::LaunchFailure {
                 game: Some(name),

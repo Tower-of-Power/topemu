@@ -569,6 +569,7 @@ impl MissingFileAction {
 }
 
 /// What the error dialog shows.
+#[allow(clippy::struct_excessive_bools)] // Independent offers of the dialog.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct Problem {
     pub kind: ProblemKind,
@@ -586,6 +587,9 @@ pub(crate) struct Problem {
     pub(crate) firmware: bool,
     pub(crate) firmware_system: Option<top_ui::game_list::System>,
     pub mega_cd_retry: bool,
+    /// A paired Mega CD disc is gone: the dialog offers to search the library
+    /// for it by content.
+    pub find_disc: bool,
     /// The Game Gear of a linked pair that could not start, by name.
     pub(crate) seat: Option<&'static str>,
 }
@@ -601,6 +605,7 @@ impl Problem {
             firmware: false,
             firmware_system: None,
             mega_cd_retry: false,
+            find_disc: false,
             seat: None,
         }
     }

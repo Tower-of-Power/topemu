@@ -130,6 +130,9 @@ struct Dialog {
     /// The refused game and the choice that can help it start.
     cartridge_action: Option<(String, String, CartridgeChoice)>,
     mega_cd_retry: Option<top_content::Source>,
+    /// The cartridge whose paired Mega CD disc is gone: the dialog offers to
+    /// search the library for the disc.
+    find_disc: Option<top_content::Source>,
     /// A file that is gone (UX-A5): the dialog offers Locate file… and,
     /// for an entry the library lists, Remove from library.
     missing_file: Option<MissingFile>,
@@ -172,6 +175,8 @@ struct MissingFile {
 /// after the pass.
 enum DialogOutcome {
     MegaCdRetry(top_content::Source),
+    /// Search the library for this cartridge's moved Mega CD disc.
+    FindDisc(top_content::Source),
     /// Pick where the missing file is now and open it from there.
     LocateFile(top_content::Source),
     /// Drop the missing file's entry from the library.
@@ -205,6 +210,7 @@ impl Dialog {
             failure: None,
             cartridge_action: None,
             mega_cd_retry: None,
+            find_disc: None,
             missing_file: None,
         }
     }
@@ -221,6 +227,7 @@ impl Dialog {
             failure: Some(failure),
             cartridge_action: None,
             mega_cd_retry: None,
+            find_disc: None,
             missing_file: None,
         }
     }
@@ -949,6 +956,7 @@ struct Desktop<I = SdlInput> {
     picker_trace: Option<crate::load_trace::Trace>,
     picker_span: Option<crate::load_trace::Span>,
     import: Option<disc::Import>,
+    disc_search: Option<disc::search::Search>,
     mdplus_failure: Option<mdplus::Failure>,
     mdplus_prompt: Option<mdplus::Prompt>,
     mdplus_import: Option<mdplus::Import>,
@@ -1224,6 +1232,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             picker_trace: None,
             picker_span: None,
             import: None,
+            disc_search: None,
             report_logs: diagnostics::ReportLogs::default(),
             disc_reports: HashMap::new(),
             mdplus_failure: None,
@@ -1579,6 +1588,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
         }
         changed |= self.poll_disc();
+        changed |= self.poll_disc_search();
         changed |= self.poll_mdplus();
         changed |= self.poll_xband_file();
         changed |= self.poll_tape_picker();
