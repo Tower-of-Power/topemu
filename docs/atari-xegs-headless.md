@@ -74,3 +74,6 @@ map view lists what each address range reaches. SALLY and ANTIC share it.
 
 Edits, freezes and the memory search work on DRAM, including the part a ROM
 covers. An edit through the CPU bus is refused where a ROM or a chip answers.
+
+The display list, DMA, GTIA and POKEY views are the Atari 5200's. A PAL field
+has 312 lines in them.
