@@ -492,7 +492,7 @@ fn event_loop(
         // The core latches as soon as this arrives, so it follows the pump
         // that published the input of the last swap, and precedes every way
         // out of the pass.
-        app.release_present();
+        app.release_present(&batch.ui);
         // Pump, including the runtime drain, precedes every skip, resize,
         // paused repaint and drawable frame. The core counts any wait for it.
         debug_assert_eq!(
