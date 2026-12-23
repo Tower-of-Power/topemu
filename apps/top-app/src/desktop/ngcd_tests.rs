@@ -818,7 +818,7 @@ fn library_settings_are_stored_under_the_key_the_launch_reads() {
     let mut neo = vec![0; 4096 + 0x2_0000];
     neo[..4].copy_from_slice(b"NEO\x01");
     neo[4..8].copy_from_slice(&0x2_0000_u32.to_le_bytes());
-    let mut opera = [[0; 2048]; 16];
+    let mut opera = vec![[0; 2048]; 16];
     write_opera_test_label(&mut opera[0], 16, 1);
     write_opera_empty_root(&mut opera[1]);
     let mut pce = [[0; 2048]; 4];
