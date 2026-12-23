@@ -317,6 +317,12 @@ impl Debugger {
         self.mutation = mutation::Journal::default();
     }
 
+    /// A cheat writes RAM behind the program, so a byte it never stored is no
+    /// longer evidence of an uninitialized read.
+    pub(super) fn forget_ram(&mut self) {
+        self.observer.collectors.guest.forget_ram();
+    }
+
     pub(super) fn invalidate_resume(&mut self) {
         self.observer.waived.clear();
     }

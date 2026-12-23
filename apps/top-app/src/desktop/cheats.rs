@@ -44,14 +44,10 @@ fn cheat_system(family: Family) -> Option<System> {
         Family::NeoGeo => Some(System::NeoGeo),
         Family::NeoGeoPocket | Family::NeoGeoPocketColor => Some(System::NeoGeoPocket),
         Family::Atari8Bit => Some(System::AtariXegs),
-        // The sessions of the first four have an engine; the runtime does not
-        // forward the codes to it yet.
-        Family::Nes
-        | Family::Fds
-        | Family::Atari2600
-        | Family::Atari7800
-        | Family::NeoGeoCd
-        | Family::Jaguar => None,
+        Family::Nes | Family::Fds => Some(System::Nes),
+        Family::Atari2600 => Some(System::Atari2600),
+        Family::Atari7800 => Some(System::Atari7800),
+        Family::NeoGeoCd | Family::Jaguar => None,
     }
 }
 
@@ -751,6 +747,10 @@ mod tests {
             (Family::NeoGeoPocket, Some(System::NeoGeoPocket)),
             (Family::NeoGeoPocketColor, Some(System::NeoGeoPocket)),
             (Family::Atari8Bit, Some(System::AtariXegs)),
+            (Family::Nes, Some(System::Nes)),
+            (Family::Fds, Some(System::Nes)),
+            (Family::Atari2600, Some(System::Atari2600)),
+            (Family::Atari7800, Some(System::Atari7800)),
             (Family::NeoGeoCd, None),
             (Family::Jaguar, None),
         ] {
