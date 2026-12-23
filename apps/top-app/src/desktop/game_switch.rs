@@ -24,10 +24,6 @@ use crate::{
     load_error::{self, Problem},
 };
 
-/// How long a launch waits for the settings of the session it has started.
-/// Past it the game starts without Hardcore.
-const ENTRIES_WAIT: Duration = Duration::from_secs(1);
-
 /// What a test runs between a switch's hold and its answer.
 #[cfg(test)]
 pub(super) type AfterHoldSent = Box<dyn FnOnce(&top_runtime::Runtime)>;
@@ -253,7 +249,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .achievements
                     .launch_hook(&self.config.settings, staged.achievement_media().as_ref());
             }
-            let earns = options.achievement_hook.is_some();
+            let judged = self.config.settings.retroachievements.enabled
+                && staged.achievement_media().is_some();
             drop(achievements_span);
             let startup_span = staged.trace.step("runtime_startup");
             let result = if let Some(cd) = &attachment {
@@ -279,10 +276,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .inspect(|_, inspected| inspected.entries)
                     .map_err(|e| staged.refusal(&e))?;
                 // Hardcore is judged from the settings the session runs with,
-                // so the launch waits for them when it can earn anything.
-                let entries = earns
-                    .then(|| entries.recv_timeout(ENTRIES_WAIT).ok())
-                    .flatten();
+                // so the launch waits for them. No answer means that the core
+                // thread has gone, which is a failed start.
+                let entries = if judged {
+                    entries.recv().map_err(|_| {
+                        staged.refusal(&io::Error::new(
+                            io::ErrorKind::BrokenPipe,
+                            "The core stopped while the game was starting.",
+                        ))
+                    })?
+                } else {
+                    Vec::new()
+                };
                 self.achievements.block_hardcore(staged.hardcore_blocker());
                 let enter_integrity = self.achievements.prepare_launch(
                     &self.config.settings,

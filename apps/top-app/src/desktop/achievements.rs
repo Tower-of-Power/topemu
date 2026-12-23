@@ -1202,8 +1202,7 @@ impl DesktopAchievements {
 
     /// Evaluates eligibility for the session that has just started, begins
     /// game identification, and returns whether the session must enter
-    /// integrity mode. `entries` is the session's own active-entry list;
-    /// without it Hardcore is refused.
+    /// integrity mode. `entries` is the session's own active-entry list.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub(super) fn prepare_launch(
         &mut self,
@@ -1213,7 +1212,7 @@ impl DesktopAchievements {
         rewind_enabled: bool,
         debugger_open: bool,
         media: Option<AchievementMedia<'_>>,
-        entries: Option<Vec<Entry>>,
+        entries: Vec<Entry>,
     ) -> bool {
         self.last_ineligible_reason = None;
         self.last_error = None;
@@ -1247,13 +1246,7 @@ impl DesktopAchievements {
             // the session's entry list and EligibilityPolicy stay authoritative.
             false,
         )
-        .or_else(|| machine_blocker.map(str::to_owned))
-        .or_else(|| {
-            entries
-                .is_none()
-                .then(|| "The settings of the running game could not be read.".to_owned())
-        });
-        let entries = entries.unwrap_or_default();
+        .or_else(|| machine_blocker.map(str::to_owned));
         if let Some(reason) = &blocker {
             self.push_log(&format!("RA Hardcore disqualified at launch: {reason}"));
             if ra.hardcore {
@@ -2496,13 +2489,29 @@ mod tests {
         ra.hardcore_active.store(true, Ordering::Release);
         config.settings.retroachievements.enabled = false;
         assert!(ra.launch_hook(&config.settings, None).is_none());
-        assert!(!ra.prepare_launch(&config.settings, "game", false, false, false, None, None));
+        assert!(!ra.prepare_launch(
+            &config.settings,
+            "game",
+            false,
+            false,
+            false,
+            None,
+            Vec::new()
+        ));
         assert!(!ra.is_hardcore_active());
 
         ra.hardcore_active.store(true, Ordering::Release);
         config.settings.retroachievements.enabled = true;
         assert!(ra.launch_hook(&config.settings, None).is_none());
-        assert!(!ra.prepare_launch(&config.settings, "mld", false, false, false, None, None));
+        assert!(!ra.prepare_launch(
+            &config.settings,
+            "mld",
+            false,
+            false,
+            false,
+            None,
+            Vec::new()
+        ));
         assert!(!ra.is_hardcore_active());
     }
 
@@ -2590,7 +2599,7 @@ mod tests {
                 rom_bytes: Some(b"synthetic-rom"),
                 is_disc: false,
             }),
-            Some(Vec::new()),
+            Vec::new(),
         );
         assert!(!enter_integrity);
         assert!(!ra.is_hardcore_active());
@@ -2636,9 +2645,8 @@ mod tests {
             default: false,
             digests: Vec::new(),
         };
-        assert!(reason(Some(vec![altered])).contains("machine-altering"));
-        assert!(reason(Some(Vec::new())).contains("allowlist"));
-        assert!(reason(None).contains("could not be read"));
+        assert!(reason(vec![altered]).contains("machine-altering"));
+        assert!(reason(Vec::new()).contains("allowlist"));
     }
 
     #[test]
