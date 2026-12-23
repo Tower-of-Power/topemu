@@ -1092,6 +1092,12 @@ impl System<Jag> {
         self.machine.sys.sideload.is_some()
     }
 
+    /// The board of the fitted cartridge.
+    #[must_use]
+    pub fn jag_cartridge_board(&self) -> super::CartridgeBoard {
+        self.machine.sys.params.cart_board
+    }
+
     /// Whether the upload has replaced the console ROM's execution.
     #[must_use]
     pub fn jag_sideload_applied(&self) -> bool {

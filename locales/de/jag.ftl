@@ -70,3 +70,13 @@ debug-jag-bios-at-once = sofort zurück
 debug-jag-bios-wait = warten
 # Context: CD BIOS call argument: move to the position without storing data.
 debug-jag-bios-seek = nur Suche
+
+# Context: Jaguar General tab, the circuit board the cartridge image is put on. Room: ~24 characters.
+option-jag-cartridge-board = Modulplatine
+    .help = GameDrive ist für Homebrew gedacht, die für dieses Modul geschrieben wurde, bis 16 MB. { -product-name } stellt die Firmware-Aufrufe bereit, eine Speicherkarte gibt es nicht. Im Hardcore-Modus nicht verfügbar.
+# Context: Cartridge board choice: the board games were sold on.
+option-jag-cartridge-board-standard = Standard
+# Context: Cartridge board choice: GameDrive is a product name.
+option-jag-cartridge-board-gamedrive = GameDrive
+# Context: Launch-failure reason: the GameDrive board is chosen and Hardcore is on. Room: a paragraph.
+jaguar-board-hardcore = Ein GameDrive-Modul kann im Hardcore-Modus von RetroAchievements nicht laufen. Schalte Hardcore aus oder wähle die Modulplatine Standard.
