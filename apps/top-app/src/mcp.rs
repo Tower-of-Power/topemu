@@ -119,6 +119,7 @@ impl Host {
 enum System {
     /// A saved cartridge choice, by its settings key.
     Cartridge(&'static str),
+    A8,
     /// These follow from the file, so the request is only checked.
     Mars,
     MegaCd,
@@ -136,6 +137,7 @@ fn system(name: &str) -> Result<Option<System>> {
     Ok(Some(match asked.as_str() {
         "auto" | "" => return Ok(None),
         "genesis" | "segagenesis" | "segamegadrive" => System::Cartridge("md"),
+        "a8" | "xegs" | "atarixegs" => System::A8,
         "32x" | "mega32x" | "sega32x" => System::Mars,
         "mcd" | "megacd" | "segacd" => System::MegaCd,
         "32xcd" | "megacd32x" | "segacd32x" => System::MarsCd,
@@ -146,7 +148,7 @@ fn system(name: &str) -> Result<Option<System>> {
             .ok_or_else(|| {
                 let known: Vec<_> = CARTRIDGE_SYSTEMS.iter().map(|(key, _)| *key).collect();
                 ToolError(format!(
-                    "Unknown system `{name}`. Use one of {}, 32x, mcd or 32xcd.",
+                    "Unknown system `{name}`. Use one of {}, 32x, mcd, 32xcd or a8.",
                     known.join(", ")
                 ))
             })?,
@@ -156,6 +158,7 @@ fn system(name: &str) -> Result<Option<System>> {
 fn check_system(asked: Option<System>, staged: &Staged) -> Result<()> {
     let found = match asked {
         None | Some(System::Cartridge(_)) => return Ok(()),
+        Some(System::A8) => false,
         Some(System::Mars) => staged.family == Family::S32x && !staged.is_x32cd(),
         Some(System::MegaCd) => staged.is_mega_cd(),
         Some(System::MarsCd) => staged.is_x32cd(),
@@ -171,17 +174,86 @@ fn check_system(asked: Option<System>, staged: &Staged) -> Result<()> {
 }
 
 impl Host {
+    fn open_a8(&self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
+        let failed = |error: io::Error| ToolError(error.to_string());
+        let mut options: top_runtime::launch::a8::Options = request
+            .a8
+            .clone()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| ToolError(error.to_string()))?
+            .unwrap_or_default();
+        if options.cartridge.is_some() {
+            return Err(ToolError::new(top_i18n::t!("a8-mcp-cartridge")));
+        }
+        let cartridge = request.path != Path::new("-") && !request.path.as_os_str().is_empty();
+        options.cartridge = cartridge.then(|| request.path.clone());
+        if let Some(bios) = &request.bios {
+            if options.bios.is_some() || options.bios_dir.is_some() {
+                return Err(ToolError::new(top_i18n::t!("a8-mcp-firmware")));
+            }
+            if bios.is_dir() {
+                options.bios_dir = Some(bios.clone());
+            } else {
+                options.bios = Some(bios.clone());
+            }
+        }
+        if options.bios.is_none() && options.bios_dir.is_none() && options.testboot.is_none() {
+            options.bios_dir.clone_from(&self.bios_dir);
+        }
+        let initial_fields = u64::from(options.frames);
+        let core =
+            launch::a8::prepare(options, Path::new("."), &self.config, |_| {}).map_err(failed)?;
+        let runtime = top_runtime::Runtime::spawn_with(
+            MonotonicClock::default(),
+            None,
+            RuntimeOptions {
+                playback: PlaybackConfig {
+                    rewind_enabled: false,
+                    ..PlaybackConfig::default()
+                },
+                ..RuntimeOptions::default()
+            },
+            move |_| Ok(core),
+        )
+        .map_err(failed)?;
+        Ok(Box::new(Session {
+            info: MachineInfo {
+                system: top_i18n::t!("a8-system-name"),
+                game: if cartridge {
+                    request
+                        .path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                } else {
+                    top_i18n::t!("a8-system-name")
+                },
+            },
+            xegs_initial_fields: Some(initial_fields),
+            composite: false,
+            game: GameRuntime::new(runtime),
+            presenter: Presenter::new(Reference::default()),
+            _scratch: None,
+        }))
+    }
+
     /// Open the media as the desktop would. Without a `base_dir` the saves go
     /// to the returned folder, which must outlive the game.
     pub(crate) fn stage(&self, request: &LoadRequest) -> Result<(Staged, Option<TempDir>)> {
         let failed = |error: io::Error| ToolError(error.to_string());
+        let asked = request.system.as_deref().map(system).transpose();
         if !request.path.is_file() {
             return Err(ToolError(format!(
                 "There is no game at {}.",
                 request.path.display()
             )));
         }
-        let asked = request.system.as_deref().map(system).transpose()?.flatten();
+        let asked = asked?.flatten();
+        if request.a8.is_some() {
+            return Err(ToolError::new(top_i18n::t!("a8-mcp-options")));
+        }
         let (root, scratch) = if let Some(root) = &request.base_dir {
             std::fs::create_dir_all(root).map_err(failed)?;
             (root.clone(), None)
@@ -227,6 +299,10 @@ fn refused(refusal: launch::Refusal) -> ToolError {
 
 impl Opener for Host {
     fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
+        let asked = request.system.as_deref().map(system);
+        if matches!(asked, Some(Ok(Some(System::A8)))) {
+            return self.open_a8(request);
+        }
         let (staged, scratch) = self.stage(request)?;
         let game = staged
             .spawn(
@@ -250,6 +326,7 @@ impl Opener for Host {
                     .to_string_lossy()
                     .into_owned(),
             },
+            xegs_initial_fields: None,
             composite: staged.family == Family::S32x || staged.is_x32cd(),
             game,
             presenter: Presenter::new(Reference::default()),
@@ -260,6 +337,7 @@ impl Opener for Host {
 
 struct Session {
     info: MachineInfo,
+    xegs_initial_fields: Option<u64>,
     /// The 32X picture is composed on request.
     composite: bool,
     // Declared before `_scratch`, so the core stops before its folder goes.
@@ -336,6 +414,19 @@ impl Session {
 impl Machine for Session {
     fn info(&self) -> MachineInfo {
         self.info.clone()
+    }
+
+    fn initial_fields(&self) -> u64 {
+        self.xegs_initial_fields.unwrap_or(0)
+    }
+
+    fn field_digests(&self) -> Option<(u64, u64)> {
+        self.xegs_initial_fields?;
+        self.game
+            .runtime
+            .status()
+            .digests
+            .map(|digest| (digest.vid2, digest.aud1))
     }
 
     fn cut(&self) -> Time {

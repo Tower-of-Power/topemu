@@ -90,6 +90,9 @@ impl MegaCdRegion {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
+    OpenA8 {
+        options: Box<top_runtime::launch::a8::Options>,
+    },
     OpenDisc {
         disc: PathBuf,
         bios: PathBuf,
@@ -201,6 +204,8 @@ struct PadChange {
 #[derive(Default, Serialize)]
 struct Transcript {
     frames: Vec<Frame>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    a8_frames: Vec<top_runtime::launch::a8::FrameDigest>,
     screenshots: Vec<String>,
     warnings: Vec<String>,
     frame_pumps: u64,
@@ -219,6 +224,20 @@ struct Frame {
     aud1: Option<String>,
     stop_rules: Vec<u64>,
     field_finalized: bool,
+}
+
+pub(crate) fn run_a8(args: &[std::ffi::OsString]) -> io::Result<()> {
+    let options = top_runtime::launch::a8::parse_cli(args.iter().cloned())
+        .map_err(crate::launch::a8::error)?;
+    let session = crate::launch::a8::prepare(
+        options,
+        Path::new("."),
+        &top_runtime::config::Config::default(),
+        |digest| println!("{digest}"),
+    )?;
+    let seed = session.boot_identity().seed;
+    println!("a8 power-on seed={} origin={seed:?}", seed.value());
+    Ok(())
 }
 
 pub(crate) fn run(path: &Path) -> io::Result<()> {
@@ -467,6 +486,7 @@ impl<B: GfxBackend> Runner<'_, B> {
                     )
                 }
             }
+            Action::OpenA8 { options } => self.open_a8(*options, base, config),
             Action::OpenDisc { disc, bios, region } => self.open_disc_boot(
                 Some(&base.join(bios)),
                 None,
@@ -893,6 +913,37 @@ impl<B: GfxBackend> Runner<'_, B> {
                 )
             },
         )?));
+        self.field_step_only = true;
+        Ok(())
+    }
+
+    fn open_a8(
+        &mut self,
+        options: top_runtime::launch::a8::Options,
+        base: &Path,
+        config: Option<&top_runtime::config::Config>,
+    ) -> io::Result<()> {
+        let mut frames = Vec::new();
+        let defaults = top_runtime::config::Config::default();
+        let session =
+            crate::launch::a8::prepare(options, base, config.unwrap_or(&defaults), |digest| {
+                frames.push(digest);
+            })?;
+        let runtime = Runtime::spawn_with(
+            MonotonicClock::default(),
+            None,
+            RuntimeOptions {
+                audio_device: Box::new(NullAudioDevice::default()),
+                ..RuntimeOptions::default()
+            },
+            move |_| Ok(session),
+        )?;
+        self.game = Some(GameRuntime::new(runtime));
+        self.breakpoint = None;
+        self.mars_view = None;
+        self.presenter.picture = None;
+        self.presenter.video_rotation = top_gfx::Rotation::R0;
+        self.transcript.a8_frames.extend(frames);
         self.field_step_only = true;
         Ok(())
     }
@@ -1410,6 +1461,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         }
         match action {
             Action::Open { .. }
+            | Action::OpenA8 { .. }
             | Action::OpenCd { .. }
             | Action::OpenMegaCd { .. }
             | Action::OpenDisc { .. }

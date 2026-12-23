@@ -2,6 +2,7 @@
 //! Atomic guest input admission and state I/O for the native session.
 
 use top_a8::controller::ControllerDevice;
+use top_cart::a8::Slot as CartSlot;
 use top_core::System;
 use top_state::{
     Scratch, Slot, StateError,
@@ -33,6 +34,18 @@ pub trait A8SessionExt {
     /// # Errors
     /// Invalid ticks, ports and queue overflow leave both input queues intact.
     fn a8_admit_batch(&mut self, events: &[(Time, GuestInput)]) -> Result<(), InputError>;
+
+    /// Replace physical cartridge patches at a retained cut.
+    fn a8_replace_rom_patches(&mut self, writes: &[(usize, u8)]) -> bool;
+
+    /// Apply byte freezes to physical RAM without touching the I/O bus.
+    ///
+    /// # Errors
+    /// Refuses a provisional cut.
+    fn a8_apply_ram_patches(
+        &mut self,
+        writes: impl Iterator<Item = (u16, u8)>,
+    ) -> Result<(), StateError>;
 
     fn a8_port(&self, port: usize) -> Option<ControllerKind>;
 
@@ -108,6 +121,36 @@ impl A8SessionExt for System<A8> {
             machine.controllers = controllers;
             Ok(())
         })
+    }
+
+    fn a8_replace_rom_patches(&mut self, writes: &[(usize, u8)]) -> bool {
+        let mut access = self.access(&KEY);
+        if access.canonical().is_err() {
+            return false;
+        }
+        // Like the cartridge bytes, the host overlay is outside the state
+        // layout. Replacing it leaves the mapper and debugger history intact.
+        access.with_auxiliary(|machine| match machine.board.primary_mut() {
+            CartSlot::Mounted(cart) => cart.replace_rom_patches(writes),
+            CartSlot::Empty => writes.is_empty(),
+        })
+    }
+
+    fn a8_apply_ram_patches(
+        &mut self,
+        writes: impl Iterator<Item = (u16, u8)>,
+    ) -> Result<(), StateError> {
+        let mut access = self.access(&KEY);
+        access.canonical()?;
+        // Field freezes are recurring host writes. Speculative passes may
+        // discard their bytes without changing debugger admission history.
+        access.drive(|machine| {
+            let ram = machine.board.ram_mut();
+            for (address, value) in writes {
+                let _ = ram.set(usize::from(address), value);
+            }
+        });
+        Ok(())
     }
 
     fn a8_port(&self, port: usize) -> Option<ControllerKind> {

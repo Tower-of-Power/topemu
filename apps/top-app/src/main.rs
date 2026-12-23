@@ -338,6 +338,7 @@ fn run() -> io::Result<()> {
         [option] if option == "--help" || option == "-h" => {
             println!("{USAGE_HELP}");
             println!("{}", top_i18n::t!("jaguar-launch-usage"));
+            println!("{}", top_i18n::t!("a8-headless-usage"));
             Ok(())
         }
         [mode, option, path] if mode == "--headless" && option == "--script" => {
@@ -428,6 +429,9 @@ fn run() -> io::Result<()> {
 
 fn run_other_mode(args: &[OsString]) -> io::Result<()> {
     match args {
+        [mode, family, rest @ ..] if mode == "--headless" && family == "--a8" => {
+            headless::run_a8(rest)
+        }
         [mode, flag] if mode == "--jaguar" && flag == "--help" => {
             println!("{}", top_i18n::t!("jaguar-launch-usage"));
             Ok(())

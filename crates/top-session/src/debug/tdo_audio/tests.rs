@@ -49,7 +49,7 @@ fn synthetic_system() -> System<Tdo> {
     ] {
         store(clio + 0x1800 + offset, word);
     }
-    store(clio + 0x0024, 0xc002_0f0f); // Enable 44,100 Hz digital output.
+    store(clio + 0x0024, 0xc005_0f0f); // Enable 44,100 Hz digital output.
     store(clio + 0x17fc, 1); // Run DSPP.
     arm.push(0xeaff_fffe); // b .
 
