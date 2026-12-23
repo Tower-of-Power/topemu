@@ -92,7 +92,7 @@ class CensusTests(unittest.TestCase):
 
     def test_implemented_tier_2_header_coverage(self):
         for index, mapper in enumerate(sorted(census.IMPLEMENTED_TIER_2)):
-            self.write(f"board-{index}.nes", ines(mapper), 16 + 16_384)
+            self.write(f"board-{index}.nes", ines(mapper, nes2=mapper > 255), 16 + 16_384)
         self.write("sunsoft-4.unif", unif(b"SUNSOFT-4\0"))
         self.write("taito.unif", unif(b"TAITO-X1-005A\0"))
         self.write("unknown.nes", ines(254), 16 + 16_384)

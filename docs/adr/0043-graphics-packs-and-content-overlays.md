@@ -33,6 +33,8 @@
   that said "if accepted" now rely on it (§6.1, §10); `top-content` is
   stated as a correction of the crate name ADR-0005 used (§1.2); §12 records
   the answers
+- Amended on 2026-12-23: what the envelope cut had to decide where this text
+  was silent ([amendment](#amendment-2026-12-23--what-the-envelope-decided))
 
 Every statement about today's code was read at commit `26162cf19` and carries
 a path and line. Nothing here was compiled or run. Every key name, layout and
@@ -1519,3 +1521,29 @@ core's way of receiving a pack.
 None. This ADR fills "the pack format", which ADR-0005 §13 left open, and
 gives the content chain of ADR-0005 §8.2 its disc and ROM overlay forms. It
 corrects one crate name of ADR-0005 §8.2 (§1.2) without editing that text.
+
+## Amendment (2026-12-23) — what the envelope decided
+
+Decided by the architecture guardian for
+[#2295](https://github.com/Tower-of-Power/topemu/issues/2295). Cut G1 (pull
+request #2298) met cases that this text does not settle. These are its answers.
+None of them changes the key set of format 1 or `pack-digest-v1`.
+
+1. **The digest vector of §9.** The three-file pack is `pack.toml`, the
+   constant `DIGEST` of `crates/top-content/src/pack/tests.rs`, with the files
+   it names: `z/é.bin` (the 256 byte values in order) and `a.bin` (the five
+   bytes `first`). Its `pack-digest-v1` is
+   `73d05749eb7aa677c475bfeda384878bb67beaefe34e3700d7e2ac7e40f5d9dc`.
+2. **Two spellings of one file.** A manifest that names one file by two strings
+   which only Unicode normalisation (NFC) makes equal is refused. The digest
+   hashes the string as written, so it would count that file twice.
+3. **Required keys.** `volume` in an overlay of form `files`, and `colours` in
+   `[graphics]`, have no default.
+4. **Games and forms.** The disc forms (`files`, `sectors`) list games by
+   `disc`. The ROM forms (`bytes`, `patch`) list them by `rom-sha1`. The other
+   key is an error, because it could never match.
+5. **Ignored names.** A manifest cannot name a file that §2.1 ignores.
+6. **An overlay with no entries is refused.** An overlay without one
+   `[[file]]`, `[[sectors]]` or `[[bytes]]` table of its form changes nothing,
+   and is an error of the pack in `topemu pack check` and at launch alike. The
+   form `patch` always has its entry, because `patch` is a required key.

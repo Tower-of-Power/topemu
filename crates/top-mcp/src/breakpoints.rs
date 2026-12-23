@@ -386,7 +386,7 @@ fn create(server: &mut Server, args: &Args, defaults: &Defaults) -> Result<Outpu
     });
     let session = server.session()?;
     let prefix = session.memory_prefix();
-    let (cpu, start, end, rules) = session.probe(move |probe| {
+    let (cpu, start, end, rules, note) = session.probe(move |probe| {
         let mut cpu = catalog::find_cpu(probe, want_cpu.as_deref())?;
         let mut space = catalog::bus(probe, &cpu)?;
         if let Some(memory) = want_memory {
@@ -406,6 +406,14 @@ fn create(server: &mut Server, args: &Args, defaults: &Defaults) -> Result<Outpu
         if end < start {
             return Err(ToolError::new("`address_end` is below `address`."));
         }
+        let note = kinds
+            .contains(&AccessKind::Read)
+            .then(|| {
+                probe
+                    .md_ext()
+                    .and_then(|md| md.md_read_watch_note(cpu.source))
+            })
+            .flatten();
         let mut rules = Vec::new();
         for kind in kinds {
             let target = Target {
@@ -426,7 +434,7 @@ fn create(server: &mut Server, args: &Args, defaults: &Defaults) -> Result<Outpu
                 }
             }
         }
-        Ok((cpu, start, end, rules))
+        Ok((cpu, start, end, rules, note))
     })?;
     let point = Point {
         handle,
@@ -445,7 +453,10 @@ fn create(server: &mut Server, args: &Args, defaults: &Defaults) -> Result<Outpu
         hits: 0,
         faults_reported: 0,
     };
-    let description = point.describe();
+    let mut description = point.describe();
+    if let Some(note) = note {
+        description["note"] = json!(note);
+    }
     session.points.push(point);
     Ok(description.into())
 }
