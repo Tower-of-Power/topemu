@@ -81,6 +81,13 @@
 //! Claims marked "recalled" were written from memory of the cited document
 //! in the run that created this crate and must be re-read against it
 //! (plan ticket R-06) before behaviour depends on them.
+//!
+//! Checked against \[3] after the crate was written, with no difference:
+//! the header byte order, the address bits, command codes 1 to 12 and 14
+//! and the five error replies, the ten function codes, the 112-byte device
+//! status layout and the controller condition bytes and button bits.
+//! \[3] does not list command 13 and gives the command table entry's bit
+//! positions only as a picture: those stay "recalled".
 
 pub mod device;
 pub mod frame;
