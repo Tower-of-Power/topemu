@@ -11,7 +11,7 @@
 //! procedure call standard (first four in `r0`..`r3`, the rest on the stack), puts the
 //! result in `r0` and resumes at the link register.
 //!
-//! Method order beyond the three base tables is U-5420: it is transcribed from the public
+//! Method order beyond the four base tables is U-5420: it is transcribed from the public
 //! API reference one interface per ticket (R-03..R-08), and [`Interface::methods`] stays
 //! `None` until then.
 

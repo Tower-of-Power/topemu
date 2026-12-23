@@ -43,7 +43,7 @@
 //! - U-5411: byte layout of the module information file ([`module::parse_info`] returns
 //!   [`module::InfoError::LayoutNotSourced`]).
 //! - U-5412: what the signature file and the licence interface cover.
-//! - U-5420: method order and class identifiers of every interface beyond the three base
+//! - U-5420: method order and class identifiers of every interface beyond the four base
 //!   tables in [`object`]; numeric values of event and key codes. None is written here.
 //! - U-5461: the watchdog limit of quirk 1.
 //!
