@@ -109,6 +109,8 @@ shell-notice-lock-media = 「{ $title }」は、このモードでは再起動�
 shell-notice-lock-no-state = 「{ $title }」の現在の位置を保持できませんでした。少し動かしてから、もう一度お試しください。
 # Context: Short-lived notice when an Atari 5200 game starts on the built-in open BIOS because the original one is not available. Room: one or two lines.
 shell-notice-a5200-open-bios = 純正 BIOS が利用できないため、内蔵の Atari 5200 オープン BIOS を使用します。
+# Context: Short-lived notice when the player opens an archive that holds several games and the first one starts; $title is that game's name. Room: two lines.
+shell-notice-archive-first = 「{ $title }」を起動しました。このアーカイブに含まれる複数のゲームの最初の 1 本です。ほかのゲームを選ぶには、フォルダーをライブラリに追加してください。
 
 ## Quick menu and background session (UX-A4).
 

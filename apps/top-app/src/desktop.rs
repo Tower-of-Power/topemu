@@ -925,6 +925,9 @@ struct Desktop<I = SdlInput> {
     continue_playing: recent_saves::ContinuePlaying,
     frame_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     loading: Option<loading::Load>,
+    /// The file last asked for as a whole, without naming a game inside it.
+    /// `switch` takes it; a caller that starts a game some other way clears it.
+    opened_whole: Option<PathBuf>,
     load_trace: crate::load_trace::Trace,
     picker_trace: Option<crate::load_trace::Trace>,
     picker_span: Option<crate::load_trace::Span>,
@@ -1192,6 +1195,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             continue_playing: recent_saves::ContinuePlaying::default(),
             frame_wake: None,
             loading: None,
+            opened_whole: None,
             load_trace: crate::load_trace::Trace::default(),
             picker_trace: None,
             picker_span: None,
