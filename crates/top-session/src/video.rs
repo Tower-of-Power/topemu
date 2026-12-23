@@ -140,9 +140,47 @@ pub(crate) fn opening_cut_line<'a>(field: &Field<'a>) -> Option<(&'a Line, Field
 
 const JAG_VIDEO: SourceId = SourceId(top_core::av::SourceId::JagTom as u32);
 
+/// One profile table made ready for a run of dots. The choices that are the
+/// same for every dot are taken here, not in the dot loop.
+#[derive(Clone, Copy)]
+pub(crate) struct Palette<'a> {
+    /// Empty for a missing or invalid table, so that every dot is black.
+    rgb: &'a [u32],
+    bits: u32,
+    /// A Mega Drive table too narrow to hold the Mode 4 colours.
+    lacks_mode4: bool,
+}
+
+impl<'a> Palette<'a> {
+    pub(crate) fn new(table: Option<&'a DacTable>) -> Self {
+        table.filter(|table| table.colour_bits <= 15).map_or(
+            Self {
+                rgb: &[],
+                bits: 0,
+                lacks_mode4: false,
+            },
+            |table| Self {
+                rgb: table.rgb,
+                bits: u32::from(table.colour_bits),
+                lacks_mode4: table.colour_bits <= 12 && table.source == crate::MD_VIDEO,
+            },
+        )
+    }
+
+    #[inline]
+    pub(crate) fn colour(self, code: PixelCode) -> [u8; 4] {
+        if code.0 & (1 << 18) != 0 {
+            return [0; 4];
+        }
+        let gain = (code.0 >> 16) & 3;
+        let index = (gain << self.bits) | (code.0 & ((1 << self.bits) - 1));
+        (self.rgb.get(index as usize).copied().unwrap_or(0) & 0x00ff_ffff).to_ne_bytes()
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Colour<'a> {
-    Indexed(Option<&'a DacTable>),
+    Indexed(Palette<'a>),
     Jaguar,
 }
 
@@ -151,33 +189,13 @@ impl<'a> Colour<'a> {
         if source == JAG_VIDEO {
             Self::Jaguar
         } else {
-            Self::Indexed(table)
+            Self::Indexed(Palette::new(table))
         }
     }
 }
 
-pub(crate) fn colour(source: SourceId, table: Option<&DacTable>, code: PixelCode) -> [u8; 4] {
-    resolve_colour(Colour::new(source, table), code)
-}
-
-fn resolve_colour(colour: Colour<'_>, code: PixelCode) -> [u8; 4] {
-    let Colour::Indexed(table) = colour else {
-        return top_core::jag::present::xrgb8888(top_core::av::PixelCode(code.0));
-    };
-    indexed_colour(table, code)
-}
-
-fn indexed_colour(table: Option<&DacTable>, code: PixelCode) -> [u8; 4] {
-    if code.0 & (1 << 18) != 0 {
-        return [0; 4];
-    }
-    let Some(table) = table.filter(|table| table.colour_bits <= 15) else {
-        return [0; 4];
-    };
-    let colours = 1 << table.colour_bits;
-    let gain = (code.0 >> 16) & 3;
-    let index = gain * colours + (code.0 & (colours - 1));
-    (table.rgb.get(index as usize).copied().unwrap_or(0) & 0x00ff_ffff).to_ne_bytes()
+fn jaguar_colour(code: PixelCode) -> [u8; 4] {
+    top_core::jag::present::xrgb8888(top_core::av::PixelCode(code.0))
 }
 
 /// Session-owned XRGB8888 raster, allocated once at load.
@@ -712,7 +730,7 @@ impl Surface {
         patches: impl Iterator<Item = top_enhance::Patch<'a>>,
     ) {
         let source = SourceId(top_core::av::SourceId::MegaDrive as u32);
-        let table = profile.table(source);
+        let palette = Palette::new(profile.table(source));
         let (left, top, width, height) = self.bounds();
         let per_cell = self.columns_per_cell(scale);
         let pitch = width * per_cell * PIXEL_BYTES;
@@ -743,11 +761,8 @@ impl Surface {
                         .min(scale - 1);
                     for (j, codes) in patch.codes.chunks_exact(scale).enumerate() {
                         let at = (y * scale + j) * pitch + (column * per_cell + part) * PIXEL_BYTES;
-                        out[at..at + PIXEL_BYTES].copy_from_slice(&colour(
-                            source,
-                            table,
-                            PixelCode(codes[i].0),
-                        ));
+                        out[at..at + PIXEL_BYTES]
+                            .copy_from_slice(&palette.colour(PixelCode(codes[i].0)));
                     }
                 }
             }
@@ -882,6 +897,38 @@ pub(crate) const fn cells(ticks: usize, period: usize) -> usize {
         .div_ceil(2 * period)
 }
 
+/// The first cell of each dot in a span, in order. Dots of a whole number of
+/// cells need one division for the span instead of one for each dot.
+struct DotCells {
+    tick: usize,
+    dot: usize,
+    period: usize,
+    cell: usize,
+    step: Option<usize>,
+}
+
+impl DotCells {
+    fn new(tick: usize, dot: usize, period: usize) -> Self {
+        Self {
+            tick,
+            dot,
+            period,
+            cell: cells(tick, period),
+            step: dot.is_multiple_of(period).then(|| dot / period),
+        }
+    }
+
+    /// Move to the next dot and return its first cell.
+    fn advance(&mut self) -> usize {
+        self.tick = self.tick.saturating_add(self.dot);
+        self.cell = match self.step {
+            Some(step) => self.cell.saturating_add(step),
+            None => cells(self.tick, self.period),
+        };
+        self.cell
+    }
+}
+
 fn paint(
     row: &mut [u8],
     colour: Colour<'_>,
@@ -893,12 +940,11 @@ fn paint(
 ) {
     // Most spans need one table. Reduce tags without an early exit so this
     // check can vectorize; do not select a table and shift for every pixel.
-    if let Colour::Indexed(table @ Some(dac)) = colour
-        && dac.colour_bits <= 12
-        && dac.source == crate::MD_VIDEO
+    if let Colour::Indexed(palette) = colour
+        && palette.lacks_mode4
         && codes.iter().fold(0, |tags, code| tags | code.0) & PixelCode::MD_MODE4 != 0
     {
-        paint_legacy(row, table, codes, left, dot, period, clip);
+        paint_legacy(row, palette, codes, left, dot, period, clip);
     } else {
         paint_table(row, colour, codes, left, dot, period, clip);
     }
@@ -909,7 +955,7 @@ fn paint(
 #[cold]
 fn paint_legacy(
     row: &mut [u8],
-    table: Option<&DacTable>,
+    palette: Palette<'_>,
     codes: &[PixelCode],
     left: usize,
     dot: usize,
@@ -920,14 +966,14 @@ fn paint_legacy(
     for run in codes.chunk_by(|a, b| (a.0 ^ b.0) & PixelCode::MD_MODE4 == 0) {
         let run_left = left.saturating_add(offset * dot);
         let run_right = run_left.saturating_add(run.len() * dot);
-        let table = if run[0].0 & PixelCode::MD_MODE4 != 0 {
-            Some(&MEASURED.tables[0])
+        let palette = if run[0].0 & PixelCode::MD_MODE4 != 0 {
+            Palette::new(MEASURED.tables.first())
         } else {
-            table
+            palette
         };
         paint_table(
             row,
-            Colour::Indexed(table),
+            Colour::Indexed(palette),
             run,
             run_left,
             dot,
@@ -965,8 +1011,8 @@ fn paint_table(
         let centre = x * period + period / 2;
         let code = codes[(centre - left) / dot];
         pixel.copy_from_slice(&match colour {
-            Colour::Indexed(table) => indexed_colour(table, code),
-            Colour::Jaguar => resolve_colour(colour, code),
+            Colour::Indexed(palette) => palette.colour(code),
+            Colour::Jaguar => jaguar_colour(code),
         });
     }
 }
@@ -974,10 +1020,10 @@ fn paint_table(
 /// Only invoked for spans whose dots each cover an equal number of cells.
 fn paint_aligned<const BYTES: usize>(dest: &mut [u8], colour: Colour<'_>, codes: &[PixelCode]) {
     match colour {
-        Colour::Indexed(table) => {
-            fill_dots::<BYTES>(dest, codes, |code| indexed_colour(table, code));
+        Colour::Indexed(palette) => {
+            fill_dots::<BYTES>(dest, codes, |code| palette.colour(code));
         }
-        Colour::Jaguar => fill_dots::<BYTES>(dest, codes, |code| resolve_colour(colour, code)),
+        Colour::Jaguar => fill_dots::<BYTES>(dest, codes, jaguar_colour),
     }
 }
 
@@ -1024,7 +1070,12 @@ impl GgComposite {
     }
 
     pub(crate) fn copy_picture_from(&mut self, other: &Self) {
-        self.pixels.copy_from_slice(&other.pixels);
+        self.restore(&other.pixels);
+    }
+
+    /// Replace both screens with pixels of a composite, which has one size.
+    pub(crate) fn restore(&mut self, pixels: &[u8]) {
+        self.pixels.copy_from_slice(pixels);
     }
 
     pub(crate) fn resolve(
@@ -1042,7 +1093,7 @@ impl GgComposite {
         let aperture = aperture?;
         let half = seat as usize * usize::from(GG_LCD_WIDTH) * PIXEL_BYTES;
         let pitch = usize::from(PAIR_WIDTH) * PIXEL_BYTES;
-        let table = Some(&GG_RGB444.tables[0]);
+        let palette = Palette::new(GG_RGB444.tables.first());
         let mut lcd = FieldWriter::new(
             &mut self.lcd_lines,
             &mut self.lcd_spans,
@@ -1078,7 +1129,7 @@ impl GgComposite {
                 let destination = (left - usize::from(aperture.x)) * PIXEL_BYTES;
                 paint_aligned::<4>(
                     &mut row[destination..][..dots.len() * PIXEL_BYTES],
-                    Colour::Indexed(table),
+                    Colour::Indexed(palette),
                     dots,
                 );
                 lcd.span(
@@ -1186,8 +1237,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn dot_cells_match_a_division_for_each_dot() {
+        for period in [5, FINE, 8, 24, 30] {
+            for dot in [0, 4, 5, 6, 8, 20, 24, 27, 30, 48] {
+                for start in 0..2 * period {
+                    let mut dots = DotCells::new(start, dot, period);
+                    assert_eq!(dots.cell, cells(start, period));
+                    for n in 1..40 {
+                        assert_eq!(
+                            dots.advance(),
+                            cells(start + n * dot, period),
+                            "start={start} dot={dot} period={period} n={n}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn measured_mode_5_resolves_each_rgb_code_and_gain() {
-        let table = MEASURED.table(SOURCE);
+        let palette = Palette::new(MEASURED.table(SOURCE));
         let levels = [
             [0, 52, 87, 116, 144, 172, 206, 255],
             [0, 29, 52, 70, 87, 101, 116, 130],
@@ -1199,11 +1269,8 @@ pub(crate) mod tests {
                     for (b, blue) in (0_u32..).zip(ramp) {
                         let code = (gain << 16) | (b << 9) | (g << 5) | (r << 1);
                         let expected = u32::from_be_bytes([0, red, green, blue]);
-                        assert_eq!(
-                            colour(SOURCE, table, PixelCode(code)),
-                            expected.to_ne_bytes()
-                        );
-                        assert_eq!(colour(SOURCE, table, PixelCode(code | (1 << 18))), [0; 4]);
+                        assert_eq!(palette.colour(PixelCode(code)), expected.to_ne_bytes());
+                        assert_eq!(palette.colour(PixelCode(code | (1 << 18))), [0; 4]);
                     }
                 }
             }
@@ -1212,14 +1279,14 @@ pub(crate) mod tests {
 
     #[test]
     fn measured_md_mode4_uses_four_dac_steps_on_each_channel() {
-        let table = MEASURED.table(SOURCE);
+        let palette = Palette::new(MEASURED.table(SOURCE));
         let levels = [0, 99, 162, 255];
         for (r, red) in (0_u32..).zip(levels) {
             for (g, green) in (0_u32..).zip(levels) {
                 for (b, blue) in (0_u32..).zip(levels) {
                     let code = PixelCode::MD_MODE4 | (b << 9) | (g << 5) | (r << 1);
                     assert_eq!(
-                        colour(SOURCE, table, PixelCode(code)),
+                        palette.colour(PixelCode(code)),
                         u32::from_be_bytes([0, red, green, blue]).to_ne_bytes()
                     );
                 }

@@ -3,7 +3,7 @@
 
 use alloc::{collections::BTreeMap, sync::Arc, vec, vec::Vec};
 use top_core::av::{self, FrameSink, PixelCode, SourceId};
-use top_host_api::{FieldInfo, FrameRef, PixelFormat, Ratio, Time};
+use top_host_api::{FieldInfo, FrameRef, PixelFormat, Ratio, StateError, Time};
 
 use super::{Grid, ratio};
 use crate::mld::project::{blend, sample_width};
@@ -14,7 +14,10 @@ use top_core::pce::ld::{
 /// A host decoder for one immutable, admitted LD side slot and picture index.
 pub type PceLdVideo = Arc<dyn Fn(u8, u32) -> Option<Arc<[u8]>> + Send + Sync>;
 
-use crate::rewind::RewindPicture;
+use crate::{HostedRewindPicture, hosted_rewind};
+
+/// A picture in the rewind history, with its field, lines and LD flag.
+pub(super) type StoredPicture = hosted_rewind::StoredPicture<(FieldInfo, u32, bool)>;
 
 pub const PCE_RASTER_WIDTH: u32 = 1365;
 pub const PCE_PIXEL_ASPECT: Ratio = ratio(5, 16);
@@ -152,7 +155,7 @@ impl Capture {
             for (x, (word, (class, code))) in row.chunks_exact_mut(4).zip(dots).enumerate() {
                 if mix.mode == 0 {
                     let start = (raster * PCE_RASTER_WIDTH as usize + x) * 4;
-                    word.copy_from_slice(&native.pixels[start..start + 4]);
+                    word.copy_from_slice(&native.image.pixels[start..start + 4]);
                     continue;
                 }
                 let mut console = u32::from_ne_bytes(rgb(code)).to_be_bytes();
@@ -165,10 +168,11 @@ impl Capture {
                 word.copy_from_slice(&u32::from_be_bytes(console).to_ne_bytes());
             }
         }
+        let lines = u32::try_from(COMPOSITE_LINES).unwrap_or_default();
         Picture {
-            pixels,
+            image: image(pixels, lines),
             info: native.info,
-            lines: u32::try_from(COMPOSITE_LINES).unwrap_or_default(),
+            lines,
             ld: true,
         }
     }
@@ -296,13 +300,42 @@ impl FrameSink for Capture {
 
 #[derive(Clone)]
 pub(super) struct Picture {
-    pixels: Vec<u8>,
+    /// Every raster dot, shared with the rewind history.
+    image: Arc<HostedRewindPicture>,
     info: FieldInfo,
     lines: u32,
     ld: bool,
 }
 
+fn image(pixels: Vec<u8>, lines: u32) -> Arc<HostedRewindPicture> {
+    let pitch = u32::try_from(pixels.len()).unwrap_or_default() / lines;
+    Arc::new(HostedRewindPicture {
+        width: pitch / 4,
+        height: lines,
+        pitch,
+        format: PixelFormat::Xrgb8888,
+        aspect: PCE_PIXEL_ASPECT,
+        pixels: pixels.into_boxed_slice(),
+    })
+}
+
 impl Picture {
+    pub fn store(&self) -> StoredPicture {
+        StoredPicture::new(Arc::clone(&self.image), (self.info, self.lines, self.ld))
+    }
+
+    /// # Errors
+    /// Refuses malformed packed pixels.
+    pub fn restore(stored: &StoredPicture) -> Result<Self, StateError> {
+        let (info, lines, ld) = stored.about;
+        Ok(Self {
+            image: stored.pixels()?,
+            info,
+            lines,
+            ld,
+        })
+    }
+
     pub fn render(field: &av::Field<'_>) -> Self {
         let f = field.info;
         let lines = u32::try_from((f.end - f.start).div_ceil(Grid::LINE))
@@ -338,7 +371,7 @@ impl Picture {
             }
         }
         Self {
-            pixels,
+            image: image(pixels, lines),
             lines,
             ld: false,
             info: FieldInfo {
@@ -365,10 +398,17 @@ impl Picture {
             && self.lines == previous.lines
             && previous.info.index + 1 == self.info.index
         {
-            for (new, old) in shown.pixels.iter_mut().zip(&previous.pixels) {
-                let blend = (u16::from(*new) * 3 + u16::from(*old)) / 4;
-                *new = u8::try_from(blend).expect("a weighted mean of two bytes");
-            }
+            let blended = self
+                .image
+                .pixels
+                .iter()
+                .zip(&previous.image.pixels)
+                .map(|(new, old)| {
+                    let blend = (u16::from(*new) * 3 + u16::from(*old)) / 4;
+                    u8::try_from(blend).expect("a weighted mean of two bytes")
+                })
+                .collect();
+            shown.image = image(blended, self.lines);
         }
         shown
     }
@@ -384,7 +424,7 @@ impl Picture {
             let start = y * pitch + x * 4;
             let end = start + (height - 1) * pitch + width * 4;
             return FrameRef {
-                pixels: &self.pixels[start as usize..end as usize],
+                pixels: &self.image.pixels[start as usize..end as usize],
                 width,
                 height,
                 pitch,
@@ -403,7 +443,7 @@ impl Picture {
         };
         let end = start + (height - 1) * PITCH + width * 4;
         FrameRef {
-            pixels: &self.pixels[start as usize..end as usize],
+            pixels: &self.image.pixels[start as usize..end as usize],
             width,
             height,
             pitch: PITCH,
@@ -411,12 +451,6 @@ impl Picture {
             aspect,
             field: Some(&self.info),
         }
-    }
-}
-
-impl RewindPicture for Picture {
-    fn retained_bytes(&self) -> usize {
-        core::mem::size_of::<Self>() + self.pixels.capacity()
     }
 }
 

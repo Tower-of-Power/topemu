@@ -168,6 +168,65 @@ fn mode1_pairing_save_failure_shows_a_dialog_and_rolls_back() {
 }
 
 #[test]
+fn a_moved_paired_disc_is_searched_for_only_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = desktop(&dir.path().join("config"));
+    crate::launch::no_disc_tests::x32cd_bios(&mut app.config.settings, dir.path());
+    let media = dir.path().join("media");
+    fs::create_dir_all(media.join("moved")).unwrap();
+    let rom = write(
+        &media,
+        "cart.32x",
+        &crate::launch::mars_fixture::cartridge(),
+    );
+    let source = top_content::Source::file(&rom);
+    let (disc, bin) = crate::disc_target::tests::cue(&media, "Companion", false);
+    app.request_mode1_edit(source.clone(), Some(disc.clone()));
+    wait_for("Mode 1 pairing", || {
+        app.poll_load();
+        app.loading.is_none()
+    });
+    for file in [&disc, &bin] {
+        fs::rename(file, media.join("moved").join(file.file_name().unwrap())).unwrap();
+    }
+    app.library.start(vec![media.clone()]).unwrap();
+    wait_for("library scan", || {
+        app.library.poll();
+        !app.library.scanning()
+    });
+
+    app.request_open(&rom);
+    wait_for("refusal", || {
+        app.poll_load();
+        app.loading.is_none()
+    });
+    assert!(app.disc_search.is_none(), "nothing is searched unasked");
+    let dialog = app.dialog.take().expect("the missing disc's dialog");
+    assert_eq!(dialog.find_disc.as_ref(), Some(&source));
+
+    app.find_moved_disc(source);
+    wait_for("disc search", || {
+        app.poll_disc_search();
+        app.disc_search.is_none()
+    });
+    let (_, pair) = crate::pairing::Mode1::entries(&app.config.settings)
+        .next()
+        .unwrap();
+    assert_eq!(
+        pair.members()[0].path,
+        std::path::Path::new("moved/Companion.cue")
+    );
+    wait_for("start", || {
+        app.poll_load();
+        app.poll_start();
+        app.loading.is_none() && app.starting.is_none()
+    });
+    assert!(app.dialog.is_none(), "the cartridge starts with its disc");
+    assert!(app.game.is_some());
+    app.close().unwrap();
+}
+
+#[test]
 fn disc_choice_failures_are_launch_dialogs() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = desktop(&dir.path().join("config"));

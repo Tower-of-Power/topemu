@@ -188,6 +188,49 @@ fn system_nes_renders_bg_sprite0_hit_and_emits_canonical_nesv_v1() {
     );
 }
 
+#[test]
+fn showing_extra_sprites_changes_the_picture_and_nothing_else() {
+    let rom = make_ppu_rom(&[0x4c, 0x00, 0xc0], |chr| chr[16..24].fill(0xff));
+    let run = |show: bool| {
+        let mut sys = System::<Nes>::nes_power_on(NesConfig::ntsc(), &rom, INSTANCE).unwrap();
+        sys.nes_show_extra_sprites(show);
+        assert_eq!(sys.nes_shows_extra_sprites(), show);
+        for frame in 0..2 {
+            let _ = capture_one_frame(&mut sys, frame);
+        }
+        let mut oam = [0xff_u8; 256];
+        for (x, sprite) in (0..10u8).zip(oam.chunks_exact_mut(4)) {
+            sprite.copy_from_slice(&[10, 1, 0, 16 + x * 8]);
+        }
+        assert!(tamper(&mut sys, |m| m.ppu.oam.write(0, &oam)));
+        assert!(tamper(&mut sys, |m| m.ppu.palette.set(0, 0x0f)));
+        assert!(tamper(&mut sys, |m| m.ppu.palette.set(0x11, 0x30)));
+        tamper(&mut sys, |m| m.ppu.state.mask = 0x1e);
+        let (_, codes, cut) = capture_one_frame(&mut sys, 2);
+        assert!(sys.machine().ppu.state.sprite_overflow());
+        let mut tools = sys.nes_file_tools().unwrap();
+        let mut file = vec![0_u8; tools.size_bound()];
+        let len = sys.nes_save_file(&mut file, &mut tools).unwrap();
+        file.truncate(len);
+        (codes, cut, file)
+    };
+    let (stock, stock_cut, stock_file) = run(false);
+    let (shown, shown_cut, shown_file) = run(true);
+    assert_eq!(stock_cut, shown_cut);
+    assert_eq!(stock_file, shown_file);
+    let changed: Vec<PixelCode> = stock
+        .iter()
+        .zip(&shown)
+        .filter(|(stock, shown)| stock != shown)
+        .map(|(_, &shown)| shown)
+        .collect();
+    // Sprites 8 and 9, 8x8 pixels each.
+    assert_eq!(
+        changed,
+        vec![encode_pixel_code(0x30, 0, DotClass::ActiveDriven); 128]
+    );
+}
+
 struct RecordingBoard {
     observed_addrs: Vec<(u16, u64)>,
     ppu_reads: Vec<u16>,

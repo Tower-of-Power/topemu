@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bit-exact Play-mode scheduler fast path for SNES (`SnesAvStage` with `()`,
-//! empty `DebugRequest`, no special cartridge coprocessor, overlay, or media
-//! device, and no external latch or light gun).
+//! empty `DebugRequest`, no cartridge clock chip, overlay, or media device,
+//! and no external latch).
 //!
-//! Combines four semantics-preserving optimizations:
+//! Combines five semantics-preserving optimizations:
 //! 1. Concrete `DirectVideoSink` scanline run batching (eliminates per-pixel
 //!    `dyn DebugObserver` / `FieldWriter::span` dispatch).
 //! 2. Lazy PPU catch-up via monomorphized `PpuCore::catch_up_to`, synchronized
@@ -14,7 +14,13 @@
 //!    (`apu.tick` -> `master strobe` -> `apu.sample_port`).
 //! 4. O(1) multi-clock master skipping across DRAM refresh holds, DMA/HDMA
 //!    countdowns, CPU cycle countdowns, startup wait, and dormant `STP`/`WAI`
-//!    windows, updating `Io::h_counter` in closed form for `old_h >= 10`.
+//!    windows, updating `Io::h_counter` in closed form for `old_h >= 10`. A
+//!    light gun latches the counters at one known clock of its line, which ends
+//!    a skip like the other events of the line.
+//! 5. Lazy catch-up of the NEC DSP, ST018 and Cx4. Each owns its oscillator and
+//!    meets the console only at host accesses, so it runs up to the edge of such
+//!    an access, to the last edge before a warm reset, and to the exit cut. The
+//!    Cx4 also drives `/IRQ`, so it runs before every interrupt sample.
 
 use alloc::vec::Vec;
 use top_time::{SnesTimebase, Time};
@@ -24,7 +30,7 @@ use super::{
     SnesSample,
     audio::AudioClock,
     board::{BusSpeed, CpuStepping},
-    cart::Mapper,
+    chips::{cx4::is_host_window as cx4_host_window, misc::MiscScalars},
     dma::Phase,
     fault_probe::{BusAccess, FaultEvent},
     machine::{
@@ -109,6 +115,16 @@ impl PlayBus<'_, '_, '_> {
             None
         }
     }
+
+    /// Bring the chip that answers `address` to master edge `edge`. The ST018
+    /// catches itself up inside the host access.
+    fn catch_up_chip(m: &mut Machine, address: u32, edge: u64) {
+        if m.cart.nec_target(address).is_some() {
+            m.catch_up_nec(Time::snes_master(edge));
+        } else if cx4_host_window(address) {
+            m.catch_up_cx4(Time::snes_master(edge));
+        }
+    }
 }
 
 impl BusAccess for PlayBus<'_, '_, '_> {
@@ -128,6 +144,7 @@ impl BusAccess for PlayBus<'_, '_, '_> {
                 return value;
             }
         }
+        Self::catch_up_chip(m, beat.address, beat.at.edge);
         m.read_from(beat.address, beat.at.edge, beat.source)
     }
 
@@ -163,6 +180,7 @@ impl BusAccess for PlayBus<'_, '_, '_> {
                 return;
             }
         }
+        Self::catch_up_chip(m, beat.address, beat.at.edge);
         let _ = m.write_from(
             beat.address,
             beat.data,
@@ -178,24 +196,34 @@ impl BusAccess for PlayBus<'_, '_, '_> {
 const CO_PLAIN: u8 = 0;
 const CO_SA1: u8 = 1;
 const CO_GSU: u8 = 2;
+const CO_CX4: u8 = 3;
 
 impl Machine {
     pub(super) fn can_run_play_fast(&self) -> bool {
         self.sgb.is_none()
             && self.msu1.is_none()
-            && self.nec_dsp.is_none()
-            && self.cx4.is_none()
-            && self.st018.is_none()
             && self.xband.is_none()
             && self.state.xband.is_none()
             && self.bsx.is_none()
             && self.state.bsx.is_none()
             && self.sufami_turbo.is_none()
             && self.state.sufami_turbo.is_none()
-            && self.state.misc.is_none()
-            && !matches!(self.cart.mapper, Mapper::Obc1 { .. })
+            && !self.state.misc.as_ref().is_some_and(MiscScalars::has_clock)
             && !self.state.ppu.has_external_latch()
-            && !self.state.io.has_light_gun()
+    }
+
+    /// Run the chips with their own oscillator to the last edge before the warm
+    /// reset at master edge `reset_at`. Their memories survive the reset, so
+    /// the work of the interval must not be lost. The caller has retired the
+    /// APU edges before `reset_at`, and none at the same instant.
+    fn catch_up_chips_before_reset(&mut self, reset_at: u64) {
+        let master = reset_at.checked_sub(1).map(Time::snes_master);
+        let apu = self.state.apu.checked_sub(1).map(Time::snes_apu);
+        for at in [master, apu].into_iter().flatten() {
+            self.catch_up_nec(at);
+            self.catch_up_cx4(at);
+        }
+        self.catch_up_st018_master(reset_at);
     }
 
     fn next_master_event(&self, now: u64, target_master: u64, pal: bool) -> u64 {
@@ -225,6 +253,11 @@ impl Machine {
         }
         if v < self.state.raster.display_end && self.state.dma.hdma_enabled() && h < 1104 {
             stop_h = stop_h.min(1104);
+        }
+        if let Some(gun_h) = self.state.io.light_gun_clock(&self.state.raster)
+            && h < gun_h
+        {
+            stop_h = stop_h.min(gun_h);
         }
         let mut max_k = u64::from(stop_h.saturating_sub(h + 1));
         max_k = max_k.min(u64::from(
@@ -276,7 +309,14 @@ impl Machine {
             skip
         } else if now < self.state.startup {
             max_k.min(self.state.startup - now)
-        } else if self.state.sa1.is_none() && self.state.gsu.is_none() {
+        } else if self.state.sa1.is_none()
+            && self.state.gsu.is_none()
+            && self
+                .state
+                .cx4
+                .as_ref()
+                .is_none_or(|cx4| cx4.core.is_completely_idle())
+        {
             match self.state.cpu.dormant() {
                 Dormant::Stopped if !self.state.cpu.reset_pending() => max_k,
                 Dormant::WaitingForInterrupt
@@ -323,6 +363,9 @@ impl Machine {
         }
         let seg_end = now + seg_len;
         match (self.state.sa1.is_some(), self.state.gsu.is_some()) {
+            (false, false) if self.state.cx4.is_some() => {
+                self.run_cpu_segment_mode::<CO_CX4>(now, seg_end, pal, bus)
+            }
             (false, false) => self.run_cpu_segment_mode::<CO_PLAIN>(now, seg_end, pal, bus),
             (true, false) => self.run_cpu_segment_mode::<CO_SA1>(now, seg_end, pal, bus),
             (false, true) => self.run_cpu_segment_mode::<CO_GSU>(now, seg_end, pal, bus),
@@ -442,6 +485,9 @@ impl Machine {
                 co_t = t_end + 1;
                 pre_lines
             } else {
+                if MODE == CO_CX4 {
+                    self.catch_up_cx4(Time::snes_master(t_end));
+                }
                 self.lines()
             };
 
@@ -570,6 +616,7 @@ impl Machine {
             if self.state.reset == Some(now) {
                 bus.catch_up_ppu(self, now);
                 let tied = bus.catch_up_apu_strict_before_master(self, now);
+                self.catch_up_chips_before_reset(now);
                 let at = Time::snes_master(now);
                 bus.audio
                     .publish(&mut self.state.mixer, at, true, &mut |sample| {
@@ -613,6 +660,7 @@ impl Machine {
             }
             wai_observed = None;
             let _ = self.tick_sa1(now);
+            self.catch_up_cx4(Time::snes_master(now));
             let mut lines = self.lines();
             if let (Some(gsu), Some(mut chip_bus)) = (&mut self.state.gsu, self.cart.gsu_bus_mut())
             {
@@ -626,6 +674,7 @@ impl Machine {
                         s.line_start = now;
                     }
                 }
+                let _ = s.io.tick_light_gun(&mut s.raster);
                 s.io.tick(s.raster, now);
                 s.dma
                     .sample_hdma(now, s.line_start, s.raster, self.board.cpu());
@@ -740,6 +789,9 @@ impl Machine {
             }
             self.state.master += 1;
         }
+        self.catch_up_nec(target);
+        self.catch_up_cx4(target);
+        self.catch_up_st018_master(target_master);
         bus.catch_up_apu_to(self, target_apu);
         bus.catch_up_ppu(self, target_master);
         bus.video.flush();

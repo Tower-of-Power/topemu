@@ -5,6 +5,10 @@
 //! Library launches find firmware by SHA-1 in the BIOS folder (or the files
 //! chosen in Settings → BIOS). The hashes are the rows
 //! `top_core::jag::Firmware::resolve` accepts.
+//!
+//! An executable, or a cartridge image without its boot header, starts from a
+//! development boot ROM as `--sideload` does. The library finds that ROM and
+//! its ready PC by hash, and refuses the launch without one.
 
 use std::{
     collections::BTreeSet,
@@ -17,7 +21,11 @@ use std::{
 
 use sha1::{Digest as _, Sha1};
 use sha2::Sha256;
-use top_content::{FamilyResolution, ResidentDisc, Source, firmware::images};
+use top_content::{
+    FamilyResolution, ResidentDisc, Source,
+    firmware::images,
+    jaguar::{self, Media},
+};
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
 use top_i18n::t;
 use top_runtime::{
@@ -25,8 +33,8 @@ use top_runtime::{
     config::Config,
     launch::jag::{
         Board, BootError, Cartridge, CartridgeFormat, CdMedia, CdSpeed, ClockScale, Console,
-        Executable, ExecutionProfile, Expansion, Firmware, JagLaunch, JagOptions, JagStandard,
-        MAX_EXECUTABLE_LEN, MemoryTrack, Profile, Role, Sideload, SideloadError,
+        Executable, ExecutableFormat, ExecutionProfile, Expansion, Firmware, JagLaunch, JagOptions,
+        JagStandard, MAX_EXECUTABLE_LEN, MemoryTrack, Profile, Role, Sideload, SideloadError,
     },
 };
 use top_session::jag::EXECUTION_PROFILE_KEY;
@@ -66,8 +74,10 @@ const DEVICES: [(&str, &str, u32); 8] = [
 ];
 const FIRST_MOUSE: u32 = 5;
 
-/// Console boot ROMs: option value, name, image and SHA-1.
-const BOOT_ROMS: [(&str, &str, Console, &str); 4] = [
+/// Option value, name, image and SHA-1.
+type BootRom = (&'static str, &'static str, Console, &'static str);
+/// Console boot ROMs.
+const BOOT_ROMS: [BootRom; 4] = [
     (
         "k",
         "Series K",
@@ -107,9 +117,42 @@ pub(crate) fn cd_game_key(key: &str) -> bool {
     key.starts_with("jag-disc-") || key.starts_with("jag-direct-cd-")
 }
 
+/// The upload an image starts as; `None` for a cartridge the console boots.
+fn upload(bytes: &[u8], path: &Path) -> Option<Result<Executable, SideloadError>> {
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    match jaguar::classify_declared(extension, bytes, bytes.len() as u64) {
+        Media::Cartridge => None,
+        Media::Headerless => Some(Executable::headerless(bytes)),
+        Media::Executable => Some(Executable::parse(bytes)),
+    }
+}
+
+fn upload_status(executable: &Executable) -> String {
+    let format = match executable.format() {
+        ExecutableFormat::Abs => "ABS",
+        ExecutableFormat::Coff => "COFF",
+        ExecutableFormat::JagServer => "JagServer",
+        ExecutableFormat::Headerless => {
+            let len = executable.image().len() + jaguar::BOOT_HEADER_LEN;
+            #[allow(clippy::cast_precision_loss)] // At most 6 MiB.
+            let size = len as f64 / (1024. * 1024.);
+            // Half a megabyte is a common size, a stray byte is not worth one.
+            let size = format!("{size:.1}");
+            let size = size.strip_suffix(".0").unwrap_or(&size);
+            return t!("jaguar-headerless-size", size = size.to_owned());
+        }
+    };
+    t!("jaguar-executable", format = format)
+}
+
 /// What a cartridge's settings page says about the image, and whether it is a
 /// problem.
 pub(crate) fn cartridge_status(bytes: &[u8], source: &Source) -> (String, bool) {
+    match upload(bytes, source.game_path()) {
+        Some(Ok(executable)) => return (upload_status(&executable), false),
+        Some(Err(error)) => return (sideload_message(error), true),
+        None => {}
+    }
     match Cartridge::parse(bytes, format_of(source.game_path())) {
         Ok(cartridge) => {
             #[allow(clippy::cast_precision_loss)] // At most 6 MiB.
@@ -134,11 +177,12 @@ pub(crate) fn disc_key(disc: &ResidentDisc) -> String {
 /// file that is no cartridge.
 #[allow(clippy::redundant_closure_for_method_calls)]
 pub(crate) fn eeprom_len(bytes: &[u8], source: &Source) -> Option<usize> {
-    Cartridge::parse(bytes, format_of(source.game_path()))
-        .ok()?
-        .profile()
-        .eeprom
-        .map(|part| part.bytes())
+    let path = source.game_path();
+    let cartridge = match upload(bytes, path) {
+        Some(executable) => executable.ok()?.cartridge()?,
+        None => Cartridge::parse(bytes, format_of(path)).ok()?,
+    };
+    cartridge.profile().eeprom.map(|part| part.bytes())
 }
 
 /// The Jaguar CD stores, in slot order: the Memory Track cartridge's EEPROM,
@@ -593,11 +637,71 @@ fn firmware_problem(system: System, summary: String, detail: String) -> Box<Prob
     Box::new(problem)
 }
 
+/// The boot ROM a cartridge or a disc starts from.
+fn cartridge_rom(wanted: Option<&str>, chosen: Option<&str>, dumps: &[Dump]) -> BootRom {
+    BOOT_ROMS
+        .into_iter()
+        .find(|&(key, ..)| Some(key) == wanted)
+        .unwrap_or_else(|| {
+            // Automatic: the chosen file says which ROM it is.
+            BOOT_ROMS
+                .into_iter()
+                .find(|&(.., sha1)| match chosen {
+                    Some(chosen) => chosen == sha1,
+                    None => find(dumps, sha1).is_some(),
+                })
+                .unwrap_or(BOOT_ROMS[0])
+        })
+}
+
+/// The development boot ROM an upload starts from: the one the game's setting
+/// names, then the file `chosen` in Settings → BIOS, then the newest at hand.
+/// A retail ROM never takes its place.
+fn development_rom(
+    wanted: Option<&str>,
+    chosen: Option<&str>,
+    available: impl Fn(&str) -> bool,
+) -> Option<BootRom> {
+    let pick = |fits: &dyn Fn(&BootRom) -> bool| {
+        BOOT_ROMS.into_iter().rev().find(|rom| {
+            matches!(rom.2, Console::Stubulator93 | Console::Stubulator94)
+                && available(rom.3)
+                && fits(rom)
+        })
+    };
+    pick(&|rom| Some(rom.0) == wanted)
+        .or_else(|| pick(&|rom| Some(rom.3) == chosen))
+        .or_else(|| pick(&|_| true))
+}
+
+fn need_development_rom(folder: &Path) -> Box<Problem> {
+    let named = |console: Console| {
+        BOOT_ROMS
+            .iter()
+            .find(|rom| rom.2 == console)
+            .map(|(_, name, _, sha1)| format!("{name} (SHA-1 {}…)", &sha1[..8]))
+            .unwrap_or_default()
+    };
+    let folder = folder.display().to_string();
+    firmware_problem(
+        System::Jaguar,
+        t!(
+            "jaguar-need-development-boot",
+            newer = named(Console::Stubulator94),
+            older = named(Console::Stubulator93),
+            folder = folder.clone()
+        ),
+        folder,
+    )
+}
+
+/// `upload` asks for a development boot ROM.
 fn machine(
     config: &Config,
     folder: &Path,
     game: &str,
     board: Board,
+    upload: bool,
 ) -> Result<Machine, Box<Problem>> {
     let cd = board == Board::Cd;
     let system = if cd { System::JaguarCd } else { System::Jaguar };
@@ -618,23 +722,19 @@ fn machine(
 
     let chosen_boot = image(Slot::Boot, chosen(Slot::Boot), BOOT_LEN)?;
     let wanted = option(config, game, BOOT);
-    let (_, boot_name, console, boot_sha1) = BOOT_ROMS
-        .into_iter()
-        .find(|&(key, ..)| Some(key) == wanted)
-        .unwrap_or_else(|| {
-            // Automatic: the chosen file says which ROM it is.
-            let chosen = chosen_boot.as_deref().map(sha1_hex);
-            BOOT_ROMS
-                .into_iter()
-                .find(|&(.., sha1)| match &chosen {
-                    Some(chosen) => chosen == sha1,
-                    None => find(&dumps, sha1).is_some(),
-                })
-                .unwrap_or(BOOT_ROMS[0])
-        });
+    let chosen_sha1 = chosen_boot.as_deref().map(sha1_hex);
+    let (_, boot_name, console, boot_sha1) = if upload {
+        development_rom(wanted, chosen_sha1.as_deref(), |sha1| {
+            chosen_sha1.as_deref() == Some(sha1) || find(&dumps, sha1).is_some()
+        })
+        .ok_or_else(|| need_development_rom(folder))?
+    } else {
+        cartridge_rom(wanted, chosen_sha1.as_deref(), &dumps)
+    };
+    // An upload may need another ROM than the one chosen for cartridges.
     let boot_bytes = match chosen_boot {
-        Some(bytes) => Some(bytes),
-        None => image(Slot::Boot, find(&dumps, boot_sha1), BOOT_LEN)?,
+        Some(bytes) if !upload || chosen_sha1.as_deref() == Some(boot_sha1) => Some(bytes),
+        _ => image(Slot::Boot, find(&dumps, boot_sha1), BOOT_LEN)?,
     };
     let wave_bytes = image(
         Slot::Wave,
@@ -725,6 +825,15 @@ pub(crate) struct Start {
 }
 
 impl Start {
+    /// The cartridge image or the uploaded program; empty for a disc.
+    pub(super) fn program_bytes(&self) -> &[u8] {
+        match (&self.launch.cartridge, &self.launch.sideload) {
+            (Some(cartridge), _) => cartridge.bytes(),
+            (None, Some(sideload)) => sideload.executable().image(),
+            (None, None) => &[],
+        }
+    }
+
     /// # Errors
     /// The core, a save store or the runtime refused startup.
     pub(super) fn spawn(
@@ -744,9 +853,10 @@ struct Staging {
     source: Source,
     key: String,
     files: GameFiles,
-    board: Board,
+    name: String,
     machine: Machine,
     cartridge: Option<Cartridge>,
+    sideload: Option<Sideload>,
     save_paths: [PathBuf; 3],
     discs: Arc<[CdMedia]>,
 }
@@ -756,14 +866,14 @@ fn staged(config: &Config, folders: &Folders, staging: Staging) -> Result<Staged
         source,
         key,
         files,
-        board,
+        name,
         machine,
         cartridge,
+        sideload,
         save_paths,
         discs,
     } = staging;
     let standard = region(config, &key);
-    let name = label(board);
     let full = t!(
         "jaguar-board-full",
         console = name.clone(),
@@ -781,7 +891,7 @@ fn staged(config: &Config, folders: &Folders, staging: Staging) -> Result<Staged
         firmware: machine.firmware,
         machine_options,
         cartridge,
-        sideload: None,
+        sideload,
         save_paths,
         label: name.clone(),
         device_labels: device_labels(),
@@ -817,11 +927,30 @@ pub(super) fn stage_cartridge(
     resolution: FamilyResolution,
 ) -> Result<Staged, Refusal> {
     let refuse = |problem: Box<Problem>| Refusal::new(&source, Some(key.clone()), *problem);
-    let format = format_of(source.game_path());
-    let cartridge = Cartridge::parse(bytes, format).map_err(|error| {
+    let unusable = |error: SideloadError| {
         refuse(Box::new(Problem::new(
-            t!("jaguar-cartridge-invalid"),
+            sideload_message(error),
             error.to_string(),
+        )))
+    };
+    let executable = upload(bytes, source.game_path())
+        .transpose()
+        .map_err(unusable)?;
+    let cartridge = if executable.is_some() {
+        None
+    } else {
+        let parsed = Cartridge::parse(bytes, format_of(source.game_path()));
+        Some(parsed.map_err(|error| {
+            refuse(Box::new(Problem::new(
+                t!("jaguar-cartridge-invalid"),
+                error.to_string(),
+            )))
+        })?)
+    };
+    let name = session_name(Board::Cart, executable.is_some(), config).map_err(|error| {
+        refuse(Box::new(Problem::new(
+            error.to_string(),
+            "a development upload cannot run in Hardcore mode",
         )))
     })?;
     let machine = machine(
@@ -829,8 +958,13 @@ pub(super) fn stage_cartridge(
         &folders.path(DataFolder::Bios, config),
         &key,
         Board::Cart,
+        executable.is_some(),
     )
     .map_err(refuse)?;
+    let sideload = executable
+        .map(|executable| Sideload::qualified(&machine.firmware, executable))
+        .transpose()
+        .map_err(unusable)?;
     let files = folders
         .game(config, &key, Some(&source.title()))
         .map_err(|error| {
@@ -854,9 +988,10 @@ pub(super) fn stage_cartridge(
             source,
             key,
             files,
-            board: Board::Cart,
+            name,
             machine,
-            cartridge: Some(cartridge),
+            cartridge,
+            sideload,
             save_paths,
             discs: Arc::from([]),
         },
@@ -876,6 +1011,7 @@ pub(super) fn stage_disc(
         &folders.path(DataFolder::Bios, config),
         &key,
         Board::Cd,
+        false,
     )
     .map_err(refuse)?;
     let mut files = folders
@@ -899,9 +1035,10 @@ pub(super) fn stage_disc(
             source: source.clone(),
             key,
             files,
-            board: Board::Cd,
+            name: label(Board::Cd),
             machine,
             cartridge,
+            sideload: None,
             save_paths,
             discs,
         },
@@ -915,7 +1052,7 @@ pub(crate) struct Args {
     cd: Option<PathBuf>,
     cd_eeprom: Option<PathBuf>,
     cart: Option<PathBuf>,
-    /// The only route to the development upload; no extension selects it.
+    /// An upload with a declared ready PC, on any development boot ROM.
     sideload: Option<PathBuf>,
     ready_pc: Option<u32>,
     memory_track: Option<MemoryTrack>,
@@ -1219,7 +1356,10 @@ fn load_sideload(
 ) -> io::Result<Option<Sideload>> {
     path.zip(ready_pc)
         .map(|(path, ready_pc)| {
-            let executable = Executable::parse(&read_executable(path)?).map_err(sideload_error)?;
+            let bytes = read_executable(path)?;
+            let executable = upload(&bytes, path)
+                .unwrap_or_else(|| Executable::parse(&bytes))
+                .map_err(sideload_error)?;
             Sideload::new(firmware, executable, ready_pc).map_err(sideload_error)
         })
         .transpose()
@@ -1248,7 +1388,11 @@ fn read_executable(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 fn sideload_error(error: SideloadError) -> io::Error {
-    let message = match error {
+    io::Error::new(io::ErrorKind::InvalidData, sideload_message(error))
+}
+
+fn sideload_message(error: SideloadError) -> String {
+    match error {
         SideloadError::TooLarge => t!("jaguar-sideload-too-large"),
         SideloadError::Unrecognized => t!("jaguar-sideload-unrecognized"),
         SideloadError::Truncated => t!("jaguar-sideload-truncated"),
@@ -1257,8 +1401,7 @@ fn sideload_error(error: SideloadError) -> io::Error {
         SideloadError::Entry => t!("jaguar-sideload-entry"),
         SideloadError::Firmware => t!("jaguar-sideload-firmware"),
         SideloadError::ReadyPc => t!("jaguar-sideload-ready-pc"),
-    };
-    io::Error::new(io::ErrorKind::InvalidData, message)
+    }
 }
 
 fn usage_error() -> io::Error {
@@ -1346,13 +1489,79 @@ mod tests {
     fn library_launch_names_the_missing_boot_rom_and_its_system() {
         let dir = tempfile::tempdir().unwrap();
         for (board, system) in [(Board::Cart, System::Jaguar), (Board::Cd, System::JaguarCd)] {
-            let Err(problem) = machine(&Config::default(), dir.path(), "game", board) else {
+            let Err(problem) = machine(&Config::default(), dir.path(), "game", board, false) else {
                 panic!("an empty BIOS folder cannot start a Jaguar");
             };
             assert!(problem.firmware);
             assert_eq!(problem.firmware_system, Some(system));
             assert_eq!(problem.summary, t!("jaguar-need-boot"));
         }
+    }
+
+    #[test]
+    fn an_upload_names_the_missing_development_rom_and_never_takes_a_retail_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let Err(problem) = machine(&Config::default(), dir.path(), "game", Board::Cart, true)
+        else {
+            panic!("an empty BIOS folder cannot start an upload");
+        };
+        assert!(problem.firmware);
+        assert_eq!(problem.firmware_system, Some(System::Jaguar));
+        let folder = dir.path().display().to_string();
+        for part in [
+            "Stubulator '94",
+            "4f87982b",
+            "Stubulator '93",
+            "8377ff6c",
+            &folder,
+        ] {
+            assert!(problem.summary.contains(part), "{part}");
+        }
+
+        let [k, m, stub93, stub94] = BOOT_ROMS;
+        let retail = |sha1: &str| [k.3, m.3].contains(&sha1);
+        assert!(development_rom(Some("k"), Some(k.3), retail).is_none());
+        let all = |_: &str| true;
+        let key = |rom: Option<BootRom>| rom.unwrap().0;
+        assert_eq!(key(development_rom(None, None, all)), stub94.0);
+        assert_eq!(key(development_rom(Some("k"), Some(k.3), all)), stub94.0);
+        assert_eq!(key(development_rom(None, Some(stub93.3), all)), stub93.0);
+        assert_eq!(
+            key(development_rom(Some("stub93"), Some(stub94.3), all)),
+            stub93.0
+        );
+        let only93 = |sha1: &str| sha1 == stub93.3;
+        assert_eq!(key(development_rom(Some("stub94"), None, only93)), stub93.0);
+    }
+
+    #[test]
+    fn details_tell_a_cartridge_from_an_executable() {
+        let status = |name: &str, bytes: &[u8]| {
+            let source = Source::file(PathBuf::from(name));
+            (cartridge_status(bytes, &source), eeprom_len(bytes, &source))
+        };
+        let mut abs = vec![0; 0x24 + 0x40];
+        abs[..2].copy_from_slice(&[0x60, 0x1b]);
+        abs[0x05] = 0x40;
+        abs[0x18] = 0x40; // Load address $4000.
+        assert_eq!(
+            status("demo.abs", &abs),
+            ((t!("jaguar-executable", format = "ABS"), false), None)
+        );
+        let ((text, problem), eeprom) = status("demo.abs", &[0; 0x100]);
+        assert_eq!(text, t!("jaguar-sideload-unrecognized"));
+        assert!(problem && eeprom.is_none());
+
+        let mut image = vec![0; 0x8_0000 - 0x2000];
+        image[..6].copy_from_slice(&[0x4e, 0xf9, 0x00, 0x80, 0x20, 0x10]);
+        assert_eq!(
+            status("demo.rom", &image),
+            (
+                (t!("jaguar-headerless-size", size = "0.5"), false),
+                Some(128)
+            )
+        );
+        assert_eq!(status("demo.j64", &vec![0; 0x10_0000]).1, Some(128));
     }
 
     #[test]

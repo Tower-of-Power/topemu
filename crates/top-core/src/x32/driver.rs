@@ -1227,7 +1227,7 @@ impl WindowPost {
     ) -> Option<Self> {
         // Both post slots start empty. Exact run_window runs one master
         // for one step, then returns immediately on crossing_posted().
-        // Devices32xCd::post_adapter_at routes that start to just one port,
+        // md::attached's post_adapter_at routes that start to just one port,
         // and this take drains it before re-entry. SH pair requests use
         // separate records. Thus even tied masters cannot fill both slots
         // today. Keep a second post intact if discovery is ever batched.
@@ -3332,7 +3332,9 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             if let Some(req) = sh_irq_write {
                 let addr = req.addr & !0x2000_0000;
                 let tied = match addr {
-                    0x401a => changes.command_written == Some(from),
+                    0x401a => {
+                        changes.command_written == Some(from) || changes.command_read == Some(from)
+                    }
                     0x4014 => window.map.vres_at == Some(from),
                     0x401c => pwm_irq || external_irq,
                     0x4016 => raster_irq == Some(8) || external_irq,

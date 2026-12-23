@@ -356,9 +356,11 @@ impl FileMachine for Machine {
 /// Instance path of the BIOS off path tracker (ADR-0019 Power and shutdown sequence).
 const OFF_PATH: [u8; 4] = *b"NPSD";
 
+/// What a state must share with the machine it loads into: the board, the
+/// firmware and the cartridge. The clock, console profile and flash save of one
+/// launch are its inputs, not its identity. The chunks hold what became of them.
 struct Media {
     board: [u8; 2],
-    boot: [u8; 59],
     profile: [u8; 40],
     normalized: [u8; 32],
     bios: [u8; 20],
@@ -367,7 +369,6 @@ struct Media {
 impl Media {
     fn new(c: &Config) -> Self {
         Self {
-            boot: c.boot.bytes(),
             board: [c.model as u8, if c.hle { 2 } else { u8::from(c.synthetic) }],
             bios: sha1::Sha1::digest(&c.bios).into(),
             profile: c.profile.identity(),
@@ -390,10 +391,6 @@ impl Media {
                 IdentityField {
                     name: "NGP board and fixture",
                     bytes: &self.board,
-                },
-                IdentityField {
-                    name: "NGP RTC inputs, start calendar and initial profile",
-                    bytes: &self.boot,
                 },
                 IdentityField {
                     name: "NGP firmware SHA-1",

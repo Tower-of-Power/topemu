@@ -8,13 +8,16 @@ use top_host_api::{
     StopReason, Time, VideoOut,
 };
 use top_session::{Directory, EffectJournal, GuardError, SealedField, guarded_load, inspect_slot};
-use top_workbench::{Seat, SeatFault, SeatIdentity, SeatImage, SeatSink, TurnBound, TurnOutcome};
+use top_workbench::{
+    Seat, SeatFault, SeatIdentity, SeatImage, SeatManifest, SeatSink, TurnBound, TurnOutcome,
+};
 
 use super::input::View;
 use crate::{
     CommandError, Event, RuntimeSession,
     driver::{self, Opened, RETAIN, SaveRam},
     events::EventSender,
+    movie,
     session::save_file,
     video::Picture,
 };
@@ -22,6 +25,7 @@ use crate::{
 pub(super) struct FieldSeat {
     pub(super) session: Box<dyn RuntimeSession>,
     identity: SeatIdentity,
+    manifest: Option<SeatManifest>,
     journal: EffectJournal,
     /// Fields run here, for the journal and the controls. Not machine state.
     field: u64,
@@ -38,8 +42,23 @@ pub(super) struct FieldSeat {
     closed: bool,
 }
 
+/// The law digest of a session that gives no manifest.
+fn unrecorded_law(session: &mut dyn RuntimeSession) -> [u8; 16] {
+    let epoch = session.diagnostic_epoch();
+    let info = session.core().info();
+    let mut law = Sha256::new();
+    law.update(&info.name);
+    law.update([0]);
+    match epoch {
+        Some(epoch) => law.update(epoch.to_be_bytes()),
+        None => law.update(&info.version),
+    }
+    movie::short(&law.finalize().into())
+}
+
 impl FieldSeat {
-    /// The second value holds backup files the game runs without.
+    /// `media` and `options` name the machine only if its session gives no
+    /// manifest. The second value holds backup files the game runs without.
     pub(super) fn open(
         opened: Opened,
         system: String,
@@ -52,25 +71,20 @@ impl FieldSeat {
             pce_save_dir,
             refused,
         } = opened;
-        let mut law = Sha256::new();
-        let epoch = session.diagnostic_epoch();
-        let info = session.core().info();
-        law.update(&info.name);
-        law.update([0]);
-        match epoch {
-            Some(epoch) => law.update(epoch.to_be_bytes()),
-            None => law.update(&info.version),
-        }
-        let mut digest = [0; 16];
-        digest.copy_from_slice(&law.finalize()[..16]);
-        let mut seat = Self {
-            session,
-            identity: SeatIdentity {
+        let manifest = movie::seat_manifest(&mut *session, &system);
+        let identity = match &manifest {
+            Some(row) => movie::seat_identity(row),
+            None => SeatIdentity {
                 system,
                 media,
                 options,
-                law: digest,
+                law: unrecorded_law(&mut *session),
             },
+        };
+        let mut seat = Self {
+            session,
+            identity,
+            manifest,
             journal: EffectJournal::default(),
             field: 0,
             saves,
@@ -213,6 +227,14 @@ impl Seat for FieldSeat {
         self.identity.clone()
     }
 
+    fn manifest(&self) -> Option<&SeatManifest> {
+        self.manifest.as_ref()
+    }
+
+    fn digest(&mut self) -> Result<u64, StateError> {
+        self.session.state_hash()
+    }
+
     /// The bench hands over one event at a time, so a refusal leaves none.
     fn admit(&mut self, events: &[HostEvent]) -> Result<(), EventError> {
         for event in events {
@@ -289,5 +311,116 @@ impl Seat for FieldSeat {
         self.native = None;
         self.stop = None;
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU64;
+
+    use top_host_api::CoreSession;
+    use top_test_pattern::{EPOCH, SCHEMA, TestPatternSession};
+    use top_workbench::{Console, DigestScheme, Medium, ReplayLaw};
+
+    use super::*;
+
+    struct Pattern {
+        core: TestPatternSession,
+        /// The digest of its medium, for a session that can record.
+        medium: Option<u8>,
+    }
+
+    impl RuntimeSession for Pattern {
+        fn core(&mut self) -> &mut dyn CoreSession {
+            &mut self.core
+        }
+        fn cut(&self) -> Time {
+            Time::md(0)
+        }
+        fn ticks_per_second(&self) -> NonZeroU64 {
+            NonZeroU64::new(48_000).unwrap()
+        }
+        fn state_hash(&mut self) -> Result<u64, StateError> {
+            Ok(self.core.state_hash())
+        }
+        fn replay_law(&mut self) -> Option<ReplayLaw> {
+            Some(ReplayLaw {
+                core: "pattern".into(),
+                profile: "exact".into(),
+                epoch: EPOCH,
+                schema: SCHEMA,
+                field_cut: 0,
+            })
+        }
+        fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+            let medium = Medium {
+                role: "cartridge".into(),
+                scheme: DigestScheme::Sha256,
+                digest: [self.medium?; 32],
+                size: 8,
+            };
+            let console = Console {
+                media: vec![medium],
+                ..Console::default()
+            };
+            Some(vec![console])
+        }
+    }
+
+    fn seat(medium: Option<u8>) -> FieldSeat {
+        let opened = Opened {
+            session: Box::new(Pattern {
+                core: TestPatternSession::new(),
+                medium,
+            }),
+            saves: Vec::new(),
+            pce_save_dir: None,
+            refused: Vec::new(),
+        };
+        FieldSeat::open(opened, "pattern".into(), [1; 32], [2; 32])
+            .unwrap()
+            .0
+    }
+
+    #[test]
+    fn the_identity_of_a_seat_with_a_manifest_is_that_of_its_row() {
+        let first = seat(Some(7));
+        let row = first.manifest().unwrap();
+        let identity = first.identity();
+        let media: [u8; 32] = Sha256::digest(row.media_bytes()).into();
+        let options: [u8; 32] = Sha256::digest(row.options_bytes()).into();
+        assert_eq!(identity.system, "pattern");
+        assert_eq!(identity.media, media);
+        assert_eq!(identity.options, options);
+        assert_eq!(identity.law, Sha256::digest(row.law_bytes())[..16]);
+
+        let other = seat(Some(8)).identity();
+        assert_ne!(other.media, identity.media);
+        assert_eq!(other.options, identity.options);
+        assert_eq!(other.law, identity.law);
+    }
+
+    #[test]
+    fn a_seat_without_a_manifest_keeps_the_digests_of_its_place() {
+        let seat = seat(None);
+        assert!(seat.manifest().is_none());
+        let identity = seat.identity();
+        assert_eq!((identity.media, identity.options), ([1; 32], [2; 32]));
+        let law = [
+            b"Test pattern\0".as_slice(),
+            TestPatternSession::new().info().version.as_bytes(),
+        ]
+        .concat();
+        assert_eq!(identity.law, Sha256::digest(law)[..16]);
+    }
+
+    #[test]
+    fn the_digest_is_the_state_hash_of_the_session() {
+        let mut seat = seat(Some(7));
+        let start = seat.digest().unwrap();
+        assert_eq!(seat.digest(), Ok(start));
+        let image = SeatImage(5_u64.to_be_bytes().to_vec());
+        seat.restore(&image).unwrap();
+        assert_ne!(seat.digest(), Ok(start));
     }
 }

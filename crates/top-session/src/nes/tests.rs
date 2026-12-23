@@ -1022,7 +1022,6 @@ fn integrity_gate_refuses_nes_specific_non_stock_options_and_admits_presentation
         for (key, value) in [
             (super::NES_EXPANSION_AUDIO_MOD_KEY, "nes001-mod"),
             (super::NES_SPRITE_LIMIT_KEY, "on"),
-            (super::NES_OVERCLOCK_KEY, "on"),
             (super::NES_RUN_AHEAD_KEY, "1"),
             (super::NES_REGION_KEY, "pal"),
             (super::NES_CONSOLE_KEY, "famicom"),
@@ -1046,6 +1045,34 @@ fn integrity_gate_refuses_nes_specific_non_stock_options_and_admits_presentation
             );
         }
     }
+}
+
+#[test]
+fn sprite_limit_option_reaches_the_machine_and_survives_a_reboot() {
+    use top_host_api::OptionSet;
+
+    let mut session = boot_desktop_session(
+        &battery_rom(),
+        NesConfig::ntsc(),
+        super::NesBootOptions {
+            machine_altering_options: vec![super::NES_SPRITE_LIMIT_KEY.into()],
+            ..super::NesBootOptions::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert!(session.system().nes_shows_extra_sprites());
+    push_opt(&mut session, super::NES_REGION_KEY, "pal").unwrap();
+    assert!(session.system().nes_shows_extra_sprites());
+    push_opt(&mut session, super::NES_SPRITE_LIMIT_KEY, "off").unwrap();
+    assert!(!session.system().nes_shows_extra_sprites());
+    push_opt(&mut session, super::NES_SPRITE_LIMIT_KEY, "on").unwrap();
+    assert!(session.system().nes_shows_extra_sprites());
+    assert_eq!(session.value(super::NES_SPRITE_LIMIT_KEY), Some("on"));
+    assert_eq!(
+        push_opt(&mut session, "nes.cpu_overclock", "on"),
+        Err(EventError::Unsupported)
+    );
 }
 
 #[test]

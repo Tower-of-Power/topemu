@@ -5,7 +5,7 @@ use super::{Comm, CycleReq, MemBlock, SDRAM_BASE, Sh2Pair, Size, master, sdram_d
 use crate::profile::{Hooks, Stage};
 use crate::x32::cooperative::{Board, Host, Probes};
 use crate::x32::map::CartridgeSlot;
-use top_sh7604::{Admission, PlayPort, PlayState, isa::Operand};
+use top_sh7604::{Admission, FetchLine, PlayPort, PlayState, isa::Operand};
 
 struct Port<'a, 'b, H, P, M> {
     probes: &'a mut P,
@@ -31,6 +31,7 @@ fn request(chip: usize, op: Operand, at: u64) -> CycleReq {
 }
 impl<H: Host, P: Probes, M: Hooks> PlayPort for Port<'_, '_, H, P, M> {
     const OBSERVED: bool = P::ENABLED;
+    const DATA: bool = P::DATA;
     const PRO_CART: bool = matches!(H::CARTRIDGE_SLOT, CartridgeSlot::Pro);
     fn instruction(&mut self, pc: u32, at: u64) {
         if P::ENABLED {
@@ -51,10 +52,27 @@ impl<H: Host, P: Probes, M: Hooks> PlayPort for Port<'_, '_, H, P, M> {
             });
         }
     }
+    fn accessed(&mut self, op: Operand, data: u32, at: u64) {
+        if P::ENABLED && P::DATA {
+            self.probes.probe(&top_bus::ProbeEvent::After {
+                master: master(self.chip),
+                addr: op.address,
+                size: op.size,
+                pc: None,
+                data,
+                kind: op.kind,
+                at,
+            });
+        }
+    }
     #[inline]
     fn interrupt(&mut self, at: u64) -> u8 {
         self.board.clock(at);
         self.board.map.irq.level(self.chip)
+    }
+    #[inline]
+    fn quiet_until(&self) -> u64 {
+        self.board.quiet_until()
     }
     fn acknowledge_reset(&mut self) {
         self.board.map.irq.acknowledge_reset(self.chip);
@@ -195,11 +213,13 @@ impl Sh2Pair {
     pub(in crate::x32) fn direct_end(&mut self, at: u64) {
         self.edge = at;
     }
+    #[allow(clippy::too_many_arguments)] // The per-turn state, hint and window are independent.
     #[inline(never)]
     pub(in crate::x32) fn direct_turn<H: Host, P: Hooks>(
         &mut self,
         chip: usize,
         state: &mut PlayState,
+        line: &mut FetchLine,
         start: u64,
         end: u64,
         board: &mut Board<'_, H, P>,
@@ -227,7 +247,7 @@ impl Sh2Pair {
         let _kernel = hooks.scope(bucket);
         let cpu = &mut self.cpu[chip];
         let before = cpu.retired();
-        let edge = cpu.play_turn(state, &mut port, start, end, released);
+        let edge = cpu.play_turn(state, &mut port, line, start, end, released);
         if P::SPLIT_SH && released {
             hooks.work(bucket, cpu.retired().wrapping_sub(before));
         }
@@ -325,11 +345,12 @@ mod tests {
             dev: &mut Devices::default(),
         };
         let mut state = PlayState::default();
+        let mut line = FetchLine::default();
         let mut trace = LoopTrace::default();
         let mut at = 0;
         let end = 300 * u64::from(SH2_TICKS);
         while at < end && trace.0.len() < 3 {
-            at = pair.direct_turn(0, &mut state, at, end, &mut board, &mut trace);
+            at = pair.direct_turn(0, &mut state, &mut line, at, end, &mut board, &mut trace);
         }
         let clocks = (trace.0[1] - trace.0[0]) / u64::from(SH2_TICKS);
         assert_eq!(trace.0[2] - trace.0[1], clocks * u64::from(SH2_TICKS));

@@ -563,7 +563,7 @@ impl LinkDesk {
         self.seat_windows.clear();
         self.live
             .take()
-            .map_or(Ok(()), |live| live.runtime.shutdown())
+            .map_or(Ok(()), |live| super::leaving::stop(live.runtime))
     }
 
     pub(super) fn apply_focus_shortcut(&mut self, shortcut: FocusShortcut) -> bool {

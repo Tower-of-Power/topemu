@@ -22,7 +22,7 @@ use top_session::{
 pub use top_core::a7800::PowerOnError;
 pub use top_core::cartridge::a7800::{
     BoardChoice, BoardConfig, Controller, Expansion, Image, Mapper, Pokey, Ram, RamDecode, Region,
-    Resolution, ResolveError, Window, resolve, resolve_with_expansion,
+    Resolution, ResolveError, Window, resolve, resolve_with_expansion, resolve_with_music,
 };
 pub use top_session::a7800::{
     A7800_PORT_KEYS, A7800Artifact, ARTIFACT_KEY, CROP_KEY, Crop, LaunchError, PALETTE_KEY,
@@ -33,6 +33,10 @@ use crate::{
     Clock, FrameReceiver, Runtime, RuntimeOptions,
     driver::{AuxiliarySave, SavePath},
 };
+
+mod music;
+pub use music::{cartridge_music, cdf_board, needs_music};
+pub use top_core::a7800::bupchip::Music;
 
 #[must_use]
 pub const fn firmware_slot(region: Region) -> Slot {
@@ -282,7 +286,8 @@ pub fn board_choice<'a>(
     if picked.is_none() && region.is_none() && sound.is_none() && ports == [None; 2] {
         return authority;
     }
-    let base = resolve(image, authority)
+    // The board is the same whether or not its music data is there.
+    let base = resolve_with_music(image, authority, None, true)
         .or_else(|_| resolve(image, BoardChoice::Header))
         .map(|resolved| *resolved.board());
     let mut board = match base {
@@ -610,6 +615,7 @@ pub struct Prepared {
     hsc: HscChoice,
     hsc_rom: Option<Vec<u8>>,
     hsc_path: Option<PathBuf>,
+    music: Option<Music>,
     compat_cart: Option<(A2600Settings, bool)>,
 }
 
@@ -630,9 +636,12 @@ impl Prepared {
             explicit_bios,
             firmware,
             saves,
+            None,
         )
     }
 
+    /// `music` comes from [`cartridge_music`].
+    ///
     /// # Errors
     /// Refuses incompatible content and missing, ambiguous or invalid firmware.
     pub fn new_with_hsc(
@@ -642,13 +651,15 @@ impl Prepared {
         mut explicit_bios: impl FnMut(Slot) -> Option<PathBuf>,
         firmware: Option<&Path>,
         saves: Option<&Path>,
+        music: Option<Music>,
     ) -> io::Result<Self> {
-        let resolved = resolve_with_expansion(&image, board, hsc.expansion()).map_err(|error| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("Atari 7800 content: {error:?}"),
-            )
-        })?;
+        let resolved = resolve_with_music(&image, board, hsc.expansion(), music.is_some())
+            .map_err(|error| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("Atari 7800 content: {error:?}"),
+                )
+            })?;
         let region = resolved.board().region;
         let bios = resolve_bios(
             region,
@@ -691,6 +702,7 @@ impl Prepared {
             hsc,
             hsc_rom,
             hsc_path,
+            music,
             compat_cart: None,
         })
     }
@@ -734,6 +746,7 @@ impl Prepared {
             hsc: HscChoice::Off,
             hsc_rom: None,
             hsc_path: None,
+            music: None,
             compat_cart: Some((settings, catalogued)),
         })
     }
@@ -867,11 +880,13 @@ fn boot(
             std::num::NonZeroU64::MIN,
         )
     } else {
-        let resolved =
-            resolve_with_expansion(&prepared.image, prepared.board, prepared.hsc.expansion())
-                .map_err(|error| {
-                    PreflightError::Content(format!("Atari 7800 content: {error:?}"))
-                })?;
+        let resolved = resolve_with_music(
+            &prepared.image,
+            prepared.board,
+            prepared.hsc.expansion(),
+            prepared.music.is_some(),
+        )
+        .map_err(|error| PreflightError::Content(format!("Atari 7800 content: {error:?}")))?;
         A7800Session::boot_with_saves(
             &resolved,
             prepared.settings.power,
@@ -883,6 +898,7 @@ fn boot(
                     sram: scores,
                 },
                 eeprom,
+                bupchip: prepared.music.as_ref(),
             },
             top_cheats::Patches::new(),
             std::num::NonZeroU64::MIN,
@@ -891,7 +907,7 @@ fn boot(
     .map_err(PreflightError::Launch)?;
     // "From the game" picked while it runs means the header or the catalogue,
     // not what an override plugged in at this start.
-    if let Ok(authored) = resolve(&prepared.image, BoardChoice::Auto)
+    if let Ok(authored) = resolve_with_music(&prepared.image, BoardChoice::Auto, None, true)
         .or_else(|_| resolve(&prepared.image, BoardChoice::Header))
     {
         session.set_authored_controllers(authored.board().controllers);

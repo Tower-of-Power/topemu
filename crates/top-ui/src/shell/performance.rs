@@ -24,7 +24,8 @@ pub struct PanelData {
     pub fields: usize,
     pub host_instructions: Option<u64>,
     pub mld: Option<MegaLd>,
-    /// A Jaguar's bus by master; empty while the first field is counted.
+    /// A Jaguar's bus by master in the last counted field, one every few
+    /// seconds; empty until the first one.
     pub jaguar: Option<Vec<JagMaster>>,
 }
 

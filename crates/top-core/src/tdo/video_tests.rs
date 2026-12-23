@@ -29,7 +29,7 @@ use super::{
     ARM_MASTER_ID, MADAM_SPORT_MASTER_ID, MADAM_VDL_MASTER_ID, ROM_LEN, Tdo, TdoConfig, TdoField,
     TdoFirmware, TdoProfile, TdoVideoArena, prelude::*, tests::tamper,
 };
-use crate::{Inspect, Rewind, RunOutcome, System, TableKind};
+use crate::{Inspect, Play, Rewind, RunOutcome, System, TableKind};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 
@@ -456,6 +456,28 @@ fn discover_sport_effect(addr: u32, kind: CycleKind) -> u64 {
             }
         })
         .expect("ARM60 SPORT cycle recorded")
+}
+
+#[test]
+fn a_debugger_gives_a_filled_page_to_the_store_that_started_it() {
+    use super::debug::{RamBlock, RamWriter, checked_ram_writes};
+
+    let mut sys = setup_sport_tie_machine(SPORT_FLASH, CycleKind::Write);
+    let target = Time::tdo(12 * u64::from(sys.tdo_timebase().line()));
+    let writes = checked_ram_writes(&mut sys, target);
+    let page: Vec<_> = writes
+        .iter()
+        .filter(|write| write.block == RamBlock::Vram)
+        .collect();
+    assert_eq!(page.len(), 512);
+    for (write, offset) in page.iter().zip((0..).step_by(4)) {
+        assert_eq!(
+            (write.writer, write.pc),
+            (RamWriter::Arm, Some(0x0300_0074))
+        );
+        assert_eq!((write.offset, write.lanes), (offset, 0xf));
+        assert_eq!(write.bytes, 0x0842_0842_u32.to_be_bytes());
+    }
 }
 
 #[test]
@@ -1082,7 +1104,13 @@ fn play_and_observed_field_av_agree_across_mid_scanline_restores() {
         let mut obs_pcm = PcmCollector::default();
         for target in [cut, spec.target] {
             assert_eq!(
-                play.run_tdo_until_av(target, &mut play_slot, &mut play_writer, &mut play_pcm),
+                play.run_tdo_until_av(
+                    &mut Play,
+                    target,
+                    &mut play_slot,
+                    &mut play_writer,
+                    &mut play_pcm
+                ),
                 RunOutcome::Reached(target)
             );
             tamper(&mut observed, |m| {

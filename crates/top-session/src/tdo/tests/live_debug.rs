@@ -2,8 +2,11 @@
 //! The debugger probe of the playing session.
 
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, RegisterPoke, Rule, RuleAction, RuleId, RuleSelector,
-    SourceId, StepUnit, StopDetail, TraceConfig, TraceCpuMask, TraceRegisters,
+    AccessKind, AccessPhase, AccessSpace, CdlConfig, CdlFlags, CdlSummary, LastWriter,
+    MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchRefinement,
+    MemorySearchRequest, MemorySearchSignedness, MemorySearchWidth, RegisterPoke, Rule, RuleAction,
+    RuleId, RuleSelector, SourceId, StepUnit, StopDetail, TraceConfig, TraceCpuMask,
+    TraceRegisters, WriterOrigin,
 };
 
 use super::*;
@@ -436,4 +439,178 @@ fn a_stop_does_not_repeat_guest_faults_or_system_calls() {
     run(&mut session, ExecutionPhase::Retained);
     assert_eq!(session.portfolio_trace().unwrap().entries.len(), 1);
     assert_eq!(session.take_guest_diagnostics().len(), 1);
+}
+
+#[test]
+fn a_plain_pause_has_a_location() {
+    let mut session = boot_program();
+    // The program idles on one instruction, so any cut stands on it.
+    run(&mut session, ExecutionPhase::Retained);
+    assert_eq!(session.location(ARM60).unwrap().pc, IDLE);
+    assert_eq!(register(&session, "r15"), u64::from(IDLE));
+}
+
+#[test]
+fn a_search_result_can_be_frozen() {
+    let mut session = boot_program();
+    run(&mut session, ExecutionPhase::Retained);
+    let found = session
+        .memory_search_start(MemorySearchRequest {
+            space: DRAM,
+            address: 0x100,
+            len: 0x40,
+            format: MemorySearchFormat {
+                width: MemorySearchWidth::Long,
+                endian: MemorySearchEndian::Big,
+                signedness: MemorySearchSignedness::Unsigned,
+            },
+            initial: MemorySearchInitial::Exact(0x29),
+        })
+        .unwrap();
+    assert_eq!(found.total, 1);
+    let found = session
+        .memory_search_refine(MemorySearchRefinement::Unchanged)
+        .unwrap();
+    let page = session.memory_search_page(0, 8).unwrap();
+    assert_eq!((page.rows[0].address, page.rows[0].value), (0x100, 0x29));
+
+    let id = session
+        .freeze_memory_search_result(&found.revision, 0x100)
+        .unwrap();
+    assert_eq!(session.freezes()[0].bytes, [0, 0, 0, 0x29]);
+    assert_eq!(session.outside_writes(), 0);
+    let mut word = [0; 4];
+    for (frozen, expected) in [(true, 0x29), (false, 7)] {
+        if !frozen {
+            session.remove_freeze(id).unwrap();
+        }
+        session.edit_memory(DRAM, 0x100, &[0, 0, 0, 7]).unwrap();
+        run(&mut session, ExecutionPhase::Retained);
+        session.peek(DRAM, 0x100, &mut word).unwrap();
+        assert_eq!(word, [0, 0, 0, expected]);
+    }
+    // Two edits, and one field that put the frozen value back.
+    assert_eq!(session.outside_writes(), 3);
+
+    assert!(matches!(
+        session.add_freeze(ARM60_BUS, 0x100, 4),
+        Err(DebugError::RefusedBecause(_))
+    ));
+    assert_eq!(
+        session.add_freeze(VRAM, VRAM_LEN as u64, 1),
+        Err(DebugError::InvalidTarget)
+    );
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(
+        session.memory_search_page(0, 8),
+        Err(DebugError::Unavailable)
+    );
+}
+
+#[test]
+fn the_code_and_data_log_is_by_storage_and_outlives_a_load() {
+    let mut session = boot_program();
+    assert_eq!(session.cdl_summary(), Ok(CdlSummary::default()));
+    session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    run(&mut session, ExecutionPhase::Retained);
+    let code = CdlFlags::CODE;
+    let operand = CdlFlags::OPERAND;
+    assert_eq!(
+        session.cdl_read(ROM_WINDOW, 0x68, 4).unwrap(),
+        [code, operand, operand, operand]
+    );
+    // The literal pool is data, and nothing reads the word after it.
+    assert_eq!(
+        session.cdl_read(ROM_WINDOW, 0x70, 1).unwrap(),
+        [CdlFlags::DATA_READ]
+    );
+    assert_eq!(
+        session.cdl_read(ROM_WINDOW, 0x74, 1).unwrap(),
+        [CdlFlags::NONE]
+    );
+    let epoch = session.cdl_summary().unwrap().epoch;
+
+    let state = session.save_bytes(StateContext::SameBinary).unwrap();
+    session
+        .load_bytes(StateContext::SameBinary, &state)
+        .unwrap();
+    assert!(session.cdl_summary().unwrap().epoch > epoch);
+    assert_eq!(session.cdl_read(ROM_WINDOW, 0x68, 1).unwrap(), [code]);
+
+    session.clear_cdl().unwrap();
+    assert_eq!(
+        session.cdl_read(ROM_WINDOW, 0x68, 1).unwrap(),
+        [CdlFlags::NONE]
+    );
+    session.set_cdl_logging(None).unwrap();
+    assert_eq!(session.clear_cdl(), Err(DebugError::Unavailable));
+    assert_eq!(
+        session.cdl_read(ROM_WINDOW, 0, 1),
+        Err(DebugError::Unavailable)
+    );
+}
+
+#[test]
+fn the_last_writer_is_kept_until_the_timeline_breaks() {
+    let mut session = boot_program();
+    assert_eq!(session.last_writer_tracking(), Some(false));
+    assert_eq!(
+        session.last_writer(DRAM, 0x103),
+        Err(DebugError::Unavailable)
+    );
+    session.set_last_writer_tracking(true).unwrap();
+    let start = session.cut();
+    run(&mut session, ExecutionPhase::Retained);
+
+    let LastWriter::Covered {
+        from,
+        through,
+        write,
+    } = session.last_writer(DRAM, 0x103).unwrap()
+    else {
+        panic!("the store to 0x100 was not seen")
+    };
+    assert_eq!((from, through), (start, session.cut()));
+    assert_eq!(write.origin, WriterOrigin::Instruction { pc: ROM + 0x50 });
+    assert_eq!((write.source, write.value), (ARM60, 0x29));
+    // The ARM60 bus names the same byte.
+    assert_eq!(
+        session.last_writer_storage(ARM60_BUS, 0x103),
+        Some((DRAM, 0x103))
+    );
+    assert_eq!(
+        session.last_writer(ARM60_BUS, 0x103),
+        session.last_writer(DRAM, 0x103)
+    );
+    assert_eq!(session.last_writer_storage(ROM_WINDOW, 0), None);
+    assert_eq!(
+        session.last_writer(DRAM, DRAM_LEN as u64),
+        Err(DebugError::InvalidTarget)
+    );
+    assert!(matches!(
+        session.last_writer(DRAM, 0x200),
+        Ok(LastWriter::UnknownBeforeCoverage { .. })
+    ));
+
+    session.edit_memory(VRAM, 0x40, &[9]).unwrap();
+    assert!(matches!(
+        session.last_writer(VRAM, 0x40),
+        Ok(LastWriter::Covered { write, .. })
+            if write.origin == WriterOrigin::DebugMutation && write.value == 9
+    ));
+
+    let state = session.save_bytes(StateContext::SameBinary).unwrap();
+    session
+        .load_bytes(StateContext::SameBinary, &state)
+        .unwrap();
+    let cut = session.cut();
+    assert_eq!(
+        session.last_writer(DRAM, 0x103),
+        Ok(LastWriter::UnknownBeforeCoverage {
+            from: cut,
+            through: cut
+        })
+    );
+    session.set_last_writer_tracking(false).unwrap();
+    assert_eq!(session.last_writer_tracking(), Some(false));
 }

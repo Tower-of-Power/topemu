@@ -1383,7 +1383,7 @@ XorByteIndexAddressStep3 1 7429b834501b9c8d
 XorByteOpcodeStep1 1 e1b6e9f3cb4c4627
 # tlcs900 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 4 4544b3b443c56cbc
+behaviour_rev 4 d800ed85bfcd8527
 Adc 1 68ca01f27e49357e
 Add 1 1494cfb11195fa78
 And 1 191258950077e4b0
@@ -1475,10 +1475,10 @@ Xorcf 2 5744c9ebf11cb872
 Zcf 1 68e2455208eba36c
 # sh7604 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 10 96c41e3a425c756e
+behaviour_rev 10 484ef89e24efd017
 Dma 4 849dba64c14e6231
-Instruction 1 f32ebe3b7b3e9868
-Transfer 7 bdf199735d6a1225
+Instruction 1 9b95a9142d912661
+Transfer 7 489cd36c3ffbfc00
 # arm60 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
 behaviour_rev 1 79dd4a685576cff7

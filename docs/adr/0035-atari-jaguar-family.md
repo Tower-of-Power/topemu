@@ -420,6 +420,15 @@ at the same boundary. This launch mode uses authored development payloads
 on an explicitly selected development firmware row. Cartridge and disc
 images use the firmware boot paths.
 
+*Amendment (2026-12-23, #2137):* a library launch of an executable, or of a
+cartridge image without its boot header, selects a development ROM from the
+BIOS folder by hash. Only a ROM with a ready row qualifies, and the sideload
+module lists those rows. Without one the launch is refused; it never falls
+back to a retail ROM. An image in the cartridge window behind the boot header
+is fitted as the cartridge instead of being copied. Its identity has both the
+fitted bytes and the upload's own medium, which no real cartridge has.
+Claims stay refused.
+
 ### Identity, chunks and persistence
 
 Use machine tag `jag`, behaviour epoch 1 and tie revision 1. Bind resolved

@@ -28,13 +28,14 @@ impl GbSeat {
     }
 }
 
-/// The wired connection. Each configuration reserves at most one printer.
+/// The wired connection. Each configuration has at most one accessory.
 /// `FourPlayerAdapter` is reserved for R-LINK §2.4 (#839).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SerialTopology {
     Disconnected,
     PeerConsole,
     Printer(GbSeat),
+    MobileAdapter(GbSeat),
     FourPlayerAdapter,
 }
 

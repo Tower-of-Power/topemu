@@ -23,6 +23,7 @@ extern crate alloc;
 pub mod audio;
 pub mod bios;
 pub mod board;
+pub mod bupchip;
 pub mod cart;
 pub mod decode;
 pub mod eeprom;

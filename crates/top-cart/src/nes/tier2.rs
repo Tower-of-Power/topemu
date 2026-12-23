@@ -16,7 +16,9 @@
 //!
 //! This specification extends the tier-1 board contract in
 //! `crates/top-cart/src/nes/mod.rs` (`S-NES-BOARD`, `#513`) \[10] to the next
-//! tier of NES / Famicom cartridge hardware (`32` iNES / NES 2.0 mapper IDs).
+//! tier of NES / Famicom cartridge hardware. The matrix below lists the boards
+//! specified in this header; a board added later in its own file under `tier2/`
+//! has its specification in the header of that file.
 //! Every board plugs into the existing closed-enum `NesBoard` seam defined in
 //! `ADR-0029` §6.1 without changing CPU/PPU bus signatures: `observe_cpu`,
 //! `read_cpu` (`Driven` / `Partial` / `OpenBus`), `write_cpu` (with board
@@ -77,12 +79,14 @@
 //!   cartridge edges carry no `/RESET` pin (only `M2` pauses during reset).
 //!   Cartridge bank latches, mirroring bits, and EEPROM/SRAM contents survive
 //!   soft console reset unless a board includes explicit `M2`-loss reset
-//!   circuitry; none of the 32 boards specified here reset latches on soft
-//!   reset (`consensus` \[1]\[2]\[10]).
+//!   circuitry; no other board specified here resets its latches on
+//!   soft reset (`consensus` \[1]\[2]\[10]).
+//! - **Exception, Mapper `37` (added later):** the lockout chip's reset line
+//!   clears its outer latch, so a console reset clears it (item 21).
 //!
 //! # Register / port map
 //!
-//! ## Summary matrix of all 32 tier-2 mappers
+//! ## Summary matrix of the mappers specified here
 //!
 //! ```text
 //! Mapper  Board / ASIC          Submappers     CPU register decode      PRG / CHR layout               IRQ / Mirroring / RAM
@@ -127,12 +131,20 @@
 //!         Sunsoft-3 board                                               (4-bit, split field)
 //! 97      Irem TAM-S1           0              $8000-$BFFF              16K fix(last) + 16K (4-bit) /  None / bit 7 -> H/V / no PRG-RAM
 //!                                                                       8K CHR-RAM
+//! 77      Irem discrete,        0              $8000-$FFFF (BC)         32K (4-bit) / 2K CHR (4-bit) + None / 4 pages: 2 on 8K RAM, 2 in
+//!         RAM as nametables                                             6K CHR-RAM fix                 CIRAM / no PRG-RAM
 //! 80      Taito X1-005          0              $7EF0-$7EFF exact        8K*3 + 8K fix / 2K*2 + 1K*4    None / $7EF6.0 H,V / 128 B int RAM
 //! 207     Taito X1-005A         0              $7EF0-$7EFF exact        8K*3 + 8K fix / 2K*2 + 1K*4    None / $7EF0/$7EF1.7 NT / 128 B RAM
 //! 87      Jaleco JF-05..10      0              $6000-$7FFF              16K/32K fix / 8K CHR (swapped) None / H or V pad / no PRG-RAM
 //! 140     Jaleco JF-11 / JF-14  0              $6000-$7FFF              32K (2-bit) / 8K CHR (4-bit)   None / H or V pad / no PRG-RAM
 //! 88      Namco 3433 / 3443     0              $8000-$9FFF (&$E001*)    8K*2 + 16K fix / 2K*2+1K*4+A12 None / H or V pad / no PRG-RAM
 //! 154     Namco 3453            0              $8000-$FFFF (mirr D6)    8K*2 + 16K fix / 2K*2+1K*4+A12 None / bit 6 -> 1A/1B / no PRG-RAM
+//! 37      MMC3 multicart        0              $6000-$7FFF outer,       MMC3 PRG in 64K/128K block /    MMC3 A12 / V,H / no PRG-RAM
+//!                                              $8000-$FFFF (&$E001)     MMC3 CHR in 128K block
+//! 47      NES-QJ                0              $6000-$7FFF outer,       MMC3 PRG in 128K block /        MMC3 A12 / V,H / no PRG-RAM
+//!                                              $8000-$FFFF (&$E001)     MMC3 CHR in 128K block
+//! 76      Namcot 3446           0              $8000-$9FFF (&$E001)     8K*2 + 16K fix / 4x 2K CHR     None / H or V pad / no PRG-RAM
+//! 95      Namcot 3425           0              $8000-$9FFF (&$E001)     8K*2 + 16K fix / 2K*2 + 1K*4   None / CHR bit 5 -> CIRAM A10 / no RAM
 //! 93      Sunsoft-2 (CHR-RAM)   0              $8000-$FFFF (BC)         16K + 16K fix / 8K CHR-RAM     None / H or V pad / no PRG-RAM
 //! 94      HVC-UN1ROM            0, 1, 2        $8000-$FFFF (conflicts*) 16K (D4:2) + 16K fix / 8K CHR  None / H or V pad / no PRG-RAM
 //! 184     Sunsoft-1             0              $6000-$7FFF              32K fix / 2x 4K CHR (H|4)      None / H or V pad / no PRG-RAM
@@ -929,6 +941,125 @@
 //!     - **Power-on latch:** not documented. The common cold policy applies
 //!       (`0`), which selects bank `0` and horizontal mirroring.
 //!
+//! 21. **Mappers 37 & 47 — Nintendo MMC3 multicarts (`single-source` \[21] for `37`, two independent documents \[21]\[23] for `47`, except where noted; `U-3462`).**
+//!     - **Circuit:** an MMC3 and one `74HC161` latch between the MMC3 and the
+//!       ROM address pins. `37` also has a `74HC00`; the page infers its logic
+//!       from the traces and from test pads \[21]. PRG-ROM and CHR-ROM are
+//!       256 KiB each, and the loader accepts only that size. There is no
+//!       PRG-RAM.
+//!     - **Outer latch (`$6000–$7FFF`, write only):** the MMC3 PRG-RAM pins
+//!       select the latch, so a write counts only while `$A001` bit `7` is `1`
+//!       and bit `6` is `0`. Reads return open bus, also when the MMC3 enables
+//!       PRG-RAM \[21]. The `47` page states only the write rule, and the same
+//!       read rule is used there (`TopEmu policy`, from the same circuit).
+//!       `Registers::outer` holds the latch.
+//!     - **Mapper `37`, data bits `2..0` (`Q2 Q1 Q0`):** PRG A16 =
+//!       (`Q0` AND `Q1`) OR (`Q2` AND MMC3 PRG A16). PRG A17 = CHR A17 = `Q2`
+//!       \[21]:
+//!
+//!       ```text
+//!       Value     PRG-ROM window     CHR-ROM window
+//!       0, 1, 2   $00000-$0FFFF      $00000-$1FFFF
+//!       3         $10000-$1FFFF      $00000-$1FFFF
+//!       4, 5, 6   $20000-$3FFFF      $20000-$3FFFF
+//!       7         $30000-$3FFFF      $20000-$3FFFF
+//!       ```
+//!
+//!     - **Mapper `47`, data bit `0`:** PRG A17 = CHR A17 = the bit, which
+//!       gives two blocks of 128 KiB PRG-ROM and 128 KiB CHR-ROM \[21]\[23].
+//!     - The remaining data bits are not connected. The MMC3 outputs that the
+//!       latch replaces (PRG A17–A18 and CHR A17) have no effect. The latch
+//!       also moves the two MMC3 banks that are fixed, so each block has its
+//!       own vectors.
+//!     - **`$8000–$FFFF`:** a standard MMC3, with its IRQ and its H/V mirroring
+//!       register \[21]. No bus conflicts. The MMC3 revision is not documented;
+//!       the Sharp `MMC3B` behaviour of `118` and `119` applies
+//!       (`TopEmu policy`, `U-1141`).
+//!     - **Reset:** on `37` the lockout chip's reset line clears the latch
+//!       \[21]. The reset button of a front-loading console restarts both
+//!       lockout chips \[21], so a console reset clears the latch. A console
+//!       without a lockout chip would keep it until power-off \[21]. The board
+//!       does not know the console, and the cartridge was sold for the
+//!       front-loader, so every profile clears it (`TopEmu policy`). On `47`
+//!       no document describes the clear input; the latch keeps its value
+//!       (`U-3462`).
+//!     - **Power-on latch:** `0` on `37`, because the lockout chip holds its
+//!       clear input \[21]. On `47` the common cold policy gives `0`.
+//!
+//! 22. **Mapper 76 — Namcot `3446` (`single-source` \[22]).**
+//!     - **Circuit:** a Namco 108 (Mapper `206`) with other CHR wiring. The
+//!       chip receives PPU A11 on its A10 input, PPU A12 on its A11 input and
+//!       +5 V on its A12 input. Its CHR A10–A15 outputs drive ROM A11–A16, and
+//!       PPU A10 drives ROM A10 \[22].
+//!     - **Decode:** mask `$E001`. `$8000` bits `2..0` select a register and
+//!       `$8001` writes it. Writes to `$A000–$FFFF` have no effect
+//!       (`U-1146`).
+//!     - **CHR:** `R2`, `R3`, `R4` and `R5` (6 bits) select 2 KiB banks at PPU
+//!       `$0000`, `$0800`, `$1000` and `$1800`, max 128 KiB. `R0` and `R1`
+//!       exist in the chip but are never output, because its A12 input stays
+//!       high.
+//!     - **PRG:** `R6` at `$8000` and `R7` at `$A000` (4 bits); the last two
+//!       8 KiB banks are fixed at `$C000`, max 128 KiB.
+//!     - No IRQ, no PRG-RAM, no bus conflicts \[22]. The page of `76` does not
+//!       name a mirroring source; the chip has none, so solder pads decide, as
+//!       on `206`. A bank number above the populated ROM wraps. The common cold
+//!       policy sets the registers to `0`.
+//!
+//! 23. **Mapper 95 — Namcot `3425` (`single-source` \[22]).**
+//!     - **Circuit:** a Namco 108 board whose CHR A15 output drives CIRAM A10
+//!       in place of a mirroring pad \[22]. Registers, decode and PRG layout
+//!       are those of item 22.
+//!     - **CHR:** `R0` and `R1` select 2 KiB banks at PPU `$0000` and `$0800`
+//!       (bit `0` ignored); `R2` to `R5` select 1 KiB banks at `$1000–$1FFF`.
+//!     - **Nametables:** the chip keeps decoding PPU A10–A12 during nametable
+//!       accesses. Bit `5` of `R0` selects the CIRAM page at `$2000–$27FF` and
+//!       bit `5` of `R1` the page at `$2800–$2FFF`, so only one-screen and
+//!       horizontal arrangements exist. PPU A12 is high at `$3000–$3EFF`, so
+//!       bit `5` of `R2` to `R5` selects the page there: that range is not a
+//!       mirror of `$2000–$2EFF` on this board. The page's address formula
+//!       covers it \[22].
+//!     - **CHR size:** the released board has 32 KiB CHR-ROM. The page allows
+//!       64 KiB, where bit `5` is also ROM A15; the loader accepts both.
+//!     - No IRQ, no PRG-RAM, no bus conflicts \[22]. The header's mirroring bit
+//!       has no effect. The common cold policy sets the registers to `0`,
+//!       which selects CIRAM page A everywhere.
+//!
+//! 24. **Mapper 77 — discrete board with nametables in cartridge RAM (`single-source` \[24], except where noted; `U-3467`).**
+//!     - **Circuit:** two `74161` latches, a `74138` decoder and a `74x21` gate.
+//!       The board has PRG-ROM, CHR-ROM and 8 KiB of RAM on the PPU bus. No
+//!       PRG-RAM, no IRQ, no expansion sound. One released game uses it.
+//!     - **Decode:** any CPU write to `$8000–$FFFF` loads both latches.
+//!     - **Data:** bits `3..0` select the 32 KiB PRG-ROM bank (`regs.prg[0]`).
+//!       Bits `7..4` select the 2 KiB CHR-ROM bank (`regs.chr[0]`).
+//!     - **Bus conflicts:** yes. The latch takes the CPU byte `AND` the ROM
+//!       byte (`AND` is the model of item 16).
+//!     - **PPU map:** the `74138` divides the PPU space into 2 KiB regions.
+//!
+//!       ```text
+//!       $0000-$07FF  CHR-ROM, switched
+//!       $0800-$1FFF  cartridge RAM $0800-$1FFF
+//!       $2000-$27FF  cartridge RAM $0000-$07FF
+//!       $2800-$2FFF  console RAM, 2 KiB
+//!       $3000-$3EFF  nothing
+//!       ```
+//!
+//!       The RAM takes PPU `A12..A0`, which gives the bank order on the page.
+//!     - **Nametables:** four different pages. The console RAM shows its two
+//!       pages at `$2800` and `$2C00`, so CIRAM `A10` is PPU `A10`. The page
+//!       implies this: it calls `$0800–$2FFF` 10 KiB of RAM. The mirroring
+//!       bits of a header have no effect.
+//!     - **Open area:** the page calls `$3000–$3FFF` open bus, so there is no
+//!       copy of the nametables there. A read returns the low address byte,
+//!       because the PPU multiplexes it with the data (item 17, `U-3467`). The
+//!       palette is inside the PPU and does not change.
+//!     - **Memory (`TopEmu policy`):** a NES 2.0 header must declare 8 KiB of
+//!       CHR-RAM next to the CHR-ROM. iNES 1.0 cannot, so it is inferred. The
+//!       latches allow 512 KiB PRG-ROM and 32 KiB CHR-ROM.
+//!     - **Bank wrap:** a bank number above the populated ROM wraps
+//!       (`TopEmu policy`).
+//!     - **Power-on latch:** not documented. The common cold policy applies
+//!       (`0`).
+//!
 //! ## 4. `loader.rs` geometry, submapper, and UNIF validation rules (`TopEmu policy` \[10])
 //!
 //! Stage 2 implementation (`#848`) extends `crates/top-cart/src/nes/loader.rs`
@@ -964,12 +1095,17 @@
 //! 13      0           32 / 32 / 32            8 / 0 / false (16K CRAM)   none                     Fixed(H/V) / true
 //! 89      0           32 / 16 / 128           8 / 128 / true             none                     MapperControlled / true
 //! 97      0           32 / 16 / 256           8 / 0 / false (8K CRAM)    none                     MapperControlled / false
+//! 77      0           32 / 32 / 512           8 / 32 / true (+8K CRAM)   none                     Fixed (hint unused) / true
 //! 80      0           32 / 8 / 512            1 / 256 / true             $7F00/$0100 128 B        MapperControlled / false
 //! 207     0           32 / 8 / 512            1 / 256 / true             $7F00/$0100 128 B        MapperControlled / false
 //! 87      0           16 / 16 / 32            8 / 32 / true              none                     Fixed(H/V) / false
 //! 140     0           32 / 32 / 128           8 / 128 / true             none                     Fixed(H/V) / false
 //! 88      0           32 / 8 / 128            1 / 128 / true             none                     Fixed(H/V) / false
 //! 154     0           32 / 8 / 128            1 / 128 / true             none                     MapperControlled / false
+//! 37      0           256 / 256 / 256         256 / 256 / true           none                     MapperControlled / false
+//! 47      0           256 / 256 / 256         256 / 256 / true           none                     MapperControlled / false
+//! 76      0           32 / 8 / 128            2 / 128 / true             none                     Fixed(H/V) / false
+//! 95      0           32 / 8 / 128            1 / 64 / true              none                     MapperControlled / false
 //! 93      0           32 / 16 / 128           8 / 0 / false (8K CRAM)    none                     Fixed(H/V) / true(U-1181)
 //! 94      0, 1, 2     32 / 16 / 128           8 / 0 / false (8K CRAM)    none                     Fixed(H/V) / sub 2=true
 //! 184     0           16 / 16 / 32            4 / 32 / true              none                     Fixed(H/V) / false
@@ -1096,6 +1232,8 @@
 //! - `U-1181` (`docs/unknowns/U-1181-nes-namco-taito-sunsoft-tier2-divergences.md`): `Namco 340` (`210.2`) `$E000` mirroring codes `2`/`3`, `Namco 175` (`210.1`) `$C000` RAM disable, `Sunsoft-4` (`68`) NTB timer duration, `X1-005` (`80`/`207`) bit-0 masking, `Sunsoft-1` (`184`) `H|4` vs `|0x80`, `Sunsoft-2` (`93`) bus conflicts, `Action 53` (`28`) power-on outer bank, and `TxSROM` (`118`) live `$8000.7` mirroring switch.
 //! - `U-3455` (`docs/unknowns/U-3455-nes-sachen-sa-008-a-latch-decode.md`): Sachen `SA-008-A` (`148`) latch address decode, `$E000` mask against the whole `$8000–$FFFF` range.
 //! - `U-3456` (`docs/unknowns/U-3456-nes-cnrom-disabled-chr-read.md`): value of a pattern-table read while the CHR-ROM of Mapper `185` is disabled.
+//! - `U-3462` (`docs/unknowns/U-3462-nes-qj-outer-latch-reset.md`): Nintendo `NES-QJ` (`47`) outer latch, whether a console reset clears it.
+//! - `U-3467` (`docs/unknowns/U-3467-nes-mapper-77-open-nametable-area.md`): value of a PPU read at `$3000–$3EFF` on Mapper `77`.
 //!
 //! # References
 //!
@@ -1135,6 +1273,10 @@
 //! 18. **CPROM:** `NESdev` Wiki, <https://www.nesdev.org/wiki/CPROM> (revision `1200`), and Kevin Horton's board study, <http://kevtris.org/mappers/nes_discrete/NES_CPROM.html>. UNIF board name and CHR-RAM size: <https://www.nesdev.org/wiki/UNIF_to_NES_2.0_Mapping> (revision `24185`).
 //! 19. **`NESdev` Wiki — iNES Mapper 089**, <https://www.nesdev.org/wiki/INES_Mapper_089> (revision `24544`; register layout, bus conflicts, fixed bank), and **Sunsoft-2 pinout**, <https://www.nesdev.org/wiki/Sunsoft_2_pinout> (revision `23880`; CHR and PRG address lines, equivalent circuit, board jumpers).
 //! 20. **`NESdev` Wiki — iNES Mapper 097**, <https://www.nesdev.org/wiki/INES_Mapper_097> (revision `22478`), **Irem TAM-S1 pinout**, <https://www.nesdev.org/wiki/Irem_TAM-S1_pinout> (revision `6044`), and the chip study by krzysiobal, <https://forums.nesdev.org/viewtopic.php?t=19769> (address decode, ROM enable during writes, data bit wiring, memory sizes).
+//! 21. **`NESdev` Wiki — Nintendo MMC3 multicarts**, <https://www.nesdev.org/wiki/INES_Mapper_037> (revision `24657`), <https://www.nesdev.org/wiki/INES_Mapper_047> (revision `4284`), <https://www.nesdev.org/wiki/MMC3> (revision `24445`) and <https://www.nesdev.org/wiki/CIC_lockout_chip> (revision `24095`; reset wiring of the lock and the key).
+//! 22. **`NESdev` Wiki — Namco 108 wirings**, <https://www.nesdev.org/wiki/INES_Mapper_076> (revision `21294`), <https://www.nesdev.org/wiki/INES_Mapper_095> (revision `23892`), <https://www.nesdev.org/wiki/INES_Mapper_206> (revision `23830`) and <https://www.nesdev.org/wiki/Namcot_108_family_pinout> (revision `22704`; chip pins on the `3446` and `3425` boards).
+//! 23. **Kevin Horton — `NES-QJ` board study**, <http://kevtris.org/mappers/nes_custom/NES_QJ.html> (MMC3, `74HC161`, ROM sizes, latch bit).
+//! 24. **`NESdev` Wiki — iNES Mapper 077**, <https://www.nesdev.org/wiki/INES_Mapper_077> (revision `24538`; latch bits, PPU map, bus conflicts, parts).
 //!
 //! # Provenance
 //!
@@ -1152,6 +1294,11 @@
 //! - **Mappers `13`, `89`, `97` and `185` (issue `#2131`):** Written by
 //!   `claude-opus-5-6` from references 17–20 only. No emulator source was opened
 //!   for these boards.
+//! - **Mappers `37`, `47`, `76`, `95` (issue `#2131`):** Written by
+//!   `claude-opus-5-6` from references 21 to 23 only. No emulator source was
+//!   opened for these boards.
+//! - **Mapper `77` (issue `#2131`):** Written by `claude-opus-5-6` from
+//!   reference 24 only. No emulator source was opened for this board.
 //! - **Vendor source exposure:** Zero original vendor source code was read,
 //!   referenced, or quoted.
 
@@ -1328,6 +1475,7 @@ impl Registers {
             }
             67 => self.valid_sunsoft3(),
             70 | 78 | 113 | 152 => simple && bank <= 7 && self.chr[0] <= 15,
+            77 => self.only_latches(15, [15, 0]),
             75 => simple && self.chr[..2].iter().all(|&bank| bank <= 31),
             73 => {
                 bank <= 7
@@ -1369,6 +1517,10 @@ impl Registers {
                     && self.chr[..6].iter().all(|&bank| bank <= 63)
                     && self.chr[..2].iter().all(|bank| bank & 1 == 0)
             }
+            37 => simple && self.outer <= 7,
+            47 => simple && self.outer <= 1,
+            76 => simple && self.namco108_reachable(),
+            95 => simple && self.namco108_reachable(),
             93 => simple && bank <= 7 && self.chr[0] == 0 && self.ram_control <= 1,
             94 => simple && bank <= 7 && self.chr[0] == 0,
             140 => simple && bank <= 3 && self.chr[0] <= 15,
@@ -1384,6 +1536,20 @@ impl Registers {
             232 => simple && bank <= 3 && self.outer <= 3 && self.chr[0] == 0,
             _ => simple,
         }
+    }
+
+    /// Latches of a bare Namco 108: three select bits, four PRG bits, six CHR
+    /// bits, and no use of the other fields.
+    fn namco108_reachable(self) -> bool {
+        self.select <= 7
+            && self.prg[..2].iter().all(|&bank| bank <= 15)
+            && self.prg[2] == 0
+            && self.chr[..2].iter().all(|&bank| bank & !0x3e == 0)
+            && self.chr[2..6].iter().all(|&bank| bank <= 63)
+            && self.chr[6..] == [0; 2]
+            && self.outer == 0
+            && self.mode == 0
+            && self.ram_control == 0
     }
 }
 
@@ -1425,6 +1591,11 @@ impl Tier2State {
             && (self.mapper != 105 || event::request_valid(&self.regs, self.irq))
             && if matches!(self.mapper, 118 | 119) {
                 self.mmc3.valid_tier2() && self.regs == Self::cold().regs
+            } else if matches!(self.mapper, 37 | 47) {
+                // The outer latch is the only register outside the MMC3.
+                let mut regs = self.regs;
+                regs.outer = 0;
+                self.mmc3.valid_tier2() && regs == Self::cold().regs
             } else {
                 self.mmc3 == Self::cold().mmc3
             }
@@ -1481,6 +1652,10 @@ impl Tier2Board {
             65 => regs.prg = [0, 1, 0xfe],
             184 => regs.chr[1] = 4,
             118 | 119 => {
+                state.mmc3 = Mmc3State::cold(config.mirroring);
+                regs = Tier2State::cold().regs;
+            }
+            37 | 47 => {
                 state.mmc3 = Mmc3State::cold(config.mirroring);
                 regs = Tier2State::cold().regs;
             }
@@ -1653,15 +1828,16 @@ impl Tier2Board {
         let prg_fixed = self.debug_prg_fixed();
         let nametable_targets = core::array::from_fn(|quad| {
             let addr = 0x2000 + u16::try_from(quad * KIB).unwrap_or(0);
-            if let Some(offset) = self.nametable_chr_offset(addr) {
-                let bank = u16::try_from(offset / KIB).unwrap_or(u16::MAX);
+            if let Some((ram, offset)) = self.nametable_chr_offset(addr) {
+                let base = if ram { self.chr.len() } else { 0 };
+                let bank = u16::try_from((base + offset) / KIB).unwrap_or(u16::MAX);
                 Tier2NametableTarget::ChrBank1k(bank)
             } else {
                 let page = u8::try_from(self.nametable_offset(addr) / KIB).unwrap_or(0);
                 Tier2NametableTarget::CiramPage(page)
             }
         });
-        let mmc3 = matches!(mapper, 118 | 119).then_some(self.state.mmc3);
+        let mmc3 = matches!(mapper, 37 | 47 | 118 | 119).then_some(self.state.mmc3);
         let irq = irq::has_counter(mapper).then_some(self.state.irq.debug());
         Tier2DebugSnapshot {
             mapper,
@@ -1684,12 +1860,17 @@ impl Tier2Board {
     }
 
     /// Side-effect-free `A12` filter state `(a12_high, low_edges, clocks_on_rising)`
-    /// for `A12`-clocked Tier-2 boards (`48`, `64`, `118`, `119`).
+    /// for `A12`-clocked Tier-2 boards (`37`, `47`, `48`, `64`, `118`, `119`).
     #[must_use]
     pub const fn peek_a12_filter(&self) -> Option<(bool, u8, bool)> {
         match self.config.mapper {
             48 | 64 => self.state.irq.a12_filter(self.config.mapper),
             118 | 119 => Some((
+                (self.state.mmc3.signals & 1) != 0,
+                self.state.mmc3.a12_low_edges,
+                self.state.mmc3.a12_low_edges == 3,
+            )),
+            37 | 47 => Some((
                 (self.state.mmc3.signals & 1) != 0,
                 self.state.mmc3.a12_low_edges,
                 self.state.mmc3.a12_low_edges == 3,
@@ -1726,6 +1907,7 @@ impl Tier2Board {
             105 => event::prg_fixed(regs),
             73 => [false, false, true, true],
             79 | 113 | 140 | 148 => [false, false, false, false],
+            77 => [false, false, false, false],
             72 => [false, false, true, true],
             86 => [false, false, false, false],
             92 => [true, true, false, false],
@@ -1738,6 +1920,12 @@ impl Tier2Board {
                 let swap = (self.state.mmc3.select & 0x40) != 0;
                 [swap, false, !swap, true]
             }
+            37 | 47 => {
+                let swap = (self.state.mmc3.select & 0x40) != 0;
+                [swap, false, !swap, true]
+            }
+            76 => [false, false, true, true],
+            95 => [false, false, true, true],
             180 => [true, true, false, false],
             _ => [false, false, false, true],
         }
@@ -1763,6 +1951,9 @@ impl Tier2Board {
                 && self.config.mirroring != Mirroring::FourScreen)
             || (state.mapper == 118 && state.mmc3.mirroring != self.config.mirroring as u8)
             || (state.mapper == 119 && state.mmc3.mirroring == Mirroring::FourScreen as u8)
+            || (matches!(state.mapper, 37 | 47)
+                && state.mmc3.mirroring == Mirroring::FourScreen as u8)
+            || (state.mapper == 95 && state.regs.mirroring != self.config.mirroring as u8)
             || (state.mapper == 68 && state.regs.outer != 0 && self.prg.len() <= 128 * KIB)
         {
             return Err(StateError::InvalidScalar);
@@ -1810,19 +2001,33 @@ impl Tier2Board {
         let bank = match self.config.mapper {
             118 => self.state.mmc3.chr_bank(page) >> 7,
             207 => self.state.regs.nametables[page / 2],
+            95 => self.namcot3425_ciram_page(addr),
             _ => return ciram_index(addr, self.mirroring()) & 0x07ff,
         };
         usize::from(bank) * KIB + usize::from(addr & 0x03ff)
     }
 
-    fn nametable_chr_offset(&self, addr: u16) -> Option<usize> {
+    /// Whether console RAM answers only at `$2800–$2FFF`. Cartridge RAM then
+    /// covers `$2000–$27FF`, and nothing drives `$3000–$3EFF`.
+    #[must_use]
+    pub const fn splits_nametables(&self) -> bool {
+        self.config.mapper == 77
+    }
+
+    /// Cartridge memory behind a nametable address: `true` for RAM, and the
+    /// offset in that chip.
+    fn nametable_chr_offset(&self, addr: u16) -> Option<(bool, usize)> {
+        if self.splits_nametables() {
+            return (addr & 0x0800 == 0).then(|| (true, usize::from(addr & 0x07ff)));
+        }
         if self.config.mapper != 68 || self.state.regs.mode == 0 {
             return None;
         }
         let page = self.nametable_offset(addr) / KIB;
         let bank = self.state.regs.nametables[page] | 0x80;
         let len = self.chr.len().max(self.config.chr_ram);
-        Some((usize::from(bank) * KIB + usize::from(addr & 0x03ff)) % len)
+        let offset = (usize::from(bank) * KIB + usize::from(addr & 0x03ff)) % len;
+        Some((self.chr.is_empty(), offset))
     }
 
     fn chr_location(&self, slot: usize) -> Option<(bool, usize)> {
@@ -1839,6 +2044,17 @@ impl Tier2Board {
             75 | 184 => usize::from(regs.chr[slot / 4]) * 4 + slot % 4,
             88 | 154 => paired_chr_bank(regs.chr, slot) | if slot >= 4 { 64 } else { 0 },
             118 | 119 => usize::from(self.state.mmc3.chr_bank(slot)),
+            37 => {
+                usize::from(self.state.mmc3.chr_bank(slot) & 0x7f)
+                    | (usize::from(regs.outer & 4) << 5)
+            }
+            47 => {
+                usize::from(self.state.mmc3.chr_bank(slot) & 0x7f) | (usize::from(regs.outer) << 7)
+            }
+            76 => usize::from(regs.chr[2 + slot / 2]) * 2 + slot % 2,
+            95 => paired_chr_bank(regs.chr, slot),
+            77 if slot >= 2 => return Some((true, slot * KIB)),
+            77 => usize::from(regs.chr[0]) * 2 + slot,
             93 if regs.ram_control == 0 => return None,
             13 => usize::from(regs.chr[slot / 4]) * 4 + slot % 4,
             185 if regs.chr[0] + 4 != self.config.submapper => return None,
@@ -1876,8 +2092,11 @@ impl Tier2Board {
     pub const fn chr_bank_size(&self) -> usize {
         match self.config.mapper {
             16 | 18 | 32 | 33 | 48 | 64 | 65 | 80 | 88 | 118 | 119 | 154 | 159 | 207 | 210 => KIB,
+            37 | 47 | 95 => KIB,
+            76 => 2 * KIB,
             552 => KIB,
             68 => 2 * KIB,
+            77 => 2 * KIB,
             67 => 2 * KIB,
             75 | 184 => 4 * KIB,
             13 => 4 * KIB,
@@ -1938,6 +2157,9 @@ impl NesBoardTrait for Tier2Board {
             72 => self.write_jf17(addr, value),
             86 => self.write_jf13(addr, value),
             92 => self.write_jf17(addr, value),
+            37 | 47 => self.write_mmc3_multicart(addr, value),
+            76 => self.write_namco_tengen(addr, value),
+            95 => self.write_namco_tengen(addr, value),
             _ => self.write_discrete(addr, value),
         }
         None
@@ -1953,6 +2175,10 @@ impl NesBoardTrait for Tier2Board {
                 .state
                 .mmc3
                 .observe_a12(super::mmc3::Mmc3Revision::Standard, addr14),
+            37 | 47 => self
+                .state
+                .mmc3
+                .observe_a12(super::mmc3::Mmc3Revision::Standard, addr14),
             _ => {}
         }
     }
@@ -1964,6 +2190,7 @@ impl NesBoardTrait for Tier2Board {
             68 => self.state.regs.rom_timer = self.state.regs.rom_timer.saturating_sub(1),
             105 => self.tick_event(),
             118 | 119 => self.state.mmc3.tick_a12_low(),
+            37 | 47 => self.state.mmc3.tick_a12_low(),
             _ => {}
         }
     }
@@ -1978,6 +2205,10 @@ impl NesBoardTrait for Tier2Board {
         self.state.irq = Irq::cold();
         self.state.mmc3.reset_irq();
         self.state.regs.rom_timer = 0;
+        if self.config.mapper == 37 {
+            // The console restarts the lockout chips, which clear this latch.
+            self.state.regs.outer = 0;
+        }
         if self.config.mapper == 105 {
             self.state.regs.outer = 0;
         }
@@ -2019,9 +2250,13 @@ impl NesBoardTrait for Tier2Board {
 
     fn peek_ppu(&self, addr14: u16, ciram: &[u8; 2048]) -> u8 {
         if addr14 >= 0x2000 {
+            if addr14 >= 0x3000 && self.splits_nametables() {
+                // The bus keeps the low address byte (item 24, `U-3467`).
+                return addr14.to_le_bytes()[0];
+            }
             return self.nametable_chr_offset(addr14).map_or_else(
                 || ciram[self.nametable_offset(addr14)],
-                |offset| self.read_chr(self.chr.is_empty(), offset),
+                |(ram, offset)| self.read_chr(ram, offset),
             );
         }
         let Some((ram, base)) = self.chr_location(usize::from(addr14 >> 10)) else {
@@ -2037,8 +2272,10 @@ impl NesBoardTrait for Tier2Board {
 
     fn write_ppu(&mut self, addr14: u16, value: u8, ciram: &mut [u8; 2048], _m2_cycle: u64) {
         let offset = if addr14 >= 0x2000 {
-            if let Some(offset) = self.nametable_chr_offset(addr14) {
-                Some(offset)
+            if addr14 >= 0x3000 && self.splits_nametables() {
+                None
+            } else if let Some((ram, offset)) = self.nametable_chr_offset(addr14) {
+                ram.then_some(offset)
             } else {
                 ciram[self.nametable_offset(addr14)] = value;
                 None
@@ -2053,10 +2290,11 @@ impl NesBoardTrait for Tier2Board {
     }
 
     fn mirroring(&self) -> Mirroring {
-        let raw = if self.config.mapper == 119 {
-            self.state.mmc3.mirroring
-        } else {
-            self.state.regs.mirroring
+        let raw = match self.config.mapper {
+            119 => self.state.mmc3.mirroring,
+            37 | 47 => self.state.mmc3.mirroring,
+            95 => return self.namcot3425_mirroring(),
+            _ => self.state.regs.mirroring,
         };
         Mirroring::from_u8(raw).unwrap_or(self.config.mirroring)
     }
