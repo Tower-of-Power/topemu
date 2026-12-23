@@ -207,7 +207,7 @@ fn spec_derived_every_cut_resumes_same_stream_and_cache() {
         assert_eq!(cpu.cache_data(), saved.cache_data());
     }
     assert!(cpu.state().regs.r[1] > 256);
-    assert!(cpu.state().retired > 12);
+    assert!(cpu.retired() > 12);
 }
 #[test]
 fn manual_illegal_slot_stacks_latched_target_and_old_sr() {
@@ -638,7 +638,7 @@ fn fast_paths_match_on_legal_programs() {
                 until: u64::MAX,
                 steps: 1 + x.rotate_right(cut) % if long { 400 } else { 32 },
             };
-            let before = cpu.state().retired;
+            let before = cpu.retired();
             let stop = cpu.run(&mut bus, &inputs, limit);
             assert_eq!(
                 stop,
@@ -649,7 +649,7 @@ fn fast_paths_match_on_legal_programs() {
             assert_eq!(cpu.cache_data(), copy.cache_data(), "seed {seed} cut {cut}");
             assert_eq!(bus.bytes, peer.bytes, "seed {seed} cut {cut}");
             assert_eq!(bus.pending, peer.pending, "seed {seed} cut {cut}");
-            drained += cpu.state().retired - before;
+            drained += cpu.retired() - before;
             #[cfg(feature = "fold-coverage")]
             collect_coverage(&mut coverage, &mut cpu);
         }
@@ -829,7 +829,7 @@ fn branches_match_at_time_and_step_cuts() {
                         assert_eq!(cpu.cache_data(), reference.cache_data(), "{context:?}");
                         assert_eq!(bus.cycles, peer.cycles, "{context:?}");
                         assert_eq!(bus.pending, peer.pending, "{context:?}");
-                        interrupted += u32::from(irq && cpu.state().last_interrupt.is_some());
+                        interrupted += u32::from(irq && cpu.last_interrupt().is_some());
                         #[cfg(feature = "fold-coverage")]
                         collect_coverage(&mut coverage, &mut cpu);
 
@@ -912,7 +912,7 @@ fn bench_workload() {
         if io::stdin().read_line(&mut line).unwrap() == 0 {
             break;
         }
-        let before = cpu.state().retired;
+        let before = cpu.retired();
         let cycles = bus.cycles;
         let start = std::time::Instant::now();
         for _ in 0..SAMPLE_STEPS / run_steps {
@@ -924,7 +924,7 @@ fn bench_workload() {
         } else {
             assert!(bus.cycles > cycles);
         }
-        println!("SAMPLE {} {elapsed}", cpu.state().retired - before);
+        println!("SAMPLE {} {elapsed}", cpu.retired() - before);
         io::stdout().flush().unwrap();
     }
 }
@@ -997,7 +997,7 @@ fn manual_interrupt_deferred_after_ldc_and_across_delayed_pair() {
     let mut bus = Ram::program(&[0x410e, 0x7001, 0xa001, 0x7002, 0x7004, 0x001b], true);
     bus.bytes[268..272].copy_from_slice(&320_u32.to_be_bytes());
     bus.bytes[320..322].copy_from_slice(&0x001b_u16.to_be_bytes());
-    while cpu.state().retired < 3 {
+    while cpu.retired() < 3 {
         step(&mut cpu, &mut bus, 1);
     }
     cpu.run(
@@ -1086,7 +1086,7 @@ fn reset_inside_a_run_observes_the_held_irl_level() {
     for _ in 0..64 {
         split.run(&mut split_bus, &pins, limit(1));
     }
-    assert!(long.state().retired > 8);
+    assert!(long.retired() > 8);
     assert_eq!(hash(&long), hash(&split));
     assert_eq!(long_bus.bytes, split_bus.bytes);
 }
@@ -1102,7 +1102,7 @@ fn spec_derived_redirect_refreshes_cached_instruction() {
     s.regs.r[2] = 0x001b;
     cpu.load_scalars(&s);
     step(&mut cpu, &mut bus, 200);
-    assert_eq!(cpu.state().retired, 5);
+    assert_eq!(cpu.retired(), 5);
     assert_eq!(cpu.state().regs.pc, 0x82);
 }
 #[test]
@@ -1142,7 +1142,7 @@ fn manual_peer_write_stays_stale_until_local_purge() {
     s.regs.r[2] = 0x4000_0200;
     s.regs.r[3] = 512;
     cpu.load_scalars(&s);
-    while cpu.state().retired == 0 {
+    while cpu.retired() == 0 {
         step(&mut cpu, &mut bus, 1);
     }
     // A second SH-2 writes the shared line through its store drain.
@@ -1240,7 +1240,7 @@ fn assert_horizon_reset(event: impl FnOnce(&mut Sh7604, &mut Ram)) {
     let mut bus = Ram::program(&[0x0009, 0x0009, 0xaffc, 0x0009], false);
     let mut cpu = chip(true);
     step(&mut cpu, &mut bus, 128);
-    assert!(cpu.state().retired > 16);
+    assert!(cpu.retired() > 16);
 
     cpu.take_fold_coverage();
     step(&mut cpu, &mut bus, 2);
@@ -1306,8 +1306,8 @@ fn frt_capture_invalidates_the_horizon_between_runs() {
     s.regs.r[1..5].copy_from_slice(&[0xffff_fe10, 0x80, 0x0100, 0xffff_fe60]);
     cpu.load_scalars(&s);
     step(&mut cpu, &mut bus, 128);
-    assert!(cpu.state().retired > 16);
-    assert_eq!(cpu.state().last_interrupt, None);
+    assert!(cpu.retired() > 16);
+    assert_eq!(cpu.last_interrupt(), None);
 
     let mut reference = copy_chip(&cpu);
     let mut peer = bus.clone();
@@ -1316,7 +1316,7 @@ fn frt_capture_invalidates_the_horizon_between_runs() {
     reference.frt_capture(false, reference.now());
     step(&mut cpu, &mut bus, 128);
     step(&mut reference, &mut peer, 128);
-    assert!(cpu.state().last_interrupt.is_some());
+    assert!(cpu.last_interrupt().is_some());
     assert_eq!(hash(&cpu), hash(&reference));
     assert_eq!(bus.bytes, peer.bytes);
 }
@@ -1331,7 +1331,7 @@ fn sleep_materializes_timer_on_each_side_of_a_clock_edge() {
     s.regs.r[2] = 8;
     cpu.load_scalars(&s);
     step(&mut cpu, &mut bus, 64);
-    assert_eq!(cpu.state().retired, 2);
+    assert_eq!(cpu.retired(), 2);
     let start = cpu.now();
     for target in [start + 559, start + 560, start + 561] {
         let mut single = copy_chip(&cpu);
@@ -1352,6 +1352,257 @@ fn sleep_materializes_timer_on_each_side_of_a_clock_edge() {
         assert_eq!(single.now(), target);
         assert_eq!(hash(&single), hash(&split));
     }
+}
+
+/// A `Ram` that keeps every probe.
+struct ProbedRam {
+    ram: Ram,
+    probes: Vec<top_bus::ProbeEvent>,
+    /// Clocks past the abandon at which the revoked occupancy ends.
+    tail: u64,
+}
+impl ProbedRam {
+    fn new(ram: Ram, tail: u64) -> Self {
+        Self {
+            ram,
+            probes: Vec::new(),
+            tail,
+        }
+    }
+    /// The accepts so far, and whether an instruction ended just before.
+    fn accepts(&self) -> Vec<(top_bus::InputKind, u64, bool)> {
+        let mut after_end = false;
+        let mut found = Vec::new();
+        for probe in &self.probes {
+            if let top_bus::ProbeEvent::Accept { master, kind, at } = *probe {
+                assert_eq!(master, CONFIG.master);
+                found.push((kind, at, after_end));
+            }
+            after_end = matches!(probe, top_bus::ProbeEvent::InsnEnd { .. });
+        }
+        found
+    }
+}
+impl Bus for ProbedRam {
+    const OBSERVED: bool = true;
+    fn until(&self) -> u64 {
+        self.ram.until()
+    }
+    fn charge(&mut self, n: u16) -> u32 {
+        self.ram.charge(n)
+    }
+    fn abandon(&mut self, master: u8, at: u64) -> u64 {
+        self.ram.abandon(master, at) + self.tail
+    }
+    fn dismiss(&mut self, master: u8, at: u64) {
+        self.ram.dismiss(master, at);
+    }
+    fn granted(&self, master: u8, seq: u32) -> bool {
+        self.ram.granted(master, seq)
+    }
+    fn cycle(&mut self, r: &CycleReq) -> Access {
+        self.ram.cycle(r)
+    }
+    fn finish(&mut self, master: u8, seq: u32) -> Finish {
+        self.ram.finish(master, seq)
+    }
+    fn probe(&mut self, event: &top_bus::ProbeEvent) {
+        self.probes.push(*event);
+    }
+}
+
+#[test]
+fn sleep_reset_and_release_are_probed_once_each() {
+    use top_bus::InputKind::{Dormant, Reset, Wake};
+    let mut bus = ProbedRam::new(Ram::program(&[0x001b], false), 21);
+    let mut cpu = chip(true);
+    let limit = Limit {
+        until: u64::MAX,
+        steps: 1,
+    };
+    // Many returns while asleep: still one entry.
+    for _ in 0..64 {
+        cpu.run(&mut bus, &INPUTS, limit);
+    }
+    let asleep = cpu.now();
+    assert_eq!(bus.accepts(), [(Dormant, asleep, true)]);
+
+    let captured = asleep + 700;
+    let mut pins = INPUTS;
+    pins.reset = AsyncIn {
+        level: 1,
+        since: captured,
+        edge_id: 1,
+        released: None,
+    };
+    for _ in 0..4 {
+        cpu.run(&mut bus, &pins, limit);
+    }
+    // The decision edge, not the edge at which the bus is free.
+    assert_eq!(cpu.now(), captured + 21);
+    assert_eq!(bus.accepts()[1..], [(Reset, captured, false)]);
+
+    let released = captured + 1400;
+    pins.reset.level = 0;
+    pins.reset.released = Some(released);
+    cpu.run(&mut bus, &pins, limit);
+    assert_eq!(bus.accepts()[2..], [(Wake, released, false)]);
+}
+
+#[test]
+fn an_interrupt_wakes_sleep_and_a_running_core_reports_no_wake() {
+    use top_bus::InputKind::{Dormant, Interrupt, Wake};
+    let pins = Inputs {
+        irl: top_bus::Received {
+            level: 8,
+            since: 0,
+            edge_id: 1,
+        },
+        ..INPUTS
+    };
+    let limit = |steps| Limit {
+        until: u64::MAX,
+        steps,
+    };
+    for asleep in [true, false] {
+        let word = if asleep { 0x001b } else { 0x0009 };
+        let mut bus = ProbedRam::new(Ram::program(&[word, 0xaffe, 0x0009], false), 0);
+        let mut cpu = chip(true);
+        let mut s = *cpu.state();
+        s.regs.sr = 0; // IMASK 0
+        cpu.load_scalars(&s);
+        cpu.run(&mut bus, &INPUTS, limit(64));
+        let before = bus.accepts().len();
+        assert_eq!(before, usize::from(asleep));
+        for _ in 0..16 {
+            cpu.run(&mut bus, &pins, limit(1));
+        }
+        let accepts: Vec<_> = bus.accepts().iter().map(|a| (a.0, a.1)).collect();
+        if asleep {
+            let [(first, _), (second, taken), (third, woke)] = accepts[..] else {
+                panic!("{accepts:?}")
+            };
+            assert_eq!([first, second, third], [Dormant, Interrupt, Wake]);
+            assert_eq!(taken, woke);
+        } else {
+            assert!(matches!(accepts[..], [(Interrupt, _)]), "{accepts:?}");
+        }
+    }
+}
+
+/// The address error takes its vector without an interrupt accept, so the
+/// wake is the only event that says the sleep ended.
+#[test]
+fn a_dma_address_error_wakes_sleep_once() {
+    use top_bus::InputKind::{Dormant, Wake};
+    // SAR0, DAR0, TCR0, CHCR0 and DMAOR, then SLEEP and a handler loop at 140.
+    let program = [
+        0x2122, 0x2342, 0x2562, 0x2782, 0x2962, 0x001b, 0xaffe, 0x0009,
+    ];
+    let mut ram = Ram::program(&program, false);
+    ram.bytes[40..44].copy_from_slice(&140_u32.to_be_bytes());
+    let mut bus = ProbedRam::new(ram, 0);
+    let mut cpu = chip(true);
+    let mut s = *cpu.state();
+    for (n, value) in [
+        (1, 0xffff_ff80),
+        (2, 1), // odd source for a word transfer
+        (3, 0xffff_ff84),
+        (4, 0x200),
+        (5, 0xffff_ff88),
+        (6, 1),
+        (7, 0xffff_ff8c),
+        (8, 0x4e1), // word, external rising edge, enabled
+        (9, 0xffff_ffb0),
+    ] {
+        s.regs.r[n] = value;
+    }
+    cpu.load_scalars(&s);
+    let limit = |steps| Limit {
+        until: u64::MAX,
+        steps,
+    };
+    cpu.run(&mut bus, &INPUTS, limit(128));
+    assert_eq!(bus.accepts().len(), 1);
+    let at = cpu.now() + 700;
+    cpu.sample_dreq(0, true, at);
+    cpu.run_dma(
+        &mut bus,
+        CONFIG.master + 1,
+        Limit {
+            until: at + 700,
+            steps: 8,
+        },
+    );
+    for _ in 0..64 {
+        cpu.run(&mut bus, &INPUTS, limit(1));
+    }
+    let accepts: Vec<_> = bus.accepts().iter().map(|a| a.0).collect();
+    assert_eq!(accepts, [Dormant, Wake]);
+    assert!((140..=146).contains(&cpu.state().regs.pc));
+}
+
+/// Standby stops the oscillator. NMI is accepted at once, and the core runs
+/// again when the clock has settled.
+#[test]
+fn a_standby_wake_is_probed_after_the_oscillator_settles() {
+    use top_bus::InputKind::{Dormant, Interrupt, Wake};
+    let mut config = CONFIG;
+    config.standby_wake_clocks[0] = 100;
+    // MOV.B R2,@R1 sets SBYCR.SBY, then SLEEP and a handler loop at 132.
+    let mut ram = Ram::program(&[0x2120, 0x001b, 0xaffe, 0x0009], false);
+    ram.bytes[44..48].copy_from_slice(&132_u32.to_be_bytes());
+    let mut bus = ProbedRam::new(ram, 0);
+    let mut cpu = chip_with(config, true);
+    let mut s = *cpu.state();
+    s.regs.r[1] = 0xffff_fe91;
+    s.regs.r[2] = 0x80;
+    cpu.load_scalars(&s);
+    let limit = |steps| Limit {
+        until: u64::MAX,
+        steps,
+    };
+    cpu.run(&mut bus, &INPUTS, limit(64));
+    assert_eq!(bus.accepts().len(), 1);
+    let pins = Inputs {
+        nmi: false,
+        ..INPUTS
+    };
+    for _ in 0..16 {
+        cpu.run(&mut bus, &pins, limit(1));
+    }
+    let accepts: Vec<_> = bus.accepts().iter().map(|a| (a.0, a.1)).collect();
+    let [(first, _), (second, taken), (third, woke)] = accepts[..] else {
+        panic!("{accepts:?}")
+    };
+    assert_eq!([first, second, third], [Dormant, Interrupt, Wake]);
+    assert_eq!(woke, taken + 100 * 7);
+}
+
+/// Probes observe only: the same program ends in the same state without them.
+#[test]
+fn run_state_probes_leave_the_state_alone() {
+    let ram = Ram::program(&[0x7101, 0x001b], false);
+    let mut probed = ProbedRam::new(ram.clone(), 0);
+    let mut plain = ram;
+    let (mut a, mut b) = (chip(true), chip(true));
+    let mut pins = INPUTS;
+    pins.reset = AsyncIn {
+        level: 0,
+        since: 2100,
+        edge_id: 1,
+        released: Some(2800),
+    };
+    for (inputs, until) in [(INPUTS, 2100), (pins, 4200)] {
+        for steps in [1, 7, 64, 64] {
+            let limit = Limit { until, steps };
+            a.run(&mut probed, &inputs, limit);
+            b.run(&mut plain, &inputs, limit);
+            assert_eq!(a.now(), b.now());
+            assert_eq!(hash(&a), hash(&b));
+        }
+    }
+    assert!(probed.accepts().len() >= 3);
 }
 
 #[test]
@@ -1490,7 +1741,9 @@ fn watchdog_reset_inside_a_run_observes_held_irl() {
     s.regs.r[1..7].copy_from_slice(&[0xffff_fe82, 0x5a60, 0xffff_fe80, 0x5aff, 0xa560, 0]);
     cpu.load_scalars(&s);
     let mut reference = copy_chip(&cpu);
+    let mut start = copy_chip(&cpu);
     let mut peer = bus.clone();
+    let start_bus = bus.clone();
     let pins = Inputs {
         irl: top_bus::Received {
             level: 8,
@@ -1508,10 +1761,27 @@ fn watchdog_reset_inside_a_run_observes_held_irl() {
         reference.run(&mut peer, &pins, limit(1));
     }
     assert!(cpu.now() >= 512 * 7);
-    assert!(cpu.state().last_interrupt.is_some());
+    assert!(cpu.last_interrupt().is_some());
     assert_eq!(cpu.state().regs.pc, 0x182);
     assert_eq!(hash(&cpu), hash(&reference));
     assert_eq!(bus.bytes, peer.bytes);
+    // The internal reset is probed at its decision edge, and has no wake.
+    let mut probed = ProbedRam::new(start_bus, 0);
+    for _ in 0..80 {
+        start.run(&mut probed, &pins, limit(1));
+    }
+    assert_eq!(hash(&cpu), hash(&start));
+    let resets: Vec<_> = probed
+        .accepts()
+        .into_iter()
+        .filter(|a| a.0 == top_bus::InputKind::Reset)
+        .collect();
+    let [(_, at, _)] = resets[..] else {
+        panic!("{resets:?}")
+    };
+    assert!(at < 512 * 7);
+    let first = probed.accepts()[0].0;
+    assert_eq!(first, top_bus::InputKind::Reset);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1844,7 +2114,7 @@ fn warmed_run_advances_a_clocked_watchdog() {
     for cut in 0..8 {
         compare_store_cut(&mut cpu, &mut reference, &mut bus, &mut peer, limit, cut);
     }
-    assert!(cpu.state().retired > 16);
+    assert!(cpu.retired() > 16);
     #[cfg(feature = "fold-coverage")]
     {
         let hits = cpu.take_fold_coverage();
@@ -1917,7 +2187,7 @@ fn check_warm_entry_hooks<const OBSERVED: bool, const COUNT_STEPS: bool>(cache: 
         assert_eq!(cpu.run(&mut bus, &INPUTS, limit), top_bus::Stop::Bound);
     }
     if OBSERVED {
-        let retired = cpu.state().retired;
+        let retired = cpu.retired();
         assert!(retired > 16);
         assert!((retired..=retired + 1).contains(&bus.insns));
     }
@@ -1962,7 +2232,7 @@ fn uncached_fetches_with_a_pending_reset_use_the_phase_loop() {
     let mut bus = Ram::program(&words, false);
     let mut cpu = chip(false);
     step(&mut cpu, &mut bus, 128);
-    let before = cpu.state().retired;
+    let before = cpu.retired();
     cpu.take_fold_coverage();
     let pins = Inputs {
         reset: AsyncIn {
@@ -1981,7 +2251,7 @@ fn uncached_fetches_with_a_pending_reset_use_the_phase_loop() {
         assert_eq!(cpu.run(&mut bus, &pins, limit), top_bus::Stop::Bound);
     }
     assert!(cpu.now() < pins.reset.since);
-    assert!(cpu.state().retired > before + 16);
+    assert!(cpu.retired() > before + 16);
     assert_eq!(cpu.take_fold_coverage().uncached_fetch_ce_off, 0);
 }
 
@@ -1995,7 +2265,7 @@ fn data_array_fetches_remain_internal_with_ce_clear() {
     step(&mut cpu, &mut bus, 2);
     let cycles = bus.cycles;
     step(&mut cpu, &mut bus, 128);
-    assert!(cpu.state().retired > 16);
+    assert!(cpu.retired() > 16);
     assert_eq!(bus.cycles, cycles);
 }
 
@@ -2034,6 +2304,8 @@ fn uncached_fetches_match_across_bus_and_budget_cuts() {
                 state.regs.r[4] = 0x340;
                 core.load_scalars(&state);
             }
+            // A reload starts a new count.
+            let mut retired = 0;
             for cut in 0..192 {
                 if cut % 13 == 12 {
                     #[cfg(feature = "fold-coverage")]
@@ -2041,6 +2313,7 @@ fn uncached_fetches_match_across_bus_and_budget_cuts() {
                         collect_coverage(&mut coverage, &mut cpu);
                         collect_coverage(&mut reference_coverage, &mut reference);
                     }
+                    retired += cpu.retired();
                     cpu = copy_chip(&cpu);
                     reference = copy_chip(&reference);
                     reference.set_fast_paths(false);
@@ -2061,7 +2334,8 @@ fn uncached_fetches_match_across_bus_and_budget_cuts() {
                     (prefix, delivery, cut),
                 );
             }
-            assert!(cpu.state().retired > 16, "{prefix:08x} {delivery:?}");
+            retired += cpu.retired();
+            assert!(retired > 16, "{prefix:08x} {delivery:?}");
             #[cfg(feature = "fold-coverage")]
             {
                 collect_coverage(&mut coverage, &mut cpu);

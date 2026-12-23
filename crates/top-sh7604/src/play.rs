@@ -75,7 +75,7 @@ enum Beat {
 }
 pod_enum!(Beat:u8{Start=0,Admit=1,Palette=2,Effect=3,Filled=4,Waiting=5});
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct PlayState {
     phase: Phase,
     resume: Phase,
@@ -105,6 +105,36 @@ pod_struct!(PlayState {
 });
 
 impl PlayState {
+    /// Continuation of a CPU leaving power-on reset, also installed while the
+    /// board holds RES.
+    const POWER_ON: Self = Self {
+        // Power-on reset reads PC from 0, then SP from 4 (reset table in the
+        // crate header).
+        phase: Phase::ResetPc,
+        // No bus access is in progress. `begin` writes these before use.
+        resume: Phase::ResetPc,
+        beat: Beat::Start,
+        op: None,
+        value: 0,
+        index: 0,
+        fill: None,
+        line: [0; 4],
+        // No paid clocks remain from a cut.
+        owed: 0,
+        // Expired turn counters: the first charged step offers the peer, then
+        // reloads 10 and 50 clocks. A scheduling choice, not chip state.
+        peer: 0,
+        md: 0,
+        // A DMA pass starts at channel 0, unit 0.
+        dma: 0,
+        unit: 0,
+        // No interrupt level was sampled and no service pass is suspended.
+        irq: false,
+        service: 0,
+        // The next turn with RES asserted applies the reset once.
+        held: false,
+    };
+
     #[must_use]
     pub fn valid(&self) -> bool {
         self.service <= 4
@@ -170,6 +200,13 @@ impl PlayState {
     }
 }
 
+impl Default for PlayState {
+    #[inline]
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
 fn read(address: u32, size: Size) -> Operand {
     Operand {
         address,
@@ -208,7 +245,7 @@ impl Sh7604 {
         s.vector = vector;
         if level != 0 {
             s.regs.sr = (s.regs.sr & !0xf0) | (u32::from(level) << 4);
-            s.last_interrupt = Some(s.now);
+            self.last_interrupt = Some(s.now);
         }
         p.phase = Phase::PushSr;
     }
@@ -381,7 +418,7 @@ impl Sh7604 {
                         }
                     }
                     s.irq_defer = system_transfer(op);
-                    s.retired = s.retired.wrapping_add(1);
+                    self.retired = self.retired.wrapping_add(1);
                     if P::OBSERVED {
                         port.retired(s.now);
                     }

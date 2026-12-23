@@ -25,8 +25,8 @@ use top_ui::{
     game_list::{CartridgeDetails, Game, GameId, LastPlayed, LibraryStatus},
     notice::{Answer, Message, ask},
     settings::{
-        AudioOutputPage, DataFolder, MasterVolumePage, PlaybackPage, SettingsModel, SettingsWindow,
-        VideoPage,
+        AudioOutputPage, DataFolder, MasterVolumePage, PlaybackPage, SettingsEdit, SettingsModel,
+        SettingsWindow, ShaderFilePage, VideoPage,
     },
     shell::{
         AudioBand, AudioState, BoardReading, BoardSource, ConsoleReading, ConsoleSwitch, GameVideo,
@@ -468,6 +468,10 @@ fn settings_window_opens_from_the_toolbar() {
         renderer: "SDL (opengl); OpenGL while a shader preset is on".into(),
         vsync: true,
         vsync_note: None,
+        shader_file: Some(ShaderFilePage {
+            path: Some("/shaders/mine.slangp".into()),
+            error: Some("Line 3 is wrong.".into()),
+        }),
     };
     let model = SettingsModel {
         options: &options,
@@ -549,6 +553,26 @@ fn settings_window_opens_from_the_toolbar() {
     assert!(shown.find(Role::ComboBox, "Renderer").is_none());
     shown.node(Role::Label, &video.renderer);
     shown.node(Role::CheckBox, "VSync");
+
+    // The custom shader preset: its file, its error and its buttons.
+    shown.node(Role::Label, "/shaders/mine.slangp");
+    shown.node(Role::Label, "Line 3 is wrong.");
+    draw(
+        &mut gallery,
+        vec![shown.click(Role::Button, "Choose file…")],
+    );
+    draw(&mut gallery, vec![shown.click(Role::Button, "Clear")]);
+    let edits = window.take_edits();
+    assert!(
+        matches!(
+            &edits[..],
+            [
+                SettingsEdit::BrowseShaderFile,
+                SettingsEdit::ClearShaderFile
+            ]
+        ),
+        "{edits:?}"
+    );
 }
 
 #[test]
@@ -4975,7 +4999,7 @@ fn neogeo_music_tab_gallery() {
 
 #[test]
 fn ngcd_universe_card_prep_button_emits_edit_and_respects_busy_and_running_states() {
-    use top_ui::settings::{NgcdCardPrepPage, SettingsEdit};
+    use top_ui::settings::NgcdCardPrepPage;
 
     fn draw(
         gallery: &mut Gallery,
@@ -5082,7 +5106,7 @@ fn ngcd_universe_card_prep_button_emits_edit_and_respects_busy_and_running_state
 
 #[test]
 fn audio_latency_page_renders_fallback_and_emits_target_edit() {
-    use top_ui::settings::{AudioBufferFallback, AudioLatencyPage, SettingsEdit};
+    use top_ui::settings::{AudioBufferFallback, AudioLatencyPage};
 
     fn draw(
         gallery: &mut Gallery,

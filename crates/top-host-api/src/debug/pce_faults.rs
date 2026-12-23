@@ -16,6 +16,9 @@ pub enum PceFaultKind {
     /// An eligible external IRQ was sampled then withdrawn within a block
     /// transfer. `HuC6280` §§7–8 define the deferred acceptance and level pins.
     BlockIrqWithdrawn,
+    /// CPU write to a VRAM word the board does not populate. `HuC6270` quirk 1:
+    /// one PC Engine VDC has $8000 words and drops writes above them.
+    UnpopulatedVramWrite,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,6 +33,8 @@ pub struct PceFault {
     pub interval: Option<u64>,
     /// IRQ2 or IRQ1 in bits 0 or 1 for an external IRQ finding.
     pub source: Option<u8>,
+    /// VRAM word address of the latest dropped write.
+    pub vram: Option<u16>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
