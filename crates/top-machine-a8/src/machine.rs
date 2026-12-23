@@ -9,7 +9,7 @@ use top_a8::{
     board::{Board, apply_boot_inputs},
     console::ConsolePanel,
     controller::{ControllerDevice, PotDrive},
-    keyboard::{KeyboardConnector, KeyboardMatrix},
+    keyboard::KeyboardConnector,
     mmu::Io,
     pia_wiring,
 };
@@ -113,10 +113,7 @@ impl Machine {
             bus: BusCycle::cold(board.refresh_sample()),
             board,
             console: ConsolePanel::default(),
-            keyboard: KeyboardConnector::Detachable {
-                matrix: KeyboardMatrix::default(),
-                connected: false,
-            },
+            keyboard: KeyboardConnector::default(),
             ports: [ControllerDevice::Empty; 2],
             inputs: Inputs::COLD,
             output: OutputState::COLD,

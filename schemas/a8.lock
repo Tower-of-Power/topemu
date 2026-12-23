@@ -8,3 +8,7 @@
 # Timestamped console inputs and pending reset. NTSC/PAL native GTIA and PCM continuation.
 4138494f 1 ee7cee4875e19732
 41384156 1 e343c21d59246cea
+
+# Shared console/keyboard event queue and detachable keyboard continuation (ADR-0039).
+4138494f 2 5192e960d59ffd00
+41384b42 1 580a2328a83ee4c1
