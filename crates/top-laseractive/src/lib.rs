@@ -17,7 +17,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
-// Moving family-internal items across a crate boundary makes them public.
+// Moving formerly crate-internal items across a crate boundary makes them public.
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,
