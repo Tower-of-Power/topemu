@@ -494,6 +494,12 @@ entry    := id:text kind:u8 class:u8 value:text default:u8 digests:list(32)
     of two patches at one address wins. A Game Boy Advance list is a program:
     each instruction is a row, written as `gba:` and the hexadecimal words of
     the encoding that states and movies already use.
+  - Amendment of 2026-12-24. The host makes the row of a content patch, since
+    a session only sees the result. The digest of an overlay pack is its
+    `pack-digest-v1` (ADR-0043). Its `value` is empty: a title is a label.
+    Playback does not compare these rows. The result is a medium, which it
+    does compare, so a movie of a patched game also plays on the finished
+    image and the reverse.
   - `IntegrityReport` becomes a view of the list. The achievements policy
     reads classes from it. The loose `enhancements` list goes away.
   - Entries are sorted by `(class, kind, id)`, so two equal sets have equal

@@ -549,6 +549,9 @@ pub struct RuntimeOptions {
     /// Optional pure-Rust `RetroAchievements` hook invoked on confirmed frame
     /// cuts, idle ticks, resets, media swaps, and pause rate-limit queries.
     pub achievement_hook: Option<Box<dyn AchievementHook>>,
+    /// Rows of the active-entry list that only the host knows: the patches of
+    /// the content it started (ADR-0042 §2.4).
+    pub content: Vec<top_host_api::wire::Entry>,
     /// Put the session on a bench instead of a thread of its own. The
     /// [`Runtime`] is then the handle of that seat. See [`bench`] for what a
     /// seat leaves to the bench.
@@ -565,6 +568,7 @@ impl Default for RuntimeOptions {
             meganet_server: None,
             frame_wake: None,
             achievement_hook: None,
+            content: Vec::new(),
             bench: None,
         }
     }
@@ -952,6 +956,7 @@ impl Runtime {
             meganet_server,
             frame_wake,
             achievement_hook,
+            content,
             bench,
         } = options;
         audio.validate()?;
@@ -968,6 +973,7 @@ impl Runtime {
             playback,
             meganet_server,
             achievement_hook,
+            content,
         };
         if let Some(place) = bench {
             let (bench, closed) = place.install((save_path, auxiliary), create, endpoints)?;

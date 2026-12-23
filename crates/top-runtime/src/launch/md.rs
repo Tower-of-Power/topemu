@@ -97,8 +97,8 @@ pub fn from_manifest(
             save,
         )
         .map_err(ReplayLaunchError::Load)?;
-    let live =
-        movie::seat_manifest(&mut session, &row.system).ok_or(ReplayLaunchError::Unsupported)?;
+    let live = movie::seat_manifest(&mut session, &row.system, &[])
+        .ok_or(ReplayLaunchError::Unsupported)?;
     movie::compare(row, &live).map_err(ReplayLaunchError::Mismatch)?;
     Ok(session)
 }
@@ -152,7 +152,7 @@ mod tests {
                 save,
             )
             .unwrap();
-        movie::seat_manifest(&mut session, "md").unwrap()
+        movie::seat_manifest(&mut session, "md", &[]).unwrap()
     }
 
     #[test]
