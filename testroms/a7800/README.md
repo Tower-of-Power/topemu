@@ -20,7 +20,7 @@ I-A78-BOOT, not by this build.
 ## Signing
 
 [`tools/a7800_sign.py`](../../tools/a7800_sign.py) implements the signature
-section of the [board spec](../../crates/top-core/src/a7800/board.rs). The
+section of the [board spec](../../crates/top-a7800/src/board.rs). The
 repository holds no vendor value. Supply both files yourself:
 
 - `TOP_A7800_BIOS`: the NTSC BIOS, SHA-1

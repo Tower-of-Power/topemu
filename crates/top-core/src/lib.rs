@@ -22,7 +22,6 @@ mod access;
 #[doc(hidden)]
 pub mod atari8_bus;
 pub mod cpu_identity;
-mod diagnostics;
 mod exec;
 pub mod gb;
 pub mod gba;
@@ -67,14 +66,13 @@ pub use x32cd::{
 };
 
 pub use access::{HistoryStamp, MachineAccess, MachineOwner, Provisional};
-pub use diagnostics::{DiagnosticEvent, DiagnosticMachine, Drive, DriveState, DriveStatus};
 pub use exec::MAX_MASTERS;
 pub use exec::{
     AddressRegister, ArbiterId, AuditDeclaration, AuditError, BusCounters, Composition, Counters,
-    Exec, Execution, Inspect, IssuedAccess, MasterActivity, MasterCounters, MasterSlot, Play,
-    ProfiledPlay, RegisterChange, Resource, ResourceTable, ResumeSet, Rewind, RuleMatch, RunFault,
-    RunOutcome, Silent, StopCause, StopRequest, StopSite, Storage, SubmitError, System, TableKind,
-    Tapped,
+    DeviceStop, Exec, Execution, Inspect, IssuedAccess, MasterActivity, MasterCounters, MasterSlot,
+    Play, ProfiledPlay, RegisterChange, Resource, ResourceTable, ResumeSet, Rewind, RuleMatch,
+    RunFault, RunOutcome, Silent, StopCause, StopRequest, StopSite, Storage, SubmitError, System,
+    TableKind, Tapped,
 };
 #[cfg(feature = "md-bench")]
 #[doc(hidden)]
@@ -85,10 +83,12 @@ pub use md::{
     DeviceView, FieldInterval, HackId, Md, MdExt, MdFileTools, MdIsland, MdLoadError, MdMachine,
     MdMemoryRegion, MdOptions, MdOutput, MdScalars, OPEN_TMSS_ROM, Occupancy, OpenWait,
     PBC_VIDEO_ACCURACY, PbcHost, PbcLoadError, PbcMedia, PeekError, RamImport, RamImportError,
-    Refresh, RenderError, SvpClockMultiplier, VideoHackFirings, VideoHacks, VideoObservations,
-    application_rank, cartridge_ticks_per_ms,
+    Refresh, RenderError, SvpClockMultiplier, VideoHackDefaults, VideoHackFirings, VideoHacks,
+    VideoObservations, application_rank, cartridge_ticks_per_ms,
 };
 pub use top_a8::MACHINE_TAG as A8_MACHINE_TAG;
+pub(crate) use top_bus::telemetry as diagnostics;
+pub use top_bus::telemetry::{DiagnosticEvent, DiagnosticMachine, Drive, DriveState, DriveStatus};
 pub use top_bus::{
     AdapterObservation, Apply, AudioStem, BusIrqEvent, BusWaitCategory, Class as ApplyClass,
     CycleBacking, CycleFact, CycleKind, CycleRole, CycleStatus, DreqChannel, Event, Flow,

@@ -4585,9 +4585,9 @@ fn retain_boundary<X: Exec>(
 ) {
     if exec.pass == crate::exec::Pass::Run {
         let index = i * 2 + usize::from(handler_pc.is_some());
-        exec.boundaries[index] = Some(crate::exec::Boundary::new(
+        exec.boundaries[index] = Some(crate::exec::Boundary::with_time(
             master,
-            at,
+            Time::md(at),
             handler_pc,
             exec.irq_at[i],
         ));
@@ -6109,6 +6109,7 @@ pub(super) mod observed_edges;
 mod retained_tests {
     extern crate std;
     use super::*;
+    use crate::md::MdPass;
     use top_state::Stateful;
 
     pub(super) fn island() -> MdIsland<2> {

@@ -1028,7 +1028,7 @@ fn compare_svp_cuts(rom: &[u8], cuts: &[u64]) -> System<top_core::Md> {
 
 #[test]
 fn svp_without_irom_checks_program_access_in_play_and_exact() {
-    use top_core::{HackId, RenderError, VideoHacks, cartridge::Format};
+    use top_core::{HackId, RenderError, VideoHackDefaults, VideoHacks, cartridge::Format};
     let hack = VideoHacks::STRICT.with(HackId::SvpCartridgeBoot, true);
     for (program, mailbox) in [
         (&[0x4c00u16, 0x0400][..], 0),              // BRA $0400

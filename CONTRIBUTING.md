@@ -88,6 +88,12 @@ between that family's sessions. Shared capabilities (CPU, trace, CDL, search,
 profiler) stay on `Probe`. The per-family methods already on `Probe` migrate
 later, one family per pull request.
 
+## Host events
+
+A new `HostEventKind` variant takes the next free tag in
+`crates/top-host-api/src/wire.rs` and a golden row in its tests; the crate does
+not compile without the tag. Tags and their fields are append-only.
+
 ## Const conversions and masked indexing in chip crates
 
 Keep the workspace lint levels and the Rust 1.85 MSRV. On the pinned
