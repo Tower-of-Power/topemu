@@ -14,7 +14,7 @@
 //! # References
 //!
 //! - `crates/top-content/src/gsf.rs` (container specification).
-//! - `crates/top-core/src/gba/firmware.rs` (direct boot presets).
+//! - `crates/top-gba/src/firmware.rs` (direct boot presets).
 //! - `crates/top-runtime/src/audio/nes_nsf.rs` (transport precedent).
 
 use std::{

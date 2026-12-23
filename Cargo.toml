@@ -21,6 +21,7 @@ members = [
     "crates/top-neogeo",
     "crates/top-ngcd",
     "crates/top-ngp",
+    "crates/top-gba",
     "crates/top-nes",
     "crates/top-md",
     "crates/top-mcd",

@@ -88,7 +88,7 @@ const ENABLE_REPLY: [u8; 2] = 0x1dea_u16.to_le_bytes();
 const EMULATION_ID: &[u8; 16] = b"no$gba (TopEmu) ";
 const LEN: usize = 256;
 /// Longest string a string-out pointer can name.
-pub(super) const MAX_STRING: u32 = 4096;
+pub const MAX_STRING: u32 = 4096;
 
 /// The `extensions_sha256` of a machine that carries the log ports.
 #[must_use]
@@ -98,7 +98,7 @@ pub fn gba_log_ports_extensions() -> [u8; 32] {
 
 /// Guest-visible and pending-line state.
 #[derive(Clone, Copy, Pod)]
-pub(super) struct LogPortsState {
+pub struct LogPortsState {
     #[id(1)]
     enabled: bool,
     #[id(2)]
@@ -127,7 +127,7 @@ impl Default for LogPortsState {
 }
 
 impl LogPortsState {
-    pub(super) fn valid(self) -> bool {
+    pub fn valid(self) -> bool {
         usize::from(self.len) < LEN
     }
 }
@@ -140,25 +140,25 @@ struct Message {
 
 /// A string-out write. The board reads the string from guest memory.
 #[derive(Clone, Copy)]
-pub(super) struct StringOut {
-    pub(super) address: u32,
-    pub(super) linefeed: bool,
+pub struct StringOut {
+    pub address: u32,
+    pub linefeed: bool,
 }
 
 #[derive(Default)]
-pub(super) struct LogPorts {
-    pub(super) state: LogPortsState,
+pub struct LogPorts {
+    pub state: LogPortsState,
     ready: Vec<Message>,
 }
 
 impl LogPorts {
-    pub(super) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.state = LogPortsState::default();
         self.ready.clear();
     }
 
     /// One readable byte lane, or `None` where the port drives nothing.
-    pub(super) fn read(&self, offset: u16, cycles: u64) -> Option<u8> {
+    pub fn read(&self, offset: u16, cycles: u64) -> Option<u8> {
         match offset {
             ENABLE | 0xf781 if self.state.enabled => {
                 Some(ENABLE_REPLY[usize::from(offset - ENABLE)])
@@ -169,7 +169,7 @@ impl LogPorts {
         }
     }
 
-    pub(super) fn write(&mut self, offset: u16, size: Size, value: u32) -> Option<StringOut> {
+    pub fn write(&mut self, offset: u16, size: Size, value: u32) -> Option<StringOut> {
         match offset {
             STRING_RAW | STRING_PARAM | STRING_LINE if size == Size::Long => {
                 return Some(StringOut {
@@ -219,7 +219,7 @@ impl LogPorts {
     }
 
     /// Append one character of no$gba output.
-    pub(super) fn push(&mut self, byte: u8) {
+    pub fn push(&mut self, byte: u8) {
         match byte {
             0 => {}
             b'\n' => self.flush(),
@@ -244,13 +244,13 @@ impl LogPorts {
     }
 
     /// Hand this edge's messages to the run's sink.
-    pub(super) fn drain(&mut self, edge: u64, out: &mut dyn FrameSink) {
+    pub fn drain(&mut self, edge: u64, out: &mut dyn FrameSink) {
         for message in self.ready.drain(..) {
             out.debug_log(edge, message.level, &message.text);
         }
     }
 
-    pub(super) fn discard(&mut self) {
+    pub fn discard(&mut self) {
         self.ready.clear();
     }
 }
