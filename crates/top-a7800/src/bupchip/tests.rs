@@ -356,6 +356,10 @@ fn loops_calls_and_break_share_one_stack() {
         3, 69, 8, 7, 0, 0, 0, 8, 2, 0, 0, 0, 13, 13, 0x83, 9, // body at 14
     ];
     assert_eq!(length(&call), 6);
+    // A loop end in the called part goes back but leaves the call open, so the
+    // return behind it goes back once more (U-3865).
+    let open = [3, 69, 8, 3, 0, 0, 0, 0x81, 9, 13, 0x82, 7]; // body at 10
+    assert_eq!(length(&open), 4);
     // A return without a call, and inside a loop, does nothing.
     assert_eq!(length(&[9, 3, 69, 6, 2, 9, 0x81, 7, 13]), 2);
     // A loop start on a full stack leaves its count to be read as a command.
