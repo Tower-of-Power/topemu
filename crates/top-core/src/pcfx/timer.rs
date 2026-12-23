@@ -13,7 +13,7 @@ const REQUEST: u16 = 4;
 const DIV: u64 = PCFX_TIMER_DIVIDER as u64 * PcfxTimebase::CLOCK;
 pub(super) const MAX_PERIOD: u64 = 65_536 * DIV;
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub(super) struct Timer {
     #[id(1)]
     control: u16,
@@ -26,6 +26,15 @@ pub(super) struct Timer {
 }
 
 impl Timer {
+    /// Reset zeroes TCR, TMR and the count (board note 21), so the timer is
+    /// stopped with its request clear and DWC reads 0 before the first start.
+    pub const RESET: Self = Self {
+        control: 0,
+        reload: 0,
+        frozen: 0,
+        deadline: None,
+    };
+
     const fn period(self) -> u64 {
         if self.reload == 0 {
             MAX_PERIOD

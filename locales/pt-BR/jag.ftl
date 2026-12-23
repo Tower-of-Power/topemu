@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MPL-2.0
+
+# Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
+option-jag-execution-profile = Perfil de execução
+    .help = Play é mais rápido e indicado para jogar. Exact segue a temporização do hardware passo a passo, é bem mais lento e é necessário para o depurador de temporização e as validações de integridade. A escolha vale ao abrir o jogo.
+# Context: Execution profile choice, also shown in the board's status detail.
+option-jag-execution-profile-exact = Exact
+# Context: Execution profile choice, also shown in the board's status detail.
+option-jag-execution-profile-play = Play
+
+# Context: An integrity claim was attempted while running the Play profile.
+jaguar-claim-play = As validações de integridade exigem o perfil Exact do Jaguar.
+# Context: A savestate needs a different execution profile. The slot is a number.
+jaguar-state-requires-exact = O slot { $slot } exige o perfil Exact do Jaguar. Selecione Exact e abra o jogo novamente.
+# Context: A savestate needs the Play schedule. The slot is a number.
+jaguar-state-requires-play = O slot { $slot } exige o perfil Play do Jaguar. Selecione Play e abra o jogo novamente.
+
+# Context: A timing debugger command was refused in the Play profile.
+jaguar-debugger-requires-exact = No Jaguar, Play agrupa a temporização. Selecione Exact e abra o jogo novamente para usar os controles de temporização.
+
+# Context: A savestate requires the older Play build that created it. The slot is a number.
+jaguar-state-requires-older-play = O slot { $slot } exige a versão anterior que o salvou com o perfil Play do Jaguar.

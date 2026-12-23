@@ -33,6 +33,6 @@ A self-measuring ROM that sweeps `$0A` and records which lines actually fire, ag
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-vdp/src/lib.rs` (`advance_line`).
 
 Spec interim (`crates/top-vdp/src/lib.rs`, horizontal interrupt): reload on every line that is not an active picture line and is not the `0x1FF` prefetch line. That is a stated choice among the three predicates, not a measurement.

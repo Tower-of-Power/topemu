@@ -11,7 +11,7 @@ const EVERYWORD: u8 = 32;
 
 /// Receive data and, in slave mode, the external clock and word select.
 /// Publish pin changes before Jerry samples the corresponding board tick.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct SerialInput {
     #[id(1)]
     pub clock: bool,
@@ -19,6 +19,22 @@ pub struct SerialInput {
     pub word_select: bool,
     #[id(3)]
     pub data: bool,
+}
+
+impl SerialInput {
+    /// All pins low, held until the board publishes a sample. The levels of an
+    /// unconnected port are provisional (U-3700).
+    pub const RESET: Self = Self {
+        clock: false,
+        word_select: false,
+        data: false,
+    };
+}
+
+impl Default for SerialInput {
+    fn default() -> Self {
+        Self::RESET
+    }
 }
 
 /// Consecutive half-edges inside a single 16-bit I²S word. Half-edge zero
@@ -122,7 +138,7 @@ impl Default for Serial {
             next: None,
             clock: false,
             word_select: false,
-            input: SerialInput::default(),
+            input: SerialInput::RESET,
             bits: 0,
             phase: ReceivePhase::Waiting,
             tx: [0; 2],

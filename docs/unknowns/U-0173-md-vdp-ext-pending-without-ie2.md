@@ -34,6 +34,6 @@ Self-measuring ROM. With IE2 clear and the 68000 mask at 7, pulse TH low on port
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-vdp/src/lib.rs` (`hl_falling`).
 
 Spec interim: owned by the VDP spec. ../../crates/top-io/src/lib.rs routes the falling edge to the VDP and defers the pending rule.
