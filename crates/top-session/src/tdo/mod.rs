@@ -52,8 +52,12 @@ mod presentation;
 mod state;
 #[cfg(test)]
 mod tests;
+mod writers;
 
-pub use debug::{ARM60, ARM60_BUS, DRAM, DSPP, DSPP_DATA, DSPP_PROGRAM, ROM_WINDOW, VRAM};
+pub use debug::{
+    ARM60, ARM60_BUS, AUDIO_DMA, CEL, DRAM, DSPP, DSPP_DATA, DSPP_PROGRAM, PLAYER_BUS_DMA,
+    ROM_WINDOW, VRAM, XBUS_DMA,
+};
 pub use input::{TdoInput, TdoMovieEntry};
 pub use movie::TdoMovie;
 pub use nvram::{TdoLaunchError, TdoNvramProfiles, TdoNvramStatus, tdo_nvram_filename};
@@ -464,12 +468,13 @@ impl TdoSession {
         }
     }
 
-    fn open_capture(&mut self) {
+    /// Start a field. `log` keeps what the host writes for the last writer.
+    fn open_capture(&mut self, log: bool) {
         if !self.capture_open {
             let field = self.system.tdo_field();
             if field.start_cut().is_none() {
-                self.apply_field_cheats();
-                self.apply_freezes();
+                self.apply_field_cheats(log);
+                self.apply_freezes(log);
             }
             self.capture
                 .reset(field, self.system.tdo_audio().output_index);
@@ -499,7 +504,7 @@ impl TdoSession {
         }
         if target != self.cut() {
             self.debug.moved();
-            self.open_capture();
+            self.open_capture(false);
             self.advance(target, !self.private, false)?;
         }
         Ok(())
@@ -581,6 +586,10 @@ impl TdoSession {
     fn advance_debugged(&mut self, stop: Time, record: bool) -> Result<Vec<Stop>, StateError> {
         let mut issues = Vec::new();
         let mut touches = Vec::new();
+        let mut writes = Vec::new();
+        if let Some(writers) = &mut self.debug.writers {
+            writers.cover(self.system.cut());
+        }
         let ram = self
             .debug
             .cdl
@@ -599,6 +608,7 @@ impl TdoSession {
             Taps {
                 instructions: self.debug.trace.is_some().then_some(&mut issues),
                 touches: self.debug.cdl.is_some().then_some(&mut touches),
+                ram_writes: self.debug.writers.is_some().then_some(&mut writes),
                 faults: self.faults.as_deref_mut().filter(|_| record),
                 swi,
             },
@@ -609,6 +619,11 @@ impl TdoSession {
             _ => return Err(StateError::Invalid),
         };
         self.capture.prefix = Some(video.prefix());
+        if let Some(writers) = &mut self.debug.writers {
+            for write in &writes {
+                writers.record(write);
+            }
+        }
         if let Some(log) = self.debug.cdl.as_mut() {
             let ram = ram.filter(|ram| *ram == DebugState::ram_map(&self.system));
             cdl::record(log, &touches, ram);
@@ -629,7 +644,7 @@ impl TdoSession {
         record: bool,
         debug: bool,
     ) -> Result<Vec<Stop>, StateError> {
-        self.open_capture();
+        self.open_capture(debug);
         let field = self.capture.field;
         let stops = self.advance(field.target, record, debug)?;
         if self.cut() != field.target {
@@ -841,6 +856,7 @@ impl CoreSession for TdoSession {
             && self.admit_debug().is_ok();
         if !debug {
             self.debug.state.forget_cut();
+            self.debug.interrupt_writers();
         }
         let Ok(stops) = self.finish_field(show, confirmed, debug) else {
             return self.stopped(target, Vec::new());

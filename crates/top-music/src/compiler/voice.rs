@@ -56,6 +56,26 @@ pub(super) fn hz_q16(pitch: i32) -> u64 {
     (pitch_ratio(pitch) * 440 * 65_536) / (RATIO[9] << 4)
 }
 
+/// The pitch in 1/256 semitones whose frequency is nearest to `hz`, which
+/// carries 16 fractional bits. The search runs from eight octaves below C0
+/// (0.06 Hz) to C14 (268 kHz), the widest span `hz_q16` holds in 64 bits.
+pub(super) fn nearest_pitch(hz: u64) -> i32 {
+    let (mut low, mut high) = (-8 * 12 * SEMITONE, 14 * 12 * SEMITONE);
+    while high - low > 1 {
+        let middle = low + (high - low) / 2;
+        if hz_q16(middle) <= hz {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    if hz.abs_diff(hz_q16(low)) <= hz_q16(high).abs_diff(hz) {
+        low
+    } else {
+        high
+    }
+}
+
 fn fm_pitch(pitch: i32, mclk: u64) -> u16 {
     let frequency = hz_q16(pitch);
     let block = u16::try_from((pitch / (12 * SEMITONE)).min(7)).expect("nonnegative pitch");

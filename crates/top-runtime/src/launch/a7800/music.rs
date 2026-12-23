@@ -14,7 +14,8 @@ use top_core::{
         media::{Cdf, appended},
     },
     cartridge::a7800::{
-        BoardChoice, Expansion, Mapper, MediaRole, ResolveError, resolve_with_music,
+        BoardChoice, BoardConfig, Expansion, Mapper, MediaRole, Ram, RamDecode, ResolveError,
+        Window, resolve_with_music,
     },
 };
 
@@ -48,6 +49,27 @@ pub fn cartridge_music(
     rom.map_or(Ok(None), companion)
 }
 
+/// The Souper board of a raw image that nothing else identifies, when a CDF
+/// next to it names it. The CDF does not give the other facts of a board, so
+/// they keep their defaults.
+#[must_use]
+pub fn cdf_board(image: &[u8], rom: &Path) -> Option<BoardConfig> {
+    let unidentified = matches!(
+        resolve_with_music(image, BoardChoice::Auto, None, true),
+        Err(ResolveError::Ambiguous { .. } | ResolveError::MissingEvidence)
+    );
+    let board = BoardConfig {
+        mapper: Mapper::Souper,
+        window: Window::Ram(Ram {
+            capacity: 32_768,
+            decode: RamDecode::SouperPaged,
+            battery: false,
+        }),
+        ..BoardConfig::default()
+    };
+    (unidentified && board.validate(image.len()).is_ok() && !lists(rom).is_empty()).then_some(board)
+}
+
 /// The appended block does not name its board. The catalogued cartridges use
 /// SUBLET. Other software is written for the documented SOUPER registers.
 fn block_board(role: MediaRole) -> Board {
@@ -71,12 +93,16 @@ pub const fn needs_music(error: ResolveError) -> bool {
     )
 }
 
-fn companion(rom: &Path) -> Result<Option<Music>, String> {
-    let folder = match rom.parent() {
+fn folder(rom: &Path) -> &Path {
+    match rom.parent() {
         Some(folder) if !folder.as_os_str().is_empty() => folder,
         _ => Path::new("."),
-    };
-    let mut files: Vec<PathBuf> = fs::read_dir(folder)
+    }
+}
+
+/// The CDF files next to `rom` that describe it, in the order of their names.
+fn lists(rom: &Path) -> Vec<(PathBuf, Cdf)> {
+    let mut files: Vec<PathBuf> = fs::read_dir(folder(rom))
         .into_iter()
         .flatten()
         .flatten()
@@ -87,18 +113,23 @@ fn companion(rom: &Path) -> Result<Option<Music>, String> {
         })
         .collect();
     files.sort();
+    files
+        .into_iter()
+        .filter_map(|path| {
+            let bytes = read(&path, MAX_CDF_BYTES).ok()?;
+            let cdf = Cdf::parse(&String::from_utf8_lossy(&bytes))?;
+            describes(&path, &cdf, rom).then_some((path, cdf))
+        })
+        .collect()
+}
+
+fn companion(rom: &Path) -> Result<Option<Music>, String> {
     let mut unusable = None;
-    for path in files {
-        let Some(cdf) = read(&path, MAX_CDF_BYTES)
-            .ok()
-            .and_then(|bytes| Cdf::parse(&String::from_utf8_lossy(&bytes)))
-        else {
-            continue;
-        };
-        if !describes(&path, &cdf, rom) || cdf.music.is_empty() {
+    for (path, cdf) in lists(rom) {
+        if cdf.music.is_empty() {
             continue;
         }
-        match load(folder, &cdf) {
+        match load(folder(rom), &cdf) {
             Ok(music) => return Ok(Some(music)),
             // A later file may still be good. The first error is reported.
             Err(error) => {
@@ -259,6 +290,22 @@ mod tests {
                 .unwrap()
                 .contains("not found")
         );
+    }
+
+    #[test]
+    fn a_cdf_gives_a_raw_image_its_board() {
+        let dir = tempfile::tempdir().unwrap();
+        let rom = dir.path().join("raw.bin");
+        let raw = vec![0; PAYLOAD];
+        assert_eq!(cdf_board(&raw, &rom), None);
+        fs::write(dir.path().join("x.cdf"), "ProSystem\nSUBLET\nT\nraw.bin").unwrap();
+        let board = cdf_board(&raw, &rom).unwrap();
+        assert_eq!(board.mapper, Mapper::Souper);
+        let choice = BoardChoice::Explicit(board);
+        assert!(resolve_with_music(&raw, choice, None, false).is_ok());
+        // The header of an image decides, and so does the size of the board.
+        assert_eq!(cdf_board(&souper(), &rom), None);
+        assert_eq!(cdf_board(&raw[..32 * 1024], &rom), None);
     }
 
     #[test]

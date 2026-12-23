@@ -152,9 +152,14 @@ impl Configuration {
             fitted: None,
             pbc: Some(PbcIdentity {
                 ticks: chips::ticks_per_second(board.pal).to_be_bytes(),
+                // The middle byte bound the pad chosen at launch. The pad is
+                // port state now and changes through a recorded attachment
+                // event, so every converter binds the Master System pad's
+                // former value here: the identity keeps its layout and the
+                // states of machines launched with that pad keep loading.
                 policies: [
                     u8::from(mounted.is_card),
-                    u8::from(mounted.media.pad == top_io::Accessory::Pad3),
+                    0,
                     u8::from(pbc::WARM_RESET_Z80_ONLY),
                 ],
                 patches: mounted.patches.as_flattened().to_vec(),
@@ -479,6 +484,11 @@ impl FileMachine for MdMachine {
                 .as_ref()
                 .and_then(|image| image.0.eeprom_deadline())
                 .is_some_and(|edge| edge < cut.edge)
+            // A deadline of the main cartridge's EEPROM, serial or parallel,
+            // is a change edge of the slot: every one before the cut has
+            // already run, so only a forged image holds one (the edge at the
+            // cut itself is still pending).
+            || s.cart.eeprom_deadline().is_some_and(|edge| edge < cut.edge)
             || s.cart.megasd_deadline().is_some_and(|edge| edge < cut.edge)
             || s.cart.megasd_pcm_at().is_some_and(|edge| edge > cut.edge)
         {

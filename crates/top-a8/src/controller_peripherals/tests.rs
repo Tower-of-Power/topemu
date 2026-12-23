@@ -2,7 +2,10 @@
 
 use crate::controller::ControllerDevice;
 
-use super::{trackball::Trackball, xg1::Xg1};
+use super::{
+    trackball::Trackball,
+    xg1::{SensorClock, Xg1, Xg1Levels, Xg1Sensor},
+};
 
 const STEP: i32 = 1 << 16;
 
@@ -37,52 +40,76 @@ fn trackball_deadlines_reversal_and_restore() {
     }
 }
 
+/// Feed one full line with a single lit hires pixel, or none.
+fn line(sensor: &mut Xg1Sensor, aim: [u8; 2], scanline: u16, lit: Option<usize>) {
+    for x in 0..228_u8 {
+        let luma = [0, 1].map(|half| u8::from(lit == Some(2 * usize::from(x) + half)) * 15);
+        let at = SensorClock {
+            line_start: u64::from(scanline) * 228,
+            scanline,
+            x,
+        };
+        sensor.observe(aim, at, luma, 0);
+    }
+}
+
 #[test]
 fn xg1_sensor_is_independent_and_restores_mid_pulse() {
-    let mut gun = Xg1::default();
-    let mut colors = [0; 376];
+    let aim = [128, 128];
+    let mut gun = Xg1 {
+        levels: Xg1Levels::new(Some(aim), false).unwrap(),
+        sensor: Xg1Sensor::IDLE,
+    };
     let row = 131 * 228;
-    for line in 130..=132 {
-        gun.observe_row(u64::from(line) * 228, line, &colors);
+    for scanline in 130..=132 {
+        line(&mut gun.sensor, aim, scanline, None);
     }
-    assert!(gun.next_deadline().is_none());
+    assert!(gun.sensor.next_deadline().is_none());
     assert_eq!(ControllerDevice::Xg1(gun).direction_levels(), 0xE);
-    gun.set_trigger(true);
+    gun.levels = Xg1Levels::new(Some(aim), true).unwrap();
     assert_eq!(ControllerDevice::Xg1(gun).direction_levels(), 0xF);
     assert!(ControllerDevice::Xg1(gun).trigger_level());
 
-    gun.begin_field();
-    colors[2 * 128 - 68] = 0x0F;
-    gun.observe_row(row, 131, &colors);
-    assert_eq!(gun.next_deadline(), Some(row + 171));
+    gun.sensor.begin_field();
+    line(&mut gun.sensor, aim, 131, Some(2 * 128));
+    assert_eq!(gun.sensor.next_deadline(), Some(row + 171));
     for (clock, high) in [(170, true), (171, false), (180, false)] {
-        gun.advance_to(row + clock);
+        gun.sensor.advance_to(row + clock);
         assert_eq!(ControllerDevice::Xg1(gun).trigger_level(), high);
     }
-    let mut restored = Xg1::from_state(gun.state());
+    let mut restored = gun;
     for (clock, high) in [(204, false), (205, true)] {
         for unit in [&mut gun, &mut restored] {
-            unit.advance_to(row + clock);
+            unit.sensor.advance_to(row + clock);
             assert_eq!(ControllerDevice::Xg1(*unit).trigger_level(), high);
         }
-        assert_eq!(gun.state(), restored.state());
+        assert_eq!(gun, restored);
     }
 
-    gun.observe_row(row + 228, 132, &[0xFF; 376]);
-    assert!(gun.next_deadline().is_none(), "one qualification per field");
+    line(&mut gun.sensor, aim, 132, Some(2 * 128));
+    assert!(
+        gun.sensor.next_deadline().is_none(),
+        "one qualification per field"
+    );
 }
 
 #[test]
 fn xg1_calibrated_coordinate_rolls_into_next_line() {
-    let mut gun = Xg1::default();
-    gun.set_aim(Some([50_199, 0])); // Q16 aim at X=200, Y=128.
-    let mut colors = [0; 376];
-    colors[2 * 200 - 68] = 0x0F;
-    gun.observe_row(131 * 228, 131, &colors);
-    assert_eq!(gun.next_deadline(), Some(132 * 228 + 15));
+    let aim = Xg1Levels::aim_from_axes([50_199, 0]);
+    assert_eq!(aim, [200, 128]);
+    let mut sensor = Xg1Sensor::IDLE;
+    line(&mut sensor, aim, 131, Some(2 * 200));
+    assert_eq!(sensor.next_deadline(), Some(132 * 228 + 15));
+}
 
-    let mut offscreen = Xg1::default();
-    offscreen.set_aim(None);
-    offscreen.observe_row(131 * 228, 131, &colors);
-    assert!(offscreen.next_deadline().is_none());
+#[test]
+fn xg1_aim_covers_the_reference_range_only() {
+    assert_eq!(Xg1Levels::aim_from_axes([i32::MIN / 256; 2]), [34, 8]);
+    assert_eq!(Xg1Levels::aim_from_axes([i32::MAX / 256; 2]), [222, 248]);
+    for aim in [[34, 8], [222, 248]] {
+        assert!(Xg1Levels::new(Some(aim), false).is_some());
+    }
+    for aim in [[33, 128], [223, 128], [128, 7], [128, 249]] {
+        assert!(Xg1Levels::new(Some(aim), false).is_none());
+    }
 }

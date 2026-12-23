@@ -184,7 +184,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.loading
             .as_ref()
             .map(|load| &load.pending)
+            .or_else(|| self.queued.as_ref().map(|queued| &queued.pending))
             .or_else(|| self.starting.as_ref().map(|starting| &starting.pending))
+            .or_else(|| self.starting_two.as_ref().map(|two| &two.pending))
     }
 
     /// Settings or data folders that preparation read changed under a queued
@@ -608,7 +610,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     (self.clock.now().saturating_sub(load.pending.started)).as_secs_f64()
                 ));
                 let opened = self.finish_open(Ok(*staged));
-                if let Some(starting) = &mut self.starting {
+                if let Some(queued) = &mut self.queued {
+                    queued.pending = load.pending;
+                } else if let Some(starting) = &mut self.starting {
                     starting.pending = load.pending;
                 }
                 opened
