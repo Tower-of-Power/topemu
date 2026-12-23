@@ -136,7 +136,7 @@ impl Recorder {
         let at = self.position();
         let turns = at.turns - self.movie.start.turns();
         !matches!(self.movie.manifest, Manifest::Unbound)
-            && turns.is_multiple_of(self.interval.get())
+            && turns % self.interval == 0
             && self
                 .movie
                 .log

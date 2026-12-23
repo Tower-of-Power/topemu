@@ -642,7 +642,7 @@ fn a_lost_or_a_moved_record_is_found_at_the_next_anchor() {
         (|records| drop(records.remove(10))) as fn(&mut Vec<Record>),
         |records| {
             // Two inputs of one port trade places.
-            let other = (11..).find(|&index| same_port(&records[10], &records[index]));
+            let other = (11..records.len()).find(|&index| same_port(&records[10], &records[index]));
             let other = other.unwrap();
             let (first, second) = (event_of(&records[10]), event_of(&records[other]));
             assert_ne!(first, second);
