@@ -33,7 +33,7 @@
 //! The base attenuation, indexed by the top 4 bits of the 9-bit F-number, is
 //! the die schedule
 //!
-//! ```
+//! ```text
 //! 0, 32, 40, 45, 48, 51, 53, 55, 56, 58, 59, 60, 61, 62, 63, 64
 //! ```
 //!
