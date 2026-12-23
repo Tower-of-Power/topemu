@@ -382,7 +382,9 @@ separate from that analog transfer. [DSPP] §4, [CLIO] §5, [ADR-0005] §§4, 6.
 
 ### Opt-in Play execution profile
 
-Status: accepted 2026-12-23, not implemented.
+Status: accepted 2026-12-23. P3 is implemented as schedule version 1. P1 and
+P2 are not implemented: CEL and the DSPP still advance beat by beat and
+instruction by instruction, at the services of P3.
 
 The profile takes its synchronisation granularity from the [reference
 emulator]. Select it at power-on. Exact remains the default and does not
@@ -436,8 +438,8 @@ a DSPP frame at 44.1 kHz is about 567 ticks and an NTSC line is about 1,586.
 - *Bound:* a program that does not sleep stops when it has used the issue
   ticks of one frame. The next restart then follows Exact's overrun rule.
 - *Without restarts:* with `AUDLOCK = 0` and `DSPPRLD = 0` there is no frame.
-  At each turn boundary (P3), issue the instructions Exact would have
-  issued up to that tick.
+  At each service (P3), issue the instructions Exact would have issued up
+  to that tick.
 
 **P3. Devices are serviced on a fixed grid.**
 
@@ -453,15 +455,30 @@ a DSPP frame at 44.1 kHz is about 567 ticks and an NTSC line is about 1,586.
   fell due during the turn, in the six-step order. Every due sample, dot,
   timer slot, sector and DMA beat is still counted, and each keeps its own
   timestamp.
-- *Register accesses are tighter than the reference:* before an ARM60 access
-  outside plain RAM or ROM, bring timers, raster and DSPP up to that tick. A
-  read of `HCNT`, `VCNT` or a timer therefore has the same resolution as
-  under Exact.
+- *Register accesses are tighter than the reference:* an ARM60 access outside
+  RAM and ROM is a service at its own tick. It brings every device up to and
+  including that tick, in the same six-step order, before the access takes
+  effect. DMA that the access makes possible can start at that same tick. The
+  64-tick grid continues unchanged after it. A read of `HCNT`, `VCNT` or a
+  timer therefore has the same resolution as under Exact, and a
+  device-caused `nFIQ` that this service finds reaches ARM60 right after the
+  access.
+- *Bus:* the DMA channels still exclude each other. They do not wait for
+  ARM60, and ARM60 does not wait for them. CEL no longer leaves a bus slot
+  free while `nFIQ` is pending.
+- *Resets:* a soft reset takes effect at its own tick. A watchdog reset found
+  by a service reaches ARM60 at the tick of that service.
 - *Guest-visible difference:* `nFIQ` changes caused by a device reach ARM60 up
-  to 64 ticks late. XBUS and PBUS DMA beats land at the boundary, up to 64
-  ticks late. A frame-buffer write may land on the other side of
-  a line capture when both fall in the same turn. An interrupt acknowledge
-  by ARM60 takes effect at its own tick.
+  to 64 ticks late. Device reads and writes of RAM, DMA beats included, are
+  done at the service, so they can see an ARM60 write made up to 64 ticks
+  after them, and ARM60 can miss theirs for as long. In particular, a
+  frame-buffer write may land on the other side of a line capture when both
+  fall in the same turn. An interrupt acknowledge by ARM60 takes effect at
+  its own tick.
+- *Host changes:* input, a tray move, a memory edit or NVRAM applied at a cut
+  inside a turn changes the state at that tick and services nothing. The
+  devices then catch up from their last service and see the new value up to
+  64 ticks early.
 
 ARM60 instruction and bus-cycle charges are those of Exact without DMA
 contention. Timer rates, the drive's rate, the raster and the DAC grid do
@@ -483,9 +500,17 @@ not change.
   the running machine. **Every 3DO state saved before this profile exists is
   an Exact state, so Play refuses it.** NVRAM files hold guest data and stay
   shared.
-- A public cut rounds up to the next turn boundary. Field edges are turn
-  boundaries, so a field is still delivered exactly at its edge. A state is
-  only taken at a boundary, and splitting a run must not change its result.
+- A run ends at exactly the tick it was asked for, as under Exact. A cut
+  services nothing, and neither does saving. A state may be taken at any cut
+  and records how far each device has been serviced, so
+  `run(a); save; load; run(b)` equals `run(a + b)` bit for bit. The existing
+  layouts already hold that position for every device: the timer, dot and
+  DSPP ticks, the next DAC and 48 kHz sample, the CEL, matrix, PBUS and audio
+  DMA deadlines, the next XBUS beat and the drive's deadlines.
+- After a cut inside a turn, audio is out up to the last service, and video
+  up to the last line end or register access. The rest comes with the next
+  run and keeps its own timestamps. A field edge ends a turn, so a complete
+  field is always delivered at its edge.
 - Tracing, exclusive stops and replay ([ADR-0013]) require Exact at first. When
   one of them is requested on a Play machine, the session refuses it with a
   message that names the Play profile, and does not touch the running machine.
