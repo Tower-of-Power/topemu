@@ -70,6 +70,10 @@ impl ObjectProcessor {
             && (self.engine.pass().is_none() || self.engine.pass() == pass)
     }
 
+    pub fn can_draw_inline(&self, at: u64) -> bool {
+        self.posted_at.is_none() && self.engine.pass().is_some_and(|pass| pass.start == at)
+    }
+
     /// The rank ceiling during a pass gap with RELEASE clear.
     pub fn held_rank(&self) -> Option<u8> {
         self.engine.holds_bus().then_some(6)

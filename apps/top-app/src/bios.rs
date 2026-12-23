@@ -648,7 +648,6 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::Sc3000
         | System::Sg1000
         | System::All
-        | System::Unidentified
         | System::Nes
         | System::PcEngine
         | System::SuperGrafx => false,

@@ -667,6 +667,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         let played = (!launch::jag::game_key(&running.key)).then(|| running.source.clone());
         let tdo = running.is_tdo();
+        if !self.library.settled(&running.source)
+            && let Some(system) = super::settings_ui::listed_system(&running)
+        {
+            self.library_meta.ran_as(&running.source, system);
+        }
         self.game = Some(running);
         if tdo {
             self.update_library_systems();

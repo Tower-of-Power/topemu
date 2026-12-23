@@ -189,7 +189,7 @@ fn pages(settings: Option<&TvSettings<'_>>) -> Vec<Page> {
                 .systems
                 .iter()
                 .copied()
-                .filter(|system| !matches!(system, System::All | System::Unidentified))
+                .filter(|&system| system != System::All)
                 .map(Page::System),
         );
     }

@@ -11,6 +11,7 @@ description = "System compositions and schedulers; the only public core API of T
 workspace = true
 
 [features]
+jag-play-stats = []
 # Payload identification in the cartridge resolvers, for host sessions.
 identify = ["top-cart/identify"]
 pac-test-fixtures = []

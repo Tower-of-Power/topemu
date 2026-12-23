@@ -91,16 +91,28 @@ impl Raster {
         if end > u64::from(MAX) * UNIT {
             return None;
         }
-        let next = av::SourceSpan {
-            start,
-            period,
-            count,
-            first: u32::try_from(self.codes.len()).ok()?,
-        };
         self.ticks = self.ticks.max(end);
-        self.codes.extend_from_slice(codes);
-        self.spans.push(next);
-        line.spans.end += 1;
+        // Keep equal-period, adjacent dots together on each presentation
+        // line. Native span boundaries still reach other sinks unchanged.
+        if line.spans.start != line.spans.end
+            && let Some(previous) = self.spans.last_mut()
+            && previous.period == period
+            && previous.start + u64::from(previous.count) * period == start
+            && let Some(total) = previous.count.checked_add(count)
+        {
+            previous.count = total;
+            self.codes.extend_from_slice(codes);
+        } else {
+            let first = u32::try_from(self.codes.len()).ok()?;
+            self.codes.extend_from_slice(codes);
+            self.spans.push(av::SourceSpan {
+                start,
+                period,
+                count,
+                first,
+            });
+            line.spans.end += 1;
+        }
         Some(())
     }
 }
