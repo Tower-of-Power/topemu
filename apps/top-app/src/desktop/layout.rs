@@ -607,7 +607,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             };
             let per_game = super::settings_ui::per_game_options(
                 &config.game_options,
-                self.shown_console(),
+                self.settings_window
+                    .game()
+                    .and_then(|key| self.consoles.get(key)),
             );
             let system_note = (active_system == System::X32Cd
                 && self
