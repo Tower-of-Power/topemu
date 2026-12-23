@@ -497,6 +497,7 @@ fn setup<S: RuntimeSession + 'static>(
         performance: None,
         diagnostics: None,
         account: FieldAccount::default(),
+        counted: crate::RewindActivity::default(),
         recording: None,
         io: endpoints,
         fixed: session.fixed_vsync_field(),
@@ -559,6 +560,8 @@ struct Driver<'a> {
     performance: Option<crate::performance::Live>,
     diagnostics: Option<Box<Capture>>,
     account: FieldAccount,
+    /// The rewind counts when the present field started.
+    counted: crate::RewindActivity,
     clock: &'a dyn Clock,
     io: Endpoints,
     session: Box<dyn RuntimeSession>,
@@ -1456,6 +1459,7 @@ impl Driver<'_> {
                 self.session.active_lines(),
                 ticket,
             );
+            self.status.pictures = self.io.video.activity();
         }
         if let Some(capture) = &mut self.diagnostics {
             if reset || port_change {
@@ -1898,6 +1902,9 @@ impl Driver<'_> {
     /// Close the account of the previous field and open this one's. Plain
     /// Play, with neither a log nor the performance panel, keeps none.
     fn account_field(&mut self, single: bool) {
+        let rewind = self.status.rewind_activity;
+        let captured = rewind.captured_since(&self.counted);
+        self.counted = rewind;
         if single || (self.diagnostics.is_none() && self.performance.is_none()) {
             self.account.reset();
             return;
@@ -1911,6 +1918,7 @@ impl Driver<'_> {
                 self.clock.now(),
                 self.field,
                 &parts,
+                captured,
                 &self.status,
             )));
         }

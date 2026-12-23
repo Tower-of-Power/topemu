@@ -22,7 +22,8 @@ pub struct RewindActivity {
     /// Retained cuts, and their bytes including pictures.
     pub cuts: usize,
     pub bytes: usize,
-    /// The part of the retained bytes that is pictures.
+    /// The part of the retained bytes that is pictures, as of the newest
+    /// capture. After going back it is too high until a field is captured.
     pub picture_bytes: usize,
     /// Cuts stored as a full image, and those bytes before compression.
     pub full: u64,
@@ -43,6 +44,27 @@ pub struct RewindActivity {
     pub unshrunk: u64,
     /// Compressed captures whose cut was gone by the time they were ready.
     pub stale: u64,
+}
+
+/// What a capture stored in the history.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureKind {
+    Full,
+    Delta,
+}
+
+impl RewindActivity {
+    /// What the one capture since `before` stored, if there was one.
+    pub(crate) const fn captured_since(&self, before: &Self) -> Option<CaptureKind> {
+        if self.full > before.full {
+            Some(CaptureKind::Full)
+        } else if self.deltas > before.deltas {
+            Some(CaptureKind::Delta)
+        } else {
+            None
+        }
+    }
 }
 
 /// `Rewind: 601 cuts, 48.2 MiB (pictures 31.0) | full 14, 1.6 MiB | …`

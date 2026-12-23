@@ -89,10 +89,12 @@ are CPU wall times, **not GPU execution timestamps or physical scanout times**.
   worker's result and dropped old cuts. It is not part of `emulation_ms`. The
   NES, SNES, Game Boy, Neo Geo Pocket, Atari 2600 and Mega LD sessions capture
   inside their field, so most of that cost is in their `machine_ms`.
-  `rewind` and `pictures` hold counts, not times: see `RewindActivity` and
+  `captured` is `full`, `delta` or null: what the field stored in the rewind
+  history. `rewind` and `pictures` hold counts, not times: see `RewindActivity` and
   `PictureActivity` in `top-runtime`. The CLI prints the times of full and
   delta captures apart, and the counts at the last field. Recordings made
-  before this row existed have none.
+  before this row existed have none, and a `top-perf` from before it rejects a
+  recording that has it.
 * `end`: `dropped_rows`, the number of rows rejected by the bounded writer
   channel. A nonzero value means the recording is incomplete. A missing end
   row means it was interrupted or writing failed; the CLI marks this explicitly.

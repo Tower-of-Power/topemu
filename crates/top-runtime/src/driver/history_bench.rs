@@ -8,7 +8,7 @@
 //! cargo test --release -p top-runtime --lib history_bench -- --ignored --nocapture --test-threads 1
 //! ```
 use super::*;
-use crate::{MonotonicClock, RewindActivity, tests::native_running};
+use crate::{CaptureKind, MonotonicClock, RewindActivity, tests::native_running};
 use std::{hint::black_box, time::Instant};
 use top_gfx::OwnedFrame;
 use top_host_api::{FrameRef, PixelFormat, Ratio, Time};
@@ -105,8 +105,13 @@ fn play(case: &Case, seconds: u32, warm: usize, fields: usize) -> Outcome {
     )
     .unwrap();
     let delay = case.delay;
+    // A slow worker does not finish its first job before the second capture,
+    // however long a field takes on this computer.
+    let (gate, held) = mpsc::channel::<()>();
+    let mut gate = (!delay.is_zero()).then_some(gate);
     driver.rewind = Some(
         RewindWorker::start_with(move |capture| {
+            let _ = held.recv();
             thread::sleep(delay);
             capture.compress()
         })
@@ -139,6 +144,9 @@ fn play(case: &Case, seconds: u32, warm: usize, fields: usize) -> Outcome {
     // The account of a field closes when the next one starts.
     for field in 0..=warm + fields {
         driver.run(false);
+        if field == 1 {
+            drop(gate.take());
+        }
         out.digests.push(driver.status.digests.unwrap());
         activities.push(driver.status.rewind_activity);
         out.peak_bytes = out.peak_bytes.max(driver.status.rewind_storage.1);
@@ -159,11 +167,10 @@ fn play(case: &Case, seconds: u32, warm: usize, fields: usize) -> Outcome {
     let accounts: Vec<_> = accounts.try_iter().collect();
     assert_eq!(accounts.len(), warm + fields);
     for (field, parts) in accounts.into_iter().enumerate().skip(warm) {
-        let (before, after) = (activities[field - 1], activities[field]);
-        if after.full > before.full {
-            out.full.push(parts.rewind);
-        } else if after.deltas > before.deltas {
-            out.deltas.push(parts.rewind);
+        match activities[field].captured_since(&activities[field - 1]) {
+            Some(CaptureKind::Full) => out.full.push(parts.rewind),
+            Some(CaptureKind::Delta) => out.deltas.push(parts.rewind),
+            None => {}
         }
         out.parts.push(parts);
     }

@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{PictureActivity, RewindActivity, Status, diagnostics::FieldParts};
+use crate::{CaptureKind, PictureActivity, RewindActivity, Status, diagnostics::FieldParts};
 
 pub const LIMIT: Duration = Duration::from_secs(120);
 
@@ -60,12 +60,20 @@ pub struct Field {
     pub audio_ms: f64,
     pub other_ms: f64,
     pub wait_ms: f64,
+    /// What the field stored in the rewind history, if it was captured.
+    pub captured: Option<CaptureKind>,
     pub rewind: RewindActivity,
     pub pictures: PictureActivity,
 }
 
 impl Field {
-    pub(crate) fn new(now: Duration, field: u64, parts: &FieldParts, status: &Status) -> Self {
+    pub(crate) fn new(
+        now: Duration,
+        field: u64,
+        parts: &FieldParts,
+        captured: Option<CaptureKind>,
+        status: &Status,
+    ) -> Self {
         let ms = |part: Duration| part.as_secs_f64() * 1000.;
         Self {
             host_ns: u64::try_from(now.as_nanos()).unwrap_or(u64::MAX),
@@ -76,6 +84,7 @@ impl Field {
             audio_ms: ms(parts.audio),
             other_ms: ms(parts.other),
             wait_ms: ms(parts.wait),
+            captured,
             rewind: status.rewind_activity,
             pictures: status.pictures,
         }
@@ -405,20 +414,16 @@ fn distributions(
                 .or_default()
                 .push(value);
         }
-    }
-    // The first row has no row before it to tell what its field captured.
-    for (before, field) in fields.iter().zip(fields.iter().skip(1)) {
-        let kind = if field.rewind.full > before.rewind.full {
-            "full"
-        } else if field.rewind.deltas > before.rewind.deltas {
-            "delta"
-        } else {
-            continue;
-        };
-        columns
-            .entry(format!("field.rewind.{kind}.ms"))
-            .or_default()
-            .push(field.rewind_ms);
+        if let Some(captured) = field.captured {
+            let name = match captured {
+                CaptureKind::Full => "field.rewind.full.ms",
+                CaptureKind::Delta => "field.rewind.delta.ms",
+            };
+            columns
+                .entry(name.into())
+                .or_default()
+                .push(field.rewind_ms);
+        }
     }
     for (name, mut values) in columns {
         values.retain(|v| v.is_finite());

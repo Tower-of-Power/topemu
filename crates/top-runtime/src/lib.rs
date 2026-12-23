@@ -71,7 +71,7 @@ pub use observe::{PacketIdentity, SharedObservation};
 pub use pacing::vsync_interval;
 pub use pce_cd::PreparedPceCd;
 pub use pcfx::{PcfxLaunch, PcfxRuntimeSession};
-pub use rewind_worker::RewindActivity;
+pub use rewind_worker::{CaptureKind, RewindActivity};
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
 pub use tdo::{TdoLaunch, TdoRuntimeSession};
 pub use top_core::pce::ld::{NEC_PAC_BIOS_LEN, NEC_PACS, NecPac, NecPacRegion, identify_nec_pac};
@@ -432,6 +432,7 @@ pub struct Status {
     /// Number and bytes of retained cuts, including the keyframe prefix.
     pub rewind_storage: (usize, usize),
     pub rewind_memory_limited: bool,
+    /// Stays at zero on a bench, whose seats share one history.
     pub rewind_activity: RewindActivity,
     pub fast_forward: Option<FastForwardSpeed>,
     pub audio: AudioStatus,

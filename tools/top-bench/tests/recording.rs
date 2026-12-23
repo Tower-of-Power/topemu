@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use top_runtime::performance::recording::{Field, Frame, Recorder, Row, Sample};
+use top_runtime::{CaptureKind, RewindActivity};
 
 #[test]
 fn recording_round_trips_through_linux_cli() {
@@ -127,11 +128,18 @@ fn field_rows_split_the_rewind_captures_by_kind() {
         version: 1,
         metadata: serde_json::json!({}),
     });
-    for (field, full, deltas, rewind_ms) in [(1, 1, 0, 9.), (2, 1, 1, 0.5), (3, 2, 1, 4.)] {
+    // The counts jump at field 9, as after lost rows. Its own kind decides.
+    for (field, full, deltas, rewind_ms, captured) in [
+        (1, 1, 0, 4., Some(CaptureKind::Full)),
+        (2, 1, 1, 0.5, Some(CaptureKind::Delta)),
+        (3, 1, 1, 9., None),
+        (9, 2, 6, 0.5, Some(CaptureKind::Delta)),
+    ] {
         write(Row::Field(Field {
             field,
             rewind_ms,
-            rewind: top_runtime::RewindActivity {
+            captured,
+            rewind: RewindActivity {
                 full,
                 deltas,
                 skipped: 7,
@@ -144,8 +152,14 @@ fn field_rows_split_the_rewind_captures_by_kind() {
     let mut out = Vec::new();
     top_runtime::performance::recording::summarize(recording.as_slice(), &mut out).unwrap();
     let text = String::from_utf8(out).unwrap();
-    assert!(text.contains("field.rewind.delta.ms: p50=0.500"), "{text}");
-    assert!(text.contains("field.rewind.full.ms: p50=4.000"), "{text}");
-    assert!(text.contains("3 core fields\nRewind: 0 cuts"), "{text}");
+    assert!(
+        text.contains("field.rewind.delta.ms: p50=0.500 p95=0.500"),
+        "{text}"
+    );
+    assert!(
+        text.contains("field.rewind.full.ms: p50=4.000 p95=4.000"),
+        "{text}"
+    );
+    assert!(text.contains("4 core fields\nRewind: 0 cuts"), "{text}");
     assert!(text.contains("busy 7,"), "{text}");
 }

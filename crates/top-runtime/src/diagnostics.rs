@@ -309,7 +309,7 @@ impl Capture {
                     .and_then(|m| m.diagnostic_drive()),
             },
         );
-        if rewind.full != 0 {
+        if rewind.cuts != 0 || rewind.full != 0 {
             (self.sink)(stamp, Entry::Rewind(rewind));
         }
         if pictures.posted != 0 {
