@@ -670,6 +670,17 @@ fn cheats_apply_to_guest_ram_and_the_selected_rom_bank_and_replace_atomically() 
 
     let mut control = build(config(VideoStandard::Ntsc), STOCK, 0, Some(0x40), true);
     control.load_bytes(FILE, &saved).unwrap();
+    assert_eq!(
+        peek(&control, 0xa000),
+        0x43,
+        "a state does not carry the ROM patch"
+    );
+    machine.load_bytes(FILE, &saved).unwrap();
+    assert_eq!(
+        peek(&machine, 0xa000),
+        0x5a,
+        "loading a state keeps the active ROM patch"
+    );
     frame(&mut machine);
     frame(&mut control);
     assert_eq!(
@@ -728,6 +739,12 @@ fn active_cheats_refuse_every_claim_and_verify_refuses_cheat_installation() {
             reason: A8RefusalReason::Cheats,
         }))
     );
+    let unclaimed = Err(A8MovieError::Refused(A8Refusal {
+        claim: None,
+        reason: A8RefusalReason::Cheats,
+    }));
+    assert_eq!(machine.begin_movie(), unclaimed);
+    assert_eq!(machine.start_movie(movie.clone(), false), unclaimed);
     assert_eq!(machine.save_bytes(FILE).unwrap(), before);
     assert_eq!(peek(&machine, 0xa000), 0x9b);
     assert_eq!(machine.active_integrity_claim(), None);

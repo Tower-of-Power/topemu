@@ -208,6 +208,9 @@ impl Options {
     /// Invalid launch options, images, state or cheats abort the launch.
     pub fn start(&self, base: &Path) -> Result<A8Session, ToolLaunchError> {
         let boot = self.boot()?;
+        if self.state_in.is_some() && !self.boot_keys.is_empty() {
+            return Err(invalid("boot-keys", "a cold boot without a state"));
+        }
         if self.cartridge.is_none() && self.cart_type.is_some() {
             return Err(invalid("cart-type", "a cartridge with this option"));
         }
@@ -777,6 +780,23 @@ mod tests {
         };
         assert_eq!(start(&released), 1);
         assert_eq!(start(&pressed), 0);
+
+        // A state is not a cold boot, so held keys are refused, not dropped.
+        fs::write(
+            base.join("field.state"),
+            pressed.save_bytes(StateContext::File).unwrap(),
+        )
+        .unwrap();
+        options.state_in = Some("field.state".into());
+        assert!(matches!(
+            options.start(base),
+            Err(ToolLaunchError::InvalidOption {
+                option: "boot-keys",
+                ..
+            })
+        ));
+        options.boot_keys.clear();
+        assert_eq!(start(&options.start(base).unwrap()), 0);
     }
 
     #[test]

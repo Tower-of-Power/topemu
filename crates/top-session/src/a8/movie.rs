@@ -127,6 +127,13 @@ impl A8Session {
         {
             return Err(A8MovieError::Busy);
         }
+        // The movie format does not carry patches, so neither side may use them.
+        if !self.cheats.is_empty() {
+            return Err(A8MovieError::Refused(A8Refusal {
+                claim: None,
+                reason: super::A8RefusalReason::Cheats,
+            }));
+        }
         self.integrity_gate
             .check_entry(self.cut().edge)
             .map_err(|_| A8MovieError::DirtyBoot)

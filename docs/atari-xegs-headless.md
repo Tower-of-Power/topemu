@@ -40,6 +40,7 @@ a run. Keep the same firmware, cartridge, video, boot profile, boot ports,
 seed value and cheats when restoring. Use the printed numeric seed if the
 first run drew a host seed. Offset frame numbers in the input script for the
 second run by the number of frames already completed.
+Boot keys apply to a cold boot only and are refused with a state.
 
 Repeat `--ram-cheat ADDRESS:BYTE` to freeze physical RAM bytes at each field.
 Repeat `--rom-cheat OFFSET:BYTE` to patch physical cartridge bytes. Values
