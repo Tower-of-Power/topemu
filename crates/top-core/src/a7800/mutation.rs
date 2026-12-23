@@ -211,7 +211,7 @@ impl Machine {
         {
             slot.decode = decode;
         }
-        let changed = !changes.is_empty();
-        Ok((changes, changed))
+        let any = !changes.is_empty();
+        Ok((changes, any))
     }
 }

@@ -69,7 +69,7 @@ use top_a7800::{
 use top_bus::{Apply, Class, CycleStatus, Observer, SourceId, av::FrameSink};
 use top_maria::Maria;
 use top_state::{MachineIdentity, MemBlock, MemClass, MemId, StateError, Synced, file::PowerOn};
-use top_time::{A7800Timebase, Time};
+use top_time::Time;
 
 use crate::{
     Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, RunFault, System,
