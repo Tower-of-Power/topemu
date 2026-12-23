@@ -424,6 +424,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             }
                         }
                     }
+                    (
+                        pending,
+                        Err(CommandError::Debug(DebugError::RefusedBecause(
+                            top_session::jag::TIMING_DEBUGGER_REQUIRES_EXACT,
+                        ))),
+                    ) => {
+                        let message = t!("jaguar-debugger-requires-exact");
+                        if self.events.open
+                            && matches!(pending, Some(Pending::Debug(debugger::Command::SetRule(_))))
+                        {
+                            self.events.rule_result = Some(message.clone());
+                        }
+                        self.debugger.command_failed(message);
+                        game.refresh = true;
+                    }
                     (Some(Pending::Debug(action)), result) => {
                         if self.events.open && matches!(action, debugger::Command::SetRule(_)) {
                             self.events.rule_result = match &result {
@@ -447,13 +462,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             }
                             Err(CommandError::Io(error)) if matches!(action, debugger::Command::StartGdb { .. }) => {
                                 self.debugger.command_failed(format!("Could not start the local GDB server: {error}"));
-                                game.refresh = true;
-                                return;
-                            }
-                            Err(CommandError::Debug(DebugError::RefusedBecause(
-                                top_session::jag::TIMING_DEBUGGER_REQUIRES_EXACT,
-                            ))) => {
-                                self.debugger.command_failed(t!("jaguar-debugger-requires-exact"));
                                 game.refresh = true;
                                 return;
                             }
@@ -612,6 +620,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             top_host_api::StateError::IncompatibleOption(top_session::jag::STATE_REQUIRES_PLAY),
                         ))),
                     ) => self.report(t!("jaguar-state-requires-play", slot = slot.get())),
+                    (
+                        Some(Pending::Load(slot)),
+                        Err(CommandError::Load(top_session::GuardError::Load(
+                            top_host_api::StateError::IncompatibleOption(top_session::jag::STATE_REQUIRES_OLDER_PLAY),
+                        ))),
+                    ) => self.report(t!("jaguar-state-requires-older-play", slot = slot.get())),
                     (
                         Some(Pending::Load(slot)),
                         Err(CommandError::Load(top_session::GuardError::Load(

@@ -17,3 +17,6 @@ jaguar-state-requires-play = Speicherplatz { $slot } benötigt das Jaguar-Profil
 
 # Context: A timing debugger command was refused in the Play profile.
 jaguar-debugger-requires-exact = Jaguar bündelt das Timing im Profil Spielen. Wähle Exakt und öffne das Spiel erneut, um die Timing-Werkzeuge zu nutzen.
+
+# Context: A savestate requires the older Play build that created it. The slot is a number.
+jaguar-state-requires-older-play = Speicherplatz { $slot } braucht die frühere Jaguar-Version mit dem Profil Spielen.

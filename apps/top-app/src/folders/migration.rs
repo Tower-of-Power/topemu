@@ -31,9 +31,37 @@ impl GameFiles {
         let states = folders.path(DataFolder::States, config);
         Self {
             save: saves.join(format!("{name}.sav")),
-            slots: std::array::from_fn(|i| states.join(format!("{name}.slot{}.state", i + 1))),
+            slots: Self::numbered_slots(&states, name),
             notice: None,
         }
+    }
+
+    pub(crate) fn numbered_slots(states: &Path, name: &str) -> [PathBuf; 10] {
+        std::array::from_fn(|i| states.join(format!("{name}.slot{}.state", i + 1)))
+    }
+
+    /// A family can supply a stable profile tag to place its checkpoints
+    /// under a distinct directory. The content key survives title changes.
+    pub(crate) fn profile_slots(
+        states: &Path,
+        key: &str,
+        tag: Option<&'static str>,
+    ) -> Option<[PathBuf; 10]> {
+        let tag = tag?;
+        (Path::new(key).file_name()?.to_str()? == key)
+            .then(|| Self::numbered_slots(&states.join(tag), key))
+    }
+
+    pub(crate) fn with_slot_profile(
+        mut self,
+        states: &Path,
+        key: &str,
+        tag: Option<&'static str>,
+    ) -> Self {
+        if let Some(slots) = Self::profile_slots(states, key, tag) {
+            self.slots = slots;
+        }
+        self
     }
 
     fn paths(&self) -> impl Iterator<Item = &PathBuf> {

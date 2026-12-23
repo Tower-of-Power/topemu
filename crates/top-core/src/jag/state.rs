@@ -66,6 +66,8 @@ pub const STATE_SETTINGS: &str = "board, firmware and grid";
 pub const STATE_REQUIRES_EXACT: &str = "Jaguar state requires Exact";
 /// Refusal key for a Jaguar File that requires the Play profile.
 pub const STATE_REQUIRES_PLAY: &str = "Jaguar state requires Play";
+/// Refusal key for a Jaguar File that requires an earlier Play build.
+pub const STATE_REQUIRES_OLDER_PLAY: &str = "Jaguar state requires an earlier Play build";
 
 // The first published Play File epoch used the same fingerprint recipe.
 const FIRST_PLAY_EPOCH: u32 = 19;
@@ -787,13 +789,16 @@ impl System<Jag> {
         if incoming_epoch > play::epoch(file_profile) {
             return Err(Error::Newer);
         }
-        if file_profile != src.options.execution {
+        let older_play =
+            file_profile == ExecutionProfile::Play && incoming_epoch < play::epoch(file_profile);
+        if older_play || file_profile != src.options.execution {
             let fingerprint = params.fingerprint_for(file_profile, incoming_epoch);
             params.with_identity_at(incoming_epoch, |id| {
                 file::validate_identity(bytes, id, fingerprint, &mut tools.directory)
             })?;
             let required = match file_profile {
                 ExecutionProfile::Exact => STATE_REQUIRES_EXACT,
+                ExecutionProfile::Play if older_play => STATE_REQUIRES_OLDER_PLAY,
                 ExecutionProfile::Play => STATE_REQUIRES_PLAY,
             };
             return Err(StateError::IncompatibleOption(required).into());

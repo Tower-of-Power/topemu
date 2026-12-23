@@ -276,7 +276,10 @@ epochs 1000 and above for subsequent releases. Its fingerprint binds
 the epoch, schedule version and turn length. File and positional states
 require the matching profile. A verified File from the other profile
 reports the required profile before applying any state. Play Files
-from epoch 19 require that older Play revision.
+from epoch 19 require the earlier Play build that recorded them. The
+desktop keeps Play numbered slots in a profile-specific directory keyed
+by media. Exact uses its existing slot paths. The profiles share guest
+EEPROM and Memory Track storage.
 
 Timing observation requires Exact. Play refuses breakpoints, access
 watches, instruction stepping, execution profiling and timing capture

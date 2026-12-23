@@ -50,7 +50,7 @@ pub use options::{
     PLAY_CLAIM_REFUSAL, SIDELOAD_CLAIM_REFUSAL, UNQUALIFIED_CLAIM_REFUSAL, option_schema,
 };
 
-pub use top_core::jag::{STATE_REQUIRES_EXACT, STATE_REQUIRES_PLAY};
+pub use top_core::jag::{STATE_REQUIRES_EXACT, STATE_REQUIRES_OLDER_PLAY, STATE_REQUIRES_PLAY};
 
 /// Stable identifier for host diagnostics on identity mismatch.
 pub const STATE_SETTINGS: &str = "Jaguar board, firmware or machine options";

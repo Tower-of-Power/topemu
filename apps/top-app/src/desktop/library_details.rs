@@ -174,6 +174,9 @@ pub(super) fn save_files(
     family: Option<Family>,
     pbc: bool,
 ) -> Option<GameFiles> {
+    if family == Some(Family::Jaguar) || crate::launch::jag::cd_game_key(key) {
+        return crate::launch::jag::library_save_files(folders, config, key);
+    }
     match family {
         Some(
             family @ (Family::MasterSystem

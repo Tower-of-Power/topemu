@@ -17,3 +17,6 @@ jaguar-state-requires-play = Slot { $slot } requires the Play Jaguar profile. Se
 
 # Context: A timing debugger command was refused in the Play profile.
 jaguar-debugger-requires-exact = Jaguar Play uses batched timing. Select Exact and reopen the game to use timing controls.
+
+# Context: A savestate requires the older Play build that created it. The slot is a number.
+jaguar-state-requires-older-play = Slot { $slot } requires the earlier Jaguar Play build that saved it.

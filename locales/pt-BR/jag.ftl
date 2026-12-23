@@ -17,3 +17,6 @@ jaguar-state-requires-play = O slot { $slot } exige o perfil Play do Jaguar. Sel
 
 # Context: A timing debugger command was refused in the Play profile.
 jaguar-debugger-requires-exact = No Jaguar, Play agrupa a temporização. Selecione Exact e abra o jogo novamente para usar os controles de temporização.
+
+# Context: A savestate requires the older Play build that created it. The slot is a number.
+jaguar-state-requires-older-play = O slot { $slot } exige a versão anterior que o salvou com o perfil Play do Jaguar.

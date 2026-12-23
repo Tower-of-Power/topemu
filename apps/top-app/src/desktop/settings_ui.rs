@@ -993,6 +993,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             options.remove(&change.key);
         }
+        if changed_key == top_host_api::JAG_EXECUTION_PROFILE_KEY {
+            self.invalidate_library_details();
+            self.continue_playing = Default::default();
+            self.shell.library.set_recent_saves([]);
+        }
         if scope.is_none()
             && matches!(
                 changed_key.as_str(),

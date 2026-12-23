@@ -17,3 +17,6 @@ jaguar-state-requires-play = La ranura { $slot } requiere el perfil Jugar de Jag
 
 # Context: A timing debugger command was refused in the Play profile.
 jaguar-debugger-requires-exact = Jugar agrupa la temporización de Jaguar. Selecciona Exacto y vuelve a abrir el juego para usar la depuración temporal.
+
+# Context: A savestate requires the older Play build that created it. The slot is a number.
+jaguar-state-requires-older-play = La ranura { $slot } requiere la versión anterior de Jaguar que la guardó con el perfil Jugar.

@@ -195,11 +195,75 @@ fn machine_options(config: &Config, game: &str) -> JagOptions {
             ClockScale::Stock
         },
         idle_loop_skip: option(config, game, "jag_idle_loop_skip") == Some("on"),
-        execution: if option(config, game, EXECUTION_PROFILE_KEY) == Some("play") {
-            ExecutionProfile::Play
-        } else {
-            ExecutionProfile::Exact
-        },
+        execution: execution_profile(config, game),
+    }
+}
+
+fn execution_profile(config: &Config, game: &str) -> ExecutionProfile {
+    if option(config, game, EXECUTION_PROFILE_KEY) == Some("play") {
+        ExecutionProfile::Play
+    } else {
+        ExecutionProfile::Exact
+    }
+}
+
+fn slot_profile(profile: ExecutionProfile) -> Option<&'static str> {
+    (profile == ExecutionProfile::Play).then_some("jag-play")
+}
+
+/// Resolve the same slots for library thumbnails and game launches.
+pub(crate) fn library_save_files(
+    folders: &Folders,
+    config: &Config,
+    key: &str,
+) -> Option<GameFiles> {
+    let files = folders.library_save_files(config, key)?;
+    Some(profiled_files(
+        folders,
+        config,
+        key,
+        execution_profile(config, key),
+        files,
+    ))
+}
+
+pub(crate) fn has_play_slots(folders: &Folders, config: &Config, key: &str) -> bool {
+    GameFiles::profile_slots(
+        &folders.path(DataFolder::States, config),
+        key,
+        slot_profile(execution_profile(config, key)),
+    )
+    .is_some_and(|slots| slots.iter().any(|slot| slot.is_file()))
+}
+
+fn profiled_files(
+    folders: &Folders,
+    config: &Config,
+    key: &str,
+    profile: ExecutionProfile,
+    files: GameFiles,
+) -> GameFiles {
+    files.with_slot_profile(
+        &folders.path(DataFolder::States, config),
+        key,
+        slot_profile(profile),
+    )
+}
+
+fn direct_files(
+    folders: &Folders,
+    config: &Config,
+    key: &str,
+    profile: ExecutionProfile,
+    save: PathBuf,
+) -> GameFiles {
+    let states = folders.path(DataFolder::States, config);
+    let slots = GameFiles::profile_slots(&states, key, slot_profile(profile))
+        .unwrap_or_else(|| GameFiles::numbered_slots(&states, key));
+    GameFiles {
+        save,
+        slots,
+        notice: None,
     }
 }
 
@@ -709,7 +773,7 @@ struct Staging {
     discs: Arc<[CdMedia]>,
 }
 
-fn staged(config: &Config, staging: Staging) -> Staged {
+fn staged(config: &Config, folders: &Folders, staging: Staging) -> Staged {
     let Staging {
         source,
         key,
@@ -729,6 +793,7 @@ fn staged(config: &Config, staging: Staging) -> Staged {
         boot = machine.boot
     );
     let machine_options = machine_options(config, &key);
+    let files = profiled_files(folders, config, &key, machine_options.execution, files);
     let launch = JagLaunch {
         firmware: machine.firmware,
         machine_options,
@@ -801,6 +866,7 @@ pub(super) fn stage_cartridge(
     debug_assert_eq!(resolution.family, top_content::Family::Jaguar);
     Ok(staged(
         config,
+        folders,
         Staging {
             source,
             key,
@@ -845,6 +911,7 @@ pub(super) fn stage_disc(
     let discs = Arc::from([disc.into_parts().0]);
     Ok(staged(
         config,
+        folders,
         Staging {
             source: source.clone(),
             key,
@@ -1044,12 +1111,13 @@ impl Args {
                 "jag-cd-butch2-{region}-memory-track-{memory_track}.srm"
             )),
         ];
-        let states = folders.path(DataFolder::States, config);
-        let files = GameFiles {
-            save: save_paths[0].clone(),
-            slots: std::array::from_fn(|i| states.join(format!("{key}.slot{}.state", i + 1))),
-            notice: None,
-        };
+        let files = direct_files(
+            folders,
+            config,
+            &key,
+            self.machine_options.execution,
+            save_paths[0].clone(),
+        );
         let source = Source::file(
             self.cart
                 .or(self.sideload)
@@ -1385,6 +1453,53 @@ mod tests {
             machine_options(&config, "other").execution,
             ExecutionProfile::Play
         );
+        config
+            .game_options
+            .get_mut("game")
+            .unwrap()
+            .insert(EXECUTION_PROFILE_KEY.into(), "fast".into());
+        assert_eq!(
+            machine_options(&config, "game").execution,
+            ExecutionProfile::Exact
+        );
+    }
+
+    #[test]
+    fn play_slots_preserve_exact_states_and_share_durable_saves() {
+        let scratch = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(scratch.path().to_owned());
+        let mut config = Config::default();
+        let key = "a".repeat(64);
+        let exact = folders.game(&config, &key, Some("Fixture")).unwrap();
+        fs::create_dir_all(exact.slots[0].parent().unwrap()).unwrap();
+        fs::write(&exact.slots[0], b"exact checkpoint").unwrap();
+
+        config
+            .options
+            .insert(EXECUTION_PROFILE_KEY.into(), "play".into());
+        let play = profiled_files(
+            &folders,
+            &config,
+            &key,
+            ExecutionProfile::Play,
+            exact.clone(),
+        );
+        let library = library_save_files(&folders, &config, &key).unwrap();
+        assert_eq!(library.slots, play.slots);
+        assert_eq!(play.save, exact.save);
+        assert_ne!(play.slots, exact.slots);
+        fs::create_dir_all(play.slots[0].parent().unwrap()).unwrap();
+        fs::write(&play.slots[0], b"play checkpoint").unwrap();
+        assert!(has_play_slots(&folders, &config, &key));
+
+        config
+            .options
+            .insert(EXECUTION_PROFILE_KEY.into(), "exact".into());
+        assert_eq!(
+            library_save_files(&folders, &config, &key).unwrap().slots,
+            exact.slots
+        );
+        assert_eq!(fs::read(&exact.slots[0]).unwrap(), b"exact checkpoint");
     }
 
     #[test]

@@ -337,8 +337,8 @@ pub use ports::{Controller, Pad};
 pub use save::{SaveImage, SaveKind};
 pub use sideload::{Executable, ExecutableFormat, MAX_EXECUTABLE_LEN, Sideload, SideloadError};
 pub use state::{
-    AUDIO_CHUNK, DEVICE_CHUNKS, JagFileTools, STATE_REQUIRES_EXACT, STATE_REQUIRES_PLAY,
-    STATE_SETTINGS,
+    AUDIO_CHUNK, DEVICE_CHUNKS, JagFileTools, STATE_REQUIRES_EXACT, STATE_REQUIRES_OLDER_PLAY,
+    STATE_REQUIRES_PLAY, STATE_SETTINGS,
 };
 pub use top_time::{JagStandard, JagTimebase};
 pub use top_tom::colour as present;

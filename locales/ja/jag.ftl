@@ -17,3 +17,6 @@ jaguar-state-requires-play = スロット { $slot } には Jaguar の プレイ 
 
 # Context: A timing debugger command was refused in the Play profile.
 jaguar-debugger-requires-exact = Jaguar のプレイではタイミングをまとめて処理します。タイミング操作を使うには、正確を選んでゲームを開き直してください。
+
+# Context: A savestate requires the older Play build that created it. The slot is a number.
+jaguar-state-requires-older-play = スロット { $slot } を開くには、保存時にプレイを使用した以前のバージョンが必要です。

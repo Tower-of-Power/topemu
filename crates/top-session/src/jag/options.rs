@@ -13,7 +13,7 @@ use crate::IntegrityClaim;
 pub const CD_SPEED_KEY: &str = "jag_cd_speed";
 pub const CLOCK_SCALE_KEY: &str = "jag_clock_scale";
 pub const IDLE_LOOP_KEY: &str = "jag_idle_loop_skip";
-pub const EXECUTION_PROFILE_KEY: &str = "jag_execution_profile";
+pub use top_host_api::JAG_EXECUTION_PROFILE_KEY as EXECUTION_PROFILE_KEY;
 
 pub const CD_SPEED_CLAIM_REFUSAL: &str = "Jaguar CD speed override changes the machine.";
 pub const CLOCK_SCALE_CLAIM_REFUSAL: &str = "Jaguar 5/4 clock scaling changes the machine.";

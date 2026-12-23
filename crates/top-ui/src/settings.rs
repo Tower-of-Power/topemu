@@ -2163,7 +2163,12 @@ impl OpenSettings {
             }
             return;
         }
-        let current = choice(option, custom).or_else(|| global_choice(model, option));
+        let current = if option.key == top_host_api::JAG_EXECUTION_PROFILE_KEY {
+            // Jaguar applies an explicit unsupported value as Exact at launch.
+            choice(option, custom.or(global)).or_else(|| choice(option, Some(&option.default)))
+        } else {
+            choice(option, custom).or_else(|| global_choice(model, option))
+        };
         if let Some(edit) = ui
             .push_id(&option.key, |ui| {
                 self.row(ui, model, option, current, custom, global)
@@ -2991,7 +2996,7 @@ fn is_advanced_option(key: &str) -> bool {
         "md_board"
             | "md_tmss"
             | "32xcd_profile"
-            | "jag_execution_profile"
+            | top_host_api::JAG_EXECUTION_PROFILE_KEY
             | "pbc_host"
             | "pbc_slot"
             | "pbc_pad"
