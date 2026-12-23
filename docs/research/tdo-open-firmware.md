@@ -52,16 +52,17 @@ The first product is case A. The ROM must detect B and C where the boot records 
 | ROM1 and NVRAM | `0x03000000` and `0x03140000` | specified | Board memory map |
 | RAM reserved by DIPIR | Location and lifetime not recorded | unknown | U-3816 |
 | `MCTL`, `SLTIME`, fences | Fields specified, handoff values not | unknown | MADAM register map, U-3817 |
-| CLIO interrupts | Clear after power-on. Stock handoff value not recorded | unknown | CLIO note 17, U-3817 |
-| Timer slack | Firmware calibrates it against video. 336 gives a 16 µs lap | specified. Whether that is the ROM or the kernel is unknown | Board note 9, U-3817 |
+| CLIO interrupts | Clear after power-on. Stock handoff value not recorded | unknown | CLIO note 3, U-3817 |
+| Timer slack | Firmware calibrates it against video. 336 gives a 16 µs lap | specified. CLIO note 7 names Portfolio, so whether the ROM must set it first is unknown | Board note 9, CLIO note 7, U-3817 |
 | `CSTATBITS` | Cause bits are cleared by writing zeros. Whether the kernel reads the cause is not recorded | unknown | Board note 8, U-3817 |
 | Watchdog | Inactive until the first `0xB` write. After that it resets the machine if it is not serviced | specified. Handoff state unknown | CLIO note 17, U-3817 |
-| XBUS | `ARMCTL`=1 after reset. The drive latches a media-access flag at power-on and on bus reset | specified | CLIO note 15, drive note 2 |
+| XBUS | `ARMCTL`=1 after reset. The drive latches a media-access flag at power-on and on bus reset | specified | CLIO notes 13 and 15, drive note 2 |
 | Drive after boot | Speed, mode page, selected device and pending flags not recorded | unknown | U-3817 |
 | Video | A valid VDL must be in VRAM before video DMA is enabled | inferred | The display list processor reads only VRAM and follows whatever address it is given |
 | VDL address and display at handoff | Not recorded. Addresses in U-1078 are later observations | unknown | U-3818 |
-| Audio | DSPP and FIFO state at handoff not recorded | unknown | U-3818 |
-| NVRAM | Stock firmware changes it early in boot. Its format is U-1074 | partly specified | U-1079, U-1074 |
+| Audio output | `AUDOUT`=`0xC0050F0F`, which gives 44,100 Hz. Retail firmware writes it on every reset, and the audio folio normally keeps it | specified | CLIO note 16. The input clock is U-1058 |
+| DSPP program and FIFOs | Not recorded | unknown | U-3818 |
+| NVRAM | A formatted 32 KiB volume. Stock firmware changes the image early in boot | format specified, the bytes it changes are not | [NVRAM specification](../../crates/top-core/src/tdo/pbus.rs) §§6 and 9, U-1079 |
 
 ## What an open ROM must provide
 
@@ -72,7 +73,7 @@ Specified by board notes 1 and 11 and CLIO note 17:
 1. Branch to the permanent ROM address and read the reset cause.
 2. On power-on or watchdog reset, set safe MADAM controls, end the overlay, and prime refresh and VRAM.
 3. Size memory. For FZ-1 USA the result must be `MSYSBits`=`0x29`.
-4. Clear the acknowledged cause bits, set up a display and silence audio.
+4. Clear the acknowledged cause bits, set up a display, and write the retail `AUDOUT` word with the DSPP stopped.
 5. Reset the expansion bus, find the drive and wait until it is ready.
 6. Run the disc path.
 
@@ -111,7 +112,7 @@ The return value, the RAM it may use and the treatment of a different disc are u
 | --- | --- | --- |
 | Kernel, folios, operator, filesystem, shell | Depends on ROM and disc (U-1014) | Taken from the disc in case A. Never copied from a console ROM |
 | CD driver | Portfolio operator | None after handoff. The ROM has a private polled reader for boot |
-| NVRAM filesystem | Not specified | Leave a valid image alone. Format a blank one only when U-1074 gives a complete format |
+| NVRAM filesystem | Portfolio, with formatting by the ROM or its storage manager | Leave a valid volume alone. Format an invalid one with the empty layout in the NVRAM specification §9. Only the retail comment and padding bytes are open (U-1074). TopEmu already formats a new image, so this is a fallback |
 | Kernel signature check (`RSACheck`, OS spec §3.2) | Kernel | Not patched. Where the key comes from is unknown (U-3814) |
 | Kanji font in ROM2 | Second ROM | Not provided. Japanese models are out of the first target |
 | Audio CD player | ROM | Later and optional |
@@ -146,7 +147,7 @@ Rules under option 1:
 - **The disc digest does not change.** ADR-0026 already binds the ROM1 SHA-256, firmware class and authentication policy beside it. "Not authenticated" is a new value of that policy.
 - **States, movies and netplay** do not cross between stock, patched and open firmware.
 - **Hardcore, Ranked and Verify are refused.** The refusal exists for `OpenFirmware` ([options](../../crates/top-session/src/tdo/options.rs)).
-- **Selection is explicit.** Automatic resolution stays stock only, under `AllowOpenFirmware`.
+- **Selection is explicit.** The user opts in through `AllowOpenFirmware`, and automatic resolution stays stock only.
 - **The class is too broad today.** `TdoFirmware::synthetic` labels every test image `OpenFirmware` ([config.rs](../../crates/top-tdo/src/config.rs)). The catalogue row must identify the project ROM by SHA-256. Fixtures need a separate label, so that the class alone never means "the TopEmu ROM".
 
 This follows [firmware/a5200-open](../../firmware/a5200-open/README.md) for an embedded image with its own catalogue row, [firmware/gba-openbios](../../firmware/gba-openbios/README.md) for a stock or open source choice, and [firmware/snes-ipl](../../firmware/snes-ipl) for refused claims.
@@ -173,7 +174,8 @@ Tests use only discs written for this repository. The [drive tests](../../crates
 - **Refusal set:** no disc, audio disc, no label, no kernel record, disc that asks for a ROM module.
 - **Warm DIPIR:** request the soft reset from a known PC with known registers and a RAM checksum, then verify the return. Repeat with the same disc, a changed disc and an open tray.
 - **Memory:** sizing ends at `0x29`, and the overlay ends without losing the triggering store.
-- **NVRAM:** a valid image is unchanged after boot.
+- **NVRAM:** a valid image is unchanged after boot, and an invalid one becomes the empty volume of the specification.
+- **Audio:** `AUDOUT` holds the retail word at handoff on both reset paths.
 - **Identity:** state mismatch, explicit selection and refusal of all three claims.
 
 A synthetic disc proves the loader, not Portfolio. Starting Portfolio needs a disc from the maintainer's private set, named by hash in the test record.
@@ -207,7 +209,7 @@ T1 to T3 cost little and answer the main question. No firmware code should start
 - Kernel entry address, registers, stack and boot arguments (U-3815).
 - Warm DIPIR return value, reserved RAM and changed-disc behaviour (U-3816).
 - MADAM, CLIO, watchdog and drive state at handoff (U-3817).
-- Display and audio state at handoff (U-3818).
+- Display, DSPP and audio FIFO state at handoff (U-3818).
 - PAL and per-model checks, by firmware hash (U-3819).
 
 U-1014 already covers the module inventory of each retail ROM. U-3814 asks the reverse question: what the disc side needs.

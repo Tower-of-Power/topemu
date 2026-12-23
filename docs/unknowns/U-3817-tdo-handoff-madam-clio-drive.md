@@ -22,7 +22,7 @@ A running watchdog that nobody services resets the machine. A missing timer or b
 
 ## What the references say
 
-Board notes 8 to 11 and the CLIO and MADAM specifications give fields and reset values. They do not say who writes each one between reset and the first Portfolio task.
+Board notes 8 to 11 and the CLIO and MADAM specifications give fields and reset values. They do not say who writes most of them between reset and the first Portfolio task. For the timer slack, board note 9 names the firmware and CLIO note 7 names Portfolio.
 
 ## How it could be settled
 

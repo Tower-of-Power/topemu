@@ -22,7 +22,7 @@ If Portfolio reuses VRAM that still holds the active display list, the screen sh
 
 ## What the references say
 
-Board note 11 says that cold boot configures video and audio. Addresses recorded in U-1078 belong to later moments of a boot.
+Board note 11 says that cold boot configures video and audio. Addresses recorded in U-1078 belong to later moments of a boot. The `AUDOUT` word is already specified ([CLIO](../../crates/top-clio/src/lib.rs) note 16) and is not part of this question.
 
 ## How it could be settled
 

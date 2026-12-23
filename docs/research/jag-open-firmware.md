@@ -39,7 +39,7 @@ Each item below is marked:
 | Raster registers | Reference startup `HP`=844, `VP`=523 for NTSC and `HP`=850, `VP`=623 for PAL | specified as reference values | Video note 9 |
 | Other raster registers, `VMODE`, `OLP` | Fields specified, handoff values not | unknown | U-3808 |
 | GPU | Stopped after reset with `G_PC`=`$F03000`. The retail check then uses it, and its final state is not recorded | unknown | System notes 5 and 6, U-3809 |
-| DSP, sound registers, Jerry timers | Stopped after reset. The retail ROM initializes sound and plays a startup sound | final state unknown | System note 6, Jerry note 6, U-3809 |
+| DSP, sound registers, Jerry timers | Stopped after reset. The retail ROM initializes sound and plays a startup sound | final state unknown | System note 6, RISC note 17, Jerry note 6, U-2851, U-3809 |
 | Blitter | Not recorded. Idle is the only safe state to hand over | inferred | No command may write DRAM the cartridge now owns |
 | Region | `$F14002` bit 4: 1 for NTSC, 0 for PAL | specified | Ports register map |
 | Joystick outputs | Disabled by reset through `JOYSTICK` bit 15 | specified for reset, handoff unknown | Jerry note 30, U-3809 |
@@ -103,7 +103,7 @@ The model is the [open Atari 5200 monitor](../../firmware/a5200-open/README.md),
 
 ### A new firmware class is required
 
-`Console::Open` means "any 128 KiB image that is not one of the four stock ROMs" ([firmware.rs](../../crates/top-core/src/jag/firmware.rs)). It also labels the images built by `Firmware::synthetic` for tests. The project ROM needs a separate class with a fixed SHA-256. Otherwise an arbitrary user file could be shown as the TopEmu ROM.
+`Console::Open` means "any 128 KiB image that is not one of the four stock ROMs" ([firmware.rs](../../crates/top-core/src/jag/firmware.rs)). It also labels the images built by `Firmware::synthetic` for tests. The project ROM needs a separate class with a fixed SHA-256. Otherwise an arbitrary user file could be shown as the TopEmu ROM. The checks for `Console::Open` in [sideload.rs](../../crates/top-core/src/jag/sideload.rs) and [options.rs](../../crates/top-core/src/jag/options.rs) need the same review.
 
 The wave ROM remains a separate required file. ADR-0035 blocks power-on without it, so an open boot ROM alone does not remove every user-supplied file from a cartridge launch.
 
