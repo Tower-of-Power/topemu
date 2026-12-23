@@ -489,7 +489,7 @@ impl MemoryPort<'_> {
             *bits |= mask;
             false
         } else {
-            req.kind == CycleKind::Read && *bits & mask != mask
+            req.kind != CycleKind::Fetch && *bits & mask != mask
         }
     }
 
@@ -581,9 +581,7 @@ impl MemoryPort<'_> {
                 } else {
                     clocks
                 };
-                if clocks == 0
-                    || at + u64::from(clocks) >= self.end
-                    || self.reports_ram(false, req)
+                if clocks == 0 || at + u64::from(clocks) >= self.end || self.reports_ram(false, req)
                 {
                     return None;
                 }

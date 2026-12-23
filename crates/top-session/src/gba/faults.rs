@@ -9,7 +9,8 @@
 use alloc::{vec, vec::Vec};
 use top_core::gba::GbaExt;
 use top_host_api::guest::{
-    GbaGuestFact, GbaMemoryWatch, GuestAccess, GuestCpu, GuestDetail, GuestDiagnostic, GuestDiagnosticKind as Kind,
+    GbaGuestFact, GbaMemoryWatch, GuestAccess, GuestCpu, GuestDetail, GuestDiagnostic,
+    GuestDiagnosticKind as Kind,
 };
 
 use super::GbaSession;
@@ -52,7 +53,7 @@ impl Faults {
     }
 
     const fn has(&self, kind: Kind) -> bool {
-        self.reported & 1 << kind as u8 != 0
+        self.reported & (1 << kind as u8) != 0
     }
 
     pub fn invalidate_wram(&mut self) {
