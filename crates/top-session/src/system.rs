@@ -696,7 +696,7 @@ pub(crate) const fn stopped(cut: Time, target: Time) -> StopReason {
     }
 }
 
-use top_core::sms::{FIELD_TICKS, GgPair, GgPairMachine, SmsBoard, SmsOutput};
+use top_core::sms::{FIELD_TICKS, GgPair, GgPairExt, GgPairMachine, SmsBoard, SmsOutput};
 
 pub(crate) struct PairOutput {
     recovery: Slot<GgPairMachine>,

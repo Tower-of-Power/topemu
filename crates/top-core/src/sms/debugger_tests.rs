@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{Sms, SmsBoard, System, tests::hash};
+use super::{Sms, SmsBoard, SmsDebugExt, SmsExt, System, owner::KEY, tests::hash};
 
 #[test]
 fn snapshot_preserves_flags_and_both_latches() {
@@ -10,11 +10,13 @@ fn snapshot_preserves_flags_and_both_latches() {
             core::num::NonZeroU64::MIN,
         )
         .unwrap();
-        let vdp = system.machine.sys.vdp.sega_mut();
-        vdp.flag_collision();
-        vdp.flag_overflow(9);
-        vdp.write_data(0x5a);
-        vdp.write_control(0xa6);
+        system.access(&KEY).drive(|machine| {
+            let vdp = machine.vdp.sega_mut();
+            vdp.flag_collision();
+            vdp.flag_overflow(9);
+            vdp.write_data(0x5a);
+            vdp.write_control(0xa6);
+        });
         let before = hash(&mut system);
         for _ in 0..10 {
             let v = system.sms_debug_vdp();

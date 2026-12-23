@@ -673,7 +673,10 @@ impl crate::SmsSession {
 
 use alloc::string::String;
 use core::num::NonZeroU64;
-use top_core::{System, sms::GgPair};
+use top_core::{
+    System,
+    sms::{GgPair, GgPairExt},
+};
 
 use crate::{GgLinkOptions, GgPairBoard, GgPairSession, GgSeat};
 

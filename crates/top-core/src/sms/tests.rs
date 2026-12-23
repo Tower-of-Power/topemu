@@ -9,9 +9,10 @@ use top_bus::{
 use top_io::buttons;
 
 use super::{
-    CPU, Registers, ShutterEye, Sms, SmsBoard, SmsInput, SmsMachine, SmsPort, SmsPortInput, System,
-    TableKind, Time, Z,
+    CPU, Registers, ShutterEye, Sms, SmsBoard, SmsExt, SmsInput, SmsMachine, SmsPort, SmsPortInput,
+    SmsStateExt, System, TableKind, Time, Z,
     bus::{Target, VDP_IRQ_RESOURCE},
+    owner::KEY,
     video::{DOT_TICKS, DOTS_PER_LINE, LINES_PER_FIELD},
 };
 use crate::{Inspect, Play, Rewind, RunOutcome};
@@ -155,7 +156,7 @@ fn direct_boot_rows_and_exclusive_first_fetch() {
         assert_eq!(m.sms_wram()[0], 0xab);
         assert_eq!(m.sms_wram().len(), 8192);
         assert!(m.sms_wram()[1..].iter().all(|byte| *byte == 0xf0));
-        let machine = &m.machine.sys;
+        let machine = m.machine();
         assert!(machine.bus.host.iter().all(Option::is_none));
         assert_eq!(machine.bus.transaction.phase(), RecordPhase::Idle);
         assert_eq!(machine.bus.irq.level, 0);
@@ -249,7 +250,7 @@ fn direct_boot_rows_and_exclusive_first_fetch() {
         run(&mut m, &mut exec, 1, &mut recovery);
         assert_eq!(m.sms_cpu().regs.r, 0);
         assert_eq!(
-            *m.machine.sys.bus.transaction.req(),
+            *m.machine().bus.transaction.req(),
             top_bus::CycleReq {
                 master: CPU,
                 seq: 0,
@@ -462,7 +463,7 @@ fn vdp_control_phase_toggles_and_resets_on_port_access() {
     ] {
         run(&mut m, &mut Play, end * Z + 1, &mut recovery);
         assert_eq!(
-            m.machine.sys.vdp.sega().unwrap().second_command_byte(),
+            m.machine().vdp.sega().unwrap().second_command_byte(),
             pending,
             "{access}"
         );
@@ -492,11 +493,11 @@ fn vdp_control_pair_survives_counter_reads_and_pin_control_write() {
     ] {
         run(&mut m, &mut Play, end * Z + 1, &mut recovery);
         assert_eq!(
-            m.machine.sys.vdp.sega().unwrap().second_command_byte(),
+            m.machine().vdp.sega().unwrap().second_command_byte(),
             pending
         );
     }
-    assert_eq!(m.machine.sys.vdp.sega().unwrap().registers()[8], 0x75);
+    assert_eq!(m.machine().vdp.sega().unwrap().registers()[8], 0x75);
     assert_eq!(m.sms_wram()[0x100], 0);
     assert_ne!(m.sms_wram()[0x101], 0);
 }
@@ -596,7 +597,7 @@ fn gg_start_is_polled_and_ext_latches_use_exact_decode() {
         ]
     );
     assert_eq!(&m.sms_wram()[0x110..0x113], &[0x30, 0x7c, 0x20]);
-    assert_eq!(m.machine.sys.bus.io.gg.stereo, 0);
+    assert_eq!(m.machine().bus.io.gg.stereo, 0);
     assert_eq!(m.sms_memory_control(), 0xac);
     assert!(exec.obs.accepts().is_empty());
     assert_eq!(m.sms_cpu().sampled_inputs().1, 0);
@@ -641,16 +642,16 @@ fn gg_cram_even_and_odd_ports_commit_across_slot_and_positional_restore() {
     let mut recovery = m.slot();
     // Seven 18-T writes issued the even byte. Give it one full blanked slot.
     run(&mut m, &mut Play, 7 * 18 * Z + 100, &mut recovery);
-    assert_eq!(&m.machine.sys.vdp.sega().unwrap().cram()[2..4], &[0, 0]);
+    assert_eq!(&m.machine().vdp.sega().unwrap().cram()[2..4], &[0, 0]);
     assert_eq!(
-        &m.machine.sys.vdp.sega().unwrap().cram()[8..10],
+        &m.machine().vdp.sega().unwrap().cram()[8..10],
         &[0x12, 0x03]
     );
     let mut slot = m.slot();
     m.save(&mut slot).unwrap();
-    let mut bytes = vec![0; size_bound(&m.machine)];
+    let mut bytes = vec![0; size_bound(m.state())];
     encode(
-        &m.machine,
+        m.state(),
         Form::Positional,
         &mut bytes,
         &mut m.state_scratch(),
@@ -661,7 +662,7 @@ fn gg_cram_even_and_odd_ports_commit_across_slot_and_positional_restore() {
     let verify = |m: &mut System<Sms>| {
         let mut recovery = m.slot();
         run(m, &mut Play, end, &mut recovery);
-        let vdp = m.machine.sys.vdp.sega().unwrap();
+        let vdp = m.machine().vdp.sega().unwrap();
         assert_eq!(&vdp.cram()[2..4], &[0, 0]);
         assert_eq!(&vdp.cram()[8..10], &[0xa3, 0x07]);
         assert_eq!(vdp.vram()[0x10], 0x56);
@@ -675,7 +676,10 @@ fn gg_cram_even_and_odd_ports_commit_across_slot_and_positional_restore() {
     let mut fresh =
         System::sms_direct_boot(GG, rom.into_boxed_slice(), 2.try_into().unwrap()).unwrap();
     let mut scratch = fresh.state_scratch();
-    decode(&mut fresh.machine, Form::Positional, &bytes, &mut scratch).unwrap();
+    fresh
+        .access(&KEY)
+        .replace_state(|machine| decode(machine, Form::Positional, &bytes, &mut scratch))
+        .unwrap();
     assert_eq!(verify(&mut fresh), expected);
 }
 
@@ -722,11 +726,11 @@ fn pause_same_sample_and_one_tick_later_hold_release_and_rearm() {
         ] {
             run(&mut split, &mut actual, at, &mut split_slot);
             if at == sample {
-                assert_eq!(split.machine.sys.bus.io.pause.edge_id, 0);
+                assert_eq!(split.machine().bus.io.pause.edge_id, 0);
             }
             if at == sample + 1 {
                 let expected_id = u64::from(press == sample);
-                assert_eq!(split.machine.sys.bus.io.pause.edge_id, expected_id);
+                assert_eq!(split.machine().bus.io.pause.edge_id, expected_id);
                 assert_eq!(split.sms_cpu().sampled_inputs().0[2].edge_id, expected_id);
             }
         }
@@ -788,7 +792,7 @@ fn irq_sample_is_strict_and_acknowledge_leaves_status_pending() {
     let mut slot = m.slot();
     let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
     run(&mut m, &mut trace, assert_at, &mut slot);
-    assert_eq!(m.machine.sys.vdp.sega().unwrap().peek_status(), 0x1f);
+    assert_eq!(m.machine().vdp.sega().unwrap().peek_status(), 0x1f);
     assert!(irq_edges(&trace.obs).is_empty());
 
     run(&mut m, &mut trace, assert_at + 1, &mut slot);
@@ -806,13 +810,13 @@ fn irq_sample_is_strict_and_acknowledge_leaves_status_pending() {
             ..
         }]
     ));
-    assert_eq!(m.machine.sys.vdp.sega().unwrap().peek_status(), 0x9f);
-    assert_eq!(m.machine.sys.bus.irq.level, 1);
+    assert_eq!(m.machine().vdp.sega().unwrap().peek_status(), 0x9f);
+    assert_eq!(m.machine().bus.irq.level, 1);
 
     run(&mut m, &mut trace, accepted + 50 * Z, &mut slot);
     assert_eq!(m.sms_wram()[0x100], 0x9f);
-    assert_eq!(m.machine.sys.vdp.sega().unwrap().peek_status(), 0x1f);
-    assert_eq!(m.machine.sys.bus.irq.level, 0);
+    assert_eq!(m.machine().vdp.sega().unwrap().peek_status(), 0x1f);
+    assert_eq!(m.machine().bus.irq.level, 0);
 }
 
 // The pre-GG VDP used SMS v5 / SVDP v2 and behaviour epoch 5.
@@ -907,20 +911,22 @@ fn sms_raster_line_and_frame_irq_edges_replay_at_exclusive_cuts() {
             cleared,
         ] {
             run(&mut split, &mut actual, at, &mut recovery);
-            assert_eq!(split.machine.sys.bus.irq.level, u8::from(at > assert_at));
+            assert_eq!(split.machine().bus.irq.level, u8::from(at > assert_at));
             if at == assert_at + 1 {
                 assert_eq!(
-                    split.machine.sys.vdp.sega().unwrap().peek_status(),
+                    split.machine().vdp.sega().unwrap().peek_status(),
                     status_at_assertion
                 );
                 split.save(&mut saved_assertion).unwrap();
                 assertion_mark = actual.obs.mark();
                 if board.is_gg() {
-                    let vdp = split.machine.sys.vdp.sega_mut();
-                    // With frame IRQ disabled at the cut, the line request still drives INT.
-                    vdp.write_control(0x80);
-                    vdp.write_control(0x81);
-                    assert!(vdp.irq_asserted());
+                    split.access(&KEY).drive(|machine| {
+                        let vdp = machine.vdp.sega_mut();
+                        // With frame IRQ disabled at the cut, the line request still drives INT.
+                        vdp.write_control(0x80);
+                        vdp.write_control(0x81);
+                        assert!(vdp.irq_asserted());
+                    });
                     split.load(&mut saved_assertion).unwrap();
                 }
             }
@@ -928,7 +934,7 @@ fn sms_raster_line_and_frame_irq_edges_replay_at_exclusive_cuts() {
         split.save(&mut saved_clear).unwrap();
         let clear_mark = actual.obs.mark();
         run(&mut split, &mut actual, cleared + 1, &mut recovery);
-        assert_eq!(split.machine.sys.bus.irq.level, 0);
+        assert_eq!(split.machine().bus.irq.level, 0);
         run(&mut split, &mut actual, end, &mut recovery);
         assert_eq!(actual.obs.0, expected.obs.0);
         assert_eq!(hash(&mut split), hash(&mut whole));
@@ -939,7 +945,7 @@ fn sms_raster_line_and_frame_irq_edges_replay_at_exclusive_cuts() {
         ] {
             split.load(saved).unwrap();
             actual.obs.rewind(&mark);
-            assert_eq!(split.machine.sys.bus.irq.level, 1);
+            assert_eq!(split.machine().bus.irq.level, 1);
             run(&mut split, &mut actual, end, &mut recovery);
             assert_eq!(actual.obs.0, expected.obs.0);
             assert_eq!(hash(&mut split), hash(&mut whole));
@@ -975,14 +981,14 @@ fn coincident_status_read_samples_then_clears_and_restores_in_flight() {
         run(&mut split, &mut actual, at, &mut slot);
         if at == grant {
             // The port grant ties the preceding operand read's effect.
-            let record = &split.machine.sys.bus.transaction;
+            let record = &split.machine().bus.transaction;
             assert_eq!(record.req().kind, CycleKind::Read);
             assert_eq!(record.pending_effect(), Some(grant));
             assert!(!actual.obs.0.iter().any(|entry| matches!(entry,
                 Entry::Grant(r) if r.grant == Time::md(grant))));
         }
         if at == grant + 1 {
-            let record = &split.machine.sys.bus.transaction;
+            let record = &split.machine().bus.transaction;
             assert_eq!(record.req().kind, CycleKind::IoRead);
             assert_eq!(record.phase(), RecordPhase::Granted);
             assert_eq!(record.timing().grant, grant);
@@ -990,13 +996,13 @@ fn coincident_status_read_samples_then_clears_and_restores_in_flight() {
     }
     split.save(&mut save).unwrap();
     let trace_cut = actual.obs.mark();
-    assert_eq!(split.machine.sys.vdp.sega().unwrap().peek_status(), 0x1f);
+    assert_eq!(split.machine().vdp.sega().unwrap().peek_status(), 0x1f);
     assert!(actual.obs.cycles(CycleKind::IoRead).next().is_none());
 
     run(&mut split, &mut actual, effect + 1, &mut slot);
-    assert_eq!(split.machine.sys.vdp.sega().unwrap().peek_status(), 0x1f);
-    assert_eq!(split.machine.sys.bus.irq.level, 0);
-    assert_eq!(split.machine.sys.bus.irq.edge_id, 0); // No transient asserted INT.
+    assert_eq!(split.machine().vdp.sega().unwrap().peek_status(), 0x1f);
+    assert_eq!(split.machine().bus.irq.level, 0);
+    assert_eq!(split.machine().bus.irq.edge_id, 0); // No transient asserted INT.
     let apply_at_effect: Vec<_> = actual
         .obs
         .0
@@ -1074,16 +1080,16 @@ fn vdp_buffered_reads_resume_across_command_and_transfer_cuts() {
         let mut recovery = split.slot();
         let mut slot = split.slot();
         run(&mut split, &mut Play, cut, &mut recovery);
-        let vdp = split.machine.sys.vdp.sega().unwrap();
+        let vdp = split.machine().vdp.sega().unwrap();
         assert_eq!(vdp.second_command_byte(), cut == prefix + 18 * Z + 1);
         let expected_vram = if cut > service { 0x46 } else { 0 };
         assert_eq!(vdp.vram()[0x3fff], expected_vram);
         assert_eq!(vdp.cram()[3], 0x27);
         split.save(&mut slot).unwrap();
 
-        let mut bytes = vec![0; size_bound(&split.machine)];
+        let mut bytes = vec![0; size_bound(split.state())];
         encode(
-            &split.machine,
+            split.state(),
             Form::Positional,
             &mut bytes,
             &mut split.state_scratch(),
@@ -1092,7 +1098,10 @@ fn vdp_buffered_reads_resume_across_command_and_transfer_cuts() {
         let mut fresh =
             System::sms_direct_boot(SMS, rom.as_slice().into(), 2.try_into().unwrap()).unwrap();
         let mut scratch = fresh.state_scratch();
-        decode(&mut fresh.machine, Form::Positional, &bytes, &mut scratch).unwrap();
+        fresh
+            .access(&KEY)
+            .replace_state(|machine| decode(machine, Form::Positional, &bytes, &mut scratch))
+            .unwrap();
         let mut fresh_slot = fresh.slot();
         run(&mut fresh, &mut Play, end, &mut fresh_slot);
         assert_eq!(hash(&mut fresh), end_hash);
@@ -1101,7 +1110,7 @@ fn vdp_buffered_reads_resume_across_command_and_transfer_cuts() {
         assert_eq!(hash(&mut split), end_hash);
         split.load(&mut slot).unwrap();
         assert_eq!(
-            split.machine.sys.vdp.sega().unwrap().vram()[0x3fff],
+            split.machine().vdp.sega().unwrap().vram()[0x3fff],
             expected_vram
         );
         run(&mut split, &mut Play, end, &mut recovery);
@@ -1279,10 +1288,12 @@ fn sms_legacy_cell_resumes_from_file_and_positional_at_a_mid_cell_cut() {
         .unwrap();
     let suffix = |machine: &mut System<Sms>| {
         let mut pixels = Vec::new();
-        let vdp = machine.machine.sys.vdp.sega_mut();
-        for _ in 2..8 {
-            vdp.advance_dot_with_video(|sample| pixels.push(sample.signal));
-        }
+        machine.access(&KEY).drive(|machine| {
+            let vdp = machine.vdp.sega_mut();
+            for _ in 2..8 {
+                vdp.advance_dot_with_video(|sample| pixels.push(sample.signal));
+            }
+        });
         pixels
     };
     let expected = suffix(&mut source);

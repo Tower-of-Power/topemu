@@ -13,7 +13,7 @@ use top_vdp::ti::{self, PortAccess};
 use top_z80::{Z80, Z80Inputs};
 
 use super::{BoardVideo, BusState, CPU, ScIo, SmsBios, SmsBoard, TIMEBASE};
-use crate::{ArbiterId, Exec, Execution, exec::Boundary};
+use crate::{ArbiterId, Exec, Execution};
 pub(crate) use top_sms::decode::store_and_strobe;
 pub(super) use top_sms::decode::{
     LINK_NMI, LINK_RESOURCE, Target, VDP_IRQ_RESOURCE, linked_strobe, read_media, sc_psg_write,
@@ -246,7 +246,7 @@ impl<'a, 'e, X: Exec, const MASTER: u8> SmsBus<'a, 'e, X, MASTER> {
                     status,
                 },
             );
-            if self.exec.exec.stopping() {
+            if self.exec.stopping() {
                 self.exec.probe(&ProbeEvent::After {
                     master: MASTER,
                     addr: req.addr,
@@ -552,33 +552,27 @@ impl<X: Exec, const MASTER: u8> Bus for SmsBus<'_, '_, X, MASTER> {
     }
 
     fn interrupt_at(&mut self, accepted: Option<u64>) {
-        self.exec.irq_at[usize::from(MASTER)] = accepted.map(Time::md);
+        self.exec.set_interrupt_acceptance(MASTER, accepted);
     }
 
     fn committed(&mut self, at: u64) {
-        self.exec.last_commit[usize::from(MASTER)] = at;
+        self.exec.note_commit(MASTER, at);
     }
 
     fn boundary_horizon(&self) -> u64 {
-        self.exec.target
+        self.exec.target()
     }
 
     fn retain_boundary(&mut self, master: u8, at: u64, handler_pc: Option<u32>) {
         debug_assert_eq!(master, CPU);
-        let index = usize::from(MASTER) * 2 + usize::from(handler_pc.is_some());
-        self.exec.boundaries[index] = Some(Boundary::with_time(
-            MASTER,
-            Time::md(at),
-            handler_pc,
-            self.exec.irq_at[usize::from(MASTER)],
-        ));
+        self.exec.announce_boundary(MASTER, at, handler_pc);
     }
 
     fn probe(&mut self, event: &ProbeEvent) {
         if !Self::OBSERVED {
             return;
         }
-        if !self.exec.exec.stopping()
+        if !self.exec.stopping()
             || !matches!(
                 event,
                 ProbeEvent::After { .. } | ProbeEvent::AfterWithStatus { .. }
@@ -597,11 +591,11 @@ impl<X: Exec, const MASTER: u8> Bus for SmsBus<'_, '_, X, MASTER> {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        Sms, System, TABLE,
+        Sms, SmsExt, SmsStateExt, System, TABLE,
+        owner::KEY,
         tests::{Entry, Trace, hash, read_mem, run, write_mem},
     };
     use super::*;
-    use crate::md::MdPass;
     use crate::{Inspect, Play, Rewind, TableKind};
     use alloc::{vec, vec::Vec};
     use top_cart::sms::{Board, SegaWiring, SramSize};
@@ -620,18 +614,19 @@ mod tests {
 
     fn test_bus(system: &mut System<Sms>, verify: impl FnOnce(&mut SmsBus<'_, '_, Play>)) {
         let board = system.sms_board();
-        let m = &mut system.machine.sys;
         let mut play = Play;
-        let mut exec = Execution::new(&mut play, 1, &TABLE);
-        verify(&mut SmsBus::new(
-            (board, m.bios.as_ref()),
-            &mut m.cartridge,
-            &mut m.wram,
-            &mut m.bus,
-            &mut m.vdp,
-            &mut exec,
-            0,
-        ));
+        let mut exec = Execution::new_reference(&mut play, Time::md(1), &TABLE);
+        system.access(&KEY).drive(|m| {
+            verify(&mut SmsBus::new(
+                (board, m.bios.as_ref()),
+                &mut m.cartridge,
+                &mut m.wram,
+                &mut m.bus,
+                &mut m.vdp,
+                &mut exec,
+                0,
+            ));
+        });
     }
 
     fn sample(bus: &mut SmsBus<'_, '_, Play>, addr: u16) -> u8 {

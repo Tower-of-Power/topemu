@@ -6,7 +6,7 @@ use top_core::{
     Apply, CycleKind, Event, Flow, Inspect, Observer, ProbeEvent, Rewind, RunOutcome, System,
     TableKind, Time,
     av::{AudioSink, PcmBatch},
-    sms::{Sms, SmsBoard},
+    sms::{Sms, SmsBoard, SmsExt},
 };
 use top_sound_rig::{
     EventLog, TimedWrite,

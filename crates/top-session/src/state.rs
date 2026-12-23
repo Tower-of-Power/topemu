@@ -857,7 +857,7 @@ pub fn guarded_load(
     Ok(())
 }
 
-use top_core::sms::{Sms, SmsFileTools, SmsMachine};
+use top_core::sms::{Sms, SmsExt, SmsFileTools, SmsMachine, SmsStateExt};
 
 pub(crate) struct SmsStates {
     scratch: Scratch<SmsMachine>,
@@ -959,7 +959,7 @@ impl crate::SmsSession {
     }
 
     #[must_use]
-    pub const fn positional_len(&self) -> usize {
+    pub fn positional_len(&self) -> usize {
         self.system.sms_positional_len()
     }
 
@@ -1062,7 +1062,7 @@ impl crate::SmsSession {
     }
 }
 
-use top_core::sms::{GgPair, GgPairFileTools, GgPairMachine};
+use top_core::sms::{GgPair, GgPairExt, GgPairFileTools, GgPairMachine, GgPairStateExt};
 
 pub(crate) struct PairStates {
     pub(crate) scratch: Scratch<GgPairMachine>,

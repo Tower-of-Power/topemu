@@ -4,7 +4,10 @@ use std::collections::VecDeque;
 use top_core::{
     av::SourceId,
     cartridge::sms::{Board, BoardChoice, Mapper, Selection, System as CartSystem},
-    sms::{SOURCE_WIDTH, ScContact, Sms, SmsBoard, SmsFileTools, SmsInput, VideoAperture},
+    sms::{
+        SOURCE_WIDTH, ScContact, Sms, SmsBoard, SmsExt, SmsFileTools, SmsInput, SmsStateExt,
+        VideoAperture,
+    },
 };
 use top_session::{SessionSystem, SmsStaging};
 

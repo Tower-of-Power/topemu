@@ -2,18 +2,20 @@
 //! Two native Game Gear boards on a common exclusive-cut scheduler.
 
 use super::{
-    BatterySave, BlockPaths, Get, HostChange, InputKind, MemBlock, Pod, Put, Sms, SmsBios,
-    SmsBoard, SmsInput, SmsMachine, SmsOutput, SmsScalars, StateError, Stateful, Time,
-    VideoAperture,
+    BatterySave, BlockPaths, Get, GgPairExt, GgPairStateExt, HostChange, InputKind, MemBlock, Pod,
+    Put, Sms, SmsBios, SmsBoard, SmsInput, SmsMachine, SmsOutput, SmsScalars, StateError, Stateful,
+    Time, VideoAperture,
     bus::{self, LinkPort},
     cart, enhanced_psg,
     file::GgPairFileTools,
-    pod_struct, z80_continuation_digest,
+    owner::{KEY, Key},
+    pod_struct,
 };
 use crate::{
-    Composition, Exec, Execution, Play, Resource, ResourceTable, RunOutcome, Slot, SubmitError,
-    System, TableKind,
+    Composition, Exec, Execution, MachineOwner, Play, Resource, ResourceTable, RunOutcome, Slot,
+    SubmitError, System, TableKind,
     av::{AudioSink, FrameSink},
+    cpu_identity::z80_continuations,
 };
 use alloc::boxed::Box;
 use core::num::NonZeroU64;
@@ -359,6 +361,10 @@ impl Composition for GgPair {
     }
 }
 
+impl MachineOwner for GgPair {
+    type Key = Key;
+}
+
 impl GgPairMachine {
     fn advance<X: Exec, const REVERSE: bool>(
         &mut self,
@@ -367,7 +373,7 @@ impl GgPairMachine {
     ) -> Result<(), (Time, &'static str)> {
         let m = self;
         let [a, b] = &mut m.boards;
-        if from < exec.target && core::mem::take(&mut m.reset_pending) {
+        if from < exec.target() && core::mem::take(&mut m.reset_pending) {
             a.apply_boot_preset(from);
             b.apply_boot_preset(from);
             m.cable = Cable::new(m.config.1);
@@ -375,7 +381,7 @@ impl GgPairMachine {
         let (mut next_a, mut next_b) = (a.next_deadline(), b.next_deadline());
         loop {
             let at = next_a.at.min(next_b.at).min(m.cable.deadline());
-            if at >= exec.target {
+            if at >= exec.target() {
                 exec.check_frontier(at);
                 break;
             }
@@ -443,12 +449,12 @@ impl GgPairMachine {
             }
             // A probe can lower the exclusive cut during either seat's
             // phase. The entire cable tick then belongs to replay.
-            if at >= exec.target {
+            if at >= exec.target() {
                 exec.verify_cut(at);
             }
         }
-        a.finish_cut(from, exec.target);
-        b.finish_cut(from, exec.target);
+        a.finish_cut(from, exec.target());
+        b.finish_cut(from, exec.target());
         Ok(())
     }
 }
@@ -515,19 +521,16 @@ fn trace_delivery<X: Exec>(exec: &mut Execution<'_, X>, seat: u8, at: u64, new: 
     );
 }
 
-impl System<GgPair> {
-    /// Core contract for File, Positional and Slot recovery.
-    pub const PRESERVES_STATE_ON_LOAD_FAILURE: bool = true;
-
+impl GgPair {
     /// Boot both native GG seats with a cable attached at the common origin.
     ///
     /// # Errors
     /// Refuses incompatible firmware, battery SRAM, or machine layout.
-    pub fn gg_pair_boot(
+    pub fn boot(
         boards: [GgPairBoard<'_>; 2],
         options: GgLinkOptions,
         instance: NonZeroU64,
-    ) -> Result<Self, StateError> {
+    ) -> Result<System<Self>, StateError> {
         let machine = GgPairMachine::power_on_with_link(boards, options).map_err(|(_, e)| e)?;
         let content_hash = machine.manifest().content_hash();
         let mut fingerprint = [0; 16];
@@ -539,32 +542,38 @@ impl System<GgPair> {
                 fingerprint,
                 behaviour_epoch: BEHAVIOUR_EPOCH,
                 tables: TABLE.fingerprint(),
-                continuations: &[z80_continuation_digest(); 2],
+                continuations: &[z80_continuations(); 2],
                 host_event_capacity: 2 * super::HOST_CAPACITY + 1,
             },
         )
-        .map(Self::new)
+        .map(System::from_synced)
+    }
+}
+
+impl GgPairExt for System<GgPair> {
+    fn gg_pair_boot(
+        boards: [GgPairBoard<'_>; 2],
+        options: GgLinkOptions,
+        instance: NonZeroU64,
+    ) -> Result<Self, StateError> {
+        GgPair::boot(boards, options, instance)
     }
 
-    #[must_use]
-    pub fn gg_pair_session_identity(&self) -> GgPairSessionIdentity {
+    fn gg_pair_session_identity(&self) -> GgPairSessionIdentity {
         GgPairSessionIdentity {
-            manifest: self.machine.sys.manifest(),
-            fingerprint: self.machine.identity_fingerprint(),
-            behaviour_epoch: self.machine.behaviour_epoch(),
-            schema: self.machine.schema_digest(),
+            manifest: self.machine().manifest(),
+            fingerprint: self.state().identity_fingerprint(),
+            behaviour_epoch: self.state().behaviour_epoch(),
+            schema: self.state().schema_digest(),
         }
     }
 
-    #[must_use]
-    pub fn gg_pair_content_hash(&self) -> [u8; 32] {
-        self.machine.sys.manifest().content_hash()
+    fn gg_pair_content_hash(&self) -> [u8; 32] {
+        self.machine().manifest().content_hash()
     }
 
-    /// Inspect connected $01–$05 or pad aliases without consuming RX data.
-    #[must_use]
-    pub fn gg_peek_link_port(&self, seat: GgSeat, port: u8) -> Option<u8> {
-        let pair = &self.machine.sys;
+    fn gg_peek_link_port(&self, seat: GgSeat, port: u8) -> Option<u8> {
+        let pair = self.machine();
         let i = seat as usize;
         let endpoint = &pair.cable.endpoints[i];
         let delivered = pair.cable.levels()[i];
@@ -579,58 +588,43 @@ impl System<GgPair> {
         }
     }
 
-    /// Native LCD aperture of one board at the current cut.
-    #[must_use]
-    pub fn gg_lcd_aperture(&self, seat: GgSeat) -> Option<VideoAperture> {
-        self.machine.sys.boards[seat as usize]
+    fn gg_lcd_aperture(&self, seat: GgSeat) -> Option<VideoAperture> {
+        self.machine().boards[seat as usize]
             .vdp
             .sega()
             .and_then(super::Vdp::lcd_aperture)
     }
 
-    /// The first PCM index at or after the cut, in seat order.
-    #[must_use]
-    pub fn gg_audio_positions(&self) -> [u64; 2] {
-        self.machine
-            .sys
+    fn gg_audio_positions(&self) -> [u64; 2] {
+        self.machine()
             .boards
             .each_ref()
             .map(|board| board.audio.mixer.index())
     }
 
-    /// Read-only view of one seat's internal work RAM.
-    #[must_use]
-    pub fn gg_wram(&self, seat: GgSeat) -> &[u8] {
-        self.machine.sys.boards[seat as usize].wram.bytes()
+    fn gg_wram(&self, seat: GgSeat) -> &[u8] {
+        self.machine().boards[seat as usize].wram.bytes()
     }
 
-    /// Read-only view of one seat's cartridge RAM (battery-backed or volatile).
-    #[must_use]
-    pub fn gg_cart_ram(&self, seat: GgSeat) -> &[u8] {
-        self.machine.sys.boards[seat as usize]
+    fn gg_cart_ram(&self, seat: GgSeat) -> &[u8] {
+        self.machine().boards[seat as usize]
             .cartridge
             .sram()
             .map_or(&[], MemBlock::bytes)
     }
 
-    /// The cartridge's normal battery identity and the live bytes for this seat.
-    #[must_use]
-    pub fn gg_battery_save(&self, seat: GgSeat) -> Option<BatterySave<'_>> {
-        self.machine.sys.boards[seat as usize]
+    fn gg_battery_save(&self, seat: GgSeat) -> Option<BatterySave<'_>> {
+        self.machine().boards[seat as usize]
             .cartridge
             .battery_save()
     }
 
-    /// Install a resolved battery image before the first run.
-    ///
-    /// # Errors
-    /// Refuses a non-boot cut, missing save RAM, or a size mismatch.
-    pub fn gg_import_initial_save(&mut self, seat: GgSeat, bytes: &[u8]) -> Result<(), StateError> {
-        self.machine.canonical()?;
+    fn gg_import_initial_save(&mut self, seat: GgSeat, bytes: &[u8]) -> Result<(), StateError> {
+        self.state().canonical()?;
         if self.cut() != Time::md(0) {
             return Err(StateError::InvalidScalar);
         }
-        let block = self.machine.sys.boards[seat as usize]
+        let block = self.machine().boards[seat as usize]
             .cartridge
             .sram()
             .ok_or(StateError::Layout)?;
@@ -639,16 +633,14 @@ impl System<GgPair> {
         }
         let id = block.id();
         for (page, data) in bytes.chunks(top_state::PAGE).enumerate() {
-            self.machine
+            self.access(&KEY)
                 .import_page(id, page, data)
                 .map_err(|_| StateError::Layout)?;
         }
         Ok(())
     }
 
-    /// Run one common interval and lend the retained video and PCM of
-    /// each board to its own capture sinks in A, B order.
-    pub fn run_gg_pair_with_output<V: FrameSink, A: AudioSink>(
+    fn run_gg_pair_with_output<V: FrameSink, A: AudioSink>(
         &mut self,
         target: Time,
         recovery: &mut Slot<GgPairMachine>,
@@ -659,59 +651,51 @@ impl System<GgPair> {
         let start = self.cut().edge;
         let origin = self.gg_field_origin();
         let first = self.gg_audio_positions();
-        for (board, output) in self.machine.sys.boards.iter_mut().zip(&mut *workspace) {
-            board.video_output = Some(core::mem::take(&mut output.samples));
-            board.audio.output = Some(core::mem::take(&mut output.pcm));
-        }
+        self.access(&KEY).with_auxiliary(|machine| {
+            for (board, output) in machine.boards.iter_mut().zip(&mut *workspace) {
+                board.video_output = Some(core::mem::take(&mut output.samples));
+                board.audio.output = Some(core::mem::take(&mut output.pcm));
+            }
+        });
         let outcome = self.run_until(&mut Play, target, recovery);
         let end = self.cut().edge;
         let positions = self.gg_audio_positions();
         for (i, ((output, video), audio)) in workspace.iter_mut().zip(video).zip(audio).enumerate()
         {
-            let board = &mut self.machine.sys.boards[i];
-            output.samples = board.video_output.take().unwrap_or_default();
-            output.pcm = board.audio.output.take().unwrap_or_default();
+            self.access(&KEY).with_auxiliary(|machine| {
+                let board = &mut machine.boards[i];
+                output.samples = board.video_output.take().unwrap_or_default();
+                output.pcm = board.audio.output.take().unwrap_or_default();
+            });
             output.finish_video(video, (start, end, origin), u32::from(super::DOT_PERIOD));
             publish_sms_pcm(&mut output.pcm, audio, first[i], positions[i]);
         }
         outcome
     }
 
-    /// Settings for the linked pair's behaviour identity and diagnostics.
-    #[must_use]
-    pub const fn gg_link_options(&self) -> GgLinkOptions {
-        self.machine.sys.config.1
+    fn gg_link_options(&self) -> GgLinkOptions {
+        self.machine().config.1
     }
 
-    /// Whether this seat used the given link hypothesis since its last reset.
-    #[must_use]
-    pub fn gg_link_hack_used(&self, seat: GgSeat, hack: HackId) -> bool {
-        self.machine.sys.cable.endpoints[seat as usize].hack_used(hack)
+    fn gg_link_hack_used(&self, seat: GgSeat, hack: HackId) -> bool {
+        self.machine().cable.endpoints[seat as usize].hack_used(hack)
     }
 
-    /// Common origin for field cuts, including a reset accepted at this cut.
-    #[must_use]
-    pub fn gg_field_origin(&self) -> u64 {
-        if self.machine.sys.reset_pending {
+    fn gg_field_origin(&self) -> u64 {
+        if self.machine().reset_pending {
             self.cut().edge
         } else {
-            self.machine.sys.boards[0].bus.reset_at
+            self.machine().boards[0].bus.reset_at
         }
     }
 
-    /// Free slots in this seat's independent host input queue.
-    #[must_use]
-    pub fn sms_input_slots_remaining(&self, seat: GgSeat) -> usize {
-        self.machine.sys.boards[seat as usize]
+    fn sms_input_slots_remaining(&self, seat: GgSeat) -> usize {
+        self.machine().boards[seat as usize]
             .bus
             .input_slots_remaining()
     }
 
-    /// Admit a local pad or Start change at an MD reference tick.
-    ///
-    /// # Errors
-    /// Rejects non-pad controls, invalid or past ticks and a full seat queue.
-    pub fn gg_submit_input(
+    fn gg_submit_input(
         &mut self,
         seat: GgSeat,
         at: Time,
@@ -724,19 +708,17 @@ impl System<GgPair> {
             return Err(SubmitError::Invalid);
         }
         let cut = self.cut();
-        self.machine.sys.boards[seat as usize].bus.submit(
-            BOARD,
-            at,
-            cut,
-            HostChange::new(at.edge, input),
-        )
+        self.access(&KEY).drive(|machine| {
+            machine.boards[seat as usize].bus.submit(
+                BOARD,
+                at,
+                cut,
+                HostChange::new(at.edge, input),
+            )
+        })
     }
 
-    /// Admit a shared reset at the current cut, ahead of the seat changes due there.
-    ///
-    /// # Errors
-    /// Rejects a time other than the common cut or a second pending reset.
-    pub fn gg_submit_reset(&mut self, at: Time) -> Result<(), SubmitError> {
+    fn gg_submit_reset(&mut self, at: Time) -> Result<(), SubmitError> {
         let cut = self.cut();
         if at.domain != DomainId::Md || at.edge == u64::MAX || at.edge > cut.edge {
             return Err(SubmitError::Invalid);
@@ -744,24 +726,26 @@ impl System<GgPair> {
         if at.edge < cut.edge {
             return Err(SubmitError::Past);
         }
-        if self.machine.sys.reset_pending {
-            return Err(SubmitError::Full);
-        }
-        self.machine.sys.reset_pending = true;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+        self.access(&KEY).edit_with(
+            |_| SubmitError::Invalid,
+            |machine| {
+                if machine.reset_pending {
+                    return Err(SubmitError::Full);
+                }
+                machine.reset_pending = true;
+                Ok(((), true))
+            },
+        )
     }
 }
 
-impl System<GgPair> {
-    /// # Errors
-    /// Refuses unrepresentable state buffer sizes or invalid CPU continuations.
-    pub fn gg_pair_file_tools(&self) -> Result<GgPairFileTools, Error> {
+impl GgPairStateExt for System<GgPair> {
+    fn gg_pair_file_tools(&self) -> Result<GgPairFileTools, Error> {
         let mut scratch = self.state_scratch();
-        let (bound, chunks) =
-            self.machine.sys.manifest().with_file_identity(|id| {
-                file::buffer_requirements(&self.machine, id, &mut scratch)
-            })?;
+        let (bound, chunks) = self
+            .machine()
+            .manifest()
+            .with_file_identity(|id| file::buffer_requirements(self.state(), id, &mut scratch))?;
         Ok(GgPairFileTools {
             scratch,
             directory: Directory::try_new(chunks.max(32))?,
@@ -769,9 +753,7 @@ impl System<GgPair> {
         })
     }
 
-    /// # Errors
-    /// Refuses provisional cuts and short output buffers.
-    pub fn gg_pair_save_file(
+    fn gg_pair_save_file(
         &self,
         out: &mut [u8],
         tools: &mut GgPairFileTools,
@@ -779,24 +761,18 @@ impl System<GgPair> {
         self.gg_pair_save_file_with_session(out, tools, &[])
     }
 
-    /// Encode the pair and host metadata in one File image.
-    ///
-    /// # Errors
-    /// Refuses provisional cuts and short output buffers.
-    pub fn gg_pair_save_file_with_session(
+    fn gg_pair_save_file_with_session(
         &self,
         out: &mut [u8],
         tools: &mut GgPairFileTools,
         chunks: &[file::SessionChunk<'_>],
     ) -> Result<usize, Error> {
-        self.machine.sys.manifest().with_file_identity(|id| {
-            file::encode_with_session(&self.machine, id, out, &mut tools.scratch, chunks)
+        self.machine().manifest().with_file_identity(|id| {
+            file::encode_with_session(self.state(), id, out, &mut tools.scratch, chunks)
         })
     }
 
-    /// # Errors
-    /// Refuses incompatible or invalid Files before committing either seat.
-    pub fn gg_pair_load_file(
+    fn gg_pair_load_file(
         &mut self,
         input: &[u8],
         tools: &mut GgPairFileTools,
@@ -804,42 +780,33 @@ impl System<GgPair> {
         if file::image_epoch(input)? != BEHAVIOUR_EPOCH {
             return Err(Error::Identity("Game Gear pair behaviour epoch"));
         }
-        let report = self.machine.sys.manifest().with_file_identity(|id| {
-            file::decode(
-                &mut self.machine,
-                id,
-                input,
-                &mut tools.scratch,
-                &mut tools.directory,
-                MediaPolicy::Require,
-            )
-        })?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(report)
+        self.machine().manifest().with_file_identity(|id| {
+            self.access(&KEY).replace_state(|machine| {
+                file::decode(
+                    machine,
+                    id,
+                    input,
+                    &mut tools.scratch,
+                    &mut tools.directory,
+                    MediaPolicy::Require,
+                )
+            })
+        })
     }
 
-    #[must_use]
-    pub const fn gg_pair_positional_len(&self) -> usize {
-        top_state::size_bound(&self.machine)
+    fn gg_pair_positional_len(&self) -> usize {
+        top_state::size_bound(self.state())
     }
 
-    /// Save a Positional recovery image, including for Netplay.
-    ///
-    /// # Errors
-    /// Refuses provisional cuts and short output buffers.
-    pub fn gg_pair_encode(
+    fn gg_pair_encode(
         &self,
         out: &mut [u8],
         scratch: &mut Scratch<GgPairMachine>,
     ) -> Result<(), StateError> {
-        top_state::encode(&self.machine, Form::Positional, out, scratch)
+        top_state::encode(self.state(), Form::Positional, out, scratch)
     }
 
-    /// Restore a Positional recovery image, including for Netplay.
-    ///
-    /// # Errors
-    /// Refuses incompatible or invalid images before committing either seat.
-    pub fn gg_pair_decode(
+    fn gg_pair_decode(
         &mut self,
         input: &[u8],
         scratch: &mut Scratch<GgPairMachine>,
@@ -847,15 +814,15 @@ impl System<GgPair> {
         if input.len() != self.gg_pair_positional_len() {
             return Err(StateError::Layout);
         }
-        top_state::decode_checked(
-            &mut self.machine,
-            Form::Positional,
-            input,
-            scratch,
-            GgPairMachine::validate_image,
-        )?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+        self.access(&KEY).replace_state(|machine| {
+            top_state::decode_checked(
+                machine,
+                Form::Positional,
+                input,
+                scratch,
+                GgPairMachine::validate_image,
+            )
+        })
     }
 }
 

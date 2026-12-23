@@ -10,7 +10,7 @@ use std::{
 use top_core::{
     System,
     cartridge::sms::{Board, SegaWiring, SramSize},
-    sms::{FIELD_TICKS, GgPair, SmsBoard},
+    sms::{FIELD_TICKS, GgPair, GgPairExt, SmsBoard, SmsExt},
 };
 use top_host_api::{
     AudioSink, CoreSession, Diagnostic, Effect, EffectSink, EventError, ExecutionPhase,

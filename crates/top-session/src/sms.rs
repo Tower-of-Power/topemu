@@ -4,8 +4,8 @@ use core::num::{NonZeroU16, NonZeroU64};
 use top_core::{
     Play, Slot, System, av,
     sms::{
-        DOT_PERIOD, LINE_TICKS, SOURCE_WIDTH, ScContact, ShutterEye, Sms, SmsInput, SmsMachine,
-        SmsOutput, SmsPort, SmsPortInput, VideoAperture,
+        DOT_PERIOD, LINE_TICKS, SOURCE_WIDTH, ScContact, ShutterEye, Sms, SmsDebugExt, SmsExt,
+        SmsInput, SmsMachine, SmsOutput, SmsPort, SmsPortInput, SmsStateExt, VideoAperture,
     },
 };
 use top_host_api::{
@@ -260,7 +260,7 @@ impl SmsSession {
 
     /// Resolved machine configuration for movie or netplay compatibility.
     #[must_use]
-    pub const fn session_identity(&self) -> top_core::sms::SmsSessionIdentity {
+    pub fn session_identity(&self) -> top_core::sms::SmsSessionIdentity {
         self.system.sms_session_identity()
     }
 
@@ -392,7 +392,7 @@ impl SmsSession {
     }
 
     #[must_use]
-    pub const fn shutter_eye(&self) -> Option<ShutterEye> {
+    pub fn shutter_eye(&self) -> Option<ShutterEye> {
         self.system.sms_shutter_eye()
     }
 
@@ -428,13 +428,13 @@ impl SmsSession {
     }
 
     #[must_use]
-    pub const fn board(&self) -> crate::SmsBoard {
+    pub fn board(&self) -> crate::SmsBoard {
         self.system.sms_board()
     }
 
     #[must_use]
     #[allow(clippy::missing_panics_doc)] // The board rates are nonzero constants.
-    pub const fn ticks_per_second(&self) -> NonZeroU64 {
+    pub fn ticks_per_second(&self) -> NonZeroU64 {
         NonZeroU64::new(self.board().ticks_per_second()).unwrap()
     }
 
