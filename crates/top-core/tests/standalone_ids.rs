@@ -1748,7 +1748,7 @@ fn atari_5200_file_layout() {
 
 #[test]
 fn pce_core1_identity() {
-    use top_core::pce::{Pce, PceProfile};
+    use top_core::pce::{Pce, PceProfile, prelude::*};
 
     let sys = System::new_pce_core1(PceProfile::default(), &[0; 8192], INSTANCE).unwrap();
     assert_eq!(Pce::REFERENCE_DOMAIN, top_time::DomainId::Pce);
@@ -1784,7 +1784,7 @@ fn pce_core1_identity() {
 
 #[test]
 fn pce_single_video_identity() {
-    use top_core::pce::PceProfile;
+    use top_core::pce::{PceProfile, prelude::*};
 
     let sys = System::new_pce(PceProfile::default(), &[0; 8192], INSTANCE).unwrap();
     assert_eq!(
@@ -1812,7 +1812,7 @@ fn pce_single_video_identity() {
 
 #[test]
 fn pce_supergrafx_identity() {
-    use top_core::pce::PceProfile;
+    use top_core::pce::{PceProfile, prelude::*};
 
     let rom = [0; 8192];
     let mut base = System::new_pce(PceProfile::default(), &rom, INSTANCE).unwrap();
@@ -1841,6 +1841,7 @@ fn pce_cd2_identity() {
     use top_core::pce::{
         PceProfile,
         cd::{CdBoard, CdBoot, CdUnit, FirmwareRole},
+        prelude::*,
     };
 
     use top_state::file;
@@ -1930,6 +1931,7 @@ fn pce_arcade_identity() {
     use top_core::pce::{
         PceProfile,
         cd::{CdBoard, CdBoot, CdUnit, FirmwareRole},
+        prelude::*,
     };
     use top_state::file;
 
@@ -2103,7 +2105,7 @@ fn gba_sound_identity() {
 
 #[test]
 fn pce_save_accessory_layouts() {
-    use top_core::pce::{PceAccessories, PceMapper, PceProfile};
+    use top_core::pce::{PceAccessories, PceMapper, PceProfile, prelude::*};
     use top_state::file;
 
     let profile = PceProfile {
@@ -2206,6 +2208,7 @@ fn pce_laseractive_rejects_unidentified_firmware() {
     use top_core::pce::{
         PceAccessories, PceError,
         ld::{LdBoot, LdBootMedia, NEC_PAC_BIOS_LEN},
+        prelude::*,
     };
 
     for (firmware, expected) in [
