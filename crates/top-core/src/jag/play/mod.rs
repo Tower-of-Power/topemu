@@ -334,6 +334,14 @@ pub(super) fn risc_edge(
                 }
             }
         } else if cpu.running() {
+            #[cfg(feature = "jag-play-stats")]
+            if let Some(stats) = &mut board.play_counters {
+                let count = match variant {
+                    Variant::Dsp => &mut stats.cpu.dsp_edge,
+                    Variant::Gpu => &mut stats.cpu.gpu_edge,
+                };
+                *count = count.saturating_add(1);
+            }
             cpu.align_play_clock(clock);
             let was = cpu.now();
             core::mem::swap(cpu, spare);

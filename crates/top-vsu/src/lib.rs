@@ -2,9 +2,10 @@
 //! Nintendo VSU (Virtual Sound Unit, marked `VUE-VSU`), the Virtual Boy
 //! sound chip.
 //!
-//! **Skeleton.** This file holds the register map, the state layout and the
-//! register writes. The sample generator is not written: its divider chains
-//! were recorded from memory during research and must be re-read first
+//! **Skeleton.** This file holds the register map, the state layout, the
+//! register writes, the wave position advance and the mixing arithmetic.
+//! Interval, envelope, sweep, modulation and noise stepping are not
+//! written: their sections were not read verbatim during research
 //! (U-4131, ticket VB-VSU1). Nothing here has been compiled or run.
 //!
 //! # Used in
@@ -17,8 +18,10 @@
 //! 1 to 4 play one of five 32-step wave tables. Channel 5 does the same and
 //! adds a frequency sweep or a modulation driven by a 32-entry table.
 //! Channel 6 is noise from a shift register with eight selectable feedback
-//! taps. The chip clock is 5 MHz, the processor's 20 MHz divided by four.
-//! The output is sampled every 120 chip clocks, 125,000/3 Hz \[1].
+//! taps. The base clock is 5 MHz, the processor's 20 MHz divided by four
+//! (`doc-verified` for the 5 MHz). The documentation gives the output
+//! rate as 41,700 Hz \[1]; this file takes it as one sample every 120
+//! base clocks, 125,000/3 Hz, which rounds to that figure (`doc-recalled`).
 //!
 //! Evidence labels: `doc-verified` means the item was read in \[1] during the
 //! research session of 2026-12-23; `doc-recalled` means it was written from
@@ -47,13 +50,13 @@
 //!
 //! # Behaviour and quirks
 //!
-//! 1. **Wave table writes are gated.** A wave table accepts a write only
+//! 1. **Table writes are gated.** A wave table accepts a write only
 //!    while every channel is disabled; otherwise the write is dropped
-//!    (`doc-verified` \[1]). The modulation table is assumed to follow the
-//!    same gate (`doc-recalled`).
+//!    (`doc-verified` \[1]). The modulation table accepts a write only
+//!    while channel 5 is disabled (from a summary of \[1], not verbatim).
 //! 2. **Frequency.** A wave channel advances one step every `2048 − F`
-//!    chip clocks; the noise channel shifts every `2048 − F` periods of
-//!    500 kHz, ten chip clocks (`doc-recalled`).
+//!    periods of 5 MHz; the noise channel shifts every `2048 − F` periods
+//!    of 500 kHz, ten base clocks (`doc-verified`).
 //! 3. **Interval.** With auto stop set, a channel disables itself after
 //!    `interval + 1` units of about 3.84 ms (`doc-verified` for the unit).
 //! 4. **Envelope.** The level moves by one every `step + 1` units of about
@@ -61,23 +64,38 @@
 //!    (`doc-recalled`).
 //! 5. **Sweep and modulation** on channel 5 run on a unit of about 0.96 ms
 //!    or 7.68 ms selected by `S5SWP` bit 7 (`doc-recalled`).
-//! 6. **Enabling a channel** restarts its interval and envelope counters and
-//!    its wave position; the exact set of counters reset is part of U-4131.
+//! 6. **A write to `SxINT`** restarts the channel: the frequency delay
+//!    counter, the wave position, the envelope step timer, the
+//!    frequency-modification timer, the modulation position and the noise
+//!    shift register, which becomes all zeroes (`doc-verified`).
 //! 7. **`SSTOP`** bit 0 clears the enable bit of all six channels
 //!    (`doc-recalled`).
+//! 8. **Mixing** (`doc-verified`). For each side, the 4-bit level times
+//!    the 4-bit envelope gives 8 bits, of which the highest 5 are the
+//!    amplitude; 1 is added when neither factor is zero. The 6-bit sample
+//!    times the amplitude is the channel output, 11 bits. The six outputs
+//!    are summed to 14 bits and the highest 10 are the side's output; the
+//!    largest value is 685.
+//! 9. **Noise** (from a summary of \[1], not verbatim; it agrees with the
+//!    author's recollection). The register is 15 bits. The feedback is
+//!    bit 7 exclusive-or the tap bit, inverted, shifted in at bit 0; the
+//!    sample is 0 or 63. Tap bits for the eight settings: 14, 10, 13, 4,
+//!    8, 6, 9, 11.
 //!
 //! # Known unknowns
 //!
-//! - U-4131: divider chains as integers of the chip clock, the noise tap
-//!   table, the phase reset rules and the mixing arithmetic.
+//! - U-4131: the interval, envelope, sweep and modulation rules read
+//!   verbatim, the noise tap table read verbatim, and the derivation of
+//!   the output rate.
 //! - U-4132: the analogue output stage.
 //!
 //! # References
 //!
 //! 1. Guy Perfect, *Virtual Boy Sacred Tech Scroll*, section "VSU",
 //!    <https://www.virtual-boy.com/documents/virtual-boy-sacred-tech-scroll/>.
-//!    Read on 2026-12-23 (channel blocks and wave tables); timing section
-//!    not re-read.
+//!    Read on 2026-12-23: channel blocks, wave tables, base clocks,
+//!    `SxINT`, the restart rule and the mixing arithmetic verbatim; the
+//!    envelope, sweep, modulation and noise sections through a summary.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -104,8 +122,32 @@ pub const WAVE_TABLES: usize = 5;
 /// Steps in a wave table and in the modulation table.
 pub const TABLE_STEPS: usize = 32;
 /// Size of the decoded register window; the region repeats above it
-/// (`doc-recalled`).
+/// (`doc-verified`).
 pub const WINDOW: u16 = 0x800;
+
+/// Tap bit of the noise shift register for each `S6EV1` tap setting
+/// (behaviour 9; not verbatim, U-4131).
+pub const NOISE_TAPS: [u8; 8] = [14, 10, 13, 4, 8, 6, 9, 11];
+
+/// The amplitude of one side of a channel, 0..29 (behaviour 8).
+#[must_use]
+pub const fn amplitude(level: u8, envelope: u8) -> u8 {
+    let level = level & 15;
+    let envelope = envelope & 15;
+    let scaled = (level * envelope) >> 3;
+    if level != 0 && envelope != 0 {
+        scaled + 1
+    } else {
+        scaled
+    }
+}
+
+/// The 10-bit output of one side from the six channel outputs, each a
+/// 6-bit sample times an amplitude (behaviour 8).
+#[must_use]
+pub fn mix(outputs: [u16; CHANNELS]) -> u16 {
+    outputs.iter().sum::<u16>() >> 4
+}
 
 const WAVE_END: u16 = 0x280;
 const MODULATION_END: u16 = 0x300;
@@ -443,7 +485,7 @@ impl Vsu {
                 }
             }
             Register::Modulation { step } => {
-                if !self.any_enabled() {
+                if !self.state.channels[SWEEP_CHANNEL].enabled() {
                     self.state.modulation[usize::from(step)] = i8::from_le_bytes([value]);
                 }
             }
@@ -466,21 +508,19 @@ impl Vsu {
         match register {
             ChannelRegister::Interval => {
                 channel.control = value & Channel::CONTROL_MASK;
-                if channel.enabled() {
-                    // Behaviour 6. The precise list of counters an enable
-                    // restarts, and the value the noise register takes, are
-                    // U-4131; these are the recalled ones.
-                    channel.interval_left = channel.interval();
-                    channel.envelope_left = channel.envelope_step();
-                    channel.step = 0;
-                    channel.divider = channel.period();
-                    if index == SWEEP_CHANNEL {
-                        self.state.sweep.left = self.state.sweep.interval;
-                        self.state.sweep.position = 0;
-                    }
-                    if index == NOISE_CHANNEL {
-                        self.state.noise = 0;
-                    }
+                // Behaviour 6: every write restarts the channel. Loading
+                // the interval counter here is the project choice; the
+                // documented list does not name it.
+                channel.interval_left = channel.interval();
+                channel.envelope_left = channel.envelope_step();
+                channel.step = 0;
+                channel.divider = channel.period();
+                if index == SWEEP_CHANNEL {
+                    self.state.sweep.left = self.state.sweep.interval;
+                    self.state.sweep.position = 0;
+                }
+                if index == NOISE_CHANNEL {
+                    self.state.noise = 0;
                 }
             }
             ChannelRegister::Level => channel.level = value,
@@ -526,10 +566,10 @@ impl Vsu {
     /// Advance the wave position of the five wave channels by `clocks`
     /// chip clocks (behaviour 2).
     ///
-    /// This is the only part of the generator in the skeleton. Interval,
-    /// envelope, sweep, modulation, noise and the mixing to two 10-bit
-    /// outputs are written by ticket VB-VSU1 after the specification
-    /// re-read (U-4131); until then the chip produces no samples.
+    /// Interval, envelope, sweep, modulation and noise stepping are
+    /// written by ticket VB-VSU1 after the specification re-read
+    /// (U-4131); until then the chip produces no samples. The mixing
+    /// arithmetic is [`amplitude`] and [`mix`].
     pub fn advance_waves(&mut self, clocks: u32) {
         for channel in &mut self.state.channels[..NOISE_CHANNEL] {
             if !channel.enabled() {

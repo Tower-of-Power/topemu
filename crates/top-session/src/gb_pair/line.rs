@@ -15,7 +15,8 @@ use super::{
 use top_host_api::{AudioSink, PcmBatch};
 
 impl GbPairSession {
-    /// Plug a telephone line into the attached adapter.
+    /// Plug a telephone line into the attached adapter. This ends the rewind
+    /// history, because the other end of the line cannot go back.
     ///
     /// # Errors
     /// Refuses a pair without an adapter whose phone has service.
@@ -25,6 +26,7 @@ impl GbPairSession {
             return Err(EventError::Unsupported);
         }
         self.handset = Some(Handset::default());
+        self.disable_rewind();
         Ok(())
     }
 
