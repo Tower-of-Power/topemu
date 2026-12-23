@@ -6,6 +6,17 @@
 //! `top_cart::snes`. The machine that joins the units, its run loop and its
 //! state wiring are in `top_core::snes`, whose header has the unit inventory
 //! and which re-exports the public items of this crate.
+//!
+//! # Where the cartridge boards live
+//!
+//! SNES cartridge boards live here, in [`cart`] and [`chips`], and not in
+//! `top-cart/src/snes/`. Most of them are more than a mapper: they carry a
+//! processor (SA-1, Super FX, NEC DSP, ST018, Cx4) or run on the console clocks
+//! ([`Board`]: the RTCs, MSU-1, the Satellaview receiver), and they reach ROM
+//! and SRAM through [`cart::Cartridge`]. `top-cart` is a chip-layer crate and
+//! cannot name any of these. It supplies the descriptions this crate builds
+//! boards from: mapper identity, firmware identity and media packs. Add a new
+//! SNES board to `chips`, next to the others.
 
 #![no_std]
 #![forbid(unsafe_code)]
