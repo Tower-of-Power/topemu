@@ -9,7 +9,7 @@ use top_bus::{
     arm::{ArmCycleKind, ArmMeta},
     av::{
         FrameSink, PixelCode, Span,
-        draw::{Dot, DrawRecord},
+        draw::{Dot, DrawRecord, Scan},
     },
     guest::{GuestAccess, GuestCpu, GuestDetail, GuestDiagnostic, GuestDiagnosticKind},
     tdo_observe::{TdoMeiPacket, TdoRasterStamp, TdoSystemEvent, TdoTransferSource},
@@ -1054,6 +1054,24 @@ impl TdoMachine {
                 .bus
                 .madam
                 .capture_vdl_rows(width, &self.bus.vram, &mut self.bus.sam);
+            if X::Obs::DRAW_LIST {
+                // The draw list (ADR-0044): the row this line shows.
+                let scan = Scan {
+                    line: self.bus.clio.vcnt(),
+                    address: cap.curr_addr,
+                    dots: cap.pixels,
+                    code_bytes: 2,
+                    big_endian: true,
+                };
+                let row = self
+                    .bus
+                    .sam
+                    .bytes()
+                    .get(SAM_VDL_CURR_OFFSET..)
+                    .unwrap_or(&[]);
+                let row = row.get(..usize::from(cap.pixels) * 2).unwrap_or(row);
+                run.present(|obs| obs.scan(scan, row));
+            }
             if X::OBSERVED {
                 emit_vdl_row_obs(run, cap, self.bus.sam.bytes(), at);
                 if X::Obs::TDO_SYSTEM {

@@ -13,9 +13,16 @@
 //! on the shared device deadline. The cartridge adapter never decides boot
 //! acceptance. A reported red startup screen has a retail firmware diagnostic
 //! (U-2807 covers the revision-specific signatures for automatic detection).
+//!
+//! A [Skunkboard](../../../top-cart/src/skunkboard.rs) takes the place of the
+//! ordinary cartridge. It answers the whole window, takes writes, has a state
+//! chunk of its own and keeps its flash as the cartridge's save image.
 
 use sha1::{Digest, Sha1};
-use top_cart::microwire::{Continuation, Eeprom, Part, Timing};
+use top_cart::{
+    microwire::{Continuation, Eeprom, Part, Timing},
+    skunkboard::{FLASH_LEN, Skunkboard},
+};
 use top_state::MemId;
 use top_time::JagTimebase;
 
@@ -34,6 +41,8 @@ pub(super) const EEPROM: MemId = MemId {
     path: CHUNK.1,
     key: 16,
 };
+pub(super) const SKUNKBOARD: ([u8; 4], [u8; 4]) = (*b"JSKB", [6, 1, 0, 0]);
+pub(super) const SKUNKBOARD_VERSION: u16 = 1;
 
 const MIB: usize = 0x10_0000;
 const MAX_LEN: usize = 0x5f_ff00;
@@ -77,9 +86,38 @@ pub struct Cartridge {
     pub(super) image: Image,
     sha1: [u8; 20],
     profile: CartridgeProfile,
+    skunkboard: bool,
 }
 
 impl Cartridge {
+    /// A Skunkboard of revision 2 or 3 with `flash` at the start of its flash
+    /// and the rest blank. That is the board's 8 KiB firmware, or a dump of a
+    /// board. Programs written later are save data and no part of this image.
+    ///
+    /// # Errors
+    /// The image is empty or larger than the flash.
+    pub fn skunkboard(flash: &[u8]) -> Result<Self, JagBootError> {
+        if flash.is_empty() || flash.len() > FLASH_LEN {
+            return Err(JagBootError::CartridgeLength(flash.len()));
+        }
+        Ok(Self {
+            image: Image::new(flash),
+            sha1: Sha1::digest(flash).into(),
+            // No ordinary cartridge is this large, so the length also keeps
+            // the machine identities apart.
+            profile: CartridgeProfile {
+                rom_bytes: FLASH_LEN,
+                eeprom: None,
+            },
+            skunkboard: true,
+        })
+    }
+
+    #[must_use]
+    pub const fn is_skunkboard(&self) -> bool {
+        self.skunkboard
+    }
+
     /// Bytes exposed on ROM1 after removing a recognized copier header.
     #[must_use]
     pub fn normalized_bytes(bytes: &[u8]) -> &[u8] {
@@ -110,6 +148,7 @@ impl Cartridge {
             image: Image::new(bytes),
             sha1,
             profile: profile(sha1, bytes.len()),
+            skunkboard: false,
         })
     }
 
@@ -124,6 +163,7 @@ impl Cartridge {
             profile: profile(Sha1::digest(upload).into(), bytes.len()),
             image: Image::new(&bytes),
             sha1,
+            skunkboard: false,
         }
     }
 
@@ -166,6 +206,7 @@ impl System<Jag> {
 pub(super) struct Cart {
     cartridge: Option<Cartridge>,
     pub eeprom: Option<Eeprom>,
+    pub skunkboard: Option<Skunkboard>,
 }
 
 impl Cart {
@@ -181,7 +222,63 @@ impl Cart {
                     EEPROM,
                 )
             });
-        Self { cartridge, eeprom }
+        let block = |key| MemId {
+            path: SKUNKBOARD.1,
+            key,
+        };
+        let skunkboard = cartridge
+            .as_ref()
+            .filter(|cart| cart.skunkboard)
+            .and_then(|cart| {
+                Skunkboard::new(
+                    &cart.image.bytes,
+                    grid.ticks_per_second(),
+                    block(16),
+                    block(17),
+                )
+            });
+        Self {
+            cartridge,
+            eeprom,
+            skunkboard,
+        }
+    }
+
+    /// Whether a read has no effect on the cartridge.
+    pub const fn is_rom(&self) -> bool {
+        self.skunkboard.is_none()
+    }
+
+    /// One bus beat. The Skunkboard takes it as 16-bit accesses: a byte read
+    /// reads its whole word, and only whole words are written (U-3765).
+    /// A 32-bit cartridge setting, which its firmware never selects, also gets
+    /// successive words.
+    pub fn access(&mut self, beat: Beat, base: u32, write: bool, at: u64) -> u64 {
+        let Some(board) = &mut self.skunkboard else {
+            return if write { 0 } else { self.read(beat, base) };
+        };
+        let start = beat.addr.wrapping_sub(base);
+        let end = start + u32::from(beat.len);
+        let mut value = 0;
+        for word in (start & !1..end).step_by(2) {
+            if write {
+                if word < start || word + 2 > end {
+                    continue;
+                }
+                let lane = (word - start) as usize;
+                if (beat.byte_enable << lane) & 0xc0 == 0xc0 {
+                    let data = [beat.data[lane], beat.data[lane + 1]];
+                    board.write(word, u16::from_be_bytes(data), at);
+                }
+            } else {
+                for (byte, lane) in board.read(word, at).to_be_bytes().into_iter().zip(word..) {
+                    if (start..end).contains(&lane) {
+                        value = (value << 8) | u64::from(byte);
+                    }
+                }
+            }
+        }
+        value
     }
 
     pub fn continuation(&self) -> Continuation {
@@ -194,7 +291,15 @@ impl Cart {
         self.eeprom.as_ref().is_none_or(Eeprom::data_out)
     }
 
+    /// What a read returns, without its effects.
     pub fn read(&self, beat: Beat, base: u32) -> u64 {
+        if let Some(board) = &self.skunkboard {
+            let start = beat.addr.wrapping_sub(base);
+            return (start..start + u32::from(beat.len)).fold(0, |value, at| {
+                let word = board.peek(at & !1).to_be_bytes();
+                (value << 8) | u64::from(word[(at & 1) as usize])
+            });
+        }
         let Some(cart) = &self.cartridge else {
             return super::board::read_image(None, beat, base);
         };
@@ -215,9 +320,20 @@ impl Device for Cart {
         if let Some(eeprom) = &mut self.eeprom {
             eeprom.select();
         }
+        // The Skunkboard's logic does not see the console's reset.
     }
 
     fn save_image(&self, kind: SaveKind) -> Option<SaveImage<'_>> {
+        if let Some(board) = self
+            .skunkboard
+            .as_ref()
+            .filter(|_| kind == SaveKind::Cartridge)
+        {
+            return Some(SaveImage {
+                generation: board.state().generation,
+                bytes: board.flash.bytes(),
+            });
+        }
         let eeprom = self
             .eeprom
             .as_ref()
@@ -229,11 +345,12 @@ impl Device for Cart {
     }
 
     fn seed_save(&mut self, kind: SaveKind, bytes: &[u8]) -> bool {
-        self.eeprom.as_mut().is_some_and(|eeprom| {
-            kind == SaveKind::Cartridge
-                && bytes.len() == eeprom.memory.len()
-                && eeprom.memory.write(0, bytes)
-        })
+        let memory = match (&mut self.eeprom, &mut self.skunkboard) {
+            (_, Some(board)) => &mut board.flash,
+            (Some(eeprom), None) => &mut eeprom.memory,
+            (None, None) => return false,
+        };
+        kind == SaveKind::Cartridge && bytes.len() == memory.len() && memory.write(0, bytes)
     }
 
     fn mmio(&mut self, beat: Beat, write: bool, at: u64) -> Option<u64> {
@@ -250,12 +367,18 @@ impl Device for Cart {
     }
 
     fn deadline(&self) -> Option<u64> {
-        self.eeprom.as_ref().and_then(Eeprom::deadline)
+        self.eeprom
+            .as_ref()
+            .and_then(Eeprom::deadline)
+            .or_else(|| self.skunkboard.as_ref().and_then(Skunkboard::deadline))
     }
 
     fn host_cut(&mut self, at: u64) {
         if let Some(eeprom) = &mut self.eeprom {
             eeprom.advance(at);
+        }
+        if let Some(board) = &mut self.skunkboard {
+            board.advance(at);
         }
     }
 }
@@ -294,5 +417,11 @@ mod tests {
         let oversize = vec![0xff; MAX_LEN + 1];
         assert!(Cartridge::parse(&oversize[..MAX_LEN], CartridgeFormat::J64).is_ok());
         assert!(Cartridge::parse(&oversize, CartridgeFormat::Raw).is_err());
+
+        assert!(Cartridge::skunkboard(&[]).is_err());
+        assert!(Cartridge::skunkboard(&vec![0; FLASH_LEN + 1]).is_err());
+        let board = Cartridge::skunkboard(&[0; 0x2000]).unwrap();
+        assert!(board.is_skunkboard() && !raw.is_skunkboard());
+        assert_eq!(board.profile().eeprom, None);
     }
 }

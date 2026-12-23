@@ -131,7 +131,7 @@ pub use x32::{
     S32xProfile, S32xPwmView, S32xVdpView,
 };
 
-pub use top_audio::MdAudioMix;
+pub use top_audio::{MdAudioMix, MdBoardFilter};
 pub use top_bus::{av, bus_probes};
 pub use top_cart as cartridge;
 pub use top_io::{Accessory, Attachment, Event as InputEvent, GunInput, PortId, Socket, buttons};

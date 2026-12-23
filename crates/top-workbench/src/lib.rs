@@ -129,7 +129,7 @@ pub use movie::{
 pub use player::{Cue, Divergence, Outcome, Player};
 pub use recorder::{ANCHOR_INTERVAL, Recorder};
 pub use roll::{
-    Fill, InputRoll, Marker, PadCell, PadColumn, RollError, RollRow, SeekFrom, SeekPlan,
+    Clip, Fill, InputRoll, Marker, PadCell, PadColumn, RollError, RollRow, SeekFrom, SeekPlan,
 };
 pub use router::{InputRouter, PadMap, Route, RouteError};
 pub use seat::{

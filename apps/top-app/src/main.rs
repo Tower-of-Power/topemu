@@ -44,7 +44,7 @@ topemu --headless-disc DISC BIOS [FIELDS] [--region usa|europe|japan] [--overlay
 topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04]\n       \
 topemu --headless ROM --device m92 [--cue PATH] [--fields N]\n       \
 topemu --headless XBAND --xband-game GAME [--fields N] [--no-offline-modem] [--keyboard]\n       \
-topemu --headless ROM --overlay PACK [--overlay PACK]... [--fields N]\n       \
+topemu --headless ROM|DISC --overlay PACK [--overlay PACK]... [--fields N]\n       \
 topemu pack check FOLDER|ZIP [--base ROM|DISC]";
 
 const USAGE_INLINE: &str = "usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--gdb-write] [--living-room] [--core PATH], \
@@ -58,7 +58,7 @@ topemu --headless-disc DISC BIOS [FIELDS] [--region usa|europe|japan] [--overlay
 topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04], \
 topemu --headless ROM --device m92 [--cue PATH] [--fields N], \
 topemu --headless XBAND --xband-game GAME [--fields N] [--no-offline-modem] [--keyboard], \
-topemu --headless ROM --overlay PACK [--overlay PACK]... [--fields N], \
+topemu --headless ROM|DISC --overlay PACK [--overlay PACK]... [--fields N], \
 or topemu pack check FOLDER|ZIP [--base ROM|DISC]";
 
 const DEFAULT_HEADLESS_LIBRETRO_FIELDS: u32 = 60;

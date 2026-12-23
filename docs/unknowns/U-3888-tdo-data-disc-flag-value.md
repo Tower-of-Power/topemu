@@ -27,7 +27,7 @@ The sources conflict. `trapexit/portfolio_os@bee7b0c8e4287083c73cb5497b658880c9e
 
 ## How it could be settled
 
-All 465 labels in the [disc survey](../research/tdo-boot-survey.md) have flags 0, so ordinary media do not answer it. Read the flags of a known data disc, identified by hash, and observe a disc change on a stock boot.
+All 622 labels in the [disc survey](../research/tdo-boot-survey.md) have flags 0, so ordinary media do not answer it. Read the flags of a known data disc, identified by hash, and observe a disc change on a stock boot.
 
 ## Current implementation choice
 

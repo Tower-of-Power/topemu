@@ -594,29 +594,38 @@ impl<const SCI: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI, GRID,
         let hooks = exec.exec.hooks();
         let _driver = hooks.scope(Stage::XDriver);
         while from < exec.target {
-            deliver_play_irqs(&mut self.irq_edges, &mut self.map, from);
-            let limit = exec.target.min(next_irq(&self.irq_edges));
-            let mut window =
-                self.x
-                    .play_window(&mut self.map, &self.overlay, self.config.main_service);
+            deliver_play_irqs(&mut self.slot.link.irq_edges, &mut self.slot.link.map, from);
+            let limit = exec.target.min(next_irq(&self.slot.link.irq_edges));
+            let mut window = self.slot.island.play_window(
+                &mut self.slot.link.map,
+                &self.slot.harness.overlay,
+                self.config.main_service,
+            );
             exec.fault_window(from, limit, |exec, start| {
                 let _md = hooks.scope(Stage::Scheduler);
                 from = self
-                    .m
-                    .board
+                    .md
                     .run_adapter::<_, true, PRO>(exec, start, &mut window);
             });
             let changes = window.changes;
             if let Some((released, at)) = changes.reset {
-                self.x
-                    .old_reset_tail::<PRO>(&mut self.m.board, &mut self.map, released, at, exec);
+                self.slot.island.old_reset_tail::<PRO>(
+                    &mut self.md,
+                    &mut self.slot.link.map,
+                    released,
+                    at,
+                    exec,
+                );
             }
             if changes.timing_changed {
-                self.x.rephase_play(&self.m.board, from, hooks);
+                self.slot.island.rephase_play(&self.md, from, hooks);
             }
-            self.m
-                .board
-                .cooperative_tail::<PRO>(&mut self.x, &mut self.map, from, exec);
+            self.md.cooperative_tail::<PRO>(
+                &mut self.slot.island,
+                &mut self.slot.link.map,
+                from,
+                exec,
+            );
             if exec.device_stop.is_some() {
                 break;
             }
@@ -736,17 +745,17 @@ mod tests {
             let gap_end = (last_wait_cut + clock..12_000)
                 .step_by(usize::try_from(clock).unwrap())
                 .find(|&cut| {
-                    let deadline = system.machine.sys.x.cooperative.next_md;
+                    let deadline = system.machine.sys.slot.island.cooperative.next_md;
                     trace.0.get_mut().clear();
                     run(&mut system, &mut trace, cut);
                     let machine = &system.machine.sys;
-                    assert!(machine.m.board.vdp_dma_holds_main());
-                    assert!(machine.x.cooperative.active);
+                    assert!(machine.md.vdp_dma_holds_main());
+                    assert!(machine.slot.island.cooperative.active);
                     if trace.0.get_mut().contains(&SchedulerPath::X32MainWait) {
                         last_wait_cut = cut;
                         return false;
                     }
-                    assert_eq!(machine.x.cooperative.next_md, deadline);
+                    assert_eq!(machine.slot.island.cooperative.next_md, deadline);
                     cut - last_wait_cut > period && deadline < cut
                 })
                 .expect("DMA spans a full service period without an eligible wait");
@@ -767,7 +776,10 @@ mod tests {
                 .count();
             assert_eq!(offers, 1);
             let wait = (after_wait - 1) / clock * clock;
-            assert_eq!(system.machine.sys.x.cooperative.next_md, wait + period);
+            assert_eq!(
+                system.machine.sys.slot.island.cooperative.next_md,
+                wait + period
+            );
         }
     }
 }

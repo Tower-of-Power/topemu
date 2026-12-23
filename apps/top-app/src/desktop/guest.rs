@@ -131,8 +131,7 @@ fn label(symbols: Option<&top_session::Symbols>, cpu: GuestCpu, address: u32) ->
         | GuestCpu::JagGpu
         | GuestCpu::JagDsp
         | GuestCpu::JagOp
-        | GuestCpu::JagBlitter
-        | GuestCpu::Tlcs900h => return None,
+        | GuestCpu::JagBlitter => return None,
         GuestCpu::Z80 => top_session::SymbolCpu::Z80,
     };
     let (name, offset) = symbols?.resolve(cpu, address)?;
