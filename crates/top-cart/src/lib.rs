@@ -179,6 +179,7 @@ pub mod pce;
 mod pier_spi;
 #[cfg(feature = "board-exceptions")]
 mod profiles;
+mod slot;
 pub mod sms;
 pub mod snes;
 mod transport;
@@ -204,10 +205,12 @@ pub use image::{
 
 /// Bytes the Mega Net UART queues in each direction.
 pub use meganet::QUEUE as MEGANET_QUEUE;
+pub use slot::SlotPath;
 pub use xband::XBAND_GAME_PATH;
 
 use eeprom::Serial;
 use mapper::{APERTURE, Latches};
+use slot::CartSlot;
 use transport::{BUFFER, TRANSPORT_LEN, Transport};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -550,7 +553,8 @@ pub struct Cartridge {
     /// Mega Net UART registers and both byte queues.
     meganet: Option<MemBlock>,
     xband_sram: Option<xband_asic::Sram>,
-    xband_game: Option<Box<Cartridge>>,
+    /// The board's own cartridge edge. `Empty` unless it passes through.
+    through: CartSlot,
     /// Session cheat patches consulted on ROM reads. Empty unless the
     /// host enabled cheats; never serialized (see top-cheats).
     cheats: top_cheats::Patches,
@@ -677,7 +681,7 @@ impl Cartridge {
             megasd_tracks: Box::new([]),
             meganet,
             xband_sram,
-            xband_game: None,
+            through: CartSlot::Empty,
             cheats: top_cheats::Patches::new(),
         })
     }
@@ -690,11 +694,11 @@ impl Cartridge {
     /// Install the session's enabled cheat patches. Only the ROM part
     /// is consulted here, on cartridge reads; the session applies the
     /// RAM part itself. Passing an empty set restores the stock read
-    /// path. The patches also go to a nested XBAND game cartridge,
-    /// whose reads sit behind the same connector pins.
+    /// path. With a cartridge plugged into this one, the patches go to
+    /// that cartridge, whose reads sit behind the same connector pins.
     pub fn set_cheats(&mut self, patches: top_cheats::Patches) {
-        if let Some(game) = &mut self.xband_game {
-            game.set_cheats(patches);
+        if let Some(cart) = self.through.cart_mut() {
+            cart.set_cheats(patches);
         } else {
             self.cheats = patches;
         }
@@ -828,8 +832,8 @@ impl Cartridge {
 
     /// Console reset keeps retained arrays and powered EEPROM state.
     pub fn reset(&mut self) {
-        if let Some(game) = &mut self.xband_game {
-            game.reset();
+        if let Some(cart) = self.through.cart_mut() {
+            cart.reset();
         }
         let Latches {
             pad_one, pad_two, ..
@@ -1118,7 +1122,7 @@ impl Cartridge {
     /// Whether ROM reads can be affected by an active cheat.
     #[must_use]
     pub fn rom_patched(&self) -> bool {
-        !self.cheats.rom_is_empty() || self.xband_game.as_deref().is_some_and(Self::rom_patched)
+        !self.cheats.rom_is_empty() || self.through.cart().is_some_and(Self::rom_patched)
     }
 
     /// Borrow immutable storage for a ROM-only beat at this bus address.
@@ -1545,7 +1549,7 @@ impl Cartridge {
         };
         if !xband::selector_write(beat, req)
             && self.scalars.mapper.xband_game_selected()
-            && let Some(game) = &mut self.xband_game
+            && let Some(game) = self.through.cart_mut()
         {
             let wrote = game.apply_with_sram_report(req, effect);
             if req.kind.is_write() {
@@ -1591,7 +1595,7 @@ impl Cartridge {
         } else if beat.time_port() {
             self.write_time(beat);
         } else {
-            if self.xband_game.is_some() {
+            if self.through.cart().is_some() {
                 self.scalars.mapper.select_xband_game(beat);
             }
             self.scalars.mapper.write(self.config.board.mapper, beat);
@@ -1760,8 +1764,8 @@ impl Cartridge {
 
     /// Advances EEPROM programming; the time must be in MD reference ticks.
     pub fn advance_to(&mut self, to: Time) {
-        if let Some(game) = &mut self.xband_game {
-            game.advance_to(to);
+        if let Some(cart) = self.through.cart_mut() {
+            cart.advance_to(to);
             self.refresh_output_change();
         }
         if let Some(config) = self.config.board.megasd {
@@ -1794,12 +1798,7 @@ impl Cartridge {
             .deadline
             .unwrap_or(u64::MAX)
             .min(self.scalars.megasd_deadline().unwrap_or(u64::MAX))
-            .min(
-                self.xband_game
-                    .as_ref()
-                    .and_then(|game| game.scalars.serial.deadline)
-                    .unwrap_or(u64::MAX),
-            )
+            .min(self.through.next_change())
     }
 
     fn refresh_output_change(&mut self) {
@@ -1807,6 +1806,48 @@ impl Cartridge {
             self.device_window = self.fresh_device_window();
         }
         self.output_change = self.fresh_output_change();
+    }
+
+    /// This board's own memory, without the units plugged into it.
+    fn own_blocks(&self, f: &mut impl FnMut(&MemBlock)) {
+        for block in [
+            self.writable.as_ref(),
+            self.save_block(),
+            self.backup.as_ref(),
+            self.transport.as_ref(),
+            self.meganet.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            f(block);
+        }
+        if let Some(mem) = &self.paprium {
+            f(&mem.shared);
+            f(&mem.sdram);
+        }
+    }
+
+    fn own_blocks_mut(&mut self, f: &mut impl FnMut(&mut MemBlock)) {
+        for block in [
+            self.writable.as_mut(),
+            self.xband_sram
+                .as_mut()
+                .map(xband_asic::Sram::block_mut)
+                .or(self.save.as_mut()),
+            self.backup.as_mut(),
+            self.transport.as_mut(),
+            self.meganet.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            f(block);
+        }
+        if let Some(mem) = &mut self.paprium {
+            f(&mut mem.shared);
+            f(&mut mem.sdram);
+        }
     }
 }
 
@@ -1970,50 +2011,13 @@ impl Stateful for Cartridge {
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
-        for block in [
-            self.writable.as_ref(),
-            self.save_block(),
-            self.backup.as_ref(),
-            self.transport.as_ref(),
-            self.meganet.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            f(block);
-        }
-        if let Some(save) = self.xband_game.as_ref().and_then(|game| game.save.as_ref()) {
-            f(save);
-        }
-        if let Some(mem) = &self.paprium {
-            f(&mem.shared);
-            f(&mem.sdram);
+        for (_, unit) in self.units() {
+            unit.own_blocks(&mut f);
         }
     }
 
-    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
-        for block in [
-            self.writable.as_mut(),
-            self.xband_sram
-                .as_mut()
-                .map(xband_asic::Sram::block_mut)
-                .or(self.save.as_mut()),
-            self.backup.as_mut(),
-            self.transport.as_mut(),
-            self.meganet.as_mut(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            f(block);
-        }
-        if let Some(save) = self.xband_game.as_mut().and_then(|game| game.save.as_mut()) {
-            f(save);
-        }
-        if let Some(mem) = &mut self.paprium {
-            f(&mut mem.shared);
-            f(&mut mem.sdram);
-        }
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, f: F) {
+        self.chain_blocks_mut(f);
     }
 }
 

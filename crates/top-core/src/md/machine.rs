@@ -11,7 +11,9 @@ pub use top_vdp::{FieldInterval, HackId, RenderError, VideoHackDefaults, VideoHa
 use top_bus::Observer;
 use top_bus::av::Level;
 use top_bus::av::{AudioSink, FieldInfo, FrameSink, PcmBatch};
-use top_cart::{CartError, Cartridge, Format, Image, ImageError, ProfileReason, SelectionError};
+use top_cart::{
+    CartError, Cartridge, Format, Image, ImageError, ProfileReason, SelectionError, SlotPath,
+};
 use top_state::file::FileMachine;
 use top_state::{
     Cursor, DeltaSink, Form, Get, MachineIdentity, MemBlock, PageImportError, Pending, Pod, Put,
@@ -1047,7 +1049,7 @@ impl MdMachine {
             Cartridge::new(image, cart_board, chips::CART_PATH).map_err(MdLoadError::Cartridge)?
         };
         let cart_config = *cart.config();
-        let xband_game = cart.xband_game_config().map(Arc::new);
+        let xband_game = cart.unit_config(SlotPath::THROUGH).map(Arc::new);
         let mut island = MdIsland {
             scheduling: super::scheduler::Scheduling::default(),
             main: top_m68000::M68000::power_on(MAIN_CONFIG, initial_main(), 0),
@@ -1803,7 +1805,7 @@ impl Stateful for MdMachine {
         out.timing = self.chips.timing;
         if let Some(cart) = self.chips.cart.native() {
             cart.save_scalars(&mut out.cart);
-            out.xband_game = cart.xband_game_scalars().map(XbandGameImage);
+            out.xband_game = cart.unit_scalars(SlotPath::THROUGH).map(XbandGameImage);
         } else {
             out.cart = top_cart::CartScalars::power_on();
             out.xband_game = None;
@@ -1841,7 +1843,7 @@ impl Stateful for MdMachine {
             Media::Native(cart) => {
                 cart.load_scalars(&s.cart);
                 if let Some(game) = &s.xband_game {
-                    cart.load_xband_game_scalars(&game.0);
+                    cart.load_unit_scalars(SlotPath::THROUGH, &game.0);
                 }
             }
             Media::Pbc(media) => media.restore(),
@@ -2459,7 +2461,12 @@ impl System<Md> {
     /// Separate retained bytes of the game fitted to XBAND, if present.
     #[must_use]
     pub fn xband_game_save(&self) -> Option<&[u8]> {
-        self.machine.sys.chips.cart.native()?.xband_game_save()
+        self.machine
+            .sys
+            .chips
+            .cart
+            .native()?
+            .unit_save(SlotPath::THROUGH)
     }
 
     /// Import the battery image of the game fitted to XBAND.
@@ -2473,7 +2480,7 @@ impl System<Md> {
             .cart
             .native_mut()
             .ok_or(CartError::NoNativeInterface)?
-            .import_xband_game_save(bytes)?;
+            .import_unit_save(SlotPath::THROUGH, bytes)?;
         self.debug_epoch = self.debug_epoch.wrapping_add(1);
         Ok(())
     }

@@ -6,7 +6,7 @@
 //!
 //! ### Mode 4
 //!
-//! Mode 4 is the SMS-compatible picture mode. It is selected when register `$01` bit 2 is clear and register `$00` bit 2 is set. The rest of the console stays a Mega Drive: the CPU is a 68000, the port is 16-bit, and the Z80 is still the Z80. The native 68000 interface expects word accesses. For Z80 byte ports with /M3 asserted, see the PBC bus contract (`crates/top-core/src/md/pbc.rs`). DMA-specific registers cannot be written (register number > `$0A` is ignored). Kabuto did not test whether a DMA that was armed before the switch still runs; the native contract below says it does.
+//! Mode 4 is the SMS-compatible picture mode. It is selected when register `$01` bit 2 is clear and register `$00` bit 2 is set. The rest of the console stays a Mega Drive: the CPU is a 68000, the port is 16-bit, and the Z80 is still the Z80. The native 68000 interface expects word accesses. For Z80 byte ports with /M3 asserted, see the PBC bus contract (`crates/top-md/src/pbc.rs`). DMA-specific registers cannot be written (register number > `$0A` is ignored). Kabuto did not test whether a DMA that was armed before the switch still runs; the native contract below says it does.
 //!
 //! What Mode 4 changes, at the level this spec requires:
 //!
