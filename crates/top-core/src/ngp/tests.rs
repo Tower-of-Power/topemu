@@ -1060,10 +1060,12 @@ fn rtc_seed_is_validated_and_binds_state_identity() {
     }
     let mut s = boot(leap).unwrap();
     let other = boot(rtc::FIXED).unwrap();
-    assert_eq!(
-        s.load_ngp_positional(&snapshot(&other), &mut s.state_scratch()),
-        Err(StateError::Identity)
-    );
+    // Another calendar is the same machine: its state loads here (#2279).
+    let mut across = boot(leap).unwrap();
+    across
+        .load_ngp_positional(&snapshot(&other), &mut across.state_scratch())
+        .unwrap();
+    assert_eq!(snapshot(&across), snapshot(&other));
     s.access(&KEY).with_auxiliary(|m| m.rtc.second());
     assert_eq!(
         (s.ngp_peek(0x92), s.ngp_peek(0x93), s.ngp_peek(0x97)),
@@ -1117,10 +1119,10 @@ fn rejects_future_shared_hold_without_a_grant() {
     assert_eq!(hash(&mut live), before);
 }
 
-/// The checked-in File of the epoch-8 `hello` fixture, when it is present.
-fn epoch_8_fixture() -> Option<Vec<u8>> {
+/// The checked-in File of the epoch-9 `hello` fixture, when it is present.
+fn epoch_9_fixture() -> Option<Vec<u8>> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/ngp-hello-epoch-8.topstate");
+        .join("tests/fixtures/ngp-hello-epoch-9.topstate");
     std::fs::read(path).ok()
 }
 
@@ -1173,13 +1175,13 @@ fn hello_file_continues_from_tick_16384() {
     assert_hello_file_continues(&hello_file());
 }
 
-// The checked-in epoch-8 fixture proves later builds still read this File.
+// The checked-in epoch-9 fixture proves later builds still read this File.
 // Regenerate with `NGP_WRITE_FIXTURE=1` on the `hello_file_fixture_writer`
 // test, then commit the bytes.
 #[test]
-fn hello_file_epoch_8_fixture_continues() {
-    let Some(bytes) = epoch_8_fixture() else {
-        std::println!("SKIPPED hello_file_epoch_8_fixture_continues: fixture not generated yet");
+fn hello_file_epoch_9_fixture_continues() {
+    let Some(bytes) = epoch_9_fixture() else {
+        std::println!("SKIPPED hello_file_epoch_9_fixture_continues: fixture not generated yet");
         return;
     };
     assert_hello_file_continues(&bytes);
@@ -1192,7 +1194,7 @@ fn hello_file_fixture_writer() {
         return;
     }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/ngp-hello-epoch-8.topstate");
+        .join("tests/fixtures/ngp-hello-epoch-9.topstate");
     std::fs::write(path, hello_file()).unwrap();
 }
 

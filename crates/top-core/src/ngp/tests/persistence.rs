@@ -64,7 +64,8 @@ fn a_pristine_cartridge_has_an_empty_save_and_a_stable_identity() {
     assert_eq!(save.identity, identity);
     // Booting with an empty save is a different recording from none at all.
     let empty = boot(Model::Ngpc, Some(image()), Some(&save)).unwrap();
-    assert_ne!(empty.ngp_state_identity().0, s.ngp_state_identity().0);
+    assert_ne!(empty.ngp_flash_record(), s.ngp_flash_record());
+    assert_eq!(empty.ngp_state_identity(), s.ngp_state_identity());
     assert_eq!(empty.ngp_boot_record(), s.ngp_boot_record());
     // No cartridge, no save.
     assert!(
@@ -76,7 +77,7 @@ fn a_pristine_cartridge_has_an_empty_save_and_a_stable_identity() {
 }
 
 #[test]
-fn a_save_boots_back_to_the_same_array_and_names_itself_in_the_identity() {
+fn a_save_boots_back_to_the_same_array_and_names_itself_in_the_flash_record() {
     let s = programmed(Model::Ngpc);
     let save = s.ngp_flash_save().unwrap();
     let blocks: Vec<(u8, u16)> = save.records.iter().map(|r| (r.chip, r.block)).collect();
@@ -96,20 +97,24 @@ fn a_save_boots_back_to_the_same_array_and_names_itself_in_the_identity() {
     ] {
         assert_eq!(array[offset], want, "offset {offset:#x}");
     }
-    // The same save, the same machine; no save, another.
+    // The save is an input of the launch, so the state identity ignores it.
     let pristine = boot(Model::Ngpc, Some(image()), None).unwrap();
+    let pristine_again = boot(Model::Ngpc, Some(image()), None).unwrap();
     let twice = boot(Model::Ngpc, Some(image()), Some(&decoded)).unwrap();
     assert_eq!(again.ngp_state_identity().0, twice.ngp_state_identity().0);
-    assert_ne!(
-        again.ngp_state_identity().0,
-        pristine.ngp_state_identity().0
-    );
-    // The base machine keeps the identity it always had: the save joins it
-    // only when present, and its hash is the recorded one.
+    assert_eq!(again.ngp_state_identity(), pristine.ngp_state_identity());
+    // Its hash is recorded instead.
     assert_eq!(pristine.ngp_boot_record(), again.ngp_boot_record());
     assert_eq!(pristine.ngp_flash_record(), [0; 32]);
     assert_ne!(again.ngp_flash_record(), [0; 32]);
     assert_eq!(again.ngp_flash_record(), twice.ngp_flash_record());
+    // A state brings its own array to a launch that started from another save.
+    for (from, mut to) in [(&pristine, twice), (&again, pristine_again)] {
+        to.load_ngp_positional(&snapshot(from), &mut to.state_scratch())
+            .unwrap();
+        assert_eq!(snapshot(&to), snapshot(from));
+        assert_eq!(to.ngp_flash_save(), from.ngp_flash_save());
+    }
 }
 
 #[test]

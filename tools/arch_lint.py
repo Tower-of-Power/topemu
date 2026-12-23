@@ -452,13 +452,6 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-v810/src/cpu.rs": {"InterruptLines"},
     "crates/top-v810/src/state.rs": {"Frame"},
     "crates/top-v810/src/string.rs": {"Cursor", "StringWork"},
-    "crates/top-vdp/src/sms/legacy.rs": {"Cell", "Picture", "Sprite", "SpriteLine"},
-    "crates/top-vdp/src/sms/mod.rs": {"Scalars"},
-    "crates/top-vdp/src/sms/raster.rs": {"Raster"},
-    "crates/top-vdp/src/sms/render.rs": {
-        "MdMode4Picture", "PatternFetch", "Picture", "SatEntry", "SatScan", "Sprite",
-        "SpriteLine", "Tile",
-    },
 }
 
 # Checked-in generator lock files at the repository root (ADR-0003

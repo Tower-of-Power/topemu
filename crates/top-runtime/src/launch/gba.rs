@@ -948,6 +948,16 @@ mod tests {
     use super::*;
     use std::fs;
 
+    struct Discard;
+
+    impl top_host_api::AudioSink for Discard {
+        fn push(&mut self, _: top_host_api::PcmBatch<'_>) {}
+    }
+
+    impl top_host_api::EffectSink for Discard {
+        fn stage(&mut self, _: top_host_api::Effect) {}
+    }
+
     /// A cartridge image carrying one SDK save marker and no real code.
     fn image(marker: &[u8]) -> Vec<u8> {
         let mut rom = vec![0; 0x400];
@@ -1093,6 +1103,56 @@ mod tests {
         assert_eq!(desktop.save_ram_write(), None);
         // A fixed clock is never stored.
         assert_eq!(desktop.gba_rtc_write(true), None);
+    }
+
+    #[test]
+    fn a_fresh_desktop_batches_memory_accesses_and_still_reports_faults() {
+        // A misaligned load, then an endless loop of IWRAM stores and loads.
+        let code: [u32; 8] = [
+            0xe3a0_1403, // MOV R1, #0x03000000
+            0xe581_1000, // STR R1, [R1]
+            0xe591_2001, // LDR R2, [R1, #1]
+            0xe3a0_0000, // MOV R0, #0
+            0xe280_0001, // ADD R0, R0, #1
+            0xe581_0000, // STR R0, [R1]
+            0xe591_2000, // LDR R2, [R1]
+            0xeaff_fffb, // B to the ADD
+        ];
+        let rom = code.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let fixed = params(Overrides::default(), GbaClockStart::Fixed);
+        let mut desktop = GbaDesktop::open(fixed, rom, None, None).unwrap();
+        let cut = desktop.session().cut();
+        let target = top_core::gba::GbaCut::new(cut.edge() + 200_000 * GbaTimebase::MASTER_CYCLE);
+        while desktop.session().cut() < target {
+            let mut out = FrameOutputs {
+                video: top_host_api::VideoOut::None,
+                audio: &mut Discard,
+                effects: &mut Discard,
+            };
+            let ctl = RunControl {
+                video: true,
+                audio: true,
+                audio_never_needed: false,
+                phase: top_host_api::ExecutionPhase::Retained,
+            };
+            assert_eq!(desktop.run_frame(ctl, &mut out), RunOutcome::FrameDone);
+        }
+        let session = desktop.session();
+        let loops = session
+            .debug_peek(session.cut(), 0x0300_0000, top_bus::Size::Long)
+            .unwrap();
+        let stepped = session.stepped_ram_accesses().unwrap();
+        assert!(loops > 1000, "{loops}");
+        assert!(
+            stepped < u64::from(loops) / 10,
+            "{stepped} of {loops} loops"
+        );
+        let found = desktop.take_guest_diagnostics();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].kind,
+            top_host_api::guest::GuestDiagnosticKind::GbaMisalignedWord
+        );
     }
 
     #[test]
