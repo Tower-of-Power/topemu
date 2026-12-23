@@ -10,13 +10,13 @@ pub(super) use top_mcd::bram::{access, power};
 impl System<MdCd> {
     #[must_use]
     pub fn export_cd_bram(&self) -> &[u8] {
-        self.machine.sys.c.export_bram()
+        self.machine.sys.expansion.island.c.export_bram()
     }
 
     /// Changed-write journal position, restored with the C island at every cut.
     #[must_use]
     pub const fn cd_bram_generation(&self) -> u64 {
-        self.machine.sys.c.bram_generation
+        self.machine.sys.expansion.island.c.bram_generation
     }
 
     /// Replace the raw store at the current cut, without changing its identity.
@@ -25,7 +25,7 @@ impl System<MdCd> {
     /// # Panics
     /// If the internal store violates its fixed 8 KiB geometry.
     pub fn import_cd_bram(&mut self, bytes: &[u8]) -> Result<(), CdBramError> {
-        self.machine.sys.c.import_bram(bytes)?;
+        self.machine.sys.expansion.island.c.import_bram(bytes)?;
         self.debug_epoch = self.debug_epoch.wrapping_add(1);
         Ok(())
     }

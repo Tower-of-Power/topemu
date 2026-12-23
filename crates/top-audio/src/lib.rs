@@ -372,6 +372,8 @@
 
 pub mod a2600;
 pub mod a5200;
+mod cd_resampler;
+pub use cd_resampler::CdResampler;
 mod fm;
 pub mod md;
 pub mod neogeo;

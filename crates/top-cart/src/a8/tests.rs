@@ -341,6 +341,34 @@ fn every_scheme_round_trips_its_reachable_mapper_latches() {
     }
 }
 
+/// A window names the ROM byte the bus reads, in every bank of every scheme.
+#[test]
+fn a_window_names_the_driven_rom_byte() {
+    for &scheme in Scheme::ALL {
+        let rom: Arc<[u8]> = (0..scheme.geometry().bytes)
+            .map(|offset| (offset ^ (offset >> 8) ^ (offset >> 16)).to_le_bytes()[0])
+            .collect();
+        let mut cart = Cartridge::new(scheme, rom.clone()).unwrap();
+        let mut seen = 0;
+        for control in 0..=u8::MAX {
+            let access = edge(0xd500 | u16::from(control));
+            cart.write(access, control);
+            for address in [0x8000, 0x8123, 0x9fff, 0xa000, 0xafff, 0xb000, 0xbfff] {
+                let Some(window) = cart.window(address) else {
+                    continue;
+                };
+                seen += 1;
+                let offset = usize::try_from(window.offset).unwrap();
+                byte(&cart, address, rom[offset]);
+            }
+            cart.read(access);
+        }
+        assert!(seen > 0, "{scheme:?}");
+        assert_eq!(cart.window(0x7fff), None);
+        assert_eq!(cart.window(0xc000), None);
+    }
+}
+
 #[cfg(feature = "identify")]
 mod resolver {
     use super::super::{

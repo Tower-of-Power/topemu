@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Boards with the TXC `05-00002-010` or the Sachen `JV001` protection chip:
-//! iNES mappers `36`, `132`, `136`, `172` and `173`.
+//! iNES mappers `36`, `132`, `136`, `147`, `172` and `173`.
 //!
 //! # Overview
 //!
@@ -15,6 +15,7 @@
 //! 132     05-00002-010  64 KiB, Q2           32 KiB, Q1-Q0        header
 //! 173     05-00002-010  32 KiB, fixed        32 KiB, /V and Q0    header
 //! 136     JV001         64 KiB, Q4           64 KiB, Q2-Q0        header
+//! 147     JV001         128 KiB, Q5 and Q0   128 KiB, Q4-Q1       header
 //! 172     JV001         32 KiB, fixed        32 KiB, Q1-Q0        chip
 //! ```
 //!
@@ -44,6 +45,7 @@
 //! 36        D1 D0                     D5 D4
 //! 132, 173  D4 D2 D1 D0               D3 D2 D1 D0
 //! 136       D5 D4 D3 D2 D1 D0         D5 D4 D3 D2 D1 D0
+//! 147       D5 D4 D3 D2 D1 D0         D7 D6 D5 D4 D3 D2
 //! 172       D5 D4 D3 D2 D1 D0         D0 D1 D2 D3 D4 D5
 //! ```
 //!
@@ -71,9 +73,14 @@
 //!    mirroring: horizontal if `V` = 0, vertical if `V` = 1 \[4].
 //! 7. **Mapper `36`** decodes `$4300` as both the chip and the CHR latch,
 //!    because each decoder tests one address line only \[1].
-//! 8. **No bus conflicts.** The banking write ignores the data bus \[1]–\[5].
-//! 9. **Bank wrap:** a bank above the populated ROM wraps (`TopEmu policy`).
-//! 10. **Power-on and reset (`TopEmu policy`).** Not documented. All latches
+//! 8. **No bus conflicts.** The banking write ignores the data bus \[1]–\[5]\[7].
+//! 9. **Mapper `147`** also covers a later board with 64 KiB PRG-ROM and a plain
+//!    latch at `$4102` in place of the chip. Its program still makes the full
+//!    write sequence of the chip, so one model runs both \[7]. The latch board
+//!    has bus conflicts at `$C102–$FFFE`, which this model does not have
+//!    (`TopEmu policy`).
+//! 10. **Bank wrap:** a bank above the populated ROM wraps (`TopEmu policy`).
+//! 11. **Power-on and reset (`TopEmu policy`).** Not documented. All latches
 //!     start at 0, and mapper `172` starts with horizontal mirroring, which is
 //!     what `V` = 0 selects. The chip has no reset pin \[6], so a console reset
 //!     changes nothing.
@@ -100,6 +107,7 @@
 //! 4. `NESdev` Wiki, iNES Mapper 172, <https://www.nesdev.org/wiki/INES_Mapper_172> (revision `5257`).
 //! 5. `NESdev` Wiki, iNES Mapper 173, <https://www.nesdev.org/wiki/INES_Mapper_173> (revision `5274`).
 //! 6. `NESdev` Wiki, TXC 05-00002-010 pinout, <https://www.nesdev.org/wiki/TXC_05-00002-010_pinout> (revision `11652`).
+//! 7. `NESdev` Wiki, iNES Mapper 147, <https://www.nesdev.org/wiki/INES_Mapper_147> (revision `5057`).
 //!
 //! # Provenance
 //!
@@ -116,13 +124,13 @@ const INCREMENT: u8 = 2;
 const HIGH: u8 = 0x30;
 
 const fn is_jv001(mapper: u16) -> bool {
-    matches!(mapper, 136 | 172)
+    matches!(mapper, 136 | 147 | 172)
 }
 
 /// Adder bits that the board can observe.
 const fn adder(mapper: u16) -> u8 {
     match mapper {
-        136 | 172 => 0x0f,
+        136 | 147 | 172 => 0x0f,
         36 => 3,
         _ => 7,
     }
@@ -138,6 +146,7 @@ const fn to_pins(mapper: u16, value: u8) -> u8 {
     match mapper {
         36 => (value >> 4) & 3,
         136 => value & 0x3f,
+        147 => value >> 2,
         172 => mirrored(value),
         _ => (value & 7) | ((value & 8) << 1),
     }
@@ -148,6 +157,7 @@ const fn from_pins(mapper: u16, pins: u8) -> (u8, u8) {
     match mapper {
         36 => ((pins & 3) << 4, 0x30),
         136 => (pins & 0x3f, 0x3f),
+        147 => ((pins & 0x3f) << 2, 0xfc),
         172 => (mirrored(pins), 0x3f),
         _ => ((pins & 7) | ((pins & 0x10) >> 1), 0x0f),
     }
@@ -158,6 +168,7 @@ pub(super) fn registers_valid(regs: &Registers, mapper: u16) -> bool {
         36 => (3, 15, 3, 3),
         132 => (1, 3, 7, 0x17),
         136 => (1, 7, 0x3f, 0x3f),
+        147 => (3, 15, 0x3f, 0x3f),
         172 => (0, 3, 0x3f, 0x3f),
         _ => (0, 3, 7, 0x17),
     };
@@ -228,6 +239,10 @@ impl Tier2Board {
             136 => {
                 regs.prg[0] = (value >> 4) & 1;
                 regs.chr[0] = value & 7;
+            }
+            147 => {
+                regs.prg[0] = ((value >> 4) & 2) | (value & 1);
+                regs.chr[0] = (value >> 1) & 15;
             }
             172 => {
                 regs.chr[0] = value & 3;

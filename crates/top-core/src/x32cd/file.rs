@@ -588,7 +588,7 @@ mod tests {
             RunOutcome::Reached(split)
         );
         for chip in 0..2 {
-            assert_eq!(system.machine.sys.x.play_clock(chip), 77);
+            assert_eq!(system.machine.sys.slot.island.play_clock(chip), 77);
         }
         let mut slot = system.slot();
         system.save(&mut slot).unwrap();
@@ -631,7 +631,7 @@ mod tests {
         };
         for edge in (21..10_260).step_by(21) {
             reach(&mut s, edge);
-            let Some(effect) = s.machine.sys.links.cd.main_effect() else {
+            let Some(effect) = s.machine.sys.expansion.link.main_effect() else {
                 continue;
             };
             if effect < edge + 2 {
@@ -639,14 +639,14 @@ mod tests {
             }
             // A public cut promotes the open grant to forced. The X-only
             // exit between this cut and its effect must not lose the grant.
-            s.machine.sys.links.x.irq_edges[0] = Some(edge + 1);
+            s.machine.sys.slot.link.irq_edges[0] = Some(edge + 1);
             let mut tools = s.x32cd_file_tools(0).unwrap();
             let saved = save(&s, &mut tools);
             reach(&mut s, effect);
-            assert_eq!(s.machine.sys.links.x.irq_edges[0], None);
-            assert_eq!(s.machine.sys.links.cd.main_effect(), Some(effect));
+            assert_eq!(s.machine.sys.slot.link.irq_edges[0], None);
+            assert_eq!(s.machine.sys.expansion.link.main_effect(), Some(effect));
             reach(&mut s, effect + 1);
-            assert_eq!(s.machine.sys.links.cd.main_effect(), None);
+            assert_eq!(s.machine.sys.expansion.link.main_effect(), None);
             let expected = save(&s, &mut tools);
             s.load_x32cd_file(&saved, &mut tools).unwrap();
             reach(&mut s, effect);
@@ -661,8 +661,8 @@ mod tests {
     fn file_replays_cdda_sector_edge_from_the_swapped_disc() {
         let mut source = build(audio_power()).unwrap();
         let m = &mut source.machine.sys;
-        m.cd.swap_test_disc(&m.config.cd, 1);
-        m.cd.seed_test_audio_seek(150, FIRST_SECTOR);
+        m.expansion.island.swap_test_disc(&m.config.cd, 1);
+        m.expansion.island.seed_test_audio_seek(150, FIRST_SECTOR);
         let cut = Time::drive(NEXT_SECTOR);
         let end = Time::drive(NEXT_SECTOR + 4 * DriveClock::SAMPLE_EDGES + 1);
         let mut inspect = Inspect::trace(Cdda::default(), TableKind::Exact);

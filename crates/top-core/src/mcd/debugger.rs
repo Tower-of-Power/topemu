@@ -59,7 +59,7 @@ impl CdMachine {
         target: Time,
     ) -> Result<(), (Time, RunFault)> {
         debug_assert_eq!(self.config.board, CdBoard::MegaCd);
-        self.frame_cache = None;
+        self.expansion.island.frame_cache = None;
         self.advance_board::<false, _>(exec, md_at, target)
     }
 }
@@ -74,9 +74,14 @@ impl System<MdCd> {
         if sub {
             let owed = live && self.receipts.cd.boundaries[0][0].is_some();
             (
-                m.c.cpu.registers(),
-                m.c.cpu.debug_location(owed).map(|pc| pc & 0xff_ffff),
-                m.c.cpu.debug_pc() & 0xff_ffff,
+                m.expansion.island.c.cpu.registers(),
+                m.expansion
+                    .island
+                    .c
+                    .cpu
+                    .debug_location(owed)
+                    .map(|pc| pc & 0xff_ffff),
+                m.expansion.island.c.cpu.debug_pc() & 0xff_ffff,
             )
         } else {
             let owed = live && self.receipts.boundaries[0].is_some();
@@ -102,7 +107,7 @@ impl System<MdCd> {
     pub fn debug_cpu_byte(&self, master: u8, address: u32) -> Option<u8> {
         let m = &self.machine.sys;
         if master == SUB {
-            return m.c.debug_sub_byte(address);
+            return m.expansion.island.c.debug_sub_byte(address);
         }
         m.md.debug_expansion_byte(
             md_slot(master)?,
@@ -111,7 +116,9 @@ impl System<MdCd> {
             m.config.boot,
             None,
             |select, address, _| match select {
-                MdSelect::CdBios | MdSelect::CdPort => m.c.debug_main_byte(&m.config, address),
+                MdSelect::CdBios | MdSelect::CdPort => {
+                    m.expansion.island.c.debug_main_byte(&m.config, address)
+                }
                 _ => None,
             },
         )
@@ -120,7 +127,15 @@ impl System<MdCd> {
     /// Byte offset in physical Word RAM, independent of the current bank and owner.
     #[must_use]
     pub fn debug_word_byte(&self, offset: usize) -> Option<u8> {
-        self.machine.sys.c.word.bytes().get(offset).copied()
+        self.machine
+            .sys
+            .expansion
+            .island
+            .c
+            .word
+            .bytes()
+            .get(offset)
+            .copied()
     }
 
     /// First MD tick at or after an instant of any CPU.
@@ -133,7 +148,7 @@ impl System<MdCd> {
     fn debug_ram_byte(&self, master: u8, address: u32) -> Option<RamByte> {
         let m = &self.machine.sys;
         if master == SUB {
-            return m.c.debug_sub_ram(address);
+            return m.expansion.island.c.debug_sub_ram(address);
         }
         m.md.debug_expansion_ram(
             md_slot(master)?,
@@ -141,7 +156,7 @@ impl System<MdCd> {
             m.config.boot,
             |select, address| {
                 (select == MdSelect::CdPort)
-                    .then(|| m.c.debug_main_ram(&m.config, address))
+                    .then(|| m.expansion.island.c.debug_main_ram(&m.config, address))
                     .flatten()
             },
         )
@@ -186,7 +201,7 @@ impl System<MdCd> {
                 .ok_or(DebugWriteMemoryError::InvalidTarget)?;
             let target = match master {
                 None => {
-                    let word = &self.machine.sys.c.word;
+                    let word = &self.machine.sys.expansion.island.c.word;
                     if at as usize >= word.bytes().len() {
                         return Err(DebugWriteMemoryError::InvalidTarget);
                     }
@@ -214,7 +229,14 @@ impl System<MdCd> {
 
         // Check both prefetch windows before anything moves.
         let main = self.machine.sys.md.debug_boundary_pc();
-        let sub = self.machine.sys.c.cpu.debug_boundary_running_pc();
+        let sub = self
+            .machine
+            .sys
+            .expansion
+            .island
+            .c
+            .cpu
+            .debug_boundary_running_pc();
         let mut refill = [None; 2];
         for (slot, master, pc) in [(0, 0, main), (1, SUB, sub)] {
             let Some(pc) = pc else { continue };
@@ -270,7 +292,13 @@ impl System<MdCd> {
                 window.map(|at| self.debug_cpu_byte(master, at).expect("validated window"));
             let (ir, irc) = (u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d]));
             if master == SUB {
-                self.machine.sys.c.cpu.debug_refill_prefetch(ir, irc);
+                self.machine
+                    .sys
+                    .expansion
+                    .island
+                    .c
+                    .cpu
+                    .debug_refill_prefetch(ir, irc);
             } else {
                 self.machine.sys.md.debug_refill_main(ir, irc);
             }

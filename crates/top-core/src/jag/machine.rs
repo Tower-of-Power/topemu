@@ -977,7 +977,9 @@ impl System<Jag> {
         if options.cd_speed != CdSpeed::Native && !JagOptions::cd_override_available(&firmware) {
             return Err(JagBootError::CdSpeedUnavailable);
         }
-        if firmware.memory_track.is_some() && (firmware.expansion.is_none() || cartridge.is_none())
+        if firmware.memory_track.is_some()
+            && (firmware.expansion.is_none()
+                || cartridge.as_ref().is_none_or(Cartridge::is_skunkboard))
         {
             return Err(JagBootError::MemoryTrack);
         }

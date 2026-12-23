@@ -12,6 +12,7 @@ use top_antic::{Antic, Beam, DmaKind};
 use top_audio::a5200::RATE;
 use top_bus::{
     CycleKind, Observer, ProbeEvent, Size,
+    a5200::Interrupt,
     av::{
         Aperture, Field, FieldCut, FieldInfo, FieldWriter, FrameSink, Parity, PixelCode, Retain,
         VideoStandard as RasterStandard,
@@ -31,6 +32,7 @@ use top_time::{DomainId, Time};
 use crate::{
     Config, ConsoleInput, ControllerInput, InputError, KeyboardInput, LaunchError, Machine,
     RomImages, Scalars, VideoStandard,
+    debug::Facts,
     input::PanelInput,
     machine::{COLOUR_TICKS, LINE_TICKS, MAX_CUT, SLOT_TICKS, changes_pins, grid, previous},
     state::SlotPhase,
@@ -154,7 +156,7 @@ impl Board for Machine {
     const CPU_MASTER: u8 = SALLY;
 
     type Select = crate::Region;
-    type Completion = (bool, bool);
+    type Completion = (Option<u16>, bool, bool);
 
     #[inline]
     fn cpu(&mut self) -> &mut Cpu<Sally> {
@@ -360,13 +362,13 @@ impl Board for Machine {
         &mut self,
         run: &mut Execution<'_, X>,
         at: u64,
-        _: Beam,
+        beam: Beam,
         selected: Self::Select,
         request: Proposal,
     ) -> u8 {
         let byte = self.cpu_bus(at, selected, request.pin_address, request.direction);
         if X::OBSERVED {
-            run.probe(&ProbeEvent::After {
+            let event = ProbeEvent::After {
                 master: SALLY,
                 addr: u32::from(request.pin_address),
                 size: Size::Byte,
@@ -374,7 +376,8 @@ impl Board for Machine {
                 data: u32::from(byte),
                 kind: cycle_kind(request),
                 at,
-            });
+            };
+            self.probe_request(run, &event, (at, beam), request);
         }
         byte
     }
@@ -486,8 +489,9 @@ impl Board for Machine {
 
     fn before_cpu_complete(&self) -> Self::Completion {
         (
-            self.cpu.debug_interrupt_vector().is_some(),
+            self.cpu.debug_interrupt_vector(),
             self.cpu.debug_completing_instruction(),
+            self.cpu.debug_completing_return(),
         )
     }
 
@@ -495,20 +499,37 @@ impl Board for Machine {
         &mut self,
         run: &mut Execution<'_, X>,
         at: u64,
-        _: Beam,
-        (interrupt, instruction): Self::Completion,
+        beam: Beam,
+        (vector, instruction, returning): Self::Completion,
     ) {
         if !X::OBSERVED {
             return;
         }
-        if interrupt && !self.inputs.reset_pending {
-            run.probe(&ProbeEvent::HandlerEntry {
+        if let Some(vector) = vector
+            && !self.inputs.reset_pending
+        {
+            let pc = self.cpu.registers().pc;
+            let event = ProbeEvent::HandlerEntry {
                 master: SALLY,
-                pc: u32::from(self.cpu.registers().pc),
+                pc: u32::from(pc),
                 at,
-            });
+            };
+            let facts = Facts {
+                interrupt: Some(if vector == 0xfffa {
+                    Interrupt::Nmi
+                } else {
+                    Interrupt::Pokey
+                }),
+                ..Facts::default()
+            };
+            self.probe(run, &event, (at, beam), Some(pc), facts);
         } else if instruction && self.cpu.debug_at_dispatch() {
-            run.probe(&ProbeEvent::InsnEnd { master: SALLY, at });
+            let event = ProbeEvent::InsnEnd { master: SALLY, at };
+            let facts = Facts {
+                returning,
+                ..Facts::default()
+            };
+            self.probe(run, &event, (at, beam), None, facts);
         }
     }
 
@@ -532,35 +553,37 @@ impl Board for Machine {
         &self,
         run: &mut Execution<'_, X>,
         at: u64,
-        _: Beam,
+        beam: Beam,
         request: Proposal,
     ) {
         if !X::OBSERVED {
             return;
         }
-        run.probe(&ProbeEvent::Insn {
+        let event = ProbeEvent::Insn {
             master: SALLY,
             pc: u32::from(request.pin_address),
             at,
-        });
+        };
+        self.probe_request(run, &event, (at, beam), request);
     }
 
     fn observe_before<X: Exec>(
         &self,
         run: &mut Execution<'_, X>,
         at: u64,
-        _: Beam,
+        beam: Beam,
         request: Proposal,
     ) {
         if !X::OBSERVED {
             return;
         }
-        run.probe(&ProbeEvent::Before {
+        let event = ProbeEvent::Before {
             master: SALLY,
             addr: u32::from(request.pin_address),
             kind: cycle_kind(request),
             at,
-        });
+        };
+        self.probe_request(run, &event, (at, beam), request);
     }
 }
 
