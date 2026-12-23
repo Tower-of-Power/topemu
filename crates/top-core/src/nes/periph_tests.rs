@@ -644,11 +644,11 @@ fn dpcm_dma_oe_interaction_shifts_serial_and_mouse_sensitivity_but_not_parallel_
                 NesPortDevice::PowerPadSideB,
                 0,
                 NesConsoleProfile::Nes001,
-            )
+            );
         });
         tamper(sys, |m| {
             m.joy
-                .set_power_pad(1, (1 << 1) | (1 << 0) | (1 << 3) | (1 << 2))
+                .set_power_pad(1, (1 << 1) | (1 << 0) | (1 << 3) | (1 << 2));
         });
     }
     // Schedule a DMC reload to hit right on the first LDA $4017 read (m2_cycle 22).
@@ -674,7 +674,7 @@ fn dpcm_dma_oe_interaction_shifts_serial_and_mouse_sensitivity_but_not_parallel_
     for sys in [&mut m_base, &mut m_dmc] {
         tamper(sys, |m| {
             m.joy
-                .attach_port(0, NesPortDevice::SnesMouse, 0, NesConsoleProfile::Nes001)
+                .attach_port(0, NesPortDevice::SnesMouse, 0, NesConsoleProfile::Nes001);
         });
     }
     m_dmc.attach_scripted_dmc(ScriptedDmcRequester::from_slice(&[
@@ -707,7 +707,7 @@ fn dpcm_dma_oe_interaction_shifts_serial_and_mouse_sensitivity_but_not_parallel_
             NesExpansionDevice::FamilyTrainerSideB,
             0,
             NesConsoleProfile::FamicomRf,
-        )
+        );
     });
     tamper(&mut ft, |m| m.joy.set_family_trainer(1 << 0)); // pos 1 -> D4 low -> $0E
     ft.attach_scripted_dmc(ScriptedDmcRequester::from_slice(&[

@@ -359,7 +359,7 @@ fn mmc5_snoops_cpu_mirrors_routes_ppu_and_forwards_audio() {
             ppu_regs: [None; 3],
             ppu_reads: Vec::new(),
             pending_audio: None,
-        })
+        });
     });
     run_to(&mut system, 25);
     tamper(&mut system, |machine| {
@@ -445,7 +445,7 @@ fn fds_memory_and_timer_irq_through_scheduler() {
             repeat: false,
             irq: false,
             last_tick: 0,
-        })
+        });
     });
     tamper(&mut system, |machine| {
         cpu_write(machine, 0x6000, 0x6a);
