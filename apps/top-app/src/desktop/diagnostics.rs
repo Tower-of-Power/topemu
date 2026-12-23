@@ -204,8 +204,8 @@ impl Running {
                         }),
                     ));
                     log.detail(format_args!("Board: {board}"));
-                    if self.family != top_content::Family::Jaguar {
-                        log.detail(format_args!("Execution profile: Play"));
+                    if let Some(profile) = self.diagnostic_media.execution_profile {
+                        log.detail(format_args!("Execution profile: {profile}"));
                     }
                     log.detail(format_args!(
                         "Behaviour epoch: {}",
@@ -231,19 +231,11 @@ impl Running {
         status: &Status,
         playback: top_runtime::PlaybackConfig,
     ) {
+        log.detail(format_args!("Active settings:"));
         let integrity = runtime
             .inspect(|_, integrity| integrity)
             .ok()
             .and_then(|reply| reply.recv_timeout(Duration::from_millis(100)).ok());
-        if let Some(profile) = integrity.as_ref().and_then(|report| {
-            report.options.iter().find_map(|(key, value)| {
-                (key == top_session::jag::EXECUTION_PROFILE_KEY).then_some(value.as_str())
-            })
-        }) {
-            let name = if profile == "play" { "Play" } else { "Exact" };
-            log.detail(format_args!("Execution profile: {name}"));
-        }
-        log.detail(format_args!("Active settings:"));
         if let Some(integrity) = integrity {
             for (key, value) in integrity.options {
                 log.detail(format_args!("  {key} = {value}"));

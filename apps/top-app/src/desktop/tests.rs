@@ -242,7 +242,6 @@ fn diagnostic_log_records_a_synthetic_md_run() {
         "Disc track layout:",
         "BIOS / firmware:",
         "Board:",
-        "Execution profile: Play",
         "Behaviour epoch:",
         "Active settings:",
         "Controllers per port:",
@@ -256,6 +255,7 @@ fn diagnostic_log_records_a_synthetic_md_run() {
     ] {
         assert!(log.contains(field), "missing {field}: {log}");
     }
+    assert!(!log.contains("Execution profile:"));
     assert!(log.contains(&crate::games_index::rom_sha1(&counter(b'L'))));
     if home.file_name().is_some() {
         assert!(log.contains("/run/media/<user>"));
