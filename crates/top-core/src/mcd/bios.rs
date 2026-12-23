@@ -154,10 +154,10 @@ pub use top_mcd::cartridge::{CdCartridgeConflict, check_cartridge_conflict};
 use super::{CdToc, WordRamProfile};
 
 /// Non-strict physical Mega CD playable profile identity (`crates/top-core/src/mcd/mod.rs`).
-pub const MSU_MD_NONSTRICT_PROFILE: &str = "msu-md-physical-nonstrict-v14";
+pub const MSU_MD_NONSTRICT_PROFILE: &str = "msu-md-physical-nonstrict-v15";
 
 /// Disc-boot profile identity, including the line-slice Play scheduler contract.
-pub const CD_BOOT_NONSTRICT_PROFILE: &str = "mcd-cd-boot-nonstrict-v14";
+pub const CD_BOOT_NONSTRICT_PROFILE: &str = "mcd-cd-boot-nonstrict-v15";
 
 /// Resolve the expected CD BIOS slot from the MD board's region straps.
 /// Returns `None` for the domestic-PAL strap combination, which has no
