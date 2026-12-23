@@ -94,7 +94,7 @@ impl System<Md> {
         saved: &mut Slot<MdMachine>,
     ) -> Result<[MasterActivity; 2], top_state::StateError> {
         self.save(saved)?;
-        let output = self.machine.sys.chips.output.take();
+        let output = self.machine.sys.chips.av.output.take();
         top_state::load(&mut self.machine, entry)?;
         let edge = cut.edge - 1;
         if from < edge {
@@ -114,7 +114,7 @@ impl System<Md> {
         );
         let mut activity = trace.0;
         top_state::load(&mut self.machine, saved)?;
-        self.machine.sys.chips.output = output;
+        self.machine.sys.chips.av.output = output;
         for (tx, activity) in self
             .machine
             .sys

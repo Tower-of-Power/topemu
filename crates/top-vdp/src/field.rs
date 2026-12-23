@@ -173,7 +173,8 @@ impl Ports {
     }
 
     /// The fixed PBC raster shares the native H32 cut and scanline origin.
-    /// Its 192-line V counter has a different regional jump.
+    /// Its 192-line V counter has a different regional jump and steps after the
+    /// cut, so the cut still reads V=191.
     #[must_use]
     pub fn predict_pbc_field(&self, now: u64, next_dot: u64) -> Option<FieldInterval> {
         if next_dot < now {
@@ -188,7 +189,7 @@ impl Ports {
         let dot = u64::from(if h >= 0x1d2 { h - 170 } else { h });
         let period = u64::from(pbc::LINE_TICKS) * lines;
         let phase = row * u64::from(pbc::LINE_TICKS) + dot * u64::from(pbc::DOT_TICKS);
-        let edge = 191 * u64::from(pbc::LINE_TICKS) + u64::from(pbc::V_STEP * pbc::DOT_TICKS);
+        let edge = 191 * u64::from(pbc::LINE_TICKS) + u64::from(pbc::FIELD_CUT * pbc::DOT_TICKS);
         let distance = (edge + period - phase) % period;
         Some(FieldInterval {
             start: now,
@@ -210,7 +211,7 @@ impl Ports {
             index,
             &next,
             cursor,
-            next.state.h == pbc::V_STEP && next.state.v == pbc::HEIGHT,
+            next.state.h == pbc::FIELD_CUT && next.state.v == pbc::HEIGHT - 1,
         )
     }
 

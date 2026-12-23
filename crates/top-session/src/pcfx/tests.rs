@@ -519,3 +519,21 @@ fn fxga_debugger_inspects_buffers_and_shares_opt_in_command_capture() {
     )));
     assert!(captured.any(|event| *event == fifo.recent_commands[0]));
 }
+
+/// A movie recorded with run-ahead on stays standard.
+#[test]
+fn run_ahead_does_not_alter_the_machine() {
+    let mut session = boot(false);
+    session.set_run_ahead(NonZeroU8::new(2)).unwrap();
+    let entries = top_host_api::entry_list(&[], &session.integrity());
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.class != top_host_api::EnhancementClass::MachineAltering)
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.class == top_host_api::EnhancementClass::InformedPresentation)
+    );
+}

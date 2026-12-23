@@ -10,6 +10,7 @@ mod audio;
 mod blits;
 mod bus;
 mod cd;
+mod cd_bios;
 mod clut;
 mod line_buffer;
 mod objects;
@@ -19,8 +20,9 @@ mod timing;
 
 use egui::{Color32, ColorImage, Ui};
 use top_host_api::{
-    JagAudioView, JagBusView, JagCdView, JagDeviceCapture, JagPortsView, JagSaveDevice,
-    JagSaveView, JagVideoRequest, JagVideoView, Probe, SourceId, WorkspaceCommand as Action,
+    JagAudioView, JagBusView, JagCdBiosView, JagCdView, JagDeviceCapture, JagPortsView,
+    JagSaveDevice, JagSaveView, JagVideoRequest, JagVideoView, Probe, SourceId,
+    WorkspaceCommand as Action,
 };
 use top_i18n::t;
 
@@ -39,6 +41,8 @@ pub enum Page {
     Blits,
     Audio,
     Cd,
+    /// Calls into the CD BIOS jump table.
+    CdBios,
     Saves,
     Ports,
     /// Main-bus ownership, waiting masters and DRAM page changes.
@@ -46,7 +50,7 @@ pub enum Page {
 }
 
 impl Page {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Objects,
         Self::LineBuffers,
         Self::Clut,
@@ -55,6 +59,7 @@ impl Page {
         Self::Bus,
         Self::Audio,
         Self::Cd,
+        Self::CdBios,
         Self::Saves,
         Self::Ports,
     ];
@@ -63,6 +68,7 @@ impl Page {
         match self {
             Self::Audio => Some(JagDeviceCapture::Audio),
             Self::Cd => Some(JagDeviceCapture::Cd),
+            Self::CdBios => Some(JagDeviceCapture::CdBios),
             _ => None,
         }
     }
@@ -76,6 +82,7 @@ impl Page {
             Self::Blits => t!("debug-jag-blit-log"),
             Self::Audio => t!("debug-jag-audio"),
             Self::Cd => t!("debug-jag-cd"),
+            Self::CdBios => t!("debug-jag-bios"),
             Self::Saves => t!("debug-jag-saves"),
             Self::Ports => t!("debug-jag-ports"),
             Self::Bus => t!("debug-jag-bus-timeline"),
@@ -88,7 +95,7 @@ impl Page {
                 probe.jag_video_tracking().is_some()
             }
             Self::Audio | Self::Saves | Self::Ports => probe.jag_devices().is_some(),
-            Self::Cd => probe.jag_devices() == Some(true),
+            Self::Cd | Self::CdBios => probe.jag_devices() == Some(true),
             Self::Bus => probe.jag_bus_timeline_supported(),
         }
     }
@@ -112,6 +119,7 @@ pub(in crate::debugger) enum Data {
     Video(Option<Box<JagVideoView>>),
     Audio(Option<Box<JagAudioView>>),
     Cd(Option<Box<JagCdView>>),
+    CdBios(Option<Box<JagCdBiosView>>),
     Save(JagSaveDevice, Option<JagSaveView>),
     Ports(Option<Box<JagPortsView>>),
     Bus(Option<JagBusView>),
@@ -124,6 +132,12 @@ pub(super) fn capture(probe: &dyn Probe, page: Page, request: Request) -> Data {
         }
         Page::Audio => Data::Audio(probe.jag_audio_view().map(Box::new)),
         Page::Cd => Data::Cd(probe.jag_cd_view().map(Box::new)),
+        Page::CdBios => Data::CdBios(
+            probe
+                .jag_ext()
+                .and_then(top_host_api::JagProbeExt::jag_cd_bios_view)
+                .map(Box::new),
+        ),
         Page::Saves => Data::Save(request.save, probe.jag_save_view(request.save)),
         Page::Ports => Data::Ports(probe.jag_ports_view().map(Box::new)),
         Page::Bus => Data::Bus(probe.jag_bus_timeline(request.bus_address).ok()),
@@ -146,6 +160,7 @@ pub struct Viewers {
     blits: blits::Viewer,
     saves: saves::Viewer,
     bus: bus::Viewer,
+    cd_bios: cd_bios::Viewer,
     jump: Option<(SourceId, u32)>,
 }
 
@@ -210,6 +225,12 @@ impl Viewers {
         cd::show(ui, view);
     }
 
+    /// Paint the CD BIOS call history.
+    pub fn show_cd_bios(&mut self, ui: &mut Ui, view: &JagCdBiosView) {
+        ui.heading(Page::CdBios.label());
+        self.cd_bios.show(ui, view);
+    }
+
     /// Paint the selected private save image.
     pub fn show_save(&mut self, ui: &mut Ui, device: JagSaveDevice, view: Option<&JagSaveView>) {
         ui.heading(Page::Saves.label());
@@ -233,9 +254,10 @@ impl Viewers {
             }
             Data::Audio(Some(view)) => Self::show_audio(ui, view),
             Data::Cd(Some(view)) => Self::show_cd(ui, view),
+            Data::CdBios(Some(view)) => self.show_cd_bios(ui, view),
             Data::Save(device, view) => self.show_save(ui, *device, view.as_ref()),
             Data::Ports(Some(view)) => Self::show_ports(ui, view),
-            Data::Audio(None) | Data::Cd(None) | Data::Ports(None) => {
+            Data::Audio(None) | Data::Cd(None) | Data::CdBios(None) | Data::Ports(None) => {
                 ui.label(t!("debug-jag-device-unavailable"));
             }
             Data::Video(None) => {
@@ -340,10 +362,20 @@ mod tests {
         );
         assert_eq!(
             pages(&DeviceProbe(Some(true))).collect::<Vec<_>>(),
-            [Page::Audio, Page::Cd, Page::Saves, Page::Ports]
+            [
+                Page::Audio,
+                Page::Cd,
+                Page::CdBios,
+                Page::Saves,
+                Page::Ports
+            ]
         );
         assert_eq!(Page::Audio.device_capture(), Some(JagDeviceCapture::Audio));
         assert_eq!(Page::Cd.device_capture(), Some(JagDeviceCapture::Cd));
+        assert_eq!(
+            Page::CdBios.device_capture(),
+            Some(JagDeviceCapture::CdBios)
+        );
         assert_eq!(Page::Saves.device_capture(), None);
         assert_eq!(Page::Ports.device_capture(), None);
     }

@@ -243,6 +243,51 @@ fn configured() -> (System<Ngp>, ConsoleProfile) {
     (s, profile)
 }
 
+/// The reset vector is the battery insertion path. RAM the BIOS has run on
+/// (`$6C7A`) starts in system call 0, at launch and after a host reset (#2175).
+#[test]
+fn retained_ram_starts_in_system_call_0_and_virgin_ram_at_reset() {
+    let mut bios = media().0;
+    bios[0xfe00..0xfe04].copy_from_slice(&0x00ff_0200_u32.to_le_bytes());
+    let program = store(0x4020, 0x5a);
+    bios[0x200..0x205].copy_from_slice(&program);
+    bios[0x205..0x207].copy_from_slice(&[0x68, 0xfe]);
+    let boot = |profile| {
+        System::ngp_boot(
+            Model::Ngpc,
+            bios.clone(),
+            Some(media().1),
+            &Start {
+                rtc: Inputs::FIXED,
+                profile,
+            },
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    };
+    let marks = |s: &System<Ngp>| (s.ngp_peek(0x4000), s.ngp_peek(0x4020));
+
+    let mut virgin = boot(None);
+    run(&mut virgin, 16_384);
+    assert_eq!(marks(&virgin), (0xa5, 0), "the reset stub ran");
+    let mut unused = boot(Some(virgin.ngp_console_profile()));
+    run(&mut unused, 16_384);
+    assert_eq!(marks(&unused), (0xa5, 0), "$6C7A is zero");
+
+    poke(&mut virgin, 0x6c7a, 0xa5);
+    let mut retained = boot(Some(virgin.ngp_console_profile()));
+    assert_eq!(retained.machine().cpu.registers().index[3], 0x6c00);
+    assert_eq!(retained.ngp_peek(0x6e), 0xf0);
+    assert_eq!(boot(None).ngp_peek(0x6e), 0x80);
+    run(&mut retained, 16_384);
+    assert_eq!(marks(&retained), (0xa5, 0x5a));
+
+    poke(&mut virgin, 0x4000, 0);
+    virgin.submit_ngp(Time::ngp(16_400), Input::Reset).unwrap();
+    run(&mut virgin, 40_000);
+    assert_eq!(marks(&virgin), (0, 0x5a), "the reset stub did not run");
+}
+
 #[test]
 fn a_retained_profile_boots_with_its_ram_and_the_time_spent_off() {
     let (_, profile) = configured();
@@ -268,8 +313,8 @@ fn a_retained_profile_boots_with_its_ram_and_the_time_spent_off() {
     assert!(!int0(&b));
     assert_eq!(b.ngp_boot_record()[..16], Inputs::host(SEED, 45).to_bytes());
 
-    // Replay inputs are identity. Another elapsed time, seed or profile is
-    // another machine, and a state never loads across them.
+    // Replay inputs are recorded, not identity. Another elapsed time, seed or
+    // profile is the same machine, and a state loads across them (#2279).
     let id = |s: &System<Ngp>| s.ngp_state_identity();
     let other_time = boot(&start(46)).unwrap();
     let mut other_seed = start(45);
@@ -283,17 +328,17 @@ fn a_retained_profile_boots_with_its_ram_and_the_time_spent_off() {
     })
     .unwrap();
     for other in [&other_time, &other_seed, &other_ram] {
-        assert_ne!(id(&b).0, id(other).0);
+        assert_eq!(id(&b), id(other));
         assert_ne!(b.ngp_boot_record(), other.ngp_boot_record());
     }
     assert_eq!(calendar(&other_seed), calendar(&b));
     assert_eq!(id(&b), id(&boot(&start(45)).unwrap()));
     let mut fresh = boot(&start(45)).unwrap();
     let mut scratch = fresh.state_scratch();
-    assert_eq!(
-        fresh.load_ngp_positional(&snapshot(&other_time), &mut scratch),
-        Err(StateError::Identity)
-    );
+    fresh
+        .load_ngp_positional(&snapshot(&other_ram), &mut scratch)
+        .unwrap();
+    assert_eq!(snapshot(&fresh), snapshot(&other_ram));
 
     // Fixed: the configured calendar and phase zero, with the control byte
     // and alarm kept. Setting the calendar alone never fires a match.
@@ -438,7 +483,7 @@ fn replay_is_deterministic_for_both_policies_and_binds_its_inputs() {
         assert_eq!(hash(&mut straight), hash(&mut resumed), "{:?}", start.rtc);
         assert_eq!(calendar(&straight), calendar(&resumed));
         seen.push((
-            straight.ngp_state_identity().0,
+            straight.ngp_boot_record(),
             hash(&mut straight),
             calendar(&straight),
         ));
@@ -652,8 +697,8 @@ fn stock_profile_lifecycle() {
             s
         };
         // Virgin setup, then a second press that a running firmware may take
-        // as the request to power off.
-        let presses = [(90, true), (120, false), (330, true), (360, false)];
+        // as the request to power off, held past its count of 31 fields.
+        let presses = [(90, true), (120, false), (330, true), (370, false)];
         let mut s = boot(&Start::FIXED, &presses);
         let mut shutdown = None;
         for field in (390..=1800).step_by(30) {

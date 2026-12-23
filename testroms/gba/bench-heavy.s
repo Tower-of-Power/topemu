@@ -2,6 +2,9 @@
 @ Mode 2 with two affine backgrounds, 128 affine sprites, an HBlank DMA into
 @ the BG2 matrix, a 32 kHz Direct Sound FIFO fed by DMA1 and a CPU loop in ROM
 @ with multiplies and EWRAM traffic.
+@
+@ With LITERAL defined, each iteration also loads one literal and one ROM
+@ table entry, and VBlank enters a handler through the BIOS.
 .arm
 .syntax unified
 .global _start
@@ -95,6 +98,17 @@ start:
     ldr r0, =0x0080FE00        @ 16777216 / 512
     add r1, r12, #0x100
     str r0, [r1]
+.ifdef LITERAL
+    adr r0, vblank
+    ldr r1, =0x03007FFC
+    str r0, [r1]
+    mov r0, #8                 @ DISPSTAT: VBlank interrupt
+    strh r0, [r12, #4]
+    add r1, r12, #0x200
+    mov r0, #1
+    strh r0, [r1]
+    str r0, [r1, #8]           @ IME
+.endif
     @ DMA0: one row of the table at each HBlank.
 main:
     ldr r0, =0x02000000
@@ -113,6 +127,14 @@ main:
     strh r9, [r8], #2
     ldr r7, [r8, #64]
     adds r9, r9, r7
+.ifdef LITERAL
+    ldr r0, =0x00030001
+    adr r1, table
+    and r2, r10, #30
+    ldrh r1, [r1, r2]
+    add r9, r9, r1
+    eor r9, r9, r0
+.endif
     bl leaf
     subs r10, r10, #1
     bne 5b
@@ -129,4 +151,14 @@ leaf:
     tst r9, #1
     addne r9, r9, r10
     bx lr
+.ifdef LITERAL
+vblank:                        @ The BIOS passes 0x04000000 in R0.
+    add r2, r0, #0x200
+    mov r1, #1
+    strh r1, [r2, #2]
+    bx lr
+table:
+    .hword 0x0101, 0x0203, 0x0305, 0x0407, 0x0509, 0x060B, 0x070D, 0x080F
+    .hword 0x0911, 0x0A13, 0x0B15, 0x0C17, 0x0D19, 0x0E1B, 0x0F1D, 0x101F
+.endif
     .ltorg

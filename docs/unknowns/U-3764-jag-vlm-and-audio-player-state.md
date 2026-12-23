@@ -4,7 +4,7 @@ component: "CD unit boot ROM player"
 question: "Where do the CD player and the Virtual Light Machine in the CD boot ROM keep their state, such as the current track and effect?"
 impact: low
 impact_note: "debugger view only"
-filed_from: "[CD BIOS calls](../specs/jag/cd-bios-calls.md) (issue #770)"
+filed_from: "[CD BIOS calls](../../crates/top-core/src/jag/cd_bios.rs) (issue #770)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3764 — VLM and audio player state in the CD unit
