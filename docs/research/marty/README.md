@@ -7,8 +7,11 @@ software, so most hardware facts come from FM Towns sources.
 
 **This is an incomplete first pass.** It was written in a short session from
 the sources listed under [References](#references). The official hardware
-reference, the *FM TOWNS Technical Databook* \[TDB], has been located but not
-read yet. Section 14 lists what is missing before the plan can be written.
+reference, the *FM TOWNS Technical Databook* \[TDB], has been located and only
+sampled: four passages were checked through the machine-read text of the scan
+(timer table, sprite summary, the two sound chips). Each use says so; the page
+images were not compared yet. Section 14 lists what is missing before the plan
+can be written.
 
 Every claim names its source by the keys in [References](#references) and
 carries a confidence level as defined in
@@ -39,12 +42,29 @@ Crystals on the Marty main board, read from a board drawing in \[M-DRV] (`single
 |---|---|---|
 | 32 MHz | 32 000 000 Hz | Processor `CLK2`. The 386SX divides it by two inside: 16 000 000 Hz processor clock (`official` for the divide-by-two, \[I-SX]). |
 | 28.63636 MHz | 315/11 MHz (eight times the NTSC colour subcarrier) | Video. The exact rational is `inferred` from the nominal value. |
-| 4.9152 MHz | 4 915 200 Hz | Candidate source of the interval timer clock: \[M-CLK] clocks timer channels 0 and 1 at 307 200 Hz, which is this crystal divided by 16 (`inferred` link, `single-source (MAME)` value). Serial port clock: `unknown`. |
+| 4.9152 MHz | 4 915 200 Hz | Candidate source of the interval timer clock. \[TDB] Table I-3-24 lists 307.2 kHz as a timer input clock and \[M-CLK] clocks timer channels 0 and 1 at 307 200 Hz: the value has two sources, one of them `official`. That it is this crystal divided by 16 is `inferred`. The same table lists 1.2288 MHz, which is this crystal divided by 4 (`inferred`), and \[TDB] names a 1.2288 MHz line clock among the bus signals. |
 | 32.768 kHz | 32 768 Hz | Real-time clock (`single-source (MAME)`: the driver clocks its clock chip from this value; the board drawing shows an RTC58323). |
 
-Not established yet, all `unknown`: the FM chip clock and the PCM chip clock
-(\[M-CLK] uses 8 MHz for both and marks the real value as not known) (\[WP] quotes a 19.6 kHz sample rate, which a
-divide-by-384 chip would need about 7.5 MHz for); how the board produces the
+Interval timers, from \[TDB] section 3.4.1 and Table I-3-24 (`official`, read
+from machine text in which the table columns are not aligned, so the pairing
+of channel and clock below is the probable one, not a verified one): two
+8253-type chips give six channels. Channel 0 is the software interval timer,
+channel 1 serves I/O control, channel 2 is sound, channel 4 is the baud rate
+generator, channels 3 and 5 are reserved. Three channels are listed at
+307.2 kHz and one at 1.2288 MHz (probably channel 4). Only channels 0 and 1
+can raise an interrupt. The operating modes are fixed by design: mode 3 on
+channels 0, 2 and 3 as the machine text reads (channel 3 is reserved, so the
+last digit may be a misread 4), mode 0 on channel 1. The gate inputs do not control
+counting.
+
+Not established yet, all `unknown`: the FM chip clock and the PCM chip clock.
+\[M-CLK] uses 8 MHz for both and marks the real value as not known. \[WP]
+quotes a 19.6 kHz sample rate, which a divide-by-384 chip would need about
+7.5 MHz for; a later-model appendix of \[TDB] speaks of an existing fixed
+sampling rate of 19.2 kHz, which the same division would put at 7.3728 MHz
+(one and a half times the 4.9152 MHz crystal). Which converter that 19.2 kHz
+belongs to was not established, so neither figure is used. Also `unknown`:
+how the board produces the
 other three dot clocks listed in section 6 when only one video crystal is
 drawn; the CD drive controller clock. The plan must not fix time domains
 before these are read from \[TDB].
@@ -160,7 +180,7 @@ contract.
 - Video memory: 512 KiB, plus 128 KiB of sprite RAM \[WP]\[M-MAP]. The board drawing shows four 1-megabit video RAM chips and one 64K × 16 RAM \[M-DRV] (`inferred` match).
 - Two layers, or one layer that uses all of the memory. Colour depths: 16 colours, 256 colours, 32 768 colours \[WP]\[M-VID].
 - A display controller with 32 sixteen-bit registers: horizontal and vertical sync widths and totals, a display window per layer (horizontal and vertical start and end), and per layer a frame start address, a horizontal adjust and two address offsets; one zoom register with a 4-bit horizontal and a 4-bit vertical factor per layer; three control registers. Control register 1 selects the dot clock: 28.6363, 24.5454, 25.175 or 21.0525 MHz \[M-VID].
-- Sprites: up to 1024, 16 × 16 pixels, drawn by the sprite controller **into video memory** (a layer), not composed at output time \[M-DRV]\[WP]. Drawing takes time and has a busy flag; its rate is `unknown`.
+- Sprites: up to 1024, 16 × 16 pixels, drawn by the sprite controller **into video memory** (a layer), not composed at output time \[M-DRV]\[WP]. \[TDB]'s sprite display summary agrees on 1024 sprites and on drawing into video memory, and adds (`official`, machine text): at most 896 patterns can be defined in the sprite pattern memory; each sprite entry holds a pattern number, a position and a transform flag; the hardware walks the entries by index and transfers the result to video memory; sprite display uses page 1 (layer 1) as a 256 × 512 virtual screen. Drawing takes time and has a busy flag \[M-DRV]; its rate is `unknown`.
 - A text mode exists for the system software, also drawn into video memory \[M-DRV].
 - Output: the Marty has composite and S-Video only. Software that programs a 31 kHz mode (640 × 480 non-interlaced) is shown interlaced at 15 kHz by the console \[WP] (`single-source`, uncited there). How the console converts, and what it does with modes it cannot show, is `unknown` and is the main model difference in video.
 
@@ -172,13 +192,15 @@ All are in \[TDB] sections 4.6.9, 4.7 and 4.10.2 by its table of contents.
 
 | Source | Part | Notes |
 |---|---|---|
-| FM | YM3438 on the board drawing \[M-DRV]; \[WP] says YM2612 | Six channels. Same register model; the difference is the output stage. `top-opn2` models both. |
-| PCM | Ricoh RF5C68 per \[WP]\[M-DRV]; the board drawing shows a Ricoh RU6101MF | Eight channels, 64 KiB wave RAM seen through a 4 KiB window. Whether the RU6101MF is an RF5C68 under another marking is `unknown`. |
+| FM | YM3438 on the board drawing \[M-DRV]; \[WP] and \[TDB] section 5.4 (written for the computers) say YM2612 | Six channels. Same register model; the difference is the output stage. `top-opn2` models both. |
+| PCM | Ricoh RF5C68 per \[WP]\[M-DRV] and \[TDB] section 5.3 (`official` for the computers); the board drawing shows a Ricoh RU6101MF | Eight channels (\[TDB]: eight voices at once), 64 KiB wave RAM (\[TDB] block diagram) seen through a 4 KiB window. Whether the RU6101MF is an RF5C68 under another marking is `unknown`. |
 | CD audio | from the drive | 16-bit stereo, 44 100 Hz. |
 | Buzzer | timer output | Listed as a volume source in \[G-DOC]. |
 
 An electronic volume block sits at `04E0`–`04E3` and a mute at `04D5`
-\[M-DRV]. The mixer levels, the filters and the PCM sample rate are `unknown`.
+\[M-DRV]. \[TDB]'s block diagram of the computers names an MB87078 as the
+electronic volume and an AD7820 as the sampling converter; the Marty board
+drawing shows a YM6063 instead, whose role is not confirmed. The mixer levels, the filters and the PCM sample rate are `unknown`.
 One driver note says software relies on wave RAM powering up filled with
 `FF` \[M-DRV, machine start comment] (`single-source`).
 
@@ -273,7 +295,7 @@ restart, and every timing table.
 
 ## 14. What is missing before the plan
 
-1. Read \[TDB]: memory and I/O maps, interrupt and DMA assignment, timers, display controller, sprite controller, palette and priority, sound routing, CD-ROM commands, floppy, pad and mouse, IC card. Replace `single-source (MAME)` rows by `official` where the book confirms them and record every disagreement.
+1. Read \[TDB] in full, from the page images (only four passages were sampled so far): memory and I/O maps, interrupt and DMA assignment, timers, display controller, sprite controller, palette and priority, sound routing, CD-ROM commands, floppy, pad and mouse, IC card. Replace `single-source (MAME)` rows by `official` where the book confirms them and record every disagreement.
 2. Find a source for what the console changes relative to the computers (the book predates or barely covers it): the 15 kHz output path, the extension ROM, the pad Zoom button, the boot menu, the missing devices.
 3. Clock tree as exact rationals (section 2).
 4. The 386 feature census design (section 3) and the processor specification from \[I-PRM].
@@ -319,7 +341,7 @@ Not decided. Candidates, with what is known from their own documentation:
 
 | Key | Source |
 |---|---|
-| \[TDB] | Chiba N., *FM TOWNS Technical Databook*, 3rd revised edition, ASCII, 1994. Scan: <https://archive.org/details/3FmTowns>. Located, not read yet. |
+| \[TDB] | Chiba N., *FM TOWNS Technical Databook*, 3rd revised edition, ASCII, 1994. Scan: <https://archive.org/details/3FmTowns>. Sampled only, through the scan's machine-read text: section 3.4.1 and Table I-3-24 (timers), the sprite display summary in chapter 4, sections 5.3 and 5.4 (PCM and FM), the hardware block diagram in chapter 1. The book describes the computers and mentions the Marty once, in a history note. |
 | \[I-PRM] | Intel, *80386 Programmer's Reference Manual*, 1986. Not re-read for this note; edition and page numbers are pinned in the processor specification. |
 | \[I-SX] | Intel, *386 SX Microprocessor* data sheet. Same remark. |
 | \[M-DRV] | `ref: mame@938df4c2bfd607a4632619e2fa91a1e5145cda25:src/mame/fujitsu/fmtowns.cpp:1-222` (model table, port list, interrupt list, machine IDs, board drawing) and `:2854-2870` (console configuration). |
