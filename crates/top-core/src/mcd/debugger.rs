@@ -58,7 +58,7 @@ impl CdMachine {
         md_at: u64,
         target: Time,
     ) -> Result<(), (Time, RunFault)> {
-        debug_assert!(self.config.board == CdBoard::MegaCd);
+        debug_assert_eq!(self.config.board, CdBoard::MegaCd);
         self.frame_cache = None;
         self.advance_board::<false, _>(exec, md_at, target)
     }
