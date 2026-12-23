@@ -50,6 +50,33 @@ fn sms_anaglyph_screenshot_saves_the_composed_picture() {
     app.close().unwrap();
 }
 
+#[test]
+fn opening_an_archive_of_several_games_names_the_one_that_started() {
+    let scratch = Scratch::new("archive-first-game");
+    let mut app = desktop(&scratch.0.join("config"));
+    let first = eight_bit_cart(4, &[0xf3, 0x18, 0xfe]);
+    let second = eight_bit_cart(4, &[0xf3, 0, 0x18, 0xfe]);
+    let pack = scratch.0.join("pack.zip");
+    sms_zip(&pack, &[("first.sms", &first), ("second.sms", &second)]);
+    let single = scratch.0.join("single.zip");
+    sms_zip(&single, &[("only.sms", &first)]);
+
+    app.open(&pack).unwrap();
+    let source = game(&mut app).source.clone();
+    let notice = top_i18n::t!("shell-notice-archive-first", title = source.title());
+    let shown = app.notice.take().map(|(text, _)| text);
+    assert_eq!(shown.as_ref(), Some(&notice));
+
+    // The library names the game, and one game needs no choice.
+    app.open_source(&source).unwrap();
+    assert_ne!(app.notice.take().map(|(text, _)| text), Some(notice));
+    app.open(&single).unwrap();
+    let title = game(&mut app).source.title();
+    let notice = top_i18n::t!("shell-notice-archive-first", title = title);
+    assert_ne!(app.notice.take().map(|(text, _)| text), Some(notice));
+    app.close().unwrap();
+}
+
 fn sms_zip(path: &Path, entries: &[(&str, &[u8])]) {
     use std::io::Write as _;
     let mut archive = zip::ZipWriter::new(fs::File::create(path).unwrap());

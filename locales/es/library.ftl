@@ -264,6 +264,10 @@ library-hint-open = Abrir
 library-hint-play = Jugar
 # Context: Library controller hint: the X button opens the game details. Room: ~10 characters.
 library-hint-details = Detalles
+# Context: Library controller hint: the X button on a table header opens the list of columns to show. Room: ~10 characters.
+library-hint-columns = Columnas
+# Context: Library controller hint: the A button on a table header sorts by that column. Room: ~10 characters.
+library-hint-sort = Ordenar
 # Context: Library controller hint: the shoulder buttons move between the library's areas. Room: ~10 characters.
 library-hint-areas = Áreas
 # Context: Library controller hint: the D-pad Left moves to the systems sidebar. Room: ~10 characters.
@@ -363,6 +367,8 @@ library-column-region = Región
 library-column-compatibility = Compatibilidad
 # Context: Library Table column header, Sort menu entry and column picker: when the game was last played. Room: ~14 characters.
 library-column-last-played = Última partida
+# Context: Library table, a column header's accessible description. $key is the shortcut, Shift+F10. Read by screen readers only.
+library-columns-shortcut = Pulsa { $key } para elegir las columnas.
 
 ## Game details sidebar: hero, tabs, actions and the Details tab. Migrated in UX-B2.
 
