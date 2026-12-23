@@ -841,6 +841,7 @@ mod revision_tests {
         let mut disc_entry = inspect(&disc, &stop, &open, &options, None);
         cartridge.games.clear();
         disc_entry.games[0].disc = Some(super::super::ListedDisc::Ambiguous);
+        disc_entry.games[0].candidate = Some(System::MegaCd);
         for entry in [&mut cartridge, &mut disc_entry] {
             entry.build = "previous-build".into();
         }

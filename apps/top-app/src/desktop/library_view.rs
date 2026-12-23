@@ -839,6 +839,30 @@ mod tests {
         assert_eq!(mark(top_content::PBC_LABEL), mark("Master System"));
     }
 
+    #[test]
+    fn a_converter_game_is_listed_with_master_system() {
+        use top_content::Family;
+        let root = Scratch::new("library-catalogue-system");
+        let mut cart = vec![0; 0x8000];
+        cart[0x7ff0..0x7ff8].copy_from_slice(b"TMR SEGA");
+        cart[0x7fff] = 0x6c;
+        std::fs::write(root.0.join("game.gg"), cart).unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let scan = crate::library::scan(std::slice::from_ref(&root.0), &stop).unwrap();
+        let mut game = scan.games[0].clone();
+        assert_eq!(catalogue_system(None, &game), Some(System::GameGear));
+        game.family = Some(Family::MegaDrive);
+        assert_eq!(catalogue_system(None, &game), Some(System::MegaDrive));
+        game.pbc = true;
+        assert_eq!(catalogue_system(None, &game), Some(System::MasterSystem));
+        (game.family, game.pbc) = (None, false);
+        assert_eq!(catalogue_system(None, &game), None);
+        game.candidate = Some(System::GameGear);
+        assert_eq!(catalogue_system(None, &game), Some(System::GameGear));
+        let label = system_label(None, &game, false);
+        assert_eq!(label.as_deref(), Some("Game Gear"));
+    }
+
     /// A saved view of the removed Unidentified entry opens on All Games.
     #[test]
     fn a_saved_view_of_a_removed_system_opens_all_games() {

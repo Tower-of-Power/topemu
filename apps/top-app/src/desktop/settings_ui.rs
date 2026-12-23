@@ -1306,7 +1306,8 @@ pub(super) fn open_settings(
         return;
     }
     if output.commands.contains(&ShellCommand::OpenControls) {
-        // All Games has no Controls tab of its own: open Mega Drive's, as the BIOS shortcut below does (UX-A7 #1222 nit 3).
+        // All Games has no Controls tab of its own: open Mega Drive's, as
+        // the BIOS shortcut below does (UX-A7 #1222 nit 3).
         let system = game.map_or_else(
             || {
                 if library_system == System::All {

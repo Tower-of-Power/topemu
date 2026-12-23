@@ -48,6 +48,19 @@ TopEmu hosts software-rendered cores. GPU hardware rendering (Tier H2) is
 deferred. See the [libretro host spec](docs/specs/libretro-host.md) for
 compatibility, discovery and save behaviour.
 
+## What the library lists
+
+The library lists a file when it can tell which system it is for. A file whose
+header or signature fits two systems is listed under one of them until you
+start it and choose. A cartridge takes the first of its systems in the
+sidebar's order, with Master System ahead of Game Gear. A disc takes the first
+system that the dialog offers.
+
+Other files are left out, such as chip dumps from an arcade set that only have
+the size of a cartridge. To play one anyway, open it with **File → Open game…**
+and choose its system. If its folder is in the library, it is then listed under
+the system it ran on.
+
 ## Listen to a game soundtrack
 
 Select a game in the library and open **Music** between **Details** and
