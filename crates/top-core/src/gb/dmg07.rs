@@ -454,10 +454,13 @@ impl GbQuadExt for System<GbQuad> {
             }
         }
         options.attached &= occupied;
-        let [a, b, c, d] = seats;
-        let take =
-            |seat: Option<System<Gb>>| seat.map(|system| system.into_machine(&KEY)).transpose();
-        let mut boards = [take(a)?, take(b)?, take(c)?, take(d)?];
+        let mut boards = seats.map(|seat| {
+            seat.map(|system| {
+                system
+                    .into_machine(&KEY)
+                    .expect("seat checked as canonical")
+            })
+        });
         let mut digest = Sha256::new();
         digest.update(b"GB four-seat DMG-07 v1");
         digest.update([occupied, options.attached]);
