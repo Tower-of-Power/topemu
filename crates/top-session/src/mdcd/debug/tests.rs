@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use crate::{FrameDigests, SUB_68K};
+use alloc::vec;
+use core::num::NonZeroU64;
+use top_core::{CdBios, CdBiosStatus, CdModel, CdRegion, Mode2Config, WordRamProfile};
+use top_host_api::{
+    CoreSession, ExecutionPhase, FrameOutputs, RunControl, RunOutcome as HostOutcome, VideoOut,
+};
+
+struct Discard;
+impl top_host_api::AudioSink for Discard {
+    fn push(&mut self, _: top_host_api::PcmBatch<'_>) {}
+}
+impl top_host_api::EffectSink for Discard {
+    fn stage(&mut self, _: top_host_api::Effect) {}
+}
+
+/// The main 68000 counts in work RAM. The sub 68000 loops at `$100`:
+/// `NOP; MOVE.B #$5A,$2000.L; BRA.S $100`.
+const SUB_LOOP: [u16; 6] = [0x4e71, 0x13fc, 0x005a, 0x0000, 0x2000, 0x60f4];
+const SUB_START: u32 = 0x100;
+
+fn session() -> NativeSession<MdCd> {
+    let mut code: Vec<u16> = Vec::new();
+    let sub_vectors = [0x0007, 0xfff0, 0x0000, 0x0100];
+    let upload = (0u16..)
+        .step_by(2)
+        .zip(sub_vectors)
+        .chain((0x100u16..).step_by(2).zip(SUB_LOOP));
+    for (address, word) in upload {
+        code.extend([0x33fc, word, 0x0002, address]); // MOVE.W #word,$02xxxx
+    }
+    code.extend([0x13fc, 0x0001, 0x00a1, 0x2001]); // Release the sub 68000.
+    // ADDQ.W #1,D0; MOVE.W D0,$FF1000.L; BRA back.
+    code.extend([0x5240, 0x33c0, 0x00ff, 0x1000, 0x60f6]);
+    let mut bios = vec![0; top_core::CD_BIOS_LEN];
+    bios[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
+    bios[0x70..0x72].copy_from_slice(&[0xff, 0xff]);
+    for (i, word) in code.into_iter().enumerate() {
+        bios[0x200 + i * 2..][..2].copy_from_slice(&word.to_be_bytes());
+    }
+    let system = System::power_on_mode2(
+        Mode2Config {
+            board: top_core::Board::EARLY_NTSC,
+            options: top_core::MdOptions::default(),
+            bios: CdBios::new(
+                bios.into_boxed_slice(),
+                CdRegion::Usa,
+                CdModel::Model1,
+                CdBiosStatus::Candidate,
+            )
+            .unwrap(),
+            phase: 0,
+            drive_phase: 0,
+            strict: false,
+            word: WordRamProfile::default(),
+        },
+        Box::default(),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    NativeSession::new_no_disc(system).unwrap()
+}
+
+fn run(session: &mut NativeSession<MdCd>) -> Option<StopReason> {
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut Discard,
+        effects: &mut Discard,
+    };
+    let control = RunControl {
+        video: true,
+        audio: true,
+        audio_never_needed: false,
+        phase: ExecutionPhase::Retained,
+    };
+    match session.run_frame(control, &mut out) {
+        HostOutcome::FrameDone => None,
+        HostOutcome::Stopped(reason) => Some(reason),
+    }
+}
+
+fn digests(session: &mut NativeSession<MdCd>) -> FrameDigests {
+    session.digests().expect("a complete field")
+}
+
+fn breakpoint(source: SourceId, pc: u32) -> Rule {
+    Rule {
+        source,
+        selector: RuleSelector::Instruction { pc },
+    }
+}
+
+fn write_watch(source: SourceId, space: AddressSpace, address: u64) -> Rule {
+    Rule {
+        source,
+        selector: RuleSelector::Access {
+            space: AccessSpace::Architectural(space),
+            addresses: address..=address,
+            kind: AccessKind::Write,
+            lanes: 3,
+            phase: AccessPhase::Post,
+            value: None,
+            status: None,
+            action: RuleAction::Stop,
+        },
+    }
+}
+
+#[test]
+fn a_sub_breakpoint_keeps_the_field_whole() {
+    let mut plain = session();
+    let mut debugged = session();
+    assert!(debugged.caps().probe);
+    for session in [&mut plain, &mut debugged] {
+        assert!(run(session).is_none());
+    }
+    let probe = debugged.probe().expect("Mega CD probe");
+    let id = probe.set_rule(breakpoint(SUB_68K, SUB_START)).unwrap();
+    assert!(probe.armed());
+    let reason = run(&mut debugged).expect("a stop inside the field");
+    assert!(!reason.field_finalized);
+    let [stop] = reason.stops.as_slice() else {
+        panic!("one stop, got {:?}", reason.stops);
+    };
+    assert_eq!((stop.source, stop.rule_id), (SUB_68K, id));
+    assert_eq!(stop.detail, StopDetail::Instruction { pc: SUB_START });
+    let location = Probe::location(&debugged, SUB_68K).unwrap();
+    assert_eq!(location.pc, SUB_START);
+    assert_eq!(location.bytes, [0x4e, 0x71]);
+    // Continue to a second stop, then to the end of the field.
+    assert!(run(&mut debugged).is_some());
+    debugged.probe().unwrap().clear_rule(id).unwrap();
+    assert!(run(&mut debugged).is_none());
+    assert!(run(&mut plain).is_none());
+    assert_eq!(debugged.cut(), plain.cut());
+    assert_eq!(digests(&mut debugged), digests(&mut plain));
+}
+
+#[test]
+fn write_watches_report_both_processors() {
+    let mut session = session();
+    run(&mut session);
+    for (source, space, address) in [
+        (M68K, M68K_SPACE, 0xff_1000),
+        (SUB_68K, crate::SUB_68K_SPACE, 0x2000),
+    ] {
+        let id = session
+            .probe()
+            .unwrap()
+            .set_rule(write_watch(source, space, address))
+            .unwrap();
+        let reason = run(&mut session).expect("a watched write");
+        assert_eq!(reason.stops[0].source, source);
+        let StopDetail::Access {
+            address: hit,
+            kind: AccessKind::Write,
+            value: Some(value),
+            ..
+        } = reason.stops[0].detail
+        else {
+            panic!("an access stop, got {:?}", reason.stops[0].detail);
+        };
+        assert_eq!(hit, address);
+        assert!(source == M68K || value & 0xff == 0x5a);
+        session.probe().unwrap().clear_rule(id).unwrap();
+    }
+}
+
+#[test]
+fn rules_outside_a_processor_are_refused() {
+    let mut session = session();
+    let probe = session.probe().unwrap();
+    for (rule, error) in [
+        (breakpoint(Z80, 0x1_0000), DebugError::InvalidTarget),
+        (breakpoint(SourceId(3), 0), DebugError::Unsupported),
+        (write_watch(M68K, Z80_SPACE, 0), DebugError::Unsupported),
+        // The Z80 has one byte lane.
+        (write_watch(Z80, Z80_SPACE, 0), DebugError::InvalidTarget),
+    ] {
+        assert_eq!(probe.set_rule(rule), Err(error));
+    }
+    assert!(!probe.armed());
+}
+
+#[test]
+fn the_sub_steps_and_its_trace_holds_the_bytes_that_ran() {
+    let mut session = session();
+    run(&mut session);
+    let probe = session.probe().unwrap();
+    let config = TraceConfig {
+        capture_registers: true,
+        ..TraceConfig::for_cpus(SUB_TRACE)
+    };
+    probe.set_trace_logging(Some(config)).unwrap();
+    let id = probe.set_rule(breakpoint(SUB_68K, SUB_START)).unwrap();
+    run(&mut session).expect("the breakpoint");
+    let probe = session.probe().unwrap();
+    probe.clear_rule(id).unwrap();
+    probe.clear_trace_log().unwrap();
+    for expected in [SUB_START + 2, SUB_START + 10] {
+        session
+            .probe()
+            .unwrap()
+            .step(StepUnit::Instruction { master: SUB_68K })
+            .unwrap();
+        run(&mut session).expect("one step");
+        assert_eq!(Probe::location(&session, SUB_68K).unwrap().pc, expected);
+    }
+    let log = session.trace_log().unwrap();
+    let entries: Vec<_> = log
+        .entries
+        .iter()
+        .map(|entry| (entry.source, entry.pc, entry.instruction_bytes().to_vec()))
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            (SUB_68K, SUB_START, vec![0x4e, 0x71]),
+            (
+                SUB_68K,
+                SUB_START + 2,
+                vec![0x13, 0xfc, 0, 0x5a, 0, 0, 0x20, 0]
+            ),
+        ]
+    );
+    assert!(log.entries.iter().all(|entry| entry.registers.is_some()));
+}
+
+#[test]
+fn a_field_step_ends_with_the_field() {
+    let mut session = session();
+    let probe = session.probe().unwrap();
+    let id = probe.step(StepUnit::Field).unwrap();
+    let reason = run(&mut session).expect("the field stop");
+    assert!(reason.field_finalized && !reason.step_pending);
+    assert_eq!(reason.stops[0].rule_id, id);
+    assert_eq!(reason.stops[0].detail, StopDetail::FieldEnd);
+    assert!(run(&mut session).is_none());
+}
+
+#[test]
+fn writes_count_as_outside_and_integrity_closes_the_debugger() {
+    let mut session = session();
+    run(&mut session);
+    let probe = session.probe().unwrap();
+    probe
+        .edit_memory(crate::SUB_68K_SPACE, 0x3000, &[1, 2, 3])
+        .unwrap();
+    let mut read = [0; 3];
+    probe.peek(crate::SUB_68K_SPACE, 0x3000, &mut read).unwrap();
+    assert_eq!(read, [1, 2, 3]);
+    // The BIOS is not RAM.
+    assert!(matches!(
+        probe.edit_memory(M68K_SPACE, 0x200, &[0]),
+        Err(DebugError::RefusedBecause(_))
+    ));
+    assert_eq!(session.outside_writes(), 1);
+    session
+        .probe()
+        .unwrap()
+        .set_rule(breakpoint(SUB_68K, SUB_START))
+        .unwrap();
+    session.set_integrity_mode(true).unwrap();
+    assert!(session.probe().is_none());
+    assert!(run(&mut session).is_none());
+    session.set_integrity_mode(false).unwrap();
+    assert!(!session.probe().unwrap().armed());
+}
+
+#[test]
+fn a_state_load_keeps_the_rules_and_drops_the_step() {
+    let mut session = session();
+    assert!(run(&mut session).is_none());
+    let state = session.save_slot("debugger").unwrap();
+    let probe = session.probe().unwrap();
+    let old = probe.set_rule(breakpoint(SUB_68K, SUB_START)).unwrap();
+    let rule = breakpoint(SUB_68K, SUB_START + 2);
+    let id = probe.replace_rule(old, rule.clone()).unwrap();
+    assert_eq!(probe.clear_rule(old), Err(DebugError::UnknownRule));
+    let step = StepUnit::Instruction { master: M68K };
+    let cancelled = probe.step(step).unwrap();
+    probe.clear_rule(cancelled).unwrap();
+    probe.step(step).unwrap();
+    session.load_slot(&state).unwrap();
+    assert_eq!(session.probe().unwrap().rules(), [(id, rule)]);
+    let reason = run(&mut session).expect("the kept breakpoint");
+    assert!(!reason.step_pending);
+    assert_eq!(reason.stops.len(), 1);
+    assert_eq!(
+        reason.stops[0].detail,
+        StopDetail::Instruction { pc: SUB_START + 2 }
+    );
+}

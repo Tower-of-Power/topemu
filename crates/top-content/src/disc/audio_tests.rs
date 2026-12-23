@@ -11,7 +11,7 @@ use super::budget::{self, SCRATCH_CAP, SECTOR_BYTES};
 use super::import::{ImportOptions, ResidentDisc, import_cue, import_cue_capped};
 use super::{ErrorKind, TrimRecord};
 
-fn sheet(dir: &Path, name: &str, kind: &str, bytes: &[u8]) -> PathBuf {
+pub(super) fn sheet(dir: &Path, name: &str, kind: &str, bytes: &[u8]) -> PathBuf {
     fs::write(dir.join(name), bytes).unwrap();
     let cue = dir.join("audio.cue");
     fs::write(
@@ -22,16 +22,16 @@ fn sheet(dir: &Path, name: &str, kind: &str, bytes: &[u8]) -> PathBuf {
     cue
 }
 
-fn load(cue: &Path) -> ResidentDisc {
+pub(super) fn load(cue: &Path) -> ResidentDisc {
     import_cue(cue, &ImportOptions::new()).unwrap()
 }
-fn raw(disc: &ResidentDisc) -> Vec<u8> {
+pub(super) fn raw(disc: &ResidentDisc) -> Vec<u8> {
     disc.toc().sectors()[150..]
         .iter()
         .flat_map(|s| s.raw)
         .collect()
 }
-fn failure(cue: &Path) -> ErrorKind {
+pub(super) fn failure(cue: &Path) -> ErrorKind {
     import_cue(cue, &ImportOptions::new()).err().unwrap().kind()
 }
 fn pcm(samples: &[i32], bits: u16) -> Vec<u8> {
@@ -404,7 +404,7 @@ fn mp3_pinned_qualification() {
     }
 }
 
-fn hex(bytes: [u8; 32]) -> String {
+pub(super) fn hex(bytes: [u8; 32]) -> String {
     use std::fmt::Write;
     bytes.iter().fold(String::new(), |mut s, b| {
         write!(s, "{b:02x}").unwrap();

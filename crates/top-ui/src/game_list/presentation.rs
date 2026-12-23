@@ -8,7 +8,7 @@ use egui::{
 
 use top_i18n::t;
 
-use super::{Column, Compat, Game, Sort, ViewMode, draw_regions, media};
+use super::{Column, Compat, Game, LibraryView, Sort, ViewMode, draw_regions, media, sidebar};
 use crate::design::{self, DARK, radius, size, space, text};
 
 const SEGMENT_WIDTH: f32 = 32.;
@@ -213,7 +213,7 @@ pub(super) fn sort_menu(ui: &mut Ui, sort: Sort, compact: bool) -> (Id, Option<C
                     }
                     response
                 });
-                move_sort_focus(ui, &items);
+                move_menu_focus(ui, &items);
                 choice
             })
         })
@@ -229,7 +229,88 @@ pub(super) fn sort_menu(ui: &mut Ui, sort: Sort, compact: bool) -> (Id, Option<C
     (trigger.id, choice)
 }
 
-fn move_sort_focus(ui: &Ui, items: &[Response]) {
+/// The key that opens the column chooser on a focused header, as named in
+/// the header's accessible description.
+pub(super) const COLUMNS_KEY: &str = "Shift+F10";
+
+/// The column chooser of a table header. A secondary click opens it at the
+/// pointer; [`COLUMNS_KEY`], or the pad's X button (Cmd+I from the platform),
+/// opens it under the focused header, with the focus in the menu. Returns the
+/// column the player switched and whether the menu was opened by key.
+pub(super) fn columns_menu(
+    ui: &Ui,
+    header: &Response,
+    of: Column,
+    view: &LibraryView,
+) -> (Option<Column>, bool) {
+    // Named by the column: a header's own id moves to its neighbour when a
+    // column before it is hidden from this menu.
+    let popup_id = ui.make_persistent_id(("library columns", of.key()));
+    if header.has_focus()
+        && !Popup::is_any_open(ui.ctx())
+        && ui.memory(|m| m.is_above_modal_layer(ui.layer_id()))
+        && (sidebar::take(ui, Modifiers::SHIFT, Key::F10)
+            || (crate::bridge::pad_active(ui) && sidebar::take(ui, Modifiers::COMMAND, Key::I)))
+    {
+        Popup::open_id(ui.ctx(), popup_id);
+    }
+    let was_open = Popup::is_id_open(ui.ctx(), popup_id);
+    // A menu opened by the pointer remembers where; one opened by key has no
+    // position and hangs from the header.
+    let by_key = was_open && Popup::position_of_id(ui.ctx(), popup_id).is_none();
+    let mut popup = Popup::context_menu(header)
+        .id(popup_id)
+        .style(design::menu_style);
+    if by_key {
+        popup = popup.anchor(header);
+    }
+    let last = view.columns.iter().filter(|c| c.visible).count() == 1;
+    let toggled = popup
+        .show(|ui| {
+            design::menu_body(ui, |ui| {
+                let mut toggled = None;
+                let mut items = Vec::with_capacity(Column::ALL.len());
+                for column in Column::ALL {
+                    let mut visible = view.columns[column as usize].visible;
+                    let enabled = !last || !visible;
+                    let item = design::menu_indent(ui, |ui| {
+                        ui.add_enabled(enabled, egui::Checkbox::new(&mut visible, column.label()))
+                    });
+                    design::focus_ring(ui, &item);
+                    crate::settings::keep_in_view(ui, &item);
+                    if item.changed() {
+                        toggled = Some(column);
+                    }
+                    if enabled {
+                        items.push(item);
+                    }
+                }
+                if by_key && !ui.is_sizing_pass() {
+                    if ui.memory(|m| m.focused().is_none_or(|id| id == header.id)) {
+                        if let Some(first) = items.first() {
+                            first.request_focus();
+                        }
+                    } else {
+                        move_menu_focus(ui, &items);
+                    }
+                }
+                toggled
+            })
+        })
+        .and_then(|popup| popup.inner);
+    if toggled == Some(of) {
+        // The header leaves with its column and will not show this menu
+        // again. Left open, it would hold off typing for one more pass.
+        Popup::close_id(ui.ctx(), popup_id);
+    }
+    let open = Popup::is_id_open(ui.ctx(), popup_id);
+    if by_key && !open && ui.input(|input| input.key_pressed(Key::Escape)) {
+        header.request_focus();
+    }
+    (toggled, by_key)
+}
+
+fn move_menu_focus(ui: &Ui, items: &[Response]) {
     let Some(index) = items.iter().position(Response::has_focus) else {
         return;
     };

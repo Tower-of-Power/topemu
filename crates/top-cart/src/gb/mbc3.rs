@@ -174,6 +174,7 @@
 //! - `U-2051` — Open-bus decay duration on disabled-RAM reads.
 //! - `U-2053` — MBC3 latch disarming on non-`$00`/`$01` writes and non-RTC `$08–$0C` decode.
 //! - `U-2054` — MBC3 RTC 4 µs inter-access timing window and silicon-revision rollover details.
+//! - `U-3690` — MBC3 clock contents when the battery is first connected.
 //!
 //! # References
 //!
@@ -201,7 +202,7 @@ use top_time::GbTimebase;
 const MASKS: [u8; 5] = [0x3f, 0x3f, 0x1f, 0xff, 0xc1];
 
 /// A normalized MBC3 clock image. Host epoch metadata belongs to the writer.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct RtcSnapshot {
     #[id(1)]
     pub live: [u8; 5],
@@ -211,7 +212,17 @@ pub struct RtcSnapshot {
     pub phase: u32,
 }
 
+/// The seed an optional snapshot decodes into, and the base of a partial one.
+impl Default for RtcSnapshot {
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
+
 impl RtcSnapshot {
+    /// Clock with no saved image: day 0, 00:00:00, running, carry clear and
+    /// nothing latched. The contents of a real clock whose battery was just
+    /// connected are U-3690.
     pub const ZERO: Self = Self {
         live: [0; 5],
         latched: [0; 5],

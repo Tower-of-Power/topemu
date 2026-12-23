@@ -529,7 +529,7 @@ fn x32cd_file_epoch_and_chunk_layouts() {
     let files = [S32xCdProfile::Exact, S32xCdProfile::Play]
         .map(|profile| x32cd_file(&x32cd_fixture(true, profile, false)));
     for file in &files {
-        assert_eq!(image_epoch(file).unwrap(), 0x3243_4409);
+        assert_eq!(image_epoch(file).unwrap(), 0x3243_440a);
     }
     let rows = chunk_rows(&files[0]);
     assert_eq!(
@@ -547,11 +547,11 @@ fn x32cd_file_epoch_and_chunk_layouts() {
             "CLK  MACH v6 02cc121c1ffc6a56",
             "CART CART v4 0d7524667befc4cb",
             "FM   OPN2 v2 8c94822369a190d0",
-            "IO   MDIO v2 eb015abe15632681",
+            "IO   MDIO v3 0ee091a9c1746edd",
             "PSG  PSG  v2 65abc99ca622ca43",
             "VDP  VDP  v5 a8bba79859fda54a",
-            "XSH0 SH2  v5 c2a92e0ffe8565e2",
-            "XSH1 SH2  v5 c2a92e0ffe8565e2",
+            "XSH0 SH2  v6 24014dd882b00593",
+            "XSH1 SH2  v6 24014dd882b00593",
             "XBUS XBUS v1 faa88e2b95463ef5",
             "X32  SERX v20 8408ccc90c75d6a9",
             "CSUB M68K v4 686ee6c06b079e5d",
@@ -650,7 +650,7 @@ fn mld_tables_files_and_probes() {
             "CLK  MACH v6 02cc121c1ffc6a56",
             "CART CART v4 0d7524667befc4cb",
             "FM   OPN2 v2 8c94822369a190d0",
-            "IO   MDIO v2 eb015abe15632681",
+            "IO   MDIO v3 0ee091a9c1746edd",
             "PSG  PSG  v2 65abc99ca622ca43",
             "VDP  VDP  v5 a8bba79859fda54a",
             "CSUB M68K v4 686ee6c06b079e5d",

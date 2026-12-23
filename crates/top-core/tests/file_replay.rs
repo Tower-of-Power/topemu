@@ -1651,7 +1651,7 @@ fn buffered_vdp_file_cut() {
 }
 
 #[test]
-fn xband_mdio_v1_file_migrates_existing_attachments() {
+fn older_mdio_files_migrate_existing_attachments() {
     let (board, rom, _) = workload("inline");
     let mut source = support::machine(board, &rom, 1);
     source
@@ -1664,42 +1664,54 @@ fn xband_mdio_v1_file_migrates_existing_attachments() {
             )),
         )
         .unwrap();
-    let mut old = image_at(&mut source, 200_001);
+    let current = image_at(&mut source, 200_001);
 
-    // Reconstruct the v1 MDIO chunk by removing the appended field from
-    // each port. Keep the original file's other chunks and identity.
+    // The XBAND keyboard came with v2 (field 12), the Activator with v3 (13).
+    for (version, layout, first) in [
+        (1, 0xcad6_54e7_ac7e_aa5a_u64, 12),
+        (2, 0xeb01_5abe_1563_2681, 13),
+    ] {
+        let old = downgrade_io(&current, version, layout, first);
+        let mut restored = support::machine(board, &rom, 2);
+        let mut tools = restored.file_tools(0).unwrap();
+        assert_eq!(
+            restored.load_file(&old, &mut tools).unwrap().compatibility,
+            Compatibility::Migrated
+        );
+        assert_eq!(
+            restored.accessory(top_io::PortId::Two),
+            top_io::Accessory::SaturnKeyboard
+        );
+        assert_eq!(hash(&mut restored), hash(&mut source));
+    }
+}
+
+/// An older MDIO chunk: every port loses the peripheral fields from `first`
+/// on. The original file's other chunks and identity stay.
+fn downgrade_io(current: &[u8], version: u16, layout: u64, first: u16) -> Vec<u8> {
+    let mut old = current.to_vec();
     let (chunk, end, ports) = locate(&old, IO, &[2]);
     let mut removed = 0;
     for index in (0..3).rev() {
         let (_, _, peripheral) = locate(&old, IO, &[2, element(index), 4]);
-        let (_, _, xband) = locate(&old, IO, &[2, element(index), 4, 12]);
-        let size = xband.len() + 7;
+        let (_, _, field) = locate(&old, IO, &[2, element(index), 4, first]);
+        let start = field.start - 7;
+        let size = peripheral.end - start;
         let old_len = u32::try_from(peripheral.len() - size).unwrap();
         old[peripheral.start - 4..peripheral.start].copy_from_slice(&old_len.to_be_bytes());
-        old.drain(xband.start - 7..xband.end);
+        old.drain(start..peripheral.end);
         removed += size;
     }
     let old_len = u32::try_from(ports.len() - removed).unwrap();
     old[ports.start - 4..ports.start].copy_from_slice(&old_len.to_be_bytes());
     let end = end - removed;
-    old[chunk + 9..chunk + 11].copy_from_slice(&1u16.to_be_bytes());
-    old[chunk + 11..chunk + 19].copy_from_slice(&0xcad6_54e7_ac7e_aa5a_u64.to_be_bytes());
+    old[chunk + 9..chunk + 11].copy_from_slice(&version.to_be_bytes());
+    old[chunk + 11..chunk + 19].copy_from_slice(&layout.to_be_bytes());
     let len = u32::try_from(end - chunk - 23).unwrap();
     old[chunk + 19..chunk + 23].copy_from_slice(&len.to_be_bytes());
     let sum = xxh64(0, &old[chunk..end]);
     old[end..end + 8].copy_from_slice(&sum.to_be_bytes());
-
-    let mut restored = support::machine(board, &rom, 2);
-    let mut tools = restored.file_tools(0).unwrap();
-    assert_eq!(
-        restored.load_file(&old, &mut tools).unwrap().compatibility,
-        Compatibility::Migrated
-    );
-    assert_eq!(
-        restored.accessory(top_io::PortId::Two),
-        top_io::Accessory::SaturnKeyboard
-    );
-    assert_eq!(hash(&mut restored), hash(&mut source));
+    old
 }
 
 fn downgrade_clock(old: &mut Vec<u8>, version: u16, first_missing: u16, layout: u64) {

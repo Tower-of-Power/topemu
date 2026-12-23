@@ -371,14 +371,22 @@ impl UiBridge {
         let moved = editing.map(|(id, _)| id) != self.editing;
         self.editing = editing.map(|(id, _)| id);
         // The list registered before the rest of the pass was laid out. A
-        // popup or modal may have opened after it; an idle frame would then
-        // keep the device listening under it until the next input.
+        // popup, a modal or a window may have opened after it; an idle frame
+        // would then keep the device listening under it until the next input.
+        // The pass is over, so the last frame's areas are the ones just shown.
         let target = self
             .ctx
             .data(|data| data.get_temp::<TypeAhead>(TypeAhead::key()))
             .filter(|t| {
                 !egui::Popup::is_any_open(&self.ctx)
-                    && self.ctx.memory(|m| m.is_above_modal_layer(t.layer))
+                    && self.ctx.memory(|m| {
+                        m.is_above_modal_layer(t.layer)
+                            && !m.layer_ids().any(|layer| {
+                                layer.order == egui::Order::Middle
+                                    && layer != t.layer
+                                    && m.areas().visible_last_frame(&layer)
+                            })
+                    })
             });
         editing
             .map(|(id, ime)| TextInput {

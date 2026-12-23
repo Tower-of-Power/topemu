@@ -23,6 +23,7 @@
 //! | [`NeoFaultKind::WatchdogNearExpiry`] | The armed watchdog went more than 7/8 of its period without a kick | S-NG-SYS quirk 14, U-2407 |
 //! | [`NeoFaultKind::SpriteOverflow`] | More than 96 sprites eligible on a displayed line | LSPC §2.4, SNK Hardware pp. 4 and 18 (official) |
 //! | [`NeoFaultKind::CommandNmiDisabled`] | A sound command posted while the Z80 had its NMI disabled | S-NG-SYS quirk 10, U-2405 |
+//! | [`NeoFaultKind::LspcLowByteWrite`] | A 68000 byte write to the odd address of an LSPC register | S-NG-SYS quirk 8, LSPC §1 (consensus) |
 //!
 //! Where the evidence leaves a point open the detector reports only what the evidence
 //! supports and the point is an unknown: U-2438 (the measurement points of SNK's access
@@ -43,15 +44,18 @@ pub enum NeoFaultKind {
     SpriteOverflow,
     /// A sound command was posted while the Z80 had its NMI disabled.
     CommandNmiDisabled,
+    /// A 68000 byte write to the odd address of an LSPC register, which the chip ignores.
+    LspcLowByteWrite,
 }
 
 impl NeoFaultKind {
     /// Every detector, in the order the view lists them.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::VramSpacing,
         Self::WatchdogNearExpiry,
         Self::SpriteOverflow,
         Self::CommandNmiDisabled,
+        Self::LspcLowByteWrite,
     ];
 
     /// A stable identifier for logs and settings.
@@ -62,6 +66,7 @@ impl NeoFaultKind {
             Self::WatchdogNearExpiry => "neo-watchdog-near-expiry",
             Self::SpriteOverflow => "neo-sprite-overflow",
             Self::CommandNmiDisabled => "neo-command-nmi-disabled",
+            Self::LspcLowByteWrite => "neo-lspc-low-byte-write",
         }
     }
 
@@ -73,6 +78,7 @@ impl NeoFaultKind {
             Self::WatchdogNearExpiry => "Watchdog about to expire",
             Self::SpriteOverflow => "More than 96 sprites on a line",
             Self::CommandNmiDisabled => "Z80 command posted with the NMI disabled",
+            Self::LspcLowByteWrite => "Byte write to the low half of an LSPC register",
         }
     }
 
@@ -99,6 +105,11 @@ impl NeoFaultKind {
                 "Board spec quirk 10: a command raises the Z80 NMI only when the Z80 has enabled \
                  NMIs (consensus); whether the NMI is level or pulse differs between references \
                  (U-2405). The NMI gate after a reset is U-2439."
+            }
+            Self::LspcLowByteWrite => {
+                "Board spec quirk 8: a byte write to the odd address of an LSPC register is \
+                 ignored, and one to the even address is copied into both halves of the \
+                 register (consensus of MAME and Geolith). Registers need word writes."
             }
         }
     }
@@ -130,9 +141,10 @@ pub struct NeoFinding {
     /// The instruction that did, when known.
     pub pc: Option<u32>,
     /// The measured quantity of the first occurrence: CPU cycles between two accesses,
-    /// ticks since the last kick, or sprites on the line. Zero where there is none.
+    /// ticks since the last kick, sprites on the line, the sound command, or the address of
+    /// the ignored LSPC write.
     pub measured: u64,
-    /// The bound the measurement crossed, in the same unit.
+    /// The bound the measurement crossed, in the same unit. Zero where there is none.
     pub bound: u64,
     /// The worst measurement seen: the smallest spacing, or the largest of the others.
     pub worst: u64,

@@ -120,8 +120,8 @@ impl History {
             else {
                 continue;
             };
-            if let Some(result) = lane.worker.as_mut().and_then(RewindWorker::poll) {
-                ring.accept_rewind(result);
+            if let Some(worker) = &mut lane.worker {
+                worker.store(ring);
             }
             match ring.capture_rewind() {
                 Ok(capture) => {
