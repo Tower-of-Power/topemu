@@ -229,7 +229,7 @@
 //!    rows marked as requiring the Sega CD, read 2026-12-23.
 //!
 //! [U-0716]: archived source
-//! [U-0807]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-0807-32xcd-identification.md
+//! [U-0807]: <https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-0807-32xcd-identification.md>
 use super::operafs::{self, OperaProbe};
 use super::{DiscError, ErrorKind, ResidentDisc};
 use top_core::{
