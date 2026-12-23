@@ -19,7 +19,7 @@ use crate::{
     AudioConfig, AudioDevice, Clock, Command, CommandError, Discontinuity, Event, FastForwardSpeed,
     Message, PacingMode, PlaybackConfig, Reply, RuntimeSession, Status,
     audio::{Audio, PcmQueue},
-    diagnostics::{Buttons, Capture},
+    diagnostics::{Buttons, Capture, Entry, FieldAccount, FieldParts},
     io_worker::{self, SaveWorker},
     pacing::{CadenceWindow, Pacer, SpeedMeter, VSYNC_SPEED_LIMIT, VsyncPacer, cadence_locks},
     rewind_worker::RewindWorker,
@@ -495,6 +495,7 @@ fn setup<S: RuntimeSession + 'static>(
         clock,
         performance: None,
         diagnostics: None,
+        account: FieldAccount::default(),
         recording: None,
         io: endpoints,
         fixed: session.fixed_vsync_field(),
@@ -556,6 +557,7 @@ struct Driver<'a> {
     recording: Option<crate::performance::recording::Sink>,
     performance: Option<crate::performance::Live>,
     diagnostics: Option<Box<Capture>>,
+    account: FieldAccount,
     clock: &'a dyn Clock,
     io: Endpoints,
     session: Box<dyn RuntimeSession>,
@@ -692,6 +694,9 @@ impl Driver<'_> {
             }
             if let (Some(start), Some(live)) = (waiting, &mut self.performance) {
                 live.idle += start.elapsed();
+            }
+            if let Some(parts) = self.account.part() {
+                parts.wait += self.clock.now().saturating_sub(now);
             }
         }
     }
@@ -1689,6 +1694,7 @@ impl Driver<'_> {
             .with_multiplier(multiplier.unwrap_or(1));
         self.vsync = VsyncPacer::default();
         self.anchored = now;
+        self.account.reset();
         let old_rate = self.status.content_rate;
         if self.update_av_config() || reason != Discontinuity::PacingChanged {
             // A new timeline starts on the timer until the window refills.
@@ -1768,7 +1774,9 @@ impl Driver<'_> {
         self.io.video.timing = None;
         let started =
             (!single && self.status.pacing == PacingMode::Vsync).then(|| self.clock.now());
+        self.account_field(single);
         let measuring = self.diagnostics.as_ref().map(|_| self.clock.now());
+        let disc = top_content::disc_read_time();
         self.field_start = (self.clock.now(), self.session.cut().edge);
         self.latch_input();
         let (outcome, packet) = if self.performance.is_some() {
@@ -1776,6 +1784,11 @@ impl Driver<'_> {
         } else {
             self.run_frame()
         };
+        if let Some(parts) = self.account.part() {
+            let elapsed = self.clock.now().saturating_sub(self.field_start.0);
+            parts.disc = top_content::disc_read_time().saturating_sub(disc);
+            parts.machine = elapsed.saturating_sub(parts.disc);
+        }
         if let (Some(capture), Some(start)) = (&mut self.diagnostics, measuring) {
             capture.drain(
                 &mut *self.session,
@@ -1822,7 +1835,7 @@ impl Driver<'_> {
                 }
             }
         }
-        self.capture_rewind();
+        self.account_part(|parts| &mut parts.rewind, Self::capture_rewind);
         self.report_levels();
         for diagnostic in self.session.core().take_guest_diagnostics() {
             self.emit(Event::GuestDiagnostic(diagnostic));
@@ -1868,11 +1881,43 @@ impl Driver<'_> {
                 self.audio
                     .observe_speed(now, speed, self.status.fast_forward.is_some());
                 if !pacing_changed {
-                    self.audio.submit(speed, &self.pcm);
+                    self.account_part(
+                        |parts| &mut parts.audio,
+                        |driver| driver.audio.submit(speed, &driver.pcm),
+                    );
                 }
             }
             self.report_audio();
             self.publish_status();
+        }
+    }
+
+    /// Close the account of the previous field and open this one's. Plain
+    /// Play, with neither a log nor the performance panel, keeps none.
+    fn account_field(&mut self, single: bool) {
+        if single || (self.diagnostics.is_none() && self.performance.is_none()) {
+            self.account.reset();
+            return;
+        }
+        let closed = self.account.open(self.clock.now());
+        if let (Some(capture), Some(parts)) = (&self.diagnostics, closed) {
+            capture.note(&*self.session, self.field, Entry::Field(parts));
+        }
+        if let Some(live) = &mut self.performance {
+            live.closed = closed;
+        }
+    }
+
+    /// Run `work` and add its time to one part of the open account.
+    fn account_part(
+        &mut self,
+        part: impl FnOnce(&mut FieldParts) -> &mut Duration,
+        work: impl FnOnce(&mut Self),
+    ) {
+        let start = self.account.part().is_some().then(|| self.clock.now());
+        work(self);
+        if let (Some(start), Some(parts)) = (start, self.account.part()) {
+            *part(parts) += self.clock.now().saturating_sub(start);
         }
     }
 
@@ -1896,6 +1941,7 @@ impl Driver<'_> {
         let idle = std::mem::take(&mut live.idle);
         let sample = live.index % SAMPLE_PERIOD == 0;
         live.index = live.index.wrapping_add(1);
+        let previous = live.closed.take();
         let instructions = self.recording.is_none();
         let root = self.session.performance_root();
         let run = |hooks| {
@@ -1940,6 +1986,7 @@ impl Driver<'_> {
             emulation,
             stages: sample.then_some(meter),
             plain_instructions,
+            previous,
         })));
         result
     }
@@ -2169,6 +2216,9 @@ impl Driver<'_> {
             self.status.missed_deadlines += u64::from(now > due || slip.is_some());
             if let Some(late) = slip {
                 self.status.slips += 1;
+                if let Some(capture) = &self.diagnostics {
+                    capture.note(&*self.session, self.field, Entry::Slip(late));
+                }
                 // The deadline anchor moved, but the PCM is still contiguous.
                 self.emit(Event::Discontinuity(Discontinuity::Slip { late }));
             }
