@@ -256,6 +256,8 @@ def table(args):
     split = []
     for row in rows:
         name = row.get("label", row["system"])
+        if row.get("profile"):
+            name += f", {row['profile']}"
         if row.get("note"):
             name += f" ({row['note']})"
         if "error" in row:

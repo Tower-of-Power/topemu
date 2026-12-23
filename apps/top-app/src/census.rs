@@ -508,8 +508,8 @@ struct Row {
     /// does not change with the container.
     sha1: String,
     data_sha1: Option<String>,
-    /// The launch profile: the one the desktop plays with.
-    profile: &'static str,
+    /// The execution profile of a system that has more than one.
+    profile: Option<&'static str>,
     rewind: bool,
     warmup: usize,
     fields: usize,
@@ -738,11 +738,12 @@ fn measure(
         ratio(av.sample_rate) / ratio(av.fps)
     });
     let (cuts, bytes) = status.rewind_storage;
+    let media = staged.diagnostic_media(None);
     let row = Row {
         system: staged.system_label(),
         sha1: sha1.into(),
-        data_sha1: staged.diagnostic_media(None).content_sha1(),
-        profile: "Play",
+        data_sha1: media.content_sha1(),
+        profile: media.execution_profile,
         rewind,
         warmup: options.warmup,
         fields: samples.len(),

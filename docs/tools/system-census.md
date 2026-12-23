@@ -70,6 +70,10 @@ another place, for example at a change of video mode, stays in `field` only;
 rewind compression, decoders, save writer. The runs go as fast as they can, so
 a slow helper thread gets less work per field than it does in real time.
 
+`profile` is the execution profile the launch chose, on a system that has more
+than one. Jaguar starts in Exact; `"options": {"jag_execution_profile": "play"}`
+in the list selects Play.
+
 `budget_ms` is the emulated time per field. A row fits when `field` stays under
 it. `audio_frames_per_field` comes from the declared rates. `state_bytes` is the
 size of a user save at the last field, and `rewind_cut_bytes` the mean size of
