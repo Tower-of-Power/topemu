@@ -6,21 +6,11 @@ use top_bus::Size;
 use top_huc6272::RainbowPort;
 use top_v810::Width;
 
-use super::devices::Device;
-
 #[derive(Default)]
 pub(super) struct Rainbow(pub top_huc6271::Rainbow);
 
-impl Device for Rainbow {
-    fn peek(&self, port: u32, _: Width, _: u64) -> Option<u16> {
-        Some(self.0.peek_port(port))
-    }
-
-    fn read(&mut self, port: u32, _: Width, _: u64) -> Option<u16> {
-        Some(self.0.read_port(port))
-    }
-
-    fn write(&mut self, port: u32, width: Width, data: u16, _: u64) {
+impl Rainbow {
+    pub fn write(&mut self, port: u32, width: Width, data: u16) {
         let size = if width == Width::Byte {
             Size::Byte
         } else {
@@ -29,7 +19,7 @@ impl Device for Rainbow {
         self.0.write_port(port, u32::from(data), size);
     }
 
-    fn reset(&mut self, _: u64) {
+    pub fn reset(&mut self) {
         self.0.reset();
     }
 }

@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Run from the repository root to verify all File layouts against a trusted Git revision."""
+"""Run from the repository root to verify the File layouts and the stable
+condition ids against a trusted Git revision. Both registers are append-only."""
 
 import argparse
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -59,6 +61,31 @@ def layouts(sources):
     return result
 
 
+def condition_ids(path, contents):
+    ids = json.loads(contents).get("condition_ids", {})
+    if len(set(ids.values())) != len(ids):
+        raise ValueError(f"{path}: duplicate condition id")
+    return ids
+
+
+def check_condition_ids(base):
+    """A saved CPU latch holds the id (STATE-FILE-FORMAT.md section 4.1)."""
+    for name in git("ls-tree", "-r", "-z", "--name-only", base, "--", "crates/").split("\0"):
+        path = Path(name)
+        if path.name != "microprogram.json":
+            continue
+        old = condition_ids(name, git("show", f"{base}:{name}"))
+        if not old:
+            continue
+        new = condition_ids(name, path.read_text(encoding="utf-8")) if path.exists() else {}
+        for condition, number in old.items():
+            if new.get(condition) != number:
+                raise ValueError(
+                    f"{name}: condition_ids is append-only: {condition} must keep id {number}. "
+                    "Keep a retired name and its id, and give a new condition an unused id"
+                )
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", required=True, help="trusted merge base or previous tip")
@@ -68,5 +95,6 @@ if __name__ == "__main__":
         for key, digest in layouts(historical(args.base)).items():
             if registered.get(key) != digest:
                 sys.exit(f"removed or changed released File schema {key[0]:08x}/{key[1]}")
+        check_condition_ids(args.base)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))
