@@ -11,6 +11,7 @@ use top_cart::nes::{
 use top_state::{Pod, Put, StateError, StateHash, file, xxh64};
 use top_time::{NesTimebase, NesTimingProfile};
 
+use super::prelude::*;
 use super::{
     AudioStrobe, CpuReadResult, ExpansionAudioRouting, Mirroring, Nes, NesBoardTrait, NesCartState,
     NesConfig, NesConsoleProfile, NesContinuation, Vrc7AudioState, Vrc7Board, Vrc7Variant,
@@ -559,7 +560,7 @@ fn mixer_routing_and_board_gate_govern_vrc7_pcm_output() {
         INSTANCE,
     )
     .unwrap();
-    assert!(silent_b.machine.sys.vrc7_audio.is_none());
+    assert!(silent_b.machine().vrc7_audio.is_none());
     let mut pcm_b = Pcm::default();
     run_audio(&mut silent_b, end, &mut pcm_b);
     assert!(pcm_b.frames.iter().all(|&frame| frame == [0, 0]));
@@ -595,8 +596,8 @@ fn split_and_restored_vrc7_runs_match_audio_and_state_digests_ntsc_and_pal() {
         let mut source = System::<Nes>::nes_power_on_ines(config, &rom, INSTANCE).unwrap();
         let mut prefix_pcm = Pcm::default();
         run_audio(&mut source, split, &mut prefix_pcm);
-        let saved_cart = source.machine.sys.cart.save_state();
-        let saved_vrc7 = source.machine.sys.vrc7_audio.as_ref().unwrap().save_state();
+        let saved_cart = source.machine().cart.save_state();
+        let saved_vrc7 = source.machine().vrc7_audio.as_ref().unwrap().save_state();
 
         let mut tools = source.nes_file_tools().unwrap();
         let mut portable = vec![0; tools.size_bound()];
@@ -614,11 +615,10 @@ fn split_and_restored_vrc7_runs_match_audio_and_state_digests_ntsc_and_pal() {
         from_file
             .nes_load_file(&portable[..len], &mut tools)
             .unwrap();
-        assert_eq!(from_file.machine.sys.cart.save_state(), saved_cart);
+        assert_eq!(from_file.machine().cart.save_state(), saved_cart);
         assert_eq!(
             from_file
-                .machine
-                .sys
+                .machine()
                 .vrc7_audio
                 .as_ref()
                 .unwrap()
@@ -639,7 +639,7 @@ fn split_and_restored_vrc7_runs_match_audio_and_state_digests_ntsc_and_pal() {
         // 2. Positional restore.
         let mut from_pos = System::<Nes>::nes_power_on_ines(config, &rom, INSTANCE).unwrap();
         from_pos.nes_decode(&positional, &mut scratch).unwrap();
-        assert_eq!(from_pos.machine.sys.cart.save_state(), saved_cart);
+        assert_eq!(from_pos.machine().cart.save_state(), saved_cart);
         let mut pos_pcm = Pcm {
             first: prefix_pcm.first,
             frames: prefix_pcm.frames.clone(),
@@ -651,7 +651,7 @@ fn split_and_restored_vrc7_runs_match_audio_and_state_digests_ntsc_and_pal() {
         // 3. Slot restore after mutating forward.
         run_video(&mut source, split + 40 * M2);
         source.load(&mut slot).unwrap();
-        assert_eq!(source.machine.sys.cart.save_state(), saved_cart);
+        assert_eq!(source.machine().cart.save_state(), saved_cart);
         let mut slot_pcm = prefix_pcm;
         run_audio(&mut source, end, &mut slot_pcm);
         assert_eq!(
@@ -755,8 +755,8 @@ fn invalid_vrc7_nesc_and_nvrc_scalars_are_rejected_atomically() {
     let nvrc_pos_offset =
         header + NesContinuation::WIRE_LEN - <Option<Vrc7AudioState> as Pod>::WIRE_LEN;
 
-    let valid_cart = source.machine.sys.cart.save_state();
-    let valid_nvrc = source.machine.sys.vrc7_audio.as_ref().unwrap().save_state();
+    let valid_cart = source.machine().cart.save_state();
+    let valid_nvrc = source.machine().vrc7_audio.as_ref().unwrap().save_state();
     assert_eq!(valid_cart.kind, 10);
 
     let mut target = System::<Nes>::nes_power_on_ines(config, &rom, INSTANCE).unwrap();

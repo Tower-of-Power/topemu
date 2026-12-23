@@ -12,6 +12,7 @@ use super::{
     CpuReadResult, LoadError, Mirroring, Nes, NesBoard, NesBoardTrait, NesCartState, NesConfig,
     NesMachine, NesPowerOnError, state::NesScalars,
 };
+use super::{prelude::*, tests::tamper};
 use crate::{Play, RunOutcome, System};
 
 const HEADER: usize = 16;
@@ -350,29 +351,30 @@ fn four_screen_uses_four_independent_nametables() {
         let rom = image(mapper, 0, true, 8);
         let mut system =
             System::<Nes>::nes_power_on_ines(NesConfig::ntsc(), &rom, INSTANCE).unwrap();
-        let machine = &mut system.machine.sys;
-        machine.ppu.state.flags = 0;
-        assert_eq!(machine.ppu.ciram.len(), 4096);
-        for (address, value) in [
-            (0x2000, 0x10),
-            (0x2400, 0x21),
-            (0x2800, 0x32),
-            (0x2c00, 0x43),
-        ] {
-            set_ppu_address(machine, address);
-            ppu_dots(machine, 3);
-            cpu_write(machine, 0x2007, value);
-        }
-        cpu_write(machine, 0xa000, 1);
-        assert_eq!(machine.cart.mirroring(), Mirroring::FourScreen);
-        for (address, value) in [
-            (0x3000, 0x10),
-            (0x3400, 0x21),
-            (0x3800, 0x32),
-            (0x3c00, 0x43),
-        ] {
-            assert_eq!(machine.peek_ppu(address), value);
-        }
+        tamper(&mut system, |machine| {
+            machine.ppu.state.flags = 0;
+            assert_eq!(machine.ppu.ciram.len(), 4096);
+            for (address, value) in [
+                (0x2000, 0x10),
+                (0x2400, 0x21),
+                (0x2800, 0x32),
+                (0x2c00, 0x43),
+            ] {
+                set_ppu_address(machine, address);
+                ppu_dots(machine, 3);
+                cpu_write(machine, 0x2007, value);
+            }
+            cpu_write(machine, 0xa000, 1);
+            assert_eq!(machine.cart.mirroring(), Mirroring::FourScreen);
+            for (address, value) in [
+                (0x3000, 0x10),
+                (0x3400, 0x21),
+                (0x3800, 0x32),
+                (0x3c00, 0x43),
+            ] {
+                assert_eq!(machine.peek_ppu(address), value);
+            }
+        });
     }
 }
 
@@ -420,7 +422,7 @@ fn restore(machine: &mut System<Nes>, form: Form) {
             machine.save(&mut slot).unwrap();
             let later = machine.cut().edge + 251;
             run(machine, later);
-            write(&mut machine.machine.sys.cart, 0xc000, 0xff);
+            tamper(machine, |m| write(&mut m.cart, 0xc000, 0xff));
             machine.load(&mut slot).unwrap();
         }
     }
@@ -434,25 +436,26 @@ fn digest(machine: &mut System<Nes>) -> top_state::StateHash {
 fn continuation(cut_in_filter: bool, form: Option<Form>) -> top_state::StateHash {
     let mut machine = boot();
     run(&mut machine, 2003);
-    let sys = &mut machine.machine.sys;
-    write(&mut sys.cart, 0xa001, 0x80);
-    write(&mut sys.cart, 0x7000, 0x5a);
-    assert!(sys.ppu.ciram.set(0x800, 0xbc));
-    let mut ciram = CIRAM;
-    sys.cart.write_ppu(0x1234, 0xa5, &mut ciram, 0);
-    write(&mut sys.cart, 0xc000, 2);
-    write(&mut sys.cart, 0xc001, 0);
-    write(&mut sys.cart, 0xe001, 0);
-    clock(&mut sys.cart);
-    clock(&mut sys.cart);
-    assert_eq!(sys.cart.save_state().mmc3.irq_counter, 1);
-    if cut_in_filter {
-        sys.cart.observe_ppu_addr(0x2000, 0);
-        for edge in 1..=2 {
-            sys.cart.tick_m2(edge);
+    tamper(&mut machine, |sys| {
+        write(&mut sys.cart, 0xa001, 0x80);
+        write(&mut sys.cart, 0x7000, 0x5a);
+        assert!(sys.ppu.ciram.set(0x800, 0xbc));
+        let mut ciram = CIRAM;
+        sys.cart.write_ppu(0x1234, 0xa5, &mut ciram, 0);
+        write(&mut sys.cart, 0xc000, 2);
+        write(&mut sys.cart, 0xc001, 0);
+        write(&mut sys.cart, 0xe001, 0);
+        clock(&mut sys.cart);
+        clock(&mut sys.cart);
+        assert_eq!(sys.cart.save_state().mmc3.irq_counter, 1);
+        if cut_in_filter {
+            sys.cart.observe_ppu_addr(0x2000, 0);
+            for edge in 1..=2 {
+                sys.cart.tick_m2(edge);
+            }
+            assert_eq!(sys.cart.save_state().mmc3.a12_low_edges, 2);
         }
-        assert_eq!(sys.cart.save_state().mmc3.a12_low_edges, 2);
-    }
+    });
     let before = digest(&mut machine);
     if let Some(form) = form {
         restore(&mut machine, form);
@@ -461,15 +464,17 @@ fn continuation(cut_in_filter: bool, form: Option<Form>) -> top_state::StateHash
     assert_eq!(machine.peek_cpu(0x7000), 0x5a);
     assert_eq!(machine.peek_ppu(0x2800), 0xbc);
     assert_eq!(machine.peek_ppu(0x1234), 0xa5);
-    let cart = &mut machine.machine.sys.cart;
-    assert!(!cart.irq_asserted());
-    if cut_in_filter {
-        cart.tick_m2(3);
-        cart.observe_ppu_addr(0x3000, 3);
-    } else {
-        clock(cart);
-    }
-    assert!(cart.irq_asserted());
+    tamper(&mut machine, |m| {
+        let cart = &mut m.cart;
+        assert!(!cart.irq_asserted());
+        if cut_in_filter {
+            cart.tick_m2(3);
+            cart.observe_ppu_addr(0x3000, 3);
+        } else {
+            clock(cart);
+        }
+        assert!(cart.irq_asserted());
+    });
     run(&mut machine, 4097);
     digest(&mut machine)
 }
@@ -492,8 +497,8 @@ fn all_snapshot_forms_resume_mid_a12_filter_and_mid_irq_countdown() {
 fn invalid_mmc3_scalars_reject_file_and_positional_load_atomically() {
     let mut source = boot();
     run(&mut source, 2003);
-    write(&mut source.machine.sys.cart, 0xa001, 0x80);
-    write(&mut source.machine.sys.cart, 0x7000, 0xad);
+    tamper(&mut source, |m| write(&mut m.cart, 0xa001, 0x80));
+    tamper(&mut source, |m| write(&mut m.cart, 0x7000, 0xad));
     let mut tools = source.nes_file_tools().unwrap();
     let mut portable = vec![0; tools.size_bound()];
     let len = source.nes_save_file(&mut portable, &mut tools).unwrap();

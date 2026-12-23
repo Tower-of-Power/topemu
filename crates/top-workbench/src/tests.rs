@@ -12,6 +12,7 @@ use top_time::Time;
 
 use crate::*;
 
+mod cable;
 mod file;
 mod hold;
 
@@ -199,6 +200,10 @@ impl SeatSink for Silence {
     }
 
     fn video(&mut self, _: VideoOut<'_>) {}
+
+    fn mark(&mut self) {}
+
+    fn take_back(&mut self) {}
 }
 
 impl BenchHost for Host {

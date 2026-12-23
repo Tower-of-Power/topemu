@@ -74,7 +74,6 @@ mod audio;
 mod bus;
 mod debugger;
 mod ext;
-mod gaps;
 mod memory;
 mod state;
 
@@ -944,7 +943,7 @@ impl NeoGeoMachine {
         self.effect(exec, MAIN, at);
         if self.controls.displays.active_slot() != slot_before {
             // Slot switch reset the Z80, YM2610, link and cancelled any strobe.
-            gaps::forget_boundaries(exec, SOUND);
+            exec.forget_announcements(SOUND);
         }
         self.effect_with(exec, SOUND, at, rom_source);
 
@@ -1221,8 +1220,8 @@ impl NeoGeoMachine {
             top_z80::Registers::power_on(),
             grid.align_up(&sound_clock(board), self.time(at)),
         );
-        gaps::forget_boundaries(exec, MAIN);
-        gaps::forget_boundaries(exec, SOUND);
+        exec.forget_announcements(MAIN);
+        exec.forget_announcements(SOUND);
         if X::OBSERVED {
             for master in [MAIN, SOUND] {
                 exec.probe(&ProbeEvent::Accept {
@@ -2055,11 +2054,8 @@ impl NeoGeoExt for System<NeoGeo> {
     }
 
     fn neogeo_replace_card(&mut self, image: &[u8; board::MEMCARD_BYTES], write_protected: bool) {
-        // KERNEL-GAP: an owner edit of canonical storage for a host media swap,
-        // called by the frontend's card slot. It must succeed on a provisional
-        // machine too and must leave the debug epoch and admissions unchanged.
-        // `with_auxiliary` does exactly that but is documented for auxiliary data.
-        self.access(&owner::KEY).with_auxiliary(|machine| {
+        // The host may swap the card in any state, so debugger history is kept.
+        self.access(&owner::KEY).drive(|machine| {
             assert!(machine.memory.card.write(0, image));
             machine.controls.card.set_write_protected(write_protected);
         });

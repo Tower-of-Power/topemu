@@ -7,7 +7,10 @@ use top_time::{PceTimebase as Grid, Time};
 
 use crate::{
     Play, RunOutcome, System,
-    pce::{Pce, PceAccessories, PceProfile, PceSaveStore, input::memory_base::LEN},
+    pce::{
+        Pce, PceAccessories, PceProfile, PceSaveStore, input::memory_base::LEN, prelude::*,
+        tests::tamper,
+    },
 };
 
 #[test]
@@ -34,9 +37,10 @@ fn in_flight_transfer_round_trips_all_state_forms() {
     // Drive the same board port as the guest. Save after the first bit
     // of a two-bit read while CLR remains high.
     let clock = |sys: &mut System<Pce>, bit| {
-        let devices = &mut sys.machine.sys.devices;
-        devices.write(0x1f_f000, bit, cut.edge);
-        devices.write(0x1f_f000, bit | 2, cut.edge);
+        tamper(sys, |devices| {
+            devices.write(0x1f_f000, bit, cut.edge);
+            devices.write(0x1f_f000, bit | 2, cut.edge);
+        });
     };
     let kind = PceSaveStore::MemoryBase;
     let mut expected = vec![0; LEN];
@@ -58,7 +62,7 @@ fn in_flight_transfer_round_trips_all_state_forms() {
     let assert_resume = |sys: &mut System<Pce>| {
         assert_eq!(sys.pce_save_image(kind).unwrap(), expected);
         assert_eq!(sys.pce_peek_physical(0x1f_f000).value, Read::Driven(0xf1));
-        sys.machine.sys.devices.write(0x1f_f000, 3, cut.edge);
+        tamper(sys, |dev| dev.write(0x1f_f000, 3, cut.edge));
         assert_eq!(sys.pce_peek_physical(0x1f_f000).value, Read::Driven(0xf1));
         clock(sys, 0);
         assert_eq!(sys.pce_peek_physical(0x1f_f000).value, Read::Driven(0xf0));

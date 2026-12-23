@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Debugger extension of the Atari 8-bit computers.
+//! Debugger extension of the Atari XEGS.
 
 use crate::{DebugError, Probe};
 
-/// Debugger methods of the Atari 8-bit computers.
+/// Debugger methods of the Atari XEGS.
 pub trait A8ProbeExt: Probe {}
 
-/// Debugger commands of the Atari 8-bit computers.
+/// Debugger commands of the Atari XEGS.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum A8Command {}
 

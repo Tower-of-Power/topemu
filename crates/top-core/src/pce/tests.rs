@@ -12,13 +12,17 @@ use top_state::{StateError, StateHash};
 use top_time::{PceTimebase as Grid, Time};
 
 use super::{
-    PCE_BLANK, Pce, PceBase, PceButtons, PceError, PceHostInput, PceProfile, PceRegion, PceRevision,
+    PCE_BLANK, Pce, PceBase, PceButtons, PceError, PceHostInput, PceProfile, PceRegion,
+    PceRevision,
+    board::{Devices, owner},
+    prelude::*,
 };
 use crate::{Inspect, Play, Rewind, RuleMatch, RunOutcome, System, TableKind};
 
 mod input;
 mod mapper;
 mod memory_base;
+mod ownership;
 mod video;
 
 const END: Time = Time::pce(4096 * Grid::MASTER);
@@ -57,6 +61,16 @@ fn seeded() -> System<Pce> {
 struct Capture {
     spans: Vec<(Span, PixelCode)>,
     pcm: Vec<(u64, [i16; 2])>,
+}
+
+/// Work the devices behind the CPU at the current cut.
+pub(super) fn tamper<T>(sys: &mut System<Pce>, op: impl FnOnce(&mut Devices) -> T) -> T {
+    let cut = sys.cut();
+    let mut access = sys.access(&owner::KEY);
+    let mut pass = access.begin_pass();
+    let result = op(&mut pass.machine_mut().devices);
+    pass.commit(cut);
+    result
 }
 
 /// One entry for each dot, however the run batched them.
