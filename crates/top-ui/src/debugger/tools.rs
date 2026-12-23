@@ -25,6 +25,7 @@ mod lynx_audio;
 mod lynx_events;
 mod neo_bus;
 mod neo_events;
+mod neo_faults;
 pub(super) mod neo_system;
 mod ngp;
 mod pce_audio_cd;
@@ -55,8 +56,8 @@ use top_host_api::{
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
     GbApuView, GbEventsView, GbMapperDebug, GtiaRenderFrame, GtiaRenderOptions, GtiaView,
     GuestFaultsView, LspcView, LynxEventsView, MdAudioDebug, NeoBusView, NeoEventsView,
-    NeoSystemDebug, NgpCommand, NgpProbeExt, PokeyView, Probe, SnesEventsView, SourceId,
-    TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action, Ym2610Debug,
+    NeoFaultsView, NeoSystemDebug, NgpCommand, NgpProbeExt, PokeyView, Probe, SnesEventsView,
+    SourceId, TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action, Ym2610Debug,
     Ym2610VgmCapture,
 };
 
@@ -325,6 +326,10 @@ pub(super) enum Data {
         on: bool,
         view: Option<Box<A2600FaultsView>>,
     },
+    NeoFaults {
+        on: bool,
+        view: Option<Box<NeoFaultsView>>,
+    },
     GuestFaults {
         on: bool,
         view: Option<Box<GuestFaultsView>>,
@@ -495,6 +500,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         || probe.lynx_faults_tracking().is_some()
         || probe.pcfx_faults_tracking().is_some()
         || probe.jag_faults_tracking().is_some()
+        || probe.neo_faults_tracking().is_some()
     {
         panels.push(Panel::Faults);
     }
@@ -920,6 +926,11 @@ impl Request {
                         view: probe.jag_faults_view().ok().map(Box::new),
                         toggle: Box::new(Action::JagFaults(!on)),
                         clear: Box::new(Action::ClearJagFaults),
+                    }
+                } else if let Some(on) = probe.neo_faults_tracking() {
+                    Data::NeoFaults {
+                        on,
+                        view: probe.neo_faults_view().ok().map(Box::new),
                     }
                 } else if let Some(on) = probe.pcfx_faults_tracking() {
                     Data::GuestFaults {
@@ -1647,6 +1658,9 @@ impl Tools {
                 },
             ) => a5200::faults::show(ui, *on, *ram_armed, rows),
             (Panel::A7800Guest, Data::A7800Guest(view)) => a7800_guest::show(ui, view),
+            (Panel::Faults, Data::NeoFaults { on, view }) => {
+                neo_faults::show(ui, *on, view.as_deref())
+            }
             (Panel::Faults, Data::A2600Faults { on, view }) => {
                 faults::show(ui, *on, view.as_deref())
             }
@@ -1793,6 +1807,7 @@ mod tests {
         Panel::Lspc,
         Panel::Ym2610,
         Panel::NeoSystem,
+        Panel::Faults,
     ];
     const POCKET: &[Panel] = &[Panel::Cpu, Panel::Profile, Panel::Hardware, Panel::Bios];
     const ATARI_2600: &[Panel] = &[
