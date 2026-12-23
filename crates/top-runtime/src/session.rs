@@ -68,6 +68,11 @@ pub trait RuntimeRewind {
     fn rewind(&mut self, fields: usize) -> Result<(), StateError>;
 }
 
+/// For a session without an integrity gate.
+const fn no_integrity_gate<T>(_: &T) -> bool {
+    false
+}
+
 macro_rules! runtime_rewind {
     ($session:ty, $integrity:expr $(, const $profile:ident: bool)?) => {
         impl $(<const $profile: bool>)? RuntimeRewind for $session {
@@ -108,6 +113,7 @@ runtime_rewind!(
 );
 runtime_rewind!(DebugSession, DebugSession::integrity_mode);
 runtime_rewind!(GgPairSession, GgPairSession::integrity_mode);
+runtime_rewind!(top_session::gb_pair::GbPairSession, no_integrity_gate);
 runtime_rewind!(
     top_session::SmsSession,
     top_session::SmsSession::integrity_mode
@@ -2702,6 +2708,10 @@ impl crate::Runtime {
 }
 
 impl RuntimeSession for LinkedGbSession {
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(&mut self.pair)
+    }
+
     fn core(&mut self) -> &mut dyn CoreSession {
         &mut self.pair
     }
