@@ -210,6 +210,7 @@ impl Meter {
         #[cfg(target_os = "linux")]
         if self.totals.instructions.is_some() && self.enable(*self.stack.last().unwrap()).is_err() {
             self.totals.instructions = None;
+            self.counters = std::array::from_fn(|_| None);
         }
     }
 

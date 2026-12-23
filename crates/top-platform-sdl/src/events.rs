@@ -25,11 +25,11 @@ use top_runtime::{
 };
 use top_ui::{
     CursorIcon, Key, MediaKey, Modifiers, PadDeviceId, PointerButton, ScrollUnit, UiBridge,
-    UiEvent, UiFrame, accesskit::Rect,
+    UiEvent, UiFrame,
 };
 
 use crate::{
-    AccessibilityAdapter, SdlInput,
+    AccessibilityAdapter, SdlInput, WindowBounds,
     controls::{CaptureKey, Controls},
     ime::Ime,
     pad_router::{CursorVisibility, PadRouter, RouterOutput, axis_value, glyphs_for},
@@ -449,16 +449,14 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
         self.accessibility
             .drain_actions(&mut |action| batch.ui.push(UiEvent::Accessibility(action)));
         bridge.set_accessibility_enabled(self.accessibility.is_active());
-        let (x, y) = window.position();
-        let (width, height) = window.size_in_pixels();
-        let (x, y) = (f64::from(x), f64::from(y));
         self.accessibility.window_state(
-            Rect {
-                x0: x,
-                y0: y,
-                x1: x + f64::from(width),
-                y1: y + f64::from(height),
-            },
+            WindowBounds::new(
+                window.position(),
+                window.size_in_pixels(),
+                // SDL knows the borders on X11 only.
+                window.border_size().unwrap_or_default(),
+                window.pixel_density(),
+            ),
             window.has_input_focus(),
         );
     }

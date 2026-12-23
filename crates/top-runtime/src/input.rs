@@ -1646,7 +1646,14 @@ impl Input {
         }
         if self.layout == Layout::MasterSystem {
             let input = self.provider.gun().unwrap_or_default();
-            let trackball = self.provider.trackball();
+            // Hovering reports through the trackball, a captured pointer
+            // through the mouse. One pointer moves one Sports Pad: the first.
+            let mut trackball = self.provider.trackball();
+            let mouse = self.provider.mouse();
+            for (sum, delta) in trackball.delta.iter_mut().zip(mouse.delta) {
+                *sum = sum.saturating_add(delta);
+            }
+            trackball.buttons |= mouse.buttons;
             for (port, device) in [0, 1].into_iter().zip(devices) {
                 let kind = match device {
                     Some(top_session::SMS_PHASER | top_session::SMS_PADDLE) => HostEventKind::Gun {
@@ -1662,18 +1669,21 @@ impl Input {
                             ..input
                         },
                     },
-                    Some(top_session::SMS_SPORTS_PAD) => HostEventKind::Trackball {
-                        port,
-                        input: TrackballInput {
-                            buttons: self.profiles.pointer(
-                                port as usize,
-                                profiles[port as usize],
-                                trackball.buttons,
-                                &self.pressed,
-                            ),
-                            ..trackball
-                        },
-                    },
+                    Some(top_session::SMS_SPORTS_PAD) => {
+                        let pointer = std::mem::take(&mut trackball);
+                        HostEventKind::Trackball {
+                            port,
+                            input: TrackballInput {
+                                buttons: self.profiles.pointer(
+                                    port as usize,
+                                    profiles[port as usize],
+                                    pointer.buttons,
+                                    &self.pressed,
+                                ),
+                                ..pointer
+                            },
+                        }
+                    }
                     _ => continue,
                 };
                 push(HostEvent {

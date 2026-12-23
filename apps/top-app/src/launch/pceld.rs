@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 //! `LaserActive` NEC PAC firmware admission and LD-ROM² launch.
 
-use std::{fs, io, path::Path, sync::Arc};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use sha1::{Digest, Sha1};
 use top_content::{
     Family, Source,
+    firmware::images,
     mmi::{MediaInfo, MmiSet},
 };
 use top_i18n::t;
@@ -42,10 +47,10 @@ pub(crate) fn key_at(path: &Path) -> io::Result<String> {
 }
 
 fn read_firmware(path: &Path) -> io::Result<(NecPac, Vec<u8>)> {
-    if path.metadata()?.len() != NEC_PAC_BIOS_LEN as u64 {
+    let (bytes, size) = images::read(path, NEC_PAC_BIOS_LEN as u64)?;
+    if size != NEC_PAC_BIOS_LEN as u64 {
         return Err(io::Error::other(t!("pce-ld-bios-invalid")));
     }
-    let bytes = fs::read(path)?;
     let row =
         identify_nec_pac(&bytes).ok_or_else(|| io::Error::other(t!("pce-ld-bios-invalid")))?;
     Ok((row, bytes))
@@ -55,40 +60,36 @@ pub(crate) fn inspect_bios(path: &Path) -> io::Result<()> {
     read_firmware(path).map(drop)
 }
 
+/// The image of the PAC that a launch in `region` uses, and where it is.
 fn resolve_firmware(
     config: &Config,
     folder: &Path,
     region: Option<NecPacRegion>,
-) -> io::Result<(NecPac, Vec<u8>)> {
+) -> io::Result<(NecPac, Vec<u8>, PathBuf)> {
     if let Some(path) = crate::bios::path(config, BIOS) {
         let (row, bytes) = read_firmware(path)?;
         if region.is_some_and(|region| row.region != region) {
             return Err(io::Error::other(t!("pce-ld-bios-region", found = row.name)));
         }
-        return Ok((row, bytes));
+        return Ok((row, bytes, path.to_owned()));
     }
-    let mut paths: Vec<_> = fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .collect();
-    paths.sort_unstable();
-    let found: Vec<_> = paths
-        .iter()
-        .filter_map(|path| read_firmware(path).ok())
-        .collect();
+    let found = images::scan(
+        folder,
+        |len| len == NEC_PAC_BIOS_LEN as u64,
+        |bytes| Some((identify_nec_pac(bytes)?, bytes.to_vec())),
+    );
     NEC_PACS
         .iter()
         .filter(|row| region.is_none_or(|want| row.region == want))
-        .find_map(|row| found.iter().find(|(found, _)| found == row))
+        .find_map(|row| found.iter().find(|((found, _), _)| found == row))
         .cloned()
+        .map(|((row, bytes), path)| (row, bytes, path))
         .ok_or_else(|| io::Error::other(t!("pce-ld-bios-missing")))
 }
 
 pub(crate) fn bios_row(config: &Config, folder: &Path) -> BiosRow {
     let (status, warning) = match resolve_firmware(config, folder, None) {
-        Ok((row, _)) => (row.name.to_owned(), false),
+        Ok((row, _, path)) => (format!("{} · {}", images::label(&path), row.name), false),
         Err(error) => (error.to_string(), true),
     };
     BiosRow {
@@ -119,7 +120,7 @@ pub(super) fn stage(
         _ => None,
     };
     let bios = folders.path(DataFolder::Bios, config);
-    let (pac, firmware) = resolve_firmware(config, &bios, region).map_err(|error| {
+    let (pac, firmware, _) = resolve_firmware(config, &bios, region).map_err(|error| {
         let mut problem = Problem::new(t!("pce-ld-bios-required"), error.to_string());
         problem.firmware = true;
         problem.firmware_system = Some(System::PcEngineLd);

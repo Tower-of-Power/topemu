@@ -125,6 +125,10 @@ impl AudioScalars {
         };
         if self.psg.reached() != psg_ticks
             || (self.mixer.at() < reset_at) != self.pre_reset.is_some()
+            // The held level must end by the next PCM edge, so a pending
+            // reset cannot lie beyond it.
+            || self.pre_reset.is_some()
+                && reset_at > self.mixer.next_tick(board.ticks_per_second())
             || self.pre_reset.is_some_and(|levels| {
                 levels
                     .iter()
@@ -155,6 +159,12 @@ impl AudioScalars {
     #[must_use]
     pub const fn at(&self) -> u64 {
         self.mixer.at()
+    }
+
+    /// The next PCM frame to emit.
+    #[must_use]
+    pub const fn index(&self) -> u64 {
+        self.mixer.index()
     }
 }
 

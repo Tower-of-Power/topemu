@@ -7,7 +7,8 @@ repo=$(cd -- "$here/../.." && pwd -P)
 prefix=${TOP_LYNX_CC65:-$HOME/.local/opt/top-cc65-5552824}
 
 : "${OUT_DIR:?Set OUT_DIR to a directory outside the repository}"
-out=$(realpath -m -- "$OUT_DIR")
+# Resolve links without creating the path. Not every realpath has -m.
+out=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$OUT_DIR")
 case "$out/" in
     "$repo/"*) echo "OUT_DIR must be outside the repository" >&2; exit 1 ;;
 esac

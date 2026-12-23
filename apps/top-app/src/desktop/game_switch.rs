@@ -473,12 +473,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let pce_saves = staged.pce_saves();
         let ereader = staged.gba_ereader();
         let gba_game_id = staged.gba_game_id();
+        if let Some(disc) = &staged.machine_key {
+            super::settings_ui::adopt_disc_options(
+                &mut self.config.settings.game_options,
+                disc,
+                &staged.key,
+            );
+        }
         self.consoles.insert(
             staged.key.clone(),
             launch::GameConsole {
                 key: staged.key.clone(),
                 machine_key: staged.machine_key.clone(),
                 region: staged.automatic_region(),
+                cd: staged.automatic_region().is_some()
+                    && (cd.is_some() || staged.sega_cd().is_some()),
             },
         );
         Running {
@@ -721,6 +730,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         let played = (!launch::jag::game_key(&running.key)).then(|| running.source.clone());
         let tdo = running.is_tdo();
+        if running.family == top_content::Family::Jaguar {
+            self.invalidate_library_details();
+        }
         if !self.library.settled(&running.source)
             && let Some(system) = super::settings_ui::listed_system(&running)
         {
@@ -833,6 +845,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Route each kind of refusal to its page."
+    )]
     pub(super) fn refused(&mut self, mut refusal: launch::Refusal) {
         self.load_trace.finish("refused");
         if let Some(choice) = refusal.disc_choice.take() {

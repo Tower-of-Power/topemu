@@ -16,7 +16,8 @@ archive=rgbds-source.tar.gz
 sha256=17a92be6ef6b3c15b90ef01808359d981c5399b19d7ba17aa36e676aa0911e04
 url=https://github.com/gbdev/rgbds/releases/download/$tag/$archive
 
-prefix=$(realpath -m "${1:-${TOP_GB_RGBDS:-$HOME/.local/opt/top-rgbds-$version}}")
+prefix=${1:-${TOP_GB_RGBDS:-$HOME/.local/opt/top-rgbds-$version}}
+[[ $prefix == /* ]] || prefix=$PWD/$prefix
 tools=(rgbasm rgblink rgbfix rgbgfx)
 
 installed() {
