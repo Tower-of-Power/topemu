@@ -187,3 +187,52 @@ handhelds do.
 
 The eleven measurements in §17 of the research note. The first three in value: the crystal
 (U-4420), instruction timing by a timer-based program (U-4421), and the LCD frame rate (U-4430).
+
+## 10. State after the skeleton run (2026-12-23)
+
+Three crates exist under `crates/`, outside the workspace `members` list. **None of this code
+was ever compiled, linted or run.** The first job of ticket MAC2, or of whoever continues, is
+`cargo clippy` on the three crates.
+
+| Crate | Pull requests | Content |
+|---|---|---|
+| `top-sm85` | #2562, #2647, #2662 | Spec header, control registers and state, register window, bus trait, decode table for all 256 first bytes, executor for the established forms, interrupt entry. |
+| `top-sm8521` | #2690 | Clock register decode and the interrupt scheme from the family data book. No other peripheral. |
+| `top-gamecom` | #2617 | Address-space regions, cartridge with mirroring, keys, pointer and touch grid, models, firmware by SHA-1. No bus. |
+
+`top-machine-gamecom` was not started: it needs the peripherals and the kernel integration
+numbers.
+
+### Tickets of §4 against that state
+
+| Ticket | State | Left to do |
+|---|---|---|
+| CPU0 | done | - |
+| CPU1 | most of it | Auto-increment, auto-decrement and indexed modes through a register pair; `n(r)` with R0. |
+| CPU2 | part | MULT, DIV, DA. Word arithmetic with an immediate (`68..6F`, open in the notes). |
+| CPU3 | part | The bit group (`4E`, `4F`), BBC and BBS, `1A`, `1B`, bit forms on `n(r)`, BSET on `A8`, `A9`. |
+| CPU4 | part | Indirect JMP and CALL (`3E`, `3F`), the illegal-instruction entry, wake-up rules. |
+| CPU5 | not started | Needs U-4421. |
+| CPU6, CPU7 | not started | - |
+| MCU0, MCU1, MCU2 | part | Register file decode, prescalers, request dispatch. |
+| MCU3..MCU9 | not started | Need R-DS or R-REF. |
+| BRD0, BRD1, BRD2 | part | The bus, the header, the port side of keys and touch. |
+| everything else | not started | - |
+
+The flag rules, the byte orders and the relative-branch base in `top-sm85` are placeholders
+marked `inferred` (U-4423). R-REF has to confirm or replace each of them before CPU7 writes
+tests against them.
+
+### Unknown files written
+
+U-4420, U-4421, U-4422, U-4423, U-4425, U-4426, U-4427, U-4430, U-4431, U-4445, U-4446, U-4450,
+U-4451, U-4460, U-4465. The illegal-instruction details planned as U-4424 are inside U-4425.
+Planned in §3 and not written yet, because no code refers to them: U-4432, U-4433, U-4440,
+U-4441, U-4442, U-4452, U-4455.
+
+### The next two steps
+
+1. R-DS: a person downloads the SM8521 datasheet with a browser (the hosts refuse scripted
+   clients) and a research agent turns it into the `top-sm8521` header.
+2. R-REF: a research agent that will not implement reads the reference emulator and settles
+   U-4421, U-4422 and U-4423.

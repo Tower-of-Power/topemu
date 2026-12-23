@@ -247,14 +247,21 @@ The loader needs:
 | `0x18` | Size of the read-write part |
 | `0x20` | Size of the zero-initialised part |
 | `0x28` | Base address the image was linked for |
+| `0x94` | Version, one byte |
+| `0x95` | Revision, one byte |
 | `0xA4` | 3DO flags: `0x08` launched, `0x10` keeps running without a disc, `0x20` accepts data discs |
 | `0xA8` | Stack size |
 | `0xC0` | 32-byte name |
 
-*Memory size* below means the sum of the first three sizes. The kernel's version
-and revision are bytes in the item node at the start of the 3DO header. The
-offsets are in the [Portfolio debugging specification](3do-portfolio-os-debug.md)
-§1. Stock reads the OS version of a disc from there and not from the record,
+*Memory size* below means the sum of the first three sizes.
+
+**Version and revision.** The 3DO header at `0x80` starts with an item node, and
+the two bytes are at `0x14` and `0x15` of that node, so at `0x94` and `0x95` of the
+image (V `kernel/includes/nodes.h:80-91`). The offsets are the same for every
+surveyed kernel, relocatable or fixed (observed). Among the fixed ones they read
+20.20, 20.21 and 21.10. Two older kernels hold 0 in both bytes: read 0.0 as "not
+filled in", and as older than 24. The headers are outside the compressed part, so
+the bytes are valid in the stored file, before entry (observed). Stock reads the OS version of a disc from there and not from the record,
 because the record's version can be missing or 0.0 (V
 `dipir/cdipir.c:1120-1145`).
 
@@ -517,7 +524,7 @@ entry points are a table of words at `0x200`. Each is one ARM branch, except slo
 | 4 | `0x210` | Set system information (tag, value, size) | Kernel defaults |
 | 5 | `0x214` | Correct a CD sector in software (buffer) | Treated as result 0 |
 | 6 | `0x218` | Data: number of slots, 11 | See below |
-| 7–9 | `0x21C`–`0x224` | Open, read, close a ROM component | — |
+| 7–9 | `0x21C`–`0x224` | Open, read, close a ROM component | No caller in the kernel, see below |
 | 10 | `0x228` | Version of the disc's system, `major << 8 | minor` | Kernel's own version |
 
 **Table size** (V `kernel/drivers.c:198-228`). If one of slots 3 to 6 is zero, the
@@ -541,8 +548,57 @@ privileged folios and drivers do not start otherwise. This must be part of the
 authentication policy recorded by T3: the user-visible claim is "not
 authenticated", although this internal call answers yes.
 
-**Slot 3** (V `kernel/sysinfo.c:23-129`). Replies `0xFFFFFFFF` (unknown tag) and
-`0xFFFFFFFE` (unsupported) also select the kernel's defaults. The defaults
+**Slot 3, form of a reply** (V `kernel/sysinfo.c:23-129`,
+`dipir/romsysinfo.c:161-164`, `:208-258`, `:441-515`). Arguments: tag in R0, buffer
+address in R1, buffer size in bytes in R2.
+
+- **R0 is the answer.** The kernel hands it to its caller unchanged. There is no
+  separate status. What R0 means depends on the tag: a value, a set of bits, or a
+  status.
+- Two R0 values are not answers: `0xFFFFFFFF` (unknown tag) and `0xFFFFFFFE`
+  (unsupported). Both select the kernel's default for that tag.
+- **The buffer carries extra data, for some tags only.** Write it only when R1 is
+  not zero and R2 is at least the size of the data. Otherwise leave it alone and
+  return the same R0.
+- For a tag whose R0 is only a status, 0 means success, unless the table says
+  otherwise.
+
+| Tag | R0 | Buffer |
+| --- | --- | --- |
+| `0x10001` field frequency | The frequency: 60 or 50 | Not used |
+| `0x10002` platform | 0, success | 4 bytes: manufacturer, chip, version, revision |
+| `0x10007` second ROM address | 0, success | One word, the address |
+| `0x20004` display support | The bits below | Not used. The graphics folio passes address 0 and size 0 |
+| `0x20009` horizontal delay | 1, supported | One word, the value |
+| `0x30002` ROM filesystem | 1 supported, **0 not supported** | One word, the address, only when supported |
+| `0x40001` audio output | 1, present | One word, the output type |
+| `0x40003` DSPP clock | 1, success | One word, the clock in Hz |
+
+So the open ROM answers `0x10001` with R0 = 60, and `0x30002` with R0 = 0, and
+writes no buffer for either. A 0 here is a real answer and does not select the
+default. The one caller of `0x30002` found in V compares R0 with 1 and otherwise
+does not set up the ROM filesystem (V `app/oper/ramdevice.c:132-141`). No caller of
+`0x10001` was found in V, and the ROM variants in V answer it "unsupported", so 60
+is this project's choice and not stock behaviour (inferred).
+
+Bits of `0x20004` (V `kernel/includes/sysinfo.h:123-129`):
+
+| Standard | Supported | Default | Current |
+| --- | --- | --- | --- |
+| NTSC | 0 | 8 | 16 |
+| PAL | 1 | 9 | 17 |
+
+| Board | R0 |
+| --- | --- |
+| NTSC only | `0x00010101` |
+| PAL only | `0x00020202` |
+| Both, running as PAL | `0x00020203` |
+
+The ROM variants in V whose board can do both set both "supported" bits. Which form
+a given PAL console's stock ROM returns is not known. The graphics folio tests the
+PAL default bit first, so both PAL forms select PAL.
+
+**Slot 3, which tags to answer.** The defaults
 describe the first target, with two exceptions worth an own answer:
 
 | Tag | Default | Open ROM, FZ-1 USA |
@@ -567,6 +623,19 @@ interlace pins. The open ROM may answer `0xFFFFFFFF` to everything.
 
 **Slot 5.** The first target's drive corrects errors itself, so 0 is
 sufficient (inferred: V selects software correction only for the Anvil variant, `dipir/GNUmakefile:39-121`).
+
+**Slots 7 to 9** (V `dipir/cdipir.c:887-947`). A ROM without components returns 0
+from all three:
+
+| Slot | Arguments | R0 | With no components |
+| --- | --- | --- | --- |
+| 7 open | Subsystem, component type | A handle, or 0: no such component | 0 |
+| 8 read | Handle, offset, length, buffer | Number of bytes copied | 0, and the buffer is left alone |
+| 9 close | Handle | No result | Return. R0 is ignored |
+
+No caller was found in the kernel, the operator or the folios of V. The services are
+for DIPIR and for the code it loads. The kernel therefore has no
+"no such component" test of its own. The 0 is the contract of the service itself.
 
 **Slot 10.** 0 is taken to mean version 1.0 (V `kernel/drivers.c:240-274`). Return
 the version from the disc kernel's header, §4.2.

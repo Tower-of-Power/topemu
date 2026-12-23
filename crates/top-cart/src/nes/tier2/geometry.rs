@@ -38,8 +38,9 @@ impl Profile {
         if chr > max * KIB || chr % (unit * KIB) != 0 || (required && chr == 0) {
             return Err(LoadError::Geometry(GeometryError::ChrRom { bytes: chr }));
         }
-        if board.mapper.value == 83 {
-            let (prg_max, chr_max) = super::yoko::rom_limits(board.submapper.value);
+        if matches!(board.mapper.value, 83 | 264) {
+            let kind = super::yoko::kind(board.mapper.value, board.submapper.value);
+            let (prg_max, chr_max) = super::yoko::rom_limits(kind);
             if prg > prg_max {
                 return Err(LoadError::Geometry(GeometryError::PrgRom { bytes: prg }));
             }
@@ -97,6 +98,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         172 => (1, (32, 32, 32), (8, 32, true)),
         173 => (1, (16, 16, 32), (8, 32, true)),
         83 => (0x0f, (32, 16, 4096), (8, 1024, true)),
+        264 => (1, (32, 16, 4096), (8, 512, true)),
         13 => (1, (32, 32, 32), (8, 0, false)),
         137 => (1, (32, 32, 128), (8, 32, true)),
         138 | 243 => (1, (32, 32, 128), (8, 128, true)),
@@ -125,6 +127,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         121 => (1, (32, 8, 512), (8, 512, true)),
         195 => (1, (32, 8, 512), (1, 256, true)),
         199 => (1, (32, 8, 1024), (8, 0, false)),
+        176 => (0x3f, (32, 16, 32768), (8, 32768, false)),
         115 => (1, (32, 16, 512), (8, 512, true)),
         114 => (3, (32, 16, 256), (8, 512, true)),
         224 => (1, (32, 16, 32768), (8, 0, false)),
@@ -207,7 +210,7 @@ pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool
                 | 207,
             _
         ) | (32, 0)
-            | (83, _)
+            | (83 | 264, _)
             | (172, _)
             | (177 | 227 | 242, _)
             | (210, 2)
@@ -216,6 +219,7 @@ pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool
             | (45 | 74 | 114 | 115 | 189 | 192 | 215, _)
             | (178, _)
             | (121 | 195 | 199, _)
+            | (176, _)
             | (224 | 268, _)
             | (137..=139 | 141 | 150 | 243, _)
     )
@@ -230,6 +234,7 @@ pub(in crate::nes) const fn memory_aperture(
         (80 | 207, _) => return Some((0x7f00, 0x0100, 128)),
         (552, _) => return Some((0x6000, 0x1400, 5 * KIB)),
         (199, _) => return Some((0x5000, 0x3000, 32 * KIB)),
+        (176, 2) => return Some((0x5000, 0x3000, 32 * KIB)),
         (16, 0 | 5) => 256,
         (159, _) => 128,
         (210, 1) => 2 * KIB,
@@ -241,6 +246,7 @@ pub(in crate::nes) const fn memory_aperture(
         (178, _) => 32 * KIB,
         (74 | 192, _) => 8 * KIB,
         (195, _) => 8 * KIB,
+        (176, _) => 8 * KIB,
         (224 | 268, _) => 8 * KIB,
         (177, _) => 32 * KIB,
         (227 | 240 | 241 | 242, _) => 8 * KIB,
@@ -270,6 +276,8 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (178, _) => matches!(capacity, 0 | 8192 | 16384 | 32768),
         (199, _) => matches!(capacity, 0 | 8192 | 32768),
         (195, _) => matches!(capacity, 0 | 8192),
+        (176, 2) => matches!(capacity, 0 | 8192 | 32768),
+        (176, _) => matches!(capacity, 0 | 8192),
         (177, _) => matches!(capacity, 0 | 8192 | 16384 | 32768),
         (227 | 240 | 241 | 242, _) => matches!(capacity, 0 | 8192),
         _ => capacity <= memory_aperture(mapper, submapper).map_or(0, |(_, _, cap)| cap),
@@ -295,6 +303,8 @@ fn validate_chr_memory(board: &BoardProfile, chr: usize) -> Result<(), LoadError
         (77, _) => ram == 8 * KIB,
         (192, _) => ram == 4 * KIB,
         (195, _) => ram == 8 * KIB,
+        (176, 0) => matches!(ram, 0x2000 | 0x8000 | 0x2_0000 | 0x4_0000),
+        (176, _) => matches!(ram, 0 | 8192),
         (224 | 268, 0) => ram.is_power_of_two() && (8 * KIB..=256 * KIB).contains(&ram),
         (119, _) | (_, 0) => ram == 8 * KIB,
         (_, 1..) => ram == 0,

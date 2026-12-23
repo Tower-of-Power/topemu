@@ -212,11 +212,12 @@ impl TdoBoardState {
         Ok(())
     }
 
-    /// Validates board frontiers against `cut` on `TdoTimebase`.
+    /// Validates board frontiers against `cut` on `TdoTimebase`. `held` is how
+    /// far after the cut a CPU cycle can be granted.
     ///
     /// # Errors
-    /// Returns [`StateError::InvalidScalar`] if any frontier exceeds `cut`.
-    pub const fn validate_cut(&self, cut: u64) -> Result<(), StateError> {
+    /// Returns [`StateError::InvalidScalar`] if any frontier exceeds its limit.
+    pub const fn validate_cut(&self, cut: u64, held: u64) -> Result<(), StateError> {
         if let Err(err) = self.validate() {
             return Err(err);
         }
@@ -224,7 +225,9 @@ impl TdoBoardState {
         {
             return Err(StateError::InvalidScalar);
         }
-        if self.in_flight_active && (self.in_flight_grant > cut || cut > self.in_flight_effect) {
+        if self.in_flight_active
+            && (self.in_flight_grant > cut.saturating_add(held) || cut > self.in_flight_effect)
+        {
             return Err(StateError::InvalidScalar);
         }
         Ok(())
@@ -656,6 +659,16 @@ impl TdoBus {
             && size == Size::Long
             && !matches!(kind, CycleKind::RmwRead | CycleKind::RmwWrite)
             && (ram || rom && !kind.is_write())
+    }
+
+    /// Whether an ARM60 access stays inside a Play turn: guest RAM and ROM
+    /// reads, with the ROM overlay and the write fence. Only ARM60 changes
+    /// those two, so no device has to be serviced first.
+    #[inline]
+    pub(super) const fn is_turn_local(kind: CycleKind, addr: u32) -> bool {
+        addr < 0x0300_0000
+            || matches!(addr, 0x0300_0000..=0x030f_ffff | 0x0600_0000..=0x060f_ffff)
+                && !kind.is_write()
     }
 
     fn read_physical_ram_word(&self, addr: u32) -> (TdoTarget, u32) {

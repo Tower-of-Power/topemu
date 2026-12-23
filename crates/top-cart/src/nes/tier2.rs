@@ -1328,6 +1328,7 @@ use crate::eeprom::{Part, Wiring};
 mod aa6023;
 mod bandai;
 mod discrete;
+mod enhanced_mmc3;
 mod event;
 pub(super) mod geometry;
 mod irq;
@@ -1491,7 +1492,7 @@ impl Registers {
             73 => self.only_latches(7, [0, 0]),
             79 | 148 => simple && bank <= 1 && self.chr[0] <= 7,
             36 | 132 | 136 | 147 | 172 | 173 => txc::registers_valid(&self, mapper),
-            83 => yoko::registers_valid(&self),
+            83 | 264 => yoko::registers_valid(&self),
             13 => self.only_latches(0, [0, 3]),
             89 => {
                 self.only_latches(7, [15, 0])
@@ -1607,6 +1608,8 @@ impl Tier2State {
                 self.valid_mmc3_clone()
             } else if matches!(self.mapper, 121 | 195 | 199) {
                 self.valid_mmc3_board()
+            } else if self.mapper == 176 {
+                self.valid_8025()
             } else if matches!(self.mapper, 224 | 268) {
                 self.valid_aa6023()
             } else {
@@ -1672,6 +1675,12 @@ impl Tier2Board {
                 state.mmc3 = Mmc3State::cold(config.mirroring);
                 regs = Tier2State::cold().regs;
                 regs.mode = mmc3_clones::cold_mode(config.mapper);
+            }
+            176 => {
+                state.mmc3 = Mmc3State::cold(config.mirroring);
+                state.regs = Tier2State::cold().regs;
+                state.cold_8025();
+                regs = state.regs;
             }
             121 | 195 | 199 => {
                 state.mmc3 = Mmc3State::cold(config.mirroring);
@@ -1777,6 +1786,7 @@ impl Tier2Board {
             || self.config.mapper == 552
             || matches!(self.config.mapper, 74 | 192)
             || self.config.mapper == 195
+            || self.config.mapper == 176
             || matches!(self.config.mapper, 224 | 268)
             || matches!(
                 self.config.mapper,
@@ -1793,6 +1803,7 @@ impl Tier2Board {
             68 | 118 | 153 | 210 => 0x6000,
             74 | 192 => 0x6000,
             195 => 0x6000,
+            176 => 0x6000,
             224 | 268 => 0x6000,
             105 => 0x6000,
             _ => return false,
@@ -1867,7 +1878,7 @@ impl Tier2Board {
         let mmc3 = (matches!(
             mapper,
             37 | 47 | 118 | 119 | 45 | 74 | 114 | 115 | 189 | 192 | 215
-        ) || matches!(mapper, 121 | 195 | 199 | 224 | 268))
+        ) || matches!(mapper, 121 | 176 | 195 | 199 | 224 | 268))
         .then_some(self.state.mmc3);
         let irq = irq::has_counter(mapper).then_some(self.state.irq.debug());
         Tier2DebugSnapshot {
@@ -1903,6 +1914,11 @@ impl Tier2Board {
                 self.state.mmc3.a12_low_edges == 3,
             )),
             37 | 47 | 45 | 74 | 114 | 115 | 189 | 192 | 215 | 224 | 268 => Some((
+                (self.state.mmc3.signals & 1) != 0,
+                self.state.mmc3.a12_low_edges,
+                self.state.mmc3.a12_low_edges == 3,
+            )),
+            176 => Some((
                 (self.state.mmc3.signals & 1) != 0,
                 self.state.mmc3.a12_low_edges,
                 self.state.mmc3.a12_low_edges == 3,
@@ -1951,7 +1967,7 @@ impl Tier2Board {
             92 => [true, true, false, false],
             36 | 132 | 136 | 147 => [false, false, false, false],
             172 | 173 => [true, true, true, true],
-            83 => self.yoko_prg_fixed(),
+            83 | 264 => self.yoko_prg_fixed(),
             13 => [true, true, true, true],
             89 => [false, false, true, true],
             97 => [true, true, false, false],
@@ -1963,6 +1979,7 @@ impl Tier2Board {
             }
             45 | 74 | 114 | 115 | 189 | 192 | 215 => self.mmc3_clone_prg_fixed(),
             121 | 195 | 199 => self.mmc3_board_prg_fixed(),
+            176 => self.prg_fixed_8025(),
             224 | 268 => self.aa6023_prg_fixed(),
             162 | 163 => [false, false, false, false],
             178 | 551 => {
@@ -2008,6 +2025,7 @@ impl Tier2Board {
             ) && state.mmc3.mirroring == Mirroring::FourScreen as u8)
             || (matches!(state.mapper, 121 | 195 | 199)
                 && state.mmc3.mirroring == Mirroring::FourScreen as u8)
+            || (state.mapper == 176 && state.mmc3.mirroring == Mirroring::FourScreen as u8)
             || (state.mapper == 121 && state.regs.outer != 0 && self.prg.len() <= 256 * KIB)
             || (matches!(state.mapper, 95 | 137..=139 | 141 | 150 | 243)
                 && state.regs.mirroring != self.config.mirroring as u8)
@@ -2038,10 +2056,13 @@ impl Tier2Board {
         if self.config.mapper == 199 {
             return self.fs309_ram_offset(addr);
         }
+        if self.config.mapper == 176 && self.prg_ram.is_some() {
+            return self.ram_offset_8025(addr, write);
+        }
         if self.prg_ram.is_none() || !(0x6000..0x8000).contains(&addr) {
             return None;
         }
-        if self.config.mapper == 83 {
+        if matches!(self.config.mapper, 83 | 264) {
             return Some(self.yoko_ram_offset(addr));
         }
         let control = self.state.regs.ram_control;
@@ -2123,6 +2144,7 @@ impl Tier2Board {
             118 | 119 => usize::from(self.state.mmc3.chr_bank(slot)),
             45 | 74 | 114 | 115 | 189 | 192 | 215 => self.mmc3_clone_chr_bank(slot),
             121 | 195 | 199 => self.mmc3_board_chr_bank(slot),
+            176 => return self.chr_location_8025(slot),
             224 | 268 => self.aa6023_chr_bank(slot),
             37 => {
                 usize::from(self.state.mmc3.chr_bank(slot) & 0x7f)
@@ -2138,7 +2160,7 @@ impl Tier2Board {
             77 => usize::from(regs.chr[0]) * 2 + slot,
             93 if regs.ram_control == 0 => return None,
             173 => self.txc173_chr_bank()? * 8 + slot,
-            83 => self.yoko_chr_bank(slot),
+            83 | 264 => self.yoko_chr_bank(slot),
             13 => usize::from(regs.chr[slot / 4]) * 4 + slot % 4,
             185 if regs.chr[0] + 4 != self.config.submapper => return None,
             185 => slot,
@@ -2182,6 +2204,7 @@ impl Tier2Board {
             112 => KIB,
             45 | 74 | 114 | 115 | 189 | 192 | 215 => KIB,
             121 | 195 => KIB,
+            176 => KIB,
             224 | 268 => KIB,
             76 => 2 * KIB,
             552 => KIB,
@@ -2193,6 +2216,7 @@ impl Tier2Board {
             67 => 2 * KIB,
             75 | 184 => 4 * KIB,
             83 if self.config.submapper == 1 => 2 * KIB,
+            264 => 2 * KIB,
             83 => KIB,
             13 => 4 * KIB,
             _ => 8 * KIB,
@@ -2252,13 +2276,14 @@ impl NesBoardTrait for Tier2Board {
             64 | 88 | 118 | 119 | 154 | 210 => self.write_namco_tengen(addr, value),
             105 => self.write_event(addr, value),
             36 | 132 | 136 | 147 | 172 | 173 => self.write_txc(addr, value),
-            83 => self.write_yoko(addr, value),
+            83 | 264 => self.write_yoko(addr, value),
             72 => self.write_jf17(addr, value),
             86 => self.write_jf13(addr, value),
             92 => self.write_jf17(addr, value),
             37 | 47 => self.write_mmc3_multicart(addr, value),
             45 | 74 | 114 | 115 | 189 | 192 | 215 => self.write_mmc3_clone(addr, value),
             121 | 195 | 199 => self.write_mmc3_board(addr, value),
+            176 => self.write_8025(addr, value),
             224 | 268 => self.write_aa6023(addr, value),
             76 => self.write_namco_tengen(addr, value),
             112 => self.write_mapper112(addr, value),
@@ -2276,12 +2301,16 @@ impl NesBoardTrait for Tier2Board {
                 .state
                 .irq
                 .observe(self.config.mapper, self.config.submapper, addr14),
-            83 => self.observe_yoko(addr14),
+            83 | 264 => self.observe_yoko(addr14),
             118 | 119 => self
                 .state
                 .mmc3
                 .observe_a12(super::mmc3::Mmc3Revision::Standard, addr14),
             37 | 47 => self
+                .state
+                .mmc3
+                .observe_a12(super::mmc3::Mmc3Revision::Standard, addr14),
+            176 => self
                 .state
                 .mmc3
                 .observe_a12(super::mmc3::Mmc3Revision::Standard, addr14),
@@ -2308,11 +2337,12 @@ impl NesBoardTrait for Tier2Board {
             16 | 159 => self.advance_eeprom(m2_cycle),
             68 => self.state.regs.rom_timer = self.state.regs.rom_timer.saturating_sub(1),
             105 => self.tick_event(),
-            83 => self.tick_yoko(),
+            83 | 264 => self.tick_yoko(),
             118 | 119 => self.state.mmc3.tick_a12_low(),
             37 | 47 => self.state.mmc3.tick_a12_low(),
             45 | 74 | 114 | 115 | 189 | 192 | 215 => self.state.mmc3.tick_a12_low(),
             121 | 195 | 199 => self.state.mmc3.tick_a12_low(),
+            176 => self.state.mmc3.tick_a12_low(),
             224 | 268 => self.state.mmc3.tick_a12_low(),
             _ => {}
         }
@@ -2327,8 +2357,8 @@ impl NesBoardTrait for Tier2Board {
         // Banking latches and the EEPROM retain their state.
         self.state.irq = Irq::cold();
         self.state.mmc3.reset_irq();
-        if self.config.mapper != 83 {
-            // Mapper 83 keeps its RAM in this field.
+        if !matches!(self.config.mapper, 83 | 264) {
+            // The Yoko boards keep their RAM in this field.
             self.state.regs.rom_timer = 0;
         }
         if self.config.mapper == 37 {
@@ -2359,7 +2389,8 @@ impl NesBoardTrait for Tier2Board {
     }
 
     fn prg_rom_offset(&self, addr: u16) -> Option<usize> {
-        let selected = addr >= 0x8000 || (self.config.mapper == 83 && self.yoko_low_window(addr));
+        let selected = addr >= 0x8000
+            || (matches!(self.config.mapper, 83 | 264) && self.yoko_low_window(addr));
         selected.then(|| self.prg_offset(addr)).flatten()
     }
 
@@ -2375,7 +2406,7 @@ impl NesBoardTrait for Tier2Board {
         if let Some(value) = self.kasheng_read_back(addr) {
             return CpuReadResult::Driven(value);
         }
-        if self.config.mapper == 83
+        if matches!(self.config.mapper, 83 | 264)
             && let Some(read) = self.yoko_read(addr)
         {
             return read;
@@ -2457,6 +2488,7 @@ impl NesBoardTrait for Tier2Board {
             37 | 47 => self.state.mmc3.mirroring,
             45 | 74 | 114 | 115 | 189 | 192 | 215 => self.state.mmc3.mirroring,
             121 | 195 | 199 => self.state.mmc3.mirroring,
+            176 => return self.mirroring_8025(),
             224 | 268 => self.state.mmc3.mirroring,
             95 => return self.namcot3425_mirroring(),
             137..=139 | 141 | 150 | 243 => return self.sachen_mirroring(),

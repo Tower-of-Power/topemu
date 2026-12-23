@@ -510,8 +510,9 @@ mod tests {
 
         assert!(Cartridge::gamedrive(&[]).is_err());
         assert!(Cartridge::gamedrive(&vec![0; MEMORY_LEN + 1]).is_err());
-        assert!(Cartridge::gamedrive(&oversize).is_ok());
-        let board = Cartridge::skunkboard(&[0; 0x2000]).unwrap();
+        let drive = Cartridge::gamedrive(&oversize).unwrap();
+        assert_eq!(drive.board(), CartridgeBoard::GameDrive);
+        assert_eq!(drive.profile().eeprom, Some(Part::C46));
         assert_eq!(board.profile().eeprom, None);
     }
 }

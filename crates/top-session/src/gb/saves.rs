@@ -7,6 +7,7 @@ use top_core::gb::{
     MBC6_FLASH_BYTES, MBC6_HIDDEN_BYTES, MapperKind, cart::RtcWarning, decode_huc3_rtc,
     decode_mbc3_rtc, decode_mbc6_save, decode_tama5_rtc,
 };
+use top_host_api::Effect;
 
 use super::{GbSession, RtcInputs};
 use crate::WriteAck;
@@ -47,6 +48,8 @@ pub(super) struct Saves {
     flight: Option<GbSaveWrite>,
     next_id: u64,
     detached: bool,
+    /// The player was told that the save is detached.
+    detach_told: bool,
     needs_anchor_write: bool,
 }
 
@@ -237,6 +240,17 @@ impl GbSession {
         cart.durable_snapshot()
             .or_else(|| self.saves.baseline.clone())
             .or_else(|| initial_snapshot(cart, None))
+    }
+
+    /// The notice that battery writes stopped, once per session. A cartridge
+    /// without a battery has nothing to lose and gives none.
+    pub fn take_save_notice(&mut self) -> Option<Effect> {
+        if !self.saves.detached || self.saves.detach_told || !self.system.gb_cart().config().battery
+        {
+            return None;
+        }
+        self.saves.detach_told = true;
+        Some(crate::save_notice::detached(self.cut()))
     }
 
     pub(super) fn confirm_save(&mut self) {
