@@ -737,7 +737,8 @@ impl A2600Session {
     /// console's RIOT RAM at the start of every field; ROM patches cannot be
     /// installed live (they change the cartridge image, see
     /// [`apply_a2600_rom_patches`]) and are dropped. Cheats are
-    /// machine-altering: an active claim refuses them.
+    /// machine-altering: an active claim refuses them. A changed set ends a
+    /// recording, whose replay would not carry it.
     pub fn set_cheats(&mut self, mut patches: top_cheats::Patches) -> top_cheats::Support {
         let support = top_cheats::Support {
             rom: false,
@@ -745,6 +746,10 @@ impl A2600Session {
         };
         patches.retain_supported(support);
         self.cheats_active = !patches.is_empty() || self.settings.patched_rom;
+        if patches != self.cheats {
+            self.movie = None;
+            self.port_movie = None;
+        }
         self.cheats = patches;
         support
     }

@@ -555,7 +555,7 @@ impl A7800 {
             eeprom::Serial::COLD
         };
         let mut bus = Bus {
-            control: decode::Control::default(),
+            control: decode::Control::COLD,
             residue: 0,
             ram,
             riot,
@@ -591,8 +591,8 @@ impl A7800 {
                 MemClass::Volatile,
                 2 * top_maria::LINE_CELLS,
             ),
-            board: slots::BoardState::default(),
-            mixer: audio::Mixer::default(),
+            board: slots::BoardState::COLD,
+            mixer: audio::Mixer::COLD,
             #[cfg(test)]
             test_pokey: None,
         };
