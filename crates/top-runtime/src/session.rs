@@ -68,6 +68,10 @@ runtime_rewind!(
 );
 runtime_rewind!(DebugSession, DebugSession::integrity_mode);
 runtime_rewind!(
+    top_session::SmsSession,
+    top_session::SmsSession::integrity_mode
+);
+runtime_rewind!(
     top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>,
     <top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>>::integrity_mode,
     const PEER: bool
@@ -977,6 +981,14 @@ impl<const PEER: bool> RuntimeSession
 }
 
 impl RuntimeSession for top_session::SmsSession {
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        top_session::SmsSession::restored_picture(self)
+    }
+
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         top_session::SmsSession::set_cheats(self, patches)
     }
