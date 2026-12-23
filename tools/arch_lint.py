@@ -479,7 +479,6 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-core/src/ngp/mcu/serial.rs": {"Serial"},
     "crates/top-core/src/ngp/mcu/timers.rs": {"Pair", "Timers"},
     "crates/top-core/src/pce/state.rs": {"StampedInput"},
-    "crates/top-sms/src/io.rs": {"GgIo", "HostChangeState", "PeripheralState"},
     "crates/top-core/src/x32/cooperative.rs": {"Devices", "State"},
     "crates/top-core/src/x32/peer.rs": {"Turns"},
     "crates/top-core/src/x32/turn.rs": {"Turns"},
