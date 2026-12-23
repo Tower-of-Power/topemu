@@ -20,8 +20,8 @@
 //! `$A13000–$A130FF` writes | — | Both units, so each keeps its own latch
 //!```
 //!
-//! The decode and its sources are the lock-on row of the board table in
-//! `crate::mapper` (sources 10, 16 and 26 there).
+//! Sources: \[1\], \[2\], \[3\]. The lock-on row of the board table in
+//! `crate::mapper` has the full description.
 //!
 //! # Behaviour and quirks
 //!
@@ -40,6 +40,12 @@
 //!
 //! [U-0761], what an absent patch chip leaves on the bus. [U-0164], what an
 //! empty edge leaves on the bus.
+//!
+//! # References
+//!
+//! 1. Sega mapper and lock-on implementation | ref: Genesis-Plus-GX@2499cd3:core/cart_hw/md_cart.c:1223–1329, 2287–2314 | `single-source`
+//! 2. Header-derived lane ranges and save evidence, lock-on metadata | ref: jgenesis@c00da91:backend/genesis-components/src/cartridge/external.rs:12–112; ref: jgenesis@c00da91:backend/genesis-components/src/cartridge.rs:72–124 | `single-source`
+//! 3. Lock-on decode and patch overlay | [Plutiedev, Sonic & Knuckles Lock-on](https://plutiedev.com/lockon); [sanni cartridge reader, MD support](https://github.com/sanni/cartreader/blob/master/Cart_Reader/MD.ino), lock-on path | `single-source` for full physical forwarding; independent agreement on patch window
 //!
 //! [U-0164]: ../../../docs/unknowns/U-0164-md-lockon-residue-jcart-lanes.md
 //! [U-0761]: ../../../docs/unknowns/U-0761-lock-on-absent-patch-chip.md

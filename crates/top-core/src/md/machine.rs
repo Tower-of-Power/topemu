@@ -248,17 +248,17 @@ impl crate::DiagnosticMachine for MdMachine {
                 crate::diagnostics::Signal::Tmss,
                 self.island.board.diagnostic_tmss(),
             );
-        }
-        if let Some(sha1) = self
-            .chips
-            .cart
-            .native()
-            .and_then(|cart| cart.board().missing_chip())
-        {
-            self.chips.diagnostics.changed(
-                crate::diagnostics::Signal::Media,
-                crate::DiagnosticEvent::MissingRom { sha1 },
-            );
+            if let Some(sha1) = self
+                .chips
+                .cart
+                .native()
+                .and_then(|cart| cart.board().missing_chip())
+            {
+                self.chips.diagnostics.changed(
+                    crate::diagnostics::Signal::Media,
+                    crate::DiagnosticEvent::MissingRom { sha1 },
+                );
+            }
         }
         self.chips.diagnostics.drain(sink)
     }
