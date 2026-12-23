@@ -1027,7 +1027,12 @@ mod enhancement_audit_tests {
                     );
                 }
                 _ if option.category.as_deref() == Some("hacks") => {
-                    assert_eq!(option.enhancement, None, "{}", option.key);
+                    assert_eq!(
+                        option.enhancement,
+                        Some(EnhancementClass::MachineAltering),
+                        "{}",
+                        option.key
+                    );
                 }
                 _ => {
                     assert!(

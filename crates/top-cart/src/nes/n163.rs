@@ -4,7 +4,7 @@
 //! # Used in
 //!
 //! Namco 163 and 129 Famicom cartridges (iNES / NES 2.0 mapper 19, submappers
-//! 0, 3, 4, and 5). Mapper 210 (`Namco 175` / `Namco 340`) is a separate
+//! 0, 2, 3, 4, and 5). Mapper 210 (`Namco 175` / `Namco 340`) is a separate
 //! silent board family handled outside this module (`S-NES-BOARD2`).
 //!
 //! # Overview
@@ -68,6 +68,13 @@
 //!    The centered sample `(nibble - 8) * volume` is held until the next slot
 //!    and scaled by positive integer submapper gain into the canonical mixer.
 //!    Setting `$E000.6` freezes slot advancement and gates the stem to zero.
+//! 6. **Submapper 2, no expansion sound** (consensus \[7]\[8]). The submapper
+//!    describes the mixing resistor of the cartridge, and submapper 2 is a board
+//!    without the sound connection. Banking, IRQ, WRAM protection and the
+//!    `$4800` data port are unchanged, and the 128 bytes of internal RAM are
+//!    often the battery save. The synthesizer is not clocked, so it never writes
+//!    a channel phase to the internal RAM (`TopEmu policy`, `U-3461`).
+//!    Submapper 1 is a deprecated name for the same board and stays refused.
 //!
 //! # Known unknowns
 //!
@@ -75,6 +82,7 @@
 //! - `U-1154`: DAC handoff on mute transitions and live channel-count writes.
 //! - `U-1155`: board-specific WRAM protection key and auxiliary output pins.
 //! - `U-1159`: calibrated console and cartridge expansion mixer gain matrix.
+//! - `U-3461`: phase write-back to internal RAM on boards without sound.
 //!
 //! # References
 //!
@@ -87,6 +95,13 @@
 //! 4. `docs/unknowns/U-1154-nes-n163-multiplexing.md`.
 //! 5. `docs/unknowns/U-1155-nes-n163-protect-and-test-pins.md`.
 //! 6. `docs/unknowns/U-1159-nes-expansion-mixer-calibration.md`.
+//! 7. `NESdev` wiki, iNES Mapper 019, revision 24709,
+//!    <https://www.nesdev.org/wiki/INES_Mapper_019>.
+//! 8. `NESdev` wiki, iNES Mapper 019 submapper table, revision 3957,
+//!    <https://www.nesdev.org/wiki/INES_Mapper_019/Submapper_table>.
+//!
+//! Provenance of the submapper 2 text and code: written by Claude Opus 5.6 from
+//! references 7 and 8. No emulator source was opened.
 
 #![deny(clippy::float_arithmetic)]
 
@@ -114,6 +129,7 @@ const MAX_DAC: i16 = 105;
 /// Relative to one full-volume native APU pulse (`PULSE_LUT[15] = 4895`),
 /// peak-to-peak 1-channel N163 swing (`225 * gain`) lands within each
 /// measured submapper band without overflowing signed `i16`:
+/// - `Silent` (2): `0` (no expansion sound on the board)
 /// - `Unspecified` (0) / `Low` (3): `87` (+12.0 dB; spec +11 to +13 dB)
 /// - `Medium` (4): `146` (+16.5 dB; spec +16 to +17 dB)
 /// - `High` (5): `189` (+18.8 dB; spec +18 to +19.5 dB)
@@ -121,6 +137,8 @@ const MAX_DAC: i16 = 105;
 #[repr(u8)]
 pub enum N163AudioLevel {
     Unspecified = 0,
+    /// Submapper 2: the board has no expansion sound.
+    Silent = 2,
     Low = 3,
     Medium = 4,
     High = 5,
@@ -132,6 +150,7 @@ impl N163AudioLevel {
     pub const fn from_submapper(submapper: u8) -> Option<Self> {
         match submapper {
             0 => Some(Self::Unspecified),
+            2 => Some(Self::Silent),
             3 => Some(Self::Low),
             4 => Some(Self::Medium),
             5 => Some(Self::High),
@@ -143,6 +162,7 @@ impl N163AudioLevel {
     #[must_use]
     pub const fn gain(self) -> i16 {
         match self {
+            Self::Silent => 0,
             Self::Unspecified | Self::Low => 87,
             Self::Medium => 146,
             Self::High => 189,
