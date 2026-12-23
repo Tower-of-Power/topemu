@@ -130,9 +130,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let active_system = game_system
             .or_else(|| self.settings_window.selected_system())
             .unwrap_or(System::MegaDrive);
-        let save_dir = self.folders.path(DataFolder::Saves, &self.config.settings);
         let ngcd_universe_cdz_blank_card =
             if self.settings_window.is_open() && active_system == System::NeoGeoCd {
+                let save_dir = self.folders.path(DataFolder::Saves, &self.config.settings);
                 let status = self.bios.ngcd_status(
                     &self.config.settings,
                     self.settings_window.game().unwrap_or_default(),
