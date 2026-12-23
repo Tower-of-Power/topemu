@@ -460,6 +460,7 @@ fn oracle_advance(
 // ============================================================================
 
 #[test]
+#[allow(clippy::too_many_lines)] // One scenario over both models and regions.
 fn sgb1_and_sgb2_divider_writes_and_same_instant_events() {
     // 1a. Individual divider oracle across both regions and both models, including
     //     NTSC tied edge spacing (39_375 master ticks).
@@ -856,6 +857,7 @@ fn sgb1_and_sgb2_border_palettes_split_vs_unbroken_digests_and_battery_save() {
 /// Build a synthetic SGB-enhanced GB ROM that emits `PAL01`, uploads a solid
 /// border tile via `CHR_TRN(0)` and a 32x28 border tilemap + border palette 4
 /// via `PCT_TRN`, and cancels the display mask via `MASK_EN(0)`.
+#[allow(clippy::too_many_lines)] // One guest program, in execution order.
 fn synthetic_lle_sgb_border_rom() -> Box<[u8]> {
     let pal01: [u8; 16] = [
         0x01, 0x1f, 0x00, 0xe0, 0x03, 0x00, 0x7c, 0xff, 0x7f, 0x1f, 0x7c, 0xe0, 0x7f, 0xff, 0x03,
@@ -1096,7 +1098,7 @@ fn stock_sgb1_and_sgb2_lle_border_and_split_vs_unbroken_digests() {
 // Test 4: Durable SGB save codec round-trip (MBC3+RTC, Pocket Camera, MBC6)
 // ============================================================================
 
-fn gb_cart_custom(program: &[u8], cart_type: u8, rom_size: u8, ram_size: u8) -> Box<[u8]> {
+fn gb_cart_custom(program: &[u8], cart_type: u8, rom_size: u8, ram_code: u8) -> Box<[u8]> {
     let total_len = match rom_size {
         0 => 0x8000,
         1 => 0x1_0000,
@@ -1109,7 +1111,7 @@ fn gb_cart_custom(program: &[u8], cart_type: u8, rom_size: u8, ram_size: u8) -> 
     rom[0x146] = 0x03;
     rom[0x147] = cart_type;
     rom[0x148] = rom_size;
-    rom[0x149] = ram_size;
+    rom[0x149] = ram_code;
     rom[0x14b] = 0x33;
     rom[0x150..0x150 + program.len()].copy_from_slice(program);
     let mut header_sum = 0u8;
@@ -1130,6 +1132,7 @@ fn gb_cart_custom(program: &[u8], cart_type: u8, rom_size: u8, ram_size: u8) -> 
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // One round trip per mapper, with the same steps.
 fn sgb_durable_save_round_trip_mbc3_rtc_camera_and_mbc6() {
     use top_core::{
         cartridge::gb::{decode_mbc3_rtc, decode_mbc6_save, encode_mbc3_rtc},
