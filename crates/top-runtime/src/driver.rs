@@ -958,13 +958,31 @@ impl Driver<'_> {
         self.session.edit_palette(edit).map_err(CommandError::Debug)
     }
 
-    fn set_cheats(&mut self, patches: top_cheats::Patches) -> Reply {
+    fn cheats_command(&mut self, patches: top_cheats::Patches) -> Reply {
+        let cut = self.session.cut();
+        let event = self.movie.recorder().map(|_| HostEvent {
+            at: None,
+            kind: HostEventKind::Cheats {
+                codes: patches.patches().map(|patch| patch.to_string()).collect(),
+            },
+        });
+        let support = self.set_cheats(patches);
+        self.reopen_rewind();
+        if support != top_cheats::Support::NONE
+            && let (Some(recorder), Some(event)) = (self.movie.recorder(), event)
+        {
+            recorder.input(SEAT, cut, event);
+        }
+        Reply::Cheats(support)
+    }
+
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         self.set_rewinding(false);
         let support = self.session.set_cheats(patches.clone());
         if support != top_cheats::Support::NONE {
             self.cheats = Some(Cheats::Patches(patches));
         }
-        Reply::Cheats(support)
+        support
     }
 
     fn set_gba_cheats(
@@ -1179,9 +1197,7 @@ impl Driver<'_> {
                 ));
             }
             Command::SetCheats(patches) => {
-                let reply = self.set_cheats(patches);
-                self.reopen_rewind();
-                return Ok(reply);
+                return Ok(self.cheats_command(patches));
             }
             Command::SetGbaCheats(program) => self.set_gba_cheats(program)?,
             Command::SwipeGbaCards(cards) => self.swipe_gba_cards(&cards)?,
@@ -1506,12 +1522,26 @@ impl Driver<'_> {
 
     /// Hand an event to the machine and update what follows it.
     fn admit(&mut self, event: HostEvent) -> Result<(), EventError> {
-        if let HostEventKind::PortDevice { port, device } = event.kind {
-            // A port changes at the boundary where the session stands.
-            if event.at.is_some_and(|at| at != self.session.cut()) {
+        // These two change at the boundary where the session stands.
+        let here = event.at.is_none_or(|at| at == self.session.cut());
+        match &event.kind {
+            HostEventKind::PortDevice { .. } | HostEventKind::Cheats { .. } if !here => {
                 return Err(EventError::Unsupported);
             }
-            return self.set_port_device(port, device);
+            HostEventKind::PortDevice { port, device } => {
+                return self.set_port_device(*port, *device);
+            }
+            HostEventKind::Cheats { codes } => {
+                let patches = crate::movie::patches(codes).ok_or(EventError::Unsupported)?;
+                let support = self.set_cheats(patches);
+                self.reopen_rewind();
+                return if support == top_cheats::Support::NONE {
+                    Err(EventError::Unsupported)
+                } else {
+                    Ok(())
+                };
+            }
+            _ => {}
         }
         let video_view = matches!(&event.kind, HostEventKind::Option { key, .. }
             if key == top_session::S32X_VIDEO_VIEW_KEY);
@@ -2314,6 +2344,7 @@ impl Driver<'_> {
             .ok_or(StateError::Unsupported)?;
         native.rewind(fields)?;
         self.movie.rewound(self.session.cut().edge);
+        self.follow_movie_cheats();
         let packet = restored_picture(&mut *self.session, &mut self.io.video);
         if let Some(packet) = packet {
             self.io.video.timing = None;

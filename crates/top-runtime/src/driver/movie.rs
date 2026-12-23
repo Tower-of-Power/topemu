@@ -269,9 +269,29 @@ impl Driver<'_> {
             self.configure_rewind();
             return Err(MovieRefusal::OffTimeline.into());
         }
+        self.follow_movie_cheats();
         // The history before the load is of another stretch of the timeline.
         self.configure_rewind();
         Ok(())
+    }
+
+    /// After going back: the cheats are those of the place in the log. The
+    /// state does not hold them. An equal set is not sent again, because that
+    /// clears the rewind history of some sessions.
+    pub(super) fn follow_movie_cheats(&mut self) {
+        let Some(patches) = self.movie.cheats() else {
+            return;
+        };
+        let same = match &self.cheats {
+            None => patches.is_empty(),
+            Some(Cheats::Patches(live)) => *live == patches,
+            // No movie holds such a list, and none starts with one.
+            Some(Cheats::Gba(_)) => true,
+        };
+        if !same {
+            self.session.set_cheats(patches.clone());
+            self.cheats = Some(Cheats::Patches(patches));
+        }
     }
 
     fn load_file(&mut self, bytes: &[u8]) -> Result<(), CommandError> {

@@ -405,10 +405,50 @@ fn a_port_change_is_recorded_and_played() {
 }
 
 #[test]
+fn cheats_are_recorded_and_follow_the_place_in_the_log() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), None);
+    let patches = top_cheats::Patches::from_patches([top_cheats::Patch::RamByte {
+        address: 0xff_0010,
+        value: 5,
+    }]);
+    let change = || Command::SetCheats(patches.clone());
+    rig.record();
+    rig.run(3);
+    let label = "slot".into();
+    let Reply::State(before) = rig.driver.command(Command::Save { label }).unwrap() else {
+        panic!("no state")
+    };
+    rig.driver.command(change()).unwrap();
+    rig.run(3);
+    assert_eq!(rig.driver.movie.cheats(), Some(patches.clone()));
+
+    rig.driver.load_state(&before).unwrap();
+    assert_eq!(
+        rig.driver.session.enabled_cheats(),
+        Some(&top_cheats::Patches::default())
+    );
+    rig.driver.command(change()).unwrap();
+    rig.run(3);
+    let movie = rig.stop();
+    assert_eq!(movie.log.records().len(), 1);
+    assert_eq!(replay(&movie, false), REPRODUCED);
+
+    let mut player = self::rig(&clock, reader(), None);
+    player.play(&movie).unwrap();
+    player.run(1);
+    assert_eq!(
+        refusal(player.driver.command(change())),
+        MovieRefusal::Active
+    );
+    assert_eq!(player.paused_by(), REPRODUCED);
+    assert_eq!(player.driver.session.enabled_cheats(), Some(&patches));
+}
+
+#[test]
 fn commands_that_the_log_cannot_hold_are_refused() {
     let closed = || {
         [
-            Command::SetCheats(top_cheats::Patches::default()),
             Command::UndoLoad,
             Command::ImportCdBram(Vec::new()),
             Command::SetIntegrityMode(true),

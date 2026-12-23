@@ -384,6 +384,13 @@ pub enum HostEventKind {
         port: u32,
         device: u32,
     },
+    /// The whole set of enabled cheats from the current cut on, each code in
+    /// the notation of the active-entry list (ADR-0042 §2.4). An empty list
+    /// removes every cheat. The host applies it; a session's own queue does
+    /// not take it.
+    Cheats {
+        codes: Vec<String>,
+    },
     /// LED levels: Caps Lock / Num Lock / Scroll Lock in bits 2 / 1 / 0.
     SaturnLeds {
         port: u32,

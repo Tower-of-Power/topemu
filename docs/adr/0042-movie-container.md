@@ -692,7 +692,7 @@ record := 1 turn:u64 seat:u8 event        ; host event
   | A direct port-device command (§1.2) | recorded as the host event `PortDevice` (§4, step 10) | from the log |
   | Import of a state into an unlinked seat of a bench (ADR-0040 H6) | recorded with its bytes, record 7 | from the log |
   | Load of any other state | refused | refused |
-  | Cheat set change | refused until it is a host event (§4, step 11) | refused |
+  | Cheat set change | recorded as the host event `Cheats` (§4, step 11); a Game Boy Advance list is refused until its family has a movie | from the log |
   | Memory write by debugger, tool or script | taint record | refused |
   | Any other entry that reaches the machine outside the queue | refused | refused |
   | Save of a state, pause, frame advance, speed | allowed | allowed |
