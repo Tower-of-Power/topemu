@@ -5,7 +5,7 @@
 //! - `crates/top-dspp/src/lib.rs:456` (FIFO status and CRC layout).
 //! - `crates/top-clio/src/dspp_host.rs:19` (run-gate latches).
 //! - `crates/top-clio/src/dspp_host.rs:101` (DMA enable and mode).
-//! - `crates/top-core/src/tdo/audio.rs:71` (DAC resampler history).
+//! - `crates/top-tdo/src/audio.rs:71` (DAC resampler history).
 
 use top_core::{
     System,

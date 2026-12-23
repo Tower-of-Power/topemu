@@ -45,7 +45,7 @@ What the code has today:
 *Failing scenario.* The 3DO work of #907 needs every textured quad the CEL
 engine projects. The engine is resumable per bus beat and shares the bus
 with the CPU (`crates/top-madam/src/cel.rs`,
-`crates/top-core/src/tdo/machine.rs`). A session that wanted the quads
+`crates/top-machine-tdo/src/machine.rs`). A session that wanted the quads
 without a kernel hook would have to re-walk the CCB list from RAM after the
 field, when the guest has already overwritten part of it, or step a second
 machine. Both guess, and the second doubles the cost.
@@ -202,7 +202,7 @@ the same four records from the blitter's inner loop.
 ## Acceptance tests
 
 1. Machine hash equal with the draw list on and off, on a field that draws
-   CELs (`crates/top-core/src/tdo/cel_tests.rs`).
+   CELs (`crates/top-machine-tdo/src/cel_tests.rs`).
 2. The list of that field is not empty and every `Dot` matches a pixel
    write the machine made.
 3. Rasterizer unit tests in `top-enhance`: sample (0, 0) equals the `Dot`
