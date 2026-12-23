@@ -5,15 +5,16 @@ use alloc::{collections::VecDeque, vec::Vec};
 
 use top_core::jag::{Controller, SaveKind, debug::DebugEvent};
 use top_host_api::{
-    JagAudioView, JagCdSession, JagCdView, JagController, JagControllerPort, JagDeviceCapture,
-    JagDsaWord, JagHistory, JagPortsView, JagSaveDevice, JagSaveView, JagSector, PceCdTrack,
+    JagAudioView, JagCdBiosView, JagCdSession, JagCdView, JagController, JagControllerPort,
+    JagDeviceCapture, JagDsaWord, JagHistory, JagPortsView, JagSaveDevice, JagSaveView, JagSector,
+    PceCdTrack,
 };
 
-use super::JagSession;
+use super::{JagSession, cd_bios};
 
-struct History<T, const LIMIT: usize> {
+pub(super) struct History<T, const LIMIT: usize> {
     entries: VecDeque<T>,
-    omitted: u64,
+    pub omitted: u64,
 }
 
 impl<T, const LIMIT: usize> Default for History<T, LIMIT> {
@@ -26,7 +27,17 @@ impl<T, const LIMIT: usize> Default for History<T, LIMIT> {
 }
 
 impl<T: Copy, const LIMIT: usize> History<T, LIMIT> {
-    fn push(&mut self, entry: T) {
+    /// The number the next entry gets. Numbers survive the eviction of others.
+    pub fn next_number(&self) -> u64 {
+        self.omitted.saturating_add(self.entries.len() as u64)
+    }
+
+    pub fn get_mut(&mut self, number: u64) -> Option<&mut T> {
+        let index = number.checked_sub(self.omitted)?;
+        self.entries.get_mut(usize::try_from(index).ok()?)
+    }
+
+    pub fn push(&mut self, entry: T) {
         if self.entries.len() == LIMIT {
             self.entries.pop_front();
             self.omitted = self.omitted.saturating_add(1);
@@ -34,7 +45,7 @@ impl<T: Copy, const LIMIT: usize> History<T, LIMIT> {
         self.entries.push_back(entry);
     }
 
-    fn view(&self) -> JagHistory<T> {
+    pub fn view(&self) -> JagHistory<T> {
         JagHistory {
             entries: self.entries.iter().copied().collect(),
             omitted: self.omitted,
@@ -48,12 +59,37 @@ pub(super) struct Recorder {
     input: History<[i16; 2], 2048>,
     dsa: History<(u64, JagDsaWord), 512>,
     sectors: History<JagSector, 256>,
+    pub calls: Option<cd_bios::Calls>,
 }
 
 impl Recorder {
+    pub fn new(page: JagDeviceCapture) -> Self {
+        Self {
+            calls: (page == JagDeviceCapture::CdBios).then(cd_bios::Calls::default),
+            ..Self::default()
+        }
+    }
+
+    pub fn cd_bios_view(&self) -> Option<JagCdBiosView> {
+        Some(JagCdBiosView {
+            calls: self.calls.as_ref()?.view(),
+            dsa: self.dsa.view(),
+            sectors: self.sectors.view(),
+        })
+    }
+
     pub fn retain(&mut self, at: u64, event: DebugEvent) {
         match event {
-            DebugEvent::Reset => *self = Self::default(),
+            // The call trace spans resets, with the drive traffic beside it.
+            DebugEvent::Reset => match &mut self.calls {
+                Some(calls) => calls.reset(at),
+                None => *self = Self::default(),
+            },
+            DebugEvent::CdBios(instruction) => {
+                if let Some(calls) = &mut self.calls {
+                    calls.retain(at, instruction);
+                }
+            }
             DebugEvent::I2sOutput(pair) => self.output.push(pair),
             DebugEvent::CdAudio(pair) => self.input.push(pair),
             DebugEvent::DsaCommand(word) => self.dsa.push((at, JagDsaWord::Command(word))),
@@ -78,7 +114,7 @@ impl Recorder {
 impl JagSession {
     pub(super) fn set_device_capture(&mut self, page: Option<JagDeviceCapture>) {
         if self.debug.devices.as_ref().map(|(page, _)| *page) != page {
-            self.debug.devices = page.map(|page| (page, Recorder::default()));
+            self.debug.devices = page.map(|page| (page, Recorder::new(page)));
         }
     }
 

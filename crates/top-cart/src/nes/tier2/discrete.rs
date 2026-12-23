@@ -174,9 +174,13 @@ impl Tier2Board {
         let regs = &self.state.regs;
         match self.config.mapper {
             118 | 119 => self.state.mmc3.prg_bank(slot, count),
+            37 => self.multicart37_prg_bank(slot),
+            47 => self.multicart47_prg_bank(slot),
             32 if regs.mode != 0 && slot == 2 => usize::from(regs.prg[0]),
             32 if regs.mode != 0 && slot == 0 => count - 2,
             32 | 33 | 48 | 88 | 154 if slot == 2 => count - 2,
+            76 if slot == 2 => count - 2,
+            95 if slot == 2 => count - 2,
             _ if slot == 3 => count - 1,
             64 if regs.select & 0x40 != 0 => usize::from(regs.prg[(slot + 2) % 3]),
             _ => usize::from(regs.prg[slot]),

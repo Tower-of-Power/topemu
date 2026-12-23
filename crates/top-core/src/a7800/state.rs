@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari 7800 board continuations and immutable launch identity (ADR-0038).
 
+use alloc::{vec, vec::Vec};
+
 use sha2::{Digest, Sha256};
 use top_6502::{Cpu, Direction, Lines, Registers, Sally, Snapshot};
 use top_a2600::cart::{
@@ -10,6 +12,7 @@ use top_a7800::{
     audio::Mixer,
     bios::Bios,
     board::{Tia, maria_region},
+    bupchip::{self, BupChip, Music},
     cart::{self, CART_PATH},
     decode::{Control, Decode},
     eeprom::{self, Serial},
@@ -25,7 +28,7 @@ use top_cart::a7800::{
 use top_maria::{DmaBus, LINE_CELLS, Maria};
 use top_pokey::PokeyState;
 use top_state::{
-    Form, MemBlock, MemId, Pod, Put, Scratch, StateError, Stateful,
+    Form, Get, MemBlock, MemId, Pod, Put, Scratch, StateError, Stateful,
     file::{
         self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
         Medium, PowerOn, Schema, Visitor,
@@ -81,7 +84,9 @@ pub(super) const LINE_RAM: MemId = MemId {
 pub struct Parameters {
     pub(super) timebase: A7800Timebase,
     config: Config,
-    media: [Medium; 3],
+    /// BIOS, cartridge, then the fitted HSC firmware and BupChip music.
+    media: Vec<Medium>,
+    bupchip: bool,
     initial_hsc: Option<[u8; 40]>,
     initial_battery: [u8; 40],
     initial_eeprom: [u8; 40],
@@ -96,29 +101,33 @@ impl Parameters {
         battery: Option<&[u8]>,
         hsc: Option<&HighScore>,
         eeprom: Option<&[u8]>,
+        music: Option<&Music>,
         compat_cart: Option<(CompatScheme, CompatGeometry)>,
     ) -> Self {
+        let medium = |bytes: &[u8]| Medium {
+            hash: Sha256::digest(bytes).into(),
+            len: bytes.len() as u64,
+        };
+        let mut media = vec![medium(bios.bytes()), medium(payload)];
+        media.extend(
+            hsc.and_then(HighScore::rom)
+                .filter(|rom| !rom.is_empty())
+                .map(medium),
+        );
+        media.extend(music.map(|music| {
+            let (hash, len) = music.identity();
+            Medium { hash, len }
+        }));
         Self {
             timebase: A7800Timebase::new(config.timing()),
             config,
             compat_cart,
-            media: [
-                bios.bytes(),
-                payload,
-                hsc.and_then(HighScore::rom).unwrap_or_default(),
-            ]
-            .map(|bytes| Medium {
-                hash: Sha256::digest(bytes).into(),
-                len: bytes.len() as u64,
-            }),
+            media,
+            bupchip: music.is_some(),
             initial_battery: battery.map_or([0; 40], durable_identity),
             initial_eeprom: eeprom.map_or([0; 40], durable_identity),
             initial_hsc: hsc.map(|hsc| durable_identity(hsc.sram.bytes())),
         }
-    }
-
-    fn media(&self) -> &[Medium] {
-        &self.media[..2 + usize::from(self.media[2].len != 0)]
     }
 
     pub(super) fn power(&self) -> PowerOn {
@@ -201,7 +210,7 @@ impl Parameters {
         if let Some(initial_hsc) = self.initial_hsc {
             hash.update(initial_hsc);
         }
-        for medium in self.media() {
+        for medium in &self.media {
             hash.update(medium.hash);
             hash.update(medium.len.to_le_bytes());
         }
@@ -249,7 +258,7 @@ impl Parameters {
             release: 1,
             power: self.power(),
             fields: &fields[..6 + usize::from(self.initial_hsc.is_some())],
-            manifest: self.media(),
+            manifest: &self.media,
         })
     }
 
@@ -261,10 +270,15 @@ impl Parameters {
             initial_battery: self.initial_battery,
             initial_eeprom: self.initial_eeprom,
             initial_hsc: self.initial_hsc,
-            media: self.media.each_ref().map(|m| Medium {
-                hash: m.hash,
-                len: m.len,
-            }),
+            bupchip: self.bupchip,
+            media: self
+                .media
+                .iter()
+                .map(|m| Medium {
+                    hash: m.hash,
+                    len: m.len,
+                })
+                .collect(),
         }
     }
 }
@@ -314,6 +328,8 @@ pub struct Scalars {
     xm: Option<XmState>,
     #[id(13)]
     compat_cart: Option<CompatLatches>,
+    #[id(14)]
+    bupchip: Option<bupchip::State>,
 }
 
 // Single instance list for File traversal, Positional descriptors and scalar
@@ -332,6 +348,17 @@ macro_rules! instances {
             cart_latches: Latches, CART_PATH, b"A7CT", 2 => migrate_cart_v1;
             serial: Serial, EEPROM_PATH, b"A7EX", 2;
         }
+    };
+}
+
+// Positional scalars of every board, in the order of `Scalars`. The BupChip
+// follows only where it is fitted, so other boards keep their wire form.
+macro_rules! always_present {
+    (put $s:ident $w:ident: $($field:ident)*) => { $($s.$field.put($w);)* };
+    (get $s:ident $r:ident: $($field:ident)*) => { $($s.$field.get($r)?;)* };
+    ($action:ident $s:ident $io:ident) => {
+        always_present!($action $s $io:
+            board cpu maria tia riot ports mixer cart_latches pokeys hsc serial xm compat_cart)
     };
 }
 
@@ -388,7 +415,7 @@ fn migrate_cart_v1(prior: file::Prior<'_>, latches: &mut Latches) -> Result<(), 
 
 /// Current File chunk tags, versions and layout digests, in instance order.
 #[must_use]
-pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 13] {
+pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 14] {
     let [board, cpu, maria, tia, riot, io, audio, cart, serial] = instances!(layouts);
     [
         board,
@@ -411,6 +438,11 @@ pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 13] {
             COMPAT_SCHEMA.tag,
             COMPAT_SCHEMA.version,
             file::layout::<CompatLatches>(),
+        ),
+        (
+            bupchip::CHUNK.tag,
+            bupchip::CHUNK.version,
+            file::layout::<bupchip::State>(),
         ),
     ]
 }
@@ -435,6 +467,7 @@ impl Machine {
             compat_cart: self.bus.compat_cart.as_ref().map(|cart| cart.latches),
             hsc: u8::from(self.bus.hsc.is_some()),
             xm: self.bus.xm.as_deref().map(Xm::snapshot),
+            bupchip: self.bus.bupchip.as_deref().map(BupChip::snapshot),
         }
     }
 }
@@ -469,6 +502,9 @@ impl Stateful for Machine {
         if let (Some(xm), Some(state)) = (&mut self.bus.xm, &s.xm) {
             xm.restore(state);
         }
+        if let (Some(chip), Some(state)) = (&mut self.bus.bupchip, &s.bupchip) {
+            chip.restore(state);
+        }
         if let (Some(cart), Some(latches)) = (&mut self.bus.compat_cart, &s.compat_cart) {
             cart.restore(latches);
         }
@@ -487,6 +523,11 @@ impl Stateful for Machine {
         }
         if let Some(xm) = &s.xm {
             xm.validate()?;
+        }
+        if s.bupchip.is_some() != parameters.bupchip
+            || s.bupchip.as_ref().is_some_and(|chip| !chip.valid())
+        {
+            return Err(StateError::InvalidScalar);
         }
         let control = s.board.control;
         let mut maria = s.maria;
@@ -538,9 +579,14 @@ impl Stateful for Machine {
                 cut.edge,
                 consumed_through,
                 s.tia.audio.level(),
-                u8::from(s.pokeys[0].is_some()) + u8::from(s.pokeys[1].is_some()),
-                s.xm.is_some(),
+                u8::from(s.pokeys[0].is_some())
+                    + u8::from(s.pokeys[1].is_some())
+                    + u8::from(s.xm.is_some()),
+                u8::from(s.xm.is_some()) + u8::from(s.bupchip.is_some()),
             )
+            || s.bupchip
+                .as_ref()
+                .is_some_and(|chip| !chip.valid_clock(s.mixer.index))
             || u64::from(s.tia.audio.phase())
                 != consumed_through.div_ceil(A7800Timebase::TIA_COLOUR)
                     % u64::from(top_tia::LINE_CLOCKS)
@@ -640,6 +686,41 @@ impl Stateful for Machine {
         <Option<CompatLatches>>::describe(w);
     }
 
+    fn describe_positional<W: Put>(&self, w: &mut W) {
+        Self::describe_instances(w);
+        if self.bus.bupchip.is_some() {
+            w.put(&bupchip::PATH);
+            w.put(&bupchip::CHUNK.tag);
+            bupchip::CHUNK.version.put(w);
+            bupchip::State::describe(w);
+        }
+    }
+
+    fn positional_scalar_len(&self) -> usize {
+        let fitted = if self.bus.bupchip.is_some() {
+            bupchip::State::WIRE_LEN
+        } else {
+            0
+        };
+        Scalars::WIRE_LEN - <Option<bupchip::State>>::WIRE_LEN + fitted
+    }
+
+    fn put_positional<W: Put>(&self, s: &Scalars, w: &mut W) {
+        always_present!(put s w);
+        if let Some(chip) = &s.bupchip {
+            chip.put(w);
+        }
+    }
+
+    fn get_positional<R: Get>(&self, s: &mut Scalars, r: &mut R) -> Result<(), StateError> {
+        always_present!(get s r);
+        s.bupchip = self.bus.bupchip.as_deref().map(BupChip::snapshot);
+        if let Some(chip) = &mut s.bupchip {
+            chip.get(r)?;
+        }
+        Ok(())
+    }
+
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
         instances!(hashes, s, f);
         for (path, state) in POKEY_PATHS.into_iter().zip(&s.pokeys) {
@@ -671,6 +752,10 @@ impl Stateful for Machine {
                 COMPAT_SCHEMA.tag,
                 top_state::scalar_hash(COMPAT_PATH, COMPAT_SCHEMA.tag, cart),
             );
+        }
+        if let Some(chip) = &s.bupchip {
+            let (path, tag) = (bupchip::PATH, bupchip::CHUNK.tag);
+            f(path, tag, top_state::scalar_hash(path, tag, chip));
         }
     }
 }
@@ -932,6 +1017,9 @@ impl FileMachine for Machine {
         }
         if let Some(cart) = &mut s.compat_cart {
             v.instance(COMPAT_PATH, &COMPAT_SCHEMA, cart)?;
+        }
+        if let Some(chip) = &mut s.bupchip {
+            v.instance(bupchip::PATH, &bupchip::CHUNK, chip)?;
         }
         Ok(())
     }
