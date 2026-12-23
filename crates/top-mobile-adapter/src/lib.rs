@@ -186,16 +186,24 @@
 //!
 //! 13. **Telephone.** Byte 0 of `$17` is `$FF` with no phone, 0 idle, 1 while
 //!     a call rings, 4 in a call that this side dialled and 5 in one that it
-//!     answered (consensus \[1]\[3]). Byte 1 is `$4D` for blue and `$48` for the
+//!     answered (consensus \[1]\[3]). Bit 2 means that the line is in use, and
+//!     bit 0 that the call is an incoming one. Byte 1 is `$4D` for blue and `$48` for the
 //!     others, byte 2 is 0 (single-source, U-3783). The call type of `$12` is
 //!     0 or 16 for blue, 1 for green, 1 or 9 for red, and anything for yellow
 //!     (U-3783). With no incoming call `$14` fails at once (U-3788). A dial
-//!     while a call rings fails with error 1 (U-3788).
+//!     while a call rings fails with error 1 (U-3788). A telephone number has
+//!     at most 32 characters. Only `0`-`9`, `#` and `*` count (single-source).
+//!     The engine gives the service the bytes as the console sent them.
 //!
 //! 14. **Configuration memory.** One command reads or writes at most 128
 //!     bytes. An access that crosses the end has no partial effect. The
 //!     adapter never checks or repairs the content (single-source \[1]\[2]). A
-//!     new adapter has 256 zero bytes here (U-3787).
+//!     new adapter has 256 zero bytes here (U-3787). An access of 0 bytes
+//!     succeeds. A stored telephone number has one digit in each nibble, high
+//!     nibble first: 0-9, `$A` is `#`, `$B` is `*`, `$F` ends it.
+//!     The vendor's setup program fills only provider 1, with `#9677` for blue
+//!     and yellow and `0077487751` for the others. Software that finds a wrong
+//!     `MA` or a wrong checksum does not connect.
 //!
 //! 15. **Transfers.** After a login byte 0 of `$15` selects the connection. In
 //!     a call between phones it is ignored and returned. A TCP transfer with
@@ -211,11 +219,16 @@
 //!
 //! 17. **`$3F`.** The adapter sends its version on the phone side only. Then it
 //!     listens to nothing except `$16`, and for the blue adapter `$11`
-//!     (single-source \[1], U-3785).
+//!     (single-source \[1], U-3785). It fails with error 1 while the phone
+//!     rings or is in a call.
 //!
 //! 18. **32-bit mode.** `$18` is accepted and answered. The transfers of 32
 //!     bits that follow it on a Game Boy Advance are not implemented. A Game
-//!     Boy Color cannot make them.
+//!     Boy Color cannot make them. The width changes after the reply to
+//!     `$18` ends, which can take 100 ms (single-source). Each transfer then
+//!     has 4 bytes, the first in the highest bits. Zeros fill the data to a
+//!     multiple of 4, and neither the length nor the checksum counts them.
+//!     Each acknowledge has two more zero bytes.
 //!
 //! 19. **Reply time.** Every command that the adapter answers by itself takes
 //!     [`LOCAL_REPLY_TICKS`]. No measurement exists (U-3782).
