@@ -2932,7 +2932,7 @@ gba-link-keys-hint-third = テンキー 8 4 6 2 · 0 . · 7 9 · + · Enter
 # Context: Performance panel heading: how the Jaguar processors share the memory bus. Room: ~32 characters.
 shell-performance-jag-bus = プロセッサー別のメモリバス
 # Context: Performance panel note under the Jaguar bus heading. Room: two lines.
-shell-performance-jag-note = 各フィールドのうちバスを占有した割合です。このパネルを開いている間は、計測のぶん少し遅くなります。
+shell-performance-jag-note = 1フィールドのうちバスを占有した割合です。数秒ごとに1フィールドだけ計測します。
 # Context: Performance panel line under one Jaguar processor; $percent of a field waiting for the bus, $transfers a count. Room: one line.
 shell-performance-jag-wait = 待ち { $percent }% · 転送 { $transfers } 回
 

@@ -619,6 +619,17 @@ impl FrameSink for CaptureSink<'_> {
         self.writer.raster_span(origin, span, codes);
     }
 
+    fn positioned_groups(
+        &mut self,
+        x: u16,
+        first: av::Span,
+        step: u64,
+        group: u16,
+        codes: &[av::PixelCode],
+    ) {
+        self.writer.positioned_groups(x, first, step, group, codes);
+    }
+
     fn wants_gba_guest_facts(&self) -> bool {
         self.faults.is_some()
     }
@@ -627,6 +638,10 @@ impl FrameSink for CaptureSink<'_> {
         if let Some(faults) = &mut self.faults {
             faults.observe(fact);
         }
+    }
+
+    fn gba_memory_watch(&mut self) -> Option<top_host_api::guest::GbaMemoryWatch<'_>> {
+        self.faults.as_deref_mut().map(faults::Faults::watch)
     }
 
     fn debug_log(&mut self, edge: u64, level: Option<u8>, text: &[u8]) {

@@ -14,7 +14,7 @@ impact_note: streaming and reset recovery
 
 ## Question
 
-The count decrements on accepted MD FIFO writes (producer side; see evidence). Still open: (1) the exact edge of the decrement relative to the write and to DREQ0; (2) what $A15110/$20004010 read while a block is partially filled or partially drained; (3) behaviour of a programmed 0 (65,536 words) at the wrap; (4) the state of both block cursors and DREQ0 after 68S is forced to 0 mid-block, and what the next armed transfer does.
+The count decrements on accepted MD FIFO writes (producer side; see evidence). Still open: (1) the exact edge of the decrement relative to the write and to DREQ0; (2) what $A15110/$20004010 read while a block is partially filled or partially drained; (3) behaviour of a programmed 0 (65,536 words) at the wrap; (4) the state of both block cursors and DREQ0 after 68S is forced to 0 mid-block, and what the next armed transfer does; (5) whether a 68S=0 write after natural completion, such as one that only changes RV, really drops the words still queued for the SH-2; (6) what a length write does while 68S=1.
 
 ## Why it matters
 
@@ -30,8 +30,8 @@ SP1 says the producer stops at the programmed count while DREQ0 keeps requesting
 
 ## How it could be settled
 
-Hold the DMAC off; write 0–9 words and read the count after each; then drain 0–8 words and read again. Repeat with 0 programmed (65,536) at the wrap. Abort with 68S=0 after 1, 2 and 3 words of a block, re-arm, and checksum the delivered words. Use U-0056 for pressure, pulse width and DREQ0 timing.
+Hold the DMAC off; write 0–9 words and read the count after each; then drain 0–8 words and read again. Repeat with 0 programmed (65,536) at the wrap. Abort with 68S=0 after 1, 2 and 3 words of a block, re-arm, and checksum the delivered words. After a completed eight-word transfer with the SH-2 held off, write only RV and count the words the SH-2 can still read. Rewrite the length in the middle of a transfer and count the accepted words. Use U-0056 for pressure, pulse width and DREQ0 timing.
 
 ## Current implementation choice
 
-The cartridge board decrements the 16-bit count at the accepted MD write effect. Natural completion clears 68S and preserves unread blocks. A forced clear discards the queued words and resets both cursors. Strict mode reports U-0203 on a partial-block count read, a zero-count wrap or an active abort. These profile edges still need measurement.
+The cartridge board decrements the 16-bit count at the accepted MD write effect. Natural completion clears 68S and preserves unread blocks. A forced clear discards the queued words and resets both cursors. The clear depends only on the 68S bit of the value written, so **any** 68S=0 write after a finished transfer drops the words the SH-2 has not read yet, including a write that is only meant to change RV. Real software may do this. A length write while 68S=1 replaces the live count and leaves the blocks alone. Strict mode reports U-0203 on a partial-block count read, a zero-count wrap, a length write while 68S=1, and a 68S=0 write that aborts a transfer or drops unread words. These profile edges still need measurement.
