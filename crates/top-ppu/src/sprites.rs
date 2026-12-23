@@ -160,7 +160,7 @@ fn step_evaluation_even(state: &mut PpuState, line: u16, dot: u16) {
     }
 }
 
-const fn sprite_in_range(line: u16, y_byte: u8, height: u16) -> bool {
+pub(crate) const fn sprite_in_range(line: u16, y_byte: u8, height: u16) -> bool {
     #[allow(
         clippy::cast_lossless,
         reason = "From<u8> for u16 is not const on stable Rust"
@@ -300,9 +300,19 @@ fn sprite_pattern_low_addr(state: &PpuState, line: u16, sec_base: usize, slot_va
         };
     }
 
-    let y_byte = state.secondary_oam[sec_base];
-    let tile = state.secondary_oam[sec_base + 1];
-    let attr = state.secondary_oam[sec_base + 2];
+    pattern_low_addr(
+        state.ctrl,
+        line,
+        state.secondary_oam[sec_base],
+        state.secondary_oam[sec_base + 1],
+        state.secondary_oam[sec_base + 2],
+    )
+}
+
+/// Low pattern plane address of the row of a sprite that evaluation on `line`
+/// selected.
+pub(crate) fn pattern_low_addr(ctrl: u8, line: u16, y_byte: u8, tile: u8, attr: u8) -> u16 {
+    let tall = (ctrl & 0x20) != 0;
     let height: u16 = if tall { 16 } else { 8 };
     let mut row = line.wrapping_sub(u16::from(y_byte)) & (height - 1);
     if (attr & 0x80) != 0 {
@@ -314,11 +324,7 @@ fn sprite_pattern_low_addr(state: &PpuState, line: u16, sec_base: usize, slot_va
         let tile_idx = (tile & 0xfe) + u8::from(row >= 8);
         bank | (u16::from(tile_idx) << 4) | (row & 0x07)
     } else {
-        let bank: u16 = if (state.ctrl & 0x08) != 0 {
-            0x1000
-        } else {
-            0x0000
-        };
+        let bank: u16 = if (ctrl & 0x08) != 0 { 0x1000 } else { 0x0000 };
         bank | (u16::from(tile) << 4) | (row & 0x07)
     }
 }

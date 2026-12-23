@@ -690,6 +690,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         Ok(Forming { bench, audio })
     }
 
+    /// End a bench that was forming for a start that is given up.
+    pub(super) fn abandon_bench(&mut self) {
+        if let Some(Forming { bench, .. }) = self.forming.take() {
+            let _ = bench.shutdown_within(leaving::PATIENCE);
+        }
+    }
+
     /// Put the games of the forming bench on one timeline. `None` without one.
     fn power_on(
         &mut self,
