@@ -4,10 +4,10 @@
 //! One observer carries the rules, the step and the instruction trace of both
 //! the cartridge 32X and the 32X CD. A field without any of them runs Play.
 //!
-//! Watchpoints see what the processor puts on its bus. Every write goes there.
-//! A read that hits the on-chip cache does not, so it is not reported
-//! ([`READ_WATCH_NOTE`]). A cached read that misses fills a 16-byte line, and the
-//! watch reports each read of the fill. DMA is not reported.
+//! Watchpoints see every data access of the processor, whether its cache answers
+//! or not. DMA is not reported. The 32X CD runs the serial driver, which also
+//! shows the bus: there a cached read that misses fills a 16-byte line, and the
+//! watch reports each read of the fill ([`READ_WATCH_NOTE`]).
 use crate::{NativeSession, debug::trace::TraceBuffer};
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use top_core::{
@@ -26,7 +26,8 @@ pub const SH_SLAVE: SourceId = SourceId(4);
 pub const SH_MASTER_SPACE: AddressSpace = AddressSpace(3);
 pub const SH_SLAVE_SPACE: AddressSpace = AddressSpace(4);
 
-pub(crate) const READ_WATCH_NOTE: &str = "Bus reads only. Cached reads are not reported.";
+pub(crate) const READ_WATCH_NOTE: &str =
+    "A read that misses the cache loads 16 bytes, so the watch can stop on a neighbour.";
 /// Every byte lane of the 32-bit bus.
 const LANES: u8 = 0xf;
 const TRACE: [TraceCpuMask; 2] = [
@@ -154,6 +155,7 @@ pub(crate) struct Breakpoints {
 impl Observer for Breakpoints {
     const ENABLED: bool = true;
     const BUS_PROBES: u8 = top_core::bus_probes::NONE;
+    const SH2_DATA: bool = true;
     /// The rules here match instruction, instruction-end and handler-entry
     /// probes only. `RULE_EVENTS` is for observers that also fold announced
     /// handlers and batched MD events (`md_announced_handler`, `md_finish`),
@@ -590,8 +592,8 @@ impl<const PEER: bool> MdProbeExt for NativeSession<top_core::S32xProfile<false,
         None
     }
 
-    fn md_read_watch_note(&self, source: SourceId) -> Option<&'static str> {
-        read_watch_note(source)
+    fn md_read_watch_note(&self, _: SourceId) -> Option<&'static str> {
+        None
     }
 }
 

@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::ops::Range;
-use top_host_api::{Field, FieldInfo, FrameLayout, FrameRef, Line, PixelCode, SourceId, Span};
+use top_host_api::{
+    Field, FieldInfo, FrameLayout, FrameRef, Line, PixelCode, SourceId, Span, StateError,
+};
 
-use crate::{DacProfile, Surface, video::opening_cut_line};
+use crate::{
+    DacProfile, Surface, picture_codec,
+    rewind::{RawPicture, RewindPicture, SmallPicture},
+    video::opening_cut_line,
+};
 
 /// MD picture at a cut. All rows needed to display it travel together,
 /// including those retained from the preceding picture (ADR-0005 §3.2).
@@ -16,6 +22,96 @@ pub struct SealedField {
     period: usize,
     width: usize,
     display: MdDisplay,
+}
+
+/// A sealed field whose colour codes the rewind worker has packed.
+pub(crate) struct PackedField {
+    /// The field without its codes.
+    shape: SealedField,
+    codes: usize,
+    packed: Box<[u8]>,
+}
+
+impl PackedField {
+    /// `None` when packing saves no space.
+    pub(crate) fn new(field: &SealedField) -> Option<Self> {
+        let packed = Self {
+            packed: picture_codec::pack(&picture_codec::code_pixels(&field.codes))?,
+            codes: field.codes.len(),
+            shape: SealedField {
+                palette: field.palette.clone(),
+                info: field.info,
+                lines: field.lines.clone(),
+                spans: field.spans.clone(),
+                codes: Vec::new(),
+                period: field.period,
+                width: field.width,
+                display: field.display.clone(),
+            },
+        };
+        (packed.retained_bytes() < field.retained_bytes()).then_some(packed)
+    }
+
+    fn unpack(&self) -> Result<SealedField, StateError> {
+        let pixels = picture_codec::unpack(&self.packed, self.codes * 4)?;
+        let shape = &self.shape;
+        Ok(SealedField {
+            palette: shape.palette.clone(),
+            info: shape.info,
+            lines: shape.lines.clone(),
+            spans: shape.spans.clone(),
+            codes: picture_codec::pixel_codes(&pixels),
+            period: shape.period,
+            width: shape.width,
+            display: shape.display.clone(),
+        })
+    }
+
+    fn retained_bytes(&self) -> usize {
+        core::mem::size_of::<Self>() - core::mem::size_of::<SealedField>()
+            + self.shape.retained_bytes()
+            + self.packed.len()
+    }
+}
+
+/// The picture of a Mega Drive rewind cut.
+pub(crate) enum SealedPicture {
+    /// Shared with the presenter and the worker.
+    Raw(Arc<SealedField>),
+    Packed(Box<PackedField>),
+}
+
+impl SealedPicture {
+    /// A damaged picture loses only itself: its machine state is intact.
+    pub(crate) fn restore(&self) -> Option<Arc<SealedField>> {
+        match self {
+            Self::Raw(field) => Some(Arc::clone(field)),
+            Self::Packed(field) => field.unpack().ok().map(Arc::new),
+        }
+    }
+}
+
+impl RewindPicture for SealedPicture {
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Raw(field) => field.retained_bytes(),
+            Self::Packed(field) => field.retained_bytes(),
+        }
+    }
+
+    fn unpacked(&self) -> Option<RawPicture> {
+        match self {
+            Self::Raw(field) => Some(RawPicture::Sealed(Arc::clone(field))),
+            Self::Packed(_) => None,
+        }
+    }
+
+    fn with_packed(&self, packed: SmallPicture) -> Option<Self> {
+        match (self, packed) {
+            (Self::Raw(_), SmallPicture::Sealed(packed)) => Some(Self::Packed(packed)),
+            _ => None,
+        }
+    }
 }
 
 /// Resolves sealed fields into allocations that can travel with the picture.

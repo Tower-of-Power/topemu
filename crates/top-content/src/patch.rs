@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! In-memory patch formats — IPS, BPS and UPS host-side byte transforms.
+//! In-memory patch formats — IPS, BPS, UPS and VCDIFF host-side byte
+//! transforms. VCDIFF, the format of `.xdelta` files, is in `patch/vcdiff.rs`.
 //!
 //! # Used in
 //!
@@ -13,7 +14,8 @@
 //! # Overview
 //!
 //! `detect` recognizes magic; `apply` checks the requested magic and the
-//! embedded checksums. `apply_verified` checks patch, base and result SHA-1
+//! embedded checksums; `apply_reporting` also says whether there were any.
+//! `apply_verified` checks patch, base and result SHA-1
 //! (`[u8; 20]`) before returning bytes; `apply_verified_sha256` checks base
 //! SHA-256 and optional patch/result SHA-256 (`[u8; 32]`). All outputs are
 //! limited to 64 MiB ([`MAX_OUTPUT_BYTES`]). Checked arithmetic, bounded
@@ -99,6 +101,8 @@ use std::{fmt, sync::Arc};
 
 use crate::{Family, pce};
 
+mod vcdiff;
+
 /// Maximum size of a returned patched image.
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 
@@ -108,6 +112,8 @@ pub enum PatchFormat {
     Ips,
     Bps,
     Ups,
+    /// The format of `.xdelta` files.
+    Vcdiff,
 }
 
 /// Input or output whose integrity failed.
@@ -125,11 +131,14 @@ pub enum PatchError {
     WrongMagic,
     Truncated,
     InvalidData(&'static str),
+    /// A valid patch that needs something this module does not have.
+    Unsupported(&'static str),
     OffsetOverflow,
     OutputTooLarge,
     AllocationFailed,
     SizeMismatch,
     CrcMismatch(HashSubject),
+    Adler32Mismatch(HashSubject),
     Sha1Mismatch(HashSubject),
     Sha256Mismatch(HashSubject),
 }
@@ -141,6 +150,9 @@ impl fmt::Display for PatchError {
             Self::WrongMagic => f.write_str("The patch does not match its listed format."),
             Self::Truncated => f.write_str("The patch is incomplete."),
             Self::InvalidData(reason) => write!(f, "The patch contains invalid data ({reason})."),
+            Self::Unsupported(what) => {
+                write!(f, "The patch uses {what}, which is not supported.")
+            }
             Self::OffsetOverflow => f.write_str("The patch refers to an invalid offset."),
             Self::OutputTooLarge => f.write_str("The patched ROM exceeds the supported size."),
             Self::AllocationFailed => {
@@ -148,6 +160,7 @@ impl fmt::Display for PatchError {
             }
             Self::SizeMismatch => f.write_str("The ROM size does not match the patch."),
             Self::CrcMismatch(subject)
+            | Self::Adler32Mismatch(subject)
             | Self::Sha1Mismatch(subject)
             | Self::Sha256Mismatch(subject) => {
                 let name = match subject {
@@ -157,6 +170,7 @@ impl fmt::Display for PatchError {
                 };
                 let algorithm = match self {
                     Self::CrcMismatch(_) => "CRC32",
+                    Self::Adler32Mismatch(_) => "Adler-32",
                     Self::Sha1Mismatch(_) => "SHA-1",
                     Self::Sha256Mismatch(_) => "SHA-256",
                     _ => unreachable!(),
@@ -178,6 +192,8 @@ pub fn detect(patch: &[u8]) -> Option<PatchFormat> {
         Some(PatchFormat::Bps)
     } else if patch.starts_with(b"UPS1") {
         Some(PatchFormat::Ups)
+    } else if patch.starts_with(&vcdiff::MAGIC) {
+        Some(PatchFormat::Vcdiff)
     } else {
         None
     }
@@ -188,14 +204,37 @@ pub fn detect(patch: &[u8]) -> Option<PatchFormat> {
 /// # Errors
 /// Rejects malformed data, invalid embedded checksums, and oversized outputs.
 pub fn apply(format: PatchFormat, base: &[u8], patch: &[u8]) -> Result<Vec<u8>, PatchError> {
+    apply_reporting(format, base, patch).map(|applied| applied.bytes)
+}
+
+/// The result of a patch, and whether the patch could tell a wrong base.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Applied {
+    pub bytes: Vec<u8>,
+    /// The patch held a checksum of its base or of all of its result, and it
+    /// matched. Never true for IPS.
+    pub checked: bool,
+}
+
+/// [`apply`], and say whether the patch had a checksum to compare.
+///
+/// # Errors
+/// The errors of [`apply`].
+pub fn apply_reporting(
+    format: PatchFormat,
+    base: &[u8],
+    patch: &[u8],
+) -> Result<Applied, PatchError> {
     if detect(patch) != Some(format) {
         return Err(PatchError::WrongMagic);
     }
-    match format {
-        PatchFormat::Ips => ips(base, patch),
-        PatchFormat::Bps => bps(base, patch),
-        PatchFormat::Ups => ups(base, patch),
-    }
+    let (bytes, checked) = match format {
+        PatchFormat::Ips => (ips(base, patch)?, false),
+        PatchFormat::Bps => (bps(base, patch)?, true),
+        PatchFormat::Ups => (ups(base, patch)?, true),
+        PatchFormat::Vcdiff => vcdiff::vcdiff(base, patch)?,
+    };
+    Ok(Applied { bytes, checked })
 }
 
 /// Detect and apply a patch only when all three SHA-1 digests match.

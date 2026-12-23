@@ -1541,14 +1541,18 @@ pub(super) fn run_play_fast(
     }
     let mut access = system.access(&KEY);
     let mut pass = access.begin_pass();
-    let cut = pass
+    let result = pass
         .machine_mut()
         .run_play_fast(target, video, pcm, pcm_stereo);
+    let (Ok(cut) | Err((cut, _))) = result;
     pass.commit(cut);
     if cut != from {
         count_pass(system);
     }
-    StopOutcome::Reached(cut)
+    match result {
+        Ok(cut) => StopOutcome::Reached(cut),
+        Err((cut, error)) => StopOutcome::MediaFault { cut, error },
+    }
 }
 
 #[allow(clippy::large_types_passed_by_value)]

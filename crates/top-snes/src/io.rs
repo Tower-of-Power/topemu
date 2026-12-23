@@ -111,13 +111,6 @@ impl Io {
         };
     }
 
-    pub const fn has_light_gun(&self) -> bool {
-        matches!(
-            self.peripherals[1].kind,
-            SnesPeripheral::SuperScope | SnesPeripheral::Justifier | SnesPeripheral::DualJustifier
-        )
-    }
-
     pub fn max_idle_skip(&self, raster: Raster, now: u64) -> u16 {
         if raster.h < 10 {
             return 0;
@@ -173,13 +166,18 @@ impl Io {
         self.h_counter += ((new_h + 2) / 4) - ((old_h + 2) / 4);
     }
 
+    /// The master clock of line `raster.v` at which the light gun latches the
+    /// counters. Calibrated targets are before the long dots.
+    pub fn light_gun_clock(&self, raster: &Raster) -> Option<u16> {
+        if self.wrio & 0x80 == 0 {
+            return None;
+        }
+        let [x, y] = self.peripherals[1].latch_target(raster.display_end)?;
+        (y == raster.v).then_some(x * 4)
+    }
+
     pub fn tick_light_gun(&self, raster: &mut Raster) -> bool {
-        // Calibrated targets are before the long dots; H is in master clocks.
-        if self.wrio & 0x80 != 0
-            && raster.h % 4 == 0
-            && self.peripherals[1].latch_target(raster.display_end)
-                == Some([raster.h / 4, raster.v])
-        {
+        if raster.h.is_multiple_of(4) && self.light_gun_clock(raster) == Some(raster.h) {
             raster.latch();
             true
         } else {

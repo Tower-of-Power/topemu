@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native video-source observations (ADR-0005 §§3, 7).
+pub mod draw;
 pub mod jag;
 pub mod md_layers;
 pub mod md_raster;
