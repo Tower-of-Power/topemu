@@ -2,7 +2,10 @@
 //! One case per requirement, shared by the Mega CD and 32X CD sessions
 //! (`x32cd/tests/rewind.rs`). All media is synthetic.
 use super::FieldPicture;
-use crate::{IntegrityClaim, NativeSession, RewindCapture, RewindResult, SaveWrite, WriteAck};
+use crate::{
+    IntegrityClaim, NativeSession, RewindCapture, RewindResult, SaveWrite, WriteAck,
+    rewind::RewindPicture,
+};
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
 use top_core::{
@@ -226,11 +229,17 @@ fn no_events<S: Rewinds>(_: &mut S, _: usize) {}
 
 /// Run fields `from..FIELDS`, capturing each cut and packing it as the worker does.
 fn play<S: Rewinds>(s: &mut S, from: usize, before: impl Fn(&mut S, usize), cuts: &mut Vec<Cut>) {
+    let mut counted = None;
     for index in from..FIELDS {
         before(s, index);
         field(s);
         let job = s.capture().expect("each field ends at a new cut");
         assert!(s.capture().is_none(), "one entry per cut");
+        let pictures = job.counters().picture_bytes;
+        let picture = s.shown().expect("a drawn field").retained_bytes();
+        // Packing the previous picture made the count smaller.
+        assert!(counted.is_none_or(|before| pictures < before + picture));
+        counted = Some(pictures);
         let raw = s.stored().1;
         assert!(s.accept(job.compress().expect("the state packs")));
         assert!(s.stored().1 < raw);

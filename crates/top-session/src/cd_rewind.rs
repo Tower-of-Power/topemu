@@ -213,7 +213,6 @@ impl NativeSession<S32xCd> {
     pub fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
         if fields == 0
             || bytes <= self.system.x32cd_positional_len()
-            || self.has_graphics_board()
             || self.check_x32cd_load().is_err()
         {
             self.disable_rewind();

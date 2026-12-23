@@ -14,7 +14,7 @@ from tools import nes_census as census
 
 
 SCRIPT = Path(census.__file__).resolve()
-CORE = (0, 1, 2, 3, 4, 7, 9, 10, 11, 21, 22, 23, 25, 34, 66, 69, 71, 206)
+CORE = (0, 1, 2, 3, 4, 7, 9, 10, 11, 21, 22, 23, 25, 34, 66, 69, 71, 155, 206)
 EXPANSION = (5, 19, 24, 26, 85)
 
 

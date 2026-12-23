@@ -10,7 +10,7 @@ use crate::{
 };
 use alloc::vec::Vec;
 use top_core::{CdRegion, S32xCd};
-use top_host_api::{RunOutcome, StepUnit};
+use top_host_api::{RunOutcome, StateError, StepUnit};
 
 fn session() -> NativeSession<S32xCd> {
     with_program(CdRegion::Usa, [7, 8], &boot_program(), None)
@@ -82,4 +82,12 @@ fn x32cd_rewind_resets_the_debugger_timeline() {
     session.rewind(1).unwrap();
     assert_eq!(session.cut(), start);
     assert!(!session.attach_x32cd_debugger().unwrap().armed());
+}
+
+#[test]
+fn x32cd_graphics_board_refuses_rewind() {
+    let mut session = super::graphics_board();
+    assert!(!session.configure_rewind(64 << 20, 10));
+    assert!(session.capture_rewind().unwrap().is_none());
+    assert_eq!(session.rewind(1), Err(StateError::Unsupported));
 }

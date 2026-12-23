@@ -193,8 +193,10 @@ impl NativeSession<S32xCd> {
     /// Encode a whole field as a desktop slot, including its picture.
     ///
     /// # Errors
-    /// Refuses a cut that does not end a whole field, or a failed File encode.
+    /// Refuses a mounted graphics board, a cut that does not end a whole field,
+    /// or a failed File encode.
     pub fn save_slot(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
+        self.check_x32cd_board()?;
         let info = self.slot_field().ok_or(StateError::Invalid)?;
         let content = self.system.x32cd_identity().1;
         let thumb = thumbnail(self.staging.picture.frame(&info));
@@ -263,6 +265,7 @@ impl NativeSession<S32xCd> {
         ctx: StateContext,
         sink: &mut dyn StateSink,
     ) -> Result<(), StateError> {
+        self.check_x32cd_board()?;
         if ctx != StateContext::File {
             return Err(StateError::Unsupported);
         }
@@ -297,7 +300,17 @@ impl NativeSession<S32xCd> {
         Ok(())
     }
 
+    /// A graphics board keeps state outside the checkpoint, so no save or load
+    /// is possible while one is mounted, whatever the cut.
+    fn check_x32cd_board(&self) -> Result<(), StateError> {
+        if self.has_graphics_board() {
+            return Err(StateError::Unsupported);
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_x32cd_load(&self) -> Result<(), StateError> {
+        self.check_x32cd_board()?;
         self.integrity_gate.check().map_err(|_| StateError::Refused)
     }
 

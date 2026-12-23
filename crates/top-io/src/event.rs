@@ -24,6 +24,7 @@ impl Put for Bytes<'_> {
 
 const CONVERTER_PAUSE: u8 = 14;
 const XBAND_KEY: u8 = 15;
+const ACTIVATOR: u8 = 16;
 
 impl InputRecord {
     #[must_use]
@@ -77,6 +78,10 @@ impl InputRecord {
             Event::XbandKey(scan) => {
                 scan.put(&mut w);
                 XBAND_KEY
+            }
+            Event::Activator(sensors) => {
+                sensors.put(&mut w);
+                ACTIVATOR
             }
             Event::Ps2Byte(value) => {
                 value.put(&mut w);
@@ -196,6 +201,7 @@ impl InputRecord {
                 }
                 Event::XbandKey(scan)
             }
+            ACTIVATOR => Event::Activator(read(&mut r, 0)?),
             _ => return Err(StateError::InvalidScalar),
         };
         if r.iter().any(|&b| b != 0) {
