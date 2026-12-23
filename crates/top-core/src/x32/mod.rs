@@ -350,6 +350,13 @@ pub(crate) mod pro;
 mod turn;
 #[cfg(feature = "x32-bench")]
 pub(crate) const CENSUS_QUANTUM: u64 = input::QUANTUM;
+/// An SH-2 fetch receipt and EX can share an edge. A PC breakpoint requests the
+/// exclusive cut before both, even when replay must take the receipt again to
+/// reach this instruction.
+pub(crate) const SH2_PROBE_RULES: crate::ProbeRules = crate::ProbeRules {
+    instruction_before_same_edge_commit: true,
+    retain_forward_instruction_end: true,
+};
 pub use file::S32xFileTools;
 pub(crate) mod map;
 mod pair;
@@ -402,12 +409,12 @@ pub(crate) const FAST: ResourceTable = ResourceTable {
     touchers: &fast_rows(false),
     influencers: [ALL; 8],
     global: false,
-    x32_cart_trace: true,
+    serial_stream: true,
     audit: false,
     describe: decode::describe,
 };
 const EXACT: ResourceTable = ResourceTable {
-    x32_cart_trace: true,
+    serial_stream: true,
     ..ResourceTable::exact::<MASTERS, { Resource::COUNT }>(decode::describe)
 };
 const AUDIT: ResourceTable = ResourceTable {

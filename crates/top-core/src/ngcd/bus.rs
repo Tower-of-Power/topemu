@@ -5,6 +5,7 @@ use super::{
     board::{Controls, Memory},
     dma::{self, Dma, Start},
     later,
+    telemetry::NeoBusObserve,
 };
 use crate::{
     ArbiterId, Exec, Execution, Resource,
