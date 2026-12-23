@@ -111,6 +111,8 @@ pub(super) struct Stage<'a> {
     shared: Arc<Mutex<BenchState>>,
     closers: Arc<Mutex<Vec<EventCloser>>>,
     machines: Machines,
+    /// A power-on failed, and the machines are gone.
+    refused: bool,
     stations: Vec<Station>,
     controls: Controls,
     audio: Audio,
@@ -159,6 +161,7 @@ impl<'a> Stage<'a> {
                 waiting: Vec::new(),
                 bench: None,
             },
+            refused: false,
             stations: Vec::new(),
             controls: Controls::new(options.input),
             audio,
@@ -335,6 +338,7 @@ impl<'a> Stage<'a> {
         if self.machines.bench.is_some() {
             return Err(io::Error::other("the bench is powered on: no seat is free"));
         }
+        self.usable()?;
         let NewSeat {
             mut seat,
             refused,
@@ -365,10 +369,18 @@ impl<'a> Stage<'a> {
         Ok(closed)
     }
 
+    fn usable(&self) -> io::Result<()> {
+        if self.refused {
+            return Err(io::Error::other("the power-on of this bench was refused"));
+        }
+        Ok(())
+    }
+
     fn power_on(&mut self, phases: &[u64], router: InputRouter) -> io::Result<()> {
         if self.machines.bench.is_some() {
             return Err(io::Error::other("the bench is already powered on"));
         }
+        self.usable()?;
         if self.machines.waiting.iter().any(Option::is_none) {
             return Err(io::Error::other("a seat was closed before power-on"));
         }
@@ -378,8 +390,11 @@ impl<'a> Stage<'a> {
             .collect();
         let families: Vec<_> = seats.iter().map(|s| s.session.audio_family()).collect();
         let phases = phases.iter().copied().chain(std::iter::repeat(0));
-        let bench = Bench::power_on(seats.into_iter().zip(phases).collect(), router)
-            .map_err(|error| io::Error::other(format!("bench power-on: {error:?}")))?;
+        let bench =
+            Bench::power_on(seats.into_iter().zip(phases).collect(), router).map_err(|error| {
+                self.refused = true;
+                io::Error::other(format!("bench power-on: {error:?}"))
+            })?;
         self.identity = Some(bench.identity().digest());
         self.machines.bench = Some(bench);
         self.mixer = Some(Mixer::new(self.audio.rate(), &families, self.balance));
