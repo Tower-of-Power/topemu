@@ -1,0 +1,16 @@
+---
+system: odyssey2
+component: "The Voice"
+question: "What crystal clocks the speech chip in the module, which serial ROM part holds the module's phrases, and at what level is speech mixed with the console sound?"
+impact: medium
+impact_note: "pitch and loudness of speech"
+filed_from: "[Odyssey² research note](../research/odyssey2/README.md)"
+---
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-4196 — The Voice: crystal, serial ROM part and mix level
+
+- **Question** — What crystal clocks the speech chip in the module, which serial ROM part holds the module's phrases, and at what level is speech mixed with the console sound?
+- **Why it matters** — The crystal sets pitch and speed of every phrase. The ROM part decides how the dump is addressed.
+- **What the references say** — [Odyssey² technical specs](https://atarihq.com/danb/files/o2doc.pdf) (Boris, 1998) documents the bus side: the write addresses, the reset bit, the bank selection and the load-request line on T0 (`single-source`). The speech chip's data sheet gives 3.12 MHz as its nominal crystal (`official` for the chip, `unverified` for the module). Speech ROM hashes are not published in any documentation-class source.
+- **How it could be settled** — The module's service manual or a board photograph for the crystal and the ROM part; a recording of a known phrase for pitch and level.
+- **Current implementation choice** — No speech crate in the tree yet. The plan assumes the data-sheet crystal.
