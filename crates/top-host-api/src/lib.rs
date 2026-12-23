@@ -377,6 +377,13 @@ pub enum HostEventKind {
         port: u32,
         scan: [u8; 8],
     },
+    /// The port holds this device from the current cut on. `device` is an id
+    /// of [`PortSet::devices`]. The host hands it to [`PortSet::set_device`];
+    /// a session's own queue does not take it.
+    PortDevice {
+        port: u32,
+        device: u32,
+    },
     /// LED levels: Caps Lock / Num Lock / Scroll Lock in bits 2 / 1 / 0.
     SaturnLeds {
         port: u32,

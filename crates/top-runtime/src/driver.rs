@@ -1223,7 +1223,10 @@ impl Driver<'_> {
             Command::SetPlayback(playback) => self.set_playback(playback),
             Command::RewindHold(enabled) => self.rewind_hold(enabled)?,
             Command::Input(event) => self.input(event)?,
-            Command::SetPortDevice { port, device } => self.set_port_device(port, device)?,
+            Command::SetPortDevice { port, device } => self.input(HostEvent {
+                at: None,
+                kind: HostEventKind::PortDevice { port, device },
+            })?,
             Command::Console(action) => self.update_input(|input| input.console_action(action)),
             Command::A5200Keypad { port, keys } => {
                 self.update_input(|input| input.set_a5200_keys(port, keys));
@@ -1477,14 +1480,12 @@ impl Driver<'_> {
         }
     }
 
-    fn set_port_device(&mut self, port: u32, device: u32) -> Result<(), CommandError> {
+    fn set_port_device(&mut self, port: u32, device: u32) -> Result<(), EventError> {
         self.session
             .set_port_device(port, device)
-            .map_err(|error| {
-                CommandError::Input(match error {
-                    ControlError::Invalid | ControlError::Unsupported => EventError::Unsupported,
-                    ControlError::Refused => EventError::Refused,
-                })
+            .map_err(|error| match error {
+                ControlError::Invalid | ControlError::Unsupported => EventError::Unsupported,
+                ControlError::Refused => EventError::Refused,
             })?;
         if let Some(input) = &mut self.io.input {
             let ports = self.session.core().ports();
@@ -1505,6 +1506,13 @@ impl Driver<'_> {
 
     /// Hand an event to the machine and update what follows it.
     fn admit(&mut self, event: HostEvent) -> Result<(), EventError> {
+        if let HostEventKind::PortDevice { port, device } = event.kind {
+            // A port changes at the boundary where the session stands.
+            if event.at.is_some_and(|at| at != self.session.cut()) {
+                return Err(EventError::Unsupported);
+            }
+            return self.set_port_device(port, device);
+        }
         let video_view = matches!(&event.kind, HostEventKind::Option { key, .. }
             if key == top_session::S32X_VIDEO_VIEW_KEY);
         let port_change = matches!(&event.kind, HostEventKind::Option { key,.. }
