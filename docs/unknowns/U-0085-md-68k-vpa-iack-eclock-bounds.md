@@ -33,6 +33,6 @@ Self-measuring cartridge ROM: sweep the instruction length into a known H-int ed
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-core/src/md/scheduler.rs` (`CycleKind::Iack`).
 
 Spec interim (`crates/top-m68000/src/lib.rs` §9 item 1): model the modulo-10 E-clock counter and use **9–18** CPU clocks, following the FX68K RTL reading. Phase alignment against a real board stays open.

@@ -12,7 +12,7 @@ use super::{
 };
 
 #[cfg(feature = "jag-play-stats")]
-use super::play::blitter_stats::BlitterStats;
+use super::play::stats::BlitterStats;
 
 pub(super) const VERSION: u16 = 3;
 pub(super) const CHUNK: ([u8; 4], [u8; 4]) = (*b"JBLT", [3, 3, 0, 0]);

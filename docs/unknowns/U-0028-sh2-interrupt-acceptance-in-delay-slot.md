@@ -35,4 +35,4 @@ No further measurement is required for a taken slot. Hardware confirmation of th
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour). The spec requires the §4.6.1 deferral for a real slot.
+The current choice is implemented in `crates/top-sh7604/src/master.rs` (`Config::split_slot`). The 32X selects it in `crates/top-core/src/x32/pair.rs` (`CONFIG`). The spec requires the §4.6.1 deferral for a real slot.
