@@ -44,6 +44,16 @@ pub struct Frame {
     pub timer_slips: Option<u64>,
     pub fast_forward: bool,
     pub rewind: bool,
+    /// When the present call was entered, on the clock of `host_ns`. Absent
+    /// from older recordings and from a presentation made without a clock.
+    #[serde(default)]
+    pub present_submitted_ns: Option<u64>,
+    /// The presenter's validated estimate of the display boundary by which
+    /// the next field must be submitted, on the clock of `host_ns`. An
+    /// estimate, never a measured scanout time: null on the timer and until
+    /// the cadence of synchronized presentations is proven.
+    #[serde(default)]
+    pub vblank_estimate_ns: Option<u64>,
     /// Absent from recordings made before input was traced.
     #[serde(flatten)]
     pub latency: Latency,
