@@ -98,7 +98,12 @@ fn file_state_without_the_controller_instance_is_refused() {
     };
 
     reference.params.with_file_identity(|id| {
-        let mut image = vec![0; file::size_bound(&synced, id, &mut scratch).unwrap()];
+        let mut image = vec![
+            0;
+            file::buffer_requirements(&synced, id, &mut scratch)
+                .unwrap()
+                .0
+        ];
         let used = file::encode(&synced, id, &mut image, &mut scratch).unwrap();
         image.truncate(used);
         let hostile = without(&image, key);

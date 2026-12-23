@@ -211,7 +211,12 @@ impl FileRig {
         };
         let (src, dst) = (synced(1), synced(2));
         let mut scratch = Scratch::new(*src.sys.state());
-        let bytes = vec![0; file::size_bound(&src, &FILE_ID, &mut scratch).expect("bound")];
+        let bytes = vec![
+            0;
+            file::buffer_requirements(&src, &FILE_ID, &mut scratch)
+                .expect("bound")
+                .0
+        ];
         Self {
             src,
             dst,
