@@ -4,13 +4,11 @@
 use top_state::{MemBlock, MemId, Stateful};
 
 use super::{Pce, PceSpace, System};
-use crate::pce::{board, cd, expansion::Expansion, mapper, video};
+use crate::pce::{PceExt, PceStorageExt, board, cd, expansion::Expansion, mapper, video};
 
-impl System<Pce> {
-    /// Linear bytes for writable RAM and card ROM.
-    #[must_use]
-    pub fn pce_debug_bytes(&self, space: PceSpace) -> Option<&[u8]> {
-        let devices = &self.machine.sys.devices;
+impl PceStorageExt for System<Pce> {
+    fn pce_debug_bytes(&self, space: PceSpace) -> Option<&[u8]> {
+        let devices = &self.machine().devices;
         match space {
             PceSpace::Wram => Some(devices.wram.bytes()),
             PceSpace::Card => Some(devices.card.bytes()),
@@ -24,10 +22,8 @@ impl System<Pce> {
         }
     }
 
-    /// Backing identity for a linear byte view.
-    #[must_use]
-    pub fn pce_debug_storage_id(&self, space: PceSpace) -> Option<MemId> {
-        let devices = &self.machine.sys.devices;
+    fn pce_debug_storage_id(&self, space: PceSpace) -> Option<MemId> {
+        let devices = &self.machine().devices;
         Some(match space {
             PceSpace::Wram => board::WRAM,
             PceSpace::Card => mapper::ROM,
@@ -41,9 +37,7 @@ impl System<Pce> {
         })
     }
 
-    /// Stable debugger space for an observed backing store.
-    #[must_use]
-    pub fn pce_storage_space(&self, id: MemId) -> Option<PceSpace> {
+    fn pce_storage_space(&self, id: MemId) -> Option<PceSpace> {
         Some(match id {
             board::WRAM => PceSpace::Wram,
             mapper::ROM => PceSpace::Card,
@@ -59,8 +53,7 @@ impl System<Pce> {
             video::PALETTE => PceSpace::Palette,
             other
                 if self
-                    .machine
-                    .sys
+                    .machine()
                     .devices
                     .expansion
                     .bram()
@@ -72,9 +65,7 @@ impl System<Pce> {
         })
     }
 
-    /// Change one validated RAM slice without issuing guest bus cycles.
-    /// Returns false for an unsupported view or out-of-range slice.
-    pub fn pce_debug_write(&mut self, space: PceSpace, offset: usize, bytes: &[u8]) -> bool {
+    fn pce_debug_write(&mut self, space: PceSpace, offset: usize, bytes: &[u8]) -> bool {
         if space == PceSpace::Card {
             return false;
         }
@@ -87,43 +78,47 @@ impl System<Pce> {
         if old == bytes {
             return true;
         }
-        let devices = &mut self.machine.sys.devices;
-        let changed = match space {
-            PceSpace::Wram => devices.wram.write(offset, bytes),
-            PceSpace::CardRam => devices
-                .card
-                .ram_mut()
-                .is_some_and(|ram| ram.write(offset, bytes)),
-            PceSpace::BackupRam => devices
-                .expansion
-                .bram_mut()
-                .is_some_and(|(ram, _)| ram.write(offset, bytes)),
-            PceSpace::ArcadeRam => match &mut devices.expansion {
-                Expansion::Cd(cd) => cd
-                    .arcade
-                    .as_mut()
-                    .is_some_and(|card| card.ram.write(offset, bytes)),
-                _ => false,
-            },
-            _ => {
-                let id = match space {
-                    PceSpace::CdWorkRam => cd::board::WORK,
-                    PceSpace::SuperRam => cd::board::SUPER_RAM,
-                    PceSpace::AdpcmRam => cd::adpcm::RAM,
-                    _ => return false,
-                };
-                let mut changed = false;
-                self.machine.sys.blocks_mut(|ram| {
-                    if ram.id() == id {
-                        changed = ram.write(offset, bytes);
-                    }
-                });
-                changed
-            }
-        };
-        if changed {
-            self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        }
-        changed
+        self.access(&board::owner::KEY)
+            .edit_with(
+                |_| (),
+                |machine| {
+                    let devices = &mut machine.devices;
+                    let changed = match space {
+                        PceSpace::Wram => devices.wram.write(offset, bytes),
+                        PceSpace::CardRam => devices
+                            .card
+                            .ram_mut()
+                            .is_some_and(|ram| ram.write(offset, bytes)),
+                        PceSpace::BackupRam => devices
+                            .expansion
+                            .bram_mut()
+                            .is_some_and(|(ram, _)| ram.write(offset, bytes)),
+                        PceSpace::ArcadeRam => match &mut devices.expansion {
+                            Expansion::Cd(cd) => cd
+                                .arcade
+                                .as_mut()
+                                .is_some_and(|card| card.ram.write(offset, bytes)),
+                            _ => false,
+                        },
+                        PceSpace::CdWorkRam | PceSpace::SuperRam | PceSpace::AdpcmRam => {
+                            let id = match space {
+                                PceSpace::CdWorkRam => cd::board::WORK,
+                                PceSpace::SuperRam => cd::board::SUPER_RAM,
+                                _ => cd::adpcm::RAM,
+                            };
+                            let mut changed = false;
+                            machine.blocks_mut(|ram| {
+                                if ram.id() == id {
+                                    changed = ram.write(offset, bytes);
+                                }
+                            });
+                            changed
+                        }
+                        _ => false,
+                    };
+                    Ok((changed, changed))
+                },
+            )
+            .unwrap_or(false)
     }
 }

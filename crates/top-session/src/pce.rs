@@ -9,6 +9,7 @@ use top_core::{
     pce::{
         Machine, Pce, PceAccessories, PceButtons, PceController, PceDevice, PceDeviceInput,
         PceError, PceHostInput, PcePad3Switch, PcePad6Mode, PceProfile, PceTurbo, cd::CdBoot,
+        prelude::*,
     },
 };
 use top_host_api::{
