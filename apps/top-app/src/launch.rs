@@ -2815,6 +2815,8 @@ impl Staged {
     /// Returns the resolved media and `RetroAchievements` console ID for this
     /// staged launch, or `None` when unsupported (for example Mega LD) or
     /// deferred (`Neo Geo` cartridges per ADR-0022 §4 / `#960`).
+    /// A disc under overlay packs has none until it is identified from the
+    /// result instead of its file (ADR-0043, step O5).
     ///
     /// Must be called before [`Self::take_patch_bytes`], which moves `self.bytes`.
     #[expect(clippy::too_many_lines, reason = "One arm per system.")]
@@ -2823,6 +2825,9 @@ impl Staged {
         let path_hint = self.source.game_path().file_name().and_then(|n| n.to_str());
         let is_patched = self.patch_title.is_some() || self.is_xband();
         match &self.launch {
+            // An overlaid disc is another game than the file it came from,
+            // and may not take that file's achievements (ADR-0043 §6.2).
+            Launch::MegaCd(_) | Launch::X32Cd(_) | Launch::Ngcd(_) if is_patched => None,
             Launch::MegaCd(media) => media.has_discs().then_some(AchievementMedia::DiscPath {
                 console: AchievementConsole::SegaCd,
                 path: &self.source.path,

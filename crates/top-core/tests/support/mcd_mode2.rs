@@ -132,6 +132,8 @@ fn t1_authored_disc_boot_upload_mailbox_and_ifl2() {
         assert_eq!(
             s.machine
                 .sys
+                .expansion
+                .island
                 .c
                 .gate
                 .register(Port::Main, 0, &CycleReq::default(), 0)
@@ -140,7 +142,7 @@ fn t1_authored_disc_boot_upload_mailbox_and_ifl2() {
             0,
             "Sub IACK cleared IFL2"
         );
-        assert!(!s.machine.sys.c.cpu.held_in_reset());
+        assert!(!s.machine.sys.expansion.island.c.cpu.held_in_reset());
         assert_eq!(s.machine.sys.config.bios, bios, "firmware is immutable");
         // A supplied TMSS image has a different reset PC; it must stay unmapped.
         let mut supplied = vec![0; 2048];
@@ -271,8 +273,8 @@ fn t5_front_panel_reset_preserves_cd_island_during_mailbox_loop() {
         "Main restarted through BIOS vectors"
     );
     assert_eq!(wram_u16(&reset, 4), 0xabcd, "H-INT latch survived");
-    let a = &reset.machine.sys.c;
-    let b = &control.machine.sys.c;
+    let a = &reset.machine.sys.expansion.island.c;
+    let b = &control.machine.sys.expansion.island.c;
     assert_eq!(a.ram.bytes(), b.ram.bytes());
     assert_eq!(a.word.bytes(), b.word.bytes());
     assert_eq!(
@@ -585,15 +587,22 @@ fn stamp_main_read(boot: Boot, id: u64) -> (System<MdCd>, u64, u64) {
         ),
     }
     .unwrap();
-    s.machine.sys.c.gate.word.command(Port::Sub, 4); // 1M, Main bank 0
-    assert!(s.machine.sys.c.word.set16(0x2000, 0xcafe));
+    s.machine
+        .sys
+        .expansion
+        .island
+        .c
+        .gate
+        .word
+        .command(Port::Sub, 4); // 1M, Main bank 0
+    assert!(s.machine.sys.expansion.island.c.word.set16(0x2000, 0xcafe));
     let mut slot = s.slot();
     for tick in 1..2000 {
         assert_eq!(
             s.run_until(&mut Play, Time::md(tick), &mut slot),
             RunOutcome::Reached(Time::md(tick))
         );
-        let crossing = s.machine.sys.crossings[0];
+        let crossing = s.machine.sys.expansion.link.crossings[0];
         if crossing.address != address {
             continue;
         }
@@ -608,14 +617,17 @@ fn stamp_main_read(boot: Boot, id: u64) -> (System<MdCd>, u64, u64) {
         // while it is outstanding, then start a beat inside that read's hold.
         // This exercises the comparison contention model (`crates/top-mcd/src/graphics.rs` G8/G9,
         // U-0021); it makes no new claim about hardware mode-switch timing.
-        b.c.gate.word.command(Port::Main, 2);
-        b.c.gate.word.command(Port::Sub, 0);
+        b.expansion.island.c.gate.word.command(Port::Main, 2);
+        b.expansion.island.c.gate.word.command(Port::Sub, 0);
         for (i, value) in [0u16, 0x800, 0, 0x400, 0, 1, 1, 0xc00]
             .into_iter()
             .enumerate()
         {
             let offset = 0x58 + 2 * u32::try_from(i).unwrap();
-            b.c.gate
+            b.expansion
+                .island
+                .c
+                .gate
                 .graphics
                 .register(
                     offset,

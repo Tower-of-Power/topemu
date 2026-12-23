@@ -160,6 +160,7 @@ mod board;
 mod cart_envelope;
 mod eeprom;
 mod flash;
+pub mod gamedrive;
 pub mod gb;
 pub mod gba;
 #[cfg(feature = "identify")]
@@ -182,6 +183,7 @@ mod pier_spi;
 #[cfg(feature = "board-exceptions")]
 mod profiles;
 mod reset_pair;
+pub mod skunkboard;
 mod slot;
 pub mod sms;
 pub mod snes;

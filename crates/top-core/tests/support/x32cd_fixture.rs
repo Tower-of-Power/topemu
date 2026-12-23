@@ -281,7 +281,7 @@ pub(super) fn verify_handoff(m: &super::Machine) {
 fn verify_transfer(m: &super::Machine) {
     let main = &m.md.work_ram()[..16];
     let mut results = [0; 0x140];
-    m.x.blocks(|b| {
+    m.slot.island.blocks(|b| {
         if b.id().path == *b"X32 " {
             results.copy_from_slice(&b.bytes()[0x2000..0x2140]);
         }
@@ -322,9 +322,9 @@ fn pure_disc_handoff_and_sh_sentinels_play() {
         }
         // The slave writes SLAVE_SEEN only after both halves of _CD_
         // matched. This survives the master replacing the token with M_OK.
-        assert_eq!(&m.x.cd_comm()[12..14], b"SC");
+        assert_eq!(&m.slot.island.cd_comm()[12..14], b"SC");
         verify_handoff(m);
-        let fifo = m.x.cd_fifo();
+        let fifo = m.slot.island.cd_fifo();
         assert!(fifo.programmed && !fifo.armed && !fifo.pin);
         assert_eq!(fifo.count, 0);
         std::eprintln!("C2 Play PASS by field {field}, 32 DMA words, checksum 0x13e7a550");
@@ -353,7 +353,7 @@ fn pure_disc_handoff_and_sh_sentinels_play() {
                     system.run_until(&mut crate::Play, next, &mut recovery),
                     RunOutcome::Reached(next)
                 );
-                let fifo = system.machine.sys.x.cd_fifo();
+                let fifo = system.machine.sys.slot.island.cd_fifo();
                 if fifo.programmed && fifo.armed == armed {
                     break;
                 }
@@ -383,7 +383,7 @@ fn pure_disc_handoff_and_sh_sentinels_play() {
     }
     panic!(
         "Play C2 timeout, COMM {:x?}",
-        system.machine.sys.x.cd_comm()
+        system.machine.sys.slot.island.cd_comm()
     );
 }
 
@@ -420,9 +420,9 @@ fn mode1_cart_handoff_and_checksum() {
                 if profile == Profile::Exact {
                     assert!(!inspect.obs.token);
                 }
-                assert_ne!(&m.x.cd_comm()[12..14], b"SC");
+                assert_ne!(&m.slot.island.cd_comm()[12..14], b"SC");
                 verify_transfer(m);
-                let fifo = m.x.cd_fifo();
+                let fifo = m.slot.island.cd_fifo();
                 assert!(fifo.programmed && !fifo.armed && !fifo.pin);
                 assert_eq!(fifo.count, 0);
                 std::eprintln!("C2 Mode 1 {profile:?} PASS by field {field}, checksum 0x13e7a550");

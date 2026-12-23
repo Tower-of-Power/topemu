@@ -280,10 +280,11 @@ fn device_buffer_validation_preserves_the_request_and_ring_on_live_switching() {
 }
 
 fn short_pulls(audio: &Audio, output: &mut AudioOutput, count: u64) {
-    output.discard_pending();
     let mut heard = [[0; 2]; 1];
     let before = audio.status().underruns;
     for _ in 0..count {
+        // Each shortage is counted once and then held, so start each afresh.
+        output.discard_pending();
         output.pull(&mut heard);
     }
     assert_eq!(audio.status().underruns, before + count);
@@ -432,7 +433,7 @@ fn pauses_and_non_dynamic_bands_clear_clean_time_and_suspend_resets_the_window()
 }
 
 #[test]
-fn slowdown_applies_immediately_and_recovery_requires_a_continuous_hold() {
+fn the_band_follows_the_learned_slowdown_and_leaving_requires_a_continuous_hold() {
     use AudioBand::{Dynamic, PitchChanging, Recovering};
     let settings = AudioConfig::default();
     let mut audio = Audio::new(
@@ -440,27 +441,33 @@ fn slowdown_applies_immediately_and_recovery_requires_a_continuous_hold() {
         settings,
         AudioFamily::Sega8Bit,
     );
-    let mut time = Duration::ZERO;
+    audio.discontinuity(false);
     let tick = Duration::from_millis(1);
     let almost = settings
         .hold
         .checked_sub(tick)
         .expect("the default hold is longer than one test tick");
-    let mut check = |speed, advance, expected| {
+    // The one-second speed alone never moves the band (issue #230).
+    audio.observe_speed(tick, Some(0.5), false, &PcmQueue::default());
+    assert_eq!(audio.status().band, Dynamic);
+    audio.band = PitchChanging;
+    let mut time = tick;
+    let mut check = |slowdown: f64, advance, expected| {
         time += advance;
-        audio.observe_speed(time, Some(speed), false, &PcmQueue::default());
-        assert_eq!(audio.status().band, expected, "{time:?}, {speed}");
+        audio.slowdown = slowdown;
+        audio.observe_speed(time, Some(1.0), false, &PcmQueue::default());
+        assert_eq!(audio.status().band, expected, "{time:?}, {slowdown}");
     };
-    check(0.995, tick, Dynamic);
-    check(0.994_999, tick, PitchChanging);
-    check(0.50, settings.hold, PitchChanging);
-    check(0.001, settings.hold, PitchChanging);
-    check(0.995, tick, Recovering);
-    check(0.995, almost, Recovering);
-    check(0.80, tick, PitchChanging);
-    check(0.995, tick, Recovering);
-    check(0.995, almost, Recovering);
-    check(0.995, tick, Dynamic);
+    check(0.25, tick, PitchChanging);
+    check(QUIET_SLOWDOWN, tick, PitchChanging);
+    check(QUIET_SLOWDOWN / 2.0, tick, Recovering);
+    check(QUIET_SLOWDOWN / 2.0, almost, Recovering);
+    check(REFOLLOW, tick, PitchChanging);
+    check(0.0, tick, Recovering);
+    // Below `REFOLLOW` the hold keeps running.
+    check(REFOLLOW * 0.75, almost, Recovering);
+    check(REFOLLOW * 0.75, tick, Dynamic);
+    assert!(audio.slowdown <= 0.0);
 }
 
 /// Frames per device pull to try.
@@ -517,8 +524,9 @@ impl Loop {
         self.pacer.after_run(self.now, self.edge);
         let before = self.audio.band;
         self.audio.observe_speed(self.now, speed, false, &self.pcm);
-        self.band_changes += u32::from(self.audio.band != before);
+        let observed = self.audio.band;
         self.audio.submit(speed, &self.pcm);
+        self.band_changes += u32::from(observed != before) + u32::from(self.audio.band != observed);
     }
 }
 
@@ -575,14 +583,14 @@ fn one_late_field_changes_nothing() {
 
 #[test]
 fn a_slow_machine_is_followed_without_starving_or_overfilling() {
-    // The speed looks back one second, so a sudden drop by a fifth can empty
-    // the queue before the pitch has caught up. It ends there. The bounds are
-    // what a model of this loop gives (11, 18 and 22) plus margin; it gives
-    // 34, 27 and 28 for the law before this one.
+    // The bounds are those of the law that followed the one-second speed: a
+    // sudden drop by a fifth emptied the queue before that speed had caught
+    // up, 11, 18 and 22 times on a model of this loop. The model of the law
+    // that learns from the queue gives no shortage at all.
     //
     // When the machine is fast again, the pacer catches up on up to 50 ms at
     // once, more than a large pull leaves room for. The model gives at most 0,
-    // 173 and 470 dropped frames, against 3742, 3876 and 4101 before.
+    // 0 and 84 dropped frames, against 0, 173 and 470 before.
     let bounds = [(15, 0), (22, 250), (26, 550)];
     for (pull, (entry, leaving)) in PULL_SIZES.into_iter().zip(bounds) {
         for cost in [170, 176, 186, 210] {
@@ -636,8 +644,9 @@ fn an_unevenly_slow_machine_rarely_starves_and_never_overfills() {
     }
     let status = play.audio.status();
     assert_eq!(status.dropped, 0);
-    // A model of the loop gives 306, and 402 for the law before this one.
-    assert!(status.underruns <= 320, "{status:?}");
+    // A model of the loop gives 0, and 306 for the law that followed the
+    // one-second speed.
+    assert!(status.underruns <= 8, "{status:?}");
 }
 
 #[test]
@@ -650,6 +659,151 @@ fn a_stall_does_not_overfill_the_queue_afterwards() {
     assert_eq!(status.band, AudioBand::Dynamic);
     assert!(status.underruns > 0, "the stall outlasts the queue");
     assert_eq!(status.dropped, 0);
+}
+
+/// Issue #230: the one-second speed is still at full speed when the machine
+/// drops to half of it. The pitch has to follow within a few fields.
+#[test]
+fn a_warm_machine_that_drops_to_half_speed_is_followed_within_a_few_fields() {
+    // A model of this loop reaches a slowdown of 0.8 after 6, 5 and 5 fields
+    // with 1, 1 and 2 shortages. The law that followed the one-second speed
+    // had 52, 34 and 21 shortages.
+    for pull in PULL_SIZES {
+        let mut play = Loop::new(pull);
+        for _ in 0..300 {
+            play.field(ms(110));
+        }
+        assert_eq!(play.audio.band, AudioBand::Dynamic, "{pull}");
+        let mut followed = None;
+        for field in 0..120 {
+            play.field(ms(334));
+            if followed.is_none() && play.audio.slowdown >= 0.8 {
+                followed = Some(field);
+            }
+        }
+        assert!(
+            followed.is_some_and(|field| field <= 10),
+            "{pull}: {followed:?}"
+        );
+        let status = play.audio.status();
+        assert_eq!(status.band, AudioBand::PitchChanging, "{pull}");
+        let entering = status.underruns;
+        assert!(entering <= 4, "{pull}: {entering}");
+        for _ in 0..600 {
+            play.field(ms(334));
+        }
+        let status = play.audio.status();
+        assert_eq!((status.dropped, status.underruns), (0, entering), "{pull}");
+        for _ in 0..180 {
+            play.field(ms(110));
+        }
+        let status = play.audio.status();
+        assert_eq!(status.band, AudioBand::Dynamic, "{pull}");
+        assert!(status.dropped <= 550, "{pull}: {}", status.dropped);
+    }
+}
+
+/// Costs shaped like the report behind issue #230: a machine that wanders
+/// between 97 and 101 % of real time, with uneven fields and one long field
+/// in 41.
+fn wandering_cost(field: u64) -> Duration {
+    let mean = [172, 168, 165, 170, 167, 171][usize::try_from(field / 150 % 6).unwrap()];
+    ms(mean + field * 7 % 61 - 30 + if field % 41 == 0 { 90 } else { 0 })
+}
+
+#[test]
+fn a_machine_between_97_and_101_percent_keeps_its_queue_and_a_bounded_pitch() {
+    // A model of this loop gives no shortage and no dropped frame, a slowdown
+    // of at most 0.13, 0.13 and 0.06, and at most 0.028 of change per field.
+    for pull in PULL_SIZES {
+        let mut play = Loop::new(pull);
+        let (mut highest, mut step, mut previous) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for field in 0..7200 {
+            play.field(wandering_cost(field));
+            let slowdown = play.audio.slowdown;
+            if field > 300 {
+                highest = highest.max(slowdown);
+                step = step.max((slowdown - previous).abs());
+            }
+            previous = slowdown;
+        }
+        let status = play.audio.status();
+        assert_eq!((status.dropped, status.underruns), (0, 0), "{pull}");
+        assert!(highest <= 0.2 && step <= 0.06, "{pull}: {highest}, {step}");
+    }
+}
+
+/// A machine at 15 % of real time is below what the pitch may follow. The
+/// queue runs dry, as faded gaps: at most one shortage per field, however
+/// many pulls the device makes.
+#[test]
+fn a_machine_below_the_pitch_bound_gets_gaps_and_a_bounded_slowdown() {
+    for pull in PULL_SIZES {
+        let mut play = Loop::new(pull);
+        for _ in 0..300 {
+            play.field(ms(110));
+        }
+        for _ in 0..600 {
+            play.field(ms(1110));
+            assert!(play.audio.slowdown <= MAX_SLOWDOWN, "{pull}");
+        }
+        let status = play.audio.status();
+        assert_eq!(status.dropped, 0, "{pull}");
+        assert!(status.underruns <= 601, "{pull}: {}", status.underruns);
+        assert!(
+            u64::from(play.pulls) > status.underruns * 4,
+            "{pull}: {} pulls, {} shortages",
+            play.pulls,
+            status.underruns
+        );
+    }
+}
+
+#[test]
+fn a_shortage_is_one_faded_gap_until_the_queue_refills() {
+    let ring = Arc::new(Ring::new(16));
+    ring.resume.store(4, Relaxed);
+    let mut device = AudioOutput {
+        ring: Arc::clone(&ring),
+        gate: QUIET,
+        last: [0; 2],
+        fade_left: 0,
+        fade_frames: 4,
+        starved: false,
+        rise_left: 0,
+        gain: GainRamp::new(MasterVolume::default().gain(AudioFamily::Sega8Bit), 1),
+        family: AudioFamily::Sega8Bit,
+    };
+    ring.flush(PRIMING);
+    assert!(ring.writer().push([1500, -1500]));
+    ring.unmute();
+    let mut heard = [[0; 2]; 6];
+    device.pull(&mut heard);
+    // One real frame, then its fade to silence.
+    assert!(heard[0][0] > 0 && heard[4][0] > 0, "{heard:?}");
+    assert_eq!(heard[5], [0; 2]);
+    assert_eq!(ring.underruns.load(Relaxed), 1);
+    // Frames that arrive one at a time are not played as they come.
+    for _ in 0..3 {
+        assert!(ring.writer().push([3000, -3000]));
+        device.pull(&mut heard[..1]);
+        assert_eq!(heard[0], [0; 2]);
+    }
+    assert_eq!(ring.underruns.load(Relaxed), 1);
+    // With the resume level queued, playback fades back in.
+    assert!(ring.writer().push([3000, -3000]));
+    device.pull(&mut heard[..4]);
+    assert_eq!(heard[0], [0; 2]);
+    assert!(
+        heard[..4].windows(2).all(|pair| pair[0][0] < pair[1][0]),
+        "{heard:?}"
+    );
+    assert_eq!(ring.underruns.load(Relaxed), 1);
+    // A discontinuity forgets the shortage.
+    device.discard_pending();
+    assert!(ring.writer().push([3000, -3000]));
+    device.pull(&mut heard[..1]);
+    assert!(heard[0][0] > 0);
 }
 
 #[test]
@@ -716,6 +870,8 @@ fn underrun_fades_the_last_sample_and_a_discontinuity_cuts_it() {
         last: [0; 2],
         fade_left: 0,
         fade_frames: 4,
+        starved: false,
+        rise_left: 0,
         gain: GainRamp::new(MasterVolume::default().gain(AudioFamily::Sega8Bit), 1),
         family: AudioFamily::Sega8Bit,
     };
@@ -768,6 +924,8 @@ fn muted_null_device_delivers_each_elapsed_quantum_as_silence() {
         last: [0; 2],
         fade_left: 0,
         fade_frames: 240,
+        starved: false,
+        rise_left: 0,
         gain: GainRamp::new(MasterVolume::default().gain(AudioFamily::Sega8Bit), 240),
         family: AudioFamily::Sega8Bit,
     });
@@ -789,6 +947,8 @@ fn output_gain_changes_queued_audio_and_does_not_compound_the_underrun_fade() {
         last: [0; 2],
         fade_left: 0,
         fade_frames: 4,
+        starved: false,
+        rise_left: 0,
         gain: GainRamp::new(MasterVolume::default().gain(AudioFamily::Sega8Bit), 1),
         family: AudioFamily::Sega8Bit,
     };
@@ -821,6 +981,8 @@ fn output_gain_ramp_spans_callbacks_and_fades_mute() {
         last: [0; 2],
         fade_left: 0,
         fade_frames: 4,
+        starved: false,
+        rise_left: 0,
         gain: GainRamp::new(MasterVolume::default().gain(AudioFamily::Sega8Bit), 4),
         family: AudioFamily::Sega8Bit,
     };
@@ -879,6 +1041,8 @@ fn family_makeup_is_applied_once_and_survives_volume_changes() {
             last: [0; 2],
             fade_left: 0,
             fade_frames: 4,
+            starved: false,
+            rise_left: 0,
             gain: GainRamp::new(MasterVolume::default().gain(family), 1),
             family,
         };

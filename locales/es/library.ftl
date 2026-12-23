@@ -490,6 +490,14 @@ library-variant-link = Paquete { $number }
 library-variant-result = Resultado
 # Context: Game details, ROM hacks tab: a fold listing packs of the Packs folder that have errors, for any game. Room: ~36 characters.
 library-packs-refused = Paquetes con errores
+# Context: Game details, ROM hacks tab: a button that opens a file dialog to choose an overlay pack for this game. Room: ~24 characters.
+library-pack-add = Añadir paquete…
+# Context: Game details, ROM hacks tab: a button that forgets a pack the player added; the pack's files stay. $name is its name. Room: ~30 characters.
+library-pack-remove = Quitar { $name }
+# Context: Game details, ROM hacks tab, under a pack the player added that lists another game or dump, or is another kind of pack. Room: two lines.
+library-pack-unused = Este paquete no cambia esta versión del juego.
+# Context: Notice when a pack was chosen whose path has characters the settings file cannot hold. Room: one or two lines.
+library-pack-bad-path = No se puede recordar este paquete. Cambia el nombre de la carpeta o del archivo y vuelve a añadirlo.
 # Context: Game details, Saves tab, before the host reports the game's saves. Room: one line.
 library-saves-checking = Comprobando archivos de guardado…
 # Context: Game details, Saves tab: the game's battery save. $value is a size or a dash. The three spaces align the value. Room: ~24 characters.

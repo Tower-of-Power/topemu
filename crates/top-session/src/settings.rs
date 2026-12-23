@@ -578,7 +578,7 @@ impl MdSettings {
                 continue;
             }
             let mut def = option(key, label, "general", TOGGLE, 0);
-            def.description = "Removes the 32X cartridge read wait states. Some homebrew made on emulators needs it to run at full frame rate. Not accurate to real hardware; leave off for commercial games. Changes apply at the next start because cartridge timing is part of the machine's save state and replay identity.".into();
+            def.description = "Removes the 32X cartridge read wait states. Some homebrew made on emulators needs it to run at full frame rate. The 32X processors then run more code in every frame, so emulation needs more of this computer's CPU and can fall below full speed. Not accurate to real hardware; leave off for commercial games. Changes apply at the next start because cartridge timing is part of the machine's save state and replay identity.".into();
             def.enhancement = Some(EnhancementClass::MachineAltering);
             self.schema.push(def);
             let selected =
@@ -954,7 +954,7 @@ impl MdSettings {
     }
 
     /// Make the converter's pad option name the pad in the first socket.
-    fn show_converter_pad(&mut self, attached: Accessory) {
+    pub(crate) fn show_converter_pad(&mut self, attached: Accessory) {
         if let Some(key) = self.index(PbcLaunch::PAD)
             && let Some(index) = PBC_PAD_KINDS.iter().position(|&kind| kind == attached)
         {

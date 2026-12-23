@@ -159,7 +159,7 @@ fn cdda_publication_after_a_coincident_md_tick_keeps_exact_time() {
         // Settle power-on reset before injecting the level change.
         run(&mut early, &mut Play, edge, &mut a);
         run(&mut late, &mut Play, edge, &mut b);
-        early.machine.sys.c.stream.held = level;
+        early.machine.sys.expansion.island.c.stream.held = level;
         early.machine.sys.md.change_cdda(edge, drive.0, level);
         // The second publishes the coincident drive change after the MD
         // cursor crosses it, as the exclusive composition resolver does.
@@ -175,7 +175,7 @@ fn cdda_publication_after_a_coincident_md_tick_keeps_exact_time() {
                 RunOutcome::Reached(Time::md(at + 1))
             );
         }
-        late.machine.sys.c.stream.held = level;
+        late.machine.sys.expansion.island.c.stream.held = level;
         late.machine.sys.md.change_cdda(edge, drive.0, level);
         let end = edge + DriveClock::SAMPLE_EDGES * 3;
         run(&mut early, &mut Play, end, &mut a);
@@ -194,14 +194,14 @@ fn track_jump_during_play_matches_exact_and_mutes() {
     let mut exact = Inspect::trace(Silent, TableKind::Exact);
     exact.steps = NonZeroU32::MIN;
     for s in [&mut a, &mut b] {
-        s.machine.sys.c.cdd.acquiring(150, 80);
+        s.machine.sys.expansion.island.c.cdd.acquiring(150, 80);
     }
     let mut aa = Audio::default();
     let mut bb = Audio::default();
     run(&mut a, &mut Play, 1000, &mut aa);
     run(&mut b, &mut exact, 1000, &mut bb);
     for s in [&mut a, &mut b] {
-        let d = &mut s.machine.sys.c.cdd;
+        let d = &mut s.machine.sys.expansion.island.c.cdd;
         d.seed_exchange(1100, Some(packet(10, 0)));
     }
     for edge in [1099, 1100, 1101, 2000] {
@@ -213,8 +213,8 @@ fn track_jump_during_play_matches_exact_and_mutes() {
         );
     }
     assert_eq!(aa, bb);
-    assert_eq!(a.machine.sys.c.stream.held, [0; 2]);
-    assert!(!a.machine.sys.c.cdd.audio);
+    assert_eq!(a.machine.sys.expansion.island.c.stream.held, [0; 2]);
+    assert!(!a.machine.sys.expansion.island.c.cdd.audio);
 }
 
 #[test]
@@ -223,7 +223,7 @@ fn msu_md_seek_timing_and_mid_seek_file_match_exact() {
     for boot in [Boot::Cartridge, Boot::Disc] {
         let build = |id| {
             let mut s = power(&toc, false, 0, boot, id);
-            let d = &mut s.machine.sys.c.cdd;
+            let d = &mut s.machine.sys.expansion.island.c.cdd;
             // First sector edge at 80, then the independent 75 Hz cadence.
             d.seed_command(&toc, packet(4, 151), Some(80)).unwrap();
             s
@@ -251,7 +251,7 @@ fn msu_md_seek_timing_and_mid_seek_file_match_exact() {
                     super::super::tests::digest(&mut b)
                 );
             }
-            let d = &a.machine.sys.c.cdd;
+            let d = &a.machine.sys.expansion.island.c.cdd;
             assert_eq!(
                 (d.state, d.pos),
                 if edge > 80 + 11 * PERIOD {
@@ -263,7 +263,7 @@ fn msu_md_seek_timing_and_mid_seek_file_match_exact() {
             if edge == 81 {
                 assert_eq!(d.seek_left(), 11);
                 reload(&mut a, build(3));
-                assert_eq!(a.machine.sys.c.cdd.seek_left(), 11);
+                assert_eq!(a.machine.sys.expansion.island.c.cdd.seek_left(), 11);
             }
         }
         assert_eq!(aa, bb);
@@ -276,7 +276,7 @@ fn def_is_stored_across_byte_lanes_without_changing_gain_or_audio() {
     let mut baseline = None;
     for def in 0..4 {
         let mut s = power(&toc, false, 0, Boot::Cartridge, 1);
-        let d = &mut s.machine.sys.c.cdd;
+        let d = &mut s.machine.sys.expansion.island.c.cdd;
         d.register(0x34, &write(0x4000 | def << 2 | 2), 0, false)
             .unwrap();
         assert_eq!(
@@ -335,7 +335,7 @@ fn cdda_sector_pulse_box_weights_and_mid_interval_restore() {
         let toc = media(3, |i| if i < 588 { [12345, -23456] } else { [0; 2] });
         let build = |id| {
             let mut s = power(&toc, pal, phase, Boot::Cartridge, id);
-            s.machine.sys.c.cdd.acquiring(150, 80);
+            s.machine.sys.expansion.island.c.cdd.acquiring(150, 80);
             s
         };
         let mut a = build(1);
@@ -391,7 +391,7 @@ fn cdda_mid_fade_file_and_def_continue_like_exact() {
     let toc = media(3, |_| [30000, -30000]);
     let build = |id| {
         let mut s = power(&toc, false, 17, Boot::Cartridge, id);
-        let c = &mut s.machine.sys.c;
+        let c = &mut s.machine.sys.expansion.island.c;
         c.cdd.acquiring(150, 80);
         c.cdd.register(0x34, &write(0x3e0c), 0, false).unwrap();
         c.stream.fade = Some(384);
@@ -411,14 +411,14 @@ fn cdda_mid_fade_file_and_def_continue_like_exact() {
             super::super::tests::digest(&mut b)
         );
         if edge == 384 * 17 + 1 {
-            assert_eq!(a.machine.sys.c.stream.gain, 1007);
+            assert_eq!(a.machine.sys.expansion.island.c.stream.gain, 1007);
             reload(&mut a, build(3));
-            assert_eq!(a.machine.sys.c.cdd.deemphasis, 3);
+            assert_eq!(a.machine.sys.expansion.island.c.cdd.deemphasis, 3);
         }
     }
     assert_eq!(aa, bb);
-    assert_eq!(a.machine.sys.c.stream.gain, 992);
-    assert_eq!(a.machine.sys.c.stream.fade, None);
+    assert_eq!(a.machine.sys.expansion.island.c.stream.gain, 992);
+    assert_eq!(a.machine.sys.expansion.island.c.stream.fade, None);
 }
 
 #[test]
@@ -431,7 +431,7 @@ fn cdda_high_tone_rejects_the_hold_image_in_the_audio_band() {
         [v, -v]
     });
     let mut s = power(&toc, false, 0, Boot::Cartridge, 1);
-    s.machine.sys.c.cdd.acquiring(150, 80);
+    s.machine.sys.expansion.island.c.cdd.acquiring(150, 80);
     let mut out = Audio::default();
     run(&mut s, &mut Play, 80 + 6 * PERIOD, &mut out);
     let amplitude = |frequency: f64| {
@@ -459,7 +459,7 @@ fn cdda_state_validation_rejects_mismatched_hold_and_cursor() {
     use top_state::Stateful;
     let toc = media(2, |_| [1000; 2]);
     let mut s = power(&toc, false, 0, Boot::Cartridge, 1);
-    s.machine.sys.c.cdd.acquiring(150, 80);
+    s.machine.sys.expansion.island.c.cdd.acquiring(150, 80);
     run(&mut s, &mut Play, 1000, &mut Audio::default());
     let image = <MdCd as crate::Composition>::scalar_seed(&s.machine.sys);
     let config = &s.machine.sys.config;
@@ -475,11 +475,11 @@ fn cdda_state_validation_rejects_mismatched_hold_and_cursor() {
 fn res0_machine(toc: &CdMedia, pal: bool, nops: usize, id: u64) -> crate::System<MdCd> {
     use super::super::mode1_tests::move_b_imm;
     let mut s = power(toc, pal, 0, Boot::Cartridge, id);
-    s.machine.sys.c.cdd.acquiring(150, 80);
+    s.machine.sys.expansion.island.c.cdd.acquiring(150, 80);
     let mut program = [0x4e, 0x71].repeat(nops);
     move_b_imm(&mut program, 0, 0xff_8001);
     program.extend_from_slice(&[0x60, 0xfe]);
-    let c = &mut s.machine.sys.c;
+    let c = &mut s.machine.sys.expansion.island.c;
     assert!(c.ram.write(0, &[0, 7, 0xff, 0xf0, 0, 0, 0, 0x80]));
     assert!(c.ram.write(0x80, &program));
     c.gate.released = true;
@@ -584,7 +584,7 @@ fn asynchronous_res0_mute_before_a_grid_tick_preserves_the_cut_and_file() {
             reload(&mut a, build(4));
         }
         assert_eq!(aa, bb);
-        assert_eq!(a.machine.sys.c.stream.held, [0; 2]);
+        assert_eq!(a.machine.sys.expansion.island.c.stream.held, [0; 2]);
         assert_eq!(aa.0.iter().find(|(i, _)| *i == index).unwrap().1, expected);
     }
 }
@@ -594,7 +594,7 @@ fn host_open_mutes_at_an_md_cut_without_advancing_to_the_next_drive_edge() {
     let toc = media(2, |_| [12345, -23456]);
     let build = |id| {
         let mut s = power(&toc, false, 0, Boot::Disc, id);
-        s.machine.sys.c.cdd.acquiring(150, 80);
+        s.machine.sys.expansion.island.c.cdd.acquiring(150, 80);
         s
     };
     let mut play = build(1);
@@ -604,7 +604,7 @@ fn host_open_mutes_at_an_md_cut_without_advancing_to_the_next_drive_edge() {
     let (mut aa, mut bb) = (Audio::default(), Audio::default());
     run(&mut play, &mut Play, 81, &mut aa);
     run(&mut exact, &mut inspect, 81, &mut bb);
-    assert_ne!(play.machine.sys.c.stream.held, [0; 2]);
+    assert_ne!(play.machine.sys.expansion.island.c.stream.held, [0; 2]);
     let at = Time::md(play.machine.sys.config.drive.md_ceiling(81) + 1);
     assert_eq!(
         play.run_until(&mut Play, at, &mut play.slot()),
@@ -616,16 +616,19 @@ fn host_open_mutes_at_an_md_cut_without_advancing_to_the_next_drive_edge() {
     );
     play.set_cd_tray(at, true).unwrap();
     exact.set_cd_tray(at, true).unwrap();
-    assert_eq!(play.machine.sys.c.stream.held, [0; 2]);
+    assert_eq!(play.machine.sys.expansion.island.c.stream.held, [0; 2]);
     let saved = super::super::tests::digest(&mut play);
     reload(&mut play, build(3));
     assert_eq!(super::super::tests::digest(&mut play), saved);
     run(&mut play, &mut Play, 2000, &mut aa);
     run(&mut exact, &mut inspect, 2000, &mut bb);
     assert_eq!(
-        play.machine.sys.c.stream.held,
-        exact.machine.sys.c.stream.held
+        play.machine.sys.expansion.island.c.stream.held,
+        exact.machine.sys.expansion.island.c.stream.held
     );
-    assert_eq!(play.machine.sys.c.cdd.state, exact.machine.sys.c.cdd.state);
+    assert_eq!(
+        play.machine.sys.expansion.island.c.cdd.state,
+        exact.machine.sys.expansion.island.c.cdd.state
+    );
     assert_eq!(aa, bb);
 }

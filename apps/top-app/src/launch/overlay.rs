@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Starts a cartridge under an ordered chain of ROM overlay packs (ADR-0043
-//! §4.4). The result is staged the way a patched image of the hacks browser
-//! is: in memory, as its own game, with its own saves.
+//! Starts a game under an ordered chain of overlay packs (ADR-0043 §4).
+//!
+//! A cartridge (§4.4) is staged the way a patched image of the hacks browser
+//! is: in memory, as its own game, with its own saves. A disc (§4.1) goes
+//! through the launch every disc takes, with the result in place of the image,
+//! so its system, its settings and its states follow the result.
 
 use std::{
     io,
@@ -10,14 +13,14 @@ use std::{
 };
 
 use top_content::{
-    Source,
+    DiscIdentification, ImportOptions, Source,
     pack::Pack,
     patch::{self, BaseImage},
     rom_overlay,
 };
 use top_runtime::config::Config;
 
-use super::Staged;
+use super::{Staged, ngcd};
 use crate::{folders::Folders, load_error};
 
 /// The image that a chain of overlays makes.
@@ -118,6 +121,9 @@ pub(crate) fn stage(
     base: &Path,
     packs: &[PathBuf],
 ) -> io::Result<Staged> {
+    if ngcd::disc_extension(base) || crate::disc_target::is_playlist(base) {
+        return stage_disc(config, folders, base, packs);
+    }
     let Overlaid {
         image,
         title,
@@ -140,6 +146,71 @@ pub(crate) fn stage(
     let mut staged = staged.map_err(|refusal| io::Error::other(refusal.problem.summary))?;
     staged.set_patch(title, image);
     Ok(staged)
+}
+
+/// Lay the packs over the selected disc of a set. The other discs stay as
+/// they are.
+fn stage_disc(
+    config: &Config,
+    folders: &Folders,
+    base: &Path,
+    packs: &[PathBuf],
+) -> io::Result<Staged> {
+    let (disc, title) = overlaid_disc(config, folders, base, packs)?;
+    let evidence = &disc.probe.evidence;
+    let family = match evidence.identification {
+        DiscIdentification::Identified(family) => family,
+        DiscIdentification::Ambiguous { candidates } => {
+            return Err(io::Error::other(super::ambiguous_disc_summary(candidates)));
+        }
+        _ => {
+            return Err(io::Error::other(
+                "This disc has no recognized console boot signature.",
+            ));
+        }
+    };
+    let mut staged = super::stage_selected_disc(
+        config,
+        folders,
+        &Source::file(base),
+        Some(disc),
+        family,
+        &crate::load_trace::Trace::default(),
+    )
+    .map_err(|refusal| io::Error::other(refusal.problem.summary))?;
+    // Marks it as changed content; a disc keeps no image beside the title.
+    staged.patch_title = Some(title);
+    Ok(staged)
+}
+
+/// The result, identified as the disc it now is, and the packs' names.
+fn overlaid_disc(
+    config: &Config,
+    folders: &Folders,
+    base: &Path,
+    packs: &[PathBuf],
+) -> io::Result<(ngcd::Candidate, String)> {
+    let path = if crate::disc_target::is_playlist(base) {
+        let (mut paths, selected) = top_runtime::mdcd::disc_set_selection(base)?;
+        paths.swap_remove(selected)
+    } else {
+        top_runtime::mdcd::disc_image_path(base)?
+    };
+    let options = ImportOptions::new();
+    let streaming = ngcd::stream_options(folders, config);
+    let mut packs = packs
+        .iter()
+        .map(|pack| crate::pack::open(pack))
+        .collect::<io::Result<Vec<_>>>()?;
+    let names: Vec<_> = packs
+        .iter()
+        .map(|pack| pack.manifest().name.clone())
+        .collect();
+    let disc = top_content::stream_disc(&path, &options, &streaming).map_err(io::Error::other)?;
+    let disc = top_content::overlay_disc(disc, &mut packs, &options, &streaming)
+        .map_err(|error| io::Error::other(crate::pack::printable(&error.to_string())))?;
+    let probe = ngcd::Inspected::opened(&path, disc).map_err(io::Error::other)?;
+    Ok((ngcd::Candidate { path, probe }, names.join(" + ")))
 }
 
 #[cfg(test)]
@@ -198,5 +269,101 @@ mod tests {
             .err()
             .expect("the wrong order");
         assert!(error.to_string().starts_with("second: "), "{error}");
+    }
+
+    /// The base carries no boot signature. The first sector the pack puts in
+    /// its place does, so the system can only come from the result.
+    #[test]
+    fn overlaid_disc_is_identified_and_opened_as_the_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(dir.path().join("data"));
+        let config = Config::default();
+        let streaming = ngcd::stream_options(&folders, &config);
+        let probe = |name: &str, image: &[u8]| {
+            let path = dir.path().join(name);
+            fs::write(&path, image).unwrap();
+            let probe = ngcd::probe(&path, &ImportOptions::new(), &streaming).unwrap();
+            (path, probe)
+        };
+        let mut image = [0; 2 * 2048];
+        let (base, plain) = probe("base.iso", &image);
+        image[..14].copy_from_slice(b"SEGADISCSYSTEM");
+        let (_, mastered) = probe("mastered.iso", &image);
+        let sega = DiscIdentification::Identified(top_content::DiscFamily::Sega);
+        assert_ne!(plain.evidence.identification, sega);
+
+        let pack = dir.path().join("pack");
+        fs::create_dir(&pack).unwrap();
+        fs::write(pack.join("boot.bin"), &image[..2048]).unwrap();
+        let write = |disc: &str| {
+            fs::write(
+                pack.join("pack.toml"),
+                format!(
+                    "format = 1\nkind = \"overlay\"\n[pack]\nid = \"boot\"\nname = \"Boot\"\n\
+                     version = \"1\"\n[[game]]\ndisc = \"{disc}\"\n[overlay]\n\
+                     form = \"sectors\"\n[[sectors]]\nlba = 0\nmode = \"mode1\"\n\
+                     file = \"boot.bin\"\n"
+                ),
+            )
+            .unwrap();
+        };
+        write(&crate::pack::identity(&plain.disc));
+        let packs = [pack.clone()];
+        let (disc, title) = overlaid_disc(&config, &folders, &base, &packs).unwrap();
+        assert_eq!(title, "Boot");
+        assert_eq!(disc.probe.evidence.identification, sega);
+        let opened = disc.open(&streaming).unwrap();
+        assert_eq!(opened.probe.key(), mastered.key());
+
+        // A refused pack starts nothing, not even the base.
+        write(&crate::pack::identity(&mastered.disc));
+        let error = stage(&config, &folders, &base, &packs)
+            .err()
+            .expect("another disc's pack");
+        assert!(error.to_string().starts_with("Boot: "), "{error}");
+    }
+
+    #[test]
+    fn overlaid_disc_starts_as_the_result_without_the_base_achievements() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(dir.path().join("data"));
+        let mut config = Config::default();
+        let bios = dir.path().join("bios.bin");
+        fs::write(&bios, crate::launch::no_disc_tests::stand_in()).unwrap();
+        crate::bios::set_path(&mut config, "mega_cd_usa", bios.to_str());
+        let write = |name: &str, image: &[u8]| {
+            let path = dir.path().join(name);
+            fs::write(&path, image).unwrap();
+            path
+        };
+        let mut image = [0; 2 * 2048];
+        image[..14].copy_from_slice(b"SEGADISCSYSTEM");
+        let base = write("base.iso", &image);
+        image[2048..].fill(7);
+        let mastered = write("mastered.iso", &image);
+        let disc = top_content::import_cooked_iso(&fs::read(&base).unwrap()).unwrap();
+        let pack = dir.path().join("pack");
+        fs::create_dir(&pack).unwrap();
+        fs::write(pack.join("data.bin"), [7; 2048]).unwrap();
+        fs::write(
+            pack.join("pack.toml"),
+            format!(
+                "format = 1\nkind = \"overlay\"\n[pack]\nid = \"data\"\nname = \"Data\"\n\
+                 version = \"1\"\n[[game]]\ndisc = \"{}\"\n[overlay]\nform = \"sectors\"\n\
+                 [[sectors]]\nlba = 1\nmode = \"mode1\"\nfile = \"data.bin\"\n",
+                crate::pack::identity(&disc)
+            ),
+        )
+        .unwrap();
+
+        let plain = |path: &Path| {
+            super::super::stage_game(&config, &folders, &Source::file(path), None).unwrap()
+        };
+        let overlaid = stage(&config, &folders, &base, &[pack]).unwrap();
+        assert_eq!(overlaid.patch_title.as_deref(), Some("Data"));
+        assert_eq!(overlaid.key, plain(&mastered).key);
+        assert_ne!(overlaid.key, plain(&base).key);
+        assert!(plain(&base).achievement_media().is_some());
+        assert!(overlaid.achievement_media().is_none());
     }
 }

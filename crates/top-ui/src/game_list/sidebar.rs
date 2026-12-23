@@ -120,6 +120,9 @@ pub struct SidebarFacts {
     pub slots: [Option<SidebarSlot>; 10],
     pub variants: Vec<SidebarVariant>,
     pub refused_packs: Vec<RefusedPack>,
+    /// The game is one that packs can be added to.
+    pub accepts_packs: bool,
+    pub added_packs: Vec<AddedPack>,
 }
 
 /// A game that overlay packs make of the selected one.
@@ -140,6 +143,15 @@ pub struct VariantLink {
     pub version: String,
     /// `pack-digest-v1`, when the pack could be read.
     pub digest: Option<String>,
+}
+
+/// A pack the player added to this game from outside the Packs folder.
+pub struct AddedPack {
+    /// Where the host finds the pack.
+    pub path: std::path::PathBuf,
+    pub name: String,
+    /// Why it makes no variant of the game.
+    pub fault: Option<String>,
 }
 
 /// A pack of the Packs folder that cannot be used.

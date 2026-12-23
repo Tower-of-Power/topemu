@@ -186,7 +186,7 @@ fn jaguar_core_state_identity() {
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
     assert_eq!(BEHAVIOUR_EPOCH, 18);
-    assert_eq!(PLAY_BEHAVIOUR_EPOCH, 1000);
+    assert_eq!(PLAY_BEHAVIOUR_EPOCH, 1002);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 3));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -205,6 +205,7 @@ fn jaguar_core_state_identity() {
             (*b"JBUT", [7, 0, 0, 0]),
             (*b"JDRV", [7, 1, 0, 0]),
             (*b"JNVM", [7, 2, 0, 0]),
+            (*b"JSKB", [6, 1, 0, 0]),
         ]
     );
     assert_eq!(AUDIO_CHUNK, (*b"JAUD", [8, 0, 0, 0]));
