@@ -374,8 +374,7 @@ DYN_ALLOWLIST: dict[str, str] = {
     "GbaProbeSink": "stop rules of an observed run; a plain run has none",
     "A7800Probe": "captured page view, built for a debugger event",
     "CartridgeInspect": "cartridge view for the debugger, outside the bus path",
-    "DebugObserver": "SNES run observer, bypassed by the Play fast path (#1919)",
-    "PixelSink": "SNES reference pixel path (#1919)",
+    "DebugObserver": "SNES run observer; a quiet run skips its per-edge hooks",
 }
 
 # Trait objects allowed in one file only: callbacks, and trait names too

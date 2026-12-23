@@ -633,7 +633,7 @@ impl SnesDebugSession {
 
     // Assemble the observer and rule state for one exact scheduler run.
     #[allow(clippy::too_many_lines)]
-    fn observed(
+    pub(crate) fn observed(
         &mut self,
         monitor: Option<&mut Vec<[i16; 2]>>,
         run: impl FnOnce(
