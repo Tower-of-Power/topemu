@@ -19,9 +19,8 @@ const IDLE: u32 = ROM + 0x68;
 /// Boot code that sizes the RAM, drops the reset overlay with a store to 0x100
 /// and writes 0x5a and then 0x5b to SRAM. All of it runs in the first field.
 fn boot_program() -> TdoSession {
-    let mut words = [0; 0x1d];
-    for (offset, word) in [
-        (0, 0xe59f_f010_u32), // ldr pc, =ROM + 0x40
+    boot(&[
+        (0, 0xe59f_f010), // ldr pc, =ROM + 0x40
         (0x18, ROM + 0x40),
         (0x40, 0xe59f_3024), // ldr r3, =MSYSBits
         (0x44, 0xe3a0_4029), // mov r4, #0x29
@@ -36,7 +35,29 @@ fn boot_program() -> TdoSession {
         (0x68, 0xeaff_fffe), // b .
         (0x6c, 0x0330_0004),
         (0x70, SRAM),
-    ] {
+    ])
+}
+
+/// Boot code that calls the subroutine at `CALLED` and then starts the DSPP.
+fn call_program() -> TdoSession {
+    boot(&[
+        (0, 0xe59f_f010), // ldr pc, =ROM + 0x40
+        (0x18, ROM + 0x40),
+        (0x40, 0xe59f_1018), // ldr r1, =DSPPGW
+        (0x44, 0xeb00_0001), // bl CALLED
+        (0x48, 0xe581_0000), // str r0, [r1]
+        (0x4c, 0xeaff_fffe), // b .
+        (0x50, 0xe3a0_0001), // mov r0, #1
+        (0x54, 0xe1a0_f00e), // mov pc, lr
+        (0x60, 0x0340_17fc),
+    ])
+}
+
+const CALLED: u32 = ROM + 0x50;
+
+fn boot(program: &[(usize, u32)]) -> TdoSession {
+    let mut words = [0; 0x1d];
+    for &(offset, word) in program {
         words[offset / 4] = word;
     }
     TdoSession::boot(
@@ -613,4 +634,88 @@ fn the_last_writer_is_kept_until_the_timeline_breaks() {
     );
     session.set_last_writer_tracking(false).unwrap();
     assert_eq!(session.last_writer_tracking(), Some(false));
+}
+
+/// Step from the current stop and return where the step ends.
+fn step_to(session: &mut TdoSession, unit: StepUnit, master: SourceId) -> u32 {
+    let id = session.step(unit).unwrap();
+    let reason = stop(session);
+    assert!(reason.stops.iter().any(|stop| stop.rule_id == id));
+    session.location(master).unwrap().pc
+}
+
+#[test]
+fn arm_steps_go_over_a_call_and_out_of_it() {
+    let mut session = call_program();
+    let id = break_at(&mut session, ROM + 0x44);
+    stop(&mut session);
+    let over = StepUnit::Over { master: ARM60 };
+    assert_eq!(step_to(&mut session, over, ARM60), ROM + 0x48);
+    session.clear_rule(id).unwrap();
+
+    let mut session = call_program();
+    break_at(&mut session, CALLED);
+    stop(&mut session);
+    let out = StepUnit::Out { master: ARM60 };
+    assert_eq!(step_to(&mut session, out, ARM60), ROM + 0x48);
+    assert_eq!(register(&session, "r0"), 1);
+}
+
+/// The DSPP program: jsr 4; nop; sleep; (3 is not used); rts; nop. The JSR
+/// returns to the word after it, which is also its delay slot.
+fn load_dspp(session: &mut TdoSession) {
+    let program = [0x88, 0x04, 0x80, 0, 0x83, 0x80, 0x80, 0, 0x82, 0, 0x80, 0];
+    session.edit_memory(DSPP_PROGRAM, 0, &program).unwrap();
+}
+
+fn break_dspp(session: &mut TdoSession, pc: u32) {
+    let rule = Rule {
+        source: DSPP,
+        selector: RuleSelector::Instruction { pc },
+    };
+    session.set_rule(rule).unwrap();
+}
+
+#[test]
+fn dspp_stops_and_steps_use_word_addresses() {
+    let mut session = call_program();
+    load_dspp(&mut session);
+    break_dspp(&mut session, 0);
+    let reason = stop(&mut session);
+    assert_eq!(reason.stops[0].source, DSPP);
+    let location = session.location(DSPP).unwrap();
+    assert_eq!(
+        (location.pc, location.bytes.as_slice()),
+        (0, &[0x88, 4][..])
+    );
+    let over = StepUnit::Over { master: DSPP };
+    assert_eq!(step_to(&mut session, over, DSPP), 1);
+
+    let mut session = call_program();
+    load_dspp(&mut session);
+    break_dspp(&mut session, 4);
+    stop(&mut session);
+    assert_eq!(session.location(DSPP).unwrap().pc, 4);
+    let out = StepUnit::Out { master: DSPP };
+    assert_eq!(step_to(&mut session, out, DSPP), 1);
+}
+
+#[test]
+fn the_trace_can_have_the_dspp_only() {
+    let mut session = call_program();
+    load_dspp(&mut session);
+    let dspp = TraceCpuMask::from_bits(0x20);
+    session
+        .set_trace_logging(Some(TraceConfig::for_cpus(dspp)))
+        .unwrap();
+    run(&mut session, ExecutionPhase::Retained);
+    let log = session.trace_log().unwrap();
+    assert!(log.entries.iter().all(|entry| entry.source == DSPP));
+    let call = log.entries.iter().find(|entry| entry.pc == 0).unwrap();
+    assert_eq!(call.bytes[..usize::from(call.len)], [0x88, 4]);
+    assert_eq!(
+        session.disassemble_trace(call),
+        session.disassemble(DSPP, 0, &[0x88, 4])
+    );
+    assert!(log.entries.iter().any(|entry| entry.pc == 4));
 }
