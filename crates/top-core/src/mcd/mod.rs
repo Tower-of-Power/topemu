@@ -449,6 +449,7 @@
 //! 8. Host disc/tray/streaming contract: `crates/top-content/src/disc/stream.rs`, `crates/top-content/src/disc/mod.rs`, `crates/top-content/src/disc/pairing.rs`.
 mod bios;
 mod bram;
+mod debugger;
 use crate::exec::static_table;
 pub use bios::{
     CD_BIOS_LEN, CD_BOOT_NONSTRICT_PROFILE, CdBios, CdBiosError, CdBiosIdentity, CdBiosStatus,
@@ -812,6 +813,98 @@ impl CdMachine {
     }
 }
 
+/// Debugger views. Play and Exact runs never call them.
+impl Island {
+    /// The Word RAM view of the Sub CPU for the debugger pane.
+    ///
+    /// Use the latched `lines.word_mode` only while a granted Sub access to
+    /// Word RAM is in flight, and the gate's mode otherwise. Both halves are
+    /// needed, so do not reduce this to one of them: a mode change does not
+    /// reach the access already granted, and the latch is stale once that
+    /// access ends, for example while the Sub is held or stopped.
+    fn sub_word_view(&self) -> word::Mode {
+        let cycle = &self.cycle;
+        let in_flight = cycle.phase() == top_bus::RecordPhase::Granted
+            && matches!(sub_address::<false>(cycle.req().addr), 0x80000..=0xdffff);
+        if in_flight {
+            self.lines.word_mode
+        } else {
+            self.gate.word
+        }
+    }
+
+    pub(crate) fn debug_sub_byte(&self, address: u32) -> Option<u8> {
+        if address > 0xff_ffff {
+            return None;
+        }
+        let address = sub_address::<false>(address);
+        match address {
+            0..=0x7ffff => self.ram.bytes().get(address as usize).copied(),
+            0x80000..=0xdffff => self.sub_word_view().peek(Port::Sub, address, &self.word),
+            0xe0000..=0xeffff if address & 1 != 0 => self
+                .bram
+                .bytes()
+                .get((address as usize & 0x3fff) / 2)
+                .copied(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn debug_main_byte(&self, config: &CdConfig, address: u32) -> Option<u8> {
+        if config.boot.word_ram(address) {
+            self.gate.word.peek(Port::Main, address, &self.word)
+        } else if config.boot.is_bios_aperture(address) {
+            let word = if address & 0x3fffc == 0x70 && address & 2 != 0 {
+                self.gate.h_vector()
+            } else {
+                config.bios.word(address)
+            };
+            Some(word.to_be_bytes()[(address & 1) as usize])
+        } else if address < config.boot.base() + 0x20_0000
+            && address >= config.boot.base()
+            && address & 0x20000 != 0
+        {
+            self.gate.debug_main_prg(address, &self.ram)
+        } else {
+            None
+        }
+    }
+
+    /// The RAM byte behind a Sub address. The packed-pixel view of Word RAM
+    /// and backup RAM have none here.
+    fn debug_sub_ram(&self, address: u32) -> Option<(top_state::MemId, usize)> {
+        if address > 0xff_ffff {
+            return None;
+        }
+        let address = sub_address::<false>(address);
+        match address {
+            0..=0x7ffff => Some((self.ram.id(), address as usize)),
+            0x80000..=0xdffff => self
+                .sub_word_view()
+                .physical_byte(Port::Sub, address)
+                .map(|offset| (self.word.id(), offset)),
+            _ => None,
+        }
+    }
+
+    /// The RAM byte behind an expansion address of the main bus.
+    fn debug_main_ram(&self, config: &CdConfig, address: u32) -> Option<(top_state::MemId, usize)> {
+        let base = config.boot.base();
+        if config.boot.word_ram(address) {
+            self.gate
+                .word
+                .physical_byte(Port::Main, address)
+                .map(|offset| (self.word.id(), offset))
+        } else if (base..base + 0x20_0000).contains(&address) && address & 0x20000 != 0 {
+            self.gate
+                .debug_main_prg_offset(address)
+                .map(|offset| (self.ram.id(), offset))
+        } else {
+            None
+        }
+    }
+}
+
 impl CdIsland {
     pub(crate) fn debug_sub_registers(&self) -> top_m68000::Registers {
         self.c.cpu.registers()
@@ -838,39 +931,11 @@ impl CdIsland {
     }
 
     pub(crate) fn debug_sub_byte(&self, address: u32) -> Option<u8> {
-        if address > 0xff_ffff {
-            return None;
-        }
-        let address = sub_address::<false>(address);
-        match address {
-            0..=0x7ffff => self.c.ram.bytes().get(address as usize).copied(),
-            0x80000..=0xdffff => self.c.gate.word.peek(Port::Sub, address, &self.c.word),
-            0xe0000..=0xeffff if address & 1 != 0 => self
-                .export_bram()
-                .get((address as usize & 0x3fff) / 2)
-                .copied(),
-            _ => None,
-        }
+        self.c.debug_sub_byte(address)
     }
 
     pub(crate) fn debug_main_byte(&self, config: &CdConfig, address: u32) -> Option<u8> {
-        if config.boot.word_ram(address) {
-            self.c.gate.word.peek(Port::Main, address, &self.c.word)
-        } else if config.boot.is_bios_aperture(address) {
-            let word = if address & 0x3fffc == 0x70 && address & 2 != 0 {
-                self.c.gate.h_vector()
-            } else {
-                config.bios.word(address)
-            };
-            Some(word.to_be_bytes()[(address & 1) as usize])
-        } else if address < config.boot.base() + 0x20_0000
-            && address >= config.boot.base()
-            && address & 0x20000 != 0
-        {
-            self.c.gate.debug_main_prg(address, &self.c.ram)
-        } else {
-            None
-        }
+        self.c.debug_main_byte(config, address)
     }
 
     pub(crate) fn tray_open(&self) -> bool {

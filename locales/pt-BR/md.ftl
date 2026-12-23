@@ -35,3 +35,33 @@ option-md-board-domestic = Japonesa
 
 # Context: Message when a saved state belongs to a console of another region or with other settings. "Region" is the option of that name. $slot is the slot number.
 md-state-machine-mismatch = O slot { $slot } foi salvo em outro console. Escolha a Região e as configurações do console usadas quando ele foi salvo e inicie o jogo de novo.
+
+## Mega CD BIOS.
+
+# Context: Game settings, General tab: the BIOS of a Mega CD game on an American console. Room: ~32 characters.
+option-mega-cd-usa = BIOS do Mega CD · EUA
+    .help = A BIOS com que este jogo inicia. Enquanto você não escolher uma, vale a das configurações do Mega CD para todos os jogos.
+# Context: Game settings, General tab: the BIOS of a Mega CD game on a European console. Room: ~32 characters.
+option-mega-cd-europe = BIOS do Mega CD · Europa
+    .help = A BIOS com que este jogo inicia. Enquanto você não escolher uma, vale a das configurações do Mega CD para todos os jogos.
+# Context: Game settings, General tab: the BIOS of a Mega CD game on a Japanese console. Room: ~32 characters.
+option-mega-cd-japan = BIOS do Mega CD · Japão
+    .help = A BIOS com que este jogo inicia. Enquanto você não escolher uma, vale a das configurações do Mega CD para todos os jogos.
+# Context: BIOS settings, quiet line under the first Mega CD BIOS menu: how the choice Automatic works. Room: two lines.
+md-bios-rule = Automática usa a melhor BIOS verificada da pasta para cada região: primeiro Model 1, depois Model 2. Outros modelos e arquivos não verificados só são usados se escolhidos.
+# Context: Mega CD BIOS menu, the automatic choice. $image names the BIOS it picks, such as Sega CD (USA) (Rev B) · Model 1. Room: ~48 characters.
+md-bios-automatic = Automática ({ $image })
+# Context: Mega CD BIOS menu, the automatic choice when the BIOS folder has no BIOS it can pick. Room: ~48 characters.
+md-bios-automatic-none = Automática (nenhuma encontrada)
+# Context: Mega CD BIOS menu, a file of the right size that TopEmu does not recognise. $file is its name, $hash the start of its SHA-1. Room: ~48 characters.
+md-bios-unverified = Não verificada · { $file } · SHA-1 { $hash }
+# Context: Mega CD BIOS menu, a game's chosen BIOS that is no longer in the folder. $hash is the start of its SHA-1. Room: ~48 characters.
+md-bios-missing = Ausente · SHA-1 { $hash }
+# Context: Mega CD BIOS menu of a game: the file chosen for all games cannot be used. $file is its name. Room: ~48 characters.
+md-bios-unusable = Indisponível · { $file }
+# Context: Launch error when the BIOS chosen for one game is gone. $hash is the start of its SHA-1.
+md-bios-missing-for-game = A BIOS do Mega CD escolhida para este jogo (SHA-1 { $hash }) não foi encontrada. Coloque-a de volta na pasta de BIOS ou escolha outra nas configurações do jogo.
+# Context: BIOS settings row status: files were found, but none that is picked automatically. Room: one line.
+md-bios-choose = Escolha uma BIOS · Nenhuma pode ser escolhida automaticamente
+# Context: BIOS settings, accessible name of the menu of Mega CD BIOS images. $slot is the row's name. Read by screen readers only.
+settings-bios-image-for = { $slot }: versão

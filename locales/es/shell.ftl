@@ -60,6 +60,8 @@ shell-menu-living-room = Sala de estar
 
 # Context: Tools menu item that looks up fan-made ROM hacks of the running game. Never the emulator's Accuracy workarounds. Room: ~24 characters.
 shell-menu-rom-hacks = Hacks de ROM…
+# Context: Tools menu item, shown while a patched game runs. Asks where to write a copy of the patched ROM. Room: ~28 characters.
+shell-menu-export-patched-rom = Exportar ROM parcheada…
 
 ## Status line chips (UX-A2).
 
@@ -90,6 +92,12 @@ shell-notice-lock-off = Tiempo desbloqueado. Cada juego va por su cuenta.
 shell-notice-both-saved = Ambas pantallas: ranura { $slot } guardada
 # Context: Short-lived notice; $slot is the slot's number. Room: one line.
 shell-notice-both-loaded = Ambas pantallas: ranura { $slot } cargada
+# Context: Short-lived notice after Export patched ROM wrote the file; $file is its name. Room: one line.
+shell-notice-patched-rom-exported = { $file } exportado
+# Context: Notice when the file chosen for Export patched ROM is the unpatched game itself, which is never overwritten. Room: one or two lines.
+shell-notice-patched-rom-original = Elige otro archivo. Este es el juego original.
+# Context: Notice when Export patched ROM ended without a result. Room: one or two lines.
+shell-notice-patched-rom-stopped = No se escribió la ROM parcheada. La exportación se detuvo.
 # Context: Notice after something failed while time was locked; $error is the technical reason in English. Room: one or two lines.
 shell-notice-both-failed = Ambas pantallas: no funcionó. { $error }
 # Context: Title of a dialog: locking or unlocking time was not possible. Room: one line.
@@ -102,6 +110,8 @@ shell-notice-lock-media = “{ $title }” usa un medio o un núcleo que este mo
 shell-notice-lock-no-state = No se pudo conservar el punto en “{ $title }”. Deja que corra un momento e inténtalo otra vez.
 # Context: Short-lived notice when an Atari 5200 game starts on the built-in open BIOS because the original one is not available. Room: one or two lines.
 shell-notice-a5200-open-bios = La BIOS original no está disponible. Se usará la BIOS abierta de Atari 5200 integrada.
+# Context: Short-lived notice when the player opens an archive that holds several games and the first one starts; $title is that game's name. Room: two lines.
+shell-notice-archive-first = Se inició “{ $title }”, el primero de varios juegos de este archivo. Añade su carpeta a la biblioteca para elegir otro.
 
 ## Quick menu and background session (UX-A4).
 
@@ -937,8 +947,8 @@ shell-cheats-no-rom = Los códigos ROM no están disponibles en esta sesión (si
 shell-cheats-add-title = Añadir código
 # Context: Placeholder of the cheat name field. "Infinite rings" is an example cheat name. Room: ~36 characters.
 shell-cheats-name-hint = Nombre, por ejemplo Anillos infinitos
-# Context: Placeholder of the cheat code field. SCRA-BJX0 is an example code, never translated. Room: ~36 characters.
-shell-cheats-code-hint = Código, por ejemplo SCRA-BJX0
+# Context: Placeholder of the cheat code field. $code is an example code. Room: ~36 characters.
+shell-cheats-code-hint = Código, por ejemplo { $code }
 # Context: Cheat code format: Game Genie, a product name, normally kept. Room: ~20 characters.
 shell-cheats-kind-game-genie = Game Genie
 # Context: Cheat code format: Pro Action Replay, a product name, normally kept. Room: ~20 characters.
@@ -1780,6 +1790,14 @@ debug-fxga-command = Comando de Aurora { $code } · { $words } palabras de datos
 
 # Context: Debugger tab that opens the panel listing likely bugs in the running game (the guest), not faults of the emulator. Room: ~24 characters.
 debug-guest-faults = Fallos del juego
+# Context: Guest faults debugger panel: button that empties the list and lets every rule report again. Room: ~24 characters.
+debug-guest-fault-again = Volver a informar
+# Context: Guest faults debugger panel: note above the findings, on systems where the detectors have no start button. Room: one or two lines.
+debug-guest-fault-open = Los detectores funcionan mientras esta página está abierta. Cada regla avisa una vez.
+# Context: Guest faults debugger panel: note when reads of memory the game never wrote cannot be detected. Room: one or two lines.
+debug-guest-fault-no-ram = Las comprobaciones de memoria sin inicializar están desactivadas. Necesitan los detectores activos desde el encendido.
+# Context: Guest faults debugger panel: empty state while the detectors run. Room: one line.
+debug-guest-fault-empty = Aún no se ha detectado nada.
 # Context: Button in the Atari 5200 code and data coverage panel: copy the disassembly as source for the MADS assembler (a program name). Room: ~24 characters.
 shell-a5200-cdl-copy-mads = Copiar código MADS
 # Context: Note in the Atari 5200 code and data coverage panel after the assembler source was copied. Room: one line.

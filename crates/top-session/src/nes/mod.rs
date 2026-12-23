@@ -80,7 +80,7 @@ use top_core::{
     Inspect, Observer, Play, Rewind, RuleMatch, RunOutcome, System,
     nes::{Nes, NesConfig, NesFaultProbe, NesFrameRun, NesFrameSteps, NesPowerOnError},
 };
-use top_host_api::{DebugError, EventError, StateError, Time};
+use top_host_api::{DebugError, EventError, RuleId, StateError, Time};
 
 use crate::{IntegrityClaim, IntegrityGate, rewind::Ring, state::positional_error};
 
@@ -102,6 +102,7 @@ pub struct NesSession {
     gate: IntegrityGate,
     observed_field: bool,
     debugger: Option<Box<debug::Debugger>>,
+    next_debug_id: RuleId,
     pub(crate) faults: Option<Box<NesFaultProbe>>,
     symbols: Option<Box<crate::debug::nes_symbols::Symbols>>,
     desktop: Box<desktop::NesDesktop>,
@@ -175,6 +176,9 @@ impl NesSession {
             }
         }
         self.run_ahead = NonZeroU8::new(depth);
+        if let Some(debug) = self.debugger.as_mut() {
+            debug.run_ahead = None;
+        }
         self.invalidate_prediction();
         Ok(())
     }

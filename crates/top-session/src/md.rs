@@ -21,6 +21,8 @@ pub(crate) const PCM_RATE: Ratio = Ratio {
     numerator: SAMPLE_RATE as u64,
     denominator: NonZeroU64::MIN,
 };
+/// The active picture of the nominal mode fills a 4:3 screen in both widths
+/// and heights. The full raster keeps that pixel shape (ADR-0005 §3.2).
 pub(crate) const ASPECT: Ratio = Ratio {
     numerator: 4,
     denominator: NonZeroU64::new(3).unwrap(),
@@ -197,9 +199,7 @@ impl NativeSession<Md> {
         let (last, first) = system.video_field_rows(top_host_api::Parity::Progressive);
         surface.set_md_raster_order(last, first);
         let crop_active = settings.value(APERTURE_KEY) == Some("active");
-        if crop_active {
-            surface.set_active_area(Some(system.video_active_area()));
-        }
+        surface.show_area(system.video_active_area(), crop_active);
         let pbc = system.is_pbc();
         Self {
             staging: Box::new(system.staging(())),
@@ -392,7 +392,7 @@ impl CoreSession for NativeSession<Md> {
             height: self.surface.height(),
             max_width: u32::from(LINE_TICKS / 6),
             max_height: u32::from(RASTER_ROWS) * 2,
-            aspect: ASPECT,
+            aspect: self.surface.aspect(),
             fps: Ratio {
                 numerator: self.ticks_per_second().get() / 3,
                 denominator: NonZeroU64::new(3420 * lines).unwrap(),
@@ -795,7 +795,7 @@ impl NativeSession<Md> {
                 self.profile,
             );
             self.surface
-                .set_active_area(self.crop_active.then(|| self.system.video_active_area()));
+                .show_area(self.system.video_active_area(), self.crop_active);
             let info = self.field_info.insert(info);
             out.video = VideoOut::Software(self.surface.frame(info));
         }
@@ -952,6 +952,7 @@ pub(crate) const fn is_port_input(kind: &HostEventKind) -> bool {
         kind,
         HostEventKind::Ps2Byte { .. }
             | HostEventKind::TenKey { .. }
+            | HostEventKind::Activator { .. }
             | HostEventKind::TapPad { .. }
             | HostEventKind::Mouse { .. }
             | HostEventKind::SaturnKey { .. }
@@ -966,8 +967,8 @@ pub(crate) fn peripheral_input(
     ports: &impl PortSet,
 ) -> Result<Option<(PortId, InputEvent)>, EventError> {
     use crate::{
-        MD_EA_TAP, MD_MEGA_MOUSE, MD_PS2_HIGH, MD_PS2_LOW, MD_SATURN_KEYBOARD, MD_SEGA_MOUSE,
-        MD_TEAM_PLAYER, MD_TEN_KEY, MD_XBAND_KEYBOARD,
+        MD_ACTIVATOR, MD_EA_TAP, MD_MEGA_MOUSE, MD_PS2_HIGH, MD_PS2_LOW, MD_SATURN_KEYBOARD,
+        MD_SEGA_MOUSE, MD_TEAM_PLAYER, MD_TEN_KEY, MD_XBAND_KEYBOARD,
     };
     let (port, event, accepted) = match *kind {
         HostEventKind::Ps2Byte { port, byte } => (
@@ -979,6 +980,11 @@ pub(crate) fn peripheral_input(
             port,
             InputEvent::TenKey(rows),
             ports.device(port) == Some(MD_TEN_KEY),
+        ),
+        HostEventKind::Activator { port, sensors } => (
+            port,
+            InputEvent::Activator(sensors),
+            ports.device(port) == Some(MD_ACTIVATOR),
         ),
         HostEventKind::TapPad {
             port,

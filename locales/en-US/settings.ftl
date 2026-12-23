@@ -162,6 +162,18 @@ settings-video-vsync-help = Locks the picture to the display's refresh to avoid 
 settings-video-vsync-timer = A timer paces the picture while a shader preset or compare is on.
 # Context: Video settings page, note under VSync when the display driver refused it. Room: one line.
 settings-video-vsync-unsupported = This display driver did not accept VSync, so a timer paces the picture.
+# Context: Video settings page, heading of the custom shader preset section. Room: ~32 characters.
+settings-video-shader-file = Custom shader preset
+# Context: Video settings page, shown in place of the path when the custom shader preset has no file. Room: ~32 characters.
+settings-video-shader-file-none = No file chosen
+# Context: Video settings page, button that opens the file dialog for the custom shader preset. Room: ~20 characters.
+settings-video-shader-file-choose = Choose file…
+# Context: Video settings page, button that forgets the custom shader preset's file. Room: ~12 characters.
+settings-video-shader-file-clear = Clear
+# Context: Video settings page, help line under the custom shader preset. Room: two lines.
+settings-video-shader-file-help = A .slangp file. To use it, choose Custom preset as the Shader on a system's Video page. Choose the file again to reload it.
+# Context: Notice and status bar text when a game's shader is Custom preset and no file was chosen. Room: two sentences.
+settings-video-shader-file-missing = The custom shader preset has no file. Choose one on the Video page of the settings. The picture is drawn plain.
 
 ## Library page: the living room's preferences (UX-D5, ADR-0024 §10).
 

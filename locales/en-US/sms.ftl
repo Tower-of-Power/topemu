@@ -7,3 +7,27 @@ option-sms-tv = Video standard
 option-sms-tv-ntsc = NTSC
 # Context: Video standard choice; a TV standard name, usually left untranslated. Room: ~32 characters.
 option-sms-tv-pal = PAL
+# Context: Master System Guest faults panel: button that turns the fault detectors on. Room: ~24 characters.
+debug-sms-fault-start = Start detectors
+# Context: Master System Guest faults panel: button that turns the fault detectors off. Room: ~24 characters.
+debug-sms-fault-stop = Stop detectors
+# Context: Master System Guest faults panel: button that empties the list of findings. Room: ~24 characters.
+debug-sms-fault-clear = Clear findings
+# Context: Master System Guest faults panel: hint while the detectors are off. Room: one or two lines.
+debug-sms-fault-hint = Run or step after starting the detectors to find hardware faults.
+# Context: Master System Guest faults panel: note while the detectors are on. Room: one or two lines.
+debug-sms-fault-coverage = Each rule keeps one finding and counts repeats. Stopping forgets the findings.
+# Context: Master System Guest faults panel: empty state while the detectors run. Room: one line.
+debug-sms-fault-empty = Nothing found yet.
+# Context: Master System Guest faults panel: button under a finding that copies a question for an AI assistant. Room: ~24 characters.
+debug-sms-fault-copy = Copy prompt
+# Context: Master System Guest faults panel: $pc is the hex address of the CPU instruction behind a finding. Followed by the number of occurrences. Room: ~32 characters.
+debug-sms-fault-pc = Z80 instruction { $pc }
+# Context: Master System Guest faults panel: how often a finding happened. Room: ~32 characters.
+debug-sms-fault-count = Occurrences: { $count }
+# Context: Question ending the copied prompt for a finding; read by an AI assistant. The panel also serves the Game Gear. Room: a paragraph.
+debug-sms-fault-prompt = Help me trace the cause of this Master System or Game Gear finding and suggest a change if needed.
+# Context: Master System Guest faults panel, title: the game sent data to the video chip too quickly. Room: ~48 characters.
+debug-sms-fault-spacing = VDP data sent too fast
+# Context: Master System Guest faults panel, description (also in the copied prompt): $line is a picture line; the other values are CPU cycle counts, with $bound the minimum Sega documents. VDP is the video chip. Room: a paragraph.
+debug-sms-fault-spacing-text = On picture line { $line }, the Z80 used the VDP data port again after { $measured } cycles. Sega documents a minimum of { $bound } while the picture is drawn. Shortest interval seen: { $worst }. Real hardware may lose the data. Transfer it in vertical blank, or slow the loop down.

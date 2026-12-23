@@ -4,8 +4,8 @@
 //!
 //! # Used in
 //!
-//! Host disc import (`top-content`): every CUE/BIN, CUE/WAVE, CUE/FLAC and
-//! CUE/MP3 container, and the embedded CUE sheets built by
+//! Host disc import (`top-content`): every CUE/BIN, CUE/WAVE, CUE/FLAC,
+//! CUE/OGG and CUE/MP3 container, and the embedded CUE sheets built by
 //! `top-mmi-synth`. Timeline assembly is in `timeline.rs`; FILE payload
 //! probing is in `import.rs`.
 //!
@@ -32,7 +32,7 @@
 //!
 //! ```text
 //! | Directive | Accepted form and ordering |
-//! | `FILE path type` | Before its tracks. Path is unquoted without whitespace, or double-quoted including spaces; no escape syntax inside quotes. Type is BINARY, WAVE, MP3 or the project extension FLAC. |
+//! | `FILE path type` | Before its tracks. Path is unquoted without whitespace, or double-quoted including spaces; no escape syntax inside quotes. Type is BINARY, WAVE, MP3 or the project extensions FLAC and OGG. |
 //! | `TRACK nn type` | Inside current FILE. Type is AUDIO, MODE1/2048 or MODE1/2352. |
 //! | `FLAGS ...` | Once per track, before indices. PRE and DCP accepted; data bit derives from track type. PRE on data, 4CH, SCMS or unknown flags fail. |
 //! | `PREGAP mm:ss:ff` | At most once, before indices. Adds virtual sectors; never consumes file bytes. |
@@ -87,6 +87,7 @@ pub(crate) enum FileKind {
     Wave,
     Mp3,
     Flac,
+    Ogg,
 }
 
 impl FileKind {
@@ -99,6 +100,8 @@ impl FileKind {
             Some(Self::Mp3)
         } else if token.eq_ignore_ascii_case("FLAC") {
             Some(Self::Flac)
+        } else if token.eq_ignore_ascii_case("OGG") {
+            Some(Self::Ogg)
         } else {
             None
         }
@@ -110,6 +113,7 @@ impl FileKind {
             Self::Wave => "WAVE",
             Self::Mp3 => "MP3",
             Self::Flac => "FLAC",
+            Self::Ogg => "OGG",
         }
     }
 }

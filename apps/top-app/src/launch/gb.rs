@@ -21,7 +21,10 @@ use std::{
 
 use top_content::{
     Source,
-    firmware::gb::{self as firmware, Class, Role},
+    firmware::{
+        gb::{self as firmware, Class, Role},
+        images,
+    },
 };
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
@@ -114,13 +117,6 @@ pub(crate) fn bios_rows(config: &Config, folder: &Path) -> Vec<BiosRow> {
         .collect()
 }
 
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned()
-}
-
 fn explicit_bios_status(
     role: Role,
     label: &'static str,
@@ -129,19 +125,19 @@ fn explicit_bios_status(
 ) -> (String, bool, bool) {
     match firmware::inspect(path) {
         Ok(Some(entry)) if entry.role == role && entry.class == Class::Official => (
-            format!("{} · Verified official", file_name(path)),
+            format!("{} · Verified official", images::label(path)),
             false,
             has_open,
         ),
         Ok(Some(entry)) if entry.role == role && entry.class == Class::Open => (
-            format!("{} · Verified open boot ROM", file_name(path)),
+            format!("{} · Verified open boot ROM", images::label(path)),
             false,
             false,
         ),
         Ok(Some(entry)) => (
             format!(
                 "{} is the {}. Choose the {} here.",
-                file_name(path),
+                images::label(path),
                 rt::role_display_name(entry.role),
                 label,
             ),
@@ -151,14 +147,14 @@ fn explicit_bios_status(
         Ok(None) => (
             format!(
                 "{} · Not a verified {} ({} bytes expected)",
-                file_name(path),
+                images::label(path),
                 label,
                 role.expected_len()
             ),
             true,
             false,
         ),
-        Err(error) => (format!("{} · {error}", file_name(path)), true, false),
+        Err(error) => (format!("{} · {error}", path.display()), true, false),
     }
 }
 
@@ -174,7 +170,7 @@ fn bios_row(config: &Config, folder: &Path, role: Role) -> BiosRow {
     if forced_open {
         let (_, open_file) = rt::scan_role_in_folder(folder, role);
         let status = match open_file {
-            Some(path) => format!("{} · Verified open boot ROM", file_name(&path)),
+            Some(path) => format!("{} · Verified open boot ROM", images::label(&path)),
             None => "Open boot ROM (no official dump required)".into(),
         };
         return BiosRow {
@@ -206,12 +202,12 @@ fn bios_row(config: &Config, folder: &Path, role: Role) -> BiosRow {
     let (official, open) = rt::scan_role_in_folder(folder, role);
     let (status, offer_open) = if let Some(path) = official {
         (
-            format!("{} · Verified official", file_name(&path)),
+            format!("{} · Verified official", images::label(&path)),
             has_open,
         )
     } else if let Some(path) = open {
         (
-            format!("{} · Verified open boot ROM", file_name(&path)),
+            format!("{} · Verified open boot ROM", images::label(&path)),
             false,
         )
     } else if has_open {
@@ -242,12 +238,8 @@ fn bios_row(config: &Config, folder: &Path, role: Role) -> BiosRow {
 /// # Errors
 /// Explains why the file is not a valid image for `role`.
 pub(crate) fn inspect_bios(role: Role, path: &Path) -> io::Result<()> {
-    let meta = std::fs::metadata(path)?;
-    if !meta.is_file() {
-        return Err(io::Error::other("Choose a regular file."));
-    }
     let expected = role.expected_len();
-    let found = meta.len();
+    let found = images::size(path)?;
     if found != u64::try_from(expected).unwrap_or(u64::MAX) {
         if role.is_color() && found == 2048 {
             return Err(io::Error::other(
@@ -482,7 +474,11 @@ pub(crate) fn save_files(folders: &Folders, config: &Config, key: &str) -> GameF
         .filter_map(|entry| {
             let name = entry.file_name();
             let text = name.to_str()?;
-            (text.starts_with(&prefix) && text.ends_with(".sav")).then(|| entry.path())
+            (text.starts_with(&prefix)
+                && std::path::Path::new(text)
+                    .extension()
+                    .is_some_and(|ext| ext == "sav"))
+            .then(|| entry.path())
         })
         .min()
         .unwrap_or_else(|| saves.join(format!("gb-{key}.sav")));
@@ -1234,6 +1230,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "One launch scenario, checked step by step."
+    )]
     fn sgb_enhanced_metadata_never_auto_launches_and_explicit_sgb_checks_both_firmwares() {
         let dir = tempfile::tempdir().unwrap();
         let folders = Folders::legacy(dir.path().to_owned());

@@ -39,7 +39,7 @@ impl crate::NativeSession<S32xCd> {
         let (last, first) = self.system.video_field_rows(field.info.parity);
         self.surface.set_md_raster_order(last, first);
         self.surface
-            .set_active_area(self.crop_active.then(|| self.system.video_active_area()));
+            .show_area(self.system.video_active_area(), self.crop_active);
         let info = self.field_info.insert(field.info);
         let layers = (self.staging.view != crate::S32xView::Composite)
             .then(|| self.staging.layers.field())
@@ -423,7 +423,6 @@ pub(crate) fn debug_field<const PEER: bool>(
         System::<top_core::S32xProfile<false, true, PEER>>::field_info,
         |sys, end, mut sink, mut layers| {
             let mut complete = true;
-            let ceiling = debug.ceiling.get_or_insert_with(|| sys.slot());
             loop {
                 // Search at most one raster line before checking for another stop.
                 let next = Time::md(end.edge.min(sys.cut().edge.saturating_add(3420 * 3)));
@@ -433,6 +432,7 @@ pub(crate) fn debug_field<const PEER: bool>(
                         &mut **mars as &mut dyn av::FrameSink,
                     )
                 });
+                let ceiling = debug.ceiling.get_or_insert_with(|| sys.slot());
                 let out = sys.run_stoppable_video(
                     &mut debug.exec,
                     next,
@@ -443,6 +443,7 @@ pub(crate) fn debug_field<const PEER: bool>(
                     pair,
                     &mut complete,
                 );
+                debug.commit_trace(|chip, address| sys.debug_sh_byte(chip, address));
                 if !matches!(out, RunOutcome::Reached(t) if t == next && next != end) {
                     return (out, complete);
                 }
@@ -470,7 +471,6 @@ pub(crate) fn debug_x32cd_field(
         layers,
         System::<S32xCd>::field_info,
         |sys, end, mut sink, mut layers| {
-            let ceiling = debug.ceiling.get_or_insert_with(|| sys.slot());
             let mut complete = true;
             loop {
                 let next = Time::md(
@@ -483,6 +483,7 @@ pub(crate) fn debug_x32cd_field(
                         &mut **mars as &mut dyn av::FrameSink,
                     )
                 });
+                let ceiling = debug.ceiling.get_or_insert_with(|| sys.slot());
                 let (outcome, missing) = sys.run_stoppable_video(
                     &mut debug.exec,
                     next,
@@ -496,6 +497,7 @@ pub(crate) fn debug_x32cd_field(
                 if let Some(writers) = &mut debug.exec.obs.writers {
                     writers.retain();
                 }
+                debug.commit_trace(|chip, address| sys.debug_cpu_byte(chip, address));
                 if !matches!(outcome, RunOutcome::Reached(t) if t == next && next != end) {
                     return (outcome, complete);
                 }

@@ -10,4 +10,4 @@
 - Evidence that would settle it: A logic-analyser trace of the Metal Slug X PROGEOP board or a dump of the EPM7128 logic, or a hardware test ROM exercising `$2FFFE0..=$2FFFEF` on a real cartridge (U-2436).
 - References: MAME `src/devices/bus/neogeo/prot_mslugx.cpp:8-87`, Geolith `src/geo_m68k.c:555-617`, FBNeo `src/burn/drv/neogeo/d_neogeo.cpp:7404-7516`; S-NG-PROT quirk 47 (`crates/top-cart/src/neogeo/protection.rs`), [U-2436](../unknowns/U-2436-neogeo-mslugx-serial-mechanism.md).
 - Disable via `MslugxWorkRamHack::Disabled` on the cartridge configuration; bound to machine and savestate identity.
-- Issue: #910
+- Issue: #2263

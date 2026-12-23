@@ -10,6 +10,7 @@ use alloc::{boxed::Box, string::String, vec::Vec};
 pub mod achievements;
 mod av;
 mod debug;
+mod entries;
 pub mod guest;
 pub mod keyboard;
 pub mod observe;
@@ -20,6 +21,7 @@ pub mod wire;
 pub use achievements::{AchievementConsole, AchievementMemory};
 pub use av::*;
 pub use debug::*;
+pub use entries::{IntegrityClaim, entry_list, refused_class};
 pub use top_bus::av::{Level, RumbleMotor};
 pub use top_time::{DomainId, Time};
 pub mod a5200;
@@ -28,6 +30,8 @@ pub mod a8;
 /// Registered SVP clock enhancement, shared by session and host settings.
 pub const SVP_CLOCK_KEY: &str = "HACK-0021";
 pub const X32_FAST_CARTRIDGE_ROM_KEY: &str = "HACK-0027";
+/// Construction-time execution profile for the Jaguar.
+pub const JAG_EXECUTION_PROFILE_KEY: &str = "jag_execution_profile";
 
 pub const ENHANCED_PSG_KEY: &str = "sms_enhanced_psg";
 pub const ENHANCED_PSG_LABEL: &str = "Enhanced PSG (Enhancement)";
@@ -331,6 +335,11 @@ pub enum HostEventKind {
     TenKey {
         port: u32,
         rows: [u8; 10],
+    },
+    /// Beams broken on the Activator ring, as [`keyboard::ACTIVATOR`] bits.
+    Activator {
+        port: u32,
+        sensors: u16,
     },
     /// One pad plugged into a multitap socket (0..4).
     TapPad {

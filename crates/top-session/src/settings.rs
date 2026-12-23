@@ -212,6 +212,7 @@ const PADS: &[(&str, &str)] = &[
     ("ten-key", "Mega Anser Ten Key Pad"),
     ("ps2-low", "PS/2 keyboard (D0/D1 adapter)"),
     ("ps2-high", "PS/2 keyboard (D2/D3 adapter)"),
+    ("activator", "Activator"),
 ];
 pub(crate) const RUN_AHEAD_KEY: &str = "run_ahead";
 // ADR-0003 §11 requires a p99 fit on both reference hosts.
@@ -246,6 +247,7 @@ const PORT_TWO: &[(&str, &str)] = &[
     ("ten-key", "Mega Anser Ten Key Pad"),
     ("ps2-low", "PS/2 keyboard (D0/D1 adapter)"),
     ("ps2-high", "PS/2 keyboard (D2/D3 adapter)"),
+    ("activator", "Activator"),
     ("menacer", "Menacer"),
     ("justifier", "Justifier (1 gun)"),
     ("justifiers", "Justifier (2 guns)"),
@@ -273,7 +275,8 @@ pub const fn md_keyboard_device(device: u32) -> bool {
 pub const MD_TEN_KEY: u32 = 259;
 pub const MD_TEAM_PLAYER: u32 = 769;
 pub const MD_EA_TAP: u32 = 1025;
-const DEVICE_IDS: [u32; 15] = [
+pub const MD_ACTIVATOR: u32 = 1281;
+const DEVICE_IDS: [u32; 16] = [
     0,
     257,
     513,
@@ -284,13 +287,14 @@ const DEVICE_IDS: [u32; 15] = [
     MD_TEN_KEY,
     MD_PS2_LOW,
     MD_PS2_HIGH,
+    MD_ACTIVATOR,
     260,
     516,
     772,
     MD_EA_TAP,
     MD_XBAND_KEYBOARD,
 ];
-const ACCESSORIES: [Accessory; 15] = [
+const ACCESSORIES: [Accessory; 16] = [
     Accessory::Empty,
     Accessory::Pad3,
     Accessory::Pad6,
@@ -301,6 +305,7 @@ const ACCESSORIES: [Accessory; 15] = [
     Accessory::TenKey,
     Accessory::Ps2Low,
     Accessory::Ps2High,
+    Accessory::Activator,
     Accessory::Menacer,
     Accessory::Justifier,
     Accessory::Justifier,
@@ -572,7 +577,6 @@ impl MdSettings {
         if self.index(X32CD_PROFILE_KEY).is_none() {
             self.schema.push(OptionDef {
                 description: "Exact enables the debugger. Changing the profile takes effect when the disc is opened again.".into(),
-                enhancement: None,
                 ..option(
                     X32CD_PROFILE_KEY, "Execution profile", "general",
                     &[("play", "Play"), ("exact", "Exact")], 0,
@@ -630,7 +634,12 @@ impl MdSettings {
             strap,
             port_option(0),
             port_option(1),
-            option("md_strict_video", "Strict video", "hacks", TOGGLE, 0),
+            OptionDef {
+                // A video choice by subject, but it changes the machine:
+                // integrity mode locks it.
+                enhancement: Some(EnhancementClass::MachineAltering),
+                ..option("md_strict_video", "Strict video", "video", TOGGLE, 0)
+            },
             OptionDef {
                 description: "Selects the colour table used for video output.".into(),
                 takes_effect_on_load: false,
@@ -1751,7 +1760,14 @@ fn option(
             .collect(),
         default: values[default].0.into(),
         takes_effect_on_load: true,
-        enhancement: (category != "hacks").then_some(EnhancementClass::Configuration),
+        // A hack is configuration at its default and alters the machine away
+        // from it (ADR-0005 §8.2). The schema holds the class of a change;
+        // `top_host_api::entry_list` gives the class of the value in use.
+        enhancement: Some(if category == "hacks" {
+            EnhancementClass::MachineAltering
+        } else {
+            EnhancementClass::Configuration
+        }),
     }
 }
 
@@ -2636,6 +2652,40 @@ impl PortSet for SmsSettings {
 mod tests {
     use super::*;
 
+    /// The option tables repeat the registry's IDs and titles.
+    #[test]
+    fn hack_tables_match_the_registry() {
+        const REGISTRY: &str = include_str!("../../../docs/hacks/REGISTRY.toml");
+        let entries: Vec<(&str, &str)> = REGISTRY
+            .split("[[hacks]]")
+            .skip(1)
+            .map(|entry| {
+                let field = |key: &str| {
+                    entry
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(" = ")?;
+                            (k == key).then(|| v.trim().trim_matches('"'))
+                        })
+                        .unwrap()
+                };
+                (field("id"), field("title"))
+            })
+            .collect();
+        let tables = HACKS
+            .iter()
+            .chain(&MARS_HACKS)
+            .map(|&(hack, key, _, title)| (hack, key, title))
+            .chain(SC_HACKS)
+            .chain(NGCD_HACKS);
+        for (hack, key, title) in tables {
+            let id = alloc::format!("HACK-{:04}", hack as u16);
+            assert_eq!(key, id);
+            let registered = entries.iter().find(|(name, _)| *name == id);
+            assert_eq!(registered, Some(&(id.as_str(), title)));
+        }
+    }
+
     const JAPAN: Board = Board {
         overseas: false,
         ..Board::EARLY_NTSC
@@ -2889,6 +2939,57 @@ mod tests {
     }
 
     #[test]
+    fn a_hack_is_configuration_until_it_leaves_its_default() {
+        use top_host_api::wire::EntryKind;
+
+        let mut settings = MdSettings::default();
+        settings.add_s32x_hacks();
+        settings.add_xband_hack();
+        let hacks: Vec<OptionDef> = settings
+            .schema()
+            .iter()
+            .filter(|def| def.key.starts_with("HACK-"))
+            .cloned()
+            .collect();
+        assert!(hacks.len() > 10);
+        for def in &hacks {
+            assert_eq!(
+                def.enhancement,
+                Some(EnhancementClass::MachineAltering),
+                "{}",
+                def.key
+            );
+            assert!(!def.allowed_in_integrity_mode(), "{}", def.key);
+        }
+
+        let mut report = settings.integrity("measured/1", MdOptions::DEFAULT_HACKS, false, false);
+        for changed in [None, Some("HACK-0001")] {
+            if let Some(changed) = changed {
+                let row = report.options.iter_mut().find(|(key, _)| key == changed);
+                let (_, value) = row.unwrap();
+                *value = if value == "on" { "off" } else { "on" }.into();
+            }
+            let entries = top_host_api::entry_list(settings.schema(), &report);
+            for def in &hacks {
+                let entry = entries.iter().find(|entry| entry.id == def.key).unwrap();
+                let away = changed == Some(def.key.as_str());
+                assert_eq!(entry.kind, EntryKind::Hack);
+                assert_eq!(entry.default, !away, "{}", def.key);
+                assert_eq!(
+                    entry.class,
+                    if away {
+                        EnhancementClass::MachineAltering
+                    } else {
+                        EnhancementClass::Configuration
+                    },
+                    "{}",
+                    def.key
+                );
+            }
+        }
+    }
+
+    #[test]
     fn guns_default_session_runs_its_first_field_with_run_ahead_off() {
         use top_host_api::{
             CoreSession, ExecutionPhase, FrameOutputs, RunControl, RunOutcome, VideoOut,
@@ -2987,6 +3088,7 @@ mod tests {
             ("ten-key", MD_TEN_KEY),
             ("ps2-low", MD_PS2_LOW),
             ("ps2-high", MD_PS2_HIGH),
+            ("activator", MD_ACTIVATOR),
             ("saturn-keyboard", MD_SATURN_KEYBOARD),
         ] {
             for (port, key) in PAD_KEYS.into_iter().enumerate() {

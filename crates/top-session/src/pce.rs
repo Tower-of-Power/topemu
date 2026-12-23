@@ -398,7 +398,7 @@ impl PceSession {
     }
 
     /// Replace the enabled cheats. They write work RAM at the start of each
-    /// field.
+    /// field, and nothing in integrity mode.
     ///
     /// # Errors
     /// Refuses a ROM patch or an address outside work RAM; the old set stays.
@@ -409,7 +409,7 @@ impl PceSession {
     }
 
     fn apply_cheats(&mut self) {
-        if !self.cheats.ram_is_empty() {
+        if !self.integrity && !self.cheats.ram_is_empty() {
             apply_ram(
                 top_cheats::System::PcEngine,
                 &self.cheats,
@@ -695,7 +695,7 @@ pub fn pce_option_schema() -> [OptionDef; 3] {
                 .collect(),
             default: "off".into(),
             takes_effect_on_load: false,
-            enhancement: Some(top_host_api::EnhancementClass::FinalPresentation),
+            enhancement: Some(top_host_api::EnhancementClass::InformedPresentation),
         },
         OptionDef {
             key: PCE_LCD_KEY.into(),

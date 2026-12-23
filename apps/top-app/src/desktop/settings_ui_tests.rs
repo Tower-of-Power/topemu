@@ -232,6 +232,31 @@ fn settings_swap_and_reset_to_global_keep_the_running_game_and_cut() {
 }
 
 #[test]
+fn a_disc_that_starts_takes_the_options_set_before_it_could() {
+    let row = |pairs: &[(&str, &str)]| -> std::collections::BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|&(key, value)| (key.into(), value.into()))
+            .collect()
+    };
+    let mut options = std::collections::BTreeMap::new();
+    options.insert(
+        "disc".into(),
+        row(&[("md_region", "japan"), ("md_aperture", "aperture")]),
+    );
+    options.insert("game".into(), row(&[("md_dac", "kept")]));
+    super::settings_ui::adopt_disc_options(&mut options, "disc", "game");
+    assert_eq!(options["disc"], row(&[("md_region", "japan")]));
+    assert_eq!(
+        options["game"],
+        row(&[("md_aperture", "aperture"), ("md_dac", "kept")])
+    );
+    let settled = options.clone();
+    super::settings_ui::adopt_disc_options(&mut options, "disc", "game");
+    assert_eq!(options, settled);
+}
+
+#[test]
 fn a_disc_shows_the_region_it_chose_and_keeps_its_own_choice() {
     use top_ui::accesskit::{Role, TreeUpdate};
 
@@ -311,4 +336,80 @@ fn a_disc_shows_the_region_it_chose_and_keeps_its_own_choice() {
         app.config.settings.game_options[&console.key]["md_region"],
         "usa"
     );
+}
+
+/// The settings pages cost a walk over every option schema, so a pass
+/// builds them only for a window that is open, and builds them again on each
+/// such pass: an edit made while it was closed can never show an old row.
+#[test]
+fn settings_pages_are_built_only_for_an_open_window() {
+    use top_ui::accesskit::{Action, ActionRequest, Role, TreeId};
+
+    let scratch = Scratch::new("settings-pages");
+    let mut app = desktop(&scratch.0.join("config"));
+    let rom = write(&scratch.0, "test.md", &counter(b'P'));
+    app.open(&rom).unwrap();
+    settle(&mut app);
+    for _ in 0..5 {
+        pass(&mut app, Vec::new());
+    }
+    assert_eq!(app.settings_page_builds.get(), 0, "a game plays");
+    app.close().unwrap();
+
+    let dialog = |frame: &UiFrame| {
+        let nodes = &frame.accessibility.as_ref().unwrap().nodes;
+        nodes.iter().any(|(_, node)| {
+            node.role() == Role::Dialog && node.label() == Some("Settings")
+        })
+    };
+    let escape = || {
+        [true, false]
+            .map(|pressed| top_ui::UiEvent::Key {
+                key: top_ui::Key::Escape,
+                physical_key: Some(top_ui::Key::Escape),
+                pressed,
+                repeat: false,
+                modifiers: top_ui::Modifiers::NONE,
+            })
+            .to_vec()
+    };
+    let mut app = desktop(&scratch.0.join("library"));
+    pass(&mut app, Vec::new());
+    for vsync in [true, false] {
+        app.settings_page_builds.set(0);
+        let frame = pass(&mut app, Vec::new()).0;
+        let opener = library_focus_target(&frame, "Open settings");
+        let click = top_ui::UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: opener,
+            data: None,
+        });
+        // The click opens the window inside its pass. The pages follow on
+        // the next one, which is asked for at once.
+        let frame = pass(&mut app, vec![click]).0;
+        assert!(app.settings_window.is_open());
+        assert_eq!(app.settings_page_builds.get(), 0);
+        assert_eq!(frame.repaint_after, Duration::ZERO);
+        app.config.settings.vsync = vsync;
+        assert!(dialog(&pass(&mut app, Vec::new()).0));
+        assert_eq!(app.settings_page_builds.get(), 1);
+        assert_eq!(app.settings_pages().video.vsync, vsync);
+        app.settings_page_builds.set(0);
+        pass(&mut app, Vec::new());
+        assert_eq!(app.settings_page_builds.get(), 1, "rows stay live");
+
+        pass(&mut app, escape());
+        assert!(!app.settings_window.is_open());
+        app.settings_page_builds.set(0);
+        // The first closed pass gives focus back to the opener.
+        pass(&mut app, Vec::new());
+        let frame = pass(&mut app, Vec::new()).0;
+        assert!(!dialog(&frame));
+        assert_eq!(
+            frame.accessibility.as_ref().unwrap().focus,
+            library_focus_target(&frame, "Open settings")
+        );
+        assert_eq!(app.settings_page_builds.get(), 0);
+    }
 }

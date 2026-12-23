@@ -269,6 +269,16 @@ impl LiveGdb {
                             }
                         }
                         PacketAction::Resume { step } => {
+                            if let Some(note) = client.handler.take_note()
+                                && client.conn.queue_packet(note.as_bytes(), false).is_err()
+                            {
+                                client.handler.clear_all(session);
+                                self.client = None;
+                                return LivePoll {
+                                    event: LiveEvent::Detached,
+                                    dirty: true,
+                                };
+                            }
                             client.awaiting_stop = true;
                             return LivePoll {
                                 event: LiveEvent::Resume { step },
