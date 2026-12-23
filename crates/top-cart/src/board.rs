@@ -201,7 +201,7 @@
 //!     bytes remain unverified.
 //!   - **Known collisions (§5 and `board-profiles.csv`):** *NBA Jam* (Acclaim Type #1, `Wiring::Acclaim16`,
 //!     `Part::X24c02`, `role=exception`) and *College Slam* (Acclaim Type #2,
-//!     disputed 256 B vs 8 KiB Mode 3, `role=unresolved` → follows the header default).
+//!     `Part::C24c65`, `role=exception`; the size is disputed, see `profiles`).
 //! - **Two-byte even-to-odd span (`$200000–$200001`):**
 //!   - **Wiring evidence:** every shipped title declaring `$200000–$200001` uses
 //!     `Wiring::Acclaim32` (`LZ95A53`, even byte SCL / odd byte SDA).
@@ -256,17 +256,16 @@
 //!
 //! The loader uses the inferred mapper with `Save::None` and
 //! `Provenance::SaveDisabled`. A supplied board can select a verified flash
-//! descriptor.
+//! descriptor, and the Cartridge board menu offers the one of
+//! `Header::flash_save`.
 //!
 //! Rationale: `top_cart::Flash` requires a concrete NOR descriptor carrying
 //! manufacturer/device autoselect IDs, CFI query table words, unlock addresses,
 //! and exact sector/aperture geometry (4 MiB linear vs 8 MiB `Flatmap64`). The
 //! `FL` header carries only `\[save_start, save_end\]`, and \[34\] documents example
 //! sector layouts without supplying autoselect IDs or CFI query tables. An `FL`
-//! default cannot be built cleanly until
-//! [U-0265] supplies verified
-//! chip IDs, CFI query tables, and aperture rules from manufacturer datasheets and
-//! bus captures.
+//! default therefore stays off while [U-0265] is open. The data-sheet values of
+//! one part are in `flash`, rule 2, with the costs that also speak against it.
 //!
 //!
 //! **2.3 Odd or malformed `RA` ranges**
@@ -623,7 +622,8 @@
 //!   - `ParallelKind::ParallelEeprom` (built, see `eeprom::parallel`. Its write
 //!     cycle uses the maxima of the Samsung data books, so it needs no entry in
 //!     `docs/hacks/REGISTRY.toml`; the measured time is [U-3630])
-//!   - `Mapper::Codemasters2In1` (for paired `SR16V7-2` profiles). Two-chip boards
+//!   - `Mapper::Codemasters2In1` (built, see `reset_pair`; for paired `SR16V7-2`
+//!     profiles). Two-chip boards
 //!     (`Codemasters2In1`, Sonic & Knuckles `LockOn`) are selectable **only** through
 //!     explicit board metadata or a revision profile, never from a CSV row: the
 //!     CSV rows for them stay `reference`, and combining several images into one
@@ -822,6 +822,11 @@ pub enum Mapper {
     /// `patch` tells whether the 256 KiB patch chip is fitted.
     LockOnUnit {
         patch: bool,
+    },
+    /// Two ROMs that change places on each console reset
+    /// (`crates/top-cart/src/reset_pair.rs`). `split` is the size of the first.
+    Codemasters2In1 {
+        split: u32,
     },
 }
 
@@ -1322,6 +1327,7 @@ impl Mapper {
             Self::MegaNet => 27,
             Self::Xband => 28,
             Self::LockOnUnit { .. } => 29,
+            Self::Codemasters2In1 { .. } => 30,
         };
         tag.put(w);
         match self {
@@ -1334,6 +1340,7 @@ impl Mapper {
             }
             Self::LockOnUnit { patch } => patch.put(w),
             Self::Multicart1800 { menu } => menu.put(w),
+            Self::Codemasters2In1 { split } => split.put(w),
             Self::PierSolar { boot_offset } => boot_offset.put(w),
             Self::PapriumReplacement { cpu, sdram_bytes } => {
                 cpu.put(w);

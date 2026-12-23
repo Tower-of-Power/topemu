@@ -14,7 +14,7 @@ use super::{
     cx4_pack_data_rom_word, cx4_unpack_data_rom_word, snes_cx4_cycle_budget,
     snes_cx4_synthetic_data_rom,
 };
-use crate::System;
+use crate::{System, snes::assert_play_matches_reference};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::new(0x0928_C401).unwrap();
 
@@ -384,8 +384,8 @@ fn data_rom_lookup_immediate_and_masked_accumulator() {
     assert_eq!(regs.r[1], 0xAA_BBCC);
 }
 
-#[test]
-fn dma_external_bus_latched_address_suspend_irq_and_arbitration() {
+/// DMA, suspend, a program that ends in an IRQ, and a handler entered twice.
+fn boot_dma_and_irq() -> System<Snes> {
     // Prepare PRG with known vector byte at $00:FFEA and external ROM bytes at $01:8400..$8404.
     let mut cpu = Vec::new();
     // 1. Write distinct shadow vector at $7F6A (mirrors $FFEA in ares, NOT in Mesen2 contract).
@@ -457,7 +457,44 @@ fn dma_external_bus_latched_address_suspend_irq_and_arbitration() {
     irq_handler.extend_from_slice(&[0xA9, 0x01, 0x8D, 0x51, 0x7F, 0x40]);
     rom[0x1000..0x1000 + irq_handler.len()].copy_from_slice(&irq_handler);
 
-    let mut sys = boot_cx4(Board::default(), Cx4BoardSpec::SINGLE_ROM, rom, &[]);
+    boot_cx4(Board::default(), Cx4BoardSpec::SINGLE_ROM, rom, &[])
+}
+
+#[test]
+fn play_fast_path_matches_the_reference_loop() {
+    for reset_at in [None, Some(25_001), Some(39_375)] {
+        assert_play_matches_reference(boot_dma_and_irq, reset_at);
+    }
+}
+
+#[test]
+fn play_fast_path_wakes_the_cpu_on_the_chip_irq() {
+    let boot = || {
+        let mut cpu = vec![0x58]; // CLI
+        let again = cpu.len();
+        emit_cx4_start(&mut cpu, 0x01_8000, 0, 0);
+        // WAI; INC $0001; JMP again
+        cpu.extend_from_slice(&[0xCB, 0xEE, 0x01, 0x00, 0x4C]);
+        let target = 0x8000 + u16::try_from(again).unwrap();
+        cpu.extend_from_slice(&target.to_le_bytes());
+        let mut rom = make_rom_with_cpu_and_cx4(&cpu, &[(0x8000, &[0xFC00])]); // HALT
+        rom[0x7FFE..0x8000].copy_from_slice(&0x9000u16.to_le_bytes());
+        // INC $0002; LDA #1; STA $7F51 (drop the line); LDA #0; STA $7F51; RTI
+        rom[0x1000..0x100E].copy_from_slice(&[
+            0xEE, 0x02, 0x00, 0xA9, 0x01, 0x8D, 0x51, 0x7F, 0xA9, 0x00, 0x8D, 0x51, 0x7F, 0x40,
+        ]);
+        boot_cx4(Board::default(), Cx4BoardSpec::SINGLE_ROM, rom, &[])
+    };
+    assert_play_matches_reference(boot, None);
+    let mut sys = boot();
+    let _ = sys.run_snes(Time::snes_master(80_000), DebugRequest::default(), &mut ());
+    assert_ne!(sys.snes_peek(0x00_0002), Some(0), "the chip raises its IRQ");
+    assert_ne!(sys.snes_peek(0x00_0001), Some(0), "the CPU leaves WAI");
+}
+
+#[test]
+fn dma_external_bus_latched_address_suspend_irq_and_arbitration() {
+    let mut sys = boot_dma_and_irq();
     let _ = sys.run_snes(Time::snes_master(80_000), DebugRequest::default(), &mut ());
 
     // DMA copied all 4 bytes to $7040..$7043.

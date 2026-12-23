@@ -95,7 +95,21 @@ impl System {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel)
                 || top_runtime::performance::PCE_STAGES.contains(&stage);
         }
-        if matches!(self, Self::Tdo | Self::GameBoyAdvance | Self::Atari5200) {
+        if matches!(self, Self::Tdo) {
+            return matches!(
+                stage,
+                Presentation
+                    | Scheduler
+                    | Idle
+                    | Ui
+                    | Panel
+                    | Video
+                    | Stage::TdoArm
+                    | Stage::TdoCel
+                    | Stage::TdoDspp
+            );
+        }
+        if matches!(self, Self::GameBoyAdvance | Self::Atari5200) {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);
         }
         if matches!(self, Self::Jaguar) {
@@ -193,7 +207,10 @@ impl System {
             | Stage::JagGpu
             | Stage::JagDsp
             | Stage::JagBlitter
-            | Stage::JagObjects => false,
+            | Stage::JagObjects
+            | Stage::TdoArm
+            | Stage::TdoCel
+            | Stage::TdoDspp => false,
         }
     }
 
@@ -216,6 +233,7 @@ impl System {
             }
             Stage::Scheduler if matches!(self, Self::Snes) => "Coordination (board, DMA, audio)",
             Stage::Scheduler if matches!(self, Self::Nes) => "Console (2A03/2A07, PPU, APU)",
+            Stage::Scheduler if matches!(self, Self::Tdo) => "Console (CLIO, scanout, DMA, drive)",
             Stage::Scheduler if matches!(self, Self::Jaguar) => {
                 "Console (bus, video timing, Jerry I/O)"
             }
@@ -692,8 +710,13 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     /// A picture reached the window. `submitted_ns` is the clock just before
-    /// its present call.
-    pub(super) fn record_presented(&mut self, submitted_ns: Option<u64>) {
+    /// its present call, and `vblank_estimate_ns` what the presenter that
+    /// showed it estimates for the next field, if it has a validated cadence.
+    pub(super) fn record_presented(
+        &mut self,
+        submitted_ns: Option<u64>,
+        vblank_estimate_ns: Option<u64>,
+    ) {
         let returned = self.clock.now();
         let latency = self
             .presenter
@@ -755,6 +778,8 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
             timer_slips: Some(status.slips),
             fast_forward: status.fast_forward.is_some(),
             rewind: status.rewinding,
+            present_submitted_ns: submitted_ns,
+            vblank_estimate_ns,
             latency: latency.unwrap_or_default(),
         })));
     }

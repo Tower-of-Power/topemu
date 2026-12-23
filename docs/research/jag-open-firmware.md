@@ -4,6 +4,7 @@
 - **Date:** 2026-12-23
 - **Tracking:** [#791](https://github.com/Tower-of-Power/topemu/issues/791), epic [#523](https://github.com/Tower-of-Power/topemu/issues/523). Implementation stays blocked by [#785](https://github.com/Tower-of-Power/topemu/issues/785).
 - **Status:** design note. No firmware code.
+- **Superseded in part:** the state at the jump is now specified in [cartridge-handoff.md](../specs/jag/cartridge-handoff.md), and the ROM, its test cartridges, the firmware class and the acceptance work in [open-rom.md](../specs/jag/open-rom.md). Where they differ from this note, they win.
 - **Scope:** the 128 KiB console ROM for cartridges. Jaguar CD has [its own section](#jaguar-cd).
 
 **Recommendation: go for cartridges, wait for CD.** A small 68000-only ROM can do the documented cartridge handoff. The missing part is the exact state of Tom and Jerry at that moment, so the ROM must establish a documented state of its own and test it. For CD, our specifications do not say which services a game expects the CD BIOS to leave behind.

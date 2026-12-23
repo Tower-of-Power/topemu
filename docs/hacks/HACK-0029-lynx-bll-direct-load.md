@@ -11,4 +11,56 @@
 - References: [ADR-0027](../adr/0027-atari-lynx-family.md) (§9.2, §11.3), [U-2258](../unknowns/U-2258-lynx-bll-direct-load-handoff-and-epyx-headerless.md), `crates/top-cart/src/lynx/mod.rs`, `crates/top-core/src/lynx/cart.rs`.
 - Disable / integrity policy: Enabled by default (`default = true`) for BLL `.o` media; disable via `LynxConfig { bll_direct_load: false, .. }` so strict mode refuses BLL cleanly without mutating live state. Bound into machine launch and `File` savestate identity, visible via `System::<Lynx>::lynx_active_hack()`, and unconditionally refused under all integrity claims (`Hardcore`, `Ranked`, `Verify`).
 - Removal criteria: Replace if a verified stock-boot-ROM ComLynx BLL stub flow supersedes direct RAM loading or hardware captures settle the exact BLL handoff contract.
-- Issue: #2264
+- Provisional part in code: `BLL_HANDOFF_MIKEY`, `BLL_HANDOFF_MAPCTL` and `bll_cpu` in `crates/top-core/src/lynx/board.rs`, with the zero fill of DRAM. Nothing else in the direct load is an assumption.
+- Issue: #2264 (open: needs the hardware capture below)
+
+## Test design
+
+Goal: the CPU, Mikey, `MAPCTL` and DRAM state at the instant a real BLL loader
+jumps to the program it received. That state replaces the table
+`BLL_HANDOFF_MIKEY`, `BLL_HANDOFF_MAPCTL` and `bll_cpu` in
+`crates/top-core/src/lynx/board.rs`, which today follows one emulator.
+
+Equipment: one identified Lynx I and one Lynx II, a BLL loader cartridge (note
+its revision and the SHA-1 of its image), a ComLynx serial adapter and a host
+that uploads and logs.
+
+Probe program (original, built as a `BS93` `.o`; only its hash is stored):
+
+1. First instructions, before anything else changes a register: store `A`, `X`
+   and `Y`; `PHP`, `PLA` and store `P`; `TSX` and store `S`.
+2. Copy every Mikey and Suzy register that reads back into a buffer: the eight
+   timers (backup, control A, count, control B), the audio channels, the
+   palette `$FDA0..=$FDBF` and the serial control register.
+3. State that does not read back is taken from behaviour:
+   - `MAPCTL`: for each of the four overlays (Suzy, Mikey, ROM, vectors) write
+     a pattern and read it back. RAM keeps the pattern and hardware does not.
+     Hash `$FE00..=$FFF7` to tell the boot ROM from RAM.
+   - `DISPCTL` and the display address: fill the frame buffer the loader left
+     selected with a known picture and photograph the screen (colour depth,
+     flip, which buffer is shown).
+   - `PBKUP`: software cannot observe it. Record it as "not observable" unless
+     a scope on the LCD lines is available.
+4. DRAM: a checksum per 256-byte page of `$0000..=$FBFF` outside the program,
+   and a full dump of the zero page and the stack page (what the loader left).
+5. Only then set up the UART and send the whole record to the host.
+
+Runs: ten uploads after a cold power-on, ten after a program returned to the
+loader, on both models and on every loader revision at hand. A field that
+differs between runs is not part of the contract; record it as free.
+
+Emulator half, no hardware needed: when the same loader image is supplied by
+hash, boot it through the stock boot ROM in the Exact profile, upload the probe
+through the modelled ComLynx and compare with the capture.
+
+What each outcome means:
+
+- stable capture, equal to the emulator run of the loader: the direct load
+  becomes a cited model of that loader's handoff, and HACK-0029 is removed (the
+  option stays as a loader alternative, like an HLE boot);
+- stable capture that differs from the table: replace the table, cite the
+  capture, same removal;
+- the state depends on the loader revision: the table becomes one row per
+  revision and the launch names the revision.
+
+No such run has been made.

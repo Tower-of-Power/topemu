@@ -42,7 +42,7 @@ Control results come from the machine and are never computed again. For example,
 
 **Size.** The Exact engine spends at least one 25 MHz tick on each source sample, so one 60 Hz field holds at most about 417,000 samples, or 0.8 MiB of raw values. The Fast CEL option can double that. The arena has a fixed size. On overflow the field is marked incomplete and shown native (ADR-0005 §7.2).
 
-**Cost when off.** It must be zero, and the code already has the shape for it. The 3DO run loop takes a `Tap` type parameter with empty default methods (`crates/top-core/src/tdo/debug.rs`). An ordinary run uses the unit type, and the calls compile to nothing. The capture is one more `Tap`, selected at a field cut. Three conditions apply:
+**Cost when off.** It must be zero, and the code already has the shape for it. The 3DO run loop takes a `Tap` type parameter with empty default methods (`crates/top-machine-tdo/src/debug.rs`). An ordinary run uses the unit type, and the calls compile to nothing. The capture is one more `Tap`, selected at a field cut. Three conditions apply:
 
 - Each record is built behind its own constant of the tap, so that the arguments are not computed either. The existing `ENABLED` constant is the wrong one: it leaves the fast run loop and turns on CPU observation. A CEL capture alone must stay on the fast loop.
 - The capture needs a separate compiled copy of the loop. ADR-0004 §8 limits those copies. The session already chooses between taps for guest faults and system-call traces, and multiplying the combinations is not acceptable. The proposal is one capture copy without the other two. A run that needs fault or system-call traces shows the native picture.

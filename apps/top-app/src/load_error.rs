@@ -414,6 +414,10 @@ pub(crate) enum A7800Problem {
     Header,
     /// The board or media needs hardware this build does not emulate.
     Unsupported,
+    /// The cartridge needs the music data of its `BupChip`, which is absent.
+    MusicMissing,
+    /// The music data of the cartridge is there but cannot be used.
+    MusicDamaged,
     /// Nothing identifies the cartridge layout; the player picks one.
     BoardNeeded,
     /// No layout the player could pick fits a file of this size.
@@ -445,6 +449,8 @@ fn a7800_text(locale: &LocaleSnapshot, problem: A7800Problem) -> String {
         A7800Problem::FirmwareImage => t!(locale => "error-a7800-firmware-image"),
         A7800Problem::Header => t!(locale => "error-a7800-header"),
         A7800Problem::Unsupported => t!(locale => "error-a7800-unsupported"),
+        A7800Problem::MusicMissing => t!(locale => "error-a7800-music-missing"),
+        A7800Problem::MusicDamaged => t!(locale => "error-a7800-music-damaged"),
         A7800Problem::BoardNeeded => t!(locale => "error-a7800-board-needed"),
         A7800Problem::NoLayout => t!(locale => "error-a7800-no-layout"),
         A7800Problem::Conflict => t!(locale => "error-a7800-conflict"),
@@ -569,6 +575,7 @@ impl MissingFileAction {
 }
 
 /// What the error dialog shows.
+#[allow(clippy::struct_excessive_bools)] // Independent offers of the dialog.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct Problem {
     pub kind: ProblemKind,
@@ -586,6 +593,9 @@ pub(crate) struct Problem {
     pub(crate) firmware: bool,
     pub(crate) firmware_system: Option<top_ui::game_list::System>,
     pub mega_cd_retry: bool,
+    /// A paired Mega CD disc is gone: the dialog offers to search the library
+    /// for it by content.
+    pub find_disc: bool,
     /// The Game Gear of a linked pair that could not start, by name.
     pub(crate) seat: Option<&'static str>,
 }
@@ -601,6 +611,7 @@ impl Problem {
             firmware: false,
             firmware_system: None,
             mega_cd_retry: false,
+            find_disc: false,
             seat: None,
         }
     }

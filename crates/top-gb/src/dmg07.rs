@@ -545,7 +545,7 @@
 //! 2. **Atomic four-console + hub snapshot/restore (`GB4P` v1).**
 //!    - Enforces `PRESERVES_STATE_ON_LOAD_FAILURE = true` (ADR-0003 \[8]).
 //!    - One versioned container (`GB4P\x00\x01` + xxh64 trailer, mirroring
-//!      `GBPR\x00\x01` in `crates/top-session/src/gb_pair.rs` \[8]) encodes
+//!      `GBPR\x00\x02` in `crates/top-session/src/gb_pair.rs` \[8]) encodes
 //!      all occupied seat snapshots, the `DMG-07` hub chunk, and in-flight
 //!      wire edges. Decode validates identity, schema digest, epoch, cut
 //!      equality across all occupied seats and hub invariants in staging

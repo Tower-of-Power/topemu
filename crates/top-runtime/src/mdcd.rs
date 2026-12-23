@@ -695,6 +695,10 @@ impl RuntimeSession for NativeSession<top_core::MdCd> {
         self.picture()
     }
 
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.cheats())
+    }
+
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         top_session::NativeSession::<top_core::MdCd>::set_cheats(self, patches)
     }

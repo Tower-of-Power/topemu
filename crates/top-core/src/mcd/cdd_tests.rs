@@ -18,7 +18,7 @@ fn unknown_report_replays_to_the_drive_edge() {
     // A restored exchange can contain a reserved report selector.
     let build = |id| {
         let mut s = transport(&fixture_toc(), id);
-        let drive = &mut s.machine.sys.c.cdd;
+        let drive = &mut s.machine.sys.expansion.island.c.cdd;
         let mut report = [2, 0, 0, 7, 0, 0, 0, 0, 0, 0];
         report[9] = checksum(&report);
         drive.seed_command(&fixture_toc(), report, None).unwrap();
@@ -91,7 +91,7 @@ fn drive_interrupt_needs_ien4_and_is_one_request() {
     for ien4 in [false, true] {
         let mut s = transport(&toc, 1);
         let board = &mut s.machine.sys;
-        board.c.cdd.seed_exchange(FIRST, None);
+        board.expansion.island.c.cdd.seed_exchange(FIRST, None);
         let mask = CycleReq {
             kind: CycleKind::Write,
             size: Size::Word,
@@ -99,30 +99,44 @@ fn drive_interrupt_needs_ien4_and_is_one_request() {
             ..CycleReq::default()
         };
         let port = super::gate::Port::Sub;
-        board.c.gate.register(port, 0x32, &mask, 0).unwrap();
+        board
+            .expansion
+            .island
+            .c
+            .gate
+            .register(port, 0x32, &mask, 0)
+            .unwrap();
         let drive = board.config.drive;
         let after_rs7 = Time::md(drive.md_ceiling(FIRST + 7 * STEP) + 64);
         assert_eq!(
             s.run_until(&mut Play, after_rs7, &mut s.slot()),
             RunOutcome::Reached(after_rs7)
         );
-        assert_eq!(s.machine.sys.c.gate.level(), if ien4 { 4 } else { 0 });
+        assert_eq!(
+            s.machine.sys.expansion.island.c.gate.level(),
+            if ien4 { 4 } else { 0 }
+        );
         // A request while masked is not latched for a later enable.
         let enable = CycleReq { data: 16, ..mask };
         s.machine
             .sys
+            .expansion
+            .island
             .c
             .gate
             .register(port, 0x32, &enable, 0)
             .unwrap();
-        assert_eq!(s.machine.sys.c.gate.level(), if ien4 { 4 } else { 0 });
-        s.machine.sys.c.gate.iack(4);
+        assert_eq!(
+            s.machine.sys.expansion.island.c.gate.level(),
+            if ien4 { 4 } else { 0 }
+        );
+        s.machine.sys.expansion.island.c.gate.iack(4);
         let before_next = Time::md(drive.md_ceiling(FIRST + PERIOD) - 1);
         assert_eq!(
             s.run_until(&mut Play, before_next, &mut s.slot()),
             RunOutcome::Reached(before_next)
         );
-        assert_eq!(s.machine.sys.c.gate.level(), 0);
+        assert_eq!(s.machine.sys.expansion.island.c.gate.level(), 0);
     }
 }
 
@@ -135,13 +149,13 @@ fn drive_edges_before_a_cut_are_applied_and_checked_on_load() {
     use top_state::file::FileMachine;
     let toc = fixture_toc();
     let mut s = transport(&toc, 1);
-    s.machine.sys.c.cdd.seed_exchange(80, None);
+    s.machine.sys.expansion.island.c.cdd.seed_exchange(80, None);
     let cut = Time::md(s.machine.sys.config.drive.md_ceiling(80));
     assert_eq!(
         s.run_until(&mut Play, cut, &mut s.slot()),
         RunOutcome::Reached(cut)
     );
-    let drive = &s.machine.sys.c.cdd;
+    let drive = &s.machine.sys.expansion.island.c.cdd;
     assert_eq!(
         (drive.reply_nibble(), drive.deadline()),
         (1, Some(80 + STEP))
@@ -193,7 +207,15 @@ fn stopped_sub_wakes_on_rs7_across_drive_edge_cuts() {
         ];
         for (at, words) in sub {
             for (i, word) in words.iter().enumerate() {
-                assert!(s.machine.sys.c.ram.set16(at + 2 * i, *word));
+                assert!(
+                    s.machine
+                        .sys
+                        .expansion
+                        .island
+                        .c
+                        .ram
+                        .set16(at + 2 * i, *word)
+                );
             }
         }
         s
@@ -240,7 +262,10 @@ fn stopped_sub_wakes_on_rs7_across_drive_edge_cuts() {
     );
     let digest = super::tests::digest;
     assert_eq!(digest(&mut play), digest(&mut uncut));
-    assert_eq!(play.machine.sys.c.ram.bytes()[0x400..0x402], [0, 2]);
+    assert_eq!(
+        play.machine.sys.expansion.island.c.ram.bytes()[0x400..0x402],
+        [0, 2]
+    );
 }
 
 #[test]

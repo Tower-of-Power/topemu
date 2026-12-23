@@ -453,7 +453,7 @@ entry    := id:text kind:u8 class:u8 value:text default:u8 digests:list(32)
   | `id` | Stable id: the option key; a hack's registry key; `cheat:<n>`; `patch:<n>`; a pack's id |
   | `kind` | 1 option, 2 hack, 3 cheat, 4 content patch, 5 pack, 6 firmware alternative |
   | `class` | 1 content, 2 configuration, 3 machine-altering, 4 final presentation, 5 informed presentation |
-  | `value` | The chosen value key, the cheat code in the family's notation, or the pack's parameters |
+  | `value` | The chosen value key, the cheat as below, or the pack's parameters |
   | `default` | 1 when the entry is at its schema or registry default |
   | `digests` | Ordered asset or patch digests, empty for a plain option |
 
@@ -485,6 +485,21 @@ entry    := id:text kind:u8 class:u8 value:text default:u8 digests:list(32)
     `options`. The fail-closed rule for unknown keys lands with the step that
     removes `enhancements`, which also moves those facts out of `options`: they
     belong to the manifest fields of the seat above, not to this list.
+    Amendment of 2026-12-23. The value of a cheat is the decoded patch, not
+    the code the user typed: `rom:` or `ram:`, the address in hexadecimal and
+    the value in two or four digits, as in `ram:FF0010:05`. A ROM byte that
+    applies only over another one has that byte before the value:
+    `rom:000010:A0?05`. Two codes with the same effect so give the same list.
+    The number in `cheat:<n>` is the place in the set, which matters: the last
+    of two patches at one address wins. A Game Boy Advance list is a program:
+    each instruction is a row, written as `gba:` and the hexadecimal words of
+    the encoding that states and movies already use.
+  - Amendment of 2026-12-24. The host makes the row of a content patch, since
+    a session only sees the result. The digest of an overlay pack is its
+    `pack-digest-v1` (ADR-0043). Its `value` is empty: a title is a label.
+    Playback does not compare these rows. The result is a medium, which it
+    does compare, so a movie of a patched game also plays on the finished
+    image and the reverse.
   - `IntegrityReport` becomes a view of the list. The achievements policy
     reads classes from it. The loose `enhancements` list goes away.
   - Entries are sorted by `(class, kind, id)`, so two equal sets have equal

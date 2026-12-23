@@ -32,12 +32,13 @@ use top_runtime::{
     Clock, RuntimeOptions,
     config::Config,
     launch::jag::{
-        Board, BootError, Cartridge, CartridgeFormat, CdMedia, CdSpeed, ClockScale, Console,
-        Executable, ExecutableFormat, ExecutionProfile, Expansion, Firmware, JagLaunch, JagOptions,
-        JagStandard, MAX_EXECUTABLE_LEN, MemoryTrack, Profile, Role, Sideload, SideloadError,
+        Board, BootError, Cartridge, CartridgeBoard, CartridgeFormat, CdMedia, CdSpeed, ClockScale,
+        Console, Executable, ExecutableFormat, ExecutionProfile, Expansion, Firmware, JagLaunch,
+        JagOptions, JagStandard, MAX_EXECUTABLE_LEN, MemoryTrack, Profile, Role, Sideload,
+        SideloadError,
     },
 };
-use top_session::jag::EXECUTION_PROFILE_KEY;
+use top_session::jag::{CARTRIDGE_BOARD_KEY, EXECUTION_PROFILE_KEY};
 use top_ui::{
     game_list::System,
     settings::{BiosRow, DataFolder},
@@ -109,7 +110,7 @@ const CD_DEVELOPER_SHA1: &str = "d61b7b5912118f114ef00cf44966a5ef62e455a5";
 const BOOT_LEN: u64 = 0x2_0000;
 const WAVE_LEN: u64 = 0x1000;
 const CD_LEN: u64 = 0x4_0000;
-/// The largest cartridge plus a copier header.
+/// The largest unbanked cartridge plus a copier header.
 const MAX_CARTRIDGE: u64 = 6 * 1024 * 1024 + 512;
 
 /// A Jaguar CD session's key, from the library or the command line.
@@ -125,6 +126,28 @@ fn upload(bytes: &[u8], path: &Path) -> Option<Result<Executable, SideloadError>
         Media::Headerless => Some(Executable::headerless(bytes)),
         Media::Executable => Some(Executable::parse(bytes)),
     }
+}
+
+/// The board a game's cartridge image is put on.
+fn cartridge_board(config: &Config, game: &str) -> CartridgeBoard {
+    match option(config, game, CARTRIDGE_BOARD_KEY) {
+        Some("gamedrive") => CartridgeBoard::GameDrive,
+        _ => CartridgeBoard::Standard,
+    }
+}
+
+/// The cartridge the console boots, on the board the game's setting names.
+fn boot_cartridge(
+    config: &Config,
+    game: &str,
+    bytes: &[u8],
+    path: &Path,
+) -> Result<Cartridge, String> {
+    match cartridge_board(config, game) {
+        CartridgeBoard::GameDrive => Cartridge::gamedrive(bytes),
+        _ => Cartridge::parse(bytes, format_of(path)),
+    }
+    .map_err(|error| error.to_string())
 }
 
 fn upload_status(executable: &Executable) -> String {
@@ -147,15 +170,20 @@ fn upload_status(executable: &Executable) -> String {
 
 /// What a cartridge's settings page says about the image, and whether it is a
 /// problem.
-pub(crate) fn cartridge_status(bytes: &[u8], source: &Source) -> (String, bool) {
+pub(crate) fn cartridge_status(
+    config: &Config,
+    game: &str,
+    bytes: &[u8],
+    source: &Source,
+) -> (String, bool) {
     match upload(bytes, source.game_path()) {
         Some(Ok(executable)) => return (upload_status(&executable), false),
         Some(Err(error)) => return (sideload_message(error), true),
         None => {}
     }
-    match Cartridge::parse(bytes, format_of(source.game_path())) {
+    match boot_cartridge(config, game, bytes, source.game_path()) {
         Ok(cartridge) => {
-            #[allow(clippy::cast_precision_loss)] // At most 6 MiB.
+            #[allow(clippy::cast_precision_loss)] // At most 16 MiB.
             let size = cartridge.bytes().len() as f64 / (1024. * 1024.);
             (
                 t!("jaguar-cartridge-size", size = format!("{size:.0}")),
@@ -176,11 +204,16 @@ pub(crate) fn disc_key(disc: &ResidentDisc) -> String {
 /// The bytes a cartridge's EEPROM keeps; `None` for one without, or for a
 /// file that is no cartridge.
 #[allow(clippy::redundant_closure_for_method_calls)]
-pub(crate) fn eeprom_len(bytes: &[u8], source: &Source) -> Option<usize> {
+pub(crate) fn eeprom_len(
+    config: &Config,
+    game: &str,
+    bytes: &[u8],
+    source: &Source,
+) -> Option<usize> {
     let path = source.game_path();
     let cartridge = match upload(bytes, path) {
         Some(executable) => executable.ok()?.cartridge()?,
-        None => Cartridge::parse(bytes, format_of(path)).ok()?,
+        None => boot_cartridge(config, game, bytes, path).ok()?,
     };
     cartridge.profile().eeprom.map(|part| part.bytes())
 }
@@ -424,6 +457,16 @@ pub(crate) fn options(cd: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) {
             ],
             "atmel",
         ));
+    } else {
+        let mut board = row(
+            CARTRIDGE_BOARD_KEY,
+            "Cartridge board",
+            "GameDrive is for homebrew written for that cartridge, up to 16 MB. TopEmu supplies its firmware calls, and there is no memory card. Not available in Hardcore mode.",
+            &[("standard", "Standard"), ("gamedrive", "GameDrive")],
+            "standard",
+        );
+        board.enhancement = Some(EnhancementClass::MachineAltering);
+        all.push(board);
     }
     all.extend(rows);
     for (port, key) in PORTS.into_iter().enumerate() {
@@ -853,7 +896,6 @@ struct Staging {
     source: Source,
     key: String,
     files: GameFiles,
-    board: Board,
     name: String,
     machine: Machine,
     cartridge: Option<Cartridge>,
@@ -867,7 +909,6 @@ fn staged(config: &Config, folders: &Folders, staging: Staging) -> Result<Staged
         source,
         key,
         files,
-        board,
         name,
         machine,
         cartridge,
@@ -906,6 +947,7 @@ fn staged(config: &Config, folders: &Folders, staging: Staging) -> Result<Staged
         mdplus_off: None,
         mdplus: None,
         patch_title: None,
+        content: Vec::new(),
         source,
         key,
         files,
@@ -941,20 +983,32 @@ pub(super) fn stage_cartridge(
     let cartridge = if executable.is_some() {
         None
     } else {
-        let parsed = Cartridge::parse(bytes, format_of(source.game_path()));
+        let parsed = boot_cartridge(config, &key, bytes, source.game_path());
         Some(parsed.map_err(|error| {
             refuse(Box::new(Problem::new(
                 t!("jaguar-cartridge-invalid"),
-                error.to_string(),
+                error,
             )))
         })?)
     };
-    let name = session_name(Board::Cart, executable.is_some(), config).map_err(|error| {
+    let mut name = session_name(Board::Cart, executable.is_some(), config).map_err(|error| {
         refuse(Box::new(Problem::new(
             error.to_string(),
             "a development upload cannot run in Hardcore mode",
         )))
     })?;
+    let board = cartridge
+        .as_ref()
+        .map_or(CartridgeBoard::Standard, Cartridge::board);
+    if board == CartridgeBoard::GameDrive {
+        if hardcore(config) {
+            return Err(refuse(Box::new(Problem::new(
+                t!("jaguar-board-hardcore"),
+                "a development cartridge cannot run in Hardcore mode",
+            ))));
+        }
+        name.push_str(" · GameDrive");
+    }
     let machine = machine(
         config,
         &folders.path(DataFolder::Bios, config),
@@ -990,7 +1044,6 @@ pub(super) fn stage_cartridge(
             source,
             key,
             files,
-            board: Board::Cart,
             name,
             machine,
             cartridge,
@@ -1038,7 +1091,6 @@ pub(super) fn stage_disc(
             source: source.clone(),
             key,
             files,
-            board: Board::Cd,
             name: label(Board::Cd),
             machine,
             cartridge,
@@ -1253,6 +1305,7 @@ impl Args {
             mdplus_off: None,
             mdplus: None,
             patch_title: None,
+            content: Vec::new(),
             source,
             key,
             files,
@@ -1337,14 +1390,18 @@ fn read(path: Option<&PathBuf>, role: &str) -> io::Result<Option<Vec<u8>>> {
     .transpose()
 }
 
+fn hardcore(config: &Config) -> bool {
+    let achievements = &config.retroachievements;
+    achievements.enabled && achievements.hardcore
+}
+
 /// The console label, refusing an upload while Hardcore mode is on.
 fn session_name(board: Board, sideload: bool, config: &Config) -> io::Result<String> {
     let name = label(board);
     if !sideload {
         return Ok(name);
     }
-    let achievements = &config.retroachievements;
-    if achievements.enabled && achievements.hardcore {
+    if hardcore(config) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             t!("jaguar-sideload-integrity"),
@@ -1542,7 +1599,11 @@ mod tests {
     fn details_tell_a_cartridge_from_an_executable() {
         let status = |name: &str, bytes: &[u8]| {
             let source = Source::file(PathBuf::from(name));
-            (cartridge_status(bytes, &source), eeprom_len(bytes, &source))
+            let config = Config::default();
+            (
+                cartridge_status(&config, "game", bytes, &source),
+                eeprom_len(&config, "game", bytes, &source),
+            )
         };
         let mut abs = vec![0; 0x24 + 0x40];
         abs[..2].copy_from_slice(&[0x60, 0x1b]);
@@ -1566,6 +1627,31 @@ mod tests {
             )
         );
         assert_eq!(status("demo.j64", &vec![0; 0x10_0000]).1, Some(128));
+    }
+
+    #[test]
+    fn only_a_game_set_to_the_gamedrive_takes_a_banked_image() {
+        let mut config = Config::default();
+        config
+            .game_options
+            .entry("banked".into())
+            .or_default()
+            .insert(CARTRIDGE_BOARD_KEY.into(), "gamedrive".into());
+        let image = vec![0; 0x80_0000];
+        let path = Path::new("demo.j64");
+        let cartridge = boot_cartridge(&config, "banked", &image, path).unwrap();
+        assert_eq!(cartridge.board(), CartridgeBoard::GameDrive);
+        assert!(boot_cartridge(&config, "other", &image, path).is_err());
+        assert!(options(false).1.iter().any(|row| {
+            row.key == CARTRIDGE_BOARD_KEY
+                && row.enhancement == Some(EnhancementClass::MachineAltering)
+        }));
+        assert!(
+            !options(true)
+                .1
+                .iter()
+                .any(|row| row.key == CARTRIDGE_BOARD_KEY)
+        );
     }
 
     #[test]

@@ -1263,7 +1263,7 @@ impl ScContact {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct ScIo {
     mode: u8,
     latches: [u8; 3],
@@ -1274,6 +1274,14 @@ pub struct ScIo {
 pod_struct!(ScIo {
     1 => mode: u8, 2 => latches: [u8; 3], 3 => contacts: [u16; 7], 4 => bus_read_fired: bool,
 });
+
+// The cold image, so that no path can build the all-zero one: mode 0 is not a
+// word the 8255A can hold, and `valid` refuses it.
+impl Default for ScIo {
+    fn default() -> Self {
+        Self::COLD
+    }
+}
 
 impl ScIo {
     pub const COLD: Self = Self {

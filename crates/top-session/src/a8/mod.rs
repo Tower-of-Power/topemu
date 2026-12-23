@@ -14,23 +14,28 @@ use top_core::{
     cartridge::a8::Resolution,
 };
 use top_host_api::{
-    AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs,
-    FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
-    MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice,
-    PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext,
-    StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut, a8,
+    AvInfo, ControlError, CoreInfo, CoreSession, DebugStop, EventError, ExecutionPhase,
+    FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
+    MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch,
+    PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
+    StateContext, StateError, StateSink, StateSource, StateToken, StopDetail, StopReason, Time,
+    VideoOut, a8,
 };
 use top_state::file::{DEFAULT_SEED, FillProfile};
 
 use crate::{
     Capture, FrameDigests, NativeSession, SessionSystem, Surface,
+    a5200::rules::{Goal, PendingStep},
     system::{SAMPLE_RATE, stopped},
 };
 
 mod cheats;
 mod claims;
+mod debug;
 mod input;
+mod memory;
 mod movie;
+mod mutation;
 mod observe;
 mod palette;
 mod present;
@@ -110,7 +115,7 @@ pub struct A8Identity {
 }
 
 const CAPS: SessionCaps = SessionCaps {
-    probe: false,
+    probe: true,
     layers: false,
     timestamped_input: true,
     managed_states: false,
@@ -171,11 +176,13 @@ pub struct A8Staging {
     recovery: Slot<Machine>,
     equality: Slot<Machine>,
     inspect: Option<top_core::Inspect<observe::A8Observer>>,
+    debug_serial: u64,
+    memory: mutation::Memory,
     partial: Option<(FieldTarget, av::FieldPrefix)>,
     picture: Picture,
     ahead: Option<Prediction>,
     identity: A8Identity,
-    ports: [PortDevice; 3],
+    ports: [PortDevice; 4],
     generation: u64,
     recording: Option<A8Movie>,
     playback: Option<movie::Playback>,
@@ -229,15 +236,21 @@ impl SessionSystem for System<A8> {
             recovery: self.slot(),
             equality: self.slot(),
             inspect: None,
+            debug_serial: 0,
+            memory: mutation::Memory::default(),
             partial: None,
             picture: Picture::default(),
             ahead: None,
             identity,
-            ports: [(0, "Disconnected"), (1, "Joystick"), (2, "Paddle Pair")].map(|(id, label)| {
-                PortDevice {
-                    id,
-                    label: label.into(),
-                }
+            ports: [
+                (0, "Disconnected"),
+                (1, "Joystick"),
+                (2, "Paddle Pair"),
+                (3, "XG-1"),
+            ]
+            .map(|(id, label)| PortDevice {
+                id,
+                label: label.into(),
             }),
             generation: 0,
             recording: None,
@@ -410,7 +423,7 @@ impl A8Session {
     pub fn set_run_ahead(&mut self, depth: Option<NonZeroU8>) -> Result<(), A8Refusal> {
         if depth.is_some() {
             self.check_operation(A8Operation::Predict)?;
-            if self.staging.inspect.is_some() {
+            if self.staging.inspect.is_some() || !self.staging.memory.freezes.is_empty() {
                 return Err(A8Refusal {
                     claim: self.active_integrity_claim(),
                     reason: A8RefusalReason::DebugAttachment,
@@ -434,11 +447,14 @@ impl A8Session {
     }
 
     fn play_to(&mut self, field: FieldTarget, target: Time) -> Result<(), StopReason> {
-        let staged = &mut *self.staging;
-        let previous = staged.partial.map(|(_, prefix)| prefix);
+        let previous = self.staging.partial.map(|(_, prefix)| prefix);
         if previous.is_none() {
             cheats::apply_ram(&mut self.system, &self.cheats)
                 .map_err(|_| stopped(self.system.cut(), field.target))?;
+            self.apply_freezes();
+        }
+        let staged = &mut *self.staging;
+        if previous.is_none() {
             self.capture.view = None;
             self.field_info = None;
             self.digests = None;
@@ -458,15 +474,72 @@ impl A8Session {
         if let Some(prefix) = previous {
             writer.resume(prefix);
         }
+        // A step to a known tick shortens the run instead of observing it.
+        let timed = staged
+            .inspect
+            .as_ref()
+            .and_then(|inspect| inspect.obs.step)
+            .and_then(|step| match step.goal {
+                Goal::Timing(at) if at.edge <= target.edge => Some((step, at)),
+                _ => None,
+            });
         let result = observe::play(
             &mut self.system,
             staged,
-            target,
+            timed.map_or(target, |(_, at)| at),
             &mut writer,
             &mut self.capture.pcm,
         );
         staged.partial = Some((field, writer.prefix()));
-        result
+        let mut reason = result.err();
+        if let Some((step, at)) = timed
+            && self.cut() == at
+        {
+            let stop = reason.get_or_insert_with(|| stopped(at, field.target));
+            stop.stops
+                .push(step_stop(&step, at, StopDetail::Step(step.unit)));
+            stop.step_pending = false;
+            if let Some(inspect) = &mut self.staging.inspect {
+                inspect.obs.step = None;
+            }
+        }
+        self.detach_idle_observer();
+        reason.map_or(Ok(()), |mut reason| {
+            for stop in &mut reason.stops {
+                stop.location = match stop.detail {
+                    StopDetail::Instruction { pc } => {
+                        u16::try_from(pc).ok().map(|pc| self.debug_location(pc))
+                    }
+                    StopDetail::Step(_) => Some(self.current_location()),
+                    _ => None,
+                };
+            }
+            Err(reason)
+        })
+    }
+
+    /// A step that finds no goal ends after a bounded number of fields.
+    fn expire_step(&mut self, field: FieldTarget, stop: &mut Option<StopReason>) {
+        let Some(inspect) = &mut self.staging.inspect else {
+            return;
+        };
+        let Some(step) = &mut inspect.obs.step else {
+            return;
+        };
+        step.fields = step.fields.saturating_add(1);
+        if step.fields < crate::debug::STEP_FIELDS {
+            return;
+        }
+        let detail = StopDetail::StepLimit {
+            unit: step.unit,
+            fields: step.fields,
+        };
+        let expired = step_stop(step, field.target, detail);
+        inspect.obs.step = None;
+        let reason = stop.get_or_insert_with(|| stopped(field.target, field.target));
+        reason.step_pending = false;
+        reason.stops.push(expired);
+        self.detach_idle_observer();
     }
 
     fn finish_field(&mut self, field: FieldTarget, video: bool) {
@@ -546,10 +619,11 @@ impl A8Session {
         out: &mut FrameOutputs<'_, 'frame>,
     ) -> RunOutcome {
         out.video = VideoOut::None;
-        let (field, stop) = match self.run_to_cut(limit, ctl.phase) {
+        let (field, mut stop) = match self.run_to_cut(limit, ctl.phase) {
             Ok(completed) => completed,
             Err(reason) => return RunOutcome::Stopped(reason),
         };
+        self.expire_step(field, &mut stop);
         self.finish_field(field, ctl.video);
         if ctl.phase == ExecutionPhase::Retained {
             self.remember_rewind();
@@ -680,7 +754,7 @@ impl CoreSession for A8Session {
         Some(&[])
     }
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        self.admit_debug().is_ok().then_some(self)
     }
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         None
@@ -770,6 +844,7 @@ impl PortSet for A8Session {
             0 => a8::Controller::Empty,
             1 => a8::Controller::Joystick,
             2 => a8::Controller::Paddles,
+            3 => a8::Controller::LightGun,
             _ => return Err(ControlError::Invalid),
         };
         self.push_event(HostEvent {
@@ -780,6 +855,19 @@ impl PortSet for A8Session {
             EventError::Refused => ControlError::Refused,
             _ => ControlError::Invalid,
         })
+    }
+}
+
+fn step_stop(step: &PendingStep, at: Time, detail: StopDetail) -> DebugStop {
+    DebugStop {
+        source: debug::SALLY,
+        at,
+        occurrence: 0,
+        rule_id: step.id,
+        pending: false,
+        detail,
+        location: None,
+        activity: None,
     }
 }
 

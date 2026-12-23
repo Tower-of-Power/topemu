@@ -910,7 +910,7 @@ impl CoreSession for PcfxSession {
     }
 
     fn take_guest_diagnostics(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
-        self.debugger_take_fault().into_iter().collect()
+        core::iter::from_fn(|| self.debugger_take_fault()).collect()
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {

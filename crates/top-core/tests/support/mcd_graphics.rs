@@ -39,10 +39,12 @@ fn req(offset: u32, kind: CycleKind, data: u16) -> CycleReq {
 }
 
 fn start(board: &mut CdMachine, registers: [u16; 8], edge: u64) {
-    board.c.gate.word.command(Port::Main, 2);
+    board.expansion.island.c.gate.word.command(Port::Main, 2);
     for (i, value) in registers.into_iter().enumerate() {
         let offset = 0x58 + 2 * u32::try_from(i).unwrap();
         board
+            .expansion
+            .island
             .c
             .gate
             .graphics
@@ -81,15 +83,19 @@ fn stamp_transforms_use_asymmetric_column_major_art() {
     for transform in 0..8u16 {
         let mut m = power(loop_rom(), 1, false, NO_REFRESH);
         let board = &mut m.machine.sys;
-        words(&mut board.c.word, 0x2000, &[transform << 13 | 1]);
-        words(&mut board.c.word, 0x3000, &[16, 40, 0, 0]);
-        words(&mut board.c.word, 0x1000, &[0xabcd]);
+        words(
+            &mut board.expansion.island.c.word,
+            0x2000,
+            &[transform << 13 | 1],
+        );
+        words(&mut board.expansion.island.c.word, 0x3000, &[16, 40, 0, 0]);
+        words(&mut board.expansion.island.c.word, 0x1000, &[0xabcd]);
         for (byte, value) in samples {
-            assert!(board.c.word.set(0x80 + byte, value));
+            assert!(board.expansion.island.c.word.set(0x80 + byte, value));
         }
         start(board, [0, 0x800, 0, 0x400, 2, 1, 1, 0xc00], 16);
         run(&mut m, &mut Play, 137);
-        let c = &m.machine.sys.c;
+        let c = &m.machine.sys.expansion.island.c;
         assert_eq!(
             &c.word.bytes()[0x1000..0x1002],
             &[0xab, (u8::try_from(transform).unwrap() + 1) << 4 | 0xd]
@@ -109,16 +115,16 @@ fn stamp_masks_address_all_four_map_geometries() {
     ] {
         let mut m = power(loop_rom(), 1, false, NO_REFRESH);
         let b = &mut m.machine.sys;
-        words(&mut b.c.word, table_entry, &[4]);
+        words(&mut b.expansion.island.c.word, table_entry, &[4]);
         words(
-            &mut b.c.word,
+            &mut b.expansion.island.c.word,
             0x3000,
             &[(side + 2) * 8, (side + 5) * 8, 0, 0],
         );
-        assert!(b.c.word.set(0x215, 0x90));
+        assert!(b.expansion.island.c.word.set(0x215, 0x90));
         start(b, [size, map_reg, 0, 0x400, 0, 1, 1, 0xc00], 16);
         run(&mut m, &mut Play, 137);
-        assert_eq!(m.machine.sys.c.word.bytes()[0x1000], 0x90);
+        assert_eq!(m.machine.sys.expansion.island.c.word.bytes()[0x1000], 0x90);
     }
 }
 
@@ -135,32 +141,43 @@ fn stamp_fractional_reverse_step_repeat_clip_and_priority() {
     ] {
         let mut m = power(loop_rom(), 1, false, NO_REFRESH);
         let b = &mut m.machine.sys;
-        words(&mut b.c.word, 0x2000, &[1]);
-        words(&mut b.c.word, 0x201e, &[1]);
-        words(&mut b.c.word, 0x80, &[0x1200]);
-        words(&mut b.c.word, 0xc2, &[0x0560]);
-        words(&mut b.c.word, 0x3000, &[12, 0, 0xf400, 0]);
-        words(&mut b.c.word, 0x1000, &[0xa0b0, 0xcfed]);
+        words(&mut b.expansion.island.c.word, 0x2000, &[1]);
+        words(&mut b.expansion.island.c.word, 0x201e, &[1]);
+        words(&mut b.expansion.island.c.word, 0x80, &[0x1200]);
+        words(&mut b.expansion.island.c.word, 0xc2, &[0x0560]);
+        words(&mut b.expansion.island.c.word, 0x3000, &[12, 0, 0xf400, 0]);
+        words(&mut b.expansion.island.c.word, 0x1000, &[0xa0b0, 0xcfed]);
         start(b, [repeat, 0x800, 0, 0x400, 1, 4, 1, 0xc00], 16);
-        b.c.gate.word.command(Port::Sub, priority << 3);
+        b.expansion
+            .island
+            .c
+            .gate
+            .word
+            .command(Port::Sub, priority << 3);
         run(&mut m, &mut Play, 203);
-        assert_eq!(&m.machine.sys.c.word.bytes()[0x1000..0x1004], &expected);
+        assert_eq!(
+            &m.machine.sys.expansion.island.c.word.bytes()[0x1000..0x1004],
+            &expected
+        );
     }
 }
 
 fn alias_board(id: u64, strict: bool) -> System<MdCd> {
     let mut m = power(loop_rom(), id, strict, NO_REFRESH);
     let b = &mut m.machine.sys;
-    words(&mut b.c.word, 0x2000, &[1]);
-    words(&mut b.c.word, 0x80, &[0x2345, 0x6789]);
+    words(&mut b.expansion.island.c.word, 0x2000, &[1]);
+    words(&mut b.expansion.island.c.word, 0x80, &[0x2345, 0x6789]);
     // With DOT=3 and H=5, the first packed write changes art dot 3
     // from 5 to 2. Subsequent samples of 3 then see the new nibble.
-    words(&mut b.c.word, 0x3000, &[0, 0, 3 * 2048, 0]);
+    words(&mut b.expansion.island.c.word, 0x3000, &[0, 0, 3 * 2048, 0]);
     // Dot 6 lies in the same stamp, dot 9 in the next 8x8 cell,
     // dot 12 is one byte farther along in that cell.
-    words(&mut b.c.word, 0xc0, &[0x0a00, 0xb000]);
+    words(&mut b.expansion.island.c.word, 0xc0, &[0x0a00, 0xb000]);
     start(b, [0, 0x800, 0, 0x20, 3, 5, 1, 0xc00], 16);
-    b.c.gate
+    b.expansion
+        .island
+        .c
+        .gate
         .register(Port::Sub, 0x32, &req(0x32, CycleKind::Write, 2), 0)
         .unwrap();
     m
@@ -222,7 +239,7 @@ fn stamp_partial_word_alias_is_visible_at_each_cut_and_after_reload() {
             RunOutcome::Reached(cd(cut))
         );
         assert_eq!(digest(&mut play), digest(&mut exact), "cut {cut}");
-        let board = &play.machine.sys.c;
+        let board = &play.machine.sys.expansion.island.c;
         let old = if cut < 100 { 0x2345u16 } else { 0x2342u16 };
         let next = if cut < 208 { 0x6789u16 } else { 0x28ab_u16 };
         assert_eq!(
@@ -252,8 +269,8 @@ fn stamp_partial_word_alias_is_visible_at_each_cut_and_after_reload() {
         stamp_writes(&reference.obs),
         [(100, 0x80080, 0x2342), (208, 0x80082, 0x28ab)]
     );
-    assert_eq!(play.machine.sys.c.gate.iack(1), 25);
-    assert_eq!(play.machine.sys.c.gate.level(), 0);
+    assert_eq!(play.machine.sys.expansion.island.c.gate.iack(1), 25);
+    assert_eq!(play.machine.sys.expansion.island.c.gate.level(), 0);
 }
 
 #[test]
@@ -268,7 +285,7 @@ fn stamp_strict_stops_on_a_pending_aliased_fetch() {
         }
     );
     assert_eq!(
-        &m.machine.sys.c.word.bytes()[0x80..0x84],
+        &m.machine.sys.expansion.island.c.word.bytes()[0x80..0x84],
         &[0x23, 0x42, 0x67, 0x89]
     );
 }
@@ -282,9 +299,9 @@ fn stamp_strict_stops_on_a_v_poll_during_a_job() {
     let read = |g: &mut graphics::Graphics, offset| {
         g.register(offset, &req(offset, CycleKind::Read, 0), 16, true, true)
     };
-    assert_eq!(read(&mut b.c.gate.graphics, 0x64), Ok(0));
+    assert_eq!(read(&mut b.expansion.island.c.gate.graphics, 0x64), Ok(0));
     start(b, [0, 0x800, 0, 0x400, 0, 1, 1, 0xc00], 16);
-    let g = &mut b.c.gate.graphics;
+    let g = &mut b.expansion.island.c.gate.graphics;
     assert_eq!(read(g, 0x64), Err(Unknown::GraphicsLatches));
     assert_eq!(read(g, 0x58), Ok(0x8000));
     assert_eq!(
@@ -323,7 +340,7 @@ fn stamp_start_waits_for_main_to_finish_the_vector_and_grant_2m() {
     }
     let build = |id, strict| {
         let mut m = power(rom.clone(), id, strict, NO_REFRESH);
-        let c = &mut m.machine.sys.c;
+        let c = &mut m.machine.sys.expansion.island.c;
         c.gate.released = true;
         c.gate.requested = false;
         words(&mut c.ram, 0, &[7, 0xfff0, 0, 0x0100]);
@@ -373,7 +390,7 @@ fn stamp_start_waits_for_main_to_finish_the_vector_and_grant_2m() {
             let waiting = cut == 1400;
             let expected: &[bool] = if waiting { &[] } else { &[true, false] };
             assert_eq!(stamp_events(m), expected);
-            let c = &mut m.machine.sys.c;
+            let c = &mut m.machine.sys.expansion.island.c;
             assert_eq!(status(c, 0x20), 0x8000);
             assert_eq!(status(c, 0x22), u16::from(!waiting));
             assert_eq!(c.gate.graphics.active(), waiting);
@@ -399,7 +416,14 @@ fn stamp_start_waits_for_main_to_finish_the_vector_and_grant_2m() {
     for strict in [true, false] {
         let mut m = build(3, strict);
         if !strict {
-            m.machine.sys.c.gate.word.command(Port::Sub, 4); // 1M
+            m.machine
+                .sys
+                .expansion
+                .island
+                .c
+                .gate
+                .word
+                .command(Port::Sub, 4); // 1M
         }
         let result = m.run_until(&mut Play, cd(1400), &mut m.slot());
         assert!(
@@ -407,7 +431,7 @@ fn stamp_start_waits_for_main_to_finish_the_vector_and_grant_2m() {
             if evidence == Unknown::WordRam.evidence()),
             "{result:?}"
         );
-        assert!(!m.machine.sys.c.gate.graphics.active());
+        assert!(!m.machine.sys.expansion.island.c.gate.graphics.active());
     }
 }
 
@@ -418,7 +442,7 @@ fn stamp_release_moves_only_a_waiting_beat_to_the_release_edge() {
     let mut m = power(loop_rom(), 1, false, NO_REFRESH);
     let b = &mut m.machine.sys;
     start(b, [0, 0x800, 0, 0x400, 0, 1, 1, 0xc00], 16);
-    let g = &mut b.c.gate.graphics;
+    let g = &mut b.expansion.island.c.gate.graphics;
     assert_eq!(g.deadline(false, NO_REFRESH), None);
     g.release(2047);
     assert_eq!(g.deadline(true, NO_REFRESH), Some(2047));
@@ -464,7 +488,7 @@ fn handoff_board_with(id: u64, nops: usize, board: Board, hold: bool) -> System<
         WordRamProfile::default(),
     )
     .unwrap();
-    let c = &mut m.machine.sys.c;
+    let c = &mut m.machine.sys.expansion.island.c;
     words(&mut c.ram, 0, &[7, 0xfff0, 0, 0x0100]);
     words(&mut c.ram, 25 * 4, &[0, 0x0200]);
     let mut code = alloc::vec![
@@ -499,7 +523,7 @@ fn assert_play_handoff_results(play: &mut System<MdCd>) {
     for i in 0..11usize {
         let addr = 0x1000 + (i / 2) * 32 + (i % 2) * 2;
         assert_eq!(
-            &play.machine.sys.c.word.bytes()[addr..addr + 2],
+            &play.machine.sys.expansion.island.c.word.bytes()[addr..addr + 2],
             &0x9999u16.to_be_bytes(),
             "Play stamp write {i} at {addr:#x}"
         );
@@ -513,6 +537,8 @@ fn assert_play_handoff_results(play: &mut System<MdCd>) {
         assert_eq!(
             play.machine
                 .sys
+                .expansion
+                .island
                 .c
                 .gate
                 .register(Port::Sub, offset, &req(offset, CycleKind::Read, 0), 3599)
@@ -521,8 +547,8 @@ fn assert_play_handoff_results(play: &mut System<MdCd>) {
             "{label}"
         );
     }
-    assert!(!play.machine.sys.c.gate.graphics.active());
-    assert_eq!(play.machine.sys.c.gate.level(), 0);
+    assert!(!play.machine.sys.expansion.island.c.gate.graphics.active());
+    assert_eq!(play.machine.sys.expansion.island.c.gate.level(), 0);
 }
 
 #[test]
@@ -636,15 +662,15 @@ fn stamp_refresh_delays_a_new_start_and_old_irq_clears_on_mask() {
     let setup = |id, strict, profile| {
         let mut m = power(loop_rom(), id, strict, profile);
         let b = &mut m.machine.sys;
-        words(&mut b.c.word, 0x2000, &[1]);
-        words(&mut b.c.word, 0x80, &[0x7000]);
+        words(&mut b.expansion.island.c.word, 0x2000, &[1]);
+        words(&mut b.expansion.island.c.word, 0x80, &[0x7000]);
         start(b, [0, 0x800, 0, 0x400, 0, 1, 1, 0xc00], 768);
         m
     };
     let mut m = setup(1, false, WordRamProfile::default());
     let mut reference = Inspect::trace(Trace::default(), TableKind::Exact);
     reference.steps = NonZeroU32::MIN;
-    let c = &mut m.machine.sys.c;
+    let c = &mut m.machine.sys.expansion.island.c;
     let mask = req(0x32, CycleKind::Write, 2);
     c.gate.register(Port::Sub, 0x32, &mask, 0).unwrap();
     c.gate.stamp_done();
@@ -664,11 +690,13 @@ fn stamp_refresh_delays_a_new_start_and_old_irq_clears_on_mask() {
     assert_eq!(stamp_writes(&reference.obs), [(864, 0x81000, 0x7000)]);
     m.machine
         .sys
+        .expansion
+        .island
         .c
         .gate
         .register(Port::Sub, 0x32, &mask, 879)
         .unwrap();
-    assert_eq!(m.machine.sys.c.gate.level(), 0);
+    assert_eq!(m.machine.sys.expansion.island.c.gate.level(), 0);
 
     let mut strict = setup(2, true, WordRamProfile::default());
     assert_eq!(
@@ -686,7 +714,7 @@ fn stamp_refresh_delays_a_new_start_and_old_irq_clears_on_mask() {
             evidence: Unknown::GraphicsLatches.evidence(),
         }
     );
-    let c = &strict_finish.machine.sys.c;
+    let c = &strict_finish.machine.sys.expansion.island.c;
     assert!(c.gate.graphics.active());
     assert_eq!(&c.word.bytes()[0x1000..0x1002], &[0, 0]);
 }
@@ -698,13 +726,17 @@ fn stamp_offsets_spill_and_wrap_at_the_end_of_word_ram() {
     // On line one, y=8 spills into the next cell's row zero.
     let mut m = power(loop_rom(), 1, false, NO_REFRESH);
     let b = &mut m.machine.sys;
-    words(&mut b.c.word, 0x2000, &[1]);
-    words(&mut b.c.word, 0x80, &[0x1234, 0x5678]);
-    words(&mut b.c.word, 0x3000, &[0, 0, 0x0800, 0, 16, 0, 0x0800, 0]);
-    words(&mut b.c.word, 0x3fffe, &[0xaaa0]);
-    words(&mut b.c.word, 0x1c, &[0x0bbb]);
-    words(&mut b.c.word, 2, &[0xccc0]);
-    words(&mut b.c.word, 0x20, &[0x0ddd]);
+    words(&mut b.expansion.island.c.word, 0x2000, &[1]);
+    words(&mut b.expansion.island.c.word, 0x80, &[0x1234, 0x5678]);
+    words(
+        &mut b.expansion.island.c.word,
+        0x3000,
+        &[0, 0, 0x0800, 0, 16, 0, 0x0800, 0],
+    );
+    words(&mut b.expansion.island.c.word, 0x3fffe, &[0xaaa0]);
+    words(&mut b.expansion.island.c.word, 0x1c, &[0x0bbb]);
+    words(&mut b.expansion.island.c.word, 2, &[0xccc0]);
+    words(&mut b.expansion.island.c.word, 0x20, &[0x0ddd]);
     start(b, [0, 0x800, 0, 0xfff8, 63, 2, 2, 0xc00], 16);
     let mut reference = Inspect::trace(Trace::default(), TableKind::Exact);
     reference.steps = NonZeroU32::MIN;
@@ -836,10 +868,13 @@ fn stamp_occupancy_delays_a_staged_cdc_word() {
     let build = |id| {
         let mut s = power(loop_rom(), id, false, NO_REFRESH);
         let b = &mut s.machine.sys;
-        words(&mut b.c.buffer, 0, &[0x1234]);
-        words(&mut b.c.word, 0x4000, &[0xbeef]);
-        program_cdc(&mut b.c, 0, 7, 1, &[0x42, 1, 0, 0, 0, 1]);
-        b.c.cdc
+        words(&mut b.expansion.island.c.buffer, 0, &[0x1234]);
+        words(&mut b.expansion.island.c.word, 0x4000, &[0xbeef]);
+        program_cdc(&mut b.expansion.island.c, 0, 7, 1, &[0x42, 1, 0, 0, 0, 1]);
+        b.expansion
+            .island
+            .c
+            .cdc
             .register(Port::Sub, 10, &bus_write(0, 0x800), 0, false)
             .unwrap();
         start(b, [0, 0x800, 0, 0x400, 0, 1, 1, 0xc00], 16);
@@ -860,7 +895,7 @@ fn stamp_occupancy_delays_a_staged_cdc_word() {
             RunOutcome::Reached(cut)
         );
         assert_eq!(digest(&mut play), digest(&mut exact));
-        let c = &play.machine.sys.c;
+        let c = &play.machine.sys.expansion.island.c;
         assert_eq!(
             &c.word.bytes()[0x4000..0x4002],
             &if edge <= 101 { 0xbeef_u16 } else { 0x1234 }.to_be_bytes()
@@ -882,8 +917,8 @@ fn combined_word_ram_attribution_joins_main_sub_cdc_and_stamp() {
     ]);
     let mut system = power(rom, 1, false, NO_REFRESH);
     let b = &mut system.machine.sys;
-    words(&mut b.c.buffer, 0, &[0x1234]);
-    words(&mut b.c.word, 0x1000, &[0xbeef]);
+    words(&mut b.expansion.island.c.buffer, 0, &[0x1234]);
+    words(&mut b.expansion.island.c.word, 0x1000, &[0xbeef]);
     let timebase = b.config.timebase();
     let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
     let first = cd(500);
@@ -891,17 +926,30 @@ fn combined_word_ram_attribution_joins_main_sub_cdc_and_stamp() {
     let mut exec = Execution::new(&mut trace, first_md, MdCd::table(TableKind::Exact));
     exec.install_cd(timebase, true);
     assert_eq!(b.advance(&mut exec, 0, first), Ok(()));
-    assert_eq!(b.c.word.bytes()[0x1001], 0x56);
+    assert_eq!(b.expansion.island.c.word.bytes()[0x1001], 0x56);
 
-    program_cdc(&mut b.c, first.edge, 7, 1, &[0x42, 1, 0, 0, 0, 1]);
-    b.c.cdc
+    program_cdc(
+        &mut b.expansion.island.c,
+        first.edge,
+        7,
+        1,
+        &[0x42, 1, 0, 0, 0, 1],
+    );
+    b.expansion
+        .island
+        .c
+        .cdc
         .register(Port::Sub, 10, &bus_write(0, 0x200), first.edge, false)
         .unwrap();
     start(b, [0, 0x800, 0, 0x400, 0, 1, 1, 0xc00], first.edge + 16);
-    b.c.gate.released = true;
-    b.c.gate.requested = false;
-    words(&mut b.c.ram, 0, &[7, 0xfff0, 0, 0x100]);
-    words(&mut b.c.ram, 0x100, &[0x13fc, 0x78, 0x0008, 0x1001, 0x60fe]);
+    b.expansion.island.c.gate.released = true;
+    b.expansion.island.c.gate.requested = false;
+    words(&mut b.expansion.island.c.ram, 0, &[7, 0xfff0, 0, 0x100]);
+    words(
+        &mut b.expansion.island.c.ram,
+        0x100,
+        &[0x13fc, 0x78, 0x0008, 0x1001, 0x60fe],
+    );
 
     let target = cd(2000);
     let mut exec = Execution::new(
@@ -941,7 +989,10 @@ fn combined_word_ram_attribution_joins_main_sub_cdc_and_stamp() {
             .windows(2)
             .all(|pair| timebase.cmp(pair[0].2, pair[1].2).is_lt())
     );
-    assert_eq!(&b.c.word.bytes()[0x1000..0x1002], &[0x12, 0x78]);
+    assert_eq!(
+        &b.expansion.island.c.word.bytes()[0x1000..0x1002],
+        &[0x12, 0x78]
+    );
 }
 
 #[test]
@@ -950,7 +1001,7 @@ fn play_mid_run_stamp_start_delivers_irq1() {
     // (exercising SubPlayBus Word RAM stamp completion delivery), and waits for IRQ1.
     let mut m = power(loop_rom(), 1, false, NO_REFRESH);
     {
-        let c = &mut m.machine.sys.c;
+        let c = &mut m.machine.sys.expansion.island.c;
         c.gate.word.command(Port::Main, 2); // 2M Sub-owned
         c.gate.released = true;
         c.gate.requested = false;
@@ -986,13 +1037,15 @@ fn play_mid_run_stamp_start_delivers_irq1() {
         RunOutcome::Reached(one_line)
     );
     assert_eq!(
-        &m.machine.sys.c.word.bytes()[0x1000..0x1002],
+        &m.machine.sys.expansion.island.c.word.bytes()[0x1000..0x1002],
         &0x7000u16.to_be_bytes()
     );
-    assert!(!m.machine.sys.c.gate.graphics.active());
+    assert!(!m.machine.sys.expansion.island.c.gate.graphics.active());
     assert_eq!(
         m.machine
             .sys
+            .expansion
+            .island
             .c
             .gate
             .register(Port::Sub, 0x26, &req(0x26, CycleKind::Read, 0), 3000)
@@ -1010,16 +1063,16 @@ fn play_sub_f8002_write_releases_stalled_stamp() {
     let build_f8002 = |id| {
         let mut s = power(loop_rom(), id, false, NO_REFRESH);
         let b = &mut s.machine.sys;
-        words(&mut b.c.word, 0x2000, &[1]);
-        words(&mut b.c.word, 0x80, &[0x5000]);
+        words(&mut b.expansion.island.c.word, 0x2000, &[1]);
+        words(&mut b.expansion.island.c.word, 0x80, &[0x5000]);
         start(b, [0, 0x800, 0, 0x400, 0, 1, 1, 0xc00], 16);
-        b.c.gate.word.command(Port::Sub, 4); // switch to 1M so stamp stalls at edge 16
-        assert!(!b.c.gate.word.main_blocked());
-        b.c.gate.released = true;
-        b.c.gate.requested = false;
-        words(&mut b.c.ram, 0, &[7, 0xfff0, 0, 0x0100]);
+        b.expansion.island.c.gate.word.command(Port::Sub, 4); // switch to 1M so stamp stalls at edge 16
+        assert!(!b.expansion.island.c.gate.word.main_blocked());
+        b.expansion.island.c.gate.released = true;
+        b.expansion.island.c.gate.requested = false;
+        words(&mut b.expansion.island.c.ram, 0, &[7, 0xfff0, 0, 0x0100]);
         words(
-            &mut b.c.ram,
+            &mut b.expansion.island.c.ram,
             0x100,
             &[
                 0x4e71, 0x4e71, 0x13fc, 0x0000, 0x00ff, 0x8003, 0x4e72, 0x2700,
@@ -1042,19 +1095,22 @@ fn play_sub_f8002_write_releases_stalled_stamp() {
         RunOutcome::Reached(mid)
     );
     assert_eq!(
-        play.machine
-            .sys
-            .c
-            .gate
-            .graphics
-            .deadline(play.machine.sys.c.gate.word.main_blocked(), NO_REFRESH),
-        exact
-            .machine
-            .sys
-            .c
-            .gate
-            .graphics
-            .deadline(exact.machine.sys.c.gate.word.main_blocked(), NO_REFRESH),
+        play.machine.sys.expansion.island.c.gate.graphics.deadline(
+            play.machine.sys.expansion.island.c.gate.word.main_blocked(),
+            NO_REFRESH
+        ),
+        exact.machine.sys.expansion.island.c.gate.graphics.deadline(
+            exact
+                .machine
+                .sys
+                .expansion
+                .island
+                .c
+                .gate
+                .word
+                .main_blocked(),
+            NO_REFRESH
+        ),
         "Sub $F8002 release moves waiting stamp beat to release edge"
     );
     assert_eq!(
@@ -1065,13 +1121,13 @@ fn play_sub_f8002_write_releases_stalled_stamp() {
         exact.run_until(&mut reference, one_line, &mut exact.slot()),
         RunOutcome::Reached(one_line)
     );
-    assert!(!play.machine.sys.c.gate.graphics.active());
+    assert!(!play.machine.sys.expansion.island.c.gate.graphics.active());
     assert_eq!(
-        &play.machine.sys.c.word.bytes()[0x1000..0x1002],
+        &play.machine.sys.expansion.island.c.word.bytes()[0x1000..0x1002],
         &0x5000u16.to_be_bytes()
     );
     assert_eq!(
-        &play.machine.sys.c.word.bytes()[0x1000..0x1002],
-        &exact.machine.sys.c.word.bytes()[0x1000..0x1002]
+        &play.machine.sys.expansion.island.c.word.bytes()[0x1000..0x1002],
+        &exact.machine.sys.expansion.island.c.word.bytes()[0x1000..0x1002]
     );
 }

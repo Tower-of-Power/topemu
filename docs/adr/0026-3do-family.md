@@ -4,6 +4,8 @@
 - Status: proposed
 - Date: 2026-12-20
 - Decider: project owner or delegated orchestrator, after review
+- Amended in place on 2026-12-23 — "Open firmware": the project ROM loads media
+  without a signature check, as part of the machine identity (#905).
 - Inputs: [A-3DO #451], [M-3DO plan] D1–D13, [board], [ARM60],
   [MADAM], [CLIO], [DSPP], [drive], [OperaFS], [PBUS] and [firmware].
 
@@ -30,7 +32,7 @@ by claim. The tie order below is a project rule for repeatable simulation.
 
 ### Family and device ownership
 
-Construct `System<Tdo>` with a static `Composition` in `top-core::tdo`. Run
+Construct `System<Tdo>` with a static `Composition` in `top-machine-tdo`. Run
 the selected native big-endian firmware from the reset vectors. The board owns
 reset overlays, physical storage, configuration and pin wiring. Chip crates
 depend only on `FOUNDATION` as defined in [architecture lint]. Each chip
@@ -44,7 +46,7 @@ scheduler. [ADR-0002], [ADR-0004].
 | `top-madam` | Memory cycle timing and page state, CCB fetch, CEL traversal, PIXC, matrix arithmetic, DMA including PBUS channel 8, arbitration, and SPORT/SAM transfer. Own the video and CLUT DMA stacks and MADAM's local H-counter. Supply committed RAM effects and timed data to the board. [MADAM] |
 | `top-clio` | VDLP, CLUTs and bypass, overlay, H/V interpolation, encoder-input digital scanout, counters and sync, timers, interrupt pending/enables and XBUS host transactions. Signal requests and `PCSC` to MADAM and coordinate audio control with DSPP via the board. [CLIO] |
 | `top-dspp` | Embedded DSP execution and pipeline, EI/EO FIFOs, `AUDLOCK` restart and DAC sample path. Publish FIFO requests and interrupt events through explicit interfaces. [DSPP] |
-| `top-core::tdo` | Board decode, ARM60 strapping and reset, bounded views of DRAM/VRAM, 32 KiB NVRAM and Kanji ROM2. Own the XBUS fabric, drive mechanism/device protocol, PBUS chain and wiring, input queue and the live configuration. Wire CLIO host transactions to the XBUS device and MADAM grants to the corresponding endpoints. [board], [drive], [PBUS] |
+| `top-machine-tdo` | Board decode, ARM60 strapping and reset, bounded views of DRAM/VRAM, 32 KiB NVRAM and Kanji ROM2. Own the XBUS fabric, drive mechanism/device protocol, PBUS chain and wiring, input queue and the live configuration. Wire CLIO host transactions to the XBUS device and MADAM grants to the corresponding endpoints. [board], [drive], [PBUS] |
 | `top-audio` | Deterministic integer DAC-to-48 kHz resampling with the stock input/output ratio `147/160`. The composition retains the converter's continuation. [DSPP], [ADR-0005] |
 | `top-content::firmware::tdo` | Model and role catalogue, accepted raw digests/lengths and normalization to guest byte order. Resolve before allocating the machine. [firmware] |
 | `top-content::disc::operafs` | Bounded Opera volume/root validation and filesystem evidence for the shared disc resolver and read-only tools. The guest mounts the disc and runs the boot software. [OperaFS] |
@@ -633,6 +635,36 @@ policy at entry and when loading state or media. Each opted-in machine-altering
 policy carries its own reason, including fast CEL with zero affected draws
 so far. Existing final-image presentation handling follows ADR-0005.
 
+### Open firmware
+
+*Amendment of 2026-12-23, for [#905].* The first wording asked the open firmware
+for a "handoff with authenticated media". It has no retail key and must not have
+one, so it cannot authenticate. The decision is:
+
+- **No signature check.** The project ROM validates the structure of the boot
+  components and loads them. It never reports a signature as valid to the user.
+  The authentication policy bound in the identity gets the value
+  "not authenticated".
+- **One internal answer differs.** The disc's own kernel asks the resident
+  service table whether its program files are signed, and refuses them otherwise.
+  The project ROM answers yes. This is part of the same policy value and is not
+  a claim about the disc. [3DO boot specification] §6.
+- **Its own label.** The project ROM has a firmware class of its own, bound to its
+  SHA-256 in the catalogue. `TdoFirmwareClass::OpenFirmware` keeps meaning a test
+  fixture or a user file, and never stands for the project ROM.
+- **Selection.** Explicit only, and never automatic. Neither stock nor open firmware is
+  a fallback for the other.
+- **Claims.** Hardcore, Ranked and Verify are refused, as in the table above.
+  States, movies and netplay do not cross to another firmware class.
+- **Scope.** FZ-1 USA first. Discs that carry a complete system start on that system.
+  Discs that need files, a font or a kernel from a console ROM are not covered,
+  and no size is estimated for them. [3DO boot specification] §11.
+
+The [3DO disc survey] found a complete system on every readable disc that has a
+label. That settles the design question of #905 in favour of building the loader.
+It does not show that these discs run: no title was started. #905 closes only
+when a disc from the private set reaches its application on the project ROM.
+
 ### Identity, state and NVRAM
 
 Use the machine tag `tdo`, behaviour epoch 1, tie revision 1 and initial
@@ -764,7 +796,7 @@ to identify the inputs.
 | 5 · #899 DBG4 | Guest-fault detectors with one synthetic positive and negative per detector. Events come from actual device/arbitration outcomes. |
 | Demo · #902 | Maintainer hands-on desktop check with pinned media, controllers, reopened NVRAM and savestate round trip. Check real time on a modest machine and exercise ARM, CEL and GDB on homebrew. Cut the Mac build after user-visible changes. |
 | Post-demo · #903 FMV | Dedicated Woody/Uncle and MPEG-1 cartridge spec from the PBUS survey, followed by device/transport and timing acceptance. |
-| Post-demo · #905 OPENBIOS | Clean-room open firmware spec, distinct catalogue class and machine identity, and Portfolio handoff with authenticated media. |
+| Post-demo · #905 OPENBIOS | Clean-room open firmware spec, distinct catalogue class and machine identity, and Portfolio handoff with ordinary retail media, without a signature check and recorded as such (see "Open firmware"). |
 | Post-demo · #907 ENH | Qualify presentation enhancements under ADR-0005 with the default off and applicable claim refusal. Guest-visible CEL resolution/timing changes require a machine-altering policy. |
 | Deferred · #909 LR | Libretro adapter using the same resolver, identity, A/V and host state contracts with separate frontend conformance. |
 
@@ -839,6 +871,8 @@ the foundation ADRs continue to govern their shared boundaries.
 [I-3DO-DISC #674]: https://github.com/Tower-of-Power/topemu/issues/674
 [#480]: https://github.com/Tower-of-Power/topemu/issues/480
 [#573]: https://github.com/Tower-of-Power/topemu/issues/573
+[3DO boot specification]: ../specs/3do-open-firmware-boot.md
+[3DO disc survey]: ../research/tdo-boot-survey.md
 [#905]: https://github.com/Tower-of-Power/topemu/issues/905
 [PR #1324]: https://github.com/Tower-of-Power/topemu/pull/1324
 [#430 media evidence]: https://github.com/Tower-of-Power/topemu/issues/430#issuecomment-7887866343
@@ -851,7 +885,7 @@ the foundation ADRs continue to govern their shared boundaries.
 [ADR-0013]: 0013-debugger-stop-and-replay.md
 [ADR-0016]: 0016-neo-geo-cd-family.md
 [ADR-0025]: 0025-game-boy-family.md
-[board]: ../../crates/top-core/src/tdo/board.rs
+[board]: ../../crates/top-machine-tdo/src/board.rs
 [ARM60]: ../../crates/top-arm/src/armv3/mod.rs
 [MADAM]: ../../crates/top-madam/src/lib.rs
 [CLIO]: ../../crates/top-clio/src/lib.rs
@@ -859,9 +893,9 @@ the foundation ADRs continue to govern their shared boundaries.
 [CLIO lines 366–369]: ../../crates/top-clio/src/lib.rs#L366-L369
 [CLIO register map]: ../../crates/top-clio/src/lib.rs#L94-L97
 [DSPP Appendix I notes]: ../../crates/top-dspp/src/lib.rs#L248-L258
-[drive]: ../../crates/top-core/src/tdo/drive.rs
+[drive]: ../../crates/top-machine-tdo/src/drive.rs
 [OperaFS]: ../../crates/top-content/src/disc/operafs.rs
-[PBUS]: ../../crates/top-core/src/tdo/pbus.rs
+[PBUS]: ../../crates/top-machine-tdo/src/pbus.rs
 [firmware]: ../../crates/top-content/src/firmware/tdo.rs
 [top-time]: ../../crates/top-time/src/lib.rs
 [bus]: ../../crates/top-bus/src/lib.rs

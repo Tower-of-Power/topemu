@@ -160,6 +160,7 @@ mod board;
 mod cart_envelope;
 mod eeprom;
 mod flash;
+pub mod gamedrive;
 pub mod gb;
 pub mod gba;
 #[cfg(feature = "identify")]
@@ -181,6 +182,8 @@ pub mod pce;
 mod pier_spi;
 #[cfg(feature = "board-exceptions")]
 mod profiles;
+mod reset_pair;
+pub mod skunkboard;
 mod slot;
 pub mod sms;
 pub mod snes;
@@ -517,6 +520,11 @@ impl CartConfig {
 
     fn prepare(board: Board, image: Image) -> Result<(Self, Vec<u8>), CartError> {
         board.check_image_size(image.bytes().len())?;
+        if let Mapper::Codemasters2In1 { split } = board.mapper
+            && image.bytes().len() <= split as usize
+        {
+            return Err(CartError::Board);
+        }
         let config = Self {
             board,
             image_bytes: image.bytes().len(),
@@ -824,13 +832,10 @@ impl Cartridge {
         if let Some(cart) = self.through.cart_mut() {
             cart.reset();
         }
-        let Latches {
-            pad_one, pad_two, ..
-        } = self.scalars.mapper;
-        self.scalars.mapper =
-            Latches::for_image(self.config.board.mapper, self.config.bank_count());
-        self.scalars.mapper.pad_one = pad_one;
-        self.scalars.mapper.pad_two = pad_two;
+        self.scalars.mapper = self
+            .scalars
+            .mapper
+            .after_reset(self.config.board.mapper, self.config.bank_count());
         self.scalars.serial.mux_rom = true;
         self.scalars.flash = flash::Mode::Array;
         self.scalars.transport = Transport::reset();
@@ -2042,6 +2047,12 @@ fn valid_board(board: Board) -> bool {
         }
         Mapper::LockOn { top_mask, .. } => top_mask <= 0x3f_ffff,
         Mapper::Multicart1800 { menu } => menu <= 3,
+        Mapper::Codemasters2In1 { split } => {
+            reset_pair::valid_split(split)
+                && board.save == Save::None
+                && !board.jcart
+                && !board.md_plus
+        }
         Mapper::PierSolar { boot_offset } => {
             boot_offset.checked_add(0x7fff).is_some()
                 && board.save == Save::None

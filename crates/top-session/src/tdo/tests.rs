@@ -557,6 +557,24 @@ fn per_option_claim_refusals_and_integrity_reports_on_and_off() {
         );
     }
 
+    // The project's open boot ROM is a class of its own with its own reason,
+    // distinct from the fixture class.
+    let open_rom = ResolvedTdoSettings::from_config(stock_cfg, TdoFirmwareClass::TopEmuOpenRom);
+    assert_eq!(
+        open_rom.all_claim_refusal_reasons(),
+        [TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL]
+    );
+    for claim in claims {
+        assert_eq!(
+            open_rom.claim_refusal_reason(claim),
+            Some(TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL)
+        );
+    }
+    assert_ne!(
+        TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL,
+        TDO_OPEN_FIRMWARE_CLAIM_REFUSAL
+    );
+
     // Each machine-altering option (Fast CD, ARM overclock, Fast CEL) carries its own
     // distinct refusal reason on live sessions across Hardcore/Ranked/Verify — including
     // Fast CEL at tick 0 with zero CEL draws.
@@ -676,6 +694,32 @@ fn state_and_movie_identity_separate_when_any_option_flips() {
             Err(StateError::Incompatible)
         );
     }
+}
+
+/// The debugger page reaches the detectors through the probe. A new session has them off.
+#[test]
+fn debugger_guest_faults_are_off_until_asked_for() {
+    use top_host_api::{DebugError, guest::GuestDiagnosticKind};
+
+    let mut session = boot_swi_and_fault_session();
+    let probe = session.probe().unwrap();
+    let tdo = probe.tdo_ext_mut().unwrap();
+    assert!(!tdo.tdo_faults_tracking());
+    assert_eq!(tdo.tdo_faults_view(), Err(DebugError::Unavailable));
+    assert_eq!(tdo.clear_tdo_faults(), Err(DebugError::Unavailable));
+
+    tdo.set_tdo_faults(true).unwrap();
+    run(&mut session, ExecutionPhase::Retained);
+    assert_eq!(session.take_guest_diagnostics().len(), 1);
+    let probe = session.probe().unwrap();
+    let tdo = probe.tdo_ext_mut().unwrap();
+    let found = tdo.tdo_faults_view().unwrap().found;
+    assert_eq!(found[0].kind, GuestDiagnosticKind::TdoRomWrite);
+    tdo.clear_tdo_faults().unwrap();
+    assert!(tdo.tdo_faults_view().unwrap().found.is_empty());
+
+    tdo.set_tdo_faults(false).unwrap();
+    assert!(!tdo.tdo_faults_tracking());
 }
 
 #[test]

@@ -49,12 +49,12 @@ pub use debug::NesEditRecord;
 pub use desktop::{
     NES_3D_KEY, NES_ASPECT_KEY, NES_CONSOLE_KEY, NES_EXPANSION_AUDIO_MOD_KEY, NES_FAMILY_TRAINER_A,
     NES_FAMILY_TRAINER_B, NES_FOUR_SCORE, NES_HORI_4P, NES_JOYPAD, NES_NTSC_FILTER_KEY,
-    NES_OVERCLOCK_KEY, NES_OVERSCAN_CROP_KEY, NES_PALETTE_DATA_KEY, NES_PALETTE_FILE_KEY,
-    NES_PALETTE_KEY, NES_PORT_KEYS, NES_PORT1_KEY, NES_PORT2_KEY, NES_POWER_ON_RAM_KEY,
-    NES_POWER_PAD_A, NES_POWER_PAD_B, NES_REGION_KEY, NES_RUN_AHEAD_KEY, NES_SNES_MOUSE,
-    NES_SPRITE_LIMIT_KEY, NES_VAUS, NES_ZAPPER, Nes3dView, NesBootError, NesBootOptions,
-    NesConsoleChoice, NesCropPreset, NesPaletteMode, NesPowerOnRamChoice, NesRegionChoice,
-    encode_pal_hex, nes_option_schema, nes_port_device_from_option, nes_port_device_key,
+    NES_OVERSCAN_CROP_KEY, NES_PALETTE_DATA_KEY, NES_PALETTE_FILE_KEY, NES_PALETTE_KEY,
+    NES_PORT_KEYS, NES_PORT1_KEY, NES_PORT2_KEY, NES_POWER_ON_RAM_KEY, NES_POWER_PAD_A,
+    NES_POWER_PAD_B, NES_REGION_KEY, NES_RUN_AHEAD_KEY, NES_SNES_MOUSE, NES_SPRITE_LIMIT_KEY,
+    NES_VAUS, NES_ZAPPER, Nes3dView, NesBootError, NesBootOptions, NesConsoleChoice, NesCropPreset,
+    NesPaletteMode, NesPowerOnRamChoice, NesRegionChoice, encode_pal_hex, nes_option_schema,
+    nes_port_device_from_option, nes_port_device_key,
 };
 pub use fm2::{Fm2Error, Fm2Frame, Fm2Header, Fm2Movie, Fm2Unsupported, import_fm2, parse_fm2};
 pub use host::NesOutput;

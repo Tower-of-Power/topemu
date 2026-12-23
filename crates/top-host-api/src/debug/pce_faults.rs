@@ -19,6 +19,9 @@ pub enum PceFaultKind {
     /// CPU write to a VRAM word the board does not populate. `HuC6270` quirk 1:
     /// one PC Engine VDC has $8000 words and drops writes above them.
     UnpopulatedVramWrite,
+    /// CPU data access to a physical bank that is open on every board. Board
+    /// quirk 3: such a read has a fixed fill in the emulator only.
+    EmptyBank,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -35,6 +38,8 @@ pub struct PceFault {
     pub source: Option<u8>,
     /// VRAM word address of the latest dropped write.
     pub vram: Option<u16>,
+    /// Physical address of the latest access to an empty bank.
+    pub physical: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

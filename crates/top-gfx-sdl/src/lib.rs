@@ -163,6 +163,8 @@ pub struct SdlBackend {
     vsync_request: u32,
     vsync_swaps: Option<(i32, u32)>,
     active_vsync: i32,
+    /// The swap plan of the last presentation, if it was synchronized.
+    synced: Option<top_gfx::SyncedPresent>,
     timing_enabled: bool,
     timing: Option<top_gfx::PresentTiming>,
 }
@@ -345,6 +347,9 @@ impl GfxBackend for SdlBackend {
     }
     fn present_timing(&self) -> Option<top_gfx::PresentTiming> {
         self.timing
+    }
+    fn synced_present(&self) -> Option<top_gfx::SyncedPresent> {
+        self.synced
     }
 
     fn caps(&self) -> BackendCaps {
@@ -644,6 +649,8 @@ impl GfxBackend for SdlBackend {
         _: FrameCtx,
         request: PresentRequest,
     ) -> Result<PresentFeedback, SurfaceEvent> {
+        // Said again only by a presentation that ends synchronized.
+        self.synced = None;
         if request.vsync == Vsync::On && self.vsync_request == 0 {
             self.prepare_vsync(1);
         }
@@ -711,6 +718,13 @@ impl GfxBackend for SdlBackend {
             }
         }
         self.timing = timing;
+        // The plan alone: SDL has no presentation timestamp, and a return
+        // from `SDL_RenderPresent` is not a scanout time (issue 1011). The
+        // shell validates a cadence from it before it estimates anything.
+        self.synced = u32::try_from(interval)
+            .ok()
+            .filter(|interval| *interval != 0)
+            .map(|interval| top_gfx::SyncedPresent { interval, swaps });
         Ok(PresentFeedback::default())
     }
     fn read_back(&mut self, target: ReadTarget<'_>, out: &mut [u8]) -> Result<ImageInfo, GfxError> {
@@ -764,6 +778,25 @@ mod timing_tests {
 mod source_reuse_tests {
     use super::*;
     use top_gfx::Picture;
+
+    /// A surface in memory has no display to wait for. No interval is
+    /// granted and a presentation reports no swap plan, so a shell
+    /// validates no cadence from it and keeps its timer (issue 1011).
+    #[test]
+    fn a_surface_in_memory_reports_no_swap_plan() {
+        let mut backend = SdlBackend::default();
+        backend
+            .configure_surface(&SurfaceConfig { size: [2, 2] })
+            .unwrap();
+        assert!(!backend.caps().vsync.contains(&Vsync::On));
+        assert!(!backend.prepare_vsync(1));
+        assert_eq!(backend.synced_present(), None);
+        let frame = backend.begin_frame().unwrap();
+        backend
+            .end_frame(frame, PresentRequest { vsync: Vsync::Off })
+            .unwrap();
+        assert_eq!(backend.synced_present(), None);
+    }
 
     #[test]
     fn same_format_frames_share_the_source_texture_until_surface_retirement() {

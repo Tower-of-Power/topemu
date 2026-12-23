@@ -339,6 +339,12 @@ impl LynxSession {
         Ok(())
     }
 
+    /// The enabled cheat patches.
+    #[must_use]
+    pub const fn cheats(&self) -> &top_cheats::Patches {
+        &self.patches
+    }
+
     /// Install a hash-bound index entry, validating it against the live cartridge.
     ///
     /// # Errors

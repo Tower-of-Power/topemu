@@ -250,6 +250,9 @@ impl Request {
                 .map_or(0, |c| c.offset);
             let (border, origin) = alignment(spans, offset, h40);
             let mut span_index = 0;
+            // The dot under the last pixel: its ticks, colour and backdrop
+            // flag. Several pixels sample the same dot.
+            let mut dot = (0..0, ([0; 3], false));
             let mut x = left;
             for run in &self.field.runs[ld.runs.clone()] {
                 let mix = run.mix;
@@ -273,12 +276,19 @@ impl Request {
                             .get(span_index)
                             .filter(|span| local >= span.start && x >= border)
                         {
-                            let index = span.first as usize
-                                + usize::try_from((local - span.start) / span.period).unwrap();
-                            let [_, red, green, blue] =
-                                u32::from_ne_bytes(palette.colour(self.field.codes[index]))
-                                    .to_be_bytes();
-                            ([red, green, blue], self.field.backdrop[index] != 0)
+                            if !dot.0.contains(&local) {
+                                let count = (local - span.start) / span.period;
+                                let from = span.start + count * span.period;
+                                let index = span.first as usize + usize::try_from(count).unwrap();
+                                let [_, red, green, blue] =
+                                    u32::from_ne_bytes(palette.colour(self.field.codes[index]))
+                                        .to_be_bytes();
+                                dot = (
+                                    from..from + span.period,
+                                    ([red, green, blue], self.field.backdrop[index] != 0),
+                                );
+                            }
+                            dot.1
                         } else {
                             ([0; 3], false)
                         };

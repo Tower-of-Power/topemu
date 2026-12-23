@@ -43,8 +43,9 @@ use top_ui::{
 use super::{
     Desktop, Dialog, Running, SLOT_COUNT,
     compare::{Compare, Gated, open_gate},
-    playback, slots,
+    leaving, playback, slots,
     starting::After,
+    starting_two::Asked,
 };
 use crate::launch;
 
@@ -58,6 +59,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 
 /// What is left of a move between locked and unlocked time once screen 1's
 /// game has been asked to start again.
+#[allow(clippy::struct_excessive_bools)] // Independent facts about one move.
 pub(super) struct Rejoin {
     /// The bench the games were on. Screen 1's old game stays held on it
     /// until its successor is installed.
@@ -69,7 +71,10 @@ pub(super) struct Rejoin {
     running: bool,
     /// Screen 2's game, when it goes on.
     two: Option<launch::Staged>,
+    /// Whether the games are to share a bench.
     lock: bool,
+    /// Whether to say so when both go on.
+    tell: bool,
     was_locked: bool,
     active: Screen,
     controllers: Controllers,
@@ -96,7 +101,8 @@ impl Forming {
     /// The options that make another machine of the same game are those chosen
     /// for the game itself, so they are part of its name. A general option
     /// that changes the machine is checked by the state of the machine when it
-    /// is loaded, as in the slots of a single game.
+    /// is loaded, as in the slots of a single game. The bench uses these names
+    /// only for a machine that gives no manifest.
     pub(super) fn place(&self, config: &Config, staged: &launch::Staged) -> Option<Place> {
         let mut options = Sha256::new();
         let chosen = config.game_options.get(&staged.key).into_iter().flatten();
@@ -226,7 +232,7 @@ impl Bench {
     }
 
     fn close(self) -> io::Result<()> {
-        self.runtime.shutdown()
+        self.runtime.shutdown_within(leaving::PATIENCE)
     }
 }
 
@@ -318,15 +324,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.lock_refused(t!("shell-notice-lock-hardcore"));
             return;
         }
-        self.regroup(lock, Second::Keep);
-        if self.bench().is_some() == lock && self.compare.is_some() {
-            let notice = if lock {
-                t!("shell-notice-lock-on")
-            } else {
-                t!("shell-notice-lock-off")
-            };
-            self.notify(notice, 4.);
-        }
+        self.regroup(lock, Second::Keep, true);
     }
 
     /// Stage a running game again, if that gives the same game back.
@@ -435,8 +433,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     /// Start both games again, on one bench or each on its own, where they
     /// are now. Whatever goes wrong before they stop leaves them as they were.
+    /// `tell` says that both go on, when the player asked for the move.
     #[allow(clippy::too_many_lines)] // One path from the running games to their successors.
-    pub(super) fn regroup(&mut self, lock: bool, second: Second) {
+    pub(super) fn regroup(&mut self, lock: bool, second: Second, tell: bool) {
         let (Some(game), Some(compare)) = (&self.game, &self.compare) else {
             return;
         };
@@ -493,7 +492,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             controllers,
             bench: old_bench,
         } = compare;
-        if let Err(error) = old.core.runtime.shutdown() {
+        let Running { core, files, .. } = old;
+        if let (_, Err(error)) = self.stop_game(core.runtime, &files.save) {
             self.report(error);
         }
         if lock {
@@ -518,6 +518,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             running,
             two,
             lock,
+            tell,
             was_locked,
             active,
             controllers,
@@ -540,6 +541,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             running,
             two,
             lock,
+            tell,
             was_locked,
             active,
             controllers,
@@ -563,7 +565,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.put_back(Screen::One, first, running);
             return;
         };
-        let title = two.source.title();
+        let on_bench = self.forming.is_some();
+        let first = if on_bench {
+            first
+        } else {
+            // On its own it goes on now, not when screen 2 is ready.
+            self.put_back(Screen::One, first, running);
+            Vec::new()
+        };
         let controllers = if self.forming.is_some() {
             saved_controllers(&self.config.settings).unwrap_or(controllers)
         } else if controllers == Controllers::Each {
@@ -571,25 +580,58 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             controllers
         };
-        let second_started = match self.start_screen_two(two, (false, false)) {
+        let rest = Rejoin {
+            old_bench: None,
+            source,
+            first,
+            second,
+            running,
+            two: None,
+            lock: on_bench,
+            // Without its bench, a lock did not happen.
+            tell: tell && on_bench == lock,
+            was_locked,
+            active,
+            controllers,
+        };
+        self.start_screen_two(two, (false, false), Asked::Rejoin(Box::new(rest)));
+    }
+
+    /// The end of [`Self::rejoin`], once screen 2's game has been built.
+    pub(super) fn rejoined(
+        &mut self,
+        rejoin: Rejoin,
+        title: &str,
+        result: Result<Running, crate::load_error::Problem>,
+    ) {
+        let Rejoin {
+            source,
+            first,
+            second,
+            running,
+            lock: on_bench,
+            tell,
+            active,
+            controllers,
+            ..
+        } = rejoin;
+        let second_started = match result {
             Ok(running) => self.power_on(active, controllers).map(|bench| Compare {
                 running,
                 active,
                 controllers,
                 bench,
             }),
-            Err(refusal) => Err(io::Error::other(format!(
+            Err(problem) => Err(io::Error::other(format!(
                 "{} {}",
-                refusal.problem.summary, refusal.problem.detail
+                problem.summary, problem.detail
             ))),
         };
         match second_started {
             Ok(compare) => self.compare = Some(compare),
             Err(error) => {
-                if lock {
+                if on_bench {
                     self.restart_alone(&source, first, running);
-                } else {
-                    self.put_back(Screen::One, first, running);
                 }
                 self.dialog = Some(Dialog::plain(
                     &format!("\u{201c}{title}\u{201d} did not start on screen 2"),
@@ -599,6 +641,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
         }
         self.apply_compare_focus();
+        if tell {
+            let notice = if on_bench {
+                t!("shell-notice-lock-on")
+            } else {
+                t!("shell-notice-lock-off")
+            };
+            self.notify(notice, 4.);
+        }
         if self.bench().is_some() {
             for (screen, image) in [(Screen::One, Some(first)), (Screen::Two, second)] {
                 if let (Some(running), Some(image)) = (self.on_screen(screen), image)
@@ -615,7 +665,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             return;
         }
-        self.put_back(Screen::One, first, running);
         if let Some(image) = second {
             self.put_back(Screen::Two, image, running);
         }
@@ -639,7 +688,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     /// Bring screen 1's game back without a bench after one failed.
     fn restart_alone(&mut self, source: &Source, image: Vec<u8>, running: bool) {
-        self.forming = None;
+        self.abandon_bench();
         self.opened_whole = None;
         if let Err(error) = self.close() {
             self.report(error);
@@ -678,6 +727,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 },
                 balance: saved_balance(config),
                 record: false,
+                early_starts: false,
                 rewind_seconds: if rewind.rewind_enabled {
                     rewind.rewind_seconds
                 } else {
@@ -686,6 +736,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             },
         )?;
         Ok(Forming { bench, audio })
+    }
+
+    /// End a bench that was forming for a start that is given up.
+    pub(super) fn abandon_bench(&mut self) {
+        if let Some(Forming { bench, .. }) = self.forming.take() {
+            let _ = bench.shutdown_within(leaving::PATIENCE);
+        }
     }
 
     /// Put the games of the forming bench on one timeline. `None` without one.
@@ -725,7 +782,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// End the comparison at the player's wish. Screen 1 plays on.
     pub(super) fn close_screen_two(&mut self) -> io::Result<()> {
         if self.bench().is_some() {
-            self.regroup(false, Second::Close);
+            self.regroup(false, Second::Close, false);
             return Ok(());
         }
         self.leave_compare()

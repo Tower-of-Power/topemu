@@ -17,6 +17,7 @@ mod driver;
 mod events;
 pub mod gb;
 pub mod gb_camera;
+mod gb_mobile;
 pub mod gb_quad;
 pub mod gb_tilt;
 pub mod gba_sensors;
@@ -33,6 +34,7 @@ pub mod mdcd;
 pub mod meganet;
 pub mod megasd;
 pub mod mld;
+pub mod movie;
 pub mod nes;
 pub mod ngp_desktop;
 pub mod ngp_store;
@@ -522,7 +524,9 @@ enum Message {
     StopGdb(mpsc::Sender<Result<(), CommandError>>),
     SerializeAchievementProgress(mpsc::Sender<Option<Vec<u8>>>),
     DeserializeAchievementProgress(Vec<u8>),
-    Shutdown,
+    /// Close the session. The sender is dropped as the core takes the
+    /// message, before it writes the saves.
+    Shutdown(mpsc::Sender<()>),
 }
 
 /// What a runtime attaches besides its session. The default polls no
@@ -545,6 +549,9 @@ pub struct RuntimeOptions {
     /// Optional pure-Rust `RetroAchievements` hook invoked on confirmed frame
     /// cuts, idle ticks, resets, media swaps, and pause rate-limit queries.
     pub achievement_hook: Option<Box<dyn AchievementHook>>,
+    /// Rows of the active-entry list that only the host knows: the patches of
+    /// the content it started (ADR-0042 §2.4).
+    pub content: Vec<top_host_api::wire::Entry>,
     /// Put the session on a bench instead of a thread of its own. The
     /// [`Runtime`] is then the handle of that seat. See [`bench`] for what a
     /// seat leaves to the bench.
@@ -561,6 +568,7 @@ impl Default for RuntimeOptions {
             meganet_server: None,
             frame_wake: None,
             achievement_hook: None,
+            content: Vec::new(),
             bench: None,
         }
     }
@@ -580,6 +588,50 @@ impl Host {
             Self::Bench(bench, _) => bench.unpark(),
         }
     }
+}
+
+/// The thread of a core that did not take the request to close.
+///
+/// It takes the request if it ever goes on, and then writes its saves.
+pub struct LeftCore(Host);
+
+impl LeftCore {
+    /// Whether the session is gone, with its last save written.
+    #[must_use]
+    pub fn finished(&self) -> bool {
+        match &self.0 {
+            Host::Core(core) => core.is_finished(),
+            Host::Bench(_, closed) => !matches!(closed.try_recv(), Err(mpsc::TryRecvError::Empty)),
+        }
+    }
+}
+
+/// What [`Runtime::shutdown_within`] came to.
+pub struct Closing {
+    /// The final host counters.
+    pub status: Status,
+    pub result: io::Result<()>,
+    /// The core, when it did not take the request in time.
+    pub left: Option<LeftCore>,
+}
+
+/// The error of a core that did not take a request in time.
+fn unresponsive() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "The game did not respond and was left behind. Progress since its last save may be lost.",
+    )
+}
+
+/// Whether a request was taken: its sender is dropped then. `None` waits for
+/// as long as it takes.
+fn taken(request: &mpsc::Receiver<()>, limit: Option<Duration>) -> bool {
+    limit.is_none_or(|limit| {
+        !matches!(
+            request.recv_timeout(limit),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        )
+    })
 }
 
 pub struct Runtime {
@@ -904,6 +956,7 @@ impl Runtime {
             meganet_server,
             frame_wake,
             achievement_hook,
+            content,
             bench,
         } = options;
         audio.validate()?;
@@ -920,6 +973,7 @@ impl Runtime {
             playback,
             meganet_server,
             achievement_hook,
+            content,
         };
         if let Some(place) = bench {
             let (bench, closed) = place.install((save_path, auxiliary), create, endpoints)?;
@@ -1280,30 +1334,54 @@ impl Runtime {
     /// # Errors
     /// Returns a final save error or a core thread panic.
     pub fn shutdown(mut self) -> io::Result<()> {
-        self.join()
+        self.join(None).0
     }
 
     /// Stop the runtime and return its final host counters even if shutdown fails.
     pub fn shutdown_with_status(mut self) -> (Status, io::Result<()>) {
-        let result = self.join();
-        let mut status = self.status();
-        status.audio.underruns = self.audio_snapshot().1;
-        (status, result)
+        let (result, _) = self.join(None);
+        (self.final_status(), result)
     }
 
-    fn join(&mut self) -> io::Result<()> {
+    /// Stop the core like [`Self::shutdown`], but leave one that does not take
+    /// the request within `limit`. A core that took it is waited for until its
+    /// saves are written, however long the disk needs.
+    #[must_use]
+    pub fn shutdown_within(mut self, limit: Duration) -> Closing {
+        let (result, left) = self.join(Some(limit));
+        Closing {
+            status: self.final_status(),
+            result,
+            left,
+        }
+    }
+
+    fn final_status(&self) -> Status {
+        let mut status = self.status();
+        status.audio.underruns = self.audio_snapshot().1;
+        status
+    }
+
+    fn join(&mut self, limit: Option<Duration>) -> (io::Result<()>, Option<LeftCore>) {
         let Some(core) = self.core.take() else {
-            return Ok(());
+            return (Ok(()), None);
         };
-        let _ = self.commands.send(Message::Shutdown);
+        let (sender, request) = mpsc::channel();
+        let _ = self.commands.send(Message::Shutdown(sender));
         self.events.close();
         core.unpark();
-        match core {
-            Host::Core(core) => core.join().map_err(|payload| panicked(&*payload))?,
+        if !taken(&request, limit) {
+            return (Err(unresponsive()), Some(LeftCore(core)));
+        }
+        let result = match core {
+            Host::Core(core) => core
+                .join()
+                .unwrap_or_else(|payload| Err(panicked(&*payload))),
             Host::Bench(_, closed) => closed
                 .recv()
-                .map_err(|_| io::Error::other("the bench thread is gone"))?,
-        }
+                .unwrap_or_else(|_| Err(io::Error::other("the bench thread is gone"))),
+        };
+        (result, None)
     }
 }
 
@@ -1321,7 +1399,7 @@ fn panicked(payload: &(dyn std::any::Any + Send)) -> io::Error {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
-        let _ = self.join();
+        let _ = self.join(None);
     }
 }
 

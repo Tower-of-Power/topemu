@@ -78,7 +78,7 @@ option-hack-0021-4 = 4×
 
 # Context: 32X game settings, check box that removes cartridge wait states for homebrew. Room: ~40 characters.
 option-hack-0027 = Fast cartridge ROM access (homebrew)
-    .help = Removes the 32X cartridge read wait states. Some homebrew made on emulators needs it to run at full frame rate. Not accurate to real hardware; leave off for commercial games. Changes apply at the next start because cartridge timing is part of the machine's save state and replay identity.
+    .help = Removes the 32X cartridge read wait states. Some homebrew made on emulators needs it to run at full frame rate. The 32X processors then run more code in every frame, so emulation needs more of this computer's CPU and can fall below full speed. Not accurate to real hardware; leave off for commercial games. Changes apply at the next start because cartridge timing is part of the machine's save state and replay identity.
 
 ## Mega Drive family: controllers.
 

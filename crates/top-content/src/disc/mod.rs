@@ -7,8 +7,8 @@
 //! gaps (`timeline`), MP3 trim and decode admission (`decode`, `mpeg`),
 //! integer normalizer (`normalize`), WAVE handling (`wave`), synthesized
 //! subcode and the canonical fingerprint (`model`), the resident budget
-//! (`budget`), streaming/caching/faults (`stream`), CHD (`chd`), and disc
-//! sets (`pairing`).
+//! (`budget`), streaming/caching/faults (`stream`), CHD (`chd`), disc sets
+//! (`pairing`), and the sector layer of an overlay pack (`overlay`).
 //!
 //! # Used in
 //!
@@ -111,6 +111,11 @@ pub use mdplus::{MdPlusLoop, MdPlusPack, MdPlusTrack, import_mdplus_cue};
 mod mpeg;
 mod normalize;
 pub mod operafs;
+mod overlay;
+pub use overlay::{
+    FilesReport, OverlayError, OverlayProblem, PlacedFile, Placement, overlay_disc,
+    overlay_disc_with_report,
+};
 mod pairing;
 pub use pairing::{PairedDisc, open_paired_disc, read_disc_playlist};
 mod pro;

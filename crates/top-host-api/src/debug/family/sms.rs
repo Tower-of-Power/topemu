@@ -11,6 +11,10 @@ pub enum SmsFaultKind {
     /// Two data-port accesses closer than Sega's minimum while the VDP draws
     /// the picture.
     VdpSpacing,
+    /// A Game Gear palette write while the beam draws the picture.
+    PaletteInPicture,
+    /// A read of an I/O port that no device of this console drives.
+    UnclaimedPortRead,
 }
 
 impl SmsFaultKind {
@@ -19,6 +23,8 @@ impl SmsFaultKind {
     pub const fn id(self) -> &'static str {
         match self {
             Self::VdpSpacing => "sms-vdp-spacing",
+            Self::PaletteInPicture => "gg-palette-in-picture",
+            Self::UnclaimedPortRead => "sms-unclaimed-port-read",
         }
     }
 
@@ -31,6 +37,17 @@ impl SmsFaultKind {
                  active video is 29 Z80 T-states between VDP accesses on the Master System \
                  and 28 on the Game Gear (official). What an overrun does to the pending \
                  access is unknown (U-0400)."
+            }
+            Self::PaletteInPicture => {
+                "SMS/GG VDP spec, visible palette writes: Sega's Game Gear manual reports \
+                 flicker when CRAM is written in the scanned area, even with the display \
+                 disabled (official). The colour is stored."
+            }
+            Self::UnclaimedPortRead => {
+                "SMS/GG port decode: no device answers this port on this console. A read of \
+                 it returned the last fetched byte on the first Master System (measured for \
+                 IN A,(n)) and $FF on the second (single-source). Which ports mirror the \
+                 pads also differs between consoles. Other instructions are U-0440."
             }
         }
     }
@@ -45,13 +62,14 @@ pub struct SmsFinding {
     pub count: u64,
     /// The instruction of the first occurrence, when known.
     pub pc: Option<u16>,
-    /// The picture line of the first occurrence.
+    /// The picture line of the first occurrence. Zero for an unclaimed port.
     pub line: u16,
-    /// T-states between the two accesses of the first occurrence.
+    /// T-states between the two accesses of the first occurrence. For a palette write,
+    /// the source pixel column of the first occurrence. For an unclaimed port, its number.
     pub measured: u64,
-    /// The documented minimum.
+    /// The documented minimum. Zero for the other rules.
     pub bound: u64,
-    /// The shortest interval seen.
+    /// The shortest interval seen. Zero for the other rules.
     pub worst: u64,
 }
 

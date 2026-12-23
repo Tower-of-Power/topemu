@@ -14,7 +14,7 @@ use super::model::{BuiltDisc, BuiltTrack};
 
 pub(crate) const SECTOR: usize = 2352;
 pub(crate) const PAYLOAD: usize = 2048;
-const SYNC: [u8; 12] = [
+pub(super) const SYNC: [u8; 12] = [
     0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00,
 ];
 

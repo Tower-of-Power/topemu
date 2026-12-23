@@ -19,6 +19,9 @@ pub(super) struct Ring {
     write: AtomicU64,
     floor: AtomicU64,
     gate: AtomicU64,
+    /// Queued frames at which playback resumes after a shortage. Zero
+    /// resumes at once.
+    pub(super) resume: AtomicU64,
     pub(super) underruns: AtomicU64,
     pub(super) volume: AtomicU32,
 }
@@ -31,6 +34,7 @@ impl Ring {
             write: AtomicU64::new(0),
             floor: AtomicU64::new(0),
             gate: AtomicU64::new(QUIET),
+            resume: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
             volume: AtomicU32::new(100),
         }
@@ -83,6 +87,12 @@ impl Ring {
             .unwrap_or(self.samples.len())
             .min(self.samples.len())
     }
+
+    /// Whether the queue holds enough to resume playback after a shortage.
+    pub(super) fn resumable(&self) -> bool {
+        self.write.load(SeqCst).saturating_sub(self.head()) >= self.resume.load(Relaxed)
+    }
+
     pub(super) fn fill(&self) -> usize {
         usize::try_from(self.write.load(SeqCst) - self.head()).unwrap()
     }

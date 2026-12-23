@@ -74,6 +74,8 @@
 //! A [`BenchMovie`] is the one recording format of every family (ADR-0042). A
 //! single game is a bench of one seat. [`Recorder`] and [`Player`] need no
 //! [`Bench`], so a driver that runs one machine by itself uses the same two.
+//! An [`InputRoll`] edits a movie by rows: pad cells, inserted and deleted
+//! turns, markers, and the keyframes a seek replays from.
 //!
 //! ## Not here
 //!
@@ -96,6 +98,7 @@ mod manifest;
 mod movie;
 mod player;
 mod recorder;
+mod roll;
 mod router;
 mod seat;
 mod wire;
@@ -125,6 +128,9 @@ pub use movie::{
 };
 pub use player::{Cue, Divergence, Outcome, Player};
 pub use recorder::{ANCHOR_INTERVAL, Recorder};
+pub use roll::{
+    Clip, Fill, InputRoll, Marker, PadCell, PadColumn, RollError, RollRow, SeekFrom, SeekPlan,
+};
 pub use router::{InputRouter, PadMap, Route, RouteError};
 pub use seat::{
     LinkEnd, Seat, SeatFault, SeatIdentity, SeatImage, SeatIndex, SeatOutputs, SeatSink, TurnBound,

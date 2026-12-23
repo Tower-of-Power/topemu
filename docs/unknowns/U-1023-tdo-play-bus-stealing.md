@@ -10,7 +10,7 @@ impact_note: "Play charges average waits instead of arbitrating each cycle. A gu
 
 - **System** — `tdo`
 - **Impact** — frame pacing under Play. Exact is not affected.
-- **Contract** — ADR-0026, "Opt-in Play execution profile", "Bus stealing"; `crates/top-core/src/tdo/machine/play.rs` rule 4
+- **Contract** — ADR-0026, "Opt-in Play execution profile", "Bus stealing"; `crates/top-machine-tdo/src/machine/play.rs` rule 4
 
 ## Question
 
@@ -36,7 +36,7 @@ Under Exact, over 640 fields of three scenes from two different games, the time 
 
 ## Current implementation choice
 
-The constants are averages of our Exact schedule, not of hardware. The test `cel_waits_for_arm60_as_long_as_under_exact` in `crates/top-core/src/tdo/play_tests.rs` guards them with a synthetic CEL list: if Exact's arbitration changes, it fails and they have to be derived again.
+The constants are averages of our Exact schedule, not of hardware. The test `cel_waits_for_arm60_as_long_as_under_exact` in `crates/top-machine-tdo/src/play_tests.rs` guards them with a synthetic CEL list: if Exact's arbitration changes, it fails and they have to be derived again.
 
 An ARM60 cycle of 3 ticks, and ARM60 off the bus in one pause out of five. Play then gives 2.77 and 2.95 ticks in the same scenes. DMA time is charged to ARM60 per service.
 
