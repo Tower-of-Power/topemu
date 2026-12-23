@@ -882,20 +882,24 @@ impl NeoFaults {
         );
     }
 
-    /// An access of the 68000 to one of the LSPC's ports.
+    /// An access of the 68000 to one of the LSPC's ports. With the code/data log on, the
+    /// facts also carry every other access of both CPUs.
     fn port(&mut self, fact: &Fact) {
         let Fact::Access {
+            cpu: NeoCpu::M68k,
             addr,
             size,
             data,
             write,
             at,
             pc,
-            ..
         } = *fact
         else {
             return;
         };
+        if self.profile.lspc_ports != Some(addr & 0xff_fff0) {
+            return;
+        }
         if write && size == 1 && addr & 1 != 0 {
             self.record(
                 NeoFaultKind::LspcLowByteWrite,
@@ -1595,6 +1599,29 @@ mod tests {
         assert_eq!(found.kind, NeoFaultKind::LspcLowByteWrite);
         assert_eq!((found.measured, found.count), (0x3c_0003, 2));
         assert_eq!(found.pc, Some(0x1000));
+    }
+
+    #[test]
+    fn accesses_outside_the_lspc_ports_are_not_its_accesses() {
+        let mut f = faults();
+        let access = |cpu, addr, size, at| Fact::Access {
+            cpu,
+            addr,
+            size,
+            data: 0,
+            write: true,
+            at,
+            pc: None,
+        };
+        // A watchdog kick, and a Z80 store at an address with the same low bits.
+        f.port(&access(NeoCpu::M68k, 0x30_0001, 1, 100));
+        f.port(&access(NeoCpu::Z80, 0xf801, 1, 110));
+        // Work RAM words one cycle apart, at offsets that would select the address and
+        // data ports.
+        f.port(&access(NeoCpu::M68k, 0x10_0000, 2, 120));
+        f.port(&access(NeoCpu::M68k, 0x10_0002, 2, 130));
+        f.port(&access(NeoCpu::M68k, 0x10_0000, 2, 140));
+        assert!(f.found.is_empty());
     }
 
     #[test]
