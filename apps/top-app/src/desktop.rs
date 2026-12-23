@@ -394,6 +394,9 @@ impl shutdown::Shutdown for Desktop {
     fn settle_builds(&mut self, limit: Duration) -> bool {
         self.finish_shader_builds(limit)
     }
+    fn keep_builds(&mut self) {
+        self.keep_shader_builds();
+    }
     fn release_window(&mut self) {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
