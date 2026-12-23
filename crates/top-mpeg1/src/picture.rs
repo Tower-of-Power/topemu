@@ -125,10 +125,10 @@ impl Picture<'_> {
             }
             let mut pixels = [0; MACROBLOCK];
             if !first {
-                for skipped in next..address {
+                for (skipped, done) in done.iter_mut().enumerate().take(address).skip(next) {
                     slice.skipped(skipped, &mut pixels)?;
                     self.store(target, skipped, &pixels);
-                    done[skipped] = true;
+                    *done = true;
                 }
             }
             slice.macroblock(address, &mut pixels)?;

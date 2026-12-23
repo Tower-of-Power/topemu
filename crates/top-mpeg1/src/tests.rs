@@ -295,7 +295,7 @@ fn write_pairs(w: &mut Writer, pairs: &Coefficients, intra: bool) {
     w.put(2, 2);
 }
 
-fn write_picture(w: &mut Writer, picture: &Coded, columns: usize, random: &mut Random) {
+fn write_picture_header(w: &mut Writer, picture: &Coded, random: &mut Random) {
     w.start(0);
     w.put(u32::from(picture.temporal), 10);
     w.put(picture.kind as u32, 3);
@@ -313,6 +313,10 @@ fn write_picture(w: &mut Writer, picture: &Coded, columns: usize, random: &mut R
         w.start(0xb2);
         w.bytes.extend_from_slice(b"user data");
     }
+}
+
+fn write_picture(w: &mut Writer, picture: &Coded, columns: usize, random: &mut Random) {
+    write_picture_header(w, picture, random);
     let mut dc = [128; 3];
     let mut motion = [[0; 2]; 2];
     let mut pending = 0;
@@ -413,7 +417,7 @@ fn write_picture(w: &mut Writer, picture: &Coded, columns: usize, random: &mut R
 fn random_pairs(random: &mut Random, start: i32) -> Coefficients {
     let mut pairs = Vec::new();
     let mut at = start;
-    for _ in 0..1 + random.below(12) {
+    for _ in 0..=random.below(12) {
         let run = if random.one_in(6) {
             random.between(0, 40)
         } else {
@@ -1083,7 +1087,7 @@ fn damaged_streams_stay_deterministic_and_valid() {
     let random = &mut Random(1234);
     for _ in 0..60 {
         let mut bytes = clean.clone();
-        for _ in 0..1 + random.below(20) {
+        for _ in 0..=random.below(20) {
             let at = random.below(bytes.len() as u32) as usize;
             bytes[at] ^= 1 << random.below(8);
         }

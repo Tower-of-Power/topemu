@@ -165,9 +165,9 @@ impl Demultiplexer {
         self.window = NO_PREFIX;
     }
 
-    const fn malformed(&mut self) -> Option<Event<'static>> {
+    const fn malformed(&mut self) -> Event<'static> {
         self.search();
-        Some(Event::Malformed)
+        Event::Malformed
     }
 
     const fn collect(&mut self, phase: Phase, needed: u8) {
@@ -189,7 +189,7 @@ impl Demultiplexer {
             Phase::Search => return self.start_code(byte),
             Phase::Pack => {
                 if self.hold(byte) {
-                    return self.pack();
+                    return Some(self.pack());
                 }
             }
             Phase::LengthHigh => {
@@ -213,7 +213,7 @@ impl Demultiplexer {
                 let event = self.packet_header(byte);
                 // A packet too short for its own header.
                 if event.is_none() && self.remaining == 0 {
-                    return self.malformed();
+                    return Some(self.malformed());
                 }
                 return event;
             }
@@ -237,16 +237,17 @@ impl Demultiplexer {
         None
     }
 
-    fn pack(&mut self) -> Option<Event<'static>> {
-        let [a, b, c, d, e, f, g, h, ..] = self.held;
-        let clock = stamp([a, b, c, d, e], 0b0010);
+    fn pack(&mut self) -> Event<'static> {
         self.search();
-        match clock {
-            Some(clock_reference) if f & 0x80 != 0 && h & 1 != 0 => Some(Event::Pack {
+        let (clock, rate) = self.held.split_at(usize::from(STAMP_BYTES));
+        // A marker bit, 22 bits of rate, another marker bit.
+        let rate = u32::from_be_bytes([0, rate[0], rate[1], rate[2]]);
+        match stamp(clock, 0b0010) {
+            Some(clock_reference) if rate & 0x80_0001 == 0x80_0001 => Event::Pack {
                 clock_reference,
-                mux_rate: u32::from_be_bytes([0, f & 0x7f, g, h]) >> 1,
-            }),
-            _ => Some(Event::Malformed),
+                mux_rate: (rate & 0x7f_ffff) >> 1,
+            },
+            _ => Event::Malformed,
         }
     }
 
@@ -263,7 +264,7 @@ impl Demultiplexer {
             return Some(self.packet(None, None));
         }
         if self.remaining == 0 {
-            return self.malformed();
+            return Some(self.malformed());
         }
         self.stuffing = 0;
         self.phase = Phase::Stuffing;
@@ -274,7 +275,7 @@ impl Demultiplexer {
         match self.phase {
             Phase::Stuffing if byte == 0xff => {
                 if self.stuffing == MAX_STUFFING {
-                    return self.malformed();
+                    return Some(self.malformed());
                 }
                 self.stuffing += 1;
                 None
@@ -289,7 +290,7 @@ impl Demultiplexer {
             }
             Phase::Stamps => {
                 if self.hold(byte) {
-                    return self.stamps();
+                    return Some(self.stamps());
                 }
                 None
             }
@@ -298,7 +299,7 @@ impl Demultiplexer {
                     0b0010 => self.collect(Phase::Stamps, STAMP_BYTES),
                     0b0011 => self.collect(Phase::Stamps, 2 * STAMP_BYTES),
                     0 if byte == 0x0f => return Some(self.packet(None, None)),
-                    _ => return self.malformed(),
+                    _ => return Some(self.malformed()),
                 }
                 self.hold(byte);
                 None
@@ -306,15 +307,15 @@ impl Demultiplexer {
         }
     }
 
-    fn stamps(&mut self) -> Option<Event<'static>> {
-        let [a, b, c, d, e, f, g, h, i, j] = self.held;
+    fn stamps(&mut self) -> Event<'static> {
+        let (first, second) = self.held.split_at(usize::from(STAMP_BYTES));
         let both = self.needed == 2 * STAMP_BYTES;
-        let presentation = stamp([a, b, c, d, e], if both { 0b0011 } else { 0b0010 });
-        let decoding = stamp([f, g, h, i, j], 0b0001);
+        let presentation = stamp(first, if both { 0b0011 } else { 0b0010 });
+        let decoding = stamp(second, 0b0001);
         if presentation.is_none() || (both && decoding.is_none()) {
             return self.malformed();
         }
-        Some(self.packet(presentation, decoding.filter(|_| both)))
+        self.packet(presentation, decoding.filter(|_| both))
     }
 
     const fn packet(&mut self, presentation: Option<u64>, decoding: Option<u64>) -> Event<'static> {
@@ -333,12 +334,10 @@ impl Demultiplexer {
 
 /// A 33-bit time stamp: a 4-bit tag, then 3, 15 and 15 bits, each group
 /// followed by a marker bit.
-fn stamp(bytes: [u8; 5], tag: u8) -> Option<u64> {
-    let [a, b, c, d, e] = bytes;
-    if a >> 4 != tag || (a & c & e & 1) == 0 {
+fn stamp(bytes: &[u8], tag: u8) -> Option<u64> {
+    if bytes[0] >> 4 != tag || bytes[0] & bytes[2] & bytes[4] & 1 == 0 {
         return None;
     }
-    let high = u64::from((a >> 1) & 7) << 30;
-    let middle = u64::from(u16::from_be_bytes([b, c]) >> 1) << 15;
-    Some(high | middle | u64::from(u16::from_be_bytes([d, e]) >> 1))
+    let group = |at: usize| u64::from(u16::from_be_bytes([bytes[at], bytes[at + 1]]) >> 1);
+    Some((u64::from((bytes[0] >> 1) & 7) << 30) | (group(1) << 15) | group(3))
 }
