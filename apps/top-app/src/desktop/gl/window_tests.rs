@@ -335,7 +335,7 @@ fn a_refused_swap_stops_the_presenter(window: &Window, size: [u32; 2]) {
         Arc,
         atomic::{AtomicBool, Ordering},
     };
-    use top_gfx_gl::{BuiltIn, WindowContext};
+    use top_gfx_gl::{BuiltIn, Preset, WindowContext};
     struct Releasing(top_platform_sdl::GlWindow, AtomicBool);
     impl WindowContext for Releasing {
         fn make_current(&self) -> Result<(), String> {
@@ -363,7 +363,7 @@ fn a_refused_swap_stops_the_presenter(window: &Window, size: [u32; 2]) {
     let exit = super::Exit {
         held: AtomicBool::new(false),
     };
-    let built = super::build(&context, &exit, BuiltIn::Scanlines, size).unwrap();
+    let built = super::build(&context, &exit, Preset::BuiltIn(BuiltIn::Scanlines), size).unwrap();
     let mut screen = GlScreen::adopt(window, "scanlines", built).unwrap();
     let mut bridge = UiBridge::default();
     let field = Duration::from_micros(16_683);

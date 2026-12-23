@@ -909,6 +909,10 @@ struct Desktop<I = SdlInput> {
     folders: Folders,
     location_choice: (Sender<LocationChoice>, Receiver<LocationChoice>),
     pick_location: Option<DataFolder>,
+    /// The custom shader preset's file dialog: its answer, and whether to
+    /// open it.
+    shader_choice: (Sender<FileChoice>, Receiver<FileChoice>),
+    pick_shader: bool,
     /// A missing library file the player asked to locate: the picker opens
     /// on the next pass that has the window (UX-A5).
     locate_missing: Option<top_content::Source>,
@@ -1180,6 +1184,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             locate_missing: None,
             relink_missing: None,
             location_choice: mpsc::channel(),
+            shader_choice: mpsc::channel(),
+            pick_shader: false,
             library: Scanner::default(),
             library_settings: None,
             library_data: library_data::LibraryData::default(),
@@ -1463,6 +1469,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Ok((location, choice)) = self.location_choice.1.try_recv() {
             match choice {
                 Ok(Some(path)) => self.change_location(location, Some(path)),
+                Ok(None) => (),
+                Err(error) => self.report(error),
+            }
+            changed = true;
+        }
+        if let Ok(choice) = self.shader_choice.1.try_recv() {
+            match choice {
+                Ok(Some(path)) => self.set_shader_file(Some(path)),
                 Ok(None) => (),
                 Err(error) => self.report(error),
             }
@@ -1758,6 +1772,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             top_platform_sdl::choose_folder(window, move |choice| {
                 let _ = sender.send((location, choice));
             });
+        }
+        if std::mem::take(&mut self.pick_shader) {
+            let sender = self.shader_choice.0.clone();
+            if let Err(error) = top_platform_sdl::choose_shader_preset(window, move |choice| {
+                let _ = sender.send(choice);
+            }) {
+                self.report(error);
+            }
         }
         if let Some(missing) = self.locate_missing.take() {
             self.begin_game_picker();
