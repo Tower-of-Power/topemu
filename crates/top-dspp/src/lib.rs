@@ -533,9 +533,12 @@
 //!     which feed a **64-bit (2 stereo pairs) double-buffered output stack**
 //!     (`AudioOutStatus` at `0x0EB` reports `AUDLOCK`, `LFTFULL`, `RGTFULL`)
 //!     into CLIO's I2S serializer (`AUDOUT` at `0x0024`). On FZ-1, `XACLK =
-//!     16.9344 MHz = 384 * 44,100 Hz` gives `AUDBCK = 2.8224 MHz` (`BITCLKR =
-//!     5`, see `top-clio` quirk 16 and U-1058) and `AUDWS = 44,100.000 Hz` (`WRDREL = 15`) into an AK4316 16-bit
-//!     8x-oversampling stereo DAC (1.4 Vrms / 1 Vpp @ 600 Ohm, 3-pole analog
+//!     16.9344 MHz = 384 * 44,100 Hz`. The boot word (`BITCLKR = 5`,
+//!     `WRDREL = 15`) gives `AUDWS = 44,100.000 Hz` and 64 bit clocks per
+//!     frame, `AUDBCK = 2.8224 MHz`. The specification's `(BITCLKR + 1) * 2`
+//!     reaches that `AUDBCK` only from a 33.8688 MHz input, which stays open
+//!     (`top-clio` quirk 16, U-1058). `AUDWS` and the data go into an
+//!     AK4316 16-bit 8x-oversampling stereo DAC (1.4 Vrms / 1 Vpp @ 600 Ohm, 3-pole analog
 //!     LPF). There is **no hardware master volume**: all channel and master
 //!     gain scaling occurs digitally inside DSPP, and hardware `ADBIO` bit 1
 //!     controls only the analog output mute transistor (official \[2]
