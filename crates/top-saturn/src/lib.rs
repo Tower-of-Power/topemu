@@ -12,7 +12,8 @@
 //!
 //! This crate holds what belongs to the board and to no single chip: the
 //! address decode ([`map`]), the clock tree and raster constants
-//! ([`timing`]) and the console profiles ([`profile`]). Machine execution
+//! ([`timing`]), the console profiles ([`profile`]) and the peripheral report
+//! formats ([`controller`]). Machine execution
 //! belongs to `top-machine-saturn` (plan, crate map).
 //!
 //! ## Address decode
@@ -58,6 +59,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+pub mod controller;
 pub mod map;
 pub mod profile;
 pub mod timing;
