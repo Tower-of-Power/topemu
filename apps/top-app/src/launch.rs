@@ -1827,18 +1827,6 @@ fn stage_bytes_with_key(
         return nes::stage(config, folders, source, key, bytes, resolution);
     }
     if resolution.family == Family::Jaguar {
-        let extension = source.game_path().extension().and_then(|ext| ext.to_str());
-        let media = top_content::jaguar::classify_declared(extension, &bytes, bytes.len() as u64);
-        // These need a development boot ROM and an upload, which the desktop
-        // cannot arrange yet. As a cartridge they would only show a black screen.
-        if media != top_content::jaguar::Media::Cartridge {
-            return Err(refuse(
-                Some(&key),
-                load_error::unsupported_family(top_session::UnsupportedCartridgeFamily(
-                    "Jaguar executable and headerless",
-                )),
-            ));
-        }
         return jag::stage_cartridge(config, folders, source, key, &bytes, resolution);
     }
     if resolution.family == Family::Lynx {
@@ -2706,11 +2694,7 @@ impl Staged {
             Launch::Nes(nes) => nes.canonical_payload(),
             Launch::Pce(pce) => pce.canonical_rom_bytes(),
             Launch::NeoGeo(neogeo) => neogeo.cheat_program().unwrap_or(&[]),
-            Launch::Jag(jag) => jag
-                .launch
-                .cartridge
-                .as_ref()
-                .map_or(&[][..], top_runtime::launch::jag::Cartridge::bytes),
+            Launch::Jag(jag) => jag.program_bytes(),
             _ => self.bytes.as_slice(),
         };
         crate::games_index::rom_sha1(bytes)
