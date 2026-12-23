@@ -1594,7 +1594,9 @@ mod settings {
             "b384093e90e41c5d0b8237c30ec57bb63bcd32292230b55007f7576137432384",
         );
         assert!(settings.shows("This game uses global settings."));
-        assert!(settings.shows("Applies at next start."));
+        assert!(settings.shows(
+"The console the game runs on. Automatic reads it from the game and prefers USA, then Japan, then Europe when the game allows several. Europe runs at 50 Hz, the others at 60 Hz. Applies at next start."
+));
         assert_eq!(settings.tree.focus, settings.node(Role::Tab, "General").0);
         let mut focused = settings;
         let region = focused.node(Role::ComboBox, "Region").0;
@@ -1617,7 +1619,7 @@ mod settings {
         let selected = s.picture();
         selected.image(
             "edited",
-            "3fdd522eacb9fa9399c0e1c8e45c007dbb99fb51cb85f56f00deb6b26aa19ff9",
+            "ece2ee4e479a995454e245486e2400911e2ed394eaf3bf4de9bd0fd489fefd5a",
         );
         assert_eq!(
             selected.node(Role::ComboBox, "Region").1.value(),
@@ -1627,7 +1629,9 @@ mod settings {
             selected.tree.focus,
             selected.node(Role::ComboBox, "Region").0
         );
-        assert!(selected.shows("Applies at next start. Global: Automatic."));
+        assert!(selected.shows(
+"The console the game runs on. Automatic reads it from the game and prefers USA, then Japan, then Europe when the game allows several. Europe runs at 50 Hz, the others at 60 Hz. Applies at next start. Global: Automatic."
+));
         assert_eq!(
             s.changes,
             [SettingsChange {
