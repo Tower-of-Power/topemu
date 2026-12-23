@@ -11,10 +11,12 @@
 //! # Overview
 //!
 //! [`overlay_disc`] takes an imported disc and an ordered chain of packs of
-//! the form `sectors`, and returns an ordinary imported disc. Each link wraps
-//! the disc beneath it in a frame source that swaps the 2,352 main-channel
-//! bytes of the sectors it replaces. The drive, the core and the savestate
-//! code see no difference between the result and an image of the same disc.
+//! the forms `sectors` and `files`, and returns an ordinary imported disc.
+//! Each link wraps the disc beneath it in a frame source that swaps the 2,352
+//! main-channel bytes of the sectors it replaces. The drive, the core and the
+//! savestate code see no difference between the result and an image of the
+//! same disc.
+//! `place.rs` compiles the `files` form to such a layer.
 //!
 //! # Behaviour and quirks
 //!
@@ -24,8 +26,9 @@
 //!    sectors get the sync, header, EDC and ECC of their position from the
 //!    routine that imports cooked images.
 //! 3. **Order** (§4.2, frozen). A link sits on the result of the links before
-//!    it, so the later one wins, and its `[[game]]` names the disc directly
-//!    beneath it. Two tables of one pack may not replace the same sector.
+//!    it, so the later one wins. The `[[game]]` of a `sectors` pack names the
+//!    disc directly beneath it, that of a `files` pack the base of the chain.
+//!    Two tables of one pack may not replace the same sector or file.
 //! 4. **What stays** (§4.1). Tracks, indices, CONTROL flags, lead-out, sector
 //!    kinds and subcode are those of the base. A sector at or past the
 //!    lead-out or between two sessions is refused, and so is `mode1` on an
@@ -43,33 +46,48 @@
 //!    sector as reconstructed from cooked bytes, whatever the base had.
 //! 8. **Memory**. Replaced sectors are held in memory, at most
 //!    [`RESIDENT_CAP`] for one chain. A zip member can only be read from its
-//!    start, so it could not serve a drive that seeks, and a copy in memory
-//!    cannot change under a running game. Nothing is unpacked to disk.
+//!    start, so it could not serve a drive that seeks, and a copy cannot
+//!    change under a running game. A `files` pack that does not fit goes to
+//!    an unnamed temporary file in the cache folder of [`StreamOptions`],
+//!    which the system removes with the disc; without that folder it is
+//!    refused.
 //! 9. **Refusal** (§4.6). Any fault refuses the whole chain. The disc handed
 //!    in is consumed, so a caller cannot start the base game by mistake.
+//! 10. **Placement** `iso-place-v1` (§4.3, frozen). A file stays at its block
+//!     if it needs no more blocks than before, else moves to the lowest run
+//!     of free blocks. An unused block is free only if its user bytes are
+//!     zero. The old extent of a moved file stays as it was.
+//! 11. **Marked sectors**. A `files` pack rewrites a sector only if it is
+//!     clean Mode 1: sync, address, EDC and ECC (U-3802). The free blocks a
+//!     file moves to are not checked, as §4.3 examines only their user bytes.
 //!
 //! # Known unknowns
 //!
 //! - U-3802 — whether software can tell a regenerated Mode 1 sector from the
 //!   mastered one. A `mode1` sector always gets correct codes: the codes of
 //!   the sector it replaces are not examined, nor copied. An author who needs
-//!   a wrong code supplies the sector as `raw`.
+//!   a wrong code supplies the sector as `raw`. The `files` form refuses to
+//!   replace a sector whose codes are wrong.
 //!
 //! # References
 //!
 //! 1. ADR-0043, "Graphics packs, content overlays and FMV replacement", §4.1,
-//!    §4.2, §4.5, §4.6, §6.2 and §7.2.
+//!    §4.2, §4.3, §4.5, §4.6, §6.2 and §7.2.
 //! 2. Canonical fingerprint: `crates/top-content/src/disc/model.rs`.
 //! 3. Frame source contract: `crates/top-disc/src/media.rs`.
+//! 4. ECMA-119, "Volume and file structure of CD-ROM for information
+//!    interchange": the reader in `crates/top-disc/src/iso9660.rs`.
 
 mod error;
+mod place;
 #[cfg(test)]
 mod tests;
 
 use std::{
     collections::BTreeMap,
-    io::{self, Read},
-    sync::Arc,
+    fs::File,
+    io::{self, BufWriter, Read, Write},
+    sync::{Arc, Mutex},
 };
 
 use sha2::{Digest, Sha256};
@@ -79,10 +97,13 @@ use top_core::{
 };
 
 pub use error::{OverlayError, OverlayProblem};
+pub use place::{FilesReport, PlacedFile, Placement};
+
+use place::Volume;
 
 use super::{
-    DiscError, DiscManifest, ErrorKind, ImportOptions, RESIDENT_CAP, ResidentDisc, SESSION_SCHEMA,
-    StreamOptions,
+    DiscError, DiscManifest, ErrorKind, FileRange, ImportOptions, RESIDENT_CAP, ResidentDisc,
+    SESSION_SCHEMA, StreamOptions,
     coding::{self, PAYLOAD, SECTOR, TimelineHasher},
     family,
     import::{
@@ -93,22 +114,82 @@ use super::{
     stream::{DataTrackHasher, DataTrackHashes},
 };
 use crate::pack::{
-    Body, GameIdentity, Overlay, Pack, PackDigest, PackError, SectorMode, SectorRange,
+    self, Body, FileReplacement, GameIdentity, Overlay, Pack, PackDigest, PackError, SectorMode,
+    SectorRange,
 };
 
 /// Absolute frame of sector 0 of the program area.
 const PROGRAM: u32 = 150;
-/// The version of `iso-place-v1`. The `sectors` form places nothing; the
-/// field keeps the cache key's shape for the `files` form.
+/// The version of `iso-place-v1`, in the cache key of every form.
 const PLACEMENT_RULE: u32 = 1;
 
-struct Replaced {
-    raw: Box<[u8; SECTOR]>,
-    main: MainChannelEvidence,
+enum Replaced {
+    /// All 2,352 bytes.
+    Held {
+        raw: Box<[u8; SECTOR]>,
+        main: MainChannelEvidence,
+    },
+    /// The 2,048 user bytes at this offset of the layer's spool.
+    Spooled(u64),
 }
 
 /// Replaced sectors by absolute frame.
-type Layer = BTreeMap<u32, Replaced>;
+#[derive(Default)]
+struct Layer {
+    sectors: BTreeMap<u32, Replaced>,
+    spool: Option<FileRange>,
+}
+
+impl Layer {
+    /// Put the replacement of a frame, if there is one, in `raw`.
+    fn read(&self, frame: u32, raw: &mut [u8; SECTOR]) -> io::Result<()> {
+        match self.sectors.get(&frame) {
+            None => {}
+            Some(Replaced::Held { raw: held, .. }) => *raw = **held,
+            Some(Replaced::Spooled(offset)) => {
+                let spool = self.spool.as_ref().ok_or(io::ErrorKind::NotFound)?;
+                let mut user = [0; PAYLOAD];
+                spool.read_exact_at(*offset, &mut user)?;
+                *raw = coding::cook_mode1(&user, frame).map_err(io::Error::other)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Builds a layer of Mode 1 sectors from their user bytes.
+struct LayerWriter {
+    layer: Layer,
+    /// Where the bytes go if they are too many to hold.
+    spool: Option<BufWriter<File>>,
+    spooled: u64,
+}
+
+impl LayerWriter {
+    fn push(&mut self, frame: u32, user: &[u8; PAYLOAD]) -> io::Result<()> {
+        let sector = if let Some(spool) = &mut self.spool {
+            spool.write_all(user).map_err(|error| spool_error(&error))?;
+            let offset = self.spooled;
+            self.spooled += PAYLOAD as u64;
+            Replaced::Spooled(offset)
+        } else {
+            mode1(user, frame)?
+        };
+        self.layer.sectors.insert(frame, sector);
+        Ok(())
+    }
+
+    fn finish(mut self) -> io::Result<Layer> {
+        if let Some(spool) = self.spool {
+            let file = spool
+                .into_inner()
+                .map_err(|error| spool_error(error.error()))?;
+            let file = Arc::new(Mutex::new(file));
+            self.layer.spool = Some(FileRange::new(file, 0, self.spooled));
+        }
+        Ok(self.layer)
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 struct Identity {
@@ -140,10 +221,9 @@ impl FrameSource for LayeredDisc {
     fn read(&self, frame: u32, out: &mut Frame) -> Result<(), MediaFault> {
         // A replaced sector keeps the kind and the subcode of the base.
         self.beneath.read_normalized(frame, out)?;
-        if let Some(sector) = self.layer.get(&frame) {
-            out.raw = *sector.raw;
-        }
-        Ok(())
+        self.layer
+            .read(frame, &mut out.raw)
+            .map_err(|error| fault(frame, error.to_string()))
     }
 }
 
@@ -161,22 +241,33 @@ impl SectorEvidenceSource for LayeredDisc {
     }
 
     fn sector_evidence(&self, frame: u32) -> Result<SectorEvidence, MediaFault> {
-        let base = self.beneath.evidence().ok_or_else(|| MediaFault {
-            frame,
-            container: "overlay".into(),
-            path: String::new(),
-            code: 1,
-            reason: "the disc beneath has no sector evidence".into(),
-        })?;
+        let base = self
+            .beneath
+            .evidence()
+            .ok_or_else(|| fault(frame, "the disc beneath has no sector evidence".into()))?;
         let mut evidence = base.sector_evidence(frame)?;
-        if let Some(sector) = self.layer.get(&frame) {
-            evidence.main = sector.main;
+        match self.layer.sectors.get(&frame) {
+            None => {}
+            Some(Replaced::Held { main, .. }) => evidence.main = *main,
+            Some(Replaced::Spooled(_)) => {
+                evidence.main = MainChannelEvidence::ReconstructedCooked;
+            }
         }
         Ok(evidence)
     }
 }
 
-/// Lay an ordered chain of `sectors` overlays over a disc. The work runs on a
+fn fault(frame: u32, reason: String) -> MediaFault {
+    MediaFault {
+        frame,
+        container: "overlay".into(),
+        path: String::new(),
+        code: 1,
+        reason,
+    }
+}
+
+/// Lay an ordered chain of disc overlays over a disc. The work runs on a
 /// worker thread, with the progress and cancellation of `options`: one pass
 /// over the disc for each link whose result `streaming`'s cache does not hold.
 /// Without packs the disc comes back untouched.
@@ -189,16 +280,42 @@ pub fn overlay_disc(
     options: &ImportOptions<'_>,
     streaming: &StreamOptions,
 ) -> Result<ResidentDisc, OverlayError> {
+    lay(disc, packs, options, streaming, false).map(|(disc, _)| disc)
+}
+
+/// [`overlay_disc`], and what compiling each pack of the form `files` did, in
+/// chain order. Counting the free blocks reads every block no file covers.
+///
+/// # Errors
+/// Those of [`overlay_disc`].
+pub fn overlay_disc_with_report(
+    disc: ResidentDisc,
+    packs: &mut [Pack],
+    options: &ImportOptions<'_>,
+    streaming: &StreamOptions,
+) -> Result<(ResidentDisc, Vec<FilesReport>), OverlayError> {
+    lay(disc, packs, options, streaming, true)
+}
+
+fn lay(
+    disc: ResidentDisc,
+    packs: &mut [Pack],
+    options: &ImportOptions<'_>,
+    streaming: &StreamOptions,
+    report: bool,
+) -> Result<(ResidentDisc, Vec<FilesReport>), OverlayError> {
     let Some(first) = packs.first().map(|pack| pack.manifest().name.clone()) else {
-        return Ok(disc);
+        return Ok((disc, Vec::new()));
     };
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
                 let mut chain = Chain::new(&disc, options, streaming);
-                packs
+                chain.reports = report.then(Vec::new);
+                let disc = packs
                     .iter_mut()
-                    .try_fold(disc, |disc, pack| chain.link(disc, pack))
+                    .try_fold(disc, |disc, pack| chain.link(disc, pack))?;
+                Ok::<_, OverlayError>((disc, chain.reports.unwrap_or_default()))
             })
             .join()
             .unwrap_or_else(|_| {
@@ -217,6 +334,8 @@ struct Chain<'a> {
     digests: Vec<PackDigest>,
     /// Bytes of replaced sectors that still fit.
     room: u64,
+    /// One for each `files` pack so far, if the caller wants them.
+    reports: Option<Vec<FilesReport>>,
     options: &'a ImportOptions<'a>,
     streaming: &'a StreamOptions,
 }
@@ -252,6 +371,7 @@ impl<'a> Chain<'a> {
             base_evidence: base.ngcd_evidence_digest(),
             digests: Vec::new(),
             room: RESIDENT_CAP,
+            reports: None,
             options,
             streaming,
         }
@@ -267,10 +387,13 @@ impl<'a> Chain<'a> {
     }
 
     fn apply(&mut self, disc: ResidentDisc, pack: &mut Pack) -> Result<ResidentDisc, Fault> {
-        let (ranges, expected) = sectors_form(pack, disc.fingerprint())?;
+        let (changes, expected) = disc_form(pack, self.base, disc.fingerprint())?;
         let built = timeline(disc.manifest());
         let digest = pack.digest().map_err(whole)?;
-        let layer = self.load(pack, &ranges, &built, disc.toc())?;
+        let layer = match changes {
+            Changes::Sectors(ranges) => self.load(pack, &ranges, &built, disc.toc())?,
+            Changes::Files(files) => self.compile(pack, &files, &built, disc.toc())?,
+        };
         if pack.digest().map_err(whole)? != digest {
             return Err((None, OverlayProblem::Changed));
         }
@@ -313,7 +436,7 @@ impl<'a> Chain<'a> {
         built: &BuiltDisc,
         beneath: &CdToc,
     ) -> Result<Layer, Fault> {
-        let mut layer = Layer::new();
+        let mut layer = BTreeMap::new();
         for range in ranges {
             let fault = |problem: OverlayProblem| (Some(range.line), problem);
             ensure_running(self.options).map_err(whole)?;
@@ -343,14 +466,91 @@ impl<'a> Chain<'a> {
                 for frame in frames {
                     layer.insert(frame, framed(reader, range.mode, frame)?);
                 }
-                if reader.read(&mut [0])? != 0 {
-                    return Err(io::Error::other("it is longer than it was"));
-                }
-                Ok(())
+                at_end(reader)
             })
             .map_err(|error| fault(error.into()))?;
         }
-        Ok(layer)
+        Ok(Layer {
+            sectors: layer,
+            spool: None,
+        })
+    }
+
+    /// Place every file and frame the blocks they and the changed directory
+    /// records take.
+    fn compile(
+        &mut self,
+        pack: &mut Pack,
+        files: &[FileReplacement],
+        built: &BuiltDisc,
+        beneath: &CdToc,
+    ) -> Result<Layer, Fault> {
+        let mut lengths = Vec::with_capacity(files.len());
+        for file in files {
+            let length = pack.read_with(&file.with, |_, length| Ok(length));
+            lengths.push(length.map_err(whole)?);
+        }
+        let volume = Volume::new(beneath, built, self.options).map_err(whole)?;
+        let plan = place::plan(&volume, files, &lengths, self.reports.is_some())?;
+
+        let blocks: u64 = plan.files.iter().map(|file| u64::from(file.blocks)).sum();
+        let mut writer = self
+            .writer(blocks + plan.directories.len() as u64)
+            .map_err(whole)?;
+        for (file, placed) in files.iter().zip(&plan.files) {
+            ensure_running(self.options).map_err(whole)?;
+            pack.read_with(&file.with, |reader, _| {
+                let mut left = placed.length as usize;
+                let start = volume.first + placed.start;
+                for frame in start..start + placed.blocks {
+                    let mut user = [0; PAYLOAD];
+                    let filled = left.min(PAYLOAD);
+                    reader.read_exact(&mut user[..filled])?;
+                    left -= filled;
+                    writer.push(frame, &user)?;
+                }
+                at_end(reader)
+            })
+            .map_err(whole)?;
+        }
+        for (block, user) in &plan.directories {
+            writer
+                .push(volume.first + block, user)
+                .map_err(|error| whole(io_error(&error)))?;
+        }
+        if let (Some(reports), Some(free_blocks)) = (&mut self.reports, plan.free_blocks) {
+            reports.push(FilesReport {
+                pack: pack.manifest().name.clone(),
+                files: plan.reported,
+                free_blocks,
+            });
+        }
+        writer.finish().map_err(|error| whole(io_error(&error)))
+    }
+
+    /// For a layer of this many sectors, in memory while the chain has room.
+    fn writer(&mut self, sectors: u64) -> Result<LayerWriter, OverlayProblem> {
+        let spool = if let Some(room) = self.room.checked_sub(sectors * SECTOR as u64) {
+            self.room = room;
+            None
+        } else {
+            let folder = self.streaming.cache_dir.as_ref();
+            let folder =
+                folder
+                    .filter(|folder| folder.is_absolute())
+                    .ok_or(OverlayProblem::TooLarge {
+                        limit: RESIDENT_CAP,
+                    })?;
+            let file = std::fs::create_dir_all(folder)
+                .and_then(|()| tempfile::tempfile_in(folder))
+                .map_err(|error| io_error(&spool_error(&error)))?;
+            Some(BufWriter::new(file))
+        };
+        Ok(LayerWriter {
+            layer: Layer::default(),
+            spool,
+            spooled: 0,
+        })
     }
 
     fn cache_key(&self) -> [u8; 32] {
@@ -394,15 +594,30 @@ impl<'a> Chain<'a> {
     }
 }
 
-/// The ranges and the expected result of a pack that fits `disc`.
-fn sectors_form(
+/// What a pack that fits the disc changes.
+enum Changes {
+    Sectors(Vec<SectorRange>),
+    Files(Vec<FileReplacement>),
+}
+
+/// The changes and the expected result of a pack. `beneath` is the disc
+/// directly under it and `base` the first of the chain.
+fn disc_form(
     pack: &Pack,
-    disc: [u8; 32],
-) -> Result<(Vec<SectorRange>, Option<[u8; 32]>), Fault> {
+    base: [u8; 32],
+    beneath: [u8; 32],
+) -> Result<(Changes, Option<[u8; 32]>), Fault> {
     let manifest = pack.manifest();
-    let (ranges, result) = match &manifest.body {
-        Body::Overlay(Overlay::Sectors { ranges, result }) => (ranges, *result),
-        Body::Overlay(Overlay::Files { .. }) => return Err((None, OverlayProblem::FilesForm)),
+    let (changes, result, disc) = match &manifest.body {
+        Body::Overlay(Overlay::Sectors { ranges, result }) => {
+            (Changes::Sectors(ranges.clone()), *result, beneath)
+        }
+        // A file is found by its path, whatever an earlier link changed.
+        Body::Overlay(Overlay::Files {
+            volume: pack::Volume::Iso9660,
+            files,
+            result,
+        }) => (Changes::Files(files.clone()), *result, base),
         Body::Overlay(Overlay::Bytes { .. } | Overlay::Patch { .. }) => {
             return Err((None, OverlayProblem::RomOverlay));
         }
@@ -425,7 +640,7 @@ fn sectors_form(
             },
         ));
     }
-    Ok((ranges.clone(), result))
+    Ok((changes, result))
 }
 
 /// The absolute frames a file of `length` bytes replaces.
@@ -481,20 +696,43 @@ fn framed(reader: &mut dyn Read, mode: SectorMode, frame: u32) -> io::Result<Rep
         SectorMode::Mode1 => {
             let mut user = [0; PAYLOAD];
             reader.read_exact(&mut user)?;
-            Replaced {
-                raw: Box::new(coding::cook_mode1(&user, frame).map_err(io::Error::other)?),
-                main: MainChannelEvidence::ReconstructedCooked,
-            }
+            mode1(&user, frame)?
         }
         SectorMode::Raw => {
             let mut raw = Box::new([0; SECTOR]);
             reader.read_exact(raw.as_mut_slice())?;
-            Replaced {
+            Replaced::Held {
                 raw,
                 main: MainChannelEvidence::SuppliedRaw,
             }
         }
     })
+}
+
+fn mode1(user: &[u8; PAYLOAD], frame: u32) -> io::Result<Replaced> {
+    Ok(Replaced::Held {
+        raw: Box::new(coding::cook_mode1(user, frame).map_err(io::Error::other)?),
+        main: MainChannelEvidence::ReconstructedCooked,
+    })
+}
+
+/// A file must not have grown since its length was read.
+fn at_end(reader: &mut dyn Read) -> io::Result<()> {
+    if reader.read(&mut [0])? != 0 {
+        return Err(io::Error::other("it is longer than it was"));
+    }
+    Ok(())
+}
+
+/// Inside a pack's read this is reported beside the name of the pack's file,
+/// so it says which side failed.
+fn spool_error(error: &io::Error) -> io::Error {
+    let reason = format!("no copy could be kept in the cache folder: {error}");
+    io::Error::new(error.kind(), reason)
+}
+
+fn io_error(error: &io::Error) -> DiscError {
+    DiscError::new(ErrorKind::Io, error.to_string())
 }
 
 /// The timeline a manifest describes, as the fingerprint reads it.

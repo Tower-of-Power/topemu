@@ -1,0 +1,249 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# Philips CD-i: plan
+
+- **Date:** 2026-12-23
+- **Slug:** `cdi`. Unknown range: U-4600..U-4699.
+- **Research:** [README.md](README.md), [scc68070.md](scc68070.md).
+- **Status:** proposed. No GitHub issue exists yet; the ticket list below is the input for them.
+
+**Goal.** A Mono-I player (CDI 210/00 and 220/20 class) that boots the owner's
+system ROM, runs base-case discs with picture, ADPCM and CD-DA sound and a
+pointing device, then the Digital Video Cartridge. Later boards follow as
+separate cuts.
+
+## Decisions
+
+| # | Decision | Rejected alternative and why |
+| --- | --- | --- |
+| D1 | First board is Mono-I (MCD212, CDIC, SLAVE), 50 Hz and 60 Hz variants. | Mono-III/IV first: better CD chip documentation, but no hardware-checked reference notes and no dumped input firmware story as clear as Mono-I's. The two-chip SCC66470 boards: no register document. |
+| D2 | The processor is a new chip crate, `top-scc68070`, with its own execution engine and timing table taken from the Philips datasheet. | Parameterising `top-m68000`: its micro-program is the MC68000 bus sequence, clock by clock. The SCC68070 has other clock counts, other exception frames and restartable bus errors, and no public bus-cycle-level description. Bending the shared table would put four merged families at risk for a chip that cannot use its precision. |
+| D3 | `top-scc68070` reuses the 68000 instruction-set knowledge (operand decode, flag equations, divide, multiply and BCD results) through a small public module exported by `top-m68000`, not a copy. Until that export exists the crate carries its own decode table written from the Philips manual. | A permanent second copy of the arithmetic: two places to fix the same flag bug. |
+| D4 | The on-chip peripherals (UART, I²C, timers, DMA, MMU, interrupt controller) live in `top-scc68070` as separate modules behind the processor's internal address decode (bit 31 set). | A `top-cdi` board module for them: they are part of the chip and return on any other SCC68070 machine. |
+| D5 | The video chip is one chip crate, `top-mcd212`, that owns the display control program, both plane decoders, mixing, cursor, and the memory-control facts (DRAM slots, ROM overlay, acknowledge timing). The board crate owns the DRAM and ROM bytes. | Splitting display and system controller into two crates: one chip, one register file, shared timing. |
+| D6 | Video is rendered line by line at the end of each line's control program, into the wide-timebase span model (ADR-0031), at 768 output pixels per line so that normal and double resolution planes mix without scaling decisions. | Per-pixel event rendering: nothing documented changes inside the active line except matte positions, which the line renderer handles as spans. |
+| D7 | Exact profile timing for the processor is instruction-granular: the datasheet clock count per instruction, bus accesses issued in documented order at the start of the instruction's time, DRAM slot waits added per access from the MCD212 slot rule. This is recorded as a HACKS.md entry when implemented, because the true intra-instruction placement is unknown (U-4601). | Waiting for bus-cycle measurements: no hardware owner, and an unknown never blocks. |
+| D8 | The CDIC is modelled from the published write-up plus reference behaviour, as a chip crate `top-cdic` whose header marks every register field with its evidence. The drive mechanism model is shared with the existing CD families through `top-disc`. | Skipping the CDIC by starting on a CIAP board: moves the same gap to the DVC and loses D1's advantages. |
+| D9 | CD-ROM XA ADPCM decoding (levels A, B, C) is a small chip-layer crate `top-xa-adpcm`, pure and table-driven, because the later CIAP boards and other planned CD systems use the same coding. | Inside `top-cdic`: it would be copied for the CIAP. |
+| D10 | Input starts with a high-level SLAVE (message protocol and pointing-device packets from the Philips note). Low-level 68HC05 emulation with the mask ROM is a later optional cut behind the same interface. | Low-level first: needs a new processor core and a firmware dump before the first picture, for no visible gain on base-case discs. |
+| D11 | Pointing devices are pluggable parts on two ports (front and rear): relative mouse, maneuvering gamepad, absolute tablet, screen device (light gun), mapped to host mouse, pad and touch. | One fixed gamepad: CD-i titles assume a pointer; some require two devices. |
+| D12 | NVRAM with clock is a chip crate `top-m48t08` (8 KB timekeeper), with the clock fed from emulated time seeded by a session value, never wall-clock time inside the core. | Host clock in the core: breaks determinism. |
+| D13 | The Digital Video Cartridge is a pluggable expansion part (`top-cdi` module `dvc`), built on `top-mpeg1` for video and a new `top-mpeg1-audio` crate (layers I and II). Its register model follows the reference emulator where documentation stops (U-4680..U-4684). | Building it into the machine: base-case players exist without it and at least one title behaves differently with it. |
+| D14 | Disc support: `top-disc` gains Mode 2 sector kinds (Form 1, Form 2, formless) and subheader access; the CD-i label and file-system reader goes to `top-content` for identification only. CD-i Ready and bridge discs are identified by the importer and need no core change beyond pregap reads. | A CD-i-only disc reader in the family crate: the Mode 2 gap is shared with every later CD system. |
+| D15 | Firmware is required and identified by SHA-1 per player model: system ROM, cartridge ROM, optional SLAVE ROM. No free replacement is planned. | A replacement CD-RTOS: an operating system project of its own. |
+| D16 | Region is a machine option (50 Hz or 60 Hz crystal and field timing), chosen from the system ROM identity, overridable. | Deriving it from the disc: discs carry no region. |
+| D17 | Save-state identity: one chunk per chip crate, family lock file `schemas/cdi.lock`, shared chips (`top-mpeg1`, the 68000 arithmetic) in `schemas/shared.lock`. Numbers are assigned at integration. | Reusing another family's lock file. |
+| D18 | No Play profile in the first plan. The whole machine is light (one 15 MHz processor, a line renderer). A Play profile is considered only for the cartridge decoder if measurements ask for it. | Designing a fast engine before the exact one exists. |
+
+## Crate map
+
+| Crate | Layer | Content | Depends on |
+| --- | --- | --- | --- |
+| `top-scc68070` | chip | processor core, exception frames, timing table, UART, I²C, timers, DMA, MMU, interrupt controller | `top-bus`, `top-state`, `top-time`, later `top-m68000` (arithmetic export) |
+| `top-mcd212` | chip | registers, display control program, plane decoders, mixer, cursor, memory-control timing | `top-state`, `top-time` |
+| `top-cdic` | chip | sector buffers, filter, register file, interrupt and DMA requests, audio routing | `top-disc`, `top-xa-adpcm`, `top-state`, `top-time` |
+| `top-xa-adpcm` | chip | sound-group parser, level A/B/C decoder, exact-ratio resampler taps | `top-state` |
+| `top-m48t08` | chip | 8 KB RAM and timekeeper registers | `top-state` |
+| `top-mpeg1-audio` | chip | MPEG-1 audio layers I and II | `top-state` |
+| `top-cdi` | family | board decode, DRAM and ROM, SLAVE (high-level), pointing devices, attenuator and mixer, cartridge part, profiles, timing constants | the chip crates above, `top-mpeg1`, `top-audio` |
+| `top-machine-cdi` | machine | assembly, run loop, session, state, input and video adapters, as `top-machine-a8` does | `top-cdi`, chip crates, `top-core`, `top-bus`, `top-time`, `top-state` |
+| later: `top-mcd221`, `top-mc68hc05` | chip | CIAP for Mono-III/IV; low-level SLAVE and IKAT | — |
+
+Each module header holds the hardware specification (overview, register map,
+numbered quirks, unknowns, references), as the project rule says.
+
+## Foundations needed from the shared architecture
+
+| Tag | Need | Why |
+| --- | --- | --- |
+| KERNEL-GAP 1 | `top-disc`: Mode 2 sector kinds (`Mode2Form1`, `Mode2Form2`, formless) on `SectorKind`, with subheader accessors and Form 1 correction entry points. | Every CD-i sector is Mode 2. Today the normalized frame knows Mode 1 and Audio. Shared with the later CD systems. |
+| KERNEL-GAP 2 | `top-m68000`: a public, engine-free module with operand decode and arithmetic results (flags, divide, multiply, BCD, shifts). | D3. Without it the second 68000-family core copies them. |
+| KERNEL-GAP 3 | A processor-owned internal bus region: accesses the processor answers itself (address bit 31 set) without a bus transaction, still visible to the debugger and watchpoints. | The SCC68070 peripherals. Other planned chips with on-chip peripherals need the same. |
+| KERNEL-GAP 4 | Restartable bus error in the bus protocol: a slave can refuse an access so that the master re-runs the instruction after the handler returns. | The SCC68070 MMU and the MCD212 bus-error timer. |
+| KERNEL-GAP 5 | Expansion parts that add memory and a second video source mixed by the main video chip (the cartridge picture is keyed behind the planes). | The Digital Video Cartridge. Related to ADR-0041 pluggable connections. |
+| KERNEL-GAP 6 | A session-seeded real-time clock service for timekeeper chips, deterministic and saved. | D12. Other families already have clocks; a shared rule avoids a per-family answer. |
+| KERNEL-GAP 7 | Pointer-class input in the host API: relative motion, absolute position and screen-device coordinates, per port, with host mouse capture. | D11. Light-gun families share it. |
+| KERNEL-GAP 8 | A domain id for the family clock and the content-layer identification of CD-i discs (label probe, Ready and bridge detection). | Integration numbers are the guardian's to assign. |
+
+## Execution profiles
+
+- **Exact (the only profile at first).** Processor per D7. MCD212 per line with
+  the documented DRAM slot rule. CDIC at sector granularity (75 Hz) with
+  sub-sector audio buffer timing. Audio produced at 44 100 Hz from exact
+  ratios.
+- **Play.** Not planned (D18). If the cartridge decoder needs it, the candidate
+  is decoding MPEG pictures on a worker with deterministic presentation times,
+  beside the exact decoder, never instead of it.
+
+## Work breakdown
+
+Sizes: S up to a day of agent work, M two or three, L a week. Order is
+dependency order; tickets in one group can run in parallel unless a dependency
+says otherwise. 96 tickets.
+
+### A. Specifications and scaffolding (9)
+
+| ID | Ticket | Size | Depends on |
+| --- | --- | --- | --- |
+| A1 | SCC68070 processor differences header (frames, timing rule, missing and added features) | M | — |
+| A2 | SCC68070 on-chip peripheral headers (UART, I²C, timers, DMA, MMU, interrupts) | M | — |
+| A3 | MCD212 header: registers, control program, coding, mixing, memory control | M | — |
+| A4 | CDIC header with evidence marks per field | M | — |
+| A5 | Board header: memory map, interrupts, clocks, reset sequence | S | A1–A4 |
+| A6 | SLAVE protocol and pointing-device header | S | — |
+| A7 | Cartridge header (versions, RAM, decoder model, unknowns) | M | — |
+| A8 | Disc format note: Mode 2 forms, label, real-time records, Ready and bridge | M | — |
+| A9 | ADR for the CD-i family (domain, crates, profiles, firmware policy) | S | A1–A8 |
+
+### B. Shared foundations (8)
+
+| ID | Ticket | Size | Depends on |
+| --- | --- | --- | --- |
+| B1 | KERNEL-GAP 1: Mode 2 kinds and subheader access in `top-disc` | M | A8 |
+| B2 | Form 1 error correction entry and Form 2 detection tests | S | B1 |
+| B3 | KERNEL-GAP 2: public arithmetic and decode module in `top-m68000` | M | — |
+| B4 | KERNEL-GAP 3: processor-internal region in the bus and debugger model | M | — |
+| B5 | KERNEL-GAP 4: restartable bus error in `top-bus` | M | — |
+| B6 | KERNEL-GAP 6: deterministic clock service for timekeeper chips | S | — |
+| B7 | KERNEL-GAP 7: pointer-class input in the host API | M | — |
+| B8 | Importer: CD-i label probe, Ready and bridge identification | M | B1, A8 |
+
+### C. Processor (17)
+
+| ID | Ticket | Size | Depends on |
+| --- | --- | --- | --- |
+| C1 | Crate skeleton: registers, status register, state structures | S | A1 |
+| C2 | Opcode decode table from the Philips manual | M | C1 |
+| C3 | Addressing modes and operand access order | M | C2 |
+| C4 | Data movement and logic instructions | M | C3 |
+| C5 | Arithmetic, multiply, divide, BCD (through B3 when available) | M | C3 |
+| C6 | Shifts, bit operations, `TAS` | S | C3 |
+| C7 | Program control, `MOVEM`, `LINK`, `STOP`, `RESET` | M | C3 |
+| C8 | Exception processing with format-word frames; `RTE` format check | M | C4 |
+| C9 | Bus error and address error long frame; instruction restart | L | C8, B5 |
+| C10 | Timing table per instruction and addressing mode | M | C4–C7 |
+| C11 | Interrupt controller: latched inputs, priority registers, autovectors | M | C8 |
+| C12 | Timer module | M | C11 |
+| C13 | UART | M | C11 |
+| C14 | I²C interface | S | C11 |
+| C15 | DMA channels | M | C11 |
+| C16 | MMU (segment descriptors; off by default if firmware never enables it) | M | C9 |
+| C17 | Own test programs: instruction results against 68000 vectors, frames and timing against the datasheet | M | C10 |
+
+### D. Video (18)
+
+| ID | Ticket | Size | Depends on |
+| --- | --- | --- | --- |
+| D1 | Crate skeleton: register file, control-program instruction decode, state | S | A3 |
+| D2 | Raster timing: line and field counters for 50 Hz, 60 Hz, 28 MHz, interlace | M | D1 |
+| D3 | ICA execution per field | M | D2 |
+| D4 | DCA execution per line, pointer stepping, automatic stop | M | D3 |
+| D5 | Status bits, interrupt sources and acknowledge | S | D3 |
+| D6 | CLUT banks and CLUT8, CLUT7, CLUT7+7, CLUT4 decoding | M | D4 |
+| D7 | RL7 and RL3 decoding | S | D6 |
+| D8 | DYUV decoding with interpolation and conversion | M | D4 |
+| D9 | RGB555 decoding | S | D4 |
+| D10 | Pixel repeat (mosaic file type) and pixel hold | S | D6 |
+| D11 | Transparency conditions and colour key with mask | M | D6 |
+| D12 | Matte registers and flags | M | D11 |
+| D13 | Plane weights and mixing, plane order, backdrop | M | D11 |
+| D14 | Cursor | S | D13 |
+| D15 | Memory control: ROM overlay after reset, DRAM slots, acknowledge delays, bus-error timer | M | D2 |
+| D16 | Standard-window (`ST`) cropping and overscan presentation | S | D13 |
+| D17 | Interlaced output and field parity to the presentation layer | M | D13 |
+| D18 | Own test programs for every coding and for the control program | M | D14 |
+
+### E. CD interface and audio (14)
+
+| ID | Ticket | Size | Depends on |
+| --- | --- | --- | --- |
+| E1 | `top-xa-adpcm`: sound-group parser and level A/B/C decoder | M | — |
+| E2 | Exact-ratio resampling to 44 100 Hz | S | E1 |
+| E3 | ADPCM vectors computed from the Green Book equations | S | E1 |
+| E4 | `top-cdic` skeleton: buffers, register file, state | S | A4 |
+| E5 | Drive model: seek, spin, read at 75 Hz through `top-disc` | M | B1, E4 |
+| E6 | Sector filter on file and channel masks; buffer selection | M | E5 |
+| E7 | Commands: read, seek, stop, table of contents, CD-DA play | L | E6 |
+| E8 | Interrupts and the DMA request to the processor | M | E7, C15 |
+| E9 | Audio sector routing to the ADPCM decoder; sound maps from memory | M | E7, E1 |
+| E10 | CD-DA playback and subchannel Q delivery | M | E7 |
+| E11 | Attenuator and mixer | S | E9 |
+| E12 | Audio output through `top-audio` | S | E11 |
+| E13 | Error paths: unreadable sectors, mode mismatch, lid open | M | E7 |
+| E14 | CDIC timing calibration against the reference contract (U-4643) | M | E8 |
+
+### F. Board and machine (13)
+
+| ID | Ticket | Size | Depends on |
+| --- | --- | --- | --- |
+| F1 | `top-cdi` skeleton: memory map, DRAM, ROM, timing constants, profiles | S | A5 |
+| F2 | Bus decode and interrupt wiring | M | F1, C11, D5 |
+| F3 | `top-m48t08` and NVRAM persistence | M | B6 |
+| F4 | High-level SLAVE: channels, messages, interrupt | M | A6 |
+| F5 | Pointing devices: relative, maneuvering, absolute, screen | M | F4, B7 |
+| F6 | Firmware identification by SHA-1 and model table | S | — |
+| F7 | `top-machine-cdi` skeleton modelled on `top-machine-a8` | M | F1 |
+| F8 | Run loop and scheduling of processor, video, CD | M | F7, C10, D4, E5 |
+| F9 | Save-state chunks and lock rows | M | F8 |
+| F10 | Workspace integration: members, domain id, lints, facade | S | F9, guardian numbers |
+| F11 | First boot milestone: system ROM reaches the player shell | L | F8 |
+| F12 | First disc milestone: a base-case disc shows picture and sound | L | F11, E9 |
+| F13 | 50 Hz and 60 Hz variants and model options | S | F11 |
+
+### G. Digital Video Cartridge (10)
+
+| ID | Ticket | Size | Depends on |
+| --- | --- | --- | --- |
+| G1 | `top-mpeg1-audio`: layer I and II decoder | L | — |
+| G2 | Cartridge part: RAM extension and ROM mapping | M | F2, A7 |
+| G3 | Video decoder register model on `top-mpeg1` | L | G2 |
+| G4 | Audio decoder register model | M | G1, G2 |
+| G5 | Stream delivery from the CD interface to the cartridge | M | G3, E8 |
+| G6 | Picture output keyed behind the MCD212 planes | M | G3, D13 |
+| G7 | Decoder timing and buffer levels | M | G5 |
+| G8 | Still pictures, slow motion, window and scaling features | M | G3 |
+| G9 | Video CD and bridge disc play through the cartridge ROM | M | G5, B8 |
+| G10 | Cartridge version options | S | G3 |
+
+### H. Desktop, debugger and release (7)
+
+| ID | Ticket | Size | Depends on |
+| --- | --- | --- | --- |
+| H1 | Session and library integration, sidebar entry, firmware prompts | M | F10 |
+| H2 | Input mapping: mouse capture, pad as maneuvering device, second port | M | F5, H1 |
+| H3 | Debugger: processor, on-chip peripherals, disassembly | M | F10 |
+| H4 | Debugger: video viewer (planes, control program per line, colour tables, mattes) | M | H3 |
+| H5 | Debugger: CD interface and sector log, audio channel view | M | H3 |
+| H6 | Strings in `locales/<lang>/cdi.ftl` | S | H1 |
+| H7 | Performance census entry and compatibility notes | S | F12 |
+
+Later cuts, not counted: Mono-III/IV with `top-mcd221`, low-level SLAVE and
+IKAT with `top-mc68hc05`, the SCC66470 boards, the keyboard, the modem and
+network titles.
+
+## Debugger and desktop
+
+- Processor view with the on-chip peripheral registers decoded, including the
+  interrupt priority registers and the pending latches.
+- Video view: both planes before mixing, the decoded control program for a
+  chosen line (the equivalent of a register log, since most registers are
+  written by that program), colour tables per bank, matte flags per line.
+- CD view: current position, filter masks, buffer contents, a sector log with
+  subheader fields, the ADPCM level and channel.
+- Desktop: firmware by SHA-1 with a clear message naming the model, a pointer
+  that captures the host mouse, two ports, a region option, a cartridge option.
+
+## Risks
+
+1. **The CDIC has no datasheet.** Its bits, commands and timing come from one
+   write-up and from reference behaviour. A wrong model shows up as discs that
+   do not load or audio that drifts. Mitigation: evidence marks per field,
+   unknown files, the reference contract, a later CIAP board as cross-check.
+2. **The cartridge decoder registers are undocumented and the references share
+   one lineage.** Mitigation: a pluggable part, D13, and the MPEG decoding
+   itself on the standard, which is public.
+3. **Processor timing is known per instruction only.** Titles that race the
+   video beam or the CD may depend on finer timing. Mitigation: D7 as a
+   registered hack, own timing tests, hardware measurements requested.
+4. No hardware and no firmware in the project's pool yet: the first boot
+   milestone waits for the owner's dumps.
+5. No redistributable test suite: the project writes its own.
