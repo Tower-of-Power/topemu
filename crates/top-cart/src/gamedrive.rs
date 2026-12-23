@@ -193,6 +193,8 @@ pub mod gdbios;
 use alloc::{boxed::Box, vec};
 use top_state::{MemBlock, MemId, Pod};
 
+use crate::host_text::HostText;
+
 const PAGE_LEN: usize = 0x10_0000;
 /// The board's SDRAM.
 pub const MEMORY_LEN: usize = 16 * PAGE_LEN;
@@ -320,6 +322,8 @@ pub struct GameDrive {
     gdbios: Box<[u8]>,
     /// SDRAM, in console byte order. The image is its base.
     pub memory: MemBlock,
+    /// Text for the connected computer. No part of the saved state.
+    text: HostText,
 }
 
 impl GameDrive {
@@ -347,6 +351,7 @@ impl GameDrive {
             versions: [a, b, c, d],
             gdbios: gdbios.into(),
             memory: MemBlock::media_backed(memory, contents),
+            text: HostText::default(),
         })
     }
 
@@ -355,9 +360,15 @@ impl GameDrive {
         self.state
     }
 
+    /// Text since the last call, each byte with its edge.
+    pub fn take_text(&mut self) -> alloc::vec::Vec<(u64, u8)> {
+        self.text.take()
+    }
+
     /// Install a state the board has validated with [`State::valid_at`].
     pub fn restore(&mut self, state: State) {
         self.state = state;
+        self.text.take();
     }
 
     /// Show `bank` in `page`. The bank wraps at 16 and a page above 5 is
@@ -466,6 +477,7 @@ impl GameDrive {
                 self.state.service = self.state.service & !0xffff | u32::from(value);
             }
             gdbios::CALL => self.call(value),
+            gdbios::TEXT => self.text.extend(at, &value.to_be_bytes()[1..]),
             _ => {}
         }
     }
@@ -736,6 +748,11 @@ mod tests {
         assert_eq!(call(4, 0xdead_0000), (0, pages, false));
         assert_eq!(call(9, 1).0, 0);
         assert_eq!(call(10, 1).0, u32::MAX);
+        // Text leaves the state alone.
+        let state = board.state();
+        board.write_register(gdbios::TEXT, 0xff41, 7);
+        assert_eq!(board.take_text(), [(7, b'A')]);
+        assert_eq!((board.take_text(), board.state()), (vec![], state));
     }
 
     #[test]

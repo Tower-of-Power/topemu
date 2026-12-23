@@ -130,6 +130,7 @@ impl System<Jag> {
                 | RunOutcome::UnknownHardware { .. }
         ) {
             av.publish(video, audio);
+            self.machine.sys.board.cart.publish_text(video);
         } else {
             av.video.enabled = false;
             av.audio.enabled = false;

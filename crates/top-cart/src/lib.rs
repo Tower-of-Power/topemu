@@ -163,6 +163,7 @@ mod flash;
 pub mod gamedrive;
 pub mod gb;
 pub mod gba;
+mod host_text;
 #[cfg(feature = "identify")]
 pub mod identify;
 mod image;
