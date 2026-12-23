@@ -21,8 +21,8 @@ use top_workbench::{
 
 use super::{
     BenchCommand, BenchCommandError, BenchMessage, BenchNotice, BenchOptions, BenchReply,
-    BenchState, Closed, NewSeat, SeatState, Starter, input::Controls, port::SeatPort,
-    seat::FieldSeat,
+    BenchState, Closed, NewSeat, SeatState, Starter, history::History, input::Controls,
+    port::SeatPort, seat::FieldSeat,
 };
 use crate::{
     AudioFamily, AudioMonitor, Balance, Clock, Command, CommandError, ConsoleOff, Discontinuity,
@@ -37,6 +37,9 @@ const NANOSECONDS: Ratio = Ratio {
     numerator: 1_000_000_000,
     denominator: NonZeroU64::MIN,
 };
+
+/// How far one tick of a held rewind goes, and how long it lasts.
+const REWIND_TICK: u64 = 1_000_000_000 / 60;
 
 fn nanoseconds(at: Instant) -> u64 {
     let (seconds, den) = at.seconds();
@@ -101,6 +104,7 @@ enum Change {
     Event(BenchEvent),
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent parts of the thread's state.
 pub(super) struct Stage<'a> {
     clock: &'a dyn Clock,
     inbox: mpsc::Receiver<BenchMessage>,
@@ -130,6 +134,9 @@ pub(super) struct Stage<'a> {
     edge: u64,
     deadline: Option<Duration>,
     slips: u64,
+    history: History,
+    rewinding: bool,
+    identity: Option<u64>,
 }
 
 impl<'a> Stage<'a> {
@@ -172,6 +179,9 @@ impl<'a> Stage<'a> {
             edge: 0,
             deadline: None,
             slips: 0,
+            history: History::new(options.rewind_seconds),
+            rewinding: false,
+            identity: None,
         };
         stage.publish();
         stage
@@ -189,12 +199,17 @@ impl<'a> Stage<'a> {
             self.audio.poll(now);
             let retry = self.poll_saves(now);
             #[cfg(target_os = "macos")]
-            if self.paused {
+            if self.paused && !self.rewinding {
                 activity = None;
             } else {
                 activity.get_or_insert_with(crate::macos_activity::GameActivity::begin);
             }
-            if self.paused {
+            let idle = if self.rewinding {
+                self.history.cuts().unwrap_or(0) == 0
+            } else {
+                self.paused
+            };
+            if idle {
                 match retry {
                     Some(retry) => self.clock.wait_until(retry),
                     None => thread::park(),
@@ -202,6 +217,9 @@ impl<'a> Stage<'a> {
             } else if let Some(due) = self.deadline.filter(|due| *due > now) {
                 self.clock
                     .wait_until(retry.map_or(due, |retry| due.min(retry)));
+            } else if self.rewinding {
+                self.rewind_tick(now);
+                self.publish();
             } else {
                 self.turn(self.stepping.is_some());
                 self.publish();
@@ -241,6 +259,10 @@ impl<'a> Stage<'a> {
     /// Offer dirty save memory to the workers. A seat whose worker is gone
     /// can write nothing more, so the bench pauses.
     fn poll_saves(&mut self, now: Duration) -> Option<Duration> {
+        if self.rewinding {
+            // The writes wait until the timeline is chosen.
+            return None;
+        }
         let mut retry: Option<Duration> = None;
         for seat in self.seats() {
             let station = &mut self.stations[usize::from(seat.0)];
@@ -374,9 +396,11 @@ impl<'a> Stage<'a> {
                 self.refused = true;
                 io::Error::other(format!("bench power-on: {error:?}"))
             })?;
+        self.identity = Some(bench.identity().digest());
         self.machines.bench = Some(bench);
         self.mixer = Some(Mixer::new(self.audio.rate(), &families, self.balance));
         self.anchor(None);
+        self.restart_history();
         Ok(())
     }
 
@@ -415,6 +439,7 @@ impl<'a> Stage<'a> {
             controls,
             stations,
             mixer,
+            history,
             ..
         } = self
         else {
@@ -465,6 +490,9 @@ impl<'a> Stage<'a> {
         if !self.record {
             drop(bench.take_log());
         }
+        let at = bench.next_turn().map_or(0, |(_, at)| nanoseconds(at));
+        let failures = history.record(bench, &members, at);
+        self.report_captures(failures);
         self.report_refused(report.refused);
         match report.end {
             TurnEnd::Complete => {}
@@ -494,6 +522,12 @@ impl<'a> Stage<'a> {
             if let RefusalReason::Event(error) = reason {
                 self.emit(seat, Event::InputFailed(error));
             }
+        }
+    }
+
+    fn report_captures(&self, failures: Vec<(SeatIndex, StateError)>) {
+        for (seat, error) in failures {
+            self.emit(seat, Event::RewindCaptureFailed(error));
         }
     }
 
@@ -562,7 +596,7 @@ impl<'a> Stage<'a> {
         self.meter.reset(now, self.edge);
         self.speed = 0.0;
         self.deadline = None;
-        let suspended = self.paused || self.stepping.is_some();
+        let suspended = self.paused || self.rewinding || self.stepping.is_some();
         let continues = matches!(
             reason,
             Some(Discontinuity::Resume | Discontinuity::PacingChanged)
@@ -588,6 +622,7 @@ impl<'a> Stage<'a> {
     /// With `drain`, play out what was produced and go on from there later.
     fn pause(&mut self, drain: bool) {
         self.paused = true;
+        self.rewinding = false;
         self.controls.set_suspended(true);
         if drain {
             self.audio.pause_after_pending();
@@ -601,6 +636,7 @@ impl<'a> Stage<'a> {
     fn resume(&mut self) -> Result<(), BenchCommandError> {
         self.runnable()?;
         self.paused = false;
+        self.rewinding = false;
         self.controls.set_suspended(false);
         self.anchor(Some(Discontinuity::Resume));
         Ok(())
@@ -617,6 +653,105 @@ impl<'a> Stage<'a> {
             BenchStatus::Faulted(seat) => Err(BenchCommandError::Faulted(seat)),
             BenchStatus::Broken => Err(BenchCommandError::Bench(BenchError::Broken)),
         }
+    }
+
+    // --- Rewind ---
+
+    fn restart_history(&mut self) {
+        if std::mem::take(&mut self.rewinding) {
+            self.controls.set_suspended(self.paused);
+            self.deadline = None;
+        }
+        if let Some(bench) = &mut self.machines.bench {
+            let at = bench.next_turn().map_or(0, |(_, at)| nanoseconds(at));
+            let failures = self.history.restart(bench, at);
+            self.report_captures(failures);
+        }
+    }
+
+    fn rewind_hold(&mut self, enabled: bool) -> Result<(), BenchCommandError> {
+        if self.rewinding == enabled {
+            return Ok(());
+        }
+        if enabled {
+            self.finish_field()?;
+            if self.history.cuts().is_none() {
+                return Err(BenchCommandError::NoHistory);
+            }
+            // The workers stay idle while the machines go back.
+            self.settle(None);
+        }
+        self.rewinding = enabled;
+        self.controls.set_suspended(enabled || self.paused);
+        self.anchor(Some(Discontinuity::Rewind));
+        Ok(())
+    }
+
+    fn step_back(&mut self) -> Result<(), BenchCommandError> {
+        if !self.paused {
+            return Err(BenchCommandError::MustBePaused);
+        }
+        self.rewinding = false;
+        self.finish_field()?;
+        self.settle(None);
+        self.go_back(u64::MAX)?;
+        self.anchor(Some(Discontinuity::Rewind));
+        Ok(())
+    }
+
+    /// Complete a field that a breakpoint has interrupted: history begins and
+    /// ends at bench cuts.
+    fn finish_field(&mut self) -> Result<(), BenchCommandError> {
+        self.bench()?;
+        if matches!(self.status(), BenchStatus::Interrupted(_)) {
+            self.turn(true);
+        }
+        match self.status() {
+            BenchStatus::Interrupted(_) => Err(BenchCommandError::Bench(BenchError::MidTurn)),
+            BenchStatus::Broken => Err(BenchCommandError::Bench(BenchError::Broken)),
+            BenchStatus::Ready | BenchStatus::Faulted(_) => Ok(()),
+        }
+    }
+
+    fn rewind_tick(&mut self, now: Duration) {
+        let at = self.edge.saturating_sub(REWIND_TICK);
+        if self.go_back(at).is_err() {
+            self.rewinding = false;
+            self.pause(false);
+            return;
+        }
+        let tick = Duration::from_nanos(REWIND_TICK);
+        let due = self.deadline.unwrap_or(now).saturating_add(tick);
+        self.deadline = Some(if due > now { due } else { now + tick });
+    }
+
+    /// Go back to the newest cut at or before `at`, by one cut at least.
+    fn go_back(&mut self, at: u64) -> Result<(), BenchCommandError> {
+        let bench = self
+            .machines
+            .bench
+            .as_mut()
+            .ok_or(BenchCommandError::PoweredOff)?;
+        let back = self
+            .history
+            .back(bench, at)
+            .ok_or(BenchCommandError::NoHistory)?
+            .map_err(BenchCommandError::Load)?;
+        for seat in back.moved {
+            let index = usize::from(seat.0);
+            if let Some(machine) = self.machines.get(seat) {
+                self.controls.loaded(index);
+                self.stations[index].port.rewound(machine);
+            }
+        }
+        if self.record && back.surplus != 0 {
+            self.notify(BenchNotice::LogShortened(back.surplus));
+        }
+        self.stepping = None;
+        self.sync_holds();
+        self.edge = 0;
+        self.advance_edge();
+        Ok(())
     }
 
     // --- Changes of the bench ---
@@ -680,7 +815,13 @@ impl<'a> Stage<'a> {
     fn event(&mut self, event: BenchEvent) -> Result<(), BenchError> {
         let bench = self.machines.bench.as_mut().ok_or(BenchError::MidTurn)?;
         let reset = matches!(event, BenchEvent::Reset { .. });
+        // These replace a machine's own ring or take the machine away.
+        let restart =
+            reset || matches!(event, BenchEvent::Import { .. } | BenchEvent::Remove { .. });
         let refused = bench.apply(event)?;
+        if restart {
+            self.restart_history();
+        }
         if reset {
             self.controls.clear_gun_pulses();
         }
@@ -755,6 +896,7 @@ impl<'a> Stage<'a> {
         if !self.paused {
             return Err(BenchCommandError::MustBePaused);
         }
+        self.rewinding = false;
         self.runnable()?;
         if matches!(self.status(), BenchStatus::Interrupted(_)) {
             return Err(BenchCommandError::Bench(BenchError::MidTurn));
@@ -805,6 +947,7 @@ impl<'a> Stage<'a> {
                 if !self.paused {
                     return Err(BenchCommandError::MustBePaused);
                 }
+                self.rewinding = false;
                 self.runnable()?;
                 self.turn(true);
                 self.silence(true);
@@ -819,6 +962,19 @@ impl<'a> Stage<'a> {
                     self.fast_forward = speed;
                     self.anchor(Some(Discontinuity::PacingChanged));
                 }
+                return Ok(BenchReply::Done);
+            }
+            BenchCommand::RewindHold(enabled) => {
+                self.rewind_hold(enabled)?;
+                return Ok(BenchReply::Done);
+            }
+            BenchCommand::StepBack => {
+                self.step_back()?;
+                return Ok(BenchReply::Done);
+            }
+            BenchCommand::SetRewindSeconds(seconds) => {
+                self.history.set_seconds(seconds);
+                self.restart_history();
                 return Ok(BenchReply::Done);
             }
             BenchCommand::SetBalance(balance) => {
@@ -863,6 +1019,9 @@ impl<'a> Stage<'a> {
     /// A field that a breakpoint interrupted and that runs again is finished
     /// first, as on a machine of its own.
     fn user_pause(&mut self) {
+        if self.rewinding {
+            self.pause(false);
+        }
         if !self.paused && matches!(self.status(), BenchStatus::Interrupted(_)) {
             self.turn(true);
         }
@@ -896,6 +1055,7 @@ impl<'a> Stage<'a> {
         self.stepping = None;
         // The holds are those of the file.
         self.sync_holds();
+        self.restart_history();
         self.anchor(Some(Discontinuity::Load));
         result.map(drop).map_err(BenchCommandError::Load)
     }
@@ -939,7 +1099,7 @@ impl<'a> Stage<'a> {
             }
             Message::Mld(operation) => operation(None),
             Message::Debug(operation) => {
-                if self.paused {
+                if self.paused && !self.rewinding {
                     operation(self.probe(seat));
                     self.publish();
                 } else {
@@ -960,7 +1120,15 @@ impl<'a> Stage<'a> {
                 let _ = reply.send(machine.and_then(|m| m.session.hosted_snapshot()));
             }
             Message::CommitSave(reply) => {
-                let _ = reply.send(self.commit(seat));
+                let result = if self.rewinding {
+                    Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "rewind is active",
+                    ))
+                } else {
+                    self.commit(seat)
+                };
+                let _ = reply.send(result);
             }
             Message::Hold(reply) => {
                 let running = !self.paused;
@@ -1140,6 +1308,7 @@ impl<'a> Stage<'a> {
         if !self.paused {
             return Err(CommandError::MustBePaused);
         }
+        self.rewinding = false;
         if self.runnable().is_err() || self.machines.held(seat) {
             return Err(CommandError::State(StateError::Refused));
         }
@@ -1223,6 +1392,7 @@ impl<'a> Stage<'a> {
 
     fn publish(&mut self) {
         let audio = self.audio.status();
+        let rewind = self.history.cuts();
         let mut seats = Vec::with_capacity(self.stations.len());
         for seat in self.seats() {
             let held = self.machines.held(seat);
@@ -1238,6 +1408,8 @@ impl<'a> Stage<'a> {
             port.shown.slips = self.slips;
             port.shown.fast_forward = self.fast_forward;
             port.shown.audio = audio;
+            port.shown.rewinding = self.rewinding;
+            port.shown.rewind_fields = rewind.unwrap_or(0);
             port.shown.pacing = if self.fast_forward == Some(FastForwardSpeed::Unlimited) {
                 PacingMode::Unpaced
             } else {
@@ -1254,6 +1426,9 @@ impl<'a> Stage<'a> {
             turns: self.machines.bench.as_ref().map_or(0, Bench::turns),
             seats,
             fast_forward: self.fast_forward,
+            identity: self.identity,
+            rewind,
+            rewinding: self.rewinding,
             speed: self.speed,
             deadline: self.deadline,
             slips: self.slips,

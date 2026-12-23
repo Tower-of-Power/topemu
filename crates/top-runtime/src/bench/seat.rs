@@ -165,6 +165,16 @@ impl FieldSeat {
         driver::close_saves(&mut *self.session, &mut self.saves, commit)
     }
 
+    /// Go back by this many captures of the session's own ring.
+    pub(super) fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        let ring = self.session.rewind_session();
+        ring.ok_or(StateError::Unsupported)?.rewind(fields)?;
+        self.journal.discard();
+        self.native = None;
+        self.stop = None;
+        Ok(())
+    }
+
     fn load(&mut self, image: &[u8]) -> Result<(), CommandError> {
         match &self.pce_dir {
             Some(dir) => driver::load_pce_file(&mut *self.session, dir, image),

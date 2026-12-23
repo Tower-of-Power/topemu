@@ -108,6 +108,15 @@ impl SeatPort {
         }
     }
 
+    /// The machine went back to a field it has shown before.
+    pub(super) fn rewound(&mut self, seat: &mut FieldSeat) {
+        self.loaded(seat);
+        match driver::restored_picture(&mut *seat.session, &mut self.video) {
+            Some(picture) => self.video.post(picture, None, None),
+            None => self.video.discard_pending(),
+        }
+    }
+
     /// The machine jumped to another state.
     pub(super) fn loaded(&mut self, seat: &mut FieldSeat) {
         self.shown.digests = None;

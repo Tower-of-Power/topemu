@@ -7,8 +7,10 @@ use core::mem;
 use top_host_api::{EventError, HostEvent, HostEventKind, StateError, StopReason};
 use top_time::Time;
 
+mod cut;
 mod linked;
 
+pub use self::cut::BenchCut;
 use self::linked::{Fitted, Link};
 use crate::{
     BenchEvent, BenchFile, BenchIdentity, BenchLog, CableError, ClockError, Fitting,
@@ -226,6 +228,8 @@ pub struct Bench<S> {
     /// The last sample, held while seats that share its instant are due.
     sample: Option<(Instant, HostSample)>,
     log: BenchLog,
+    /// Records handed over since power-on.
+    taken: u64,
 }
 
 impl<S: Seat> Bench<S> {
@@ -283,6 +287,7 @@ impl<S: Seat> Bench<S> {
             status: BenchStatus::Ready,
             sample: None,
             log: BenchLog::default(),
+            taken: 0,
         };
         bench
             .router
@@ -383,6 +388,7 @@ impl<S: Seat> Bench<S> {
     /// Hand over the log and start an empty one. The host calls this to keep
     /// memory bounded, or at the cut where a recording begins.
     pub fn take_log(&mut self) -> BenchLog {
+        self.taken += self.log.records().len() as u64;
         mem::take(&mut self.log)
     }
 
@@ -670,21 +676,24 @@ impl<S: Seat> Bench<S> {
         }
     }
 
+    /// Whether the bench stands at a cut it can continue from.
+    fn saveable(&self) -> Result<(), SaveError> {
+        match self.status {
+            BenchStatus::Ready if self.is_ragged() => Err(SaveError::MidTurn),
+            BenchStatus::Ready => Ok(()),
+            BenchStatus::Interrupted(_) => Err(SaveError::MidTurn),
+            BenchStatus::Faulted(seat) => Err(SaveError::Faulted(seat)),
+            BenchStatus::Broken => Err(SaveError::Broken),
+        }
+    }
+
     /// Encode the bench at this cut.
     ///
     /// # Errors
     /// Refuses a bench that is not at a bench cut it can continue from, and
     /// reports the first seat that cannot encode.
     pub fn save(&mut self) -> Result<BenchFile, SaveError> {
-        match self.status {
-            BenchStatus::Ready => {}
-            BenchStatus::Interrupted(_) => return Err(SaveError::MidTurn),
-            BenchStatus::Faulted(seat) => return Err(SaveError::Faulted(seat)),
-            BenchStatus::Broken => return Err(SaveError::Broken),
-        }
-        if self.is_ragged() {
-            return Err(SaveError::MidTurn);
-        }
+        self.saveable()?;
         let mut seats = Vec::with_capacity(self.slots.len());
         for (index, slot) in (0..=u8::MAX).map(SeatIndex).zip(&mut self.slots) {
             seats.push(match &mut slot.seat {
@@ -764,7 +773,7 @@ impl<S: Seat> Bench<S> {
             slot.at = clock.at_ticks(state.ticks);
             slot.held = state.held;
         }
-        self.adopt_cables(file);
+        self.adopt_cables(&file.cables);
         self.turns = file.turns;
         self.router = file.router.clone();
         self.status = BenchStatus::Ready;
