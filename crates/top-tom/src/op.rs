@@ -266,6 +266,8 @@ use top_state::Pod;
 
 use crate::raster::{Pass, Raster};
 
+mod play;
+
 const ADDRESS_MASK: u32 = 0xff_ffff;
 const OBJECT_LIMIT: u16 = 30_000;
 const HEIGHT_MASK: u64 = 0x3ff << 14;

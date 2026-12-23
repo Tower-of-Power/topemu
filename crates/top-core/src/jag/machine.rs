@@ -25,7 +25,7 @@ use top_state::{MachineIdentity, StateError, Synced};
 use top_time::{ClockDef, DomainId, Ratio, Time};
 
 use super::{
-    CdSpeed, JagOptions, JagTimebase, Profile,
+    CdSpeed, ExecutionProfile, JagOptions, JagTimebase, Profile,
     av::AvCapture,
     board::Board,
     bus::{Arbiter, Beat, Port, ReadyPort, RiscPort, deadline},
@@ -33,6 +33,7 @@ use super::{
     debug::{Capture, DebugEvent, Variant, observe_field, observe_risc},
     device::{Device, Signals},
     firmware::Firmware,
+    play,
     ports::{Controller, Pad},
     sideload::{Sideload, SideloadError, development},
     state::{JagScalars, Parameters},
@@ -111,10 +112,12 @@ pub struct JagMachine {
     pub(super) cpu: M68000,
     pub(super) av: AvCapture,
     sideload: Option<Sideload>,
+    pub(super) play_decode: Option<[top_jrisc::PlayCache; 2]>,
+    pub(super) play_spare: Option<alloc::boxed::Box<top_jrisc::Cpu>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum CpuWait {
+pub(super) enum CpuWait {
     Clock,
     Bus,
     Dormant,
@@ -213,13 +216,13 @@ impl Board {
             .observe_edge(was, false, &self.tom.raster, debug);
     }
 
-    fn tick_risc<D: Capture>(
+    pub(super) fn tick_gpu<D: Capture, const DRAIN: bool>(
         &mut self,
         at: u64,
         bus: &mut Arbiter,
         signals: &mut Signals,
         debug: &mut D,
-    ) -> bool {
+    ) {
         let was = self.blitter.active();
         let mut active_write = None;
         let blitter = &mut self.blitter;
@@ -251,6 +254,8 @@ impl Board {
             self.blitter
                 .observe_edge(was, true, &self.tom.raster, debug);
             tick
+        } else if DRAIN {
+            self.gpu.drain_play(&mut port, busy)
         } else {
             self.gpu.tick(&mut port, busy)
         };
@@ -265,7 +270,6 @@ impl Board {
         if self.gpu.take_cpu_irq() {
             signals.tom |= 1 << 1;
         }
-        self.jerry.tick(at, bus, &self.wave, debug)
     }
 
     fn observe_irqs<D: Capture>(&self, signals: &Signals, debug: &mut D) {
@@ -280,7 +284,7 @@ impl Board {
 }
 
 impl JagMachine {
-    fn peripheral_deadline(&self, from: u64) -> u64 {
+    pub(super) fn peripheral_deadline(&self, from: u64) -> u64 {
         let board = &self.board;
         [
             board.state.reset,
@@ -326,10 +330,14 @@ impl JagMachine {
         run: &mut Execution<'_, X>,
         debug: &mut D,
     ) {
-        self.step_with_peripherals(at, run, debug, true, CpuWait::Clock);
+        self.step_with_peripherals::<X, D, false>(at, run, debug, true, CpuWait::Clock);
     }
 
-    fn step_with_peripherals<X: Exec, D: Capture>(
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The ordering of tied board phases is the scheduler contract"
+    )]
+    pub(super) fn step_with_peripherals<X: Exec, D: Capture, const PLAY: bool>(
         &mut self,
         at: u64,
         run: &mut Execution<'_, X>,
@@ -376,12 +384,16 @@ impl JagMachine {
             ..Inputs::default()
         };
         let mut signals = Signals::default();
-        if board.state.next_system == at {
+        let video_edge = board.state.next_system == at;
+        if video_edge {
             board.tom.sample_video(at, &mut signals, &mut self.av.video);
             observe_field(debug, &board.tom.raster, at, self.bus.period);
             board
                 .op
                 .sample_video(at, &board.tom.raster, &mut self.bus, debug);
+            if PLAY {
+                play::video::handoff(board, &mut self.bus, at, &mut signals);
+            }
         }
         if peripherals_due {
             if let Some(cd) = &mut board.cd {
@@ -405,7 +417,7 @@ impl JagMachine {
 
         board.blitter_phase(&mut self.bus, at, run, &mut signals, debug);
         board.tom.effects(at, &mut signals);
-        if board.state.next_system == at && (D::ENABLED || X::OBSERVED || !board.op.idle()) {
+        if video_edge && (D::ENABLED || X::OBSERVED || !board.op.idle()) {
             board.tick_pixels(at, debug);
         }
         board
@@ -417,11 +429,30 @@ impl JagMachine {
             cd.effects(at, &mut signals);
         }
 
-        let system_edge = board.state.next_system == at;
-        let jerry_write = system_edge && {
+        if video_edge {
             board.state.next_system = deadline(at, 1, self.bus.period);
-            board.tick_risc(at, &mut self.bus, &mut signals, debug)
-        };
+        }
+        let system_edge = video_edge || (PLAY && at % self.bus.period == 0);
+        let jerry_write = system_edge
+            && if PLAY {
+                play::risc_edge(
+                    board,
+                    &mut self.bus,
+                    self.play_spare.as_mut().expect("Play core storage"),
+                    at,
+                    &mut signals,
+                    &mut self.av.video,
+                )
+            } else {
+                Self::clock_risc(
+                    board,
+                    &mut self.bus,
+                    self.play_spare.is_some(),
+                    at,
+                    &mut signals,
+                    debug,
+                )
+            };
         board.observe_irqs(&signals, debug);
         board.settle(at, &mut signals, &mut self.bus);
         if !system_edge {
@@ -430,17 +461,37 @@ impl JagMachine {
         let same_ipl = inputs.ipl == board.state.ipl;
         // A blocked run posted the same request or tried the same active
         // transfer. Neither result can change until a grant or an effect.
-        let wait = if cpu_wait == CpuWait::Bus && same_ipl {
-            CpuWait::Bus
+        let (wait, main_io) = if cpu_wait == CpuWait::Bus && same_ipl {
+            (CpuWait::Bus, false)
+        } else if PLAY && !self.bus.cpu_in_flight() && self.pending_ready_pc().is_none() {
+            play::main_edge(self, at, cpu_wait, same_ipl)
         } else {
-            self.tick_cpu(at, &inputs, run, debug)
+            (self.tick_cpu(at, &inputs, run, debug), false)
         };
-        let wait = if self.post_and_grant(at, run, debug) || !same_ipl {
+        let wait = if self.post_and_grant::<X, D, PLAY>(at, run, debug) || !same_ipl {
             CpuWait::Clock
         } else {
             wait
         };
-        (wait, jerry_write)
+        (wait, jerry_write || main_io)
+    }
+
+    fn clock_risc<D: Capture>(
+        board: &mut Board,
+        bus: &mut Arbiter,
+        from_play: bool,
+        at: u64,
+        signals: &mut Signals,
+        debug: &mut D,
+    ) -> bool {
+        // An observed pass entered from Play waits out already
+        // charged instruction work before starting the exact pipe.
+        let clock = at / bus.period;
+        if !from_play || board.gpu.now() <= clock {
+            board.tick_gpu::<D, false>(at, bus, signals, debug);
+        }
+        (!from_play || board.jerry.dsp.now() <= clock)
+            && board.jerry.tick::<D, false>(at, bus, &board.wave, debug)
     }
 
     fn tick_cpu<X: Exec, D: Capture>(
@@ -512,7 +563,7 @@ impl JagMachine {
         self.cpu_wait(at, stop)
     }
 
-    fn cpu_wait(&mut self, at: u64, stop: Stop) -> CpuWait {
+    pub(super) fn cpu_wait(&mut self, at: u64, stop: Stop) -> CpuWait {
         if stop == Stop::Dormant {
             let next = deadline(
                 at - at % self.params.grid.m68000_period(),
@@ -531,7 +582,7 @@ impl JagMachine {
     }
 
     /// The upload waits for DRAM to be mapped at zero by the console ROM.
-    fn pending_ready_pc(&self) -> Option<u32> {
+    pub(super) fn pending_ready_pc(&self) -> Option<u32> {
         let state = &self.board.state;
         self.sideload
             .as_ref()
@@ -578,13 +629,16 @@ impl JagMachine {
         self.board.state.sideloaded = true;
     }
 
-    fn post_and_grant<X: Exec, D: Capture>(
+    fn post_and_grant<X: Exec, D: Capture, const PLAY: bool>(
         &mut self,
         at: u64,
         run: &mut Execution<'_, X>,
         debug: &mut D,
     ) -> bool {
         let board = &mut self.board;
+        if PLAY {
+            play::blit::launch(board, &mut self.bus, at);
+        }
         for channel in CHANNELS {
             match channel.key {
                 Dma::Refresh => self.bus.refresh(at, board.op.idle()),
@@ -603,8 +657,12 @@ impl JagMachine {
         let gpu_dma = board.gpu.flags() & 0x8000 != 0;
         let hold = [
             board.op.held_rank(),
-            board.jerry.held_rank(),
-            super::gpu::held_rank(&board.gpu),
+            if PLAY { None } else { board.jerry.held_rank() },
+            if PLAY {
+                None
+            } else {
+                super::gpu::held_rank(&board.gpu)
+            },
             board.blitter.held_rank(),
         ]
         .into_iter()
@@ -701,7 +759,7 @@ impl Composition for Jag {
     }
 
     fn normalize_target(machine: &JagMachine, target: Time) -> Option<Time> {
-        machine.params.grid.is_live(target).then_some(target)
+        play::publication_cut(&machine.params, target)
     }
 
     fn scalar_seed(machine: &JagMachine) -> JagScalars {
@@ -711,7 +769,10 @@ impl Composition for Jag {
     fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>, from: u64) {
         machine.av.begin_pass();
         let mut cursor = from;
-        if X::OBSERVED || X::STEPPED {
+        if !X::OBSERVED && !X::STEPPED && machine.params.options.execution == ExecutionProfile::Play
+        {
+            play::run(machine, run, from);
+        } else if X::OBSERVED || X::STEPPED {
             while let Some(at) = machine.next(cursor, run.target) {
                 machine.step(at, run, &mut ());
                 cursor = at + 1;
@@ -742,7 +803,7 @@ impl Composition for Jag {
                 let due = at >= peripherals;
                 let reschedule = due || machine.bus.peripheral_effect_at(at);
                 let (wait, jerry_write) =
-                    machine.step_with_peripherals(at, run, &mut (), due, cpu_wait);
+                    machine.step_with_peripherals::<X, (), false>(at, run, &mut (), due, cpu_wait);
                 cpu_wait = wait;
                 // DSP register writes bypass the main-bus effect phase.
                 if reschedule || jerry_write {
@@ -900,11 +961,15 @@ impl System<Jag> {
                 av: AvCapture::default(),
                 sideload,
                 cpu: M68000::power_on(cpu_config(grid), crate::cpu_identity::initial_main(), 0),
+                play_decode: (options.execution == ExecutionProfile::Play)
+                    .then(|| core::array::from_fn(|_| top_jrisc::PlayCache::default())),
+                play_spare: (options.execution == ExecutionProfile::Play)
+                    .then(|| alloc::boxed::Box::new(top_jrisc::Cpu::new(top_jrisc::Variant::Gpu))),
             },
             instance,
             &MachineIdentity {
                 fingerprint,
-                behaviour_epoch: EPOCH,
+                behaviour_epoch: play::epoch(options.execution),
                 tables: TABLE.fingerprint(),
                 continuations: &crate::cpu_identity::continuation_identity(),
                 host_event_capacity: 1,
@@ -913,6 +978,33 @@ impl System<Jag> {
         .map_err(JagBootError::State)?;
         synced.set_cut(Time::jag(0));
         Ok(Self::new(synced))
+    }
+
+    /// Map a requested guest cut to the next publication boundary.
+    #[must_use]
+    pub fn jag_turn_cut(&self, at: Time) -> Option<Time> {
+        play::publication_cut(&self.machine.sys.params, at)
+    }
+
+    /// Start a new interval of Play blitter fallback measurements.
+    /// Enable it at power-on or after loading a starting state.
+    #[cfg(feature = "jag-play-stats")]
+    pub fn jag_start_blitter_fallback_stats(&mut self) {
+        self.machine.sys.board.blitter.stats = Some(play::blitter_stats::BlitterStats::default());
+    }
+
+    /// Totals since collection began. Reset and state restore keep the totals
+    /// and discard the attribution of any in-flight command.
+    #[cfg(feature = "jag-play-stats")]
+    #[must_use]
+    pub fn jag_blitter_fallback_stats(&self) -> Option<super::BlitterFallbackStats> {
+        self.machine
+            .sys
+            .board
+            .blitter
+            .stats
+            .as_ref()
+            .map(|stats| stats.totals)
     }
 
     /// Whether this machine was started as a development sideload.

@@ -81,7 +81,6 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::PcFx => "shader.nec.pcfx",
         System::NeoGeoPocket => "shader.snk.ngp",
         System::NeoGeoPocketColor => "shader.snk.ngpc",
-        System::Unidentified => "shader.unidentified",
     }
 }
 
@@ -838,7 +837,7 @@ impl DesktopOptions {
                 (&self.pce_cd, Layout::PcEngine, None, None, false)
             }
             System::Atari8Bit => (&EMPTY_VIDEO_OPTIONS, Layout::MegaDrive, None, None, false),
-            System::All | System::Unidentified => (&self.md, Layout::MegaDrive, None, None, false),
+            System::All => (&self.md, Layout::MegaDrive, None, None, false),
         };
         (
             options,

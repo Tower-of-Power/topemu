@@ -5,6 +5,9 @@
 //! Continue playing shelves read it through `Game::date_added`,
 //! `Game::favourite` and `Game::last_played`.
 //!
+//! It also keeps the system a file ran as when the scan could not settle
+//! it, so the library lists the file there (see `library.rs`).
+//!
 //! It lives in `library-meta.toml` in the data root, apart from the
 //! settings, so a large library does not weigh on every settings save. A
 //! game is keyed by its path, plus the member's index and name for a game
@@ -23,7 +26,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use top_content::Source;
-use top_ui::game_list::LastPlayed;
+use top_ui::game_list::{LastPlayed, System};
 
 /// The file's name in the data root.
 pub(super) const FILE: &str = "library-meta.toml";
@@ -37,6 +40,10 @@ pub(super) struct Record {
     pub(super) favourite: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) played: Option<i64>,
+    /// The key of the system the game last ran as, for a file the scan
+    /// could not settle. The library lists the file there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) system: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -118,6 +125,28 @@ impl LibraryMeta {
     pub(super) fn played(&mut self, source: &Source, now: i64) {
         self.games.entry(key(source)).or_default().played = Some(now);
         self.dirty = true;
+    }
+
+    /// Notes the system a file the scan could not settle ran as.
+    pub(super) fn ran_as(&mut self, source: &Source, system: System) {
+        let known = system.info().key;
+        let record = self.games.entry(key(source)).or_default();
+        if record.system.as_deref() != Some(known) {
+            record.system = Some(known.to_owned());
+            self.dirty = true;
+        }
+    }
+
+    /// Whether any file has a recorded system.
+    pub(super) fn has_systems(&self) -> bool {
+        self.games.values().any(|record| record.system.is_some())
+    }
+
+    /// The system a file last ran as. A key this build does not know
+    /// counts as none.
+    pub(super) fn system(&self, source: &Source) -> Option<System> {
+        let stored = self.games.get(&key(source))?.system.as_deref()?;
+        System::from_key(stored).filter(|&system| system != System::All)
     }
 
     /// The library scan finished: games found from now on are new.
@@ -210,6 +239,7 @@ mod tests {
         assert!(!record.favourite);
         assert!(meta.toggle_favourite(&game));
         meta.played(&game, NOW + 60);
+        meta.ran_as(&game, System::GameGear);
 
         let text = meta.to_toml().expect("serialises");
         let mut again = LibraryMeta {
@@ -223,6 +253,7 @@ mod tests {
                 added: Some(NOW),
                 favourite: true,
                 played: Some(NOW + 60),
+                system: Some("sega.gg".into()),
             },
             "a known game keeps its date added"
         );

@@ -178,12 +178,15 @@ fn run<C: Composition>(system: &mut System<C>, kind: TableKind, expected_sources
 
 #[test]
 fn jaguar_core_state_identity() {
-    use top_core::jag::{AUDIO_CHUNK, BEHAVIOUR_EPOCH, DEVICE_CHUNKS, Jag, JagMachine};
+    use top_core::jag::{
+        AUDIO_CHUNK, BEHAVIOUR_EPOCH, DEVICE_CHUNKS, Jag, JagMachine, PLAY_BEHAVIOUR_EPOCH,
+    };
     use top_state::{Stateful, file::locked_layout};
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
     assert_eq!(BEHAVIOUR_EPOCH, 18);
+    assert_eq!(PLAY_BEHAVIOUR_EPOCH, 19);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 3));
     assert_eq!(
         DEVICE_CHUNKS,

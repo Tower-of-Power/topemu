@@ -3083,7 +3083,6 @@ fn library_system_counts_follow_search_and_recents_and_keep_zero_rows() {
     let cd = "Sega - Mega CD & Sega CD";
     assert!(first.shows("All Games, 120 games"));
     assert!(first.shows(&format!("{md}, 60 games")));
-    assert!(!first.shows("Unidentified, 0 games"));
     assert!(!first.shows("Sega - SC-3000, 0 games"));
 
     let select = first.action(Role::Button, &format!("{md}, 60 games"), Action::Click);
@@ -3110,12 +3109,6 @@ fn library_system_counts_follow_search_and_recents_and_keep_zero_rows() {
     let all = shown.action(Role::Button, "All Games, 1 game", Action::Click);
     let all = library.frame([all]);
     assert!(all.node(Role::Button, "Café 009").1.is_selected().unwrap());
-
-    library.runtime.games[0].catalogue_system = System::Unidentified;
-    library
-        .list
-        .set_games(library.runtime.games.iter().cloned());
-    assert!(library.frame([]).shows("Unidentified, 0 games"));
 }
 
 #[test]

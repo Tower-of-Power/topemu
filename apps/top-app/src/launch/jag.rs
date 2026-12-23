@@ -194,6 +194,7 @@ fn machine_options(config: &Config, game: &str) -> JagOptions {
             ClockScale::Stock
         },
         idle_loop_skip: option(config, game, "jag_idle_loop_skip") == Some("on"),
+        ..JagOptions::default()
     }
 }
 
@@ -1325,7 +1326,8 @@ mod tests {
             JagOptions {
                 cd_speed: CdSpeed::X2,
                 clock_scale: ClockScale::FiveFour,
-                idle_loop_skip: true
+                idle_loop_skip: true,
+                ..JagOptions::default()
             },
         );
         for pair in [

@@ -805,3 +805,48 @@ fn a_missing_library_file_offers_locate_and_remove() {
             .all(|(_, game)| game.source != source)
     );
 }
+
+/// A file no system claims stays out of the library. One that fits two
+/// systems is listed, and moves to the system it runs as.
+#[test]
+fn every_listed_game_has_a_system_and_a_played_one_moves_to_its_own() {
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("library-ran-as");
+    let roms = scratch.0.join("roms");
+    fs::create_dir(&roms).unwrap();
+    // The name says Master System, the header Game Gear.
+    let mut both = vec![0; 0x8000];
+    both[0] = 0x76;
+    both[0x7ff0..0x7ff8].copy_from_slice(b"TMR SEGA");
+    both[0x7fff] = 0x6c;
+    let path = write(&roms, "Both.sms", &both);
+    let mut chip = vec![0xa5; 4096];
+    chip[0] = 0x5a;
+    write(&roms, "chip.bin", &chip);
+
+    let mut app = desktop(&scratch.0.join("config"));
+    app.config.settings.add_content_path(roms);
+    rescan(&mut app);
+    app.publish_library();
+    let shown = |app: &mut Desktop| -> Vec<_> {
+        let ids: Vec<_> = app.library.listed().iter().map(|(id, _)| *id).collect();
+        ids.into_iter()
+            .map(|id| {
+                let game = app.shell.library.tv_game(id).expect("published");
+                (game.title.clone(), game.catalogue_system)
+            })
+            .collect()
+    };
+    assert_eq!(shown(&mut app), [("Both".into(), System::MasterSystem)]);
+
+    app.config
+        .settings
+        .game_options
+        .entry(game_key(&both))
+        .or_default()
+        .insert(top_runtime::content::CARTRIDGE_SYSTEM.into(), "gg".into());
+    app.open(&path).unwrap();
+    assert_eq!(game(&mut app).family, Family::GameGear);
+    assert_eq!(shown(&mut app), [("Both".into(), System::GameGear)]);
+}
