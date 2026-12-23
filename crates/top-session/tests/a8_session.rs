@@ -41,9 +41,9 @@ fn firmware(extra: u8) -> RomImages {
         0xa9, 0x03, 0x8d, 0x0f, 0xd2, // SKCTL.
         0xa9, 0x1f, 0x8d, 0x01, 0xd2, // AUDC1.
         0xa9, 0x04, 0x8d, 0x02, 0xd3, // PIA control A: read port levels.
-        0xad, 0x1f, 0xd0, 0x85, 0x80, // Loop at $D815: CONSOL.
+        0xad, 0x1f, 0xd0, 0x85, 0x80, // Loop at $D818: CONSOL.
         0xad, 0x10, 0xd0, 0x85, 0x81, // TRIG0.
-        0x4c, 0x15, 0xd8,
+        0x4c, 0x18, 0xd8,
     ];
     let mut os = vec![0xea; 0x4000];
     os[0x1800..0x1800 + code.len()].copy_from_slice(&code);
@@ -248,18 +248,27 @@ fn continuous_split_checkpoint_and_file_restore_match_on_both_standards() {
     }
 }
 
-fn stop_at_pc(session: &mut A8Session, pc: u32) -> Time {
+/// Run to the next stop. Returns its cut and whether the instruction is still
+/// pending. A fetch slot that opens on the edge completing the previous CPU
+/// cycle is cut one tick later, after that completion, so it is not pending.
+/// A slot that follows a stolen cycle is cut at its own edge.
+fn stop_at_pc(session: &mut A8Session, pc: u32) -> (Time, bool) {
     let (result, output) = run(session, None, ExecutionPhase::Retained);
     let RunOutcome::Stopped(reason) = result else {
         panic!("SALLY did not stop");
     };
     assert_eq!(reason.stops.len(), 1);
     assert_eq!(reason.stops[0].detail, StopDetail::Instruction { pc });
-    assert!(reason.stops[0].pending);
-    assert_eq!(reason.cut, reason.stops[0].at);
+    let stop = &reason.stops[0];
+    assert_eq!(
+        reason.cut.edge,
+        stop.at.edge + u64::from(!stop.pending),
+        "pending: {}",
+        stop.pending
+    );
     assert!(reason.cut.edge > 0 && reason.cut.edge < reason.field_target.edge);
     assert_eq!(output, Output::default());
-    reason.cut
+    (reason.cut, stop.pending)
 }
 
 #[test]
@@ -271,7 +280,7 @@ fn restoring_a_sally_stop_resumes_once_and_preserves_output_and_state() {
 
     let mut observed = session(VideoStandard::Ntsc);
     observed.inspect(Some(0xd810)).unwrap();
-    let cut = stop_at_pc(&mut observed, 0xd810);
+    let (cut, _) = stop_at_pc(&mut observed, 0xd810);
     let journal = observed.observer_journal().to_vec();
     assert!(!journal.is_empty());
     let mut checkpoint = observed.checkpoint().unwrap();
@@ -287,11 +296,28 @@ fn restoring_a_sally_stop_resumes_once_and_preserves_output_and_state() {
 
 #[test]
 fn a_sally_stop_remains_armed_for_the_next_execution() {
+    const LOOP: u32 = 0xd818;
     let mut observed = session(VideoStandard::Ntsc);
-    observed.inspect(Some(0xd815)).unwrap();
-    let first = stop_at_pc(&mut observed, 0xd815);
-    let second = stop_at_pc(&mut observed, 0xd815);
-    assert!(first.edge < second.edge);
+    observed.inspect(Some(0xd818)).unwrap();
+    let mut previous = stop_at_pc(&mut observed, LOOP);
+    let mut kinds = [false; 2];
+    // Refresh DMA delays some fetches of the loop, so both kinds of cut occur.
+    for _ in 0..64 {
+        let (cut, pending) = previous;
+        let mut checkpoint = observed.checkpoint().unwrap();
+        let next = stop_at_pc(&mut observed, LOOP);
+        assert!(cut.edge + 1 < next.0.edge, "stopped twice at {cut:?}");
+        observed.restore_checkpoint(&mut checkpoint).unwrap();
+        assert_eq!(observed.cut(), cut);
+        assert_eq!(
+            stop_at_pc(&mut observed, LOOP),
+            next,
+            "pending: {pending}, restored at {cut:?}"
+        );
+        kinds[usize::from(pending)] = true;
+        previous = next;
+    }
+    assert_eq!(kinds, [true; 2], "both cut kinds must be exercised");
 }
 
 #[test]
