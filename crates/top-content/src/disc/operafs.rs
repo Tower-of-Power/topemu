@@ -158,7 +158,8 @@
 //!    Root and child-directory allocations must contain their block
 //!    headers. Handle short reads, truncation, negative nonterminal
 //!    links, overflow, unterminated chains and disallowed link targets
-//!    as failed evidence. Check first/last positions of materialized
+//!    as failed evidence. A directory copy cannot start at block 0.
+//!    A file copy can (quirk 7). Check first/last positions of materialized
 //!    file blocks without reading whole files. Normalize raw and cooked
 //!    inputs before applying these checks. A successful parse establishes
 //!    media-family evidence, which the shared resolver can surface
@@ -201,6 +202,15 @@
 //!    components. Implement from this spec and project tests. No program
 //!    was run against a BIOS, disc image or hardware. \[1]\[2]\[3]\[4]\[7]
 //!
+//! 7. **The label is also a file** (`high`, retail disc). The root of
+//!    \[8] ends with a file named `Disc label`, type tag `*lbl`, 0x84 bytes
+//!    in one block, whose two copies start at volume blocks 0 and 225: the
+//!    primary label and its first backup. Block 0 is therefore a valid
+//!    start for a file copy. An earlier version of this parser rejected
+//!    block 0 for every entry. That rule was project policy, not taken from
+//!    \[1]\[2]\[3], and it discarded the whole directory. The sector index
+//!    returns both the label and the file for such a block.
+//!
 //! # Known unknowns
 //!
 //! - [U-1068] — shipped use of interleaving, avatar high bits and cache extents.
@@ -228,6 +238,9 @@
 //!    §14 (Mode 1 payload), §§20–22 (track positions).
 //! 7. trapexit, [3dt filesystem survey](https://github.com/trapexit/3dt/blob/165693605f3c49af7ad44c05237b875bc7e11c57/docs/filesystem.md),
 //!    `docs/filesystem.md:45-94` (documentation read only).
+//! 8. Root directory read from a retail disc, "Pretty Soldier `SailorMoon` S
+//!    (Japan)": CHD SHA-1 06054a2a31eb20e488c4c9fbf933d29650aa8244, one
+//!    Mode 1 track of 291,992 frames, entry at offset 0x390 of the root block.
 //!
 //! [U-1068]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1068-operafs-interleaving-and-cache.md
 //! [U-1069]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1069-operafs-label-and-directory-recovery.md
@@ -441,7 +454,7 @@ pub enum OperaDiagnostic {
     },
     /// Directory entry had invalid block size, interleave, or byte length exceeding allocation.
     InvalidEntryGeometry { block: u32, offset: u32 },
-    /// Directory entry avatar was zero or exceeded volume bounds.
+    /// Directory entry avatar exceeded volume bounds, or a subdirectory's was zero.
     EntryAvatarOutOfBounds {
         block: u32,
         offset: u32,
@@ -1666,7 +1679,8 @@ fn parse_entry_avatars(
                     avatar_block: avatar.block,
                 });
             };
-            if avatar.block == 0 || end > vol_blocks_u64 {
+            // A file may own block 0: the root's `*lbl` entry maps the label.
+            if (is_dir && avatar.block == 0) || end > vol_blocks_u64 {
                 return Err(OperaDiagnostic::EntryAvatarOutOfBounds {
                     block: current_block,
                     offset: offset_u32,
@@ -1931,6 +1945,64 @@ mod tests {
 
         // Block 15: unallocated.
         assert!(index.query_sector(15).is_empty());
+    }
+
+    /// Retail root shape: a `*lbl` file whose copies are the label blocks.
+    fn volume_with_label_file(flags: u32, file_type: [u8; 4]) -> OperaProbe {
+        let mut sectors = vec![[0u8; 2048]; 240];
+        write_label(&mut sectors[0], 240, 1, &[1, 2]);
+        sectors[225] = sectors[0];
+        for root in [1, 2] {
+            let end = DIR_HEADER_BYTES
+                + write_entry(
+                    &mut sectors[root],
+                    DIR_HEADER_BYTES,
+                    flags | FLAG_LAST_IN_BLOCK | FLAG_LAST_IN_DIR,
+                    2,
+                    file_type,
+                    132,
+                    1,
+                    1,
+                    0,
+                    b"Disc label",
+                    &[0, 225],
+                );
+            write_dir_header(&mut sectors[root], -1, -1, u32::try_from(end).unwrap());
+        }
+        let read = |lba: u32| Ok::<_, ()>(sectors[usize::try_from(lba).unwrap()]);
+        let probe = probe_track(240, read).unwrap();
+        if let Some(summary) = &probe.volume {
+            let index = OperaIndex::build(summary, read).unwrap();
+            let roles: Vec<_> = index.query_sector(0).iter().map(|hit| hit.role).collect();
+            assert_eq!(
+                roles,
+                [
+                    OperaSectorRole::VolumeLabel,
+                    OperaSectorRole::FileData,
+                    OperaSectorRole::FilePadding
+                ]
+            );
+        }
+        probe
+    }
+
+    #[test]
+    fn a_file_may_map_the_label_block_but_a_directory_may_not() {
+        let probe = volume_with_label_file(FLAG_READ_ONLY, *b"*lbl");
+        assert!(probe.is_valid(), "{:?}", probe.diagnostics);
+        assert!(probe.diagnostics.is_empty());
+
+        let probe = volume_with_label_file(FLAG_DIRECTORY, *b"*dir");
+        assert!(!probe.is_valid());
+        // Two label copies times two root copies report the same entry.
+        assert_eq!(probe.diagnostics.len(), 4);
+        assert!(probe.diagnostics.iter().all(|diagnostic| matches!(
+            diagnostic,
+            OperaDiagnostic::EntryAvatarOutOfBounds {
+                avatar_block: 0,
+                ..
+            }
+        )));
     }
 
     #[test]

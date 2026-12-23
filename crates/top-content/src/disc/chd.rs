@@ -1229,10 +1229,14 @@ fn identity_key(source: &Source) -> [u8; 32] {
     key.finalize().into()
 }
 
+/// Evidence, canonical fingerprint and the disc when full admission ran.
+type Probe = (crate::DiscEvidence, Option<[u8; 32]>, Option<ResidentDisc>);
+
 pub(super) fn probe(
     path: &Path,
     options: &ImportOptions<'_>,
-) -> Result<(crate::DiscEvidence, Option<[u8; 32]>), DiscError> {
+    streaming: &StreamOptions,
+) -> Result<Probe, DiscError> {
     use crate::disc::family;
 
     let mut file = File::open(path).map_err(|e| io_at(path, &e))?;
@@ -1240,16 +1244,17 @@ pub(super) fn probe(
     let size = file.metadata().map_err(|e| io_at(path, &e))?.len();
     let (built, tracks) = layout(&mut file, path, &h)?;
     if built.markers.is_some() || options.session_catalogue().may_match(&built) {
-        let disc = import(path, options, &StreamOptions::default())?;
+        let disc = import(path, options, streaming)?;
         let fingerprint = (disc.manifest().provenance.schema == crate::disc::model::SESSION_SCHEMA)
             .then(|| disc.fingerprint());
-        return Ok((family::identify_disc(Some(&disc))?, fingerprint));
+        let evidence = family::identify_disc(Some(&disc))?;
+        return Ok((evidence, fingerprint, Some(disc)));
     }
     validate_legacy_layout(path, &built)?;
     if !built.tracks.iter().any(|track| track.data) {
         let mut evidence = family::no_data(crate::DiscIdentification::AudioOnly);
         evidence.session_diagnostic = built.session_diagnostic;
-        return Ok((evidence, None));
+        return Ok((evidence, None, None));
     }
     let (chd, entries) = decode_map(file, path, &h, size)?;
     // The probe owns this validated decoder. It has no launch identity and a
@@ -1292,7 +1297,7 @@ pub(super) fn probe(
             .map_err(|error| family::read_error(&error))?;
         family::mode1_payload(at, &frame)
     })?;
-    Ok((evidence, None))
+    Ok((evidence, None, None))
 }
 
 pub(super) fn import(

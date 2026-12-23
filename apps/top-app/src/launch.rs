@@ -65,7 +65,7 @@ pub(crate) struct Refusal {
     pub source: Box<Source>,
     pub key: Option<String>,
     pub choose_system: bool,
-    pub disc_choice: Option<Box<ngcd::Choice>>,
+    pub disc_choice: Option<Box<ngcd::Candidate>>,
     pub lynx_geometry: Option<Box<lynx::GeometryChoice>>,
     pub libretro_choice: Option<Box<libretro::LibretroChoice>>,
     /// An Atari 5200 file that fits two cartridge types.
@@ -1007,7 +1007,7 @@ pub(crate) fn stage_disc(
             .ok()
             .and_then(|members| members.into_iter().next())
             .and_then(|member| {
-                ngcd::probe(
+                ngcd::inspect(
                     &member,
                     &top_content::ImportOptions::new(),
                     &ngcd::stream_options(folders, config),
@@ -1019,7 +1019,7 @@ pub(crate) fn stage_disc(
             });
         let (choice, family) = match pcfx {
             Some(probe) => (
-                Some(ngcd::Choice {
+                Some(ngcd::Candidate {
                     path: source.path.clone(),
                     probe,
                 }),
@@ -1044,7 +1044,7 @@ pub(crate) fn stage_disc(
     };
     let path = top_runtime::mdcd::disc_image_path(&source.path)
         .map_err(|error| refuse(error.to_string()))?;
-    let probe = ngcd::probe(
+    let probe = ngcd::inspect(
         &path,
         &top_content::ImportOptions::new(),
         &ngcd::stream_options(folders, config),
@@ -1101,7 +1101,7 @@ pub(crate) fn stage_disc(
                 ))
             .then_some(DiscFamily::Sega)
         });
-    let choice = ngcd::Choice { path, probe };
+    let choice = ngcd::Candidate { path, probe };
     if let Some(family) = family {
         return stage_selected_disc(config, folders, source, Some(choice), family, trace);
     }
@@ -1162,7 +1162,7 @@ pub(crate) fn stage_selected_disc(
     config: &Config,
     folders: &crate::folders::Folders,
     source: &Source,
-    imported: Option<ngcd::Choice>,
+    imported: Option<ngcd::Candidate>,
     family: top_content::DiscFamily,
     trace: &crate::load_trace::Trace,
 ) -> Result<Staged, Refusal> {
@@ -1181,6 +1181,12 @@ pub(crate) fn stage_selected_disc(
                 Refusal::new(source, None, Problem::new(error.to_string(), "Disc import"))
             })?;
     }
+    let imported = imported
+        .map(|choice| choice.open(&ngcd::stream_options(folders, config)))
+        .transpose()
+        .map_err(|error| {
+            Refusal::new(source, None, Problem::new(error.to_string(), "Disc import"))
+        })?;
     match family {
         top_content::DiscFamily::NeoGeoCd => ngcd::stage(config, folders, source, imported, trace),
         top_content::DiscFamily::Sega => {

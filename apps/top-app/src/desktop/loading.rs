@@ -413,7 +413,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 
     pub(super) fn request_ngcd(
         &mut self,
-        disc: Option<(Source, launch::ngcd::Choice, top_content::DiscFamily)>,
+        disc: Option<(Source, launch::ngcd::Candidate, top_content::DiscFamily)>,
     ) {
         let (source, imported, family) = disc.map_or_else(
             || {

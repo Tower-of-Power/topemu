@@ -1448,7 +1448,7 @@ fn show_dialog(
 fn select_disc_family(
     ui: &top_ui::Ui,
     source: &top_content::Source,
-    choice: &crate::launch::ngcd::Choice,
+    choice: &crate::launch::ngcd::Candidate,
     problem: &crate::load_error::Problem,
 ) -> Option<Option<top_content::DiscFamily>> {
     use top_content::{DiscFamily, DiscIdentification};

@@ -931,7 +931,7 @@ struct Desktop<I = SdlInput> {
     known: HashMap<String, top_content::Source>,
     disc_prompt: Option<(
         top_content::Source,
-        launch::ngcd::Choice,
+        launch::ngcd::Candidate,
         crate::load_error::Problem,
     )>,
     lynx_geometry_prompt: Option<(
