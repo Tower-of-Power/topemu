@@ -581,6 +581,13 @@ identities are refused before scalar decoding.
 See [`crates/top-mcd/src/cdd.rs`, "Pause, resume and
 scan"](../../crates/top-mcd/src/cdd.rs).
 
+SH2 v6 drops fields 4 (retirement count) and 29 (last accepted interrupt).
+They are observations, not state. With it the SH7604 DMAC reads DS from CHCR
+bit 6 and DL from bit 5. Positional 32X images bind epochs **42** (legacy),
+**43** (grid), **44** (peer), **45** (cooperative) and **46** (PRO cart), and
+32X CD advances to `0x3243_440a`. No migration is supplied for this
+pre-release change.
+
 Front-panel media inputs are admitted only at the current exclusive cut.
 `CdSwapMovie` records admitted tray and disc-index events in cut/order with
 the machine fingerprint; replay requires that fingerprint and the exact cut.

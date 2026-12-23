@@ -545,3 +545,125 @@ fn a_stop_inside_a_field_still_refuses_slots_and_rewind() {
     assert_eq!(run_field(&mut suffix), RunOutcome::FrameDone);
     assert!(suffix.slot_ready());
 }
+
+/// Firmware whose master SH-2 counts `delay` down and then loops on NOPs, both
+/// from its cache, so that nearly every SH clock retires an instruction.
+fn paced_firmware(delay: u32) -> top_session::S32xFirmware {
+    let mut firmware = fixture::firmware();
+    let code: [u16; 16] = [
+        0x910e, // $08 MOV.W @($28,PC),R1   CCR address
+        0xe011, // $0A MOV #$11,R0          purge and enable the cache
+        0x2100, // $0C MOV.B R0,@R1
+        0xd007, // $0E MOV.L @($2C,PC),R0   delay
+        0x4010, // $10 DT R0
+        0x8bfd, // $12 BF $10
+        0x0009, 0x0009, 0x0009, 0x0009, // $14 the loop the test stops in
+        0x0009, 0x0009, 0x0009, 0x0009, 0xaff6, // $24 BRA $14
+        0x0009, // $26 NOP
+    ];
+    for (i, word) in code.into_iter().enumerate() {
+        firmware.master[8 + i * 2..][..2].copy_from_slice(&word.to_be_bytes());
+    }
+    firmware.master[0x28..0x2a].copy_from_slice(&[0xfe, 0x92]);
+    firmware.master[0x2c..0x30].copy_from_slice(&delay.to_be_bytes());
+    firmware
+}
+
+/// ADR-0013: a CPU stop can land on the exact end of a field. The stop is
+/// reported first, and the next run finalizes that field once.
+///
+/// A field is 384,017 SH clocks and one tick, so its end moves by one tick
+/// against the SH clock on every field. A stop's cut is one tick after a clock
+/// edge, so one field in seven can tie. The delay brings the SH-2 close to the
+/// end of each candidate and steps cover the rest.
+#[test]
+fn a_cpu_stop_on_the_field_end_finalizes_the_field_once() {
+    use top_host_api::{Rule, RuleSelector, StepUnit, StopReason};
+
+    const FIELD: u64 = 262 * 3420 * 3;
+    const SH_CLOCK: u64 = 7;
+    const SHORT: u64 = 1_000;
+    let master = top_session::SH_MASTER;
+    let load = |delay: u64| -> Session {
+        top_session::MdSettings::default()
+            .load_s32x(
+                &fixture::cartridge(),
+                top_session::Format::Raw,
+                Box::default(),
+                paced_firmware(delay.try_into().unwrap()),
+                core::num::NonZeroU64::MIN,
+                None,
+            )
+            .unwrap()
+    };
+    // Run to the end of the delay, and leave the rule behind.
+    let reach_loop = |delay: u64| -> (Session, StopReason, usize) {
+        let mut session = load(delay);
+        let selector = RuleSelector::Instruction { pc: 0x14 };
+        let rule = Rule {
+            source: master,
+            selector,
+        };
+        let id = session.probe().unwrap().set_rule(rule).unwrap();
+        for fields in 0..12 {
+            if let RunOutcome::Stopped(stop) = run_field(&mut session) {
+                assert_eq!(stop.stops[0].rule_id, id);
+                session.probe().unwrap().clear_rule(id).unwrap();
+                return (session, stop, fields);
+            }
+        }
+        panic!("the SH-2 never left its delay");
+    };
+    let (_, short, _) = reach_loop(SHORT);
+    let (_, long, _) = reach_loop(2 * SHORT);
+    let per_thousand = long.cut.edge - short.cut.edge;
+    assert!(per_thousand > 0);
+
+    let mut tie = None;
+    // Field 0 holds the boot. Its picture has no digest to compare.
+    'fields: for field in 2..10 {
+        let target = short.field_target.edge + field * FIELD;
+        let near = target - 100 * SH_CLOCK;
+        let delay = SHORT + (near - short.cut.edge) * SHORT / per_thousand;
+        let (mut session, stop, fields) = reach_loop(delay);
+        if stop.field_target.edge != target {
+            continue; // The delay ended just past this field.
+        }
+        for _ in 0..1_000 {
+            let unit = StepUnit::Instruction { master };
+            let id = session.probe().unwrap().step(unit).unwrap();
+            let RunOutcome::Stopped(stop) = run_field(&mut session) else {
+                continue 'fields; // The clocks do not meet in this field.
+            };
+            assert_eq!(stop.stops[0].rule_id, id);
+            assert!(!stop.field_finalized && !stop.step_pending);
+            assert_eq!(stop.field_target.edge, target);
+            if stop.cut == stop.field_target {
+                tie = Some((session, fields, delay));
+                break 'fields;
+            }
+        }
+        panic!("a thousand steps did not cross the last hundred SH clocks");
+    }
+    let (mut session, fields, delay) = tie.expect("no SH-2 stop met a field end");
+    assert_eq!(session.digests(), None, "the stop left the field open");
+
+    let mut reference = load(delay);
+    for _ in 0..=fields {
+        assert_eq!(run_field(&mut reference), RunOutcome::FrameDone);
+    }
+    assert_eq!(session.cut(), reference.cut());
+    // The next run ends the field without moving, and the one after it is a
+    // whole field again.
+    for _ in 0..2 {
+        assert_eq!(run_field(&mut session), RunOutcome::FrameDone);
+        assert_eq!(session.cut(), reference.cut());
+        assert!(reference.digests().is_some());
+        assert_eq!(session.digests(), reference.digests());
+        assert_eq!(
+            session.state_hash().unwrap(),
+            reference.state_hash().unwrap()
+        );
+        assert_eq!(run_field(&mut reference), RunOutcome::FrameDone);
+    }
+}

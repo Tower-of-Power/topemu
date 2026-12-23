@@ -15,7 +15,7 @@ fn grid_tick(index: u64, hz: u64) -> u64 {
         .saturating_add((index % rate) * hz / rate)
 }
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub struct Mixer {
     #[id(1)]
     pub index: u64,
@@ -28,6 +28,15 @@ pub struct Mixer {
 }
 
 impl Mixer {
+    /// An empty first PCM interval that opens at power-on. The TIA starts
+    /// with its volume registers clear (`Audio::COLD`), so its level is zero.
+    pub const COLD: Self = Self {
+        index: 0,
+        at: 0,
+        area: 0,
+        tia_level: 0,
+    };
+
     pub fn next(self, hz: u64) -> u64 {
         grid_tick(self.index, hz)
     }

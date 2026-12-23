@@ -64,12 +64,25 @@ pub struct A7800Checkpoint {
 }
 
 impl A7800Session {
-    /// Resolved board and launch identity shared by state and movie formats.
-    #[must_use]
-    pub fn replay_identity(&self) -> [u8; 32] {
+    fn launch_hash(&self) -> Sha256 {
         let mut hash = Sha256::new();
         hash.update(self.content_identity);
         hash.update(self.system.a7800_fingerprint());
+        hash
+    }
+
+    /// Resolved board and launch identity of a saved state. RAM cheats are
+    /// left out: they switch on and off during play, and a state taken with
+    /// one set loads under any other.
+    fn state_identity(&self) -> [u8; 32] {
+        self.launch_hash().finalize().into()
+    }
+
+    /// Resolved board and launch identity of a movie or a claim, with the RAM
+    /// cheats that shape every field. Without any it is the state identity.
+    #[must_use]
+    pub fn replay_identity(&self) -> [u8; 32] {
+        let mut hash = self.launch_hash();
         for &patch in self.patches.ram_writes() {
             if let top_cheats::Patch::RamByte { address, value } = patch {
                 hash.update(address.to_le_bytes());
@@ -134,7 +147,7 @@ impl A7800Session {
     /// Refuses an invalid cut or a managed state context.
     pub fn save_bytes(&mut self, context: StateContext) -> Result<Vec<u8>, StateError> {
         let mut bytes = MAGIC.to_vec();
-        bytes.extend(self.replay_identity());
+        bytes.extend(self.state_identity());
         let header = bytes.len();
         match context {
             StateContext::File => {
@@ -172,7 +185,7 @@ impl A7800Session {
         self.allow_load()?;
         let bytes = bytes.strip_prefix(&MAGIC).ok_or(StateError::Incompatible)?;
         let bytes = bytes
-            .strip_prefix(self.replay_identity().as_slice())
+            .strip_prefix(self.state_identity().as_slice())
             .ok_or(StateError::Incompatible)?;
         match context {
             StateContext::File => {

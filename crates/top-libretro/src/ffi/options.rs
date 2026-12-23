@@ -1006,7 +1006,9 @@ mod enhancement_audit_tests {
         settings.add_xband_hack();
         for option in settings.schema().iter().filter(|option| exported(option)) {
             match option.key.as_str() {
-                top_session::SVP_CLOCK_KEY | top_session::X32_FAST_CARTRIDGE_ROM_KEY => {
+                "md_strict_video"
+                | top_session::SVP_CLOCK_KEY
+                | top_session::X32_FAST_CARTRIDGE_ROM_KEY => {
                     assert_eq!(
                         option.enhancement,
                         Some(EnhancementClass::MachineAltering),
@@ -1025,7 +1027,12 @@ mod enhancement_audit_tests {
                     );
                 }
                 _ if option.category.as_deref() == Some("hacks") => {
-                    assert_eq!(option.enhancement, None, "{}", option.key);
+                    assert_eq!(
+                        option.enhancement,
+                        Some(EnhancementClass::MachineAltering),
+                        "{}",
+                        option.key
+                    );
                 }
                 _ => {
                     assert!(

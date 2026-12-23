@@ -91,6 +91,7 @@ pub fn register_devices(environment: Environment, devices: &[PortDevice]) {
             c"Mega Anser Ten Key Pad",
             c"PS/2 keyboard (D0/D1 adapter)",
             c"PS/2 keyboard (D2/D3 adapter)",
+            c"Activator",
             c"Menacer",
             c"Justifier (1 gun)",
             c"Justifier (2 guns)",
@@ -108,7 +109,7 @@ pub fn register_devices(environment: Environment, devices: &[PortDevice]) {
     };
     let mut ports = [
         abi::ControllerInfo {
-            num_types: 10,
+            num_types: 11,
             ..info
         },
         info,
@@ -771,6 +772,16 @@ pub fn sample(
                     let _ = session.as_core_mut().push_event(HostEvent {
                         at: None,
                         kind: HostEventKind::TenKey { port, rows },
+                    });
+                } else if device == top_session::MD_ACTIVATOR {
+                    let held = read_pad(input, port, bitmask, 0..16);
+                    let sensors = top_host_api::keyboard::ACTIVATOR
+                        .iter()
+                        .filter(|&&(_, _, _, id)| (held >> id) & 1 != 0)
+                        .fold(0, |mask, &(bit, ..)| mask | (1 << bit));
+                    let _ = session.as_core_mut().push_event(HostEvent {
+                        at: None,
+                        kind: HostEventKind::Activator { port, sensors },
                     });
                 } else if device & 255 == abi::RETRO_DEVICE_MOUSE {
                     let _ = session.as_core_mut().push_event(HostEvent {

@@ -16,7 +16,7 @@ const HISTORY: u64 = (1 << (LATENCY + 1)) - 1;
 /// The sensor sees a pixel strictly inside this radius (quirk 13).
 const RADIUS: i32 = 8;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct Gun {
     /// Aim column in the 160-wide picture.
     #[id(1)]
@@ -39,6 +39,18 @@ pub struct Gun {
 }
 
 impl Gun {
+    /// A gun just plugged in, before its first host sample.
+    pub const COLD: Self = Self {
+        // Off screen, for which `input` keeps the aim at zero.
+        x: 0,
+        y: 0,
+        aimed: false,
+        trigger: false,
+        // No lit pixel is in flight, so the sensor sees no light.
+        history: 0,
+        lit: false,
+    };
+
     /// Apply a host sample. Pixels already in flight keep the aim they were
     /// emitted under.
     pub fn input(&mut self, x: u16, y: u16, offscreen: bool, trigger: bool) {

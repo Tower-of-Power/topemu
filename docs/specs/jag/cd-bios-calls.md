@@ -1,0 +1,245 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+This spec is a staging document for #770. It moves into the header of the module that implements the
+trace, in the later pull request that adds it, and this file is then removed.
+
+# Spec — jag/debug: Jaguar CD BIOS calls
+
+Behaviour spec written under the two-stage clean-room pipeline
+([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)). It describes the program-visible interface of the
+Jaguar CD BIOS for a passive debugger trace. It is not a plan to replace the BIOS: TopEmu runs the
+BIOS the user supplies.
+
+- System / chip: `jag` / debugger (68000 side of the CD unit)
+- Status: draft
+- Provenance: the author of this spec read Atari's *Jaguar CD-ROM* manual, the developer files listed
+  as \[2\] to \[6\], \[8\] and \[9\] (original vendor source), and one emulator's high-level BIOS replacement \[7\].
+  Whoever implements the trace must not have read \[2\] to \[9\].
+
+## Behaviour
+
+### Where the BIOS lives
+
+The CD BIOS is 68000 code in main DRAM. The boot sequence installs it at `$3000`, reads the disc's
+table of contents to `$2C00`, loads the title's boot code and enters it (claims 1 and 2). A title
+calls the BIOS with a `jsr` to a fixed address in a jump table and passes arguments in registers.
+Any call can use up to 64 bytes of the caller's stack (claim 3).
+
+| Address | Content | Claim |
+|---|---|---|
+| `$2C00–$2FFF` | Table of contents, 128 records of 8 bytes | 2, 12 |
+| `$3000–$3071` | Jump table, 19 slots of 6 bytes | 4 |
+| `$3004` | BIOS version, inside the last two bytes of slot 0 | 5 |
+| `$3072` onwards | BIOS code and private data; its end depends on the revision | 6 |
+| `$3E00` | `err_flag`, the global error result | 7 |
+
+Because the version sits inside slot 0, that slot has only four bytes of code. A tool must
+not assume that every slot has the same encoding.
+
+### Jump table
+
+"Uses" is the manual's *Register Usage* box: the registers the call changes (p. 5). "Waits" says whether
+the call returns before the drive has finished. Page numbers in this spec refer to \[1\].
+
+| Entry | Name | Input | Uses | Result | Waits |
+|---|---|---|---|---|---|
+| `$3000` | `CD_init` | A0.L: long-aligned block of 224 bytes in GPU RAM | A1, D0 | none | not stated (p. 9) |
+| `$3006` | `CD_mode` | D0.W: bit 0 speed (0 single, 1 double), bit 1 type (0 audio, 1 data) | D1, D2 | `err_flag` | inferred yes (U-3762) (p. 10) |
+| `$300C` | `CD_ack` | none | D1 | `err_flag` | yes: waits for the pending command (p. 8) |
+| `$3012` | `CD_jeri` | D0.W: 0 stops CD data to Jerry's I²S input, any other value sends it | D1 | none | not stated (p. 10) |
+| `$3018` | `CD_spin` | D0.W: wait flag. D1.W: session | none | `err_flag` | D0 selects (p. 13) |
+| `$301E` | `CD_stop` | D0.W: wait flag | D1 | `err_flag` | D0 selects (p. 13) |
+| `$3024` | `CD_mute` | D0.W: wait flag. Audio mode only | D1 | `err_flag` | D0 selects (p. 10) |
+| `$302A` | `CD_umute` | D0.W: wait flag. Audio mode only | D1 | `err_flag` | D0 selects (pp. 13–14) |
+| `$3030` | `CD_paus` | D0.W: wait flag | D1 | `err_flag` | D0 selects (p. 11) |
+| `$3036` | `CD_upaus` | D0.W: wait flag | D1 | `err_flag` | D0 selects (p. 14) |
+| `$303C` | `CD_read` | See "Read calls" | A2, D1 | `err_flag` | never (p. 12) |
+| `$3042` | `CD_uread` | none | D0 | `err_flag` | not stated (p. 14) |
+| `$3048` | `CD_setup` | none | none | none | not stated (p. 13) |
+| `$304E` | `CD_ptr` | none | none | A0: last longword written. A1: approximate address of the latest read error | not stated (p. 11) |
+| `$3054` | `CD_osamp` | D0.W: 0 to 3, oversampling by 2 to that power, audio mode | none | `err_flag` | inferred yes (U-3762) (p. 11) |
+| `$305A` | `CD_getoc` | A0.L: 1024-byte DRAM buffer | none | table of contents in the buffer | not stated (pp. 8–9) |
+| `$3060` | `CD_initm` | A0.L: long-aligned block of 336 bytes in GPU RAM | A1, D0 | none | not stated (p. 10) |
+| `$3066` | `CD_initf` | A0.L: long-aligned block of 216 bytes in GPU RAM | A1, D0 | none | not stated (p. 9) |
+| `$306C` | `CD_switch` | none | D0, D1, A0 | new table of contents at `$2C00` | yes: until the lid opened and closed on a disc (p. 13) |
+
+The wait flag is 0 to return at once and 1 to wait. The manual defines no other value.
+
+`CD_getoc` appears with release 1.01 of the include file, `CD_initm` and `CD_initf` with release 3
+of the BIOS, and `CD_switch` with release 4 (claim 8). What the last three slots hold in revision 2
+is not documented ([U-3761](../../unknowns/U-3761-jag-cd-bios-revision-and-slots.md)).
+
+### Registers
+
+The manual lists, for each call, "what registers are changed by the call" (p. 5). By implication a call
+preserves every register that is neither in that box nor a result, inputs included. The manual never
+states the converse, and says nothing about the condition codes ([U-3762](../../unknowns/U-3762-jag-cd-bios-preserved-registers-and-waits.md)). A trace shows the
+documented registers and never reports a "violation".
+
+### Waiting and acknowledge
+
+- A command started with "return at once" stays pending. The program must call `CD_ack` before any
+  other BIOS call (p. 8).
+- A call that waits does so through the same path as `CD_ack`, so it also sets `err_flag` (p. 8). The
+  table applies this rule to `CD_mode` and `CD_osamp`: they report through `err_flag` and offer no
+  wait flag. That is an inference, not a statement about those two calls (claim 9).
+- `CD_read` always returns at once. Only a read with "Just Seek" set leaves an acknowledge pending
+  (pp. 8, 12).
+- `CD_switch` never returns on development units that have no lid (claim 10).
+
+`err_flag` is valid only after a call documented to set it; any other call may change it (p. 5). The
+manual says 0 means no error and any other value an error (pp. 5, 8). It also tells programs to add their
+own timeout, because a call can wait for ever after an unhandled error (p. 5). The 4.05 release
+notes say the sense changed in that release without giving the values. The trace therefore shows
+the raw value ([U-3760](../../unknowns/U-3760-jag-cd-bios-err-flag-sense.md)).
+
+### Order of calls
+
+`CD_setup` comes before every other call (p. 13). One of the three init calls comes before the
+first data read through the GPU, and after the title has loaded its own GPU program, since it
+installs interrupt code (pp. 7, 9, 10). A title that reads through the DSP needs no init call: it installs its own I²S
+handler, calls `CD_jeri` and sets SMODE to `$14` (pp. 7, 12).
+
+The three init calls differ as follows (pp. 9, 10, 12):
+
+| | `CD_init` | `CD_initf` | `CD_initm` |
+|---|---|---|---|
+| GPU RAM | 224 bytes | 216 bytes | 336 bytes |
+| GPU registers, bank 0 | R28–R31 | R18–R31 | R28–R31 |
+| Interrupt stack | 16 longs | 16 longs | 16 longs |
+| Finds the data marker | no | no | yes |
+| Circular buffer | no | no | yes |
+
+The interrupt code runs only while a GPU main program is running, and that program sets the stack in R31.
+
+### Read calls
+
+`CD_read` input (p. 12):
+
+| Register | Content |
+|---|---|
+| A0.L | Start of the destination buffer |
+| A1.L | End of the buffer. Up to 64 bytes can be written past it |
+| D0.L | Bit 31: Just Seek. The rest is the time code: minutes, seconds, frames |
+| D1.L | `CD_initm` only: the marker longword to search for |
+| D2.L | `CD_initm` only: N for a circular buffer of 2^N bytes aligned to 2^(N+1), minimum 3; 0 for none |
+
+Minutes are in bits 23–16, seconds in 15–8 and frames in 7–0. (claim 11).
+
+- With Just Seek the disc advances and no data is stored. This is how a title starts CD audio (pp. 8, 12).
+- After `CD_init` or `CD_initf`, the program starts 6 frames early and looks for the marker itself in
+  the first 31 frames (p. 12).
+- After `CD_initm`, data is stored from the first longword after the marker. If the marker never
+  comes, the search never ends (p. 12). The marker is a run of 16 equal longwords (claim 13).
+- A circular read continues until `CD_uread`, or until the pointer passes A1 (p. 12).
+- `CD_uread` stops storing. It does not stop the disc (p. 14).
+- `CD_ptr` returns one longword before the buffer when nothing has arrived. The pointer moves in
+  steps whose size depends on the revision (p. 11). A1 is 0 when there was no error (claim 14).
+- Recovery from a read error is single speed, double speed, then the read again (p. 8).
+
+### Table of contents
+
+`CD_getoc` and the boot sequence write 8-byte records (pp. 8–9). The first describes the disc and one
+follows for each track, in time order.
+
+| Offset | First record | Track record |
+|---|---|---|
+| +0 | 0 | Track number, not 0 |
+| +1 | 0 | Start, absolute minutes |
+| +2 | First track number | Start, absolute seconds |
+| +3 | Last track number | Start, absolute frames |
+| +4 | Number of sessions | Session number |
+| +5 | Last lead-out, absolute minutes | Duration, minutes |
+| +6 | Last lead-out, absolute seconds | Duration, seconds |
+| +7 | Last lead-out, absolute frames | Duration, frames |
+
+The manual prohibits `CD_getoc` in a bootable title: the boot sequence has already filled `$2C00`
+(pp. 7, 8). From release 4.04, a negative first word after `CD_switch` means the directory of the new
+disc could not be read (claim 10).
+
+### VLM and audio player
+
+The CD unit's own player and Virtual Light Machine are part of its boot ROM. No published document
+found describes a call interface or a state layout for them
+([U-3764](../../unknowns/U-3764-jag-vlm-and-audio-player-state.md)). A debugger can show the hardware
+they drive (drive commands, sectors, CD audio frames, Jerry and the DSP), and nothing named after
+their internal variables.
+
+## Claims, citations and confidence
+
+| # | Claim | Citation | Confidence |
+|---|-------|----------|------------|
+| 1 | The boot sequence installs the BIOS at `$3000`, reads the TOC and enters the boot code | \[3\] lines 14–16 | `official (vendor source)` |
+| 2 | The TOC of a booting disc is at `$2C00` | \[1\] p. 7, \[2\] line 40 | `official` |
+| 3 | Calls use registers for arguments and up to 64 bytes of stack | \[1\] p. 5 | `official` |
+| 4 | Slot addresses and order | \[2\] lines 18–36 | `official (vendor source)` |
+| 5 | The version is at `$3004` | \[2\] line 42 | `official (vendor source)` |
+| 6 | Revision 2.0 occupies `$3000–$35B7` and revision 4.05 `$3000–$39EF`; both have data at `$3E00–$3E07` | \[5\], \[6\] | `official (vendor source)` |
+| 7 | `err_flag` is at `$3E00` | \[2\] line 38 | `official (vendor source)` |
+| 8 | Release that introduced each later call | \[2\] lines 10–13, \[4\] lines 3–50 | `official (vendor source)` |
+| 9 | `CD_mode` and `CD_osamp` wait | inferred from \[1\] pp. 8, 10, 11 | `unknown` (U-3762) |
+| 10 | `CD_switch` waits for the lid, hangs without one, and reports an unreadable directory from 4.04 | \[4\] lines 45–69, \[1\] p. 13 | `official` |
+| 11 | Byte positions of the time code | \[1\] p. 12 for the order, \[9\] for the bytes | `official (vendor source)` |
+| 12 | TOC record layout and 1024-byte buffer | \[1\] pp. 8–9 | `official` |
+| 13 | The marker is 16 long-aligned longwords, each equal to D1 | \[4\] lines 20–28, \[1\] p. 12 | `official (vendor source)` |
+| 14 | `CD_ptr` returns A1 = 0 without an error | \[8\] lines 155–156 | `official (vendor source)` |
+| 15 | Arguments, register use and results in the call table | \[1\] §2.7, pages in the table | `official` |
+| 16 | *Register Usage* lists the registers a call changes | \[1\] p. 5 | `official` |
+
+## Divergences
+
+- The web transcription of the manual \[1\] reads track record +4 as a minute. The scan reads "Session #". The scan wins.
+- The transcription gives two literal values for `CD_jeri`. The scan reads "0" and "not 0". The scan wins.
+- The transcription gives `CD_initm` an interrupt stack of 18 longs. The scan reads 16. The scan wins.
+- Page 8 says `CD_ack` *must* follow a seek; page 12 says it *may* follow only a seek. Both agree
+  that a data read is not acknowledged.
+- The meaning of `err_flag`: manual against release 4.05 (U-3760).
+- Virtual Jaguar's high-level replacement keeps the mode byte at `$3072` and a data pointer at
+  `$3074` \[7\]. Atari publishes nothing between the table and `$3E00`, so a trace must not read them.
+  `single-source`.
+
+## Open questions
+
+- Meaning of `err_flag` in each revision → [U-3760](../../unknowns/U-3760-jag-cd-bios-err-flag-sense.md)
+- Version format, late slots in revision 2, and how to tell that the BIOS is resident →
+  [U-3761](../../unknowns/U-3761-jag-cd-bios-revision-and-slots.md)
+- Preserved registers and undocumented waits →
+  [U-3762](../../unknowns/U-3762-jag-cd-bios-preserved-registers-and-waits.md)
+- Retail BIOS against the developer revisions →
+  [U-3763](../../unknowns/U-3763-jag-retail-cd-bios-revision.md)
+- VLM and audio player state → [U-3764](../../unknowns/U-3764-jag-vlm-and-audio-player-state.md)
+
+## Test expectations
+
+All of these run on synthetic code and a synthetic disc.
+
+1. A stub table at `$3000` whose slots return at once: 19 calls give 19 rows with the names above,
+   in order (`official`).
+2. A stub that waits before returning: the row is open until the return, then holds both stamps.
+3. Nested and interrupted calls: a handler that runs during a call does not close it, and an inner
+   call through the table closes before the outer one.
+4. A call that never returns, followed by reset: the row ends as "reset".
+5. A jump into BIOS code past the table gives no row.
+6. With no CD unit fitted, code at `$3000` gives no row. A cartridge program may own that address.
+7. Trace on and off give the same machine image at the same tick.
+
+## References
+
+\[1\] Atari, *Jaguar CD-ROM*, 15 June 1995, scan in
+[`asterick/jag-docs`](https://github.com/asterick/jag-docs/tree/6feed689e189c7462edf57c77671183f2add5eb9)
+`docs/sources/CD-ROM.pdf`, pp. 5–14. Transcription: `docs/cdrom/bios-api.md`, same commit.
+
+\[2\] Atari CD include file, `ref: cubanismo/jaguar-sdk@b806b6fb8c8f18f3a0e7ce1eef841a0a212bf480:jaguar/include/cd.inc`.
+
+\[3\] Atari CD boot notes, 10 August 1995, same commit, `jaguar/cdboot/cdboot.txt`.
+
+\[4\] Atari CD BIOS release notes, same commit, `jaguar/cdrom/readme.txt`.
+
+\[5\] Load script of revision 4.05, same commit, `jaguar/cdrom/cdbios45.db`.
+
+\[6\] Load script of revision 2.0, same commit, `jaguar/cdrom/cd_bios.20/CDBIOS20.DB`.
+
+\[7\] `ref: libretro/virtualjaguar-libretro@128e158ea460cdf0ff76b1341b7ff12f1bc6c78e:src/cd/jagcd_hle.c:878,1774,1860-1864`.
+
+\[8\] Atari CD read sample, same commit as \[2\], `jaguar/cdrom/cd_samp.s`.
+
+\[9\] Controlled boot script, same commit as \[2\], `jaguar/cdboot/cdgo.db` (comment on the time code in D0).

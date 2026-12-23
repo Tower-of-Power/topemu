@@ -1292,6 +1292,18 @@ fn ram_cheats_write_riot_ram_at_every_field_start() {
 }
 
 #[test]
+fn a_changed_cheat_set_ends_the_recordings() {
+    let mut session = boot(kernel(false));
+    session.begin_movie().unwrap();
+    session.begin_port_movie().unwrap();
+    session.set_cheats(top_cheats::Patches::new());
+    assert!(session.movie.is_some() && session.port_movie.is_some());
+    session.set_cheats(ram_cheat(0x80, 1));
+    assert!(session.finish_movie().is_none());
+    assert!(session.finish_port_movie().is_none());
+}
+
+#[test]
 fn run_ahead_with_cheats_leaves_the_timeline_alone() {
     let drive = |depth: Option<NonZeroU8>| {
         let mut session = boot(kernel(true));
