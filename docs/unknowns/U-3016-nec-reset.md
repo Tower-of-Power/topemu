@@ -10,7 +10,7 @@ impact_note: "A reset in the middle of a handshake or shared-RAM command can cha
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — [S-SNES-NEC](../../crates/top-core/src/snes/chips/nec_dsp.rs), #908, M-SNES D1/D6 (#651)
+- Source keys and contract — [S-SNES-NEC](../../crates/top-snes/src/chips/nec_dsp.rs), #908, M-SNES D1/D6 (#651)
 
 ## Question
 

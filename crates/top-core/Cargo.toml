@@ -43,6 +43,7 @@ top-hg51b = { path = "../top-hg51b" }
 top-huc6280 = { path = "../top-huc6280" }
 top-hucpsg = { path = "../top-hucpsg" }
 top-pce = { path = "../top-pce" }
+top-snes = { path = "../top-snes" }
 top-spc700 = { path = "../top-spc700" }
 top-upd77c25 = { path = "../top-upd77c25" }
 top-sdsp = { path = "../top-sdsp" }
@@ -64,6 +65,7 @@ top-bus = { path = "../top-bus" }
 top-apu = { path = "../top-apu" }
 top-audio = { path = "../top-audio" }
 top-ay = { path = "../top-ay" }
+top-gb = { path = "../top-gb" }
 top-gb-apu = { path = "../top-gb-apu" }
 top-m68000 = { path = "../top-m68000" }
 top-butch = { path = "../top-butch" }
@@ -95,6 +97,7 @@ top-vdp = { path = "../top-vdp" }
 top-lspc = { path = "../top-lspc" }
 top-neogeo = { path = "../top-neogeo" }
 top-ngcd = { path = "../top-ngcd" }
+top-lynx = { path = "../top-lynx" }
 top-ngp = { path = "../top-ngp" }
 top-gba = { path = "../top-gba" }
 top-nes = { path = "../top-nes" }

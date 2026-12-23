@@ -4,7 +4,50 @@
 - Status: Accepted
 - Date: 2026-12-22
 - Scope: [M-A8 #1805], [#1816]
-- Inputs: [board], [PIA], [SIO], [media], [cartridge], [ANTIC], [GTIA], [POKEY], [oracles], [ADR-0036], [ADR-0005]
+- Inputs: [board], [PIA], [cartridge], [ANTIC], [GTIA], [POKEY], [oracles], [ADR-0036], [ADR-0005]
+
+## Amendment (2026-12-23) — Atari XEGS, cartridge only
+
+The owner's scope decision for [M-A8 #1805] keeps the Atari XEGS as a
+console with a single external cartridge slot. The 400/800, XL and XE
+computer profiles leave the product. The XEGS retains 64 KiB, NTSC/PAL,
+PORTB ROM banking, self-test, the user-supplied OS, optional BASIC and
+built-in game, detachable keyboard, Reset and console keys. Compatible
+tier 1 ROM cartridges, joystick, paddles, trackball and the XG-1 stay
+in scope, along with session features and CPU, video, audio, PIA and
+memory debugging.
+
+D3 and D4 now specify the XEGS with 64 KiB and keyboard detached by
+default. D1 keeps Altirra and its manual as the reference. The disk-based
+Atari800 and MAME recipes from the wider computer scope are retired.
+Acid800 stays as an external oracle by hash. It ships as a disk and
+executables, which the product does not load, so only a test harness may
+place a standalone test in RAM. D7 (SIO), D8 (disk/tape loading), D10 (XEX) and D11 (writable
+media) no longer apply. D9 keeps the XEGS firmware identified by hash.
+A future test or free OS must serve the XEGS. A free BASIC implementation
+is outside scope.
+
+The corresponding computer-only provisions in §§1–3 and 5–8 below are
+historical. All of §4 is superseded. This removes the 800 right slot and
+split bus, 400/800 RNMI route, fixed keyboard connectors, extended RAM
+profiles, SIO drives/cassette/printer, ATR/XFD/ATX/CAS/XEX and the XEX
+loader, flash and tier 2 cartridges, RAM-Cart, R-Time 8, The!Cart,
+mouse, CX85 and tablet. The 130XE split CPU/ANTIC bank window
+leaves the MMU too, so both masters see one map. A retired CART
+type produces `UnsupportedScheme` with its type ID. The Atari 5200 and
+the shared arbiter and chip contracts retain their existing scope.
+
+The `A8PC` machine tag remains reserved. The `A8C2` and `A8RT` rows
+in `schemas/a8.lock` record retired attachment layouts and remain
+append-only. This branch has a board and a synthetic composition test.
+The real machine has no registered state or epoch here to advance.
+
+Retired unknowns, with IDs reserved against reuse: U-3300–3302,
+U-3304–3305, U-3320–3348, U-3353–3356, U-3358–3360 and U-3376–3377.
+The ledger keeps their evidence. U-3303 remains relevant to XEGS PIA
+input decay, and U-3375 still covers the trackball.
+
+## Original decision (2026-12-22)
 
 ## 1. Composition and evidence
 
@@ -220,7 +263,7 @@ before the POKEY clock, then the granted CPU transfer. At the receiver
 phase, observe post-clock/post-write SOD. Start a newly asserted
 COMMAND collection before bytes due there, accept the sampled byte
 before applying COMMAND negation, and then evaluate the ready frame.
-Already busy drives follow the deaf/data-frame behaviour in [SIO].
+Already busy drives follow the deaf/data-frame behaviour in the original SIO specification.
 A response scheduled at this same tick begins in the final settle and
 does not rerun POKEY's clock. Bus effects and device deadlines visible
 at the same timestamp are serialized by phase, then by stable port path
@@ -271,7 +314,7 @@ and weak generation in the drive. CAS is an immutable logical level
 stream. The transport advances one sample per 56 slots, with the
 first sample one slot after starting. XEX produces ordered segments;
 #1828 builds a deterministic virtual disk with the project's ca65 loader,
-which runs via the stock OS, D1 and SIO and carries out [media] rules
+which runs via the stock OS, D1 and SIO and carries out the original media rules
 30–31 in guest code. Record source and generated disk hashes and the
 loader recipe/version and binary hash. No direct memory injection.
 Record disk or tape availability in the session manifest.
@@ -371,7 +414,7 @@ errors, and keep a failed validation atomic.
 | Profile / connector | `UnsupportedModel`, `InvalidRamProfile`, `WrongConnector`, `DuplicateDeviceAddress`, `UnsupportedDevice`; identify the profile or physical path involved. |
 | Firmware | `MissingFirmware { role }`, `WrongFirmwareSize`, `UnrecognizedFirmware`, `IncompatibleFirmware`; include actual hash/length and expected role/profile as available. |
 | Cartridge | `UnsupportedScheme { type_id }`, `InvalidOverride`, `InvalidPayloadSize`, `AmbiguousScheme { candidates }`, `AmbiguousFamily { candidates }`; retain header diagnostics and candidate scheme IDs. |
-| Media | `UnsupportedExtension { extension }` for explicitly excluded formats. Preserve [media]'s typed parser variants including `Truncated`, `Unrecognised` and `NotAtariExecutable`. Distinguish supported media awaiting a later implementation from a malformed image. |
+| Media | `UnsupportedExtension { extension }` for explicitly excluded formats. Preserve the media parser's typed variants including `Truncated`, `Unrecognised` and `NotAtariExecutable`. Distinguish supported media awaiting a later implementation from a malformed image. |
 | Mount, state and persistence | `WrongMediaKind`, `DeltaIdentityMismatch`, malformed delta, codec/report error, `StoreConflict` or I/O error. Runtime write protect and no disk are guest wire results. |
 | Session | Bad timestamp/domain, bad port/event payload, media outside manifest, or operation refused with claim and reason. Validation precedes enqueue. |
 
@@ -502,8 +545,6 @@ they already cover the question.
 [#1816]: https://github.com/Tower-of-Power/topemu/issues/1816
 [board]: ../../crates/top-machine-a8/src/lib.rs
 [PIA]: ../../crates/top-pia/src/lib.rs
-[SIO]: ../../crates/top-sio/src/lib.rs
-[media]: ../../crates/top-sio/src/media.rs
 [cartridge]: ../../crates/top-cart/src/a8/mod.rs
 [ANTIC]: ../../crates/top-antic/src/lib.rs
 [GTIA]: ../../crates/top-gtia/src/lib.rs

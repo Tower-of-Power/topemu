@@ -4,7 +4,7 @@
 use alloc::{string::String, sync::Arc};
 use top_core::{
     System,
-    pce::{Pce, PceResolvedAddress, PceSpace},
+    pce::{Pce, PceResolvedAddress, PceSpace, prelude::*},
 };
 use top_host_api::{DebugError, PCE_CPU_SOURCE, PceBankAddress, PceCodeAddress, Probe, SourceView};
 use top_probe::symbols::pce::{PceSymbols, StorageAddress};

@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Atari 8-bit console panel switches.
+//! Atari XEGS console panel switches.
 //!
 //! Start, Select and Option drive active-low connector bits 0, 1 and 2.
 //! GTIA owns CONSOL readback and the speaker output. Reset has a separate
-//! contact and the board owns its model-specific delivery.
+//! contact and the board owns its hardware reset delivery.
 //!
 //! 1. The console panel remains usable when the detachable keyboard is absent.
-//! 2. A new Reset closure supplies one accepted press. Physical qualification
-//!    of the 400/800 RNMI line is unresolved (U-3302).
+//! 2. A new Reset closure supplies one accepted press.
 //!
 //! References: ADR-0039 §3 and the reset and keyboard panel notes in
 //! `top-machine-a8/src/lib.rs`.

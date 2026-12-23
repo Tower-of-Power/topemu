@@ -86,10 +86,10 @@ impl System {
         Self::Atari2600,
         Self::Atari5200,
         Self::Atari7800,
-        Self::Atari8Bit,
         Self::Jaguar,
         Self::JaguarCd,
         Self::Lynx,
+        Self::Atari8Bit,
         Self::PcEngineLd,
         Self::PcEngine,
         Self::PcEngineCd,
@@ -160,8 +160,8 @@ impl System {
             ),
             Self::Atari8Bit => info(
                 "atari.a8",
-                "Atari - 8-bit",
-                "Atari 8-bit",
+                "Atari XEGS",
+                "Atari XEGS",
                 Color32::from_rgb(192, 145, 105),
                 "A8",
             ),
@@ -321,12 +321,13 @@ impl System {
         }
     }
 
-    pub const CATALOG: [Self; 32] = [
+    /// Systems offered in pickers and settings. A system without a machine to
+    /// launch stays out.
+    pub const CATALOG: [Self; 31] = [
         Self::Tdo,
         Self::Atari2600,
         Self::Atari5200,
         Self::Atari7800,
-        Self::Atari8Bit,
         Self::Jaguar,
         Self::JaguarCd,
         Self::Lynx,
@@ -1016,7 +1017,7 @@ mod tests {
         }
         let expected_catalog: Vec<_> = System::ROWS
             .into_iter()
-            .filter(|&s| s != System::All && s != System::Unidentified)
+            .filter(|&s| !matches!(s, System::All | System::Unidentified | System::Atari8Bit))
             .collect();
         assert_eq!(System::CATALOG.as_slice(), expected_catalog.as_slice());
     }

@@ -8,7 +8,7 @@ use top_time::{PceTimebase as Grid, Time};
 
 use crate::{
     Play, RunOutcome, System,
-    pce::{Pce, PceProfile, PceSpace},
+    pce::{Pce, PceProfile, PceSpace, prelude::*, tests::tamper},
 };
 
 fn fixture() -> [u8; 8192] {
@@ -142,9 +142,11 @@ fn inspection_leaves_cpu_vram_prefetch_wait_armed() {
     use top_huc6270::Port;
 
     let mut sys = machine();
-    let video = sys.machine.sys.devices.video.chips_mut().unwrap();
-    video.vdc.write(Port::ControlWord, 1).unwrap();
-    video.vdc.write(Port::DataWord, 0).unwrap();
+    tamper(&mut sys, |dev| {
+        let video = dev.video.chips_mut().unwrap();
+        video.vdc.write(Port::ControlWord, 1).unwrap();
+        video.vdc.write(Port::DataWord, 0).unwrap();
+    });
     let first = sys.pce_video().unwrap().status;
     assert_eq!(first, 0x40);
     assert_eq!(
@@ -166,11 +168,13 @@ fn hds_vblank_is_unadmitted_at_its_cut_then_visible_to_status_reads() {
     rom[8190..].copy_from_slice(&0xe000u16.to_le_bytes());
     let mut sys = System::new_pce(PceProfile::default(), &rom, NonZeroU64::MIN).unwrap();
     sys.run_pce(&mut Play, Time::pce(1), &mut ());
-    let video = sys.machine.sys.devices.video.chips_mut().unwrap();
-    for (index, word) in [(5, 0x88), (0x0a, 0x0200), (0x0b, 0x7f1f)] {
-        video.vdc.write(Port::ControlWord, index).unwrap();
-        video.vdc.write(Port::DataWord, word).unwrap();
-    }
+    tamper(&mut sys, |dev| {
+        let video = dev.video.chips_mut().unwrap();
+        for (index, word) in [(5, 0x88), (0x0a, 0x0200), (0x0b, 0x7f1f)] {
+            video.vdc.write(Port::ControlWord, index).unwrap();
+            video.vdc.write(Port::DataWord, word).unwrap();
+        }
+    });
     let edge = 260 * Grid::LINE + 92 * Grid::MASTER;
     sys.run_pce(&mut Play, Time::pce(edge), &mut ());
     assert!(!sys.pce_cpu().irq_pins.irq1);
@@ -178,7 +182,7 @@ fn hds_vblank_is_unadmitted_at_its_cut_then_visible_to_status_reads() {
     assert!(sys.pce_cpu().irq_pins.irq1);
     assert_eq!(sys.pce_peek_physical(0x1f_e000).value, Read::Driven(0x20));
     assert!(sys.pce_cpu().irq_pins.irq1);
-    let status = sys.machine.sys.devices.read(0x1f_e000, edge);
+    let status = tamper(&mut sys, |dev| dev.read(0x1f_e000, edge));
     assert_eq!(status.value, Read::Driven(0x20));
     assert!(!sys.pce_cpu().irq_pins.irq1);
 }
@@ -194,10 +198,11 @@ fn supergrafx(code: &[u8]) -> System<Pce> {
 fn supergrafx_first_aperture_mirrors_its_own_index_latch() {
     let mut sys = supergrafx(&[0x80, 0xfe]);
     // The ST target cannot redirect ordinary memory-mapped traffic.
-    let devices = &mut sys.machine.sys.devices;
-    devices.write(0x1f_e00e, 1, 0);
-    devices.write(0x1f_e024, 5, 0);
-    devices.write(0x1f_e006, 0x88, 0);
+    tamper(&mut sys, |devices| {
+        devices.write(0x1f_e00e, 1, 0);
+        devices.write(0x1f_e024, 5, 0);
+        devices.write(0x1f_e006, 0x88, 0);
+    });
     assert_eq!(sys.pce_vdc(0).unwrap().registers[5], 0x88);
     assert_eq!(sys.pce_vdc(1).unwrap().selected, 0);
 }
@@ -205,9 +210,10 @@ fn supergrafx_first_aperture_mirrors_its_own_index_latch() {
 #[test]
 fn supergrafx_second_aperture_mirrors_its_own_index_latch() {
     let mut sys = supergrafx(&[0x80, 0xfe]);
-    let devices = &mut sys.machine.sys.devices;
-    devices.write(0x1f_e034, 5, 0);
-    devices.write(0x1f_e016, 0x81, 0);
+    tamper(&mut sys, |devices| {
+        devices.write(0x1f_e034, 5, 0);
+        devices.write(0x1f_e016, 0x81, 0);
+    });
     assert_eq!(sys.pce_vdc(1).unwrap().registers[5], 0x81);
     assert_eq!(sys.pce_vdc(0).unwrap().selected, 0);
     assert_eq!(
@@ -239,23 +245,26 @@ fn supergrafx_irq_stays_asserted_after_only_one_status_read() {
 
     let mut sys = supergrafx(&[0x80, 0xfe]);
     sys.run_pce(&mut Play, Time::pce(1), &mut ());
-    let chips = sys.machine.sys.devices.video.chips_mut().unwrap();
-    // Display neither chip, but enable vblank IRQ on both.
-    chips.secondary.as_mut().unwrap().vpc.write(9, 0);
-    for vdc in [&mut chips.vdc, &mut chips.secondary.as_mut().unwrap().vdc] {
-        for (index, word) in [(5, 0x88), (0x0a, 0x0200), (0x0b, 0x7f1f)] {
-            vdc.write(Port::ControlWord, index).unwrap();
-            vdc.write(Port::DataWord, word).unwrap();
+    tamper(&mut sys, |dev| {
+        let chips = dev.video.chips_mut().unwrap();
+        // Display neither chip, but enable vblank IRQ on both.
+        chips.secondary.as_mut().unwrap().vpc.write(9, 0);
+        for vdc in [&mut chips.vdc, &mut chips.secondary.as_mut().unwrap().vdc] {
+            for (index, word) in [(5, 0x88), (0x0a, 0x0200), (0x0b, 0x7f1f)] {
+                vdc.write(Port::ControlWord, index).unwrap();
+                vdc.write(Port::DataWord, word).unwrap();
+            }
         }
-    }
+    });
     let edge = 260 * Grid::LINE + 92 * Grid::MASTER;
     sys.run_pce(&mut Play, Time::pce(edge + 1), &mut ());
     assert!(sys.pce_cpu().irq_pins.irq1);
-    let devices = &mut sys.machine.sys.devices;
-    assert_eq!(devices.read(0x1f_e004, edge).value, Read::Driven(0x20));
-    assert!(devices.lines().irq1);
-    assert_eq!(devices.read(0x1f_e014, edge).value, Read::Driven(0x20));
-    assert!(!devices.lines().irq1);
+    tamper(&mut sys, |devices| {
+        assert_eq!(devices.read(0x1f_e004, edge).value, Read::Driven(0x20));
+        assert!(devices.lines().irq1);
+        assert_eq!(devices.read(0x1f_e014, edge).value, Read::Driven(0x20));
+        assert!(!devices.lines().irq1);
+    });
 }
 
 #[test]
@@ -263,21 +272,21 @@ fn supergrafx_window_write_changes_following_spans() {
     let mut sys = supergrafx(&[0x80, 0xfe]);
     // Power-on reset runs at the first edge and clears the board.
     sys.run_pce(&mut Play, Time::pce(1), &mut ());
-    let devices = &mut sys.machine.sys.devices;
-    for (offset, data) in [
-        (0x403, 1),
-        (0x404, 0x37),
-        (9, 1), // Only window 1 forwards the border index.
-        (10, 0x11),
-    ] {
-        devices.write(0x1f_e000 + offset, data, 0);
-    }
+    tamper(&mut sys, |devices| {
+        for (offset, data) in [
+            (0x403, 1),
+            (0x404, 0x37),
+            (9, 1), // Only window 1 forwards the border index.
+            (10, 0x11),
+        ] {
+            devices.write(0x1f_e000 + offset, data, 0);
+        }
+    });
     let mut pixels = Pixels::default();
     sys.run_pce(&mut Play, Time::pce(2 * Grid::DOT[0]), &mut pixels);
-    sys.machine
-        .sys
-        .devices
-        .write(0x1f_e00a, 0x13, 2 * Grid::DOT[0] - 1);
+    tamper(&mut sys, |dev| {
+        dev.write(0x1f_e00a, 0x13, 2 * Grid::DOT[0] - 1)
+    });
     sys.run_pce(&mut Play, Time::pce(4 * Grid::DOT[0]), &mut pixels);
     let tag = SourceId::PceVce.pixel_tag();
     let codes: Vec<_> = pixels.0.iter().map(|(_, code)| code.0).collect();
@@ -292,15 +301,16 @@ fn supergrafx_wram_and_video_restore_at_a_midline_cut() {
     let mut restored = supergrafx(&[0x80, 0xfe]);
     // Power-on reset runs at the first edge and clears the board.
     sys.run_pce(&mut Play, Time::pce(1), &mut ());
-    let devices = &mut sys.machine.sys.devices;
-    for page in 0..4 {
-        devices.write(0x1f_0000 + page * 0x2000, page.to_le_bytes()[0] + 1, 0);
-    }
-    devices.write(0x1f_e010, 8, 0);
-    devices.write(0x1f_e012, 0x34, 0);
-    devices.write(0x1f_e00a, 0xff, 0);
-    devices.write(0x1f_e00b, 0xff, 0);
-    devices.write(0x1f_e00e, 1, 0);
+    tamper(&mut sys, |devices| {
+        for page in 0..4 {
+            devices.write(0x1f_0000 + page * 0x2000, page.to_le_bytes()[0] + 1, 0);
+        }
+        devices.write(0x1f_e010, 8, 0);
+        devices.write(0x1f_e012, 0x34, 0);
+        devices.write(0x1f_e00a, 0xff, 0);
+        devices.write(0x1f_e00b, 0xff, 0);
+        devices.write(0x1f_e00e, 1, 0);
+    });
     let cut = Time::pce(709 * Grid::MASTER + 1);
     sys.run_pce(&mut Play, cut, &mut ());
     let mut tools = sys.pce_file_tools().unwrap();

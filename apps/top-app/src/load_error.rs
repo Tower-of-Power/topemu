@@ -37,7 +37,6 @@ pub(crate) enum ProblemKind {
     /// `io::ErrorKind::NotFound`, never by the message's words.
     MissingFile,
     UnsupportedFamily,
-    UnsupportedExtension(&'static str),
     X32CdBoot,
     X32CdFirmware(X32CdFirmwareProblem),
     GbFirmware(top_runtime::launch::gb::GbFirmwareError),
@@ -221,7 +220,6 @@ impl ProblemKind {
             Self::Other | Self::UnsupportedFamily | Self::X32CdBoot | Self::X32CdPairing(_) => {
                 return None;
             }
-            Self::UnsupportedExtension(extension) => format!("Unsupported extension: .{extension}"),
             Self::X32CdFirmware(problem) => match problem {
                 X32CdFirmwareProblem::Missing(slot) => t!(locale => "error-x32cd-firmware-missing",
                     slot = slot_name(locale, *slot)),
@@ -860,7 +858,6 @@ impl Problem {
     pub(crate) fn log_kind(&self) -> String {
         match &self.kind {
             ProblemKind::UnsupportedFamily => "unsupported_family".into(),
-            ProblemKind::UnsupportedExtension(_) => "unsupported_extension".into(),
             ProblemKind::Other => "general".into(),
             ProblemKind::MissingFile => "missing_file".into(),
             ProblemKind::NotInLibrary => "not_in_library".into(),
@@ -968,11 +965,6 @@ pub(crate) fn foreign_problem(foreign: Foreign) -> Problem {
         ),
         Foreign::Firmware => Problem::typed(ProblemKind::FirmwareFile, "", "Firmware image"),
         Foreign::InvalidImage(error) => refused(MdLoadError::Image(error), Path::new("")),
-        Foreign::UnsupportedExtension { extension } => Problem::typed(
-            ProblemKind::UnsupportedExtension(extension),
-            "",
-            format!("{foreign:?}"),
-        ),
         Foreign::Archive(kind) => Problem::typed(
             ProblemKind::Archive(kind),
             "",

@@ -49,7 +49,7 @@ impl Machine {
                         config.service,
                     );
                     let mut cursor = at;
-                    exec.md_window(at, limit.min(irq), |exec, start| {
+                    exec.fault_window(at, limit.min(irq), |exec, start| {
                         cursor = md.run_32xcd::<_, true, PRO>(
                             exec,
                             start,

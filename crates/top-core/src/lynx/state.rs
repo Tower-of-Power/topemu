@@ -2,7 +2,9 @@
 use sha2::{Digest, Sha256};
 
 use top_6502::{Cpu, Lines, M65sc02, M65sc02BitOps, Profile, Registers, Snapshot, Timing};
+use top_cart::lynx::cart::{self, CART_PATH, CartState};
 use top_cart::lynx::{BankKind, BootMode, Eeprom, Resolved};
+use top_lynx::audio::{self, LynxMixer};
 use top_mikey::{
     Audio, LCD_CHUNK, LCD_VERSION, Lcd, Mikey, MikeyState, UART_CHUNK, UART_VERSION, Uart,
 };
@@ -18,9 +20,7 @@ use top_time::{DomainId, Time};
 
 use super::{
     Lynx, LynxBoot, LynxConfig, LynxModel, Machine,
-    audio::{self, LynxMixer},
     board::{LynxBoard, MAX_CYCLE, MainCpu, POLICY},
-    cart::{self, CART_PATH, CartState},
 };
 use crate::System;
 
@@ -270,11 +270,12 @@ impl Stateful for Machine {
         }
         let lynx_ii = parameters.config.model.lynx_ii();
         let mikey = Mikey::from_scalars(s.mikey, s.lcd, s.uart);
+        let pins = mikey.cart_pins();
         if !mikey.valid(lynx_ii)
             || !s.audio.valid(lynx_ii, mikey.timer7_period())
             || !s.mixer.valid(s.audio.stems(), s.audio.active_weights())
             || !s.suzy.valid()
-            || !s.cart.valid(mikey.cart_pins(), parameters.eeprom)
+            || !s.cart.valid(pins.strobe, pins.audin, parameters.eeprom)
             || (mikey.sleeping() && (!s.suzy.eligible() || mikey.done_pending()))
             || (!s.board.map_written && s.board.map != 0)
             || s.board.row.is_some_and(|row| row & 15 != 0)

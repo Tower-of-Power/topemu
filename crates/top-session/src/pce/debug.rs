@@ -13,7 +13,7 @@ use alloc::{boxed::Box, format, vec::Vec};
 
 use top_core::{
     Inspect, Observer, ProbeEvent, RunOutcome as Core, StopRequest, StopSite, System, TableKind,
-    pce::{Pce, PceRead, PceSpace},
+    pce::{Pce, PceRead, PceSpace, prelude::*},
     profile::{Callbacks, Hooks, Stage},
 };
 use top_host_api::{
@@ -354,7 +354,7 @@ impl PceSession {
         exec.stopping = false;
         exec.obs.capture_only = true;
         let _scope = profiling.map(|hooks| hooks.scope(Stage::Scheduler));
-        let outcome = exec.with_pce_profiling(profiling, |exec| match target {
+        let outcome = exec.with_profiling(profiling, |exec| match target {
             Some(target) => self.system.run_pce(exec, target, &mut capture),
             None => self.system.run_pce_field(exec, &mut capture),
         });

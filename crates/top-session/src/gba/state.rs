@@ -3,7 +3,7 @@
 
 use alloc::{sync::Arc, vec, vec::Vec};
 
-use top_core::gba::GbaSlot;
+use top_core::gba::{GbaSlot, GbaStateExt};
 use top_host_api::{StateContext, StateError};
 use top_state::{StateHash, file::Directory};
 

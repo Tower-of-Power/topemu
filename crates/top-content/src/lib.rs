@@ -69,10 +69,9 @@ pub use disc::{
     probe_disc_file, read_disc_playlist, stream_disc,
 };
 pub use identify::{
-    A8MediaFormat, CartridgeLaunch, DeclaredSystem, Family, FamilyCandidates, FamilyChoice,
-    FamilyError, FamilyProvenance, FamilyResolution, Foreign, HEAD, PBC_KEY, PBC_LABEL,
-    ROM_EXTENSIONS, SmsImageFormat, SmsPayloadError, has_rom_extension, identify,
-    identify_a8_media, identify_family, sms_payload,
+    CartridgeLaunch, DeclaredSystem, Family, FamilyCandidates, FamilyChoice, FamilyError,
+    FamilyProvenance, FamilyResolution, Foreign, HEAD, PBC_KEY, PBC_LABEL, ROM_EXTENSIONS,
+    SmsImageFormat, SmsPayloadError, has_rom_extension, identify, identify_family, sms_payload,
 };
 pub use top_cart::lynx::has_bll_signature;
 /// Nintendo Sound Format (`NSF` / `NSF2` / `NSFe`) parser re-export for host callers.

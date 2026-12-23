@@ -3161,7 +3161,6 @@ version = "0.1.0"
 dependencies = [
  "top-cart",
  "top-pia",
- "top-sio",
  "top-state",
  "top-time",
 ]
@@ -3195,7 +3194,7 @@ dependencies = [
 
 [[package]]
 name = "top-app"
-version = "0.0.35-dev"
+version = "0.0.36-dev"
 dependencies = [
  "crc32fast",
  "embed-resource",
@@ -3373,6 +3372,7 @@ dependencies = [
  "top-clio",
  "top-disc",
  "top-dspp",
+ "top-gb",
  "top-gb-apu",
  "top-gb-ppu",
  "top-gba",
@@ -3391,6 +3391,7 @@ dependencies = [
  "top-k2ge",
  "top-laseractive",
  "top-lspc",
+ "top-lynx",
  "top-m68000",
  "top-m92",
  "top-madam",
@@ -3416,6 +3417,7 @@ dependencies = [
  "top-sh7604",
  "top-sm83",
  "top-sms",
+ "top-snes",
  "top-sound-rig",
  "top-spc700",
  "top-sppu",
@@ -3465,6 +3467,18 @@ name = "top-enhance"
 version = "0.1.0"
 dependencies = [
  "top-bus",
+]
+
+[[package]]
+name = "top-gb"
+version = "0.1.0"
+dependencies = [
+ "sha1",
+ "sha2 0.10.9",
+ "top-gb-ppu",
+ "top-sm83",
+ "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -3654,7 +3668,7 @@ dependencies = [
 
 [[package]]
 name = "top-libretro"
-version = "0.0.35-dev"
+version = "0.0.36-dev"
 dependencies = [
  "sha1",
  "sha2 0.10.9",
@@ -3695,6 +3709,15 @@ version = "0.1.0"
 dependencies = [
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-lynx"
+version = "0.1.0"
+dependencies = [
+ "top-audio",
+ "top-bus",
+ "top-state",
 ]
 
 [[package]]
@@ -3832,12 +3855,14 @@ dependencies = [
 name = "top-neogeo"
 version = "0.1.0"
 dependencies = [
+ "top-audio",
  "top-bus",
  "top-cart",
  "top-lspc",
  "top-opnb",
  "top-state",
  "top-time",
+ "top-z80",
 ]
 
 [[package]]
@@ -4097,14 +4122,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "top-sio"
-version = "0.1.0"
-dependencies = [
- "sha2 0.10.9",
- "top-state",
-]
-
-[[package]]
 name = "top-sm83"
 version = "0.1.0"
 dependencies = [
@@ -4125,6 +4142,26 @@ dependencies = [
  "top-time",
  "top-vdp",
  "top-z80",
+]
+
+[[package]]
+name = "top-snes"
+version = "0.1.0"
+dependencies = [
+ "sha1",
+ "sha2 0.10.9",
+ "top-arm",
+ "top-audio",
+ "top-bus",
+ "top-cart",
+ "top-cheats",
+ "top-gsu",
+ "top-hg51b",
+ "top-sppu",
+ "top-state",
+ "top-time",
+ "top-upd77c25",
+ "top-w65c816",
 ]
 
 [[package]]
@@ -4318,6 +4355,14 @@ name = "top-w65c816"
 version = "0.1.0"
 dependencies = [
  "top-state",
+]
+
+[[package]]
+name = "top-workbench"
+version = "0.1.0"
+dependencies = [
+ "top-host-api",
+ "top-time",
 ]
 
 [[package]]

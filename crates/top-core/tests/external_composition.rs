@@ -5,8 +5,8 @@ use core::num::NonZeroU64;
 
 use top_bus::DeviceError;
 use top_core::run::{
-    Hit, MAX_MASTERS, Pass, Receipts, RunMark, StopPlan, StopWorkspace, flatten, run_stoppable,
-    site_order, take_ties, take_ties_by,
+    Hit, MAX_MASTERS, Pass, ReceiptUpdate, Receipts, RunMark, StopPlan, StopWorkspace, flatten,
+    run_stoppable, site_order, take_ties, take_ties_by,
 };
 use top_core::{
     Composition, Event, Exec, Execution, Flow, Inspect, MachineOwner, Observer, Play, ProbeEvent,
@@ -558,6 +558,8 @@ fn declare_and_validate_resource_tables() {
 #[derive(Default)]
 struct Journal {
     probes: Vec<(ProbeEvent, bool)>,
+    /// Deliveries, including those a rewind removes from the journal.
+    deliveries: usize,
 }
 
 impl Observer for Journal {
@@ -570,6 +572,7 @@ impl Observer for Journal {
 
     fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
         self.probes.push((*event, resumed));
+        self.deliveries += 1;
         if resumed {
             Flow::Continue
         } else {
@@ -881,4 +884,303 @@ fn earlier_fault_replay_keeps_the_reporting_source() {
     );
     assert_eq!(system.cut(), time(4));
     assert_eq!(system.machine().scalars.value, 4);
+}
+
+/// Run a pass that only announces, publish its cut and return its receipts.
+fn announce<C>(
+    system: &mut System<C>,
+    cut: Time,
+    commit: impl FnOnce(&mut Execution<'_, Inspect<Journal>>),
+) -> ReceiptUpdate
+where
+    C: Composition<Machine = Machine> + MachineOwner<Key = owner::Key>,
+{
+    let mut inspect = Inspect::trace(Journal::default(), TableKind::Fast);
+    let from = system.cut().edge;
+    let receipts = system.receipts();
+    let mut access = system.access(&KEY);
+    let pass = access.begin_pass();
+    let mut run = Execution::new_reference(&mut inspect, time(cut.edge), C::table(TableKind::Fast))
+        .with_observer_matches(from, Pass::Armed, &receipts);
+    commit(&mut run);
+    let report = run.finish();
+    assert!(report.hits.is_empty());
+    pass.commit(cut);
+    report.receipts
+}
+
+#[test]
+fn accepted_receipts_carry_announcements_and_interrupts_between_passes() {
+    let mut system = system(4);
+    assert_eq!(system.receipts().announcements().count(), 0);
+
+    let update = announce(&mut system, time(4), |run| {
+        run.set_interrupt_acceptance(0, Some(3));
+        run.announce_boundary(0, 4, None);
+        run.announce_boundary(0, 5, Some(0x40));
+        run.announce_boundary(1, 6, None);
+    });
+    assert!(system.access(&KEY).accept_receipts(&update));
+    let receipts = system.receipts();
+    // The instruction end at the cut has been consumed.
+    assert!(!receipts.instruction_end_announced(0));
+    assert!(receipts.instruction_end_announced(1));
+    assert!(!receipts.instruction_end_announced(u8::MAX));
+    let entry = receipts.announcements().next().unwrap();
+    assert_eq!(
+        entry.event(),
+        ProbeEvent::HandlerEntry {
+            master: 0,
+            pc: 0x40,
+            at: 5,
+        }
+    );
+    assert_eq!((entry.at(), entry.accepted_at()), (time(5), Some(time(3))));
+
+    // The next pass starts with the acceptance instant of the first one.
+    let update = announce(&mut system, time(6), |run| {
+        run.announce_boundary(0, 9, Some(0x44));
+    });
+    assert!(system.access(&KEY).accept_receipts(&update));
+    let receipts = system.receipts();
+    assert_eq!(receipts.announcements().count(), 1);
+    let entry = receipts.announcements().next().unwrap();
+    assert_eq!((entry.at(), entry.accepted_at()), (time(9), Some(time(3))));
+
+    system
+        .access(&KEY)
+        .edit::<_, StateError>(|machine| {
+            machine.scalars.value = 1;
+            Ok(((), true))
+        })
+        .unwrap();
+    assert_eq!(system.receipts().announcements().count(), 0);
+
+    // Accepting after the edit does not bring the older receipts back.
+    let update = announce(&mut system, time(7), |run| {
+        run.announce_boundary(1, 8, Some(0x48));
+    });
+    assert!(system.access(&KEY).accept_receipts(&update));
+    let receipts = system.receipts();
+    assert_eq!(receipts.announcements().count(), 1);
+    let entry = receipts.announcements().next().unwrap();
+    assert_eq!((entry.at(), entry.accepted_at()), (time(8), None));
+}
+
+#[test]
+fn a_finished_pass_reports_the_interrupt_acceptance_of_each_master() {
+    let mut system = system(4);
+    let update = announce(&mut system, time(4), |run| {
+        run.set_interrupt_acceptance(0, Some(2));
+        run.set_interrupt_acceptance(1, Some(1));
+        run.set_interrupt_acceptance(1, Some(3));
+    });
+    assert_eq!(update.interrupt_acceptance(0), Some(time(2)));
+    assert_eq!(update.interrupt_acceptance(1), Some(time(3)));
+    assert_eq!(update.interrupt_acceptance(2), None);
+    assert_eq!(update.interrupt_acceptance(u8::MAX), None);
+    assert!(system.access(&KEY).accept_receipts(&update));
+
+    // A later pass keeps the instant it started from until it changes it.
+    let update = announce(&mut system, time(5), |run| {
+        run.set_interrupt_acceptance(1, None);
+    });
+    assert_eq!(update.interrupt_acceptance(0), Some(time(2)));
+    assert_eq!(update.interrupt_acceptance(1), None);
+}
+
+#[test]
+fn forgetting_announcements_keeps_the_accepted_ones() {
+    let mut system = system(4);
+    let update = announce(&mut system, time(4), |run| {
+        run.set_interrupt_acceptance(0, Some(2));
+        run.announce_boundary(0, 9, None);
+    });
+    assert!(system.access(&KEY).accept_receipts(&update));
+
+    let update = announce(&mut system, time(5), |run| {
+        run.announce_boundary(0, 7, None);
+        run.announce_boundary(0, 8, Some(0x40));
+        run.announce_boundary(1, 6, None);
+        run.forget_announcements(0);
+        // The acceptance instant is gone with the announcements.
+        run.announce_boundary(0, 10, Some(0x44));
+    });
+    assert!(system.access(&KEY).accept_receipts(&update));
+    let kept: Vec<_> = system
+        .receipts()
+        .announcements()
+        .map(|receipt| (receipt.at(), receipt.accepted_at()))
+        .collect();
+    assert_eq!(kept, [(time(9), None), (time(10), None), (time(6), None)]);
+}
+
+#[test]
+fn receipts_are_refused_away_from_their_published_cut() {
+    let mut system = system(4);
+    let update = announce(&mut system, time(4), |run| {
+        run.announce_boundary(0, 9, None);
+    });
+    // Dropping the guard leaves the machine provisional.
+    let _ = system.access(&KEY).begin_pass();
+    assert!(!system.access(&KEY).accept_receipts(&update));
+
+    system.access(&KEY).begin_pass().commit(Time::pcfx(4));
+    assert!(!system.access(&KEY).accept_receipts(&update));
+    assert_eq!(system.receipts().announcements().count(), 0);
+
+    system.access(&KEY).begin_pass().commit(time(4));
+    assert!(system.access(&KEY).accept_receipts(&update));
+    assert!(system.receipts().instruction_end_announced(0));
+}
+
+#[test]
+fn observer_matching_delivers_a_resumed_probe_once() {
+    let event = ProbeEvent::Insn {
+        master: 0,
+        pc: 0x10,
+        at: 2,
+    };
+    for (exact, deliveries) in [(false, 1), (true, 2)] {
+        let mut inspect = Inspect::trace(Journal::default(), TableKind::Fast);
+        inspect.resume.replace(&[StopRequest {
+            site: StopSite::Probe(event),
+            source: SourceId::Master(0),
+            at: time(2),
+            occurrence: 0,
+            rule_id: 1,
+            reason: (),
+            pending: true,
+            activity: None,
+        }]);
+        let run =
+            Execution::new_reference(&mut inspect, time(4), Synthetic::table(TableKind::Fast));
+        let receipts = Receipts::new();
+        let mut run = if exact {
+            run.with_rule_matches(2, Pass::Armed, &receipts)
+        } else {
+            run.with_observer_matches(2, Pass::Armed, &receipts)
+        };
+        run.probe(&event);
+        // Exact matching still finds the rule that the stop did not waive.
+        assert_eq!(run.finish().hits.len(), usize::from(exact));
+        assert_eq!(inspect.obs.probes, [(event, true)]);
+        assert_eq!(inspect.obs.deliveries, deliveries);
+    }
+}
+
+/// Cannot run past edge 6, and past edge 4 once a pass is short enough.
+struct Failing;
+
+impl Composition for Failing {
+    type Machine = Machine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
+
+    fn table(kind: TableKind) -> &'static ResourceTable {
+        Synthetic::table(kind)
+    }
+
+    fn run_interval<X: Exec>(
+        machine: &mut Machine,
+        run: &mut Execution<'_, X>,
+        from: u64,
+        target: Time,
+    ) -> Result<(), (Time, RunFault)> {
+        for limit in [6, 4] {
+            if target.edge > limit {
+                return Err((time(limit), RunFault::UnknownHardware("fixture")));
+            }
+        }
+        Self::run(machine, run, from);
+        Ok(())
+    }
+
+    fn scalar_seed(machine: &Machine) -> Scalars {
+        machine.scalars
+    }
+
+    fn run<X: Exec>(machine: &mut Machine, run: &mut Execution<'_, X>, from: u64) {
+        machine.scalars.value += (run.target() - from).to_le_bytes()[0];
+        run.announce_boundary(0, run.target() + 1, None);
+    }
+}
+
+impl MachineOwner for Failing {
+    type Key = owner::Key;
+}
+
+fn failing_system() -> System<Failing> {
+    let machine = system(4).into_machine(&KEY).unwrap();
+    let identity = MachineIdentity {
+        fingerprint: FINGERPRINT,
+        behaviour_epoch: 7,
+        tables: Failing::table(TableKind::Exact).fingerprint(),
+        continuations: &[],
+        host_event_capacity: 1,
+    };
+    let synced = Synced::new(machine, NonZeroU64::new(4).unwrap(), &identity).unwrap();
+    System::from_synced(synced)
+}
+
+#[test]
+fn a_custom_loop_retains_the_prefix_before_a_fault() {
+    let mut system = failing_system();
+    let mut recovery = system.slot();
+    system.save(&mut recovery).unwrap();
+    let mut inspect = Inspect::trace(Journal::default(), TableKind::Fast);
+    let table = Failing::table(TableKind::Fast);
+    let entry = RunMark::take(&mut inspect);
+
+    let mut access = system.access(&KEY);
+    let mut pass = access.begin_pass();
+    let mut run = Execution::new_reference(&mut inspect, time(10), table);
+    assert_eq!(run.device_stop(), None);
+    let fault = Failing::run_interval(pass.machine_mut(), &mut run, 0, time(10)).unwrap_err();
+    assert_eq!(fault.0, time(6));
+
+    let retained = access
+        .retain_fault_prefix(&mut inspect, table, &mut recovery, &entry, time(0), fault)
+        .unwrap();
+    assert_eq!(retained, (time(4), RunFault::UnknownHardware("fixture")));
+    assert_eq!(system.cut(), time(4));
+    assert_eq!(system.machine().scalars.value, 4);
+    assert!(system.receipts().instruction_end_announced(0));
+}
+
+#[test]
+fn a_fault_prefix_after_an_edit_replaces_the_older_receipts() {
+    let mut system = failing_system();
+    let update = announce(&mut system, time(0), |run| {
+        run.announce_boundary(1, 9, None);
+    });
+    assert!(system.access(&KEY).accept_receipts(&update));
+    assert!(system.receipts().instruction_end_announced(1));
+    system
+        .access(&KEY)
+        .edit::<_, StateError>(|machine| {
+            machine.scalars.value = 1;
+            Ok(((), true))
+        })
+        .unwrap();
+
+    let mut recovery = system.slot();
+    system.save(&mut recovery).unwrap();
+    let mut inspect = Inspect::trace(Journal::default(), TableKind::Fast);
+    let entry = RunMark::take(&mut inspect);
+    let retained = system
+        .access(&KEY)
+        .retain_fault_prefix(
+            &mut inspect,
+            Failing::table(TableKind::Fast),
+            &mut recovery,
+            &entry,
+            time(0),
+            (time(6), RunFault::UnknownHardware("fixture")),
+        )
+        .unwrap();
+    assert_eq!(retained.0, time(4));
+    // The replayed prefix announced master 0. Master 1 was announced before the edit.
+    let receipts = system.receipts();
+    assert!(receipts.instruction_end_announced(0));
+    assert!(!receipts.instruction_end_announced(1));
 }

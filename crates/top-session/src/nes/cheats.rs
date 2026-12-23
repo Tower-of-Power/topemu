@@ -5,6 +5,7 @@
 use alloc::vec::Vec;
 use core::fmt;
 use top_cheats::{AdmitError, DecodeError, IndexEntry, Patch, Patches, Support, System};
+use top_core::nes::prelude::*;
 
 use super::NesSession;
 
