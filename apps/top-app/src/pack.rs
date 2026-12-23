@@ -9,21 +9,25 @@ use std::{
 
 use top_content::{
     ImportOptions, ResidentDisc, StreamOptions,
-    pack::{self, Pack, Report},
+    pack::{self, Body, Overlay, Pack, Report},
 };
+use top_runtime::config::Config;
 
-/// Print every fault of the pack and, when it has one, its digest. With
-/// `--base`, also lay it over that disc and print the identity of the result.
+use crate::{games_index::rom_sha1, launch::overlay};
+
+/// Print every fault of the pack and, when it has one, its digest. With a base
+/// game, also apply the overlay and print the identity of the result.
 ///
 /// # Errors
-/// Wrong arguments, or a pack with a fault, so that the exit code tells.
+/// Wrong arguments, a pack with a fault or an overlay that does not apply, so
+/// that the exit code tells.
 pub(crate) fn check(args: &[OsString]) -> io::Result<()> {
     let (path, base) = match args {
         [path] => (path, None),
-        [path, option, base] if option == "--base" => (path, Some(Path::new(base))),
+        [path, flag, base] if flag == "--base" => (path, Some(Path::new(base))),
         _ => {
             return Err(io::Error::other(
-                "Expected one folder or zip file: topemu pack check FOLDER|ZIP [--base DISC]",
+                "Expected one folder or zip file: topemu pack check FOLDER|ZIP [--base ROM|DISC]",
             ));
         }
     };
@@ -36,44 +40,58 @@ pub(crate) fn check(args: &[OsString]) -> io::Result<()> {
     }
 }
 
-fn result(pack: PathBuf, base: &Path) -> io::Result<()> {
+/// The overlay's form tells whether the base is a disc or a ROM.
+fn result(path: PathBuf, base: &Path) -> io::Result<()> {
+    let pack = open(&path)?;
+    if !matches!(
+        pack.manifest().body,
+        Body::Overlay(Overlay::Sectors { .. } | Overlay::Files { .. })
+    ) {
+        let result = overlay::apply(&Config::default(), base, &[path])?;
+        println!("rom-sha1 of the result: {}", rom_sha1(&result.image));
+        return Ok(());
+    }
     let options = ImportOptions::new();
     let streaming = StreamOptions::default();
     let disc = top_content::stream_disc(base, &options, &streaming).map_err(io::Error::other)?;
-    overlay(disc, &[pack], &options, &streaming).map(drop)
+    let disc = overlay_disc(disc, &[path], &options, &streaming)?;
+    println!("disc identity of the result: {}", identity(&disc));
+    Ok(())
 }
 
-/// Lay packs over a disc in their order and print the result's identity.
+fn open(path: &Path) -> io::Result<Pack> {
+    Pack::open(path).map_err(|errors| {
+        let lines: Vec<_> = errors.iter().map(|e| printable(&e.to_string())).collect();
+        io::Error::other(lines.join("\n"))
+    })
+}
+
+/// The value of `disc` in a `[[game]]` table.
+fn identity(disc: &ResidentDisc) -> String {
+    let hash = sha2::digest::Output::<sha2::Sha256>::from(disc.fingerprint());
+    format!("{hash:x}")
+}
+
+/// Lay packs over a disc in their order.
 ///
 /// # Errors
 /// A pack with a fault, or one the disc beneath it refuses.
-pub(crate) fn overlay(
+pub(crate) fn overlay_disc(
     disc: ResidentDisc,
     paths: &[PathBuf],
     options: &ImportOptions<'_>,
     streaming: &StreamOptions,
 ) -> io::Result<ResidentDisc> {
-    if paths.is_empty() {
-        return Ok(disc);
-    }
-    let mut packs = Vec::with_capacity(paths.len());
-    for path in paths {
-        let pack = Pack::open(path).map_err(|errors| {
-            let lines: Vec<_> = errors.iter().map(|e| printable(&e.to_string())).collect();
-            io::Error::other(lines.join("\n"))
-        })?;
-        packs.push(pack);
-    }
-    let disc = top_content::overlay_disc(disc, &mut packs, options, streaming)
-        .map_err(|error| io::Error::other(printable(&error.to_string())))?;
-    let identity = sha2::digest::Output::<sha2::Sha256>::from(disc.fingerprint());
-    // Standard output belongs to the transcript of a headless run.
-    eprintln!("result {}: {identity:x}", disc.manifest().provenance.schema);
-    Ok(disc)
+    let mut packs = paths
+        .iter()
+        .map(|path| open(path))
+        .collect::<io::Result<Vec<_>>>()?;
+    top_content::overlay_disc(disc, &mut packs, options, streaming)
+        .map_err(|error| io::Error::other(printable(&error.to_string())))
 }
 
 /// A pack is a stranger's file: its text may not steer the terminal.
-fn printable(line: &str) -> String {
+pub(crate) fn printable(line: &str) -> String {
     line.replace(char::is_control, "\u{fffd}")
 }
 

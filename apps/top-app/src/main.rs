@@ -44,7 +44,8 @@ topemu --headless-disc DISC BIOS [FIELDS] [--region usa|europe|japan] [--overlay
 topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04]\n       \
 topemu --headless ROM --device m92 [--cue PATH] [--fields N]\n       \
 topemu --headless XBAND --xband-game GAME [--fields N] [--no-offline-modem] [--keyboard]\n       \
-topemu pack check FOLDER|ZIP [--base DISC]";
+topemu --headless ROM --overlay PACK [--overlay PACK]... [--fields N]\n       \
+topemu pack check FOLDER|ZIP [--base ROM|DISC]";
 
 const USAGE_INLINE: &str = "usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--gdb-write] [--living-room] [--core PATH], \
 topemu --mcp [--config PATH] [--bios-dir DIR], \
@@ -57,7 +58,8 @@ topemu --headless-disc DISC BIOS [FIELDS] [--region usa|europe|japan] [--overlay
 topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04], \
 topemu --headless ROM --device m92 [--cue PATH] [--fields N], \
 topemu --headless XBAND --xband-game GAME [--fields N] [--no-offline-modem] [--keyboard], \
-or topemu pack check FOLDER|ZIP [--base DISC]";
+topemu --headless ROM --overlay PACK [--overlay PACK]... [--fields N], \
+or topemu pack check FOLDER|ZIP [--base ROM|DISC]";
 
 const DEFAULT_HEADLESS_LIBRETRO_FIELDS: u32 = 60;
 
@@ -435,6 +437,12 @@ fn run_other_mode(args: &[OsString]) -> io::Result<()> {
             headless::run_a8(rest)
         }
         [mode, rest @ ..] if mode == "--headless-disc" => headless::run_disc(rest),
+        [mode, rom, rest @ ..]
+            if mode == "--headless" && rest.first().is_some_and(|flag| flag == "--overlay") =>
+        {
+            let (packs, fields) = parse_overlay_args(rest)?;
+            headless::run_overlay(Path::new(rom), packs, fields)
+        }
         [mode, flag] if mode == "--jaguar" && flag == "--help" => {
             println!("{}", top_i18n::t!("jaguar-launch-usage"));
             Ok(())
@@ -449,6 +457,23 @@ fn run_other_mode(args: &[OsString]) -> io::Result<()> {
         [command, action, rest @ ..] if command == "pack" && action == "check" => pack::check(rest),
         _ => desktop::run(parse_desktop_args(args)?),
     }
+}
+
+/// The overlays in the order they apply, and how many fields to run.
+fn parse_overlay_args(args: &[OsString]) -> io::Result<(Vec<PathBuf>, u32)> {
+    let mut packs = Vec::new();
+    let mut fields = None;
+    for pair in args.chunks(2) {
+        match pair {
+            [key, pack] if key == "--overlay" => packs.push(PathBuf::from(pack)),
+            [key, value] if key == "--fields" && fields.is_none() => {
+                let value = value.to_string_lossy().parse();
+                fields = Some(value.map_err(|_| io::Error::other("FIELDS must be a number."))?);
+            }
+            _ => return Err(io::Error::other("Expected --overlay PACK or --fields N.")),
+        }
+    }
+    Ok((packs, fields.unwrap_or(3)))
 }
 
 fn run_headless_xband_args(xband: &OsString, game: &OsString, rest: &[OsString]) -> io::Result<()> {
@@ -876,6 +901,27 @@ mod cli_tests {
         assert!(USAGE_INLINE.contains("[--core PATH]"));
         assert!(USAGE_HELP.contains("--headless-libretro CORE [ROM] [--fields N]"));
         assert!(USAGE_INLINE.contains("--headless-libretro CORE [ROM] [--fields N]"));
+    }
+
+    #[test]
+    fn overlay_args_keep_the_order_of_the_chain() {
+        let parse = |items: &[&str]| {
+            let args: Vec<OsString> = items.iter().map(OsString::from).collect();
+            parse_overlay_args(&args)
+        };
+        assert_eq!(
+            parse(&["--overlay", "b", "--fields", "9", "--overlay", "a.zip"]).unwrap(),
+            (vec!["b".into(), "a.zip".into()], 9)
+        );
+        assert_eq!(parse(&["--overlay", "b"]).unwrap(), (vec!["b".into()], 3));
+        for bad in [
+            &["--overlay"][..],
+            &["--overlay", "a", "--fields", "x"],
+            &["--overlay", "a", "--fields", "1", "--fields", "2"],
+            &["--overlay", "a", "--cue", "b"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

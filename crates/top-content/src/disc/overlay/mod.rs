@@ -408,9 +408,6 @@ fn sectors_form(
         }
         Body::Graphics(_) => return Err((None, OverlayProblem::NotAnOverlay)),
     };
-    if ranges.is_empty() {
-        return Err((None, OverlayProblem::NoSectors));
-    }
     let listed: Vec<_> = manifest
         .games
         .iter()

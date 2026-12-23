@@ -30,6 +30,8 @@
 //!    one, is refused. A link that nothing names is ignored.
 //! 4. **Unknown keys** (§2.4) are errors, and so is a known key in a pack or
 //!    overlay form that has no use for it.
+//!    An overlay that lists no change is refused too (amendment of
+//!    2026-12-23).
 //! 5. **Newer format** (§2.4). Checked first, and then reported alone.
 //! 6. **Digest** `pack-digest-v1` (§2.5, frozen). SHA-256 of `TOP-PACK`, a
 //!    zero byte, `u32` 1, the `u32` count of files, then for each file in

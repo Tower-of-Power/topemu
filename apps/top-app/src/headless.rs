@@ -120,6 +120,9 @@ enum Action {
         xband_keyboard: bool,
         #[serde(default)]
         xband_no_offline_modem: bool,
+        /// ROM overlay packs, in the order they apply.
+        #[serde(default)]
+        overlays: Vec<PathBuf>,
     },
     VideoView {
         view: String,
@@ -432,8 +435,25 @@ impl<B: GfxBackend> Runner<'_, B> {
                 xband_game,
                 xband_keyboard,
                 xband_no_offline_modem,
+                overlays,
             } => {
                 let path = base.join(rom);
+                if !overlays.is_empty() {
+                    if xband_game.is_some()
+                        || adapter.is_some()
+                        || symbols.is_some()
+                        || device.is_some()
+                        || cue.is_some()
+                        || firmware.is_some()
+                        || profile.is_some()
+                    {
+                        return Err(io::Error::other(
+                            "Overlays cannot be combined with xband_game, adapter, device, cue, firmware, symbols, or synthetic_dac.",
+                        ));
+                    }
+                    let packs: Vec<_> = overlays.iter().map(|pack| base.join(pack)).collect();
+                    return self.open_overlaid(&path, &packs, config);
+                }
                 if let Some(game) = xband_game {
                     if adapter.is_some()
                         || symbols.is_some()
@@ -837,6 +857,42 @@ impl<B: GfxBackend> Runner<'_, B> {
         Ok(())
     }
 
+    /// A cartridge under a chain of overlay packs, staged as a patched game.
+    fn open_overlaid(
+        &mut self,
+        rom: &Path,
+        packs: &[PathBuf],
+        config: Option<&top_runtime::config::Config>,
+    ) -> io::Result<()> {
+        if self.shutdown || self.game.is_some() {
+            return Err(io::Error::other(
+                "open requires a script with no loaded cartridge",
+            ));
+        }
+        let defaults = top_runtime::config::Config::default();
+        let folders = crate::folders::headless_folders()?;
+        let mut staged =
+            crate::launch::overlay::stage(config.unwrap_or(&defaults), &folders, rom, packs)?;
+        if let Some(saves) = &self.saves
+            && let Some(name) = staged.files.save.file_name()
+        {
+            staged.files.save = saves.join(name);
+        }
+        self.game = Some(
+            staged
+                .spawn(
+                    MonotonicClock::default(),
+                    RuntimeOptions {
+                        audio_device: Box::new(NullAudioDevice::default()),
+                        ..RuntimeOptions::default()
+                    },
+                )
+                .map_err(|refusal| io::Error::other(refusal.problem.summary))?,
+        );
+        self.field_step_only = staged.family != top_content::Family::MegaDrive;
+        Ok(())
+    }
+
     fn open_pocket(
         &mut self,
         config: &top_runtime::config::Config,
@@ -1165,7 +1221,7 @@ impl<B: GfxBackend> Runner<'_, B> {
                     .map_err(io::Error::other)?;
                 // The selected disc of a set takes the overlays. A refusal
                 // ends the launch: the base disc never starts in its place.
-                crate::pack::overlay(disc, overlays, &options, &streaming)
+                crate::pack::overlay_disc(disc, overlays, &options, &streaming)
             })
             .transpose()?;
         let game = match &prepared {
@@ -2204,6 +2260,41 @@ pub(crate) fn run_cartridge_device(
                     xband_game: None,
                     xband_keyboard: false,
                     xband_no_offline_modem: false,
+                    overlays: Vec::new(),
+                },
+                Action::Play {
+                    fields,
+                    input: Vec::new(),
+                },
+                Action::Quit,
+            ],
+        },
+        Presenter::new(Reference::default()),
+        "Reference",
+    )
+}
+
+/// Command-line launch of a cartridge under a chain of ROM overlay packs.
+pub(crate) fn run_overlay(rom: &Path, packs: Vec<PathBuf>, fields: u32) -> io::Result<()> {
+    run_on(
+        Path::new("."),
+        Script {
+            config: None,
+            synthetic_dac: false,
+            #[cfg(target_os = "linux")]
+            opengl: None,
+            commands: vec![
+                Action::Open {
+                    rom: rom.into(),
+                    symbols: None,
+                    adapter: None,
+                    device: None,
+                    cue: None,
+                    firmware: None,
+                    xband_game: None,
+                    xband_keyboard: false,
+                    xband_no_offline_modem: false,
+                    overlays: packs,
                 },
                 Action::Play {
                     fields,
@@ -2243,6 +2334,7 @@ pub(crate) fn run_snes_xband(
                     xband_game: Some(game.into()),
                     xband_keyboard: keyboard,
                     xband_no_offline_modem: !offline_modem,
+                    overlays: Vec::new(),
                 },
                 Action::Play {
                     fields,

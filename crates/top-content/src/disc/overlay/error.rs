@@ -30,8 +30,6 @@ pub enum OverlayProblem {
     RomOverlay,
     /// The `files` form, which this version cannot place on a disc.
     FilesForm,
-    /// The overlay replaces nothing.
-    NoSectors,
     /// The disc beneath is not one the overlay lists.
     OtherDisc {
         found: [u8; 32],
@@ -91,7 +89,6 @@ impl fmt::Display for OverlayProblem {
             Self::FilesForm => f.write_str(
                 "This version cannot replace files on a disc yet. Use the `sectors` form.",
             ),
-            Self::NoSectors => f.write_str("The overlay changes nothing."),
             Self::OtherDisc { found, listed } => {
                 write!(
                     f,
