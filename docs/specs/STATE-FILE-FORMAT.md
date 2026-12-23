@@ -499,7 +499,7 @@ adds independent IFL2 and first-command state. Earlier profile Files are
 refused through the normal identity check; no migration is supplied for
 this pre-release change ([CD boot §9](../../crates/top-core/src/mcd/mod.rs)).
 
-The timer/stopwatch contract ([CD boot §14](../../crates/top-core/src/mcd/gate.rs))
+The timer/stopwatch contract ([CD boot §14](../../crates/top-mcd/src/gate.rs))
 advances Mega CD to epoch **16**, with `mcd-cd-boot-nonstrict-v3` /
 `msu-md-physical-nonstrict-v3`. Odd-byte timer reloads and phase-preserving
 stopwatch clears change execution; the scalar layout remains MCD v8 and

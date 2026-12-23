@@ -18,7 +18,7 @@
 //!
 //! His sketch, explicitly incomplete:
 //!
-//! ```
+//! ```text
 //! | S4 S5 s4 s4 s5 s5 S6 S7 s6 s6 s7 s7 |  (refresh/external, unknown length)
 //! | Y Y Y Y Y Y Y Y |
 //! | (A r a a  A Y a a  A Y a a  A Y a a) × 8 |
