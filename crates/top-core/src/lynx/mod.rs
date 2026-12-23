@@ -17,6 +17,17 @@
 //! `ComLynx` joins the UARTs on one bidirectional data line. Official for board
 //! layout and nominal rates, hw-measured for the CPU fast path. \[2\] \[3\] \[6\]
 //!
+//! ## Physical units
+//!
+//! | Physical unit | Implementation | Needs the kernel? |
+//! | --- | --- | --- |
+//! | Lynx I / II console board, including cartridge slot routing, controls and power | `board.rs` | Yes |
+//! | Mikey (timers, audio, LCD DMA, ComLynx UART) and its 65SC02 CPU | `top-mikey`, `top-6502` | No |
+//! | Suzy (sprite, math and input hardware) | `top-suzy` | No |
+//! | Built-in LCD and audio output | `video.rs`, `top-mikey` (LCD), `top_lynx::audio` (PCM) | LCD output wiring only |
+//! | Cartridge, including on-cart RAM and Microwire EEPROM variants | `cart.rs`; media parsing in `top-cart::lynx` | No |
+//! | ComLynx port and cable | `top-mikey` (UART), `link.rs` (wire and linked assembly) | Linked assembly only |
+//!
 //! ## Register / port / signal map
 //!
 //! The map lists board-facing fields. R and W indicate the documented CPU
@@ -320,7 +331,6 @@
 pub mod cart;
 pub mod link;
 
-mod audio;
 mod board;
 mod debug;
 mod debugger;
@@ -329,7 +339,6 @@ mod mutation;
 mod state;
 mod video;
 
-pub use audio::{MIXER_REV, boundary as lynx_pcm_boundary};
 pub use board::{
     Lynx, LynxBoot, LynxClaim, LynxConfig, LynxError, LynxInput, LynxModel, Machine,
     check_lynx_claim,
@@ -348,6 +357,8 @@ pub use mutation::{
     LynxMemorySpace, LynxMemoryWrite, LynxMutationError, LynxRegisterChange,
 };
 pub use state::LynxFileTools;
+use top_lynx::audio;
+pub use top_lynx::audio::{MIXER_REV, boundary as lynx_pcm_boundary};
 pub use top_mikey::{
     AudioChannelView, AudioDebugView, MikeyDebugView, MikeyTimerView, UartDebugView,
 };

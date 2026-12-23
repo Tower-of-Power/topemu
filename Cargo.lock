@@ -3390,6 +3390,7 @@ dependencies = [
  "top-jrisc",
  "top-k2ge",
  "top-lspc",
+ "top-lynx",
  "top-m68000",
  "top-m92",
  "top-madam",
@@ -3683,6 +3684,15 @@ version = "0.1.0"
 dependencies = [
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-lynx"
+version = "0.1.0"
+dependencies = [
+ "top-audio",
+ "top-bus",
+ "top-state",
 ]
 
 [[package]]

@@ -3,6 +3,7 @@ use sha2::{Digest, Sha256};
 
 use top_6502::{Cpu, Lines, M65sc02, M65sc02BitOps, Profile, Registers, Snapshot, Timing};
 use top_cart::lynx::{BankKind, BootMode, Eeprom, Resolved};
+use top_lynx::audio::{self, LynxMixer};
 use top_mikey::{
     Audio, LCD_CHUNK, LCD_VERSION, Lcd, Mikey, MikeyState, UART_CHUNK, UART_VERSION, Uart,
 };
@@ -18,7 +19,6 @@ use top_time::{DomainId, Time};
 
 use super::{
     Lynx, LynxBoot, LynxConfig, LynxModel, Machine,
-    audio::{self, LynxMixer},
     board::{LynxBoard, MAX_CYCLE, MainCpu, POLICY},
     cart::{self, CART_PATH, CartState},
 };

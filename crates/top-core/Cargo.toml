@@ -95,6 +95,7 @@ top-vdp = { path = "../top-vdp" }
 top-lspc = { path = "../top-lspc" }
 top-neogeo = { path = "../top-neogeo" }
 top-ngcd = { path = "../top-ngcd" }
+top-lynx = { path = "../top-lynx" }
 top-ngp = { path = "../top-ngp" }
 top-gba = { path = "../top-gba" }
 top-nes = { path = "../top-nes" }
