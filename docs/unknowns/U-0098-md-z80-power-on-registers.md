@@ -32,6 +32,6 @@ No cartridge ROM can see the Z80's registers at the moment power becomes valid, 
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-z80/src/state.rs` (`Registers::power_on`).
 
 Spec interim (`crates/top-z80/src/lib.rs` §1.2): `AF=$FFFF`, `SP=$FFFF`, all other registers `$0000`. An implementation may instead fill the others with `$FF` bytes if it does so consistently and documents the choice. The reset-pin state, not this fill, is what Mega Drive software observes.

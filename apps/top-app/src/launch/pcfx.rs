@@ -26,7 +26,10 @@ use std::{
 use sha2::{Digest, Sha256};
 use top_content::{
     DiscFamily, DiscIdentification, PcfxBoard, ResidentDisc,
-    firmware::pcfx::{self as firmware, PcfxFirmwareRole, PcfxLoadError},
+    firmware::{
+        images,
+        pcfx::{self as firmware, PcfxFirmwareRole, PcfxLoadError},
+    },
     pcfx::{HUEXE_EXTENSIONS, HuExeProgram, disc_board},
 };
 use top_host_api::{
@@ -226,17 +229,14 @@ impl BiosFault {
 
 /// The catalogue role of a file, when its length and SHA-1 name one.
 fn catalogued(path: &Path) -> Option<PcfxFirmwareRole> {
-    let size = std::fs::metadata(path)
-        .ok()
-        .filter(std::fs::Metadata::is_file)?
-        .len();
+    let size = images::size(path).ok()?;
     if !firmware::CATALOG
         .iter()
         .any(|entry| entry.size as u64 == size)
     {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
+    let (bytes, _) = images::read(path, size).ok()?;
     let sha1 = format!(
         "{:x}",
         sha1::digest::Output::<sha1::Sha1>::from(<sha1::Sha1 as sha1::Digest>::digest(&bytes))
@@ -247,8 +247,8 @@ fn catalogued(path: &Path) -> Option<PcfxFirmwareRole> {
 /// The bytes of a BIOS admitted for `board`.
 fn admit(path: &Path, board: PcfxBoard) -> Result<Arc<[u8]>, BiosFault> {
     match firmware::load_for_board(board, Some(path)) {
-        Ok(_) => std::fs::read(path)
-            .map(Arc::from)
+        Ok(_) => images::read(path, firmware::CATALOG[0].size as u64)
+            .map(|(bytes, _)| Arc::from(bytes))
             .map_err(|error| BiosFault::Unreadable(error.to_string())),
         Err(PcfxLoadError::Unreadable(error)) => Err(BiosFault::Unreadable(error)),
         Err(PcfxLoadError::Refused(error)) => Err(match (catalogued(path), error) {
@@ -264,12 +264,10 @@ fn admit(path: &Path, board: PcfxBoard) -> Result<Arc<[u8]>, BiosFault> {
 /// the admitted one, wins over 1.01, which is still returned alone so that its
 /// refusal names it.
 fn found(folder: &Path, board: PcfxBoard) -> Option<PathBuf> {
-    let mut found: Vec<_> = std::fs::read_dir(folder)
-        .ok()?
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let path = entry.path();
-            let rank = match (board, catalogued(&path)?) {
+    firmware::scan(folder)
+        .into_iter()
+        .filter_map(|(entry, path)| {
+            let rank = match (board, entry.role) {
                 (PcfxBoard::Console, PcfxFirmwareRole::ConsoleV100)
                 | (PcfxBoard::Fxga, PcfxFirmwareRole::FxgaCard) => 0,
                 (PcfxBoard::Console, PcfxFirmwareRole::ConsoleV101) => 1,
@@ -277,9 +275,9 @@ fn found(folder: &Path, board: PcfxBoard) -> Option<PathBuf> {
             };
             Some((rank, path))
         })
-        .collect();
-    found.sort();
-    found.into_iter().next().map(|(_, path)| path)
+        // The first of equals wins, so a loose file wins over an archive member.
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, path)| path)
 }
 
 fn chosen(config: &Config, folder: &Path, board: PcfxBoard) -> Option<PathBuf> {

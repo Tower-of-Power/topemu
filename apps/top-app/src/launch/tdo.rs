@@ -3,7 +3,7 @@
 
 use std::{
     fmt::Write as _,
-    fs, io,
+    io,
     num::NonZeroU64,
     path::{Path, PathBuf},
 };
@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use top_content::{
     ResidentDisc,
     firmware::tdo::{
-        TdoEntry, TdoModel, TdoPaths, TdoRequest, TdoRole, accepted_stock, inspect, load,
+        TdoEntry, TdoModel, TdoPaths, TdoRequest, TdoRole, accepted_stock, inspect, load, scan,
     },
 };
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue, PortSet as _};
@@ -361,27 +361,6 @@ pub(crate) fn bios_rows(config: &Config, folder: &Path) -> [BiosRow; 2] {
     Slot::ALL.map(|slot| slot.row(config, &found))
 }
 
-/// Catalogued 3DO images in `folder`, whatever their file names.
-fn scan(folder: &Path) -> Vec<(TdoEntry, PathBuf)> {
-    scan_with(folder, inspect)
-}
-
-fn scan_with(
-    folder: &Path,
-    identify: impl Fn(&Path) -> io::Result<Option<TdoEntry>>,
-) -> Vec<(TdoEntry, PathBuf)> {
-    let mut found: Vec<_> = fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|file| file.path())
-        .filter(|path| path.is_file())
-        .filter_map(|path| Some((identify(&path).ok()??, path)))
-        .collect();
-    found.sort_by(|(_, a), (_, b)| a.cmp(b));
-    found
-}
-
 fn accepted_names(model: TdoModel, role: TdoRole) -> String {
     accepted_stock(model, role)
         .iter()
@@ -690,10 +669,14 @@ mod tests {
         ] {
             std::fs::write(dir.path().join(file), plays).unwrap();
         }
-        let found = scan_with(dir.path(), |path| {
-            let plays = std::fs::read_to_string(path)?;
-            Ok((plays != "something else").then(|| catalogued(&plays)))
-        });
+        let found = top_content::firmware::images::scan(
+            dir.path(),
+            |_| true,
+            |bytes| {
+                let plays = std::str::from_utf8(bytes).unwrap();
+                (plays != "something else").then(|| catalogued(plays))
+            },
+        );
         assert_eq!(found.len(), 4);
 
         let mut config = Config::default();

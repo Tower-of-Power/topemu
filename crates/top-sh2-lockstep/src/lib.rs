@@ -5,8 +5,8 @@
 //! Both models run the same generated program against the same synthetic
 //! board (fixed per-region bus costs, no peer, no DMA). Their traces are
 //! aligned at the first body instruction and compared per instruction:
-//! registers, the instruction-boundary time, interrupt acceptance, the
-//! timed external bus stream and, at the end of the program, the cache
+//! registers, the instruction-boundary time, interrupt acceptance, sleep
+//! entry and wake, the timed external bus stream and, at the end of the program, the cache
 //! image. The harness never changes either model.
 
 #![allow(
@@ -95,6 +95,15 @@ pub struct AccRec {
     pub t: i64,
 }
 
+/// One entry to or exit from sleep mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StateRec {
+    /// [`InputKind::Dormant`] or [`InputKind::Wake`].
+    pub kind: InputKind,
+    /// Relative clock of the change.
+    pub t: i64,
+}
+
 /// Cache image in a model-neutral form.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CacheImage {
@@ -115,6 +124,8 @@ pub struct Trace {
     pub bus: Vec<BusRec>,
     /// Accepted interrupts.
     pub accepts: Vec<AccRec>,
+    /// Sleep entries and exits.
+    pub states: Vec<StateRec>,
     /// Cache at the end.
     pub cache: CacheImage,
     /// Reached the END marker.
@@ -402,6 +413,7 @@ fn run_reference_window(
     cpu.trace = std::env::var_os("REF_TRACE").is_some();
     let mut insns = Vec::new();
     let mut accepts = Vec::new();
+    let mut states = Vec::new();
     let mut finished = false;
     let mut stop_at = budget;
     while cpu.clock() < stop_at {
@@ -409,7 +421,16 @@ fn run_reference_window(
         if finished {
             let _ = cpu.drain_retired();
             let _ = cpu.drain_accepted();
+            let _ = cpu.drain_run_states();
             continue;
+        }
+        for s in cpu.drain_run_states() {
+            let kind = if s.asleep {
+                InputKind::Dormant
+            } else {
+                InputKind::Wake
+            };
+            states.push((kind, s.clock));
         }
         for a in cpu.drain_accepted() {
             accepts.push(a.clock);
@@ -496,6 +517,10 @@ fn run_reference_window(
             })
             .collect(),
         accepts: accepts.into_iter().map(|t| AccRec { t: rel(t) }).collect(),
+        states: states
+            .into_iter()
+            .map(|(kind, t)| StateRec { kind, t: rel(t) })
+            .collect(),
         cache: CacheImage {
             tags,
             lru: c.lru.to_vec(),
@@ -703,6 +728,7 @@ pub fn run_fold(
     let mut insns: Vec<InsnRec> = Vec::new();
     let mut open: Option<usize> = None;
     let mut accepts = Vec::new();
+    let mut states = Vec::new();
     let mut finished = false;
     let mut asserted = false;
     let mut acked = false;
@@ -781,6 +807,11 @@ pub fn run_fold(
                         };
                     }
                 }
+                ProbeEvent::Accept {
+                    kind: kind @ (InputKind::Dormant | InputKind::Wake),
+                    at,
+                    ..
+                } => states.push((kind, at / TICKS)),
                 _ => {}
             }
         }
@@ -790,8 +821,17 @@ pub fn run_fold(
             }
         }
         if stop == top_bus::Stop::Dormant {
-            notes.push("fold went dormant".to_string());
-            break;
+            // Asleep. Go to the assertion, then clock by clock while the
+            // request passes the noise canceller.
+            let next = match irl_abs {
+                Some((at, _)) if !asserted => at * TICKS,
+                Some(_) if !acked => m.sys.now() + TICKS,
+                _ => {
+                    notes.push("fold went dormant".to_string());
+                    break;
+                }
+            };
+            m.sys.skip_to(next);
         }
         if cut {
             cuts.cuts += 1;
@@ -863,6 +903,10 @@ pub fn run_fold(
             })
             .collect(),
         accepts: accepts.into_iter().map(|t| AccRec { t: rel(t) }).collect(),
+        states: states
+            .into_iter()
+            .map(|(kind, t)| StateRec { kind, t: rel(t) })
+            .collect(),
         cache: CacheImage {
             tags,
             lru: st.cache.lru.to_vec(),
@@ -895,6 +939,8 @@ pub enum Channel {
     Timing,
     /// Interrupt accepted at a different boundary or time.
     Acceptance,
+    /// Sleep entered or left in a different order or at a different time.
+    RunState,
     /// External stream differs (kind, address, size, data or order).
     BusStream,
     /// External stream equal in content, different times.
@@ -939,6 +985,8 @@ pub struct Report {
     pub functional: Option<Divergence>,
     /// Interrupt acceptance.
     pub acceptance: Option<Divergence>,
+    /// Sleep entry and wake.
+    pub run_state: Option<Divergence>,
     /// Bus stream content, times ignored.
     pub stream: Option<Divergence>,
     /// First timed difference: bus record times, then instruction state
@@ -962,6 +1010,7 @@ impl Report {
         self.functional
             .as_ref()
             .or(self.acceptance.as_ref())
+            .or(self.run_state.as_ref())
             .or(self.stream.as_ref())
             .or(self.timing.as_ref())
             .or(self.cache.as_ref())
@@ -1053,6 +1102,18 @@ pub fn compare_all(img: &Image, a: &Trace, b: &Trace) -> Report {
                 "acceptance count".into()
             },
             detail: format!("ref {:?}, fold {:?}", a.accepts, b.accepts),
+        });
+    }
+    if a.states != b.states {
+        let kinds = |t: &Trace| t.states.iter().map(|s| s.kind).collect::<Vec<_>>();
+        rep.run_state = Some(Divergence {
+            channel: Channel::RunState,
+            class: if kinds(a) == kinds(b) {
+                "sleep time".into()
+            } else {
+                "sleep order".into()
+            },
+            detail: format!("ref {:?}, fold {:?}", a.states, b.states),
         });
     }
     // Bus stream: content first (times ignored), then times; records up to
@@ -1268,6 +1329,7 @@ pub fn class_key(d: &Divergence) -> String {
         Channel::Flow => "functional: control flow".into(),
         Channel::Registers => format!("functional: {c}"),
         Channel::Acceptance => format!("acceptance: {c}"),
+        Channel::RunState => format!("run state: {c}"),
         Channel::Cache => format!("cache: {c}"),
         Channel::Unfinished => format!("finish: {c}"),
     }
@@ -1279,6 +1341,7 @@ pub fn keys(rep: &Report) -> Vec<String> {
     [
         &rep.functional,
         &rep.acceptance,
+        &rep.run_state,
         &rep.stream,
         &rep.timing,
         &rep.cache,
