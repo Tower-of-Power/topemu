@@ -10,7 +10,13 @@ use top_core::{
         pair::{Adapter, Fitting, GbPair, GbPairOptions, GbSeat, Phone, SerialTopology},
     },
 };
-use top_host_api::Time;
+use top_host_api::{
+    AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, HostEvent,
+    HostEventKind, PcmBatch, RunControl, RunOutcome, StateContext, Time, VideoOut, WriteAck,
+};
+use top_session::gb_pair::{
+    GbPairInput, GbPairSession, ServiceAnswer, ServiceEvent, mobile_save_filename,
+};
 
 const BLUE: Fitting = Fitting {
     adapter: Adapter::Blue,
@@ -22,11 +28,27 @@ const RECEIVED: u16 = 0xc000;
 /// Long enough for every script here.
 const END: u64 = 280_000;
 
-/// A Game Boy Color that sends `script` at the fast rate and then stops.
-fn console(script: &[u8]) -> System<Gb> {
+/// A Game Boy Color that runs `code` with `script` at `$0200`.
+fn boot(code: &[u8], script: &[u8]) -> System<Gb> {
     let mut rom = vec![0; 0x8000];
     rom[0x100..0x103].copy_from_slice(&[0xc3, 0x50, 0x01]); // JP $0150
     rom[0x143] = 0x80;
+    rom[0x150..0x150 + code.len()].copy_from_slice(code);
+    rom[0x200..0x200 + script.len()].copy_from_slice(script);
+    rom[0x14d] = rom[0x134..0x14d]
+        .iter()
+        .fold(0u8, |sum, &byte| sum.wrapping_sub(byte).wrapping_sub(1));
+    System::gb_power_on(
+        GbConfig::cgb_handover(),
+        rom.into_boxed_slice(),
+        None,
+        NonZeroU64::MIN,
+    )
+    .unwrap()
+}
+
+/// Sends `script` at the fast rate, stores every byte that returns, and stops.
+fn console(script: &[u8]) -> System<Gb> {
     let code = [
         0x21,
         0x00,
@@ -59,18 +81,28 @@ fn console(script: &[u8]) -> System<Gb> {
         0x18,
         0xfe,
     ];
-    rom[0x150..0x150 + code.len()].copy_from_slice(&code);
-    rom[0x200..0x200 + script.len()].copy_from_slice(script);
-    rom[0x14d] = rom[0x134..0x14d]
-        .iter()
-        .fold(0u8, |sum, &byte| sum.wrapping_sub(byte).wrapping_sub(1));
-    System::gb_power_on(
-        GbConfig::cgb_handover(),
-        rom.into_boxed_slice(),
-        None,
-        NonZeroU64::MIN,
-    )
-    .unwrap()
+    boot(&code, script)
+}
+
+/// Like [`console`], for a long script. It stores no idle byte (`$D2`) while
+/// it sends, and one at the end.
+fn long_console(script: &[u8]) -> System<Gb> {
+    let [low, high] = u16::try_from(script.len()).unwrap().to_le_bytes();
+    let code = [
+        0x21, 0x00, 0xc0, // LD HL,$C000
+        0x11, 0x00, 0x02, // LD DE,$0200
+        0x01, low, high, // LD BC,length
+        0x1a, 0x13, // LD A,(DE) / INC DE
+        0xe0, 0x01, 0x3e, 0x83, 0xe0, 0x02, // send A with SC = $83
+        0xf0, 0x02, 0xcb, 0x7f, 0x20, 0xfa, // wait for the end
+        0xf0, 0x01, 0xfe, 0xd2, // LDH A,(SB) / CP $D2
+        0x28, 0x01, 0x22, // JR Z past LD (HL+),A
+        0x0b, 0x78, 0xb1, // DEC BC / LD A,B / OR C
+        0x20, 0xe6, // JR NZ to LD A,(DE)
+        0x36, 0xd2, // LD (HL),$D2
+        0x18, 0xfe,
+    ];
+    boot(&code, script)
 }
 
 fn packet(command: u8, data: &[u8]) -> Vec<u8> {
@@ -200,4 +232,319 @@ fn identity_names_the_seat_and_the_fitting_only_while_attached() {
     ] {
         assert_eq!(fingerprint(serial, BLUE), fingerprint(serial, red));
     }
+}
+
+struct Discard;
+impl EffectSink for Discard {
+    fn stage(&mut self, _: Effect) {}
+}
+impl AudioSink for Discard {
+    fn push(&mut self, _: PcmBatch<'_>) {}
+}
+
+fn run_retained(session: &mut GbPairSession) {
+    let mut out = FrameOutputs {
+        audio: &mut Discard,
+        video: VideoOut::None,
+        effects: &mut Discard,
+    };
+    let control = RunControl {
+        video: true,
+        audio: true,
+        audio_never_needed: false,
+        phase: ExecutionPhase::Retained,
+    };
+    assert_eq!(session.run_frame(control, &mut out), RunOutcome::FrameDone);
+}
+
+#[test]
+fn only_confirmed_frames_write_the_configuration_memory() {
+    let mut script = begin_script();
+    script.extend_from_slice(&packet(0x1a, &[0x10, 1, 2, 3]));
+    let mut kept = [0; 256];
+    kept[0xff] = 0xa5;
+    let mut expected = kept;
+    expected[0x10..0x13].copy_from_slice(&[1, 2, 3]);
+
+    let mut system = pair(&script, SerialTopology::MobileAdapter(GbSeat::A), BLUE);
+    system.gb_pair_load_mobile_memory(kept).unwrap();
+    let mut session = GbPairSession::from_gb_pair_system(system);
+    assert_eq!(
+        session.mobile_save_filename(),
+        Some(mobile_save_filename(Adapter::Blue))
+    );
+    let start = session.save_bytes().unwrap();
+    let memory = |session: &GbPairSession| *session.system().gb_pair_mobile().unwrap().memory();
+
+    for _ in 0..3 {
+        let cut = session.system().gb_pair_next_cut();
+        assert!(
+            session
+                .advance_to(cut, ExecutionPhase::Speculative, &mut Discard)
+                .unwrap()
+        );
+    }
+    assert_eq!(memory(&session), expected);
+    assert!(session.take_mobile_write().is_none());
+
+    session
+        .load_bytes(StateContext::SameInstance, &start)
+        .unwrap();
+    assert_eq!(memory(&session), kept);
+    session.set_run_ahead(true);
+    for _ in 0..3 {
+        run_retained(&mut session);
+    }
+    let write = session.take_mobile_write().unwrap();
+    assert_eq!(write.bytes, expected);
+    assert!(session.take_mobile_write().is_none());
+    session.acknowledge_mobile_write(write.id, WriteAck::Incomplete);
+    let again = session.take_mobile_write().unwrap();
+    assert_eq!(again.bytes, expected);
+    session.acknowledge_mobile_write(again.id, WriteAck::Complete);
+    run_retained(&mut session);
+    assert!(session.take_mobile_write().is_none());
+
+    // A state file from another time must not replace the kept memory.
+    session.load_bytes(StateContext::File, &start).unwrap();
+    for _ in 0..3 {
+        run_retained(&mut session);
+    }
+    assert_eq!(memory(&session), expected);
+    assert!(session.take_mobile_write().is_none());
+}
+
+#[test]
+fn memory_loads_only_into_an_attached_adapter_before_the_first_run() {
+    let mut bare = pair(&[0], SerialTopology::PeerConsole, BLUE);
+    assert!(bare.gb_pair_mobile().is_none());
+    assert!(bare.gb_pair_load_mobile_memory([0; 256]).is_err());
+    let session = GbPairSession::from_gb_pair_system(bare);
+    assert_eq!(session.mobile_save_filename(), None);
+
+    let mut attached = pair(&[0], SerialTopology::MobileAdapter(GbSeat::B), BLUE);
+    attached.gb_pair_load_mobile_memory([7; 256]).unwrap();
+    let cut = attached.gb_pair_next_cut().edge;
+    advance(&mut attached, cut);
+    assert!(attached.gb_pair_load_mobile_memory([0; 256]).is_err());
+    assert_eq!(attached.gb_pair_mobile().unwrap().memory(), &[7; 256]);
+}
+
+const ONLINE: Fitting = Fitting {
+    adapter: Adapter::Blue,
+    phone: Phone::Service,
+};
+const SERVER: [u8; 6] = [192, 0, 2, 6, 0, 80];
+/// Idle bytes after each request, enough for a service that takes two cuts.
+const PATIENCE: usize = 700;
+
+/// A command that the service answers after `delay` more cuts.
+struct Served {
+    command: u8,
+    data: &'static [u8],
+    delay: u32,
+    answer: ServiceAnswer,
+}
+
+/// The outside service, with a fixed table instead of a network.
+struct Service {
+    table: std::vec::IntoIter<Served>,
+    pending: Option<(u32, Served)>,
+    last: u32,
+}
+
+impl Service {
+    fn new() -> Self {
+        let served = |command, data, delay, answer| Served {
+            command,
+            data,
+            delay,
+            answer,
+        };
+        let data = |bytes: &[u8]| ServiceAnswer::Data(bytes.into());
+        let login = ServiceAnswer::LoggedIn {
+            address: [10, 0, 0, 7],
+            dns: [[10, 0, 0, 1], [10, 0, 0, 2]],
+        };
+        let table = vec![
+            served(0x12, b"\0#9677", 1, ServiceAnswer::Connected),
+            served(0x21, LOGIN, 0, login),
+            served(0x28, b"a.test", 1, ServiceAnswer::Address([192, 0, 2, 6])),
+            served(0x23, &SERVER, 0, ServiceAnswer::Connected),
+            served(0x15, b"\0hi", 1, data(b"ok")),
+            served(0x25, &SERVER, 0, ServiceAnswer::Connected),
+            served(0x15, &[1, 7], 0, data(&[8])),
+            served(0x15, &[0], 1, ServiceAnswer::Closed),
+        ];
+        Self {
+            table: table.into_iter(),
+            pending: None,
+            last: 0,
+        }
+    }
+
+    /// Look at the adapter at a confirmed cut and answer what is due.
+    fn poll(&mut self, session: &mut GbPairSession) {
+        if self.pending.is_none() {
+            let adapter = session.system().gb_pair_mobile().unwrap();
+            let Some(request) = adapter.service_request() else {
+                return;
+            };
+            assert_ne!(request.ticket, self.last);
+            self.last = request.ticket;
+            let next = self.table.next().unwrap();
+            assert_eq!((request.command, request.data), (next.command, next.data));
+            self.pending = Some((request.ticket, next));
+        }
+        if let Some((_, served)) = &mut self.pending
+            && served.delay > 0
+        {
+            served.delay -= 1;
+            return;
+        }
+        if let Some((ticket, Served { answer, .. })) = self.pending.take() {
+            session
+                .push_service_event(ServiceEvent::Answer { ticket, answer })
+                .unwrap();
+        }
+    }
+}
+
+const LOGIN: &[u8] = &[2, b'm', b'e', 3, b'k', b'e', b'y', 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// Each request of the script, with the command and data of its reply.
+fn exchange() -> Vec<(u8, &'static [u8], u8, &'static [u8])> {
+    vec![
+        (0x10, b"NINTENDO", 0x90, b"NINTENDO"),
+        (0x12, b"\0#9677", 0x92, &[]),
+        (0x21, LOGIN, 0xa1, &[10, 0, 0, 7, 10, 0, 0, 1, 10, 0, 0, 2]),
+        (0x28, b"a.test", 0xa8, &[192, 0, 2, 6]),
+        (0x23, &SERVER, 0xa3, &[0]),
+        (0x15, b"\0hi", 0x95, b"\0ok"),
+        (0x25, &SERVER, 0xa5, &[1]),
+        (0x15, &[1, 7], 0x95, &[1, 8]),
+        // Both connections are in use.
+        (0x23, &SERVER, 0xee, &[0x23, 0]),
+        (0x15, &[0], 0x9f, &[]),
+        (0x26, &[1], 0xa6, &[1]),
+        (0x13, &[], 0x93, &[]),
+        (0x11, &[], 0x91, &[]),
+    ]
+}
+
+fn online_session() -> GbPairSession {
+    let mut script = Vec::new();
+    for (command, data, ..) in exchange() {
+        script.extend(packet(command, data));
+        script.extend([0x4b; PATIENCE]);
+    }
+    let system = System::gb_pair_from_seats(
+        [long_console(&script), console(&[0])],
+        GbPairOptions {
+            serial: SerialTopology::MobileAdapter(GbSeat::A),
+            mobile: ONLINE,
+            ..GbPairOptions::default()
+        },
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    GbPairSession::from_gb_pair_system(system)
+}
+
+/// Every byte that is not idle, as the console must see it.
+fn transcript() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for (request, _, command, data) in exchange() {
+        bytes.extend([0x88, request ^ 0x80]);
+        let mut reply = packet(command, data);
+        let tail = reply.len() - 2;
+        reply[tail..].copy_from_slice(&[0x88, 0]);
+        bytes.extend(reply);
+    }
+    bytes.retain(|&byte| byte != 0xd2);
+    bytes
+}
+
+/// Cuts that the whole exchange needs, with a margin.
+const CUTS: usize = 60;
+
+#[test]
+fn a_console_uses_the_internet_through_a_scripted_service() {
+    let mut session = online_session();
+    let mut service = Service::new();
+    session.begin_movie().unwrap();
+    for buttons in 0..CUTS {
+        run_retained(&mut session);
+        service.poll(&mut session);
+        // The movie keeps the order of both kinds of input at one cut.
+        let kind = HostEventKind::Pad {
+            port: 0,
+            buttons: u16::try_from(buttons).unwrap(),
+        };
+        session.push_event(HostEvent { at: None, kind }).unwrap();
+    }
+    assert!(service.table.next().is_none());
+    let expected = transcript();
+    let seen = received(session.system(), GbSeat::A, expected.len() + 1);
+    assert_eq!(seen[..expected.len()], expected);
+    assert_eq!(seen[expected.len()], 0xd2);
+
+    // The movie holds the answers, so the replay runs without the service.
+    let end = session.cut();
+    let state = session.save_bytes().unwrap();
+    let movie = session.finish_movie().unwrap();
+    let events = movie.entries().iter();
+    let answers = events.filter(|entry| matches!(entry.input, GbPairInput::Service(_)));
+    assert_eq!(answers.count(), 8);
+    movie.restore_start(&mut session).unwrap();
+    movie.replay_to(&mut session, &mut 0, end).unwrap();
+    assert_eq!(session.save_bytes().unwrap(), state);
+}
+
+#[test]
+fn rollback_and_run_ahead_do_not_change_an_online_session() {
+    let finish = |predict: bool| {
+        let mut session = online_session();
+        let mut service = Service::new();
+        session.set_run_ahead(predict);
+        for _ in 0..CUTS {
+            if predict {
+                let saved = session.save_bytes().unwrap();
+                for _ in 0..2 {
+                    let cut = session.system().gb_pair_next_cut();
+                    session
+                        .advance_to(cut, ExecutionPhase::Speculative, &mut Discard)
+                        .unwrap();
+                }
+                session
+                    .load_bytes(StateContext::SameInstance, &saved)
+                    .unwrap();
+            }
+            run_retained(&mut session);
+            service.poll(&mut session);
+        }
+        session.save_bytes().unwrap()
+    };
+    assert_eq!(finish(true), finish(false));
+}
+
+#[test]
+fn a_pair_refuses_service_events_that_it_does_not_wait_for() {
+    let answer = |ticket| ServiceEvent::Answer {
+        ticket,
+        answer: ServiceAnswer::Connected,
+    };
+    let mut session = online_session();
+    let before = session.save_bytes().unwrap();
+    session.begin_movie().unwrap();
+    for event in [answer(0), answer(1), ServiceEvent::LineLost] {
+        assert!(session.push_service_event(event).is_err());
+    }
+    // The console has not opened a session, so no call can ring.
+    assert!(session.push_service_event(ServiceEvent::Ringing).is_err());
+    assert_eq!(session.save_bytes().unwrap(), before);
+    assert!(session.finish_movie().unwrap().entries().is_empty());
+    let bare = pair(&[0], SerialTopology::PeerConsole, ONLINE);
+    let mut bare = GbPairSession::from_gb_pair_system(bare);
+    assert!(bare.push_service_event(answer(0)).is_err());
 }

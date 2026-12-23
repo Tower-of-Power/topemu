@@ -546,6 +546,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.notify("Start a game first: it becomes screen 1.".into(), 5.);
             return;
         };
+        if self.starting.is_some() {
+            self.refuse_compare(
+                source,
+                vec!["The game for screen 1 is still starting. Try again when it runs.".into()],
+            );
+            return;
+        }
         // Screen 2 has a trace of its own; screen 1's stays with its launch.
         let first = std::mem::replace(&mut self.load_trace, crate::load_trace::Trace::start());
         let staged = self.stage(source);
@@ -579,7 +586,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             });
         if let Some(previous) = self.compare.take() {
             self.presenter.compare.set(None);
-            if let Err(error) = previous.running.core.runtime.shutdown() {
+            let Running { core, files, .. } = previous.running;
+            if let (_, Err(error)) = self.stop_game(core.runtime, &files.save) {
                 self.report(format!("Screen 2 stopped with an error: {error}"));
             }
         }
@@ -619,6 +627,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         staged: launch::Staged,
         focus: (bool, bool),
     ) -> Result<Running, launch::Refusal> {
+        self.save_is_free(&staged.files.save)
+            .map_err(|error| staged.refusal(&error))?;
         let (options, audio, input_gate) = self.start_options(&staged, focus);
         let trace = staged.trace.clone();
         let startup_span = trace.step("runtime_startup");
@@ -673,7 +683,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Ok(());
         };
         self.apply_compare_focus();
-        compare.running.core.runtime.shutdown()
+        let Running { core, files, .. } = compare.running;
+        self.stop_game(core.runtime, &files.save).1
     }
 
     /// `(takes_controllers, audible)` for a session starting on `screen`.

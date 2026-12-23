@@ -163,8 +163,8 @@
 //!    selector bit 0 drives ROM bit 7, and the address supplies bits 11–8
 //!    and 6–0. Below `$8000` MARIA uses the ordinary map in every mode.
 //!    This is the `ProSystem` model for a board absent from A7800 v5.2.
-//!    `BupChip` audio and physical reset details remain independently
-//!    scoped. `ProSystem` is the single source for the model. The related
+//!    The audio device is in [`crate::bupchip`]. Physical reset details
+//!    remain open. `ProSystem` is the single source for the model. The related
 //!    js7800 implementation corroborates the map, and the developer
 //!    identifies the separate `BupChip`. \[9\]\[11\]
 //! 7. **IRQ and mono output.** Each chip keeps its own internal interrupt

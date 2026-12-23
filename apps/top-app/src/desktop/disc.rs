@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+pub(super) mod search;
+
 use super::{Desktop, Dialog};
 use crate::{
     launch::Staged,

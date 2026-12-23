@@ -404,6 +404,10 @@ pub trait Bus {
     const ACCESS_PROBES: bool = Self::OBSERVED;
     /// Include the result status in completed bus probes.
     const ACCESS_PROBE_STATUS: bool = false;
+    /// Report a data read that an on-chip cache answers without a bus cycle.
+    const CACHED_READS: bool = false;
+    /// Such a read, as the [`ProbeEvent::After`] a bus cycle would give.
+    fn cached_read(&mut self, _: &ProbeEvent) {}
     const INSTRUCTION_BYTES: bool = false;
     const MD_RAM_WRITES: bool = false;
     fn md_ram_write(&mut self, _: MdRamWrite) {}
@@ -1605,6 +1609,12 @@ pub trait Observer {
     const BUS_STREAMS: bool = true;
     /// MD CPU bus subscription from [`bus_probes`].
     const BUS_PROBES: u8 = bus_probes::ALL;
+    /// Whether this observer wants the SH-2 data accesses that no bus event
+    /// shows, as [`ProbeEvent::After`]: reads that the cache answers on the
+    /// serial driver, and every data access on the turn interpreter, which has
+    /// no bus events. Default false: other observers keep the stream they had,
+    /// and no code is generated.
+    const SH2_DATA: bool = false;
     const MD_RAM_WRITES: bool = false;
     fn md_ram_write(&mut self, _: MdRamWrite) {}
     const STACK_BOUNDARIES: bool = false;

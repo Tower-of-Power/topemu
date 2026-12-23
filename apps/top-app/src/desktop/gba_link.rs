@@ -303,7 +303,7 @@ impl LinkDesk {
         self.windows.clear();
         self.live
             .take()
-            .map_or(Ok(()), |live| live.runtime.shutdown())
+            .map_or(Ok(()), |live| super::leaving::stop(live.runtime))
     }
 
     fn set_count(&mut self, count: usize) {
