@@ -8,7 +8,7 @@ use top_state::{MemId, Stateful};
 use top_time::GbaTimebase;
 
 use super::*;
-use crate::gba::{DmaFraming, PakSequence, PakWindow, RumbleTransition, SensorSample, U12};
+use crate::gba::ports::{DmaFraming, PakSequence, PakWindow, RumbleTransition, SensorSample, U12};
 
 const BACKUP: MemId = MemId {
     path: [7, 0, 0, 0],
