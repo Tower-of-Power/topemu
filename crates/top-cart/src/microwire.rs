@@ -103,6 +103,10 @@
 //! So a `.jag` file is a cartridge when it matches row 6 and otherwise falls to rows 7 and 8. An exact-MiB
 //! `.rom` without a marker is Alpine; with a marker it is a cartridge.
 //!
+//! These are the reference's rules for a file already known to be for the Jaguar. The evidence a library
+//! scan needs before it calls a file Jaguar is in the `jaguar` module. It also accepts retail dumps in
+//! `.rom` form: they are the Alpine layout, a whole image without its first 8 KiB.
+//!
 //! 9. **Cartridge (row 6: raw, J64, JAG).** The bytes map at `$800000`. Unbanked image admission
 //!    allows bytes through `$DFFEFF`. The board owns the full ROM1 select on the bare cart profile,
 //!    including the final 256 bytes without Butch. Reject images above the admission bound. The long at

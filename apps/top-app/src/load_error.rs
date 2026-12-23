@@ -70,6 +70,8 @@ pub(crate) enum ProblemKind {
     Needs32x,
     /// Another console's image, by that console's name.
     OtherSystem(&'static str),
+    /// A Jaguar extension over contents that are not for the Jaguar.
+    NotJaguar,
     /// The battery save at `save` does not fit the cartridge.
     BatterySize {
         save: PathBuf,
@@ -264,6 +266,7 @@ impl ProblemKind {
             Self::DiscFile(format) => t!(locale => "error-disc-file", format = *format),
             Self::Needs32x => t!(locale => "error-needs-32x"),
             Self::OtherSystem(system) => t!(locale => "error-other-system", system = *system),
+            Self::NotJaguar => t!(locale => "error-not-jaguar"),
             Self::BatterySize { save } => {
                 t!(locale => "error-battery-size", path = path_text(save))
             }
@@ -874,6 +877,7 @@ impl Problem {
             ProblemKind::DiscFile(_) => "disc_file".into(),
             ProblemKind::Needs32x => "needs_32x".into(),
             ProblemKind::OtherSystem(_) => "other_system".into(),
+            ProblemKind::NotJaguar => "not_jaguar".into(),
             ProblemKind::BatterySize { .. } => "battery_size".into(),
             ProblemKind::AmbiguousFamily { .. } => "ambiguous_family".into(),
             ProblemKind::Unidentified => "unidentified".into(),
@@ -985,6 +989,11 @@ pub(crate) fn foreign_problem(foreign: Foreign) -> Problem {
             ProblemKind::OtherSystem(system),
             "",
             format!("{system} header"),
+        ),
+        Foreign::NotJaguar => Problem::typed(
+            ProblemKind::NotJaguar,
+            "",
+            "No Jaguar boot header, headerless ROM, ABS, COFF or JagServer evidence",
         ),
     }
 }
@@ -1814,6 +1823,7 @@ pub(crate) mod tests {
             ProblemKind::FirmwareFile,
             ProblemKind::MegaCdDisc,
             ProblemKind::Needs32x,
+            ProblemKind::NotJaguar,
             ProblemKind::Unidentified,
             ProblemKind::LaunchSetup(SetupStep::MegaCdSystem),
             ProblemKind::LaunchSetup(SetupStep::AttachDisc(PathBuf::from("game.cue"))),

@@ -3,7 +3,7 @@
 
 use sha1::{Digest, Sha1};
 
-use crate::{Image, ImageError, a2600, a7800, cart_envelope, lynx, ngp, sms};
+use crate::{Image, ImageError, a2600, a7800, cart_envelope, jaguar, lynx, ngp, sms};
 
 /// A file this build recognises and does not run, named by its contents
 /// (or, for a disc's text files, its extension).
@@ -20,6 +20,9 @@ pub enum Foreign {
     S32x,
     /// Another console's image, positively identified by its header.
     OtherSystem(&'static str),
+    /// A file under an extension only the Jaguar uses, whose contents are no
+    /// Jaguar cartridge or executable.
+    NotJaguar,
 }
 
 /// [`Foreign::OtherSystem`] name of a `.pce` or `.sgx` `HuCard`, which the Sega
@@ -38,7 +41,7 @@ pub const ROM_EXTENSIONS: &[&str] = &[
     "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
     "sc", "sc3000", "a26", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "lnx", "lyx", "o",
     "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "a52", "car", "a78", "pce",
-    "sgx", "gba", "agb", "mb", "j64", "jag",
+    "sgx", "gba", "agb", "mb", "j64", "jag", "abs", "cof",
 ];
 
 /// Whether an extension warrants inspecting an archive member.
@@ -136,10 +139,23 @@ pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8;
     if gba_extension(name) {
         return Err(Foreign::OtherSystem(Family::GameBoyAdvance.label()));
     }
+    let jaguar = jaguar::classify(name.extension, head, len).is_some();
     if jaguar_extension(name) {
-        return Err(Foreign::OtherSystem(Family::Jaguar.label()));
+        return Err(if jaguar {
+            Foreign::OtherSystem(Family::Jaguar.label())
+        } else {
+            Foreign::NotJaguar
+        });
     }
-    identify_md(name, head, len).map_err(Foreign::from)
+    match identify_md(name, head, len) {
+        // A shared extension: a header of its own outranks this evidence.
+        Ok(_) | Err(MdEvidenceError::Unclassified)
+            if jaguar && !head.get(0x100..0x110).is_some_and(has_md_signature) =>
+        {
+            Err(Foreign::OtherSystem(Family::Jaguar.label()))
+        }
+        result => result.map_err(Foreign::from),
+    }
 }
 
 #[allow(clippy::too_many_lines)] // Sequential magic and signature guards for legacy MD probing.
@@ -320,8 +336,8 @@ pub enum Family {
     /// SuperGrafx `HuCard` software: the same native core and session as
     /// [`Self::PcEngine`], listed as its own library system.
     SuperGrafx,
-    /// Atari Jaguar cartridge software. Jaguar cartridges carry no
-    /// signature, so `.j64`, `.jag` or an explicit choice select it.
+    /// Atari Jaguar cartridges and executables. No signature covers them all:
+    /// [`crate::jaguar`] states what the contents must show.
     Jaguar,
     /// Atari 400/800, XL, XE and XEGS with one library entry (ADR-0039).
     Atari8Bit,
@@ -513,6 +529,8 @@ pub struct FamilyCandidates {
     gba_explicit_name: bool,
     /// The family named by a `CART` envelope, for either Atari cartridge line.
     cart_header: Option<Family>,
+    /// The contents are a Jaguar cartridge or executable ([`jaguar`]).
+    jaguar: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -702,6 +720,9 @@ impl FamilyCandidates {
     /// # Errors
     /// Returns typed disagreement or an unidentified/foreign cartridge.
     pub fn resolve(self, choice: FamilyChoice) -> Result<FamilyResolution, FamilyError> {
+        if choice == FamilyChoice::Auto && self.extension == Some(Family::Jaguar) && !self.jaguar {
+            return Err(FamilyError::Foreign(Foreign::NotJaguar));
+        }
         let gba = Family::GameBoyAdvance;
         if choice == FamilyChoice::Explicit(gba) || self.extension == Some(gba) {
             let explicit = choice == FamilyChoice::Explicit(gba);
@@ -906,13 +927,25 @@ impl FamilyCandidates {
         })
     }
 
-    /// Jaguar cartridges have no header to sniff (`top_core::jag`), so only
-    /// the file name or the player's choice names them.
+    /// An extension of its own names the family once the contents agree
+    /// ([`FamilyCandidates::resolve`] refuses the rest). Under `.rom`, which
+    /// other systems use too, any other evidence comes first.
     fn resolve_jaguar(self, choice: FamilyChoice) -> Option<FamilyResolution> {
         let provenance = match choice {
             FamilyChoice::Explicit(Family::Jaguar) => FamilyProvenance::Explicit,
             FamilyChoice::Auto if self.extension == Some(Family::Jaguar) => {
                 FamilyProvenance::Extension
+            }
+            FamilyChoice::Auto
+                if self.jaguar
+                    && self.strong_family_hint().is_none()
+                    && self.sega_header.is_none()
+                    && self
+                        .declaration
+                        .is_none_or(|family| family == Family::Jaguar)
+                    && !matches!(self.md_error, Some(MdEvidenceError::Foreign(_))) =>
+            {
+                FamilyProvenance::Header
             }
             _ => return None,
         };
@@ -1512,7 +1545,7 @@ fn a5200_extension(name: FileName<'_>) -> bool {
 }
 
 fn jaguar_extension(name: FileName<'_>) -> bool {
-    name.has_extension("j64") || name.has_extension("jag")
+    name.extension.is_some_and(jaguar::owned_extension)
 }
 
 fn extension_family(name: FileName<'_>) -> Option<Family> {
@@ -1638,6 +1671,7 @@ pub fn identify_family(
         extension = None;
     }
     Ok(FamilyCandidates {
+        jaguar: jaguar::classify(name.extension, head, len).is_some(),
         gba_explicit_name: name.extension.is_none() || name.has_extension("bin"),
         cart_header,
         extension,
@@ -2587,6 +2621,91 @@ mod tests {
             resolve("game.bin", FamilyChoice::Explicit(Family::Jaguar)),
             Ok(Family::Jaguar)
         );
-        assert!(has_rom_extension("j64") && has_rom_extension("JAG"));
+        for extension in ["j64", "JAG", "abs", "COF", "rom"] {
+            assert!(has_rom_extension(extension), "{extension}");
+        }
+    }
+
+    #[test]
+    fn jaguar_files_need_jaguar_contents() {
+        let resolve = |extension: &'static str, bytes: &[u8], choice| {
+            let name = FileName {
+                base: Some("game"),
+                extension: Some(extension),
+            };
+            let len = bytes.len() as u64;
+            let head = &bytes[..bytes.len().min(HEAD)];
+            let family = identify_family(name, head, len, None)
+                .and_then(|candidates| candidates.resolve(choice))
+                .map(|resolution| resolution.family);
+            (family, identify(name, head, len))
+        };
+        let auto = FamilyChoice::Auto;
+        let jaguar = (
+            Ok(Family::Jaguar),
+            Err(Foreign::OtherSystem(Family::Jaguar.label())),
+        );
+
+        // An ABS program of four bytes for $4000.
+        let mut program = alloc::vec![0_u8; 0x28];
+        program[..2].copy_from_slice(&[0x60, 0x1b]);
+        program[0x05] = 4;
+        program[0x18] = 0x40;
+        // A cartridge image without its boot header: MOVE.W #$7FFF,VI.
+        let mut headerless = alloc::vec![0_u8; 0x7_e000];
+        headerless[..8].copy_from_slice(&[0x33, 0xfc, 0x7f, 0xff, 0x00, 0xf0, 0x00, 0x4e]);
+        for extension in ["rom", "abs", "cof", "jag"] {
+            for bytes in [&program, &headerless] {
+                assert_eq!(resolve(extension, bytes, auto), jaguar, "{extension}");
+            }
+        }
+
+        // No evidence: an extension of its own is refused, but the player can
+        // still name the system. A shared one keeps its old answer.
+        let blank = alloc::vec![0_u8; 0x1234];
+        for extension in ["abs", "cof", "jag"] {
+            assert_eq!(
+                resolve(extension, &blank, auto),
+                (
+                    Err(FamilyError::Foreign(Foreign::NotJaguar)),
+                    Err(Foreign::NotJaguar)
+                )
+            );
+            assert_eq!(
+                resolve(extension, &blank, FamilyChoice::Explicit(Family::Jaguar)).0,
+                Ok(Family::Jaguar)
+            );
+        }
+        assert_eq!(
+            resolve("rom", &blank, auto).0,
+            Err(FamilyError::Foreign(Foreign::NotCartridge))
+        );
+    }
+
+    #[test]
+    fn a_jaguar_looking_rom_file_never_takes_another_systems_header() {
+        let mut image = alloc::vec![0_u8; 0x7_e000];
+        image[0x20..0x24].copy_from_slice(&[0x00, 0xf0, 0x00, 0x4e]);
+        let name = FileName {
+            base: Some("game"),
+            extension: Some("rom"),
+        };
+        let family = |bytes: &[u8]| {
+            identify_family(name, &bytes[..HEAD], bytes.len() as u64, None)
+                .and_then(|candidates| candidates.resolve(FamilyChoice::Auto))
+                .map(|resolution| resolution.family)
+        };
+        assert_eq!(family(&image), Ok(Family::Jaguar));
+        let mut mega_drive = image.clone();
+        mega_drive[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+        assert_eq!(family(&mega_drive), Ok(Family::MegaDrive));
+        assert!(identify(name, &mega_drive[..HEAD], mega_drive.len() as u64).is_ok());
+        let mut nes = image.clone();
+        nes[..4].copy_from_slice(b"NES\x1a");
+        assert_eq!(family(&nes), Ok(Family::Nes));
+        let mut sms = image;
+        sms[0x7ff0..0x7ff8].copy_from_slice(b"TMR SEGA");
+        sms[0x7fff] = 0x40;
+        assert_ne!(family(&sms), Ok(Family::Jaguar));
     }
 }
