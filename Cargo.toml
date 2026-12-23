@@ -15,15 +15,20 @@ members = [
     "crates/top-cart",
     "crates/top-content",
     "crates/top-core",
+    "crates/top-disc",
     "crates/top-systems",
     "crates/top-enhance",
     "crates/top-neogeo",
     "crates/top-ngcd",
+    "crates/top-lynx",
     "crates/top-ngp",
+    "crates/top-gba",
     "crates/top-nes",
     "crates/top-md",
+    "crates/top-mcd",
     "crates/top-a2600",
     "crates/top-tdo",
+    "crates/top-a5200",
     "crates/top-a8",
     "crates/top-machine-a8",
     "crates/top-a7800",
@@ -46,8 +51,10 @@ members = [
     "crates/top-achievements",
     "crates/top-mmi-synth",
     "crates/top-test-pattern",
+    "crates/top-workbench",
     "crates/top-io",
     "crates/top-m92",
+    "crates/top-x32",
     "crates/top-m68000",
     "crates/top-vdp",
     "crates/top-lspc",
@@ -58,6 +65,8 @@ members = [
     "crates/top-ay",
     "crates/top-psg",
     "crates/top-hucpsg",
+    "crates/top-pce",
+    "crates/top-snes",
     "crates/top-vectors",
     "crates/top-w65c816",
     "crates/top-gsu",
@@ -77,7 +86,6 @@ members = [
     "crates/top-gtia",
     "crates/top-pia",
     "crates/top-pokey",
-    "crates/top-sio",
     "crates/top-arm",
     "crates/top-v810",
     "crates/top-huc6272",
@@ -85,6 +93,7 @@ members = [
     "crates/top-cortexm",
     "crates/top-sm83",
     "crates/top-agb-ppu",
+    "crates/top-gb",
     "crates/top-gb-ppu",
     "crates/top-gb-apu",
     "crates/top-jrisc",
@@ -123,7 +132,7 @@ lto = "fat"
 codegen-units = 1
 
 [workspace.package]
-version = "0.0.35-dev"
+version = "0.0.36-dev"
 edition = "2024"
 license = "MPL-2.0"
 rust-version = "1.85"

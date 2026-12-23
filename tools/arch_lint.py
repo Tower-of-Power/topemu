@@ -8,7 +8,7 @@ See docs/process/HACKS.md. Standard library only.
 Register families, chips and machines at the end of their Cargo.toml under
 [package.metadata.top-arch], with layer = "family", "chip" or "machine".
 The optional deps list names allowed workspace edges beyond the foundation.
-Families may list only foundation crates, chips, top-audio or top-sio.
+Families may list only foundation crates, chips and top-audio.
 A family whose console physically contains another family's hardware names that
 family crate in contains = [...]: other family crates only, without cycles.
 Entries become allowed workspace edges like deps. Only families have this key.
@@ -151,12 +151,12 @@ RESERVED_CHIPS = {
 }
 
 # Core layer: no_std, no unsafe, no std-only dependencies.
-SHARED_HARDWARE = {"top-audio", "top-sio"}
+SHARED_HARDWARE = {"top-audio"}
 ASSEMBLY_CRATES = {"top-systems"}
 BASE_CORE_LAYER = FOUNDATION | SHARED_HARDWARE | ASSEMBLY_CRATES | {"top-core", "top-sound-rig"}
 
 # Frontend plan §1.4. The resolved package/licence gate of §2.6 is F7.
-PURE_FRONTEND = {"top-host-api", "top-probe", "top-session", "top-test-pattern"}
+PURE_FRONTEND = {"top-host-api", "top-probe", "top-session", "top-test-pattern", "top-workbench"}
 # The locked runtime closure of the core's image hashing dependencies.
 PURE_FRONTEND_EXTERNAL_ALLOWLIST = {
     "elf", "gimli",  # F13 (frontend Q45): byte-slice readers, default features off.
@@ -222,6 +222,8 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-cheats": set(),
     "top-host-api": {"top-time", "top-bus"},
     "top-test-pattern": {"top-host-api"},
+    # The bench law (ADR-0040 §2.2): never the kernel, never a family.
+    "top-workbench": {"top-time", "top-host-api"},
     "top-state": {"top-time", DERIVE_CRATE},
     "top-bus": {"top-time", "top-state"},
     # MD mixer feed extraction (ADR-0018 D4) plus the SMS FM chip, beside
@@ -230,7 +232,6 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-sound-rig": {"top-audio", "top-gb-apu", "top-mikey", "top-ngp", "top-opn2", "top-opnb", "top-psg", "top-state", "top-tia", "top-time"},
     "top-music": {"top-gb-apu", "top-ngp", "top-sound-rig"},
     "top-music-cli": {"top-music"},
-    "top-sio": set(FOUNDATION),
     "top-core": FOUNDATION | SHARED_HARDWARE,
     "top-systems": FOUNDATION | {"top-core"},
     # Proc-macro crate (ADR-0003 section 12): build-time only, no
@@ -379,12 +380,12 @@ DYN_ALLOWLIST: dict[str, str] = {
 DYN_SITES: dict[str, dict[str, str]] = {
     "crates/top-bus/src/a7800.rs": {"Any": "typed debugger page, opened by the session"},
     "crates/top-bus/src/lib.rs": {"Fn": "side-effect-free peeks given to an observer"},
+    "crates/top-bus/src/telemetry.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/a7800/mod.rs": {"FnMut": "board events of an observed run"},
     "crates/top-core/src/a7800/slots.rs": {"FnMut": "board events of an observed run"},
-    "crates/top-core/src/diagnostics.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/exec.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/gba/board.rs": {"FnMut": "optional event trace, absent in Play"},
-    "crates/top-core/src/iso9660.rs": {"FnMut": "2,048-byte block reads at identification"},
+    "crates/top-disc/src/iso9660.rs": {"FnMut": "2,048-byte block reads at identification"},
     "crates/top-core/src/mcd/mod.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/md/chips.rs": {"FnMut": "raster and FIFO events of an observed run"},
     "crates/top-core/src/md/machine.rs": {"FnMut": "diagnostic drain, once per host poll"},
@@ -404,11 +405,11 @@ DYN_SITES: dict[str, dict[str, str]] = {
         "Fn": "board factory, once per cartridge mount",
         "M92Host": "M92 board behind a cartridge window",
     },
-    "crates/top-core/src/x32/pro/m92.rs": {"Host": "M92 board behind a cartridge window"},
     "crates/top-huc6272/src/king.rs": {"FnMut": "KRAM grant observer (#1919)"},
     "crates/top-lspc/src/fetch.rs": {"Fn": "VRAM reader of the fix-bank rule (#1919)"},
     "crates/top-neogeo/src/fetch.rs": {"Fn": "VRAM reader of the fix-bank rule (#1919)"},
     "crates/top-vdp/src/ports/render.rs": {"FnMut": "raster events of an observed run"},
+    "crates/top-x32/src/m92.rs": {"Host": "M92 board behind a cartridge window"},
 }
 
 # `Inspect` observers shipped beside `Mux`, one per family debugger, and the
@@ -442,6 +443,10 @@ ISLAND_LOCAL_CELLS: dict[str, tuple[str, str]] = {
 # Bound state structs that still derive Default (ADR-0007 section 9, #1919).
 # Only shrink this list: state each power-on value and delete the entry.
 DERIVED_POWER_ON: dict[str, set[str]] = {
+    "crates/top-a7800/src/audio.rs": {"Mixer"},
+    "crates/top-a7800/src/decode.rs": {"Control"},
+    "crates/top-a7800/src/gun.rs": {"Gun"},
+    "crates/top-a7800/src/ports.rs": {"SnesShift"},
     "crates/top-agb-ppu/src/compose.rs": {"Color", "Mix"},
     "crates/top-agb-ppu/src/obj.rs": {"ObjEngine"},
     "crates/top-agb-ppu/src/state.rs": {"AgbPpuState"},
@@ -453,27 +458,25 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-cart/src/microwire.rs": {"Continuation"},
     "crates/top-cart/src/neogeo/mod.rs": {"PWindows"},
     "crates/top-cart/src/ngp/flash.rs": {"ChipState", "Flash"},
-    "crates/top-core/src/a7800/audio.rs": {"Mixer"},
-    "crates/top-core/src/a7800/decode.rs": {"Control"},
-    "crates/top-core/src/a7800/gun.rs": {"Gun"},
-    "crates/top-core/src/a7800/ports.rs": {"SnesShift"},
+    "crates/top-cart/src/pce/card/arcade.rs": {"PceArcadePort", "PceArcadeView"},
+    "crates/top-cart/src/pce/card/mod.rs": {"CardState"},
     "crates/top-core/src/a7800/slots.rs": {"BoardState"},
-    "crates/top-core/src/gb/cart/mbc3.rs": {"RtcSnapshot"},
+    "crates/top-cart/src/gb/mbc3.rs": {"RtcSnapshot"},
     "crates/top-core/src/gb/pair.rs": {"Drives"},
     "crates/top-core/src/gba/board.rs": {"Context"},
-    "crates/top-core/src/gba/cart/eeprom.rs": {"Eeprom"},
-    "crates/top-core/src/gba/cart/flash.rs": {"Flash"},
-    "crates/top-core/src/gba/cart/gpio.rs": {"Gpio"},
-    "crates/top-core/src/gba/cart/rtc.rs": {"Rtc"},
+    "crates/top-cart/src/gba/cart/eeprom.rs": {"Eeprom"},
+    "crates/top-cart/src/gba/cart/flash.rs": {"Flash"},
+    "crates/top-cart/src/gba/cart/gpio.rs": {"Gpio"},
+    "crates/top-cart/src/gba/cart/rtc.rs": {"Rtc"},
     "crates/top-core/src/gba/cheats.rs": {"Cheats"},
-    "crates/top-core/src/gba/dma.rs": {"Channel", "Dma"},
-    "crates/top-core/src/gba/firmware.rs": {"Firmware"},
-    "crates/top-core/src/gba/irq.rs": {"Irq", "Registers"},
-    "crates/top-core/src/gba/power.rs": {"Power"},
-    "crates/top-core/src/gba/prefetch.rs": {"Prefetch"},
-    "crates/top-core/src/gba/sio.rs": {"Sio"},
-    "crates/top-core/src/gba/sound.rs": {"DirectFifo"},
-    "crates/top-core/src/gba/timers.rs": {"Timer", "Timers"},
+    "crates/top-gba/src/dma.rs": {"Channel", "Dma"},
+    "crates/top-gba/src/firmware.rs": {"Firmware"},
+    "crates/top-gba/src/irq.rs": {"Irq", "Registers"},
+    "crates/top-gba/src/power.rs": {"Power"},
+    "crates/top-gba/src/prefetch.rs": {"Prefetch"},
+    "crates/top-gba/src/sio.rs": {"Sio"},
+    "crates/top-gba/src/sound.rs": {"DirectFifo"},
+    "crates/top-gba/src/timers.rs": {"Timer", "Timers"},
     "crates/top-core/src/jag/board.rs": {"BoardState"},
     "crates/top-core/src/jag/op.rs": {"ObjectProcessor"},
     "crates/top-core/src/jag/ports.rs": {"Ports"},
@@ -483,14 +486,7 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-core/src/ngp/mcu/serial.rs": {"Serial"},
     "crates/top-core/src/ngp/mcu/timers.rs": {"Pair", "Timers"},
     "crates/top-core/src/pce/cd/adpcm.rs": {"AdpcmView"},
-    "crates/top-core/src/pce/cd/board.rs": {"SuperState"},
-    "crates/top-core/src/pce/input/mod.rs": {"PadState"},
-    "crates/top-core/src/pce/input/port.rs": {"PortEvent", "SlotState"},
-    "crates/top-core/src/pce/mapper/arcade.rs": {"PceArcadePort", "PceArcadeView"},
-    "crates/top-core/src/pce/mapper/mod.rs": {"CardState"},
-    "crates/top-core/src/pce/sound.rs": {"SoundState"},
     "crates/top-core/src/pce/state.rs": {"StampedInput"},
-    "crates/top-core/src/pce/video/mod.rs": {"Raster"},
     "crates/top-core/src/pcfx/bus.rs": {"Gates"},
     "crates/top-core/src/pcfx/input.rs": {"KPort", "Port"},
     "crates/top-core/src/pcfx/machine.rs": {"ClockState"},
@@ -500,8 +496,8 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-sms/src/io.rs": {"GgIo", "HostChangeState", "PeripheralState"},
     "crates/top-core/src/snes/apu.rs": {"ApuPhase"},
     "crates/top-core/src/snes/dma.rs": {"Hdma"},
-    "crates/top-core/src/snes/peripheral.rs": {"Peripheral", "SnesGunInput", "SnesMouseInput"},
-    "crates/top-core/src/snes/ppu.rs": {"Raster"},
+    "crates/top-snes/src/peripheral.rs": {"Peripheral", "SnesGunInput", "SnesMouseInput"},
+    "crates/top-snes/src/ppu.rs": {"Raster"},
     "crates/top-core/src/x32/cooperative.rs": {"Devices", "State"},
     "crates/top-core/src/x32/peer.rs": {"Turns"},
     "crates/top-core/src/x32/turn.rs": {"Turns"},
@@ -553,6 +549,11 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
         "SpriteLine", "Tile",
     },
     "crates/top-w65c816/src/lib.rs": {"InterruptLines"},
+    "crates/top-pce/src/cd.rs": {"SuperState"},
+    "crates/top-pce/src/input/mod.rs": {"PadState"},
+    "crates/top-pce/src/input/port.rs": {"PortEvent", "SlotState"},
+    "crates/top-pce/src/sound.rs": {"SoundState"},
+    "crates/top-pce/src/video/mod.rs": {"Raster"},
 }
 
 # Checked-in generator lock files at the repository root (ADR-0003
@@ -825,8 +826,8 @@ def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
     machine_deps = family_deps | families | {"top-core"}
     layer_deps = {
         "chip": (FOUNDATION, "foundation crates"),
-        "family": (family_deps, "foundation crates, chips, top-audio or top-sio"),
-        "machine": (machine_deps, "top-core, foundation crates, chips, families, top-audio or top-sio"),
+        "family": (family_deps, "foundation crates, chips and top-audio"),
+        "machine": (machine_deps, "top-core, foundation crates, chips, families and top-audio"),
     }
     allowed = dict(ALLOWED_WORKSPACE_DEPS)
     allowed["top-core"] = allowed["top-core"] | chips | families

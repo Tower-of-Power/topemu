@@ -5,7 +5,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Atari 8-bit computer machine assembly for TopEmu"
+description = "Atari XEGS machine assembly for TopEmu"
 
 [lints]
 workspace = true

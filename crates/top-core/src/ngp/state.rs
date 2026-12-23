@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! ADR-0019. Keep board receipts and CPU continuations in separate instances.
 use super::{
-    Config, Cpu, EPOCH, Grid, Hle, HleState, Machine, Mcu, Ngp, Off, OffState, Source, System,
+    Config, Cpu, EPOCH, Grid, Hle, HleState, KEY, Machine, Mcu, Ngp, Off, OffState, Source, System,
     Time, Z80,
     board::{Board, FLASH_PATH, PATH},
     sound,
@@ -417,31 +417,84 @@ impl Media {
     }
 }
 
-impl System<Ngp> {
+/// Portable and positional state of a Pocket machine.
+pub trait NgpStateExt: Sized {
     #[must_use]
-    pub const fn ngp_state_identity(&self) -> ([u8; 16], u32, u64) {
-        (
-            self.machine.configuration_fingerprint(),
-            self.machine.behaviour_epoch(),
-            self.machine.schema_digest(),
-        )
-    }
+    fn ngp_state_identity(&self) -> ([u8; 16], u32, u64);
+
     #[must_use]
-    pub const fn ngp_positional_size(&self) -> usize {
-        top_state::size_bound(&self.machine)
-    }
+    fn ngp_positional_size(&self) -> usize;
+
     /// # Errors
     /// Reports short buffers and provisional states.
-    pub fn save_ngp_positional(
+    fn save_ngp_positional(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(), StateError>;
+
+    /// # Errors
+    /// Rejects an incompatible image before changing the machine.
+    fn load_ngp_positional(
+        &mut self,
+        bytes: &[u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(), StateError>;
+
+    /// # Errors
+    /// Reports size overflow or layout errors.
+    fn ngp_file_requirements(
+        &self,
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(usize, usize), Error>;
+
+    /// # Errors
+    /// Reports incompatible layouts and short buffers.
+    fn save_ngp_file(&self, out: &mut [u8], scratch: &mut Scratch<Machine>)
+    -> Result<usize, Error>;
+
+    /// Save a File with frontend slot metadata chunks.
+    /// # Errors
+    /// Reports incompatible layouts, invalid chunks and short buffers.
+    fn save_ngp_file_with_session(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+        chunks: &[file::SessionChunk<'_>],
+    ) -> Result<usize, Error>;
+
+    /// # Errors
+    /// Rejects invalid files without importing partial state.
+    fn load_ngp_file(
+        &mut self,
+        bytes: &[u8],
+        scratch: &mut Scratch<Machine>,
+        dir: &mut Directory,
+    ) -> Result<LoadReport, Error>;
+}
+
+impl NgpStateExt for System<Ngp> {
+    fn ngp_state_identity(&self) -> ([u8; 16], u32, u64) {
+        (
+            self.state().configuration_fingerprint(),
+            self.state().behaviour_epoch(),
+            self.state().schema_digest(),
+        )
+    }
+
+    fn ngp_positional_size(&self) -> usize {
+        top_state::size_bound(self.state())
+    }
+
+    fn save_ngp_positional(
         &self,
         out: &mut [u8],
         scratch: &mut Scratch<Machine>,
     ) -> Result<(), StateError> {
-        top_state::encode(&self.machine, Form::Positional, out, scratch)
+        top_state::encode(self.state(), Form::Positional, out, scratch)
     }
-    /// # Errors
-    /// Rejects an incompatible image before changing the machine.
-    pub fn load_ngp_positional(
+
+    fn load_ngp_positional(
         &mut self,
         bytes: &[u8],
         scratch: &mut Scratch<Machine>,
@@ -449,66 +502,52 @@ impl System<Ngp> {
         if bytes.len() != self.ngp_positional_size() {
             return Err(StateError::Envelope);
         }
-        top_state::decode_checked(
-            &mut self.machine,
-            Form::Positional,
-            bytes,
-            scratch,
-            Machine::validate_cut,
-        )?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+        self.access(&KEY).replace_state(|machine| {
+            top_state::decode_checked(
+                machine,
+                Form::Positional,
+                bytes,
+                scratch,
+                Machine::validate_cut,
+            )
+        })
     }
-    /// # Errors
-    /// Reports size overflow or layout errors.
-    pub fn ngp_file_requirements(
+
+    fn ngp_file_requirements(
         &self,
         scratch: &mut Scratch<Machine>,
     ) -> Result<(usize, usize), Error> {
-        Media::new(&self.machine.sys.config)
-            .with(|id| file::buffer_requirements(&self.machine, id, scratch))
+        Media::new(&self.machine().config)
+            .with(|id| file::buffer_requirements(self.state(), id, scratch))
     }
-    /// # Errors
-    /// Reports incompatible layouts and short buffers.
-    pub fn save_ngp_file(
+
+    fn save_ngp_file(
         &self,
         out: &mut [u8],
         scratch: &mut Scratch<Machine>,
     ) -> Result<usize, Error> {
-        Media::new(&self.machine.sys.config)
-            .with(|id| file::encode(&self.machine, id, out, scratch))
+        Media::new(&self.machine().config).with(|id| file::encode(self.state(), id, out, scratch))
     }
-    /// Save a File with frontend slot metadata chunks.
-    /// # Errors
-    /// Reports incompatible layouts, invalid chunks and short buffers.
-    pub fn save_ngp_file_with_session(
+
+    fn save_ngp_file_with_session(
         &self,
         out: &mut [u8],
         scratch: &mut Scratch<Machine>,
         chunks: &[file::SessionChunk<'_>],
     ) -> Result<usize, Error> {
-        Media::new(&self.machine.sys.config)
-            .with(|id| file::encode_with_session(&self.machine, id, out, scratch, chunks))
+        Media::new(&self.machine().config)
+            .with(|id| file::encode_with_session(self.state(), id, out, scratch, chunks))
     }
-    /// # Errors
-    /// Rejects invalid files without importing partial state.
-    pub fn load_ngp_file(
+
+    fn load_ngp_file(
         &mut self,
         bytes: &[u8],
         scratch: &mut Scratch<Machine>,
         dir: &mut Directory,
     ) -> Result<LoadReport, Error> {
-        let report = Media::new(&self.machine.sys.config).with(|id| {
-            file::decode(
-                &mut self.machine,
-                id,
-                bytes,
-                scratch,
-                dir,
-                MediaPolicy::Require,
-            )
-        })?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(report)
+        let media = Media::new(&self.machine().config);
+        self.access(&KEY).replace_state(|machine| {
+            media.with(|id| file::decode(machine, id, bytes, scratch, dir, MediaPolicy::Require))
+        })
     }
 }

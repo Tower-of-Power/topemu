@@ -10,7 +10,7 @@ impact_note: "forbidden multiplier/clock combinations and test ROMs."
 
 - System — `snes`
 - Impact — low
-- Source keys and contract — S-SNES-GSU (issue #911), `crates/top-core/src/snes/chips/superfx.rs`, M-SNES epic #651
+- Source keys and contract — S-SNES-GSU (issue #911), `crates/top-snes/src/chips/superfx.rs`, M-SNES epic #651
 
 ## Question
 
@@ -30,4 +30,4 @@ Run a GSU probe on GSU-1 and GSU-2 cartridges executing `TO R4` + `FMULT` / `LMU
 
 ## Current implementation choice
 
-Follow Mesen2/ares/bsnes consensus: compute the exact product in all speed modes and write `R4` (low word in `LMULT`) followed by `Dreg` (high word) (`crates/top-core/src/snes/chips/superfx.rs`, §3 and §4).
+Follow Mesen2/ares/bsnes consensus: compute the exact product in all speed modes and write `R4` (low word in `LMULT`) followed by `Dreg` (high word) (`crates/top-snes/src/chips/superfx.rs`, §3 and §4).

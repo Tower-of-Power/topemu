@@ -391,6 +391,10 @@ use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, MasterId,
     ProbeEvent, Received, SampleAt, Size, Timing,
 };
+use top_gba::{
+    irq::Irq,
+    prefetch::{Prefetch, PrefetchRead},
+};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::{DomainId, Time};
 
@@ -398,6 +402,7 @@ use top_time::{DomainId, Time};
 mod guest;
 #[path = "quiet.rs"]
 mod quiet;
+pub(super) use super::bus::{Region, low_halfword, mask, merge_bytes, read_mmio_lanes, reference};
 pub(super) use quiet::{Lead, Overwritten};
 
 use super::{
@@ -412,18 +417,16 @@ use super::{
     dma::Dma,
     firmware::{self, Firmware},
     frame::PixelOutput,
-    irq::Irq,
     log_ports::{self, LogPorts},
     ports::{
         ByteOp, CartAccess, DmaChannel, DmaRequest, PakBeat, PakInitiator, PakSequence, PakWindow,
         RomOp,
     },
     power::{GAME_PAK, Power, SIO},
-    prefetch::{Prefetch, PrefetchRead},
     timers::Timers,
 };
 
-crate::exec::register_masters!(Initiator {
+crate::register_masters!(Initiator {
     Arm,
     Dma0,
     Dma1,
@@ -447,8 +450,8 @@ const CHANNELS: [DmaChannel; 4] = [
     DmaChannel::Dma2,
     DmaChannel::Dma3,
 ];
-pub(super) const FIELD: u64 = 280_896;
 const CYCLE: u64 = GbaTimebase::MASTER_CYCLE;
+pub(super) const FIELD: u64 = 280_896;
 const WAIT_PREFETCH: u16 = 0x4000;
 const HOT_WRAM: u32 = 0x0d00_0020;
 const WRAM_MASK: u32 = 0xff00_002f;
@@ -798,26 +801,8 @@ pub(super) struct BusPhase {
     result: Option<(Transfer, u32)>,
 }
 
-pub(super) const fn reference(at: u64) -> u64 {
-    at.saturating_mul(CYCLE)
-}
-
-pub(super) const fn mask(size: Size) -> u32 {
-    u32::MAX >> (32 - 8 * size as u32)
-}
-
 const fn aligned(addr: u32, size: Size) -> u32 {
     addr & !(size as u32 - 1)
-}
-
-pub(super) const fn low_halfword(value: u32) -> u16 {
-    let [lo, hi, ..] = value.to_le_bytes();
-    u16::from_le_bytes([lo, hi])
-}
-
-pub(super) const fn merge_bytes(old: u32, lane: u16, size: Size, value: u32) -> u32 {
-    let bits = mask(size) << (lane * 8);
-    (old & !bits) | ((value << (lane * 8)) & bits)
 }
 
 pub(super) fn ram(key: u8, len: usize) -> MemBlock {
@@ -845,69 +830,6 @@ pub(super) fn ram_access(block: &mut MemBlock, at: usize, size: Size, write: Opt
         0
     } else {
         read_bytes(block.bytes(), at, size)
-    }
-}
-
-pub(super) fn read_mmio_lanes(
-    offset: u16,
-    size: Size,
-    mut get: impl FnMut(u16) -> Option<u8>,
-) -> MmioReply {
-    let mut reply = MmioReply::default();
-    for lane in 0..size as u16 {
-        if let Some(byte) = get(offset + lane) {
-            reply.decoded_lanes |= 1 << lane;
-            reply.value |= u32::from(byte) << (lane * 8);
-        }
-    }
-    reply
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Region {
-    Bios,
-    Open,
-    Ewram,
-    Iwram,
-    Io,
-    Video(VideoSpace),
-    Rom(PakWindow),
-    Backup,
-}
-
-impl Region {
-    pub(super) fn at(addr: u32, wram: u32) -> Self {
-        let page = addr >> 24;
-        let decoded = if wram & 1 != 0 && page < 4 {
-            page ^ 2
-        } else {
-            page
-        };
-        match decoded {
-            0 if addr & 0x00ff_ffff < 0x4000 => Self::Bios,
-            2 if wram & 0x20 != 0 => Self::Ewram,
-            2 | 3 => Self::Iwram,
-            4 => Self::Io,
-            5 => Self::Video(VideoSpace::Palette),
-            6 => Self::Video(VideoSpace::Vram),
-            7 => Self::Video(VideoSpace::Oam),
-            8 | 9 => Self::Rom(PakWindow::Ws0),
-            10 | 11 => Self::Rom(PakWindow::Ws1),
-            12 | 13 => Self::Rom(PakWindow::Ws2),
-            14 | 15 => Self::Backup,
-            _ => Self::Open,
-        }
-    }
-
-    const fn split(self) -> bool {
-        matches!(
-            self,
-            Self::Ewram | Self::Rom(_) | Self::Video(VideoSpace::Palette | VideoSpace::Vram)
-        )
-    }
-
-    const fn cartridge(self) -> bool {
-        matches!(self, Self::Rom(_) | Self::Backup)
     }
 }
 
@@ -1160,6 +1082,12 @@ impl Board {
 }
 
 impl Machine {
+    /// Identity of the mounted console, for readers in const context.
+    #[must_use]
+    pub const fn identity(&self) -> GbaIdentity {
+        self.identity
+    }
+
     pub(super) fn mount(config: GbaConfig, fingerprint: [u8; 16]) -> Result<Self, GbaConfigError> {
         let (pak, multiboot) = match config.identity.content {
             GbaContent::Cartridge(_) => (
@@ -1200,7 +1128,7 @@ impl Machine {
                     .then_some(config.rom),
             ),
         };
-        let (firmware, cpu) = Firmware::boot(config.identity.boot, 0);
+        let (firmware, cpu) = Firmware::boot(ARM, config.identity.boot, 0);
         let mut board = Board::cold(0);
         board.context = cpu.bus_context().into();
         let mut machine = Self {
@@ -1296,7 +1224,7 @@ impl Machine {
         if power.stopped {
             power.resume(edge, at);
         }
-        (self.firmware, self.cpu) = Firmware::boot(self.identity.boot, at);
+        (self.firmware, self.cpu) = Firmware::boot(ARM, self.identity.boot, at);
         self.firmware.power.adopt_clock(power);
         self.board = Board {
             inputs: self.board.inputs,
@@ -1742,7 +1670,7 @@ impl Machine {
                 .cart
                 .0
                 .as_mut()
-                .is_some_and(|cart| cart.install_overlay(&self.cheats.active))
+                .is_some_and(|cart| cart.install_overlay(self.cheats.active.rom_patches()))
         {
             self.board.prefetch.stop(false, false);
             if let Some(tx) = self.board.held.as_mut().filter(|tx| tx.prefetch) {

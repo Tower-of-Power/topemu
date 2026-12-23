@@ -1,16 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use crate::controller::{ControllerDevice, PotDrive};
+use crate::controller::ControllerDevice;
 
-use super::{
-    amiga_mouse::AmigaMouse,
-    cx85::{Cx85, Cx85Key},
-    koalapad::KoalaPad,
-    nominal_pot,
-    st_mouse::StMouse,
-    trackball::Trackball,
-    xg1::Xg1,
-};
+use super::{trackball::Trackball, xg1::Xg1};
 
 const STEP: i32 = 1 << 16;
 
@@ -42,131 +34,6 @@ fn trackball_deadlines_reversal_and_restore() {
             ControllerDevice::Trackball(ball).trigger_level(),
             !(left || right)
         );
-    }
-}
-
-#[test]
-fn st_mouse_independent_encoder_deadlines_and_restore() {
-    let mut mouse = StMouse::default();
-    mouse.queue_motion(0, 4 * STEP, -STEP);
-    for (tick, next, levels) in [(63, 64, 0xF), (64, 149, 0xD), (149, 256, 0xC)] {
-        mouse.advance_to(tick);
-        assert_eq!(mouse.direction_levels(), levels);
-        assert_eq!(mouse.next_deadline(), Some(next));
-    }
-    mouse.advance_to(150);
-    let mut restored = StMouse::from_state(mouse.state());
-    for (tick, levels) in [(256, 8), (277, 0xA), (533, 0xB), (534, 0xB)] {
-        for unit in [&mut mouse, &mut restored] {
-            unit.advance_to(tick);
-            assert_eq!(ControllerDevice::StMouse(*unit).direction_levels(), levels);
-        }
-        assert_eq!(restored.state(), mouse.state());
-    }
-
-    let mut fast = StMouse::default();
-    fast.queue_motion(0, 300 * STEP, 0);
-    assert_eq!(fast.next_deadline(), Some(1));
-    fast.advance_to(1);
-    assert_eq!(fast.next_deadline(), Some(2));
-    fast.advance_to(2);
-    assert_eq!(fast.direction_levels(), 0xC);
-
-    let mut fractional = StMouse::default();
-    fractional.queue_motion(0, STEP / 2, 0);
-    assert_eq!(fractional.next_deadline(), Some(256));
-    fractional.advance_to(256);
-    assert_eq!(fractional.direction_levels(), 0xF);
-    fractional.queue_motion(300, STEP / 2, 0);
-    assert_eq!(fractional.next_deadline(), Some(512));
-    fractional.advance_to(512);
-    assert_eq!(fractional.direction_levels(), 0xD);
-}
-
-#[test]
-fn amiga_mouse_wiring_buttons_and_restore() {
-    let mut mouse = AmigaMouse::default();
-    let open = [PotDrive::Open; 2];
-    assert_eq!(ControllerDevice::AmigaMouse(mouse).pot_drives(), open);
-    mouse.set_right(false);
-    assert_eq!(mouse.pot_drives(), open);
-    mouse.queue_motion(0, 4 * STEP, -STEP);
-    mouse.advance_to(64);
-    assert_eq!(mouse.direction_levels(), 0xD);
-    mouse.set_left(true);
-    mouse.set_right(true);
-    let device = ControllerDevice::AmigaMouse(mouse);
-    assert_eq!(device.direction_levels(), 0xD);
-    assert!(!device.trigger_level());
-    assert_eq!(device.pot_drives(), [nominal_pot(1), PotDrive::Open]);
-    mouse.advance_to(149);
-    assert_eq!(mouse.direction_levels(), 5);
-    mouse.advance_to(256);
-    assert_eq!(mouse.direction_levels(), 1);
-    let mut restored = AmigaMouse::from_state(mouse.state());
-    for (tick, levels) in [(277, 3), (533, 0xB)] {
-        for unit in [&mut mouse, &mut restored] {
-            unit.set_left(false);
-            unit.set_right(false);
-            unit.advance_to(tick);
-            assert_eq!(unit.direction_levels(), levels);
-            assert!(unit.trigger_level());
-            assert_eq!(unit.pot_drives(), [nominal_pot(228), PotDrive::Open]);
-        }
-        assert_eq!(restored.state(), mouse.state());
-    }
-}
-
-#[test]
-fn cx85_holds_data_through_release_and_overlapping_keys() {
-    let mut pad = Cx85::default();
-    let device = ControllerDevice::Cx85(pad);
-    assert_eq!(device.direction_levels(), 0xF);
-    assert_eq!(device.pot_drives(), [PotDrive::Open; 2]);
-    assert!(device.trigger_level());
-
-    for (key, pressed, levels, count) in [
-        (Cx85Key::Zero, true, 0xC, 1),
-        (Cx85Key::Zero, false, 0xC, 1),
-        (Cx85Key::Escape, true, 0xC, 228),
-        (Cx85Key::Yes, true, 8, 1),
-        (Cx85Key::Escape, false, 8, 1),
-    ] {
-        pad.set_key(key, pressed);
-        pad = Cx85::from_state(pad.state());
-        let device = ControllerDevice::Cx85(pad);
-        assert_eq!(device.direction_levels(), levels);
-        assert_eq!(device.pot_drives(), [PotDrive::Open, nominal_pot(count)]);
-        assert_eq!(device.trigger_level(), !pressed);
-    }
-}
-
-#[test]
-fn koalapad_transfer_and_independent_buttons() {
-    let mut pad = KoalaPad::default();
-    for (point, counts) in [
-        (Some([0, STEP]), [1, 228]),
-        (Some([STEP / 2; 2]), [114, 114]),
-        (Some([STEP, 0]), [228, 1]),
-        (Some([STEP / 2; 2]), [114, 114]),
-        (None, [1, 1]),
-        (Some([STEP / 2; 2]), [1, 1]),
-        (Some([STEP / 4, STEP * 3 / 4]), [57, 171]),
-        (Some([STEP / 8, STEP * 3 / 4]), [29, 171]),
-    ] {
-        pad.set_contact(point);
-        pad = KoalaPad::from_state(pad.state());
-        assert_eq!(
-            ControllerDevice::KoalaPad(pad).pot_drives(),
-            counts.map(nominal_pot)
-        );
-    }
-    for (left, right, levels) in [(true, false, 0xB), (false, true, 7), (true, true, 3)] {
-        pad.set_buttons(left, right);
-        let device = ControllerDevice::KoalaPad(pad);
-        assert_eq!(device.direction_levels(), levels);
-        assert!(device.trigger_level());
-        assert_eq!(device.pot_drives(), [nominal_pot(29), nominal_pot(171)]);
     }
 }
 

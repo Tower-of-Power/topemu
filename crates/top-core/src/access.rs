@@ -5,7 +5,10 @@ use top_bus::Observer;
 use top_state::{MemId, PageImportError, Slot, StateError, Synced};
 use top_time::Time;
 
-use crate::{Composition, Inspect, System, exec::DebugHistory};
+use crate::{
+    Composition, Exec, Execution, Inspect, ResourceTable, Rewind, RunFault, System,
+    exec::{DebugHistory, ReceiptUpdate, RunMark},
+};
 
 /// Opts a composition into privileged machine access.
 ///
@@ -187,9 +190,25 @@ impl<C: MachineOwner> MachineAccess<'_, C> {
     }
 
     /// Access auxiliary buffers, logging or caches, including during
-    /// recovery. The callback must leave canonical machine state intact.
+    /// recovery. The callback must leave canonical machine state intact. For
+    /// levels the host holds on the machine's inputs, use [`Self::drive`].
     #[inline]
     pub fn with_auxiliary<T>(&mut self, op: impl FnOnce(&mut C::Machine) -> T) -> T {
+        op(&mut self.system.machine.sys)
+    }
+
+    /// Set levels that the host holds on the machine's inputs and that the
+    /// machine samples as it runs: controller lines, a microphone level,
+    /// console switches or a scripted sample source. Canonical state may
+    /// change, but debugger history is kept: the debug epoch, the admission
+    /// count and the published cut stay as they are.
+    ///
+    /// Call it at a published cut. It does not refuse a provisional machine,
+    /// but the next recovery restore discards a level written during a pass.
+    /// An input queued for a time (an event with an occurrence) belongs in
+    /// [`Self::admit`], and a debugger edit belongs in [`Self::edit`].
+    #[inline]
+    pub fn drive<T>(&mut self, op: impl FnOnce(&mut C::Machine) -> T) -> T {
         op(&mut self.system.machine.sys)
     }
 
@@ -212,7 +231,8 @@ impl<C: MachineOwner> MachineAccess<'_, C> {
     }
 
     /// Import one page through the state write barrier and record a change
-    /// as one debug epoch increment.
+    /// as one debug epoch increment. This is a user edit. For a recurring
+    /// host patch that must keep debugger history, use [`Self::patch_page`].
     ///
     /// # Errors
     /// Refuses a provisional machine, missing block, invalid page or length.
@@ -228,6 +248,28 @@ impl<C: MachineOwner> MachineAccess<'_, C> {
             self.system.debug_epoch = self.system.debug_epoch.wrapping_add(1);
         }
         Ok(changed)
+    }
+
+    /// Import one page through the state write barrier as a recurring host
+    /// patch that is part of the session's normal progress, such as the held
+    /// values of a cheat engine applied once per field or a host-side backup
+    /// memory mirror. Returns whether the page changed.
+    ///
+    /// Unlike [`Self::import_page`], this is not an edit of the
+    /// debugger-visible past: neither the debug epoch nor the admission count
+    /// advances, so resume waivers and pending hits are kept. A changed block
+    /// is still stamped for incremental snapshots.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine, missing block, invalid page or length.
+    #[inline]
+    pub fn patch_page(
+        &mut self,
+        id: MemId,
+        page: usize,
+        bytes: &[u8],
+    ) -> Result<bool, PageImportError> {
+        self.system.machine.import_page(id, page, bytes)
     }
 
     /// Mark execution as provisional before lending the machine to a pass.
@@ -250,6 +292,54 @@ impl<C: MachineOwner> MachineAccess<'_, C> {
     #[inline]
     pub fn restore_recovery(&mut self, slot: &mut Slot<C::Machine>) -> Result<(), StateError> {
         top_state::load(&mut self.system.machine, slot)
+    }
+
+    /// Accept the receipts of the pass whose prefix ends at the published cut.
+    /// Announcements at or before the cut have been consumed. Receipts of an
+    /// older debug epoch are dropped first.
+    ///
+    /// Returns `false` and changes nothing when the machine is provisional,
+    /// when the update comes from another domain than the cut, or when the
+    /// composition keeps a second reference domain.
+    #[must_use]
+    pub fn accept_receipts(&mut self, update: &ReceiptUpdate) -> bool {
+        self.system.accept_receipts(update)
+    }
+
+    /// Replay from `recovery` up to a fault that ended a pass, publish that
+    /// prefix with its receipts and return the cut it reached with the fault.
+    /// The replay can meet an earlier fault, which then takes its place.
+    /// Receipts of an older debug epoch are dropped first.
+    ///
+    /// `from` is the cut saved in `recovery`, and `entry` the observer position
+    /// at that cut. The replay enters through `Composition::run_interval`, so a
+    /// board whose passes need another entry point keeps its own replay.
+    ///
+    /// # Errors
+    /// Rejects an empty, incompatible or invalid recovery slot.
+    pub fn retain_fault_prefix<X: Exec>(
+        &mut self,
+        policy: &mut X,
+        table: &'static ResourceTable,
+        recovery: &mut Slot<C::Machine>,
+        entry: &RunMark<<X::Obs as Rewind>::Mark>,
+        from: Time,
+        fault: (Time, RunFault),
+    ) -> Result<(Time, RunFault), StateError>
+    where
+        X::Obs: Rewind,
+    {
+        let machine = &self.system.machine.sys;
+        let reference_from =
+            C::reference_bounds(machine, from, fault.0).map_or(from.edge, |(edge, _)| edge);
+        let start = Time {
+            domain: C::reference_domain(machine),
+            edge: reference_from,
+        };
+        self.system.validate_receipts();
+        let mut run = Execution::new_reference(policy, start, table);
+        self.system
+            .retain_fault_prefix(&mut run, recovery, entry, (from, reference_from), fault)
     }
 }
 

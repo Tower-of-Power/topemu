@@ -306,7 +306,7 @@
 //! [U-0722]: archived source
 //! [U-0751]: archived source
 use super::Board;
-use crate::cdrom::{correct, edc};
+use top_disc::cdrom::{correct, edc};
 use top_state::{MemBlock, pod_struct};
 
 pub(super) const DECODER_LEN: usize = 0x1_0000;

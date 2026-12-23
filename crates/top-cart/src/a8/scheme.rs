@@ -4,7 +4,6 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SlotConstraint {
     Primary,
-    Right800,
 }
 
 /// Payload layout before mounting or rewiring.
@@ -70,7 +69,6 @@ schemes! {
     Xegs128 = 14, 128, 8, Primary;
     OssM091 = 15, 16, 4, Primary;
     AtraxDecoded = 17, 128, 8, Primary;
-    Right8 = 21, 8, 8, Right800;
     Williams32 = 22, 32, 8, Primary;
     Xegs256 = 23, 256, 8, Primary;
     Xegs512 = 24, 512, 8, Primary;
@@ -90,8 +88,6 @@ schemes! {
     SwitchableXegs1024 = 38, 1024, 8, Primary;
     Phoenix = 39, 8, 8, Primary;
     Blizzard16 = 40, 16, 16, Primary;
-    MaxFlash128 = 41, 128, 8, Primary;
-    MaxFlash1024Last = 42, 1024, 8, Primary;
     SpartaDosX128 = 43, 128, 8, Primary;
     Oss8 = 44, 8, 4, Primary;
     Oss043M = 45, 16, 4, Primary;
@@ -99,36 +95,11 @@ schemes! {
     AtraxSdx64 = 48, 64, 8, Primary;
     AtraxSdx128 = 49, 128, 8, Primary;
     Low8 = 53, 8, 8, Primary;
-    Sic128 = 54, 128, 16, Primary;
-    Sic256 = 55, 256, 16, Primary;
-    Sic512 = 56, 512, 16, Primary;
     Standard2 = 57, 2, 2, Primary;
     Standard4 = 58, 4, 4, Primary;
-    Right4 = 59, 4, 4, Right800;
     Blizzard32 = 60, 32, 8, Primary;
-    FlashMega4096 = 63, 4096, 16, Primary;
     Mega2048 = 64, 2048, 16, Primary;
     Xegs64Alternate = 67, 64, 8, Primary;
     AtraxRaw = 68, 128, 8, Primary;
-    MaxFlash1024First = 75, 1024, 8, Primary;
     Williams16 = 76, 16, 8, Primary;
-    Ast32 = 47, 32, 8, Primary;
-    TurboSoft64 = 50, 64, 8, Primary;
-    TurboSoft128 = 51, 128, 8, Primary;
-    UltraCart = 52, 32, 8, Primary;
-    MegaMax = 61, 2048, 16, Primary;
-    TheCart128 = 62, 131_072, 8, Primary;
-    TheCart32 = 65, 32768, 8, Primary;
-    TheCart64 = 66, 65536, 8, Primary;
-    Corina1024 = 84, 1032, 16, Primary;
-    Corina512 = 85, 520, 16, Primary;
-    RamCart64 = 94, 64, 16, Primary;
-    RamCart128 = 95, 128, 16, Primary;
-    RamCart256 = 96, 256, 16, Primary;
-    RamCart1024 = 97, 1024, 16, Primary;
-    RamCart2048 = 98, 2048, 16, Primary;
-    RamCart4096 = 99, 4096, 16, Primary;
-    RamCart8192 = 100, 8192, 16, Primary;
-    RamCart16384 = 101, 16384, 16, Primary;
-    RamCart32768 = 102, 32768, 16, Primary;
 }

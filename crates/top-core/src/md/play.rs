@@ -15,6 +15,8 @@ use super::{
 };
 #[cfg(any(test, feature = "calendar-verify"))]
 use super::{FloorAudit, master_id};
+#[cfg(any(test, feature = "calendar-verify"))]
+use crate::md::MdPass;
 
 #[inline]
 pub(super) fn admission_mutated(id: u8) -> bool {

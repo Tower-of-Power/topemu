@@ -17,6 +17,7 @@ use super::{
     CpuReadResult, DiscreteBoard, Mirroring, Nes, NesBoardTrait, NesCartState, NesConfig,
     PpuRevision, nesv_digest, state::NesScalars,
 };
+use super::{prelude::*, tests::tamper};
 use crate::{Play, RunOutcome, System, Time};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
@@ -277,7 +278,7 @@ fn restore(machine: &mut System<Nes>, form: Form) {
             machine.save(&mut slot).unwrap();
             let later = Time::nes(machine.cut().edge + 251);
             run(machine, later);
-            machine.machine.sys.cart.write_cpu(0x8000, 3, 0);
+            tamper(machine, |m| m.cart.write_cpu(0x8000, 3, 0));
             machine.load(&mut slot).unwrap();
         }
     }
@@ -307,16 +308,16 @@ fn all_snapshot_forms_preserve_mapper_continuation_video_and_audio() {
     let video = |form| {
         let mut machine = boot();
         let mut ciram = CIRAM;
-        machine
-            .machine
-            .sys
-            .cart
-            .write_ppu(0x234, 0x97, &mut ciram, 0);
-        let ppu = &mut machine.machine.sys.ppu;
-        ppu.state.flags = 0;
-        ppu.state.mask = 0x0a;
-        assert!(ppu.ciram.set(0, 0x23));
-        assert!(ppu.palette.write(0, &[0x0f, 0x11, 0x22, 0x33]));
+        tamper(&mut machine, |m| {
+            m.cart.write_ppu(0x234, 0x97, &mut ciram, 0);
+        });
+        tamper(&mut machine, |m| {
+            let ppu = &mut m.ppu;
+            ppu.state.flags = 0;
+            ppu.state.mask = 0x0a;
+            assert!(ppu.ciram.set(0, 0x23));
+            assert!(ppu.palette.write(0, &[0x0f, 0x11, 0x22, 0x33]));
+        });
         let mut lines = vec![SourceLine::default(); 32];
         let mut spans = vec![SourceSpan::default(); 64];
         let mut codes = vec![PixelCode(0); 341 * 16];

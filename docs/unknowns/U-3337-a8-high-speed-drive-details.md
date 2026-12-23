@@ -2,12 +2,14 @@
 system: a8
 component: "High-speed drive details"
 question: "Which delays change with the high rate, and what does the XF551 density change affect before a format?"
-impact: low
-impact_note: "fast loaders on a US Doubler or XF551"
-filed_from: "[drive](../../crates/top-a8/src/drive.rs) (issue #1836)"
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
+filed_from: "drive (issue #1836)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3337 — High-speed drive details
+
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
 
 ## Question
 

@@ -4,14 +4,14 @@ component: "5A22 H/V IRQ & NMI"
 question: "What internal gate path causes the HTIME=0 extra 4-clock delay and 8-clock IRQ / 4-clock NMI delays, and does V=0,H=339 double-trigger?"
 impact: medium
 impact_note: "cycle-exact t-1/t/t+1 IRQ and NMI edge fixtures."
-filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-core/src/snes/board.rs) specifications (issue #778) on 2026-12-20"
+filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-snes/src/board.rs) specifications (issue #778) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1509 — 5A22 H/V IRQ `HTIME=0` extra delay, 8-clock IRQ / 4-clock NMI gate path, and `V=0,H=339` double-trigger
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — 5A22 board specification (`crates/top-core/src/snes/board.rs`), S-SNES-CPU #778, M-SNES epic #651
+- Source keys and contract — 5A22 board specification (`crates/top-snes/src/board.rs`), S-SNES-CPU #778, M-SNES epic #651
 
 ## Question
 

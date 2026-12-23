@@ -37,6 +37,7 @@ use sha2::{Digest, Sha256};
 use top_cart::identify::{
     Family, FamilyError, FamilyProvenance, FileName, Foreign, PBC_KEY, PBC_LABEL, identify_family,
 };
+use top_core::nes::prelude::*;
 use top_core::{Md, MdLoadError, cartridge::Format};
 use top_host_api::{
     CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, OptionSet, PixelFormat,
@@ -268,6 +269,16 @@ impl Core {
             Ok(resolution) => resolution,
             Err(error) => {
                 let reason = match error {
+                    // Do not ask for a choice the core option cannot make.
+                    FamilyError::Ambiguous { first, second }
+                        if !options::offers(first) && !options::offers(second) =>
+                    {
+                        format!(
+                            "{} or {} cartridge playback is unavailable in this build.",
+                            family_label(first),
+                            family_label(second),
+                        )
+                    }
                     FamilyError::Ambiguous { first, second } => format!(
                         "Ambiguous cartridge ({} or {}). Set Cartridge system in Core Options and retry.",
                         family_label(first), family_label(second),
@@ -1545,14 +1556,29 @@ mod tests {
         };
         let mut rom = vec![0xff; 4096];
         rom[..2].copy_from_slice(&[0xa9, 0xa5]);
-        for extension in ["a52", "car"] {
+        // CART type 19 is a 5200 board and type 1 an Atari 8-bit one.
+        let cart = |kind: u8| {
+            let mut image = b"CART\0\0\0".to_vec();
+            image.push(kind);
+            image.extend([0; 8]);
+            image.extend(&rom);
+            image
+        };
+        for (extension, image, system) in [
+            ("a52", rom.clone(), "Atari 5200"),
+            ("car", cart(19), "Atari 5200"),
+            ("car", cart(1), "Atari XEGS"),
+            ("car", rom.clone(), "Atari 5200"),
+        ] {
             let name = FileName {
                 base: None,
                 extension: Some(extension),
             };
-            assert!(!core.load(name, &rom));
+            assert!(!core.load(name, &image));
             assert!(core.loaded.is_none());
-            assert_diagnostic("Atari 5200 cartridge playback is unavailable in this build.");
+            assert_diagnostic(&format!(
+                "TopEmu: {system} cartridge playback is unavailable in this build."
+            ));
         }
     }
 

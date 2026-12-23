@@ -39,7 +39,8 @@ pub const PAIR_TICKS: u64 = top_audio::ngp::PAIR_TICKS;
 
 #[cfg(test)]
 mod tests {
-    use crate::{Play, RunOutcome, System, ngp::Model};
+    use super::super::{Model, NgpExt};
+    use crate::{Play, RunOutcome, System};
     use alloc::vec;
     use core::num::NonZeroU64;
     use top_k2ge::LINE_TICKS;

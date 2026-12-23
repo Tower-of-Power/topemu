@@ -7,8 +7,8 @@ use alloc::vec::Vec;
 use core::convert::Infallible;
 
 use top_bus::{
-    Apply, Class, CycleKind, CycleStatus, InputKind, Observer, PcfxProbeContext, PcfxRetirement,
-    PcfxStorage, PcfxStorageWrite, ProbeEvent, Reservation, Size, SourceId,
+    Apply, Class, CycleKind, CycleStatus, Flow, InputKind, Observer, PcfxProbeContext,
+    PcfxRetirement, PcfxStorage, PcfxStorageWrite, ProbeEvent, Reservation, Size, SourceId,
 };
 use top_state::Slot;
 use top_time::Time;
@@ -20,8 +20,8 @@ use super::{
     machine::{CPU, KING, TABLE},
 };
 use crate::{
-    Composition, Exec, Execution, Inspect, Rewind, RuleMatch, RunOutcome, System,
-    exec::{DebugHistory, Pass, RunMark, flatten, site_order, take_ties},
+    Composition, Exec, Execution, Inspect, Rewind, RuleMatch, RunOutcome, StopSite, System,
+    exec::{DebugHistory, Hit, Pass, RunMark, flatten, site_order, take_ties},
 };
 
 /// Local observer master ID of the V810.
@@ -1088,5 +1088,36 @@ impl Rewind for PcfxTrace {
     fn rewind(&mut self, &(len, gap): &Self::Mark) {
         self.entries.truncate(len);
         self.gap = gap;
+    }
+}
+
+trait PcfxObserve {
+    /// Deliver an application, then stop after its edge if a PC-FX rule matches it.
+    fn pcfx_application(&mut self, resource: u16, event: &Apply);
+}
+
+impl<X: Exec> PcfxObserve for Execution<'_, X> {
+    fn pcfx_application(&mut self, resource: u16, event: &Apply) {
+        self.apply(resource, event);
+        if !self.matching() {
+            return;
+        }
+        let Some(Flow::Stop(reason)) =
+            self.observe(|obs| Observer::pcfx_application(obs, resource, event))
+        else {
+            return;
+        };
+        self.submit_hit(Hit {
+            site: StopSite::Application {
+                resource,
+                event: *event,
+            },
+            source: event.source,
+            at: event.at,
+            cut: self.time(event.at.edge + 1),
+            occurrence: 0,
+            reason,
+            pending: false,
+        });
     }
 }

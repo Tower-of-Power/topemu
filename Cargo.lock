@@ -3130,8 +3130,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-a5200"
+version = "0.1.0"
+dependencies = [
+ "top-pokey",
+ "top-state",
+]
+
+[[package]]
 name = "top-a7800"
 version = "0.1.0"
+dependencies = [
+ "sha1",
+ "sha2 0.10.9",
+ "top-a2600",
+ "top-bus",
+ "top-cart",
+ "top-maria",
+ "top-pokey",
+ "top-riot",
+ "top-state",
+ "top-tia",
+ "top-time",
+ "top-ym2151",
+]
 
 [[package]]
 name = "top-a8"
@@ -3139,7 +3161,6 @@ version = "0.1.0"
 dependencies = [
  "top-cart",
  "top-pia",
- "top-sio",
  "top-state",
  "top-time",
 ]
@@ -3173,7 +3194,7 @@ dependencies = [
 
 [[package]]
 name = "top-app"
-version = "0.0.35-dev"
+version = "0.0.36-dev"
 dependencies = [
  "crc32fast",
  "embed-resource",
@@ -3335,6 +3356,7 @@ dependencies = [
  "tempfile",
  "top-6502",
  "top-a2600",
+ "top-a5200",
  "top-a7800",
  "top-a8",
  "top-agb-ppu",
@@ -3348,9 +3370,12 @@ dependencies = [
  "top-cart",
  "top-cheats",
  "top-clio",
+ "top-disc",
  "top-dspp",
+ "top-gb",
  "top-gb-apu",
  "top-gb-ppu",
+ "top-gba",
  "top-gsu",
  "top-gtia",
  "top-hg51b",
@@ -3365,10 +3390,12 @@ dependencies = [
  "top-jrisc",
  "top-k2ge",
  "top-lspc",
+ "top-lynx",
  "top-m68000",
  "top-m92",
  "top-madam",
  "top-maria",
+ "top-mcd",
  "top-md",
  "top-mikey",
  "top-mmi-synth",
@@ -3379,6 +3406,7 @@ dependencies = [
  "top-ngp",
  "top-opn2",
  "top-opnb",
+ "top-pce",
  "top-pokey",
  "top-ppu",
  "top-psg",
@@ -3387,6 +3415,7 @@ dependencies = [
  "top-sh7604",
  "top-sm83",
  "top-sms",
+ "top-snes",
  "top-sound-rig",
  "top-spc700",
  "top-sppu",
@@ -3402,6 +3431,7 @@ dependencies = [
  "top-v810",
  "top-vdp",
  "top-w65c816",
+ "top-x32",
  "top-ym2151",
  "top-ym2413",
  "top-z80",
@@ -3412,6 +3442,13 @@ name = "top-cortexm"
 version = "0.1.0"
 dependencies = [
  "top-state",
+]
+
+[[package]]
+name = "top-disc"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -3431,6 +3468,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-gb"
+version = "0.1.0"
+dependencies = [
+ "sha1",
+ "sha2 0.10.9",
+ "top-gb-ppu",
+ "top-sm83",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-gb-apu"
 version = "0.1.0"
 dependencies = [
@@ -3442,6 +3491,21 @@ name = "top-gb-ppu"
 version = "0.1.0"
 dependencies = [
  "top-bus",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
+name = "top-gba"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "top-agb-ppu",
+ "top-arm",
+ "top-audio",
+ "top-bus",
+ "top-cart",
+ "top-gb-apu",
  "top-state",
  "top-time",
 ]
@@ -3592,7 +3656,7 @@ dependencies = [
 
 [[package]]
 name = "top-libretro"
-version = "0.0.35-dev"
+version = "0.0.36-dev"
 dependencies = [
  "sha1",
  "sha2 0.10.9",
@@ -3633,6 +3697,15 @@ version = "0.1.0"
 dependencies = [
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-lynx"
+version = "0.1.0"
+dependencies = [
+ "top-audio",
+ "top-bus",
+ "top-state",
 ]
 
 [[package]]
@@ -3686,6 +3759,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-mcd"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "top-bus",
+ "top-cart",
+ "top-state",
+]
+
+[[package]]
 name = "top-mcp"
 version = "0.1.0"
 dependencies = [
@@ -3701,8 +3784,15 @@ dependencies = [
 name = "top-md"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
+ "top-audio",
  "top-bus",
+ "top-cart",
+ "top-io",
+ "top-sms",
  "top-state",
+ "top-time",
+ "top-vdp",
 ]
 
 [[package]]
@@ -3751,12 +3841,14 @@ dependencies = [
 name = "top-neogeo"
 version = "0.1.0"
 dependencies = [
+ "top-audio",
  "top-bus",
  "top-cart",
  "top-lspc",
  "top-opnb",
  "top-state",
  "top-time",
+ "top-z80",
 ]
 
 [[package]]
@@ -3803,6 +3895,20 @@ dependencies = [
 name = "top-opnb"
 version = "0.1.0"
 dependencies = [
+ "top-state",
+ "top-time",
+]
+
+[[package]]
+name = "top-pce"
+version = "0.1.0"
+dependencies = [
+ "top-audio",
+ "top-bus",
+ "top-cart",
+ "top-huc6270",
+ "top-huc6280",
+ "top-hucpsg",
  "top-state",
  "top-time",
 ]
@@ -4002,14 +4108,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "top-sio"
-version = "0.1.0"
-dependencies = [
- "sha2 0.10.9",
- "top-state",
-]
-
-[[package]]
 name = "top-sm83"
 version = "0.1.0"
 dependencies = [
@@ -4030,6 +4128,26 @@ dependencies = [
  "top-time",
  "top-vdp",
  "top-z80",
+]
+
+[[package]]
+name = "top-snes"
+version = "0.1.0"
+dependencies = [
+ "sha1",
+ "sha2 0.10.9",
+ "top-arm",
+ "top-audio",
+ "top-bus",
+ "top-cart",
+ "top-cheats",
+ "top-gsu",
+ "top-hg51b",
+ "top-sppu",
+ "top-state",
+ "top-time",
+ "top-upd77c25",
+ "top-w65c816",
 ]
 
 [[package]]
@@ -4223,6 +4341,24 @@ name = "top-w65c816"
 version = "0.1.0"
 dependencies = [
  "top-state",
+]
+
+[[package]]
+name = "top-workbench"
+version = "0.1.0"
+dependencies = [
+ "top-host-api",
+ "top-time",
+]
+
+[[package]]
+name = "top-x32"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-m92",
+ "top-state",
+ "top-time",
 ]
 
 [[package]]

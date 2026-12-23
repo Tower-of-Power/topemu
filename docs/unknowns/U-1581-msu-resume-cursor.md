@@ -34,4 +34,4 @@ Capture the next emulated frame index and consume the entry on the next
 matching selection.
 
 Filed from the [content spec](../../crates/top-cart/src/snes/mod.rs) and
-[cartridge bus spec](../../crates/top-core/src/snes/cart.rs) in #859.
+[cartridge bus spec](../../crates/top-snes/src/cart.rs) in #859.

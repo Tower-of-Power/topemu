@@ -5,7 +5,7 @@
 //! $A14000 VDP lockout, reset retention, and the authoritative hand-off
 //! contract at cartridge entry. The clean-room open replacement firmware in
 //! `firmware/md-tmss/` (`boot.s`) implements the ROM sequence below; this
-//! module (`Board`, `BoardState`) implements the overlay, signature and
+//! module (`BoardState`) implements the overlay, signature and
 //! boot-select latches, the firmware image store and the locked-access rule,
 //! and `crates/top-md/src/decode.rs` decodes the addresses. The
 //! differential acceptance test is in `crates/top-core/tests/support/tmss.rs`.
@@ -1438,11 +1438,12 @@
 use alloc::{boxed::Box, sync::Arc};
 
 use top_bus::{Class, CycleKind, CycleReq, CycleStatus, Receiving, RecordPhase, Size, Transaction};
-use top_state::{MemBlock, MemClass, MemId, StateError, pod_struct, xxh64};
+use top_state::{MemBlock, MemClass, MemId, StateError, pod_struct};
 use top_time::Time;
 
 use crate::{Exec, Execution, Storage, exec::SubmitError};
 
+pub use top_md::board::{Board, Refresh};
 use top_md::decode::Target;
 
 use super::{
@@ -1454,143 +1455,6 @@ use super::{
 
 pub(super) const HOST_CAPACITY: u16 = 64;
 const HOST_SLOTS: usize = HOST_CAPACITY as usize;
-
-/// A periodic refresh profile, in MD ticks.
-///
-/// The collision rule is the **lockstep crossing profile** that
-/// `crates/top-core/src/md/board.rs` permits and tags `unknown`: a qualified beat pays
-/// `wait` when its half-open `[grant, nominal end)` contains a period
-/// boundary, and a boundary no beat contains is dropped. It is not the
-/// measured rule. The measurement (Kabuto) is that the next bus access
-/// after each period is slowed; whether an idle gap defers or drops the
-/// charge is U-0005. Timing-sensitive test ROMs must not be gated on this
-/// profile.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Refresh {
-    pub period: u32,
-    pub phase: u32,
-    /// Added 68000 clocks on a qualified beat.
-    pub wait: u8,
-}
-
-impl Default for Refresh {
-    fn default() -> Self {
-        Self {
-            period: 1,
-            phase: 0,
-            wait: 0,
-        }
-    }
-}
-
-pod_struct!(Refresh { 1 => period: u32, 2 => phase: u32, 3 => wait: u8 });
-
-impl Refresh {
-    pub(super) fn extra(self, start: u64, length: u64) -> u64 {
-        // SPEC-QUESTION: 1. Gap-expiring half-open crossing is a lockstep
-        // placeholder (crates/top-core/src/md/board.rs, U-0005), including phase zero.
-        let period = u64::from(self.period);
-        let phase = u64::from(self.phase);
-        let origin = start % period;
-        let offset = if origin <= phase {
-            phase - origin
-        } else {
-            period - (origin - phase)
-        };
-        if offset < length {
-            u64::from(self.wait) * MAIN_CLOCK.period.get()
-        } else {
-            0
-        }
-    }
-
-    fn valid(self, max_wait: u8) -> bool {
-        self.phase < self.period && self.wait <= max_wait
-    }
-}
-
-/// Straps and selectable baseline board policies from the MD bus spec.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(clippy::struct_excessive_bools)] // Independent straps and board policies.
-pub struct Board {
-    pub overseas: bool,
-    pub pal: bool,
-    pub version: u8,
-    pub tmss: bool,
-    pub boot_tmss: bool,
-    pub tas_work_ram_write: bool,
-    pub external_refresh: Option<Refresh>,
-    pub work_refresh: Option<Refresh>,
-    /// Compare alternate same-edge arbitration for the lockstep gate.
-    pub reverse_priority: bool,
-}
-
-pod_struct!(Board {
-    1 => overseas: bool, 2 => pal: bool, 3 => version: u8, 4 => tmss: bool,
-    5 => boot_tmss: bool, 6 => tas_work_ram_write: bool,
-    7 => external_refresh: Option<Refresh>, 8 => work_refresh: Option<Refresh>,
-    9 => reverse_priority: bool,
-});
-
-impl Board {
-    /// Baseline cartridge boot with early-board straps. Refresh phase and
-    /// collision rules are placeholders. Work RAM refresh is configurable.
-    pub const EARLY_NTSC: Self = Self {
-        overseas: true,
-        pal: false,
-        version: 0,
-        tmss: false,
-        boot_tmss: false,
-        tas_work_ram_write: false,
-        external_refresh: Some(Refresh {
-            period: 2688,
-            phase: 0,
-            wait: 2,
-        }),
-        work_refresh: None,
-        reverse_priority: false,
-    };
-
-    /// Configure cartridge boot and return the image for the selected board.
-    /// Hosts pass a verified file, or an empty slice to use our open firmware.
-    #[must_use]
-    pub fn select_tmss(&mut self, enabled: bool, supplied: Box<[u8]>) -> Box<[u8]> {
-        self.boot_tmss = enabled;
-        if enabled {
-            // Enabling firmware on the early-board preset selects the TMSS
-            // version strap. Honor the straps on explicitly supplied TMSS boards.
-            if !self.tmss && self.version == 0 {
-                self.version = 1;
-            }
-            self.tmss = true;
-            if supplied.is_empty() {
-                return super::OPEN_TMSS_ROM.as_slice().into();
-            }
-        }
-        supplied
-    }
-
-    pub(super) fn validate(self, tmss_rom: &[u8]) -> Result<(), StateError> {
-        if self.version > 15
-            || (self.boot_tmss && tmss_rom.is_empty())
-            || !(tmss_rom.is_empty() || (self.tmss && tmss_rom.len() == 2048))
-            || self.external_refresh.is_some_and(|r| !r.valid(2))
-            || self.work_refresh.is_some_and(|r| !r.valid(3))
-        {
-            return Err(StateError::InvalidScalar);
-        }
-        Ok(())
-    }
-
-    pub(super) fn fingerprint(self, firmware: &[u8]) -> u64 {
-        let digest = top_state::scalar_hash([0; 4], *b"BRD ", &self);
-        xxh64(digest, firmware)
-    }
-
-    const fn version(self) -> u8 {
-        0x20 | ((self.overseas as u8) << 7) | ((self.pal as u8) << 6) | self.version
-    }
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct PinChange {
@@ -2358,7 +2222,7 @@ impl<const N: usize> BoardState<N> {
                     Storage::Residue,
                     req.master,
                     at,
-                    crate::AuditDeclaration::Witness(bus),
+                    crate::AuditDeclaration::Witness(bus as u8),
                 );
             }
             self.state.residue
@@ -2386,7 +2250,7 @@ impl<const N: usize> BoardState<N> {
         );
         if audit_foreign.is_some() {
             let storage = match route.target {
-                Target::Cartridge | Target::Svp if !exec.serial_cart_stream() => {
+                Target::Cartridge | Target::Svp if !exec.serial_stream() => {
                     Some((Storage::Cartridge, master_mask::<N>()))
                 }
                 Target::TmssRom => Some((Storage::TmssRom, master_mask::<N>())),

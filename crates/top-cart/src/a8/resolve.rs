@@ -104,7 +104,7 @@ impl fmt::Display for ResolveError {
         match self {
             Self::TruncatedHeader => out.write_str("truncated CART header"),
             Self::UnsupportedScheme { type_id, .. } => {
-                write!(out, "unsupported Atari 8-bit cartridge type {type_id}")
+                write!(out, "unsupported Atari XEGS cartridge type {type_id}")
             }
             Self::InvalidOverride {
                 type_id,
@@ -119,7 +119,7 @@ impl fmt::Display for ResolveError {
             Self::InvalidPayloadSize { payload_len, .. } => {
                 write!(
                     out,
-                    "no Atari 8-bit cartridge type holds {payload_len} bytes"
+                    "no Atari XEGS cartridge type holds {payload_len} bytes"
                 )
             }
             Self::AmbiguousScheme {
@@ -139,7 +139,7 @@ impl fmt::Display for ResolveError {
                         out.write_str(", ")?;
                     }
                     out.write_str(match candidate {
-                        CandidateFamily::Atari8Bit => "Atari 8-bit",
+                        CandidateFamily::Atari8Bit => "Atari XEGS",
                         CandidateFamily::Other(family) => family.label(),
                     })?;
                 }
@@ -182,7 +182,7 @@ fn header_evidence(header: Option<cart_envelope::Header>, payload: &[u8]) -> Hea
     HeaderEvidence::Rejected { type_id, reason }
 }
 
-/// Resolve a member whose family has already been selected as Atari 8-bit.
+/// Resolve a member whose family has already been selected as Atari XEGS.
 /// Supply catalogue facts with a unique scheme per payload digest and size.
 ///
 /// # Errors

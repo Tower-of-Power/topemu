@@ -2,243 +2,8 @@
 //! Exclusive stage boundaries and deterministic work units. A Play run
 //! instantiates the empty hooks. The host owns all clocks and counters.
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u8)]
-pub enum Stage {
-    M68000,
-    Z80,
-    Video,
-    Vdp,
-    Fm,
-    Psg,
-    Mix,
-    Svp,
-    Scheduler,
-    Presentation,
-    Ui,
-    Panel,
-    Idle,
-    XPrefix,
-    XScan,
-    MdContext,
-    MdTail,
-    MdMaterialize,
-    XDriver,
-    XPair,
-    XChip,
-    LspcRender,
-    LspcTiming,
-    Ym2610,
-    CdDrive,
-    NgcdDma,
-    NgcdMix,
-    Recovery,
-    NgcdOutput,
-    BusDecode,
-    Sub68000,
-    CdStamp,
-    XDevices,
-    ShMaster,
-    ShSlave,
-    Tlcs900,
-    NgpMcu,
-    K2geRender,
-    T6w28,
-    NgpMix,
-    SnesCpu,
-    SnesPpu,
-    SnesSmp,
-    SnesDsp,
-    NesVideo,
-    PceBoard,
-    PceCpu,
-    PceVideo,
-    PceSound,
-    PceInput,
-    PceExpansion,
-    PcfxCpu,
-    PcfxVideo,
-    PcfxKing,
-    PcfxAudio,
-    Sally,
-    MariaDma,
-    A7800Raster,
-    A7800Audio,
-    A7800Io,
-}
-
-impl Stage {
-    pub const ALL: [Self; 60] = [
-        Self::M68000,
-        Self::Z80,
-        Self::Video,
-        Self::Vdp,
-        Self::Fm,
-        Self::Psg,
-        Self::Mix,
-        Self::Svp,
-        Self::Scheduler,
-        Self::Presentation,
-        Self::Ui,
-        Self::Panel,
-        Self::Idle,
-        Self::XPrefix,
-        Self::XScan,
-        Self::MdContext,
-        Self::MdTail,
-        Self::MdMaterialize,
-        Self::XDriver,
-        Self::XPair,
-        Self::XChip,
-        Self::LspcRender,
-        Self::LspcTiming,
-        Self::Ym2610,
-        Self::CdDrive,
-        Self::NgcdDma,
-        Self::NgcdMix,
-        Self::Recovery,
-        Self::NgcdOutput,
-        Self::BusDecode,
-        Self::Sub68000,
-        Self::CdStamp,
-        Self::XDevices,
-        Self::ShMaster,
-        Self::ShSlave,
-        Self::Tlcs900,
-        Self::NgpMcu,
-        Self::K2geRender,
-        Self::T6w28,
-        Self::NgpMix,
-        Self::SnesCpu,
-        Self::SnesPpu,
-        Self::SnesSmp,
-        Self::SnesDsp,
-        Self::NesVideo,
-        Self::PceBoard,
-        Self::PceCpu,
-        Self::PceVideo,
-        Self::PceSound,
-        Self::PceInput,
-        Self::PceExpansion,
-        Self::PcfxCpu,
-        Self::PcfxVideo,
-        Self::PcfxKing,
-        Self::PcfxAudio,
-        Self::Sally,
-        Self::MariaDma,
-        Self::A7800Raster,
-        Self::A7800Audio,
-        Self::A7800Io,
-    ];
-
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::M68000 => "68000",
-            Self::Z80 => "Z80",
-            Self::Video => "VDP rendering",
-            Self::Vdp => "VDP timing / registers",
-            Self::Fm => "YM2612",
-            Self::Psg => "PSG",
-            Self::Mix => "Mixer / FIR",
-            Self::Svp => "SVP",
-            Self::Scheduler => "Scheduler / bus",
-            Self::Presentation => "Presentation",
-            Self::Ui => "Frontend",
-            Self::Panel => "Performance panel",
-            Self::Idle => "Idle / pacing",
-            Self::XPrefix => "X adapter prefix (sampled)",
-            Self::XScan => "X pair scan (sampled)",
-            Self::MdContext => "MD constructor (sampled)",
-            Self::MdTail => "MD window tail (sampled)",
-            Self::MdMaterialize => "MD materialization",
-            Self::XDriver => "X driver coordination",
-            Self::XPair => "X pair coordination",
-            Self::XChip => "SH phase kernels",
-            Self::LspcRender => "LSPC rendering",
-            Self::LspcTiming => "LSPC timing / registers",
-            Self::Ym2610 => "YM2610",
-            Self::CdDrive => "CD drive / decoder",
-            Self::NgcdDma => "DMA / upload",
-            Self::NgcdMix => "Board mix to 48 kHz",
-            Self::Recovery => "Recovery checkpoint",
-            Self::NgcdOutput => "Field digests / RGB output",
-            Self::BusDecode => "Bus decode",
-            Self::Sub68000 => "Sub 68000",
-            Self::CdStamp => "Stamp graphics",
-            Self::XDevices => "32X devices",
-            Self::ShMaster => "SH master",
-            Self::ShSlave => "SH slave",
-            Self::Tlcs900 => "TLCS-900/H",
-            Self::NgpMcu => "MCU peripherals (timers, DMA)",
-            Self::K2geRender => "K2GE rendering",
-            Self::T6w28 => "T6W28 / DACs",
-            Self::NgpMix => "Pocket mixer",
-            Self::SnesCpu => "S-CPU (65C816)",
-            Self::SnesPpu => "S-PPU",
-            Self::SnesSmp => "S-SMP (SPC700)",
-            Self::SnesDsp => "S-DSP",
-            Self::NesVideo => "NES video (palette, crop, NTSC)",
-            Self::PceBoard => "PC Engine board",
-            Self::PceCpu => "HuC6280",
-            Self::PceVideo => "PC Engine video",
-            Self::PceSound => "PC Engine sound",
-            Self::PceInput => "PC Engine input",
-            Self::PceExpansion => "PC Engine expansion",
-            Self::PcfxCpu => "V810",
-            Self::PcfxVideo => "PC-FX video timing",
-            Self::PcfxKing => "KING / drive",
-            Self::PcfxAudio => "PC-FX audio",
-            Self::Sally => "Sally",
-            Self::MariaDma => "MARIA DMA",
-            Self::A7800Raster => "Atari 7800 raster",
-            Self::A7800Audio => "Atari 7800 audio",
-            Self::A7800Io => "Atari 7800 board I/O",
-        }
-    }
-
-    #[must_use]
-    pub const fn unit(self) -> &'static str {
-        match self {
-            Self::M68000
-            | Self::Z80
-            | Self::Sub68000
-            | Self::ShMaster
-            | Self::ShSlave
-            | Self::Tlcs900
-            | Self::SnesCpu
-            | Self::SnesSmp
-            | Self::PcfxCpu
-            | Self::Sally => "instructions",
-            Self::Video | Self::SnesPpu | Self::PceVideo | Self::A7800Raster => "dots",
-            Self::MariaDma => "DMA reads",
-            Self::Vdp | Self::PcfxVideo | Self::PcfxKing => "device edges",
-            Self::Fm => "operator slots",
-            Self::Psg => "master ticks",
-            Self::PceCpu => "master clocks",
-            Self::PceBoard | Self::PceExpansion => "service edges",
-            Self::Mix
-            | Self::NgcdMix
-            | Self::NgpMix
-            | Self::PceSound
-            | Self::PcfxAudio
-            | Self::A7800Audio => "PCM frames",
-            Self::LspcRender | Self::K2geRender | Self::NesVideo => "scanlines",
-            Self::T6w28 => "PSG visits",
-            Self::NgpMcu | Self::A7800Io => "device updates",
-            Self::Svp => "DSP edges",
-            Self::SnesDsp => "DSP slots",
-            Self::CdDrive => "Sub CDC host reads",
-            Self::XDevices => "DREQ DMA read bytes",
-            Self::Scheduler => "bus requests",
-            Self::PceInput => "input effects",
-            _ => "",
-        }
-    }
-}
-
-// SampleState keeps a bit for each stage.
-const _: () = assert!(Stage::ALL.len() <= u64::BITS as usize);
+mod stage;
+pub use stage::Stage;
 
 pub trait Hooks: Copy {
     type Guard;
@@ -521,12 +286,12 @@ pub(crate) fn calendar_sample<H: Hooks>(hooks: H, stage: Stage, at: u64) -> Opti
     ((mixed ^ (mixed >> 32)).trailing_zeros() >= 7).then(|| hooks.scope(stage))
 }
 
-pub(crate) enum PceInspectProfile {
+pub(crate) enum InspectProfile {
     Full(Callbacks),
     Sampled(alloc::boxed::Box<SampleState>),
 }
 
-impl PceInspectProfile {
+impl InspectProfile {
     pub(crate) fn new(callbacks: Callbacks) -> Self {
         match callbacks.sampling {
             Some(sampling) => Self::Sampled(alloc::boxed::Box::new(SampleState::new(sampling))),
@@ -542,23 +307,23 @@ impl PceInspectProfile {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct PceInspectHooks<'a>(pub(crate) Option<&'a PceInspectProfile>);
+pub(crate) struct InspectHooks<'a>(pub(crate) Option<&'a InspectProfile>);
 
-impl<'a> Hooks for PceInspectHooks<'a> {
+impl<'a> Hooks for InspectHooks<'a> {
     type Guard = (Option<Scope>, Option<SampleScope<'a>>);
 
     fn scope(self, stage: Stage) -> Self::Guard {
         match self.0 {
-            Some(PceInspectProfile::Full(hooks)) => (Some(hooks.scope(stage)), None),
-            Some(PceInspectProfile::Sampled(sampler)) => (None, Some(sampler.hooks().scope(stage))),
+            Some(InspectProfile::Full(hooks)) => (Some(hooks.scope(stage)), None),
+            Some(InspectProfile::Sampled(sampler)) => (None, Some(sampler.hooks().scope(stage))),
             None => (None, None),
         }
     }
 
     fn work(self, stage: Stage, count: u64) {
         match self.0 {
-            Some(PceInspectProfile::Full(hooks)) => hooks.work(stage, count),
-            Some(PceInspectProfile::Sampled(sampler)) => sampler.hooks().work(stage, count),
+            Some(InspectProfile::Full(hooks)) => hooks.work(stage, count),
+            Some(InspectProfile::Sampled(sampler)) => sampler.hooks().work(stage, count),
             None => {}
         }
     }

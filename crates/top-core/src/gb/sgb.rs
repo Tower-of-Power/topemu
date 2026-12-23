@@ -478,8 +478,8 @@
 //!     ```
 //!
 //! 11. **SGB (`gb-sgb`) and SGB2 (`gb-sgb2`) boot ROM handover state.**
-//!     Cross-referencing `crates/top-core/src/gb/boot.rs` \[8],
-//!     `crates/top-core/src/gb/board.rs` \[9], and `firmware/gb-boot/README.md`
+//!     Cross-referencing `crates/top-gb/src/boot.rs` \[8],
+//!     `crates/top-gb/src/board.rs` \[9], and `firmware/gb-boot/README.md`
 //!     \[8] (without duplicating U-2047):
 //!     - **Official 256-byte boot ROM SHA-1s (consensus \[5]\[8]):**
 //!       - `gb-sgb`:  `aa2f50a77dfb4823da96ba99309085a3c6278515`
@@ -593,10 +593,10 @@
 //!    and gb-archive, [sgb-speedtest](https://github.com/gb-archive/sgb-speedtest),
 //!    hardware tests for rising-`P15` multiplayer increment and 2 M-cycle
 //!    packet pulse width.
-//! 8. `TopEmu`, `crates/top-core/src/gb/boot.rs:51-57` and
+//! 8. `TopEmu`, `crates/top-gb/src/boot.rs:51-57` and
 //!    `firmware/gb-boot/README.md:18-30,68-73,107-166` (R-BOOT #766, U-2047).
-//! 9. `TopEmu`, `crates/top-core/src/gb/board.rs:235-236,274-335,371-383` (R-SYS
-//!    #761) and `crates/top-core/src/gb/joypad.rs:25-60`.
+//! 9. `TopEmu`, `crates/top-gb/src/board.rs:235-236,274-335,371-383` (R-SYS
+//!    #761) and `crates/top-gb/src/joypad.rs:25-60`.
 //! 10. `TopEmu`, [ADR-0025 — Game Boy family §1, §6, §9](https://github.com/Tower-of-Power/topemu/blob/main/docs/adr/0025-game-boy-family.md)
 //!     (issue #771; `#780`, `#820`, `#951`, `#953`).
 //! 11. `TopEmu`, `crates/top-gb-apu/src/lib.rs:34-40,518-530` (R-APU #759).
@@ -610,10 +610,10 @@ use top_state::{MachineIdentity, MemBlock, MemId, Pod, StateError, Stateful, Syn
 use top_time::{DomainId, GbTimebase, Time};
 
 use super::{
-    BootError, BootRom, BootSource, CART_RAM_ID, CartError, DurableImport, Gb, GbCart, GbOutput,
+    BootError, BootRom, BootSource, CART_RAM_ID, CartError, DurableImport, GbCart, GbOutput,
     GbParameters, GbPowerOnError, GbProfile, GbScalars, Machine, TABLE,
 };
-use crate::{Execution, Play, System};
+use crate::{Execution, Play};
 
 /// Oscillator connected to the ICD2 prescaler.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1690,26 +1690,5 @@ impl SgbCoreDevice {
             pins: self.pins,
             joyp_pending: self.joyp_pending,
         }
-    }
-}
-
-impl System<Gb> {
-    /// Synthetic SGB-profile reference on the standalone clock and A/V path.
-    /// The provided boot stub must be project-authored test code.
-    ///
-    /// # Errors
-    /// Rejects an invalid test stub or cartridge.
-    pub fn gb_sgb_test_reference(
-        clock: SgbClock,
-        seed: u64,
-        stub: Box<[u8]>,
-        rom: Box<[u8]>,
-        instance: NonZeroU64,
-    ) -> Result<Self, GbPowerOnError> {
-        let profile = clock.profile();
-        let boot =
-            BootRom::resolve(profile, BootSource::TestStub(stub)).map_err(GbPowerOnError::Boot)?;
-        let cart = GbCart::new(rom, None, CART_RAM_ID).map_err(GbPowerOnError::Cart)?;
-        Self::gb_mount(profile, seed, boot, cart, instance)
     }
 }

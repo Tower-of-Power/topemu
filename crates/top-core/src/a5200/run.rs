@@ -18,7 +18,7 @@ use top_time::Time;
 
 use super::board::{Select, select};
 use super::controller::since_input_clock;
-use super::debug::{ProbePhase, owner};
+use super::debug::{A5200Observe, ProbePhase, owner};
 use super::output::A5200ArmedOutput;
 use super::state::{Scalars, SlotPhase};
 use super::{A5200, COLOUR_TICKS, DOMAIN, LINE_TICKS, Machine, SLOT_TICKS};
@@ -39,6 +39,7 @@ pub(super) static TABLE: ResourceTable =
 
 impl Composition for A5200 {
     type Machine = Machine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
 
     fn table(_: TableKind) -> &'static ResourceTable {
         &TABLE
@@ -389,6 +390,9 @@ impl Board for Machine {
         beam: Beam,
         (interrupt, instruction, returning, nmi_selected): Self::Completion,
     ) {
+        if !X::OBSERVED {
+            return;
+        }
         if !nmi_selected && self.cpu.debug_nmi_selected() {
             self.observe(run, at, beam, Detail::NmiAccepted);
         }
@@ -461,6 +465,9 @@ impl Board for Machine {
         beam: Beam,
         request: Proposal,
     ) {
+        if !X::OBSERVED {
+            return;
+        }
         self.debug_probe(
             run,
             ProbeEvent::Insn {
@@ -481,6 +488,9 @@ impl Board for Machine {
         beam: Beam,
         request: Proposal,
     ) {
+        if !X::OBSERVED {
+            return;
+        }
         self.debug_probe(
             run,
             ProbeEvent::Before {

@@ -599,6 +599,7 @@ mod tests {
         NesConfig, Vrc6Board, Vrc6Config, Vrc6Variant, Vrc7Board, Vrc7Config, Vrc7Variant,
         Vrc24Board, Vrc24Config, Vrc24Variant,
     };
+    use super::super::{prelude::*, tests::tamper};
     use super::*;
     use crate::System;
     use core::num::NonZeroU64;
@@ -657,22 +658,23 @@ mod tests {
             NonZeroU64::MIN,
         )
         .unwrap();
-        let m = &mut system.machine.sys;
-        m.cart.write_cpu(0x8000, 0x80, 0);
-        m.cart.write_cpu(0x8001, 0x02, 1); // R0 -> banks 2, 3 at $1000..$17FF
-        m.cart.write_cpu(0x8000, 0x81, 2);
-        m.cart.write_cpu(0x8001, 0x06, 3); // R1 -> banks 6, 7 at $1800..$1FFF
-        m.cart.write_cpu(0x8000, 0x82, 4);
-        m.cart.write_cpu(0x8001, 0x0a, 5); // R2 -> bank 10 at $0000..$03FF
-        m.cart.write_cpu(0xc000, 0x01, 6);
-        m.cart.write_cpu(0xc001, 0x00, 7);
-        m.cart.write_cpu(0xe001, 0x00, 8);
-        m.cart.observe_ppu_addr(0x0000, 9);
-        m.cart.tick_m2(10);
-        m.cart.tick_m2(11);
-        m.cart.tick_m2(12);
-        m.ppu.state.flags |= FLAG_VBLANK | FLAG_W;
-        m.ppu.state.read_buffer = 0x5c;
+        tamper(&mut system, |m| {
+            m.cart.write_cpu(0x8000, 0x80, 0);
+            m.cart.write_cpu(0x8001, 0x02, 1); // R0 -> banks 2, 3 at $1000..$17FF
+            m.cart.write_cpu(0x8000, 0x81, 2);
+            m.cart.write_cpu(0x8001, 0x06, 3); // R1 -> banks 6, 7 at $1800..$1FFF
+            m.cart.write_cpu(0x8000, 0x82, 4);
+            m.cart.write_cpu(0x8001, 0x0a, 5); // R2 -> bank 10 at $0000..$03FF
+            m.cart.write_cpu(0xc000, 0x01, 6);
+            m.cart.write_cpu(0xc001, 0x00, 7);
+            m.cart.write_cpu(0xe001, 0x00, 8);
+            m.cart.observe_ppu_addr(0x0000, 9);
+            m.cart.tick_m2(10);
+            m.cart.tick_m2(11);
+            m.cart.tick_m2(12);
+            m.ppu.state.flags |= FLAG_VBLANK | FLAG_W;
+            m.ppu.state.read_buffer = 0x5c;
+        });
         system
     }
 
@@ -681,8 +683,8 @@ mod tests {
         let mut system = mmc3_test_system();
         let (mut scratch, mut cache) = system.hash_tools();
         let before_hash = system.state_hash(&mut scratch, &mut cache).unwrap();
-        let before_mmc3 = system.machine.sys.cart.save_state().mmc3;
-        let before_ppu = system.machine.sys.ppu.state;
+        let before_mmc3 = system.machine().cart.save_state().mmc3;
+        let before_ppu = system.machine().ppu.state;
 
         let view = system.nes_debug_view();
         let snap = view.ppu_snapshot();
@@ -719,8 +721,8 @@ mod tests {
 
         let after_hash = system.state_hash(&mut scratch, &mut cache).unwrap();
         assert_eq!(before_hash, after_hash);
-        assert_eq!(system.machine.sys.cart.save_state().mmc3, before_mmc3);
-        assert_eq!(system.machine.sys.ppu.state, before_ppu);
+        assert_eq!(system.machine().cart.save_state().mmc3, before_mmc3);
+        assert_eq!(system.machine().ppu.state, before_ppu);
     }
 
     #[test]
@@ -730,7 +732,7 @@ mod tests {
         let mut system =
             System::<Nes>::nes_power_on_ines(NesConfig::ntsc(), &cnrom, NonZeroU64::MIN).unwrap();
         // Write at $8003 where PRG-ROM is $FF so bus-conflict AND preserves $01.
-        system.machine.sys.cart.write_cpu(0x8003, 0x01, 0);
+        tamper(&mut system, |m| m.cart.write_cpu(0x8003, 0x01, 0));
         let snap = system.nes_debug_view().ppu_snapshot();
         assert_eq!(snap.mirroring, Mirroring::Vertical);
         assert_eq!(snap.physical_nametable_pages(), [0, 1, 0, 1]);
@@ -742,13 +744,13 @@ mod tests {
         let fme7 = ines_rom(69, 4, 2, 0x00);
         let mut system =
             System::<Nes>::nes_power_on_ines(NesConfig::ntsc(), &fme7, NonZeroU64::MIN).unwrap();
-        {
-            let cart = &mut system.machine.sys.cart;
+        tamper(&mut system, |m| {
+            let cart = &mut m.cart;
             cart.write_cpu(0x8000, 0x00, 0);
             cart.write_cpu(0xa000, 0x0d, 1);
             cart.write_cpu(0x8000, 0x0c, 2);
             cart.write_cpu(0xa000, 0x03, 3); // OneScreenHigh
-        }
+        });
         let snap = system.nes_debug_view().ppu_snapshot();
         assert_eq!(snap.mirroring, Mirroring::OneScreenHigh);
         assert_eq!(snap.physical_nametable_pages(), [1, 1, 1, 1]);
@@ -789,11 +791,13 @@ mod tests {
             NonZeroU64::MIN,
         )
         .unwrap();
-        let cart = &mut system.machine.sys.cart;
-        cart.write_cpu(0xb000, 1, 0); // lower FD -> 4 KiB bank 1 (1 KiB 4..8)
-        cart.write_cpu(0xc000, 3, 1); // lower FE -> 4 KiB bank 3 (1 KiB 12..16)
-        cart.write_cpu(0xd000, 5, 2); // upper FD -> 4 KiB bank 5 (1 KiB 20..24)
-        cart.write_cpu(0xe000, 7, 3); // upper FE -> 4 KiB bank 7 (1 KiB 28..32)
+        tamper(&mut system, |m| {
+            let cart = &mut m.cart;
+            cart.write_cpu(0xb000, 1, 0); // lower FD -> 4 KiB bank 1 (1 KiB 4..8)
+            cart.write_cpu(0xc000, 3, 1); // lower FE -> 4 KiB bank 3 (1 KiB 12..16)
+            cart.write_cpu(0xd000, 5, 2); // upper FD -> 4 KiB bank 5 (1 KiB 20..24)
+            cart.write_cpu(0xe000, 7, 3); // upper FE -> 4 KiB bank 7 (1 KiB 28..32)
+        });
         system
     }
 
@@ -802,7 +806,7 @@ mod tests {
         let mut system = mmc2_test_system();
         let (mut scratch, mut cache) = system.hash_tools();
         let before_hash = system.state_hash(&mut scratch, &mut cache).unwrap();
-        let before_mmc24 = system.machine.sys.cart.save_state().mmc24;
+        let before_mmc24 = system.machine().cart.save_state().mmc24;
         assert_eq!(before_mmc24.latch_fe, [true, true]);
 
         // Full snapshot reads $0FD8/$0FE8/$1FD8..$1FEF via peek_ppu only.
@@ -825,16 +829,16 @@ mod tests {
             view.peek_chr_bank(NesChrBankSelect::PhysicalBank4k(0))
                 .is_none()
         );
-        assert_eq!(system.machine.sys.cart.save_state().mmc24, before_mmc24);
+        assert_eq!(system.machine().cart.save_state().mmc24, before_mmc24);
         assert_eq!(
             system.state_hash(&mut scratch, &mut cache).unwrap(),
             before_hash
         );
 
         // A live PPU read at $0FD8 flips only the lower latch to FD; peeking $0FE8 keeps it FD.
-        let _ = system.machine.sys.cart.read_ppu(0x0fd8, &[0; 2048], 4);
+        let _ = tamper(&mut system, |m| m.cart.read_ppu(0x0fd8, &[0; 2048], 4));
         let after_flip_hash = system.state_hash(&mut scratch, &mut cache).unwrap();
-        let after_flip_state = system.machine.sys.cart.save_state().mmc24;
+        let after_flip_state = system.machine().cart.save_state().mmc24;
         assert_eq!(after_flip_state.latch_fe, [false, true]);
         let flipped = system.nes_debug_view().ppu_snapshot();
         assert_eq!(
@@ -842,7 +846,7 @@ mod tests {
             [4, 5, 6, 7, 28, 29, 30, 31]
         );
         assert_eq!(flipped.pattern_tables[0], 0x14);
-        assert_eq!(system.machine.sys.cart.save_state().mmc24, after_flip_state);
+        assert_eq!(system.machine().cart.save_state().mmc24, after_flip_state);
         assert_eq!(
             system.state_hash(&mut scratch, &mut cache).unwrap(),
             after_flip_hash
@@ -888,13 +892,13 @@ mod tests {
     fn vrc24_chr_bank_map_applies_vrc2a_shift_and_preserves_state_hash() {
         // VRC2a (mapper 22): pin masks [A0=0x02, A1=0x01], CHR selectors shift right by 1.
         let mut vrc2a = vrc24_test_system(Vrc24Variant::Vrc2a);
-        {
-            let cart = &mut vrc2a.machine.sys.cart;
+        tamper(&mut vrc2a, |m| {
+            let cart = &mut m.cart;
             cart.write_cpu(0xb000, 0x06, 0); // bank 0 low = 6 -> 6 >> 1 = 3
             cart.write_cpu(0xb002, 0x00, 1); // bank 0 high = 0
             cart.write_cpu(0xb001, 0x0b, 2); // bank 1 low = 11 -> 11 >> 1 = 5
             cart.write_cpu(0xb003, 0x00, 3); // bank 1 high = 0
-        }
+        });
         let (mut scratch, mut cache) = vrc2a.hash_tools();
         let before_hash = vrc2a.state_hash(&mut scratch, &mut cache).unwrap();
         let view = vrc2a.nes_debug_view();
@@ -916,11 +920,11 @@ mod tests {
 
         // VRC4a (mapper 21.1): pin masks [A0=0x02, A1=0x04], unshifted CHR selectors.
         let mut vrc4a = vrc24_test_system(Vrc24Variant::Vrc4a);
-        {
-            let cart = &mut vrc4a.machine.sys.cart;
+        tamper(&mut vrc4a, |m| {
+            let cart = &mut m.cart;
             cart.write_cpu(0xb000, 0x05, 0); // bank 0 low = 5 (no shift)
             cart.write_cpu(0xb002, 0x00, 1); // bank 0 high = 0
-        }
+        });
         let snap4 = vrc4a.nes_debug_view().ppu_snapshot();
         assert_eq!(snap4.chr_map.mapped_1k_banks[0], 5);
         assert_eq!(snap4.pattern_tables[0], 0x25);
@@ -961,8 +965,8 @@ mod tests {
             NonZeroU64::MIN,
         )
         .unwrap();
-        assert!(system.machine.sys.ppu.ciram.set(0x0000, 0xaa));
-        assert!(system.machine.sys.ppu.ciram.set(0x0400, 0xbb));
+        assert!(tamper(&mut system, |m| m.ppu.ciram.set(0x0000, 0xaa)));
+        assert!(tamper(&mut system, |m| m.ppu.ciram.set(0x0400, 0xbb)));
         system
     }
 
@@ -982,18 +986,16 @@ mod tests {
             (6, 0xff),
             (7, 0x0c),
         ] {
-            system
-                .machine
-                .sys
-                .cart
-                .write_cpu(0x8000 + slot * 0x0800, bank, 0);
+            tamper(&mut system, |m| {
+                m.cart.write_cpu(0x8000 + slot * 0x0800, bank, 0)
+            });
         }
         // $E800.6/.7 clear: $E0-$FF in both pattern halves map CIRAM pages 0/1.
-        system.machine.sys.cart.write_cpu(0xe800, 0x00, 1);
+        tamper(&mut system, |m| m.cart.write_cpu(0xe800, 0x00, 1));
 
         let (mut scratch, mut cache) = system.hash_tools();
         let before_hash = system.state_hash(&mut scratch, &mut cache).unwrap();
-        let before_n163 = system.machine.sys.cart.save_state().n163;
+        let before_n163 = system.machine().cart.save_state().n163;
 
         let view = system.nes_debug_view();
         let snap = view.ppu_snapshot();
@@ -1023,14 +1025,14 @@ mod tests {
                 .unwrap()[0],
             0xaa
         );
-        assert_eq!(system.machine.sys.cart.save_state().n163, before_n163);
+        assert_eq!(system.machine().cart.save_state().n163, before_n163);
         assert_eq!(
             system.state_hash(&mut scratch, &mut cache).unwrap(),
             before_hash
         );
 
         // $E800.6 disables CIRAM for low half only: slots 1/2 map CHR banks 0/1 (0xE0/0xE1 mod 16).
-        system.machine.sys.cart.write_cpu(0xe800, 0x40, 2);
+        tamper(&mut system, |m| m.cart.write_cpu(0xe800, 0x40, 2));
         let low_chr = system.nes_debug_view().ppu_snapshot();
         assert_eq!(
             low_chr.chr_map.mapped_1k_banks,
@@ -1048,7 +1050,7 @@ mod tests {
         );
 
         // $E800.7 disables CIRAM for high half only: slots 5/6 map CHR banks 14/15 (0xFE/0xFF mod 16).
-        system.machine.sys.cart.write_cpu(0xe800, 0x80, 3);
+        tamper(&mut system, |m| m.cart.write_cpu(0xe800, 0x80, 3));
         let high_chr = system.nes_debug_view().ppu_snapshot();
         assert_eq!(
             high_chr.chr_map.mapped_1k_banks,
@@ -1105,7 +1107,7 @@ mod tests {
             } else {
                 0xe000 | u16::try_from(idx - 4).unwrap()
             };
-            system.machine.sys.cart.write_cpu(reg, bank, 0);
+            tamper(&mut system, |m| m.cart.write_cpu(reg, bank, 0));
         }
 
         let cases = [
@@ -1120,9 +1122,9 @@ mod tests {
         ];
         let (mut scratch, mut cache) = system.hash_tools();
         for (mode, expected) in cases {
-            system.machine.sys.cart.write_cpu(0xb003, mode, 1);
+            tamper(&mut system, |m| m.cart.write_cpu(0xb003, mode, 1));
             let before_hash = system.state_hash(&mut scratch, &mut cache).unwrap();
-            let before_vrc6 = system.machine.sys.cart.save_state().vrc6;
+            let before_vrc6 = system.machine().cart.save_state().vrc6;
 
             let view = system.nes_debug_view();
             let snap = view.ppu_snapshot();
@@ -1138,7 +1140,7 @@ mod tests {
                     .unwrap()[0],
                 u8::try_from(0x60 + usize::from(expected[0])).unwrap()
             );
-            assert_eq!(system.machine.sys.cart.save_state().vrc6, before_vrc6);
+            assert_eq!(system.machine().cart.save_state().vrc6, before_vrc6);
             assert_eq!(
                 system.state_hash(&mut scratch, &mut cache).unwrap(),
                 before_hash
@@ -1185,17 +1187,17 @@ mod tests {
     #[test]
     fn vrc7_chr_bank_map_tracks_banks_and_preserves_state_hash() {
         let mut system = vrc7_test_system(Vrc7Variant::Vrc7a);
-        {
-            let cart = &mut system.machine.sys.cart;
+        tamper(&mut system, |m| {
+            let cart = &mut m.cart;
             cart.write_cpu(0xa000, 0x03, 0); // slot 0 -> bank 3
             cart.write_cpu(0xa010, 0x07, 1); // slot 1 -> bank 7
             cart.write_cpu(0xb000, 0x12, 2); // slot 2 -> bank 18 % 16 = 2
             cart.write_cpu(0xd010, 0x0f, 3); // slot 7 -> bank 15
             cart.write_cpu(0xe000, 0x01, 4); // Horizontal mirroring
-        }
+        });
         let (mut scratch, mut cache) = system.hash_tools();
         let before_hash = system.state_hash(&mut scratch, &mut cache).unwrap();
-        let before_vrc7 = system.machine.sys.cart.save_state().vrc7;
+        let before_vrc7 = system.machine().cart.save_state().vrc7;
 
         let view = system.nes_debug_view();
         let snap = view.ppu_snapshot();
@@ -1217,7 +1219,7 @@ mod tests {
             view.peek_chr_bank(NesChrBankSelect::PhysicalBank1k(14))
                 .is_none()
         );
-        assert_eq!(system.machine.sys.cart.save_state().vrc7, before_vrc7);
+        assert_eq!(system.machine().cart.save_state().vrc7, before_vrc7);
         assert_eq!(
             system.state_hash(&mut scratch, &mut cache).unwrap(),
             before_hash
@@ -1260,18 +1262,18 @@ mod tests {
             NonZeroU64::MIN,
         )
         .unwrap();
-        {
-            let cart = &mut system.machine.sys.cart;
+        tamper(&mut system, |m| {
+            let cart = &mut m.cart;
             cart.write_cpu(0x5101, 1, 0); // 4 KiB CHR mode
             cart.write_cpu(0x5123, 2, 1); // $0000-$0FFF -> 1 KiB banks 8..11
             cart.write_cpu(0x5127, 5, 2); // $1000-$1FFF -> 1 KiB banks 20..23
             cart.write_cpu(0x5105, 0b11_01_00_00, 3); // Q3 = fill mode
             cart.write_cpu(0x5106, 0x7a, 4);
             cart.write_cpu(0x5107, 0x03, 5);
-        }
+        });
         let (mut scratch, mut cache) = system.hash_tools();
         let before_hash = system.state_hash(&mut scratch, &mut cache).unwrap();
-        let before_mmc5 = system.machine.sys.cart.save_state().mmc5;
+        let before_mmc5 = system.machine().cart.save_state().mmc5;
 
         let view = system.nes_debug_view();
         let snap = view.ppu_snapshot();
@@ -1291,7 +1293,7 @@ mod tests {
             view.peek_chr_bank(NesChrBankSelect::PhysicalBank4k(0))
                 .is_none()
         );
-        assert_eq!(system.machine.sys.cart.save_state().mmc5, before_mmc5);
+        assert_eq!(system.machine().cart.save_state().mmc5, before_mmc5);
         assert_eq!(
             system.state_hash(&mut scratch, &mut cache).unwrap(),
             before_hash

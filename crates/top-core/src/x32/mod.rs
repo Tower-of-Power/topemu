@@ -10,6 +10,42 @@
 //! `crates/top-sh7604/src/lib.rs` and its module headers; this header defines
 //! the board-side inputs and bus devices those cores see.
 //!
+//! # Unit inventory
+//!
+//! The 32X is an add-on. It plugs into the Mega Drive cartridge slot, takes its
+//! own cartridge on top, and sits in the video path: the console's analogue
+//! video enters it by cable and the mixed picture leaves it.
+//!
+//! | Physical unit | Implemented in | Needs the kernel |
+//! |---|---|---|
+//! | Console underneath | `crates/top-core/src/md/`, mounted by [`S32xMachine`] | yes |
+//! | Lower connector: 68000, Z80 and VDP DMA cycles from the console slot | `crate::md::AdapterWindow`, `map`, `decode` | yes: `MasterSlot`, `Resource`, `ResourceTable` |
+//! | Upper connector: child cartridge, `/CART` sense, ROM shared by both sides | `map::CartridgeSlot`, `map::cartridge_aperture`; the cartridge itself is mounted in [`MdMachine`] | yes: `Resource::Cartridge` arbitration |
+//! | System ASIC: adapter control, bank, RV, COMM, vector overlay, IRQ encoder | `map` | constants only: `MasterSlot`, `VideoHacks` |
+//! | System ASIC: DREQ0 FIFO | `top_x32::dreq` | no |
+//! | System ASIC: PWM timer and FIFOs | `top_audio::pwm`; saved-state glue in `pwm` | no |
+//! | System ASIC: input visibility for each SH-2 (contract B/3) | `input` | constants only: `M_MASTERS` and `MASTERS`, derived from `MasterSlot` |
+//! | 32X VDP: registers, two framebuffers, CRAM, raster | `video` | constants only: `Storage`; also `diagnostics::Ring` |
+//! | Video cable and pixel switch | `video::scanout` | no, but takes the console's `MdOutput` |
+//! | Audio mix of PWM with the console | `crates/top-core/src/md/chips.rs` | yes: it is part of the console mixer |
+//! | Two SH7604, 256 KiB SDRAM, two boot ROMs, SCI cross-link | `top_sh7604` cores in `pair` | yes: `Execution`, `MasterSlot`, `Storage` |
+//! | Mega `EverDrive` PRO: mapper and bus delivery | `pro` | no; held here by `MdOptions` and the M92 window, which `top-cart` cannot name |
+//! | Mega `EverDrive` PRO: FPGA renderers, SD card, MD+ music | `top_cart::x32` | no |
+//! | Mega `EverDrive` PRO: live M92 window | `top_x32::m92` | no |
+//!
+//! The remaining modules are assembly, not hardware: `driver` (serial run loop),
+//! `cooperative` and `turn` (Play run loop), `pair::play`, `pair::direct` and
+//! `pair::peer` (SH-2 executors), `peer` (saved peer turns), `devices` (device
+//! dispatch), `debugger` and `file`.
+//!
+//! Slot traffic, by what the adapter does with it: it answers the `MARS` ID at
+//! $A130EC, adapter control at $A15100 and COMM whether or not ADEN is set. With
+//! ADEN=1 it also answers the vector overlay, its other registers, CRAM and the
+//! framebuffer windows. It passes cartridge cycles to the child at their own
+//! address (ADEN=0, or RV=1 from $000100) or through the $880000 and $900000
+//! windows (RV=0); with ADEN=1 the unselected view floats. Every other cycle
+//! belongs to the console.
+//!
 //! # Overview
 //!
 //! The adapter overlays the host decode where indicated; the host remains
@@ -305,7 +341,7 @@ pub use video::{BufferedView as S32xBufferedView, FillView as S32xFillView};
 pub(crate) mod cooperative;
 pub(crate) mod decode;
 mod devices;
-pub(crate) mod dreq;
+pub(crate) use top_x32::dreq;
 mod driver;
 pub(crate) use driver::Serial;
 mod file;
@@ -314,6 +350,13 @@ pub(crate) mod pro;
 mod turn;
 #[cfg(feature = "x32-bench")]
 pub(crate) const CENSUS_QUANTUM: u64 = input::QUANTUM;
+/// An SH-2 fetch receipt and EX can share an edge. A PC breakpoint requests the
+/// exclusive cut before both, even when replay must take the receipt again to
+/// reach this instruction.
+pub(crate) const SH2_PROBE_RULES: crate::ProbeRules = crate::ProbeRules {
+    instruction_before_same_edge_commit: true,
+    retain_forward_instruction_end: true,
+};
 pub use file::S32xFileTools;
 pub(crate) mod map;
 mod pair;
@@ -366,12 +409,12 @@ pub(crate) const FAST: ResourceTable = ResourceTable {
     touchers: &fast_rows(false),
     influencers: [ALL; 8],
     global: false,
-    x32_cart_trace: true,
+    serial_stream: true,
     audit: false,
     describe: decode::describe,
 };
 const EXACT: ResourceTable = ResourceTable {
-    x32_cart_trace: true,
+    serial_stream: true,
     ..ResourceTable::exact::<MASTERS, { Resource::COUNT }>(decode::describe)
 };
 const AUDIT: ResourceTable = ResourceTable {
@@ -472,6 +515,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Composition
     for S32xProfile<SCI_LINK, GRID, PEER>
 {
     type Machine = S32xMachine<SCI_LINK, GRID, PEER>;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
     const SINGLE_STEP: bool = PEER;
 
     fn table(kind: TableKind) -> &'static ResourceTable {
@@ -558,6 +602,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Composition
         if exec.exact() && machine.x.pair.fast_cartridge_rom {
             exec.stop_device(
                 from,
+                crate::md::VDP_FAULT_SOURCE,
                 RenderError::DisabledHacks(
                     VideoHacks::STRICT.with(HackId::X32FastCartridgeRom, true),
                 ),

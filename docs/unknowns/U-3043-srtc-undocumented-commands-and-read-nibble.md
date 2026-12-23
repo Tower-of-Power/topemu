@@ -4,14 +4,14 @@ component: "Sharp S-RTC protocol"
 question: "What do undocumented S-RTC commands (`$01–$03`, `$05–$0C`, `$0F`) do, does `$04` zero the time, what occupies `$2800[7:4]`, and how does post-index-12 read wrap?"
 impact: low
 impact_note: "Daikaijuu Monogatari II uses `$0E/$04/$0D/$00`; FXPAK diverges on `$04` and read wrap"
-filed_from: "[SNES miscellaneous chips specification](../../crates/top-core/src/snes/chips/misc.rs) (S-SNES-MISC #915: S-DD1, SPC7110 + RTC-4513, OBC1, S-RTC) on 2026-12-20"
+filed_from: "[SNES miscellaneous chips specification](../../crates/top-snes/src/chips/misc.rs) (S-SNES-MISC #915: S-DD1, SPC7110 + RTC-4513, OBC1, S-RTC) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3043 — Sharp S-RTC undocumented commands, `$04` clear semantics, `$2800` upper bits, and read wrap
 
 - System — `snes`
 - Impact — low
-- Source keys and contract — [SNES miscellaneous chips specification](../../crates/top-core/src/snes/chips/misc.rs), S-SNES-MISC #915, M-SNES epic #651
+- Source keys and contract — [SNES miscellaneous chips specification](../../crates/top-snes/src/chips/misc.rs), S-SNES-MISC #915, M-SNES epic #651
 
 ## Question
 

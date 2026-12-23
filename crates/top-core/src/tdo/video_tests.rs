@@ -27,7 +27,7 @@ use top_time::Time;
 
 use super::{
     ARM_MASTER_ID, MADAM_SPORT_MASTER_ID, MADAM_VDL_MASTER_ID, ROM_LEN, Tdo, TdoConfig, TdoField,
-    TdoFirmware, TdoProfile, TdoVideoArena,
+    TdoFirmware, TdoProfile, TdoVideoArena, prelude::*, tests::tamper,
 };
 use crate::{Inspect, Rewind, RunOutcome, System, TableKind};
 
@@ -103,7 +103,10 @@ fn boot_synthetic(profile: TdoProfile, words: &[(u32, u32)]) -> System<Tdo> {
 }
 
 fn write_vram_word(sys: &mut System<Tdo>, offset: usize, word: u32) {
-    assert!(sys.machine.sys.bus.vram.write(offset, &word.to_be_bytes()));
+    assert!(tamper(sys, |m| m
+        .bus
+        .vram
+        .write(offset, &word.to_be_bytes())));
 }
 
 fn positional_bytes(sys: &System<Tdo>) -> Vec<u8> {
@@ -184,12 +187,12 @@ fn install_rich_vdl_fixture(sys: &mut System<Tdo>, pal_select: bool) {
         write_vram_word(sys, vdl2_off + i * 4, w);
     }
 
-    sys.machine.sys.bus.madam.write_word(0x0580, 0x0021_0000);
-    sys.machine
-        .sys
-        .bus
-        .madam
-        .write_word(0x0008, mctl::CLUT_DMA | mctl::VIDEO_DMA);
+    tamper(sys, |m| {
+        m.bus.madam.write_word(0x0580, 0x0021_0000);
+        m.bus
+            .madam
+            .write_word(0x0008, mctl::CLUT_DMA | mctl::VIDEO_DMA);
+    });
 }
 
 fn dot_code_at(field: &Field<'_>, raster: u16, dot: u16) -> PixelCode {
@@ -401,7 +404,7 @@ fn setup_sport_tie_machine(addr: u32, kind: CycleKind) -> System<Tdo> {
     for (i, &w) in vdl.iter().enumerate() {
         write_vram_word(&mut sys, 0x0001_0000 + i * 4, w);
     }
-    sys.machine.sys.bus.madam.write_word(0x0580, 0x0021_0000);
+    tamper(&mut sys, |m| m.bus.madam.write_word(0x0580, 0x0021_0000));
     sys
 }
 
@@ -415,11 +418,13 @@ fn align_to_line4_end(sys: &mut System<Tdo>, t_capture: u64) {
     );
     // The natural raster may already have crossed a PCSC edge. Seed the
     // counter alongside the synthetic pre-capture raster.
-    sys.machine.sys.bus.madam.write_word(0x0040, 0x0123);
-    sys.machine.sys.bus.clio.set_vcnt(4);
-    sys.machine.sys.bus.clio.set_hcnt(779);
-    let _ = sys.machine.sys.bus.clio.render_blank_dot();
-    sys.machine.sys.bus.board.dot_epoch = t_align;
+    tamper(sys, |m| {
+        m.bus.madam.write_word(0x0040, 0x0123);
+        m.bus.clio.set_vcnt(4);
+        m.bus.clio.set_hcnt(779);
+        let _ = m.bus.clio.render_blank_dot();
+        m.bus.board.dot_epoch = t_align;
+    });
 }
 
 fn discover_sport_effect(addr: u32, kind: CycleKind) -> u64 {
@@ -572,7 +577,7 @@ fn arm_sport_priv_routes_to_fiq_and_serial_abort_has_precedence() {
         let dot = u64::from(sys.tdo_timebase().dot());
         let first_active = effect + u64::from(!active);
         align_to_line4_end(&mut sys, first_active - 120 * dot);
-        let _ = sys.machine.sys.bus.clio.write_word(0x0068, 1 << 8);
+        let _ = tamper(&mut sys, |m| m.bus.clio.write_word(0x0068, 1 << 8));
         let (status, data) = observe_sport_cycle(&mut sys, addr, kind, effect);
         let aborts = active && addr == 0x0320_0800;
         assert_eq!(
@@ -601,7 +606,7 @@ fn arm_sport_priv_routes_to_fiq_and_serial_abort_has_precedence() {
             u32::from(!aborts) << 8
         );
         assert_eq!(sys.tdo_clio().fiq_asserted(), !aborts);
-        assert_eq!(sys.machine.sys.bus.board.fiq_line, !aborts);
+        assert_eq!(sys.machine().bus.board.fiq_line, !aborts);
         assert!(!sys.tdo_madam().peek_sport_sam_valid());
         assert_eq!(sys.tdo_vram()[..4], 0x0421_0421u32.to_be_bytes());
         if kind == CycleKind::Read && !aborts {
@@ -1048,10 +1053,12 @@ fn play_and_observed_field_av_agree_across_mid_scanline_restores() {
         let mut sys = boot_synthetic(TdoProfile::Fz1Usa, ROM_IDLE);
         install_rich_vdl_fixture(&mut sys, false);
         load_dspp_program(&mut sys, DSPP_CONST_DAC);
-        let bus = &mut sys.machine.sys.bus;
-        bus.dspp.set_running(true);
-        bus.sync_dspp_to_clio();
-        let _ = bus.clio.write_word(0x0024, 0xC002_0F0F);
+        tamper(&mut sys, |m| {
+            let bus = &mut m.bus;
+            bus.dspp.set_running(true);
+            bus.sync_dspp_to_clio();
+            let _ = bus.clio.write_word(0x0024, 0xC002_0F0F);
+        });
         sys
     };
 
@@ -1078,8 +1085,10 @@ fn play_and_observed_field_av_agree_across_mid_scanline_restores() {
                 play.run_tdo_until_av(target, &mut play_slot, &mut play_writer, &mut play_pcm),
                 RunOutcome::Reached(target)
             );
-            let bus = &mut observed.machine.sys.bus;
-            bus.pcm.arm(bus.audio.output_index);
+            tamper(&mut observed, |m| {
+                let bus = &mut m.bus;
+                bus.pcm.arm(bus.audio.output_index);
+            });
             assert_eq!(
                 observed.run_tdo_observed_with_video(
                     &mut inspect,
@@ -1089,7 +1098,7 @@ fn play_and_observed_field_av_agree_across_mid_scanline_restores() {
                 ),
                 RunOutcome::Reached(target)
             );
-            observed.machine.sys.bus.pcm.finish(true, &mut obs_pcm);
+            tamper(&mut observed, |m| m.bus.pcm.finish(true, &mut obs_pcm));
             assert_eq!(positional_bytes(&play), positional_bytes(&observed));
             if target == cut {
                 assert!(play.tdo_clio().vdlp_line_active());
