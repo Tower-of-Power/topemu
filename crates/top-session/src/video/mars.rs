@@ -149,6 +149,18 @@ impl MarsPicture {
                 .flat_map(|p| u32::from_be_bytes([0, p[0], p[1], p[2]]).to_ne_bytes()),
         );
     }
+
+    /// Show a stored picture without padding between its rows.
+    pub(crate) fn restore_frame(&mut self, info: &top_host_api::FieldInfo, frame: &FrameRef<'_>) {
+        self.composite_grid = None;
+        self.info = Some(*info);
+        self.width = frame.width;
+        self.height = frame.height;
+        self.aspect = Some(frame.aspect);
+        self.pixels.clear();
+        self.pixels.extend_from_slice(frame.pixels);
+    }
+
     pub(crate) fn frame<'a>(&'a self, info: &'a top_host_api::FieldInfo) -> FrameRef<'a> {
         FrameRef {
             pixels: &self.pixels,
