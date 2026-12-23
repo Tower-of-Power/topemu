@@ -202,7 +202,7 @@ pub enum Device {
 
 pod_enum!(Device: u8 { Pad = 0, LightPhaser = 1, Paddle = 2, SportsPad = 3 });
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct PeripheralState<D> {
     device: D,
     sample: u32,
@@ -213,6 +213,28 @@ pub struct PeripheralState<D> {
 pod_struct!([D: top_state::Pod] PeripheralState<D> {
     1 => device: D, 2 => sample: u32, 3 => pulse_end: u64, 4 => attached_at: u64,
 });
+
+impl<D> PeripheralState<D> {
+    /// A device plugged in since tick zero that no host input has reached.
+    const fn idle(device: D) -> Self {
+        Self {
+            device,
+            // Centre, trigger and motion levels come with the first input.
+            sample: 0,
+            // No Light Phaser pulse or Sports Pad report is in progress.
+            pulse_end: 0,
+            // Origin of the Paddle phase, and an empty Sports Pad report.
+            attached_at: 0,
+        }
+    }
+}
+
+impl<D: Default> Default for PeripheralState<D> {
+    /// The profile's default device, a pad, in its idle state.
+    fn default() -> Self {
+        Self::idle(D::default())
+    }
+}
 
 pub type Peripheral = PeripheralState<Device>;
 
@@ -243,12 +265,7 @@ impl From<PeripheralState<DeviceV4>> for Peripheral {
 }
 
 impl Peripheral {
-    const IDLE: Self = Self {
-        device: Device::Pad,
-        sample: 0,
-        pulse_end: 0,
-        attached_at: 0,
-    };
+    const IDLE: Self = Self::idle(Device::Pad);
     const TRIGGER: u32 = 1 << 16;
     const OFFSCREEN: u32 = 1 << 17;
 
@@ -512,13 +529,7 @@ impl Io {
             fm_control: 0,
             last_memory_read: 0xff,
             bios_pages: [0, 1, 2],
-            gg: GgIo {
-                parallel: 0x7f,
-                direction: 0xff,
-                tx: 0,
-                serial: 0,
-                stereo: 0xff,
-            },
+            gg: GgIo::POWER_ON,
         }
     }
 
@@ -724,7 +735,7 @@ impl Io {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct GgIo {
     parallel: u8,
     direction: u8,
@@ -739,6 +750,31 @@ pod_struct!(GgIo {
 });
 
 impl GgIo {
+    /// Sections 5.1 and 5.2 of the module header.
+    const POWER_ON: Self = Self {
+        // Sega calls the output latch indeterminate. $7F is the demo choice
+        // and matches the pulled-up disconnected pins.
+        parallel: 0x7f,
+        // Port $02 starts at $FF: every pin is an input and NMI is off.
+        direction: 0xff,
+        // The idle transmit buffer and serial control are seeds (U-0444).
+        tx: 0,
+        serial: 0,
+        // MacDonald lists $FF, every channel on both sides (single-source,
+        // section 5.1).
+        stereo: 0xff,
+    };
+
+    /// Blank target for a state decoder, which overwrites every field. Not a
+    /// machine state: a board starts from `POWER_ON`.
+    const BLANK: Self = Self {
+        parallel: 0,
+        direction: 0,
+        tx: 0,
+        serial: 0,
+        stereo: 0,
+    };
+
     fn parallel_pins(self) -> u8 {
         // Disconnected inputs are pulled high. Serial enables override the
         // parallel direction of PC5/PC4 with the idle-high RX/TX levels.
@@ -747,7 +783,13 @@ impl GgIo {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+impl Default for GgIo {
+    fn default() -> Self {
+        Self::BLANK
+    }
+}
+
+#[derive(Clone, Copy)]
 pub struct HostChangeState<K> {
     pub at: u64,
     pub kind: K,
@@ -755,6 +797,25 @@ pub struct HostChangeState<K> {
 }
 
 pod_struct!([K: top_state::Pod] HostChangeState<K> { 1 => at: u64, 2 => kind: K, 3 => value: u32 });
+
+impl<K> HostChangeState<K> {
+    /// A released input at tick zero.
+    const fn blank(kind: K) -> Self {
+        Self {
+            at: 0,
+            kind,
+            value: 0,
+        }
+    }
+}
+
+impl<K: Default> Default for HostChangeState<K> {
+    /// Blank target for decoding an occupied queue slot, which overwrites
+    /// every field. The queue itself powers on empty.
+    fn default() -> Self {
+        Self::blank(K::default())
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 #[repr(u8)]
