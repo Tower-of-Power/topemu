@@ -69,7 +69,7 @@ impl Timer {
 
 /// ASI with the receive pin disconnected. Transmission still occupies the
 /// shifter and generates the holding-register-empty event.
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 struct Uart {
     #[id(1)]
     control: u16,
@@ -84,6 +84,18 @@ struct Uart {
 }
 
 impl Uart {
+    const RESET: Self = Self {
+        // Provisional: the specification has no reset values for ASICTRL and
+        // ASICLK (U-3700).
+        control: 0,
+        baud: 0,
+        // Both transmit registers are empty, so TBE reads 1 and nothing is
+        // due (note 26).
+        holding: None,
+        next: None,
+        busy: false,
+    };
+
     const TXBRK: u16 = 1 << 14;
     const CONTROL: u16 = Self::TXBRK | 0x3f;
 
@@ -161,7 +173,7 @@ impl Default for Jerry {
             enables: 0,
             pending: 0,
             serial: Serial::default(),
-            uart: Uart::default(),
+            uart: Uart::RESET,
             pwm: [0; 2],
         }
     }

@@ -1998,6 +1998,47 @@ fn main_word_ram_effect_racing_ret_keeps_its_grant_view() {
 }
 
 #[test]
+fn debugger_sub_view_follows_an_access_in_flight_across_a_mode_change() {
+    let (_, mut board, ..) = machine(loop_rom(), 1).machine.sys.into_parts();
+    // $080000 reads this word in 2M. In 1M it is a dot-image cell.
+    assert!(board.c.word.set16(0, 0x1234));
+    board.c.cycle = Transaction::default();
+    assert_eq!(board.debug_sub_byte(0x08_0000), None);
+    // No Sub cycle has run since the grant, so the latch still says Main.
+    board.c.gate.word.command(Port::Main, 2);
+    assert_eq!(board.debug_sub_byte(0x08_0000), Some(0x12));
+
+    let grant = |addr| {
+        let mut cycle = Transaction::posted(CycleReq {
+            addr,
+            size: top_bus::Size::Word,
+            ..CycleReq::default()
+        });
+        assert!(cycle.grant(
+            0,
+            Timing {
+                grant: 1008,
+                sample: top_bus::SampleAt::None,
+                effect: Some(1024),
+                end: Some(1024)
+            },
+            4
+        ));
+        cycle
+    };
+    board.c.lines.word_mode = board.c.gate.word;
+    board.c.cycle = grant(0x08_0000);
+    board.c.gate.word.command(Port::Sub, 1);
+    // The access in flight still owns the bank. The next one does not.
+    assert_eq!(board.debug_sub_byte(0x08_0001), Some(0x34));
+    board.c.cycle = Transaction::default();
+    assert_eq!(board.debug_sub_byte(0x08_0001), None);
+    // A program fetch in flight says nothing about the Word RAM view.
+    board.c.cycle = grant(0x200);
+    assert_eq!(board.debug_sub_byte(0x08_0001), None);
+}
+
+#[test]
 fn blocked_sub_read_holds_until_dmna_and_samples_released_data() {
     let mut system = machine(loop_rom(), 1);
     let c = &mut system.machine.sys.c;

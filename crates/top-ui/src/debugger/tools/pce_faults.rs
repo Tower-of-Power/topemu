@@ -42,6 +42,11 @@ pub(super) fn show(ui: &mut Ui, view: Option<&PceFaultsView>) -> Option<Action> 
                     clocks = clocks,
                     count = count
                 ),
+                PceFaultKind::UnpopulatedVramWrite => top_i18n::t!(
+                    "debug-pce-fault-vram",
+                    address = format!("${:04X}", row.vram.unwrap_or_default()),
+                    count = count
+                ),
             };
             ui.label(label);
             if let Some(address) = row.instruction

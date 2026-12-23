@@ -353,6 +353,7 @@
 //! - U-2857: UART transmit-interrupt condition and the start-bit bug phase.
 //! - U-2858: Idle UART launch timing and baud stores during transmission.
 //! - U-2859: DSP host byte writes to the halfword latch and SRAM.
+//! - U-3700: UART control, UART baud and serial input pin reset values.
 //!
 //! # References
 //!
