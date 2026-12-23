@@ -4,7 +4,7 @@
 
 use top_state::Pod;
 
-use crate::{SerialInput, SerialOutput, serial::Serial};
+use crate::{SerialInput, SerialOutput, SerialRun, serial::Serial};
 
 const SOURCES: u8 = 0x3f;
 const EXTERNAL: u8 = 1;
@@ -181,6 +181,31 @@ impl Jerry {
         .min()
     }
 
+    /// The first timer, UART or internal word-boundary event in Play.
+    #[must_use]
+    pub fn play_deadline(self, system: u64, constant_serial_input: bool) -> Option<u64> {
+        let serial = if constant_serial_input {
+            self.serial.play_deadline(system)
+        } else {
+            self.serial.deadline()
+        };
+        [
+            self.timers[0].next,
+            self.timers[1].next,
+            serial,
+            self.uart.next,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    /// Advance the quiet portion of an internally clocked word.
+    /// The caller bounds this run at any change to the input pin.
+    pub fn advance_play_internal(&mut self, system: u64, until: u64) {
+        self.serial.advance_internal(system, until);
+    }
+
     /// Raw SCLK divider, SMODE and internal half-period in board ticks.
     #[must_use]
     pub fn serial_debug(&self, system: u64) -> (u8, u8, Option<u64>) {
@@ -202,6 +227,20 @@ impl Jerry {
     #[must_use]
     pub fn serial_output(self) -> SerialOutput {
         self.serial.output()
+    }
+
+    /// True if these external pin changes cannot deliver an interrupt or
+    /// frame. The board must still fence timer, internal SSI and MMIO edges.
+    #[must_use]
+    pub fn can_advance_serial_run(&self, run: SerialRun) -> bool {
+        self.serial.can_advance_run(run)
+    }
+
+    /// Apply a quiet external wire run. Return false at an ordinary sample
+    /// boundary without consuming the run.
+    #[must_use]
+    pub fn advance_serial_run(&mut self, run: SerialRun) -> bool {
+        self.serial.advance_run(run)
     }
 
     #[must_use]

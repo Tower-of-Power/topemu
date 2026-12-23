@@ -1021,7 +1021,7 @@ impl FrameSource for Source {
         self.digest
     }
     fn read(&self, frame: u32, out: &mut Frame) -> Result<(), MediaFault> {
-        *out = self.frame(frame)?;
+        *out = crate::disc::read_time::timed(|| self.frame(frame))?;
         Ok(())
     }
 }

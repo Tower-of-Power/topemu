@@ -37,6 +37,12 @@ pub struct NoDiscMedia {
 }
 
 impl NoDiscMedia {
+    /// The settings this machine is built from.
+    #[must_use]
+    pub const fn settings(&self) -> &MdSettings {
+        &self.settings
+    }
+
     #[must_use]
     pub fn diagnostic_discs(&self) -> &[top_core::CdToc] {
         &self.discs

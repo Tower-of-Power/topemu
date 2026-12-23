@@ -13,7 +13,7 @@ use std::{
 };
 
 use top_content::Source;
-use top_ui::game_list::GameId;
+use top_ui::game_list::{GameId, System};
 
 use super::{
     FileEntry, FolderScan, Listed, Overrides, ScanOptions, Stamp, Walk, cache, inspect, open, walk,
@@ -137,11 +137,7 @@ impl Scanner {
             .iter()
             .cloned()
             .map(|root| FolderScan {
-                games: files
-                    .iter()
-                    .filter(|(path, _)| path.starts_with(&root))
-                    .map(|(_, file)| file.games.len())
-                    .sum(),
+                games: listed_under(&files, &root),
                 path: root,
                 error: None,
             })
@@ -360,7 +356,9 @@ impl Scanner {
                         self.dirty = true;
                     }
                 }
-                Ok(Event::Finished(summary)) if worker.roots.remove(&summary.path).is_some() => {
+                Ok(Event::Finished(mut summary))
+                    if worker.roots.remove(&summary.path).is_some() =>
+                {
                     if summary.error.is_none() {
                         let root = &summary.path;
                         let seen = &worker.seen;
@@ -371,6 +369,7 @@ impl Scanner {
                         });
                         self.covered.insert(root.clone());
                     }
+                    summary.games = listed_under(&self.files, &summary.path);
                     self.folders.retain(|folder| folder.path != summary.path);
                     self.folders.push(summary);
                     self.dirty = true;
@@ -407,10 +406,13 @@ impl Scanner {
         self.poll_updates().finished
     }
 
+    /// The games the library shows. A remembered file with no system to be
+    /// listed under is not among them.
     pub(crate) fn listed(&mut self) -> Vec<(GameId, &Listed)> {
         self.files
             .values()
             .flat_map(|file| &file.games)
+            .filter(|game| game.is_listed())
             .map(|game| {
                 let id = self.ids.get(&game.source).copied().unwrap_or_else(|| {
                     let id = GameId(self.ids.len() as u64 + 1);
@@ -424,6 +426,63 @@ impl Scanner {
 
     pub(crate) fn source_of(&self, id: GameId) -> Option<&Source> {
         self.game_of(id).map(|game| &game.source)
+    }
+
+    /// Whether the scan settled on one system for this file.
+    pub(crate) fn settled(&self, source: &Source) -> bool {
+        self.files.get(&source.path).is_some_and(|file| {
+            file.games
+                .iter()
+                .any(|game| game.source == *source && game.settled())
+        })
+    }
+
+    /// List the files the scan could not settle under the system each last
+    /// ran as. A scanned file that had no row gets one.
+    pub(crate) fn place(&mut self, ran_as: impl Fn(&Source) -> Option<System>) {
+        let mut placed = Vec::new();
+        for (path, file) in self.files.iter() {
+            if file.games.is_empty() {
+                let source = Source::file(path);
+                if let Some(system) = ran_as(&source) {
+                    placed.push((source, system));
+                }
+            }
+            for game in file.games.iter().filter(|game| !game.settled()) {
+                if let Some(system) = ran_as(&game.source)
+                    && game.candidate != Some(system)
+                {
+                    placed.push((game.source.clone(), system));
+                }
+            }
+        }
+        if placed.is_empty() {
+            return;
+        }
+        let files = Arc::make_mut(&mut self.files);
+        for (source, system) in placed {
+            let Some(file) = files.get_mut(&source.path).map(Arc::make_mut) else {
+                continue;
+            };
+            if let Some(row) = file.games.iter_mut().find(|row| row.source == source) {
+                row.candidate = Some(system);
+            } else {
+                let size = file.stamp.map_or(0, |stamp| stamp.size);
+                let disc = super::disc_scan_path(&source.path);
+                let mut row = super::listed(source, size, None, None);
+                row.disc = disc.then_some(super::ListedDisc::Ambiguous);
+                row.candidate = Some(system);
+                file.games.push(row);
+            }
+        }
+        self.recount();
+        self.dirty = true;
+    }
+
+    fn recount(&mut self) {
+        for folder in &mut self.folders {
+            folder.games = listed_under(&self.files, &folder.path);
+        }
     }
 
     /// Neo Geo cartridge games currently in the library, sorted by display title.
@@ -514,9 +573,12 @@ impl Scanner {
             let file = Arc::make_mut(file);
             if let Some(row) = file.games.iter_mut().find(|row| row.source == *source) {
                 *row = game;
-                file.automatic_companion = automatic;
-                self.persist();
+            } else {
+                file.games.push(game);
             }
+            file.automatic_companion = automatic;
+            self.recount();
+            self.persist();
         }
     }
 
@@ -551,6 +613,15 @@ impl Drop for Scanner {
             self.persist();
         }
     }
+}
+
+/// How many games the library lists from `root`.
+fn listed_under(files: &cache::Files, root: &Path) -> usize {
+    files
+        .iter()
+        .filter(|(path, _)| path.starts_with(root))
+        .map(|(_, file)| file.listed())
+        .sum()
 }
 
 struct Planned {
@@ -631,7 +702,6 @@ fn scan_batch(
         if !publish(Event::Started(job.root.clone())) {
             return;
         }
-        let mut games = 0;
         for path in walk.paths {
             if stop.load(Ordering::Relaxed) {
                 return;
@@ -661,14 +731,14 @@ fn scan_batch(
                 number += 1;
                 entry
             };
-            games += entry.games.len();
             if !publish(Event::File(path, entry)) {
                 return;
             }
         }
         if !publish(Event::Finished(FolderScan {
             path: job.root,
-            games,
+            // Counted when the results are merged.
+            games: 0,
             error: walk.error,
         })) {
             return;
@@ -776,6 +846,7 @@ mod revision_tests {
         let mut disc_entry = inspect(&disc, &stop, &open, &options, None);
         cartridge.games.clear();
         disc_entry.games[0].disc = Some(super::super::ListedDisc::Ambiguous);
+        disc_entry.games[0].candidate = Some(System::MegaCd);
         for entry in [&mut cartridge, &mut disc_entry] {
             entry.build = "previous-build".into();
         }

@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Schedule HDB passes and scanout spans on the same raster used by Exact.
+
+use top_bus::CycleKind;
+use top_tom::{op::Interrupt, raster::Raster};
+
+use crate::jag::{
+    av::VideoCapture,
+    board::Board,
+    bus::{Arbiter, Target, arbiter::Request, deadline},
+    device::Signals,
+    machine::OP,
+};
+
+pub(in crate::jag) fn event(board: &Board, period: u64) -> u64 {
+    let next = board.state.next_system;
+    if board.op.can_skip_clocks(&board.tom.raster, next) {
+        deadline(next, board.tom.raster.board_fence(), period)
+    } else {
+        next
+    }
+}
+
+/// Advance stable scanout up to an exclusive fence. A caller must first
+/// handle any HDB, PIT or half-line edge strictly before this limit.
+pub(in crate::jag) fn advance(
+    board: &mut Board,
+    period: u64,
+    limit: u64,
+    video: &mut VideoCapture,
+) {
+    let mut at = board.state.next_system;
+    let end = limit.div_ceil(period).saturating_mul(period);
+    while at < end {
+        let n = board
+            .tom
+            .raster
+            .advance_scanout(at, period, (end - at) / period, video);
+        if n == 0 {
+            let mut signals = Signals::default();
+            board.tom.sample_video(at, &mut signals, video);
+            debug_assert_eq!((signals.tom, signals.gpu), (0, 0));
+        }
+        at = deadline(at, n.max(1), period);
+    }
+    board.state.next_system = at;
+}
+
+pub(in crate::jag) fn handoff(
+    board: &mut Board,
+    bus: &mut Arbiter,
+    at: u64,
+    signals: &mut Signals,
+) {
+    if !board.op.can_draw_inline(at) || !bus.can_inline_op(at) {
+        return;
+    }
+    let Some(clocks) = board.tom.raster.clocks_to_next_hdb() else {
+        return;
+    };
+    let mut engine = core::mem::take(&mut board.op.engine);
+    let mut raster = core::mem::replace(&mut board.tom.raster, Raster::new(false));
+    // Leave the next HDB free for arbitration even if every pass overruns.
+    let (clocks, irq) = engine.play_line(&mut raster, at, clocks - 1, |slot, remaining| {
+        let kind = if slot.write.is_some() {
+            CycleKind::Write
+        } else {
+            CycleKind::Read
+        };
+        let req = Request {
+            owner: OP,
+            addr: slot.address,
+            width: 8,
+            kind,
+            data: slot.write.unwrap_or_default(),
+            byte_enable: u8::MAX,
+            ..Request::default()
+        };
+        // Any live ASIC or CD aperture needs the normal board scheduler.
+        let target = board.decode(req.addr, OP, kind, 0, bus.state.memcon1);
+        if !matches!(
+            target,
+            Target::Dram0 | Target::Dram1 | Target::Console | Target::Hole
+        ) {
+            return None;
+        }
+        bus.play_op_transfer(req, board, at, remaining)
+    });
+    board.tom.raster = raster;
+    board.op.engine = engine;
+    bus.charge_play(at, clocks);
+    match irq {
+        Some(Interrupt::Gpu) => signals.gpu |= 1 << 3,
+        Some(Interrupt::Host) => signals.tom |= 1 << 2,
+        None => {}
+    }
+}

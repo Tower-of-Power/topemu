@@ -13,6 +13,7 @@ use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 use top_core::{
     CdMedia, Play, Slot, System,
+    av::Parity,
     pcfx::{
         HuExeProgram, Pcfx, PcfxBios, PcfxBiosError, PcfxBiosRevision, PcfxBoard, PcfxField,
         PcfxHostEvent, PcfxMachine, PcfxPortDevice, PcfxProfile, PcfxSaveStore, PcfxTimebase,
@@ -60,6 +61,8 @@ pub const PCFX_MOUSE: u32 = 2;
 
 /// Fields of 263 lines: the console's power-on timing.
 const NOMINAL_TICKS: u64 = 263 * PcfxTimebase::LINE;
+/// Mean of the 262- and 263-line fields in interlace.
+const INTERLACED_TICKS: u64 = 525 * PcfxTimebase::LINE / 2;
 const TICKS_PER_SECOND: NonZeroU64 = NonZeroU64::new(PcfxTimebase::RATE).unwrap();
 
 const CAPS: SessionCaps = SessionCaps {
@@ -354,13 +357,13 @@ impl PcfxSession {
         TICKS_PER_SECOND
     }
 
-    /// Ticks of the last complete field, 262 or 263 lines.
+    /// Declared field period in ticks, averaged over a pair in interlace.
     #[must_use]
     pub const fn fixed_field_ticks(&self) -> u64 {
         self.period
     }
 
-    /// Two fields closer than this have the same number of lines.
+    /// Distance from either interlaced field length to the declared mean.
     #[must_use]
     pub const fn cadence_tolerance() -> u64 {
         PcfxTimebase::LINE / 2
@@ -596,7 +599,10 @@ impl PcfxSession {
         let ticks = video.info.end - video.info.start;
         self.cadence = Some((ticks, complete));
         if complete {
-            self.period = ticks;
+            self.period = match video.info.parity {
+                Parity::Progressive => ticks,
+                Parity::Even | Parity::Odd => INTERLACED_TICKS,
+            };
         }
         self.digests = video
             .info

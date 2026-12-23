@@ -253,3 +253,10 @@ fn board_identity_differs_from_plain_linear() {
     };
     assert_ne!(linear.fingerprint(0), meganet.fingerprint(0));
 }
+
+#[test]
+fn rom_runs_leave_the_modem_board_to_the_general_path() {
+    let mut cart = meganet();
+    assert!(peek(&mut cart, 0x100).is_some());
+    assert_eq!(cart.rom_run(0x100, 16), None);
+}

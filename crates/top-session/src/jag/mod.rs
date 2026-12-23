@@ -155,6 +155,19 @@ pub struct JagSession {
 }
 
 impl JagSession {
+    /// Start a new interval of Play blitter fallback measurements.
+    #[cfg(feature = "jag-play-stats")]
+    pub fn start_blitter_fallback_stats(&mut self) {
+        self.system.jag_start_blitter_fallback_stats();
+    }
+
+    /// Play blitter fallback measurements since collection began.
+    #[cfg(feature = "jag-play-stats")]
+    #[must_use]
+    pub fn blitter_fallback_stats(&self) -> Option<top_core::jag::BlitterFallbackStats> {
+        self.system.jag_blitter_fallback_stats()
+    }
+
     /// Start the resolved firmware with an optional native cartridge image.
     ///
     /// # Errors
@@ -624,14 +637,14 @@ impl JagSession {
                     &mut self.video,
                     &mut audio,
                 );
-                if !matches!(result, top_core::RunOutcome::Reached(cut) if cut == end) {
+                let top_core::RunOutcome::Reached(cut) = result else {
                     return self.stopped(target);
-                }
-                (end, Vec::new())
+                };
+                (cut, Vec::new())
             };
             self.locate_stops(&mut stops);
             let complete = self.system.jag_fields_completed() > field.count;
-            if complete || end.edge == field.cap {
+            if complete || end.edge >= field.cap {
                 self.video
                     .finish(field, end, complete, self.system.jag_profile().region);
                 if !predicting {
@@ -656,6 +669,18 @@ impl JagSession {
                 });
             }
         }
+    }
+
+    fn event_cut(&self, requested: Option<Time>) -> Result<Time, EventError> {
+        let current = self.cut();
+        let at = requested.unwrap_or(current);
+        if !self.system.jag_timebase().is_live(at) {
+            return Err(EventError::Unsupported);
+        }
+        if at.edge < current.edge {
+            return Err(EventError::Past);
+        }
+        self.system.jag_turn_cut(at).ok_or(EventError::Unsupported)
     }
 }
 
@@ -711,13 +736,7 @@ impl CoreSession for JagSession {
         if self.playback.is_some() {
             return Err(EventError::Refused);
         }
-        let at = event.at.unwrap_or(self.cut());
-        if !self.system.jag_timebase().is_live(at) {
-            return Err(EventError::Unsupported);
-        }
-        if at.edge < self.cut().edge {
-            return Err(EventError::Past);
-        }
+        let at = self.event_cut(event.at)?;
         let kind = event.kind;
         let input = match kind {
             HostEventKind::Option { key, value } if key == RUN_AHEAD_KEY && at == self.cut() => {

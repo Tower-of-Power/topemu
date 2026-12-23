@@ -892,6 +892,7 @@ pub(super) fn stage(
         svp_cartridge_boot: false,
         family: resolution.family,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::Gb(Box::new(start)),
         save_enabled,
         bytes,

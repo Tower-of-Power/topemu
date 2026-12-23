@@ -15,7 +15,7 @@ for pal in (False, True):
     config = f'config{suffix}.toml'
     (out / config).write_text(
         '[options]\nmd_strict_video = "off"\nmd_region = "'
-        + ('pal' if pal else 'ntsc') + '"\n')
+        + ('europe' if pal else 'usa') + '"\n')
     commands = [dict(op='open', rom=f'{rom}.md',
                      symbols=f'{rom}.map'),
                 dict(op='play', fields=30),

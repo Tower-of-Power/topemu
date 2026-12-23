@@ -381,6 +381,48 @@ fn two_quick_pause_presses_restore_the_starting_state() {
         app.close().unwrap();
     }
 }
+/// The new core stays paused until the application thread has installed its
+/// game: the session log, opened as part of that, sees the launch Resume.
+#[test]
+fn the_launch_resume_waits_until_the_game_is_installed() {
+    let scratch = Scratch::new("desktop-resume-order");
+    let mut app = desktop(&scratch.0.join("config"));
+    app.config.settings.save_diagnostic_logs = true;
+    let rom = write(&scratch.0, "game.bin", &counter(b'R'));
+    app.open(&rom).unwrap();
+    assert!(!game(&mut app).paused(), "the launch asked it to run");
+    let (_, log) = game(&mut app).report_log().expect("a session log");
+    let log = fs::read_to_string(log).unwrap();
+    assert!(log.contains("Command 1: Resume"), "{log}");
+    // The log's header asks the core for its settings: a core that has not
+    // been resumed yet answers too.
+    assert!(log.contains("  Enabled hacks: "), "{log}");
+    assert!(!log.contains("Runtime settings unavailable"), "{log}");
+    wait_for("the game to run", || {
+        !game(&mut app).core.runtime.status().paused
+    });
+    app.close().unwrap();
+}
+/// A core that goes away before it can be resumed is a failed launch, with
+/// its dialog, not a game that never moves.
+#[test]
+fn a_core_that_cannot_be_resumed_is_a_failed_launch() {
+    let scratch = Scratch::new("desktop-resume-failed");
+    let mut app = desktop(&scratch.0.join("config"));
+    let rom = write(&scratch.0, "game.bin", &counter(b'F'));
+    app.open(&rom).unwrap();
+    let _ = game(&mut app)
+        .core
+        .runtime
+        .inspect(|_, _| panic!("synthetic core fault"));
+    wait_for("the core thread to stop", || {
+        game(&mut app).core.runtime.inspect(|_, _| ()).is_err()
+    });
+    assert!(!app.start_installed());
+    assert!(app.game.is_none());
+    let dialog = app.dialog.take().expect("the failed launch is shown");
+    assert_eq!(dialog.title, "“game” did not start");
+}
 fn describe_short(key: &str) -> String {
     let settings = {
         let mut settings = top_session::MdSettings::default();
