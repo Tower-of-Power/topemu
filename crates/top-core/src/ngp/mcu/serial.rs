@@ -3,7 +3,7 @@
 //! edges, received bytes or loopback. Provisionally CTS0 is high (U-1320).
 use super::{Interrupts, Pod, Source};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub(super) struct Serial {
     #[id(1)]
     control: u8,
@@ -26,6 +26,20 @@ pub(super) struct Serial {
 }
 
 impl Serial {
+    /// The register map resets the defined bits of SCnCR, SCnMOD and BRnCR to
+    /// zero. RB8 and TB8, bit 7 of the first two, are indeterminate (U-3695).
+    pub const RESET: Self = Self {
+        control: 0,
+        mode: 0,
+        baud: 0,
+        // The transmitter is idle and no byte waits.
+        queued: false,
+        remaining: 0,
+        stop: None,
+        timer: false,
+        generator: false,
+    };
+
     pub fn valid(self) -> bool {
         self.baud <= 63
             && self.remaining <= 10 * 131_072

@@ -384,8 +384,8 @@ const ACK: u8 = 2;
 const OP_PROGRAM: u8 = 1;
 const OP_ERASE: u8 = 2;
 
-/// One chip's command state. All zero is power-on array mode.
-#[derive(Clone, Copy, Default, Pod)]
+/// One chip's command state.
+#[derive(Clone, Copy, Pod)]
 pub struct ChipState {
     #[id(1)]
     phase: u8,
@@ -409,6 +409,19 @@ pub struct ChipState {
 }
 
 impl ChipState {
+    /// Power-on array mode with no operation running.
+    const POWER_ON: Self = Self {
+        phase: IDLE,
+        flags: 0,
+        // The cartridge reload clears every block lock (spec §7).
+        locks: 0,
+        op: 0,
+        target: 0,
+        data: 0,
+        deadline: 0,
+        poll: 0,
+    };
+
     fn reset(&mut self) {
         self.phase = IDLE;
         self.flags = 0;
@@ -689,11 +702,19 @@ pub struct ChipView {
     pub locks: u64,
 }
 
-/// Both selects of a cartridge. A missing chip stays all zero.
-#[derive(Clone, Copy, Default, Pod)]
+/// Both selects of a cartridge. A missing chip keeps its power-on state.
+#[derive(Clone, Copy, Pod)]
 pub struct Flash {
     #[id(1)]
     chips: [ChipState; 2],
+}
+
+impl Default for Flash {
+    fn default() -> Self {
+        Self {
+            chips: [ChipState::POWER_ON; 2],
+        }
+    }
 }
 
 impl Flash {
