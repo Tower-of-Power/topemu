@@ -416,6 +416,7 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (64, _) => "Tengen RAMBO-1",
         (65, _) => "Irem H3001",
         (68, _) => "Sunsoft-4",
+        (67, _) => "Sunsoft-3",
         (70 | 152, _) => "Bandai 74x161/161/32",
         (75, _) => "Konami VRC1",
         (73, _) => "Konami VRC3",
