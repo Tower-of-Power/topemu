@@ -984,8 +984,9 @@ impl System<Jag> {
     /// Enable it at power-on or after loading a starting state.
     #[cfg(feature = "jag-play-stats")]
     pub fn jag_start_play_fallback_stats(&mut self) {
-        self.machine.sys.board.blitter.stats = Some(Default::default());
-        self.machine.sys.board.play_counters = Some(Default::default());
+        let board = &mut self.machine.sys.board;
+        board.blitter.stats = Some(play::stats::BlitterStats::default());
+        board.play_counters = Some(play::stats::PlayCounters::default());
     }
 
     /// Totals since collection began. Hardware reset and state restore keep
