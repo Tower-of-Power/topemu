@@ -11,13 +11,23 @@ description = "Atari XEGS machine assembly for TopEmu"
 workspace = true
 
 [dependencies]
+sha2 = { version = "0.10", default-features = false }
+top-6502 = { path = "../top-6502" }
 top-a8 = { path = "../top-a8" }
+top-antic = { path = "../top-antic" }
+top-audio = { path = "../top-audio" }
+top-bus = { path = "../top-bus" }
+top-cart = { path = "../top-cart" }
 top-core = { path = "../top-core", default-features = false }
-
-[dev-dependencies]
+top-gtia = { path = "../top-gtia" }
+top-pia = { path = "../top-pia" }
+top-pokey = { path = "../top-pokey" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 
+[dev-dependencies]
+sha1 = { version = "0.10", default-features = false }
+
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-a8", "top-core"]
+deps = ["top-6502", "top-a8", "top-antic", "top-audio", "top-cart", "top-core", "top-gtia", "top-pia", "top-pokey"]

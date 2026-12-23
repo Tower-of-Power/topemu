@@ -1,0 +1,759 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Atari XEGS execution on the shared SALLY/ANTIC arbiter (ADR-0039 §2).
+
+extern crate alloc;
+
+use alloc::vec::Vec;
+use core::num::NonZeroU64;
+
+use top_6502::{AccessKind, Cpu, Direction, Lines, Proposal, Sally};
+use top_a8::{mmu::Io, profile::ResetCircuit};
+use top_antic::{Antic, Beam, DmaKind};
+use top_audio::a5200::RATE;
+use top_bus::{
+    CycleKind, Observer, ProbeEvent, Size,
+    av::{
+        Aperture, Field, FieldCut, FieldInfo, FieldWriter, FrameSink, Parity, PixelCode, Retain,
+        VideoStandard as RasterStandard,
+    },
+};
+use top_core::{
+    Composition, Exec, Execution, Inspect, MachineOwner, ResourceTable, Rewind, RuleMatch,
+    RunFault, RunOutcome, System, TableKind,
+    atari8_bus::{self, Board, LINE_CLOCKS, Output, Phase},
+    run::{Pass, StopPlan, StopWorkspace, run_stoppable},
+};
+use top_gtia::{ColourClock, Gtia, Resolved};
+use top_pokey::Pokey;
+use top_state::{Slot, StateError, Synced};
+use top_time::{DomainId, Time};
+
+use crate::{
+    Config, ConsoleInput, InputError, LaunchError, Machine, RomImages, Scalars, VideoStandard,
+    machine::{COLOUR_TICKS, LINE_TICKS, MAX_CUT, SLOT_TICKS, changes_pins, grid, previous},
+    state::SlotPhase,
+    video,
+};
+
+const SALLY: u8 = 0;
+
+/// The static Atari XEGS composition.
+pub struct A8;
+
+/// Construction failed before the machine reached its first edge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PowerOnError {
+    Launch(LaunchError),
+    State(StateError),
+}
+
+impl A8 {
+    /// Power on a resolved Atari XEGS machine at local tick zero.
+    ///
+    /// # Errors
+    ///
+    /// Refuses incompatible firmware, unsupported boards, or a state layout
+    /// that cannot be represented by the kernel.
+    pub fn power_on(
+        config: Config,
+        rom: RomImages,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, PowerOnError> {
+        let machine = Machine::new(config, rom).map_err(PowerOnError::Launch)?;
+        let identity = machine.identity();
+        let mut synced = Synced::new(machine, instance, &identity).map_err(PowerOnError::State)?;
+        synced.set_cut(Time::md(0));
+        Ok(System::from_synced(synced))
+    }
+}
+
+impl Composition for A8 {
+    type Machine = Machine;
+    const REFERENCE_DOMAIN: DomainId = DomainId::Md;
+
+    fn table(_: TableKind) -> &'static ResourceTable {
+        Machine::resource_table()
+    }
+
+    fn scalar_seed(machine: &Machine) -> Scalars {
+        machine.scalars()
+    }
+
+    fn reference_bounds(_: &Machine, from: Time, target: Time) -> Option<(u64, u64)> {
+        (from.domain == DomainId::Md
+            && target.domain == DomainId::Md
+            && (from.edge..=MAX_CUT).contains(&target.edge))
+        .then_some((from.edge, target.edge))
+    }
+
+    fn run<X: Exec>(machine: &mut Machine, run: &mut Execution<'_, X>, _: u64) {
+        execute(machine, run, &mut ());
+    }
+}
+
+mod owner {
+    pub struct Key(());
+    pub(super) const KEY: Key = Key(());
+}
+
+impl MachineOwner for A8 {
+    type Key = owner::Key;
+}
+
+fn execute<X: Exec>(machine: &mut Machine, run: &mut Execution<'_, X>, sink: &mut impl FrameSink) {
+    atari8_bus::run_output(machine, run, sink);
+    run.check_frontier(run.stop_at());
+}
+
+impl Machine {
+    #[cold]
+    fn reset_at_opening(&mut self, at: u64) {
+        let circuit = self.board.reset_button(at);
+        // The currently supported boards use hardware reset. See U-3306 for
+        // qualification of the contact at the slot opening.
+        debug_assert_eq!(circuit, ResetCircuit::HardwareReset);
+        self.antic.warm_reset();
+        self.cpu.reset(true);
+        self.bus.held_read = None;
+        self.bus.reset_held = true;
+        self.inputs.reset_pending = false;
+        self.output.retime = self.output.retime.wrapping_add(1);
+    }
+}
+
+impl Board for Machine {
+    const COLOUR_TICKS: u64 = COLOUR_TICKS;
+    const PCM_RATE: u32 = RATE;
+    const CPU_MASTER: u8 = SALLY;
+
+    type Select = crate::Region;
+    type Completion = (bool, bool);
+
+    #[inline]
+    fn cpu(&mut self) -> &mut Cpu<Sally> {
+        &mut self.cpu
+    }
+
+    #[inline]
+    fn antic(&mut self) -> &mut Antic {
+        &mut self.antic
+    }
+
+    #[inline]
+    fn gtia(&mut self) -> &mut Gtia {
+        &mut self.gtia
+    }
+
+    #[inline]
+    fn pokey(&mut self) -> &mut Pokey {
+        &mut self.pokey
+    }
+
+    #[inline]
+    fn lines(&self) -> Lines {
+        Lines {
+            nmi_low: self.antic.nmi(),
+            irq_low: self.board.irq_asserted(self.pokey.irq_asserted()),
+            so_low: false,
+        }
+    }
+
+    #[inline]
+    fn next_half(&self) -> u64 {
+        self.bus.next_half
+    }
+
+    #[inline]
+    fn set_next_half(&mut self, at: u64) {
+        self.bus.next_half = at;
+    }
+
+    #[inline]
+    fn phase(&self) -> Phase {
+        match self.bus.phase {
+            SlotPhase::Closed => Phase::Closed,
+            SlotPhase::Dma => Phase::Dma,
+            SlotPhase::Rdy => Phase::Rdy,
+            SlotPhase::Granted => Phase::Granted,
+            SlotPhase::Reset => Phase::Reset,
+        }
+    }
+
+    #[inline]
+    fn set_phase(&mut self, phase: Phase) {
+        self.bus.phase = match phase {
+            Phase::Closed => SlotPhase::Closed,
+            Phase::Dma => SlotPhase::Dma,
+            Phase::Rdy => SlotPhase::Rdy,
+            Phase::Granted => SlotPhase::Granted,
+            Phase::Reset => SlotPhase::Reset,
+        };
+    }
+
+    #[inline]
+    fn shared_bus(&self) -> u8 {
+        self.bus.shared
+    }
+
+    #[inline]
+    fn clear_held_read(&mut self) {
+        self.bus.held_read = None;
+    }
+
+    #[inline]
+    fn has_held_read(&self) -> bool {
+        self.bus.held_read.is_some()
+    }
+
+    fn peek_held_read(&mut self, address: u16) {
+        self.bus.held_read = Some(self.peek(self.bus.next_half, address).value);
+    }
+
+    #[inline]
+    fn drive_held_read(&mut self) {
+        if let Some(value) = self.bus.held_read {
+            self.bus.shared = value;
+        }
+    }
+
+    #[inline]
+    fn next_input(&self) -> u64 {
+        self.inputs.next()
+    }
+
+    fn apply_input(&mut self) -> bool {
+        let input = self.inputs.pop();
+        self.inputs.reset_pending |= self.console.set_key(input.key, input.pressed);
+        self.publish_console();
+        false
+    }
+
+    fn drive_pots(&mut self, _: u64) {
+        Machine::drive_pots(self);
+    }
+
+    #[inline]
+    fn begin_edge(&mut self, at: u64, output: &mut Output<'_, impl FrameSink + ?Sized>) {
+        if self.inputs.next() == at {
+            self.output
+                .audio
+                .finish_at_rate(grid(self.profile().video()), at, |index, pcm| {
+                    output.pcm(index, pcm);
+                });
+        }
+    }
+
+    #[inline]
+    fn after_transfer(&mut self, _: u64, _: &mut Output<'_, impl FrameSink + ?Sized>) {
+        if core::mem::take(&mut self.publish_pins) {
+            self.publish_mapping();
+        }
+    }
+
+    #[inline]
+    fn reset_pending(&self) -> bool {
+        self.inputs.reset_pending
+    }
+
+    #[inline]
+    fn step_reset(&mut self, at: u64) {
+        if self.inputs.reset_pending {
+            self.reset_at_opening(at);
+        } else if self.bus.reset_held {
+            self.cpu.reset(false);
+            self.bus.reset_held = false;
+        }
+    }
+
+    #[inline]
+    fn cpu_select(&self, address: u16, _: Direction) -> Self::Select {
+        self.board.decode(address)
+    }
+
+    #[inline]
+    fn antic_select(&self, address: u16) -> Self::Select {
+        self.board.decode(address)
+    }
+
+    #[inline]
+    fn is_gtia(region: Self::Select) -> bool {
+        matches!(region, crate::Region::Io(Io::Gtia(_)))
+    }
+
+    #[inline]
+    fn is_pokey(region: Self::Select) -> bool {
+        matches!(region, crate::Region::Io(Io::Pokey(_)))
+    }
+
+    #[inline]
+    fn needs_eager_audio(region: Self::Select, _: u16, direction: Direction) -> bool {
+        Self::is_pokey(region)
+            || (region == crate::Region::Io(Io::Gtia(0x1f))
+                && matches!(direction, Direction::Write(_)))
+    }
+
+    #[inline]
+    fn cpu_bus(&mut self, at: u64, _: Self::Select, address: u16, direction: Direction) -> u8 {
+        self.cpu_transfer(at, address, direction)
+    }
+
+    fn observed_cpu_bus<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        _: Beam,
+        selected: Self::Select,
+        request: Proposal,
+    ) -> u8 {
+        let byte = self.cpu_bus(at, selected, request.pin_address, request.direction);
+        if X::OBSERVED {
+            run.probe(&ProbeEvent::After {
+                master: SALLY,
+                addr: u32::from(request.pin_address),
+                size: Size::Byte,
+                pc: None,
+                data: u32::from(byte),
+                kind: cycle_kind(request),
+                at,
+            });
+        }
+        byte
+    }
+
+    #[inline]
+    fn dma_read<X: Exec>(
+        &mut self,
+        _: &mut Execution<'_, X>,
+        at: u64,
+        _: Self::Select,
+        address: u16,
+        _: Option<DmaKind>,
+    ) {
+        let sample = self.read_bus(at, address);
+        self.bus.shared = sample.value;
+        if changes_pins(sample.region) {
+            if at % SLOT_TICKS == 0 {
+                // A P/M or display-list opening strobe belongs to this edge.
+                self.publish_mapping();
+            } else {
+                self.publish_pins = true;
+            }
+        }
+    }
+
+    #[inline]
+    fn refresh(&mut self, _: u64) {
+        self.bus.shared = self.board.refresh_sample();
+    }
+
+    #[inline]
+    fn field_cut(&mut self) {
+        self.output.fields = self.output.fields.wrapping_add(1);
+    }
+
+    #[inline]
+    fn clock_pokey(&mut self) {
+        self.pokey.clock_half(|code| self.keyboard.scan(code));
+    }
+
+    fn audio_edge(&mut self, at: u64, output: &mut Output<'_, impl FrameSink + ?Sized>) {
+        self.output.audio.clock_at_rate(
+            grid(self.profile().video()),
+            at,
+            self.pokey.audio().mixed,
+            |index, pcm| output.pcm(index, pcm),
+        );
+    }
+
+    fn audio_batch(
+        &mut self,
+        first: u64,
+        clocks: u16,
+        output: &mut Output<'_, impl FrameSink + ?Sized>,
+    ) {
+        // This board clocks the keyboard and serial pins eagerly. The batch
+        // path would receive a single constant POKEY pin level.
+        for half in 0..clocks {
+            self.audio_edge(first + u64::from(half) * COLOUR_TICKS, output);
+        }
+    }
+
+    fn pack_colour(colour: ColourClock) -> PixelCode {
+        video::pack(colour)
+    }
+
+    fn video_clock(
+        &mut self,
+        beam: Beam,
+        x: u8,
+        resolved: Resolved,
+        output: &mut Output<'_, impl FrameSink + ?Sized>,
+    ) {
+        let at = self.bus.next_half;
+        self.output.video.clock(
+            at - u64::from(x) * COLOUR_TICKS,
+            beam.line,
+            at,
+            resolved,
+            output,
+        );
+    }
+
+    fn video_clocks(
+        &mut self,
+        origin: u64,
+        raster: u16,
+        at: u64,
+        words: &[PixelCode],
+        held: Option<ColourClock>,
+        output: &mut Output<'_, impl FrameSink + ?Sized>,
+    ) {
+        self.output
+            .video
+            .clocks(origin, raster, at, words, held, output);
+    }
+
+    fn finish_output(&mut self, cut: u64, output: &mut Output<'_, impl FrameSink + ?Sized>) {
+        self.output.video.finish(cut, output);
+        self.output
+            .audio
+            .finish_at_rate(grid(self.profile().video()), cut, |index, pcm| {
+                output.pcm(index, pcm);
+            });
+    }
+
+    fn before_cpu_complete(&self) -> Self::Completion {
+        (
+            self.cpu.debug_interrupt_vector().is_some(),
+            self.cpu.debug_completing_instruction(),
+        )
+    }
+
+    fn after_cpu_complete<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        _: Beam,
+        (interrupt, instruction): Self::Completion,
+    ) {
+        if !X::OBSERVED {
+            return;
+        }
+        if interrupt && !self.inputs.reset_pending {
+            run.probe(&ProbeEvent::HandlerEntry {
+                master: SALLY,
+                pc: u32::from(self.cpu.registers().pc),
+                at,
+            });
+        } else if instruction && self.cpu.debug_at_dispatch() {
+            run.probe(&ProbeEvent::InsnEnd { master: SALLY, at });
+        }
+    }
+
+    fn observe_timing<X: Exec>(&self, _: &mut Execution<'_, X>, _: u64, _: Beam, _: bool, _: bool) {
+    }
+    fn observe_reset<X: Exec>(&self, _: &mut Execution<'_, X>, _: u64) {}
+    fn observe_opening<X: Exec>(
+        &self,
+        _: &mut Execution<'_, X>,
+        _: u64,
+        _: Beam,
+        _: bool,
+        _: Option<DmaKind>,
+    ) {
+    }
+    fn observe_slot_owner<X: Exec>(&self, _: &mut Execution<'_, X>, _: u64, _: Beam) {}
+    fn observe_colour<X: Exec>(&self, _: &mut Execution<'_, X>, _: Beam, _: u8, _: u32) {}
+    fn observe_audio<X: Exec>(&self, _: &mut Execution<'_, X>, _: u64) {}
+
+    fn observe_insn<X: Exec>(
+        &self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        _: Beam,
+        request: Proposal,
+    ) {
+        if !X::OBSERVED {
+            return;
+        }
+        run.probe(&ProbeEvent::Insn {
+            master: SALLY,
+            pc: u32::from(request.pin_address),
+            at,
+        });
+    }
+
+    fn observe_before<X: Exec>(
+        &self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        _: Beam,
+        request: Proposal,
+    ) {
+        if !X::OBSERVED {
+            return;
+        }
+        run.probe(&ProbeEvent::Before {
+            master: SALLY,
+            addr: u32::from(request.pin_address),
+            kind: cycle_kind(request),
+            at,
+        });
+    }
+}
+
+const fn cycle_kind(request: Proposal) -> CycleKind {
+    match request.direction {
+        Direction::Write(_) => CycleKind::Write,
+        Direction::Read if matches!(request.kind, AccessKind::Opcode) => CycleKind::Fetch,
+        Direction::Read => CycleKind::Read,
+    }
+}
+
+/// A retained field prediction. Keep the token and its output prefix across stops.
+#[derive(Clone, Copy, Debug)]
+pub struct FieldTarget {
+    pub target: Time,
+    start: Time,
+    retime: u64,
+    index: u64,
+    start_cut: Option<FieldCut>,
+}
+
+/// Execution and timestamped console input for an A8 system.
+pub trait A8Ext {
+    /// Queue a console contact at a local edge. Equal edges keep admission order.
+    ///
+    /// # Errors
+    ///
+    /// Rejects past or foreign ticks, a full queue, or provisional state.
+    fn a8_console(&mut self, at: Time, input: ConsoleInput) -> Result<(), InputError>;
+
+    /// Execute to the exclusive target, appending native GTIA and 48 kHz PCM.
+    fn run_a8_with_output<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind;
+
+    /// Run with stops and retain the same output prefix as uninterrupted execution.
+    fn run_a8_stoppable<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        output: &mut S,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain;
+
+    /// Predict the next exclusive (248,0) cut from the current ANTIC beam.
+    fn a8_field_target(&self) -> Option<FieldTarget>;
+
+    /// Report actual alignment after attempting the retained prediction.
+    fn a8_field_info(&self, field: FieldTarget) -> Option<FieldInfo>;
+
+    /// Finish the native A8 raster. A gap or a short arena marks it incomplete.
+    fn a8_finish_field<'a>(&self, field: FieldTarget, writer: FieldWriter<'a>)
+    -> Option<Field<'a>>;
+}
+
+impl A8Ext for System<A8> {
+    fn a8_console(&mut self, at: Time, input: ConsoleInput) -> Result<(), InputError> {
+        if A8::reference_bounds(self.machine(), self.cut(), at).is_none() {
+            return Err(InputError::Time);
+        }
+        self.access(&owner::KEY)
+            .admit(|machine| machine.inputs.insert(at.edge, input))
+    }
+
+    fn run_a8_with_output<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        let from = self.cut();
+        if A8::reference_bounds(self.machine(), from, target).is_none() {
+            return RunOutcome::InvalidTarget;
+        }
+        if exec.stopping() {
+            return RunOutcome::InvalidPolicy;
+        }
+        if let Err(error) = self
+            .state()
+            .canonical()
+            .and_then(|()| recovery.check(self.state()))
+        {
+            return RunOutcome::StateError(error);
+        }
+        if from == target {
+            return RunOutcome::Reached(from);
+        }
+        let mut access = self.access(&owner::KEY);
+        let mut pass = access.begin_pass();
+        let mut run = Execution::new_reference(exec, target, Machine::resource_table());
+        execute(pass.machine_mut(), &mut run, output);
+        let cut = Time::md(run.stop_at());
+        pass.commit(cut);
+        RunOutcome::Reached(cut)
+    }
+
+    fn run_a8_stoppable<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        output: &mut S,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain,
+    {
+        run_stoppable(
+            self,
+            &owner::KEY,
+            inspect,
+            target,
+            workspace,
+            &mut A8StopPlan { output },
+        )
+    }
+
+    fn a8_field_target(&self) -> Option<FieldTarget> {
+        let machine = self.machine();
+        let start = self.cut();
+        let next = machine.bus.next_half;
+        let beam = machine.beam();
+        let opening = next - next % SLOT_TICKS;
+        let approaching = beam.frame_cut() && start.edge < opening;
+        let target = if approaching {
+            opening
+        } else {
+            opening.checked_add(u64::from(machine.antic.slots_to_frame_cut()) * SLOT_TICKS)?
+        };
+        let target = Time::md(target);
+        A8::reference_bounds(machine, start, target)?;
+        let raster = if start.edge < opening {
+            previous(beam, machine.profile().video())
+        } else {
+            beam
+        };
+        let offset =
+            u64::from(raster.cycle) * SLOT_TICKS + (start.edge + SLOT_TICKS - opening) % SLOT_TICKS;
+        Some(FieldTarget {
+            target,
+            start,
+            retime: machine.output.retime,
+            index: machine.output.fields.wrapping_sub(u64::from(approaching)),
+            start_cut: (!(beam.frame_cut() && start.edge == opening)).then_some(FieldCut {
+                raster: raster.line,
+                offset,
+                line_ticks: LINE_TICKS,
+            }),
+        })
+    }
+
+    fn a8_field_info(&self, field: FieldTarget) -> Option<FieldInfo> {
+        let machine = self.machine();
+        let aligned_end = machine.output.retime == field.retime
+            && machine.bus.next_half == field.target.edge
+            && machine.beam().frame_cut();
+        (self.cut() == field.target).then_some(FieldInfo {
+            index: field.index,
+            complete: aligned_end && (field.start.edge == 0 || field.start_cut.is_none()),
+            aperture: Aperture::FullRaster,
+            standard: match machine.profile().video() {
+                VideoStandard::Ntsc => RasterStandard::Ntsc,
+                VideoStandard::Pal => RasterStandard::Pal,
+            },
+            start: field.start.edge,
+            end: field.target.edge,
+            parity: Parity::Progressive,
+            aligned: field.start_cut.is_none() && aligned_end,
+            start_cut: field.start_cut,
+        })
+    }
+
+    fn a8_finish_field<'a>(
+        &self,
+        field: FieldTarget,
+        writer: FieldWriter<'a>,
+    ) -> Option<Field<'a>> {
+        let info = self.a8_field_info(field)?;
+        let mut captured = writer.finish(info);
+        captured.source = video::SOURCE;
+        let mut raster = info.start_cut.map_or(248, |start| start.raster);
+        let mut origin = info.start;
+        let lines = self.machine().profile().video().field_ticks() / LINE_TICKS;
+        captured.info.complete &= captured.lines.iter().all(|line| {
+            let complete = line.raster == raster
+                && line.origin == origin
+                && line.span_count == 1
+                && captured
+                    .spans
+                    .get(line.first_span as usize)
+                    .is_some_and(|span| {
+                        span.start == 0
+                            && span.period == COLOUR_TICKS
+                            && usize::from(span.count) == LINE_CLOCKS
+                    });
+            raster = if u64::from(raster) + 1 == lines {
+                0
+            } else {
+                raster + 1
+            };
+            origin = origin.saturating_add(LINE_TICKS);
+            complete
+        }) && origin == info.end;
+        Some(captured)
+    }
+}
+
+struct A8StopPlan<'a, S> {
+    output: &'a mut S,
+}
+
+impl<O, R, S> StopPlan<A8, O, R> for A8StopPlan<'_, S>
+where
+    O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    S: Retain,
+{
+    type OutputMark = S::Mark;
+
+    fn mark_output(&mut self) -> S::Mark {
+        self.output.mark()
+    }
+
+    fn rewind_output(&mut self, mark: &S::Mark) {
+        self.output.resume(*mark);
+    }
+
+    fn execute(
+        &mut self,
+        machine: &mut Machine,
+        run: &mut Execution<'_, Inspect<O>>,
+        _: Time,
+        _: Time,
+    ) -> Result<(), (Time, RunFault)> {
+        if run.pass() == Pass::Ties {
+            execute(machine, run, &mut ());
+        } else {
+            execute(machine, run, self.output);
+        }
+        Ok(())
+    }
+
+    fn equality_target(&self, _: &Machine, cut: Time) -> Option<Time> {
+        (cut.edge < MAX_CUT).then(|| Time::md(cut.edge + 1))
+    }
+}

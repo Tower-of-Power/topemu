@@ -6,9 +6,12 @@
 //! decimation of the POKEY pin holds. The coupling pole is a provisional
 //! TopEmu profile, pending hardware measurements (U-1918).
 
+use core::num::NonZeroU32;
+
 use top_state::Pod;
 
-const HZ: u64 = 161_079_525;
+const NTSC_GRID: NonZeroU32 = NonZeroU32::new(161_079_525).unwrap();
+const HZ: u64 = NTSC_GRID.get() as u64;
 pub const RATE: u32 = 48_000;
 pub const PROFILE: u8 = 1;
 const SPEAKER_GAIN: i32 = 2_048;
@@ -64,13 +67,30 @@ impl Mixer {
     ///
     /// # Panics
     /// Call in timestamp order with POKEY's signed pin excursion.
+    #[inline]
     pub fn clock(&mut self, at: u64, pin: i16, emit: impl FnMut(u64, [i16; 2])) {
+        self.clock_at_rate(NTSC_GRID, at, pin, emit);
+    }
+
+    /// Clock the held level on a fixed machine grid. Use the same grid rate
+    /// for the entire mixer lifetime, including after restore.
+    ///
+    /// # Panics
+    /// Call in timestamp order with POKEY's signed pin excursion.
+    #[inline]
+    pub fn clock_at_rate(
+        &mut self,
+        grid: NonZeroU32,
+        at: u64,
+        pin: i16,
+        emit: impl FnMut(u64, [i16; 2]),
+    ) {
         let input = i32::from(pin) + i32::from(self.speaker) * SPEAKER_GAIN;
         let error = i64::from(input) * DC_SCALE - self.dc;
         let level = i32::try_from(error / DC_SCALE).expect("bounded POKEY board excursion");
         self.dc += error * DC_COEFFICIENT / DC_SCALE;
         if level != self.held {
-            self.advance(at, true, emit);
+            self.advance_at_rate(u64::from(grid.get()), at, true, emit);
             self.held = level;
         }
     }
@@ -113,15 +133,34 @@ impl Mixer {
 
     /// Advance the held level to an exclusive cut and emit the closed boxes.
     pub fn finish(&mut self, cut: u64, emit: impl FnMut(u64, [i16; 2])) {
-        self.advance(cut, false, emit);
+        self.finish_at_rate(NTSC_GRID, cut, emit);
     }
 
-    fn advance(&mut self, to: u64, through: bool, mut emit: impl FnMut(u64, [i16; 2])) {
+    /// Finish an exclusive cut using the mixer's fixed machine grid rate.
+    /// Use the same rate for its entire lifetime, including after restore.
+    #[inline]
+    pub fn finish_at_rate(&mut self, grid: NonZeroU32, cut: u64, emit: impl FnMut(u64, [i16; 2])) {
+        self.advance_at_rate(u64::from(grid.get()), cut, false, emit);
+    }
+
+    #[inline]
+    fn advance(&mut self, to: u64, through: bool, emit: impl FnMut(u64, [i16; 2])) {
+        self.advance_at_rate(HZ, to, through, emit);
+    }
+
+    #[inline]
+    fn advance_at_rate(
+        &mut self,
+        hz: u64,
+        to: u64,
+        through: bool,
+        mut emit: impl FnMut(u64, [i16; 2]),
+    ) {
         // A native edge usually stays within the open box. Bound both
         // products before projecting in u64, including on very long runs.
-        if to <= u64::MAX / u64::from(RATE) && self.index <= u64::MAX / HZ && self.at <= to {
+        if to <= u64::MAX / u64::from(RATE) && self.index <= u64::MAX / hz && self.at <= to {
             let scaled = to * u64::from(RATE);
-            let edge = self.index * HZ;
+            let edge = self.index * hz;
             if scaled < edge || !through && scaled == edge {
                 let duration = (to - self.at) * u64::from(RATE);
                 self.area +=
@@ -132,16 +171,16 @@ impl Mixer {
         }
         let to_scaled = u128::from(to) * u128::from(RATE);
         let mut start = u128::from(self.at) * u128::from(RATE);
-        let mut edge = u128::from(self.index) * u128::from(HZ);
+        let mut edge = u128::from(self.index) * u128::from(hz);
         while edge < to_scaled || through && edge == to_scaled {
             self.integrate(edge - start);
-            let mean = self.area / i64::try_from(HZ).expect("bounded box duration");
+            let mean = self.area / i64::try_from(hz).expect("bounded box duration");
             let pcm = i16::try_from(mean).unwrap_or(if mean < 0 { i16::MIN } else { i16::MAX });
             emit(self.index, [pcm; 2]);
             self.index += 1;
             self.area = 0;
             start = edge;
-            edge += u128::from(HZ);
+            edge += u128::from(hz);
         }
         self.integrate(to_scaled - start);
         self.at = to;
@@ -152,12 +191,22 @@ impl Mixer {
     }
 
     #[must_use]
+    #[inline]
     pub fn valid_at(self, cut: u64) -> bool {
+        self.valid_at_rate(NTSC_GRID, cut)
+    }
+
+    /// Validate a checkpoint using the grid rate fixed at mixer creation.
+    /// The caller must enforce the same rate in the machine identity.
+    #[must_use]
+    #[inline]
+    pub fn valid_at_rate(self, grid: NonZeroU32, cut: u64) -> bool {
+        let hz = u128::from(grid.get());
         let now = u128::from(cut) * u128::from(RATE);
-        let start = u128::from(self.index.saturating_sub(1)) * u128::from(HZ);
+        let start = u128::from(self.index.saturating_sub(1)) * hz;
         self.at == cut
             && (cut != 0 || (self.dc, self.held, self.speaker) == (0, 0, false))
-            && u128::from(self.index) == now.div_ceil(u128::from(HZ))
+            && u128::from(self.index) == now.div_ceil(hz)
             && (i64::from(LOW) * DC_SCALE..=i64::from(HIGH) * DC_SCALE).contains(&self.dc)
             && (-RANGE..=RANGE).contains(&self.held)
             && u128::from(self.area.unsigned_abs()) <= (now - start) * RANGE as u128
@@ -172,6 +221,37 @@ mod tests {
     use super::*;
 
     use self::reference::{reference_advance, reference_clock};
+
+    fn rate_witness(grid: NonZeroU32, expected: &[i16]) {
+        let mut state = Mixer::POWER_ON;
+        let mut actual = Vec::new();
+        let mut capture = |index, frame| actual.push((index, frame));
+        state.clock_at_rate(grid, 0, -12_000, &mut capture);
+        state.set_speaker(true);
+        state.clock_at_rate(grid, 1_000, 0, &mut capture);
+        state.set_speaker(false);
+        state.clock_at_rate(grid, 4_100, -4_000, &mut capture);
+        state.finish_at_rate(grid, 10_001, capture);
+        let expected = expected
+            .iter()
+            .enumerate()
+            .map(|(index, level)| (index as u64, [*level; 2]));
+        assert!(actual.into_iter().eq(expected));
+        assert!(state.valid_at_rate(grid, 10_001));
+    }
+
+    #[test]
+    fn xegs_ntsc_pcm_uses_its_exact_rate() {
+        rate_witness(NTSC_GRID, &[0, -2_138, -2_658]);
+    }
+
+    #[test]
+    fn xegs_pal_pcm_uses_its_exact_rate() {
+        rate_witness(
+            NonZeroU32::new(159_610_272).unwrap(),
+            &[0, -2_176, -2_590, -3_999],
+        );
+    }
 
     mod reference {
         use super::*;

@@ -21,13 +21,27 @@ pub enum ConsoleKey {
     Reset = 3,
 }
 
+top_state::pod_enum!(ConsoleKey: u8 { Start = 0, Select = 1, Option = 2, Reset = 3 });
+
 /// Held console panel contacts.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConsolePanel {
     closed: u8,
 }
 
+top_state::pod_struct!(ConsolePanel {
+    1 => closed: u8 => 0..16,
+});
+
+impl Default for ConsolePanel {
+    fn default() -> Self {
+        Self::RELEASED
+    }
+}
+
 impl ConsolePanel {
+    const RELEASED: Self = Self { closed: 0 };
+
     /// Change a switch and return true on a new Reset closure.
     pub fn set_key(&mut self, key: ConsoleKey, pressed: bool) -> bool {
         let mask = 1 << (key as u8);

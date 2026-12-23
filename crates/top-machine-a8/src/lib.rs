@@ -180,6 +180,7 @@
 //! ## Known unknowns
 //!
 //! - U-3303 — Unused PORTB input decay on unmeasured board variants.
+//! - U-3306 — Hardware reset qualification within an XEGS bus slot.
 //!
 //! ## References
 //!
@@ -225,3 +226,27 @@
 
 #![no_std]
 #![forbid(unsafe_code)]
+
+mod input;
+mod machine;
+mod run;
+mod state;
+mod video;
+
+pub use input::{ConsoleInput, InputError};
+pub use machine::{Config, Machine};
+pub use run::{A8, A8Ext, FieldTarget, PowerOnError};
+pub use state::{Parameters, Scalars};
+pub use top_a8::{
+    MACHINE_TAG,
+    board::BusSample,
+    console::ConsoleKey,
+    mmu::{Region, RomImages},
+    profile::{BoardProfile, Boot, LaunchError, Model, VideoStandard},
+    xegs::MissingGameRom,
+};
+
+/// First Atari XEGS board behavior profile (ADR-0039 §6).
+pub const BEHAVIOUR_EPOCH: u16 = 1;
+/// Ordering of input, arbitration, bus effects and interrupt sampling.
+pub const TIE_REVISION: u16 = 1;

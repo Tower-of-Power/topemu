@@ -1,3 +1,10 @@
 # Atari 8-bit tier 2 cartridge record header and R-Time 8 continuation (ADR-0039).
 41384332 1 7654e5f3d6d3d6a4
 41385254 1 a5cdfa37b9116ebd
+
+# XEGS motherboard pins, bus continuation and console panel (ADR-0039).
+# File descriptor computed independently; pending verification by the gate.
+41384244 1 a1c87f16138ff0d3
+# Timestamped console inputs and pending reset. NTSC/PAL native GTIA and PCM continuation.
+4138494f 1 ee7cee4875e19732
+41384156 1 e343c21d59246cea
