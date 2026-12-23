@@ -133,16 +133,18 @@ fn hsc_choice(config: &Config, key: &str) -> rt::HscChoice {
 }
 
 /// The game's board as the header, the catalogue and the player's choices
-/// describe it.
+/// describe it. A start also needs the music data of a catalogued `BupChip`
+/// cartridge, which [`stage`] looks for.
 fn resolve<'a>(
     config: &Config,
     key: &str,
     bytes: &'a [u8],
 ) -> Result<Resolution<'a>, ResolveError> {
-    rt::resolve_with_expansion(
+    rt::resolve_with_music(
         bytes,
         chosen(config, key, bytes),
         hsc_choice(config, key).expansion(),
+        true,
     )
 }
 
@@ -334,13 +336,47 @@ pub(super) fn stage(
     resolution: top_content::FamilyResolution,
 ) -> Result<Staged, Refusal> {
     let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
-    let choice = chosen(config, &key, &bytes);
+    let mut choice = chosen(config, &key, &bytes);
     let picked = saved_board(config, &key).is_some_and(|board| A7800_BOARDS.contains(&board));
-    let (region, board) = match resolve(config, &key, &bytes) {
-        Ok(resolved) => (
-            resolved.board().region,
-            build_board_status(resolution, &resolved, picked),
-        ),
+    let expansion = hsc_choice(config, &key).expansion();
+    let loose = source.member.is_none().then_some(source.path.as_path());
+    // The player's own choice comes before a CDF.
+    let listed = loose
+        .filter(|_| choice == BoardChoice::Auto)
+        .and_then(|rom| rt::cdf_board(&bytes, rom));
+    if let Some(board) = listed {
+        choice = BoardChoice::Explicit(board);
+    }
+    let (music, music_error) = match rt::cartridge_music(&bytes, choice, expansion, loose) {
+        Ok(music) => (music, None),
+        Err(error) => (None, Some(error)),
+    };
+    let (region, board) = match rt::resolve_with_music(&bytes, choice, expansion, music.is_some()) {
+        Ok(resolved) => {
+            let mut status = build_board_status(resolution, &resolved, picked || listed.is_some());
+            if listed.is_some() {
+                status.full = format!(
+                    "{}. Identified by the CDF file next to the game.",
+                    describe(resolved.board())
+                );
+            }
+            if music.is_some() {
+                status.full.push_str(" BupChip music loaded.");
+            } else if let Some(error) = &music_error {
+                status.full.push_str(" No BupChip music: ");
+                status.full.push_str(error);
+                status.full.push('.');
+            }
+            (resolved.board().region, status)
+        }
+        Err(error) if rt::needs_music(error) => {
+            return Err(refuse(match music_error {
+                Some(detail) => Problem::a7800(A7800Problem::MusicDamaged, detail),
+                None => {
+                    Problem::a7800(A7800Problem::MusicMissing, format!("Atari 7800: {error:?}"))
+                }
+            }));
+        }
         Err(error) => {
             let Some(prompt) = prompt(&key, &bytes, error) else {
                 return Err(refuse(resolve_problem(error)));
@@ -368,6 +404,7 @@ pub(super) fn stage(
         |slot| crate::bios::path(config, slot.key()).map(Path::to_path_buf),
         Some(&bios_dir),
         Some(&saves_dir),
+        music,
     )
     .map_err(|error| refuse(prepare_problem(&error, region, &source.path)))?
     .with_settings(rt::Settings::read(|name| pbc_option(config, &key, name)));

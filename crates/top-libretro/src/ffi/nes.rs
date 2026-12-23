@@ -29,9 +29,9 @@ use top_host_api::{CoreSession, HostEvent, HostEventKind, OptionSet};
 use top_session::{
     NES_ASPECT_KEY, NES_CONSOLE_KEY, NES_EXPANSION_AUDIO_MOD_KEY, NES_NTSC_FILTER_KEY,
     NES_OVERSCAN_CROP_KEY, NES_PALETTE_KEY, NES_POWER_ON_RAM_KEY, NES_REGION_KEY,
-    NES_RUN_AHEAD_KEY, NesAspectMode, NesBootOptions, NesConsoleChoice, NesCropPreset,
-    NesCustomPalette, NesPaletteMode, NesPowerOnRamChoice, NesRegionChoice, NesSession, NtscFilter,
-    PAL_EXPANDED_BYTES, WriteAck,
+    NES_RUN_AHEAD_KEY, NES_SPRITE_LIMIT_KEY, NesAspectMode, NesBootOptions, NesConsoleChoice,
+    NesCropPreset, NesCustomPalette, NesPaletteMode, NesPowerOnRamChoice, NesRegionChoice,
+    NesSession, NtscFilter, PAL_EXPANDED_BYTES, WriteAck,
 };
 
 use super::{
@@ -86,6 +86,7 @@ pub(super) fn update(environment: Environment, session: &mut NesSession) {
         NES_NTSC_FILTER_KEY,
         NES_ASPECT_KEY,
         NES_RUN_AHEAD_KEY,
+        NES_SPRITE_LIMIT_KEY,
     ] {
         if let Some(value) = options::variable(environment, key)
             && session.value(key) != Some(value.as_str())
@@ -159,6 +160,11 @@ impl Launch {
                     Some("2") => NonZeroU8::new(2),
                     _ => None,
                 },
+                machine_altering_options: value(NES_SPRITE_LIMIT_KEY)
+                    .filter(|value| value == "on")
+                    .map(|_| NES_SPRITE_LIMIT_KEY.into())
+                    .into_iter()
+                    .collect(),
                 ..NesBootOptions::default()
             },
             ram: value(NES_POWER_ON_RAM_KEY)

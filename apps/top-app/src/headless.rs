@@ -604,6 +604,16 @@ impl<B: GfxBackend> Runner<'_, B> {
                 .clone()
                 .unwrap_or_else(|| folders.path(DataFolder::Saves, config));
             let bios = folders.path(DataFolder::Bios, config);
+            let music = top_runtime::launch::a7800::cartridge_music(
+                &rom,
+                top_runtime::launch::a7800::BoardChoice::Auto,
+                config.a7800_hsc.expansion(),
+                source.member.is_none().then_some(source.path.as_path()),
+            )
+            .unwrap_or_else(|error| {
+                eprintln!("BupChip music: {error}");
+                None
+            });
             let prepared = top_runtime::launch::a7800::Prepared::new_with_hsc(
                 rom,
                 top_runtime::launch::a7800::BoardChoice::Auto,
@@ -611,6 +621,7 @@ impl<B: GfxBackend> Runner<'_, B> {
                 |slot| crate::bios::path(config, slot.key()).map(Path::to_owned),
                 Some(&bios),
                 Some(&saves),
+                music,
             )?;
             let (symbols, diagnostics) = if source.member.is_none() {
                 crate::launch::a7800_symbols::discover(&source.path)

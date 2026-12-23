@@ -79,7 +79,12 @@ are CPU wall times, **not GPU execution timestamps or physical scanout times**.
 * `sample`: the existing once-per-30-fields core instrumentation, independent
   of whether that picture survives the mailbox. Contains `host_ns`, the
   runtime `field` counter, `wall_ms` (estimated exclusive stage CPU wall times),
-  and `work` (deterministic unit counts indexed by `stage_names`). Runtime field counters
+  and `work` (deterministic unit counts indexed by `stage_names`). `clock_read_ns`
+  is the cost of one clock read, calibrated for that field and already subtracted
+  from each timed segment. `unattributed_ms` estimates the clock reads inside the
+  field; the stages and it add up to the measured time. Rows without these two are
+  from before the calibration: their stages of many tiny segments read too high,
+  so do not compare their shares with newer ones. Runtime field counters
   may change across resets/restores; timestamps remain monotonic.
 * `field`: one row for **every completed core field** except the first, whether
   or not the shell showed its picture. `field` is the counter `sample` uses.

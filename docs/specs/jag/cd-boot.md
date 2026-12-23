@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 This spec is a staging document for #791, cut J6. No module implements it: the behaviour belongs to
 the Jaguar CD expansion ROM. It belongs in the header of an open CD ROM and is removed from here by
-the pull request that adds that source. The call list itself is in [cd-bios-calls.md](cd-bios-calls.md)
+the pull request that adds that source. The call list itself is in [`cd_bios.rs`](../../../crates/top-core/src/jag/cd_bios.rs)
 and is not repeated.
 
 # Spec — jag/cd-boot: from the console ROM to the first instruction of a disc

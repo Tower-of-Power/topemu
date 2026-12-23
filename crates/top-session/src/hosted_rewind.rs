@@ -8,7 +8,9 @@ use top_host_api::{FrameRef, PixelFormat, Ratio, StateError, Time};
 
 use crate::{
     picture_codec,
-    rewind::{self, KEY_INTERVAL, Payload, RewindCapture, RewindCounters, RewindResult},
+    rewind::{
+        self, KEY_INTERVAL, Payload, RewindCapture, RewindCounters, RewindPicture, RewindResult,
+    },
 };
 
 /// An owned software frame associated with a hosted rewind cut.
@@ -106,6 +108,53 @@ impl Picture {
             Self::Raw(picture) => Ok(HostedRewindPicture::clone(picture)),
             Self::Packed(picture) => picture.unpack(),
         }
+    }
+}
+
+/// The drawn picture of a native session's rewind cut, with what else the
+/// session needs to show it. The worker packs the pixels.
+pub(crate) struct StoredPicture<T> {
+    pixels: Picture,
+    pub(crate) about: T,
+}
+
+impl<T> StoredPicture<T> {
+    pub(crate) const fn new(pixels: Arc<HostedRewindPicture>, about: T) -> Self {
+        Self {
+            pixels: Picture::Raw(pixels),
+            about,
+        }
+    }
+
+    /// The pixels as the session shows them. Raw ones are shared, not copied.
+    ///
+    /// # Errors
+    /// Refuses malformed packed pixels.
+    pub(crate) fn pixels(&self) -> Result<Arc<HostedRewindPicture>, StateError> {
+        match &self.pixels {
+            Picture::Raw(picture) => Ok(Arc::clone(picture)),
+            Picture::Packed(picture) => picture.unpack().map(Arc::new),
+        }
+    }
+}
+
+impl<T: Copy> RewindPicture for StoredPicture<T> {
+    fn retained_bytes(&self) -> usize {
+        size_of::<Self>() + self.pixels.retained_bytes()
+    }
+
+    fn unpacked(&self) -> Option<Arc<HostedRewindPicture>> {
+        match &self.pixels {
+            Picture::Raw(picture) => Some(Arc::clone(picture)),
+            Picture::Packed(_) => None,
+        }
+    }
+
+    fn with_packed(&self, packed: PackedPicture) -> Option<Self> {
+        matches!(self.pixels, Picture::Raw(_)).then(|| Self {
+            pixels: Picture::Packed(Box::new(packed)),
+            about: self.about,
+        })
     }
 }
 
