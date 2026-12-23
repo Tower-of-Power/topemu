@@ -101,7 +101,8 @@ pub struct ProfileCallNode {
     /// Optional label at the entry, truncated to [`MAX_PROFILE_SYMBOL_BYTES`].
     pub symbol: Option<String>,
     /// Observed calls and handler entries that reached this path. Zero for a
-    /// path start, which is inferred and never entered by an observed call.
+    /// path start, which is inferred and never entered by an observed call,
+    /// and for every node of a profiler that does not count calls per path.
     pub entries: u64,
     /// Cost of the instructions executed in this function on this path,
     /// callees excluded.

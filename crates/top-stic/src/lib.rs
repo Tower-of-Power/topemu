@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: MPL-2.0
+//! General Instrument AY-3-8900 and AY-3-8900-1 Standard Television
+//! Interface Chip (STIC).
+//!
+//! # Used in
+//!
+//! The Mattel Intellivision Master Component (AY-3-8900) and the
+//! Intellivision II (AY-3-8900-1) (consensus \[2]\[4]).
+//!
+//! # Overview
+//!
+//! The STIC draws a background of 20 × 12 cards of 8 × 8 pixels and eight
+//! moving objects, in sixteen colours, and reports collisions. It is clocked
+//! by the board crystal, one pixel per crystal period, four pixels per
+//! processor machine cycle. It shares the processor bus: it sits between
+//! the processor and the two graphics memories (GROM and GRAM), raises the
+//! frame interrupt, and requests the bus once per card row to copy twenty
+//! words of the background table out of system RAM (consensus \[2]\[3]).
+//! Pixels are two scan lines tall, so the 96 rows cover 192 lines. The
+//! rightmost pixel column is not displayed (consensus \[2]).
+//!
+//! # Register / port map
+//!
+//! Sixty-four addresses, a 14-bit data path. Unimplemented bits read as one.
+//!
+//! ```text
+//! addr     register          bits
+//! 00..07   object X          7:0 X, 8 interacts (collisions), 9 visible, 10 double width
+//! 08..0F   object Y          6:0 Y, 7 sixteen rows, 8 double height, 9 quadruple height,
+//!                            10 mirror X, 11 mirror Y
+//! 10..17   object attribute  2:0 foreground low, 10:3 card, 11 card from GRAM,
+//!                            12 foreground bit 3, 13 behind the background
+//! 18..1F   object collision  7:0 objects 0..7, 8 background, 9 border; sticky
+//! 20       display enable    write strobe, once per frame
+//! 21       mode select       read: Colour Stack; write: Foreground/Background
+//! 28..2B   colour stack      3:0 colour
+//! 2C       border colour     3:0 colour
+//! 30       horizontal delay  2:0 pixels
+//! 31       vertical delay    2:0 rows of pixels
+//! 32       border extension  0 left 8 pixels, 1 top 8 pixels
+//!
+//! processor address          target
+//! 0000..003F                 registers, read and write
+//! 0040..007F                 registers, read only
+//! 4000/8000/C000 + 00..3F    registers, write only (4021/8021/C021 also on read)
+//! 3000..37FF                 GROM, read only
+//! 3800..3FFF                 GRAM (512 bytes, repeated), read and write
+//! 7800/B800/F800 + 000..7FF  GRAM, write only
+//!
+//! background word, Colour Stack mode
+//! GROM card      2:0 foreground, 10:3 card, 11 = 0, 12 = 0, 13 advance stack
+//! GRAM card      2:0 foreground low, 8:3 card, 11 = 1, 12 foreground bit 3, 13 advance
+//! squares        11 = 0, 12 = 1: colours in 2:0, 5:3, 8:6 and {13, 10:9}
+//!
+//! background word, Foreground/Background mode
+//!                2:0 foreground, 8:3 card, 11 GRAM, background {12, 13, 10:9}
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Frame sequence** (consensus for the structure \[2]\[3], single
+//!    source for the counts, U-4300). An NTSC frame is 262 lines of 57
+//!    machine cycles, 14 934 cycles. At the start of vertical blank the chip
+//!    asserts the interrupt request and holds it for 3 791 cycles. For
+//!    about 2 900 cycles from the interrupt the registers accept reads and
+//!    writes. Until about cycle 3 796 the processor can still reach GROM
+//!    and GRAM. After that the chip owns the graphics memories until the
+//!    next interrupt.
+//! 2. **Display enable.** A write to address `$20` during the register
+//!    window enables the picture for the coming frame. Without it the frame
+//!    shows the border colour only and no bus copy happens (consensus
+//!    \[2]\[3]).
+//! 3. **Mode select.** The access direction at `$21` is the command: a read
+//!    selects Colour Stack mode, a write selects Foreground/Background mode.
+//!    The data is not used (consensus \[2]).
+//! 4. **Bus copy.** One scan line before each card row the chip requests
+//!    the bus for 114 cycles and copies twenty background words into its
+//!    row buffer, which it replays for the sixteen lines of the row. The
+//!    processor grants only after an interruptible instruction. If the
+//!    grant comes later than about 57 cycles the row is drawn again from
+//!    the old buffer and the rest of the picture moves down (single source
+//!    \[2], U-4300).
+//! 5. **Colour Stack.** Four colours form a circular stack that restarts at
+//!    the first entry every frame. A card with bit 13 set advances the
+//!    stack before it is drawn. In squares cells colours 0..6 are solid
+//!    and interact with objects; colour 7 shows the current stack colour,
+//!    does not interact and never advances the stack (consensus \[2]).
+//! 6. **Foreground/Background.** The foreground is limited to colours
+//!    0..7 and only cards 0..63 can be shown (consensus \[2]). The order of
+//!    the four background colour bits is recorded as U-4311.
+//! 7. **Objects.** Eight objects, eight pixels wide, eight or sixteen rows
+//!    tall. Rows are half-height by default (one scan line); the two height
+//!    bits scale by 2, 4 or 8. X and Y place (8, 8) at the first visible
+//!    pixel; X = 0 hides an object. An invisible object still collides when
+//!    its interaction bit is set (consensus \[2]\[3]).
+//! 8. **Collisions.** Bits accumulate as the picture is composed and stay
+//!    set until the program clears them. An object never reports itself
+//!    (consensus \[2]).
+//! 9. **Scrolling.** The delay registers shift the whole background right
+//!    and down by 0..7 pixels; the border extension bits hide the first
+//!    column and row of cards. A non-zero vertical delay shows part of a
+//!    thirteenth row (consensus \[2]\[3]).
+//! 10. **Read-back.** Unimplemented bits read as one within the 14-bit
+//!     path. Reads outside the register window, bits 15:14 and the collision
+//!     self bit are U-4302.
+//!
+//! # Known unknowns
+//!
+//! - [U-4300](../../../docs/unknowns/U-4300-intv-stic-frame-sequence-cycle-counts.md) — exact cycle counts of the frame sequence.
+//! - [U-4302](../../../docs/unknowns/U-4302-intv-stic-readback-and-floating-bus.md) — read-back masks and accesses outside the windows.
+//! - [U-4305](../../../docs/unknowns/U-4305-intv-pal-secam-timing-and-palette.md) — PAL and SECAM timing and palette.
+//! - [U-4311](../../../docs/unknowns/U-4311-intv-stic-foreground-background-colour-bits.md) — background colour bit order in Foreground/Background mode.
+//!
+//! # References
+//!
+//! - \[1] General Instrument, *AY-3-8900/AY-3-8900-1 Standard Television Interface Chip* data sheet, GI Microelectronics Data Catalog.
+//! - \[2] Intellivision Wiki, pages "STIC", "Memory Map", "`VBlank` Interrupt", "`VBlank` Period 1", "`VBlank` Period 2", "BUSRQ", "Colored Squares Mode". <http://wiki.intellivision.us/>
+//! - \[3] Joseph Zbiciak, SDK-1600 documentation, STIC prose description. <http://spatula-city.org/~im14u2c/intv/>
+//! - \[4] `TopEmu`, `docs/research/intv/hardware.md` §3.
+//!
+//! # Provenance
+//!
+//! Written from the documents above. No emulator source, vendor source or
+//! firmware disassembly was consulted. Never compiled at the time of
+//! writing: the crate is outside the workspace until integration. This
+//! skeleton holds the data structures; the frame sequencer and the
+//! composition are plan tickets B3 to B7.
+
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
+
+pub mod background;
+pub mod decode;
+pub mod object;
+pub mod registers;
+pub mod timing;
+
+/// The sixteen colours, by register value (official \[1], names per \[2]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[repr(u8)]
+pub enum Colour {
+    Black = 0,
+    Blue = 1,
+    Red = 2,
+    Tan = 3,
+    DarkGreen = 4,
+    Green = 5,
+    Yellow = 6,
+    White = 7,
+    Grey = 8,
+    Cyan = 9,
+    Orange = 10,
+    Brown = 11,
+    Pink = 12,
+    LightBlue = 13,
+    YellowGreen = 14,
+    Purple = 15,
+}
+
+/// Background cards per row.
+pub const COLUMNS: usize = 20;
+/// Background card rows.
+pub const ROWS: usize = 12;
+/// Words in the background table.
+pub const BACKGROUND_WORDS: usize = COLUMNS * ROWS;
+/// Pixels per card edge.
+pub const CARD_SIZE: usize = 8;
+/// Bytes in the character ROM (256 cards).
+pub const GROM_BYTES: usize = 2048;
+/// Bytes in the character RAM (64 cards).
+pub const GRAM_BYTES: usize = 512;
+/// Number of moving objects.
+pub const OBJECTS: usize = 8;

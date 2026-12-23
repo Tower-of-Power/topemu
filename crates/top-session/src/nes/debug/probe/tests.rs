@@ -683,3 +683,23 @@ fn the_last_writer_names_the_instruction_or_the_debugger() {
     assert_eq!(Probe::last_writer_tracking(&nes), Some(false));
     assert!(run(&mut nes).0.is_none());
 }
+
+#[test]
+fn a_search_survives_a_working_freeze_and_ends_at_a_reset() {
+    let mut nes = session();
+    assert!(run(&mut nes).0.is_none());
+    // The program increments $08, so the freeze rewrites it at every field.
+    nes.add_freeze(WRAM, 8, 1).unwrap();
+    nes.memory_search_start(search(0, 0x10, MemorySearchInitial::Unknown))
+        .unwrap();
+    for _ in 0..3 {
+        assert!(run(&mut nes).0.is_none());
+    }
+    assert!(nes.nes_edit_log().unwrap().iter().any(|edit| edit.freeze));
+    assert!(Probe::memory_search_page(&nes, 0, 1).is_ok());
+    CoreSession::reset(&mut nes, top_host_api::ResetKind::Soft).unwrap();
+    assert!(matches!(
+        Probe::memory_search_page(&nes, 0, 1),
+        Err(DebugError::Unavailable)
+    ));
+}

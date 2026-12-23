@@ -79,8 +79,9 @@ pub(crate) fn link(
     family: top_content::Family,
 ) -> io::Result<(Vec<u8>, Pack)> {
     let mut pack = crate::pack::open(path)?;
-    let image = rom_overlay::apply(&mut pack, beneath, family)
-        .map_err(|error| io::Error::other(crate::pack::printable(&error.to_string())))?;
+    let image = rom_overlay::apply(&mut pack, beneath, family).map_err(|error| {
+        io::Error::other(crate::pack::printable(&crate::patch_text::overlay(&error)))
+    })?;
     Ok((image, pack))
 }
 

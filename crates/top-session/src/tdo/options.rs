@@ -33,6 +33,8 @@ pub const TDO_FAST_CEL_CLAIM_REFUSAL: &str = "Fast CEL is a machine-altering enh
 pub const TDO_PATCHED_NORSA_CLAIM_REFUSAL: &str = "PatchedNoRsa firmware is machine-altering for claim admission and is refused under Hardcore, Ranked, and Verify.";
 /// Explicit claim refusal reason when non-stock `OpenFirmware` / synthetic firmware is loaded.
 pub const TDO_OPEN_FIRMWARE_CLAIM_REFUSAL: &str = "OpenFirmware is a separate non-stock machine identity and is refused for stock Hardcore, Ranked, and Verify claims.";
+/// Explicit claim refusal reason when the project's open boot ROM is loaded.
+pub const TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL: &str = "The TopEmu open boot ROM loads media without a signature check. It is a separate non-stock machine identity and is refused for Hardcore, Ranked, and Verify claims.";
 /// Explicit claim refusal reason when run-ahead, movies, or a detached/private timeline is active.
 pub const TDO_RUN_AHEAD_CLAIM_REFUSAL: &str =
     "3DO stock claims require a live timeline without prediction or movies.";
@@ -82,6 +84,7 @@ impl ResolvedTdoSettings {
             TdoFirmwareClass::Stock => None,
             TdoFirmwareClass::PatchedNoRsa => Some(TDO_PATCHED_NORSA_CLAIM_REFUSAL),
             TdoFirmwareClass::OpenFirmware => Some(TDO_OPEN_FIRMWARE_CLAIM_REFUSAL),
+            TdoFirmwareClass::TopEmuOpenRom => Some(TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL),
         }
     }
 
@@ -102,6 +105,7 @@ impl ResolvedTdoSettings {
             TdoFirmwareClass::Stock => {}
             TdoFirmwareClass::PatchedNoRsa => reasons.push(TDO_PATCHED_NORSA_CLAIM_REFUSAL),
             TdoFirmwareClass::OpenFirmware => reasons.push(TDO_OPEN_FIRMWARE_CLAIM_REFUSAL),
+            TdoFirmwareClass::TopEmuOpenRom => reasons.push(TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL),
         }
         reasons
     }

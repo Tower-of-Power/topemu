@@ -767,3 +767,50 @@ fn a_change_from_before_a_game_started_is_never_its_input() {
     assert!(rig.frames.take_for_present().is_some());
     assert_eq!(rig.frames.input.unwrap().change.unwrap().sequence, 2);
 }
+
+#[test]
+fn a_change_read_before_a_pause_or_a_load_is_never_reported_after_it() {
+    let host = Stamped::default();
+    let mut rig = host.rig(true);
+    rig.command(Command::Resume);
+    begin(&rig, 0);
+
+    // Read while the last field before the pause runs, so none latched it.
+    let now = rig.clock.now();
+    host.publish(1, now, now);
+    rig.runtime.send(2, Command::Pause).unwrap();
+    rig.script.send(EMULATE).unwrap();
+    rig.reply(2);
+    rig.clock.advance(Duration::from_secs(10));
+    rig.command(Command::Resume);
+    begin(&rig, 1);
+    rig.script.send(EMULATE).unwrap();
+    begin(&rig, 2);
+    assert!(rig.frames.take_for_present().is_some());
+    let shown = rig.frames.input.unwrap();
+    assert_eq!((shown.publication, shown.change), (1, None));
+
+    let now = rig.clock.now();
+    host.publish(2, now, now);
+    for field in 2..4 {
+        rig.script.send(EMULATE).unwrap();
+        begin(&rig, field + 1);
+    }
+    assert!(rig.frames.take_for_present().is_some());
+    let shown = rig.frames.input.unwrap();
+    assert_eq!(shown.change.unwrap().sequence, 2, "playback goes on");
+
+    let now = rig.clock.now();
+    host.publish(3, now, now);
+    rig.runtime
+        .send(3, Command::Load(2_u64.to_be_bytes().to_vec()))
+        .unwrap();
+    rig.script.send(EMULATE).unwrap();
+    rig.reply(3);
+    begin(&rig, 2);
+    rig.script.send(EMULATE).unwrap();
+    begin(&rig, 3);
+    assert!(rig.frames.take_for_present().is_some());
+    let shown = rig.frames.input.unwrap();
+    assert_eq!((shown.publication, shown.change), (3, None));
+}

@@ -734,3 +734,63 @@ fn cd_bios_trace_needs_a_cd_unit_and_the_exact_profile() {
         Err(DebugError::RefusedBecause(TIMING_DEBUGGER_REQUIRES_EXACT))
     );
 }
+
+#[test]
+fn memory_search_reads_dram_and_ends_with_the_timeline() {
+    use top_host_api::{
+        DebugError, MemorySearchEndian, MemorySearchFormat, MemorySearchInitial,
+        MemorySearchRefinement, MemorySearchRequest, MemorySearchSignedness, MemorySearchWidth,
+        Probe,
+    };
+
+    let request = MemorySearchRequest {
+        space: debug::DRAM,
+        address: 0x100,
+        len: 0x10,
+        format: MemorySearchFormat {
+            width: MemorySearchWidth::Word,
+            endian: MemorySearchEndian::Big,
+            signedness: MemorySearchSignedness::Unsigned,
+        },
+        initial: MemorySearchInitial::Unknown,
+    };
+    let mut session = boot(JagOptions::default());
+    assert_eq!(session.searchable_spaces(), [debug::DRAM]);
+    assert!(session.editable_spaces().is_empty());
+    assert_eq!(
+        session.memory_search_page(0, 1),
+        Err(DebugError::Unavailable)
+    );
+    assert_eq!(
+        session.memory_search_start(MemorySearchRequest {
+            space: GPU_SPACE,
+            ..request
+        }),
+        Err(DebugError::InvalidTarget)
+    );
+
+    assert_eq!(session.memory_search_start(request).unwrap().total, 15);
+    // A search only reads, so it does not arm the debugger.
+    assert!(!session.debug.active());
+    let unchanged = session.memory_search_refine(MemorySearchRefinement::Unchanged);
+    assert_eq!(unchanged.unwrap().total, 15);
+    assert_eq!(
+        session.memory_search_page(14, 8).unwrap().rows[0].address,
+        0x10e
+    );
+    push(&mut session, HostEventKind::Reset(ResetKind::Soft));
+    assert_eq!(
+        session.memory_search_page(0, 1),
+        Err(DebugError::Unavailable)
+    );
+
+    session.memory_search_start(request).unwrap();
+    let state = image(&mut session, StateContext::SameInstance);
+    session
+        .load_state(StateContext::SameInstance, StateSource::Bytes(&state))
+        .unwrap();
+    assert_eq!(
+        session.memory_search_page(0, 1),
+        Err(DebugError::Unavailable)
+    );
+}

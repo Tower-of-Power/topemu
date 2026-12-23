@@ -1024,12 +1024,15 @@ fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirrori
         (78, 0 | 1, _) => Mirroring::OneScreenLow,
         (105, _, _) => Mirroring::OneScreenLow,
         (152, _, _) => Mirroring::OneScreenLow,
+        // The console RAM follows PPU A10, whatever the header says.
+        (77, _, _) => Mirroring::Vertical,
         (154, _, _) => Mirroring::OneScreenLow,
         (89, _, _) => Mirroring::OneScreenLow,
         (97, _, _) => Mirroring::Horizontal,
         (95, _, _) => Mirroring::OneScreenLow,
         (172, _, _) => Mirroring::Horizontal,
         (210, 2, _) => Mirroring::OneScreenLow,
+        (177 | 227 | 242, _, _) => Mirroring::Vertical,
         (552, _, _) => Mirroring::Horizontal,
         (137..=139 | 141 | 150 | 243, _, _) => Mirroring::Vertical,
         (_, _, Nametables::Fixed(mirroring)) => mirroring,
@@ -1378,7 +1381,7 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
     let (prg_ram_bytes, prg_nvram_bytes) =
         resolve_prg_memory(inputs, input, mapper.value, submapper.value, battery.value);
     let legacy_chr = if matches!(input.container, NesContainer::Ines1 | NesContainer::Unif)
-        && (input.chips.chr_len() == 0 || matches!(mapper.value, 74 | 119 | 192))
+        && (input.chips.chr_len() == 0 || matches!(mapper.value, 74 | 77 | 119 | 192))
     {
         match mapper.value {
             13 => 16 * KIB,
@@ -1592,6 +1595,8 @@ fn tier2_legacy_memory(
         (105, _) if input.container == NesContainer::Ines1 => split_memory(8 * KIB, battery),
         (118, _) if input.container == NesContainer::Ines1 => split_memory(8 * KIB, battery),
         (18 | 32 | 68, _) if legacy && battery => (0, 8 * KIB),
+        (177 | 240 | 241, _) if legacy => split_memory(8 * KIB, battery),
+        (227 | 242, _) if legacy && battery => (0, 8 * KIB),
         _ => return None,
     };
     // These boards use specific chip capacities. iNES 1.0 units cannot

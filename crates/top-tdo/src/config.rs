@@ -186,6 +186,11 @@ pub enum TdoFirmwareClass {
     PatchedNoRsa = 1,
     /// Open or synthetic test firmware (separate non-stock machine identity).
     OpenFirmware = 2,
+    /// The project's own open boot ROM, built from `firmware/tdo-open` and
+    /// bound to [`crate::open_rom::SHA256`]. It loads media without a signature
+    /// check, so it is a class of its own and never stands for stock firmware,
+    /// for a test fixture or for a user file.
+    TopEmuOpenRom = 3,
 }
 
 /// Typed validation error for [`TdoClockMultiplier`] construction (ADR-0026).
@@ -955,6 +960,18 @@ impl TdoFirmware {
             rom2,
             TdoFirmwareClass::OpenFirmware,
         ))
+    }
+
+    /// The project's own open boot ROM (`TdoFirmwareClass::TopEmuOpenRom`),
+    /// generated from `firmware/tdo-open`. It has no second ROM. Selecting it
+    /// is always an explicit choice of the caller.
+    #[must_use]
+    pub fn topemu_open_rom() -> Self {
+        Self::from_normalized(
+            crate::open_rom::image(),
+            None,
+            TdoFirmwareClass::TopEmuOpenRom,
+        )
     }
 
     fn from_normalized(rom1: Box<[u8]>, rom2: Option<Box<[u8]>>, class: TdoFirmwareClass) -> Self {
