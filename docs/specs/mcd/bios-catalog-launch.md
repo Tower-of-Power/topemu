@@ -80,6 +80,9 @@ The slot follows No-Intro's region label, not the header's region byte.
 
 ### 1.3 Automatic selection
 
+The needed region is the machine region: the user's choice, or the region the
+disc or cartridge declares
+([`crates/top-content/src/region.rs`](../../../crates/top-content/src/region.rs)).
 When no BIOS is chosen for the slot, resolve from the BIOS folder:
 
 1. Collect verified images whose catalog slot is the needed region and
@@ -118,7 +121,7 @@ M1a decides the names. This spec fixes their meaning.
 
 | Input | Meaning |
 |---|---|
-| Board | MD board profile from the machine region setting, with **no cartridge**. The CD slot is `cd_region_from_board(board)`. The domestic-PAL strap has no CD slot and is refused (existing rule). |
+| Board | MD board profile from the machine region, with **no cartridge**. An empty tray declares nothing, so Automatic is USA. The CD slot is `cd_region_from_board(board)`. The domestic-PAL strap has no CD slot and is refused (existing rule). |
 | BIOS | A validated `CdBios` for that slot (`firmware::cd_bios`). Region mismatch is refused (existing `BiosRegionMismatch`). |
 | Media | `NoDisc`, with a closed tray (`crates/top-mcd/src/cdd.rs` §7). It is an explicit media identity constant, not an empty `CdToc` with no fingerprint. Today `new_cd` refuses a timeline without a fingerprint (`MissingDiscFingerprint`). The no-disc constructor never reaches that check. |
 | BRAM | The persisted 8 KiB image or none ([`crates/top-mcd/src/bram.rs` §3](../../../crates/top-mcd/src/bram.rs)). |
@@ -172,7 +175,8 @@ Add an action next to `open_cd` (`headless.rs` `Action`):
 
 - `region` is optional: `usa`, `europe` or `japan`. An explicit region selects
   the machine straps and matching BIOS slot, exactly like the desktop regional
-  entries. Omission retains the configured machine region (USA by default).
+  entries. Omission uses the machine region of the settings file. Under Automatic that is
+  the disc's own region, unless `bios` is given. Without a settings file it is USA.
   The BIOS does not override the selected region; a verified mismatch is refused.
   The trace CLI accepts `--headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan]`.
 - No `rom` and no `cue`. M2 adds an optional `cue` or `chd`.

@@ -125,7 +125,7 @@ fn tdo_and_three_way_ambiguity_surface_cleanly_in_library_and_open() {
         tdo_refusal.problem.firmware_system,
         Some(top_ui::game_list::System::Tdo)
     );
-    assert!(tdo_refusal.problem.summary.contains("panafz1.bin"));
+    assert!(tdo_refusal.problem.summary.contains("3DO System ROM1"));
     let row = scan
         .games
         .iter()
@@ -151,7 +151,7 @@ fn tdo_and_three_way_ambiguity_surface_cleanly_in_library_and_open() {
         app.loading.is_none()
     });
     assert!(app.disc_prompt.is_none());
-    assert!(app.dialog.as_ref().unwrap().lines[0].contains("panafz1.bin"));
+    assert!(app.dialog.as_ref().unwrap().lines[0].contains("3DO System ROM1"));
 }
 
 #[test]
@@ -781,7 +781,14 @@ fn four_way_disc_collision_lists_every_candidate_and_retries_as_pce() {
                 .any(|row| row.source.path == path && row.disc == Some(ListedDisc::Ambiguous))
         );
         let source = top_content::Source::file(path);
+        let identities = || {
+            let folder = crate::launch::ngcd::stream_options(&app.folders, &app.config.settings);
+            std::fs::read_dir(folder.cache_dir.unwrap()).map_or(0, Iterator::count)
+        };
+        let hashed = identities();
         let refusal = app.stage(&source).err().unwrap();
+        // The question comes from bounded reads; the image is not hashed yet.
+        assert_eq!(identities(), hashed);
         for candidate in &candidates {
             assert!(refusal.problem.summary.contains(candidate.label()));
         }
@@ -798,5 +805,74 @@ fn four_way_disc_collision_lists_every_candidate_and_retries_as_pce() {
         .err()
         .unwrap();
         assert!(refusal.problem.firmware, "{}", refusal.problem.summary);
+        assert!(identities() > hashed);
     }
+}
+
+/// #2130. The dialog edits the entry the launch reads.
+#[test]
+fn library_settings_are_stored_under_the_key_the_launch_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let roms = dir.path().join("roms");
+    fs::create_dir(&roms).unwrap();
+    let mut neo = vec![0; 4096 + 0x2_0000];
+    neo[..4].copy_from_slice(b"NEO\x01");
+    neo[4..8].copy_from_slice(&0x2_0000_u32.to_le_bytes());
+    let mut opera = vec![[0; 2048]; 16];
+    write_opera_test_label(&mut opera[0], 16, 1);
+    write_opera_empty_root(&mut opera[1]);
+    let mut pce = [[0; 2048]; 4];
+    pce[1][32..55].copy_from_slice(b"PC Engine CD-ROM SYSTEM");
+    let [pce_cue, _] = write_disc_formats(&roms, "pce", &[None, Some(pce.as_slice())]);
+    let ngcd = boot_volume::boot_volume();
+    let cases = [
+        (write(&roms, "set.neo", &neo), None),
+        (write(&roms, "md.md", &synthetic_cartridge()), None),
+        (write(&roms, "sms.sms", &eight_bit_cart(4, &[0x76])), None),
+        (write(&roms, "raw.a26", &[0xea; 4096]), None),
+        (write(&roms, "raw.a52", &[0xea; 0x4000]), None),
+        (write(&roms, "raw.pce", &[0xea; 0x2000]), None),
+        (
+            write(&roms, "ngcd.iso", ngcd.as_flattened()),
+            Some(ListedDisc::NeoGeoCd),
+        ),
+        (
+            write(&roms, "tdo.iso", opera.as_flattened()),
+            Some(ListedDisc::Tdo),
+        ),
+        (pce_cue, Some(ListedDisc::PceCd)),
+        (write(&roms, "demo.ex", b"HuEXE001"), Some(ListedDisc::PcFx)),
+    ];
+    let app = desktop(&dir.path().join("config"));
+    for (path, disc) in cases {
+        let source = top_content::Source::file(&path);
+        let launched = match app.stage(&source) {
+            Ok(staged) => Some(staged.key),
+            Err(refusal) => refusal.key,
+        };
+        let (console, _) =
+            crate::launch::settings_key(&app.config.settings, &app.folders, source, disc).unwrap();
+        assert_eq!(Some(console.key), launched, "{}", path.display());
+    }
+}
+
+#[test]
+fn an_unreadable_3do_directory_is_explained_once() {
+    let scratch = Scratch::new("tdo-repeated-reason");
+    let mut sectors = vec![[0; 2048]; 240];
+    // Two label copies, and a root whose header points past its block.
+    write_opera_test_label(&mut sectors[0], 240, 1);
+    write_opera_test_label(&mut sectors[225], 240, 1);
+    write_opera_empty_root(&mut sectors[1]);
+    sectors[1][0x0c..0x10].copy_from_slice(&u32::MAX.to_be_bytes());
+    let [cue, _] = write_disc_formats(&scratch.0, "Broken", &[Some(&sectors)]);
+    let app = desktop(&scratch.0.join("config"));
+    let refusal = app.stage(&top_content::Source::file(cue)).err().unwrap();
+    let choice = refusal.disc_choice.unwrap();
+    assert_eq!(choice.probe.evidence.opera.diagnostics.len(), 2);
+    assert_eq!(
+        refusal.problem.detail,
+        "The 3DO file list on this disc could not be read.\n\
+         3DO Opera directory block 0 has a malformed header."
+    );
 }

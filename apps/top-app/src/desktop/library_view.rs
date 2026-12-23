@@ -51,7 +51,10 @@ fn system_label(disc: Option<ListedDisc>, game: &Listed, paired: bool) -> Option
         _ if game.family == Some(top_content::Family::NeoGeoPocketColor) => "Pocket Color",
         _ if game.family == Some(top_content::Family::GameBoy) => "GB",
         _ if game.family == Some(top_content::Family::GameBoyColor) => "GBC",
-        _ => top_runtime::content::family_label(game.family?),
+        _ => match game.family {
+            Some(family) => top_runtime::content::family_label(family),
+            None => game.candidate?.info().short,
+        },
     };
     Some(label.into())
 }
@@ -70,6 +73,9 @@ pub(super) fn load(config: &Config) -> LibraryView {
     }
     if let Some(toolbar) = table.get("toolbar").and_then(Value::as_bool) {
         view.toolbar = toolbar;
+    }
+    if let Some(toolbar) = table.get("toolbar_in_play").and_then(Value::as_bool) {
+        view.toolbar_in_play = toolbar;
     }
     if let Some(open) = table.get("systems_open").and_then(Value::as_bool) {
         view.systems_open = open;
@@ -200,6 +206,9 @@ pub(super) fn store(config: &mut Config, old: LibraryView, view: LibraryView) {
     if old.toolbar != view.toolbar {
         table.insert("toolbar".into(), view.toolbar.into());
     }
+    if old.toolbar_in_play != view.toolbar_in_play {
+        table.insert("toolbar_in_play".into(), view.toolbar_in_play.into());
+    }
     for column in Column::ALL {
         let key = column.key();
         let before = old.columns[column as usize];
@@ -226,41 +235,33 @@ pub(super) fn store(config: &mut Config, old: LibraryView, view: LibraryView) {
     }
 }
 
-fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
-    use top_content::Family;
-    match (family, pbc) {
-        (_, true) | (Some(Family::MasterSystem), false) => System::MasterSystem,
-        (Some(Family::MegaDrive), false) => System::MegaDrive,
-        (Some(Family::S32x), false) => System::S32x,
-        (Some(Family::GameGear), false) => System::GameGear,
-        (Some(Family::Sg1000), false) => System::Sg1000,
-        (Some(Family::Sc3000), false) => System::Sc3000,
-        (Some(Family::Atari2600), false) => System::Atari2600,
-        (Some(Family::Atari7800), false) => System::Atari7800,
-        (Some(Family::Atari5200), false) => System::Atari5200,
-        (Some(Family::Atari8Bit), false) => System::Atari8Bit,
-        (Some(Family::Jaguar), false) => System::Jaguar,
-        (Some(Family::NeoGeo), false) => System::NeoGeo,
-        (Some(Family::NeoGeoCd), false) => System::NeoGeoCd,
-        (Some(Family::NeoGeoPocket), false) => System::NeoGeoPocket,
-        (Some(Family::NeoGeoPocketColor), false) => System::NeoGeoPocketColor,
-        (Some(Family::GameBoy), false) => System::GameBoy,
-        (Some(Family::GameBoyColor), false) => System::GameBoyColor,
-        (Some(Family::Nes), false) => System::Nes,
-        (Some(Family::Fds), false) => System::Fds,
-        (Some(Family::Snes), false) => System::Snes,
-        (Some(Family::Lynx), false) => System::Lynx,
-        (Some(Family::PcEngine), false) => System::PcEngine,
-        (Some(Family::SuperGrafx), false) => System::SuperGrafx,
-        (Some(Family::GameBoyAdvance), false) => System::Gba,
-        (None, false) => System::Unidentified,
-    }
+/// The system a game is listed under. `None` leaves the file out.
+fn catalogue_system(disc: Option<ListedDisc>, game: &Listed) -> Option<System> {
+    Some(match disc {
+        Some(ListedDisc::MegaCd) => System::MegaCd,
+        Some(ListedDisc::X32Cd) => System::X32Cd,
+        Some(ListedDisc::MegaLd) => System::MegaLd,
+        Some(ListedDisc::PceLd) => System::PcEngineLd,
+        Some(ListedDisc::NeoGeoCd) => System::NeoGeoCd,
+        Some(ListedDisc::Tdo) => System::Tdo,
+        Some(ListedDisc::PceCd) => System::PcEngineCd,
+        Some(ListedDisc::PcFx) => System::PcFx,
+        Some(ListedDisc::JaguarCd) => System::JaguarCd,
+        None if game.pbc => System::MasterSystem,
+        Some(ListedDisc::Ambiguous) => return game.candidate,
+        None => {
+            return game
+                .family
+                .map(crate::shading::system_for_family)
+                .or(game.candidate);
+        }
+    })
 }
 
 pub(super) struct PendingSettings {
     opener: top_ui::Response,
     id: GameId,
-    result: mpsc::Receiver<io::Result<(String, top_content::Source)>>,
+    result: mpsc::Receiver<io::Result<(crate::launch::GameConsole, top_content::Source)>>,
 }
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
@@ -343,17 +344,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .map(|(source, family, played)| (source, (family, played)))
                 .collect();
         let now = super::library_meta::now();
+        if self.library_meta.has_systems() {
+            let meta = &self.library_meta;
+            self.library.place(|source| meta.system(source));
+        }
         let mut games: Vec<_> = self
             .library
             .listed()
             .into_iter()
-            .map(|(id, game)| {
+            .filter_map(|(id, game)| {
+                let disc = game.resolved_disc(&self.config.settings);
+                let catalogue_system = catalogue_system(disc, game)?;
                 if logging
                     && let Some(name) = self.report_logs.filename(id, &game.source, current_log)
                 {
                     report_names.insert(id, name);
                 }
-                let disc = game.resolved_disc(&self.config.settings);
                 let local = self.library_data.local(id);
                 let badge = mode1_badge(
                     game,
@@ -367,25 +373,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 details.disc = badge
                     .or_else(|| self.disc_reports.get(&game.source).cloned())
                     .or(details.disc);
-                Game {
+                details.disc_target = (game.disc == Some(ListedDisc::MegaCd))
+                    .then(|| crate::disc_target::choice(&game.disc_members, &self.config.settings));
+                Some(Game {
                     id,
                     title: game.title(),
                     system: system_label(disc, game, paired),
                     details,
                     sha1: local.map(|local| local.hashes.sha1),
-                    catalogue_system: match disc {
-                        Some(ListedDisc::MegaCd) => System::MegaCd,
-                        Some(ListedDisc::X32Cd) => System::X32Cd,
-                        Some(ListedDisc::MegaLd) => System::MegaLd,
-                        Some(ListedDisc::PceLd) => System::PcEngineLd,
-                        Some(ListedDisc::NeoGeoCd) => System::NeoGeoCd,
-                        Some(ListedDisc::Tdo) => System::Tdo,
-                        Some(ListedDisc::PceCd) => System::PcEngineCd,
-                        Some(ListedDisc::PcFx) => System::PcFx,
-                        Some(ListedDisc::JaguarCd) => System::JaguarCd,
-                        Some(ListedDisc::Ambiguous) => System::Unidentified,
-                        None => catalogue_system(game.family, game.pbc),
-                    },
+                    catalogue_system,
                     size_bytes: Some(game.size),
                     region: game.region.clone(),
                     date_added: meta.added,
@@ -394,7 +390,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         .remove(&game.source)
                         .map(|(_, played)| played)
                         .or_else(|| meta.played.and_then(super::library_meta::last_played)),
-                }
+                })
             })
             .collect();
         self.recent_xband.clear();
@@ -424,7 +420,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 },
                 sha1: None,
                 system: Some(top_runtime::content::family_label(family).into()),
-                catalogue_system: catalogue_system(Some(family), false),
+                catalogue_system: crate::shading::system_for_family(family),
                 size_bytes: None,
                 region: None,
                 date_added: None,
@@ -496,7 +492,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)] // One settings key per kind of entry.
     pub(super) fn open_library_settings(&mut self, id: GameId, opener: &top_ui::Response) {
         self.library_settings = None;
         let Some(game) = self.library.game_of(id) else {
@@ -532,90 +527,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let worker = thread::Builder::new()
             .name("library game settings".into())
             .spawn(move || {
-                let settings = match disc {
-                    Some(ListedDisc::MegaCd | ListedDisc::X32Cd) => {
-                        crate::launch::stage_game_traced(
-                            &config,
-                            &folders,
-                            &source,
-                            None,
-                            &crate::load_trace::Trace::default(),
-                        )
-                        .map(|staged| (staged.key, staged.source))
-                        .map_err(|refusal| io::Error::other(refusal.problem.summary))
-                    }
-                    Some(ListedDisc::NeoGeoCd | ListedDisc::Tdo | ListedDisc::JaguarCd) => {
-                        crate::launch::ngcd::probe(
-                            &source.path,
-                            &top_content::ImportOptions::new(),
-                            &crate::launch::ngcd::stream_options(&folders, &config),
-                        )
-                        .map(|probe| {
-                            let key = match disc {
-                                Some(ListedDisc::Tdo) => crate::launch::tdo::disc_key(&probe.disc),
-                                Some(ListedDisc::JaguarCd) => {
-                                    crate::launch::jag::disc_key(&probe.disc)
-                                }
-                                _ => probe.key(),
-                            };
-                            (key, source)
-                        })
-                        .map_err(io::Error::other)
-                    }
-                    // Settings open without the System Card the start needs.
-                    Some(ListedDisc::PceCd) => {
-                        let streaming = crate::launch::ngcd::stream_options(&folders, &config);
-                        crate::launch::ngcd::probe(
-                            &source.path,
-                            &top_content::ImportOptions::new(),
-                            &streaming,
-                        )
-                        .and_then(|probe| {
-                            crate::launch::pcecd::disc_key(
-                                &probe.disc,
-                                streaming.cache_dir.as_deref(),
-                            )
-                        })
-                        .map(|key| (key, source))
-                        .map_err(io::Error::other)
-                    }
-                    Some(ListedDisc::PcFx) if crate::launch::pcfx::is_huexe(&source.path) => {
-                        crate::launch::pcfx::huexe_key(&source.path).map(|key| (key, source))
-                    }
-                    Some(ListedDisc::PcFx) => {
-                        // A playlist is keyed by the disc it boots.
-                        if crate::disc_target::is_playlist(&source.path) {
-                            top_content::read_disc_playlist(&source.path).and_then(|members| {
-                                members
-                                    .into_iter()
-                                    .next()
-                                    .ok_or_else(|| io::ErrorKind::NotFound.into())
-                            })
-                        } else {
-                            Ok(source.path.clone())
-                        }
-                        .and_then(|path| {
-                            crate::launch::ngcd::probe(
-                                &path,
-                                &top_content::ImportOptions::new(),
-                                &crate::launch::ngcd::stream_options(&folders, &config),
-                            )
-                            .map_err(io::Error::other)
-                        })
-                        .map(|probe| (crate::launch::pcfx::disc_key(&probe.disc), source))
-                    }
-                    Some(ListedDisc::PceLd) => {
-                        crate::launch::pceld::key_at(&source.path).map(|key| (key, source))
-                    }
-                    Some(ListedDisc::MegaLd) => {
-                        crate::launch::mld::game_key(&source.path).map(|key| (key, source))
-                    }
-                    Some(ListedDisc::Ambiguous) => {
-                        unreachable!("checked before spawning")
-                    }
-                    None => crate::launch::read(&source)
-                        .map(|(bytes, source)| (crate::game_key(&bytes), source)),
-                };
+                let settings = crate::launch::settings_key(&config, &folders, source, disc);
                 if send.send(settings).is_ok()
                     && let Some(wake) = wake
                 {
@@ -647,7 +559,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         let pending = self.library_settings.take().unwrap();
         match result {
-            Ok((key, source)) if self.library.source_of(pending.id) == Some(&source) => {
+            Ok((console, source)) if self.library.source_of(pending.id) == Some(&source) => {
+                let key = console.key.clone();
+                self.consoles.insert(key.clone(), console);
                 self.show_library_settings(&pending.opener, pending.id, key, source);
             }
             Ok(_) => {}
@@ -656,17 +570,23 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         true
     }
 
-    fn show_library_settings(
+    pub(super) fn show_library_settings(
         &mut self,
         opener: &top_ui::Response,
         id: GameId,
         key: String,
         source: top_content::Source,
     ) {
-        let title = self
-            .library
-            .game_of(id)
-            .map_or_else(|| source.title(), crate::library::Listed::title);
+        let title = match self.library.game_of(id) {
+            Some(game) => {
+                let disc = game.resolved_disc(&self.config.settings);
+                if let Some(system) = catalogue_system(disc, game) {
+                    self.listed_systems.insert(key.clone(), system);
+                }
+                game.title()
+            }
+            None => source.title(),
+        };
         self.settings_window.open_game(opener, key.clone(), title);
         self.known.insert(key, source);
     }
@@ -846,23 +766,39 @@ mod tests {
     }
 
     #[test]
-    fn library_family_and_pbc_assign_catalogue_systems() {
+    fn a_converter_game_is_listed_with_master_system() {
         use top_content::Family;
-        for (family, system) in [
-            (Family::MegaDrive, System::MegaDrive),
-            (Family::MasterSystem, System::MasterSystem),
-            (Family::GameGear, System::GameGear),
-            (Family::S32x, System::S32x),
-            (Family::Sg1000, System::Sg1000),
-            (Family::Sc3000, System::Sc3000),
-        ] {
-            assert_eq!(catalogue_system(Some(family), false), system);
+        let root = Scratch::new("library-catalogue-system");
+        let mut cart = vec![0; 0x8000];
+        cart[0x7ff0..0x7ff8].copy_from_slice(b"TMR SEGA");
+        cart[0x7fff] = 0x6c;
+        std::fs::write(root.0.join("game.gg"), cart).unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let scan = crate::library::scan(std::slice::from_ref(&root.0), &stop).unwrap();
+        let mut game = scan.games[0].clone();
+        assert_eq!(catalogue_system(None, &game), Some(System::GameGear));
+        game.family = Some(Family::MegaDrive);
+        assert_eq!(catalogue_system(None, &game), Some(System::MegaDrive));
+        game.pbc = true;
+        assert_eq!(catalogue_system(None, &game), Some(System::MasterSystem));
+        (game.family, game.pbc) = (None, false);
+        assert_eq!(catalogue_system(None, &game), None);
+        game.candidate = Some(System::GameGear);
+        assert_eq!(catalogue_system(None, &game), Some(System::GameGear));
+        let label = system_label(None, &game, false);
+        assert_eq!(label.as_deref(), Some("Game Gear"));
+    }
+
+    /// A saved view of the removed Unidentified entry opens on All Games.
+    #[test]
+    fn a_saved_view_of_a_removed_system_opens_all_games() {
+        let mut config = Config::default();
+        for key in ["unidentified", "sega.gg"] {
+            config.library_view.insert("system".into(), key.into());
+            let expected = System::from_key(key).unwrap_or(System::All);
+            assert_eq!(load(&config).system, expected, "{key}");
         }
-        assert_eq!(
-            catalogue_system(Some(Family::MegaDrive), true),
-            System::MasterSystem
-        );
-        assert_eq!(catalogue_system(None, false), System::Unidentified);
+        assert_eq!(System::from_key("unidentified"), None);
     }
 
     #[test]
@@ -1047,6 +983,9 @@ mod tests {
         view.mode = ViewMode::List;
         view.toggle(Column::Region);
         view.toolbar = false;
+        // Never asked for: quiet play (#2120).
+        assert!(!old.toolbar_in_play);
+        view.toolbar_in_play = true;
         view.systems_open = false;
         view.system = System::GameGear;
         view.performance = true;

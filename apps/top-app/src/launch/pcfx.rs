@@ -665,6 +665,7 @@ fn staged(
         // The cartridge-family enum predates native PC-FX. Desktop dispatch uses Launch::Pcfx.
         family: top_content::Family::NeoGeoCd,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::Pcfx(Box::new(media)),
         save_enabled: false,
         bytes: Vec::new(),

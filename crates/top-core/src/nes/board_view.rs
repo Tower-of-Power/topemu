@@ -271,6 +271,7 @@ const fn tier2_name(mapper: u16, submapper: u8) -> &'static str {
         (118, _) => "TxSROM",
         (119, _) => "TQROM",
         (140, _) => "Jaleco JF-11/14",
+        (148, _) => "Tengen 800008 / SA-008-A",
         (152, _) => "Bandai 74x161A",
         (153, _) => "Bandai FCG-3",
         (154, _) => "Namco 3453",

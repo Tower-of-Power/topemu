@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Tier-2 discrete latches and Action 53. See the parent module §§2.3–2.5,
-//! 3.7, 3.9, 3.11, 3.13 and 3.15 for pin maps and references.
+//! 3.7, 3.9, 3.11, 3.13, 3.15 and 3.16 for pin maps and references.
 
 use super::{KIB, Mirroring, Tier2Board, hv, one_screen};
 
@@ -17,6 +17,10 @@ impl Tier2Board {
                     regs.chr[0] |= (value >> 3) & 8;
                     self.set_mirroring(hv(value & 0x80 == 0));
                 }
+            }
+            148 if addr >= 0x8000 => {
+                regs.prg[0] = (value >> 3) & 1;
+                regs.chr[0] = value & 7;
             }
             87 | 140 | 184 if (0x6000..0x8000).contains(&addr) => match mapper {
                 87 => regs.chr[0] = ((value & 1) << 1) | ((value & 2) >> 1),
@@ -138,7 +142,7 @@ impl Tier2Board {
                 usize::from(regs.outer) * 4 + if upper { 3 } else { bank },
                 prg16,
             ),
-            79 | 87 | 113 | 140 | 184 => (bank, 32 * KIB),
+            79 | 87 | 113 | 140 | 148 | 184 => (bank, 32 * KIB),
             _ => (self.prg_8k_bank(usize::from((addr >> 13) & 3)), 8 * KIB),
         };
         Some((bank * bytes + (usize::from(addr) & (bytes - 1))) % len)

@@ -62,6 +62,8 @@ pub struct DiscFileProbe {
     pub members: Vec<PathBuf>,
     /// Canonical identity for an admitted session-aware timeline.
     pub fingerprint: Option<[u8; 32]>,
+    /// The opened disc, when the evidence needed full admission.
+    pub disc: Option<ResidentDisc>,
 }
 
 /// Inspect family evidence. Legacy media uses bounded reads of the probe
@@ -74,6 +76,26 @@ pub fn probe_disc_file(
     path: &Path,
     options: &ImportOptions<'_>,
 ) -> Result<DiscFileProbe, DiscError> {
+    probe_disc(
+        path,
+        options,
+        &StreamOptions {
+            read_ahead: false,
+            ..StreamOptions::default()
+        },
+    )
+}
+
+/// [`probe_disc_file`] for a caller that opens the disc next. `streaming`
+/// applies when the evidence needs full admission, and that disc is returned.
+///
+/// # Errors
+/// Returns a layout, container, cancellation or probe-sector read failure.
+pub fn probe_disc(
+    path: &Path,
+    options: &ImportOptions<'_>,
+    streaming: &StreamOptions,
+) -> Result<DiscFileProbe, DiscError> {
     use super::super::family;
 
     ensure_running(options)?;
@@ -81,24 +103,18 @@ pub fn probe_disc_file(
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("chd"))
     {
-        let (evidence, fingerprint) = chd::probe(path, options)?;
+        let (evidence, fingerprint, disc) = chd::probe(path, options, streaming)?;
         return Ok(DiscFileProbe {
             evidence,
             fingerprint,
+            disc,
             members: Vec::new(),
         });
     }
 
     let (sheet, _) = stream_sheet(path)?;
     if sheet.sessions.is_some() {
-        let disc = stream_disc(
-            path,
-            options,
-            &StreamOptions {
-                read_ahead: false,
-                ..StreamOptions::default()
-            },
-        )?;
+        let disc = stream_disc(path, options, streaming)?;
         let members = sheet
             .files
             .iter()
@@ -108,6 +124,7 @@ pub fn probe_disc_file(
             evidence: family::identify_disc(Some(&disc))?,
             members,
             fingerprint: Some(disc.fingerprint()),
+            disc: Some(disc),
         });
     }
     let mut prepared = prepare(path, &sheet, options)?;
@@ -124,6 +141,7 @@ pub fn probe_disc_file(
             evidence: family::no_data(super::super::DiscIdentification::AudioOnly),
             members,
             fingerprint: None,
+            disc: None,
         });
     }
     let plans = known
@@ -166,6 +184,7 @@ pub fn probe_disc_file(
         evidence,
         members,
         fingerprint: None,
+        disc: None,
     })
 }
 

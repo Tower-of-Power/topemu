@@ -219,9 +219,18 @@ fn snes_firmware_panel_defaults_to_open_ipl_and_refuses_missing_stock_ipl() {
     let mut app = desktop(&scratch.0.join("config"));
 
     let bios = crate::bios::scoped_page(&app.bios.page, System::Snes);
-    assert_eq!(bios.rows.len(), 1);
-    assert_eq!(bios.rows[0].key, top_content::firmware::snes::STOCK_IPL_ID);
-    assert!(!bios.rows[0].warning);
+    // A Game Boy game can boot on the Super Game Boy, so its two program BIOS
+    // slots are listed with the console, after the IPL and optional like it.
+    let keys: Vec<_> = bios.rows.iter().map(|row| row.key).collect();
+    assert_eq!(
+        keys,
+        [
+            top_content::firmware::snes::STOCK_IPL_ID,
+            top_content::firmware::snes::SGB1_BIOS_ID,
+            top_content::firmware::snes::SGB2_BIOS_ID,
+        ]
+    );
+    assert!(bios.rows.iter().all(|row| !row.warning));
     assert!(bios.rows[0].status.contains("Built-in open IPL"));
 
     // Default Open IPL boots cleanly with no stock IPL installed.

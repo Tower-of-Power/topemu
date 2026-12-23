@@ -23,11 +23,11 @@ const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 
 static RUNS: AtomicUsize = AtomicUsize::new(0);
 
-fn finalize_header(rom: &mut [u8], cgb_flag: u8, cart_type: u8, rom_code: u8, ram_code: u8) {
+fn finalize_header(rom: &mut [u8], cgb_flag: u8, cart_type: u8, rom_code: u8, ram_size_code: u8) {
     rom[0x0143] = cgb_flag;
     rom[0x0147] = cart_type;
     rom[0x0148] = rom_code;
-    rom[0x0149] = ram_code;
+    rom[0x0149] = ram_size_code;
     rom[0x014d] = rom[0x0134..0x014d]
         .iter()
         .fold(0u8, |sum, &byte| sum.wrapping_sub(byte).wrapping_sub(1));

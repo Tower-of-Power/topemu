@@ -24,6 +24,7 @@ use top_time::{DomainId, Time};
 use crate::{
     BEHAVIOUR_EPOCH, Boot, Config, MACHINE_TAG, Machine, RomImages, TIE_REVISION, VideoStandard,
     cartridge::{CartIdentity, MapperState},
+    controllers::{CAPACITY as CONTROLLER_CAPACITY, Controllers},
     input::{CAPACITY, Inputs},
     machine::{
         BOARD_PATH, COLOUR_TICKS, CPU_PATH, MAX_CUT, PIA_PATH, SLOT_TICKS, antic_timing, grid,
@@ -34,8 +35,8 @@ use crate::{
 
 const BOARD_CHUNK: [u8; 4] = *b"A8BD";
 const BOARD_VERSION: u16 = 1;
-const POSITIONAL_REVISION: u16 = 3;
-const WIRING: &[u8] = b"XEGS 64 KiB SALLY/ANTIC/GTIA/POKEY/PIA; detachable keyboard, console, two empty jacks, primary cart slot";
+const POSITIONAL_REVISION: u16 = 4;
+const WIRING: &[u8] = b"XEGS 64 KiB SALLY/ANTIC/GTIA/POKEY/PIA; detachable keyboard, console, two controller jacks (empty, joystick or paddle pair), primary cart slot";
 
 /// Immutable launch inputs used by continuation validation.
 pub struct Parameters {
@@ -109,6 +110,18 @@ impl Parameters {
 
     pub(super) const fn cartridge(&self) -> CartIdentity {
         self.cartridge
+    }
+
+    // Take the immutable launch identity off the live board before the
+    // File decoder borrows the system mutably to replace its state.
+    pub(super) fn copy_for_file(&self) -> Self {
+        Self {
+            medium: self.medium.each_ref().map(|medium| Medium {
+                hash: medium.hash,
+                len: medium.len,
+            }),
+            ..*self
+        }
     }
 
     /// Pass the cold identity to the chunked File encoder or decoder.
@@ -267,9 +280,9 @@ pub struct Scalars {
     #[id(3)]
     antic: AnticState,
     #[id(4)]
-    pokey: PokeyState,
+    pub(super) pokey: PokeyState,
     #[id(5)]
-    gtia: GtiaState,
+    pub(super) gtia: GtiaState,
     #[id(6)]
     pia: PiaState,
     #[id(7)]
@@ -280,6 +293,8 @@ pub struct Scalars {
     keyboard: KeyboardPanel,
     #[id(10)]
     mapper: MapperState,
+    #[id(11)]
+    controllers: Controllers,
 }
 
 macro_rules! instances {
@@ -312,6 +327,7 @@ macro_rules! instances {
         $visit!(output, OutputState, [7, 0, 0, 0], *b"A8AV", 1_u16);
         $visit!(keyboard, KeyboardPanel, [8, 0, 0, 0], *b"A8KB", 1_u16);
         $visit!(mapper, MapperState, [9, 0, 0, 0], *b"A8MP", 1_u16);
+        $visit!(controllers, Controllers, [10, 0, 0, 0], *b"A8CT", 1_u16);
     };
 }
 
@@ -324,7 +340,7 @@ impl Machine {
             behaviour_epoch: BEHAVIOUR_EPOCH as u32,
             tables: self.params.tables,
             continuations: &[],
-            host_event_capacity: CAPACITY,
+            host_event_capacity: CAPACITY + CONTROLLER_CAPACITY,
         }
     }
 
@@ -353,6 +369,7 @@ impl Machine {
             output: self.output,
             keyboard,
             mapper: MapperState::capture(self.board.primary()),
+            controllers: self.controllers,
         }
     }
 }
@@ -387,6 +404,8 @@ impl Stateful for Machine {
         self.inputs = s.inputs;
         self.output = s.output;
         self.keyboard = KeyboardConnector::Detachable(s.keyboard);
+        self.controllers = s.controllers;
+        self.ports = s.controllers.devices();
         self.publish_pins = false;
     }
 
@@ -396,6 +415,7 @@ impl Stateful for Machine {
         if s.board.pins.claims() != s.mapper.claims(params.cartridge)? || !s.keyboard.valid() {
             return Err(StateError::InvalidScalar);
         }
+        s.controllers.validate()?;
         Cpu::<Sally>::validate(&s.cpu, &())?;
         Antic::validate(&s.antic, &antic_timing(profile.video()))?;
         Pokey::validate(&s.pokey, &())?;
@@ -423,6 +443,8 @@ impl Stateful for Machine {
             || pokey.half_clock() != bus.next_half / COLOUR_TICKS
             || !bus.valid_cpu(&s.cpu)
             || !s.inputs.valid_at(cut.edge)
+            || !s.controllers.valid_at(cut.edge)
+            || !s.controllers.drives(standard, &s.pokey, &s.gtia)
             || s.output.audio.speaker() != (gtia.console_output() & 8 != 0)
             || !s.output.audio.valid_at_rate(grid(standard), cut.edge)
             || !s.output.video.valid_at(

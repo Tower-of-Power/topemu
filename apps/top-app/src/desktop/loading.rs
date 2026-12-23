@@ -57,7 +57,8 @@ pub(super) struct Load {
     source: Source,
     settings: Arc<top_runtime::config::Config>,
     trace: crate::load_trace::Trace,
-    receive: mpsc::Receiver<WorkResult>,
+    /// The result, with the time it waits for the application thread.
+    receive: mpsc::Receiver<(WorkResult, Option<crate::load_trace::Span>)>,
     pub(super) pending: Pending,
     /// A plain Open can be asked again with new settings. Other requests
     /// carry state that cannot.
@@ -79,6 +80,7 @@ impl Load {
     ) -> io::Result<Self> {
         let (send, receive) = mpsc::channel();
         let failed = source.clone();
+        let worker = trace.clone();
         thread::Builder::new()
             .name("cartridge load".into())
             .spawn(move || {
@@ -103,7 +105,7 @@ impl Load {
                         })
                     });
                 // A closed receiver is a superseded load, already logged.
-                let _ = send.send(result);
+                let _ = send.send((result, worker.step("prepared_result_wait")));
             })?;
         Ok(Self {
             source,
@@ -117,7 +119,7 @@ impl Load {
 
     fn poll(&self) -> Option<WorkResult> {
         match self.receive.try_recv() {
-            Ok(result) => Some(result),
+            Ok((result, _wait)) => Some(result),
             Err(mpsc::TryRecvError::Empty) => None,
             Err(mpsc::TryRecvError::Disconnected) => Some(Err(launch::Refusal {
                 source: Box::new(self.source.clone()),
@@ -147,7 +149,7 @@ impl Load {
         loop {
             if let Some(result) = self.poll() {
                 let (send, receive) = mpsc::channel();
-                assert!(send.send(result).is_ok());
+                assert!(send.send((result, None)).is_ok());
                 self.receive = receive;
                 return;
             }
@@ -210,6 +212,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// Write one launch event to the console, the running game's log, and
     /// the launch log while diagnostic logs are on.
     pub(super) fn log_launch(&self, message: std::fmt::Arguments<'_>) {
+        let _write = self.load_trace.step("launch_log_write");
         // One event per line, whatever a path or an error contains.
         let line = crate::load_error::one_line(&message.to_string(), LOG_LINE_CHARS);
         super::say(&line);
@@ -220,6 +223,31 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             )
         {
             super::say(&format!("Could not write the launch log: {error}"));
+        }
+    }
+
+    /// Write "Launch started", and what took the time if it was slow.
+    pub(super) fn log_launch_started(&self, trace: &Trace, path: &str) {
+        self.log_launch(format_args!("Launch started: {path}"));
+        self.log_slow_launch(trace, path);
+    }
+
+    /// Write what took the time in a launch that was slow.
+    pub(super) fn log_slow_launch(&self, trace: &Trace, path: &str) {
+        let Some(slow) = trace.launched() else {
+            return;
+        };
+        self.log_launch(format_args!(
+            "Launch slow: {path} took {:.1} s",
+            slow.took.as_secs_f64()
+        ));
+        for step in slow.steps {
+            self.log_launch(format_args!(
+                "Launch step: {} took {:.3} s, {:.3} s after the request",
+                step.name,
+                step.took.as_secs_f64(),
+                step.at.as_secs_f64()
+            ));
         }
     }
 
@@ -329,6 +357,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         trace: crate::load_trace::Trace,
     ) {
         self.begin_launch();
+        trace.requested();
         self.load_trace = trace;
         let trace = self.load_trace.clone();
         let config = Arc::new(self.config.settings.clone());
@@ -413,7 +442,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 
     pub(super) fn request_ngcd(
         &mut self,
-        disc: Option<(Source, launch::ngcd::Choice, top_content::DiscFamily)>,
+        disc: Option<(Source, launch::ngcd::Candidate, top_content::DiscFamily)>,
     ) {
         let (source, imported, family) = disc.map_or_else(
             || {
@@ -1003,6 +1032,54 @@ mod desktop_tests {
             "{log}"
         );
         app.close().unwrap();
+    }
+
+    #[test]
+    fn only_a_slow_launch_logs_its_slow_steps() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // Every reading of the clock moves it on, so each step takes at
+        // least one tick: over a tenth of a second, or nothing at all.
+        for (tick, slow) in [(150, true), (0, false)] {
+            let scratch = Scratch::new("launch-slow-steps");
+            let mut app = desktop(&scratch);
+            app.config.settings.save_diagnostic_logs = true;
+            let rom = scratch.0.join("Slow Game.md");
+            std::fs::write(&rom, synthetic_cartridge()).unwrap();
+            let start = std::time::Instant::now();
+            let now = AtomicU64::new(0);
+            let trace = Trace::with_clock(move || {
+                start + Duration::from_millis(now.fetch_add(tick, Ordering::Relaxed))
+            });
+            app.request_open_source_traced(&Source::file(&rom), None, trace);
+            finish(&mut app);
+            assert!(app.game.is_some());
+            let log = launch_log(&app);
+            assert!(log.contains("Launch started: "), "{log}");
+            assert_eq!(log.contains("Launch slow: "), slow, "{log}");
+            for step in [
+                "prepare_total",
+                "prepared_result_wait",
+                "runtime_startup",
+                "close_previous_runtime_and_stream",
+                "remember_mode1_source",
+                "mounted_media",
+                "assemble_running",
+                "savestate_slots",
+                "library_meta_played",
+                "enable_diagnostic_log",
+                "load_report_logs",
+                "publish_library",
+                "refresh_shader",
+                "launch_log_write",
+            ] {
+                assert_eq!(
+                    log.contains(&format!("Launch step: {step} took ")),
+                    slow,
+                    "{step}\n{log}"
+                );
+            }
+            app.close().unwrap();
+        }
     }
 
     #[test]

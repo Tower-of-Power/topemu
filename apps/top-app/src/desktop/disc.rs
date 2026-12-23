@@ -324,7 +324,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             Pair::Error(message) => return self.failed_disc(staged, false, message),
             Pair::Off | Pair::None => return self.switch(staged, None, None),
         };
-        let settings = md.settings.clone();
+        let mut settings = md.settings.clone();
+        md.firmware.fit_attached_cd(&mut settings);
         let bios = md.firmware.cd_path(&settings);
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = cancelled.clone();
@@ -450,17 +451,20 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 Err(io::Error::other("Disc import worker stopped."))
             }
         };
-        let import = self.import.take().unwrap();
+        let mut import = self.import.take().unwrap();
         let result = match result {
-            Ok(media) => self.switch(
-                import.staged,
-                Some(Attachment {
-                    cue: import.cue,
-                    explicit: import.explicit,
-                    media: Arc::new(media),
-                }),
-                None,
-            ),
+            Ok(media) => {
+                import.staged.fit_attached_cd();
+                self.switch(
+                    import.staged,
+                    Some(Attachment {
+                        cue: import.cue,
+                        explicit: import.explicit,
+                        media: Arc::new(media),
+                    }),
+                    None,
+                )
+            }
             Err(error) => self.failed_disc(
                 import.staged,
                 import.explicit,

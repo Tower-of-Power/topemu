@@ -200,7 +200,7 @@ pub(super) fn save_files(
 fn read_board(config: &Config, key: &str, family: Family, source: &Source) -> Option<String> {
     let (bytes, _) = source.read_library_payload_bounded().ok()?;
     match family {
-        Family::MegaDrive | Family::S32x => crate::settings(config, key)
+        Family::MegaDrive | Family::S32x => crate::cartridge_settings(config, key, family, &bytes)
             .board_in_use(&bytes, top_session::Format::Auto)
             .ok()
             .map(|board| {

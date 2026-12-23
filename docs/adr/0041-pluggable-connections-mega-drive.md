@@ -471,6 +471,21 @@ driver: **for each recorded binary the count stays at or below N0, and the
 set of wrapper combinations stays the fifteen above.** A step that needs a
 sixteenth stops and comes back to this ADR.
 
+The pattern is the one `tools/md-tower-specialisations.sh` applies. It reads
+the text symbols of `nm -C BINARY` whose name starts with
+`<top_core::md::scheduler::Runtime<` and takes the argument list of that type
+(wrapper, execution type, master count, and `PBC` when it is `true`):
+
+```sh
+nm -C BINARY | sed -n 's/^[0-9a-f]* *[tTwW] \(<top_core::md::scheduler::Runtime<.*\)$/\1/p'
+```
+
+N is the number of distinct argument lists, over every method of the type and
+not only `run_window`, because the optimizer can inline the loop into its
+caller. `LOOKAHEAD` belongs to `run_window` and not to the type, so N does not
+separate it; the script prints the surviving `run_window` symbols on their own
+line. N0 is recorded in `tools/md-tower-baseline.json`.
+
 ### 2.4 Assembly at power-on
 
 ```rust

@@ -32,6 +32,8 @@ use crate::{
     native, settings,
 };
 
+pub(crate) use settings_key::{cartridge_key, neogeo_key, settings_key};
+
 pub(crate) mod a2600;
 pub(crate) mod a5200;
 pub(crate) mod a7800;
@@ -53,6 +55,7 @@ pub(crate) mod pcecd;
 pub(crate) mod pceld;
 pub(crate) mod pcfx;
 mod pcfx_symbols;
+mod settings_key;
 pub(crate) mod snes;
 mod source;
 pub(crate) mod tdo;
@@ -65,7 +68,7 @@ pub(crate) struct Refusal {
     pub source: Box<Source>,
     pub key: Option<String>,
     pub choose_system: bool,
-    pub disc_choice: Option<Box<ngcd::Choice>>,
+    pub disc_choice: Option<Box<ngcd::Candidate>>,
     pub lynx_geometry: Option<Box<lynx::GeometryChoice>>,
     pub libretro_choice: Option<Box<libretro::LibretroChoice>>,
     /// An Atari 5200 file that fits two cartridge types.
@@ -121,16 +124,47 @@ pub(crate) struct Discovery {
     pub cd: Result<Option<std::path::PathBuf>, String>,
 }
 
-/// Shared no-disc preflight, used by desktop and headless.
+/// The settings of an ordered Mega CD disc set.
+pub(crate) struct DiscGame {
+    /// Holds this game's choice of console. The game's own key follows the
+    /// machine, so it cannot name the choice that decides the machine.
+    pub key: String,
+    /// What the disc in the tray at power-on declares.
+    pub region: Option<top_session::CdRegion>,
+}
+
+impl DiscGame {
+    pub(crate) fn new<'a>(
+        discs: impl IntoIterator<Item = &'a top_content::ResidentDisc>,
+        region: Option<top_session::CdRegion>,
+    ) -> Self {
+        use sha2::{Digest, Sha256};
+        let mut digest = Sha256::new();
+        digest.update(b"tower-of-power/mega-cd-disc-set/v1\0");
+        for disc in discs {
+            digest.update(disc.fingerprint());
+        }
+        Self {
+            key: format!("mega-cd-disc-{:x}", digest.finalize()),
+            region,
+        }
+    }
+}
+
+/// Shared disc-boot preflight, used by desktop and headless. Without `game`
+/// the tray is empty and Automatic is the USA console.
 pub(crate) fn no_disc_media(
     config: Option<&Config>,
     default_bios: Option<&Path>,
     explicit_bios: Option<&Path>,
     region: Option<top_session::CdRegion>,
+    game: Option<&DiscGame>,
     strict: bool,
 ) -> io::Result<top_runtime::mdcd::NoDiscMedia> {
+    let key = game.map_or("", |game| game.key.as_str());
     let mut settings =
-        config.map_or_else(MdSettings::default, |config| crate::settings(config, ""));
+        config.map_or_else(MdSettings::default, |config| crate::settings(config, key));
+    settings.detect_region(game.and_then(|game| game.region));
     if let Some(region) = region {
         settings.set_cd_region(region);
     }
@@ -139,23 +173,35 @@ pub(crate) fn no_disc_media(
         .ok_or_else(|| io::Error::other("The selected machine region has no Mega CD BIOS slot."))?;
     let path = match explicit_bios {
         Some(path) => path.to_owned(),
-        None => crate::bios::MdFirmware::resolve(config, Path::new(""), default_bios, &settings)
+        None => crate::bios::MdFirmware::resolve(config, Path::new(""), default_bios)
             .cd_path(&settings)?,
     };
     top_runtime::mdcd::NoDiscMedia::prepare(&settings, &path, strict)
 }
 
+#[cfg(test)]
 pub(crate) fn stage_no_disc(
     config: &Config,
     folders: &crate::folders::Folders,
     region: Option<top_session::CdRegion>,
     resolved_bios: Option<&Path>,
 ) -> io::Result<Staged> {
+    stage_tray(config, folders, region, resolved_bios, None)
+}
+
+fn stage_tray(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    region: Option<top_session::CdRegion>,
+    resolved_bios: Option<&Path>,
+    game: Option<&DiscGame>,
+) -> io::Result<Staged> {
     let media = no_disc_media(
         Some(config),
         Some(&folders.default_bios()),
         resolved_bios,
         region,
+        game,
         false,
     )
     .map_err(|error| {
@@ -204,6 +250,7 @@ pub(crate) fn stage_no_disc(
         svp_cartridge_boot: false,
         family: Family::MegaDrive,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::MegaCd(Box::new(media)),
         save_enabled: false,
         bytes: Vec::new(),
@@ -262,9 +309,12 @@ fn stage_disc_boot(
     source: &Source,
     imported: Vec<(std::path::PathBuf, top_content::ResidentDisc)>,
     initial: usize,
+    region: Option<top_session::CdRegion>,
     trace: &crate::load_trace::Trace,
 ) -> io::Result<Staged> {
-    let mut staged = stage_no_disc(config, folders, None, None)?;
+    let game = DiscGame::new(imported.iter().map(|(_, disc)| disc), region);
+    let mut staged = stage_tray(config, folders, None, None, Some(&game))?;
+    staged.machine_key = Some(game.key);
     let Launch::MegaCd(media) = staged.launch else {
         unreachable!()
     };
@@ -329,6 +379,8 @@ pub(crate) struct Staged {
     pub svp_cartridge_boot: bool,
     pub family: Family,
     pub(crate) disc_targets: Vec<crate::disc_target::Member>,
+    /// [`DiscGame::key`] of a Mega CD disc boot.
+    pub(crate) machine_key: Option<String>,
     launch: Launch,
     save_enabled: bool,
     bytes: Vec<u8>,
@@ -650,7 +702,7 @@ impl PbcStart {
     }
 
     pub(crate) fn status(&self) -> String {
-        let region = if self.settings.value("md_region") == Some("pal") {
+        let region = if self.settings.region() == top_session::CdRegion::Europe {
             "PAL"
         } else {
             "NTSC"
@@ -670,18 +722,6 @@ impl PbcStart {
 
 pub(crate) fn read(source: &Source) -> io::Result<(Vec<u8>, Source)> {
     source.read_library_payload()
-}
-
-/// The settings key of a cartridge file, or `None` for a disc image.
-pub(crate) fn cartridge_key(source: &Source) -> io::Result<Option<String>> {
-    if source.member.is_none()
-        && (mld::is_mmi(&source.path)
-            || pcfx::is_huexe(&source.path)
-            || disc_launch_path(source.game_path()))
-    {
-        return Ok(None);
-    }
-    read(source).map(|(bytes, _)| Some(game_key(&bytes)))
 }
 
 fn enhanced_psg(config: &Config, key: &str) -> bool {
@@ -707,7 +747,7 @@ pub(crate) fn sms_settings(
         Family::MasterSystem => SmsBoard::for_sms_cartridge_with_tv(
             payload,
             system_choice(config, key),
-            settings(config, key).value("md_region") == Some("pal"),
+            pbc_option(config, key, top_session::SMS_TV_KEY) == Some("pal"),
         ),
         Family::GameGear => SmsBoard::GameGear3155378Ntsc,
         Family::Sg1000 | Family::Sc3000 => {
@@ -888,7 +928,7 @@ pub(crate) fn stage_game_traced(
         && source.member.is_none()
         && let Some(scan) = neogeo::scan_file(&source.path)
     {
-        let key = format!("neogeo-{}", scan.set);
+        let key = neogeo::settings_key(&scan);
         let resolution = top_content::FamilyResolution {
             family: Family::NeoGeo,
             conflicting_hints: false,
@@ -1007,7 +1047,7 @@ pub(crate) fn stage_disc(
             .ok()
             .and_then(|members| members.into_iter().next())
             .and_then(|member| {
-                ngcd::probe(
+                ngcd::inspect(
                     &member,
                     &top_content::ImportOptions::new(),
                     &ngcd::stream_options(folders, config),
@@ -1019,7 +1059,7 @@ pub(crate) fn stage_disc(
             });
         let (choice, family) = match pcfx {
             Some(probe) => (
-                Some(ngcd::Choice {
+                Some(ngcd::Candidate {
                     path: source.path.clone(),
                     probe,
                 }),
@@ -1044,7 +1084,7 @@ pub(crate) fn stage_disc(
     };
     let path = top_runtime::mdcd::disc_image_path(&source.path)
         .map_err(|error| refuse(error.to_string()))?;
-    let probe = ngcd::probe(
+    let probe = ngcd::inspect(
         &path,
         &top_content::ImportOptions::new(),
         &ngcd::stream_options(folders, config),
@@ -1101,7 +1141,7 @@ pub(crate) fn stage_disc(
                 ))
             .then_some(DiscFamily::Sega)
         });
-    let choice = ngcd::Choice { path, probe };
+    let choice = ngcd::Candidate { path, probe };
     if let Some(family) = family {
         return stage_selected_disc(config, folders, source, Some(choice), family, trace);
     }
@@ -1162,7 +1202,7 @@ pub(crate) fn stage_selected_disc(
     config: &Config,
     folders: &crate::folders::Folders,
     source: &Source,
-    imported: Option<ngcd::Choice>,
+    imported: Option<ngcd::Candidate>,
     family: top_content::DiscFamily,
     trace: &crate::load_trace::Trace,
 ) -> Result<Staged, Refusal> {
@@ -1181,6 +1221,12 @@ pub(crate) fn stage_selected_disc(
                 Refusal::new(source, None, Problem::new(error.to_string(), "Disc import"))
             })?;
     }
+    let imported = imported
+        .map(|choice| choice.open(&ngcd::stream_options(folders, config)))
+        .transpose()
+        .map_err(|error| {
+            Refusal::new(source, None, Problem::new(error.to_string(), "Disc import"))
+        })?;
     match family {
         top_content::DiscFamily::NeoGeoCd => ngcd::stage(config, folders, source, imported, trace),
         top_content::DiscFamily::Sega => {
@@ -1237,16 +1283,122 @@ fn stage_jaguar_disc(
     Ok(staged)
 }
 
+/// One ordered set of Sega discs, before any firmware is chosen.
+struct SegaDiscSet {
+    targets: Vec<crate::disc_target::Member>,
+    imported: Vec<(std::path::PathBuf, top_content::ResidentDisc)>,
+    initial: usize,
+    region: Option<top_session::CdRegion>,
+}
+
+impl SegaDiscSet {
+    fn x32cd_key(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let mut digest = Sha256::new();
+        digest.update(b"tower-of-power/32x-cd-disc-set/v1\0");
+        for (_, disc) in &self.imported {
+            digest.update(disc.fingerprint());
+        }
+        format!("32x-cd-{:x}", digest.finalize())
+    }
+}
+
+fn import_sega_disc_set(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    source: &Source,
+    mut selected: Option<ngcd::Choice>,
+) -> io::Result<SegaDiscSet> {
+    use top_content::{DiscFamily, DiscIdentification};
+
+    let (paths, initial) = top_runtime::mdcd::disc_set_selection(&source.path)?;
+    let options = top_content::ImportOptions::new();
+    let streaming = ngcd::stream_options(folders, config);
+    let mut imported = Vec::with_capacity(paths.len());
+    let mut targets = Vec::with_capacity(paths.len());
+    let mut regions = Vec::with_capacity(paths.len());
+    for path in paths {
+        let explicit = selected.as_ref().is_some_and(|choice| choice.path == path);
+        let probe = if explicit {
+            selected.take().unwrap().probe
+        } else {
+            ngcd::probe(&path, &options, &streaming)
+                .map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?
+        };
+        if !explicit && !probe.evidence.allows_sega_tray() {
+            if probe.evidence.identification == DiscIdentification::Identified(DiscFamily::PceCd) {
+                return Err(io::Error::other(format!(
+                    "{} is a PC Engine CD. Open it separately to play it.",
+                    path.display(),
+                )));
+            }
+            return Err(io::Error::other(format!(
+                "{} cannot be selected in a Sega CD tray. Open it separately to choose its system.",
+                path.display(),
+            )));
+        }
+        let member = crate::disc_target::Member::new(&path, probe.evidence.sega_target_hint);
+        targets.push(member);
+        regions.push(probe.evidence.sega_region);
+        imported.push((path, probe.disc));
+    }
+    Ok(SegaDiscSet {
+        targets,
+        imported,
+        initial,
+        region: regions.get(initial).copied().flatten(),
+    })
+}
+
+/// Where a game's settings are kept, and the region Automatic gives it.
+pub(crate) struct GameConsole {
+    pub key: String,
+    /// [`DiscGame::key`], when it is not `key`.
+    pub machine_key: Option<String>,
+    pub region: Option<top_session::CdRegion>,
+}
+
+/// The settings of a Mega CD or 32X CD game that is not running. A disc that
+/// cannot start, such as one whose chosen region has no BIOS, still has them:
+/// they are where that choice is undone.
+pub(crate) fn sega_disc_console(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    source: &Source,
+) -> io::Result<GameConsole> {
+    let trace = crate::load_trace::Trace::default();
+    let refusal = match stage_game_traced(config, folders, source, None, &trace) {
+        Ok(staged) => {
+            return Ok(GameConsole {
+                region: staged.automatic_region(),
+                key: staged.key,
+                machine_key: staged.machine_key,
+            });
+        }
+        Err(refusal) => refusal,
+    };
+    let set = import_sega_disc_set(config, folders, source, None)
+        .map_err(|_| io::Error::other(refusal.problem.summary))?;
+    let key = if crate::disc_target::uses_32x_cd(&set.targets, config) {
+        set.x32cd_key()
+    } else {
+        DiscGame::new(set.imported.iter().map(|(_, disc)| disc), set.region).key
+    };
+    Ok(GameConsole {
+        key,
+        machine_key: None,
+        region: Some(set.region.unwrap_or(top_session::CdRegion::Usa)),
+    })
+}
+
 #[allow(clippy::too_many_lines)] // Classify and stage one ordered disc set.
 fn stage_sega_disc_set(
     config: &Config,
     folders: &crate::folders::Folders,
     source: &Source,
-    mut selected: Option<ngcd::Choice>,
+    selected: Option<ngcd::Choice>,
     trace: &crate::load_trace::Trace,
 ) -> Result<Staged, Refusal> {
-    use top_content::{DiscFamily, DiscIdentification};
-
     let refuse = |error: io::Error| {
         Refusal::new(
             source,
@@ -1254,46 +1406,19 @@ fn stage_sega_disc_set(
             Problem::new(error.to_string(), "Sega disc boot preflight"),
         )
     };
-    let (paths, initial) = top_runtime::mdcd::disc_set_selection(&source.path).map_err(refuse)?;
-    let options = top_content::ImportOptions::new();
-    let streaming = ngcd::stream_options(folders, config);
-    let mut imported = Vec::with_capacity(paths.len());
-    let mut targets = Vec::with_capacity(paths.len());
-    for path in paths {
-        let explicit = selected.as_ref().is_some_and(|choice| choice.path == path);
-        let probe = if explicit {
-            selected.take().unwrap().probe
-        } else {
-            ngcd::probe(&path, &options, &streaming)
-                .map_err(|error| refuse(io::Error::other(format!("{}: {error}", path.display()))))?
-        };
-        if !explicit && !probe.evidence.allows_sega_tray() {
-            if probe.evidence.identification == DiscIdentification::Identified(DiscFamily::PceCd) {
-                return Err(refuse(io::Error::other(format!(
-                    "{} is a PC Engine CD. Open it separately to play it.",
-                    path.display(),
-                ))));
-            }
-            return Err(refuse(io::Error::other(format!(
-                "{} cannot be selected in a Sega CD tray. Open it separately to choose its system.",
-                path.display(),
-            ))));
-        }
-        let member = crate::disc_target::Member::new(&path, probe.evidence.sega_target_hint);
-        targets.push(member);
-        imported.push((path, probe.disc));
-    }
-    let mut staged = if crate::disc_target::uses_32x_cd(&targets, config) {
-        use sha2::{Digest, Sha256};
-        let mut digest = Sha256::new();
-        digest.update(b"tower-of-power/32x-cd-disc-set/v1\0");
-        for (_, disc) in &imported {
-            digest.update(disc.fingerprint());
-        }
-        let key = format!("32x-cd-{:x}", digest.finalize());
+    let set = import_sega_disc_set(config, folders, source, selected).map_err(refuse)?;
+    let x32cd_key = crate::disc_target::uses_32x_cd(&set.targets, config).then(|| set.x32cd_key());
+    let SegaDiscSet {
+        targets,
+        imported,
+        initial,
+        region,
+    } = set;
+    let mut staged = if let Some(key) = x32cd_key {
         let mut settings = MdSettings::default();
         settings.add_x32cd_options();
-        let settings = crate::configure_settings(settings, config, &key);
+        let mut settings = crate::configure_settings(settings, config, &key);
+        settings.detect_region(region);
         let (firmware, dump) = match crate::bios::x32cd_firmware(
             config,
             &folders.default_bios(),
@@ -1309,7 +1434,7 @@ fn stage_sega_disc_set(
                         | crate::load_error::X32CdFirmwareProblem::InvalidDump(slot)
                     ) if matches!(slot, top_runtime::firmware::Slot::Mars68k | top_runtime::firmware::Slot::MarsMaster | top_runtime::firmware::Slot::MarsSlave)
                 ) && stage_disc_boot(
-                    config, folders, source, imported, initial, trace,
+                    config, folders, source, imported, initial, region, trace,
                 )
                 .is_ok();
                 return Err(Refusal::new(source, None, problem));
@@ -1323,7 +1448,7 @@ fn stage_sega_disc_set(
                 "Strict video requires the Exact profile.",
             );
             problem.mega_cd_retry =
-                stage_disc_boot(config, folders, source, imported, initial, trace).is_ok();
+                stage_disc_boot(config, folders, source, imported, initial, region, trace).is_ok();
             return Err(Refusal::new(source, None, problem));
         }
         let mut media = top_runtime::x32cd::X32CdMedia::new(&settings, firmware, &dump);
@@ -1348,7 +1473,8 @@ fn stage_sega_disc_set(
         stage_x32cd(config, folders, source, key, media, trace)
             .map_err(|error| Refusal::new(source, None, Problem::x32cd_boot(&error)))?
     } else {
-        stage_disc_boot(config, folders, source, imported, initial, trace).map_err(refuse)?
+        stage_disc_boot(config, folders, source, imported, initial, region, trace)
+            .map_err(refuse)?
     };
     staged.disc_targets = targets;
     Ok(staged)
@@ -1460,6 +1586,7 @@ fn stage_x32cd(
         svp_cartridge_boot: false,
         family: Family::MegaDrive,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::X32Cd(Box::new(X32CdLaunch {
             media,
             bram: save,
@@ -1695,7 +1822,7 @@ fn stage_bytes_with_key(
     if !matches!(resolution.family, Family::MegaDrive | Family::S32x) {
         return stage_sms(config, folders, source, key, bytes, resolution, true);
     }
-    let settings = crate::family_settings(config, &key, resolution.family);
+    let settings = crate::cartridge_settings(config, &key, resolution.family, &bytes);
     // A running fallback can still flush to the legacy save during hold().
     // Retry its migration only after that runtime releases the files.
     let mut files = match fallback {
@@ -1760,12 +1887,8 @@ fn stage_bytes_with_key(
     drop(span);
     let span = trace.step("firmware_scan");
     // The same build the runtime makes, so its refusal arrives now.
-    let firmware = crate::bios::MdFirmware::resolve(
-        Some(config),
-        rom,
-        Some(&folders.default_bios()),
-        &settings,
-    );
+    let firmware =
+        crate::bios::MdFirmware::resolve(Some(config), rom, Some(&folders.default_bios()));
     drop(span);
     let span = trace.step("core_preflight");
     let svp_cartridge_boot = if resolution.family == Family::S32x {
@@ -1807,6 +1930,7 @@ fn stage_bytes_with_key(
         svp_cartridge_boot,
         family: resolution.family,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::Md(Box::new(MdLaunch {
             firmware,
             bram_dir: folders.path(top_ui::settings::DataFolder::Saves, config),
@@ -1951,6 +2075,7 @@ fn stage_pbc(
         svp_cartridge_boot: false,
         family: Family::MegaDrive,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::Pbc(Box::new(pbc)),
         save_enabled,
         bytes,
@@ -2060,6 +2185,7 @@ fn stage_sms(
         family,
         svp_cartridge_boot: false,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::Sms(SmsLaunch {
             settings: sms,
             bios,
@@ -2826,6 +2952,24 @@ impl Staged {
         match &self.launch {
             Launch::Snes(snes) => Some(snes),
             _ => None,
+        }
+    }
+
+    /// The region Automatic gives this Mega Drive family game.
+    pub fn automatic_region(&self) -> Option<top_session::CdRegion> {
+        let settings = match &self.launch {
+            Launch::Md(md) => &md.settings,
+            Launch::MegaCd(media) => media.settings(),
+            Launch::X32Cd(launch) => launch.media.cd.settings(),
+            _ => return None,
+        };
+        Some(settings.automatic_region())
+    }
+
+    /// Give a cartridge a console its attached CD unit has a BIOS for.
+    pub fn fit_attached_cd(&mut self) {
+        if let Launch::Md(md) = &mut self.launch {
+            md.firmware.fit_attached_cd(&mut md.settings);
         }
     }
 
@@ -3845,7 +3989,7 @@ pub(crate) mod tests {
             SmsBoard::Sms2ExportNtsc
         );
 
-        config.options.insert("md_region".into(), "pal".into());
+        config.options.insert("sms_tv".into(), "pal".into());
         assert_eq!(
             select(&config, Family::MasterSystem),
             SmsBoard::Sms2ExportPal
@@ -3858,7 +4002,7 @@ pub(crate) mod tests {
             .game_options
             .entry("cart".into())
             .or_default()
-            .insert("md_region".into(), "ntsc".into());
+            .insert("sms_tv".into(), "ntsc".into());
         assert_eq!(
             select(&config, Family::MasterSystem),
             SmsBoard::Sms2ExportNtsc
@@ -4590,14 +4734,12 @@ pub(crate) mod no_disc_tests {
 
         let cd_bios = dir.path().join("cd-firmware");
         crate::bios::set_path(&mut config, "mega_cd_europe", cd_bios.to_str());
-        config.options.insert("md_region".into(), "pal".into());
+        config.options.insert("md_region".into(), "europe".into());
         let europe = stage_game(&config, &folders, &Source::file(&disc), None).unwrap();
         assert_eq!(europe.files.save, path.with_file_name("mega-cd-europe.brm"));
         assert!(!europe.files.save.exists());
 
-        config
-            .options
-            .insert("md_board".into(), "early-japan".into());
+        config.options.insert("md_board".into(), "domestic".into());
         let refusal = stage_game(&config, &folders, &Source::file(&disc), None)
             .err()
             .unwrap();
@@ -4607,7 +4749,7 @@ pub(crate) mod no_disc_tests {
                 crate::load_error::X32CdFirmwareProblem::UnsupportedBoard
             ),
         );
-        assert!(refusal.problem.summary.contains("choose NTSC"));
+        assert!(refusal.problem.summary.contains("Match the region"));
         assert!(!refusal.problem.mega_cd_retry);
         config.options.remove("md_region");
         crate::bios::set_path(&mut config, "mega_cd_japan", cd_bios.to_str());
@@ -4622,6 +4764,120 @@ pub(crate) mod no_disc_tests {
             .unwrap();
         assert!(refusal.problem.summary.contains("is 7 bytes"));
         assert!(refusal.problem.summary.contains("8,192 bytes"));
+    }
+
+    /// A game with nothing set runs on the console it declares.
+    #[test]
+    fn games_choose_their_own_region_until_the_user_does() {
+        use top_session::CdRegion;
+
+        let dir = tempfile::tempdir().unwrap();
+        let folders = crate::folders::Folders::legacy(dir.path().into());
+        let mut config = Config::default();
+        let bios = dir.path().join("authored.bin");
+        fs::write(&bios, stand_in()).unwrap();
+        for region in [CdRegion::Japan, CdRegion::Europe] {
+            let key = top_runtime::firmware::Slot::for_cd(region).key();
+            crate::bios::set_path(&mut config, key, bios.to_str());
+        }
+
+        let cart = |territory: u8| {
+            let path = dir.path().join(format!("{}.md", char::from(territory)));
+            let mut bytes = crate::load_error::tests::synthetic_cartridge();
+            bytes[0x1f0] = territory;
+            fs::write(&path, bytes).unwrap();
+            Source::file(&path)
+        };
+        for (territory, region, overseas, pal) in [
+            (b'J', CdRegion::Japan, false, false),
+            (b'U', CdRegion::Usa, true, false),
+            (b'E', CdRegion::Europe, true, true),
+        ] {
+            let staged = stage_game(&config, &folders, &cart(territory), None).unwrap();
+            assert_eq!(staged.automatic_region(), Some(region));
+            let board = staged.md().unwrap().settings.load_board();
+            assert_eq!((board.overseas, board.pal), (overseas, pal));
+        }
+
+        let disc = |territory: u8| {
+            let title = format!("Disc {}", char::from(territory));
+            let (cue, bin) = crate::disc_target::tests::cue(dir.path(), &title, false);
+            let mut sector = fs::read(&bin).unwrap();
+            sector[0x10 + 0x1f0] = territory;
+            fs::write(bin, sector).unwrap();
+            Source::file(&cue)
+        };
+        let save = |config: &Config, disc: &Source| {
+            let staged = stage_game(config, &folders, disc, None).unwrap();
+            let name = staged.files.save.file_name().unwrap();
+            name.to_str().unwrap().to_owned()
+        };
+        let (japanese, european) = (disc(b'J'), disc(b'E'));
+        assert_eq!(save(&config, &japanese), "mega-cd-japan.brm");
+        assert_eq!(save(&config, &european), "mega-cd-europe.brm");
+
+        // This game's choice wins, and it survives the change of machine.
+        let staged = stage_game(&config, &folders, &european, None).unwrap();
+        let machine = staged.machine_key.clone().unwrap();
+        assert_ne!(machine, staged.key);
+        config
+            .game_options
+            .entry(machine.clone())
+            .or_default()
+            .insert("md_region".into(), "japan".into());
+        let forced = stage_game(&config, &folders, &european, None).unwrap();
+        assert_eq!(forced.machine_key, Some(machine.clone()));
+        assert_eq!(forced.automatic_region(), Some(CdRegion::Europe));
+        assert_eq!(save(&config, &european), "mega-cd-japan.brm");
+        assert_eq!(save(&config, &japanese), "mega-cd-japan.brm");
+
+        // A disc never runs on another region because of a missing BIOS.
+        config
+            .game_options
+            .get_mut(&machine)
+            .unwrap()
+            .insert("md_region".into(), "usa".into());
+        let refusal = stage_game(&config, &folders, &european, None)
+            .err()
+            .unwrap();
+        assert!(refusal.problem.summary.contains("USA"));
+        config.game_options.clear();
+        crate::bios::set_path(&mut config, "mega_cd_europe", None);
+        let refusal = stage_game(&config, &folders, &european, None)
+            .err()
+            .unwrap();
+        assert!(refusal.problem.summary.contains("Europe"));
+    }
+
+    /// A cartridge with the CD unit runs whole on a region that has a BIOS.
+    #[test]
+    fn an_attached_cd_unit_moves_only_the_automatic_region() {
+        use top_session::CdRegion;
+
+        let dir = tempfile::tempdir().unwrap();
+        let folders = crate::folders::Folders::legacy(dir.path().into());
+        let mut config = Config::default();
+        let bios = dir.path().join("authored.bin");
+        fs::write(&bios, stand_in()).unwrap();
+        crate::bios::set_path(&mut config, "mega_cd_japan", bios.to_str());
+        let mut bytes = crate::load_error::tests::synthetic_cartridge();
+        bytes[0x1f0] = b'E';
+        let path = dir.path().join("Europe.md");
+        fs::write(&path, &bytes).unwrap();
+        let region = |config: &Config| {
+            let mut staged = stage_game(config, &folders, &Source::file(&path), None).unwrap();
+            assert_eq!(staged.md().unwrap().settings.region(), CdRegion::Europe);
+            staged.fit_attached_cd();
+            staged.md().unwrap().settings.region()
+        };
+        assert_eq!(region(&config), CdRegion::Japan);
+        crate::bios::set_path(&mut config, "mega_cd_usa", bios.to_str());
+        assert_eq!(region(&config), CdRegion::Usa);
+        config.options.insert("md_region".into(), "europe".into());
+        assert_eq!(region(&config), CdRegion::Europe);
+        config.options.clear();
+        crate::bios::set_path(&mut config, "mega_cd_europe", bios.to_str());
+        assert_eq!(region(&config), CdRegion::Europe);
     }
 
     #[test]
@@ -4678,7 +4934,7 @@ pub(crate) mod no_disc_tests {
         fs::write(&bios, stand_in()).unwrap();
         let mut config = Config::default();
         assert!(
-            no_disc_media(Some(&config), None, None, None, false)
+            no_disc_media(Some(&config), None, None, None, None, false)
                 .err()
                 .unwrap()
                 .to_string()
@@ -4686,7 +4942,7 @@ pub(crate) mod no_disc_tests {
         );
         crate::bios::set_path(&mut config, crate::bios::FOLDER, dir.path().to_str());
         assert_eq!(
-            no_disc_media(Some(&config), None, None, None, false)
+            no_disc_media(Some(&config), None, None, None, None, false)
                 .err()
                 .unwrap()
                 .to_string(),
@@ -4718,7 +4974,7 @@ pub(crate) mod no_disc_tests {
             assert!(
                 media
                     .launch_line()
-                    .contains("Unknown, Candidate) profile=mcd-cd-boot-nonstrict-v14")
+                    .contains("Unknown, Candidate) profile=mcd-cd-boot-nonstrict-v15")
             );
             assert!(!staged.files.save.exists());
         }

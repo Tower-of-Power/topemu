@@ -58,7 +58,7 @@ impl GameList {
 
     /// One listed game, whatever its state.
     #[must_use]
-    pub(crate) fn tv_game(&self, id: GameId) -> Option<&Game> {
+    pub fn tv_game(&self, id: GameId) -> Option<&Game> {
         self.entries.get(&id).map(|entry| &entry.game)
     }
 

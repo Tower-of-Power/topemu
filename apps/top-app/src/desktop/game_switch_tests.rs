@@ -381,6 +381,97 @@ fn two_quick_pause_presses_restore_the_starting_state() {
         app.close().unwrap();
     }
 }
+/// The new core stays paused until the application thread has installed its
+/// game: the session log, opened as part of that, sees the launch Resume.
+#[test]
+fn the_launch_resume_waits_until_the_game_is_installed() {
+    let scratch = Scratch::new("desktop-resume-order");
+    let mut app = desktop(&scratch.0.join("config"));
+    app.config.settings.save_diagnostic_logs = true;
+    let rom = write(&scratch.0, "game.bin", &counter(b'R'));
+    app.open(&rom).unwrap();
+    assert!(!game(&mut app).paused(), "the launch asked it to run");
+    let (_, log) = game(&mut app).report_log().expect("a session log");
+    let log = fs::read_to_string(log).unwrap();
+    assert!(log.contains("Command 1: Resume"), "{log}");
+    // The log's header asks the core for its settings: a core that has not
+    // been resumed yet answers too.
+    assert!(log.contains("  Enabled hacks: "), "{log}");
+    assert!(!log.contains("Runtime settings unavailable"), "{log}");
+    wait_for("the game to run", || {
+        !game(&mut app).core.runtime.status().paused
+    });
+    app.close().unwrap();
+}
+/// Screen 2 follows the same order: while the application thread is still
+/// reading its slots, the game must not run. The cartridge writes its save as
+/// soon as it runs, and slot 1 is a named pipe that keeps the read waiting.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_slow_slot_read_on_screen_two_does_not_see_a_running_core() {
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_NONBLOCK: i32 = 0o4000;
+    let scratch = Scratch::new("desktop-slow-slot-two");
+    let root = scratch.0.join("config");
+    let mut app = desktop(&root);
+    let first = write(&scratch.0, "first.bin", &counter(b'A'));
+    let second_rom = counter(b'B');
+    let second = top_content::Source::file(write(&scratch.0, "second.bin", &second_rom));
+    app.open(&first).unwrap();
+
+    let slot = app.stage(&second).ok().unwrap().files.slots[0].clone();
+    fs::create_dir_all(slot.parent().unwrap()).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&slot)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let save = save_of(&root, &second_rom);
+    let (pipe, written) = (slot.clone(), save.clone());
+    let slow_read = thread::spawn(move || {
+        // Opens once the application thread is in the read of slot 1.
+        let end = fs::OpenOptions::new().write(true).open(&pipe).unwrap();
+        // Nobody else may wait on this pipe.
+        fs::remove_file(&pipe).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !written.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        drop(end);
+        written.exists()
+    });
+    app.open_compare(&second);
+    // Release the writer if the read it waits for never came.
+    let _ = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(&slot);
+    assert!(!slow_read.join().unwrap(), "the game ran during the slot read");
+    assert!(app.compare.is_some(), "screen 2 started");
+    wait_for("the game on screen 2 to run", || save.exists());
+    app.leave_compare().unwrap();
+    app.close().unwrap();
+}
+/// A core that goes away before it can be resumed is a failed launch, with
+/// its dialog, not a game that never moves.
+#[test]
+fn a_core_that_cannot_be_resumed_is_a_failed_launch() {
+    let scratch = Scratch::new("desktop-resume-failed");
+    let mut app = desktop(&scratch.0.join("config"));
+    let rom = write(&scratch.0, "game.bin", &counter(b'F'));
+    app.open(&rom).unwrap();
+    let _ = game(&mut app)
+        .core
+        .runtime
+        .inspect(|_, _| panic!("synthetic core fault"));
+    wait_for("the core thread to stop", || {
+        game(&mut app).core.runtime.inspect(|_, _| ()).is_err()
+    });
+    assert!(!app.start_installed());
+    assert!(app.game.is_none());
+    let dialog = app.dialog.take().expect("the failed launch is shown");
+    assert_eq!(dialog.title, "“game” did not start");
+}
 fn describe_short(key: &str) -> String {
     let settings = {
         let mut settings = top_session::MdSettings::default();

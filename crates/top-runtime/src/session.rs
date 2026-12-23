@@ -408,14 +408,7 @@ pub trait RuntimeSession {
     /// # Errors
     /// Returns a session error if it cannot encode a user save.
     fn save_user(&mut self, _label: &str) -> Result<Vec<u8>, StateError> {
-        let mut bytes = StateBytes(Vec::new());
-        let core = self.core();
-        let token = core.save_state(StateContext::File, &mut bytes)?;
-        if token != StateToken::Unmanaged {
-            core.release_state(token);
-            return Err(StateError::Unsupported);
-        }
-        Ok(bytes.0)
+        save_file(self.core())
     }
 
     /// # Errors
@@ -754,6 +747,17 @@ impl RuntimeSession for top_session::SnesSession {
             self.acknowledge_save(id, ack);
         }
     }
+}
+
+/// The core's File state, without the label and picture of a user save.
+pub(crate) fn save_file(core: &mut dyn CoreSession) -> Result<Vec<u8>, StateError> {
+    let mut bytes = StateBytes(Vec::new());
+    let token = core.save_state(StateContext::File, &mut bytes)?;
+    if token != StateToken::Unmanaged {
+        core.release_state(token);
+        return Err(StateError::Unsupported);
+    }
+    Ok(bytes.0)
 }
 
 pub(crate) struct StateBytes(pub(crate) Vec<u8>);
@@ -1940,6 +1944,95 @@ impl RuntimeRewind for top_session::A5200Session {
 
     fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         top_session::A5200Session::rewind(self, fields)
+    }
+}
+
+impl RuntimeSession for top_session::A8Session {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        top_session::A8Session::cut(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::A8Session::ticks_per_second(self)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+
+    fn slot_ready(&self) -> bool {
+        top_session::A8Session::slot_ready(self)
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        if enabled {
+            self.enter_integrity_claim(top_session::IntegrityClaim::Hardcore)
+                .map_err(|_| top_host_api::DebugError::Refused)
+        } else {
+            self.leave_integrity_claim();
+            Ok(())
+        }
+    }
+
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (self.active_integrity_claim().is_some(), false)
+    }
+}
+
+impl RuntimeRewind for top_session::A8Session {
+    fn integrity_mode(&self) -> bool {
+        self.active_integrity_claim().is_some()
+    }
+
+    fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
+        let limit = (bytes / self.positional_size().max(1)).saturating_sub(1);
+        let fields = fields.min(limit);
+        fields != 0 && top_session::A8Session::configure_rewind(self, fields).is_ok()
+    }
+
+    fn disable_rewind(&mut self) {
+        let _ = top_session::A8Session::configure_rewind(self, 0);
+    }
+
+    fn rewind_available(&self) -> usize {
+        top_session::A8Session::rewind_available(self)
+    }
+
+    fn rewind_storage(&self) -> (usize, usize, bool) {
+        let (cuts, bytes) = top_session::A8Session::rewind_storage(self);
+        (cuts, bytes, false)
+    }
+
+    fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
+        Ok(None)
+    }
+
+    fn accept_rewind(&mut self, _: top_session::RewindResult) -> bool {
+        false
+    }
+
+    fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        top_session::A8Session::rewind(self, fields)
     }
 }
 

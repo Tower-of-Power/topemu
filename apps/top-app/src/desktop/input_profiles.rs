@@ -246,8 +246,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     | System::GameBoyColor
                     | System::Gba
                     | System::Lynx
-                    | System::All
-                    | System::Unidentified => false,
+                    | System::All => false,
                 }
             })
             .collect();

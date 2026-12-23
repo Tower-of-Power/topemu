@@ -67,9 +67,15 @@ are logged only once per load; loading-UI and game-frame draws are separate.
 Event-pump and layout calls are summarized at completion with their total
 `duration_ms`, worst `max_ms`, and `calls`, so a later slow pump is retained.
 
-When unset, the cached flag and empty trace checks perform no clock reads,
-trace allocations, formatting, locks, or output. These host timings never
-enter the deterministic core or saved state.
+Without the variable nothing is printed, but every launch still times its
+steps until the game has started. A launch that takes more than one second,
+from the request to the started game, adds a `Launch slow` line and one
+`Launch step` line for each step over 100 ms to the launch log
+(`launches.log`, while **Save diagnostic logs** is on) and to the session's
+log. The total includes the time a question to the player stays open, such as
+the MD+ pack prompt. A step can contain others: `prepare_total` contains the
+file read. These host timings never enter the deterministic core or saved
+state.
 
 With a build containing the trace installed on macOS, quit the running app,
 then run this in Terminal (the executable name comes from the app's plist):

@@ -182,7 +182,7 @@ impl Dma {
                         vec2(SIDE, SIDE),
                     )
                 };
-                for (line, slots) in view.slots.chunks_exact(A5200_CYCLES).enumerate() {
+                for (line, slots) in view.slots.as_chunks::<A5200_CYCLES>().0.iter().enumerate() {
                     if !painter.clip_rect().intersects(Rect::from_min_size(
                         pos2(response.rect.left(), response.rect.top() + coordinate(line)),
                         vec2(size.x, SIDE),

@@ -255,7 +255,10 @@ use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use std::fmt;
 use std::path::Path;
-use top_core::neogeo::board::BIOS_WINDOW_BYTES;
+use top_core::neogeo::{
+    Board, Firmware as CoreFirmware, FirmwareError, board::BIOS_WINDOW_BYTES,
+    board_profile::ZOOM_BYTES,
+};
 
 /// Revision of the catalogue below. Bump it when a row is added, removed or
 /// changes its accepted board rows.
@@ -903,7 +906,67 @@ impl Firmware {
         };
         bytes.map(|bytes| Sha256::digest(bytes).into())
     }
+
+    /// The set in the form the core boots on `board`. Every host uses this one
+    /// conversion.
+    ///
+    /// The core takes the 64 KiB lookup table, and the catalogued L0 file is
+    /// 128 KiB. The table is its first 64 KiB: 256 shrink values of 256 rows
+    /// each, which is all the LSPC addresses (`top-lspc` header, "vertical
+    /// shrink", from the wiki's L0 ROM page and Geolith's lookup). The Neo Geo
+    /// CD board reads the same half.
+    ///
+    /// # Errors
+    /// [`ConversionError`] when a role does not fit the board. A set that
+    /// [`load`] or [`resolve`] returned for a row of the same board fits.
+    pub fn to_core(&self, board: Board) -> Result<CoreFirmware, ConversionError> {
+        let table = self.l0.get(..ZOOM_BYTES).ok_or(ConversionError::ShortL0 {
+            observed_len: self.l0.len(),
+        })?;
+        CoreFirmware::new(
+            board,
+            self.bios.clone(),
+            self.sm1.clone(),
+            self.sfix.clone(),
+            Box::from(table),
+        )
+        .map_err(ConversionError::Core)
+    }
 }
+
+/// Why a resolved set does not convert to the core's form.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConversionError {
+    /// The L0 image does not hold a whole lookup table.
+    ShortL0 {
+        /// The size found.
+        observed_len: usize,
+    },
+    /// The core refused a role.
+    Core(FirmwareError),
+}
+
+impl fmt::Display for ConversionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ShortL0 { observed_len } => write!(
+                f,
+                "L0 image has {observed_len} bytes; its zoom table needs {ZOOM_BYTES}"
+            ),
+            Self::Core(error) => f.write_str(match error {
+                FirmwareError::Bios => "BIOS image has an unsupported size",
+                FirmwareError::Zoom => "L0 zoom table has an unsupported size",
+                FirmwareError::MissingSystemPair => "an MVS board needs SM1 and SFIX images",
+                FirmwareError::UnexpectedSystemPair => {
+                    "an AES board does not take SM1 or SFIX images"
+                }
+                FirmwareError::SystemPairSize => "SM1 or SFIX image has an unsupported size",
+            }),
+        }
+    }
+}
+
+impl std::error::Error for ConversionError {}
 
 impl fmt::Debug for Firmware {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1315,6 +1378,55 @@ mod tests {
             ..Inputs::default()
         };
         assert!(f.resolve(Row::Aes, bare).is_ok());
+    }
+
+    /// Every catalogued L0 file is 128 KiB and the core takes a 64 KiB table.
+    #[test]
+    fn a_resolved_set_converts_for_its_board_with_the_first_half_of_l0() {
+        let mut f = fixture();
+        f.l0[ZOOM_BYTES..].fill(0x5C);
+        let known = f.catalogue.iter_mut().find(|e| e.role == Role::L0).unwrap();
+        *known = row_for("l0", &f.l0, Role::L0, ALL_ROWS, Class::Stock);
+        for (row, board, bios) in [
+            (Row::Mvs, Board::Mvs, &f.mvs),
+            (Row::Mvs, Board::Mvs, &f.mask_rom),
+            (Row::Aes, Board::Aes, &f.aes),
+        ] {
+            let resolved = f.resolve(row, f.inputs(bios)).unwrap();
+            assert_eq!(resolved.firmware.l0().len(), 2 * ZOOM_BYTES);
+            let core = resolved.firmware.to_core(board).unwrap();
+            assert_eq!(core.l0(), &f.l0[..ZOOM_BYTES]);
+            assert_eq!(core.bios(), resolved.firmware.bios());
+            assert_eq!(core.sm1(), resolved.firmware.sm1());
+            assert_eq!(core.sfix(), resolved.firmware.sfix());
+            assert_eq!(core.sm1().is_some(), board == Board::Mvs);
+        }
+    }
+
+    #[test]
+    fn a_set_that_does_not_fit_the_board_names_the_role() {
+        let f = fixture();
+        let mut short = f.resolve(Row::Mvs, f.inputs(&f.mvs)).unwrap().firmware;
+        short.l0 = vec![0; ZOOM_BYTES - 1].into_boxed_slice();
+        let error = short.to_core(Board::Mvs).unwrap_err();
+        assert_eq!(
+            error,
+            ConversionError::ShortL0 {
+                observed_len: ZOOM_BYTES - 1
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "L0 image has 65535 bytes; its zoom table needs 65536"
+        );
+
+        let console = f.resolve(Row::Aes, f.inputs(&f.aes)).unwrap().firmware;
+        let error = console.to_core(Board::Mvs).unwrap_err();
+        assert_eq!(
+            error,
+            ConversionError::Core(FirmwareError::MissingSystemPair)
+        );
+        assert!(error.to_string().contains("SM1 and SFIX"));
     }
 
     #[test]
