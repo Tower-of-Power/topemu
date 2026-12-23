@@ -5,7 +5,7 @@
 //! decode the 68000 map without strobing a device: a peek at a port answers
 //! nothing rather than a value that would differ from the bus read. The audio
 //! of a stoppable run is published once, for the retained prefix only.
-use super::{MAIN, Ngcd, NgcdDebugExt, NgcdMachine, SOUND, TABLE, board, gaps, owner};
+use super::{MAIN, Ngcd, NgcdDebugExt, NgcdMachine, SOUND, TABLE, board, owner};
 use crate::{
     Composition, DebugRegisterChange, DebugRegisterId, DebugRegisterPoke, DebugRegisterPokeError,
     DebugWriteMemoryError, Execution, Inspect, Rewind, RuleMatch, RunFault, RunOutcome, System,
@@ -14,14 +14,22 @@ use crate::{
 use alloc::vec::Vec;
 use top_bus::Observer;
 use top_lspc::Fetch;
-use top_state::Slot;
+use top_state::{Slot, StateError};
 use top_time::Time;
 
 /// Report a fault at the retained cut.
-pub(super) fn fault_outcome<R>(fault: RunFault, cut: Time) -> RunOutcome<R> {
+fn fault_outcome<R>(fault: RunFault, cut: Time) -> RunOutcome<R> {
     match fault {
         RunFault::UnknownHardware(evidence) => RunOutcome::UnknownHardware { cut, evidence },
         RunFault::Media(fault) => RunOutcome::MediaFault { cut, fault },
+    }
+}
+
+/// Report a media fault whose prefix was replayed and published.
+fn fault_prefix_outcome<R>(replayed: Result<(Time, RunFault), StateError>) -> RunOutcome<R> {
+    match replayed {
+        Ok((cut, fault)) => fault_outcome(fault, cut),
+        Err(error) => RunOutcome::StateError(error),
     }
 }
 
@@ -695,7 +703,9 @@ impl NgcdDebugExt for System<Ngcd> {
         if let Some(fault) = fault
             && fault.0.edge <= run.stop_at()
         {
-            return gaps::retain_fault_prefix(self, &mut run, recovery, &entry, from, fault);
+            return fault_prefix_outcome(
+                access.retain_fault_prefix(inspect, &TABLE, recovery, &entry, from, fault),
+            );
         }
         let mut report = run.finish();
         let cut = Time::ngcd(report.stop_at);
@@ -713,13 +723,8 @@ impl NgcdDebugExt for System<Ngcd> {
             if let Err(fault) =
                 Ngcd::run_interval(pass.machine_mut(), &mut retained, from.edge, cut)
             {
-                return gaps::retain_fault_prefix(
-                    self,
-                    &mut retained,
-                    recovery,
-                    &entry,
-                    from,
-                    fault,
+                return fault_prefix_outcome(
+                    access.retain_fault_prefix(inspect, &TABLE, recovery, &entry, from, fault),
                 );
             }
             let mut retained = retained.finish();

@@ -22,7 +22,6 @@ mod dma;
 mod drive;
 mod ext;
 mod firmware;
-mod gaps;
 mod options;
 mod protection_catalogue;
 mod state;
