@@ -25,6 +25,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
+use top_gfx::FramePacket;
 use top_mcp::LoadRequest;
 use top_runtime::{
     Clock, Command, CommandError, Event, PlaybackConfig, Reply, RuntimeOptions, Status,
@@ -209,6 +210,8 @@ impl Instructions {
 #[derive(Clone, Copy)]
 struct Mark {
     at: Instant,
+    /// Spent in disc reads so far, by the runtime's own count.
+    disc: Duration,
     instructions: Option<u64>,
 }
 
@@ -216,6 +219,7 @@ struct Mark {
 #[derive(Clone, Copy, Debug, Default)]
 struct Cost {
     wall: Duration,
+    disc: Duration,
     instructions: Option<u64>,
 }
 
@@ -223,6 +227,7 @@ impl Mark {
     fn since(self, start: Self) -> Cost {
         Cost {
             wall: self.at - start.at,
+            disc: self.disc.saturating_sub(start.disc),
             instructions: self
                 .instructions
                 .zip(start.instructions)
@@ -237,19 +242,58 @@ struct Sample {
     parts: Option<Parts>,
 }
 
-/// A field cut at the places where the driver reads its clock.
+impl Sample {
+    /// What the parts leave.
+    fn other(&self) -> Option<Cost> {
+        let Parts {
+            machine,
+            rewind,
+            audio,
+        } = self.parts?;
+        let counted = [machine, rewind, audio].map(|part| part.instructions);
+        Some(Cost {
+            wall: self
+                .whole
+                .wall
+                .saturating_sub(machine.wall + rewind.wall + audio.wall),
+            disc: Duration::ZERO,
+            instructions: self
+                .whole
+                .instructions
+                .zip(counted.into_iter().sum::<Option<u64>>())
+                .map(|(whole, counted)| whole.saturating_sub(counted)),
+        })
+    }
+}
+
+impl Cost {
+    fn without_disc(self) -> Self {
+        Self {
+            wall: self.wall.saturating_sub(self.disc),
+            ..self
+        }
+    }
+}
+
+/// The parts of `top_runtime::diagnostics::FieldParts`. The runtime reads its
+/// clock where each one starts and ends, which puts a count on them too.
 #[derive(Clone, Copy)]
 struct Parts {
-    /// The session's run, the picture copy and, when it is on, the rewind
-    /// capture. The driver reads no clock between them.
-    run: Cost,
-    /// Resampling and submission, pacing and the status copy.
+    /// The session's run, its disc reads and the copy of the picture.
+    machine: Cost,
+    rewind: Cost,
+    /// Resampling and submission.
     audio: Cost,
 }
 
-/// Clock readings of one paced field: the driver loop, the start of the run,
-/// its end, and the loop again before the wait.
-const FIELD_READINGS: usize = 4;
+/// Clock readings of one paced field with the runtime's account of the field
+/// on: the end of the wait, the driver loop, the opening of the account, the
+/// log's own, both ends of the machine, the log, both ends of the rewind
+/// capture, the pacer, both ends of the audio, and the loop again.
+const FIELD_READINGS: usize = 13;
+/// Readings between two waits when no field ran: the end of the wait and the
+/// driver loop. The log's health report asks for such a wait.
+const IDLE_READINGS: usize = 2;
 
 /// What the clock read, once every field has run.
 struct Readings {
@@ -281,6 +325,7 @@ impl Metering {
         let instructions = self.core.as_mut().and_then(Instructions::read);
         Mark {
             at: Instant::now(),
+            disc: top_content::disc_read_time(),
             instructions,
         }
     }
@@ -291,7 +336,8 @@ impl Metering {
             for sample in &mut samples {
                 sample.whole.instructions = None;
                 if let Some(parts) = &mut sample.parts {
-                    parts.run.instructions = None;
+                    parts.machine.instructions = None;
+                    parts.rewind.instructions = None;
                     parts.audio.instructions = None;
                 }
             }
@@ -372,6 +418,12 @@ impl Clock for MeterClock {
         if state.core.is_none() {
             state.core = Some(Instructions::start(false));
         }
+        if state.resumed.is_some() && state.readings.len() <= IDLE_READINGS {
+            state.readings.clear();
+            state.now = state.now.max(deadline);
+            state.resumed = Some(state.mark());
+            return;
+        }
         let end = state.mark();
         state.fields += 1;
         if let Some(start) = state.resumed.take()
@@ -379,9 +431,10 @@ impl Clock for MeterClock {
         {
             let parts = <[Mark; FIELD_READINGS]>::try_from(state.readings.as_slice())
                 .ok()
-                .map(|[_, begun, ran, looped]| Parts {
-                    run: ran.since(begun),
-                    audio: looped.since(ran),
+                .map(|marks| Parts {
+                    machine: marks[5].since(marks[4]),
+                    rewind: marks[8].since(marks[7]),
+                    audio: marks[11].since(marks[10]),
                 });
             state.samples.push(Sample {
                 whole: end.since(start),
@@ -427,25 +480,14 @@ impl<T: Copy> Spread<T> {
 #[derive(Debug, Serialize)]
 struct Figures {
     ms: Spread<f64>,
-    instructions: Option<Spread<i64>>,
+    instructions: Option<Spread<u64>>,
 }
 
 /// Signed milliseconds and instructions of one field.
-type Figure = (f64, Option<i64>);
+type Figure = (f64, Option<u64>);
 
 fn figure(cost: Cost) -> Figure {
-    (
-        milliseconds(cost.wall),
-        cost.instructions
-            .and_then(|count| i64::try_from(count).ok()),
-    )
-}
-
-fn less((ms, instructions): Figure, (off, base): Figure) -> Figure {
-    (
-        ms - off,
-        instructions.zip(base).map(|(count, base)| count - base),
-    )
+    (milliseconds(cost.wall), cost.instructions)
 }
 
 impl Figures {
@@ -456,7 +498,7 @@ impl Figures {
             instructions: counts
                 .into_iter()
                 .collect::<Option<Vec<_>>>()
-                .and_then(|counts| Spread::of(counts, i64::cmp)),
+                .and_then(|counts| Spread::of(counts, u64::cmp)),
         })
     }
 }
@@ -478,11 +520,14 @@ struct Row {
     budget_ms: f64,
     /// Everything the core thread does for a field.
     field: Option<Figures>,
-    /// The session's run and the picture copy.
+    /// The session's run and the copy of the picture. The time leaves out the
+    /// disc reads; the instructions hold them.
     machine: Option<Figures>,
-    audio: Option<Figures>,
-    /// Against the same field of the run with rewind off.
+    disc_ms: Option<Spread<f64>>,
     rewind_capture: Option<Figures>,
+    audio: Option<Figures>,
+    /// Status, commands, saves and handing the picture over.
+    other: Option<Figures>,
     /// Fields that the parts hold. They leave out a field that changes mode.
     split_fields: usize,
     /// Mean per field of every thread but the core one.
@@ -594,7 +639,27 @@ fn save(game: &mut GameRuntime) -> io::Result<(Status, io::Result<Reply>)> {
         Command::Save {
             label: "census".into(),
         },
-    );
+    )
+    .map_err(|error| {
+        // A session saves only at the end of a complete field, so say what the
+        // last picture knew of its field.
+        let field = match game.frames.take() {
+            Some(FramePacket::Software(frame)) => frame.as_frame().field.copied(),
+            _ => None,
+        };
+        let field = field.map_or("no field in the last picture".into(), |field| {
+            format!(
+                "field complete {}, aligned {}, ends at the cut {}",
+                field.complete,
+                field.aligned,
+                field.end == status.cut
+            )
+        });
+        io::Error::other(format!(
+            "{error}; slot ready {}, {field}",
+            status.slot_ready
+        ))
+    });
     Ok((status, state))
 }
 
@@ -618,10 +683,9 @@ fn measure(
     staged: &Staged,
     options: &Options,
     sha1: &str,
-    plain: Option<&[Sample]>,
+    rewind: bool,
     split: bool,
-) -> io::Result<(Row, Vec<Sample>)> {
-    let rewind = plain.is_some();
+) -> io::Result<Row> {
     let (clock, readings) = MeterClock::new(options);
     let input = (!options.input.is_empty())
         .then(|| Input::for_layout(options.provider(), default_bindings(), layout(staged)));
@@ -641,6 +705,9 @@ fn measure(
     if split {
         command(&mut game, Command::Performance(true))?;
     }
+    // The runtime keeps the account of a field only for its log or panel.
+    game.runtime
+        .set_diagnostic_sink(Some(Box::new(|_, _| ())))?;
     command(&mut game, Command::Resume)?;
     let mut spent = [Duration::ZERO; STAGES];
     let mut field = 0;
@@ -666,23 +733,6 @@ fn measure(
 
     let samples = readings.samples;
     let parts = || samples.iter().filter_map(|sample| sample.parts);
-    // The machine does the same in both runs, so what the run took more with
-    // rewind on is the capture.
-    let captures = plain.map(|plain| {
-        samples
-            .iter()
-            .zip(plain)
-            .filter_map(|(on, off)| Some(less(figure(on.parts?.run), figure(off.parts?.run))))
-    });
-    let machine = if let Some(plain) = plain {
-        Figures::of(
-            plain
-                .iter()
-                .filter_map(|sample| Some(figure(sample.parts?.run))),
-        )
-    } else {
-        Figures::of(parts().map(|parts| figure(parts.run)))
-    };
     let audio = status.av_info.map_or(0., |av| {
         let ratio =
             |ratio: top_host_api::Ratio| ratio.numerator as f64 / ratio.denominator.get() as f64;
@@ -699,9 +749,18 @@ fn measure(
         fields: samples.len(),
         budget_ms: milliseconds(readings.emulated) / samples.len() as f64,
         field: Figures::of(samples.iter().map(|sample| figure(sample.whole))),
-        machine,
+        machine: Figures::of(parts().map(|parts| figure(parts.machine.without_disc()))),
+        disc_ms: Spread::of(
+            parts()
+                .map(|parts| milliseconds(parts.machine.disc))
+                .collect(),
+            f64::total_cmp,
+        ),
+        rewind_capture: rewind
+            .then(|| Figures::of(parts().map(|parts| figure(parts.rewind))))
+            .flatten(),
         audio: Figures::of(parts().map(|parts| figure(parts.audio))),
-        rewind_capture: captures.and_then(Figures::of),
+        other: Figures::of(samples.iter().filter_map(Sample::other).map(figure)),
         split_fields: parts().count(),
         other_threads_instructions: readings.other_threads,
         audio_frames_per_field: audio,
@@ -715,7 +774,7 @@ fn measure(
         rewind_limited: status.rewind_memory_limited,
         stages: split.then(|| shares(&spent)),
     };
-    Ok((row, samples))
+    Ok(row)
 }
 
 fn file_sha1(path: &Path) -> io::Result<String> {
@@ -737,7 +796,7 @@ pub(crate) fn run(media: &OsString, args: &[OsString]) -> io::Result<()> {
     let (options, host) = Options::parse(media, args)?;
     let host = Host::parse(&host)?;
     let sha1 = file_sha1(&options.media)?;
-    let run = |plain: Option<&[Sample]>, stages| {
+    let run = |rewind, stages| {
         // Each run gets an empty data folder: no save of the last one.
         let (staged, _scratch) = host
             .stage(&LoadRequest {
@@ -747,14 +806,14 @@ pub(crate) fn run(media: &OsString, args: &[OsString]) -> io::Result<()> {
                 base_dir: None,
             })
             .map_err(|error| io::Error::other(error.0))?;
-        let (row, samples) = measure(&staged, &options, &sha1, plain, stages)?;
+        let row = measure(&staged, &options, &sha1, rewind, stages)?;
         println!("{}", serde_json::to_string(&row)?);
-        io::Result::Ok(samples)
+        io::Result::Ok(())
     };
-    let plain = run(None, false)?;
-    run(Some(&plain), false)?;
+    run(false, false)?;
+    run(true, false)?;
     if options.stages {
-        run(None, true)?;
+        run(false, true)?;
     }
     Ok(())
 }
@@ -824,6 +883,12 @@ mod tests {
             assert!(readings.try_recv().is_err());
             // The fourth field reads the clock once more, so it has no parts.
             for _ in 0..FIELD_READINGS + usize::from(field == 4) {
+                clock.now();
+            }
+            if field == 3 {
+                // The log's health report is due before the next field.
+                clock.wait_until(Duration::from_millis(50));
+                clock.now();
                 clock.now();
             }
             clock.wait_until(Duration::from_millis(20) * field);

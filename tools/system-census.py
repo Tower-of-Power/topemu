@@ -165,7 +165,7 @@ def measure(args, work, path, firmware):
             rows.append({"system": work.get("label", work.get("system", "?")),
                          "sha1": digest(media, "sha1"), "error": error})
         for row in rows:
-            for key in ("label", "note", "options"):
+            for key in ("label", "note", "options", "input"):
                 if key in work:
                     row[key] = work[key]
         return rows
@@ -219,8 +219,12 @@ def capture(row):
     return row["rewind_capture"] if row["rewind_cut_bytes"] else None
 
 
+def decimal(spread):
+    return "–" if spread is None else f"{spread['p50']:.2f}"
+
+
 def part(spread):
-    return "–" if spread is None else f"{spread['ms']['p50']:.2f}"
+    return decimal(spread and spread["ms"])
 
 
 def size(count):
@@ -229,12 +233,12 @@ def size(count):
 
 def table(args):
     rows = [json.loads(line) for path in args.rows for line in path.read_text().splitlines()]
-    head = ["System", "Media SHA-1", "Rewind", "Budget ms", "Field p50 ms", "p99", "worst",
-            "Machine", "Audio", "Rewind capture", "M instr p50", "p99", "worst",
+    head = ["System", "Media SHA-1", "Warm-up", "Rewind", "Budget ms", "Field p50 ms", "p99", "worst",
+            "Machine", "Disc reads", "Rewind capture", "Audio", "Other", "M instr p50", "p99", "worst",
             "Rewind M instr", "Other threads M instr", "PCM/field", "State KiB",
             "Rewind cut KiB", "Host load", "Verdict"]
     print("| " + " | ".join(head) + " |")
-    print("|---|---|---|" + "---:|" * (len(head) - 4) + "---|")
+    print("|---|---|---|---|" + "---:|" * (len(head) - 5) + "---|")
     failed = []
     split = []
     for row in rows:
@@ -250,17 +254,19 @@ def table(args):
             continue
         field, ms = row["field"], row["field"]["ms"]
         other = row["other_threads_instructions"]
-        cells = [name, f"`{(row['data_sha1'] or row['sha1'])[:12]}`", "on" if row["rewind"] else "off",
+        cells = [name, f"`{(row['data_sha1'] or row['sha1'])[:12]}`",
+                 f"{row['warmup']}" + (" + input" if "input" in row else ""),
+                 "on" if row["rewind"] else "off",
                  f"{row['budget_ms']:.2f}", f"{ms['p50']:.2f}", f"{ms['p99']:.2f}",
-                 f"{ms['worst']:.2f}", part(row["machine"]), part(row["audio"]),
-                 part(capture(row)), millions(field), millions(field, "p99"),
+                 f"{ms['worst']:.2f}", part(row["machine"]), decimal(row["disc_ms"]),
+                 part(capture(row)), part(row["audio"]), part(row["other"]), millions(field), millions(field, "p99"),
                  millions(field, "worst"), millions(capture(row)),
                  "–" if other is None else f"{other / 1e6:.2f}",
                  f"{row['audio_frames_per_field']:.0f}", size(row["state_bytes"]) if row["state_bytes"] else "refused",
                  size(row["rewind_cut_bytes"]) + (" (limit)" if row["rewind_limited"] else ""),
                  host(row), verdict(row)]
         print("| " + " | ".join(cells) + " |")
-    print("\nMachine holds the copy of the picture. Audio goes to a null device; the time of a real "
+    print("\nThe parts are medians in ms. Machine holds the copy of the picture. Audio goes to a null device; the time of a real "
           "device is not included. A disc is named by its data track. Host load is the "
           "one-minute average when the row started and ended; do not trust the times of a busy row, "
           "only its instructions.")

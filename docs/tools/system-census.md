@@ -48,14 +48,20 @@ its counters there.
 |---|---|
 | `field` | Everything the core thread does between two waits |
 | `machine` | The session's run and the copy of the picture |
-| `audio` | Resampling, submission, pacing and the status copy |
-| `rewind_capture` | The same field with rewind on, less the field with rewind off |
+| `disc_ms` | Disc reads on the core thread, in milliseconds only |
+| `rewind_capture` | Saving the state and the picture into the rewind history |
+| `audio` | Resampling and submission |
+| `other` | Status, commands, pacing and handing the picture over |
 
 Each part has the median (`p50`), `p99` and `worst` of host milliseconds and of
-user-mode instructions. The parts come from the places where the driver reads
-its clock. A field that reads it elsewhere, for example at a change of video
-mode, stays in `field` only; `split_fields` counts the others. In the row with
-rewind on, `machine` repeats the run with rewind off.
+user-mode instructions. They are the parts of the runtime's own account of a
+field, which the performance panel and the diagnostic log show. The runtime
+reads its clock at both ends of a part, and the census reads its counters
+there. The time of `machine` leaves out the disc reads; its instructions hold
+them. The runtime keeps the account only for the panel or the log, so the
+census runs with a log that goes nowhere. A field that reads the clock at
+another place, for example at a change of video mode, stays in `field` only;
+`split_fields` counts the others.
 
 `other_threads_instructions` is a mean per field over every other thread:
 rewind compression, decoders, save writer. The runs go as fast as they can, so
