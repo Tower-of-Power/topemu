@@ -13,7 +13,8 @@ use alloc::{borrow::ToOwned, format, string::String};
 use top_core::{
     MdLoadError,
     cartridge::{
-        Board, CartError, Eeprom, Format, Image, Mapper, ParallelKind, Part, Save, Wiring,
+        Board, CartError, Eeprom, Format, Image, Lane, Mapper, ParallelKind, ParallelSave, Part,
+        Save, SaveGate, Wiring,
     },
     cartridge_ticks_per_ms,
 };
@@ -43,6 +44,9 @@ enum Kind {
     SsfWide8,
     CodemastersPair,
     HeaderFlash,
+    /// A built mapper that no header names, without a save.
+    Plain(Mapper),
+    Wd1601,
     Eeprom(Wiring, Part),
 }
 
@@ -71,6 +75,53 @@ pub const BOARD_CHOICES: &[BoardChoice] = &[
         "flash-header",
         "Flash save at the header's range (homebrew)",
         Kind::HeaderFlash,
+    ),
+    // Reference models of unlicensed boards (`top_cart` `mapper` module, rule 5,
+    // U-0165). The loader never infers them.
+    choice(
+        "realtec-pins",
+        "Realtec board, two address lines forced",
+        Kind::Plain(Mapper::RealtecPins),
+    ),
+    choice(
+        "realtec-span",
+        "Realtec board, base and size registers",
+        Kind::Plain(Mapper::RealtecSpan),
+    ),
+    choice(
+        "multicart-base",
+        "Multicart, start address from the write address",
+        Kind::Plain(Mapper::MulticartBase),
+    ),
+    choice(
+        "multicart-rotate",
+        "Multicart, 64 KiB pages from the write address",
+        Kind::Plain(Mapper::MulticartRotate),
+    ),
+    choice(
+        "multicart-1800",
+        "1800-in-1 multicart",
+        Kind::Plain(Mapper::Multicart1800 { menu: 3 }),
+    ),
+    choice(
+        "golden-250",
+        "Golden Mega 250-in-1 multicart",
+        Kind::Plain(Mapper::Golden250),
+    ),
+    choice(
+        "radica-64",
+        "Radica TV game, 64 KiB pages",
+        Kind::Plain(Mapper::Radica64),
+    ),
+    choice(
+        "radica-128",
+        "Radica TV game, 128 KiB pages",
+        Kind::Plain(Mapper::Radica128),
+    ),
+    choice(
+        "wd1601",
+        "WD1601 board, two halves and 8 KiB SRAM",
+        Kind::Wd1601,
     ),
     choice(
         "eeprom-sega-x24c01",
@@ -187,6 +238,21 @@ impl BoardChoice {
                     ..rom
                 }
             }
+            Kind::Plain(mapper) => Board { mapper, ..rom },
+            Kind::Wd1601 => Board {
+                mapper: Mapper::Wd1601,
+                save: Save::Parallel(ParallelSave {
+                    start: 0x20_0000,
+                    end: 0x3f_ffff,
+                    lane: Lane::Both,
+                    bytes: 0x2000,
+                    gate: SaveGate::Mapper,
+                    kind: ParallelKind::Sram,
+                    retained: true,
+                    other_lane_rom: false,
+                }),
+                ..rom
+            },
             Kind::Eeprom(wiring, part) => Board {
                 save: Save::Eeprom(Eeprom::new(part, wiring, 0, ticks)),
                 ..rom
@@ -234,6 +300,7 @@ pub fn describe_board(board: &Board) -> String {
         Mapper::Xband => "XBAND modem cartridge".to_owned(),
         Mapper::Svp => "ROM with SVP chip".to_owned(),
         Mapper::Codemasters2In1 { .. } => "Two ROMs changed by reset".to_owned(),
+        Mapper::Multicart1800 { .. } => "1800-in-1 multicart".to_owned(),
         other => format!("{other:?} mapper"),
     };
     let save = match board.save {
@@ -282,6 +349,7 @@ pub fn short_board(board: &Board) -> String {
         Mapper::Xband => Some("XBAND".to_owned()),
         Mapper::Svp => Some("SVP".to_owned()),
         Mapper::Codemasters2In1 { .. } => Some("2 in 1".to_owned()),
+        Mapper::Multicart1800 { .. } => Some("1800 in 1".to_owned()),
         other => Some(format!("{other:?}")),
     };
     let save = match board.save {
@@ -337,7 +405,7 @@ const fn wiring(wiring: Wiring) -> &'static str {
 mod tests {
     use super::*;
     use alloc::{vec, vec::Vec};
-    use top_core::cartridge::{HeaderRule, Provenance};
+    use top_core::cartridge::{Cartridge, HeaderRule, Provenance};
 
     fn header(save: Option<(&[u8; 4], u32, u32)>) -> Vec<u8> {
         let mut rom = vec![0; 0x400];
@@ -408,6 +476,33 @@ mod tests {
         assert_eq!(describe_board(&board), "Two ROMs changed by reset, no save");
         assert_eq!(short_board(&board), "2 in 1");
         assert!(select_board(&both, Format::Auto, false, Some(board)).is_ok());
+    }
+
+    #[test]
+    fn unlicensed_boards_load_and_are_never_inferred() {
+        let rom = header(None);
+        let automatic = select_board(&rom, Format::Auto, false, None).unwrap();
+        assert_eq!(automatic.mapper, Mapper::Linear);
+        for (key, mapper) in [
+            ("realtec-pins", Mapper::RealtecPins),
+            ("realtec-span", Mapper::RealtecSpan),
+            ("multicart-base", Mapper::MulticartBase),
+            ("multicart-rotate", Mapper::MulticartRotate),
+            ("multicart-1800", Mapper::Multicart1800 { menu: 3 }),
+            ("golden-250", Mapper::Golden250),
+            ("radica-64", Mapper::Radica64),
+            ("radica-128", Mapper::Radica128),
+            ("wd1601", Mapper::Wd1601),
+        ] {
+            let choice = board_choice(key).unwrap();
+            let board = choice.board(&rom, Format::Auto, false).unwrap().unwrap();
+            assert_eq!(board.mapper, mapper);
+            assert_eq!(board.save != Save::None, mapper == Mapper::Wd1601);
+            let selected = select_board(&rom, Format::Auto, false, Some(board)).unwrap();
+            assert_eq!(selected.save, board.save);
+            let image = Image::load(&rom, Format::Auto).unwrap();
+            assert!(Cartridge::new(image, board, *b"test").is_ok());
+        }
     }
 
     #[test]
