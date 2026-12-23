@@ -29,7 +29,9 @@ use top_state::{Slot, StateError, Synced};
 use top_time::{DomainId, Time};
 
 use crate::{
-    Config, ConsoleInput, InputError, LaunchError, Machine, RomImages, Scalars, VideoStandard,
+    Config, ConsoleInput, InputError, KeyboardInput, LaunchError, Machine, RomImages, Scalars,
+    VideoStandard,
+    input::PanelInput,
     machine::{COLOUR_TICKS, LINE_TICKS, MAX_CUT, SLOT_TICKS, changes_pins, grid, previous},
     state::SlotPhase,
     video,
@@ -45,6 +47,7 @@ pub struct A8;
 pub enum PowerOnError {
     Launch(LaunchError),
     State(StateError),
+    InstanceExhausted,
 }
 
 impl A8 {
@@ -222,9 +225,22 @@ impl Board for Machine {
     }
 
     fn apply_input(&mut self) -> bool {
-        let input = self.inputs.pop();
-        self.inputs.reset_pending |= self.console.set_key(input.key, input.pressed);
-        self.publish_console();
+        match self.inputs.pop() {
+            PanelInput::Console(input) => {
+                self.inputs.reset_pending |= self.console.set_key(input.key, input.pressed);
+                self.publish_console();
+            }
+            PanelInput::Keyboard(KeyboardInput::Connected(present)) => {
+                self.keyboard.set_connected(present);
+                self.publish_triggers();
+            }
+            PanelInput::Keyboard(KeyboardInput::Key { key, pressed }) => {
+                self.keyboard.set_key(key, pressed);
+            }
+            PanelInput::Keyboard(KeyboardInput::Modifier { modifier, pressed }) => {
+                self.keyboard.set_modifier(modifier, pressed);
+            }
+        }
         false
     }
 
@@ -520,7 +536,7 @@ pub struct FieldTarget {
     start_cut: Option<FieldCut>,
 }
 
-/// Execution and timestamped console input for an A8 system.
+/// Execution and timestamped panel input for an A8 system.
 pub trait A8Ext {
     /// Queue a console contact at a local edge. Equal edges keep admission order.
     ///
@@ -528,6 +544,23 @@ pub trait A8Ext {
     ///
     /// Rejects past or foreign ticks, a full queue, or provisional state.
     fn a8_console(&mut self, at: Time, input: ConsoleInput) -> Result<(), InputError>;
+
+    /// Queue a keyboard event, sharing admission order with console contacts.
+    ///
+    /// # Errors
+    ///
+    /// Rejects past or foreign ticks, a full queue, or provisional state.
+    fn a8_keyboard(&mut self, at: Time, input: KeyboardInput) -> Result<(), InputError>;
+
+    /// Cold boot with the same firmware, seed and live panel levels.
+    ///
+    /// The new instance starts at tick zero with a fresh input queue.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a provisional system, an exhausted instance counter, or a
+    /// failed cold boot.
+    fn a8_power_cycle(&mut self) -> Result<(), PowerOnError>;
 
     /// Execute to the exclusive target, appending native GTIA and 48 kHz PCM.
     fn run_a8_with_output<X: Exec>(
@@ -563,13 +596,43 @@ pub trait A8Ext {
     -> Option<Field<'a>>;
 }
 
+fn admit_panel(system: &mut System<A8>, at: Time, input: PanelInput) -> Result<(), InputError> {
+    if A8::reference_bounds(system.machine(), system.cut(), at).is_none() {
+        return Err(InputError::Time);
+    }
+    system
+        .access(&owner::KEY)
+        .admit(|machine| machine.inputs.insert(at.edge, input))
+}
+
 impl A8Ext for System<A8> {
     fn a8_console(&mut self, at: Time, input: ConsoleInput) -> Result<(), InputError> {
-        if A8::reference_bounds(self.machine(), self.cut(), at).is_none() {
-            return Err(InputError::Time);
-        }
-        self.access(&owner::KEY)
-            .admit(|machine| machine.inputs.insert(at.edge, input))
+        admit_panel(self, at, PanelInput::Console(input))
+    }
+
+    fn a8_keyboard(&mut self, at: Time, input: KeyboardInput) -> Result<(), InputError> {
+        admit_panel(self, at, PanelInput::Keyboard(input))
+    }
+
+    fn a8_power_cycle(&mut self) -> Result<(), PowerOnError> {
+        self.state().canonical().map_err(PowerOnError::State)?;
+        let instance = NonZeroU64::new(self.state().instance())
+            .and_then(|instance| instance.checked_add(1))
+            .ok_or(PowerOnError::InstanceExhausted)?;
+        let old = self.machine();
+        let mut fresh = A8::power_on(
+            old.params.config(),
+            old.board.rom_images().clone(),
+            instance,
+        )?;
+        fresh.access(&owner::KEY).drive(|machine| {
+            machine.console = old.console;
+            machine.keyboard = old.keyboard;
+            machine.publish_console();
+            machine.publish_triggers();
+        });
+        *self = fresh;
+        Ok(())
     }
 
     fn run_a8_with_output<X: Exec>(

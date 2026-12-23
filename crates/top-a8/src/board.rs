@@ -119,6 +119,12 @@ impl Board {
         })
     }
 
+    /// Resolved firmware slices for a fresh power-on of this board.
+    #[must_use]
+    pub const fn rom_images(&self) -> &RomImages {
+        self.mmu.rom_images()
+    }
+
     /// What the host should tell the player about this launch.
     #[must_use]
     pub const fn warning(&self) -> Option<MissingGameRom> {
