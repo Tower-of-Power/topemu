@@ -611,20 +611,17 @@ fn write_disc_formats(
     for (index, track) in tracks.iter().enumerate() {
         let number = index + 1;
         let member = format!("{name}-{number}.bin");
-        let (cue_kind, chd_kind, frames) = match track {
-            Some(data) => {
-                write(dir, &member, data.as_flattened());
-                for block in *data {
-                    chd_data.extend_from_slice(block);
-                    chd_data.resize(chd_data.len() + UNIT - 2048, 0);
-                }
-                ("MODE1/2048", "MODE1", data.len())
+        let (cue_kind, chd_kind, frames) = if let Some(data) = track {
+            write(dir, &member, data.as_flattened());
+            for block in *data {
+                chd_data.extend_from_slice(block);
+                chd_data.resize(chd_data.len() + UNIT - 2048, 0);
             }
-            None => {
-                write(dir, &member, &[0; 2352 * 4]);
-                chd_data.resize(chd_data.len() + UNIT * 4, 0);
-                ("AUDIO", "AUDIO", 4)
-            }
+            ("MODE1/2048", "MODE1", data.len())
+        } else {
+            write(dir, &member, &[0; 2352 * 4]);
+            chd_data.resize(chd_data.len() + UNIT * 4, 0);
+            ("AUDIO", "AUDIO", 4)
         };
         let padding = frames.next_multiple_of(4) - frames;
         chd_data.resize(chd_data.len() + padding * UNIT, 0);

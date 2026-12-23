@@ -5,7 +5,7 @@ use top_state::pod_struct;
 
 use crate::audio::Audio;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Timers {
     pub(crate) audf: [u8; 4],
     pub(crate) counters: [u8; 4],
@@ -42,6 +42,22 @@ fn advance_prescaler<const PERIOD: u8>(phase: &mut u8, clocks: u8) -> u8 {
 }
 
 impl Timers {
+    /// Cold profile of quirk 1 (U-1935).
+    pub(crate) const COLD: Self = Self {
+        audf: [0; 4],
+        // Timer bytes start at zero with no borrow in flight.
+        counters: [0; 4],
+        borrow: [0; 4],
+        // No reload, STIMER strobe or two-tone resync is pending.
+        reload: [0; 4],
+        paired_low_reload: [0; 2],
+        stimer_delay: 0,
+        stimer_reload: None,
+        resync: 0,
+        // INIT holds both prescalers. Leaving it loads their phases.
+        prescale: [0; 2],
+    };
+
     pub(crate) const fn strobe(&mut self) {
         self.stimer_delay = 3;
     }

@@ -49,7 +49,7 @@ impl GbaCpu {
                     address: self.late_reg(reg(op, 16)),
                     rd: reg(op, 12),
                     result: self.late_reg(reg(op, 0)),
-                    ..Continuation::default()
+                    ..Continuation::IDLE
                 }),
                 Class::Half | Class::Single => self.arm_transfer(class == Class::Half),
                 Class::Block => self.start_block(
@@ -200,7 +200,7 @@ impl GbaCpu {
             result: self.late_reg(rd),
             writeback,
             unprivileged: !half && !pre && wb,
-            ..Continuation::default()
+            ..Continuation::IDLE
         });
     }
 
@@ -248,7 +248,7 @@ impl GbaCpu {
             flags,
             rd_hi,
             second_result: (result >> 32) as u32,
-            ..Continuation::default()
+            ..Continuation::IDLE
         };
         self.internal(
             (iterations + u32::from(long) + u32::from(accumulate)) as u16,

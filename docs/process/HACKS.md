@@ -90,7 +90,7 @@ timeline and arbitration against MD reservations are unchanged. Strict hardware
 mode forces 1×; Global Exact and integrity mode refuse an accelerated machine. Every
 non-default value is bound to the machine and File identities. It is an
 intentional enhancement with no hardware hypothesis to settle, so it stays
-registered without open debt; baseline SVP timing is tracked by
+registered, and #2260 tracks the option itself; baseline SVP timing is tracked by
 [U-0194](../unknowns/U-0194-md-svp-clock-shared-access.md).
 
 ## XBAND disconnected modem

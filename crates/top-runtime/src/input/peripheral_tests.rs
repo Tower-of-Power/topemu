@@ -409,6 +409,84 @@ fn remapped_mouse_button_reaches_only_its_port() {
 }
 
 #[test]
+fn one_pointer_moves_only_the_first_sports_pad() {
+    struct Pointer {
+        hovering: TrackballInput,
+        captured: TrackballInput,
+    }
+    impl InputProvider for Pointer {
+        fn poll(&mut self, _: u64, change: &mut dyn FnMut(ControlChange)) {
+            change(ControlChange {
+                control: Control::Key(4),
+                pressed: true,
+            });
+        }
+        fn mouse(&mut self) -> TrackballInput {
+            self.captured
+        }
+        fn trackball(&mut self) -> TrackballInput {
+            self.hovering
+        }
+    }
+
+    let moved = TrackballInput {
+        delta: [3, -4],
+        buttons: 1,
+    };
+    let still = TrackballInput::default();
+    let pad = Some(top_session::SMS_SPORTS_PAD);
+    for (hovering, captured) in [(moved, still), (still, moved)] {
+        for (devices, expected) in [
+            ([pad, pad], vec![(0, moved), (1, still)]),
+            ([pad, Some(1)], vec![(0, moved)]),
+            ([Some(1), pad], vec![(1, moved)]),
+        ] {
+            let host = Pointer { hovering, captured };
+            let mut input = Input::for_layout(host, vec![], Layout::MasterSystem);
+            let mut samples = vec![];
+            input
+                .latch(0, Time::md(0), devices, |event| {
+                    if let HostEventKind::Trackball { port, input } = event.kind {
+                        samples.push((port, input));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(samples, expected);
+        }
+    }
+
+    // The second pad still plays from its own bindings.
+    let host = Pointer {
+        hovering: moved,
+        captured: still,
+    };
+    let mut input = Input::for_layout(host, vec![], Layout::MasterSystem);
+    let mut bindings = ProfileBindings::default();
+    bindings.devices.insert(
+        (1, Profile::SportsPad),
+        BTreeMap::from([(0, Some(Control::Key(4)))]),
+    );
+    input.set_profiles(bindings);
+    let mut second = None;
+    input
+        .latch(0, Time::md(0), [pad; 2], |event| {
+            if let HostEventKind::Trackball { port: 1, input } = event.kind {
+                second = Some(input);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        second,
+        Some(TrackballInput {
+            buttons: 1,
+            ..still
+        })
+    );
+}
+
+#[test]
 fn xband_keyboard_host_positions_emit_atomic_set_two_events_on_port_two() {
     let keys = [(0x04, true), (0x04, false), (0x52, true), (0x52, false)]
         .into_iter()

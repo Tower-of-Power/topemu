@@ -1195,7 +1195,7 @@ mod tests {
         }
     }
 
-    fn push_png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    fn push_png_chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
         out.extend_from_slice(&u32::try_from(data.len()).unwrap().to_be_bytes());
         let start = out.len();
         out.extend_from_slice(kind);
@@ -1272,8 +1272,8 @@ mod tests {
         assert_eq!(frame[GB_CAMERA_PIXELS - 1], 255);
 
         let pgm = b"P2\n2 1\n15\n0 15\n";
-        let decoded_pgm = decode_image_bytes(pgm).unwrap();
-        assert_eq!(decoded_pgm.pixels, vec![0, 255]);
+        let gray = decode_image_bytes(pgm).unwrap();
+        assert_eq!(gray.pixels, vec![0, 255]);
 
         let png = make_stored_png_rgb(2, 2, &[255, 255, 255, 0, 0, 0, 0, 0, 0, 255, 255, 255]);
         let decoded_png = decode_image_bytes(&png).unwrap();

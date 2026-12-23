@@ -7,7 +7,7 @@ use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use top_content::{
     AtariChoice, AtariResolution, AtariResolveError, XegsCartFact,
-    firmware::{Folder, Slot, a8 as firmware},
+    firmware::{Folder, Slot, a8 as firmware, images},
     resolve_atari_cartridge,
 };
 use top_core::a8::{Boot, PowerOnError, RomImages};
@@ -116,8 +116,8 @@ fn read_firmware(
     let Some(dump) = candidate else {
         return Ok(None);
     };
-    let bytes =
-        std::fs::read(&dump.path).map_err(|cause| LaunchError::FirmwareRead { role, cause })?;
+    let (bytes, _) = images::read(&dump.path, dump.size + 1)
+        .map_err(|cause| LaunchError::FirmwareRead { role, cause })?;
     let actual = format!("{:x}", Sha1::digest(&bytes));
     let expected = hash.unwrap_or(&dump.sha1);
     if !actual.eq_ignore_ascii_case(expected) {

@@ -58,10 +58,14 @@ impl Mounted {
             cd.cue.display(),
             id.bios.status
         );
-        if cd.media.manifest.provenance.files.iter().any(|file| {
-            file.audio
-                .is_some_and(|a| a.trim != top_content::TrimRecord::NotApplicable)
-        }) {
+        if cd
+            .media
+            .manifest
+            .provenance
+            .files
+            .iter()
+            .any(|file| file.audio.is_some_and(|a| a.trim.is_mp3()))
+        {
             detail.push_str("\nMP3 cross-platform normalization is unqualified.");
         }
         if !cd.media.manifest.provenance.source_status.is_empty() {
