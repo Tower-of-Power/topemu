@@ -31,6 +31,7 @@ mod input_profiles;
 mod input_profiles_pads;
 mod jag_saves;
 mod layout;
+mod leaving;
 mod library_data;
 mod library_details;
 mod library_media;
@@ -942,6 +943,8 @@ struct Desktop<I = SdlInput> {
     loading: Option<loading::Load>,
     /// The launch after `loading`: a session that has yet to report what it runs with.
     starting: Option<starting::Starting>,
+    /// Hung cores of closed games.
+    left: Vec<leaving::Left>,
     /// The file last asked for as a whole, without naming a game inside it.
     /// `switch` takes it; a caller that starts a game some other way clears it.
     opened_whole: Option<PathBuf>,
@@ -1219,6 +1222,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             frame_wake: None,
             loading: None,
             starting: None,
+            left: Vec::new(),
             opened_whole: None,
             load_trace: crate::load_trace::Trace::default(),
             picker_trace: None,
@@ -1965,8 +1969,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::ToggleFullscreen => top_platform_sdl::toggle_fullscreen(window)?,
             ShellCommand::CloseGame => {
                 let left = self.leave_compare();
-                self.close()?;
+                let closed = self.close();
                 self.achievements.unload_game();
+                closed?;
                 left?;
             }
             ShellCommand::MouseCapture(captured) => {
