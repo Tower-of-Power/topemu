@@ -12,7 +12,8 @@ runs on.
 | Europe | Export | 50 Hz |
 
 The global choice applies to every game, and a game's own settings can replace
-it. To go back, choose **Automatic** again or remove the game's override.
+it. In a game's settings, **Automatic** reads the region from the game, even when
+the global choice is another one. **Use global** follows the global choice again.
 A change applies the next time the game starts.
 
 ## How Automatic chooses
@@ -30,9 +31,32 @@ The settings name the region found for the running game, such as
 
 A Mega CD or 32X CD game needs a BIOS of the same region. If it is missing, the
 game does not start and the message names the region. A cartridge that uses the
-CD unit for its music is more flexible: under Automatic, the whole console moves
-to a region that has a BIOS, in the order above. A region you choose yourself
+CD unit for its music is more flexible. Under Automatic it stays in its own
+region when that region has a BIOS. When it has none, the whole console moves to
+a region that does, in the order above. A region you choose yourself
 never moves.
+
+## Mega CD BIOS
+
+The BIOS page of the Mega Drive settings has one BIOS row for each region, with
+a menu of the images that region can use:
+
+- **Automatic** (default) takes the best verified image in the BIOS folder:
+  Model 1 first, then Model 2. The menu names the image it takes.
+- Every other image the program recognises has its region, version and model.
+  CDX, Multi-Mega, WonderMega, X'Eye and beta images are used only when chosen.
+- A file of the right size that the program does not recognise is listed as
+  **Unverified**, with its name and the start of its SHA-1. It is also used only
+  when chosen.
+
+A Mega CD or 32X CD game shows the same choice in its own settings, below
+**Region**, for the region it would run on. It replaces the choice made for all
+games, and choosing **Automatic** there applies the rule again. The game keeps
+the choice by the content of the file, so renaming the file is safe. If the file
+is gone, the game does not start and the message says so.
+
+A change applies the next time the game starts. LaserActive modules have their
+own BIOS rows and are not part of this choice.
 
 ## Console board
 
