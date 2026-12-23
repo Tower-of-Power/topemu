@@ -479,6 +479,11 @@ impl FileMachine for MdMachine {
                 .as_ref()
                 .and_then(|image| image.0.eeprom_deadline())
                 .is_some_and(|edge| edge < cut.edge)
+            // A deadline of the main cartridge's EEPROM, serial or parallel,
+            // is a change edge of the slot: every one before the cut has
+            // already run, so only a forged image holds one (the edge at the
+            // cut itself is still pending).
+            || s.cart.eeprom_deadline().is_some_and(|edge| edge < cut.edge)
             || s.cart.megasd_deadline().is_some_and(|edge| edge < cut.edge)
             || s.cart.megasd_pcm_at().is_some_and(|edge| edge > cut.edge)
         {

@@ -59,7 +59,7 @@ shell-menu-living-room = Living room
 
 # Context: Tools menu item that looks up fan-made ROM hacks of the running game. Never the emulator's Accuracy workarounds. Room: ~24 characters.
 shell-menu-rom-hacks = ROM hacks…
-# Context: Tools menu item and item of a library game's context menu. Asks for an IPS, BPS or UPS file and starts the game with it applied. Room: ~28 characters.
+# Context: Tools menu item and item of a library game's context menu. Asks for an IPS, BPS, UPS or xdelta file and starts the game with it applied. Room: ~28 characters.
 shell-menu-apply-patch-file = Apply patch file…
 # Context: Tools menu item, shown while a patched game runs. Asks where to write a copy of the patched ROM. Room: ~28 characters.
 shell-menu-export-patched-rom = Export patched ROM…
@@ -99,8 +99,8 @@ shell-notice-patch-failed = The patch was not applied. { $error }
 shell-notice-patch-not-one-rom = This works on games in one ROM file, not on discs or Neo Geo sets.
 # Context: The reason in shell-notice-patch-failed when the patched ROM equals the original. "It" is the patch. Room: one line.
 shell-notice-patch-no-change = It does not change this game.
-# Context: Notice after a game started with an IPS patch, a format without a checksum of the ROM. Room: two lines.
-shell-notice-patch-unchecked = IPS patches cannot tell if this is the right ROM. If the game misbehaves, try another version of it.
+# Context: Notice after a game started with a patch that holds no checksum, such as IPS. Room: two lines.
+shell-notice-patch-unchecked = This patch cannot tell if this is the right ROM. If the game misbehaves, try another version of it.
 # Context: Short-lived notice after Export patched ROM wrote the file; $file is its name. Room: one line.
 shell-notice-patched-rom-exported = Exported { $file }
 # Context: Notice when the file chosen for Export patched ROM is the unpatched game itself, which is never overwritten. Room: one or two lines.

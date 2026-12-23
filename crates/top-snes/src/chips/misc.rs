@@ -2818,6 +2818,13 @@ impl MiscScalars {
         }
     }
 
+    /// Whether the board carries a clock chip, which counts on every master
+    /// edge. The other chips here only answer host accesses.
+    #[must_use]
+    pub const fn has_clock(&self) -> bool {
+        self.epson.is_some() || self.sharp.is_some()
+    }
+
     pub fn tick(&mut self, board: Board) {
         if let Some(rtc) = &mut self.epson {
             rtc.tick(board);
