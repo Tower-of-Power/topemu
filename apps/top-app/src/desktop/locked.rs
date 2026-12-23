@@ -43,7 +43,7 @@ use top_ui::{
 use super::{
     Desktop, Dialog, Running, SLOT_COUNT,
     compare::{Compare, Gated, open_gate},
-    playback, slots,
+    leaving, playback, slots,
     starting::After,
 };
 use crate::launch;
@@ -226,7 +226,7 @@ impl Bench {
     }
 
     fn close(self) -> io::Result<()> {
-        self.runtime.shutdown()
+        self.runtime.shutdown_within(leaving::PATIENCE)
     }
 }
 
@@ -493,7 +493,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             controllers,
             bench: old_bench,
         } = compare;
-        if let Err(error) = old.core.runtime.shutdown() {
+        let Running { core, files, .. } = old;
+        if let (_, Err(error)) = self.stop_game(core.runtime, &files.save) {
             self.report(error);
         }
         if lock {

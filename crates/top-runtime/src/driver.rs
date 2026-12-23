@@ -924,7 +924,7 @@ impl Driver<'_> {
                 Ok(Message::DeserializeAchievementProgress(bytes)) => {
                     self.deserialize_achievement_progress(&bytes);
                 }
-                Ok(Message::Shutdown) | Err(mpsc::TryRecvError::Disconnected) => return true,
+                Ok(Message::Shutdown(_)) | Err(mpsc::TryRecvError::Disconnected) => return true,
                 Err(mpsc::TryRecvError::Empty) => return false,
             }
         }

@@ -199,7 +199,7 @@ impl LinkDesk {
     pub(super) fn stop(&mut self) -> io::Result<()> {
         self.live
             .take()
-            .map_or(Ok(()), |live| live.runtime.shutdown())
+            .map_or(Ok(()), |live| super::leaving::stop(live.runtime))
     }
 
     fn show(&mut self, ui: &mut Ui) -> bool {
