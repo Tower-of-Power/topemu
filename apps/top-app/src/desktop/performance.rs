@@ -710,8 +710,13 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     /// A picture reached the window. `submitted_ns` is the clock just before
-    /// its present call.
-    pub(super) fn record_presented(&mut self, submitted_ns: Option<u64>) {
+    /// its present call, and `vblank_estimate_ns` what the presenter that
+    /// showed it estimates for the next field, if it has a validated cadence.
+    pub(super) fn record_presented(
+        &mut self,
+        submitted_ns: Option<u64>,
+        vblank_estimate_ns: Option<u64>,
+    ) {
         let returned = self.clock.now();
         let latency = self
             .presenter
@@ -773,6 +778,8 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
             timer_slips: Some(status.slips),
             fast_forward: status.fast_forward.is_some(),
             rewind: status.rewinding,
+            present_submitted_ns: submitted_ns,
+            vblank_estimate_ns,
             latency: latency.unwrap_or_default(),
         })));
     }

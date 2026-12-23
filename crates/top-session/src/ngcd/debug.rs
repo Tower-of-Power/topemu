@@ -224,6 +224,7 @@ impl NeoBoard for System<Ngcd> {
     const FAULTS: NeoFaultProfile = NeoFaultProfile {
         cpu_cycle_ticks: Ngcd::main_cycle_ticks(),
         lspc_ports: Some(0x3c_0000),
+        grid: Some(ngcd_beam_grid()),
     };
 
     /// The LSPC's own raster grid, and the CD's sectors and DMA.

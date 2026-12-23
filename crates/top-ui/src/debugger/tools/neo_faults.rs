@@ -98,6 +98,14 @@ fn notice(found: &NeoFinding) -> (String, String) {
                 address = format!("${:06X}", found.measured),
             ),
         ),
+        Kind::PaletteInPicture => (
+            t!("debug-neo-fault-palette"),
+            t!(
+                "debug-neo-fault-palette-text",
+                address = format!("${:06X}", found.measured),
+                line = found.line.unwrap_or_default().to_string(),
+            ),
+        ),
     };
     body.push('\n');
     if let Some(pc) = found.pc {

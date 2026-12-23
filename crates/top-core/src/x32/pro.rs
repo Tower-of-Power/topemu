@@ -1215,7 +1215,7 @@ mod tests {
             crate::RunOutcome::Reached(target)
         );
         assert_eq!(
-            &system.machine.sys.m.board.work_ram()[0x100..0x108],
+            &system.machine.sys.md.work_ram()[0x100..0x108],
             &[0x4d, 0x39, 0, 1, 0x7c, 0, 1, 0]
         );
         assert_eq!(system.live_m92_failure(), None);
@@ -1228,7 +1228,7 @@ mod tests {
         );
         assert_eq!(failed.live_m92_failure(), Some("Synthetic init rejection"));
         assert_ne!(
-            &failed.machine.sys.m.board.work_ram()[0x100..0x102],
+            &failed.machine.sys.md.work_ram()[0x100..0x102],
             &[0x4d, 0x39]
         );
     }
@@ -1386,7 +1386,7 @@ mod tests {
             .unwrap()
         };
         let mut system = build();
-        let cart = system.machine.sys.m.board.pro_mut().unwrap();
+        let cart = system.machine.sys.md.pro_mut().unwrap();
         assert_eq!(cart.time_read(0xa1_30d6), Some(0));
         assert_eq!(cart.time_read(0xa1_30d7), Some(1));
         cart.time_write(&write(0xa1_30f2, Size::Word, 31));
@@ -1403,11 +1403,11 @@ mod tests {
         let mut tools = system.file_tools(0).unwrap();
         let mut bytes = vec![0; tools.size_bound()];
         let len = system.save_file(&mut bytes, &mut tools).unwrap();
-        let cart = system.machine.sys.m.board.pro_mut().unwrap();
+        let cart = system.machine.sys.md.pro_mut().unwrap();
         assert_eq!(cart.time_read(0xa1_30d6), Some(2));
         cart.time_write(&write(0xa1_30f2, Size::Word, 1));
         system.load(&mut slot).unwrap();
-        let cart = system.machine.sys.m.board.pro_mut().unwrap();
+        let cart = system.machine.sys.md.pro_mut().unwrap();
         assert_eq!(cart.time_read(0xa1_30d6), Some(2));
         assert_eq!(cart.state.banks[1], 31);
         finish_edio_test_write(cart);
@@ -1415,12 +1415,12 @@ mod tests {
         let mut other = build();
         let mut tools = other.file_tools(0).unwrap();
         other.load_file(&bytes[..len], &mut tools).unwrap();
-        let cart = other.machine.sys.m.board.pro_mut().unwrap();
+        let cart = other.machine.sys.md.pro_mut().unwrap();
         assert_eq!(cart.time_read(0xa1_30d6), Some(2));
         assert_eq!(cart.state.banks[1], 31);
         finish_edio_test_write(cart);
         other.decode(&positional, &mut scratch).unwrap();
-        let cart = other.machine.sys.m.board.pro_mut().unwrap();
+        let cart = other.machine.sys.md.pro_mut().unwrap();
         assert_eq!(cart.time_read(0xa1_30d6), Some(2));
         assert_eq!(cart.state.banks[1], 31);
         finish_edio_test_write(cart);
@@ -1462,9 +1462,6 @@ mod tests {
             system.run_until(&mut crate::Play, end, &mut slot),
             crate::RunOutcome::Reached(end)
         );
-        assert_eq!(
-            &system.machine.sys.m.board.work_ram()[0x100..0x104],
-            b"PASS"
-        );
+        assert_eq!(&system.machine.sys.md.work_ram()[0x100..0x104], b"PASS");
     }
 }

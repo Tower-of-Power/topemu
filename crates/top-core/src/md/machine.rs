@@ -1202,6 +1202,14 @@ impl MdMachine {
         self.chips.console.timing.projection()
     }
 
+    pub(crate) const fn board_filter(&self) -> top_audio::MdBoardFilter {
+        self.chips.console.timing.board_filter()
+    }
+
+    pub(crate) fn set_board_filter(&mut self, board: top_audio::MdBoardFilter) {
+        self.chips.console.timing.set_board_filter(board);
+    }
+
     pub(crate) fn audio_position(&self) -> u64 {
         self.chips.console.timing.audio.index()
     }
@@ -1780,7 +1788,9 @@ impl Stateful for MdMachine {
     type Scalars = MdScalars;
     type Config = MachineConfig;
     const CHUNK: [u8; 4] = *b"MACH";
-    const VERSION: u16 = 6;
+    // 8 adds the board output filter to the timing block. Native MD and
+    // 32X Files write the same layout as 9 (`machine/file.rs`).
+    const VERSION: u16 = 8;
 
     fn config(&self) -> &MachineConfig {
         &self.config
@@ -1816,6 +1826,7 @@ impl Stateful for MdMachine {
         self.chips.console.error = None;
         self.chips.av.pending_cd_audio.clear();
         self.chips.av.pwm_events.clear();
+        self.chips.av.audible_filter.unseed();
         self.chips.console.guest.restored();
         if let Some(output) = &mut self.chips.av.output {
             if let Some(ld) = &mut output.ld {
@@ -2470,6 +2481,23 @@ impl System<Md> {
         self.machine.sys.set_audio_mix(mix);
     }
 
+    /// The board whose analogue output filter this machine models
+    /// (`top_audio::md::filter`). It is saved and hashed state: movie and
+    /// netplay compatibility must compare it like the audio projection.
+    /// States saved before the filter existed load as the bypass.
+    #[must_use]
+    pub const fn board_filter(&self) -> top_audio::MdBoardFilter {
+        self.machine.sys.board_filter()
+    }
+
+    /// Select the board output filter between two runs. A new value drops
+    /// the filter history, and the next kept sample starts from its own
+    /// input. Power-on is the bypass; `MdBoardFilter::COMMON` is the usual
+    /// console.
+    pub fn set_board_filter(&mut self, board: top_audio::MdBoardFilter) {
+        self.machine.sys.set_board_filter(board);
+    }
+
     /// # Errors
     /// Returns `CartError::NoNativeInterface` for PBC media without SRAM.
     pub fn export_save(&self) -> Result<&[u8], CartError> {
@@ -2598,6 +2626,11 @@ impl System<Md> {
 
     /// Run an exclusive interval, then lend its canonical pixels and PCM
     /// to the supplied sinks. Consecutive calls can append to a `FieldWriter`.
+    ///
+    /// A run that stops before its target (an observer stop, a device stop,
+    /// unknown hardware or a media fault) lends what it produced up to its
+    /// cut, and the next call continues the same field. Only a refused run
+    /// lends nothing. The machine never depends on the sinks.
     pub fn run_with_sinks<X: Exec>(
         &mut self,
         exec: &mut X,

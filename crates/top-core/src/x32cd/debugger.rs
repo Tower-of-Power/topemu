@@ -68,9 +68,9 @@ impl System<S32xCd> {
         if sub {
             let owed = live && self.receipts.cd.boundaries[0][0].is_some();
             (
-                m.cd.debug_sub_registers(),
-                m.cd.debug_sub_pc(owed),
-                m.cd.debug_raw_sub_pc(),
+                m.expansion.island.debug_sub_registers(),
+                m.expansion.island.debug_sub_pc(owed),
+                m.expansion.island.debug_raw_sub_pc(),
             )
         } else {
             let owed = live && self.receipts.boundaries[0].is_some();
@@ -96,7 +96,7 @@ impl System<S32xCd> {
     /// Architectural SH-2 state at the current cut.
     #[must_use]
     pub fn debug_sh_registers(&self) -> [top_sh7604::Scalars; 2] {
-        self.machine.sys.x.debug_sh_registers()
+        self.machine.sys.slot.island.debug_sh_registers()
     }
 
     /// Read mapped storage without asserting any device strobes.
@@ -115,10 +115,10 @@ impl System<S32xCd> {
                 address,
                 self.next_md_tick(),
                 m.config.cd.boot(),
-                Some((&m.links.x.map, m.config.slot)),
+                Some((&m.slot.link.map, m.config.slot)),
                 |select, address, req| match select {
                     MdSelect::CdBios | MdSelect::CdPort => {
-                        m.cd.debug_main_byte(&m.config.cd, address)
+                        m.expansion.island.debug_main_byte(&m.config.cd, address)
                     }
                     MdSelect::X32(Select::Cartridge(offset)) => {
                         m.md.peek_sh_cart(req, offset, self.next_md_tick().edge)
@@ -129,9 +129,11 @@ impl System<S32xCd> {
                 },
             ),
             3 | 4 => {
-                m.x.debug_sh_storage(&m.md, self.next_md_tick().edge, master, address)
+                m.slot
+                    .island
+                    .debug_sh_storage(&m.md, self.next_md_tick().edge, master, address)
             }
-            7 => m.cd.debug_sub_byte(address),
+            7 => m.expansion.island.debug_sub_byte(address),
             _ => None,
         }
     }
@@ -139,7 +141,7 @@ impl System<S32xCd> {
     /// Byte offset in physical Word RAM, independent of the current bank and owner.
     #[must_use]
     pub fn debug_word_byte(&self, offset: usize) -> Option<u8> {
-        self.machine.sys.cd.debug_word_byte(offset)
+        self.machine.sys.expansion.island.debug_word_byte(offset)
     }
 
     /// Compare a reported stop cut with an MD field target on the joint timeline.
@@ -220,7 +222,7 @@ impl System<S32xCd> {
         self.validate_receipts();
         let entry = RunMark::take(exec);
         let md_from = t.align_up(&crate::mcd::MD, from);
-        self.machine.sys.x.begin_capture(md_from);
+        self.machine.sys.slot.island.begin_capture(md_from);
         self.machine
             .sys
             .md
@@ -239,7 +241,7 @@ impl System<S32xCd> {
         let end = (!matches!(outcome, RunOutcome::StateError(_))).then(|| self.next_md_tick().edge);
         let sys = &mut self.machine.sys;
         let md = sys.md.publish_output(&outcome, &mut (), audio);
-        let missing = sys.x.finish_capture(end, md, video, layers);
+        let missing = sys.slot.island.finish_capture(end, md, video, layers);
         (outcome, missing)
     }
 
@@ -380,13 +382,13 @@ impl System<S32xCd> {
         let mark = RunMark::take(exec);
         let sys = &mut self.machine.sys;
         let md_output = sys.md.replace_output(None);
-        let x_output = sys.x.replace_capture(None);
+        let x_output = sys.slot.island.replace_capture(None);
         let instant = scan(&mut self.machine, exec, cut, next, Pass::Ties, receipts);
         mark.restore(exec);
         top_state::load(&mut self.machine, equality)?;
         let sys = &mut self.machine.sys;
         sys.md.replace_output(md_output);
-        sys.x.replace_capture(x_output);
+        sys.slot.island.replace_capture(x_output);
         Ok(Some(instant))
     }
 
@@ -407,7 +409,7 @@ impl System<S32xCd> {
         self.save(equality)?;
         let sys = &mut self.machine.sys;
         let md_output = sys.md.replace_output(None);
-        let x_output = sys.x.replace_capture(None);
+        let x_output = sys.slot.island.replace_capture(None);
         top_state::load(&mut self.machine, recovery)?;
         if t.cmp(from, start).is_lt() {
             let mut plain = Inspect::trace(crate::Silent, crate::TableKind::Exact);
@@ -418,7 +420,7 @@ impl System<S32xCd> {
         top_state::load(&mut self.machine, equality)?;
         let sys = &mut self.machine.sys;
         sys.md.replace_output(md_output);
-        sys.x.replace_capture(x_output);
+        sys.slot.island.replace_capture(x_output);
         Ok(edge.into_activities())
     }
 

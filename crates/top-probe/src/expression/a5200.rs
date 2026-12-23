@@ -87,8 +87,11 @@ impl Operand {
     }
 }
 
+/// Page bases of the GTIA and the POKEY. ANTIC is at `$D400` on both boards.
+pub(super) const REGISTER_PAGES: [i64; 2] = [0xc000, 0xe800];
+
 /// Register symbols are CPU addresses, including names with write-only strobes.
-pub(super) fn register_address(text: &str) -> Option<i64> {
+pub(super) fn register_address(text: &str, [gtia, pokey]: [i64; 2]) -> Option<i64> {
     const ANTIC: &[&str] = &[
         "dmactl",
         "chactl",
@@ -139,9 +142,9 @@ pub(super) fn register_address(text: &str) -> Option<i64> {
     let (chip, reg) = name.split_once('.').unwrap_or(("", &name));
     for (device, base, names) in [
         ("antic", 0xd400, ANTIC),
-        ("gtia", 0xc000, GTIA_WRITE),
-        ("gtia", 0xc000, GTIA_READ),
-        ("pokey", 0xe800, POKEY),
+        ("gtia", gtia, GTIA_WRITE),
+        ("gtia", gtia, GTIA_READ),
+        ("pokey", pokey, POKEY),
     ] {
         if (chip.is_empty() || chip == device)
             && !reg.is_empty()

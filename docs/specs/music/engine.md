@@ -121,7 +121,9 @@ channels 1 and 3, 16-bit pairs 1+2 and 3+4 that sound on the high channel,
 and the high-pass of channel 1 by 3 and 2 by 4. `tuning` picks the divider
 whose pure tone is nearest to the note and returns the error in 1/256
 semitones, so the editor can show how far an 8-bit divider is from the
-note. The periods come from the decoder in `top-pokey`. The gated tone and
+note. The periods come from the decoder in `top-pokey`. `Registers::frame`
+turns the voices of one frame (pitch, distortion and volume per channel)
+into the registers that change, which is the step a song compiler repeats. The gated tone and
 the polynomial distortions have no nominal pitch yet. The TIA keeps the
 model of the Atari 2600 target: `tia::sounding_pitch` gives the 32 pitches
 of a waveform and `tia::tuning_error` the error of a note.

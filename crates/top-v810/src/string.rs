@@ -7,7 +7,7 @@ use crate::{
     psw,
 };
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Cursor {
     address: u32,
     bit: u8,
@@ -42,7 +42,7 @@ impl Cursor {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct StringWork {
     source: Cursor,
     destination: Cursor,
@@ -53,6 +53,8 @@ pub(crate) struct StringWork {
 }
 
 impl StringWork {
+    /// No bit string in progress: no word is buffered and nothing remains.
+    /// `start_string` loads the cursors and counts before the first beat.
     pub(crate) const EMPTY: Self = Self {
         source: Cursor { address: 0, bit: 0 },
         destination: Cursor { address: 0, bit: 0 },
@@ -120,7 +122,7 @@ impl Cpu {
             destination: Cursor::new(r[29], r[26]),
             remaining: r[28],
             skipped: r[29],
-            ..StringWork::default()
+            ..StringWork::EMPTY
         };
         let search = self.is_search();
         if self.s.string.remaining != 0 {

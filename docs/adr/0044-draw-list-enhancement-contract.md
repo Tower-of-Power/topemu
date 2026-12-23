@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0044 — The draw list: how an enhanced renderer sees what the machine drew
 
-- Status: Accepted
+- Status: Accepted, with the amendment of 2026-12-23 below (list version 2)
 - Date: 2026-12-23
 - Deciders: owner, delegated to the architecture guardian, who set the
   direction of §2 when it launched this work; accepted under the code-rush
@@ -18,6 +18,52 @@
   parameter; no new kind of type parameter), ADR-0005 §7 (the layer tap is
   for tile systems; this is its sibling for systems that draw primitives
   into a framebuffer)
+
+## Amendment (2026-12-23) — list version 2: the scanned line
+
+The first producer showed what §4 left open: rule 13 compares a sample with
+"the code the display reads", and a session has no such code. The 3DO field
+it receives holds colours after the display's colour table, not framebuffer
+words. Version 2 of the list closes that in the kernel, so that what remains
+for a family is session code only.
+
+17. `Observer::scan(Scan, &[u8])` reports each raster line the display read
+    from guest memory: the line, the address of its first dot, the number of
+    dots, and the codes themselves as the machine read them. It belongs to
+    the same subscription, `DRAW_LIST`. The 3DO board emits it where the
+    display list captures a row (`crates/top-machine-tdo/src/machine.rs`).
+18. The codes of a `Scan` are the native samples of rule 13. They are taken
+    when the display reads the row, so a dot the guest redraws later in the
+    field is compared with what was shown, not with what memory holds
+    afterwards.
+19. **Finding the dot.** The family's session code turns the address of a
+    `Scan` into a surface and a dot with the family's own addressing rule
+    (`Canvas::surfaces` lists the surfaces the canvas holds). For the 3DO:
+    a word holds two dots of two consecutive lines, so with `d = address −
+    surface`, the dot is `(d / 4) mod width` and the line is `2 × ((d / 4) /
+    width) + ((d / 2) mod 2)`.
+20. **Finding the colour.** A session does not repeat the display's colour
+    path. On each line, every native dot pairs a code (from the `Scan`) with
+    the colour the machine showed for it (from the canonical field). A
+    sample is painted in the colour that its code has on the same line. A
+    code with no such witness, or with two different colours on the line
+    (a colour table that changes inside the line, or a mode that mixes
+    neighbouring dots), is not painted: the native colour of the dot is
+    used. No colour is computed that the machine did not show.
+21. `DrawList` keeps the scanned lines until the painter has used them.
+    `Canvas::resolve` folds and drops the draw records only.
+
+**State of the first implementation** (code rush of 2026-12-23, nothing
+compiled when it merged):
+
+| piece | state |
+|---|---|
+| contract, list, `Observer::draw` and `Observer::scan` | merged |
+| software rasterizer and rewindable list (`top-enhance`) | merged, unit tests owed a run |
+| 3DO producer: CEL writes and scanned lines | merged, machine-equality test owed a run |
+| 3DO option, `Tapped` arm of the session and painter (rules 19 and 20) | not written; #907 |
+| `Clear` from SPORT and CPU writes on the 3DO | not written |
+| Jaguar producer | not written; #809 |
 
 ## Context
 
@@ -93,7 +139,7 @@ machine. Both guess, and the second doubles the cost.
 ### 3. The list
 
 8. The list is defined in `top_bus::av::draw`, version
-   `DRAW_LIST_VERSION = 1`. Records are plain `Copy` integers with no
+   `DRAW_LIST_VERSION = 1` (2 since the amendment above). Records are plain `Copy` integers with no
    reference to machine types, so the same list can feed a software
    rasterizer or a GPU one (Metal first). Version 1 has four records:
 

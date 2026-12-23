@@ -926,6 +926,207 @@ fn mapper_148_wraps_small_roms_and_keeps_the_mirroring_pads() {
     round_trip_and_refuse_corruption(&mut sys, &rom);
 }
 
+fn assert_chip_read(cart: &NesBoard, addr: u16, value: u8, mask: u8) {
+    assert_eq!(
+        cart.peek_cpu(addr, 0),
+        CpuReadResult::Partial { value, mask },
+        "{addr:04x}"
+    );
+}
+
+board_case!(
+    mapper_132_txc_adder_and_banks,
+    (132, 0, 4, 4, 0, 0),
+    |cart| {
+        assert_chip_read(cart, 0x4100, 0, 0x0f);
+        // S reads back at once, P only after a load.
+        write(cart, 0x4102, 0xfe);
+        assert_chip_read(cart, 0x4100, 0x08, 0x0f);
+        write(cart, 0x4100, 0xff);
+        assert_chip_read(cart, 0x4103, 0x0e, 0x0f);
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        write(cart, 0x8000, 0xff);
+        assert_prg(cart, 0x8001, 4);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 16);
+        // The three-bit adder wraps without a carry into S.
+        write(cart, 0x4103, 1);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0x0f, 0x0f);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0x08, 0x0f);
+        // The inverter acts on S at once and on P at the next load.
+        write(cart, 0x4101, 0xff);
+        assert_chip_read(cart, 0x4100, 0x00, 0x0f);
+        write(cart, 0x4103, 0xfe);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0x01, 0x0f);
+        // Only A15-A13, A8, A1 and A0 are decoded.
+        write(cart, 0x5f02, 0x05);
+        assert_chip_read(cart, 0x5ffc, 0x09, 0x0f);
+        write(cart, 0x4202, 0x0f);
+        write(cart, 0x6102, 0x0f);
+        assert_chip_read(cart, 0x4100, 0x09, 0x0f);
+        assert_eq!(cart.peek_cpu(0x4200, 0), CpuReadResult::OpenBus);
+        assert_eq!(cart.peek_cpu(0x6100, 0), CpuReadResult::OpenBus);
+    }
+);
+
+board_case!(
+    mapper_036_chip_prg_and_separate_chr_latch,
+    (36, 0, 8, 16, 0, 0),
+    |cart| {
+        write(cart, 0x4200, 0xfb);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 88);
+        write(cart, 0x4102, 0xef);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0x20, 0x30);
+        write(cart, 0xffff, 0);
+        assert_prg(cart, 0x8001, 8);
+        // V and C are on CPU D4.
+        write(cart, 0x4101, 0xef);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0x20, 0x30);
+        write(cart, 0x4101, 0x10);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0x10, 0x30);
+        write(cart, 0x4103, 0x10);
+        for value in [0x20, 0x30, 0x00] {
+            write(cart, 0x4100, 0);
+            assert_chip_read(cart, 0x4100, value, 0x30);
+        }
+        write(cart, 0x8000, 0xff);
+        assert_prg(cart, 0x8001, 0);
+        // $4300 reaches the chip and the CHR latch.
+        write(cart, 0x4300, 0x05);
+        assert_chip_read(cart, 0x4100, 0x10, 0x30);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 40);
+        assert_eq!(cart.peek_cpu(0x4200, 0), CpuReadResult::OpenBus);
+    }
+);
+
+board_case!(
+    mapper_136_jv001_six_bit_chip,
+    (136, 0, 4, 8, 0, 0),
+    |cart| {
+        // On this chip the high bits also wait for the load.
+        write(cart, 0x4102, 0xff);
+        assert_chip_read(cart, 0x4100, 0, 0x3f);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0x3f, 0x3f);
+        write(cart, 0x8000, 0);
+        assert_prg(cart, 0x8001, 4);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 56);
+        // The adder has four bits.
+        write(cart, 0x4103, 1);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0x30, 0x3f);
+        write(cart, 0x4101, 1);
+        assert_chip_read(cart, 0x4100, 0x00, 0x3f);
+        // A load inverts the low four bits, a read the high two.
+        write(cart, 0x4103, 0);
+        write(cart, 0x4102, 0x15);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0x2a, 0x3f);
+        write(cart, 0x8000, 0);
+        assert_prg(cart, 0x8001, 4);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 16);
+    }
+);
+
+board_case!(
+    mapper_147_jv001_on_the_high_data_lines,
+    (147, 0, 8, 16, 0, 0),
+    |cart| {
+        // PRG bank 2 is bit 7, CHR bank 9 is bits 6 and 3.
+        write(cart, 0x4102, 0xcb);
+        assert_chip_read(cart, 0x4100, 0, 0xfc);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0xc8, 0xfc);
+        write(cart, 0x8000, 0);
+        assert_prg(cart, 0x8001, 8);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 72);
+        // V and C are on CPU D2.
+        write(cart, 0x4103, 0xfb);
+        write(cart, 0x4101, 0xfb);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0xc8, 0xfc);
+        write(cart, 0x4103, 4);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0xcc, 0xfc);
+        write(cart, 0x4101, 4);
+        assert_chip_read(cart, 0x4100, 0x0c, 0xfc);
+        write(cart, 0x8000, 0);
+        assert_prg(cart, 0x8001, 12);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 72);
+    }
+);
+
+board_case!(
+    mapper_172_reversed_data_lines_and_mirroring,
+    (172, 0, 2, 4, 0, 0),
+    |cart| {
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        write(cart, 0x4102, 0x20);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0x20, 0x3f);
+        write(cart, 0x8000, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 8);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        // V and C are on CPU D5.
+        write(cart, 0x4101, 0x1f);
+        assert_chip_read(cart, 0x4100, 0x20, 0x3f);
+        write(cart, 0x4101, 0x20);
+        assert_chip_read(cart, 0x4100, 0x23, 0x3f);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        write(cart, 0x4103, 0x20);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0x13, 0x3f);
+        write(cart, 0x8000, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 16);
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
+        assert_prg(cart, 0x8001, 0);
+    }
+);
+
+board_case!(
+    mapper_173_invert_pin_selects_chr,
+    (173, 0, 2, 4, 0, 0),
+    |cart| {
+        // CHR A14 is the inverse of V and does not wait for the output latch.
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 16);
+        write(cart, 0x4101, 1);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        // Q1 has no effect on a 32 KiB chip: P = 1 loads as 6, then counts to 7.
+        write(cart, 0x4102, 1);
+        write(cart, 0x4100, 0);
+        write(cart, 0x8000, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        write(cart, 0x4103, 1);
+        write(cart, 0x4100, 0);
+        write(cart, 0x8000, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 8);
+        write(cart, 0x4101, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 24);
+        assert_prg(cart, 0x8001, 0);
+    }
+);
+
+board_case!(
+    mapper_173_small_chr_chip_turns_off,
+    (173, 0, 1, 1, 0, 0),
+    |cart| {
+        assert_eq!(cart.peek_ppu(0x0445, &CIRAM), 1);
+        write(cart, 0x4101, 1);
+        assert_eq!(cart.peek_ppu(0x0445, &CIRAM), 0x45);
+        write(cart, 0x4101, 0);
+        assert_eq!(cart.peek_ppu(0x0445, &CIRAM), 1);
+        // One 16 KiB PRG chip fills both halves.
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_cpu(0xc001, 0), CpuReadResult::Driven(0));
+    }
+);
+
 board_case!(
     mapper_185_disables_chr_rom_and_reads_an_open_bus,
     (185, 5, 2, 1, 0, 0),
@@ -1555,6 +1756,210 @@ fn only_mapper_137_ignores_the_four_screen_bit() {
         if let Ok(sys) = loaded {
             assert_eq!(sachen_nametables(&sys.machine().cart), [0, 0, 1, 1]);
         }
+    }
+}
+
+fn assert_prg_pages(cart: &NesBoard, pages: [u8; 4]) {
+    for (addr, page) in [0x8001, 0xa001, 0xc001, 0xe001].into_iter().zip(pages) {
+        assert_prg(cart, addr, page);
+    }
+}
+
+fn mixed_chr_ram(cart: &mut NesBoard, first_rom: u8) {
+    let mut ciram = CIRAM;
+    let slots = [0x1000, 0x1400, 0x1800, 0x1c00];
+    mmc3_banks(cart, [12, 14, 8, 9, 10, 11, 1, 2]);
+    for (value, addr) in (0xd0..).zip(slots) {
+        cart.write_ppu(addr, value, &mut ciram, 0);
+    }
+    for ((value, bank), addr) in (0xd0..).zip(8..).zip(slots) {
+        let expected = if bank < first_rom { value } else { bank };
+        assert_eq!(cart.peek_ppu(addr, &ciram), expected);
+    }
+    assert_eq!(cart.peek_ppu(0, &ciram), 12);
+    // The 2 KiB registers reach the same RAM.
+    mmc3_banks(cart, [8, 7, 0, 1, 2, 3, 1, 2]);
+    assert_eq!(cart.peek_ppu(0, &ciram), 0xd0);
+    assert_eq!(cart.peek_ppu(0x400, &ciram), 0xd1);
+    assert_eq!(cart.peek_ppu(0x800, &ciram), 6);
+    // PRG-RAM follows the MMC3 protection register.
+    write(cart, 0x6000, 0x5a);
+    assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::OpenBus);
+    write(cart, 0xa001, 0x80);
+    write(cart, 0x6000, 0x5a);
+    assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::Driven(0x5a));
+    assert_prg_pages(cart, [1, 2, 14, 15]);
+}
+
+board_case!(
+    mapper_074_waixing_chr_ram_banks,
+    (74, 0, 8, 16, 0x70, 5),
+    |cart| {
+        mixed_chr_ram(cart, 10);
+    }
+);
+
+board_case!(
+    mapper_192_waixing_chr_ram_banks,
+    (192, 0, 8, 16, 0x70, 6),
+    |cart| {
+        mixed_chr_ram(cart, 12);
+    }
+);
+
+board_case!(mapper_189_txc_prg_latch, (189, 0, 8, 16, 0, 0), |cart| {
+    mmc3_banks(cart, [2, 4, 6, 7, 8, 9, 5, 6]);
+    assert_prg_pages(cart, [0, 1, 2, 3]);
+    write(cart, 0x4132, 0x20);
+    assert_prg_pages(cart, [8, 9, 10, 11]);
+    write(cart, 0x7fff, 0x12);
+    assert_prg_pages(cart, [12, 13, 14, 15]);
+    write(cart, 0x401f, 0);
+    assert_prg_pages(cart, [12, 13, 14, 15]);
+    assert_eq!(cart.peek_ppu(0x1000, &CIRAM), 6);
+});
+
+fn first_chr_page(cart: &NesBoard) -> Option<u16> {
+    let NesBoard::Tier2(board) = cart else {
+        panic!("MMC3 clones are tier-2 boards");
+    };
+    board.mapped_chr_page(0)
+}
+
+board_case!(
+    mapper_115_kasheng_prg_and_chr_registers,
+    (115, 0, 32, 64, 0, 0),
+    |cart| {
+        mmc3_banks(cart, [2, 4, 6, 7, 8, 9, 5, 6]);
+        assert_prg_pages(cart, [5, 6, 30, 31]);
+        write(cart, 0x6000, 0x40);
+        assert_prg_pages(cart, [37, 38, 62, 63]);
+        write(cart, 0x6000, 0x83);
+        assert_prg_pages(cart, [6, 7, 6, 7]);
+        write(cart, 0x7ffc, 0xe3);
+        assert_prg_pages(cart, [36, 37, 38, 39]);
+        assert_eq!(first_chr_page(cart), Some(2));
+        write(cart, 0x6001, 0xff);
+        assert_eq!(first_chr_page(cart), Some(258));
+        // $6002 is not a write register, and only D2-D0 answer a read.
+        write(cart, 0x6002, 0);
+        assert_prg_pages(cart, [36, 37, 38, 39]);
+        assert_eq!(
+            cart.peek_cpu(0x6002, 0),
+            CpuReadResult::Partial { value: 0, mask: 7 }
+        );
+        assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::OpenBus);
+    }
+);
+
+/// One accepted rising edge of PPU A12.
+fn clock_a12(cart: &mut NesBoard) {
+    cart.observe_ppu_addr(0, 0);
+    for cycle in 0..8 {
+        cart.tick_m2(cycle);
+    }
+    cart.observe_ppu_addr(0x1000, 0);
+}
+
+/// Interrupts of three edges after a reload with latch 0.
+fn irqs_with_latch_zero(cart: &mut NesBoard, latch: u16, reload: u16) -> [bool; 3] {
+    write(cart, latch, 0);
+    write(cart, reload, 0);
+    [(); 3].map(|()| {
+        write(cart, 0xe000, 0);
+        write(cart, 0xe001, 0);
+        clock_a12(cart);
+        cart.irq_asserted()
+    })
+}
+
+board_case!(
+    mapper_115_latch_zero_interrupts_every_line,
+    (115, 0, 8, 16, 0, 0),
+    |cart| {
+        assert_eq!(irqs_with_latch_zero(cart, 0xc000, 0xc001), [true; 3]);
+    }
+);
+
+board_case!(
+    mapper_114_scramble_submapper_0,
+    (114, 0, 16, 64, 0, 0),
+    |cart| {
+        // Written index -> MMC3 register: 0>0, 1>3, 2>1, 3>5, 4>6, 5>7, 6>2, 7>4.
+        for (index, value) in (0..).zip([2, 23, 4, 25, 5, 6, 22, 24]) {
+            write(cart, 0xa000, index);
+            write(cart, 0xc000, value);
+        }
+        assert_prg_pages(cart, [5, 6, 30, 31]);
+        let page = |cart: &NesBoard, addr| cart.peek_ppu(addr, &CIRAM);
+        assert_eq!(page(cart, 0), 2);
+        assert_eq!(page(cart, 0x800), 4);
+        assert_eq!(page(cart, 0x1000), 22);
+        assert_eq!(page(cart, 0x1400), 23);
+        assert_eq!(page(cart, 0x1800), 24);
+        assert_eq!(page(cart, 0x1c00), 25);
+        write(cart, 0x8001, 1);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        write(cart, 0x8001, 0);
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
+        write(cart, 0x6000, 0xa3);
+        assert_prg_pages(cart, [4, 5, 6, 7]);
+        write(cart, 0x6001, 1);
+        assert_eq!(first_chr_page(cart), Some(258));
+        assert_eq!(
+            irqs_with_latch_zero(cart, 0xa001, 0xc001),
+            [true, false, false]
+        );
+    }
+);
+
+board_case!(
+    mapper_114_scramble_submapper_1,
+    (114, 1, 16, 32, 0, 0),
+    |cart| {
+        // Written index -> MMC3 register: 0>0, 1>2, 2>5, 3>3, 4>6, 5>1, 6>7, 7>4.
+        for (index, value) in (0..).zip([2, 22, 25, 23, 5, 4, 6, 24]) {
+            write(cart, 0xa000, index);
+            write(cart, 0x8001, value);
+        }
+        assert_prg_pages(cart, [5, 6, 30, 31]);
+        let chr = [0, 0x800, 0x1000, 0x1400, 0x1800, 0x1c00];
+        assert_eq!(
+            chr.map(|addr| cart.peek_ppu(addr, &CIRAM)),
+            [2, 4, 22, 23, 24, 25]
+        );
+        write(cart, 0xc000, 1);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        assert_eq!(
+            irqs_with_latch_zero(cart, 0xc001, 0xa001),
+            [true, false, false]
+        );
+    }
+);
+
+#[test]
+fn waixing_boards_default_their_chr_ram() {
+    for (mapper, bytes) in [(74, 0x800), (192, 0x1000)] {
+        let mut rom = Image {
+            mapper,
+            submapper: 0,
+            prg_16k: 8,
+            chr_8k: 16,
+            prg_memory: 0x70,
+            chr_ram: 0,
+        }
+        .bytes();
+        // An iNES 1.0 header states no CHR-RAM.
+        rom[7] &= !8;
+        rom[8] = 0;
+        rom[10] = 0;
+        let sys = boot(&rom);
+        let NesBoard::Tier2(board) = &sys.machine().cart else {
+            panic!("mapper {mapper} is a tier-2 board");
+        };
+        assert_eq!(board.chr_ram_block().unwrap().len(), bytes);
+        assert_eq!(board.prg_ram_len(), 0x2000);
+        assert!(board.battery());
     }
 }
 
