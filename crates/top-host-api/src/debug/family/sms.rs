@@ -95,10 +95,13 @@ pub enum SmsCommand {
 }
 
 impl SmsCommand {
-    /// Whether the command is admitted only at a stable pause. None is.
+    /// Whether the command is admitted only at a stable pause. Neither
+    /// command needs one.
     #[must_use]
     pub const fn requires_pause(&self) -> bool {
-        false
+        match self {
+            Self::Faults(_) | Self::ClearFaults => false,
+        }
     }
 
     /// Apply the command to a session that implements the extension.

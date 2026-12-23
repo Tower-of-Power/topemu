@@ -130,6 +130,8 @@ impl Spacing {
     }
 
     fn data(&mut self, at: u64) {
+        // Kept outside the picture too: the last access of vertical blank can be too close
+        // to the first one of the picture.
         let previous = self.last.replace(at);
         let Some(anchor) = &mut self.anchor else {
             return;
