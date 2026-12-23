@@ -1292,6 +1292,7 @@ mod mmc3_clones;
 mod namco;
 mod sachen;
 mod sunsoft3;
+mod txc;
 mod vrc3;
 mod x1_017;
 
@@ -1436,16 +1437,9 @@ impl Registers {
             67 => self.valid_sunsoft3(),
             70 | 78 | 113 | 152 => simple && bank <= 7 && self.chr[0] <= 15,
             75 => simple && self.chr[..2].iter().all(|&bank| bank <= 31),
-            73 => {
-                bank <= 7
-                    && self
-                        == Self {
-                            prg: [bank, 0, 0],
-                            mirroring: self.mirroring,
-                            ..Self::cold(Mirroring::Horizontal)
-                        }
-            }
+            73 => self.only_latches(7, [0, 0]),
             79 | 148 => simple && bank <= 1 && self.chr[0] <= 7,
+            36 | 132 | 136 | 172 | 173 => txc::registers_valid(&self, mapper),
             13 => self.only_latches(0, [0, 3]),
             89 => {
                 self.only_latches(7, [15, 0])
@@ -1875,6 +1869,8 @@ impl Tier2Board {
             72 => [false, false, true, true],
             86 => [false, false, false, false],
             92 => [true, true, false, false],
+            36 | 132 | 136 => [false, false, false, false],
+            172 | 173 => [true, true, true, true],
             13 => [true, true, true, true],
             89 => [false, false, true, true],
             97 => [true, true, false, false],
@@ -2011,6 +2007,7 @@ impl Tier2Board {
             76 => usize::from(regs.chr[2 + slot / 2]) * 2 + slot % 2,
             95 => paired_chr_bank(regs.chr, slot),
             93 if regs.ram_control == 0 => return None,
+            173 => self.txc173_chr_bank()? * 8 + slot,
             13 => usize::from(regs.chr[slot / 4]) * 4 + slot % 4,
             185 if regs.chr[0] + 4 != self.config.submapper => return None,
             185 => slot,
@@ -2114,6 +2111,7 @@ impl NesBoardTrait for Tier2Board {
             73 => self.write_vrc3(addr, value),
             64 | 88 | 118 | 119 | 154 | 210 => self.write_namco_tengen(addr, value),
             105 => self.write_event(addr, value),
+            36 | 132 | 136 | 172 | 173 => self.write_txc(addr, value),
             72 => self.write_jf17(addr, value),
             86 => self.write_jf13(addr, value),
             92 => self.write_jf17(addr, value),
@@ -2213,6 +2211,9 @@ impl NesBoardTrait for Tier2Board {
         let byte = self
             .ram_offset(addr, false)
             .and_then(|offset| self.prg_ram.as_ref()?.bytes().get(offset));
+        if matches!(self.config.mapper, 36 | 132 | 136 | 172 | 173) {
+            return self.peek_txc(addr);
+        }
         // The X1-017 pulls the data bus down, so nothing below ROM floats.
         if byte.is_none() && self.config.mapper == 552 {
             return CpuReadResult::Driven(0);
@@ -2234,6 +2235,7 @@ impl NesBoardTrait for Tier2Board {
                 // The bus keeps the low address byte, and a resistor pulls
                 // D0 high (item 17, `U-3456`).
                 185 => addr14.to_le_bytes()[0] | 1,
+                173 => addr14.to_le_bytes()[0],
                 _ => 0,
             };
         };

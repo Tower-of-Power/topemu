@@ -1028,6 +1028,7 @@ fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirrori
         (89, _, _) => Mirroring::OneScreenLow,
         (97, _, _) => Mirroring::Horizontal,
         (95, _, _) => Mirroring::OneScreenLow,
+        (172, _, _) => Mirroring::Horizontal,
         (210, 2, _) => Mirroring::OneScreenLow,
         (552, _, _) => Mirroring::Horizontal,
         (137..=139 | 141 | 150 | 243, _, _) => Mirroring::Vertical,
@@ -1786,6 +1787,7 @@ fn tier2_unif_board(name: &str) -> Option<(u16, u8)> {
         "CAMERICA-BF9096" => (232, 0),
         "CAMERICA-BF9096A" => (232, 1),
         "ACTION53" => (28, 0),
+        "UNL-22211" => (132, 0),
         _ => return None,
     })
 }

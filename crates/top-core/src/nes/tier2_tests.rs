@@ -926,6 +926,179 @@ fn mapper_148_wraps_small_roms_and_keeps_the_mirroring_pads() {
     round_trip_and_refuse_corruption(&mut sys, &rom);
 }
 
+fn assert_chip_read(cart: &NesBoard, addr: u16, value: u8, mask: u8) {
+    assert_eq!(
+        cart.peek_cpu(addr, 0),
+        CpuReadResult::Partial { value, mask },
+        "{addr:04x}"
+    );
+}
+
+board_case!(
+    mapper_132_txc_adder_and_banks,
+    (132, 0, 4, 4, 0, 0),
+    |cart| {
+        assert_chip_read(cart, 0x4100, 0, 0x0f);
+        // S reads back at once, P only after a load.
+        write(cart, 0x4102, 0xfe);
+        assert_chip_read(cart, 0x4100, 0x08, 0x0f);
+        write(cart, 0x4100, 0xff);
+        assert_chip_read(cart, 0x4103, 0x0e, 0x0f);
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        write(cart, 0x8000, 0xff);
+        assert_prg(cart, 0x8001, 4);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 16);
+        // The three-bit adder wraps without a carry into S.
+        write(cart, 0x4103, 1);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0x0f, 0x0f);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0x08, 0x0f);
+        // The inverter acts on S at once and on P at the next load.
+        write(cart, 0x4101, 0xff);
+        assert_chip_read(cart, 0x4100, 0x00, 0x0f);
+        write(cart, 0x4103, 0xfe);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0x01, 0x0f);
+        // Only A15-A13, A8, A1 and A0 are decoded.
+        write(cart, 0x5f02, 0x05);
+        assert_chip_read(cart, 0x5ffc, 0x09, 0x0f);
+        write(cart, 0x4202, 0x0f);
+        write(cart, 0x6102, 0x0f);
+        assert_chip_read(cart, 0x4100, 0x09, 0x0f);
+        assert_eq!(cart.peek_cpu(0x4200, 0), CpuReadResult::OpenBus);
+        assert_eq!(cart.peek_cpu(0x6100, 0), CpuReadResult::OpenBus);
+    }
+);
+
+board_case!(
+    mapper_036_chip_prg_and_separate_chr_latch,
+    (36, 0, 8, 16, 0, 0),
+    |cart| {
+        write(cart, 0x4200, 0xfb);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 88);
+        write(cart, 0x4102, 0xef);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0x20, 0x30);
+        write(cart, 0xffff, 0);
+        assert_prg(cart, 0x8001, 8);
+        // V and C are on CPU D4.
+        write(cart, 0x4101, 0xef);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0x20, 0x30);
+        write(cart, 0x4101, 0x10);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0x10, 0x30);
+        write(cart, 0x4103, 0x10);
+        for value in [0x20, 0x30, 0x00] {
+            write(cart, 0x4100, 0);
+            assert_chip_read(cart, 0x4100, value, 0x30);
+        }
+        write(cart, 0x8000, 0xff);
+        assert_prg(cart, 0x8001, 0);
+        // $4300 reaches the chip and the CHR latch.
+        write(cart, 0x4300, 0x05);
+        assert_chip_read(cart, 0x4100, 0x10, 0x30);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 40);
+        assert_eq!(cart.peek_cpu(0x4200, 0), CpuReadResult::OpenBus);
+    }
+);
+
+board_case!(
+    mapper_136_jv001_six_bit_chip,
+    (136, 0, 4, 8, 0, 0),
+    |cart| {
+        // On this chip the high bits also wait for the load.
+        write(cart, 0x4102, 0xff);
+        assert_chip_read(cart, 0x4100, 0, 0x3f);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0x3f, 0x3f);
+        write(cart, 0x8000, 0);
+        assert_prg(cart, 0x8001, 4);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 56);
+        // The adder has four bits.
+        write(cart, 0x4103, 1);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0x30, 0x3f);
+        write(cart, 0x4101, 1);
+        assert_chip_read(cart, 0x4100, 0x00, 0x3f);
+        // A load inverts the low four bits, a read the high two.
+        write(cart, 0x4103, 0);
+        write(cart, 0x4102, 0x15);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0x2a, 0x3f);
+        write(cart, 0x8000, 0);
+        assert_prg(cart, 0x8001, 4);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 16);
+    }
+);
+
+board_case!(
+    mapper_172_reversed_data_lines_and_mirroring,
+    (172, 0, 2, 4, 0, 0),
+    |cart| {
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        write(cart, 0x4102, 0x20);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0x20, 0x3f);
+        write(cart, 0x8000, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 8);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        // V and C are on CPU D5.
+        write(cart, 0x4101, 0x1f);
+        assert_chip_read(cart, 0x4100, 0x20, 0x3f);
+        write(cart, 0x4101, 0x20);
+        assert_chip_read(cart, 0x4100, 0x23, 0x3f);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        write(cart, 0x4103, 0x20);
+        write(cart, 0x4100, 0);
+        assert_chip_read(cart, 0x4100, 0x13, 0x3f);
+        write(cart, 0x8000, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 16);
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
+        assert_prg(cart, 0x8001, 0);
+    }
+);
+
+board_case!(
+    mapper_173_invert_pin_selects_chr,
+    (173, 0, 2, 4, 0, 0),
+    |cart| {
+        // CHR A14 is the inverse of V and does not wait for the output latch.
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 16);
+        write(cart, 0x4101, 1);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        // Q1 has no effect on a 32 KiB chip: P = 1 loads as 6, then counts to 7.
+        write(cart, 0x4102, 1);
+        write(cart, 0x4100, 0);
+        write(cart, 0x8000, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        write(cart, 0x4103, 1);
+        write(cart, 0x4100, 0);
+        write(cart, 0x8000, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 8);
+        write(cart, 0x4101, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 24);
+        assert_prg(cart, 0x8001, 0);
+    }
+);
+
+board_case!(
+    mapper_173_small_chr_chip_turns_off,
+    (173, 0, 1, 1, 0, 0),
+    |cart| {
+        assert_eq!(cart.peek_ppu(0x0445, &CIRAM), 1);
+        write(cart, 0x4101, 1);
+        assert_eq!(cart.peek_ppu(0x0445, &CIRAM), 0x45);
+        write(cart, 0x4101, 0);
+        assert_eq!(cart.peek_ppu(0x0445, &CIRAM), 1);
+        // One 16 KiB PRG chip fills both halves.
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_cpu(0xc001, 0), CpuReadResult::Driven(0));
+    }
+);
+
 board_case!(
     mapper_185_disables_chr_rom_and_reads_an_open_bus,
     (185, 5, 2, 1, 0, 0),
