@@ -96,6 +96,11 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         47 => (1, (256, 256, 256), (256, 256, true)),
         76 => (1, (32, 8, 128), (2, 128, true)),
         95 => (1, (32, 8, 128), (1, 64, true)),
+        177 => (1, (32, 32, 1024), (8, 0, false)),
+        227 => (1, (128, 128, 1024), (8, 0, false)),
+        240 => (1, (32, 32, 512), (8, 128, true)),
+        241 => (1, (32, 32, 8192), (8, 0, false)),
+        242 => (1, (128, 128, 640), (8, 0, false)),
         93 => (1, (32, 16, 128), (8, 0, false)),
         94 => (7, (32, 16, 128), (8, 0, false)),
         184 => (1, (16, 16, 32), (4, 32, true)),
@@ -162,6 +167,7 @@ pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool
                 | 207,
             _
         ) | (32, 0)
+            | (177 | 227 | 242, _)
             | (210, 2)
             | (552, _)
     )
@@ -181,6 +187,8 @@ pub(in crate::nes) const fn memory_aperture(
         (73, _) => 8 * KIB,
         (18 | 32 | 68 | 118 | 153, _) => 8 * KIB,
         (105, _) => 8 * KIB,
+        (177, _) => 32 * KIB,
+        (227 | 240 | 241 | 242, _) => 8 * KIB,
         _ => return None,
     };
     Some((0x6000, 0x2000, capacity))
@@ -202,6 +210,8 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (80 | 207, _) => matches!(capacity, 0 | 128),
         (552, _) => capacity == 5 * KIB,
         (210, 1) => matches!(capacity, 0 | 2048),
+        (177, _) => matches!(capacity, 0 | 8192 | 16384 | 32768),
+        (227 | 240 | 241 | 242, _) => matches!(capacity, 0 | 8192),
         _ => capacity <= memory_aperture(mapper, submapper).map_or(0, |(_, _, cap)| cap),
     };
     if !allowed || ram.min(nvram) != 0 {
