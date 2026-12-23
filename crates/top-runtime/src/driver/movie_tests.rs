@@ -1,0 +1,489 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Movies of one machine: recording, playing, and what is refused meanwhile.
+use std::num::NonZeroU64;
+
+use top_host_api::{CoreSession, ResetKind, Time, WorkspaceCommand};
+use top_session::DebugSession;
+use top_test_pattern::{EPOCH, SCHEMA, TestPatternSession};
+use top_workbench::{
+    ANCHOR_INTERVAL, BenchMovie, Console, Manifest, MovieStart, Outcome, Record, Recorder,
+    ReplayLaw,
+};
+
+use super::*;
+use crate::{
+    events::EventReceiver,
+    input::{Button, Control, ControlChange, Input, ScriptedInput, default_bindings},
+    movie::{Mismatch, MovieCommand, MovieEvent, MovieMode, seat_identity},
+    tests::{FIELD, VirtualClock, native_running},
+};
+
+struct Rig<'a> {
+    driver: Driver<'a>,
+    events: EventReceiver,
+    _commands: mpsc::Sender<Message>,
+    _frames: crate::FrameReceiver,
+}
+
+fn rig<S: RuntimeSession + 'static>(
+    clock: &VirtualClock,
+    session: S,
+    input: Option<Input>,
+) -> Rig<'_> {
+    let (commands, inbox) = mpsc::channel();
+    let (outbox, events) = crate::events::channel();
+    let (video, frames) = crate::video::frames();
+    let (driver, _) = setup(
+        clock,
+        Ok(None),
+        |_| Ok(session),
+        Endpoints {
+            input,
+            inbox,
+            outbox,
+            video,
+            status: Arc::default(),
+            playback: PlaybackConfig::default(),
+            meganet_server: None,
+            content: Vec::new(),
+            achievement_hook: None,
+        },
+        Box::<crate::NullAudioDevice>::default(),
+        AudioConfig::default(),
+    )
+    .unwrap();
+    Rig {
+        driver,
+        events,
+        _commands: commands,
+        _frames: frames,
+    }
+}
+
+impl Rig<'_> {
+    fn movie(&mut self, command: MovieCommand) -> Result<Reply, CommandError> {
+        self.driver.command(Command::Movie(command))
+    }
+
+    fn record(&mut self) {
+        let system = "test".into();
+        self.movie(MovieCommand::RecordFromPowerOn { system })
+            .unwrap();
+    }
+
+    fn stop(&mut self) -> BenchMovie {
+        match self.movie(MovieCommand::Stop).unwrap() {
+            Reply::Movie(movie) => *movie,
+            other => panic!("no movie: {other:?}"),
+        }
+    }
+
+    fn play(&mut self, movie: &BenchMovie) -> Result<Reply, CommandError> {
+        let movie = Box::new(movie.clone());
+        let unchecked = false;
+        self.movie(MovieCommand::Play { movie, unchecked })
+    }
+
+    fn run(&mut self, fields: usize) {
+        for _ in 0..fields {
+            self.driver.command(Command::RunField).unwrap();
+        }
+    }
+
+    fn pad(&mut self, buttons: &[Button]) {
+        self.driver.command(Command::Input(pad(buttons))).unwrap();
+    }
+
+    fn mode(&self) -> Option<MovieMode> {
+        self.driver.movie.status().map(|status| status.mode)
+    }
+
+    /// Run until the playback pauses.
+    fn paused_by(&mut self) -> MovieEvent {
+        for _ in 0..3000 {
+            self.run(1);
+            while let Ok(event) = self.events.try_recv() {
+                if let Event::Movie(event) = event {
+                    return event;
+                }
+            }
+        }
+        panic!("the playback did not pause")
+    }
+}
+
+fn pad(buttons: &[Button]) -> HostEvent {
+    HostEvent {
+        at: None,
+        kind: HostEventKind::Pad {
+            port: 0,
+            buttons: buttons.iter().fold(0, |mask, &b| mask | 1 << (b as u8)),
+        },
+    }
+}
+
+fn refusal(result: Result<Reply, CommandError>) -> MovieRefusal {
+    match result {
+        Err(CommandError::Movie(refusal)) => refusal,
+        other => panic!("not refused by the movie: {other:?}"),
+    }
+}
+
+/// A machine whose memory depends on when each button was held.
+fn reader() -> DebugSession {
+    native_running(&[
+        0x13, 0xfc, 0x00, 0x40, 0x00, 0xa1, 0x00, 0x09, // move.b #$40,$a10009
+        0x13, 0xfc, 0x00, 0x40, 0x00, 0xa1, 0x00, 0x03, // move.b #$40,$a10003
+        0x70, 0x00, // moveq #0,d0
+        0x72, 0x00, // moveq #0,d1
+        0x10, 0x39, 0x00, 0xa1, 0x00, 0x03, // move.b $a10003,d0
+        0xe3, 0x99, // rol.l #1,d1
+        0xd2, 0x80, // add.l d0,d1
+        0x23, 0xc1, 0x00, 0xff, 0x00, 0x00, // move.l d1,$ff0000
+        0x60, 0xee, // bra.s to the move.b
+    ])
+}
+
+fn held_left() -> Input {
+    let mut script = ScriptedInput::default();
+    let control = Control::Gamepad(0, Button::Left);
+    for (field, pressed) in [(3, true), (9, false)] {
+        script.push(field, ControlChange { control, pressed });
+    }
+    Input::new(script, default_bindings())
+}
+
+/// The outcome of a movie on a new machine, or what paused it before the end.
+fn replay(movie: &BenchMovie, exact: bool) -> MovieEvent {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), Some(held_left()));
+    if exact {
+        let native = rig.driver.session.presenter_session().unwrap();
+        native.benchmark_execution(true, Some(7));
+    }
+    rig.play(movie).unwrap();
+    rig.paused_by()
+}
+
+const REPRODUCED: MovieEvent = MovieEvent::Ended(Outcome::Reproduced);
+
+#[test]
+fn a_recording_from_power_on_replays_under_play_and_exact() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), Some(held_left()));
+    rig.record();
+    rig.run(12);
+    let reset = HostEvent {
+        at: None,
+        kind: HostEventKind::Reset(ResetKind::Soft),
+    };
+    rig.driver.command(Command::Input(reset.clone())).unwrap();
+    rig.run(8);
+    assert_eq!(rig.mode(), Some(MovieMode::Recording));
+    let movie = rig.stop();
+    assert_eq!(rig.mode(), None);
+    assert_eq!(movie.end, 20);
+    assert_eq!(movie.anchors.len(), 2);
+    assert!(
+        movie
+            .log
+            .records()
+            .iter()
+            .all(|record| { matches!(record, Record::Input { event, .. } if event.at.is_none()) })
+    );
+    assert!(movie.log.records().iter().any(|record| {
+        matches!(record, Record::Input { turn: 12, event, .. } if *event == reset)
+    }));
+
+    let movie = BenchMovie::decode(&movie.encode().unwrap()).unwrap();
+    assert_eq!(replay(&movie, false), REPRODUCED);
+    assert_eq!(replay(&movie, true), REPRODUCED);
+}
+
+#[test]
+fn a_dropped_or_reordered_record_diverges() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), None);
+    rig.record();
+    rig.run(4);
+    rig.pad(&[Button::Up]);
+    rig.pad(&[Button::Left]);
+    rig.run(4);
+    rig.pad(&[]);
+    rig.run(4);
+    let movie = rig.stop();
+    assert_eq!(movie.log.records().len(), 3);
+    assert_eq!(replay(&movie, false), REPRODUCED);
+
+    // The same movie with these records, each at its own turn.
+    let with = |order: &[usize]| {
+        let (manifest, start) = (movie.manifest.clone(), movie.start.clone());
+        let mut recorder = Recorder::new(manifest, start, ANCHOR_INTERVAL).unwrap();
+        for turn in 0..movie.end {
+            for &index in order {
+                let record = &movie.log.records()[index];
+                if let Record::Input { seat, event, .. } = record
+                    && record.turn() == turn
+                {
+                    recorder.input(*seat, Time::md(0), event.clone());
+                }
+            }
+            recorder.end_turn();
+        }
+        let last = movie.anchors.last().unwrap().seats.clone();
+        recorder.finish(Some(last)).unwrap()
+    };
+    assert_eq!(replay(&with(&[0, 1, 2]), false), REPRODUCED);
+    for order in [&[0, 1][..], &[1, 0, 2][..]] {
+        assert!(matches!(
+            replay(&with(order), false),
+            MovieEvent::Diverged(divergence) if divergence.at.turns == 12
+        ));
+    }
+}
+
+#[test]
+fn a_recording_from_here_holds_its_start() {
+    let clock = VirtualClock::default();
+    let mut first = rig(&clock, reader(), None);
+    first.pad(&[Button::Down]);
+    first.run(5);
+    let system = "test".into();
+    first
+        .movie(MovieCommand::RecordFromHere { system })
+        .unwrap();
+    first.run(3);
+    first.pad(&[]);
+    first.run(3);
+    let movie = first.stop();
+    assert!(matches!(&movie.start, MovieStart::Cut(file) if file.turns == 5));
+    assert_eq!(movie.end, 11);
+    assert_eq!(replay(&movie, false), REPRODUCED);
+}
+
+#[test]
+fn a_take_over_cuts_the_movie_and_counts_a_rerecord() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), None);
+    rig.record();
+    rig.run(4);
+    rig.pad(&[Button::Up]);
+    rig.run(16);
+    let movie = rig.stop();
+
+    let mut second = self::rig(&clock, reader(), None);
+    second.play(&movie).unwrap();
+    second.run(10);
+    second.movie(MovieCommand::TakeOver).unwrap();
+    second.pad(&[Button::Left]);
+    second.run(5);
+    let extended = second.stop();
+    assert_eq!(extended.end, 15);
+    assert_eq!(extended.log.records().len(), 2);
+    assert_eq!(extended.counters.as_ref().unwrap().rerecords, 1);
+    assert_eq!(replay(&extended, false), REPRODUCED);
+}
+
+#[test]
+fn commands_that_the_log_cannot_hold_are_refused() {
+    let closed = || {
+        [
+            Command::SetPortDevice { port: 0, device: 1 },
+            Command::SetCheats(top_cheats::Patches::default()),
+            Command::Load(Vec::new()),
+            Command::UndoLoad,
+            Command::Rewind { fields: 1 },
+            Command::RewindHold(true),
+            Command::ImportCdBram(Vec::new()),
+            Command::SetIntegrityMode(true),
+        ]
+    };
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), None);
+    rig.record();
+    rig.run(2);
+    for command in closed() {
+        assert_eq!(refusal(rig.driver.command(command)), MovieRefusal::Active);
+    }
+    // A saved state is not a change.
+    let label = "slot".into();
+    rig.driver.command(Command::Save { label }).unwrap();
+    rig.driver.movie.turn_open = true;
+    let event = Command::Input(pad(&[]));
+    assert_eq!(
+        refusal(rig.driver.command(event)),
+        MovieRefusal::InsideField
+    );
+    rig.driver.movie.turn_open = false;
+    rig.run(2);
+    let movie = rig.stop();
+    assert_eq!(replay(&movie, false), REPRODUCED);
+    // This machine has run.
+    assert_eq!(refusal(rig.play(&movie)), MovieRefusal::NotAtPowerOn);
+
+    let mut player = self::rig(&clock, reader(), None);
+    player.play(&movie).unwrap();
+    player.run(1);
+    for command in closed().into_iter().chain([Command::Input(pad(&[]))]) {
+        assert_eq!(
+            refusal(player.driver.command(command)),
+            MovieRefusal::Active
+        );
+    }
+    assert_eq!(player.paused_by(), REPRODUCED);
+    assert_eq!(player.mode(), Some(MovieMode::Ended));
+    // Going on ends the playback.
+    player.run(1);
+    assert_eq!(player.mode(), None);
+}
+
+#[test]
+fn a_debugger_write_taints_the_recording_and_is_refused_while_playing() {
+    let write = || {
+        Command::Workspace(WorkspaceCommand::Write(
+            // Work RAM.
+            top_host_api::AddressSpace(3),
+            0x1000,
+            vec![1],
+        ))
+    };
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), None);
+    rig.record();
+    rig.run(3);
+    rig.driver.command(write()).unwrap();
+    rig.driver.debug_status();
+    rig.run(3);
+    assert!(rig.driver.movie.status().unwrap().tainted);
+    let movie = rig.stop();
+    assert!(matches!(
+        movie.log.records(),
+        [Record::Taint { turn: 3, .. }]
+    ));
+    let system = "test".into();
+    assert_eq!(
+        refusal(rig.movie(MovieCommand::RecordFromHere { system })),
+        MovieRefusal::Modified
+    );
+    assert_eq!(replay(&movie, false), MovieEvent::Ended(Outcome::Unchecked));
+
+    let mut player = self::rig(&clock, reader(), None);
+    player.play(&movie).unwrap();
+    assert_eq!(
+        refusal(player.driver.command(write())),
+        MovieRefusal::Active
+    );
+}
+
+/// The test pattern, which ignores its input and is fast.
+struct Pattern(TestPatternSession);
+
+impl RuntimeSession for Pattern {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        &mut self.0
+    }
+    fn cut(&self) -> Time {
+        let fields = self.0.memory().view(0).unwrap().try_into().unwrap();
+        Time::md(u64::from_be_bytes(fields) * FIELD)
+    }
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        NonZeroU64::new(60 * FIELD).unwrap()
+    }
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        Ok(self.0.state_hash())
+    }
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(ReplayLaw {
+            core: "pattern".into(),
+            profile: "exact".into(),
+            epoch: EPOCH,
+            schema: SCHEMA,
+            field_cut: 0,
+        })
+    }
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        Some(vec![Console::default()])
+    }
+}
+
+fn pattern(clock: &VirtualClock) -> Rig<'_> {
+    rig(clock, Pattern(TestPatternSession::new()), None)
+}
+
+#[test]
+fn a_playback_stops_at_the_first_anchor_that_differs() {
+    let clock = VirtualClock::default();
+    let mut rig = pattern(&clock);
+    rig.record();
+    rig.run(1205);
+    let mut movie = rig.stop();
+    let turns: Vec<_> = movie.anchors.iter().map(|anchor| anchor.at.turns).collect();
+    assert_eq!(turns, [0, 600, 1200, 1205]);
+
+    let mut player = pattern(&clock);
+    player.play(&movie).unwrap();
+    assert_eq!(player.paused_by(), REPRODUCED);
+
+    movie.anchors[1].seats[0].as_mut().unwrap().state ^= 1;
+    let mut player = pattern(&clock);
+    player.play(&movie).unwrap();
+    let MovieEvent::Diverged(divergence) = player.paused_by() else {
+        panic!("no divergence")
+    };
+    assert_eq!(divergence.at.turns, 600);
+    assert_eq!(divergence.last_match, Some(movie.anchors[0].at));
+    assert_eq!(player.driver.field, 600);
+    // The user goes on without comparing.
+    let diverged = Outcome::Diverged { turn: 600 };
+    assert_eq!(player.paused_by(), MovieEvent::Ended(diverged));
+}
+
+#[test]
+fn another_law_plays_only_unchecked() {
+    let clock = VirtualClock::default();
+    let mut rig = pattern(&clock);
+    rig.record();
+    rig.run(3);
+    let mut movie = rig.stop();
+    let Manifest::Bound { identity, seats } = &mut movie.manifest else {
+        panic!("a recording is bound")
+    };
+    seats[0].law.epoch += 1;
+    identity.seats[0].seat = seat_identity(&seats[0]);
+
+    let mut player = pattern(&clock);
+    assert_eq!(
+        refusal(player.play(&movie)),
+        MovieRefusal::Mismatch(Mismatch::Epoch(EPOCH + 1))
+    );
+    let movie = Box::new(movie);
+    let unchecked = true;
+    player
+        .movie(MovieCommand::Play { movie, unchecked })
+        .unwrap();
+    assert_eq!(player.paused_by(), MovieEvent::Ended(Outcome::Unchecked));
+}
+
+#[test]
+fn an_unbound_movie_plays_after_it_was_bound() {
+    let clock = VirtualClock::default();
+    let mut rig = pattern(&clock);
+    rig.record();
+    rig.run(3);
+    let recorded = rig.stop();
+    let mut unbound = BenchMovie::new(Manifest::Unbound, recorded.start.clone());
+    unbound.end = recorded.end;
+
+    let mut player = pattern(&clock);
+    assert_eq!(refusal(player.play(&unbound)), MovieRefusal::Binding);
+    let command = MovieCommand::Bind {
+        movie: Box::new(unbound),
+        system: "test".into(),
+    };
+    let Reply::Movie(bound) = player.movie(command).unwrap() else {
+        panic!("no movie")
+    };
+    assert_eq!(bound.manifest, recorded.manifest);
+    player.play(&bound).unwrap();
+    assert_eq!(player.paused_by(), MovieEvent::Ended(Outcome::Unchecked));
+}

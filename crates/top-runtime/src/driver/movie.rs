@@ -1,0 +1,414 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Recording and playing a movie in the driver of a single game (ADR-0042
+//! §2.10). A turn is a complete field.
+use top_workbench::{
+    ANCHOR_INTERVAL, BenchFile, BenchIdentity, BenchMovie, Cue, InputRouter, LAW_REVISION,
+    Manifest, Mark, MovieStart, PlacedSeat, Player, Position, Record, Recorder, Route, SeatClock,
+    SeatImage, SeatManifest, SeatState,
+};
+
+use super::*;
+use crate::movie::{
+    self, Deck, Door, MovieCommand, MovieEvent, MovieRefusal, Playback, SEAT, check_digests,
+};
+
+/// A cue of the player that the driver carries out before the turn.
+enum Step {
+    Check,
+    Admit(HostEvent),
+    End,
+}
+
+/// Player `n` drives port `n`, as in a game without a bench.
+fn routes() -> InputRouter {
+    let route = |port| Route::Seat { seat: SEAT, port };
+    InputRouter::new(vec![route(0), route(1)])
+}
+
+impl Driver<'_> {
+    /// Whether a command may reach the machine now. The anchor of this
+    /// boundary is written before the command can add a record.
+    pub(super) fn enter(&mut self, command: &Command) -> Result<(), MovieRefusal> {
+        let door = movie::door(command);
+        if door == Door::Open {
+            return Ok(());
+        }
+        // The set of cheats is looked at when a movie starts.
+        if door != Door::Write && !matches!(command, Command::SetCheats(_)) {
+            self.movie.fresh = false;
+        }
+        if self.movie.ended() {
+            self.go_live();
+        }
+        match (&self.movie.deck, door) {
+            (Deck::Idle, _) => Ok(()),
+            (Deck::Recording(_), Door::Event) if self.movie.turn_open => {
+                Err(MovieRefusal::InsideField)
+            }
+            (Deck::Recording(_), Door::Event | Door::Write) => {
+                if !self.movie.turn_open {
+                    self.anchor_if_due();
+                }
+                Ok(())
+            }
+            (Deck::Recording(_) | Deck::Playing(_), _) => Err(MovieRefusal::Active),
+        }
+    }
+
+    pub(super) fn movie_command(&mut self, command: MovieCommand) -> Result<Reply, CommandError> {
+        match command {
+            MovieCommand::RecordFromPowerOn { system } => self.record(&system, false)?,
+            MovieCommand::RecordFromHere { system } => self.record(&system, true)?,
+            MovieCommand::Stop => return Ok(self.stop_movie()?),
+            MovieCommand::Play { movie, unchecked } => self.play(*movie, unchecked)?,
+            MovieCommand::TakeOver => self.take_over()?,
+            MovieCommand::Bind { movie, system } => {
+                return Ok(Reply::Movie(Box::new(self.bind(*movie, &system)?)));
+            }
+        }
+        Ok(Reply::Done)
+    }
+
+    /// What recording, playing and binding all need of the machine.
+    fn movie_ready(&mut self) -> Result<(), MovieRefusal> {
+        if self.movie.ended() {
+            self.go_live();
+        }
+        let cheats = match &self.cheats {
+            None => false,
+            Some(Cheats::Patches(patches)) => !patches.is_empty(),
+            Some(Cheats::Gba(_)) => true,
+        };
+        let refusals = [
+            (!self.movie.idle(), MovieRefusal::Active),
+            (self.movie.turn_open, MovieRefusal::InsideField),
+            (self.meganet.is_some(), MovieRefusal::OutsideLine),
+            (cheats, MovieRefusal::Cheats),
+            // The flag stays, so a later write could not be seen.
+            (self.status.debug_modified, MovieRefusal::Modified),
+        ];
+        match refusals.into_iter().find(|(refused, _)| *refused) {
+            Some((_, refusal)) => Err(refusal),
+            None => Ok(()),
+        }
+    }
+
+    fn live_row(&mut self, system: &str) -> Result<SeatManifest, MovieRefusal> {
+        movie::seat_manifest(&mut *self.session, system, &self.io.content)
+            .ok_or(MovieRefusal::CannotRecord)
+    }
+
+    /// The machine as a bench of one seat.
+    fn placed(&self, row: &SeatManifest) -> Result<PlacedSeat, MovieRefusal> {
+        let rate = self.session.ticks_per_second_ratio();
+        let clock =
+            SeatClock::new(rate, self.movie.origin, 0).map_err(|_| MovieRefusal::CannotRecord)?;
+        Ok(PlacedSeat {
+            seat: movie::seat_identity(row),
+            rate: clock.rate(),
+            domain: clock.domain() as u8,
+            phase: clock.phase(),
+        })
+    }
+
+    fn live_manifest(&mut self, system: &str) -> Result<Manifest, MovieRefusal> {
+        let row = self.live_row(system)?;
+        let identity = BenchIdentity {
+            law: LAW_REVISION,
+            seats: vec![self.placed(&row)?],
+            cables: Vec::new(),
+        };
+        Ok(Manifest::Bound {
+            identity,
+            seats: vec![row],
+        })
+    }
+
+    /// The outputs are left out: a presentation option does not bind a replay
+    /// and may change the picture.
+    fn marks(&mut self) -> Result<Vec<Option<Mark>>, StateError> {
+        Ok(vec![Some(Mark {
+            edge: self.session.cut().edge,
+            state: self.session.state_hash()?,
+            output: None,
+        })])
+    }
+
+    fn record(&mut self, system: &str, here: bool) -> Result<(), MovieRefusal> {
+        self.movie_ready()?;
+        if !here && !self.movie.fresh {
+            return Err(MovieRefusal::NotAtPowerOn);
+        }
+        self.set_rewinding(false);
+        let manifest = self.live_manifest(system)?;
+        let marks = self.marks().map_err(MovieRefusal::Hash)?;
+        let start = if here {
+            MovieStart::Cut(self.cut_file(&manifest)?)
+        } else {
+            MovieStart::PowerOn { router: routes() }
+        };
+        let mut recorder =
+            Recorder::new(manifest, start, ANCHOR_INTERVAL).map_err(MovieRefusal::Defect)?;
+        recorder.anchor(marks, None).map_err(MovieRefusal::Defect)?;
+        self.movie.begin(Deck::Recording(Box::new(recorder)));
+        Ok(())
+    }
+
+    fn cut_file(&mut self, manifest: &Manifest) -> Result<BenchFile, MovieRefusal> {
+        let identity = manifest.identity().ok_or(MovieRefusal::CannotRecord)?;
+        let image = crate::session::checkpoint(&mut *self.session).map_err(MovieRefusal::Hash)?;
+        let edge = self.session.cut().edge;
+        Ok(BenchFile {
+            identity: identity.clone(),
+            turns: self.field,
+            router: routes(),
+            seats: vec![Some(SeatState {
+                edge,
+                ticks: edge.saturating_sub(self.movie.origin.edge),
+                held: None,
+                image: SeatImage(image),
+            })],
+            cables: Vec::new(),
+        })
+    }
+
+    fn stop_movie(&mut self) -> Result<Reply, MovieRefusal> {
+        match std::mem::take(&mut self.movie.deck) {
+            Deck::Idle => Err(MovieRefusal::Idle),
+            Deck::Recording(recorder) => {
+                // Inside a field there is no state of a position to hash.
+                let marks = if self.movie.turn_open {
+                    None
+                } else {
+                    self.marks().ok()
+                };
+                let movie = recorder.finish(marks).map_err(MovieRefusal::Defect)?;
+                Ok(Reply::Movie(Box::new(movie)))
+            }
+            Deck::Playing(_) => {
+                self.go_live();
+                Ok(Reply::Done)
+            }
+        }
+    }
+
+    fn play(&mut self, movie: BenchMovie, unchecked: bool) -> Result<(), CommandError> {
+        self.movie_ready()?;
+        if self.integrity_active() {
+            return Err(MovieRefusal::Claim.into());
+        }
+        if !self.saves.is_empty() || self.pce_save_dir.is_some() {
+            return Err(MovieRefusal::Saves.into());
+        }
+        if self.live_gdb.is_some() {
+            return Err(MovieRefusal::Debugger.into());
+        }
+        let unchecked = self.compare_movie(&movie, unchecked)?;
+        let start = match &movie.start {
+            MovieStart::PowerOn { .. } if self.movie.fresh => None,
+            MovieStart::PowerOn { .. } => return Err(MovieRefusal::NotAtPowerOn.into()),
+            MovieStart::Cut(file) => match &file.seats[..] {
+                [Some(seat)] => Some(seat.image.0.clone()),
+                _ => return Err(MovieRefusal::Bench.into()),
+            },
+            MovieStart::Reference { .. } => return Err(MovieRefusal::StartElsewhere.into()),
+        };
+        let mut player = Player::new(movie).map_err(MovieRefusal::Defect)?;
+        if unchecked {
+            player.stop_comparing();
+        }
+        self.set_rewinding(false);
+        if let Some(image) = start {
+            self.movie.fresh = false;
+            self.settle_save();
+            crate::session::restore(&mut *self.session, &image).map_err(CommandError::Load)?;
+            self.after_load();
+        }
+        self.movie.begin(Deck::Playing(Box::new(Playback {
+            player,
+            unchecked,
+            ended: false,
+            diverged: None,
+        })));
+        Ok(())
+    }
+
+    /// Whether the machine is the movie's (V1). True if it is, but for the law,
+    /// and the user accepts that.
+    fn compare_movie(&mut self, movie: &BenchMovie, unchecked: bool) -> Result<bool, MovieRefusal> {
+        let (identity, row) = match &movie.manifest {
+            Manifest::Unbound => return Err(MovieRefusal::Binding),
+            Manifest::Bound { identity, seats } if seats.len() == 1 => (identity, &seats[0]),
+            Manifest::Bound { .. } | Manifest::Unknown(_) => return Err(MovieRefusal::Bench),
+        };
+        let single = |record: &Record| match record {
+            Record::Input { seat, .. } | Record::Taint { seat, .. } => *seat == SEAT,
+            Record::Bench { .. } => false,
+        };
+        let [placed] = &identity.seats[..] else {
+            return Err(MovieRefusal::Bench);
+        };
+        if !identity.cables.is_empty() || !movie.log.records().iter().all(single) {
+            return Err(MovieRefusal::Bench);
+        }
+        check_digests(&movie.manifest).map_err(MovieRefusal::Manifest)?;
+        let mut live = self.live_row(&row.system)?;
+        let own = self.placed(&live)?;
+        let clock = |seat: &PlacedSeat| (seat.rate, seat.domain, seat.phase);
+        if identity.law != LAW_REVISION || clock(placed) != clock(&own) {
+            return Err(MovieRefusal::Clock);
+        }
+        let other_law = match movie::compare(row, &live) {
+            Ok(()) => return Ok(false),
+            Err(mismatch) => mismatch,
+        };
+        if !unchecked || !other_law.is_law() {
+            return Err(MovieRefusal::Mismatch(other_law));
+        }
+        // Nothing but the law may differ.
+        live.law = row.law.clone();
+        movie::compare(row, &live).map_err(MovieRefusal::Mismatch)?;
+        Ok(true)
+    }
+
+    fn take_over(&mut self) -> Result<(), MovieRefusal> {
+        let Deck::Playing(playback) = &self.movie.deck else {
+            return Err(MovieRefusal::Idle);
+        };
+        if self.movie.turn_open {
+            return Err(MovieRefusal::InsideField);
+        }
+        if playback.unchecked {
+            return Err(MovieRefusal::Unchecked);
+        }
+        let Deck::Playing(playback) = std::mem::take(&mut self.movie.deck) else {
+            return Err(MovieRefusal::Idle);
+        };
+        self.go_live();
+        let Playback {
+            player, diverged, ..
+        } = *playback;
+        let at = player.position();
+        let mut movie = player.into_movie();
+        if let Some(last) = diverged {
+            // The machine did not confirm what the movie says after this.
+            let confirmed = |at: Position| Some(at) <= last;
+            movie.anchors.retain(|anchor| confirmed(anchor.at));
+            movie.keyframes.retain(|keyframe| confirmed(keyframe.at));
+        }
+        let recorder =
+            Recorder::resume(movie, at, ANCHOR_INTERVAL).map_err(MovieRefusal::Defect)?;
+        self.movie.begin(Deck::Recording(Box::new(recorder)));
+        Ok(())
+    }
+
+    fn bind(&mut self, mut movie: BenchMovie, system: &str) -> Result<BenchMovie, MovieRefusal> {
+        self.movie_ready()?;
+        if !matches!(movie.manifest, Manifest::Unbound) {
+            return Err(MovieRefusal::Binding);
+        }
+        if !self.movie.fresh {
+            return Err(MovieRefusal::NotAtPowerOn);
+        }
+        movie.manifest = self.live_manifest(system)?;
+        if let Some(counters) = &mut movie.counters {
+            counters.lag = vec![None];
+        }
+        movie.check().map_err(MovieRefusal::Defect)?;
+        Ok(movie)
+    }
+
+    /// Leave the playback. The controls of the player send their state again.
+    fn go_live(&mut self) {
+        self.movie.begin(Deck::Idle);
+        if let Some(input) = &mut self.io.input {
+            input.loaded();
+        }
+    }
+
+    fn anchor_if_due(&mut self) {
+        let Deck::Recording(recorder) = &self.movie.deck else {
+            return;
+        };
+        if !recorder.anchor_due() {
+            return;
+        }
+        let marks = self.marks();
+        if let (Ok(marks), Some(recorder)) = (marks, self.movie.recorder())
+            && let Err(error) = recorder.anchor(marks, None)
+        {
+            crate::diagnostic_log(&format!("movie anchor: {error:?}"));
+        }
+    }
+
+    /// Before a field runs: write the anchor that is due, or feed the machine
+    /// the records of this turn. False if the playback paused here instead.
+    pub(super) fn begin_turn(&mut self) -> bool {
+        if self.movie.idle() || self.movie.turn_open {
+            return true;
+        }
+        if self.movie.ended() {
+            self.go_live();
+            return true;
+        }
+        self.anchor_if_due();
+        while let Deck::Playing(playback) = &mut self.movie.deck {
+            let turn = playback.player.position().turns;
+            let step = match playback.player.next_cue() {
+                Cue::Check => Step::Check,
+                Cue::Feed(Record::Input { event, .. }) => Step::Admit(event.clone()),
+                // Refused before the start, or nothing to admit.
+                Cue::Feed(Record::Bench { .. } | Record::Taint { .. }) => continue,
+                Cue::Turn => return true,
+                Cue::End => Step::End,
+            };
+            let event = match step {
+                Step::Check => self.check_movie(),
+                Step::Admit(event) => self.admit(event).err().map(|error| {
+                    self.go_live();
+                    MovieEvent::Refused { turn, error }
+                }),
+                Step::End => self.end_movie(),
+            };
+            if let Some(event) = event {
+                self.pause_playback(true);
+                self.publish_status();
+                self.emit(Event::Movie(event));
+                return false;
+            }
+        }
+        true
+    }
+
+    fn check_movie(&mut self) -> Option<MovieEvent> {
+        let live = self.marks();
+        let Deck::Playing(playback) = &mut self.movie.deck else {
+            return None;
+        };
+        let Ok(live) = live else {
+            playback.player.stop_comparing();
+            playback.unchecked = true;
+            return None;
+        };
+        let divergence = playback.player.check(&live).err()?;
+        playback.diverged = Some(divergence.last_match);
+        Some(MovieEvent::Diverged(divergence))
+    }
+
+    fn end_movie(&mut self) -> Option<MovieEvent> {
+        let Deck::Playing(playback) = &mut self.movie.deck else {
+            return None;
+        };
+        playback.ended = true;
+        playback.player.outcome().map(MovieEvent::Ended)
+    }
+
+    /// After a run: whether the field is complete, which ends the turn.
+    pub(super) fn end_turn(&mut self, complete: bool) {
+        self.movie.fresh = false;
+        self.movie.turn_open = !complete;
+        if complete && let Some(recorder) = self.movie.recorder() {
+            recorder.end_turn();
+        }
+    }
+}

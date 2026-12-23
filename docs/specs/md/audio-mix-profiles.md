@@ -53,7 +53,7 @@ hardware and recording notes linked above stays open under
 holds unit and connector variation.
 
 All presets apply relative levels only. Board-specific analogue filters are
-[specified](output-filter.md) but not implemented. Selectable chip ladder transfer and
+[specified](output-filter.md) and implemented, but no option selects one yet. Selectable chip ladder transfer and
 absolute DAC-to-jack calibration are future fields. Custom begins with the selected
 preset's gains. Source enables and gain choices are presentation settings.
 

@@ -10,9 +10,6 @@
 /// Name of the hardware behind an unsupported mapper number.
 pub(super) const fn unsupported_board(mapper: u16) -> Option<&'static str> {
     Some(match mapper {
-        36 | 132 | 173 => "TXC 05-00002-010",
-        77 => "Irem Napoleon Senki board",
-        83 => "Cony / Yoko ASIC",
         90 => "J.Y. Company ASIC",
         96 => "Bandai Oeka Kids tablet board",
         99 => "Nintendo Vs. System",
@@ -20,9 +17,7 @@ pub(super) const fn unsupported_board(mapper: u16) -> Option<&'static str> {
         157 => "Bandai Datach Joint ROM System",
         168 => "RacerMate Challenge II",
         188 => "Bandai Karaoke Studio",
-        224 => "Jncota KT-008",
         253 => "Waixing VRC4 clone",
-        268 => "AA6023 (COOLBOY / MINDKIDS)",
         518 => "Subor UNL-DANCE2000",
         547 => "Konami QTa adapter",
         555 => "Nintendo Campus Challenge 1991",
