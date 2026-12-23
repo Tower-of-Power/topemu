@@ -19,7 +19,6 @@ pub(super) const fn unsupported_board(mapper: u16) -> Option<&'static str> {
         116 => "Gouder SOMARI-P",
         157 => "Bandai Datach Joint ROM System",
         168 => "RacerMate Challenge II",
-        176 => "8025 enhanced MMC3",
         188 => "Bandai Karaoke Studio",
         224 => "Jncota KT-008",
         253 => "Waixing VRC4 clone",

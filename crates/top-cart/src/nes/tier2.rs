@@ -1327,6 +1327,7 @@ use crate::eeprom::{Part, Wiring};
 
 mod bandai;
 mod discrete;
+mod enhanced_mmc3;
 mod event;
 pub(super) mod geometry;
 mod irq;
@@ -1606,6 +1607,8 @@ impl Tier2State {
                 self.valid_mmc3_clone()
             } else if matches!(self.mapper, 121 | 195 | 199) {
                 self.valid_mmc3_board()
+            } else if self.mapper == 176 {
+                self.valid_8025()
             } else {
                 self.mmc3 == Self::cold().mmc3
             }
@@ -1669,6 +1672,12 @@ impl Tier2Board {
                 state.mmc3 = Mmc3State::cold(config.mirroring);
                 regs = Tier2State::cold().regs;
                 regs.mode = mmc3_clones::cold_mode(config.mapper);
+            }
+            176 => {
+                state.mmc3 = Mmc3State::cold(config.mirroring);
+                state.regs = Tier2State::cold().regs;
+                state.cold_8025();
+                regs = state.regs;
             }
             121 | 195 | 199 => {
                 state.mmc3 = Mmc3State::cold(config.mirroring);
@@ -1774,6 +1783,7 @@ impl Tier2Board {
             || self.config.mapper == 552
             || matches!(self.config.mapper, 74 | 192)
             || self.config.mapper == 195
+            || self.config.mapper == 176
             || matches!(
                 self.config.mapper,
                 16 | 68 | 80 | 118 | 153 | 159 | 207 | 210
@@ -1789,6 +1799,7 @@ impl Tier2Board {
             68 | 118 | 153 | 210 => 0x6000,
             74 | 192 => 0x6000,
             195 => 0x6000,
+            176 => 0x6000,
             105 => 0x6000,
             _ => return false,
         };
@@ -1862,7 +1873,7 @@ impl Tier2Board {
         let mmc3 = (matches!(
             mapper,
             37 | 47 | 118 | 119 | 45 | 74 | 114 | 115 | 189 | 192 | 215
-        ) || matches!(mapper, 121 | 195 | 199))
+        ) || matches!(mapper, 121 | 176 | 195 | 199))
         .then_some(self.state.mmc3);
         let irq = irq::has_counter(mapper).then_some(self.state.irq.debug());
         Tier2DebugSnapshot {
@@ -1898,6 +1909,11 @@ impl Tier2Board {
                 self.state.mmc3.a12_low_edges == 3,
             )),
             37 | 47 | 45 | 74 | 114 | 115 | 189 | 192 | 215 => Some((
+                (self.state.mmc3.signals & 1) != 0,
+                self.state.mmc3.a12_low_edges,
+                self.state.mmc3.a12_low_edges == 3,
+            )),
+            176 => Some((
                 (self.state.mmc3.signals & 1) != 0,
                 self.state.mmc3.a12_low_edges,
                 self.state.mmc3.a12_low_edges == 3,
@@ -1958,6 +1974,7 @@ impl Tier2Board {
             }
             45 | 74 | 114 | 115 | 189 | 192 | 215 => self.mmc3_clone_prg_fixed(),
             121 | 195 | 199 => self.mmc3_board_prg_fixed(),
+            176 => self.prg_fixed_8025(),
             162 | 163 => [false, false, false, false],
             178 | 551 => {
                 let fixed = regs.mode >> 1 == 1;
@@ -2002,6 +2019,7 @@ impl Tier2Board {
             ) && state.mmc3.mirroring == Mirroring::FourScreen as u8)
             || (matches!(state.mapper, 121 | 195 | 199)
                 && state.mmc3.mirroring == Mirroring::FourScreen as u8)
+            || (state.mapper == 176 && state.mmc3.mirroring == Mirroring::FourScreen as u8)
             || (state.mapper == 121 && state.regs.outer != 0 && self.prg.len() <= 256 * KIB)
             || (matches!(state.mapper, 95 | 137..=139 | 141 | 150 | 243)
                 && state.regs.mirroring != self.config.mirroring as u8)
@@ -2031,6 +2049,9 @@ impl Tier2Board {
     fn ram_offset(&self, addr: u16, write: bool) -> Option<usize> {
         if self.config.mapper == 199 {
             return self.fs309_ram_offset(addr);
+        }
+        if self.config.mapper == 176 && self.prg_ram.is_some() {
+            return self.ram_offset_8025(addr, write);
         }
         if self.prg_ram.is_none() || !(0x6000..0x8000).contains(&addr) {
             return None;
@@ -2115,6 +2136,7 @@ impl Tier2Board {
             118 | 119 => usize::from(self.state.mmc3.chr_bank(slot)),
             45 | 74 | 114 | 115 | 189 | 192 | 215 => self.mmc3_clone_chr_bank(slot),
             121 | 195 | 199 => self.mmc3_board_chr_bank(slot),
+            176 => return self.chr_location_8025(slot),
             37 => {
                 usize::from(self.state.mmc3.chr_bank(slot) & 0x7f)
                     | (usize::from(regs.outer & 4) << 5)
@@ -2173,6 +2195,7 @@ impl Tier2Board {
             112 => KIB,
             45 | 74 | 114 | 115 | 189 | 192 | 215 => KIB,
             121 | 195 => KIB,
+            176 => KIB,
             76 => 2 * KIB,
             552 => KIB,
             162 | 163 => 4 * KIB,
@@ -2249,6 +2272,7 @@ impl NesBoardTrait for Tier2Board {
             37 | 47 => self.write_mmc3_multicart(addr, value),
             45 | 74 | 114 | 115 | 189 | 192 | 215 => self.write_mmc3_clone(addr, value),
             121 | 195 | 199 => self.write_mmc3_board(addr, value),
+            176 => self.write_8025(addr, value),
             76 => self.write_namco_tengen(addr, value),
             112 => self.write_mapper112(addr, value),
             95 => self.write_namco_tengen(addr, value),
@@ -2271,6 +2295,10 @@ impl NesBoardTrait for Tier2Board {
                 .mmc3
                 .observe_a12(super::mmc3::Mmc3Revision::Standard, addr14),
             37 | 47 => self
+                .state
+                .mmc3
+                .observe_a12(super::mmc3::Mmc3Revision::Standard, addr14),
+            176 => self
                 .state
                 .mmc3
                 .observe_a12(super::mmc3::Mmc3Revision::Standard, addr14),
@@ -2298,6 +2326,7 @@ impl NesBoardTrait for Tier2Board {
             37 | 47 => self.state.mmc3.tick_a12_low(),
             45 | 74 | 114 | 115 | 189 | 192 | 215 => self.state.mmc3.tick_a12_low(),
             121 | 195 | 199 => self.state.mmc3.tick_a12_low(),
+            176 => self.state.mmc3.tick_a12_low(),
             _ => {}
         }
     }
@@ -2438,6 +2467,7 @@ impl NesBoardTrait for Tier2Board {
             37 | 47 => self.state.mmc3.mirroring,
             45 | 74 | 114 | 115 | 189 | 192 | 215 => self.state.mmc3.mirroring,
             121 | 195 | 199 => self.state.mmc3.mirroring,
+            176 => return self.mirroring_8025(),
             95 => return self.namcot3425_mirroring(),
             137..=139 | 141 | 150 | 243 => return self.sachen_mirroring(),
             _ => self.state.regs.mirroring,

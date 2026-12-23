@@ -3953,3 +3953,148 @@ fn waixing_mmc3_boards_legacy_memory() {
         assert!(board.battery());
     }
 }
+
+board_case!(
+    mapper_176_outer_bank_modes,
+    (176, 0, 64, 64, 0, 7),
+    |cart| {
+        mmc3_banks(cart, [2, 4, 6, 7, 8, 9, 5, 6]);
+        assert_prg_pages(cart, [5, 6, 62, 63]);
+        // Address bit 4 must be set, and the MMC3 ignores addresses with A1 set.
+        write(cart, 0x5021, 0x25);
+        write(cart, 0x9fff, 0x0b);
+        assert_prg_pages(cart, [5, 6, 62, 63]);
+        write(cart, 0x5011, 0x25);
+        for (mode, pages) in (0..).zip([
+            [69, 70, 126, 127],
+            [69, 70, 94, 95],
+            [69, 70, 78, 79],
+            [74, 75, 74, 75],
+            [72, 73, 74, 75],
+            [70, 71, 78, 79],
+        ]) {
+            write(cart, 0x5ff0, mode);
+            assert_prg_pages(cart, pages);
+        }
+        write(cart, 0x5012, 0x3d);
+        for (mode, page) in [(0, 258), (0x10, 386), (0x40, 488), (0x60, 512)] {
+            write(cart, 0x5010, mode);
+            assert_eq!(chr_page(cart, 0), Some(page));
+        }
+        assert_eq!(chr_page(cart, 0x0400), Some(513));
+    }
+);
+
+board_case!(
+    mapper_176_extended_mode_and_cnrom_latch,
+    (176, 1, 128, 64, 0, 0),
+    |cart| {
+        mmc3_banks(cart, [2, 4, 6, 7, 8, 9, 0x85, 0x86]);
+        assert_prg_pages(cart, [0x85, 0x86, 0xfe, 0xff]);
+        write(cart, 0x5013, 2);
+        for (index, value) in [
+            (8, 0x11),
+            (9, 0x12),
+            (10, 0x21),
+            (11, 0x22),
+            (12, 0x77),
+            (0, 3),
+            (1, 5),
+        ] {
+            write(cart, 0x8000, index);
+            write(cart, 0x8001, value);
+        }
+        assert_prg_pages(cart, [0x85, 0x86, 0x11, 0x12]);
+        for (addr, page) in [
+            (0, 3),
+            (0x400, 0x21),
+            (0x800, 5),
+            (0xc00, 0x22),
+            (0x1000, 6),
+        ] {
+            assert_eq!(chr_page(cart, addr), Some(page));
+        }
+        write(cart, 0x8000, 0xc6);
+        assert_prg_pages(cart, [0x11, 0x86, 0x85, 0x12]);
+        assert_eq!(chr_page(cart, 0), Some(6));
+        assert_eq!(chr_page(cart, 0x1400), Some(0x21));
+        write(cart, 0x5013, 0x44);
+        assert_prg_pages(cart, [0xfe, 0x86, 0x85, 0xff]);
+        assert_eq!(chr_page(cart, 0x1000), Some(2));
+        assert_eq!(chr_page(cart, 0x1400), Some(3));
+        write(cart, 0x5012, 0x0d);
+        write(cart, 0x8002, 0x42);
+        for (mode, page) in [(0x40, 0x0e * 8), (0x50, 0x0c * 8), (0x60, 0x0d * 8)] {
+            write(cart, 0x5010, mode);
+            assert_eq!(chr_page(cart, 0), Some(page));
+        }
+    }
+);
+
+board_case!(
+    mapper_176_waixing_ram_register,
+    (176, 2, 128, 32, 0x90, 7),
+    |cart| {
+        // $46 and $47 select each other's register.
+        write(cart, 0x8000, 0x46);
+        write(cart, 0x8001, 9);
+        assert_prg_pages(cart, [62, 9, 0, 63]);
+        write(cart, 0xa000, 2);
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
+        write(cart, 0xa001, 0xa1);
+        assert_eq!(cart.mirroring(), Mirroring::OneScreenLow);
+        write(cart, 0xa000, 3);
+        assert_eq!(cart.mirroring(), Mirroring::OneScreenHigh);
+        // The outer registers are RAM now: the second half of bank 2.
+        write(cart, 0x6000, 0x11);
+        write(cart, 0x5011, 0x55);
+        assert_eq!(cart.peek_cpu(0x5011, 0), CpuReadResult::Driven(0x55));
+        assert_prg_pages(cart, [62, 9, 0, 63]);
+        write(cart, 0xa001, 0xe2);
+        assert_eq!(cart.peek_cpu(0x7011, 0), CpuReadResult::Driven(0x55));
+        assert_eq!(cart.peek_cpu(0x5011, 0), CpuReadResult::OpenBus);
+        write(cart, 0x5011, 0x20);
+        assert_prg_pages(cart, [126, 73, 64, 127]);
+        write(cart, 0xa001, 0xa1);
+        assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::Driven(0x11));
+        write(cart, 0xa001, 0x21);
+        assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::OpenBus);
+        // The first 8 KiB of CHR space become RAM.
+        mmc3_banks(cart, [0, 8, 1, 9, 2, 10, 0, 0]);
+        let mut ciram = CIRAM;
+        write(cart, 0xa001, 0xa4);
+        cart.write_ppu(0x1000, 0xd1, &mut ciram, 0);
+        assert_eq!(cart.peek_ppu(0x0400, &ciram), 0xd1);
+        assert_eq!(cart.peek_ppu(0x0800, &ciram), 8);
+        write(cart, 0xa001, 0x84);
+        assert_eq!(cart.peek_ppu(0x0400, &ciram), 1);
+    }
+);
+
+board_case!(
+    mapper_176_submapper_3_decodes_three_address_bits,
+    (176, 3, 128, 64, 0, 0),
+    |cart| {
+        mmc3_banks(cart, [2, 4, 6, 7, 8, 9, 5, 6]);
+        assert_prg_pages(cart, [5, 6, 0xfe, 0xff]);
+        write(cart, 0x5010, 1);
+        write(cart, 0x5011, 0x40);
+        write(cart, 0x5015, 0xff);
+        write(cart, 0x5016, 0xff);
+        assert_prg_pages(cart, [133, 134, 158, 159]);
+        assert_eq!(chr_page(cart, 0), Some(2));
+    }
+);
+
+board_case!(
+    mapper_176_submapper_5_upper_prg_register,
+    (176, 5, 128, 64, 0, 0),
+    |cart| {
+        mmc3_banks(cart, [2, 4, 6, 7, 8, 9, 5, 6]);
+        write(cart, 0x5011, 0x65);
+        write(cart, 0x4fff, 2);
+        assert_prg_pages(cart, [133, 134, 190, 191]);
+        write(cart, 0x5010, 3);
+        assert_prg_pages(cart, [138, 139, 138, 139]);
+    }
+);
