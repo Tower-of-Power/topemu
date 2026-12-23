@@ -228,9 +228,12 @@ pub fn resolve(
     Ok(resolved)
 }
 
+/// Whether a mapper signature hints at the family. A blank image is not
+/// evidence: its equal pages pass the mirror and extra-RAM probes.
 pub(crate) fn suggests_family(bytes: &[u8], len: u64) -> bool {
     arm_elf_header(bytes)
         || (bytes.len() as u64 == len
+            && bytes.windows(2).any(|pair| pair[0] != pair[1])
             && detection::probe(bytes).is_some_and(|(_, source)| source == MapperSource::Signature))
 }
 
@@ -511,6 +514,30 @@ mod mapper_tests {
                     .resolve(FamilyChoice::Auto),
                 Err(FamilyError::AmbiguousAtari),
             );
+        }
+    }
+
+    #[test]
+    fn a2600_blank_images_do_not_suggest_the_family() {
+        for (len, scheme) in [
+            (4096, Scheme::Rom2K),
+            (8192, Scheme::F8Sc),
+            (16_384, Scheme::F6Sc),
+            (32_768, Scheme::F4Sc),
+        ] {
+            for fill in [0x00, 0xff] {
+                let mut image = alloc::vec![fill; len];
+                let signature = Some((scheme, MapperSource::Signature));
+                assert_eq!(detection::probe(&image), signature, "{len} {fill:#x}");
+                assert!(!suggests_family(&image, len as u64), "{len} {fill:#x}");
+
+                // The same layout with program bytes keeps its signature.
+                for half in image.chunks_exact_mut(2048) {
+                    half[0x100] = 0x4c;
+                }
+                assert_eq!(detection::probe(&image), signature, "{len} {fill:#x}");
+                assert!(suggests_family(&image, len as u64), "{len} {fill:#x}");
+            }
         }
     }
 

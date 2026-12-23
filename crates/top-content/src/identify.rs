@@ -562,18 +562,19 @@ mod tests {
             assert_eq!(result.family.label(), "Atari Lynx");
         }
 
+        // An iNES header names its own family over the Lynx extension.
         bytes[..4].copy_from_slice(b"NES\x1a");
-        assert_eq!(
-            identify_family(
-                Some(Path::new("renamed.lyx")),
-                &bytes,
-                bytes.len() as u64,
-                None
-            )
-            .unwrap()
-            .resolve(FamilyChoice::Auto),
-            Err(FamilyError::Foreign(Foreign::OtherSystem("NES")))
-        );
+        let renamed = identify_family(
+            Some(Path::new("renamed.lyx")),
+            &bytes,
+            bytes.len() as u64,
+            None,
+        )
+        .unwrap()
+        .resolve(FamilyChoice::Auto)
+        .unwrap();
+        assert_eq!(renamed.family, Family::Nes);
+        assert_eq!(renamed.provenance, FamilyProvenance::Header);
     }
 
     #[test]
