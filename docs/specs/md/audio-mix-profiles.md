@@ -35,7 +35,8 @@ recording gave 1.256. Model 3 VA1/VA2 recordings and the VA3 mono AV tap
 combine both panned patches and cannot supply a directly comparable
 single-patch stereo measurement.
 
-All presets apply relative levels only. Selectable chip ladder transfer, board-specific analogue filters and
+All presets apply relative levels only. Board-specific analogue filters are
+[specified](output-filter.md) but not implemented. Selectable chip ladder transfer and
 absolute DAC-to-jack calibration are future fields. Custom begins with the selected
 preset's gains. Source enables and gain choices are presentation settings.
 

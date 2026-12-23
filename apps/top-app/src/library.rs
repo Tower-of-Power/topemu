@@ -17,6 +17,12 @@
 //!   extension that names no system, a mapper byte pattern or an Atari 7800
 //!   footer (its collision rate is unknown, U-1835) is a guess, and a chip
 //!   dump from an arcade archive passes those checks as easily as a game does.
+//! - Console firmware is not a game and is not listed. Small images are known
+//!   by hash. A Mega CD BIOS is known by its size, exactly 128 KiB, and a CD
+//!   system name in its header, because unlisted and patched revisions have no
+//!   known hash. A cartridge of exactly that size whose header names the Mega
+//!   CD is therefore left out as well. That risk is accepted; it was not
+//!   checked against a catalogue of games.
 //!
 //! Each game inside an archive is its own row, so an archive with one game and
 //! stray files lists the game alone, and one with no game lists nothing.

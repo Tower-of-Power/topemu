@@ -8,7 +8,7 @@
 //!
 //! # Used in
 //!
-//! Host disc import for CUE + BINARY/WAVE/FLAC/MP3 and cooked ISO.
+//! Host disc import for CUE + BINARY/WAVE/FLAC/MP3/OGG and cooked ISO.
 //! Streaming raw members is in `stream.rs`; CHD admission is in `chd.rs`.
 //!
 //! # Overview
@@ -18,7 +18,7 @@
 //! trusting the extension: the matrix below is exhaustive and a recognized
 //! but incompatible payload is `DeclarationMismatch`. PCM WAVE length is
 //! known from the data chunk, so admission runs before those bytes are
-//! read; FLAC and MP3 lengths are not, so each decoded packet is admitted
+//! read; FLAC, MP3 and OGG lengths are not, so each decoded packet is admitted
 //! before normalization and a failure drops the unpublished buffer. Source
 //! mutation during import invalidates the whole staging result; errors
 //! carry no media bytes.
@@ -36,6 +36,7 @@
 //! | WAVE | RIFF/WAVE PCM or IEEE float, or native `fLaC` (common FLAC-under-WAVE convention, supported explicitly). AUDIO only. |
 //! | FLAC | Native FLAC; AUDIO only. This token is our CUE extension. |
 //! | MP3 | MPEG Layer III elementary audio, with recognized metadata; AUDIO only. Confirm frame structure, not an isolated sync-looking word. MP1/MP2 are unsupported. |
+//! | OGG | One Ogg Vorbis stream, strict pages (`decode/vorbis.rs`); AUDIO only. This token is our CUE extension. |
 //! ```
 //!
 //! WAVE v1 accepts unsigned 8-bit PCM, signed 16/24/32-bit PCM, IEEE binary32/64,
@@ -630,6 +631,15 @@ fn prepare(
                 &file.tracks,
                 FileKind::Flac,
                 Expect::Flac,
+            )?,
+            FileKind::Ogg => plan_pending(
+                &file.path,
+                file.line,
+                &resolved,
+                opened,
+                &file.tracks,
+                FileKind::Ogg,
+                Expect::Vorbis,
             )?,
         });
     }
