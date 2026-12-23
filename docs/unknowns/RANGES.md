@@ -42,6 +42,7 @@ one plan take numbers from the sub-range of their own component.
 | U-3400..U-3419 | Multi-machine bench (ADR-0040) | — | any | |
 | U-3440..U-3449 | Mega Drive family region and Mega CD BIOS choice | #2123 | mcd | |
 | U-3455..U-3479 | NES / Famicom boards added after M-NES | #2131 | nes | |
+| U-3700..U-3704 | Written power-on state, Atari Jaguar | #1919 | jag | |
 | U-3760..U-3779 | M-JAG, CD BIOS call trace and development cartridges | #523 | jaguar, jag | CD BIOS calls (#770) U-3760..U-3764; Skunkboard (#797) U-3765..U-3771; GameDrive (#797) U-3772..U-3779 |
 
 ## Notes

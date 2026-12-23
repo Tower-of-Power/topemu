@@ -32,4 +32,4 @@ Round-trip a patterned cartridge on an original Super Magic Drive. Do not store 
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-cart/src/image.rs` (`Format::Smd`).

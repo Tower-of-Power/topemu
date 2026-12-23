@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Pocket firmware inventory. SYS §11 lists the raw payloads and aliases.
 //! ADR-0019 fixes model selection and the explicit-only diagnostic revision.
-use super::{open_image, read_image};
+use super::images;
 use sha1::{Digest, Sha1};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 pub use top_core::ngp::{BIOS_LEN, Model as Role};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -148,12 +148,23 @@ pub fn resolve(
 /// # Errors
 /// Reports filesystem failures. Unrecognized or wrong-size images are skipped.
 pub fn inspect(path: &Path) -> std::io::Result<Option<Entry>> {
-    let file = open_image(path)?;
-    if file.metadata()?.len() != BIOS_LEN as u64 {
+    let file = images::open(path)?;
+    if file.size() != BIOS_LEN as u64 {
         return Ok(None);
     }
-    let bytes = read_image(file, BIOS_LEN as u64)?;
+    let bytes = images::read_exact(file, BIOS_LEN as u64)?;
     Ok(identify(bytes.len(), &format!("{:x}", Sha1::digest(&bytes))).ok())
+}
+
+/// The catalogued images of the BIOS folder and its ZIP archives, loose files
+/// first ([`images::visit`]).
+#[must_use]
+pub fn scan(folder: &Path) -> Vec<(Entry, PathBuf)> {
+    images::scan(
+        folder,
+        |len| len == BIOS_LEN as u64,
+        |bytes| identify(bytes.len(), &format!("{:x}", Sha1::digest(bytes))).ok(),
+    )
 }
 
 #[cfg(test)]
