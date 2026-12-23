@@ -60,6 +60,8 @@ shell-menu-living-room = リビング
 
 # Context: Tools menu item that looks up fan-made ROM hacks of the running game. Never the emulator's Accuracy workarounds. Room: ~24 characters.
 shell-menu-rom-hacks = ROM ハック…
+# Context: Tools menu item, shown while a patched game runs. Asks where to write a copy of the patched ROM. Room: ~28 characters.
+shell-menu-export-patched-rom = パッチ適用済み ROM をエクスポート…
 
 ## Status line chips (UX-A2).
 
@@ -89,6 +91,12 @@ shell-notice-lock-off = 時間の固定を解除しました。それぞれの�
 shell-notice-both-saved = 両方の画面: スロット { $slot } にセーブしました
 # Context: Short-lived notice; $slot is the slot's number. Room: one line.
 shell-notice-both-loaded = 両方の画面: スロット { $slot } をロードしました
+# Context: Short-lived notice after Export patched ROM wrote the file; $file is its name. Room: one line.
+shell-notice-patched-rom-exported = { $file } をエクスポートしました
+# Context: Notice when the file chosen for Export patched ROM is the unpatched game itself, which is never overwritten. Room: one or two lines.
+shell-notice-patched-rom-original = 別のファイルを選んでください。これは元のゲームです。
+# Context: Notice when Export patched ROM ended without a result. Room: one or two lines.
+shell-notice-patched-rom-stopped = パッチ適用済み ROM は保存されませんでした。エクスポートが中断されました。
 # Context: Notice after something failed while time was locked; $error is the technical reason in English. Room: one or two lines.
 shell-notice-both-failed = 両方の画面: 実行できませんでした。{ $error }
 # Context: Title of a dialog: locking or unlocking time was not possible. Room: one line.

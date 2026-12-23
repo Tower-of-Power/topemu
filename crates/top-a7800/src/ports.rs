@@ -360,7 +360,7 @@ fn unpack(value: u64) -> ([u16; 2], [bool; 2]) {
 }
 
 /// The SNES wire order is the low twelve libretro button bits.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 struct SnesShift {
     #[id(1)]
     latched: u16,
@@ -369,6 +369,14 @@ struct SnesShift {
 }
 
 impl SnesShift {
+    /// A pad with no buttons held. The jack pins power on as pulled-up inputs
+    /// (`io.rs` item 1), and a high LATCH loads the buttons and presents the
+    /// first bit (item 27).
+    const COLD: Self = Self {
+        latched: 0,
+        position: 0,
+    };
+
     fn clock(&mut self, before: u8, after: u8, buttons: u16) {
         const CLOCK: u8 = 1;
         const LATCH: u8 = 2;
@@ -425,8 +433,8 @@ impl Ports {
             switches: 0x3f | (u8::from(left_a) << 6) | (u8::from(right_a) << 7),
             devices,
             jacks: devices.map(|device| Jack::cold(device.jack())),
-            guns: [Gun::default(); 2],
-            snes: [SnesShift::default(); 2],
+            guns: [Gun::COLD; 2],
+            snes: [SnesShift::COLD; 2],
         }
     }
 
@@ -525,8 +533,8 @@ impl Ports {
         self.devices[port] = device;
         self.pads[port] = 0;
         self.jacks[port].attach(device.jack());
-        self.guns[port] = Gun::default();
-        self.snes[port] = SnesShift::default();
+        self.guns[port] = Gun::COLD;
+        self.snes[port] = SnesShift::COLD;
     }
 
     /// Check an ordered queue against these jacks. An attach changes what the
@@ -603,11 +611,11 @@ impl Ports {
                     && self.jacks[port].device == device.jack()
                     && self.jacks[port].valid(rows, dumped, bound, mates[port])
                     && self.guns[port].valid()
-                    && (device == Device::LightGun || self.guns[port] == Gun::default())
+                    && (device == Device::LightGun || self.guns[port] == Gun::COLD)
                     && if device == Device::Snes2Atari {
                         self.snes[port].valid(rows, self.pads[port])
                     } else {
-                        self.snes[port] == SnesShift::default()
+                        self.snes[port] == SnesShift::COLD
                     }
             })
     }

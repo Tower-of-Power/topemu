@@ -14,7 +14,7 @@ use top_host_api::{
 
 use crate::{
     Capture, FrameDigests, IntegrityClaim, MdSettings, NativeSession, SessionSystem, Surface,
-    md::{ASPECT, NoMemory, PCM_RATE, RASTER_ROWS, event_error, md_buttons, md_port},
+    md::{NoMemory, PCM_RATE, RASTER_ROWS, event_error, md_buttons, md_port},
     project,
     settings::{APERTURE_KEY, DAC_PROFILE_KEY},
     system::stopped,
@@ -106,9 +106,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         let (last, first) = system.video_field_rows(top_host_api::Parity::Progressive);
         surface.set_md_raster_order(last, first);
         let crop_active = settings.value(APERTURE_KEY) == Some("active");
-        if crop_active {
-            surface.set_active_area(Some(system.video_active_area()));
-        }
+        surface.show_area(system.video_active_area(), crop_active);
         Self {
             staging: Box::new(system.staging(())),
             system,
@@ -370,14 +368,15 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
 
     fn av_info(&self) -> AvInfo {
         let lines = if self.system.md_board().pal { 313 } else { 262 };
+        let aspect = self.surface.aspect();
         AvInfo {
             width: self.surface.width() * u32::try_from(self.staging.view.panes()).unwrap(),
             height: self.surface.height(),
             max_width: 3 * u32::from(crate::system::LINE_TICKS / 6),
             max_height: u32::from(RASTER_ROWS) * 2,
             aspect: Ratio {
-                numerator: ASPECT.numerator * self.staging.view.panes() as u64,
-                ..ASPECT
+                numerator: aspect.numerator * self.staging.view.panes() as u64,
+                ..aspect
             },
             fps: Ratio {
                 numerator: self.ticks_per_second().get() / 3,
@@ -640,7 +639,7 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
             let (last, first) = self.system.video_field_rows(info.parity);
             self.surface.set_md_raster_order(last, first);
             self.surface
-                .set_active_area(self.crop_active.then(|| self.system.video_active_area()));
+                .show_area(self.system.video_active_area(), self.crop_active);
             let field = Field {
                 info,
                 lines: projected,
