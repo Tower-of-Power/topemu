@@ -8,7 +8,7 @@ use super::{
 };
 use crate::IntegrityClaim;
 use alloc::vec;
-use top_core::ngp::{Inputs, Model, NgpMemory};
+use top_core::ngp::{Inputs, Model, NgpEditExt, NgpExt, NgpMemory};
 
 /// Guest addresses that straddle every edge of the map, with their markers.
 const MARKERS: [(u32, u8); 8] = [
