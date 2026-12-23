@@ -3,7 +3,7 @@
 //! hardware spec and its unit tests are in `crates/top-mcd/src/cdd.rs`.
 use top_bus::{CycleKind, CycleReq, Size};
 use top_disc::{CdMedia, CdSector, CdToc, CdTrack, Frame, FrameSource, MediaFault};
-use top_mcd::cdd::{Cdd, FIRST, PERIOD, STEP, checksum, msf};
+use top_mcd::cdd::{FIRST, PERIOD, STEP, checksum, msf};
 use top_mcd::gate::Unknown;
 use top_time::DriveClock;
 
@@ -20,14 +20,11 @@ fn unknown_report_replays_to_the_drive_edge() {
     let build = |id| {
         let mut s = transport(&fixture_toc(), id);
         let drive = &mut s.machine.sys.c.cdd;
-        drive.hock = true;
-        drive.next = Some(80);
-        drive.format = 7;
+        let mut report = [2, 0, 0, 7, 0, 0, 0, 0, 0, 0];
+        report[9] = checksum(&report);
+        drive.seed_command(&fixture_toc(), report, None).unwrap();
         drive.state = 0;
-        drive.sector = None;
-        drive.sending = true;
-        drive.tx = [0; 10];
-        drive.tx[9] = 15;
+        drive.seed_exchange(80, Some([0, 0, 0, 0, 0, 0, 0, 0, 0, 15]));
         s
     };
     let mut play = build(1);
@@ -95,7 +92,7 @@ fn drive_interrupt_needs_ien4_and_is_one_request() {
     for ien4 in [false, true] {
         let mut s = transport(&toc, 1);
         let board = &mut s.machine.sys;
-        (board.c.cdd.hock, board.c.cdd.next) = (true, Some(FIRST));
+        board.c.cdd.seed_exchange(FIRST, None);
         let mask = CycleReq {
             kind: CycleKind::Write,
             size: Size::Word,
@@ -139,14 +136,17 @@ fn drive_edges_before_a_cut_are_applied_and_checked_on_load() {
     use top_state::file::FileMachine;
     let toc = fixture_toc();
     let mut s = transport(&toc, 1);
-    (s.machine.sys.c.cdd.hock, s.machine.sys.c.cdd.next) = (true, Some(80));
+    s.machine.sys.c.cdd.seed_exchange(80, None);
     let cut = Time::md(s.machine.sys.config.drive.md_ceiling(80));
     assert_eq!(
         s.run_until(&mut Play, cut, &mut s.slot()),
         RunOutcome::Reached(cut)
     );
     let drive = &s.machine.sys.c.cdd;
-    assert_eq!((drive.nibble, drive.next), (1, Some(80 + STEP)));
+    assert_eq!(
+        (drive.reply_nibble(), drive.deadline()),
+        (1, Some(80 + STEP))
+    );
     let mut tools = s.cd_file_tools().unwrap();
     let mut bytes = alloc::vec![0; tools.size_bound()];
     let n = s.save_cd_file(&mut bytes, &mut tools).unwrap();
@@ -155,16 +155,13 @@ fn drive_edges_before_a_cut_are_applied_and_checked_on_load() {
     let config = &s.machine.sys.config;
     let mut image = MdCd::scalar_seed(&s.machine.sys);
     assert!(super::CdMachine::validate_image(&image, config, cut).is_ok());
-    image.board.cdd.next = Some(80);
+    image.board.cdd.seed_exchange(80, None);
     assert!(super::CdMachine::validate_image(&image, config, cut).is_err());
-    // HOCK and a scheduled exchange go together; the seek continuation
-    // is play, pause or scan.
-    let seed = MdCd::scalar_seed(&s.machine.sys);
-    for forge in [|d: &mut Cdd| d.next = None, |d: &mut Cdd| d.after_seek = 2] {
-        let mut image = seed;
-        forge(&mut image.board.cdd);
-        assert!(<super::CdMachine as top_state::Stateful>::validate(&image, config).is_err());
-    }
+    // An image the device itself rejects is rejected by the machine. The
+    // rules are pinned in `top_mcd::cdd`.
+    let mut image = MdCd::scalar_seed(&s.machine.sys);
+    image.board.cdd.deemphasis = 4;
+    assert!(<super::CdMachine as top_state::Stateful>::validate(&image, config).is_err());
 }
 
 /// A Sub stopped at mask 0 wakes on every RS7 and counts it. Play cut on

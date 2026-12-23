@@ -381,27 +381,27 @@ pub fn msf(out: &mut [u8], frames: u32) {
 #[derive(Clone, Copy)]
 #[allow(clippy::struct_excessive_bools)] // Independent mailbox and DAC pins.
 pub struct Cdd {
-    pub tx: [u8; 10],
-    pub rx: [u8; 10],
-    pub packet: [u8; 10],
-    pub hock: bool,
-    pub sending: bool,
-    pub receiving: bool,
+    tx: [u8; 10],
+    rx: [u8; 10],
+    packet: [u8; 10],
+    hock: bool,
+    sending: bool,
+    receiving: bool,
     pub ssf: bool,
     pub deemphasis: u8,
     pub gain_target: u16,
     pub audio: bool,
-    pub nibble: u8,
+    nibble: u8,
     pub state: u8,
-    pub format: u8,
-    pub track_query: u8,
+    format: u8,
+    track_query: u8,
     pub pos: u32,
-    pub target: u32,
-    pub seek_left: u8,
-    pub after_seek: u8,
-    pub next: Option<u64>,
-    pub sector: Option<u64>,
-    pub commanded: bool,
+    target: u32,
+    seek_left: u8,
+    after_seek: u8,
+    next: Option<u64>,
+    sector: Option<u64>,
+    commanded: bool,
 }
 pod_struct!(Cdd {1=>tx:[u8;10],2=>rx:[u8;10],3=>packet:[u8;10],4=>hock:bool,5=>sending:bool,
     6=>receiving:bool,7=>ssf:bool,8=>nibble:u8=>0..10,9=>state:u8=>0..16,10=>format:u8=>0..16,
@@ -415,15 +415,6 @@ pub const STEP: u64 = 616;
 /// Drive edges between two exchanges, one per disc frame.
 pub const PERIOD: u64 = DriveClock::SECTOR_EDGES;
 impl Cdd {
-    /// Test seed: the next drive edge at `edge` acquires `pos` and plays.
-    #[doc(hidden)]
-    pub fn acquiring(&mut self, pos: u32, edge: u64) {
-        self.target = pos;
-        self.state = 2;
-        self.seek_left = 1;
-        self.after_seek = 1;
-        self.sector = Some(edge);
-    }
     pub fn valid_without_disc(&self) -> bool {
         !matches!(self.state, 1..=4 | 8 | 9 | 12)
             && !self.audio
@@ -554,7 +545,7 @@ impl Cdd {
         // earlier nibbles may already have reached the Sub CPU.
     }
 
-    pub fn command(&mut self, toc: &CdToc) -> Result<(), Unknown> {
+    fn command(&mut self, toc: &CdToc) -> Result<(), Unknown> {
         let c = self.tx;
         if c[9] != checksum(&c) {
             if self.state != 5 {
@@ -626,7 +617,7 @@ impl Cdd {
         Ok(())
     }
 
-    pub fn report(&mut self, toc: &CdToc) -> Result<(), Unknown> {
+    fn report(&mut self, toc: &CdToc) -> Result<(), Unknown> {
         let index = toc.track(self.pos);
         let track = index.checked_sub(1).and_then(|i| toc.tracks().get(i));
         self.audio = self.state == 1 && track.is_some_and(|t| !t.data);
@@ -976,6 +967,49 @@ impl Cdd {
             commanded: false,
             sector: None,
         }
+    }
+}
+
+/// State seeding for the assembly tests in `top-core`, which cut a machine at
+/// drive edges a guest program would take long to reach. Not device
+/// operations: no production code may call these.
+#[doc(hidden)]
+impl Cdd {
+    /// The next drive edge at `edge` acquires `pos` and plays.
+    pub fn acquiring(&mut self, pos: u32, edge: u64) {
+        self.target = pos;
+        self.state = 2;
+        self.seek_left = 1;
+        self.after_seek = 1;
+        self.sector = Some(edge);
+    }
+    /// Enables the mailbox with its next RS0 at `edge`, optionally with a
+    /// complete packet waiting to be taken there.
+    pub fn seed_exchange(&mut self, edge: u64, packet: Option<[u8; 10]>) {
+        (self.hock, self.next) = (true, Some(edge));
+        if let Some(packet) = packet {
+            (self.tx, self.sending) = (packet, true);
+        }
+    }
+    /// Takes `packet` at once, then schedules the next sector edge.
+    pub fn seed_command(
+        &mut self,
+        toc: &CdToc,
+        packet: [u8; 10],
+        sector: Option<u64>,
+    ) -> Result<(), Unknown> {
+        self.tx = packet;
+        self.command(toc)?;
+        self.sector = sector;
+        Ok(())
+    }
+    /// Sector edges left before a seek completes.
+    pub fn seek_left(&self) -> u8 {
+        self.seek_left
+    }
+    /// Index of the next status nibble.
+    pub fn reply_nibble(&self) -> u8 {
+        self.nibble
     }
 }
 
@@ -1503,5 +1537,177 @@ mod tests {
         drive.register(0x4a, &write(0), 0, false).unwrap();
         assert!(drive.sending);
         assert_eq!(drive.register(0x42, &write(0), 0, false), Err(Unknown::Cdd));
+    }
+
+    fn write(data: u16) -> CycleReq {
+        CycleReq {
+            kind: CycleKind::Write,
+            size: Size::Word,
+            data: u32::from(data),
+            ..CycleReq::default()
+        }
+    }
+    fn packet(op: u8, pos: u32) -> [u8; 10] {
+        let mut tx = [0; 10];
+        tx[0] = op;
+        msf(&mut tx[2..8], pos);
+        tx[9] = checksum(&tx);
+        tx
+    }
+    /// One audio track with three program frames.
+    fn audio_toc() -> CdToc {
+        let track = CdTrack {
+            start: 0,
+            index_one: 150,
+            data: false,
+        };
+        CdToc::new(alloc::vec![track].into_boxed_slice(), 153).unwrap()
+    }
+
+    /// HOCK and a scheduled exchange go together; the seek continuation is
+    /// play, pause or scan.
+    #[test]
+    fn validation_rejects_an_unscheduled_mailbox_and_an_unknown_seek_continuation() {
+        let mut drive = Cdd::power(&fixture_toc());
+        drive.seed_exchange(80, None);
+        assert!(drive.valid());
+        for forge in [|d: &mut Cdd| d.next = None, |d: &mut Cdd| d.after_seek = 2] {
+            let mut image = drive;
+            forge(&mut image);
+            assert!(!image.valid());
+        }
+    }
+
+    /// No-move is consensus G/A; paused/mute follows G (§6).
+    #[test]
+    fn track_jump_pauses_without_moving_and_strict_keeps_its_stop() {
+        let toc = audio_toc();
+        for state in [0, 1, 2, 3, 4] {
+            let mut d = Cdd::power(&toc);
+            (d.state, d.pos, d.audio, d.seek_left) = (state, 151, true, 7);
+            d.tx = packet(10, 0);
+            d.register(0x4a, &write(u16::from(d.tx[9])), 0, false)
+                .unwrap();
+            (d.hock, d.next) = (true, Some(80));
+            d.sector = None;
+            d.tick(&toc).unwrap();
+            assert_eq!((d.state, d.pos, d.audio, d.seek_left), (4, 151, false, 0));
+            assert_eq!((d.packet[0], d.packet[9]), (4, checksum(&d.packet)));
+            let mut strict = Cdd::power(&toc);
+            strict.tx = packet(10, 0);
+            assert_eq!(strict.register(0x4a, &write(0), 0, true), Err(Unknown::Cdd));
+        }
+    }
+
+    /// prior discussion: adopted admission policy, not a measured mechanism boundary.
+    #[test]
+    fn track_jump_keeps_an_open_tray_and_preserves_no_disc_reply_payload() {
+        let disc = audio_toc();
+        let empty = CdToc::default();
+        for (toc, state, expected) in [
+            (&disc, 5, 5),
+            (&empty, 5, 5),
+            (&empty, 11, 11),
+            (&empty, 0, 11),
+        ] {
+            let mut d = Cdd::power(toc);
+            (d.state, d.pos, d.seek_left) = (state, 151, 0);
+            d.packet = [11, 3, 1, 2, 3, 4, 5, 6, 7, 0];
+            let payload = d.packet[1..9].to_vec();
+            d.tx = packet(0xa, 0);
+            d.register(0x4a, &write(u16::from(d.tx[9])), 0, false)
+                .unwrap();
+            (d.hock, d.next, d.sector) = (true, Some(80), None);
+            d.tick(toc).unwrap();
+            assert_eq!(
+                (d.state, d.pos, d.packet[0], d.audio),
+                (expected, 151, expected, false)
+            );
+            assert_eq!(d.packet[9], checksum(&d.packet));
+            if expected == 11 {
+                assert_eq!(d.packet[1..9], payload);
+            }
+            let read = CycleReq::default();
+            assert_ne!(d.register(0x36, &read, 0, false).unwrap() & 0x100, 0);
+        }
+    }
+
+    /// The latency curve is single-source G (`crates/top-mcd/src/cdd.rs` §4.1), shared by MSU-MD.
+    #[test]
+    fn seek_latency_vectors_count_report_periods_in_both_directions() {
+        let toc = CdToc::new(
+            alloc::vec![CdTrack {
+                start: 0,
+                index_one: 150,
+                data: true
+            }]
+            .into_boxed_slice(),
+            449_999,
+        )
+        .unwrap();
+        for (from, to, reports) in [
+            (150, 150, 12),
+            (150, 151, 12),
+            (150, 2400, 13),
+            (150, 270_150, 132),
+            (270_150, 150, 132),
+            (150, 449_998, 211),
+        ] {
+            for (op, after) in [(3, 1), (4, 4)] {
+                let mut d = Cdd::power(&toc);
+                d.pos = from;
+                d.tx = packet(op, to);
+                d.command(&toc).unwrap();
+                assert_eq!(d.seek_left, reports);
+                for i in 1..=reports {
+                    d.sector = Some(u64::from(i) * PERIOD);
+                    d.tick(&toc).unwrap();
+                    assert_eq!(d.state, if i == reports { after } else { 2 });
+                    assert_eq!(d.pos, if i == reports { to } else { from });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pregap_relative_countdown_uses_timeline_for_stored_and_virtual_gaps() {
+        // Storage provenance is irrelevant to the normalized timeline: two
+        // INDEX 00 intervals, one per storage case from `crates/top-content/src/disc/stream.rs` S7.
+        let toc = CdToc::new(
+            alloc::vec![
+                CdTrack {
+                    start: 0,
+                    index_one: 150,
+                    data: true
+                },
+                CdTrack {
+                    start: 200,
+                    index_one: 350,
+                    data: false
+                },
+                CdTrack {
+                    start: 400,
+                    index_one: 550,
+                    data: false
+                },
+            ]
+            .into_boxed_slice(),
+            600,
+        )
+        .unwrap();
+        for start in [200, 400] {
+            let mut d = Cdd::power(&toc);
+            (d.state, d.format) = (4, 1);
+            for (position, expected) in [
+                (start, [0, 0, 0, 2, 0, 0]),
+                (start + 149, [0, 0, 0, 0, 0, 1]),
+                (start + 150, [0; 6]),
+                (start + 151, [0, 0, 0, 0, 0, 1]),
+            ] {
+                d.pos = position;
+                d.report(&toc).unwrap();
+                assert_eq!(d.packet[2..8], expected);
+            }
+        }
     }
 }
