@@ -20,8 +20,9 @@
 //! timer, the exception entry rule, the translation buffer with its lookup, the
 //! instruction decode table, the integer instructions (module `alu`),
 //! jumps, branches and traps (module `branch`) and load and store addressing
-//! with the unaligned merges (module `memory`). The dispatcher that calls
-//! them, the bus access itself, the segment map, the caches and the
+//! with the unaligned merges (module `memory`), and the operating modes
+//! with the 32-bit segments (module `segment`). The dispatcher that calls
+//! them, the bus access itself, the 64-bit segments, the caches and the
 //! floating-point unit are later tickets of the family plan
 //! (`docs/research/n64/plan.md`, group CPU).
 //!
@@ -125,6 +126,7 @@ pub mod cp0;
 mod decode;
 mod exception;
 pub mod memory;
+pub mod segment;
 mod state;
 mod tlb;
 
