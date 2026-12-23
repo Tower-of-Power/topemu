@@ -952,6 +952,7 @@ pub(crate) fn stage(
         svp_cartridge_boot: false,
         family: top_content::Family::NeoGeoCd,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::Ngcd(Box::new(Media {
             resolved,
             drive,

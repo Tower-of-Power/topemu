@@ -587,6 +587,7 @@ pub(crate) fn stage(
         // The cartridge-family enum predates native 3DO. Desktop dispatch uses Launch::Tdo.
         family: top_content::Family::NeoGeoCd,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::Tdo(Box::new(Media {
             launch: TdoLaunch {
                 config: machine,

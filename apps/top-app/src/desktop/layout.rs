@@ -108,6 +108,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             } else {
                 false
             };
+        self.options
+            .set_automatic_region(self.game.as_ref().and_then(|game| {
+                (self.settings_window.game() == Some(&game.key))
+                    .then_some(game.automatic_region)
+                    .flatten()
+            }));
         let controls = self.controls_page();
         let hotkeys = self.hotkey_rows();
         let locations =
@@ -603,6 +609,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             } else {
                 active_meta.supports_enhanced_psg
             };
+            let per_game = super::settings_ui::per_game_options(
+                &config.game_options,
+                self.game.as_ref().filter(|_| self.settings_window.is_open()),
+            );
             let system_note = (active_system == System::X32Cd
                 && self
                     .settings_window
@@ -666,7 +676,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     shared_controls_note: active_meta.shared_controls,
                     system_note,
                     global: &global,
-                    per_game: &config.game_options,
+                    per_game: &per_game,
                     running_game: self.game.as_ref().map(|game| game.key.as_str()),
                     integrity_mode: status.is_some_and(|status| status.integrity),
                     library: Some(&folders),

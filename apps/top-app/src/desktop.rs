@@ -684,6 +684,10 @@ struct Running {
     palette_notice_seen: bool,
     id: GameId,
     key: String,
+    /// Where a disc game keeps [`settings_ui::MACHINE_KEYS`].
+    machine_key: Option<String>,
+    /// The region Automatic gives a Mega Drive family game.
+    automatic_region: Option<top_session::CdRegion>,
     title: String,
     files: crate::folders::GameFiles,
     pcb_path: Option<PathBuf>,

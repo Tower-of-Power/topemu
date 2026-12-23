@@ -101,7 +101,9 @@
 //! and an end before the start or a span of 64 KiB or more clamps the span
 //! to 64 KiB (\[7\]); (4) the declared ROM end never truncates the image — the
 //! file length wins (\[4\], \[10\]); (5) territory comes from the console, as
-//! stated above, never from `$1F0`; (6) a stored checksum mismatch is
+//! stated above, never from `$1F0` (a host may read the field before
+//! power-on to choose which console to build,
+//! `crates/top-content/src/region.rs`); (6) a stored checksum mismatch is
 //! preserved, as stated above, and keys nothing by itself; (7) an
 //! extended-SSF system string on a title the reference loader knows expects
 //! the standard mapper falls back to the standard mapper with SRAM — the
@@ -458,8 +460,8 @@ impl<'a> Header<'a> {
     pub fn territory(self) -> &'a [u8] {
         &self.bytes[0x1f0..0x200]
     }
-    /// The territories the territory field declares, for display. The
-    /// board never reads this field, and a console's territory is its
+    /// The territories the territory field declares, for display and for
+    /// the host's automatic console choice. The board never reads this field, and a console's territory is its
     /// configured hardware (crates/top-cart/src/lib.rs, loader correction 5).
     #[must_use]
     pub fn territories(self) -> Option<Territories> {

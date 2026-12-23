@@ -360,6 +360,8 @@ pub struct DiscEvidence {
     pub identification: DiscIdentification,
     pub diagnostics: Vec<IsoDiagnostic>,
     pub sega_target_hint: Option<SegaDiscTargetHint>,
+    /// The console a Sega disc was made for (`crates/top-content/src/region.rs`).
+    pub sega_region: Option<top_core::CdRegion>,
     pub opera: OperaProbe,
     /// Boot evidence for the PC Engine CD candidate, including on ambiguous discs.
     pub pce_cd: PceCdEvidence,
@@ -488,6 +490,7 @@ pub(super) fn no_data(identification: DiscIdentification) -> DiscEvidence {
         identification,
         diagnostics: Vec::new(),
         sega_target_hint: None,
+        sega_region: None,
         opera: OperaProbe::default(),
         pce_cd: PceCdEvidence::default(),
         pcfx: None,
@@ -579,6 +582,7 @@ fn probe_track_one(
     let sega = sector.starts_with(SEGA);
     evidence.sega_target_hint =
         (sega && &sector[0x100..0x110] == b"SEGA 32X        ").then_some(SegaDiscTargetHint::X32Cd);
+    evidence.sega_region = sega.then(|| crate::region::disc_region(&sector)).flatten();
     let ngcd = match probe_iso(&mut data, &mut evidence.diagnostics) {
         Ok(ipl) => matches!(ipl, Ipl::Valid),
         Err(ProbeError::Malformed) => {
@@ -733,6 +737,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(evidence.sega_target_hint, expected);
+            assert_eq!(evidence.sega_region, None, "$190 is not the territory");
             assert_eq!(
                 evidence.identification,
                 if attribute == SEGA {

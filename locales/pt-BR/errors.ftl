@@ -143,8 +143,8 @@ error-machine-setup = Não foi possível montar o console com as configurações
 error-x32cd-firmware-missing = Escolha { $slot } em Configurações → BIOS.
 # Context: Launch-failure reason: the chosen 32X CD firmware file is unusable; $slot names it. Room: a paragraph.
 error-x32cd-firmware-invalid = O 32X CD não pôde usar o arquivo selecionado para { $slot }. Verifique o arquivo em Configurações → BIOS.
-# Context: Launch-failure reason: the Japanese console board cannot run 32X CD at PAL. Room: a paragraph.
-error-x32cd-unsupported-board = A placa japonesa exige NTSC para o 32X CD. Em Configurações → Máquina, escolha NTSC ou selecione a placa de exportação para manter PAL.
+# Context: Launch-failure reason: a Japanese console board at 50 Hz has no Mega CD. Names the options Region and Console board and its choice Match the region. Room: a paragraph.
+error-x32cd-unsupported-board = A placa japonesa a 50 Hz não tem Mega CD, então o 32X CD não pode iniciar. Em Configurações → Geral, escolha outra região ou ajuste Placa do console para Acompanhar a região.
 # Context: Launch-failure reason: the Mega CD BIOS is for another region. $actual is the BIOS's region and $expected the console's: japan, usa or europe. Room: a paragraph.
 error-x32cd-region-mismatch = A BIOS do Mega CD é para { $actual ->
         [japan] o Japão

@@ -28,7 +28,7 @@ fn cartridge_board(
     bytes: &[u8],
 ) {
     if matches!(family, Family::MegaDrive | Family::S32x) {
-        let settings = settings(config, key);
+        let settings = crate::cartridge_settings(config, key, family, bytes);
         page.choices = BOARD_CHOICES
             .iter()
             .map(|choice| (choice.key.to_owned(), choice.label.to_owned()))
@@ -833,7 +833,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     #[allow(clippy::too_many_lines)] // Keep each settings change with its persistence and runtime effects.
-    pub(super) fn apply(&mut self, change: SettingsChange) -> io::Result<()> {
+    pub(super) fn apply(&mut self, mut change: SettingsChange) -> io::Result<()> {
+        if MACHINE_KEYS.contains(&change.key.as_str())
+            && let Some(game) = &self.game
+            && change.game.as_ref() == Some(&game.key)
+            && let Some(machine) = &game.machine_key
+        {
+            change.game = Some(machine.clone());
+        }
         self.diagnostic(format_args!(
             "Setting changed for {}: {} = {:?} ({:?})",
             if change.game.is_some() {
@@ -857,7 +864,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Ok(());
         }
         let cd_region_changed =
-            change.game.is_none() && matches!(change.key.as_str(), "md_region" | "md_board");
+            change.game.is_none() && MACHINE_KEYS.contains(&change.key.as_str());
         if let Some(game) = &mut self.game
             && let Some(hosted) = &mut game.hosted
             && change.game.as_deref() == Some(game.key.as_str())
@@ -1235,10 +1242,39 @@ fn cartridge_launch_options(
     settings(config, key)
         .schema()
         .iter()
-        .filter(|option| option.key == "md_region")
+        .filter(|option| option.key == top_session::MD_REGION_KEY)
         .cloned()
         .chain(top_session::PbcLaunch::options())
         .collect()
+}
+
+/// The choices that decide which machine a Mega CD disc runs on. The game's
+/// key follows that machine, so they are kept under the disc's own key.
+pub(super) const MACHINE_KEYS: [&str; 2] = [top_session::MD_REGION_KEY, top_session::MD_BOARD_KEY];
+
+type GameOptions = std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>;
+
+/// Per-game options as the settings window reads them, by the game's key.
+pub(super) fn per_game_options<'a>(
+    options: &'a GameOptions,
+    game: Option<&Running>,
+) -> std::borrow::Cow<'a, GameOptions> {
+    let Some((key, machine)) = game.and_then(|game| Some((&game.key, game.machine_key.as_ref()?)))
+    else {
+        return std::borrow::Cow::Borrowed(options);
+    };
+    let mut shown = options.clone();
+    let row = shown.entry(key.clone()).or_default();
+    for name in MACHINE_KEYS {
+        match options.get(machine).and_then(|kept| kept.get(name)) {
+            Some(value) => row.insert(name.into(), value.clone()),
+            None => row.remove(name),
+        };
+    }
+    if row.is_empty() {
+        shown.remove(key);
+    }
+    std::borrow::Cow::Owned(shown)
 }
 
 pub(super) fn running_system(game: &Running) -> System {
