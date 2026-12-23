@@ -17,7 +17,8 @@ use crate::{
     CommandError, Event, RuntimeSession,
     driver::{self, Opened, RETAIN, SaveRam},
     events::EventSender,
-    session::{Inspected, save_file},
+    movie,
+    session::save_file,
     video::Picture,
 };
 
@@ -41,27 +42,6 @@ pub(super) struct FieldSeat {
     closed: bool,
 }
 
-fn manifest(session: &mut dyn RuntimeSession, system: &str) -> Option<SeatManifest> {
-    let law = session.replay_law()?;
-    let consoles = session.manifest_consoles()?;
-    Some(SeatManifest {
-        system: system.to_owned(),
-        law,
-        entries: Inspected::of(session).entries,
-        consoles,
-    })
-}
-
-/// The digests of ADR-0042 §2.4.
-fn row_identity(row: &SeatManifest) -> SeatIdentity {
-    SeatIdentity {
-        system: row.system.clone(),
-        media: Sha256::digest(row.media_bytes()).into(),
-        options: Sha256::digest(row.options_bytes()).into(),
-        law: short(&Sha256::digest(row.law_bytes()).into()),
-    }
-}
-
 /// The law digest of a session that gives no manifest.
 fn unrecorded_law(session: &mut dyn RuntimeSession) -> [u8; 16] {
     let epoch = session.diagnostic_epoch();
@@ -73,13 +53,7 @@ fn unrecorded_law(session: &mut dyn RuntimeSession) -> [u8; 16] {
         Some(epoch) => law.update(epoch.to_be_bytes()),
         None => law.update(&info.version),
     }
-    short(&law.finalize().into())
-}
-
-fn short(digest: &[u8; 32]) -> [u8; 16] {
-    let mut short = [0; 16];
-    short.copy_from_slice(&digest[..16]);
-    short
+    movie::short(&law.finalize().into())
 }
 
 impl FieldSeat {
@@ -97,9 +71,9 @@ impl FieldSeat {
             pce_save_dir,
             refused,
         } = opened;
-        let manifest = manifest(&mut *session, &system);
+        let manifest = movie::seat_manifest(&mut *session, &system);
         let identity = match &manifest {
-            Some(row) => row_identity(row),
+            Some(row) => movie::seat_identity(row),
             None => SeatIdentity {
                 system,
                 media,
