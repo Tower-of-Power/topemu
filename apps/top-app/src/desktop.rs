@@ -929,6 +929,9 @@ struct Desktop<I = SdlInput> {
     /// Each game key opened in this session, and its file, so a game's
     /// Cartridge page can read its header.
     known: HashMap<String, top_content::Source>,
+    /// The system the library lists a game under, by the key its settings
+    /// were opened with.
+    listed_systems: HashMap<String, top_ui::game_list::System>,
     /// Mega Drive family games seen in this session, by settings key.
     consoles: HashMap<String, crate::launch::GameConsole>,
     disc_prompt: Option<(
@@ -1185,6 +1188,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             folder_chooser,
             folders_chosen,
             known: HashMap::new(),
+            listed_systems: HashMap::new(),
             consoles: HashMap::new(),
             disc_prompt: None,
             lynx_geometry_prompt: None,

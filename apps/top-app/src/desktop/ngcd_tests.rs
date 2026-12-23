@@ -800,3 +800,50 @@ fn four_way_disc_collision_lists_every_candidate_and_retries_as_pce() {
         assert!(refusal.problem.firmware, "{}", refusal.problem.summary);
     }
 }
+
+/// #2130. The dialog edits the entry the launch reads.
+#[test]
+fn library_settings_are_stored_under_the_key_the_launch_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let roms = dir.path().join("roms");
+    fs::create_dir(&roms).unwrap();
+    let mut neo = vec![0; 4096 + 0x2_0000];
+    neo[..4].copy_from_slice(b"NEO\x01");
+    neo[4..8].copy_from_slice(&0x2_0000_u32.to_le_bytes());
+    let mut opera = [[0; 2048]; 16];
+    write_opera_test_label(&mut opera[0], 16, 1);
+    write_opera_empty_root(&mut opera[1]);
+    let mut pce = [[0; 2048]; 4];
+    pce[1][32..55].copy_from_slice(b"PC Engine CD-ROM SYSTEM");
+    let [pce_cue, _] = write_disc_formats(&roms, "pce", &[None, Some(pce.as_slice())]);
+    let ngcd = boot_volume::boot_volume();
+    let cases = [
+        (write(&roms, "set.neo", &neo), None),
+        (write(&roms, "md.md", &synthetic_cartridge()), None),
+        (write(&roms, "sms.sms", &eight_bit_cart(4, &[0x76])), None),
+        (write(&roms, "raw.a26", &[0xea; 4096]), None),
+        (write(&roms, "raw.a52", &[0xea; 0x4000]), None),
+        (write(&roms, "raw.pce", &[0xea; 0x2000]), None),
+        (
+            write(&roms, "ngcd.iso", ngcd.as_flattened()),
+            Some(ListedDisc::NeoGeoCd),
+        ),
+        (
+            write(&roms, "tdo.iso", opera.as_flattened()),
+            Some(ListedDisc::Tdo),
+        ),
+        (pce_cue, Some(ListedDisc::PceCd)),
+        (write(&roms, "demo.ex", b"HuEXE001"), Some(ListedDisc::PcFx)),
+    ];
+    let app = desktop(&dir.path().join("config"));
+    for (path, disc) in cases {
+        let source = top_content::Source::file(&path);
+        let launched = match app.stage(&source) {
+            Ok(staged) => Some(staged.key),
+            Err(refusal) => refusal.key,
+        };
+        let (console, _) =
+            crate::launch::settings_key(&app.config.settings, &app.folders, source, disc).unwrap();
+        assert_eq!(Some(console.key), launched, "{}", path.display());
+    }
+}
