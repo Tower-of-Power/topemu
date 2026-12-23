@@ -798,6 +798,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Ok(false);
         };
         let reply = game.core.runtime.hold()?;
+        #[cfg(test)]
+        if let Some(then) = self.after_hold_sent.take() {
+            then(&game.core.runtime);
+        }
         // The core may wait for room in the event queue before it reaches
         // the hold, so keep draining while waiting.
         let mut events = Vec::new();
