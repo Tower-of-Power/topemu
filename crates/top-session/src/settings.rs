@@ -2751,19 +2751,19 @@ mod tests {
         let entries: Vec<(&str, &str)> = REGISTRY
             .split("[[hacks]]")
             .skip(1)
-            .map(|entry| {
+            // The header comment names `[[hacks]]` twice. Those pieces hold
+            // only comment lines, so they have no field and are skipped.
+            .filter_map(|entry| {
                 let field = |key: &str| {
-                    entry
-                        .lines()
-                        .find_map(|line| {
-                            let (k, v) = line.split_once(" = ")?;
-                            (k == key).then(|| v.trim().trim_matches('"'))
-                        })
-                        .unwrap()
+                    entry.lines().find_map(|line| {
+                        let (k, v) = line.split_once(" = ")?;
+                        (k == key).then(|| v.trim().trim_matches('"'))
+                    })
                 };
-                (field("id"), field("title"))
+                Some((field("id")?, field("title")?))
             })
             .collect();
+        assert!(!entries.is_empty(), "the registry was read");
         let tables = HACKS
             .iter()
             .chain(&MARS_HACKS)

@@ -2,7 +2,7 @@
 
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;
-use top_cart::nes::tier2::Tier2State;
+use top_cart::nes::tier2::{Tier2NametableTarget, Tier2State};
 use top_state::{Pod, StateError, StateHash, file, xxh64};
 
 use super::{
@@ -1351,6 +1351,128 @@ board_case!(mapper_113_hes_latch, (113, 0, 16, 16, 0, 0), |cart| {
     assert_eq!(cart.peek_ppu(0, &CIRAM), 88);
     assert_eq!(cart.mirroring(), Mirroring::Vertical);
 });
+
+board_case!(
+    mapper_077_latches_and_split_nametables,
+    (77, 0, 8, 4, 0, 7),
+    |cart| {
+        // A write outside ROM space does not reach the latches.
+        write(cart, 0x7fff, 0xf3);
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        write(cart, 0x8000, 0x93);
+        assert_prg(cart, 0x8001, 12);
+        assert_prg(cart, 0xe001, 15);
+        assert_eq!(cart.peek_ppu(0x0000, &CIRAM), 18);
+        assert_eq!(cart.peek_ppu(0x07ff, &CIRAM), 19);
+        // PRG page 13 drives $0D at $A001: $FA AND $0D leaves $08, which wraps
+        // to bank 0 of 4.
+        write(cart, 0xa001, 0xfa);
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_ppu(0x0400, &CIRAM), 1);
+
+        let mut ciram = CIRAM;
+        // Each 2 KiB region of the PPU space has its own memory.
+        for (addr, value) in [
+            (0x0000, 0xee),
+            (0x0800, 0x11),
+            (0x1000, 0x22),
+            (0x1fff, 0x33),
+            (0x2000, 0x44),
+            (0x2400, 0x55),
+            (0x2800, 0x66),
+            (0x2fff, 0x77),
+            (0x3000, 0x88),
+            (0x3800, 0x99),
+        ] {
+            cart.write_ppu(addr, value, &mut ciram, 0);
+        }
+        for (addr, value) in [
+            (0x0000, 0),
+            (0x0800, 0x11),
+            (0x1000, 0x22),
+            (0x1fff, 0x33),
+            (0x2000, 0x44),
+            (0x2400, 0x55),
+            (0x2800, 0x66),
+            (0x2fff, 0x77),
+        ] {
+            assert_eq!(cart.peek_ppu(addr, &ciram), value, "{addr:04x}");
+        }
+        assert_eq!(ciram[0x000], 0x66);
+        assert_eq!(ciram[0x7ff], 0x77);
+        let ram = cart.chr_ram_block().unwrap();
+        assert_eq!(ram.get(0x0000), Some(0x44));
+        assert_eq!(ram.get(0x0400), Some(0x55));
+        assert_eq!(ram.get(0x0800), Some(0x11));
+        // Nothing answers above the nametables.
+        assert_eq!(cart.peek_ppu(0x3000, &ciram), 0x00);
+        assert_eq!(cart.peek_ppu(0x3845, &ciram), 0x45);
+        // A CHR bank change does not move the RAM.
+        write(cart, 0x8000, 0xf0);
+        assert_eq!(cart.peek_ppu(0x0000, &ciram), 30);
+        assert_eq!(cart.peek_ppu(0x0800, &ciram), 0x11);
+    }
+);
+
+#[test]
+fn mapper_077_debugger_maps_and_header_defaults() {
+    use top_cart::nes::{
+        container::HardwareFields,
+        loader::{GeometryError, Load, LoadError, load},
+    };
+
+    let mut rom = Image {
+        mapper: 77,
+        submapper: 0,
+        prg_16k: 8,
+        chr_8k: 4,
+        prg_memory: 0,
+        chr_ram: 7,
+    }
+    .bytes();
+    // The four-screen bit is accepted and changes nothing.
+    rom[6] |= 8;
+    let mut sys = boot(&rom);
+    tamper(&mut sys, |m| write(&mut m.cart, 0x8000, 0x20));
+    let machine = sys.machine();
+    let map = chr_bank_map(machine);
+    // 32 ROM pages come before the 8 RAM pages.
+    assert_eq!(map.mapped_1k_banks, [4, 5, 34, 35, 36, 37, 38, 39]);
+    assert_eq!(map.total_1k_banks, 40);
+    let NesBoard::Tier2(board) = &machine.cart else {
+        panic!("expected a tier-2 board");
+    };
+    assert_eq!(
+        board.debug_snapshot().nametable_targets,
+        [
+            Tier2NametableTarget::ChrBank1k(32),
+            Tier2NametableTarget::ChrBank1k(33),
+            Tier2NametableTarget::CiramPage(0),
+            Tier2NametableTarget::CiramPage(1),
+        ]
+    );
+
+    // An iNES 1.0 header cannot state RAM next to the CHR-ROM.
+    let mut legacy = rom.clone();
+    legacy[7] &= !8;
+    legacy[8..16].fill(0);
+    let Load::Cartridge(cart) = load(&legacy, &HardwareFields::default()).unwrap() else {
+        panic!("expected iNES cartridge");
+    };
+    assert_eq!(cart.board.chr_ram_bytes.value, 8192);
+    assert!(cart.board.bus_conflicts.value);
+    assert!(cart.to_tier2().is_ok());
+
+    rom[11] = 0;
+    assert!(matches!(
+        load(&rom, &HardwareFields::default()),
+        Err(LoadError::Geometry(GeometryError::ChrMemory {
+            ram: 0,
+            nvram: 0
+        }))
+    ));
+}
 
 board_case!(
     mapper_080_taito_protected_ram,
