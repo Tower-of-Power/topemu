@@ -141,6 +141,9 @@ impl Machine {
         self.bus.held_read = None;
         self.bus.reset_held = true;
         self.inputs.reset_pending = false;
+        // The raster restarts, and the light guns with it.
+        self.controllers.begin_field();
+        self.schedule_guns(at);
         self.output.retime = self.output.retime.wrapping_add(1);
     }
 }
@@ -243,6 +246,21 @@ impl Board for Machine {
     #[inline]
     fn next_input(&self) -> u64 {
         self.inputs.next().min(self.controllers.next())
+    }
+
+    fn next_pin_edge(&self) -> u64 {
+        self.gun_edge
+    }
+
+    fn service_pins(&mut self, at: u64, _: &mut Output<'_, impl FrameSink + ?Sized>) {
+        self.service_guns(at);
+    }
+
+    #[inline]
+    fn before_pokey(&mut self, at: u64, _: &mut Output<'_, impl FrameSink + ?Sized>) {
+        if self.gun_edge == at {
+            self.service_guns(at);
+        }
     }
 
     fn apply_input(&mut self) -> bool {
@@ -390,6 +408,7 @@ impl Board for Machine {
     #[inline]
     fn field_cut(&mut self) {
         self.output.fields = self.output.fields.wrapping_add(1);
+        self.controllers.begin_field();
     }
 
     #[inline]
@@ -431,13 +450,12 @@ impl Board for Machine {
         output: &mut Output<'_, impl FrameSink + ?Sized>,
     ) {
         let at = self.bus.next_half;
-        self.output.video.clock(
-            at - u64::from(x) * COLOUR_TICKS,
-            beam.line,
-            at,
-            resolved,
-            output,
-        );
+        let origin = at - u64::from(x) * COLOUR_TICKS;
+        let word = resolved.current.map_or(PixelCode(0), video::pack);
+        self.sense_light(origin, beam.line, x, &[word], resolved.held);
+        self.output
+            .video
+            .clock(origin, beam.line, at, resolved, output);
     }
 
     fn video_clocks(
@@ -449,6 +467,9 @@ impl Board for Machine {
         held: Option<ColourClock>,
         output: &mut Output<'_, impl FrameSink + ?Sized>,
     ) {
+        // A line has 228 color clocks.
+        let [first, ..] = ((at - origin) / COLOUR_TICKS).to_le_bytes();
+        self.sense_light(origin, raster, first, words, held);
         self.output
             .video
             .clocks(origin, raster, at, words, held, output);
@@ -664,6 +685,7 @@ impl A8Ext for System<A8> {
             machine.publish_console();
             machine.publish_triggers();
             machine.drive_pots();
+            machine.schedule_guns(0);
         });
         *self = fresh;
         Ok(())
