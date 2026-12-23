@@ -25,10 +25,10 @@ use top_snes::{
     cart::{Cartridge, Mapper, NecBusTarget, Select},
     chips::{
         bsx_st::{BsxCartridge, BsxScalars},
-        cx4::{Cx4, Cx4Scalars, cycle_budget_master, is_host_window as cx4_host_window},
+        cx4::{Cx4, Cx4Scalars, cycle_budget, is_host_window as cx4_host_window},
         misc::{MiscScalars, RtcBootPolicy},
         msu1::{Msu1Device, Msu1Scalars},
-        nec_dsp::{NecDsp, NecDspScalars, instruction_budget_master},
+        nec_dsp::{NecDsp, NecDspScalars, instruction_budget},
         sa1::{Sa1Cycle, Sa1Scalars},
         st018::{St018, St018Scalars, is_host_window as st018_host_window},
         sufami_turbo::{SufamiTurboCartridge, SufamiTurboScalars},
@@ -808,8 +808,8 @@ impl Machine {
             }
             return;
         }
-        self.catch_up_nec_master(now);
-        self.catch_up_cx4_master(now);
+        self.catch_up_nec(Time::snes_master(now));
+        self.catch_up_cx4(Time::snes_master(now));
         // Preserve the pre-edge IRQ sample. GSU writes then precede tied A-bus
         // strobes, with host MMIO changing ownership for the next master edge.
         let mut lines = self.lines();
@@ -1108,7 +1108,7 @@ impl Machine {
         }
     }
 
-    fn catch_up_st018_master(&mut self, now: u64) {
+    pub(super) fn catch_up_st018_master(&mut self, now: u64) {
         if let (Some(st018), Some(s)) = (&mut self.st018, &mut self.state.st018) {
             while s.runnable(now) {
                 st018.step(s);
@@ -1116,11 +1116,11 @@ impl Machine {
         }
     }
 
-    pub(super) fn catch_up_cx4_master(&mut self, now: u64) {
+    pub(super) fn catch_up_cx4(&mut self, at: Time) {
         let (Some(cx4), Some(scalars)) = (&mut self.cx4, &mut self.state.cx4) else {
             return;
         };
-        let Some(budget) = cycle_budget_master(self.board, scalars.epoch_master, now) else {
+        let Some(budget) = cycle_budget(self.board, scalars.epoch_master, at) else {
             return;
         };
         if scalars.cycles >= budget {
@@ -1136,12 +1136,11 @@ impl Machine {
         }
     }
 
-    pub(super) fn catch_up_nec_master(&mut self, now: u64) {
+    pub(super) fn catch_up_nec(&mut self, at: Time) {
         let (Some(nec), Some(scalars)) = (&mut self.nec_dsp, &mut self.state.nec_dsp) else {
             return;
         };
-        let Some(budget) =
-            instruction_budget_master(self.board, scalars.chip, scalars.epoch_master, now)
+        let Some(budget) = instruction_budget(self.board, scalars.chip, scalars.epoch_master, at)
         else {
             return;
         };
