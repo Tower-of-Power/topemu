@@ -184,6 +184,17 @@ pub struct VideoPage {
     pub vsync: bool,
     /// Why `VSync` is not in effect although it is on, if it is not.
     pub vsync_note: Option<String>,
+    /// The file behind the shader choice Custom preset.
+    pub shader_file: Option<ShaderFilePage>,
+}
+
+/// The Video page's custom shader preset.
+#[derive(Clone, Debug, Default)]
+pub struct ShaderFilePage {
+    /// The full path, or `None` when no file is chosen.
+    pub path: Option<String>,
+    /// Why the preset is not drawn, when it failed.
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -343,6 +354,9 @@ pub enum SettingsEdit {
     AudioLatency(u16),
     /// Lock the picture to the display's refresh.
     Vsync(bool),
+    /// Choose the file of the custom shader preset.
+    BrowseShaderFile,
+    ClearShaderFile,
     SaveDiagnosticLogs(bool),
     RewindEnabled(bool),
     RewindSeconds(u32),
@@ -765,14 +779,23 @@ impl SettingsWindow {
         std::mem::take(&mut self.edits)
     }
 
+    /// The pass of a closed window, which needs no model. Does nothing while
+    /// the window is open.
+    ///
+    /// The modal owned the foreground on the closing pass, so focus returns
+    /// to the opener after the screen is laid out without it.
+    pub fn show_closed(&mut self, ui: &Ui) {
+        if self.open.is_none()
+            && let Some(id) = self.restore_focus.take()
+        {
+            ui.memory_mut(|m| m.request_focus(id));
+            ui.ctx().request_repaint();
+        }
+    }
+
     pub fn show(&mut self, ui: &Ui, model: &SettingsModel<'_>) -> Vec<SettingsChange> {
+        self.show_closed(ui);
         let Some(open) = &mut self.open else {
-            // The modal owned the foreground on the closing pass. Restore
-            // focus after laying out the screen without it.
-            if let Some(id) = self.restore_focus.take() {
-                ui.memory_mut(|m| m.request_focus(id));
-                ui.ctx().request_repaint();
-            }
             return Vec::new();
         };
         open.living_room = self.living_room;
@@ -2989,9 +3012,9 @@ fn option_tab(option: &OptionDef) -> SettingsTab {
 
 /// Options for purists and developers, grouped under "Show advanced
 /// options" in their system tab (UX-A5): console revisions and firmware,
-/// fixed board facts, execution profiles, the DAC colour table, interlace
-/// presentation and per-channel audio mutes. Matched by the stable option
-/// key, never by its label.
+/// fixed board facts, execution profiles, the exact video renderer, the DAC
+/// colour table, interlace presentation and per-channel audio mutes. Matched
+/// by the stable option key, never by its label.
 fn is_advanced_option(key: &str) -> bool {
     matches!(
         key,
@@ -3017,7 +3040,8 @@ fn is_advanced_option(key: &str) -> bool {
             | "a2600_fast_load"
             | "a2600_elf_fast"
             | "gb.power_on_random"
-            // Video: the colour table and frame presentation.
+            // Video: the exact renderer, the colour table and frame presentation.
+            | "md_strict_video"
             | "dac_profile"
             | "md_interlace"
             | "32x_video_view"
@@ -3406,6 +3430,42 @@ fn video_page(ui: &mut Ui, page: &VideoPage, edits: &mut Vec<SettingsEdit>) {
     if let Some(note) = &page.vsync_note {
         ui.label(text::help(note.as_str()));
     }
+    if let Some(shader) = &page.shader_file {
+        ui.add_space(space::MD);
+        shader_file_section(ui, shader, edits);
+    }
+}
+
+/// The custom shader preset: its file, why it failed, and its two buttons.
+fn shader_file_section(ui: &mut Ui, page: &ShaderFilePage, edits: &mut Vec<SettingsEdit>) {
+    ui.label(text::label(top_i18n::t!("settings-video-shader-file")));
+    match &page.path {
+        Some(path) => ui.label(path.as_str()),
+        None => ui.label(top_i18n::t!("settings-video-shader-file-none")),
+    };
+    if let Some(error) = &page.error {
+        let colour = ui.visuals().warn_fg_color;
+        let shown = ui.label(RichText::new(error.as_str()).color(colour));
+        ui.ctx().accesskit_node_builder(shown.id, |node| {
+            node.set_live(egui::accesskit::Live::Polite);
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
+        let choose = ui.button(top_i18n::t!("settings-video-shader-file-choose"));
+        focus_ring(ui, &choose);
+        if choose.clicked() {
+            edits.push(SettingsEdit::BrowseShaderFile);
+        }
+        let clear = ui.add_enabled(
+            page.path.is_some(),
+            egui::Button::new(top_i18n::t!("settings-video-shader-file-clear")),
+        );
+        focus_ring(ui, &clear);
+        if clear.clicked() {
+            edits.push(SettingsEdit::ClearShaderFile);
+        }
+    });
+    ui.label(text::help(top_i18n::t!("settings-video-shader-file-help")));
 }
 
 /// The living room's preferences at the end of the Library page (UX-D5):

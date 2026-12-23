@@ -274,6 +274,13 @@ fn golden() -> Vec<(HostEventKind, &'static str)> {
             },
             "0026 00000001 02 04030201",
         ),
+        (
+            K::Activator {
+                port: 1,
+                sensors: 0x8001,
+            },
+            "0027 00000001 8001",
+        ),
     ]
 }
 
@@ -336,7 +343,7 @@ fn every_tag_has_its_golden_bytes() {
         assert_eq!(encode(&event), expected, "{event:?}");
         assert_eq!(decode_event(&mut &expected[..]), Ok(event));
     }
-    let all: Vec<u16> = (1..=38).filter(|&tag| tag != 28).collect();
+    let all: Vec<u16> = (1..=39).filter(|&tag| tag != 28).collect();
     assert_eq!(tags, all);
     for (kind, hex) in nested() {
         let event = cut(kind);
@@ -396,7 +403,7 @@ fn unknown_and_damaged_events_are_refused() {
     let refused = |hex: &str| decode_event(&mut &bytes(hex)[..]).unwrap_err();
     // Tag 0 is never assigned. Extend this when a tag is added.
     assert_eq!(refused("00 0000"), WireError::UnknownTag(0));
-    assert_eq!(refused("00 0027"), WireError::UnknownTag(39));
+    assert_eq!(refused("00 0028"), WireError::UnknownTag(40));
     assert_eq!(refused("00 ffff 00"), WireError::UnknownTag(0xffff));
     assert_eq!(refused("00 0017 0005"), WireError::UnknownTag(5));
     assert_eq!(refused("02 001e 00"), WireError::Malformed);
@@ -414,4 +421,116 @@ fn unknown_and_damaged_events_are_refused() {
             assert_eq!(decode_event(&mut &whole[..end]), Err(WireError::Truncated));
         }
     }
+}
+
+fn entry(id: &str, kind: EntryKind, class: EnhancementClass) -> Entry {
+    Entry {
+        id: id.into(),
+        kind,
+        class,
+        value: "v".into(),
+        default: false,
+        digests: Vec::new(),
+    }
+}
+
+fn encode_list(entries: &[Entry]) -> Vec<u8> {
+    let mut out = Vec::new();
+    encode_entries(entries, &mut out);
+    out
+}
+
+#[test]
+fn an_entry_list_has_golden_bytes() {
+    let entries = vec![
+        Entry {
+            value: "ab".into(),
+            digests: vec![[0x11; 32], [0x22; 32]],
+            ..entry(
+                "patch:0",
+                EntryKind::ContentPatch,
+                EnhancementClass::Content,
+            )
+        },
+        Entry {
+            value: "on".into(),
+            default: true,
+            ..entry(
+                "HACK-0001",
+                EntryKind::Hack,
+                EnhancementClass::Configuration,
+            )
+        },
+    ];
+    let expected = bytes(&format!(
+        "0000000000000002
+         0000000000000007 70617463683a30 04 01 0000000000000002 6162 00
+         0000000000000002 {} {}
+         0000000000000009 4841434b2d30303031 02 02 0000000000000002 6f6e 01
+         0000000000000000",
+        "11".repeat(32),
+        "22".repeat(32),
+    ));
+    assert_eq!(encode_list(&entries), expected);
+    let mut rest = &expected[..];
+    assert_eq!(decode_entries(&mut rest), Ok(entries));
+    assert!(rest.is_empty());
+    assert_eq!(encode_list(&[]), [0; 8]);
+    for end in 0..expected.len() {
+        assert_eq!(
+            decode_entries(&mut &expected[..end]),
+            Err(WireError::Truncated)
+        );
+    }
+}
+
+#[test]
+fn entries_are_written_by_class_then_kind_then_id() {
+    use EnhancementClass as C;
+    use EntryKind as K;
+    let sorted = [
+        entry("z", K::ContentPatch, C::Content),
+        entry("b", K::Option, C::Configuration),
+        entry("a", K::Hack, C::Configuration),
+        entry("c", K::Hack, C::Configuration),
+        entry("a", K::Cheat, C::MachineAltering),
+        entry("a", K::FirmwareAlternative, C::MachineAltering),
+        entry("a", K::Option, C::FinalPresentation),
+        entry("a", K::Pack, C::InformedPresentation),
+    ];
+    let mut reversed = sorted.to_vec();
+    reversed.reverse();
+    let encoded = encode_list(&reversed);
+    assert_eq!(encoded, encode_list(&sorted));
+    assert_eq!(decode_entries(&mut &encoded[..]), Ok(sorted.to_vec()));
+}
+
+#[test]
+fn unknown_kinds_and_classes_are_refused() {
+    let row = |kind: u8, class: u8, default: u8| {
+        let mut list = bytes("0000000000000001 0000000000000001 61");
+        list.extend([kind, class]);
+        list.extend([0; 8]);
+        list.push(default);
+        list.extend([0; 8]);
+        decode_entries(&mut &list[..])
+    };
+    for tag in 0..=u8::MAX {
+        let refused = Err(WireError::UnknownTag(tag.into()));
+        match row(tag, 1, 0) {
+            Ok(entries) => assert_eq!(entries[0].kind as u8, tag),
+            error => assert_eq!(error, refused),
+        }
+        assert_eq!(row(tag, 1, 0).is_ok(), (1..=6).contains(&tag));
+        match row(1, tag, 0) {
+            Ok(entries) => assert_eq!(class_byte(entries[0].class), tag),
+            error => assert_eq!(error, refused),
+        }
+        assert_eq!(row(1, tag, 0).is_ok(), (1..=5).contains(&tag));
+    }
+    assert_eq!(row(1, 1, 2), Err(WireError::Malformed));
+    assert_eq!(
+        decode_entries(&mut &[0xff; 8][..]),
+        Err(WireError::Truncated)
+    );
 }

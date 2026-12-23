@@ -848,15 +848,13 @@ fn what_arrives_from_outside_is_in_the_log_or_the_bench_says_so() {
     assert_ne!(machines(&live), machines(&quiet));
     assert_eq!(live.save().unwrap().cables[0].outside, [(2, 0x5a)]);
 
+    let start = MovieStart::PowerOn { router: straight() };
     let movie = BenchMovie {
-        start: MovieStart::PowerOn {
-            identity: live.identity().clone(),
-            router: straight(),
-        },
         end: live.turns(),
         log: live.take_log(),
+        ..BenchMovie::new(super::movie::bound(live.identity()), start)
     };
-    let movie = BenchMovie::decode(&movie.encode()).unwrap();
+    let movie = BenchMovie::decode(&movie.encode().unwrap()).unwrap();
     let mut again = shape(true);
     again.set_schedule(Schedule::Speculative);
     let mut replay = movie.play(&mut again).unwrap();

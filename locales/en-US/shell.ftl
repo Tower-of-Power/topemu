@@ -109,6 +109,8 @@ shell-notice-lock-media = “{ $title }” runs with media or a core that this m
 shell-notice-lock-no-state = The place in “{ $title }” could not be kept. Let it run for a moment and try again.
 # Context: Short-lived notice when an Atari 5200 game starts on the built-in open BIOS because the original one is not available. Room: one or two lines.
 shell-notice-a5200-open-bios = Stock BIOS unavailable. Using the built-in Atari 5200 open BIOS.
+# Context: Short-lived notice when the player opens an archive that holds several games and the first one starts; $title is that game's name. Room: two lines.
+shell-notice-archive-first = “{ $title }” started, the first of several games in this archive. Add its folder to the library to choose another.
 
 ## Quick menu and background session (UX-A4).
 
@@ -944,8 +946,8 @@ shell-cheats-no-rom = ROM codes are not available for this session (no cartridge
 shell-cheats-add-title = Add code
 # Context: Placeholder of the cheat name field. "Infinite rings" is an example cheat name. Room: ~36 characters.
 shell-cheats-name-hint = Name, for example Infinite rings
-# Context: Placeholder of the cheat code field. SCRA-BJX0 is an example code, never translated. Room: ~36 characters.
-shell-cheats-code-hint = Code, for example SCRA-BJX0
+# Context: Placeholder of the cheat code field. $code is an example code. Room: ~36 characters.
+shell-cheats-code-hint = Code, for example { $code }
 # Context: Cheat code format: Game Genie, a product name, normally kept. Room: ~20 characters.
 shell-cheats-kind-game-genie = Game Genie
 # Context: Cheat code format: Pro Action Replay, a product name, normally kept. Room: ~20 characters.
@@ -1822,6 +1824,14 @@ debug-fxga-command = Aurora command { $code } · { $words } body words
 
 # Context: Debugger tab that opens the panel listing likely bugs in the running game (the guest), not faults of the emulator. Room: ~24 characters.
 debug-guest-faults = Guest faults
+# Context: Guest faults debugger panel: button that empties the list and lets every rule report again. Room: ~24 characters.
+debug-guest-fault-again = Report again
+# Context: Guest faults debugger panel: note above the findings, on systems where the detectors have no start button. Room: one or two lines.
+debug-guest-fault-open = The detectors run while this page is open. Each rule reports once.
+# Context: Guest faults debugger panel: note when reads of memory the game never wrote cannot be detected. Room: one or two lines.
+debug-guest-fault-no-ram = Checks for uninitialised memory are off. They need the detectors to run from power-on.
+# Context: Guest faults debugger panel: empty state while the detectors run. Room: one line.
+debug-guest-fault-empty = Nothing found yet.
 # Context: Button in the Atari 5200 code and data coverage panel: copy the disassembly as source for the MADS assembler (a program name). Room: ~24 characters.
 shell-a5200-cdl-copy-mads = Copy MADS source
 # Context: Note in the Atari 5200 code and data coverage panel after the assembler source was copied. Room: one line.

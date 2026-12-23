@@ -341,12 +341,15 @@ pub const SUBCODE_POLICY: &str = "pq-position-v1";
 pub const PCM_POLICY: &str = "pcm-triangle-v1";
 /// `mp3-gapless-v1`. Symphonia's default gapless output, applied once.
 pub const TRIM_POLICY: &str = "mp3-gapless-v1";
+/// `vorbis-granule-v1`. Ogg granule positions alone decide the track length.
+pub const VORBIS_TRIM_POLICY: &str = "vorbis-granule-v1";
 /// Pinned decoder. Scalar features only.
 pub const DECODER: &str = "symphonia 0.6.1";
 /// Resolved feature set. `opt-simd` stays off.
-pub const DECODER_FEATURES: &str = "wav,pcm,flac,mp3; default-features=false; opt-simd=off";
+pub const DECODER_FEATURES: &str = "wav,pcm,flac,mp3,vorbis; default-features=false; opt-simd=off";
 /// `AudioDecoderOptions` actually used. `FormatOptions` has no gapless switch in 0.6.1.
-pub const DECODER_OPTIONS: &str = "gapless=default(true); FLAC verify=true; MP3 verify=false";
+pub const DECODER_OPTIONS: &str =
+    "gapless=default(true); FLAC verify=true; MP3 verify=false; Vorbis trim=vorbis-granule-v1";
 /// Normalizer arithmetic and pinned decoder math closure (host float unqualified).
 pub const NORMALIZER_MATH: &str = "normalizer=i128/no-libm; decoder=scalar-f32/std; num-complex=0.4.6; num-traits=0.2.19; workspace-libm=0.2.16";
 
@@ -385,7 +388,7 @@ pub struct ManifestTrack {
     pub postgap: u32,
 }
 
-/// How `mp3-gapless-v1` treated one member.
+/// How the trim policy of its format treated one member.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TrimRecord {
     /// PCM or FLAC. Nothing was removed.
@@ -394,9 +397,18 @@ pub enum TrimRecord {
     Untrimmed,
     /// MP3 whose recognized delay and padding were applied by the decoder once.
     Applied,
+    /// Ogg Vorbis cut to its granule positions by [`VORBIS_TRIM_POLICY`].
+    Granule,
 }
 
 impl TrimRecord {
+    /// Whether the samples came from the MP3 decoder, whose output is not yet
+    /// proven identical on every host.
+    #[must_use]
+    pub const fn is_mp3(self) -> bool {
+        matches!(self, Self::Untrimmed | Self::Applied)
+    }
+
     /// Stable provenance label.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -404,6 +416,7 @@ impl TrimRecord {
             Self::NotApplicable => "n/a",
             Self::Untrimmed => "untrimmed",
             Self::Applied => "applied",
+            Self::Granule => VORBIS_TRIM_POLICY,
         }
     }
 }
@@ -416,9 +429,9 @@ impl TrimRecord {
 pub struct AudioCounts {
     /// Frames the decoder emitted before trim, or the PCM chunk's sample count.
     pub decoded: u64,
-    /// Leading frames removed by [`TRIM_POLICY`].
+    /// Leading frames removed by the trim policy.
     pub leading_removed: u64,
-    /// Trailing frames removed by [`TRIM_POLICY`].
+    /// Trailing frames removed by the trim policy.
     pub trailing_removed: u64,
     /// Frames retained after trim. `N` in the length formula.
     pub retained: u64,

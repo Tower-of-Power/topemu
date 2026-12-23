@@ -3,15 +3,15 @@
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
 use top_cart::nes::{
-    container::HardwareFields,
-    loader::{self, Load},
+    container::{HardwareFields, Nametables},
+    loader::{self, GeometryError, Load, LoadError},
 };
 use top_state::{Pod, StateError, file, xxh64};
 use top_time::NesTimebase;
 
 use super::{
     CpuReadResult, DiscreteState, Mirroring, Mmc1Board, Mmc1Config, Mmc1State, Mmc1Variant,
-    Mmc3State, Nes, NesBoardTrait, NesCartState, NesConfig, state::NesScalars,
+    Mmc3State, Nes, NesBoard, NesBoardTrait, NesCartState, NesConfig, state::NesScalars,
 };
 use super::{prelude::*, tests::tamper};
 use crate::{Play, RunOutcome, System, Time};
@@ -243,6 +243,196 @@ fn sxrom_selects_four_ram_banks_independently_of_the_prg_half() {
         assert_eq!(cpu_byte(&cart, 0x8000), 16);
         assert_eq!(cpu_byte(&cart, 0xc000), 31);
     }
+}
+
+/// The expected banks are the published test result of an `MMC1A` cartridge
+/// with 256 KiB of PRG-ROM (reference 2 of the mapper 155 specification).
+#[test]
+fn mmc1a_bit_4_moves_the_fixed_bank_and_never_disables_ram() {
+    let mut cart = board(Mmc1Variant::Mmc1a, 16, 8, RAM, 0);
+    let mut cycle = 0;
+    assert_eq!([cpu_byte(&cart, 0x8000), cpu_byte(&cart, 0xc000)], [0, 15]);
+    cart.write_cpu(0x6000, 0x3c, cycle);
+    assert_eq!(cpu_byte(&cart, 0x6000), 0x3c);
+    // PRG register: low and high window in mode 2, then in mode 3.
+    for (prg, mode_2, mode_3) in [
+        (0x00, [0x0, 0x0], [0x0, 0xf]),
+        (0x07, [0x0, 0x7], [0x7, 0xf]),
+        (0x08, [0x0, 0x8], [0x8, 0xf]),
+        (0x0f, [0x0, 0xf], [0xf, 0xf]),
+        (0x10, [0x0, 0x0], [0x0, 0x7]),
+        (0x13, [0x0, 0x3], [0x3, 0x7]),
+        (0x17, [0x0, 0x7], [0x7, 0x7]),
+        (0x18, [0x8, 0x8], [0x8, 0xf]),
+        (0x1b, [0x8, 0xb], [0xb, 0xf]),
+        (0x1f, [0x8, 0xf], [0xf, 0xf]),
+    ] {
+        serial(&mut cart, 0xe000, prg, &mut cycle);
+        for (control, expected) in [(0x08, mode_2), (0x0c, mode_3)] {
+            serial(&mut cart, 0x8000, control, &mut cycle);
+            assert_eq!(
+                [cpu_byte(&cart, 0x8000), cpu_byte(&cart, 0xc000)],
+                expected,
+                "PRG register {prg:#x}, control {control:#x}"
+            );
+        }
+        for control in [0x00, 0x04] {
+            serial(&mut cart, 0x8000, control, &mut cycle);
+            assert_eq!(
+                [cpu_byte(&cart, 0x8000), cpu_byte(&cart, 0xc000)],
+                [prg & 0xe, (prg & 0xe) + 1]
+            );
+        }
+        cart.write_cpu(0x6123, prg ^ 0x55, cycle);
+        assert_eq!(cpu_byte(&cart, 0x6123), prg ^ 0x55);
+        assert!(cart.prg_ram_write_enabled(0x6123));
+    }
+    // CHR register bit 4 is not a RAM disable on the standard wiring.
+    serial(&mut cart, 0xa000, 0x10, &mut cycle);
+    assert_eq!(cpu_byte(&cart, 0x6000), 0x3c);
+
+    // A17 is not connected on a ROM of 128 KiB or less.
+    for (banks, last) in [(8, 7), (4, 3), (2, 1)] {
+        let mut small = board(Mmc1Variant::Mmc1a, banks, 8, 0, 0);
+        for prg in [0x00, 0x08, 0x10, 0x18] {
+            serial(&mut small, 0xe000, prg, &mut cycle);
+            serial(&mut small, 0x8000, 0x0c, &mut cycle);
+            assert_eq!(cpu_byte(&small, 0xc000), last);
+            serial(&mut small, 0x8000, 0x08, &mut cycle);
+            assert_eq!(cpu_byte(&small, 0x8000), 0);
+        }
+        assert_eq!(small.peek_cpu(0x6000, 0), CpuReadResult::OpenBus);
+    }
+
+    // The common chip keeps bank 15 and disables its RAM.
+    let mut common = board(Mmc1Variant::Standard, 16, 8, RAM, 0);
+    serial(&mut common, 0xe000, 0x10, &mut cycle);
+    assert_eq!(cpu_byte(&common, 0xc000), 15);
+    assert_eq!(common.peek_cpu(0x6000, 0), CpuReadResult::OpenBus);
+}
+
+/// `nes2` image with the mapper number changed to 155.
+fn nes2_155(prg: u8, chr: u8, submapper: u8, ram: u8) -> Vec<u8> {
+    let mut image = nes2(prg, chr, submapper, ram);
+    image[6] = (image[6] & 0x0f) | 0xb0;
+    image[7] = 0x98;
+    image
+}
+
+fn refusal(image: &[u8]) -> LoadError {
+    loader::load(image, &HardwareFields::default()).unwrap_err()
+}
+
+#[test]
+fn mapper_155_mounts_the_mmc1a_and_limits_its_geometry() {
+    let image = nes2_155(16, 2, 0, 0x70);
+    let resolved = resolve(&image);
+    assert!(resolved.battery_ram().is_some());
+    let mut cart = NesBoard::from_resolved(&resolved).unwrap();
+    assert_eq!(&*cart.board_identity_bytes(), &[b'M', 1, 1, 0, 6]);
+    assert!(cart.battery());
+    assert_eq!(cart.prg_ram_len(), RAM);
+
+    // The two chips have different power-on states and refuse each other's.
+    let common_image = nes2(16, 2, 0, 0x70);
+    let mut common = NesBoard::from_resolved(&resolve(&common_image)).unwrap();
+    let (cold, common_cold) = (cart.save_state(), common.save_state());
+    assert_eq!(cold.mmc1.prg, 0);
+    assert_eq!(common_cold.mmc1.prg, 0x10);
+    assert_eq!(cart.load_state(&cold), Ok(()));
+    assert_eq!(common.load_state(&common_cold), Ok(()));
+    assert_eq!(
+        cart.load_state(&common_cold),
+        Err(StateError::InvalidScalar)
+    );
+    assert_eq!(common.load_state(&cold), Err(StateError::InvalidScalar));
+
+    let mut cycle = 0;
+    serial(&mut cart, 0xe000, 0x1a, &mut cycle);
+    serial(&mut cart, 0x8000, 0x08, &mut cycle);
+    assert_eq!([cpu_byte(&cart, 0x8000), cpu_byte(&cart, 0xc000)], [8, 10]);
+    let written = cart.save_state();
+    let mut restored = NesBoard::from_resolved(&resolved).unwrap();
+    restored.load_state(&written).unwrap();
+    assert_eq!(restored.save_state(), written);
+    assert_eq!(cpu_byte(&restored, 0x8000), 8);
+
+    for submapper in [1, 5, 6] {
+        assert_eq!(
+            refusal(&nes2_155(2, 2, submapper, 0)),
+            LoadError::UnsupportedSubmapper {
+                mapper: 155,
+                submapper
+            }
+        );
+    }
+    assert_eq!(
+        refusal(&nes2_155(32, 0, 0, 0)),
+        LoadError::Geometry(GeometryError::PrgRom { bytes: 32 * PRG })
+    );
+    assert_eq!(
+        refusal(&nes2_155(8, 0, 0, 0x08)),
+        LoadError::Geometry(GeometryError::PrgMemory {
+            ram: 2 * RAM,
+            nvram: 0
+        })
+    );
+    let mut four_screen = nes2_155(8, 2, 0, 0);
+    four_screen[6] |= 8;
+    assert_eq!(
+        refusal(&four_screen),
+        LoadError::Geometry(GeometryError::Mirroring(Nametables::Fixed(
+            Mirroring::FourScreen
+        )))
+    );
+}
+
+#[test]
+fn mapper_155_old_headers_get_8_kib_of_ram() {
+    for battery in [false, true] {
+        let mut image = nes2_155(8, 2, 0, 0);
+        image[6] = 0xb0 | (u8::from(battery) << 1);
+        image[7] = 0x90;
+        image[10] = 0;
+        image[11] = 0;
+        let resolved = resolve(&image);
+        assert_eq!(resolved.battery_ram().is_some(), battery);
+        let cart = resolved.to_mmc1().unwrap();
+        assert_eq!(cart.config().variant, Mmc1Variant::Mmc1a);
+        assert_eq!(cart.prg_ram_len(), RAM);
+        assert_eq!(cart.battery(), battery);
+        assert_eq!(cpu_byte(&cart, 0x7fff), 0);
+    }
+}
+
+#[test]
+fn mapper_155_power_on_state_survives_every_snapshot_form() {
+    let boot = || {
+        let mut image = nes2_155(16, 0, 0, 0x07);
+        let fixed = 16 + 15 * PRG;
+        image[fixed..fixed + 3].copy_from_slice(&[0x4c, 0x00, 0xc0]); // JMP $C000
+        let vectors = image.len() - 6;
+        image[vectors..].copy_from_slice(&[0, 0xc0, 0, 0xc0, 0, 0xc0]);
+        System::<Nes>::nes_power_on_ines(NesConfig::ntsc(), &image, INSTANCE).unwrap()
+    };
+    let mut source = boot();
+    run(&mut source, Time::nes(100 * NesTimebase::NTSC_CPU_TICKS));
+    assert!(!source.machine().cart.save_state().mmc1.write_seen);
+    let expected = digest(&mut source);
+
+    let mut tools = source.nes_file_tools().unwrap();
+    let mut portable = vec![0; tools.size_bound()];
+    let len = source.nes_save_file(&mut portable, &mut tools).unwrap();
+    let mut by_file = boot();
+    by_file.nes_load_file(&portable[..len], &mut tools).unwrap();
+    assert_eq!(digest(&mut by_file), expected);
+
+    let mut scratch = source.state_scratch();
+    let mut positional = vec![0; source.nes_positional_len()];
+    source.nes_encode(&mut positional, &mut scratch).unwrap();
+    let mut by_position = boot();
+    by_position.nes_decode(&positional, &mut scratch).unwrap();
+    assert_eq!(digest(&mut by_position), expected);
 }
 
 fn unif(name: &str, prg_banks: u8, battery: bool) -> Vec<u8> {
