@@ -49,7 +49,7 @@ impl Profile {
         {
             return Err(LoadError::Geometry(GeometryError::Mirroring(mirroring)));
         }
-        if board.bus_conflicts.value && !matches!(mapper, 70 | 78 | 93 | 94 | 148 | 152 | 180) {
+        if board.bus_conflicts.value && !always_conflicts(mapper) && !matches!(mapper, 94 | 180) {
             return Err(LoadError::Geometry(GeometryError::BusConflicts));
         }
         Ok(())
@@ -96,6 +96,18 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         #[cfg(any(feature = "board-exceptions", feature = "identify"))]
         chr,
     })
+}
+
+/// Whether a register write always meets the ROM output on the data bus.
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub(in crate::nes) const fn always_conflicts(mapper: u16) -> bool {
+    match mapper {
+        70 | 152 => true,
+        78 => true,
+        93 => true,
+        148 => true,
+        _ => false,
+    }
 }
 
 pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool {
