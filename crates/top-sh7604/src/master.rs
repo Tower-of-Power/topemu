@@ -1579,7 +1579,7 @@ impl Sh7604 {
         s.regs.r[15] = s.regs.r[15].wrapping_sub(4);
     }
     #[allow(clippy::too_many_lines)]
-    fn access(&mut self, bus: &mut impl Bus, op: Operand) {
+    fn access<B: Bus>(&mut self, bus: &mut B, op: Operand) {
         if op.address >= 0xffff_fe00 {
             self.invalidate_calendar();
         }
@@ -1740,6 +1740,18 @@ impl Sh7604 {
             _ => None,
         };
         if let Some(data) = internal {
+            // In space 0 only a cache hit has data here, and a write never does.
+            if B::OBSERVED && B::CACHED_READS && space == 0 && !fetch {
+                bus.cached_read(&top_bus::ProbeEvent::After {
+                    master: self.config.master,
+                    addr,
+                    size,
+                    pc: None,
+                    data,
+                    kind: op.kind,
+                    at: self.s.now,
+                });
+            }
             // The register file is the top 512 bytes; everything below it is
             // decided without the table.
             let clocks = match addr {

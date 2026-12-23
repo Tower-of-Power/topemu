@@ -232,12 +232,10 @@ No client was run for this record. The claims come from reading GNU GDB 16.3
   update any cached copy in both processors. Other addresses answer `E30`.
 - **Breakpoints.** `Z0`/`Z1` with kind `2` at an even address.
 - **Watchpoints.** `Z2`/`Z3`/`Z4` match each byte that the selected processor
-  transfers on its bus. DMA is not reported. **A read that hits the on-chip
-  cache makes no bus transfer, so `Z3` and `Z4` do not report it.** The first
-  resume after such a watch prints this limit on the GDB console. To see every
-  read of a variable, use its uncached address (`0x20000000` added) in the
-  program. A cached read that misses fills a 16-byte line and can stop on a
-  neighbouring address.
+  transfers on its bus, and each data read that its cache answers. DMA is not
+  reported. A cached read that misses fills a 16-byte line, so a read watch can
+  stop on a neighbouring address. The first resume after `Z3` or `Z4` says so
+  on the GDB console.
 - **Steps.** A step retires one instruction of the selected processor. The
   other processors keep running.
 - **Claims.** An integrity claim disables the stub and drops its rules.

@@ -746,8 +746,8 @@ fn sh2_watches_report_uncached_reads_and_writes() {
 }
 
 #[test]
-fn sh2_read_watch_misses_cache_hits_and_says_so() {
-    use top_host_api::AccessKind;
+fn sh2_read_watch_reports_a_cache_hit() {
+    use top_host_api::{AccessKind, StopDetail};
 
     let mut session = sh2_session(
         &[
@@ -773,9 +773,22 @@ fn sh2_read_watch_misses_cache_hits_and_says_so() {
         .md_ext()
         .unwrap()
         .md_read_watch_note(top_session::SH_MASTER);
-    assert!(note.unwrap().contains("Cached reads are not reported"));
-    assert_eq!(run_field(&mut session), RunOutcome::FrameDone);
+    assert!(note.unwrap().contains("16 bytes"));
+    let RunOutcome::Stopped(stop) = run_field(&mut session) else {
+        panic!("the loop reads the watched long from its cache");
+    };
+    assert_eq!(stop.stops[0].rule_id, id);
+    assert!(matches!(
+        stop.stops[0].detail,
+        StopDetail::Access {
+            address: 0x0600_1000,
+            kind: AccessKind::Read,
+            lanes: 0xf,
+            ..
+        }
+    ));
     session.probe().unwrap().clear_rule(id).unwrap();
+    assert_eq!(run_field(&mut session), RunOutcome::FrameDone);
 }
 
 #[test]
