@@ -6,7 +6,7 @@
 
 use alloc::vec::Vec;
 use top_core::a5200::{
-    chips::{Distortion, DividerClock, Mixer, channel, mix_dac},
+    chips::{Distortion, DividerClock, Mixer, PokeyInspection, channel, mix_dac},
     prelude::*,
 };
 use top_host_api::{
@@ -121,51 +121,62 @@ const fn clock(value: DividerClock) -> PokeyClock {
     }
 }
 
+/// The inspector data of one chip clocked at `clock_hz`.
+pub(crate) fn view(
+    chip: &PokeyInspection,
+    pots: [PokeyPotView; 8],
+    clock_hz: u32,
+    mix: PokeyMix,
+) -> PokeyView {
+    let channels = core::array::from_fn(|i| {
+        let decoded = channel(chip.audf, chip.audc, chip.audctl, i);
+        PokeyChannelView {
+            audf: chip.audf[i],
+            audc: chip.audc[i],
+            distortion: distortion(decoded.distortion),
+            volume_only: decoded.volume_only,
+            volume: decoded.volume,
+            clock: clock(decoded.clock),
+            low_of_pair: decoded.low_of_pair,
+            period: decoded.period,
+            pitch_millihz: decoded.pitch_millihz(clock_hz),
+            counter: chip.counters[i],
+            level: chip.stems[i],
+        }
+    });
+    PokeyView {
+        clock_hz,
+        channels,
+        audctl: chip.audctl,
+        skctl: chip.skctl,
+        irqen: chip.irqen,
+        irqst: chip.irqst,
+        skstat: chip.skstat,
+        kbcode: chip.kbcode,
+        scan: chip.scan,
+        allpot: chip.allpot,
+        pots,
+        mix,
+    }
+}
+
 impl A5200Session {
     pub(super) fn pokey_snapshot(&self) -> Result<PokeyView, DebugError> {
         self.admit_debug()?;
         let pokey = self.system.a5200_pokey();
         let chip = pokey.inspect();
-        let channels = core::array::from_fn(|i| {
-            let decoded = channel(chip.audf, chip.audc, chip.audctl, i);
-            PokeyChannelView {
-                audf: chip.audf[i],
-                audc: chip.audc[i],
-                distortion: distortion(decoded.distortion),
-                volume_only: decoded.volume_only,
-                volume: decoded.volume,
-                clock: clock(decoded.clock),
-                low_of_pair: decoded.low_of_pair,
-                period: decoded.period,
-                pitch_millihz: decoded.pitch_millihz(CLOCK_HZ),
-                counter: chip.counters[i],
-                level: chip.stems[i],
-            }
-        });
         let pots = pokey.pot_state().map(|pot| PokeyPotView {
             latch: pot.latch,
             tracking: pot.tracking,
             above_threshold: pot.above_threshold,
         });
-        Ok(PokeyView {
-            clock_hz: CLOCK_HZ,
-            channels,
-            audctl: chip.audctl,
-            skctl: chip.skctl,
-            irqen: chip.irqen,
-            irqst: chip.irqst,
-            skstat: chip.skstat,
-            kbcode: chip.kbcode,
-            scan: chip.scan,
-            allpot: chip.allpot,
-            pots,
-            mix: self
-                .staging
-                .inspect
-                .as_ref()
-                .and_then(|inspect| inspect.obs.monitor.as_ref())
-                .map_or_else(PokeyMix::default, |monitor| monitor.mix),
-        })
+        let mix = self
+            .staging
+            .inspect
+            .as_ref()
+            .and_then(|inspect| inspect.obs.monitor.as_ref())
+            .map_or_else(PokeyMix::default, |monitor| monitor.mix);
+        Ok(view(&chip, pots, CLOCK_HZ, mix))
     }
 
     pub(super) fn set_pokey_presentation(&mut self, mix: PokeyMix) -> Result<(), DebugError> {
