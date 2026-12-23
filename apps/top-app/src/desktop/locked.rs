@@ -679,6 +679,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 },
                 balance: saved_balance(config),
                 record: false,
+                early_starts: false,
                 rewind_seconds: if rewind.rewind_enabled {
                     rewind.rewind_seconds
                 } else {
