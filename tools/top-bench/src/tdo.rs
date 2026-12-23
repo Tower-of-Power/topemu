@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, env, hint::black_box, num::NonZeroU64};
 
 use sha1::{Digest, Sha1};
 use top_core::{
-    RunOutcome, System,
+    Play, RunOutcome, System,
     av::{AudioSink, PcmBatch},
     tdo::{ROM_LEN, Tdo, TdoConfig, TdoFirmware, TdoProfile, TdoVideoArena, prelude::*},
 };
@@ -179,7 +179,7 @@ pub(super) fn run(scene: Scene, opts: &Options, cpu: Option<usize>) -> Result<()
         for _ in 0..count {
             let spec = system.tdo_field();
             let mut writer = arena.writer();
-            if system.run_tdo_until_av(spec.target, &mut recovery, &mut writer, &mut pcm)
+            if system.run_tdo_until_av(&mut Play, spec.target, &mut recovery, &mut writer, &mut pcm)
                 != RunOutcome::Reached(spec.target)
             {
                 return Err("3DO field did not reach its target".to_owned());

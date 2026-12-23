@@ -1337,6 +1337,23 @@ fn game_boy_cartridge_chunk_layout() {
 }
 
 #[test]
+fn game_boy_pair_chunk_layout() {
+    use top_state::file;
+
+    let layouts = top_core::gb::pair::pair_layouts();
+    assert_eq!(
+        layouts,
+        [
+            (*b"GBPR", 2, 0x347b_9f11_ba2c_cb15),
+            (*b"GBMA", 1, 0x4607_ed55_76a0_af51),
+        ]
+    );
+    for (tag, version, layout) in layouts {
+        file::assert_locked_layout(tag, version, layout);
+    }
+}
+
+#[test]
 fn snes_board_identity() {
     use top_core::snes::{
         Board, Machine, Scalars, SnesExt, SnesStateExt, board::PowerOnPolicy, cart::Mapper,

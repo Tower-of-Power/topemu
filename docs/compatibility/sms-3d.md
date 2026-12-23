@@ -76,8 +76,8 @@ this flat view.
 
 The eye pair is temporary presentation data under [ADR-0005](../adr/0005-presentation-enhancement-integrity.md).
 Settings follow the frontend's normal presentation preferences. Save-state
-loads, frontend-reported rewind, and resets start a fresh pair. Positional
+loads, rewind, and resets start a fresh pair. Positional
 restores keep the pair when the libretro frontend reports run-ahead.
 Speculative session runs show the normal field without updating the pair.
-Native Master System sessions currently offer frame stepping and save states.
-Rewind and run-ahead for this core are frontend features.
+Native Master System sessions offer frame stepping, save states and rewind.
+Run-ahead for this core is a frontend feature.

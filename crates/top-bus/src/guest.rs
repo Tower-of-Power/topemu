@@ -295,9 +295,17 @@ pub enum GuestDiagnosticKind {
     JagObjectNoStop = 116,
     /// A complete EEPROM programming command was write-protected.
     JagEepromProtected = 117,
+    /// An S-CPU arithmetic register was used while a multiply or divide ran.
+    SnesMathBusy = 118,
+    /// An SNES DMA channel used an A-bus address that the DMA cannot reach.
+    SnesDmaForbidden = 119,
+    /// OAMADDR, OAMDATA or OAM DMA written on a line with rendering active.
+    NesOamWriteWhileRendering = 120,
+    /// Rendering turned off while the PPU evaluated sprites.
+    NesRenderingOffInEvaluation = 121,
 }
 
-const _: () = assert!((GuestDiagnosticKind::JagEepromProtected as u32) < u128::BITS);
+const _: () = assert!((GuestDiagnosticKind::NesRenderingOffInEvaluation as u32) < u128::BITS);
 
 impl GuestDiagnosticKind {
     /// Whether this rule belongs to the Jaguar detector set.
@@ -415,6 +423,8 @@ impl GuestDiagnosticKind {
                 | Self::SnesManualJoyRead
                 | Self::SnesUninitialised
                 | Self::SnesEchoCodeOverlap
+                | Self::SnesMathBusy
+                | Self::SnesDmaForbidden
         )
     }
 
@@ -432,6 +442,8 @@ impl GuestDiagnosticKind {
                 | Self::NesMmc3InvertedPatternTables
                 | Self::NesSpriteZeroMiss
                 | Self::NesBatteryRamWriteBlocked
+                | Self::NesOamWriteWhileRendering
+                | Self::NesRenderingOffInEvaluation
         )
     }
 
@@ -580,6 +592,10 @@ impl GuestDiagnosticKind {
             Self::JagObjectAlignment => "jag-object-alignment",
             Self::JagObjectNoStop => "jag-object-no-stop",
             Self::JagEepromProtected => "jag-eeprom-protected",
+            Self::SnesMathBusy => "snes-math-busy",
+            Self::SnesDmaForbidden => "snes-dma-forbidden",
+            Self::NesOamWriteWhileRendering => "nes-oam-write-while-rendering",
+            Self::NesRenderingOffInEvaluation => "nes-rendering-off-in-evaluation",
         }
     }
 
@@ -851,6 +867,8 @@ pub enum GuestDetail {
         memory: &'static str,
         source: SnesFaultSource,
     },
+    /// The S-CPU multiply or divide that still had `remaining` CPU cycles to run.
+    SnesMath { dividing: bool, remaining: u8 },
     /// The CCB containing a CEL pointer or a partially fetched descriptor.
     TdoCcb { ccb: u32 },
     /// ARM60 instruction address when known, and the bus or result value.

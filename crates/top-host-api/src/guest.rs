@@ -429,6 +429,52 @@ fn snes_notice(d: &GuestDiagnostic) -> GuestNotice {
                 )
             }
         }
+        (
+            Kind::SnesDmaForbidden,
+            GuestDetail::SnesDma {
+                source, reverse, ..
+            },
+        ) => {
+            let outcome = if reverse {
+                "The write was dropped."
+            } else {
+                "The read did not happen and the last value on the bus was used."
+            };
+            (
+                "SNES DMA address out of reach",
+                format!(
+                    "{source} used ${port:06X} on the A bus, where the DMA cannot reach the PPU and APU ports or its own registers. {outcome} Put ROM, WRAM or cartridge RAM on the A bus, and the port in BBAD."
+                ),
+            )
+        }
+        (
+            Kind::SnesMathBusy,
+            GuestDetail::SnesMath {
+                dividing,
+                remaining,
+            },
+        ) => {
+            let (name, cycles) = if dividing {
+                ("divide", 16)
+            } else {
+                ("multiply", 8)
+            };
+            if d.access == GuestAccess::Write {
+                (
+                    "SNES arithmetic started too early",
+                    format!(
+                        "${port:04X} was written before the {name} already running had finished. The new operation did not start, and RDMPY ($4216) was overwritten. Wait {cycles} CPU cycles after starting a {name}."
+                    ),
+                )
+            } else {
+                (
+                    "SNES arithmetic result read too early",
+                    format!(
+                        "${port:04X} was read with {remaining} CPU cycles of the {name} left, so it returned a partial result. Wait {cycles} CPU cycles after starting a {name}."
+                    ),
+                )
+            }
+        }
         (Kind::SnesManualJoyRead, _) => (
             "SNES manual joypad read during auto-read",
             format!(

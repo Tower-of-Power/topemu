@@ -3416,6 +3416,7 @@ dependencies = [
  "top-mikey",
  "top-mld",
  "top-mmi-synth",
+ "top-mobile-adapter",
  "top-music",
  "top-neogeo",
  "top-nes",

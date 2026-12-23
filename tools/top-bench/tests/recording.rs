@@ -30,6 +30,8 @@ fn recording_round_trips_through_linux_cli() {
         field: 0,
         wall_ms: vec![1., 2.],
         work: vec![12, 34],
+        clock_read_ns: 0,
+        unattributed_ms: 0.,
     }));
     assert_eq!(recorder.finish().unwrap(), path);
     let rows: Vec<Row> = std::fs::read_to_string(&path)
@@ -107,6 +109,8 @@ fn sample_slowdown_normalizes_each_stages_work() {
             field,
             wall_ms: wall,
             work,
+            clock_read_ns: 0,
+            unattributed_ms: 0.,
         }));
     }
     write(Row::End { dropped_rows: 0 });

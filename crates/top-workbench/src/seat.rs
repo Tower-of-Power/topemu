@@ -11,7 +11,7 @@ use top_host_api::{
 };
 use top_time::Time;
 
-use crate::ConnectorName;
+use crate::{ConnectorName, SeatManifest};
 
 /// Position of a seat on the bench. It is part of the seat's identity: seats
 /// are never renumbered, not even when another one is removed.
@@ -116,6 +116,19 @@ pub trait Seat {
     /// The seat's own grid and edge.
     fn cut(&self) -> Time;
     fn identity(&self) -> SeatIdentity;
+    /// The seat's row of a movie manifest, as the machine started. The three
+    /// digests of [`Self::identity`] are then those of this row. A seat without
+    /// one cannot record.
+    fn manifest(&self) -> Option<&SeatManifest> {
+        None
+    }
+    /// The state hash at the current cut (ADR-0003 §7). It changes nothing.
+    ///
+    /// # Errors
+    /// Returns an error if the seat has no hash at this cut.
+    fn digest(&mut self) -> Result<u64, StateError> {
+        Err(StateError::Unsupported)
+    }
     /// Accept host events at the current cut (ADR-0002 §3.6). The seat stamps
     /// an event that carries no time.
     ///

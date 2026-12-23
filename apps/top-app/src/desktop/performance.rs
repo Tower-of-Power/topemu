@@ -95,7 +95,21 @@ impl System {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel)
                 || top_runtime::performance::PCE_STAGES.contains(&stage);
         }
-        if matches!(self, Self::Tdo | Self::GameBoyAdvance | Self::Atari5200) {
+        if matches!(self, Self::Tdo) {
+            return matches!(
+                stage,
+                Presentation
+                    | Scheduler
+                    | Idle
+                    | Ui
+                    | Panel
+                    | Video
+                    | Stage::TdoArm
+                    | Stage::TdoCel
+                    | Stage::TdoDspp
+            );
+        }
+        if matches!(self, Self::GameBoyAdvance | Self::Atari5200) {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);
         }
         if matches!(self, Self::Jaguar) {
@@ -193,7 +207,10 @@ impl System {
             | Stage::JagGpu
             | Stage::JagDsp
             | Stage::JagBlitter
-            | Stage::JagObjects => false,
+            | Stage::JagObjects
+            | Stage::TdoArm
+            | Stage::TdoCel
+            | Stage::TdoDspp => false,
         }
     }
 
@@ -216,6 +233,7 @@ impl System {
             }
             Stage::Scheduler if matches!(self, Self::Snes) => "Coordination (board, DMA, audio)",
             Stage::Scheduler if matches!(self, Self::Nes) => "Console (2A03/2A07, PPU, APU)",
+            Stage::Scheduler if matches!(self, Self::Tdo) => "Console (CLIO, scanout, DMA, drive)",
             Stage::Scheduler if matches!(self, Self::Jaguar) => {
                 "Console (bus, video timing, Jerry I/O)"
             }
