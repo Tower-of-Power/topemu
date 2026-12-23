@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bit-exact Play-mode scheduler fast path for SNES (`SnesAvStage` with `()`,
 //! empty `DebugRequest`, no cartridge clock chip, overlay, or media device,
-//! and no external latch or light gun).
+//! and no external latch).
 //!
 //! Combines five semantics-preserving optimizations:
 //! 1. Concrete `DirectVideoSink` scanline run batching (eliminates per-pixel
@@ -14,7 +14,9 @@
 //!    (`apu.tick` -> `master strobe` -> `apu.sample_port`).
 //! 4. O(1) multi-clock master skipping across DRAM refresh holds, DMA/HDMA
 //!    countdowns, CPU cycle countdowns, startup wait, and dormant `STP`/`WAI`
-//!    windows, updating `Io::h_counter` in closed form for `old_h >= 10`.
+//!    windows, updating `Io::h_counter` in closed form for `old_h >= 10`. A
+//!    light gun latches the counters at one known clock of its line, which ends
+//!    a skip like the other events of the line.
 //! 5. Lazy catch-up of the NEC DSP, ST018 and Cx4. Each owns its oscillator and
 //!    meets the console only at host accesses, so it runs up to the edge of such
 //!    an access, to the last edge before a warm reset, and to the exit cut. The
@@ -208,7 +210,6 @@ impl Machine {
             && self.state.sufami_turbo.is_none()
             && !self.state.misc.as_ref().is_some_and(MiscScalars::has_clock)
             && !self.state.ppu.has_external_latch()
-            && !self.state.io.has_light_gun()
     }
 
     /// Run the chips with their own oscillator to the last edge before the warm
@@ -252,6 +253,11 @@ impl Machine {
         }
         if v < self.state.raster.display_end && self.state.dma.hdma_enabled() && h < 1104 {
             stop_h = stop_h.min(1104);
+        }
+        if let Some(gun_h) = self.state.io.light_gun_clock(&self.state.raster)
+            && h < gun_h
+        {
+            stop_h = stop_h.min(gun_h);
         }
         let mut max_k = u64::from(stop_h.saturating_sub(h + 1));
         max_k = max_k.min(u64::from(
@@ -668,6 +674,7 @@ impl Machine {
                         s.line_start = now;
                     }
                 }
+                let _ = s.io.tick_light_gun(&mut s.raster);
                 s.io.tick(s.raster, now);
                 s.dma
                     .sample_hdma(now, s.line_start, s.raster, self.board.cpu());
