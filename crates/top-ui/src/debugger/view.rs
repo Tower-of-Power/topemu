@@ -2,9 +2,9 @@
 use super::{LISTING_ROWS, memory, memory_bounds, parse_address};
 use std::collections::HashMap;
 use top_host_api::{
-    AddressSpace, DebugCpu, DebugError, FieldInfo, LastWriter, ListingLine, Location, Probe,
-    Register, Rule, RuleId, RuleSelector, SourceId, SourceView, StepUnit, Time, TraceCpuMask,
-    WriterOrigin,
+    AddressSpace, DebugCpu, DebugError, FieldInfo, LastWriter, ListingLine, Location,
+    NgpBiosLogView, NgpHardwareView, NgpProbeExt, NgpProfilerView, Probe, Register, Rule, RuleId,
+    RuleSelector, SourceId, SourceView, StepUnit, Time, TraceCpuMask, WriterOrigin,
 };
 
 /// An owned request for the debugger's visible data. Capture it on the core
@@ -240,7 +240,7 @@ impl ViewRequest {
                 .field()
                 .map(|field| field.info)
                 .or_else(|| probe.field_info()),
-            iterations: probe.ngp_iterations(),
+            iterations: probe.ngp_ext().and_then(NgpProbeExt::ngp_iterations),
             steps_fields: probe.steps_fields(),
             trace_cpus: probe.trace_cpus(),
             trace_cpu_choices: probe.trace_cpu_choices(),
@@ -429,6 +429,10 @@ impl View {
 }
 
 impl Probe for View {
+    fn ngp_ext(&self) -> Option<&dyn NgpProbeExt> {
+        self.iterations.map(|_| self as &dyn NgpProbeExt)
+    }
+
     fn a5200_video_tracking(&self) -> Option<bool> {
         self.a5200_video_tracking
     }
@@ -569,9 +573,6 @@ impl Probe for View {
     fn last_writer_tracking(&self) -> Option<bool> {
         self.writer_tracking
     }
-    fn ngp_iterations(&self) -> Option<bool> {
-        self.iterations
-    }
     fn steps_branch_delay_slot(&self, master: SourceId) -> bool {
         self.cpu(master).is_ok_and(|cpu| cpu.branch_step)
     }
@@ -593,6 +594,47 @@ impl Probe for View {
         Err(DebugError::Unsupported)
     }
     fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+}
+
+/// The controls read the block-repeat switch from a view. The tool panels carry the rest in
+/// [`super::tools::Data`].
+impl NgpProbeExt for View {
+    fn ngp_iterations(&self) -> Option<bool> {
+        self.iterations
+    }
+    fn set_ngp_iterations(&mut self, _: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    fn ngp_profiler_enabled(&self) -> Option<bool> {
+        None
+    }
+    fn set_ngp_profiler(&mut self, _: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    fn ngp_profiler_view(&self) -> Result<NgpProfilerView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    fn clear_ngp_profiler(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    fn ngp_hardware(&self) -> bool {
+        false
+    }
+    fn ngp_view(&self) -> Result<NgpHardwareView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    fn ngp_bios_log_tracking(&self) -> Option<bool> {
+        None
+    }
+    fn set_ngp_bios_log(&mut self, _: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    fn ngp_bios_log_view(&self) -> Result<NgpBiosLogView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    fn clear_ngp_bios_log(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 }

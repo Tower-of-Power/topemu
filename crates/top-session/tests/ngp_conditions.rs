@@ -8,9 +8,9 @@ use top_core::{
     ngp::{BIOS_LEN, Model, NgpExt},
 };
 use top_host_api::{
-    AddressSpace, CdlConfig, CdlFlags, DebugError, Probe, Rule, RuleAction, RuleHitCategory,
-    RuleOptions, RuleSelector, RuleTrigger, SourceId, StepUnit, StopDetail, StopReason,
-    TraceConfig, TraceCpuMask,
+    AddressSpace, CdlConfig, CdlFlags, DebugError, NgpProbeExt, Probe, Rule, RuleAction,
+    RuleHitCategory, RuleOptions, RuleSelector, RuleTrigger, SourceId, StepUnit, StopDetail,
+    StopReason, TraceConfig, TraceCpuMask,
 };
 use top_session::{NgpDebugSession, NgpRun, TLCS900H, TLCS900H_SPACE};
 

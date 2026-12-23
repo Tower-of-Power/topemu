@@ -55,8 +55,9 @@ use top_host_api::{
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
     GbApuView, GbEventsView, GbMapperDebug, GtiaRenderFrame, GtiaRenderOptions, GtiaView,
     GuestFaultsView, LspcView, LynxEventsView, MdAudioDebug, NeoBusView, NeoEventsView,
-    NeoSystemDebug, PokeyView, Probe, SnesEventsView, SourceId, TraceLogView, TranscriptView,
-    VdpRasterView, WorkspaceCommand as Action, Ym2610Debug, Ym2610VgmCapture,
+    NeoSystemDebug, NgpCommand, NgpProbeExt, PokeyView, Probe, SnesEventsView, SourceId,
+    TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action, Ym2610Debug,
+    Ym2610VgmCapture,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -387,10 +388,11 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.cdl_summary().is_ok() {
         panels.push(Panel::Cdl);
     }
+    let ngp = probe.ngp_ext();
     if probe.profiler_enabled().is_some()
         || probe.md_profiler_enabled().is_some()
         || probe.a2600_profiler_enabled().is_some()
-        || probe.ngp_profiler_enabled().is_some()
+        || ngp.is_some_and(|ngp| ngp.ngp_profiler_enabled().is_some())
     {
         panels.push(Panel::Profile);
     }
@@ -412,10 +414,10 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.snes_ppu_supported() {
         panels.push(Panel::SnesPpu);
     }
-    if probe.ngp_hardware() {
+    if ngp.is_some_and(NgpProbeExt::ngp_hardware) {
         panels.push(Panel::Hardware);
     }
-    if probe.ngp_bios_log_tracking().is_some() {
+    if ngp.is_some_and(|ngp| ngp.ngp_bios_log_tracking().is_some()) {
         panels.push(Panel::Bios);
     }
     if !matches!(probe.a2600_view(), Err(DebugError::Unsupported)) {
@@ -674,8 +676,12 @@ impl Request {
                     probe.gba_wait_costs(),
                 )
             }
-            Panel::Profile if probe.ngp_profiler_enabled().is_some() => {
-                Data::NgpProfile(probe.ngp_profiler_view().ok().map(Box::new))
+            Panel::Profile
+                if probe
+                    .ngp_ext()
+                    .is_some_and(|ngp| ngp.ngp_profiler_enabled().is_some()) =>
+            {
+                Data::NgpProfile(probe.ngp_ext()?.ngp_profiler_view().ok().map(Box::new))
             }
             Panel::Profile if probe.a2600_profiler_enabled().is_some() => {
                 Data::A2600Profile(probe.a2600_profiler_view().ok().map(Box::new))
@@ -707,7 +713,13 @@ impl Request {
                 download: self.snes_spc_download.then(|| probe.snes_spc_download()),
             })),
 
-            Panel::Hardware => Data::NgpHardware(probe.ngp_view().map(Box::new)),
+            Panel::Hardware => Data::NgpHardware(
+                probe
+                    .ngp_ext()
+                    .ok_or(DebugError::Unsupported)
+                    .and_then(NgpProbeExt::ngp_view)
+                    .map(Box::new),
+            ),
             Panel::GbaGraphics => Data::GbaGraphics(
                 self.gba_graphics,
                 Box::new(probe.gba_graphics_view(self.gba_graphics).ok()?),
@@ -730,9 +742,10 @@ impl Request {
                 }
             }
             Panel::Bios => {
-                let on = probe.ngp_bios_log_tracking()?;
+                let ngp = probe.ngp_ext()?;
+                let on = ngp.ngp_bios_log_tracking()?;
                 let view = on
-                    .then(|| probe.ngp_bios_log_view().ok().map(Box::new))
+                    .then(|| ngp.ngp_bios_log_view().ok().map(Box::new))
                     .flatten();
                 Data::NgpBios { on, view }
             }
@@ -1434,7 +1447,12 @@ impl Tools {
                 },
             ) => gba::bios(ui, *on, *irq, *exception, log.as_deref()),
             (Panel::Bios, Data::NgpBios { on, view }) => {
-                let cmd = tracking(ui, *on, Action::NgpBios, Action::ClearNgpBios);
+                let cmd = tracking(
+                    ui,
+                    *on,
+                    |on| ngp::command(NgpCommand::BiosLog(on)),
+                    ngp::command(NgpCommand::ClearBiosLog),
+                );
                 if let Some(view) = view {
                     ngp::bios(ui, view);
                 } else if *on {

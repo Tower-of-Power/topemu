@@ -1076,7 +1076,9 @@ impl Debugger {
             {
                 cmd = Some(Command::Step(StepUnit::Field));
             }
-            if let Some(mut iterations) = probe.ngp_iterations()
+            if let Some(mut iterations) = probe
+                .ngp_ext()
+                .and_then(top_host_api::NgpProbeExt::ngp_iterations)
                 && ui
                     .checkbox(&mut iterations, "Each repeat")
                     .on_hover_text(
@@ -1084,9 +1086,11 @@ impl Debugger {
                     )
                     .changed()
             {
-                cmd = Some(Command::Workspace(
-                    top_host_api::WorkspaceCommand::NgpIterations(iterations),
-                ));
+                cmd = Some(Command::Workspace(top_host_api::WorkspaceCommand::Family(
+                    top_host_api::FamilyCommand::Ngp(top_host_api::NgpCommand::Iterations(
+                        iterations,
+                    )),
+                )));
             }
             let pce = cpus[self.cpu].name == top_host_api::PCE_CPU_NAME;
             let source_pc = pce

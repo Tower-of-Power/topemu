@@ -7,9 +7,15 @@
 use crate::{design::text, k2ge};
 use egui::Ui;
 use top_host_api::{
-    NgpBiosCall, NgpBiosForm, NgpBiosLogView, NgpFlashBusy, NgpFlashChip, NgpFlashPhase,
-    NgpHaltMode, NgpHardwareView, NgpMixControl, NgpMixSource, NgpVoice, ngp_bios_signature,
+    FamilyCommand, NgpBiosCall, NgpBiosForm, NgpBiosLogView, NgpCommand, NgpFlashBusy,
+    NgpFlashChip, NgpFlashPhase, NgpHaltMode, NgpHardwareView, NgpMixControl, NgpMixSource,
+    NgpVoice, WorkspaceCommand, ngp_bios_signature,
 };
+
+/// A Pocket command as a workspace command.
+pub(super) const fn command(command: NgpCommand) -> WorkspaceCommand {
+    WorkspaceCommand::Family(FamilyCommand::Ngp(command))
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum Page {
