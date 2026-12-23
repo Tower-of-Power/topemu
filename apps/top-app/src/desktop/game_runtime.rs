@@ -636,9 +636,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Some(Pending::Load(slot)),
                         Err(CommandError::Load(top_session::GuardError::Load(error))),
                     ) if game.family == top_content::Family::Jaguar => {
-                        self.report(match error {
-                            top_host_api::StateError::Incompatible => t!("jaguar-state-machine-mismatch", slot = slot.get()),
-                            _ => t!("jaguar-state-invalid", slot = slot.get()),
+                        self.report(if error == top_host_api::StateError::Incompatible {
+                            t!("jaguar-state-machine-mismatch", slot = slot.get())
+                        } else {
+                            t!("jaguar-state-invalid", slot = slot.get())
                         });
                     }
                     // A cartridge can start on another console than the one

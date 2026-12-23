@@ -106,11 +106,30 @@ pub struct PrivatePrefix {
     pub inputs: Inputs,
 }
 
+/// The pins as the board samples them for one `run`.
+///
+/// `reset` and `irl` carry an edge identity or a time, so the core can tell a
+/// new edge from an old level. `nmi` and `external_break` are plain levels.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Inputs {
     pub reset: AsyncIn,
+    /// NMI pin level, high when idle. The core finds the edge that ICR.NMIE
+    /// selects by comparing this level with the one it last observed, in
+    /// [`Sh7604::observe_pins_at`]. A pulse that starts and ends between two
+    /// observations is therefore lost, and so is a second edge that arrives
+    /// before the first is taken.
+    ///
+    /// This has no effect on a board that never moves the pin (the 32X ties it
+    /// high). A board that drives NMI must supply an edge identity, as ADR-0004
+    /// §2.3 requires for edge-latched inputs. This field cannot carry one:
+    /// replace it with a `top_bus::Received` and keep the accepted `edge_id` in
+    /// the core's state, which changes the saved layout.
     pub nmi: bool,
     pub irl: top_bus::Received,
+    /// External user break request, active high, sampled only at an
+    /// instruction boundary. A pulse between two boundaries is lost. No board
+    /// drives it: construction refuses `Config::external_break`. A board that
+    /// needs it must supply an edge identity, as for `nmi`.
     pub external_break: bool,
 }
 // tablegen: selector
@@ -554,7 +573,6 @@ pub struct Scalars {
     older_mask: u8,
     pending_addr: u32,
     pub now: u64,
-    pub retired: u64,
     stage: Stage,
     mem: Memory,
     seq: u32,
@@ -579,7 +597,6 @@ pub struct Scalars {
 
     qualified: u8,
     filter: IrlFilter,
-    pub last_interrupt: Option<u64>,
 }
 /// The chip's side of a CPU or DMA bus retry. It is derived from the
 /// saved continuation, including whether the chip has accepted the grant.
@@ -615,11 +632,12 @@ impl Scalars {
     }
 }
 
+// Ids 4 and 29 held the retirement count and the last accepted interrupt up
+// to v5. They must not be reused.
 pod_struct!(Scalars {
     1 => regs: Registers,
     2 => cache: CacheControl,
     3 => now: u64,
-    4 => retired: u64,
     5 => stage: Stage,
     6 => mem: Memory,
     7 => seq: u32,
@@ -642,7 +660,6 @@ pod_struct!(Scalars {
     24 => nmi: bool,
     25 => nmi_pending: bool,
     28 => qualified: u8,
-    29 => last_interrupt: Option<u64>,
     30 => peripherals: crate::peripherals::PeripheralState,
     31 => pending_pair: Option<u32>,
     32 => pending_addr: u32,
@@ -774,6 +791,9 @@ pub struct Sh7604 {
     decoded_ram: alloc::boxed::Box<[[Decoded; 2]]>,
     dirty_code: [bool; 256],
     config: Config,
+    // Observations: neither feeds behaviour, so neither is saved or hashed.
+    retired: u64,
+    last_interrupt: Option<u64>,
     s: Scalars,
     data: MemBlock,
 }
@@ -817,6 +837,8 @@ impl Sh7604 {
             #[cfg(feature = "fold-coverage")]
             fold_coverage: FoldCoverage::default(),
             fast_paths: true,
+            retired: 0,
+            last_interrupt: None,
             irq_horizon: 0,
             horizon_frt_only: false,
             horizon_inputs: None,
@@ -868,7 +890,6 @@ impl Sh7604 {
                 older_mask: 0,
                 pending_addr: 0,
                 now: 0,
-                retired: 0,
                 stage: Stage::ResetPc,
                 mem: Memory {
                     active: false,
@@ -903,7 +924,6 @@ impl Sh7604 {
 
                 qualified: 0,
                 filter: IrlFilter::IDLE,
-                last_interrupt: None,
             },
         };
         cpu.reset(false);
@@ -1420,6 +1440,18 @@ impl Sh7604 {
     pub fn state(&self) -> &Scalars {
         &self.s
     }
+    /// Instructions this instance has retired. A load does not change it.
+    #[must_use]
+    #[inline]
+    pub fn retired(&self) -> u64 {
+        self.retired
+    }
+    /// Time of the last interrupt accepted since power-on or the last load.
+    #[must_use]
+    #[inline]
+    pub fn last_interrupt(&self) -> Option<u64> {
+        self.last_interrupt
+    }
     #[must_use]
     pub fn cache_data(&self) -> &[u8] {
         self.data.bytes()
@@ -1483,12 +1515,28 @@ impl Sh7604 {
         s.asynchronous_entry = false;
         s.vector_gap = false;
     }
+    /// Report a change of the core's own run state at its current edge.
+    fn probe_accept<B: Bus>(&self, bus: &mut B, kind: top_bus::InputKind) {
+        if B::OBSERVED {
+            bus.probe(&top_bus::ProbeEvent::Accept {
+                master: self.config.master,
+                kind,
+                at: self.s.now,
+            });
+        }
+    }
     fn accept_watchdog_reset<B: Bus>(&mut self, bus: &mut B, inputs: &Inputs, at: u64) -> bool {
         let Some((manual, remaining)) = self.s.peripherals.watchdog_reset() else {
             return false;
         };
         let wdt = self.s.peripherals.wdt.retain_during_self_reset();
         let free = bus.abandon(self.config.master, at);
+        if B::OBSERVED {
+            // The remaining reset pulse is charged to `now` below, so there is
+            // no held state to leave and no wake follows. If the core slept,
+            // this accept ends the sleep.
+            bus.probe_reset(self.config.master, at, free);
+        }
         self.s.peripherals.dma.abandon(bus, at);
         self.s.now = at;
         self.reset(manual);
@@ -2457,7 +2505,7 @@ impl Sh7604 {
                 }
                 self.calendar.invalidate();
                 s.peripherals.enter_sleep();
-                s.retired = s.retired.wrapping_add(1);
+                self.retired = self.retired.wrapping_add(1);
                 let slots = 3_u16.saturating_sub(s.external_slots);
                 self.charge(bus, slots);
                 // Sleep's charged exit can be past a board deadline.
@@ -2467,6 +2515,9 @@ impl Sh7604 {
                         master: self.config.master,
                         at: self.s.now,
                     });
+                    // The dormant state follows its instruction's end
+                    // (ADR-0007 §7.1), once per SLEEP.
+                    self.probe_accept(bus, top_bus::InputKind::Dormant);
                 } else if B::BOUNDARY_RECEIPTS && self.s.now > bus.boundary_horizon() {
                     bus.retain_boundary(self.config.master, self.s.now, None);
                 }
@@ -2801,7 +2852,7 @@ impl Sh7604 {
         let spent = u64::from(entry_steps - steps) + 1;
         let retired = spent / 2;
         if retired != 0 {
-            s.retired = s
+            self.retired = self
                 .retired
                 .wrapping_add(retired - u64::from(s.asynchronous_entry));
             s.asynchronous_entry = false;
@@ -3003,7 +3054,7 @@ impl Sh7604 {
         s.word = decoded.word;
         self.instruction = decoded;
         if retired != 0 {
-            s.retired = s
+            self.retired = self
                 .retired
                 .wrapping_add(retired - u64::from(s.asynchronous_entry));
             s.asynchronous_entry = false;
@@ -3261,7 +3312,7 @@ impl Sh7604 {
             s.slots = 1 + s.stalls;
             s.shared_ex = Some(ma);
             s.stage = Stage::Idle;
-            s.retired = s.retired.wrapping_add(u64::from(!s.asynchronous_entry));
+            self.retired = self.retired.wrapping_add(u64::from(!s.asynchronous_entry));
             s.asynchronous_entry = false;
             #[cfg(feature = "fold-coverage")]
             {
@@ -3436,8 +3487,7 @@ impl Sh7604 {
             // lands on Idle.
             self.charge(bus, self.s.slots.saturating_sub(self.s.external_slots));
             self.s.stage = Stage::Idle;
-            self.s.retired = self
-                .s
+            self.retired = self
                 .retired
                 .wrapping_add(u64::from(!self.s.asynchronous_entry));
             self.s.asynchronous_entry = false;
@@ -3742,7 +3792,7 @@ impl Sh7604 {
             .fetched_next
             .unwrap_or(Stage::Idle);
         if !self.s.asynchronous_entry {
-            self.s.retired = self.s.retired.wrapping_add(1);
+            self.retired = self.retired.wrapping_add(1);
         }
         if B::OBSERVED && !self.s.asynchronous_entry {
             bus.probe(&top_bus::ProbeEvent::InsnEnd {
@@ -3850,7 +3900,11 @@ impl Sh7604 {
                 }
                 self.s.reset_id = inputs.reset.edge_id;
                 // H reset captures are always accepted (ADR-0007 §6).
-                self.s.now = bus.abandon(self.config.master, edge);
+                let free = bus.abandon(self.config.master, edge);
+                self.s.now = free;
+                if B::OBSERVED {
+                    bus.probe_reset(self.config.master, edge, free);
+                }
                 self.s.peripherals.dma.abandon(bus, edge);
                 self.s.peripherals.reset_watchdog_pin();
                 self.s.mem.active = false;
@@ -3933,6 +3987,7 @@ impl Sh7604 {
                             return Stop::Bound;
                         }
                         self.s.now = release;
+                        self.probe_accept(bus, top_bus::InputKind::Wake);
                         self.reset(!inputs.nmi && self.config.manual_reset);
                         if self.config.warm_restart_vectors && self.s.reset_id > 1 {
                             self.s.reset_base = 8;
@@ -4172,6 +4227,9 @@ impl Sh7604 {
                             && !s.dma_fault_seen
                         {
                             s.dma_fault_seen = true;
+                            if B::OBSERVED && self.s.stage.properties().sleeping {
+                                self.probe_accept(bus, top_bus::InputKind::Wake);
+                            }
                             self.exception(10, self.s.regs.pc, Entry::Interrupt);
                             continue;
                         }
@@ -4217,7 +4275,15 @@ impl Sh7604 {
                                     self.config.standby_wake_clocks[s.peripherals.wdt_selector()];
                                 s.now = s.now.saturating_add(u64::from(clocks) * 7);
                             }
-                            s.last_interrupt = Some(accepted);
+                            self.last_interrupt = Some(accepted);
+                            if B::OBSERVED && s.stage.properties().sleeping {
+                                // After the oscillator settles, for standby.
+                                bus.probe(&top_bus::ProbeEvent::Accept {
+                                    master: self.config.master,
+                                    kind: top_bus::InputKind::Wake,
+                                    at: s.now,
+                                });
+                            }
                             let credit =
                                 u16::from(sample.is_some()) + u16::from(s.shared_ex.is_some());
                             self.exception(v, self.s.regs.pc, Entry::Interrupt);
@@ -4400,7 +4466,7 @@ impl Stateful for Sh7604 {
     type Scalars = Scalars;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"SH2 ";
-    const VERSION: u16 = 5;
+    const VERSION: u16 = 6;
     fn config(&self) -> &Config {
         &self.config
     }
@@ -4411,6 +4477,7 @@ impl Stateful for Sh7604 {
     fn load_scalars(&mut self, src: &Scalars) {
         self.invalidate_calendar();
         self.irq_horizon = 0;
+        self.last_interrupt = None;
         self.s = *src;
         for (set, fetch) in self.fetch_sets.iter_mut().enumerate() {
             fetch.sync(&src.cache, set);

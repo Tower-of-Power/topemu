@@ -33,4 +33,4 @@ Document route first: extract a claim-by-claim prose table from Nuked-OPN2 behav
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+`crates/top-opn2` implements both parts as `Config::YM2612` and `Config::YM3438`. They differ in status ports, status hold time, CSM trigger and DAC output. The Mega Drive composition uses `YM2612` (`crates/top-audio/src/md.rs`), and no hack is registered.
