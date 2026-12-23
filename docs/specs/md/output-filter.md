@@ -59,9 +59,9 @@ All values are nominal corners rounded to 10 Hz. The fit columns give the rms er
 | cdx | 2nd, 17200 Hz, Q 0.48 | 2nd, 6280 Hz, Q 1.12 | 60 | 0.04 | 0.18 | `hw-measured`, one unit |
 
 - **Units differ.** Two VA3 units gave 3247 and 3226 Hz. The Japanese and US VA6 differ by 5 %, about as much as two revisions do. A corner describes the recorded unit.
-- **PSG %.** The FM prefilter lifts 1 kHz by 0.1 to 0.2 dB. The existing percentages were measured at the jack near 1 kHz, so the last column multiplies them by the prefilter gain at 1010 Hz to keep the measured balance. With the filter bypassed the current percentages stay in force.
+- **PSG %.** The FM prefilter lifts 1 kHz by about 0.1 to 0.25 dB. The existing percentages were measured at the jack near 1 kHz, so the last column multiplies them by the prefilter gain at 1010 Hz to keep the measured balance. With the filter bypassed the current percentages stay in force.
 - **LM324 boards** (VA7, Model 2 VA0, VA1 and VA1.8). Their treble loss grows with level, so no linear filter fits them over the whole range. For the three Model 2 boards the table holds the linear part: PSG up to 5 kHz and FM fundamentals up to 6 kHz. The rest is [U-3830](../../unknowns/U-3830-md-lm324-output-stage-level-dependence.md).
-- **Not presets today.** Two Genesis 3 units (VA1 and VA2, mono) fit a second-order shared filter near 9.1 kHz with Q 1.0 and 1.2, and a first-order FM filter near 7 to 8 kHz (0.7 to 0.8 dB rms).
+- **Not presets today.** Two Genesis 3 units (VA1 and VA2, mono) fit a second-order shared filter near 9.1 kHz with Q 1.0 and 1.2, and a first-order FM filter near 7 to 8 kHz (0.7 to 0.8 dB rms). A Genesis 3 preset is outside this spec, because its level balance is not measured ([U-0007](../../unknowns/U-0007-md-analog-audio-per-board.md)).
 - **VA3 mono AV jack.** It fits a pole at 3020 Hz and a second near 59 kHz. A connector choice is outside this spec ([U-0134](../../unknowns/U-0134-md-board-headphone-vs-av-gain.md)).
 - **High-pass.** None, as in BlastEm. The recordings show coupling corners mostly between 6 and 24 Hz, but they include the recording interface ([U-3831](../../unknowns/U-3831-md-output-coupling-high-pass.md)).
 - **Custom preset.** It keeps the filter of the preset it was started from.
@@ -127,7 +127,7 @@ Compute them offline, commit the integers and keep the formula beside them, as t
 | xeye | 9294246, 2644955, −8849886, 4011871 | 4735361, 1308176, −18905743, 8172064 |
 | cdx | 10650864, 2346701, −3933690, 154039 | 5932152, 1661790, −17236305, 8053031 |
 
-Error of the digital filter against the analogue formula: a one-pole preset is within 0.12 dB up to 15 kHz and 0.74 dB too bright at 20 kHz. A cascade is within 0.32 dB up to 15 kHz and 1.9 dB at 20 kHz, where FM is already more than 25 dB down.
+Error of the digital filter against the analogue formula: a one-pole preset is within 0.13 dB up to 15 kHz and 0.74 dB too bright at 20 kHz. A cascade is within 0.32 dB up to 15 kHz and 2.0 dB at 20 kHz, where FM is already more than 25 dB down.
 
 The FM path keeps its existing projection droop (0.51 dB frame hold plus about 0.63 dB interval average at 10 kHz, per [ADR-0005 §4](../../adr/0005-presentation-enhancement-integrity.md)). The hold belongs to the measured response as well; the interval average does not and stays uncompensated.
 

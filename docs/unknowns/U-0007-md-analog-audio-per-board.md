@@ -36,7 +36,7 @@ The [output filter specification](../specs/md/output-filter.md) answers the low-
 - Model 2, Nomad, X'Eye and CDX add a second-order low-pass on FM only. Model 1 VA7 belongs to this group.
 - So both community claims have a basis. PSG rolls off alike on most boards, Model 2 FM keeps more level up to about 5 kHz, and it falls much faster above that.
 
-Still open here: Model 1 VA0, VA4 and VA5 and Model 2 VA2 (no usable recording), differences between units, the absolute output level, and the output differences in [U-0134](U-0134-md-board-headphone-vs-av-gain.md). Separate entries hold the [LM324 level dependence](U-3830-md-lm324-output-stage-level-dependence.md), the [coupling corners](U-3831-md-output-coupling-high-pass.md) and the [expansion input response](U-3832-md-expansion-audio-response.md).
+Still open here: Model 1 VA0, VA4 and VA5 and Model 2 VA2 (no usable recording), the FM/PSG balance of the Genesis 3 (its recordings are mono), differences between units, the absolute output level, and the output differences in [U-0134](U-0134-md-board-headphone-vs-av-gain.md). Separate entries hold the [LM324 level dependence](U-3830-md-lm324-output-stage-level-dependence.md), the [coupling corners](U-3831-md-output-coupling-high-pass.md) and the [expansion input response](U-3832-md-expansion-audio-response.md).
 
 ## How it could be settled
 
