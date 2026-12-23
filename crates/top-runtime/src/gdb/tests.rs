@@ -17,6 +17,7 @@ mod arm;
 mod huc6280;
 mod multi;
 mod neo;
+mod sh2;
 mod v810;
 
 use super::{

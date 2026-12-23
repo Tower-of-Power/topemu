@@ -680,7 +680,7 @@ pub fn pcfx_fxbmp_option() -> OptionDef {
             .collect(),
         default: "off".into(),
         takes_effect_on_load: true,
-        enhancement: None,
+        enhancement: Some(EnhancementClass::Configuration),
     }
 }
 

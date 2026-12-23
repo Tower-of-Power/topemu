@@ -500,7 +500,9 @@ fn archive_paths_are_filtered_before_identification() {
     members.extend(valid.iter().map(|name| (name.as_str(), rom.as_slice())));
     // This scan admits Mega Drive cartridges. These names belong to another
     // system whatever the bytes say.
-    let other_systems = ["A52", "CAR", "A78", "GBA", "AGB", "MB", "J64", "JAG"];
+    let other_systems = [
+        "A52", "CAR", "A78", "GBA", "AGB", "MB", "J64", "JAG", "ABS", "COF",
+    ];
     let admitted: Vec<_> = valid
         .iter()
         .map(String::as_str)

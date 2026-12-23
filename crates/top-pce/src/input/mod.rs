@@ -57,12 +57,26 @@ impl PceButtons {
     pub const ALL: u16 = 0x0fff;
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct PadState {
     #[id(1)]
     pub pins: u8,
     #[id(2)]
     pub pressed: u8,
+}
+
+impl PadState {
+    /// SEL and CLR start low (board note 16). The host has pressed nothing.
+    const POWER_ON: Self = Self {
+        pins: 0,
+        pressed: 0,
+    };
+}
+
+impl Default for PadState {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
 }
 
 pub enum Input {
