@@ -983,6 +983,10 @@ impl MdSettings {
         let mut board = self.load_board();
         let tmss = board.select_tmss(self.value(TMSS_KEY) == Some("on"), tmss);
         let options = self.load_options(bytes, format, board)?;
+        let firmware = crate::MdFirmwareIdentity {
+            tmss: crate::MediumIdentity::of(&tmss),
+            svp: crate::MediumIdentity::of(irom),
+        };
         let mut system = System::load_image(board, bytes, format, tmss, irom, options, instance)?;
         if let Some(save) = save
             && system
@@ -994,7 +998,9 @@ impl MdSettings {
             system.import_save(save).map_err(MdLoadError::Cartridge)?;
         }
         settings.configure_ports(&mut system)?;
-        Ok(NativeSession::configured(system, settings))
+        let mut session = NativeSession::configured(system, settings);
+        session.staging.firmware = firmware;
+        Ok(session)
     }
 
     /// Power on a USA XBAND cartridge and a separately normalized MD game.
