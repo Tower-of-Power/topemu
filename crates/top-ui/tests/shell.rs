@@ -444,9 +444,7 @@ fn open_fullscreen_menu(script: &mut UiScript, model: ShellModel<'_>) {
     script.frame(model, []);
     let overlay = script.frame(model, [UiEvent::PointerMoved([12., 1.])]);
     script.frame(model, [overlay.click("Game")]);
-    script
-        .frame(model, [])
-        .node(Role::MenuItem, "Open game…");
+    script.frame(model, []).node(Role::MenuItem, "Open game…");
 }
 
 #[test]
