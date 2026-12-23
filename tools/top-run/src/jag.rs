@@ -32,7 +32,7 @@ use top_session::{
 
 use super::pce::{write_output, write_ppm, write_wav};
 
-pub(super) const USAGE: &str = "top-run --jag FIELDS --boot FILE --wave FILE [--cart FILE] [--cd-bios FILE [--disc FILE]] [--memory-track FILE] [--model k|m|stub93|stub94] [--developer] [--pal]\n         [--pad FIELD:KEY+KEY]... [--shots DIR] [--every N] [--audio-out PATH.wav] [--saves DIR] [--reload FIELD] [--state-in FILE] [--state-out FILE] [--probe] [--video] [--turns [--blitter-fallback-stats]] [--peek 68000|gpu|dsp:ADDRESS:LENGTH]... [--list 68000|gpu|dsp:ADDRESS:ROWS]...\n         [--watch 68000|gpu|dsp:ADDRESS]... [--trace 68000|gpu|dsp[@PC]:STEPS] | [--exact]\n         keys: up down left right a b c option pause 0-9 star hash; an empty list releases everything";
+pub(super) const USAGE: &str = "top-run --jag FIELDS --boot FILE --wave FILE [--cart FILE] [--cd-bios FILE [--disc FILE]] [--memory-track FILE] [--model k|m|stub93|stub94] [--developer] [--pal]\n         [--pad FIELD:KEY+KEY]... [--shots DIR] [--every N] [--audio-out PATH.wav] [--saves DIR] [--reload FIELD] [--state-in FILE] [--state-out FILE] [--probe] [--video] [--turns [--play-fallback-stats | --blitter-fallback-stats]] [--peek 68000|gpu|dsp:ADDRESS:LENGTH]... [--list 68000|gpu|dsp:ADDRESS:ROWS]...\n         [--watch 68000|gpu|dsp:ADDRESS]... [--trace 68000|gpu|dsp[@PC]:STEPS] | [--exact]\n         keys: up down left right a b c option pause 0-9 star hash; an empty list releases everything";
 
 const KEYS: [(&str, u16); 9] = [
     ("b", 1),
@@ -112,7 +112,14 @@ struct Options {
     exact: bool,
     turns: bool,
     #[cfg(feature = "jag-play-stats")]
-    blitter_fallback_stats: bool,
+    fallback_report: Option<FallbackReport>,
+}
+
+#[cfg(feature = "jag-play-stats")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FallbackReport {
+    Blitter,
+    All,
 }
 
 impl Options {
@@ -132,12 +139,12 @@ impl Options {
                 "--exact" => out.exact = true,
                 "--turns" => out.turns = true,
                 #[cfg(feature = "jag-play-stats")]
-                "--blitter-fallback-stats" => out.blitter_fallback_stats = true,
+                "--blitter-fallback-stats" => out.fallback_report = Some(FallbackReport::Blitter),
+                #[cfg(feature = "jag-play-stats")]
+                "--play-fallback-stats" => out.fallback_report = Some(FallbackReport::All),
                 #[cfg(not(feature = "jag-play-stats"))]
-                "--blitter-fallback-stats" => {
-                    return Err(
-                        "--blitter-fallback-stats requires the jag-play-stats feature".into(),
-                    );
+                "--play-fallback-stats" | "--blitter-fallback-stats" => {
+                    return Err(format!("{flag} requires the jag-play-stats feature"));
                 }
                 "--probe" => out.probe = true,
                 "--video" => out.video = true,
@@ -199,11 +206,12 @@ impl Options {
                 "--turns selects the Play profile and cannot be combined with --exact".into(),
             );
         }
+        if out.turns && (out.probe || out.video || !out.watches.is_empty() || out.trace.is_some()) {
+            return Err("timing observation requires the Exact Jaguar profile".into());
+        }
         #[cfg(feature = "jag-play-stats")]
-        if out.blitter_fallback_stats
-            && (!out.turns || out.probe || out.video || !out.watches.is_empty())
-        {
-            return Err("--blitter-fallback-stats requires --turns with no probe, video capture, or watches".into());
+        if out.fallback_report.is_some() && !out.turns {
+            return Err("fallback statistics require --turns".into());
         }
         out.inputs.sort_by_key(|input| input.field);
         Ok(out)
@@ -404,12 +412,14 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Strin
             .map_err(|error| format!("watch: {error:?}"))?;
     }
     #[cfg(feature = "jag-play-stats")]
-    if options.blitter_fallback_stats {
-        session.start_blitter_fallback_stats();
+    if options.fallback_report.is_some() {
+        session.start_play_fallback_stats();
     }
     play(&options, &mut session)?;
     #[cfg(feature = "jag-play-stats")]
-    print_blitter_fallback_stats(&session);
+    if let Some(report) = options.fallback_report {
+        print_fallback_stats(&session, report);
+    }
     if let Some(trace) = options.trace {
         trace.run(&mut session)?;
     }
@@ -429,18 +439,40 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Strin
 }
 
 #[cfg(feature = "jag-play-stats")]
-fn print_blitter_fallback_stats(session: &JagSession) {
-    if let Some(stats) = session.blitter_fallback_stats() {
-        for (cause, count) in [
-            ("collision_stop", stats.collision_stop),
-            ("zero_outer_count", stats.zero_outer_count),
-            ("iteration_limit", stats.iteration_limit),
-            ("bus_target", stats.bus_target),
+fn print_fallback_stats(session: &JagSession, report: FallbackReport) {
+    let Some(stats) = session.play_fallback_stats() else {
+        return;
+    };
+    let blitter = stats.blitter;
+    for (cause, count) in [
+        ("collision_stop", blitter.collision_stop),
+        ("zero_outer_count", blitter.zero_outer_count),
+        ("iteration_limit", blitter.iteration_limit),
+        ("bus_target", blitter.bus_target),
+    ] {
+        println!(
+            "blitter_fallback cause={cause} commands={} system_ticks={}",
+            count.commands, count.system_ticks
+        );
+    }
+    if report == FallbackReport::All {
+        let op = stats.object_processor;
+        let cpu = stats.cpu;
+        for (cause, passes) in [
+            ("bus_unavailable", op.bus_unavailable),
+            ("no_hdb_budget", op.no_hdb_budget),
+            ("bus_target", op.bus_target),
+            ("hdb_budget", op.hdb_budget),
         ] {
-            println!(
-                "blitter_fallback cause={cause} commands={} system_ticks={}",
-                count.commands, count.system_ticks
-            );
+            println!("op_fallback cause={cause} passes={passes}");
+        }
+        for (cpu, cause, edges) in [
+            ("68000", "bus", cpu.m68k_bus),
+            ("68000", "sideload", cpu.m68k_sideload),
+            ("gpu", "pipeline", cpu.gpu_pipeline),
+            ("dsp", "pipeline", cpu.dsp_pipeline),
+        ] {
+            println!("cpu_fallback cpu={cpu} cause={cause} system_edges={edges}");
         }
     }
 }

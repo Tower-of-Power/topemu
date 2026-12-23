@@ -151,7 +151,7 @@ impl Rig {
         core.restore(&snapshot)?;
         Ok(Self {
             core,
-            board: Board { now, ram },
+            board: Board { ram, now },
         })
     }
 

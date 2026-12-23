@@ -222,13 +222,9 @@ fn portable_and_positional_refusals_leave_the_live_disk_and_cut_intact() {
     let save = original.confirmed_save().unwrap().to_vec();
     for context in [StateContext::File, StateContext::SameBinary] {
         let foreign = other.save_bytes(context).unwrap();
-        let same = original.save_bytes(context).unwrap();
+        let own = original.save_bytes(context).unwrap();
         assert!(original.load_bytes(context, &foreign).is_err());
-        assert!(
-            original
-                .load_bytes(context, &same[..same.len() - 1])
-                .is_err()
-        );
+        assert!(original.load_bytes(context, &own[..own.len() - 1]).is_err());
         assert_eq!(original.state_hash().unwrap(), hash);
         assert_eq!(original.cut(), cut);
         assert_eq!(original.confirmed_save(), Some(save.as_slice()));
@@ -237,6 +233,10 @@ fn portable_and_positional_refusals_leave_the_live_disk_and_cut_intact() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "One tray sequence, checked step by step."
+)]
 fn runtime_exposes_fds_tray_status_and_handles_eject_select_insert() {
     use crate::{Command, Event, MonotonicClock, NullAudioDevice, Runtime, RuntimeOptions};
 

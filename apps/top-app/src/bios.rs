@@ -3,20 +3,20 @@
 use std::{
     borrow::Cow,
     fs, io,
-    io::Read,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, Sender},
 };
 
 use top_content::PcfxBoard;
-use top_host_api::OptionSet;
+use top_host_api::{OptionDef, OptionSet, OptionValue};
+use top_i18n::t;
 use top_platform_sdl::{Window, choose_firmware, choose_folder};
 use top_runtime::{
     config::{Config, ConfigFile},
-    firmware::{Dump, Folder, Slot},
+    firmware::{Dump, Folder, Slot, images},
 };
 use top_session::{CdRegion, MdSettings, SmsBios, SmsBoard, TMSS_KEY};
-use top_ui::settings::{AlternativeBoot, BiosEdit, BiosPage, BiosRow};
+use top_ui::settings::{AlternativeBoot, BiosEdit, BiosImage, BiosImages, BiosPage, BiosRow};
 
 use crate::launch::{a2600, gb, jag, neogeo, ngcd, ngp, pcecd, pceld, pcfx, tdo};
 
@@ -34,15 +34,206 @@ const OPEN_BOOT: &str = "Built-in open boot ROM";
 
 pub(crate) fn x32cd_firmware(
     config: &Config,
+    game: &str,
     default_folder: &Path,
     settings: &MdSettings,
 ) -> Result<(top_session::S32xCdFirmware, Dump), top_runtime::firmware::S32xCdFirmwareError> {
     let folder = path(config, FOLDER).unwrap_or(default_folder);
-    Folder::scan(folder)
-        .unwrap_or_default()
-        .x32cd_firmware_with_metadata(settings.load_board(), |slot| {
-            path(config, slot.key()).map(Path::to_owned)
+    let folder = Folder::scan(folder).unwrap_or_default();
+    let chosen = settings
+        .cd_region()
+        .map(|region| {
+            let slot = Slot::for_cd(region);
+            cd_image(config, &folder, game, slot).map_err(|source| {
+                top_runtime::firmware::S32xCdFirmwareError::InvalidDump { slot, source }
+            })
         })
+        .transpose()?
+        .flatten();
+    folder.x32cd_firmware_with_metadata(settings.load_board(), |slot| {
+        if CD_REGIONS.map(Slot::for_cd).contains(&slot) {
+            chosen.clone()
+        } else {
+            path(config, slot.key()).map(Path::to_owned)
+        }
+    })
+}
+
+/// A game's own choice of the automatic rule.
+const AUTOMATIC: &str = "auto";
+/// The choice for all games, listed for a game only when its file is unusable
+/// and so has no image to stand for it.
+const GLOBAL: &str = "global";
+
+/// The Mega CD BIOS file for `slot`: the game's own choice, then the choice
+/// for all games, then the automatic rule (`Folder::detected`). A game keeps
+/// its choice as the SHA-1 of the image, under the slot's key, so it survives
+/// a renamed file and another console region does not see it.
+fn cd_image(
+    config: &Config,
+    folder: &Folder,
+    game: &str,
+    slot: Slot,
+) -> io::Result<Option<PathBuf>> {
+    let own = config
+        .game_options
+        .get(game)
+        .and_then(|options| options.get(slot.key()))
+        .filter(|own| *own != GLOBAL);
+    let global = path(config, slot.key());
+    let Some(own) = own else {
+        return Ok(folder.resolve(slot, global, None));
+    };
+    if own == AUTOMATIC {
+        return Ok(folder.resolve(slot, None, None));
+    }
+    folder
+        .candidates(slot)
+        .find(|dump| dump.sha1 == *own)
+        .map(|dump| dump.path.clone())
+        .or_else(|| {
+            let path = global?;
+            slot.inspect(path)
+                .is_ok_and(|dump| dump.sha1 == *own)
+                .then(|| path.to_owned())
+        })
+        .map(Some)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                MissingChoice(t!("md-bios-missing-for-game", hash = short_hash(own))),
+            )
+        })
+}
+
+/// The image a game chose for itself is gone. Its text is the whole refusal.
+#[derive(Debug)]
+struct MissingChoice(String);
+
+impl std::fmt::Display for MissingChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for MissingChoice {}
+
+pub(crate) fn is_missing_choice(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(<dyn std::error::Error + Send + Sync>::is::<MissingChoice>)
+}
+
+fn short_hash(sha1: &str) -> &str {
+    sha1.get(..8).unwrap_or(sha1)
+}
+
+/// How the settings name one image: its catalogue name, which has the region
+/// and version, and the model. An image the catalogue does not know is
+/// labelled as such, with its file and hash.
+fn cd_image_label(dump: &Dump) -> String {
+    if let (Some(revision), Some(cd)) = (dump.revision(), dump.cd_revision()) {
+        return format!("{revision} · {}", cd.model.label());
+    }
+    t!(
+        "md-bios-unverified",
+        file = name(&dump.path),
+        hash = short_hash(&dump.sha1)
+    )
+}
+
+/// The images one region can use: those the automatic rule ranks, in its
+/// order, then the ones it never picks, then the unverified ones.
+fn cd_images(config: &Config, folder: &Folder, region: CdRegion) -> BiosImages {
+    let slot = Slot::for_cd(region);
+    let picked = path(config, slot.key()).and_then(|path| slot.inspect(path).ok());
+    let mut dumps: Vec<_> = folder.candidates(slot).collect();
+    if let Some(dump) = &picked
+        && dump.check_cd_supported().is_ok()
+    {
+        dumps.push(dump);
+    }
+    dumps.sort_by_key(|dump| dump.cd_order());
+    let mut images: Vec<BiosImage> = Vec::with_capacity(dumps.len());
+    for dump in dumps {
+        if !images.iter().any(|image| image.sha1 == dump.sha1) {
+            images.push(BiosImage {
+                path: dump.path.clone(),
+                label: cd_image_label(dump),
+                sha1: dump.sha1.clone(),
+            });
+        }
+    }
+    BiosImages {
+        slot: slot.key(),
+        automatic: folder.detected(slot).map_or_else(
+            || t!("md-bios-automatic-none"),
+            |dump| t!("md-bios-automatic", image = cd_image_label(dump)),
+        ),
+        chosen: picked.and_then(|dump| images.iter().position(|image| image.sha1 == dump.sha1)),
+        images,
+    }
+}
+
+/// The settings row that picks one game's Mega CD BIOS, for the console it
+/// would start on. Until the game has its own choice the row shows the one
+/// for all games. `like` lends the row its place and timing.
+pub(crate) fn cd_option(
+    config: &Config,
+    page: &BiosPage,
+    console: &crate::launch::GameConsole,
+    like: &OptionDef,
+) -> Option<OptionDef> {
+    if !console.cd {
+        return None;
+    }
+    let key = console.settings_key();
+    let mut settings = crate::settings(config, key);
+    settings.detect_region(console.region);
+    let slot = Slot::for_cd(settings.cd_region()?);
+    let images = page
+        .images
+        .iter()
+        .find(|images| images.slot == slot.key())?;
+    let mut values = vec![OptionValue {
+        key: AUTOMATIC.into(),
+        label: images.automatic.clone(),
+    }];
+    let default = match (images.chosen, path(config, slot.key())) {
+        (Some(at), _) => images.images[at].sha1.clone(),
+        (None, None) => AUTOMATIC.into(),
+        // The launch refuses this file. It does not fall back to the rule.
+        (None, Some(file)) => {
+            values.push(OptionValue {
+                key: GLOBAL.into(),
+                label: t!("md-bios-unusable", file = name(file)),
+            });
+            GLOBAL.into()
+        }
+    };
+    values.extend(images.images.iter().map(|image| OptionValue {
+        key: image.sha1.clone(),
+        label: image.label.clone(),
+    }));
+    if let Some(own) = config
+        .game_options
+        .get(key)
+        .and_then(|options| options.get(slot.key()))
+        && !values.iter().any(|value| value.key == *own)
+    {
+        values.push(OptionValue {
+            key: own.clone(),
+            label: t!("md-bios-missing", hash = short_hash(own)),
+        });
+    }
+    Some(OptionDef {
+        key: slot.key().into(),
+        label: slot_label(slot).0.into(),
+        description: String::new(),
+        default,
+        values,
+        ..like.clone()
+    })
 }
 
 fn builtin_tmss(config: &Config) -> bool {
@@ -80,17 +271,49 @@ const SMS_BIOS_BOARDS: [SmsBoard; 4] = [
 
 fn read_sms_bios(board: SmsBoard, path: &Path) -> io::Result<SmsBios> {
     let read = || {
-        let file = fs::File::open(path)?;
-        if !file.metadata()?.is_file() {
-            return Err(io::Error::other("Choose a regular BIOS file."));
-        }
-        let mut bytes = Vec::new();
-        file.take(board.bios_capacity() as u64 + 1)
-            .read_to_end(&mut bytes)?;
+        let (bytes, _) = images::read(path, board.bios_capacity() as u64 + 1)?;
         SmsBios::new(board, bytes.into_boxed_slice())
             .map_err(|_| io::Error::other("The BIOS file size does not fit this board profile."))
     };
     read().map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+}
+
+/// The catalogued revisions that shipped in the console `board` stands for,
+/// the preferred one first (`crates/top-sms/src/bios.rs` §3.1).
+fn sms_revisions(board: SmsBoard) -> &'static [&'static str] {
+    match board {
+        SmsBoard::Sms1ExportNtsc | SmsBoard::Sms1ExportPal => &[
+            "Master System v1.3 (Snail Maze)",
+            "Hang On v3.4",
+            "Hang On & Safari Hunt v2.4",
+            "Missile Defense 3-D v4.4",
+        ],
+        SmsBoard::Sms2ExportNtsc | SmsBoard::Sms2ExportPal => {
+            &["Alex Kidd (export)", "Sonic the Hedgehog (Europe)"]
+        }
+        SmsBoard::SmsJapanNtsc => &["Master System v2.1 (Japan)"],
+        SmsBoard::GameGear3155378Ntsc => &["Game Gear TMSS (USA)"],
+        _ => &[],
+    }
+}
+
+/// A BIOS for `board` in the folder or its archives, whatever its name.
+fn find_sms_bios(board: SmsBoard, folder: &Path) -> Option<(SmsBios, PathBuf)> {
+    let revisions = sms_revisions(board);
+    let found = images::scan(
+        folder,
+        |len| matches!(len, 0x400 | 0x2000 | 0x2_0000 | 0x4_0000),
+        |bytes| {
+            let bios = SmsBios::new(board, bytes.into()).ok()?;
+            let name = bios.revision()?;
+            let rank = revisions.iter().position(|revision| *revision == name)?;
+            Some((rank, bios))
+        },
+    );
+    found
+        .into_iter()
+        .min_by_key(|((rank, _), _)| *rank)
+        .map(|((_, bios), path)| (bios, path))
 }
 
 pub(crate) fn sms_firmware(
@@ -98,6 +321,16 @@ pub(crate) fn sms_firmware(
     config: &Config,
     default_folder: Option<&Path>,
 ) -> io::Result<Option<SmsBios>> {
+    located_sms_firmware(board, config, default_folder).map(|found| found.map(|(bios, _)| bios))
+}
+
+/// The chosen file, else the file with the slot's name in the BIOS folder,
+/// else an image found there by content.
+fn located_sms_firmware(
+    board: SmsBoard,
+    config: &Config,
+    default_folder: Option<&Path>,
+) -> io::Result<Option<(SmsBios, PathBuf)>> {
     let Some(name) = board.bios_filename() else {
         return Ok(None);
     };
@@ -105,14 +338,15 @@ pub(crate) fn sms_firmware(
         return Ok(None);
     }
     if let Some(selected) = path(config, name) {
-        return read_sms_bios(board, selected).map(Some);
+        return read_sms_bios(board, selected).map(|bios| Some((bios, selected.to_owned())));
     }
     let Some(folder) = path(config, FOLDER).or(default_folder) else {
         return Ok(None);
     };
-    match read_sms_bios(board, &folder.join(name)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        result => result.map(Some),
+    let named = folder.join(name);
+    match read_sms_bios(board, &named) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(find_sms_bios(board, folder)),
+        result => result.map(|bios| Some((bios, named))),
     }
 }
 
@@ -156,27 +390,40 @@ const CD_REGIONS: [CdRegion; 3] = [CdRegion::Usa, CdRegion::Japan, CdRegion::Eur
 /// rule of [`MdFirmware::fit_attached_cd`].
 pub(crate) fn attached_x32cd_firmware(
     config: &Config,
+    game: &str,
     default_folder: &Path,
     settings: &mut MdSettings,
 ) -> Result<(top_session::S32xCdFirmware, Dump), top_runtime::firmware::S32xCdFirmwareError> {
-    MdFirmware::resolve(Some(config), Path::new(""), Some(default_folder))
+    MdFirmware::resolve(Some(config), game, Path::new(""), Some(default_folder))
         .fit_attached_cd(settings);
-    x32cd_firmware(config, default_folder, settings)
+    x32cd_firmware(config, game, default_folder, settings)
 }
 
 /// Firmware for one launch. Both the preflight and the runtime use these paths.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct MdFirmware {
     pub tmss: Option<PathBuf>,
     pub svp: Option<PathBuf>,
-    /// By [`CD_REGIONS`].
-    cd: [Option<PathBuf>; 3],
+    /// By [`CD_REGIONS`]. The error is why the game's own choice is unusable.
+    cd: [Result<Option<PathBuf>, String>; 3],
     pub mars: [Option<PathBuf>; 3],
+}
+
+impl Default for MdFirmware {
+    fn default() -> Self {
+        Self {
+            tmss: None,
+            svp: None,
+            cd: [Ok(None), Ok(None), Ok(None)],
+            mars: [None, None, None],
+        }
+    }
 }
 
 impl MdFirmware {
     pub(crate) fn resolve(
         config: Option<&Config>,
+        game: &str,
         cart: &Path,
         default_folder: Option<&Path>,
     ) -> Self {
@@ -200,15 +447,23 @@ impl MdFirmware {
             },
             svp: resolve(Slot::Svp),
             mars: [Slot::Mars68k, Slot::MarsMaster, Slot::MarsSlave].map(resolve),
-            cd: CD_REGIONS.map(|region| resolve(Slot::for_cd(region))),
+            cd: CD_REGIONS.map(|region| {
+                let slot = Slot::for_cd(region);
+                config.map_or_else(
+                    || Ok(resolve(slot)),
+                    |config| {
+                        cd_image(config, &folder, game, slot).map_err(|error| error.to_string())
+                    },
+                )
+            }),
         }
     }
 
-    fn cd_for(&self, region: CdRegion) -> Option<&PathBuf> {
+    fn cd_for(&self, region: CdRegion) -> Result<Option<&PathBuf>, &String> {
         CD_REGIONS
             .iter()
             .position(|&other| other == region)
-            .and_then(|at| self.cd[at].as_ref())
+            .map_or(Ok(None), |at| self.cd[at].as_ref().map(Option::as_ref))
     }
 
     /// A cartridge with the CD unit attached boots on its own, so under
@@ -220,10 +475,13 @@ impl MdFirmware {
         if settings.region_is_automatic()
             && settings
                 .cd_region()
-                .is_some_and(|region| self.cd_for(region).is_none())
-            && let Some(region) = CD_REGIONS
-                .into_iter()
-                .find(|&region| self.cd_for(region).is_some())
+                .is_some_and(|region| self.cd_for(region) == Ok(None))
+            && let Some(region) = CD_REGIONS.into_iter().find(|&region| {
+                // A chosen console board can keep the console in another region.
+                let mut moved = settings.clone();
+                moved.detect_region(Some(region));
+                moved.cd_region() == Some(region) && matches!(self.cd_for(region), Ok(Some(_)))
+            })
         {
             settings.detect_region(Some(region));
         }
@@ -233,7 +491,10 @@ impl MdFirmware {
         let region = settings.cd_region().ok_or_else(|| {
             io::Error::other("The selected machine region has no Mega CD BIOS slot.")
         })?;
-        self.cd_for(region).cloned().ok_or_else(|| {
+        let path = self
+            .cd_for(region)
+            .map_err(|error| io::Error::other(error.clone()))?;
+        path.cloned().ok_or_else(|| {
             io::Error::other(format!(
                 "Choose {} in Settings → BIOS.",
                 slot_label(Slot::for_cd(region)).0
@@ -771,6 +1032,12 @@ pub(crate) fn scoped_page(full: &BiosPage, system: top_ui::game_list::System) ->
                 candidates: row.candidates.clone(),
             })
             .collect(),
+        images: full
+            .images
+            .iter()
+            .filter(|images| bios_row_belongs_to(system, images.slot))
+            .cloned()
+            .collect(),
     }
 }
 
@@ -839,10 +1106,7 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
 }
 
 fn name(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned()
+    images::label(path)
 }
 
 fn file_label(dump: &Dump) -> String {
@@ -944,6 +1208,15 @@ fn page_with_sms_rows(
                     row.warning = dump.revision().is_none();
                 }
             }
+            if CD_REGIONS.map(Slot::for_cd).contains(&slot) {
+                // `BiosPage::images` lists these.
+                if inspected.is_none() && dump.is_none() && folder.candidates(slot).next().is_some()
+                {
+                    row.status = t!("md-bios-choose");
+                    row.warning = true;
+                }
+                return row;
+            }
             row.candidates = folder
                 .candidates(slot)
                 .filter(|candidate| dump.is_none_or(|current| candidate.path != current.path))
@@ -1001,16 +1274,24 @@ fn page_with_sms_rows(
         folder_overridden: path(config, FOLDER).is_some(),
         note: folder_error,
         rows,
+        images: CD_REGIONS
+            .map(|region| cd_images(config, &folder, region))
+            .into(),
     }
 }
 
 fn sms_row(board: SmsBoard, config: &Config, default_folder: &Path) -> BiosRow {
     let key = board.bios_filename().expect("SMS firmware slot");
-    let (status, warning, supplied) = match sms_firmware(board, config, Some(default_folder)) {
-        Ok(Some(bios)) => (bios.notice(), bios.revision().is_none(), true),
-        Ok(None) => ("Direct cartridge boot".into(), false, false),
-        Err(error) => (format!("Unavailable · {error}"), true, true),
-    };
+    let (status, warning, supplied) =
+        match located_sms_firmware(board, config, Some(default_folder)) {
+            Ok(Some((bios, path))) => (
+                format!("{} · {}", name(&path), bios.notice()),
+                bios.revision().is_none(),
+                true,
+            ),
+            Ok(None) => ("Direct cartridge boot".into(), false, false),
+            Err(error) => (format!("Unavailable · {error}"), true, true),
+        };
     BiosRow {
         key,
         label: board.label(),
@@ -1060,6 +1341,28 @@ mod tests {
             sms_firmware(board, &config, Some(&scratch.0))
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn an_archive_in_the_folder_supplies_firmware_and_its_name_is_shown() {
+        use std::io::Write as _;
+
+        let scratch = launch::tests::Scratch::new("bios-archive");
+        let mut zip = zip::ZipWriter::new(fs::File::create(scratch.0.join("set.zip")).unwrap());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("sub/any name", options).unwrap();
+        // The project's own monitor: the only catalogued image in the tree.
+        zip.write_all(&top_core::a5200::OPEN_BIOS).unwrap();
+        zip.finish().unwrap();
+
+        let folder = Folder::scan(&scratch.0).unwrap();
+        let dump = folder.detected(Slot::A5200Open).unwrap();
+        assert_eq!(name(&dump.path), "set.zip / sub/any name");
+        assert_eq!(
+            Slot::A5200Open.read(&dump.path).unwrap(),
+            top_core::a5200::OPEN_BIOS
         );
     }
 
