@@ -7,7 +7,7 @@ use top_arm::gba::GbaSnapshot;
 use top_bus::arm::ArmDebugEvent;
 use top_bus::{CycleKind, CycleReq, ProbeEvent, Size};
 
-use super::{Gba, GbaCut, RunError, Sound, System};
+use super::{Gba, GbaCut, GbaDebugExt, GbaExt, OWNER, RunError, Sound, System};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GbaRegion {
@@ -330,38 +330,30 @@ pub struct GbaStop {
     pub access: Option<GbaGrant>,
 }
 
-impl System<Gba> {
-    #[must_use]
-    pub fn gba_cpu(&self) -> GbaSnapshot {
-        let mut snapshot = self.machine.sys.cpu.snapshot();
+impl GbaDebugExt for System<Gba> {
+    fn gba_cpu(&self) -> GbaSnapshot {
+        let mut snapshot = self.machine().cpu.snapshot();
         if let Some(request) = &mut snapshot.pending {
             request.request =
-                top_time::Time::gba(self.machine.sys.firmware.power.edge(request.request.edge));
+                top_time::Time::gba(self.machine().firmware.power.edge(request.request.edge));
         }
         snapshot
     }
 
-    /// Frozen PPU latches and physical-memory decoders.
-    #[must_use]
-    pub const fn gba_ppu(&self) -> &top_agb_ppu::AgbPpu {
-        &self.machine.sys.devices.ppu
+    fn gba_ppu(&self) -> &top_agb_ppu::AgbPpu {
+        &self.machine().devices.ppu
     }
 
-    /// Board sound for observers: per-channel stems, FIFO levels and the PSG.
-    #[must_use]
-    pub const fn gba_sound(&self) -> &Sound {
-        &self.machine.sys.devices.sound
+    fn gba_sound(&self) -> &Sound {
+        &self.machine().devices.sound
     }
 
-    /// Saved context for attaching an observer during a held transaction.
-    #[must_use]
-    pub fn gba_pending_grant(&self) -> Option<GbaGrant> {
-        self.machine.sys.grant()
+    fn gba_pending_grant(&self) -> Option<GbaGrant> {
+        self.machine().grant()
     }
 
-    #[must_use]
-    pub fn debug_view(&self, region: GbaRegion) -> GbaDebugView<'_> {
-        let m = &self.machine.sys;
+    fn debug_view(&self, region: GbaRegion) -> GbaDebugView<'_> {
+        let m = self.machine();
         GbaDebugView::Raw(match region {
             GbaRegion::Bios => &m.bios,
             GbaRegion::Ewram => m.ewram.bytes(),
@@ -374,39 +366,30 @@ impl System<Gba> {
         })
     }
 
-    /// Backing WRAM bank for the current CPU mapping.
-    #[must_use]
-    pub fn gba_debug_ram_region(&self, address: u32) -> Option<GbaRegion> {
-        self.machine.sys.debug_ram_region(address)
+    fn gba_debug_ram_region(&self, address: u32) -> Option<GbaRegion> {
+        self.machine().debug_ram_region(address)
     }
 
-    /// # Errors
-    /// The requested view must name the current canonical cut.
-    pub fn debug_peek(&self, at: GbaCut, addr: u32, width: Size) -> Result<u32, PeekError> {
+    fn debug_peek(&self, at: GbaCut, addr: u32, width: Size) -> Result<u32, PeekError> {
         if at != self.gba_cut() {
             return Err(PeekError::WrongCut);
         }
-        Ok(self.machine.sys.peek(at, addr, width))
+        Ok(self.machine().peek(at, addr, width))
     }
 
-    /// Admit writes at a host-paused canonical Exact cut.
-    ///
-    /// # Errors
-    /// The machine must be at the named non-terminal cut.
-    pub fn debug_pause(&mut self, at: GbaCut) -> Result<(), MutationError> {
-        if at != self.gba_cut() || self.machine.canonical().is_err() {
+    fn debug_pause(&mut self, at: GbaCut) -> Result<(), MutationError> {
+        if at != self.gba_cut() || self.state().canonical().is_err() {
             return Err(MutationError::WrongCut);
         }
         if at.edge() == u64::MAX {
             return Err(MutationError::TerminalCut);
         }
-        self.machine.sys.mutation_admitted = true;
+        self.access(&OWNER)
+            .with_auxiliary(|machine| machine.mutation_admitted = true);
         Ok(())
     }
 
-    /// # Errors
-    /// Refuses unadmitted cuts, in-flight instructions and invalid register edits.
-    pub fn debug_poke_arm(
+    fn debug_poke_arm(
         &mut self,
         at: GbaCut,
         values: &[Option<u32>; 17],
@@ -414,41 +397,74 @@ impl System<Gba> {
         if at != self.gba_cut() {
             return Err(MutationError::WrongCut);
         }
-        if !self.machine.sys.mutation_admitted {
-            return Err(MutationError::NoAdmission);
-        }
-        if !self.machine.sys.cpu.debug_poke(values) {
-            return Err(MutationError::NoAdmission);
-        }
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+        self.access(&OWNER).admit_with(
+            |_| MutationError::WrongCut,
+            |machine| {
+                if machine.mutation_admitted && machine.cpu.debug_poke(values) {
+                    Ok(())
+                } else {
+                    Err(MutationError::NoAdmission)
+                }
+            },
+        )
     }
 
-    /// Admit debugger mutations after a stopped run resumes to a canonical cut.
-    ///
-    /// # Errors
-    /// A mutation needs a live current cut and Exact admission.
-    pub fn debug_write(&mut self, at: GbaCut, write: GbaDebugWrite) -> Result<(), MutationError> {
+    fn debug_write(&mut self, at: GbaCut, write: GbaDebugWrite) -> Result<(), MutationError> {
         if at != self.gba_cut() {
             return Err(MutationError::WrongCut);
         }
         if at.edge() == u64::MAX {
             return Err(MutationError::TerminalCut);
         }
-        if !self.machine.sys.mutation_admitted {
-            return Err(MutationError::NoAdmission);
+        self.access(&OWNER).admit_with(
+            |_| MutationError::WrongCut,
+            |machine| {
+                if !machine.mutation_admitted {
+                    return Err(MutationError::NoAdmission);
+                }
+                if machine.board.mutation.is_some() {
+                    return Err(MutationError::AlreadyQueued);
+                }
+                machine.board.mutation = Some(super::board::Mutation {
+                    edge: at.edge(),
+                    address: write.address,
+                    size: write.size,
+                    value: write.value,
+                });
+                Ok(())
+            },
+        )
+    }
+
+    fn gba_engines(&self) -> GbaEngineLatches {
+        let m = self.machine();
+        let prefetch = m.board.prefetch;
+        let cycle = m.devices.ppu.settled_cycle().0;
+        GbaEngineLatches {
+            waitcnt: m.board.waitcnt,
+            prefetch_head: prefetch.head,
+            prefetch_fill: prefetch.fill,
+            prefetch_count: prefetch.count,
+            prefetch_width: prefetch.width,
+            prefetch_remaining: prefetch.remaining,
+            prefetch_force_n: prefetch.force_n,
+            dma: m.dma.channels.map(|ch| GbaDmaLatches {
+                source: ch.sad,
+                destination: ch.dad,
+                count: ch.count,
+                control: ch.control,
+                current_source: ch.source,
+                current_destination: ch.dest,
+                remaining: ch.remaining,
+                ready: ch.ready,
+                runnable: ch.runnable,
+            }),
+            dma_owner: m.dma.unit,
+            timers: m
+                .timers
+                .channels
+                .map(|tm| (tm.sample(cycle), tm.reload, tm.control)),
         }
-        if self.machine.sys.board.mutation.is_some() {
-            return Err(MutationError::AlreadyQueued);
-        }
-        self.machine.sys.board.mutation = Some(super::board::Mutation {
-            edge: at.edge(),
-            address: write.address,
-            size: write.size,
-            value: write.value,
-        });
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
     }
 }
 
@@ -486,39 +502,4 @@ pub struct GbaEngineLatches {
     pub dma_owner: Option<u8>,
     /// Current count, reload and control, in channel order.
     pub timers: [(u16, u16, u8); 4],
-}
-
-impl System<Gba> {
-    /// Frozen board engine latches at this cut.
-    #[must_use]
-    pub fn gba_engines(&self) -> GbaEngineLatches {
-        let m = &self.machine.sys;
-        let prefetch = m.board.prefetch;
-        let cycle = m.devices.ppu.settled_cycle().0;
-        GbaEngineLatches {
-            waitcnt: m.board.waitcnt,
-            prefetch_head: prefetch.head,
-            prefetch_fill: prefetch.fill,
-            prefetch_count: prefetch.count,
-            prefetch_width: prefetch.width,
-            prefetch_remaining: prefetch.remaining,
-            prefetch_force_n: prefetch.force_n,
-            dma: m.dma.channels.map(|ch| GbaDmaLatches {
-                source: ch.sad,
-                destination: ch.dad,
-                count: ch.count,
-                control: ch.control,
-                current_source: ch.source,
-                current_destination: ch.dest,
-                remaining: ch.remaining,
-                ready: ch.ready,
-                runnable: ch.runnable,
-            }),
-            dma_owner: m.dma.unit,
-            timers: m
-                .timers
-                .channels
-                .map(|tm| (tm.sample(cycle), tm.reload, tm.control)),
-        }
-    }
 }

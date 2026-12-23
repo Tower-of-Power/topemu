@@ -10,8 +10,8 @@
 use alloc::vec::Vec;
 
 use top_bus::{
-    Apply, Class, CycleKind, CycleStatus, Event, Flow, InputKind, Observer, ProbeEvent,
-    Reservation, Size, SourceId,
+    Apply, Class, CycleKind, CycleStatus, Event, InputKind, Observer, ProbeEvent, Reservation,
+    Size, SourceId,
     arbitration::Deadline,
     av::{Aperture, FieldCut, FieldInfo, FrameSink, Parity, VideoStandard},
     pce_observe::{
@@ -35,9 +35,37 @@ use super::{
 use crate::{
     Composition, Exec, Execution, Inspect, ResourceTable, Rewind, RuleMatch, RunOutcome, System,
     TableKind,
-    profile::{Hooks, Stage},
+    profile::{Callbacks, Hooks, Stage},
     run::{Hit, Pass, Receipts, RunMark, flatten, site_order, take_ties},
 };
+
+/// Profiling of the PC Engine scheduler.
+trait PceHooks: Exec {
+    #[inline]
+    fn pce_hooks(&self) -> impl Hooks + '_ {
+        self.run_hooks()
+    }
+}
+impl<X: Exec> PceHooks for X {}
+
+/// The PC Engine spelling of [`Inspect::with_profiling`].
+pub trait PceInspectExt {
+    /// Attach host profiling to a PC Engine command.
+    fn with_pce_profiling<R>(
+        &mut self,
+        callbacks: Option<Callbacks>,
+        run: impl FnOnce(&mut Self) -> R,
+    ) -> R;
+}
+impl<O: Observer> PceInspectExt for Inspect<O> {
+    fn with_pce_profiling<R>(
+        &mut self,
+        callbacks: Option<Callbacks>,
+        run: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.with_profiling(callbacks, run)
+    }
+}
 
 impl Composition for Pce {
     type Machine = Machine;
@@ -187,18 +215,8 @@ impl Machine {
         field: Option<u64>,
     ) {
         // The machine state holds the last accepted interrupt, so a handler
-        // entry matches after any restore. Seed the pass without telling the
-        // observer again: the acceptance lies before the pass.
-        if X::OBSERVED
-            && let Some(at) = self.board.accepted_irq
-        {
-            let accepted = ProbeEvent::Accept {
-                master: CPU,
-                kind: InputKind::Interrupt,
-                at,
-            };
-            run.probe_contextual(&accepted, None, |_, _, _| Flow::Continue);
-        }
+        // entry reports it after any restore.
+        run.set_interrupt_acceptance(CPU, self.board.accepted_irq);
         let pace = self.pace::<X>();
         let mut cursor = from;
         loop {

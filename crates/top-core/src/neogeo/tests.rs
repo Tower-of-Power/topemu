@@ -34,6 +34,14 @@ fn z80_program() -> Vec<u8> {
     m
 }
 
+/// Edit the machine behind its bus. The cut and the debug epoch stay put.
+pub(super) fn tamper<T>(
+    system: &mut System<NeoGeo>,
+    op: impl FnOnce(&mut NeoGeoMachine) -> T,
+) -> T {
+    system.access(&owner::KEY).with_auxiliary(op)
+}
+
 pub(super) fn firmware(board: Board) -> Firmware {
     firmware_z80(board, &z80_program())
 }
@@ -200,7 +208,7 @@ fn the_synthetic_cartridge_boots_and_runs_on_both_boards() {
         assert_eq!(sys.cut(), at(board, 0));
         assert_eq!(sys.behaviour_epoch(), BEHAVIOUR_EPOCH);
         run(&mut sys, 4 * board.grid().field());
-        let regs = sys.machine.sys.controls.regs;
+        let regs = sys.machine().controls.regs;
         assert!(
             regs.latch.cartridge_vectors(),
             "{board:?}: BIOS switched the vectors"
@@ -230,7 +238,7 @@ fn the_power_on_request_and_vblank_reach_the_handler_and_acknowledge() {
             "{board:?}: level 3 once, then a VBlank per field"
         );
         // Every request that fired was acknowledged by the handler's write.
-        let level = sys.machine.sys.controls.regs.irq.level();
+        let level = sys.machine().controls.regs.irq.level();
         assert!(
             level <= 1,
             "{board:?}: only a fresh VBlank can be pending, got {level}"
@@ -243,7 +251,7 @@ fn a_command_reaches_the_z80_nmi_and_returns_through_the_reply_latch() {
     for board in BOARDS {
         let mut sys = boot(board);
         run(&mut sys, board.grid().field());
-        let link = sys.machine.sys.controls.regs.link;
+        let link = sys.machine().controls.regs.link;
         assert_eq!(link.reply_byte(), 0x5a, "{board:?}");
         assert!(!link.pending(), "{board:?}: the Z80 read port 00");
         // The 68000 reads the reply back at $320000.
@@ -305,11 +313,11 @@ fn foreign_grids_are_rejected_in_both_orders_at_run_input_and_state() {
                 "{board:?} input at {domain:?}"
             );
             assert_eq!(
-                NeoGeo::reference_bounds(&sys.machine.sys, foreign, at(board, 5)),
+                NeoGeo::reference_bounds(sys.machine(), foreign, at(board, 5)),
                 None
             );
             assert_eq!(
-                NeoGeo::reference_bounds(&sys.machine.sys, at(board, 0), foreign),
+                NeoGeo::reference_bounds(sys.machine(), at(board, 0), foreign),
                 None
             );
         }
@@ -357,7 +365,7 @@ fn queued_host_inputs_apply_at_their_tick_and_a_past_time_is_refused() {
         assert_eq!(sys.neogeo_debug_main_byte(0x30_0000), Some(0xff));
         run(&mut sys, grid.field() + 1);
         assert_eq!(sys.neogeo_debug_main_byte(0x30_0000), Some(!0x11));
-        assert_eq!(sys.machine.sys.controls.regs.status_b() & 0x0f, 0b1010);
+        assert_eq!(sys.machine().controls.regs.status_b() & 0x0f, 0b1010);
         assert_eq!(
             sys.submit_neogeo(at(board, 5), Input::Reset),
             Err(SubmitError::Past)
@@ -692,7 +700,7 @@ fn the_viewer_reads_the_fix_source_the_latch_selects() {
         0x2_0000
     );
     // A write to $3A001B selects the cartridge S ROM and its recipe type.
-    sys.machine.sys.controls.regs.latch.write(0x3a_001b);
+    tamper(&mut sys, |m| m.controls.regs.latch.write(0x3a_001b));
     assert_eq!(
         sys.neogeo_debug_fix_source(),
         (NeoGeoFixSource::Cartridge, FixBank::PerTile)
@@ -1314,7 +1322,7 @@ fn the_z80_self_test_handshake_completes_on_both_boards() {
         run(&mut sys, 2 * board.grid().field());
         let work = sys.neogeo_debug_memory(NeoGeoDebugMemory::Work);
         assert_eq!(work[0x300], 0xfc, "{board:?}: the Z80 answered the command");
-        assert!(!sys.machine.sys.controls.regs.link.pending(), "{board:?}");
+        assert!(!sys.machine().controls.regs.link.pending(), "{board:?}");
     }
 }
 
@@ -2394,7 +2402,7 @@ fn restore_with_a_card_operation_in_flight_reproduces_the_same_future() {
         ] {
             let mut sys = build(&inserted);
             run(&mut sys, cut);
-            let record = sys.machine.sys.controls.records[0];
+            let record = sys.machine().controls.records[0];
             assert_eq!(
                 record.phase(),
                 top_bus::RecordPhase::Granted,
@@ -3630,7 +3638,7 @@ fn multislot_guest_driven_switch_and_displays_and_per_cart_state() {
     // Next-game button active low on status B bit 1.
     assert_eq!(work[8] & slots::NEXT_GAME_BUTTON, 0);
     // C, S, M1 and V sources now come from slot 1.
-    assert_eq!(sys.machine.sys.z80_peek(0x0002), 0xa2);
+    assert_eq!(sys.machine().z80_peek(0x0002), 0xa2);
     assert_eq!(
         sys.neogeo_debug_memory(NeoGeoDebugMemory::CartridgeFix)[0],
         0xb2
@@ -3648,8 +3656,8 @@ fn multislot_guest_driven_switch_and_displays_and_per_cart_state() {
     assert_eq!(snap.slot_count, 4);
     // Per-cartridge state: slot 0 kept P bank 1 when switching to slot 1, while
     // slot 1 reset to bank 0 (S-NG-MVS slots quirk 3).
-    assert_eq!(sys.machine.sys.controls.slots[0].pwin.bank(), 1);
-    assert_eq!(sys.machine.sys.controls.slots[1].pwin.bank(), 0);
+    assert_eq!(sys.machine().controls.slots[0].pwin.bank(), 1);
+    assert_eq!(sys.machine().controls.slots[1].pwin.bank(), 0);
     // Switching away and back preserves a linkable cartridge's device state.
     let mut link0 = slot_cart(0x01, 0xa1, 0xb1, 0xc1, 0xd1);
     link0.link = LinkProfile::Linkable;
@@ -3669,11 +3677,11 @@ fn multislot_guest_driven_switch_and_displays_and_per_cart_state() {
         NonZeroU64::MIN,
     )
     .unwrap();
-    let initial_status = link_sys.machine.sys.controls.slots[0].cart_link.status();
-    let _ = link_sys.machine.sys.controls.slots[0]
-        .cart_link
-        .read(0x20_0000);
-    let flipped_status = link_sys.machine.sys.controls.slots[0].cart_link.status();
+    let initial_status = link_sys.machine().controls.slots[0].cart_link.status();
+    let _ = tamper(&mut link_sys, |m| {
+        m.controls.slots[0].cart_link.read(0x20_0000)
+    });
+    let flipped_status = link_sys.machine().controls.slots[0].cart_link.status();
     assert_ne!(initial_status, flipped_status);
     for target in [1u32, 0] {
         let req = top_bus::CycleReq {
@@ -3688,10 +3696,10 @@ fn multislot_guest_driven_switch_and_displays_and_per_cart_state() {
             refresh: None,
             extra_clocks: 0,
         };
-        link_sys.machine.sys.main_bus(&req, 0);
+        tamper(&mut link_sys, |m| m.main_bus(&req, 0));
     }
     assert_eq!(
-        link_sys.machine.sys.controls.slots[0].cart_link.status(),
+        link_sys.machine().controls.slots[0].cart_link.status(),
         flipped_status
     );
     // Passing more cartridges than slots is rejected.
@@ -3733,7 +3741,7 @@ fn multislot_guest_driven_switch_and_displays_and_per_cart_state() {
         assert_eq!(variant.slot_sense_320001(), sense_01);
         // Empty slot reads open bus (all ones) for P and M1; C, S and V are absent.
         assert_eq!(s.neogeo_debug_main_byte(0x00_0100), Some(map::OPEN_BUS));
-        assert_eq!(s.machine.sys.z80_peek(0x8000), map::OPEN_BUS);
+        assert_eq!(s.machine().z80_peek(0x8000), map::OPEN_BUS);
         assert!(s.neogeo_debug_memory(NeoGeoDebugMemory::Sprites).is_empty());
         assert!(
             s.neogeo_debug_memory(NeoGeoDebugMemory::CartridgeFix)
@@ -3778,7 +3786,7 @@ fn multislot_restore_mid_switch_preserves_mixed_state() {
     assert_eq!(sys.neogeo_active_slot(), 1);
     assert!(sys.neogeo_z80_m1_override());
     assert_eq!(sys.neogeo_debug_fix_source().0, NeoGeoFixSource::Board);
-    assert_eq!(sys.machine.sys.z80_peek(0x0002), 0xa2);
+    assert_eq!(sys.machine().z80_peek(0x0002), 0xa2);
 
     // Save both Positional and File states in the middle of the switch sequence.
     let mut scratch = sys.state_scratch();
@@ -3794,7 +3802,7 @@ fn multislot_restore_mid_switch_preserves_mixed_state() {
     assert_eq!(from_pos.neogeo_active_slot(), 1);
     assert!(from_pos.neogeo_z80_m1_override());
     assert_eq!(from_pos.neogeo_debug_fix_source().0, NeoGeoFixSource::Board);
-    assert_eq!(from_pos.machine.sys.z80_peek(0x0002), 0xa2);
+    assert_eq!(from_pos.machine().z80_peek(0x0002), 0xa2);
 
     let mut from_file = make();
     from_file
@@ -3810,7 +3818,7 @@ fn multislot_restore_mid_switch_preserves_mixed_state() {
         from_file.neogeo_debug_fix_source().0,
         NeoGeoFixSource::Board
     );
-    assert_eq!(from_file.machine.sys.z80_peek(0x0002), 0xa2);
+    assert_eq!(from_file.machine().z80_peek(0x0002), 0xa2);
 
     // Writing Q5 later clears the override so both fix and Z80 follow Q5 again.
     let q5_clear = top_bus::CycleReq {
@@ -3825,9 +3833,9 @@ fn multislot_restore_mid_switch_preserves_mixed_state() {
         refresh: None,
         extra_clocks: 0,
     };
-    from_file.machine.sys.main_bus(&q5_clear, mid);
+    tamper(&mut from_file, |m| m.main_bus(&q5_clear, mid));
     assert!(!from_file.neogeo_z80_m1_override());
-    assert_eq!(from_file.machine.sys.z80_peek(0x0002), 0xee);
+    assert_eq!(from_file.machine().z80_peek(0x0002), 0xee);
 }
 
 // I-NG-PAD2 (#931): hardware mux/readback tests executed through the 68000 bus.

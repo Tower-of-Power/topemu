@@ -18,7 +18,7 @@
 //!   observer's own `neo_bus` channel, not through `Event`, `Apply`, `Reservation`
 //!   or `ProbeEvent`, so the NGCD-BASE0 trace digest, which formats those four,
 //!   never sees them.
-//! - **Erased in Play.** A site first asks [`Execution::wants_neo_bus`], which is a
+//! - **Erased in Play.** A site first asks [`NeoBusObserve::wants_neo_bus`], which is a
 //!   compile-time false for every observer that does not set
 //!   `Observer::NEO_BUS_TELEMETRY` and a runtime false until the panel is on. Play,
 //!   profiled Play and every baseline observer take the false branch.
@@ -80,12 +80,40 @@
 //! LSPC ports and the palette aperture, and `YmWrite` from the Z80's chip ports. It has
 //! no program DMA and no decoder, so it emits no `Dma`, `CdSector`, `CdDma` and
 //! `CdSectorBuffered`.
+// KERNEL-GAP: `Execution::{wants_neo_bus, neo_bus}`. Every site here asks the first and
+// emits through the second. They are crate-private and name this hardware family in the
+// kernel; a family could reach its observer through `Execution::policy_mut` instead.
 use super::{MAIN, NgcdMachine, SOUND, decoder::Decoder, dma::Provenance};
 use crate::{Exec, Execution};
 use top_bus::{
     CycleKind, CycleReq, CycleStatus, NeoBusEvent, NeoDmaOutcome, NeoDmaTarget, NeoResetCause,
-    NeoWaitCause, RecordPhase, Size,
+    NeoWaitCause, Observer, RecordPhase, Size,
 };
+
+/// Delivery of Neo Geo bus and interrupt telemetry, for both Neo Geo boards.
+pub(crate) trait NeoBusObserve {
+    /// Whether the observer consumes the telemetry. A call site reads and builds a fact
+    /// only when this is true, so an observer that does not subscribe costs nothing and
+    /// can never see a difference.
+    fn wants_neo_bus(&mut self) -> bool;
+    fn neo_bus(&mut self, event: NeoBusEvent);
+}
+
+impl<X: Exec> NeoBusObserve for Execution<'_, X> {
+    #[inline]
+    fn wants_neo_bus(&mut self) -> bool {
+        X::OBSERVED
+            && <X::Obs as Observer>::NEO_BUS_TELEMETRY
+            && self.observe(|obs| Observer::wants_neo_bus(obs)) == Some(true)
+    }
+
+    #[inline]
+    fn neo_bus(&mut self, event: NeoBusEvent) {
+        if X::OBSERVED && <X::Obs as Observer>::NEO_BUS_TELEMETRY {
+            self.observe(|obs| Observer::neo_bus(obs, event));
+        }
+    }
+}
 
 /// A control-register slot of the `$FF0000` window, as the board decodes it.
 fn writes_slot(addr: usize, word: bool, slot: usize) -> bool {

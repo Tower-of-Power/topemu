@@ -27,7 +27,7 @@
 //! Existing U-2001 covers the CGB switch duration. Diagnostics report the
 //! core's model outcomes and do not resolve hardware timing unknowns.
 //!
-//! [1] `crates/top-core/src/gb/board.rs:145`, `:1237` and `crates/top-core/src/gb/mod.rs:1910`, `:2315`.
+//! [1] `crates/top-gb/src/board.rs:145`, `:1237` and `crates/top-core/src/gb/mod.rs:1910`, `:2315`.
 //! [2] `crates/top-gb-ppu/src/lib.rs:348`, `:362`.
 //! [3] `crates/top-sm83/src/lib.rs:421`, `:520`.
 //! [4] `crates/top-cart/src/gb/mod.rs:229`; `crates/top-core/src/gb/cart/mod.rs:1260`.

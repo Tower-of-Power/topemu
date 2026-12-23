@@ -238,6 +238,7 @@ mod nibble;
 mod pad;
 mod peripheral;
 mod port;
+mod shutter;
 mod uart;
 mod xband;
 
@@ -245,6 +246,7 @@ mod event;
 pub use event::InputRecord;
 pub use pad::buttons;
 pub use peripheral::{sms_pad_pins, sms_paddle_pins};
+pub use shutter::ShutterEye;
 
 use nibble::{Pins, TapSlot};
 use peripheral::PeripheralV1;

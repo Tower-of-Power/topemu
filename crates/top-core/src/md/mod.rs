@@ -214,7 +214,7 @@ const FAST: ResourceTable = ResourceTable {
     touchers: &[3, 3, 3, 3, 3, 0],
     influencers: [1 << SOUND, 1 << MAIN, 0, 0, 0, 0, 0, 0],
     global: false,
-    x32_cart_trace: false,
+    serial_stream: false,
     audit: false,
     describe: effects::fingerprint,
 };
@@ -236,7 +236,7 @@ const MACHINE_FAST: ResourceTable = ResourceTable {
     touchers: &[7, 3, 3, 3, 3, 0],
     influencers: [6, 5, 3, 0, 0, 0, 0, 0],
     global: false,
-    x32_cart_trace: false,
+    serial_stream: false,
     audit: false,
     describe: effects::fingerprint,
 };

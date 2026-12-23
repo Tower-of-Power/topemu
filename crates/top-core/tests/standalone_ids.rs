@@ -6,6 +6,8 @@
 //! Trace digests reflect the `ProbeEvent::After` size, pc and write-payload fields added for post-write breakpoints in 4d2b169.
 use std::{convert::Infallible, fmt::Debug, num::NonZeroU64};
 
+use top_core::neogeo::prelude::*;
+use top_core::ngcd::prelude::*;
 use top_core::{
     Apply, Board, CD_BIOS_LEN, CdBios, CdBiosStatus, CdModel, CdRegion, CdToc, Composition, Event,
     Flow, Inspect, Md, MdCd, MdOptions, Mode1Config, Mode2Config, Observer, Play, ProbeEvent,
@@ -388,7 +390,7 @@ fn ngp_mcu_and_tlcs_chunk_identity() {
 
 #[test]
 fn ngp_board_identity() {
-    use top_core::ngp::{BIOS_LEN, Machine, Model, Ngp};
+    use top_core::ngp::{BIOS_LEN, Machine, Model, Ngp, NgpExt, NgpStateExt};
     use top_state::Stateful;
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"NGP ", 5));
     assert_eq!(
@@ -1107,7 +1109,7 @@ fn assert_tdo_chunk_layouts() {
 fn tdo_board_identity() {
     use top_core::tdo::{
         ROM_LEN, Tdo, TdoCdSpeed, TdoCelSpeed, TdoClockMultiplier, TdoConfig, TdoFirmware,
-        TdoProfile,
+        TdoProfile, prelude::*,
     };
 
     assert_tdo_chunk_layouts();

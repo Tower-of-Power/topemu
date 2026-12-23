@@ -601,15 +601,11 @@ impl<const N: usize> crate::Exec for DebuggerEdge<N> {
     fn resumed(&self, _: &ProbeEvent) -> bool {
         false
     }
-    fn md_activity(&mut self) -> Option<&mut [crate::MasterActivity; 2]> {
-        Some(&mut self.md)
-    }
-    fn sub_activity(&mut self) -> Option<&mut crate::MasterActivity> {
-        self.masters.get_mut(usize::from(
-            crate::x32cd::ids::LocalMaster::Mc(crate::mcd::SUB_MASTER)
-                .combined()
-                .id(),
-        ))
+    fn activity(&mut self, master: u8) -> Option<&mut crate::MasterActivity> {
+        match master {
+            crate::mcd::SUB_ACTIVITY => self.masters.get_mut(usize::from(master)),
+            _ => self.md.get_mut(usize::from(master)),
+        }
     }
 }
 impl<const N: usize> Observer for DebuggerEdge<N> {
