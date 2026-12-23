@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+use sha2::{Digest as _, Sha256};
 use std::{
     io,
     num::NonZeroU64,
@@ -12,6 +13,7 @@ use top_session::{
     A2600Session, DebugSession, GgPairSession, GgSeat, GuardError, PauseHandle, WriteAck,
     guarded_load,
 };
+use top_workbench::{Console, DigestScheme, DurableImage, Medium, ReplayLaw};
 
 /// What a session says about its own settings, read at one command boundary.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -102,6 +104,10 @@ runtime_rewind!(
     top_session::PcfxSession::integrity_mode
 );
 runtime_rewind!(DebugSession, DebugSession::integrity_mode);
+runtime_rewind!(
+    top_session::SmsSession,
+    top_session::SmsSession::integrity_mode
+);
 runtime_rewind!(
     top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>,
     <top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>>::integrity_mode,
@@ -211,6 +217,28 @@ pub trait RuntimeSession {
     fn diagnostic_epoch(&self) -> Option<u32> {
         None
     }
+
+    /// The state hash at the current cut (ADR-0003 §7). It changes nothing.
+    ///
+    /// # Errors
+    /// Refuses a cut without one. A session that never has one cannot record.
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        Err(StateError::Unsupported)
+    }
+
+    /// What the results depend on besides the inputs. `None` for a session
+    /// that cannot record.
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        None
+    }
+
+    /// What the machine holds, read before its first field: the durable images
+    /// are those it starts with. `None` for a session that cannot record. The
+    /// entries of the manifest are those of [`Inspected`].
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        None
+    }
+
     /// Rotation requested by the core for presentation.
     fn video_rotation(&self) -> top_gfx::Rotation {
         top_gfx::Rotation::R0
@@ -815,6 +843,45 @@ impl StateSink for StateBytes {
     }
 }
 
+/// The boot value `straps` of a Mega Drive, which the options leave open when
+/// the region is automatic. The board version, then one byte per flag in
+/// the order written here. A refresh is 0, or 1 and its period and phase (big-endian) and its
+/// wait.
+fn straps(board: top_core::Board) -> Vec<u8> {
+    let top_core::Board {
+        overseas,
+        pal,
+        version,
+        tmss,
+        boot_tmss,
+        tas_work_ram_write,
+        external_refresh,
+        work_refresh,
+        reverse_priority,
+    } = board;
+    let mut out = vec![version];
+    out.extend(
+        [
+            overseas,
+            pal,
+            tmss,
+            boot_tmss,
+            tas_work_ram_write,
+            reverse_priority,
+        ]
+        .map(u8::from),
+    );
+    for refresh in [external_refresh, work_refresh] {
+        out.push(u8::from(refresh.is_some()));
+        if let Some(refresh) = refresh {
+            out.extend(refresh.period.to_be_bytes());
+            out.extend(refresh.phase.to_be_bytes());
+            out.push(refresh.wait);
+        }
+    }
+    out
+}
+
 impl RuntimeSession for DebugSession {
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         top_session::NativeSession::<top_core::Md>::set_cheats(self, patches)
@@ -827,6 +894,50 @@ impl RuntimeSession for DebugSession {
     fn diagnostic_epoch(&self) -> Option<u32> {
         Some(self.behaviour_epoch())
     }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        DebugSession::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(ReplayLaw {
+            core: "md".into(),
+            profile: "exact".into(),
+            epoch: self.behaviour_epoch(),
+            schema: self.schema_digest(),
+            field_cut: 0,
+        })
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        let cartridge = self.sole_cartridge()?;
+        let save = self.persisted_save();
+        let durable = (!save.is_empty()).then(|| DurableImage {
+            role: "save".into(),
+            sha256: Sha256::digest(save).into(),
+            bytes: save.to_vec(),
+        });
+        Some(vec![Console {
+            name: "md".into(),
+            media: vec![Medium {
+                role: "cartridge".into(),
+                scheme: DigestScheme::Sha256,
+                digest: cartridge.sha256,
+                size: cartridge.bytes,
+            }],
+            firmware: Vec::new(),
+            durable: durable.into_iter().collect(),
+            boot: vec![
+                (
+                    "cartridge_board".into(),
+                    self.settings().cartridge_board().key.into(),
+                ),
+                ("straps".into(), straps(self.board_straps())),
+            ],
+            ports: Vec::new(),
+        }])
+    }
+
     fn xband_game_write(&mut self) -> Option<(u64, Vec<u8>)> {
         let write = self.xband_game_save_write()?.clone();
         Some(save_image(&write, self.persisted_xband_game_save()?))
@@ -1028,6 +1139,14 @@ impl<const PEER: bool> RuntimeSession
 }
 
 impl RuntimeSession for top_session::SmsSession {
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        top_session::SmsSession::restored_picture(self)
+    }
+
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         top_session::SmsSession::set_cheats(self, patches)
     }

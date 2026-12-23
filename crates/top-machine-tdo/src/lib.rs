@@ -30,6 +30,7 @@ mod faults;
 pub mod machine;
 mod nvram;
 pub mod pbus;
+mod stages;
 pub mod state;
 pub mod video;
 pub mod xbus;

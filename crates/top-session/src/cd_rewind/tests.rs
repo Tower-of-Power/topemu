@@ -57,10 +57,14 @@ pub(crate) fn boot_program() -> Vec<u8> {
 }
 
 fn session() -> NativeSession<MdCd> {
-    let program = boot_program();
+    session_with(&boot_program())
+}
+
+/// A Mega CD session whose BIOS runs `program` on the main CPU.
+pub(crate) fn session_with(program: &[u8]) -> NativeSession<MdCd> {
     let mut rom = vec![0; top_core::CD_BIOS_LEN];
     rom[..8].copy_from_slice(&0x00ff_ff00_0000_0200_u64.to_be_bytes());
-    rom[0x200..0x200 + program.len()].copy_from_slice(&program);
+    rom[0x200..0x200 + program.len()].copy_from_slice(program);
     let bios = CdBios::new(
         rom.into(),
         CdRegion::Usa,

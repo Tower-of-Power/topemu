@@ -71,6 +71,11 @@ impl Video {
         }
     }
 
+    /// Line origin and raster of the color that GTIA may still hold.
+    pub(super) fn held_line(&self) -> Option<(u64, u16)> {
+        self.pending.map(|clock| (clock.origin, clock.raster))
+    }
+
     pub(super) fn clock(
         &mut self,
         origin: u64,

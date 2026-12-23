@@ -29,7 +29,7 @@ use super::{
     ARM_MASTER_ID, MADAM_SPORT_MASTER_ID, MADAM_VDL_MASTER_ID, ROM_LEN, Tdo, TdoConfig, TdoField,
     TdoFirmware, TdoProfile, TdoVideoArena, prelude::*, tests::tamper,
 };
-use top_core::{Inspect, Rewind, RunOutcome, System, TableKind};
+use top_core::{Inspect, Play, Rewind, RunOutcome, System, TableKind};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 
@@ -456,6 +456,28 @@ fn discover_sport_effect(addr: u32, kind: CycleKind) -> u64 {
             }
         })
         .expect("ARM60 SPORT cycle recorded")
+}
+
+#[test]
+fn a_debugger_gives_a_filled_page_to_the_store_that_started_it() {
+    use super::debug::{RamBlock, RamWriter, checked_ram_writes};
+
+    let mut sys = setup_sport_tie_machine(SPORT_FLASH, CycleKind::Write);
+    let target = Time::tdo(12 * u64::from(sys.tdo_timebase().line()));
+    let writes = checked_ram_writes(&mut sys, target);
+    let page: Vec<_> = writes
+        .iter()
+        .filter(|write| write.block == RamBlock::Vram)
+        .collect();
+    assert_eq!(page.len(), 512);
+    for (write, offset) in page.iter().zip((0..).step_by(4)) {
+        assert_eq!(
+            (write.writer, write.pc),
+            (RamWriter::Arm, Some(0x0300_0074))
+        );
+        assert_eq!((write.offset, write.lanes), (offset, 0xf));
+        assert_eq!(write.bytes, 0x0842_0842_u32.to_be_bytes());
+    }
 }
 
 #[test]
@@ -1082,7 +1104,13 @@ fn play_and_observed_field_av_agree_across_mid_scanline_restores() {
         let mut obs_pcm = PcmCollector::default();
         for target in [cut, spec.target] {
             assert_eq!(
-                play.run_tdo_until_av(target, &mut play_slot, &mut play_writer, &mut play_pcm),
+                play.run_tdo_until_av(
+                    &mut Play,
+                    target,
+                    &mut play_slot,
+                    &mut play_writer,
+                    &mut play_pcm
+                ),
                 RunOutcome::Reached(target)
             );
             tamper(&mut observed, |m| {
@@ -1209,10 +1237,9 @@ fn boot_raster_loop(move_raster: bool) -> System<Tdo> {
     sys
 }
 
-/// Asserts equal scalars and RAM, except the ARM60's `request_edge`. A granted
-/// cycle keeps the edge of its last posted request there, which nothing reads
-/// again and which differs between Play and observed runs at a cut inside
-/// the cycle (#2167).
+/// Asserts equal scalars and RAM. The ARM60 clears the edge of a postponed
+/// request at the grant, so a cut inside the cycle holds the same state
+/// whichever way the host ran to it.
 fn assert_same_machine(play: &mut System<Tdo>, observed: &mut System<Tdo>, context: &str) {
     let [play, observed] = [play, observed].map(|sys| {
         tamper(sys, |m| {
@@ -1220,18 +1247,12 @@ fn assert_same_machine(play: &mut System<Tdo>, observed: &mut System<Tdo>, conte
             (m.scalars(), ram)
         })
     });
-    // The field is private to the CPU, so compare its other fields as text.
-    let [play_arm, observed_arm] = [&play, &observed].map(|(scalars, _)| {
-        let text = format!("{:#?}", scalars.arm);
-        let edges = text.matches("request_edge:").count();
-        assert_eq!(edges, 1, "only one field may be left out");
-        let kept = text.lines().filter(|line| !line.contains("request_edge:"));
-        kept.map(String::from).collect::<Vec<_>>()
-    });
-    assert_eq!(play_arm, observed_arm, "{context}: ARM60");
-    let mut scalars = observed.0;
-    scalars.arm = play.0.arm;
-    assert!(play.0 == scalars, "{context}: device state differs");
+    assert_eq!(
+        format!("{:#?}", play.0.arm),
+        format!("{:#?}", observed.0.arm),
+        "{context}: ARM60"
+    );
+    assert!(play.0 == observed.0, "{context}: device state differs");
     assert!(play.1 == observed.1, "{context}: RAM differs");
 }
 

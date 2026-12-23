@@ -355,7 +355,7 @@ pub(super) fn run_faults_to(sys: &mut System<Tdo>, edge: u64, probe: &mut super:
     let mut slot = sys.slot();
     let target = Time::tdo(edge);
     assert_eq!(
-        sys.run_tdo_until_av_with_faults(target, &mut slot, &mut (), &mut (), probe),
+        sys.run_tdo_until_av_with_faults(&mut Play, target, &mut slot, &mut (), &mut (), probe),
         RunOutcome::Reached(target)
     );
 }

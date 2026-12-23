@@ -11,10 +11,10 @@ use top_state::{Pod, Put, StateError};
 use top_time::NesTimingProfile;
 
 use crate::{
-    ArrayPpuBus, DotClass, DotEvent, FLAG_NMI_LOW, FLAG_VBLANK, NESV_MAGIC, NESV_VERSION,
-    NesVideoEvidence, NesVideoMetadata, Ppu, PpuBus, PpuRevision, PpuState, carrier_phase_at_dot,
-    decode_dot_code, dots_until_next_frame_cut, encode_dot_code, encode_pixel_code, nesv_digest,
-    normalize_emphasis, palette_index, write_nesv,
+    ArrayPpuBus, DotClass, DotEvent, ExtraSprites, FLAG_NMI_LOW, FLAG_VBLANK, NESV_MAGIC,
+    NESV_VERSION, NesVideoEvidence, NesVideoMetadata, Ppu, PpuBus, PpuRevision, PpuState,
+    carrier_phase_at_dot, decode_dot_code, dots_until_next_frame_cut, encode_dot_code,
+    encode_pixel_code, nesv_digest, normalize_emphasis, palette_index, write_nesv,
 };
 
 struct VecPut(Vec<u8>);
@@ -345,6 +345,55 @@ fn setup_hit_bus(
     bus.palette[1] = 0x12;
     bus.palette[0x11] = 0x25;
     bus
+}
+
+#[test]
+fn extra_sprites_show_what_the_eight_sprite_limit_drops() {
+    let mut bus = ArrayPpuBus::new();
+    // Tile 0 (background) and tile 1 (sprites) are solid colour 1.
+    bus.chr[..8].fill(0xff);
+    bus.chr[16..24].fill(0xff);
+    bus.palette[0x15] = 0x2a;
+    bus.oam.fill(0xff);
+    // Eleven sprites start on line 11, side by side from x = 16.
+    for sprite in 0..11u8 {
+        let x = 16 + sprite * 8;
+        // Sprite 9 is behind the background. Sprite 10 is under sprite 0.
+        let (attr, x) = match sprite {
+            8 => (0x01, x),
+            9 => (0x21, x),
+            10 => (0x01, 16),
+            _ => (0x00, x),
+        };
+        let base = usize::from(sprite) * 4;
+        bus.oam[base..base + 4].copy_from_slice(&[10, 1, attr, x]);
+    }
+    for (background, expected) in [(0x00, 80..96), (0x08, 80..88)] {
+        let mut state = ready_state();
+        state.line = 10;
+        state.mask = 0x10 | background;
+        let mut extra = ExtraSprites::new();
+        let mut shown = Vec::new();
+        while state.line < 13 {
+            let (line, dot) = (state.line, state.dot);
+            let pixel = extra.before_dot(&state, PpuRevision::Rp2c02g, |i| bus.palette[i]);
+            if let Some(code) = pixel {
+                assert_eq!(code, encode_pixel_code(0x2a, 0, DotClass::ActiveDriven));
+                shown.push((line, dot - 1));
+            }
+            Ppu::tick_dot(&mut state, PpuRevision::Rp2c02g, 0, &mut bus, &mut ());
+            extra.after_dot(
+                &state,
+                |index| bus.oam[usize::from(index)],
+                |addr| bus.chr[usize::from(addr)],
+            );
+        }
+        let expected: Vec<(u16, u16)> = [11, 12]
+            .into_iter()
+            .flat_map(|line| expected.clone().map(move |x| (line, x)))
+            .collect();
+        assert_eq!(shown, expected);
+    }
 }
 
 #[test]

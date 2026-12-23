@@ -930,6 +930,23 @@ fn mei_toc_session_subq_seek_and_xbus_dma_end_to_end() {
 }
 
 #[test]
+fn a_debugger_sees_every_xbus_dma_write_to_ram() {
+    use super::debug::{RamWriter, checked_ram_writes};
+
+    let mut sys = boot_with_disc(ROM_MEI_TOC_SUBQ_SEEK_AND_DMA, make_mixed_disc(8, 8));
+    let budget = sys.tdo_timebase().ticks_per_second() / 40;
+    let writes = checked_ram_writes(&mut sys, Time::tdo(budget));
+    let bytes: u32 = writes
+        .iter()
+        .filter(|write| {
+            write.writer == RamWriter::XbusDma && (0x1000..0x2000).contains(&write.offset)
+        })
+        .map(|write| write.lanes.count_ones())
+        .sum();
+    assert_eq!(bytes, 0x1000);
+}
+
+#[test]
 fn optical_1x_vs_2x_cadence_4mbs_burst_and_32kib_backpressure() {
     let tb = TdoTimebase::new(TdoStandard::Ntsc);
     let bus_period = u64::from(tb.dspp());

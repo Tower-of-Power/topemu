@@ -16,7 +16,9 @@
 //!
 //! This specification extends the tier-1 board contract in
 //! `crates/top-cart/src/nes/mod.rs` (`S-NES-BOARD`, `#513`) \[10] to the next
-//! tier of NES / Famicom cartridge hardware (`32` iNES / NES 2.0 mapper IDs).
+//! tier of NES / Famicom cartridge hardware. The matrix below lists the boards
+//! specified in this header; a board added later in its own file under `tier2/`
+//! has its specification in the header of that file.
 //! Every board plugs into the existing closed-enum `NesBoard` seam defined in
 //! `ADR-0029` §6.1 without changing CPU/PPU bus signatures: `observe_cpu`,
 //! `read_cpu` (`Driven` / `Partial` / `OpenBus`), `write_cpu` (with board
@@ -77,14 +79,14 @@
 //!   cartridge edges carry no `/RESET` pin (only `M2` pauses during reset).
 //!   Cartridge bank latches, mirroring bits, and EEPROM/SRAM contents survive
 //!   soft console reset unless a board includes explicit `M2`-loss reset
-//!   circuitry; none of the 32 boards specified here reset latches on soft
-//!   reset (`consensus` \[1]\[2]\[10]).
+//!   circuitry; no other board specified here resets its latches on
+//!   soft reset (`consensus` \[1]\[2]\[10]).
 //! - **Exception, Mapper `37` (added later):** the lockout chip's reset line
 //!   clears its outer latch, so a console reset clears it (item 21).
 //!
 //! # Register / port map
 //!
-//! ## Summary matrix of all 32 tier-2 mappers
+//! ## Summary matrix of the mappers specified here
 //!
 //! ```text
 //! Mapper  Board / ASIC          Submappers     CPU register decode      PRG / CHR layout               IRQ / Mirroring / RAM

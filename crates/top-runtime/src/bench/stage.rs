@@ -315,7 +315,7 @@ impl<'a> Stage<'a> {
                         self.notify(BenchNotice::Command { tag, result });
                     }
                     Err(mpsc::TryRecvError::Empty) => break,
-                    Ok(BenchMessage::Shutdown) | Err(mpsc::TryRecvError::Disconnected) => {
+                    Ok(BenchMessage::Shutdown(_)) | Err(mpsc::TryRecvError::Disconnected) => {
                         return true;
                     }
                 }
@@ -324,7 +324,13 @@ impl<'a> Stage<'a> {
             for seat in self.seats() {
                 while let Some(inbox) = &self.stations[usize::from(seat.0)].inbox {
                     match inbox.try_recv() {
-                        Ok(Message::Shutdown) | Err(mpsc::TryRecvError::Disconnected) => {
+                        Ok(Message::Shutdown(taken)) => {
+                            // Taken now. Closing writes the seat's saves.
+                            drop(taken);
+                            self.close(seat);
+                            self.publish();
+                        }
+                        Err(mpsc::TryRecvError::Disconnected) => {
                             self.close(seat);
                             self.publish();
                         }
@@ -1163,7 +1169,7 @@ impl<'a> Stage<'a> {
             | Message::SetVsync(_)
             | Message::Presented(..)
             | Message::DeserializeAchievementProgress(_)
-            | Message::Shutdown => {}
+            | Message::Shutdown(_) => {}
         }
     }
 

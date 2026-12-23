@@ -12,6 +12,7 @@ use top_state::{Cursor, Put, Scratch, ack};
 
 use crate::{
     NativeSession,
+    cd_rewind::FieldPicture,
     hosted_rewind::{HostedRewindPicture, PackedPicture},
     state::positional_error,
 };
@@ -1054,8 +1055,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
 
     /// Start a ring bounded by payload bytes and the number of older cuts.
     pub fn configure_rewind(&mut self, byte_limit: usize, field_limit: usize) -> bool {
-        if self.positional_len() + core::mem::size_of::<Entry<crate::video::MarsSnapshot>>()
-            > byte_limit
+        if self.positional_len() + core::mem::size_of::<Entry<FieldPicture>>() > byte_limit
             || self.check_load().is_err()
         {
             return false;
@@ -1118,8 +1118,8 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         }
         let picture = self
             .native_composite()
-            .is_some()
-            .then(|| Arc::new(self.staging.native.snapshot()));
+            .and_then(|frame| FieldPicture::new(&frame))
+            .map(Arc::new);
         let len = self.positional_len();
         let states = &mut self.staging.states;
         let Some(ring) = &mut states.rewind else {
@@ -1182,7 +1182,6 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
             .map_err(positional_error)?;
         let entry = &ring.entries[target];
         let picture = entry.picture.clone();
-        let info = picture.as_ref().map(|picture| picture.info);
         self.next_index = entry.index;
 
         ring.drop_newer(target);
@@ -1190,10 +1189,11 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         states.undo = None;
         self.integrity_gate.invalidate_cold_boot();
         self.restored_timeline();
-        if let Some(picture) = picture {
-            self.staging.native.restore(&picture);
-            self.staging.picture.restore(&picture);
-            self.field_info = info;
+        if let Some((info, picture)) = picture.and_then(|picture| picture.restore()) {
+            let frame = picture.as_frame();
+            self.staging.native.restore_frame(&info, &frame);
+            self.staging.picture.restore_frame(&info, &frame);
+            self.field_info = Some(info);
         }
         Ok(())
     }

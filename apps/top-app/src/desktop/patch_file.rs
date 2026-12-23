@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Applies an IPS, BPS or UPS file from the player's disk to a game, in
+//! Applies an IPS, BPS, UPS or xdelta file from the player's disk to a game, in
 //! memory. The patched image starts the way an entry of the ROM hacks browser
 //! does, so its own hash names its saves, states and settings, and neither the
 //! game's file nor the patch is written.
@@ -15,7 +15,7 @@ use std::{
     sync::mpsc::{Receiver, TryRecvError},
     thread,
 };
-use top_content::patch::{self, PatchFormat};
+use top_content::patch;
 use top_i18n::t;
 use top_runtime::{config::Config, input::InputProvider};
 use top_ui::game_list::GameId;
@@ -24,10 +24,10 @@ use top_ui::game_list::GameId;
 pub(super) type Choice = Receiver<io::Result<Option<Applied>>>;
 
 pub(super) struct Applied {
-    patched: Patched,
-    key: String,
+    pub patched: Patched,
+    pub key: String,
     /// IPS has no checksum, so a wrong base goes unnoticed.
-    unchecked: bool,
+    pub unchecked: bool,
 }
 
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
@@ -104,7 +104,8 @@ fn apply(target: &Target, config: &Config, path: &Path) -> io::Result<Applied> {
         card,
         ..
     } = Base::read(target, config)?;
-    let bytes = patch::apply(format, &base, &patch).map_err(io::Error::other)?;
+    let patch::Applied { bytes, checked } =
+        patch::apply_reporting(format, &base, &patch).map_err(io::Error::other)?;
     if bytes == *base {
         return Err(io::Error::other(t!("shell-notice-patch-no-change")));
     }
@@ -120,7 +121,7 @@ fn apply(target: &Target, config: &Config, path: &Path) -> io::Result<Applied> {
             bytes,
             card,
         },
-        unchecked: format == PatchFormat::Ips,
+        unchecked: !checked,
     })
 }
 

@@ -2,7 +2,7 @@
 pub(crate) mod anaglyph;
 mod mars;
 mod ti;
-pub(crate) use mars::{MarsPicture, MarsSnapshot};
+pub(crate) use mars::MarsPicture;
 pub use ti::{TI_COMPONENT, TI_COMPOSITE};
 
 use alloc::{vec, vec::Vec};
@@ -897,6 +897,38 @@ pub(crate) const fn cells(ticks: usize, period: usize) -> usize {
         .div_ceil(2 * period)
 }
 
+/// The first cell of each dot in a span, in order. Dots of a whole number of
+/// cells need one division for the span instead of one for each dot.
+struct DotCells {
+    tick: usize,
+    dot: usize,
+    period: usize,
+    cell: usize,
+    step: Option<usize>,
+}
+
+impl DotCells {
+    fn new(tick: usize, dot: usize, period: usize) -> Self {
+        Self {
+            tick,
+            dot,
+            period,
+            cell: cells(tick, period),
+            step: dot.is_multiple_of(period).then(|| dot / period),
+        }
+    }
+
+    /// Move to the next dot and return its first cell.
+    fn advance(&mut self) -> usize {
+        self.tick = self.tick.saturating_add(self.dot);
+        self.cell = match self.step {
+            Some(step) => self.cell.saturating_add(step),
+            None => cells(self.tick, self.period),
+        };
+        self.cell
+    }
+}
+
 fn paint(
     row: &mut [u8],
     colour: Colour<'_>,
@@ -1196,6 +1228,25 @@ pub(crate) mod tests {
             };
             surface.resolve(&field, profile);
             assert_eq!(row(&surface, 0), [cyan, 0x00ff_ffff, 0]);
+        }
+    }
+
+    #[test]
+    fn dot_cells_match_a_division_for_each_dot() {
+        for period in [5, FINE, 8, 24, 30] {
+            for dot in [0, 4, 5, 6, 8, 20, 24, 27, 30, 48] {
+                for start in 0..2 * period {
+                    let mut dots = DotCells::new(start, dot, period);
+                    assert_eq!(dots.cell, cells(start, period));
+                    for n in 1..40 {
+                        assert_eq!(
+                            dots.advance(),
+                            cells(start + n * dot, period),
+                            "start={start} dot={dot} period={period} n={n}"
+                        );
+                    }
+                }
+            }
         }
     }
 

@@ -24,19 +24,21 @@ use top_time::{DomainId, Time};
 
 use super::{
     bus::{CpuTransfer, TdoBoardState, TdoBus, TdoTarget},
-    debug::{Tap, TdoObserve},
+    debug::{RamWriter, Tap, TdoObserve, report_ram_write, report_sport_page},
     faults,
+    stages::{enter, enter_dspp},
     state::{TdoParameters, TdoScalars},
     video::{NoVideo, SinkOut},
 };
+use top_core::profile::{Hooks, Stage};
 use top_core::{Composition, Exec, Execution, Resource, ResourceTable, TableKind};
 
 mod system;
 
 pub(super) use system::{KEY, drive, finish_pcm, validate_target};
 
-pub(super) const POLICY: &[u8] = b"tdo/epoch-17/tie-11";
-pub(super) const BEHAVIOUR_EPOCH: u32 = 17;
+pub(super) const POLICY: &[u8] = b"tdo/epoch-18/tie-11";
+pub(super) const BEHAVIOUR_EPOCH: u32 = 18;
 top_core::register_masters!(Slot {
     Arm,
     Pbus,
@@ -451,7 +453,13 @@ impl TdoMachine {
         }
     }
 
-    fn step_dspp_tick<D: super::debug::Tap>(&mut self, audws_falling: bool, debug: &mut D) {
+    fn step_dspp_tick<D: super::debug::Tap>(
+        &mut self,
+        audws_falling: bool,
+        debug: &mut D,
+        hooks: impl Hooks,
+    ) {
+        let _dspp = enter_dspp(hooks, &self.bus.dspp, 1);
         if D::ENABLED {
             debug.dspp_tick(self.bus.audio.dspp_next_tick);
         }
@@ -490,10 +498,15 @@ impl TdoMachine {
         }
     }
 
-    fn catch_up_dspp_before<D: super::debug::Tap>(&mut self, limit: u64, debug: &mut D) {
+    fn catch_up_dspp_before<D: super::debug::Tap>(
+        &mut self,
+        limit: u64,
+        debug: &mut D,
+        hooks: impl Hooks,
+    ) {
         let mut stepped = false;
         while self.bus.audio.dspp_next_tick < limit {
-            self.step_dspp_tick(false, debug);
+            self.step_dspp_tick(false, debug, hooks);
             stepped = true;
         }
         if stepped {
@@ -501,13 +514,18 @@ impl TdoMachine {
         }
     }
 
-    fn advance_dspp_and_audws<D: super::debug::Tap>(&mut self, at: u64, debug: &mut D) {
-        self.catch_up_dspp_before(at, debug);
+    fn advance_dspp_and_audws<D: super::debug::Tap>(
+        &mut self,
+        at: u64,
+        debug: &mut D,
+        hooks: impl Hooks,
+    ) {
+        self.catch_up_dspp_before(at, debug, hooks);
         let audws_due = at == self.bus.audio.next_dac_tick;
         let x25m_due = at == self.bus.audio.dspp_next_tick;
         if x25m_due {
             let audws_edge = audws_due && self.bus.clio.audout_enabled();
-            self.step_dspp_tick(audws_edge, debug);
+            self.step_dspp_tick(audws_edge, debug, hooks);
             if audws_due {
                 let sample = if self.bus.clio.audout_enabled() {
                     self.bus.dspp.peek_pcm()
@@ -632,6 +650,14 @@ impl TdoMachine {
             .advance(at, u64::from(self.bus.timebase.dspp()));
         if let Some(beat) = self.bus.madam.commit_pbus(at) {
             let data = self.bus.exchange_pbus(at, beat);
+            report_ram_write(
+                debug,
+                &self.bus,
+                RamWriter::PlayerBusDma,
+                beat.destination & !3,
+                (data.to_be_bytes(), 0xf),
+                at,
+            );
             if B::OBSERVED && B::Obs::TDO_SYSTEM && self.bus.ram_target(beat.destination).is_some()
             {
                 debug_transfer(
@@ -669,6 +695,16 @@ impl TdoMachine {
             }
         } else if let Some(beat) = self.bus.madam.commit_audio_dma(at, self.bus.bus_period) {
             let data = self.bus.apply_audio_dma_beat(beat);
+            if matches!(beat.direction, AudioDmaDirection::DsppToRam) {
+                report_ram_write(
+                    debug,
+                    &self.bus,
+                    RamWriter::AudioDma,
+                    beat.address & !3,
+                    (data.to_be_bytes(), 0xf),
+                    at,
+                );
+            }
             if B::OBSERVED && B::Obs::TDO_SYSTEM && self.bus.ram_target(beat.address).is_some() {
                 let kind = match beat.direction {
                     AudioDmaDirection::RamToDspp => CycleKind::Read,
@@ -752,6 +788,9 @@ impl TdoMachine {
         if self.bus.madam.state().cel_effect() != Some(at) {
             return;
         }
+        let hooks = run.exec.hooks();
+        let _cel = hooks.scope(Stage::TdoCel);
+        hooks.work(Stage::TdoCel, 1);
         let mut fetch_words = [CelFetchWord { addr: 0, data: 0 }; MAX_CEL_FETCH_WORDS];
         let log = B::OBSERVED.then_some(&mut fetch_words);
         let (outcome, missing) = if D::FAULTS {
@@ -794,6 +833,15 @@ impl TdoMachine {
                 }
             }
             CelCommitOutcome::WrotePixel(px) => {
+                let [high, low] = px.pixel.to_be_bytes();
+                report_ram_write(
+                    debug,
+                    &self.bus,
+                    RamWriter::Cel,
+                    px.addr,
+                    ([high, low, 0, 0], 0b11),
+                    at,
+                );
                 run.count(|c| c.masters[usize::from(MADAM_CEL_MASTER_ID)].cycles += 1);
                 if B::OBSERVED {
                     emit_cel_pixel_obs(run, px, at, &self.bus);
@@ -803,6 +851,11 @@ impl TdoMachine {
     }
 
     fn service_cel_internal<B: Exec>(&mut self, run: &mut Execution<'_, B>, at: u64) {
+        let _cel = enter(run.exec.hooks(), Stage::TdoCel, || {
+            let madam = self.bus.madam.state();
+            matches!(madam.cel_phase(), CelPhase::SetupWait | CelPhase::EndCcb)
+                && at >= madam.cel_ready_at()
+        });
         let fiq = self.bus.board.fiq_line;
         if let Some(end) = self.bus.madam.advance_cel_internal_with_fiq(at, fiq) {
             if B::OBSERVED {
@@ -815,6 +868,11 @@ impl TdoMachine {
         if !self.bus.madam.cel_active() {
             return;
         }
+        let _cel = enter(run.exec.hooks(), Stage::TdoCel, || {
+            let madam = self.bus.madam.state();
+            matches!(madam.cel_phase(), CelPhase::FetchCcb | CelPhase::ScanPixel)
+                && at >= madam.cel_ready_at()
+        });
         let burst = self.bus.madam.state().cel_burst_count();
         let cpu_waiting = self.bus.board.arm_retry_at == Some(at);
         let fiq_yield = self.bus.clio.fiq_asserted() && burst > 0;
@@ -1024,7 +1082,7 @@ impl TdoMachine {
             if events.pcsc {
                 self.bus.madam.on_pcsc();
                 if events.watchdog_reset {
-                    self.catch_up_dspp_before(at, debug);
+                    self.catch_up_dspp_before(at, debug, run.exec.hooks());
                     self.apply_reset_at(at, true);
                 } else {
                     if events.field_end {
@@ -1245,7 +1303,7 @@ impl TdoMachine {
             if next >= horizon {
                 // Sync partial B-clock timer and DSPP counts strictly before the horizon.
                 self.advance_clio_timers_to(horizon, false);
-                self.catch_up_dspp_before(horizon, debug);
+                self.catch_up_dspp_before(horizon, debug, run.exec.hooks());
                 return horizon;
             }
             let at = next.max(cursor);
@@ -1309,7 +1367,7 @@ impl TdoMachine {
                 self.run_play_window(run, debug, end)
             } else {
                 let end = end.min(self.next_arm_tick().unwrap_or(end).max(cursor));
-                self.run_dspp_window(end).unwrap_or(end)
+                self.run_dspp_window(end, run.exec.hooks()).unwrap_or(end)
             };
             if at >= horizon {
                 break;
@@ -1331,7 +1389,7 @@ impl TdoMachine {
             self.flush_scanline_before(horizon, video, &mut codes);
         }
         self.advance_clio_timers_to(horizon, false);
-        self.catch_up_dspp_before(horizon, debug);
+        self.catch_up_dspp_before(horizon, debug, run.exec.hooks());
         horizon
     }
 
@@ -1442,6 +1500,9 @@ impl TdoMachine {
         debug: &mut D,
         end: u64,
     ) -> u64 {
+        // One mark for the window. The DSPP opens its own inside it.
+        let hooks = run.exec.hooks();
+        let _arm = hooks.scope(Stage::TdoArm);
         let inputs = self.arm_inputs();
         let dspp_start = self.bus.audio.dspp_next_tick;
         let mut issued = false;
@@ -1451,7 +1512,7 @@ impl TdoMachine {
             // The DSPP issue phase precedes a tied CPU phase. The next
             // device deadline itself is reserved for the full edge path.
             let limit = arm_at.saturating_add(1).min(end);
-            if let Some(event_at) = self.advance_play_dspp(limit, &mut issued) {
+            if let Some(event_at) = self.advance_play_dspp(limit, &mut issued, hooks) {
                 at = event_at;
                 break;
             }
@@ -1470,10 +1531,10 @@ impl TdoMachine {
         at
     }
 
-    fn run_dspp_window(&mut self, limit: u64) -> Option<u64> {
+    fn run_dspp_window(&mut self, limit: u64, hooks: impl Hooks) -> Option<u64> {
         let start = self.bus.audio.dspp_next_tick;
         let mut issued = false;
-        let event = self.advance_play_dspp(limit, &mut issued);
+        let event = self.advance_play_dspp(limit, &mut issued, hooks);
         self.sync_dspp_window(start, issued);
         event
     }
@@ -1486,13 +1547,19 @@ impl TdoMachine {
         }
     }
 
-    fn advance_play_dspp(&mut self, limit: u64, issued: &mut bool) -> Option<u64> {
+    fn advance_play_dspp(
+        &mut self,
+        limit: u64,
+        issued: &mut bool,
+        hooks: impl Hooks,
+    ) -> Option<u64> {
         let start = self.bus.audio.dspp_next_tick;
         if start >= limit {
             return None;
         }
         let period = self.bus.dspp_period;
         let ticks = 1 + (limit - 1 - start) / period;
+        let _dspp = enter_dspp(hooks, &self.bus.dspp, ticks);
         let result = self.bus.dspp.run_ticks(ticks);
         *issued |= result.issued;
         self.bus.audio.dspp_next_tick = start.saturating_add(result.ticks.saturating_mul(period));
@@ -1521,7 +1588,7 @@ impl TdoMachine {
             self.bus.pcm.record(frame);
         }
         if self.bus.board.pending_soft_reset && self.bus.board.soft_reset_at <= at {
-            self.catch_up_dspp_before(at, debug);
+            self.catch_up_dspp_before(at, debug, run.exec.hooks());
             self.apply_reset_at(at, false);
         }
         self.service_tray(at);
@@ -1555,7 +1622,7 @@ impl TdoMachine {
         if X::OBSERVED && X::Obs::TDO_SYSTEM {
             DebugSignals::emit_changes(&mut debug_signals, &self.bus, run, at);
         }
-        self.advance_dspp_and_audws(at, debug);
+        self.advance_dspp_and_audws(at, debug, run.exec.hooks());
         if X::OBSERVED && X::Obs::TDO_SYSTEM {
             DebugSignals::emit_changes(&mut debug_signals, &self.bus, run, at);
         }
@@ -1565,7 +1632,7 @@ impl TdoMachine {
         // and step XBUS DMA beats ahead of ARM60.
         let _ = self.bus.madam.advance_matrix(at);
         self.service_dma(run, at, debug);
-        self.step_xbus_dma(run, at, XBUS_DMA_MASTER_ID);
+        self.step_xbus_dma(run, at, XBUS_DMA_MASTER_ID, debug);
         if X::OBSERVED && X::Obs::TDO_SYSTEM {
             DebugSignals::emit_changes(&mut debug_signals, &self.bus, run, at);
         }
@@ -1610,6 +1677,7 @@ impl TdoMachine {
         debug: &mut D,
     ) {
         if self.next_arm_tick().is_some_and(|edge| edge <= at) {
+            let _arm = run.exec.hooks().scope(Stage::TdoArm);
             let inputs = self.arm_inputs();
             let _ = self.arm_phase::<X, D, false>(run, at, debug, &inputs);
         }
@@ -1642,8 +1710,24 @@ impl TdoMachine {
         port.deferred || port.bus.board.arm_retry_at.is_some()
     }
 
-    fn step_xbus_dma<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, master: MasterId) {
+    fn step_xbus_dma<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        master: MasterId,
+        debug: &mut impl Tap,
+    ) {
         if let Some(beat) = self.bus.step_xbus_dma(at) {
+            if beat.kind.is_write() {
+                report_ram_write(
+                    debug,
+                    &self.bus,
+                    RamWriter::XbusDma,
+                    beat.addr,
+                    (beat.word.to_be_bytes(), (1 << beat.count.min(4)) - 1),
+                    at,
+                );
+            }
             run.count(|c| c.masters[usize::from(master)].cycles += 1);
             if X::OBSERVED && X::Obs::TDO_SYSTEM {
                 debug_transfer(
@@ -1829,6 +1913,28 @@ impl<X: Exec, D: super::debug::Tap, const MEMORY_ONLY: bool> Bus
             self.bus.board.arm_swap_locked = false;
         }
 
+        if D::RAM_WRITES && kind.is_write() && status == CycleStatus::Ok {
+            let at = b.in_flight_effect;
+            if let Some(SportOutcome::WroteVram { vram_offset }) = sport {
+                report_sport_page(self.debug, self.bus, vram_offset, b.in_flight_data, at);
+            } else if size == Size::Byte {
+                let byte = b.in_flight_data.to_le_bytes()[0];
+                let write = ([byte, 0, 0, 0], 1);
+                report_ram_write(
+                    self.debug,
+                    self.bus,
+                    RamWriter::Arm,
+                    b.in_flight_addr,
+                    write,
+                    at,
+                );
+            } else {
+                let write = (b.in_flight_data.to_be_bytes(), 0xf);
+                let address = b.in_flight_addr & !3;
+                report_ram_write(self.debug, self.bus, RamWriter::Arm, address, write, at);
+            }
+        }
+
         if D::ENABLED {
             let value = if kind.is_write() {
                 b.in_flight_data
@@ -1938,6 +2044,10 @@ impl<X: Exec, D: super::debug::Tap, const MEMORY_ONLY: bool> Bus
                 super::debug::ArmMemory::new(self.bus),
             );
         }
+    }
+
+    fn instruction_retired(&mut self, _: u64) {
+        self.run.exec.hooks().work(Stage::TdoArm, 1);
     }
 
     fn boundary(&mut self, master: MasterId, at: u64, handler: Option<u32>, commit: u64) {

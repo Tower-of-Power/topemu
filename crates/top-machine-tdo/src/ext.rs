@@ -199,6 +199,7 @@ pub trait TdoExt: Sized {
     /// same execution. The exclusive target applies to both streams.
     fn run_tdo_until_av(
         &mut self,
+        exec: &mut impl Exec,
         target: Time,
         recovery: &mut Slot<TdoMachine>,
         video: &mut impl FrameSink,
@@ -337,6 +338,7 @@ pub trait TdoDebugExt: Sized {
     /// from the same execution. The probe never stops the scheduler.
     fn run_tdo_until_av_with_faults(
         &mut self,
+        exec: &mut impl Exec,
         target: Time,
         recovery: &mut Slot<TdoMachine>,
         video: &mut impl FrameSink,
@@ -362,6 +364,7 @@ pub trait TdoDebugExt: Sized {
     /// SWI entries. Call the ordinary Play entry point for speculative runs.
     fn run_tdo_until_av_with_swi(
         &mut self,
+        exec: &mut impl Exec,
         target: Time,
         recovery: &mut Slot<TdoMachine>,
         video: &mut impl FrameSink,
@@ -373,6 +376,7 @@ pub trait TdoDebugExt: Sized {
     /// Advance one retained interval with both passive captures enabled.
     fn run_tdo_until_av_with_faults_and_swi(
         &mut self,
+        exec: &mut impl Exec,
         target: Time,
         recovery: &mut Slot<TdoMachine>,
         video: &mut impl FrameSink,
