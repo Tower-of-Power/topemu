@@ -234,6 +234,8 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-audio": FOUNDATION | {"top-hucpsg", "top-opn2", "top-psg", "top-ym2413"},
     "top-sound-rig": {"top-audio", "top-gb-apu", "top-mikey", "top-ngp", "top-opn2", "top-opnb", "top-pokey", "top-psg", "top-state", "top-tia", "top-time"},
     "top-music": {"top-gb-apu", "top-ngp", "top-sound-rig"},
+    # Reads the container only: no kernel, session or family (ADR-0042 2.14).
+    "top-movie": {"top-host-api", "top-workbench"},
     "top-music-cli": {"top-music"},
     # Player shared by the Sega PAC and the NEC PAC, above the disc contract.
     "top-laseractive": FOUNDATION | {"top-disc"},

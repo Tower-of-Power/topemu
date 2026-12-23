@@ -124,6 +124,7 @@ members = [
     "tools/top-bench",
     "tools/top-run",
     "tools/compat-sweep",
+    "tools/top-movie",
     "tools/top-music-cli",
 ]
 # Crates are created only when their first code lands (Fable review §5);
