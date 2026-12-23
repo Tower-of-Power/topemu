@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Frontend performance recording. No game data or filesystem paths in rows.
+use super::latency::Latency;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
@@ -43,6 +44,9 @@ pub struct Frame {
     pub timer_slips: Option<u64>,
     pub fast_forward: bool,
     pub rewind: bool,
+    /// Absent from recordings made before input was traced.
+    #[serde(flatten)]
+    pub latency: Latency,
 }
 
 /// The time of one completed core field up to the start of the next, and the
@@ -106,7 +110,8 @@ pub enum Row {
         version: u32,
         metadata: serde_json::Value,
     },
-    Frame(Frame),
+    /// Boxed: it is much larger than the other rows.
+    Frame(Box<Frame>),
     Sample(Sample),
     Field(Field),
     End {
@@ -155,12 +160,12 @@ impl Sink {
         let start = Instant::now();
         let stop = session.run_until(target)?;
         if session.system().cut() != from {
-            self.push(Row::Frame(Frame {
+            self.push(Row::Frame(Box::new(Frame {
                 host_ns: u64::try_from(self.shared.started.elapsed().as_nanos())
                     .unwrap_or(u64::MAX),
                 emulation_ms: Some(start.elapsed().as_secs_f64() * 1000.0),
                 ..Frame::default()
-            }));
+            })));
         }
         Ok(stop)
     }
@@ -180,12 +185,12 @@ impl Sink {
         let start = Instant::now();
         let stop = session.advance_debugger()?;
         if session.cut() != from {
-            self.push(Row::Frame(Frame {
+            self.push(Row::Frame(Box::new(Frame {
                 host_ns: u64::try_from(self.shared.started.elapsed().as_nanos())
                     .unwrap_or(u64::MAX),
                 emulation_ms: Some(start.elapsed().as_secs_f64() * 1000.0),
                 ..Frame::default()
-            }));
+            })));
         }
         Ok(stop)
     }
@@ -341,7 +346,7 @@ pub fn summarize(input: impl io::Read, out: &mut impl Write) -> io::Result<()> {
             return Err(io::Error::other("row after end"));
         }
         match row {
-            Row::Frame(frame) => frames.push(frame),
+            Row::Frame(frame) => frames.push(*frame),
             Row::Sample(sample) => samples.push(sample),
             Row::Field(field) => fields.push(field),
             Row::End { dropped_rows } => {
@@ -363,10 +368,31 @@ pub fn summarize(input: impl io::Read, out: &mut impl Write) -> io::Result<()> {
         frames.len(),
         samples.len()
     )?;
+    input_latency(&frames, out)?;
     distributions(&frames, &samples, &fields, out)?;
     field_totals(&fields, out)?;
     sample_costs(&samples, out)?;
     incidents(&frames, out)
+}
+
+/// How many samples stand behind the latency distributions. Every column
+/// they count is printed with the others below.
+fn input_latency(frames: &[Frame], out: &mut impl Write) -> io::Result<()> {
+    let rows = || frames.iter().map(|frame| &frame.latency);
+    let fields = rows().filter(|row| row.input_publication.is_some()).count();
+    if fields == 0 {
+        return writeln!(out, "Input latency: not recorded");
+    }
+    let changes = rows().filter(|row| row.input_change.is_some()).count();
+    let submitted = rows()
+        .filter(|row| row.latch_to_submit_ms.is_some())
+        .count();
+    let missed = rows().filter(|row| row.missed_latch == Some(true)).count();
+    writeln!(
+        out,
+        "Input latency: {changes} control changes shown, {missed} read before a latch that missed them; \
+         {fields} pictures of a new field, {submitted} with a submit time"
+    )
 }
 
 fn distributions(
@@ -379,6 +405,10 @@ fn distributions(
     for frame in frames {
         if let serde_json::Value::Object(fields) = serde_json::to_value(frame)? {
             for (name, value) in fields {
+                // Sequence numbers have no distribution.
+                if ["input_publication", "input_change"].contains(&name.as_str()) {
+                    continue;
+                }
                 if let Some(value) = value.as_f64() {
                     columns.entry(name).or_default().push(value);
                 }
@@ -565,12 +595,12 @@ mod tests {
                 limit: LIMIT,
             }),
         };
-        sink.push(Row::Frame(Frame::default()));
-        sink.push(Row::Frame(Frame::default()));
+        sink.push(Row::Frame(Box::default()));
+        sink.push(Row::Frame(Box::default()));
         assert_eq!(sink.shared.dropped.load(Relaxed), 1);
         assert!(matches!(rx.try_recv().unwrap(), Row::Frame(_)));
         sink.shared.enabled.store(false, SeqCst);
-        sink.push(Row::Frame(Frame::default()));
+        sink.push(Row::Frame(Box::default()));
         assert!(rx.try_recv().is_err());
     }
 
@@ -588,7 +618,7 @@ mod tests {
             }),
         };
         assert!(!sink.active());
-        sink.push(Row::Frame(Frame::default()));
+        sink.push(Row::Frame(Box::default()));
         assert!(rx.try_recv().is_err());
     }
 }

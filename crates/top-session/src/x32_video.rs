@@ -58,14 +58,23 @@ impl crate::NativeSession<S32xCd> {
     /// Active 320-dot adapter composite, independent of the presentation view.
     pub fn native_composite(&mut self) -> Option<top_host_api::FrameRef<'_>> {
         let info = self.field_info.as_ref()?;
-        let field = self.capture.field()?;
-        self.staging.native.render_native(
-            &mut self.surface,
-            self.profile,
-            &field,
-            self.system.video_active_area(),
-            info,
-        );
+        if self.staging.native.info.as_ref() != Some(info)
+            && !self.staging.native.copy_native(
+                &self.staging.picture,
+                &mut self.surface,
+                self.system.video_active_area(),
+                info,
+            )
+        {
+            let field = self.capture.field()?;
+            self.staging.native.render_native(
+                &mut self.surface,
+                self.profile,
+                &field,
+                self.system.video_active_area(),
+                info,
+            );
+        }
         Some(self.staging.native.frame(info))
     }
 }

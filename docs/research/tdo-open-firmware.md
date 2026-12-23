@@ -8,6 +8,8 @@
 
 **Recommendation: write the missing boot specification first, then decide.** An open ROM is feasible for discs that supply their own Portfolio kernel. Its size is not known for discs that rely on modules in the console ROM, because that could mean writing a kernel, a filesystem and device drivers. Our specifications do not say how many discs are in each group. They also do not contain the boot record layout or the kernel's entry contract, so nobody can write the loader from main today.
 
+**Update.** The [boot specification](../specs/3do-open-firmware-boot.md) (cut T1) now answers most items marked unknown below. Where the two differ, the specification is right. Its last section lists the go or no-go inputs for T3.
+
 **Provenance.** This note uses only specifications, ADRs, unknowns and code on main. Its author did not open a console ROM, vendor source or another emulator's replacement firmware. Several specifications cited here were written by agents who read the archived Portfolio source, and those agents may not implement this ROM ([CLEAN-ROOM.md](../process/CLEAN-ROOM.md)). An implementer uses this note and the specifications only.
 
 Each item below is marked:

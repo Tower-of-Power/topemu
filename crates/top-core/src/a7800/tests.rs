@@ -210,6 +210,7 @@ fn compatibility_mapper_snoops_tia_writes_and_masks_cartridge_addresses() {
         None,
         None,
         None,
+        None,
         Some(top_cart::A2600Scheme::ThreeF),
     )
     .unwrap();
@@ -789,6 +790,7 @@ mod xm {
             INSTANCE,
             None,
             Some(hsc),
+            None,
             None,
             None,
         )

@@ -280,7 +280,13 @@ fn rewind_restores_exact_state_and_refuses_under_integrity_claim() {
 
     assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
     let hash_after_1 = session.state_hash().unwrap();
-    let _ = session.capture_rewind().unwrap();
+    let capture = session.capture_rewind().unwrap().unwrap();
+    let full = capture.bytes().len();
+    assert_eq!(full, session.positional_len());
+    // One cut, of the whole state. What it takes includes some bookkeeping.
+    let (cuts, bytes, limited) = session.rewind_storage();
+    assert_eq!((cuts, limited), (1, false));
+    assert!((full..full + 1024).contains(&bytes), "{bytes} for {full}");
 
     assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
     let _ = session.capture_rewind().unwrap();

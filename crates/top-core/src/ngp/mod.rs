@@ -309,8 +309,8 @@
 //!    module exposes only the confirmed-cut images ([`NgpExt::ngp_capture`],
 //!    [`NgpExt::ngp_flash_save`]), the pending shutdown marker
 //!    ([`NgpExt::ngp_shutdown_marker`]) and a boot from a flash save
-//!    ([`NgpExt::ngp_boot_saved`], whose hash joins the state identity only
-//!    when a save is present). When main power is off, the
+//!    ([`NgpExt::ngp_boot_saved`], whose hash is recorded beside the RTC
+//!    inputs, outside the state identity). When main power is off, the
 //!    backed RTC domain keeps time while the ordinary CPU/video/audio work
 //!    stops. Wake on the powered-off alarm is conditional on the BIOS's
 //!    matching-cartridge check. Common-timeline emulated elapsed time drives
@@ -319,9 +319,12 @@
 //!    details need measurement (U-1332/U-1333). \[1]\[2]\[3]\[8]\[9]\[10]\[16]
 //!
 //!    On a host relaunch with retained RAM, ares starts with stack $6C00
-//!    and enters vector 0 when $6C7A is nonzero, to let the BIOS perform
+//!    and enters system call 0 when $6C7A is nonzero, to let the BIOS perform
 //!    shutdown cleanup. MAME instead jumps to $FF1800 with NVRAM loaded.
-//!    These are relaunch conventions. A continuous guest power cycle preserves
+//!    These are relaunch conventions. TopEmu enters system call 0 in that case,
+//!    for a launch with a retained profile and for a host reset, because the
+//!    reset target of every image in item 11 sets the clock to a fixed 1998
+//!    date and requests the first-boot setup. A continuous guest power cycle preserves
 //!    its actual BIOS wait state and wakes on the appropriate input. The
 //!    monitored cold boot entered a wait with $A5 at $6C7A. It wrote $5A
 //!    transiently on wake, then $A5 again. Release/B6 handling and the exact
@@ -575,7 +578,9 @@ pub use top_time::NgpTimebase;
 
 pub const BIOS_LEN: usize = 0x1_0000;
 const CAPACITY: usize = 32;
-const EPOCH: u32 = 8;
+/// Epoch 9 took the inputs of one launch out of the identity (#2279). A launch
+/// or host reset with retained RAM also starts elsewhere since then (#2175).
+const EPOCH: u32 = 9;
 const RESET_HOLD: u64 = 10 * top_tlcs900::period(4);
 static TABLE: ResourceTable =
     ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
@@ -642,7 +647,8 @@ pub struct Config {
     cart: Box<[u8]>,
     synthetic: bool,
     hle: bool,
-    /// The applied RTC inputs and the initial profile (ADR-0019 IDEN).
+    /// The applied RTC inputs and the initial profile. A record of this launch,
+    /// outside the state identity (ADR-0019 "RTC lifecycle", item 3).
     boot: Boot,
     /// Resolved flash geometry and timing (ADR-0019 IDEN).
     profile: Profile,
@@ -704,7 +710,7 @@ impl ConsoleProfile {
         };
         (body.model == model as u8 && profile.valid()).then_some(profile)
     }
-    /// SHA-256 over the lengths and bytes, sealed into the state identity so a
+    /// SHA-256 over the lengths and bytes, sealed into the boot record so a
     /// recording names the profile it started from.
     #[must_use]
     pub fn digest(&self) -> [u8; 32] {
@@ -770,8 +776,7 @@ struct Boot {
     calendar: [u8; 7],
     profile: [u8; 32],
     /// SHA-256 of the durable flash save the cartridge started from, zero for
-    /// none. It joins the state identity only when present, so every machine
-    /// that starts from the pristine base keeps its identity.
+    /// none. Recorded beside the RTC inputs, outside the state identity.
     flash: [u8; 32],
 }
 
@@ -802,7 +807,7 @@ impl Boot {
         Ok((boot, started))
     }
     /// Policy, seed, applied off seconds, start phase, start calendar and the
-    /// initial profile hash, as the identity records them.
+    /// initial profile hash, as movie and replay headers record them.
     fn bytes(&self) -> [u8; 59] {
         let mut out = [0; 59];
         out[..16].copy_from_slice(&self.inputs.to_bytes());
@@ -901,7 +906,6 @@ impl Config {
             u8::from(self.synthetic)
         };
         hash.update([self.model as u8, boot_kind, 1, 1, 1, 1]); // tie, cut, input and audio policies
-        hash.update(self.boot.bytes());
         hash.update(TICKS_PER_SECOND.to_be_bytes());
         hash.update(TABLE.fingerprint().to_be_bytes());
         hash.update(sha1::Sha1::digest(&self.bios));
@@ -911,13 +915,38 @@ impl Config {
         }
         hash.update(self.profile.identity());
         hash.update(self.images);
-        if self.boot.flash != [0; 32] {
-            hash.update(b"NPFD");
-            hash.update(self.boot.flash);
-        }
         let mut out = [0; 16];
         out.copy_from_slice(&hash.finalize()[..16]);
         out
+    }
+}
+
+/// The CPU of a console that starts with this RAM (spec item 9, U-1332).
+///
+/// The reset vector is the battery insertion path: a stock BIOS sets its clock
+/// to a fixed date there and asks for the setup again. A console that was
+/// only switched off never takes it. When `$6C7A` says the BIOS has run on
+/// this RAM, start in system call 0, which ends in the switched-off wait.
+///
+/// The firmware of such a console was already running, so WDMOD starts at the
+/// value every stock image leaves in it, not at its reset value. It is the only
+/// MCU register the routine needs and does not write first (U-1332).
+fn start_cpu(config: &Config, memory: &Memory, mcu: &mut Mcu, release: u64) -> Cpu {
+    const BIOS: u32 = 0xff_0000;
+    const SHUTDOWN_VECTOR: usize = 0xfe00;
+    const RAN: usize = 0x6c7a - 0x4000;
+    /// Enabled with the longest period. All four stock images write it before
+    /// they start a cartridge.
+    const RUNNING_WDMOD: u8 = 0xf0;
+    let ran = memory.work.bytes()[RAN..RAN + 2] != [0, 0];
+    let mut vector = [0; 4];
+    vector.copy_from_slice(&config.bios[SHUTDOWN_VECTOR..SHUTDOWN_VECTOR + 4]);
+    let entry = u32::from_le_bytes(vector);
+    if ran && !config.hle && (BIOS..BIOS + 0xfe00).contains(&entry) {
+        mcu.write(0x6e, RUNNING_WDMOD);
+        Cpu::power_on_at(release, 4, entry, 0x6c00)
+    } else {
+        Cpu::power_on(release, 4)
     }
 }
 
@@ -1083,8 +1112,9 @@ impl Ngp {
                 }
             }
         }
-        // A latched alarm of the retained profile holds INT0 high at power-on.
         let mut mcu = Mcu::default();
+        let cpu = start_cpu(&config, &memory, &mut mcu, RESET_HOLD);
+        // A latched alarm of the retained profile holds INT0 high at power-on.
         mcu.pin(Source::Int0, started.rtc.line());
         let machine = Machine {
             board: Board::new(),
@@ -1094,7 +1124,7 @@ impl Ngp {
             flash: Flash::default(),
             memory,
             config,
-            cpu: Cpu::power_on(RESET_HOLD, 4),
+            cpu,
             mcu,
             sound: sound::fresh(0),
             audio: Audio::new(),
@@ -1224,8 +1254,8 @@ pub trait NgpExt: Sized {
     #[must_use]
     fn ngp_console_profile(&self) -> ConsoleProfile;
 
-    /// The RTC inputs and resolved start this machine booted from, as the
-    /// state identity, movies and replay headers record them: policy, seed,
+    /// The RTC inputs and resolved start this machine booted from, as movies
+    /// and replay headers record them: policy, seed,
     /// applied off seconds, start phase, start calendar and initial profile hash.
     #[must_use]
     fn ngp_boot_record(&self) -> [u8; 59];
@@ -1769,6 +1799,7 @@ impl Machine {
         );
         let zdata = self.sample_sound(at);
         let mut reset = false;
+        let mut host_reset = false;
         while let Some(event) = self.board.events[0].filter(|e| e.at == at) {
             self.board.events.rotate_left(1);
             self.board.events[CAPACITY - 1] = None;
@@ -1781,7 +1812,7 @@ impl Machine {
                         self.off.press(at);
                     }
                 }
-                Input::Reset => reset = true,
+                Input::Reset => host_reset = true,
             }
         }
         if self.board.kge.next == at {
@@ -1802,8 +1833,8 @@ impl Machine {
             self.memory
                 .settle_flash(&mut self.flash, &self.config.profile, at);
         }
-        if reset {
-            self.reset(at);
+        if reset || host_reset {
+            self.reset(at, host_reset);
         }
         let mut port = MainPort {
             tracing: PhantomData::<P>,
@@ -1873,14 +1904,23 @@ impl Machine {
         board::pins(&self.board.kge, &mut self.mcu);
     }
 
-    fn reset(&mut self, at: u64) {
+    /// Reset the board. The watchdog takes the reset vector. The host's reset,
+    /// which no Pocket button gives, starts as a launch does, so a console that
+    /// has run keeps its settings. It wins over a watchdog reset at the same
+    /// tick.
+    fn reset(&mut self, at: u64, host: bool) {
         let b = &mut self.board;
         let end = b.beat.as_mut().map_or(at, |beat| {
             beat.abandoned = true;
             beat.end
         });
-        self.cpu = Cpu::power_on(end.max(at.saturating_add(RESET_HOLD)), 4);
+        let release = end.max(at.saturating_add(RESET_HOLD));
         self.mcu = Mcu::reset_at(at);
+        self.cpu = if host {
+            start_cpu(&self.config, &self.memory, &mut self.mcu, release)
+        } else {
+            Cpu::power_on(release, 4)
+        };
         self.mcu.power_pin(b.power, false);
         // The battery domain keeps its alarm, so a held line stays high across reset.
         self.mcu.pin(Source::Int0, self.rtc.line());

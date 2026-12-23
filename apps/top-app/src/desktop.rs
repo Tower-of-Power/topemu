@@ -26,6 +26,7 @@ pub(crate) mod gl;
 mod guest;
 mod gun;
 mod hack_browser;
+mod input_latency;
 mod input_profiles;
 mod input_profiles_pads;
 mod jag_saves;
@@ -45,6 +46,7 @@ mod lynx_link;
 mod mdplus;
 mod music;
 mod nav_sounds;
+mod patch_file;
 mod patched_rom;
 mod pce_saves;
 mod performance;
@@ -59,6 +61,7 @@ mod settings_ui;
 mod shutdown;
 mod slots;
 mod soundtrack;
+mod starting;
 mod tdo_nvram;
 mod vdp;
 mod visual;
@@ -305,6 +308,7 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
         wanted.driver.clear();
         app.audio.configure(wanted);
     }
+    platform.set_clock(app.clock.clone());
     let waker: std::sync::Arc<dyn Fn() + Send + Sync> =
         std::sync::Arc::new(top_platform_sdl::repaint_waker(&sdl)?);
     app.library_data.repaint = Some(std::sync::Arc::clone(&waker));
@@ -747,6 +751,8 @@ struct Running {
     event_feed: Option<events::Reader>,
     refresh: bool,
     display_rate: Option<Ratio>,
+    /// Input latency since the session log's last line about it.
+    input_latency: input_latency::Window,
     board: launch::BoardStatus,
     playback: playback::Buttons,
     last_port_two_device: Option<u32>,
@@ -934,6 +940,8 @@ struct Desktop<I = SdlInput> {
     continue_playing: recent_saves::ContinuePlaying,
     frame_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     loading: Option<loading::Load>,
+    /// The launch after `loading`: a session that has yet to report what it runs with.
+    starting: Option<starting::Starting>,
     /// The file last asked for as a whole, without naming a game inside it.
     /// `switch` takes it; a caller that starts a game some other way clears it.
     opened_whole: Option<PathBuf>,
@@ -1008,6 +1016,8 @@ struct Desktop<I = SdlInput> {
     /// The recording being chosen for Game → Open tape.
     tape_picker: Option<Receiver<FileChoice>>,
     recent_xband: HashMap<GameId, top_content::Source>,
+    /// The patch being chosen and applied for Tools → Apply patch file.
+    patch_file: Option<patch_file::Choice>,
     /// The patched ROM being written for Tools → Export patched ROM.
     patched_export: Option<patched_rom::Exported>,
     notice: Option<(String, f64)>,
@@ -1208,6 +1218,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             continue_playing: recent_saves::ContinuePlaying::default(),
             frame_wake: None,
             loading: None,
+            starting: None,
             opened_whole: None,
             load_trace: crate::load_trace::Trace::default(),
             picker_trace: None,
@@ -1246,6 +1257,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             xband_file_picker: None,
             tape_picker: None,
             recent_xband: HashMap::new(),
+            patch_file: None,
             patched_export: None,
             notice: None,
             screenshot_file: None,
@@ -1438,6 +1450,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     fn poll_choices(&mut self) -> bool {
         let mut changed = self.poll_config_save(self.clock.now());
         changed |= self.poll_load();
+        changed |= self.poll_start();
         changed |= self.poll_compare_picker();
         while let Ok((id, export, card, choice)) = self.bram_choices.1.try_recv() {
             if let Err(error) = choice.and_then(|path| {
@@ -1572,6 +1585,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed |= self.poll_music_file();
         changed |= self.poll_libretro();
         changed |= self.poll_hacks();
+        changed |= self.poll_patch_file();
         changed |= self.poll_patched_export();
         changed |= self.poll_library_data();
         changed |= self.poll_library_details();
@@ -1897,6 +1911,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::DiscTarget(id, target) => self.set_disc_target(id, target)?,
             ShellCommand::Disc(id, choice) => self.choose_disc(id, choice, window)?,
             ShellCommand::FindHacks(id) => self.find_hacks(id)?,
+            ShellCommand::ApplyPatchFile(id) => self.choose_patch_file(id, window)?,
             ShellCommand::ExportPatchedRom => self.export_patched_rom(window)?,
             ShellCommand::FindLibraryHack(id, index) => self.find_library_hack(id, index)?,
             ShellCommand::RevealLibraryGame(id) => self.reveal_library_game(id)?,
