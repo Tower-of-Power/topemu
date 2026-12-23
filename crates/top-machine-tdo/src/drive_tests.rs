@@ -26,7 +26,10 @@ use super::{
         SENSE_MEDIA_CHANGED, SENSE_NOT_READY, SENSE_OK, SENSE_RESET, SENSE_UNRECOVERED_READ,
     },
 };
-use top_core::{CdMedia, CdSector, CdTrack, Frame, FrameSource, Inspect, MediaFault, Play, Rewind, RuleMatch, RunOutcome, SectorKind, System, TableKind};
+use top_core::{
+    CdMedia, CdSector, CdTrack, Frame, FrameSource, Inspect, MediaFault, Play, Rewind, RuleMatch,
+    RunOutcome, SectorKind, System, TableKind,
+};
 use top_madam::abort;
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-use top_systems::{System, tdo::{
+use top_systems::{
+    System,
+    tdo::{
         ROM_LEN, Tdo, TdoCdSpeed, TdoCelSpeed, TdoClockMultiplier, TdoConfig, TdoFirmware,
         TdoProfile, prelude::*,
-    }};
+    },
+};
 
 use super::common::INSTANCE;
 
