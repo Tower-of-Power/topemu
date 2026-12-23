@@ -32,4 +32,4 @@ Document route: LC8951/LC7883 and CD-board documentation plus service-manual clo
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-time/src/lib.rs` (`DriveClock`).

@@ -32,4 +32,4 @@ On silicon, preload an even MACH and MACL = H'7FFFFFFF, set S, execute `MAC.W` o
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-sh7604/src/isa.rs` (`IsaHypotheses::macw_overflow_flag`). The 32X selects it in `crates/top-core/src/x32/pair.rs` (`CONFIG`).
