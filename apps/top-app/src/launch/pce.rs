@@ -406,6 +406,7 @@ fn choice(key: &str, label: &str, description: &str, values: &[(&str, &str)]) ->
 
 /// The rows of the PC Engine settings pages: the power-on choices, then the
 /// session's live rows.
+#[expect(clippy::too_many_lines, reason = "One table of settings rows.")]
 pub(crate) fn options() -> (Vec<OptionCategory>, Vec<OptionDef>) {
     let categories = [("general", "General"), ("video", "Video")]
         .into_iter()

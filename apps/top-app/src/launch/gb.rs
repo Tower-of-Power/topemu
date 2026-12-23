@@ -482,7 +482,11 @@ pub(crate) fn save_files(folders: &Folders, config: &Config, key: &str) -> GameF
         .filter_map(|entry| {
             let name = entry.file_name();
             let text = name.to_str()?;
-            (text.starts_with(&prefix) && text.ends_with(".sav")).then(|| entry.path())
+            (text.starts_with(&prefix)
+                && std::path::Path::new(text)
+                    .extension()
+                    .is_some_and(|ext| ext == "sav"))
+            .then(|| entry.path())
         })
         .min()
         .unwrap_or_else(|| saves.join(format!("gb-{key}.sav")));
@@ -1234,6 +1238,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "One launch scenario, checked step by step."
+    )]
     fn sgb_enhanced_metadata_never_auto_launches_and_explicit_sgb_checks_both_firmwares() {
         let dir = tempfile::tempdir().unwrap();
         let folders = Folders::legacy(dir.path().to_owned());

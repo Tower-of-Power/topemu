@@ -467,7 +467,8 @@ impl LinkDesk {
         {
             for (i, selected) in self.quad.copy_rom.into_iter().enumerate() {
                 if selected {
-                    self.quad.roms[i + 1] = self.quad.roms[0].clone();
+                    let rom = self.quad.roms[0].clone();
+                    self.quad.roms[i + 1] = rom;
                 }
             }
         }
@@ -746,6 +747,10 @@ fn boot_seat(path: &Path, seat: GbSeat, folder: &Path, epoch: u64) -> io::Result
 }
 
 fn boot_quad(setup: &QuadSetup, folder: &Path, epoch: u64) -> io::Result<GbQuadSession> {
+    #[expect(
+        clippy::large_stack_arrays,
+        reason = "The quad constructor takes the four seats by value."
+    )]
     let mut seats = [None, None, None, None];
     for seat in GbQuadSeat::ALL {
         let i = seat as usize;
@@ -831,7 +836,7 @@ fn show_screens(ui: &mut Ui, frame: &top_gfx::OwnedFrame, focus: Option<GbQuadSe
     let mut rgb = Vec::with_capacity(width * height * 3);
     for row in origin_y..origin_y + height {
         let start = row * pitch + origin_x * 4;
-        for bytes in frame.pixels[start..start + width * 4].chunks_exact(4) {
+        for bytes in frame.pixels[start..start + width * 4].as_chunks::<4>().0 {
             let [_, red, green, blue] =
                 u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]).to_be_bytes();
             rgb.extend_from_slice(&[red, green, blue]);

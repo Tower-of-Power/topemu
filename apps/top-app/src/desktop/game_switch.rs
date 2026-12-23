@@ -832,6 +832,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Route each kind of refusal to its page."
+    )]
     pub(super) fn refused(&mut self, mut refusal: launch::Refusal) {
         self.load_trace.finish("refused");
         if let Some(choice) = refusal.disc_choice.take() {

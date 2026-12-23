@@ -379,6 +379,7 @@ pub(crate) struct PreparedUniverseCardJob {
     save_dir: PathBuf,
 }
 
+#[expect(clippy::result_large_err, reason = "Cold launch-error path.")]
 pub(crate) fn stage_universe_card_prep(
     config: &Config,
     key: &str,
