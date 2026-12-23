@@ -36,4 +36,4 @@ Require a valid loop frame at import, preserve contiguous repeated samples and
 define status from native sample consumption.
 
 Filed from the [content spec](../../crates/top-cart/src/snes/mod.rs) and
-[cartridge bus spec](../../crates/top-core/src/snes/cart.rs) in #859.
+[cartridge bus spec](../../crates/top-snes/src/cart.rs) in #859.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::vec::Vec;
 use sha2::{Digest, Sha256};
+use top_core::ngcd::prelude::*;
 use top_core::{
     Slot, System,
     ngcd::{Ngcd, NgcdMachine, NgcdTimebase as Grid},
@@ -51,7 +52,7 @@ impl NgcdSession {
     }
 
     #[must_use]
-    pub const fn positional_len(&self) -> usize {
+    pub fn positional_len(&self) -> usize {
         self.system.ngcd_positional_size()
     }
 

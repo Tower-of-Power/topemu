@@ -256,7 +256,7 @@ fn flash_refusals_leave_the_array_and_the_durable_images_alone() {
     ] {
         poke(&mut s, address, value);
     }
-    assert_eq!(s.machine.sys.flash.locks(0) & 2, 2);
+    assert_eq!(s.machine().flash.locks(0) & 2, 2);
     for writes in [
         vec![flash(0, 0x1_0020, &[0])],
         // The range reaches into the locked block from the unlocked one before it.
@@ -278,7 +278,7 @@ fn flash_refusals_leave_the_array_and_the_durable_images_alone() {
     // The unlocked blocks still take edits, and the lock bits do not move.
     s.ngp_debug_write_flash(&[flash(0, 0x2_0020, &[0])])
         .unwrap();
-    assert_eq!(s.machine.sys.flash.locks(0), 2);
+    assert_eq!(s.machine().flash.locks(0), 2);
 }
 
 #[test]
@@ -308,13 +308,13 @@ fn a_busy_chip_refuses_a_flash_edit_until_the_operation_completes() {
     ] {
         poke(&mut s, address, value);
     }
-    assert!(s.machine.sys.flash.busy(0));
+    assert!(s.machine().flash.busy(0));
     assert_eq!(
         s.ngp_debug_write_flash(&[flash(0, 0x3000, &[1])]),
         Err(NgpFlashError::Busy)
     );
-    let deadline = s.machine.sys.flash.deadline().unwrap();
+    let deadline = s.machine().flash.deadline().unwrap();
     run(&mut s, deadline + 1);
-    assert!(!s.machine.sys.flash.busy(0));
+    assert!(!s.machine().flash.busy(0));
     s.ngp_debug_write_flash(&[flash(0, 0x3000, &[1])]).unwrap();
 }

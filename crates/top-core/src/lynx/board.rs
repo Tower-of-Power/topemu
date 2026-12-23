@@ -11,6 +11,9 @@ use top_bus::{
     Apply, Class, CycleKind, CycleStatus, Event, HackId, Observer, ProbeEvent, Size, SourceId,
     av::FrameSink, lynx_target,
 };
+use top_cart::lynx::cart::{
+    Cart, EEPROM_BUSY_POLLS, EepromPhase, EepromState, LynxDurableSnapshot, LynxSaveError,
+};
 use top_cart::lynx::{
     BootMode, Eeprom, EepromOrg, Format, ResolveError, ResolveOptions, Resolved, SaveWarning,
     resolve,
@@ -19,12 +22,11 @@ use top_mikey::{Audio, LcdPixel, Mikey, TimerClocks};
 use top_state::{
     MachineIdentity, MemBlock, MemClass, MemId, Pod, StateError, Synced, file::PowerOn,
 };
-use top_suzy::{RamAccess, SpriteBusEvent, SpriteTrace, Suzy};
+use top_suzy::{CartAccess, RamAccess, SpriteBusEvent, SpriteTrace, Suzy};
 use top_time::{DomainId, LynxTimebase, Time};
 
 use super::{
     audio::{LynxMixer, PcmCapture},
-    cart::{Cart, EEPROM_BUSY_POLLS, EepromPhase, EepromState, LynxDurableSnapshot, LynxSaveError},
     debug::{
         LYNX_APPLY_AUDIO_MONITOR, LYNX_APPLY_CART_ACCESS, LYNX_APPLY_CPU_CYCLE,
         LYNX_APPLY_EVENT_BUS, LYNX_APPLY_EVENT_IRQ, LYNX_APPLY_MIKEY_TIMER,
@@ -482,9 +484,22 @@ impl AudioObservation {
     }
 }
 
+fn cart_access(cart: &mut Cart, port: u8, access: CartAccess) -> u8 {
+    let write = match access {
+        CartAccess::Read => None,
+        CartAccess::Write(byte) => Some(byte),
+    };
+    cart.access(port, write)
+}
+
 type CartAccessSnapshot = (Option<(u8, u8, u32)>, EepromState);
 
 impl Bus {
+    pub(super) fn sync_cart_pins(&mut self) {
+        let pins = self.mikey.cart_pins();
+        self.cart.pins(pins.strobe, pins.serial_data, pins.audin);
+    }
+
     fn apply_bll_mikey(&mut self) {
         self.mikey.write(0x00, 0x9e, false);
         self.mikey.write(0x01, 0x18, false);
@@ -619,9 +634,9 @@ impl Bus {
         let reg = address.to_le_bytes()[0];
         let target = self.board.decode(address);
         let data = match proposal.direction {
-            Direction::Read if target == Target::Suzy => {
-                self.suzy.read(reg, |port, op| self.cart.access(port, op))
-            }
+            Direction::Read if target == Target::Suzy => self
+                .suzy
+                .read(reg, |port, op| cart_access(&mut self.cart, port, op)),
             Direction::Read if target == Target::Mikey && matches!(reg, 0x20..=0x50) => {
                 self.audio.read(reg)
             }
@@ -706,13 +721,13 @@ impl Bus {
                     if matches!(reg, 0x04..=0x07 | 0x0c..=0x0f | 0x14..=0x17 | 0x1c..=0x1f) {
                         self.audio.refresh_ultrasonic(self.mikey.timer7_period());
                     }
-                    self.cart.pins(self.mikey.cart_pins());
+                    self.sync_cart_pins();
                 }
             }
             Target::Suzy => {
                 if self
                     .suzy
-                    .write(reg, data, |port, op| self.cart.access(port, op))
+                    .write(reg, data, |port, op| cart_access(&mut self.cart, port, op))
                 {
                     self.mikey.suzy_done();
                 }
@@ -2094,9 +2109,9 @@ impl Bus {
         let reg = address.to_le_bytes()[0];
         let target = self.board.decode(address);
         let data = match proposal.direction {
-            Direction::Read if target == Target::Suzy => {
-                self.suzy.read(reg, |port, op| self.cart.access(port, op))
-            }
+            Direction::Read if target == Target::Suzy => self
+                .suzy
+                .read(reg, |port, op| cart_access(&mut self.cart, port, op)),
             Direction::Read if target == Target::Mikey && matches!(reg, 0x20..=0x50) => {
                 self.audio.read(reg)
             }
@@ -2196,13 +2211,13 @@ impl Bus {
                             self.audio.active_weights(),
                         );
                     }
-                    self.cart.pins(self.mikey.cart_pins());
+                    self.sync_cart_pins();
                 }
             }
             Target::Suzy => {
                 if self
                     .suzy
-                    .write(reg, data, |port, op| self.cart.access(port, op))
+                    .write(reg, data, |port, op| cart_access(&mut self.cart, port, op))
                 {
                     self.mikey.suzy_done();
                 }

@@ -578,7 +578,7 @@ impl<const SCI: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI, GRID,
             let mut window =
                 self.x
                     .play_window(&mut self.map, &self.overlay, self.config.main_service);
-            exec.md_window(from, limit, |exec, start| {
+            exec.fault_window(from, limit, |exec, start| {
                 let _md = hooks.scope(Stage::Scheduler);
                 from = self
                     .m

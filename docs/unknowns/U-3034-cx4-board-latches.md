@@ -10,7 +10,7 @@ impact_note: "affects X2 bank reads and IRQ delivery."
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — [Cx4 specification](../../crates/top-core/src/snes/chips/cx4.rs), behaviour 8, S-SNES-CX4 #913, M-SNES epic #651
+- Source keys and contract — [Cx4 specification](../../crates/top-snes/src/chips/cx4.rs), behaviour 8, S-SNES-CX4 #913, M-SNES epic #651
 
 ## Question
 
