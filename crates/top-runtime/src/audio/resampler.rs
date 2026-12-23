@@ -36,6 +36,8 @@ pub(super) struct Resampler {
 }
 
 impl Resampler {
+    /// Resample `frames` into `output`. Returns the output frames that did
+    /// not fit.
     // Floating conversions are confined to the host adjustment and the
     // amplitude interpolation. The accumulated phase is always exact.
     #[allow(
@@ -50,15 +52,16 @@ impl Resampler {
         device_rate: NonZeroU32,
         adjustment: f64,
         output: &mut impl FrameOut,
-    ) {
+    ) -> u64 {
         if rate.numerator == 0 || frames.is_empty() {
-            return;
+            return 0;
         }
+        let mut dropped = 0;
         if self.rate != Some(rate) {
             // Finish the final interval at its original rate, up to the
             // first sample of the new batch, then start a fresh phase.
             if let Some(old) = self.rate {
-                self.write(old, &frames[..1], device_rate, adjustment, output);
+                dropped += self.write(old, &frames[..1], device_rate, adjustment, output);
             }
             *self = Self {
                 rate: Some(rate),
@@ -80,7 +83,9 @@ impl Resampler {
                     if !output.push([interpolate(0), interpolate(1)]) {
                         // Skip host output beyond the bounded queue, keeping
                         // the sampling phase even at extremely low source rates.
-                        self.phase += (interval - self.phase).div_ceil(step) * step;
+                        let skipped = (interval - self.phase).div_ceil(step);
+                        dropped += u64::try_from(skipped).unwrap_or(u64::MAX);
+                        self.phase += skipped * step;
                         break;
                     }
                     self.phase += step;
@@ -89,5 +94,6 @@ impl Resampler {
             }
             self.previous = Some(current);
         }
+        dropped
     }
 }

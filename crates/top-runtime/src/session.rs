@@ -123,7 +123,10 @@ impl RuntimeRewind for top_session::mld::MldSession {
 pub struct FixedVsyncField {
     /// Scheduled ticks of one field of the declared display format.
     pub ticks: u64,
-    /// A field is of the declared length when it is closer than this.
+    /// The farthest a field may be from `ticks` and still be of the declared
+    /// length, itself included: 0 for a machine whose fields never vary, half
+    /// a line for one that alternates between the two whole-line lengths
+    /// around `ticks`.
     pub tolerance: u64,
 }
 
@@ -1215,7 +1218,7 @@ impl RuntimeSession for top_session::A7800Session {
     fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
         (!self.tia_regime()).then(|| FixedVsyncField {
             ticks: self.nominal_maria_field_ticks(),
-            tolerance: 1,
+            tolerance: 0,
         })
     }
     fn take_field_cadence(&mut self) -> Option<FieldCadence> {
@@ -1802,7 +1805,7 @@ impl RuntimeSession for top_session::GbSession {
     fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
         Some(FixedVsyncField {
             ticks: 280_896,
-            tolerance: 1,
+            tolerance: 0,
         })
     }
 
@@ -1980,8 +1983,24 @@ impl RuntimeSession for top_session::A8Session {
         self.retained_picture()
     }
 
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
+    }
+
+    fn native_capture(&mut self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
         Some(self)
+    }
+
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        if self.set_patches(patches).is_ok() {
+            top_cheats::Support::FULL
+        } else {
+            top_cheats::Support::NONE
+        }
     }
 
     fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
@@ -2064,7 +2083,7 @@ impl RuntimeSession for top_session::LynxSession {
     fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
         Some(FixedVsyncField {
             ticks: self.fixed_field_ticks(),
-            tolerance: 1,
+            tolerance: 0,
         })
     }
 
@@ -2527,7 +2546,7 @@ impl RuntimeSession for top_session::PceSession {
     fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
         Some(FixedVsyncField {
             ticks: self.field_ticks(),
-            tolerance: 1,
+            tolerance: 0,
         })
     }
     fn take_field_cadence(&mut self) -> Option<FieldCadence> {

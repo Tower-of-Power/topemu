@@ -13,7 +13,10 @@ use top_content::{
 use top_core::a8::{Boot, PowerOnError, RomImages};
 use top_session::a8::{A8Boot, A8FirmwareOrigin, A8Seed, A8Session};
 
+mod tools;
+
 pub use firmware::{FirmwareError, Images, Role};
+pub use tools::{FrameDigest, Options, ToolLaunchError, parse_cli, run_fields};
 
 #[derive(Debug)]
 pub enum LaunchError {
@@ -211,16 +214,7 @@ fn boot_resolved(
     cartridge: Option<Cartridge<'_>>,
     instance: NonZeroU64,
 ) -> Result<A8Session, LaunchError> {
-    let cart = cartridge
-        .map(|cart| {
-            match resolve_atari_cartridge(cart.image, AtariChoice::Xegs(cart.type_id), cart.catalog)
-                .map_err(LaunchError::Cartridge)?
-            {
-                AtariResolution::Xegs(resolution) => Ok(resolution),
-                AtariResolution::Atari5200(_) => Err(LaunchError::WrongCartridgeFamily),
-            }
-        })
-        .transpose()?;
+    let cart = cartridge.map(resolve_cartridge).transpose()?;
     A8Session::boot(
         boot,
         RomImages {
@@ -233,6 +227,35 @@ fn boot_resolved(
         instance,
     )
     .map_err(LaunchError::Machine)
+}
+
+fn resolve_cartridge(
+    cart: Cartridge<'_>,
+) -> Result<top_core::cartridge::a8::Resolution<'_>, LaunchError> {
+    use top_core::cartridge::a5200::{Provenance, Scheme};
+
+    if cart
+        .type_id
+        .is_some_and(|id| Scheme::from_cart_type(id).is_some())
+    {
+        return Err(LaunchError::WrongCartridgeFamily);
+    }
+
+    let detected = resolve_atari_cartridge(cart.image, AtariChoice::Auto, cart.catalog);
+    if matches!(&detected, Ok(AtariResolution::Atari5200(result))
+        if matches!(result.provenance, Provenance::Hash | Provenance::Header))
+    {
+        return Err(LaunchError::WrongCartridgeFamily);
+    }
+    let resolved = if cart.type_id.is_some() {
+        resolve_atari_cartridge(cart.image, AtariChoice::Xegs(cart.type_id), cart.catalog)
+    } else {
+        detected
+    };
+    match resolved.map_err(LaunchError::Cartridge)? {
+        AtariResolution::Xegs(result) => Ok(result),
+        AtariResolution::Atari5200(_) => Err(LaunchError::WrongCartridgeFamily),
+    }
 }
 
 /// Draw a seed once, before creating the session.

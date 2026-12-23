@@ -10,7 +10,11 @@ use top_core::{
 use top_host_api::{StateError, Time};
 use top_state::{Cursor, Put, Scratch, ack};
 
-use crate::{NativeSession, state::positional_error};
+use crate::{
+    NativeSession,
+    hosted_rewind::{HostedRewindPicture, PackedPicture},
+    state::positional_error,
+};
 
 const DEFAULT_FIELDS: usize = 600;
 pub(crate) const KEY_INTERVAL: usize = 60;
@@ -25,13 +29,21 @@ struct Tag {
 pub struct RewindCapture {
     tag: Tag,
     raw: Arc<Box<[u8]>>,
+    /// Picture of a hosted machine, packed by the same job.
+    picture: Option<Arc<HostedRewindPicture>>,
 }
 
 impl RewindCapture {
-    pub(crate) fn for_cut(branch: Arc<()>, cut: Time, raw: Arc<Box<[u8]>>) -> Self {
+    pub(crate) fn for_cut(
+        branch: Arc<()>,
+        cut: Time,
+        raw: Arc<Box<[u8]>>,
+        picture: Option<Arc<HostedRewindPicture>>,
+    ) -> Self {
         Self {
             tag: Tag { branch, cut },
             raw,
+            picture,
         }
     }
 
@@ -43,9 +55,12 @@ impl RewindCapture {
     /// Compress this capture, returning a result only when it saves space.
     #[must_use]
     pub fn compress(self) -> Option<RewindResult> {
-        Some(RewindResult {
+        let packed = pack(&self.raw);
+        let picture = self.picture.as_deref().and_then(PackedPicture::new);
+        (packed.is_some() || picture.is_some()).then_some(RewindResult {
             tag: self.tag,
-            packed: pack(&self.raw)?,
+            packed,
+            picture,
         })
     }
 }
@@ -53,12 +68,17 @@ impl RewindCapture {
 /// A worker's compressed bytes and the identity of the capture they replace.
 pub struct RewindResult {
     tag: Tag,
-    packed: Box<[u8]>,
+    packed: Option<Box<[u8]>>,
+    picture: Option<PackedPicture>,
 }
 
+/// The cut a result belongs to, its packed payload and its packed picture.
+/// A part that did not shrink is absent.
+type ResultParts = (Time, Option<Box<[u8]>>, Option<PackedPicture>);
+
 impl RewindResult {
-    pub(crate) fn into_parts_for(self, branch: &Arc<()>) -> Option<(Time, Box<[u8]>)> {
-        Arc::ptr_eq(&self.tag.branch, branch).then_some((self.tag.cut, self.packed))
+    pub(crate) fn into_parts_for(self, branch: &Arc<()>) -> Option<ResultParts> {
+        Arc::ptr_eq(&self.tag.branch, branch).then_some((self.tag.cut, self.packed, self.picture))
     }
 }
 
@@ -273,6 +293,7 @@ impl<P: RewindPicture> Ring<P> {
                 cut: system.cut(),
             },
             raw,
+            picture: None,
         }))
     }
 
@@ -280,6 +301,9 @@ impl<P: RewindPicture> Ring<P> {
         if !Arc::ptr_eq(&result.tag.branch, &self.branch) {
             return false;
         }
+        let Some(packed) = result.packed else {
+            return false;
+        };
         let Some(entry) = self
             .entries
             .iter_mut()
@@ -291,8 +315,8 @@ impl<P: RewindPicture> Ring<P> {
         let Payload::Raw(raw) = &entry.payload else {
             return false;
         };
-        self.bytes -= raw.len() - result.packed.len();
-        entry.payload = Payload::Packed(result.packed, raw.len());
+        self.bytes -= raw.len() - packed.len();
+        entry.payload = Payload::Packed(packed, raw.len());
         true
     }
 
@@ -307,6 +331,7 @@ impl<P: RewindPicture> Ring<P> {
                 cut: entry.cut,
             },
             raw: Arc::clone(raw),
+            picture: None,
         })
     }
 
@@ -797,7 +822,7 @@ fn apply_delta(image: &mut [u8], mut bytes: &[u8]) -> Result<(), StateError> {
 
 // Packets carry 1–128 bytes. The high bit selects a repeat of the next byte;
 // otherwise the packet copies that many literals.
-fn pack(raw: &[u8]) -> Option<Box<[u8]>> {
+pub(crate) fn pack(raw: &[u8]) -> Option<Box<[u8]>> {
     let repeat = |at: usize| {
         raw[at..]
             .iter()
@@ -828,7 +853,7 @@ fn pack(raw: &[u8]) -> Option<Box<[u8]>> {
     Some(packed.into_boxed_slice())
 }
 
-fn unpack(mut bytes: &[u8], len: usize) -> Result<Vec<u8>, StateError> {
+pub(crate) fn unpack(mut bytes: &[u8], len: usize) -> Result<Vec<u8>, StateError> {
     let mut raw = Vec::with_capacity(len);
     while let Some((&header, rest)) = bytes.split_first() {
         let count = usize::from(header & 0x7f) + 1;

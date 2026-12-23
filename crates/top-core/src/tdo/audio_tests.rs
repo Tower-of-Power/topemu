@@ -44,7 +44,7 @@ pub(super) const DSPP_CONST_DAC: &[u16] = &[0x9BFE, 0xE200, 0x9BFF, 0xFE00, 0x83
 // Big-endian ARMv3 ROM assembled with `/usr/bin/llvm-mc --triple=armeb-none-eabi`.
 // Uploads a 13-word DSPP program plus sleep padding (14 words total) (assembled via `tools/dspp_asm.py`) to DSPPN32,
 // primes DRAM 0x0400 with 12 PCM samples, arms looping EI0 + EOD EO0 DMA, enables
-// 44.1 kHz AUDOUT (0xC002_0F0F), and starts DSPP via DSPPGW.
+// 44.1 kHz AUDOUT (0xC005_0F0F), and starts DSPP via DSPPGW.
 const ROM_END_TO_END_AUDIO: &[(u32, u32)] = &[
     (0x0000, 0xE59F_F018), // reset: ldr pc, [pc, #24]
     (0x0004, 0xEAFF_FFFE),
@@ -84,7 +84,7 @@ const ROM_END_TO_END_AUDIO: &[(u32, u32)] = &[
     (0x00A8, 0xE581_0504), // str r0, [r1, #0x504] ; EO0 CurLen (3 words)
     (0x00AC, 0xE59F_0030), // ldr r0, [pc, #48]    ; 0x0001_0001
     (0x00B0, 0xE582_0304), // str r0, [r2, #0x304] ; DMAREQEN (EI0 | EO0)
-    (0x00B4, 0xE59F_002C), // ldr r0, [pc, #44]    ; 0xC002_0F0F
+    (0x00B4, 0xE59F_002C), // ldr r0, [pc, #44]    ; 0xC005_0F0F
     (0x00B8, 0xE582_0024), // str r0, [r2, #0x24]  ; AUDOUT 44.1 kHz
     (0x00BC, 0xE282_4C17), // add r4, r2, #0x1700
     (0x00C0, 0xE3A0_0001), // mov r0, #1
@@ -97,7 +97,7 @@ const ROM_END_TO_END_AUDIO: &[(u32, u32)] = &[
     (0x00DC, 0x4000_4000),
     (0x00E0, 0x0300_0100),
     (0x00E4, 0x0001_0001),
-    (0x00E8, 0xC002_0F0F),
+    (0x00E8, 0xC005_0F0F),
     // Packed DSPP program at 0x0300_0100:
     // EI0 -> I[0x100] -> DAC L/R + quick-out 0x300 + EO0 + DSPPINT(0x055A) + SLEEP
     (0x0100, 0x9900_80F0),
@@ -232,12 +232,40 @@ fn digital_output_enable_gates_dac_samples() {
     assert!(silent.frames.iter().all(|&f| f == [0, 0]));
     assert_eq!(sys.tdo_dspp().peek_pcm(), [0x1000, -0x1000]);
 
-    let _ = tamper(&mut sys, |m| m.bus.clio.write_word(0x0024, 0xC002_0F0F));
+    let _ = tamper(&mut sys, |m| m.bus.clio.write_word(0x0024, 0xC005_0F0F));
     let mut active = PcmCollector::default();
     run_audio_to(&mut sys, 28 * dac_p, &mut active);
     assert_eq!(active.frames.last(), Some(&[0x1000, -0x1000]));
-    assert_eq!(sys.tdo_peek_word(0x0340_0024), 0xC002_0F0F);
+    assert_eq!(sys.tdo_peek_word(0x0340_0024), 0xC005_0F0F);
     assert!(sys.tdo_clio().audout_enabled());
+}
+
+/// The boot word of the retail ROMs runs 44,100 DSPP frames per second.
+#[test]
+fn the_retail_boot_word_runs_the_dspp_at_44100_frames_per_second() {
+    const COUNT_FRAMES: &[u16] = &[
+        0x9BEB, 0xF000, // audlock on
+        0x4620, 0x8900, 0xC001, // i[0] += 1
+        0x8380, 0x8000, // sleep
+    ];
+    for profile in [TdoProfile::Fz1Usa, TdoProfile::Fz10EuropeAnvil] {
+        let mut sys = boot_synthetic(profile, IDLE_ROM);
+        load_dspp_program(&mut sys, COUNT_FRAMES);
+        tamper(&mut sys, |m| {
+            let _ = m.bus.clio.write_word(0x0024, 0xC005_0F0F);
+            m.bus.dspp.set_running(true);
+            m.bus.sync_dspp_to_clio();
+        });
+        let mut pcm = PcmCollector::default();
+        let period = u64::from(sys.tdo_timebase().cdda_pair());
+        let hundredth = sys.tdo_timebase().ticks_per_second() / 100;
+        let start = 4 * period + period / 2;
+        run_audio_to(&mut sys, start, &mut pcm);
+        let before = sys.tdo_dspp().peek_i(0).unwrap();
+        run_audio_to(&mut sys, start + hundredth, &mut pcm);
+        let after = sys.tdo_dspp().peek_i(0).unwrap();
+        assert_eq!(after - before, 441, "{profile:?}");
+    }
 }
 
 #[test]
@@ -479,7 +507,7 @@ fn adr0026_eo_dma_beat_vs_full_fifo_push_and_restart_ties() {
             let dac_p = u64::from(sys.tdo_timebase().cdda_pair());
             load_dspp_program(&mut sys, DSPP_CONST_DAC);
             tamper(&mut sys, |m| {
-                let _ = m.bus.clio.write_word(0x0024, 0xC002_0F0F);
+                let _ = m.bus.clio.write_word(0x0024, 0xC005_0F0F);
                 m.bus.dspp.set_audlock(audlock);
             });
             if !audlock {

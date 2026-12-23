@@ -1383,7 +1383,7 @@ impl RuntimeSession for GbDesktop {
     fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
         Some(FixedVsyncField {
             ticks: 280_896,
-            tolerance: 1,
+            tolerance: 0,
         })
     }
 

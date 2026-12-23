@@ -727,6 +727,7 @@ struct Totals {
     speed: f64,
     active_seconds: f64,
     underruns: u64,
+    audio_dropped: u64,
     dropped: u64,
     duplicated: u64,
 }
@@ -873,6 +874,10 @@ impl Run {
             .audio
             .underruns
             .saturating_sub(self.baseline.audio.underruns);
+        totals.audio_dropped += status
+            .audio
+            .dropped
+            .saturating_sub(self.baseline.audio.dropped);
         totals.dropped += status
             .dropped_frames
             .saturating_sub(self.baseline.dropped_frames);
@@ -891,8 +896,8 @@ impl Run {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let timing = log.field_time_summary();
             log.footer(format_args!(
-                "\nRun summary ({outcome})\nLogged duration: {:.3} s\nAverage emulation speed: {average:.2}%\nAudio underruns: {}\nDropped frames: {}\nDuplicated frames: {}{timing}",
-                totals.logged_seconds, totals.underruns, totals.dropped, totals.duplicated,
+                "\nRun summary ({outcome})\nLogged duration: {:.3} s\nAverage emulation speed: {average:.2}%\nAudio underruns: {}\nAudio frames dropped, queue full: {}\nDropped frames: {}\nDuplicated frames: {}{timing}",
+                totals.logged_seconds, totals.underruns, totals.audio_dropped, totals.dropped, totals.duplicated,
             ))?;
         }
         Ok(())

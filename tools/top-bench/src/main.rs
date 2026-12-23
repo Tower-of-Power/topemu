@@ -15,6 +15,7 @@ use top_session::DebugSession;
 
 mod a5200;
 mod a7800;
+mod a8;
 mod bench;
 #[path = "../../../crates/top-core/tests/support/mod.rs"]
 mod fixture;
@@ -27,7 +28,7 @@ mod ngp;
 mod snes;
 mod tdo;
 
-const USAGE: &str = "top-bench [idle|dual|gb|gba-idle|gba-heavy|gba-rom|lynx|a5200-blank|a5200-wide|a5200-midline|a7800-dma|ngp|ngpc|nes-idle-nrom|nes-scroll-sprites-midframe|nes-heavy-oam-dmc-dma|nes-mmc3-a12|nes-mmc3-a12-exp-audio|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|tdo-cel|tdo-dspp|jag-arbiter|jag-gpu-sram|jag-op|jag-blitter|jag-fifo|SHA1|bench:MACHINE+MACHINE...] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nMachines of a bench: idle, dual, gb, a7800-dma, SHA1\nSNES options: --snes-export FILE, --snes-hold";
+const USAGE: &str = "top-bench [idle|dual|gb|gba-idle|gba-heavy|gba-rom|lynx|a5200-blank|a5200-wide|a5200-midline|a7800-dma|a8-blank|a8-wide|ngp|ngpc|nes-idle-nrom|nes-scroll-sprites-midframe|nes-heavy-oam-dmc-dma|nes-mmc3-a12|nes-mmc3-a12-exp-audio|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|tdo-cel|tdo-dspp|jag-arbiter|jag-gpu-sram|jag-op|jag-blitter|jag-fifo|SHA1|bench:MACHINE+MACHINE...] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nMachines of a bench: idle, dual, gb, a7800-dma, SHA1\nSNES options: --snes-export FILE, --snes-hold";
 struct Options {
     workload: String,
     warmup: u32,
@@ -350,6 +351,9 @@ fn run() -> Result<(), String> {
     let cpu = None;
     if let Some(names) = bench::seats(&opts.workload) {
         return bench::run(&names, &opts, cpu);
+    }
+    if let Some(workload) = a8::Workload::parse(&opts.workload) {
+        return a8::run(workload, &opts, cpu);
     }
     if let Some(workload) = a5200::Workload::parse(&opts.workload) {
         return a5200::run(workload, &opts, cpu);

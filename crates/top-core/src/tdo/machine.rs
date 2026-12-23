@@ -35,8 +35,8 @@ mod system;
 
 pub(super) use system::{KEY, drive, finish_pcm};
 
-pub(super) const POLICY: &[u8] = b"tdo/epoch-16/tie-11";
-pub(super) const BEHAVIOUR_EPOCH: u32 = 16;
+pub(super) const POLICY: &[u8] = b"tdo/epoch-17/tie-11";
+pub(super) const BEHAVIOUR_EPOCH: u32 = 17;
 crate::register_masters!(Slot {
     Arm,
     Pbus,
@@ -1316,7 +1316,7 @@ impl TdoMachine {
                 || self.bus.board.pending_soft_reset && self.bus.board.soft_reset_at <= at
                 || self.bus.pbus.next_edge() == Some(at)
                 || self.bus.madam.state().pbus_effect() == Some(at)
-                || self.next_arm_tick().is_some_and(|edge| edge <= at);
+                || self.arm_edge_needs_raster(at);
             if sync_raster {
                 self.flush_scanline_before(at, video, &mut codes);
             }
@@ -1329,6 +1329,28 @@ impl TdoMachine {
         self.advance_clio_timers_to(horizon, false);
         self.catch_up_dspp_before(horizon, debug);
         horizon
+    }
+
+    /// Whether the ARM phase due at `at` can observe or change the raster.
+    /// Only a reset, or a cycle that completes outside plain memory, can:
+    /// a grant only records the cycle, every cycle takes at least two bus
+    /// ticks, so it never completes at its own grant, and the current line
+    /// already holds its captured pixels and palette.
+    fn arm_edge_needs_raster(&self, at: u64) -> bool {
+        let board = &self.bus.board;
+        if self.next_arm_tick().is_none_or(|edge| edge > at) {
+            return false;
+        }
+        if board.reset_pending_arm || board.arm_reset_held {
+            return true;
+        }
+        board.in_flight_active
+            && board.in_flight_effect <= at
+            && !self.bus.is_plain_memory(
+                decode_cycle_kind(board.in_flight_kind),
+                decode_size(board.in_flight_size),
+                board.in_flight_addr,
+            )
     }
 
     fn can_defer_raster(&self) -> bool {
@@ -1388,16 +1410,11 @@ impl TdoMachine {
             let pixels = &mut codes[..usize::from(count)];
             self.bus
                 .clio
-                .render_scanline_dots(pixels, |col, previous, tap| {
+                .render_scanline_dots(pixels, width, |column, previous| {
                     let row = if previous {
                         SAM_VDL_PREV_OFFSET
                     } else {
                         SAM_VDL_CURR_OFFSET
-                    };
-                    let column = match tap {
-                        0 => col.saturating_sub(1),
-                        2 => (col + 1).min(width - 1),
-                        _ => col,
                     };
                     read_sam_row_pixel(sam, row, column)
                 });
@@ -1687,12 +1704,7 @@ impl<X: Exec, D: super::debug::Tap, const MEMORY_ONLY: bool> TdoArmBus<'_, '_, X
         if !MEMORY_ONLY {
             return false;
         }
-        let ram = addr < 0x0030_0000 && self.bus.ram_target(addr).is_some();
-        let rom = matches!(addr, 0x0300_0000..=0x030f_ffff | 0x0600_0000..=0x060f_ffff);
-        self.deferred = addr & 3 != 0
-            || size != Size::Long
-            || matches!(kind, CycleKind::RmwRead | CycleKind::RmwWrite)
-            || !(ram || rom && !kind.is_write());
+        self.deferred = !self.bus.is_plain_memory(kind, size, addr);
         self.deferred
     }
 }

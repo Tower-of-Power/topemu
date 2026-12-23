@@ -126,9 +126,9 @@ pub(crate) fn thumbnail(frame: FrameRef<'_>) -> Vec<u8> {
 /// Whether a 32X picture covers a whole field, so its cut can become a slot.
 ///
 /// `complete` also requires the mux to have a qualified 32X source on every
-/// active row. A game can point a row past the end of the framebuffer page for
-/// as long as it likes (U-0055), or leave the qualified raster phase (U-0051).
-/// That withholds the digests. The machine state is still exact at the cut.
+/// active row. A game can leave the qualified raster phase, such as by selecting
+/// H32, for as long as it likes (U-0051). That withholds the digests. The
+/// machine state is still exact at the cut.
 fn whole_x32_field(info: &top_host_api::FieldInfo) -> bool {
     info.complete || info.aligned
 }
