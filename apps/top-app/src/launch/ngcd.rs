@@ -259,9 +259,7 @@ impl Inventory {
                         ),
                         false,
                     ),
-                    Some((path, Err(error))) => {
-                        (format!("{} · {error}", images::label(path)), true)
-                    }
+                    Some((path, Err(error))) => (format!("{} · {error}", path.display()), true),
                     None => (format!("Missing · {}", slot.files()), true),
                 };
                 BiosRow {

@@ -69,7 +69,7 @@ impl Default for AgbPpuStateV1 {
             busy: 0,
             bg_data: 0,
             text: [TextBg::default(); 4],
-            objects: ObjEngine::default(),
+            objects: ObjEngine::IDLE,
             obj_display: [ObjPixel::default(); WIDTH],
             obj_next: [ObjPixel::default(); WIDTH],
             top_color: 0,
@@ -79,7 +79,7 @@ impl Default for AgbPpuStateV1 {
 }
 
 /// In-flight raster and fetch state. Video RAM is visited via `Stateful`.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct AgbPpuState {
     pub(super) base: AgbPpuStateV1,
     pub(super) affine: [AffineBg; 2],
@@ -102,7 +102,27 @@ const V1_SCHEMA: Schema<AgbPpuStateV1> = Schema {
     previous: None,
 };
 
+impl Default for AgbPpuState {
+    fn default() -> Self {
+        Self::power_on()
+    }
+}
+
 impl AgbPpuState {
+    /// Raster and fetch state of the pre-BIOS reset (note 11).
+    #[must_use]
+    pub fn power_on() -> Self {
+        Self {
+            base: AgbPpuStateV1::default(),
+            affine: [AffineBg::default(); 2],
+            compose: Composition::default(),
+            // DMA3 has not armed a capture.
+            capture_armed: false,
+            // The raster phase counts from master cycle zero.
+            reset_at: 0,
+        }
+    }
+
     /// Verify the last settled video cycle against the board's next cycle.
     #[must_use]
     pub fn matches_board_cycle(&self, next: top_time::gba::MasterCycle) -> bool {

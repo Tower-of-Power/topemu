@@ -119,7 +119,7 @@ use crate::{bus::merge_bytes, ports::TimerId};
 
 const DIVIDER: [u64; 4] = [1, 64, 256, 1024];
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub struct Timer {
     #[id(1)]
     count: u16,
@@ -144,6 +144,16 @@ struct Write {
 }
 
 impl Timer {
+    /// Counter, reload latch and control reset to zero (register map).
+    const RESET: Self = Self {
+        count: 0,
+        reload: 0,
+        control: 0,
+        // A disabled timer has no increment due, and no write is in flight.
+        increment: None,
+        pending: None,
+    };
+
     fn period(self) -> u64 {
         DIVIDER[usize::from(self.control & 3)]
     }
@@ -192,13 +202,18 @@ impl Timer {
     }
 }
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub struct Timers {
     #[id(1)]
     pub channels: [Timer; 4],
 }
 
 impl Timers {
+    /// All four timers stopped, as after a console reset.
+    pub const RESET: Self = Self {
+        channels: [Timer::RESET; 4],
+    };
+
     pub fn step(&mut self, at: u64, mut overflow: impl FnMut(TimerId, u16)) {
         let mut cascade = false;
         for (index, (id, timer)) in [
@@ -296,7 +311,7 @@ mod tests {
 
     #[test]
     fn cascade_precedes_reload_and_prescaler_is_board_aligned() {
-        let mut timers = Timers::default();
+        let mut timers = Timers::RESET;
         timers.write(0, 0x104, Size::Long, 0x00c4_ffff);
         timers.step(1, |_, _| unreachable!());
         timers.write(1, 0x108, Size::Long, 0x00c4_fffe);
@@ -325,7 +340,7 @@ mod tests {
         // The reload 1234 becomes visible only after the wrap reloaded FFFE.
         assert_eq!(timers.read(6, 0x108), 0xfe);
 
-        let mut timers = Timers::default();
+        let mut timers = Timers::RESET;
         timers.write(9, 0x100, Size::Long, 0x0081_fffe);
         timers.step(10, |_, _| unreachable!());
         assert_eq!(timers.read(64, 0x100), 0xfe);

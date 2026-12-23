@@ -170,7 +170,7 @@ pub enum FlashStage {
 }
 
 /// Volatile chip state. The array lives in the cartridge's backup block.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Flash {
     #[id(1)]
     stage: FlashStage,
@@ -183,6 +183,8 @@ pub struct Flash {
 }
 
 impl Flash {
+    /// Reset selects bank 0, array reads and Idle with no erase armed
+    /// (note 1).
     pub(super) const COLD: Self = Self {
         stage: FlashStage::Idle,
         bank: 0,
