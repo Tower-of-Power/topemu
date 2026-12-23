@@ -1479,12 +1479,9 @@ impl SnesRunExt for System<Snes> {
 }
 
 /// Count a pass that moved the cut or stopped, so that a [`Resume`] taken before
-/// it no longer applies. The empty admission stands in for a dedicated kernel call.
-// KERNEL-GAP: `MachineAccess::record_finished_pass` (#2099). `run_play_fast` and
-// `run_inner` call this after the commit; it must advance the admission count once
-// and leave the machine, the cut and the debug epoch unchanged.
+/// it no longer applies.
 fn count_pass(system: &mut System<Snes>) {
-    let counted = system.access(&KEY).admit(|_| Ok::<_, StateError>(()));
+    let counted = system.access(&KEY).record_finished_pass();
     debug_assert!(counted.is_ok(), "the pass published its cut");
 }
 
