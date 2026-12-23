@@ -2,9 +2,12 @@
 //! `SpartaDOS` X downstream slot and the related Atrax SDX decode (quirks 5–6).
 
 use alloc::boxed::Box;
+use top_state::StateError;
 use top_time::Time;
 
-use super::{CartEdge, Claims, Driven, Select, Slot};
+use super::{CartEdge, Claims, Driven, Select, Slot, cartridge::OFF};
+
+const DOWNSTREAM: u8 = 0x81;
 
 #[derive(Clone, Debug)]
 pub(super) struct Sparta {
@@ -46,6 +49,25 @@ impl Sparta {
 
     pub(super) fn reset(&mut self) {
         self.mapping = Mapping::Local(0);
+    }
+
+    pub(super) const fn latch(&self) -> u8 {
+        match self.mapping {
+            Mapping::Local(bank) => bank.to_le_bytes()[0],
+            Mapping::Downstream => DOWNSTREAM,
+            Mapping::Off => OFF,
+        }
+    }
+
+    pub(super) fn restore_latch(&mut self, latch: u8) -> Result<(), StateError> {
+        let banks = if self.large { 16 } else { 8 };
+        self.mapping = match latch {
+            bank if bank < banks => Mapping::Local(usize::from(bank)),
+            DOWNSTREAM if self.downstream.is_some() => Mapping::Downstream,
+            OFF => Mapping::Off,
+            _ => return Err(StateError::InvalidScalar),
+        };
+        Ok(())
     }
 
     pub(super) fn claims(&self) -> Claims {
