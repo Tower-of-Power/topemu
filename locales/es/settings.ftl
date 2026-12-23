@@ -855,7 +855,7 @@ tdo-firmware-missing = Falta el archivo
 tdo-firmware-optional = Se usa en los modelos japoneses
 # Context: 3DO refusal message pointing the user to Settings → BIOS.
 tdo-firmware-setup = Revisa el firmware de 3DO en Ajustes → BIOS.
-# Context: 3DO refusal detail listing accepted filenames; $role is the firmware slot and $files lists matching filenames.
+# Context: 3DO refusal detail for missing firmware; $role is the firmware slot and $model is the console model.
 tdo-firmware-required = Elige { $role } para { $model } en Ajustes → BIOS o coloca el archivo en la carpeta de BIOS. El archivo puede tener cualquier nombre.
 # Context: 3DO refusal detail when no compatible stock firmware is known; $model is the selected console model.
 tdo-firmware-unqualified = Elige otro modelo de consola. No hay firmware original compatible catalogado para { $model }.

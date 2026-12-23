@@ -855,7 +855,7 @@ tdo-firmware-missing = ファイルが必要です
 tdo-firmware-optional = 日本向け機種で使用します
 # Context: 3DO refusal message pointing the user to Settings → BIOS.
 tdo-firmware-setup = 設定 → BIOS で 3DO のファームウェアを確認してください。
-# Context: 3DO refusal detail listing accepted filenames; $role is the firmware slot and $files lists matching filenames.
+# Context: 3DO refusal detail for missing firmware; $role is the firmware slot and $model is the console model.
 tdo-firmware-required = 設定 → BIOS で { $model } 用の { $role } を選ぶか、BIOS フォルダーに置いてください。ファイル名は自由です。
 # Context: 3DO refusal detail when no compatible stock firmware is known; $model is the selected console model.
 tdo-firmware-unqualified = 別の機種を選んでください。{ $model } に対応する純正ファームウェアは登録されていません。
