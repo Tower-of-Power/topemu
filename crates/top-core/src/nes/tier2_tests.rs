@@ -1122,6 +1122,136 @@ board_case!(
     }
 );
 
+board_case!(mapper_038_low_register, (38, 0, 8, 4, 0, 0), |cart| {
+    write(cart, 0x7fff, 0xf6);
+    assert_prg(cart, 0x8001, 8);
+    assert_eq!(chr_page(cart, 0), Some(8));
+    for addr in [0x6fff, 0x8000] {
+        write(cart, addr, 0);
+        assert_prg(cart, 0xe001, 11);
+    }
+});
+
+board_case!(
+    mapper_041_address_latch_and_gated_inner_bank,
+    (41, 0, 16, 16, 0, 0),
+    |cart| {
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
+        write(cart, 0x6029, 0);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        assert_prg(cart, 0x8001, 4);
+        assert_eq!(chr_page(cart, 0), Some(32));
+        // The inner register needs PRG bank 4 or above.
+        write(cart, 0x8000, 3);
+        assert_eq!(chr_page(cart, 0), Some(32));
+        write(cart, 0x6004, 0);
+        write(cart, 0x8000, 2);
+        assert_prg(cart, 0x8001, 16);
+        assert_eq!(chr_page(cart, 0x0400), Some(17));
+        // The ROM byte is $10 here, so the bus conflict clears the bank.
+        write(cart, 0x8001, 3);
+        assert_eq!(chr_page(cart, 0), Some(0));
+        write(cart, 0x8000, 2);
+        write(cart, 0x67c9, 0);
+        assert_prg(cart, 0x8001, 4);
+        assert_eq!(chr_page(cart, 0), Some(48));
+        write(cart, 0x6800, 0);
+        assert_prg(cart, 0x8001, 4);
+        cart.reset_m2_only();
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(chr_page(cart, 0), Some(0));
+    }
+);
+
+board_case!(mapper_107_shared_register, (107, 0, 8, 16, 0, 0), |cart| {
+    write(cart, 0x8001, 7);
+    assert_prg(cart, 0x8001, 12);
+    assert_eq!(chr_page(cart, 0), Some(56));
+});
+
+board_case!(mapper_133_sachen_latch, (133, 0, 4, 4, 0, 0), |cart| {
+    write(cart, 0x5fff, 0xfe);
+    assert_prg(cart, 0x8001, 4);
+    assert_eq!(chr_page(cart, 0), Some(16));
+    for addr in [0x4000, 0x6100, 0x8100] {
+        write(cart, addr, 0);
+        assert_prg(cart, 0x8001, 4);
+    }
+});
+
+board_case!(mapper_143_protection_port, (143, 0, 1, 1, 0, 0), |cart| {
+    assert_prg(cart, 0x8001, 0);
+    assert_prg(cart, 0xe001, 1);
+    assert_chip_read(cart, 0x4100, 0x3f, 0x3f);
+    assert_chip_read(cart, 0x5fea, 0x15, 0x3f);
+    assert_eq!(cart.peek_cpu(0x4000, 0), CpuReadResult::OpenBus);
+    assert_eq!(cart.peek_cpu(0x6100, 0), CpuReadResult::OpenBus);
+});
+
+board_case!(
+    mapper_144_rom_bit_0_wins_the_conflict,
+    (144, 0, 8, 16, 0, 0),
+    |cart| {
+        // ROM bytes: $FF at $8000, the 8 KiB page number at $8001 and $A001.
+        write(cart, 0x8000, 0x31);
+        assert_prg(cart, 0x8001, 4);
+        assert_eq!(chr_page(cart, 0), Some(24));
+        write(cart, 0xa001, 0);
+        assert_prg(cart, 0x8001, 4);
+        assert_eq!(chr_page(cart, 0), Some(0));
+        write(cart, 0x8001, 0xff);
+        assert_prg(cart, 0x8001, 0);
+    }
+);
+
+board_case!(mapper_145_chr_latch, (145, 0, 2, 2, 0, 0), |cart| {
+    write(cart, 0x4100, 0x80);
+    assert_eq!(chr_page(cart, 0), Some(8));
+    write(cart, 0x8000, 0);
+    assert_eq!(chr_page(cart, 0), Some(8));
+    write(cart, 0x4100, 0x7f);
+    assert_eq!(chr_page(cart, 0), Some(0));
+});
+
+board_case!(
+    mapper_149_chr_latch_with_conflict,
+    (149, 0, 2, 2, 0, 0),
+    |cart| {
+        write(cart, 0x8000, 0x80);
+        assert_eq!(chr_page(cart, 0), Some(8));
+        write(cart, 0x4100, 0);
+        assert_eq!(chr_page(cart, 0), Some(8));
+        write(cart, 0x8001, 0x80);
+        assert_eq!(chr_page(cart, 0), Some(0));
+    }
+);
+
+board_case!(mapper_193_tc112_banks, (193, 0, 8, 32, 0, 0), |cart| {
+    assert_prg_pages(cart, [0, 13, 14, 15]);
+    for (addr, value) in [
+        (0x6000, 0x2b),
+        (0x7ff9, 0x33),
+        (0x6002, 0x81),
+        (0x6003, 0xf5),
+    ] {
+        write(cart, addr, value);
+    }
+    assert_prg_pages(cart, [5, 13, 14, 15]);
+    for (addr, page) in [
+        (0, 40),
+        (0xc00, 43),
+        (0x1000, 50),
+        (0x1400, 51),
+        (0x1c00, 129),
+    ] {
+        assert_eq!(chr_page(cart, addr), Some(page));
+    }
+    write(cart, 0x6004, 1);
+    assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+    write(cart, 0x6004, 0);
+    assert_eq!(cart.mirroring(), Mirroring::Vertical);
+});
+
 board_case!(
     mapper_132_txc_adder_and_banks,
     (132, 0, 4, 4, 0, 0),

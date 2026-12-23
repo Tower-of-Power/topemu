@@ -1906,10 +1906,10 @@ fn boot_comm_grant_and_tied_start() {
         run(&mut system, &mut audit, g);
         let before = &system.machine.sys;
         if g == 1512 {
-            assert_eq!(before.x.pair.comm.bytes[7], 0);
+            assert_eq!(before.slot.island.pair.comm.bytes[7], 0);
         }
         if !x_grant {
-            assert_eq!(before.comm_cycle.phase(), RecordPhase::Idle);
+            assert_eq!(before.slot.link.comm_cycle.phase(), RecordPhase::Idle);
         }
         // The exclusive grant cut can hold an older occupied cycle and a
         // Posted waiter. Reload on both sides of the arbitration edge.

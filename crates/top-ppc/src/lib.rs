@@ -143,3 +143,6 @@ pub use exception::{Exception, ProgramCause, TlbMiss};
 pub use exec::{Cpu, Lines, Step};
 pub use mmu::{Tlb, TlbEntry};
 pub use reg::Registers;
+
+#[cfg(test)]
+mod tests;
