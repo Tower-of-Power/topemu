@@ -978,6 +978,7 @@ impl SnesExt for System<Snes> {
     }
 
     fn snes_confirm_rtc_flushed(&mut self, generation: u64) {
+        // Not an input level: the host confirms a save. `drive` keeps the debugger history.
         self.access(&KEY).drive(|m| {
             if let Some(chip) = &mut m.state.misc {
                 chip.confirm(generation);
@@ -1420,6 +1421,8 @@ impl SnesExt for System<Snes> {
     }
 
     fn snes_import_initial_sram(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        // Not an input level: a battery import at power-on. `drive` keeps the debugger
+        // history; `patch_page` would also advance the snapshot counter for each page.
         self.access(&KEY).drive(|m| {
             let ram = if m.cart.iram_is_battery() {
                 m.sa1_iram.as_mut().ok_or(StateError::InvalidScalar)?
@@ -1437,6 +1440,8 @@ impl SnesExt for System<Snes> {
     }
 
     fn snes_bsx_import_flash(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        // Not an input level: a battery import at power-on. `drive` keeps the debugger
+        // history; `patch_page` would also advance the snapshot counter for each page.
         self.access(&KEY).drive(|m| {
             if m.state.master != 0 || m.state.apu != 0 || bytes.len() != BSX_FLASH_BYTES {
                 return Err(StateError::InvalidScalar);
@@ -1458,6 +1463,8 @@ impl SnesExt for System<Snes> {
         slot: SufamiSlotId,
         bytes: &[u8],
     ) -> Result<(), StateError> {
+        // Not an input level: a battery import at power-on. `drive` keeps the debugger
+        // history; `patch_page` would also advance the snapshot counter for each page.
         self.access(&KEY).drive(|m| {
             if m.state.master != 0 || m.state.apu != 0 {
                 return Err(StateError::InvalidScalar);
@@ -1475,6 +1482,8 @@ impl SnesExt for System<Snes> {
     }
 
     fn snes_xband_import_sram(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        // Not an input level: a battery import at power-on. `drive` keeps the debugger
+        // history; `patch_page` would also advance the snapshot counter for each page.
         self.access(&KEY).drive(|m| {
             if m.state.master != 0 || m.state.apu != 0 || bytes.len() != XBAND_SRAM_BYTES {
                 return Err(StateError::InvalidScalar);

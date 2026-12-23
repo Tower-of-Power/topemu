@@ -1479,8 +1479,11 @@ impl SnesRunExt for System<Snes> {
 }
 
 /// Count a pass that moved the cut or stopped, so that a [`Resume`] taken before
-/// it no longer applies.
-fn record_pass(system: &mut System<Snes>) {
+/// it no longer applies. The empty admission stands in for a dedicated kernel call.
+// KERNEL-GAP: `MachineAccess::record_finished_pass` (#2099). `run_play_fast` and
+// `run_inner` call this after the commit; it must advance the admission count once
+// and leave the machine, the cut and the debug epoch unchanged.
+fn count_pass(system: &mut System<Snes>) {
     let counted = system.access(&KEY).admit(|_| Ok::<_, StateError>(()));
     debug_assert!(counted.is_ok(), "the pass published its cut");
 }
@@ -1511,7 +1514,7 @@ pub(super) fn run_play_fast(
         .run_play_fast(target, video, pcm, pcm_stereo);
     pass.commit(cut);
     if cut != from {
-        record_pass(system);
+        count_pass(system);
     }
     StopOutcome::Reached(cut)
 }
@@ -1571,7 +1574,7 @@ fn run_inner<H: Hooks>(
     );
     pass.commit(cut);
     if cut != from || reasons != StopReasons::default() {
-        record_pass(system);
+        count_pass(system);
     }
     if let Some(error) = media_fault {
         return StopOutcome::MediaFault { cut, error };

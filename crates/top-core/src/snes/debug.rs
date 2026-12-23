@@ -1874,6 +1874,8 @@ impl SnesDebugExt for System<Snes> {
         if self.cut() != Time::snes_master(0) || self.state().canonical().is_err() {
             return Err(crate::gb::CartError::InvalidImportCut);
         }
+        // Not an input level: a battery import at power-on that also refreshes the
+        // device scalars. `drive` keeps the debugger history.
         self.access(&KEY).drive(|m| {
             let sgb = m
                 .sgb
@@ -1894,6 +1896,8 @@ impl SnesDebugExt for System<Snes> {
         if self.cut() != Time::snes_master(0) || self.state().canonical().is_err() {
             return Err(crate::gb::CartError::InvalidRtcCut);
         }
+        // Not an input level: the clock catches up at power-on. `drive` keeps the
+        // debugger history.
         self.access(&KEY).drive(|m| {
             let sgb = m.sgb.as_mut().ok_or(crate::gb::CartError::InvalidRtcCut)?;
             sgb.device.advance_rtc_offline(elapsed_seconds)?;
@@ -1905,6 +1909,7 @@ impl SnesDebugExt for System<Snes> {
     }
 
     fn snes_sgb_confirm_saved(&mut self, generation: u64) -> bool {
+        // Not an input level: the host confirms a save. `drive` keeps the debugger history.
         self.access(&KEY).drive(|m| {
             let Some(sgb) = m.sgb.as_mut() else {
                 return false;
@@ -2106,6 +2111,8 @@ impl SnesInputExt for System<Snes> {
     }
 
     fn snes_xband_keyboard_push_scancode(&mut self, byte: u8) -> bool {
+        // Not an input level: a keyboard byte joins a queue. `drive` keeps the debugger
+        // history.
         self.access(&KEY).drive(|m| {
             let Some(xband) = &mut m.state.xband else {
                 return false;
@@ -2115,6 +2122,8 @@ impl SnesInputExt for System<Snes> {
     }
 
     fn snes_xband_keyboard_push_make(&mut self, code: u8, extended: bool) -> bool {
+        // Not an input level: a keyboard byte joins a queue. `drive` keeps the debugger
+        // history.
         self.access(&KEY).drive(|m| {
             let Some(xband) = &mut m.state.xband else {
                 return false;
@@ -2124,6 +2133,8 @@ impl SnesInputExt for System<Snes> {
     }
 
     fn snes_xband_keyboard_push_break(&mut self, code: u8, extended: bool) -> bool {
+        // Not an input level: a keyboard byte joins a queue. `drive` keeps the debugger
+        // history.
         self.access(&KEY).drive(|m| {
             let Some(xband) = &mut m.state.xband else {
                 return false;
