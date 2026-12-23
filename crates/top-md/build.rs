@@ -4,7 +4,8 @@ use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
     const SOURCE: &str = "../../firmware/md-tmss";
-    // The files that decide the image. The README does not.
+    // The files that decide the image. The README does not. List a new input here,
+    // or a change to it will not rebuild the image.
     for file in ["boot.s", "build.sh", "sha256"] {
         println!("cargo:rerun-if-changed={SOURCE}/{file}");
     }
