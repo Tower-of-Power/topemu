@@ -1403,3 +1403,46 @@ fn mute_and_solo_change_host_playback_only() {
         assert_eq!(frame(&mut muted), frame(&mut straight));
     }
 }
+
+#[test]
+fn rom_views_show_the_whole_rom_and_refuse_edits() {
+    const OS: AddressSpace = AddressSpace(3);
+    const CARTRIDGE: AddressSpace = AddressSpace(6);
+    let mut machine = session(VideoStandard::Ntsc);
+    let names: Vec<_> = Probe::address_spaces(&machine)
+        .iter()
+        .map(|&(_, name)| name)
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "CPU bus",
+            "DRAM",
+            "PIA write shadow",
+            "OS ROM",
+            "Cartridge ROM"
+        ]
+    );
+    assert_eq!(Probe::memory_len(&machine, OS), Some(0x4000));
+    assert_eq!(Probe::memory_len(&machine, CARTRIDGE), Some(0x1_0000));
+    // The BASIC socket is empty.
+    assert_eq!(Probe::memory_len(&machine, AddressSpace(4)), None);
+
+    let mut byte = [0];
+    for bank in 0..8_u8 {
+        let offset = u64::from(bank) * 0x2000;
+        Probe::peek(&machine, CARTRIDGE, offset, &mut byte).unwrap();
+        assert_eq!(byte, [0x40 + bank]);
+    }
+    // The first instruction of the synthetic OS, SEI.
+    Probe::peek(&machine, OS, 0x1800, &mut byte).unwrap();
+    assert_eq!(byte, [0x78]);
+    assert_eq!(
+        Probe::peek(&machine, OS, 0x4000, &mut byte),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(
+        machine.edit_memory(CARTRIDGE, 0, &[0]),
+        Err(DebugError::Refused)
+    );
+}

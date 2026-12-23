@@ -24,7 +24,7 @@ use top_host_api::{
 use super::{
     A8Operation, A8Session,
     debug::{BUS, SALLY},
-    memory::{DRAM, PIA_WRITES},
+    memory::{DRAM, PIA_WRITES, is_rom},
 };
 use crate::debug::{
     memory_search::Search,
@@ -97,6 +97,7 @@ impl A8Session {
         match space {
             BUS | DRAM => {}
             PIA_WRITES => return Err(DebugError::Refused),
+            rom if is_rom(rom) => return Err(DebugError::Refused),
             _ => return Err(DebugError::Unsupported),
         }
         let bounds = range(address, bytes.len(), self.dram().len())?;
