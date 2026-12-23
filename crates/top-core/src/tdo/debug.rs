@@ -31,7 +31,7 @@ use top_time::Time;
 use super::{
     Tdo, TdoDebugExt, TdoExt, TdoMachine,
     bus::{TdoBus, TdoTarget},
-    machine::{KEY, VideoOut, drive, finish_pcm, host_edit},
+    machine::{KEY, VideoOut, drive, finish_pcm},
     video::{NoVideo, SinkOut},
 };
 use crate::System;
@@ -1150,11 +1150,14 @@ impl Debugger {
     ///
     /// # Errors
     /// Refuses integrity mode, overlay-covered RAM and unmapped or read-only addresses.
+    /// Returns a state error if the machine is provisional.
     pub fn write_arm_ram(&mut self, address: u32, bytes: &[u8]) -> Result<(), Error> {
         self.permit()?;
-        if host_edit(&mut self.system, |machine| {
-            machine.bus.edit_arm_ram(address, bytes)
-        })? {
+        let changed = self.system.access(&KEY).edit(|machine| {
+            let changed = machine.bus.edit_arm_ram(address, bytes)?;
+            Ok::<_, Error>((changed, changed))
+        })?;
+        if changed {
             self.resume.clear();
             self.nav.goal = None;
         }
@@ -1166,14 +1169,16 @@ impl Debugger {
     ///
     /// # Errors
     /// Refuses integrity sessions and addresses outside the N-memory window.
+    /// Returns a state error if the machine is provisional.
     pub fn write_dspp_program(&mut self, address: u16, word: u16) -> Result<(), Error> {
         self.permit()?;
         let dspp = self.system.tdo_dspp();
         let old = dspp.peek_n(address).ok_or(Error::InvalidTarget)?;
         if old != word {
-            host_edit(&mut self.system, |machine| {
+            self.system.access(&KEY).edit(|machine| {
                 machine.bus.dspp.write_n(address, word);
-            });
+                Ok::<_, Error>(((), true))
+            })?;
             self.resume.clear();
             self.nav.goal = None;
         }
@@ -1186,6 +1191,7 @@ impl Debugger {
     /// # Errors
     /// Refuses integrity mode, invalid registers, unaligned PCs, unsupported
     /// status changes and PC changes during an outstanding transfer.
+    /// Returns a state error if the machine is provisional.
     pub fn poke_arm(&mut self, values: &[(usize, u32)]) -> Result<(), Error> {
         self.permit()?;
         let mut next = *self.system.tdo_registers();
@@ -1207,7 +1213,10 @@ impl Debugger {
             }
         }
         if arm.state() != self.system.tdo_registers() {
-            host_edit(&mut self.system, |machine| machine.arm = arm);
+            self.system.access(&KEY).edit(|machine| {
+                machine.arm = arm;
+                Ok::<_, Error>(((), true))
+            })?;
             self.resume.clear();
             self.nav = Navigation::new();
             self.arm_stop_pc = pc;
@@ -1682,6 +1691,36 @@ mod tests {
         assert!(matches!(debug.dspp_registers(), Err(Error::Integrity)));
         assert_eq!(debug.run_until(HORIZON).unwrap(), Outcome::Reached(HORIZON));
         assert!(debug.recovery.is_none() && debug.equality.is_none());
+    }
+
+    #[test]
+    fn debugger_edits_advance_the_debug_epoch_and_host_levels_do_not() {
+        let mut debug = Debugger::new(fixture(), false);
+        tamper(&mut debug.system, |m| {
+            m.bus.board.overlay_active = false;
+            m.bus.madam.write_word(0x0004, 0x41);
+        });
+        let start = debug.system.debug_epoch();
+
+        assert!(debug.system.tdo_set_pad(0, Some(1)));
+        debug.system.tdo_open_tray();
+        debug.system.tdo_schedule_tray_close_empty(1_000);
+        assert!(debug.system.tdo_write_host_ram(0x10, &[0x55]));
+        assert_eq!(debug.system.tdo_dram()[0x10], 0x55);
+        assert_eq!(debug.system.debug_epoch(), start);
+
+        debug.write_arm_ram(0x10, &[0xAA]).unwrap();
+        assert_eq!(debug.system.debug_epoch(), start + 1);
+        debug.write_dspp_program(0, 0x8380).unwrap();
+        assert_eq!(debug.system.debug_epoch(), start + 2);
+        debug.poke_arm(&[(0, 0x1234)]).unwrap();
+        assert_eq!(debug.system.debug_epoch(), start + 3);
+
+        // Writing the values already present is not an edit.
+        debug.write_arm_ram(0x10, &[0xAA]).unwrap();
+        debug.write_dspp_program(0, 0x8380).unwrap();
+        debug.poke_arm(&[(0, 0x1234)]).unwrap();
+        assert_eq!(debug.system.debug_epoch(), start + 3);
     }
 
     #[test]

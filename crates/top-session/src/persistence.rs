@@ -675,6 +675,7 @@ use alloc::string::String;
 use core::num::NonZeroU64;
 use top_core::{
     System,
+    lynx::LynxExt,
     sms::{GgPair, GgPairExt},
 };
 

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Stock Atari 8-bit firmware, identified by size and SHA-1.
+//! Atari XEGS firmware, identified by size and SHA-1.
 //!
 //! The board spec's firmware and boot section supplies the identities,
-//! hardware profiles and XEGS combined-image layout.
+//! and XEGS combined-image layout.
 
 use std::{error::Error, fmt};
 
@@ -10,7 +10,6 @@ use sha1::{Digest, Sha1};
 
 use super::{Known, Slot};
 
-pub(super) const EARLY_OS_LEN: usize = 0x2800;
 pub(super) const XL_OS_LEN: usize = 0x4000;
 pub(super) const BASIC_LEN: usize = 0x2000;
 pub(super) const GAME_LEN: usize = 0x2000;
@@ -18,10 +17,6 @@ pub(super) const COMBINED_LEN: usize = GAME_LEN + BASIC_LEN + XL_OS_LEN;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OsProfile {
-    EarlyNtsc,
-    EarlyPal,
-    Xl,
-    Xe,
     Xegs,
 }
 
@@ -41,12 +36,6 @@ pub enum Role {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ImageKind {
-    OsANtsc,
-    OsAPal,
-    OsBNtsc,
-    Xl1,
-    XlXe2,
-    Xe3,
     Xegs4,
     Combined,
     Basic,
@@ -56,31 +45,19 @@ enum ImageKind {
 impl ImageKind {
     const fn slot(self) -> Slot {
         match self {
-            Self::OsANtsc | Self::OsAPal | Self::OsBNtsc => Slot::A8EarlyOs,
-            Self::Xl1 | Self::XlXe2 | Self::Xe3 | Self::Xegs4 => Slot::A8XlXeOs,
+            Self::Xegs4 => Slot::A8XegsOs,
             Self::Combined => Slot::A8XegsCombined,
             Self::Basic => Slot::A8Basic,
             Self::Game => Slot::A8XegsGame,
         }
     }
 
-    fn fits(self, role: Role, profile: OsProfile) -> bool {
+    const fn fits(self, role: Role) -> bool {
         matches!(
-            (self, role, profile),
-            (
-                Self::OsANtsc | Self::OsBNtsc,
-                Role::Os,
-                OsProfile::EarlyNtsc
-            ) | (Self::OsAPal, Role::Os, OsProfile::EarlyPal)
-                | (Self::Xl1 | Self::XlXe2, Role::Os, OsProfile::Xl)
-                | (Self::XlXe2 | Self::Xe3, Role::Os, OsProfile::Xe)
-                | (Self::Xegs4 | Self::Combined, Role::Os, OsProfile::Xegs)
-                | (
-                    Self::Basic,
-                    Role::Basic,
-                    OsProfile::Xl | OsProfile::Xe | OsProfile::Xegs
-                )
-                | (Self::Game, Role::BuiltInGame, OsProfile::Xegs)
+            (self, role),
+            (Self::Xegs4 | Self::Combined, Role::Os)
+                | (Self::Basic, Role::Basic)
+                | (Self::Game, Role::BuiltInGame)
         )
     }
 }
@@ -97,37 +74,7 @@ const fn stock(kind: ImageKind, sha1: &'static str, revision: &'static str) -> (
     )
 }
 
-const STOCK: [(ImageKind, Known); 12] = [
-    stock(
-        ImageKind::OsANtsc,
-        "f821911f16ed613d72d4b255b3e68ab2d07041ac",
-        "OS-A NTSC",
-    ),
-    stock(
-        ImageKind::OsAPal,
-        "6dd53356159a129ed12367beb3b24a771d41adb0",
-        "OS-A PAL",
-    ),
-    stock(
-        ImageKind::OsBNtsc,
-        "db1031585968cfc6ec2ecda5c9a5a52f61444a3b",
-        "OS-B NTSC",
-    ),
-    stock(
-        ImageKind::Xl1,
-        "881d030656b40bbe48f15a696b28f22c0b752ab0",
-        "XL OS rev. 1",
-    ),
-    stock(
-        ImageKind::XlXe2,
-        "ae4f523ba08b6fd59f3cae515a2b2410bbd98f55",
-        "XL/XE OS rev. 2",
-    ),
-    stock(
-        ImageKind::Xe3,
-        "f03b9b93000ee84abb9cf8d6367241006f172182",
-        "XE OS rev. 3",
-    ),
+const STOCK: [(ImageKind, Known); 6] = [
     stock(
         ImageKind::Xegs4,
         "decde89fbae90adb591ad2fc553d35f49030c129",
@@ -213,37 +160,27 @@ pub enum FirmwareError {
 impl fmt::Display for FirmwareError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MissingFirmware { role } => write!(out, "Missing Atari 8-bit {role:?} firmware."),
-            Self::WrongFirmwareSize {
-                role,
-                profile,
-                bytes,
-            } => {
+            Self::MissingFirmware { role } => write!(out, "Missing Atari XEGS {role:?} firmware."),
+            Self::WrongFirmwareSize { role, bytes, .. } => {
                 write!(
                     out,
-                    "Wrong size for Atari 8-bit {profile:?} {role:?} firmware: {bytes} bytes."
+                    "Wrong size for Atari XEGS {role:?} firmware: {bytes} bytes."
                 )
             }
             Self::UnrecognizedFirmware {
-                role,
-                profile,
-                sha1,
-                bytes,
+                role, sha1, bytes, ..
             } => {
                 write!(
                     out,
-                    "Unrecognized Atari 8-bit {profile:?} {role:?} firmware ({bytes} bytes, SHA-1 {sha1})."
+                    "Unrecognized Atari XEGS {role:?} firmware ({bytes} bytes, SHA-1 {sha1})."
                 )
             }
             Self::IncompatibleFirmware {
-                role,
-                profile,
-                sha1,
-                bytes,
+                role, sha1, bytes, ..
             } => {
                 write!(
                     out,
-                    "Firmware is incompatible with Atari 8-bit {profile:?} {role:?} ({bytes} bytes, SHA-1 {sha1})."
+                    "Firmware is incompatible with Atari XEGS {role:?} ({bytes} bytes, SHA-1 {sha1})."
                 )
             }
         }
@@ -255,8 +192,6 @@ impl Error for FirmwareError {}
 fn verify(profile: OsProfile, role: Role, bytes: &[u8]) -> Result<ImageKind, FirmwareError> {
     let len = bytes.len();
     let size_ok = match (role, profile) {
-        (Role::Os, OsProfile::EarlyNtsc | OsProfile::EarlyPal) => len == EARLY_OS_LEN,
-        (Role::Os, OsProfile::Xl | OsProfile::Xe) => len == XL_OS_LEN,
         (Role::Os, OsProfile::Xegs) => matches!(len, XL_OS_LEN | COMBINED_LEN),
         (Role::Basic, _) => len == BASIC_LEN,
         (Role::BuiltInGame, _) => len == GAME_LEN,
@@ -277,7 +212,7 @@ fn verify(profile: OsProfile, role: Role, bytes: &[u8]) -> Result<ImageKind, Fir
             bytes: len,
         });
     };
-    if !kind.fits(role, profile) {
+    if !kind.fits(role) {
         return Err(FirmwareError::IncompatibleFirmware {
             role,
             profile,
@@ -349,24 +284,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stock_identities_require_the_exact_size_and_profile() {
+    fn stock_identities_require_the_exact_size_and_role() {
         for (kind, image) in STOCK {
             let size = image.slot.size();
             assert_eq!(identify(size, image.sha1).unwrap().slot, image.slot);
             assert!(identify(size - 1, image.sha1).is_none());
             assert!(identify(size + 1, image.sha1).is_none());
             assert_eq!(
-                kind.fits(Role::Os, OsProfile::Xegs),
+                kind.fits(Role::Os),
                 matches!(kind, ImageKind::Xegs4 | ImageKind::Combined)
             );
         }
-        assert!(
-            identify(
-                EARLY_OS_LEN as u64,
-                "f1f0741b1d34fb4350cf7cb8ab3b6ea11cdd8174"
-            )
-            .is_none()
-        );
     }
 
     #[test]
@@ -385,7 +313,7 @@ mod tests {
     fn missing_wrong_size_and_unrecognized_os_are_distinct() {
         let resolve_os = |os| {
             resolve(
-                OsProfile::Xl,
+                OsProfile::Xegs,
                 Boot::Normal,
                 Images {
                     os,

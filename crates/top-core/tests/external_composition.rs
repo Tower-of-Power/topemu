@@ -245,6 +245,31 @@ fn edits_admissions_and_auxiliary_access_record_distinct_changes() {
 }
 
 #[test]
+fn a_finished_pass_changes_only_the_admission_count() {
+    let mut system = system(4);
+    let update = announce(&mut system, time(4), |run| {
+        run.announce_boundary(0, 9, None);
+    });
+    assert!(system.access(&KEY).accept_receipts(&update));
+    let before = system.history_stamp();
+    let (mut scratch, mut cache) = system.hash_tools();
+    let hash = system.state_hash(&mut scratch, &mut cache).unwrap();
+
+    assert_eq!(system.access(&KEY).record_finished_pass(), Ok(()));
+    let after = system.history_stamp();
+    assert_eq!(after.admissions(), before.admissions() + 1);
+    assert_eq!(after.epoch(), before.epoch());
+    assert_eq!(system.cut(), time(4));
+    assert_eq!(system.state_hash(&mut scratch, &mut cache).unwrap(), hash);
+    assert!(system.receipts().instruction_end_announced(0));
+
+    // Dropping the guard leaves the machine provisional.
+    let _ = system.access(&KEY).begin_pass();
+    assert!(system.access(&KEY).record_finished_pass().is_err());
+    assert!(system.history_stamp() == after);
+}
+
+#[test]
 fn replace_state_advances_debug_epoch_only_after_a_successful_decode() {
     let mut system = system(4);
     let mut scratch = system.state_scratch();
@@ -887,22 +912,21 @@ fn earlier_fault_replay_keeps_the_reporting_source() {
 }
 
 /// Run a pass that only announces, publish its cut and return its receipts.
-fn announce(
-    system: &mut System<Synthetic>,
+fn announce<C>(
+    system: &mut System<C>,
     cut: Time,
     commit: impl FnOnce(&mut Execution<'_, Inspect<Journal>>),
-) -> ReceiptUpdate {
+) -> ReceiptUpdate
+where
+    C: Composition<Machine = Machine> + MachineOwner<Key = owner::Key>,
+{
     let mut inspect = Inspect::trace(Journal::default(), TableKind::Fast);
     let from = system.cut().edge;
     let receipts = system.receipts();
     let mut access = system.access(&KEY);
     let pass = access.begin_pass();
-    let mut run = Execution::new_reference(
-        &mut inspect,
-        time(cut.edge),
-        Synthetic::table(TableKind::Fast),
-    )
-    .with_observer_matches(from, Pass::Armed, &receipts);
+    let mut run = Execution::new_reference(&mut inspect, time(cut.edge), C::table(TableKind::Fast))
+        .with_observer_matches(from, Pass::Armed, &receipts);
     commit(&mut run);
     let report = run.finish();
     assert!(report.hits.is_empty());
@@ -1110,8 +1134,7 @@ impl MachineOwner for Failing {
     type Key = owner::Key;
 }
 
-#[test]
-fn a_custom_loop_retains_the_prefix_before_a_fault() {
+fn failing_system() -> System<Failing> {
     let machine = system(4).into_machine(&KEY).unwrap();
     let identity = MachineIdentity {
         fingerprint: FINGERPRINT,
@@ -1121,7 +1144,12 @@ fn a_custom_loop_retains_the_prefix_before_a_fault() {
         host_event_capacity: 1,
     };
     let synced = Synced::new(machine, NonZeroU64::new(4).unwrap(), &identity).unwrap();
-    let mut system = System::<Failing>::from_synced(synced);
+    System::from_synced(synced)
+}
+
+#[test]
+fn a_custom_loop_retains_the_prefix_before_a_fault() {
+    let mut system = failing_system();
     let mut recovery = system.slot();
     system.save(&mut recovery).unwrap();
     let mut inspect = Inspect::trace(Journal::default(), TableKind::Fast);
@@ -1142,4 +1170,42 @@ fn a_custom_loop_retains_the_prefix_before_a_fault() {
     assert_eq!(system.cut(), time(4));
     assert_eq!(system.machine().scalars.value, 4);
     assert!(system.receipts().instruction_end_announced(0));
+}
+
+#[test]
+fn a_fault_prefix_after_an_edit_replaces_the_older_receipts() {
+    let mut system = failing_system();
+    let update = announce(&mut system, time(0), |run| {
+        run.announce_boundary(1, 9, None);
+    });
+    assert!(system.access(&KEY).accept_receipts(&update));
+    assert!(system.receipts().instruction_end_announced(1));
+    system
+        .access(&KEY)
+        .edit::<_, StateError>(|machine| {
+            machine.scalars.value = 1;
+            Ok(((), true))
+        })
+        .unwrap();
+
+    let mut recovery = system.slot();
+    system.save(&mut recovery).unwrap();
+    let mut inspect = Inspect::trace(Journal::default(), TableKind::Fast);
+    let entry = RunMark::take(&mut inspect);
+    let retained = system
+        .access(&KEY)
+        .retain_fault_prefix(
+            &mut inspect,
+            Failing::table(TableKind::Fast),
+            &mut recovery,
+            &entry,
+            time(0),
+            (time(6), RunFault::UnknownHardware("fixture")),
+        )
+        .unwrap();
+    assert_eq!(retained.0, time(4));
+    // The replayed prefix announced master 0. Master 1 was announced before the edit.
+    let receipts = system.receipts();
+    assert!(receipts.instruction_end_announced(0));
+    assert!(!receipts.instruction_end_announced(1));
 }

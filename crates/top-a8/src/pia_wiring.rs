@@ -9,10 +9,7 @@
 use top_pia::{Config, Float, PortDrive, Samples};
 use top_state::file::PowerOn;
 
-use crate::{
-    controller::ControllerDevice,
-    profile::{BoardProfile, Model},
-};
+use crate::controller::ControllerDevice;
 
 /// A pair of scanlines, 114 slots each at 90 ticks per slot.
 const DECAY_UNIT: u32 = 2 * 114 * 90;
@@ -24,56 +21,36 @@ pub const fn register(address: u16) -> u8 {
     ((low & 1) << 1) | ((low & 2) >> 1)
 }
 
-/// Pins that have dedicated pull-ups at the memory mapper.
-#[must_use]
-pub const fn mapping_mask(profile: BoardProfile) -> u8 {
-    if !profile.has_mmu() {
-        return 0;
-    }
-    let stock = if profile.has_game_rom() { 0xc3 } else { 0x83 };
-    match profile.bank_scheme() {
-        None => stock,
-        Some(scheme) => stock | scheme.mapping_mask(),
-    }
-}
+/// PORTB bits with dedicated pull-ups at the XEGS memory mapper.
+pub const MAPPING_MASK: u8 = 0xc3;
 
 /// Resolve effective MMU inputs independently of PIA data readback.
 #[must_use]
-pub const fn mapping_levels(profile: BoardProfile, drive: PortDrive) -> u8 {
-    !(drive.mask & !drive.value & mapping_mask(profile))
+pub const fn mapping_levels(drive: PortDrive) -> u8 {
+    !(drive.mask & !drive.value & MAPPING_MASK)
 }
 
-/// PIA power-on configuration with board-specific unused PB pins.
+/// PIA power-on configuration with XEGS unused PB pins.
 #[must_use]
-pub const fn config(profile: BoardProfile, path: [u8; 4], power: PowerOn) -> Config {
-    let float = if profile.has_mmu() {
-        let (min, max) = match profile.model() {
-            Model::Atari130Xe => (1939, 3604),
-            _ => (1206, 1436),
-        };
-        Some(Float {
-            mask: !mapping_mask(profile),
-            min,
-            max,
+pub const fn config(path: [u8; 4], power: PowerOn) -> Config {
+    Config {
+        path,
+        power,
+        float: Some(Float {
+            mask: !MAPPING_MASK,
+            min: 1206,
+            max: 1436,
             unit: DECAY_UNIT,
-        })
-    } else {
-        None
-    };
-    Config { path, power, float }
+        }),
+    }
 }
 
-/// Active-low direction contacts at the PIA data inputs, with one nibble
-/// per jack. Unused mapping inputs are high even if PB readback decays.
+/// Active-low direction contacts at the PIA, with one nibble per jack.
+/// Mapping inputs are high even if PB readback decays.
 #[must_use]
-pub const fn samples(profile: BoardProfile, ports: [ControllerDevice; 4]) -> Samples {
-    let [one, two, three, four] = ports;
+pub const fn samples([one, two]: [ControllerDevice; 2]) -> Samples {
     Samples {
         pa: one.direction_levels() | (two.direction_levels() << 4),
-        pb: if profile.has_mmu() {
-            0xff
-        } else {
-            three.direction_levels() | (four.direction_levels() << 4)
-        },
+        pb: 0xff,
     }
 }

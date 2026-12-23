@@ -3,7 +3,10 @@
 
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU8;
-use top_core::{a7800::A7800TimingProfile, cartridge::a7800::Controller};
+use top_core::{
+    a7800::{A7800Ext, A7800TimingProfile},
+    cartridge::a7800::Controller,
+};
 use top_host_api::{
     EnhancementClass, EventError, OptionCategory, OptionDef, OptionSet, OptionValue,
 };

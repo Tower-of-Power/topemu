@@ -19,7 +19,7 @@
 
 use top_state::Pod;
 
-use crate::sms::ShutterEye;
+use top_io::ShutterEye;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub(super) struct Shutter {

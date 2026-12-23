@@ -2,10 +2,12 @@
 system: a8
 component: "External HALT"
 question: "Do early 6502B CPU cards differ from SALLY at DMA or refresh boundaries?"
-impact: medium
-impact_note: affects bus timing
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
 ---
 # U-3300 — Early Atari 400/800 HALT versus SALLY at subcycle boundaries
+
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
 
 **Question** — Do the external clock and bus gates on a 6502B CPU card
 produce any software-visible differences from a SALLY card when a DMA or

@@ -4,7 +4,7 @@
 use alloc::{boxed::Box, format, string::String, sync::Arc, vec, vec::Vec};
 use top_core::{
     Inspect, TableKind, Time,
-    a5200::{COLOUR_TICKS, SLOT_TICKS, debug_bus::Event},
+    a5200::{COLOUR_TICKS, SLOT_TICKS, debug_bus::Event, prelude::*},
 };
 use top_host_api::{
     A5200_INTERRUPTS, A5200InterruptProfile, AddressSpace, BeamPosition, BeamTarget, CdlConfig,

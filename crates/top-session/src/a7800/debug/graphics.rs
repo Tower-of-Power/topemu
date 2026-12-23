@@ -11,8 +11,8 @@
 use alloc::{vec, vec::Vec};
 
 use top_core::a7800::{
-    BoardEvent, BoardTarget, BusMaster, MARIA_ACTIVE_DOT, MariaFetchKind, SallyDirection,
-    byte_cells, palette_index,
+    A7800DebugExt, A7800Ext, BoardEvent, BoardTarget, BusMaster, MARIA_ACTIVE_DOT, MariaFetchKind,
+    SallyDirection, byte_cells, palette_index,
 };
 use top_host_api::{
     A7800GraphicsRequest, A7800GraphicsView, A7800Image, A7800Object, A7800Outline, A7800Page,

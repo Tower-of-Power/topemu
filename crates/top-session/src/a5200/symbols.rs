@@ -23,6 +23,7 @@
 //!    source-line breakpoints, which were bound to it.
 
 use alloc::{format, string::String, sync::Arc, vec::Vec};
+use top_core::a5200::prelude::*;
 use top_host_api::{
     DebugError, ListingLine, Probe, Rule, RuleId, RuleSelector, SourceRow, SourceView,
 };

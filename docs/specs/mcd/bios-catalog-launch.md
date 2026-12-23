@@ -120,7 +120,7 @@ M1a decides the names. This spec fixes their meaning.
 |---|---|
 | Board | MD board profile from the machine region setting, with **no cartridge**. The CD slot is `cd_region_from_board(board)`. The domestic-PAL strap has no CD slot and is refused (existing rule). |
 | BIOS | A validated `CdBios` for that slot (`firmware::cd_bios`). Region mismatch is refused (existing `BiosRegionMismatch`). |
-| Media | `NoDisc`, with a closed tray (`crates/top-core/src/mcd/cdd.rs` §7). It is an explicit media identity constant, not an empty `CdToc` with no fingerprint. Today `new_cd` refuses a timeline without a fingerprint (`MissingDiscFingerprint`). The no-disc constructor never reaches that check. |
+| Media | `NoDisc`, with a closed tray (`crates/top-mcd/src/cdd.rs` §7). It is an explicit media identity constant, not an empty `CdToc` with no fingerprint. Today `new_cd` refuses a timeline without a fingerprint (`MissingDiscFingerprint`). The no-disc constructor never reaches that check. |
 | BRAM | The persisted 8 KiB image or none ([`crates/top-mcd/src/bram.rs` §3](../../../crates/top-mcd/src/bram.rs)). |
 | Profile | `mcd-cd-boot-nonstrict-v3` (default) or strict. |
 | Clock phases, Word RAM profile | As Mode 1 (`Mode1Config`). |

@@ -215,21 +215,17 @@ impl SmsExt for System<Sms> {
     fn sms_session_identity(&self) -> SmsSessionIdentity {
         let machine = self.machine();
         SmsSessionIdentity {
-            discrete: if let Some(ti) = machine.config.3 {
-                Some(SgSessionIdentity {
-                    board: machine.config.0,
-                    payload: machine.cartridge.identity(),
-                    wiring: machine.config.1,
-                    silicon: ti.part,
-                    tick_rate: machine.config.0.ticks_per_second(),
-                    vdp_input_ticks: ti.input_ticks,
-                    cpu_psg_input_ticks: machine.config.0.cpu_config().period,
-                    cold_preset: SG_COLD_PRESET,
-                    hacks: ti.hacks,
-                })
-            } else {
-                None
-            },
+            discrete: machine.config.3.map(|ti| SgSessionIdentity {
+                board: machine.config.0,
+                payload: machine.cartridge.identity(),
+                wiring: machine.config.1,
+                silicon: ti.part,
+                tick_rate: machine.config.0.ticks_per_second(),
+                vdp_input_ticks: ti.input_ticks,
+                cpu_psg_input_ticks: machine.config.0.cpu_config().period,
+                cold_preset: SG_COLD_PRESET,
+                hacks: ti.hacks,
+            }),
             enhanced_psg: if self.machine().config.2 {
                 Some(enhanced_psg::REVISION)
             } else {

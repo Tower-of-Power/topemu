@@ -2,34 +2,19 @@
 //! Host input admission: the calendar queue in front of the two jacks and the
 //! console switches of `ports`.
 
-use top_cart::a7800::Controller;
 use top_time::{A7800Timebase, Time};
 
 use super::{
-    A7800, Input, System,
+    Input, Machine,
     ports::{Device, HOST_SLOTS, InputEdge},
 };
 use crate::SubmitError;
 
-impl System<A7800> {
-    /// Port B of the console switches, active low: Reset bit 0, Select bit 1
-    /// and Pause bit 3; the left and right difficulty A positions are bits 6
-    /// and 7.
-    #[must_use]
-    pub const fn a7800_console_switches(&self) -> u8 {
-        self.machine.sys.bus.ports.switches
-    }
-
-    /// The controllers in the two jacks once every queued attach has landed.
-    /// The configuration holds the ones fitted at power-on.
-    #[must_use]
-    pub fn a7800_controllers(&self) -> [Controller; 2] {
-        self.a7800_devices_at(u64::MAX).map(Device::controller)
-    }
-
-    fn a7800_devices_at(&self, at: u64) -> [Device; 2] {
-        let mut devices = self.machine.sys.bus.ports.devices;
-        for edge in self.machine.sys.board.inputs.iter().flatten() {
+impl Machine {
+    /// The devices in the two jacks once every attach queued up to `at` has landed.
+    pub(super) fn devices_at(&self, at: u64) -> [Device; 2] {
+        let mut devices = self.bus.ports.devices;
+        for edge in self.board.inputs.iter().flatten() {
             if edge.at <= at
                 && let Some((port, device)) = edge.attaches()
             {
@@ -39,27 +24,26 @@ impl System<A7800> {
         devices
     }
 
-    /// Queue a board input. Equal-edge events retain submission order.
-    ///
-    /// # Errors
-    /// Refuses a foreign or past timestamp, a port that does not exist or
-    /// does not hold the matching device, or a full queue.
-    pub fn a7800_submit_input(&mut self, at: Time, input: Input) -> Result<(), SubmitError> {
+    /// Queue an input behind the ones already due at its edge.
+    pub(super) fn submit_input(
+        &mut self,
+        cut: Time,
+        at: Time,
+        input: Input,
+    ) -> Result<(), SubmitError> {
         if !A7800Timebase::is_live(at) {
             return Err(SubmitError::Invalid);
         }
-        if at.edge < self.cut().edge
-            || (at == self.cut() && self.machine.sys.maria.dma_bus() == top_maria::DmaBus::Granted)
-        {
+        if at.edge < cut.edge || (at == cut && self.maria.dma_bus() == top_maria::DmaBus::Granted) {
             return Err(SubmitError::Past);
         }
-        let devices = self.a7800_devices_at(at.edge);
-        let eeprom_slot = self.machine.sys.bus.eeprom.is_some();
+        let devices = self.devices_at(at.edge);
+        let eeprom_slot = self.bus.eeprom.is_some();
         let edge = InputEdge::new(at.edge, input, devices).ok_or(SubmitError::Invalid)?;
         if !edge.valid(devices, eeprom_slot) {
             return Err(SubmitError::Invalid);
         }
-        let queue = &mut self.machine.sys.board.inputs;
+        let queue = &mut self.board.inputs;
         if let Some((port, _)) = edge.attaches() {
             // Past this swap and up to the jack's next one, what is queued
             // for the jack belonged to the unplugged device.
