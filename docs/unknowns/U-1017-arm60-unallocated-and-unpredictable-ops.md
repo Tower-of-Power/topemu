@@ -33,7 +33,7 @@ Different emulators disagree on every one of these corners: MAME erroneously exe
 - Zarlink ARM60 Data Sheet (`DS3553` Issue 4.2): §4.1 p.19 states some undefined encodings (such as a multiply with bit 6 = 1) do **not** trap as Undefined; §4.4.4 p.28 says the form that writes `R15` and restores `CPSR` "shall not be used in User mode" and gives no result; §4.4.6 p.28 states `TEQP` in User32 "does nothing"; §4.5.1 p.30 forbids `SPSR` in User mode; §4.6.1 p.34 states `MLA` with `Rd == Rm` is meaningless; §4.8.1/4.8.4 forbid empty lists and `S=1, W=1`. Confidence: `official`.
 - Opera libretro (`ad9d717a44076282f059830ddf52f716bbd844d2`, `libopera/opera_arm.c:695-715, 927, 998, 1278-1344, 1679-1715`): forces `M[4] = 1`, ignores `TEQP` `SPSR -> CPSR`, returns `Rn` for `MLA` with `Rd == Rm`, and writes back `LDM/STM S+W` to the User bank. Confidence: `single-source (Opera)`.
 - MAME (`043dda967f580d5d926124c2f866b9e5ce46f663`, `src/devices/cpu/arm7/arm7ops.cpp:976-1046, 1254-1286, 1455-1525, 2175-2250`): executes halfword/long-multiply opcodes on `m_archRev == 3`, traps `cond 00010 xx0` with bits 7:4 != 0, returns `CPSR` for User `MRS SPSR`, updates flags on User `TEQP`, and transfers `R15` + `+/-0x40` on empty `LDM`/`STM`. Confidence: `single-source (MAME)`.
-- `SingleStepTests/ARM7TDMI` vectors: in User mode, every data-processing opcode with `Rd = 15, S = 1` sets `N,Z,C,V` from the ALU. They describe an ARM7TDMI. Confidence for ARM60: `none`.
+- `SingleStepTests/ARM7TDMI` vectors: in User mode, the failing cases with `Rd = 15, S = 1` (#1959) expect `N,Z,C,V` from the ALU. The vectors describe an ARM7TDMI. Confidence for ARM60: `none`.
 
 ## How it could be settled
 
@@ -43,4 +43,4 @@ Run a single-instruction probe CD-R on real FZ-1 and GoldStar hardware (installi
 
 The core (`crates/top-arm/src/armv3/`) follows official ARM60 datasheet semantics where stated (`TEQP` privileged `SPSR -> CPSR`, `MUL` with `Rd == Rm` yields `0`, no ARMv4 halfword/long-multiply/`BX`/`System` instructions). The vector test excludes these unpredictable cases (`ARMv3` note 14).
 
-For `Rd = 15, S = 1` in User mode, the core writes `R15` when the opcode has a result and leaves `CPSR` unchanged. The datasheet defines `S` with `Rd = 15` as a move from `SPSR` to `CPSR`, not as a flag update, and User mode has no `SPSR` to move. This matches what §4.4.6 states for `TEQP` in User mode.
+For `Rd = 15, S = 1` in User mode, the core writes `R15` when the opcode has a result and leaves `CPSR` unchanged. The datasheet defines `S` with `Rd = 15` as a move from `SPSR` to `CPSR`, not as a flag update, and User mode has no `SPSR` to move. §4.4.6 agrees on the `CPSR` half: it says that `TEQP` does nothing in User mode.
