@@ -746,11 +746,11 @@ fn boot_seat(path: &Path, seat: GbSeat, folder: &Path, epoch: u64) -> io::Result
     Ok(system)
 }
 
+#[expect(
+    clippy::large_stack_arrays,
+    reason = "The quad constructor takes the four seats by value."
+)]
 fn boot_quad(setup: &QuadSetup, folder: &Path, epoch: u64) -> io::Result<GbQuadSession> {
-    #[expect(
-        clippy::large_stack_arrays,
-        reason = "The quad constructor takes the four seats by value."
-    )]
     let mut seats = [None, None, None, None];
     for seat in GbQuadSeat::ALL {
         let i = seat as usize;
