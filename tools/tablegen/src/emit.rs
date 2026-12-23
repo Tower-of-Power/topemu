@@ -212,11 +212,13 @@ pub fn variants<'a>(
 pub fn condition_enum(ids: &Map<u8>, actions: &Map<BTreeSet<String>>) -> Result<String> {
     let used: BTreeSet<_> = actions.values().flatten().collect();
     require(used.iter().all(|name| ids.contains_key(*name)), || {
-        "check 6: a condition has no stable id".into()
+        "check 6: a condition has no stable id; condition_ids is append-only, so give it an unused id and leave every other row alone".into()
     })?;
     require(
         ids.values().collect::<BTreeSet<_>>().len() == ids.len(),
-        || "check 6: duplicate stable condition id".into(),
+        || {
+            "check 6: duplicate stable condition id; condition_ids is append-only, and a retired name keeps its id".into()
+        },
     )?;
     let mut out = String::from("#[derive(Clone, Copy, Debug)]\n#[repr(u8)]\npub enum Cond {\n");
     for name in &used {

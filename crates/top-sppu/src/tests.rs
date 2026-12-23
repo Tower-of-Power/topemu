@@ -66,7 +66,7 @@ fn clone_ppu(src: &Ppu) -> Ppu {
     let mut core_bytes = VecPut(Vec::new());
     src.core.put(&mut core_bytes);
 
-    let mut raster = Raster::default();
+    let mut raster = Raster::cold();
     let mut r_slice = raster_bytes.0.as_slice();
     raster.get(&mut r_slice).unwrap();
     assert!(r_slice.is_empty());
