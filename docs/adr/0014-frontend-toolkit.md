@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0014 — The desktop shell is egui on SDL3, drawn by our own painter
 
-- Status: **accepted** (2026-12-03), decided by the orchestrator under the owner's delegation after cross-family review by gpt-6.2-astra. The review said accept after changes, and this text applies them. The production shell may start once this ADR is on `main` (§6).
+- Status: **accepted** (2026-12-03), decided by the orchestrator under the owner's delegation after cross-family review by gpt-6.2-astra. The review said accept after changes, and this text applies them. The production shell may start once this ADR is on `main` (§6). Amended in place on 2026-12-23 under Decision: the C++23 tripwire is retired.
 - Date: 2026-12-03
 - Author: fable-5.2 (design sub-agent). Deciders: owner, delegated to the orchestrator.
 - Amends: ADR-0001 item 1 (the desktop clause), and [ADR-0006 r2](0006-frontend-core-contract-and-video-backends.md) §4.1 (the crate list and the banned-dependency set). It adds reading notes to ADR-0006 §§2.5, 3.1, 3.2, R4 and P7. The notes change wording and no rule.
