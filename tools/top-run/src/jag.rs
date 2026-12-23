@@ -471,6 +471,8 @@ fn print_fallback_stats(session: &JagSession, report: FallbackReport) {
             ("68000", "sideload", cpu.m68k_sideload),
             ("gpu", "pipeline", cpu.gpu_pipeline),
             ("dsp", "pipeline", cpu.dsp_pipeline),
+            ("gpu", "edge", cpu.gpu_edge),
+            ("dsp", "edge", cpu.dsp_edge),
         ] {
             println!("cpu_fallback cpu={cpu} cause={cause} system_edges={edges}");
         }

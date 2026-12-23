@@ -714,6 +714,111 @@ fn a_skunkboard_is_another_machine_and_starts_from_its_saved_flash() {
     assert!(start(&firmware).is_err());
 }
 
+/// Code that asks a GameDrive for its versions, then uses its paging and write
+/// enable through the block at `$E01000`.
+fn gamedrive_system(execution: super::ExecutionProfile) -> System<Jag> {
+    const NOP: [u8; 2] = [0x4e, 0x71];
+    let store = |code: &mut Vec<u8>, addr: u32, value: u16| {
+        code.extend_from_slice(&[0x33, 0xfc]);
+        code.extend_from_slice(&value.to_be_bytes());
+        code.extend_from_slice(&addr.to_be_bytes());
+    };
+    let copy = |code: &mut Vec<u8>, from: u32, to: u32| {
+        code.extend_from_slice(&[0x33, 0xf9]);
+        code.extend_from_slice(&from.to_be_bytes());
+        code.extend_from_slice(&to.to_be_bytes());
+    };
+    let call = |code: &mut Vec<u8>, function: u32, argument: u32| {
+        code.extend_from_slice(&[0x20, 0x3c]); // MOVE.L #argument,D0
+        code.extend_from_slice(&argument.to_be_bytes());
+        code.extend_from_slice(&[0x4e, 0xb9]); // JSR
+        code.extend_from_slice(&(0x00e0_1000 + 4 * function).to_be_bytes());
+    };
+    let handshake = |code: &mut Vec<u8>| {
+        store(code, 0x00f1_6002, 0x0010);
+        store(code, 0x00f1_6002, 0x0011);
+        code.extend_from_slice(&NOP.repeat(64));
+    };
+
+    let mut code = Vec::new();
+    store(&mut code, 0x00f0_0000, 0x001b); // ROMHI and a 16-bit cartridge
+    store(&mut code, 0x00f0_0002, 0x100c);
+    handshake(&mut code);
+    for byte in [12, 0, 0, 0] {
+        store(&mut code, 0x00f1_6004, byte);
+        code.extend_from_slice(&NOP.repeat(16));
+    }
+    handshake(&mut code);
+    for index in 0..4 {
+        store(&mut code, 0x00f1_6004, 0);
+        code.extend_from_slice(&NOP.repeat(16));
+        copy(&mut code, 0x00f1_6004, 0x1000 + 2 * index);
+    }
+    store(&mut code, 0x00f1_6002, 0);
+    call(&mut code, 5, 0x0001_000f);
+    copy(&mut code, 0x0090_0000, 0x1008);
+    store(&mut code, 0x0090_0000, 0x4242);
+    copy(&mut code, 0x0090_0000, 0x100a);
+    call(&mut code, 4, 1);
+    store(&mut code, 0x0090_0000, 0x4242);
+    copy(&mut code, 0x0090_0000, 0x100c);
+    call(&mut code, 3, 0);
+    code.extend_from_slice(&[0x23, 0xc0, 0x00, 0x00, 0x10, 0x10]); // MOVE.L D0,$1010
+    code.extend_from_slice(&[0x60, 0xfe]);
+
+    let mut firmware = firmware(Profile::default());
+    let mut rom = firmware.console.bytes.to_vec();
+    rom[0x100..0x100 + code.len()].copy_from_slice(&code);
+    let block = top_cart::gamedrive::gdbios::block();
+    rom[0x1000..0x1000 + block.len()].copy_from_slice(&block);
+    firmware.console = Image::new(&rom);
+    let mut image = vec![0; 0x100_0000];
+    image[0x0f0_0000..0x0f0_0002].copy_from_slice(&[0xfa, 0xce]);
+    let board = super::Cartridge::gamedrive(&image).unwrap();
+    power_on_with_profile(firmware, Some(board), execution)
+}
+
+#[test]
+fn a_gamedrive_answers_its_link_and_shows_every_bank() {
+    use super::{ExecutionProfile, SaveKind};
+
+    for execution in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+        let mut dense = gamedrive_system(execution);
+        let s = dense.jag_timebase().system_period().get();
+        let split = dense.jag_turn_cut(Time::jag(3000 * s)).unwrap().edge;
+        let end = dense.jag_turn_cut(Time::jag(40_000 * s)).unwrap().edge;
+        run(&mut dense, &mut Play, end);
+        assert_eq!(
+            &dense.jag_dram()[0x1000..0x1008],
+            &[0x00, 0x01, 0x00, 0x11, 0x00, 0x01, 0x00, 0x00]
+        );
+        assert_eq!(
+            &dense.jag_dram()[0x1008..0x100e],
+            &[0xfa, 0xce, 0xfa, 0xce, 0x42, 0x42]
+        );
+        assert_eq!(&dense.jag_dram()[0x1010..0x1014], &[0, 0, 1, 0]);
+        // The save is the ordinary EEPROM.
+        let save = dense.jag_save_image(SaveKind::Cartridge).unwrap();
+        assert_eq!(save.bytes.len(), 128);
+
+        // The split falls inside the packet.
+        let mut sliced = gamedrive_system(execution);
+        run(&mut sliced, &mut Play, split);
+        let mut slot = sliced.slot();
+        sliced.save(&mut slot).unwrap();
+        run(&mut sliced, &mut Play, end);
+        sliced.load(&mut slot).unwrap();
+        run(&mut sliced, &mut Play, end);
+        assert_eq!(position(&sliced), position(&dense));
+
+        let file = file_image(&dense);
+        let mut fresh = gamedrive_system(execution);
+        let mut tools = fresh.jag_file_tools().unwrap();
+        fresh.jag_load_file(&file, &mut tools).unwrap();
+        assert_eq!(position(&fresh), position(&dense));
+    }
+}
+
 #[test]
 fn sideload_is_refused_for_retail_roms_and_integrity_mode() {
     let mut retail = firmware(Profile::default());

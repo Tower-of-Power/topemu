@@ -162,3 +162,54 @@ const _: () = {
         PortRead::Controller(ControllerPort::Two)
     ));
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_port_decodes_by_a7_a6_a5_only() {
+        for port in 0..=u8::MAX {
+            let write = decode_write(port);
+            let read = decode_read(port);
+            match port >> 5 {
+                0..=3 => {
+                    assert_eq!(write, PortWrite::Expansion);
+                    assert_eq!(read, PortRead::Expansion);
+                }
+                4 => {
+                    assert_eq!(write, PortWrite::KeypadStrobe);
+                    assert_eq!(read, PortRead::Unconnected);
+                }
+                5 => {
+                    let data = port & 1 == 0;
+                    let expected = if data {
+                        (PortWrite::VideoData, PortRead::VideoData)
+                    } else {
+                        (PortWrite::VideoControl, PortRead::VideoStatus)
+                    };
+                    assert_eq!((write, read), expected);
+                }
+                6 => {
+                    assert_eq!(write, PortWrite::JoystickStrobe);
+                    assert_eq!(read, PortRead::Unconnected);
+                }
+                _ => {
+                    assert_eq!(write, PortWrite::Sound);
+                    let connector = if port & 2 == 0 {
+                        ControllerPort::One
+                    } else {
+                        ControllerPort::Two
+                    };
+                    assert_eq!(read, PortRead::Controller(connector));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_latch_starts_in_joystick_mode() {
+        assert_eq!(ControllerMode::default(), ControllerMode::Joystick);
+        assert_eq!(ControllerPort::ALL.map(ControllerPort::index), [0, 1]);
+    }
+}

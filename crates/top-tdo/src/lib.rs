@@ -10,4 +10,5 @@ extern crate alloc;
 pub mod audio;
 mod audio_coeffs;
 pub mod config;
+pub mod open_rom;
 pub mod pbus_chain;

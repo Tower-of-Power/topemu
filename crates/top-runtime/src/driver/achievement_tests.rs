@@ -216,6 +216,7 @@ fn driver_with<S: RuntimeSession + 'static>(
             playback: PlaybackConfig::default(),
             meganet_server: None,
             achievement_hook: Some(Box::new(FakeHook(state))),
+            content: Vec::new(),
         },
         Box::<crate::NullAudioDevice>::default(),
         AudioConfig::default(),

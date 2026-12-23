@@ -136,7 +136,7 @@ impl WatchList {
     }
 
     fn form(&mut self, ui: &mut Ui, probe: &dyn Probe) {
-        let spaces = probe.editable_spaces();
+        let spaces = probe.searchable_spaces();
         let Some(&first) = spaces.first() else {
             return;
         };

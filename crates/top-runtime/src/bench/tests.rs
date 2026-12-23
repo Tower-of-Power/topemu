@@ -636,6 +636,7 @@ fn native_seat(save: Option<&[u8]>) -> FieldSeat {
         saves: Vec::new(),
         pce_save_dir: None,
         refused: Vec::new(),
+        content: Vec::new(),
     };
     let (seat, _) = FieldSeat::open(opened, "md".into(), [1; 32], [2; 32]).unwrap();
     seat

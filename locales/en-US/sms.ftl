@@ -35,3 +35,7 @@ debug-sms-fault-spacing-text = On picture line { $line }, the Z80 used the VDP d
 debug-sms-fault-palette = Palette changed inside the picture
 # Context: Master System Guest faults panel, description (also in the copied prompt): $line and $column are the position in the picture. Room: a paragraph.
 debug-sms-fault-palette-text = On picture line { $line }, near pixel { $column }, the Z80 wrote to colour memory. Sega's Game Gear manual says that a palette write while the picture is drawn makes it flicker. The colour is stored. Write the palette in vertical or horizontal blanking.
+# Context: Master System Guest faults panel, title: the game read an I/O port that no device on this console answers. Room: ~48 characters.
+debug-sms-fault-port = Read a port that nothing answers
+# Context: Master System Guest faults panel, description (also in the copied prompt): $port is a hexadecimal port number such as $DE. $DC and $DD are port numbers, keep them. Room: a paragraph.
+debug-sms-fault-port-text = The Z80 read I/O port { $port }, which no device answers on this console. The value depends on the console model, so the game can behave differently on real hardware. Read the pads at $DC and $DD.
