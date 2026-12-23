@@ -738,6 +738,13 @@ fn refresh_session(environment: Environment, session: &mut Session) -> bool {
         if accepted && option.takes_effect_on_load {
             message::toggled(environment, &option, &value);
         }
+        // A converter pad swap is live: its button names change with it.
+        if accepted
+            && option.key == PbcLaunch::PAD
+            && let Session::Md(md) = &*session
+        {
+            super::input::register_converter_pad(environment, md.pbc_uses_md_pad());
+        }
     }
     if changed_display {
         visibility(
