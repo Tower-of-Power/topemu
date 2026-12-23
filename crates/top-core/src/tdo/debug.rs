@@ -1272,7 +1272,15 @@ impl Debugger {
         audio: &mut impl AudioSink,
         pcm: bool,
     ) {
-        drive(&mut self.system, from, target, video, pcm, &mut ());
+        drive(
+            &mut Play,
+            &mut self.system,
+            from,
+            target,
+            video,
+            pcm,
+            &mut (),
+        );
         self.nav = Navigation::new();
         self.arm_stop_pc = None;
         finish_pcm(&mut self.system, pcm, audio);
@@ -1383,7 +1391,15 @@ impl Debugger {
         );
         pass.swi_resolver = self.swi_resolver;
         // Borrow the session configuration and machine independently.
-        drive(&mut self.system, from, target, video, pcm, &mut pass);
+        drive(
+            &mut Play,
+            &mut self.system,
+            from,
+            target,
+            video,
+            pcm,
+            &mut pass,
+        );
         pass.finish()
     }
 
@@ -1412,6 +1428,7 @@ impl Debugger {
             true,
         );
         drive(
+            &mut Play,
             &mut self.system,
             target,
             Time::tdo(next),

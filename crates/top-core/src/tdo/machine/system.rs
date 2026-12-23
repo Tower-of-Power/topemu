@@ -177,6 +177,7 @@ fn settled<R>(
 }
 
 fn run_video_with_tap(
+    exec: &mut impl Exec,
     system: &mut System<Tdo>,
     target: Time,
     recovery: &Slot<TdoMachine>,
@@ -190,11 +191,12 @@ fn run_video_with_tap(
     if let Some(outcome) = settled(system, target, recovery) {
         return outcome;
     }
-    drive(system, from, target, &mut SinkOut(video), false, tap);
+    drive(exec, system, from, target, &mut SinkOut(video), false, tap);
     RunOutcome::Reached(target)
 }
 
 fn run_av_with_tap(
+    exec: &mut impl Exec,
     system: &mut System<Tdo>,
     target: Time,
     recovery: &Slot<TdoMachine>,
@@ -203,7 +205,7 @@ fn run_av_with_tap(
     tap: &mut impl Tap,
 ) -> RunOutcome<Infallible> {
     arm_pcm(system);
-    let outcome = run_video_with_tap(system, target, recovery, video, tap);
+    let outcome = run_video_with_tap(exec, system, target, recovery, video, tap);
     finish_pcm(system, matches!(outcome, RunOutcome::Reached(_)), audio);
     outcome
 }
@@ -452,17 +454,18 @@ impl TdoExt for System<Tdo> {
         recovery: &mut Slot<TdoMachine>,
         video: &mut impl FrameSink,
     ) -> RunOutcome<Infallible> {
-        run_video_with_tap(self, target, recovery, video, &mut ())
+        run_video_with_tap(&mut Play, self, target, recovery, video, &mut ())
     }
 
     fn run_tdo_until_av(
         &mut self,
+        exec: &mut impl Exec,
         target: Time,
         recovery: &mut Slot<TdoMachine>,
         video: &mut impl FrameSink,
         audio: &mut impl AudioSink,
     ) -> RunOutcome<Infallible> {
-        run_av_with_tap(self, target, recovery, video, audio, &mut ())
+        run_av_with_tap(exec, self, target, recovery, video, audio, &mut ())
     }
 
     fn run_tdo_field(
@@ -623,13 +626,14 @@ impl TdoDebugExt for System<Tdo> {
 
     fn run_tdo_until_av_with_faults(
         &mut self,
+        exec: &mut impl Exec,
         target: Time,
         recovery: &mut Slot<TdoMachine>,
         video: &mut impl FrameSink,
         audio: &mut impl AudioSink,
         faults: &mut TdoFaultProbe,
     ) -> RunOutcome<Infallible> {
-        run_av_with_tap(self, target, recovery, video, audio, faults)
+        run_av_with_tap(exec, self, target, recovery, video, audio, faults)
     }
 
     fn run_tdo_observed_with_video<O: Observer>(
@@ -665,6 +669,7 @@ impl TdoDebugExt for System<Tdo> {
 
     fn run_tdo_until_av_with_swi(
         &mut self,
+        exec: &mut impl Exec,
         target: Time,
         recovery: &mut Slot<TdoMachine>,
         video: &mut impl FrameSink,
@@ -673,6 +678,7 @@ impl TdoDebugExt for System<Tdo> {
         resolve: SwiResolver,
     ) -> RunOutcome<Infallible> {
         run_av_with_tap(
+            exec,
             self,
             target,
             recovery,
@@ -684,6 +690,7 @@ impl TdoDebugExt for System<Tdo> {
 
     fn run_tdo_until_av_with_faults_and_swi(
         &mut self,
+        exec: &mut impl Exec,
         target: Time,
         recovery: &mut Slot<TdoMachine>,
         video: &mut impl FrameSink,
@@ -695,7 +702,7 @@ impl TdoDebugExt for System<Tdo> {
             faults,
             capture: Capture { trace, resolve },
         };
-        run_av_with_tap(self, target, recovery, video, audio, &mut tap)
+        run_av_with_tap(exec, self, target, recovery, video, audio, &mut tap)
     }
 }
 
@@ -715,6 +722,7 @@ const fn parity_from_odd(odd: bool) -> Parity {
 }
 
 pub(in crate::tdo) fn drive(
+    exec: &mut impl Exec,
     system: &mut System<Tdo>,
     from: Time,
     target: Time,
@@ -727,8 +735,7 @@ pub(in crate::tdo) fn drive(
     }
     let mut access = system.access(&KEY);
     let mut pass = access.begin_pass();
-    let mut play = Play;
-    let mut run = Execution::new_reference(&mut play, target, &TABLE);
+    let mut run = Execution::new_reference(exec, target, &TABLE);
     let reached = pass.machine_mut().run_loop(&mut run, from.edge, video, tap);
     pass.commit(Time::tdo(reached));
 }

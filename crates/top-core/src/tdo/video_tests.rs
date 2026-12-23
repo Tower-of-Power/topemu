@@ -1082,7 +1082,13 @@ fn play_and_observed_field_av_agree_across_mid_scanline_restores() {
         let mut obs_pcm = PcmCollector::default();
         for target in [cut, spec.target] {
             assert_eq!(
-                play.run_tdo_until_av(target, &mut play_slot, &mut play_writer, &mut play_pcm),
+                play.run_tdo_until_av(
+                    &mut Play,
+                    target,
+                    &mut play_slot,
+                    &mut play_writer,
+                    &mut play_pcm
+                ),
                 RunOutcome::Reached(target)
             );
             tamper(&mut observed, |m| {
