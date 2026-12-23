@@ -1192,7 +1192,17 @@ mod tests {
         check_profile(patched);
         check_profile(boot(Host::Md2, false, false, None));
         check_profile(boot(Host::Md1, true, false, None));
-        check_profile(boot(Host::Md1, false, true, None));
+        // The pad is port state: a machine launched with the other pad takes
+        // the file and holds the pad the file was saved with.
+        let mut other_pad = boot(Host::Md1, false, true, None);
+        let mut other_pad_tools = other_pad.file_tools(32).unwrap();
+        other_pad
+            .load_file(&file[..used], &mut other_pad_tools)
+            .unwrap();
+        assert_eq!(
+            other_pad.accessory(top_io::PortId::One),
+            top_io::Accessory::SmsPad
+        );
         check_profile(boot(
             Host::Md1,
             false,
@@ -1749,6 +1759,41 @@ mod tests {
             unreachable!()
         };
         assert!(media.cart.sram().is_none());
+    }
+
+    #[test]
+    fn pbc_pad_swaps_through_an_accepted_attachment_event() {
+        use top_io::{Accessory, Attachment, Event as Input, PortId};
+        let mut md = power_on(Host::Md1, &[0x76], Board::LINEAR);
+        let cut = md.cut();
+        // The converter reads the sockets as two-button pad groups only.
+        for kind in [Accessory::Empty, Accessory::Pad6, Accessory::Menacer] {
+            assert_eq!(
+                md.submit_input(cut, PortId::One, Input::Attach(Attachment::single(kind, 0))),
+                Err(crate::SubmitError::Invalid)
+            );
+        }
+        for port in [PortId::One, PortId::Two] {
+            md.submit_input(
+                cut,
+                port,
+                Input::Attach(Attachment::single(Accessory::Pad3, 0)),
+            )
+            .unwrap();
+            assert_eq!(md.accessory(port), Accessory::Pad3);
+        }
+        run(&mut md, &mut Play, 1_000);
+        md.submit_input(
+            md.cut(),
+            PortId::One,
+            Input::Attach(Attachment::single(Accessory::SmsPad, 0)),
+        )
+        .unwrap();
+        run(&mut md, &mut Play, 2_000);
+        assert_eq!(
+            [PortId::One, PortId::Two].map(|port| md.accessory(port)),
+            [Accessory::SmsPad, Accessory::Pad3]
+        );
     }
 
     #[test]

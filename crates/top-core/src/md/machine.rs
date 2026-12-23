@@ -1435,11 +1435,16 @@ impl MdMachine {
         {
             return Err(crate::SubmitError::Invalid);
         }
+        // The converter reads both sockets as Master System pad groups: only
+        // the two pads it supports may be exchanged while it runs.
         if self.config.is_pbc()
-            && matches!(
-                event,
-                top_io::Event::Attach(_) | top_io::Event::EaAttach { .. }
-            )
+            && match event {
+                top_io::Event::Attach(a) => {
+                    !matches!(a.kind, top_io::Accessory::SmsPad | top_io::Accessory::Pad3)
+                }
+                top_io::Event::EaAttach { .. } => true,
+                _ => false,
+            }
         {
             return Err(crate::SubmitError::Invalid);
         }
