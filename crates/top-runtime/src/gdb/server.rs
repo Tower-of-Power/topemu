@@ -1046,7 +1046,7 @@ fn map_rule_error(error: DebugError) -> String {
 fn map_mutation_error(error: DebugError) -> String {
     match error {
         DebugError::InvalidTarget => "E22",
-        DebugError::Refused | DebugError::Unsupported => "E30",
+        DebugError::Refused | DebugError::RefusedBecause(_) | DebugError::Unsupported => "E30",
         DebugError::Unavailable => "E14",
         _ => "E01",
     }
