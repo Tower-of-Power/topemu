@@ -29,7 +29,7 @@ use top_host_api::{
 };
 use top_probe::{NesExpression, expression::Unavailable, mos6502};
 
-use super::{Debugger, MAX_EDIT, MAX_RULES, NesSession};
+use super::{Debugger, MAX_EDIT, MAX_RULES, NesSession, edit_error};
 use crate::debug::{
     STEP_FIELDS,
     nes::{
@@ -79,6 +79,10 @@ pub(super) struct Point {
 impl Point {
     /// Count a match, and return the hit when the rule acts on it.
     fn act(&mut self, rule_id: RuleId, at: Time) -> Option<RuleHit> {
+        // One cut can hold several matches of a rule that acts once.
+        if self.status.disabled {
+            return None;
+        }
         self.status.matches += 1;
         let occurrence = self.status.matches;
         if self
@@ -573,7 +577,11 @@ impl NesSession {
             }
             StepUnit::Out { master } => {
                 cpu(master)?;
-                NesStep::Out { s: registers.s }
+                // A return already under way may have popped its last byte.
+                let popped = !self.system.cpu_between_instructions() && self.next_returns();
+                NesStep::Out {
+                    s: registers.s.wrapping_sub(popped.into()),
+                }
             }
             StepUnit::RunTo { master, pc } => {
                 cpu(master)?;
@@ -591,6 +599,9 @@ impl NesSession {
         self.debug_admit()?;
         let space = memory(space)?;
         let start = offset(address)?;
+        if matches!(space, NesMemory::PrgRom | NesMemory::ChrRom) {
+            return Err(DebugError::Refused);
+        }
         let len = self.system.nes_debug_view().memory_len(space);
         if len == 0 {
             return Err(DebugError::Unavailable);
@@ -610,8 +621,13 @@ impl NesSession {
                 (space, at, byte)
             })
             .collect();
-        self.attach_probe()?;
-        self.nes_edit(&edits)
+        let changes = self.system.nes_debug_edit(&edits).map_err(edit_error)?;
+        if !changes.is_empty() {
+            self.attach_probe()?;
+            self.record_nes_edit(changes, false);
+            self.release_idle();
+        }
+        Ok(())
     }
 
     /// The cartridge RAM behind a bus address, for a write.
@@ -806,6 +822,7 @@ impl Probe for NesSession {
 
     /// Fields are atomic without a stop, so a pause only cancels the step.
     fn pause(&mut self) -> Result<Time, DebugError> {
+        self.debug_admit()?;
         if let Some(debug) = self.debugger.as_mut() {
             debug.inspect.obs.step = None;
         }
@@ -815,7 +832,12 @@ impl Probe for NesSession {
 
     fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
         self.debug_admit()?;
-        self.nes_peek(memory(space)?, offset(address)?, out)
+        let (memory, start) = (memory(space)?, offset(address)?);
+        let len = self.system.nes_debug_view().memory_len(memory);
+        if len != 0 && start.checked_add(out.len()).is_none_or(|end| end > len) {
+            return Err(DebugError::InvalidTarget);
+        }
+        self.nes_peek(memory, start, out)
     }
 
     fn registers(&self, master: SourceId) -> Result<Vec<Register>, DebugError> {
@@ -888,6 +910,7 @@ impl Probe for NesSession {
     }
 
     fn evaluate_address(&self, space: AddressSpace, text: &str) -> Result<u64, DebugError> {
+        self.debug_admit()?;
         if space != BUS {
             return Err(DebugError::Unsupported);
         }
@@ -921,7 +944,7 @@ impl Probe for NesSession {
         value: u64,
         at: Time,
     ) -> Result<(), DebugError> {
-        if lanes > 1 {
+        if lanes != 1 {
             return Err(DebugError::InvalidTarget);
         }
         let byte = u8::try_from(value).map_err(|_| DebugError::InvalidTarget)?;

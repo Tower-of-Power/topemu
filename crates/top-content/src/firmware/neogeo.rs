@@ -250,11 +250,11 @@
 //! hashed in memory from single-file copies that were deleted afterwards. The
 //! reference files were read at the pinned revisions in a scratch folder and
 //! removed. Nothing from them is copied here beyond the facts listed above.
-use super::{open_image, read_image};
+use super::images;
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use top_core::neogeo::{
     Board, Firmware as CoreFirmware, FirmwareError, board::BIOS_WINDOW_BYTES,
     board_profile::ZOOM_BYTES,
@@ -1173,15 +1173,12 @@ fn assemble(
 /// # Errors
 /// Reports errors opening or reading the file.
 pub fn inspect(path: &Path) -> std::io::Result<Option<Entry>> {
-    let file = open_image(path)?;
-    let len = file.metadata()?.len();
-    if !Role::ALL
-        .iter()
-        .any(|role| role.stored_lengths().iter().any(|l| *l as u64 == len))
-    {
+    let file = images::open(path)?;
+    let len = file.size();
+    if !is_stored_length(len) {
         return Ok(None);
     }
-    let bytes = read_image(file, len)?;
+    let bytes = images::read_exact(file, len)?;
     Ok(inspect_bytes(&bytes))
 }
 
@@ -1219,8 +1216,8 @@ fn load_with(catalogue: &[Entry], row: Row, paths: Paths<'_>) -> Result<Resolved
             .get(role)
             .ok_or_else(|| problem(catalogue, row, role, Cause::Missing))?;
         let io = |error: std::io::Error| problem(catalogue, row, role, Cause::Io(error));
-        let file = open_image(path).map_err(io)?;
-        let len = file.metadata().map_err(io)?.len();
+        let file = images::open(path).map_err(io)?;
+        let len = file.size();
         if !role.stored_lengths().iter().any(|l| *l as u64 == len) {
             return Err(problem(
                 catalogue,
@@ -1229,8 +1226,22 @@ fn load_with(catalogue: &[Entry], row: Row, paths: Paths<'_>) -> Result<Resolved
                 Cause::WrongLength { observed_len: len },
             ));
         }
-        read_image(file, len).map_err(io)
+        images::read_exact(file, len).map_err(io)
     })
+}
+
+/// Whether some role is stored in files of this size.
+fn is_stored_length(len: u64) -> bool {
+    Role::ALL
+        .iter()
+        .any(|role| role.stored_lengths().iter().any(|&l| l as u64 == len))
+}
+
+/// The catalogued images of the BIOS folder and its ZIP archives, loose files
+/// first ([`images::visit`]).
+#[must_use]
+pub fn scan(folder: &Path) -> Vec<(Entry, PathBuf)> {
+    images::scan(folder, is_stored_length, inspect_bytes)
 }
 
 #[cfg(test)]

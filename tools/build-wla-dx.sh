@@ -15,7 +15,8 @@ archive=wla-dx-$commit.tar.gz
 sha256=fdf5eedfcd61d2e8f67d96c0c69439efc3d82ce2a4d03063612c333515f81795
 url=https://codeload.github.com/vhelin/wla-dx/tar.gz/$commit
 
-prefix=$(realpath -m "${1:-${TOP_SNES_WLA_DX:-$HOME/.local/opt/top-wla-dx-$short}}")
+prefix=${1:-${TOP_SNES_WLA_DX:-$HOME/.local/opt/top-wla-dx-$short}}
+[[ $prefix == /* ]] || prefix=$PWD/$prefix
 tools=(wla-spc700 wlalink)
 
 installed() {

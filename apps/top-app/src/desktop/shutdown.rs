@@ -8,7 +8,9 @@
 //! 2. every shader build is settled ([`Shutdown::settle_builds`]);
 //! 3. the window's presenters let go of it;
 //! 4. SDL is torn down only if every build ended and released GL;
-//!    otherwise the process leaves without tearing SDL down under it.
+//!    otherwise the process leaves without tearing SDL down under it, and
+//!    what the main thread owns for a running build is kept until then
+//!    ([`Shutdown::keep_builds`]).
 //!
 //! The configuration is flushed by the desktop's close implementation, on every path,
 //! before either way of leaving.
@@ -26,6 +28,9 @@ pub(super) trait Shutdown {
     /// Wait at most `limit` for the shader builds. Whether SDL may be torn
     /// down: every build ended and released GL.
     fn settle_builds(&mut self, limit: Duration) -> bool;
+    /// The builds are not settled and the process will exit under them: keep
+    /// what they still use alive until it does, even once the desktop drops.
+    fn keep_builds(&mut self);
     /// Let go of the window: the `gl` presenter and SDL's canvas.
     fn release_window(&mut self);
 }
@@ -81,6 +86,9 @@ pub(super) fn shut_down<D: Shutdown>(
     // A panic settling the builds leaves them unsettled: SDL stays.
     let settled = catch_unwind(AssertUnwindSafe(|| desktop.settle_builds(SETTLE)));
     let safe = matches!(settled, Ok(true));
+    if !safe {
+        desktop.keep_builds();
+    }
     let settled = settled.map(|_| ());
     // A panic letting go of the window still leaves SDL to the decision.
     let released = catch_unwind(AssertUnwindSafe(|| desktop.release_window()));
@@ -124,6 +132,7 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         steps: Vec<&'static str>,
+        kept: bool,
         close_fails: bool,
         close_panics: bool,
         settle_panics: bool,
@@ -146,6 +155,10 @@ mod tests {
             self.steps.push("settle");
             assert!(!self.settle_panics, "injected panic settling the builds");
             self.builds_safe
+        }
+        fn keep_builds(&mut self) {
+            assert_eq!(self.steps, ["close", "settle"]);
+            self.kept = true;
         }
         fn release_window(&mut self) {
             self.steps.push("release");
@@ -176,9 +189,11 @@ mod tests {
         let leave = shut_down(&mut desktop, |_| Ok(()));
         assert!(matches!(leave, Leave::Return(Ok(()))));
         assert_eq!(desktop.steps, SEQUENCE);
+        assert!(!desktop.kept, "settled builds need nothing kept");
         let mut desktop = Fake::default();
         assert_eq!(exit(shut_down(&mut desktop, |_| Ok(()))).0, 0);
         assert_eq!(desktop.steps, SEQUENCE);
+        assert!(desktop.kept);
     }
 
     /// The review's case, through the real sequence: the final save-RAM
@@ -325,6 +340,7 @@ mod tests {
         };
         assert_eq!(exit(shut_down(&mut desktop, |_| Ok(()))).0, 101);
         assert_eq!(desktop.steps, SEQUENCE);
+        assert!(desktop.kept);
     }
 
     /// A panic letting go of the window: with the builds settled, the panic

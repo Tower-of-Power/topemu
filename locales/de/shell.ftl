@@ -60,6 +60,8 @@ shell-menu-living-room = Wohnzimmer
 
 # Context: Tools menu item that looks up fan-made ROM hacks of the running game. Never the emulator's Accuracy workarounds. Room: ~24 characters.
 shell-menu-rom-hacks = ROM-Hacks…
+# Context: Tools menu item, shown while a patched game runs. Asks where to write a copy of the patched ROM. Room: ~28 characters.
+shell-menu-export-patched-rom = Gepatchtes ROM exportieren…
 
 ## Status line chips (UX-A2).
 
@@ -90,6 +92,12 @@ shell-notice-lock-off = Zeit entkoppelt. Jedes Spiel läuft für sich.
 shell-notice-both-saved = Beide Bildschirme: Slot { $slot } gespeichert
 # Context: Short-lived notice; $slot is the slot's number. Room: one line.
 shell-notice-both-loaded = Beide Bildschirme: Slot { $slot } geladen
+# Context: Short-lived notice after Export patched ROM wrote the file; $file is its name. Room: one line.
+shell-notice-patched-rom-exported = { $file } exportiert
+# Context: Notice when the file chosen for Export patched ROM is the unpatched game itself, which is never overwritten. Room: one or two lines.
+shell-notice-patched-rom-original = Wähle eine andere Datei. Dies ist das Originalspiel.
+# Context: Notice when Export patched ROM ended without a result. Room: one or two lines.
+shell-notice-patched-rom-stopped = Das gepatchte ROM wurde nicht geschrieben. Der Export wurde abgebrochen.
 # Context: Notice after something failed while time was locked; $error is the technical reason in English. Room: one or two lines.
 shell-notice-both-failed = Beide Bildschirme: Das hat nicht geklappt. { $error }
 # Context: Title of a dialog: locking or unlocking time was not possible. Room: one line.

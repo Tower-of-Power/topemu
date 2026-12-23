@@ -256,7 +256,16 @@ impl Fifo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
     use top_bus::CycleKind;
+    use top_state::{Pod, Put};
+
+    struct Bytes(Vec<u8>);
+    impl Put for Bytes {
+        fn put(&mut self, bytes: &[u8]) {
+            self.0.extend_from_slice(bytes);
+        }
+    }
 
     #[test]
     fn md_byte_status_reads_the_low_lane() {
@@ -384,6 +393,74 @@ mod tests {
             assert_eq!(effect(0x2000_4012, false, 0), (0x10 + i, None));
         }
         assert_eq!(effect(0x4012, false, 0).1, Some(Unknown::DreqSignal));
+    }
+
+    #[test]
+    fn restore_with_pending_data_continues_the_transfer() {
+        const TICK: u64 = SH2_TICKS as u64;
+        fn word(fifo: &mut Fifo, addr: u32, write: Option<u32>, at: u64) -> u32 {
+            let req = CycleReq {
+                addr,
+                size: Size::Word,
+                kind: if write.is_some() {
+                    CycleKind::Write
+                } else {
+                    CycleKind::Read
+                },
+                data: write.unwrap_or(0),
+                ..CycleReq::default()
+            };
+            let (data, unknown) = fifo.access(&req, &mut false, at);
+            assert_eq!(unknown, None);
+            data
+        }
+        let mut saved = Fifo::POWER;
+        word(&mut saved, 0xa1_5110, Some(8), 0);
+        word(&mut saved, 0xa1_5106, Some(4), 0);
+        // Block 0 is complete, block 1 holds two of its four words.
+        for i in 0..6 {
+            word(&mut saved, 0xa1_5112, Some(0x100 + i), 0);
+        }
+        // One word leaves while DREQ0 is high, so its release is still due.
+        assert!(saved.sample(TICK));
+        assert_eq!(word(&mut saved, 0x2000_4012, None, TICK + 1), 0x100);
+        let view = saved.inspect();
+        assert_eq!((view.ready, view.read, view.write), (1, 1, 6));
+        assert_eq!((view.count, view.armed, view.pin), (2, true, true));
+        assert_eq!(view.sample, Some(2 * TICK));
+
+        let mut raw = Bytes(Vec::new());
+        saved.put(&mut raw);
+        let mut file = Bytes(Vec::new());
+        saved.put_file(&mut file);
+        let mut from_raw = Fifo::POWER;
+        from_raw.get(&mut raw.0.as_slice()).unwrap();
+        let mut from_file = Fifo::POWER;
+        from_file.get_file(&mut file.0.as_slice()).unwrap();
+
+        for mut fifo in [saved, from_raw, from_file] {
+            assert!(fifo == saved);
+            assert!(fifo.valid(TICK + 1));
+            // The pending sample cannot lie in the past of the restored cut.
+            assert!(!fifo.valid(2 * TICK + 1));
+            for i in 6..8 {
+                word(&mut fifo, 0xa1_5112, Some(0x100 + i), TICK + 2);
+            }
+            assert!(!fifo.inspect().armed);
+            let mut drained = Vec::new();
+            let mut edges = Vec::new();
+            while let Some(at) = fifo.deadline() {
+                if fifo.sample(at) {
+                    edges.push(at / TICK);
+                    drained.push(word(&mut fifo, 0x2000_4012, None, at + 1));
+                }
+            }
+            assert_eq!(drained, (0x101..0x108).collect::<Vec<_>>());
+            // DREQ0 rises every second SH clock, one low clock between words.
+            assert_eq!(edges, [3, 5, 7, 9, 11, 13, 15]);
+            assert_eq!(fifo.request_state(), (0, 0, None));
+            assert!(!fifo.level());
+        }
     }
 }
 

@@ -5,6 +5,7 @@
 //! and live presentation/configuration settings (ADR-0005, ADR-0029 §§1.2–1.3, 6.2, 9).
 
 use std::{
+    fmt::Write as _,
     io,
     num::{NonZeroU8, NonZeroU64},
     path::{Path, PathBuf},
@@ -281,7 +282,7 @@ fn board_status(cart: &ResolvedCartridge<'_>, resolution: FamilyResolution) -> B
         cart.board.mapper.provenance.label(),
     );
     if let Some(battery) = cart.battery_ram() {
-        full.push_str(&format!(" {} KiB battery RAM.", battery.key().bytes / 1024));
+        let _ = write!(full, " {} KiB battery RAM.", battery.key().bytes / 1024);
     }
     if resolution.provenance == top_content::FamilyProvenance::Explicit {
         let system = system_status(resolution);
@@ -741,7 +742,7 @@ pub(crate) fn cartridge_page(page: &mut CartridgePage, config: &Config, key: &st
                     .into_iter()
                     .map(|choice| (choice.key().to_owned(), choice.label().to_owned()))
                     .collect();
-                page.selected = chosen.key().to_owned();
+                chosen.key().clone_into(&mut page.selected);
                 let mapper = cart.board.mapper.value;
                 let submapper = cart.board.submapper.value;
                 let name = mapper_label(mapper, submapper);
@@ -781,7 +782,7 @@ pub(crate) fn cartridge_page(page: &mut CartridgePage, config: &Config, key: &st
                 .into_iter()
                 .map(|choice| (choice.key().to_owned(), choice.label().to_owned()))
                 .collect();
-            page.selected = chosen.key().to_owned();
+            chosen.key().clone_into(&mut page.selected);
             page.in_use = load_problem(&error).summary;
             page.problem = true;
         }
@@ -823,6 +824,10 @@ pub(crate) fn describe_fds_board_short(bytes: &[u8]) -> Option<String> {
 }
 
 /// Extract library console/region badges and optional UNIF title using the shared loader.
+#[expect(
+    clippy::type_complexity,
+    reason = "Two optional badges and an optional title, read once."
+)]
 pub(crate) fn inspect_library_entry(
     bytes: &[u8],
 ) -> Result<(Option<&'static str>, Option<&'static str>, Option<String>), LoadError> {
