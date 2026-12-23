@@ -1012,7 +1012,7 @@ fn rtc_live_bcd_through_stop_and_year_carry() {
     poke(&mut s, 0x6e, 4);
     poke(&mut s, 0x6f, 0xb1);
     s.access(&KEY).with_auxiliary(|m| {
-        m.cpu = Cpu::queued(top_tlcs900::Registers::COLD, &[5, 0, 0, 0]).unwrap()
+        m.cpu = Cpu::queued(top_tlcs900::Registers::COLD, &[5, 0, 0, 0]).unwrap();
     });
     for (a, v) in (0x90..=0x97).zip([0xe0, 0x99, 0x12, 0x31, 0x23, 0x59, 0x59, 0x36]) {
         poke(&mut s, a, v);
