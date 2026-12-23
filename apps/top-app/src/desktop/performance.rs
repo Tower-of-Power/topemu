@@ -709,7 +709,22 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
         Ok(())
     }
 
-    pub(super) fn record_presented(&mut self) {
+    /// A picture reached the window. `submitted_ns` is the clock just before
+    /// its present call.
+    pub(super) fn record_presented(&mut self, submitted_ns: Option<u64>) {
+        let returned = self.clock.now();
+        let latency = self
+            .presenter
+            .field_input
+            .take()
+            .map(|input| input.latency(submitted_ns.map(Duration::from_nanos), returned));
+        if let Some(latency) = &latency
+            && let Some(game) = &mut self.game
+            && let Some(log) = &game.core.diagnostic_log
+            && let Some(line) = game.input_latency.push(returned, latency)
+        {
+            log.detail(format_args!("{line}"));
+        }
         let field = self.presenter.field_timing.take();
         let timing = self.presenter.timing;
         if let Some(perf) = &mut self.performance {
@@ -737,8 +752,8 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
         // wait. This residual must not be interpreted as UI-only CPU work.
         let frontend = elapsed
             .saturating_sub(timing.encode + timing.submit + timing.drawable.unwrap_or_default());
-        recorder.sink.push(RecordRow::Frame(Frame {
-            host_ns: u64::try_from(self.clock.now().as_nanos()).unwrap_or(u64::MAX),
+        recorder.sink.push(RecordRow::Frame(Box::new(Frame {
+            host_ns: u64::try_from(returned.as_nanos()).unwrap_or(u64::MAX),
             interval_ms,
             emulation_ms: field.map(|f| f.emulation.as_secs_f64() * 1000.),
             core_idle_ms: field.map(|f| f.idle.as_secs_f64() * 1000.),
@@ -758,7 +773,8 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
             timer_slips: Some(status.slips),
             fast_forward: status.fast_forward.is_some(),
             rewind: status.rewinding,
-        }));
+            latency: latency.unwrap_or_default(),
+        })));
     }
 }
 

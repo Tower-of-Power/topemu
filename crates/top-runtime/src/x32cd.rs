@@ -15,6 +15,7 @@ use crate::{
     CdTrayStatus, RuntimeSession,
     firmware::Dump,
     mdcd::{NoDiscMedia, bram_image},
+    session::RuntimeRewind,
 };
 
 #[derive(Clone)]
@@ -354,6 +355,18 @@ pub fn erase_pcb_slot(
 }
 
 impl RuntimeSession for NativeSession<S32xCd> {
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        if self.has_graphics_board() {
+            None
+        } else {
+            Some(self)
+        }
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.frame()
+    }
+
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         top_session::NativeSession::<S32xCd>::set_cheats(self, patches)
     }

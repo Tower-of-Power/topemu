@@ -28,6 +28,7 @@ use crate::{PauseHandle, WriteAck, md::NoMemory, profile::Callbacks, system::pro
 
 mod blit_debug;
 mod bus_debug;
+mod cd_bios;
 mod debug;
 mod device_debug;
 mod faults;

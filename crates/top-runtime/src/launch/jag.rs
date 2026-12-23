@@ -7,8 +7,8 @@ pub use top_core::CdMedia;
 use top_core::jag::SaveKind;
 pub use top_core::jag::{
     Board, BootError, Cartridge, CartridgeFormat, CdSpeed, ClockScale, Console, Executable,
-    ExecutionProfile, Expansion, Firmware, JagOptions, JagStandard, MAX_EXECUTABLE_LEN,
-    MemoryTrack, Profile, Role, Sideload, SideloadError,
+    ExecutableFormat, ExecutionProfile, Expansion, Firmware, JagOptions, JagStandard,
+    MAX_EXECUTABLE_LEN, MemoryTrack, Profile, Role, Sideload, SideloadError,
 };
 use top_host_api::{CoreSession, JagLoadView, PortSet, Probe as _, StateError, Time};
 use top_session::{
@@ -27,7 +27,7 @@ pub struct JagLaunch {
     pub firmware: Firmware,
     pub machine_options: JagOptions,
     pub cartridge: Option<Cartridge>,
-    /// An explicit development upload, which never has a cartridge beside it.
+    /// A development upload, which never has a cartridge beside it.
     pub sideload: Option<Sideload>,
     pub save_paths: [PathBuf; 3],
     pub label: String,

@@ -27,7 +27,7 @@ use top_time::{ClockDef, DomainId, Ratio, Time};
 use super::{
     CdSpeed, ExecutionProfile, JagOptions, JagTimebase, Profile,
     av::AvCapture,
-    board::Board,
+    board::{Board, DRAM_LEN},
     bus::{Arbiter, Beat, Port, ReadyPort, RiscPort, deadline},
     cart::{Cartridge, CartridgeFormat},
     debug::{Capture, DebugEvent, Variant, observe_field, observe_risc},
@@ -621,33 +621,45 @@ impl JagMachine {
             .map(|sideload| sideload.ready_pc)
     }
 
-    /// Copy the image and BSS and enter it, between two instructions.
+    /// Enter the upload between two instructions, after copying the image and
+    /// clearing the BSS of one that runs from DRAM. An upload in the cartridge
+    /// window has been fitted since power-on.
     fn apply_sideload(&mut self) {
         let Some(sideload) = &self.sideload else {
             return;
         };
         let executable = sideload.executable();
         let load = executable.load_address() as usize;
-        let written = self.board.dram.write(load, executable.image());
-        debug_assert!(written);
-        let zeros = [0; 256];
-        let mut at = load + executable.image().len();
-        let mut left = executable.bss_len() as usize;
-        while left != 0 {
-            let len = left.min(zeros.len());
-            let written = self.board.dram.write(at, &zeros[..len]);
-            debug_assert!(written);
-            at += len;
-            left -= len;
-        }
         let entry = executable.entry();
-        let dram = self.board.dram.bytes();
+        let fitted = load >= DRAM_LEN;
+        if !fitted {
+            let written = self.board.dram.write(load, executable.image());
+            debug_assert!(written);
+            let zeros = [0; 256];
+            let mut at = load + executable.image().len();
+            let mut left = executable.bss_len() as usize;
+            while left != 0 {
+                let len = left.min(zeros.len());
+                let written = self.board.dram.write(at, &zeros[..len]);
+                debug_assert!(written);
+                at += len;
+                left -= len;
+            }
+        }
+        let (memory, base) = if fitted {
+            (executable.image(), load)
+        } else {
+            (self.board.dram.bytes(), 0)
+        };
         let fetch = |address: u32| {
-            let index = address as usize;
-            u16::from_be_bytes([
-                dram.get(index).copied().unwrap_or(0),
-                dram.get(index + 1).copied().unwrap_or(0),
-            ])
+            let index = address as usize - base;
+            let byte = |at: usize| {
+                memory
+                    .get(at)
+                    .copied()
+                    .unwrap_or(if fitted { 0xff } else { 0 })
+            };
+            u16::from_be_bytes([byte(index), byte(index + 1)])
         };
         self.cpu.debug_apply_registers(
             &[
@@ -887,10 +899,12 @@ impl System<Jag> {
         Self::jag_power_on_with_discs(firmware, cartridge, Arc::from([]), seed, instance)
     }
 
-    /// Start a development ROM that will receive an executable upload.
+    /// Start a development ROM that will receive an executable upload. One in
+    /// the cartridge window is fitted as the cartridge, with its EEPROM.
     ///
     /// # Errors
-    /// The firmware is a retail row or internal state allocation failed.
+    /// The firmware is a retail row, a CD unit competes for the cartridge
+    /// window, or internal state allocation failed.
     pub fn jag_power_on_sideload(
         firmware: Firmware,
         sideload: Sideload,
@@ -908,9 +922,14 @@ impl System<Jag> {
         if firmware.memory_track.is_some() {
             return Err(JagBootError::MemoryTrack);
         }
+        let cartridge = sideload.executable().cartridge();
+        // The CD unit's BIOS covers the start of the window.
+        if cartridge.is_some() && firmware.expansion.is_some() {
+            return Err(JagBootError::Sideload(SideloadError::Range));
+        }
         Self::jag_assemble(
             firmware,
-            None,
+            cartridge,
             Arc::from([]),
             Some(sideload),
             seed,

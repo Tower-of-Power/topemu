@@ -70,6 +70,8 @@ pub(crate) enum ProblemKind {
     Needs32x,
     /// Another console's image, by that console's name.
     OtherSystem(&'static str),
+    /// A Jaguar extension over contents that are not for the Jaguar.
+    NotJaguar,
     /// The battery save at `save` does not fit the cartridge.
     BatterySize {
         save: PathBuf,
@@ -264,6 +266,7 @@ impl ProblemKind {
             Self::DiscFile(format) => t!(locale => "error-disc-file", format = *format),
             Self::Needs32x => t!(locale => "error-needs-32x"),
             Self::OtherSystem(system) => t!(locale => "error-other-system", system = *system),
+            Self::NotJaguar => t!(locale => "error-not-jaguar"),
             Self::BatterySize { save } => {
                 t!(locale => "error-battery-size", path = path_text(save))
             }
@@ -411,6 +414,10 @@ pub(crate) enum A7800Problem {
     Header,
     /// The board or media needs hardware this build does not emulate.
     Unsupported,
+    /// The cartridge needs the music data of its `BupChip`, which is absent.
+    MusicMissing,
+    /// The music data of the cartridge is there but cannot be used.
+    MusicDamaged,
     /// Nothing identifies the cartridge layout; the player picks one.
     BoardNeeded,
     /// No layout the player could pick fits a file of this size.
@@ -442,6 +449,8 @@ fn a7800_text(locale: &LocaleSnapshot, problem: A7800Problem) -> String {
         A7800Problem::FirmwareImage => t!(locale => "error-a7800-firmware-image"),
         A7800Problem::Header => t!(locale => "error-a7800-header"),
         A7800Problem::Unsupported => t!(locale => "error-a7800-unsupported"),
+        A7800Problem::MusicMissing => t!(locale => "error-a7800-music-missing"),
+        A7800Problem::MusicDamaged => t!(locale => "error-a7800-music-damaged"),
         A7800Problem::BoardNeeded => t!(locale => "error-a7800-board-needed"),
         A7800Problem::NoLayout => t!(locale => "error-a7800-no-layout"),
         A7800Problem::Conflict => t!(locale => "error-a7800-conflict"),
@@ -886,6 +895,7 @@ impl Problem {
             ProblemKind::DiscFile(_) => "disc_file".into(),
             ProblemKind::Needs32x => "needs_32x".into(),
             ProblemKind::OtherSystem(_) => "other_system".into(),
+            ProblemKind::NotJaguar => "not_jaguar".into(),
             ProblemKind::BatterySize { .. } => "battery_size".into(),
             ProblemKind::AmbiguousFamily { .. } => "ambiguous_family".into(),
             ProblemKind::Unidentified => "unidentified".into(),
@@ -1003,6 +1013,11 @@ pub(crate) fn foreign_problem(foreign: Foreign) -> Problem {
             ProblemKind::OtherSystem(system),
             "",
             format!("{system} header"),
+        ),
+        Foreign::NotJaguar => Problem::typed(
+            ProblemKind::NotJaguar,
+            "",
+            "No Jaguar boot header, headerless ROM, ABS, COFF or JagServer evidence",
         ),
     }
 }
@@ -1843,6 +1858,7 @@ pub(crate) mod tests {
             ProblemKind::FirmwareFile,
             ProblemKind::MegaCdDisc,
             ProblemKind::Needs32x,
+            ProblemKind::NotJaguar,
             ProblemKind::Unidentified,
             ProblemKind::LaunchSetup(SetupStep::MegaCdSystem),
             ProblemKind::LaunchSetup(SetupStep::AttachDisc(PathBuf::from("game.cue"))),

@@ -513,6 +513,84 @@ fn sideload_runs_after_the_boot_rom_and_restores_exactly() {
     assert_ne!(plain.jag_state_identity().0, dense.jag_state_identity().0);
 }
 
+/// The program of `upload`, without its container, in the 512 KiB form that
+/// leaves the boot header out.
+fn headerless_upload() -> Vec<u8> {
+    let mut image = vec![0xff; 0x8_0000 - 0x2000];
+    image[..10].copy_from_slice(&upload()[0x24..]);
+    image
+}
+
+fn headerless_system() -> System<Jag> {
+    let firmware = firmware(Profile::default());
+    let executable = Executable::headerless(&headerless_upload()).unwrap();
+    let sideload = Sideload::new(&firmware, executable, 0x00e0_0120).unwrap();
+    System::jag_power_on_sideload(
+        firmware,
+        sideload,
+        0,
+        NonZeroU64::MIN,
+        super::JagOptions::default(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_headerless_image_runs_from_the_cartridge_window_and_keeps_an_eeprom() {
+    let mut dense = headerless_system();
+    let s = dense.jag_timebase().system_period().get();
+    let end = 2000 * s;
+    run(&mut dense, &mut Play, end);
+    assert!(dense.jag_sideload_applied());
+    assert_eq!(&dense.jag_dram()[0x2000..0x2002], &[0x12, 0x34]);
+    let save = dense.jag_save_image(super::SaveKind::Cartridge).unwrap();
+    assert_eq!(save.bytes.len(), 128);
+
+    // The upload is not in DRAM: only its result and the ROM's mailbox are.
+    let mut plain = system(0);
+    run(&mut plain, &mut Play, end);
+    let mut expected = plain.jag_dram().to_vec();
+    expected[0x2000..0x2002].copy_from_slice(&[0x12, 0x34]);
+    assert!(dense.jag_dram() == expected);
+
+    let split = 300 * s + 1;
+    let mut sliced = headerless_system();
+    run(&mut sliced, &mut Play, split);
+    let mut slot = sliced.slot();
+    sliced.save(&mut slot).unwrap();
+    run(&mut sliced, &mut Play, end);
+    sliced.load(&mut slot).unwrap();
+    run(&mut sliced, &mut Play, end);
+    assert_eq!(position(&sliced), position(&dense));
+
+    // A cartridge with the very bytes the upload was fitted as is another
+    // machine, and neither takes the other's state.
+    let mut whole = vec![0xff; 0x2000];
+    whole.extend_from_slice(&headerless_upload());
+    let mut cartridge = System::jag_power_on(
+        firmware(Profile::default()),
+        Some(&whole),
+        0,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    run(&mut cartridge, &mut Play, end);
+    assert_ne!(
+        cartridge.jag_state_identity().0,
+        dense.jag_state_identity().0
+    );
+    let (upload_file, cartridge_file) = (file_image(&dense), file_image(&cartridge));
+    for (sys, foreign) in [
+        (&mut dense, &cartridge_file),
+        (&mut cartridge, &upload_file),
+    ] {
+        let before = position(sys);
+        let mut tools = sys.jag_file_tools().unwrap();
+        assert!(sys.jag_load_file(foreign, &mut tools).is_err());
+        assert_eq!(position(sys), before);
+    }
+}
+
 #[test]
 fn sideload_is_refused_for_retail_roms_and_integrity_mode() {
     let mut retail = firmware(Profile::default());

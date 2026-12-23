@@ -772,6 +772,15 @@ fn more_menu(ui: &Ui, trigger: &Response, model: &Model<'_>) -> Option<GameListC
                 {
                     action = Some(GameListCommand::FindHacks(game.id));
                 }
+                if ui
+                    .add_enabled(
+                        !game.details.missing,
+                        egui::Button::new(t!("shell-menu-apply-patch-file")),
+                    )
+                    .clicked()
+                {
+                    action = Some(GameListCommand::ApplyPatchFile(game.id));
+                }
                 if game.supports_game_gear_link()
                     && ui.button(t!("library-link-game-gears")).clicked()
                 {

@@ -1,5 +1,14 @@
 # SPDX-License-Identifier: MPL-2.0
 
+# Context: Launch-failure reason: a .jag, .abs or .cof file whose contents are not a Jaguar program. ABS, COFF and JagServer are file formats. Room: a paragraph.
+error-not-jaguar = Diese Datei ist nicht für den Jaguar. { -product-name } hat ein Modulabbild (.j64, .jag oder .rom) oder ein ausführbares Programm im Format ABS, COFF oder JagServer erwartet. Wenn du weißt, dass es ein Jaguar-Modul ist, wähle sein Modulsystem und öffne es erneut.
+# Context: Game details and settings, cartridge line, for an image without its first 8 KiB; $size is in megabytes. Room: ~40 characters.
+jaguar-headerless-size = { $size }-MB-Modul ohne Boot-Header
+# Context: Game details and settings, cartridge line, for a program file; $format is ABS, COFF or JagServer. Room: ~32 characters.
+jaguar-executable = { $format }-Programm
+# Context: Launch-failure reason: an executable or headerless image without a development boot ROM. $newer and $older each name a boot ROM and the start of its SHA-1, $folder is a path. Room: a paragraph.
+jaguar-need-development-boot = Diese Datei startet nur mit einem Entwickler-Boot-ROM des Jaguar, und es wurde keines gefunden. Lege { $newer } oder { $older } in den BIOS-Ordner: { $folder }. Das normale Boot-ROM der Konsole kann sie nicht starten.
+
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = Ausführungsprofil
     .help = Spielen ist schneller und fürs Spielen gedacht. Exakt folgt dem Hardware-Timing Schritt für Schritt, ist deutlich langsamer und für Timing-Debugger und Integritätsnachweise erforderlich. Gilt beim Öffnen des Spiels.
@@ -20,3 +29,44 @@ jaguar-debugger-requires-exact = Jaguar bündelt das Timing im Profil Spielen. W
 
 # Context: A savestate requires the older Play build that created it. The slot is a number.
 jaguar-state-requires-older-play = Speicherplatz { $slot } braucht die frühere Jaguar-Version mit dem Profil Spielen.
+
+## CD BIOS call trace
+
+# Context: Title and menu item of the debugger panel that lists CD BIOS calls.
+debug-jag-bios = CD-BIOS-Aufrufe
+# Context: CD BIOS calls panel, explanation above the list. $3000 is a memory address.
+debug-jag-bios-note = Aufrufe über die Sprungtabelle bei $3000. Die Namen folgen der Entwicklerdokumentation. Ein Programm mit eigenem Code an dieser Stelle erscheint ebenfalls.
+# Context: CD BIOS calls panel when nothing was recorded.
+debug-jag-bios-empty = Noch kein Aufruf aufgezeichnet. Lass das Spiel laufen, während diese Seite geöffnet ist.
+# Context: CD BIOS calls panel: names of the six list columns, in order. Ticks are time units.
+debug-jag-bios-columns = Start-Tick · Rücksprung zu · Aufruf · Argumente · Ergebnis · Dauer in Ticks
+# Context: CD BIOS calls panel, duration column: the call has not returned.
+debug-jag-bios-running = läuft
+# Context: CD BIOS calls panel, duration column: a console reset ended the call.
+debug-jag-bios-reset = Reset
+# Context: CD BIOS calls panel, duration column: the program left the call without returning from it.
+debug-jag-bios-abandoned = nicht zurückgekehrt
+# Context: CD BIOS calls panel: heading above the drive commands and sectors seen during the selected call. $call is a function name.
+debug-jag-bios-traffic = Laufwerksverkehr während { $call }
+# Context: CD BIOS calls panel, selected call: the raw version value found in memory at $3004. $word is a hexadecimal number.
+debug-jag-bios-version = Versionswort bei $3004: { $word }
+# Context: CD BIOS calls panel, selected call: the drive did nothing in that time.
+debug-jag-bios-no-traffic = Es wurde kein Laufwerksbefehl, keine Antwort und kein Sektor aufgezeichnet.
+# Context: CD BIOS call argument: the drive speed.
+debug-jag-bios-single = einfache Geschwindigkeit
+# Context: CD BIOS call argument: the drive speed.
+debug-jag-bios-double = doppelte Geschwindigkeit
+# Context: CD BIOS call argument: the drive reads audio, not data.
+debug-jag-bios-audio = Audio
+# Context: CD BIOS call argument: the drive reads data, not audio.
+debug-jag-bios-data = Daten
+# Context: CD BIOS call argument: CD data is sent to Jerry, a chip.
+debug-jag-bios-jerry-on = an Jerry
+# Context: CD BIOS call argument: CD data is not sent to Jerry, a chip.
+debug-jag-bios-jerry-off = nicht an Jerry
+# Context: CD BIOS call argument: the call returns before the drive finishes.
+debug-jag-bios-at-once = sofort zurück
+# Context: CD BIOS call argument: the call waits for the drive.
+debug-jag-bios-wait = warten
+# Context: CD BIOS call argument: move to the position without storing data.
+debug-jag-bios-seek = nur Suche

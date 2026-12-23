@@ -157,11 +157,11 @@ debugger tools depend on the system:
 | Atari 7800 | Breakpoints, watchpoints and steps. No generic trace or code and data log. |
 | Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |
 | Mega CD | Main 68000, Z80 and sub 68000: breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. No code and data log. Mega LD has no debugger. |
-| 32X cartridge | Both SH-2s, with execution breakpoints and steps only |
-| 32X CD | Breakpoints and steps on the main 68000 and the Z80. No trace or code and data log. |
+| 32X cartridge | Both SH-2s: breakpoints, watchpoints, steps and trace. A read watch sees bus reads only, not reads that hit the cache. No code and data log or memory writes. |
+| 32X CD | Breakpoints and steps on the main 68000, the Z80, the sub 68000 and both SH-2s. Watchpoints and trace on the SH-2s, with the same limit on cached reads. No code and data log or memory writes. |
 | SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |
 | NES, Famicom Disk System | Breakpoints, watchpoints, steps, trace, code and data log. A memory write needs the processor between instructions, so step one instruction first. |
-| 3DO | None |
+| 3DO | The ARM60 and the DSPP: breakpoints, watchpoints, steps, disassembly, trace, memory writes, memory search and freezes. No conditions and no code and data log. DSPP breakpoints and watchpoints take word addresses, and its memory views take byte offsets. |
 
 Within a row, each processor decides which watch shapes, conditions and step
 modes it accepts. For example, `line` and `source` steps and `over`, `out` and

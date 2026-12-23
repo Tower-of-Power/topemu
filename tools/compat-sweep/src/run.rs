@@ -71,6 +71,9 @@ pub struct Settings {
     pub script: Vec<Change>,
     pub japan: bool,
     pub s32x_bios: Option<[std::path::PathBuf; 3]>,
+    /// SSP1601 internal ROM for the Mega Drive boards that carry an SVP.
+    #[serde(skip)]
+    pub svp_irom: Option<Box<[u8]>>,
 }
 
 #[derive(Clone, Copy, Default, Serialize)]
@@ -400,7 +403,22 @@ impl AudioSink for Audio {
     }
 }
 
+/// Whether the loader gives this image a board with an SVP.
+pub fn selects_svp(image: &[u8]) -> bool {
+    top_cart::Image::load(image, Format::Auto).is_ok_and(|image| {
+        // The clock does not take part in the choice of the board.
+        top_cart::Board::select_explained(&image, 1, None, None)
+            .is_ok_and(|board| board.mapper == top_cart::Mapper::Svp)
+    })
+}
+
 fn load(image: &[u8], settings: &Settings, options: MdOptions) -> Result<System<Md>, MdLoadError> {
+    // The loader refuses the ROM on a board without the chip.
+    let svp_irom = settings
+        .svp_irom
+        .as_deref()
+        .filter(|_| selects_svp(image))
+        .unwrap_or_default();
     System::load_image(
         Board {
             pal: settings.pal,
@@ -409,7 +427,7 @@ fn load(image: &[u8], settings: &Settings, options: MdOptions) -> Result<System<
         image,
         Format::Auto,
         Box::new([]),
-        &[],
+        svp_irom,
         options,
         NonZeroU64::MIN,
     )

@@ -31,7 +31,7 @@ use crate::{
         TdoFaultProbe, TdoFileTools, TdoFirmware, TdoParameters, TdoPbusState, TdoStateExt,
         bus::TdoBus,
         debug::{
-            ArmMemory, Debugger, Error as DebugError, SwiResolver, SwiTrace, Tap,
+            ArmMemory, Error as DebugError, SwiResolver, SwiTrace, Tap,
             swi::{Capture, FaultsAndSwi},
         },
         video::{SinkOut, TdoField},
@@ -706,15 +706,16 @@ impl TdoDebugExt for System<Tdo> {
     }
 }
 
-impl Debugger {
-    pub(in crate::tdo) fn validate_target(&self, target: Time) -> Result<Time, DebugError> {
-        let from = self.cut();
-        if Tdo::reference_bounds(self.system.machine(), from, target).is_none() {
-            return Err(DebugError::InvalidTarget);
-        }
-        self.system.state().canonical()?;
-        Ok(from)
+pub(in crate::tdo) fn validate_target(
+    system: &System<Tdo>,
+    target: Time,
+) -> Result<Time, DebugError> {
+    let from = system.cut();
+    if Tdo::reference_bounds(system.machine(), from, target).is_none() {
+        return Err(DebugError::InvalidTarget);
     }
+    system.state().canonical()?;
+    Ok(from)
 }
 
 const fn parity_from_odd(odd: bool) -> Parity {

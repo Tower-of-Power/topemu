@@ -17,6 +17,7 @@ mod driver;
 mod events;
 pub mod gb;
 pub mod gb_camera;
+mod gb_mobile;
 pub mod gb_quad;
 pub mod gb_tilt;
 pub mod gba_sensors;
@@ -38,12 +39,14 @@ pub mod ngp_desktop;
 pub mod ngp_store;
 mod observe;
 mod pacing;
+pub mod packs;
 mod pce_cd;
 pub mod pcfx;
 pub mod performance;
 pub mod pro;
 mod rewind_worker;
 mod session;
+pub use session::Inspected;
 pub mod snes;
 pub mod tdo;
 pub mod thread_priority;
@@ -496,8 +499,7 @@ type MldOperation = Box<dyn FnOnce(Option<&mut top_session::mld::MldSession>) + 
 
 type DebugOperation = Box<dyn FnOnce(Result<&mut dyn top_host_api::Probe, CommandError>) + Send>;
 
-type Inspection =
-    Box<dyn FnOnce(Option<&dyn top_host_api::Probe>, top_host_api::IntegrityReport) + Send>;
+type Inspection = Box<dyn FnOnce(Option<&dyn top_host_api::Probe>, Inspected) + Send>;
 
 pub type EventPacket = std::sync::Weak<top_host_api::observe::ObservationPacket>;
 
@@ -1059,14 +1061,12 @@ impl Runtime {
     /// Returns an error if the core thread has exited.
     pub fn inspect<T: Send + 'static>(
         &self,
-        read: impl FnOnce(Option<&dyn top_host_api::Probe>, top_host_api::IntegrityReport) -> T
-        + Send
-        + 'static,
+        read: impl FnOnce(Option<&dyn top_host_api::Probe>, Inspected) -> T + Send + 'static,
     ) -> io::Result<mpsc::Receiver<T>> {
         let (sender, receiver) = mpsc::channel();
         self.commands
-            .send(Message::Inspect(Box::new(move |probe, integrity| {
-                let _ = sender.send(read(probe, integrity));
+            .send(Message::Inspect(Box::new(move |probe, inspected| {
+                let _ = sender.send(read(probe, inspected));
             })))
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "core thread disconnected"))?;
         if let Some(core) = &self.core {

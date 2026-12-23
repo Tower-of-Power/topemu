@@ -25,8 +25,9 @@ pub trait Fetch {
     /// 39) and map `row` (the row of the 40 by 32 map, 2 to 29 on the visible
     /// aperture). `vram` returns the VRAM word at a word index. The board decides
     /// whether and where it reads (section 9.4). The default is a store with no
-    /// banking.
-    fn fix_bank(&self, vram: &dyn Fn(usize) -> u16, column: usize, row: usize) -> u8 {
+    /// banking. The reader is a type parameter because a per-line board reads up
+    /// to 64 words per cell.
+    fn fix_bank<V: Fn(usize) -> u16>(&self, vram: &V, column: usize, row: usize) -> u8 {
         let _ = (vram, column, row);
         0
     }

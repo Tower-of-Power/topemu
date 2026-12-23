@@ -33,6 +33,8 @@
   that said "if accepted" now rely on it (§6.1, §10); `top-content` is
   stated as a correction of the crate name ADR-0005 used (§1.2); §12 records
   the answers
+- Amended on 2026-12-23: what the envelope cut had to decide where this text
+  was silent ([amendment](#amendment-2026-12-23--what-the-envelope-decided))
 
 Every statement about today's code was read at commit `26162cf19` and carries
 a path and line. Nothing here was compiled or run. Every key name, layout and
@@ -712,6 +714,18 @@ move. A layer that lengthens a disc is a different disc layout and needs its
 own rules for indices, pregaps and subcode. §4.6 lists it as refused, with
 the message the author gets.
 
+**Amendment (2026-12-23, step O1, issue #2294).**
+
+- A sector written with `mode = "mode1"` always carries correct sync, header,
+  EDC and ECC for its position. The codes of the sector it replaces are
+  neither examined nor copied (U-3802).
+- The `sectors` form holds its replaced sectors in memory, at most 256 MiB for
+  one chain, counting 2,352 bytes per sector. This is a limit of this form.
+  Large replacements, such as a movie, are what the `files` form is for.
+- The cache key of §4.2 also holds the evidence digest of the base. A cooked
+  and a raw image of one disc share a fingerprint but not their sector
+  evidence, which the same cache entry stores.
+
 ### 4.2 The chain and the identity of the result
 
 - A game entry is a base and an **ordered chain** of overlays. Each layer
@@ -1028,6 +1042,18 @@ track, the `sectors` form still addresses every sector by this one number.
 | A file whose extent overlaps another file's | "`DATA/A.BIN` shares part of its space with `DATA/B.BIN`. This version cannot replace it; use the `sectors` form." |
 | A file must move and the volume has a second directory tree | "`TEXT/STORY.BIN` no longer fits, and this disc has a second file table that would still point at the old place. Make the file no longer than the original." |
 | `result` is given and differs | "The result is not the one this overlay expects. The disc or the pack's files have changed." |
+
+**Amendment (2026-12-23, step O1, issue #2294).** The `sectors` form also
+refuses the following. Each refusal can be relaxed later without changing what
+an accepted pack means.
+
+| Situation | Message to the author or player |
+|---|---|
+| Two `[[sectors]]` tables of one pack replace the same sector (between packs, the later one wins) | "Sector 4211 is replaced twice in this pack." |
+| A named file is empty | "`blocks/menu.bin` is empty." |
+| A sector between two sessions of the disc | "Sector 5000 is between two sessions of this disc and belongs to no track." |
+| `mode1` on a Mode 2 sector, which §4.1 gives to `raw` | "Sector 4210 is a Mode 2 sector, which `mode1` cannot build. Use `mode = \"raw\"` with all 2352 bytes instead of 2048." |
+| A chain that replaces more than 256 MiB (§4.1) | "The overlays of this disc replace more than 256 MiB, the most this version holds." |
 
 A refused overlay stops the launch of that entry. TopEmu never starts the
 base game in its place: the player asked for a different game, and saves and
@@ -1519,3 +1545,29 @@ core's way of receiving a pack.
 None. This ADR fills "the pack format", which ADR-0005 §13 left open, and
 gives the content chain of ADR-0005 §8.2 its disc and ROM overlay forms. It
 corrects one crate name of ADR-0005 §8.2 (§1.2) without editing that text.
+
+## Amendment (2026-12-23) — what the envelope decided
+
+Decided by the architecture guardian for
+[#2295](https://github.com/Tower-of-Power/topemu/issues/2295). Cut G1 (pull
+request #2298) met cases that this text does not settle. These are its answers.
+None of them changes the key set of format 1 or `pack-digest-v1`.
+
+1. **The digest vector of §9.** The three-file pack is `pack.toml`, the
+   constant `DIGEST` of `crates/top-content/src/pack/tests.rs`, with the files
+   it names: `z/é.bin` (the 256 byte values in order) and `a.bin` (the five
+   bytes `first`). Its `pack-digest-v1` is
+   `73d05749eb7aa677c475bfeda384878bb67beaefe34e3700d7e2ac7e40f5d9dc`.
+2. **Two spellings of one file.** A manifest that names one file by two strings
+   which only Unicode normalisation (NFC) makes equal is refused. The digest
+   hashes the string as written, so it would count that file twice.
+3. **Required keys.** `volume` in an overlay of form `files`, and `colours` in
+   `[graphics]`, have no default.
+4. **Games and forms.** The disc forms (`files`, `sectors`) list games by
+   `disc`. The ROM forms (`bytes`, `patch`) list them by `rom-sha1`. The other
+   key is an error, because it could never match.
+5. **Ignored names.** A manifest cannot name a file that §2.1 ignores.
+6. **An overlay with no entries is refused.** An overlay without one
+   `[[file]]`, `[[sectors]]` or `[[bytes]]` table of its form changes nothing,
+   and is an error of the pack in `topemu pack check` and at launch alike. The
+   form `patch` always has its entry, because `patch` is a required key.

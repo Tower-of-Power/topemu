@@ -35,7 +35,7 @@ use crate::{Composition, Exec, Execution, Resource, ResourceTable, TableKind};
 
 mod system;
 
-pub(super) use system::{KEY, drive, finish_pcm};
+pub(super) use system::{KEY, drive, finish_pcm, validate_target};
 
 pub(super) const POLICY: &[u8] = b"tdo/epoch-17/tie-11";
 pub(super) const BEHAVIOUR_EPOCH: u32 = 17;
