@@ -78,8 +78,9 @@
 //! Start                 | 4 and 6 together
 //!```
 //!
-//!    Low beams also give rapid fire on some panels (\[2\] p. 5, `official`), whose rate is
-//!    unknown. This model holds the button instead ([U-3656]).
+//! Low beams also give rapid fire on some panels (\[2\] p. 5, `official`), whose rate is
+//! unknown. This model holds the button instead ([U-3656]).
+//!
 //! 8. **Command write.** The demonstration ROM also sends a 4-bit command by driving D2–TR with
 //!    Control `$7D`. It seems to set the boundary between low and high beams. \[6\]
 //!    (`single-source`, not confirmed on a unit). Here the handshake completes and the command has
