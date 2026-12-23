@@ -4220,6 +4220,7 @@ dependencies = [
  "top-ngp",
  "top-opn2",
  "top-opnb",
+ "top-pokey",
  "top-psg",
  "top-state",
  "top-tia",

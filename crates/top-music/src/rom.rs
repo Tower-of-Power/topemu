@@ -5,6 +5,7 @@
 use std::{borrow::Cow, fmt};
 
 pub mod a2600;
+pub mod a7800;
 pub mod gb;
 pub mod lynx;
 mod mode1;
