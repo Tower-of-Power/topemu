@@ -1532,8 +1532,9 @@ impl Sh7604 {
         let wdt = self.s.peripherals.wdt.retain_during_self_reset();
         let free = bus.abandon(self.config.master, at);
         if B::OBSERVED {
-            // The remaining reset pulse is charged to `now` below. The core is
-            // never dormant in it, so this accept has no matching wake.
+            // The remaining reset pulse is charged to `now` below, so there is
+            // no held state to leave and no wake follows. If the core slept,
+            // this accept ends the sleep.
             bus.probe_reset(self.config.master, at, free);
         }
         self.s.peripherals.dma.abandon(bus, at);

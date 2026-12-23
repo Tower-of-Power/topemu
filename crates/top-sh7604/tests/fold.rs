@@ -1490,6 +1490,95 @@ fn an_interrupt_wakes_sleep_and_a_running_core_reports_no_wake() {
     }
 }
 
+/// The address error takes its vector without an interrupt accept, so the
+/// wake is the only event that says the sleep ended.
+#[test]
+fn a_dma_address_error_wakes_sleep_once() {
+    use top_bus::InputKind::{Dormant, Wake};
+    // SAR0, DAR0, TCR0, CHCR0 and DMAOR, then SLEEP and a handler loop at 140.
+    let program = [
+        0x2122, 0x2342, 0x2562, 0x2782, 0x2962, 0x001b, 0xaffe, 0x0009,
+    ];
+    let mut ram = Ram::program(&program, false);
+    ram.bytes[40..44].copy_from_slice(&140_u32.to_be_bytes());
+    let mut bus = ProbedRam::new(ram, 0);
+    let mut cpu = chip(true);
+    let mut s = *cpu.state();
+    for (n, value) in [
+        (1, 0xffff_ff80),
+        (2, 1), // odd source for a word transfer
+        (3, 0xffff_ff84),
+        (4, 0x200),
+        (5, 0xffff_ff88),
+        (6, 1),
+        (7, 0xffff_ff8c),
+        (8, 0x4e1), // word, external rising edge, enabled
+        (9, 0xffff_ffb0),
+    ] {
+        s.regs.r[n] = value;
+    }
+    cpu.load_scalars(&s);
+    let limit = |steps| Limit {
+        until: u64::MAX,
+        steps,
+    };
+    cpu.run(&mut bus, &INPUTS, limit(128));
+    assert_eq!(bus.accepts().len(), 1);
+    let at = cpu.now() + 700;
+    cpu.sample_dreq(0, true, at);
+    cpu.run_dma(
+        &mut bus,
+        CONFIG.master + 1,
+        Limit {
+            until: at + 700,
+            steps: 8,
+        },
+    );
+    for _ in 0..64 {
+        cpu.run(&mut bus, &INPUTS, limit(1));
+    }
+    let accepts: Vec<_> = bus.accepts().iter().map(|a| a.0).collect();
+    assert_eq!(accepts, [Dormant, Wake]);
+    assert!((140..=146).contains(&cpu.state().regs.pc));
+}
+
+/// Standby stops the oscillator. NMI is accepted at once, and the core runs
+/// again when the clock has settled.
+#[test]
+fn a_standby_wake_is_probed_after_the_oscillator_settles() {
+    use top_bus::InputKind::{Dormant, Interrupt, Wake};
+    let mut config = CONFIG;
+    config.standby_wake_clocks[0] = 100;
+    // MOV.B R2,@R1 sets SBYCR.SBY, then SLEEP and a handler loop at 132.
+    let mut ram = Ram::program(&[0x2120, 0x001b, 0xaffe, 0x0009], false);
+    ram.bytes[44..48].copy_from_slice(&132_u32.to_be_bytes());
+    let mut bus = ProbedRam::new(ram, 0);
+    let mut cpu = chip_with(config, true);
+    let mut s = *cpu.state();
+    s.regs.r[1] = 0xffff_fe91;
+    s.regs.r[2] = 0x80;
+    cpu.load_scalars(&s);
+    let limit = |steps| Limit {
+        until: u64::MAX,
+        steps,
+    };
+    cpu.run(&mut bus, &INPUTS, limit(64));
+    assert_eq!(bus.accepts().len(), 1);
+    let pins = Inputs {
+        nmi: false,
+        ..INPUTS
+    };
+    for _ in 0..16 {
+        cpu.run(&mut bus, &pins, limit(1));
+    }
+    let accepts: Vec<_> = bus.accepts().iter().map(|a| (a.0, a.1)).collect();
+    let [(first, _), (second, taken), (third, woke)] = accepts[..] else {
+        panic!("{accepts:?}")
+    };
+    assert_eq!([first, second, third], [Dormant, Interrupt, Wake]);
+    assert_eq!(woke, taken + 100 * 7);
+}
+
 /// Probes observe only: the same program ends in the same state without them.
 #[test]
 fn run_state_probes_leave_the_state_alone() {
