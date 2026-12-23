@@ -87,3 +87,6 @@ pub mod ea;
 pub mod exception;
 pub mod ext;
 pub mod state;
+
+#[cfg(test)]
+mod tests;
