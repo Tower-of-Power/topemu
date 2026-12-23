@@ -45,8 +45,9 @@ Under ADR-0005 an enhancement is a **Machine-altering** option:
   frontends show it as altering the machine and integrity modes lock it;
 - bound into machine, savestate, movie and netplay identity;
 - listed in the UI, logs and `IntegrityReport` while it is on; and
-- refused under Exact execution and under `Hardcore`, `Ranked` and `Verify`
-  integrity claims.
+- refused under `Hardcore`, `Ranked` and `Verify` integrity claims, and by an
+  execution mode whose result is a hardware-timing claim (the Mega Drive
+  family's global Exact). A debugging profile may admit it if it reports it.
 
 An option that fails one of these points is a hack, or a bug.
 
@@ -171,6 +172,11 @@ disable-able via `LynxConfig::bll_direct_load = false`, bound into launch and
 `File` savestate identity, and unconditionally refused under `Hardcore`,
 `Ranked` and `Verify` integrity claims.
 
-[HACK-0030](../hacks/HACK-0030-jag-idle-loop-skip.md) registers the opt-in
-Jaguar 68000 console-ROM idle-loop shortcut. It suppresses branch fetches,
-changes bus contention and is refused for all integrity claims.
+## Optional Jaguar idle-loop skip
+
+[HACK-0030](../hacks/HACK-0030-jag-idle-loop-skip.md) is the optional
+enhancement **Idle-loop skip** for the Jaguar (`status = "enhancement"`, not
+debt). It suppresses the branch fetches of a 68000 self-branch in console ROM,
+which changes bus contention. It is off by default, declared machine-altering
+in the option schema, bound to state, replay and peer identity, and refused
+for all integrity claims.
