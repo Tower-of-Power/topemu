@@ -1237,10 +1237,9 @@ fn boot_raster_loop(move_raster: bool) -> System<Tdo> {
     sys
 }
 
-/// Asserts equal scalars and RAM, except the ARM60's `request_edge`. A granted
-/// cycle keeps the edge of its last posted request there, which nothing reads
-/// again and which differs between Play and observed runs at a cut inside
-/// the cycle (#2167).
+/// Asserts equal scalars and RAM. The ARM60 clears the edge of a postponed
+/// request at the grant, so a cut inside the cycle holds the same state
+/// whichever way the host ran to it.
 fn assert_same_machine(play: &mut System<Tdo>, observed: &mut System<Tdo>, context: &str) {
     let [play, observed] = [play, observed].map(|sys| {
         tamper(sys, |m| {
@@ -1248,18 +1247,12 @@ fn assert_same_machine(play: &mut System<Tdo>, observed: &mut System<Tdo>, conte
             (m.scalars(), ram)
         })
     });
-    // The field is private to the CPU, so compare its other fields as text.
-    let [play_arm, observed_arm] = [&play, &observed].map(|(scalars, _)| {
-        let text = format!("{:#?}", scalars.arm);
-        let edges = text.matches("request_edge:").count();
-        assert_eq!(edges, 1, "only one field may be left out");
-        let kept = text.lines().filter(|line| !line.contains("request_edge:"));
-        kept.map(String::from).collect::<Vec<_>>()
-    });
-    assert_eq!(play_arm, observed_arm, "{context}: ARM60");
-    let mut scalars = observed.0;
-    scalars.arm = play.0.arm;
-    assert!(play.0 == scalars, "{context}: device state differs");
+    assert_eq!(
+        format!("{:#?}", play.0.arm),
+        format!("{:#?}", observed.0.arm),
+        "{context}: ARM60"
+    );
+    assert!(play.0 == observed.0, "{context}: device state differs");
     assert!(play.1 == observed.1, "{context}: RAM differs");
 }
 

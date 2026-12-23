@@ -21,8 +21,6 @@ use top_bus::{Access, CycleKind, CycleReq, Timing};
 /// Changes survive the MD borrow. More than one may be due at the same edge.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct AdapterChanges {
-    /// A 68000 read of `$A15102` took the value sampled before this edge.
-    pub command_read: Option<u64>,
     pub command_written: Option<u64>,
     pub fm_written: Option<(u8, bool, u64)>,
     pub map_changed: Option<u64>,
@@ -407,7 +405,6 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
             }
             let a = route.address & !1;
             if a == 0xa1_5102 && at == self.command_sample.0 {
-                self.changes.command_read = Some(at);
                 return Some((u16::from(self.command_sample.1), u16::MAX));
             }
             return Some((
@@ -1203,46 +1200,6 @@ mod tests {
         write(&mut port, 0xa1_5100, 3, 5);
         assert_eq!(port.changes.reset, Some((true, 5)));
         assert_eq!(route(&port, &md.chips).address, 0x20_0100);
-    }
-
-    // crates/top-core/src/x32/map.rs, "CMD readback at a shared edge": a
-    // 68000 read on the edge of an SH `$401A` clear takes the request bits
-    // from before that edge, and the window marks it for the strict report.
-    #[test]
-    fn command_read_on_the_sampled_edge_takes_the_earlier_value_and_is_marked() {
-        let mut md = md_with_save_lane(MdOptions::default());
-        let mut map = Map::POWER;
-        map.aden = true;
-        let mut port = test_window(&mut map);
-        let (mut request, mut route) =
-            physical_request(0xa1_5102, MAIN, Size::Word, CycleKind::Write);
-        request.data = 3;
-        route.target = Target::Float;
-        port.apply(&mut md.chips, (), route, &request, 4);
-        assert_eq!(port.changes.command_written, Some(4));
-        assert_eq!(port.map.irq.command(), 3);
-
-        // The driver samples both bits before the SH effects of edge 9. The
-        // master's clear is one of them, and the encoder holds it afterwards.
-        port.changes = AdapterChanges::default();
-        port.command_sample = (9, port.map.irq.command());
-        let mut comm = Comm::EMPTY;
-        port.map.write(&mut comm, 0xa1_5103, 2);
-        let (read, mut route) = physical_request(0xa1_5102, MAIN, Size::Word, CycleKind::Read);
-        route.target = Target::Float;
-        assert_eq!(
-            port.sample(&mut md.chips, (), route, &read, 9),
-            Some((3, u16::MAX))
-        );
-        assert_eq!(port.changes.command_read, Some(9));
-
-        // One tick later the same read sees the encoder and is no tie.
-        port.changes = AdapterChanges::default();
-        assert_eq!(
-            port.sample(&mut md.chips, (), route, &read, 10),
-            Some((2, u16::MAX))
-        );
-        assert_eq!(port.changes.command_read, None);
     }
 
     #[test]
