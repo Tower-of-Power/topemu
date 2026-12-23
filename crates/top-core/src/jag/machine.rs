@@ -1069,6 +1069,7 @@ impl System<Jag> {
             blitter: board.blitter.stats.as_ref()?.totals,
             object_processor: counters.object_processor,
             cpu: counters.cpu,
+            edges: counters.edges,
         })
     }
 
@@ -1089,6 +1090,12 @@ impl System<Jag> {
     #[must_use]
     pub fn jag_is_sideload(&self) -> bool {
         self.machine.sys.sideload.is_some()
+    }
+
+    /// The board of the fitted cartridge.
+    #[must_use]
+    pub fn jag_cartridge_board(&self) -> super::CartridgeBoard {
+        self.machine.sys.params.cart_board
     }
 
     /// Whether the upload has replaced the console ROM's execution.

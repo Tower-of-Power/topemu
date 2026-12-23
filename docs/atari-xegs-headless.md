@@ -68,3 +68,6 @@ The MCP breakpoint, step, register and disassembly tools work on an open
 session. To stop in one bank only, pass `breakpoint.create` a `condition`: the
 address `0xA000` with `bank == 3`, or `0xC000` with `in_os`. See
 [Atari XEGS expressions](debug-expressions.md#atari-xegs).
+
+Last-writer tracking covers DRAM and the four PIA registers. The debugger's
+map view lists what each address range reaches. SALLY and ANTIC share it.

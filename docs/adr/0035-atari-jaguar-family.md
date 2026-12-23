@@ -305,7 +305,13 @@ the timed work entered from Play.
 - CPU counts exact-path system edges per master. The 68000 counters
   distinguish bus continuation from the sideload ready-PC path. GPU
   and DSP counters include pipeline drain and guest hardware step.
-  One edge can contribute even when no instruction retires.
+  One edge can contribute even when no instruction retires. The GPU
+  and DSP `edge` rows count Play instruction groups retired alone at a
+  system edge, outside a batch: sync points and spans stepped per clock.
+- Edges count every device edge of the Play schedule under its first
+  cause: the video event, a peripheral deadline, a bus or blitter
+  deadline, or a processor that ended its budget early. Every edge runs
+  one whole board step.
 
 `--blitter-fallback-stats` prints just the blitter counters. The totals
 live outside savestates and persist through restore. A restore clears

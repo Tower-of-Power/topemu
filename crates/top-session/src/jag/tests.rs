@@ -178,6 +178,41 @@ fn claims_refuse_each_machine_option_and_unqualified_stock() {
     }
 }
 
+#[test]
+fn a_development_cartridge_is_reported_and_refused_for_claims() {
+    for (cartridge, name) in [
+        (Cartridge::skunkboard(&[0; 0x2000]), "skunkboard"),
+        (Cartridge::gamedrive(&[0; 0x2000]), "gamedrive"),
+    ] {
+        let session = JagSession::boot_cartridge(
+            Firmware::synthetic(&[0, 0x20, 0, 0, 0, 0xe0, 0, 8, 0x60, 0xfe, 0x4e, 0x71]),
+            Some(cartridge.unwrap()),
+            0,
+            NonZeroU64::MIN,
+            "Jaguar",
+            &Default::default(),
+        )
+        .unwrap();
+        let report = session.integrity();
+        assert!(
+            report
+                .options
+                .contains(&(CARTRIDGE_BOARD_KEY.into(), name.into()))
+        );
+        assert!(
+            report
+                .enhancements
+                .contains(&EnhancementClass::MachineAltering)
+        );
+        assert_eq!(
+            session.enter_integrity_claim(IntegrityClaim::Hardcore),
+            Err(top_host_api::DebugError::IntegrityOption(
+                DEVELOPMENT_BOARD_CLAIM_REFUSAL
+            ))
+        );
+    }
+}
+
 struct Discard;
 impl top_host_api::AudioSink for Discard {
     fn push(&mut self, _: top_host_api::PcmBatch<'_>) {}

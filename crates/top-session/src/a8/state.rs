@@ -275,10 +275,11 @@ impl A8Session {
     }
 
     fn clear_output(&mut self) {
+        let cut = self.cut();
         self.staging.partial = None;
         if let Some(inspect) = &mut self.staging.inspect {
             inspect.invalidate_history();
-            inspect.obs.clear_history();
+            inspect.obs.clear_history(cut);
         }
         self.detach_idle_observer();
         self.staging.picture.clear();
