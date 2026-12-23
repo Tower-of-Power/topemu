@@ -43,10 +43,13 @@ impl MainService {
 /// Silent execution compiles out the SH probe sites.
 pub(crate) trait Probes {
     const ENABLED: bool;
+    /// Whether the observer wants the data accesses of the turn interpreter.
+    const DATA: bool = false;
     fn probe(&mut self, event: &top_bus::ProbeEvent);
 }
 impl<X: Exec> Probes for Execution<'_, X> {
     const ENABLED: bool = X::OBSERVED;
+    const DATA: bool = X::OBSERVED && <X::Obs as top_bus::Observer>::SH2_DATA;
     fn probe(&mut self, event: &top_bus::ProbeEvent) {
         Execution::probe(self, event);
     }
