@@ -6,8 +6,8 @@ use std::{io, num::NonZeroU64, path::PathBuf, sync::Arc};
 pub use top_core::CdMedia;
 use top_core::jag::SaveKind;
 pub use top_core::jag::{
-    Board, BootError, Cartridge, CartridgeFormat, CdSpeed, ClockScale, Console, Executable,
-    ExecutableFormat, ExecutionProfile, Expansion, Firmware, JagOptions, JagStandard,
+    Board, BootError, Cartridge, CartridgeBoard, CartridgeFormat, CdSpeed, ClockScale, Console,
+    Executable, ExecutableFormat, ExecutionProfile, Expansion, Firmware, JagOptions, JagStandard,
     MAX_EXECUTABLE_LEN, MemoryTrack, Profile, Role, Sideload, SideloadError,
 };
 use top_host_api::{CoreSession, JagLoadView, PortSet, Probe as _, StateError, Time};

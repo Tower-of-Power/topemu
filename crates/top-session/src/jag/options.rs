@@ -2,7 +2,7 @@
 //! Jaguar launch options and shared state, movie and peer admission.
 
 use alloc::{vec, vec::Vec};
-use top_core::jag::{CdSpeed, ClockScale, ExecutionProfile, JagOptions};
+use top_core::jag::{CartridgeBoard, CdSpeed, ClockScale, ExecutionProfile, JagOptions};
 use top_host_api::{
     DebugError, EnhancementClass, OptionCategory, OptionDef, OptionValue, StateError,
 };
@@ -24,6 +24,9 @@ pub const UNQUALIFIED_CLAIM_REFUSAL: &str =
 
 pub const SIDELOAD_CLAIM_REFUSAL: &str =
     "A Jaguar development sideload cannot be used in integrity mode.";
+
+pub const DEVELOPMENT_BOARD_CLAIM_REFUSAL: &str =
+    "A Jaguar development cartridge cannot be used in integrity mode.";
 
 pub(super) const MACHINES_CATEGORY: &str = "jag_machine";
 
@@ -85,16 +88,27 @@ impl JagSession {
     /// Apply ADR-0005 admission. ADR-0035 starts with no qualified rows.
     ///
     /// # Errors
-    /// Returns the development sideload, the active machine-altering option,
-    /// or the missing qualification.
+    /// Returns the development sideload or cartridge, the active
+    /// machine-altering option, or the missing qualification.
     pub fn enter_integrity_claim(&self, _claim: IntegrityClaim) -> Result<(), DebugError> {
         Err(DebugError::IntegrityOption(
             if self.system.jag_is_sideload() {
                 SIDELOAD_CLAIM_REFUSAL
+            } else if development_board(self.system.jag_cartridge_board()).is_some() {
+                DEVELOPMENT_BOARD_CLAIM_REFUSAL
             } else {
                 option_claim_refusal(self.system.jag_options()).unwrap_or(UNQUALIFIED_CLAIM_REFUSAL)
             },
         ))
+    }
+}
+
+/// The integrity report's name for a board that a game was not sold on.
+pub(super) const fn development_board(board: CartridgeBoard) -> Option<&'static str> {
+    match board {
+        CartridgeBoard::Standard => None,
+        CartridgeBoard::Skunkboard => Some("skunkboard"),
+        CartridgeBoard::GameDrive => Some("gamedrive"),
     }
 }
 

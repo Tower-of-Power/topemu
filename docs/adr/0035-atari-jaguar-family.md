@@ -308,6 +308,10 @@ the timed work entered from Play.
   One edge can contribute even when no instruction retires. The GPU
   and DSP `edge` rows count Play instruction groups retired alone at a
   system edge, outside a batch: sync points and spans stepped per clock.
+- Edges count every device edge of the Play schedule under its first
+  cause: the video event, a peripheral deadline, a bus or blitter
+  deadline, or a processor that ended its budget early. Every edge runs
+  one whole board step.
 
 `--blitter-fallback-stats` prints just the blitter counters. The totals
 live outside savestates and persist through restore. A restore clears
