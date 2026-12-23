@@ -81,7 +81,7 @@ impl SlotRegs {
         let index = (offset % SLOT_STRIDE) / 4;
         if index < 18 {
             // Below 18, so the conversion cannot lose bits.
-            Some(index.to_le_bytes()[0] as usize)
+            Some(index as usize)
         } else {
             None
         }
