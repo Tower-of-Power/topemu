@@ -503,7 +503,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let regional = disc.is_none()
             && matches!(
                 game.family,
-                Some(top_content::Family::Md | top_content::Family::X32)
+                Some(top_content::Family::MegaDrive | top_content::Family::S32x)
             );
         if let Some(key) = self
             .game
