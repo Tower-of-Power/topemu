@@ -253,6 +253,7 @@ pub use pce::{
     PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceCheckpoint, PceMovie, PceMovieEntry,
     PcePadSwitches, PceSession, PceViewport, pce_option_schema, pce_save_filename,
 };
+mod picture_codec;
 mod rewind;
 mod sms;
 mod snes;

@@ -2,6 +2,7 @@
 use std::num::NonZeroU64;
 
 use super::*;
+use crate::pacing::{Pacer, SpeedMeter};
 
 const RATE: NonZeroU32 = NonZeroU32::new(48_000).unwrap();
 const SOURCE_RATE: Ratio = Ratio {
@@ -36,7 +37,7 @@ fn ten_virtual_minutes_with_device_clock_error() {
             let time = Duration::from_nanos(field * 1_000_000_000 / 60);
             audio.poll(time);
             let before = audio.status();
-            audio.observe_speed(time, Some(1.0), false);
+            audio.observe_speed(time, Some(1.0), false, &PcmQueue::default());
             audio.submit(Some(1.0), &pcm);
             let after = audio.status();
             if before.primed {
@@ -123,7 +124,12 @@ fn simulated_fill(
             frames += u64::try_from(PULLS[pull]).unwrap();
         }
         account(now, audio.ring.fill());
-        audio.observe_speed(Duration::from_nanos(now), Some(1.0), false);
+        audio.observe_speed(
+            Duration::from_nanos(now),
+            Some(1.0),
+            false,
+            &PcmQueue::default(),
+        );
         audio.submit(Some(1.0), &pcm);
         if audio.status().primed {
             primed_at.get_or_insert(now);
@@ -232,10 +238,16 @@ fn priming_and_large_writes_stay_bounded() {
     assert_eq!(audio.status().fill, capacity);
     assert!(audio.resume_after_user_pause(false));
     assert!(audio.status().primed);
-    audio.observe_speed(Duration::ZERO, Some(2.0), true);
+    audio.observe_speed(Duration::ZERO, Some(2.0), true, &PcmQueue::default());
     assert_eq!(audio.status().band, AudioBand::SpeedingUp);
-    audio.observe_speed(Duration::from_millis(1), Some(0.75), false);
-    assert_eq!(audio.status().band, AudioBand::PitchChanging);
+    audio.observe_speed(
+        Duration::from_millis(1),
+        Some(0.75),
+        false,
+        &PcmQueue::default(),
+    );
+    // The queue is full, so one slow reading is no reason to change the pitch.
+    assert_eq!(audio.status().band, AudioBand::Dynamic);
 }
 
 #[test]
@@ -286,12 +298,22 @@ fn underrun_recovery_steps_up_and_returns_one_tier_per_clean_interval() {
         let (mut audio, mut output) = with_target(RATE, Ms30, pull);
         audio.submit(Some(1.0), &pcm(SOURCE_RATE, &[[1, -1]; 3000]));
         short_pulls(&audio, &mut output, 2);
-        audio.observe_speed(Duration::ZERO, Some(1.0), false);
+        audio.observe_speed(Duration::ZERO, Some(1.0), false, &PcmQueue::default());
         short_pulls(&audio, &mut output, 1);
-        audio.observe_speed(Duration::from_secs(3), Some(1.0), false);
+        audio.observe_speed(
+            Duration::from_secs(3),
+            Some(1.0),
+            false,
+            &PcmQueue::default(),
+        );
         assert_eq!(audio.status().effective_target_ms, validated);
         short_pulls(&audio, &mut output, 2);
-        audio.observe_speed(Duration::from_secs(4), Some(1.0), false);
+        audio.observe_speed(
+            Duration::from_secs(4),
+            Some(1.0),
+            false,
+            &PcmQueue::default(),
+        );
         assert_eq!(
             audio.status().effective_target_ms,
             if validated == 30 { 40 } else { 60 }
@@ -299,14 +321,39 @@ fn underrun_recovery_steps_up_and_returns_one_tier_per_clean_interval() {
         assert_eq!(audio.status().fallback, Some(RecurrentUnderruns));
 
         short_pulls(&audio, &mut output, 3);
-        audio.observe_speed(Duration::from_secs(5), Some(1.0), false);
+        audio.observe_speed(
+            Duration::from_secs(5),
+            Some(1.0),
+            false,
+            &PcmQueue::default(),
+        );
         assert_eq!(audio.status().effective_target_ms, 60);
-        audio.observe_speed(Duration::from_secs(6), Some(1.0), false);
-        audio.observe_speed(Duration::from_secs(35), Some(1.0), false);
+        audio.observe_speed(
+            Duration::from_secs(6),
+            Some(1.0),
+            false,
+            &PcmQueue::default(),
+        );
+        audio.observe_speed(
+            Duration::from_secs(35),
+            Some(1.0),
+            false,
+            &PcmQueue::default(),
+        );
         assert_eq!(audio.status().effective_target_ms, 60);
-        audio.observe_speed(Duration::from_secs(36), Some(1.0), false);
+        audio.observe_speed(
+            Duration::from_secs(36),
+            Some(1.0),
+            false,
+            &PcmQueue::default(),
+        );
         assert_eq!(audio.status().effective_target_ms, 40);
-        audio.observe_speed(Duration::from_secs(66), Some(1.0), false);
+        audio.observe_speed(
+            Duration::from_secs(66),
+            Some(1.0),
+            false,
+            &PcmQueue::default(),
+        );
         assert_eq!(audio.status().effective_target_ms, validated);
         assert_eq!(audio.status().requested_target_ms, 30);
         assert_eq!(
@@ -322,19 +369,39 @@ fn pauses_and_non_dynamic_bands_clear_clean_time_and_suspend_resets_the_window()
     let block = pcm(SOURCE_RATE, &[[1, -1]; 3000]);
     audio.submit(Some(1.0), &block);
     short_pulls(&audio, &mut output, 3);
-    audio.observe_speed(Duration::ZERO, Some(1.0), false);
+    audio.observe_speed(Duration::ZERO, Some(1.0), false, &PcmQueue::default());
     assert_eq!(audio.status().effective_target_ms, 40);
-    audio.observe_speed(Duration::from_secs(1), Some(1.0), false);
+    audio.observe_speed(
+        Duration::from_secs(1),
+        Some(1.0),
+        false,
+        &PcmQueue::default(),
+    );
     audio.pause_after_pending();
     assert!(audio.resume_after_user_pause(false));
     assert!(!audio.status().primed);
     audio.submit(Some(1.0), &block);
     short_pulls(&audio, &mut output, 3);
-    audio.observe_speed(Duration::from_secs(31), Some(2.0), true);
-    audio.observe_speed(Duration::from_secs(32), Some(1.0), false);
+    audio.observe_speed(
+        Duration::from_secs(31),
+        Some(2.0),
+        true,
+        &PcmQueue::default(),
+    );
+    audio.observe_speed(
+        Duration::from_secs(32),
+        Some(1.0),
+        false,
+        &PcmQueue::default(),
+    );
     assert_eq!(audio.status().effective_target_ms, 40);
     short_pulls(&audio, &mut output, 2);
-    audio.observe_speed(Duration::from_secs(33), Some(1.0), false);
+    audio.observe_speed(
+        Duration::from_secs(33),
+        Some(1.0),
+        false,
+        &PcmQueue::default(),
+    );
 
     audio.discontinuity(true);
     audio.submit(Some(1.0), &block);
@@ -342,10 +409,25 @@ fn pauses_and_non_dynamic_bands_clear_clean_time_and_suspend_resets_the_window()
     audio.discontinuity(false);
     audio.submit(Some(1.0), &block);
     short_pulls(&audio, &mut output, 1);
-    audio.observe_speed(Duration::from_secs(34), Some(1.0), false);
+    audio.observe_speed(
+        Duration::from_secs(34),
+        Some(1.0),
+        false,
+        &PcmQueue::default(),
+    );
     assert_eq!(audio.status().effective_target_ms, 40);
-    audio.observe_speed(Duration::from_secs(35), Some(1.0), false);
-    audio.observe_speed(Duration::from_secs(65), Some(1.0), false);
+    audio.observe_speed(
+        Duration::from_secs(35),
+        Some(1.0),
+        false,
+        &PcmQueue::default(),
+    );
+    audio.observe_speed(
+        Duration::from_secs(65),
+        Some(1.0),
+        false,
+        &PcmQueue::default(),
+    );
     assert_eq!(audio.status().effective_target_ms, 30);
 }
 
@@ -366,7 +448,7 @@ fn slowdown_applies_immediately_and_recovery_requires_a_continuous_hold() {
         .expect("the default hold is longer than one test tick");
     let mut check = |speed, advance, expected| {
         time += advance;
-        audio.observe_speed(time, Some(speed), false);
+        audio.observe_speed(time, Some(speed), false, &PcmQueue::default());
         assert_eq!(audio.status().band, expected, "{time:?}, {speed}");
     };
     check(0.995, tick, Dynamic);
@@ -379,6 +461,207 @@ fn slowdown_applies_immediately_and_recovery_requires_a_continuous_hold() {
     check(0.995, tick, Recovering);
     check(0.995, almost, Recovering);
     check(0.995, tick, Dynamic);
+}
+
+/// Frames per device pull to try.
+const PULL_SIZES: [u32; 3] = [256, 512, 1024];
+
+/// What the core thread does after each field, on virtual time: pacer, speed
+/// meter, band and queue, with a device that drains it `pull` frames at a time.
+struct Loop {
+    audio: Audio,
+    output: AudioOutput,
+    pull: Vec<StereoFrame>,
+    pulls: u32,
+    pacer: Pacer,
+    speed: SpeedMeter,
+    pcm: PcmQueue,
+    now: Duration,
+    edge: u64,
+    band_changes: u32,
+}
+
+impl Loop {
+    const HZ: Ratio = Ratio {
+        numerator: 60_000,
+        denominator: NonZeroU64::new(1001).unwrap(),
+    };
+
+    fn new(pull: u32) -> Self {
+        let (audio, output) = with_target(RATE, AudioBufferTarget::Ms60, pull);
+        let mut speed = SpeedMeter::default();
+        speed.reset(Duration::ZERO, 0);
+        Self {
+            audio,
+            output,
+            pull: vec![[0; 2]; usize::try_from(pull).unwrap()],
+            pulls: 0,
+            pacer: Pacer::new(Duration::ZERO, 0, Self::HZ),
+            speed,
+            pcm: pcm(SOURCE_RATE, &[[4000, -3000]; 801]),
+            now: Duration::ZERO,
+            edge: 0,
+            band_changes: 0,
+        }
+    }
+
+    fn field(&mut self, cost: Duration) {
+        self.now = self.now.max(self.pacer.due(self.edge)) + cost;
+        self.edge += 1;
+        let period = Duration::from_secs(1) * u32::try_from(self.pull.len()).unwrap() / RATE.get();
+        while period * (self.pulls + 1) <= self.now {
+            self.output.pull(&mut self.pull);
+            self.pulls += 1;
+        }
+        let speed = Some(self.speed.sample(self.now, self.edge, Self::HZ));
+        self.pacer.after_run(self.now, self.edge);
+        let before = self.audio.band;
+        self.audio.observe_speed(self.now, speed, false, &self.pcm);
+        self.band_changes += u32::from(self.audio.band != before);
+        self.audio.submit(speed, &self.pcm);
+    }
+}
+
+fn ms(tenths: u64) -> Duration {
+    Duration::from_micros(tenths * 100)
+}
+
+/// Costs shaped like a disc game that holds full speed: most fields take 8 to
+/// 13 ms, about one in nine takes longer than a field, never two in a row.
+fn uneven_cost(field: u64) -> Duration {
+    ms(match field % 26 {
+        3 => 215,
+        11 => 188,
+        20 => 241,
+        n => 80 + n * 7 % 50,
+    })
+}
+
+#[test]
+fn uneven_fields_at_full_speed_never_move_the_band_or_drop_audio() {
+    for pull in PULL_SIZES {
+        let mut play = Loop::new(pull);
+        let mut lowest = f64::INFINITY;
+        for field in 0..60 * 60 {
+            play.field(uneven_cost(field));
+            if field > 60 {
+                let speed = play.speed.sample(play.now, play.edge, Loop::HZ);
+                lowest = lowest.min(speed);
+            }
+            assert!(play.audio.correction.abs() < 0.003, "{pull}, field {field}");
+        }
+        // The trace does cross the threshold, so the band had a reason to move.
+        assert!(lowest < play.audio.config.dynamic_threshold, "{lowest}");
+        let status = play.audio.status();
+        assert_eq!(play.band_changes, 0, "{pull}");
+        assert_eq!((status.dropped, status.underruns), (0, 0), "{pull}");
+    }
+}
+
+#[test]
+fn one_late_field_changes_nothing() {
+    for pull in PULL_SIZES {
+        for late in [300, 400, 500] {
+            let mut play = Loop::new(pull);
+            for field in 0..600 {
+                play.field(ms(if field == 300 { late } else { 110 }));
+                assert_eq!(play.audio.band, AudioBand::Dynamic, "{pull}, {late}");
+            }
+            let status = play.audio.status();
+            assert_eq!((status.dropped, status.underruns), (0, 0), "{pull}, {late}");
+        }
+    }
+}
+
+#[test]
+fn a_slow_machine_is_followed_without_starving_or_overfilling() {
+    // The speed looks back one second, so a sudden drop by a fifth can empty
+    // the queue before the pitch has caught up. It ends there. The bounds are
+    // what a model of this loop gives (11, 18 and 22) plus margin; it gives
+    // 34, 27 and 28 for the law before this one.
+    //
+    // When the machine is fast again, the pacer catches up on up to 50 ms at
+    // once, more than a large pull leaves room for. The model gives at most 0,
+    // 173 and 470 dropped frames, against 3742, 3876 and 4101 before.
+    let bounds = [(15, 0), (22, 250), (26, 550)];
+    for (pull, (entry, leaving)) in PULL_SIZES.into_iter().zip(bounds) {
+        for cost in [170, 176, 186, 210] {
+            let mut play = Loop::new(pull);
+            for _ in 0..300 {
+                play.field(ms(110));
+            }
+            for _ in 0..120 {
+                play.field(ms(cost));
+            }
+            let entering = play.audio.status().underruns;
+            assert!(
+                entering <= if cost == 210 { entry } else { 0 },
+                "{pull}, {cost}: {entering}"
+            );
+            for _ in 0..1200 {
+                play.field(ms(cost));
+            }
+            let status = play.audio.status();
+            assert_eq!(status.band, AudioBand::PitchChanging, "{pull}, {cost}");
+            assert_eq!(
+                (status.dropped, status.underruns),
+                (0, entering),
+                "{pull}, {cost}"
+            );
+            for _ in 0..180 {
+                play.field(ms(110));
+            }
+            let status = play.audio.status();
+            assert_eq!(status.band, AudioBand::Dynamic, "{pull}, {cost}");
+            assert!(
+                status.dropped <= leaving,
+                "{pull}, {cost}: {}",
+                status.dropped
+            );
+            assert_eq!(play.band_changes, 3, "{pull}, {cost}");
+        }
+    }
+}
+
+/// A machine whose cost moves between scenes around and above one field, as a
+/// 3DO disc does, with single fields far over it.
+#[test]
+fn an_unevenly_slow_machine_rarely_starves_and_never_overfills() {
+    const SCENES: [u64; 6] = [110, 215, 160, 235, 190, 130];
+    let mut play = Loop::new(256);
+    for field in 0..3600 {
+        let scene = SCENES[usize::try_from(field / 90 % 6).unwrap()];
+        let spike = if field % 41 == 0 { 100 } else { 0 };
+        play.field(ms(scene + field * 7 % 20 + spike));
+    }
+    let status = play.audio.status();
+    assert_eq!(status.dropped, 0);
+    // A model of the loop gives 306, and 402 for the law before this one.
+    assert!(status.underruns <= 320, "{status:?}");
+}
+
+#[test]
+fn a_stall_does_not_overfill_the_queue_afterwards() {
+    let mut play = Loop::new(256);
+    for field in 0..600 {
+        play.field(ms(if field == 300 { 3000 } else { 110 }));
+    }
+    let status = play.audio.status();
+    assert_eq!(status.band, AudioBand::Dynamic);
+    assert!(status.underruns > 0, "the stall outlasts the queue");
+    assert_eq!(status.dropped, 0);
+}
+
+#[test]
+fn frames_beyond_the_queue_are_counted() {
+    let (mut audio, _) = with_target(RATE, AudioBufferTarget::Ms60, 256);
+    audio.submit(Some(1.0), &pcm(SOURCE_RATE, &[[1, -1]; 4000]));
+    assert_eq!(audio.status().dropped, 0);
+    audio.submit(Some(1.0), &pcm(SOURCE_RATE, &[[1, -1]; 4000]));
+    let status = audio.status();
+    assert_eq!(status.fill, status.capacity);
+    // Within the rate correction of the two writes.
+    assert!((2200..=2280).contains(&status.dropped), "{status:?}");
 }
 
 #[test]
