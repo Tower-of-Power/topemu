@@ -39,7 +39,7 @@ pub enum Port {
     St(u8),
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Raster {
     #[id(1)]
     pub field: u64,
@@ -55,7 +55,24 @@ pub struct Raster {
     pub next_dot: u64,
 }
 
+impl Default for Raster {
+    fn default() -> Self {
+        Self::START
+    }
+}
+
 impl Raster {
+    /// Tick 0 is dot 0 of line 0 of field 0 and is still to be served, as
+    /// [`Raster::at_cut`] gives for cut 0. Fitted video saves this value.
+    const START: Self = Self {
+        field: 0,
+        field_start: 0,
+        line_start: 0,
+        line: 0,
+        dot: 0,
+        next_dot: 0,
+    };
+
     pub fn at_cut(cut: u64) -> Self {
         let mut line_start = cut / Grid::LINE * Grid::LINE;
         let dot = (cut - line_start).div_ceil(DOT);

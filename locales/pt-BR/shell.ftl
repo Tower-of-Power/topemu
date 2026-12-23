@@ -1790,6 +1790,14 @@ debug-fxga-command = Comando Aurora { $code } · { $words } palavras de dados
 
 # Context: Debugger tab that opens the panel listing likely bugs in the running game (the guest), not faults of the emulator. Room: ~24 characters.
 debug-guest-faults = Falhas do jogo
+# Context: Guest faults debugger panel: button that empties the list and lets every rule report again. Room: ~24 characters.
+debug-guest-fault-again = Relatar novamente
+# Context: Guest faults debugger panel: note above the findings, on systems where the detectors have no start button. Room: one or two lines.
+debug-guest-fault-open = Os detectores funcionam enquanto esta página está aberta. Cada regra avisa uma vez.
+# Context: Guest faults debugger panel: note when reads of memory the game never wrote cannot be detected. Room: one or two lines.
+debug-guest-fault-no-ram = As verificações de memória não inicializada estão desligadas. Elas precisam dos detectores ativos desde a ligação do console.
+# Context: Guest faults debugger panel: empty state while the detectors run. Room: one line.
+debug-guest-fault-empty = Nenhuma ocorrência até agora.
 # Context: Button in the Atari 5200 code and data coverage panel: copy the disassembly as source for the MADS assembler (a program name). Room: ~24 characters.
 shell-a5200-cdl-copy-mads = Copiar código MADS
 # Context: Note in the Atari 5200 code and data coverage panel after the assembler source was copied. Room: one line.
