@@ -42,7 +42,7 @@ enum Step {
 }
 
 /// State of the serial side of one adapter.
-#[derive(Clone, Copy, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct Packets {
     #[id(1)]
     step: Step,

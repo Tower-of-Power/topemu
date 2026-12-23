@@ -135,7 +135,7 @@ enum Outcome {
 }
 
 /// State of one adapter. The memory survives without power.
-#[derive(Clone, Copy, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct MobileAdapter {
     #[id(1)]
     packets: Packets,

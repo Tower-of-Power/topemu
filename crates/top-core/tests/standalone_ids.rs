@@ -1337,6 +1337,16 @@ fn game_boy_cartridge_chunk_layout() {
 }
 
 #[test]
+fn game_boy_pair_chunk_layout() {
+    use top_core::gb::pair::{GbPairMachine, MobileAdapter};
+    use top_state::{Stateful, file::layout};
+
+    assert_eq!(GbPairMachine::CHUNK, *b"GBPR");
+    assert_eq!(GbPairMachine::VERSION, 2);
+    assert_eq!(layout::<MobileAdapter>(), 0x4607_ed55_76a0_af51);
+}
+
+#[test]
 fn snes_board_identity() {
     use top_core::snes::{
         Board, Machine, Scalars, SnesExt, SnesStateExt, board::PowerOnPolicy, cart::Mapper,
