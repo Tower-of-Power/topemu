@@ -29,7 +29,8 @@ use top_state::{Slot, StateError, Synced};
 use top_time::{DomainId, Time};
 
 use crate::{
-    Config, ConsoleInput, InputError, LaunchError, Machine, RomImages, Scalars, VideoStandard,
+    Config, ConsoleInput, ControllerInput, InputError, LaunchError, Machine, RomImages, Scalars,
+    VideoStandard,
     machine::{COLOUR_TICKS, LINE_TICKS, MAX_CUT, SLOT_TICKS, changes_pins, grid, previous},
     state::SlotPhase,
     video,
@@ -218,10 +219,14 @@ impl Board for Machine {
 
     #[inline]
     fn next_input(&self) -> u64 {
-        self.inputs.next()
+        self.inputs.next().min(self.controllers.next())
     }
 
     fn apply_input(&mut self) -> bool {
+        // At equal ticks the panel goes first. The two share no wire.
+        if self.controllers.next() < self.inputs.next() {
+            return self.apply_controller();
+        }
         let input = self.inputs.pop();
         self.inputs.reset_pending |= self.console.set_key(input.key, input.pressed);
         self.publish_console();
@@ -520,7 +525,7 @@ pub struct FieldTarget {
     start_cut: Option<FieldCut>,
 }
 
-/// Execution and timestamped console input for an A8 system.
+/// Execution and timestamped console and controller input for an A8 system.
 pub trait A8Ext {
     /// Queue a console contact at a local edge. Equal edges keep admission order.
     ///
@@ -528,6 +533,15 @@ pub trait A8Ext {
     ///
     /// Rejects past or foreign ticks, a full queue, or provisional state.
     fn a8_console(&mut self, at: Time, input: ConsoleInput) -> Result<(), InputError>;
+
+    /// Queue a device swap or new controller levels at a local edge. Equal
+    /// edges keep admission order.
+    ///
+    /// # Errors
+    ///
+    /// Rejects past or foreign ticks, an unfitted jack, a full queue, or
+    /// provisional state.
+    fn a8_controller(&mut self, at: Time, input: ControllerInput) -> Result<(), InputError>;
 
     /// Execute to the exclusive target, appending native GTIA and 48 kHz PCM.
     fn run_a8_with_output<X: Exec>(
@@ -570,6 +584,14 @@ impl A8Ext for System<A8> {
         }
         self.access(&owner::KEY)
             .admit(|machine| machine.inputs.insert(at.edge, input))
+    }
+
+    fn a8_controller(&mut self, at: Time, input: ControllerInput) -> Result<(), InputError> {
+        if A8::reference_bounds(self.machine(), self.cut(), at).is_none() {
+            return Err(InputError::Time);
+        }
+        self.access(&owner::KEY)
+            .admit(|machine| machine.controllers.insert(at.edge, input))
     }
 
     fn run_a8_with_output<X: Exec>(

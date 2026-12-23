@@ -18,6 +18,7 @@ use top_time::{DomainId, Time};
 
 use crate::{
     BEHAVIOUR_EPOCH, Boot, Config, MACHINE_TAG, Machine, RomImages, TIE_REVISION, VideoStandard,
+    controllers::{CAPACITY as CONTROLLER_CAPACITY, Controllers},
     input::{CAPACITY, Inputs},
     machine::{
         BOARD_PATH, COLOUR_TICKS, CPU_PATH, MAX_CUT, PIA_PATH, SLOT_TICKS, antic_timing, grid,
@@ -249,15 +250,17 @@ pub struct Scalars {
     #[id(3)]
     antic: AnticState,
     #[id(4)]
-    pokey: PokeyState,
+    pub(super) pokey: PokeyState,
     #[id(5)]
-    gtia: GtiaState,
+    pub(super) gtia: GtiaState,
     #[id(6)]
     pia: PiaState,
     #[id(7)]
     inputs: Inputs,
     #[id(8)]
     output: OutputState,
+    #[id(9)]
+    controllers: Controllers,
 }
 
 macro_rules! instances {
@@ -288,6 +291,7 @@ macro_rules! instances {
         $visit!(pia, PiaState, PIA_PATH, Pia::CHUNK, Pia::VERSION);
         $visit!(inputs, Inputs, [6, 0, 0, 0], *b"A8IO", 1_u16);
         $visit!(output, OutputState, [7, 0, 0, 0], *b"A8AV", 1_u16);
+        $visit!(controllers, Controllers, [8, 0, 0, 0], *b"A8CT", 1_u16);
     };
 }
 
@@ -300,7 +304,7 @@ impl Machine {
             behaviour_epoch: BEHAVIOUR_EPOCH as u32,
             tables: self.params.tables,
             continuations: &[],
-            host_event_capacity: CAPACITY,
+            host_event_capacity: CAPACITY + CONTROLLER_CAPACITY,
         }
     }
 
@@ -326,6 +330,7 @@ impl Machine {
             pia,
             inputs: self.inputs,
             output: self.output,
+            controllers: self.controllers,
         }
     }
 }
@@ -358,6 +363,8 @@ impl Stateful for Machine {
         self.gtia.load_scalars(&s.gtia);
         self.inputs = s.inputs;
         self.output = s.output;
+        self.controllers = s.controllers;
+        self.ports = s.controllers.devices();
         self.publish_pins = false;
     }
 
@@ -368,6 +375,7 @@ impl Stateful for Machine {
         if claims.rd4 || claims.rd5 {
             return Err(StateError::InvalidScalar);
         }
+        s.controllers.validate()?;
         Cpu::<Sally>::validate(&s.cpu, &())?;
         Antic::validate(&s.antic, &antic_timing(profile.video()))?;
         Pokey::validate(&s.pokey, &())?;
@@ -395,6 +403,8 @@ impl Stateful for Machine {
             || pokey.half_clock() != bus.next_half / COLOUR_TICKS
             || !bus.valid_cpu(&s.cpu)
             || !s.inputs.valid_at(cut.edge)
+            || !s.controllers.valid_at(cut.edge)
+            || !s.controllers.drives(standard, &s.pokey, &s.gtia)
             || s.output.audio.speaker() != (gtia.console_output() & 8 != 0)
             || !s.output.audio.valid_at_rate(grid(standard), cut.edge)
             || !s.output.video.valid_at(

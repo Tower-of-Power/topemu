@@ -8,3 +8,5 @@
 # Timestamped console inputs and pending reset. NTSC/PAL native GTIA and PCM continuation.
 4138494f 1 ee7cee4875e19732
 41384156 1 e343c21d59246cea
+# Controller jacks and pending timed changes. Computed without a build; pending the gate.
+41384354 1 da8689cc44d3ef6b
