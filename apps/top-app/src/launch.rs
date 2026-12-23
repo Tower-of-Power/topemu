@@ -51,6 +51,7 @@ pub(crate) mod neogeo;
 pub(crate) mod nes;
 pub(crate) mod ngcd;
 pub(crate) mod ngp;
+pub(crate) mod overlay;
 pub(crate) mod pce;
 pub(crate) mod pcecd;
 pub(crate) mod pceld;
@@ -256,6 +257,16 @@ fn stage_tray(
         save_enabled: false,
         bytes: Vec::new(),
     })
+}
+
+/// Whether the game is one ROM image, which a cartridge patch can change: not
+/// a disc, a PC-FX program or a Neo Geo set. Reads the disk.
+pub(crate) fn is_single_rom(source: &Source) -> bool {
+    source.member.is_some()
+        || !(mld::is_mmi(&source.path)
+            || pcfx::is_huexe(&source.path)
+            || disc_launch_path(&source.path)
+            || neogeo::scan_file(&source.path).is_some())
 }
 
 pub(crate) fn disc_launch_path(path: &Path) -> bool {
