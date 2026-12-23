@@ -48,15 +48,23 @@ pub enum LynxCommand {
     ScbInspection(bool),
     /// Start or stop keeping Mikey's history.
     MikeyHistory(bool),
+    /// Start or stop tracking the frame-to-frame moves of the three buffer
+    /// base registers ([`Probe::set_lynx_buffer_flip_tracking`]).
+    BufferFlips(bool),
+    /// Drop the kept buffer moves and keep tracking.
+    ClearBufferFlips,
 }
 
 impl LynxCommand {
-    /// Whether the command is admitted only at a stable pause. Neither
-    /// command needs one.
+    /// Whether the command is admitted only at a stable pause. None of the
+    /// commands needs one.
     #[must_use]
     pub const fn requires_pause(&self) -> bool {
         match self {
-            Self::ScbInspection(_) | Self::MikeyHistory(_) => false,
+            Self::ScbInspection(_)
+            | Self::MikeyHistory(_)
+            | Self::BufferFlips(_)
+            | Self::ClearBufferFlips => false,
         }
     }
 
@@ -68,6 +76,8 @@ impl LynxCommand {
         match self {
             Self::ScbInspection(enabled) => probe.set_lynx_scb_inspection(enabled),
             Self::MikeyHistory(enabled) => probe.set_lynx_mikey_history(enabled),
+            Self::BufferFlips(enabled) => probe.set_lynx_buffer_flip_tracking(enabled),
+            Self::ClearBufferFlips => probe.clear_lynx_buffer_flips(),
         }
     }
 }
