@@ -6,7 +6,8 @@
 - Deciders: owner, delegated to the architecture guardian, who approved the
   direction, named seven points (revision 2) and accepted revision 3 on
   2026-12-23 after one read-only review, confirming decisions 3, 13 and 14
-  of §6. Implementation threads are launched from §4
+  of §6. Implementation threads are launched from §4. §2.3 is amended in
+  place (2026-12-23): no section count
 - Inputs: [ADR-0002](0002-timebase-and-scheduling.md) §3.6 and §7,
   [ADR-0003](0003-state-model.md) §5.4, §6.3, §7 and §10,
   [ADR-0005](0005-presentation-enhancement-integrity.md) §6, §8 and §10,
@@ -352,6 +353,20 @@ section  := tag:4 body:bytes
 Integers, lists, text and the checksum are those of
 `crates/top-workbench/src/wire.rs`: big-endian, `u64` counts and lengths,
 XXH64 with seed 0 over everything before the checksum. Version is 2.
+
+**Amendment, guardian decision of 2026-12-23** (found while implementing §4,
+step 3). The sections have no count in front:
+
+```text
+movie    := "TOPM" version:u16 section* checksum:u64
+```
+
+The movie digest of §2.9 covers the file from the magic to the end of `ILOG`
+and must not change when an informative section is added; a count inside that
+range would change with it, and every body already carries its length. The
+reader takes sections until exactly 8 bytes, the checksum, remain. A file with
+fewer bytes than that, or with a section that runs past that point, is
+refused.
 
 | Tag | Content | Kind |
 |---|---|---|
