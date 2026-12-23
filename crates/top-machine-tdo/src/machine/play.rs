@@ -174,7 +174,7 @@ impl TdoMachine {
         if D::ENABLED {
             debug.arm_context(self.arm.state());
         }
-        let _arm = run.exec.hooks().scope(Stage::TdoArm);
+        let _arm = run.policy().hooks().scope(Stage::TdoArm);
         let inputs = self.arm_inputs();
         let mut port = TdoArmBus::<X, D, TURN> {
             bus: &mut self.bus,
@@ -229,7 +229,7 @@ impl TdoMachine {
             // DSPP issue and CEL beats up to that deadline are independent of
             // each other. A DSPP event becomes the deadline.
             let at = self
-                .run_dspp_window(end, run.exec.hooks())
+                .run_dspp_window(end, run.policy().hooks())
                 .unwrap_or(end)
                 .max(cursor);
             taken += self.run_cel_beats(run, cursor, at, debug);

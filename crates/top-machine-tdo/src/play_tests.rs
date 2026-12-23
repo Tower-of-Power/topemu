@@ -24,7 +24,7 @@ use super::{
     tests::{file_bytes, positional_bytes, run_to, tamper},
     video_tests::{DotLog, ROM_ENTER_DRAM, build_rom, install_rich_vdl_fixture, write_vram_word},
 };
-use top_core::{RunOutcome, System};
+use top_core::{Play, RunOutcome, System};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 
@@ -163,7 +163,7 @@ impl Output {
         let target = Time::tdo(edge);
         let mut slot = sys.slot();
         assert_eq!(
-            sys.run_tdo_until_av(target, &mut slot, &mut self.dots, &mut self.pcm),
+            sys.run_tdo_until_av(&mut Play, target, &mut slot, &mut self.dots, &mut self.pcm),
             RunOutcome::Reached(target)
         );
         assert_eq!(sys.cut(), target);
