@@ -26,6 +26,8 @@ ADR-0001's other items stand. Replace item 1 with:
 
 > 1. **Rust core, a Rust desktop shell, native mobile shells.** On desktop the shell is `top-app`, a Rust binary. The whole application UI is egui, laid out in `top-ui` and drawn by the one painter of ADR-0006 §3.4 over `top-gfx`, in a window that SDL3 creates and owns. There is no Qt and no C ABI between the desktop shell and the runtime. Kotlin/Compose on Android and SwiftUI/Metal on iOS remain, and reach the runtime through the plain C ABI (`top-ffi`). libretro is a Rust `cdylib` and a static library. The C++23 tripwire stands as the owner's amendment of 2026-11-29 left it.
 
+**Amended 2026-12-23** ([issue #185](https://github.com/Tower-of-Power/topemu/issues/185)), decided by the architecture guardian: the C++23 tripwire named in the last sentence of the quoted item is retired. The ARM64 Rust-versus-C++ comparison has no recorded result, and it no longer informs anything now that the Rust SH-2 core is the production one. Instruction budgets and the performance census track speed.
+
 Item 4 already puts SDL3 on desktop for input. SDL3 now also owns the desktop window and the main loop.
 
 **Failing scenario.** A homebrew author stops at a breakpoint and wants a new panel that shows which rule fired. With the Qt shell that is a C ABI function, a C++ model class, a widget and a test in a second test runner, in a build that needs CMake beside Cargo. The panel next to it is egui, because ADR-0006 put the devtools there, so the author sees two toolkits in one window and we maintain both.

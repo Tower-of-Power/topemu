@@ -28,7 +28,7 @@ id = "HACK-0002"
 title = "NTSC V30 picture"
 status = "replaced-by-model"
 component = "top-vdp"
-issue = 155
+issue = 188
 default = false
 
 [[hacks]]
@@ -44,7 +44,7 @@ id = "HACK-0004"
 title = "Mid-line display transition"
 status = "active"
 component = "top-vdp"
-issue = 155
+issue = 188
 default = true
 
 [[hacks]]
@@ -52,7 +52,7 @@ id = "HACK-0005"
 title = "Line zero sprite prefetch"
 status = "replaced-by-model"
 component = "top-vdp"
-issue = 155
+issue = 188
 default = false
 
 [[hacks]]
@@ -60,7 +60,7 @@ id = "HACK-0006"
 title = "Odd sprite cache write"
 status = "replaced-by-model"
 component = "top-vdp"
-issue = 155
+issue = 188
 default = false
 
 [[hacks]]
@@ -68,7 +68,7 @@ id = "HACK-0007"
 title = "H32 sprite masking"
 status = "replaced-by-model"
 component = "top-vdp"
-issue = 155
+issue = 188
 default = false
 
 [[hacks]]
@@ -76,7 +76,7 @@ id = "HACK-0008"
 title = "Fine-scroll window sliver"
 status = "replaced-by-model"
 component = "top-vdp"
-issue = 155
+issue = 188
 default = false
 
 [[hacks]]
@@ -84,7 +84,7 @@ id = "HACK-0009"
 title = "MD1 debug layer forcing"
 status = "active"
 component = "top-vdp"
-issue = 155
+issue = 188
 default = true
 
 [[hacks]]
@@ -92,7 +92,7 @@ id = "HACK-0010"
 title = "SVP cartridge boot without internal ROM"
 status = "active"
 component = "top-svp"
-issue = 372
+issue = 228
 default = true
 
 [[hacks]]
@@ -116,7 +116,7 @@ id = "HACK-0013"
 title = "Native MD Mode 4 timing"
 status = "replaced-by-model"
 component = "top-vdp"
-issue = 514
+issue = 249
 default = false
 
 [[hacks]]
@@ -124,7 +124,7 @@ id = "HACK-0014"
 title = "Consuming GG RX data clears framing error"
 status = "replaced-by-model"
 component = "top-core"
-issue = 524
+issue = 251
 default = false
 
 [[hacks]]
@@ -132,7 +132,7 @@ id = "HACK-0015"
 title = "Game Gear link model revision 1"
 status = "active"
 component = "top-core"
-issue = 524
+issue = 251
 default = true
 
 [[hacks]]
@@ -148,7 +148,7 @@ id = "HACK-0017"
 title = "SC-3000 floating and overlapping I/O reads"
 status = "active"
 component = "top-core"
-issue = 547
+issue = 254
 default = true
 
 [[hacks]]
@@ -196,7 +196,7 @@ id = "HACK-0023"
 title = "Neo Geo CD atomic DMA and provisional bus cost"
 status = "active"
 component = "top-core"
-issue = 729
+issue = 267
 default = true
 
 [[hacks]]
@@ -204,7 +204,7 @@ id = "HACK-0024"
 title = "Neo Geo CD immediate VRAM port access"
 status = "active"
 component = "top-core"
-issue = 731
+issue = 268
 default = true
 
 [[hacks]]
@@ -212,7 +212,7 @@ id = "HACK-0025"
 title = "Neo Geo CD palette byte-write lane"
 status = "replaced-by-model"
 component = "top-core"
-issue = 732
+issue = 269
 default = false
 
 [[hacks]]

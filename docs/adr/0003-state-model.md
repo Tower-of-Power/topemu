@@ -1166,6 +1166,13 @@ measured quantity is the tail, not the mean:
 
 Until those measurements exist the defaults are depth 0 and no claim.
 
+> **Note of 2026-12-23** ([issue #185](https://github.com/Tower-of-Power/topemu/issues/185)).
+> The ARM64 Rust-versus-C++ tripwire that would have shared the ARM64 host
+> with these measurements is retired, because the Rust SH-2 core is the
+> production one and speed is tracked by instruction budgets and the
+> performance census. No ARM64 result for P3 is recorded. Pages stay 4 KiB, and the
+> gate above still applies to any speculative feature.
+
 **P3 measures**, on x86-64 and on ARM64, each separately:
 
 1. Ordinary play with no consumer; a 2-frame and a 4-frame lead; an

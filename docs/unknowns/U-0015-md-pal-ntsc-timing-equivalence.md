@@ -32,4 +32,4 @@ Make every E1.7 self-measuring ROM region-dual from day one (test-rom-census gap
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+PAL and NTSC share one per-line slot schedule in `crates/top-vdp`. The region changes only the vertical counter, field length and V30 handling, and no rate-dependent divergence is modelled. No hack is registered.

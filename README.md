@@ -4,11 +4,23 @@
 
 TopEmu stands for Tower of Power Emulator, named after the “Tower of Power”
 nickname for a Mega Drive, Mega CD and 32X stacked together.
-TopEmu is a pre-release emulator focused on hardware accuracy. It covers the Sega Mega Drive / Genesis, Mega CD / Sega CD, 32X and 32X
-CD, Master System, Game Gear, SG-1000, SC-3000, Neo Geo CD, and 3DO Interactive
-Multiplayer. Support for Pioneer LaserActive with the Sega PAC (Mega LD) and
-Super Nintendo / Super Famicom is in development. Atari Jaguar and Atari Jaguar CD
-are implemented and have yet to be verified with real software.
+
+TopEmu is a pre-release emulator focused on hardware accuracy. The library
+and the launcher cover these systems:
+
+| Maker | Systems |
+| --- | --- |
+| Sega | Mega Drive / Genesis, Mega CD / Sega CD, 32X, 32X CD, Master System, Game Gear, SG-1000, SC-3000, Mega LD (Pioneer LaserActive with the Sega PAC) |
+| Nintendo | NES / Famicom, Famicom Disk System, Super Nintendo / Super Famicom, Game Boy, Game Boy Color, Game Boy Advance |
+| NEC | PC Engine / TurboGrafx-16, SuperGrafx, CD-ROM² / TurboGrafx-CD, LD-ROM² (LaserActive), PC-FX |
+| SNK | Neo Geo (AES and MVS), Neo Geo CD, Neo Geo Pocket, Neo Geo Pocket Color |
+| Atari | 2600, 5200, 7800, XEGS (cartridges), Lynx, Jaguar, Jaguar CD |
+| 3DO | 3DO Interactive Multiplayer |
+
+Being listed does not mean that every game runs. The
+[compatibility pages](docs/compatibility/README.md) record what has been
+tested, and most systems have no sweep yet. Jaguar and Jaguar CD have yet to
+be verified with real software.
 
 ## Build from source
 

@@ -32,4 +32,4 @@ Once the hardware lab exists: register-write sweep ROMs (E1.7 style, results and
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+`crates/top-opn2` and `crates/top-psg` implement the register rules numbered in their module headers, each with its confidence level. The cases listed there as open have no hardware timing behind them, and no hack is registered.
