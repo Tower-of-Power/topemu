@@ -79,8 +79,7 @@
 //! # Known unknowns
 //!
 //! - `U-4901`: fetch slot patterns of `FMODE` 1 to 3.
-//! - `U-4902`: Lisa's register-to-pixel delays (file not yet written; it
-//!   comes with the first Lisa ticket).
+//! - `U-4902`: Lisa's register-to-pixel delays.
 //! - `U-4907`: the value read from a write-only or reserved register
 //!   (file not yet written; it comes with the bus decode).
 //! - `U-4909`: Copper comparator offset, wake-up cost and blocked slots.
@@ -107,4 +106,5 @@
 pub mod beam;
 pub mod blitter;
 pub mod copper;
+pub mod lisa;
 pub mod regs;

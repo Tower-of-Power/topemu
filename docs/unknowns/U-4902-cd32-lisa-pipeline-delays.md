@@ -1,0 +1,16 @@
+---
+system: cd32
+component: "Lisa display pipeline"
+question: "How many pixels after a register write does Lisa show its effect, for colour, control, scroll and sprite position registers in each resolution?"
+impact: high
+impact_note: "horizontal position of every mid-line colour and mode change"
+filed_from: "[Lisa specification](../../crates/top-aga/src/lisa.rs)"
+---
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-4902 — Lisa register-to-pixel delays
+
+- **Question** — A write that reaches Lisa in a given colour clock becomes visible some pixels later, and the delay differs between colour registers, `BPLCON0..4`, the scroll register and sprite positions, and between low, high and super-high resolution. The values for Lisa are not published. The order in which the two halves of a 24-bit colour become visible when written in consecutive slots is part of the question.
+- **Why it matters** — Copper-driven colour splits, mid-line mode changes and sprite multiplexing place writes to the pixel; a wrong delay shifts every such effect horizontally.
+- **What the references say** — The Amiga Hardware Reference Manual gives the register semantics and the bit-plane to display delay for the original chipset in general terms (official). The AGA register guide gives the new bits without timing (official, silent on the question). Community measurements exist for the original chipset's Denise (consensus); the research note found none in documentation form for Lisa.
+- **How it could be settled** — Research-only pass over the reference emulator (plan ticket R-5), then project test programs that step a write one colour clock at a time and capture the picture on real hardware.
+- **Current implementation choice** — None: `crates/top-aga/src/lisa.rs` holds the control fields and the colour table only; no pixel pipeline exists yet.
