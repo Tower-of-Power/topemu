@@ -119,6 +119,23 @@ fn run_ahead_and_rewind_leave_retained_evidence_unchanged() {
 }
 
 #[test]
+fn a_rewind_tells_once_that_the_battery_save_stopped() {
+    // MBC3 with a battery, then a board without one.
+    for (mapper, ram_code, told) in [(0x13, 2, true), (0, 0, false)] {
+        let mut session = boot(mapper, ram_code, false);
+        assert!(session.configure_rewind(2_000_000, 10));
+        for _ in 0..3 {
+            run(&mut session, ExecutionPhase::Retained);
+        }
+        assert!(session.take_save_notice().is_none());
+        session.rewind(1).unwrap();
+        assert_eq!(session.take_save_notice().is_some(), told);
+        session.rewind(1).unwrap();
+        assert!(session.take_save_notice().is_none());
+    }
+}
+
+#[test]
 fn lcd_off_keeps_synthetic_blank_intervals_and_file_load_marks_missing_prefix() {
     let mut session = boot(0, 0, true);
     assert_eq!(session.advance_to(Time::gb(20_000)).unwrap(), None);

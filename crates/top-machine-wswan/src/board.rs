@@ -6,6 +6,7 @@ use alloc::boxed::Box;
 use top_v30mz::Bus;
 use top_wswan::{
     cart::Banks,
+    dma::{General, GeneralControl},
     irq::{Controller, Source},
     keys::{self, Held},
     map::{self, PortOwner, Region, port},
@@ -227,8 +228,59 @@ impl Board {
             port::IRQ_ENABLE => self.irq.write_enable(value),
             port::IRQ_ACKNOWLEDGE => self.irq.acknowledge(value),
             port::KEYS => self.key_select = value & 0x70,
+            port::GDMA_CONTROL if self.model.is_colour() => {
+                self.ports[usize::from(index)] = value;
+                if GeneralControl(value).enable() {
+                    self.general_dma();
+                }
+            }
             _ => self.ports[usize::from(index)] = value,
         }
+    }
+
+    /// General DMA (quirk 6 of the crate header): the whole transfer runs at
+    /// the write that sets the start bit, and its clocks are charged to the
+    /// processor as wait states.
+    fn general_dma(&mut self) {
+        let mut source =
+            u32::from_le_bytes([self.ports[0x40], self.ports[0x41], self.ports[0x42], 0])
+                & 0xF_FFFE;
+        let mut destination = u16::from_le_bytes([self.ports[0x44], self.ports[0x45]]) & !1;
+        let mut length = u16::from_le_bytes([self.ports[0x46], self.ports[0x47]]) & !1;
+        let down = GeneralControl(self.ports[0x48]).decrement();
+        let mut copied: u16 = 0;
+        while length != 0 {
+            let fast = match self.region(source) {
+                Region::InternalRam | Region::InternalOpen => true,
+                Region::Rom0 | Region::Rom1 | Region::RomLinear => {
+                    self.system.rom_bus_16() && !self.system.rom_wait()
+                }
+                Region::Save | Region::BootRom => false,
+            };
+            if !fast {
+                break;
+            }
+            for half in 0..2 {
+                let value = self.read(source + half, 0);
+                let to = destination.wrapping_add(half as u16);
+                self.write(u32::from(to), value, 0);
+            }
+            if down {
+                source = source.wrapping_sub(2) & 0xF_FFFF;
+                destination = destination.wrapping_sub(2);
+            } else {
+                source = (source + 2) & 0xF_FFFF;
+                destination = destination.wrapping_add(2);
+            }
+            length -= 2;
+            copied += 1;
+        }
+        self.wait += General::cost(copied);
+        let source = source.to_le_bytes();
+        self.ports[0x40..0x43].copy_from_slice(&source[..3]);
+        self.ports[0x44..0x46].copy_from_slice(&destination.to_le_bytes());
+        self.ports[0x46..0x48].copy_from_slice(&length.to_le_bytes());
+        self.ports[0x48] &= 0x7F;
     }
 }
 

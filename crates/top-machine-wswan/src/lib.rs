@@ -26,7 +26,7 @@
 //! - catch-up of video and sound to the clock offset of each access (plan
 //!   decision D3): the `clock` argument of the bus is received and not yet
 //!   used;
-//! - the sound output, both DMA units, the serial port, the
+//! - the sound output, the sound DMA unit, the serial port, the
 //!   internal EEPROM, the cartridge EEPROM, clock and flash: their ports fall
 //!   through to the raw register file below;
 //! - the firmware-free start (plan decision D6): without a boot ROM the
@@ -59,6 +59,16 @@
 //!    the first-sprite and count registers are read live, and whether the
 //!    chip latches them with the table is part of U-4363. The one-line delay
 //!    of the panel is not applied.
+//! 6. **General DMA** (colour chips). Setting bit 7 of port `0x48` copies
+//!    words from cartridge ROM or internal RAM into internal RAM, and the
+//!    processor pays `5 + 2 x words` clocks. A source on the save RAM window,
+//!    or on cartridge ROM while the bus is 8-bit or has the wait state, stops
+//!    the transfer, also in the middle (research section 10). `inferred`,
+//!    not stated by the page as digested: the source, destination and length
+//!    ports end at their running values, so a completed transfer leaves a
+//!    length of zero; a stopped transfer costs for the words it did copy; a
+//!    source on the boot ROM stops it. The transfer happens whole at the
+//!    write, not spread over its clocks.
 //!
 //! ## Known unknowns
 //!
