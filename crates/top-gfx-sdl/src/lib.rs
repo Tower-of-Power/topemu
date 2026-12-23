@@ -163,6 +163,8 @@ pub struct SdlBackend {
     vsync_request: u32,
     vsync_swaps: Option<(i32, u32)>,
     active_vsync: i32,
+    /// The swap plan of the last presentation, if it was synchronized.
+    synced: Option<top_gfx::SyncedPresent>,
     timing_enabled: bool,
     timing: Option<top_gfx::PresentTiming>,
 }
@@ -345,6 +347,9 @@ impl GfxBackend for SdlBackend {
     }
     fn present_timing(&self) -> Option<top_gfx::PresentTiming> {
         self.timing
+    }
+    fn synced_present(&self) -> Option<top_gfx::SyncedPresent> {
+        self.synced
     }
 
     fn caps(&self) -> BackendCaps {
@@ -644,6 +649,8 @@ impl GfxBackend for SdlBackend {
         _: FrameCtx,
         request: PresentRequest,
     ) -> Result<PresentFeedback, SurfaceEvent> {
+        // Said again only by a presentation that ends synchronized.
+        self.synced = None;
         if request.vsync == Vsync::On && self.vsync_request == 0 {
             self.prepare_vsync(1);
         }
@@ -711,6 +718,13 @@ impl GfxBackend for SdlBackend {
             }
         }
         self.timing = timing;
+        // The plan alone: SDL has no presentation timestamp, and a return
+        // from `SDL_RenderPresent` is not a scanout time (issue 1011). The
+        // shell validates a cadence from it before it estimates anything.
+        self.synced = u32::try_from(interval)
+            .ok()
+            .filter(|interval| *interval != 0)
+            .map(|interval| top_gfx::SyncedPresent { interval, swaps });
         Ok(PresentFeedback::default())
     }
     fn read_back(&mut self, target: ReadTarget<'_>, out: &mut [u8]) -> Result<ImageInfo, GfxError> {

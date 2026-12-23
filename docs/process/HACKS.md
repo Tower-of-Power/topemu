@@ -24,6 +24,33 @@ BIOS or boot-ROM alternative is a boot-time **Machine-altering** option:
 - listed visibly in the UI, logs, and `IntegrityReport`; and
 - refused under `Hardcore`, `Ranked`, and `Verify` integrity claims.
 
+### Optional enhancements
+
+An **optional enhancement** deliberately makes the machine differ from the
+hardware because the user asked for it: a faster coprocessor clock, waived
+wait states, a skipped idle loop. There is no hole in the model behind it and
+no measurement that would retire it, so it is **not debt** and has no open
+`tech-debt:hack` issue. Only a decision to drop the option removes it.
+
+An enhancement that already has a `HACK-NNNN` id keeps it, with its `HackId`
+gate, settings key and ledger file, because states, replays and saved settings
+name that id. Its registry row carries `status = "enhancement"` instead of
+`active`, and its `issue` is the closed record of the decision. New
+enhancements do not need a `HACK-NNNN` id at all.
+
+Under ADR-0005 an enhancement is a **Machine-altering** option:
+
+- off by default (`default = false` in the registry);
+- declared `EnhancementClass::MachineAltering` in the option schema, so the
+  frontends show it as altering the machine and integrity modes lock it;
+- bound into machine, savestate, movie and netplay identity;
+- listed in the UI, logs and `IntegrityReport` while it is on; and
+- refused under `Hardcore`, `Ranked` and `Verify` integrity claims, and by an
+  execution mode whose result is a hardware-timing claim (the Mega Drive
+  family's global Exact). A debugging profile may admit it if it reports it.
+
+An option that fails one of these points is a hack, or a bug.
+
 ## Rules
 
 1. **Registered.** Every hack has an id (`HACK-0001`) and a ledger file
@@ -114,11 +141,13 @@ Machine-altering, is bound to state and replay identity, and is refused for
 
 ## Optional 32X cartridge ROM enhancement
 
-[HACK-0027](../hacks/HACK-0027-x32-fast-cartridge-rom.md) registers
-**Fast cartridge ROM access (homebrew)** for cartridge 32X Play. It is
-per game and off by default. Global Exact and integrity-mode entry refuse
-the enhanced machine. The active option is visible in the status bar and
-bound to state and replay identity.
+[HACK-0027](../hacks/HACK-0027-x32-fast-cartridge-rom.md) is the optional
+enhancement **Fast cartridge ROM access (homebrew)** for cartridge 32X Play
+(`status = "enhancement"`, not debt). It is per game and off by default.
+Global Exact and integrity-mode entry refuse the enhanced machine. The active
+option is visible in the status bar and bound to state and replay identity.
+It makes the emulated cartridge faster, not the emulator: the SH-2s run more
+code per field, so the host cost per field rises.
 
 ## Metal Slug X serial protection work-RAM shortcut
 
@@ -143,6 +172,11 @@ disable-able via `LynxConfig::bll_direct_load = false`, bound into launch and
 `File` savestate identity, and unconditionally refused under `Hardcore`,
 `Ranked` and `Verify` integrity claims.
 
-[HACK-0030](../hacks/HACK-0030-jag-idle-loop-skip.md) registers the opt-in
-Jaguar 68000 console-ROM idle-loop shortcut. It suppresses branch fetches,
-changes bus contention and is refused for all integrity claims.
+## Optional Jaguar idle-loop skip
+
+[HACK-0030](../hacks/HACK-0030-jag-idle-loop-skip.md) is the optional
+enhancement **Idle-loop skip** for the Jaguar (`status = "enhancement"`, not
+debt). It suppresses the branch fetches of a 68000 self-branch in console ROM,
+which changes bus contention. It is off by default, declared machine-altering
+in the option schema, bound to state, replay and peer identity, and refused
+for all integrity claims.
