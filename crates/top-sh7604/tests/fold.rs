@@ -2304,6 +2304,8 @@ fn uncached_fetches_match_across_bus_and_budget_cuts() {
                 state.regs.r[4] = 0x340;
                 core.load_scalars(&state);
             }
+            // A reload starts a new count.
+            let mut retired = 0;
             for cut in 0..192 {
                 if cut % 13 == 12 {
                     #[cfg(feature = "fold-coverage")]
@@ -2311,6 +2313,7 @@ fn uncached_fetches_match_across_bus_and_budget_cuts() {
                         collect_coverage(&mut coverage, &mut cpu);
                         collect_coverage(&mut reference_coverage, &mut reference);
                     }
+                    retired += cpu.retired();
                     cpu = copy_chip(&cpu);
                     reference = copy_chip(&reference);
                     reference.set_fast_paths(false);
@@ -2331,7 +2334,8 @@ fn uncached_fetches_match_across_bus_and_budget_cuts() {
                     (prefix, delivery, cut),
                 );
             }
-            assert!(cpu.retired() > 16, "{prefix:08x} {delivery:?}");
+            retired += cpu.retired();
+            assert!(retired > 16, "{prefix:08x} {delivery:?}");
             #[cfg(feature = "fold-coverage")]
             {
                 collect_coverage(&mut coverage, &mut cpu);
