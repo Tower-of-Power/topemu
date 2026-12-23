@@ -734,6 +734,28 @@ impl DesktopOptions {
         }
     }
 
+    /// Offer the 32X CD execution profile on the 32X page while it shows a
+    /// cartridge paired with a Mega CD disc. That cartridge starts as 32X CD,
+    /// so the choice has to be reachable before its first start.
+    pub fn set_paired_profile(&mut self, paired: bool) {
+        let is_profile = |option: &OptionDef| option.key == top_session::X32CD_PROFILE_KEY;
+        let schema = &mut self.mars.schema;
+        if schema.iter().any(is_profile) == paired {
+            return;
+        }
+        if !paired {
+            schema.retain(|option| !is_profile(option));
+            return;
+        }
+        let row = self.x32cd.schema.iter().find(|option| is_profile(option));
+        let row = row.expect("32X CD has an execution profile").clone();
+        let at = schema
+            .iter()
+            .rposition(|option| option.category == row.category)
+            .map_or(schema.len(), |last| last + 1);
+        schema.insert(at, row);
+    }
+
     pub fn region_option(&self) -> &OptionDef {
         self.md
             .schema
@@ -1132,6 +1154,33 @@ mod tests {
                 .any(|category| category.key == "video"),
             "Neo Geo CD has a Video tab for its shader"
         );
+    }
+
+    #[test]
+    fn the_32x_page_offers_the_execution_profile_only_for_a_paired_cartridge() {
+        let mut desktop = DesktopOptions::default();
+        let rows = |desktop: &DesktopOptions| {
+            let schema = desktop.for_system(System::S32x).schema();
+            schema.iter().map(|row| row.key.clone()).collect::<Vec<_>>()
+        };
+        let plain = rows(&desktop);
+        assert!(
+            !plain
+                .iter()
+                .any(|key| key == top_session::X32CD_PROFILE_KEY)
+        );
+        for _ in 0..2 {
+            desktop.set_paired_profile(true);
+        }
+        let paired = rows(&desktop);
+        assert_eq!(paired.len(), plain.len() + 1);
+        assert!(
+            paired
+                .iter()
+                .any(|key| key == top_session::X32CD_PROFILE_KEY)
+        );
+        desktop.set_paired_profile(false);
+        assert_eq!(rows(&desktop), plain);
     }
 
     #[test]

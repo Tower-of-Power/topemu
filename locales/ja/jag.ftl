@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 
+# Context: Launch-failure reason: a .jag, .abs or .cof file whose contents are not a Jaguar program. ABS, COFF and JagServer are file formats. Room: a paragraph.
+error-not-jaguar = このファイルは Jaguar 用ではありません。{ -product-name } が開けるのは、カートリッジイメージ（.j64、.jag、.rom）か、ABS、COFF、JagServer 形式の実行ファイルです。Jaguar のカートリッジだとわかっている場合は、カートリッジのシステムを選んでもう一度開いてください。
+
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = 実行プロファイル
     .help = プレイは高速で、普段のプレイに適しています。正確はハードウェアのタイミングを一つずつ再現するため大幅に遅くなりますが、タイミングデバッガーと整合性の認証に必要です。設定はゲームを開いたときに適用されます。

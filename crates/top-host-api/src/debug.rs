@@ -184,6 +184,7 @@ pub enum RuleSelector {
 /// and device emitters. Plain PC rules retain the original CPU source IDs.
 pub const ANY_EVENT_SOURCE: SourceId = SourceId(u32::MAX);
 
+pub use top_bus::CycleKind;
 pub use top_bus::observe::{RuleAction, RuleHit, RuleHitCategory, RuleStatus, RuleTrigger};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -392,7 +393,7 @@ pub struct CpuActivity {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CpuAccess {
     pub address: u32,
-    pub kind: top_bus::CycleKind,
+    pub kind: CycleKind,
     pub pending: bool,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -507,6 +508,13 @@ pub struct Register {
     pub name: &'static str,
     pub value: u64,
     pub bits: u8,
+}
+
+/// One named bit of a register.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RegisterFlag {
+    pub name: &'static str,
+    pub bit: u8,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2498,6 +2506,11 @@ pub trait Probe {
     /// # Errors
     /// Returns an error if the master or view is unavailable.
     fn registers(&self, master: SourceId) -> Result<Vec<Register>, DebugError>;
+    /// The named bits of one of this CPU's registers, most significant first.
+    /// Empty for a register that holds a plain number.
+    fn register_flags(&self, _master: SourceId, _register: &str) -> &'static [RegisterFlag] {
+        &[]
+    }
     /// Whether this probe supports last-writer tracking and whether it is enabled.
     fn last_writer_tracking(&self) -> Option<bool> {
         None

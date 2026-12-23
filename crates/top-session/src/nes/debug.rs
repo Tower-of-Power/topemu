@@ -150,6 +150,7 @@ impl Debugger {
 
     fn has_active_state(&self) -> bool {
         self.inspect.obs.has_active_tools()
+            || !self.inspect.obs.rules.is_empty()
             || !self.freeze.is_empty()
             || !self.edits.is_empty()
             || self.search.is_some()
@@ -167,6 +168,7 @@ impl Debugger {
         self.search = None;
         self.last_run = None;
         self.expired = None;
+        self.restart_rules();
         self.break_logs();
         for edit in &mut self.edits {
             edit.historical = true;
@@ -309,6 +311,7 @@ impl NesSession {
                 condition,
                 value: None,
                 data_only: false,
+                disabled: false,
             },
         );
         Ok(id)
@@ -530,6 +533,7 @@ impl NesSession {
             config,
             aligned_resampler,
         );
+        debug.record_failures();
         if result.frame_cut
             && let Some((id, step, _)) = debug.inspect.obs.step
         {

@@ -117,6 +117,7 @@ impl NesBoardKind {
     pub const fn mapper_number(self) -> u16 {
         match self {
             Self::Nrom | Self::Fds => 0,
+            Self::Mmc1(Mmc1Variant::Mmc1a) => 155,
             Self::Mmc1(_) => 1,
             Self::Discrete(variant) => match variant {
                 DiscreteVariant::Uxrom => 2,
@@ -127,7 +128,7 @@ impl NesBoardKind {
                 DiscreteVariant::Gxrom => 66,
                 DiscreteVariant::Bf9093 | DiscreteVariant::Bf9097 => 71,
             },
-            Self::Mmc3(Mmc3Revision::DxRom) => 206,
+            Self::Mmc3(Mmc3Revision::DxRom | Mmc3Revision::DxRomFixed) => 206,
             Self::Mmc3(_) => 4,
             Self::Mmc5 { .. } => 5,
             Self::Fme7 { .. } => 69,
@@ -177,6 +178,7 @@ impl NesBoardKind {
                 Mmc3Revision::McAcc => "MC-ACC",
                 Mmc3Revision::Alternate => "MMC3A",
                 Mmc3Revision::DxRom => "DxROM",
+                Mmc3Revision::DxRomFixed => "Namcot 3407",
             },
             Self::Mmc1(variant) => match variant {
                 Mmc1Variant::Standard => "MMC1",
@@ -185,6 +187,7 @@ impl NesBoardKind {
                 Mmc1Variant::Sorom => "SOROM",
                 Mmc1Variant::Surom => "SUROM",
                 Mmc1Variant::Sxrom => "SXROM",
+                Mmc1Variant::Mmc1a => "MMC1A",
             },
             Self::Fme7 {
                 expansion_audio: true,
@@ -257,6 +260,7 @@ const fn tier2_name(mapper: u16, submapper: u8) -> &'static str {
         (64, _) => "RAMBO-1",
         (65, _) => "Irem H3001",
         (68, _) => "Sunsoft-4",
+        (67, _) => "Sunsoft-3",
         (70, _) => "Bandai 74x161",
         (75, _) => "VRC1",
         (73, _) => "VRC3",
@@ -272,6 +276,9 @@ const fn tier2_name(mapper: u16, submapper: u8) -> &'static str {
         (118, _) => "TxSROM",
         (119, _) => "TQROM",
         (140, _) => "Jaleco JF-11/14",
+        (72, _) => "Jaleco JF-17",
+        (86, _) => "Jaleco JF-13",
+        (92, _) => "Jaleco JF-17 variant",
         (148, _) => "Tengen 800008 / SA-008-A",
         (13, _) => "CPROM",
         (89, _) => "Sunsoft-2 (Sunsoft-3 PCB)",
@@ -906,7 +913,8 @@ fn capture_mmc1(board: &super::Mmc1Board, mirroring: Mirroring) -> BoardParts {
             Mmc1Variant::Standard
             | Mmc1Variant::Serom
             | Mmc1Variant::Snrom
-            | Mmc1Variant::Surom => 0,
+            | Mmc1Variant::Surom
+            | Mmc1Variant::Mmc1a => 0,
         };
         let offset = (usize::from(bank) * PRG_8K) % prg_ram_len;
         ram_window(0x6000, bank, offset, true, false)
@@ -915,6 +923,9 @@ fn capture_mmc1(board: &super::Mmc1Board, mirroring: Mirroring) -> BoardParts {
     };
     let fixed_flags = if config.variant == Mmc1Variant::Serom {
         [true, true, true, true]
+    } else if config.variant == Mmc1Variant::Mmc1a && state.prg & 0x10 != 0 {
+        // PRG register bit 3 also selects half of the fixed window.
+        [false, false, false, false]
     } else {
         match (state.control >> 2) & 3 {
             2 => [true, true, false, false],
@@ -948,7 +959,7 @@ fn capture_mmc3(board: &super::Mmc3Board, mirroring: Mirroring) -> BoardParts {
     let config = board.config();
     let state = board.save_state();
     let w6000 = match config.revision {
-        Mmc3Revision::DxRom => open_window(0x6000, true),
+        Mmc3Revision::DxRom | Mmc3Revision::DxRomFixed => open_window(0x6000, true),
         Mmc3Revision::Mmc6 => {
             if config.prg_ram_len != 0
                 && (state.select & 0x20) != 0
@@ -970,14 +981,15 @@ fn capture_mmc3(board: &super::Mmc3Board, mirroring: Mirroring) -> BoardParts {
         }
     };
     let swap = (state.select & 0x40) != 0;
+    let unbanked = config.revision == Mmc3Revision::DxRomFixed;
     let windows = [
         w6000,
-        rom_window(board, 0x8000, swap),
-        rom_window(board, 0xa000, false),
+        rom_window(board, 0x8000, swap || unbanked),
+        rom_window(board, 0xa000, unbanked),
         rom_window(board, 0xc000, !swap),
         rom_window(board, 0xe000, true),
     ];
-    let irq = if config.revision == Mmc3Revision::DxRom {
+    let irq = if config.revision.is_namco108() {
         NesBoardIrqState::None
     } else {
         NesBoardIrqState::Mmc3 {

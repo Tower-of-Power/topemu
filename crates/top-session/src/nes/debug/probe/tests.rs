@@ -5,7 +5,7 @@ use core::num::NonZeroU64;
 use top_core::nes::NesConfig;
 use top_host_api::{
     AccessFilter, AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs,
-    PcmBatch, RunControl, RunOutcome as HostOutcome, StopReason, VideoOut,
+    PcmBatch, RunControl, RunOutcome as HostOutcome, StateContext, StopReason, VideoOut,
 };
 
 use super::*;
@@ -229,6 +229,47 @@ fn marks_count_without_a_stop_and_once_disables() {
     assert!(nes.rule_status(once).unwrap().disabled);
     assert_eq!(nes.rule_hits().len(), 2);
     assert_eq!(nes.rules().len(), 2);
+}
+
+#[test]
+fn a_condition_that_cannot_be_evaluated_disables_the_rule() {
+    let mut nes = session();
+    let start = nes.save_bytes(StateContext::SameBinary).unwrap();
+    let failing = nes
+        .set_rule(Rule {
+            source: CPU,
+            selector: RuleSelector::Conditional {
+                trigger: RuleTrigger::Pc(0xc007),
+                options: RuleOptions {
+                    condition: Some("a / 0 == 0".into()),
+                    ..RuleOptions::default()
+                },
+            },
+        })
+        .unwrap();
+    // The loop meets the address again, but the rule fails only once.
+    for _ in 0..2 {
+        assert!(run(&mut nes).0.is_none());
+        let status = nes.rule_status(failing).unwrap();
+        assert!(status.disabled);
+        assert_eq!((status.unavailable, status.matches), (1, 0));
+        assert!(matches!(
+            status.last.unwrap().category,
+            RuleHitCategory::Unavailable {
+                reason: "division by zero",
+                ..
+            }
+        ));
+        assert_eq!(nes.rule_hits().len(), 1);
+        assert_eq!(nes.rules().len(), 1);
+        assert!(!Probe::armed(&nes));
+    }
+    // A loaded state keeps the rule and starts its history again.
+    nes.load_bytes(StateContext::SameBinary, &start).unwrap();
+    assert!(Probe::armed(&nes));
+    assert!(nes.rule_hits().is_empty());
+    assert!(run(&mut nes).0.is_none());
+    assert_eq!(nes.rule_status(failing).unwrap().unavailable, 1);
 }
 
 #[test]
