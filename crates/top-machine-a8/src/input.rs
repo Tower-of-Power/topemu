@@ -26,6 +26,7 @@ pub enum KeyboardInput {
     Modifier { modifier: Modifier, pressed: bool },
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum PanelInput {
     Console(ConsoleInput),
     Keyboard(KeyboardInput),
