@@ -2,7 +2,7 @@
 pub(crate) mod anaglyph;
 mod mars;
 mod ti;
-pub(crate) use mars::{MarsPicture, MarsSnapshot};
+pub(crate) use mars::MarsPicture;
 pub use ti::{TI_COMPONENT, TI_COMPOSITE};
 
 use alloc::{vec, vec::Vec};
