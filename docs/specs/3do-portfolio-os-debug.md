@@ -31,13 +31,13 @@ during power-on reset, ROM POST, DIPIR execution, or bare-metal homebrew runs.
 
 1. **Reset overlay check:** Immediately after hard or soft reset, low addresses
    (`0x0000_0000..=0x02FF_FFFF`) mirror the selected 1 MiB boot ROM until the
-   first low-RAM store clears the reset overlay (`crates/top-core/src/tdo/board.rs`
+   first low-RAM store clears the reset overlay (`crates/top-machine-tdo/src/board.rs`
    note 1). Passive inspection must either verify that the reset shadow is
    inactive or reject any candidate whose pointers resolve into ROM/unwritten
    memory.
 2. **Fitted physical RAM bounds:** Determine the fitted DRAM and VRAM extents
    from the live MADAM `MSYSBits` (`0x0330_0004`) decode in
-   `crates/top-core/src/tdo/board.rs` note 1 and `Madam::ram_layout()`
+   `crates/top-machine-tdo/src/board.rs` note 1 and `Madam::ram_layout()`
    (matching DIPIR and `FindRamSize` in `mem.c:340-384`), producing
    `dram_size`, `vram_start`, and `vram_size`:
    - Retail baseline (`MSYSBits = 0x29`, Panasonic FZ-1 / FZ-10): 2 MiB DRAM at

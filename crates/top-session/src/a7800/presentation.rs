@@ -16,7 +16,7 @@ use top_host_api::{
 };
 use top_time::A7800Timebase;
 
-use crate::{FrameDigests, HostedRewindPicture, hosted_rewind};
+use crate::{FrameDigests, HostedRewindPicture, hosted_rewind, picture_codec};
 
 use super::debug::A7800SharedObserver;
 
@@ -656,17 +656,13 @@ impl Picture {
         if self.codes.is_empty() {
             return None;
         }
-        let mut pixels = vec![0; self.codes.len() * 4];
-        for (word, code) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(&self.codes) {
-            *word = code.0.to_le_bytes();
-        }
         let words = HostedRewindPicture {
             width: u32::try_from(self.codes.len()).ok()?,
             height: 1,
             pitch: u32::try_from(self.codes.len() * 4).ok()?,
             format: PixelFormat::Xrgb8888,
             aspect: ratio(1, 1),
-            pixels: pixels.into_boxed_slice(),
+            pixels: picture_codec::code_pixels(&self.codes).into_boxed_slice(),
         };
         Some(StoredPicture::new(Arc::new(words), (self.tia, self.field)))
     }
@@ -677,13 +673,8 @@ impl Picture {
     /// Refuses malformed packed codes.
     pub(super) fn restore(stored: &StoredPicture) -> Result<Self, StateError> {
         let (tia, field) = stored.about;
-        let words = stored.pixels()?;
-        let (words, _) = words.pixels.as_chunks::<4>();
         Ok(Self {
-            codes: words
-                .iter()
-                .map(|&word| PixelCode(u32::from_le_bytes(word)))
-                .collect(),
+            codes: picture_codec::pixel_codes(&stored.pixels()?.pixels),
             tia,
             surface: Vec::new(),
             field,

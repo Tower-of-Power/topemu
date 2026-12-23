@@ -857,7 +857,7 @@
 //!     0`, `frame_open == true`, prohibited by Errata DMA #6 p. 120)
 //!     update aligned descriptors for subsequent beats without a mid-frame
 //!     `Load`; re-arming during the 4-scanline tail waits for the wire to
-//!     finish before opening a fresh `Load`. See `top-core/src/tdo/pbus.rs`
+//!     finish before opening a fresh `Load`. See `top-machine-tdo/src/pbus.rs`
 //!     §§1–2 for the full Event Broker login/debounce audit and Opera/MAME
 //!     divergences. \[1]\[2]\[3]\[7]\[8]\[18]
 //!
