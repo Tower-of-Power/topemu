@@ -23,7 +23,7 @@ use top_probe::{
     },
 };
 
-use super::{A8Operation, A8Refusal, A8Session, A8Staging, debug::SALLY};
+use super::{A8Operation, A8Refusal, A8Session, A8Staging, debug::SALLY, memory::Writers};
 use crate::{
     Pcm,
     a5200::rules::{self, ArmedRule, Condition, Goal, PendingStep, Sample},
@@ -44,6 +44,7 @@ pub(super) struct A8Observer {
     pub statuses: BTreeMap<RuleId, RuleStatus>,
     pub hits: VecDeque<RuleHit>,
     pub step: Option<PendingStep>,
+    pub writers: Option<Writers>,
 }
 
 impl A8Observer {
@@ -62,7 +63,10 @@ impl A8Observer {
 
     /// Whether a run has to be observed at all.
     fn enabled(&self) -> bool {
-        self.collect || self.stopping() || self.rules.keys().any(|id| self.live(*id))
+        self.collect
+            || self.writers.is_some()
+            || self.stopping()
+            || self.rules.keys().any(|id| self.live(*id))
     }
 
     fn live(&self, id: RuleId) -> bool {
@@ -70,15 +74,23 @@ impl A8Observer {
     }
 
     pub fn idle(&self) -> bool {
-        !self.collect && self.stop_pc.is_none() && self.step.is_none() && self.rules.is_empty()
+        !self.collect
+            && self.writers.is_none()
+            && self.stop_pc.is_none()
+            && self.step.is_none()
+            && self.rules.is_empty()
     }
 
     /// Forget everything tied to a timeline that a load or a power cycle left.
-    pub fn clear_history(&mut self) {
+    /// Last-writer coverage starts again at `cut`.
+    pub fn clear_history(&mut self, cut: Time) {
         self.journal.clear();
         self.statuses.clear();
         self.hits.clear();
         self.step = None;
+        if self.writers.is_some() {
+            self.writers = Some(Writers::new(cut));
+        }
     }
 }
 
@@ -121,6 +133,9 @@ impl Observer for A8Observer {
         if self.collect && self.journal.len() < MAX_PROBES {
             self.journal.push(*event);
         }
+        if let Some(writers) = &mut self.writers {
+            writers.probe(event, ctx);
+        }
         let Some(sample) = Sample::new(event, ctx.interrupt, None) else {
             return Flow::Continue;
         };
@@ -160,6 +175,7 @@ impl Observer for A8Observer {
 
 pub(super) struct Mark {
     probes: usize,
+    writers: Option<(usize, Option<u32>)>,
     statuses: BTreeMap<RuleId, RuleStatus>,
     hits: VecDeque<RuleHit>,
 }
@@ -170,6 +186,7 @@ impl Rewind for A8Observer {
     fn mark(&mut self) -> Mark {
         Mark {
             probes: self.journal.len(),
+            writers: self.writers.as_ref().map(Writers::mark),
             statuses: self.statuses.clone(),
             hits: self.hits.clone(),
         }
@@ -177,6 +194,9 @@ impl Rewind for A8Observer {
 
     fn rewind(&mut self, mark: &Mark) {
         self.journal.truncate(mark.probes);
+        if let (Some(writers), Some(mark)) = (&mut self.writers, mark.writers) {
+            writers.rewind(mark);
+        }
         self.statuses.clone_from(&mark.statuses);
         self.hits.clone_from(&mark.hits);
     }
@@ -263,6 +283,12 @@ impl Retain for Output<'_, '_> {
     }
 }
 
+fn commit_writers(obs: &mut A8Observer, cut: Time) {
+    if let Some(writers) = &mut obs.writers {
+        writers.commit(cut);
+    }
+}
+
 pub(super) fn play(
     system: &mut top_core::System<top_core::a8::A8>,
     staging: &mut A8Staging,
@@ -283,8 +309,9 @@ pub(super) fn play(
     };
     inspect.stopping = inspect.obs.stopping();
     if !inspect.stopping {
-        return match system.run_a8_with_output(inspect, target, &mut staging.recovery, &mut output)
-        {
+        let result = system.run_a8_with_output(inspect, target, &mut staging.recovery, &mut output);
+        commit_writers(&mut inspect.obs, system.cut());
+        return match result {
             top_core::RunOutcome::Reached(cut) if cut == target => Ok(()),
             _ => Err(stopped(system.cut(), target)),
         };
@@ -299,6 +326,7 @@ pub(super) fn play(
         },
         &mut output,
     );
+    commit_writers(&mut inspect.obs, system.cut());
     match result {
         top_core::RunOutcome::Reached(cut) if cut == target => Ok(()),
         top_core::RunOutcome::Stopped { cut, stops } => {
