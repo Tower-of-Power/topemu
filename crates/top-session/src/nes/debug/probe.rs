@@ -663,6 +663,14 @@ impl Debugger {
 }
 
 impl Probe for NesSession {
+    fn nes_ext(&self) -> Option<&dyn top_host_api::NesProbeExt> {
+        Some(self)
+    }
+
+    fn nes_ext_mut(&mut self) -> Option<&mut dyn top_host_api::NesProbeExt> {
+        Some(self)
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
     }
