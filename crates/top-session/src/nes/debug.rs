@@ -178,6 +178,10 @@ impl Debugger {
         }
     }
 
+    pub(super) fn clear_search(&mut self) {
+        self.search = None;
+    }
+
     pub(super) fn admitted_event(&mut self) {
         // A slot already contains admitted inputs. A later host admission
         // changes its future queue, so start a fresh reverse window.
@@ -682,7 +686,11 @@ impl NesSession {
         let cut = self.cut();
         if let Some(debug) = self.debugger.as_mut() {
             debug.admitted_event();
-            debug.search = None;
+            // A freeze repeats at every field. Dropping the search there would
+            // end it right after its first result is frozen.
+            if !freeze {
+                debug.search = None;
+            }
             debug.inspect.invalidate_history();
             debug.inspect.obs.step = None;
             debug.inspect.obs.reset_profile_span();
