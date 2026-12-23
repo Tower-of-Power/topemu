@@ -15,8 +15,9 @@ use super::{
     machine::{BLITTER, CPU, DSP, GPU, OP, REFRESH},
 };
 use crate::{
-    Exec, Inspect, Play, Rewind, RunOutcome, System, TableKind,
+    Exec, Inspect, Play, ProfiledPlay, Rewind, RunOutcome, System, TableKind,
     exec::{Composition, Execution},
+    profile::{Hooks, Stage},
 };
 
 const SP: [u8; 4] = [0x00, 0x20, 0x00, 0x00];
@@ -997,7 +998,7 @@ fn play_op_leaves_a_phrase_tied_to_wrapped_hdb_for_the_timed_bus() {
         board
             .op
             .sample_video(at, &board.tom.raster, &mut bus, &mut ());
-        super::play::video::handoff(&mut board, &mut bus, at, &mut signals);
+        super::play::video::handoff(&mut board, &mut bus, at, &mut signals, ());
         if at == 129 {
             assert_eq!(board.tom.raster.clocks_to_next_hdb(), Some(7));
             assert_eq!(board.op.engine.transfer().unwrap().address, 0x2008);
@@ -1411,6 +1412,63 @@ fn guest_starts_gpu_op_and_blitter_from_cold_reset() {
     }
 }
 
+/// Work counted for each stage, and whether the stage was entered.
+#[derive(Clone, Copy)]
+struct Stages<'a>(&'a [core::cell::Cell<(u64, bool)>; Stage::ALL.len()]);
+
+impl Hooks for Stages<'_> {
+    type Guard = ();
+    fn scope(self, stage: Stage) {
+        let cell = &self.0[stage as usize];
+        cell.set((cell.get().0, true));
+    }
+    fn work(self, stage: Stage, count: u64) {
+        let cell = &self.0[stage as usize];
+        cell.set((cell.get().0 + count, cell.get().1));
+    }
+}
+
+#[test]
+fn measured_stages_change_nothing_and_count_the_work_of_each_component() {
+    use super::ExecutionProfile;
+
+    for execution in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+        for (firmware, start, expected) in [
+            (
+                startup_firmware as fn() -> Firmware,
+                (|_| {}) as fn(&mut System<Jag>),
+                &[
+                    Stage::M68000,
+                    Stage::JagGpu,
+                    Stage::JagBlitter,
+                    Stage::JagObjects,
+                ][..],
+            ),
+            (
+                jerry_firmware,
+                start_jerry_program,
+                &[Stage::M68000, Stage::JagDsp],
+            ),
+        ] {
+            let boot = || {
+                let mut sys = power_on_with_profile(firmware(), None, execution);
+                start(&mut sys);
+                sys
+            };
+            let [mut plain, mut measured] = [boot(), boot()];
+            let end = 8192 * plain.jag_timebase().system_period().get();
+            run(&mut plain, &mut Play, end);
+            let cells = core::array::from_fn(|_| core::cell::Cell::default());
+            run(&mut measured, &mut ProfiledPlay(Stages(&cells)), end);
+            assert_eq!(position(&measured), position(&plain), "{execution:?}");
+            for &stage in expected {
+                let (work, entered) = cells[stage as usize].get();
+                assert!(work > 0 && entered, "{execution:?} {}", stage.label());
+            }
+        }
+    }
+}
+
 #[test]
 fn soft_reset_returns_to_the_same_start_up_state() {
     let mut sys = startup();
@@ -1598,6 +1656,11 @@ fn jerry_firmware() -> Firmware {
 
 fn jerry_program() -> System<Jag> {
     let mut sys = System::jag_power_on(jerry_firmware(), None, 0, NonZeroU64::MIN).unwrap();
+    start_jerry_program(&mut sys);
+    sys
+}
+
+fn start_jerry_program(sys: &mut System<Jag>) {
     let machine = &mut sys.machine.sys;
     // Authored DSP code reads a synthetic wave coefficient, writes distinct
     // values to the two TX registers, and stops through its own D_CTRL.
@@ -1642,7 +1705,6 @@ fn jerry_program() -> System<Jag> {
             0,
         );
     }
-    sys
 }
 
 fn jerry_audio<X: Exec>(sys: &mut System<Jag>, exec: &mut X, at: u64, pcm: &mut JerryPcm)
@@ -1913,7 +1975,7 @@ fn play_blitter_preserves_a_declined_prefix_and_observes_one_end() {
                 at,
             );
         }
-        super::play::blit::launch(&mut board, &mut bus, at);
+        super::play::blit::launch(&mut board, &mut bus, at, ());
         let blitter = &mut board.blitter;
         let due = blitter.deadline().unwrap();
         assert!(due > at);
