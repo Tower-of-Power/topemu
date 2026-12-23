@@ -389,6 +389,10 @@ pub enum ShellCommand {
     FindLibraryHack(GameId, usize),
     /// Start a variant that packs make of a library game.
     PlayVariant(GameId, usize),
+    /// Choose a pack to remember for a library game.
+    AddPack(GameId),
+    /// Forget a pack added to a library game.
+    RemovePack(GameId, usize),
     RevealLibraryGame(GameId),
     VolumeUp,
     VolumeDown,
@@ -521,6 +525,8 @@ fn library_command(command: GameListCommand) -> ShellCommand {
         GameListCommand::ApplyPatchFile(id) => ShellCommand::ApplyPatchFile(Some(id)),
         GameListCommand::FindHack(id, index) => ShellCommand::FindLibraryHack(id, index),
         GameListCommand::PlayVariant(id, index) => ShellCommand::PlayVariant(id, index),
+        GameListCommand::AddPack(id) => ShellCommand::AddPack(id),
+        GameListCommand::RemovePack(id, index) => ShellCommand::RemovePack(id, index),
         GameListCommand::GameSettings(id) => ShellCommand::OpenLibraryGameSettings(id),
         GameListCommand::Reveal(id) => ShellCommand::RevealLibraryGame(id),
         GameListCommand::Launch(id) => ShellCommand::Launch(id),
