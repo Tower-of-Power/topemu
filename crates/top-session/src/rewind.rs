@@ -12,12 +12,15 @@ use top_state::{Cursor, Put, Scratch, ack};
 
 use crate::{
     NativeSession,
-    hosted_rewind::{HostedRewindPicture, PackedPicture},
+    hosted_rewind::{HostedRewindPicture, PackedPicture, StoredPicture},
     state::positional_error,
 };
 
 const DEFAULT_FIELDS: usize = 600;
 pub(crate) const KEY_INTERVAL: usize = 60;
+
+/// Both Game Gear screens, side by side.
+pub(crate) type PairPicture = StoredPicture<top_host_api::FieldInfo>;
 
 struct Tag {
     branch: Arc<()>,
@@ -964,14 +967,34 @@ pub(crate) fn unpack(mut bytes: &[u8], len: usize) -> Result<Vec<u8>, StateError
 impl crate::GgPairSession {
     /// Start a fresh rewind ring budgeted for whole-pair checkpoints.
     pub fn enable_rewind(&mut self, byte_limit: usize) -> bool {
-        if self.gate.forced
-            || self.positional_len() + core::mem::size_of::<Entry<crate::SealedField>>()
-                > byte_limit
-        {
+        if !self.configure_rewind(byte_limit, DEFAULT_FIELDS) {
             return false;
         }
-        self.states.rewind = Some(Ring::new(byte_limit, DEFAULT_FIELDS));
+        self.clear_rewind();
         true
+    }
+
+    /// Set the byte and older-cut limits. Refuses limits that cannot hold one
+    /// checkpoint, and a closed integrity gate.
+    pub fn configure_rewind(&mut self, byte_limit: usize, field_limit: usize) -> bool {
+        if self.gate.forced
+            || field_limit == 0
+            || self.positional_len() + core::mem::size_of::<Entry<PairPicture>>() > byte_limit
+        {
+            self.disable_rewind();
+            return false;
+        }
+        let field_limit = field_limit.min(usize::MAX - 1);
+        if let Some(ring) = &mut self.states.rewind {
+            ring.resize_limits(byte_limit, field_limit);
+        } else {
+            self.states.rewind = Some(Ring::new(byte_limit, field_limit));
+        }
+        true
+    }
+
+    pub fn disable_rewind(&mut self) {
+        self.states.rewind = None;
     }
 
     pub(crate) fn clear_rewind(&mut self) {
@@ -980,8 +1003,24 @@ impl crate::GgPairSession {
         }
     }
 
-    /// Capture one common field boundary. The returned job may compress the
-    /// checkpoint off-thread, just like a native MD rewind capture.
+    /// Retained common cuts strictly before the live cut.
+    #[must_use]
+    pub fn rewind_available(&self) -> usize {
+        let ring = self.states.rewind.as_ref();
+        ring.map_or(0, |ring| ring.available(self.cut()))
+    }
+
+    /// Retained cuts, their bytes with pictures, and whether the byte limit
+    /// has shortened the requested history.
+    #[must_use]
+    pub fn rewind_storage(&self) -> (usize, usize, bool) {
+        let ring = self.states.rewind.as_ref();
+        ring.map_or((0, 0, false), Ring::usage)
+    }
+
+    /// Capture one common field boundary, with the picture of both screens.
+    /// The returned job may compress the checkpoint off-thread, just like a
+    /// native MD rewind capture.
     ///
     /// # Errors
     /// Refuses a provisional or incompatible state.
@@ -993,17 +1032,31 @@ impl crate::GgPairSession {
         else {
             return Ok(None);
         };
-        let Some(ring) = &mut self.states.rewind else {
-            return Ok(None);
-        };
-        if ring.entries.back().is_some_and(|last| last.cut == cut) {
+        let ring = self.states.rewind.as_ref();
+        if ring.is_none_or(|ring| ring.ends_at(cut)) {
             return Ok(None);
         }
+        let picture = self.retained_picture().and_then(|frame| {
+            let about = *frame.field.filter(|info| info.end == cut)?;
+            let pixels = HostedRewindPicture {
+                width: frame.width,
+                height: frame.height,
+                pitch: frame.pitch,
+                format: frame.format,
+                aspect: frame.aspect,
+                pixels: frame.pixels.into(),
+            };
+            Some(Arc::new(StoredPicture::new(Arc::new(pixels), about)))
+        });
+        let states = &mut *self.states;
+        let Some(ring) = &mut states.rewind else {
+            return Ok(None);
+        };
         ring.capture(
             &mut self.system,
-            &mut self.states.scratch,
+            &mut states.scratch,
             (info.index, len),
-            None,
+            picture,
         )
     }
 
@@ -1016,27 +1069,31 @@ impl crate::GgPairSession {
     }
 
     /// Atomically recover both machines and the cable, then fork the ring.
+    /// Both battery images of that cut become the ones to save.
     ///
     /// # Errors
     /// Refuses a gated load, an unavailable cut, or an invalid image.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         self.gate.check().map_err(|_| StateError::Refused)?;
         let cut = self.cut();
-        let ring = self.states.rewind.as_mut().ok_or(StateError::Unsupported)?;
-        let live_is_last = ring.entries.back().is_some_and(|last| last.cut == cut);
-        let past = ring.entries.len() - usize::from(live_is_last);
-        if fields == 0 || fields > (past - ring.hidden).min(ring.field_limit) {
-            return Err(StateError::Invalid);
-        }
-        let target = past - fields;
-        let image = ring.restore(target)?;
-        self.system
-            .gg_pair_decode(&image, &mut self.states.scratch)
-            .map_err(positional_error)?;
-        ring.drop_newer(target);
-        ring.fork();
-        self.gate.cold_boot_invalidated = true;
+        let system = &mut self.system;
+        let states = &mut *self.states;
+        let scratch = &mut states.scratch;
+        let ring = states.rewind.as_mut().ok_or(StateError::Unsupported)?;
+        let (_, picture) = ring.restore_cut(cut, fields, |image| {
+            system
+                .gg_pair_decode(image, scratch)
+                .map_err(positional_error)
+        })?;
+        self.gate.invalidate_cold_boot();
         self.discard_pair_output();
+        self.saves.confirm(&self.system);
+        // A damaged picture loses only itself: the machine state is intact.
+        if let Some(stored) = picture
+            && let Ok(pixels) = stored.pixels()
+        {
+            self.presentation.restore(&pixels.pixels, stored.about);
+        }
         Ok(())
     }
 }

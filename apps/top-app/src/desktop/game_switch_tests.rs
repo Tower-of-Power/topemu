@@ -589,6 +589,32 @@ fn a_start_is_rebuilt_when_the_held_game_ran_on() {
     assert_eq!(app.launch_id, launched + 1);
     app.close().unwrap();
 }
+/// The game for screen 2 is built while screen 1's plays on, and closing
+/// screen 1's game gives it up.
+#[test]
+fn a_start_on_screen_two_leaves_screen_one_playing() {
+    let scratch = Scratch::new("desktop-start-two");
+    let mut app = desktop(&scratch.0.join("config"));
+    let first = write(&scratch.0, "first.bin", &counter(b'A'));
+    let second = top_content::Source::file(write(&scratch.0, "second.bin", &counter(b'B')));
+    app.open(&first).unwrap();
+    app.start_in_place = false;
+    app.open_compare(&second);
+    assert!(app.compare.is_none());
+    assert_eq!(app.launch_pending().unwrap().title, "second");
+    assert!(!game(&mut app).paused());
+    wait_for("screen 2's session", || app.poll_screen_two());
+    assert!(app.compare.is_some());
+    app.leave_compare().unwrap();
+
+    app.open_compare(&second);
+    let (_answer, built) = mpsc::channel();
+    app.starting_two.as_mut().unwrap().built = built;
+    assert!(!app.poll_screen_two());
+    app.close().unwrap();
+    assert!(app.starting_two.is_none());
+    assert!(app.game.is_none());
+}
 /// Closing a game whose core hangs gives the window back. The core may still
 /// write its save, so the same game does not start again until it has ended.
 #[test]

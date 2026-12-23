@@ -72,6 +72,9 @@
 //!    Two paddle lines per port go to consecutive POKEY POT inputs
 //!    starting at POT0. Unused POT4–7 are grounded. The lower-numbered
 //!    paddle button pulls Left low and the higher one pulls Right low.
+//!    The optical output of a light gun on either jack drives its TRIG
+//!    line and the ANTIC pen input (controller peripherals §2). A
+//!    joystick trigger does not latch the pen position.
 //!    PIA /IRQA and /IRQB join POKEY /IRQ at the CPU. PORTB bits 2–5 can
 //!    float. A floating unused pin released from high may remain high
 //!    briefly. Release from low reads low immediately. Mapping inputs
@@ -247,6 +250,7 @@ pub use top_a8::{
     board::BusSample,
     console::ConsoleKey,
     controller::{ControllerChange, ControllerKind, Direction, Joystick, Paddle},
+    controller_peripherals::xg1::Xg1Levels,
     keyboard::{Key as MatrixKey, Modifier as KeyboardModifier},
     mmu::{Region, RomImages},
     profile::{BoardProfile, Boot, LaunchError, Model, VideoStandard},

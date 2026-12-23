@@ -90,7 +90,7 @@ impl std::fmt::Display for ToolLaunchError {
             Self::InvalidOption { option, expected } => write!(out, "{option}: supply {expected}"),
             Self::InvalidPort { port, value } => write!(
                 out,
-                "Atari XEGS port {port} device {value:?}: supply empty, joystick or paddles"
+                "Atari XEGS port {port} device {value:?}: supply empty, joystick, paddles or lightgun"
             ),
             Self::Seed(error) => write!(out, "Atari XEGS host seed: {error}"),
             Self::Script(error) => write!(out, "Atari XEGS input script: {error}"),
@@ -155,6 +155,7 @@ fn port(
         Some("empty") => Ok(ControllerKind::Empty),
         Some("joystick") => Ok(ControllerKind::Joystick),
         Some("paddles") => Ok(ControllerKind::Paddles),
+        Some("lightgun") => Ok(ControllerKind::LightGun),
         Some(value) => Err(ToolLaunchError::InvalidPort {
             port: number,
             value: value.into(),
@@ -428,6 +429,8 @@ enum Device {
     Empty,
     Joystick,
     Paddles,
+    #[serde(rename = "lightgun")]
+    LightGun,
 }
 
 #[derive(Deserialize)]
@@ -459,6 +462,15 @@ enum Event {
         positions: [u8; 2],
         buttons: [bool; 2],
     },
+    /// Without an aim the gun points away from the screen.
+    #[serde(rename = "lightgun")]
+    LightGun {
+        port: u8,
+        #[serde(default)]
+        aim: Option<[u8; 2]>,
+        #[serde(default)]
+        trigger: bool,
+    },
     Reset,
     Power,
 }
@@ -486,6 +498,7 @@ impl Report {
                     Device::Empty => a8::Controller::Empty,
                     Device::Joystick => a8::Controller::Joystick,
                     Device::Paddles => a8::Controller::Paddles,
+                    Device::LightGun => a8::Controller::LightGun,
                 },
             },
             Event::Console { key, pressed } => a8::Input::Console {
@@ -516,6 +529,16 @@ impl Report {
                 positions,
                 buttons,
             }),
+            Event::LightGun { port, aim, trigger } => {
+                let [x, y] = aim.unwrap_or_default();
+                a8::Input::LightGun(a8::LightGunInput {
+                    port,
+                    x,
+                    y,
+                    offscreen: aim.is_none(),
+                    trigger,
+                })
+            }
             Event::Reset => {
                 return Ok(HostEvent {
                     at,
