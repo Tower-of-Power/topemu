@@ -382,6 +382,8 @@ pub enum ShellCommand {
         japan: bool,
     },
     FindHacks(Option<GameId>),
+    /// Choose a file for the patched ROM the running game started from.
+    ExportPatchedRom,
     FindLibraryHack(GameId, usize),
     RevealLibraryGame(GameId),
     VolumeUp,
@@ -2562,6 +2564,15 @@ impl Shell {
                             &t!("shell-menu-rom-hacks"),
                             model.game.is_some(),
                             ShellCommand::FindHacks(None),
+                            out,
+                        );
+                    }
+                    if model.status.patched_rom {
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-export-patched-rom"),
+                            true,
+                            ShellCommand::ExportPatchedRom,
                             out,
                         );
                     }

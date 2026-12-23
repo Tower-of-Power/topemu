@@ -1057,6 +1057,7 @@ fn status_bar<'a>(
                 && game.patched.is_none()
         });
         model.no_disc = game.is_some_and(|game| game.no_disc);
+        model.patched_rom = game.is_some_and(|game| game.patched.is_some());
         model.sms_vdp = game.is_some_and(|game| {
             game.hosted.is_none()
                 && matches!(
