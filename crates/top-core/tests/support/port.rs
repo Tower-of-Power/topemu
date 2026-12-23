@@ -251,6 +251,7 @@ fn same_entry_checks_bound_horizon_and_witness_again() {
     struct PortFixture;
     impl Composition for PortFixture {
         type Machine = MdMachine;
+        const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
         fn table(kind: TableKind) -> &'static ResourceTable {
             Md::table(kind)
         }

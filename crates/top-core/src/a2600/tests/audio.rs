@@ -332,7 +332,7 @@ fn a2600_audio_catch_up_matches_the_one_clock_reference() {
     let mut from = 0;
     for &to in &cuts {
         for i in 0..2 {
-            let mut exec = Execution::new(&mut traces[i], to, &TABLE);
+            let mut exec = Execution::new_reference(&mut traces[i], Time::md(to), &TABLE);
             let m = &mut machines[i].machine;
             m.begin_provisional();
             let mut sink = AvSink {

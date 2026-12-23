@@ -7,6 +7,7 @@ use core::{cell::RefCell, convert::Infallible, num::NonZeroU32};
 use top_bus::{Apply, Flow, Observer, Reservation};
 
 use super::*;
+use crate::md::MdPass;
 use crate::x32::{
     S32x, S32xProfile,
     tests::{hash, run, serial_machine},
