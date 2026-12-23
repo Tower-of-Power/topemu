@@ -30,11 +30,13 @@ One detail prevents this from being automatic. The native edge crossing is trunc
 | Record | Point in the pipeline | Data |
 | --- | --- | --- |
 | CEL start | After the CCB, preamble and palette words are committed, before the first sample (`commit_ccb_fetch`) | Latched flags, `PRE0`, `PRE1`, both `PIXC` halves, the 32 palette entries, `CCOBCTL0`, `REGCTL0` to `REGCTL3`, and the origin and steps in force. Inherited values are included, because a CCB can omit them |
-| Source sample | Where the engine has decoded a sample (`process_decoded_sample`) | Raw 16-bit sample, column and row. This hides the packed, unpacked and `LRFORM` formats from the renderer |
+| Register write during a CEL | At commit | Register and value. Software can change `CCOBCTL0`, `PIXC`, `REGCTL0` to `REGCTL3`, the palette and the geometry while a CEL is drawn |
+| Source sample | Where the engine has decoded a sample (`process_decoded_sample`) | Raw 16-bit sample, its source address, column and row. This hides the packed, unpacked and `LRFORM` formats from the renderer |
 | Frame buffer read | When a read for `PIXC` commits (`commit_fb_read`) | Address and the value read |
 | Control result | Where the engine decides | Row skipped or CEL ended by super-clipping, wrong winding, fault, stop or range error |
-| Other memory writes | At commit | CPU stores, DMA stores, VRAM page copies and colour fills, as address ranges |
-| Displayed row | When the display list fetches a row (`capture_vdl_rows`) | Row addresses and width, and the CLUT and display control in force |
+| Other memory writes | At commit | CPU and DMA stores, as address ranges |
+| VRAM page operations | At each step | Page load into the serial register, page store with its 32-bit mask, colour fill with its colour and mask, and serial register reset (`crates/top-madam/src/sport.rs`) |
+| Displayed row | When the display list fetches a row (`capture_vdl_rows`) | Row addresses, width and parity, blanking, the CLUT and display control in force for the current and the previous row, and the dither noise state |
 
 Control results come from the machine and are never computed again. For example, `TWD` ends a CEL on the winding of its first region that draws a native pixel. A finer grid can draw a sub-sample in an earlier region and decide differently.
 
@@ -42,8 +44,8 @@ Control results come from the machine and are never computed again. For example,
 
 **Cost when off.** It must be zero, and the code already has the shape for it. The 3DO run loop takes a `Tap` type parameter with empty default methods (`crates/top-core/src/tdo/debug.rs`). An ordinary run uses the unit type, and the calls compile to nothing. The capture is one more `Tap`, selected at a field cut. Three conditions apply:
 
-- Each record is built behind a constant of the tap, so that the arguments are not computed either.
-- The capture needs a separate compiled copy of the loop. ADR-0004 §8 limits those copies. The session already chooses between taps for guest faults and system-call traces, and multiplying the combinations is not acceptable. One capture copy with run-time flags for the other two is the proposal.
+- Each record is built behind its own constant of the tap, so that the arguments are not computed either. The existing `ENABLED` constant is the wrong one: it leaves the fast run loop and turns on CPU observation. A CEL capture alone must stay on the fast loop.
+- The capture needs a separate compiled copy of the loop. ADR-0004 §8 limits those copies. The session already chooses between taps for guest faults and system-call traces, and multiplying the combinations is not acceptable. The proposal is one capture copy without the other two. A run that needs fault or system-call traces shows the native picture.
 - The off path is checked against a build without the hooks, as ADR-0005 gate L requires.
 
 The approved Play schedule (ADR-0026, P1) draws a whole list when it starts. That makes capture simpler, since no CPU write can fall between two samples of a list. The capture must work in both profiles and must never select one.
@@ -59,21 +61,26 @@ A tile is valid only while both of these hold:
 1. No other writer touched the location since the tile was drawn.
 2. The anchor equals the 16-bit value the machine holds there.
 
-The second test alone is not enough. A CPU clear that writes black over a black pixel would leave a stale fringe from a neighbouring edge.
+The second test is not enough by itself. It proves that the anchor is right and says nothing about the other sub-samples. A CPU clear that writes black over a black pixel would pass it and leave a stale fringe from an earlier edge. Every rule below therefore rests on a record of what happened, and the anchor test is only a second check.
+
+A CEL can also cover part of a tile. An invalid tile has no usable content, so a partial write must not make it valid. A tile becomes valid only when all `S × S` sub-samples are defined: by a full write, or by a known flat value that fills the tile first. Two flat values are known without guessing, a colour fill of the page and a value the machine read from the frame buffer. An edge drawn over a cleared page is then enhanced on both sides.
 
 | What breaks it | How it is detected | Result |
 | --- | --- | --- |
 | The CPU draws or edits pixels | Write record on the location | Native for those pixels. The rest of the picture stays enhanced |
 | Video or image data arrives by DMA | Write record | Native |
 | A blend or shadow reads the destination | Frame buffer read record | The tile is the destination if its anchor equals the value read. Otherwise the read value fills all sub-samples |
+| A blend covers finer sub-samples of a pixel but not its anchor | No read record, because the machine never read that pixel | Use the tile at the read address if it is valid. Otherwise invalidate the destination tile |
+| Registers change during a CEL | Register write record | The rest of that CEL is not enhanced, and the tiles it covers become invalid |
 | A CEL uses the frame buffer as its source | Source address falls on valid tiles | First version: the native sample as one flat texel. Later: the source quad is split into the finer pixels |
-| Whole pages are copied or filled | Page record | Copy the tiles, or invalidate on a fill |
+| A page is copied through the serial register | Page records | The renderer keeps a tile copy of the serial register, taken at the load and dropped at its reset. On the store, a halfword with a full mask takes that tile, one with an empty mask keeps its own, and any partial mask invalidates |
+| A page is filled with a colour | Page record | Full mask: a flat tile of that colour. Empty mask: unchanged. Partial mask: invalid |
 | Software reads the frame buffer with the CPU | Not a problem | The machine reads its own native memory. A result written back is a CPU write |
 | Point-fill CELs (`MARIA`) | Flag in the CEL start record | One pixel fills its whole tile. Scaling the points would leave holes |
 | Anchor differs from the native pixel | Comparison | Native pixel, and a counter for diagnosis |
 | A state is loaded or the timeline changes | Session event | All tiles are dropped. The picture is native until software draws again |
 
-A pixel is a mixture case only at its own location, so one failure does not force the whole field to native. The field check remains: the display filter run over the anchors must give the canonical field code for code. If it does not, the whole field is shown native (ADR-0005 §7.2).
+A failed test affects only its own pixel, so it does not force the whole field to native. The field check remains: the display filter run over the anchors must give the canonical field code for code. If it does not, the whole field is shown native (ADR-0005 §7.2).
 
 **The display filter.** CLIO already produces two dots per pixel on each axis by interpolation, controlled by position bits that the CEL engine writes (`crates/top-clio/src/vdlp.rs`). A dot whose pixel has a valid tile takes a finer sample instead of the interpolated one. Every other dot keeps its canonical colour. Where the finer samples sit relative to the position bits is a presentation choice, recorded as [U-3826](../unknowns/U-3826-tdo-enhanced-sample-placement.md). Two samples per pixel match the 640-dot output of a 320-pixel row, so 2× gives 640 × 480 on NTSC.
 
@@ -86,7 +93,8 @@ A pixel is a mixture case only at its own location, so one failure does not forc
 `PIXC` multiplies a five-bit component by 1 to 8, divides it by 2 to 16 and drops the fraction (`lib.rs`, note 7). A component multiplied by 1/4 keeps 8 of its 32 levels, and at 1/16 only two. The finer renderer can keep the fraction, and blended layers then stop losing a bit each time.
 
 - The benefit is limited to software that darkens or blends textured CELs. The shade is constant over a CEL, or chosen per texel, so there is no smooth ramp to repair. Undarkened CELs do not change.
-- The frame buffer value goes through a palette of 32 entries per channel before it is shown. A fraction lies between two entries, and the renderer interpolates between them. If the entries around a value are not in rising order, or the colour is the keyed background, the pixel keeps its native colour.
+- A normal frame buffer value goes through a palette of 32 entries per channel before it is shown. A fraction lies between two entries, and the renderer interpolates between them.
+- Three cases keep the native colour, and the native anchor value cannot reveal any of them. A value whose three components are zero shows the background colour, keyed or not. A pixel on the bypass path does not use the palette at all. Palette entries that are not in rising order have no meaning between them.
 - `PXOR`, wrap-around arithmetic and position bits taken from the blue channel depend on exact low bits. Those CELs keep native arithmetic.
 - The anchor keeps a native 16-bit value beside the finer colour. The validity test uses that value.
 
@@ -108,7 +116,7 @@ Metal is the first GPU target. It is not the first step. ADR-0005 §8.3 puts the
 | Part | Shared with later 3D consoles | Specific to the 3DO |
 | --- | --- | --- |
 | Draw list | Bounded arena, field boundaries, rewind by truncation, overflow flag | Record contents |
-| Shadow surface | Address to tile, write invalidation, anchor test, page allocation, copy | 3DO frame buffer order, where even and odd rows share a word |
+| Shadow surface | Address to tile, write invalidation, the full-tile rule, anchor test, page allocation, copy | Frame buffer order, where even and odd rows share a word, and the VRAM serial register |
 | Acceptance | Per-pixel and per-field fallback, counters | Which filter must reproduce the field |
 | Metal target | Off-screen target, ordered compute or raster passes, hand-over to the presenter | Quad coverage rule and `PIXC` arithmetic as shaders |
 | Session | Option, integrity suspension, drop on timeline change | Display list geometry |
@@ -149,7 +157,7 @@ Sizes are estimates in changed lines, tests included. Each pull request can be r
 | 3 | Shared shadow surface and draw list in `top-enhance` | 600–900 | — |
 | 4 | CPU CEL renderer: coverage, decoding and `PIXC` at scale `S`, with a scale-1 test against the native engine on synthetic lists | 1,200–1,800 | Scale-1 output does not match |
 | 5 | Session and option: displayed rows, 2× output, fallback, integrity suspension | 600–900 | Measured cost breaks real time on the reference machine |
-| 6 | Tiles as CEL source, and page copies | 300–500 | — |
+| 6 | Tiles as CEL source, and page copies through the serial register | 400–600 | — |
 | 7 | True-colour `PIXC` | 300–500 | No visible gain on the class named above |
 | 8 | Metal off-screen target and hand-over (ADR-0005 A5, ADR-0006 §3.1) | 800–1,200 | Needs the ADR amendment first |
 | 9 | Metal CEL renderer at 2× and 4×, checked against the CPU renderer | 1,500–2,500 | Ordered compute is slower than the CPU renderer at 2× |

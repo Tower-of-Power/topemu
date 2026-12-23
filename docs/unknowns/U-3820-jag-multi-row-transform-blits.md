@@ -11,6 +11,6 @@ filed_from: "[Jaguar presentation enhancements](../research/jag-presentation-enh
 
 - **Question** — How much software draws a rotated or scaled image with one blitter command of several rows? How much scales sprites with type 1 objects? How much issues one command per row instead?
 - **Why it matters** — Only a multi-row command and a scaled object give a finer renderer enough information. A command per row does not.
-- **What the references say** — The [blitter specification](../../crates/top-tom/src/blitter.rs), notes 5 and 6, shows that one command can do it (`official`). No source in this repository counts how often software does.
+- **What the references say** — The [blitter specification](../../crates/top-tom/src/blitter.rs), notes 5 and 6, shows that one command can do it, and the [Object Processor specification](../../crates/top-tom/src/op.rs), note 4, defines scaled objects (`official`). No source in this repository counts how often software does.
 - **How it could be settled** — Run recorded sessions with the debugger's blit log and object views. Count, for each program, scaled objects, multi-row commands with a fractional source step, and one-row commands of the same kind, with the displayed pixels each one covers.
 - **Current implementation choice** — None. No enhancement exists.

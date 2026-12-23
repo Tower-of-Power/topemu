@@ -34,8 +34,10 @@ Pixels that the GPU, DSP or 68000 store directly have no command at all.
 | Record | Point in the pipeline | Data |
 | --- | --- | --- |
 | Object line | After the header, attribute and scale phrases, before the first image phrase (`crates/top-tom/src/op.rs`) | The three phrases as latched, the line number and the line buffer in use |
-| Image | Same point | The current source row, and the rows up to the next line's row. The Object Processor skips rows when it shrinks, so the capture copies them from memory without a bus access |
+| Image | Same point | The current source row, and the rows up to the next line's row. The Object Processor skips rows when it shrinks, so the capture copies them from memory without a bus access, within the object's remaining height |
+| Pass end | When the list stops, suspends or loses the line buffer | The last object and the last pixel position committed |
 | Palette | At the start of a pass and on each change | The 256 colour entries |
+| Background | When the line buffer is cleared after display | Whether the clear is enabled, and its colour |
 | Line buffer writes by others | At commit | Range |
 
 **Blitter**, once for each command:
@@ -53,7 +55,7 @@ All other stores to main memory are recorded as ranges, so that the renderer kno
 
 The capture must be a separate draw sink: a type parameter that reaches the Exact step, the inline blit (`play_burst`) and the inline object line (`play_line`). The unit type compiles to nothing. This is the `LayerSink` form of ADR-0005 §7.3, and it needs one more compiled copy of each loop. ADR-0004 §8 limits those copies, so the decision comes before the code. The off path is checked against a build without the hooks (gate L).
 
-In Play, an inline blit applies all its writes at launch, so the source cannot change in the middle. In Exact another processor can write the source while the command runs. The comparison with the native pixels, described below, catches that.
+In Play, an inline blit applies all its writes at launch, so the source cannot change in the middle. In Exact another processor can write the source while the command runs. A comparison with the native pixels would miss a change to a source pixel that only the finer samples use. The write ranges recorded between the start and the end of the command decide it instead.
 
 ## 2. Enhancements
 
@@ -83,12 +85,13 @@ The Object Processor scales a bitmap in steps of 1/32 as it writes the line buff
 | What breaks it | How it is detected | Result |
 | --- | --- | --- |
 | Another processor writes the line buffer | Write record | Native for those pixels |
-| The pass ends before the list does | The native line stops | Only pixels that the machine wrote are replaced |
+| The pass ends before the list does | Pass end record | The replay stops at the same object and position. Without that record, a finer sample past the stop could be shown beside a transparent native pixel |
+| The background clear is off | Background record | The line starts from pixels drawn earlier in the same buffer. First version: native line |
 | 24-bit objects, zero scale, malformed objects | Object fields | Native line ([U-2837](../unknowns/U-2837-jag-op-scaling-edges.md)) |
 | Two display segments in one line | Raster registers | Native line |
 | First sub-sample differs from the native pixel | Comparison | Native pixel |
 
-This part needs no memory of earlier fields. Its state lasts for one line, which makes it the smallest and safest Jaguar enhancement.
+This part needs no memory of earlier fields. With the background clear on, its state lasts for one line, which makes it the smallest and safest Jaguar enhancement.
 
 ### Rotated and scaled blits
 
@@ -96,16 +99,20 @@ One command can walk a source image with a 16.16 step while it fills a rectangle
 
 `start + c × increment + r × (count × increment + row step)`
 
-in modular 16.16 arithmetic. Points between columns and between rows follow from the same formula. The Mega CD renderer has to interpolate between unrelated row vectors. This one does not.
+in modular 16.16 arithmetic. This holds when the destination advances **pixel by pixel**. In phrase mode the source advances once per phrase, so the formula does not apply. Points between columns and between rows follow from the same formula. The Mega CD renderer has to interpolate between unrelated row vectors. This one does not.
 
 The first version accepts a command only if all of these are true:
 
-- The destination is a 16-bit window, advances by one pixel or one phrase, and returns to the same column on the next row.
-- The source generator uses the fractional step, and the command has more than one row.
+- The destination is a 16-bit window in pixel mode and returns to the same column on the next row.
+- The source generator uses the fractional step without the unit Y step or the wrap mask. The command has more than one row and a non-zero inner count.
+- There is no extra source read at the start of a row (`SRCENX`). It moves the source by one step before the first pixel.
+- Clipping (`CLIP_A1`) is off.
 - The output is a plain source copy, with or without the transparent-colour comparison.
 - There is no depth test, no bit expansion, no collision stop and no read of the destination.
+- Background write (`BKGWREN`) is off. With it, a pixel that fails the colour comparison is overwritten and not left alone.
+- The source and destination ranges do not overlap, and no other writer touches the source before the command ends.
 
-The result goes to the same shadow surface as in the 3DO design: a tile of finer pixels for a 16-bit location in memory, valid while no one else wrote the location and the first sub-sample equals the native value. An object that shows the location reads the tile. A pixel-for-pixel copy blit moves tiles from one buffer to another. Everything else invalidates them.
+The result goes to the same shadow surface as in the 3DO design: a tile of finer pixels for a 16-bit location in memory, valid while no one else wrote the location and the first sub-sample equals the native value. A transparent blit can cover part of a tile, and the shared rule applies: a partial write never makes an invalid tile valid. An unscaled 16-bit object that shows the location reads the tile, with its columns reversed for a reflected object. A pixel-for-pixel copy blit moves tiles from one buffer to another. Everything else invalidates them.
 
 | What breaks it | How it is detected | Result |
 | --- | --- | --- |
@@ -113,7 +120,7 @@ The result goes to the same shadow surface as in the 3DO design: a tile of finer
 | The GPU, DSP or 68000 draws pixels | Write record | Native for those pixels |
 | The image is rotated with one command per row | One-row command | Not accepted, native |
 | Depth test or destination blend | Command bits | Not accepted, native |
-| The source changes during the command | Comparison with stored pixels | Native pixel |
+| The source changes during the command | Write record on the source range, or overlap with the destination | The command's tiles are invalidated |
 
 How many programs use one command for a whole rotated image is not known. It decides whether this is worth building: [U-3820](../unknowns/U-3820-jag-multi-row-transform-blits.md).
 
@@ -130,7 +137,7 @@ The machine always runs its exact pixel rules and always produces the native fie
 | Part | Shared with later 3D consoles | Specific to the Jaguar |
 | --- | --- | --- |
 | Draw list | Bounded arena, field boundaries, rewind by truncation, overflow flag | Object and blit records |
-| Shadow surface | Address to tile, write invalidation, first-sample test, copies | Window widths, pitch and phrase order |
+| Shadow surface | Address to tile, write invalidation, the full-tile rule, first-sample test, copies | Window widths, pitch and phrase order |
 | Metal target | Off-screen target and hand-over to the presenter | Nothing planned |
 | Session | Option, integrity suspension, drop on timeline change | Raster to line-buffer mapping |
 
@@ -143,7 +150,7 @@ Both accepted enhancements are **informed presentation**, because they read draw
 | Concern | Rule | ADR-0005 |
 | --- | --- | --- |
 | Guest computation | The sink receives values and cannot write. State hash and both digests are equal with it on and off, in Exact and in Play | §7.2, §8.3 |
-| Execution profile | The capture never selects or changes the profile | §7.3 |
+| Execution profile | The capture never selects or changes the profile, because that would change the state hash | §7.2, §8.3 |
 | Digests | `VID2` and `AUD1` cover the canonical field only | §6 |
 | Savestates | Records and tiles are host data and are never serialized | §7.2, §8.1 |
 | Rewind and state load | A tap is invalid across a timeline change, so everything is dropped. The picture is native until software draws again | §7.2 |
