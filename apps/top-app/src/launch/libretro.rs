@@ -411,6 +411,7 @@ pub(crate) fn stage_explicit(
         mdplus_off: None,
         mdplus: None,
         patch_title: None,
+        content: Vec::new(),
         source,
         key,
         files,
