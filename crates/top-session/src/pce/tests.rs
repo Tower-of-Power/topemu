@@ -691,6 +691,52 @@ fn debugger_qualifies_strobes_and_replays_same_cut_edits() {
 }
 
 #[test]
+fn a_condition_that_cannot_be_evaluated_disables_the_rule() {
+    use top_host_api::{Rule, RuleHitCategory, RuleOptions, RuleSelector, RuleTrigger};
+
+    let mut session = boot();
+    let mut audio = Audio::default();
+    frame(&mut session, &mut audio);
+    let start = state(&mut session, StateContext::SameBinary);
+    let id = session
+        .set_rule(Rule {
+            source: PCE_CPU_SOURCE,
+            selector: RuleSelector::Conditional {
+                trigger: RuleTrigger::Pc(0xe000),
+                options: RuleOptions {
+                    condition: Some("cpu.A / 0 == 0".into()),
+                    ..RuleOptions::default()
+                },
+            },
+        })
+        .unwrap();
+    // The loop meets the address again, but the rule fails only once.
+    for _ in 0..2 {
+        assert_eq!(run_debug(&mut session, &mut audio), RunOutcome::FrameDone);
+        let status = session.rule_status(id).unwrap();
+        assert!(status.disabled);
+        assert_eq!((status.unavailable, status.matches), (1, 0));
+        assert!(matches!(
+            status.last.unwrap().category,
+            RuleHitCategory::Unavailable {
+                reason: "division by zero",
+                ..
+            }
+        ));
+        assert_eq!(session.rule_hits().len(), 1);
+        assert!(!session.armed());
+    }
+    session
+        .load_bytes(StateContext::SameBinary, &start)
+        .unwrap();
+    assert!(session.armed());
+    assert!(session.rule_hits().is_empty());
+    let mut audio = Audio::default();
+    assert_eq!(run_debug(&mut session, &mut audio), RunOutcome::FrameDone);
+    assert_eq!(session.rule_status(id).unwrap().unavailable, 1);
+}
+
+#[test]
 fn debugger_steps_over_out_line_and_field() {
     use top_host_api::{Rule, RuleSelector, StepUnit, StopDetail};
 
