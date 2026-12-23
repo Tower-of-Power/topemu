@@ -963,6 +963,7 @@ pub(crate) fn pad_bits(mask: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     mod anaglyph;
+    mod guest_faults;
     mod rewind;
 
     use alloc::{boxed::Box, vec::Vec};
