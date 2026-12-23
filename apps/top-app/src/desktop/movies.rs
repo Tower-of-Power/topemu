@@ -1,23 +1,29 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Records a movie of the running game (ADR-0042 §2.10). A recording that
-//! ends, also because the game closes, is written to the `Movies` folder
-//! below the data folder, so no file chooser can lose it.
+//! Records a movie of the running game and plays one (ADR-0042 §2.10).
+//!
+//! A recording that ends, also because the game closes, is written to the
+//! `Movies` folder below the data folder, so no file chooser can lose it.
+//!
+//! A movie plays on the running game's cartridge, which starts again as the
+//! machine of the manifest and without the player's save file.
 use std::{
-    io,
-    sync::mpsc::TryRecvError,
+    fs, io,
+    path::Path,
+    sync::mpsc::{Receiver, TryRecvError},
     thread,
     time::{Duration, Instant},
 };
 use top_i18n::t;
 use top_runtime::{
-    Command, Event,
-    bench::BenchMovie,
-    input,
-    movie::{MovieCommand, MovieMode},
+    Command, Event, input,
+    movie::{BenchMovie, MovieCommand, MovieEvent, MovieMode, Outcome},
 };
 use top_ui::settings::DataFolder;
 
-use super::{Desktop, Pending, Running, leaving::PATIENCE};
+use super::{Desktop, Dialog, Pending, Running, leaving::PATIENCE};
+
+/// The movie to play, or nothing after a cancel.
+pub(super) type Choice = Receiver<io::Result<Option<Box<BenchMovie>>>>;
 
 const FOLDER: &str = "Movies";
 const EXTENSION: &str = "topmovie";
@@ -40,8 +46,9 @@ fn recording(game: &Running) -> bool {
 }
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
-    /// Record from the present field on, or end the recording and write it.
-    pub(super) fn toggle_movie_recording(&mut self) -> io::Result<()> {
+    /// Record from the present field on, or end the movie. A recording is
+    /// written; after a playback the game goes on live.
+    pub(super) fn toggle_movie(&mut self) -> io::Result<()> {
         let Some(game) = &mut self.game else {
             return Ok(());
         };
@@ -53,7 +60,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         {
             return Ok(());
         }
-        let command = if recording(game) {
+        let command = if game.core.runtime.status().movie.is_some() {
             MovieCommand::Stop
         } else if can_record(game) {
             MovieCommand::RecordFromHere {
@@ -93,6 +100,118 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned())
+    }
+
+    pub(super) fn choose_movie(&mut self, window: &top_platform_sdl::Window) -> io::Result<()> {
+        if self.movie_file.is_some() || !self.game.as_ref().is_some_and(can_record) {
+            return Ok(());
+        }
+        let (send, receive) = std::sync::mpsc::channel();
+        top_platform_sdl::choose_movie(window, move |choice| {
+            let path = match choice {
+                Ok(Some(path)) => path,
+                other => {
+                    let _ = send.send(other.map(|_| None));
+                    return;
+                }
+            };
+            // A thread that does not start drops the sender, which is reported.
+            let _ = thread::Builder::new()
+                .name("movie file".into())
+                .spawn(move || {
+                    let _ = send.send(read_movie(&path).map(Some));
+                });
+        })?;
+        self.movie_file = Some(receive);
+        Ok(())
+    }
+
+    pub(super) fn poll_movie_file(&mut self) -> bool {
+        let Some(receive) = &self.movie_file else {
+            return false;
+        };
+        let result = match receive.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err(io::ErrorKind::Interrupted.into()),
+        };
+        self.movie_file = None;
+        let played = match result {
+            Ok(Some(movie)) => self.play_movie(*movie),
+            Ok(None) => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = played {
+            self.report(t!("shell-notice-movie-refused", reason = error.to_string()));
+        }
+        true
+    }
+
+    /// Start the running game again as the machine of `movie`. If that is
+    /// refused, the running game goes on.
+    fn play_movie(&mut self, movie: BenchMovie) -> io::Result<()> {
+        let Some(game) = &self.game else {
+            return Ok(());
+        };
+        // A patched image cannot be made again from the game's file alone.
+        if game.patched.is_some() {
+            return Err(io::Error::other(t!("shell-notice-movie-not-here")));
+        }
+        let mut staged = self.restage(game).map_err(io::Error::other)?;
+        if !staged.set_movie(movie) {
+            return Err(io::Error::other(t!("shell-notice-movie-not-here")));
+        }
+        self.begin_launch();
+        self.load_trace = crate::load_trace::Trace::start();
+        staged.trace = self.load_trace.clone();
+        self.switch(staged, None, None)
+    }
+
+    /// The playback paused the game.
+    pub(super) fn movie_event(&mut self, event: MovieEvent) {
+        let title = t!("shell-notice-movie-stopped");
+        match event {
+            MovieEvent::Ended(outcome) => {
+                let said = match outcome {
+                    Outcome::Reproduced => t!("shell-notice-movie-reproduced"),
+                    Outcome::Diverged { turn } => {
+                        t!("shell-notice-movie-ended-diverged", turn = turn)
+                    }
+                    Outcome::Unchecked => t!("shell-notice-movie-ended-unchecked"),
+                };
+                self.notify(format!("{said} {}", t!("shell-notice-movie-go-on")), 12.);
+            }
+            MovieEvent::Diverged(divergence) => {
+                let matched = divergence.last_match.map_or_else(
+                    || t!("shell-notice-movie-never-matched"),
+                    |at| t!("shell-notice-movie-last-match", turn = at.turns),
+                );
+                self.dialog = Some(Dialog::plain(
+                    &title,
+                    vec![
+                        t!("shell-notice-movie-diverged", turn = divergence.at.turns),
+                        matched,
+                        t!("shell-notice-movie-diverged-go-on"),
+                    ],
+                ));
+            }
+            MovieEvent::Refused { turn, error } => {
+                self.dialog = Some(Dialog::plain(
+                    &title,
+                    vec![
+                        t!(
+                            "shell-notice-movie-event-refused",
+                            turn = turn,
+                            error = format!("{error:?}")
+                        ),
+                        t!("shell-notice-movie-go-on"),
+                    ],
+                ));
+            }
+        }
+        if let Some(game) = &mut self.game {
+            game.refresh = true;
+        }
     }
 
     /// The game is about to stop: end its recording and write it. The runtime
@@ -144,5 +263,33 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             "shell-notice-movie-not-saved",
             error = error.to_string()
         ));
+    }
+}
+
+fn read_movie(path: &Path) -> io::Result<Box<BenchMovie>> {
+    BenchMovie::decode(&fs::read(path)?)
+        .map(Box::new)
+        .map_err(|error| {
+            io::Error::other(t!(
+                "shell-notice-movie-unreadable",
+                error = format!("{error:?}")
+            ))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_is_no_movie_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.topmovie");
+        assert_eq!(
+            read_movie(&path).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        fs::write(&path, b"no movie").unwrap();
+        assert!(read_movie(&path).is_err());
     }
 }

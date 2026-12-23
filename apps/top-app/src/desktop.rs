@@ -1044,6 +1044,8 @@ struct Desktop<I = SdlInput> {
     recent_xband: HashMap<GameId, top_content::Source>,
     /// The patch being chosen and applied for Tools → Apply patch file.
     patch_file: Option<patch_file::Choice>,
+    /// The movie being chosen and read for Tools → Play movie.
+    movie_file: Option<movies::Choice>,
     /// The settings key of the game a pack is being chosen for.
     pack_picker: Option<(String, Receiver<FileChoice>)>,
     /// The patched ROM being written for Tools → Export patched ROM.
@@ -1292,6 +1294,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             tape_picker: None,
             recent_xband: HashMap::new(),
             patch_file: None,
+            movie_file: None,
             pack_picker: None,
             patched_export: None,
             notice: None,
@@ -1624,6 +1627,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed |= self.poll_libretro();
         changed |= self.poll_hacks();
         changed |= self.poll_patch_file();
+        changed |= self.poll_movie_file();
         changed |= self.poll_pack_picker();
         changed |= self.poll_patched_export();
         changed |= self.poll_library_data();
@@ -1952,7 +1956,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::FindHacks(id) => self.find_hacks(id)?,
             ShellCommand::ApplyPatchFile(id) => self.choose_patch_file(id, window)?,
             ShellCommand::ExportPatchedRom => self.export_patched_rom(window)?,
-            ShellCommand::ToggleMovieRecording => self.toggle_movie_recording()?,
+            ShellCommand::ToggleMovie => self.toggle_movie()?,
+            ShellCommand::PlayMovie => self.choose_movie(window)?,
             ShellCommand::FindLibraryHack(id, index) => self.find_library_hack(id, index)?,
             ShellCommand::PlayVariant(id, index) => self.play_variant(id, index)?,
             ShellCommand::AddPack(id) => self.choose_pack(id, window)?,

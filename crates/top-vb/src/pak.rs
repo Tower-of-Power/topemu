@@ -112,9 +112,9 @@ impl Pak {
     ///
     /// Rejects sizes the address decode cannot repeat (see [`PakError`]).
     pub fn new(rom: Box<[u8]>, ram_bytes: usize) -> Result<Self, PakError> {
-        let rom_bytes = rom.len();
-        if !rom_bytes.is_power_of_two() || !(HEADER_FROM_END..=REGION_BYTES).contains(&rom_bytes) {
-            return Err(PakError::RomSize(rom_bytes));
+        let rom_len = rom.len();
+        if !rom_len.is_power_of_two() || !(HEADER_FROM_END..=REGION_BYTES).contains(&rom_len) {
+            return Err(PakError::RomSize(rom_len));
         }
         if ram_bytes != 0 && (!ram_bytes.is_power_of_two() || ram_bytes > REGION_BYTES) {
             return Err(PakError::RamSize(ram_bytes));

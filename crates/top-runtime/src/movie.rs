@@ -10,6 +10,7 @@ use top_host_api::{
     EnhancementClass,
     wire::{Entry, EntryKind},
 };
+pub use top_workbench::{BenchMovie, Divergence, FileError, Outcome};
 use top_workbench::{Console, Manifest, Medium, SeatIdentity, SeatIndex, SeatManifest};
 
 pub(crate) use deck::{Deck, Door, MovieState, Playback, SEAT, door};

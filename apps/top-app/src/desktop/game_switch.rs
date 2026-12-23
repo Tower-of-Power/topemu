@@ -266,7 +266,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let achievements_span = staged.trace.step("achievements_prepare");
         let rewind_enabled = playback::config(&self.config.settings).rewind_enabled;
         // A game on a bench earns no achievements (ADR-0040 §2.9).
-        if on_bench {
+        // Neither does a movie.
+        if on_bench || staged.movie().is_some() {
             self.achievements.unload_game();
         } else {
             options.achievement_hook = self
@@ -1126,6 +1127,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.xband_file_picker = None;
         self.tape_picker = None;
         self.patch_file = None;
+        self.movie_file = None;
         self.game.take().map_or(Ok(()), |mut game| {
             let was_ngcd = game.ngcd;
             if game.is_tdo() {
