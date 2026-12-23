@@ -180,7 +180,7 @@ pod_struct!(Draw {
     3 => delay: bool,
 });
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(super) struct ObjEngine {
     target: u8,
     free: bool,
@@ -255,7 +255,7 @@ impl AgbPpu {
         let mut engine = ObjEngine {
             target: line,
             free,
-            ..ObjEngine::default()
+            ..ObjEngine::IDLE
         };
         let mut cycles = 0;
         while engine.next_entry < 128 || engine.pending.is_some() || engine.draw.is_some() {
@@ -280,7 +280,7 @@ impl AgbPpu {
         self.state.base.objects = ObjEngine {
             target: line,
             free: self.state.base.regs[0] & 0x20 != 0,
-            ..ObjEngine::default()
+            ..ObjEngine::IDLE
         };
     }
 
@@ -479,6 +479,19 @@ impl Draw {
 }
 
 impl ObjEngine {
+    /// Engine at OAM entry 0 with nothing fetched or drawn. Every line start
+    /// builds the engine from this state.
+    pub(super) const IDLE: Self = Self {
+        target: 0,
+        free: false,
+        next_entry: 0,
+        pending: None,
+        matrix_cells_due: 0,
+        overlap: false,
+        hold: 0,
+        draw: None,
+    };
+
     fn budget(self) -> u16 {
         if self.free { 964 } else { 1232 }
     }

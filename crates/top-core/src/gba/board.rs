@@ -621,7 +621,7 @@ fn media_matches(media: super::MediaId, bytes: &[u8]) -> bool {
     media.len == bytes.len() as u64 && <[u8; 32]>::from(Sha256::digest(bytes)) == media.sha256
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, PartialEq, Eq, Pod)]
 struct Context {
     #[id(1)]
     pc: u32,
@@ -631,6 +631,24 @@ struct Context {
     pipe: [u32; 2],
     #[id(4)]
     thumb: bool,
+}
+
+impl Context {
+    /// Placeholder until the CPU at its entry supplies the context. Both the
+    /// cold and the reset path replace it before the first bus cycle.
+    const COLD: Self = Self {
+        pc: 0,
+        execute: 0,
+        pipe: [0; 2],
+        thumb: false,
+    };
+}
+
+/// The seed an optional bus beat decodes into.
+impl Default for Context {
+    fn default() -> Self {
+        Self::COLD
+    }
 }
 
 impl From<GbaBusContext> for Context {
@@ -902,9 +920,9 @@ impl Board {
             last_dma: false,
             dma_latch: 0,
             pak_latch: 0,
-            context: Context::default(),
-            irq: Irq::default(),
-            prefetch: Prefetch::default(),
+            context: Context::COLD,
+            irq: Irq::COLD,
+            prefetch: Prefetch::COLD,
             posted: None,
             held: None,
             lock: false,
@@ -1142,10 +1160,10 @@ impl Machine {
             firmware,
             multiboot,
             devices: Devices::new(pak),
-            dma: Dma::default(),
-            timers: Timers::default(),
+            dma: Dma::COLD,
+            timers: Timers::RESET,
             mutation_admitted: false,
-            cheats: super::cheats::Cheats::default(),
+            cheats: super::cheats::Cheats::NONE,
             log_ports: (config.identity.extensions_sha256 == log_ports::gba_log_ports_extensions())
                 .then(Box::default),
         };
@@ -1242,8 +1260,8 @@ impl Machine {
             .sound
             .reset_at(MasterCycle(at), GbaCut::new(edge));
         self.devices.cart.reset(GbaCut::new(edge));
-        self.dma = Dma::default();
-        self.timers = Timers::default();
+        self.dma = Dma::COLD;
+        self.timers = Timers::RESET;
         if let Some(ports) = &mut self.log_ports {
             ports.reset();
         }
