@@ -48,7 +48,6 @@
     clippy::doc_markdown,
     reason = "product and signal names in prose; the workspace list of valid words is extended when the crate joins the workspace"
 )]
-
 #![allow(
     clippy::trivially_copy_pass_by_ref,
     reason = "register blocks are `Copy` for the state codec and are still used through references"
