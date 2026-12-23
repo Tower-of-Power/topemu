@@ -883,13 +883,12 @@ impl CoreSession for A7800Session {
                 .options
                 .push(("a7800_claim".into(), alloc::format!("{claim:?}")));
         }
-        if self.capture.audio_mix().is_some() {
+        if self.capture.audio_mix().is_some() || self.run_ahead.is_some() {
             report
                 .enhancements
                 .push(EnhancementClass::InformedPresentation);
         }
         if !self.patches.is_empty()
-            || self.run_ahead.is_some()
             || self.has_debug_freezes()
             || self.qualification.forced_standard
             || !self.qualification.stock_seed

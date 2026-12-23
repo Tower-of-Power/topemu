@@ -18,6 +18,16 @@ The output must be outside a Git working tree.
 Mega Drive defaults to early NTSC. Pass `--pal` for PAL. Its journal
 resumes by SHA-1 of the original file bytes, including historical records.
 Use a fresh output directory for a different MD build or configuration.
+
+The DSP of an SVP cartridge starts from a ROM inside the chip that
+no cartridge image contains. By default the sweep starts it from the cartridge
+instead, and the record lists `U-0197` under `strict.hypotheses`. Pass
+`--svp-irom FILE` (2,048 bytes) to run with the ROM. The record of an SVP
+cartridge then has the ROM's `svp_irom_sha256` and its own `run_key`, so it
+does not replace or skip the run without the ROM. Images that select another board
+ignore the option. PNGs are named by cartridge hash only, so use a separate
+output directory to keep the pictures of both runs.
+
 SMS and GG identify the full raw cartridge payload by SHA-256. A separate
 `run_key` covers the payload, executable SHA-256, native profile, boot
 mode, mapper wiring and SRAM geometry, input script, field budget, and

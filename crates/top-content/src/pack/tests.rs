@@ -547,6 +547,43 @@ fn pack_refuses_keys_of_another_kind_or_form() {
 }
 
 #[test]
+fn pack_refuses_an_overlay_that_lists_no_change() {
+    let (head, _) = DIGEST.split_once("[[bytes]]").unwrap();
+    let disc = head.replace(
+        "rom-sha1 = \"0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c\"",
+        &format!("disc = \"{DIGEST_VECTOR}\""),
+    );
+    let files = disc.replace("\"bytes\"", "\"files\"\nvolume = \"iso9660\"");
+    for (manifest, table) in [
+        (head.to_owned(), "bytes"),
+        // A checksum alone is no entry, and neither is an empty list.
+        (
+            format!("bytes = []\n{head}md-checksum = \"fix\"\n"),
+            "bytes",
+        ),
+        (disc.replace("\"bytes\"", "\"sectors\""), "sectors"),
+        (files, "file"),
+    ] {
+        let line = manifest.lines().position(|line| line == "[overlay]");
+        let line = u32::try_from(line.unwrap() + 1).unwrap();
+        assert_eq!(
+            faults(&manifest, &[]),
+            [(Some(line), Problem::EmptyOverlay { table })],
+            "{manifest}"
+        );
+        let dir = folder(&[("pack.toml", manifest.as_bytes())]);
+        assert!(Pack::open(dir.path()).is_err());
+        assert_eq!(
+            messages(dir.path()),
+            [format!(
+                "Digest, `pack.toml` line {line}: the overlay changes nothing: it has no \
+                 `[[{table}]]` table."
+            )]
+        );
+    }
+}
+
+#[test]
 fn pack_decodes_an_indexed_picture_with_its_palette() {
     let picture = indexed();
     let dir = folder(&[("pack.toml", rule("").as_bytes()), ("a.png", &picture)]);

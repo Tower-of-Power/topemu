@@ -953,16 +953,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             // so the normal UI can resume on the next Escape.
             frame.meshes.clear();
             frame.cursor_icon = top_ui::CursorIcon::None;
-            self.presenter.preview = None;
+            self.presenter.preview.set(None);
             self.presenter.crosshair = None;
             self.presenter.shot_marker = None;
             self.gun_presses = gun.presses;
             return (frame, output, changes);
         }
-        self.presenter.preview = self.presenter.picture.as_ref().and_then(|p| {
+        let preview = self.presenter.picture.as_ref().and_then(|p| {
             self.vdp_viewers
                 .preview_frame(p.as_frame(), p.palette.as_deref())
         });
+        self.presenter.preview.set(preview);
         self.gun_presses = gun.presses;
         self.presenter.crosshair = gun.crosshair;
         if let Some(answer) = mdplus_answer

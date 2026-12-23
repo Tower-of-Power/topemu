@@ -75,6 +75,10 @@ pub enum Problem {
         first: &'static str,
         second: &'static str,
     },
+    /// An overlay without one table of its form.
+    EmptyOverlay {
+        table: &'static str,
+    },
     /// A value of the wrong type, or outside the values a key accepts.
     Value {
         key: String,
@@ -253,6 +257,7 @@ impl Problem {
                 | Self::MissingKey { .. }
                 | Self::MisplacedKey { .. }
                 | Self::Conflict { .. }
+                | Self::EmptyOverlay { .. }
                 | Self::Value { .. }
                 | Self::Path { .. }
         )
@@ -293,6 +298,10 @@ impl fmt::Display for ManifestText<'_> {
             Problem::Conflict { first, second } => {
                 write!(f, "`{first}` and `{second}` cannot be given together")
             }
+            Problem::EmptyOverlay { table } => write!(
+                f,
+                "the overlay changes nothing: it has no `[[{table}]]` table"
+            ),
             Problem::Value {
                 key,
                 found,

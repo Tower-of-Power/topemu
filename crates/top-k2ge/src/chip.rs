@@ -241,7 +241,7 @@ impl Latch {
 }
 
 /// A sprite record resolved at the start of a visible line.
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub(crate) struct Sprite {
     /// Tile, depth, LUT select and flips, as stored.
     #[id(1)]

@@ -1377,7 +1377,7 @@ pub fn a2600_option_schema(host: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) 
                 &jacks,
                 "joystick",
             );
-            row.enhancement = None;
+            row.enhancement = Some(EnhancementClass::Configuration);
             defs.push(row);
         }
     }
@@ -1396,7 +1396,7 @@ pub fn a2600_option_schema(host: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) 
             &[("0", "Off"), ("1", "1 field"), ("2", "2 fields")],
             "0",
         );
-        run_ahead.enhancement = Some(EnhancementClass::Configuration);
+        run_ahead.enhancement = Some(EnhancementClass::InformedPresentation);
         defs.push(run_ahead);
     }
     if host {

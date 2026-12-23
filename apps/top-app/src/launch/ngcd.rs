@@ -81,7 +81,8 @@ pub(crate) fn options() -> [OptionDef; 6] {
         enhancement: Some(if cold {
             EnhancementClass::Configuration
         } else {
-            EnhancementClass::MachineAltering
+            // Run-ahead, the only live row, shows a future picture.
+            EnhancementClass::InformedPresentation
         }),
     };
     let mut protection = ngcd_protection_option();

@@ -51,15 +51,25 @@
 //! 2. **Active schedule.** Slots 12–16, 29–30, 40+16k (k=0…7) and 167–170 are free for the CPU. No slot is a refresh. (`hw-measured` \[8], also \[9] and \[10].)
 //! 3. **Blank schedule.** A line outside 0–191 and 511, or any slot with R1.D6 clear, has five refreshes at slots 32, 64, 96, 128 and 160. The other 166 slots are free. The five positions are `single-source` (die model \[9]); the count of 166 is `consensus` (\[9], \[10], Genesis Plus GX). `BlastEm` puts the five elsewhere and calls them a guess. A post in the capture thread assumes TMS9918-style alternate refreshes from an SMS2, which the die model contradicts.
 //! 4. **Pre-active line.** V=511 uses the active schedule. (`hw-measured` for sprite preparation on SMS2 \[8], die model \[9] and \[10] for this chip.)
-//! 5. **Where the schedule switches.** V increments between slots 28 and 29, so slot 29 (d=323) is the first one decoded with the new line. The active schedule runs from slot 29 of the raster row before line 511 to slot 28 of row 191. (`single-source`, die model \[9]. `BlastEm` switches at slot 26.)
+//! 5. **Where the schedule switches.** V increments at d=318 (see *Counter and interrupt events*), while slot 27 is about to start. The schedule follows V five dots later, so slot 29 (d=323) is the first one decoded with the new line. The active schedule runs from slot 29 of the raster row before line 511 to slot 28 of row 191. (`single-source`, die model \[9]. `BlastEm` switches at slot 26.)
 //! 6. **Display enable.** R1.D6 is not latched per line. A change selects the schedule of the next slot to start. (`consensus` of \[9] and \[10]; the exact dot is `unknown`.)
 //! 7. **Service.** One byte moves per free slot, at the slot start, strictly after its strobe. (`hw-measured` for one byte per slot \[8].) The die model needs the byte one to two dots before the slot and `BlastEm` waits three slots, so the minimum latency is `unknown`.
+//!
+//! ### Counter and interrupt events
+//!
+//! /HSYNC falls at d=293 (*Slot schedule*, item 1). Three events of a line follow it by 25 dots, at d=318.
+//!
+//! 1. **V increment.** The capture thread \[8] reports it 50 capture-clock ticks after /HSYNC falls. Two ticks make one dot, so the distance is 25 dots. (`hw-measured` in Genesis mode; the die model \[9] has the same 25 dots.) Applying it with /M3 asserted is an inference: the counter decode in \[9] does not depend on the bus mode.
+//! 2. **Line event.** The same post puts it on the same tick as the increment. The counter in R10 is tested with the new V: it decrements, or raises the request and reloads, for V=0–192, and only reloads for every other V. (`hw-measured` in Genesis mode for the dot.)
+//! 3. **Frame flag.** With /M3 asserted the die model \[9] appears to raise it with the increment to V=192. In Genesis mode it comes 48 dots after /HSYNC falls instead. (`single-source`, no capture.) A status read on the dot itself is not covered by any source.
+//! 4. **Fetches ahead of the increment.** The sprite reads from slot 0 (d=265) and the scroll latch (d=313) already belong to the next line. They use the value V is about to take. The d=313 position of the scroll latch is a project choice that no source here measures.
+//! 5. **Raster line.** The output line changes at d=309, nine dots before V. The host field cut stays at d=256 of row 191. Both are host conventions, not hardware events.
+//! 6. **Mode 5.** With R1.D2 set, V steps at the Mode 5 position, d=256. Changing R1.D2 between the two positions therefore steps V twice or not at all on that line, as on the native port (`crates/top-vdp/src/mode4.rs`). No capture covers it.
 //!
 //! Known differences from the die model, all tracked in `U-0503`:
 //!
 //! - The queue is lossless. The die model holds four entries and appears to lose data when a fifth arrives; `BlastEm` holds four and delays the writer. Neither has a /WAIT to the Z80. The 512-entry limit is a guard that a Z80 cannot reach, not hardware behaviour.
 //! - Sprite and background fetches keep updating the picture latches while R1.D6 is clear. The die model stops them.
-//! - V, the line event and the frame flag keep their earlier phase. The capture thread measures the V increment and the line event 25 dots after /HSYNC falls (d=318). This model has them at d=256 and d=313.
 //!
 //! These rules replaced `HACK-0012`. The native word port has its own schedule in `crates/top-vdp/src/mode4.rs`.
 //!
@@ -96,7 +106,10 @@ const STATE: MemId = MemId {
     path: *b"VDPB",
     key: 1,
 };
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
+/// Same layout, written while V stepped at d=256 and the line event was at
+/// d=313. [`Ports::upgrade_pbc`] converts it on load.
+const EARLY_V_VERSION: u8 = 3;
 const ADDRESS: usize = 1;
 const CODE: usize = 3;
 const PHASE: usize = 4;
@@ -123,9 +136,15 @@ pub(crate) const HEIGHT: u16 = 192;
 pub(crate) const DOT_TICKS: u16 = 30;
 pub(crate) const LINE_TICKS: u16 = 342 * DOT_TICKS;
 
-// MD H32 field origin and V-counter step. The slot phase uses source X.
+/// Internal H at which the raster line changes (d=309), ahead of the V step.
 pub(crate) const LINE_ORIGIN: u16 = 0x1e9;
-pub(crate) const V_STEP: u16 = 0x10a;
+/// Internal H of the V increment, line event and frame flag (d=318).
+pub(crate) const V_STEP: u16 = 0x1f2;
+/// Internal H of the host field cut (d=256), on the last picture row. Fetches
+/// from here on belong to the next line, before V increments.
+pub(crate) const FIELD_CUT: u16 = 0x10a;
+/// Internal H of the scroll latch and sprite overflow test (d=313).
+const SCROLL_LATCH: u16 = 0x1ed;
 
 pub(crate) const fn next_h(h: u16) -> u16 {
     match h {
@@ -300,7 +319,7 @@ impl Ports {
             return Ok(());
         }
         if wire.len() != LEN
-            || wire[0] != VERSION
+            || !matches!(wire[0], EARLY_V_VERSION | VERSION)
             || wire[ADDRESS + 1] > 0x3f
             || wire[CODE] > 3
             || wire[PHASE] > 1
@@ -312,6 +331,36 @@ impl Ports {
             return Err(StateError::InvalidScalar);
         }
         Ok(())
+    }
+
+    /// Put V back to the line being drawn when a version 3 image was cut
+    /// between the old and the new V step. Runs after its blocks are in place.
+    pub(super) fn upgrade_pbc(&mut self) {
+        if self
+            .pbc
+            .as_ref()
+            .is_none_or(|pbc| pbc.0.bytes()[0] != EARLY_V_VERSION)
+        {
+            return;
+        }
+        self.pbc_mut().set(0, VERSION);
+        let region = self.raster.config.region;
+        let fixed = self.pbc_fixed_raster();
+        let s = &mut self.raster.state;
+        if !fixed || !(FIELD_CUT..V_STEP).contains(&s.h) {
+            return;
+        }
+        if s.h >= SCROLL_LATCH && s.v <= HEIGHT {
+            // The old line event has run and runs again at the new dot. A
+            // request with a full counter is taken as the one it raised.
+            s.reload_counter = if s.pending & LINE != 0 && s.reload_counter == s.reg[10] {
+                0
+            } else {
+                s.reload_counter.wrapping_add(1)
+            };
+        }
+        s.v = previous_v(region, s.v);
+        s.vblank = (HEIGHT..511).contains(&s.v);
     }
 
     /// The fixed H32/192-line PBC raster also clocks legacy black output.
@@ -456,9 +505,15 @@ impl Ports {
             self.pbc_service_byte();
         }
         match h {
-            0x1ec if self.raster.state.v == HEIGHT => self.raster.state.pending |= FRAME,
-            0x1ed => {
+            SCROLL_LATCH if mode4 => {
+                let line = next_v(self.raster.config.region, self.raster.state.v);
+                self.mode4_latch_scroll(line);
+            }
+            V_STEP => {
                 let s = &mut self.raster.state;
+                if s.v == HEIGHT {
+                    s.pending |= FRAME;
+                }
                 if s.v > HEIGHT {
                     s.reload_counter = s.reg[10];
                 } else if s.reload_counter == 0 {
@@ -466,9 +521,6 @@ impl Ports {
                     s.reload_counter = s.reg[10];
                 } else {
                     s.reload_counter -= 1;
-                }
-                if mode4 {
-                    self.mode4_latch_scroll();
                 }
             }
             _ => {}
@@ -480,15 +532,14 @@ impl Ports {
     pub(super) fn mode4_output_line(&self) -> u16 {
         let s = &self.raster.state;
         let region = self.raster.config.region;
-        if self.pbc.is_none() {
-            // Native V steps nine dots after the raster line begins.
-            if (mode4::NATIVE_LINE_ORIGIN..mode4::NATIVE_V_STEP).contains(&s.h) {
-                next_v(region, s.v)
-            } else {
-                s.v
-            }
-        } else if (V_STEP..LINE_ORIGIN).contains(&s.h) {
-            previous_v(region, s.v)
+        // V steps nine dots after the raster line begins on both bus profiles.
+        let ahead = if self.pbc.is_none() {
+            mode4::NATIVE_LINE_ORIGIN..mode4::NATIVE_V_STEP
+        } else {
+            LINE_ORIGIN..V_STEP
+        };
+        if ahead.contains(&s.h) {
+            next_v(region, s.v)
         } else {
             s.v
         }
@@ -514,9 +565,10 @@ impl Ports {
             self.store_fetch_picture(&picture);
         }
         let slot = mode4::pbc_slot(dot)?;
-        // V increments before the final visible pixels. The borrowed service
-        // schedule wraps at d=0, so its tail still belongs to the previous row.
-        let line = if dot >= mode4::pbc_dot(V_STEP) {
+        // The service schedule wraps at d=0, so the slots after the V step
+        // still belong to the previous row.
+        let v_step = mode4::pbc_dot(V_STEP);
+        let line = if dot >= v_step {
             previous_v(region, v)
         } else {
             v
@@ -527,7 +579,13 @@ impl Ports {
             line
         };
         let scheduled = (schedule_line < HEIGHT || schedule_line == 511) && display;
-        self.mode4_fetch_slot(v, slot, v < HEIGHT);
+        // Sprite reads for the next line start before V names it.
+        let fetch_line = if (mode4::pbc_dot(FIELD_CUT)..v_step).contains(&dot) {
+            next_v(region, v)
+        } else {
+            v
+        };
+        self.mode4_fetch_slot(fetch_line, slot, fetch_line < HEIGHT);
         let external = if scheduled {
             mode4::pbc_external(slot)
         } else {
@@ -544,7 +602,7 @@ impl Ports {
         if h == 0 {
             self.mode4_picture.start_line();
         } else if h == 0x1ed {
-            self.mode4_latch_scroll();
+            self.mode4_latch_scroll(v);
         }
         let Some(slot) = mode4::native_slot(h) else {
             return;
@@ -571,10 +629,11 @@ impl Ports {
         self.service_bus_slot(access, read);
     }
 
-    fn mode4_latch_scroll(&mut self) {
+    /// Latch the scroll and overflow state of the line about to be drawn.
+    fn mode4_latch_scroll(&mut self, line: u16) {
         let mut picture = self.fetch_picture();
-        picture.latch_scroll(&self.mode4_registers(), self.raster.state.v);
-        if self.raster.state.v < HEIGHT && picture.overflow() {
+        picture.latch_scroll(&self.mode4_registers(), line);
+        if line < HEIGHT && picture.overflow() {
             self.mode4_flag(OVERFLOW);
         }
         self.store_fetch_picture(&picture);

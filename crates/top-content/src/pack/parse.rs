@@ -396,10 +396,7 @@ impl Parser {
 
     fn games(&mut self, root: &Section<'_, '_>) -> Vec<Game> {
         let sections = self.tables(root, "game");
-        let absent = root.get("game").is_none_or(
-            |games| matches!(games.get_ref(), DeValue::Array(items) if items.is_empty()),
-        );
-        if absent {
+        if lacks_tables(root, "game") {
             self.fault(
                 1,
                 Problem::MissingKey {
@@ -643,7 +640,7 @@ impl Parser {
                 ("patch", Form::Patch),
             ],
         )?;
-        let forms: [(Form, &[&str], &[&str], &'static str); 4] = [
+        let forms: [(Form, &[&str], &[&'static str], &'static str); 4] = [
             (Form::Files, &["volume"], &["file"], "`form = \"files\"`"),
             (Form::Sectors, &[], &["sectors"], "`form = \"sectors\"`"),
             (
@@ -654,10 +651,16 @@ impl Parser {
             ),
             (Form::Patch, &["patch"], &[], "`form = \"patch\"`"),
         ];
-        for (owner, keys, table, needs) in forms {
+        for (owner, keys, tables, needs) in forms {
             if owner != form {
                 self.misplaced(&section, keys, needs);
-                self.misplaced(root, table, needs);
+                self.misplaced(root, tables, needs);
+                continue;
+            }
+            for &table in tables {
+                if lacks_tables(root, table) {
+                    self.fault(section.line, Problem::EmptyOverlay { table });
+                }
             }
         }
         self.game_identities(form, games);
@@ -786,6 +789,12 @@ impl Parser {
         }
         ranges
     }
+}
+
+/// Whether not one `[[name]]` is there. A value of another type is not absent.
+fn lacks_tables(root: &Section<'_, '_>, name: &str) -> bool {
+    root.get(name)
+        .is_none_or(|value| matches!(value.get_ref(), DeValue::Array(items) if items.is_empty()))
 }
 
 fn boolean(value: &DeValue<'_>) -> Option<bool> {
