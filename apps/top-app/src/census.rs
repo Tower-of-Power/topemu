@@ -552,7 +552,9 @@ fn milliseconds(time: Duration) -> f64 {
 }
 
 fn layout(staged: &Staged) -> Layout {
-    if staged.tdo_titles().is_some() {
+    if staged.is_libretro() {
+        Layout::Libretro
+    } else if staged.tdo_titles().is_some() {
         Layout::Snes
     } else if staged.pcfx().is_some() {
         Layout::PcFx

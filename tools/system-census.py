@@ -103,9 +103,14 @@ def staged(path, scratch, copy):
     if not copy:
         return path
     if path.suffix.lower() in COMPANIONS:
-        shutil.copytree(path.parent, scratch, dirs_exist_ok=True)
-    else:
+        # The sheet names its tracks, with quotes when a name has spaces.
+        text = path.read_text(errors="replace")
         shutil.copyfile(path, scratch / path.name)
+        for track in path.parent.iterdir():
+            if track.name in text and track != path and track.is_file():
+                shutil.copyfile(track, scratch / track.name)
+        return scratch / path.name
+    shutil.copyfile(path, scratch / path.name)
     return scratch / path.name
 
 
@@ -163,7 +168,10 @@ def measure(args, work, path, firmware):
         rows, error = census(command, args.timeout)
         if error is not None:
             # The message of the program can hold a path; the rows are shared.
-            error = error.replace(str(media), "MEDIA").replace(str(folder), "SCRATCH")
+            for place, name in ((media, "MEDIA"), (folder, "SCRATCH"), (firmware, "FIRMWARE"),
+                                (args.list and args.list.parent, "LIST")):
+                if place and str(place) != ".":
+                    error = error.replace(str(place), name)
             rows.append({"system": work.get("label", work.get("system", "?")),
                          "sha1": digest(media, "sha1"), "error": error})
         for row in rows:
