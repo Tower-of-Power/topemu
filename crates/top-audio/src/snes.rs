@@ -14,7 +14,7 @@ pub struct SnesSample {
 
 /// Exact integration of held PCM over successive integer-weighted intervals.
 /// An interval's unit is supplied by the board clock projection.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SnesMixer {
     index: u64,
     elapsed: u64,
@@ -27,6 +27,9 @@ pod_struct!(SnesMixer {
 });
 
 impl SnesMixer {
+    /// Silence held from the start of interval zero.
+    pub const COLD: Self = Self::from_hold(0, [0; 2]);
+
     /// Start a presentation projection at the canonical interval index.
     #[must_use]
     pub const fn from_hold(index: u64, held: [i16; 2]) -> Self {

@@ -143,7 +143,7 @@
 
 use top_state::Pod;
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 struct Registers {
     #[id(1)]
     ie: u16,
@@ -154,12 +154,19 @@ struct Registers {
 }
 
 impl Registers {
+    /// IE, IF and IME reset to zero (register map).
+    const RESET: Self = Self {
+        ie: 0,
+        flags: 0,
+        ime: false,
+    };
+
     fn enabled(self) -> bool {
         self.ie & self.flags != 0
     }
 }
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "The interrupt sequencer retains independent requests and pin levels"
@@ -190,11 +197,30 @@ pub struct Irq {
 }
 
 impl Irq {
+    /// Controller at power-on with every key released.
+    pub const COLD: Self = Self {
+        visible: Registers::RESET,
+        pending: Registers::RESET,
+        // Nothing is in the publication pipeline, and `IE & IF` is zero, so
+        // the wake gate and the CPU pin are inactive (note 2).
+        publish: false,
+        wake_due: None,
+        pin_due: [None; 2],
+        wake: false,
+        pin: false,
+        pin_since: 0,
+        // One bit per pressed key, so KEYINPUT reads its reset value 03FF.
+        keys: 0,
+        // KEYCNT resets to zero (register map), which gates the request off.
+        keycnt: 0,
+        key_request: false,
+    };
+
     #[must_use]
     pub fn reset(self) -> Self {
         Self {
             keys: self.keys,
-            ..Self::default()
+            ..Self::COLD
         }
     }
 
@@ -313,7 +339,7 @@ mod tests {
 
     #[test]
     fn independent_publication_wake_pin_and_w1c() {
-        let mut irq = Irq::default();
+        let mut irq = Irq::COLD;
         irq.write_byte(0x200, 8);
         irq.write_byte(0x208, 1);
         for at in 1..=10 {
@@ -345,7 +371,7 @@ mod tests {
 
     #[test]
     fn keypad_and_requires_exact_match() {
-        let mut irq = Irq::default();
+        let mut irq = Irq::COLD;
         irq.set_keys(3);
         irq.key_control(0, Size::Word, 0xc001);
         irq.queue_key_compare();

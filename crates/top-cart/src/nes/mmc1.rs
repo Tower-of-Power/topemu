@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! `MMC1` serial mapper on NES and Famicom `SxROM` cartridges.
+//! `MMC1` serial mapper on NES and Famicom `SxROM` cartridges (mappers 1 and 155).
 //!
 //! The mapper switches PRG and CHR windows and drives the CIRAM select line.
 //! Register writes are timed by CPU M2.
@@ -10,7 +10,8 @@
 //! - $8000–$9FFF — serial Control target: CHR mode [4], PRG mode [3:2],
 //!   mirroring [1:0].
 //! - $A000–$BFFF / $C000–$DFFF — serial CHR bank 0 / 1 targets [4:0].
-//! - $E000–$FFFF — serial PRG target: RAM disable [4], PRG bank [3:0].
+//! - $E000–$FFFF — serial PRG target: PRG bank [3:0]. Bit 4 disables PRG-RAM
+//!   on `MMC1B` and changes the fixed bank on `MMC1A` (quirk 5).
 //!
 //! # Behaviour and quirks
 //!
@@ -26,12 +27,42 @@
 //!    RAM leaves the CPU bus open.
 //! 4. Cold RAM is zero-filled, PRG starts in mode 3 and RAM starts
 //!    disabled. A console reset retains mapper registers and RAM.
+//! 5. Mapper 155 is the `MMC1A` revision of the chip. It differs from `MMC1B`
+//!    only in bit 4 of the PRG register, called `R` here:
+//!    - PRG-RAM is always enabled, whatever the value of `R` (`consensus`,
+//!      reference 1).
+//!    - With `R` = 0 the fixed bank forces PRG A17–A14, as on `MMC1B`: bank 0
+//!      in PRG mode 2 and bank 15 in mode 3. With `R` = 1 it forces only
+//!      A16–A14, and bit 3 of the register drives A17 over the whole of
+//!      $8000–$FFFF. The fixed bank is then 0 or 8 in mode 2, and 7 or 15 in
+//!      mode 3 (`hw-measured`, reference 2: a test of all 128 combinations of
+//!      PRG mode and PRG register on an `MMC1A` cartridge).
+//!    - The switched 16 KiB window and both 32 KiB modes ignore `R`
+//!      (`hw-measured`, reference 2). `R` has no effect on a PRG-ROM of 128 KiB
+//!      or less, where A17 is not connected.
+//! 6. Mapper 155 mounts the standard wiring: up to 256 KiB of PRG-ROM and
+//!    8 KiB of PRG-RAM, submapper 0. Other wirings with an `MMC1A` are refused
+//!    (`TopEmu policy`). Reference 1 also defines 155.5, but on that wiring PRG
+//!    A14 comes from the CPU and there is no PRG-RAM, so 1.5 describes it.
+//! 7. An `MMC1A` starts with `R` = 0, so the last bank is at $C000
+//!    (`TopEmu policy`, U-3460).
 //!
 //! # Known unknowns and references
 //!
 //! [S-NES-BOARD](super) §6.2 (crates/top-cart/src/nes/mod.rs:585–649).
 //! See U-1140 for consecutive writes, the CHR pin mux and `SNROM`
-//! hardware confirmation, and U-1147 for cold and warm reset evidence.
+//! hardware confirmation, U-1147 for cold and warm reset evidence, and U-3460
+//! for the PRG register of an `MMC1A` at power-on.
+//!
+//! For mapper 155:
+//!
+//! 1. `NESdev` wiki, `MMC1`, sections "PRG bank" and "ASIC Revisions", revision
+//!    24550, <https://www.nesdev.org/wiki/MMC1>.
+//! 2. `NESdev` forum, "MMC1A fixed bank behavior difference", January 2022,
+//!    <https://forums.nesdev.org/viewtopic.php?t=23619>.
+//!
+//! Provenance of the mapper 155 text and code: written by Claude Opus 5.6 from
+//! these two public documents. No emulator source was opened.
 
 #![deny(clippy::float_arithmetic)]
 
@@ -46,7 +77,8 @@ const CHR_BANK: usize = 0x1000;
 const RAM_BANK: usize = 0x2000;
 const SERIAL_EMPTY: u8 = 0x10;
 
-/// Wiring variants of mapper 1. `Serom` also covers `SHROM` and `SH1ROM`.
+/// Wiring variants of mapper 1, and mapper 155 (`Mmc1a`).
+/// `Serom` also covers `SHROM` and `SH1ROM`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Mmc1Variant {
@@ -56,6 +88,8 @@ pub enum Mmc1Variant {
     Sorom = 3,
     Surom = 4,
     Sxrom = 5,
+    /// Mapper 155: the `MMC1A` chip on the standard wiring.
+    Mmc1a = 6,
 }
 
 impl Mmc1Variant {
@@ -127,13 +161,26 @@ impl Mmc1State {
         }
     }
 
+    /// Deterministic power-on state of the chip on `variant`. An `MMC1A` starts
+    /// with PRG register bit 4 clear, which keeps the last bank at $C000.
+    const fn cold_for(variant: Mmc1Variant) -> Self {
+        let mut state = Self::cold();
+        if matches!(variant, Mmc1Variant::Mmc1a) {
+            state.prg = 0;
+        }
+        state
+    }
+
+    /// Shape check without a mounted board: either power-on state is possible.
     pub(super) fn validate(self) -> Result<(), StateError> {
         if !(1..=0x1f).contains(&self.shift)
             || self.control > 0x1f
             || self.chr.iter().any(|&bank| bank > 0x1f)
             || self.prg > 0x1f
             || self.last_chr > 1
-            || (!self.write_seen && self != Self::cold())
+            || (!self.write_seen
+                && self != Self::cold()
+                && self != Self::cold_for(Mmc1Variant::Mmc1a))
         {
             return Err(StateError::InvalidScalar);
         }
@@ -212,7 +259,7 @@ impl Mmc1Board {
         };
         let mut board = Self {
             config,
-            state: Mmc1State::cold(),
+            state: Mmc1State::cold_for(variant),
             prg_rom,
             chr_rom,
             prg_ram: wram,
@@ -330,7 +377,11 @@ impl Mmc1Board {
     /// # Errors
     /// Refuses malformed shifter, register, or timing witness values.
     pub fn validate_state(&self, state: Mmc1State) -> Result<(), StateError> {
-        state.validate()
+        state.validate()?;
+        if !state.write_seen && state != Mmc1State::cold_for(self.config.variant) {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
     }
 
     /// Restore the serial receiver and board registers.
@@ -357,6 +408,17 @@ impl Mmc1Board {
         let inner_count = (count - outer).min(16);
         let selected = usize::from(self.state.prg & 0x0f);
         let upper = offset / PRG_BANK;
+        // `MMC1A` with bit 4 set: bit 3 drives PRG A17 in the fixed window too.
+        if self.config.variant == Mmc1Variant::Mmc1a && self.state.prg & 0x10 != 0 {
+            let fixed = match (self.state.control & 0x0c, upper) {
+                (0x08, 0) => Some(selected & 8),
+                (0x0c, 1) => Some((selected | 7).min(count - 1)),
+                _ => None,
+            };
+            if let Some(bank) = fixed {
+                return bank % count * PRG_BANK + offset % PRG_BANK;
+            }
+        }
         let bank = match (self.state.control & 0x0c, upper) {
             (0x08, 0) => 0,
             (0x0c, 1) => inner_count - 1,
@@ -389,7 +451,7 @@ impl Mmc1Board {
         let variant = self.config.variant;
         let len = self.prg_ram_len();
         if len == 0
-            || self.state.prg & 0x10 != 0
+            || (variant != Mmc1Variant::Mmc1a && self.state.prg & 0x10 != 0)
             || (variant == Mmc1Variant::Snrom && pins & 0x10 != 0)
         {
             return None;

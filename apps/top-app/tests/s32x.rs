@@ -281,11 +281,8 @@ fn cartridge_releases_both_sh2s_into_the_supplied_firmware() {
     assert!(matches!(result, top_core::RunOutcome::Reached(time) if time == end));
     let view = machine.inspect_32x();
     assert!(view.adapter.aden && view.adapter.released);
-    assert!(
-        view.sh
-            .iter()
-            .all(|sh| sh.retired > 0 && sh.regs.r[15] == 0x0603_f000)
-    );
+    assert!(view.sh_retired.iter().all(|&retired| retired > 0));
+    assert!(view.sh.iter().all(|sh| sh.regs.r[15] == 0x0603_f000));
 }
 
 fn run_debug_frame(s: &mut top_session::NativeSession<top_core::S32x>) -> top_host_api::RunOutcome {

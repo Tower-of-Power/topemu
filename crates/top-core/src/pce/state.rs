@@ -284,7 +284,7 @@ impl Parameters {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub(super) struct StampedInput {
     #[id(1)]
     pub tick: u64,
@@ -297,6 +297,15 @@ pub(super) struct StampedInput {
 }
 
 impl StampedInput {
+    /// An unused queue slot. Slots past the queue length always hold this, so
+    /// equal queues save equal bytes.
+    const EMPTY: Self = Self {
+        tick: 0,
+        ordinal: 0,
+        reset: false,
+        buttons: 0,
+    };
+
     /// The CORE1 pad's buttons, or `None` for a reset. Port inputs stay in the
     /// port's own queue.
     pub fn new(tick: u64, ordinal: u64, pressed: Option<PceButtons>) -> Self {
@@ -355,7 +364,7 @@ impl Default for BoardState {
             irq_since: 0,
             pending_reset: false,
             queue_len: 0,
-            queue: [StampedInput::default(); QUEUE as usize],
+            queue: [StampedInput::EMPTY; QUEUE as usize],
             ordinal: 0,
             accepted_irq: None,
         }
@@ -382,7 +391,7 @@ impl BoardState {
         let event = self.queue[0];
         let len = self.queued();
         self.queue.copy_within(1..len, 0);
-        self.queue[len - 1] = StampedInput::default();
+        self.queue[len - 1] = StampedInput::EMPTY;
         self.queue_len -= 1;
         Some(event)
     }
@@ -391,7 +400,7 @@ impl BoardState {
         let Some((live, padding)) = self.queue.split_at_checked(self.queued()) else {
             return false;
         };
-        padding.iter().all(|e| *e == StampedInput::default())
+        padding.iter().all(|e| *e == StampedInput::EMPTY)
             && live.iter().enumerate().all(|(index, event)| {
                 event.tick >= cut
                     && Machine::live_cut(event.tick)

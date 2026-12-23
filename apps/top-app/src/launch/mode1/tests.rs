@@ -243,10 +243,71 @@ fn mode1_edcd_disc_discovery_requires_a_matching_boot_module_and_disc() {
         Some(Tray::Saved(_))
     ));
     fs::write(root.path().join("mega-pro.rbf"), [0]).unwrap();
-    assert!(edcd(&source, &cart).is_err());
+    assert!(edcd(&config, &source, &key, &cart).is_err());
     fs::remove_file(root.path().join("mega-pro.rbf")).unwrap();
     cart[0x3c0] = 0;
-    assert_eq!(edcd(&source, &cart).unwrap(), None);
+    assert_eq!(edcd(&config, &source, &key, &cart).unwrap(), None);
+}
+
+/// The refusal for an unrecognized RBF tells the player to select Mega
+/// `EverDrive` PRO. That choice, or a declaration beside the cartridge, pairs.
+#[test]
+fn mode1_edcd_honours_the_selected_and_the_declared_standard_board() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    x32cd_bios(&mut config, root.path());
+    let rom = root.path().join("project.32x");
+    let mut cart = cart_with_sram();
+    cart[0x100..0x108].copy_from_slice(b"SEGA SSF");
+    cart[0x3c0..0x3d0].copy_from_slice(b"CD32X EDCD LOAD ");
+    fs::write(&rom, &cart).unwrap();
+    cue(root.path(), "project", false);
+    fs::write(root.path().join("mega-pro.rbf"), [0]).unwrap();
+    let key = super::super::game_key(&cart);
+    let load = |config: &Config| super::super::stage(config, root.path(), &rom);
+    assert!(load(&config).is_err());
+
+    let mut selected = config.clone();
+    selected
+        .game_boards
+        .insert(key, top_runtime::pro::KEY.into());
+    let staged = load(&selected).unwrap();
+    assert!(staged.mode1_slot_dir().is_some());
+    assert!(staged.board.short.contains("Mega EverDrive PRO"));
+
+    let declaration = top_runtime::pro::model_path(&rom);
+    fs::write(&declaration, "ssf").unwrap();
+    let staged = load(&config).unwrap();
+    assert!(staged.mode1_slot_dir().is_some());
+    assert!(staged.board.short.contains("Mega EverDrive PRO"));
+
+    // Kits for other engines keep the stub without a CD drive.
+    fs::write(&declaration, "orfx").unwrap();
+    assert!(
+        tray(&config, &Source::file(&rom), "other", &cart)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn mode1_saved_pairing_keeps_the_board_the_cartridge_declares() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = Folders::legacy(root.path().to_owned());
+    let mut config = Config::default();
+    x32cd_bios(&mut config, root.path());
+    let rom = root.path().join("cart.32x");
+    fs::write(&rom, cart_with_sram()).unwrap();
+    let (disc, _) = cue(root.path(), "disc", false);
+    let edit = prepare_edit(&config, &folders, &Source::file(&rom), Some(&disc)).unwrap();
+    Mode1::write(&mut config, &edit.key, edit.pair.as_ref()).unwrap();
+    let label = || {
+        let staged = super::super::stage(&config, root.path(), &rom).unwrap();
+        staged.board.short
+    };
+    assert_eq!(label(), "32X CD Mode 1");
+    fs::write(top_runtime::pro::model_path(&rom), "cartfx-hur").unwrap();
+    assert_eq!(label(), "32X CD Mode 1 · CartFX-HUR");
 }
 
 #[test]
