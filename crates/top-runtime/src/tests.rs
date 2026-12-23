@@ -1057,6 +1057,51 @@ impl RuntimeSession for PanicsOnPost {
     }
 }
 
+/// A core that does not come back to its queue is left, and ends by itself
+/// once it does.
+#[test]
+fn a_hung_core_is_left_behind_and_ends_when_it_goes_on() {
+    let (rt, _frames) = Runtime::spawn(VirtualClock::default(), None, |_| {
+        Ok(TestPatternSession::new())
+    })
+    .unwrap();
+    let (entered, hung) = mpsc::channel();
+    let (release, blocked) = mpsc::channel::<()>();
+    let _ = rt.inspect(move |_, _| {
+        entered.send(()).unwrap();
+        // The limit turns a shutdown that waits into a failure, not a hang.
+        blocked.recv_timeout(Duration::from_secs(20)).is_ok()
+    });
+    hung.recv_timeout(Duration::from_secs(20)).unwrap();
+    let closing = rt.shutdown_within(Duration::from_millis(10));
+    assert_eq!(
+        closing.result.unwrap_err().kind(),
+        std::io::ErrorKind::TimedOut
+    );
+    let left = closing.left.expect("the core is left behind");
+    assert!(!left.finished());
+    release
+        .send(())
+        .expect("shutdown did not wait for the core");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !left.finished() {
+        assert!(std::time::Instant::now() < deadline, "the core did not end");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// The limit is for taking the request. A core that took it is waited for.
+#[test]
+fn a_core_that_answers_is_closed_within_any_limit() {
+    let (rt, _frames) = Runtime::spawn(VirtualClock::default(), None, |_| {
+        Ok(TestPatternSession::new())
+    })
+    .unwrap();
+    let closing = rt.shutdown_within(Duration::from_secs(20));
+    closing.result.unwrap();
+    assert!(closing.left.is_none());
+}
+
 #[test]
 fn a_core_thread_panic_disconnects_events_and_reaches_shutdown() {
     let (rt, _frames) = Runtime::spawn(VirtualClock::default(), None, |_| {

@@ -4,7 +4,7 @@ component: "BupChip, Souper cartridge audio"
 question: "What does the BupChip reset command clear besides the playing song, and what do the undefined codes of its command group do?"
 impact: low
 impact_note: "Matters only to software that resets while paused or faded."
-filed_from: "[BupChip specification](../specs/a7800/bupchip.md) (issue #1746)"
+filed_from: "[BupChip specification](../../crates/top-a7800/src/bupchip/mod.rs) (issue #1746)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3729 — Scope of the BupChip reset command
@@ -34,4 +34,4 @@ On a cartridge, send Pause, Reset and Play and listen. Repeat with a low volume 
 
 ## Current implementation choice
 
-None yet. The specification proposes: Reset stops, cancels the pause and restores full volume. Undefined codes do nothing. Bit 5 is ignored.
+[The implementation](../../crates/top-a7800/src/bupchip/mod.rs): Reset stops, cancels the pause and restores full volume. Undefined codes do nothing. Bit 5 is ignored.

@@ -343,6 +343,8 @@ settings-folder-logs = Logs
 settings-folder-performance = Desempenho
 # Context: Folders page, the folder of BIOS files. BIOS is a hardware term. Room: ~24 characters.
 settings-folder-bios = BIOS
+# Context: Folders page, the folder of packs: replacement graphics and changes to a game. Room: ~24 characters.
+settings-folder-packs = Pacotes
 # Context: Folders page, the folder the file picker opens for games. Room: ~24 characters.
 settings-folder-roms = Pasta padrão de ROMs
 # Context: Folders page, button under a folder's path: pick another folder. Room: ~18 characters.

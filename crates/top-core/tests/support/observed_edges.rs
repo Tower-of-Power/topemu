@@ -65,8 +65,8 @@ fn z80_pulse_release_and_acknowledged_ipl_fall_share_the_dot() {
     let mut system =
         System::power_on(Board::EARLY_NTSC, rom.into(), Box::new([]), NonZeroU64::MIN).unwrap();
     let chips = &mut system.machine.sys.chips;
-    chips.vdp.write_control(0x8124);
-    chips.vdp.write_control(0x8010);
+    chips.console.vdp.write_control(0x8124);
+    chips.console.vdp.write_control(0x8010);
     let at = 2_306_220;
     assert_eq!(
         system.run_until(&mut Play, Time::md(at), &mut system.slot()),
@@ -75,7 +75,7 @@ fn z80_pulse_release_and_acknowledged_ipl_fall_share_the_dot() {
     let md = &mut system.machine.sys;
     let board = &mut md.island.board;
     let chips = &mut md.chips;
-    assert_eq!(chips.vdp.raster().observed_irq().ipl, 6);
+    assert_eq!(chips.console.vdp.raster().observed_irq().ipl, 6);
     let facts = RefCell::new(Vec::new());
     let mut ack = |level: u8, tick: u64| {
         let req = CycleReq {

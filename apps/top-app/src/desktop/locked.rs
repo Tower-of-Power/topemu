@@ -43,7 +43,8 @@ use top_ui::{
 use super::{
     Desktop, Dialog, Running, SLOT_COUNT,
     compare::{Compare, Gated, open_gate},
-    playback, slots,
+    leaving, playback, slots,
+    starting::After,
 };
 use crate::launch;
 
@@ -54,6 +55,25 @@ const CONTROLLERS: &str = "bench_controllers";
 const PLAYERS: u8 = 8;
 /// A game answers within a field. This only ends the wait for a broken one.
 const PATIENCE: Duration = Duration::from_secs(10);
+
+/// What is left of a move between locked and unlocked time once screen 1's
+/// game has been asked to start again.
+pub(super) struct Rejoin {
+    /// The bench the games were on. Screen 1's old game stays held on it
+    /// until its successor is installed.
+    old_bench: Option<Box<Bench>>,
+    source: Source,
+    /// The states the games stopped in.
+    first: Vec<u8>,
+    second: Option<Vec<u8>>,
+    running: bool,
+    /// Screen 2's game, when it goes on.
+    two: Option<launch::Staged>,
+    lock: bool,
+    was_locked: bool,
+    active: Screen,
+    controllers: Controllers,
+}
 
 const fn seat(screen: Screen) -> SeatIndex {
     match screen {
@@ -76,7 +96,8 @@ impl Forming {
     /// The options that make another machine of the same game are those chosen
     /// for the game itself, so they are part of its name. A general option
     /// that changes the machine is checked by the state of the machine when it
-    /// is loaded, as in the slots of a single game.
+    /// is loaded, as in the slots of a single game. The bench uses these names
+    /// only for a machine that gives no manifest.
     pub(super) fn place(&self, config: &Config, staged: &launch::Staged) -> Option<Place> {
         let mut options = Sha256::new();
         let chosen = config.game_options.get(&staged.key).into_iter().flatten();
@@ -206,7 +227,7 @@ impl Bench {
     }
 
     fn close(self) -> io::Result<()> {
-        self.runtime.shutdown()
+        self.runtime.shutdown_within(leaving::PATIENCE)
     }
 }
 
@@ -473,7 +494,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             controllers,
             bench: old_bench,
         } = compare;
-        if let Err(error) = old.core.runtime.shutdown() {
+        let Running { core, files, .. } = old;
+        if let (_, Err(error)) = self.stop_game(core.runtime, &files.save) {
             self.report(error);
         }
         if lock {
@@ -490,12 +512,46 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Err(error) = self.switch(one, None, None) {
             self.report(error);
         }
+        let rejoin = Rejoin {
+            old_bench,
+            source,
+            first,
+            second,
+            running,
+            two,
+            lock,
+            was_locked,
+            active,
+            controllers,
+        };
+        if let Some(starting) = &mut self.starting {
+            starting.then = After::Rejoin(Box::new(rejoin));
+        } else {
+            self.rejoin(rejoin, self.launch_id != started);
+        }
+    }
+
+    /// The rest of [`Self::regroup`], once screen 1's game has started again
+    /// or has failed to.
+    pub(super) fn rejoin(&mut self, rejoin: Rejoin, started: bool) {
+        let Rejoin {
+            old_bench,
+            source,
+            first,
+            second,
+            running,
+            two,
+            lock,
+            was_locked,
+            active,
+            controllers,
+        } = rejoin;
         if let Some(bench) = old_bench
             && let Err(error) = bench.close()
         {
             self.report(error);
         }
-        if self.launch_id == started {
+        if !started {
             // `switch` said why. Without its bench the old game cannot go on.
             self.forming = None;
             if was_locked {
@@ -568,7 +624,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     /// Continue a game that has just started on its own where it was before.
-    fn put_back(&mut self, screen: Screen, image: Vec<u8>, running: bool) {
+    pub(super) fn put_back(&mut self, screen: Screen, image: Vec<u8>, running: bool) {
         let Some(game) = self.on_screen(screen) else {
             return;
         };
@@ -592,10 +648,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         match self.stage(source) {
             Ok(staged) => {
+                let before = self.launch_id;
                 if let Err(error) = self.switch(staged, None, None) {
                     self.report(error);
                 }
-                self.put_back(Screen::One, image, running);
+                let then = After::PutBack { image, running };
+                if let Some(starting) = &mut self.starting {
+                    starting.then = then;
+                } else {
+                    self.after_start(then, self.launch_id != before);
+                }
             }
             Err(refusal) => self.refused(refusal),
         }

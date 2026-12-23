@@ -822,3 +822,61 @@ fn sh2_trace_lists_the_loop_and_leaves_the_field_alone() {
     probe.set_trace_logging(None).unwrap();
     assert!(probe.trace_config().is_none());
 }
+
+#[test]
+fn sh2_memory_writes_reach_sdram_the_cache_and_the_drawn_page() {
+    use top_host_api::DebugError;
+
+    let mut session = sh2_session(
+        &[
+            0x910e, // $08 MOV.W @($28,PC),R1   CCR address
+            0xe011, // $0A MOV #$11,R0          purge and enable the cache
+            0x2100, // $0C MOV.B R0,@R1
+            0xd107, // $0E MOV.L @($2C,PC),R1   cached SDRAM
+            0x6212, // $10 MOV.L @R1,R2
+            0xaffd, // $12 BRA $10
+            0x0009, // $14 NOP
+        ],
+        &[(0x28, &[0xfe, 0x92]), (0x2c, &[0x06, 0x00, 0x10, 0x00])],
+    );
+    for _ in 0..2 {
+        assert_eq!(run_field(&mut session), RunOutcome::FrameDone);
+    }
+    let space = top_session::SH_MASTER_SPACE;
+    let outside = session.outside_writes();
+    let probe = session.probe().unwrap();
+    // The master holds this line. The uncached write must reach its copy too.
+    probe
+        .edit_memory(space, 0x2600_1000, &[1, 2, 3, 4])
+        .unwrap();
+    for (space, address) in [
+        (space, 0x0600_1000),
+        (space, 0x2600_1000),
+        (top_session::SH_SLAVE_SPACE, 0x0600_1000),
+    ] {
+        let mut read = [0; 4];
+        probe.peek(space, address, &mut read).unwrap();
+        assert_eq!(read, [1, 2, 3, 4]);
+    }
+    probe.edit_memory(space, 0x2400_0010, &[0x5a]).unwrap();
+    let mut read = [0];
+    probe.peek(space, 0x2402_0010, &mut read).unwrap();
+    assert_eq!(read, [0x5a], "the overwrite image shows the same byte");
+    for refused in [0x2402_0010, 0x0000_0008, 0x2000_4000, 0xc000_0000] {
+        assert!(matches!(
+            probe.edit_memory(space, refused, &[0]),
+            Err(DebugError::RefusedBecause(_))
+        ));
+    }
+    assert_eq!(session.outside_writes(), outside + 2);
+
+    // The loop loads the new value from its cache.
+    assert_eq!(run_field(&mut session), RunOutcome::FrameDone);
+    let registers = session
+        .probe()
+        .unwrap()
+        .registers(top_session::SH_MASTER)
+        .unwrap();
+    let r2 = registers.iter().find(|register| register.name == "R2");
+    assert_eq!(r2.unwrap().value, 0x0102_0304);
+}

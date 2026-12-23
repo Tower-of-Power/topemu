@@ -148,3 +148,40 @@ fn library_hack_opens_at_the_chosen_entry_after_browser_sorting() {
     // The browser puts the exact dump first, then the alternate dump.
     assert_eq!(app.hack_browser.as_ref().unwrap().view.selected, 1);
 }
+
+#[test]
+fn a_local_patch_file_starts_the_game_under_its_own_identity() {
+    let scratch = Scratch::new("patch-file");
+    let mut app = desktop(&scratch.0.join("config"));
+    let base = synthetic_cartridge();
+    let source = write(&scratch.0, "Color Quest.md", &base);
+    let ips = write(&scratch.0, "Red quest.ips", b"PATCH\x00\x01\x70\x00\x01ZEOF");
+    let mut result = base.clone();
+    result[0x170] = b'Z';
+
+    app.open(&source).unwrap();
+    let original = game(&mut app).files.clone();
+    app.apply_patch_file(None, &ips);
+    barrier(&mut app);
+    let running = game(&mut app);
+    assert_eq!(running.title, "Red quest");
+    assert_eq!(running.key, game_key(&result));
+    assert_eq!(running.patched.as_deref(), Some(&result));
+    assert_ne!(running.files.save, original.save);
+    assert_ne!(running.files.slots, original.slots);
+    let notice = &app.notice.as_ref().unwrap().0;
+    assert_eq!(notice, &top_i18n::t!("shell-notice-patch-unchecked"));
+
+    // The patch would leave the running image as it is, and the other file is
+    // no patch. Neither stops the game.
+    let text = write(&scratch.0, "readme.ips", b"not a patch");
+    for refused in [&ips, &text] {
+        let before = game(&mut app).id;
+        app.apply_patch_file(None, refused);
+        assert_eq!(game(&mut app).id, before);
+        assert_eq!(game(&mut app).key, game_key(&result));
+    }
+    assert_eq!(fs::read(&source).unwrap(), base);
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 4);
+    app.close().unwrap();
+}
