@@ -1,0 +1,229 @@
+# SPDX-License-Identifier: MPL-2.0
+# Reference sources for tools/similarity_scan.py, taken from the baseline table
+# in docs/process/CLEAN-ROOM.md. Nothing here is ever downloaded by the tool or
+# stored in this repository: check each entry out into <references>/<name>,
+# outside the repository, at the commit below.
+#
+#   name            directory name, and the name printed in the report
+#   url             upstream
+#   commit          pinned revision, checked against the checkout. When the
+#                   baseline table gives no revision, this is the one that our
+#                   module headers cite
+#   archive_sha256  for a release archive instead of a git repository
+#   paths           optional globs (`*` also matches `/`) that limit the scan
+#   scope, note     for the reader
+#
+# An entry with neither commit nor archive_sha256 is reported as NOT PINNED.
+# Black-box references (BigPEmu, Phoenix, BGB, Emulicious, snes9x) have no
+# entry: nobody reads their source, so there is nothing to compare with.
+# Gopher2600 (Go) and js7800 (JavaScript) have none either: the tool reads C,
+# C++ and Rust.
+
+[[reference]]
+name = "blastem"
+url = "https://github.com/libretro/blastem"
+commit = "1935a96634f89ff43ee43bcdbeb1d7257c70afdb"
+scope = "Mega Drive"
+
+[[reference]]
+name = "genesis-plus-gx"
+url = "https://github.com/ekeeke/Genesis-Plus-GX"
+commit = "2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0"
+scope = "Mega CD; Mega Drive, 32X and 8-bit comparison"
+
+[[reference]]
+name = "ares"
+url = "https://github.com/ares-emulator/ares"
+commit = "99a40a48677075c4b6b120ef69c656fe48fbed98"
+scope = "32X, tower composition, Neo Geo Pocket; comparison elsewhere"
+
+[[reference]]
+name = "exodus"
+url = "https://github.com/RogerSanders/Exodus"
+commit = "08f388f77040af28d16d44fdfbddb73252953161"
+scope = "Mega Drive comparison"
+
+[[reference]]
+name = "picodrive"
+url = "https://github.com/notaz/picodrive"
+commit = "91a378c503e3ae7fa1966b19b55b18f234b98f60"
+scope = "32X comparison"
+
+[[reference]]
+name = "ymir"
+url = "https://github.com/StrikerX3/Ymir"
+commit = "1526ade4ca3970002a1b6668fbd1d7f4674f62a5"
+scope = "SH-2 comparison"
+
+[[reference]]
+name = "cega"
+url = "https://gitlab.com/jgemu/cega"
+commit = "6748abcc5b5692eb538bc2610536577f196d63ce"
+scope = "SMS, Game Gear, SG-1000, SC-3000"
+
+[[reference]]
+name = "geolith"
+url = "https://github.com/libretro/geolith-libretro"
+commit = "b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43"
+scope = "Neo Geo CD and the shared Neo Geo chips"
+
+[[reference]]
+name = "neocd"
+url = "https://github.com/libretro/neocd_libretro"
+commit = "b1e04c738cb48a1dae0574b8877f6a116d270ca1"
+scope = "Neo Geo CD comparison"
+
+[[reference]]
+name = "fbneo"
+url = "https://github.com/finalburnneo/FBNeo"
+commit = "c6e0c6995e71524e90757740645c857257cefd44"
+scope = "Neo Geo comparison"
+
+[[reference]]
+name = "mame"
+url = "https://github.com/mamedev/mame"
+commit = "7713cf7196a5f412c206117ce2c0d01320e5379f"
+scope = "Neo Geo cartridge; comparison for every family"
+note = "The table pins other revisions for some rows. One full tree is scanned; the drivers of those rows are in it at this revision."
+
+[[reference]]
+name = "race"
+url = "https://github.com/libretro/RACE"
+commit = "c660d9ab5aafb47aefff90182ca90d319ad9b077"
+scope = "Neo Geo Pocket comparison"
+
+[[reference]]
+name = "mesen2"
+url = "https://github.com/SourMesen/Mesen2"
+commit = "20ba206cef5ba207c21203176d02cb9f43dda9fb"
+scope = "SNES, PC Engine; NES at another revision"
+note = "The NES and GBA rows pin b9fa69ddc6d0a331fb103fdb5eef6904305703c2."
+
+[[reference]]
+name = "punes"
+url = "https://github.com/punesemu/puNES"
+scope = "NES comparison"
+note = "No revision is cited in this repository."
+
+[[reference]]
+name = "nestopia"
+url = "https://github.com/0ldsk00l/nestopia"
+scope = "NES comparison"
+note = "No revision is cited in this repository."
+
+[[reference]]
+name = "bsnes"
+url = "https://github.com/bsnes-emu/bsnes"
+commit = "8e80d2f8a43e34a82931e25143b279e5fbcfaedc"
+scope = "SNES comparison"
+
+[[reference]]
+name = "stella"
+url = "https://github.com/stella-emu/stella"
+commit = "d3b63f664e7a9ea77f19bd7d568ac2fef88d0137"
+scope = "Atari 2600"
+
+[[reference]]
+name = "atari800"
+url = "https://github.com/atari800/atari800"
+commit = "c85992c782f0ba04133e437e7d676b9f409c9936"
+scope = "Atari 5200 and XEGS comparison"
+
+[[reference]]
+name = "altirra"
+url = "https://virtualdub.org/downloads/Altirra-4.40-src.7z"
+scope = "Atari 5200 and XEGS"
+note = "Release archive 4.40. Record archive_sha256 when it is first unpacked for a scan."
+
+[[reference]]
+name = "a7800"
+url = "https://github.com/7800-devtools/a7800"
+commit = "4dbf85ea90fb79dbf76cb1e8184f2ac8cd205dd2"
+scope = "Atari 7800"
+note = "A MAME fork: expect every match twice."
+
+[[reference]]
+name = "prosystem"
+url = "https://github.com/libretro/prosystem-libretro"
+commit = "8a88014287c7a01cd568067e5a557d0a2b2a051f"
+scope = "Atari 7800 comparison"
+
+[[reference]]
+name = "sameboy"
+url = "https://github.com/LIJI32/SameBoy"
+commit = "ea667ad79aa28409f034b1fd6da7304e1844750d"
+scope = "Game Boy"
+
+[[reference]]
+name = "gambatte"
+url = "https://github.com/libretro/gambatte-libretro"
+commit = "c29be25df4e65241cb91830f138e2ef93a4cbdbd"
+scope = "Game Boy comparison"
+
+[[reference]]
+name = "mgba"
+url = "https://github.com/mgba-emu/mgba"
+commit = "c63a312f61a6e48ba3d10b63aa6e9344f0f7801c"
+scope = "Game Boy and Game Boy Advance comparison"
+
+[[reference]]
+name = "nanoboyadvance"
+url = "https://github.com/nba-emu/NanoBoyAdvance"
+commit = "55b5cf0ae3d929582ac5bfd486558173502b8354"
+scope = "Game Boy Advance"
+
+[[reference]]
+name = "skyemu"
+url = "https://github.com/skylersaleh/SkyEmu"
+commit = "c40cef7797143a37ae57dc771cd32899e02191f9"
+scope = "Game Boy Advance comparison"
+
+[[reference]]
+name = "opera"
+url = "https://github.com/libretro/opera-libretro"
+commit = "ad9d717a44076282f059830ddf52f716bbd844d2"
+scope = "3DO"
+
+[[reference]]
+name = "gearlynx"
+url = "https://github.com/drhelius/Gearlynx"
+commit = "29d44b8045c45575d1b587188a3d3d2b8dc56ea9"
+scope = "Atari Lynx"
+
+[[reference]]
+name = "felix"
+url = "https://github.com/laoo/Felix"
+commit = "f5a9cda3d056ac5484fc0a3600dae4d574c62dc9"
+scope = "Atari Lynx comparison"
+
+[[reference]]
+name = "holani"
+url = "https://github.com/LLeny/holani"
+commit = "7871f5cc6a26cf458f1adaaf54c4ccbd3ab3e338"
+scope = "Atari Lynx comparison"
+note = "Written in Rust: the highest transliteration risk."
+
+[[reference]]
+name = "geargrafx"
+url = "https://github.com/drhelius/Geargrafx"
+commit = "9e871983493275a77c56829a33d432d940e18f39"
+scope = "PC Engine comparison"
+
+[[reference]]
+name = "mednafen"
+url = "https://mednafen.github.io/releases/"
+archive_sha256 = "de7eb94ab66212ae7758376524368a8ab208234b33796625ca630547dbc83832"
+scope = "PC-FX; PC Engine, Neo Geo Pocket and Lynx comparison"
+note = "Release archive 1.32.1."
+
+[[reference]]
+name = "pcfxemu"
+url = "https://github.com/gameblabla/pcfxemu"
+commit = "46e09734a9204c0bee09736bc54c68ba358abf55"
+scope = "PC-FX comparison"
+
+[[reference]]
+name = "virtualjaguar"
+url = "https://github.com/libretro/virtualjaguar-libretro"
+commit = "128e158ea460cdf0ff76b1341b7ff12f1bc6c78e"
+scope = "Atari Jaguar"

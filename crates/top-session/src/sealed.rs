@@ -31,6 +31,7 @@ impl SealedFieldResolver {
     /// Move out the resolved raster. The range selects its pitched view.
     #[must_use]
     pub fn resolve(&mut self, field: &SealedField) -> (Vec<u8>, Range<usize>, FrameLayout) {
+        field.display.set_nominal_area(&mut self.0);
         let (pixels, view, mut layout) = self.0.resolve_sealed(
             &field.raster(),
             field.display.profile,
@@ -53,7 +54,17 @@ pub(crate) struct MdDisplay {
     pub rows: (u16, u16),
     pub active: Option<(Range<u16>, u16)>,
     pub profile: DacProfile,
+    /// The active rectangle of the nominal mode, shown alone or not, and its
+    /// width in dots.
     pub aim: Option<((Range<u16>, u16), u16)>,
+}
+
+impl MdDisplay {
+    fn set_nominal_area(&self, surface: &mut Surface) {
+        if let Some((area, _)) = &self.aim {
+            surface.set_nominal_area(area);
+        }
+    }
 }
 
 impl SealedField {
@@ -73,6 +84,7 @@ impl SealedField {
         let (last, first) = self.display.rows;
         surface.set_md_raster_order(last, first);
         surface.resolve_grid(&self.raster(), self.display.profile, self.period);
+        self.display.set_nominal_area(surface);
         surface.set_active_area(self.display.active.clone());
         surface.frame(&self.info)
     }
@@ -277,6 +289,7 @@ impl DeferredVideo {
         self.published = true;
         layout.set_md_raster_order(packet.display.rows.0, packet.display.rows.1);
         layout.start_grid(packet.period);
+        packet.display.set_nominal_area(layout);
         layout.set_active_area(packet.display.active.clone());
         self.spare = self
             .latest

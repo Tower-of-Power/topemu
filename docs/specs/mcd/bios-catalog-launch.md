@@ -83,7 +83,9 @@ The slot follows No-Intro's region label, not the header's region byte.
 The needed region is the machine region: the user's choice, or the region the
 disc or cartridge declares
 ([`crates/top-content/src/region.rs`](../../../crates/top-content/src/region.rs)).
-When no BIOS is chosen for the slot, resolve from the BIOS folder:
+A game's own choice comes first: Automatic, or one image by its SHA-1, kept
+under the slot's key. Then the choice for all games. When neither names an
+image, resolve from the BIOS folder:
 
 1. Collect verified images whose catalog slot is the needed region and
    whose selection is "auto".
@@ -93,7 +95,10 @@ When no BIOS is chosen for the slot, resolve from the BIOS folder:
    message. Never auto-pick an "explicit choice only" image, an unknown
    hash or a refused one.
 
-An explicit choice always wins (`Folder::resolve` rule). An explicit
+An explicit choice always wins (`Folder::resolve` rule). A game's own choice
+that is not found is refused by its SHA-1, never replaced by another image.
+The settings list the "auto" images in rank order, then the "explicit choice
+only" ones, then the unknown hashes, labelled as unverified. An explicit
 LaserActive choice is refused at preflight with its own message (§3.1).
 
 ### 1.4 Identity
@@ -175,8 +180,9 @@ Add an action next to `open_cd` (`headless.rs` `Action`):
 
 - `region` is optional: `usa`, `europe` or `japan`. An explicit region selects
   the machine straps and matching BIOS slot, exactly like the desktop regional
-  entries. Omission uses the machine region of the settings file. Under Automatic that is
-  the disc's own region, unless `bios` is given. Without a settings file it is USA.
+  entries. Omission uses the machine region of the settings file. An empty tray
+  declares nothing, so under Automatic that is USA, also when `bios` is given.
+  Without a settings file it is USA too.
   The BIOS does not override the selected region; a verified mismatch is refused.
   The trace CLI accepts `--headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan]`.
 - No `rom` and no `cue`. M2 adds an optional `cue` or `chd`.

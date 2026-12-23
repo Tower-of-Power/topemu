@@ -560,15 +560,21 @@ fn snes_session_live_ppu_layer_mask_and_run_ahead() {
     let mut sess_a = boot_session(&rom_program);
     let mut sess_b = boot_session(&rom_program);
 
-    assert!(sess_a.snes_ppu_supported());
-    assert_eq!(sess_a.snes_ppu_layer_mask(), Some(SnesPpuLayerMask::ALL));
-    assert!(sess_a.snes_ppu_view().is_ok());
+    assert!(sess_a.probe().unwrap().snes_ppu_supported());
+    assert_eq!(
+        sess_a.probe().unwrap().snes_ppu_layer_mask(),
+        Some(SnesPpuLayerMask::ALL)
+    );
+    assert!(sess_a.probe().unwrap().snes_ppu_view().is_ok());
 
     let hide_bg1 = SnesPpuLayerMask::ALL.with_layer(SnesPpuLayerMask::BG1, false, false);
     WorkspaceCommand::SnesPpuLayerMask(hide_bg1)
-        .apply(&mut sess_b)
+        .apply(sess_b.probe().unwrap())
         .unwrap();
-    assert_eq!(sess_b.snes_ppu_layer_mask(), Some(hide_bg1));
+    assert_eq!(
+        sess_b.probe().unwrap().snes_ppu_layer_mask(),
+        Some(hide_bg1)
+    );
 
     // Field 0 executes setup; field 1 is active display.
     let _ = run_session_pixel(&mut sess_a, 0, 0);
@@ -578,8 +584,8 @@ fn snes_session_live_ppu_layer_mask_and_run_ahead() {
     assert!(sess_a.digests().is_some());
     assert_eq!(sess_a.digests(), sess_b.digests());
 
-    let view_a = sess_a.snes_ppu_view().unwrap();
-    let view_b = sess_b.snes_ppu_view().unwrap();
+    let view_a = sess_a.probe().unwrap().snes_ppu_view().unwrap();
+    let view_b = sess_b.probe().unwrap().snes_ppu_view().unwrap();
     assert_eq!(view_a.registers, view_b.registers);
     assert_eq!(view_a.cgram, view_b.cgram);
     assert_eq!(view_a.vram, view_b.vram);
@@ -598,6 +604,8 @@ fn snes_session_live_ppu_layer_mask_and_run_ahead() {
     // Restoring ALL returns to the unmodified red fast path.
     sess_b.set_run_ahead(None);
     sess_b
+        .probe()
+        .unwrap()
         .set_snes_ppu_layer_mask(SnesPpuLayerMask::ALL)
         .unwrap();
     let visible_restored = run_session_pixel(&mut sess_a, 0, 0);
