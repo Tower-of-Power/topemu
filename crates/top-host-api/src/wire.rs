@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Stable bytes of a [`HostEvent`], for movies and netplay (ADR-0003 §10).
+//! Stable bytes of a [`HostEvent`] and of the active-entry list, for movies and
+//! netplay (ADR-0003 §10, ADR-0042 §2.4).
 //!
 //! ```text
 //! event  := at kind
@@ -28,19 +29,44 @@
 //!
 //! Some sessions keep a private encoding of their own events inside their
 //! savestates and movies. Those bytes are separate from these.
+//!
+//! ## The active-entry list
+//!
+//! ```text
+//! entries := count:u64 entry*
+//! entry   := id:text kind:u8 class:u8 value:text default:bool
+//!            count:u64 digest:32*
+//! ```
+//!
+//! The list is written sorted by `(class, kind, id)`. Entries that share all
+//! three keep the order they were given in.
+//!
+//! | byte | kind | class |
+//! |---|---|---|
+//! | 1 | option | content |
+//! | 2 | hack | configuration |
+//! | 3 | cheat | machine-altering |
+//! | 4 | content patch | final presentation |
+//! | 5 | pack | informed presentation |
+//! | 6 | firmware alternative | |
+//!
+//! These bytes follow the rules of an event tag: never reused, never
+//! renumbered. An older build answers [`WireError::UnknownTag`] to one it does
+//! not know, because a list with a row missing describes another run.
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 
 use crate::{
-    DomainId, GunInput, HostEvent, HostEventKind, ResetKind, TapeKey, Time, TrackballInput, a8,
-    a5200,
+    DomainId, EnhancementClass, GunInput, HostEvent, HostEventKind, ResetKind, TapeKey, Time,
+    TrackballInput, a8, a5200,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WireError {
-    /// The bytes end inside the event.
+    /// The bytes end inside the event or the list.
     Truncated,
-    /// An event, or a value inside one, that this build does not know.
+    /// An event, a kind or a class, or a value inside one, that this build
+    /// does not know.
     UnknownTag(u16),
     /// A value outside its type's range.
     Malformed,
@@ -77,6 +103,82 @@ pub fn decode_event(bytes: &mut &[u8]) -> Result<HostEvent, WireError> {
         at,
         kind: Wire::get(bytes)?,
     })
+}
+
+/// One row of the active-entry list: a setting, workaround, cheat, patch or
+/// pack that is part of what a session runs or shows.
+///
+/// [`entry_list`](crate::entry_list) builds the list of a session.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Entry {
+    /// Stable id: an option key, a hack's registry key, `cheat:<n>`,
+    /// `patch:<n>` or a pack's id. Never a label.
+    pub id: String,
+    pub kind: EntryKind,
+    pub class: EnhancementClass,
+    /// The chosen value key, a cheat's code or a pack's parameters.
+    pub value: String,
+    /// Whether the entry is at its schema or registry default.
+    pub default: bool,
+    /// Asset or patch digests in order, empty for a plain option.
+    pub digests: Vec<[u8; 32]>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[repr(u8)]
+pub enum EntryKind {
+    Option = 1,
+    Hack = 2,
+    Cheat = 3,
+    ContentPatch = 4,
+    Pack = 5,
+    FirmwareAlternative = 6,
+}
+
+/// Append a list to `out`, sorted by `(class, kind, id)`.
+pub fn encode_entries(entries: &[Entry], out: &mut Vec<u8>) {
+    let mut sorted: Vec<&Entry> = entries.iter().collect();
+    sorted.sort_by(|a, b| entry_order(a, b));
+    (sorted.len() as u64).put(out);
+    for entry in sorted {
+        entry.put(out);
+    }
+}
+
+/// Read a list from the front of `bytes` and advance past it. The entries keep
+/// the order of the bytes.
+///
+/// # Errors
+/// Refuses truncated bytes, unknown kinds and classes, and values out of
+/// range. `bytes` is then left at an unspecified place inside the list.
+pub fn decode_entries(bytes: &mut &[u8]) -> Result<Vec<Entry>, WireError> {
+    list(bytes)
+}
+
+/// The order of the list: by `(class, kind, id)`.
+pub(crate) fn entry_order(a: &Entry, b: &Entry) -> core::cmp::Ordering {
+    (class_byte(a.class), a.kind, &a.id).cmp(&(class_byte(b.class), b.kind, &b.id))
+}
+
+/// Read a `u64` count and that many items. A count larger than the bytes left
+/// runs into their end, so nothing is reserved from it.
+fn list<T: Wire>(from: &mut &[u8]) -> Result<Vec<T>, WireError> {
+    let count = u64::get(from)?;
+    let mut items = Vec::new();
+    for _ in 0..count {
+        items.push(T::get(from)?);
+    }
+    Ok(items)
+}
+
+const fn class_byte(class: EnhancementClass) -> u8 {
+    match class {
+        EnhancementClass::Content => 1,
+        EnhancementClass::Configuration => 2,
+        EnhancementClass::MachineAltering => 3,
+        EnhancementClass::FinalPresentation => 4,
+        EnhancementClass::InformedPresentation => 5,
+    }
 }
 
 trait Wire: Sized {
@@ -159,6 +261,74 @@ impl Wire for String {
         core::str::from_utf8(head)
             .map(Self::from)
             .map_err(|_| WireError::Malformed)
+    }
+}
+
+impl Wire for EnhancementClass {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.push(class_byte(*self));
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        match u8::get(from)? {
+            1 => Ok(Self::Content),
+            2 => Ok(Self::Configuration),
+            3 => Ok(Self::MachineAltering),
+            4 => Ok(Self::FinalPresentation),
+            5 => Ok(Self::InformedPresentation),
+            unknown => Err(WireError::UnknownTag(unknown.into())),
+        }
+    }
+}
+
+impl Wire for EntryKind {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.push(*self as u8);
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        match u8::get(from)? {
+            1 => Ok(Self::Option),
+            2 => Ok(Self::Hack),
+            3 => Ok(Self::Cheat),
+            4 => Ok(Self::ContentPatch),
+            5 => Ok(Self::Pack),
+            6 => Ok(Self::FirmwareAlternative),
+            unknown => Err(WireError::UnknownTag(unknown.into())),
+        }
+    }
+}
+
+impl Wire for Entry {
+    fn put(&self, out: &mut Vec<u8>) {
+        let Self {
+            id,
+            kind,
+            class,
+            value,
+            default,
+            digests,
+        } = self;
+        id.put(out);
+        kind.put(out);
+        class.put(out);
+        value.put(out);
+        default.put(out);
+        (digests.len() as u64).put(out);
+        for digest in digests {
+            digest.put(out);
+        }
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        Ok(Self {
+            id: Wire::get(from)?,
+            kind: Wire::get(from)?,
+            class: Wire::get(from)?,
+            value: Wire::get(from)?,
+            default: Wire::get(from)?,
+            digests: list(from)?,
+        })
     }
 }
 
@@ -259,6 +429,7 @@ tagged!(HostEventKind {
     36 JagAttach { port, device };
     37 JagTapSocket { port, socket, connected };
     38 JagTapKeypad { port, socket, rows };
+    39 Activator { port, sensors };
 });
 
 tagged!(TapeKey {

@@ -254,6 +254,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+extern crate alloc;
+
 mod packet;
 mod session;
 

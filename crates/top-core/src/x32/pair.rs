@@ -3511,6 +3511,11 @@ impl Sh2Pair {
     pub(super) fn inspect(&self) -> [top_sh7604::Scalars; 2] {
         self.state().cpu
     }
+    /// Instructions each SH-2 has retired since power-on. A load does not
+    /// change the counts, so they are not part of the saved state.
+    pub(super) fn retired(&self) -> [u64; 2] {
+        self.cpu.each_ref().map(Sh7604::retired)
+    }
     pub(super) fn debug_records(&self) -> [Transaction; 4] {
         self.records
     }

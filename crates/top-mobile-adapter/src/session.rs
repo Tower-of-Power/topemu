@@ -3,6 +3,8 @@
 //!
 //! The numbered notes in the crate header specify them.
 
+use alloc::boxed::Box;
+
 use top_state::Pod;
 
 use crate::{Adapter, Packets, TICKS_PER_SECOND};

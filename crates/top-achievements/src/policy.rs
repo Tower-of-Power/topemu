@@ -10,7 +10,7 @@
 //! `rc_libretro_is_system_allowed` returns allowed for empty or unknown names.
 
 use top_host_api::achievements::AchievementConsole;
-use top_host_api::{EnhancementClass, IntegrityReport};
+use top_host_api::{EnhancementClass, IntegrityClaim, IntegrityReport, entry_list, refused_class};
 use top_rcheevos::libretro;
 
 use crate::media::ContentIdentity;
@@ -144,7 +144,7 @@ impl EligibilityPolicy {
     /// [`EnhancementClass::Configuration`] and remain admissible; hacks
     /// switched away from default arrive as
     /// [`EnhancementClass::MachineAltering`] in `request.integrity.enhancements`
-    /// and are refused for Hardcore per ADR-0005 §§8.1–8.2, §10.3.
+    /// and [`refused_class`] refuses them for Hardcore per ADR-0005 §§8.1–8.2, §10.3.
     #[must_use]
     pub fn evaluate(&self, request: &EligibilityRequest<'_>) -> EligibilityDecision {
         let Some(console) = request.console else {
@@ -159,23 +159,17 @@ impl EligibilityPolicy {
             };
         }
 
-        if request
-            .integrity
-            .enhancements
-            .contains(&EnhancementClass::MachineAltering)
-        {
+        // The request carries no option schema, so the classes the session
+        // reports decide.
+        let entries = entry_list(&[], request.integrity);
+        if let Some(class) = refused_class(IntegrityClaim::Hardcore, &entries) {
             return EligibilityDecision::SoftcoreOnly {
-                reason: "machine-altering enhancement is active (ADR-0005 §10.3)".to_owned(),
-            };
-        }
-
-        if request
-            .integrity
-            .enhancements
-            .contains(&EnhancementClass::InformedPresentation)
-        {
-            return EligibilityDecision::SoftcoreOnly {
-                reason: "informed presentation enhancement is active (ADR-0005 §10.3)".to_owned(),
+                reason: if class == EnhancementClass::InformedPresentation {
+                    "informed presentation enhancement is active (ADR-0005 §10.3)"
+                } else {
+                    "machine-altering enhancement is active (ADR-0005 §10.3)"
+                }
+                .to_owned(),
             };
         }
 
