@@ -124,6 +124,7 @@ pub struct ListedRom {
 /// # Errors
 /// Refuses another base, a result other than the required one, and whatever
 /// cannot be applied. No partly changed image is returned.
+#[allow(clippy::result_large_err)]
 pub fn apply(pack: &mut Pack, beneath: &[u8], family: Family) -> Result<Vec<u8>, OverlayError> {
     link(pack, beneath, family).map_err(|problem| OverlayError {
         pack: pack.manifest().name.clone(),
@@ -243,7 +244,7 @@ fn extend(image: &mut Vec<u8>, length: usize) -> Result<(), OverlayProblem> {
 
 fn fix_checksum(bytes: Vec<u8>) -> Result<Vec<u8>, OverlayProblem> {
     let length = bytes.len();
-    if length < MD_HEADER || length % 2 != 0 {
+    if length < MD_HEADER || !length.is_multiple_of(2) {
         return Err(OverlayProblem::NoChecksum { length });
     }
     // An image that Automatic decodes first is not in bus order, and neither

@@ -279,13 +279,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let rebuild = stale || needs_rebuild(&config, current);
         let result = match built {
             None => {
-                self.start_refused(source, Problem::worker_stopped(None), resume);
+                self.start_refused(&source, Problem::worker_stopped(None), resume);
                 Ok(())
             }
             Some(built) if restage => {
                 // The game was prepared with the old settings.
                 drop(built);
-                self.start_refused(source, Problem::settings_changed(), resume);
+                self.start_refused(&source, Problem::settings_changed(), resume);
                 Ok(())
             }
             // The previous game ran on, screen 2 or a setting changed. Hold
@@ -305,9 +305,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         true
     }
 
-    fn start_refused(&mut self, source: Source, problem: Problem, resume: bool) {
+    fn start_refused(&mut self, source: &Source, problem: Problem, resume: bool) {
         self.release(resume);
-        self.refuse(&source, None, problem);
+        self.refuse(source, None, problem);
         if self.game.is_none() {
             self.achievements.unload_game();
         }

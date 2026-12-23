@@ -230,7 +230,7 @@ fn two_consoles_talk_over_the_telephone_in_both_schedules() {
         }
         (images(&mut bench), host.0.map(|sink| sink.0.frames))
     });
-    assert!(results[0] == results[1]);
+    assert_eq!(results[0], results[1]);
     assert!(results[0].1.iter().all(|frames| !frames.is_empty()));
 }
 
@@ -246,7 +246,7 @@ fn a_file_of_the_whole_bench_keeps_a_call_in_progress() {
         let mut second = bench(Schedule::Speculative);
         second.load(&file).unwrap();
         run(&mut second, &mut Host::new(), TURNS - turns);
-        assert!(images(&mut second) == expected);
+        assert_eq!(images(&mut second), expected);
     }
 }
 

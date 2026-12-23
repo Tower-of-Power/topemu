@@ -230,7 +230,7 @@ impl Meter {
                 .saturating_sub(disc);
             self.totals.clock_read = sampling.clock_read;
             self.totals.unattributed = sampling.reads_cost().min(core);
-            let core = core - self.totals.unattributed;
+            let core = core.saturating_sub(self.totals.unattributed);
             for (total, sampled) in self.totals.wall.iter_mut().zip(sampling.partition(core)) {
                 *total += sampled;
             }

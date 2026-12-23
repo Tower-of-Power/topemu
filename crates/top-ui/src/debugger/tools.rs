@@ -1300,6 +1300,7 @@ impl Tools {
         (self.panel == Panel::A7800Symbols).then_some(self.a7800_source.interleaved)
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(super) fn select(&mut self, ui: &mut Ui) -> bool {
         if self.data.is_none() {
             return false;

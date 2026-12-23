@@ -258,7 +258,7 @@ impl Tier2Board {
                 chip => usize::from(chip),
             };
             let bank = if regs.mode == 0 {
-                (regs.prg[0] & 30) | u8::from(addr >= 0xc000)
+                (regs.prg[0] & 0x1e) | u8::from(addr >= 0xc000)
             } else {
                 regs.prg[0]
             };

@@ -596,6 +596,7 @@ impl JagSession {
         self.advance_field(ctl, audio, false)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn advance_field(
         &mut self,
         ctl: RunControl,

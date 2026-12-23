@@ -215,6 +215,7 @@ impl Request {
         })
     }
 
+    #[allow(clippy::too_many_lines)]
     fn resolve(&self, decoder: &mut impl Decoder) -> Result<Projection, Fault> {
         let Settings { dac, active, h40 } = self.field.settings;
         let (left, top, width, height) = if active {

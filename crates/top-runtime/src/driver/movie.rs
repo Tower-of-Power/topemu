@@ -8,7 +8,7 @@ use top_workbench::{
     SeatImage, SeatManifest, SeatState,
 };
 
-use super::*;
+use super::{Cheats, Command, CommandError, Driver, Event, HostEvent, Reply, StateError};
 use crate::movie::{
     self, Deck, Door, MovieCommand, MovieEvent, MovieRefusal, Playback, SEAT, check_digests,
 };
@@ -42,7 +42,7 @@ impl Driver<'_> {
             self.go_live();
         }
         match (&self.movie.deck, door) {
-            (Deck::Idle, _) => Ok(()),
+            (Deck::Idle, _) | (_, Door::Back) => Ok(()),
             (Deck::Recording(_), Door::Event) if self.movie.turn_open => {
                 Err(MovieRefusal::InsideField)
             }
@@ -52,7 +52,6 @@ impl Driver<'_> {
                 }
                 Ok(())
             }
-            (Deck::Recording(_) | Deck::Playing(_), Door::Back) => Ok(()),
             (Deck::Recording(_) | Deck::Playing(_), _) => Err(MovieRefusal::Active),
         }
     }

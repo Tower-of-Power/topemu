@@ -9,7 +9,7 @@
 //! settles its colors in batches, so the board asks the arbiter for a pin
 //! deadline shortly after the last pixel of each aperture row. The batch
 //! before the deadline carries that pixel, and the calibrated sensor edge
-//! is always later. A sensor edge is a deadline of its own. It moves TRIGn,
+//! is always later. A sensor edge is a deadline of its own. It moves `TRIGn`,
 //! and latches the ANTIC pen position when it pulls the shared line low.
 
 use top_a8::{
@@ -289,7 +289,7 @@ impl Machine {
     /// clock grid. Call at the end of the state change that moves it.
     pub(super) fn schedule_guns(&mut self, from: u64) {
         let beam = self.antic.beam();
-        let half = u64::from(!self.bus.next_half.is_multiple_of(SLOT_TICKS));
+        let half = u64::from(self.bus.next_half % SLOT_TICKS != 0);
         let origin = self.bus.next_half - (2 * u64::from(beam.cycle) + half) * COLOUR_TICKS;
         let field = self.profile().video().field_ticks();
         let lines = field / LINE_TICKS;
@@ -324,7 +324,7 @@ impl Machine {
         self.ports = self.controllers.devices();
         self.publish_triggers();
         if !before && self.controllers.pen_low() {
-            self.antic.light_pen(!at.is_multiple_of(SLOT_TICKS));
+            self.antic.light_pen(at % SLOT_TICKS != 0);
         }
         self.schedule_guns(at + 1);
     }

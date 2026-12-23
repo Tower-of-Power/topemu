@@ -1004,6 +1004,7 @@ fn gates_are_closed(s: &mut NgpSession) {
 /// A File of one launch loads in the next one, whose host date, console
 /// settings and cartridge save all differ (#2279).
 #[test]
+#[allow(clippy::large_stack_arrays)]
 fn a_file_of_an_earlier_launch_loads_and_keeps_its_own_clock() {
     let next = |now, calendar, loaded: Option<&Loaded>| {
         boot_with(

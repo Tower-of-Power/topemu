@@ -212,7 +212,7 @@ fn music_needs_the_souper_board() {
     config.cartridge.window = Window::Unclaimed;
     let refused = A7800::power_on_expanded(
         config,
-        &[ROM; 0x8000],
+        &vec![ROM; 0x8000],
         Bios::synthetic(&[0xea; 4096]),
         NonZeroU64::MIN,
         None,

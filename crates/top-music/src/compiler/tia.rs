@@ -134,6 +134,7 @@ pub fn tuning(profile: RenderProfile, audc: u8, pitch: i32) -> Option<Tuning> {
 /// # Panics
 /// Never in practice: an audio frequency fits 48 bits with its fraction.
 #[must_use]
+#[allow(clippy::similar_names)]
 pub fn sounding_pitch(profile: RenderProfile, audc: u8, audf: u8) -> Option<i32> {
     let cycle = u128::from(mean_cycle(audc)?);
     let numerator = u128::from(profile.tick_hz()) * 65_536 * 128;

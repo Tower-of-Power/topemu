@@ -76,7 +76,7 @@ pub(super) fn record(log: &mut PhysicalCdl, touches: &[Touch], ram: Option<RamMa
         {
             continue;
         }
-        let Some((space, start)) = place(touch, ram) else {
+        let Some((space, start)) = place(*touch, ram) else {
             continue;
         };
         let bytes = u64::from(touch.units) * if touch.space == Space::Arm { 1 } else { 2 };
@@ -93,7 +93,7 @@ pub(super) fn record(log: &mut PhysicalCdl, touches: &[Touch], ram: Option<RamMa
 }
 
 /// The storage behind the first byte of an access.
-fn place(touch: &Touch, ram: Option<RamMap>) -> Option<(AddressSpace, u64)> {
+fn place(touch: Touch, ram: Option<RamMap>) -> Option<(AddressSpace, u64)> {
     let address = touch.address;
     match touch.space {
         Space::Program => Some((DSPP_PROGRAM, u64::from(address) * 2)),

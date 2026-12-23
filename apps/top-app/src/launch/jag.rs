@@ -1372,6 +1372,7 @@ impl Args {
         Ok(firmware)
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn stage(self, folders: &Folders, config: &Config) -> io::Result<Staged> {
         let profile = Profile {
             board: if self.cd.is_some() {

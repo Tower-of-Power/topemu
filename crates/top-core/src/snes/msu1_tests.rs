@@ -973,14 +973,18 @@ fn play_fast_stops_on_msu1_misses_like_the_reference() {
                 ..
             } => {
                 data += 1;
-                cold.iter().for_each(|cold| cold.warm_data(offset));
+                for cold in &cold {
+                    cold.warm_data(offset);
+                }
             }
             StopOutcome::MediaFault {
                 error: Msu1ReadError::AudioCacheMiss { track, frame },
                 ..
             } => {
                 audio += 1;
-                cold.iter().for_each(|cold| cold.warm_audio(track, frame));
+                for cold in &cold {
+                    cold.warm_audio(track, frame);
+                }
             }
             other => {
                 assert_eq!(other, StopOutcome::Reached(target));

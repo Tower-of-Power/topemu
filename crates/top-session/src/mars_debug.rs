@@ -549,9 +549,9 @@ fn validate(rule: &Rule) -> Result<(), DebugError> {
             } else {
                 *lanes != 0
                     && lanes & !LANES == 0
-                    && value.is_none_or(|value| value <= u64::from(u32::MAX))
+                    && value.is_none_or(|value| u32::try_from(value).is_ok())
             };
-            if filters && !addresses.is_empty() && *addresses.end() <= u64::from(u32::MAX) {
+            if filters && !addresses.is_empty() && u32::try_from(*addresses.end()).is_ok() {
                 Ok(())
             } else {
                 Err(DebugError::InvalidTarget)

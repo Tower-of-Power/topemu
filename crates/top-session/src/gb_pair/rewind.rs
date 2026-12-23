@@ -60,7 +60,7 @@ impl GbPairSession {
         let Some(ring) = &mut self.rewind else {
             return Ok(None);
         };
-        if !cut.edge.is_multiple_of(PAIR_DELIVERY_TICKS) || ring.ends_at(cut) {
+        if cut.edge % PAIR_DELIVERY_TICKS != 0 || ring.ends_at(cut) {
             return Ok(None);
         }
         let index = cut.edge / PAIR_DELIVERY_TICKS;

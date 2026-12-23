@@ -938,7 +938,7 @@ fn rewind_replays_dirty_pages_and_digests_on_a_new_branch() {
     // The field index and the matching picture return with the machine.
     assert_eq!(s.next_index, 3);
     let (picture, field) = target_picture.unwrap();
-    assert!(shown(&s) == picture);
+    assert_eq!(shown(&s), picture);
     // The worker had packed this one, so it comes back as another allocation.
     assert!(!alloc::sync::Arc::ptr_eq(
         &s.sealed_video().unwrap(),

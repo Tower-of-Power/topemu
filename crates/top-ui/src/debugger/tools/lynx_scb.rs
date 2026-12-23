@@ -3,6 +3,8 @@
 //! the retained launches of the sprite engine, with its type, position, size,
 //! collision number and the ticks it cost. The launches come from the probe;
 //! this module only prints them.
+use std::fmt::Write as _;
+
 use egui::{ScrollArea, Ui};
 use top_host_api::{
     FamilyCommand, LynxCommand, LynxScbDisposition, LynxScbEntry, LynxScbLaunch, LynxScbStop,
@@ -50,13 +52,15 @@ fn row(entry: &LynxScbEntry) -> String {
         } else {
             format!("{:>2}", control.collision_id)
         };
-        text += &format!(
+        let _ = write!(
+            text,
             "  type {}  {} bpp  {flips}  coll {collision}",
             control.sprite_type, control.bits_per_pen
         );
     }
     if let Some(setup) = entry.setup {
-        text += &format!(
+        let _ = write!(
+            text,
             "  x {:>5}  y {:>5}  scale {} x {}  data ${:04X}",
             setup.hpos,
             setup.vpos,
@@ -67,14 +71,15 @@ fn row(entry: &LynxScbEntry) -> String {
     }
     if let Some(preview) = &entry.preview {
         let bounds = preview.bounds;
-        text += &format!(
+        let _ = write!(
+            text,
             "  on screen {}x{} at {},{}",
             bounds.width, bounds.height, bounds.x, bounds.y
         );
     }
-    text += &format!("  {} ticks", entry.ticks.total);
+    let _ = write!(text, "  {} ticks", entry.ticks.total);
     if let Some(writer) = entry.building_pc {
-        text += &format!("  built at ${:04X}", writer.pc);
+        let _ = write!(text, "  built at ${:04X}", writer.pc);
     }
     text
 }

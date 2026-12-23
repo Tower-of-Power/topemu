@@ -159,7 +159,7 @@ fn rom_overlay_refuses_a_checksum_without_a_mega_drive_header() {
         Err(OverlayProblem::NoChecksum { length: 32 })
     );
     let mut swapped = base;
-    for word in swapped.chunks_exact_mut(2) {
+    for word in swapped.as_chunks_mut::<2>().0 {
         word.swap(0, 1);
     }
     assert_eq!(

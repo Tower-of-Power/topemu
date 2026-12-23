@@ -537,6 +537,7 @@ impl A8Session {
     }
 
     /// A step that finds no goal ends after a bounded number of fields.
+    #[allow(clippy::similar_names)]
     fn expire_step(&mut self, field: FieldTarget, stop: &mut Option<StopReason>) {
         let Some(inspect) = &mut self.staging.inspect else {
             return;

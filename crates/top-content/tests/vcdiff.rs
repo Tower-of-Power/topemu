@@ -204,7 +204,7 @@ fn a_file_of_the_xdelta_tool_with_lzma_sections() {
 
     // Every cut is refused, except the one between the windows.
     let first = apply(PatchFormat::Vcdiff, &base, &patch[..381]).unwrap();
-    assert!(first == result[..16_384]);
+    assert_eq!(first, result[..16_384]);
     for end in (0..patch.len()).filter(|end| *end != 381) {
         assert!(run(&base, &patch[..end]).is_err(), "cut at {end}");
     }
