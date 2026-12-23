@@ -68,6 +68,10 @@ shell-menu-export-patched-rom = Exportar ROM com patch…
 shell-menu-record-movie = Gravar filme daqui
 # Context: Tools menu item while a movie records. Ends the recording and writes the file. Room: ~28 characters.
 shell-menu-stop-movie = Parar e salvar filme
+# Context: Tools menu item while a movie plays. Ends the playback; the game goes on live. Room: ~28 characters.
+shell-menu-stop-playback = Parar reprodução do filme
+# Context: Tools menu item. Asks for a movie file and plays it on the running game. Room: ~28 characters.
+shell-menu-play-movie = Reproduzir filme…
 
 ## Status line chips (UX-A2).
 
@@ -116,8 +120,32 @@ shell-notice-patched-rom-stopped = A ROM com patch não foi gravada. A exportaç
 shell-notice-movie-saved = Filme salvo: { $file }
 # Context: Error when a movie recording could not be written; $error is the reason. Room: one or two lines.
 shell-notice-movie-not-saved = O filme não foi salvo: { $error }
-# Context: Error when the game refuses to record, or refuses a command during a recording; $reason is an English phrase. Room: one or two lines.
-shell-notice-movie-refused = Gravação de filme: { $reason }
+# Context: Error when the game refuses to record or play a movie, or refuses a command during one; $reason is an English phrase. Room: one or two lines.
+shell-notice-movie-refused = Filme: { $reason }
+# Context: Title of the dialog when a movie stops before its end. Room: ~40 characters.
+shell-notice-movie-stopped = O filme parou
+# Context: Notice at the end of a movie that matched everywhere. Room: one line.
+shell-notice-movie-reproduced = O filme terminou. O jogo o reproduziu.
+# Context: Notice at the end of a movie; $turn is the field of the first difference. Room: one line.
+shell-notice-movie-ended-diverged = O filme terminou. A primeira diferença foi no campo { $turn }.
+# Context: Notice at the end of a movie that could not be confirmed. Room: one line.
+shell-notice-movie-ended-unchecked = O filme terminou. O resultado não foi confirmado.
+# Context: Follows the notice at the end of a movie. The game runs without the save file. Room: two lines.
+shell-notice-movie-go-on = Retome para continuar jogando. Seu arquivo de save só volta a ser usado quando você iniciar o jogo de novo.
+# Context: Dialog line when the game went another way than the movie, seen at field $turn. Room: one line.
+shell-notice-movie-diverged = No campo { $turn } o jogo não está onde o filme estava.
+# Context: Dialog line; $turn is the last field where game and movie agreed. Room: one line.
+shell-notice-movie-last-match = A última coincidência foi no campo { $turn }.
+# Context: Dialog line when game and movie never agreed. Room: one line.
+shell-notice-movie-never-matched = Eles nunca coincidiram.
+# Context: Last dialog line: what resuming does. Room: one line.
+shell-notice-movie-diverged-go-on = Retome para ver o resto sem comparar.
+# Context: Dialog line when the game refused an input of the movie at field $turn; $error is technical. Room: two lines.
+shell-notice-movie-event-refused = O jogo recusou uma entrada do filme no campo { $turn }: { $error }
+# Context: Reason why a movie cannot play on the running game. Room: one line.
+shell-notice-movie-not-here = este jogo não reproduz filmes
+# Context: Reason why a file does not open as a movie; $error is technical. Room: one line.
+shell-notice-movie-unreadable = o arquivo não é um filme legível ({ $error })
 # Context: Notice after something failed while time was locked; $error is the technical reason in English. Room: one or two lines.
 shell-notice-both-failed = As duas telas: não funcionou. { $error }
 # Context: Title of a dialog: locking or unlocking time was not possible. Room: one line.
@@ -650,6 +678,18 @@ shell-chip-movie = REC { $turn }
 shell-chip-movie-description = Gravando um filme: { $turn } campos, { $rerecords } regravações. Selecione para parar e salvar.
 # Context: Added to the description of the movie chip after a debugger write. Room: one sentence.
 shell-chip-movie-tainted = O depurador alterou o jogo durante esta gravação.
+# Context: Status line chip while a movie plays; $turn counts the fields played. Room: ~12 characters.
+shell-chip-movie-playing = PLAY { $turn }
+# Context: Description of the chip while a movie plays; $turn of $end fields, $rerecords how often it was recorded again. Room: two lines.
+shell-chip-movie-playing-description = Reproduzindo um filme: campo { $turn } de { $end }, { $rerecords } regravações. Selecione para parar.
+# Context: Status line chip while the game is paused at the end of a movie. Room: ~12 characters.
+shell-chip-movie-ended = FIM
+# Context: Description of that chip; $end is the number of fields. Room: one sentence.
+shell-chip-movie-ended-description = O filme terminou após { $end } campos. Retome para continuar jogando.
+# Context: Added to the description of the movie chip after the game went another way than the movie. Room: one sentence.
+shell-chip-movie-diverged = O jogo seguiu um caminho diferente do filme.
+# Context: Added to the description of the movie chip when the game is not compared with the movie. Room: one sentence.
+shell-chip-movie-unchecked = O jogo não está sendo comparado com o filme.
 # Context: Status line chip: how much rewind history is kept; $seconds has one decimal. Room: ~20 characters.
 shell-chip-rewind = Retroceder { $seconds } s
 # Context: Status line chip while rewinding: the history left; $seconds has one decimal. Room: ~20 characters.
