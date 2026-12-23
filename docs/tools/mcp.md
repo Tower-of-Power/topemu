@@ -161,7 +161,8 @@ debugger tools depend on the system:
 | 32X cartridge | Both SH-2s, with execution breakpoints and steps only |
 | 32X CD | Breakpoints and steps on the main 68000 and the Z80. No trace or code and data log. |
 | SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |
-| NES, Famicom Disk System, 3DO | None |
+| NES, Famicom Disk System | Breakpoints, watchpoints, steps, trace, code and data log. A memory write needs the processor between instructions, so step one instruction first. |
+| 3DO | None |
 
 Within a row, each processor decides which watch shapes, conditions and step
 modes it accepts. For example, `line` and `source` steps and `over`, `out` and
