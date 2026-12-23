@@ -232,6 +232,7 @@
 
 mod cartridge;
 mod controllers;
+pub mod debug;
 mod input;
 mod machine;
 mod run;

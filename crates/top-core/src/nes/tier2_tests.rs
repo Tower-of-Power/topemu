@@ -3028,3 +3028,197 @@ fn rejects_tier2_memory_and_submapper_mismatches() {
         })
     ));
 }
+
+board_case!(
+    mapper_177_bank_mirroring_and_ram,
+    (177, 0, 64, 0, 0x90, 7),
+    |cart| {
+        assert_prg(cart, 0x8001, 0);
+        assert_prg(cart, 0xe001, 3);
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
+        // Four RAM banks, each with its own contents.
+        for bank in 0..4u8 {
+            write(cart, 0x8000, bank << 6);
+            write(cart, 0x6123, 0x50 + bank);
+        }
+        for bank in 0..4u8 {
+            write(cart, 0xffff, bank << 6);
+            assert_eq!(cart.peek_cpu(0x6123, 0), CpuReadResult::Driven(0x50 + bank));
+        }
+        write(cart, 0x8000, 0xbf);
+        assert_prg(cart, 0x8001, 124);
+        assert_prg(cart, 0xe001, 127);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        assert_eq!(cart.peek_cpu(0x5000, 0), CpuReadResult::OpenBus);
+        // The latch survives a console reset.
+        cart.reset_m2_only();
+        assert_prg(cart, 0x8001, 124);
+        assert_eq!(cart.peek_cpu(0x6123, 0), CpuReadResult::Driven(0x52));
+    }
+);
+
+board_case!(
+    mapper_240_latch_decodes_and_ram,
+    (240, 0, 32, 16, 0x70, 0),
+    |cart| {
+        for (addr, value) in [(0x4800, 0x5a), (0x5fff, 0xf3), (0x4100, 0x2c)] {
+            write(cart, addr, value);
+            assert_prg(cart, 0x8001, (value >> 4) * 4);
+            assert_eq!(cart.peek_ppu(0, &CIRAM), (value & 15) * 8);
+            assert_eq!(cart.peek_ppu(0x1c00, &CIRAM), (value & 15) * 8 + 7);
+        }
+        // Neither decode matches, and ROM space has no register.
+        for addr in [0x4020, 0x4200, 0x5600, 0x6000, 0x8000] {
+            write(cart, addr, 0x11);
+            assert_prg(cart, 0x8001, 8);
+        }
+        assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::Driven(0x11));
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+    }
+);
+
+board_case!(mapper_241_bank_and_ram, (241, 0, 64, 0, 7, 7), |cart| {
+    // ROM bytes do not change the value: there is no bus conflict.
+    write(cart, 0x8001, 0x1f);
+    assert_prg(cart, 0x8001, 124);
+    write(cart, 0x8001, 0x22);
+    assert_prg(cart, 0xe001, 11);
+    write(cart, 0x7fff, 0x77);
+    assert_eq!(cart.peek_cpu(0x7fff, 0), CpuReadResult::Driven(0x77));
+    assert_prg(cart, 0xe001, 11);
+    assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+    let mut ciram = CIRAM;
+    cart.write_ppu(0x1fff, 0x3c, &mut ciram, 0);
+    assert_eq!(cart.peek_ppu(0x1fff, &CIRAM), 0x3c);
+});
+
+/// Write the address latch: the data byte must not matter.
+fn address_latch(cart: &mut NesBoard, bits: u16) {
+    write(cart, 0x8000 | bits, 0xa5);
+}
+
+board_case!(mapper_227_modes, (227, 0, 64, 0, 0, 7), |cart| {
+    let mut ciram = CIRAM;
+    assert_prg(cart, 0x8001, 0);
+    assert_prg(cart, 0xc001, 0);
+    assert_eq!(cart.mirroring(), Mirroring::Vertical);
+    // Outer bank 5 (address bits 8 and 5), inner bank 3.
+    let banks = 0x0100 | 0x0020 | (3 << 2);
+    let first = 5 * 16;
+    // Upper window at inner bank 0, then 7.
+    address_latch(cart, banks);
+    assert_prg(cart, 0x8001, first + 6);
+    assert_prg(cart, 0xc001, first);
+    address_latch(cart, banks | 0x0200);
+    assert_prg(cart, 0x8001, first + 6);
+    assert_prg(cart, 0xe001, first + 15);
+    // CHR-RAM accepts writes only in these two modes.
+    cart.write_ppu(0x0010, 0x42, &mut ciram, 0);
+    // One 16 KiB bank twice, then 32 KiB.
+    address_latch(cart, banks | 0x0080);
+    assert_prg(cart, 0x8001, first + 6);
+    assert_prg(cart, 0xc001, first + 6);
+    address_latch(cart, banks | 0x0083);
+    assert_prg(cart, 0x8001, first + 4);
+    assert_prg(cart, 0xc001, first + 6);
+    assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+    cart.write_ppu(0x0010, 0x99, &mut ciram, 0);
+    assert_eq!(cart.peek_ppu(0x0010, &CIRAM), 0x42);
+    // Submapper 0 has no solder pad bit.
+    address_latch(cart, banks | 0x0480);
+    assert_prg(cart, 0x8001, first + 6);
+    cart.reset_m2_only();
+    assert_prg(cart, 0x8001, 0);
+    assert_prg(cart, 0xc001, 0);
+    assert_eq!(cart.mirroring(), Mirroring::Vertical);
+});
+
+board_case!(mapper_227_with_work_ram, (227, 0, 64, 0, 0x70, 7), |cart| {
+    let mut ciram = CIRAM;
+    // Mode bit 7 is clear, but this board has no UNROM-like mode.
+    address_latch(cart, 0x0040 | (6 << 2) | 1);
+    assert_prg(cart, 0x8001, 2 * 16 + 12);
+    assert_prg(cart, 0xc001, 2 * 16 + 14);
+    address_latch(cart, 0x0080);
+    cart.write_ppu(0x0010, 0x99, &mut ciram, 0);
+    assert_eq!(cart.peek_ppu(0x0010, &CIRAM), 0x99);
+    write(cart, 0x6000, 0x31);
+    assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::Driven(0x31));
+});
+
+board_case!(
+    mapper_242_two_chips_and_pads,
+    (242, 0, 40, 0, 0, 7),
+    |cart| {
+        // The second chip answers after power-on and ignores the outer bank.
+        assert_prg(cart, 0x8001, 64);
+        address_latch(cart, 0x0060 | 0x0080 | (3 << 2));
+        assert_prg(cart, 0x8001, 64 + 6);
+        address_latch(cart, 0x0400 | 0x0060 | 0x0080 | (3 << 2));
+        assert_prg(cart, 0x8001, 48 + 6);
+        address_latch(cart, 0x0400 | 0x0200);
+        assert_prg(cart, 0x8001, 0);
+        assert_prg(cart, 0xe001, 15);
+        // The solder pads replace the low five address lines.
+        address_latch(cart, 0x0400 | 0x0100 | 0x0080);
+        assert_eq!(cart.prg_rom_offset(0x803f), Some(0x20));
+        cart.reset_m2_only();
+        assert_prg(cart, 0xc001, 64);
+    }
+);
+
+#[test]
+fn latch_boards_legacy_memory_and_refusals() {
+    use top_cart::nes::{
+        container::HardwareFields,
+        loader::{GeometryError, Load, LoadError, load},
+    };
+
+    let image = |mapper, prg_16k, chr_8k| {
+        Image {
+            mapper,
+            submapper: 0,
+            prg_16k,
+            chr_8k,
+            prg_memory: 0,
+            chr_ram: 0,
+        }
+        .bytes()
+    };
+    // iNES 1.0: (mapper, CHR units, battery, volatile RAM, durable RAM)
+    for (mapper, chr_8k, battery, ram, nvram) in [
+        (177, 0, true, 0, 8192),
+        (240, 1, false, 8192, 0),
+        (241, 0, true, 0, 8192),
+        (227, 0, false, 0, 0),
+        (227, 0, true, 0, 8192),
+        (242, 0, false, 0, 0),
+    ] {
+        let mut rom = image(mapper, 32, chr_8k);
+        rom[6] |= u8::from(battery) * 2;
+        rom[7] &= !8;
+        rom[8..16].fill(0);
+        let Load::Cartridge(cart) = load(&rom, &HardwareFields::default()).unwrap() else {
+            panic!("expected iNES cartridge");
+        };
+        assert_eq!(cart.board.prg_ram_bytes.value, ram);
+        assert_eq!(cart.board.prg_nvram_bytes.value, nvram);
+        assert!(cart.to_tier2().is_ok());
+    }
+
+    let mut rom = image(227, 64, 0);
+    rom[8] = 0x10;
+    assert!(matches!(
+        load(&rom, &HardwareFields::default()),
+        Err(LoadError::UnsupportedSubmapper {
+            mapper: 227,
+            submapper: 1
+        })
+    ));
+    let mut rom = image(242, 64, 0);
+    rom[11] = 7;
+    assert!(matches!(
+        load(&rom, &HardwareFields::default()),
+        Err(LoadError::Geometry(GeometryError::PrgRom { .. }))
+    ));
+}
