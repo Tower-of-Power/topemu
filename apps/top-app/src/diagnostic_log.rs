@@ -542,6 +542,7 @@ pub(crate) fn recent(dir: &Path) -> HashMap<String, PathBuf> {
 #[derive(Default)]
 pub(crate) struct Media {
     pub system: &'static str,
+    pub execution_profile: Option<&'static str>,
     pub region: Option<String>,
     pub firmware: Vec<Firmware>,
     pub discs: Vec<Disc>,

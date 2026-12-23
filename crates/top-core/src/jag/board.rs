@@ -68,6 +68,8 @@ pub(super) struct Board {
     pub tom: Tom,
     pub op: ObjectProcessor,
     pub blitter: Blitter,
+    #[cfg(feature = "jag-play-stats")]
+    pub play_counters: Option<super::play::stats::PlayCounters>,
     pub jerry: Jerry,
     pub ports: Ports,
     region: JagStandard,
@@ -120,6 +122,8 @@ impl Board {
             tom: Tom::new(firmware.profile.region, grid),
             op: ObjectProcessor::default(),
             blitter: Blitter::default(),
+            #[cfg(feature = "jag-play-stats")]
+            play_counters: None,
             jerry: Jerry::new(),
             ports: Ports::default(),
             region: firmware.profile.region,
