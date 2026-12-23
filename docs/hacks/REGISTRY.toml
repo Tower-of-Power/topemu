@@ -100,7 +100,7 @@ id = "HACK-0011"
 title = "Omit unresolved VDP debug-register-0 effects"
 status = "active"
 component = "top-vdp"
-issue = 364
+issue = 2258
 default = true
 
 [[hacks]]
@@ -132,7 +132,7 @@ id = "HACK-0015"
 title = "Game Gear link model revision 1"
 status = "active"
 component = "top-core"
-issue = 251
+issue = 2259
 default = true
 
 [[hacks]]
@@ -180,7 +180,7 @@ id = "HACK-0021"
 title = "SVP clock multiplier"
 status = "active"
 component = "top-svp"
-issue = 263
+issue = 2260
 default = false
 
 [[hacks]]
@@ -228,7 +228,7 @@ id = "HACK-0027"
 title = "32X fast cartridge ROM access"
 status = "active"
 component = "top-core"
-issue = 278
+issue = 2261
 default = false
 
 [[hacks]]
@@ -236,7 +236,7 @@ id = "HACK-0028"
 title = "Metal Slug X serial protection work-RAM shortcut"
 status = "active"
 component = "top-neogeo"
-issue = 910
+issue = 2263
 default = true
 
 [[hacks]]
@@ -244,7 +244,7 @@ id = "HACK-0029"
 title = "Atari Lynx BLL .o direct load"
 status = "active"
 component = "top-core"
-issue = 401
+issue = 2264
 default = true
 
 [[hacks]]
@@ -252,5 +252,5 @@ id = "HACK-0030"
 title = "Atari Jaguar 68000 ROM idle-loop skip"
 status = "active"
 component = "top-core"
-issue = 681
+issue = 2265
 default = false
