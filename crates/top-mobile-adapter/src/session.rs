@@ -300,7 +300,7 @@ impl MobileAdapter {
             0x18 => Outcome::Fail(2),
             0x19 => self.read_memory(data, out),
             0x1a => self.write_memory(data, out),
-            0x3f if self.line.in_call() => Outcome::Fail(1),
+            0x3f if self.line != Line::Idle => Outcome::Fail(1),
             0x3f => {
                 self.session = Session::Test;
                 Outcome::Silent
@@ -601,7 +601,7 @@ impl MobileAdapter {
             && (!self.packets.asleep() || self.session == Session::Closed)
             && (self.session == Session::Open || self.line == Line::Idle)
             && (online || (self.line == Line::Idle && pending.is_none() && self.ticket == 0))
-            && (!self.logged_in || self.line == Line::Dialled)
+            && (!self.logged_in || self.line.in_call())
             && (self.logged_in || self.connections == [Connection::Free; 2])
             && self.pending_is_valid(pending)
             && self.wait_until.is_none_or(|limit| {
@@ -937,8 +937,14 @@ mod tests {
         );
         assert_eq!(console.call(0x17, &[]).1[0], 1);
         console.fails(0x15, &[0xff], 1);
+        console.fails(0x3f, &[], 1);
         console.served(0x14, &[], ServiceAnswer::Connected);
         assert_eq!(console.call(0x17, &[]).1[0], 5);
+        let login = ServiceAnswer::LoggedIn {
+            address: [10, 0, 0, 7],
+            dns: [[10, 0, 0, 1]; 2],
+        };
+        assert_eq!(console.served(0x21, LOGIN, login).0, 0xa1);
         assert_eq!(console.call(0x13, &[]), (0x93, vec![]));
         assert_eq!(console.device.line(), Line::Idle);
     }
@@ -1017,10 +1023,12 @@ mod tests {
             (request.ticket, ServiceAnswer::Closed),
         ] {
             let event = ServiceEvent::Answer { ticket, answer };
+            let before = console.device;
             assert_eq!(
                 console.device.deliver(ONLINE, &event, console.at),
                 Err(Refused)
             );
+            assert_eq!(console.device, before);
         }
         assert!(!console.device.valid(BLUE, console.at));
         console.answer(ServiceAnswer::Failed);
