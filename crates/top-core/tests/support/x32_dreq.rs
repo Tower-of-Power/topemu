@@ -265,3 +265,115 @@ fn sh_longword_across_count_and_fifo_pops_only_the_low_word() {
     assert_eq!(regs[3], 0x0004_5101);
     assert_eq!(regs[0], 0x5102);
 }
+
+/// A 68000 access whose effect lands on the edge of an SH-2 FIFO pop, or
+/// `late` ticks after it. The FIFO starts full, with one word left in the
+/// block that the pop releases.
+fn pop_against(md: &[u16], md_addr: u32, late: u64) -> (System<S32x>, Trace, u64) {
+    // MOV.L #$20004012,R1 / 64 NOPs / MOV.W @R1,R0 / SLEEP. The NOPs leave room
+    // for the 68000 to fetch its instruction before the pop.
+    let mut slave = vec![0, 8, 0x0603, 0xf000, 0xd121];
+    slave.extend([0x0009; 64]);
+    slave.extend([0x6011, 0x001b, 0x0009, 0x2000, 0x4012]);
+    let slave: Vec<_> = slave.into_iter().flat_map(u16::to_be_bytes).collect();
+    let attempt = |start| {
+        let mut system = live_cart_boot(1, md, &slave);
+        let fifo = &mut system.machine.sys.x.fifo;
+        let mut access = |addr, kind, data| {
+            let req = CycleReq {
+                addr,
+                kind,
+                size: Size::Word,
+                data,
+                ..CycleReq::default()
+            };
+            fifo.access(&req, &mut false, 0).0
+        };
+        access(COUNT, CycleKind::Write, 16);
+        access(CONTROL, CycleKind::Write, 4);
+        for i in 1..=8 {
+            access(FIFO, CycleKind::Write, 0x5100 + i);
+        }
+        for i in 1..=3 {
+            assert_eq!(access(0x2000_4012, CycleKind::Read, 0), 0x5100 + i);
+        }
+        assert!(fifo.full());
+        system
+            .machine
+            .sys
+            .m
+            .board
+            .start_writer(0xff_1000, 0xff_fff0, start);
+        let mut audit = Inspect::trace(Trace::default(), TableKind::Audit);
+        run(&mut system, &mut audit, 20_000);
+        let edge = |addr| {
+            let mut hits = audit.obs.applies.iter().filter(|(_, a)| a.addr == addr);
+            let edge = hits.next().expect("one access").1.at.edge;
+            assert!(hits.next().is_none(), "a second access to {addr:x}");
+            edge
+        };
+        let (pop, access) = (edge(0x2000_4012), edge(md_addr));
+        (system, audit.obs, pop, access)
+    };
+    let (_, _, pop, latency) = attempt(0);
+    let start = (pop + late)
+        .checked_sub(latency)
+        .expect("the pop leaves room for the 68000 fetch");
+    let (system, trace, pop, access) = attempt(start);
+    assert_eq!(access, pop + late, "the 68000 access missed its edge");
+    (system, trace, pop)
+}
+
+fn applied_at(trace: &Trace, edge: u64) -> Vec<(top_bus::SourceId, top_bus::Class, u32)> {
+    trace
+        .applies
+        .iter()
+        .filter(|(_, a)| a.at.edge == edge && [CONTROL, FIFO, 0x2000_4012].contains(&a.addr))
+        .map(|(_, a)| (a.source, a.class, a.sampled))
+        .collect()
+}
+
+#[test]
+fn full_poll_on_the_edge_of_a_pop_samples_before_the_pop() {
+    use top_bus::{Class::Sample, SourceId::Master};
+    // MOVE.W $A15106,D0 / BRA.S *
+    let poll = [0x3039, 0x00a1, 0x5106, 0x60fe];
+    let (_, trace, pop) = pop_against(&poll, CONTROL, 0);
+    assert_eq!(
+        applied_at(&trace, pop),
+        [(Master(0), Sample, 0x84), (Master(4), Sample, 0x5104)],
+        "the tied poll still sees FULL and 68S"
+    );
+    let (_, trace, pop) = pop_against(&poll, CONTROL, 350);
+    assert_eq!(applied_at(&trace, pop), [(Master(4), Sample, 0x5104)]);
+    assert_eq!(
+        applied_at(&trace, pop + 350),
+        [(Master(0), Sample, 4)],
+        "the pop released the block"
+    );
+}
+
+#[test]
+fn push_to_a_full_fifo_on_the_edge_of_a_pop_is_lost() {
+    use top_bus::{AdapterObservation::DreqSignal, SourceId::Master};
+    // MOVE.W #$5109,$A15112 / BRA.S *
+    let push = [0x33fc, 0x5109, 0x00a1, 0x5112, 0x60fe];
+    let lost = |trace: &Trace| {
+        trace
+            .adapter
+            .iter()
+            .any(|&(_, ob, addr, _)| ob == DreqSignal && addr == FIFO)
+    };
+    let (system, trace, pop) = pop_against(&push, FIFO, 0);
+    let order: Vec<_> = applied_at(&trace, pop).iter().map(|a| a.0).collect();
+    assert_eq!(order, [Master(0), Master(4)]);
+    assert!(lost(&trace), "strict inspection reports the write at FULL");
+    let view = system.machine.sys.x.fifo.inspect();
+    assert_eq!((view.count, view.write, view.read), (8, 0, 4));
+
+    let (system, trace, _) = pop_against(&push, FIFO, 350);
+    assert!(!lost(&trace));
+    let view = system.machine.sys.x.fifo.inspect();
+    assert_eq!((view.count, view.write, view.read), (7, 1, 4));
+    assert_eq!(view.blocks[0][0], 0x5109);
+}

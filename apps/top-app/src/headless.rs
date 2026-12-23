@@ -97,6 +97,9 @@ enum Action {
         disc: PathBuf,
         bios: PathBuf,
         region: Option<MegaCdRegion>,
+        /// Overlay packs, laid over the disc in this order.
+        #[serde(default)]
+        overlays: Vec<PathBuf>,
     },
     Tray {
         open: bool,
@@ -510,15 +513,24 @@ impl<B: GfxBackend> Runner<'_, B> {
                 }
             }
             Action::OpenA8 { options } => self.open_a8(*options, base, config),
-            Action::OpenDisc { disc, bios, region } => self.open_disc_boot(
-                Some(&base.join(bios)),
-                None,
-                false,
-                profile,
-                config,
+            Action::OpenDisc {
+                disc,
+                bios,
                 region,
-                Some(&base.join(disc)),
-            ),
+                overlays,
+            } => {
+                let disc = base.join(disc);
+                let overlays: Vec<_> = overlays.iter().map(|pack| base.join(pack)).collect();
+                self.open_disc_boot(
+                    Some(&base.join(bios)),
+                    None,
+                    false,
+                    profile,
+                    config,
+                    region,
+                    Some((disc.as_path(), overlays.as_slice())),
+                )
+            }
             Action::OpenMegaCd {
                 region,
                 bios,
@@ -1202,7 +1214,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         profile: Option<DacProfile>,
         config: Option<&top_runtime::config::Config>,
         region: Option<MegaCdRegion>,
-        disc: Option<&Path>,
+        disc: Option<(&Path, &[PathBuf])>,
     ) -> io::Result<()> {
         if self.shutdown {
             return Err(io::Error::other("open_mega_cd after quit"));
@@ -1211,18 +1223,25 @@ impl<B: GfxBackend> Runner<'_, B> {
         let streaming = top_content::StreamOptions::default();
         // The disc chooses the console only when the script leaves both the
         // region and the BIOS to its settings file.
-        let selected = disc
-            .filter(|_| config.is_some() && region.is_none() && bios.is_none())
-            .map(|path| -> io::Result<_> {
+        let automatic = config.is_some() && region.is_none() && bios.is_none();
+        let prepared = disc
+            .filter(|(_, overlays)| automatic || !overlays.is_empty())
+            .map(|(path, overlays)| -> io::Result<_> {
                 let path = top_runtime::mdcd::disc_image_path(path)?;
                 let disc = top_content::stream_disc(&path, &options, &streaming)
                     .map_err(io::Error::other)?;
-                let evidence = top_content::identify_disc(Some(&disc)).map_err(io::Error::other)?;
-                let game = crate::launch::DiscGame::new([&disc], evidence.sega_region);
-                Ok((game, disc))
+                // The selected disc of a set takes the overlays. A refusal
+                // ends the launch: the base disc never starts in its place.
+                crate::pack::overlay_disc(disc, overlays, &options, &streaming)
             })
             .transpose()?;
-        let (game, prepared) = selected.unzip();
+        let game = match &prepared {
+            Some(disc) if automatic => {
+                let evidence = top_content::identify_disc(Some(disc)).map_err(io::Error::other)?;
+                Some(crate::launch::DiscGame::new([disc], evidence.sega_region))
+            }
+            _ => None,
+        };
         let media = crate::launch::no_disc_media(
             config,
             None,
@@ -1231,7 +1250,7 @@ impl<B: GfxBackend> Runner<'_, B> {
             game.as_ref(),
             strict,
         )?;
-        let media = if let Some(path) = disc {
+        let media = if let Some((path, _)) = disc {
             media.with_prepared_discs(path, &options, &streaming, prepared)?
         } else {
             media
@@ -1913,6 +1932,120 @@ pub(crate) fn run_mega_cd(
         Presenter::new(Reference::default()),
         "Reference",
     )
+}
+
+/// `--headless-disc DISC BIOS [FIELDS] [--region R] [--overlay PACK]...`
+pub(crate) fn run_disc(args: &[std::ffi::OsString]) -> io::Result<()> {
+    let args = DiscArgs::parse(args)?;
+    run_on(
+        Path::new("."),
+        Script {
+            config: None,
+            synthetic_dac: false,
+            #[cfg(target_os = "linux")]
+            opengl: None,
+            commands: vec![
+                Action::OpenDisc {
+                    disc: args.disc,
+                    bios: args.bios,
+                    region: args.region,
+                    overlays: args.overlays,
+                },
+                Action::Play {
+                    fields: args.fields,
+                    input: Vec::new(),
+                },
+                Action::Quit,
+            ],
+        },
+        Presenter::new(Reference::default()),
+        "Reference",
+    )
+}
+
+struct DiscArgs {
+    disc: PathBuf,
+    bios: PathBuf,
+    fields: u32,
+    region: Option<MegaCdRegion>,
+    overlays: Vec<PathBuf>,
+}
+
+impl DiscArgs {
+    fn parse(args: &[std::ffi::OsString]) -> io::Result<Self> {
+        let usage = || {
+            io::Error::other(
+                "Expected DISC BIOS [FIELDS] [--region usa|europe|japan] [--overlay PACK]...",
+            )
+        };
+        let [disc, bios, rest @ ..] = args else {
+            return Err(usage());
+        };
+        let mut parsed = Self {
+            disc: disc.into(),
+            bios: bios.into(),
+            fields: 3,
+            region: None,
+            overlays: Vec::new(),
+        };
+        let options = match rest {
+            [fields, options @ ..] if !fields.to_string_lossy().starts_with("--") => {
+                parsed.fields = fields
+                    .to_string_lossy()
+                    .parse()
+                    .map_err(|_| io::Error::other("FIELDS must be a number"))?;
+                options
+            }
+            options => options,
+        };
+        for option in options.chunks(2) {
+            match option {
+                [key, pack] if key == "--overlay" => parsed.overlays.push(pack.into()),
+                [key, region] if key == "--region" => {
+                    parsed.region = Some(MegaCdRegion::parse(&region.to_string_lossy())?);
+                }
+                _ => return Err(usage()),
+            }
+        }
+        Ok(parsed)
+    }
+}
+
+#[cfg(test)]
+mod disc_args_tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> io::Result<DiscArgs> {
+        DiscArgs::parse(&args.iter().map(Into::into).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn overlay_options_keep_their_order() {
+        let args = parse(&[
+            "a.cue",
+            "bios",
+            "7",
+            "--overlay",
+            "one",
+            "--region",
+            "japan",
+            "--overlay",
+            "two",
+        ])
+        .unwrap();
+        assert_eq!(args.fields, 7);
+        assert!(matches!(args.region, Some(MegaCdRegion::Japan)));
+        assert_eq!(args.overlays, ["one", "two"].map(PathBuf::from));
+        assert_eq!(parse(&["a.cue", "bios"]).unwrap().fields, 3);
+        for bad in [
+            &["a.cue"][..],
+            &["a.cue", "bios", "--overlay"],
+            &["a.cue", "bios", "many"],
+            &["a.cue", "bios", "--unknown", "x"],
+        ] {
+            assert!(parse(bad).is_err());
+        }
+    }
 }
 
 fn check_stop(stop: &StopReason, rule: RuleId) -> io::Result<()> {

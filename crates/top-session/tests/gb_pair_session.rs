@@ -194,7 +194,7 @@ fn optical_routing_works_without_a_cable() {
             GbPairOptions {
                 serial: SerialTopology::Disconnected,
                 infrared: route,
-                ambient_light: false,
+                ..GbPairOptions::default()
             },
         )
     };

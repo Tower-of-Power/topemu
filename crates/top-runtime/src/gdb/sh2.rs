@@ -136,10 +136,6 @@ impl<const PEER: bool> GdbTarget for NativeSession<S32xProfile<false, true, PEER
         !self.has_accelerator() && !self.integrity_mode()
     }
 
-    fn permits_writes(&self) -> bool {
-        false
-    }
-
     fn cut(&self) -> Time {
         Self::cut(self)
     }
