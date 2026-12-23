@@ -1650,7 +1650,14 @@ impl MdMachine {
     ) -> u64 {
         let rv = window.map.aden && window.map.rv;
         self.with_adapter(exec, from, rv, |island, chips, exec| {
-            let mut devices = super::adapter::Devices32x::<DIRECT, PRO> { chips, window };
+            let mut devices = super::adapter::Devices32x::<DIRECT, PRO> {
+                chips,
+                slot: super::adapter::AdapterEdge {
+                    window,
+                    slot: crate::x32::map::CartridgeSlot::Inserted,
+                },
+                expansion: super::attached::NoExpansion,
+            };
             super::scheduler::Runtime::new(island, &mut devices, exec, from).run_window::<DIRECT>()
         })
     }
