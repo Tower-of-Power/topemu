@@ -5,7 +5,7 @@ use core::num::NonZeroU64;
 
 use top_cart::a8::{Scheme, resolve};
 use top_core::{Play, RunOutcome, System};
-use top_machine_a8::{A8, A8Ext, Config, Machine, RomImages};
+use top_machine_a8::{A8, A8Ext, Config, Machine, MissingGameRom, RomImages};
 use top_state::{
     Pod, Slot, StateError, StateHash, Stateful,
     file::{self, FileMachine, FillProfile, Schema, Visitor},
@@ -144,6 +144,31 @@ fn antic_fetches_cartridge_bytes_and_strobes_cctl() {
             // The final byte of a 40-byte row came from $D528 (A3 set).
             assert_eq!(peek(&machine, 0xd013), 0);
         }
+    }
+}
+
+#[test]
+fn missing_builtin_game_is_reported_and_leaves_trig3_to_the_cartridge() {
+    let program = [
+        0xad, 0x13, 0xd0, 0x85, 0x80, // Copy TRIG3 to $80.
+        0xad, 0x00, 0xa0, 0x85, 0x81, // Copy $A000 to $81.
+        0x4c, 0x0a, 0xd8, // Loop at $D80A.
+    ];
+    let mut game = firmware(&program);
+    game.game = Some(vec![0; 0x2000].into());
+    let fitted = A8::power_on(config(), game, NonZeroU64::MIN).unwrap();
+    assert_eq!(fitted.machine().warning(), None);
+
+    let empty = A8::power_on(config(), firmware(&program), NonZeroU64::MIN).unwrap();
+    // RAM powers on as zeros, the cartridge as $40.
+    for (mut machine, guest) in [
+        (empty, [0, 0]),
+        (boot(&program, Scheme::Standard8), [1, 0x40]),
+    ] {
+        assert_eq!(machine.machine().warning(), Some(MissingGameRom));
+        let mut recovery = machine.slot();
+        run(&mut machine, &mut recovery, 10_000);
+        assert_eq!([peek(&machine, 0x80), peek(&machine, 0x81)], guest);
     }
 }
 
