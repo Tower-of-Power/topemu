@@ -90,20 +90,20 @@ pub struct ServiceRequest<'a> {
 }
 
 /// What the outside service tells the adapter.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ServiceEvent<'a> {
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ServiceEvent {
     /// Another phone calls this one.
     Ringing,
     /// The line dropped, with everything on it.
     LineLost,
     Answer {
         ticket: u32,
-        answer: ServiceAnswer<'a>,
+        answer: ServiceAnswer,
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ServiceAnswer<'a> {
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ServiceAnswer {
     /// The call or connection is open.
     Connected,
     /// The number called is busy.
@@ -116,7 +116,7 @@ pub enum ServiceAnswer<'a> {
     /// The address of a host name.
     Address([u8; 4]),
     /// Data that arrived, at most 254 bytes.
-    Data(&'a [u8]),
+    Data(Box<[u8]>),
     /// The server closed the TCP connection and all its data was read.
     Closed,
 }
@@ -476,7 +476,7 @@ impl MobileAdapter {
     pub fn deliver(
         &mut self,
         fitting: Fitting,
-        event: ServiceEvent<'_>,
+        event: &ServiceEvent,
         at: u64,
     ) -> Result<(), Refused> {
         if fitting.phone != Phone::Service {
@@ -498,14 +498,14 @@ impl MobileAdapter {
                 }
                 Ok(())
             }
-            ServiceEvent::Answer { ticket, answer } if ticket == self.ticket => {
+            ServiceEvent::Answer { ticket, answer } if *ticket == self.ticket => {
                 self.take_answer(answer, at)
             }
             _ => Err(Refused),
         }
     }
 
-    fn take_answer(&mut self, answer: ServiceAnswer<'_>, at: u64) -> Result<(), Refused> {
+    fn take_answer(&mut self, answer: &ServiceAnswer, at: u64) -> Result<(), Refused> {
         let Some((command, data)) = self.packets.request() else {
             return Err(Refused);
         };
@@ -533,8 +533,8 @@ impl MobileAdapter {
             (0x21, ServiceAnswer::LoggedIn { address, dns }) => {
                 let asked = asked.ok_or(Refused)?;
                 let mut reply = [0; 12];
-                reply[..4].copy_from_slice(&address);
-                for (i, (asked, chosen)) in asked.into_iter().zip(dns).enumerate() {
+                reply[..4].copy_from_slice(address);
+                for (i, (asked, chosen)) in asked.into_iter().zip(*dns).enumerate() {
                     if asked == [0; 4] {
                         reply[4 + i * 4..8 + i * 4].copy_from_slice(&chosen);
                     }
@@ -553,7 +553,7 @@ impl MobileAdapter {
                 self.packets.answer(command, &[number], ready);
             }
             (0x28, ServiceAnswer::Address(address)) => {
-                self.packets.answer(command, &address, ready);
+                self.packets.answer(command, address, ready);
             }
             _ => return Err(Refused),
         }
@@ -751,14 +751,14 @@ mod tests {
             assert_eq!(self.call(command, data), (0xee, vec![command, error]));
         }
 
-        fn answer(&mut self, answer: ServiceAnswer<'_>) {
+        fn answer(&mut self, answer: ServiceAnswer) {
             let ticket = self.device.service_request().unwrap().ticket;
             let event = ServiceEvent::Answer { ticket, answer };
-            self.device.deliver(self.fitting, event, self.at).unwrap();
+            self.device.deliver(self.fitting, &event, self.at).unwrap();
             assert!(self.device.valid(self.fitting, self.at));
         }
 
-        fn served(&mut self, command: u8, data: &[u8], answer: ServiceAnswer<'_>) -> (u8, Vec<u8>) {
+        fn served(&mut self, command: u8, data: &[u8], answer: ServiceAnswer) -> (u8, Vec<u8>) {
             self.send(command, data);
             let request = self.device.service_request().unwrap();
             assert_eq!((request.command, request.data), (command, data));
@@ -914,11 +914,11 @@ mod tests {
         console.fails(0x3f, &[], 1);
         console.fails(0x22, &[], 0);
         console.fails(0x23, &[0; 6], 1);
-        let data = console.served(0x15, &[0xff, 1, 2], ServiceAnswer::Data(&[3]));
+        let data = console.served(0x15, &[0xff, 1, 2], ServiceAnswer::Data(Box::new([3])));
         assert_eq!(data, (0x95, vec![0xff, 3]));
         console
             .device
-            .deliver(ONLINE, ServiceEvent::LineLost, console.at)
+            .deliver(ONLINE, &ServiceEvent::LineLost, console.at)
             .unwrap();
         assert_eq!(console.call(0x17, &[]).1[0], 0);
         console.fails(0x15, &[0xff], 1);
@@ -929,9 +929,9 @@ mod tests {
         let mut console = Console::open(ONLINE);
         console.fails(0x14, &[], 0);
         let ring = ServiceEvent::Ringing;
-        console.device.deliver(ONLINE, ring, console.at).unwrap();
+        console.device.deliver(ONLINE, &ring, console.at).unwrap();
         assert_eq!(
-            console.device.deliver(ONLINE, ring, console.at),
+            console.device.deliver(ONLINE, &ring, console.at),
             Err(Refused)
         );
         assert_eq!(console.call(0x17, &[]).1[0], 1);
@@ -947,7 +947,7 @@ mod tests {
         let mut console = Console::logged_in();
         let target = [192, 0, 2, 1, 0, 80];
         let open = ServiceAnswer::Connected;
-        assert_eq!(console.served(0x23, &target, open), (0xa3, vec![0]));
+        assert_eq!(console.served(0x23, &target, open.clone()), (0xa3, vec![0]));
         assert_eq!(console.served(0x25, &target, open), (0xa5, vec![1]));
         console.fails(0x23, &target, 0);
         console.fails(0x26, &[0], 0);
@@ -983,20 +983,20 @@ mod tests {
         assert!(console.at > start + EMPTY_TRANSFER_TICKS);
         let late = ServiceEvent::Answer {
             ticket,
-            answer: ServiceAnswer::Data(&[1]),
+            answer: ServiceAnswer::Data(Box::new([1])),
         };
         assert_eq!(
-            console.device.deliver(ONLINE, late, console.at),
+            console.device.deliver(ONLINE, &late, console.at),
             Err(Refused)
         );
         // A transfer with data does not start the limit.
         console.send(0x15, &[0, 1]);
         assert!(console.device.wait_until.is_none());
         assert_eq!(
-            console.device.deliver(ONLINE, late, console.at),
+            console.device.deliver(ONLINE, &late, console.at),
             Err(Refused)
         );
-        console.answer(ServiceAnswer::Data(&[]));
+        console.answer(ServiceAnswer::Data(Box::new([])));
         assert_eq!(console.receive(), (0x95, vec![0]));
     }
 
@@ -1004,7 +1004,10 @@ mod tests {
     fn events_that_do_not_fit_are_refused() {
         let mut console = Console::open(BLUE);
         let ring = ServiceEvent::Ringing;
-        assert_eq!(console.device.deliver(BLUE, ring, console.at), Err(Refused));
+        assert_eq!(
+            console.device.deliver(BLUE, &ring, console.at),
+            Err(Refused)
+        );
         let mut console = Console::open(ONLINE);
         console.send(0x12, b"\0123");
         let request = console.device.service_request().unwrap();
@@ -1014,7 +1017,7 @@ mod tests {
         ] {
             let event = ServiceEvent::Answer { ticket, answer };
             assert_eq!(
-                console.device.deliver(ONLINE, event, console.at),
+                console.device.deliver(ONLINE, &event, console.at),
                 Err(Refused)
             );
         }
