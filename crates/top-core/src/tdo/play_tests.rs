@@ -11,6 +11,7 @@ use core::num::NonZeroU64;
 
 use top_bus::av::{AudioSink, PcmBatch};
 use top_madam::ccb_flags;
+use top_state::xxh64;
 use top_time::Time;
 
 use super::{
@@ -155,6 +156,10 @@ impl Output {
     }
 }
 
+fn digest(sys: &System<Tdo>) -> u64 {
+    xxh64(0, &positional_bytes(sys))
+}
+
 /// Effect tick of the ARM60 register access in flight at the cut.
 fn pending_access(sys: &System<Tdo>) -> Option<u64> {
     let board = &sys.machine().bus.board;
@@ -237,7 +242,7 @@ fn play_result_does_not_depend_on_cuts() {
                     next.tdo_load_positional(&positional_bytes(&split), &mut scratch)
                         .unwrap();
                 }
-                assert!(positional_bytes(&next) == positional_bytes(&split));
+                assert_eq!(digest(&next), digest(&split));
                 split = next;
             }
         }
@@ -245,8 +250,9 @@ fn play_result_does_not_depend_on_cuts() {
 
         assert!(whole.dots.0 == parts.dots.0, "dots differ");
         assert!(whole.pcm.frames == parts.pcm.frames, "PCM differs");
-        assert!(
-            positional_bytes(&straight) == positional_bytes(&split),
+        assert_eq!(
+            digest(&straight),
+            digest(&split),
             "state differs, move_raster {move_raster}"
         );
     }
@@ -269,7 +275,7 @@ fn unchanged_input_at_a_cut_changes_nothing() {
     }
     run_to(&mut plain, 700 * turn);
     run_to(&mut touched, 700 * turn);
-    assert!(positional_bytes(&plain) == positional_bytes(&touched));
+    assert_eq!(digest(&plain), digest(&touched));
 }
 
 #[test]
@@ -319,12 +325,12 @@ fn play_and_exact_refuse_each_others_states() {
 
     let states = [&exact, &play].map(|sys| (positional_bytes(sys), file_bytes(sys)));
     for (sys, (positional, file)) in [(&mut exact, &states[1]), (&mut play, &states[0])] {
-        let before = positional_bytes(sys);
+        let before = digest(sys);
         let mut scratch = sys.state_scratch();
         assert!(sys.tdo_load_positional(positional, &mut scratch).is_err());
         let mut tools = sys.tdo_file_tools().unwrap();
         assert!(sys.tdo_load_file(file, &mut tools).is_err());
-        assert!(positional_bytes(sys) == before);
+        assert_eq!(digest(sys), before);
     }
 }
 
