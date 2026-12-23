@@ -343,7 +343,7 @@ impl MdMachine {
         };
         let reached = super::scheduler::Runtime::new(&mut self.island, &mut devices, exec, from)
             .run_window::<PLAY>();
-        if let Some((at, error)) = self.chips.error {
+        if let Some((at, error)) = self.chips.console.error {
             exec.stop_device(at, VDP_FAULT_SOURCE, error);
         }
         reached

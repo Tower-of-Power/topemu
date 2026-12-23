@@ -4,7 +4,7 @@ use std::{
     io::{self, Write as _},
     path::Path,
     sync::mpsc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use top_content::{MemberId, Source};
 use top_platform_sdl::SdlAudio;
@@ -18,7 +18,12 @@ use top_ui::{
     shell::SlotNumber,
 };
 
-use super::{CartridgeChoice, Desktop, Dialog, Running, performance, playback, slots};
+use super::{
+    CartridgeChoice, Desktop, Dialog, Running,
+    leaving::PATIENCE,
+    performance, playback, slots,
+    starting::{After, NewCore, Start, Starting},
+};
 use crate::{
     launch,
     load_error::{self, Problem},
@@ -170,7 +175,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    #[allow(clippy::too_many_lines)] // Keep hold, runtime startup and publication transactional.
+    /// Hold the running game and start `staged` in its place. A launch that
+    /// Hardcore depends on is still pending on return: `poll_start` finishes it.
+    #[allow(clippy::too_many_lines)] // Keep the hold and the runtime startup transactional.
     pub(super) fn switch(
         &mut self,
         staged: launch::Staged,
@@ -178,7 +185,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         mut notice: Option<String>,
     ) -> io::Result<()> {
         self.loading = None;
+        self.discard_start("superseded");
         let opened_whole = self.opened_whole.take();
+        if let Err(error) = self.save_is_free(&staged.files.save) {
+            self.refused(staged.refusal(&error));
+            return Ok(());
+        }
         if self.bench().is_some() {
             // Nobody joins a running bench, and screen 2 is to play on.
             self.regroup(false, super::locked::Second::Keep);
@@ -229,7 +241,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let focus = self.compare_focus(top_ui::shell::Screen::One);
         // A game on a bench runs when the bench does.
         let on_bench = self.forming.is_some();
-        let (core, audio, gate) = loop {
+        loop {
             let (mut options, audio, gate) = self.start_options(&staged, focus);
             let cheats_span = staged.trace.step("cheat_lookup");
             let cheats_enabled = super::cheats::has_enabled_user_cheats(
@@ -263,73 +275,148 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             // commands. Resume waits until the game is installed, so the
             // inspection stands in for it: it changes nothing and fails, as
             // Resume would, if the core thread has gone.
+            let wake = self.frame_wake.clone();
             let result = result.and_then(|mut core| {
                 if on_bench {
-                    return Ok(core);
+                    return Ok((core, None));
                 }
                 if self.shell.library.view.performance {
                     core.send(Command::Performance(true))
                         .map_err(|e| staged.refusal(&e))?;
                 }
-                let entries = core
-                    .runtime
-                    .inspect(|_, inspected| inspected.entries)
+                let (answer, entries) = mpsc::channel();
+                core.runtime
+                    .inspect(move |_, inspected| {
+                        let _ = answer.send(inspected.entries);
+                        if judged && let Some(wake) = wake {
+                            wake();
+                        }
+                    })
                     .map_err(|e| staged.refusal(&e))?;
-                // Hardcore is judged from the settings the session runs with,
-                // so the launch waits for them. No answer means that the core
-                // thread has gone, which is a failed start.
-                let entries = if judged {
-                    entries.recv().map_err(|_| {
-                        staged.refusal(&io::Error::new(
-                            io::ErrorKind::BrokenPipe,
-                            "The core stopped while the game was starting.",
-                        ))
-                    })?
-                } else {
-                    Vec::new()
-                };
-                self.achievements.block_hardcore(staged.hardcore_blocker());
-                let enter_integrity = self.achievements.prepare_launch(
-                    &self.config.settings,
-                    &staged.key,
+                if judged {
+                    // Hardcore is judged from the settings the session runs
+                    // with. `poll_start` takes them when they come.
+                    return Ok((core, Some(entries)));
+                }
+                self.judge(
+                    &staged,
+                    &mut core,
                     cheats_enabled,
                     rewind_enabled,
-                    self.show_debugger,
-                    staged.achievement_media(),
-                    entries,
-                );
-                if enter_integrity {
-                    core.send(Command::SetIntegrityMode(true))
-                        .map_err(|e| staged.refusal(&e))?;
-                }
-                Ok(core)
+                    Vec::new(),
+                )?;
+                Ok((core, None))
             });
             for line in self.achievements.drain_logs() {
                 self.diagnostic(format_args!("{line}"));
             }
             match result {
-                Ok(started) => break (started, audio, gate),
-                Err(refusal) => {
-                    if let Some(cd) = attachment.take() {
-                        let message = format!("{}: {}", cd.cue.display(), refusal.problem.detail);
-                        self.disc_error(&staged, &message);
-                        if !cd.explicit {
-                            notice = Some(message);
-                            continue;
-                        }
-                        self.release(resume);
-                        self.disc_refusal(&staged, message);
-                    } else {
-                        self.release(resume);
-                        self.refused(refusal);
-                    }
-                    if self.game.is_none() {
-                        self.achievements.unload_game();
-                    }
+                Ok((core, entries)) => {
+                    let start = Start {
+                        staged,
+                        core: NewCore::new(core),
+                        audio,
+                        gate,
+                        attachment,
+                        notice,
+                        opened_whole,
+                        diagnostic_run,
+                        on_bench,
+                    };
+                    let Some(entries) = entries else {
+                        return self.finish_switch(start);
+                    };
+                    self.starting = Some(Starting {
+                        before: self.before_start(),
+                        resume,
+                        cheats_enabled,
+                        rewind_enabled,
+                        entries,
+                        pending: self.pending(&start.staged.source),
+                        then: After::Nothing,
+                        start,
+                    });
                     return Ok(());
                 }
+                Err(refusal) => {
+                    let cd = attachment.take();
+                    let Some(message) = self.start_failed(&staged, cd, refusal, resume) else {
+                        return Ok(());
+                    };
+                    notice = Some(message);
+                }
             }
-        };
+        }
+    }
+
+    /// Judge Hardcore for a session that has started and tell it the result.
+    pub(super) fn judge(
+        &mut self,
+        staged: &launch::Staged,
+        core: &mut crate::GameRuntime,
+        cheats_enabled: bool,
+        rewind_enabled: bool,
+        entries: Vec<top_host_api::Entry>,
+    ) -> Result<(), launch::Refusal> {
+        self.achievements.block_hardcore(staged.hardcore_blocker());
+        let enter_integrity = self.achievements.prepare_launch(
+            &self.config.settings,
+            &staged.key,
+            cheats_enabled,
+            rewind_enabled,
+            self.show_debugger,
+            staged.achievement_media(),
+            entries,
+        );
+        if enter_integrity {
+            core.send(Command::SetIntegrityMode(true))
+                .map_err(|e| staged.refusal(&e))?;
+        }
+        Ok(())
+    }
+
+    /// Explain a start that failed and let the held game go on. A message
+    /// means that the game is to start once more without its companion CD;
+    /// the previous game then stays held.
+    pub(super) fn start_failed(
+        &mut self,
+        staged: &launch::Staged,
+        attachment: Option<super::disc::Attachment>,
+        refusal: launch::Refusal,
+        resume: bool,
+    ) -> Option<String> {
+        if let Some(cd) = attachment {
+            let message = format!("{}: {}", cd.cue.display(), refusal.problem.detail);
+            self.disc_error(staged, &message);
+            if !cd.explicit {
+                return Some(message);
+            }
+            self.release(resume);
+            self.disc_refusal(staged, message);
+        } else {
+            self.release(resume);
+            self.refused(refusal);
+        }
+        if self.game.is_none() {
+            self.achievements.unload_game();
+        }
+        None
+    }
+
+    /// Install a session that has started in place of the held game.
+    pub(super) fn finish_switch(&mut self, start: Start) -> io::Result<()> {
+        let Start {
+            staged,
+            core,
+            audio,
+            gate,
+            attachment,
+            notice,
+            opened_whole,
+            diagnostic_run,
+            on_bench,
+        } = start;
+        let core = core.into_inner();
         self.input.set_gun(None);
         if staged.pocket_factory()
             && launch::ngp::consume_factory(&mut self.config.settings, &staged.key)
@@ -858,9 +945,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // The core may wait for room in the event queue before it reaches
         // the hold, so keep draining while waiting.
         let mut events = Vec::new();
+        let asked = Instant::now();
         let result = loop {
             match reply.recv_timeout(Duration::from_millis(2)) {
                 Ok(result) => break result,
+                Err(mpsc::RecvTimeoutError::Timeout) if asked.elapsed() > PATIENCE => {
+                    // If the core goes on after all, it takes the hold first.
+                    if !game.paused() {
+                        let _ = game.send_pause(Command::Resume, false);
+                    }
+                    break Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "The running game did not respond.",
+                    ));
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => game.core.drain(&mut events),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     break Err(io::Error::new(
@@ -880,7 +978,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     /// Let a held game run again when it was running before.
-    fn release(&mut self, resume: bool) {
+    pub(super) fn release(&mut self, resume: bool) {
         if resume
             && let Some(game) = &mut self.game
             && let Err(error) = game.send_pause(Command::Resume, false)
@@ -1000,6 +1098,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn close(&mut self) -> io::Result<()> {
         self.rumble = (0, 0);
         self.input.release_sc_capture();
+        // Dropped on return, after the game below.
+        let abandoned = self.take_start("closed");
+        if abandoned.is_some() {
+            self.achievements.unload_game();
+        }
         if self.loading.is_some()
             || self.import.is_some()
             || self.mdplus_import.is_some()
@@ -1048,6 +1151,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.xband_prompt = None;
         self.xband_file_picker = None;
         self.tape_picker = None;
+        self.patch_file = None;
         self.game.take().map_or(Ok(()), |mut game| {
             let was_ngcd = game.ngcd;
             if game.is_tdo() {
@@ -1057,7 +1161,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 if let Some(line) = game.input_latency.finish() {
                     log.detail(format_args!("{line}"));
                 }
-                let (mut status, closed) = game.core.runtime.shutdown_with_status();
+                let (mut status, closed) = self.stop_game(game.core.runtime, &game.files.save);
                 status.dropped_frames = game.core.frames.dropped();
                 let outcome = if let Err(error) = &closed {
                     log.detail(format_args!("Runtime shutdown failed: {error}"));
@@ -1070,7 +1174,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
                 closed
             } else {
-                game.core.runtime.shutdown()
+                self.stop_game(game.core.runtime, &game.files.save).1
             };
             if was_ngcd {
                 self.bios.invalidate_ngcd_status();

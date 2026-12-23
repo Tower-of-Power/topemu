@@ -480,6 +480,140 @@ fn a_core_that_cannot_be_resumed_is_a_failed_launch() {
     let dialog = app.dialog.take().expect("the failed launch is shown");
     assert_eq!(dialog.title, "“game” did not start");
 }
+/// Two games: the first plays, the second is starting and Hardcore depends on
+/// what its session reports.
+fn starting_second(scratch: &Scratch) -> (Desktop, GameId) {
+    let mut app = desktop(&scratch.0.join("config"));
+    let first = write(&scratch.0, "first.bin", &counter(b'A'));
+    let second = write(&scratch.0, "second.bin", &counter(b'B'));
+    app.open(&first).unwrap();
+    let id = game(&mut app).id;
+    app.config.settings.retroachievements.enabled = true;
+    app.open(&second).unwrap();
+    assert!(app.starting.is_some(), "the launch waits for the session");
+    // The answer itself goes to the achievements service. These tests are
+    // about the wait, so nothing may reach it.
+    app.config.settings.retroachievements.enabled = false;
+    (app, id)
+}
+
+/// Replace the answer of the starting session by one the test controls.
+fn no_answer(app: &mut Desktop) -> mpsc::Sender<Vec<top_host_api::Entry>> {
+    let (answer, entries) = mpsc::channel();
+    app.starting.as_mut().unwrap().entries = entries;
+    answer
+}
+
+/// A core that never answers neither blocks the window nor holds up closing.
+#[test]
+fn a_start_without_an_answer_can_be_polled_and_closed() {
+    let scratch = Scratch::new("desktop-start-hangs");
+    let (mut app, id) = starting_second(&scratch);
+    let _answer = no_answer(&mut app);
+    let (release, blocked) = mpsc::channel::<()>();
+    let (entered, hung) = mpsc::channel();
+    let _ = app.starting.as_ref().unwrap().start.core.runtime().inspect(move |_, _| {
+        entered.send(()).unwrap();
+        // The limit turns a close that waits into a failure, not a hang.
+        blocked.recv_timeout(Duration::from_secs(20)).is_ok()
+    });
+    hung.recv_timeout(Duration::from_secs(20)).unwrap();
+
+    assert!(!app.poll_start());
+    assert_eq!(app.launch_pending().unwrap().title, "second");
+    assert_eq!(game(&mut app).id, id, "the first game is still installed");
+    app.close().unwrap();
+    assert!(app.starting.is_none());
+    assert!(app.launch_pending().is_none());
+    assert!(app.game.is_none());
+    release.send(()).expect("closing did not wait for the core");
+}
+
+#[test]
+fn an_answered_start_replaces_the_held_game() {
+    let scratch = Scratch::new("desktop-start-answers");
+    let (mut app, id) = starting_second(&scratch);
+    wait_for("the session's answer", || app.poll_start());
+    assert!(app.starting.is_none());
+    assert_ne!(game(&mut app).id, id);
+    assert!(app.dialog.is_none());
+    app.close().unwrap();
+}
+
+/// The answer never comes because the core has gone: a failed launch, and the
+/// held game goes on.
+#[test]
+fn a_start_whose_core_stops_is_refused_and_the_held_game_goes_on() {
+    let scratch = Scratch::new("desktop-start-stops");
+    let (mut app, id) = starting_second(&scratch);
+    drop(no_answer(&mut app));
+    assert!(app.poll_start());
+    assert!(app.starting.is_none());
+    assert!(app.dialog.is_some());
+    assert_eq!(game(&mut app).id, id);
+    assert!(!game(&mut app).paused());
+    app.close().unwrap();
+}
+
+/// Another launch replaces a start. If it is refused, the held game goes on.
+#[test]
+fn a_new_launch_abandons_a_start() {
+    let scratch = Scratch::new("desktop-start-replaced");
+    let (mut app, id) = starting_second(&scratch);
+    let _answer = no_answer(&mut app);
+    app.open(&scratch.0.join("missing.bin")).unwrap();
+    assert!(app.starting.is_none());
+    assert_eq!(game(&mut app).id, id);
+    assert!(!game(&mut app).paused());
+    app.close().unwrap();
+}
+
+/// The player resumes the held game meanwhile. Its save may have changed, so
+/// the new session is built again.
+#[test]
+fn a_start_is_rebuilt_when_the_held_game_ran_on() {
+    let scratch = Scratch::new("desktop-start-stale");
+    let (mut app, id) = starting_second(&scratch);
+    game(&mut app).send_pause(Command::Resume, false).unwrap();
+    let launched = app.launch_id;
+    wait_for("the session's answer", || app.poll_start());
+    assert!(app.starting.is_none());
+    assert_ne!(game(&mut app).id, id);
+    assert_eq!(app.launch_id, launched + 1);
+    app.close().unwrap();
+}
+/// Closing a game whose core hangs gives the window back. The core may still
+/// write its save, so the same game does not start again until it has ended.
+#[test]
+fn a_hung_game_can_be_closed_and_keeps_its_save_to_itself() {
+    let scratch = Scratch::new("desktop-close-hangs");
+    let mut app = desktop(&scratch.0.join("config"));
+    let first = write(&scratch.0, "first.bin", &counter(b'A'));
+    let second = write(&scratch.0, "second.bin", &counter(b'B'));
+    app.open(&first).unwrap();
+    let (release, blocked) = mpsc::channel::<()>();
+    let (entered, hung) = mpsc::channel();
+    let _ = game(&mut app).core.runtime.inspect(move |_, _| {
+        entered.send(()).unwrap();
+        blocked.recv_timeout(Duration::from_secs(60)).is_ok()
+    });
+    hung.recv_timeout(Duration::from_secs(20)).unwrap();
+
+    assert_eq!(app.close().unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert!(app.game.is_none());
+    app.open(&first).unwrap();
+    assert!(app.game.is_none(), "its save is not free");
+    assert!(app.dialog.take().is_some());
+    app.open(&second).unwrap();
+    assert!(app.game.is_some(), "another game starts");
+
+    release.send(()).expect("closing did not wait for the core");
+    wait_for("the core to end", || app.left.iter().all(|left| left.finished()));
+    app.open(&first).unwrap();
+    assert!(app.dialog.is_none());
+    assert!(app.game.is_some());
+    app.close().unwrap();
+}
 fn describe_short(key: &str) -> String {
     let settings = {
         let mut settings = top_session::MdSettings::default();

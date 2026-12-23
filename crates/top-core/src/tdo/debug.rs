@@ -34,7 +34,7 @@ use super::{
     machine::{KEY, VideoOut, drive, finish_pcm, validate_target},
     video::{NoVideo, SinkOut},
 };
-use crate::System;
+use crate::{Play, System};
 
 pub(super) trait Tap: DsppObserver {
     const FAULTS: bool = false;
@@ -411,6 +411,7 @@ struct Pass<'a> {
     arm_values: ([u32; 4], u32, u32),
     swi_resolver: Option<SwiResolver>,
     issues: Option<Vec<Issue>>,
+    touches: Option<Vec<Touch>>,
     faults: Option<TdoFaultProbe>,
 }
 
@@ -442,6 +443,7 @@ impl<'a> Pass<'a> {
             arm_flags: 0,
             arm_values: ([0; 4], 0, 0),
             issues: None,
+            touches: None,
             faults: None,
         }
     }
@@ -456,6 +458,17 @@ impl<'a> Pass<'a> {
             issues.push(Issue {
                 event,
                 arm: (event.space == Space::Arm).then_some(self.arm_values),
+            });
+        }
+        if let Some(touches) = &mut self.touches
+            && (event.space, event.access) != (Space::Arm, Access::Fetch)
+            && event.status.is_none_or(|status| status == CycleStatus::Ok)
+        {
+            touches.push(Touch {
+                space: event.space,
+                access: event.access,
+                units: event.units,
+                address: event.address,
             });
         }
         self.match_stops(event, step);
@@ -858,6 +871,7 @@ impl Pass<'_> {
             candidate: self.candidate,
             stops: self.stops,
             issues: self.issues.unwrap_or_default(),
+            touches: self.touches.unwrap_or_default(),
             faults: self.faults,
         }
     }
@@ -870,6 +884,7 @@ struct PassResult {
     candidate: Option<u64>,
     stops: Vec<Stop>,
     issues: Vec<Issue>,
+    touches: Vec<Touch>,
     faults: Option<TdoFaultProbe>,
 }
 
@@ -949,6 +964,13 @@ impl TdoBus {
     }
 }
 
+/// A physical RAM block of the console.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RamBlock {
+    Dram,
+    Vram,
+}
+
 /// One committed instruction issue of an observed run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Issue {
@@ -957,12 +979,25 @@ pub struct Issue {
     pub arm: Option<([u32; 4], u32, u32)>,
 }
 
+/// One successful processor access of an observed run, for a code and data log.
+/// ARM fetches are left out, because the pipeline also fetches what it drops.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Touch {
+    pub space: Space,
+    pub access: Access,
+    /// Number of addressed units (bytes on ARM, words on DSPP).
+    pub units: u8,
+    pub address: u32,
+}
+
 /// Observers of the retained execution, for the owner of a live session.
 /// They see each committed event once, whatever the debugger runs to find it.
 #[derive(Default)]
 pub struct Taps<'a> {
     /// Appended in execution order when the run ends.
     pub instructions: Option<&'a mut Vec<Issue>>,
+    /// Appended in execution order when the run ends.
+    pub touches: Option<&'a mut Vec<Touch>>,
     pub faults: Option<&'a mut TdoFaultProbe>,
     /// Replaces the history that [`DebugState::record_swi`] keeps.
     pub swi: Option<(&'a mut SwiTrace, SwiResolver)>,
@@ -1104,6 +1139,11 @@ impl DebugState {
     pub fn step(&mut self, system: &System<Tdo>, cpu: Cpu, mode: Step) -> Result<u64, Error> {
         self.permit()?;
         let id = self.allocate_id()?;
+        // Standing before the target already, a run to it goes round once more.
+        let standing = match cpu {
+            Cpu::Arm => self.arm_next(system),
+            Cpu::Dspp => self.dspp_stop_pc,
+        };
         if self
             .nav
             .arm_boundary
@@ -1111,11 +1151,6 @@ impl DebugState {
         {
             self.nav.arm_boundary = None;
         }
-        // Standing on the target already, a run to it goes round once more.
-        let standing = match cpu {
-            Cpu::Arm => self.arm_instruction(system)?,
-            Cpu::Dspp => self.dspp_stop_pc,
-        };
         self.nav.goal = Some(Goal {
             id,
             cpu,
@@ -1190,27 +1225,58 @@ impl DebugState {
     }
 
     /// The ARM instruction in progress, or the next one between instructions.
-    /// `None` at a cut inside an instruction that this debugger did not observe.
+    /// `None` while reset is held.
     ///
     /// # Errors
     /// Refuses integrity sessions.
-    ///
-    /// # Panics
-    /// Never panics; index 15 is always within `[u32; 16]`.
     pub fn arm_instruction(&self, system: &System<Tdo>) -> Result<Option<u32>, Error> {
         self.permit()?;
-        let state = system.tdo_registers();
-        // KERNEL-GAP: `Arm60` has no accessor for the address of the
-        // instruction in progress, so an unobserved cut inside one has none.
         Ok(self
-            .arm_stop_pc
-            .or_else(|| match self.nav.arm_boundary {
-                Some((at, handler)) if at <= system.cut().edge => {
-                    handler.or_else(|| Some(arm_pc(state.r[15].wrapping_sub(8), state.cpsr)))
-                }
-                _ => self.nav.arm_current,
+            .arm_observed_next(system)
+            .or(self.nav.arm_current)
+            .or_else(|| system.machine().arm.current_pc()))
+    }
+
+    /// The ARM instruction that has yet to start at a cut between instructions.
+    fn arm_next(&self, system: &System<Tdo>) -> Option<u32> {
+        self.arm_observed_next(system)
+            .or_else(|| match self.nav.arm_current {
+                Some(_) => None,
+                None => system.machine().arm.synchronous_pc(),
             })
-            .or_else(|| system.machine().arm.synchronous_pc()))
+    }
+
+    fn arm_observed_next(&self, system: &System<Tdo>) -> Option<u32> {
+        self.arm_stop_pc.or_else(|| {
+            let (at, handler) = self.nav.arm_boundary?;
+            if at > system.cut().edge {
+                return None;
+            }
+            handler.or_else(|| {
+                let state = system.tdo_registers();
+                let [.., pc] = state.r;
+                Some(arm_pc(pc.wrapping_sub(8), state.cpsr))
+            })
+        })
+    }
+
+    /// The physical RAM behind each of the first three MiB of the ARM bus.
+    /// `None` where no RAM answers, or while the reset overlay covers it.
+    #[must_use]
+    pub fn ram_map(system: &System<Tdo>) -> [Option<(RamBlock, u32)>; 3] {
+        let bus = &system.machine().bus;
+        [0, 0x0010_0000, 0x0020_0000].map(|address| {
+            if bus.board.overlay_active {
+                return None;
+            }
+            let (target, offset) = bus.ram_target(address)?;
+            let block = match target {
+                TdoTarget::Dram => RamBlock::Dram,
+                TdoTarget::Vram => RamBlock::Vram,
+                _ => return None,
+            };
+            Some((block, u32::try_from(offset).ok()?))
+        })
     }
 
     /// The program word the DSPP issues next at a debugger stop. At any other
@@ -1267,6 +1333,42 @@ impl DebugState {
         self.permit()?;
         let changed = system.access(&KEY).edit(|machine| {
             let changed = machine.bus.edit_arm_ram(address, bytes)?;
+            Ok::<_, Error>((changed, changed))
+        })?;
+        if changed {
+            self.resume.clear();
+            self.nav.goal = None;
+        }
+        Ok(changed)
+    }
+
+    /// Edit a physical RAM block, whatever the ARM bus maps now, and report
+    /// whether it changed.
+    ///
+    /// # Errors
+    /// Refuses integrity mode and ranges outside the block.
+    /// Returns a state error if the machine is provisional.
+    pub fn write_ram(
+        &mut self,
+        system: &mut System<Tdo>,
+        block: RamBlock,
+        offset: usize,
+        bytes: &[u8],
+    ) -> Result<bool, Error> {
+        self.permit()?;
+        let changed = system.access(&KEY).edit(|machine| {
+            let ram = match block {
+                RamBlock::Dram => &mut machine.bus.dram,
+                RamBlock::Vram => &mut machine.bus.vram,
+            };
+            let end = offset
+                .checked_add(bytes.len())
+                .ok_or(Error::InvalidTarget)?;
+            let before = ram.bytes().get(offset..end).ok_or(Error::InvalidTarget)?;
+            let changed = before != bytes;
+            if changed && !ram.write(offset, bytes) {
+                return Err(Error::InvalidTarget);
+            }
             Ok::<_, Error>((changed, changed))
         })?;
         if changed {
@@ -1411,6 +1513,7 @@ impl DebugState {
             || self.recording
             || self.swi_resolver.is_some()
             || taps.instructions.is_some()
+            || taps.touches.is_some()
             || taps.faults.is_some()
             || taps.swi.is_some()
     }
@@ -1424,7 +1527,7 @@ impl DebugState {
         audio: &mut impl AudioSink,
         pcm: bool,
     ) {
-        drive(system, from, target, video, pcm, &mut ());
+        drive(&mut Play, system, from, target, video, pcm, &mut ());
         self.nav = Navigation::new();
         self.arm_stop_pc = None;
         self.dspp_stop_pc = None;
@@ -1509,6 +1612,9 @@ impl DebugState {
         if let Some(sink) = taps.instructions {
             sink.extend(result.issues);
         }
+        if let Some(sink) = taps.touches {
+            sink.extend(result.touches);
+        }
         if let (Some(kept), Some(faults)) = (taps.faults, result.faults) {
             *kept = faults;
         }
@@ -1564,8 +1670,9 @@ impl DebugState {
             .map(|(_, resolve)| *resolve)
             .or(self.swi_resolver);
         pass.issues = taps.instructions.is_some().then(Vec::new);
+        pass.touches = taps.touches.is_some().then(Vec::new);
         pass.faults = taps.faults.as_deref().cloned();
-        drive(system, from, target, video, pcm, &mut pass);
+        drive(&mut Play, system, from, target, video, pcm, &mut pass);
         pass.finish()
     }
 
@@ -1595,6 +1702,7 @@ impl DebugState {
             true,
         );
         drive(
+            &mut Play,
             system,
             target,
             Time::tdo(next),
@@ -1804,8 +1912,8 @@ mod tests {
     use core::num::NonZeroU64;
 
     use super::*;
+    use crate::RunOutcome;
     use crate::tdo::{ROM_LEN, TdoConfig, TdoFirmware, TdoProfile, tests::tamper};
-    use crate::{Play, RunOutcome};
 
     const ROM_PC: u32 = 0x0300_0040;
     const HORIZON: Time = Time::tdo(32_000_000);

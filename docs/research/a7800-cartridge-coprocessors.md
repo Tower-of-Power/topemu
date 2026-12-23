@@ -9,7 +9,7 @@ needs them.
 
 ## BupChip and Souper
 
-The [BupChip specification](../specs/a7800/bupchip.md) supersedes this section
+The [BupChip specification](../../crates/top-a7800/src/bupchip/mod.rs) supersedes this section
 where they differ. It uses the hardware author's own files.
 
 PenguiNet identifies a separate microcontroller running a modified BupBoop

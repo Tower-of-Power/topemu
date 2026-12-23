@@ -19,8 +19,8 @@ use crate::{
     System,
     snes::{
         Board, BootError, BootMode, DebugObserver, DebugRequest, IplRequest, Memory, NecRegisters,
-        Snes, SnesDebugExt, SnesExt, SnesRunExt, SnesStateExt, StopOutcome, board::PowerOnPolicy,
-        chips::nec_dsp,
+        Snes, SnesDebugExt, SnesExt, SnesRunExt, SnesStateExt, StopOutcome,
+        assert_play_matches_reference, board::PowerOnPolicy, chips::nec_dsp,
     },
 };
 
@@ -151,6 +151,41 @@ fn boot_synthetic(
         BootMode::Play,
     )
     .expect("synthetic NEC board boot must succeed")
+}
+
+#[test]
+fn play_fast_path_matches_the_reference_loop() {
+    // Free-running: LD DR / NOP / NOP / JMP 0. Settling: LD DR / JRQM 1.
+    let programs: [&[u32]; 2] = [
+        &[enc_ld(0x1234, 0x6), 0, 0, enc_jp(0x100, 0, 0)],
+        &[
+            enc_ld(0x1234, 0x6),
+            enc_jp(0x0BE, 0, 1),
+            enc_jp(0x100, 0, 0),
+        ],
+    ];
+    // next: LDA $308000; STA $0010; LDA $30C000; STA $0012; INC $0011; BRA next
+    let scpu = [
+        0xAF, 0x00, 0x80, 0x30, 0x8D, 0x10, 0x00, 0xAF, 0x00, 0xC0, 0x30, 0x8D, 0x12, 0x00, 0xEE,
+        0x11, 0x00, 0x80, 0xED,
+    ];
+    for program in programs {
+        for reset_at in [None, Some(25_001), Some(39_375)] {
+            assert_play_matches_reference(
+                || {
+                    let spec = NecBoardSpec {
+                        chip: NecChip::Dsp1,
+                        bus_map: NecBusMap::LoRomUpper,
+                        mapper: LOROM,
+                        sram_bytes: 0,
+                        pcb: None,
+                    };
+                    boot_synthetic(Board::default(), spec, make_lorom(&scpu), program, &[])
+                },
+                reset_at,
+            );
+        }
+    }
 }
 
 #[test]

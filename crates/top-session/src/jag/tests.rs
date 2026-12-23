@@ -521,3 +521,216 @@ fn bus_timeline_subscription_shares_writers_without_leaving_capture_armed() {
     assert!(!session.debug.active());
     assert_eq!(session.replay_identity(), identity);
 }
+
+/// Boot a CD board that copies stubs over the CD BIOS jump table and then runs
+/// `title` from `TITLE`. A stub is placed by its DRAM address, below `$3200`.
+fn cd_bios(stubs: &[(usize, &[u16])], title: &[u16]) -> JagSession {
+    const IMAGE: usize = 0x200;
+    let mut rom = alloc::vec![0x4e71_u16; IMAGE];
+    let setup = [
+        0x0020, 0x0000, 0x00e0, 0x0008, // SSP, PC
+        0x33fc, 0x0019, 0x00f0, 0x0000, // MOVE.W #$19,MEMCON1
+        0x33fc, 0x100c, 0x00f0, 0x0002, // MOVE.W #$100C,MEMCON2
+        0x41f9, 0x00e0, 0x0200, // LEA $E00200,A0
+        0x43f9, 0x0000, 0x3000, // LEA $3000,A1
+        0x303c, 0x00ff, // MOVE.W #$FF,D0
+        0x32d8, // MOVE.W (A0)+,(A1)+
+        0x51c8, 0xfffc, // DBRA D0,*-2
+    ];
+    rom[..setup.len()].copy_from_slice(&setup);
+    assert_eq!(0xe0_0000 + 2 * setup.len(), TITLE as usize);
+    rom[setup.len()..][..title.len()].copy_from_slice(title);
+    let image = &mut rom[IMAGE / 2..];
+    for slot in 0..19 {
+        image[3 * slot] = 0x4e75; // RTS
+    }
+    image[2] = 0x0405; // The version word in slot 0.
+    for &(address, words) in stubs {
+        image[(address - 0x3000) / 2..][..words.len()].copy_from_slice(words);
+    }
+    let console: Vec<u8> = rom.iter().flat_map(|word| word.to_be_bytes()).collect();
+    JagSession::boot_with_discs(
+        Firmware::synthetic_cd(&console, &[]),
+        None,
+        Arc::from([]),
+        0,
+        NonZeroU64::MIN,
+        "Jaguar CD",
+        &Default::default(),
+    )
+    .unwrap()
+}
+
+const TITLE: u32 = 0xe0_002e;
+
+fn cd_bios_calls(session: &JagSession) -> Vec<top_host_api::JagCdBiosRow> {
+    let view = Probe::jag_ext(session).unwrap().jag_cd_bios_view().unwrap();
+    assert_eq!(view.calls.omitted, 0);
+    view.calls.entries
+}
+
+/// One call of every entry, in table order, then a stop in place.
+fn every_cd_bios_call() -> JagSession {
+    let mut title = alloc::vec![
+        0x203c, 0x0001, 0x0203, // MOVE.L #$10203,D0
+        0x7205, 0x7400, // MOVEQ #5,D1; MOVEQ #0,D2
+        0x23fc, 0x1234, 0x5678, 0x0000, 0x3e00, // MOVE.L #$12345678,$3E00
+    ];
+    for slot in 0..19 {
+        title.extend([0x4eb9, 0, 0x3000 + 6 * slot]); // JSR
+    }
+    title.push(0x60fe);
+    // CD_jeri changes the stack pointer in its first instruction:
+    // MOVE.L D0,-(SP); ADDQ.L #4,SP; RTS.
+    cd_bios(&[(0x3012, &[0x2f00, 0x588f, 0x4e75])], &title)
+}
+
+#[test]
+fn cd_bios_trace_names_every_call_and_leaves_the_machine_alone() {
+    use top_host_api::{JagCdBiosCall, JagCdBiosEnd, JagCdBiosResult, JagDeviceCapture};
+
+    let mut traced = every_cd_bios_call();
+    let mut reference = every_cd_bios_call();
+    traced
+        .set_jag_device_capture(Some(JagDeviceCapture::CdBios))
+        .unwrap();
+    frame(&mut traced);
+    frame(&mut reference);
+    assert_eq!(native(&traced), native(&reference));
+
+    let calls = cd_bios_calls(&traced);
+    let names: Vec<_> = calls.iter().map(|row| row.call).collect();
+    assert_eq!(names, JagCdBiosCall::ALL);
+    let mut last = 0;
+    for (index, row) in (0..).zip(&calls) {
+        assert_eq!(row.return_pc, Some(TITLE + 20 + 6 * (index + 1)));
+        assert_eq!(row.data, [0x1_0203, 5, 0]);
+        assert_eq!(row.version, Some(0x0405));
+        let JagCdBiosEnd::Returned { at, result } = row.end else {
+            panic!("{row:?}");
+        };
+        assert!(row.start > last && at > row.start);
+        last = at;
+        let expected = if row.call == JagCdBiosCall::Pointer {
+            JagCdBiosResult::Pointers(row.address)
+        } else if row.call.sets_err_flag() {
+            JagCdBiosResult::ErrFlag(0x1234_5678)
+        } else {
+            JagCdBiosResult::None
+        };
+        assert_eq!(result, expected);
+    }
+
+    let state = image(&mut traced, StateContext::SameBinary);
+    traced
+        .load_state(StateContext::SameBinary, StateSource::Bytes(&state))
+        .unwrap();
+    assert!(cd_bios_calls(&traced).is_empty());
+    traced.set_jag_device_capture(None).unwrap();
+    assert!(!traced.debug.active());
+    assert!(traced.jag_ext().unwrap().jag_cd_bios_view().is_none());
+}
+
+#[test]
+fn cd_bios_trace_records_a_call_once_across_a_stop_on_its_edges() {
+    use top_host_api::{JagCdBiosEnd, JagDeviceCapture, Rule, RuleSelector};
+
+    let mut session = every_cd_bios_call();
+    session
+        .set_jag_device_capture(Some(JagDeviceCapture::CdBios))
+        .unwrap();
+    // The entry of the second call and its return address.
+    for pc in [0x3006, TITLE + 20 + 12] {
+        session
+            .set_rule(Rule {
+                source: crate::M68K,
+                selector: RuleSelector::Instruction { pc },
+            })
+            .unwrap();
+    }
+    assert!(matches!(
+        session.advance(CONTROL, &mut Discard),
+        RunOutcome::Stopped(_)
+    ));
+    assert_eq!(cd_bios_calls(&session).len(), 1);
+    assert!(matches!(
+        session.advance(CONTROL, &mut Discard),
+        RunOutcome::Stopped(_)
+    ));
+    let calls = cd_bios_calls(&session);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].end, JagCdBiosEnd::Running);
+    frame(&mut session);
+    let calls = cd_bios_calls(&session);
+    assert_eq!(calls.len(), 19);
+    assert!(calls.iter().all(|row| row.end.at().is_some()));
+}
+
+#[test]
+fn cd_bios_trace_follows_waiting_nested_and_reset_calls() {
+    use top_host_api::{JagCdBiosCall, JagCdBiosEnd, JagDeviceCapture};
+
+    let mut session = cd_bios(
+        &[
+            (0x300c, &[0x4ef9, 0, 0x3100]), // CD_ack: JMP $3100
+            (0x301e, &[0x4ef9, 0, 0x3110]), // CD_stop: JMP $3110
+            (0x306c, &[0x4ef9, 0, 0x3120]), // CD_switch: JMP $3120
+            // MOVE.W #$40,D7; DBRA D7 to itself; RTS.
+            (0x3100, &[0x3e3c, 0x0040, 0x51cf, 0xfffe, 0x4e75]),
+            (0x3110, &[0x4eb9, 0, 0x300c, 0x4e75]), // JSR CD_ack; RTS
+            (0x3120, &[0x60fe]),
+        ],
+        &[
+            0x4eb9, 0, 0x300c, // CD_ack
+            0x4eb9, 0, 0x3100, // Past the table: no row.
+            0x4eb9, 0, 0x301e, // CD_stop
+            0x4eb9, 0, 0x306c, // CD_switch
+        ],
+    );
+    session
+        .set_jag_device_capture(Some(JagDeviceCapture::CdBios))
+        .unwrap();
+    frame(&mut session);
+    let calls = cd_bios_calls(&session);
+    let names: Vec<_> = calls.iter().map(|row| row.call).collect();
+    let expected = [
+        JagCdBiosCall::Ack,
+        JagCdBiosCall::Stop,
+        JagCdBiosCall::Ack,
+        JagCdBiosCall::SwitchDisc,
+    ];
+    assert_eq!(names, expected);
+    // The delay loop alone takes more than 65 times 10 clocks of the 68000.
+    assert!(calls[0].end.at().unwrap() - calls[0].start > 650);
+    assert!(calls[2].end.at().unwrap() < calls[1].end.at().unwrap());
+    assert_eq!(calls[3].end, JagCdBiosEnd::Running);
+
+    push(&mut session, HostEventKind::Reset(ResetKind::Soft));
+    let at = session.cut().edge;
+    frame(&mut session);
+    let calls = cd_bios_calls(&session);
+    assert_eq!(calls.len(), 8);
+    assert!(matches!(calls[3].end, JagCdBiosEnd::Reset { at: end } if end >= at));
+    assert_eq!(calls[7].end, JagCdBiosEnd::Running);
+}
+
+#[test]
+fn cd_bios_trace_needs_a_cd_unit_and_the_exact_profile() {
+    use top_host_api::{DebugError, JagDeviceCapture};
+
+    let page = Some(JagDeviceCapture::CdBios);
+    let mut cartridge = boot(JagOptions::default());
+    assert_eq!(
+        cartridge.set_jag_device_capture(page),
+        Err(DebugError::Unsupported)
+    );
+    assert!(cartridge.jag_ext().unwrap().jag_cd_bios_view().is_none());
+    let mut play = boot(JagOptions {
+        execution: top_core::jag::ExecutionProfile::Play,
+        ..Default::default()
+    });
+    assert_eq!(
+        play.set_jag_device_capture(page),
+        Err(DebugError::RefusedBecause(TIMING_DEBUGGER_REQUIRES_EXACT))
+    );
+}

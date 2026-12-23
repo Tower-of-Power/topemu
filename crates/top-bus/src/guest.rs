@@ -295,9 +295,13 @@ pub enum GuestDiagnosticKind {
     JagObjectNoStop = 116,
     /// A complete EEPROM programming command was write-protected.
     JagEepromProtected = 117,
+    /// An S-CPU arithmetic register was used while a multiply or divide ran.
+    SnesMathBusy = 118,
+    /// An SNES DMA channel used an A-bus address that the DMA cannot reach.
+    SnesDmaForbidden = 119,
 }
 
-const _: () = assert!((GuestDiagnosticKind::JagEepromProtected as u32) < u128::BITS);
+const _: () = assert!((GuestDiagnosticKind::SnesDmaForbidden as u32) < u128::BITS);
 
 impl GuestDiagnosticKind {
     /// Whether this rule belongs to the Jaguar detector set.
@@ -415,6 +419,8 @@ impl GuestDiagnosticKind {
                 | Self::SnesManualJoyRead
                 | Self::SnesUninitialised
                 | Self::SnesEchoCodeOverlap
+                | Self::SnesMathBusy
+                | Self::SnesDmaForbidden
         )
     }
 
@@ -580,6 +586,8 @@ impl GuestDiagnosticKind {
             Self::JagObjectAlignment => "jag-object-alignment",
             Self::JagObjectNoStop => "jag-object-no-stop",
             Self::JagEepromProtected => "jag-eeprom-protected",
+            Self::SnesMathBusy => "snes-math-busy",
+            Self::SnesDmaForbidden => "snes-dma-forbidden",
         }
     }
 
@@ -681,6 +689,21 @@ pub struct GuestDiagnostic {
     pub at: u64,
     pub cause: Option<GuestCause>,
     pub detail: GuestDetail,
+}
+
+/// What a collector of [`GbaGuestFact`]s still needs from memory accesses
+/// that the board completes without a bus transfer record.
+///
+/// The board marks CPU writes in `written`. An access that raises a fact
+/// takes the full bus path, which reports it like any other. The default
+/// needs nothing.
+#[derive(Debug, Default)]
+pub struct GbaMemoryWatch<'a> {
+    /// One bit for each byte of EWRAM, then of IWRAM: written since power-on.
+    /// `None` when reads of unwritten memory are no longer of interest.
+    pub written: Option<&'a mut [u8]>,
+    pub misaligned_word: bool,
+    pub protected_bios: bool,
 }
 
 /// Retained-only GBA evidence destined for the debugger's host collector.
@@ -836,6 +859,8 @@ pub enum GuestDetail {
         memory: &'static str,
         source: SnesFaultSource,
     },
+    /// The S-CPU multiply or divide that still had `remaining` CPU cycles to run.
+    SnesMath { dividing: bool, remaining: u8 },
     /// The CCB containing a CEL pointer or a partially fetched descriptor.
     TdoCcb { ccb: u32 },
     /// ARM60 instruction address when known, and the bus or result value.

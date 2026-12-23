@@ -10,7 +10,8 @@
 //! | $2122/$213B, $2104/$2138 | CGRAM and OAM writes and reads |
 //! | $2180–83, $420B/C | Indirect WRAM and DMA/HDMA |
 //! | $4016/17, $4212.0 | Manual and automatic joypad polling |
-//! | $4203/06, $4216/17 | Arithmetic product/remainder |
+//! | $4203/06, $4214–17 | Arithmetic start and results |
+//! | $21xx, $420B/C, $43xx on the A bus | DMA and HDMA addresses |
 //! | ARAM, $F0/$F1, S-DSP echo | S-SMP fetches/data, write gate, DSP stores |
 //!
 //! 1. VRAM writes before `VBlank` with force blank off are blocked, including `HBlank`
@@ -42,6 +43,15 @@
 //!    as SPC700 code is a *possible* fault. EDL=0 still writes if enabled by
 //!    FLG.5. IPL overlay fetches are excluded. Both bytes of each enabled
 //!    channel's store are observed, including same-value writes [4,5].
+//! 8. A multiply takes 8 CPU cycles and a divide 16. A result read before the end
+//!    returns the partial value (consensus [6]). A write to WRMPYB or WRDIVB in
+//!    that time changes RDMPY and starts nothing (consensus, and single-source
+//!    for the last cycle, U-1508 [6]).
+//! 9. The DMA drives no A-bus access to the B-bus range or its own registers. A
+//!    blocked read supplies the last bus value and a blocked write is lost. The
+//!    model blocks $2100–$21FF, $420B, $420C and $4300–$437F in system banks,
+//!    which every reference blocks. One reference also blocks $4000–$421F, and
+//!    this rule stays quiet there (U-1506 [2]).
 //!
 //! Existing unknowns U-1505/U-1506/U-1510 and U-1522–U-1524 cover the silicon
 //! boundaries. U-1552/U-1556 cover S-SMP TEST and cold APU state. The rules
@@ -52,6 +62,7 @@
 //! [3] `crates/top-snes/src/sys.rs:47`, `:559`, `:802`.
 //! [4] `crates/top-spc700/src/lib.rs:94`, `:330`, `:725`.
 //! [5] `crates/top-sdsp/src/lib.rs:503`, `:650`.
+//! [6] `crates/top-snes/src/board.rs`, section 4 (multiply and divide units).
 //!
 //! Stage 2 author: gpt-6.2-sol. Based on these merged in-repo specifications.
 
@@ -410,23 +421,7 @@ impl Collector {
                 a,
                 reverse,
             } => {
-                self.emit(GuestDiagnostic {
-                    kind: Kind::SnesWramDmaConflict,
-                    cpu: GuestCpu::W65C816,
-                    access: if reverse {
-                        GuestAccess::Read
-                    } else {
-                        GuestAccess::Write
-                    },
-                    address: a,
-                    at: at.edge,
-                    cause: None,
-                    detail: GuestDetail::SnesDma {
-                        source: source(engine),
-                        reverse,
-                        board: None,
-                    },
-                });
+                self.dma_address(Kind::SnesWramDmaConflict, at, engine, a, reverse);
             }
             FaultEvent::DmaHalt {
                 at,
@@ -467,8 +462,59 @@ impl Collector {
                     GuestDetail::None,
                 );
             }
+            FaultEvent::MathBusy {
+                beat,
+                dividing,
+                remaining,
+            } => {
+                if consumes(beat) {
+                    self.bus_diagnostic(
+                        Kind::SnesMathBusy,
+                        beat,
+                        beat.address & 0xffff,
+                        GuestDetail::SnesMath {
+                            dividing,
+                            remaining,
+                        },
+                    );
+                }
+            }
+            FaultEvent::DmaForbidden {
+                at,
+                source: engine,
+                a,
+                reverse,
+            } => {
+                self.dma_address(Kind::SnesDmaForbidden, at, engine, a, reverse);
+            }
             FaultEvent::EchoWrite { at, address } => self.echo(at, address),
         }
+    }
+
+    /// A DMA byte that lost one of its two sides. A conflict loses the B-bus side and a
+    /// forbidden address loses the A-bus side.
+    fn dma_address(&mut self, kind: Kind, at: Time, engine: BusSource, a: u32, reverse: bool) {
+        let read = match kind {
+            Kind::SnesDmaForbidden => !reverse,
+            _ => reverse,
+        };
+        self.emit(GuestDiagnostic {
+            kind,
+            cpu: GuestCpu::W65C816,
+            access: if read {
+                GuestAccess::Read
+            } else {
+                GuestAccess::Write
+            },
+            address: a,
+            at: at.edge,
+            cause: None,
+            detail: GuestDetail::SnesDma {
+                source: source(engine),
+                reverse,
+                board: None,
+            },
+        });
     }
 
     fn ppu(&mut self, kind: Kind, beat: BusBeat, requested: u32, actual: Option<u32>) {
