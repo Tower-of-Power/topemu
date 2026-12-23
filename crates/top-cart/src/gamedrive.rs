@@ -17,9 +17,8 @@
 //! stores it in 4 KiB of its own DRAM and calls that code for everything else.
 //! The block comes from the cartridge's firmware and is not published, so
 //! what it writes to the hardware is unknown (`U-3772`). This module is the
-//! board: the link, the page map and the memory. The block is an input, and
-//! the page map and the write enable are set through [`GameDrive::set_page`]
-//! and [`GameDrive::enable_writes`] by whoever serves the block's functions.
+//! board: the link, the page map and the memory. The block is an input.
+//! [`gdbios`] has one written for TopEmu, with the service port it uses.
 //!
 //! Whoever changes this module works from this header and not from the maker's
 //! sources or another emulator ([CLEAN-ROOM.md](../../../docs/process/CLEAN-ROOM.md)).
@@ -171,6 +170,7 @@
 //! - `U-3775` — file errors and formats.
 //! - `U-3776` — debug stub.
 //! - `U-3777` — EEPROM.
+//! - `U-3500` — what an entry of the GDBIOS table holds.
 //!
 //! # References
 //!
@@ -190,6 +190,8 @@
 //! \[7\] Virtual Jaguar, `libretro/virtualjaguar-libretro@128e158ea460cdf0ff76b1341b7ff12f1bc6c78e`,
 //! `src/core/jaggd.c` and `docs/jgd-interface-notes.md:197-234`, `:296-345`. `single-source` for
 //! page N on bank N and one write enable. Its private register at `$F16006` is its own invention.
+
+pub mod gdbios;
 
 use alloc::{boxed::Box, vec};
 use top_state::{MemBlock, MemId, Pod};
@@ -259,6 +261,9 @@ pub struct State {
     latch: u8,
     #[id(12)]
     full: bool,
+    /// Argument and result of [`gdbios`].
+    #[id(13)]
+    service: u32,
 }
 
 impl Default for State {
@@ -282,6 +287,7 @@ impl State {
         exchange_until: None,
         latch: 0,
         full: false,
+        service: 0,
     };
 
     /// Whether a restored state can exist at `at` on a grid of `rate` ticks
@@ -425,6 +431,8 @@ impl GameDrive {
                     | u16::from(state.exchange_until.is_some()) * BUSY,
             ),
             DATA => Some(u16::from(state.latch)),
+            gdbios::ARGUMENT_HIGH => u16::try_from(state.service >> 16).ok(),
+            gdbios::ARGUMENT_LOW => u16::try_from(state.service & 0xffff).ok(),
             _ => None,
         }
     }
@@ -454,6 +462,13 @@ impl GameDrive {
                 self.state.exchange_until =
                     Some(at.saturating_add(ticks(self.rate, EXCHANGE_MICROS)));
             }
+            gdbios::ARGUMENT_HIGH => {
+                self.state.service = self.state.service & 0xffff | u32::from(value) << 16;
+            }
+            gdbios::ARGUMENT_LOW => {
+                self.state.service = self.state.service & !0xffff | u32::from(value);
+            }
+            gdbios::CALL => self.call(value),
             _ => {}
         }
     }
@@ -664,7 +679,7 @@ mod tests {
         program.board.write_register(DATA, 0, program.at);
         program.wait(BUSY, false);
         assert_eq!(program.board.state().count, 3);
-        // Only the two registers answer.
+        // Nothing else answers in between.
         assert_eq!(program.board.read_register(0xf1_6000, program.at), None);
         assert_eq!(program.board.read_register(0xf1_6006, program.at), None);
     }
@@ -699,6 +714,30 @@ mod tests {
         board.write(0x20_0010, 0x99);
         assert_eq!(board.read(0x30_0010), 0x99);
         assert_eq!(board.memory.bytes()[7 * PAGE_LEN + 0x10], 0x99);
+    }
+
+    #[test]
+    fn the_service_port_runs_the_functions_of_the_block() {
+        let mut board = board(&[], &[]);
+        let mut call = |function, argument: u32| {
+            let [a, b, c, d] = argument.to_be_bytes();
+            board.write_register(gdbios::ARGUMENT_HIGH, u16::from_be_bytes([a, b]), 0);
+            board.write_register(gdbios::ARGUMENT_LOW, u16::from_be_bytes([c, d]), 0);
+            board.write_register(gdbios::CALL, function, 0);
+            let high = board.read_register(gdbios::ARGUMENT_HIGH, 0).unwrap();
+            let low = board.read_register(gdbios::ARGUMENT_LOW, 0).unwrap();
+            let result = u32::from(high) << 16 | u32::from(low);
+            (result, board.state().pages, board.state().writable)
+        };
+        let start = [0, 1, 2, 3, 4, 5];
+        assert_eq!(call(3, 7), (0x0100, start, false));
+        assert_eq!(call(5, 0x0002_000e), (0, [0, 1, 14, 3, 4, 5], false));
+        let pages = [6, 5, 4, 3, 2, 1];
+        assert_eq!(call(6, 0xff12_3456), (0, pages, false));
+        assert_eq!(call(4, 1), (0, pages, true));
+        assert_eq!(call(4, 0), (0, pages, false));
+        assert_eq!(call(9, 1).0, 0);
+        assert_eq!(call(10, 1).0, u32::MAX);
     }
 
     #[test]
