@@ -97,8 +97,8 @@ class CensusTests(unittest.TestCase):
         self.write("taito.unif", unif(b"TAITO-X1-005A\0"))
         self.write("unknown.nes", ines(254), 16 + 16_384)
         summary = self.summary()
-        self.assert_count(summary, "tiers", "Tier 2", 34)
-        self.assertEqual(summary["implemented_tier_2"], {"count": 33, "percent": 97.06})
+        self.assert_count(summary, "tiers", "Tier 2", 35)
+        self.assertEqual(summary["implemented_tier_2"], {"count": 34, "percent": 97.14})
         self.assert_count(summary, "submappers", "68:0", 1)
         self.assert_count(summary, "submappers", "207:0", 1)
 

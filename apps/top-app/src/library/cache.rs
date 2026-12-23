@@ -277,6 +277,9 @@ pub(super) struct Details {
     missing: bool,
     #[serde(with = "badge")]
     disc: Option<DiscBadge>,
+    // Filled from the settings when the library is published.
+    #[serde(skip)]
+    disc_target: Option<top_ui::game_list::DiscTargetChoice>,
     #[serde(default)]
     console_badge: Option<String>,
     header_name: Option<String>,

@@ -125,7 +125,7 @@ fn tdo_and_three_way_ambiguity_surface_cleanly_in_library_and_open() {
         tdo_refusal.problem.firmware_system,
         Some(top_ui::game_list::System::Tdo)
     );
-    assert!(tdo_refusal.problem.summary.contains("panafz1.bin"));
+    assert!(tdo_refusal.problem.summary.contains("3DO System ROM1"));
     let row = scan
         .games
         .iter()
@@ -151,7 +151,7 @@ fn tdo_and_three_way_ambiguity_surface_cleanly_in_library_and_open() {
         app.loading.is_none()
     });
     assert!(app.disc_prompt.is_none());
-    assert!(app.dialog.as_ref().unwrap().lines[0].contains("panafz1.bin"));
+    assert!(app.dialog.as_ref().unwrap().lines[0].contains("3DO System ROM1"));
 }
 
 #[test]
