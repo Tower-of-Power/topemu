@@ -65,3 +65,14 @@ md-bios-missing-for-game = No se encontró la BIOS de Mega CD elegida para este 
 md-bios-choose = Elige una BIOS · Ninguna se puede elegir automáticamente
 # Context: BIOS settings, accessible name of the menu of Mega CD BIOS images. $slot is the row's name. Read by screen readers only.
 settings-bios-image-for = { $slot }: versión
+
+## Moved Mega CD disc.
+
+# Context: Launch-failure dialog, primary button when the Mega CD disc paired with a 32X cartridge is gone: looks for the disc in the library by its content. Room: ~20 characters.
+md-find-disc = Buscarlo
+# Context: Dialog title while the library is searched for a moved Mega CD disc.
+md-find-disc-title = Buscando el disco de Mega CD
+# Context: Progress of the search for a moved Mega CD disc. $title is the game, $image the number of the disc image being read, $images how many there are, $percent how much of this one is read. Room: one line.
+md-find-disc-progress = { $title } · Imagen de disco { $image } de { $images } · { $percent } %
+# Context: Notice after a moved Mega CD disc is found. $files are the paths now used.
+md-find-disc-found = Disco de Mega CD encontrado: { $files }
