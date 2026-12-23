@@ -364,19 +364,18 @@ impl InputRoll {
         if !(rows.start..=rows.end).contains(&at) {
             return Err(RollError::Turn);
         }
-        let (mut first, mut written) = (None, 0);
+        let mut first = None;
         for (turn, states) in (at..rows.end).zip(&clip.rows) {
             for (&column, &buttons) in clip.columns.iter().zip(states) {
                 if self.write(turn, column, buttons) {
                     first = first.or(Some(turn));
                 }
             }
-            written += 1;
         }
         if let Some(turn) = first {
             self.changed(turn);
         }
-        Ok(written)
+        Ok((rows.end - at).min(clip.rows.len() as u64))
     }
 
     /// Press or release the buttons of `mask` in one row.
