@@ -135,6 +135,7 @@ fn exclude_vector(vector: &Vector) -> bool {
     if !valid(initial[31]) || !valid(vector.final_state[31]) {
         return true;
     }
+    let user = initial[31] & 31 == 0x10;
     let op = initial[37];
     let rn = (op >> 16) & 15;
     let rd = (op >> 12) & 15;
@@ -152,13 +153,17 @@ fn exclude_vector(vector: &Vector) -> bool {
             } else {
                 (op & 255).rotate_right(((op >> 8) & 15) * 2)
             };
-            op & 0x0006_0000 != 0 || (op & 0x0001_0000 != 0 && value & 0x20 != 0)
+            let control = op & 0x0001_0000 != 0;
+            // The ARM7TDMI reads CPSR M4 as 1 and ignores writes to it. The ARM60
+            // stores 0 and enters a 26-bit mode, so the two cannot be compared.
+            let enters_26bit = control && !user && op & 0x0040_0000 == 0 && value & 0x10 == 0;
+            op & 0x0006_0000 != 0 || (control && value & 0x20 != 0) || enters_26bit
         }
         Class::DpImm | Class::DpReg => {
-            let user = initial[31] & 31 == 0x10;
-            let test = matches!((op >> 21) & 15, 8..=11);
             let reg_shift = class_of(op) == Class::DpReg && op & 0x10 != 0;
-            (user && test && rd == 15 && op & 0x0010_0000 != 0)
+            // User mode has no SPSR to restore. The vectors write the ALU flags
+            // instead, which the ARM60 data sheet does not support (U-1017).
+            (user && rd == 15 && op & 0x0010_0000 != 0)
                 || (reg_shift && rs == 15)
                 || vector.final_state[15] & 3 != 0
         }
@@ -309,6 +314,77 @@ fn compare(vector: &Vector) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// One condition-AL opcode with R1 = `source`, ready to run at `0x100`.
+fn synthetic(opcode: u32, cpsr: u32, source: u32) -> Vector {
+    let mut initial = [0; 40];
+    initial[1] = source;
+    initial[15] = 0x108;
+    initial[31] = cpsr;
+    initial[32..37].fill(0x4000_0010);
+    initial[37] = opcode;
+    initial[38] = 0xE1A0_0000;
+    let mut final_state = initial;
+    final_state[15] = 0x10C;
+    Vector {
+        initial,
+        final_state,
+        transactions: Vec::new(),
+        opcode,
+        base: 0x100,
+    }
+}
+
+/// Step a filtered case and return the CPSR and R15 that the ARM60 leaves.
+fn step_filtered(vector: &Vector) -> [u32; 2] {
+    assert!(exclude_vector(vector), "{:08x}", vector.opcode);
+    let mut cpu = load_cpu(&vector.initial);
+    let mut bus = VectorBus {
+        vector,
+        read_index: 0,
+        actual: Vec::new(),
+    };
+    cpu.step_bus(&mut bus, Lines::default());
+    [cpu.state().cpsr, cpu.state().r[15]]
+}
+
+#[test]
+fn user_flag_setting_pc_write_keeps_cpsr() {
+    // MOVS PC, R1. ARMv3 notes 6 and 14, U-1017.
+    let movs = 0xE1B0_F001;
+    assert_eq!(
+        step_filtered(&synthetic(movs, 0x2000_0010, 0x8000_0200)),
+        [0x2000_0010, 0x8000_0208]
+    );
+    // In a privileged mode the same opcode restores SPSR and stays compared.
+    assert!(!exclude_vector(&synthetic(movs, 0x2000_0013, 0x8000_0200)));
+    // Without S there is nothing to filter.
+    assert!(!exclude_vector(&synthetic(
+        movs & !0x0010_0000,
+        0x2000_0010,
+        0x8000_0200
+    )));
+}
+
+#[test]
+fn privileged_msr_with_m4_clear_enters_a_26bit_mode() {
+    // MSR CPSR, R1 with M[4:0] = 00001 (FIQ26). ARMv3 notes 4, 9 and 14.
+    let msr = 0xE129_F001;
+    let mut vector = synthetic(msr, 0x0000_0013, 0x8000_0001);
+    vector.initial[15] = 0x7400_0108;
+    vector.base = 0x7400_0100;
+    // The PC keeps bits 25:2 only.
+    assert_eq!(step_filtered(&vector), [0x8000_0001, 0x10C]);
+    // User mode cannot write the control bits, and M4 = 1 selects a 32-bit mode.
+    assert!(!exclude_vector(&synthetic(msr, 0x10, 0x8000_0001)));
+    assert!(!exclude_vector(&synthetic(msr, 0x13, 0x8000_0011)));
+    // The filter covers CPSR only: an SPSR write changes no mode.
+    assert!(!exclude_vector(&synthetic(
+        msr | 0x0040_0000,
+        0x13,
+        0x8000_0001
+    )));
 }
 
 #[test]
