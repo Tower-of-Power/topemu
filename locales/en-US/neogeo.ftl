@@ -43,3 +43,7 @@ debug-neo-fault-command-text = The 68000 sent sound command { $value } while the
 debug-neo-fault-low-byte = Byte write to half an LSPC register
 # Context: Neo Geo Guest faults panel, description (also in the copied prompt): $address is the hex address of the ignored write. Room: a paragraph.
 debug-neo-fault-low-byte-text = The 68000 wrote a byte to { $address }, the low half of an LSPC register. The chip ignores that write. Write the whole register as a word.
+# Context: Neo Geo Guest faults panel, title: the game changed or read colours while the picture was drawn. Room: ~48 characters.
+debug-neo-fault-palette = Palette used while the picture is drawn
+# Context: Neo Geo Guest faults panel, description (also in the copied prompt): $address is a hex address, $line the picture line. Room: a paragraph.
+debug-neo-fault-palette-text = The 68000 used palette RAM at { $address } on picture line { $line }. On the console, the colour can flash on the screen for a moment. Update the palette during vertical blanking.
