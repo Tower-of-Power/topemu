@@ -743,6 +743,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             {
                 self.import = None;
             }
+            if let Some(search) = &self.disc_search
+                && notice::preparing(ui, &top_i18n::t!("md-find-disc-title"), &search.label())
+            {
+                self.disc_search = None;
+            }
             let tdo_in_use = self.game.iter().chain(self.compare.iter().map(super::compare::Compare::running))
                 .any(|game| game.files.save == self.tdo_nvram.path());
             self.tdo_nvram.show(ui, tdo_in_use);
@@ -973,6 +978,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         match dialog_outcome {
             Some(DialogOutcome::MegaCdRetry(source)) => self.request_mega_cd_retry(source),
+            Some(DialogOutcome::FindDisc(source)) => self.find_moved_disc(source),
             Some(DialogOutcome::LocateFile(source)) => self.locate_missing = Some(source),
             Some(DialogOutcome::RemoveFromLibrary(source)) => self.remove_missing_file(&source),
             None => {}
@@ -1440,6 +1446,10 @@ fn show_dialog(
         .mega_cd_retry
         .as_ref()
         .map(|_| top_i18n::t!("error-action-start-mega-cd"));
+    let find_disc = shown
+        .find_disc
+        .as_ref()
+        .map(|_| top_i18n::t!("md-find-disc"));
     let secondary = mega_cd
         .clone()
         .filter(|_| shown.cartridge_action.is_some())
@@ -1449,6 +1459,7 @@ fn show_dialog(
         .as_ref()
         .map(|(_, _, choice)| choice.label())
         .or(mega_cd)
+        .or(find_disc)
         .or(locate);
     let answer = notice::ask(
         ui,
@@ -1487,6 +1498,7 @@ fn show_dialog(
                 return dialog
                     .mega_cd_retry
                     .map(DialogOutcome::MegaCdRetry)
+                    .or_else(|| dialog.find_disc.map(DialogOutcome::FindDisc))
                     .or_else(|| {
                         dialog
                             .missing_file

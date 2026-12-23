@@ -182,6 +182,18 @@
 //! | CMD | 8 / 68 | 68000 request independently for either SH-2. A masked CMD is hidden but retains its pending request; enabling exposes it again. Clear at $401A on that CPU. | \[1] pp. 22, 29–31, 71 `official` |
 //! | PWM | 6 / 67 | PWM timer interval elapsed, both SH-2s with local enables. Clear at $401C. | \[1] pp. 28–31, 34, 71 `official` |
 //!
+//! **CMD readback at a shared edge.** When a 68000 read of `$A15102` or
+//! `$A15103` samples on the reference edge at which an SH-2 `$401A` clear
+//! takes effect, the read returns the request bits from before that edge.
+//! Strict inspection reports the tie on the clearing CPU, as it does for a
+//! 68000 write of that register on the same edge. One reference tick later
+//! the read sees the cleared bit. This is the project's choice for the equal
+//! edge and not a measured ASIC priority: \[3] §1 only warns that a
+//! cross-side read during a write can be unreliable. The unit test
+//! `command_read_on_the_sampled_edge_takes_the_earlier_value_and_is_marked`
+//! (`crates/top-core/src/md/adapter.rs`) pins the value and the mark. The
+//! serial driver makes the report. Physical order U-0202.
+//!
 //! For H Count, reload the running counter after a qualifying `HBlank` ends
 //! when a write is pending. At each qualifying `HBlank` start, a zero counter
 //! requests HINT and reloads the interval for the next count, otherwise

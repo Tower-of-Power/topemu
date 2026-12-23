@@ -144,7 +144,7 @@ mod corpus;
 
 use top_gfx::Rect;
 use top_host_api::{GunGeometry, GunInput};
-use top_ui::{CursorIcon, Key, PointerButton, Ui};
+use top_ui::{CursorIcon, Key, PointerButton, Ui, UiEvent};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct PointerState {
@@ -153,6 +153,30 @@ pub(super) struct PointerState {
     offscreen: [bool; 3],
     previous_buttons: u8,
     last_aim: [Option<([f32; 2], GunInput)>; 3],
+    /// Where the last layout aimed, while no button was down.
+    free: Option<(Rect, GunGeometry)>,
+}
+
+impl PointerState {
+    /// The aim after `events`, which arrived since the last layout. The core
+    /// latches before the next layout, so the motion that came in during a
+    /// synchronized swap would miss that field.
+    ///
+    /// Motion only, and only with no button down. Whether a press belongs to
+    /// the game, and what it aims at, is for the layout to say.
+    pub fn moved(&self, events: &[UiEvent]) -> Option<GunInput> {
+        let (image, geometry) = self.free?;
+        let mut point = None;
+        for event in events {
+            match event {
+                UiEvent::PointerMoved(position) => point = Some(*position),
+                UiEvent::PointerButton { .. } => break,
+                UiEvent::PointerGone => return None,
+                _ => {}
+            }
+        }
+        point.map(|point| top_gfx::gun_aim(point.map(|v| f64::from(v.round())), image, geometry))
+    }
 }
 
 #[allow(clippy::struct_excessive_bools)] // Independent display preferences and input-routing flags.
@@ -468,6 +492,7 @@ pub(super) fn sample(
         aim.offscreen = true;
         aim.buttons |= 1;
     }
+    state.free = picture.filter(|_| aim.buttons == 0 && owner.is_none() && device != "sports-pad");
     (Some(aim), position)
 }
 
@@ -673,6 +698,78 @@ mod tests {
             assert_eq!(pass(vec![click([356., 304.], true)], true).unwrap(), aim);
             assert_eq!(pass(vec![], true).unwrap(), aim);
         }
+    }
+
+    /// The aim follows motion between two layouts, as the next layout would
+    /// aim it. A press, a held button and a blocked game are left to the
+    /// layout.
+    #[test]
+    fn motion_since_the_layout_moves_a_free_aim_only() {
+        use top_ui::UiEvent::{PointerButton as Click, PointerGone, PointerMoved};
+        let mut bridge = top_ui::UiBridge::default();
+        let mut state = PointerState::default();
+        let mut layout = |events: Vec<top_ui::UiEvent>, enabled, state: &mut PointerState| {
+            let mut result = None;
+            let mut frame = bridge.run(
+                top_ui::UiInput {
+                    size: [900, 600],
+                    scale: 2.,
+                    time: 0.,
+                    focused: true,
+                },
+                events,
+                |ui| {
+                    result = sample(
+                        ui,
+                        Some("justifier"),
+                        RETINA_PICTURE,
+                        RETINA_PICTURE.map(|p| p.0),
+                        enabled,
+                        state,
+                        false,
+                        [true; 2],
+                        false,
+                    )
+                    .0;
+                },
+            );
+            frame.textures.clear();
+            result
+        };
+        let click = |pressed| Click {
+            pos: [400., 304.],
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: top_ui::Modifiers::NONE,
+        };
+        let moved = || vec![PointerMoved([200., 100.]), PointerMoved([356., 304.])];
+        assert_eq!(state.moved(&moved()), None, "no layout has aimed yet");
+
+        layout(vec![PointerMoved([400., 304.])], true, &mut state);
+        assert_eq!(state.moved(&[]), None);
+        assert_eq!(
+            state.moved(&[PointerMoved([356., 304.]), PointerGone]),
+            None
+        );
+        let aim = state.moved(&moved()).unwrap();
+        assert_eq!(
+            (aim.x, aim.y, aim.offscreen, aim.buttons),
+            (128, 112, false, 0)
+        );
+        let before_press = [
+            PointerMoved([356., 304.]),
+            click(true),
+            PointerMoved([400., 304.]),
+        ];
+        assert_eq!(state.moved(&before_press), Some(aim));
+        assert_eq!(layout(moved(), true, &mut state), Some(aim));
+
+        layout(vec![click(true)], true, &mut state);
+        assert_eq!(state.moved(&moved()), None, "a held trigger keeps its aim");
+        layout(vec![click(false)], true, &mut state);
+        assert!(state.moved(&moved()).is_some());
+        layout(vec![], false, &mut state);
+        assert_eq!(state.moved(&moved()), None, "a menu has the pointer");
     }
 
     #[test]
