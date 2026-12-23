@@ -35,20 +35,26 @@ fn firmware(extra: u8) -> RomImages {
     // SEI keeps the witness independent of its synthetic interrupt vectors.
     // Read CCTL to select bank 3, set a visible background and program a
     // volume-only POKEY channel. Then sample CONSOL and the jack 0 trigger.
-    let code = [
+    const ENTRY: u16 = 0xd800;
+    let mut code = vec![
         0x78, 0xad, 0x03, 0xd5, // SEI; select cartridge bank 3.
         0xa9, 0x36, 0x8d, 0x1a, 0xd0, // COLBK.
         0xa9, 0x03, 0x8d, 0x0f, 0xd2, // SKCTL.
         0xa9, 0x1f, 0x8d, 0x01, 0xd2, // AUDC1.
         0xa9, 0x04, 0x8d, 0x02, 0xd3, // PIA control A: read port levels.
-        0xad, 0x1f, 0xd0, 0x85, 0x80, // Loop at $D818: CONSOL.
-        0xad, 0x10, 0xd0, 0x85, 0x81, // TRIG0.
-        0x4c, 0x18, 0xd8,
     ];
+    let [lo, hi] = (ENTRY + u16::try_from(code.len()).unwrap()).to_le_bytes();
+    code.extend_from_slice(&[
+        0xad, 0x1f, 0xd0, 0x85, 0x80, // CONSOL.
+        0xad, 0x10, 0xd0, 0x85, 0x81, // TRIG0.
+        0xad, 0x00, 0xa0, 0x85, 0x83, // Read selected cartridge bank.
+        0xe6, 0x82, // Guest overwrites a RAM freeze between cuts.
+        0x4c, lo, hi,
+    ]);
     let mut os = vec![0xea; 0x4000];
     os[0x1800..0x1800 + code.len()].copy_from_slice(&code);
     os[0x1000] = extra;
-    os[0x3ffc..0x3ffe].copy_from_slice(&0xd800_u16.to_le_bytes());
+    os[0x3ffc..0x3ffe].copy_from_slice(&ENTRY.to_le_bytes());
     RomImages {
         os: Some(os.into()),
         ..RomImages::default()
@@ -146,7 +152,7 @@ fn run(machine: &mut A8Session, limit: Option<u64>, phase: ExecutionPhase) -> (R
         let result = if let Some(tick) = limit {
             machine.run_frame_to(Some(Time::md(tick)), ctl, &mut out)
         } else {
-            machine.run_frame(ctl, &mut out)
+            machine.run_unpaced_frame(ctl, &mut out).unwrap()
         };
         match out.video {
             VideoOut::Software(frame) => (
@@ -604,9 +610,9 @@ fn verify_checks_dispatch_and_movie_entry_is_atomic() {
     assert!(machine.reset(ResetKind::PowerOn).is_err());
     assert_eq!(machine.load_bytes(FILE, &before), Err(StateError::Refused));
     assert_eq!(machine.configure_rewind(3), Err(StateError::Refused));
+    assert_eq!(machine.rewind(1), Err(StateError::Refused));
     assert!(machine.set_run_ahead(Some(NonZeroU8::MIN)).is_err());
     assert!(machine.inspect(Some(0xd810)).is_err());
-    assert!(machine.check_operation(A8Operation::Unpaced).is_ok());
     let (outcome, output) = run(&mut machine, None, ExecutionPhase::Speculative);
     assert!(matches!(outcome, RunOutcome::Stopped(_)));
     assert_eq!(output, Output::default());
@@ -624,5 +630,179 @@ fn verify_checks_dispatch_and_movie_entry_is_atomic() {
     assert_eq!(
         machine.check_claim(IntegrityClaim::Verify),
         refusal(IntegrityClaim::Verify, A8RefusalReason::RequiresColdBoot)
+    );
+}
+
+#[test]
+fn cheats_apply_to_guest_ram_and_the_selected_rom_bank_and_replace_atomically() {
+    use top_cheats::{Patch, Patches};
+    use top_host_api::DebugError;
+
+    let mut machine = build(config(VideoStandard::Ntsc), STOCK, 0, Some(0x40), true);
+    let freeze = Patch::RamByte {
+        address: 0x82,
+        value: 0xb7,
+    };
+    let rom = Patch::RomByte {
+        address: 0x6000,
+        value: 0x5a,
+        compare: None,
+    };
+    machine
+        .set_patches(Patches::from_patches([freeze, rom]))
+        .unwrap();
+    frame(&mut machine);
+    assert_eq!(peek(&machine, 0x83), 0x5a, "SALLY loaded the patched bank");
+    let frozen = peek(&machine, 0x82);
+    let saved = machine.save_bytes(FILE).unwrap();
+
+    let bad = Patch::RomByte {
+        address: 0x1_0000,
+        value: 0xcc,
+        compare: None,
+    };
+    assert_eq!(
+        machine.set_patches(Patches::from_patches([bad])),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(machine.save_bytes(FILE).unwrap(), saved);
+    assert_eq!(peek(&machine, 0xa000), 0x5a);
+
+    let mut control = build(config(VideoStandard::Ntsc), STOCK, 0, Some(0x40), true);
+    control.load_bytes(FILE, &saved).unwrap();
+    frame(&mut machine);
+    frame(&mut control);
+    assert_eq!(
+        peek(&control, 0x82).wrapping_sub(peek(&machine, 0x82)),
+        frozen.wrapping_sub(0xb7),
+        "RAM freeze is reapplied at the next field"
+    );
+    assert_ne!(frozen, 0xb7, "the guest overwrote the first field freeze");
+
+    machine.set_patches(Patches::new()).unwrap();
+    assert_eq!(
+        peek(&machine, 0xa000),
+        0x43,
+        "clearing restores the original bank bytes"
+    );
+    frame(&mut machine);
+    assert_eq!(peek(&machine, 0x83), 0x43);
+}
+
+#[test]
+fn active_cheats_refuse_every_claim_and_verify_refuses_cheat_installation() {
+    use top_cheats::{Patch, Patches, Support};
+    use top_host_api::DebugError;
+
+    let boot = config(VideoStandard::Ntsc);
+    let clean = || build(boot, STOCK, 0, Some(0x40), true);
+    let patches = || {
+        Patches::from_patches([Patch::RomByte {
+            address: 0,
+            value: 0x9b,
+            compare: None,
+        }])
+    };
+    let mut recorder = clean();
+    recorder.begin_movie().unwrap();
+    let expected = frame(&mut recorder);
+    let movie = recorder.finish_movie().unwrap().unwrap();
+
+    let mut machine = clean();
+    machine.set_patches(patches()).unwrap();
+    let before = machine.save_bytes(FILE).unwrap();
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        assert_eq!(
+            machine.enter_integrity_claim(claim),
+            refusal(claim, A8RefusalReason::Cheats)
+        );
+    }
+    assert_eq!(
+        machine.start_movie(movie.clone(), true),
+        Err(A8MovieError::Refused(A8Refusal {
+            claim: Some(IntegrityClaim::Verify),
+            reason: A8RefusalReason::Cheats,
+        }))
+    );
+    assert_eq!(machine.save_bytes(FILE).unwrap(), before);
+    assert_eq!(peek(&machine, 0xa000), 0x9b);
+    assert_eq!(machine.active_integrity_claim(), None);
+    machine.set_patches(Patches::new()).unwrap();
+    assert_eq!(
+        machine.enter_integrity_claim(IntegrityClaim::Verify),
+        refusal(IntegrityClaim::Verify, A8RefusalReason::RequiresColdBoot)
+    );
+
+    let mut verify = clean();
+    verify.start_movie(movie, true).unwrap();
+    let before = verify.save_bytes(FILE).unwrap();
+    assert_eq!(verify.set_patches(patches()), Err(DebugError::Refused));
+    assert_eq!(verify.set_cheats(patches()), Support::NONE);
+    assert_eq!(peek(&verify, 0xa000), 0x40);
+    assert_eq!(verify.save_bytes(FILE).unwrap(), before);
+    assert_eq!(
+        verify.active_integrity_claim(),
+        Some(IntegrityClaim::Verify)
+    );
+    assert_eq!(frame(&mut verify), expected);
+}
+
+#[test]
+fn verify_requires_pinned_host_seed_and_cartridge_and_rejects_a_public_checkpoint() {
+    let mut boot = config(VideoStandard::Pal);
+    boot.seed = A8Seed::Host(713);
+    let clean = || build(boot, STOCK, 0, Some(0x40), true);
+    let mut recorder = clean();
+    recorder.begin_movie().unwrap();
+    let expected = frame(&mut recorder);
+    let movie = recorder.finish_movie().unwrap().unwrap();
+
+    let mut different_seed = build(
+        A8Boot {
+            seed: A8Seed::User(713),
+            ..boot
+        },
+        STOCK,
+        0,
+        Some(0x40),
+        true,
+    );
+    let mut different_cart = build(boot, STOCK, 0, Some(0x41), true);
+    for session in [&mut different_seed, &mut different_cart] {
+        let before = session.state_hash().unwrap();
+        assert_eq!(
+            session.start_movie(movie.clone(), true),
+            Err(A8MovieError::Identity)
+        );
+        assert_eq!(session.state_hash().unwrap(), before);
+        assert_eq!(session.active_integrity_claim(), None);
+    }
+
+    let mut verify = clean();
+    let mut checkpoint = verify.checkpoint().unwrap();
+    verify.start_movie(movie.clone(), true).unwrap();
+    let before = verify.state_hash().unwrap();
+    assert_eq!(
+        verify.restore_checkpoint(&mut checkpoint),
+        Err(StateError::Refused)
+    );
+    assert_eq!(verify.state_hash().unwrap(), before);
+    assert_eq!(frame(&mut verify), expected);
+    assert!(verify.movie_finished());
+
+    let mut restored = clean();
+    restored
+        .load_bytes(FILE, &clean().save_bytes(FILE).unwrap())
+        .unwrap();
+    assert_eq!(
+        restored.start_movie(movie, true),
+        Err(A8MovieError::Refused(A8Refusal {
+            claim: Some(IntegrityClaim::Verify),
+            reason: A8RefusalReason::RequiresColdBoot,
+        }))
     );
 }

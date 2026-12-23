@@ -36,6 +36,7 @@ pub(crate) mod a2600;
 pub(crate) mod a5200;
 pub(crate) mod a7800;
 pub(crate) mod a7800_symbols;
+pub(crate) mod a8;
 pub(crate) mod gb;
 pub(crate) mod gba;
 pub(crate) mod jag;

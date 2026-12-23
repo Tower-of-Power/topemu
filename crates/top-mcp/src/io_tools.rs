@@ -26,10 +26,12 @@ pub(crate) fn load_rom(server: &mut Server, args: &Args) -> Result<Output> {
         system: args.text("system").map(str::to_owned),
         bios: args.text("bios").map(PathBuf::from),
         base_dir: args.text("base_dir").map(PathBuf::from),
+        a8: args.any("a8").cloned(),
     };
     // The open game stays when the new one does not start.
     let machine = server.opener.open(&request)?;
     let info = machine.info();
+    let frame = machine.initial_fields();
     let handle = server.next_session();
     let mut session = Session {
         handle: handle.clone(),
@@ -37,7 +39,7 @@ pub(crate) fn load_rom(server: &mut Server, args: &Args) -> Result<Output> {
         info: info.clone(),
         path,
         cpus: Vec::new(),
-        frame: 0,
+        frame,
         points: Vec::new(),
         events: std::collections::VecDeque::new(),
         events_lost: 0,

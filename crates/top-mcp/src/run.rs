@@ -189,6 +189,14 @@ pub(crate) fn step_frames(server: &mut Server, args: &Args) -> Result<Output> {
         "breakpoint_hit": outcome.halt,
         "status": session.status(),
     });
+    if outcome.frames != 0
+        && let Some((video, audio)) = session.machine.field_digests()
+    {
+        value["digests"] = json!({
+            "vid2": format!("{video:016x}"),
+            "aud1": format!("{audio:016x}"),
+        });
+    }
     if outcome.log_limit {
         value["stopped_early"] = format!(
             "The run stopped after {MAX_LOGGED_STOPS} logged hits. Narrow the watched range, or call again to continue."
