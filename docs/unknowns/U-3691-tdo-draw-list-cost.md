@@ -13,7 +13,7 @@ filed_from: "[ADR-0044](../adr/0044-draw-list-enhancement-contract.md) (issues #
 
 The 3DO board emits one `Quad` and one `Dot` record per CEL pixel write when
 a presentation observer subscribes to the draw list
-(`crates/top-core/src/tdo/machine.rs`, `commit_cel_beat`). Before each beat
+(`crates/top-machine-tdo/src/machine.rs`, `commit_cel_beat`). Before each beat
 it makes one passive read of the CEL engine
 (`Madam::cel_draw_sample`, `crates/top-madam/src/cel.rs`).
 

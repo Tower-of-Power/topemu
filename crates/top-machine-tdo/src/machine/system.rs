@@ -25,27 +25,27 @@ use top_time::{TdoStandard, TdoTimebase, Time};
 
 use super::{BEHAVIOUR_EPOCH, TABLE, Tdo, TdoMachine, VideoOut};
 use crate::{
-    Composition, Exec, Execution, Inspect, MachineOwner, Play, Rewind, RunOutcome, System,
-    tdo::{
-        TdoAudioState, TdoBootError, TdoConfig, TdoController, TdoDebugExt, TdoDisc, TdoExt,
-        TdoFaultProbe, TdoFileTools, TdoFirmware, TdoParameters, TdoPbusState, TdoStateExt,
-        bus::TdoBus,
-        debug::{
-            ArmMemory, Error as DebugError, SwiResolver, SwiTrace, Tap,
-            swi::{Capture, FaultsAndSwi},
-        },
-        video::{SinkOut, TdoField},
-        xbus::{MeiDrive, TRAY_OP_CLOSE, TRAY_OP_CLOSE_EMPTY, TRAY_OP_OPEN, XbusFabric},
+    TdoAudioState, TdoBootError, TdoConfig, TdoController, TdoDebugExt, TdoDisc, TdoExt,
+    TdoFaultProbe, TdoFileTools, TdoFirmware, TdoParameters, TdoPbusState, TdoStateExt,
+    bus::TdoBus,
+    debug::{
+        ArmMemory, Error as DebugError, SwiResolver, SwiTrace, Tap,
+        swi::{Capture, FaultsAndSwi},
     },
+    video::{SinkOut, TdoField},
+    xbus::{MeiDrive, TRAY_OP_CLOSE, TRAY_OP_CLOSE_EMPTY, TRAY_OP_OPEN, XbusFabric},
+};
+use top_core::{
+    Composition, Exec, Execution, Inspect, MachineOwner, Play, Rewind, RunOutcome, System,
 };
 
 mod owner {
     /// Capability for running and editing the 3DO machine.
     pub struct Key(());
-    pub(in crate::tdo) const KEY: Key = Key(());
+    pub(crate) const KEY: Key = Key(());
 }
 
-pub(in crate::tdo) use owner::KEY;
+pub(crate) use owner::KEY;
 
 impl MachineOwner for Tdo {
     type Key = owner::Key;
@@ -219,7 +219,7 @@ fn arm_pcm(system: &mut System<Tdo>) {
 }
 
 /// Publishes or discards the captured host PCM.
-pub(in crate::tdo) fn finish_pcm(system: &mut System<Tdo>, keep: bool, audio: &mut impl AudioSink) {
+pub(crate) fn finish_pcm(system: &mut System<Tdo>, keep: bool, audio: &mut impl AudioSink) {
     system
         .access(&KEY)
         .with_auxiliary(|machine| machine.bus.pcm.finish(keep, audio));
@@ -706,10 +706,7 @@ impl TdoDebugExt for System<Tdo> {
     }
 }
 
-pub(in crate::tdo) fn validate_target(
-    system: &System<Tdo>,
-    target: Time,
-) -> Result<Time, DebugError> {
+pub(crate) fn validate_target(system: &System<Tdo>, target: Time) -> Result<Time, DebugError> {
     let from = system.cut();
     if Tdo::reference_bounds(system.machine(), from, target).is_none() {
         return Err(DebugError::InvalidTarget);
@@ -722,7 +719,7 @@ const fn parity_from_odd(odd: bool) -> Parity {
     if odd { Parity::Odd } else { Parity::Even }
 }
 
-pub(in crate::tdo) fn drive(
+pub(crate) fn drive(
     exec: &mut impl Exec,
     system: &mut System<Tdo>,
     from: Time,

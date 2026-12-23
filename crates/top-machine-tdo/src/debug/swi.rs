@@ -8,10 +8,8 @@ use top_bus::{ProbeEvent, guest::GuestDiagnostic, tdo_observe::TdoRasterStamp};
 use top_dspp::DsppObserver;
 use top_madam::{RamAddress, RamLayout};
 
-use crate::{
-    Rewind,
-    tdo::{TdoFaultProbe, bus::TdoBus},
-};
+use crate::{TdoFaultProbe, bus::TdoBus};
+use top_core::Rewind;
 
 use super::Tap;
 
@@ -23,7 +21,7 @@ pub struct ArmMemory<'a> {
 }
 
 impl<'a> ArmMemory<'a> {
-    pub(in crate::tdo) fn new(bus: &'a TdoBus) -> Self {
+    pub(crate) fn new(bus: &'a TdoBus) -> Self {
         Self {
             bus,
             layout: bus.madam.ram_layout(),
@@ -151,9 +149,9 @@ impl Rewind for SwiTrace {
     }
 }
 
-pub(in crate::tdo) struct Capture<'a> {
-    pub(in crate::tdo) trace: &'a mut SwiTrace,
-    pub(in crate::tdo) resolve: SwiResolver,
+pub(crate) struct Capture<'a> {
+    pub(crate) trace: &'a mut SwiTrace,
+    pub(crate) resolve: SwiResolver,
 }
 
 impl DsppObserver for Capture<'_> {
@@ -173,9 +171,9 @@ impl Tap for Capture<'_> {
     }
 }
 
-pub(in crate::tdo) struct FaultsAndSwi<'a> {
-    pub(in crate::tdo) faults: &'a mut TdoFaultProbe,
-    pub(in crate::tdo) capture: Capture<'a>,
+pub(crate) struct FaultsAndSwi<'a> {
+    pub(crate) faults: &'a mut TdoFaultProbe,
+    pub(crate) capture: Capture<'a>,
 }
 
 impl DsppObserver for FaultsAndSwi<'_> {

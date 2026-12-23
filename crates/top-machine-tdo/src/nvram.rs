@@ -15,7 +15,7 @@ use super::{
     NVRAM_LEN, Tdo, TdoBootError, TdoConfig, TdoExt, TdoFirmware, TdoProfile, bus::NVRAM_ID,
     machine::KEY,
 };
-use crate::System;
+use top_core::System;
 
 // TdoProfile skips discriminant 6, leaving slot 6 unused.
 const PROFILE_COUNT: usize = TdoProfile::SanyoTryJapan as usize + 1;
