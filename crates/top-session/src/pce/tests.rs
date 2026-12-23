@@ -1249,3 +1249,23 @@ fn retained_pce_trace_and_cdl_keep_banks_distinct_in_the_function_profile() {
     assert!(source.contains(".segment \"PCE_001\""));
     assert!(source.contains(".segment \"PCE_002\""));
 }
+
+#[test]
+fn integrity_mode_keeps_installed_cheats_out_of_work_ram() {
+    const CELL: u32 = 0x1f_0010;
+    let mut session = boot();
+    session
+        .set_cheats(Patches::from_patches([top_cheats::Patch::RamByte {
+            address: CELL,
+            value: 0xa5,
+        }]))
+        .unwrap();
+    session.set_pce_integrity_mode(true);
+    let stock = session.system.pce_peek_physical(CELL);
+    frame(&mut session, &mut Audio::default());
+    assert_eq!(session.system.pce_peek_physical(CELL), stock);
+
+    session.set_pce_integrity_mode(false);
+    frame(&mut session, &mut Audio::default());
+    assert_ne!(session.system.pce_peek_physical(CELL), stock);
+}

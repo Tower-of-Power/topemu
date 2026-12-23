@@ -33,6 +33,6 @@ A self-measuring ROM with a heartbeat in save RAM: arm a read-code DMA and a CRA
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-vdp/src/ports.rs` (`DmaPhase::Unsupported`).
 
 Spec interim (`crates/top-vdp/src/lib.rs`, DMA copy and read-code DMA): do not define a successful read-DMA. Do not define a successful copy to CRAM or VSRAM. Do not invent a clean no-op either.

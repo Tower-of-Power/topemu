@@ -53,14 +53,28 @@ pub(in crate::jag) fn handoff(
     signals: &mut Signals,
 ) {
     if !board.op.can_draw_inline(at) || !bus.can_inline_op(at) {
+        #[cfg(feature = "jag-play-stats")]
+        if let Some(stats) = &mut board.play_counters
+            && board.op.engine.pass().is_some_and(|pass| pass.start == at)
+        {
+            let count = &mut stats.object_processor.bus_unavailable;
+            *count = count.saturating_add(1);
+        }
         return;
     }
     let Some(clocks) = board.tom.raster.clocks_to_next_hdb() else {
+        #[cfg(feature = "jag-play-stats")]
+        if let Some(stats) = &mut board.play_counters {
+            let count = &mut stats.object_processor.no_hdb_budget;
+            *count = count.saturating_add(1);
+        }
         return;
     };
     let mut engine = core::mem::take(&mut board.op.engine);
     let mut raster = core::mem::replace(&mut board.tom.raster, Raster::new(false));
     // Leave the next HDB free for arbitration even if every pass overruns.
+    #[cfg(feature = "jag-play-stats")]
+    let mut device_target = false;
     let (clocks, irq) = engine.play_line(&mut raster, at, clocks - 1, |slot, remaining| {
         let kind = if slot.write.is_some() {
             CycleKind::Write
@@ -82,10 +96,25 @@ pub(in crate::jag) fn handoff(
             target,
             Target::Dram0 | Target::Dram1 | Target::Console | Target::Hole
         ) {
+            #[cfg(feature = "jag-play-stats")]
+            {
+                device_target = true;
+            }
             return None;
         }
         bus.play_op_transfer(req, board, at, remaining)
     });
+    #[cfg(feature = "jag-play-stats")]
+    if !engine.idle()
+        && let Some(stats) = &mut board.play_counters
+    {
+        let count = if device_target {
+            &mut stats.object_processor.bus_target
+        } else {
+            &mut stats.object_processor.hdb_budget
+        };
+        *count = count.saturating_add(1);
+    }
     board.tom.raster = raster;
     board.op.engine = engine;
     bus.charge_play(at, clocks);

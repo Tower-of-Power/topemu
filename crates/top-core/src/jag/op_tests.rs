@@ -847,3 +847,100 @@ fn op_observation_reports_the_list_and_keeps_the_play_state() {
             .contains(&DebugEvent::OpPassEnd { cut_off: false })
     );
 }
+
+fn inline_bitmap_fixture(second_hdb: u16) -> System<Jag> {
+    let mut sys = fixture();
+    let raster = &mut sys.machine.sys.board.tom.raster;
+    raster.write(0x38, 16, u16::MAX);
+    raster.write(0x3a, second_hdb, u16::MAX);
+    phrase(&mut sys, LIST, bitmap(DATA, STOP, 0, 1));
+    phrase(&mut sys, LIST + 8, attributes(0, 4, 1, 1));
+    phrase(&mut sys, DATA, 0x1122_3344_5566_7788);
+    phrase(&mut sys, STOP, 4 | 8); // STOP with the host IRQ enabled.
+    sys
+}
+
+/// Isolate the Object Processor from CPU traffic. Retain the board's
+/// sample, effect, pixel, receipt and grant order for the timed reference.
+fn isolated_op_edges(sys: &mut System<Jag>, inline: bool, edges: core::ops::Range<u64>) -> u8 {
+    let m = &mut sys.machine.sys;
+    let period = m.bus.period;
+    let end = Time::jag(edges.end * period);
+    let mut play = Play;
+    let mut run = Execution::new_reference(&mut play, end, Jag::table(TableKind::Fast));
+    let mut irqs = 0;
+    for clock in edges {
+        let at = clock * period;
+        let board = &mut m.board;
+        let mut signals = Signals::default();
+        board.tom.raster.tick(at, period, &mut ());
+        board
+            .op
+            .sample_video(at, &board.tom.raster, &mut m.bus, &mut ());
+        if inline {
+            crate::jag::play::video::handoff(board, &mut m.bus, at, &mut signals);
+        }
+        m.bus.effect(at, board, &mut run);
+        board.op.engine.tick_pixels(&mut board.tom.raster, at);
+        board
+            .op
+            .finish_bus(&mut m.bus, &board.tom.raster, &mut signals, &mut ());
+        board.op.post(at, &mut m.bus);
+        if let Some(owner) = m.bus.winner(at, false, [false; 2], board.op.held_rank()) {
+            m.bus.grant(at, owner, board);
+        }
+        irqs |= signals.tom;
+    }
+    irqs
+}
+
+#[test]
+fn inline_op_matches_timed_pixels_writeback_and_stop_irq() {
+    let mut timed = inline_bitmap_fixture(100);
+    let mut inline = inline_bitmap_fixture(100);
+    for (sys, burst) in [(&mut timed, false), (&mut inline, true)] {
+        assert_eq!(isolated_op_edges(sys, burst, 0..64), 1 << 2);
+        assert!(sys.machine.sys.board.op.idle());
+        assert_eq!(read_phrase(sys, LIST), bitmap(DATA + 24, STOP, 0, 0));
+        assert_eq!(words(sys, 0x800, 0, 4), [0x1122, 0x3344, 0x5566, 0x7788]);
+    }
+    assert_eq!(
+        timed.machine.sys.board.tom.raster,
+        inline.machine.sys.board.tom.raster
+    );
+}
+
+#[test]
+fn inline_op_overrun_uses_timed_expiry_at_the_next_hdb() {
+    let mut timed = inline_bitmap_fixture(22);
+    let mut inline = inline_bitmap_fixture(22);
+    #[cfg(feature = "jag-play-stats")]
+    inline.jag_start_play_fallback_stats();
+    for (sys, burst) in [(&mut timed, false), (&mut inline, true)] {
+        // The nine-clock cold read cannot finish before HDB at clock 22.
+        assert_eq!(isolated_op_edges(sys, burst, 0..24), 0);
+        assert_eq!(
+            sys.machine.sys.bus.effect_deadline(),
+            Some(25 * sys.machine.sys.bus.period)
+        );
+        assert_eq!(read_phrase(sys, LIST), bitmap(DATA, STOP, 0, 1));
+        assert_eq!(words(sys, 0x800, 0, 4), [0; 4]);
+        // The second pass gets a fresh token when the expired beat retires.
+        assert_eq!(isolated_op_edges(sys, burst, 24..64), 1 << 2);
+        assert_eq!(read_phrase(sys, LIST), bitmap(DATA + 24, STOP, 0, 0));
+        assert_eq!(words(sys, 0x1000, 0, 4), [0x1122, 0x3344, 0x5566, 0x7788]);
+    }
+    assert_eq!(
+        timed.machine.sys.board.tom.raster,
+        inline.machine.sys.board.tom.raster
+    );
+    #[cfg(feature = "jag-play-stats")]
+    assert_eq!(
+        inline.jag_play_fallback_stats().unwrap().object_processor,
+        super::super::OpFallbackStats {
+            bus_unavailable: 1,
+            hdb_budget: 1,
+            ..Default::default()
+        }
+    );
+}

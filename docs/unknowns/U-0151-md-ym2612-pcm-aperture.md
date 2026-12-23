@@ -33,4 +33,4 @@ A self-measuring ROM writes `$2A` and, in a second pass, `$2B`, at a swept offse
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-opn2/src/synthesis.rs` (`output_pins`).

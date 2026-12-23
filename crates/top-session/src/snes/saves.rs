@@ -228,6 +228,7 @@ impl SnesSession {
             return Err(CartError::InvalidImportCut);
         }
         let config = self
+            .debug
             .system
             .snes_sgb_cart()
             .ok_or(CartError::InvalidImportCut)?
@@ -244,8 +245,9 @@ impl SnesSession {
         };
         let footer = &decoded[decoded.len().min(config.ram_bytes)..];
         let (_, reopen, warning) = crate::gb::normalize(config.mapper, footer, host_epoch);
-        let mut report = self.system.snes_sgb_import_durable(decoded, None)?;
+        let mut report = self.debug.system.snes_sgb_import_durable(decoded, None)?;
         let (baseline, digest) = self
+            .debug
             .system
             .snes_sgb_cart()
             .and_then(|cart| {
@@ -255,7 +257,7 @@ impl SnesSession {
             })
             .unzip();
         if let Some((elapsed, anchor)) = reopen {
-            self.system.snes_sgb_advance_rtc_offline(elapsed)?;
+            self.debug.system.snes_sgb_advance_rtc_offline(elapsed)?;
             if let Some(saves) = self.sgb_saves.as_mut() {
                 saves.rtc_anchor = anchor;
                 saves.needs_anchor_write = host_epoch.is_some();
@@ -284,7 +286,7 @@ impl SnesSession {
         let Some(saves) = self.sgb_saves.as_ref() else {
             return Ok(None);
         };
-        let Some(cart) = self.system.snes_sgb_cart() else {
+        let Some(cart) = self.debug.system.snes_sgb_cart() else {
             return Ok(None);
         };
         if !cart.config().battery {
@@ -355,10 +357,10 @@ impl SnesSession {
             return;
         }
         if let Some(saves) = &mut self.saves {
-            saves.confirm(self.system.snes_sram());
+            saves.confirm(self.debug.system.snes_sram());
         }
         if let Some(saves) = &mut self.sgb_saves {
-            let confirmed = self.system.snes_sgb_cart().and_then(|cart| {
+            let confirmed = self.debug.system.snes_sgb_cart().and_then(|cart| {
                 let dirty = cart.dirty_generation();
                 if dirty.is_none() && !saves.needs_anchor_write {
                     return None;
@@ -374,13 +376,13 @@ impl SnesSession {
             if let Some((dirty, snapshot, image)) = confirmed {
                 saves.queue(image);
                 if let Some(generation) = dirty {
-                    let _ = self.system.snes_sgb_confirm_saved(generation);
+                    let _ = self.debug.system.snes_sgb_confirm_saved(generation);
                 }
                 saves.baseline = Some(snapshot);
             }
         }
         if let (Some(xband_saves), Some(xband_sram)) =
-            (&mut self.xband_saves, self.system.snes_xband_sram())
+            (&mut self.xband_saves, self.debug.system.snes_xband_sram())
         {
             xband_saves.confirm(xband_sram);
         }

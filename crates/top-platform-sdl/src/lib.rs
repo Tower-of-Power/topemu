@@ -17,7 +17,7 @@ mod pad_router;
 
 #[cfg(target_os = "linux")]
 pub use accessibility::AtSpi;
-pub use accessibility::{AccessibilityAdapter, NoAccessibility};
+pub use accessibility::{AccessibilityAdapter, NoAccessibility, WindowBounds};
 #[cfg(target_os = "linux")]
 pub type DesktopAccessibility = AtSpi;
 #[cfg(not(target_os = "linux"))]
@@ -345,6 +345,23 @@ pub fn choose_song(
         &[sdl3::dialog::DialogFileFilter {
             name: "TopEmu song",
             pattern: "topsong",
+        }],
+        finished,
+    )
+}
+
+/// Choose a shader preset file.
+/// # Errors
+/// Returns an error initiating the dialog.
+pub fn choose_shader_preset(
+    window: &Window,
+    finished: impl FnOnce(io::Result<Option<PathBuf>>) + Send + 'static,
+) -> io::Result<()> {
+    choose_file(
+        window,
+        &[sdl3::dialog::DialogFileFilter {
+            name: "Slang shader preset",
+            pattern: "slangp",
         }],
         finished,
     )
