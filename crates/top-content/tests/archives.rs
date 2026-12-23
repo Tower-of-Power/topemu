@@ -498,6 +498,14 @@ fn archive_paths_are_filtered_before_identification() {
         .map(|ext| format!("folder/game.{ext}").to_uppercase())
         .collect();
     members.extend(valid.iter().map(|name| (name.as_str(), rom.as_slice())));
+    // This scan admits Mega Drive cartridges. These names belong to another
+    // system whatever the bytes say.
+    let other_systems = ["A52", "CAR", "A78", "GBA", "AGB", "MB", "J64", "JAG"];
+    let admitted: Vec<_> = valid
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !other_systems.contains(&name.rsplit('.').next().unwrap()))
+        .collect();
     for (extension, format) in [("zip", ArchiveFormat::Zip), ("7z", ArchiveFormat::SevenZip)] {
         let path = dir.path().join(format!("filtered.{extension}"));
         let bytes = match format {
@@ -509,12 +517,8 @@ fn archive_paths_are_filtered_before_identification() {
         fs::write(&path, bytes).unwrap();
         let scan = format.scan(File::open(&path).unwrap(), || false).unwrap();
         // 32x is an allowed extension, but this fixture contains MD bytes.
-        assert_eq!(scan.members.len(), valid.len(), "{:?}", scan.errors);
-        assert!(
-            scan.members
-                .iter()
-                .all(|member| member.id.name().starts_with("FOLDER/"))
-        );
+        let found: Vec<_> = scan.members.iter().map(|member| member.id.name()).collect();
+        assert_eq!(found, admitted, "{:?}", scan.errors);
     }
 }
 

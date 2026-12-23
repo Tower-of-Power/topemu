@@ -11,7 +11,7 @@ use alloc::{collections::VecDeque, vec::Vec};
 
 use top_core::{
     Apply, CycleKind, System, Time,
-    lynx::{Lynx, lynx_event_trace as trace},
+    lynx::{Lynx, LynxDebugExt, lynx_event_trace as trace},
 };
 use top_host_api::{
     LYNX_NOMINAL_LINE_TICKS, LynxBusOwner, LynxBusSpan, LynxEventFrame, LynxEventKind,

@@ -25,7 +25,7 @@ use core::cmp::Reverse;
 use top_core::{
     Apply, System,
     lynx::{
-        Lynx, LynxDebugRegister, LynxMappedTarget, LynxMemoryChange, LynxMemorySpace,
+        Lynx, LynxDebugExt, LynxDebugRegister, LynxMappedTarget, LynxMemoryChange, LynxMemorySpace,
         LynxMemoryWrite, LynxMutationError, LynxRegisterChange,
     },
 };

@@ -2,7 +2,7 @@
 use alloc::{sync::Arc, vec::Vec};
 use top_core::{
     Slot, System,
-    lynx::{Lynx, LynxFileTools, Machine},
+    lynx::{Lynx, LynxFileTools, LynxRunExt, LynxStateExt, Machine},
 };
 use top_host_api::{FieldInfo, OptionDef, PortDevice, StateContext, StateError};
 use top_state::{HashCache, Scratch, StateHash};

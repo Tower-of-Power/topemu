@@ -2,7 +2,11 @@
 //! Translate host events to fitted board devices before journaling.
 
 use alloc::vec::Vec;
-use top_core::{SubmitError, Time, a7800::Input, cartridge::a7800::Controller};
+use top_core::{
+    SubmitError, Time,
+    a7800::{A7800Ext, Input},
+    cartridge::a7800::Controller,
+};
 use top_host_api::{ControlError, EventError, HostEventKind, PortDevice, PortSet};
 
 use super::A7800Session;
