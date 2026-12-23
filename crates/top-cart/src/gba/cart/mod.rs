@@ -687,8 +687,8 @@ impl Cartridge {
         true
     }
 
-    /// A halfword read that only the ROM chip answers and that changes
-    /// nothing. Other addresses and cartridges need [`Self::rom_beat`].
+    /// A halfword read that only the ROM chip answers, or no chip at all, and
+    /// that changes nothing. Other addresses and cartridges need [`Self::rom_beat`].
     #[must_use]
     pub fn plain_read(&self, halfword_addr: u32) -> Option<u16> {
         let offset = bus_offset(halfword_addr);
@@ -702,12 +702,15 @@ impl Cartridge {
             return None;
         }
         let index = (offset & self.mask) as usize;
-        let pair = self.rom.get(index..index + 2)?;
-        Some(u16::from_le_bytes([pair[0], pair[1]]))
+        Some(match self.rom.get(index..index + 2) {
+            Some(&[low, high]) => u16::from_le_bytes([low, high]),
+            // No chip drives some byte of it.
+            _ => self.rom_halfword(offset),
+        })
     }
 
     /// `len` bytes from the even window offset `offset`, if [`Self::plain_read`]
-    /// answers every halfword of them.
+    /// answers every halfword of them from the image.
     #[must_use]
     pub fn plain_run(&self, offset: u32, len: u32) -> Option<&[u8]> {
         let end = offset.checked_add(len)?;

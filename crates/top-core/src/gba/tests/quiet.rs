@@ -506,3 +506,13 @@ fn bios_calls_match_single_steps() {
         });
     }
 }
+
+/// Code that runs off the image: the address pattern from `0801E000` up is
+/// opcodes whose condition never holds.
+#[test]
+fn fetches_past_the_image_match_single_steps() {
+    let mut words = Vec::new();
+    load(&mut words, 0, 0x0801_e000);
+    words.push(0xe12f_ff10); // BX r0
+    compare_program(&halves(&words), 0x1905, |_| {});
+}

@@ -1092,6 +1092,28 @@ fn boards_without_devices_ignore_samples_and_the_motor_pin() {
     assert_eq!(write(&mut cart, DATA, 8).rumble, None);
 }
 
+/// Plain reads past the image are the address pattern of a bus read, also
+/// where an odd image ends inside a halfword.
+#[test]
+fn plain_reads_past_the_image_are_bus_reads() {
+    for len in [0x1ff, 0x200] {
+        let mut cart = mount(vec![0x5a; len], PLAIN);
+        for address in (0x0800_01f0..0x0800_0210)
+            .chain(0x0801_e000..0x0801_e010)
+            .step_by(2)
+        {
+            let mut at = beat(address);
+            at.logical_size = Size::Word;
+            let read = cart.rom_beat(T0, at, RomOp::Read).data;
+            assert_eq!(
+                cart.plain_read(at.halfword_addr),
+                Some(read),
+                "{address:#x}"
+            );
+        }
+    }
+}
+
 /// A run is the plain reads of its halfwords, and is refused where one of
 /// them is.
 #[test]
@@ -1117,7 +1139,8 @@ fn plain_runs_are_plain_reads() {
                     .map(|halves| halves.iter().flat_map(|half| half.to_le_bytes()).collect());
                 let run = cart.plain_run(offset, 2 * count);
                 let wraps = wiring.mirroring && (offset & 0x1ff) + 2 * count > 0x200;
-                if wraps || offset + 2 * count > 0x0200_0000 {
+                let past = !wiring.mirroring && offset + 2 * count > 0x200;
+                if wraps || past || offset + 2 * count > 0x0200_0000 {
                     assert_eq!(run, None, "{offset:#x} {count}");
                 } else {
                     assert_eq!(run, reads.as_deref(), "{offset:#x} {count}");
