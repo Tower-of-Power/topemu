@@ -420,9 +420,13 @@ impl MemoryPort<'_> {
     /// reads it or moves it otherwise, so other accesses leave it behind.
     #[inline]
     fn prefetch_to(&mut self, cycle: u64) {
-        if self.prefetched >= cycle {
-            return;
+        if self.prefetched < cycle {
+            self.catch_up(cycle);
         }
+    }
+
+    /// The part of [`Self::prefetch_to`] with clocks to run.
+    fn catch_up(&mut self, cycle: u64) {
         let enabled = self.board.waitcnt & WAIT_PREFETCH != 0;
         let (board, cart) = (&mut *self.board, &*self.cart);
         let clocks = cycle - self.prefetched;

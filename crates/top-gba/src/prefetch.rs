@@ -164,17 +164,74 @@ impl Prefetch {
             self.remaining = left;
             return true;
         }
+        let since = clocks - first;
+        if enabled && since < u64::from(self.duty) && self.count + 1 < self.capacity() {
+            let left = self.duty - u8::try_from(since).unwrap_or(0);
+            return self.complete_one(left, latch, image);
+        }
+        self.complete_many(since, enabled, latch, image)
+    }
+
+    /// The common [`Self::advance`]: one opcode completes and the next one has
+    /// `left` clocks to go.
+    #[inline]
+    fn complete_one<'a>(
+        &mut self,
+        left: u8,
+        latch: &mut u32,
+        image: impl FnOnce(u32, u32) -> Option<&'a [u8]>,
+    ) -> bool {
+        let half = self.duty / 2;
+        let slot = usize::from((self.index + self.count) & 7);
+        let len;
+        if self.width == 4 {
+            let begun = left <= half;
+            len = if begun { 6 } else { 4 };
+            let Some(&[a, b, c, d, ref next @ ..]) = image(self.fill, len) else {
+                return false;
+            };
+            let mut low = u16::from_le_bytes([a, b]);
+            if self.remaining != 0 {
+                if self.remaining <= half {
+                    low = self.low;
+                }
+                self.low = low;
+            }
+            self.words[slot] = u32::from(low) | u32::from(u16::from_le_bytes([c, d])) << 16;
+            if let &[a, b] = next {
+                self.low = u16::from_le_bytes([a, b]);
+            }
+        } else {
+            len = 2;
+            let Some(&[a, b]) = image(self.fill, len) else {
+                return false;
+            };
+            self.words[slot] = u32::from(u16::from_le_bytes([a, b]));
+        }
+        *latch = Self::after(self.fill, len);
+        self.count += 1;
+        self.fill = self.fill.wrapping_add(u32::from(self.width));
+        self.remaining = left;
+        true
+    }
+
+    /// The general [`Self::advance`], `since` clocks after the opcode in
+    /// flight completed.
+    #[inline(never)]
+    fn complete_many<'a>(
+        &mut self,
+        since: u64,
+        enabled: bool,
+        latch: &mut u32,
+        image: impl FnOnce(u32, u32) -> Option<&'a [u8]>,
+    ) -> bool {
+        let half = self.duty / 2;
+        let wide = self.width == 4;
         let Some(room @ 1..) = self.capacity().checked_sub(self.count) else {
             return false;
         };
         let period = if enabled { self.duty.max(1) } else { 1 };
-        let since = clocks - first;
-        // Most calls complete one opcode.
-        let (more, over) = if since < u64::from(period) {
-            (0, since)
-        } else {
-            (since / u64::from(period), since % u64::from(period))
-        };
+        let (more, over) = (since / u64::from(period), since % u64::from(period));
         let more = u8::try_from(more).unwrap_or(u8::MAX).min(room - 1);
         let done = more + 1;
         // The next opcode, unless the stream is full, disabled or untimed.
