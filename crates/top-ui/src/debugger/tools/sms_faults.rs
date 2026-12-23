@@ -63,6 +63,14 @@ fn notice(found: &SmsFinding) -> (String, String) {
                 worst = found.worst.to_string(),
             ),
         ),
+        Kind::PaletteInPicture => (
+            t!("debug-sms-fault-palette"),
+            t!(
+                "debug-sms-fault-palette-text",
+                line = found.line.to_string(),
+                column = found.measured.to_string(),
+            ),
+        ),
     };
     body.push('\n');
     if let Some(pc) = found.pc {
@@ -98,5 +106,18 @@ mod tests {
         for part in ["41", "21", "29", "16", "$012F", "7"] {
             assert!(body.contains(part), "{part}: {body}");
         }
+        let (title, body) = notice(&SmsFinding {
+            kind: Kind::PaletteInPicture,
+            first: Time::md(1),
+            last: Time::md(2),
+            count: 3,
+            pc: None,
+            line: 58,
+            measured: 134,
+            bound: 0,
+            worst: 0,
+        });
+        assert!(!title.starts_with("debug-sms"), "{title}");
+        assert!(body.contains("58") && body.contains("134"), "{body}");
     }
 }
