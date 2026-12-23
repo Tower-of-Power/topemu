@@ -38,8 +38,6 @@ fn standard_apertures_and_padding() {
         (Scheme::Standard2, 0xb800, Some(0xb7ff)),
         (Scheme::Standard4, 0xb000, Some(0xafff)),
         (Scheme::Standard8, 0xa000, None),
-        (Scheme::Right4, 0x9000, Some(0x8fff)),
-        (Scheme::Right8, 0x8000, None),
         (Scheme::Low8, 0x8000, None),
     ] {
         let mut unit = cart(scheme);
@@ -59,8 +57,6 @@ fn standard_apertures_and_padding() {
     assert_eq!(unit.claims(), Claims::new(true, true));
     byte(&unit, 0x9fff, 0x42);
     byte(&unit, 0xa000, 0x24);
-    assert_eq!(Scheme::Right4.geometry().slot, SlotConstraint::Right800);
-    assert_eq!(Scheme::Right8.geometry().slot, SlotConstraint::Right800);
     assert_eq!(Scheme::Low8.geometry().slot, SlotConstraint::Primary);
 }
 
@@ -110,7 +106,7 @@ fn xegs_and_db_keep_the_last_upper_bank_fixed() {
 }
 
 #[test]
-fn mega_and_flash_mega_latches() {
+fn mega_latches() {
     for (scheme, last) in [
         (Scheme::Mega16, 0),
         (Scheme::Mega32, 1),
@@ -131,16 +127,6 @@ fn mega_and_flash_mega_latches() {
         unit.write(edge(0xd500), 0x80);
         assert_eq!(unit.claims(), Claims::NONE);
     }
-
-    let mut unit = cart(Scheme::FlashMega4096);
-    byte(&unit, 0xa000, 0x7e);
-    byte(&unit, 0xd5ff, 254);
-    unit.write(edge(0xd598), 0xff);
-    assert_eq!(unit.claims(), Claims::NONE);
-    assert_eq!(unit.read(edge(0xd503)), Driven::byte(0xff));
-    unit.write(edge(0xd598), 128);
-    byte(&unit, 0x8000, 0);
-    byte(&unit, 0xd500, 128);
 }
 
 #[test]
@@ -168,48 +154,6 @@ fn williams_reads_switch_express_and_diamond_reads_do_not() {
         byte(&unit, 0xa000, 0x85);
         unit.write(edge(base + 8), 0);
         assert_eq!(unit.claims(), Claims::NONE);
-    }
-}
-
-#[test]
-fn maxflash_read_decodes_and_sic_latch_readback() {
-    for (scheme, cold, last, off) in [
-        (Scheme::MaxFlash128, 0, 0xd50f, 0xd51f),
-        (Scheme::MaxFlash1024Last, 127, 0xd57f, 0xd580),
-        (Scheme::MaxFlash1024First, 0, 0xd57f, 0xd5ff),
-    ] {
-        let mut unit = cart(scheme);
-        byte(&unit, last, 0xff);
-        byte(&unit, 0xa000, 0x80 | cold);
-        assert_eq!(unit.read(edge(0xd502)), Driven::byte(0xff));
-        byte(&unit, 0xa000, 0x82);
-        if scheme == Scheme::MaxFlash128 {
-            assert_eq!(unit.read(edge(0xd520)), Driven::OPEN);
-            byte(&unit, 0xa000, 0x82);
-        }
-        assert_eq!(unit.read(edge(off)), Driven::byte(0xff));
-        assert_eq!(unit.claims(), Claims::NONE);
-        unit.write(edge(last), 0);
-        byte(&unit, 0xbfff, if last == 0xd50f { 0x8f } else { 0xff });
-        unit.write(edge(0xbfff), 0);
-        byte(&unit, 0xbfff, if last == 0xd50f { 0x8f } else { 0xff });
-    }
-
-    for (scheme, last) in [
-        (Scheme::Sic128, 7),
-        (Scheme::Sic256, 15),
-        (Scheme::Sic512, 31),
-    ] {
-        let mut unit = cart(scheme);
-        assert_eq!(unit.claims(), Claims::new(false, true));
-        byte(&unit, 0xa000, 0x80);
-        unit.write(edge(0xd51f), 0xff);
-        assert_eq!(unit.claims(), Claims::new(true, false));
-        byte(&unit, 0x8000, 0x80 | last);
-        assert_eq!(unit.read(edge(0xd500)), Driven::byte(0xff));
-        unit.write(edge(0xd520), 0);
-        assert_eq!(unit.read(edge(0xd520)), Driven::OPEN);
-        byte(&unit, 0xd51f, 0xff);
     }
 }
 
@@ -359,6 +303,44 @@ fn atrax_reorders_addresses_and_data() {
     assert_eq!(decoded.claims(), Claims::NONE);
 }
 
+#[test]
+fn every_scheme_round_trips_its_reachable_mapper_latches() {
+    for &scheme in Scheme::ALL {
+        let mut active = cart(scheme);
+        let mut restored = cart(scheme);
+        let check = |active: &Cartridge, restored: &mut Cartridge| {
+            let latch = active.mapper_latch();
+            restored.restore_mapper_latch(latch).unwrap();
+            assert_eq!(restored.mapper_latch(), latch);
+            assert_eq!(scheme.mapper_claims(latch), Ok(active.claims()));
+            assert_eq!(restored.claims(), active.claims());
+            for address in [0x8000, 0x9fff, 0xa000, 0xb000, 0xbfff, 0xd500] {
+                assert_eq!(restored.peek(address), active.peek(address), "{scheme:?}");
+            }
+        };
+        check(&active, &mut restored);
+        for offset in 0..=u8::MAX {
+            let access = edge(0xd500 | u16::from(offset));
+            active.write(access, offset);
+            check(&active, &mut restored);
+            active.read(access);
+            check(&active, &mut restored);
+        }
+        let latch = restored.mapper_latch();
+        assert_eq!(
+            restored.restore_mapper_latch(u8::MAX),
+            if scheme == Scheme::SwitchableXegs1024 {
+                Ok(())
+            } else {
+                Err(top_state::StateError::InvalidScalar)
+            }
+        );
+        if scheme != Scheme::SwitchableXegs1024 {
+            assert_eq!(restored.mapper_latch(), latch);
+        }
+    }
+}
+
 #[cfg(feature = "identify")]
 mod resolver {
     use super::super::{
@@ -383,10 +365,7 @@ mod resolver {
 
     #[test]
     fn every_tier_one_id_resolves_with_exact_geometry() {
-        for &scheme in Scheme::ALL.iter().filter(|scheme| {
-            scheme.cart_type() <= 76
-                && !matches!(scheme.cart_type(), 47 | 50..=52 | 61 | 62 | 65 | 66)
-        }) {
+        for &scheme in Scheme::ALL {
             let payload = vec![0; scheme.geometry().bytes];
             let image = headered(scheme.cart_type(), &payload);
             let resolved = resolve(&image, None, &[]).unwrap();
@@ -406,7 +385,7 @@ mod resolver {
             payload_len: payload.len(),
             type_id: 53,
         };
-        let mut image = headered(21, &payload);
+        let mut image = headered(39, &payload);
         let explicit = resolve(&image, Some(1), &[fact]).unwrap();
         assert_eq!(explicit.provenance, Provenance::Override);
         assert!(explicit.conflicting_hints);
@@ -419,13 +398,13 @@ mod resolver {
         let by_header = resolve(&image, None, &[]).unwrap();
         assert_eq!(
             (by_header.scheme, by_header.provenance),
-            (Scheme::Right8, Provenance::Header)
+            (Scheme::Phoenix, Provenance::Header)
         );
         image[11] ^= 1;
         assert_eq!(
             resolve(&image, None, &[fact]).unwrap().header,
             HeaderEvidence::Rejected {
-                type_id: 21,
+                type_id: 39,
                 reason: HeaderRejection::Checksum
             }
         );
@@ -448,18 +427,12 @@ mod resolver {
         let payload = vec![0; 0x2000];
         assert!(
             matches!(resolve(&payload, None, &[]), Err(ResolveError::AmbiguousScheme { candidates, .. })
-            if candidates == [1, 21, 39, 44, 53])
+            if candidates == [1, 39, 44, 53])
         );
         assert!(
             matches!(resolve_with_family_candidates(&payload, None, &[], &[Family::Atari5200]),
             Err(ResolveError::AmbiguousFamily { candidates, .. })
             if candidates == [CandidateFamily::Atari8Bit, CandidateFamily::Other(Family::Atari5200)])
-        );
-        assert_eq!(
-            resolve(&headered(47, EMPTY_32_KIB), None, &[])
-                .unwrap()
-                .scheme,
-            Scheme::Ast32
         );
         assert!(matches!(
             resolve(&payload, Some(1234), &[]),
@@ -473,6 +446,24 @@ mod resolver {
             resolve(b"CART", None, &[]),
             Err(ResolveError::TruncatedHeader)
         );
+    }
+
+    #[test]
+    fn retired_types_are_reported_by_id() {
+        for type_id in [
+            21, 41, 42, 47, 50, 51, 52, 54, 55, 56, 59, 61, 62, 63, 65, 66, 75, 84, 85, 94, 95, 96,
+            97, 98, 99, 100, 101, 102,
+        ] {
+            let payload = [0; 0x2000];
+            assert!(matches!(
+                resolve(&headered(type_id, &payload), None, &[]),
+                Err(ResolveError::UnsupportedScheme { type_id: id, .. }) if id == type_id
+            ));
+            assert!(matches!(
+                resolve(&payload, Some(type_id), &[]),
+                Err(ResolveError::UnsupportedScheme { type_id: id, .. }) if id == type_id
+            ));
+        }
     }
 
     #[test]

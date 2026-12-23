@@ -47,8 +47,8 @@
 //!    and `REM NOLOOP`, after TRACK. They may precede or follow INDEX 01.
 //!    [`MdPlusLoop::resolve_sectors`] gives the CUE setting precedence over
 //!    a track-play command. Absence of a directive is `Inherit`; `REM
-//!    LOOP` forces offset zero. This method does not define sector-range
-//!    `$1B` interaction. Firmware selection and command timing belong to
+//!    LOOP` forces offset zero. Sector-range `$1B` playback is resolved by
+//!    the device. Firmware selection and command timing belong to
 //!    the `MegaSD` device in `crates/top-cart/src/megasd.rs`.
 //! 2. **Fail-closed boundaries.** U-0532: repeated directives (even
 //!    identical), alternate case/internal spacing, quoted directives,
@@ -163,8 +163,8 @@ pub enum MdPlusLoop {
 
 impl MdPlusLoop {
     /// Resolve a track-play command's mode and sector offset. CUE settings take
-    /// precedence (MD+ spec §3, D pp. 6–7). This does not resolve `$1B` range
-    /// playback, whose interaction with CUE overrides remains U-0532.
+    /// precedence (MD+ spec §3, D pp. 6–7). `$1B` ranges are resolved by the
+    /// device itself (`crates/top-cart/src/megasd.rs`, behaviour note 7).
     #[must_use]
     pub const fn resolve_sectors(
         self,

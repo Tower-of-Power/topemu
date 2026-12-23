@@ -5,16 +5,31 @@
 Checks workspace dependencies, state invariants and the hack registry.
 See docs/process/HACKS.md. Standard library only.
 
-Crate rules (data-driven, see ALLOWED_WORKSPACE_DEPS / CORE_LAYER below):
-  * Chip crates depend only on top-time, top-state, top-bus and never on
+Register families, chips and machines at the end of their Cargo.toml under
+[package.metadata.top-arch], with layer = "family", "chip" or "machine".
+The optional deps list names allowed workspace edges beyond the foundation.
+Families may list only foundation crates, chips, top-audio or top-laseractive.
+A family whose console physically contains another family's hardware names that
+family crate in contains = [...]: other family crates only, without cycles.
+Entries become allowed workspace edges like deps. Only families have this key.
+A family can narrow its default foundation edges with foundation = [...].
+Machines may also list top-core and family crates.
+Other crates are registered in ALLOWED_WORKSPACE_DEPS.
+
+Crate rules (the effective core layer and workspace edges are derived per run):
+  * Chip crates depend only on the foundation crates and never on
     each other. Dev-dependencies and build-dependencies count exactly
     like normal dependencies (ADR-0004 section 11: a chip crate cannot
     carry a JSON dependency even as a dev-dependency).
-  * Everything up to and including top-core is in CORE_LAYER: it must be
+  * Everything up to and including top-core, plus machines and the
+    top-systems facade, is in CORE_LAYER: it must be
     `#![no_std]` + `#![forbid(unsafe_code)]` and may not depend on any
     std-only (external, non-workspace) crate. Verified-no_std external
     crates may be added to ALLOWED_EXTERNAL_DEPS explicitly. A chip crate's
     library root may consist entirely of module docs until implementation.
+  * The facade may depend on the foundation, top-core and declared
+    machines. Crates at or below top-core cannot name the facade or machines.
+    Crates above the machine layer name the facade, never top-core itself.
   * The pure frontend crates use no_std, deny float arithmetic, and may
     not resolve a std feature or an unapproved non-workspace dependency.
     The check covers what links into them: it stops at a proc-macro and
@@ -109,6 +124,7 @@ from __future__ import annotations
 import argparse
 import functools
 import hashlib
+from dataclasses import dataclass
 from array import array
 from bisect import bisect_left
 import json
@@ -122,77 +138,35 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import unknowns_index  # noqa: E402  (sibling tool, not a package)
 
 # --------------------------------------------------------------------------
-# Data-driven rule tables. Extend these when a crate is created; do not
-# special-case code below.
+# Rules for foundation, frontend, host tools and other special cases.
 # --------------------------------------------------------------------------
 
 FOUNDATION = {"top-time", "top-state", "top-bus", "top-cheats"}
 
-CHIP_CRATES = {
-    "top-cart", "top-m68000", "top-z80", "top-tlcs900", "top-sh7604", "top-vdp", "top-opn2", "top-opnb", "top-ym2413",
-    "top-sn76489", "top-psg", "top-io", "top-rf5c164", "top-lc8951", "top-cdd",
-    "top-mcd-asic", "top-32x-vdp", "top-pwm", "top-svp", "top-m92",
-    # Passive Neo Geo CD video device (ADR-0016): foundation deps only.
-    "top-lspc",
-    # Atari 2600 chips (M-A26): foundation deps only.
-    "top-6502", "top-tia", "top-riot",
-    # Atari 7800 and 5200 chips (M-A78 and M-A52), including shared POKEY.
-    "top-a7800", "top-maria", "top-antic", "top-gtia", "top-pokey", "top-ym2151",
-    # Atari 8-bit computer PIA (M-A8).
-    "top-pia",
-    # Shared ARM7TDMI (ARMv4T) core, first used by the Atari 2600 Harmony/Melody
-    # cartridges (M-A26), shared with M-GBA and M-3DO: foundation deps only.
-    "top-arm",
-    # Cortex-M (Armv6-M / Armv7-M) user-level Thumb core for the Atari 2600 ELF
-    # cartridges (M-A26 phase 7, issue #1147): foundation deps only. Separate
-    # from top-arm because the architecture profile, exception model and
-    # decoder differ (see its header).
-    "top-cortexm",
-    # NES / Famicom chips (M-NES): foundation deps only.
-    "top-ppu", "top-apu", "top-ay",
-    # Game Boy / Game Boy Color chips (M-GB): foundation deps only.
-    "top-sm83", "top-gb-ppu", "top-gb-apu", "top-agb-ppu",
-    # Atari Lynx chips (M-LYNX): foundation deps only.
-    "top-mikey", "top-suzy",
-    # Atari Jaguar GPU / DSP RISC (M-JAG): foundation deps only.
-    "top-jrisc",
-    # Atari Jaguar Tom ASIC (M-JAG): foundation deps only.
-    "top-tom",
-    # Atari Jaguar CD (M-JAG): foundation deps only.
-    "top-butch",
-    # 3DO chips (M-3DO): foundation deps only.
-    "top-madam", "top-clio", "top-dspp",
-    # PC Engine CPU (M-PCE): foundation deps only.
-    "top-huc6280",
-    # PC Engine PSG, shared with PC-FX (M-PCE): foundation deps only.
-    "top-hucpsg",
-    # SNES / Super Famicom chips (M-SNES): foundation deps only.
-    "top-w65c816", "top-spc700", "top-sdsp", "top-sppu", "top-gsu", "top-upd77c25", "top-hg51b",
-    # PC Engine video chips with a VDC shared by PC-FX.
-    "top-huc6270",
-    # NEC PC-FX CPU (M-PCFX): foundation deps only.
-    "top-v810",
-    # NEC PC-FX KING: foundation deps only.
-    "top-huc6272",
-    "top-huc6273",
-    # Atari Jaguar chips (M-JAG): foundation deps only.
-    "top-jerry",
-    # PC-FX chips (M-PCFX): foundation deps only.
-    "top-huc6271",
-    # Neo Geo Pocket K1GE/K2GE graphics (M-NGP): foundation deps only.
-    "top-k2ge",
+# Planned chips without a manifest. Keep their existing registrations until
+# the crates exist and can carry these declarations themselves.
+RESERVED_CHIPS = {
+    "top-32x-vdp", "top-cdd", "top-lc8951", "top-mcd-asic", "top-pwm",
+    "top-rf5c164", "top-sn76489",
 }
 
-# Crates at or below top-core: no_std, no unsafe, no std-only dependencies.
-CORE_LAYER = FOUNDATION | CHIP_CRATES | {"top-sio", "top-neogeo", "top-ngcd", "top-ngp", "top-md", "top-a2600", "top-a8", "top-sms", "top-audio", "top-core", "top-sound-rig"}
+# Core layer: no_std, no unsafe, no std-only dependencies.
+SHARED_HARDWARE = {"top-audio", "top-laseractive"}
+ASSEMBLY_CRATES = {"top-systems"}
+BASE_CORE_LAYER = FOUNDATION | SHARED_HARDWARE | ASSEMBLY_CRATES | {"top-core", "top-sound-rig"}
 
 # Frontend plan §1.4. The resolved package/licence gate of §2.6 is F7.
-PURE_FRONTEND = {"top-host-api", "top-probe", "top-session", "top-test-pattern"}
+PURE_FRONTEND = {"top-host-api", "top-probe", "top-session", "top-test-pattern", "top-workbench"}
 # The locked runtime closure of the core's image hashing dependencies.
 PURE_FRONTEND_EXTERNAL_ALLOWLIST = {
     "elf", "gimli",  # F13 (frontend Q45): byte-slice readers, default features off.
     "sha1", "sha2", "digest", "crypto-common", "block-buffer", "generic-array",
     "typenum", "cfg-if", "cpufeatures", "libc",
+}
+# Files of a `no_std` crate that may import std, by exact path.
+STD_SITES: dict[str, str] = {
+    "crates/top-session/src/gba/link/tests.rs":
+        "test-only, larger stack for the four-seat state tests in unoptimized builds",
 }
 UNSAFE_ALLOWLIST = {
     "top-libretro", "top-libretro-host", "top-rcheevos", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl",
@@ -226,22 +200,21 @@ TEST_ONLY_WORKSPACE_DEPS: dict[str, set[str]] = {
     # Dev-only test edges of the composition crate (sound-rig conformance,
     # synth/music render fixtures); none of them ship in the core layer.
     "top-core": {"top-sound-rig", "top-mmi-synth", "top-music"},
-    "top-ui": {"top-core", "top-session", "top-test-pattern"},
+    "top-ui": {"top-systems", "top-session", "top-test-pattern"},
     "top-gfx-sdl": {"top-ui"},
     "top-libretro": {"top-test-pattern"},
-    "top-libretro-host": {"top-content", "top-core", "top-session"},
+    "top-libretro-host": {"top-content", "top-systems", "top-session"},
     "top-gfx-gl": {"top-ui"},
-    "top-app": {"top-core", "top-mmi-synth"},
+    "top-app": {"top-systems", "top-mmi-synth"},
     # top-cart/top-io/top-music are dev-dependencies of the runtime (tests
-    # and fixtures); top-content/top-core ship and are allowed edges below.
+    # and fixtures); top-content/top-systems ship and are allowed edges below.
     "top-runtime": {"top-cart", "top-io", "top-music", "top-test-pattern", "top-mmi-synth"},
-    "top-platform-sdl": {"top-host-api", "top-test-pattern", "top-core", "top-session",
+    "top-platform-sdl": {"top-host-api", "top-test-pattern", "top-systems", "top-session",
                          "top-sound-rig"},
 }
 
-# Allowed workspace (top-*) dependencies per crate. A crate under crates/
-# (or a tool crate under tools/) that is not listed here fails the lint
-# until it is registered.
+# Allowed workspace (top-*) dependencies for table-registered crates.
+# architecture_rules adds the edges supplied by layer declarations.
 ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-time": set(),
     # Cheat code decoding and patch sets: a no_std leaf owned by no
@@ -249,30 +222,26 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-cheats": set(),
     "top-host-api": {"top-time", "top-bus"},
     "top-test-pattern": {"top-host-api"},
+    # The bench law (ADR-0040 §2.2): never the kernel, never a family.
+    "top-workbench": {"top-time", "top-host-api"},
     "top-state": {"top-time", DERIVE_CRATE},
     "top-bus": {"top-time", "top-state"},
-    "top-vectors": FOUNDATION | CHIP_CRATES,
     # MD mixer feed extraction (ADR-0018 D4) plus the SMS FM chip, beside
     # the OPN2/PSG chips whose pins the mixer likewise accumulates.
     "top-audio": FOUNDATION | {"top-hucpsg", "top-opn2", "top-psg", "top-ym2413"},
     "top-sound-rig": {"top-audio", "top-gb-apu", "top-mikey", "top-ngp", "top-opn2", "top-opnb", "top-psg", "top-state", "top-tia", "top-time"},
     "top-music": {"top-gb-apu", "top-ngp", "top-sound-rig"},
     "top-music-cli": {"top-music"},
-    "top-neogeo": FOUNDATION | {"top-cart", "top-lspc", "top-opnb"},
-    "top-ngcd": FOUNDATION,
-    "top-ngp": FOUNDATION,
-    "top-md": {"top-bus", "top-state"},
-    "top-a2600": FOUNDATION | {"top-6502", "top-arm", "top-cart", "top-cortexm"},
-    "top-sms": {"top-bus", "top-state", "top-time"},
-    "top-a8": FOUNDATION | {"top-6502", "top-antic", "top-cart", "top-gtia", "top-pia", "top-pokey", "top-sio"},
-    "top-sio": set(FOUNDATION),
-    "top-core": FOUNDATION | CHIP_CRATES | {"top-sio", "top-audio", "top-neogeo", "top-ngcd", "top-ngp", "top-md", "top-a2600", "top-a8", "top-sms"},
+    # Player shared by the Sega PAC and the NEC PAC, above the disc contract.
+    "top-laseractive": FOUNDATION | {"top-disc"},
+    "top-core": FOUNDATION | SHARED_HARDWARE,
+    "top-systems": FOUNDATION | {"top-core"},
     # Proc-macro crate (ADR-0003 section 12): build-time only, no
     # workspace dependencies, outside CORE_LAYER.
     DERIVE_CRATE: set(),
     # Single-step vector rig (ADR-0004 section 11): std, outside
     # CORE_LAYER, drives the chip crates through the foundation traits.
-    "top-vectors": FOUNDATION | CHIP_CRATES,
+    "top-vectors": FOUNDATION,
     # SH-2 stage-level reference (ADR-0004 section 6.3): outside
     # CORE_LAYER; foundation only, never the fold (see also
     # FORBIDDEN_TRANSITIVE).
@@ -284,30 +253,30 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # Host-side table generator (ADR-0004 section 5.2): in the workspace
     # under tools/tablegen, outside CORE_LAYER, no top-* dependencies.
     "tablegen": set(),
-    "md-bench": {"top-core", "top-host-api", "top-probe", "top-session", "top-state",
+    "md-bench": {"top-systems", "top-host-api", "top-probe", "top-session", "top-state",
                  "top-runtime", "top-gfx"},
     "join-bench": set(),
     # Host bench tool: loads media through top-content like the desktop does.
-    "top-bench": {"top-core", "top-runtime", "top-session", "top-host-api", "top-content"},
+    "top-bench": {"top-systems", "top-runtime", "top-session", "top-host-api", "top-content"},
     # Shared audio options and firmware lookup. The Atari 2600 runner drives
     # the session through the host API and decodes cheat codes.
     "top-run": {
         "top-cheats",
         "top-content",
-        "top-core",
+        "top-systems",
         "top-host-api",
         "top-runtime",
         "top-session",
     },
     # Headless sweep tool driving cartridge systems through core/session.
-    "compat-sweep": {"top-core", "top-session", "top-cart", "top-host-api"},
+    "compat-sweep": {"top-systems", "top-session", "top-cart", "top-host-api"},
     "top-tablegen": set(),
     # Pure-logic session/media layer (ADR-0001 layer 2).
-    "top-media": FOUNDATION | {"top-core"},
+    "top-media": FOUNDATION | {"top-systems"},
     # V810 listings share the CPU decoder before the PC-FX board exists.
     # CDL and symbol exports share the host API's no_std address types.
-    "top-probe": FOUNDATION | {"top-core", "top-v810", "top-host-api"},
-    "top-session": FOUNDATION | {"top-core", "top-media", "top-probe", "top-host-api", "top-enhance"},
+    "top-probe": FOUNDATION | {"top-systems", "top-v810", "top-host-api"},
+    "top-session": FOUNDATION | {"top-systems", "top-media", "top-probe", "top-host-api", "top-enhance"},
     "top-libretro-abi": set(),
     "top-libretro-host": {"top-libretro-abi", "top-host-api"},
     "top-rcheevos": set(),
@@ -320,7 +289,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # The disc importer produces the core's normalized media types
     # (ADR-0016: a typed media interface carries the normalized frame to
     # the board; the core never depends on top-content).
-    "top-content": {"top-cart", "top-core", "top-music"},
+    "top-content": {"top-cart", "top-systems", "top-music"},
     "top-mmi-synth": set(),
     # Desktop Music mode wiring (ADR-0018 D1) sits in the app shell.
     "top-app": {"top-content", "top-host-api", "top-session", "top-runtime", "top-ui",
@@ -333,7 +302,8 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # top-runtime owns the worker and the run driver above the session).
     "top-runtime": FOUNDATION | {
         "top-host-api", "top-gfx", "top-media", "top-probe", "top-session", "top-enhance",
-        "top-sound-rig", "top-content", "top-core", "top-libretro-host",
+        "top-sound-rig", "top-content", "top-systems", "top-libretro-host",
+        "top-workbench",
     },
     # Debugger panels (ADR-0013/0014) read probe listings/symbols; the
     # Music mode module edits the top-music model (ADR-0018 D1).
@@ -342,22 +312,20 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # only top-ui and top-app may name it.
     "top-i18n": set(),
     "top-ffi": FOUNDATION | {
-        "top-core", "top-media", "top-probe", "top-session", "top-enhance",
+        "top-systems", "top-media", "top-probe", "top-session", "top-enhance",
         "top-runtime",
     },
     # Front-ends sit on the session layer, never on top-runtime.
     "top-libretro": FOUNDATION | {
-        "top-cart", "top-host-api", "top-libretro-abi", "top-core", "top-media", "top-probe", "top-session", "top-enhance", "top-gfx",
+        "top-cart", "top-host-api", "top-libretro-abi", "top-systems", "top-media", "top-probe", "top-session", "top-enhance", "top-gfx",
     },
     "top-cli": FOUNDATION | {
-        "top-core", "top-media", "top-probe", "top-session", "top-enhance",
+        "top-systems", "top-media", "top-probe", "top-session", "top-enhance",
     },
     "top-mcp": FOUNDATION | {
-        "top-host-api", "top-core", "top-media", "top-probe", "top-session", "top-enhance",
+        "top-host-api", "top-systems", "top-media", "top-probe", "top-session", "top-enhance",
     },
 }
-for _chip in CHIP_CRATES:
-    ALLOWED_WORKSPACE_DEPS[_chip] = set(FOUNDATION)
 
 # External (crates.io) dependencies verified as no_std and therefore allowed
 # in CORE_LAYER crates. RustCrypto sha1 and sha2 0.10 declare #![no_std].
@@ -415,12 +383,13 @@ DYN_ALLOWLIST: dict[str, str] = {
 DYN_SITES: dict[str, dict[str, str]] = {
     "crates/top-bus/src/a7800.rs": {"Any": "typed debugger page, opened by the session"},
     "crates/top-bus/src/lib.rs": {"Fn": "side-effect-free peeks given to an observer"},
-    "crates/top-core/src/a7800/mod.rs": {"FnMut": "board events of an observed run"},
+    "crates/top-bus/src/telemetry.rs": {"FnMut": "diagnostic drain, once per host poll"},
+    "crates/top-core/src/a7800/ext.rs": {"FnMut": "board events of an observed run"},
+    "crates/top-core/src/a7800/session.rs": {"FnMut": "board events of an observed run"},
     "crates/top-core/src/a7800/slots.rs": {"FnMut": "board events of an observed run"},
-    "crates/top-core/src/diagnostics.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/exec.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/gba/board.rs": {"FnMut": "optional event trace, absent in Play"},
-    "crates/top-core/src/iso9660.rs": {"FnMut": "2,048-byte block reads at identification"},
+    "crates/top-disc/src/iso9660.rs": {"FnMut": "2,048-byte block reads at identification"},
     "crates/top-core/src/mcd/mod.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/md/chips.rs": {"FnMut": "raster and FIFO events of an observed run"},
     "crates/top-core/src/md/machine.rs": {"FnMut": "diagnostic drain, once per host poll"},
@@ -440,11 +409,11 @@ DYN_SITES: dict[str, dict[str, str]] = {
         "Fn": "board factory, once per cartridge mount",
         "M92Host": "M92 board behind a cartridge window",
     },
-    "crates/top-core/src/x32/pro/m92.rs": {"Host": "M92 board behind a cartridge window"},
     "crates/top-huc6272/src/king.rs": {"FnMut": "KRAM grant observer (#1919)"},
     "crates/top-lspc/src/fetch.rs": {"Fn": "VRAM reader of the fix-bank rule (#1919)"},
     "crates/top-neogeo/src/fetch.rs": {"Fn": "VRAM reader of the fix-bank rule (#1919)"},
     "crates/top-vdp/src/ports/render.rs": {"FnMut": "raster events of an observed run"},
+    "crates/top-x32/src/m92.rs": {"Host": "M92 board behind a cartridge window"},
 }
 
 # `Inspect` observers shipped beside `Mux`, one per family debugger, and the
@@ -478,6 +447,10 @@ ISLAND_LOCAL_CELLS: dict[str, tuple[str, str]] = {
 # Bound state structs that still derive Default (ADR-0007 section 9, #1919).
 # Only shrink this list: state each power-on value and delete the entry.
 DERIVED_POWER_ON: dict[str, set[str]] = {
+    "crates/top-a7800/src/audio.rs": {"Mixer"},
+    "crates/top-a7800/src/decode.rs": {"Control"},
+    "crates/top-a7800/src/gun.rs": {"Gun"},
+    "crates/top-a7800/src/ports.rs": {"SnesShift"},
     "crates/top-agb-ppu/src/compose.rs": {"Color", "Mix"},
     "crates/top-agb-ppu/src/obj.rs": {"ObjEngine"},
     "crates/top-agb-ppu/src/state.rs": {"AgbPpuState"},
@@ -489,27 +462,25 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-cart/src/microwire.rs": {"Continuation"},
     "crates/top-cart/src/neogeo/mod.rs": {"PWindows"},
     "crates/top-cart/src/ngp/flash.rs": {"ChipState", "Flash"},
-    "crates/top-core/src/a7800/audio.rs": {"Mixer"},
-    "crates/top-core/src/a7800/decode.rs": {"Control"},
-    "crates/top-core/src/a7800/gun.rs": {"Gun"},
-    "crates/top-core/src/a7800/ports.rs": {"SnesShift"},
+    "crates/top-cart/src/pce/card/arcade.rs": {"PceArcadePort", "PceArcadeView"},
+    "crates/top-cart/src/pce/card/mod.rs": {"CardState"},
     "crates/top-core/src/a7800/slots.rs": {"BoardState"},
-    "crates/top-core/src/gb/cart/mbc3.rs": {"RtcSnapshot"},
+    "crates/top-cart/src/gb/mbc3.rs": {"RtcSnapshot"},
     "crates/top-core/src/gb/pair.rs": {"Drives"},
     "crates/top-core/src/gba/board.rs": {"Context"},
-    "crates/top-core/src/gba/cart/eeprom.rs": {"Eeprom"},
-    "crates/top-core/src/gba/cart/flash.rs": {"Flash"},
-    "crates/top-core/src/gba/cart/gpio.rs": {"Gpio"},
-    "crates/top-core/src/gba/cart/rtc.rs": {"Rtc"},
+    "crates/top-cart/src/gba/cart/eeprom.rs": {"Eeprom"},
+    "crates/top-cart/src/gba/cart/flash.rs": {"Flash"},
+    "crates/top-cart/src/gba/cart/gpio.rs": {"Gpio"},
+    "crates/top-cart/src/gba/cart/rtc.rs": {"Rtc"},
     "crates/top-core/src/gba/cheats.rs": {"Cheats"},
-    "crates/top-core/src/gba/dma.rs": {"Channel", "Dma"},
-    "crates/top-core/src/gba/firmware.rs": {"Firmware"},
-    "crates/top-core/src/gba/irq.rs": {"Irq", "Registers"},
-    "crates/top-core/src/gba/power.rs": {"Power"},
-    "crates/top-core/src/gba/prefetch.rs": {"Prefetch"},
-    "crates/top-core/src/gba/sio.rs": {"Sio"},
-    "crates/top-core/src/gba/sound.rs": {"DirectFifo"},
-    "crates/top-core/src/gba/timers.rs": {"Timer", "Timers"},
+    "crates/top-gba/src/dma.rs": {"Channel", "Dma"},
+    "crates/top-gba/src/firmware.rs": {"Firmware"},
+    "crates/top-gba/src/irq.rs": {"Irq", "Registers"},
+    "crates/top-gba/src/power.rs": {"Power"},
+    "crates/top-gba/src/prefetch.rs": {"Prefetch"},
+    "crates/top-gba/src/sio.rs": {"Sio"},
+    "crates/top-gba/src/sound.rs": {"DirectFifo"},
+    "crates/top-gba/src/timers.rs": {"Timer", "Timers"},
     "crates/top-core/src/jag/board.rs": {"BoardState"},
     "crates/top-core/src/jag/op.rs": {"ObjectProcessor"},
     "crates/top-core/src/jag/ports.rs": {"Ports"},
@@ -518,26 +489,18 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-core/src/ngp/mcu/interrupt.rs": {"Interrupts"},
     "crates/top-core/src/ngp/mcu/serial.rs": {"Serial"},
     "crates/top-core/src/ngp/mcu/timers.rs": {"Pair", "Timers"},
-    "crates/top-core/src/pce/cd/adpcm.rs": {"AdpcmView"},
-    "crates/top-core/src/pce/cd/board.rs": {"SuperState"},
-    "crates/top-core/src/pce/input/mod.rs": {"PadState"},
-    "crates/top-core/src/pce/input/port.rs": {"PortEvent", "SlotState"},
-    "crates/top-core/src/pce/mapper/arcade.rs": {"PceArcadePort", "PceArcadeView"},
-    "crates/top-core/src/pce/mapper/mod.rs": {"CardState"},
-    "crates/top-core/src/pce/sound.rs": {"SoundState"},
     "crates/top-core/src/pce/state.rs": {"StampedInput"},
-    "crates/top-core/src/pce/video/mod.rs": {"Raster"},
     "crates/top-core/src/pcfx/bus.rs": {"Gates"},
     "crates/top-core/src/pcfx/input.rs": {"KPort", "Port"},
     "crates/top-core/src/pcfx/machine.rs": {"ClockState"},
     "crates/top-core/src/pcfx/soundbox.rs": {"Channel", "GainFilter"},
     "crates/top-core/src/pcfx/soundbox/mixer.rs": {"Mixer"},
     "crates/top-core/src/pcfx/timer.rs": {"Timer"},
-    "crates/top-core/src/sms/io.rs": {"GgIo", "HostChangeState", "PeripheralState"},
+    "crates/top-sms/src/io.rs": {"GgIo", "HostChangeState", "PeripheralState"},
     "crates/top-core/src/snes/apu.rs": {"ApuPhase"},
     "crates/top-core/src/snes/dma.rs": {"Hdma"},
-    "crates/top-core/src/snes/peripheral.rs": {"Peripheral", "SnesGunInput", "SnesMouseInput"},
-    "crates/top-core/src/snes/ppu.rs": {"Raster"},
+    "crates/top-snes/src/peripheral.rs": {"Peripheral", "SnesGunInput", "SnesMouseInput"},
+    "crates/top-snes/src/ppu.rs": {"Raster"},
     "crates/top-core/src/x32/cooperative.rs": {"Devices", "State"},
     "crates/top-core/src/x32/peer.rs": {"Turns"},
     "crates/top-core/src/x32/turn.rs": {"Turns"},
@@ -589,6 +552,12 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
         "SpriteLine", "Tile",
     },
     "crates/top-w65c816/src/lib.rs": {"InterruptLines"},
+    "crates/top-pce/src/cd/adpcm.rs": {"AdpcmView"},
+    "crates/top-pce/src/cd/board.rs": {"SuperState"},
+    "crates/top-pce/src/input/mod.rs": {"PadState"},
+    "crates/top-pce/src/input/port.rs": {"PortEvent", "SlotState"},
+    "crates/top-pce/src/sound.rs": {"SoundState"},
+    "crates/top-pce/src/video/mod.rs": {"Raster"},
 }
 
 # Checked-in generator lock files at the repository root (ADR-0003
@@ -781,7 +750,126 @@ def rs_files(crate_dir: Path) -> list[Path]:
     return sorted(src.rglob("*.rs"))
 
 
-def check_crates(root: Path, errors: list[str]) -> dict[str, set[str]]:
+@dataclass(frozen=True)
+class ArchitectureRules:
+    chip_crates: set[str]
+    core_layer: set[str]
+    allowed_workspace_deps: dict[str, set[str]]
+
+
+def check_containment_cycles(contains: dict[str, set[str]], errors: list[str]) -> None:
+    """Report cycles in the family containment graph, naming the crates of each."""
+    done: set[str] = set()
+
+    def visit(name: str, trail: list[str]) -> None:
+        if name in trail:
+            cycle = trail[trail.index(name):] + [name]
+            errors.append(f"top-arch contains cycle: {' -> '.join(cycle)}")
+            return
+        if name in done:
+            return
+        for dep in sorted(contains[name]):
+            visit(dep, trail + [name])
+        done.add(name)
+
+    for name in sorted(contains):
+        visit(name, [])
+
+
+def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
+    """Resolve declarations from the same package manifests the lint checks."""
+    packages = {}
+    for path in all_manifests(root):
+        package = load_toml(path).get("package") or {}
+        if name := package.get("name"):
+            packages[name] = (path.relative_to(root), package)
+
+    declarations = {}
+    contains: dict[str, set[str]] = {}
+    for name, (path, package) in packages.items():
+        metadata = package.get("metadata") or {}
+        if "top-arch" not in metadata:
+            continue
+        label = f"{path}: crate '{name}' [package.metadata.top-arch]"
+        if name in ALLOWED_WORKSPACE_DEPS or name in RESERVED_CHIPS:
+            errors.append(f"{label} is registered in both Cargo.toml and tools/arch_lint.py")
+            continue
+        declaration = metadata["top-arch"]
+        if not isinstance(declaration, dict):
+            errors.append(f"{label} must be a table")
+            continue
+        layer = declaration.get("layer")
+        if layer not in ("chip", "family", "machine"):
+            errors.append(f"{label} has unknown layer {layer!r}; expected 'chip', 'family' or 'machine'")
+            continue
+        keys = {"layer", "deps", "foundation", "contains"} if layer == "family" else {"layer", "deps"}
+        for key in sorted(declaration.keys() - keys):
+            errors.append(f"{label} has unknown key '{key}' for layer '{layer}'")
+        deps = declaration.get("deps", [])
+        if not isinstance(deps, list) or not all(isinstance(dep, str) for dep in deps):
+            errors.append(f"{label} deps must be a list of workspace crate names")
+            deps = []
+        foundation = declaration.get("foundation", sorted(FOUNDATION))
+        if not isinstance(foundation, list) or not all(isinstance(dep, str) for dep in foundation):
+            errors.append(f"{label} foundation must be a list of foundation crate names")
+            foundation = []
+        for dep in sorted(set(foundation) - FOUNDATION):
+            errors.append(f"{label} foundation edge '{dep}' must name a foundation crate")
+        declarations[name] = (layer, set(deps), set(foundation) & FOUNDATION)
+        if layer == "family":
+            contained = declaration.get("contains", [])
+            if not isinstance(contained, list) or not all(isinstance(dep, str) for dep in contained):
+                errors.append(f"{label} contains must be a list of family crate names")
+                contained = []
+            contains[name] = set(contained)
+
+    chips = RESERVED_CHIPS | {name for name, (layer, _, _) in declarations.items() if layer == "chip"}
+    families = {name for name, (layer, _, _) in declarations.items() if layer == "family"}
+    machines = {name for name, (layer, _, _) in declarations.items() if layer == "machine"}
+    family_deps = FOUNDATION | chips | SHARED_HARDWARE
+    machine_deps = family_deps | families | {"top-core"}
+    layer_deps = {
+        "chip": (FOUNDATION, "foundation crates"),
+        "family": (family_deps, "foundation crates, chips, top-audio or top-laseractive"),
+        "machine": (machine_deps, "top-core, foundation crates, chips, families, top-audio or top-laseractive"),
+    }
+    allowed = dict(ALLOWED_WORKSPACE_DEPS)
+    allowed["top-core"] = allowed["top-core"] | chips | families
+    allowed["top-systems"] = allowed["top-systems"] | machines
+    allowed["top-vectors"] = allowed["top-vectors"] | chips
+    allowed.update({name: set(FOUNDATION) for name in RESERVED_CHIPS})
+    for name, (layer, deps, foundation) in declarations.items():
+        path = packages[name][0]
+        permitted, rule = layer_deps[layer]
+        for dep in sorted(deps):
+            if dep not in packages:
+                errors.append(f"{path}: crate '{name}' top-arch deps edge '{dep}' is not a workspace crate")
+            elif dep not in permitted:
+                hint = ""
+                if layer == "family" and dep in families - {name}:
+                    hint = ("; a console that physically contains another family's hardware "
+                            "declares it under `contains`")
+                errors.append(f"{path}: {layer} crate '{name}' top-arch deps edge '{dep}' "
+                              f"is forbidden; {layer} declarations may name only {rule}{hint}")
+        allowed[name] = foundation | (deps & permitted & packages.keys())
+    for name, contained in contains.items():
+        path = packages[name][0]
+        for dep in sorted(contained):
+            if dep not in packages:
+                errors.append(f"{path}: crate '{name}' top-arch contains edge '{dep}' is not a workspace crate")
+            elif dep == name:
+                errors.append(f"{path}: family crate '{name}' top-arch contains itself")
+            elif dep not in families:
+                errors.append(f"{path}: family crate '{name}' top-arch contains edge '{dep}' "
+                              "is forbidden; contains may name only other family crates")
+        contains[name] = contained & families - {name}
+        allowed[name] |= contains[name]
+    check_containment_cycles(contains, errors)
+    return ArchitectureRules(chips, BASE_CORE_LAYER | chips | families | machines, allowed)
+
+
+def check_crates(root: Path, errors: list[str], rules: ArchitectureRules | None = None) -> dict[str, set[str]]:
+    rules = rules if rules is not None else architecture_rules(root, errors)
     workspace_manifest = load_toml(root / "Cargo.toml") if (root / "Cargo.toml").is_file() else {}
     workspace_deps = (workspace_manifest.get("workspace") or {}).get("dependencies") or {}
 
@@ -793,17 +881,17 @@ def check_crates(root: Path, errors: list[str]) -> dict[str, set[str]]:
             errors.append(f"{manifest_path}: missing [package] name")
             continue
         rel = manifest_path.relative_to(root)
-        if package not in ALLOWED_WORKSPACE_DEPS:
+        if package not in rules.allowed_workspace_deps:
             errors.append(
                 f"{rel}: crate '{package}' is not registered in "
-                "tools/arch_lint.py ALLOWED_WORKSPACE_DEPS; add it with its "
-                "allowed edges before adding the crate"
+                "tools/arch_lint.py ALLOWED_WORKSPACE_DEPS; register a family, chip or machine "
+                "with [package.metadata.top-arch] in its Cargo.toml"
             )
             continue
         workspace, external = dependency_names(manifest, workspace_deps)
         graph[package] = workspace
 
-        allowed = ALLOWED_WORKSPACE_DEPS[package]
+        allowed = rules.allowed_workspace_deps[package]
         test_only = TEST_ONLY_WORKSPACE_DEPS.get(package, set())
         if test_only:
             shipped_edges = dependency_names(without_dev_dependencies(manifest), workspace_deps)[0]
@@ -815,16 +903,16 @@ def check_crates(root: Path, errors: list[str]) -> dict[str, set[str]]:
                 f"{rel}: '{package}' may not depend on '{dep}' "
                 f"(allowed: {sorted(allowed) or 'none'})"
             )
-        if package in CHIP_CRATES:
-            for dep in sorted(workspace & CHIP_CRATES):
+        if package in rules.chip_crates:
+            for dep in sorted(workspace & rules.chip_crates):
                 errors.append(
                     f"{rel}: chip crate '{package}' may not depend on chip "
                     f"crate '{dep}' (chips depend only on top-time/top-state/top-bus)"
                 )
-        if package in CORE_LAYER:
+        if package in rules.core_layer:
             allowed_external = set(ALLOWED_EXTERNAL_DEPS)
             test_only_ext = TEST_ONLY_EXTERNAL_DEPS.get(package, set())
-            if test_only_ext and package not in CHIP_CRATES:
+            if test_only_ext and package not in rules.chip_crates:
                 shipped_ext = dependency_names(without_dev_dependencies(manifest), workspace_deps)[1]
                 allowed_external = allowed_external | (test_only_ext - shipped_ext)
             for dep in sorted(external - allowed_external):
@@ -839,7 +927,7 @@ def check_crates(root: Path, errors: list[str]) -> dict[str, set[str]]:
             else:
                 text = lib_rs.read_text(encoding="utf-8")
                 spec_only = (
-                    package in CHIP_CRATES
+                    package in rules.chip_crates
                     and text.startswith("//!")
                     and all(not line.strip() or line.startswith("//!") for line in text.splitlines())
                 )
@@ -879,7 +967,7 @@ def check_crates(root: Path, errors: list[str]) -> dict[str, set[str]]:
             stack.extend(graph.get(node, set()))
         return seen
 
-    below_session = CORE_LAYER | PURE_FRONTEND | {"top-media"}
+    below_session = rules.core_layer | PURE_FRONTEND | {"top-media"}
     for crate in sorted(below_session & graph.keys()):
         for dep in sorted(closure(crate)):
             if dep in {"top-libretro-abi", "top-runtime"} or dep.startswith("top-gfx"):
@@ -921,6 +1009,8 @@ def check_frontend_sources(root: Path, errors: list[str]) -> None:
         if "#![deny(clippy::float_arithmetic)]" not in lines:
             errors.append(f"'{package}' must deny clippy::float_arithmetic")
         for source in rs_files(directory):
+            if source.relative_to(root).as_posix() in STD_SITES:
+                continue
             code = strip_noncode(source.read_text(encoding="utf-8"))
             if re.search(r"\bextern\s+crate\s+(?:r#)?std\b", code):
                 errors.append(f"{source.relative_to(root)}: '{package}' may not import std")
@@ -1249,15 +1339,16 @@ def check_features(root: Path, errors: list[str]) -> None:
             )
 
 
-def check_locks(root: Path, errors: list[str]) -> None:
+def check_locks(root: Path, errors: list[str], *, rules: ArchitectureRules | None = None) -> None:
     """Lock files must exist once generator-produced tables exist.
 
     Presence only: whether a rebuild leaves a lock unchanged needs
     tools/tablegen to run, which a static lint cannot do (ADR-0003
     sections 6.1-6.3, 17).
     """
+    rules = rules if rules is not None else architecture_rules(root, errors)
     dirs = crate_dirs(root)
-    has_chip = any(name in CHIP_CRATES for name in dirs)
+    has_chip = any(name in rules.chip_crates for name in dirs)
     has_tablegen = any(name in ("tablegen", "top-tablegen") for name in dirs)
     if not (has_chip or has_tablegen):
         return
@@ -1281,10 +1372,11 @@ def _stripped_lines(path: Path) -> list[str]:
     return strip_noncode(text).splitlines()
 
 
-def check_core_source_rules(root: Path, errors: list[str]) -> None:
-    """Float, dyn allowlist and MemBlock-pointer rules in CORE_LAYER."""
+def check_core_source_rules(root: Path, errors: list[str], *, rules: ArchitectureRules | None = None) -> None:
+    """Float, dyn allowlist and MemBlock-pointer rules for the core layer."""
+    rules = rules if rules is not None else architecture_rules(root, errors)
     for package, crate_dir in sorted(crate_dirs(root).items()):
-        if package not in CORE_LAYER:
+        if package not in rules.core_layer:
             continue
         for path in production_rs_files(crate_dir):
             rel = path.relative_to(root)
@@ -1369,19 +1461,20 @@ def _requires_positive_hook_guard(rust: RustText, start: int, end: int) -> bool:
     return guarded or (term > start and _requires_positive_hook_guard(rust, term, end))
 
 
-def check_hook_guards(root: Path, errors: list[str]) -> None:
+def check_hook_guards(root: Path, errors: list[str], *, rules: ArchitectureRules | None = None) -> None:
     """Hook calls only inside an OBSERVED / ENABLED guard (ADR-0004 s.9).
 
     Textual approximation over balanced tokens: a call counts as guarded
     inside an `if` block whose condition is a positive OBSERVED / ENABLED /
-    ACCESS_PROBES path or requires one through `&&`, or in the remainder of an
-    enclosing block after an exact early-return guard
-    `if !<path>::(OBSERVED|ENABLED|ACCESS_PROBES)
+    ACCESS_PROBES / STEPPED path or requires one through `&&`, or in the
+    remainder of an enclosing block after an exact early-return guard
+    `if !<path>::(OBSERVED|ENABLED|ACCESS_PROBES|STEPPED)
     { ... return ...; }`. `ProbeEvent::` is suppressed only inside match-arm
     patterns (before `=>`) and the pattern argument of `matches!(...)`.
     """
+    rules = rules if rules is not None else architecture_rules(root, errors)
     for package, crate_dir in sorted(crate_dirs(root).items()):
-        if package not in CORE_LAYER:
+        if package not in rules.core_layer:
             continue
         for path in production_rs_files(crate_dir):
             rel = path.relative_to(root)
@@ -1987,15 +2080,16 @@ def island_escapes(code):
     return escapes
 
 
-def check_island_ownership(root: Path, errors: list[str], target_dir: Path | None = None) -> None:
+def check_island_ownership(root: Path, errors: list[str], target_dir: Path | None = None, *, rules: ArchitectureRules | None = None) -> None:
     """Check core source, quoted derive tokens and available generated schema source.
 
     rustc's forbid(unsafe_code) and each island's Send assertion check the
     compiled type graph separately.
     """
+    rules = rules if rules is not None else architecture_rules(root, errors)
     sources = []
     for package, crate in sorted(crate_dirs(root).items()):
-        if package in CORE_LAYER or package == DERIVE_CRATE:
+        if package in rules.core_layer or package == DERIVE_CRATE:
             sources.extend(production_rs_files(crate))
     if (root / "crates/top-state/Cargo.toml").is_file():
         cargo_out = target_dir if target_dir is not None else root / "target"
@@ -2176,8 +2270,9 @@ class TypeIndex:
         return (candidates[0], name) if len(candidates) == 1 else None
 
 
-def check_scalar_defaults(root, errors, files=None):
-    files = files if files is not None else rust_files(root, CORE_LAYER)
+def check_scalar_defaults(root, errors, files=None, *, rules: ArchitectureRules | None = None):
+    rules = rules if rules is not None else architecture_rules(root, errors)
+    files = files if files is not None else rust_files(root, rules.core_layer)
     index = TypeIndex(files)
     seen = set()
     aliases = set()
@@ -2293,10 +2388,11 @@ def irrefutable_pattern(words):
                for word in words)
 
 
-def check_action_matches(root, errors, files=None):
+def check_action_matches(root, errors, files=None, *, rules: ArchitectureRules | None = None):
     """Enforce the textual selector rules (ADR-0007 §12.2)."""
-    files = files if files is not None else rust_files(root, CHIP_CRATES)
-    for package in sorted(CHIP_CRATES):
+    rules = rules if rules is not None else architecture_rules(root, errors)
+    files = files if files is not None else rust_files(root, rules.chip_crates)
+    for package in sorted(rules.chip_crates):
         chip = [file for file in files if file.package == package]
         enums = {name: (file, decl, derives, mark)
                  for file in chip for name, (decl, derives, mark) in file.types.items()
@@ -2468,10 +2564,11 @@ def check_selectors(file, root, errors, selectors, enums, constants, selector_fi
                 report(i, "comparison against a named selector variant")
 
 
-def check_upc_assignments(root: Path, errors: list[str]) -> None:
+def check_upc_assignments(root: Path, errors: list[str], *, rules: ArchitectureRules | None = None) -> None:
     """No assignment to `upc` outside the engine (ADR-0004 s.5.1, 17)."""
+    rules = rules if rules is not None else architecture_rules(root, errors)
     for package, crate_dir in sorted(crate_dirs(root).items()):
-        if package not in CHIP_CRATES:
+        if package not in rules.chip_crates:
             continue
         for path in rs_files(crate_dir):
             if "engine" in path.parts or path.stem.startswith("engine"):
@@ -2582,20 +2679,21 @@ def main() -> int:
 
 def run_checks(root: Path, target_dir: Path | None) -> int:
     errors: list[str] = []
-    graph = check_crates(root, errors)
+    rules = architecture_rules(root, errors)
+    graph = check_crates(root, errors, rules)
     if (root / "Cargo.toml").is_file():
         check_frontend_sources(root, errors)
         check_frontend_resolve(root, errors)
         check_shipped_dependencies(root, errors)
     check_features(root, errors)
-    check_locks(root, errors)
-    check_core_source_rules(root, errors)
-    check_island_ownership(root, errors, target_dir)
-    check_hook_guards(root, errors)
-    files = rust_files(root, CORE_LAYER)
-    check_scalar_defaults(root, errors, files)
-    check_action_matches(root, errors, files)
-    check_upc_assignments(root, errors)
+    check_locks(root, errors, rules=rules)
+    check_core_source_rules(root, errors, rules=rules)
+    check_island_ownership(root, errors, target_dir, rules=rules)
+    check_hook_guards(root, errors, rules=rules)
+    files = rust_files(root, rules.core_layer)
+    check_scalar_defaults(root, errors, files, rules=rules)
+    check_action_matches(root, errors, files, rules=rules)
+    check_upc_assignments(root, errors, rules=rules)
     check_inspect_mux(root, errors)
     check_hacks(root, errors)
     unknowns_index.check(root, errors)

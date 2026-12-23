@@ -6,7 +6,7 @@
 use alloc::vec::Vec;
 use top_core::{
     Slot, System,
-    ngp::{Machine, Ngp, persist::Lineage},
+    ngp::{Machine, Ngp, NgpExt, NgpStateExt, persist::Lineage},
 };
 use top_host_api::{StateContext, StateError, StateSink};
 use top_state::{HashCache, Scratch, StateHash, file::Directory};

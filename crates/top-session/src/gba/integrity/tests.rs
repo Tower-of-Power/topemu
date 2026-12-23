@@ -51,9 +51,9 @@ fn open_bios_and_direct_boot_are_refused_and_downgraded() {
 fn evidence_records_the_cold_inputs_and_must_match() {
     let mut session = admitted(1);
     let evidence = session.claim_evidence().unwrap();
-    assert_eq!(evidence.content.len, 4);
+    assert_eq!(evidence.content.len, 8);
     assert_eq!(evidence.rtc.second, 37);
-    assert_eq!(session.hardcore_lookup_image().unwrap().len(), 4);
+    assert_eq!(session.hardcore_lookup_image().unwrap().len(), 8);
     let mut other = evidence;
     other.rtc.second = 38;
     assert_eq!(

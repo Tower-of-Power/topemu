@@ -2,11 +2,13 @@
 system: a8
 component: cartridge
 question: "Which chip and command/status timing apply to each board revision, especially SIC! units with Winbond flash?"
-impact: medium
-impact_note: "The wrong ID, unlock mask or erase geometry can make a flasher fail or erase the wrong part of the virtual image."
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
 filed_from: "[Atari 8-bit cartridge specification](../../crates/top-cart/src/a8/mod.rs) (issue #1813)"
 ---
 # U-3354 — MaxFlash and SIC! chip profiles
+
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
 
 ## Question
 

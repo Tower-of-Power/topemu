@@ -7,7 +7,12 @@ fn main() {
 
 #[cfg(feature = "board-exceptions")]
 mod profiles {
-    use std::{collections::BTreeMap, env, fs, io::Write, path::PathBuf};
+    use std::{
+        collections::BTreeMap,
+        env, fs,
+        io::Write,
+        path::{Path, PathBuf},
+    };
 
     const CSV: &str = "../../docs/specs/md/board-profiles.csv";
 
@@ -156,18 +161,35 @@ mod profiles {
         })
     }
 
+    /// The board has one row for each of its two chips, told apart by size.
+    fn write_lock_on(dir: &Path, mut chips: Vec<(u32, [u8; 20])>) {
+        chips.sort_unstable();
+        let [(0x4_0000, patch), (0x20_0000, base)] = chips[..] else {
+            panic!("the lock-on board needs one 2 MiB and one 256 KiB row");
+        };
+        let table = format!(
+            "Chips {{ base: Chip {{ sha1: {base:?}, bytes: 0x20_0000 }}, \
+             patch: Chip {{ sha1: {patch:?}, bytes: 0x4_0000 }} }}"
+        );
+        fs::write(dir.join("lock_on.rs"), table).unwrap();
+    }
+
     pub(super) fn generate() {
         println!("cargo:rerun-if-changed={CSV}");
         let input = fs::read_to_string(CSV).unwrap();
         let mut records = records(&input);
         let columns = records.next().unwrap();
         let mut entries = BTreeMap::new();
+        let mut lock_on = Vec::new();
         for values in records {
             assert_eq!(values.len(), columns.len(), "malformed board profile row");
             let row = Row {
                 columns: &columns,
                 values: &values,
             };
+            if row.field("mapper") == "LockOn" {
+                lock_on.push((row.read::<u32>("rom_size_bytes"), row.sha1()));
+            }
             // Paired boards require both images and a supplied profile.
             if matches!(row.field("mapper"), "LockOn" | "Codemasters2In1") {
                 continue;
@@ -194,8 +216,9 @@ mod profiles {
                 }
             }
         }
-        let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("board_profiles.rs");
-        let mut out = fs::File::create(out).unwrap();
+        let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+        write_lock_on(&dir, lock_on);
+        let mut out = fs::File::create(dir.join("board_profiles.rs")).unwrap();
         writeln!(out, "&[").unwrap();
         for (sha1, (bytes, profile)) in entries {
             let profile = profile.as_deref().unwrap_or("None");

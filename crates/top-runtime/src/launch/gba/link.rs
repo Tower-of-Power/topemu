@@ -168,7 +168,8 @@ struct SeatFiles {
 
 /// The runtime session of a linked desk.
 pub struct GbaLinkDesktop {
-    session: GbaLinkSession,
+    /// On the heap for the same reason as the single console's session.
+    session: Box<GbaLinkSession>,
     files: Vec<SeatFiles>,
     focus: usize,
     picture: Vec<u8>,
@@ -276,6 +277,7 @@ impl GbaLinkDesktop {
             files.push(seat_files);
         }
         let session = GbaLinkSession::launch(NonZeroU64::MIN, GbaLinkTopology::Chain, boots)
+            .map(Box::new)
             .map_err(|error| invalid(format!("Game Boy Advance link failed: {error:?}")))?;
         let (failures, notices) = mpsc::channel();
         let bytes = size[0] as usize * size[1] as usize * BYTES_PER_PIXEL;
@@ -747,6 +749,17 @@ mod tests {
         }
     }
 
+    /// A link launch copies every seat through unoptimized frames that a test
+    /// thread's 2 MiB cannot hold. The runtime's core thread has this stack.
+    fn on_large_stack(test: fn()) {
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(test)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     #[test]
     fn seats_tile_two_to_a_row() {
         assert_eq!(gba_link_picture_size(2), [480, 160]);
@@ -760,74 +773,83 @@ mod tests {
 
     #[test]
     fn a_link_needs_two_to_four_seats() {
-        let dir = tempfile::tempdir().unwrap();
-        for count in [1, 5] {
-            let seats = (0..count).map(|_| launch(Some(image()))).collect();
-            let error = GbaLinkDesktop::open(seats, dir.path()).err().unwrap();
-            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        }
+        on_large_stack(|| {
+            let dir = tempfile::tempdir().unwrap();
+            for count in [1, 5] {
+                let seats = (0..count).map(|_| launch(Some(image()))).collect();
+                let error = GbaLinkDesktop::open(seats, dir.path()).err().unwrap();
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            }
+        });
     }
 
     #[test]
     fn a_later_seat_starts_from_the_standalone_save_without_writing_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let standalone = resolve_pak(image().into_boxed_slice(), Overrides::default())
-            .unwrap()
-            .save_key();
-        let shared = dir.path().join(standalone.filename().unwrap());
-        fs::write(&shared, vec![0x5a; 0x8000]).unwrap();
-        let (mut desktop, _) = GbaLinkDesktop::open(
-            vec![launch(Some(image())), launch(Some(image()))],
-            dir.path(),
-        )
-        .unwrap();
-        for seat in &desktop.files {
-            assert_eq!(
-                seat.battery.as_ref().unwrap().saves.image(),
-                vec![0x5a; 0x8000]
-            );
-        }
-        desktop.finish_console().unwrap();
-        let second = GbaSaveKey {
-            seat: SeatId(1),
-            ..standalone
-        };
-        assert!(!dir.path().join(second.filename().unwrap()).exists());
-        assert_eq!(fs::read(shared).unwrap(), vec![0x5a; 0x8000]);
+        on_large_stack(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let standalone = resolve_pak(image().into_boxed_slice(), Overrides::default())
+                .unwrap()
+                .save_key();
+            let shared = dir.path().join(standalone.filename().unwrap());
+            fs::write(&shared, vec![0x5a; 0x8000]).unwrap();
+            let (mut desktop, _) = GbaLinkDesktop::open(
+                vec![launch(Some(image())), launch(Some(image()))],
+                dir.path(),
+            )
+            .unwrap();
+            for seat in &desktop.files {
+                assert_eq!(
+                    seat.battery.as_ref().unwrap().saves.image(),
+                    vec![0x5a; 0x8000]
+                );
+            }
+            desktop.finish_console().unwrap();
+            let second = GbaSaveKey {
+                seat: SeatId(1),
+                ..standalone
+            };
+            assert!(!dir.path().join(second.filename().unwrap()).exists());
+            assert_eq!(fs::read(shared).unwrap(), vec![0x5a; 0x8000]);
+        });
     }
 
     #[test]
     fn a_wrong_size_save_names_the_console() {
-        let dir = tempfile::tempdir().unwrap();
-        let key = resolve_pak(image().into_boxed_slice(), Overrides::default())
-            .unwrap()
-            .save_key();
-        fs::write(dir.path().join(key.filename().unwrap()), [0; 4]).unwrap();
-        let seats = vec![launch(Some(image())), launch(None)];
-        let error = GbaLinkDesktop::open(seats, dir.path()).err().unwrap();
-        assert!(error.to_string().starts_with("Console 1:"));
+        on_large_stack(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let key = resolve_pak(image().into_boxed_slice(), Overrides::default())
+                .unwrap()
+                .save_key();
+            fs::write(dir.path().join(key.filename().unwrap()), [0; 4]).unwrap();
+            let seats = vec![launch(Some(image())), launch(None)];
+            let error = GbaLinkDesktop::open(seats, dir.path()).err().unwrap();
+            assert!(error.to_string().starts_with("Console 1:"));
+        });
     }
 
     #[test]
     fn pads_and_audio_focus_reach_only_mounted_seats() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut desktop, _) =
-            GbaLinkDesktop::open(vec![launch(Some(image())), launch(None)], dir.path()).unwrap();
-        let pad = |port| HostEvent {
-            at: None,
-            kind: HostEventKind::Pad { port, buttons: 0 },
-        };
-        let focus = |seat: &str| HostEvent {
-            at: None,
-            kind: HostEventKind::Option {
-                key: GBA_LINK_AUDIO_FOCUS_KEY.into(),
-                value: seat.into(),
-            },
-        };
-        assert_eq!(desktop.push_event(pad(1)), Ok(()));
-        assert_eq!(desktop.push_event(pad(2)), Err(EventError::Unsupported));
-        assert_eq!(desktop.push_event(focus("1")), Ok(()));
-        assert_eq!(desktop.push_event(focus("2")), Err(EventError::Unsupported));
-        assert_eq!(desktop.audio_focus(), 1);
+        on_large_stack(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut desktop, _) =
+                GbaLinkDesktop::open(vec![launch(Some(image())), launch(None)], dir.path())
+                    .unwrap();
+            let pad = |port| HostEvent {
+                at: None,
+                kind: HostEventKind::Pad { port, buttons: 0 },
+            };
+            let focus = |seat: &str| HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: GBA_LINK_AUDIO_FOCUS_KEY.into(),
+                    value: seat.into(),
+                },
+            };
+            assert_eq!(desktop.push_event(pad(1)), Ok(()));
+            assert_eq!(desktop.push_event(pad(2)), Err(EventError::Unsupported));
+            assert_eq!(desktop.push_event(focus("1")), Ok(()));
+            assert_eq!(desktop.push_event(focus("2")), Err(EventError::Unsupported));
+            assert_eq!(desktop.audio_focus(), 1);
+        });
     }
 }

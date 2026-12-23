@@ -4,14 +4,14 @@ component: "5A22 HVBJOY & PAL"
 question: "What are the exact HBlank set/clear master clocks for $4212.6, and how are dots stretched on PAL interlaced odd-field scanline 311 (1,368 clocks)?"
 impact: low
 impact_note: "tight HBlank polling loops and PAL interlaced scanline-311 IRQs."
-filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-core/src/snes/board.rs) specifications (issue #778) on 2026-12-20"
+filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-snes/src/board.rs) specifications (issue #778) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1511 — 5A22 `HVBJOY` (`$4212.6`) HBlank exact edge and PAL 1,368-clock interlaced scanline dot stretch
 
 - System — `snes`
 - Impact — low
-- Source keys and contract — 5A22 board specification (`crates/top-core/src/snes/board.rs`), S-SNES-CPU #778, M-SNES epic #651
+- Source keys and contract — 5A22 board specification (`crates/top-snes/src/board.rs`), S-SNES-CPU #778, M-SNES epic #651
 
 ## Question
 

@@ -4,7 +4,50 @@
 - Status: Accepted
 - Date: 2026-12-22
 - Scope: [M-A8 #1805], [#1816]
-- Inputs: [board], [PIA], [SIO], [media], [cartridge], [ANTIC], [GTIA], [POKEY], [oracles], [ADR-0036], [ADR-0005]
+- Inputs: [board], [PIA], [cartridge], [ANTIC], [GTIA], [POKEY], [oracles], [ADR-0036], [ADR-0005]
+
+## Amendment (2026-12-23) — Atari XEGS, cartridge only
+
+The owner's scope decision for [M-A8 #1805] keeps the Atari XEGS as a
+console with a single external cartridge slot. The 400/800, XL and XE
+computer profiles leave the product. The XEGS retains 64 KiB, NTSC/PAL,
+PORTB ROM banking, self-test, the user-supplied OS, optional BASIC and
+built-in game, detachable keyboard, Reset and console keys. Compatible
+tier 1 ROM cartridges, joystick, paddles, trackball and the XG-1 stay
+in scope, along with session features and CPU, video, audio, PIA and
+memory debugging.
+
+D3 and D4 now specify the XEGS with 64 KiB and keyboard detached by
+default. D1 keeps Altirra and its manual as the reference. The disk-based
+Atari800 and MAME recipes from the wider computer scope are retired.
+Acid800 stays as an external oracle by hash. It ships as a disk and
+executables, which the product does not load, so only a test harness may
+place a standalone test in RAM. D7 (SIO), D8 (disk/tape loading), D10 (XEX) and D11 (writable
+media) no longer apply. D9 keeps the XEGS firmware identified by hash.
+A future test or free OS must serve the XEGS. A free BASIC implementation
+is outside scope.
+
+The corresponding computer-only provisions in §§1–3 and 5–8 below are
+historical. All of §4 is superseded. This removes the 800 right slot and
+split bus, 400/800 RNMI route, fixed keyboard connectors, extended RAM
+profiles, SIO drives/cassette/printer, ATR/XFD/ATX/CAS/XEX and the XEX
+loader, flash and tier 2 cartridges, RAM-Cart, R-Time 8, The!Cart,
+mouse, CX85 and tablet. The 130XE split CPU/ANTIC bank window
+leaves the MMU too, so both masters see one map. A retired CART
+type produces `UnsupportedScheme` with its type ID. The Atari 5200 and
+the shared arbiter and chip contracts retain their existing scope.
+
+The `A8PC` machine tag remains reserved. The `A8C2` and `A8RT` rows
+in `schemas/a8.lock` record retired attachment layouts and remain
+append-only. This branch has a board and a synthetic composition test.
+The real machine has no registered state or epoch here to advance.
+
+Retired unknowns, with IDs reserved against reuse: U-3300–3302,
+U-3304–3305, U-3320–3348, U-3353–3356, U-3358–3360 and U-3376–3377.
+The ledger keeps their evidence. U-3303 remains relevant to XEGS PIA
+input decay, and U-3375 still covers the trackball.
+
+## Original decision (2026-12-22)
 
 ## 1. Composition and evidence
 
@@ -29,7 +72,7 @@ boot. [oracles] and its linked recipes specify the available inputs.
 
 | Owner | Boundary |
 | --- | --- |
-| `top-core::a8` | `System<A8>`, composition, scheduler calls, execution/state adapters and observer wiring. Only `run.rs`, `state.rs` and `debug.rs` implement inherent system methods or consume private execution internals. |
+| `top-machine-a8` | `System<A8>` assembly, composition, scheduler calls, execution/state adapters and observer wiring. It uses the public kernel API and owns the A8 system extension traits. The `top-systems` facade re-exports it as `a8`. |
 | `top-a8` | Kernel-free motherboard units and wiring. Own `BoardProfile`, MMU/RAM, PIA wiring, input-level wiring, keyboard, physical SIO units, connectors and attachment graphs. Use `no_std`, workspace lints and forbid unsafe code. |
 | `top-6502`, `top-antic`, `top-gtia`, `top-pokey`, `top-pia` | Own their respective registers, clocks, pipelines, pin state and state codecs. The assembly routes their pins. |
 | `top-sio` | Own SIO wire levels and reduction, timed 8N1 primitives and pure media layouts. `top-a8` owns the independent drive/recorder/printer units which use these primitives. The assembly supplies the connector clock scale. |
@@ -47,13 +90,11 @@ downstream ROM windows while still routing /CCTL. Board-specific
 restrictions such as the 800 right slot and XL/XE trigger wiring live at
 the motherboard. PBI/ECI devices and a general plug-in ABI are outside this scope.
 
-Assembly placement in `top-core` is provisional pending a public kernel
-API. Moving it to a separate crate preserves tags, paths, chunk layouts,
-event order and digests. Register the allowed dependencies of `top-a8` in
-`tools/arch_lint.py`. Keep A8 hooks out of the shared scheduler, observer and
-central debugger traits. Debug issues extend
-`top-host-api/src/debug/family/a8.rs` and use one non-generic session observer
-with one Inspect instantiation. `Play` compiles out observation.
+Declare the allowed dependencies of `top-a8` and `top-machine-a8` under
+`[package.metadata.top-arch]` in their respective manifests. Keep A8 hooks
+out of the shared scheduler, observer and central debugger traits. Debug
+issues extend `top-host-api/src/debug/family/a8.rs` and use one non-generic
+session observer with one Inspect instantiation. `Play` compiles out observation.
 
 ## 2. Clock, arbiter and cycle order
 
@@ -222,7 +263,7 @@ before the POKEY clock, then the granted CPU transfer. At the receiver
 phase, observe post-clock/post-write SOD. Start a newly asserted
 COMMAND collection before bytes due there, accept the sampled byte
 before applying COMMAND negation, and then evaluate the ready frame.
-Already busy drives follow the deaf/data-frame behaviour in [SIO].
+Already busy drives follow the deaf/data-frame behaviour in the original SIO specification.
 A response scheduled at this same tick begins in the final settle and
 does not rerun POKEY's clock. Bus effects and device deadlines visible
 at the same timestamp are serialized by phase, then by stable port path
@@ -273,7 +314,7 @@ and weak generation in the drive. CAS is an immutable logical level
 stream. The transport advances one sample per 56 slots, with the
 first sample one slot after starting. XEX produces ordered segments;
 #1828 builds a deterministic virtual disk with the project's ca65 loader,
-which runs via the stock OS, D1 and SIO and carries out [media] rules
+which runs via the stock OS, D1 and SIO and carries out the original media rules
 30–31 in guest code. Record source and generated disk hashes and the
 loader recipe/version and binary hash. No direct memory injection.
 Record disk or tape availability in the session manifest.
@@ -288,6 +329,12 @@ write-protected one, read-only and without a block. A format that does not
 fit the block ends in a drive error (U-3335). `DiskDelta` is only the host
 form of those writes: compute it from the block to save or export, and
 load it before power-on.
+
+Writable tapes follow the same rule: each has its own fixed-size
+media-backed block, keyed by manifest index + 1 on a path of its own, and
+a savestate carries no CAS or delta bytes. The capacity is fixed at launch
+to the larger of the source's length and 30 minutes of tape, and a source
+over the limit of the recorder specification (quirk 52) is read-only.
 
 Use a mutable `FlashDelta` per flash unit. A disk or flash write is
 visible to the guest immediately at the emulated effect, and the session
@@ -367,7 +414,7 @@ errors, and keep a failed validation atomic.
 | Profile / connector | `UnsupportedModel`, `InvalidRamProfile`, `WrongConnector`, `DuplicateDeviceAddress`, `UnsupportedDevice`; identify the profile or physical path involved. |
 | Firmware | `MissingFirmware { role }`, `WrongFirmwareSize`, `UnrecognizedFirmware`, `IncompatibleFirmware`; include actual hash/length and expected role/profile as available. |
 | Cartridge | `UnsupportedScheme { type_id }`, `InvalidOverride`, `InvalidPayloadSize`, `AmbiguousScheme { candidates }`, `AmbiguousFamily { candidates }`; retain header diagnostics and candidate scheme IDs. |
-| Media | `UnsupportedExtension { extension }` for explicitly excluded formats. Preserve [media]'s typed parser variants including `Truncated`, `Unrecognised` and `NotAtariExecutable`. Distinguish supported media awaiting a later implementation from a malformed image. |
+| Media | `UnsupportedExtension { extension }` for explicitly excluded formats. Preserve the media parser's typed variants including `Truncated`, `Unrecognised` and `NotAtariExecutable`. Distinguish supported media awaiting a later implementation from a malformed image. |
 | Mount, state and persistence | `WrongMediaKind`, `DeltaIdentityMismatch`, malformed delta, codec/report error, `StoreConflict` or I/O error. Runtime write protect and no disk are guest wire results. |
 | Session | Bad timestamp/domain, bad port/event payload, media outside manifest, or operation refused with claim and reason. Validation precedes enqueue. |
 
@@ -386,8 +433,8 @@ sibling identities, including during arbiter extraction.
 
 | Layer | State and identity |
 | --- | --- |
-| Cold identity | Resolved physical profile, fitted RAM and standard/rate, ordered connector paths and device models, independently resolved cartridge schemes, normalized mapped firmware and media digests, geometry, write protection, virtual disk loader identity, audio profile, boot inputs/policy, seed and initial durable digest. Use SHA-1 for external inventories and SHA-256 contents in canonical identity. Stable identity uses digests of the resolved mapped firmware slices and cartridge payloads before transforms; record envelope and source provenance separately. |
-| Mutable state | Board and chip clocks, CPU proposal/grant/effect/completion, memory, retained bus bytes, pending pin updates and input cursor, ANTIC beam and partially completed slot, GTIA pipelines and half-clock output frontier, POKEY serial/charge/scan/audio state, PIA flags/history/decay, downstream cart latches and clocks, SIO lines, device deadlines/receivers/transport/mechanics, disk mount generation, per-disk scalars and written-content blocks, and flash working deltas. A savestate never carries `DiskDelta` bytes. A mounted image reference is state after launch and must resolve by hash in the manifest. |
+| Cold identity | Resolved physical profile, fitted RAM and standard/rate, ordered connector paths and device models, independently resolved cartridge schemes, normalized mapped firmware and media digests, geometry, write protection, virtual disk loader identity, audio profile, boot inputs/policy, seed and initial durable digest, and each tape's capacity, format and initial revision. Use SHA-1 for external inventories and SHA-256 contents in canonical identity. Stable identity uses digests of the resolved mapped firmware slices and cartridge payloads before transforms; record envelope and source provenance separately. |
+| Mutable state | Board and chip clocks, CPU proposal/grant/effect/completion, memory, retained bus bytes, pending pin updates and input cursor, ANTIC beam and partially completed slot, GTIA pipelines and half-clock output frontier, POKEY serial/charge/scan/audio state, PIA flags/history/decay, downstream cart latches and clocks, SIO lines, device deadlines/receivers/transport/mechanics, disk mount generation, per-disk scalars and written-content blocks, and flash working deltas. Writable tapes follow the disk rule, with per-tape scalars and written-content blocks. A savestate never carries `DiskDelta` or CAS bytes. A mounted image reference is state after launch and must resolve by hash in the manifest. |
 | Slot / positional / file | Same-instance stamped slots and positional geometry preserve exact mid-cycle continuation. The chunked file names versions and paths, matches the boot fingerprint and resolves current mounted immutable media by manifest digest. Validate identity, domain, geometry, block sizes/checksums, deadlines, continuation and referenced media, and that no two drives name the same disk, before swapping any live state. User saves are at field cuts; internal codecs still support mid-transfer continuation. |
 | Session | Keep accepted event order, staged output/receipt cursors, tracing, confirmations and persisted generation bookkeeping. Store pending guest event application in the checkpoint or reconstruct it from the sealed journal and cursor. Wall time, file paths, host bindings, palette, display and storage handles are outside machine identity and state. |
 
@@ -470,15 +517,15 @@ in serialized merges.
 | Issue | Files to own | Evidence |
 | --- | --- | --- |
 | #1817 | `top-core/src/atari8_bus/**`, 5200 arbiter integration | 5200 traces/state/IDs and scheduler budget unchanged |
-| #1818 | Workspace and crate registration, `tools/arch_lint.py`, `top-a8/Cargo.toml`, `top-a8/src/lib.rs`, family registration in `top-core/src/lib.rs`, host API input declarations in `top-host-api/src/a8.rs` and registrations, `top-content/src/{identify,firmware}.rs` and `firmware/a8.rs`, `top-cart/src/identify.rs`, shared machine/source ID registrations | Existing wire IDs unchanged, one library entry and typed format/firmware errors |
+| #1818 | Workspace and crate registration, `tools/arch_lint.py`, `top-a8/Cargo.toml`, `top-a8/src/lib.rs`, host API input declarations in `top-host-api/src/a8.rs` and registrations, `top-content/src/{identify,firmware}.rs` and `firmware/a8.rs`, `top-cart/src/identify.rs`, shared machine/source ID registrations | Existing wire IDs unchanged, one library entry and typed format/firmware errors |
 | #1819 | `top-pia/**`, PIA rows of shared schema | Native PIA vectors, mode/decay ties, restore at each phase |
-| #1820 | `top-core/src/a8/{mod,run,state}.rs`, `top-a8/src/{board,mmu,pia_wiring,profile}.rs`, family lock baseline, `top-core/tests/a8_identity.rs`, `top-core/src/a8/tests/banking.rs` and test module registration, `testroms/a8/banking/**` | Real XL/XE boot, synthetic CPU/ANTIC banking, mid-cycle restore |
-| #1821 | `top-a8/src/{keyboard,console}.rs`, `top-runtime/src/input/a8/keyboard.rs`, `top-core/src/a8/tests/keyboard.rs`, `testroms/a8/keyboard/**` | Contact graph, typing, Break, console keys and qualified reset inputs |
-| #1822 | `top-a8/src/early_board.rs` and `xegs.rs`, `top-core/src/a8/tests/{early_board,xegs}.rs` | Separate 800 I/O latch, four ports/right slot, RNMI, XEGS sense and missing ROM |
-| #1823 | `top-a8/src/timing.rs`, `top-core/src/a8/{output,video}.rs`, `top-session/src/a8/{present,palette}.rs`, `top-core/src/a8/tests/pal.rs` | Fixed geometry, register and VCOUNT witnesses, native vs PAL presentation comparison |
-| #1824 | `top-cart/src/a8/**`, shared CART envelope and 5200 resolver extraction, `top-core/src/a8/tests/cartridge.rs` | Resolver precedence and 5200 dispatch, tier 1 strobes, pure peeks, SDX downstream |
-| #1825 | `top-sio/src/{lib,bus,media,delta}.rs` and bus/ATR/XFD fixtures, `top-a8/src/{sio_port,drive}.rs` and drive fixtures, `top-core/src/a8/tests/sio.rs`, `testroms/a8/sio/**`. Move the drive-specific specification notes with the drive. | SIO tie matrix, command/mechanics vectors, expanded disk geometry and immutable base |
-| #1829 | `top-a8/src/controller.rs`, `top-runtime/src/input/a8/controller.rs`, `top-core/src/a8/tests/controllers.rs` | Direction wiring, trigger and timed POT scan |
+| #1820 | `top-machine-a8/src/{lib,run,state}.rs`, `top-a8/src/{board,mmu,pia_wiring,profile}.rs`, family lock baseline, `top-systems/tests/standalone_ids/a8.rs` and its module registration, `top-machine-a8/tests/banking.rs`, `testroms/a8/banking/**` | Real XL/XE boot, synthetic CPU/ANTIC banking, mid-cycle restore |
+| #1821 | `top-a8/src/{keyboard,console}.rs`, `top-runtime/src/input/a8/keyboard.rs`, `top-machine-a8/tests/keyboard.rs`, `testroms/a8/keyboard/**` | Contact graph, typing, Break, console keys and qualified reset inputs |
+| #1822 | `top-a8/src/early_board.rs` and `xegs.rs`, `top-machine-a8/tests/{early_board,xegs}.rs` | Separate 800 I/O latch, four ports/right slot, RNMI, XEGS sense and missing ROM |
+| #1823 | `top-a8/src/timing.rs`, `top-machine-a8/src/{output,video}.rs`, `top-session/src/a8/{present,palette}.rs`, `top-machine-a8/tests/pal.rs` | Fixed geometry, register and VCOUNT witnesses, native vs PAL presentation comparison |
+| #1824 | `top-cart/src/a8/**`, shared CART envelope and 5200 resolver extraction, `top-machine-a8/tests/cartridge.rs` | Resolver precedence and 5200 dispatch, tier 1 strobes, pure peeks, SDX downstream |
+| #1825 | `top-sio/src/{lib,bus,media,delta}.rs` and bus/ATR/XFD fixtures, `top-a8/src/{sio_port,drive}.rs` and drive fixtures, `top-machine-a8/tests/sio.rs`, `testroms/a8/sio/**`. Move the drive-specific specification notes with the drive. | SIO tie matrix, command/mechanics vectors, expanded disk geometry and immutable base |
+| #1829 | `top-a8/src/controller.rs`, `top-runtime/src/input/a8/controller.rs`, `top-machine-a8/tests/controllers.rs` | Direction wiring, trigger and timed POT scan |
 | #1830 | `top-session/src/a8/mod.rs` and session state/event/confirmation modules, `top-runtime/src/{input,launch}/a8.rs` and their root registrations, `tools/top-run/src/a8.rs` and command registration | Refusal table, boot identity and sidecar confirmation under rollback/stops |
 | #1826 | `top-sio/src/media/atx.rs` and ATX fixtures, protected-sector drive extensions | Weak-byte, long and duplicate cases by hash |
 | #1827 | `top-a8/src/recorder.rs`, `top-sio/src/media/cas.rs` and CAS fixtures | Timed SID, motor and transport replay |
@@ -496,10 +543,8 @@ they already cover the question.
 
 [M-A8 #1805]: https://github.com/Tower-of-Power/topemu/issues/1805
 [#1816]: https://github.com/Tower-of-Power/topemu/issues/1816
-[board]: ../../crates/top-core/src/a8/mod.rs
+[board]: ../../crates/top-machine-a8/src/lib.rs
 [PIA]: ../../crates/top-pia/src/lib.rs
-[SIO]: ../../crates/top-sio/src/lib.rs
-[media]: ../../crates/top-sio/src/media.rs
 [cartridge]: ../../crates/top-cart/src/a8/mod.rs
 [ANTIC]: ../../crates/top-antic/src/lib.rs
 [GTIA]: ../../crates/top-gtia/src/lib.rs

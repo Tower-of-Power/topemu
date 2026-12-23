@@ -5,7 +5,7 @@ use top_state::{Pod, pod_enum};
 
 use crate::{
     dma::{DMA_DOT, Dma, DmaBus, Phase},
-    raster::{ColourCode, LineRam, RasterSpan},
+    raster::{ColourCode, LINE_CELLS, LineRam, PackedLineRam, RasterSpan},
 };
 
 /// Native MARIA dots per line in either region (quirk 2).
@@ -307,11 +307,47 @@ impl Maria {
         core::mem::take(&mut self.pins.dli_pending)
     }
 
+    /// Next dot with a pin or line RAM event. The board may advance a
+    /// quiet prefix up to, but excluding, this dot without calling
+    /// `begin_dot` or `emit_dot` for each sample.
+    #[must_use]
+    pub fn next_event_dot(&self) -> u64 {
+        let next = self.next_dot();
+        let x = next % u64::from(LINE_DOTS);
+        let swap = next - x
+            + u64::from(DMA_DOT)
+            + if x > u64::from(DMA_DOT) {
+                u64::from(LINE_DOTS)
+            } else {
+                0
+            };
+        swap.min(self.pins.wsync_deadline.unwrap_or(u64::MAX))
+            .min(self.dma_release_dot().unwrap_or(u64::MAX))
+    }
+
+    /// Advance across a quiet prefix with no display consumer.
+    /// `end` must be in `next_dot()..=next_event_dot()`, with no granted DMA.
+    pub fn skip_quiet(&mut self, end: u64) {
+        debug_assert!(self.next_dot() <= end && end <= self.next_event_dot());
+        debug_assert_ne!(self.dma_bus(), DmaBus::Granted);
+        if self.raster.next_dot != end {
+            self.raster.next_dot = end;
+            self.raster.dot_started = false;
+        }
+    }
+
     /// Samples one dot after CPU effects. At dot 28 this swaps the buffers
     /// and requests DMA if eligible. The board grants the walk separately.
     /// Every sample is a one-dot span in the full raster. Returns `None`
     /// while a granted logical DMA transaction still has work at this tick.
     pub fn emit_dot(&mut self, ram: &mut LineRam) -> Option<RasterSpan> {
+        // The layout is two adjacent byte arrays with identical alignment.
+        // Flattening the fixed-size pair needs no temporary buffer.
+        self.emit_dot_in(ram.as_flattened_mut().try_into().ok()?)
+    }
+
+    /// As [`Self::emit_dot`], for a board with contiguous line RAM.
+    pub fn emit_dot_in(&mut self, ram: &mut PackedLineRam) -> Option<RasterSpan> {
         if self.dma_bus() == DmaBus::Granted {
             return None;
         }
@@ -322,9 +358,10 @@ impl Maria {
             self.raster.display_bank = !self.raster.display_bank;
             if !blank {
                 if beam.line == FIRST_ACTIVE_LINE {
-                    *ram = [[0; crate::LINE_CELLS]; 2];
+                    ram.fill(0);
                 } else {
-                    ram[usize::from(!self.raster.display_bank)].fill(0);
+                    let build = usize::from(!self.raster.display_bank) * LINE_CELLS;
+                    ram[build..build + LINE_CELLS].fill(0);
                 }
                 if self.pins.board_enabled && self.dma_enabled {
                     let lead_in = beam.line == FIRST_ACTIVE_LINE;
@@ -350,7 +387,7 @@ impl Maria {
         Some(span)
     }
 
-    fn vblank(&self, line: u16) -> bool {
+    pub(crate) fn vblank(&self, line: u16) -> bool {
         !(FIRST_ACTIVE_LINE..self.raster.region.vblank_line()).contains(&line)
     }
 

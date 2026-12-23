@@ -4,14 +4,14 @@ component: "Super Multitap"
 question: "On a physical Hudson `MP5` with `OUT0 = 1`, what is `D0` (`$4017.0`) and does the multitap gate `/CLK` away from sub-ports (e.g. a Mouse behind a multitap)?"
 impact: low
 impact_note: "multitap detection and mixed-peripheral sub-port setups."
-filed_from: "[SNES system specification](../../crates/top-core/src/snes/sys.rs) (S-SNES-SYS #865) on 2026-12-20"
+filed_from: "[SNES system specification](../../crates/top-snes/src/sys.rs) (S-SNES-SYS #865) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1590 — Super Multitap strobe-high D0 state and sub-port clock gating
 
 - System — `snes`
 - Impact — low
-- Source keys and contract — [SNES system specification](../../crates/top-core/src/snes/sys.rs), S-SNES-SYS #865, M-SNES epic #651 (D11)
+- Source keys and contract — [SNES system specification](../../crates/top-snes/src/sys.rs), S-SNES-SYS #865, M-SNES epic #651 (D11)
 
 ## Question
 

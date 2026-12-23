@@ -81,6 +81,24 @@ shell-chip-game-count = { $count ->
     }
 # Context: Notice over the paused game after the player asked to save the state while no completed picture exists (just after loading a state). The save is written by itself as soon as the game runs again. Room: ~60 characters.
 shell-notice-save-queued = ゲーム再開時にスロット { $slot } へ保存します。
+# Context: Short-lived notice after the player locked time in the compare view. Room: one or two lines.
+shell-notice-lock-on = 時間を固定しました。両方のゲームは、実行、一時停止、巻き戻し、セーブを一緒に行います。
+# Context: Short-lived notice after time was unlocked in the compare view. Room: one line.
+shell-notice-lock-off = 時間の固定を解除しました。それぞれのゲームが独立して動きます。
+# Context: Short-lived notice; $slot is the slot's number. Room: one line.
+shell-notice-both-saved = 両方の画面: スロット { $slot } にセーブしました
+# Context: Short-lived notice; $slot is the slot's number. Room: one line.
+shell-notice-both-loaded = 両方の画面: スロット { $slot } をロードしました
+# Context: Notice after something failed while time was locked; $error is the technical reason in English. Room: one or two lines.
+shell-notice-both-failed = 両方の画面: 実行できませんでした。{ $error }
+# Context: Title of a dialog: locking or unlocking time was not possible. Room: one line.
+shell-notice-lock-refused-title = 時間の固定を切り替えられませんでした
+# Context: Dialog text: why time cannot be locked. Hardcore is the achievements mode without save states. Room: one or two lines.
+shell-notice-lock-hardcore = 先に Hardcore をオフにしてください。同じ時間軸の 2 つのゲームは実績の対象になりません。
+# Context: Dialog text: why time cannot be locked; $title is a game's name. Room: one or two lines.
+shell-notice-lock-media = 「{ $title }」は、このモードでは再起動できないメディアまたはコアを使用しています。
+# Context: Dialog text: why time cannot be locked or unlocked now; $title is a game's name. Room: one or two lines.
+shell-notice-lock-no-state = 「{ $title }」の現在の位置を保持できませんでした。少し動かしてから、もう一度お試しください。
 # Context: Short-lived notice when an Atari 5200 game starts on the built-in open BIOS because the original one is not available. Room: one or two lines.
 shell-notice-a5200-open-bios = 純正 BIOS が利用できないため、内蔵の Atari 5200 オープン BIOS を使用します。
 
@@ -287,6 +305,8 @@ shell-menu-hide-interface-shortcut = Esc で解除
 shell-menu-hide-interface-description = キャプチャ用に UI を隠します。Esc キーで元に戻ります。
 # Context: View menu check item that shows or hides the toolbar. Room: ~16 characters.
 shell-menu-toolbar = ツールバー
+# Context: View menu, why the Toolbar check item is ticked and cannot be changed in fullscreen: tooltip and accessible description. Room: one line.
+shell-menu-toolbar-fullscreen = フルスクリーンでは、ツールバーは常にメニューバーと一緒に表示されます。
 # Context: View menu check item that shows or hides the cheats panel. Room: ~16 characters.
 shell-menu-cheats = チート
 # Context: View menu check item, Developer view only, that shows or hides the performance panel. Room: ~16 characters.
@@ -495,6 +515,14 @@ shell-hotkey-neogeo-coin2 = Neo Geo コイン 2
 shell-hotkey-neogeo-test = Neo Geo テストスイッチ
 # Context: Hotkey action and Game menu item: the Neo Geo arcade cabinet's Service button. Room: ~32 characters.
 shell-hotkey-neogeo-service = Neo Geo サービスボタン
+# Context: Hotkey action: makes screen 1 of the compare view wait while the other plays, or lets it play again. Room: ~32 characters.
+shell-hotkey-compare-hold-one = 比較: 画面 1 を待たせる
+# Context: Hotkey action: the same for screen 2. Room: ~32 characters.
+shell-hotkey-compare-hold-two = 比較: 画面 2 を待たせる
+# Context: Hotkey action: runs one frame of screen 1 of the compare view while paused. Room: ~32 characters.
+shell-hotkey-compare-advance-one = 比較: 画面 1 を進める
+# Context: Hotkey action: the same for screen 2. Room: ~32 characters.
+shell-hotkey-compare-advance-two = 比較: 画面 2 を進める
 # Context: Hotkey action: enters or leaves fullscreen. Room: ~32 characters.
 shell-hotkey-fullscreen = フルスクリーン
 
@@ -804,6 +832,48 @@ shell-compare-change-game = 画面 2 の別のゲームを選ぶ…
 shell-compare-leave = 比較を終了: 画面 2 を閉じる
 # Context: Tooltip of a disabled compare Rewind button. Room: one line.
 shell-compare-no-rewind = このセッションにはまだ巻き戻しの履歴がありません。
+# Context: Name and tooltip of the Lock time button while it is on. While locked, both games run on one shared timeline and pause, rewind and save together. Room: one line.
+shell-compare-lock-on = 時間を固定: 両方のゲームが同じ時間軸で動きます
+# Context: Name and tooltip of the Lock time button while it is off. Room: one line.
+shell-compare-lock-off = 時間を固定: それぞれのゲームが独立して動きます
+# Context: Name and tooltip of the screen button of the screen that has the controllers, while time is locked; $screen is 1 or 2. Room: one line.
+shell-compare-takes-pads = 画面 { $screen }: コントローラーを使用中
+# Context: Name and tooltip of the screen button that gives that screen the controllers, while time is locked; $screen is 1 or 2. Room: one line.
+shell-compare-give-pads = 画面 { $screen }: コントローラーを割り当てる
+# Context: Name and tooltip of the button that gives each screen a player of its own, while it is on. Room: one line.
+shell-compare-each-on = コントローラーを 1 台ずつ: プレイヤー 1 は画面 1、プレイヤー 2 は画面 2
+# Context: Name and tooltip of the button that gives each screen a player of its own, while it is off. Room: one line.
+shell-compare-each-off = コントローラーを 1 台ずつ: 画面 2 をプレイヤー 2 に割り当てる
+# Context: Name and tooltip of the button that makes one screen wait while the other plays, to line both games up; $screen is 1 or 2. Room: one line.
+shell-compare-hold = 画面 { $screen }: もう一方が動く間は待つ
+# Context: Name and tooltip of the same button while that screen waits; $screen is 1 or 2. Room: one line.
+shell-compare-release = 画面 { $screen }: 待機中、再び動かす
+# Context: Name and tooltip of the button that runs one frame of one screen while the other stands still; $screen is 1 or 2. Room: one line.
+shell-compare-advance = 画面 { $screen }: この画面だけ 1 フレーム進める
+# Context: Tooltip of a disabled button that only works while both games are paused. Room: one line.
+shell-compare-needs-pause = 先に一時停止してください。
+# Context: Name and tooltip of the pause button for both games while time is locked. Room: one line.
+shell-compare-both-pause = 両方の画面: 一時停止
+# Context: Name and tooltip of the pause button for both games while they are paused. Room: one line.
+shell-compare-both-resume = 両方の画面: 再開
+# Context: Name and tooltip of a button held to rewind both games together. Room: one line.
+shell-compare-both-rewind = 両方の画面: 巻き戻し（長押し）
+# Context: Name and tooltip of the button that loads both games from one slot; $slot is its number. Room: one line.
+shell-compare-both-load = 両方の画面: スロット { $slot } からステートロード
+# Context: Name and tooltip of the button that saves both games to one slot; $slot is its number. Room: one line.
+shell-compare-both-save = 両方の画面: スロット { $slot } にステートセーブ
+# Context: Tooltip of the disabled load button: the two games have no save together in that slot. Room: one line.
+shell-compare-slot-empty = このスロットには、この 2 つのゲームを合わせたセーブがありません。
+# Context: Label over the picture of a screen that waits while the other one plays. Room: ~12 characters.
+shell-compare-waiting = 待機中
+# Context: Label and accessible name of the slider that fades between the sound of the two screens. Room: ~20 characters.
+shell-compare-balance = 音のバランス
+# Context: Label at the slider end where only screen 1 is heard. Room: ~12 characters.
+shell-compare-balance-one = 画面 1
+# Context: Label at the slider end where only screen 2 is heard. Room: ~12 characters.
+shell-compare-balance-two = 画面 2
+# Context: Button that puts the sound slider back in the middle: screen 1 in the left speaker, screen 2 in the right one. Room: ~12 characters.
+shell-compare-balance-split = 左右に分ける
 
 ## Performance panel, Developer view (UX-B1). Numbers arrive formatted.
 
@@ -1024,87 +1094,168 @@ shell-chip-hosted-core-version-description = ホストされた libretro コア 
 shell-chip-hosted-core-serialization = { $base } { $note }
 
 ## PC-FX audio and CD debugger
+# Context: Debugger panel name, in the panel menu and on its tab: the PC-FX sound chip. A hardware name. Room: ~16 characters.
 shell-pcfx-audio = SoundBox
+# Context: Debugger panel name, in the panel menu and on its tab: the PC-FX disc drive and its KING controller. Room: ~16 characters.
 shell-pcfx-cd = KING CD
+# Context: KING CD debugger panel, value of the phase row: the SCSI data-out phase, host to drive. Also used by the PC Engine CD panel. Room: ~20 characters.
 shell-pcfx-data-out = データ出力
+# Context: KING CD debugger panel, value of the phase row: the SCSI message-out phase, host to drive. Also used by the PC Engine CD panel. Room: ~20 characters.
 shell-pcfx-message-out = メッセージ出力
+# Context: KING CD debugger panel, value of the CD-DA row: audio playback is in fast scan. Also used by the PC Engine CD panel. Room: ~16 characters.
 shell-pcfx-scanning = スキャン中
+# Context: SoundBox debugger panel, row label for two numbers: clocks to the next ADPCM nibble and the next tick of the base rate, both in half clocks. Room: ~48 characters.
 shell-pcfx-adpcm-timing = ニブルまでの残り刻み / 次の基準刻み（半クロック）
+# Context: SoundBox debugger panel, row label for a running count of the ADPCM words read from memory. Room: ~28 characters.
 shell-pcfx-adpcm-words = 読み出したADPCMワード数
+# Context: SoundBox debugger panel, row label of one ADPCM channel: the word being decoded and which 4-bit part of it comes next. Room: ~32 characters.
 shell-pcfx-adpcm-word-nibble = バッファ内のワード / 次のニブル
+# Context: SoundBox debugger panel, row label of one ADPCM channel: the change still to be applied to the output and the base ticks left to apply it. Room: ~36 characters.
 shell-pcfx-adpcm-step = 保留中の増分 / 残り基準刻み数
+# Context: KING CD debugger panel, row label: the next audio sector to play, as a block number and as minutes, seconds and frames. Keep LBA and MSF. Room: ~36 characters.
 shell-pcfx-next-audio = 次の音声セクター（LBA / MSF）
+# Context: KING CD debugger panel, row label: the next data sector to read, as a block number, as a disc time, and the clocks until it arrives. Keep LBA and MSF. Room: ~48 characters.
 shell-pcfx-next-read = 次のデータセクター（LBA / MSF / 残りクロック）
+# Context: KING CD debugger panel, row label: the position of the current sample inside its audio sector. Room: ~28 characters.
 shell-pcfx-cd-sample = CD-DAサンプル番号
+# Context: KING CD debugger panel, heading above the bytes and name of the last SCSI command. Room: ~32 characters.
 shell-pcfx-cdb = SCSIコマンドバイト
+# Context: KING CD debugger panel, title of a collapsible section listing the SCSI registers of the KING chip. Room: ~32 characters.
 shell-pcfx-king-registers = KINGのSCSIレジスター
+# Context: SoundBox debugger panel, row label for two running counts: stereo CD audio samples received, and those that were not silence. Also in the KING CD panel. Room: ~36 characters.
 shell-pcfx-cdda-pairs = CD-DAペア数 / 非ゼロのペア数
+# Context: KING CD debugger panel, row label for the drive's status byte and its sense (error) bytes. Room: ~28 characters.
 shell-pcfx-scsi-status = SCSIステータス / センス情報
 
+# Context: Debugger tab: PC Engine sound generator and ADPCM state. Chip names stay as they are. Room: ~20 characters.
 shell-pce-audio = PSG / ADPCM
+# Context: Debugger tab: PC Engine CD drive state. Product name. Room: ~20 characters.
 shell-pce-cd = CD-ROM²
+# Context: Note beside the channel mute boxes: muting changes what is heard, not the emulation. Room: one line.
 shell-pce-listening = ミュートは再生音にのみ適用されます。
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-channel = チャンネル { $n }
+# Context: Checkbox: silence one sound channel. Room: ~12 characters.
 shell-pce-mute = ミュート
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-off = オフ
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-dda = DAC 直接出力
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-noise = ノイズ
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-wave = 波形
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-psg-counter = カウンター { $counter } · 周期 { $period }
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-wave-position = 波形 RAM [{ $position }] · { $wave }
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-playing = 再生中
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-stopped = 停止
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-paused = 一時停止
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-inactive = 非アクティブ
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-pointers = アドレス / 読み出し / 書き込み
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-length = 長さ
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-decoder = 予測値 / ステップインデックス
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-nibble = ニブル
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-low = 下位
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-high = 上位
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-buffers = 読み出し / 書き込みバッファー
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-adpcm-timing = 読み出し / 書き込み / DMA / 位相ティック
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-adpcm-phase = デコーダー位相
+# Context: Checkbox that starts recording CD bus phases and data sectors. Room: ~44 characters.
 shell-pce-cd-trace = CD のフェーズとデータセクターを記録
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-toc = ディスクの目次
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-commands = 最近のコマンド
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-unknown-command = 不明なコマンド
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-phases = フェーズ履歴
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-sectors = データセクター履歴
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-sector-columns = 基準ティック · LBA · MSF · 結果
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-sector-read = 読み出し済み
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-sector-unreadable = 読み出し不可
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-port = ポート
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-base = ベース
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-offset = オフセット
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-increment = 増分
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-address = アドレス
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-tick = 基準ティック
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-phase = バスフェーズ
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-position = 位置（LBA / MSF）
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-cd-sample = CD-DA サンプル / サブコードシンボル
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-disc = ディスク
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-tray-open = トレイ開
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-no-disc = ディスクなし
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-bram = BRAM
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-locked = ロック中
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-unlocked = ロック解除
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-next-sector = 次のデータセクター（LBA / MSF / ティック）
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-queue = 残りセクター / FIFO バイト数
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-fader = フェーダーレジスター / 残りティック
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-track = トラック
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-kind = 種類
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-data = データ
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-audio-track = オーディオ
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-lead-out = リードアウト
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-bus-free = バスフリー
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-command = コマンド
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-busy = ビジー
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-data-in = データ入力
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-status = ステータス
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-message-in = メッセージ入力
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-arcade = アーケードカード
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-arcade-ram = アーケードカード RAM
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-arcade-ports = アーケードカードのポート
 
 ## Atari chip debugger pages (GTIA and POKEY).
@@ -1215,157 +1366,301 @@ shell-pokey-serial-busy = シリアル入力は受信中
 
 ## PC Engine debugger symbols and guest output
 
+# Context: Button: run to the next source line. Room: ~20 characters.
 shell-debugger-pce-step-source = ソースステップ
+# Context: Tooltip of the button that runs to the next source line. Room: one line.
 shell-debugger-pce-step-source-help = 呼び出し先に入り、次のソース行まで実行
+# Context: Window title: text printed by the running PC Engine program. Room: ~40 characters.
 shell-debugger-pce-console = PCエンジン デバッグコンソール
+# Context: Placeholder of the breakpoint field; the words show the accepted forms. Room: ~40 characters.
 shell-debugger-pce-break-hint = ファイル:行、ラベル、またはバンク:オフセット
+# Context: Window title: names from the program's symbol file. Room: ~20 characters.
 shell-debugger-pce-symbols = シンボル
+# Context: Placeholder of the symbol search field. Room: ~30 characters.
 shell-debugger-pce-symbol-search = 名前、アドレス、ファイル
+# Context: Symbol list: the search found nothing. Room: one line.
 shell-debugger-pce-symbol-empty = 一致するシンボルがありません。
+# Context: Button in the PC Engine symbol list. Room: ~24 characters.
 shell-debugger-pce-symbol-listing = 逆アセンブリに移動
+# Context: Button in the PC Engine symbol list. Room: ~24 characters.
 shell-debugger-pce-symbol-break = ブレークポイントを設定
+# Context: Button in the PC Engine symbol list. Room: ~24 characters.
 shell-debugger-pce-symbol-memory = メモリで開く
+# Context: Button in the PC Engine debug console. Room: ~24 characters.
 shell-debugger-pce-copy = すべてコピー
+# Context: Button in the PC Engine debug console. Room: ~24 characters.
 shell-debugger-pce-clear = 消去
+# Context: Debug console: how many old lines were removed. Room: ~40 characters.
 shell-debugger-pce-dropped = { $count } 行を破棄
+# Context: Debug console: shown while nothing was printed. Room: one line.
 shell-debugger-pce-waiting = PCエンジンのデバッグ出力を待っています。
+# Context: Debug console field: CPU address whose writes are printed. Room: ~24 characters.
 shell-debugger-pce-print-address = 書き込みアドレス
+# Context: Button in the PC Engine debug console. Room: ~24 characters.
 shell-debugger-pce-print-enable = 出力ルールを有効化
+# Context: Button in the PC Engine debug console. Room: ~24 characters.
 shell-debugger-pce-print-disable = 無効化
+# Context: Debug console: which address is printed; $address is hexadecimal. Room: one line.
 shell-debugger-pce-print-active = { $address } への書き込みを出力中
+# Context: Debug console: the typed address was not understood. Room: one line.
 shell-debugger-pce-print-invalid = 16進数のCPUアドレス、またはバンク:オフセットを入力してください。
+# Context: One line of the debug console; $edge is a time and $text comes from the program. Room: one line.
 shell-debugger-pce-console-line = [PCE { $edge } ティック] { $text }
 ## PC Engine bus and IRQ timing.
 
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing = バス / IRQ
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-record = タイミングを記録
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-clear = 履歴を消去
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-counts = 記録の途切れ { $gaps } · 破棄した行: 待ち { $waits }、命令 { $instructions }、IRQ { $irqs }
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-unit = 時刻はマスタークロック単位です。新しい行から表示します。
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-waits = 映像バスの待ち時間
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-instructions = 速度切り替えとブロック転送
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-irqs = IRQ の遅延
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-access = アクセス
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-request = 要求
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-strobe = ストローブ
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-end = 完了
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-fixed = 固定待ち
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-contention = 競合待ち
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-read = 読み出し
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-write = 書き込み
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-start = 開始
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-duration = 所要時間
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-cycle = 初期サイクル
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-block-bytes = 読み出し / 書き込みバイト数
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-source = 発生元
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-asserted = アサート
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-eligible = 有効
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-accepted = 受理
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-handler = ハンドラー
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-timer = タイマー
 
 ## PC Engine debugger diagnostics and coverage export.
 
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults = ゲストの問題
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults-record = 検出を有効にする
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults-empty = 検出結果はまだありません。
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults-pad = 選択から { $clocks } マスタークロックでパッドを読み出しました。通常は約 27 クロック待ちます。発生回数 { $count }。
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults-palette = 表示中にパレットを書き換えました。実機では画面に乱れが出ることがあります。発生回数 { $count }。
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults-block = ブロック転送中に { $irq } を検出し、その後解除されました。観測間隔は { $clocks } マスタークロックです。発生回数 { $count }。
+# Context: PC Engine debugger diagnostic or coverage export control.
 shell-pce-cdl-copy = ca65 ソースをコピー
+# Context: PC Engine debugger diagnostic or coverage export control.
 shell-pce-cdl-copied = バンク別のカバレッジを ca65 ソースとしてコピーしました。
+# Context: PC Engine debugger diagnostic or coverage export control.
 shell-pce-cdl-export-error = カバレッジをエクスポートできませんでした。
 
 ## PC-FX debugger
 
+# Context: Debugger panel name, in the panel menu and on its tab: the PC-FX video chips. Room: ~16 characters.
 debug-fx-video = ビデオ
+# Context: Debugger panel name, in the panel menu and on its tab: the PC-FX chip event history. Room: ~16 characters.
 debug-fx-events = イベント
+# Context: PC-FX video debugger panel, VDC pages, page button that shows the background tiles in video memory. Room: ~10 characters.
 debug-fx-tiles = タイル
+# Context: PC-FX video debugger panel, VDC pages, label of the number field that picks which group of 256 tiles to show. Room: ~14 characters.
 debug-fx-tile-page = タイルページ
+# Context: PC-FX video debugger panel, VDC pages, label of the number field that picks the palette used to draw the tiles. Room: ~12 characters.
 debug-fx-palette = パレット
+# Context: PC-FX video debugger panel, VDC pages, label of the number field that picks the sprite to show. Room: ~12 characters.
 debug-fx-sprite = スプライト
+# Context: PC-FX video debugger panel, position of the raster beam; $line is the raster line, $clock the clock inside that line. Room: ~28 characters.
 debug-fx-beam = 走査線 { $line } · クロック { $clock }
+# Context: PC-FX video debugger panel, title of the collapsible register list. Also a page button in the PC-FXGA Aurora panel. Room: ~14 characters.
 debug-fx-registers = レジスター
+# Context: PC-FX video debugger panel, HuC6261 page, column heading above the register names. Room: ~12 characters.
 debug-fx-register = レジスター
+# Context: PC-FX video debugger panel, button under a preview that saves it as a picture file; it opens a file picker. Room: ~16 characters.
 debug-fx-save-png = PNG を保存…
+# Context: PC-FX video debugger panel, warning shown under a preview when its picture file could not be made. Room: one line.
 debug-fx-png-error = PNG をエンコードできませんでした。
+# Context: PC-FX debugger panels, placeholder while the panel waits for its first data from the running console. Room: ~28 characters.
 debug-fx-reading = セッションを読み取り中…
+# Context: PC-FX video debugger panel, KING page, row label: the color mode number of the background layer. Room: ~16 characters.
 debug-fx-mode = モード
+# Context: PC-FX video debugger panel, KING and HuC6261 pages, label of a layer's drawing priority number. Room: ~14 characters.
 debug-fx-priority = 優先度
+# Context: PC-FX video debugger panel, KING page, row label for the horizontal and vertical scroll of the layer. Room: ~18 characters.
 debug-fx-scroll = スクロール X / Y
+# Context: PC-FX video debugger panel, KING page, row label: size and memory bases of the layer's main tile map. Room: ~18 characters.
 debug-fx-main = メインマップ
+# Context: PC-FX video debugger panel, KING page, row label: size and memory bases of the layer's second tile map. Room: ~18 characters.
 debug-fx-sub = サブマップ
+# Context: PC-FX video debugger panel, KING page, row label, answered On or Off: whether the layer repeats past its edges. Room: ~22 characters.
 debug-fx-wrap = 座標の折り返し
+# Context: PC-FX video debugger panel, KING page, row label of the rotation and scaling matrix; 8.8 is the fixed-point format, keep it. Room: ~24 characters.
 debug-fx-matrix = アフィン行列 (8.8)
+# Context: PC-FX video debugger panel, KING page, row label: the point the layer rotates and scales around. Room: ~20 characters.
 debug-fx-center = アフィン変換の中心
+# Context: PC-FX video debugger panel, KING page, title of the collapsible list of memory-fetch instructions. Also a filter checkbox in the PC-FX events panel. Room: ~22 characters.
 debug-fx-program = KING マイクロプログラム
+# Context: PC-FX video debugger panel, KING page, hint above the layer preview: the picture uses present memory and scroll values, not those of each past line. Room: one line.
 debug-fx-king-preview = 全行のプレビューに現在の KRAM と走査線ラッチを使用します。
+# Context: PC-FX video debugger panel, KRAM page, label of the address field; addresses count 16-bit words. Room: ~18 characters.
 debug-fx-word-address = ワードアドレス
+# Context: PC-FX video debugger panel, KRAM page, tooltip of the left arrow button. Room: ~20 characters.
 debug-fx-previous = 前のページ
+# Context: PC-FX video debugger panel, KRAM page, tooltip of the right arrow button. Room: ~20 characters.
 debug-fx-next = 次のページ
+# Context: PC-FX video debugger panel, KRAM page, line above the memory table; $page is a number, $bank is A or B. Room: ~28 characters.
 debug-fx-kram-location = ページ { $page } · バンク { $bank }
+# Context: PC-FX debugger panels, value of a yes/no row: the feature is on. Room: ~8 characters.
 debug-fx-on = オン
+# Context: PC-FX debugger panels, value of a yes/no row: the feature is off. Also the Rainbow decoder's state when it is disabled. Room: ~8 characters.
 debug-fx-off = オフ
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder is waiting for work. Room: ~24 characters.
 debug-fx-idle = 待機
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder is looking for the byte that starts a block. Room: ~24 characters.
 debug-fx-search-marker = マーカーを検索中
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder is reading the byte that tells the block's type. Also the row label for that byte. Room: ~24 characters.
 debug-fx-marker = ブロックマーカー
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder is reading the block's length. Room: ~24 characters.
 debug-fx-block-size = ブロックサイズを読み取り中
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder is reading the quantization tables. Room: ~24 characters.
 debug-fx-tables = テーブルを読み取り中
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder finished the block. Room: ~24 characters.
 debug-fx-complete = 完了
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the block's data is invalid. Room: ~24 characters.
 debug-fx-malformed = 不正なブロック
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: no valid block start was found. Also a row label answered On or Off. Room: ~24 characters.
 debug-fx-no-header = ヘッダーなし
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the data did not arrive in time. Room: ~24 characters.
 debug-fx-underrun = アンダーラン
+# Context: PC-FX video debugger panel, Rainbow page, row label: what the picture decoder is doing. Room: ~20 characters.
 debug-fx-phase = デコーダーの状態
+# Context: PC-FX video debugger panel, Rainbow page, row label for two numbers: lines left in the display window and the row being shown. Room: ~36 characters.
 debug-fx-window-row = ウィンドウ残量 / 出力行
+# Context: PC-FX video debugger panel, Rainbow page, row label for two numbers: bytes left in the block and bytes searched for its start. Room: ~32 characters.
 debug-fx-bytes = 残りバイト / スキャン済み
+# Context: PC-FX video debugger panel, Rainbow page, row label: pixels decoded from run-length data. Keep RLE. Room: ~20 characters.
 debug-fx-rle-pixels = RLE ピクセル
+# Context: PC-FX video debugger panel, Rainbow page, row label for three numbers: the JPEG decoder's column, block and bit position. Room: ~32 characters.
 debug-fx-jpeg-position = JPEG 列 / ブロック / ビット
+# Context: PC-FX video debugger panel, Rainbow page, row label answered On or Off: the decoder started again at a marker. Room: ~22 characters.
 debug-fx-marker-restart = マーカーによる再開
+# Context: PC-FX video debugger panel, Rainbow page, shown instead of the preview before any picture strip was decoded. Room: ~40 characters.
 debug-fx-no-strips = デコード済みの帯がありません。
+# Context: PC-FX video debugger panel, HuC6261 page, hint above the layer table: the rows follow the order in use, from the back layer to the front one. Room: one line.
 debug-fx-mixer-order = ラッチ済みの優先順 (奥から手前)。
+# Context: PC-FX video debugger panel, HuC6261 page, column heading above the layer names. Room: ~12 characters.
 debug-fx-plane = プレーン
+# Context: PC-FX video debugger panel, HuC6261 page, column heading answered On or Off: whether the layer is shown. Room: ~12 characters.
 debug-fx-enabled = 有効
+# Context: PC-FX video debugger panel, HuC6261 page, column heading: which pair of blending factors the layer uses. Room: ~14 characters.
 debug-fx-blend-pair = ブレンド係数ペア
+# Context: PC-FX video debugger panel, HuC6261 page, column heading: the first palette entry of the layer. Room: ~18 characters.
 debug-fx-palette-offset = パレットオフセット
+# Context: PC-FX video debugger panel, HuC6261 page, layer name: the background of the two VDC chips. Room: ~20 characters.
 debug-fx-vdc-bg = VDC 背景
+# Context: PC-FX video debugger panel, HuC6261 page, layer name: the sprites of the two VDC chips. Room: ~20 characters.
 debug-fx-vdc-sprites = VDC スプライト
+# Context: PC-FX video debugger panel, HuC6261 page, column heading: the register value as last written. Room: ~12 characters.
 debug-fx-live = 現在値
+# Context: PC-FX video debugger panel, HuC6261 page, column heading: the register value the chip is using now. Room: ~12 characters.
 debug-fx-latched = ラッチ値
+# Context: PC-FX events debugger panel, button that starts recording events. Also in the PC-FXGA Aurora panel. Room: ~18 characters.
 debug-fx-start = 記録を開始
+# Context: PC-FX events debugger panel, button that stops recording events. Also in the PC-FXGA Aurora panel. Room: ~18 characters.
 debug-fx-stop = 記録を停止
+# Context: PC-FX events debugger panel, button that discards the recorded events. Also in the PC-FXGA Aurora panel. Room: ~18 characters.
 debug-fx-clear = 履歴を消去
+# Context: PC-FX events debugger panel, hint shown while recording is off. "Start capture" is the button above it. Room: one line.
 debug-fx-capture-hint = 記録を開始してから実行またはステップ実行すると、イベントが記録されます。
+# Context: PC-FX events debugger panel, shown while recording is on but nothing was recorded. Room: one line.
 debug-fx-no-events = まだイベントが記録されていません。
+# Context: PC-FX events debugger panel, first choice of the Field list: always follow the newest field. Room: ~18 characters.
 debug-fx-latest = 最新のフィールド
+# Context: PC-FX events debugger panel, label of the list that picks the recorded video field (half of a frame). Room: ~10 characters.
 debug-fx-field-picker = フィールド
+# Context: PC-FX events debugger panel, entry of the Field list; $field is its number, $tick the machine time it started at. Room: ~36 characters.
 debug-fx-field = フィールド { $field } · ティック { $tick }
+# Context: PC-FX events debugger panel, warning when a field had more events than fit; $count is how many were lost. Room: ~32 characters.
 debug-fx-dropped = 欠落したイベント: { $count }
+# Context: PC-FX events debugger panel, filter checkbox: writes to chip registers. Room: ~16 characters.
 debug-fx-writes = チップへの書き込み
+# Context: PC-FX events debugger panel, filter checkbox: disc sectors read. Room: ~16 characters.
 debug-fx-sectors = CD セクター
+# Context: PC-FX events debugger panel, filter checkbox: picture blocks of the Rainbow chip. Room: ~18 characters.
 debug-fx-rainbow-blocks = Rainbow ブロック
+# Context: PC-FX events debugger panel, filter checkbox and event text: the console was reset. A noun. Room: ~12 characters.
 debug-fx-reset = リセット
+# Context: PC-FX events debugger panel, name of the picture that places the events of a field by line and dot. Room: ~18 characters.
 debug-fx-map = フィールドマップ
+# Context: PC-FX events debugger panel, note under the field map telling what its axes are. Keep the arrows. Room: ~48 characters.
 debug-fx-axes = 走査線 ↓ · ラスター切り替えからのドット →
+# Context: PC-FX events debugger panel, line above the event list; $count is the number of events left by the filters. Room: ~28 characters.
 debug-fx-event-count = 表示中のイベント: { $count }
+# Context: PC-FX events debugger panel, event detail, who made the write when it was not the console's processor: the emulator or debugger. Fills $actor of the next message. Room: ~12 characters.
 debug-fx-host = ホスト
+# Context: PC-FX events debugger panel, event detail of a write; $address is the hexadecimal address, $actor is "Host" or a V810 program address. Room: one line.
 debug-fx-writer = バスアドレス { $address } · 発行元 { $actor }
+# Context: PC-FX events debugger panel, event detail of a KING memory fetch; $word is the memory word address or a dash, $accepted is On or Off. Room: one line.
 debug-fx-fetch-detail = KRAM ワード { $word } · バンク一致 { $accepted }
+# Context: PC-FX events debugger panel, event detail, button that shows the instruction in the disassembly. Room: ~22 characters.
 debug-fx-listing = 逆アセンブリで表示
+# Context: PC-FX events debugger panel, added after a field's name: recording started in the middle of it. Room: ~10 characters.
 debug-fx-partial = 部分記録
+# Context: PC-FX events debugger panel, added after a field's name: the field has not ended yet. An adjective. Room: ~10 characters.
 debug-fx-open = 記録中
+# Context: PC-FX events debugger panel, event text: a register write; $chip is a chip name, $port and $value are hexadecimal. Room: ~48 characters.
 debug-fx-write = { $chip } 書き込み { $port } ← { $value }
+# Context: PC-FX events debugger panel, event text: the interrupt lines changed; $lines is hexadecimal, $level a number or a dash. Room: ~48 characters.
 debug-fx-irq = IRQ ライン { $lines } · V810 レベル { $level }
+# Context: PC-FX events debugger panel, event text: the processor took an interrupt; $code is its hexadecimal exception code. Room: ~32 characters.
 debug-fx-irq-accept = V810 が IRQ { $code } を受理
+# Context: PC-FX events debugger panel, event text: a DMA byte was acknowledged; $initiator is a chip name, $lane the byte's number, $address and $value are hexadecimal. Room: ~48 characters.
 debug-fx-ack = { $initiator } ACK バイト { $lane } · { $address } ← { $value }
+# Context: PC-FX events debugger panel, event text: added after a DMA event: no memory exists at the address written. Room: ~28 characters.
 debug-fx-unmapped = 未実装の書き込み先
+# Context: PC-FX events debugger panel, event text: sector kind, fills $kind of the CD sector event: a data sector. Room: ~10 characters.
 debug-fx-data = データ
+# Context: PC-FX events debugger panel, event text: sector kind, fills $kind of the CD sector event: only the sector's header was read. Room: ~10 characters.
 debug-fx-header = ヘッダー
+# Context: PC-FX events debugger panel, event text: sector kind, fills $kind of the CD sector event: an audio sector. Room: ~10 characters.
 debug-fx-audio = 音声
+# Context: PC-FX events debugger panel, event text: a disc sector was read; $lba is its block number, $kind is Data, Header or Audio. Room: ~32 characters.
 debug-fx-sector = CD セクター { $lba } · { $kind }
+# Context: PC-FX events debugger panel, event text: the KING chip ran a fetch instruction; $slot is its number, $instruction is hexadecimal, $dot the position on the line. Room: ~52 characters.
 debug-fx-slot = KING スロット { $slot } · { $instruction } · フェッチドット { $dot }
+# Context: PC-FX events debugger panel, event text: the Rainbow chip changed state on a picture block; $marker is hexadecimal, $state is a decoder state such as "Complete". Room: ~48 characters.
 debug-fx-block = Rainbow ブロック { $marker } · { $state }
+# Context: PC-FX events debugger panel, event text: chip name, fills $chip of a write event: the gamepad ports. Room: ~20 characters.
 debug-fx-input = コントローラーポート
+# Context: PC-FX events debugger panel, event text: chip name, fills $chip of a write event: the system control registers. Room: ~20 characters.
 debug-fx-system = システム制御
+# Context: PC-FX events debugger panel, event text: chip name, fills $chip of a write event: the timer. Room: ~12 characters.
 debug-fx-timer = タイマー
 
 ## Atari 5200 video debugger
@@ -1445,25 +1740,42 @@ debug-a5200-no-events = レジスタ書き込みや割り込みは記録され�
 
 ## PC-FXGA debugger
 
+# Context: PC-FXGA Aurora debugger panel, page button for one of the two picture buffers; $buffer is 0 or 1. Room: ~20 characters.
 debug-fxga-buffer = 表示バッファー { $buffer }
+# Context: PC-FXGA Aurora debugger panel, page button for the depth buffer of the 3D chip. Room: ~12 characters.
 debug-fxga-depth = Z バッファー
+# Context: PC-FXGA Aurora debugger panel, page button for the texture memory. Room: ~14 characters.
 debug-fxga-texture = テクスチャー RAM
+# Context: PC-FXGA Aurora debugger panel, label of the number field that picks the part of texture memory to show. Room: ~16 characters.
 debug-fxga-bank = テクスチャーバンク
+# Context: PC-FXGA Aurora debugger panel, position of the Aurora chip's raster beam; $line is the line, $dot the dot. Room: ~28 characters.
 debug-fxga-beam = Aurora 走査線 { $line } · ドット { $dot }
+# Context: PC-FXGA Aurora debugger panel, which picture buffer is on screen; $buffer is 0 or 1. Room: ~20 characters.
 debug-fxga-front = 表示中のバッファー: { $buffer }
+# Context: PC-FXGA Aurora debugger panel, hint above the depth buffer preview: brightness stands for the upper 8 bits of the depth. Room: one line.
 debug-fxga-depth-preview = グレースケールは各 Z 値の上位バイトを表します。
+# Context: PC-FXGA Aurora debugger panel, hint above the texture preview: brightness stands for the stored value; $bits is the size of one texel in bits. Room: one line.
 debug-fxga-texture-preview = グレースケールは { $bits } ビットのテクセル値を表します。
+# Context: PC-FXGA Aurora debugger panel, title of the collapsible list with the results of the last 3D vertex transform. Room: ~24 characters.
 debug-fxga-results = 変換結果
+# Context: PC-FXGA Aurora debugger panel, FIFO page, how full the command queue is; $used is a number of words out of 32. Keep FIFO. Room: ~24 characters.
 debug-fxga-fifo = FIFO: { $used } / 32 ワード
+# Context: PC-FXGA Aurora debugger panel, FIFO page, the command being received; $header is hexadecimal, $received and $target count its words. Room: ~48 characters.
 debug-fxga-packet = パケット { $header } · データ { $received } / { $target } ワード
+# Context: PC-FXGA Aurora debugger panel, FIFO page, heading above the list of the last commands. Room: ~20 characters.
 debug-fxga-recent = 最近のコマンド
+# Context: PC-FXGA Aurora debugger panel, FIFO page, shown while recording is on but no command has completed. Room: one line.
 debug-fxga-no-commands = 記録中に完了したコマンドはありません。
+# Context: PC-FXGA Aurora debugger panel, FIFO page, hint shown while recording is off. Room: one line.
 debug-fxga-capture-commands = 完了したコマンドを記録するには、イベント記録を開始してください。
+# Context: PC-FX events debugger panel, event text: the PC-FXGA Aurora chip changed the buffer on screen or its interrupts; $buffer is 0 or 1, $causes is hexadecimal. Room: ~40 characters.
 debug-fxga-state = Aurora バッファー { $buffer } · IRQ 要因 { $causes }
+# Context: PC-FX events debugger panel, event text: the PC-FXGA Aurora chip completed a command; $code is its hexadecimal number, $words the count of words after its header. Also in the Aurora panel. Room: ~36 characters.
 debug-fxga-command = Aurora コマンド { $code } · データ { $words } ワード
 
 ## Atari 5200 guest diagnostics
 
+# Context: Debugger tab that opens the panel listing likely bugs in the running game (the guest), not faults of the emulator. Room: ~24 characters.
 debug-guest-faults = プログラムの不具合
 # Context: Button in the Atari 5200 code and data coverage panel: copy the disassembly as source for the MADS assembler (a program name). Room: ~24 characters.
 shell-a5200-cdl-copy-mads = MADS ソースをコピー
@@ -1538,100 +1850,184 @@ debug-a7800-objects = オブジェクト
 # Context: Heading above the indexed-colour object preview.
 debug-a7800-object-preview = オブジェクトのプレビュー（パレット番号）
 
-# Context: Debugger source-line step button and tooltip.
+# Context: Atari 7800 debugger toolbar: button that runs to the next line of the loaded source file.
 shell-debugger-step-source = ソースステップ
+# Context: Atari 7800 debugger toolbar: tooltip of the "Step source" button. It follows calls into subroutines.
 shell-debugger-step-source-help = 呼び出し先に入り、次のソース行まで実行
 
 # Context: Atari 7800 debugger tab and headings above the recent opcode fetches.
 debug-a7800-symbols = シンボルとソース
+# Context: Atari 7800 debugger, Symbols and source panel: column header for the SALLY (6502) CPU address of each recently fetched opcode.
 debug-a7800-fetch-address = SALLY アドレス
+# Context: Atari 7800 debugger, Symbols and source panel: column header for the cartridge ROM offset each recently fetched opcode was read from.
 debug-a7800-fetch-offset = ROM オフセット
+# Context: Atari 7800 debugger, Symbols and source panel: shown in place of the recent opcode fetches table when nothing was captured.
 debug-a7800-fetch-empty = このフィールドの命令フェッチは記録されていません。
 
 ## Atari 7800 graphics viewers
 
+# Context: Debugger tab that opens the Atari 7800 graphics viewers (frame, character sheet, palettes, line buffers).
 debug-a7800-gfx = グラフィックス
+# Context: Atari 7800 debugger, Graphics panel: shown when the emulator cannot provide the graphics view at the current stopping point.
 debug-a7800-gfx-unavailable = この時点ではグラフィックスビューアを使用できません。
+# Context: Atari 7800 debugger, Graphics panel: tab showing the captured video frame.
 debug-a7800-gfx-frame = フレーム
+# Context: Atari 7800 debugger, Graphics panel: tab showing cartridge graphics decoded from a chosen address, as pixels or as characters.
 debug-a7800-gfx-sheet = グラフィックスと文字
+# Context: Atari 7800 debugger, Graphics panel: tab showing the background colour and the eight MARIA palettes.
 debug-a7800-gfx-palettes = パレット
+# Context: Atari 7800 debugger, Graphics panel: tab showing the contents of MARIA's two line RAM buffers.
 debug-a7800-gfx-lines = ラインバッファ
+# Context: Atari 7800 debugger, Graphics panel: warning that the capture buffer overflowed. { $count } is the number of records lost.
 debug-a7800-gfx-dropped = { $count } 件の記録がキャプチャに収まりませんでした。
+# Context: Atari 7800 debugger, Graphics panel: checkbox that draws an outline around each object on the captured frame.
 debug-a7800-gfx-objects = オブジェクトの枠
+# Context: Atari 7800 debugger, Graphics panel: checkbox that draws an outline around each display zone on the captured frame.
 debug-a7800-gfx-zones = ゾーンの枠
+# Context: Atari 7800 debugger, Graphics panel: note explaining black lines, which were displayed by the TIA (2600 video chip) and are not captured.
 debug-a7800-gfx-tia = キャプチャした一部のラインは TIA 映像だったため、ここでは黒で表示されます。
+# Context: Atari 7800 debugger, Graphics panel: shown instead of the frame before any frame has been captured.
 debug-a7800-gfx-wait = キャプチャを開始し、実行またはステップするとフレームが表示されます。
+# Context: Atari 7800 debugger, Graphics panel: label above the checkboxes that hide palettes, zones or objects from the drawn image only, without changing the game.
 debug-a7800-gfx-hide = この表示でのみ非表示
+# Context: Atari 7800 debugger, Graphics panel: button that unhides every hidden palette, zone and object.
 debug-a7800-gfx-show-all = すべて表示
+# Context: Atari 7800 debugger, Graphics panel: checkbox that hides one display zone. { $address } is the zone's hexadecimal address, such as $1F00.
 debug-a7800-gfx-zone = ゾーン { $address }
+# Context: Atari 7800 debugger, Graphics panel: checkbox that decodes the graphics as character (indirect) mode, where bytes are character codes.
 debug-a7800-gfx-characters = 文字
+# Context: Atari 7800 debugger, Graphics panel: label of the hexadecimal start address of the graphics being decoded.
 debug-a7800-gfx-address = アドレス
+# Context: Atari 7800 debugger, Graphics panel: label of the number input for how many bytes wide each decoded object is.
 debug-a7800-gfx-bytes = 幅のバイト数
+# Context: Atari 7800 debugger, Graphics panel: label of the number input for how many scan lines tall each decoded object is.
 debug-a7800-gfx-rows = ライン数
+# Context: Atari 7800 debugger, Graphics panel: label of the number input choosing which palette (0 to 7) colours the decoded graphics.
 debug-a7800-gfx-palette = パレット
+# Context: Atari 7800 debugger, Graphics panel: tag beside the line RAM buffer MARIA is currently displaying.
 debug-a7800-gfx-shown = 表示中
+# Context: Atari 7800 debugger, Graphics panel: tag beside the line RAM buffer MARIA is currently filling for a later line.
 debug-a7800-gfx-building = 構築中
+# Context: Debugger tab that opens the Atari 7800 memory, trace, code/data and profiler views.
 debug-a7800-memory = Atari 7800 メモリ
+# Context: Atari 7800 debugger, memory panel: memory region choice for the console's work RAM, including its mirrored addresses.
 debug-a7800-ram = 本体 RAM とミラー
+# Context: Atari 7800 debugger, memory panel: memory region choice for the RAM inside the RIOT (6532) chip.
 debug-a7800-riot-ram = RIOT RAM
+# Context: Atari 7800 debugger, memory panel: memory region choice for the I/O and timer registers of the RIOT (6532) chip.
 debug-a7800-riot-io = RIOT レジスタ
+# Context: Atari 7800 debugger, memory panel: memory region choice for the registers of the MARIA video chip.
 debug-a7800-maria = MARIA レジスタ
+# Context: Atari 7800 debugger, memory panel: memory region choice for the recorded copy of values written to the write-only TIA registers.
 debug-a7800-tia-shadow = TIA 書き込みシャドウ
+# Context: Atari 7800 debugger, memory panel: memory region choice for the cartridge's ROM.
 debug-a7800-cart-rom = カートリッジ ROM
+# Context: Atari 7800 debugger, memory panel: memory region choice for RAM on the cartridge.
 debug-a7800-cart-ram = カートリッジ RAM
+# Context: Atari 7800 debugger, memory panel: memory region choice for the console's BIOS ROM.
 debug-a7800-bios = BIOS ROM
+# Context: Atari 7800 debugger, memory panel: memory region choice for the ROM of the High Score Cartridge (HSC).
 debug-a7800-hsc-rom = HSC ROM
+# Context: Atari 7800 debugger, memory panel: memory region choice for the battery-backed save RAM of the High Score Cartridge (HSC).
 debug-a7800-hsc-sram = HSC SRAM
+# Context: Atari 7800 debugger, memory panel: memory region choice for the RAM of the XM expansion module.
 debug-a7800-xm-ram = XM RAM
+# Context: Atari 7800 debugger, memory panel: tab listing the captured execution and bus events.
 debug-a7800-trace = トレース
+# Context: Atari 7800 debugger, memory panel: tab of the code/data log, which marks how each cartridge byte was used.
 debug-a7800-cdl = コード / データ
+# Context: Atari 7800 debugger, memory panel: legend of the code/data log; each two-digit hexadecimal value is a flag bit. DLL is display list list, DL is display list.
 debug-a7800-cdl-key = 01 CPU オペコード · 02 CPU オペランド · 04 CPU データ · 08 DLL · 10 DL · 20 MARIA マップ · 40 MARIA グラフィック
+# Context: Atari 7800 debugger, memory panel: column headings above the profiler rows: program counter, storage location, instruction count, clock ticks spent.
 debug-a7800-profile-columns = PC · 記憶領域 · 命令数 · ティック
+# Context: Atari 7800 debugger, memory panel: placeholder in the search box for finding a byte value, typed in hexadecimal, in the memory view.
 debug-a7800-find-byte = 16 進バイトを検索
+# Context: Atari 7800 debugger, memory panel: heading above the last recorded SALLY CPU write to the selected byte.
 debug-a7800-last-writer = 最後の書き込み
+# Context: Atari 7800 debugger, memory panel: shown when the captured history holds no write to the selected byte.
 debug-a7800-no-writer = 記録内に書き込みなし
+# Context: Atari 7800 debugger, memory panel: label of the number input choosing which page of a long region or log is shown.
 debug-a7800-bank = バンク
+# Context: Atari 7800 debugger, memory panel: warning that trace records were lost; the number lost follows this text.
 debug-a7800-dropped = 破棄された記録
 ## Atari 7800 DMA budget and events
+# Context: Debugger tab and heading for MARIA's DMA time per scan line and the DMA and register events.
 debug-a7800-dma-budget = DMA 予算とイベント
+# Context: Atari 7800 debugger, DMA budget panel: shown before any DMA or register events have been captured.
 debug-a7800-dma-wait = Atari 7800 を実行またはステップ実行して、DMA とレジスターの動作を記録します。
+# Context: Atari 7800 debugger, DMA budget panel: warning that the capture does not cover the whole frame. { $lost } is the number of records lost.
 debug-a7800-dma-partial = 部分記録 · { $lost } 件の記録を破棄
+# Context: Atari 7800 debugger, DMA budget panel: toggle that selects the grid of events by scan line and position, instead of the budget view.
 debug-a7800-dma-grid = イベントグリッド
+# Context: Atari 7800 debugger, DMA budget panel: legend entry and event label for time the CPU is stopped by MARIA's HALT signal.
 debug-a7800-dma-halt = MARIA の HALT
+# Context: Atari 7800 debugger, DMA budget panel: legend entry for where MARIA ran out of DMA time on a line.
 debug-a7800-dma-overrun = 予算上限
+# Context: Atari 7800 debugger, DMA budget panel: label of the slider choosing which scan line's figures are shown.
 debug-a7800-dma-line = ライン
+# Context: Atari 7800 debugger, DMA budget panel: figures for the chosen line. { $dma } is MARIA DMA time in dots, { $cpu } CPU cycles granted, { $slow } slow CPU cycles, { $seen } clock ticks captured.
 debug-a7800-dma-line-budget = DMA { $dma } ドット · CPU に割り当てた { $cpu } サイクル · 低速 { $slow } サイクル · 観測 { $seen } ティック
+# Context: Atari 7800 debugger, DMA budget panel: button that filters events to the line's display zone. { $address } is the hexadecimal DLL (display list list) entry address.
 debug-a7800-dma-zone = DLL { $address } のイベントを表示
+# Context: Atari 7800 debugger, DMA budget panel: checkbox that shows DMA passes and CPU cycle events alongside register accesses.
 debug-a7800-dma-timing = DMA と CPU のタイミング
+# Context: Atari 7800 debugger, DMA budget panel: button that removes the display zone filter. { $address } is the filtered hexadecimal DLL entry address.
 debug-a7800-dma-clear-zone = DLL フィルターを解除 ({ $address })
+# Context: Atari 7800 debugger, DMA budget panel: caption of the event grid: rows are scan lines, columns are clock ticks from the start of the line.
 debug-a7800-dma-grid-axis = ライン × ライン内の基準ティック
+# Context: Atari 7800 debugger, DMA budget panel: button that clears the grid cell filter. { $line } is the selected scan line, { $tick } the selected tick within it.
 debug-a7800-dma-show-all = すべてのイベントを表示 (選択位置 { $line } × { $tick })
+# Context: Atari 7800 debugger, DMA budget panel: checkbox filtering events of the MARIA video chip.
 debug-a7800-dma-maria = MARIA
+# Context: Atari 7800 debugger, DMA budget panel: checkbox filtering events of the TIA chip.
 debug-a7800-dma-tia = TIA
+# Context: Atari 7800 debugger, DMA budget panel: checkbox filtering events of the RIOT (6532) chip.
 debug-a7800-dma-riot = RIOT
+# Context: Atari 7800 debugger, DMA budget panel: checkbox filtering events of the POKEY sound chip.
 debug-a7800-dma-pokey = POKEY
+# Context: Atari 7800 debugger, DMA budget panel: checkbox filtering writes to the cartridge's bank switching registers.
 debug-a7800-dma-bank = バンクレジスター
+# Context: Atari 7800 debugger, DMA budget panel: why a DMA pass ended: it reached the end marker of the display list.
 debug-a7800-dma-terminator = 終端
+# Context: Atari 7800 debugger, DMA budget panel: why a DMA pass ended: DMA time ran out before the next object header could be read.
 debug-a7800-dma-header-cutoff = 次のヘッダーの前に予算を使い切りました
+# Context: Atari 7800 debugger, DMA budget panel: why a DMA pass ended: DMA time ran out partway through an object's graphics.
 debug-a7800-dma-graphics-cutoff = 現在のオブジェクトが途中で打ち切られました
+# Context: Atari 7800 debugger, DMA budget panel: event row for one MARIA DMA pass. { $request } is when DMA was requested, { $dots } its duration in dots, { $release } when the CPU is due to be released, { $cutoff } the translated reason it ended.
 debug-a7800-dma-pass = DMA 要求 { $request } · { $dots } ドット · 解放予定 { $release } · { $cutoff }
+# Context: Atari 7800 debugger, DMA budget panel: event row for MARIA letting the CPU run again.
 debug-a7800-dma-release = MARIA が HALT を解除
+# Context: Atari 7800 debugger, DMA budget panel: event row for MARIA raising a display list interrupt (DLI).
 debug-a7800-dma-dli = DLI
+# Context: Atari 7800 debugger, DMA budget panel: event label for a CPU cycle run at the slow clock speed.
 debug-a7800-dma-slow = 低速 CPU サイクル
 
 # Atari 7800 guest observations
+# Context: Debugger tab listing likely programming faults found in the running game.
 debug-a7800-guest = ゲストの問題
+# Context: Atari 7800 debugger, Guest faults panel: button that clears what was already reported, so the faults can be reported again.
 debug-a7800-guest-again = 再度報告
+# Context: Atari 7800 debugger, Guest faults panel: hint that reads of uninitialised RAM are only tracked if the console is restarted while this panel is open.
 debug-a7800-guest-ram = RAM の初期化を追跡するには、このパネルを開いたまま本体の電源を入れ直してください。
+# Context: Atari 7800 debugger, Guest faults panel: shown when no faults have been found.
 debug-a7800-guest-empty = まだ問題は見つかっていません。
+# Context: Atari 7800 debugger, Guest faults panel: button that copies a fault description as a prompt for an AI assistant.
 debug-a7800-guest-copy = プロンプトをコピー
+# Context: Debugger tab and heading showing the state of the Atari 7800 sound chips.
 debug-a7800-audio = 7800 オーディオ
+# Context: Atari 7800 debugger, audio panel: column header for the sound channel number.
 debug-a7800-channel = チャンネル
+# Context: Atari 7800 debugger, audio panel: column header for a POKEY channel's counter, also the label before the two YM2151 timer values.
 debug-a7800-timer = タイマー
+# Context: Atari 7800 debugger, audio panel: column header for the value a POKEY channel currently feeds to the digital-to-analog converter.
 debug-a7800-dac = DAC
+# Context: Atari 7800 debugger, audio panel: column header for the note and frequency a POKEY channel is playing.
 debug-a7800-pitch = 音程
+# Context: Atari 7800 debugger, audio panel: checkbox that silences one sound channel.
 debug-a7800-mute = ミュート
+# Context: Atari 7800 debugger, audio panel: checkbox that plays only the checked sound channels.
 debug-a7800-solo = ソロ
+# Context: Atari 7800 debugger, audio panel: footnote under the POKEY tables about the accuracy of the pitch column; Φ2 is the chip's clock.
 debug-a7800-pitch-hint = POKEY の音名は公称の高速 Φ2 クロックに基づきます。低速バスサイクルでは音程が下がることがあります。
 
 ## Atari 5200 (M-A52, ADR-0036 section 6).
@@ -1831,232 +2227,451 @@ shell-debugger-pce-copy-image = 画像をコピー
 shell-debugger-pce-save-image = 画像を保存…
 
 # Game Boy Advance debugger panels
+# Context: GBA debugger, engine panels: state label of a channel, timer or DMA that is running now. Room: ~32 characters.
 debug-gba-active = アクティブ
+# Context: GBA debugger: button that writes the edited value. Room: ~32 characters.
 debug-gba-apply = 適用
+# Context: Title of the GBA audio debugger panel. Room: ~32 characters.
 debug-gba-audio = GBA オーディオ
+# Context: GBA PPU panel: view of the two bitmap pages (modes 3 to 5). Room: ~32 characters.
 debug-gba-bitmap = ビットマップページ
+# Context: GBA PPU panel: label before the number of the 16 KiB tile data block. Room: ~32 characters.
 debug-gba-charblock = キャラクターブロック
+# Context: GBA events panel: button that forgets the collected events. Room: ~32 characters.
 debug-gba-clear = 履歴を消去
+# Context: GBA debugger: the direct memory access engine. Keep the acronym. Room: ~32 characters.
 debug-gba-dma = DMA
+# Context: GBA events panel: label before the count of events that did not fit in the log. Room: ~32 characters.
 debug-gba-dropped = 破棄されたイベント
+# Context: GBA audio panel: volume envelope of a sound channel. Room: ~32 characters.
 debug-gba-envelope = エンベロープ
+# Context: Title of the GBA events debugger panel. Room: ~32 characters.
 debug-gba-events = GBA イベント
+# Context: GBA events panel: label before the number of the video field. Room: ~32 characters.
 debug-gba-field = フィールド
+# Context: GBA events panel: event type, a Direct Sound FIFO asked for more data. Room: ~32 characters.
 debug-gba-fifo-request = FIFO 補充要求
+# Context: GBA debugger: the horizontal blanking period. Keep the term. Room: ~32 characters.
 debug-gba-hblank = 水平帰線
+# Context: Title of the GBA I/O register panel. Room: ~32 characters.
 debug-gba-io = GBA I/O
+# Context: GBA events panel: event type, the program wrote an I/O register. Room: ~32 characters.
 debug-gba-io-write = I/O 書き込み
+# Context: GBA events panel: event type, an interrupt was requested. Room: ~32 characters.
 debug-gba-irq = IRQ 要求
+# Context: GBA events panel: button that shows the newest field. Room: ~32 characters.
 debug-gba-latest = 最新フィールド
+# Context: GBA PPU panel: view of the separate picture layers. Room: ~32 characters.
 debug-gba-layers = レイヤー
+# Context: GBA debugger: label before a scanline number. Room: ~32 characters.
 debug-gba-line = ライン
+# Context: GBA PPU panel: checkbox that redraws the line being displayed from the current registers. Room: ~32 characters.
 debug-gba-line-preview = 現在の表示ラインを再合成
+# Context: GBA PPU panel: view of a background tile map. Room: ~32 characters.
 debug-gba-map = タイルマップ
+# Context: GBA audio panel: checkbox that silences one channel in the speakers only; the emulated sound is unchanged. Room: ~32 characters.
 debug-gba-mute = ホスト再生をミュート
+# Context: GBA events panel: shown while the log is empty. Room: ~32 characters.
 debug-gba-no-events = 実行またはステップしてイベントを記録します。
+# Context: GBA PPU panel: shown when the current video mode has no such picture. Room: ~32 characters.
 debug-gba-no-image = 現在のモードではこの画像を表示できません。
+# Context: GBA PPU panel: view of the sprite list. Room: ~32 characters.
 debug-gba-oam = オブジェクト
+# Context: GBA PPU panel: sprite drawing cycles a line needs against the cycles it has. Room: ~32 characters.
 debug-gba-obj-cost = ラインの OAM 負荷 / 上限（サイクル）
+# Context: GBA events panel: button that opens the panel of the engine behind the event. Room: ~32 characters.
 debug-gba-open-engine = ユニットを開く
+# Context: GBA events panel: button that shows the instruction that caused the event. Room: ~32 characters.
 debug-gba-open-instruction = 命令を開く
+# Context: GBA PPU panel: view of the color palette. Room: ~32 characters.
 debug-gba-palette = パレット
+# Context: GBA PPU panel: note under the palette, background colors are above and sprite colors below. Room: ~32 characters.
 debug-gba-palette-banks = 上が BG、下が OBJ
+# Context: GBA audio panel: period of a sound channel. Room: ~32 characters.
 debug-gba-period = 周期
+# Context: GBA audio panel: follows a number, bytes of a FIFO sample word still to be played. Room: ~32 characters.
 debug-gba-pipe-bytes = 再生パイプ内のバイト
+# Context: Title of the GBA picture debugger panel. Room: ~32 characters.
 debug-gba-ppu = GBA PPU
+# Context: GBA debugger: the cartridge prefetch buffer. Room: ~32 characters.
 debug-gba-prefetch = ゲームパックのプリフェッチ
+# Context: GBA events panel: legend of the raster chart, lines go down and dots go right; D+cycle is the notation used in the details. Room: ~32 characters.
 debug-gba-raster-axis = ライン ↓ · ドット → · 詳細では D+サイクル
+# Context: GBA debugger: label before the oscillator cycle at which an engine can run again. Room: ~32 characters.
 debug-gba-ready = 準備完了オシレーターサイクル
+# Context: GBA debugger: reload value of a timer or DMA counter. Room: ~32 characters.
 debug-gba-reload = リロード値
+# Context: GBA debugger: units a DMA channel still has to move. Room: ~32 characters.
 debug-gba-remaining = 残り
+# Context: GBA debugger: state label of a DMA channel that may take the bus. Room: ~32 characters.
 debug-gba-runnable = 実行可能
+# Context: GBA PPU panel: button that saves the picture shown, opens a file dialog. Room: ~32 characters.
 debug-gba-save = PNG を保存…
+# Context: GBA audio panel: label before the step number of the sound sequencer. Room: ~32 characters.
 debug-gba-sequencer = シーケンサーステップ
+# Context: GBA audio panel: checkbox that plays only this channel in the speakers. Room: ~32 characters.
 debug-gba-solo = ホスト再生でソロ
+# Context: GBA events panel: button that starts collecting events. Room: ~32 characters.
 debug-gba-start = 記録を開始
+# Context: GBA events panel: button that stops collecting events. Room: ~32 characters.
 debug-gba-stop = 記録を停止
+# Context: GBA PPU panel: view of the tile data. Room: ~32 characters.
 debug-gba-tiles = タイル
+# Context: GBA events panel: event type, a timer overflowed. Room: ~32 characters.
 debug-gba-timer = タイマーオーバーフロー
+# Context: GBA audio panel: sample memory of the wave channel. Keep the term. Room: ~32 characters.
 debug-gba-wave = 波形 RAM
+# Context: GBA PPU panel: checkbox that outlines the windows on the picture. Room: ~32 characters.
 debug-gba-window-preview = ウィンドウの範囲と現在のラインでサンプリングされた OBJ ウィンドウ
+# Context: GBA PPU panel: heading of the window and blending registers. Room: ~32 characters.
 debug-gba-windows = ウィンドウと色合成
+# Context: GBA debugger: label before the video mode number or the mode of an engine. Room: ~32 characters.
 debug-gba-mode = モード
+# Context: GBA PPU panel: label before the bitmap page number. Room: ~32 characters.
 debug-gba-page = ページ
+# Context: GBA PPU panel: DISPCNT bit that frees sprite memory during horizontal blanking. Room: ~32 characters.
 debug-gba-hblank-obj = HBlank 中の OBJ アクセス
+# Context: GBA PPU panel: DISPCNT bit, sprite tiles are laid out in one dimension. Room: ~32 characters.
 debug-gba-obj-layout = OBJ 1D
+# Context: GBA PPU panel: DISPCNT bit that turns the picture off. Room: ~32 characters.
 debug-gba-blank = 強制ブランク
+# Context: GBA PPU panel: the current line equals the line chosen for the interrupt. Keep VCOUNT. Room: ~32 characters.
 debug-gba-vcount-match = VCOUNT 一致
+# Context: GBA PPU panel: drawing priority of a layer or sprite. Room: ~32 characters.
 debug-gba-priority = 優先度
+# Context: GBA PPU panel: the mosaic effect. Room: ~32 characters.
 debug-gba-mosaic = モザイク
+# Context: GBA PPU panel: label before the number of the 2 KiB tile map block. Room: ~32 characters.
 debug-gba-screenblock = スクリーンブロック
+# Context: GBA PPU panel: an affine background repeats beyond its edges. Room: ~32 characters.
 debug-gba-wrap = ラップ
+# Context: GBA PPU panel: size of a background or sprite. Room: ~32 characters.
 debug-gba-size = サイズ
+# Context: GBA DMA registers: how the destination address changes. Room: ~32 characters.
 debug-gba-dst-mode = 転送先モード
+# Context: GBA DMA registers: how the source address changes. Room: ~32 characters.
 debug-gba-src-mode = 転送元モード
+# Context: GBA DMA registers: the channel starts again at the next trigger. Room: ~32 characters.
 debug-gba-repeat = リピート
+# Context: GBA DMA registers: what triggers the transfer. Room: ~32 characters.
 debug-gba-start-timing = 開始タイミング
+# Context: GBA registers: enable bit of a channel or timer. Room: ~32 characters.
 debug-gba-enable = 有効
+# Context: GBA timer registers: clock divider. Room: ~32 characters.
 debug-gba-prescaler = プリスケーラー
+# Context: GBA timer registers: the timer counts the overflows of the timer before it. Room: ~32 characters.
 debug-gba-cascade = カスケード
+# Context: GBA registers: WAITCNT bit that tells a Game Boy cartridge from a GBA one. Room: ~32 characters.
 debug-gba-pak-type = ゲームパックの種類
+# Context: GBA events panel: event type, DMA refilled a Direct Sound FIFO. Room: ~32 characters.
 debug-gba-fifo-refill = DMA による FIFO 補充
+# Context: GBA PPU panel: blending register value, no effect. Room: ~32 characters.
 debug-gba-blend-none = 色効果なし
+# Context: GBA PPU panel: blending register value, two layers are mixed. Room: ~32 characters.
 debug-gba-blend-alpha = アルファ合成
+# Context: GBA PPU panel: blending register value, fade to white. Room: ~32 characters.
 debug-gba-blend-light = 明るくする
+# Context: GBA PPU panel: blending register value, fade to black. Room: ~32 characters.
 debug-gba-blend-dark = 暗くする
+# Context: GBA debugger: button that starts editing a value. Room: ~32 characters.
 debug-gba-edit = 編集
+# Context: GBA debugger: input label, hexadecimal byte offset of the edit. Room: ~32 characters.
 debug-gba-offset = バイトオフセット（16 進）
+# Context: GBA debugger: input label, hexadecimal 16-bit value of the edit. Room: ~32 characters.
 debug-gba-word = 半ワード（16 進）
 ## Atari 7800 CPU and bus
 
+# Context: Debugger tab for the SALLY CPU's instructions and the bus events shared with MARIA.
 debug-a7800-cpu-bus = CPU とバス
+# Context: Atari 7800 debugger, CPU and bus panel: button that runs until MARIA starts the next display zone.
 debug-a7800-step-zone = 次のゾーン
+# Context: Atari 7800 debugger, CPU and bus panel: button that runs until the next display list interrupt (DLI).
 debug-a7800-next-dli = 次の DLI
+# Context: Atari 7800 debugger, CPU and bus panel: choice that lists individual bus events.
 debug-a7800-bus-events = バスイベント
+# Context: Atari 7800 debugger, CPU and bus panel: choice that lists executed instructions.
 debug-a7800-instructions = 命令
+# Context: Atari 7800 debugger, CPU and bus panel: shown before any activity has been captured.
 debug-a7800-cpu-bus-waiting = 実行を再開すると CPU とバスの動作を記録します。
+# Context: Atari 7800 debugger, CPU and bus panel: describes the capture. { $since } is the clock tick it starts at, { $dropped } the number of records lost.
 debug-a7800-bus-coverage = 記録開始 { $since } ティック · { $dropped } 件破棄
+# Context: Atari 7800 debugger, CPU and bus panel: shown in an instruction row when the instruction's bytes could not be read, so it cannot be disassembled.
 debug-a7800-bytes-unavailable = 命令バイトを取得できません
+# Context: Atari 7800 debugger, CPU and bus panel: tag on an event row where the CPU was given the bus for one access.
 debug-a7800-grant = 許可
+# Context: Atari 7800 debugger, CPU and bus panel: event row for the CPU being stopped. { $pin } is HALT or WSYNC, { $address } the hexadecimal address it was accessing, { $until } the tick it resumes.
 debug-a7800-hold = { $pin } が ${ $address } を { $until } ティックまで保持
+# Context: Atari 7800 debugger, CPU and bus panel: event row for MARIA giving the bus back to the CPU.
 debug-a7800-bus-release = MARIA がバスを解放
+# Context: Atari 7800 debugger, CPU and bus panel: event row for a display list interrupt (DLI) reaching the CPU.
 debug-a7800-dli-delivered = DLI を通知
+# Context: Atari 7800 debugger, CPU and bus panel: event row for the CPU entering an interrupt. { $pin } is NMI or IRQ, { $ticks } the delay in clock ticks.
 debug-a7800-interrupt-latency = { $pin } 開始 · { $ticks } ティック
+# Context: Atari 7800 debugger, CPU and bus panel: event row for the CPU entering an interrupt whose delay is unknown. { $pin } is NMI or IRQ.
 debug-a7800-interrupt-unavailable = { $pin } 開始 · 遅延不明
+# Context: Instruction in the Remote debugger section for an Atari 7800 game, above the server address.
 debug-a7800-gdb-client = MOS 6502 に対応するローカルの GDB クライアントで接続します。
 
+# Context: Atari 7800 debugger, memory panel: button in the code/data tab that copies the disassembled cartridge as DASM assembler source.
 debug-a7800-dasm-copy = DASM ソースをコピー
+# Context: Atari 7800 debugger, memory panel: confirmation shown after the disassembly was copied to the clipboard.
 debug-a7800-dasm-copied = カートリッジの逆アセンブリをクリップボードにコピーしました。
+# Context: Atari 7800 debugger, memory panel: error shown when the disassembly could not be produced.
 debug-a7800-dasm-error = カートリッジの逆アセンブリをエクスポートできませんでした。
 
+# Context: Atari 7800 debugger, memory panel: heading shown when editing the High Score Cartridge save RAM.
 debug-a7800-score-editor = ハイスコアエディター
+# Context: Atari 7800 debugger, memory panel: warning under the high-score editor heading that all games use the same save and debugger edits are not kept afterwards.
 debug-a7800-score-sram = このセーブはゲーム間で共有されます。デバッガーでの変更はこのセッション内に限られます。
+# Context: Atari 7800 debugger, memory panel: hint shown while the game is running and bytes cannot be edited.
 debug-a7800-pause-to-edit = バイトを編集または固定するには一時停止してください。
+# Context: Atari 7800 debugger, memory panel: hint shown when paused and no byte is selected.
 debug-a7800-select-to-edit = 編集または固定する範囲の先頭バイトを選択してください。
+# Context: Atari 7800 debugger, memory panel: placeholder in the text box for the new byte values in hexadecimal.
 debug-a7800-edit-bytes = 16 進バイト列
+# Context: Atari 7800 debugger, memory panel: button that writes the typed bytes starting at the selected address.
 debug-a7800-write-bytes = バイトを書き込む
+# Context: Atari 7800 debugger, memory panel: label of the number input for how many bytes to freeze from the selected address.
 debug-a7800-freeze-length = 固定するバイト数
+# Context: Atari 7800 debugger, memory panel: button that locks the selected bytes at their current values.
 debug-a7800-freeze-bytes = 現在の値を固定
+# Context: Atari 7800 debugger, memory panel: button beside a frozen address range that releases it.
 debug-a7800-unfreeze = 固定を解除
 
 ## Atari Jaguar video viewers
 
+# Context: Title and menu item of the debugger panel for sound output.
 debug-jag-audio = Jaguar オーディオ
+# Context: Title and menu item of the debugger panel for the CD unit.
 debug-jag-cd = Jaguar CD
+# Context: Title and menu item of the debugger panel for the save memories.
 debug-jag-saves = セーブデバイス
+# Context: Title and menu item of the debugger panel for the controllers.
 debug-jag-ports = コントローラーポート
+# Context: Device panels when the emulation stopped where the device cannot be read.
 debug-jag-device-unavailable = 現在の時点ではこのデバイスを利用できません。
+# Context: Audio panel label: the serial clock in use. SCLK is a register name.
 debug-jag-sclk = 実効 SCLK
+# Context: Audio panel, value of Effective SCLK: no clock is running.
 debug-jag-sclk-idle = 停止中
+# Context: Audio panel, value of Effective SCLK: the Jerry chip makes the clock.
 debug-jag-sclk-internal = Jerry クロック
+# Context: Audio panel, value of Effective SCLK: the CD unit makes the clock.
 debug-jag-sclk-external = 外部クロック
+# Context: Audio panel, title of the graph with the console's sound. I²S is the link's name.
 debug-jag-i2s-output = I²S 出力
+# Context: Audio panel, title of the graph with the disc's sound. CD-DA is the format's name.
 debug-jag-cdda-input = CD-DA 入力
+# Context: Audio panel graphs before any sound was recorded.
 debug-jag-no-audio = オーディオサンプルを待機中
+# Context: CD and audio panels, note above a list whose oldest entries are gone.
 debug-jag-history-cut = 古い項目を { $count } 件破棄
+# Context: CD panel label: the disc in the tray.
 debug-jag-disc = ディスク
+# Context: CD panel, title of the list with waiting data. FIFO is the hardware's queue.
 debug-jag-fifo = FIFO（32 ビットワード）
+# Context: CD panel label: the half of a queue entry that is kept for the next read.
 debug-jag-fifo-low = ラッチ済み下位ワード
+# Context: CD panel, title of one session's track list. TOC means table of contents.
 debug-jag-toc-session = セッション { $session } の TOC
+# Context: CD panel, title of the log of messages with the drive. DSA is the link's name.
 debug-jag-dsa = DSA コマンドと応答のログ
+# Context: Drive log, kind of entry: sent to the drive.
 debug-jag-dsa-command = コマンド
+# Context: Drive log, kind of entry: received from the drive.
 debug-jag-dsa-response = 応答
+# Context: CD panel, disc number in the list of sectors read.
 debug-jag-sector-disc = ディスク { $disc }
+# Context: Save devices panel, section title: the save memory in the cartridge.
 debug-jag-cart-eeprom = カートリッジ EEPROM
+# Context: Save devices panel, section title: the save memory in the CD unit.
 debug-jag-cd-eeprom = CD EEPROM
+# Context: Save devices panel, section title. The product name of a save cartridge.
 debug-jag-memory-track = Memory Track
+# Context: Save devices panel, when the machine does not have this device.
 debug-jag-save-unfitted = このセーブデバイスは装着されていません。
+# Context: Save devices panel, size and number of the last change.
 debug-jag-save-size = { $bytes } バイト · 世代 { $generation }
+# Context: Save devices panel, label of the field to jump to a hexadecimal position.
 debug-jag-save-offset = 16 進オフセット
+# Context: Controller ports panel label: the button row that the game selected.
 debug-jag-port-latch = 行ラッチ
+# Context: Controller ports panel, title of one port.
 debug-jag-port = ポート { $port }
+# Context: Controller ports panel: nothing is connected.
 debug-jag-port-empty = 未接続
+# Context: Controller ports panel, device name: the console's own controller.
 debug-jag-port-pad = Jaguar パッド
+# Context: Controller ports panel, device name: an adapter for four controllers. A product name.
 debug-jag-port-tap = Team Tap
+# Context: Controller ports panel, device name: a controller with a turning knob.
 debug-jag-port-rotary = ロータリーコントローラー
+# Context: Controller ports panel, device name: the knob controller with an identification part.
 debug-jag-port-rotary-id = 識別ダイオード付きロータリーコントローラー
+# Context: Controller ports panel, device name: an Atari ST mouse.
 debug-jag-port-mouse-st = ST マウス
+# Context: Controller ports panel, device name: a Commodore Amiga mouse.
 debug-jag-port-mouse-amiga = Amiga マウス
+# Context: Controller ports panel, device name: an Amiga mouse on an adapter for the Atari ST.
 debug-jag-port-mouse-amiga-st = ST アダプター接続の Amiga マウス
+# Context: Controller ports panel, state of a mouse or knob: position, movement left to report, buttons.
 debug-jag-port-encoder = X/Y 位相 { $x }/{ $y } · 保留 { $dx }/{ $dy } · ボタン { $buttons }
+# Context: Controller ports panel, title of the button grid. Pro buttons are extra buttons of a later controller.
 debug-jag-port-matrix = スイッチマトリックスの行 0–3 · Pro ボタン
+# Context: Controller ports panel, one socket of the Team Tap adapter.
 debug-jag-port-socket = ソケット { $socket }
 
+# Context: Tab and title of the viewer for the picture's objects.
 debug-jag-video-objects = オブジェクト
+# Context: Tab and title of the viewer for the two buffers of one screen line.
 debug-jag-video-line-buffers = ラインバッファ
+# Context: Tab and title of the palette viewer. CLUT is the hardware's name.
 debug-jag-video-clut = CLUT
+# Context: Tab and title of the viewer for the beam position and video interrupts.
 debug-jag-video-timing = ビデオタイミング
+# Context: Video viewers when the emulation stopped where they cannot be read.
 debug-jag-video-unavailable = この停止位置ではビデオビューアを使用できません。
+# Context: Objects viewer status line. OLP and OBF are register names.
 debug-jag-video-status = OLP ${ $olp } · OBF { $flag } · 記録したライン { $lines }
+# Context: Objects viewer before any line was recorded.
 debug-jag-video-no-pass = オブジェクトの処理はまだありません。ゲームを実行するかステップ実行してください。
+# Context: Objects viewer while recording is off.
 debug-jag-video-start-frame = キャプチャを開始してから 1 フレーム実行してください。
+# Context: Objects viewer hint above the recorded picture.
 debug-jag-video-click-pixel = ピクセルをクリックすると描画したオブジェクトがわかります。記録したラインごとに 1 行です。
+# Context: Objects viewer button that saves the picture. The ellipsis means a file dialog follows.
 debug-jag-video-save-png = PNG を保存…
+# Context: Objects viewer, title of the graph with the time spent on each line.
 debug-jag-video-line-cost = ラインごとのコスト（システムティック）
+# Context: Tooltip on one line of the cost graph. VC is the line counter, a phrase is eight bytes.
 debug-jag-video-line-row = VC { $vc } · オブジェクト { $objects } · フレーズ { $phrases } · { $ticks } ティック
+# Context: State of a recorded line: the object list is still being processed.
 debug-jag-video-line-running = 処理中
+# Context: State of a recorded line: the time ran out before the list ended.
 debug-jag-video-line-cut-off = 打ち切り
+# Context: Objects viewer, title of the list for the chosen line. VC is the line counter.
 debug-jag-video-list-at = VC { $vc } のオブジェクトリスト
+# Context: Objects viewer, note below a list that was shortened.
 debug-jag-video-omitted = ほかに { $count } 個のオブジェクトは表示されていません。
+# Context: Object list header: where the object is in memory. Room: ~10 characters.
 debug-jag-video-col-address = アドレス
+# Context: Object list header: kind of object. Room: ~10 characters.
 debug-jag-video-col-type = 種類
+# Context: Object list header: remaining lines. Room: ~8 characters.
 debug-jag-video-col-height = 高さ
+# Context: Object list header: bits per pixel. Room: ~8 characters.
 debug-jag-video-col-depth = 色深度
+# Context: Object list header: zoom factors. Room: ~10 characters.
 debug-jag-video-col-scale = スケール
+# Context: Object list header: option bits. Room: ~8 characters.
 debug-jag-video-col-flags = フラグ
+# Context: Object list header: pixels written to the line. Room: ~8 characters.
 debug-jag-video-col-words = ワード
+# Context: Object list header: time spent. Room: ~8 characters.
 debug-jag-video-col-ticks = ティック
+# Context: Object list header: result of a branch object. Room: ~12 characters.
 debug-jag-video-col-branch = 分岐
+# Context: Object list, condition of a branch object: the beam is in the second half of the line.
 debug-jag-video-second-half = 後半
+# Context: Object list, condition of a branch object that is never true.
 debug-jag-video-never = なし
+# Context: Object list, a branch object that was followed. $target is an address.
 debug-jag-video-taken = { $condition } → ${ $target } 分岐した
+# Context: Object list, a branch object that was not followed. $target is an address.
 debug-jag-video-not-taken = { $condition } → ${ $target } 分岐しない
+# Context: Details of the chosen object, first line. Header and link are its fields in memory.
 debug-jag-video-object-head = { $kind }（${ $address }）· ヘッダー ${ $header } · リンク ${ $link }
+# Context: Details of the chosen object, second line. pitch, dwidth, iwidth, index and firstpix are field names.
 debug-jag-video-object-data = データ ${ $data } · pitch { $pitch } · dwidth { $dwidth } · iwidth { $iwidth } · index { $index } · firstpix { $first }
+# Context: Details of the chosen object when none of its lines were drawn. OP is the Object Processor.
 debug-jag-video-no-rows = OP はこのオブジェクトの行に到達していません。
+# Context: Details of the chosen object when it has no picture to show.
 debug-jag-video-no-bitmap = ビットマップのプレビューはありません。
+# Context: Title of the chosen object's picture, read from the current memory.
 debug-jag-video-bitmap = 現在のメモリから読んだビットマップ { $width }×{ $height }
+# Context: Result of a click on the picture: the object that drew that pixel. VC is the line counter.
 debug-jag-video-pick-object = VC { $vc } ワード { $word }: オブジェクト { $index }、{ $kind }（${ $address }）
+# Context: Result of a click on the picture: the object is not in the shortened list.
 debug-jag-video-pick-past = VC { $vc } ワード { $word }: リスト上限を超えたオブジェクトが描画
+# Context: Result of a click on the picture: only background is there.
 debug-jag-video-pick-none = VC { $vc } ワード { $word }: 書き込んだオブジェクトはありません
+# Context: Line buffers viewer hint. VMODE is a register name.
 debug-jag-video-lines-help = 各 720 ワードを現在の VMODE でデコードしています。ワードをクリックしてください。
+# Context: Line buffers viewer, title of the buffer that is on screen now.
 debug-jag-video-buffer-scan = バッファ { $name } · 出力中
+# Context: Line buffers viewer, title of the buffer being filled. OP is the Object Processor.
 debug-jag-video-buffer-write = バッファ { $name } · OP 書き込みバッファ
+# Context: Line buffers viewer, the chosen word in buffers A and B.
 debug-jag-video-word = ワード { $word } · A ${ $a } · B ${ $b }
+# Context: Palette viewer, number and value of the chosen colour.
 debug-jag-video-entry = エントリ { $index } · ${ $value }
+# Context: Video timing viewer: current beam position. HC and VC are counter names.
 debug-jag-video-beam = ビーム: HC { $hc }（{ $half } 半分目）· VC { $vc }（フィールド { $field }）
+# Context: Video timing viewer, beam position of one interrupt, after its sources. HC and VC are counter names.
 debug-jag-video-irq-at = 位置: HC { $hc }（{ $half } 半分目）· VC { $vc }（フィールド { $field }）
+# Context: Video timing viewer: interrupts the game turned on. INT1 is a register name.
 debug-jag-video-int-enabled = INT1 有効: { $sources }
+# Context: Video timing viewer: interrupts that wait for the processor. INT1 is a register name.
 debug-jag-video-int-pending = INT1 保留中: { $sources }
+# Context: Video timing viewer, interrupt source: the line counter.
 debug-jag-video-source-video = ビデオ
+# Context: Video timing viewer, interrupt source: a stop object of the Object Processor.
 debug-jag-video-source-op-stop = OP 停止
+# Context: Video timing viewer: the list of interrupt sources is empty.
 debug-jag-video-none = なし
+# Context: Video timing viewer, title of the interrupt log.
 debug-jag-video-irqs = 発生した割り込み（新しい順）
+# Context: Video timing viewer: recording is on and the interrupt log is empty.
 debug-jag-video-irqs-empty = 記録はありません。
+# Context: Video timing viewer: recording is off, so there is no interrupt log.
 debug-jag-video-irqs-start = 記録するにはキャプチャを開始してください。
+# Context: Tab and title of the viewer for blitter commands. The blitter copies and fills memory.
 debug-jag-blit-log = ブリッターログ
+# Context: Blitter log choice: show the previous complete field.
 debug-jag-blit-last-field = 直近の完全なフィールド
+# Context: Blitter log choice: show the field that is still being drawn.
 debug-jag-blit-running-field = 進行中のフィールド
+# Context: Blitter log status line: number of commands and their total time.
 debug-jag-blit-status = コマンド { $blits } 件 · { $ticks } ティック
+# Context: Blitter log warning when recording began in the middle of a field.
 debug-jag-blit-partial = フィールドの途中で記録を開始したため、それ以前のコマンドはありません。
+# Context: Blitter log warning when there were too many commands to keep.
 debug-jag-blit-omitted = ログは打ち切られました：さらに { $count } 件のコマンドは保存されていません。
+# Context: Blitter log when the chosen field has no commands.
 debug-jag-blit-empty = このフィールドにブリッターコマンドはありません。
+# Context: One row of the blitter log: number, line, size, source and destination address generators, time.
 debug-jag-blit-row = #{ $index } · VC { $vc } · { $size } · A{ $source } → A{ $destination } · { $ticks } ティック
+# Context: Blitter log, mark on a command that the game stopped.
 debug-jag-blit-aborted = 中止
+# Context: Details of the chosen blitter command. $bits lists hardware flag names.
 debug-jag-blit-mode = コマンド ${ $command } · { $bits }
+# Context: Details of the chosen blitter command: colour shading and depth, each on or off.
 debug-jag-blit-shading = グーロー: { $gouraud } · Z: { $depth }
+# Context: Value of Gouraud or Z in the blitter details.
 debug-jag-blit-on = オン
+# Context: Value of Gouraud or Z in the blitter details.
 debug-jag-blit-off = オフ
+# Context: Details of the chosen blitter command: where it reads. bpp means bits per pixel.
 debug-jag-blit-source = 転送元 A{ $generator }: ベース ${ $base } · ピクセル ({ $x }, { $y }) · { $bpp } bpp · 幅 { $width } · X ステップ { $step }
+# Context: Details of the chosen blitter command: where it writes. bpp means bits per pixel.
 debug-jag-blit-destination = 転送先 A{ $generator }: ベース ${ $base } · ピクセル ({ $x }, { $y }) · { $bpp } bpp · 幅 { $width } · X ステップ { $step }
+# Context: Value of X step in the blitter details: eight bytes at a time.
 debug-jag-blit-step-phrase = フレーズ
+# Context: Value of X step in the blitter details: one pixel at a time.
 debug-jag-blit-step-pixel = ピクセル
+# Context: Value of X step in the blitter details: the position does not move.
 debug-jag-blit-step-hold = 固定
+# Context: Value of X step in the blitter details: a fractional amount set by the game.
 debug-jag-blit-step-increment = 増分
+# Context: Details of the chosen blitter command: time, memory accesses and beam position at the start.
 debug-jag-blit-cost = システムティック { $ticks } · 読み出し { $reads } 回 · 書き込み { $writes } 回 · 開始位置 HC { $hc } VC { $vc }
+# Context: Blitter details, title of the register table.
 debug-jag-blit-registers = 開始時のレジスタ
+# Context: Blitter viewer hint above the picture that marks a command's pixels.
 debug-jag-blit-overlay = 記録された画面ライン。印の付いたピクセルは、このコマンドが書き込んだバイトを表示しています。フレーズ書き込みは 8 バイトすべてを数えます。
+# Context: Blitter viewer when the command wrote nothing that is on screen.
 debug-jag-blit-not-visible = 書き込まれたバイトを表示する画面ラインは記録されていません。
+# Context: Blitter viewer warning when a command wrote to too many places to record.
 debug-jag-blit-spans-cut = 書き込み範囲が記録の上限を超えたため、印は不完全です。
 
 ## PC Engine event viewer (#603).
@@ -2128,42 +2743,77 @@ shell-debugger-pce-events-audio-sector = CD-DA セクタ { $lba }
 # Context: Event: the ADPCM decoder read a 4-bit sample. Room: ~40 characters.
 shell-debugger-pce-events-nibble = ADPCM ニブル { $value }({ $address })
 
+# Context: Tab and title of the viewer that shows which chip used the main bus over time.
 debug-jag-bus-timeline = バス調停
+# Context: Bus timeline when the emulation stopped where it cannot be read.
 debug-jag-bus-unavailable = この停止位置ではバスのタイムラインを使用できません。
+# Context: Bus timeline, the period on show.
 debug-jag-bus-field = フィールド · ティック { $start }–{ $end }
+# Context: Bus timeline warning when the field had too many entries. Occupancy is the summary table.
 debug-jag-bus-truncated = 記録上限に達しました。占有率はフィールド全体の値です。
+# Context: Bus timeline, bus owner: the memory refresh.
 debug-jag-bus-refresh = DRAM リフレッシュ
+# Context: Bus timeline table header with three columns.
 debug-jag-bus-columns = 基準ティック · バス占有 · 待機中のマスター
+# Context: Bus timeline, bus owner: nobody.
 debug-jag-bus-idle = アイドル
+# Context: Bus timeline entry: a memory bank opened another row.
 debug-jag-bus-page = DRAM バンク { $bank } · 行 { $row } を開く
+# Context: Bus timeline, label of the field for a memory address.
 debug-jag-bus-address = DRAM アドレス（16 進）
+# Context: Bus timeline error below the address field.
 debug-jag-bus-invalid-address = $000000 から $1FFFFF までの DRAM アドレスを入力してください。
+# Context: Bus timeline button that shows the instruction that last wrote the address.
 debug-jag-bus-writer-pc = 最後に書き込んだ命令 { $pc } へ移動
+# Context: Bus timeline result: a chip wrote the address without a processor. DMA is that kind of transfer.
 debug-jag-bus-writer-dma = 最後の書き込み：ティック { $at } の DMA 転送 { $beat }
+# Context: Bus timeline result: a write is known but not where it came from.
 debug-jag-bus-writer-unknown = 最後の書き込みは記録されていますが、実行した命令は不明です。
+# Context: Bus timeline result: no write since recording began.
 debug-jag-bus-writer-missing = ティック { $from } 以降、このバイトへの書き込みは記録されていません。
 
+# Context: Atari 7800 debugger, audio panel: label before the YM2151 status register value.
 debug-a7800-ym-status = ステータス
+# Context: Atari 7800 debugger, audio panel: column header for which operators of a YM2151 channel are keyed on (playing).
 debug-a7800-ym-key-on = キーオン
 
+# Context: Button that starts the search for programming mistakes in the running game.
 debug-jag-fault-start = 検出を開始
+# Context: Button that stops the search for programming mistakes.
 debug-jag-fault-stop = 検出を停止
+# Context: Button on a finding that lets its rule report once more.
 debug-jag-fault-again = 再検出を許可
+# Context: Note in the panel with programming mistakes.
 debug-jag-fault-coverage = ルールごとに最大4件を表示します。検出を停止すると結果が消去されます。
+# Context: Panel with programming mistakes while its list is empty.
 debug-jag-fault-empty = まだ検出されていません。
+# Context: Finding, first line: which processor used which address.
 debug-jag-fault-at = { $cpu } のアドレス { $address }。
+# Context: Finding, second line: address of the instruction.
 debug-jag-fault-pc = 命令のアドレスは { $pc } です。
+# Context: Finding with advice: a jump outside the chip's own memory (SRAM).
 debug-jag-fault-jag-external-branch = 外部メモリからの分岐で先読みした命令が壊れる可能性があります。分岐命令をローカル SRAM に移してください。
+# Context: Finding with advice: a jump right after another jump. The delay slot is the instruction after a jump.
 debug-jag-fault-jag-slot-branch = 成立した分岐の遅延スロットに分岐命令があります。2番目の分岐をスロットの外に移してください。
+# Context: Finding with advice. MOVEI and MOVE PC are instruction names. The delay slot is the instruction after a jump.
 debug-jag-fault-jag-slot-move = 成立した分岐の遅延スロットに MOVEI または MOVE PC があります。命令をスロットの外に移してください。
+# Context: Finding with advice for step-by-step execution. MOVEI is an instruction name.
 debug-jag-fault-jag-step-movei = 外部メモリの MOVEI をシングルステップすると先読みキューが空になることがあります。ローカル SRAM にコピーして実行してください。
+# Context: Finding with advice: an address that is not a multiple of the data size.
 debug-jag-fault-jag-operand-alignment = RISC オペランドが境界に揃っていません。オペランドのサイズに合わせて配置してください。
+# Context: Finding with advice: a write used a value before it was ready.
 debug-jag-fault-jag-indexed-store = インデックス付きストアが未確定の結果を読みました。先に読み取り依存関係を作ってください。
+# Context: Finding with advice: a late read replaces a newer value in the same register.
 debug-jag-fault-jag-load-overwrite = 保留中の外部ロードが同じレジスターを更新します。上書きの前に読み取り依存関係を作ってください。
+# Context: Finding with advice. DMAEN is the name of a control bit.
 debug-jag-fault-jag-dsp-dma-store = DSP が DMAEN を有効にしたまま DRAM にロングワードを書き込みました。外部アクセスの前に DMAEN を無効にしてください。
+# Context: Finding with advice: the blitter was still busy. IDLE is the name of a status bit.
 debug-jag-fault-jag-active-blitter-write = 転送中にブリッターのレジスターが変更されました。設定する前に IDLE を待ってください。
+# Context: Finding with advice: a picture object at a wrong address.
 debug-jag-fault-jag-object-alignment = 処理対象のビットマップヘッダーが境界に揃っていません。固定ヘッダーは16バイト、拡縮ヘッダーは32バイト境界に揃えてください。
+# Context: Finding with advice: a picture list without an end mark. STOP is an object name.
 debug-jag-fault-jag-object-no-stop = オブジェクトリストが STOP なしで終了しました。走査経路の末尾にタイプ4の STOP オブジェクトを置いてください。
+# Context: Finding with advice: the save memory was locked. EWEN is a command name.
 debug-jag-fault-jag-eeprom-protected = 書き込み保護中の EEPROM にプログラム命令が送られました。先に EWEN を送ってください。
 
 ## Game Boy Advance link desk (ADR-0034 D14).
@@ -2260,20 +2910,37 @@ shell-performance-jag-wait = 待ち { $percent }% · 転送 { $transfers } 回
 
 ## Atari Jaguar, strings from earlier issues of the epic.
 
+# Context: Title and menu item of the debugger panel that measures where the processors spend time.
 shell-debugger-profiler = プロファイラー
+# Context: Debugger panels, button that starts recording. Room: ~20 characters.
 shell-debugger-capture-start = 記録を開始
+# Context: Debugger panels, button that stops recording. Room: ~20 characters.
 shell-debugger-capture-stop = 記録を停止
+# Context: Debugger panels, button that empties the record. Room: ~20 characters.
 shell-debugger-capture-clear = 履歴を消去
+# Context: Profiler summary line. Both values are counts.
 shell-debugger-jag-profile-totals = { $instructions } 命令 · 基準ティック { $ticks }
+# Context: Profiler note that explains how a processor's time is counted.
 shell-debugger-jag-profile-time = 命令の開始から完了までの時間を数えます。命令の時間は重なることがあります。
+# Context: Profiler warning when the record has gaps. All values are counts.
 shell-debugger-jag-profile-loss = 部分的なプロファイル · 省略した実行 { $omitted } · 対応のない完了 { $unpaired } · 破棄した開始 { $abandoned }
+# Context: Profiler table header with three columns. Keep the spacing between them.
 shell-debugger-jag-profile-columns = アドレス    実行回数     ティック
+# Context: Title of the panel that shows how much each chip uses the main bus.
 shell-debugger-jag-load = バス負荷
+# Context: Bus load panel, the measured period. $ticks is its length.
 shell-debugger-jag-load-field = 直近の完全な映像フィールド · 基準ティック { $ticks }
+# Context: Bus load table header: the chip that uses the bus. Room: ~16 characters.
 shell-debugger-jag-load-master = バスマスター
+# Context: Bus load table header: percentage of time on the bus. Room: ~16 characters.
 shell-debugger-jag-load-busy = バス占有率
+# Context: Bus load table header: how often the chip got the bus. Room: ~16 characters.
 shell-debugger-jag-load-grants = 獲得回数
+# Context: Bus load table header: time spent waiting for the bus. Room: ~16 characters.
 shell-debugger-jag-load-wait = 待ちティック
+# Context: Bus load panel before the first measurement.
 shell-debugger-jag-load-waiting = バス負荷を見るには、映像フィールドを1つ最後まで実行してください。
+# Context: Bus load table row: the chip that builds the picture. A hardware name.
 shell-debugger-jag-object-processor = Object Processor
+# Context: Bus load table row: the chip that copies and fills memory. A hardware name.
 shell-debugger-jag-blitter = Blitter

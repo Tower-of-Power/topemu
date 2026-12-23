@@ -117,6 +117,7 @@ use top_content::{
         inventory, recipe,
     },
 };
+use top_core::neogeo::prelude::*;
 use top_core::{
     System,
     neogeo::{

@@ -363,10 +363,10 @@ pub(super) fn step(cpu: &mut Cpu, bus: &mut impl MainBus, limit: u64) -> Result<
 }
 
 impl Mcu {
-    pub(in crate::ngp) fn starting(&self) -> Option<Request> {
+    pub(in super::super) fn starting(&self) -> Option<Request> {
         (self.unit.phase == Phase::Start).then_some(self.unit.req)
     }
-    pub(in crate::ngp) fn outstanding(&self) -> Option<(Request, u64)> {
+    pub(in super::super) fn outstanding(&self) -> Option<(Request, u64)> {
         (self.unit.phase == Phase::Finish).then_some((self.unit.req, self.unit.end))
     }
 }

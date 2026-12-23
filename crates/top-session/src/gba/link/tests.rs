@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+extern crate std;
+
 use alloc::vec;
 use top_core::gba::{
     GbaEntry, GbaFirmwareSource, KeyMask, Size,
@@ -13,6 +15,17 @@ use super::*;
 const STARTUP: u64 = 74_928_750;
 const FIELD: u64 = 105_336_000;
 const KEYS: u32 = 0x0400_0130;
+
+/// The canonical state holds four seats by value, and unoptimized builds copy
+/// it through several frames. The runtime's core thread has the same stack.
+pub(super) fn on_large_stack(test: fn()) {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(test)
+        .unwrap()
+        .join()
+        .unwrap();
+}
 
 pub(super) fn boot(tag: u8) -> GbaLinkSeatBoot {
     let (boot, bytes) =
@@ -62,152 +75,160 @@ fn keys(bits: u16) -> GbaInput {
 
 #[test]
 fn anchor_closes_at_the_slice_and_secondary_picture_is_delivered_on_the_next_slice() {
-    let mut system = launch(&[5, 5]);
-    assert!(system.confirmed_save(SeatId(0)).is_none());
-    let first = system.run_slice().unwrap().unwrap();
-    assert_eq!(first.end.edge(), STARTUP);
-    assert_eq!(first.seats[0].pictures.len(), 1);
-    let anchor = first.seats[0].pictures[0].frame();
-    assert_eq!(anchor.field.unwrap().end.edge, STARTUP);
-    assert!(anchor.field.unwrap().complete);
-    assert!(first.seats[1].pictures.is_empty());
-    assert_eq!(first.seats[0].audio().unwrap().first, 0);
-    assert_eq!(first.seats[1].audio().unwrap().frames.len(), 571);
-    let save_a = system.confirmed_save(SeatId(0)).unwrap();
-    let save_b = system.confirmed_save(SeatId(1)).unwrap();
-    assert_eq!(save_a.key.media_sha256, save_b.key.media_sha256);
-    assert_ne!(save_a.key.filename(), save_b.key.filename());
-    assert_ne!(save_a.key.rtc_filename(), save_b.key.rtc_filename());
-    assert_eq!(save_b.bytes[0], 5);
-    assert_eq!(save_b.rtc.unwrap().second, 5);
-    let second = system.run_slice().unwrap().unwrap();
-    assert_eq!(second.end.edge(), STARTUP + FIELD);
-    assert_eq!(second.seats[1].pictures.len(), 1);
-    let peer = second.seats[1].pictures[0].frame();
-    assert_eq!(peer.field.unwrap().end.edge, STARTUP);
-    assert!(peer.field.unwrap().complete);
-    assert_eq!(second.seats[1].audio().unwrap().first, 571);
+    on_large_stack(|| {
+        let mut system = launch(&[5, 5]);
+        assert!(system.confirmed_save(SeatId(0)).is_none());
+        let first = system.run_slice().unwrap().unwrap();
+        assert_eq!(first.end.edge(), STARTUP);
+        assert_eq!(first.seats[0].pictures.len(), 1);
+        let anchor = first.seats[0].pictures[0].frame();
+        assert_eq!(anchor.field.unwrap().end.edge, STARTUP);
+        assert!(anchor.field.unwrap().complete);
+        assert!(first.seats[1].pictures.is_empty());
+        assert_eq!(first.seats[0].audio().unwrap().first, 0);
+        assert_eq!(first.seats[1].audio().unwrap().frames.len(), 571);
+        let save_a = system.confirmed_save(SeatId(0)).unwrap();
+        let save_b = system.confirmed_save(SeatId(1)).unwrap();
+        assert_eq!(save_a.key.media_sha256, save_b.key.media_sha256);
+        assert_ne!(save_a.key.filename(), save_b.key.filename());
+        assert_ne!(save_a.key.rtc_filename(), save_b.key.rtc_filename());
+        assert_eq!(save_b.bytes[0], 5);
+        assert_eq!(save_b.rtc.unwrap().second, 5);
+        let second = system.run_slice().unwrap().unwrap();
+        assert_eq!(second.end.edge(), STARTUP + FIELD);
+        assert_eq!(second.seats[1].pictures.len(), 1);
+        let peer = second.seats[1].pictures[0].frame();
+        assert_eq!(peer.field.unwrap().end.edge, STARTUP);
+        assert!(peer.field.unwrap().complete);
+        assert_eq!(second.seats[1].audio().unwrap().first, 571);
+    });
 }
 
 #[test]
 fn rewind_restores_the_pending_picture_and_both_seats() {
-    let mut system = launch(&[7, 9]);
-    assert!(system.configure_rewind(8 * 1024 * 1024, 3));
-    system.run_slice().unwrap().unwrap();
-    assert!(system.capture_rewind().unwrap().is_some());
-    let exclusive = system.cut();
-    let mut checkpoint = system.checkpoint().unwrap();
-    let file = system.save_bytes(StateContext::File).unwrap();
-    system.push_input(SeatId(1), exclusive, keys(2)).unwrap();
-    system.run_slice().unwrap().unwrap();
-    assert!(system.capture_rewind().unwrap().is_some());
-    assert_eq!(
-        system.system.gba_link_peek(SeatId(1), KEYS, Size::Word),
-        Some(0x03fd)
-    );
-    assert_ne!(system.cut(), exclusive);
+    on_large_stack(|| {
+        let mut system = launch(&[7, 9]);
+        assert!(system.configure_rewind(8 * 1024 * 1024, 3));
+        system.run_slice().unwrap().unwrap();
+        assert!(system.capture_rewind().unwrap().is_some());
+        let exclusive = system.cut();
+        let mut checkpoint = system.checkpoint().unwrap();
+        let file = system.save_bytes(StateContext::File).unwrap();
+        system.push_input(SeatId(1), exclusive, keys(2)).unwrap();
+        system.run_slice().unwrap().unwrap();
+        assert!(system.capture_rewind().unwrap().is_some());
+        assert_eq!(
+            system.system.gba_link_peek(SeatId(1), KEYS, Size::Word),
+            Some(0x03fd)
+        );
+        assert_ne!(system.cut(), exclusive);
 
-    system.rewind(1).unwrap();
-    assert_eq!(system.cut(), exclusive);
-    assert!(system.video(SeatId(1)).is_none());
-    assert!(system.confirmed_save(SeatId(1)).is_none());
-    assert_eq!(
-        system.system.gba_link_peek(SeatId(1), KEYS, Size::Word),
-        Some(0x03ff)
-    );
-    let out = system.run_slice().unwrap().unwrap();
-    let peer = out.seats[1].pictures[0].frame();
-    assert_eq!(peer.field.unwrap().end.edge, STARTUP);
-    assert!(peer.field.unwrap().complete);
+        system.rewind(1).unwrap();
+        assert_eq!(system.cut(), exclusive);
+        assert!(system.video(SeatId(1)).is_none());
+        assert!(system.confirmed_save(SeatId(1)).is_none());
+        assert_eq!(
+            system.system.gba_link_peek(SeatId(1), KEYS, Size::Word),
+            Some(0x03ff)
+        );
+        let out = system.run_slice().unwrap().unwrap();
+        let peer = out.seats[1].pictures[0].frame();
+        assert_eq!(peer.field.unwrap().end.edge, STARTUP);
+        assert!(peer.field.unwrap().complete);
 
-    system.restore_checkpoint(&mut checkpoint).unwrap();
-    assert_eq!(system.cut(), exclusive);
-    assert!(system.video(SeatId(0)).unwrap().field.unwrap().complete);
-    let mut swapped = launch(&[9, 7]);
-    assert_eq!(
-        swapped.load_bytes(StateContext::File, &file),
-        Err(StateError::Incompatible)
-    );
-    assert_eq!(swapped.cut().edge(), 0);
-    assert!(
-        system
-            .load_bytes(StateContext::File, &file[..file.len() - 1])
-            .is_err()
-    );
-    assert!(system.video(SeatId(0)).is_some());
-    system.load_bytes(StateContext::File, &file).unwrap();
-    assert!(system.video(SeatId(0)).is_none());
+        system.restore_checkpoint(&mut checkpoint).unwrap();
+        assert_eq!(system.cut(), exclusive);
+        assert!(system.video(SeatId(0)).unwrap().field.unwrap().complete);
+        let mut swapped = launch(&[9, 7]);
+        assert_eq!(
+            swapped.load_bytes(StateContext::File, &file),
+            Err(StateError::Incompatible)
+        );
+        assert_eq!(swapped.cut().edge(), 0);
+        assert!(
+            system
+                .load_bytes(StateContext::File, &file[..file.len() - 1])
+                .is_err()
+        );
+        assert!(system.video(SeatId(0)).is_some());
+        system.load_bytes(StateContext::File, &file).unwrap();
+        assert!(system.video(SeatId(0)).is_none());
+    });
 }
 
 #[test]
 fn movie_admits_ordered_seat_inputs_and_keeps_cold_evidence() {
-    let mut system = launch(&[1, 2]);
-    system.start_recording().unwrap();
-    system
-        .push_input(SeatId(1), GbaCut::new(1), keys(4))
-        .unwrap();
-    system
-        .push_input(SeatId(0), GbaCut::new(1), keys(8))
-        .unwrap();
-    system.run_slice().unwrap().unwrap();
-    system
-        .push_input(SeatId(1), GbaCut::new(STARTUP + 1), keys(1))
-        .unwrap();
-    let movie = system.finish_recording().unwrap();
-    let bytes = movie.encode().unwrap();
-    assert_eq!(GbaLinkMovie::decode(&bytes).unwrap(), movie);
-    assert!(GbaLinkMovie::decode(&bytes[..bytes.len() - 1]).is_err());
+    on_large_stack(|| {
+        let mut system = launch(&[1, 2]);
+        system.start_recording().unwrap();
+        system
+            .push_input(SeatId(1), GbaCut::new(1), keys(4))
+            .unwrap();
+        system
+            .push_input(SeatId(0), GbaCut::new(1), keys(8))
+            .unwrap();
+        system.run_slice().unwrap().unwrap();
+        system
+            .push_input(SeatId(1), GbaCut::new(STARTUP + 1), keys(1))
+            .unwrap();
+        let movie = system.finish_recording().unwrap();
+        let bytes = movie.encode().unwrap();
+        assert_eq!(GbaLinkMovie::decode(&bytes).unwrap(), movie);
+        assert!(GbaLinkMovie::decode(&bytes[..bytes.len() - 1]).is_err());
 
-    let mut swapped = launch(&[2, 1]);
-    assert_eq!(
-        swapped.start_playback(movie.clone()),
-        Err(GbaLinkSessionError::IncompatibleMovie)
-    );
-    let mut session = launch(&[1, 2]);
-    session.start_playback(movie).unwrap();
-    session.run_slice().unwrap().unwrap();
-    assert_eq!(session.cut().edge(), STARTUP);
-    assert_eq!(
-        session.system.gba_link_peek(SeatId(0), KEYS, Size::Word),
-        Some(0x03f7)
-    );
-    assert_eq!(
-        session.system.gba_link_peek(SeatId(1), KEYS, Size::Word),
-        Some(0x03fb)
-    );
-    assert!(session.run_slice().unwrap().is_none());
-    assert!(session.playback_finished());
-    assert_eq!(session.system.gba_link_last_input_seq(SeatId(1)), Some(1));
-    session.stop_playback();
-    assert!(session.confirmed_save(SeatId(1)).is_none());
+        let mut swapped = launch(&[2, 1]);
+        assert_eq!(
+            swapped.start_playback(movie.clone()),
+            Err(GbaLinkSessionError::IncompatibleMovie)
+        );
+        let mut session = launch(&[1, 2]);
+        session.start_playback(movie).unwrap();
+        session.run_slice().unwrap().unwrap();
+        assert_eq!(session.cut().edge(), STARTUP);
+        assert_eq!(
+            session.system.gba_link_peek(SeatId(0), KEYS, Size::Word),
+            Some(0x03f7)
+        );
+        assert_eq!(
+            session.system.gba_link_peek(SeatId(1), KEYS, Size::Word),
+            Some(0x03fb)
+        );
+        assert!(session.run_slice().unwrap().is_none());
+        assert!(session.playback_finished());
+        assert_eq!(session.system.gba_link_last_input_seq(SeatId(1)), Some(1));
+        session.stop_playback();
+        assert!(session.confirmed_save(SeatId(1)).is_none());
+    });
 }
 
 #[test]
 fn refused_movie_admissions_leave_the_whole_slice_unpublished() {
-    let mut system = launch(&[1, 2]);
-    let admission = GbaCut::new(1_000);
-    let movie = GbaLinkMovie {
-        manifest: system.movie_manifest(),
-        end: GbaCut::new(STARTUP),
-        events: (0..65)
-            .map(|seq| GbaLinkMovieEvent {
-                admitted_at: admission,
-                input: GbaInputEvent {
-                    at: admission,
-                    seat: SeatId(1),
-                    seq,
-                    input: keys(1),
-                },
-            })
-            .collect(),
-    };
-    system.start_playback(movie).unwrap();
-    let before = system.save_bytes(StateContext::SameBinary).unwrap();
-    assert!(matches!(
-        system.run_slice(),
-        Err(GbaLinkSessionError::Input(InputError::QueueFull))
-    ));
-    assert_eq!(system.cut().edge(), 0);
-    assert!(system.confirmed_output().is_none());
-    assert_eq!(system.save_bytes(StateContext::SameBinary).unwrap(), before);
+    on_large_stack(|| {
+        let mut system = launch(&[1, 2]);
+        let admission = GbaCut::new(1_000);
+        let movie = GbaLinkMovie {
+            manifest: system.movie_manifest(),
+            end: GbaCut::new(STARTUP),
+            events: (0..65)
+                .map(|seq| GbaLinkMovieEvent {
+                    admitted_at: admission,
+                    input: GbaInputEvent {
+                        at: admission,
+                        seat: SeatId(1),
+                        seq,
+                        input: keys(1),
+                    },
+                })
+                .collect(),
+        };
+        system.start_playback(movie).unwrap();
+        let before = system.save_bytes(StateContext::SameBinary).unwrap();
+        assert!(matches!(
+            system.run_slice(),
+            Err(GbaLinkSessionError::Input(InputError::QueueFull))
+        ));
+        assert_eq!(system.cut().edge(), 0);
+        assert!(system.confirmed_output().is_none());
+        assert_eq!(system.save_bytes(StateContext::SameBinary).unwrap(), before);
+    });
 }

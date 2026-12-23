@@ -10,7 +10,7 @@ impact_note: "An unverified revision could bind the wrong firmware to a determin
 
 - System — snes
 - Impact — low
-- Source keys and contract — [BS-X and Sufami Turbo specification](../../crates/top-core/src/snes/chips/bsx_st.rs), S-SNES-BSX-ST #918, M-SNES #651. Numbered references below use the specification's keys.
+- Source keys and contract — [BS-X and Sufami Turbo specification](../../crates/top-snes/src/chips/bsx_st.rs), S-SNES-BSX-ST #918, M-SNES #651. Numbered references below use the specification's keys.
 
 ## Question
 

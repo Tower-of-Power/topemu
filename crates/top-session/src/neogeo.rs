@@ -20,13 +20,14 @@
 //!   register mutation, cheats, region-patched cartridges, Debug DIPs and the
 //!   YM2610 sound-command player. RAM codes (`top_cheats::System::NeoGeo`)
 //!   apply per field into canonical 68000 work RAM (`$100000..=$10FFFF`,
-//!   big-endian words) through [`System::neogeo_debug_write_memory`].
+//!   big-endian words) through [`NeoGeoDebugExt::neogeo_debug_write_memory`].
 //! - Side-effect-free `RetroAchievements` memory map over the 64 KiB 68000 work
 //!   RAM (`achievements` module, issue #960); content identification stays
 //!   separate in `top-content::neogeo::achievements`.
 
 use alloc::{boxed::Box, format, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
+use top_core::neogeo::prelude::*;
 use top_core::{
     Play, ProfiledPlay, Slot, SubmitError, System, av,
     neogeo::{
@@ -738,19 +739,19 @@ impl NeoGeoSession {
 
     /// Active cartridge slot index (`0..slot_count`).
     #[must_use]
-    pub const fn active_slot(&self) -> u8 {
+    pub fn active_slot(&self) -> u8 {
         self.system.neogeo_active_slot()
     }
 
     /// Number of cartridge slots on this board (`1`, `2`, `4`, or `6`).
     #[must_use]
-    pub const fn slot_count(&self) -> u8 {
+    pub fn slot_count(&self) -> u8 {
         self.system.neogeo_slot_count()
     }
 
     /// Current LED displays and EL marquee state (S-NG-MVS slots).
     #[must_use]
-    pub const fn slot_displays(&self) -> top_core::neogeo::slots::SlotDisplays {
+    pub fn slot_displays(&self) -> top_core::neogeo::slots::SlotDisplays {
         self.system.neogeo_slot_displays()
     }
 
@@ -782,19 +783,19 @@ impl NeoGeoSession {
 
     /// Whether a memory card is currently inserted in the slot.
     #[must_use]
-    pub const fn card_inserted(&self) -> bool {
+    pub fn card_inserted(&self) -> bool {
         self.system.neogeo_card().inserted()
     }
 
     /// Whether the memory card's physical write-protect switch is engaged.
     #[must_use]
-    pub const fn card_write_protected(&self) -> bool {
+    pub fn card_write_protected(&self) -> bool {
         self.system.neogeo_card().write_protected()
     }
 
     /// Whether this session's board fits a physical memory-card slot.
     #[must_use]
-    pub const fn has_card_slot(&self) -> bool {
+    pub fn has_card_slot(&self) -> bool {
         match self.system.neogeo_variant() {
             Some(variant) => variant.has_card_slot(),
             None => true,
@@ -908,12 +909,12 @@ impl NeoGeoSession {
     }
 
     #[must_use]
-    pub const fn board(&self) -> Board {
+    pub fn board(&self) -> Board {
         self.system.neogeo_board()
     }
 
     #[must_use]
-    pub const fn controller(&self) -> ControllerKind {
+    pub fn controller(&self) -> ControllerKind {
         self.system.neogeo_controller()
     }
 
@@ -1227,7 +1228,7 @@ impl NeoGeoSession {
     /// IPS/BPS/UPS region patches in `top-content::neogeo::patches`). Enabled
     /// codes are session state only and never change cartridge or savestate
     /// identity; they apply at the start of every field through
-    /// [`System::neogeo_debug_write_memory`].
+    /// [`NeoGeoDebugExt::neogeo_debug_write_memory`].
     ///
     /// # Errors
     /// Returns [`DebugError::Refused`] while any integrity claim is active.

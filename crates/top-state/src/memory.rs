@@ -150,7 +150,10 @@ impl MemBlock {
         self.update(at, len, |dst| dst.fill(v))
     }
 
-    fn update(&mut self, at: usize, len: usize, op: impl FnOnce(&mut [u8])) -> bool {
+    /// Edit a checked byte range in place and stamp its pages.
+    /// Like `write`, an out-of-range update leaves the block unchanged.
+    #[must_use = "an out-of-range write is refused, and that is a core bug"]
+    pub fn update(&mut self, at: usize, len: usize, op: impl FnOnce(&mut [u8])) -> bool {
         if len == 0 {
             return true;
         }
@@ -160,8 +163,8 @@ impl MemBlock {
         let Some(bytes) = self.data.get_mut(at..end) else {
             return false;
         };
-        op(bytes);
         self.stamp[at / PAGE..=(end - 1) / PAGE].fill(self.sync);
+        op(bytes);
         true
     }
 

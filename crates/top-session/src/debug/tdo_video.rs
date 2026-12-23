@@ -82,7 +82,10 @@ use core::convert::Infallible;
 use top_core::{
     Apply, ApplyClass, CycleKind, CycleStatus, Event, Flow, Observer, ProbeEvent, Rewind,
     SourceId as BusSourceId, System, Time,
-    tdo::{ARM_MASTER_ID, MADAM_CEL_MASTER_ID, MADAM_SPORT_MASTER_ID, MADAM_VDL_MASTER_ID, Tdo},
+    tdo::{
+        ARM_MASTER_ID, MADAM_CEL_MASTER_ID, MADAM_SPORT_MASTER_ID, MADAM_VDL_MASTER_ID, Tdo,
+        prelude::*,
+    },
 };
 use top_host_api::{TdoCelHitMap, TdoVideoDebug};
 

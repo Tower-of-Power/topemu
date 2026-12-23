@@ -73,6 +73,7 @@ pub const fn family_key(family: Family) -> &'static str {
         Family::GameBoyColor => "gbc",
         Family::Lynx => "lynx",
         Family::Atari5200 => "a52",
+        Family::Atari8Bit => "a8",
         Family::Snes => "snes",
         Family::Nes => "nes",
         Family::Fds => "fds",
@@ -120,6 +121,7 @@ pub fn family_choice(choice: Option<&str>) -> FamilyChoice {
         Some("gba") => FamilyChoice::Explicit(Family::GameBoyAdvance),
         Some("lynx") => FamilyChoice::Explicit(Family::Lynx),
         Some("a52") => FamilyChoice::Explicit(Family::Atari5200),
+        Some("a8") => FamilyChoice::Explicit(Family::Atari8Bit),
         Some("snes") => FamilyChoice::Explicit(Family::Snes),
         Some("pce") => FamilyChoice::Explicit(Family::PcEngine),
         Some("sgx") => FamilyChoice::Explicit(Family::SuperGrafx),
@@ -418,7 +420,8 @@ fn is_media(path: &Path) -> bool {
         "md", "gen", "bin", "smd", "sms", "gg", "sg", "sg1000", "sc", "sc3000", "32x", "a26",
         "a52", "car", "lnx", "lyx", "o", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "gba",
         "agb", "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "neo", "iso", "cue",
-        "chd", "zip", "7z", "wav", "flac", "ogg", "mp3", "m3u", "pce", "sgx",
+        "chd", "zip", "7z", "wav", "flac", "ogg", "mp3", "m3u", "pce", "sgx", "atr", "xfd", "atx",
+        "cas", "xex", "obx", "exe", "com",
     ];
     path.extension()
         .and_then(|ext| ext.to_str())

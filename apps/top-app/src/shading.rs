@@ -52,6 +52,7 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::Atari2600 => "shader.atari.2600",
         System::Atari7800 => "shader.atari.7800",
         System::Atari5200 => "shader.atari.5200",
+        System::Atari8Bit => "shader.atari.a8",
         System::Jaguar => "shader.atari.jaguar",
         System::JaguarCd => "shader.atari.jaguarcd",
         System::GameBoy => "shader.nintendo.gb",
@@ -274,6 +275,7 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
         Family::Snes => System::Snes,
         Family::Lynx => System::Lynx,
         Family::Atari5200 => System::Atari5200,
+        Family::Atari8Bit => System::Atari8Bit,
         Family::Jaguar => System::Jaguar,
         Family::PcEngine => System::PcEngine,
         Family::SuperGrafx => System::SuperGrafx,
@@ -834,6 +836,7 @@ impl DesktopOptions {
             System::PcEngineCd | System::PcEngineLd => {
                 (&self.pce_cd, Layout::PcEngine, None, None, false)
             }
+            System::Atari8Bit => (&EMPTY_VIDEO_OPTIONS, Layout::MegaDrive, None, None, false),
             System::All | System::Unidentified => (&self.md, Layout::MegaDrive, None, None, false),
         };
         (
@@ -857,6 +860,12 @@ struct VideoOptions {
     /// label is not the shared "Shader" (UX-B3).
     shader_context: Option<&'static str>,
 }
+
+static EMPTY_VIDEO_OPTIONS: VideoOptions = VideoOptions {
+    rows: Vec::new(),
+    categories: Vec::new(),
+    shader_context: None,
+};
 
 /// The label context of the Pocket's `shader` row, "LCD presentation".
 pub(crate) const NGP_SHADER_CONTEXT: &str = "ngp";

@@ -4,7 +4,7 @@ component: "65C816 RMW"
 question: "Does 5A22 qualify the Emulation-mode 8-bit RMW intermediate modify cycle as a full external dummy write or suppress it as an internal cycle?"
 impact: medium
 impact_note: "affects write-sensitive MMIO RMW in Emulation mode and SingleStepTests/65816 pin checks."
-filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-core/src/snes/board.rs) specifications (issue #778) on 2026-12-20"
+filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-snes/src/board.rs) specifications (issue #778) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1500 — 65C816 emulation-mode RMW dummy write vs internal cycle and 5A22 bus qualification

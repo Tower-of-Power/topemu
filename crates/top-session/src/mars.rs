@@ -200,11 +200,6 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
     }
 
     #[must_use]
-    pub fn fired_boot_hacks(&self) -> u32 {
-        self.system.fired_boot_hacks()
-    }
-
-    #[must_use]
     pub fn reported_adapter_hacks(&self) -> u32 {
         self.system.reported_adapter_hacks()
     }

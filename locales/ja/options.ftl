@@ -1308,20 +1308,33 @@ option-jag-port-2-mouse-st = Atari ST マウス
 option-jag-port-2-mouse-amiga = Amiga マウス
 # Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
 option-jag-port-2-mouse-amiga-st = ST アダプター経由の Amiga マウス
+# Context: Heading of the Jaguar hardware options in the settings.
 option-category-jag-machine = Jaguar 本体
+# Context: Jaguar machine option with its help text: how fast the CD unit reads data.
 option-jag-cd-speed = CD データ速度
     .help = 固定速度には検証済みの CD ファームウェアが必要で、データだけに適用されます。CD 音声は 44.1 kHz のままです。
+# Context: Value of CD data speed: the game chooses the speed.
 option-jag-cd-speed-native = ゲーム制御
+# Context: Value of CD data speed: always single speed.
 option-jag-cd-speed-1x = 固定 1×
+# Context: Value of CD data speed: always double speed.
 option-jag-cd-speed-2x = 固定 2×
+# Context: Jaguar machine option with its help text: overclocks the whole console.
 option-jag-clock-scale = 本体クロック
     .help = CPU、システムバス、映像、内蔵音声のクロックをまとめて変えます。
+# Context: Value of Console clock: the original speed.
 option-jag-clock-scale-1-1 = 標準 (1/1)
+# Context: Value of Console clock: 25 percent faster, as a fraction.
 option-jag-clock-scale-5-4 = 5/4
+# Context: Jaguar machine option with its help text: a speed-up while the console waits. 68000 is a processor.
 option-jag-idle-loop-skip = アイドルループスキップ
     .help = 本体ROM内の 68000 の自己分岐でバス読み込みを省きます。バスの競合が変わることがあります。
+# Context: Jaguar option with its help text: shows the picture earlier to reduce input delay.
 option-jag-run-ahead = 先行実行
     .help = 先読みしたフィールドを表示し、音声とセーブは確定済みのフィールドのままにします。
+# Context: Value of Run-ahead: disabled.
 option-jag-run-ahead-0 = オフ
+# Context: Value of Run-ahead: one field, a 60th or 50th of a second.
 option-jag-run-ahead-1 = 1 フィールド
+# Context: Value of Run-ahead: two fields.
 option-jag-run-ahead-2 = 2 フィールド

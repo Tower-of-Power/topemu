@@ -2,7 +2,7 @@
 //! Hitachi `HG51B169` (Capcom `Cx4`) 24-bit RISC DSP core for `TopEmu`.
 //!
 //! Implements the clean-room hardware contract specified in
-//! `crates/top-core/src/snes/chips/cx4.rs`:
+//! `crates/top-snes/src/chips/cx4.rs`:
 //! - 16-bit instruction set operating on a 24-bit datapath
 //! - 2×256-word program cache with tag lookup, locks, forced preload, and page wrap
 //! - 3 KiB shared data RAM with internal `$C00–$FFF` -> `$800–$BFF` fold

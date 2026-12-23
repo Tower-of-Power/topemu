@@ -60,7 +60,11 @@ impl AgbPpu {
         if cycle == 0 || !is_text(self.video_mode(), bg) || !self.enabled(0x100 << bg) {
             return;
         }
+        self.text_fetch(bg, cycle);
+    }
 
+    /// One slot of an enabled text layer, after cycle 0.
+    pub(super) fn text_fetch(&mut self, bg: usize, cycle: u16) {
         let q = cycle / 4;
         let mut index = 0;
         if let Some(mut packet) = self.state.base.text[bg].packet {

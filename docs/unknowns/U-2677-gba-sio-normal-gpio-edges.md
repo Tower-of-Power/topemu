@@ -26,4 +26,4 @@ Capture SC and SO relative to a timed GBA store and independently drive SI while
 
 Use half-bit phases and timestamped GPIO transitions. Leave unsupported active writes and contention in the transport qualification matrix.
 
-See the [firmware header](../../crates/top-core/src/gba/firmware.rs), [SIO header](../../crates/top-core/src/gba/sio.rs) and [open BIOS specification](../../firmware/gba-openbios/README.md) for cited behavior.
+See the [firmware header](../../crates/top-gba/src/firmware.rs), [SIO header](../../crates/top-gba/src/sio.rs) and [open BIOS specification](../../firmware/gba-openbios/README.md) for cited behavior.

@@ -68,6 +68,11 @@ impl Slot {
             .map_or(0xff, |pak| pak.peek_backup(raw_addr))
     }
 
+    /// A read without side effects or observers, where the ROM alone answers.
+    pub(super) fn plain_read(&self, halfword: u32) -> Option<u16> {
+        self.0.as_ref().and_then(|pak| pak.plain_read(halfword))
+    }
+
     pub(super) fn rom_beat(&mut self, at: GbaCut, beat: PakBeat, op: RomOp) -> CartAccess<u16> {
         match &mut self.0 {
             Some(pak) => pak.rom_beat(at, beat, op),

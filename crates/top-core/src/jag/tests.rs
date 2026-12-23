@@ -736,7 +736,9 @@ fn local_risc_program(variant: Variant, words: &[u16], registers: &[(u8, u32)]) 
     fitted.console = Image::new(&fitted.console.bytes);
     let mut sys = System::jag_power_on(fitted, None, 0, NonZeroU64::MIN).unwrap();
     let machine = &mut sys.machine.sys;
-    for (index, &word) in (0..).zip(words) {
+    // Host writes commit whole longs, so pad an odd program with a NOP.
+    let pad = (words.len() % 2 == 1).then_some(57 << 10);
+    for (index, word) in (0..).zip(words.iter().copied().chain(pad)) {
         mmio(
             &mut machine.board,
             &mut machine.bus,
@@ -1312,21 +1314,14 @@ fn jerry_dsp_wave_audio_exact_play_and_mid_word_restore() {
         top_bus::av::audio_digest(0, &pairs),
         Some(0x345c_9359_c764_1794)
     );
-    let wave_effect = exact
-        .obs
-        .0
-        .iter()
-        .find_map(|&(master, event)| match event {
-            Event::Cycle {
-                addr: 0xf1_d000,
-                effect,
-                ..
-            } if master == DSP => Some(effect),
-            _ => None,
-        })
-        .expect("DSP reads the synthetic wave coefficient");
+    assert!(
+        !exact.obs.0.iter().any(|&(master, _)| master == DSP),
+        "the DSP reaches the wave ROM and Jerry on its local bus"
+    );
 
-    for split in [wave_effect, period, frame, frame + 13 * 9 * system + 1] {
+    // The early cuts fall inside the wave load, the stores and the stop.
+    let program = (1..=8).map(|n| 4 * n * system);
+    for split in program.chain([period, frame, frame + 13 * 9 * system + 1]) {
         let mut play = jerry_program();
         let mut pcm = JerryPcm::default();
         jerry_audio(&mut play, &mut Play, split, &mut pcm);
@@ -1800,9 +1795,9 @@ fn blitter_font_phrase_services_unaligned_beats_and_latches_priority() {
         [
             (BLITTER, 0x1701, 0, 0, 13),   // Five physical beats.
             (BLITTER, 0x1800, 13, 13, 24), // Implicit background read.
-            (OP, 0x1a00, 0, 24, 29),       // Arbitration can proceed on turnaround.
-            (BLITTER, 0x1800, 25, 29, 40), // New row after OP, four beats.
-            (CPU, 0x1c00, 0, 40, 47),      // Waits for the whole blit.
+            (BLITTER, 0x1800, 25, 25, 33), // BUSHI holds through the turnaround tick.
+            (OP, 0x1a00, 0, 33, 38),       // Waits for the whole high-priority blit.
+            (CPU, 0x1c00, 0, 38, 45),
         ]
     );
     assert_eq!(
@@ -2454,7 +2449,13 @@ mod cd {
         command(sys, 0x1102);
         let seek = command(sys, 0x1200 | frame);
         sample(sys, seek + period);
-        seek + period + sys.machine.sys.board.cd.as_ref().unwrap().drive.turn()
+        let turn = sys.machine.sys.board.cd.as_ref().unwrap().drive.turn();
+        initial_playback_start(sys, seek + period + turn)
+    }
+
+    fn initial_playback_start(sys: &System<Jag>, ready: u64) -> u64 {
+        let pair = sys.jag_timebase().serial_pair_period(false);
+        ready.div_ceil(pair) * pair
     }
 
     fn access(sys: &mut System<Jag>, offset: u8, value: Option<u32>) -> u32 {
@@ -2488,7 +2489,7 @@ mod cd {
         sys.machine.set_cut(Time::jag(at));
         let cd = sys.machine.sys.board.cd.as_mut().unwrap();
         let mut signals = Signals::default();
-        cd.sample_observed(at, &mut signals, &mut ());
+        cd.sample_observed(at, true, &mut signals, &mut ());
         cd.effects(at, &mut signals);
         signals
     }
@@ -2559,7 +2560,7 @@ mod cd {
             .as_ref()
             .unwrap()
             .drive
-            .deadline()
+            .deadline(sys.cut().edge, false)
             .unwrap();
         sample(&mut sys, ready);
         command(&mut sys, 0x5400);
@@ -2588,7 +2589,8 @@ mod cd {
         }
 
         let mut sys = expansion(true);
-        let period = sys.jag_timebase().sector_period(false);
+        let grid = sys.jag_timebase();
+        let period = grid.sector_period(false);
         sample(&mut sys, period);
         access(&mut sys, 4, Some(1 << 16));
         access(&mut sys, 0x10, Some(7));
@@ -2605,9 +2607,15 @@ mod cd {
         let seek = period + turn;
         let done = seek + period;
         let mut pins = Signals::default();
-        cd.sample_observed(seek, &mut pins, &mut events);
-        cd.sample_observed(done, &mut pins, &mut events);
-        cd.sample_observed(done + turn, &mut pins, &mut events);
+        let pair = grid.serial_pair_period(false);
+        cd.sample_observed(seek, true, &mut pins, &mut events);
+        cd.sample_observed(done, true, &mut pins, &mut events);
+        let reply_at = done + turn;
+        cd.sample_observed(reply_at, true, &mut pins, &mut events);
+        let playback_at = reply_at.div_ceil(pair) * pair;
+        if playback_at != reply_at {
+            cd.sample_observed(playback_at, true, &mut pins, &mut events);
+        }
         assert!(events.0.contains(&DebugEvent::DsaCommand(0x0101)));
         assert!(events.0.contains(&DebugEvent::DsaReply(0x0101)));
         assert!(events.0.contains(&DebugEvent::CdSector {
@@ -2634,7 +2642,7 @@ mod cd {
             let seek = command(&mut sys, 0x0101);
             sample(&mut sys, seek + sector);
             let turn = sys.machine.sys.board.cd.as_ref().unwrap().drive.turn();
-            let start = seek + sector + turn;
+            let start = initial_playback_start(&sys, seek + sector + turn);
             let half = grid.external_half_period(double);
             let system = grid.system_period().get();
             let mut jerry = top_jerry::Jerry::default();
@@ -2667,8 +2675,9 @@ mod cd {
         let seek = command(&mut sys, 0x0101);
         sample(&mut sys, seek + sector);
         let turn = sys.machine.sys.board.cd.as_ref().unwrap().drive.turn();
-        let signals = sample(&mut sys, seek + sector + turn);
-        assert!(signals.jerry_serial.is_none());
+        let start = initial_playback_start(&sys, seek + sector + turn);
+        let pins = sample(&mut sys, start).jerry_serial.unwrap();
+        assert!(pins.word_select && !pins.clock && !pins.data);
         assert_ne!(access(&mut sys, 0, None) & (1 << 14), 0);
         assert_eq!(access(&mut sys, 0x24, None), 0);
     }
@@ -2699,7 +2708,9 @@ mod cd {
             for at in (start..=end + half).step_by(usize::try_from(half).unwrap()) {
                 assert!(sample(&mut sys, at).jerry_serial.is_some());
             }
-            assert!(sample(&mut sys, end + 2 * half).jerry_serial.is_none());
+            let idle_half = grid.external_half_period(false);
+            let pins = sample(&mut sys, end + 2 * idle_half).jerry_serial.unwrap();
+            assert!(pins.word_select && !pins.clock && !pins.data);
             for _ in 0..16 {
                 assert_eq!(access(&mut sys, 0x24, None), 0x3344_1122);
             }
@@ -2750,7 +2761,7 @@ mod cd {
         let seek = command(&mut sys, 0x0101);
         sample(&mut sys, seek + sector);
         let turn = sys.machine.sys.board.cd.as_ref().unwrap().drive.turn();
-        let start = seek + sector + turn;
+        let start = initial_playback_start(&sys, seek + sector + turn);
 
         for edge in 0..sector / half {
             let at = start + edge * half;
@@ -2759,14 +2770,14 @@ mod cd {
             if edge == 1 {
                 cd.drive.command(0x150a, at, &mut cd.chip);
             }
-            assert_eq!(cd.drive.deadline(), Some(at + half));
+            assert_eq!(cd.drive.deadline(at + 1, true), Some(at + half));
         }
 
         let boundary = start + sector;
         assert!(sample(&mut sys, boundary).jerry_serial.is_some());
         let cd = sys.machine.sys.board.cd.as_ref().unwrap();
         assert_eq!(
-            cd.drive.deadline(),
+            cd.drive.deadline(boundary + 1, true),
             Some(boundary + grid.external_half_period(true))
         );
     }
@@ -2812,10 +2823,16 @@ mod cd {
                 let (media, _) = data_disc(status, CdRawStatus::Stored, true);
                 let mut sys = with_disc(media);
                 let start = seek_msf(&mut sys, mode, 3);
-                let pins = sample(&mut sys, start).jerry_serial;
+                let pins = sample(&mut sys, start).jerry_serial.unwrap();
                 let missing = status == CdRawStatus::Unavailable;
-                assert_eq!(pins.is_none(), missing);
+                assert!(pins.word_select && !pins.clock && !pins.data);
                 assert_eq!(access(&mut sys, 0, None) & (1 << 14) != 0, missing);
+                // The first FIFO entry completes with the second left word.
+                assert_eq!(access(&mut sys, 0x10, None) & 0x10, 0);
+                let half = sys.jag_timebase().external_half_period(false);
+                for edge in 1..=64 {
+                    sample(&mut sys, start + edge * half);
+                }
                 assert_eq!(access(&mut sys, 0x10, None) & 0x10 == 0, missing);
                 assert_eq!(access(&mut sys, 0x24, None), 0);
             }
@@ -2825,9 +2842,9 @@ mod cd {
             let (media, _) = data_disc(CdRawStatus::Synthesized, CdRawStatus::Unavailable, true);
             let mut sys = with_disc(media);
             let start = seek_msf(&mut sys, mode, 4);
-            let pins = sample(&mut sys, start).jerry_serial;
+            let pins = sample(&mut sys, start).jerry_serial.unwrap();
             let data = mode & 8 != 0;
-            assert_eq!(pins.is_none(), data);
+            assert!(pins.word_select && !pins.clock && !pins.data);
             assert_eq!(access(&mut sys, 0, None) & (1 << 14) != 0, data);
             let half = sys.jag_timebase().external_half_period(false);
             for edge in 1..=64 {
@@ -2886,11 +2903,135 @@ mod cd {
         assert_ne!(access(&mut sys, 0, None) & (1 << 14), 0);
         assert_eq!(access(&mut sys, 0x10, None) & 0x10, 0);
         assert_eq!(jerry.read(0xa14e, start, system), Some(0x5249));
-        assert!(
-            sample(&mut sys, start + (boundary + 2) * half)
+        let pins = sample(&mut sys, start + (boundary + 2) * half)
+            .jerry_serial
+            .unwrap();
+        assert!(pins.word_select && !pins.clock && !pins.data);
+    }
+
+    // Idle SSI behavior follows the single-source baseline in Butch note 6.
+    #[test]
+    fn cd_stop_pause_and_resume_keep_slave_ssi_cadence() {
+        let mut sys = expansion(true);
+        let grid = sys.jag_timebase();
+        let sector = grid.sector_period(false);
+        let system = grid.system_period().get();
+        let half = grid.external_half_period(false);
+        sample(&mut sys, sector);
+        access(&mut sys, 4, Some(1 << 16));
+        access(&mut sys, 0x10, Some(7));
+        access(&mut sys, 0x14, Some(0xf2));
+        let seek = command(&mut sys, 0x0101);
+        let seeking = seek.div_ceil(64 * half) * 64 * half;
+        for edge in 0..64 {
+            let pins = sample(&mut sys, seeking + edge * half)
                 .jerry_serial
-                .is_none()
+                .unwrap();
+            assert!(!pins.data);
+        }
+        assert_eq!(access(&mut sys, 0x18, None), 0);
+        assert_eq!(access(&mut sys, 0, None) & ((1 << 10) | (1 << 14)), 0);
+        sample(&mut sys, seek + sector);
+        let turn = sys.machine.sys.board.cd.as_ref().unwrap().drive.turn();
+        let start = initial_playback_start(&sys, seek + sector + turn);
+        let mut jerry = top_jerry::Jerry::default();
+        jerry.write(0xa156, 0x14, 0xffff, start, system);
+
+        for edge in 0..7 * 64 {
+            let at = start + edge * half;
+            let phase = edge % 64;
+            let frame = edge / 64;
+            let signal = sample(&mut sys, at);
+            let pins = signal.jerry_serial.unwrap();
+            let cd = sys.machine.sys.board.cd.as_ref().unwrap();
+            assert_eq!(cd.serial_data(at + half - 1), Some(pins.data));
+            assert_eq!(pins.clock, phase % 2 == 1);
+            assert_eq!(pins.word_select, phase < 32);
+            let received = jerry.sample(at, system, Some(pins));
+            assert_eq!(
+                jerry.settle(received.sources, None).contains(1),
+                phase == 32
+            );
+
+            if phase == 13 {
+                let cd = sys.machine.sys.board.cd.as_mut().unwrap();
+                match frame {
+                    0 => {
+                        assert_eq!(cd.drive.deadline(at + 1, false), Some(start + 64 * half));
+                        cd.drive.command(0x0400, at, &mut cd.chip);
+                    }
+                    2 => cd.drive.command(0x0500, at, &mut cd.chip),
+                    3 => {
+                        assert_eq!(cd.chip.fifo_view().len, 1);
+                        cd.chip.flush_fifo();
+                        cd.drive.command(0x0200, at, &mut cd.chip);
+                    }
+                    _ => {}
+                }
+                if [0, 3].contains(&frame) {
+                    access(&mut sys, 0x14, Some(0xf2)); // Acknowledge the real sector.
+                }
+            }
+            if [1, 2, 4, 5, 6].contains(&frame) {
+                assert!(!pins.data);
+                assert_eq!(access(&mut sys, 0x10, None) & 0x10, 0);
+                assert_eq!(access(&mut sys, 0x18, None), 0);
+                assert_eq!(access(&mut sys, 0, None) & ((1 << 10) | (1 << 14)), 0);
+            }
+            if phase == 1 && [1, 2, 4, 5, 6].contains(&frame) {
+                let right = if [1, 4].contains(&frame) { 0x3344 } else { 0 };
+                assert_eq!(jerry.read(0xa14e, at, system), Some(right));
+            }
+            if phase == 33 {
+                let left = if [0, 3].contains(&frame) { 0x1122 } else { 0 };
+                assert_eq!(jerry.read(0xa14a, at, system), Some(left));
+            }
+        }
+    }
+
+    #[test]
+    fn cd_idle_midframe_restore_and_listener_gate() {
+        let mut sys = expansion(true);
+        assert!(sys.jag_set_cd_tray(false, None));
+        let grid = sys.jag_timebase();
+        let system = grid.system_period().get();
+        let half = grid.external_half_period(false);
+        let chip = &mut sys.machine.sys.board.jerry.chip;
+        chip.write(0xa156, 0x15, 0xffff, 0, system);
+        access(&mut sys, 0x10, Some(7));
+        let cd = sys.machine.sys.board.cd.as_ref().unwrap();
+        assert_eq!(cd.deadline(0, false), None);
+        assert_eq!(cd.deadline(0, true), Some(0));
+        run(&mut sys, &mut Play, 11 * half + 1);
+        let now = sys.cut().edge;
+        let chip = &mut sys.machine.sys.board.jerry.chip;
+        chip.write(0xa156, 0x14, 0xffff, now, system);
+        run(&mut sys, &mut Play, 81 * half + 1);
+        assert_eq!(
+            sys.machine
+                .sys
+                .board
+                .jerry
+                .chip
+                .read(0xa152, 81 * half, system),
+            Some(1)
         );
+        assert_eq!(sys.jag_debug_audio().half_period, Some(half));
+        assert_eq!(sys.jag_debug_audio().rx, [0; 2]);
+        assert_eq!(access(&mut sys, 0x10, None) & 0x10, 0);
+        assert_round_trips(&mut sys, |sys| {
+            run(sys, &mut Play, 128 * half + 1);
+            assert_eq!(sys.jag_debug_audio().rx, [0; 2]);
+            assert_eq!(access(sys, 0x10, None) & 0x10, 0);
+        });
+        let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
+        let mut slot = sys.slot();
+        sys.save(&mut slot).unwrap();
+        run(&mut sys, &mut exact, 128 * half + 1);
+        let expected = position(&sys);
+        sys.load(&mut slot).unwrap();
+        run(&mut sys, &mut Play, 128 * half + 1);
+        assert_eq!(position(&sys), expected);
     }
 
     #[test]
@@ -2926,7 +3067,7 @@ mod cd {
             access(sys, 8, None);
             access(sys, 8, Some(0x0102));
         }
-        let serial_at = seek_at + sector + 2 * turn;
+        let serial_at = initial_playback_start(&split, seek_at + sector + 2 * turn);
         run(&mut split, &mut Play, serial_at + 13 * half);
         let end = serial_at + 200 * half;
         assert_round_trips(&mut split, |sys| run(sys, &mut Play, end));
@@ -2960,6 +3101,22 @@ mod cd {
             jerry.read(0xa14e, end, grid.system_period().get()),
             Some(0x5249)
         );
+
+        // Jerry still receives routed media data when it drives its bit clock.
+        let system = grid.system_period().get();
+        access(&mut split, 0x10, Some(4)); // Leave FIFO enabled and turn off the serial route.
+        for (sys, routed) in [(&mut split, false), (&mut restored, true)] {
+            sys.machine
+                .sys
+                .board
+                .jerry
+                .chip
+                .write(0xa156, 0x15, 0xffff, end, system);
+            run(sys, &mut Play, end + 2048 * system);
+            for word in sys.jag_debug_audio().rx {
+                assert_eq!(word != 0 && word != u16::MAX, routed);
+            }
+        }
     }
 
     fn storage(part: Option<super::super::MemoryTrack>) -> System<Jag> {

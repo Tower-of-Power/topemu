@@ -11,6 +11,7 @@ use std::{
 
 use top_content::{ImportOptions, StreamOptions, stream_disc};
 use top_core::ngcd::Profile;
+use top_core::ngcd::prelude::*;
 use top_host_api::{
     AudioSink, CoreSession, FrameOutputs, HostEvent, HostEventKind, PcmBatch, RunOutcome, VideoOut,
 };

@@ -735,7 +735,7 @@ fn r7_even_byte_open_bus_and_ignored_write_through_the_sub_cpu() {
     }
 }
 
-/// `crates/top-core/src/mcd/gate.rs` §4.1 (single-source G): a real Sub RES0 cycle survives exclusive cuts.
+/// `crates/top-mcd/src/gate.rs` §4.1 (single-source G): a real Sub RES0 cycle survives exclusive cuts.
 #[test]
 fn authored_res0_grant_effect_file_restore_matches_exact() {
     use super::mode1_tests::{Trace, move_b, move_b_imm, move_w_imm};

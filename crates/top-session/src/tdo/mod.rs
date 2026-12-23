@@ -20,6 +20,7 @@ use top_core::{
         DRAM_LEN, NVRAM_LEN, PBUS_SLOTS, Tdo, TdoConfig, TdoDisc, TdoFaultProbe, TdoFirmware,
         TdoFirmwareClass, TdoFrameDisposition, TdoMachine, TdoProfile, VRAM_LEN,
         debug::{SwiResolver, SwiTrace},
+        prelude::*,
     },
 };
 use top_host_api::{
@@ -212,7 +213,7 @@ impl TdoSession {
     }
 
     #[must_use]
-    pub const fn ticks_per_second(&self) -> NonZeroU64 {
+    pub fn ticks_per_second(&self) -> NonZeroU64 {
         match NonZeroU64::new(self.system.tdo_timebase().ticks_per_second()) {
             Some(rate) => rate,
             None => NonZeroU64::MIN,
@@ -220,7 +221,7 @@ impl TdoSession {
     }
 
     #[must_use]
-    pub const fn fixed_field_ticks(&self) -> u64 {
+    pub fn fixed_field_ticks(&self) -> u64 {
         self.system.tdo_timebase().field()
     }
 
@@ -230,7 +231,7 @@ impl TdoSession {
     }
 
     #[must_use]
-    pub const fn machine_identity(&self) -> ([u8; 16], u32, u64) {
+    pub fn machine_identity(&self) -> ([u8; 16], u32, u64) {
         self.system.tdo_state_identity()
     }
 
@@ -322,7 +323,7 @@ impl TdoSession {
 
     /// The physical door and disc-presence lines at this exclusive cut.
     #[must_use]
-    pub const fn tray(&self) -> (bool, bool) {
+    pub fn tray(&self) -> (bool, bool) {
         let drive = self.system.tdo_drive();
         (!drive.peek_door_closed(), drive.peek_disc_present())
     }

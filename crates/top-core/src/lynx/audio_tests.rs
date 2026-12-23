@@ -12,9 +12,8 @@ use top_state::{StateError, file::Error};
 use top_time::Time;
 
 use super::{
-    FIELD_MAX, Lynx, LynxBoot, LynxConfig, LynxModel, MIXER_REV,
-    audio::{LynxMixer, boundary, expected_phase_rem},
-    board::MainCpu,
+    FIELD_MAX, Lynx, LynxBoot, LynxConfig, LynxExt, LynxModel, LynxRunExt, LynxStateExt,
+    audio::LynxMixer, board::MainCpu, tests::tamper,
 };
 use crate::{Inspect, Play, Rewind, RuleMatch, RunOutcome, System, TableKind};
 
@@ -52,7 +51,9 @@ fn boot(model: LynxModel, seed: u64, code: &[u8]) -> System<Lynx> {
 
 fn fixture(model: LynxModel, code: &[u8]) -> System<Lynx> {
     let mut system = boot(model, 0x400, code);
-    system.machine.sys.bus.mikey = Mikey::power_on(model.lynx_ii(), 0);
+    tamper(&mut system, |machine| {
+        machine.bus.mikey = Mikey::power_on(model.lynx_ii(), 0);
+    });
     system
 }
 
@@ -148,7 +149,7 @@ fn armed() -> Inspect<Trace> {
 }
 
 fn receipt(system: &System<Lynx>) -> Option<(Proposal, u64, Timing)> {
-    match &system.machine.sys.cpu {
+    match &system.machine().cpu {
         MainCpu::I(cpu) => cpu.in_flight(),
         MainCpu::II(cpu) => cpu.in_flight(),
     }
@@ -199,57 +200,15 @@ fn check_tie(
 }
 
 #[test]
-fn lynx_audio_exact_rational_48khz_long_run() {
-    assert_eq!(MIXER_REV, 1);
-
-    for n in [0u64, 1, 2, 3, 4, 1_199, 1_200, 47_999, 48_000, 48_001] {
-        assert_eq!(boundary(n), top_audio::grid_tick(n, 16_000_000));
-    }
-    assert_eq!(boundary(0), 0);
-    assert_eq!(boundary(1), 333);
-    assert_eq!(boundary(2), 666);
-    assert_eq!(boundary(3), 1_000);
-    assert_eq!(boundary(4), 1_333);
-    assert_eq!(boundary(48_000), 16_000_000);
-
-    let weights = [[15, 0, 0, 0], [15, 0, 0, 0]];
-    let stems = [10i8, 0, 0, 0];
-    let mut mixer = LynxMixer::power_on(weights);
-    mixer.set_state(stems, weights);
-    let mut next_edge = mixer.next_edge();
-    let mut prev_edge = 0u64;
-    let mut emitted = 0u64;
-
-    for i in 0u64..48_000 {
-        let edge = next_edge;
-        let width = edge - prev_edge;
-        let expected_width = if i % 3 == 2 { 334 } else { 333 };
-        assert_eq!(width, expected_width);
-        if i == 47_999 {
-            assert_eq!(edge, 16_000_000);
-            assert_eq!(mixer.phase_rem(), 0);
-        }
-        let frame = mixer
-            .close_due(edge, &mut next_edge, true)
-            .expect("exact sample closure at B(i + 1)");
-        assert_eq!(frame, [600, 600]);
-        prev_edge = edge;
-        emitted += 1;
-    }
-    assert_eq!(emitted, 48_000);
-    assert_eq!(prev_edge, 16_000_000);
-    assert_eq!(mixer.index(), 48_000);
-    assert_eq!(mixer.at(), 16_000_000);
-    assert_eq!(mixer.phase_rem(), expected_phase_rem(48_000));
-    assert_eq!(mixer.partial_area(), [0, 0]);
-    assert!(mixer.valid(stems, weights));
-
+fn lynx_audio_system_rational_alignment() {
     // Verify full System<Lynx> rational alignment over 10,000 ticks ([1, 10_001) = 30 samples).
     let mut s = fixture(LynxModel::LynxII, IDLE);
-    s.machine.sys.bus.audio.write(0x22, 20, None);
-    let bus = &mut s.machine.sys.bus;
-    bus.mixer
-        .set_state(bus.audio.stems(), bus.audio.active_weights());
+    tamper(&mut s, |machine| machine.bus.audio.write(0x22, 20, None));
+    tamper(&mut s, |machine| {
+        let bus = &mut machine.bus;
+        bus.mixer
+            .set_state(bus.audio.stems(), bus.audio.active_weights());
+    });
     let mut slot = s.slot();
     let mut first_tick = Pcm::default();
     assert!(matches!(
@@ -264,7 +223,7 @@ fn lynx_audio_exact_rational_48khz_long_run() {
         RunOutcome::Reached(_)
     ));
     assert_eq!(pcm.0.len(), 29);
-    assert_eq!(s.machine.sys.bus.mixer.phase_rem(), 0);
+    assert_eq!(s.machine().bus.mixer.phase_rem(), 0);
     assert!(matches!(
         s.run_lynx_with_audio(Time::lynx(10_001), &mut slot, &mut pcm),
         RunOutcome::Reached(_)
@@ -322,7 +281,7 @@ fn lynx_audio_split_restore_partial_sample_invariance() {
         expected_digest
     );
     assert_eq!(positional(&split), positional(&straight));
-    assert_eq!(split.machine.sys.bus.mixer, straight.machine.sys.bus.mixer);
+    assert_eq!(split.machine().bus.mixer, straight.machine().bus.mixer);
 }
 
 fn run_audio_fixture(model: LynxModel, code: &[u8], edge: u64) -> (System<Lynx>, Pcm) {
@@ -404,7 +363,7 @@ fn lynx_audio_lfsr_integrate_dac_and_stereo_matrix() {
         0x80, 0xfe,
     ];
     let (ultra, ultra_pcm) = run_audio_fixture(LynxModel::LynxII, &ultrasonic_prog, 1_001);
-    assert_eq!(ultra.machine.sys.bus.audio.ultrasonic_mute(), 1);
+    assert_eq!(ultra.machine().bus.audio.ultrasonic_mute(), 1);
     assert_ne!(ultra.lynx_peek(0xfd23), 0);
     assert_eq!(ultra.lynx_peek(0xfd22), 0x7f);
     assert_eq!(ultra_pcm.0[1].1, [0, 0]);
@@ -417,28 +376,33 @@ fn lynx_tie_audio_borrow_and_pcm_closure() {
     let make_borrow = || {
         let mut s = fixture(LynxModel::LynxII, IDLE);
         // Initial phase = 3 -> (at + 4) & 15 == 1 fires at 13, 29, ..., 317 (20 decs), 333 (borrow).
-        s.machine.sys.bus.mikey = Mikey::power_on(true, 2);
-        let audio = &mut s.machine.sys.bus.audio;
-        audio.write(0x20, 50, None); // AUD0VOL = 50
-        audio.write(0x21, 0x00, None); // taps = 0 -> XNOR data_in = 1 -> +50
-        audio.write(0x22, 10, None); // old AUD0OUTVAL = 10 -> level 600
-        audio.write(0x24, 20, None); // backup = 20
-        audio.write(0x26, 20, None); // count = 20
-        audio.write(0x25, 0x18, None); // RELOAD | COUNT, 1 us
-        let stems = audio.stems();
-        let weights = audio.active_weights();
-        s.machine.sys.bus.mixer.set_state(stems, weights);
+        tamper(&mut s, |machine| {
+            machine.bus.mikey = Mikey::power_on(true, 2);
+        });
+        tamper(&mut s, |machine| {
+            let bus = &mut machine.bus;
+            let audio = &mut bus.audio;
+            audio.write(0x20, 50, None); // AUD0VOL = 50
+            audio.write(0x21, 0x00, None); // taps = 0 -> XNOR data_in = 1 -> +50
+            audio.write(0x22, 10, None); // old AUD0OUTVAL = 10 -> level 600
+            audio.write(0x24, 20, None); // backup = 20
+            audio.write(0x26, 20, None); // count = 20
+            audio.write(0x25, 0x18, None); // RELOAD | COUNT, 1 us
+            let stems = audio.stems();
+            let weights = audio.active_weights();
+            bus.mixer.set_state(stems, weights);
+        });
         s
     };
     check_tie(make_borrow, 333, |s, pcm, after| {
         assert_eq!(s.lynx_peek(0xfd22), if after { 50 } else { 10 });
         if after {
             assert_eq!(pcm.0, [(0, [600, 600])]);
-            assert_eq!(s.machine.sys.bus.mixer.index(), 1);
-            assert_eq!(s.machine.sys.bus.mixer.partial_area(), [3_000, 3_000]);
+            assert_eq!(s.machine().bus.mixer.index(), 1);
+            assert_eq!(s.machine().bus.mixer.partial_area(), [3_000, 3_000]);
         } else {
             assert!(pcm.0.is_empty());
-            assert_eq!(s.machine.sys.bus.mixer.index(), 0);
+            assert_eq!(s.machine().bus.mixer.index(), 0);
         }
     });
     let mut after_borrow = make_borrow();
@@ -460,11 +424,13 @@ fn lynx_tie_audio_borrow_and_pcm_closure() {
         for _ in 0..13 {
             m.tick_timers();
         }
-        s.machine.sys.bus.mikey = m;
-        s.machine.sys.bus.audio.write(0x22, 10, None);
-        let bus = &mut s.machine.sys.bus;
-        bus.mixer
-            .set_state(bus.audio.stems(), bus.audio.active_weights());
+        tamper(&mut s, |machine| machine.bus.mikey = m);
+        tamper(&mut s, |machine| machine.bus.audio.write(0x22, 10, None));
+        tamper(&mut s, |machine| {
+            let bus = &mut machine.bus;
+            bus.mixer
+                .set_state(bus.audio.stems(), bus.audio.active_weights());
+        });
         s
     };
     let mut probe = make_cpu_write();
@@ -484,11 +450,11 @@ fn lynx_tie_audio_borrow_and_pcm_closure() {
         assert_eq!(s.lynx_peek(0xfd22), if after { 50 } else { 10 });
         if after {
             assert_eq!(pcm.0, [(0, [600, 600])]);
-            assert_eq!(s.machine.sys.bus.mixer.index(), 1);
-            assert_eq!(s.machine.sys.bus.mixer.partial_area(), [3_000, 3_000]);
+            assert_eq!(s.machine().bus.mixer.index(), 1);
+            assert_eq!(s.machine().bus.mixer.partial_area(), [3_000, 3_000]);
         } else {
             assert!(pcm.0.is_empty());
-            assert_eq!(s.machine.sys.bus.mixer.index(), 0);
+            assert_eq!(s.machine().bus.mixer.index(), 0);
         }
     });
     let mut after_write = make_cpu_write();
@@ -506,20 +472,22 @@ fn lynx_audio_odd_timer_ring_wrap() {
     // Full closed odd ring: T7 -> Aud0 -> Aud1 -> Aud2 -> Aud3 -> T1 -> T3 -> T5.
     let mut s = fixture(LynxModel::LynxII, IDLE);
     {
-        let bus = &mut s.machine.sys.bus;
-        // Timer 7 driven by 1 us prescaler (RELOAD | COUNT).
-        bus.mikey.write(0x1d, 0x18, false);
-        // Audio 0..=3 linked in chain (RELOAD | COUNT | LINK).
-        let t7 = bus.mikey.timer7_period();
-        for ch in 0u8..4 {
-            bus.audio.write(0x25 + ch * 8, 0x1f, t7);
-        }
-        // Timers 1, 3, 5 linked with IRQ enabled (IRQ | RELOAD | COUNT | LINK).
-        bus.mikey.write(0x05, 0x9f, false);
-        bus.mikey.write(0x0d, 0x9f, false);
-        bus.mikey.write(0x15, 0x9f, false);
-        bus.mixer
-            .set_state(bus.audio.stems(), bus.audio.active_weights());
+        tamper(&mut s, |machine| {
+            let bus = &mut machine.bus;
+            // Timer 7 driven by 1 us prescaler (RELOAD | COUNT).
+            bus.mikey.write(0x1d, 0x18, false);
+            // Audio 0..=3 linked in chain (RELOAD | COUNT | LINK).
+            let t7 = bus.mikey.timer7_period();
+            for ch in 0u8..4 {
+                bus.audio.write(0x25 + ch * 8, 0x1f, t7);
+            }
+            // Timers 1, 3, 5 linked with IRQ enabled (IRQ | RELOAD | COUNT | LINK).
+            bus.mikey.write(0x05, 0x9f, false);
+            bus.mikey.write(0x0d, 0x9f, false);
+            bus.mikey.write(0x15, 0x9f, false);
+            bus.mixer
+                .set_state(bus.audio.stems(), bus.audio.active_weights());
+        });
     }
     until(&mut s, 128);
     // Bits 1 (T1), 3 (T3), 5 (T5) must all be latched in INTRST ($FD80).
@@ -593,13 +561,13 @@ fn lynx_audio_state_roundtrip_and_atomic_rejection() {
     let mut s = fixture(LynxModel::LynxII, AUDIO_PROGRAM);
     until(&mut s, 1_500);
     // Mid-sample cut: B(4) = 1333 < 1500 < B(5) = 1666 -> non-zero partial_area.
-    assert_eq!(s.machine.sys.bus.mixer.index(), 4);
-    assert_eq!(s.machine.sys.bus.mixer.at(), 1_500);
-    assert_ne!(s.machine.sys.bus.mixer.partial_area(), [0, 0]);
+    assert_eq!(s.machine().bus.mixer.index(), 4);
+    assert_eq!(s.machine().bus.mixer.at(), 1_500);
+    assert_ne!(s.machine().bus.mixer.partial_area(), [0, 0]);
 
     let expected_pos = positional(&s);
-    let expected_audio = s.machine.sys.bus.audio;
-    let expected_mixer = s.machine.sys.bus.mixer;
+    let expected_audio = s.machine().bus.audio;
+    let expected_mixer = s.machine().bus.mixer;
 
     // Straight continuation [1500, 3000).
     let mut slot = s.slot();
@@ -624,8 +592,8 @@ fn lynx_audio_state_roundtrip_and_atomic_rejection() {
     // Positional restore and continuation matches bit-for-bit.
     let mut scratch = s.state_scratch();
     s.lynx_decode(&expected_pos, &mut scratch).unwrap();
-    assert_eq!(s.machine.sys.bus.audio, expected_audio);
-    assert_eq!(s.machine.sys.bus.mixer, expected_mixer);
+    assert_eq!(s.machine().bus.audio, expected_audio);
+    assert_eq!(s.machine().bus.mixer, expected_mixer);
 
     // File roundtrip (SchemaDrift-tolerant until consolidated schemas/lynx.lock pass).
     let mut file_tools = s.lynx_file_tools().unwrap();
@@ -656,8 +624,8 @@ fn lynx_audio_state_roundtrip_and_atomic_rejection() {
     ));
     assert!(s.lynx_load_file(&[0; 128], &mut file_tools).is_err());
     assert_eq!(positional(&s), expected_pos);
-    assert_eq!(s.machine.sys.bus.audio, expected_audio);
-    assert_eq!(s.machine.sys.bus.mixer, expected_mixer);
+    assert_eq!(s.machine().bus.audio, expected_audio);
+    assert_eq!(s.machine().bus.mixer, expected_mixer);
 
     // Direct structural validation checks on LXAU and LMXR.
     assert_eq!(expected_mixer.stems(), expected_audio.stems());

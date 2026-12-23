@@ -95,6 +95,7 @@ library-soundtrack-source-cd = CD-Audio
 library-soundtrack-missing = Die Spieldatei fehlt.
 # Context: Soundtrack tab, shown before the host answers with the game's tracks. Room: one line.
 library-soundtrack-looking = Suche nach Audiotiteln…
+# Context: Soundtrack tab, for a disc without audio tracks. Room: one line.
 library-soundtrack-no-cd-audio = Diese Disc enthält keine CD-Audiotitel.
 # Context: Soundtrack tab: accessible name of the seek line under the current track. Read by screen readers only.
 library-soundtrack-position = Titelposition

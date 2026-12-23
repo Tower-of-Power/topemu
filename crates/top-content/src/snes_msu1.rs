@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Host-side SNES MSU-1 pack discovery (MD+ companion rule), manifest decoding,
 //! `MSU1` PCM header/loop validation, and deterministic cached/resident media
-//! providers (`crates/top-core/src/snes/cart.rs` §§4–8, issue #932).
+//! providers (`crates/top-snes/src/cart.rs` §§4–8, issue #932).
 //!
 //! # Discovery Policy
 //!

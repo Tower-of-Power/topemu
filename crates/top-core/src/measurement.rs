@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Serial 32X observation records. All times are absolute MD reference ticks.
 
-use crate::Resource;
+use crate::{Exec, Execution, Resource, exec::Pass};
 
 /// Equal minima retain all possible initiators and non-master causes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -115,4 +115,13 @@ pub enum CdWork {
     PcmFetch,
     PcmAccess,
     PcmDma,
+}
+
+impl<X: Exec> Execution<'_, X> {
+    pub(crate) fn measure(&mut self, edge: u64, mark: Mark) {
+        // Only ordinary runs publish: a debugger pass can be discarded.
+        if X::MEASURE && self.pass() == Pass::Run {
+            self.policy_mut().measurement(Measurement { edge, mark });
+        }
+    }
 }

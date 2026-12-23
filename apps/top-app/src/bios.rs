@@ -520,7 +520,7 @@ impl Settings {
                 *row = sms_row(board, &config.settings, &self.default_folder);
             }
         } else {
-            let cached_sms_rows = self.page.rows.split_off(Slot::ALL.len());
+            let cached_sms_rows = self.page.rows.split_off(page_slots().count());
             self.page = page_with_sms_rows(&config.settings, &self.default_folder, cached_sms_rows);
         }
         saved
@@ -689,6 +689,14 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
             .into_iter()
             .any(|slot| key == slot.key()),
         System::Atari5200 => key == Slot::A5200Stock.key(),
+        System::Atari8Bit => [
+            Slot::A8XegsOs,
+            Slot::A8Basic,
+            Slot::A8XegsGame,
+            Slot::A8XegsCombined,
+        ]
+        .into_iter()
+        .any(|slot| key == slot.key()),
         System::Lynx => key == Slot::LynxBoot.key(),
         System::Jaguar => jag::Slot::from_key(key).is_some_and(jag::Slot::cartridge),
         System::JaguarCd => jag::Slot::from_key(key).is_some(),
@@ -753,6 +761,13 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Required for Stock BIOS mode and integrity claims.",
         ),
         Slot::A5200Open => ("Atari 5200 open BIOS", "Built-in Atari 5200 monitor."),
+        Slot::A8XegsOs => ("Atari XEGS OS", "Verified 16 KiB XEGS OS ROM."),
+        Slot::A8Basic => ("Atari BASIC", "Verified 8 KiB BASIC ROM."),
+        Slot::A8XegsGame => ("Atari XEGS built-in game", "Verified 8 KiB game ROM."),
+        Slot::A8XegsCombined => (
+            "Atari XEGS combined firmware",
+            "Verified 32 KiB ROM containing the game, BASIC and OS.",
+        ),
         Slot::LynxBoot => (
             "Atari Lynx boot ROM",
             "Required for stock Atari Lynx cartridges.",
@@ -825,6 +840,11 @@ fn snapshot(config: &Config, default_folder: &Path) -> BiosPage {
     page
 }
 
+/// Slots listed on the BIOS page, in row order.
+fn page_slots() -> impl Iterator<Item = Slot> {
+    Slot::ALL.into_iter().filter(|slot| !slot.is_a8())
+}
+
 #[allow(clippy::too_many_lines)] // Build the BIOS rows in slot order.
 fn page_with_sms_rows(
     config: &Config,
@@ -839,8 +859,7 @@ fn page_with_sms_rows(
             Some(format!("Could not scan the BIOS folder. {error}")),
         ),
     };
-    let mut rows: Vec<_> = Slot::ALL
-        .into_iter()
+    let mut rows: Vec<_> = page_slots()
         .map(|slot| {
             let (label, detail) = slot_label(slot);
             let detail = if slot == Slot::A5200Stock {

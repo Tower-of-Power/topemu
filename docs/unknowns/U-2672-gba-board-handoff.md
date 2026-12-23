@@ -26,4 +26,4 @@ Observe cartridge switch, WAITCNT and bus behavior on supported hardware and cor
 
 Use explicit board/media selection and documented GBA slot status. Keep native and legacy buses separate.
 
-See the [firmware header](../../crates/top-core/src/gba/firmware.rs), [SIO header](../../crates/top-core/src/gba/sio.rs) and [open BIOS specification](../../firmware/gba-openbios/README.md) for cited behavior.
+See the [firmware header](../../crates/top-gba/src/firmware.rs), [SIO header](../../crates/top-gba/src/sio.rs) and [open BIOS specification](../../firmware/gba-openbios/README.md) for cited behavior.

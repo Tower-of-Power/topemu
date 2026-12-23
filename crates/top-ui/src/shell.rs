@@ -10,11 +10,22 @@
 //! Quiet play (UX-A3, #1034, plan r3 §2.1 F1–F4): the toolbar offers only
 //! what the moment can use, the library's few commands or the session's
 //! transport and state. While a game runs in the `Player` view the toolbar
-//! is off and the menu bar steps aside: it shows over the picture when play
-//! starts, while the pointer is at the window's top edge or over it, while
-//! a menu is open and while Alt is held. The status bar then lists only
-//! what is abnormal or active. The `Developer` view keeps every bar and
-//! every chip.
+//! is off unless the player asked for it (below), and the menu bar steps
+//! aside: it shows over the window's top when play starts, while the
+//! pointer is at the top edge or over it, while a menu is open and while
+//! Alt is held. The status bar then lists only what is abnormal or active.
+//! The `Developer` view keeps every bar and every chip.
+//!
+//! The toolbar during play (#2120) is its own stored choice,
+//! [`LibraryView::toolbar_in_play`](crate::game_list::LibraryView), off
+//! until the player turns the toolbar on over a game. Everywhere else the
+//! toolbar follows `LibraryView::toolbar`, on by default: one flag could
+//! not tell that default from a request. View → Toolbar and the palette's
+//! command change the choice in force where they are used, and the menu's
+//! tick is what that place shows (`Shell::toolbar_shown`). During play
+//! the toolbar is a panel above the picture; only the menu bar is laid over
+//! it. Fullscreen always reveals both bars together, so the choice is
+//! locked there.
 //!
 //! Quick menu and background session (UX-A4, #1035, plan r3 §2.6 K1–K3,
 //! ADR-0024 §6). The host owns the session flow: it opens the quick menu
@@ -62,7 +73,7 @@ use crate::design;
 use crate::game_list::{ConsoleBoot, GameId, GameList, GameListCommand};
 use crate::motion::Motion;
 pub use audience::Audience;
-pub use compare::{CompareCommand, CompareModel, CompareSide, Screen};
+pub use compare::{CompareCommand, CompareModel, CompareSide, Controllers, LockedTime, Screen};
 pub use console::{ConsoleReading, ConsoleSwitch};
 pub use palette::{
     CommandPalette, PALETTE_SHORTCUT, PaletteAction, PaletteEntry, PaletteOutcome, PaletteSection,
@@ -157,7 +168,7 @@ pub struct ShellModel<'a> {
 
 impl ShellModel<'_> {
     /// Quiet play (UX-A3): the Player view while a game runs, not paused.
-    /// The toolbar is off and the menu bar shows only when asked for.
+    /// The toolbar and the menu bar show only when asked for.
     #[must_use]
     pub fn quiet_play(&self) -> bool {
         !self.audience.is_developer()
@@ -242,6 +253,17 @@ impl<'a> ShellModel<'a> {
     #[must_use]
     pub fn game_in_front(&self) -> Option<RunningGame<'a>> {
         self.game.filter(|_| self.background.is_none())
+    }
+
+    /// The fullscreen layout is drawn. A game in the background is laid out
+    /// as the library, which has no fullscreen view of its own.
+    fn fullscreen_view(&self) -> bool {
+        self.fullscreen && self.background.is_none()
+    }
+
+    /// A game is in front in the Player view, running or paused.
+    fn player_game_in_front(&self) -> bool {
+        !self.audience.is_developer() && self.game_in_front().is_some()
     }
 }
 
@@ -568,6 +590,13 @@ pub enum Hotkey {
     /// shortcuts besides ([`fullscreen_aliases`]). Escape never does it
     /// while a game runs: Escape opens the quick menu.
     Fullscreen,
+    /// Make a screen of the compare view wait, or let it play again, while
+    /// time is locked (no default key).
+    CompareHoldOne,
+    CompareHoldTwo,
+    /// Run one frame of that screen alone while paused (no default key).
+    CompareAdvanceOne,
+    CompareAdvanceTwo,
 }
 
 /// Shortcuts that toggle fullscreen besides the [`Hotkey::Fullscreen`]
@@ -596,7 +625,7 @@ pub fn fullscreen_aliases() -> Vec<KeyboardShortcut> {
 
 impl Hotkey {
     /// Every action, in the order menus and the Hotkeys page list them.
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 34] = [
         Self::Reset,
         Self::TogglePause,
         Self::AdvanceFrame,
@@ -627,6 +656,10 @@ impl Hotkey {
         Self::NeoGeoTest,
         Self::NeoGeoService,
         Self::Fullscreen,
+        Self::CompareHoldOne,
+        Self::CompareHoldTwo,
+        Self::CompareAdvanceOne,
+        Self::CompareAdvanceTwo,
     ];
 
     /// A stable name for the config file.
@@ -648,6 +681,10 @@ impl Hotkey {
             Self::NeoGeoTest => "neogeo_test",
             Self::NeoGeoService => "neogeo_service",
             Self::Fullscreen => "fullscreen",
+            Self::CompareHoldOne => "compare_hold_1",
+            Self::CompareHoldTwo => "compare_hold_2",
+            Self::CompareAdvanceOne => "compare_advance_1",
+            Self::CompareAdvanceTwo => "compare_advance_2",
             Self::VolumeDown => "volume_down",
             Self::Reset => "reset",
             Self::TogglePause => "toggle_pause",
@@ -687,6 +724,10 @@ impl Hotkey {
             Self::NeoGeoTest => "shell-hotkey-neogeo-test",
             Self::NeoGeoService => "shell-hotkey-neogeo-service",
             Self::Fullscreen => "shell-hotkey-fullscreen",
+            Self::CompareHoldOne => "shell-hotkey-compare-hold-one",
+            Self::CompareHoldTwo => "shell-hotkey-compare-hold-two",
+            Self::CompareAdvanceOne => "shell-hotkey-compare-advance-one",
+            Self::CompareAdvanceTwo => "shell-hotkey-compare-advance-two",
             Self::VolumeDown => "shell-hotkey-volume-down",
             Self::Reset => "shell-hotkey-reset",
             Self::TogglePause => "shell-hotkey-toggle-pause",
@@ -725,6 +766,10 @@ impl Hotkey {
             Self::NeoGeoTest => "Neo Geo Test switch",
             Self::NeoGeoService => "Neo Geo Service button",
             Self::Fullscreen => "Fullscreen",
+            Self::CompareHoldOne => "Compare: screen 1 waits",
+            Self::CompareHoldTwo => "Compare: screen 2 waits",
+            Self::CompareAdvanceOne => "Compare: advance screen 1",
+            Self::CompareAdvanceTwo => "Compare: advance screen 2",
             Self::VolumeDown => "Volume down",
             Self::Reset => "Reset",
             Self::TogglePause => "Pause / Resume",
@@ -868,7 +913,11 @@ impl Default for Hotkeys {
                 | Hotkey::NeoGeoCoin1
                 | Hotkey::NeoGeoCoin2
                 | Hotkey::NeoGeoTest
-                | Hotkey::NeoGeoService => return None,
+                | Hotkey::NeoGeoService
+                | Hotkey::CompareHoldOne
+                | Hotkey::CompareHoldTwo
+                | Hotkey::CompareAdvanceOne
+                | Hotkey::CompareAdvanceTwo => return None,
             };
             Some(KeyboardShortcut::new(egui::Modifiers::NONE, key))
         }))
@@ -1251,9 +1300,7 @@ impl Shell {
         }
         let mut output = ShellOutput::default();
         self.session_keys(ui, &model, &mut output.commands);
-        // A game in the background is laid out as the library, which has
-        // no fullscreen view of its own.
-        let fullscreen = model.fullscreen && model.background.is_none();
+        let fullscreen = model.fullscreen_view();
         // Quiet play is the windowed view's: capture shows no bars at all and
         // fullscreen has its own reveal at the top edge.
         let quiet = !fullscreen && !self.game_only && model.quiet_play();
@@ -1318,20 +1365,21 @@ impl Shell {
         }
         let debugger_open = workspace.is_some();
         let window = ui.available_rect_before_wrap();
-        // Quiet play lays the menu bar over the picture once it is drawn,
-        // and only when asked for; the toolbar stays off (UX-A3, F2).
+        // Quiet play lays the menu bar over the window once it is drawn,
+        // and only when asked for (UX-A3, F2). A toolbar the player asked
+        // for takes its own room, so it never covers the picture (#2120).
         let reveal = quiet.then(|| self.quiet_reveal(ui, window, model.motion));
         if !quiet {
             self.menu(ui, &model, debugger_open, &mut output);
-            if self.library.view.toolbar {
-                // Behind the library the toolbar keeps the library's few
-                // commands; the session's are in the "Now playing" strip.
-                let toolbar = ShellModel {
-                    game: in_front,
-                    ..model
-                };
-                self.toolbar(ui, &toolbar, &mut output);
-            }
+        }
+        if self.toolbar_shown(&model) {
+            // Behind the library the toolbar keeps the library's few
+            // commands; the session's are in the "Now playing" strip.
+            let toolbar = ShellModel {
+                game: in_front,
+                ..model
+            };
+            self.toolbar(ui, &toolbar, &mut output);
         }
         let chips = status::chips(
             &model,
@@ -1438,7 +1486,7 @@ impl Shell {
                 self.quiet_bars(ui, &model, window, opacity, debugger_open, &mut output)
             && let Some(mut area) = picture_area
         {
-            // The bar covers the top of the picture: pointer input there is
+            // The bar may cover the top of the picture: pointer input there is
             // the bar's, not the game's (a light gun's, for one).
             if bottom > area.min.y {
                 area.min.y = bottom.min(area.max.y);
@@ -1477,7 +1525,7 @@ impl Shell {
         match action {
             PaletteAction::Command(command) => output.commands.push(command),
             PaletteAction::ToggleToolbar => {
-                self.library.view.toolbar = !self.library.view.toolbar;
+                self.set_toolbar_shown(model, !self.toolbar_shown(model));
             }
             PaletteAction::ToggleCheats => self.library.view.cheats = !self.library.view.cheats,
             PaletteAction::TogglePerformance => {
@@ -1488,6 +1536,40 @@ impl Shell {
                     self.game_only = true;
                 }
             }
+        }
+    }
+
+    /// Whether the toolbar shows where the player is now, which is also the
+    /// tick of View → Toolbar (#2120): while a Player's game runs, only if
+    /// they asked for it there; over their paused game, by either choice, so
+    /// that pausing never takes a requested toolbar away; in fullscreen,
+    /// always, along with the menu bar.
+    fn toolbar_shown(&self, model: &ShellModel<'_>) -> bool {
+        let view = &self.library.view;
+        if model.fullscreen_view() {
+            true
+        } else if model.quiet_play() {
+            view.toolbar_in_play
+        } else if model.player_game_in_front() {
+            view.toolbar || view.toolbar_in_play
+        } else {
+            view.toolbar
+        }
+    }
+
+    /// Show or hide the toolbar where the player is now. Over a paused game
+    /// the choice holds for play too: a toolbar turned on there must not
+    /// vanish on Resume. In fullscreen there is no choice to change.
+    fn set_toolbar_shown(&mut self, model: &ShellModel<'_>, shown: bool) {
+        if model.fullscreen_view() {
+            return;
+        }
+        let view = &mut self.library.view;
+        if model.player_game_in_front() {
+            view.toolbar_in_play = shown;
+        }
+        if !model.quiet_play() {
+            view.toolbar = shown;
         }
     }
 
@@ -1677,8 +1759,9 @@ impl Shell {
         opacity
     }
 
-    /// Quiet play's menu bar, laid over the top of the picture so that it
-    /// never moves the game. Returns the bar's bottom edge, or `None` when
+    /// Quiet play's menu bar, laid over the top of the window, or over the
+    /// toolbar when the player keeps it (#2120), so that it never moves the
+    /// game. Returns the bar's bottom edge, or `None` when
     /// it is hidden.
     fn quiet_bars(
         &mut self,
@@ -2131,6 +2214,13 @@ impl Shell {
             Hotkey::Continue => ShellCommand::Continue,
             Hotkey::StepInstruction => ShellCommand::StepInstruction,
             Hotkey::Screenshot => ShellCommand::Screenshot,
+            Hotkey::CompareHoldOne
+            | Hotkey::CompareHoldTwo
+            | Hotkey::CompareAdvanceOne
+            | Hotkey::CompareAdvanceTwo => match self.compare_hotkey(action) {
+                Some(command) => ShellCommand::Compare(command),
+                None => return,
+            },
             Hotkey::PreviousSlot | Hotkey::NextSlot => {
                 self.slot = self.slot.adjacent(action == Hotkey::NextSlot);
                 self.slot_notice_until = ui.input(|input| input.time) + 2.;
@@ -2659,12 +2749,25 @@ impl Shell {
                 ui.close();
             }
             ui.separator();
-            let toggle = design::menu_indent(ui, |ui| {
-                ui.checkbox(&mut self.library.view.toolbar, t!("shell-menu-toolbar"))
+            let locked = model.fullscreen_view();
+            let mut shown = self.toolbar_shown(model);
+            let mut toggle = design::menu_indent(ui, |ui| {
+                ui.add_enabled(
+                    !locked,
+                    egui::Checkbox::new(&mut shown, t!("shell-menu-toolbar")),
+                )
             });
             menu_role(ui, &toggle, Role::MenuItemCheckBox);
             item_focus(ui, &toggle);
+            if locked {
+                let reason = t!("shell-menu-toolbar-fullscreen");
+                ui.ctx().accesskit_node_builder(toggle.id, |node| {
+                    node.set_description(reason.as_str());
+                });
+                toggle = toggle.on_disabled_hover_text(reason);
+            }
             if toggle.clicked() {
+                self.set_toolbar_shown(model, shown);
                 ui.close();
             }
             let toggle = design::menu_indent(ui, |ui| {
@@ -3197,7 +3300,10 @@ fn top_bar(ui: &mut Ui, overlay: bool, id: &'static str, contents: impl FnOnce(&
     if overlay {
         // A Panel clips to its previous height. The overlay needs to draw
         // its full menu and wrapped toolbar on the pass that reveals them.
-        ui.push_id(id, |ui| {
+        // It takes the clicks on its bare parts, so that none reaches a
+        // toolbar button hidden under quiet play's menu bar (#2120).
+        let bar = egui::UiBuilder::new().id_salt(id).sense(egui::Sense::CLICK);
+        ui.scope_builder(bar, |ui| {
             design::bar(ui).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 contents(ui);

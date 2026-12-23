@@ -5,12 +5,15 @@ use super::pbc::{self, Media};
 use alloc::{boxed::Box, sync::Arc};
 use core::num::NonZeroU64;
 pub use file::MdFileTools;
-pub use top_vdp::{FieldInterval, HackId, RenderError, VideoHacks};
+pub use top_md::board::cartridge_ticks_per_ms;
+pub use top_vdp::{FieldInterval, HackId, RenderError, VideoHackDefaults, VideoHacks};
 
 use top_bus::Observer;
 use top_bus::av::Level;
 use top_bus::av::{AudioSink, FieldInfo, FrameSink, PcmBatch};
-use top_cart::{CartError, Cartridge, Format, Image, ImageError, ProfileReason, SelectionError};
+use top_cart::{
+    CartError, Cartridge, Format, Image, ImageError, ProfileReason, SelectionError, SlotPath,
+};
 use top_state::file::FileMachine;
 use top_state::{
     Cursor, DeltaSink, Form, Get, MachineIdentity, MemBlock, PageImportError, Pending, Pod, Put,
@@ -22,7 +25,7 @@ use top_time::Time;
 use top_vdp::VideoCursor;
 
 use super::{
-    Board, MAIN_CONFIG, Md, MdIsland, SOUND_CONFIG, board,
+    Board, MAIN_CONFIG, Md, MdIsland, SOUND_CONFIG, VDP_FAULT_SOURCE, board,
     chips::{self, Chips, TimingState},
     continuation_identity, initial_main,
 };
@@ -79,6 +82,8 @@ impl MdOptions {
             .with(HackId::XbandOffline, false)
             .with(HackId::SvpClockMultiplier, false)
             .with(HackId::PbcMode4SlotPhase, false)
+            // Replaced by the model. A stored toggle selects nothing.
+            .with(HackId::NativeMode4Timing, false)
     }
 
     pub(super) const fn pbc_vdp_hacks(self) -> VideoHacks {
@@ -88,34 +93,33 @@ impl MdOptions {
                 .with(HackId::XbandOffline, false)
                 .with(HackId::SvpClockMultiplier, false)
                 .with(HackId::NativeMode4Timing, false)
+                .with(HackId::PbcMode4SlotPhase, false)
         } else {
             VideoHacks::PBC_DEFAULT
         }
     }
 
     pub(super) fn custom_hacks(self, pbc: bool) -> Option<VideoHacks> {
+        // HACK-0006 is retired and was on by default. Ignore its switch and
+        // encode it as on: Files with other custom toggles keep their fingerprint.
         if pbc {
-            let video = self.pbc_vdp_hacks();
-            return (!self.strict_video && video != VideoHacks::PBC_DEFAULT).then_some(video);
+            // HACK-0012 was replaced by the model and was on by default for
+            // the converter. It selects nothing now, and is encoded as on for
+            // the same reason.
+            let video = self.pbc_vdp_hacks().with(HackId::OddSatWrite, false);
+            return (!self.strict_video && video != VideoHacks::PBC_DEFAULT).then(|| {
+                video
+                    .with(HackId::OddSatWrite, true)
+                    .with(HackId::PbcMode4SlotPhase, true)
+            });
         }
-        let video = self.vdp_hacks();
-        // Encode the new default-on bit as a deviation. Existing Files with
-        // other custom toggles keep their v3 configuration fingerprint.
-        (!self.strict_video && video != VideoHacks::DEFAULT).then(|| {
-            video.with(
-                HackId::NativeMode4Timing,
-                !video.used(HackId::NativeMode4Timing),
-            )
-        })
+        let video = self.vdp_hacks().with(HackId::OddSatWrite, false);
+        // HACK-0013 used to be encoded as a deviation from its default. It is
+        // always clear now, so Files with other custom toggles keep their v3
+        // configuration fingerprint.
+        (!self.strict_video && video != VideoHacks::DEFAULT)
+            .then(|| video.with(HackId::OddSatWrite, true))
     }
-}
-
-/// The MD reference ticks per millisecond a cartridge board is built with
-/// (`top_cart::Board::ticks_per_ms`), for a host that builds an explicit
-/// board for [`MdOptions::cartridge_board`].
-#[must_use]
-pub fn cartridge_ticks_per_ms(pal: bool) -> u32 {
-    u32::try_from(chips::ticks_per_second(pal) / 1000).unwrap_or(0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -244,6 +248,17 @@ impl crate::DiagnosticMachine for MdMachine {
                 crate::diagnostics::Signal::Tmss,
                 self.island.board.diagnostic_tmss(),
             );
+            if let Some(sha1) = self
+                .chips
+                .cart
+                .native()
+                .and_then(|cart| cart.board().missing_chip())
+            {
+                self.chips.diagnostics.changed(
+                    crate::diagnostics::Signal::Media,
+                    crate::DiagnosticEvent::MissingRom { sha1 },
+                );
+            }
         }
         self.chips.diagnostics.drain(sink)
     }
@@ -644,10 +659,22 @@ const _: () = {
     assert_send::<MdMachine>();
 };
 
+/// The cartridge to fit on the edge of the one in the console slot.
+enum Fitted {
+    None,
+    XbandGame(Image),
+    LockOnTop(Image),
+}
+
 #[derive(Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one value per machine configuration; a box would only add an indirection"
+)]
 enum MediaConfig {
     Native {
         cart: top_cart::CartConfig,
+        /// The cartridge on the edge of `cart`: an XBAND game or a lock-on top.
         xband_game: Option<Arc<top_cart::CartConfig>>,
         file: Arc<file::Configuration>,
     },
@@ -834,16 +861,10 @@ impl MdScalars {
             .then_some((record.req(), route.address))
     }
 
-    pub(crate) fn pending_tagged_comm(
-        &self,
-        i: usize,
-        enabled: bool,
-        tagged: bool,
-        policy: crate::x32::map::BootPolicy,
-    ) -> bool {
+    pub(crate) fn pending_tagged_comm(&self, i: usize, enabled: bool, tagged: bool) -> bool {
         self.pending_float(i).is_some_and(|(req, address)| {
             if i == 0 {
-                policy.crosses(enabled, req)
+                crate::x32::map::md_crosses(enabled, req)
             } else {
                 // A video grant can outlive ADEN. The tag records its owner.
                 tagged && crate::x32::video::selects(address, false) && !req.kind.is_write()
@@ -851,15 +872,10 @@ impl MdScalars {
         })
     }
 
-    pub(crate) fn matches_comm(
-        &self,
-        external: &top_bus::Transaction,
-        enabled: bool,
-        policy: crate::x32::map::BootPolicy,
-    ) -> bool {
+    pub(crate) fn matches_comm(&self, external: &top_bus::Transaction, enabled: bool) -> bool {
         self.matches_tagged_comm(external, |i| {
             self.pending_float(i).is_some_and(|(req, address)| {
-                (i == 0 && policy.crosses(enabled, req))
+                (i == 0 && crate::x32::map::md_crosses(enabled, req))
                     || (enabled
                         && crate::x32::video::selects(address, false)
                         && !req.kind.is_write())
@@ -979,7 +995,15 @@ impl MdMachine {
         options: MdOptions,
         disk_present: bool,
     ) -> Result<(Self, [u8; 16]), MdLoadError> {
-        Self::build_configured(board, image, tmss_rom, irom, options, disk_present, None)
+        Self::build_configured(
+            board,
+            image,
+            tmss_rom,
+            irom,
+            options,
+            disk_present,
+            Fitted::None,
+        )
     }
 
     fn build_configured(
@@ -989,23 +1013,24 @@ impl MdMachine {
         irom: &[u8],
         options: MdOptions,
         disk_present: bool,
-        xband_game: Option<Image>,
+        fitted: Fitted,
     ) -> Result<(Self, [u8; 16]), MdLoadError> {
         board.validate(&tmss_rom).map_err(MdLoadError::State)?;
         super::effects::validate(Some(<Chips as super::scheduler::Devices<3>>::extra_route))
             .map_err(|_| MdLoadError::State(StateError::InvalidScalar))?;
         let ms = cartridge_ticks_per_ms(board.pal);
+        let xband = matches!(fitted, Fitted::XbandGame(_));
         let cart_board =
             top_cart::Board::select_explained(&image, ms, options.cartridge_board, None).map_err(
                 |error| {
-                    if xband_game.is_some() {
+                    if xband {
                         MdLoadError::XbandModemImage
                     } else {
                         error.into()
                     }
                 },
             )?;
-        if xband_game.is_some() && cart_board.mapper != top_cart::Mapper::Xband {
+        if xband && cart_board.mapper != top_cart::Mapper::Xband {
             return Err(MdLoadError::XbandModemImage);
         }
         let svp_board = cart_board.mapper == top_cart::Mapper::Svp;
@@ -1026,29 +1051,42 @@ impl MdMachine {
             .map_or(profile, |config| {
                 xxh64(profile, &[config.clock_multiplier as u8])
             });
+        // HACK-0010 boot model: replays from the older direct entry differ.
+        let profile = svp_config
+            .filter(|config| config.cartridge_boot)
+            .map_or(profile, |_| xxh64(profile, b"svp-documented-boot/1"));
         identity[8..].copy_from_slice(&xxh64(profile, irom).to_le_bytes());
         let mut file =
             file::Configuration::new(board, cart_board, options, image.bytes(), &tmss_rom, irom);
-        let cart = if let Some(game) = xband_game {
-            let game_board = top_cart::Board::select_explained(&game, ms, None, None)
-                .map_err(|_| MdLoadError::XbandGameBoard)?;
-            let offline = options.hacks().used(HackId::XbandOffline);
-            file.add_xband_game(game_board, game.bytes(), offline);
-            identity = file.xband_fingerprint();
-            Cartridge::new_xband(
-                image,
-                cart_board,
-                game,
-                game_board,
-                offline,
-                chips::CART_PATH,
-            )
-            .map_err(|_| MdLoadError::XbandGameBoard)?
-        } else {
-            Cartridge::new(image, cart_board, chips::CART_PATH).map_err(MdLoadError::Cartridge)?
+        let cart = match fitted {
+            Fitted::XbandGame(game) => {
+                let game_board = top_cart::Board::select_explained(&game, ms, None, None)
+                    .map_err(|_| MdLoadError::XbandGameBoard)?;
+                let offline = options.hacks().used(HackId::XbandOffline);
+                file.add_xband_game(game_board, game.bytes(), offline);
+                identity = file.fitted_fingerprint();
+                Cartridge::new_xband(
+                    image,
+                    cart_board,
+                    game,
+                    game_board,
+                    offline,
+                    chips::CART_PATH,
+                )
+                .map_err(|_| MdLoadError::XbandGameBoard)?
+            }
+            Fitted::LockOnTop(top) => {
+                let top_board = top_cart::Board::select_explained(&top, ms, None, None)?;
+                file.add_lock_on_top(top_board, top.bytes());
+                identity = file.fitted_fingerprint();
+                Cartridge::new_lock_on(image, cart_board, top, top_board, chips::CART_PATH)
+                    .map_err(MdLoadError::Cartridge)?
+            }
+            Fitted::None => Cartridge::new(image, cart_board, chips::CART_PATH)
+                .map_err(MdLoadError::Cartridge)?,
         };
         let cart_config = *cart.config();
-        let xband_game = cart.xband_game_config().map(Arc::new);
+        let xband_game = cart.unit_config(SlotPath::THROUGH).map(Arc::new);
         let mut island = MdIsland {
             scheduling: super::scheduler::Scheduling::default(),
             main: top_m68000::M68000::power_on(MAIN_CONFIG, initial_main(), 0),
@@ -1663,7 +1701,7 @@ impl MdMachine {
         }
         self.island.defer_empty_adapter(to);
         if let Some((at, error)) = self.device_error() {
-            exec.stop_device(at, error);
+            exec.stop_device(at, VDP_FAULT_SOURCE, error);
         }
     }
 
@@ -1714,7 +1752,7 @@ impl MdMachine {
             }
         }
         if let Some((at, error)) = self.device_error() {
-            exec.stop_device(at, error);
+            exec.stop_device(at, VDP_FAULT_SOURCE, error);
         }
         reached
     }
@@ -1724,7 +1762,7 @@ impl MdMachine {
         super::scheduler::Runtime::new(&mut self.island, &mut self.chips, exec, from)
             .run_with_policy::<false>();
         if let Some((at, error)) = self.device_error() {
-            exec.stop_device(at, error);
+            exec.stop_device(at, VDP_FAULT_SOURCE, error);
         }
     }
 
@@ -1804,7 +1842,7 @@ impl Stateful for MdMachine {
         out.timing = self.chips.timing;
         if let Some(cart) = self.chips.cart.native() {
             cart.save_scalars(&mut out.cart);
-            out.xband_game = cart.xband_game_scalars().map(XbandGameImage);
+            out.xband_game = cart.unit_scalars(SlotPath::THROUGH).map(XbandGameImage);
         } else {
             out.cart = top_cart::CartScalars::power_on();
             out.xband_game = None;
@@ -1842,7 +1880,7 @@ impl Stateful for MdMachine {
             Media::Native(cart) => {
                 cart.load_scalars(&s.cart);
                 if let Some(game) = &s.xband_game {
-                    cart.load_xband_game_scalars(&game.0);
+                    cart.load_unit_scalars(SlotPath::THROUGH, &game.0);
                 }
             }
             Media::Pbc(media) => media.restore(),
@@ -1889,7 +1927,11 @@ impl Stateful for MdMachine {
         } else {
             config.options.vdp_hacks()
         }
-        .with(HackId::SvpCartridgeBoot, cartridge_boot);
+        .with(HackId::SvpCartridgeBoot, cartridge_boot)
+        // Both retired, but older saves can carry their fired bits. Boot code
+        // that sets R0.M4 before R1.M5 was enough to raise HACK-0013.
+        .with(HackId::NativeMode4Timing, !config.is_pbc())
+        .with(HackId::OddSatWrite, true);
         if s.timing.hacks & !hacks.legacy_bits() != 0 {
             return Err(StateError::InvalidScalar);
         }
@@ -2265,8 +2307,44 @@ impl System<Md> {
             cartridge_board: None,
             ..options
         };
-        let (machine, identity) =
-            MdMachine::build_configured(board, modem, tmss_rom, &[], options, false, Some(game))?;
+        let (machine, identity) = MdMachine::build_configured(
+            board,
+            modem,
+            tmss_rom,
+            &[],
+            options,
+            false,
+            Fitted::XbandGame(game),
+        )?;
+        Self::sync_machine(machine, identity, instance)
+    }
+
+    /// Power on the lock-on unit, with or without a cartridge on top. The
+    /// upper cartridge gets the board it would get by itself.
+    ///
+    /// # Errors
+    /// Refuses upper boards that need the console slot and invalid firmware.
+    pub fn load_lock_on(
+        board: Board,
+        unit: top_cart::LockOnMedia,
+        top: Option<Image>,
+        tmss_rom: Box<[u8]>,
+        options: MdOptions,
+        instance: NonZeroU64,
+    ) -> Result<Self, MdLoadError> {
+        let options = MdOptions {
+            cartridge_board: Some(unit.board(cartridge_ticks_per_ms(board.pal))),
+            ..options
+        };
+        let (machine, identity) = MdMachine::build_configured(
+            board,
+            unit.into_image(),
+            tmss_rom,
+            &[],
+            options,
+            false,
+            top.map_or(Fitted::None, Fitted::LockOnTop),
+        )?;
         Self::sync_machine(machine, identity, instance)
     }
 
@@ -2453,13 +2531,20 @@ impl System<Md> {
         Ok(())
     }
 
-    /// Separate retained bytes of the game fitted to XBAND, if present.
+    /// Separate retained bytes of the game fitted to XBAND or to the lock-on
+    /// unit, if present.
     #[must_use]
     pub fn xband_game_save(&self) -> Option<&[u8]> {
-        self.machine.sys.chips.cart.native()?.xband_game_save()
+        self.machine
+            .sys
+            .chips
+            .cart
+            .native()?
+            .unit_save(SlotPath::THROUGH)
     }
 
-    /// Import the battery image of the game fitted to XBAND.
+    /// Import the battery image of the game fitted to XBAND or to the lock-on
+    /// unit.
     ///
     /// # Errors
     /// Refuses a missing battery device or the wrong byte count.
@@ -2470,7 +2555,7 @@ impl System<Md> {
             .cart
             .native_mut()
             .ok_or(CartError::NoNativeInterface)?
-            .import_xband_game_save(bytes)?;
+            .import_unit_save(SlotPath::THROUGH, bytes)?;
         self.debug_epoch = self.debug_epoch.wrapping_add(1);
         Ok(())
     }
@@ -2493,8 +2578,9 @@ impl System<Md> {
     #[must_use]
     pub fn video_observations(&self) -> VideoObservations {
         let state = &self.machine.sys.chips.timing;
+        let retired = VideoHacks::STRICT.with(HackId::NativeMode4Timing, true);
         VideoObservations {
-            hacks: state.hacks,
+            hacks: state.hacks & !retired.legacy_bits(),
             dma_source_hazard: state.hazard,
             copy_cd4_clear: state.copy_cd4_clear,
         }
@@ -2630,9 +2716,9 @@ impl System<Md> {
     /// savestate; a command-only P2 state may still be inspected without it.
     /// PCM playback deadlines (end/loop/fade) are device deadlines in
     /// emulated reference ticks, independent of the host mix grid; the
-    /// source is projected onto the mixer as expansion PCM under the
-    /// HACK-0020 gain/hold policy, with no native FM/PSG timing change
-    /// (`crates/top-cart/src/megasd.rs`, behaviour note 10).
+    /// source is projected onto the mixer as expansion PCM with no native
+    /// FM/PSG timing change (`crates/top-cart/src/megasd.rs`, behaviour
+    /// notes 8 and 10).
     ///
     /// # Errors
     /// Refuses a pack fingerprint mismatch, missing canonical identity, invalid
@@ -2774,13 +2860,15 @@ impl System<Md> {
     /// Whether both XBAND cartridge slots are populated.
     #[must_use]
     pub fn is_xband_pair(&self) -> bool {
-        matches!(
-            self.machine.sys.config.media,
-            MediaConfig::Native {
-                xband_game: Some(_),
-                ..
-            }
-        )
+        self.cartridge_board()
+            .is_ok_and(|board| board.mapper == top_cart::Mapper::Xband)
+            && matches!(
+                self.machine.sys.config.media,
+                MediaConfig::Native {
+                    xband_game: Some(_),
+                    ..
+                }
+            )
     }
 
     /// Whether this composition enables the disconnected XBAND modem hypothesis.
@@ -3106,6 +3194,42 @@ impl MdMachine {
             self.chips.cd_mix_mode == chips::CdMixMode::Combined
                 || self.chips.pwm_events.is_empty()
         );
+    }
+}
+
+#[cfg(test)]
+mod custom_hack_tests {
+    use super::*;
+
+    /// The custom mask is part of the File fingerprint, so it keeps the value
+    /// it had while HACK-0006 was on by default.
+    #[test]
+    fn retired_sat_hypothesis_does_not_move_the_fingerprint() {
+        let custom = |hacks, pbc| {
+            MdOptions {
+                video_hacks: Some(hacks),
+                ..MdOptions::default()
+            }
+            .custom_hacks(pbc)
+        };
+        for on in [false, true] {
+            let md = MdOptions::DEFAULT_HACKS.with(HackId::OddSatWrite, on);
+            let pbc = VideoHacks::PBC_DEFAULT.with(HackId::OddSatWrite, on);
+            assert_eq!(custom(md, false), None);
+            assert_eq!(custom(pbc, true), None);
+            let old = VideoHacks::STRICT
+                .with(HackId::OddSatWrite, true)
+                .with(HackId::DebugForcing, true)
+                .with(HackId::DebugUnresolved, true);
+            assert_eq!(
+                custom(md.with(HackId::DisplayTransition, false), false),
+                Some(old)
+            );
+            assert_eq!(
+                custom(pbc.with(HackId::DisplayTransition, false), true),
+                Some(old.with(HackId::PbcMode4SlotPhase, true))
+            );
+        }
     }
 }
 

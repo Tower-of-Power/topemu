@@ -38,6 +38,7 @@
 //! an upload window) answers `Refused` as well.
 
 use alloc::{string::String, vec::Vec};
+use top_core::ngcd::prelude::*;
 use top_core::{
     DebugRegisterId, DebugRegisterPoke, DebugRegisterPokeError, DebugWriteMemoryError,
     M68kRegisters, System, Z80Registers,
@@ -64,7 +65,7 @@ use crate::debug::{
 
 /// The LSPC's raster grid, from the chip's own constants.
 const fn ngcd_beam_grid() -> NeoBeamGrid {
-    let (dot_ticks, dots, lines, cut_line) = System::<Ngcd>::ngcd_beam_grid();
+    let (dot_ticks, dots, lines, cut_line) = Ngcd::beam_grid();
     NeoBeamGrid::new(dot_ticks, dots, lines, cut_line)
 }
 
@@ -211,7 +212,7 @@ impl NeoBoard for System<Ngcd> {
     /// A DMA that parks the 68000 and a sound-bus request that holds the Z80.
     const BUS: NeoBusProfile = NeoBusProfile {
         board: "Neo Geo CD",
-        watchdog_period_ticks: Self::ngcd_watchdog_ticks(),
+        watchdog_period_ticks: Ngcd::watchdog_ticks(),
         dma_hold: true,
         sound_bus_request: true,
     };
@@ -221,7 +222,7 @@ impl NeoBoard for System<Ngcd> {
     const CDL_SPACES: &'static [AddressSpace] = &[STORAGE[0].0, STORAGE[1].0, STORAGE[6].0];
     /// The LSPC's word ports at `$3C0000`, and the 68000's clock on the NGCD grid.
     const FAULTS: NeoFaultProfile = NeoFaultProfile {
-        cpu_cycle_ticks: Self::ngcd_main_cycle_ticks(),
+        cpu_cycle_ticks: Ngcd::main_cycle_ticks(),
         lspc_ports: Some(0x3c_0000),
     };
 

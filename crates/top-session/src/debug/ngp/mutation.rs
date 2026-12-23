@@ -24,9 +24,9 @@ use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use top_core::{
     CycleKind, DebugRegisterId, ProbeEvent, RunOutcome, Z80DebugRegister,
     ngp::{
-        DebugRegister, NgpFlashChange, NgpFlashError, NgpFlashWrite, NgpMemory, NgpMemoryChange,
-        NgpMemoryWrite, NgpMutationError, NgpRegisterChange, NgpVideoAccess as Access,
-        NgpVideoChange, NgpVideoError, NgpVideoWrite,
+        DebugRegister, NgpEditExt, NgpFlashChange, NgpFlashError, NgpFlashWrite, NgpMemory,
+        NgpMemoryChange, NgpMemoryWrite, NgpMutationError, NgpRegisterChange,
+        NgpVideoAccess as Access, NgpVideoChange, NgpVideoError, NgpVideoWrite, NgpViewExt,
     },
 };
 use top_host_api::{

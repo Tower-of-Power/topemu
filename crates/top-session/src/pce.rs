@@ -9,6 +9,7 @@ use top_core::{
     pce::{
         Machine, Pce, PceAccessories, PceButtons, PceController, PceDevice, PceDeviceInput,
         PceError, PceHostInput, PcePad3Switch, PcePad6Mode, PceProfile, PceTurbo, cd::CdBoot,
+        prelude::*,
     },
 };
 use top_host_api::{
@@ -273,7 +274,7 @@ impl PceSession {
 
     #[must_use]
     pub const fn profile(&self) -> PceProfile {
-        self.system.pce_profile()
+        self.system.machine().profile()
     }
 
     #[must_use]

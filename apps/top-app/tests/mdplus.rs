@@ -72,11 +72,10 @@ fn check_pack(wave: bool) {
         let output = command.output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{stderr}");
-        assert!(stderr.contains("HACK-0020"));
         assert!(stderr.contains(if explicit {
-            "MegaSD 1.03"
+            "topemu: MD+ · MegaSD 1.03\n"
         } else {
-            "MegaSD 1.04"
+            "topemu: MD+ · MegaSD 1.04\n"
         }));
         let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(result["frames"].as_array().unwrap().len(), 3);

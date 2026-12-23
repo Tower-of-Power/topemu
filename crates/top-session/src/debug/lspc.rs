@@ -3,6 +3,8 @@
 //! no port strobe, no bank change, no counter step.
 use alloc::vec;
 
+use top_core::neogeo::prelude::*;
+use top_core::ngcd::prelude::*;
 use top_core::{
     System,
     neogeo::{FixBank, NeoGeo, NeoGeoDebugMemory, NeoGeoFixSource},
@@ -14,7 +16,7 @@ use top_host_api::{
 
 /// The cartridge board's snapshot. A session that grows a `Probe` for
 /// `System<NeoGeo>` returns this from `Probe::lspc` and the tile peeks from
-/// [`System::neogeo_debug_sprite_tile`] and [`System::neogeo_debug_fix_tile`].
+/// [`NeoGeoDebugExt::neogeo_debug_sprite_tile`] and [`NeoGeoDebugExt::neogeo_debug_fix_tile`].
 #[must_use]
 pub fn cartridge_lspc_view(system: &System<NeoGeo>) -> LspcView {
     let controls = system.neogeo_lspc_controls();

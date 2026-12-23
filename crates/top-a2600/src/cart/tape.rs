@@ -10,6 +10,8 @@
 
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
+pub use top_io::cassette::WavError;
+use top_io::cassette::comparator_levels;
 
 /// One load of a multi-load `.a26` image.
 pub const BLOCK_LEN: usize = 8448;
@@ -54,23 +56,6 @@ pub enum TapeError {
         page: usize,
     },
     Wav(WavError),
-}
-
-/// Why a `.wav` recording is not a usable tape.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WavError {
-    NotWave,
-    Truncated,
-    /// Only integer PCM (format 1) is read.
-    Encoding(u16),
-    /// Only one channel is read.
-    Channels(u16),
-    /// Only 8 and 16 bits per sample are read.
-    Depth(u16),
-    /// Rates outside 8 kHz to 192 kHz are refused.
-    Rate(u32),
-    Empty,
-    TooLong,
 }
 
 impl fmt::Display for TapeError {
@@ -274,71 +259,11 @@ impl Tape {
     /// Refuses anything but one-channel 8 or 16-bit PCM between 8 and 192 kHz,
     /// and an empty or over-long recording.
     pub fn from_wav(bytes: &[u8]) -> Result<Self, TapeError> {
-        let wav = TapeError::Wav;
-        if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-            return Err(wav(WavError::NotWave));
-        }
-        let mut format = None;
-        let mut data = None;
-        let mut at = 12;
-        while at + 8 <= bytes.len() {
-            let size = usize::try_from(u32::from_le_bytes([
-                bytes[at + 4],
-                bytes[at + 5],
-                bytes[at + 6],
-                bytes[at + 7],
-            ]))
-            .unwrap_or(usize::MAX);
-            let body = at + 8;
-            // A recorder that never finished its file leaves the data chunk
-            // longer than the file: use what is there.
-            let end = body.saturating_add(size).min(bytes.len());
-            match &bytes[at..at + 4] {
-                b"fmt " => {
-                    if end - body < 16 || end - body != size {
-                        return Err(wav(WavError::Truncated));
-                    }
-                    format = Some(&bytes[body..end]);
-                }
-                b"data" if data.is_none() => data = Some(&bytes[body..end]),
-                _ => {}
-            }
-            at = body.saturating_add(size).saturating_add(size & 1);
-        }
-        let (Some(format), Some(data)) = (format, data) else {
-            return Err(wav(WavError::Truncated));
-        };
-        let field = |at: usize| u16::from_le_bytes([format[at], format[at + 1]]);
-        let rate = u32::from_le_bytes([format[4], format[5], format[6], format[7]]);
-        match (field(0), field(2), field(14)) {
-            (1, 1, 8 | 16) => {}
-            (tag, _, _) if tag != 1 => return Err(wav(WavError::Encoding(tag))),
-            (_, channels, _) if channels != 1 => return Err(wav(WavError::Channels(channels))),
-            (_, _, depth) => return Err(wav(WavError::Depth(depth))),
-        }
-        if !(8_000..=192_000).contains(&rate) {
-            return Err(wav(WavError::Rate(rate)));
-        }
-        let wide = field(14) == 16;
-        let samples = data.len() / if wide { 2 } else { 1 };
-        if samples == 0 {
-            return Err(wav(WavError::Empty));
-        }
-        if samples > MAX_WAV_SAMPLES {
-            return Err(wav(WavError::TooLong));
-        }
-        let mut out = Writer::default();
-        for index in 0..samples {
-            out.push(if wide {
-                i16::from_le_bytes([data[2 * index], data[2 * index + 1]]) > 0
-            } else {
-                data[index] > 128
-            });
-        }
+        let levels = comparator_levels(bytes, MAX_WAV_SAMPLES).map_err(TapeError::Wav)?;
         Ok(Self {
-            rate,
-            samples: out.len,
-            bits: out.bits.into_boxed_slice(),
+            rate: levels.rate(),
+            samples: levels.len(),
+            bits: levels.into_packed(),
             loads: Box::new([Load { start: 0, id: 0 }]),
             image: None,
         })

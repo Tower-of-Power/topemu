@@ -1,7 +1,7 @@
-behaviour_rev 1
+behaviour_rev 1 0eaf0d99b49d91ef Cpu::leap now also serves uncached fetches and an armed address trap, and still reaches the states of Cpu::advance.
 Decode 1 Short,Long,Illegal
-Execute 1 Clock,Commit,Exception,Abort,Bus,String,Maintenance
-Transfer 1 Clock,Request,Grant,Complete,NextBeat
+Execute 1 Clock,Commit,Exception,Abort,Bus,String,Maintenance ca2b4b6d185a00df load_system only became visible to the debugger register edit.
+Transfer 1 Clock,Request,Grant,Complete,NextBeat 86a92b346df9213b cpu.rs only gained debugger register edits, which restart an uncommitted instruction from decode, and read-only queries.
 String 1 Clock,Read,Write,Progress,Commit,Abort
-Cache 1 Hit,Refill,Bypass,Clear,Dump,Restore
-Exception 1 Regular,Duplex,Fatal,Interrupt,Nmi,Reset
+Cache 1 Hit,Refill,Bypass,Clear,Dump,Restore a166477624c61c3e Only read-only occupancy and displacement counters for the debugger, and their test, were added.
+Exception 1 Regular,Duplex,Fatal,Interrupt,Nmi,Reset bd3d2d040b866961 cpu.rs only gained debugger register edits, which restart an uncommitted instruction from decode, and read-only queries.

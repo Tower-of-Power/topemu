@@ -5,6 +5,8 @@ use top_state::{Pod, Put};
 
 const NOP: u16 = ins(57, 0, 0);
 const EXTERNAL: u32 = 0x1000;
+/// `JR` to itself. Empty SRAM decodes as `ADD R0,R0`, which changes R0 and flags.
+const HALT: u16 = ins(53, 31, 0);
 
 const fn ins(op: u16, a: u16, b: u16) -> u16 {
     (op << 10) | (a << 5) | b
@@ -397,7 +399,15 @@ fn every_store_drains_older_external_loads() {
     // LOAD (R1),R0, STORE R0,(R14+4), MOVEI #$F031C6,R0
     for store in [ins(49, 1, 0), ins(47, 3, 0), ins(60, 4, 0)] {
         let variant = Variant::Gpu;
-        let words = [ins(41, 1, 0), store, ins(38, 0, 0), 0x31c6, 0x00f0, NOP];
+        let words = [
+            ins(41, 1, 0),
+            store,
+            ins(38, 0, 0),
+            0x31c6,
+            0x00f0,
+            HALT,
+            NOP,
+        ];
         let row = variant.sram_base() + 0x104;
         let mut cpu = program(variant, &words);
         cpu.set_register(0, 0, 0xdead);
@@ -419,7 +429,7 @@ fn every_store_drains_older_external_loads() {
 fn flags_transfers_follow_the_preceding_alu_result() {
     for variant in [Variant::Gpu, Variant::Dsp] {
         // ADD R2,R2 sets the carry, LOAD (R7),R6 reads it back.
-        let mut cpu = program(variant, &[ins(0, 2, 2), ins(41, 7, 6), NOP, NOP]);
+        let mut cpu = program(variant, &[ins(0, 2, 2), ins(41, 7, 6), HALT, NOP]);
         cpu.set_register(0, 2, 0x8000_0001);
         cpu.set_register(0, 7, variant.control_base());
         run_local(&mut cpu, 20);
@@ -427,7 +437,7 @@ fn flags_transfers_follow_the_preceding_alu_result() {
         assert_eq!(cpu.registers(0)[2], 2);
 
         // STORE R6,(R7) directly after the ADD is the newer write.
-        let mut cpu = program(variant, &[ins(0, 2, 2), ins(47, 7, 6), NOP, NOP]);
+        let mut cpu = program(variant, &[ins(0, 2, 2), ins(47, 7, 6), HALT, NOP]);
         cpu.set_register(0, 2, 0x8000_0001);
         cpu.set_register(0, 6, 5);
         cpu.set_register(0, 7, variant.control_base());

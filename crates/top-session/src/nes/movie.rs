@@ -2,6 +2,7 @@
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 use top_core::nes::NesHostEvent;
+use top_core::nes::prelude::*;
 use top_host_api::{EventError, StateContext, StateError, Time};
 
 use super::{NesPeerIdentity, NesSession};

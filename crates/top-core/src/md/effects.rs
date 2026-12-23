@@ -244,6 +244,16 @@ impl Input {
         }
     }
 
+    /// `affected_by`, plus the native status read, which clears the VDP
+    /// requests while M5 is clear. Only audits ask. The table digest covers
+    /// `affected_by` alone, so existing Files keep their identity.
+    pub const fn may_change(self, target: Target, kind: CycleKind) -> bool {
+        self.affected_by(target, kind)
+            || (matches!(self, Self::Ipl)
+                && matches!(target, Target::VdpStatus)
+                && !kind.is_write())
+    }
+
     pub const fn cycle_lead(self, writer: usize) -> Option<u64> {
         match (self, writer) {
             (Self::MainReset | Self::Nmi, _) => None,

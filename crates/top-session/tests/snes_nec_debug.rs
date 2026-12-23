@@ -8,7 +8,7 @@ use top_core::{
     System, Time,
     snes::{
         Board, BootMode, IplRequest, NecBoardSpec, NecBusMap, NecChip, NecDataEncoding,
-        NecFirmwareInput, NecProgramEncoding, Snes, board::PowerOnPolicy, cart::Mapper,
+        NecFirmwareInput, NecProgramEncoding, Snes, SnesExt, board::PowerOnPolicy, cart::Mapper,
         nec_pack_program_word, snes_nec_digest_firmware_pair,
     },
 };

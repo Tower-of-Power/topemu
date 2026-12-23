@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Diagnostic Play specialization. Never part of canonical state or ordinary Play.
-use crate::{Exec, ProbeEvent, Silent, TableKind};
+use crate::{Exec, Execution, ProbeEvent, Silent, TableKind, exec::Pass};
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::num::NonZeroU32;
 mod boundary;
@@ -370,6 +370,40 @@ impl Totals {
                 }
             }
             Record::Window(name, offered, returned) => self.window(name, offered, returned),
+        }
+    }
+}
+
+/// Records the answers of nested bound queries.
+pub(crate) struct QueryHook<'a, 'b, X: Exec> {
+    exec: &'a Execution<'b, X>,
+    instance: u8,
+}
+impl<X: Exec> Copy for QueryHook<'_, '_, X> {}
+impl<X: Exec> Clone for QueryHook<'_, '_, X> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<X: Exec> top_bus::diagnostic::Queries for QueryHook<'_, '_, X> {
+    fn answer(self, name: &'static str, answer: [u64; 4]) {
+        if X::STRUCTURAL {
+            self.exec
+                .structural(Record::InstanceQuery(name, self.instance, answer));
+        }
+    }
+}
+
+impl<X: Exec> Execution<'_, X> {
+    pub(crate) fn query_hook(&self, instance: u8) -> QueryHook<'_, '_, X> {
+        QueryHook {
+            exec: self,
+            instance,
+        }
+    }
+    pub(crate) fn structural(&self, record: Record) {
+        if X::STRUCTURAL && self.pass() == Pass::Run {
+            self.policy().structural(record);
         }
     }
 }

@@ -106,20 +106,7 @@ pub(crate) fn start<S: RuntimeSession + 'static>(
     };
     let pcfx_internal = matches!(&path, Some(SavePath::PcfxInternal(_)));
     let save = path
-        .map(|path| match path {
-            SavePath::Regular(path) => SaveWorker::start(path).map(Some),
-            SavePath::A7800Battery(path) => SaveWorker::start_a7800_battery(path).map(Some),
-            SavePath::Pcb(path, capacity) => SaveWorker::start_pcb(path, capacity).map(Some),
-            SavePath::NgcdCard(path) => SaveWorker::start_profile_card(path).map(Some),
-            SavePath::PcfxInternal(path) => Ok(open_pcfx_backup(
-                path,
-                PcfxSaveStore::Internal,
-                &mut pcfx_open_errors,
-            )),
-            SavePath::PceDirectory(_) => {
-                unreachable!("PC Engine save directory handled separately")
-            }
-        })
+        .map(|path| open_save(path, &mut pcfx_open_errors))
         .transpose()
         .map(Option::flatten);
     let (mut driver, pause) = match setup(
@@ -165,6 +152,231 @@ pub(crate) fn start<S: RuntimeSession + 'static>(
         Ok(())
     };
     run.and(driver.close_saves(false))
+}
+
+type OpenedSave = (SaveWorker, Option<Vec<u8>>);
+
+/// Open a save file other than a PC Engine directory, whose files depend on
+/// the session.
+fn open_save(
+    path: SavePath,
+    pcfx_open_errors: &mut Vec<(PcfxSaveStore, io::Error)>,
+) -> io::Result<Option<OpenedSave>> {
+    match path {
+        SavePath::Regular(path) => SaveWorker::start(path).map(Some),
+        SavePath::A7800Battery(path) => SaveWorker::start_a7800_battery(path).map(Some),
+        SavePath::Pcb(path, capacity) => SaveWorker::start_pcb(path, capacity).map(Some),
+        SavePath::NgcdCard(path) => SaveWorker::start_profile_card(path).map(Some),
+        SavePath::PcfxInternal(path) => Ok(open_pcfx_backup(
+            path,
+            PcfxSaveStore::Internal,
+            pcfx_open_errors,
+        )),
+        SavePath::PceDirectory(_) => {
+            unreachable!("PC Engine save directory handled separately")
+        }
+    }
+}
+
+/// The save files a linked composition names itself.
+fn open_linked_saves(session: &dyn RuntimeSession) -> io::Result<Vec<SaveRam>> {
+    let mut wanted = Vec::new();
+    for seat in GgSeat::ALL {
+        if let Some(path) = session.linked_save_path(seat) {
+            wanted.push((seat, None, path.to_owned()));
+        }
+    }
+    for (seat, store, path) in session.lynx_link_save_paths() {
+        wanted.push((GgSeat::A, Some(AuxiliarySave::LynxLink(seat, store)), path));
+    }
+    let mut saves = Vec::with_capacity(wanted.len());
+    for (seat, auxiliary, path) in wanted {
+        match SaveWorker::start_writing(path) {
+            Ok(worker) => {
+                let mut save = SaveRam::new(seat, worker);
+                save.auxiliary = auxiliary;
+                saves.push(save);
+            }
+            Err(error) => {
+                abandon(saves);
+                return Err(error);
+            }
+        }
+    }
+    Ok(saves)
+}
+
+/// Close workers that were never offered an image.
+fn abandon(saves: Vec<SaveRam>) {
+    for save in saves {
+        let _ = save.worker.close();
+    }
+}
+
+/// A session with its save files, before anything ran.
+pub(crate) struct Opened {
+    pub(crate) session: Box<dyn RuntimeSession>,
+    pub(crate) saves: Vec<SaveRam>,
+    pub(crate) pce_save_dir: Option<PathBuf>,
+    /// Backup files the game runs without.
+    pub(crate) refused: Vec<io::Error>,
+}
+
+/// Open the files, build the session on this thread and pair the two.
+pub(crate) fn open_session<S: RuntimeSession + 'static>(
+    (path, auxiliary): (Option<SavePath>, AuxiliaryPaths),
+    create: impl FnOnce(Option<&[u8]>, [Option<&[u8]>; 2]) -> io::Result<S>,
+) -> io::Result<Opened> {
+    let mut saves = Vec::new();
+    let result = open_session_with(path, auxiliary, create, &mut saves);
+    result
+        .map(|(session, pce_save_dir, refused)| Opened {
+            session,
+            saves: std::mem::take(&mut saves),
+            pce_save_dir,
+            refused,
+        })
+        .inspect_err(|_| abandon(std::mem::take(&mut saves)))
+}
+
+type Built = (Box<dyn RuntimeSession>, Option<PathBuf>, Vec<io::Error>);
+
+fn open_session_with<S: RuntimeSession + 'static>(
+    path: Option<SavePath>,
+    auxiliary: AuxiliaryPaths,
+    create: impl FnOnce(Option<&[u8]>, [Option<&[u8]>; 2]) -> io::Result<S>,
+    saves: &mut Vec<SaveRam>,
+) -> io::Result<Built> {
+    let mut errors = Vec::new();
+    let mut initial = [None, None];
+    for (slot, wanted) in initial.iter_mut().zip(auxiliary) {
+        if let Some((path, store)) = wanted
+            && let Some((worker, bytes)) = open_auxiliary(&path, store, &mut errors)?
+        {
+            let mut save = SaveRam::new(GgSeat::A, worker);
+            save.auxiliary = Some(store);
+            saves.push(save);
+            *slot = bytes;
+        }
+    }
+    let (path, pce_save_dir) = match path {
+        Some(SavePath::PceDirectory(dir)) => (None, Some(dir)),
+        path => (path, None),
+    };
+    let internal = matches!(&path, Some(SavePath::PcfxInternal(_)));
+    let mut main = None;
+    if let Some(path) = path
+        && let Some((worker, bytes)) = open_save(path, &mut errors)?
+    {
+        let mut save = SaveRam::new(GgSeat::A, worker);
+        save.auxiliary = internal.then_some(AuxiliarySave::PcfxBackup(PcfxSaveStore::Internal));
+        saves.push(save);
+        main = bytes;
+    }
+    let mut session: Box<dyn RuntimeSession> = Box::new(create(
+        main.as_deref(),
+        initial.each_ref().map(Option::as_deref),
+    )?);
+    saves.extend(open_linked_saves(&*session)?);
+    let mut refused = Vec::new();
+    for (store, error) in errors {
+        session.detach_pcfx_backup(store);
+        refused.push(error);
+    }
+    if let Some(dir) = &pce_save_dir {
+        open_pce_saves(&mut *session, saves, dir)?;
+    }
+    Ok((session, pce_save_dir, refused))
+}
+
+fn open_pce_saves(
+    session: &mut dyn RuntimeSession,
+    saves: &mut Vec<SaveRam>,
+    dir: &Path,
+) -> io::Result<()> {
+    use top_session::pce::PceSaveStore;
+
+    let session = session.pce_session().ok_or(io::ErrorKind::InvalidInput)?;
+    for store in PceSaveStore::ALL {
+        let Some(name) = session.save_filename(store) else {
+            continue;
+        };
+        let (worker, initial) = SaveWorker::start_pce(dir.join(name), store.byte_len())?;
+        if let Some(bytes) = initial
+            && let Err(error) = session.load_initial_save(store, &bytes)
+        {
+            let _ = worker.close();
+            return Err(io::Error::other(format!("PC Engine save load: {error:?}")));
+        }
+        let mut save = SaveRam::new(GgSeat::A, worker);
+        save.auxiliary = Some(AuxiliarySave::Pce(store));
+        saves.push(save);
+    }
+    Ok(())
+}
+
+/// Load a PC Engine state, whose save memories belong to the files in `dir`.
+pub(crate) fn load_pce_file(
+    session: &mut dyn RuntimeSession,
+    dir: &Path,
+    bytes: &[u8],
+) -> Result<(), CommandError> {
+    use top_session::pce::PceSaveStore;
+
+    let pce = session
+        .pce_session()
+        .ok_or(StateError::Invalid)
+        .map_err(CommandError::State)?;
+    let mut primary = [None, None, None];
+    for store in PceSaveStore::ALL {
+        if pce.save_detach(store).is_none()
+            && let Some(name) = pce.save_filename(store)
+        {
+            primary[store as usize] =
+                io_worker::read_pce_primary(&dir.join(name), store.byte_len())
+                    .map_err(CommandError::Io)?;
+        }
+    }
+    pce.load_file_with_primary(bytes, primary.each_ref().map(Option::as_deref))
+        .map_err(GuardError::Load)
+        .map_err(CommandError::Load)
+}
+
+/// Write what is dirty now and wait for it.
+pub(crate) fn commit_saves(
+    session: &mut dyn RuntimeSession,
+    saves: &mut [SaveRam],
+) -> io::Result<()> {
+    let mut result = session.commit_durable();
+    for save in saves {
+        result = result.and(save.commit(session));
+    }
+    result
+}
+
+/// Stop the save workers. With `commit`, write what is dirty first.
+pub(crate) fn close_saves(
+    session: &mut dyn RuntimeSession,
+    saves: &mut Vec<SaveRam>,
+    commit: bool,
+) -> io::Result<()> {
+    // A console with its own profile is brought down first, so its last
+    // confirmed images are what the files keep.
+    let mut result = if commit {
+        session.finish_console()
+    } else {
+        Ok(())
+    };
+    for mut save in saves.drain(..) {
+        let closed = if commit {
+            save.finish(session)
+        } else {
+            let pending = save.wait_pending(session);
+            pending.and(save.worker.close())
+        };
+        result = result.and(closed);
+    }
+    result
 }
 
 fn open_auxiliary(
@@ -248,32 +460,11 @@ fn setup<S: RuntimeSession + 'static>(
         .into_iter()
         .map(|worker| SaveRam::new(GgSeat::A, worker))
         .collect();
-    for seat in GgSeat::ALL {
-        if let Some(path) = session.linked_save_path(seat) {
-            match SaveWorker::start_writing(path.to_owned()) {
-                Ok(worker) => saves.push(SaveRam::new(seat, worker)),
-                Err(error) => {
-                    for save in saves {
-                        let _ = save.worker.close();
-                    }
-                    return Err(error);
-                }
-            }
-        }
-    }
-    for (seat, store, path) in session.lynx_link_save_paths() {
-        match SaveWorker::start_writing(path) {
-            Ok(worker) => {
-                let mut save = SaveRam::new(GgSeat::A, worker);
-                save.auxiliary = Some(AuxiliarySave::LynxLink(seat, store));
-                saves.push(save);
-            }
-            Err(error) => {
-                for save in saves {
-                    let _ = save.worker.close();
-                }
-                return Err(error);
-            }
+    match open_linked_saves(&session) {
+        Ok(linked) => saves.extend(linked),
+        Err(error) => {
+            abandon(saves);
+            return Err(error);
         }
     }
     let pause = session.pause_handle();
@@ -328,6 +519,7 @@ fn setup<S: RuntimeSession + 'static>(
         refresh: None,
         ticket: 0,
         field_period,
+        field_start: (Duration::ZERO, cut.edge),
         anchored: Duration::ZERO,
         speed: SpeedMeter::default(),
         audio,
@@ -381,6 +573,8 @@ struct Driver<'a> {
     refresh: Option<top_host_api::Ratio>,
     ticket: u64,
     field_period: Duration,
+    /// Host time and emulated edge at which the latest field started.
+    field_start: (Duration, u64),
     anchored: Duration,
     speed: SpeedMeter,
     audio: Audio,
@@ -519,58 +713,19 @@ impl Driver<'_> {
     }
 
     fn open_pce_saves(&mut self, dir: &Path) -> io::Result<()> {
-        use top_session::pce::PceSaveStore;
-
-        let session = self
-            .session
-            .pce_session()
-            .ok_or(io::ErrorKind::InvalidInput)?;
-        for store in PceSaveStore::ALL {
-            let Some(name) = session.save_filename(store) else {
-                continue;
-            };
-            let (worker, initial) = SaveWorker::start_pce(dir.join(name), store.byte_len())?;
-            if let Some(bytes) = initial
-                && let Err(error) = session.load_initial_save(store, &bytes)
-            {
-                let _ = worker.close();
-                return Err(io::Error::other(format!("PC Engine save load: {error:?}")));
-            }
-            let mut save = SaveRam::new(GgSeat::A, worker);
-            save.auxiliary = Some(AuxiliarySave::Pce(store));
-            self.saves.push(save);
-        }
+        open_pce_saves(&mut *self.session, &mut self.saves, dir)?;
         self.pce_save_dir = Some(dir.to_owned());
         Ok(())
     }
 
     fn load_pce_file(&mut self, bytes: &[u8]) -> Result<(), CommandError> {
-        use top_session::pce::PceSaveStore;
-
         self.settle_save();
         let dir = self
             .pce_save_dir
             .as_ref()
             .ok_or(StateError::Invalid)
             .map_err(CommandError::State)?;
-        let pce = self
-            .session
-            .pce_session()
-            .ok_or(StateError::Invalid)
-            .map_err(CommandError::State)?;
-        let mut primary = [None, None, None];
-        for store in PceSaveStore::ALL {
-            if pce.save_detach(store).is_none()
-                && let Some(name) = pce.save_filename(store)
-            {
-                primary[store as usize] =
-                    io_worker::read_pce_primary(&dir.join(name), store.byte_len())
-                        .map_err(CommandError::Io)?;
-            }
-        }
-        pce.load_file_with_primary(bytes, primary.each_ref().map(Option::as_deref))
-            .map_err(GuardError::Load)
-            .map_err(CommandError::Load)
+        load_pce_file(&mut *self.session, dir, bytes)
     }
 
     fn publish_save_failures(&mut self) {
@@ -602,10 +757,7 @@ impl Driver<'_> {
     }
 
     fn commit_saves(&mut self) -> io::Result<()> {
-        let mut result = self.session.commit_durable();
-        for save in &mut self.saves {
-            result = result.and(save.commit(&mut *self.session));
-        }
+        let result = commit_saves(&mut *self.session, &mut self.saves);
         self.publish_save_notice();
         result
     }
@@ -625,22 +777,7 @@ impl Driver<'_> {
     }
 
     fn close_saves(&mut self, commit: bool) -> io::Result<()> {
-        // A console with its own profile is brought down first, so its last
-        // confirmed images are what the files keep.
-        let mut result = if commit {
-            self.session.finish_console()
-        } else {
-            Ok(())
-        };
-        for mut save in self.saves.drain(..) {
-            let closed = if commit {
-                save.finish(&mut *self.session)
-            } else {
-                let pending = save.wait_pending(&mut *self.session);
-                pending.and(save.worker.close())
-            };
-            result = result.and(closed);
-        }
+        let result = close_saves(&mut *self.session, &mut self.saves, commit);
         self.publish_save_notice();
         result
     }
@@ -1514,8 +1651,9 @@ impl Driver<'_> {
         true
     }
 
-    /// Rephase presentation on a continuous emulation timeline. The PCM
-    /// queue and emulated-tick anchor survive while both modes use the timer.
+    /// Change what the next field waits for on a continuous emulation
+    /// timeline. The queued PCM stays valid, so the next field must also start
+    /// one period after this one: starting it early would pile up audio.
     fn update_cadence_pacing(&mut self, now: Duration) {
         let desired = if self.refresh.is_some()
             && (self.fixed.is_none() || self.cadence_locked)
@@ -1529,15 +1667,15 @@ impl Driver<'_> {
             PacingMode::Timer
         };
         if self.status.pacing != desired {
+            // The field that locks has no present to wait for. The timer still
+            // paces the next one, which is the first to be presented in sync.
+            self.status.deadline =
+                (desired == PacingMode::Vsync).then(|| self.pacer.due(self.session.cut().edge));
             self.status.pacing = desired;
             self.vsync = VsyncPacer::default();
-            self.pacer = Pacer::new(
-                now,
-                self.session.cut().edge,
-                self.session.ticks_per_second_ratio(),
-            );
+            let (host, edge) = self.field_start;
+            self.pacer = Pacer::new(host, edge, self.session.ticks_per_second_ratio());
             self.anchored = now;
-            self.status.deadline = None;
         }
         self.emit(Event::Discontinuity(Discontinuity::PacingChanged));
     }
@@ -1605,19 +1743,7 @@ impl Driver<'_> {
                 self.session.port_one_device(),
                 self.session.port_two_device(),
             ];
-            let capacity = [0, 1]
-                .into_iter()
-                .zip(devices)
-                .filter(|(_, device)| {
-                    device.is_some_and(|d| {
-                        top_session::md_keyboard_device(d) || d == top_session::SNES_XBAND_KEYBOARD
-                    })
-                })
-                .map(|(port, _)| self.session.core().ports().keyboard_capacity(port))
-                .min()
-                .unwrap_or(0)
-                .min(1);
-            input.set_keyboard_capacity(capacity);
+            input.set_keyboard_capacity(keyboard_capacity(&mut *self.session, devices));
             input.observe_console(self.session.console_switches());
             input.observe_a7800(self.session.a7800_observed());
             if let Err(error) = input.latch(self.field, cut, devices, |event| {
@@ -1643,6 +1769,7 @@ impl Driver<'_> {
         let started =
             (!single && self.status.pacing == PacingMode::Vsync).then(|| self.clock.now());
         let measuring = self.diagnostics.as_ref().map(|_| self.clock.now());
+        self.field_start = (self.clock.now(), self.session.cut().edge);
         self.latch_input();
         let (outcome, packet) = if self.performance.is_some() {
             self.measured_frame()
@@ -1842,30 +1969,11 @@ impl Driver<'_> {
                 self.io.video.copy(frame),
             ))),
             VideoOut::Duplicate => Delivery::Packet(Picture::Frame(FramePacket::Duplicate)),
-            VideoOut::None => self
-                .session
-                .presenter_session()
-                .and_then(|native| {
-                    native
-                        .predicted_video()
-                        .or_else(|| {
-                            native
-                                .sealed_video()
-                                .map(|field| (field, native.active_video_lines()))
-                        })
-                        .map(|(field, lines)| Picture::Native(field, u32::from(lines)))
-                })
-                .map_or(Delivery::None, Delivery::Packet),
+            VideoOut::None => {
+                own_picture(&mut *self.session).map_or(Delivery::None, Delivery::Packet)
+            }
             VideoOut::Hardware(_) => Delivery::Unsupported,
         };
-        if matches!(packet, Delivery::None)
-            && self
-                .session
-                .mld_status()
-                .is_some_and(|mld| mld.fault.is_some())
-        {
-            packet = Delivery::Packet(Picture::Frame(FramePacket::Blank));
-        }
         if let Delivery::Packet(Picture::Frame(FramePacket::Software(frame))) = &mut packet {
             frame.gun_geometry = self.session.software_gun_geometry();
         }
@@ -1986,21 +2094,7 @@ impl Driver<'_> {
             .rewind_session()
             .ok_or(StateError::Unsupported)?;
         native.rewind(fields)?;
-        let packet = self.session.presenter_session().and_then(|native| {
-            native
-                .sealed_video()
-                .map(|field| Picture::Native(field, u32::from(native.active_video_lines())))
-        });
-        let packet = packet.or_else(|| {
-            self.session
-                .restored_picture()
-                .map(|frame| Picture::Frame(FramePacket::Software(self.io.video.copy(frame))))
-                .or_else(|| {
-                    self.session
-                        .mld_status()
-                        .map(|_| Picture::Frame(FramePacket::Blank))
-                })
-        });
+        let packet = restored_picture(&mut *self.session, &mut self.io.video);
         if let Some(packet) = packet {
             self.io.video.timing = None;
             self.io.video.post(packet, None, None);
@@ -2142,26 +2236,13 @@ impl Driver<'_> {
     }
 
     fn debug_status(&mut self) {
-        let (integrity, debug_modified) = self.session.debugger_status();
+        observe_session(&mut *self.session, &mut self.status);
         let hook_hardcore = self
             .io
             .achievement_hook
             .as_ref()
             .is_some_and(|hook| hook.is_hardcore());
-        let fired_video_hacks = self.session.fired_hypotheses();
-        let audio_enhanced = self
-            .session
-            .presenter_session()
-            .is_some_and(|session| session.audio_enhanced());
-        self.status.debug_modified = debug_modified;
-        self.status.integrity = integrity || hook_hardcore;
-        self.status.audio_enhanced = audio_enhanced;
-        self.status.fired_video_hacks = fired_video_hacks;
-        self.status.debugger_armed = self
-            .session
-            .core()
-            .probe()
-            .is_some_and(|probe| probe.armed());
+        self.status.integrity |= hook_hardcore;
     }
 
     fn publish_status(&mut self) {
@@ -2174,21 +2255,7 @@ impl Driver<'_> {
                 .filter(|v| v.active)
                 .map(|v| (v.epoch, v.generation, v.revision));
         }
-        let status = Status {
-            cd_tray: self.session.cd_tray(),
-            mld: self.session.mld_status(),
-            jag_load: self.session.jag_load(),
-            port_one_device: self.session.port_one_device(),
-            port_two_device: self.session.port_two_device(),
-            console: self.session.console_switches(),
-            a7800_console: self.session.a7800_observed().map(|seen| seen.console),
-            tape: self.session.tape(),
-            slot_ready: self.session.slot_ready(),
-            gg_audio_focus: self.session.gg_audio_focus(),
-            lynx_audio_focus: self.session.lynx_audio_focus(),
-            neogeo: self.session.neogeo_status(),
-            ..self.status
-        };
+        let status = live_status(&mut *self.session, &self.status);
         *self
             .io
             .status
@@ -2201,6 +2268,99 @@ impl Driver<'_> {
     }
 }
 
+/// The picture of a session that left none in its frame outputs.
+pub(crate) fn own_picture(session: &mut dyn RuntimeSession) -> Option<Picture> {
+    session
+        .presenter_session()
+        .and_then(|native| {
+            native
+                .predicted_video()
+                .or_else(|| {
+                    native
+                        .sealed_video()
+                        .map(|field| (field, native.active_video_lines()))
+                })
+                .map(|(field, lines)| Picture::Native(field, u32::from(lines)))
+        })
+        .or_else(|| {
+            session
+                .mld_status()
+                .is_some_and(|mld| mld.fault.is_some())
+                .then_some(Picture::Frame(FramePacket::Blank))
+        })
+}
+
+/// The picture of the field that a rewind went back to.
+pub(crate) fn restored_picture(
+    session: &mut dyn RuntimeSession,
+    video: &mut FrameSender,
+) -> Option<Picture> {
+    let sealed = session.presenter_session().and_then(|native| {
+        native
+            .sealed_video()
+            .map(|field| Picture::Native(field, u32::from(native.active_video_lines())))
+    });
+    sealed
+        .or_else(|| {
+            session
+                .restored_picture()
+                .map(|frame| Picture::Frame(FramePacket::Software(video.copy(frame))))
+        })
+        .or_else(|| {
+            session
+                .mld_status()
+                .map(|_| Picture::Frame(FramePacket::Blank))
+        })
+}
+
+/// How many typed keys the attached keyboards take in one field.
+pub(crate) fn keyboard_capacity(
+    session: &mut dyn RuntimeSession,
+    devices: [Option<u32>; 2],
+) -> usize {
+    [0, 1]
+        .into_iter()
+        .zip(devices)
+        .filter(|(_, device)| {
+            device.is_some_and(|d| {
+                top_session::md_keyboard_device(d) || d == top_session::SNES_XBAND_KEYBOARD
+            })
+        })
+        .map(|(port, _)| session.core().ports().keyboard_capacity(port))
+        .min()
+        .unwrap_or(0)
+        .min(1)
+}
+
+/// The part of the status that a debugger or an enhancement changes.
+pub(crate) fn observe_session(session: &mut dyn RuntimeSession, status: &mut Status) {
+    (status.integrity, status.debug_modified) = session.debugger_status();
+    status.fired_video_hacks = session.fired_hypotheses();
+    status.audio_enhanced = session
+        .presenter_session()
+        .is_some_and(|session| session.audio_enhanced());
+    status.debugger_armed = session.core().probe().is_some_and(|probe| probe.armed());
+}
+
+/// `status` with what the session shows at its present cut.
+pub(crate) fn live_status(session: &mut dyn RuntimeSession, status: &Status) -> Status {
+    Status {
+        cd_tray: session.cd_tray(),
+        mld: session.mld_status(),
+        jag_load: session.jag_load(),
+        port_one_device: session.port_one_device(),
+        port_two_device: session.port_two_device(),
+        console: session.console_switches(),
+        a7800_console: session.a7800_observed().map(|seen| seen.console),
+        tape: session.tape(),
+        slot_ready: session.slot_ready(),
+        gg_audio_focus: session.gg_audio_focus(),
+        lynx_audio_focus: session.lynx_audio_focus(),
+        neogeo: session.neogeo_status(),
+        ..*status
+    }
+}
+
 #[allow(clippy::large_enum_variant)] // Built once per frame and moved straight out.
 enum Delivery {
     None,
@@ -2208,7 +2368,7 @@ enum Delivery {
     Unsupported,
 }
 
-const RETAIN: RunControl = RunControl {
+pub(crate) const RETAIN: RunControl = RunControl {
     video: true,
     audio: true,
     audio_never_needed: false,
@@ -2223,14 +2383,14 @@ impl EffectSink for Effects<'_> {
     }
 }
 
-struct SaveRam {
+pub(crate) struct SaveRam {
     auxiliary: Option<AuxiliarySave>,
     seat: GgSeat,
     worker: SaveWorker,
-    pending: bool,
+    pub(crate) pending: bool,
     retry_at: Option<Duration>,
     pcb_due: Option<Duration>,
-    failures: u64,
+    pub(crate) failures: u64,
 }
 
 impl SaveRam {
@@ -2246,7 +2406,7 @@ impl SaveRam {
         }
     }
 
-    fn poll(
+    pub(crate) fn poll(
         &mut self,
         now: Duration,
         session: &mut dyn RuntimeSession,
@@ -2273,11 +2433,11 @@ impl SaveRam {
         Ok(())
     }
 
-    fn deadline(&self) -> Option<Duration> {
+    pub(crate) fn deadline(&self) -> Option<Duration> {
         self.retry_at.max(self.pcb_due)
     }
 
-    fn report(
+    pub(crate) fn report(
         &mut self,
         result: io::Result<()>,
         now: Duration,
@@ -2400,7 +2560,7 @@ impl SaveRam {
         result
     }
 
-    fn wait_pending(&mut self, session: &mut dyn RuntimeSession) -> io::Result<()> {
+    pub(crate) fn wait_pending(&mut self, session: &mut dyn RuntimeSession) -> io::Result<()> {
         if self.pending {
             self.pending = false;
             self.acknowledge(

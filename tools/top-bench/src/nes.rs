@@ -26,6 +26,7 @@ mod fixture;
 
 use super::{Options, Report, Row, save_and_compare};
 use std::{collections::BTreeMap, env, fmt, hint::black_box, num::NonZeroU64};
+use top_core::nes::prelude::*;
 use top_core::{
     Apply, Event, Flow, Inspect, Observer, Play, ProbeEvent, Reservation, Rewind, RuleMatch,
     RunOutcome, System, TableKind, Time,

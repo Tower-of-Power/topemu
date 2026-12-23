@@ -82,6 +82,24 @@ shell-chip-game-count = { $count ->
     }
 # Context: Notice over the paused game after the player asked to save the state while no completed picture exists (just after loading a state). The save is written by itself as soon as the game runs again. Room: ~60 characters.
 shell-notice-save-queued = O slot { $slot } será salvo quando o jogo continuar.
+# Context: Short-lived notice after the player locked time in the compare view. Room: one or two lines.
+shell-notice-lock-on = Tempo travado. Os dois jogos correm, pausam, retrocedem e salvam juntos.
+# Context: Short-lived notice after time was unlocked in the compare view. Room: one line.
+shell-notice-lock-off = Tempo destravado. Cada jogo corre por conta própria.
+# Context: Short-lived notice; $slot is the slot's number. Room: one line.
+shell-notice-both-saved = As duas telas: slot { $slot } salvo
+# Context: Short-lived notice; $slot is the slot's number. Room: one line.
+shell-notice-both-loaded = As duas telas: slot { $slot } carregado
+# Context: Notice after something failed while time was locked; $error is the technical reason in English. Room: one or two lines.
+shell-notice-both-failed = As duas telas: não funcionou. { $error }
+# Context: Title of a dialog: locking or unlocking time was not possible. Room: one line.
+shell-notice-lock-refused-title = A trava do tempo não foi alterada
+# Context: Dialog text: why time cannot be locked. Hardcore is the achievements mode without save states. Room: one or two lines.
+shell-notice-lock-hardcore = Desligue o Hardcore primeiro. Dois jogos na mesma linha do tempo não contam para conquistas.
+# Context: Dialog text: why time cannot be locked; $title is a game's name. Room: one or two lines.
+shell-notice-lock-media = “{ $title }” usa uma mídia ou um núcleo que este modo não consegue reiniciar.
+# Context: Dialog text: why time cannot be locked or unlocked now; $title is a game's name. Room: one or two lines.
+shell-notice-lock-no-state = Não foi possível guardar o ponto em “{ $title }”. Deixe o jogo correr um instante e tente de novo.
 # Context: Short-lived notice when an Atari 5200 game starts on the built-in open BIOS because the original one is not available. Room: one or two lines.
 shell-notice-a5200-open-bios = A BIOS original está indisponível. Usando a BIOS aberta integrada do Atari 5200.
 
@@ -288,6 +306,8 @@ shell-menu-hide-interface-shortcut = Esc para sair
 shell-menu-hide-interface-description = Oculta a interface para captura. Pressione Esc para restaurá-la.
 # Context: View menu check item that shows or hides the toolbar. Room: ~16 characters.
 shell-menu-toolbar = Barra de ferramentas
+# Context: View menu, why the Toolbar check item is ticked and cannot be changed in fullscreen: tooltip and accessible description. Room: one line.
+shell-menu-toolbar-fullscreen = Em tela cheia, a barra de ferramentas sempre aparece com a barra de menus.
 # Context: View menu check item that shows or hides the cheats panel. Room: ~16 characters.
 shell-menu-cheats = Trapaças
 # Context: View menu check item, Developer view only, that shows or hides the performance panel. Room: ~16 characters.
@@ -496,6 +516,14 @@ shell-hotkey-neogeo-coin2 = Neo Geo Ficha 2
 shell-hotkey-neogeo-test = Neo Geo chave de teste
 # Context: Hotkey action and Game menu item: the Neo Geo arcade cabinet's Service button. Room: ~32 characters.
 shell-hotkey-neogeo-service = Neo Geo botão de serviço
+# Context: Hotkey action: makes screen 1 of the compare view wait while the other plays, or lets it play again. Room: ~32 characters.
+shell-hotkey-compare-hold-one = Comparação: tela 1 espera
+# Context: Hotkey action: the same for screen 2. Room: ~32 characters.
+shell-hotkey-compare-hold-two = Comparação: tela 2 espera
+# Context: Hotkey action: runs one frame of screen 1 of the compare view while paused. Room: ~32 characters.
+shell-hotkey-compare-advance-one = Comparação: avançar tela 1
+# Context: Hotkey action: the same for screen 2. Room: ~32 characters.
+shell-hotkey-compare-advance-two = Comparação: avançar tela 2
 # Context: Hotkey action: enters or leaves fullscreen. Room: ~32 characters.
 shell-hotkey-fullscreen = Tela cheia
 
@@ -807,6 +835,48 @@ shell-compare-change-game = Escolher outro jogo para a tela 2…
 shell-compare-leave = Sair da comparação: fechar a tela 2
 # Context: Tooltip of a disabled compare Rewind button. Room: one line.
 shell-compare-no-rewind = Esta sessão ainda não tem histórico para retroceder.
+# Context: Name and tooltip of the Lock time button while it is on. While locked, both games run on one shared timeline and pause, rewind and save together. Room: one line.
+shell-compare-lock-on = Travar o tempo: os dois jogos seguem a mesma linha do tempo
+# Context: Name and tooltip of the Lock time button while it is off. Room: one line.
+shell-compare-lock-off = Travar o tempo: cada jogo corre por conta própria
+# Context: Name and tooltip of the screen button of the screen that has the controllers, while time is locked; $screen is 1 or 2. Room: one line.
+shell-compare-takes-pads = Tela { $screen }: está com os controles
+# Context: Name and tooltip of the screen button that gives that screen the controllers, while time is locked; $screen is 1 or 2. Room: one line.
+shell-compare-give-pads = Tela { $screen }: dar a ela os controles
+# Context: Name and tooltip of the button that gives each screen a player of its own, while it is on. Room: one line.
+shell-compare-each-on = Um controle para cada: jogador 1 na tela 1, jogador 2 na tela 2
+# Context: Name and tooltip of the button that gives each screen a player of its own, while it is off. Room: one line.
+shell-compare-each-off = Um controle para cada: dar a tela 2 ao jogador 2
+# Context: Name and tooltip of the button that makes one screen wait while the other plays, to line both games up; $screen is 1 or 2. Room: one line.
+shell-compare-hold = Tela { $screen }: esperar enquanto a outra joga
+# Context: Name and tooltip of the same button while that screen waits; $screen is 1 or 2. Room: one line.
+shell-compare-release = Tela { $screen }: esperando, deixar jogar de novo
+# Context: Name and tooltip of the button that runs one frame of one screen while the other stands still; $screen is 1 or 2. Room: one line.
+shell-compare-advance = Tela { $screen }: Avançar só esta por um quadro
+# Context: Tooltip of a disabled button that only works while both games are paused. Room: one line.
+shell-compare-needs-pause = Pause primeiro.
+# Context: Name and tooltip of the pause button for both games while time is locked. Room: one line.
+shell-compare-both-pause = As duas telas: Pausar
+# Context: Name and tooltip of the pause button for both games while they are paused. Room: one line.
+shell-compare-both-resume = As duas telas: Continuar
+# Context: Name and tooltip of a button held to rewind both games together. Room: one line.
+shell-compare-both-rewind = As duas telas: Retroceder (segurar)
+# Context: Name and tooltip of the button that loads both games from one slot; $slot is its number. Room: one line.
+shell-compare-both-load = As duas telas: Carregar estado do slot { $slot }
+# Context: Name and tooltip of the button that saves both games to one slot; $slot is its number. Room: one line.
+shell-compare-both-save = As duas telas: Salvar estado no slot { $slot }
+# Context: Tooltip of the disabled load button: the two games have no save together in that slot. Room: one line.
+shell-compare-slot-empty = Estes dois jogos ainda não têm um save juntos neste slot.
+# Context: Label over the picture of a screen that waits while the other one plays. Room: ~12 characters.
+shell-compare-waiting = Esperando
+# Context: Label and accessible name of the slider that fades between the sound of the two screens. Room: ~20 characters.
+shell-compare-balance = Equilíbrio do som
+# Context: Label at the slider end where only screen 1 is heard. Room: ~12 characters.
+shell-compare-balance-one = Tela 1
+# Context: Label at the slider end where only screen 2 is heard. Room: ~12 characters.
+shell-compare-balance-two = Tela 2
+# Context: Button that puts the sound slider back in the middle: screen 1 in the left speaker, screen 2 in the right one. Room: ~12 characters.
+shell-compare-balance-split = Dividir
 
 ## Performance panel, Developer view (UX-B1). Numbers arrive formatted.
 
@@ -1027,87 +1097,168 @@ shell-chip-hosted-core-version-description = Executando no núcleo libretro { $n
 shell-chip-hosted-core-serialization = { $base } { $note }
 
 ## PC-FX audio and CD debugger
+# Context: Debugger panel name, in the panel menu and on its tab: the PC-FX sound chip. A hardware name. Room: ~16 characters.
 shell-pcfx-audio = SoundBox
+# Context: Debugger panel name, in the panel menu and on its tab: the PC-FX disc drive and its KING controller. Room: ~16 characters.
 shell-pcfx-cd = CD do KING
+# Context: KING CD debugger panel, value of the phase row: the SCSI data-out phase, host to drive. Also used by the PC Engine CD panel. Room: ~20 characters.
 shell-pcfx-data-out = Saída de dados
+# Context: KING CD debugger panel, value of the phase row: the SCSI message-out phase, host to drive. Also used by the PC Engine CD panel. Room: ~20 characters.
 shell-pcfx-message-out = Saída de mensagens
+# Context: KING CD debugger panel, value of the CD-DA row: audio playback is in fast scan. Also used by the PC Engine CD panel. Room: ~16 characters.
 shell-pcfx-scanning = Em busca
+# Context: SoundBox debugger panel, row label for two numbers: clocks to the next ADPCM nibble and the next tick of the base rate, both in half clocks. Room: ~48 characters.
 shell-pcfx-adpcm-timing = Contagem regressiva do nibble / próximo pulso base (meios ciclos)
+# Context: SoundBox debugger panel, row label for a running count of the ADPCM words read from memory. Room: ~28 characters.
 shell-pcfx-adpcm-words = Palavras ADPCM lidas
+# Context: SoundBox debugger panel, row label of one ADPCM channel: the word being decoded and which 4-bit part of it comes next. Room: ~32 characters.
 shell-pcfx-adpcm-word-nibble = Palavra no buffer / próximo nibble
+# Context: SoundBox debugger panel, row label of one ADPCM channel: the change still to be applied to the output and the base ticks left to apply it. Room: ~36 characters.
 shell-pcfx-adpcm-step = Incremento pendente / pulsos base restantes
+# Context: KING CD debugger panel, row label: the next audio sector to play, as a block number and as minutes, seconds and frames. Keep LBA and MSF. Room: ~36 characters.
 shell-pcfx-next-audio = Próximo setor de áudio (LBA / MSF)
+# Context: KING CD debugger panel, row label: the next data sector to read, as a block number, as a disc time, and the clocks until it arrives. Keep LBA and MSF. Room: ~48 characters.
 shell-pcfx-next-read = Próximo setor de dados (LBA / MSF / ciclos restantes)
+# Context: KING CD debugger panel, row label: the position of the current sample inside its audio sector. Room: ~28 characters.
 shell-pcfx-cd-sample = Índice da amostra de CD-DA
+# Context: KING CD debugger panel, heading above the bytes and name of the last SCSI command. Room: ~32 characters.
 shell-pcfx-cdb = Bytes do comando SCSI
+# Context: KING CD debugger panel, title of a collapsible section listing the SCSI registers of the KING chip. Room: ~32 characters.
 shell-pcfx-king-registers = Registradores SCSI do KING
+# Context: SoundBox debugger panel, row label for two running counts: stereo CD audio samples received, and those that were not silence. Also in the KING CD panel. Room: ~36 characters.
 shell-pcfx-cdda-pairs = Pares de CD-DA / pares diferentes de zero
+# Context: KING CD debugger panel, row label for the drive's status byte and its sense (error) bytes. Room: ~28 characters.
 shell-pcfx-scsi-status = Status / informações de erro SCSI
 
+# Context: Debugger tab: PC Engine sound generator and ADPCM state. Chip names stay as they are. Room: ~20 characters.
 shell-pce-audio = PSG / ADPCM
+# Context: Debugger tab: PC Engine CD drive state. Product name. Room: ~20 characters.
 shell-pce-cd = CD-ROM²
+# Context: Note beside the channel mute boxes: muting changes what is heard, not the emulation. Room: one line.
 shell-pce-listening = O mudo afeta apenas a reprodução.
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-channel = Canal { $n }
+# Context: Checkbox: silence one sound channel. Room: ~12 characters.
 shell-pce-mute = Silenciar
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-off = Desativado
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-dda = DAC direto
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-noise = Ruído
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-wave = Onda
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-psg-counter = Contador { $counter } · Período { $period }
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-wave-position = RAM de ondas [{ $position }] · { $wave }
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-playing = Reproduzindo
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-stopped = Parado
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-paused = Pausado
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-inactive = Inativo
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-pointers = Endereço / leitura / escrita
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-length = Comprimento
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-decoder = Preditor / índice do passo
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-nibble = Meio byte
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-low = Baixo
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-high = Alto
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-buffers = Buffer de leitura / escrita
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-adpcm-timing = Ciclo de leitura / escrita / DMA / fase
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-adpcm-phase = Fase do decodificador
+# Context: Checkbox that starts recording CD bus phases and data sectors. Room: ~44 characters.
 shell-pce-cd-trace = Registrar fases do CD e setores de dados
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-toc = Índice do disco
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-commands = Comandos recentes
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-unknown-command = Comando desconhecido
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-phases = Histórico de fases
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-sectors = Histórico de setores de dados
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-sector-columns = Ciclo de referência · LBA · MSF · Resultado
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-sector-read = Lido
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-sector-unreadable = Ilegível
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-port = Porta
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-base = Base
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-offset = Deslocamento
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-increment = Incremento
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-address = Endereço
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-tick = Ciclo de referência
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-phase = Fase do barramento
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-position = Posição (LBA / MSF)
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-cd-sample = Amostra CD-DA / símbolo de subcódigo
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-disc = Disco
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-tray-open = Bandeja aberta
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-no-disc = Sem disco
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-bram = BRAM
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-locked = Bloqueada
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-unlocked = Desbloqueada
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-next-sector = Próximo setor de dados (LBA / MSF / ciclo)
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-queue = Setores restantes / bytes na FIFO
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-fader = Registro do fader / ciclos restantes
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-track = Faixa
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-kind = Tipo
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-data = Dados
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-audio-track = Áudio
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-lead-out = Fim do disco
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-bus-free = Barramento livre
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-command = Comando
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-busy = Ocupado
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-data-in = Entrada de dados
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-status = Estado
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-message-in = Entrada de mensagens
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-arcade = Arcade Card
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-arcade-ram = RAM da Arcade Card
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-arcade-ports = Portas da Arcade Card
 
 ## Atari chip debugger pages (GTIA and POKEY).
@@ -1218,157 +1369,301 @@ shell-pokey-serial-busy = Entrada serial ocupada
 
 ## PC Engine debugger symbols and guest output
 
+# Context: Button: run to the next source line. Room: ~20 characters.
 shell-debugger-pce-step-source = Avançar uma linha
+# Context: Tooltip of the button that runs to the next source line. Room: one line.
 shell-debugger-pce-step-source-help = Executar até a próxima linha do código-fonte, entrando nas chamadas
+# Context: Window title: text printed by the running PC Engine program. Room: ~40 characters.
 shell-debugger-pce-console = Console de depuração do PC Engine
+# Context: Placeholder of the breakpoint field; the words show the accepted forms. Room: ~40 characters.
 shell-debugger-pce-break-hint = arquivo:linha, rótulo ou banco:deslocamento
+# Context: Window title: names from the program's symbol file. Room: ~20 characters.
 shell-debugger-pce-symbols = Símbolos
+# Context: Placeholder of the symbol search field. Room: ~30 characters.
 shell-debugger-pce-symbol-search = Nome, endereço ou arquivo
+# Context: Symbol list: the search found nothing. Room: one line.
 shell-debugger-pce-symbol-empty = Nenhum símbolo correspondente.
+# Context: Button in the PC Engine symbol list. Room: ~24 characters.
 shell-debugger-pce-symbol-listing = Ir para a listagem
+# Context: Button in the PC Engine symbol list. Room: ~24 characters.
 shell-debugger-pce-symbol-break = Definir ponto de interrupção
+# Context: Button in the PC Engine symbol list. Room: ~24 characters.
 shell-debugger-pce-symbol-memory = Abrir na memória
+# Context: Button in the PC Engine debug console. Room: ~24 characters.
 shell-debugger-pce-copy = Copiar tudo
+# Context: Button in the PC Engine debug console. Room: ~24 characters.
 shell-debugger-pce-clear = Limpar
+# Context: Debug console: how many old lines were removed. Room: ~40 characters.
 shell-debugger-pce-dropped = { $count } linhas descartadas
+# Context: Debug console: shown while nothing was printed. Room: one line.
 shell-debugger-pce-waiting = Aguardando a saída de depuração do PC Engine.
+# Context: Debug console field: CPU address whose writes are printed. Room: ~24 characters.
 shell-debugger-pce-print-address = Endereço de escrita
+# Context: Button in the PC Engine debug console. Room: ~24 characters.
 shell-debugger-pce-print-enable = Ativar regra de saída
+# Context: Button in the PC Engine debug console. Room: ~24 characters.
 shell-debugger-pce-print-disable = Desativar
+# Context: Debug console: which address is printed; $address is hexadecimal. Room: one line.
 shell-debugger-pce-print-active = Exibindo escritas em { $address }
+# Context: Debug console: the typed address was not understood. Room: one line.
 shell-debugger-pce-print-invalid = Digite um endereço hexadecimal da CPU ou banco:deslocamento.
+# Context: One line of the debug console; $edge is a time and $text comes from the program. Room: one line.
 shell-debugger-pce-console-line = [{ $edge } ciclos do PCE] { $text }
 ## PC Engine bus and IRQ timing.
 
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing = Barramento / IRQ
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-record = Registrar tempos
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-clear = Limpar histórico
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-counts = Lacunas { $gaps } · Linhas descartadas: { $waits } esperas, { $instructions } instruções, { $irqs } IRQs
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-unit = Tempos em ciclos do relógio mestre. Linhas mais recentes primeiro.
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-waits = Esperas de vídeo
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-instructions = Mudanças de velocidade e transferências em bloco
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-irqs = Latência de IRQ
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-access = Acesso
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-request = Solicitação
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-strobe = Pulso
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-end = Fim
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-fixed = Fixa
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-contention = Contenção
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-read = Leitura
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-write = Escrita
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-start = Início
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-duration = Duração
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-cycle = Ciclo inicial
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-block-bytes = Bytes lidos / gravados
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-source = Origem
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-asserted = Ativada
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-eligible = Habilitada
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-accepted = Aceita
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-handler = Rotina
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-timer = Temporizador
 
 ## PC Engine debugger diagnostics and coverage export.
 
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults = Falhas do programa
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults-record = Ativar detectores
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults-empty = Nenhuma ocorrência encontrada.
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults-pad = Leitura do controle { $clocks } ciclos do relógio mestre após a seleção. A espera habitual é de cerca de 27 ciclos. Ocorrências { $count }.
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults-palette = Gravação na paleta durante a imagem ativa. Isso pode causar artefatos no hardware. Ocorrências { $count }.
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults-block = { $irq } foi detectada e desativada durante uma transferência em bloco. Observada por { $clocks } ciclos do relógio mestre. Ocorrências { $count }.
+# Context: PC Engine debugger diagnostic or coverage export control.
 shell-pce-cdl-copy = Copiar código ca65
+# Context: PC Engine debugger diagnostic or coverage export control.
 shell-pce-cdl-copied = Cobertura por banco copiada como código ca65.
+# Context: PC Engine debugger diagnostic or coverage export control.
 shell-pce-cdl-export-error = Não foi possível exportar a cobertura.
 
 ## PC-FX debugger
 
+# Context: Debugger panel name, in the panel menu and on its tab: the PC-FX video chips. Room: ~16 characters.
 debug-fx-video = Vídeo
+# Context: Debugger panel name, in the panel menu and on its tab: the PC-FX chip event history. Room: ~16 characters.
 debug-fx-events = Eventos
+# Context: PC-FX video debugger panel, VDC pages, page button that shows the background tiles in video memory. Room: ~10 characters.
 debug-fx-tiles = Tiles
+# Context: PC-FX video debugger panel, VDC pages, label of the number field that picks which group of 256 tiles to show. Room: ~14 characters.
 debug-fx-tile-page = Página de tiles
+# Context: PC-FX video debugger panel, VDC pages, label of the number field that picks the palette used to draw the tiles. Room: ~12 characters.
 debug-fx-palette = Paleta
+# Context: PC-FX video debugger panel, VDC pages, label of the number field that picks the sprite to show. Room: ~12 characters.
 debug-fx-sprite = Sprite
+# Context: PC-FX video debugger panel, position of the raster beam; $line is the raster line, $clock the clock inside that line. Room: ~28 characters.
 debug-fx-beam = Linha { $line } · Ciclo { $clock }
+# Context: PC-FX video debugger panel, title of the collapsible register list. Also a page button in the PC-FXGA Aurora panel. Room: ~14 characters.
 debug-fx-registers = Registradores
+# Context: PC-FX video debugger panel, HuC6261 page, column heading above the register names. Room: ~12 characters.
 debug-fx-register = Registrador
+# Context: PC-FX video debugger panel, button under a preview that saves it as a picture file; it opens a file picker. Room: ~16 characters.
 debug-fx-save-png = Salvar PNG…
+# Context: PC-FX video debugger panel, warning shown under a preview when its picture file could not be made. Room: one line.
 debug-fx-png-error = Não foi possível codificar o PNG.
+# Context: PC-FX debugger panels, placeholder while the panel waits for its first data from the running console. Room: ~28 characters.
 debug-fx-reading = Lendo sessão…
+# Context: PC-FX video debugger panel, KING page, row label: the color mode number of the background layer. Room: ~16 characters.
 debug-fx-mode = Modo
+# Context: PC-FX video debugger panel, KING and HuC6261 pages, label of a layer's drawing priority number. Room: ~14 characters.
 debug-fx-priority = Prioridade
+# Context: PC-FX video debugger panel, KING page, row label for the horizontal and vertical scroll of the layer. Room: ~18 characters.
 debug-fx-scroll = Rolagem X / Y
+# Context: PC-FX video debugger panel, KING page, row label: size and memory bases of the layer's main tile map. Room: ~18 characters.
 debug-fx-main = Mapa principal
+# Context: PC-FX video debugger panel, KING page, row label: size and memory bases of the layer's second tile map. Room: ~18 characters.
 debug-fx-sub = Mapa secundário
+# Context: PC-FX video debugger panel, KING page, row label, answered On or Off: whether the layer repeats past its edges. Room: ~22 characters.
 debug-fx-wrap = Repetir coordenadas
+# Context: PC-FX video debugger panel, KING page, row label of the rotation and scaling matrix; 8.8 is the fixed-point format, keep it. Room: ~24 characters.
 debug-fx-matrix = Matriz afim (8.8)
+# Context: PC-FX video debugger panel, KING page, row label: the point the layer rotates and scales around. Room: ~20 characters.
 debug-fx-center = Centro afim
+# Context: PC-FX video debugger panel, KING page, title of the collapsible list of memory-fetch instructions. Also a filter checkbox in the PC-FX events panel. Room: ~22 characters.
 debug-fx-program = Microprograma do KING
+# Context: PC-FX video debugger panel, KING page, hint above the layer preview: the picture uses present memory and scroll values, not those of each past line. Room: one line.
 debug-fx-king-preview = Prévia usa a KRAM e as travas de linha atuais para todas as linhas.
+# Context: PC-FX video debugger panel, KRAM page, label of the address field; addresses count 16-bit words. Room: ~18 characters.
 debug-fx-word-address = Endereço da palavra
+# Context: PC-FX video debugger panel, KRAM page, tooltip of the left arrow button. Room: ~20 characters.
 debug-fx-previous = Página anterior
+# Context: PC-FX video debugger panel, KRAM page, tooltip of the right arrow button. Room: ~20 characters.
 debug-fx-next = Próxima página
+# Context: PC-FX video debugger panel, KRAM page, line above the memory table; $page is a number, $bank is A or B. Room: ~28 characters.
 debug-fx-kram-location = Página { $page } · Banco { $bank }
+# Context: PC-FX debugger panels, value of a yes/no row: the feature is on. Room: ~8 characters.
 debug-fx-on = Ativo
+# Context: PC-FX debugger panels, value of a yes/no row: the feature is off. Also the Rainbow decoder's state when it is disabled. Room: ~8 characters.
 debug-fx-off = Inativo
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder is waiting for work. Room: ~24 characters.
 debug-fx-idle = Ocioso
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder is looking for the byte that starts a block. Room: ~24 characters.
 debug-fx-search-marker = Buscando marcador
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder is reading the byte that tells the block's type. Also the row label for that byte. Room: ~24 characters.
 debug-fx-marker = Marcador do bloco
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder is reading the block's length. Room: ~24 characters.
 debug-fx-block-size = Lendo tamanho do bloco
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder is reading the quantization tables. Room: ~24 characters.
 debug-fx-tables = Lendo tabelas
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder finished the block. Room: ~24 characters.
 debug-fx-complete = Concluído
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the block's data is invalid. Room: ~24 characters.
 debug-fx-malformed = Bloco inválido
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: no valid block start was found. Also a row label answered On or Off. Room: ~24 characters.
 debug-fx-no-header = Sem cabeçalho
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the data did not arrive in time. Room: ~24 characters.
 debug-fx-underrun = Dados insuficientes
+# Context: PC-FX video debugger panel, Rainbow page, row label: what the picture decoder is doing. Room: ~20 characters.
 debug-fx-phase = Fase do decodificador
+# Context: PC-FX video debugger panel, Rainbow page, row label for two numbers: lines left in the display window and the row being shown. Room: ~36 characters.
 debug-fx-window-row = Janela restante / Linha de saída
+# Context: PC-FX video debugger panel, Rainbow page, row label for two numbers: bytes left in the block and bytes searched for its start. Room: ~32 characters.
 debug-fx-bytes = Bytes restantes / Examinados
+# Context: PC-FX video debugger panel, Rainbow page, row label: pixels decoded from run-length data. Keep RLE. Room: ~20 characters.
 debug-fx-rle-pixels = Pixels RLE
+# Context: PC-FX video debugger panel, Rainbow page, row label for three numbers: the JPEG decoder's column, block and bit position. Room: ~32 characters.
 debug-fx-jpeg-position = Coluna JPEG / Bloco / Bits
+# Context: PC-FX video debugger panel, Rainbow page, row label answered On or Off: the decoder started again at a marker. Room: ~22 characters.
 debug-fx-marker-restart = Reinício por marcador
+# Context: PC-FX video debugger panel, Rainbow page, shown instead of the preview before any picture strip was decoded. Room: ~40 characters.
 debug-fx-no-strips = Nenhuma faixa decodificada ainda.
+# Context: PC-FX video debugger panel, HuC6261 page, hint above the layer table: the rows follow the order in use, from the back layer to the front one. Room: one line.
 debug-fx-mixer-order = Ordem de prioridade travada, do fundo para a frente.
+# Context: PC-FX video debugger panel, HuC6261 page, column heading above the layer names. Room: ~12 characters.
 debug-fx-plane = Plano
+# Context: PC-FX video debugger panel, HuC6261 page, column heading answered On or Off: whether the layer is shown. Room: ~12 characters.
 debug-fx-enabled = Ativo
+# Context: PC-FX video debugger panel, HuC6261 page, column heading: which pair of blending factors the layer uses. Room: ~14 characters.
 debug-fx-blend-pair = Par de mistura
+# Context: PC-FX video debugger panel, HuC6261 page, column heading: the first palette entry of the layer. Room: ~18 characters.
 debug-fx-palette-offset = Deslocamento da paleta
+# Context: PC-FX video debugger panel, HuC6261 page, layer name: the background of the two VDC chips. Room: ~20 characters.
 debug-fx-vdc-bg = Fundo do VDC
+# Context: PC-FX video debugger panel, HuC6261 page, layer name: the sprites of the two VDC chips. Room: ~20 characters.
 debug-fx-vdc-sprites = Sprites do VDC
+# Context: PC-FX video debugger panel, HuC6261 page, column heading: the register value as last written. Room: ~12 characters.
 debug-fx-live = Atual
+# Context: PC-FX video debugger panel, HuC6261 page, column heading: the register value the chip is using now. Room: ~12 characters.
 debug-fx-latched = Travado
+# Context: PC-FX events debugger panel, button that starts recording events. Also in the PC-FXGA Aurora panel. Room: ~18 characters.
 debug-fx-start = Iniciar captura
+# Context: PC-FX events debugger panel, button that stops recording events. Also in the PC-FXGA Aurora panel. Room: ~18 characters.
 debug-fx-stop = Parar captura
+# Context: PC-FX events debugger panel, button that discards the recorded events. Also in the PC-FXGA Aurora panel. Room: ~18 characters.
 debug-fx-clear = Limpar histórico
+# Context: PC-FX events debugger panel, hint shown while recording is off. "Start capture" is the button above it. Room: one line.
 debug-fx-capture-hint = Inicie a captura e execute ou avance passo a passo para coletar eventos.
+# Context: PC-FX events debugger panel, shown while recording is on but nothing was recorded. Room: one line.
 debug-fx-no-events = Nenhum evento capturado ainda.
+# Context: PC-FX events debugger panel, first choice of the Field list: always follow the newest field. Room: ~18 characters.
 debug-fx-latest = Campo mais recente
+# Context: PC-FX events debugger panel, label of the list that picks the recorded video field (half of a frame). Room: ~10 characters.
 debug-fx-field-picker = Campo
+# Context: PC-FX events debugger panel, entry of the Field list; $field is its number, $tick the machine time it started at. Room: ~36 characters.
 debug-fx-field = Campo { $field } · Tick { $tick }
+# Context: PC-FX events debugger panel, warning when a field had more events than fit; $count is how many were lost. Room: ~32 characters.
 debug-fx-dropped = Eventos descartados: { $count }
+# Context: PC-FX events debugger panel, filter checkbox: writes to chip registers. Room: ~16 characters.
 debug-fx-writes = Escritas nos chips
+# Context: PC-FX events debugger panel, filter checkbox: disc sectors read. Room: ~16 characters.
 debug-fx-sectors = Setores do CD
+# Context: PC-FX events debugger panel, filter checkbox: picture blocks of the Rainbow chip. Room: ~18 characters.
 debug-fx-rainbow-blocks = Blocos do Rainbow
+# Context: PC-FX events debugger panel, filter checkbox and event text: the console was reset. A noun. Room: ~12 characters.
 debug-fx-reset = Reinicialização
+# Context: PC-FX events debugger panel, name of the picture that places the events of a field by line and dot. Room: ~18 characters.
 debug-fx-map = Mapa do campo
+# Context: PC-FX events debugger panel, note under the field map telling what its axes are. Keep the arrows. Room: ~48 characters.
 debug-fx-axes = Linha ↓ · Ponto desde a borda da varredura →
+# Context: PC-FX events debugger panel, line above the event list; $count is the number of events left by the filters. Room: ~28 characters.
 debug-fx-event-count = Eventos exibidos: { $count }
+# Context: PC-FX events debugger panel, event detail, who made the write when it was not the console's processor: the emulator or debugger. Fills $actor of the next message. Room: ~12 characters.
 debug-fx-host = Host
+# Context: PC-FX events debugger panel, event detail of a write; $address is the hexadecimal address, $actor is "Host" or a V810 program address. Room: one line.
 debug-fx-writer = Endereço de barramento { $address } · Iniciado por { $actor }
+# Context: PC-FX events debugger panel, event detail of a KING memory fetch; $word is the memory word address or a dash, $accepted is On or Off. Room: one line.
 debug-fx-fetch-detail = Palavra KRAM { $word } · Banco coincide { $accepted }
+# Context: PC-FX events debugger panel, event detail, button that shows the instruction in the disassembly. Room: ~22 characters.
 debug-fx-listing = Mostrar na listagem
+# Context: PC-FX events debugger panel, added after a field's name: recording started in the middle of it. Room: ~10 characters.
 debug-fx-partial = Parcial
+# Context: PC-FX events debugger panel, added after a field's name: the field has not ended yet. An adjective. Room: ~10 characters.
 debug-fx-open = Aberto
+# Context: PC-FX events debugger panel, event text: a register write; $chip is a chip name, $port and $value are hexadecimal. Room: ~48 characters.
 debug-fx-write = Escrita em { $chip } { $port } ← { $value }
+# Context: PC-FX events debugger panel, event text: the interrupt lines changed; $lines is hexadecimal, $level a number or a dash. Room: ~48 characters.
 debug-fx-irq = Linhas de IRQ { $lines } · Nível do V810 { $level }
+# Context: PC-FX events debugger panel, event text: the processor took an interrupt; $code is its hexadecimal exception code. Room: ~32 characters.
 debug-fx-irq-accept = V810 aceitou IRQ { $code }
+# Context: PC-FX events debugger panel, event text: a DMA byte was acknowledged; $initiator is a chip name, $lane the byte's number, $address and $value are hexadecimal. Room: ~48 characters.
 debug-fx-ack = { $initiator } ACK byte { $lane } · { $address } ← { $value }
+# Context: PC-FX events debugger panel, event text: added after a DMA event: no memory exists at the address written. Room: ~28 characters.
 debug-fx-unmapped = Destino sem memória
+# Context: PC-FX events debugger panel, event text: sector kind, fills $kind of the CD sector event: a data sector. Room: ~10 characters.
 debug-fx-data = Dados
+# Context: PC-FX events debugger panel, event text: sector kind, fills $kind of the CD sector event: only the sector's header was read. Room: ~10 characters.
 debug-fx-header = Cabeçalho
+# Context: PC-FX events debugger panel, event text: sector kind, fills $kind of the CD sector event: an audio sector. Room: ~10 characters.
 debug-fx-audio = Áudio
+# Context: PC-FX events debugger panel, event text: a disc sector was read; $lba is its block number, $kind is Data, Header or Audio. Room: ~32 characters.
 debug-fx-sector = Setor do CD { $lba } · { $kind }
+# Context: PC-FX events debugger panel, event text: the KING chip ran a fetch instruction; $slot is its number, $instruction is hexadecimal, $dot the position on the line. Room: ~52 characters.
 debug-fx-slot = Slot do KING { $slot } · { $instruction } · Ponto de leitura { $dot }
+# Context: PC-FX events debugger panel, event text: the Rainbow chip changed state on a picture block; $marker is hexadecimal, $state is a decoder state such as "Complete". Room: ~48 characters.
 debug-fx-block = Bloco do Rainbow { $marker } · { $state }
+# Context: PC-FX events debugger panel, event text: chip name, fills $chip of a write event: the gamepad ports. Room: ~20 characters.
 debug-fx-input = Portas de controle
+# Context: PC-FX events debugger panel, event text: chip name, fills $chip of a write event: the system control registers. Room: ~20 characters.
 debug-fx-system = Controle do sistema
+# Context: PC-FX events debugger panel, event text: chip name, fills $chip of a write event: the timer. Room: ~12 characters.
 debug-fx-timer = Temporizador
 
 ## Atari 5200 video debugger
@@ -1448,25 +1743,42 @@ debug-a5200-no-events = Nenhuma escrita em registrador ou interrupção registra
 
 ## PC-FXGA debugger
 
+# Context: PC-FXGA Aurora debugger panel, page button for one of the two picture buffers; $buffer is 0 or 1. Room: ~20 characters.
 debug-fxga-buffer = Buffer de vídeo { $buffer }
+# Context: PC-FXGA Aurora debugger panel, page button for the depth buffer of the 3D chip. Room: ~12 characters.
 debug-fxga-depth = Buffer Z
+# Context: PC-FXGA Aurora debugger panel, page button for the texture memory. Room: ~14 characters.
 debug-fxga-texture = RAM de texturas
+# Context: PC-FXGA Aurora debugger panel, label of the number field that picks the part of texture memory to show. Room: ~16 characters.
 debug-fxga-bank = Banco de texturas
+# Context: PC-FXGA Aurora debugger panel, position of the Aurora chip's raster beam; $line is the line, $dot the dot. Room: ~28 characters.
 debug-fxga-beam = Linha Aurora { $line } · Ponto { $dot }
+# Context: PC-FXGA Aurora debugger panel, which picture buffer is on screen; $buffer is 0 or 1. Room: ~20 characters.
 debug-fxga-front = Buffer em exibição: { $buffer }
+# Context: PC-FXGA Aurora debugger panel, hint above the depth buffer preview: brightness stands for the upper 8 bits of the depth. Room: one line.
 debug-fxga-depth-preview = O tom de cinza mostra o byte alto de cada valor Z.
+# Context: PC-FXGA Aurora debugger panel, hint above the texture preview: brightness stands for the stored value; $bits is the size of one texel in bits. Room: one line.
 debug-fxga-texture-preview = O tom de cinza mostra os texels brutos de { $bits } bits.
+# Context: PC-FXGA Aurora debugger panel, title of the collapsible list with the results of the last 3D vertex transform. Room: ~24 characters.
 debug-fxga-results = Resultados da transformação
+# Context: PC-FXGA Aurora debugger panel, FIFO page, how full the command queue is; $used is a number of words out of 32. Keep FIFO. Room: ~24 characters.
 debug-fxga-fifo = FIFO: { $used } / 32 palavras
+# Context: PC-FXGA Aurora debugger panel, FIFO page, the command being received; $header is hexadecimal, $received and $target count its words. Room: ~48 characters.
 debug-fxga-packet = Pacote { $header } · Palavras de dados { $received } / { $target }
+# Context: PC-FXGA Aurora debugger panel, FIFO page, heading above the list of the last commands. Room: ~20 characters.
 debug-fxga-recent = Comandos recentes
+# Context: PC-FXGA Aurora debugger panel, FIFO page, shown while recording is on but no command has completed. Room: one line.
 debug-fxga-no-commands = Nenhum comando foi concluído durante a captura.
+# Context: PC-FXGA Aurora debugger panel, FIFO page, hint shown while recording is off. Room: one line.
 debug-fxga-capture-commands = Inicie a captura de eventos para registrar os comandos concluídos.
+# Context: PC-FX events debugger panel, event text: the PC-FXGA Aurora chip changed the buffer on screen or its interrupts; $buffer is 0 or 1, $causes is hexadecimal. Room: ~40 characters.
 debug-fxga-state = Buffer Aurora { $buffer } · Causas de IRQ { $causes }
+# Context: PC-FX events debugger panel, event text: the PC-FXGA Aurora chip completed a command; $code is its hexadecimal number, $words the count of words after its header. Also in the Aurora panel. Room: ~36 characters.
 debug-fxga-command = Comando Aurora { $code } · { $words } palavras de dados
 
 ## Atari 5200 guest diagnostics
 
+# Context: Debugger tab that opens the panel listing likely bugs in the running game (the guest), not faults of the emulator. Room: ~24 characters.
 debug-guest-faults = Falhas do jogo
 # Context: Button in the Atari 5200 code and data coverage panel: copy the disassembly as source for the MADS assembler (a program name). Room: ~24 characters.
 shell-a5200-cdl-copy-mads = Copiar código MADS
@@ -1541,100 +1853,184 @@ debug-a7800-objects = Objetos
 # Context: Heading above the indexed-colour object preview.
 debug-a7800-object-preview = Prévia do objeto (índices da paleta)
 
-# Context: Debugger source-line step button and tooltip.
+# Context: Atari 7800 debugger toolbar: button that runs to the next line of the loaded source file.
 shell-debugger-step-source = Passo no código-fonte
+# Context: Atari 7800 debugger toolbar: tooltip of the "Step source" button. It follows calls into subroutines.
 shell-debugger-step-source-help = Executar até a próxima linha do código, entrando nas chamadas
 
 # Context: Atari 7800 debugger tab and headings above the recent opcode fetches.
 debug-a7800-symbols = Símbolos e código-fonte
+# Context: Atari 7800 debugger, Symbols and source panel: column header for the SALLY (6502) CPU address of each recently fetched opcode.
 debug-a7800-fetch-address = Endereço SALLY
+# Context: Atari 7800 debugger, Symbols and source panel: column header for the cartridge ROM offset each recently fetched opcode was read from.
 debug-a7800-fetch-offset = Deslocamento na ROM
+# Context: Atari 7800 debugger, Symbols and source panel: shown in place of the recent opcode fetches table when nothing was captured.
 debug-a7800-fetch-empty = Nenhuma busca de opcode foi capturada neste campo.
 
 ## Atari 7800 graphics viewers
 
+# Context: Debugger tab that opens the Atari 7800 graphics viewers (frame, character sheet, palettes, line buffers).
 debug-a7800-gfx = Gráficos
+# Context: Atari 7800 debugger, Graphics panel: shown when the emulator cannot provide the graphics view at the current stopping point.
 debug-a7800-gfx-unavailable = Os visualizadores gráficos não estão disponíveis neste ponto.
+# Context: Atari 7800 debugger, Graphics panel: tab showing the captured video frame.
 debug-a7800-gfx-frame = Quadro
+# Context: Atari 7800 debugger, Graphics panel: tab showing cartridge graphics decoded from a chosen address, as pixels or as characters.
 debug-a7800-gfx-sheet = Gráficos e caracteres
+# Context: Atari 7800 debugger, Graphics panel: tab showing the background colour and the eight MARIA palettes.
 debug-a7800-gfx-palettes = Paletas
+# Context: Atari 7800 debugger, Graphics panel: tab showing the contents of MARIA's two line RAM buffers.
 debug-a7800-gfx-lines = Buffers de linha
+# Context: Atari 7800 debugger, Graphics panel: warning that the capture buffer overflowed. { $count } is the number of records lost.
 debug-a7800-gfx-dropped = { $count } registros não couberam na captura.
+# Context: Atari 7800 debugger, Graphics panel: checkbox that draws an outline around each object on the captured frame.
 debug-a7800-gfx-objects = Contornos de objetos
+# Context: Atari 7800 debugger, Graphics panel: checkbox that draws an outline around each display zone on the captured frame.
 debug-a7800-gfx-zones = Contornos de zonas
+# Context: Atari 7800 debugger, Graphics panel: note explaining black lines, which were displayed by the TIA (2600 video chip) and are not captured.
 debug-a7800-gfx-tia = Algumas linhas capturadas mostraram vídeo da TIA e aparecem em preto aqui.
+# Context: Atari 7800 debugger, Graphics panel: shown instead of the frame before any frame has been captured.
 debug-a7800-gfx-wait = Inicie a captura e execute ou avance para ver o quadro.
+# Context: Atari 7800 debugger, Graphics panel: label above the checkboxes that hide palettes, zones or objects from the drawn image only, without changing the game.
 debug-a7800-gfx-hide = Ocultar apenas nesta visualização
+# Context: Atari 7800 debugger, Graphics panel: button that unhides every hidden palette, zone and object.
 debug-a7800-gfx-show-all = Mostrar tudo
+# Context: Atari 7800 debugger, Graphics panel: checkbox that hides one display zone. { $address } is the zone's hexadecimal address, such as $1F00.
 debug-a7800-gfx-zone = Zona { $address }
+# Context: Atari 7800 debugger, Graphics panel: checkbox that decodes the graphics as character (indirect) mode, where bytes are character codes.
 debug-a7800-gfx-characters = Caracteres
+# Context: Atari 7800 debugger, Graphics panel: label of the hexadecimal start address of the graphics being decoded.
 debug-a7800-gfx-address = Endereço
+# Context: Atari 7800 debugger, Graphics panel: label of the number input for how many bytes wide each decoded object is.
 debug-a7800-gfx-bytes = Bytes de largura
+# Context: Atari 7800 debugger, Graphics panel: label of the number input for how many scan lines tall each decoded object is.
 debug-a7800-gfx-rows = Linhas
+# Context: Atari 7800 debugger, Graphics panel: label of the number input choosing which palette (0 to 7) colours the decoded graphics.
 debug-a7800-gfx-palette = Paleta
+# Context: Atari 7800 debugger, Graphics panel: tag beside the line RAM buffer MARIA is currently displaying.
 debug-a7800-gfx-shown = Na tela
+# Context: Atari 7800 debugger, Graphics panel: tag beside the line RAM buffer MARIA is currently filling for a later line.
 debug-a7800-gfx-building = Em construção
+# Context: Debugger tab that opens the Atari 7800 memory, trace, code/data and profiler views.
 debug-a7800-memory = Memória do Atari 7800
+# Context: Atari 7800 debugger, memory panel: memory region choice for the console's work RAM, including its mirrored addresses.
 debug-a7800-ram = RAM do console e espelhos
+# Context: Atari 7800 debugger, memory panel: memory region choice for the RAM inside the RIOT (6532) chip.
 debug-a7800-riot-ram = RAM do RIOT
+# Context: Atari 7800 debugger, memory panel: memory region choice for the I/O and timer registers of the RIOT (6532) chip.
 debug-a7800-riot-io = Registradores do RIOT
+# Context: Atari 7800 debugger, memory panel: memory region choice for the registers of the MARIA video chip.
 debug-a7800-maria = Registradores do MARIA
+# Context: Atari 7800 debugger, memory panel: memory region choice for the recorded copy of values written to the write-only TIA registers.
 debug-a7800-tia-shadow = Espelho de escrita do TIA
+# Context: Atari 7800 debugger, memory panel: memory region choice for the cartridge's ROM.
 debug-a7800-cart-rom = ROM do cartucho
+# Context: Atari 7800 debugger, memory panel: memory region choice for RAM on the cartridge.
 debug-a7800-cart-ram = RAM do cartucho
+# Context: Atari 7800 debugger, memory panel: memory region choice for the console's BIOS ROM.
 debug-a7800-bios = ROM da BIOS
+# Context: Atari 7800 debugger, memory panel: memory region choice for the ROM of the High Score Cartridge (HSC).
 debug-a7800-hsc-rom = ROM do HSC
+# Context: Atari 7800 debugger, memory panel: memory region choice for the battery-backed save RAM of the High Score Cartridge (HSC).
 debug-a7800-hsc-sram = SRAM do HSC
+# Context: Atari 7800 debugger, memory panel: memory region choice for the RAM of the XM expansion module.
 debug-a7800-xm-ram = RAM do XM
+# Context: Atari 7800 debugger, memory panel: tab listing the captured execution and bus events.
 debug-a7800-trace = Rastreamento
+# Context: Atari 7800 debugger, memory panel: tab of the code/data log, which marks how each cartridge byte was used.
 debug-a7800-cdl = Código / dados
+# Context: Atari 7800 debugger, memory panel: legend of the code/data log; each two-digit hexadecimal value is a flag bit. DLL is display list list, DL is display list.
 debug-a7800-cdl-key = 01 opcode da CPU · 02 operando da CPU · 04 dados da CPU · 08 DLL · 10 DL · 20 mapa do MARIA · 40 gráficos do MARIA
+# Context: Atari 7800 debugger, memory panel: column headings above the profiler rows: program counter, storage location, instruction count, clock ticks spent.
 debug-a7800-profile-columns = PC · Armazenamento · Instruções · Pulsos
+# Context: Atari 7800 debugger, memory panel: placeholder in the search box for finding a byte value, typed in hexadecimal, in the memory view.
 debug-a7800-find-byte = Buscar byte hexadecimal
+# Context: Atari 7800 debugger, memory panel: heading above the last recorded SALLY CPU write to the selected byte.
 debug-a7800-last-writer = Última escrita
+# Context: Atari 7800 debugger, memory panel: shown when the captured history holds no write to the selected byte.
 debug-a7800-no-writer = Nenhuma escrita no histórico capturado
+# Context: Atari 7800 debugger, memory panel: label of the number input choosing which page of a long region or log is shown.
 debug-a7800-bank = Banco
+# Context: Atari 7800 debugger, memory panel: warning that trace records were lost; the number lost follows this text.
 debug-a7800-dropped = Registros descartados
 ## Atari 7800 DMA budget and events
+# Context: Debugger tab and heading for MARIA's DMA time per scan line and the DMA and register events.
 debug-a7800-dma-budget = Orçamento de DMA e eventos
+# Context: Atari 7800 debugger, DMA budget panel: shown before any DMA or register events have been captured.
 debug-a7800-dma-wait = Execute ou avance o Atari 7800 passo a passo para capturar a atividade de DMA e dos registradores.
+# Context: Atari 7800 debugger, DMA budget panel: warning that the capture does not cover the whole frame. { $lost } is the number of records lost.
 debug-a7800-dma-partial = Captura parcial · { $lost } registros descartados
+# Context: Atari 7800 debugger, DMA budget panel: toggle that selects the grid of events by scan line and position, instead of the budget view.
 debug-a7800-dma-grid = Grade de eventos
+# Context: Atari 7800 debugger, DMA budget panel: legend entry and event label for time the CPU is stopped by MARIA's HALT signal.
 debug-a7800-dma-halt = HALT do MARIA
+# Context: Atari 7800 debugger, DMA budget panel: legend entry for where MARIA ran out of DMA time on a line.
 debug-a7800-dma-overrun = Limite do orçamento
+# Context: Atari 7800 debugger, DMA budget panel: label of the slider choosing which scan line's figures are shown.
 debug-a7800-dma-line = Linha
+# Context: Atari 7800 debugger, DMA budget panel: figures for the chosen line. { $dma } is MARIA DMA time in dots, { $cpu } CPU cycles granted, { $slow } slow CPU cycles, { $seen } clock ticks captured.
 debug-a7800-dma-line-budget = DMA { $dma } pontos · CPU { $cpu } ciclos concedidos · { $slow } ciclos lentos · { $seen } pulsos observados
+# Context: Atari 7800 debugger, DMA budget panel: button that filters events to the line's display zone. { $address } is the hexadecimal DLL (display list list) entry address.
 debug-a7800-dma-zone = Mostrar eventos da DLL { $address }
+# Context: Atari 7800 debugger, DMA budget panel: checkbox that shows DMA passes and CPU cycle events alongside register accesses.
 debug-a7800-dma-timing = Temporização de DMA e CPU
+# Context: Atari 7800 debugger, DMA budget panel: button that removes the display zone filter. { $address } is the filtered hexadecimal DLL entry address.
 debug-a7800-dma-clear-zone = Limpar filtro de DLL ({ $address })
+# Context: Atari 7800 debugger, DMA budget panel: caption of the event grid: rows are scan lines, columns are clock ticks from the start of the line.
 debug-a7800-dma-grid-axis = Linha × pulso de referência dentro da linha
+# Context: Atari 7800 debugger, DMA budget panel: button that clears the grid cell filter. { $line } is the selected scan line, { $tick } the selected tick within it.
 debug-a7800-dma-show-all = Mostrar todos os eventos (seleção { $line } × { $tick })
+# Context: Atari 7800 debugger, DMA budget panel: checkbox filtering events of the MARIA video chip.
 debug-a7800-dma-maria = MARIA
+# Context: Atari 7800 debugger, DMA budget panel: checkbox filtering events of the TIA chip.
 debug-a7800-dma-tia = TIA
+# Context: Atari 7800 debugger, DMA budget panel: checkbox filtering events of the RIOT (6532) chip.
 debug-a7800-dma-riot = RIOT
+# Context: Atari 7800 debugger, DMA budget panel: checkbox filtering events of the POKEY sound chip.
 debug-a7800-dma-pokey = POKEY
+# Context: Atari 7800 debugger, DMA budget panel: checkbox filtering writes to the cartridge's bank switching registers.
 debug-a7800-dma-bank = Registradores de banco
+# Context: Atari 7800 debugger, DMA budget panel: why a DMA pass ended: it reached the end marker of the display list.
 debug-a7800-dma-terminator = Terminador
+# Context: Atari 7800 debugger, DMA budget panel: why a DMA pass ended: DMA time ran out before the next object header could be read.
 debug-a7800-dma-header-cutoff = O orçamento acabou antes do próximo cabeçalho
+# Context: Atari 7800 debugger, DMA budget panel: why a DMA pass ended: DMA time ran out partway through an object's graphics.
 debug-a7800-dma-graphics-cutoff = Objeto atual truncado
+# Context: Atari 7800 debugger, DMA budget panel: event row for one MARIA DMA pass. { $request } is when DMA was requested, { $dots } its duration in dots, { $release } when the CPU is due to be released, { $cutoff } the translated reason it ended.
 debug-a7800-dma-pass = DMA solicitado em { $request } · { $dots } pontos · liberação prevista em { $release } · { $cutoff }
+# Context: Atari 7800 debugger, DMA budget panel: event row for MARIA letting the CPU run again.
 debug-a7800-dma-release = MARIA liberou HALT
+# Context: Atari 7800 debugger, DMA budget panel: event row for MARIA raising a display list interrupt (DLI).
 debug-a7800-dma-dli = DLI
+# Context: Atari 7800 debugger, DMA budget panel: event label for a CPU cycle run at the slow clock speed.
 debug-a7800-dma-slow = Ciclo lento de CPU
 
 # Atari 7800 guest observations
+# Context: Debugger tab listing likely programming faults found in the running game.
 debug-a7800-guest = Falhas do programa
+# Context: Atari 7800 debugger, Guest faults panel: button that clears what was already reported, so the faults can be reported again.
 debug-a7800-guest-again = Relatar novamente
+# Context: Atari 7800 debugger, Guest faults panel: hint that reads of uninitialised RAM are only tracked if the console is restarted while this panel is open.
 debug-a7800-guest-ram = Desligue e ligue o console com este painel aberto para acompanhar a inicialização da RAM.
+# Context: Atari 7800 debugger, Guest faults panel: shown when no faults have been found.
 debug-a7800-guest-empty = Nenhuma observação até agora.
+# Context: Atari 7800 debugger, Guest faults panel: button that copies a fault description as a prompt for an AI assistant.
 debug-a7800-guest-copy = Copiar prompt
+# Context: Debugger tab and heading showing the state of the Atari 7800 sound chips.
 debug-a7800-audio = Áudio do 7800
+# Context: Atari 7800 debugger, audio panel: column header for the sound channel number.
 debug-a7800-channel = Canal
+# Context: Atari 7800 debugger, audio panel: column header for a POKEY channel's counter, also the label before the two YM2151 timer values.
 debug-a7800-timer = Temporizador
+# Context: Atari 7800 debugger, audio panel: column header for the value a POKEY channel currently feeds to the digital-to-analog converter.
 debug-a7800-dac = DAC
+# Context: Atari 7800 debugger, audio panel: column header for the note and frequency a POKEY channel is playing.
 debug-a7800-pitch = Altura
+# Context: Atari 7800 debugger, audio panel: checkbox that silences one sound channel.
 debug-a7800-mute = Silenciar
+# Context: Atari 7800 debugger, audio panel: checkbox that plays only the checked sound channels.
 debug-a7800-solo = Solo
+# Context: Atari 7800 debugger, audio panel: footnote under the POKEY tables about the accuracy of the pitch column; Φ2 is the chip's clock.
 debug-a7800-pitch-hint = As notas do POKEY usam o clock rápido Φ2 nominal. Ciclos lentos do barramento podem baixar a altura das notas.
 
 ## Atari 5200 (M-A52, ADR-0036 section 6).
@@ -1834,232 +2230,451 @@ shell-debugger-pce-copy-image = Copiar imagem
 shell-debugger-pce-save-image = Salvar imagem…
 
 # Game Boy Advance debugger panels
+# Context: GBA debugger, engine panels: state label of a channel, timer or DMA that is running now. Room: ~32 characters.
 debug-gba-active = Ativo
+# Context: GBA debugger: button that writes the edited value. Room: ~32 characters.
 debug-gba-apply = Aplicar
+# Context: Title of the GBA audio debugger panel. Room: ~32 characters.
 debug-gba-audio = Áudio do GBA
+# Context: GBA PPU panel: view of the two bitmap pages (modes 3 to 5). Room: ~32 characters.
 debug-gba-bitmap = Páginas de bitmap
+# Context: GBA PPU panel: label before the number of the 16 KiB tile data block. Room: ~32 characters.
 debug-gba-charblock = Bloco de caracteres
+# Context: GBA events panel: button that forgets the collected events. Room: ~32 characters.
 debug-gba-clear = Limpar histórico
+# Context: GBA debugger: the direct memory access engine. Keep the acronym. Room: ~32 characters.
 debug-gba-dma = DMA
+# Context: GBA events panel: label before the count of events that did not fit in the log. Room: ~32 characters.
 debug-gba-dropped = Eventos descartados
+# Context: GBA audio panel: volume envelope of a sound channel. Room: ~32 characters.
 debug-gba-envelope = Envelope
+# Context: Title of the GBA events debugger panel. Room: ~32 characters.
 debug-gba-events = Eventos do GBA
+# Context: GBA events panel: label before the number of the video field. Room: ~32 characters.
 debug-gba-field = Campo
+# Context: GBA events panel: event type, a Direct Sound FIFO asked for more data. Room: ~32 characters.
 debug-gba-fifo-request = Solicitação de recarga do FIFO
+# Context: GBA debugger: the horizontal blanking period. Keep the term. Room: ~32 characters.
 debug-gba-hblank = HBlank
+# Context: Title of the GBA I/O register panel. Room: ~32 characters.
 debug-gba-io = E/S do GBA
+# Context: GBA events panel: event type, the program wrote an I/O register. Room: ~32 characters.
 debug-gba-io-write = Escrita de E/S
+# Context: GBA events panel: event type, an interrupt was requested. Room: ~32 characters.
 debug-gba-irq = Solicitação de IRQ
+# Context: GBA events panel: button that shows the newest field. Room: ~32 characters.
 debug-gba-latest = Campo mais recente
+# Context: GBA PPU panel: view of the separate picture layers. Room: ~32 characters.
 debug-gba-layers = Camadas
+# Context: GBA debugger: label before a scanline number. Room: ~32 characters.
 debug-gba-line = Linha
+# Context: GBA PPU panel: checkbox that redraws the line being displayed from the current registers. Room: ~32 characters.
 debug-gba-line-preview = Recompor a linha visível atual
+# Context: GBA PPU panel: view of a background tile map. Room: ~32 characters.
 debug-gba-map = Mapa de tiles
+# Context: GBA audio panel: checkbox that silences one channel in the speakers only; the emulated sound is unchanged. Room: ~32 characters.
 debug-gba-mute = Silenciar na reprodução
+# Context: GBA events panel: shown while the log is empty. Room: ~32 characters.
 debug-gba-no-events = Execute ou avance um passo para capturar eventos.
+# Context: GBA PPU panel: shown when the current video mode has no such picture. Room: ~32 characters.
 debug-gba-no-image = Esta imagem está indisponível no modo atual.
+# Context: GBA PPU panel: view of the sprite list. Room: ~32 characters.
 debug-gba-oam = Objetos
+# Context: GBA PPU panel: sprite drawing cycles a line needs against the cycles it has. Room: ~32 characters.
 debug-gba-obj-cost = Demanda / orçamento de OAM por linha (ciclos)
+# Context: GBA events panel: button that opens the panel of the engine behind the event. Room: ~32 characters.
 debug-gba-open-engine = Abrir unidade
+# Context: GBA events panel: button that shows the instruction that caused the event. Room: ~32 characters.
 debug-gba-open-instruction = Abrir instrução
+# Context: GBA PPU panel: view of the color palette. Room: ~32 characters.
 debug-gba-palette = Paleta
+# Context: GBA PPU panel: note under the palette, background colors are above and sprite colors below. Room: ~32 characters.
 debug-gba-palette-banks = BG acima, OBJ abaixo
+# Context: GBA audio panel: period of a sound channel. Room: ~32 characters.
 debug-gba-period = Período
+# Context: GBA audio panel: follows a number, bytes of a FIFO sample word still to be played. Room: ~32 characters.
 debug-gba-pipe-bytes = bytes no buffer de reprodução
+# Context: Title of the GBA picture debugger panel. Room: ~32 characters.
 debug-gba-ppu = PPU do GBA
+# Context: GBA debugger: the cartridge prefetch buffer. Room: ~32 characters.
 debug-gba-prefetch = Pré-busca do Game Pak
+# Context: GBA events panel: legend of the raster chart, lines go down and dots go right; D+cycle is the notation used in the details. Room: ~32 characters.
 debug-gba-raster-axis = Linha ↓ · Ponto → · D+ciclo nos detalhes
+# Context: GBA debugger: label before the oscillator cycle at which an engine can run again. Room: ~32 characters.
 debug-gba-ready = Disponível no ciclo do oscilador
+# Context: GBA debugger: reload value of a timer or DMA counter. Room: ~32 characters.
 debug-gba-reload = Recarga
+# Context: GBA debugger: units a DMA channel still has to move. Room: ~32 characters.
 debug-gba-remaining = Restante
+# Context: GBA debugger: state label of a DMA channel that may take the bus. Room: ~32 characters.
 debug-gba-runnable = Pronto para executar
+# Context: GBA PPU panel: button that saves the picture shown, opens a file dialog. Room: ~32 characters.
 debug-gba-save = Salvar PNG…
+# Context: GBA audio panel: label before the step number of the sound sequencer. Room: ~32 characters.
 debug-gba-sequencer = Passo do sequenciador
+# Context: GBA audio panel: checkbox that plays only this channel in the speakers. Room: ~32 characters.
 debug-gba-solo = Solo na reprodução
+# Context: GBA events panel: button that starts collecting events. Room: ~32 characters.
 debug-gba-start = Iniciar captura
+# Context: GBA events panel: button that stops collecting events. Room: ~32 characters.
 debug-gba-stop = Parar captura
+# Context: GBA PPU panel: view of the tile data. Room: ~32 characters.
 debug-gba-tiles = Tiles
+# Context: GBA events panel: event type, a timer overflowed. Room: ~32 characters.
 debug-gba-timer = Estouro do temporizador
+# Context: GBA audio panel: sample memory of the wave channel. Keep the term. Room: ~32 characters.
 debug-gba-wave = RAM de onda
+# Context: GBA PPU panel: checkbox that outlines the windows on the picture. Room: ~32 characters.
 debug-gba-window-preview = Retângulos das janelas e janela OBJ amostrada na linha atual
+# Context: GBA PPU panel: heading of the window and blending registers. Room: ~32 characters.
 debug-gba-windows = Janelas e mistura de cores
+# Context: GBA debugger: label before the video mode number or the mode of an engine. Room: ~32 characters.
 debug-gba-mode = Modo
+# Context: GBA PPU panel: label before the bitmap page number. Room: ~32 characters.
 debug-gba-page = Página
+# Context: GBA PPU panel: DISPCNT bit that frees sprite memory during horizontal blanking. Room: ~32 characters.
 debug-gba-hblank-obj = Acesso a OBJ durante HBlank
+# Context: GBA PPU panel: DISPCNT bit, sprite tiles are laid out in one dimension. Room: ~32 characters.
 debug-gba-obj-layout = OBJ 1D
+# Context: GBA PPU panel: DISPCNT bit that turns the picture off. Room: ~32 characters.
 debug-gba-blank = Branco forçado
+# Context: GBA PPU panel: the current line equals the line chosen for the interrupt. Keep VCOUNT. Room: ~32 characters.
 debug-gba-vcount-match = Coincidência de VCOUNT
+# Context: GBA PPU panel: drawing priority of a layer or sprite. Room: ~32 characters.
 debug-gba-priority = Prioridade
+# Context: GBA PPU panel: the mosaic effect. Room: ~32 characters.
 debug-gba-mosaic = Mosaico
+# Context: GBA PPU panel: label before the number of the 2 KiB tile map block. Room: ~32 characters.
 debug-gba-screenblock = Bloco de tela
+# Context: GBA PPU panel: an affine background repeats beyond its edges. Room: ~32 characters.
 debug-gba-wrap = Repetição
+# Context: GBA PPU panel: size of a background or sprite. Room: ~32 characters.
 debug-gba-size = Tamanho
+# Context: GBA DMA registers: how the destination address changes. Room: ~32 characters.
 debug-gba-dst-mode = Modo de destino
+# Context: GBA DMA registers: how the source address changes. Room: ~32 characters.
 debug-gba-src-mode = Modo de origem
+# Context: GBA DMA registers: the channel starts again at the next trigger. Room: ~32 characters.
 debug-gba-repeat = Repetição
+# Context: GBA DMA registers: what triggers the transfer. Room: ~32 characters.
 debug-gba-start-timing = Disparo
+# Context: GBA registers: enable bit of a channel or timer. Room: ~32 characters.
 debug-gba-enable = Habilitação
+# Context: GBA timer registers: clock divider. Room: ~32 characters.
 debug-gba-prescaler = Pré-escalador
+# Context: GBA timer registers: the timer counts the overflows of the timer before it. Room: ~32 characters.
 debug-gba-cascade = Cascata
+# Context: GBA registers: WAITCNT bit that tells a Game Boy cartridge from a GBA one. Room: ~32 characters.
 debug-gba-pak-type = Tipo de Game Pak
+# Context: GBA events panel: event type, DMA refilled a Direct Sound FIFO. Room: ~32 characters.
 debug-gba-fifo-refill = Recarga do FIFO por DMA
+# Context: GBA PPU panel: blending register value, no effect. Room: ~32 characters.
 debug-gba-blend-none = Sem efeito de cor
+# Context: GBA PPU panel: blending register value, two layers are mixed. Room: ~32 characters.
 debug-gba-blend-alpha = Mistura alfa
+# Context: GBA PPU panel: blending register value, fade to white. Room: ~32 characters.
 debug-gba-blend-light = Clarear
+# Context: GBA PPU panel: blending register value, fade to black. Room: ~32 characters.
 debug-gba-blend-dark = Escurecer
+# Context: GBA debugger: button that starts editing a value. Room: ~32 characters.
 debug-gba-edit = Editar
+# Context: GBA debugger: input label, hexadecimal byte offset of the edit. Room: ~32 characters.
 debug-gba-offset = Deslocamento em bytes (hex)
+# Context: GBA debugger: input label, hexadecimal 16-bit value of the edit. Room: ~32 characters.
 debug-gba-word = Meia palavra (hex)
 ## Atari 7800 CPU and bus
 
+# Context: Debugger tab for the SALLY CPU's instructions and the bus events shared with MARIA.
 debug-a7800-cpu-bus = CPU e barramento
+# Context: Atari 7800 debugger, CPU and bus panel: button that runs until MARIA starts the next display zone.
 debug-a7800-step-zone = Próxima zona
+# Context: Atari 7800 debugger, CPU and bus panel: button that runs until the next display list interrupt (DLI).
 debug-a7800-next-dli = Próxima DLI
+# Context: Atari 7800 debugger, CPU and bus panel: choice that lists individual bus events.
 debug-a7800-bus-events = Eventos do barramento
+# Context: Atari 7800 debugger, CPU and bus panel: choice that lists executed instructions.
 debug-a7800-instructions = Instruções
+# Context: Atari 7800 debugger, CPU and bus panel: shown before any activity has been captured.
 debug-a7800-cpu-bus-waiting = Retome a execução para capturar a atividade da CPU e do barramento.
+# Context: Atari 7800 debugger, CPU and bus panel: describes the capture. { $since } is the clock tick it starts at, { $dropped } the number of records lost.
 debug-a7800-bus-coverage = Captura a partir do tique { $since } · { $dropped } descartados
+# Context: Atari 7800 debugger, CPU and bus panel: shown in an instruction row when the instruction's bytes could not be read, so it cannot be disassembled.
 debug-a7800-bytes-unavailable = Bytes da instrução indisponíveis
+# Context: Atari 7800 debugger, CPU and bus panel: tag on an event row where the CPU was given the bus for one access.
 debug-a7800-grant = concessão
+# Context: Atari 7800 debugger, CPU and bus panel: event row for the CPU being stopped. { $pin } is HALT or WSYNC, { $address } the hexadecimal address it was accessing, { $until } the tick it resumes.
 debug-a7800-hold = { $pin } mantém ${ $address } até o tique { $until }
+# Context: Atari 7800 debugger, CPU and bus panel: event row for MARIA giving the bus back to the CPU.
 debug-a7800-bus-release = MARIA libera o barramento
+# Context: Atari 7800 debugger, CPU and bus panel: event row for a display list interrupt (DLI) reaching the CPU.
 debug-a7800-dli-delivered = DLI entregue
+# Context: Atari 7800 debugger, CPU and bus panel: event row for the CPU entering an interrupt. { $pin } is NMI or IRQ, { $ticks } the delay in clock ticks.
 debug-a7800-interrupt-latency = Entrada de { $pin } · { $ticks } tiques
+# Context: Atari 7800 debugger, CPU and bus panel: event row for the CPU entering an interrupt whose delay is unknown. { $pin } is NMI or IRQ.
 debug-a7800-interrupt-unavailable = Entrada de { $pin } · latência indisponível
+# Context: Instruction in the Remote debugger section for an Atari 7800 game, above the server address.
 debug-a7800-gdb-client = Conecte-se com um cliente GDB local compatível com MOS 6502.
 
+# Context: Atari 7800 debugger, memory panel: button in the code/data tab that copies the disassembled cartridge as DASM assembler source.
 debug-a7800-dasm-copy = Copiar código-fonte DASM
+# Context: Atari 7800 debugger, memory panel: confirmation shown after the disassembly was copied to the clipboard.
 debug-a7800-dasm-copied = A desmontagem do cartucho foi copiada para a área de transferência.
+# Context: Atari 7800 debugger, memory panel: error shown when the disassembly could not be produced.
 debug-a7800-dasm-error = Não foi possível exportar a desmontagem do cartucho.
 
+# Context: Atari 7800 debugger, memory panel: heading shown when editing the High Score Cartridge save RAM.
 debug-a7800-score-editor = Editor de recordes
+# Context: Atari 7800 debugger, memory panel: warning under the high-score editor heading that all games use the same save and debugger edits are not kept afterwards.
 debug-a7800-score-sram = Os jogos compartilham este salvamento. As alterações do depurador ficam nesta sessão.
+# Context: Atari 7800 debugger, memory panel: hint shown while the game is running and bytes cannot be edited.
 debug-a7800-pause-to-edit = Pause para editar ou congelar bytes.
+# Context: Atari 7800 debugger, memory panel: hint shown when paused and no byte is selected.
 debug-a7800-select-to-edit = Selecione um byte na grade para editar ou congelar um intervalo.
+# Context: Atari 7800 debugger, memory panel: placeholder in the text box for the new byte values in hexadecimal.
 debug-a7800-edit-bytes = Bytes hexadecimais
+# Context: Atari 7800 debugger, memory panel: button that writes the typed bytes starting at the selected address.
 debug-a7800-write-bytes = Gravar bytes
+# Context: Atari 7800 debugger, memory panel: label of the number input for how many bytes to freeze from the selected address.
 debug-a7800-freeze-length = Bytes a congelar
+# Context: Atari 7800 debugger, memory panel: button that locks the selected bytes at their current values.
 debug-a7800-freeze-bytes = Congelar bytes atuais
+# Context: Atari 7800 debugger, memory panel: button beside a frozen address range that releases it.
 debug-a7800-unfreeze = Descongelar
 
 ## Atari Jaguar video viewers
 
+# Context: Title and menu item of the debugger panel for sound output.
 debug-jag-audio = Áudio do Jaguar
+# Context: Title and menu item of the debugger panel for the CD unit.
 debug-jag-cd = Jaguar CD
+# Context: Title and menu item of the debugger panel for the save memories.
 debug-jag-saves = Dispositivos de salvamento
+# Context: Title and menu item of the debugger panel for the controllers.
 debug-jag-ports = Portas de controle
+# Context: Device panels when the emulation stopped where the device cannot be read.
 debug-jag-device-unavailable = Este dispositivo não está disponível neste ponto.
+# Context: Audio panel label: the serial clock in use. SCLK is a register name.
 debug-jag-sclk = SCLK efetivo
+# Context: Audio panel, value of Effective SCLK: no clock is running.
 debug-jag-sclk-idle = Inativo
+# Context: Audio panel, value of Effective SCLK: the Jerry chip makes the clock.
 debug-jag-sclk-internal = Clock do Jerry
+# Context: Audio panel, value of Effective SCLK: the CD unit makes the clock.
 debug-jag-sclk-external = Clock externo
+# Context: Audio panel, title of the graph with the console's sound. I²S is the link's name.
 debug-jag-i2s-output = Saída I²S
+# Context: Audio panel, title of the graph with the disc's sound. CD-DA is the format's name.
 debug-jag-cdda-input = Entrada CD-DA
+# Context: Audio panel graphs before any sound was recorded.
 debug-jag-no-audio = Aguardando amostras de áudio
+# Context: CD and audio panels, note above a list whose oldest entries are gone.
 debug-jag-history-cut = { $count } entradas antigas descartadas
+# Context: CD panel label: the disc in the tray.
 debug-jag-disc = Disco
+# Context: CD panel, title of the list with waiting data. FIFO is the hardware's queue.
 debug-jag-fifo = FIFO (palavras de 32 bits)
+# Context: CD panel label: the half of a queue entry that is kept for the next read.
 debug-jag-fifo-low = Palavra baixa retida
+# Context: CD panel, title of one session's track list. TOC means table of contents.
 debug-jag-toc-session = TOC da sessão { $session }
+# Context: CD panel, title of the log of messages with the drive. DSA is the link's name.
 debug-jag-dsa = Registro de comandos e respostas DSA
+# Context: Drive log, kind of entry: sent to the drive.
 debug-jag-dsa-command = Comando
+# Context: Drive log, kind of entry: received from the drive.
 debug-jag-dsa-response = Resposta
+# Context: CD panel, disc number in the list of sectors read.
 debug-jag-sector-disc = Disco { $disc }
+# Context: Save devices panel, section title: the save memory in the cartridge.
 debug-jag-cart-eeprom = EEPROM do cartucho
+# Context: Save devices panel, section title: the save memory in the CD unit.
 debug-jag-cd-eeprom = EEPROM do CD
+# Context: Save devices panel, section title. The product name of a save cartridge.
 debug-jag-memory-track = Memory Track
+# Context: Save devices panel, when the machine does not have this device.
 debug-jag-save-unfitted = Este dispositivo de salvamento não está instalado.
+# Context: Save devices panel, size and number of the last change.
 debug-jag-save-size = { $bytes } bytes · geração { $generation }
+# Context: Save devices panel, label of the field to jump to a hexadecimal position.
 debug-jag-save-offset = Deslocamento hex.
+# Context: Controller ports panel label: the button row that the game selected.
 debug-jag-port-latch = Latch de linha
+# Context: Controller ports panel, title of one port.
 debug-jag-port = Porta { $port }
+# Context: Controller ports panel: nothing is connected.
 debug-jag-port-empty = Vazio
+# Context: Controller ports panel, device name: the console's own controller.
 debug-jag-port-pad = Controle Jaguar
+# Context: Controller ports panel, device name: an adapter for four controllers. A product name.
 debug-jag-port-tap = Team Tap
+# Context: Controller ports panel, device name: a controller with a turning knob.
 debug-jag-port-rotary = Controle giratório
+# Context: Controller ports panel, device name: the knob controller with an identification part.
 debug-jag-port-rotary-id = Controle giratório com diodo de ID
+# Context: Controller ports panel, device name: an Atari ST mouse.
 debug-jag-port-mouse-st = Mouse ST
+# Context: Controller ports panel, device name: a Commodore Amiga mouse.
 debug-jag-port-mouse-amiga = Mouse Amiga
+# Context: Controller ports panel, device name: an Amiga mouse on an adapter for the Atari ST.
 debug-jag-port-mouse-amiga-st = Mouse Amiga com adaptador ST
+# Context: Controller ports panel, state of a mouse or knob: position, movement left to report, buttons.
 debug-jag-port-encoder = Fase X/Y { $x }/{ $y } · passos pendentes { $dx }/{ $dy } · botões { $buttons }
+# Context: Controller ports panel, title of the button grid. Pro buttons are extra buttons of a later controller.
 debug-jag-port-matrix = Linhas 0–3 da matriz · botões Pro
+# Context: Controller ports panel, one socket of the Team Tap adapter.
 debug-jag-port-socket = Conector { $socket }
 
+# Context: Tab and title of the viewer for the picture's objects.
 debug-jag-video-objects = Objetos
+# Context: Tab and title of the viewer for the two buffers of one screen line.
 debug-jag-video-line-buffers = Buffers de linha
+# Context: Tab and title of the palette viewer. CLUT is the hardware's name.
 debug-jag-video-clut = CLUT
+# Context: Tab and title of the viewer for the beam position and video interrupts.
 debug-jag-video-timing = Temporização de vídeo
+# Context: Video viewers when the emulation stopped where they cannot be read.
 debug-jag-video-unavailable = Os visualizadores de vídeo não estão disponíveis neste ponto.
+# Context: Objects viewer status line. OLP and OBF are register names.
 debug-jag-video-status = OLP ${ $olp } · OBF { $flag } · { $lines } linhas gravadas
+# Context: Objects viewer before any line was recorded.
 debug-jag-video-no-pass = Ainda não houve passagem de objetos. Execute o jogo ou avance passo a passo.
+# Context: Objects viewer while recording is off.
 debug-jag-video-start-frame = Inicie a captura e execute um quadro.
+# Context: Objects viewer hint above the recorded picture.
 debug-jag-video-click-pixel = Clique em um pixel para achar o objeto que o desenhou. Uma fileira por linha gravada.
+# Context: Objects viewer button that saves the picture. The ellipsis means a file dialog follows.
 debug-jag-video-save-png = Salvar PNG…
+# Context: Objects viewer, title of the graph with the time spent on each line.
 debug-jag-video-line-cost = Custo por linha (ticks do sistema)
+# Context: Tooltip on one line of the cost graph. VC is the line counter, a phrase is eight bytes.
 debug-jag-video-line-row = VC { $vc } · { $objects } objetos · { $phrases } frases · { $ticks } ticks
+# Context: State of a recorded line: the object list is still being processed.
 debug-jag-video-line-running = em andamento
+# Context: State of a recorded line: the time ran out before the list ended.
 debug-jag-video-line-cut-off = interrompida
+# Context: Objects viewer, title of the list for the chosen line. VC is the line counter.
 debug-jag-video-list-at = Lista de objetos em VC { $vc }
+# Context: Objects viewer, note below a list that was shortened.
 debug-jag-video-omitted = Mais { $count } objetos não listados.
+# Context: Object list header: where the object is in memory. Room: ~10 characters.
 debug-jag-video-col-address = Endereço
+# Context: Object list header: kind of object. Room: ~10 characters.
 debug-jag-video-col-type = Tipo
+# Context: Object list header: remaining lines. Room: ~8 characters.
 debug-jag-video-col-height = Altura
+# Context: Object list header: bits per pixel. Room: ~8 characters.
 debug-jag-video-col-depth = Profundidade
+# Context: Object list header: zoom factors. Room: ~10 characters.
 debug-jag-video-col-scale = Escala
+# Context: Object list header: option bits. Room: ~8 characters.
 debug-jag-video-col-flags = Flags
+# Context: Object list header: pixels written to the line. Room: ~8 characters.
 debug-jag-video-col-words = Palavras
+# Context: Object list header: time spent. Room: ~8 characters.
 debug-jag-video-col-ticks = Ticks
+# Context: Object list header: result of a branch object. Room: ~12 characters.
 debug-jag-video-col-branch = Desvio
+# Context: Object list, condition of a branch object: the beam is in the second half of the line.
 debug-jag-video-second-half = 2ª metade
+# Context: Object list, condition of a branch object that is never true.
 debug-jag-video-never = nunca
+# Context: Object list, a branch object that was followed. $target is an address.
 debug-jag-video-taken = { $condition } → ${ $target } tomado
+# Context: Object list, a branch object that was not followed. $target is an address.
 debug-jag-video-not-taken = { $condition } → ${ $target } não tomado
+# Context: Details of the chosen object, first line. Header and link are its fields in memory.
 debug-jag-video-object-head = { $kind } em ${ $address } · cabeçalho ${ $header } · link ${ $link }
+# Context: Details of the chosen object, second line. pitch, dwidth, iwidth, index and firstpix are field names.
 debug-jag-video-object-data = Dados ${ $data } · pitch { $pitch } · dwidth { $dwidth } · iwidth { $iwidth } · index { $index } · firstpix { $first }
+# Context: Details of the chosen object when none of its lines were drawn. OP is the Object Processor.
 debug-jag-video-no-rows = O OP não chegou às linhas deste objeto.
+# Context: Details of the chosen object when it has no picture to show.
 debug-jag-video-no-bitmap = Sem prévia do bitmap.
+# Context: Title of the chosen object's picture, read from the current memory.
 debug-jag-video-bitmap = Bitmap { $width }×{ $height } da memória atual
+# Context: Result of a click on the picture: the object that drew that pixel. VC is the line counter.
 debug-jag-video-pick-object = VC { $vc } palavra { $word }: objeto { $index }, { $kind } em ${ $address }
+# Context: Result of a click on the picture: the object is not in the shortened list.
 debug-jag-video-pick-past = VC { $vc } palavra { $word }: desenhada por um objeto além do limite da lista
+# Context: Result of a click on the picture: only background is there.
 debug-jag-video-pick-none = VC { $vc } palavra { $word }: nenhum objeto a gravou
+# Context: Line buffers viewer hint. VMODE is a register name.
 debug-jag-video-lines-help = 720 palavras cada, decodificadas pelo VMODE atual. Clique em uma palavra.
+# Context: Line buffers viewer, title of the buffer that is on screen now.
 debug-jag-video-buffer-scan = Buffer { $name } · em varredura
+# Context: Line buffers viewer, title of the buffer being filled. OP is the Object Processor.
 debug-jag-video-buffer-write = Buffer { $name } · buffer de escrita do OP
+# Context: Line buffers viewer, the chosen word in buffers A and B.
 debug-jag-video-word = Palavra { $word } · A ${ $a } · B ${ $b }
+# Context: Palette viewer, number and value of the chosen colour.
 debug-jag-video-entry = Entrada { $index } · ${ $value }
+# Context: Video timing viewer: current beam position. HC and VC are counter names.
 debug-jag-video-beam = Feixe: HC { $hc } (metade { $half }) · VC { $vc } (campo { $field })
+# Context: Video timing viewer, beam position of one interrupt, after its sources. HC and VC are counter names.
 debug-jag-video-irq-at = em: HC { $hc } (metade { $half }) · VC { $vc } (campo { $field })
+# Context: Video timing viewer: interrupts the game turned on. INT1 is a register name.
 debug-jag-video-int-enabled = INT1 habilitadas: { $sources }
+# Context: Video timing viewer: interrupts that wait for the processor. INT1 is a register name.
 debug-jag-video-int-pending = INT1 pendentes: { $sources }
+# Context: Video timing viewer, interrupt source: the line counter.
 debug-jag-video-source-video = Vídeo
+# Context: Video timing viewer, interrupt source: a stop object of the Object Processor.
 debug-jag-video-source-op-stop = Parada do OP
+# Context: Video timing viewer: the list of interrupt sources is empty.
 debug-jag-video-none = nenhuma
+# Context: Video timing viewer, title of the interrupt log.
 debug-jag-video-irqs = Interrupções geradas, mais recentes primeiro
+# Context: Video timing viewer: recording is on and the interrupt log is empty.
 debug-jag-video-irqs-empty = Nenhuma gravada.
+# Context: Video timing viewer: recording is off, so there is no interrupt log.
 debug-jag-video-irqs-start = Inicie a captura para gravá-las.
+# Context: Tab and title of the viewer for blitter commands. The blitter copies and fills memory.
 debug-jag-blit-log = Log do blitter
+# Context: Blitter log choice: show the previous complete field.
 debug-jag-blit-last-field = Último campo completo
+# Context: Blitter log choice: show the field that is still being drawn.
 debug-jag-blit-running-field = Campo em andamento
+# Context: Blitter log status line: number of commands and their total time.
 debug-jag-blit-status = Comandos: { $blits } · { $ticks } ticks
+# Context: Blitter log warning when recording began in the middle of a field.
 debug-jag-blit-partial = A captura começou no meio do campo; faltam os comandos anteriores.
+# Context: Blitter log warning when there were too many commands to keep.
 debug-jag-blit-omitted = Log cortado: { $count } comandos omitidos.
+# Context: Blitter log when the chosen field has no commands.
 debug-jag-blit-empty = Nenhum comando do blitter neste campo.
+# Context: One row of the blitter log: number, line, size, source and destination address generators, time.
 debug-jag-blit-row = #{ $index } · VC { $vc } · { $size } · A{ $source } → A{ $destination } · { $ticks } ticks
+# Context: Blitter log, mark on a command that the game stopped.
 debug-jag-blit-aborted = abortado
+# Context: Details of the chosen blitter command. $bits lists hardware flag names.
 debug-jag-blit-mode = Comando ${ $command } · { $bits }
+# Context: Details of the chosen blitter command: colour shading and depth, each on or off.
 debug-jag-blit-shading = Gouraud: { $gouraud } · Z: { $depth }
+# Context: Value of Gouraud or Z in the blitter details.
 debug-jag-blit-on = sim
+# Context: Value of Gouraud or Z in the blitter details.
 debug-jag-blit-off = não
+# Context: Details of the chosen blitter command: where it reads. bpp means bits per pixel.
 debug-jag-blit-source = Origem A{ $generator }: base ${ $base } · pixel ({ $x }, { $y }) · { $bpp } bpp · largura { $width } · passo X { $step }
+# Context: Details of the chosen blitter command: where it writes. bpp means bits per pixel.
 debug-jag-blit-destination = Destino A{ $generator }: base ${ $base } · pixel ({ $x }, { $y }) · { $bpp } bpp · largura { $width } · passo X { $step }
+# Context: Value of X step in the blitter details: eight bytes at a time.
 debug-jag-blit-step-phrase = frase
+# Context: Value of X step in the blitter details: one pixel at a time.
 debug-jag-blit-step-pixel = pixel
+# Context: Value of X step in the blitter details: the position does not move.
 debug-jag-blit-step-hold = parado
+# Context: Value of X step in the blitter details: a fractional amount set by the game.
 debug-jag-blit-step-increment = incremento
+# Context: Details of the chosen blitter command: time, memory accesses and beam position at the start.
 debug-jag-blit-cost = { $ticks } ticks do sistema · { $reads } leituras · { $writes } escritas · iniciado em HC { $hc } VC { $vc }
+# Context: Blitter details, title of the register table.
 debug-jag-blit-registers = Registradores no início
+# Context: Blitter viewer hint above the picture that marks a command's pixels.
 debug-jag-blit-overlay = Linhas de tela registradas. Os pixels marcados mostram bytes escritos por este comando; uma escrita de frase conta os oito bytes.
+# Context: Blitter viewer when the command wrote nothing that is on screen.
 debug-jag-blit-not-visible = Nenhuma linha de tela registrada mostra os bytes escritos.
+# Context: Blitter viewer warning when a command wrote to too many places to record.
 debug-jag-blit-spans-cut = As faixas escritas passaram do limite do registro; as marcas estão incompletas.
 
 ## PC Engine event viewer (#603).
@@ -2131,42 +2746,77 @@ shell-debugger-pce-events-audio-sector = Setor CD-DA { $lba }
 # Context: Event: the ADPCM decoder read a 4-bit sample. Room: ~40 characters.
 shell-debugger-pce-events-nibble = Nibble ADPCM { $value } de { $address }
 
+# Context: Tab and title of the viewer that shows which chip used the main bus over time.
 debug-jag-bus-timeline = Arbitragem do barramento
+# Context: Bus timeline when the emulation stopped where it cannot be read.
 debug-jag-bus-unavailable = A linha do tempo do barramento não está disponível neste ponto.
+# Context: Bus timeline, the period on show.
 debug-jag-bus-field = Campo · ciclos { $start }–{ $end }
+# Context: Bus timeline warning when the field had too many entries. Occupancy is the summary table.
 debug-jag-bus-truncated = A linha do tempo atingiu o limite de registro. A ocupação abrange todo o campo.
+# Context: Bus timeline, bus owner: the memory refresh.
 debug-jag-bus-refresh = Atualização da DRAM
+# Context: Bus timeline table header with three columns.
 debug-jag-bus-columns = Ciclos de referência · Dono do barramento · Mestres em espera
+# Context: Bus timeline, bus owner: nobody.
 debug-jag-bus-idle = Ocioso
+# Context: Bus timeline entry: a memory bank opened another row.
 debug-jag-bus-page = Banco de DRAM { $bank } · Abertura da linha { $row }
+# Context: Bus timeline, label of the field for a memory address.
 debug-jag-bus-address = Endereço da DRAM (hex)
+# Context: Bus timeline error below the address field.
 debug-jag-bus-invalid-address = Insira um endereço da DRAM entre $000000 e $1FFFFF.
+# Context: Bus timeline button that shows the instruction that last wrote the address.
 debug-jag-bus-writer-pc = Ir para a última instrução de escrita em { $pc }
+# Context: Bus timeline result: a chip wrote the address without a processor. DMA is that kind of transfer.
 debug-jag-bus-writer-dma = Última escrita: transferência DMA { $beat } no ciclo { $at }
+# Context: Bus timeline result: a write is known but not where it came from.
 debug-jag-bus-writer-unknown = A última escrita foi registrada, mas a instrução de origem é desconhecida.
+# Context: Bus timeline result: no write since recording began.
 debug-jag-bus-writer-missing = Nenhuma escrita registrada para este byte desde o ciclo { $from }.
 
+# Context: Atari 7800 debugger, audio panel: label before the YM2151 status register value.
 debug-a7800-ym-status = Estado
+# Context: Atari 7800 debugger, audio panel: column header for which operators of a YM2151 channel are keyed on (playing).
 debug-a7800-ym-key-on = Operadores com tecla ativa
 
+# Context: Button that starts the search for programming mistakes in the running game.
 debug-jag-fault-start = Iniciar detectores
+# Context: Button that stops the search for programming mistakes.
 debug-jag-fault-stop = Parar detectores
+# Context: Button on a finding that lets its rule report once more.
 debug-jag-fault-again = Relatar novamente
+# Context: Note in the panel with programming mistakes.
 debug-jag-fault-coverage = Até quatro avisos por regra. Parar os detectores limpa os resultados.
+# Context: Panel with programming mistakes while its list is empty.
 debug-jag-fault-empty = Nenhuma ocorrência até agora.
+# Context: Finding, first line: which processor used which address.
 debug-jag-fault-at = { $cpu } em { $address }.
+# Context: Finding, second line: address of the instruction.
 debug-jag-fault-pc = Instrução em { $pc }.
+# Context: Finding with advice: a jump outside the chip's own memory (SRAM).
 debug-jag-fault-jag-external-branch = Um salto a partir da memória externa pode corromper instruções pré-carregadas. Mova o salto para a SRAM local.
+# Context: Finding with advice: a jump right after another jump. The delay slot is the instruction after a jump.
 debug-jag-fault-jag-slot-branch = Um salto ocupou o slot de atraso de um salto tomado. Mova o segundo salto para fora do slot.
+# Context: Finding with advice. MOVEI and MOVE PC are instruction names. The delay slot is the instruction after a jump.
 debug-jag-fault-jag-slot-move = MOVEI ou MOVE PC ocupou o slot de atraso de um salto tomado. Mova a instrução para fora do slot.
+# Context: Finding with advice for step-by-step execution. MOVEI is an instruction name.
 debug-jag-fault-jag-step-movei = Executar um MOVEI externo passo a passo pode esvaziar a fila de pré-busca. Use uma cópia na SRAM local.
+# Context: Finding with advice: an address that is not a multiple of the data size.
 debug-jag-fault-jag-operand-alignment = Um operando RISC estava desalinhado. Use o alinhamento natural.
+# Context: Finding with advice: a write used a value before it was ready.
 debug-jag-fault-jag-indexed-store = Uma gravação indexada leu um resultado pendente. Force antes uma dependência de leitura.
+# Context: Finding with advice: a late read replaces a newer value in the same register.
 debug-jag-fault-jag-load-overwrite = Uma leitura externa pendente tinha o mesmo destino. Insira uma dependência de leitura antes de sobrescrever o registrador.
+# Context: Finding with advice. DMAEN is the name of a control bit.
 debug-jag-fault-jag-dsp-dma-store = O DSP gravou uma palavra longa na DRAM com DMAEN ativo. Desative DMAEN antes dos acessos externos.
+# Context: Finding with advice: the blitter was still busy. IDLE is the name of a status bit.
 debug-jag-fault-jag-active-blitter-write = Registradores do blitter mudaram durante uma operação. Aguarde IDLE antes de programá-los.
+# Context: Finding with advice: a picture object at a wrong address.
 debug-jag-fault-jag-object-alignment = O cabeçalho de um bitmap ativo estava desalinhado. Alinhe cabeçalhos fixos a 16 bytes e escalados a 32 bytes.
+# Context: Finding with advice: a picture list without an end mark. STOP is an object name.
 debug-jag-fault-jag-object-no-stop = A lista de objetos terminou sem STOP. Termine a lista percorrida com um objeto STOP do tipo 4.
+# Context: Finding with advice: the save memory was locked. EWEN is a command name.
 debug-jag-fault-jag-eeprom-protected = Um comando de programação chegou a uma EEPROM protegida. Envie EWEN antes de programá-la.
 
 ## Game Boy Advance link desk (ADR-0034 D14).
@@ -2263,20 +2913,37 @@ shell-performance-jag-wait = espera { $percent }% · { $transfers } transferênc
 
 ## Atari Jaguar, strings from earlier issues of the epic.
 
+# Context: Title and menu item of the debugger panel that measures where the processors spend time.
 shell-debugger-profiler = Profiler
+# Context: Debugger panels, button that starts recording. Room: ~20 characters.
 shell-debugger-capture-start = Iniciar captura
+# Context: Debugger panels, button that stops recording. Room: ~20 characters.
 shell-debugger-capture-stop = Parar captura
+# Context: Debugger panels, button that empties the record. Room: ~20 characters.
 shell-debugger-capture-clear = Limpar histórico
+# Context: Profiler summary line. Both values are counts.
 shell-debugger-jag-profile-totals = { $instructions } instruções · { $ticks } ticks de referência
+# Context: Profiler note that explains how a processor's time is counted.
 shell-debugger-jag-profile-time = Conta o tempo do início da instrução até sua conclusão. Os tempos das instruções podem se sobrepor.
+# Context: Profiler warning when the record has gaps. All values are counts.
 shell-debugger-jag-profile-loss = Perfil parcial · { $omitted } execuções omitidas · { $unpaired } conclusões sem par · { $abandoned } inícios abandonados
+# Context: Profiler table header with three columns. Keep the spacing between them.
 shell-debugger-jag-profile-columns = Endereço   Execuções        Ticks
+# Context: Title of the panel that shows how much each chip uses the main bus.
 shell-debugger-jag-load = Carga do barramento
+# Context: Bus load panel, the measured period. $ticks is its length.
 shell-debugger-jag-load-field = Último campo de vídeo completo · { $ticks } ticks de referência
+# Context: Bus load table header: the chip that uses the bus. Room: ~16 characters.
 shell-debugger-jag-load-master = Mestre
+# Context: Bus load table header: percentage of time on the bus. Room: ~16 characters.
 shell-debugger-jag-load-busy = Uso do barramento
+# Context: Bus load table header: how often the chip got the bus. Room: ~16 characters.
 shell-debugger-jag-load-grants = Concessões
+# Context: Bus load table header: time spent waiting for the bus. Room: ~16 characters.
 shell-debugger-jag-load-wait = Ticks de espera
+# Context: Bus load panel before the first measurement.
 shell-debugger-jag-load-waiting = Avance um campo de vídeo completo para ver a carga do barramento.
+# Context: Bus load table row: the chip that builds the picture. A hardware name.
 shell-debugger-jag-object-processor = Object Processor
+# Context: Bus load table row: the chip that copies and fills memory. A hardware name.
 shell-debugger-jag-blitter = Blitter

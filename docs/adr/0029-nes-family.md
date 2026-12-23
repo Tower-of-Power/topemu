@@ -35,7 +35,7 @@ Construct `System<Nes>` in `top_core::nes` using one static [`Composition`][Comp
 | `top-6502` | Frozen NMOS Ricoh CPU profiles (`Rp2a03`, `Rp2a07`) and resumable `Proposal`/`Receipt` bus contract ([`crates/top-6502/src/bus.rs`][6502-bus]). Vector harness remains in `top-vectors`. |
 | `top-ppu` | `RP2C02G`, `RP2C07`, and `UA6538` PPU raster, scroll/fetch pipeline, OAM/secondary OAM, I/O latch decay, `/NMI` line, and canonical dot stream (`CHIP_CRATES`). |
 | `top-apu` | `RP2A03`/`RP2A07`/`UA6527P` Pulse 1/2, Triangle, Noise, DMC reader/output unit, frame counter, IRQ/DMA handoff, and digital integer stems (`CHIP_CRATES`). |
-| `top-ym2413` / future `top-ay` | Shared FM/PSG chip crates (`CHIP_CRATES`) instantiated as **siblings in `top-core::nes`** for `VRC7` (OPLL variant) and `Sunsoft 5B` (YM2149F-derived PSG, when `top-ay` is added to [`tools/arch_lint.py`][arch-lint]). |
+| `top-ym2413` / future `top-ay` | Shared FM/PSG chip crates (`CHIP_CRATES`) instantiated as **siblings in `top-core::nes`** for `VRC7` (OPLL variant) and `Sunsoft 5B` (YM2149F-derived PSG, with `top-ay` registered as a chip in its manifest). |
 | `top-cart::nes` | Pure container parsers (`iNES 1.0`, `NES 2.0`, `UNIF`, hash-verified headerless, FDS/QD framing), staged timing/console/board resolver, and tier-1/2 board metadata (`CHIP_CRATES`). |
 | `top-audio::nes` | Deterministic integer non-linear Ricoh DAC (`PULSE_LUT` + exact `u64` TND), expansion-audio mixing, Q16 DC-blocking HPF, and exact rational 48 kHz stereo resampling. |
 | `top-core::nes` | `System<Nes>`, `Composition`, 2 KiB WRAM, open-bus latches, controller I/O, shared OAM/DMC DMA arbiter, closed-enum board dispatch (`NesBoard`), sibling expansion-audio units (`Vrc6`, `N163`, `Mmc5`, `FdsAudio`, `top-ym2413`, `top-ay`), FDS RAM adapter/drive (`C12`), and stoppable debug entry. |
@@ -350,7 +350,7 @@ Proposed append-only 4-byte chunk family (verified distinct from all 58 tags in 
 | `NEXP` | `1` | `#749` (`#757` / `#768` / `#775` / `#792` / `#799`) | Sibling expansion-audio synth state (`Sunsoft5b`, `Vrc6`, `N163`, `Mmc5`, `FdsAudio`). |
 | `NFDS` | `1` | `#855` (provisional pending `#853`) | FDS RAM adapter registers, disk IRQ timer, motor/head/byte cursor, mounted side, keyed `32 KiB` PRG-RAM, `8 KiB` CHR-RAM, and working disk-side delta blocks. |
 
-**Non-NES preservation rule:** [`schemas/*.lock`][schema-lock] (currently covering MD, 32X, MCD, SMS/GG, A2600, NGP, NGCD, and Neo Geo) and [`crates/top-core/tests/standalone_ids.rs`][standalone-ids] (currently covering MD, 32X, MCD, A2600, NGP, NGCD, Neo Geo, and shared `top-6502`) remain byte-for-byte identical for all existing families. NES rows append only as each chunk lands (`#678` and per-device cuts).
+**Non-NES preservation rule:** [`schemas/*.lock`][schema-lock] (currently covering MD, 32X, MCD, SMS/GG, A2600, NGP, NGCD, and Neo Geo) and [`crates/top-core/tests/standalone_ids.rs`][standalone-ids] (covering MD, 32X, MCD, A2600, NGP, NGCD, Neo Geo, and shared `top-6502` at the time of this decision) remain byte-for-byte identical for all existing families. NES rows append only as each chunk lands (`#678` and per-device cuts). The A2600 witness now lives in [its own module](../../crates/top-systems/tests/standalone_ids/a2600.rs).
 
 #### 7.3 Movies, rewind, run-ahead, and durable-write isolation
 

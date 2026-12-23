@@ -415,11 +415,17 @@ fn synced_active(cut: Time, view: &top_core::FifoView) -> Option<ActiveDma> {
         0 => 65_536,
         n => u32::from(n),
     };
+    // With M5 clear only CD1 selects the destination.
+    let code = if view.registers[1] & 4 == 0 {
+        (view.code & 2) | 1
+    } else {
+        view.code & 15
+    };
     Some(ActiveDma {
         kind,
         source_start: view.source_address,
         dest_start: view.address,
-        dest_space: match view.code & 15 {
+        dest_space: match code {
             1 => Some(DmaDestSpace::Vram),
             3 => Some(DmaDestSpace::Cram),
             5 => Some(DmaDestSpace::Vsram),

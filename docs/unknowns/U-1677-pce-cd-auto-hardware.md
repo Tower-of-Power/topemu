@@ -18,7 +18,7 @@ The desktop has no per-disc hardware database. With Console, CD drive and CD Sys
 
 ## What the references say
 
-The [CD interface specification](../../crates/top-core/src/pce/cd.rs) lists the units and firmware roles but gives no per-title compatibility. No list with a checkable source has been collected. Confidence: none.
+The [CD interface specification](../../crates/top-pce/src/cd.rs) lists the units and firmware roles but gives no per-title compatibility. No list with a checkable source has been collected. Confidence: none.
 
 ## How it could be settled
 

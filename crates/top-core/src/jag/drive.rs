@@ -30,8 +30,19 @@
 //! effect. Retail FIFO/BIOS qualification is open under U-2860; the
 //! fixed overrides are covered by the authored transport fixture.
 //!
+//! A powered mechanism clocks zero words at 44.1 kHz between media pairs,
+//! including while stopped, paused, seeking or empty (single-source \[3]).
+//! The next real pair starts on a frame boundary. The last loaded pair
+//! finishes on its original clock, including the right word's last bit
+//! after word select changes. Idle clocks leave the FIFO, subcode and
+//! sector status alone. The scheduler visits every edge only when the
+//! serial route feeds slave Jerry. Internally clocked Jerry reads the
+//! current CD data level at its own edges. Clock switching and the exact
+//! hardware phase of these transitions remain open under U-2867.
+//!
 //! [1] `docs/adr/0035-atari-jaguar-family.md:99–147,336–341`.
 //! [2] `crates/top-butch/src/lib.rs:164–182`, FIFO and IRQ contract.
+//! [3] `crates/top-butch/src/lib.rs:191–210`, note 6, external serial clock.
 
 use alloc::sync::Arc;
 use top_butch::Butch;
@@ -45,7 +56,7 @@ use super::cdunit::DRIVE_CHUNK;
 use super::debug::{Capture, DebugEvent};
 
 const PAIRS: u16 = 588;
-const HALF_EDGES: u8 = 64;
+const HALF_EDGES: u64 = 64;
 /// Frames of the standard pause before a session's first program frame.
 const SESSION_PAUSE: u32 = 150;
 const NO_DISC: u16 = 0x0402;
@@ -98,6 +109,8 @@ pub(super) struct DriveState {
     end: u32,
     #[id(18)]
     pair: u16,
+    // Phase 1 means the phase-zero edge at serial_at latched a media pair.
+    // Phase 0 denotes the initial idle clock, before the first media pair.
     #[id(19)]
     phase: u8,
     #[id(20)]
@@ -110,6 +123,8 @@ pub(super) struct DriveState {
     sector_mode: u8,
     #[id(25)]
     seek_end: u32,
+    #[id(26)]
+    serial_at: u64,
 }
 
 impl Default for DriveState {
@@ -138,6 +153,7 @@ impl Default for DriveState {
             tail: false,
             q: [0; 12],
             sector_mode: 2,
+            serial_at: 0,
         }
     }
 }
@@ -164,10 +180,15 @@ impl DriveState {
             && (!self.paused || self.next.is_none())
             && (self.next.is_none() && !self.paused
                 || disc.is_some_and(|d| self.frame <= self.end && self.end <= d.lead_out()))
-            && self.pair < PAIRS
-            && self.phase < HALF_EDGES
-            && (self.next.is_some() || self.paused || self.pair == 0 && self.phase == 0)
-            && (self.frame != self.end || self.pair == 0 && self.phase <= 1)
+            && self.pair <= PAIRS
+            && (self.next.is_some() || self.paused || self.pair == 0)
+            && (self.phase != 0 || self.pair == 0)
+            && (self.next.is_none() && !self.paused || self.frame < self.end)
+            && match self.phase {
+                0 => self.serial_at <= cut && self.words == [0; 2] && !self.tail,
+                1 => !held && self.serial_at < cut,
+                _ => false,
+            }
             && matches!(self.mode & 7, 1 | 2)
             && matches!(self.sector_mode & 7, 1 | 2)
             && deadlines
@@ -209,10 +230,24 @@ impl Drive {
     }
 
     pub fn reset(&mut self, at: u64, held: bool) {
+        self.state.serial_at = at;
+        self.state.phase = 0;
+        self.state.words = [0; 2];
+        self.state.tail = false;
+        self.state.sector_mode = DriveState::default().sector_mode;
+        self.reset_transport(at, held);
+    }
+
+    fn reset_transport(&mut self, at: u64, held: bool) {
         self.state = DriveState {
             disc: self.state.disc,
             open: self.state.open,
             generation: self.state.generation.wrapping_add(1),
+            serial_at: self.state.serial_at,
+            phase: self.state.phase,
+            words: self.state.words,
+            tail: self.state.tail,
+            sector_mode: self.state.sector_mode,
             ..DriveState::default()
         };
         self.clear_sector();
@@ -227,7 +262,7 @@ impl Drive {
         }
         self.state.open = open;
         self.state.disc = disc;
-        self.reset(at, held);
+        self.reset_transport(at, held);
         true
     }
 
@@ -235,11 +270,16 @@ impl Drive {
         self.grid.ticks_per_second() / 1000
     }
 
-    pub fn deadline(&self) -> Option<u64> {
-        [self.state.ready_at, self.state.seek_at, self.state.next]
-            .into_iter()
-            .flatten()
-            .min()
+    pub fn deadline(&self, from: u64, listening: bool) -> Option<u64> {
+        [
+            self.state.ready_at,
+            self.state.seek_at,
+            self.state.next,
+            listening.then(|| self.serial_edge(from)),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     pub(super) fn media(&self) -> Option<&CdMedia> {
@@ -326,7 +366,7 @@ impl Drive {
             }
             0x05 if arg == 0 => {
                 if core::mem::take(&mut self.state.paused) {
-                    self.state.next = Some(at.saturating_add(self.half_period()));
+                    self.state.next = Some(self.next_frame(at.saturating_add(1)));
                 }
                 Some(OK)
             }
@@ -418,9 +458,6 @@ impl Drive {
     fn stop(&mut self) {
         self.state.next = None;
         self.state.paused = false;
-        self.state.phase = 0;
-        self.state.words = [0; 2];
-        self.state.tail = false;
         self.clear_sector();
     }
 
@@ -435,6 +472,7 @@ impl Drive {
         &mut self,
         at: u64,
         chip: &mut Butch,
+        listening: bool,
         debug: &mut impl Capture,
     ) -> Option<SerialInput> {
         if self.state.ready_at == Some(at) {
@@ -446,19 +484,21 @@ impl Drive {
             self.state.end = self.state.seek_end;
             chip.complete_seek(self.state.seek_reply, at, self.turn());
             if core::mem::take(&mut self.state.seek_completion) == SeekCompletion::Playback {
-                self.state.next = Some(at.saturating_add(self.turn()));
+                self.state.next = Some(self.next_frame(at.saturating_add(self.turn())));
             }
         }
         if self.state.next == Some(at) {
-            return self
-                .serial_edge(at, chip, debug)
-                .filter(|_| chip.route_serial());
+            self.advance_pair(at, chip, debug);
         }
-        None
+        (listening && self.serial_edge(at) == at).then(|| self.serial_pins(at))
     }
 
-    pub fn active_half_period(&self) -> Option<u64> {
-        self.state.next.map(|_| self.half_period())
+    pub fn serial_half_period(&self, at: u64) -> u64 {
+        if self.state.phase != 0 && at <= self.idle_at().saturating_add(self.half_period()) {
+            self.half_period()
+        } else {
+            self.grid.external_half_period(false)
+        }
     }
 
     fn half_period(&self) -> u64 {
@@ -466,78 +506,99 @@ impl Drive {
             .external_half_period(self.speed.double_data(self.state.sector_mode))
     }
 
-    fn serial_edge(
-        &mut self,
-        at: u64,
-        chip: &mut Butch,
-        debug: &mut impl Capture,
-    ) -> Option<SerialInput> {
-        let phase = self.state.phase;
-        if phase == 0 {
-            self.state.tail = self.state.words[1] & 1 != 0;
-            if self.state.frame < self.state.end {
-                if self.state.pair == 0 {
-                    let readable = self.stage(chip);
-                    if debug.cd_enabled() {
-                        debug.push(DebugEvent::CdSector {
-                            disc: self.state.disc,
-                            frame: self.state.frame,
-                            readable,
-                        });
-                    }
-                    if readable {
-                        self.state.sector_mode = self.state.mode;
-                    } else {
-                        chip.media_error();
-                        if self.state.frame == self.state.seek_frame {
-                            self.stop();
-                            return None;
-                        }
-                        // Keep the terminal edge used at normal lead-out so
-                        // Jerry can finish the last word of the good sector.
-                        self.state.end = self.state.frame;
-                    }
-                }
-                if self.state.frame < self.state.end {
-                    self.publish_pair(chip);
-                    if debug.audio_enabled()
-                        && chip.route_serial()
-                        && self.state.sector_mode & 8 == 0
-                    {
-                        debug.push(DebugEvent::CdAudio(
-                            self.state
-                                .words
-                                .map(|word| i16::from_be_bytes(word.to_be_bytes())),
-                        ));
-                    }
-                }
+    fn idle_at(&self) -> u64 {
+        self.state
+            .serial_at
+            .saturating_add(u64::from(self.state.phase) * HALF_EDGES * self.half_period())
+    }
+
+    fn next_frame(&self, from: u64) -> u64 {
+        align(self.idle_at(), from, self.grid.serial_pair_period(false))
+    }
+
+    fn serial_edge(&self, from: u64) -> u64 {
+        let idle_at = self.idle_at();
+        let idle_half = self.grid.external_half_period(false);
+        if self.state.phase != 0 {
+            let half = self.half_period();
+            let at = align(self.state.serial_at, from, half);
+            if at <= idle_at.saturating_add(half) {
+                return at;
             }
+            // The last real word owns the first bit time of the new frame.
+            return align(
+                idle_at,
+                from.max(idle_at.saturating_add(2 * idle_half)),
+                idle_half,
+            );
         }
-        let bit = phase / 2;
-        let data = match bit {
-            0 => self.state.tail,
-            1..=16 => self.state.words[0] & (1 << (16 - bit)) != 0,
-            _ => self.state.words[1] & (1 << (32 - bit)) != 0,
+        align(idle_at, from, idle_half)
+    }
+
+    /// The CD's pin levels at an arbitrary clock, including between its edges.
+    pub fn serial_pins(&self, at: u64) -> SerialInput {
+        let idle_at = self.idle_at();
+        let idle_half = self.grid.external_half_period(false);
+        let (phase, data) = if self.state.phase != 0 && at < idle_at.saturating_add(2 * idle_half) {
+            let edge =
+                (at.saturating_sub(self.state.serial_at) / self.half_period()).min(HALF_EDGES + 1);
+            let phase = edge % HALF_EDGES;
+            let data = match phase / 2 {
+                0 if edge >= HALF_EDGES => self.state.words[1] & 1 != 0,
+                0 => self.state.tail,
+                bit @ 1..=16 => self.state.words[0] & (1 << (16 - bit)) != 0,
+                bit => self.state.words[1] & (1 << (32 - bit)) != 0,
+            };
+            (phase, data)
+        } else {
+            ((at.saturating_sub(idle_at) / idle_half) % HALF_EDGES, false)
         };
-        let pins = SerialInput {
+        SerialInput {
             clock: phase & 1 != 0,
             word_select: phase < 32,
             data,
-        };
-        if self.state.frame == self.state.end && phase == 1 {
-            self.stop();
-        } else {
-            self.state.phase = (phase + 1) % HALF_EDGES;
-            self.state.next = Some(at.saturating_add(self.half_period()));
-            if self.state.phase == 0 {
-                self.state.pair += 1;
-                if self.state.pair == PAIRS {
-                    self.state.frame += 1;
-                    self.state.pair = 0;
-                }
-            }
         }
-        Some(pins)
+    }
+
+    fn advance_pair(&mut self, at: u64, chip: &mut Butch, debug: &mut impl Capture) {
+        if self.state.pair == PAIRS {
+            self.state.frame += 1;
+            self.state.pair = 0;
+        }
+        if self.state.frame == self.state.end {
+            self.stop();
+            return;
+        }
+        let tail = self.state.phase != 0 && at == self.idle_at() && self.state.words[1] & 1 != 0;
+        if self.state.pair == 0 {
+            let readable = self.stage(chip);
+            if debug.cd_enabled() {
+                debug.push(DebugEvent::CdSector {
+                    disc: self.state.disc,
+                    frame: self.state.frame,
+                    readable,
+                });
+            }
+            if !readable {
+                chip.media_error();
+                self.stop();
+                return;
+            }
+            self.state.sector_mode = self.state.mode;
+        }
+        self.publish_pair(chip);
+        if debug.audio_enabled() && chip.route_serial() && self.state.sector_mode & 8 == 0 {
+            debug.push(DebugEvent::CdAudio(
+                self.state
+                    .words
+                    .map(|word| i16::from_be_bytes(word.to_be_bytes())),
+            ));
+        }
+        self.state.serial_at = at;
+        self.state.phase = 1;
+        self.state.tail = tail;
+        self.state.pair += 1;
+        self.state.next = Some(self.idle_at());
     }
 
     fn publish_pair(&mut self, chip: &mut Butch) {
@@ -613,6 +674,11 @@ impl Drive {
         chip.frame(u32::from_be_bytes([0, m, s, f]));
         true
     }
+}
+
+fn align(origin: u64, from: u64, period: u64) -> u64 {
+    let edges = from.saturating_sub(origin).div_ceil(period);
+    origin.saturating_add(edges.saturating_mul(period))
 }
 
 /// The session whose undumped pause contains `absolute`.

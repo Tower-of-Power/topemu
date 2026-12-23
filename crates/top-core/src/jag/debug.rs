@@ -465,8 +465,8 @@ impl System<Jag> {
         let (divider, mode, internal) = chip.serial_debug(system);
         let external = || {
             let cd = board.cd.as_ref()?;
-            cd.chip.route_serial().then_some(())?;
-            cd.drive.active_half_period()
+            (cd.chip.route_serial() && !cd.chip.mechanism_reset())
+                .then(|| cd.drive.serial_half_period(self.cut().edge))
         };
         AudioStatus {
             divider,

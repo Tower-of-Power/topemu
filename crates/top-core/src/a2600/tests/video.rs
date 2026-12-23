@@ -278,18 +278,17 @@ fn compare_chunks(rom: &[u8], cuts: &[u64], expected: Option<(u64, FieldEnd)>) {
         let end = expected.map_or(to, |(limit, _)| limit.min(to));
         for i in 0..2 {
             let mut writer = arenas[i].writer();
-            let mut exec = Execution::new(&mut traces[i], to, &TABLE);
-            let m = &mut machines[i].machine;
-            m.begin_provisional();
+            let mut exec = Execution::new_reference(&mut traces[i], Time::md(to), &TABLE);
+            let mut access = machines[i].access(&owner::KEY);
+            let mut pass = access.begin_pass();
+            let m = pass.machine_mut();
             if i == 0 {
-                m.sys
-                    .render(&mut exec, from, expected.is_some(), &mut writer);
+                m.render(&mut exec, from, expected.is_some(), &mut writer);
             } else {
-                m.sys
-                    .reference(&mut exec, from, expected.is_some(), &mut writer);
+                m.reference(&mut exec, from, expected.is_some(), &mut writer);
             }
-            assert_eq!(exec.stop_at, end);
-            m.set_cut(Time::md(end));
+            assert_eq!(exec.stop_at(), end);
+            pass.commit(Time::md(end));
             digests[i] = digest(writer, info(from, end, false));
         }
         assert_eq!(traces[0].obs, traces[1].obs, "trace at {end}");
@@ -348,7 +347,7 @@ fn a2600_video_catch_up_matches_reference() {
     let mut pending = boot(Config::default(), &rom);
     for (t, register) in [(pf, 0x0d), (motion, 0x2a), (blank, 1)] {
         play(&mut pending, t);
-        assert_eq!(pending.machine.sys.board.tia_write, Some([register, 0xff]));
+        assert_eq!(pending.machine().board.tia_write, Some([register, 0xff]));
     }
     compare_chunks(&rom, &cuts, None);
     compare_chunks(&program(SYNC_CODE), &cuts, None);
@@ -504,7 +503,7 @@ fn a2600_video_ties_and_retained_pixels() {
             let mut output = split.writer();
             render_to(&mut m, edge, &mut output);
             if edge == read {
-                assert_eq!(m.machine.sys.board.residue, if later { 0x87 } else { 7 });
+                assert_eq!(m.machine().board.residue, if later { 0x87 } else { 7 });
             }
             if edge == clear + 1 {
                 assert_eq!(m.a2600_peek(7) & 0x80, 128);

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Synthetic integration fixtures for Bandai Sufami Turbo (`PT-923`,
-//! `crates/top-core/src/snes/chips/bsx_st.rs` notes 9–12 and §Fixture list):
+//! `crates/top-snes/src/chips/bsx_st.rs` notes 9–12 and §Fixture list):
 //! BIOS admission/rejection, all four ordered slot compositions (A-only, A+B,
 //! B-only, neither), empty-slot open-bus/unmapped rules, 0/2/8 KiB per-cartridge
 //! SRAM and link-mode execution, A-to-B save migration, duplicate-ROM isolation,
 //! irregular-cut determinism, and Positional + File savestate round-trip and
 //! composition-mismatch rejection. Zero retail ROM or firmware bytes.
 
+use crate::snes::WithMachine;
 use alloc::{boxed::Box, vec};
 use core::num::NonZeroU64;
 use top_cart::snes::{
@@ -20,10 +21,10 @@ use top_time::Time;
 use crate::{
     System,
     snes::{
-        Board, BootError, BootMode, DebugRequest, IplRequest, Memory, Snes, SnesLogicalTarget,
-        StopOutcome, SufamiBootError, SufamiComposition, board::PowerOnPolicy,
-        snes_st_admit_stock_bios, snes_st_digest_bios, snes_st_save_key, snes_st_synthetic_bios,
-        snes_st_synthetic_mini_cart,
+        Board, BootError, BootMode, DebugRequest, IplRequest, Memory, Snes, SnesDebugExt, SnesExt,
+        SnesLogicalTarget, SnesRunExt, SnesStateExt, StopOutcome, SufamiBootError,
+        SufamiComposition, board::PowerOnPolicy, snes_st_admit_stock_bios, snes_st_digest_bios,
+        snes_st_save_key, snes_st_synthetic_bios, snes_st_synthetic_mini_cart,
     },
 };
 
@@ -154,11 +155,11 @@ fn assert_open_bus(sys: &mut System<Snes>, addresses: &[u32], mdr: u8) {
             sys.snes_logical_target(addr),
             Some(SnesLogicalTarget::Unmapped)
         );
-        sys.machine.sys.state.mdr = mdr;
-        assert_eq!(sys.machine.sys.read(addr), mdr);
-        sys.machine.sys.write(addr, 0xEE, 0, false);
-        sys.machine.sys.state.mdr = mdr;
-        assert_eq!(sys.machine.sys.read(addr), mdr);
+        sys.with_machine(|m| m.state.mdr = mdr);
+        assert_eq!(sys.with_machine(|m| m.read(addr)), mdr);
+        sys.with_machine(|m| m.write(addr, 0xEE, 0, false));
+        sys.with_machine(|m| m.state.mdr = mdr);
+        assert_eq!(sys.with_machine(|m| m.read(addr)), mdr);
     }
 }
 
@@ -358,7 +359,7 @@ fn assert_slot_rom_window(
             sys.snes_peek(((high_bank + 0x1F) << 16) | 0xFFE0),
             Some(magic + 1)
         );
-        sys.machine.sys.write(base_marker, 0xFF, 0, false);
+        sys.with_machine(|m| m.write(base_marker, 0xFF, 0, false));
         assert_eq!(sys.snes_peek(base_marker), Some(magic));
     } else {
         assert!(sys.snes_sufami_slot_rom(slot).is_none());
@@ -412,7 +413,7 @@ fn st_mapper_identity_and_slot_matrix_windows() {
         for addr in [0x00_FFE0u32, 0x01_FFE0, 0x1F_FFE0, 0x80_FFE0, 0x9F_FFE0] {
             assert_eq!(sys.snes_peek(addr), Some(0xB0));
         }
-        sys.machine.sys.write(0x00_FFE0, 0x00, 0, false);
+        sys.with_machine(|m| m.write(0x00_FFE0, 0x00, 0, false));
         assert_eq!(sys.snes_peek(0x00_FFE0), Some(0xB0));
 
         assert_slot_rom_window(
@@ -616,12 +617,12 @@ fn st_sram_capacities_0_2k_8k_and_mirroring() {
             .len(),
         0x2000
     );
-    sys.machine.sys.write(0x60_8005, 0x11, 0, false);
+    sys.with_machine(|m| m.write(0x60_8005, 0x11, 0, false));
     for addr in [0x60_8005u32, 0x60_8805, 0x61_8005, 0xE0_8005, 0xE3_F805] {
         assert_eq!(sys.snes_peek(addr), Some(0x11));
     }
-    sys.machine.sys.write(0x70_8005, 0x22, 0, false);
-    sys.machine.sys.write(0x70_9005, 0x33, 0, false);
+    sys.with_machine(|m| m.write(0x70_8005, 0x22, 0, false));
+    sys.with_machine(|m| m.write(0x70_9005, 0x33, 0, false));
     assert_eq!(
         (
             sys.snes_peek(0x70_8005),
@@ -768,8 +769,8 @@ fn st_duplicate_rom_distinct_saves_isolated_and_reset_durable() {
     )
     .unwrap();
 
-    dup.machine.sys.write(0x60_8010, 0xAA, 0, false);
-    dup.machine.sys.write(0x70_8010, 0xBB, 0, false);
+    dup.with_machine(|m| m.write(0x60_8010, 0xAA, 0, false));
+    dup.with_machine(|m| m.write(0x70_8010, 0xBB, 0, false));
     assert_eq!(
         dup.snes_sufami_slot_sram(SufamiSlotId::SlotA).unwrap()[0],
         0x42

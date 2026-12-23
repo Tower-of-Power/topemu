@@ -757,7 +757,8 @@ impl<P: Profile> Cpu<P> {
         }
     }
 
-    fn request_access(&self) -> (u16, Direction, AccessKind) {
+    #[inline]
+    pub(crate) fn request_access(&self) -> (u16, Direction, AccessKind) {
         use AccessKind as K;
         #[allow(clippy::enum_glob_use)]
         use Phase::*;
@@ -826,20 +827,25 @@ impl<P: Profile> Cpu<P> {
         }
     }
 
-    pub(crate) fn current_request(&self) -> Proposal {
+    #[inline]
+    pub(crate) fn driven_address(&self, logical_address: u16) -> u16 {
         let s = &self.state;
-        let (op, _) = self.instruction();
-        let (logical_address, direction, kind) = self.request_access();
         let pins = if s.phase == Phase::IndexDummy && s.indexed_dummy_held {
-            self.store(op).0
+            self.store(self.instruction().0).0
         } else {
             logical_address
         };
+        pins & P::ADDRESS_MASK
+    }
+
+    pub(crate) fn current_request(&self) -> Proposal {
+        let s = &self.state;
+        let (logical_address, direction, kind) = self.request_access();
         let logical_sync = matches!(kind, AccessKind::Opcode | AccessKind::DiscardedOpcode);
         Proposal {
             id: s.id,
             logical_address,
-            pin_address: pins & P::ADDRESS_MASK,
+            pin_address: self.driven_address(logical_address),
             direction,
             kind,
             logical_sync,

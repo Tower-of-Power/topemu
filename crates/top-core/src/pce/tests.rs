@@ -12,9 +12,18 @@ use top_state::{StateError, StateHash};
 use top_time::{PceTimebase as Grid, Time};
 
 use super::{
-    PCE_BLANK, Pce, PceBase, PceButtons, PceError, PceHostInput, PceProfile, PceRegion, PceRevision,
+    PCE_BLANK, Pce, PceBase, PceButtons, PceError, PceHostInput, PceProfile, PceRegion,
+    PceRevision,
+    board::{Devices, owner},
+    prelude::*,
 };
 use crate::{Inspect, Play, Rewind, RuleMatch, RunOutcome, System, TableKind};
+
+mod input;
+mod mapper;
+mod memory_base;
+mod ownership;
+mod video;
 
 const END: Time = Time::pce(4096 * Grid::MASTER);
 
@@ -54,10 +63,27 @@ struct Capture {
     pcm: Vec<(u64, [i16; 2])>,
 }
 
+/// Work the devices behind the CPU at the current cut.
+pub(super) fn tamper<T>(sys: &mut System<Pce>, op: impl FnOnce(&mut Devices) -> T) -> T {
+    let cut = sys.cut();
+    let mut access = sys.access(&owner::KEY);
+    let mut pass = access.begin_pass();
+    let result = op(&mut pass.machine_mut().devices);
+    pass.commit(cut);
+    result
+}
+
+/// One entry for each dot, however the run batched them.
+pub(super) fn dots(span: Span, codes: &[PixelCode]) -> impl Iterator<Item = (Span, PixelCode)> {
+    (0..).zip(codes).map(move |(i, &code)| {
+        let start = span.start + i * span.period;
+        (Span { start, ..span }, code)
+    })
+}
+
 impl FrameSink for Capture {
     fn span(&mut self, span: Span, codes: &[PixelCode]) {
-        assert_eq!(codes, &[PCE_BLANK]);
-        self.spans.push((span, codes[0]));
+        self.spans.extend(dots(span, codes));
     }
 
     fn pcm(&mut self, batch: PcmBatch<'_>) {
@@ -129,6 +155,8 @@ fn split_before_block_read_and_after_block_write() {
         straight.run_pce(&mut exact, END, &mut expected),
         RunOutcome::Reached(END)
     );
+    // CORE1 has no video chips, so its fields stay blank.
+    assert!(expected.spans.iter().all(|&(_, code)| code == PCE_BLANK));
     let expected_root = root(&mut straight);
     let mut play = seeded();
     assert_eq!(
@@ -474,4 +502,92 @@ fn pce_timer_irq_mask_and_acknowledgement_are_cpu_owned() {
         (cpu.raw_requests, cpu.mask, cpu.timer_enabled),
         (0, 1, true)
     );
+}
+
+/// Straight-line code that writes pseudo-random values to the video chips,
+/// the PSG and the timer, with interrupts on. A `calm` one also waits long
+/// enough for whole lines to pass and moves blocks through RAM and VRAM.
+fn device_noise(mut seed: u32, calm: bool) -> [u8; 8192] {
+    let mut next = |bound: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed >> 8) % bound
+    };
+    // I/O page in MPR0, work RAM in MPR1, fast clock, interrupts on.
+    let mut asm = vec![0xa9, 0xff, 0x53, 0x01, 0xa9, 0xf8, 0x53, 0x02, 0xd4, 0x58];
+    while asm.len() < 8000 {
+        let mut byte = |bound| next(bound).to_le_bytes()[0];
+        match byte(if calm { 24 } else { 8 }) {
+            0..=3 => {
+                let register = byte(20);
+                asm.extend([0x03, register, 0x13, byte(255)]);
+                // Keep the display on most of the time.
+                let high = byte(if register == 5 { 32 } else { 4 });
+                asm.extend([0x23, high]);
+            }
+            4 => asm.extend([0xa9, byte(255), 0x8d, byte(6), 0x04]),
+            5 => asm.extend([0xa9, byte(255), 0x8d, byte(10), 0x08]),
+            6 => asm.extend([0xa9, byte(4), 0x8d, byte(2), 0x0c]),
+            // Keep the display on, with and without the video interrupts.
+            8..=10 => asm.extend([0x03, 5, 0x13, 0xc0 | byte(32), 0x23, 0]),
+            // Copy work RAM, or feed it to VRAM.
+            11 => asm.extend([0x73, 0, 0x20, byte(255), 0x21, byte(64), 0]),
+            12 => asm.extend([0x03, 2, 0xe3, 0, 0x20, 2, 0, byte(64) & !1 | 2, 0]),
+            // LDX #n; DEX; BNE.
+            13.. => asm.extend([0xa2, byte(255), 0xca, 0xd0, 0xfd]),
+            // Acknowledge the video interrupt and slow or speed the CPU.
+            _ => asm.extend([0xad, 0, 0, if byte(2) == 0 { 0x54 } else { 0xd4 }]),
+        }
+    }
+    asm.extend([0x4c, 0x00, 0xe0]);
+    let mut rom = [0xea; 8192];
+    rom[..asm.len()].copy_from_slice(&asm);
+    // Handler: read VDC status, acknowledge the timer, return.
+    rom[8100..8108].copy_from_slice(&[0xad, 0x00, 0x00, 0x8d, 0x03, 0x14, 0x40, 0xea]);
+    for vector in (8182..8190).step_by(2) {
+        rom[vector..vector + 2].copy_from_slice(&(0xe000u16 + 8100).to_le_bytes());
+    }
+    rom[8190..].copy_from_slice(&0xe000u16.to_le_bytes());
+    rom
+}
+
+#[test]
+fn an_unobserved_run_matches_an_observed_one() {
+    for (seed, calm, profile) in [
+        (0x1234_5678, false, PceProfile::default()),
+        (0x9e37_79b9, false, PceProfile::default()),
+        (0x0bad_cafe, false, PceProfile::supergrafx()),
+        (0x2545_f491, true, PceProfile::default()),
+        (0x6c07_8965, true, PceProfile::default()),
+        (0x1b87_3593, true, PceProfile::supergrafx()),
+    ] {
+        let rom = device_noise(seed, calm);
+        let create = || System::new_pce(profile, &rom, NonZeroU64::MIN).unwrap();
+        let (mut observed, mut play) = (create(), create());
+        let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
+        let (mut expected, mut output) = (Capture::default(), Capture::default());
+        let mut cut = 0;
+        for step in 1..=60u64 {
+            // Cuts fall anywhere between edges, in long and short runs.
+            cut += (step * 7919) % 97 * 9 * Grid::MASTER + step * 311 % Grid::MASTER;
+            if calm {
+                cut += step % 4 * 9_001 * Grid::MASTER;
+            }
+            let end = Time::pce(cut);
+            if step == 40 {
+                for system in [&mut observed, &mut play] {
+                    system.pce_input(None, PceHostInput::Reset).unwrap();
+                }
+            }
+            observed.run_pce(&mut exact, end, &mut expected);
+            exact.obs.facts.clear();
+            exact.obs.probes.clear();
+            play.run_pce(&mut Play, end, &mut output);
+            assert_eq!(root(&mut play), root(&mut observed), "{seed:#x} {step}");
+        }
+        assert!(!output.pcm.is_empty());
+        assert_eq!(output.pcm, expected.pcm);
+        assert!(output.spans == expected.spans, "{seed:#x} picture");
+    }
 }

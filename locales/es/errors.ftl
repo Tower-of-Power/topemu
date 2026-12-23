@@ -263,9 +263,9 @@ pce-cd-gex-conflicting-disc = Este disco contiene datos de arranque de Games Exp
 # Context: Note in the hardware summary of a started PC Engine CD when the Tennokoe 2 setting is ignored. Room: one line.
 pce-cd-tennokoe-unplugged = Tennokoe 2 está desconectada: la unidad de CD usa su puerto.
 # Context: Short notice after a PC Engine save memory was written to a file.
-pce-save-exported = Memoria de guardado exportada
+pce-save-exported = Guardado exportado
 # Context: Short notice after a PC Engine save memory was replaced by a file.
-pce-save-imported = Memoria de guardado importada
+pce-save-imported = Guardado importado
 # Context: Error when a PC Engine save memory cannot take an imported file. Room: a paragraph.
 pce-save-import-refused = La memoria no se sustituyó. Si cargaste un estado o si otro programa cambió el archivo de guardado, vuelve a iniciar el juego primero.
 # Context: Error when a save memory import is refused because Hardcore or integrity mode is on.
@@ -375,42 +375,78 @@ jaguar-disc-ambiguous = La disposición de sesiones de esta imagen admite más d
 jaguar-disc-contradictory = La disposición de sesiones de esta imagen contradice sus pistas. Usa un volcado verificado del disco.
 # Context: Appended to the launch failure of a disc that looks like a plain audio CD. Room: a paragraph.
 jaguar-disc-flattened-hint = Si es un juego de Jaguar CD, la imagen ha perdido su disposición de sesiones (CHD aplanado); usa el volcado CUE/BIN.
+# Context: System name in launch messages, saved games and the library. A product name.
 jaguar-console = Jaguar
+# Context: System name for a Jaguar with the CD unit. A product name.
 jaguar-cd-console = Jaguar CD
+# Context: Name of the console's own controller in the controller settings.
 jaguar-standard-pad = Mando de Jaguar
+# Context: Jaguar controller port device list: nothing is plugged in. Room: one line.
 jaguar-port-empty = Nada conectado
+# Context: Jaguar controller port device list: four-player adapter. Room: one line.
 jaguar-team-tap = Team Tap
+# Context: Jaguar controller port device list: spinner controller. Room: one line.
 jaguar-rotary = Mando giratorio
+# Context: Jaguar controller port device list: spinner controller that games can detect. Room: one line.
 jaguar-rotary-identified = Mando giratorio (detectable)
+# Context: Jaguar controller port device list: Atari ST computer mouse with its adapter. Room: one line.
 jaguar-mouse-st = Ratón de Atari ST
+# Context: Jaguar controller port device list: Amiga computer mouse with its adapter. Room: one line.
 jaguar-mouse-amiga = Ratón de Amiga
+# Context: Jaguar controller port device list: Amiga computer mouse plugged into an Atari ST mouse adapter. Room: one line.
 jaguar-mouse-amiga-st-adapter = Ratón de Amiga en adaptador ST
+# Context: Command-line usage printed when the Jaguar options are wrong. Keep every option name as it is.
 jaguar-launch-usage = topemu --jaguar --console ARCHIVO --wave ARCHIVO [--cart ARCHIVO] [--boot k|m|stub93|stub94|open] [--cd ARCHIVO] [--cd-eeprom ARCHIVO] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on]
+# Context: Launch error. $role is the file's purpose, $path its location and $error the system's reason.
 jaguar-launch-read = No se pudo leer { $role } desde { $path }. { $error }
+# Context: Launch error when the chosen console and expansion ROMs do not belong together. All three values are names.
 jaguar-firmware-pairing = { $profile } no puede usar el firmware de consola { $console } con la expansión { $expansion }.
+# Context: First sentence of the two firmware errors below. $role is the ROM's purpose, $image its name, $length its size.
 jaguar-firmware-expected = { $profile } necesita { $role } ({ $image }, { $length } bytes)
+# Context: Launch error when a required ROM was not chosen. $expected is the sentence above.
 jaguar-firmware-missing = { $expected }. No se proporcionó la imagen.
+# Context: Launch error when a ROM file is not the expected one. $expected is the sentence above, $hash a SHA-1.
 jaguar-firmware-mismatch = { $expected }. La imagen proporcionada tiene { $length } bytes y SHA-1 { $hash }.
+# Context: Launch error for every other reason. $error is a technical text in English.
 jaguar-start-failed = No se pudo iniciar Jaguar. { $error }
+# Context: Launch error when the CD unit's EEPROM file has the wrong size.
 jaguar-cd-eeprom-size = La imagen de la EEPROM de Jaguar CD debe tener exactamente 128 bytes.
+# Context: Launch error for a fixed CD speed. Names the option CD data speed and its value Guest-controlled.
 jaguar-cd-speed-unqualified = Una velocidad fija de CD requiere un firmware de Jaguar CD verificado para ello. Pon Velocidad de datos del CD en Controlada por el juego para continuar.
+# Context: Message when a saved state belongs to another machine setup. $slot is the slot number.
 jaguar-state-machine-mismatch = El slot { $slot } requiere la placa, el firmware, el soporte y los ajustes de máquina originales de Jaguar.
+# Context: Message when a saved state needs other save files. EEPROM and Memory Track are save devices.
 jaguar-state-save-mismatch = El slot { $slot } requiere las imágenes de EEPROM y Memory Track del inicio de la sesión original.
+# Context: Message when a saved state cannot be read. $slot is the slot number.
 jaguar-state-invalid = No se pudo cargar el slot { $slot }: el estado de Jaguar no es válido o está dañado.
+# Context: Reason why a verified run cannot start: the CD data speed option is changed.
 jaguar-claim-cd-speed = Las declaraciones de integridad requieren que el juego controle la velocidad de datos del CD.
+# Context: Reason why a verified run cannot start: the console clock option is changed.
 jaguar-claim-clock-scale = Las declaraciones de integridad requieren el reloj original de Jaguar.
+# Context: Reason why a verified run cannot start: the idle-loop skip option is on.
 jaguar-claim-idle-loop = Las declaraciones de integridad requieren que la omisión de bucles inactivos de Jaguar esté desactivada.
+# Context: Reason why a verified run cannot start with this firmware and game.
 jaguar-claim-unqualified = Esta combinación de firmware y disco o cartucho de Jaguar aún no se ha verificado para declaraciones de integridad.
 
 ## Atari Jaguar, strings from earlier issues of the epic.
 
+# Context: Window and library label of a session running an uploaded homebrew program; $console is the console name. Room: one line.
 jaguar-sideload-session = { $console } · programa de desarrollo
+# Context: Launch-failure reason: RetroAchievements Hardcore mode is on. "Hardcore" is that service's mode name. Room: a paragraph.
 jaguar-sideload-integrity = Un programa de desarrollo no puede ejecutarse en el modo Hardcore de RetroAchievements. Desactiva Hardcore para usarlo.
+# Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
 jaguar-sideload-too-large = El archivo ejecutable es demasiado grande.
+# Context: Launch-failure reason. ABS, COFF and JagServer are file format names. Room: a paragraph.
 jaguar-sideload-unrecognized = El archivo no es un ejecutable ABS, COFF ni JagServer.
+# Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
 jaguar-sideload-truncated = El archivo ejecutable es más corto de lo que indica su cabecera.
+# Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
 jaguar-sideload-layout = El ejecutable usa una disposición que no es compatible.
+# Context: Launch-failure reason. DRAM is the console's main memory. Room: a paragraph.
 jaguar-sideload-range = El programa no cabe en los 2 MiB de DRAM de la consola.
+# Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
 jaguar-sideload-entry = La dirección de inicio del programa es impar o está fuera del programa cargado.
+# Context: Launch-failure reason. stub93, stub94 and open are command-line values, never translated. Room: a paragraph.
 jaguar-sideload-firmware = Un programa de desarrollo necesita una ROM de arranque de desarrollo: --boot stub93, stub94 u open.
+# Context: Launch-failure reason. --sideload-ready is a command-line flag, never translated. Room: a paragraph.
 jaguar-sideload-ready-pc = La dirección de --sideload-ready debe ser una dirección par de 24 bits.

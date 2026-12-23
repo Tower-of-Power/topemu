@@ -248,6 +248,15 @@ impl FrameSink for Capture {
         }
     }
 
+    fn field_restart(&mut self, origin: u64) {
+        self.origin = origin;
+        self.lines.clear();
+        self.spans.clear();
+        self.codes.clear();
+        self.ld_lines.clear();
+        self.ld_dots.clear();
+    }
+
     fn pce_ld_line(&mut self, raster: u16, line: av::PceLdLine) {
         let raster = usize::from(raster);
         self.ld_lines.resize(raster + 1, av::PceLdLine::default());

@@ -4,7 +4,7 @@
 //! # Used in
 //!
 //! Mega LD (`LaserActive` with the Sega PAC) media sets. The transport that
-//! plays an admitted side is `top-core`'s `mld` transport; the QON/QOI2
+//! plays an admitted side is `top-laseractive`'s `transport`; the QON/QOI2
 //! writer used for synthetic fixtures is the dev-only `top-mmi-synth` crate.
 //! **Profile** below marks admission, diagnostic and identity decisions for
 //! this reader (plans D3/D4, C2), not claims about all released images.
@@ -57,7 +57,7 @@
 //!    (`megald.cpp:22–51`, `cdd.cpp:538–563`). The loader accepts `MegaLD`,
 //!    `LD`, `MegaCD` and `CD`; for `MegaCD`, J/U can select the corresponding
 //!    region. The loader does not establish guest recognition (see
-//!    `top-core` `mld::bridge` §5) \[1] (`mega-ld.cpp:7–51`).
+//!    `top-mld` `bridge` §5) \[1] (`mega-ld.cpp:7–51`).
 //! 2. **Manifest parsing.** The pin converts both JSON numbers and quoted
 //!    digits through text, so `1` and `"1"` sort alike. It tests the trimmed
 //!    medium `format` for a case-sensitive `CLV` suffix, otherwise CAV
@@ -137,7 +137,7 @@
 //!    (`megald.cpp:3181–3187`, `mcd.hpp:469–478`,
 //!    `MiSTer converter main.c:61–85`). Retain the full coded rows for VBI.
 //!    First field starts at row 0, second at 263. Only display (see
-//!    `top-core` `mld::video`) drops the first 118 columns, leaving 792. No
+//!    `top-mld` `video`) drops the first 118 columns, leaving 792. No
 //!    alternating-row deinterleave. **Profile:** admit coded widths 1…910
 //!    and heights 1…525; only the full 910 × 525 raster qualifies for VBI
 //!    extraction and the display geometry. Smaller rasters (e.g. 160 × 120)
@@ -169,7 +169,7 @@
 //!     `j`) the byte offset is `4 × (skip + 588a + j)`, 0 ≤ j < 588.
 //!     Truncate once for the entire lead-in: B=3 gives 4,414, not 4,413.
 //!     This mapping is separate from the pin's post-advance analog sampling
-//!     order (see `top-core` `mld::audio`). Do not align to LBA zero or
+//!     order (see `top-mld` `audio`). Do not align to LBA zero or
 //!     infer an integral pair count per picture \[1]
 //!     (`megald.cpp:57–71`, `mcd.hpp:473–478`, `cdd.cpp:176–190,233–240`).
 //! 11. **Normalized extent** (ADR-0017, **profile**). The raw lead-in

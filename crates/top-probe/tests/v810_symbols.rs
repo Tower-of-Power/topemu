@@ -189,3 +189,23 @@ fn bad_maps_are_atomic_and_foreign_files_are_reported() {
         ["symbols not loaded: game.map: not a TopEmu text map"]
     );
 }
+
+/// `TOP_V810_ELF` names the `mailbox.elf` that `testroms/pcfx/build.sh` makes
+/// with the pinned GNU tools (docs/tools/V810-GCC.md).
+#[test]
+#[ignore = "needs the GNU V810 build of testroms/pcfx"]
+fn reads_the_gnu_build_of_the_mailbox_fixture() {
+    let path = std::env::var_os("TOP_V810_ELF").expect("TOP_V810_ELF");
+    let mut symbols = V810Symbols::default();
+    let warnings = symbols
+        .add_elf("mailbox.elf", &std::fs::read(path).unwrap())
+        .unwrap();
+    assert_eq!(warnings, Vec::<String>::new());
+    assert_eq!(symbols.lookup("_start"), Some(TEXT));
+    assert_eq!(symbols.lookup("fixture_done"), Some(TEXT + 0x30));
+    let line = |address| symbols.line_for(address);
+    let first = line(TEXT).expect("a line for the first instruction");
+    assert!(first.0.ends_with("mailbox.s"), "{first:?}");
+    assert_eq!(line(TEXT + 0x30), Some((first.0, 28)));
+    assert_eq!(line(RESET), Some((first.0, 36)));
+}

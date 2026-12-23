@@ -766,7 +766,10 @@ impl Probe for PcfxSession {
         if config.is_some_and(|config| !config.is_valid_for(V810_MASK)) {
             return Err(DebugError::InvalidTarget);
         }
-        self.capture_mut()?.set_trace(config);
+        let cut = self.cut();
+        let capture = self.capture_mut()?;
+        capture.set_trace(config);
+        capture.admit_start(cut);
         Ok(())
     }
 
@@ -829,7 +832,10 @@ impl Probe for PcfxSession {
     }
 
     fn set_profiler(&mut self, enabled: bool) -> Result<(), DebugError> {
-        self.capture_mut()?.set_profiler(enabled);
+        let cut = self.cut();
+        let capture = self.capture_mut()?;
+        capture.set_profiler(enabled);
+        capture.admit_start(cut);
         Ok(())
     }
 

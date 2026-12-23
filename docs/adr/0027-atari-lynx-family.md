@@ -9,7 +9,7 @@
   - [65SC02 CPU spec] (`crates/top-6502/src/lib.rs`, `### 65SC02 variant (M-LYNX)`)
   - [Mikey spec] (`crates/top-mikey/src/lib.rs`)
   - [Suzy spec] (`crates/top-suzy/src/lib.rs`)
-  - [Cartridge hardware spec] (`crates/top-core/src/lynx/cart.rs`)
+  - [Cartridge hardware spec] (`crates/top-cart/src/lynx/cart.rs`)
   - [Board I/O spec] (`crates/top-core/src/lynx/mod.rs`)
   - [Media & catalogue spec] (`crates/top-cart/src/lynx/mod.rs`, [catalogue.tsv])
 
@@ -32,13 +32,13 @@ Construct standalone `System<Lynx>` in `top_core::lynx` using a static [`Composi
 | `top-6502` | Shared CMOS CPU profiles `M65sc02` (Lynx I) and `M65sc02BitOps` (Lynx II) on the frozen bus interface (§2). Vector ingestion stays in `top-vectors`. |
 | `top-mikey` | Timers 0–7, 1024-tick shared prescaler and 16-tick arbitration ring, interrupt controller (`INTRST`/`INTSET`), LCD DMA and palette, 4 LFSR audio channels + Lynx II stereo mixer, ComLynx UART, `IODIR`/`IODAT`, `SYSCTL1`, `CPUSLEEP`/`SDONEACK`. |
 | `top-suzy` | Sprite blitter FSM with exact bus/internal cost model, collision and depository/EVERON, math unit (`SIGN`/`ACCUMULATE`/divide/`UNSAFE`), joystick/switches and `RCART0`/`RCART1` strobes. |
-| `top_core::lynx::cart` | Sequential cartridge bus (`74HC164` shifter, `74HC4040` ripple counter, `/CART0`, `/CART1`), per-cartridge `AUDIN` routing, Bank-1 NVRAM / `LNX2` RAM, and `93C46`–`93C86` Microwire EEPROMs. |
+| `top_cart::lynx::cart` | Sequential cartridge bus (`74HC164` shifter, `74HC4040` ripple counter, `/CART0`, `/CART1`), per-cartridge `AUDIN` routing, Bank-1 NVRAM / `LNX2` RAM, and `93C46`–`93C86` Microwire EEPROMs. |
 | `top_core::lynx` | Board decode (`$FFF9` `MAPCTL`, `$FFF8` DRAM, 64 KiB DRAM, boot ROM overlay), bus arbitration, deterministic power-on seeding, `System<Lynx>`, `System<LynxLink>`, and `run_lynx_stoppable`. |
 | `top_cart::lynx` | Single pure media parser (`.lnx`, `LNX2`, `.lyx`, BLL `.o`), SHA-1 fact table ([catalogue.tsv]), ambiguity reporting, override resolution, and `.e2p`/NVRAM geometry validation (§10). |
-| `top_audio::lynx` | Deterministic integer 48 kHz rational mixer and resampler (mixer revision 1; §1.5). |
+| `top_lynx::audio` | Deterministic integer 48 kHz rational mixer and resampler (mixer revision 1; §1.5). |
 | `top_session::lynx` | `LynxSession` and `LynxLinkSession`, pacing, confirmed save persistence, movies, cheats, claims gate, presentation (DAC, fixed-point ghosting, rotation/follow-flip), and `LynxSharedObserver`. |
 
-Add `top-mikey` and `top-suzy` to [`tools/arch_lint.py`][arch_lint] when they become executable. Neither `top-mikey` nor `top-suzy` may depend on `top-core`, `top-cart`, `top-content`, `top-session`, or host I/O.
+Declare `layer = "chip"` under `[package.metadata.top-arch]` in the `top-mikey` and `top-suzy` manifests. Neither `top-mikey` nor `top-suzy` may depend on `top-core`, `top-cart`, `top-content`, `top-session`, or host I/O.
 
 Freeze the two retail board profiles under `LynxModel`:
 
@@ -592,7 +592,7 @@ Per [clean-room policy], unknowns record hardware details awaiting silicon/logic
 [6502-bus]: ../../crates/top-6502/src/bus.rs
 [Mikey spec]: ../../crates/top-mikey/src/lib.rs
 [Suzy spec]: ../../crates/top-suzy/src/lib.rs
-[Cartridge hardware spec]: ../../crates/top-core/src/lynx/cart.rs
+[Cartridge hardware spec]: ../../crates/top-cart/src/lynx/cart.rs
 [Board I/O spec]: ../../crates/top-core/src/lynx/mod.rs
 [Media & catalogue spec]: ../../crates/top-cart/src/lynx/mod.rs
 [catalogue.tsv]: ../../crates/top-cart/src/lynx/catalogue.tsv
@@ -611,7 +611,6 @@ Per [clean-room policy], unknowns record hardware details awaiting silicon/logic
 [schema-lock]: ../../schemas/
 [standalone-ids]: ../../crates/top-core/tests/standalone_ids.rs
 [contributing]: ../../CONTRIBUTING.md
-[arch_lint]: ../../tools/arch_lint.py
 [clean-room policy]: ../process/CLEAN-ROOM.md
 [hacks]: ../process/HACKS.md
 [hack-registry]: ../hacks/REGISTRY.toml

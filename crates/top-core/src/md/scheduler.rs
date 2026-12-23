@@ -1296,7 +1296,7 @@ fn sample_effect<X: Exec, E: Responses, const N: usize>(
                         object.storage(),
                         req.master,
                         edge,
-                        crate::AuditDeclaration::Witness(bus),
+                        crate::AuditDeclaration::Witness(bus as u8),
                     );
                 }
             }
@@ -1341,7 +1341,7 @@ fn trace_serial_cart<X: Exec>(
     edge: u64,
     result: (u32, CycleStatus),
 ) {
-    if !exec.serial_cart_stream() || route.target != Target::Cartridge {
+    if !exec.serial_stream() || route.target != Target::Cartridge {
         return;
     }
     let (storage, peers) = if ext.selects_cartridge_save(route.address, req) {
@@ -2848,7 +2848,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
             for writer in 0..2 {
                 let record = &state.transactions[writer];
                 if let Some(edge) = record.pending_effect()
-                    && input.affected_by(state.route(writer).target, record.req().kind)
+                    && input.may_change(state.route(writer).target, record.req().kind)
                 {
                     floor = floor.min(edge);
                 }
@@ -3233,7 +3233,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 let target = effect.route.target;
                 let kind = effect.req.kind;
                 device_delivered |=
-                    Input::Ipl.affected_by(target, kind) || Input::Int.affected_by(target, kind);
+                    Input::Ipl.may_change(target, kind) || Input::Int.may_change(target, kind);
             }
             self.scheduling.dormant_effects &= !(1 << effect.req.master);
             self.effect_deadlines[usize::from(effect.req.master)] = NEVER;
@@ -4027,7 +4027,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 && !self.exec.exact()
                 && !self.exec.audit()
                 && !self.exec.stopping()
-                && !self.exec.serial_cart_stream()))
+                && !self.exec.serial_stream()))
             && (play::admission_mutated(1)
                 || (E::PLAY_CENSUS && !PBC && self.decode.enabled && !board.svp))
             && (play::admission_mutated(4)
@@ -4066,7 +4066,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                     || self.exec.exact()
                     || self.exec.audit()
                     || self.exec.stopping()
-                    || self.exec.serial_cart_stream(),
+                    || self.exec.serial_stream(),
             ),
             (
                 "md.p1.excluded.composition",
@@ -4287,7 +4287,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 1,
             ));
         }
-        let before = if X::OBSERVED && port.exec.exec.md_activity().is_some() {
+        let before = if X::OBSERVED && port.exec.exec.activity(master_id(i)).is_some() {
             super::debugger::activity::PhaseRegisters::sample(
                 i,
                 self.island.main,
@@ -4382,9 +4382,9 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 .observe_open_main(port.board, self.island.main.debug_pc(), at);
         }
         if let Some(before) = before
-            && let Some(activity) = port.exec.exec.md_activity()
+            && let Some(activity) = port.exec.exec.activity(master_id(i))
         {
-            before.record(self.island.main, self.island.sound, &mut activity[i]);
+            before.record(self.island.main, self.island.sound, activity);
         }
         let limit = port.until();
         let now = match i {
@@ -4585,9 +4585,9 @@ fn retain_boundary<X: Exec>(
 ) {
     if exec.pass == crate::exec::Pass::Run {
         let index = i * 2 + usize::from(handler_pc.is_some());
-        exec.boundaries[index] = Some(crate::exec::Boundary::new(
+        exec.boundaries[index] = Some(crate::exec::Boundary::with_time(
             master,
-            at,
+            Time::md(at),
             handler_pc,
             exec.irq_at[i],
         ));
@@ -5249,7 +5249,7 @@ impl<E: PortResponses<N>, X: Exec, const N: usize, const SLOT: usize> Port<'_, '
         }
         let phase = record.phase();
         let posted = phase == RecordPhase::Posted;
-        let local = if self.exec.exact() || self.exec.serial_cart_stream() {
+        let local = if self.exec.exact() || self.exec.serial_stream() {
             None
         } else {
             self.decode.route(req, self.board.internal_boot())
@@ -6109,6 +6109,7 @@ pub(super) mod observed_edges;
 mod retained_tests {
     extern crate std;
     use super::*;
+    use crate::md::MdPass;
     use top_state::Stateful;
 
     pub(super) fn island() -> MdIsland<2> {

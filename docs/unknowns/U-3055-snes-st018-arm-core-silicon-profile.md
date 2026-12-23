@@ -10,7 +10,7 @@ impact_note: "governs ARM cycle timing, unaligned access behaviour, and shared `
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — [ST018 specification](../../crates/top-core/src/snes/chips/st018.rs), S-SNES-ST018 #920, M-SNES epic #651, cross-ref [U-1022](U-1022-arm60-mode26-and-st018-pin-strapping.md)
+- Source keys and contract — [ST018 specification](../../crates/top-snes/src/chips/st018.rs), S-SNES-ST018 #920, M-SNES epic #651, cross-ref [U-1022](U-1022-arm60-mode26-and-st018-pin-strapping.md)
 
 ## Question
 

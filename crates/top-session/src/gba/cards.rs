@@ -4,7 +4,7 @@
 use alloc::{boxed::Box, vec, vec::Vec};
 
 use sha2::{Digest, Sha256};
-use top_core::gba::{CardId, CartInput, GbaCut, GbaInput, InputError};
+use top_core::gba::{CardId, CartInput, GbaCut, GbaExt, GbaInput, InputError};
 
 use super::GbaSession;
 

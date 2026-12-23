@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 extern crate std;
 use super::*;
+use crate::md::MdPass;
 
 #[test]
 fn quiet_receivers_preserve_every_canonical_latch_across_chatter_and_cuts() {

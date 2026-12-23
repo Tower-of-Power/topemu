@@ -84,7 +84,7 @@ checking the ID, then waits for REN before enabling the adapter. Both
 word beats of the clear must complete and a powered, ready adapter must
 eventually report REN=1 (`official`). The zero write supplies no readback
 test. Whether a pre-enable write latches in COMM and when REN first rises
-remain `unknown`. [Initial program, MAR-32-R4 p. 96](https://sega.manymanuals.com/internal-hard-drives/32x/manual-49907/96)
+remain unmeasured. [Initial program, MAR-32-R4 p. 96](https://sega.manymanuals.com/internal-hard-drives/32x/manual-49907/96)
 and [adapter control, p. 21](https://sega.manymanuals.com/internal-hard-drives/32x/manual-49907/21).
 
 To distinguish the COMM outcomes, baseline both words in a control run,
@@ -95,15 +95,18 @@ write strobes for each beat. Measure REN independently across cold
 power-on, recording the interface ASIC and board revision (see
 [U-0205](U-0205-x32-reset-domain-retention.md)).
 
-The cartridge board now uses two independent, default-on hypotheses.
-[HACK-0018](../hacks/HACK-0018-x32-pre-enable-comm.md) retains MD writes on
-the selected lanes of all eight COMM words before ADEN.
-[HACK-0019](../hacks/HACK-0019-x32-reset-enable.md) places REN readiness
-at the first readable MD cycle of the powered board. Both physical choices
-remain `unknown`; the trace above records the preceding implementation.
+The model no longer depends on that measurement. The [32X register
+specification](../../crates/top-core/src/x32/map.rs) (**Before ADEN**) adopts
+the behaviour shared by ares, jgenesis and PicoDrive (`consensus`): REN reads
+1 from the first access, and all eight COMM words are readable and writable
+before ADEN. This replaced [HACK-0018](../hacks/HACK-0018-x32-pre-enable-comm.md)
+and [HACK-0019](../hacks/HACK-0019-x32-reset-enable.md). Three questions stay
+open for hardware: whether the COMM value is retained across ADEN, when REN
+rises after power-on and each reset, and which other register offsets answer
+before ADEN. ares and jgenesis decode the whole aperture at that point; the
+current implementation passes the remaining offsets to the host.
 
-
-After the cold-start hypotheses allowed reset release, the master on cartridge
+After the cold-start behaviour allowed reset release, the master on cartridge
 SHA-1 `9cf575feb036e2f26e78350154d5eb2fd3825325` passed the checksum stage.
 At field 600 the MD polled COMM0 at PC $88080E and the master at $06002160
 read $FFFFFFFF (open bus) from $20004020. The slave polled the same address

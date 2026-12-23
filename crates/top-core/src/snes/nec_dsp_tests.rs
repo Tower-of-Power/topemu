@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Synthetic integration fixtures for `crates/top-core/src/snes/chips/nec_dsp.rs`
+//! Synthetic integration fixtures for `crates/top-snes/src/chips/nec_dsp.rs`
 //! §Fixture list (DR/SR & DMA, board selects & battery, clocks & cuts, and
 //! LLE-only firmware admission). Zero retail ROM or firmware bytes.
 
@@ -19,7 +19,8 @@ use crate::{
     System,
     snes::{
         Board, BootError, BootMode, DebugObserver, DebugRequest, IplRequest, Memory, NecRegisters,
-        Snes, StopOutcome, board::PowerOnPolicy, chips::nec_dsp,
+        Snes, SnesDebugExt, SnesExt, SnesRunExt, SnesStateExt, StopOutcome, board::PowerOnPolicy,
+        chips::nec_dsp,
     },
 };
 

@@ -16,17 +16,19 @@ mod multiboot;
 mod sound;
 
 use super::{
-    GBA_BEHAVIOR_EPOCH, Gba, GbaBoot, GbaCartConfig, GbaConfig, GbaConfigError, GbaConsole,
-    GbaContent, GbaCut, GbaEvent, GbaIdentity, GbaProbeSink, GbaRegion, GbaWriter, MediaId,
-    SaveHardware, System,
-    board::reference,
+    GBA_BEHAVIOR_EPOCH, Gba, GbaBoot, GbaCartConfig, GbaCheatExt, GbaConfig, GbaConfigError,
+    GbaConsole, GbaContent, GbaCut, GbaDebugExt, GbaEvent, GbaExt, GbaFieldExt, GbaIdentity,
+    GbaProbeSink, GbaRegion, GbaStateExt, GbaWriter, MediaId, OWNER, SaveHardware, System,
+    board::{Machine, reference},
     cart::{CartError, FlashId},
     debug::GbaDebugView,
     layout_identity,
 };
 
 mod boot;
+mod dma;
 mod log_ports;
+pub(super) mod quiet;
 
 pub(super) fn fixture_config(rom: Box<[u8]>, boot: GbaBoot, bios: Box<[u8]>) -> GbaConfig {
     let rom_hash = Sha256::digest(&rom).into();
@@ -55,6 +57,11 @@ pub(super) fn fixture_config(rom: Box<[u8]>, boot: GbaBoot, bios: Box<[u8]>) -> 
     }
 }
 
+/// Prepare a board fixture directly, without a debugger history entry.
+fn setup<T>(system: &mut System<Gba>, op: impl FnOnce(&mut Machine) -> T) -> T {
+    system.access(&OWNER).with_auxiliary(op)
+}
+
 fn synthetic(program: &[u16]) -> System<Gba> {
     mounted(program, SaveHardware::None, GbaCartConfig::default()).unwrap()
 }
@@ -73,13 +80,13 @@ fn mounted(
     config.cartridge = cartridge;
     let mut system = System::new_gba(config)?;
     // These board fixtures exercise the startup grid with inert BIOS code.
-    system.machine.sys.bios.fill(0);
+    setup(&mut system, |m| m.bios.fill(0));
     Ok(system)
 }
 
 fn rom_cpu(program: &[u16], thumb: bool, prefetch: bool) -> System<Gba> {
     let mut system = synthetic(program);
-    system.machine.sys.seed_rom_fixture(thumb, prefetch);
+    setup(&mut system, |m| m.seed_rom_fixture(thumb, prefetch));
     system
 }
 
@@ -172,8 +179,8 @@ fn cpu_and_dma_compete_with_prefetch() {
     let mut external = rom_cpu(&rom, true, true);
     internal.run_to(cut(4), &mut ()).unwrap();
     external.run_to(cut(4), &mut ()).unwrap();
-    internal.machine.sys.seed_dma_fixture(3, 0x0300_0000, 1);
-    external.machine.sys.seed_dma_fixture(3, 0x0800_0020, 1);
+    setup(&mut internal, |m| m.seed_dma_fixture(3, 0x0300_0000, 1));
+    setup(&mut external, |m| m.seed_dma_fixture(3, 0x0800_0020, 1));
 
     // Enable t=3, arbitration at 5 after the CPU N beat, DMA starts at 6.
     // The internal DMA's read/write (7,8) keep prefetch alive, whereas
@@ -232,7 +239,7 @@ fn half_full_prefetch_restores_in_all_forms() {
     let rom = [0x46c0; 32];
     let mut system = rom_cpu(&rom, true, true);
     system.run_to(cut(4), &mut ()).unwrap();
-    system.machine.sys.seed_dma_fixture(3, 0x0300_0000, 8);
+    setup(&mut system, |m| m.seed_dma_fixture(3, 0x0300_0000, 8));
     let entry = GbaCut::new(cut(17).edge() + 1);
     let prefix = traced(&mut system, entry);
     assert_eq!(
@@ -275,7 +282,7 @@ fn half_full_prefetch_restores_in_all_forms() {
 fn split_ewram_word_is_visible_one_half_at_a_time() {
     let mut system = synthetic(&[0x46c0; 16]);
     system.run_to(cut(1), &mut ()).unwrap();
-    system.machine.sys.seed_split_fixture();
+    setup(&mut system, Machine::seed_split_fixture);
     // DMA3 activates at 2, reads IWRAM at 4 and spends two 3-clock
     // EWRAM beats. The upper half remains pending at cut 10.
     let mut trace = Trace {
@@ -491,37 +498,38 @@ fn dma_video_retry_is_visible_and_restorable_before_the_effect() {
     use top_agb_ppu::ports::{Mmio, PortOp, VideoBeat, VideoSpace};
 
     let mut system = synthetic(&[0x46c0; 16]);
-    let ppu = &mut system.machine.sys.devices.ppu;
-    let at = super::MasterCycle(0);
-    for (offset, value) in [(0, 0x0100), (8, 0x0800)] {
-        ppu.mmio(
+    setup(&mut system, |m| {
+        let ppu = &mut m.devices.ppu;
+        let at = super::MasterCycle(0);
+        for (offset, value) in [(0, 0x0100), (8, 0x0800)] {
+            ppu.mmio(
+                at,
+                Mmio::Write {
+                    offset,
+                    size: Size::Word,
+                    value,
+                },
+            );
+        }
+        ppu.apply_port(
             at,
-            Mmio::Write {
-                offset,
+            VideoBeat {
+                addr: 4,
+                space: VideoSpace::Vram,
+                lanes: 3,
                 size: Size::Word,
-                value,
             },
+            PortOp::Write(0x1111),
         );
-    }
-    ppu.apply_port(
-        at,
-        VideoBeat {
-            addr: 4,
-            space: VideoSpace::Vram,
-            lanes: 3,
-            size: Size::Word,
-        },
-        PortOp::Write(0x1111),
-    );
+    });
 
     let line = 2690 + 1232;
     system.run_to(cut(line + 33), &mut ()).unwrap();
     // Enable at c=32. The two-clock request and the one-clock DMA startup
     // place the first video attempt at c=36, on the BG0 pattern fetch.
-    system
-        .machine
-        .sys
-        .seed_dma_fixture(line + 32, 0x0600_0004, 1);
+    setup(&mut system, |m| {
+        m.seed_dma_fixture(line + 32, 0x0600_0004, 1);
+    });
     let at_retry = GbaCut::new(cut(line + 36).edge() + 1);
     let trace = traced(&mut system, at_retry);
     assert!(trace.events.iter().any(|event| matches!(event,
@@ -559,7 +567,7 @@ fn cpu_store_reaches_sram_and_restores_in_all_forms() {
         GbaCartConfig::default(),
     )
     .unwrap();
-    system.machine.sys.seed_rom_fixture(true, false);
+    setup(&mut system, |m| m.seed_rom_fixture(true, false));
     let mut slot = system.gba_slot();
     system.save_gba_slot(&mut slot).unwrap();
     assert_eq!(system.gba_backup_bytes().len(), 0x8000);
@@ -631,7 +639,7 @@ fn video_pak_remap_restores_in_all_forms() {
         ..GbaCartConfig::default()
     };
     let mut system = mounted(&program, SaveHardware::None, video_pak).unwrap();
-    system.machine.sys.seed_rom_fixture(true, false);
+    setup(&mut system, |m| m.seed_rom_fixture(true, false));
     let mapped =
         |system: &System<Gba>| system.debug_peek(system.gba_cut(), 0x0800_1a00, Size::Word);
     assert_eq!(mapped(&system), Ok(0x1111));
@@ -741,7 +749,7 @@ fn raw_rom_overlay_refreshes_an_uncommitted_prefetch_and_dma_reads() {
     let mut dma = rom_cpu(&rom, false, false);
     dma.queue_gba_cheats(dma.gba_cut(), &[replacement]).unwrap();
     dma.run_to(cut(4), &mut ()).unwrap();
-    dma.machine.sys.seed_dma_fixture(3, 0x0c00_0004, 1);
+    setup(&mut dma, |m| m.seed_dma_fixture(3, 0x0c00_0004, 1));
     let trace = traced(&mut dma, cut(100));
     assert!(
         trace

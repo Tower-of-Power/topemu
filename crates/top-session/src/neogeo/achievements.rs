@@ -85,6 +85,7 @@
 //! 5. `crates/top-rcheevos/vendor/rcheevos/src/rc_libretro.c:72-79`
 //!    (`_rc_disallowed_fbneo_settings`, disallowing `Universe BIOS*` / `UNIBIOS`).
 
+use top_core::neogeo::prelude::*;
 use top_core::neogeo::{NeoGeoDebugMemory, board::WORK_RAM_BYTES};
 
 use super::NeoGeoSession;

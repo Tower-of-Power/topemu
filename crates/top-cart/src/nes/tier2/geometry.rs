@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Tier-2 loader constraints from the parent module §4.
 
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
 use super::{KIB, Mirroring};
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
 use crate::nes::{
     container::Nametables,
     loader::{BoardProfile, GeometryError, LoadError},
@@ -9,7 +11,9 @@ use crate::nes::{
 
 pub(in crate::nes) struct Profile {
     submappers: u8,
+    #[cfg(any(feature = "board-exceptions", feature = "identify"))]
     prg: (usize, usize, usize),
+    #[cfg(any(feature = "board-exceptions", feature = "identify"))]
     chr: (usize, usize, bool),
 }
 
@@ -18,6 +22,7 @@ impl Profile {
         submapper < 8 && self.submappers & (1 << submapper) != 0
     }
 
+    #[cfg(any(feature = "board-exceptions", feature = "identify"))]
     pub(in crate::nes) fn validate(
         &self,
         board: &BoardProfile,
@@ -82,9 +87,13 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         232 => (3, (64, 64, 256), (8, 0, false)),
         _ => return None,
     };
+    #[cfg(not(any(feature = "board-exceptions", feature = "identify")))]
+    let _ = (prg, chr);
     Some(Profile {
         submappers,
+        #[cfg(any(feature = "board-exceptions", feature = "identify"))]
         prg,
+        #[cfg(any(feature = "board-exceptions", feature = "identify"))]
         chr,
     })
 }
@@ -117,6 +126,7 @@ pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool
     )
 }
 
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
 pub(in crate::nes) const fn memory_aperture(
     mapper: u16,
     submapper: u8,
@@ -132,6 +142,7 @@ pub(in crate::nes) const fn memory_aperture(
     Some((0x6000, 0x2000, capacity))
 }
 
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
 fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadError> {
     let ram = board.prg_ram_bytes.value;
     let nvram = board.prg_nvram_bytes.value;
@@ -157,6 +168,7 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
     Ok(())
 }
 
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
 fn validate_chr_memory(board: &BoardProfile, chr: usize) -> Result<(), LoadError> {
     let ram = board.chr_ram_bytes.value;
     let nvram = board.chr_nvram_bytes.value;

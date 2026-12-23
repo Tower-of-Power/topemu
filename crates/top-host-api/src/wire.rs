@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Stable bytes of a [`HostEvent`], for movies and netplay (ADR-0003 §10).
+//!
+//! ```text
+//! event  := at kind
+//! at     := 0 | 1 domain:u16 edge:u64
+//! kind   := tag:u16 field*
+//! ```
+//!
+//! Integers are big-endian, a boolean is one byte (0 or 1), text is a `u64`
+//! length and UTF-8, and an array is its items without a count. A nested enum
+//! is a `u16` tag and its fields. Fields follow in the order of the tables
+//! below, which need not be the order of the Rust type.
+//!
+//! ## Adding an event
+//!
+//! A new [`HostEventKind`] variant needs a row in the table of this module,
+//! or the crate does not compile, and a golden row in the tests.
+//!
+//! - Give it the next free tag. A tag is never reused or renumbered.
+//! - The fields of a tag never change once it is on `main`. A variant that
+//!   gains a field gets a new tag, and the old tag keeps decoding.
+//! - A payload type owned by another module is written out field by field
+//!   here. Do not call another encoder: its layout may move without this one.
+//!
+//! An older build answers [`WireError::UnknownTag`] to an event it does not
+//! know. It never skips one, because a replay without it is another run.
+//!
+//! Some sessions keep a private encoding of their own events inside their
+//! savestates and movies. Those bytes are separate from these.
+
+use alloc::{boxed::Box, string::String, vec::Vec};
+
+use crate::{
+    DomainId, GunInput, HostEvent, HostEventKind, ResetKind, TapeKey, Time, TrackballInput, a8,
+    a5200,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WireError {
+    /// The bytes end inside the event.
+    Truncated,
+    /// An event, or a value inside one, that this build does not know.
+    UnknownTag(u16),
+    /// A value outside its type's range.
+    Malformed,
+}
+
+/// Append one event to `out`.
+pub fn encode_event(event: &HostEvent, out: &mut Vec<u8>) {
+    match event.at {
+        None => false.put(out),
+        Some(at) => {
+            true.put(out);
+            at.domain.put(out);
+            at.edge.put(out);
+        }
+    }
+    event.kind.put(out);
+}
+
+/// Read one event from the front of `bytes` and advance past it.
+///
+/// # Errors
+/// Refuses truncated bytes, unknown tags and values out of range. `bytes` is
+/// then left at an unspecified place inside the event.
+pub fn decode_event(bytes: &mut &[u8]) -> Result<HostEvent, WireError> {
+    let at = if bool::get(bytes)? {
+        Some(Time {
+            domain: Wire::get(bytes)?,
+            edge: Wire::get(bytes)?,
+        })
+    } else {
+        None
+    };
+    Ok(HostEvent {
+        at,
+        kind: Wire::get(bytes)?,
+    })
+}
+
+trait Wire: Sized {
+    fn put(&self, out: &mut Vec<u8>);
+    fn get(from: &mut &[u8]) -> Result<Self, WireError>;
+}
+
+fn take<const N: usize>(from: &mut &[u8]) -> Result<[u8; N], WireError> {
+    let (head, rest) = from.split_first_chunk().ok_or(WireError::Truncated)?;
+    *from = rest;
+    Ok(*head)
+}
+
+macro_rules! integers {
+    ($($type:ty)*) => {$(
+        impl Wire for $type {
+            fn put(&self, out: &mut Vec<u8>) {
+                out.extend(self.to_be_bytes());
+            }
+
+            fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+                take(from).map(Self::from_be_bytes)
+            }
+        }
+    )*};
+}
+
+integers!(u8 u16 u32 u64 i16 i32);
+
+impl Wire for bool {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.push(u8::from(*self));
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        match u8::get(from)? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(WireError::Malformed),
+        }
+    }
+}
+
+impl<T: Wire + Copy + Default, const N: usize> Wire for [T; N] {
+    fn put(&self, out: &mut Vec<u8>) {
+        for item in self {
+            item.put(out);
+        }
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        let mut items = [T::default(); N];
+        for item in &mut items {
+            *item = T::get(from)?;
+        }
+        Ok(items)
+    }
+}
+
+impl<const N: usize> Wire for Box<[u8; N]> {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.extend(self.as_slice());
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        take(from).map(Self::new)
+    }
+}
+
+impl Wire for String {
+    fn put(&self, out: &mut Vec<u8>) {
+        (self.len() as u64).put(out);
+        out.extend(self.as_bytes());
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        let len = usize::try_from(u64::get(from)?).map_err(|_| WireError::Truncated)?;
+        let (head, rest) = from.split_at_checked(len).ok_or(WireError::Truncated)?;
+        *from = rest;
+        core::str::from_utf8(head)
+            .map(Self::from)
+            .map_err(|_| WireError::Malformed)
+    }
+}
+
+impl Wire for a8::MatrixContact {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.scan_code().put(out);
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        Self::from_scan_code(u8::get(from)?).ok_or(WireError::Malformed)
+    }
+}
+
+/// Structs, as their fields in the listed order.
+macro_rules! records {
+    ($($type:ty { $($field:ident),* })*) => {$(
+        impl Wire for $type {
+            fn put(&self, out: &mut Vec<u8>) {
+                let Self { $($field),* } = self;
+                $($field.put(out);)*
+            }
+
+            fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+                $(let $field = Wire::get(from)?;)*
+                Ok(Self { $($field),* })
+            }
+        }
+    )*};
+}
+
+/// Enums, as a tag and the fields in the listed order. The match in `put` has
+/// no wildcard, so a variant without a row does not compile.
+macro_rules! tagged {
+    ($type:ty {
+        $($tag:literal $name:ident $(($($item:ident),*))? $({ $($field:ident),* })?;)*
+    }) => {
+        impl Wire for $type {
+            fn put(&self, out: &mut Vec<u8>) {
+                match self {
+                    $(Self::$name $(($($item),*))? $({ $($field),* })? => {
+                        u16::put(&$tag, out);
+                        $($($item.put(out);)*)?
+                        $($($field.put(out);)*)?
+                    })*
+                }
+            }
+
+            fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+                match u16::get(from)? {
+                    $($tag => {
+                        $($(let $item = Wire::get(from)?;)*)?
+                        $($(let $field = Wire::get(from)?;)*)?
+                        Ok(Self::$name $(($($item),*))? $({ $($field),* })?)
+                    })*
+                    unknown => Err(WireError::UnknownTag(unknown)),
+                }
+            }
+        }
+    };
+}
+
+tagged!(HostEventKind {
+    1 Pad { port, buttons };
+    2 Ps2Byte { port, byte };
+    3 TenKey { port, rows };
+    4 TapPad { ea, port, socket, buttons };
+    5 Gun { port, secondary, input };
+    6 Mouse { port, dx, dy, buttons };
+    7 SaturnKey { port, code, down };
+    8 XbandKey { port, scan };
+    9 SaturnLeds { port, locks };
+    10 Paddle { port, position, fire };
+    11 Trackball { port, input };
+    12 ScKeyboard { rows, reset };
+    13 AtariSwitches { reset, select, color, difficulty_a };
+    14 AtariPaddles { port, resistance, fire };
+    15 AtariDriving { port, steps, fire };
+    16 AtariKeypad { port, rows };
+    17 AtariJoypadExtra { port, directions, fire, extra };
+    18 AtariCompuMateKey { column, row, down };
+    19 AtariCompuMateModifiers { function, shift };
+    20 AtariAttach { port, device };
+    21 NeoGeoMahjong { rows };
+    22 AtariMindLink { port, word };
+    23 AtariTape(key);
+    24 GbRtcStart { seat, epoch_seconds };
+    25 GbRtcAdvance { seat, elapsed_seconds, anchor_seconds };
+    26 GbTilt { seat, x, y };
+    27 GbaSensors { seat, solar, gyro_z, tilt_x, tilt_y };
+    28 GbCameraFrame { seat, pixels };
+    29 Reset(kind);
+    30 DiscEjected(ejected);
+    31 DiscIndex(index);
+    32 Option { key, value };
+    33 Atari5200(input);
+    34 Atari8Bit(input);
+    35 AtariPause { pressed };
+    36 JagAttach { port, device };
+    37 JagTapSocket { port, socket, connected };
+    38 JagTapKeypad { port, socket, rows };
+});
+
+tagged!(TapeKey {
+    1 Play;
+    2 Stop;
+    3 Rewind;
+    4 Cue(load);
+});
+
+tagged!(ResetKind {
+    1 Soft;
+    2 PowerOn;
+});
+
+tagged!(a8::Input {
+    1 Key { key, pressed };
+    2 Console { key, pressed };
+    3 KeyboardConnected(connected);
+    4 Paddles(input);
+    5 Joystick(input);
+    6 Attach { port, device };
+});
+
+tagged!(a8::Controller {
+    1 Empty;
+    2 Joystick;
+    3 Paddles;
+});
+
+tagged!(a8::Key {
+    1 Matrix(contact);
+    2 Control;
+    3 Shift;
+    4 Break;
+});
+
+tagged!(a8::ConsoleKey {
+    1 Start;
+    2 Select;
+    3 Option;
+});
+
+// The values of `DomainId` are already append-only wire tags.
+tagged!(DomainId {
+    0 Md;
+    1 Cd;
+    2 Drive;
+    3 Ngcd;
+    4 Ngp;
+    5 NgMvs;
+    6 NgAes;
+    7 Gb;
+    8 Tdo;
+    9 Lynx;
+    10 SnesMaster;
+    11 SnesApu;
+    12 Nes;
+    13 Pce;
+    14 Gba;
+    15 Jag;
+    16 Pcfx;
+    17 A7800;
+});
+
+records! {
+    GunInput { x, y, offscreen, buttons }
+    TrackballInput { delta, buttons }
+    a5200::ControllerInput { port, axes, keys, lower_fire, upper_fire }
+    a8::PaddleInput { port, positions, buttons }
+    a8::JoystickInput { port, up, down, left, right, trigger }
+}
+
+#[cfg(test)]
+mod tests;

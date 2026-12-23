@@ -285,7 +285,9 @@ pub(super) fn input_layout_or_default(family: Option<top_content::Family>) -> La
 
 const fn input_layout(family: top_content::Family) -> Layout {
     match family {
-        top_content::Family::S32x | top_content::Family::MegaDrive => Layout::MegaDrive,
+        top_content::Family::S32x
+        | top_content::Family::MegaDrive
+        | top_content::Family::Atari8Bit => Layout::MegaDrive,
         top_content::Family::Lynx => Layout::Lynx,
         top_content::Family::Jaguar => Layout::Jaguar,
         top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::GameBoy,

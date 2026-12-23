@@ -507,7 +507,11 @@ fn input_queue_overflow_is_a_device_stop() {
     System::<S32x>::run_serial(&mut system.machine.sys, &mut execution, 6);
     assert!(matches!(
         execution.device_stop,
-        Some((7, crate::RenderError::LegacySchedule))
+        Some(crate::DeviceStop {
+            at: Time { edge: 7, .. },
+            source: crate::md::VDP_FAULT_SOURCE,
+            error: crate::RenderError::LegacySchedule,
+        })
     ));
 }
 #[test]

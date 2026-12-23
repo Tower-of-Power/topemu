@@ -10,10 +10,12 @@ use top_bus::av::{AudioSink, FrameSink, PcmBatch, PixelCode, Span};
 use top_bus::{CycleKind, Event};
 use top_cart::sms::{Board, SgWiring};
 use top_psg::Psg;
+use top_state::PageImportError;
+use top_time::PalScClock;
 
 use super::tests::{Entry, Trace};
 use super::*;
-use crate::{Inspect, Play};
+use crate::{Inspect, Play, RunOutcome};
 
 const SG: SmsBoard = SmsBoard::Sg1000Ntsc;
 const II: SmsBoard = SmsBoard::Sg1000IiNtsc;
@@ -160,8 +162,8 @@ fn sc_independent_strobes_and_unplugged_matrix() {
         &machine.sms_wram()[..8],
         &[0x97, 0x97, 0x16, 0x9e, 7, 0xff, 0x80, 31]
     );
-    assert_eq!(machine.machine.sys.audio.psg.view().periods[0], 0x71);
-    assert_eq!(machine.machine.sys.audio.psg.view().atten[0], 2);
+    assert_eq!(machine.machine().audio.psg.view().periods[0], 0x71);
+    assert_eq!(machine.machine().audio.psg.view().atten[0], 2);
     assert_eq!(
         inspect
             .obs
@@ -207,6 +209,36 @@ fn sc_contended_read_still_refills_the_ti_data_buffer() {
 }
 
 #[test]
+fn sg_vram_and_frame_flag_run_without_any_hypothesis() {
+    let mut rom = vec![];
+    out(&mut rom, 0xbf, 0x80);
+    out(&mut rom, 0xbf, 0x81); // 16 KiB DRAM organization
+    out(&mut rom, 0xbf, 0);
+    out(&mut rom, 0xbf, 0x40); // Write address zero
+    out(&mut rom, 0xbe, 0xa5);
+    out(&mut rom, 0xbe, 0xcd);
+    rom.push(0x76);
+    for board in [SG, II, SC, PAL_SC] {
+        let mut machine = System::sg_boot_configured(
+            board,
+            rom.clone().into(),
+            None,
+            None,
+            VideoHacks::STRICT,
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        run(&mut machine, board.field_ticks());
+        assert_eq!(machine.sms_fired_hacks(), VideoHacks::STRICT);
+        let BoardVideo::Ti(vdp) = &machine.machine().vdp else {
+            panic!("TI board")
+        };
+        assert_eq!(vdp.vram()[..2], [0xa5, 0xcd]);
+        assert_eq!(vdp.peek_status() & 0x80, 0x80);
+    }
+}
+
+#[test]
 fn sc_bus_read_hack_stops_before_float_or_contention() {
     for port in [0xe0, 0x9d] {
         let mut machine = System::sg_boot_configured(
@@ -214,7 +246,7 @@ fn sc_bus_read_hack_stops_before_float_or_contention() {
             [0xdb, port, 0x76].into(),
             None,
             None,
-            VideoHacks::TI_DEFAULT,
+            VideoHacks::STRICT,
             NonZeroU64::MIN,
         )
         .unwrap();
@@ -286,7 +318,7 @@ fn sg_pause_and_sc_reset_generate_one_nmi_per_press_without_resetting_devices() 
 #[test]
 fn sg_state_refuses_sega_memory_control_bits() {
     let machine = boot(SG, &[0x76], None);
-    let chip = &machine.machine.sys;
+    let chip = machine.machine();
     let mut image = Sms::scalar_seed(chip);
     assert_eq!(SmsMachine::validate(&image, chip.config()), Ok(()));
     image.base.bus.io.memory_control = 0x40;
@@ -315,8 +347,8 @@ fn sg_nominal_field_contains_228_cpu_t_states_per_line() {
                 machine.run_until(&mut Play, Time::md(at), &mut slot),
                 RunOutcome::Reached(_)
             ));
-            assert_eq!(machine.machine.sys.cpu.now(), at);
-            let BoardVideo::Ti(vdp) = &machine.machine.sys.vdp else {
+            assert_eq!(machine.machine().cpu.now(), at);
+            let BoardVideo::Ti(vdp) = &machine.machine().vdp else {
                 panic!("TI board")
             };
             assert_eq!(vdp.next_dot(), (at, u16::try_from(line % 262).unwrap(), 0));
@@ -341,7 +373,7 @@ fn sn76489a_write_on_clock_tie_noise_sequence_and_zero_reload() {
         machine.run_with_audio(&mut Play, Time::md(tie + 1), &mut slot, &mut pcm),
         RunOutcome::Reached(_)
     ));
-    assert_eq!(machine.machine.sys.audio.psg.state(), reference.state());
+    assert_eq!(machine.machine().audio.psg.state(), reference.state());
     let mut sequence = Vec::new();
     let mut last = 0;
     let mut tone_changes = Vec::new();
@@ -352,7 +384,7 @@ fn sn76489a_write_on_clock_tie_noise_sequence_and_zero_reload() {
             machine.run_with_audio(&mut Play, Time::md(at), &mut slot, &mut pcm),
             RunOutcome::Reached(_)
         ));
-        let psg = machine.machine.sys.audio.psg.view();
+        let psg = machine.machine().audio.psg.view();
         if input >= 64 && last != psg.lfsr {
             sequence.push(psg.lfsr);
             last = psg.lfsr;
@@ -454,7 +486,7 @@ fn pal_sc_inputs_count_from_the_common_origin_without_drift() {
         // to infer from the next CPU observation.
         let t = approximate / (12 * PAL_T) * (12 * PAL_T) + PAL_T / 2;
         super::tests::run(&mut machine, &mut exec, t + 1, &mut recovery);
-        let m = &machine.machine.sys;
+        let m = machine.machine();
         let expected = inputs(t, 3_580_000);
         assert_eq!(12 * exec.obs.0, expected);
         assert_eq!(m.audio.psg.state().reached() / Z, expected);
@@ -526,7 +558,7 @@ fn pal_sc_exclusive_tie_replays_bus_indices_pcm_and_phase() {
     let video_prefix = actual.dots.0.len();
     let pcm_prefix = actual.pcm.0.len();
     let trace_prefix = actual.trace.0.len();
-    let m = &split.machine.sys;
+    let m = split.machine();
     assert_eq!(m.bus.transaction.pending_effect(), Some(TIE));
     assert_eq!(m.audio.psg.state().reached() / Z, TIE / PAL_T - 1);
     let mut psg = Psg::power_on(PAL_SC.psg_config());
@@ -542,7 +574,7 @@ fn pal_sc_exclusive_tie_replays_bus_indices_pcm_and_phase() {
         .unwrap();
 
     actual.run(&mut split, TIE + 1);
-    assert_eq!(split.machine.sys.audio.psg.state(), psg.state());
+    assert_eq!(split.machine().audio.psg.state(), psg.state());
     assert_eq!(actual.pcm.0.len(), pcm_prefix + 1);
     assert_eq!(actual.dots.0.len(), video_prefix + 1);
     assert_eq!(actual.dots.0[video_prefix].0, TIE);
@@ -603,7 +635,7 @@ fn sc_split_file_positional_and_slot_restore_match_native_outputs() {
     out(&mut rom, 0xdf, 0x92);
     out(&mut rom, 0xde, 6);
     input_to(&mut rom, 0xdd, 0x8000); // Store in volatile cart RAM.
-    out(&mut rom, 0xbe, 0x51); // Delayed TI write is pending at the cut.
+    out(&mut rom, 0xbe, 0x51); // This TI write waits for its slot at the cut.
     rom.push(0x76);
     rom.resize(0x8000, 0);
     let make = || {
@@ -621,7 +653,8 @@ fn sc_split_file_positional_and_slot_restore_match_native_outputs() {
         }
         machine
     };
-    let cut = 120 * Z + 1; // After the final OUT, before the TI transfer completes.
+    // The final OUT ends at 114 T-states, dot 171. The slot is at dot 177.
+    let cut = 115 * Z + 1;
     let mut split = make();
     let mut prefix = Dots::default();
     let mut pcm_prefix = Pcm::default();
@@ -716,7 +749,7 @@ fn sg_odd_pad_pins_and_im0_acknowledge() {
             ..
         })
     )));
-    let BoardVideo::Ti(vdp) = &machine.machine.sys.vdp else {
+    let BoardVideo::Ti(vdp) = &machine.machine().vdp else {
         panic!("TI board")
     };
     assert!(vdp.irq_asserted());
@@ -737,13 +770,13 @@ fn pal_sc_odd_tick_warm_reset_replays_across_the_first_input_edge() {
     machine.save(&mut initial).unwrap();
     let mut straight = PalCapture::default();
     straight.run(&mut machine, end);
-    assert_eq!(machine.machine.sys.bus.reset_at, reset);
+    assert_eq!(machine.machine().bus.reset_at, reset);
     let hash = super::tests::hash(&mut machine);
 
     machine.load(&mut initial).unwrap();
     let mut split = PalCapture::default();
     split.run(&mut machine, reset + PAL_T);
-    assert_eq!(machine.machine.sys.audio.psg.state().reached(), 0);
+    assert_eq!(machine.machine().audio.psg.state().reached(), 0);
     let mut file_tools = machine.sms_file_tools().unwrap();
     let mut file = vec![0; file_tools.size_bound()];
     let len = machine.sms_save_file(&mut file, &mut file_tools).unwrap();
@@ -751,7 +784,7 @@ fn pal_sc_odd_tick_warm_reset_replays_across_the_first_input_edge() {
         .sms_load_file(&file[..len], &mut file_tools)
         .unwrap();
     split.run(&mut machine, reset + PAL_T + 1);
-    assert_eq!(machine.machine.sys.audio.psg.state().reached(), Z);
+    assert_eq!(machine.machine().audio.psg.state().reached(), Z);
     split.run(&mut machine, end);
 
     assert_eq!(split.trace.0, straight.trace.0);

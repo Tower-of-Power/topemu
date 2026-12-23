@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::vec::Vec;
-use top_core::tdo::{PBUS_SLOTS, TdoController};
+use top_core::tdo::{PBUS_SLOTS, TdoController, prelude::*};
 use top_host_api::{ControlError, EventError, HostEventKind, PortDevice, StateError, Time};
 use top_state::{Get, Pod, Put};
 

@@ -15,6 +15,7 @@ pub mod keyboard;
 pub mod observe;
 #[path = "debug/pcfx_timing.rs"]
 pub mod pcfx_timing;
+pub mod wire;
 
 pub use achievements::{AchievementConsole, AchievementMemory};
 pub use av::*;
@@ -22,6 +23,7 @@ pub use debug::*;
 pub use top_bus::av::{Level, RumbleMotor};
 pub use top_time::{DomainId, Time};
 pub mod a5200;
+pub mod a8;
 
 /// Registered SVP clock enhancement, shared by session and host settings.
 pub const SVP_CLOCK_KEY: &str = "HACK-0021";
@@ -308,8 +310,9 @@ pub mod lynx_buttons {
 
 /// Host events are the only way in for outside input (ADR-0003 §10).
 /// `CoreSession::reset` and the `MediaControl` setters push the same
-/// events, stamped at the current cut. Movie and netplay encodings must assign
-/// stable, explicit event tags independent of variant order.
+/// events, stamped at the current cut. Movies and netplay need stable, explicit
+/// event tags independent of variant order: a new variant also takes the next
+/// free tag in [`wire`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HostEventKind {
     /// The whole state of one pad. Bit `n` of `buttons` is libretro's
@@ -518,6 +521,8 @@ pub enum HostEventKind {
     },
     /// Absolute CX52 controls and guest key and trigger levels.
     Atari5200(a5200::ControllerInput),
+    /// Atari XEGS keyboard, console and controller levels, and jack swaps.
+    Atari8Bit(a8::Input),
     /// Atari 7800 momentary Pause switch (active-low SWCHB D3).
     AtariPause {
         pressed: bool,

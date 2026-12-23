@@ -10,8 +10,10 @@ use top_bus::av::{
 };
 
 use super::{
-    GBA_VIDEO_SOURCE, Gba, GbaCut, MasterCycle, RunError, System,
-    board::{FIELD, reference},
+    GBA_VIDEO_SOURCE, Gba, GbaCut, GbaExt, GbaFieldExt, MasterCycle, OWNER, RunError, System,
+    board::{FIELD, Machine, reference},
+    check_target,
+    power::Power,
 };
 
 /// Width of the canonical GBA LCD aperture.
@@ -30,21 +32,21 @@ const LCD_PAIRS: usize = GBA_LCD_WIDTH * GBA_LCD_HEIGHT / 2;
 pub(super) struct PixelOutput<'a> {
     out: &'a mut dyn FrameSink,
     even: PixelCode,
-    edge: u64,
+    power: Power,
 }
 
 impl<'a> PixelOutput<'a> {
-    pub(super) fn new(out: &'a mut dyn FrameSink, edge: u64) -> Self {
+    pub(super) fn new(out: &'a mut dyn FrameSink, power: Power) -> Self {
         Self {
             out,
             even: PixelCode(0),
-            edge,
+            power,
         }
     }
 }
 
 impl AgbPixelSink for PixelOutput<'_> {
-    fn pixel(&mut self, _: MasterCycle, x: u16, y: u16, bgr555: u16) {
+    fn pixel(&mut self, at: MasterCycle, x: u16, y: u16, bgr555: u16) {
         if self.out.wants_pixels() {
             let code = PixelCode(GBA_VIDEO_SOURCE.pixel_tag() | u32::from(bgr555));
             if x & 1 == 0 {
@@ -54,7 +56,7 @@ impl AgbPixelSink for PixelOutput<'_> {
                 // starts a distinct span eight oscillator cycles later.
                 let span = Span {
                     raster: y,
-                    start: self.edge,
+                    start: self.power.edge(at.0),
                     period: 0,
                 };
                 self.out.positioned_span(x - 1, span, &[self.even, code]);
@@ -100,13 +102,34 @@ pub struct GbaField {
     clock_offset: u64,
 }
 
-impl System<Gba> {
-    /// Open a field at the current cut. Starting in the middle of an
-    /// interval captures the suffix and produces an incomplete field.
-    #[must_use]
-    pub fn gba_field(&self) -> GbaField {
+impl Machine {
+    /// Exclusive end of a retained field: its physical edge or ceiling.
+    pub(super) fn field_target(&self, field: GbaField) -> GbaCut {
+        GbaCut::new(
+            self.field_edge(field)
+                .unwrap_or(field.ceiling)
+                .min(field.ceiling),
+        )
+    }
+
+    fn field_edge(&self, field: GbaField) -> Option<u64> {
+        let live = self
+            .firmware
+            .power
+            .next(self.devices.ppu.next_field_edge().0);
+        let live = if live == field.start.edge() && field.first_pixel.is_some() {
+            live.saturating_add(FIELD_TICKS)
+        } else {
+            live
+        };
+        (live != u64::MAX && !self.resets_at(live)).then_some(live)
+    }
+}
+
+impl GbaFieldExt for System<Gba> {
+    fn gba_field(&self) -> GbaField {
         let start = self.gba_cut();
-        let sys = &self.machine.sys;
+        let sys = self.machine();
         let edge = start.edge();
         let boundary = sys.firmware.power.next(sys.devices.ppu.next_field_edge().0) == edge
             && !sys.resets_at(edge);
@@ -126,33 +149,11 @@ impl System<Gba> {
         }
     }
 
-    /// Re-evaluate the pending physical boundary within the retained ceiling.
-    #[must_use]
-    pub fn gba_field_target(&self, field: GbaField) -> GbaCut {
-        GbaCut::new(
-            self.field_edge(field)
-                .unwrap_or(field.ceiling)
-                .min(field.ceiling),
-        )
+    fn gba_field_target(&self, field: GbaField) -> GbaCut {
+        self.machine().field_target(field)
     }
 
-    fn field_edge(&self, field: GbaField) -> Option<u64> {
-        let sys = &self.machine.sys;
-        let live = sys.firmware.power.next(sys.devices.ppu.next_field_edge().0);
-        let live = if live == field.start.edge() && field.first_pixel.is_some() {
-            live.saturating_add(FIELD_TICKS)
-        } else {
-            live
-        };
-        (live != u64::MAX && !sys.resets_at(live)).then_some(live)
-    }
-
-    /// Run to the retained field's exclusive physical edge or ceiling.
-    /// The caller can pair the LCD writer with a PCM sink via `FrameSink`.
-    ///
-    /// # Errors
-    /// Rejects a field outside the current continuation or invalid state.
-    pub fn run_gba_field(
+    fn run_gba_field(
         &mut self,
         field: GbaField,
         out: &mut dyn FrameSink,
@@ -160,11 +161,7 @@ impl System<Gba> {
         self.run_gba_field_prefix(field, GbaCut::new(u64::MAX), out)
     }
 
-    /// Retain the field ceiling while accepting an earlier caller cut.
-    ///
-    /// # Errors
-    /// Rejects cuts before the current continuation.
-    pub fn run_gba_field_prefix(
+    fn run_gba_field_prefix(
         &mut self,
         field: GbaField,
         limit: GbaCut,
@@ -175,35 +172,33 @@ impl System<Gba> {
             return Err(RunError::PastCut);
         }
         let target = self.gba_field_target(field).min(limit);
-        self.check_target(target)?;
+        check_target(self, target)?;
         if current == target {
             return Ok(current);
         }
-        self.machine.sys.mutation_admitted = false;
-        loop {
-            let target = self.gba_field_target(field).min(limit);
-            let edge = self.machine.sys.next();
+        let mut access = self.access(&OWNER);
+        let mut pass = access.begin_pass();
+        let machine = pass.machine_mut();
+        machine.mutation_admitted = false;
+        let end = loop {
+            let target = machine.field_target(field).min(limit);
+            machine.run_quiet(target.edge(), out);
+            let edge = machine.next();
             if edge >= target.edge() {
-                self.machine.set_cut(target.into());
-                return Ok(target);
+                break target;
             }
-            self.machine.sys.step(edge, out, None);
-        }
+            machine.step(edge, out, None);
+        };
+        pass.commit(end.into());
+        Ok(end)
     }
 
-    /// Publish the captured prefix. A ceiling or a missing or truncated
-    /// picture prefix yields a field with no canonical digest.
-    #[must_use]
-    pub fn finish_gba_field<'a>(
-        &self,
-        field: GbaField,
-        writer: FieldWriter<'a>,
-    ) -> Option<Field<'a>> {
+    fn finish_gba_field<'a>(&self, field: GbaField, writer: FieldWriter<'a>) -> Option<Field<'a>> {
         let end = self.gba_cut();
         if end != self.gba_field_target(field) {
             return None;
         }
-        let aligned = self.field_edge(field) == Some(end.edge());
+        let aligned = self.machine().field_edge(field) == Some(end.edge());
         let complete = writer.prefix().codes() == GBA_LCD_WIDTH * GBA_LCD_HEIGHT;
         let mut output = writer.finish(FieldInfo {
             index: field.index,
@@ -218,8 +213,7 @@ impl System<Gba> {
         });
         output.source = GBA_VIDEO_SOURCE;
         let pause = self
-            .machine
-            .sys
+            .machine()
             .firmware
             .power
             .offset

@@ -4,14 +4,14 @@ component: "PRO EDIO capacity"
 question: "Which replies, status, file position and partial data result when a write exceeds free space?"
 impact: high
 impact_note: silent save loss
-filed_from: "[32X CD RAM carts](../../crates/top-core/src/x32cd/ram_cart.rs and ../../crates/top-core/src/x32/pro.rs) (reference 798, 2026-12-12)"
+filed_from: "[32X CD RAM carts](../../crates/top-cart/src/x32cd/ram_cart.rs and ../../crates/top-core/src/x32/pro.rs) (reference 798, 2026-12-12)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0823 — Mega EverDrive PRO EDIO writes on a full card
 
 - System — `32x` and `32xcd`
 - Impact — high, silent save loss or a stalled FIFO
-- Pins and contract — [RAM carts §§1 and 6](../../crates/top-core/src/x32/pro/edio.rs)
+- Pins and contract — [RAM carts §§1 and 6](../../crates/top-cart/src/x32/edio.rs)
 
 ## Question
 
@@ -43,6 +43,6 @@ close and reopen to check length and contents. Repeat in append mode.
 
 ## Current implementation choice
 
-C9b is pending. The [§6 proposal](../../crates/top-core/src/x32/pro/edio.rs)
+C9b is pending. The [§6 proposal](../../crates/top-cart/src/x32/edio.rs)
 would refuse the entire request before any payload with reply and status
 `$04`. This virtual-card policy awaits orchestrator approval.

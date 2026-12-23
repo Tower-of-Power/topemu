@@ -23,8 +23,8 @@ use sha2::Sha256;
 use top_core::{
     Play, RunOutcome, System, Time,
     gb::{
-        BootClass, BootError, BootRole, BootRom, BootSource, COLOR_BOOT_LEN, Gb, GbConfig, GbInput,
-        GbProfile, MONO_BOOT_LEN, OFFICIAL_CATALOG,
+        BootClass, BootError, BootRole, BootRom, BootSource, COLOR_BOOT_LEN, Gb, GbConfig, GbExt,
+        GbInput, GbProfile, MONO_BOOT_LEN, OFFICIAL_CATALOG,
         boot::{OPEN_CATALOG, resolve_open},
         gb_buttons, handover_state, resolve_official,
     },

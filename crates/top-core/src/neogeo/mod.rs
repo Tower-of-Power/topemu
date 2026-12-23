@@ -56,11 +56,25 @@
 //! `$202000..=$2FFFFF` fall through to the plain banked P window (S-NG-PROT
 //! R6, quirk 50, U-2437).
 
+//!
+//! ## Physical units and connectors
+//!
+//! | Unit or connector | Implementation | Kernel needed |
+//! |---|---|---|
+//! | AES/MVS main board (68000, Z80, RAM and bus wiring) | `mod.rs`, `bus`, `memory`; `top_neogeo::{board, profile, variant, map, regs, irq, latch, watchdog, link}` | Assembly and bus wiring only |
+//! | Video and sound chips | `top_lspc`, `top_opnb`; `top_neogeo::{fetch, pcm}`; `mod.rs`, `audio` | Video and audio scheduling, interrupt delivery and observation |
+//! | Cartridge, slot and multi-slot backplane | `top_cart::neogeo`; `top_neogeo::{slots, protection, cart_ram}` | No |
+//! | Memory card and JEIDA slot | `top_neogeo::card` | No |
+//! | MVS cabinet (coins, test/service, DIP switches, battery RAM, LEDs and marquee) | `top_neogeo::{mvs, slots}` | No |
+//! | Cabinet calendar | `top_neogeo::rtc` | No |
+//! | Controller ports, standard pads, mahjong panel, trackball, dial and four-player splitter | `top_neogeo::{regs, peripherals}` | No |
+//! | Cartridge multi-play link port | `top_neogeo::cart_link` (disconnected endpoint) | No |
+
 mod audio;
 mod bus;
 mod debugger;
+mod ext;
 mod memory;
-mod sound_player;
 mod state;
 
 #[cfg(test)]
@@ -84,6 +98,7 @@ pub use top_neogeo::protection::{
 };
 pub use top_neogeo::rtc::{Calendar, RtcPolicy, Upd4990a};
 pub use top_neogeo::slots;
+pub use top_neogeo::sound_player::{SoundPlayer, SoundPlayerBackend};
 pub use top_neogeo::variant::{
     AudioOutput, Availability, BoardVariant, CardSlot, Chipset, TvStandard, VariantFlags,
     VariantSpec,
@@ -97,7 +112,7 @@ pub use debugger::{
     NeoGeoBanksProtectionView, NeoGeoCpu, NeoGeoDebugMemory, NeoGeoFixSource, NeoGeoMemoryChange,
     NeoGeoMemoryWrite, NeoGeoProtectionView, NeoGeoSystemSnapshot, NeoGeoWriteSpace,
 };
-pub use sound_player::{SoundPlayer, SoundPlayerBackend};
+pub use ext::{NeoGeoDebugExt, NeoGeoExt, NeoGeoStateExt};
 pub use state::NeoGeoScalars;
 pub use top_lspc::{
     Beam, Controls as LspcControls, Fetch, HEIGHT as VIDEO_HEIGHT, Pixel, Signal, Surface,
@@ -106,9 +121,14 @@ pub use top_lspc::{
 pub use top_opnb::{OpnbSnapshot, StemMask};
 pub use top_time::NeoGeoTimebase;
 
+/// The extension traits, for callers that use the console's methods.
+pub mod prelude {
+    pub use super::{NeoGeoDebugExt, NeoGeoExt, NeoGeoStateExt};
+}
+
 use crate::{
-    Composition, Exec, Execution, Resource, ResourceTable, Rewind, RunFault, RunOutcome,
-    SubmitError, System, TableKind,
+    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, Rewind, RunFault,
+    RunOutcome, Scratch, SubmitError, System, TableKind,
     profile::{Hooks, Stage},
 };
 use alloc::boxed::Box;
@@ -116,12 +136,17 @@ use audio::Audio;
 use core::num::NonZeroU64;
 use memory::{Controls, Memory};
 use sha2::{Digest, Sha256};
+use state::{FileConfig, validate_cut};
 use top_bus::{
     EdgeRule, Event, Filter, InputKind, Limit, Master, ProbeEvent, Received, Receiver, RecordPhase,
     Stop,
 };
 use top_m68000::{Config, Inputs, M68000};
-use top_state::{MachineIdentity, Slot, StateError, Synced, pod_enum, pod_struct};
+use top_state::{
+    Form, MachineIdentity, Slot, StateError, Stateful, Synced,
+    file::{self, Directory, Error, LoadReport, MediaPolicy},
+    pod_enum, pod_struct,
+};
 use top_time::{ClockDef, DomainId, Ratio, Time, Timebase};
 use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
 
@@ -419,7 +444,7 @@ impl NeoGeoConfig {
         self.board
     }
 
-    /// Explicit board variant when booted through [`System::neogeo_boot_variant`].
+    /// Explicit board variant when booted through [`NeoGeo::boot_variant`].
     #[must_use]
     pub const fn variant(&self) -> Option<BoardVariant> {
         self.variant
@@ -746,9 +771,20 @@ pub(super) const fn batched<X: Exec>() -> bool {
     !X::OBSERVED && !X::COUNTED && !X::STEPPED
 }
 
+/// Restricts machine edits to this family.
+mod owner {
+    pub struct Key(());
+    pub(super) const KEY: Key = Key(());
+}
+
+impl MachineOwner for NeoGeo {
+    type Key = owner::Key;
+}
+
 impl Composition for NeoGeo {
     type Machine = NeoGeoMachine;
     const REFERENCE_DOMAIN: DomainId = DomainId::NgMvs;
+    const PROFILE_RECOVERY: bool = true;
 
     fn table(_kind: TableKind) -> &'static ResourceTable {
         &TABLE
@@ -765,7 +801,7 @@ impl Composition for NeoGeo {
     fn run<X: Exec>(m: &mut NeoGeoMachine, exec: &mut Execution<'_, X>, from: u64) {
         let target = Time {
             domain: m.config.board.domain(),
-            edge: exec.target,
+            edge: exec.target(),
         };
         Self::run_interval(m, exec, from, target).expect("NeoGeo runs cannot fault");
     }
@@ -777,11 +813,11 @@ impl Composition for NeoGeo {
         _target: Time,
     ) -> Result<(), (Time, RunFault)> {
         let mut deadlines = m.deadlines(from);
-        while from < exec.target {
+        while from < exec.target() {
             debug_assert_eq!(deadlines, m.deadlines(from));
             let at = m.next_with(deadlines);
             exec.check_frontier(at);
-            if at >= exec.target {
+            if at >= exec.target() {
                 break;
             }
             exec.verify_cut(at);
@@ -791,9 +827,9 @@ impl Composition for NeoGeo {
         }
         // A provisional debugger pass may have executed the stop tick; its
         // replay integrates only to the retained exclusive cut.
-        let cut = exec.stop_at.min(exec.target);
+        let cut = exec.stop_at().min(exec.target());
         if m.audio.mixer.at() <= cut {
-            let _scope = exec.exec.hooks().scope(Stage::NgcdMix);
+            let _scope = exec.policy().hooks().scope(Stage::NgcdMix);
             m.audio.advance_to(cut);
         }
         Ok(())
@@ -895,7 +931,7 @@ impl NeoGeoMachine {
                 self.reset(exec, at);
             }
         }
-        let hooks = exec.exec.hooks();
+        let hooks = exec.policy().hooks();
         self.video_events(at, hooks);
         self.audio_service(at, hooks);
 
@@ -907,8 +943,7 @@ impl NeoGeoMachine {
         self.effect(exec, MAIN, at);
         if self.controls.displays.active_slot() != slot_before {
             // Slot switch reset the Z80, YM2610, link and cancelled any strobe.
-            exec.boundaries[2..4].fill(None);
-            exec.irq_at[1] = None;
+            exec.forget_announcements(SOUND);
         }
         self.effect_with(exec, SOUND, at, rom_source);
 
@@ -921,7 +956,7 @@ impl NeoGeoMachine {
         // Deadlines after this tick. The one being serviced has moved on,
         // so the CPU window is the open interval up to the next one.
         let until = if batched::<X>() {
-            self.deadlines(at + 1).next().min(exec.target)
+            self.deadlines(at + 1).next().min(exec.target())
         } else {
             at + 1
         };
@@ -960,7 +995,7 @@ impl NeoGeoMachine {
             && self.controls.records[0].phase() == RecordPhase::Idle
             && self.main.now() == self.main.skipped_now(self.main.now())
         {
-            let target = until.min(exec.target);
+            let target = until.min(exec.target());
             let period = u64::from(grid.m68000().get());
             if self.main.now() < target {
                 let mut clocks = (target - self.main.now()).div_ceil(period);
@@ -977,7 +1012,7 @@ impl NeoGeoMachine {
         } else {
             exec.steps()
         };
-        while at < exec.target && (at..until).contains(&self.next_main()) {
+        while at < exec.target() && (at..until).contains(&self.next_main()) {
             // A later phase reuses the input image only while the pin is stable.
             debug_assert!(
                 self.main.now() == at
@@ -988,7 +1023,7 @@ impl NeoGeoMachine {
                             self.main.now(),
                         )
             );
-            let _scope = exec.exec.hooks().scope(Stage::M68000);
+            let _scope = exec.policy().hooks().scope(Stage::M68000);
             let mut bus = bus::Port::new(
                 exec,
                 until,
@@ -1020,9 +1055,9 @@ impl NeoGeoMachine {
     ) {
         let grid = self.config.board.grid();
         let steps = if until == at + 1 { 1 } else { exec.steps() };
-        while at < exec.target && (at..until).contains(&self.next_sound()) {
+        while at < exec.target() && (at..until).contains(&self.next_sound()) {
             debug_assert!(self.sound.now() == at || inputs == self.sound_inputs(self.sound.now()));
-            let _scope = exec.exec.hooks().scope(Stage::Z80);
+            let _scope = exec.policy().hooks().scope(Stage::Z80);
             let mut bus = bus::Port::new(
                 exec,
                 until,
@@ -1177,7 +1212,7 @@ impl NeoGeoMachine {
             .select_bank(self.controls.regs.latch.palette_bank());
         self.main = M68000::power_on(
             self.config.main_cpu(),
-            crate::md::initial_main(),
+            crate::cpu_identity::initial_main(),
             grid.align_up(&main_clock(board), self.time(at)),
         );
         self.sound = Z80::new(
@@ -1185,8 +1220,8 @@ impl NeoGeoMachine {
             top_z80::Registers::power_on(),
             grid.align_up(&sound_clock(board), self.time(at)),
         );
-        exec.boundaries[..4].fill(None);
-        exec.irq_at[..2].fill(None);
+        exec.forget_announcements(MAIN);
+        exec.forget_announcements(SOUND);
         if X::OBSERVED {
             for master in [MAIN, SOUND] {
                 exec.probe(&ProbeEvent::Accept {
@@ -1307,7 +1342,7 @@ impl From<FirmwareError> for BootError {
     }
 }
 
-impl System<NeoGeo> {
+impl NeoGeo {
     /// Boot one board with its firmware and an optional cartridge, at tick zero.
     ///
     /// The cartridge regions are normalized (S-NG-CART layout). An absent
@@ -1316,13 +1351,13 @@ impl System<NeoGeo> {
     ///
     /// # Errors
     /// [`BootError`] when a region is too large for its bus or the state layout fails.
-    pub fn neogeo_boot(
+    pub fn boot(
         board: Board,
         firmware: Firmware,
         cartridge: Option<Cartridge>,
         instance: NonZeroU64,
-    ) -> Result<Self, BootError> {
-        Self::neogeo_boot_cabinet(
+    ) -> Result<System<Self>, BootError> {
+        Self::boot_cabinet(
             board,
             firmware,
             cartridge,
@@ -1337,14 +1372,14 @@ impl System<NeoGeo> {
     /// # Errors
     /// [`BootError`] when a region is too large for its bus, the cabinet inputs
     /// do not fit the board or the state layout fails.
-    pub fn neogeo_boot_cabinet(
+    pub fn boot_cabinet(
         board: Board,
         firmware: Firmware,
         cartridge: Option<Cartridge>,
         cabinet: &CabinetBoot,
         instance: NonZeroU64,
-    ) -> Result<Self, BootError> {
-        Self::neogeo_boot_with(
+    ) -> Result<System<Self>, BootError> {
+        Self::boot_with(
             board,
             firmware,
             cartridge,
@@ -1361,15 +1396,15 @@ impl System<NeoGeo> {
     /// # Errors
     /// [`BootError`] when a region is too large for its bus, the cabinet or
     /// card boot inputs do not fit the board, or the state layout fails.
-    pub fn neogeo_boot_with(
+    pub fn boot_with(
         board: Board,
         firmware: Firmware,
         cartridge: Option<Cartridge>,
         cabinet: &CabinetBoot,
         card: &CardBoot,
         instance: NonZeroU64,
-    ) -> Result<Self, BootError> {
-        Self::neogeo_boot_with_cart_ram(
+    ) -> Result<System<Self>, BootError> {
+        Self::boot_with_cart_ram(
             board,
             firmware,
             cartridge,
@@ -1387,15 +1422,15 @@ impl System<NeoGeo> {
     /// qualified or implemented, [`BootError::VariantMismatch`] if the cabinet
     /// wiring disagrees with the variant, or [`BootError::Card`] if a card is
     /// supplied for a board without a card slot.
-    pub fn neogeo_boot_variant(
+    pub fn boot_variant(
         variant: BoardVariant,
         firmware: Firmware,
         cartridge: Option<Cartridge>,
         cabinet: &CabinetBoot,
         card: &CardBoot,
         instance: NonZeroU64,
-    ) -> Result<Self, BootError> {
-        Self::neogeo_boot_variant_with_controller(
+    ) -> Result<System<Self>, BootError> {
+        Self::boot_variant_with_controller(
             variant,
             ControllerKind::Standard,
             firmware,
@@ -1410,11 +1445,11 @@ impl System<NeoGeo> {
     /// wiring (I-NG-PAD2, #931).
     ///
     /// # Errors
-    /// Same as [`Self::neogeo_boot_variant`], plus [`BootError::Controller`]
+    /// Same as [`Self::boot_variant`], plus [`BootError::Controller`]
     /// when the peripheral requires an MVS connector that this board or variant
     /// does not fit.
     #[allow(clippy::too_many_arguments)]
-    pub fn neogeo_boot_variant_with_controller(
+    pub fn boot_variant_with_controller(
         variant: BoardVariant,
         controller: ControllerKind,
         firmware: Firmware,
@@ -1422,7 +1457,7 @@ impl System<NeoGeo> {
         cabinet: &CabinetBoot,
         card: &CardBoot,
         instance: NonZeroU64,
-    ) -> Result<Self, BootError> {
+    ) -> Result<System<Self>, BootError> {
         if !variant.is_available() {
             return Err(BootError::VariantUnavailable(variant));
         }
@@ -1440,7 +1475,7 @@ impl System<NeoGeo> {
         cartridges[0] = cartridge;
         let cart_rams: [CartRamBoot; memory::MAX_SLOTS] =
             core::array::from_fn(|_| CartRamBoot::default());
-        Self::neogeo_boot_inner(
+        Self::assemble(
             Some(variant),
             board,
             variant.spec().slots,
@@ -1464,7 +1499,7 @@ impl System<NeoGeo> {
     /// variant, [`BootError::SlotCount`] if more cartridges or RAM images are
     /// supplied than the board has slots, or [`BootError::Card`] if a card is
     /// supplied for a board without a card slot.
-    pub fn neogeo_boot_slots(
+    pub fn boot_slots(
         variant: BoardVariant,
         firmware: Firmware,
         cartridges: &[Option<Cartridge>],
@@ -1472,7 +1507,7 @@ impl System<NeoGeo> {
         card: &CardBoot,
         cart_rams: &[CartRamBoot],
         instance: NonZeroU64,
-    ) -> Result<Self, BootError> {
+    ) -> Result<System<Self>, BootError> {
         if !variant.is_available() {
             return Err(BootError::VariantUnavailable(variant));
         }
@@ -1496,7 +1531,7 @@ impl System<NeoGeo> {
         for (dst, src) in rams.iter_mut().zip(cart_rams.iter()) {
             dst.clone_from(src);
         }
-        Self::neogeo_boot_inner(
+        Self::assemble(
             Some(variant),
             board,
             slot_count,
@@ -1517,7 +1552,7 @@ impl System<NeoGeo> {
     /// # Errors
     /// [`BootError`] when a region is too large for its bus, any boot input
     /// does not fit the board or cartridge profile, or the state layout fails.
-    pub fn neogeo_boot_with_cart_ram(
+    pub fn boot_with_cart_ram(
         board: Board,
         firmware: Firmware,
         cartridge: Option<Cartridge>,
@@ -1525,13 +1560,13 @@ impl System<NeoGeo> {
         card: &CardBoot,
         cart_ram: &CartRamBoot,
         instance: NonZeroU64,
-    ) -> Result<Self, BootError> {
+    ) -> Result<System<Self>, BootError> {
         let mut cartridges: [Option<Cartridge>; memory::MAX_SLOTS] = core::array::from_fn(|_| None);
         cartridges[0] = cartridge;
         let mut cart_rams: [CartRamBoot; memory::MAX_SLOTS] =
             core::array::from_fn(|_| CartRamBoot::default());
         cart_rams[0] = cart_ram.clone();
-        Self::neogeo_boot_inner(
+        Self::assemble(
             None,
             board,
             1,
@@ -1550,10 +1585,10 @@ impl System<NeoGeo> {
     /// AES accepts only [`ControllerKind::Standard`].
     ///
     /// # Errors
-    /// Same as [`Self::neogeo_boot_with_cart_ram`], plus [`BootError::Controller`]
+    /// Same as [`Self::boot_with_cart_ram`], plus [`BootError::Controller`]
     /// if a special peripheral is requested on the AES.
     #[allow(clippy::too_many_arguments)]
-    pub fn neogeo_boot_with_controller(
+    pub fn boot_with_controller(
         board: Board,
         controller: ControllerKind,
         firmware: Firmware,
@@ -1561,7 +1596,7 @@ impl System<NeoGeo> {
         cabinet: &CabinetBoot,
         card: &CardBoot,
         instance: NonZeroU64,
-    ) -> Result<Self, BootError> {
+    ) -> Result<System<Self>, BootError> {
         if !controller_fits(board, None, controller) {
             return Err(BootError::Controller);
         }
@@ -1569,14 +1604,14 @@ impl System<NeoGeo> {
         cartridges[0] = cartridge;
         let cart_rams: [CartRamBoot; memory::MAX_SLOTS] =
             core::array::from_fn(|_| CartRamBoot::default());
-        Self::neogeo_boot_inner(
+        Self::assemble(
             None, board, 1, controller, firmware, cartridges, cabinet, card, &cart_rams, instance,
         )
     }
 
     #[allow(clippy::too_many_arguments)] // Combines variant, multi-slot, controller and cart-RAM boot inputs.
     #[allow(clippy::too_many_lines)] // Validate one boot configuration before constructing the machine.
-    fn neogeo_boot_inner(
+    fn assemble(
         variant: Option<BoardVariant>,
         board: Board,
         slot_count: u8,
@@ -1587,7 +1622,7 @@ impl System<NeoGeo> {
         card: &CardBoot,
         cart_rams: &[CartRamBoot; memory::MAX_SLOTS],
         instance: NonZeroU64,
-    ) -> Result<Self, BootError> {
+    ) -> Result<System<Self>, BootError> {
         let cabinet_config = CabinetConfig::resolve(board, cabinet)?;
         let card_config = CardConfig::resolve(card)?;
         let cart_ram_profiles: [CartRamProfile; memory::MAX_SLOTS] = core::array::from_fn(|i| {
@@ -1734,7 +1769,7 @@ impl System<NeoGeo> {
         let controls = Controls::new(board, 0, &cabinet_config, &card_config);
         let mut machine = Synced::new(
             NeoGeoMachine {
-                main: M68000::power_on(main_cpu(board), crate::md::initial_main(), 0),
+                main: M68000::power_on(main_cpu(board), crate::cpu_identity::initial_main(), 0),
                 sound: Z80::new(sound_cpu(board), top_z80::Registers::power_on(), 0),
                 memory,
                 controls,
@@ -1748,7 +1783,7 @@ impl System<NeoGeo> {
                 fingerprint,
                 behaviour_epoch: BEHAVIOUR_EPOCH,
                 tables: TABLE.fingerprint(),
-                continuations: &crate::md::continuation_identity(),
+                continuations: &crate::cpu_identity::continuation_identity(),
                 host_event_capacity: u16::try_from(HOST_CAPACITY)
                     .map_err(|_| StateError::Layout)?,
             },
@@ -1757,64 +1792,146 @@ impl System<NeoGeo> {
             domain: grid.domain(),
             edge: 0,
         });
-        Ok(Self::new(machine))
+        Ok(System::from_synced(machine))
+    }
+}
+
+impl NeoGeoExt for System<NeoGeo> {
+    fn neogeo_boot(
+        board: Board,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        NeoGeo::boot(board, firmware, cartridge, instance)
     }
 
-    #[must_use]
-    pub const fn neogeo_board(&self) -> Board {
-        self.machine.sys.config.board
+    fn neogeo_boot_cabinet(
+        board: Board,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        cabinet: &CabinetBoot,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        NeoGeo::boot_cabinet(board, firmware, cartridge, cabinet, instance)
     }
 
-    /// Explicit board variant when booted through [`Self::neogeo_boot_variant`].
-    #[must_use]
-    pub const fn neogeo_variant(&self) -> Option<BoardVariant> {
-        self.machine.sys.config.variant
+    fn neogeo_boot_with(
+        board: Board,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        NeoGeo::boot_with(board, firmware, cartridge, cabinet, card, instance)
     }
 
-    /// Configured controller wiring (S-NG-MVS quirks 16–19).
-    #[must_use]
-    pub const fn neogeo_controller(&self) -> ControllerKind {
-        self.machine.sys.config.controller
+    fn neogeo_boot_variant(
+        variant: BoardVariant,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        NeoGeo::boot_variant(variant, firmware, cartridge, cabinet, card, instance)
     }
 
-    /// Current `$380001` select register and special-peripheral state.
-    #[must_use]
-    pub const fn neogeo_peripherals(&self) -> Peripherals {
-        self.machine.sys.controls.peripherals
+    fn neogeo_boot_variant_with_controller(
+        variant: BoardVariant,
+        controller: ControllerKind,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        NeoGeo::boot_variant_with_controller(
+            variant, controller, firmware, cartridge, cabinet, card, instance,
+        )
     }
 
-    /// Latched 16-bit cabinet output word for Irritating Maze (air jets,
-    /// S-NG-MVS quirk 17, U-2462).
-    #[must_use]
-    pub const fn neogeo_irrmaze_outputs(&self) -> Option<u16> {
-        if matches!(self.machine.sys.config.controller, ControllerKind::IrrMaze) {
-            Some(self.machine.sys.controls.peripherals.irrmaze_outputs())
+    fn neogeo_boot_slots(
+        variant: BoardVariant,
+        firmware: Firmware,
+        cartridges: &[Option<Cartridge>],
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        cart_rams: &[CartRamBoot],
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        NeoGeo::boot_slots(
+            variant, firmware, cartridges, cabinet, card, cart_rams, instance,
+        )
+    }
+
+    fn neogeo_boot_with_cart_ram(
+        board: Board,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        cart_ram: &CartRamBoot,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        NeoGeo::boot_with_cart_ram(
+            board, firmware, cartridge, cabinet, card, cart_ram, instance,
+        )
+    }
+
+    fn neogeo_boot_with_controller(
+        board: Board,
+        controller: ControllerKind,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        NeoGeo::boot_with_controller(
+            board, controller, firmware, cartridge, cabinet, card, instance,
+        )
+    }
+
+    fn neogeo_board(&self) -> Board {
+        self.machine().config.board
+    }
+
+    fn neogeo_variant(&self) -> Option<BoardVariant> {
+        self.machine().config.variant
+    }
+
+    fn neogeo_controller(&self) -> ControllerKind {
+        self.machine().config.controller
+    }
+
+    fn neogeo_peripherals(&self) -> Peripherals {
+        self.machine().controls.peripherals
+    }
+
+    fn neogeo_irrmaze_outputs(&self) -> Option<u16> {
+        if matches!(self.machine().config.controller, ControllerKind::IrrMaze) {
+            Some(self.machine().controls.peripherals.irrmaze_outputs())
         } else {
             None
         }
     }
 
-    /// The resolved fingerprint, behaviour epoch and positional schema.
-    #[must_use]
-    pub const fn neogeo_state_identity(&self) -> ([u8; 16], u32, u64) {
+    fn neogeo_state_identity(&self) -> ([u8; 16], u32, u64) {
         (
-            self.machine.configuration_fingerprint(),
-            self.machine.behaviour_epoch(),
-            self.machine.schema_digest(),
+            self.state().configuration_fingerprint(),
+            self.state().behaviour_epoch(),
+            self.state().schema_digest(),
         )
     }
 
-    /// The `[time, grid]` the machine runs on.
-    #[must_use]
-    pub fn neogeo_grid(&self) -> NeoGeoTimebase {
-        self.machine.sys.grid()
+    fn neogeo_grid(&self) -> NeoGeoTimebase {
+        self.machine().grid()
     }
 
-    /// The sealed boot inputs of the cabinet (MVS only): what a movie or replay
-    /// header carries to reproduce this start.
-    #[must_use]
-    pub fn neogeo_cabinet_seal(&self) -> Option<CabinetSeal> {
-        let config = &self.machine.sys.config;
+    fn neogeo_cabinet_seal(&self) -> Option<CabinetSeal> {
+        let config = &self.machine().config;
         (config.board == Board::Mvs).then_some(CabinetSeal {
             fit: config.cabinet.fit,
             dips: config.cabinet.dips,
@@ -1824,72 +1941,48 @@ impl System<NeoGeo> {
         })
     }
 
-    /// The coin counters and lockouts (MVS only), for the frontend's outputs.
-    #[must_use]
-    pub fn neogeo_cabinet(&self) -> Option<Cabinet> {
-        (self.neogeo_board() == Board::Mvs).then_some(self.machine.sys.controls.cabinet)
+    fn neogeo_cabinet(&self) -> Option<Cabinet> {
+        (self.neogeo_board() == Board::Mvs).then_some(self.machine().controls.cabinet)
     }
 
-    /// The calendar chip as of its last access (MVS only). Its counter is only
-    /// accurate to [`Upd4990a::synced`]; advance a copy to read a later time.
-    #[must_use]
-    pub fn neogeo_rtc(&self) -> Option<Upd4990a> {
-        (self.neogeo_board() == Board::Mvs).then_some(self.machine.sys.controls.rtc)
+    fn neogeo_rtc(&self) -> Option<Upd4990a> {
+        (self.neogeo_board() == Board::Mvs).then_some(self.machine().controls.rtc)
     }
 
-    /// Currently active cartridge slot index (`0..slot_count`).
-    #[must_use]
-    pub const fn neogeo_active_slot(&self) -> u8 {
-        self.machine.sys.controls.displays.active_slot()
+    fn neogeo_active_slot(&self) -> u8 {
+        self.machine().controls.displays.active_slot()
     }
 
-    /// Number of cartridge slots fitted on this board (`1`, `2`, `4`, or `6`).
-    #[must_use]
-    pub const fn neogeo_slot_count(&self) -> u8 {
-        self.machine.sys.config.slot_count
+    fn neogeo_slot_count(&self) -> u8 {
+        self.machine().config.slot_count
     }
 
-    /// Current active slot, LED credit displays and EL marquee state (S-NG-MVS slots).
-    #[must_use]
-    pub const fn neogeo_slot_displays(&self) -> slots::SlotDisplays {
-        self.machine.sys.controls.displays
+    fn neogeo_slot_displays(&self) -> slots::SlotDisplays {
+        self.machine().controls.displays
     }
 
-    /// Whether the Z80's low 32 KiB is currently forced to the active slot's M1
-    /// between a `380021` slot switch and the next Q5 write (S-NG-MVS quirk 4).
-    #[must_use]
-    pub const fn neogeo_z80_m1_override(&self) -> bool {
-        self.machine.sys.controls.z80_m1_override
+    fn neogeo_z80_m1_override(&self) -> bool {
+        self.machine().controls.z80_m1_override
     }
 
-    /// The cartridge multi-play link window of the active slot, when linkable.
-    #[must_use]
-    pub fn neogeo_cart_link(&self) -> Option<CartLink> {
-        let active = self.machine.sys.controls.active_slot();
-        self.machine
-            .sys
+    fn neogeo_cart_link(&self) -> Option<CartLink> {
+        let active = self.machine().controls.active_slot();
+        self.machine()
             .config
             .cart_link_active_at(active)
-            .then_some(self.machine.sys.controls.slots[active].cart_link)
+            .then_some(self.machine().controls.slots[active].cart_link)
     }
 
-    /// The current 64 KiB backup RAM (MVS only). The frontend persists it
-    /// through the confirmed writer; the core only exposes it.
-    #[must_use]
-    pub fn neogeo_backup(&self) -> Option<&[u8]> {
-        self.machine
-            .sys
+    fn neogeo_backup(&self) -> Option<&[u8]> {
+        self.machine()
             .memory
             .backup
             .as_ref()
             .map(top_state::MemBlock::bytes)
     }
 
-    /// The sealed boot inputs of the memory card (AES and MVS): what a movie or
-    /// replay header carries to reproduce this start.
-    #[must_use]
-    pub const fn neogeo_card_seal(&self) -> CardSeal {
-        let card = self.machine.sys.config.card;
+    fn neogeo_card_seal(&self) -> CardSeal {
+        let card = self.machine().config.card;
         CardSeal {
             inserted: card.inserted,
             write_protected: card.write_protected,
@@ -1897,83 +1990,53 @@ impl System<NeoGeo> {
         }
     }
 
-    /// The current memory-card slot state (presence, write-protect switch and
-    /// bank register), on both AES and MVS.
-    #[must_use]
-    pub const fn neogeo_card(&self) -> MemoryCard {
-        self.machine.sys.controls.card
+    fn neogeo_card(&self) -> MemoryCard {
+        self.machine().controls.card
     }
 
-    /// The SHA-256 of the guest-order BIOS image running on this board
-    /// (`firmware_digest[0]`), used by host persistence for MVS cabinet
-    /// BIOS-change detection (ADR-0021 "Durable storage" rule 1).
-    #[must_use]
-    pub const fn neogeo_bios_sha256(&self) -> [u8; 32] {
-        self.machine.sys.config.firmware_digest[0]
+    fn neogeo_bios_sha256(&self) -> [u8; 32] {
+        self.machine().config.firmware_digest[0]
     }
 
-    /// The SHA-256 digests of BIOS, SM1, SFIX and L0 in role order (zero for an
-    /// absent role).
-    #[must_use]
-    pub const fn neogeo_firmware_digests(&self) -> [[u8; 32]; 4] {
-        self.machine.sys.config.firmware_digest
+    fn neogeo_firmware_digests(&self) -> [[u8; 32]; 4] {
+        self.machine().config.firmware_digest
     }
 
-    /// The SHA-256 digests of P, S, M1, V-A, V-B and C in region order for slot
-    /// 0 (zero for an absent region), used to derive cartridge battery RAM keys
-    /// (ADR-0021 "Durable storage").
-    #[must_use]
-    pub const fn neogeo_region_digests(&self) -> [[u8; 32]; 6] {
-        self.machine.sys.config.region_digests[0]
+    fn neogeo_region_digests(&self) -> [[u8; 32]; 6] {
+        self.machine().config.region_digests[0]
     }
 
-    /// The SHA-256 digests of P, S, M1, V-A, V-B and C for `slot`.
-    #[must_use]
-    pub fn neogeo_region_digests_at(&self, slot: usize) -> Option<[[u8; 32]; 6]> {
-        self.machine.sys.config.region_digests.get(slot).copied()
+    fn neogeo_region_digests_at(&self, slot: usize) -> Option<[[u8; 32]; 6]> {
+        self.machine().config.region_digests.get(slot).copied()
     }
 
-    /// The active slot's battery RAM and V-Liner I/O profile.
-    #[must_use]
-    pub fn neogeo_cart_ram_profile(&self) -> CartRamProfile {
-        let active = self.machine.sys.controls.active_slot();
-        self.machine.sys.config.cart_ram_profile_at(active)
+    fn neogeo_cart_ram_profile(&self) -> CartRamProfile {
+        let active = self.machine().controls.active_slot();
+        self.machine().config.cart_ram_profile_at(active)
     }
 
-    /// Slot `slot`'s battery RAM and V-Liner I/O profile.
-    #[must_use]
-    pub fn neogeo_cart_ram_profile_at(&self, slot: usize) -> CartRamProfile {
-        self.machine.sys.config.cart_ram_profile_at(slot)
+    fn neogeo_cart_ram_profile_at(&self, slot: usize) -> CartRamProfile {
+        self.machine().config.cart_ram_profile_at(slot)
     }
 
-    /// The sealed boot inputs of the active slot's cartridge battery RAM, when present.
-    #[must_use]
-    pub fn neogeo_cart_ram_seal(&self) -> Option<CartRamSeal> {
-        let active = self.machine.sys.controls.active_slot();
-        self.machine
-            .sys
+    fn neogeo_cart_ram_seal(&self) -> Option<CartRamSeal> {
+        let active = self.machine().controls.active_slot();
+        self.machine()
             .config
             .cart_ram_profile_at(active)
             .has_ram()
             .then_some(CartRamSeal {
-                image_sha256: self.machine.sys.config.cart_ram_digests[active],
+                image_sha256: self.machine().config.cart_ram_digests[active],
             })
     }
 
-    /// The current 8 KiB battery-backed cartridge RAM of the active slot
-    /// (`BrezzaSoft`, R6). The frontend persists it through
-    /// `top-session::neogeo_persist`.
-    #[must_use]
-    pub fn neogeo_cart_ram(&self) -> Option<&[u8]> {
-        let active = self.machine.sys.controls.active_slot();
+    fn neogeo_cart_ram(&self) -> Option<&[u8]> {
+        let active = self.machine().controls.active_slot();
         self.neogeo_cart_ram_at(active)
     }
 
-    /// The current 8 KiB battery-backed cartridge RAM of `slot`.
-    #[must_use]
-    pub fn neogeo_cart_ram_at(&self, slot: usize) -> Option<&[u8]> {
-        self.machine
-            .sys
+    fn neogeo_cart_ram_at(&self, slot: usize) -> Option<&[u8]> {
+        self.machine()
             .memory
             .cart_ram
             .get(slot)
@@ -1981,51 +2044,28 @@ impl System<NeoGeo> {
             .map(top_state::MemBlock::bytes)
     }
 
-    /// The current V-Liner input port state of the active slot, when fitted.
-    #[must_use]
-    pub fn neogeo_vliner_io(&self) -> Option<VlinerIo> {
-        let active = self.machine.sys.controls.active_slot();
-        self.machine
-            .sys
+    fn neogeo_vliner_io(&self) -> Option<VlinerIo> {
+        let active = self.machine().controls.active_slot();
+        self.machine()
             .config
             .cart_ram_profile_at(active)
             .has_vliner_io()
-            .then_some(self.machine.sys.controls.slots[active].vliner_io)
+            .then_some(self.machine().controls.slots[active].vliner_io)
     }
 
-    /// Replace the live 2 KiB memory-card image and its physical write-protect
-    /// switch (for runtime card swaps; presence changes use
-    /// [`Input::CardInserted`]). Does not alter the boot seal.
-    ///
-    /// # Panics
-    /// Panics if the internal card block length disagrees with `MEMCARD_BYTES`
-    /// (unreachable for a validly constructed machine).
-    pub fn neogeo_replace_card(
-        &mut self,
-        image: &[u8; board::MEMCARD_BYTES],
-        write_protected: bool,
-    ) {
-        assert!(self.machine.sys.memory.card.write(0, image));
-        self.machine
-            .sys
-            .controls
-            .card
-            .set_write_protected(write_protected);
+    fn neogeo_replace_card(&mut self, image: &[u8; board::MEMCARD_BYTES], write_protected: bool) {
+        // The host may swap the card in any state, so debugger history is kept.
+        self.access(&owner::KEY).drive(|machine| {
+            assert!(machine.memory.card.write(0, image));
+            machine.controls.card.set_write_protected(write_protected);
+        });
     }
 
-    /// The current 2 KiB memory-card image (AES and MVS). The frontend persists
-    /// it through the confirmed writer (F-NG-PERSIST); the core only exposes it.
-    #[must_use]
-    pub fn neogeo_card_bytes(&self) -> &[u8] {
-        self.machine.sys.memory.card.bytes()
+    fn neogeo_card_bytes(&self) -> &[u8] {
+        self.machine().memory.card.bytes()
     }
 
-    /// Admit a host input at a tick of this board's grid.
-    ///
-    /// # Errors
-    /// Rejects a time of another grid or the terminal edge, a time before the
-    /// cut, an invalid value and a full queue.
-    pub fn submit_neogeo(&mut self, at: Time, input: Input) -> Result<(), SubmitError> {
+    fn submit_neogeo(&mut self, at: Time, input: Input) -> Result<(), SubmitError> {
         let (source, data) = match input {
             Input::Reset => (InputSource::Reset, 0),
             Input::Pad { port: 0, pressed } => (InputSource::Pad1, pressed),
@@ -2065,10 +2105,10 @@ impl System<NeoGeo> {
             source,
             data,
         };
-        if at.domain != self.machine.sys.config.board.domain()
+        if at.domain != self.machine().config.board.domain()
             || !event.valid()
-            || !self.machine.sys.config.accepts(event)
-            || (!self.machine.sys.config.has_card_slot()
+            || !self.machine().config.accepts(event)
+            || (!self.machine().config.has_card_slot()
                 && matches!(input, Input::CardInserted(true)))
         {
             return Err(SubmitError::Invalid);
@@ -2076,31 +2116,31 @@ impl System<NeoGeo> {
         if at.edge < self.cut().edge {
             return Err(SubmitError::Past);
         }
-        let host = &mut self.machine.sys.host;
-        if host[HOST_CAPACITY - 1].is_some() {
-            return Err(SubmitError::Full);
-        }
-        let index = host.partition_point(|entry| entry.is_some_and(|prior| prior.at <= at.edge));
-        host[index..].rotate_right(1);
-        host[index] = Some(event);
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+        self.access(&owner::KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |machine| {
+                let host = &mut machine.host;
+                if host[HOST_CAPACITY - 1].is_some() {
+                    return Err(SubmitError::Full);
+                }
+                let index =
+                    host.partition_point(|entry| entry.is_some_and(|prior| prior.at <= at.edge));
+                host[index..].rotate_right(1);
+                host[index] = Some(event);
+                Ok(())
+            },
+        )
     }
 
-    /// Digital pixels retained at the current cut, in the 320 by 224 aperture.
-    #[must_use]
-    pub fn neogeo_video(&self) -> Surface<'_> {
-        self.machine.sys.memory.video.surface()
+    fn neogeo_video(&self) -> Surface<'_> {
+        self.machine().memory.video.surface()
     }
 
-    /// Digital blank, reference and sync at the retained beam position.
-    #[must_use]
-    pub fn neogeo_video_signal(&self) -> (Beam, Signal) {
-        self.machine.sys.memory.video.signal(self.cut().edge)
+    fn neogeo_video_signal(&self) -> (Beam, Signal) {
+        self.machine().memory.video.signal(self.cut().edge)
     }
 
-    /// Run the board and publish the indexed 48 kHz pairs of the retained interval.
-    pub fn run_neogeo_with_audio<X: Exec>(
+    fn run_neogeo_with_audio<X: Exec>(
         &mut self,
         exec: &mut X,
         target: Time,
@@ -2110,11 +2150,14 @@ impl System<NeoGeo> {
     where
         X::Obs: Rewind,
     {
-        let first = self.machine.sys.audio.mixer.index();
-        self.machine.sys.audio.begin_capture(first);
+        let first = self.machine().audio.mixer.index();
+        self.access(&owner::KEY)
+            .with_auxiliary(|machine| machine.audio.begin_capture(first));
         let outcome = self.run_until(exec, target, recovery);
-        let retained = self.machine.sys.audio.mixer.index().saturating_sub(first);
-        if let Some(capture) = self.machine.sys.audio.finish_capture(retained)
+        let retained = self.machine().audio.mixer.index().saturating_sub(first);
+        if let Some(capture) = self
+            .access(&owner::KEY)
+            .with_auxiliary(|machine| machine.audio.finish_capture(retained))
             && matches!(
                 outcome,
                 RunOutcome::Reached(_)
@@ -2130,5 +2173,87 @@ impl System<NeoGeo> {
             });
         }
         outcome
+    }
+}
+
+impl NeoGeoStateExt for System<NeoGeo> {
+    fn neogeo_positional_size(&self) -> usize {
+        top_state::size_bound(self.state())
+    }
+
+    fn save_neogeo_positional(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<NeoGeoMachine>,
+    ) -> Result<(), StateError> {
+        top_state::encode(self.state(), Form::Positional, out, scratch)
+    }
+
+    fn load_neogeo_positional(
+        &mut self,
+        bytes: &[u8],
+        scratch: &mut Scratch<NeoGeoMachine>,
+    ) -> Result<(), StateError> {
+        self.access(&owner::KEY).replace_state(|machine| {
+            top_state::decode_checked(
+                machine,
+                Form::Positional,
+                bytes,
+                scratch,
+                |scalars, config, cut| {
+                    NeoGeoMachine::validate(scalars, config)?;
+                    validate_cut(scalars, config, cut)
+                },
+            )
+        })
+    }
+
+    fn neogeo_file_requirements(
+        &self,
+        scratch: &mut Scratch<NeoGeoMachine>,
+    ) -> Result<(usize, usize), Error> {
+        FileConfig::new(&self.machine().config)
+            .with_identity(|identity| file::buffer_requirements(self.state(), identity, scratch))
+    }
+
+    fn save_neogeo_file(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<NeoGeoMachine>,
+    ) -> Result<usize, Error> {
+        FileConfig::new(&self.machine().config)
+            .with_identity(|identity| file::encode(self.state(), identity, out, scratch))
+    }
+
+    fn save_neogeo_file_with_session(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<NeoGeoMachine>,
+        chunks: &[file::SessionChunk<'_>],
+    ) -> Result<usize, Error> {
+        FileConfig::new(&self.machine().config).with_identity(|identity| {
+            file::encode_with_session(self.state(), identity, out, scratch, chunks)
+        })
+    }
+
+    fn load_neogeo_file(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<NeoGeoMachine>,
+        directory: &mut Directory,
+    ) -> Result<LoadReport, Error> {
+        let config = FileConfig::new(&self.machine().config);
+        self.access(&owner::KEY).replace_state(|machine| {
+            config.with_identity(|identity| {
+                file::decode(
+                    machine,
+                    identity,
+                    input,
+                    scratch,
+                    directory,
+                    MediaPolicy::Require,
+                )
+            })
+        })
     }
 }

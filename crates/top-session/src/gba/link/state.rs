@@ -2,7 +2,7 @@
 //! Whole-cable state and rewind of an accepted slice.
 
 use alloc::{sync::Arc, vec, vec::Vec};
-use top_core::gba::link::GbaLinkSlot;
+use top_core::gba::{GbaLinkStateExt, link::GbaLinkSlot};
 use top_host_api::{StateContext, StateError};
 use top_state::StateHash;
 

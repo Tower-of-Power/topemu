@@ -31,6 +31,69 @@ raises the MD scheduler instantiation count above baseline or increases
 than 10% must measure and report before/after `/usr/bin/time -v` wall time,
 peak RSS, and scheduler symbol counts in its description.
 
+## Registering family and chip crates
+
+At the end of the new crate's `Cargo.toml`, add `[package.metadata.top-arch]`
+with `layer = "family"` or `layer = "chip"`. The optional `deps` list names
+allowed workspace edges beyond the foundation. A family may name only
+foundation crates, chip crates, `top-audio` and `top-laseractive`, and never
+`top-core`, `top-session`, `top-runtime`, `top-ui`, `top-host-api` or
+another family in `deps`. Use the optional `foundation` list if the family needs fewer
+than the default four foundation crates. Chips may name only foundation crates.
+
+A family crate may also carry `contains = ["top-<family>"]`, which allows an
+edge to another family crate. It states physical containment: the console has
+that family's hardware inside it, as the Atari 7800 has the Atari 2600's. It
+is not a way to share convenient code, and containment cannot form a cycle.
+Adding an entry needs the architecture guardian's agreement in the pull request.
+
+CD media types (`CdMedia`, `FrameSource`, `MediaFault`, disc layout, sector
+evidence, Mode 1 error correction and ISO 9660 discovery) live in `top-disc`,
+a chip-layer crate. Family and machine crates name it directly; `top-core`
+re-exports the same types.
+
+## Machine assemblies and consumer imports
+
+A `top-machine-<family>` crate declares `layer = "machine"` under
+`[package.metadata.top-arch]`. Use `deps` to name the kernel (`top-core`)
+and any hardware dependencies beyond the default foundation. Machines may
+name chip and family crates, `top-audio` and `top-laseractive`.
+
+Every crate above the machine layer (session, runtime, UI, app, content,
+front-ends and tools) depends on the assembly facade `top-systems`, never on
+`top-core` directly. Use the Cargo dependency alias below, also for
+dev-dependencies (from `apps/` and `tools/` the path is
+`../../crates/top-systems`). The key preserves Rust imports such as `top_core::System` and
+feature references such as `top-core/identify`. A new `top-core` feature that a
+consumer enables needs a forwarding line in `crates/top-systems/Cargo.toml`.
+`tools/arch_lint.py` rejects a direct `top-core` edge.
+
+```toml
+top-core = { package = "top-systems", path = "../top-systems" }
+```
+
+## Family debugger extensions
+
+Debugger methods and commands that belong to one system family, or to one chip
+that several families share, go in that family's file,
+`crates/top-host-api/src/debug/family/<fam>.rs`: methods on its extension trait
+(`JagProbeExt`), commands in its command enum (`JagCommand`). Do not add them to
+`Probe` or `WorkspaceCommand`. A session implements the trait and returns
+`Some(self)` from its two accessors (`jag_ext`, `jag_ext_mut`); commands are sent
+as `WorkspaceCommand::Family(FamilyCommand::Jag(..))`. Every current family is
+already registered in `debug/family.rs`, so new work does not edit that table.
+
+Extension methods have no default body unless the capability really varies
+between that family's sessions. Shared capabilities (CPU, trace, CDL, search,
+profiler) stay on `Probe`. The per-family methods already on `Probe` migrate
+later, one family per pull request.
+
+## Host events
+
+A new `HostEventKind` variant takes the next free tag in
+`crates/top-host-api/src/wire.rs` and a golden row in its tests; the crate does
+not compile without the tag. Tags and their fields are append-only.
+
 ## Const conversions and masked indexing in chip crates
 
 Keep the workspace lint levels and the Rust 1.85 MSRV. On the pinned

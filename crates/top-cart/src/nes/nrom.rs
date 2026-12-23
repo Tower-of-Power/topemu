@@ -15,17 +15,7 @@ use top_state::{MemBlock, MemClass, MemId};
 
 use super::board::{AudioStrobe, CpuReadResult, Mirroring, NesBoardTrait, ciram_index};
 
-/// Policy controlling optional `$6000–$7FFF` PRG-RAM on NROM carts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[repr(u8)]
-pub enum NromPrgRamPolicy {
-    /// Allocate PRG-RAM only when declared by the iNES / NES 2.0 header.
-    HeaderOnly = 0,
-    /// Always provide 8 KiB PRG-RAM at `$6000–$7FFF` (for Blargg `$6000` test ROMs).
-    Always8KiB = 1,
-    /// Never map PRG-RAM at `$6000–$7FFF` (`$6000–$7FFF` returns open bus).
-    Never = 2,
-}
+pub use super::board::NromPrgRamPolicy;
 
 /// Typed validation errors returned by [`NromBoard::from_ines`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

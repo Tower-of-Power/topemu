@@ -75,6 +75,7 @@ pub use top_core::nes::{
 
 use alloc::{boxed::Box, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
+use top_core::nes::prelude::*;
 use top_core::{
     Inspect, Observer, Play, Rewind, RuleMatch, RunOutcome, System,
     nes::{Nes, NesConfig, NesFaultProbe, NesFrameRun, NesFrameSteps, NesPowerOnError},

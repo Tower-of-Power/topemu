@@ -1,20 +1,33 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Fixed-point TE lighting (quirk 13, U-1757).
 
-const UNIT: i64 = 1 << 15;
+/// One in the 15-fraction light level.
+pub(crate) const UNIT: i64 = 1 << 15;
 
 pub(crate) fn facing(normal: [i16; 3]) -> bool {
     normal[2] > 0
 }
 
-pub(crate) fn intensity(
+/// Texel multiplier for a lit vertex, with [`UNIT`] as one. The offset, gain
+/// and bounds are the single-source fit of quirk 13. Never zero.
+pub(crate) fn texture_response(level: i64) -> i64 {
+    const OFFSET: i64 = 34 * UNIT / 100;
+    const LIMIT: i64 = 116 * UNIT / 100;
+    (OFFSET + level * 86 / 100).clamp(OFFSET, LIMIT)
+}
+
+pub(crate) fn intensity(level: i64, material: u16) -> u16 {
+    u16::try_from(((i64::from(material) * level) >> 15).clamp(0, 63)).unwrap_or_default()
+}
+
+/// Sum of the ambient, diffuse and optional specular terms.
+pub(crate) fn level(
     normal: [i16; 3],
     lights: [[i16; 3]; 2],
     coefficients: [u16; 5],
-    material: u16,
     flip_negative: bool,
     specular: bool,
-) -> u16 {
+) -> i64 {
     let sign = if flip_negative && normal[2] < 0 {
         -1
     } else {
@@ -40,7 +53,7 @@ pub(crate) fn intensity(
             }
         }
     }
-    u16::try_from(((i64::from(material) * total) >> 15).clamp(0, 63)).unwrap_or_default()
+    total
 }
 
 fn dot(a: [i64; 3], b: [i64; 3]) -> i64 {

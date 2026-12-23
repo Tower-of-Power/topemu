@@ -7,7 +7,7 @@ use top_core::{
     System,
     tdo::{
         NVRAM_LEN, Tdo, TdoBootError, TdoConfig, TdoDisc, TdoFirmware, TdoFrameDisposition,
-        TdoProfile,
+        TdoProfile, prelude::*,
     },
 };
 use top_host_api::{EventError, StateError};

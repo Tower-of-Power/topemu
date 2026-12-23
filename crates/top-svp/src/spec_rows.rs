@@ -23,7 +23,7 @@ use top_bus::{CycleKind, CycleReq, Size};
 use top_state::Stateful;
 use top_time::Time;
 
-use crate::state::PmcPhase;
+use crate::state::{Descriptor, Pmc, PmcPhase};
 use crate::{ConditionZero, Config, DSP_TICKS, Event, Halt, IROM_BYTES, PmcReadback, Request};
 use crate::{Resource, Svp, word};
 
@@ -1809,6 +1809,321 @@ fn reset_runs_supplied_irom_boot_checks_from_the_vector() {
         } else {
             assert_eq!(s.s.pc & 0xfff0, 0xfc10, "stays in failure loop");
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Boot result without an IROM image (HACK-0010; boot header and note 5)
+// ---------------------------------------------------------------------------
+
+/// `LD PC,#$FC04` in each of the three stubs at $03FA, $03FC and $03FE.
+const STUBS: [u16; 6] = [0x0860, 0xfc04, 0x0860, 0xfc04, 0x0860, 0xfc04];
+
+fn stubs(s: &Svp<'_>) -> [u16; 6] {
+    core::array::from_fn(|i| iram(s, 0x3fa + i))
+}
+
+fn without_irom(rom: Vec<u8>) -> Svp<'static> {
+    Svp::without_irom(Config::BASELINE, rom, *b"R3h ", 0)
+}
+
+/// One edge that must not reach the cartridge bus or the missing library.
+fn internal_edge(s: &mut Svp<'_>) -> Event {
+    let event = s.clock(u64::MAX, |_| unreachable!("internal access"));
+    assert!(!matches!(event, Event::MissingIrom { .. }), "{event:?}");
+    Svp::validate(&s.s, s.config()).unwrap();
+    event
+}
+
+fn exec_internal(s: &mut Svp<'_>) -> (Event, u64) {
+    let mut clocks = 0;
+    loop {
+        clocks += 1;
+        match internal_edge(s) {
+            Event::Running => {}
+            event => return (event, clocks),
+        }
+    }
+}
+
+/// Recognizable values for all that the boot result sets or preserves.
+fn dirty(s: &mut Svp<'_>) {
+    s.s.x = 0x1111;
+    s.s.y = 0x2222;
+    s.s.a = 0x3333_4444;
+    s.s.st = N | IE | 0x0063;
+    s.s.pointers = [0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17];
+    s.s.stack = [1, 2, 3, 4, 5, 6];
+    s.s.depth = 3;
+    s.s.pending = 5;
+    s.s.inputs = 2;
+    s.s.status = 3;
+    s.s.xst = 0x5555;
+    s.s.halt_word = 0x6666;
+    s.s.dma_word = 0x7777;
+    s.s.reads[2].cursor = 0x18_1234;
+    s.s.writes[1].cursor = 0x18_4321;
+    s.s.pmc = Pmc {
+        phase: PmcPhase::Armed,
+        address: 0x8888,
+        mode: 0x9999,
+        displacement: -3,
+    };
+    assert!(s.data.set16w(0x1ff, 0xaaaa));
+    assert!(s.iram.set16w(0x3f9, 0xbbbb));
+    assert!(s.dram.set16w(9, 0xcccc));
+}
+
+fn check_common_boot(s: &Svp<'_>, read_cursor: u16) {
+    assert_eq!((s.s.st, s.s.a, stubs(s)), (0, 0, STUBS));
+    // PM4 mode word $081C without its address bits; three stubs from
+    // $1C83FA end at $1C8400.
+    assert_eq!(
+        s.s.writes[4],
+        Descriptor {
+            cursor: 0x1c_8400,
+            mode: 0x0800
+        }
+    );
+    assert_eq!(
+        s.s.reads[4],
+        Descriptor {
+            cursor: u32::from(read_cursor),
+            mode: 0x0800
+        }
+    );
+    assert_eq!(
+        s.s.pmc,
+        Pmc {
+            phase: PmcPhase::Address,
+            address: read_cursor,
+            mode: 0x0800,
+            displacement: -3
+        }
+    );
+    assert_eq!((s.s.pointers[3], s.s.pointers[7]), (0x13, 0x17));
+    assert_eq!((s.s.stack, s.s.depth), ([1, 2, 3, 4, 5, 6], 3));
+    assert_eq!((s.s.pending, s.s.inputs), (5, 2));
+    assert_eq!(
+        (s.s.xst, s.s.halt_word, s.s.halted, s.s.dma_word),
+        (0x5555, 0x6666, false, 0x7777)
+    );
+    assert_eq!(
+        (s.s.reads[2].cursor, s.s.writes[1].cursor),
+        (0x18_1234, 0x18_4321)
+    );
+    assert_eq!(
+        (ram(s, 0x1ff), iram(s, 0x3f9), dram(s, 9)),
+        (0xaaaa, 0xbbbb, 0xcccc)
+    );
+}
+
+#[test]
+fn u0197_boot_without_irom_accepts_the_header_in_one_internal_edge() {
+    for (flags, entry, status) in [
+        (0x0000, 0x0400, 0xe000),
+        (0x0001, 0x0480, 0xe000),
+        (0x1c00, 0x0400, 0xfc00),
+        (0x0401, 0x0010, 0xe400),
+        (0xe001, 0xffff, 0xe000), // Bits 15:13 are not copied.
+    ] {
+        let mut rom = header_rom(0x5356, flags);
+        put(&mut rom, 0xe7, entry);
+        let mut s = without_irom(rom);
+        dirty(&mut s);
+        assert_eq!(internal_edge(&mut s), Event::Reset);
+        assert_eq!(s.next_edge().edge, 2 * DSP_TICKS);
+        check_common_boot(&s, 0x00e8);
+        assert_eq!((s.s.pc, s.s.status), (entry, status), "{flags:04x}");
+        assert_eq!((s.s.x, s.s.y), (0, 0));
+        assert_eq!(s.s.pointers, [0, 0, 0, 0x13, 0, 0, 0xfc, 0x17]);
+    }
+    // Execution then starts at the header entry.
+    let mut s = without_irom(header_rom(0x5356, 0));
+    assert_eq!(internal_edge(&mut s), Event::Reset);
+    run(&mut s, 1);
+    assert_eq!((s.s.y, s.s.pc), (0xffff, 0x0401));
+}
+
+#[test]
+fn u0197_boot_without_irom_spins_internally_on_a_rejected_header() {
+    let short = |words: usize| {
+        let mut rom = header_rom(0x5356, 0);
+        rom.truncate(words * 2);
+        rom
+    };
+    for (rom, read_cursor) in [
+        (header_rom(0x5357, 0), 0x00e5),
+        (header_rom(0x5356, 0x0002), 0x00e6),
+        (header_rom(0x5356, 0x0200), 0x00e6),
+        (header_rom(0x5356, 0x1c02), 0x00e6),
+        (Vec::new(), 0x00e5), // Reads past the image return $FFFF.
+        (short(0xe5), 0x00e6),
+    ] {
+        let mut s = without_irom(rom);
+        dirty(&mut s);
+        assert_eq!(internal_edge(&mut s), Event::Reset);
+        check_common_boot(&s, read_cursor);
+        assert_eq!((s.s.pc, s.s.status), (0xfc00, 0));
+        for _ in 0..20 {
+            // LD PC,#$FC00: opcode, extension and PC-write slots.
+            for (event, pc) in [
+                (Event::Running, 0xfc01),
+                (Event::Running, 0xfc00),
+                (
+                    Event::Instruction {
+                        opcode: 0x0860,
+                        slots: 3,
+                    },
+                    0xfc00,
+                ),
+            ] {
+                assert_eq!((internal_edge(&mut s), s.s.pc), (event, pc));
+            }
+        }
+        check_common_boot(&s, read_cursor);
+        assert_eq!((s.s.status, s.s.x, s.s.y), (0, 0x1111, 0x2222));
+        assert_eq!(
+            s.s.pointers,
+            [0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17]
+        );
+    }
+}
+
+#[test]
+fn u0197_default_interrupts_without_irom_return_with_ie_set() {
+    let mut s = without_irom(header_rom(0x5356, 0));
+    assert_eq!(internal_edge(&mut s), Event::Reset);
+    s.s.pc = 0x0010; // IRAM NOPs
+    s.s.st = IE;
+    for line in 0..3_u8 {
+        s.interrupt(1 << line);
+        assert_eq!(exec_internal(&mut s), (Event::Interrupt(line), 1));
+        assert_eq!(
+            (s.s.pc, s.s.st, s.s.depth, s.s.stack[0]),
+            (0x03fa + 2 * u16::from(line), 0, 1, 0x0010)
+        );
+        // Stub, NOP, NOP, set IE, RET.
+        for (opcode, slots, pc, st) in [
+            (0x0860, 3, 0xfc04, 0),
+            (0x0000, 1, 0xfc05, 0),
+            (0x0000, 1, 0xfc06, 0),
+            (0x9405, 1, 0xfc07, IE),
+            (0x0065, 2, 0x0010, IE),
+        ] {
+            assert_eq!(
+                exec_internal(&mut s),
+                (Event::Instruction { opcode, slots }, u64::from(slots))
+            );
+            assert_eq!((s.s.pc, s.s.st), (pc, st));
+        }
+        assert_eq!((s.s.depth, s.s.pending), (0, 0));
+    }
+}
+
+#[test]
+fn u0197_boot_words_are_internal_program_data() {
+    let mut s = without_irom(header_rom(0x5356, 0));
+    assert_eq!(internal_edge(&mut s), Event::Reset);
+    for (address, value) in [
+        (0xfc00, 0x0860),
+        (0xfc01, 0xfc00),
+        (0xfc04, 0x0000),
+        (0xfc05, 0x0000),
+        (0xfc06, 0x9405),
+        (0xfc07, 0x0065),
+        (0xfffc, 0xfc08),
+        (0xfffd, 0x03fa),
+        (0xfffe, 0x03fc),
+        (0xffff, 0x03fe),
+    ] {
+        prog(&mut s, &[0x4a10]); // LD X,program[AH]
+        s.s.a = address << 16;
+        s.s.x = 0x5555;
+        let expected = Event::Instruction {
+            opcode: 0x4a10,
+            slots: 3,
+        };
+        assert_eq!(exec_internal(&mut s), (expected, 3), "{address:04x}");
+        assert_eq!(s.s.x, value, "{address:04x}");
+    }
+}
+
+#[test]
+fn u0197_other_missing_irom_words_still_need_the_overlay() {
+    for address in [0xfc02, 0xfc03, 0xfc08, 0xfc10, 0xfffb_u16] {
+        let mut rom = header_rom(0x5356, 0);
+        rom.resize(0x2_0000, 0); // NOP at every overlay word
+        let mut s = without_irom(rom);
+        assert_eq!(internal_edge(&mut s), Event::Reset);
+        s.s.pc = address;
+        // Five external fetch clocks; the last needs the word.
+        for _ in 0..4 {
+            assert_eq!(s.clock(u64::MAX, |_| true), Event::Running);
+        }
+        let at = s.next_edge();
+        let missing = Event::MissingIrom {
+            address,
+            kind: CycleKind::Fetch,
+        };
+        for _ in 0..2 {
+            assert_eq!(s.clock(u64::MAX, |_| true), missing);
+            assert_eq!((s.next_edge(), s.s.pc), (at, address));
+        }
+        let mut requests = Vec::new();
+        let event = s.clock_with_irom_overlay(u64::MAX, true, |request| {
+            requests.push(request);
+            true
+        });
+        assert_eq!(
+            event,
+            Event::Instruction {
+                opcode: 0,
+                slots: 1
+            }
+        );
+        assert_eq!(
+            requests,
+            [Request {
+                resource: Resource::RomOverlay,
+                kind: CycleKind::Fetch,
+                word: u32::from(address),
+                data: 0,
+                at,
+            }]
+        );
+    }
+}
+
+#[test]
+fn u0197_warm_reset_without_irom_restores_overwritten_stubs() {
+    for retain_on_reset in [true, false] {
+        let config = Config {
+            retain_on_reset,
+            ..Config::BASELINE
+        };
+        let rom = header_rom(0x5356, 0x0400);
+        let mut s = Svp::without_irom(config, rom, *b"R3h ", 0);
+        assert_eq!(internal_edge(&mut s), Event::Reset);
+        for i in 0x3f9..0x400 {
+            assert!(s.iram.set16w(i, 0xaaaa));
+        }
+        assert!(s.data.set16w(3, 0xbbbb));
+        s.s.status = 1;
+        s.s.pc = 0x0010;
+        s.s.st = IE;
+        s.reset();
+        assert_eq!(internal_edge(&mut s), Event::Reset);
+        assert_eq!(stubs(&s), STUBS);
+        assert_eq!((s.s.pc, s.s.st, s.s.status), (0x0400, 0, 0xe400));
+        assert_eq!(
+            (iram(&s, 0x3f9), ram(&s, 3)),
+            if retain_on_reset {
+                (0xaaaa, 0xbbbb)
+            } else {
+                (0, 0)
+            }
+        );
     }
 }
 

@@ -538,6 +538,9 @@ mod tests {
     use top_content::{Family, FamilyProvenance, FamilyResolution};
     use top_ui::game_list::System;
 
+    /// The shape of a game key: a SHA-256 in hexadecimal.
+    const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
     /// A cartridge image with an SRAM marker and no real code.
     fn image() -> Vec<u8> {
         let mut rom = vec![0; 0x400];
@@ -560,7 +563,7 @@ mod tests {
             config,
             &Folders::legacy(dir.to_path_buf()),
             Source::file(path),
-            "key".into(),
+            KEY.into(),
             image(),
             resolution(),
         )
@@ -584,7 +587,7 @@ mod tests {
                 .to_string_lossy()
                 .ends_with("-s0-sram32k.sav")
         );
-        assert!(staged.files.slots[0].ends_with("gba-key.slot1.state"));
+        assert!(staged.files.slots[0].ends_with(format!("gba-{KEY}.slot1.state")));
     }
 
     #[test]
@@ -598,7 +601,7 @@ mod tests {
             &config,
             &Folders::legacy(dir.path().to_path_buf()),
             Source::file(path),
-            "key".into(),
+            KEY.into(),
             image(),
             resolution(),
         ) else {

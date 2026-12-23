@@ -903,7 +903,7 @@ fn port_selection_is_live_while_region_and_hardware_hacks_apply_on_load() {
     for (key, value) in [
         ("md_region", "pal"),
         ("md_pad_2", "6"),
-        ("HACK-0006", "off"),
+        ("HACK-0009", "off"),
     ] {
         session
             .push_event(HostEvent {
@@ -928,7 +928,7 @@ fn port_selection_is_live_while_region_and_hardware_hacks_apply_on_load() {
         !next
             .system
             .video_hacks()
-            .used(top_core::HackId::OddSatWrite)
+            .used(top_core::HackId::DebugForcing)
     );
 }
 
@@ -1485,7 +1485,7 @@ fn pbc_preserves_selections_from_native_settings() {
         assert_eq!(session.settings().value(key), Some(value));
     }
     assert_eq!(session.settings().audio_mix().psg_percent, 150);
-    assert_eq!(session.settings().value("HACK-0012"), Some("on"));
+    assert_eq!(session.settings().value("HACK-0012"), None);
 }
 
 #[test]
@@ -1515,54 +1515,35 @@ fn pbc_save_import_during_partial_field_is_not_a_battery_write() {
 }
 
 #[test]
-fn pbc_settings_toggle_and_report_registry_default() {
+fn pbc_mode4_needs_no_registered_hack() {
     let mut settings = pbc_settings();
     let rom = [0x3e, 4, 0xd3, 0xbf, 0x3e, 0x80, 0xd3, 0xbf, 0x76];
-    let load = |settings: &MdSettings| {
-        settings
+    assert_eq!(settings.value("HACK-0012"), None);
+    assert_eq!(settings.value("HACK-0013"), None);
+    assert_eq!(MdSettings::default().value("HACK-0013"), Some("off"));
+    for strict in ["off", "on"] {
+        settings.select("md_strict_video", strict).unwrap();
+        let mut session = settings
             .load_pbc(
                 top_core::PbcHost::Md1,
                 false,
                 top_core::PbcMedia::card(Box::new(rom)),
                 NonZeroU64::MIN,
             )
-            .unwrap()
-    };
-    let mut enabled = load(&settings);
-    assert_eq!(settings.value("HACK-0012"), Some("on"));
-    assert_eq!(settings.value("HACK-0013"), None);
-    assert_eq!(MdSettings::default().value("HACK-0013"), Some("on"));
-    assert!(
-        enabled
-            .integrity()
-            .hacks
-            .iter()
-            .any(|key| key == "HACK-0012")
-    );
-    assert_eq!(
-        run_battery_field(&mut enabled, ExecutionPhase::Retained, 0),
-        RunOutcome::FrameDone
-    );
-    assert!(
-        crate::fired_video_hack_titles(enabled.fired_video_hacks())
-            .any(|(key, _)| key == "HACK-0012")
-    );
-
-    settings.select("HACK-0012", "off").unwrap();
-    let mut disabled = load(&settings);
-    assert!(
-        !disabled
-            .integrity()
-            .hacks
-            .iter()
-            .any(|key| key == "HACK-0012")
-    );
-    let RunOutcome::Stopped(stop) = run_battery_field(&mut disabled, ExecutionPhase::Retained, 0)
-    else {
-        panic!("Mode 4 ran with HACK-0012 off");
-    };
-    assert!(!stop.device_errors.is_empty());
-    assert_eq!(disabled.fired_video_hacks(), 0);
+            .unwrap();
+        assert!(
+            !session
+                .integrity()
+                .hacks
+                .iter()
+                .any(|key| key == "HACK-0012")
+        );
+        assert_eq!(
+            run_battery_field(&mut session, ExecutionPhase::Retained, 0),
+            RunOutcome::FrameDone
+        );
+        assert_eq!(session.fired_video_hacks(), 0);
+    }
 }
 
 mod svp_clock_tests {

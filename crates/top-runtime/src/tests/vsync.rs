@@ -516,6 +516,21 @@ fn set_cadence(rig: &Rig, ticks: u64, aligned: bool) {
     *rig.cadence.lock().unwrap() = FieldCadence { ticks, aligned };
 }
 
+/// The lock and its loss change what the next field waits for, and nothing
+/// else: `field` starts on the timeline of the first one, with its audio queued.
+fn assert_contiguous(rig: &Rig, field: u64) {
+    let start = Duration::from_nanos(field * 1_000_000_000 / 60);
+    let now = rig.clock.now();
+    // Each change anchors the timer again, which can truncate a nanosecond.
+    assert!(
+        now.abs_diff(start) < Duration::from_nanos(10),
+        "field {field} started at {now:?}, not at {start:?}"
+    );
+    let audio = rig.runtime.status().audio;
+    assert!(audio.primed && audio.fill > 0, "{audio:?}");
+    assert_eq!(audio.underruns, 0);
+}
+
 #[test]
 fn a_variable_length_session_locks_after_sixteen_qualified_fields() {
     let rig = Rig::fixed_vsync();
@@ -527,9 +542,8 @@ fn a_variable_length_session_locks_after_sixteen_qualified_fields() {
     timer_fields(&rig, 0, 15);
     rig.script.send(EMULATE).unwrap();
     begin(&rig, 16);
-    let status = rig.runtime.status();
-    assert_eq!(status.pacing, PacingMode::Vsync);
-    assert!(!status.audio.primed, "{status:?}");
+    assert_eq!(rig.runtime.status().pacing, PacingMode::Vsync);
+    assert_contiguous(&rig, 16);
 
     // A field of twice the declared length returns to the timer,
     // and 16 more qualified fields are needed to lock again.
@@ -537,28 +551,35 @@ fn a_variable_length_session_locks_after_sixteen_qualified_fields() {
     rig.script.send(EMULATE).unwrap();
     begin(&rig, 17);
     assert_eq!(rig.runtime.status().pacing, PacingMode::Timer);
+    assert_contiguous(&rig, 17);
     set_cadence(&rig, FIELD, true);
     timer_fields(&rig, 17, 15);
     rig.script.send(EMULATE).unwrap();
     begin(&rig, 33);
     assert_eq!(rig.runtime.status().pacing, PacingMode::Vsync);
+    assert_contiguous(&rig, 33);
 
     // An unaligned field does the same, even at the declared length.
     set_cadence(&rig, FIELD, false);
     rig.script.send(EMULATE).unwrap();
     begin(&rig, 34);
     assert_eq!(rig.runtime.status().pacing, PacingMode::Timer);
+    assert_contiguous(&rig, 34);
 
     // Withdrawing the display refresh while locked returns to the timer.
+    // That is a new timeline, so it drops the queued audio.
     set_cadence(&rig, FIELD, true);
     timer_fields(&rig, 34, 15);
     rig.script.send(EMULATE).unwrap();
     begin(&rig, 50);
     assert_eq!(rig.runtime.status().pacing, PacingMode::Vsync);
+    assert_contiguous(&rig, 50);
     rig.runtime.set_vsync(None).unwrap();
     rig.script.send(EMULATE).unwrap();
     begin(&rig, 51);
-    assert_eq!(rig.runtime.status().pacing, PacingMode::Timer);
+    let status = rig.runtime.status();
+    assert_eq!(status.pacing, PacingMode::Timer);
+    assert!(!status.audio.primed, "{status:?}");
 }
 
 #[test]

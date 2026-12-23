@@ -10,9 +10,9 @@ use top_core::{
     System,
     av::{self, FrameSink},
     gba::{
-        GBA_BEHAVIOR_EPOCH, Gba, GbaBoot, GbaCartConfig, GbaConfig, GbaConfigError, GbaConsole,
-        GbaContent, GbaCut, GbaField, GbaIdentity, GbaInput, GbaInputEvent, GbaVideoArena,
-        InputError, MediaId, SeatId,
+        GBA_BEHAVIOR_EPOCH, Gba, GbaBoot, GbaCartConfig, GbaCheatExt, GbaConfig, GbaConfigError,
+        GbaConsole, GbaContent, GbaCut, GbaExt, GbaField, GbaFieldExt, GbaIdentity, GbaInput,
+        GbaInputEvent, GbaStateExt, GbaVideoArena, InputError, MediaId, SeatId,
         cart::{self, BoardProfile, CartWiring},
     },
 };
@@ -299,12 +299,12 @@ impl GbaSession {
 
     #[must_use]
     pub const fn identity(&self) -> GbaIdentity {
-        self.system.gba_identity()
+        self.system.machine().identity()
     }
 
     #[must_use]
     pub const fn cut(&self) -> GbaCut {
-        self.system.gba_cut()
+        GbaCut::new(self.system.cut().edge)
     }
 
     #[must_use]

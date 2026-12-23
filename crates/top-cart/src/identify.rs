@@ -3,7 +3,7 @@
 
 use sha1::{Digest, Sha1};
 
-use crate::{Image, ImageError, a2600, a7800, lynx, ngp, sms};
+use crate::{Image, ImageError, a2600, a7800, cart_envelope, lynx, ngp, sms};
 
 /// A file this build recognises and does not run, named by its contents
 /// (or, for a disc's text files, its extension).
@@ -126,6 +126,9 @@ pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8;
     }
     if known_board(head, len) {
         return Ok(None);
+    }
+    if let Some(family) = cart_header_family(name, head, len) {
+        return Err(Foreign::OtherSystem(family.label()));
     }
     if a5200_extension(name) {
         return Err(Foreign::OtherSystem(Family::Atari5200.label()));
@@ -276,7 +279,7 @@ fn reject_lynx_media_for_md(head: &[u8], len: u64) -> Result<(), MdEvidenceError
     Ok(())
 }
 
-/// Supported content families. Cartridge probing only produces cartridge families.
+/// Supported content families, including families that boot more than one medium.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Family {
     S32x,
@@ -320,6 +323,8 @@ pub enum Family {
     /// Atari Jaguar cartridge software. Jaguar cartridges carry no
     /// signature, so `.j64`, `.jag` or an explicit choice select it.
     Jaguar,
+    /// Atari 400/800, XL, XE and XEGS with one library entry (ADR-0039).
+    Atari8Bit,
 }
 
 impl From<sms::System> for Family {
@@ -370,11 +375,12 @@ impl Family {
             Self::PcEngine => PC_ENGINE_LABEL,
             Self::SuperGrafx => "SuperGrafx",
             Self::Jaguar => "Jaguar",
+            Self::Atari8Bit => "Atari XEGS",
         }
     }
 
     const fn is_atari(self) -> bool {
-        matches!(self, Self::Atari2600 | Self::Atari5200)
+        matches!(self, Self::Atari2600 | Self::Atari5200 | Self::Atari8Bit)
     }
 
     /// Either `HuCard` row: one native family, one session.
@@ -505,6 +511,8 @@ pub struct FamilyCandidates {
     a7800_footer: bool,
     md_error: Option<MdEvidenceError>,
     gba_explicit_name: bool,
+    /// The family named by a `CART` envelope, for either Atari cartridge line.
+    cart_header: Option<Family>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -548,46 +556,22 @@ impl FamilyCandidates {
         pbc: bool,
     ) -> Result<CartridgeLaunch, FamilyError> {
         let payload = if pbc {
-            if self.extension == Some(Family::Atari7800) {
-                return Err(FamilyError::Foreign(Foreign::OtherSystem(
-                    Family::Atari7800.label(),
-                )));
+            if let Some(family) = self.cart_header {
+                return Err(FamilyError::Foreign(Foreign::OtherSystem(family.label())));
             }
-            if self.has_lynx_header() {
-                return Err(FamilyError::Foreign(Foreign::OtherSystem(
-                    Family::Lynx.label(),
-                )));
-            }
-            if self.a7800.is_some() {
-                return Err(FamilyError::Foreign(Foreign::OtherSystem(
-                    Family::Atari7800.label(),
-                )));
-            }
-            if self.atari == AtariEvidence::Catalogue {
-                return Err(FamilyError::Foreign(Foreign::OtherSystem(
-                    Family::Atari2600.label(),
-                )));
-            }
-            if self.known_md_board {
-                return Err(FamilyError::Foreign(Foreign::OtherSystem("Mega Drive")));
-            }
-            if self.ngp.is_some() {
-                return Err(FamilyError::Foreign(Foreign::OtherSystem(
-                    Family::NeoGeoPocket.label(),
-                )));
-            }
-            if let Some(gb) = self.gb_header {
-                return Err(FamilyError::Foreign(Foreign::OtherSystem(gb.label())));
-            }
-            if self.nes_header {
-                return Err(FamilyError::Foreign(Foreign::OtherSystem(
-                    Family::Nes.label(),
-                )));
-            }
-            if self.fds_header {
-                return Err(FamilyError::Foreign(Foreign::OtherSystem(
-                    Family::Fds.label(),
-                )));
+            let foreign = [
+                (self.extension == Some(Family::Atari7800)).then_some(Family::Atari7800),
+                self.has_lynx_header().then_some(Family::Lynx),
+                self.a7800.map(|_| Family::Atari7800),
+                (self.atari == AtariEvidence::Catalogue).then_some(Family::Atari2600),
+                self.known_md_board.then_some(Family::MegaDrive),
+                self.ngp.map(|_| Family::NeoGeoPocket),
+                self.gb_header,
+                self.nes_header.then_some(Family::Nes),
+                self.fds_header.then_some(Family::Fds),
+            ];
+            if let Some(family) = foreign.into_iter().flatten().next() {
+                return Err(FamilyError::Foreign(Foreign::OtherSystem(family.label())));
             }
             if self.md_error == Some(MdEvidenceError::Foreign(Foreign::S32x))
                 || self.extension == Some(Family::S32x)
@@ -613,6 +597,7 @@ impl FamilyCandidates {
                                 | Family::Sc3000
                                 | Family::Atari2600
                                 | Family::Atari5200
+                                | Family::Atari8Bit
                                 | Family::Atari7800
                                 | Family::NeoGeoPocket
                                 | Family::NeoGeoPocketColor
@@ -732,16 +717,19 @@ impl FamilyCandidates {
                         FamilyProvenance::Extension
                     },
                     conflicting_hints: self.declaration.is_some_and(|family| family != gba)
-                        || self.strong_7800_competitor().is_some()
+                        || self.strong_family_hint().is_some()
                         || self.a7800.is_some(),
                 });
             }
+        }
+        if let Some(result) = self.resolve_atari8(choice)? {
+            return Ok(result);
         }
         // A78 reserves the route even for malformed envelopes.
         let named = self.extension == Some(Family::Atari7800);
         let explicit = choice == FamilyChoice::Explicit(Family::Atari7800);
         let legacy = self.resolve_other(choice);
-        let competing = self.strong_7800_competitor();
+        let competing = self.strong_family_hint();
         if choice == FamilyChoice::Auto
             && !named
             && self.a7800.is_some()
@@ -788,7 +776,44 @@ impl FamilyCandidates {
         })
     }
 
-    fn strong_7800_competitor(self) -> Option<Family> {
+    fn resolve_atari8(self, choice: FamilyChoice) -> Result<Option<FamilyResolution>, FamilyError> {
+        let a8 = Family::Atari8Bit;
+        let (family, provenance) = match choice {
+            FamilyChoice::Explicit(family) if family == a8 => (family, FamilyProvenance::Explicit),
+            FamilyChoice::Auto => match (self.cart_header, self.declaration) {
+                (Some(header), _) => (header, FamilyProvenance::Header),
+                (_, Some(family)) if family == a8 => (family, FamilyProvenance::Declaration),
+                _ => return Ok(None),
+            },
+            FamilyChoice::Explicit(_) => return Ok(None),
+        };
+        let mut conflicts = [
+            self.cart_header,
+            self.extension,
+            self.declaration,
+            self.strong_family_hint(),
+            self.a7800.map(|_| Family::Atari7800),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|&other| other != family);
+        let competing = conflicts.next();
+        if choice == FamilyChoice::Auto
+            && let Some(second) = competing
+        {
+            return Err(FamilyError::Ambiguous {
+                first: family,
+                second,
+            });
+        }
+        Ok(Some(FamilyResolution {
+            family,
+            provenance,
+            conflicting_hints: competing.is_some(),
+        }))
+    }
+
+    fn strong_family_hint(self) -> Option<Family> {
         [
             (self.md_header || self.known_md_board).then_some(Family::MegaDrive),
             (self.md_error == Some(MdEvidenceError::Foreign(Foreign::S32x)))
@@ -1449,6 +1474,35 @@ impl FamilyCandidates {
     }
 }
 
+fn cart_raw_name(name: FileName<'_>) -> bool {
+    name.extension.is_none() || name.has_extension("bin") || name.has_extension("rom")
+}
+
+fn cart_family(head: &[u8], len: u64) -> Option<Family> {
+    let (_, header) = cart_envelope::split(head).ok()?;
+    let header = header?;
+    if len <= cart_envelope::HEADER_LEN as u64 || header.reserved != 0 {
+        return None;
+    }
+    // A type ID routes the envelope to its family. The owning resolver
+    // verifies checksum, payload geometry and mapper support.
+    Some(
+        if crate::a5200::Scheme::from_cart_type(header.type_id).is_some() {
+            Family::Atari5200
+        } else {
+            Family::Atari8Bit
+        },
+    )
+}
+
+fn cart_header_family(name: FileName<'_>, head: &[u8], len: u64) -> Option<Family> {
+    if name.has_extension("car") || cart_raw_name(name) {
+        cart_family(head, len)
+    } else {
+        None
+    }
+}
+
 fn gba_extension(name: FileName<'_>) -> bool {
     name.has_extension("gba") || name.has_extension("agb") || name.has_extension("mb")
 }
@@ -1578,8 +1632,14 @@ pub fn identify_family(
     {
         extension = Some(Family::Lynx);
     }
+    // `.car` names the 5200 unless the envelope says which line it is for.
+    let cart_header = cart_header_family(name, head, len);
+    if cart_header.is_some() && name.has_extension("car") {
+        extension = None;
+    }
     Ok(FamilyCandidates {
         gba_explicit_name: name.extension.is_none() || name.has_extension("bin"),
+        cart_header,
         extension,
         sega_header,
         md_header,
@@ -1913,6 +1973,7 @@ mod tests {
         assert_ne!(resolve("pce", &md, FamilyChoice::Auto), pce);
         let mut sms = image.clone();
         sms[0x1ff0..0x1ff8].copy_from_slice(b"TMR SEGA");
+        sms[0x1fff] = 0x4c;
         assert_ne!(resolve("pce", &sms, FamilyChoice::Auto), pce);
         assert_eq!(
             resolve("pce", &md, FamilyChoice::Auto),

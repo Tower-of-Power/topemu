@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Synthetic integration fixtures for `crates/top-core/src/snes/chips/bsx_st.rs`
+//! Synthetic integration fixtures for `crates/top-snes/src/chips/bsx_st.rs`
 //! §Fixture list (BS-X MCC latch & priority, PSRAM & Town SRAM, Type 1 flash
 //! modes & erase, offline receiver & UTC clock, irregular cuts, boot selection
 //! & broadcast catalog, and composition identity / rejection). Zero retail ROM
 //! or firmware bytes.
 
+use crate::snes::WithMachine;
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;
 use sha2::{Digest, Sha256};
@@ -22,9 +23,9 @@ use crate::{
     System,
     snes::{
         Board, BootError, BootMode, BsxBootError, BsxComposition, DebugRequest, IplRequest, Memory,
-        Snes, SnesLogicalTarget, StopOutcome, board::PowerOnPolicy, snes_bsx_admit_stock_base_rom,
-        snes_bsx_digest_base_rom, snes_bsx_format_clock_packet, snes_bsx_receiver_tick_cycles,
-        snes_bsx_synthetic_base_rom,
+        Snes, SnesDebugExt, SnesExt, SnesLogicalTarget, SnesRunExt, SnesStateExt, StopOutcome,
+        board::PowerOnPolicy, snes_bsx_admit_stock_base_rom, snes_bsx_digest_base_rom,
+        snes_bsx_format_clock_packet, snes_bsx_receiver_tick_cycles, snes_bsx_synthetic_base_rom,
     },
 };
 
@@ -133,11 +134,12 @@ fn run_to(sys: &mut System<Snes>, master: u64) {
 }
 
 fn expose_pack_hirom(sys: &mut System<Snes>) {
-    let m = &mut sys.machine.sys;
-    for bank in [0x03u32, 0x04, 0x07, 0x08, 0x09, 0x0A] {
-        m.write((bank << 16) | 0x5000, 0x00, 0, false);
-    }
-    m.write(0x0E_5000, 0x00, 0, false);
+    sys.with_machine(|m| {
+        for bank in [0x03u32, 0x04, 0x07, 0x08, 0x09, 0x0A] {
+            m.write((bank << 16) | 0x5000, 0x00, 0, false);
+        }
+        m.write(0x0E_5000, 0x00, 0, false);
+    });
 }
 
 #[test]
@@ -166,33 +168,34 @@ fn bsx_mcc_latch_and_uncommitted_snapshot() {
     let mut sys = make();
 
     // Verify reset D7 bits against open bus MDR = 0x55 and $5001 open bus.
-    let m = &mut sys.machine.sys;
-    let expected_d7: [bool; 16] = [
-        true, true, true, true, false, true, true, true, true, true, false, true, false, false,
-        false, false,
-    ];
-    for (bank, &d7) in expected_d7.iter().enumerate() {
-        let addr = (u32::try_from(bank).unwrap() << 16) | 0x5000;
-        m.state.mdr = 0x55;
-        assert_eq!(m.read(addr), (u8::from(d7) << 7) | 0x55);
-    }
-    m.state.mdr = 0x3C;
-    assert_eq!(m.read(0x00_5001), 0x3C);
-    m.write(0x00_5001, 0x00, 0, false);
-    assert_eq!(m.peek(0x00_5000) & 0x80, 0x80);
-    assert_eq!(m.peek(0x00_FFE0), 0xA1);
+    sys.with_machine(|m| {
+        let expected_d7: [bool; 16] = [
+            true, true, true, true, false, true, true, true, true, true, false, true, false, false,
+            false, false,
+        ];
+        for (bank, &d7) in expected_d7.iter().enumerate() {
+            let addr = (u32::try_from(bank).unwrap() << 16) | 0x5000;
+            m.state.mdr = 0x55;
+            assert_eq!(m.read(addr), (u8::from(d7) << 7) | 0x55);
+        }
+        m.state.mdr = 0x3C;
+        assert_eq!(m.read(0x00_5001), 0x3C);
+        m.write(0x00_5001, 0x00, 0, false);
+        assert_eq!(m.peek(0x00_5000) & 0x80, 0x80);
+        assert_eq!(m.peek(0x00_FFE0), 0xA1);
 
-    // Stage LoROM + no BIOS + no PSRAM + hole at $00-$1F:$8000; Mesen2 keeps pending on applied write.
-    for (bank, val) in [
-        (0x02u32, 0x00),
-        (0x07, 0x00),
-        (0x03, 0x00),
-        (0x0B, 0x00),
-        (0x07, 0x80),
-    ] {
-        m.write((bank << 16) | 0x5000, val, 0, false);
-    }
-    assert_eq!(m.peek(0x00_FFE0), 0xA1);
+        // Stage LoROM + no BIOS + no PSRAM + hole at $00-$1F:$8000; Mesen2 keeps pending on applied write.
+        for (bank, val) in [
+            (0x02u32, 0x00),
+            (0x07, 0x00),
+            (0x03, 0x00),
+            (0x0B, 0x00),
+            (0x07, 0x80),
+        ] {
+            m.write((bank << 16) | 0x5000, val, 0, false);
+        }
+        assert_eq!(m.peek(0x00_FFE0), 0xA1);
+    });
 
     // Save File snapshot with uncommitted change, commit, then restore and commit again.
     let mut scratch = sys.state_scratch();
@@ -200,9 +203,9 @@ fn bsx_mcc_latch_and_uncommitted_snapshot() {
     let mut file = vec![0u8; size];
     let len = sys.save_snes_file(&mut file, &mut scratch).unwrap();
 
-    sys.machine.sys.write(0x0E_5000, 0x00, 0, false);
-    sys.machine.sys.state.mdr = 0x6A;
-    assert_eq!(sys.machine.sys.read(0x00_8010), 0x6A);
+    sys.with_machine(|m| m.write(0x0E_5000, 0x00, 0, false));
+    sys.with_machine(|m| m.state.mdr = 0x6A);
+    assert_eq!(sys.with_machine(|m| m.read(0x00_8010)), 0x6A);
     assert_eq!(
         sys.snes_logical_target(0x00_8010),
         Some(SnesLogicalTarget::Unmapped)
@@ -213,9 +216,9 @@ fn bsx_mcc_latch_and_uncommitted_snapshot() {
         .load_snes_file(&file[..len], &mut scratch, &mut Directory::new(entries))
         .unwrap();
     assert_eq!(restored.snes_peek(0x00_FFE0), Some(0xA1));
-    restored.machine.sys.write(0x0E_5000, 0x00, 0, false);
-    restored.machine.sys.state.mdr = 0x6A;
-    assert_eq!(restored.machine.sys.read(0x00_8010), 0x6A);
+    restored.with_machine(|m| m.write(0x0E_5000, 0x00, 0, false));
+    restored.with_machine(|m| m.state.mdr = 0x6A);
+    assert_eq!(restored.with_machine(|m| m.read(0x00_8010)), 0x6A);
 }
 
 #[test]
@@ -240,34 +243,35 @@ fn bsx_mcc_layout_halves_and_window_priority() {
     .unwrap();
     expose_pack_hirom(&mut sys);
 
-    let m = &mut sys.machine.sys;
-    // HiROM pack upper/lower halves.
-    assert_eq!((m.peek(0x40_0010), m.peek(0x40_8010)), (0xB0, 0xB8));
-    assert_eq!((m.peek(0x00_8010), m.peek(0x41_0010)), (0xB8, 0xC0));
+    sys.with_machine(|m| {
+        // HiROM pack upper/lower halves.
+        assert_eq!((m.peek(0x40_0010), m.peek(0x40_8010)), (0xB0, 0xB8));
+        assert_eq!((m.peek(0x00_8010), m.peek(0x41_0010)), (0xB8, 0xC0));
 
-    // Switch to LoROM and check pack upper/lower halves.
-    m.write(0x02_5000, 0x00, 0, false);
-    m.write(0x0E_5000, 0x00, 0, false);
-    assert_eq!((m.peek(0x00_8010), m.peek(0x40_0010)), (0xB0, 0xB0));
-    assert_eq!((m.peek(0x01_8010), m.peek(0x41_0010)), (0xB8, 0xB8));
+        // Switch to LoROM and check pack upper/lower halves.
+        m.write(0x02_5000, 0x00, 0, false);
+        m.write(0x0E_5000, 0x00, 0, false);
+        assert_eq!((m.peek(0x00_8010), m.peek(0x40_0010)), (0xB0, 0xB0));
+        assert_eq!((m.peek(0x01_8010), m.peek(0x41_0010)), (0xB8, 0xB8));
 
-    // Priority check in HiROM: BIOS > PSRAM > Hole > Pack at $00:$8000-$FFFF.
-    for (bank, val) in [
-        (0x02u32, 0x80),
-        (0x09, 0x80),
-        (0x0B, 0x00),
-        (0x03, 0x80),
-        (0x05, 0x00),
-        (0x06, 0x00),
-        (0x0E, 0x00),
-    ] {
-        m.write((bank << 16) | 0x5000, val, 0, false);
-    }
-    m.write(0x00_8010, 0x5E, 0, false);
-    assert_eq!(m.peek(0x00_8010), 0x5E);
-    m.write(0x07_5000, 0x80, 0, false);
-    m.write(0x0E_5000, 0x00, 0, false);
-    assert_eq!(m.peek(0x00_FFE0), 0xA1);
+        // Priority check in HiROM: BIOS > PSRAM > Hole > Pack at $00:$8000-$FFFF.
+        for (bank, val) in [
+            (0x02u32, 0x80),
+            (0x09, 0x80),
+            (0x0B, 0x00),
+            (0x03, 0x80),
+            (0x05, 0x00),
+            (0x06, 0x00),
+            (0x0E, 0x00),
+        ] {
+            m.write((bank << 16) | 0x5000, val, 0, false);
+        }
+        m.write(0x00_8010, 0x5E, 0, false);
+        assert_eq!(m.peek(0x00_8010), 0x5E);
+        m.write(0x07_5000, 0x80, 0, false);
+        m.write(0x0E_5000, 0x00, 0, false);
+        assert_eq!(m.peek(0x00_FFE0), 0xA1);
+    });
 }
 
 #[test]
@@ -294,23 +298,24 @@ fn bsx_psram_aliases_town_sram_and_power_cycle_semantics() {
     )
     .unwrap();
 
-    let m = &mut sys.machine.sys;
-    m.write(0x70_0123, 0x4E, 0, false);
-    m.write(0x70_6005, 0x99, 0, false);
-    assert_eq!((m.peek(0x70_0123), m.peek(0x20_6005)), (0x4E, 0x99));
+    sys.with_machine(|m| {
+        m.write(0x70_0123, 0x4E, 0, false);
+        m.write(0x70_6005, 0x99, 0, false);
+        assert_eq!((m.peek(0x70_0123), m.peek(0x20_6005)), (0x4E, 0x99));
 
-    m.write(0x04_5000, 0x80, 0, false);
-    m.write(0x0E_5000, 0x00, 0, false);
-    assert_eq!((m.peek(0xF0_0123), m.peek(0xA0_6005)), (0x4E, 0x99));
+        m.write(0x04_5000, 0x80, 0, false);
+        m.write(0x0E_5000, 0x00, 0, false);
+        assert_eq!((m.peek(0xF0_0123), m.peek(0xA0_6005)), (0x4E, 0x99));
 
-    m.write(0x02_5000, 0x00, 0, false);
-    m.write(0x0E_5000, 0x00, 0, false);
-    assert_eq!((m.peek(0x70_0123), m.peek(0xF0_0123)), (0x4E, 0x4E));
-    m.state.mdr = 0x22;
-    assert_eq!(m.read(0x20_6005), 0x22);
+        m.write(0x02_5000, 0x00, 0, false);
+        m.write(0x0E_5000, 0x00, 0, false);
+        assert_eq!((m.peek(0x70_0123), m.peek(0xF0_0123)), (0x4E, 0x4E));
+        m.state.mdr = 0x22;
+        assert_eq!(m.read(0x20_6005), 0x22);
 
-    m.write(0x10_5005, 0xC3, 0, false);
-    assert_eq!(m.peek(0x18_5005), 0xC3);
+        m.write(0x10_5005, 0xC3, 0, false);
+        assert_eq!(m.peek(0x18_5005), 0xC3);
+    });
     assert_eq!(
         sys.snes_logical_target(0x18_5005),
         Some(SnesLogicalTarget::Sram(5))
@@ -320,7 +325,7 @@ fn bsx_psram_aliases_town_sram_and_power_cycle_semantics() {
 
     let mut slot = sys.slot();
     sys.save(&mut slot).unwrap();
-    sys.machine.sys.write(0x70_0123, 0x00, 0, false);
+    sys.with_machine(|m| m.write(0x70_0123, 0x00, 0, false));
     sys.load(&mut slot).unwrap();
     assert_eq!(sys.snes_peek(0x70_0123), Some(0x4E));
 
@@ -365,46 +370,48 @@ fn bsx_flash_program_modes_and_status() {
     expose_pack_hirom(&mut sys);
 
     // Byte programming clears only 1 bits; snapshot after arming $40 restores armed state.
-    let m = &mut sys.machine.sys;
-    m.write(0x40_0000, 0x10, 0, false);
-    m.write(0x40_0020, 0xF0, 0, false);
-    assert_eq!(m.read(0x40_0020), 0xF0);
-    m.write(0x40_0000, 0x40, 0, false);
+    sys.with_machine(|m| {
+        m.write(0x40_0000, 0x10, 0, false);
+        m.write(0x40_0020, 0xF0, 0, false);
+        assert_eq!(m.read(0x40_0020), 0xF0);
+        m.write(0x40_0000, 0x40, 0, false);
+    });
     let mut slot = sys.slot();
     sys.save(&mut slot).unwrap();
-    sys.machine.sys.write(0x40_0020, 0xAF, 0, false);
-    assert_eq!(sys.machine.sys.read(0x40_0020), 0xA0);
+    sys.with_machine(|m| m.write(0x40_0020, 0xAF, 0, false));
+    assert_eq!(sys.with_machine(|m| m.read(0x40_0020)), 0xA0);
     sys.load(&mut slot).unwrap();
-    sys.machine.sys.write(0x40_0020, 0xAF, 0, false);
-    assert_eq!(sys.machine.sys.read(0x40_0020), 0xA0);
+    sys.with_machine(|m| m.write(0x40_0020, 0xAF, 0, false));
+    assert_eq!(sys.with_machine(|m| m.read(0x40_0020)), 0xA0);
 
     // One-shot $70, $71 extended status priority, $75 Type 1 record, $FF array return.
-    let m = &mut sys.machine.sys;
-    m.write(0x40_0000, 0x70, 0, false);
-    m.write(0x40_0000, 0x71, 0, false);
-    assert_eq!(m.peek(0x40_0020), 0x80);
-    assert_eq!((m.read(0x40_0002), m.read(0x40_0004)), (0xC0, 0x82));
-    assert_eq!((m.read(0x40_0020), m.read(0x40_0020)), (0x80, 0xA0));
-    m.write(0x40_0000, 0x75, 0, false);
-    assert_eq!(
-        [
-            m.read(0x40_7F00),
-            m.read(0x40_7F01),
-            m.read(0x40_7F02),
-            m.read(0x40_7F06),
-            m.read(0x40_7F13),
-        ],
-        [b'M', 0x00, b'P', 0x1A, 0x00]
-    );
-    m.write(0x40_0000, 0xFF, 0, false);
-    assert_eq!((m.read(0x40_0002), m.read(0x40_0020)), (0xFF, 0xA0));
+    sys.with_machine(|m| {
+        m.write(0x40_0000, 0x70, 0, false);
+        m.write(0x40_0000, 0x71, 0, false);
+        assert_eq!(m.peek(0x40_0020), 0x80);
+        assert_eq!((m.read(0x40_0002), m.read(0x40_0004)), (0xC0, 0x82));
+        assert_eq!((m.read(0x40_0020), m.read(0x40_0020)), (0x80, 0xA0));
+        m.write(0x40_0000, 0x75, 0, false);
+        assert_eq!(
+            [
+                m.read(0x40_7F00),
+                m.read(0x40_7F01),
+                m.read(0x40_7F02),
+                m.read(0x40_7F06),
+                m.read(0x40_7F13),
+            ],
+            [b'M', 0x00, b'P', 0x1A, 0x00]
+        );
+        m.write(0x40_0000, 0xFF, 0, false);
+        assert_eq!((m.read(0x40_0002), m.read(0x40_0020)), (0xFF, 0xA0));
 
-    // $77/$D0 exposes no lock effect in baseline.
-    m.write(0x40_0000, 0x77, 0, false);
-    m.write(0x40_0000, 0xD0, 0, false);
-    m.write(0x40_0000, 0x40, 0, false);
-    m.write(0x40_0021, 0x33, 0, false);
-    assert_eq!(m.read(0x40_0021), 0x33);
+        // $77/$D0 exposes no lock effect in baseline.
+        m.write(0x40_0000, 0x77, 0, false);
+        m.write(0x40_0000, 0xD0, 0, false);
+        m.write(0x40_0000, 0x40, 0, false);
+        m.write(0x40_0021, 0x33, 0, false);
+        assert_eq!(m.read(0x40_0021), 0x33);
+    });
 }
 
 #[test]
@@ -433,8 +440,8 @@ fn bsx_flash_erase_and_durable_reopen() {
     expose_pack_hirom(&mut sys);
 
     // Program byte 0x21 and export durable flash image.
-    sys.machine.sys.write(0x40_0000, 0x40, 0, false);
-    sys.machine.sys.write(0x40_0021, 0x33, 0, false);
+    sys.with_machine(|m| m.write(0x40_0000, 0x40, 0, false));
+    sys.with_machine(|m| m.write(0x40_0021, 0x33, 0, false));
     let durable = sys.snes_bsx_flash_writable().unwrap().to_vec();
     assert_eq!(durable.len(), BSX_FLASH_BYTES);
 
@@ -464,21 +471,22 @@ fn bsx_flash_erase_and_durable_reopen() {
     assert_eq!(reopened.snes_bsx_flash().unwrap()[0x0021], 0x33);
 
     // Mismatched erase, block-0 erase, and chip erase.
-    let m = &mut sys.machine.sys;
-    m.write(0x40_0000, 0x20, 0, false);
-    m.write(0x40_0000, 0x55, 0, false);
-    assert_eq!((m.read(0x40_0100), m.read(0x41_0100)), (0x55, 0x66));
-    m.write(0x40_0000, 0x20, 0, false);
-    m.write(0x40_0000, 0xD0, 0, false);
-    assert_eq!((m.read(0x40_0100), m.read(0x41_0100)), (0xFF, 0x66));
+    sys.with_machine(|m| {
+        m.write(0x40_0000, 0x20, 0, false);
+        m.write(0x40_0000, 0x55, 0, false);
+        assert_eq!((m.read(0x40_0100), m.read(0x41_0100)), (0x55, 0x66));
+        m.write(0x40_0000, 0x20, 0, false);
+        m.write(0x40_0000, 0xD0, 0, false);
+        assert_eq!((m.read(0x40_0100), m.read(0x41_0100)), (0xFF, 0x66));
+    });
     assert!(
         sys.snes_bsx_flash().unwrap()[..BSX_FLASH_BLOCK_BYTES]
             .iter()
             .all(|&b| b == 0xFF)
     );
-    sys.machine.sys.write(0x40_0000, 0xA7, 0, false);
-    sys.machine.sys.write(0x40_0000, 0xD0, 0, false);
-    assert_eq!(sys.machine.sys.read(0x41_0100), 0xFF);
+    sys.with_machine(|m| m.write(0x40_0000, 0xA7, 0, false));
+    sys.with_machine(|m| m.write(0x40_0000, 0xD0, 0, false));
+    assert_eq!(sys.with_machine(|m| m.read(0x41_0100)), 0xFF);
 }
 
 #[test]
@@ -487,8 +495,8 @@ fn bsx_empty_erased_and_mask_rom_packs() {
 
     let mut empty = boot_synth(&base, SynthOpts::default()).unwrap();
     expose_pack_hirom(&mut empty);
-    empty.machine.sys.state.mdr = 0x7E;
-    assert_eq!(empty.machine.sys.read(0x40_0000), 0x7E);
+    empty.with_machine(|m| m.state.mdr = 0x7E);
+    assert_eq!(empty.with_machine(|m| m.read(0x40_0000)), 0x7E);
     assert!(empty.snes_bsx_flash().is_none());
 
     let mut erased = boot_synth(
@@ -500,8 +508,8 @@ fn bsx_empty_erased_and_mask_rom_packs() {
     )
     .unwrap();
     expose_pack_hirom(&mut erased);
-    erased.machine.sys.state.mdr = 0x12;
-    assert_eq!(erased.machine.sys.read(0x40_0000), 0xFF);
+    erased.with_machine(|m| m.state.mdr = 0x12);
+    assert_eq!(erased.with_machine(|m| m.read(0x40_0000)), 0xFF);
 
     let mut mask_rom = vec![0x11u8; 0x1_0000];
     mask_rom[0x0020] = 0x42;
@@ -520,10 +528,10 @@ fn bsx_empty_erased_and_mask_rom_packs() {
     assert!(mask_sys.snes_bsx_flash_writable().is_none());
     expose_pack_hirom(&mut mask_sys);
     for cmd in [0x70u8, 0x75, 0xA7, 0xD0] {
-        mask_sys.machine.sys.write(0x40_0000, cmd, 0, false);
+        mask_sys.with_machine(|m| m.write(0x40_0000, cmd, 0, false));
     }
-    assert_eq!(mask_sys.machine.sys.read(0x40_0020), 0x42);
-    assert_eq!(mask_sys.machine.sys.read(0x41_0020), 0x42);
+    assert_eq!(mask_sys.with_machine(|m| m.read(0x40_0020)), 0x42);
+    assert_eq!(mask_sys.with_machine(|m| m.read(0x41_0020)), 0x42);
 }
 
 #[test]
@@ -565,53 +573,54 @@ fn bsx_receiver_expansion_port_shared_regs_and_absent_channel() {
         },
     )
     .unwrap();
-    let m = &mut sys.machine.sys;
-    assert_eq!(
-        [
-            m.read(0x2194),
-            m.read(0x2195),
-            m.read(0x2196),
-            m.read(0x2197),
-            m.read(0x2198),
-            m.read(0x2199),
-            m.read(0x219A),
-        ],
-        [0x00, 0x00, 0x10, 0xFF, 0x80, 0x01, 0x10]
-    );
-    m.write(0x2197, 0x3A, 0, false);
-    assert_eq!(m.read(0x2197), 0x3A);
-    m.state.mdr = 0x5C;
-    assert_eq!(m.read(0x219B), 0x5C);
-    m.write(0x2180, 0xE7, 0, false);
-    assert_eq!(m.peek(0x7E_0000), 0xE7);
-    assert_eq!(
-        [
-            m.read(0x218A),
-            m.read(0x218B),
-            m.read(0x218C),
-            m.read(0x2190),
-            m.read(0x2191),
-            m.read(0x2192),
-        ],
-        [0; 6]
-    );
+    sys.with_machine(|m| {
+        assert_eq!(
+            [
+                m.read(0x2194),
+                m.read(0x2195),
+                m.read(0x2196),
+                m.read(0x2197),
+                m.read(0x2198),
+                m.read(0x2199),
+                m.read(0x219A),
+            ],
+            [0x00, 0x00, 0x10, 0xFF, 0x80, 0x01, 0x10]
+        );
+        m.write(0x2197, 0x3A, 0, false);
+        assert_eq!(m.read(0x2197), 0x3A);
+        m.state.mdr = 0x5C;
+        assert_eq!(m.read(0x219B), 0x5C);
+        m.write(0x2180, 0xE7, 0, false);
+        assert_eq!(m.peek(0x7E_0000), 0xE7);
+        assert_eq!(
+            [
+                m.read(0x218A),
+                m.read(0x218B),
+                m.read(0x218C),
+                m.read(0x2190),
+                m.read(0x2191),
+                m.read(0x2192),
+            ],
+            [0; 6]
+        );
 
-    // Stream 2: absent nonzero channel $0123 and $2194 D0 read-clear.
-    m.write(0x218E, 0x23, 0, false);
-    m.write(0x218F, 0x01, 0, false);
-    assert_eq!((m.read(0x218E), m.read(0x218F)), (0x23, 0x01));
-    m.write(0x2191, 0x01, 0, false);
-    m.write(0x2192, 0x01, 0, false);
-    assert_eq!(
-        (m.read(0x2190), m.read(0x2191), m.read(0x2193)),
-        (0, 0x0F, 0x0F)
-    );
-    assert_eq!(m.read(0x2193), 0x0F);
-    m.write(0x2194, 0x01, 0, false);
-    assert_eq!(
-        (m.read(0x2193), m.read(0x2193), m.read(0x2192)),
-        (0x0F, 0, 0)
-    );
+        // Stream 2: absent nonzero channel $0123 and $2194 D0 read-clear.
+        m.write(0x218E, 0x23, 0, false);
+        m.write(0x218F, 0x01, 0, false);
+        assert_eq!((m.read(0x218E), m.read(0x218F)), (0x23, 0x01));
+        m.write(0x2191, 0x01, 0, false);
+        m.write(0x2192, 0x01, 0, false);
+        assert_eq!(
+            (m.read(0x2190), m.read(0x2191), m.read(0x2193)),
+            (0, 0x0F, 0x0F)
+        );
+        assert_eq!(m.read(0x2193), 0x0F);
+        m.write(0x2194, 0x01, 0, false);
+        assert_eq!(
+            (m.read(0x2193), m.read(0x2193), m.read(0x2192)),
+            (0x0F, 0, 0)
+        );
+    });
 }
 
 #[test]
@@ -629,10 +638,11 @@ fn bsx_receiver_clock_rollover_and_mid_reply_restore() {
     .unwrap();
 
     // Stream 1: channel 0 clock reply after exact receiver tick and mid-reply snapshot.
-    let m = &mut sys.machine.sys;
-    m.write(0x218B, 0x01, 0, false);
-    m.write(0x218C, 0x01, 0, false);
-    assert_eq!(m.read(0x218A), 0x00);
+    sys.with_machine(|m| {
+        m.write(0x218B, 0x01, 0, false);
+        m.write(0x218C, 0x01, 0, false);
+        assert_eq!(m.read(0x218A), 0x00);
+    });
     let tick = snes_bsx_receiver_tick_cycles(Board::Ntsc3Chip213);
     assert_eq!(
         (tick, snes_bsx_receiver_tick_cycles(Board::Pal3Chip213)),
@@ -640,26 +650,26 @@ fn bsx_receiver_clock_rollover_and_mid_reply_restore() {
     );
 
     run_to(&mut sys, tick - 1);
-    assert_eq!(sys.machine.sys.read(0x218A), 0x00);
+    assert_eq!(sys.with_machine(|m| m.read(0x218A)), 0x00);
     run_to(&mut sys, tick);
-    assert_eq!(sys.machine.sys.read(0x218A), 0x01);
-    assert_eq!(sys.machine.sys.read(0x218B), 0x90);
-    assert_eq!(sys.machine.sys.read(0x218A), 0x00);
+    assert_eq!(sys.with_machine(|m| m.read(0x218A)), 0x01);
+    assert_eq!(sys.with_machine(|m| m.read(0x218B)), 0x90);
+    assert_eq!(sys.with_machine(|m| m.read(0x218A)), 0x00);
 
     let mut first = [0u8; 11];
     for byte in &mut first {
-        *byte = sys.machine.sys.read(0x218C);
+        *byte = sys.with_machine(|m| m.read(0x218C));
     }
     let mut slot = sys.slot();
     sys.save(&mut slot).unwrap();
     let mut direct_tail = [0u8; 11];
     for byte in &mut direct_tail {
-        *byte = sys.machine.sys.read(0x218C);
+        *byte = sys.with_machine(|m| m.read(0x218C));
     }
     sys.load(&mut slot).unwrap();
     let mut restored_tail = [0u8; 11];
     for byte in &mut restored_tail {
-        *byte = sys.machine.sys.read(0x218C);
+        *byte = sys.with_machine(|m| m.read(0x218C));
     }
     assert_eq!(direct_tail, restored_tail);
 

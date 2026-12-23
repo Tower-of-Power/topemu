@@ -4,6 +4,8 @@
 
 use alloc::vec::Vec;
 
+use top_core::neogeo::prelude::*;
+use top_core::ngcd::prelude::*;
 use top_core::{
     NeoBusEvent, System,
     neogeo::{Board, NeoGeo, OpnbSnapshot, StemMask},

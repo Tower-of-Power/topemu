@@ -408,7 +408,8 @@ impl Shell {
             View,
             Audience::Player,
             t!("shell-palette-toolbar"),
-            true,
+            // Fullscreen reveals it with the menu bar, whatever the choice.
+            !model.fullscreen_view(),
             PaletteAction::ToggleToolbar,
         );
         list.add(
@@ -473,7 +474,18 @@ impl Shell {
                 ShellCommand::FindHacks(None),
             );
         }
-        if self.compare.is_some() {
+        if let Some(compare) = &self.compare {
+            let locked = compare.locked.is_some();
+            list.player(
+                Tools,
+                if locked {
+                    t!("shell-compare-lock-on")
+                } else {
+                    t!("shell-compare-lock-off")
+                },
+                true,
+                ShellCommand::Compare(super::CompareCommand::LockTime(!locked)),
+            );
             // A compare open when the view changed can still be left.
             list.player(
                 Tools,

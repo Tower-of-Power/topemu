@@ -26,4 +26,4 @@ Use sentinel GPRs and I/O canaries around every call on real hardware. Cover neg
 
 Honor documented results and the suite vectors. Preserve unspecified scratch as an open-image choice.
 
-See the [firmware header](../../crates/top-core/src/gba/firmware.rs), [SIO header](../../crates/top-core/src/gba/sio.rs) and [open BIOS specification](../../firmware/gba-openbios/README.md) for cited behavior.
+See the [firmware header](../../crates/top-gba/src/firmware.rs), [SIO header](../../crates/top-gba/src/sio.rs) and [open BIOS specification](../../firmware/gba-openbios/README.md) for cited behavior.

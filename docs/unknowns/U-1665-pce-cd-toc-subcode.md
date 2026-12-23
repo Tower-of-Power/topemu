@@ -4,7 +4,7 @@ component: "TOC and subcode"
 question: "What are the true TOC widths, absolute Q bias, pregap/index rules and raw subcode IRQ/buffering on each CD controller?"
 impact: medium
 impact_note: "track positions and CD+G playback."
-filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493)"
+filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-pce/src/cd.rs) (#493)"
 ---
 # U-1665: TOC lengths, Q positions and raw subcode
 
@@ -18,7 +18,7 @@ TOC arithmetic drives the CD player and games. Raw symbol timing affects CD+G se
 
 ## What the references say
 
-Mesen2 emits four TOC bytes for every supported mode and synthesizes unbiased Q time. Mednafen produces TOC lengths of 2/3/4, Q from disc position frames, and a 16-byte raw subcode FIFO. The revisions and source locations are listed in the [CD interface specification](../../crates/top-core/src/pce/cd.rs).
+Mesen2 emits four TOC bytes for every supported mode and synthesizes unbiased Q time. Mednafen produces TOC lengths of 2/3/4, Q from disc position frames, and a 16-byte raw subcode FIFO. The revisions and source locations are listed in the [CD interface specification](../../crates/top-pce/src/cd.rs).
 
 ## How it could be settled
 

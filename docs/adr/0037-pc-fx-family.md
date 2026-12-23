@@ -374,7 +374,9 @@ witness to `crates/top-core/tests/standalone_ids.rs`.
 composition uses epoch 2 and tie revision 2. VIDEO1 uses epoch 3 and video
 revision 2, keeping tie revision 2. Mounting the PSG uses epoch 4 and tie
 revision 3. Epoch 5 retains those revisions and adopts the target's SEL-only
-selection rule from the KING header. The fingerprint covers
+selection rule from the KING header. Epoch 6 and video revision 3 adopt the
+line phase, sync width and pseudo-DMA send settled by the media pass. The
+fingerprint covers
 board, BIOS SHA-1, FX-BMP fit, capacity and aperture, port count, disc-set
 manifest digests in order, patch digests, timing, tie, video-tap and mixer
 revisions, PSG profile, enhancements and cold-fill policy. The V810
@@ -442,13 +444,20 @@ and drive buffer. Peeks never consume a FIFO, advance an auto-increment,
 acknowledge an interrupt or clear END. Writes are timed host events through
 the gate. Events distinguish issue from application.
 
-Play and Exact run **the same conservative schedule**. No batching, idle
-skip or whole-line shortcut beyond revision 1 is allowed until continuous,
-split, restored and armed runs give equal A/V digests, observation streams
-and state roots on the fixtures. Plain Play contains no observer call. #680
-adds stage accounting to the performance facets and records the host
-instruction cost per field of unarmed Play and of an armed run with no
-matching probe. A later optimization reports both.
+An observed run visits every master clock on which any chip can act, one
+event at a time. That conservative schedule is the reference. An unobserved
+run of the console board may **coast**: the CPU runs ahead through whole
+instructions that touch only main RAM and the BIOS, up to the next clock on
+which a chip can act or the CPU reaches a chip, and the chips then catch up in
+one span. The card (`Fxga`) does not coast.
+
+Coasting was admitted (#1897) after both schedules gave equal state, picture
+and sound on every compared field of the BIOS menu, the BIOS audio player, a
+synthetic disc and two commercial discs. The `coasting_equals_visiting_every_clock`
+tests keep that rule. Any wider shortcut
+needs the same comparison. Plain Play contains no observer call. A later
+optimization reports the host cost per field of unarmed Play and of an armed
+run with no matching probe.
 
 ## 11. Board seams and PC-FXGA
 
@@ -476,6 +485,7 @@ HuEXE startup applies segments in table and file order at cold cut zero.
 The final file supplies the aligned entry, and the loader sets V810 r3 to
 `0xE00`. The loader policy, ordered images and entry are part of the card's
 state and replay identity. The console retains its existing layouts and epoch.
+Card epoch 2 and video revision 2 follow the media pass.
 Eligibility for integrity claims remains pending on both boards.
 
 ## 12. Rules CORE1 (#680) applies at the wiring

@@ -425,10 +425,10 @@ mod tests {
         assert_eq!(missing_cgb.expected(), [CATALOG[6].sha1]);
         assert_eq!(missing_cgb.expected_open(), Some(CATALOG[10].sha1));
 
-        let missing_agb = resolve(Role::Agb, None).unwrap_err();
-        assert_eq!(missing_agb.cause, Cause::Missing);
-        assert_eq!(missing_agb.expected(), [CATALOG[7].sha1]);
-        assert_eq!(missing_agb.expected_open(), Some(CATALOG[11].sha1));
+        let advance_missing = resolve(Role::Agb, None).unwrap_err();
+        assert_eq!(advance_missing.cause, Cause::Missing);
+        assert_eq!(advance_missing.expected(), [CATALOG[7].sha1]);
+        assert_eq!(advance_missing.expected_open(), Some(CATALOG[11].sha1));
 
         // Packed 2,048-byte colour image must be rejected, never accepted as 2,304 B.
         assert_eq!(

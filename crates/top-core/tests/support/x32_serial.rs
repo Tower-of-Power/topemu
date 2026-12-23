@@ -8,6 +8,7 @@ use top_bus::{Apply, CycleKind, Event, Flow, Observer, ProbeEvent, Reservation, 
 use top_time::Time;
 
 use super::*;
+use crate::md::MdPass;
 use crate::{Inspect, Play, RunOutcome, Silent, Storage, exec::SchedulerPath};
 
 #[path = "bounded.rs"]
@@ -113,7 +114,6 @@ pub(super) fn hash<const LINK: bool, const GRID: bool, const PEER: bool>(
 #[derive(Default, Debug, PartialEq, Eq, Clone)]
 struct Trace {
     sh_seen: [bool; 2],
-    boot_uses: Vec<(top_bus::HackId, u64)>,
     bank_cycles: Vec<Event>,
     all_grants: bool,
     applies: Vec<(u16, Apply)>,
@@ -181,9 +181,6 @@ impl Observer for Trace {
             )
         {
             self.bank_cycles.push(*event);
-        }
-        if let Event::HardwareHypothesis { id, at } = *event {
-            self.boot_uses.push((id, at));
         }
         if let Event::PwmPulse { widths, at } = *event {
             self.pulses.push((at, widths));
@@ -1032,18 +1029,21 @@ fn a_probe_stop_leaves_crossing_phases_at_the_cut_pending() {
 
     impl Observer for StopAt {
         const ENABLED: bool = true;
-        type Reason = ();
+        type Reason = Vec<crate::RuleMatch<()>>;
 
         fn event(&mut self, _: u8, _: &Event) {}
         fn apply(&mut self, _: u16, _: &Apply) {}
 
-        fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<()> {
-            if resumed || !matches!(event, ProbeEvent::Before { master: 0, .. }) {
+        fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
+            if resumed || self.0 == 0 || !matches!(event, ProbeEvent::Before { master: 0, .. }) {
                 return Flow::Continue;
             }
             self.0 -= 1;
             if self.0 == 0 {
-                Flow::Stop(())
+                Flow::Stop(vec![crate::RuleMatch {
+                    rule_id: 0,
+                    reason: (),
+                }])
             } else {
                 Flow::Continue
             }
@@ -1051,9 +1051,21 @@ fn a_probe_stop_leaves_crossing_phases_at_the_cut_pending() {
     }
     let stop = |md: &mut System<S32x>| {
         let mut exec = Inspect::trace(StopAt(9), TableKind::Audit);
-        exec.stopping = true;
-        md.legacy_stop(&mut exec, Time::md(100_000), &mut md.slot())
-            .edge
+        let mut recovery = md.slot();
+        md.save(&mut recovery).unwrap();
+        let mark = crate::run::RunMark::take(&mut exec);
+        let table = S32x::table(TableKind::Audit);
+        let from = md.cut().edge;
+        let mut run = Execution::new(&mut exec, 100_000, table);
+        run.with_matches();
+        S32x::run(&mut md.machine.sys, &mut run, from);
+        let cut = run.finish().hits[0].cut;
+        md.load(&mut recovery).unwrap();
+        mark.restore(&mut exec);
+        let mut retained = Execution::new(&mut exec, cut.edge, table);
+        S32x::run(&mut md.machine.sys, &mut retained, from);
+        md.machine.set_cut(cut);
+        cut.edge
     };
     let cut = stop(&mut machine(false, 1));
 
@@ -1890,7 +1902,7 @@ fn boot_comm_grant_and_tied_start() {
             assert_eq!(r.timing().effect, Some(g + 21));
         } else {
             assert_eq!(r.req().seq, seq);
-            assert!(s.md.matches_comm(r, s.map.aden, sys.config.boot_policy));
+            assert!(s.md.matches_comm(r, s.map.aden));
             assert_eq!(r.timing().effect, Some(g + 84));
         }
         if g == 1512 {
@@ -2069,11 +2081,7 @@ fn boot_comm_invalid_resolver_records() {
             let reject_initiator = |md| {
                 let mut bad = s;
                 bad.md = md;
-                assert!(!bad.md.matches_comm(
-                    &bad.comm_cycle,
-                    bad.map.aden,
-                    map::BootPolicy::DEFAULT
-                ));
+                assert!(!bad.md.matches_comm(&bad.comm_cycle, bad.map.aden));
                 assert!(S32xMachine::<false>::validate(&bad, &sys.config).is_err());
             };
             reject_initiator(s.md.with_pregrant_cpu(&before.md));
@@ -4508,8 +4516,6 @@ fn check_peer_cartridge<const PEER: bool>() {
 fn cold_start_probe(options: MdOptions, poll_first: bool) -> System<S32x> {
     let comm = [0x23fc, 0x1357, 0x2468, 0x00a1, 0x5128];
     let poll = [0x0839, 7, 0x00a1, 0x5101, 0x67f6]; // BTST.B / BEQ back
-    let mut cart = vec![0; 0x200];
-    cart[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
     let mut writer: Vec<u16> = Vec::new();
     if poll_first {
         writer.extend(poll);
@@ -4517,6 +4523,13 @@ fn cold_start_probe(options: MdOptions, poll_first: bool) -> System<S32x> {
     writer.extend(comm);
     writer.extend(poll);
     writer.extend([0x33fc, 1, 0xa1, 0x5100, 0x33fc, 3, 0xa1, 0x5100, 0x60fe]);
+    cold_start_writer(options, writer)
+}
+
+/// Cold start that copies the MD writer to work RAM and runs it there.
+fn cold_start_writer(options: MdOptions, writer: Vec<u16>) -> System<S32x> {
+    let mut cart = vec![0; 0x200];
+    cart[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
     for (i, word) in writer.into_iter().enumerate() {
         for op in [0x33fc, word, 0xff, u16::try_from(2 * i).unwrap()] {
             cart.extend(op.to_be_bytes());
@@ -4549,15 +4562,30 @@ fn cold_start_probe(options: MdOptions, poll_first: bool) -> System<S32x> {
     .unwrap()
 }
 
+/// Edge, class and value of each 68000 COMM effect.
+fn md_comm_effects(trace: &Trace) -> Vec<(u64, top_bus::Class, u32)> {
+    trace
+        .applies
+        .iter()
+        .filter(|(target, a)| {
+            *target == Storage::X32Comm as u16 && a.source == top_bus::SourceId::Master(0)
+        })
+        .map(|(_, a)| (a.at.edge, a.class, a.sampled))
+        .collect()
+}
+
 #[test]
 fn cold_comm_survives_aden_and_both_sh_cpus_read_it_after_release() {
-    use top_bus::HackId::{X32PreEnableComm, X32ResetEnable};
     let mut system = cold_start_probe(MdOptions::default(), false);
     let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
     run(&mut system, &mut trace, 60_000);
+    let writes = md_comm_effects(&trace.obs);
     assert_eq!(
-        trace.obs.boot_uses.iter().map(|u| u.0).collect::<Vec<_>>(),
-        [X32PreEnableComm, X32ResetEnable]
+        writes.iter().map(|w| (w.1, w.2)).collect::<Vec<_>>(),
+        [
+            (top_bus::Class::Change, 0x1357),
+            (top_bus::Class::Change, 0x2468)
+        ]
     );
     let view = system.inspect_32x();
     assert!(view.adapter.aden && view.adapter.released);
@@ -4567,7 +4595,7 @@ fn cold_comm_survives_aden_and_both_sh_cpus_read_it_after_release() {
     );
     // Save between the two MD word effects and resume from that cut.
     let mut replay = cold_start_probe(MdOptions::default(), false);
-    run(&mut replay, &mut Play, trace.obs.boot_uses[0].1 + 1);
+    run(&mut replay, &mut Play, writes[0].0 + 1);
     assert_eq!(&replay.inspect_32x().comm[8..12], &[0x13, 0x57, 0, 0]);
     let mut slot = replay.slot();
     replay.save(&mut slot).unwrap();
@@ -4582,49 +4610,189 @@ fn cold_comm_survives_aden_and_both_sh_cpus_read_it_after_release() {
         after.sh.map(|s| [s.regs.r[2], s.regs.r[3]]),
         [[0x1357, 0x2468]; 2]
     );
-    assert_eq!(replay.fired_boot_hacks(), system.fired_boot_hacks());
     assert!(replay.machine.sys.x.cooperative.active);
 }
 
+fn strict_options() -> MdOptions {
+    MdOptions {
+        strict_video: true,
+        ..MdOptions::default()
+    }
+}
+
 #[test]
-fn cold_boot_hypotheses_stop_independently_at_the_first_affected_access() {
-    use top_bus::HackId::{X32PreEnableComm, X32ResetEnable};
-    for (poll_first, id) in [(false, X32PreEnableComm), (true, X32ResetEnable)] {
-        let options = MdOptions {
-            strict_video: true,
-            ..MdOptions::default()
-        };
-        let mut strict = cold_start_probe(options, poll_first);
-        let mut slot = strict.slot();
-        let outcome = strict.run_until(&mut Play, Time::md(60_000), &mut slot);
-        let RunOutcome::DeviceStopped { errors, .. } = outcome else {
-            panic!("expected stop, got {outcome:?}")
-        };
-        assert!(
-            errors
-                .iter()
-                .any(|(_, e)| matches!(e,crate::RenderError::DisabledHacks(bits) if bits.used(id)))
+fn strict_cold_start_reaches_release_and_both_sh_cpus_read_comm() {
+    for poll_first in [false, true] {
+        let mut strict = cold_start_probe(strict_options(), poll_first);
+        run(&mut strict, &mut Play, 60_000);
+        assert!(!strict.machine.sys.x.cooperative.active);
+        let view = strict.inspect_32x();
+        assert!(view.adapter.aden && view.adapter.released);
+        assert_eq!(
+            view.sh.map(|s| [s.regs.r[2], s.regs.r[3]]),
+            [[0x1357, 0x2468]; 2]
         );
-        assert_eq!(strict.fired_boot_hacks(), 0);
+    }
+}
+
+#[test]
+fn retired_boot_bits_in_the_options_change_nothing() {
+    use top_bus::HackId::{X32PreEnableComm, X32ResetEnable};
+    let boot = |comm, ren| {
         let options = MdOptions {
             video_hacks: Some(
                 MdOptions::DEFAULT_HACKS
-                    .with(X32PreEnableComm, true)
-                    .with(X32ResetEnable, true)
-                    .with(id, false),
+                    .with(X32PreEnableComm, comm)
+                    .with(X32ResetEnable, ren),
             ),
             ..MdOptions::default()
         };
-        let mut disabled = cold_start_probe(options, false);
-        run(&mut disabled, &mut Play, 60_000);
-        let view = disabled.inspect_32x();
+        let mut system = cold_start_probe(options, false);
+        run(&mut system, &mut Play, 60_000);
+        system
+    };
+    let mut plain = boot(false, false);
+    let expected = hash(&mut plain);
+    let mut tools = plain.file_tools(0).unwrap();
+    for (comm, ren) in [(false, true), (true, false), (true, true)] {
+        let mut system = boot(comm, ren);
+        assert_eq!(hash(&mut system), expected);
+        assert_eq!(system.video_hacks(), plain.video_hacks());
+        assert_eq!(system.reported_adapter_hacks(), 0);
+        // The file identity ignores the bits too.
+        let bytes = state::file_image(&system);
+        plain.load_file(&bytes, &mut tools).unwrap();
+    }
+}
+
+#[test]
+fn cold_comm_reads_back_to_the_68000_before_aden() {
+    use top_bus::Class::{Change, Sample};
+    let writer = || {
+        vec![
+            0x23fc, 0x1357, 0x2468, 0x00a1, 0x5128, // MOVE.L #$13572468,$A15128
+            0x3039, 0x00a1, 0x5128, // MOVE.W $A15128,D0
+            0x1239, 0x00a1, 0x5129, // MOVE.B $A15129,D1
+            0x1439, 0x00a1, 0x512a, // MOVE.B $A1512A,D2
+            0x13fc, 0x005a, 0x00a1, 0x512b, // MOVE.B #$5A,$A1512B
+            0x3639, 0x00a1, 0x512a, // MOVE.W $A1512A,D3
+            0x13fc, 0x00a5, 0x00a1, 0x5128, // MOVE.B #$A5,$A15128
+            0x3839, 0x00a1, 0x5128, // MOVE.W $A15128,D4
+            0x60fe,
+        ]
+    };
+    let check = |system: &System<S32x>| {
+        let view = system.inspect_32x();
         assert!(!view.adapter.aden && !view.adapter.released);
-        let expected = if id == X32ResetEnable {
-            0x1357_2468_u32
+        assert_eq!(view.comm[8..12], [0xa5, 0x57, 0x24, 0x5a]);
+        let d = view.main.d;
+        assert_eq!(
+            [
+                d[0] & 0xffff,
+                d[1] & 0xff,
+                d[2] & 0xff,
+                d[3] & 0xffff,
+                d[4] & 0xffff
+            ],
+            [0x1357, 0x57, 0x24, 0x245a, 0xa557]
+        );
+    };
+    let mut play = cold_start_writer(MdOptions::default(), writer());
+    run(&mut play, &mut Play, 60_000);
+    assert!(play.machine.sys.x.cooperative.active);
+    check(&play);
+
+    let mut strict = cold_start_writer(strict_options(), writer());
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    run(&mut strict, &mut trace, 60_000);
+    check(&strict);
+    let effects = md_comm_effects(&trace.obs);
+    assert_eq!(
+        effects.iter().map(|e| (e.1, e.2)).collect::<Vec<_>>(),
+        [
+            (Change, 0x1357),
+            (Change, 0x2468),
+            (Sample, 0x1357),
+            (Sample, 0x57),
+            (Sample, 0x24),
+            (Change, 0x5a),
+            (Sample, 0x245a),
+            (Change, 0xa5),
+            (Sample, 0xa557),
+        ]
+    );
+    // Save while the first read waits for its effect on the posted path.
+    let mut resumed = cold_start_writer(strict_options(), writer());
+    run(&mut resumed, &mut Play, effects[2].0);
+    let pending = resumed.machine.sys.comm_cycle;
+    assert_eq!(pending.phase(), RecordPhase::Granted);
+    assert_eq!(pending.req().addr, 0xa1_5128);
+    let timing = pending.timing();
+    assert_eq!(timing.effect, Some(effects[2].0));
+    assert_eq!(
+        timing.effect.unwrap() - timing.grant,
+        4 * u64::from(top_time::M68000_TICKS)
+    );
+    let mut slot = resumed.slot();
+    resumed.save(&mut slot).unwrap();
+    resumed.load(&mut slot).unwrap();
+    run(&mut resumed, &mut Play, 60_000);
+    check(&resumed);
+}
+
+#[test]
+fn ren_reads_one_before_aden_after_aden_and_with_res_low() {
+    let writer = || {
+        vec![
+            0x3039, 0x00a1, 0x5100, // MOVE.W $A15100,D0
+            0x1239, 0x00a1, 0x5101, // MOVE.B $A15101,D1
+            0x33fc, 1, 0x00a1, 0x5100, // ADEN set, RES low
+            0x3439, 0x00a1, 0x5100, // MOVE.W $A15100,D2
+            0x33fc, 3, 0x00a1, 0x5100, // RES high
+            0x3639, 0x00a1, 0x5100, // MOVE.W $A15100,D3
+            0x33fc, 1, 0x00a1, 0x5100, // RES low again
+            0x1839, 0x00a1, 0x5101, // MOVE.B $A15101,D4
+            0x60fe,
+        ]
+    };
+    for options in [MdOptions::default(), strict_options()] {
+        let mut system = cold_start_writer(options, writer());
+        run(&mut system, &mut Play, 60_000);
+        let d = system.inspect_32x().main.d;
+        assert_eq!(
+            [
+                d[0] & 0xffff,
+                d[1] & 0xff,
+                d[2] & 0xffff,
+                d[3] & 0xffff,
+                d[4] & 0xff
+            ],
+            [0x80, 0x80, 0x81, 0x83, 0x81]
+        );
+    }
+}
+
+#[test]
+fn states_with_the_retired_firing_bits_load_and_other_bits_do_not() {
+    let mut system = cold_start_probe(MdOptions::default(), false);
+    run(&mut system, &mut Play, 60_000);
+    assert_eq!(system.machine.sys.map.boot_fired, 0);
+    assert_eq!(map::RETIRED_BOOT_BITS, 1 << 17 | 1 << 18);
+    let mut tools = system.file_tools(0).unwrap();
+    for bit in 0..32 {
+        system.machine.sys.map.boot_fired = 1 << bit;
+        let bytes = state::file_image(&system);
+        system.machine.sys.map.boot_fired = 0;
+        let loaded = system.load_file(&bytes, &mut tools);
+        if map::RETIRED_BOOT_BITS & 1 << bit != 0 {
+            loaded.unwrap();
+            assert_eq!(system.reported_adapter_hacks(), 0);
         } else {
-            0
-        };
-        assert_eq!(view.comm[8..12], expected.to_be_bytes());
+            assert_eq!(
+                loaded.err(),
+                Some(top_state::file::Error::Scalar(StateError::InvalidScalar))
+            );
+        }
     }
 }
 

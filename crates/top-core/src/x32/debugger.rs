@@ -6,9 +6,10 @@ use top_state::Slot;
 use top_time::{DomainId, Time};
 
 use crate::exec::{
-    Boundaries, DebugHistory, Execution, Hit, Pass, RunMark, device_errors, flatten,
-    match_announced, site_order, take_ties,
+    Boundaries, DebugHistory, Execution, Hit, Pass, RunMark, flatten, match_announced, site_order,
+    take_ties,
 };
+use crate::md::MdPass;
 use crate::{Composition, Inspect, Rewind, RuleMatch, RunOutcome, StopRequest, StopSite, System};
 
 type Profile<const L: bool, const GRID: bool, const PEER: bool> = super::S32xProfile<L, GRID, PEER>;
@@ -19,7 +20,7 @@ struct PassResult<R> {
     cut: u64,
     hits: Vec<Hit<Matches<R>>>,
     boundaries: Boundaries,
-    fault: Option<(u64, top_vdp::RenderError)>,
+    fault: Option<crate::DeviceStop>,
     provisional: bool,
     check_equality: bool,
     irq_at: [Option<Time>; crate::exec::MAX_MASTERS],
@@ -328,7 +329,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
                 return RunOutcome::AuditError(error);
             }
             take_ties(&mut instant.hits, cut.edge, &mut ties);
-            if let Some(fault) = instant.fault.filter(|fault| fault.0 == cut.edge) {
+            if let Some(fault) = instant.fault.filter(|fault| fault.at == cut) {
                 discovery.fault = Some(fault);
             }
         }
@@ -370,10 +371,10 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
             None
         };
         let stops = self.sort_stops(ties, cut, activity.as_ref());
-        if let Some((_, error)) = discovery.fault.filter(|fault| fault.0 == cut.edge) {
+        if let Some(fault) = discovery.fault.filter(|fault| fault.at == cut) {
             RunOutcome::DeviceStopped {
                 cut,
-                errors: device_errors(error),
+                errors: alloc::vec![(fault.source, fault.error)],
                 stops,
             }
         } else if stops.is_empty() {
@@ -600,15 +601,11 @@ impl<const N: usize> crate::Exec for DebuggerEdge<N> {
     fn resumed(&self, _: &ProbeEvent) -> bool {
         false
     }
-    fn md_activity(&mut self) -> Option<&mut [crate::MasterActivity; 2]> {
-        Some(&mut self.md)
-    }
-    fn sub_activity(&mut self) -> Option<&mut crate::MasterActivity> {
-        self.masters.get_mut(usize::from(
-            crate::x32cd::ids::LocalMaster::Mc(crate::mcd::SUB_MASTER)
-                .combined()
-                .id(),
-        ))
+    fn activity(&mut self, master: u8) -> Option<&mut crate::MasterActivity> {
+        match master {
+            crate::mcd::SUB_ACTIVITY => self.masters.get_mut(usize::from(master)),
+            _ => self.md.get_mut(usize::from(master)),
+        }
     }
 }
 impl<const N: usize> Observer for DebuggerEdge<N> {

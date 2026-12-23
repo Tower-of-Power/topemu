@@ -10,7 +10,7 @@ impact_note: "paddle position mapping and first-frame fire"
 
 - System — `a2600`
 - Impact — medium
-- Source keys and contract — Atari 2600 I/O specification (`crates/top-core/src/a2600/io.rs`), M-A26 epic #317
+- Source keys and contract — Atari 2600 I/O specification (`crates/top-a2600/src/io.rs`), M-A26 epic #317
 
 ## Question
 

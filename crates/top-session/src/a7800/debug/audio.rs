@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Retained connector and TIA write candidates, with Sally pin samples.
 
-use top_core::a7800::{BoardEvent, PokeyDebugView};
+use top_core::a7800::{A7800DebugExt, A7800Ext, BoardEvent, PokeyDebugView};
 use top_host_api::{
     A7800AudioMix, A7800AudioView, A7800Page, A7800PokeyAudio, A7800Probe, A7800Ym2151Audio,
     A7800Ym2151Channel, DebugError,
@@ -67,7 +67,7 @@ impl super::A7800Session {
         let (tia, pokey) = self.a7800_debug_sound()?;
         let hz = self.system.a7800_timebase().ticks_per_second();
         Ok(A7800AudioView {
-            tia: crate::a2600::chips::sound(&tia, hz, A7800Timebase::TIA_COLOUR),
+            tia: crate::tia::sound(&tia, hz, A7800Timebase::TIA_COLOUR),
             pokey: pokey
                 .map(|chip| chip.map(|chip| pokey_view(chip, hz * 1000 / A7800Timebase::CPU_FAST))),
             xm_pokey: self

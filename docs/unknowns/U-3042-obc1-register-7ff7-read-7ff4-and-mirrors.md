@@ -4,14 +4,14 @@ component: "OBC1"
 question: "What does `$7FF7` do, does `$7FF4` read return the unshifted SRAM byte or latch (with any RMW prefetch hazard), and do `$70–$71/$F0–$F1` mirrors exist on `SHVC-2E3M-01`?"
 impact: low
 impact_note: "Metal Combat writes `$00`/`$0A` to `$7FF7`; FXPAK diverges on `$7FF4` readback"
-filed_from: "[SNES miscellaneous chips specification](../../crates/top-core/src/snes/chips/misc.rs) (S-SNES-MISC #915: S-DD1, SPC7110 + RTC-4513, OBC1, S-RTC) on 2026-12-20"
+filed_from: "[SNES miscellaneous chips specification](../../crates/top-snes/src/chips/misc.rs) (S-SNES-MISC #915: S-DD1, SPC7110 + RTC-4513, OBC1, S-RTC) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3042 — OBC1 `$7FF7` function, `$7FF4` readback and RMW hazards, and `$70–$71/$F0–$F1` mirrors
 
 - System — `snes`
 - Impact — low
-- Source keys and contract — [SNES miscellaneous chips specification](../../crates/top-core/src/snes/chips/misc.rs), S-SNES-MISC #915, M-SNES epic #651
+- Source keys and contract — [SNES miscellaneous chips specification](../../crates/top-snes/src/chips/misc.rs), S-SNES-MISC #915, M-SNES epic #651
 
 ## Question
 

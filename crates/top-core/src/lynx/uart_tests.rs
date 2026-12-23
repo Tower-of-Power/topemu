@@ -4,7 +4,10 @@ use alloc::vec;
 use top_mikey::{Mikey, UART_CHUNK};
 use top_state::file::Error;
 
-use super::{Pcm, armed, before_access, capture, check_tie, fixture, positional, receipt, until};
+use super::{
+    LynxExt, LynxStateExt, Pcm, armed, before_access, capture, check_tie, fixture, positional,
+    receipt, tamper, until,
+};
 use crate::RunOutcome;
 
 #[test]
@@ -27,12 +30,12 @@ fn lynx_tie_uart_bit_clock_rx_tx_and_cpu_serdat() {
             chip.tick_uart(chip.tx_pin_drive(), true);
         }
         chip.write(0x9c, 0x10, false);
-        s.machine.sys.bus.mikey = chip;
+        tamper(&mut s, |machine| machine.bus.mikey = chip);
         s
     };
     let tick = receipt(&make()).unwrap().2.effect.unwrap();
     check_tie(make, tick, |s, after| {
-        assert_eq!(s.machine.sys.bus.mikey.tx_pin_drive(), !after);
+        assert_eq!(s.machine().bus.mikey.tx_pin_drive(), !after);
         assert_eq!(s.lynx_peek(0xfd80) & 0x10 != 0, after);
         assert_eq!(s.lynx_peek(0xfd8c) & 0x44, 0); // CPU popped RX, stop was high.
     });
@@ -46,11 +49,13 @@ fn lynx_uart_mid_byte_stop_split_restore() {
     let make = || {
         // LDA SERCTL; BRA back to LDA.
         let mut s = fixture(&[0xad, 0x8c, 0xfd, 0x80, 0xfb]);
-        let chip = &mut s.machine.sys.bus.mikey;
-        chip.write(0x8c, 0x45, false);
-        chip.write(0x11, 0x18, false); // Timer 4 borrows every 16 master ticks.
-        chip.write(0x8d, 0xd2, false);
-        chip.write(0x8d, 0x31, false);
+        tamper(&mut s, |machine| {
+            let chip = &mut machine.bus.mikey;
+            chip.write(0x8c, 0x45, false);
+            chip.write(0x11, 0x18, false); // Timer 4 borrows every 16 master ticks.
+            chip.write(0x8d, 0xd2, false);
+            chip.write(0x8d, 0x31, false);
+        });
         s
     };
     let mut split = make();

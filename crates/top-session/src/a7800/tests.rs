@@ -2,6 +2,7 @@
 use super::*;
 use top_core::{
     SubmitError,
+    a7800::A7800StateExt,
     cartridge::a7800::{Controller, Region},
 };
 
@@ -1158,11 +1159,11 @@ fn sally_condition_and_bus_capture_retain_only_completed_fetches() {
     );
 
     session.clear_rule(id).unwrap();
-    let step = session.step(StepUnit::Instruction { master: cpu }).unwrap();
+    let step_id = session.step(StepUnit::Instruction { master: cpu }).unwrap();
     let RunOutcome::Stopped(stop) = run_debug_frame(&mut session) else {
         panic!("instruction step missed");
     };
-    assert_eq!(stop.stops[0].rule_id, step);
+    assert_eq!(stop.stops[0].rule_id, step_id);
     let view = session.a7800_cpu_bus().unwrap();
     let instruction = view
         .instructions

@@ -146,11 +146,43 @@ fn pseudo_dma_receive_latch_and_send_pump_survive_restore() {
     assert_eq!(king.peek_port(4), 0x48);
 }
 
+#[test]
+fn pseudo_dma_sends_a_command_written_ahead_of_drq_and_flags_the_last_byte() {
+    let cdb = [0x28, 0x11, 0x22];
+    let mut king = King::power_on();
+    let mut target = Target::receiving(ScsiPhase::Command);
+    reg(&mut king, 2, 2);
+    reg(&mut king, 3, 2);
+    reg(&mut king, 1, 1);
+    reg(&mut king, 5, 0);
+    for (index, byte) in cdb.into_iter().enumerate() {
+        // No DRQ poll before the first byte.
+        assert_eq!(king.peek_port(4) & 0x40 != 0, index != 0);
+        assert!(king.write_port(6, u16::from(byte)));
+        assert_eq!(king.peek_port(4) & 0x40, 0);
+        king = restore(&king);
+        for _ in 0..3 {
+            king.pump_scsi_pseudo_dma(&mut target);
+            if target.output.len() == cdb.len() && !target.req {
+                target.phase = ScsiPhase::Status;
+            }
+        }
+        assert_eq!(target.output, cdb[..=index]);
+    }
+    assert_eq!(target.phase, ScsiPhase::Status);
+    king.pump_scsi_pseudo_dma(&mut target);
+    assert_ne!(king.peek_port(4) & 0x40, 0);
+    reg(&mut king, 2, 0);
+    select(&mut king, 5);
+    assert_eq!(king.peek_port(4) & 0x40, 0);
+}
+
 fn arm_dma(king: &mut King, count: u16, control: u16) {
     reg(king, 0x61, 1);
     reg(king, 0x0f, 1);
     wide(king, 0x09, 3, 0xffff);
-    reg(king, 0x0a, count);
+    // The count resets to 3FFFF, so both halves are written.
+    wide(king, 0x0a, 0, count);
     reg(king, 3, 1);
     reg(king, 2, 2);
     reg(king, 0x0b, control);

@@ -36,7 +36,7 @@ pub const SPEC_VBI_ROWS: VbiRows = VbiRows {
 };
 
 /// CAV picture-stop VBI code (`$82CFFF`), cited by `crates/top-content/src/mmi/mod.rs` note 12
-/// and `crates/top-core/src/mld/transport.rs` §4.
+/// and `crates/top-laseractive/src/transport.rs` §4.
 pub const VBI_CAV_STOP: u32 = 0x82_CFFF;
 
 /// Arbitrary valid synthetic 24-bit VBI code for lead-in test pictures

@@ -4,7 +4,10 @@
 
 use alloc::{vec, vec::Vec};
 
-use top_core::{System, tdo::Tdo};
+use top_core::{
+    System,
+    tdo::{Tdo, prelude::*},
+};
 use top_host_api::{TdoVdlDebug, TdoVdlInterpFlags, TdoVdlLine};
 
 use super::ram::{low_u8, low_u16, read_ram_word};

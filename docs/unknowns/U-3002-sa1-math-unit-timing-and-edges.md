@@ -4,14 +4,14 @@ component: "SA-1 arithmetic unit"
 question: "What intermediate `MR`/`OF` states appear before 5/6 cycles, what do divide-by-zero and negative exact-multiple division return, and does `$2250` bit 1 clear `OF`?"
 impact: medium
 impact_note: math routines without wait padding, negative/zero division, and overflow checks
-filed_from: "[SA-1 coprocessor specification](../../crates/top-core/src/snes/chips/sa1.rs) (issue #904) on 2026-12-20"
+filed_from: "[SA-1 coprocessor specification](../../crates/top-snes/src/chips/sa1.rs) (issue #904) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3002 — SA-1 arithmetic unit intermediate states, negative division, divide-by-zero, and overflow edge cases
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — SA-1 coprocessor specification (`crates/top-core/src/snes/chips/sa1.rs`), S-SNES-SA1 #904, M-SNES epic #651
+- Source keys and contract — SA-1 coprocessor specification (`crates/top-snes/src/chips/sa1.rs`), S-SNES-SA1 #904, M-SNES epic #651
 
 ## Question
 
@@ -31,4 +31,4 @@ Execute a hardware math test ROM on a real SA-1 cartridge sweeping `MA`/`MB` acr
 
 ## Current implementation choice
 
-Follow Mesen2's 5/6-cycle latency gate, `MR = 0` divide-by-zero, `MA`/`MB` clearing rules, and bit-40 `OF` flag (`crates/top-core/src/snes/chips/sa1.rs`, note 7), while flagging Mesen2's exact-multiple negative-dividend bug against ares/bsnes for hardware verification.
+Follow Mesen2's 5/6-cycle latency gate, `MR = 0` divide-by-zero, `MA`/`MB` clearing rules, and bit-40 `OF` flag (`crates/top-snes/src/chips/sa1.rs`, note 7), while flagging Mesen2's exact-multiple negative-dividend bug against ares/bsnes for hardware verification.

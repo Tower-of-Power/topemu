@@ -2,8 +2,8 @@
 system: gba
 component: "Native live envelope and DAC gate timing"
 question: "When do native NRx2 changes affect current volume, and can a new envelope write wake a channel whose DAC was disabled?"
-impact: unrated
-filed_from: "[GBA sound specification](../../crates/top-core/src/gba/sound.rs) (S-GBA-SOUND #470)"
+impact: low
+filed_from: "[GBA sound specification](../../crates/top-gba/src/sound.rs) (S-GBA-SOUND #470)"
 ---
 # U-2654 — Native live envelope and DAC gate timing
 
@@ -17,4 +17,4 @@ filed_from: "[GBA sound specification](../../crates/top-core/src/gba/sound.rs) (
 
 **Current implementation choice.** Update native envelope parameters, gate off when the DAC enable expression clears, and require a new trigger to restart a disabled channel. CH4 is silent from its trigger until the first LFSR clock.
 
-Reference revisions and line numbers are in the [sound spec](../../crates/top-core/src/gba/sound.rs) and [native PSG spec](../../crates/top-gb-apu/src/lib.rs).
+Reference revisions and line numbers are in the [sound spec](../../crates/top-gba/src/sound.rs) and [native PSG spec](../../crates/top-gb-apu/src/lib.rs).

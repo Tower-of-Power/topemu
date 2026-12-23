@@ -2,8 +2,8 @@
 system: gba
 component: "FIFO capacity and refill threshold"
 question: "Does a fourth queued word still inhibit a request when its first byte is being played? What clears when software fills every writable slot?"
-impact: unrated
-filed_from: "[GBA sound specification](../../crates/top-core/src/gba/sound.rs) (S-GBA-SOUND #470)"
+impact: medium
+filed_from: "[GBA sound specification](../../crates/top-gba/src/sound.rs) (S-GBA-SOUND #470)"
 ---
 # U-2645 — FIFO capacity and refill threshold
 
@@ -17,4 +17,4 @@ filed_from: "[GBA sound specification](../../crates/top-core/src/gba/sound.rs) (
 
 **Current implementation choice.** Pre-pop queue comparator and seven writable words, with the read pipe as the eighth word. A write to a full queue clears the queue.
 
-Reference revisions and line numbers are in the [sound spec](../../crates/top-core/src/gba/sound.rs) and [native PSG spec](../../crates/top-gb-apu/src/lib.rs).
+Reference revisions and line numbers are in the [sound spec](../../crates/top-gba/src/sound.rs) and [native PSG spec](../../crates/top-gb-apu/src/lib.rs).

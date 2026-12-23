@@ -2,7 +2,7 @@
 system: gba
 component: "e-Reader register decode and reset"
 question: "Which address bits are decoded on each PGA revision, which access widths drive the ports, and what does asserting reset preserve?"
-impact: unrated
+impact: medium
 filed_from: "e-Reader spec (#475)"
 ---
 # U-2665 — e-Reader register decode and reset

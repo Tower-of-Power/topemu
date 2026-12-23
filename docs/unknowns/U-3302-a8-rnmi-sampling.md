@@ -2,10 +2,12 @@
 system: a8
 component: "Reset NMI"
 question: "How does ANTIC qualify the physical 400/800 reset button around vertical blank?"
-impact: medium
-impact_note: "affects warm-start timing"
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
 ---
 # U-3302 — Physical RNMI sampling and pulse timing on the 400/800
+
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
 
 **Question** — Which ANTIC cycle samples a physical Reset assertion,
 how many samples qualify it, and how does its NMI pulse combine with VBI

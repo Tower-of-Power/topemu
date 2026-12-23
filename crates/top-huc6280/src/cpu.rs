@@ -7,12 +7,14 @@ use crate::{
     IRQ1_VECTOR, IRQ2_VECTOR, Io, NMI_VECTOR, RESET_VECTOR, TIMER_VECTOR,
     alu::{B, I, T},
     bus::{
-        Access, AccessKind, Bus, Direction, Event, Lines, Phase, Progress, Read, Retirement,
-        Target, Transfer,
+        Access, AccessKind, Bus, Direction, Event, Lines, Memory, MemoryRun, Phase, Progress, Read,
+        Retirement, Target, Transfer,
     },
     micro::{Decode, Guard, Micro, Step},
     tables::{BLOCK_BYTE, BLOCK_FINISH, DECODE, IRQ},
 };
+
+static DECODED: [Decode; 256] = DECODE;
 
 /// CPU clock divider, in CPU master-clock units.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
@@ -65,6 +67,9 @@ impl Default for Registers {
         }
     }
 }
+
+/// Start of the on-chip and video register page.
+const IO_PAGE: u32 = 0x1f_e000;
 
 /// Translate one byte address. Crossing an 8 KiB page selects another MPR.
 #[must_use]
@@ -212,6 +217,18 @@ impl Cpu {
         self.state.phase
     }
 
+    /// Master clocks the CPU can take in one step without changing phase,
+    /// sampling an interrupt or reaching a bus effect.
+    #[must_use]
+    pub const fn idle_ticks(&self) -> u32 {
+        match self.state.phase {
+            Phase::Nominal | Phase::ReadWait | Phase::Contention | Phase::WriteWait => {
+                self.state.remaining_ticks.saturating_sub(1)
+            }
+            Phase::Start | Phase::Effect | Phase::Finish => 0,
+        }
+    }
+
     #[must_use]
     pub const fn at_instruction_boundary(&self) -> bool {
         matches!(self.state.program, Program::Fetch) && matches!(self.state.phase, Phase::Start)
@@ -271,6 +288,12 @@ impl Cpu {
         self.access(self.step_at()?.0)
     }
 
+    /// Whether the current nominal cycle has a bus effect, done or not.
+    #[must_use]
+    pub fn cycle_has_access(&self) -> bool {
+        self.step_at().is_some_and(|step| step.0 != Micro::Idle)
+    }
+
     /// Advance one phase, charging at most `budget` master clocks.
     /// Zero-budget calls can progress phases that consume no time. A
     /// timed phase remains pending when called with zero budget.
@@ -282,12 +305,7 @@ impl Cpu {
         let micro = self.step_at().expect("active microprogram position").0;
         let (ticks, event) = match self.state.phase {
             Phase::Start => {
-                if self.state.program == Program::Fetch {
-                    self.state.t_latch = self.state.registers.p & T != 0;
-                    self.state.registers.p &= !T;
-                    self.state.instruction_pc = self.state.registers.pc;
-                }
-                self.wait(Phase::Nominal, u32::from(self.speed().ticks()));
+                self.start();
                 (0, Event::Pending)
             }
             Phase::Nominal | Phase::ReadWait | Phase::Contention | Phase::WriteWait => {
@@ -297,6 +315,75 @@ impl Cpu {
             Phase::Finish => (0, self.finish(bus, micro)),
         };
         Progress { ticks, event }
+    }
+
+    fn start(&mut self) {
+        if self.state.program == Program::Fetch {
+            self.state.t_latch = self.state.registers.p & T != 0;
+            self.state.registers.p &= !T;
+            self.state.instruction_pc = self.state.registers.pc;
+        }
+        self.wait(Phase::Nominal, u32::from(self.speed().ticks()));
+    }
+
+    /// Run whole bus cycles while they fit in `budget`, touch only `memory`
+    /// and no interrupt starts. It leaves the state that [`Self::step`]
+    /// leaves at the same clock, with the next cycle already started.
+    /// `lines` must hold for the whole budget.
+    pub fn run_memory(&mut self, memory: &mut impl Memory, lines: Lines, budget: u32) -> MemoryRun {
+        let mut run = MemoryRun::default();
+        while self.state.phase == Phase::Nominal {
+            let ticks = self.state.remaining_ticks;
+            if ticks > budget - run.ticks {
+                break;
+            }
+            let Some(Step(micro, _)) = self.step_at() else {
+                break;
+            };
+            let data = match self.access(micro) {
+                None => 0,
+                Some(Access {
+                    target: Target::Mapped { physical, .. },
+                    direction,
+                    ..
+                }) if physical < IO_PAGE => {
+                    let data = match direction {
+                        Direction::Read => memory.load(physical),
+                        Direction::Write(data) => memory.store(physical, data).then_some(data),
+                    };
+                    let Some(data) = data else { break };
+                    run.transfers += 1;
+                    data
+                }
+                Some(_) => break,
+            };
+            run.ticks += ticks;
+            self.state.io.advance(ticks);
+            self.track_nmi(lines);
+            self.sample(lines);
+            self.commit(micro, data);
+            let event = if self.state.program == Program::Fetch {
+                self.select(Program::Opcode);
+                Event::Pending
+            } else {
+                self.next_step()
+            };
+            self.start();
+            match event {
+                Event::Retired(Retirement::Instruction { .. })
+                    if self.state.program == Program::Interrupt =>
+                {
+                    run.interrupt = Some(true);
+                    break;
+                }
+                Event::Retired(Retirement::Interrupt { .. }) => {
+                    run.interrupt = Some(false);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        run
     }
 
     fn clock(&mut self, bus: &mut impl Bus, micro: Micro, budget: u32) -> u32 {
@@ -518,8 +605,8 @@ impl Cpu {
         self.state.row = 0;
     }
 
-    fn decode(&self) -> Decode {
-        DECODE[usize::from(self.state.opcode)]
+    fn decode(&self) -> &'static Decode {
+        &DECODED[usize::from(self.state.opcode)]
     }
 
     fn steps(&self) -> &'static [Step] {

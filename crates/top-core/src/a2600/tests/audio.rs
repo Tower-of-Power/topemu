@@ -332,20 +332,21 @@ fn a2600_audio_catch_up_matches_the_one_clock_reference() {
     let mut from = 0;
     for &to in &cuts {
         for i in 0..2 {
-            let mut exec = Execution::new(&mut traces[i], to, &TABLE);
-            let m = &mut machines[i].machine;
-            m.begin_provisional();
+            let mut exec = Execution::new_reference(&mut traces[i], Time::md(to), &TABLE);
+            let mut access = machines[i].access(&owner::KEY);
+            let mut pass = access.begin_pass();
+            let m = pass.machine_mut();
             let mut sink = AvSink {
                 video: &mut (),
                 audio: &mut pcm[i],
             };
             if i == 0 {
-                m.sys.render(&mut exec, from, false, &mut sink);
+                m.render(&mut exec, from, false, &mut sink);
             } else {
-                m.sys.reference(&mut exec, from, false, &mut sink);
+                m.reference(&mut exec, from, false, &mut sink);
             }
-            assert_eq!(exec.stop_at, to);
-            m.set_cut(Time::md(to));
+            assert_eq!(exec.stop_at(), to);
+            pass.commit(Time::md(to));
         }
         assert_eq!(pcm[0].frames, pcm[1].frames, "PCM at {to}");
         assert_eq!(

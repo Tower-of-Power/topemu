@@ -62,7 +62,7 @@
 //!    (`SNESdev` Wiki / `SnesLab`).
 //! 2. `crates/top-spc700/src/smp.rs` — standalone `Smp` and `load_spc_io`.
 //! 3. `crates/top-sdsp/src/dsp.rs` — 32-step `Dsp` sequencer.
-//! 4. `crates/top-core/src/snes/audio.rs` and `crates/top-audio/src/snes.rs` —
+//! 4. `crates/top-snes/src/audio.rs` and `crates/top-audio/src/snes.rs` —
 //!    exact integer 32 kHz → 48 kHz `SnesMixer` projection.
 
 use std::{

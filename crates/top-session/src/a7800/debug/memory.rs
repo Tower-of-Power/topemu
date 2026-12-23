@@ -12,8 +12,8 @@ use core::any::Any;
 use top_core::{
     Time,
     a7800::{
-        BoardEvent, CartridgeInspect, MariaFetchKind, MemoryLocation, MemoryRegion,
-        SallyAccessKind, SallyDirection,
+        A7800DebugExt, A7800Ext, BoardEvent, CartridgeInspect, MariaFetchKind, MemoryLocation,
+        MemoryRegion, SallyAccessKind, SallyDirection,
     },
 };
 use top_host_api::{
@@ -164,7 +164,7 @@ impl super::collect::Collector for Collector {
 impl Collector {
     pub(super) fn reset_history(&mut self) {
         self.cdl.clear();
-        self.disassembly = Default::default();
+        self.disassembly = super::disassembly::Evidence::default();
         self.lost = 0;
     }
 }

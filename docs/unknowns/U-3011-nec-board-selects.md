@@ -10,7 +10,7 @@ impact_note: "An extra alias can shadow program ROM or SRAM. A missing alias cha
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — [S-SNES-NEC](../../crates/top-core/src/snes/chips/nec_dsp.rs), #908, M-SNES D1/D6 (#651)
+- Source keys and contract — [S-SNES-NEC](../../crates/top-snes/src/chips/nec_dsp.rs), #908, M-SNES D1/D6 (#651)
 
 ## Question
 

@@ -20,7 +20,8 @@ STATUS = {
     "needs_board_profile": "Needs board profile",
     "skipped": "Not run",
 }
-# Registry-default hypotheses reported by the native replay.
+# Hypotheses reported by the native replay. HACK-0013 is retired and only
+# appears in older result files.
 HACKS = {
     "U-0292": "HACK-0004", "U-0109": "HACK-0006", "U-0003": "HACK-0009",
     "U-0002": "HACK-0013",

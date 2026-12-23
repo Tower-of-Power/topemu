@@ -1769,7 +1769,12 @@ fn gba_detection_branches_and_leaves_the_rest_of_the_state_alike() {
         (gbc_regs.c, gbc_regs.d, gbc_regs.e, gbc_regs.h, gbc_regs.l),
         (agb_regs.c, agb_regs.d, agb_regs.e, agb_regs.h, agb_regs.l)
     );
-    assert_eq!((gbc_regs.sp, gbc_regs.pc), (agb_regs.sp, agb_regs.pc));
+    assert_eq!(gbc_regs.sp, agb_regs.sp);
+    // The two branches differ in length, so the final `jr` is at another phase.
+    let spin = 0x0150 + u16::try_from(code.len()).unwrap() - 2;
+    for pc in [gbc_regs.pc, agb_regs.pc] {
+        assert!((spin..=spin + 2).contains(&pc), "pc {pc:#06x}");
+    }
 
     assert_eq!((gbc.gb_wram()[0], agb.gb_wram()[0]), (0x5a, 0xa5));
     assert_eq!(gbc.gb_wram()[1..], agb.gb_wram()[1..]);

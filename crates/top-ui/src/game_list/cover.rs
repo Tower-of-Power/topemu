@@ -64,6 +64,7 @@ impl BoxAspect {
             | System::Atari2600
             | System::Atari7800
             | System::Atari5200
+            | System::Atari8Bit
             | System::GameBoy
             | System::GameBoyColor
             | System::Gba
@@ -108,6 +109,7 @@ fn system_of(system: &str) -> System {
         "Atari 2600" => System::Atari2600,
         "Atari 7800" | "Atari - 7800" => System::Atari7800,
         "Atari 5200" | "Atari - 5200" => System::Atari5200,
+        "Atari XEGS" | "Atari 8-bit" | "Atari - 8-bit" => System::Atari8Bit,
         "Game Boy" | "GB" => System::GameBoy,
         "Game Boy Color" | "GBC" => System::GameBoyColor,
         "Game Boy Advance" | "GBA" => System::Gba,

@@ -6,7 +6,7 @@ use core::num::NonZeroU64;
 use top_core::{
     CdMedia, CdSector, CdTrack, Inspect, Play, RunOutcome, System, TableKind, Time,
     av::{AudioSink, PcmBatch, audio_digest},
-    tdo::{PREGAP_FRAMES, ROM_LEN, Tdo, TdoConfig, TdoDisc, TdoFirmware, TdoProfile},
+    tdo::{PREGAP_FRAMES, ROM_LEN, Tdo, TdoConfig, TdoDisc, TdoFirmware, TdoProfile, prelude::*},
 };
 use top_host_api::{TdoCdRecord, TdoNvramStatus, TdoOperaRole, TdoPbusDevice, TdoSystemEvent};
 
@@ -16,25 +16,38 @@ const READ: [u8; 7] = [0x10, 0, 2, 3, 0, 0, 1];
 
 fn synthetic_system() -> System<Tdo> {
     let clio = 0x0340_0000;
-    let mut arm: Vec<u32> = vec![0xe51f_f004, 0x0300_0008];
-    let mut store = |address, value| {
-        arm.extend([
+    let store = |address, value| {
+        [
             0xe59f_0008, // ldr r0, [pc, #8]
             0xe59f_1008, // ldr r1, [pc, #8]
             0xe580_1000, // str r1, [r0]
             0xea00_0001, // b past both literals
             address,
             value,
-        ]);
+        ]
     };
-    store(clio + 0x08, 12); // VINT0 at line 12.
-    store(clio + 0x48, 1); // Unmask that source in CLIO.
+    let mut arm: Vec<u32> = vec![0xe51f_f004, 0x0300_0008];
+    // A cold drive reports media access, and the first command would only latch
+    // DIPIR. Acknowledge it and soft reset once, as the boot firmware does.
+    arm.extend([
+        0xe59f_000c, // ldr r0, [pc, #12]
+        0xe590_1000, // ldr r1, [r0]
+        0xe311_0901, // tst r1, #0x4000 (DIPIR1 already handled)
+        0x1a00_000e, // bne past the acknowledgement
+        0xea00_0000, // b past the literal
+        clio + 0x410,
+    ]);
+    arm.extend(store(clio + 0x540, 0x80)); // Acknowledge media access.
+    arm.extend(store(clio + 0x28, 0x30)); // Soft reset and clear DIPIR.
+    arm.push(0xeaff_fffe); // b .
+    arm.extend(store(clio + 0x08, 12)); // VINT0 at line 12.
+    arm.extend(store(clio + 0x48, 1)); // Unmask that source in CLIO.
     for (offset, value) in [(0x570, 0x400), (0x574, 4), (0x578, 0x800), (8, 1 << 15)] {
-        store(0x0330_0000 + offset, value); // PBUS DMA.
+        arm.extend(store(0x0330_0000 + offset, value)); // PBUS DMA.
     }
-    store(clio + 0x580, 8); // Single-byte MEI Abort produces a response.
+    arm.extend(store(clio + 0x580, 8)); // Single-byte MEI Abort produces a response.
     for byte in READ {
-        store(clio + 0x580, u32::from(byte));
+        arm.extend(store(clio + 0x580, u32::from(byte)));
     }
     arm.push(0xeaff_fffe); // b .
     let mut rom = vec![0; ROM_LEN];

@@ -56,6 +56,7 @@ use std::path::Path;
 use top_core::av::{AudioSink, PcmBatch, audio_digest};
 use top_core::neogeo::board::BACKUP_RAM_BYTES;
 use top_core::neogeo::board_profile::{Board, Firmware as CoreFirmware, ZOOM_BYTES};
+use top_core::neogeo::prelude::*;
 use top_core::neogeo::{
     BoardVariant, CabinetBoot, CardBoot, Cartridge as CoreCartridge, Input, Pixel, Surface,
     VIDEO_HEIGHT, VIDEO_WIDTH,

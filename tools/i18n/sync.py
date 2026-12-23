@@ -3,10 +3,11 @@
 """Translation catalogue sync for the Fluent catalogues (ADR-0023, UX-B4).
 
 Standard library only. `en-US` is the source; every other directory under
-`locales/` with `.ftl` files is a translation of it. Each translation keeps
-`locales/<tag>/sources.lock`: one line per translated id with the SHA-256 of
-the English entry it was translated from, so a changed source shows up as
-stale.
+`locales/` with `.ftl` files is a translation of it. Every `.ftl` file in a
+directory belongs to the catalogue: one per surface (`shell.ftl`) and one per
+system family (`jag.ftl`). Beside each translated `<name>.ftl` sits
+`<name>.lock`: one line per id translated in that file with the SHA-256 of the
+English entry it was translated from, so a changed source shows up as stale.
 
 Subcommands:
 
@@ -14,17 +15,19 @@ Subcommands:
         Missing (in en-US, not translated), stale (en-US changed since the
         lock) and orphan (translated, gone from en-US) ids per locale.
         `--check` exits 1 when any locale is out of sync.
-    lock    --locale TAG
-        Rewrite the lock with the current en-US hash of every id the locale
-        translates. Run it after a translation batch is merged.
+    lock    [--locale TAG]
+        Rewrite the lock beside each `.ftl` file with the current en-US hash
+        of every id the file translates, and delete locks without an `.ftl`
+        file. Run it after editing strings or merging a translation batch.
     batches --locale TAG --out DIR [--gallery DUMP_DIR] [--batch-size N]
         Self-contained translation batches (JSON + Markdown) for the missing
         and stale ids: English text, `# Context:` comment, glossary and
         do-not-translate terms that occur, a length budget, and gallery
         frames of the surface when a `TOP_UI_DUMP` directory is given.
     lint    [--locale TAG] [--font TTF ...]
-        Static checks of a translation against en-US: duplicate ids,
-        attributes, `$variable` names, selector keys and plural categories,
+        Static checks of a translation against en-US: duplicate ids
+        (across files too, en-US included), messages without a
+        `# Context:` comment (en-US included), leftover locks, attributes, `$variable` names, selector keys and plural categories,
         message references, do-not-translate and glossary terms, and (with
         `--font`) glyph coverage of the given fonts. Exits 1 on a problem.
         Length over budget is printed as a warning only.
@@ -49,7 +52,7 @@ ROOT = Path(__file__).resolve().parents[2]
 LOCALES = ROOT / "locales"
 SOURCE = "en-US"
 PSEUDO = "en-XA"
-LOCK_NAME = "sources.lock"
+LOCK_SUFFIX = ".lock"
 GLOSSARY_NAME = "glossary.txt"
 #: Length budget: a translation may take about this much more room.
 BUDGET_RATIO = 1.4
@@ -104,6 +107,9 @@ class Entry:
     def context(self) -> str:
         lines = [line for line in self.comment if line.strip()]
         return " ".join(lines)
+
+    def has_context(self) -> bool:
+        return any(line.lstrip().startswith("Context:") for line in self.comment)
 
     def patterns(self) -> list[tuple[str, str]]:
         """(`id` or `id.attr`, pattern) for the value and each attribute."""
@@ -264,12 +270,30 @@ LOCK_HEADER = """\
 """
 
 
-def read_lock(tag: str, root: Path = LOCALES) -> dict[str, str]:
-    path = root / tag / LOCK_NAME
-    if not path.is_file():
-        return {}
+def lock_name(file: str) -> str:
+    """The lock beside a catalogue file: `shell.lock` for `shell.ftl`."""
+    return file.removesuffix(".ftl") + LOCK_SUFFIX
+
+
+def read_locks(tag: str, root: Path = LOCALES) -> dict[str, dict[str, str]]:
+    """Catalogue file name -> {id: hash}, for each `.ftl` file with a lock."""
     out = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for ftl in ftl_files(tag, root):
+        path = ftl.with_name(lock_name(ftl.name))
+        if path.is_file():
+            out[ftl.name] = _parse_lock(path.read_text(encoding="utf-8"))
+    return out
+
+
+def leftover_locks(tag: str, root: Path = LOCALES) -> list[Path]:
+    """Locks with no `.ftl` file beside them (such as the old `sources.lock`)."""
+    expected = {lock_name(path.name) for path in ftl_files(tag, root)}
+    return sorted(p for p in (root / tag).glob("*" + LOCK_SUFFIX) if p.name not in expected)
+
+
+def _parse_lock(text: str) -> dict[str, str]:
+    out = {}
+    for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
@@ -284,16 +308,19 @@ def render_lock(entries: dict[str, str]) -> str:
     return LOCK_HEADER + body
 
 
-def write_lock(tag: str, root: Path = LOCALES) -> dict[str, str]:
+def write_locks(tag: str, root: Path = LOCALES) -> dict[str, dict[str, str]]:
+    """Write one lock per `.ftl` file of `tag` and delete leftover locks."""
     source = load_catalogue(SOURCE, root)
     target = load_catalogue(tag, root)
-    lock = {
-        entry_id: source.entries[entry_id].digest()
-        for entry_id in target.entries
-        if entry_id in source.entries
-    }
-    (root / tag / LOCK_NAME).write_text(render_lock(lock), encoding="utf-8")
-    return lock
+    locks: dict[str, dict[str, str]] = {path.name: {} for path in ftl_files(tag, root)}
+    for entry_id, entry in target.entries.items():
+        if entry_id in source.entries:
+            locks[entry.file][entry_id] = source.entries[entry_id].digest()
+    for file, lock in locks.items():
+        (root / tag / lock_name(file)).write_text(render_lock(lock), encoding="utf-8")
+    for path in leftover_locks(tag, root):
+        path.unlink()
+    return locks
 
 
 # --------------------------------------------------------------------------
@@ -315,12 +342,13 @@ class Status:
 def status(tag: str, root: Path = LOCALES) -> Status:
     source = load_catalogue(SOURCE, root)
     target = load_catalogue(tag, root)
-    lock = read_lock(tag, root)
+    locks = read_locks(tag, root)
     missing = [key for key in source.entries if key not in target.entries]
     stale = [
         key
         for key, entry in source.entries.items()
-        if key in target.entries and lock.get(key) != entry.digest()
+        if key in target.entries
+        and locks.get(target.entries[key].file, {}).get(key) != entry.digest()
     ]
     orphan = [key for key in target.entries if key not in source.entries]
     return Status(tag, missing, stale, orphan)
@@ -514,8 +542,16 @@ def lint(tag: str, root: Path = LOCALES, fonts: list[Path] | None = None) -> Rep
     glossary = load_glossary(root)
     terms = glossary.terms.get(tag, [])
     categories = plural_categories(tag)
-    for entry_id, file, line in target.duplicates:
-        report.errors.append(f"{tag}/{file}:{line}: `{entry_id}` is defined twice")
+    for catalogue in (source, target):
+        for entry_id, file, line in catalogue.duplicates:
+            report.errors.append(f"{catalogue.tag}/{file}:{line}: `{entry_id}` is defined twice")
+        for entry in catalogue.entries.values():
+            if not entry.is_term and not entry.has_context():
+                report.errors.append(
+                    f"{catalogue.tag}/{entry.file}:{entry.line}: `{entry.id}` has no `# Context:` comment"
+                )
+    for path in leftover_locks(tag, root):
+        report.errors.append(f"{tag}/{path.name}: no `.ftl` file beside it; run `sync.py lock`")
     for file, line, text in target.junk:
         report.errors.append(f"{tag}/{file}:{line}: unparsed line {text!r}")
     for entry_id, entry in target.entries.items():
@@ -792,8 +828,8 @@ def main(argv: list[str] | None = None, root: Path = LOCALES) -> int:
     status_cmd = commands.add_parser("status", help="missing, stale and orphan ids")
     status_cmd.add_argument("--locale")
     status_cmd.add_argument("--check", action="store_true", help="exit 1 when out of sync")
-    lock_cmd = commands.add_parser("lock", help="rewrite sources.lock")
-    lock_cmd.add_argument("--locale", required=True)
+    lock_cmd = commands.add_parser("lock", help="rewrite the lock beside each .ftl file")
+    lock_cmd.add_argument("--locale")
     batch_cmd = commands.add_parser("batches", help="write translation batches")
     batch_cmd.add_argument("--locale", required=True)
     batch_cmd.add_argument("--out", required=True, type=Path)
@@ -816,8 +852,9 @@ def main(argv: list[str] | None = None, root: Path = LOCALES) -> int:
             dirty |= not current.clean
         return 1 if args.check and dirty else 0
     if args.command == "lock":
-        lock = write_lock(args.locale, root)
-        print(f"{args.locale}: locked {len(lock)} ids")
+        for tag in tags:
+            locks = write_locks(tag, root)
+            print(f"{tag}: locked {sum(map(len, locks.values()))} ids in {len(locks)} files")
         return 0
     if args.command == "batches":
         written = batches(args.locale, args.out, args.gallery, args.batch_size, root)

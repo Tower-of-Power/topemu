@@ -104,7 +104,7 @@ fn event_text(event: Event) -> String {
             address,
             value,
             write,
-        } => format!("SALLY {} ${address:04X} = ${value:02X}", direction(write),),
+        } => format!("SALLY {} ${address:04X} = ${value:02X}", direction(write)),
         Event::Hold {
             address,
             until,
@@ -138,9 +138,10 @@ fn event_text(event: Event) -> String {
         Event::Dli => t!("debug-a7800-dli-delivered"),
         Event::InterruptEntry { nmi, latency } => {
             let pin = if nmi { "NMI" } else { "IRQ" };
-            match latency {
-                Some(ticks) => t!("debug-a7800-interrupt-latency", pin = pin, ticks = ticks),
-                None => t!("debug-a7800-interrupt-unavailable", pin = pin),
+            if let Some(ticks) = latency {
+                t!("debug-a7800-interrupt-latency", pin = pin, ticks = ticks)
+            } else {
+                t!("debug-a7800-interrupt-unavailable", pin = pin)
             }
         }
     }

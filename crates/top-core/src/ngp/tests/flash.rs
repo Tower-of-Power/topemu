@@ -230,13 +230,13 @@ fn timed_program_is_pending_across_a_restore_and_completes_once() {
     let mut start = 0;
     for edge in (32..20_000).step_by(32) {
         run(&mut straight, edge);
-        if straight.machine.sys.flash.busy(0) {
+        if straight.machine().flash.busy(0) {
             start = edge;
             break;
         }
     }
     assert!(start != 0, "the routine never started a timed program");
-    let deadline = straight.machine.sys.flash.deadline().unwrap();
+    let deadline = straight.machine().flash.deadline().unwrap();
     assert!(deadline > start && deadline <= start + 3_000 + 32);
     // Status while busy: the byte reads as status, not as the array.
     assert_eq!(straight.ngp_peek(0x20_2000) & 0x80, 0x80); // DQ7 = !data bit 7
@@ -254,17 +254,17 @@ fn timed_program_is_pending_across_a_restore_and_completes_once() {
     resumed
         .load_ngp_positional(&image, &mut resumed.state_scratch())
         .unwrap();
-    assert!(resumed.machine.sys.flash.busy(0));
+    assert!(resumed.machine().flash.busy(0));
     assert_eq!(hash(&mut resumed), hash(&mut straight));
     // A restore inside the busy window is not allowed to drop the operation,
     // and a cut at the deadline tick still shows it pending (exclusive cut).
     run(&mut straight, deadline);
     run(&mut resumed, deadline);
-    assert!(straight.machine.sys.flash.busy(0));
+    assert!(straight.machine().flash.busy(0));
     assert_eq!(hash(&mut resumed), hash(&mut straight));
     run(&mut straight, deadline + 1);
     run(&mut resumed, deadline + 1);
-    assert!(!straight.machine.sys.flash.busy(0));
+    assert!(!straight.machine().flash.busy(0));
     assert_eq!(straight.ngp_peek(0x20_2000), 0x5a);
     assert_eq!(resumed.ngp_peek(0x20_2000), 0x5a);
     assert_eq!(hash(&mut resumed), hash(&mut straight));
@@ -280,11 +280,11 @@ fn a_forged_pending_operation_is_refused() {
     let mut s = new();
     for edge in (32..20_000).step_by(32) {
         run(&mut s, edge);
-        if s.machine.sys.flash.busy(0) {
+        if s.machine().flash.busy(0) {
             break;
         }
     }
-    assert!(s.machine.sys.flash.busy(0));
+    assert!(s.machine().flash.busy(0));
     let good = snapshot(&s);
     // The same image into a machine whose timing profile has no such
     // operation fails identity before any state changes.
@@ -389,20 +389,18 @@ fn a_missing_second_select_reads_zero_and_ignores_every_write() {
         lanes: 3,
         ..top_tlcs900::Request::IDLE
     };
-    s.machine.sys.board.beat = Some(board::Beat {
-        req: word,
-        end: 0,
-        abandoned: false,
-        mode_write: false,
+    s.access(&KEY).with_auxiliary(|m| {
+        m.board.beat = Some(board::Beat {
+            req: word,
+            end: 0,
+            abandoned: false,
+            mode_write: false,
+        });
     });
-    let data = s.machine.sys.board.sample_main(
-        &s.machine.sys.config,
-        &s.machine.sys.memory,
-        &s.machine.sys.mcu,
-        &s.machine.sys.rtc,
-        &s.machine.sys.flash,
-        0,
-    );
+    let m = s.machine();
+    let data = m
+        .board
+        .sample_main(&m.config, &m.memory, &m.mcu, &m.rtc, &m.flash, 0);
     // Low byte is the acknowledge, the high byte is already the array.
     assert_eq!(data.value, 0x4cff);
 }
@@ -418,7 +416,7 @@ fn geometry_is_part_of_the_state_identity() {
     assert_ne!(ids[0], ids[1]);
     assert_ne!(ids[0], ids[2]);
     assert_eq!(
-        a.machine.sys.config.profile.chip(0).map(|c| c.density),
+        a.machine().config.profile.chip(0).map(|c| c.density),
         Some(Density::Mbit4)
     );
 }
@@ -472,13 +470,13 @@ fn stock_bios_probes_real_cartridges() {
                 "{model:?} {sha1} field {field}: type {:#x}/{:#x} pc {:#x} color {}",
                 s.ngp_peek(0x6c58),
                 s.ngp_peek(0x6c59),
-                s.machine.sys.cpu.instruction_address(),
+                s.machine().cpu.instruction_address(),
                 header.color,
             );
         }
         // The BIOS reports 1, 2 or 3 for a recognized 4, 8 or 16 Mbit chip
         // on CS0 and 0 for an empty CS1 (Flash §6).
-        let density = s.machine.sys.config.profile.chip(0).unwrap().density;
+        let density = s.machine().config.profile.chip(0).unwrap().density;
         let expected = match density {
             Density::Mbit4 => 1,
             Density::Mbit8 => 2,
@@ -496,9 +494,9 @@ fn stock_bios_probes_real_cartridges() {
             if field % 240 == 40 {
                 std::println!(
                     "{model:?} field {field}: pc {:#x} busy {} locks {:#x}",
-                    s.machine.sys.cpu.instruction_address(),
-                    s.machine.sys.flash.busy(0),
-                    s.machine.sys.flash.locks(0),
+                    s.machine().cpu.instruction_address(),
+                    s.machine().flash.busy(0),
+                    s.machine().flash.locks(0),
                 );
             }
         }

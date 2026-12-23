@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The server against a small made-up machine: one processor that moves two
-//! bytes on per field and writes the field number to 0x10.
+//! bytes on per field and writes the field number to 0x10. Its debugger traces
+//! that processor and logs its code and data.
 
 use serde_json::{Value, json};
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, CdlConfig, CdlFlags, CdlSpaceSummary,
     CdlSummary, DebugCpu, DebugError, DebugStop, DomainId, HostEvent, HostEventKind, LastWriter,
-    ListingLine, Location, Probe, Register, Rule, RuleId, RuleSelector, SourceId, StepUnit,
-    StopDetail, StopReason, Time,
+    ListingLine, Location, MAX_TRACE_BYTES, Probe, Register, Rule, RuleId, RuleSelector, SourceId,
+    StepUnit, StopDetail, StopReason, Time, TraceConfig, TraceCpuMask, TraceEntry, TraceLogView,
 };
 
 use crate::{
@@ -18,6 +19,7 @@ use crate::{
 const CPU: SourceId = SourceId(1);
 const BUS: AddressSpace = AddressSpace(0);
 const SIZE: usize = 0x100;
+const NOP: [u8; 2] = [0x4e, 0x71];
 
 struct Fake {
     pc: u32,
@@ -26,7 +28,10 @@ struct Fake {
     rules: Vec<(RuleId, Rule)>,
     step: Option<RuleId>,
     next: RuleId,
-    cdl: Option<Vec<CdlFlags>>,
+    trace: TraceLogView,
+    cdl_config: Option<CdlConfig>,
+    /// One flag byte per memory byte, empty while the logger is off.
+    cdl: Vec<CdlFlags>,
 }
 
 impl Fake {
@@ -38,7 +43,9 @@ impl Fake {
             rules: Vec::new(),
             step: None,
             next: 0,
-            cdl: None,
+            trace: TraceLogView::default(),
+            cdl_config: None,
+            cdl: Vec::new(),
         }
     }
 
@@ -59,6 +66,36 @@ impl Fake {
             detail,
             location: None,
             activity: None,
+        }
+    }
+
+    /// Log the instruction at the current address and its write to 0x10.
+    fn log_instruction(&mut self) {
+        if self.cdl_config.is_some() {
+            let at = self.pc as usize;
+            self.cdl[at] |= CdlFlags::CODE | CdlFlags::M68K;
+            self.cdl[at + 1] |= CdlFlags::OPERAND | CdlFlags::M68K;
+            self.cdl[0x10] |= CdlFlags::DATA_WRITE | CdlFlags::M68K;
+        }
+        if let Some(config) = self.trace.config {
+            if self.trace.entries.len() == config.capacity {
+                self.trace.entries.remove(0);
+                self.trace.dropped += 1;
+            }
+            let mut bytes = [0; MAX_TRACE_BYTES];
+            bytes[..NOP.len()].copy_from_slice(&NOP);
+            self.trace.entries.push(TraceEntry {
+                seq: self.trace.total_recorded,
+                cut: self.time(),
+                source: CPU,
+                pc: self.pc,
+                bank: None,
+                bytes,
+                len: 2,
+                registers: None,
+                snes: None,
+            });
+            self.trace.total_recorded += 1;
         }
     }
 }
@@ -107,7 +144,7 @@ impl Probe for Fake {
     fn location(&self, _: SourceId) -> std::result::Result<Location, DebugError> {
         Ok(Location {
             pc: self.pc,
-            bytes: vec![0x4e, 0x71],
+            bytes: NOP.to_vec(),
             complete: true,
             label: None,
         })
@@ -121,7 +158,7 @@ impl Probe for Fake {
         Ok((0..rows)
             .map(|row| ListingLine {
                 pc: pc + u32::try_from(row).unwrap() * 2,
-                bytes: vec![0x4e, 0x71],
+                bytes: NOP.to_vec(),
                 label: None,
                 text: "nop".into(),
                 target: None,
@@ -175,37 +212,87 @@ impl Probe for Fake {
     fn last_writer(&self, _: AddressSpace, _: u64) -> std::result::Result<LastWriter, DebugError> {
         Err(DebugError::Unsupported)
     }
+    fn trace_cpus(&self) -> TraceCpuMask {
+        TraceCpuMask::M68K
+    }
+    fn trace_config(&self) -> Option<TraceConfig> {
+        self.trace.config
+    }
+    fn set_trace_logging(
+        &mut self,
+        config: Option<TraceConfig>,
+    ) -> std::result::Result<(), DebugError> {
+        if config.is_some_and(|config| !config.is_valid_for(self.trace_cpus())) {
+            return Err(DebugError::InvalidTarget);
+        }
+        self.trace = TraceLogView {
+            config,
+            epoch: self.trace.epoch + 1,
+            ..TraceLogView::default()
+        };
+        Ok(())
+    }
+    fn trace_log(&self) -> std::result::Result<TraceLogView, DebugError> {
+        Ok(self.trace.clone())
+    }
+    fn clear_trace_log(&mut self) -> std::result::Result<(), DebugError> {
+        let config = self.trace.config.ok_or(DebugError::Unavailable)?;
+        self.set_trace_logging(Some(config))
+    }
+    fn cdl_config(&self) -> Option<CdlConfig> {
+        self.cdl_config
+    }
     fn set_cdl_logging(
         &mut self,
         config: Option<CdlConfig>,
     ) -> std::result::Result<(), DebugError> {
-        self.cdl = config.map(|_| vec![CdlFlags::from_bits(0); SIZE]);
+        if config.is_some_and(|config| !config.cpus.is_valid_for(self.trace_cpus())) {
+            return Err(DebugError::InvalidTarget);
+        }
+        self.cdl_config = config;
+        self.cdl = config.map_or_else(Vec::new, |_| vec![CdlFlags::NONE; SIZE]);
         Ok(())
     }
     fn cdl_read(
         &self,
-        _: AddressSpace,
+        space: AddressSpace,
         offset: u64,
         len: usize,
     ) -> std::result::Result<Vec<CdlFlags>, DebugError> {
+        if self.cdl_config.is_none() {
+            return Err(DebugError::Unavailable);
+        }
         let start = usize::try_from(offset).unwrap();
-        let log = self.cdl.as_ref().ok_or(DebugError::Unavailable)?;
-        Ok(log[start..start + len].to_vec())
+        self.cdl
+            .get(start..start + len)
+            .filter(|_| space == BUS)
+            .map(<[CdlFlags]>::to_vec)
+            .ok_or(DebugError::InvalidTarget)
     }
     fn cdl_summary(&self) -> std::result::Result<CdlSummary, DebugError> {
+        let count = |wanted: CdlFlags| {
+            let bytes = self.cdl.iter().filter(|flags| flags.contains(wanted));
+            bytes.count() as u64
+        };
+        let space = CdlSpaceSummary {
+            space: BUS,
+            total_bytes: SIZE as u64,
+            code_bytes: count(CdlFlags::CODE),
+            operand_bytes: count(CdlFlags::OPERAND),
+            data_read_bytes: count(CdlFlags::DATA_READ),
+            data_write_bytes: count(CdlFlags::DATA_WRITE),
+            modified_code_bytes: count(CdlFlags::MODIFIED_CODE),
+            unclassified_bytes: self.cdl.iter().filter(|flags| flags.is_empty()).count() as u64,
+        };
         Ok(CdlSummary {
-            spaces: vec![CdlSpaceSummary {
-                space: BUS,
-                total_bytes: SIZE as u64,
-                code_bytes: 0,
-                operand_bytes: 0,
-                data_read_bytes: 0,
-                data_write_bytes: 0,
-                modified_code_bytes: 0,
-                unclassified_bytes: 0,
-            }],
+            config: self.cdl_config,
+            spaces: self.cdl_config.map(|_| space).into_iter().collect(),
             ..CdlSummary::default()
         })
+    }
+    fn clear_cdl(&mut self) -> std::result::Result<(), DebugError> {
+        let config = self.cdl_config.ok_or(DebugError::Unavailable)?;
+        self.set_cdl_logging(Some(config))
     }
 }
 
@@ -220,11 +307,7 @@ impl Machine for Fake {
         self.time()
     }
     fn run_field(&mut self) -> Result<Option<StopReason>> {
-        if let Some(log) = &mut self.cdl {
-            let at = self.pc as usize;
-            log[at..at + 2].fill(CdlFlags::CODE);
-            log[0x10] = CdlFlags::DATA_WRITE;
-        }
+        self.log_instruction();
         self.fields += 1;
         self.pc += 2;
         let value = u8::try_from(self.fields).unwrap();
@@ -492,6 +575,32 @@ fn the_log_survives_its_stop() {
     let listing = call(&mut server, "disasm.export", json!({"format": "asm"})).unwrap();
     assert_eq!(listing["dialect"], "listing");
     assert!(listing["listing"].as_str().unwrap().contains("nop"));
+}
+
+#[test]
+fn the_trace_keeps_the_newest_instructions() {
+    let mut server = open();
+    call(
+        &mut server,
+        "trace.enable",
+        json!({"cpu": "m68k", "length": 3}),
+    )
+    .unwrap();
+    call(&mut server, "run.step_frames", json!({"frames": 4})).unwrap();
+    let trace = call(&mut server, "trace.get", json!({})).unwrap();
+    assert_eq!(trace["total_recorded"], 4);
+    assert_eq!(trace["dropped"], 1);
+    let entries = trace["entries"].as_array().unwrap();
+    let addresses: Vec<_> = entries.iter().map(|entry| &entry["pc"]).collect();
+    assert_eq!(addresses, [0x22, 0x24, 0x26]);
+    assert_eq!(entries[0]["cpu"], "m68k");
+    assert_eq!(entries[0]["mnemonic"], "NOP");
+    call(&mut server, "trace.disable", json!({})).unwrap();
+    assert!(
+        call(&mut server, "trace.get", json!({}))
+            .unwrap_err()
+            .contains("trace.enable")
+    );
 }
 
 #[test]

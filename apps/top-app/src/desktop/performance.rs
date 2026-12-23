@@ -23,6 +23,7 @@ enum System {
     Mld,
     Atari2600,
     Atari5200,
+    Atari8Bit,
     Pocket,
     NeoGeo,
     GameBoy,
@@ -59,6 +60,7 @@ impl System {
                 Family::S32x => Self::Mars,
                 Family::Atari2600 => Self::Atari2600,
                 Family::Atari5200 => Self::Atari5200,
+                Family::Atari8Bit => Self::Atari8Bit,
                 Family::Jaguar => Self::Jaguar,
                 Family::NeoGeoCd => Self::Ngcd,
                 Family::NeoGeo => Self::NeoGeo,
@@ -579,6 +581,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 (Family::PcEngine, _) => "pce",
                 (Family::SuperGrafx, _) => "sgx",
                 (Family::Atari5200, _) => "a52",
+                (Family::Atari8Bit, _) => "a8",
                 (Family::Jaguar, _) => "jag",
             }
         };

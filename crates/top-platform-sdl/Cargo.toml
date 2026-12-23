@@ -30,7 +30,7 @@ libloading = "0.8"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSControl"] }
 
 [dev-dependencies]
-top-core = { path = "../top-core" }
+top-core = { package = "top-systems", path = "../top-systems" }
 egui = { version = "=0.37.0", default-features = false }
 top-host-api = { path = "../top-host-api" }
 top-session = { path = "../top-session" }

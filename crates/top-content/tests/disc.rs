@@ -633,13 +633,17 @@ fn named_member_and_timeline_errors() {
     assert!(odd_err.detail().contains("byte 100"));
 
     write(root, "A.bin", &audio_file(1, 1));
-    write(root, "a.bin", &audio_file(1, 2));
-    let ambiguous = write(
-        root,
-        "amb.cue",
-        b"FILE \"A.bin\" BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n",
-    );
-    assert_eq!(fail(&ambiguous).kind(), ErrorKind::AmbiguousMember);
+    if root.join("a.bin").try_exists().unwrap() {
+        eprintln!("Skipping the CUE member ambiguity check on a case-insensitive scratch volume");
+    } else {
+        write(root, "a.bin", &audio_file(1, 2));
+        let ambiguous = write(
+            root,
+            "amb.cue",
+            b"FILE \"A.bin\" BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n",
+        );
+        assert_eq!(fail(&ambiguous).kind(), ErrorKind::AmbiguousMember);
+    }
 
     fs::create_dir(root.join("subdir")).unwrap();
     let directory = write(

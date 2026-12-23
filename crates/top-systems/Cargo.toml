@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-systems"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Public assembly facade for the TopEmu emulation kernel and machines."
+
+[lints]
+workspace = true
+
+[features]
+identify = ["top-core/identify"]
+pac-test-fixtures = ["top-core/pac-test-fixtures"]
+md-play-reference = ["top-core/md-play-reference"]
+md-eager-tail = ["top-core/md-eager-tail"]
+calendar-verify = ["top-core/calendar-verify"]
+calendar-reference = ["top-core/calendar-reference"]
+serial-measurement = ["top-core/serial-measurement"]
+opn2-coverage = ["top-core/opn2-coverage"]
+md-bench = ["top-core/md-bench"]
+native-bench = ["top-core/native-bench"]
+x32-bench = ["top-core/x32-bench"]
+m68000-fold-coverage = ["top-core/m68000-fold-coverage"]
+span-coverage = ["top-core/span-coverage"]
+psg-coverage = ["top-core/psg-coverage"]
+
+[dependencies]
+top-core = { path = "../top-core", default-features = false }
+top-machine-a8 = { path = "../top-machine-a8" }
+
+[dev-dependencies]
+top-state = { path = "../top-state" }

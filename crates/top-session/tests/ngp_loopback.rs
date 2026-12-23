@@ -13,7 +13,7 @@
 use core::num::NonZeroU64;
 use top_core::{
     Play, RunOutcome, System, Time,
-    ngp::{BIOS_LEN, Input, Model, Ngp},
+    ngp::{BIOS_LEN, Input, Model, Ngp, NgpExt, NgpStateExt},
 };
 use top_host_api::{
     AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, PcmBatch, RunControl,

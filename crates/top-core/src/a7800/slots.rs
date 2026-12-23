@@ -10,12 +10,15 @@ use top_state::{Pod, Stateful};
 use top_time::A7800Timebase as Clock;
 
 use super::{
-    BusMaster, CartridgeInspect, Machine, Stop,
+    BusMaster, CartridgeInspect, DmaTarget, Machine, Stop,
     decode::{Control, Decode, Target},
     guest::GuestBoardEvent,
     ports::{HOST_SLOTS, InputEdge},
     video::{self, FrameBoundary, FrameEnd},
 };
+
+#[path = "batch.rs"]
+mod batch;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
 #[repr(u8)]
@@ -88,13 +91,21 @@ pub(super) struct BoardState {
     pub(super) handoff: Option<u64>,
 }
 
-/// Resolved DMA target and optional offset into the stripped cartridge payload.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DmaTarget {
-    pub device: Target,
-    pub device_address: u16,
-    pub cart_rom: Option<usize>,
-    pub memory: Option<super::MemoryLocation>,
+impl BoardState {
+    pub(super) fn end_frame(&mut self, end: u64, reason: FrameEnd, aligned: bool, tia: bool) {
+        let (sequence, start) = self.boundary.map_or((1, 0), |b| (b.sequence + 1, b.end));
+        self.boundary = Some(FrameBoundary {
+            sequence,
+            start,
+            end,
+            reason,
+            tia_selected: self.tia_selected,
+            mixed: self.maria_selected && self.tia_selected,
+            aligned,
+        });
+        self.tia_selected = tia;
+        self.maria_selected = !tia;
+    }
 }
 
 /// Timestamped bus, raster and pin activity for board observers.
@@ -274,6 +285,19 @@ impl Machine {
         output: Option<&mut dyn FrameSink>,
         trace: Trace<'_>,
     ) -> Result<u64, (u64, Stop)> {
+        if self.can_batch(output.as_deref(), &trace) {
+            return self.advance_batch(from, output, trace);
+        }
+        self.advance_exact(from, output, trace, true)
+    }
+
+    fn advance_exact(
+        &mut self,
+        from: u64,
+        output: Option<&mut dyn FrameSink>,
+        trace: Trace<'_>,
+        announce: bool,
+    ) -> Result<u64, (u64, Stop)> {
         let mut line_ram = [[0; LINE_CELLS]; 2];
         for (row, saved) in line_ram
             .iter_mut()
@@ -281,7 +305,7 @@ impl Machine {
         {
             row.copy_from_slice(saved);
         }
-        let result = self.advance_calendar(from, output, trace, &mut line_ram);
+        let result = self.advance_calendar(from, output, trace, &mut line_ram, announce);
         for (i, row) in line_ram.iter().enumerate() {
             let start = i * LINE_CELLS;
             if self.line_ram.bytes()[start..start + LINE_CELLS] != row[..] {
@@ -291,12 +315,14 @@ impl Machine {
         result
     }
 
+    #[allow(clippy::too_many_lines)] // One ordered pass over the board deadlines.
     fn advance_calendar(
         &mut self,
         from: u64,
         mut output: Option<&mut dyn FrameSink>,
         mut trace: Trace<'_>,
         line_ram: &mut LineRam,
+        announce: bool,
     ) -> Result<u64, (u64, Stop)> {
         let hz = self.parameters.timebase.ticks_per_second();
         let present_video = output.as_ref().is_some_and(|sink| sink.wants_pixels());
@@ -304,7 +330,10 @@ impl Machine {
         let stop_on_frame = output
             .as_ref()
             .is_some_and(|sink| sink.a7800_stop_after_frame());
-        if present_video && let Some(sink) = output.as_deref_mut() {
+        if announce
+            && present_video
+            && let Some(sink) = output.as_deref_mut()
+        {
             let source = if self.bus.control.tia_video() {
                 SourceId::Tia
             } else {
@@ -397,7 +426,7 @@ impl Machine {
                 self.emit_maria_dot(at, line_ram, &mut output, &mut trace, guns, present_video);
             }
             if at == cpu && self.board.slot.is_none() {
-                self.arbitrate(at, after_completion, &mut trace);
+                self.arbitrate::<true>(at, after_completion, &mut trace);
             }
             if self.maria.dma_bus() == DmaBus::Granted {
                 self.drain_dma(at, line_ram, &mut trace)?;
@@ -593,10 +622,17 @@ impl Machine {
     ) -> Option<(Proposal, u8, u16, Option<super::MemoryLocation>)> {
         let mut slot = self.board.slot?;
         if at == slot.half_clock() {
-            self.bus.clock_connector_half();
+            self.clock_connector_half();
             return None;
         }
         if at == slot.end {
+            if trace.callback.is_none() && !trace.guest {
+                if slot.wait.is_none() {
+                    self.cpu.complete_current(at).expect("sampled CPU cycle");
+                }
+                self.board.slot = None;
+                return None;
+            }
             if let Some((proposal, _, _)) = self.cpu.in_flight() {
                 let interrupt = trace
                     .guest
@@ -637,7 +673,7 @@ impl Machine {
             return None;
         }
 
-        self.bus.clock_connector_half();
+        self.clock_connector_half();
         self.bus.riot.clock(self.bus.swcha());
         if slot.wait.is_some() {
             self.hold_pins(self.board.nmi_edge);
@@ -667,12 +703,16 @@ impl Machine {
                 self.guest_cpu_after(evidence, proposal, data, slot.decode.address),
             );
         }
+        self.capture_strobe(&mut slot, proposal, data, at);
+        Some((proposal, data, slot.decode.target as u16, memory))
+    }
+
+    fn capture_strobe(&mut self, slot: &mut CpuSlot, proposal: Proposal, data: u8, at: u64) {
         self.cpu
-            .effect(proposal.id, at, |_| data)
+            .capture_effect(proposal.id, at, data)
             .expect("one effect per slot");
         slot.captured = Some(data);
-        self.board.slot = Some(slot);
-        Some((proposal, data, slot.decode.target as u16, memory))
+        self.board.slot = Some(*slot);
     }
 
     fn guest_interrupt_completion(&self, proposal: Proposal) -> Option<GuestBoardEvent> {
@@ -698,10 +738,36 @@ impl Machine {
         lines
     }
 
+    /// The slot calendar visits both connector edges in granted and held slots.
+    fn clock_connector_half(&mut self) {
+        self.bus.clock_connector_half();
+        #[cfg(test)]
+        if !self.bus.control.fallback()
+            && let Some((pokey, _)) = &mut self.test_pokey
+        {
+            pokey.clock_half(|_| (false, false));
+        }
+    }
+
+    #[cfg(test)]
+    fn connector_irq(&self) -> bool {
+        let asserted = self
+            .test_pokey
+            .as_ref()
+            .is_some_and(|(pokey, connected)| *connected && pokey.irq_asserted());
+        self.bus.control.maria() && asserted
+    }
+
+    pub(super) fn cartridge_irq_low(&self) -> bool {
+        self.bus.sound.fitted()
+            && !self.bus.control.fallback()
+            && self.bus.cart.irq_low(self.bus.sound.irq())
+    }
+
     fn lines(&self, nmi: bool) -> Lines {
         let irq_low = self.cartridge_irq_low();
         #[cfg(test)]
-        let irq_low = irq_low || self.bus.connector_irq();
+        let irq_low = irq_low || self.connector_irq();
         Lines {
             irq_low,
             nmi_low: nmi,
@@ -710,14 +776,9 @@ impl Machine {
     }
 
     fn hold_pins(&mut self, nmi: bool) {
-        let proposal = self.cpu.proposal().expect("held Sally proposal");
-        self.cpu
-            .hold(proposal.id, self.lines(nmi))
-            .expect("denied Sally grant");
+        self.cpu.hold_offered_cycle(self.lines(nmi));
         if nmi {
-            self.cpu
-                .hold(proposal.id, self.lines(false))
-                .expect("held NMI deassertion");
+            self.cpu.hold_offered_cycle(self.lines(false));
         }
     }
 
@@ -729,7 +790,13 @@ impl Machine {
         }
     }
 
-    fn arbitrate(&mut self, at: u64, after_completion: bool, trace: &mut Trace<'_>) {
+    #[inline]
+    fn arbitrate<const OBSERVED: bool>(
+        &mut self,
+        at: u64,
+        after_completion: bool,
+        trace: &mut Trace<'_>,
+    ) {
         let proposal = self.cpu.proposal().expect("Sally drives the next cycle");
         let control = self.bus.control;
         let decode = Decode::new(
@@ -767,14 +834,16 @@ impl Machine {
         if let Some(wait) = wait {
             self.hold_pins(self.board.nmi_edge);
             self.board.nmi_edge = false;
-            let _ = trace.observe(BoardEvent::CpuHold {
-                at,
-                end: slot.end,
-                proposal,
-                wait,
-            });
+            if OBSERVED {
+                let _ = trace.observe(BoardEvent::CpuHold {
+                    at,
+                    end: slot.end,
+                    proposal,
+                    wait,
+                });
+            }
         } else {
-            if trace.callback.is_some() {
+            if OBSERVED && trace.callback.is_some() {
                 let _ =
                     trace.observe_at(self.cpu_issue(slot, proposal, after_completion), Some(self));
             }

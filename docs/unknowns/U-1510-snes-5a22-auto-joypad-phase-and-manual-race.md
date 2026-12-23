@@ -4,14 +4,14 @@ component: "5A22 auto-joypad"
 question: "What is the exact master-clock phase of auto-joypad strobe vs HVBJOY.0, and the exact bit outcome of mid-poll $4016/$4017 reads and $4200.0 toggles?"
 impact: medium
 impact_note: "controller-reading test ROMs and mid-poll manual/auto races."
-filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-core/src/snes/board.rs) specifications (issue #778) on 2026-12-20"
+filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-snes/src/board.rs) specifications (issue #778) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1510 — 5A22 auto-joypad start phase alignment and mid-poll `$4016/$4017`/`$4200.0` races
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — 5A22 board specification (`crates/top-core/src/snes/board.rs`), S-SNES-CPU #778, M-SNES epic #651
+- Source keys and contract — 5A22 board specification (`crates/top-snes/src/board.rs`), S-SNES-CPU #778, M-SNES epic #651
 
 ## Question
 

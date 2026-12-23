@@ -3,6 +3,27 @@
 //!
 //! [Board map](board) and [video timing](huc6261) specify retail wiring.
 //! ADR-0037 specifies the scheduler, compatibility identity and state paths.
+//!
+//! # Physical units
+//!
+//! Everything lives in this module until boards can compile outside `top-core`.
+//!
+//! | Unit | Module | Joined through |
+//! |---|---|---|
+//! | Console board: gate array, DRAM, BIOS, bus | [`board`], `bus`, `interrupt`, `timer` | Owns the slots below |
+//! | V810 CPU | `top-v810` | `top_v810::Bus`, `top_v810::Memory` |
+//! | Two `HuC6270` VDCs | `top-huc6270`, `vdc` | Board ports, dots into the encoder |
+//! | `HuC6261` encoder and mixer | [`huc6261`], `video` | Board ports, layer lines |
+//! | `HuC6272` KING | `top-huc6272`, `king` | Board ports, `ScsiBus`, `RainbowPort` |
+//! | `HuC6271` Rainbow | `top-huc6271`, `rainbow` | `RainbowPort` |
+//! | `HuC6230` `SoundBox` with its PSG | [`soundbox`], `top-hucpsg` | Board ports, ADPCM from KING |
+//! | CD drive | `cd`, `top-huc6272` target | `ScsiBus` |
+//! | Internal backup memory and FX-BMP card | `backup` | Backup window, card slot |
+//! | Pads and mouse | `input` | Two controller ports |
+//! | PC-FXGA card: `HuC6273` Aurora | `fxga`, `huexe`, `top-huc6273` | Bus claim, encoder lower input |
+//!
+//! `machine`, `state`, `frame`, `host`, `debug`, `events` and the store half
+//! of `backup` are the assembly: they use `System` and the execution kernel.
 
 mod backup;
 pub mod board;

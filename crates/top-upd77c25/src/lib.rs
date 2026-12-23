@@ -2,7 +2,7 @@
 //! NEC `uPD7725` (`uPD77C25`) and `uPD96050` fixed-point DSP core for `TopEmu`.
 //!
 //! Implements the clean-room hardware contract specified in
-//! `crates/top-core/src/snes/chips/nec_dsp.rs` for SNES DSP-1/1A/1B/2/3/4
+//! `crates/top-snes/src/chips/nec_dsp.rs` for SNES DSP-1/1A/1B/2/3/4
 //! (`uPD7725`) and SETA ST010/ST011 (`uPD96050`) cartridges.
 //!
 //! - Zero `unsafe`, zero floating-point arithmetic, `#![no_std]` with `alloc`

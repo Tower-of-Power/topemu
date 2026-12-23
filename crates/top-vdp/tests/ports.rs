@@ -3,7 +3,9 @@ use std::num::NonZeroU64;
 use top_state::{
     Form, MachineIdentity, Scratch, Slot, Stateful, Synced, decode, encode, load, save, size_bound,
 };
-use top_vdp::{Access, Config, Control, Level4Ack, PalInterlace, PortRead, Ports, Region};
+use top_vdp::{
+    Access, Config, Control, Level4Ack, PalInterlace, PortRead, Ports, Region, VideoHackDefaults,
+};
 fn ports() -> Ports {
     let mut p = Ports::new(
         Config {

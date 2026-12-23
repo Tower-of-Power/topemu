@@ -2,7 +2,7 @@
 system: gba
 component: banking
 question: "What are the exact conflict edges after LDM^ without PC when Rn is banked, and what does a following MRS of SPSR read within the overlap?"
-impact: unrated
+impact: low
 impact_note: "A privileged handler can see or overwrite the wrong bank for R8–R14."
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->

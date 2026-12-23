@@ -42,8 +42,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"jag/epoch-17/tie-1";
-pub const EPOCH: u32 = 17;
+pub(super) const POLICY: &[u8] = b"jag/epoch-18/tie-1";
+pub const EPOCH: u32 = 18;
 
 crate::exec::register_masters!(Slot {
     Cpu,
@@ -280,19 +280,26 @@ impl Board {
 }
 
 impl JagMachine {
-    fn peripheral_deadline(&self) -> u64 {
+    fn peripheral_deadline(&self, from: u64) -> u64 {
         let board = &self.board;
         [
             board.state.reset,
             Some(board.jerry.deadline(self.params.grid.audio_48k_period())),
             board.ports.deadline(),
             board.cart.deadline(),
-            board.cd.as_ref().and_then(Device::deadline),
+            self.cd_deadline(from),
         ]
         .into_iter()
         .flatten()
         .min()
         .unwrap_or(u64::MAX)
+    }
+
+    fn cd_deadline(&self, from: u64) -> Option<u64> {
+        self.board
+            .cd
+            .as_ref()
+            .and_then(|cd| cd.deadline(from, !self.board.jerry.chip.serial_clock_internal()))
     }
 
     pub(super) fn next(&self, from: u64, target: u64) -> Option<u64> {
@@ -309,7 +316,7 @@ impl JagMachine {
         ));
         d.include(board.ports.deadline());
         d.include(board.cart.deadline());
-        d.include(board.cd.as_ref().and_then(Device::deadline));
+        d.include(self.cd_deadline(from));
         d.next_at(from)
     }
 
@@ -352,7 +359,7 @@ impl JagMachine {
             self.bus = Arbiter::new(self.bus.period);
             self.cpu = M68000::power_on(
                 cpu_config(self.params.grid),
-                crate::md::initial_main(),
+                crate::cpu_identity::initial_main(),
                 next_cpu,
             );
         }
@@ -378,7 +385,16 @@ impl JagMachine {
         }
         if peripherals_due {
             if let Some(cd) = &mut board.cd {
-                cd.sample_observed(at, &mut signals, debug);
+                cd.sample_observed(
+                    at,
+                    !board.jerry.chip.serial_clock_internal(),
+                    &mut signals,
+                    debug,
+                );
+                board
+                    .jerry
+                    .chip
+                    .sample_internal_serial_data(at, || cd.serial_data(at));
             }
             signals.jerry |= board
                 .jerry
@@ -703,7 +719,7 @@ impl Composition for Jag {
         } else {
             // Scoped to this pass so restore, host writes and topology
             // changes between calls always start from the device state.
-            let mut peripherals = machine.peripheral_deadline();
+            let mut peripherals = machine.peripheral_deadline(from);
             let mut cpu_wait = CpuWait::Clock;
             loop {
                 let mut next = Deadline::new(run.target);
@@ -730,7 +746,7 @@ impl Composition for Jag {
                 cpu_wait = wait;
                 // DSP register writes bypass the main-bus effect phase.
                 if reschedule || jerry_write {
-                    peripherals = machine.peripheral_deadline();
+                    peripherals = machine.peripheral_deadline(at + 1);
                 }
                 cursor = at + 1;
             }
@@ -883,14 +899,14 @@ impl System<Jag> {
                 bus: Arbiter::new(grid.system_period().get()),
                 av: AvCapture::default(),
                 sideload,
-                cpu: M68000::power_on(cpu_config(grid), crate::md::initial_main(), 0),
+                cpu: M68000::power_on(cpu_config(grid), crate::cpu_identity::initial_main(), 0),
             },
             instance,
             &MachineIdentity {
                 fingerprint,
                 behaviour_epoch: EPOCH,
                 tables: TABLE.fingerprint(),
-                continuations: &crate::md::continuation_identity(),
+                continuations: &crate::cpu_identity::continuation_identity(),
                 host_event_capacity: 1,
             },
         )

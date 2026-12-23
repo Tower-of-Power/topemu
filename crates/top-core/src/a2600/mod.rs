@@ -1,6 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari 2600 (VCS) board. The 6507, 6532 and TIA share a 13-bit bus.
 //!
+//! # Physical units
+//!
+//! | Physical unit | Implementation | Needs kernel |
+//! | --- | --- | --- |
+//! | VCS console board (NTSC, PAL, SECAM), console switches and video/audio output | `a2600` (`Machine`), `a2600::audio`; chips in `top-6502`, `top-riot`, `top-tia` | Yes for assembly and output scheduling; no for chips |
+//! | Cartridge edge connector | `a2600` (bus decode and wiring), `top_a2600::cart` (cartridge bus interface) | Yes for board wiring; no for cartridge interface |
+//! | ROM, banked, RAM and multicart boards | `top_a2600::cart::tier1` and `tier1::tier2` | No |
+//! | DPC cartridge board | `top_a2600::cart::tier1::dpc` | No |
+//! | Harmony and Melody (DPC+, CDF, CDFJ, CDFJ+) | `top_a2600::cart::tier1::arm`, `top-arm` | No |
+//! | ELF cartridge board | `top_a2600::cart::tier1::elfboard`, `cart::elf`, `top-cortexm` | No |
+//! | Supercharger, cassette player and tape input | `top_a2600::cart::tier1::supercharger`, `cart::tape`; `a2600::fastload` for console-side fast load | No for cartridge and tape; yes for console fast load |
+//! | Left and right DE-9 jacks and console switch pins | `top_a2600::io` (`Jack`, RC circuits and switch-pin helper), `a2600` (`Ports`, RIOT/TIA wiring) | No for jack and pin models; yes for board wiring |
+//! | Joystick, paddles, driving controller, keypad, Booster Grip, Mega Drive pad, `Joy2B+`, Trak-Ball, Atari mouse, Amiga mouse, `MindLink` | `top_a2600::io` (controller variants and pin models) | No |
+//! | `CompuMate` keyboard and its two plugs | `top_a2600::io` (paired jack pin model) | No |
+//! | `SaveKey` and `AtariVox` | `top_a2600::eeprom` (24LC256); `a2600` (right-jack wiring) | No for EEPROM; yes for board wiring |
+//!
 //! # Register map
 //!
 //! - A12 high: cartridge window, read data only.
@@ -49,17 +65,17 @@
 mod audio;
 pub use audio::AudioView;
 pub mod cart;
-mod debugger;
-pub use debugger::Retain;
 mod eeprom;
 #[cfg(test)]
 mod elf_tests;
+mod ext;
+pub use ext::{A2600DebugExt, A2600Ext, A2600StateExt};
 mod fastload;
 #[cfg(test)]
 mod fastload_tests;
 #[cfg(test)]
 mod input_tests;
-mod io;
+use top_a2600::io;
 mod mutation;
 // The backing-space numbers live in `top-a2600`, beside the mappers that report them.
 pub use mutation::{
@@ -67,25 +83,34 @@ pub use mutation::{
     DebugPokeError, DebugRegister, RAM_LEN,
 };
 pub use top_a2600::{BACKING_CART_RAM, BACKING_RIOT_RAM, BACKING_ROM};
+/// The extension traits of `System<A2600>`, for a glob import.
+pub mod prelude {
+    pub use super::{A2600DebugExt, A2600Ext, A2600StateExt};
+}
 mod state;
 #[cfg(test)]
 mod supercharger_tests;
 #[cfg(test)]
 mod tests;
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use core::{convert::Infallible, num::NonZeroU64};
 
 use sha2::{Digest, Sha256};
 pub use top_6502::Registers;
 use top_6502::{AccessKind, Cpu, Direction, Lines, M6507, Proposal, Timing};
 use top_bus::{CycleBacking, CycleFact, CycleRole, Observer, Size};
-use top_state::{MachineIdentity, Pod, Slot, StateError, Synced, file::PowerOn};
+use top_state::{
+    Form, MachineIdentity, Pod, Scratch, Slot, StateError, Stateful, Synced,
+    file::{self, Directory, Error, LoadReport, MediaPolicy, PowerOn},
+};
 use top_time::DomainId;
 
 use crate::{
-    Composition, CycleKind, CycleStatus, Event, Exec, Execution, Play, ProbeEvent, Reservation,
-    Resource, ResourceTable, RunOutcome, SubmitError, System, TableKind, Time,
+    Composition, CycleKind, CycleStatus, Event, Exec, Execution, Inspect, MachineOwner, Play,
+    ProbeEvent, Reservation, Resource, ResourceTable, Rewind, RuleMatch, RunFault, RunOutcome,
+    StopRequest, StopSite, SubmitError, System, TableKind, Time,
+    run::{Pass, StopPlan, StopWorkspace, run_stoppable, site_order},
 };
 use cart::{Cartridge, ElfOptions, Mapper, MapperError};
 use top_bus::av::{
@@ -99,10 +124,11 @@ pub use cart::Scheme;
 pub use cart::tape::{Load, Tape, TapeError, TapeKey, TapeMedia, TapeStatus, WavError};
 pub use eeprom::EEPROM_LEN;
 use io::InputKind;
-pub(crate) use io::{A2600InputChange, Jack, mates};
+use io::{A2600InputChange, Jack};
 pub use io::{ConsoleSwitch, Controller, Input};
 pub use state::A2600FileTools;
-pub use top_bus::av::VideoStandard;
+use state::with_identity;
+pub use top_bus::av::{Retain, VideoStandard};
 pub use top_riot::RegistersView as RiotRegisters;
 use top_tia::TriggerInputs;
 pub use top_tia::{
@@ -127,11 +153,10 @@ pub struct RiotView {
     pub switch_pins: u8,
 }
 
-pub const COLOUR_TICKS: u64 = top_tia::PERIOD as u64;
+pub use top_a2600::{COLOUR_TICKS, LINE_TICKS};
 pub const CPU_TICKS: u64 = 3 * COLOUR_TICKS;
 /// Colour clocks in a line.
 pub const LINE_CLOCKS: u16 = top_tia::LINE_CLOCKS;
-pub const LINE_TICKS: u64 = top_tia::LINE_TICKS as u64;
 pub const MAX_FIELD_TICKS: u64 = top_tia::FIELD_WRAP_LIMIT as u64 * LINE_TICKS;
 
 const HOST_SLOTS: u16 = 32;
@@ -141,14 +166,11 @@ const TIA_PATH: [u8; 4] = [2, 0, 0, 0];
 const RIOT_PATH: [u8; 4] = [3, 0, 0, 0];
 const CART_PATH: [u8; 4] = [4, 0, 0, 0];
 
-static TABLE: ResourceTable =
-    ResourceTable::exact::<1, { Resource::Global as usize + 1 }>(|seed| {
-        top_state::xxh64(seed, b"A2600/6507/TIA/6532 phase and field v1")
-    });
-static AUDIT: ResourceTable = ResourceTable {
-    audit: true,
-    ..TABLE
-};
+const EXACT: ResourceTable = ResourceTable::exact::<1, { Resource::Global as usize + 1 }>(|seed| {
+    top_state::xxh64(seed, b"A2600/6507/TIA/6532 phase and field v1")
+});
+static TABLE: ResourceTable = EXACT;
+static AUDIT: ResourceTable = EXACT.with_audit();
 
 /// Native Atari 2600 family.
 pub enum A2600 {}
@@ -177,7 +199,7 @@ pub struct Config {
     pub right_difficulty_a: bool,
     /// The device in each jack at power-on. Part of the identity. A live
     /// [`Input::Attach`] changes the jack, not this field; read the live
-    /// devices with [`System::a2600_controllers`].
+    /// devices with [`A2600Ext::a2600_controllers`].
     pub controllers: [Controller; 2],
     /// Allocate the 32 KiB `SaveKey`/`AtariVox` image block so the right jack can
     /// host one after power-on. A power-on right-jack `SaveKey` or `AtariVox`
@@ -257,7 +279,7 @@ struct A2600BoardState {
     #[id(2)]
     switch_pins: u8,
     #[id(3)]
-    events: [A2600InputChange; HOST_SLOTS as usize],
+    events: [top_a2600::io::A2600InputChange; HOST_SLOTS as usize],
     #[id(4)]
     requested_at: Option<u64>,
     #[id(5)]
@@ -469,6 +491,7 @@ pub struct FrameWorkspace<'a> {
 
 impl Composition for A2600 {
     type Machine = Machine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
 
     fn table(kind: TableKind) -> &'static ResourceTable {
         match kind {
@@ -516,30 +539,354 @@ impl core::fmt::Display for PowerOnError {
 
 impl core::error::Error for PowerOnError {}
 
-impl System<A2600> {
+impl A2600StateExt for System<A2600> {
+    fn a2600_file_tools(&self) -> Result<A2600FileTools, Error> {
+        let mut scratch = self.state_scratch();
+        let (bound, chunks) = with_identity(
+            self.machine().parameters.config,
+            self.machine().medium(),
+            |id| file::buffer_requirements(self.state(), id, &mut scratch),
+        )?;
+        Ok(A2600FileTools {
+            scratch,
+            directory: Directory::try_new(chunks)?,
+            bound,
+        })
+    }
+
+    fn a2600_save_file(&self, out: &mut [u8], tools: &mut A2600FileTools) -> Result<usize, Error> {
+        with_identity(
+            self.machine().parameters.config,
+            self.machine().medium(),
+            |id| file::encode(self.state(), id, out, &mut tools.scratch),
+        )
+    }
+
+    fn a2600_load_file(
+        &mut self,
+        bytes: &[u8],
+        tools: &mut A2600FileTools,
+    ) -> Result<LoadReport, Error> {
+        self.access(&owner::KEY).replace_state(|machine| {
+            let config = machine.sys.parameters.config;
+            let medium = machine.sys.medium();
+            with_identity(config, medium, |id| {
+                file::decode(
+                    machine,
+                    id,
+                    bytes,
+                    &mut tools.scratch,
+                    &mut tools.directory,
+                    MediaPolicy::Require,
+                )
+            })
+        })
+    }
+
+    fn a2600_positional_len(&self) -> usize {
+        top_state::size_bound(self.state())
+    }
+
+    fn a2600_encode(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(), StateError> {
+        top_state::encode(self.state(), Form::Positional, out, scratch)
+    }
+
+    fn a2600_decode(
+        &mut self,
+        bytes: &[u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(), StateError> {
+        if bytes.len() != self.a2600_positional_len() {
+            return Err(StateError::Layout);
+        }
+        self.access(&owner::KEY).replace_state(|machine| {
+            top_state::decode_checked(
+                machine,
+                Form::Positional,
+                bytes,
+                scratch,
+                Machine::validate_cut,
+            )
+        })
+    }
+}
+
+impl A2600DebugExt for System<A2600> {
+    fn a2600_debug_epoch(&self) -> u64 {
+        self.debug_epoch()
+    }
+
+    fn a2600_memory(&self, space: A2600Memory) -> &[u8] {
+        self.machine().memory(space)
+    }
+
+    fn a2600_debug_write(
+        &mut self,
+        writes: &[A2600MemoryWrite],
+    ) -> Result<Vec<A2600MemoryChange>, A2600MutationError> {
+        self.access(&owner::KEY).edit_with(
+            |_| A2600MutationError::Provisional,
+            |m| {
+                let mut touched: Vec<(u8, u64, u64)> = Vec::new();
+                for write in writes {
+                    if write.bytes.is_empty() {
+                        continue;
+                    }
+                    let end = write
+                        .offset
+                        .checked_add(write.bytes.len() as u64)
+                        .filter(|&end| end <= m.memory(write.space).len() as u64)
+                        .ok_or(A2600MutationError::InvalidTarget)?;
+                    let view = write.space as u8;
+                    if touched
+                        .iter()
+                        .any(|&(v, a, b)| v == view && write.offset < b && a < end)
+                    {
+                        return Err(A2600MutationError::InvalidTarget);
+                    }
+                    touched.push((view, write.offset, end));
+                }
+                let mut changes = Vec::new();
+                for write in writes {
+                    if write.bytes.is_empty() {
+                        continue;
+                    }
+                    // Validated above: the range lies inside the view.
+                    let start = usize::try_from(write.offset).expect("validated offset");
+                    let current = &m.memory(write.space)[start..start + write.bytes.len()];
+                    if current == write.bytes.as_slice() {
+                        continue;
+                    }
+                    changes.push(A2600MemoryChange {
+                        space: write.space,
+                        offset: write.offset,
+                        before: current.to_vec(),
+                        after: write.bytes.clone(),
+                    });
+                }
+                if changes.is_empty() {
+                    return Ok((changes, false));
+                }
+                for change in &changes {
+                    let start = usize::try_from(change.offset).expect("validated offset");
+                    let stored = match change.space {
+                        A2600Memory::Ram => m.riot.ram.write(start, &change.after),
+                        A2600Memory::CartRam => m.cart.debug_write_ram(start, &change.after),
+                    };
+                    assert!(stored, "a validated range lies inside its storage block");
+                }
+                Ok((changes, true))
+            },
+        )
+    }
+
+    fn a2600_debug_register(&self, register: DebugRegister) -> u16 {
+        self.machine().cpu.debug_register(register)
+    }
+
+    fn a2600_debug_quiescent(&self) -> bool {
+        self.state().canonical().is_ok() && self.machine().cpu.debug_between_instructions()
+    }
+
+    fn a2600_debug_poke(
+        &mut self,
+        pokes: &[(DebugRegister, u32)],
+    ) -> Result<Vec<A2600RegisterChange>, A2600MutationError> {
+        self.access(&owner::KEY).edit_with(
+            |_| A2600MutationError::Provisional,
+            |m| {
+                let cpu = &m.cpu;
+                if !cpu.debug_between_instructions() {
+                    return Err(A2600MutationError::Unavailable);
+                }
+                let mut plan: Vec<(DebugRegister, u16)> = Vec::with_capacity(pokes.len());
+                for &(register, value) in pokes {
+                    let value = register.masked(value)?;
+                    match plan.iter_mut().find(|(r, _)| *r == register) {
+                        Some(entry) => entry.1 = value,
+                        None => plan.push((register, value)),
+                    }
+                }
+                let mut changes = Vec::new();
+                for &(register, value) in &plan {
+                    let before = cpu.debug_register(register);
+                    // An unchanged register is no change.
+                    if value != before {
+                        changes.push(A2600RegisterChange {
+                            register,
+                            before,
+                            after: value,
+                        });
+                    }
+                }
+                let cpu = &mut m.cpu;
+                for change in &changes {
+                    cpu.debug_poke(change.register, u32::from(change.after))?;
+                }
+                let advance = !changes.is_empty();
+                Ok((changes, advance))
+            },
+        )
+    }
+
+    fn run_frame_stoppable<O, R>(
+        &mut self,
+        exec: &mut Inspect<O>,
+        horizon: Time,
+        workspace: &mut FrameWorkspace<'_>,
+        frame_step: Option<RuleMatch<R>>,
+    ) -> FrameRun<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
+        self.run_frame_stoppable_video(
+            exec,
+            horizon,
+            workspace,
+            frame_step,
+            None::<&mut FieldWriter<'_>>,
+        )
+    }
+
+    fn run_frame_stoppable_video<O, R, S>(
+        &mut self,
+        exec: &mut Inspect<O>,
+        horizon: Time,
+        workspace: &mut FrameWorkspace<'_>,
+        frame_step: Option<RuleMatch<R>>,
+        output: Option<&mut S>,
+    ) -> FrameRun<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain,
+    {
+        let from = self.cut();
+        let outcome = run_stoppable(
+            self,
+            &owner::KEY,
+            exec,
+            horizon,
+            StopWorkspace {
+                recovery: workspace.recovery,
+                equality: workspace.equality,
+                receipts: None,
+            },
+            &mut FrameStopPlan { output, frame_step },
+        );
+        frame_result(self, from, outcome)
+    }
+}
+
+mod owner {
+    /// Capability for running the Atari 2600 scheduler.
+    pub struct Key(());
+    pub(super) const KEY: Key = Key(());
+}
+
+impl MachineOwner for A2600 {
+    type Key = owner::Key;
+}
+
+struct FrameStopPlan<'a, S, R> {
+    output: Option<&'a mut S>,
+    frame_step: Option<RuleMatch<R>>,
+}
+
+impl<O, R, S> StopPlan<A2600, O, R> for FrameStopPlan<'_, S, R>
+where
+    O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    S: Retain,
+{
+    type OutputMark = Option<S::Mark>;
+
+    fn mark_output(&mut self) -> Self::OutputMark {
+        self.output.as_deref().map(Retain::mark)
+    }
+
+    fn rewind_output(&mut self, mark: &Self::OutputMark) {
+        if let Some((writer, mark)) = self.output.as_deref_mut().zip(*mark) {
+            writer.resume(mark);
+        }
+    }
+
+    fn execute(
+        &mut self,
+        machine: &mut Machine,
+        run: &mut Execution<'_, Inspect<O>>,
+        from: Time,
+        _: Time,
+    ) -> Result<(), (Time, RunFault)> {
+        if run.pass() == Pass::Ties {
+            machine.advance(run, from.edge, false);
+        } else if let Some(writer) = self.output.as_deref_mut() {
+            machine.render(run, from.edge, true, writer);
+        } else {
+            machine.advance(run, from.edge, true);
+        }
+        Ok(())
+    }
+
+    fn equality_target(&self, _: &Machine, cut: Time) -> Option<Time> {
+        (cut.edge < MAX_CUT).then(|| Time::md(cut.edge + 1))
+    }
+
+    fn finish_stops(
+        &mut self,
+        machine: &Machine,
+        from: Time,
+        cut: Time,
+        stops: &mut Vec<StopRequest<R>>,
+    ) {
+        if let Some(boundary) = machine
+            .tia
+            .timing
+            .boundary()
+            .filter(|b| b.at > from.edge && b.at == cut.edge)
+            && let Some(step) = self.frame_step.take()
+        {
+            stops.push(StopRequest {
+                site: StopSite::FieldEnd,
+                source: top_bus::SourceId::Device(Target::Tia as u16),
+                at: cut,
+                occurrence: boundary.sequence,
+                rule_id: step.rule_id,
+                reason: step.reason,
+                pending: false,
+                activity: None,
+            });
+        }
+        stops.sort_by_key(|s| (s.at.edge, site_order(s.site), s.occurrence, s.rule_id));
+    }
+}
+
+impl A2600 {
     /// Power on a console with an explicitly selected cartridge scheme.
     ///
     /// # Errors
     /// Refuses unsupported schemes, malformed images and invalid state layouts.
-    pub fn a2600_power_on(
+    pub fn power_on(
         config: Config,
         rom: Box<[u8]>,
         instance: NonZeroU64,
-    ) -> Result<Self, PowerOnError> {
-        Self::a2600_power_on_with_eeprom(config, rom, None, instance)
+    ) -> Result<System<Self>, PowerOnError> {
+        Self::power_on_with_eeprom(config, rom, None, instance)
     }
 
     /// Power on with an optional confirmed 32 KiB `SaveKey`/`AtariVox` image.
     ///
     /// # Errors
     /// Refuses mismatched cartridge or EEPROM geometry and left-jack EEPROMs.
-    pub fn a2600_power_on_with_eeprom(
+    pub fn power_on_with_eeprom(
         config: Config,
         rom: Box<[u8]>,
         image: Option<Box<[u8]>>,
         instance: NonZeroU64,
-    ) -> Result<Self, PowerOnError> {
-        Self::a2600_check_ports(config, image.as_deref())?;
+    ) -> Result<System<Self>, PowerOnError> {
+        Self::check_ports(config, image.as_deref())?;
         let medium = top_state::file::Medium {
             hash: Sha256::digest(&rom).into(),
             len: rom.len() as u64,
@@ -563,7 +910,7 @@ impl System<A2600> {
             },
         )
         .map_err(PowerOnError::Mapper)?;
-        Self::a2600_assemble(config, cart, medium, image, instance)
+        Self::assemble(config, cart, medium, image, instance)
     }
 
     /// Power on a Supercharger console: the cassette in the deck, stopped,
@@ -574,13 +921,13 @@ impl System<A2600> {
     /// # Errors
     /// Refuses a configuration for another scheme, a BIOS of the wrong size
     /// and a cassette that cannot be built.
-    pub fn a2600_power_on_supercharger(
+    pub fn power_on_supercharger(
         config: Config,
         tape: &TapeMedia,
         bios: Box<[u8]>,
         instance: NonZeroU64,
-    ) -> Result<Self, PowerOnError> {
-        Self::a2600_check_ports(config, None)?;
+    ) -> Result<System<Self>, PowerOnError> {
+        Self::check_ports(config, None)?;
         if config.scheme != Scheme::Ar {
             return Err(PowerOnError::Mapper(MapperError::InvalidImage {
                 scheme: config.scheme,
@@ -603,10 +950,10 @@ impl System<A2600> {
         };
         let cart =
             Mapper::supercharger(waveform, bios, CART_PATH, power).map_err(PowerOnError::Mapper)?;
-        Self::a2600_assemble(config, cart, medium, None, instance)
+        Self::assemble(config, cart, medium, None, instance)
     }
 
-    fn a2600_check_ports(config: Config, image: Option<&[u8]>) -> Result<(), PowerOnError> {
+    fn check_ports(config: Config, image: Option<&[u8]>) -> Result<(), PowerOnError> {
         let [left, right] = config.controllers;
         if left.has_eeprom()
             || (image.is_some() && !config.has_eeprom_slot())
@@ -620,13 +967,13 @@ impl System<A2600> {
         Ok(())
     }
 
-    fn a2600_assemble(
+    fn assemble(
         config: Config,
         cart: Mapper,
         medium: top_state::file::Medium,
         image: Option<Box<[u8]>>,
         instance: NonZeroU64,
-    ) -> Result<Self, PowerOnError> {
+    ) -> Result<System<Self>, PowerOnError> {
         let power = PowerOn {
             seed: config.seed,
             ..PowerOn::default()
@@ -680,58 +1027,68 @@ impl System<A2600> {
                 host_event_capacity: HOST_SLOTS,
             },
         )
-        .map(Self::new)
+        .map(System::from_synced)
         .map_err(PowerOnError::State)
     }
+}
 
-    #[must_use]
-    pub const fn a2600_audio(&self) -> AudioView {
-        self.machine.sys.sound.view()
+impl A2600Ext for System<A2600> {
+    fn a2600_power_on(
+        config: Config,
+        rom: Box<[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, PowerOnError> {
+        A2600::power_on(config, rom, instance)
     }
 
-    #[must_use]
-    pub const fn a2600_config(&self) -> Config {
-        self.machine.sys.parameters.config
+    fn a2600_power_on_with_eeprom(
+        config: Config,
+        rom: Box<[u8]>,
+        image: Option<Box<[u8]>>,
+        instance: NonZeroU64,
+    ) -> Result<Self, PowerOnError> {
+        A2600::power_on_with_eeprom(config, rom, image, instance)
     }
 
-    /// The devices plugged into the left and right jacks at the current cut.
-    /// `Config::controllers` keeps the power-on devices.
-    #[must_use]
-    pub fn a2600_controllers(&self) -> [Controller; 2] {
-        self.machine.sys.ports.devices()
+    fn a2600_power_on_supercharger(
+        config: Config,
+        tape: &TapeMedia,
+        bios: Box<[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, PowerOnError> {
+        A2600::power_on_supercharger(config, tape, bios, instance)
     }
 
-    /// The console switch levels as RIOT port B reads them at the current
-    /// cut, before the data-direction register: bit 0 Game Reset and bit 1
-    /// Select are low while pressed, bit 3 is high for colour, and bits 6
-    /// and 7 are high for difficulty A on the left and right.
-    #[must_use]
-    pub const fn a2600_switch_pins(&self) -> u8 {
-        self.machine.sys.board.switch_pins
+    fn a2600_audio(&self) -> AudioView {
+        self.machine().sound.view()
     }
 
-    #[must_use]
-    pub const fn a2600_timing(&self) -> TimingShell {
-        self.machine.sys.tia.timing
+    fn a2600_config(&self) -> Config {
+        self.machine().parameters.config
     }
 
-    /// The TIA's objects, collisions, colours and motion at the current cut.
-    #[must_use]
-    pub fn a2600_tia_view(&self) -> TiaView {
-        self.machine.sys.tia.view()
+    fn a2600_controllers(&self) -> [Controller; 2] {
+        self.machine().ports.devices()
     }
 
-    /// The two audio channels at the current cut.
-    #[must_use]
-    pub const fn a2600_sound_view(&self) -> SoundView {
-        self.machine.sys.sound.chip.view()
+    fn a2600_switch_pins(&self) -> u8 {
+        self.machine().board.switch_pins
     }
 
-    /// The RIOT's timer, flags and ports at the current cut. Nothing is
-    /// read through the bus, so no flag clears.
-    #[must_use]
-    pub fn a2600_riot_view(&self) -> RiotView {
-        let m = &self.machine.sys;
+    fn a2600_timing(&self) -> TimingShell {
+        self.machine().tia.timing
+    }
+
+    fn a2600_tia_view(&self) -> TiaView {
+        self.machine().tia.view()
+    }
+
+    fn a2600_sound_view(&self) -> SoundView {
+        self.machine().sound.chip.view()
+    }
+
+    fn a2600_riot_view(&self) -> RiotView {
+        let m = self.machine();
         let controller_pins = m.ports.digital();
         let switch_pins = m.board.switch_pins;
         RiotView {
@@ -743,17 +1100,12 @@ impl System<A2600> {
         }
     }
 
-    #[must_use]
-    pub fn a2600_registers(&self) -> Registers {
-        self.machine.sys.cpu.registers()
+    fn a2600_registers(&self) -> Registers {
+        self.machine().cpu.registers()
     }
 
-    /// The cassette deck of a Supercharger at the current cut, or `None` for
-    /// any other board. A change in [`TapeStatus::cues`] says the guest has
-    /// entered the BIOS loader and is waiting for [`TapeStatus::requested_id`].
-    #[must_use]
-    pub fn a2600_tape_status(&self) -> Option<TapeStatus> {
-        let m = &self.machine.sys;
+    fn a2600_tape_status(&self) -> Option<TapeStatus> {
+        let m = self.machine();
         let mut status = m
             .cart
             .tape_status(self.cut().edge, m.parameters.config.ticks_per_second())?;
@@ -762,33 +1114,25 @@ impl System<A2600> {
         Some(status)
     }
 
-    /// Inspect live cartridge mappings, RAM and optional hotspot history.
-    #[must_use]
-    pub const fn a2600_cartridge(&self) -> &Mapper {
-        &self.machine.sys.cart
+    fn a2600_cartridge(&self) -> &Mapper {
+        &self.machine().cart
     }
 
-    /// Initial EEPROM hash for movie and netplay admission.
-    #[must_use]
-    pub fn a2600_initial_eeprom_hash(&self) -> Option<[u8; 32]> {
-        self.machine
-            .sys
+    fn a2600_initial_eeprom_hash(&self) -> Option<[u8; 32]> {
+        self.machine()
             .ports
             .image
             .as_ref()
             .map(|image| image.initial_hash)
     }
 
-    /// Enable or discard the bounded debugger history.
-    pub fn a2600_log_hotspots(&mut self, enabled: bool) {
-        self.machine.sys.cart.set_hotspot_logging(enabled);
+    fn a2600_log_hotspots(&mut self, enabled: bool) {
+        self.access(&owner::KEY)
+            .with_auxiliary(|m| m.cart.set_hotspot_logging(enabled));
     }
 
-    /// Read the current board decode without clearing RIOT flags or changing
-    /// open bus.
-    #[must_use]
-    pub fn a2600_peek(&self, address: u16) -> u8 {
-        let m = &self.machine.sys;
+    fn a2600_peek(&self, address: u16) -> u8 {
+        let m = self.machine();
         let address = address & 0x1fff;
         match Target::decode(address) {
             Target::Cart => m.cart.peek(address, m.board.residue),
@@ -803,34 +1147,20 @@ impl System<A2600> {
         }
     }
 
-    /// The storage that a CPU read (or write) at bus address `address` reaches in
-    /// the current mapping, with no side effect: the numbering of
-    /// [`CycleBacking::space`]. Nothing for the TIA, the RIOT registers and a
-    /// board whose data is no plain image offset. The debugger names a
-    /// program counter with it, host side only.
-    #[must_use]
-    pub fn a2600_backing(&self, address: u16, write: bool) -> Option<CycleBacking> {
-        self.machine.sys.backing(address, write)
+    fn a2600_backing(&self, address: u16, write: bool) -> Option<CycleBacking> {
+        self.machine().backing(address, write)
     }
 
-    /// The size in bytes of one cartridge ROM bank, in the numbering of
-    /// [`CycleBacking::bank`]: the image offset of a byte is its bank times this
-    /// plus its offset in the bank. At least one.
-    #[must_use]
-    pub fn a2600_rom_bank_len(&self) -> u32 {
-        let cart = &self.machine.sys.cart;
+    fn a2600_rom_bank_len(&self) -> u32 {
+        let cart = &self.machine().cart;
         let banks = usize::from(cart.bank_count()).max(1);
         u32::try_from(cart.rom().len() / banks)
             .unwrap_or(u32::MAX)
             .max(1)
     }
 
-    /// The exclusive edge at which the current line ends: the first colour
-    /// clock of the next line. A pending RSYNC strobe moves it to three colour
-    /// clocks after the next bus boundary, as the render loop does.
-    #[must_use]
-    pub fn a2600_line_end(&self) -> u64 {
-        let m = &self.machine.sys;
+    fn a2600_line_end(&self) -> u64 {
+        let m = self.machine();
         let from = self.cut().edge;
         if matches!(m.board.tia_write, Some([3, _])) {
             return from.next_multiple_of(CPU_TICKS).saturating_add(CPU_TICKS);
@@ -839,12 +1169,8 @@ impl System<A2600> {
             .saturating_add(u64::from(top_tia::LINE_CLOCKS - m.tia.timing.h()) * COLOUR_TICKS)
     }
 
-    /// The address of the opcode the 6507 is about to run: a fetch it has been
-    /// granted and that has yet to finish, or the fetch it proposes next.
-    /// Between those two there is no opcode, and mid-instruction there is none.
-    #[must_use]
-    pub fn a2600_next_opcode(&self) -> Option<u16> {
-        let cpu = &self.machine.sys.cpu;
+    fn a2600_next_opcode(&self) -> Option<u16> {
+        let cpu = &self.machine().cpu;
         let request = cpu
             .in_flight()
             .map(|(request, _, _)| request)
@@ -852,23 +1178,18 @@ impl System<A2600> {
         (request.kind == AccessKind::Opcode).then_some(request.logical_address)
     }
 
-    /// The physical cartridge RAM in bank order, including unmapped banks.
-    #[must_use]
-    pub fn a2600_cart_ram(&self) -> &[u8] {
-        self.machine.sys.cart.ram()
+    fn a2600_cart_ram(&self) -> &[u8] {
+        self.machine().cart.ram()
     }
 
-    /// Enqueue a console switch transition at an exclusive Md tick.
-    ///
-    /// # Errors
-    /// Rejects foreign or past ticks and a full input queue.
-    pub fn a2600_submit_switch(
+    fn a2600_submit_switch(
         &mut self,
         at: Time,
         switch: ConsoleSwitch,
         active: bool,
     ) -> Result<(), SubmitError> {
-        self.enqueue_input(
+        enqueue_input(
+            self,
             at,
             A2600InputChange::new(
                 InputKind::Switch,
@@ -878,115 +1199,41 @@ impl System<A2600> {
         )
     }
 
-    /// Enqueue a sample or a controller attach at an exclusive Md tick, in
-    /// admission order on ties. An attach that would leave a later queued
-    /// sample without its device is refused; queue it after that sample's tick.
-    /// Power takes effect at the next CPU boundary after draining the bus.
-    ///
-    /// # Errors
-    /// Rejects invalid port/device pairs, foreign or past ticks and a full queue.
-    pub fn a2600_submit_input(&mut self, at: Time, input: Input) -> Result<(), SubmitError> {
-        self.enqueue_input(at, A2600InputChange::from_input(input))
+    fn a2600_submit_input(&mut self, at: Time, input: Input) -> Result<(), SubmitError> {
+        enqueue_input(self, at, A2600InputChange::from_input(input))
     }
 
-    fn enqueue_input(&mut self, at: Time, mut change: A2600InputChange) -> Result<(), SubmitError> {
-        if at.domain != DomainId::Md || at.edge >= MAX_CUT {
-            return Err(SubmitError::Invalid);
-        }
-        // A deck key needs a cassette and, for a cue, a load to cue to.
-        if change.kind == InputKind::Switch
-            && TapeKey::from_code(change.data[0], change.data[2]).is_some()
-            && !self
-                .machine
-                .sys
-                .cart
-                .tape_accepts(change.data[0], change.data[2])
-        {
-            return Err(SubmitError::Invalid);
-        }
-        // A sample must match the device plugged in at its tick, and an
-        // attach must leave every later queued sample valid.
-        let queued = &self.machine.sys.board.events;
-        let used = queued.partition_point(|event| event.at.is_some());
-        let position =
-            queued[..used].partition_point(|event| event.at.is_some_and(|tick| tick <= at.edge));
-        let sequence = queued[..position]
-            .iter()
-            .copied()
-            .chain([change])
-            .chain(queued[position..used].iter().copied());
-        if !A2600InputChange::queue_valid(
-            self.machine.sys.ports.devices(),
-            self.a2600_config().has_eeprom_slot(),
-            sequence,
-        ) {
-            return Err(SubmitError::Invalid);
-        }
-        if at.edge < self.cut().edge {
-            return Err(SubmitError::Past);
-        }
-        self.machine.canonical().map_err(|_| SubmitError::Invalid)?;
-        let events = &mut self.machine.sys.board.events;
-        let free = events
-            .iter()
-            .position(|event| event.at.is_none())
-            .ok_or(SubmitError::Full)?;
-        events[position..=free].rotate_right(1);
-        change.at = Some(at.edge);
-        events[position] = change;
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+    fn a2600_eeprom_dirty(&self) -> Option<&[u8]> {
+        self.state().canonical().ok()?;
+        self.machine().ports.image.as_ref()?.dirty()
     }
 
-    /// Return the current dirty EEPROM image at a canonical cut. A session
-    /// may persist it only after committing its emulated timeline.
-    #[must_use]
-    pub fn a2600_eeprom_dirty(&self) -> Option<&[u8]> {
-        self.machine.canonical().ok()?;
-        self.machine.sys.ports.image.as_ref()?.dirty()
+    fn a2600_confirm_eeprom(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        self.access(&owner::KEY).edit(|m| {
+            let image = m.ports.image.as_mut().ok_or(StateError::Identity)?;
+            if bytes.len() != EEPROM_LEN {
+                return Err(StateError::Layout);
+            }
+            image.confirm(bytes);
+            Ok(((), false))
+        })
     }
 
-    /// Acknowledge the exact image the session successfully persisted.
-    /// A newer working image remains dirty if it differs from these bytes.
-    ///
-    /// # Errors
-    /// Refuses a provisional cut, missing EEPROM or wrong image length.
-    pub fn a2600_confirm_eeprom(&mut self, bytes: &[u8]) -> Result<(), StateError> {
-        self.machine.canonical()?;
-        let image = self
-            .machine
-            .sys
-            .ports
-            .image
-            .as_mut()
-            .ok_or(StateError::Identity)?;
-        if bytes.len() != EEPROM_LEN {
-            return Err(StateError::Layout);
-        }
-        image.confirm(bytes);
-        Ok(())
-    }
-
-    /// Write one byte of the console's 128-byte RIOT RAM at a canonical cut,
-    /// for a session's cheat patches. `address` is the CPU address in
-    /// `$0080..=$00FF`. Returns false and changes nothing for another
-    /// address or a provisional cut. The write is a host mutation, not a bus
-    /// cycle: it is not recorded and replays only if the session repeats it.
-    pub fn a2600_poke_ram(&mut self, address: u16, value: u8) -> bool {
-        if !(0x80..=0xff).contains(&address) || self.machine.canonical().is_err() {
+    fn a2600_poke_ram(&mut self, address: u16, value: u8) -> bool {
+        if !(0x80..=0xff).contains(&address) {
             return false;
         }
         let index = usize::from(address & 0x7f);
-        let ram = &mut self.machine.sys.riot.ram;
-        let changed = ram.get(index) != Some(value) && ram.set(index, value);
-        if changed {
-            self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        }
-        changed
+        self.access(&owner::KEY)
+            .edit::<_, StateError>(|m| {
+                let ram = &mut m.riot.ram;
+                let changed = ram.get(index) != Some(value) && ram.set(index, value);
+                Ok((changed, changed))
+            })
+            .unwrap_or(false)
     }
 
-    /// Advance up to the first detected field edge or the exclusive horizon.
-    pub fn run_frame_bounded(
+    fn run_frame_bounded(
         &mut self,
         exec: &mut Play,
         horizon: Time,
@@ -995,10 +1242,7 @@ impl System<A2600> {
         self.run_frame_video(exec, horizon, workspace, &mut ())
     }
 
-    /// [`Self::run_frame_video`] with the canonical 48 kHz PCM of the same
-    /// interval. Frames arrive in index order with no gap across cuts, and
-    /// every frame whose grid edge lies strictly before the cut has been emitted.
-    pub fn run_frame_av(
+    fn run_frame_av(
         &mut self,
         exec: &mut Play,
         horizon: Time,
@@ -1009,8 +1253,7 @@ impl System<A2600> {
         self.run_frame_video(exec, horizon, workspace, &mut AvSink { video, audio })
     }
 
-    #[must_use]
-    pub fn a2600_video_start(&self) -> VideoStart {
+    fn a2600_video_start(&self) -> VideoStart {
         let timing = self.a2600_timing();
         let at = self.cut().edge;
         let boundary = timing.boundary();
@@ -1024,10 +1267,7 @@ impl System<A2600> {
         }
     }
 
-    /// Emit progressive TIA codes, including blanking, for the retained
-    /// prefix. Append to the same writer across cuts and call
-    /// [`VideoStart::finish`] to retain the opening raster offset in VID2.
-    pub fn run_frame_video(
+    fn run_frame_video(
         &mut self,
         exec: &mut Play,
         horizon: Time,
@@ -1035,38 +1275,94 @@ impl System<A2600> {
         output: &mut impl FrameSink,
     ) -> FrameRun<Infallible> {
         let from = self.cut();
-        let outcome = if A2600::reference_bounds(&self.machine.sys, from, horizon).is_none() {
+        let outcome = if A2600::reference_bounds(self.machine(), from, horizon).is_none() {
             RunOutcome::InvalidTarget
         } else if let Err(error) = self
-            .machine
+            .state()
             .canonical()
-            .and_then(|()| workspace.recovery.check(&self.machine))
+            .and_then(|()| workspace.recovery.check(self.state()))
         {
             RunOutcome::StateError(error)
         } else if horizon == from {
             RunOutcome::Reached(from)
         } else {
-            self.machine.begin_provisional();
-            let mut run = Execution::new(exec, horizon.edge, &TABLE);
-            self.machine.sys.render(&mut run, from.edge, true, output);
-            let cut = Time::md(run.stop_at);
-            self.machine.set_cut(cut);
+            let mut access = self.access(&owner::KEY);
+            let mut pass = access.begin_pass();
+            let mut run = Execution::new_reference(exec, horizon, &TABLE);
+            pass.machine_mut().render(&mut run, from.edge, true, output);
+            let cut = Time::md(run.stop_at());
+            pass.commit(cut);
             RunOutcome::Reached(cut)
         };
-        self.frame_result(from, outcome)
+        frame_result(self, from, outcome)
     }
+}
 
-    fn frame_result<R>(&self, from: Time, outcome: RunOutcome<R>) -> FrameRun<R> {
-        let end = match &outcome {
-            RunOutcome::Reached(cut) | RunOutcome::Stopped { cut, .. } => self
-                .a2600_timing()
-                .boundary()
-                .filter(|b| b.at > from.edge && b.at == cut.edge)
-                .map(|b| b.reason),
-            _ => None,
-        };
-        FrameRun { outcome, end }
+fn enqueue_input(
+    system: &mut System<A2600>,
+    at: Time,
+    mut change: A2600InputChange,
+) -> Result<(), SubmitError> {
+    if at.domain != DomainId::Md || at.edge >= MAX_CUT {
+        return Err(SubmitError::Invalid);
     }
+    // A deck key needs a cassette and, for a cue, a load to cue to.
+    if change.kind == InputKind::Switch
+        && TapeKey::from_code(change.data[0], change.data[2]).is_some()
+        && !system
+            .machine()
+            .cart
+            .tape_accepts(change.data[0], change.data[2])
+    {
+        return Err(SubmitError::Invalid);
+    }
+    // A sample must match the device plugged in at its tick, and an
+    // attach must leave every later queued sample valid.
+    let queued = &system.machine().board.events;
+    let used = queued.partition_point(|event| event.at.is_some());
+    let position =
+        queued[..used].partition_point(|event| event.at.is_some_and(|tick| tick <= at.edge));
+    let sequence = queued[..position]
+        .iter()
+        .copied()
+        .chain([change])
+        .chain(queued[position..used].iter().copied());
+    if !A2600InputChange::queue_valid(
+        system.machine().ports.devices(),
+        system.a2600_config().has_eeprom_slot(),
+        sequence,
+    ) {
+        return Err(SubmitError::Invalid);
+    }
+    if at.edge < system.cut().edge {
+        return Err(SubmitError::Past);
+    }
+    system.access(&owner::KEY).admit_with(
+        |_| SubmitError::Invalid,
+        |m| {
+            let events = &mut m.board.events;
+            let free = events
+                .iter()
+                .position(|event| event.at.is_none())
+                .ok_or(SubmitError::Full)?;
+            events[position..=free].rotate_right(1);
+            change.at = Some(at.edge);
+            events[position] = change;
+            Ok(())
+        },
+    )
+}
+
+fn frame_result<R>(system: &System<A2600>, from: Time, outcome: RunOutcome<R>) -> FrameRun<R> {
+    let end = match &outcome {
+        RunOutcome::Reached(cut) | RunOutcome::Stopped { cut, .. } => system
+            .a2600_timing()
+            .boundary()
+            .filter(|b| b.at > from.edge && b.at == cut.edge)
+            .map(|b| b.reason),
+        _ => None,
+    };
+    FrameRun { outcome, end }
 }
 
 #[derive(Clone, Copy)]
@@ -1196,6 +1492,14 @@ fn transfer(
 }
 
 impl Machine {
+    /// One writable view, read directly from storage.
+    fn memory(&self, space: A2600Memory) -> &[u8] {
+        match space {
+            A2600Memory::Ram => self.riot.ram.bytes(),
+            A2600Memory::CartRam => self.cart.ram(),
+        }
+    }
+
     fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, from: u64, bounded: bool) {
         self.render(exec, from, bounded, &mut ());
     }
@@ -1269,7 +1573,7 @@ impl Machine {
         };
         loop {
             let at = self.board.events[0].at.map_or(bus, |tick| tick.min(bus));
-            if at >= exec.stop_at {
+            if at >= exec.stop_at() {
                 break;
             }
             exec.verify_cut(at);
@@ -1340,17 +1644,17 @@ impl Machine {
                 next == wrap && self.catch_up(&mut cursor, next, output)
             };
             if boundary && bounded {
-                exec.stop_at = exec.stop_at.min(next);
+                exec.limit_stop(next);
             }
             if next == wrap {
                 wrap = next.saturating_add(LINE_TICKS);
             }
             bus = next;
         }
-        self.catch_up(&mut cursor, exec.stop_at, output);
+        self.catch_up(&mut cursor, exec.stop_at(), output);
         // The cut can follow a strobe tick that already advanced the cursor.
         self.sound.sync(
-            exec.stop_at,
+            exec.stop_at(),
             self.parameters.config.ticks_per_second(),
             output,
         );
@@ -1373,7 +1677,7 @@ impl Machine {
         };
         loop {
             let at = self.board.events[0].at.map_or(beam, |tick| tick.min(beam));
-            if at >= exec.stop_at {
+            if at >= exec.stop_at() {
                 break;
             }
             exec.verify_cut(at);
@@ -1422,7 +1726,7 @@ impl Machine {
                     .tia_write
                     .map(|[register, data]| (register, data));
                 if self.tia.timing.end_clock(next, write).is_some() && bounded {
-                    exec.stop_at = exec.stop_at.min(next);
+                    exec.limit_stop(next);
                 }
                 if self.tia.timing.h() == 0 {
                     debug_assert_eq!(next % CPU_TICKS, 0);
@@ -1431,7 +1735,7 @@ impl Machine {
             }
         }
         self.sound.sync(
-            exec.stop_at,
+            exec.stop_at(),
             self.parameters.config.ticks_per_second(),
             output,
         );
@@ -1612,7 +1916,7 @@ impl Machine {
             let addr = u32::from(request.logical_address);
             if request.kind == AccessKind::Opcode {
                 if <X::Obs as Observer>::CPU_REGISTERS
-                    && let Some(observer) = exec.exec.observer()
+                    && let Some(observer) = exec.policy_mut().observer()
                 {
                     // The registers the instruction about to run will see: the previous
                     // one retired when its last cycle completed above.
@@ -1688,7 +1992,7 @@ impl Machine {
         let facts = X::OBSERVED
             && <X::Obs as Observer>::CYCLE_FACTS
             && exec
-                .exec
+                .policy_mut()
                 .observer()
                 .is_some_and(|observer| observer.wants_cycle_facts());
         let timer_wrap = facts
@@ -1723,7 +2027,7 @@ impl Machine {
             let addr = u32::from(request.logical_address);
             let data = u32::from(result.data);
             if <X::Obs as Observer>::CYCLE_BACKING
-                && let Some(observer) = exec.exec.observer()
+                && let Some(observer) = exec.policy_mut().observer()
                 && observer.wants_backing()
             {
                 let write = matches!(request.direction, Direction::Write(_));
@@ -1735,7 +2039,7 @@ impl Machine {
             }
             let switched = banks.is_some_and(|before| before != self.cart.banks());
             if (timer_wrap || switched)
-                && let Some(observer) = exec.exec.observer()
+                && let Some(observer) = exec.policy_mut().observer()
                 && observer.wants_cycle_facts()
             {
                 if timer_wrap {

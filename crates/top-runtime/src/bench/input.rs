@@ -1,0 +1,386 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The controls of the host players, seen by every seat through its own
+//! bindings.
+//!
+//! The host device is polled once per distinct bench instant. Its controller
+//! slot *n* is host player *n*. The router says which slot of which seat that
+//! player holds, and the seat's bindings say what the slot does there. The
+//! keyboard and the pointers belong to the first player and reach every seat
+//! that player drives.
+//!
+//! A seat takes its controls only when its turn begins, which may be later
+//! than the poll that saw them. Until then motion adds up, a press stays
+//! pressed and the order of presses is kept.
+use std::{
+    collections::{BTreeSet, VecDeque},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
+
+use top_host_api::{GunInput, HostEvent, Time, TrackballInput};
+use top_workbench::{InputRouter, SeatIndex};
+
+use crate::{
+    gba_sensors::GbaSensorSample,
+    input::{
+        A7800Observed, BUTTONS, Control, ControlChange, Input, InputProvider, Sticks, apply_change,
+    },
+};
+
+/// Typed keys a seat may have waiting.
+const TYPED: usize = 16;
+
+/// A machine at the cut where its next turn begins.
+pub(super) struct View {
+    pub(super) field: u64,
+    pub(super) cut: Time,
+    pub(super) devices: [Option<u32>; 2],
+    /// Typed keys the attached keyboards take in one field.
+    pub(super) keys: usize,
+    pub(super) console: Option<top_session::ConsoleSwitches>,
+    pub(super) a7800: Option<A7800Observed>,
+}
+
+/// What waits for one seat.
+#[derive(Default)]
+struct Feed {
+    changes: VecDeque<ControlChange>,
+    keys: VecDeque<ControlChange>,
+    capture: bool,
+    gun: Option<GunInput>,
+    mouse: TrackballInput,
+    trackball: TrackballInput,
+    sticks: Sticks,
+    sensors: Option<GbaSensorSample>,
+}
+
+impl Feed {
+    fn forget_pointers(&mut self) {
+        self.gun = None;
+        self.mouse = TrackballInput::default();
+        self.trackball = TrackballInput::default();
+    }
+}
+
+#[derive(Clone, Default)]
+struct SharedFeed(Arc<Mutex<Feed>>);
+
+impl SharedFeed {
+    fn lock(&self) -> MutexGuard<'_, Feed> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl InputProvider for SharedFeed {
+    fn gun(&mut self) -> Option<GunInput> {
+        self.lock().gun
+    }
+
+    fn keyboard(&mut self, capacity: usize, change: &mut dyn FnMut(ControlChange)) {
+        let mut feed = self.lock();
+        let count = feed.keys.len().min(capacity);
+        feed.keys.drain(..count).for_each(change);
+    }
+
+    fn mouse(&mut self) -> TrackballInput {
+        self.lock().mouse
+    }
+
+    fn gba_sensors(&mut self) -> Option<GbaSensorSample> {
+        self.lock().sensors
+    }
+
+    fn trackball(&mut self) -> TrackballInput {
+        self.lock().trackball
+    }
+
+    fn sticks(&mut self) -> Sticks {
+        self.lock().sticks
+    }
+
+    /// A control pressed and released since the last field stays pressed for
+    /// this one: many machines read only the last level.
+    fn poll(&mut self, _: u64, change: &mut dyn FnMut(ControlChange)) {
+        let mut feed = self.lock();
+        let mut pressed = BTreeSet::new();
+        let mut later = VecDeque::new();
+        for next in feed.changes.drain(..) {
+            let waits = later
+                .iter()
+                .any(|other: &ControlChange| other.control == next.control);
+            if waits || (!next.pressed && pressed.contains(&next.control)) {
+                later.push_back(next);
+                continue;
+            }
+            if next.pressed {
+                pressed.insert(next.control);
+            }
+            change(next);
+        }
+        feed.changes = later;
+    }
+
+    fn poll_with_sc_capture(&mut self, field: u64, change: &mut dyn FnMut(ControlChange)) -> bool {
+        self.poll(field, change);
+        self.lock().capture
+    }
+}
+
+struct SeatInput {
+    /// `None` for a seat that reads no controls.
+    input: Option<Input>,
+    feed: SharedFeed,
+    /// Controls of the seat that are pressed, up to the queued changes.
+    level: BTreeSet<Control>,
+    /// Typed keys the seat has seen go down.
+    down: BTreeSet<Control>,
+    view: Option<View>,
+    held: bool,
+}
+
+pub(super) struct Controls {
+    host: Option<Box<dyn InputProvider>>,
+    pub(super) router: InputRouter,
+    polls: u64,
+    pressed: BTreeSet<Control>,
+    seats: Vec<SeatInput>,
+}
+
+impl Controls {
+    pub(super) fn new(host: Option<Box<dyn InputProvider>>) -> Self {
+        if let Some(host) = &host {
+            host.set_suspended(true);
+        }
+        Self {
+            host,
+            router: InputRouter::default(),
+            polls: 0,
+            pressed: BTreeSet::new(),
+            seats: Vec::new(),
+        }
+    }
+
+    /// Seats are numbered in the order they come.
+    pub(super) fn add(&mut self, mut input: Option<Input>) {
+        let feed = SharedFeed::default();
+        if let Some(input) = &mut input {
+            input.set_provider(feed.clone());
+        }
+        self.seats.push(SeatInput {
+            input,
+            feed,
+            level: BTreeSet::new(),
+            down: BTreeSet::new(),
+            view: None,
+            held: false,
+        });
+    }
+
+    pub(super) fn set_suspended(&self, suspended: bool) {
+        if let Some(host) = &self.host {
+            host.set_suspended(suspended);
+        }
+    }
+
+    /// A held seat hears nothing. It learns the levels when it runs again.
+    pub(super) fn set_held(&mut self, seat: usize, held: bool) {
+        if let Some(seat) = self.seats.get_mut(seat) {
+            seat.held = held;
+        }
+    }
+
+    pub(super) fn observe(&mut self, seat: usize, view: View) {
+        if let Some(seat) = self.seats.get_mut(seat) {
+            seat.view = Some(view);
+        }
+    }
+
+    pub(super) fn update(&mut self, seat: usize, update: impl FnOnce(&mut Input)) {
+        if let Some(input) = self.seats.get_mut(seat).and_then(|s| s.input.as_mut()) {
+            update(input);
+        }
+    }
+
+    /// The seat's machine jumped to another state.
+    pub(super) fn loaded(&mut self, seat: usize) {
+        self.update(seat, Input::loaded);
+        if let Some(seat) = self.seats.get(seat) {
+            seat.feed.lock().forget_pointers();
+        }
+        self.clear_gun_pulses();
+    }
+
+    pub(super) fn clear_gun_pulses(&self) {
+        if let Some(host) = &self.host {
+            host.clear_gun_pulses();
+        }
+    }
+
+    /// Poll the host and translate its controls for the seats in `due`.
+    pub(super) fn sample(&mut self, due: &[SeatIndex]) -> Vec<(SeatIndex, HostEvent)> {
+        self.poll();
+        let mut events = Vec::new();
+        for &index in due {
+            let Some(SeatInput {
+                input: Some(input),
+                feed,
+                view: Some(view),
+                ..
+            }) = self.seats.get_mut(usize::from(index.0))
+            else {
+                continue;
+            };
+            input.set_keyboard_capacity(view.keys);
+            input.observe_console(view.console);
+            input.observe_a7800(view.a7800);
+            // The bench asks the machine itself. Nothing is refused here.
+            let _ = input.latch(view.field, view.cut, view.devices, |event| {
+                events.push((index, event));
+                Ok(())
+            });
+            feed.lock().forget_pointers();
+        }
+        events
+    }
+
+    fn poll(&mut self) {
+        let Some(host) = &mut self.host else {
+            return;
+        };
+        self.polls += 1;
+        let first: Vec<_> = (0..=u8::MAX)
+            .map(SeatIndex)
+            .take(self.seats.len())
+            .map(|seat| self.router.sources(seat).any(|(player, ..)| player == 0))
+            .collect();
+
+        // Typed keys, in order, never more than every reader has room for.
+        let types = |seat: &SeatInput, first: bool| {
+            first && !seat.held && seat.view.as_ref().is_some_and(|view| view.keys != 0)
+        };
+        let mut typing = Vec::new();
+        for (seat, &first) in self.seats.iter_mut().zip(&first) {
+            if types(seat, first) {
+                typing.push(seat);
+            } else {
+                let mut feed = seat.feed.lock();
+                feed.keys
+                    .extend(std::mem::take(&mut seat.down).into_iter().map(|control| {
+                        ControlChange {
+                            control,
+                            pressed: false,
+                        }
+                    }));
+            }
+        }
+        let room = typing
+            .iter()
+            .map(|seat| TYPED.saturating_sub(seat.feed.lock().keys.len()))
+            .min()
+            .unwrap_or(0);
+        host.keyboard(room, &mut |change| {
+            for seat in &mut typing {
+                apply_change(&mut seat.down, change);
+                seat.feed.lock().keys.push_back(change);
+            }
+        });
+
+        let matrix = |seat: &SeatInput, first: bool| {
+            first && !seat.held && seat.input.as_ref().is_some_and(Input::reads_matrix)
+        };
+        let mut changes = Vec::new();
+        let capture = if self.seats.iter().zip(&first).any(|(s, &f)| matrix(s, f)) {
+            host.poll_with_sc_capture(self.polls, &mut |change| changes.push(change))
+        } else {
+            host.poll(self.polls, &mut |change| changes.push(change));
+            false
+        };
+        for change in changes {
+            apply_change(&mut self.pressed, change);
+            follow(&mut self.seats, &self.router, &self.pressed);
+        }
+        // A route may have changed without any change of the controls.
+        follow(&mut self.seats, &self.router, &self.pressed);
+
+        let (gun, mouse, trackball) = (host.gun(), host.mouse(), host.trackball());
+        let (sticks, sensors) = (host.sticks(), host.gba_sensors());
+        for ((index, seat), &first) in (0..=u8::MAX).map(SeatIndex).zip(&self.seats).zip(&first) {
+            if seat.held {
+                continue;
+            }
+            let mut feed = seat.feed.lock();
+            feed.capture = capture && matrix(seat, first);
+            feed.sticks = Sticks::default();
+            for (player, port, _) in self.router.sources(index) {
+                if let (Some(slot), Some(stick)) =
+                    (feed.sticks.get_mut(usize::from(port)), sticks.get(player))
+                {
+                    *slot = *stick;
+                }
+            }
+            if first {
+                feed.gun = gun.map(|new| GunInput {
+                    buttons: new.buttons | feed.gun.map_or(0, |old| old.buttons),
+                    ..new
+                });
+                add_motion(&mut feed.mouse, mouse);
+                add_motion(&mut feed.trackball, trackball);
+                feed.sensors = sensors;
+            }
+        }
+    }
+}
+
+fn add_motion(sum: &mut TrackballInput, new: TrackballInput) {
+    for (sum, delta) in sum.delta.iter_mut().zip(new.delta) {
+        *sum = sum.saturating_add(delta);
+    }
+    sum.buttons |= new.buttons;
+}
+
+/// Queue for every running seat what its controls have become.
+fn follow(seats: &mut [SeatInput], router: &InputRouter, pressed: &BTreeSet<Control>) {
+    for (index, seat) in (0..=u8::MAX).map(SeatIndex).zip(seats) {
+        if seat.held {
+            continue;
+        }
+        let wanted = translate(router, index, pressed);
+        if wanted == seat.level {
+            continue;
+        }
+        let released = seat.level.difference(&wanted).map(|&c| (c, false));
+        let new = wanted.difference(&seat.level).map(|&c| (c, true));
+        seat.feed.lock().changes.extend(
+            released
+                .chain(new)
+                .map(|(control, pressed)| ControlChange { control, pressed }),
+        );
+        seat.level = wanted;
+    }
+}
+
+/// The controls of `seat` that the host's pressed ones amount to.
+fn translate(
+    router: &InputRouter,
+    seat: SeatIndex,
+    pressed: &BTreeSet<Control>,
+) -> BTreeSet<Control> {
+    let mut wanted = BTreeSet::new();
+    for (player, port, map) in router.sources(seat) {
+        for &control in pressed {
+            match control {
+                Control::Key(_) if player == 0 => {
+                    wanted.insert(control);
+                }
+                Control::Gamepad(slot, button) if usize::from(slot) == player => {
+                    let targets = map.apply(1 << button as u8);
+                    let targets = BUTTONS
+                        .into_iter()
+                        .filter(|&target| targets >> target as u8 & 1 != 0);
+                    wanted.extend(targets.map(|target| Control::Gamepad(port, target)));
+                }
+                _ => {}
+            }
+        }
+    }
+    wanted
+}

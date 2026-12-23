@@ -13,7 +13,7 @@
 //!
 //! **Latch clear, word bits 15–14 ≠ `10`:** first half of a command.
 //!
-//! ```
+//! ```text
 //! bit 15 14 | 13 12 11 10 9 8 7 6 5 4 3 2 1 0
 //!    CD1 CD0 | A13 …………………………… A0
 //! ```
@@ -22,7 +22,7 @@
 //!
 //! **Latch set:** this word is the second half, even if bits 15–14 look like a register write.
 //!
-//! ```
+//! ```text
 //! bit 15–8 ignored in practice (write 0)
 //! bit 7     CD5   DMA arm
 //! bit 6     CD4
@@ -300,13 +300,13 @@
 //!
 //! - A word write stores only the low byte. The high byte goes to the missing chip.
 //! - A word read returns the low byte in both lanes.
-//! - Address bit 0 of a CPU/DMA word write is ignored. That is the address-pin behaviour. It is not the same question as a byte write at an odd address in 64 KiB mode, which is the sprite-cache TODO in phase 1.
+//! - Address bit 0 of a CPU/DMA word write is ignored. That is the address-pin behaviour. The sprite cache ignores address bit 0 in 64 KiB mode too, although 64 KiB VRAM does not; see Sprites, phase 1 (U-0109).
 //! - Address bit 16 is decoded for nametables, scroll, sprites and the DMA destination. For the horizontal scroll table, ares takes that bit from `$0D` bit 6. `BlastEm` and Genesis Plus GX mask `$0D` to six bits, so in those cores scroll A16 stays 0. `single-source` for bit 6 as the source of scroll A16. The other base registers already name their own high bit as A16 in the register map.
 //! - Throughput of VRAM writes matches CRAM (one slot per word).
 //!
 //! Kabuto's remap, from a 128 KiB-mode write address `a` to the 64 KiB byte that actually changes on a Model 1:
 //!
-//! ```
+//! ```text
 //! (((a & 2) >> 1) XOR 1) | ((a & 0x400) >> 9) | (a & 0x3FC) | ((a & 0x1F800) >> 1)
 //! ```
 //!
@@ -340,7 +340,7 @@
 //! | 4 | None he could use. |
 //! | 5 | Address scramble collapses. The VDP sees a 256-byte repeating set. He was not confident of the set years later. |
 //! | 6 | Planes forced off, border stage on. Does **not** free the slots the way register `$01` bit 6 does. |
-//! | 8–7 | `00` normal. `01` sprite forced. `10` plane A forced. `11` plane B forced. Combined with bit 6: that plane alone, including the border. Without bit 6: that plane is forced on *in addition* to the normal winner, and the two colours are AND-ed before the palette lookup. |
+//! | 8–7 | `00` normal. `01` sprite forced. `10` plane A forced. `11` plane B forced. Combined with bit 6: that plane alone, including the border. Without bit 6: that plane is forced on *in addition* to the normal winner, and the two colours are AND-ed before the palette lookup. The backdrop does not take part in the AND; see *Forced layer over the backdrop*. |
 //! | 11–9 | PSG debug. Bit 9 replaces the PSG DAC with the volume of the channel selected by bits 11–10 (`00` tone 1, `01` tone 2, `10` tone 3, `11` noise). Found by other authors; Kabuto reports it. |
 //! | 12 | Freezes the phase-2 sprite-attribute buffer. |
 //! | 13 | Freezes the sprite line buffer. |
@@ -348,6 +348,8 @@
 //! | 15 | None he could use. |
 //!
 //! The AND in the "forced plane, bit 6 clear" mode is clean on later ASICs and metastable on many early 315-5313 / YM7101 parts, Hitachi-made ones in particular. Metastability writes garbage back into CRAM (the palette RAM writes on read). Kabuto's survey: about 30% of Model 1 boards, very few Model 2 boards. Per-chip behaviour is `U-0003` and `U-0004`. The bit meanings above are `hw-measured` for the MD1 class he developed on, and `unknown` for every other die.
+//!
+//! **Forced layer over the backdrop.** With bits 8–7 non-zero the backdrop colour is not selected at all. Where the normal winner is a plane or sprite pixel, the result is winner AND forced layer. Where the normal winner is the backdrop, the result is the forced layer's 6-bit index alone, including a transparent index such as `$00`, `$10`, `$20` or `$30`. "The normal winner is the backdrop" covers a pixel where every layer is transparent, a shadow/highlight operator sprite with only the backdrop behind it, all four borders while the display is on, and the column hidden by register `$00` bit 5. The shadow/highlight gain is chosen as without forcing. ares, `BlastEm` and the netlist (*Nuked-MD static*) agree on the all-transparent pixel and on the operator sprite, and `BlastEm` and the netlist on the border and the hidden column (`BlastEm` marks the hidden column for confirmation): `consensus`. Not covered: a display disabled by register `$01` bit 6. The netlist would show the forced layer there as well, ares shows the backdrop, and we keep the plain backdrop (U-0003).
 //!
 //! Bits 12–14 are how Overdrive 2 holds a sprite row or a line-buffer pattern. They are the effects he documented, not a general-purpose API. A game that does not write `$C0001C` must not see them.
 //!
@@ -422,7 +424,7 @@
 //! |---|---|---|
 //! | `$0000`, `$0400`, `$0800`, `$0C00` | Normal video and PSG | No mode stop for the latched value |
 //! | `$0040` | Backdrop; ordinary VRAM schedule | Known bit; preserve HACK-0009 boundary |
-//! | `$0080`, `$0100`, `$0180` | Normal winner AND sprite / A / B index | HACK-0009 required for clean-AND approximation |
+//! | `$0080`, `$0100`, `$0180` | Normal winner AND sprite / A / B index; the forced index alone where the normal winner is the backdrop | HACK-0009 required for clean-AND approximation |
 //! | `$00C0`, `$0140`, `$01C0` | Sprite / A / B only, including border data | HACK-0009 required where its border hypothesis applies |
 //! | `$1000` | Freeze phase-2 attribute buffer | Known bit; unmodelled phase detail remains U-0003 |
 //! | `$2000` | Freeze sprite line buffer (phase-qualified) | Same qualification |
@@ -434,6 +436,8 @@
 //!
 //! For a clean-AND vector, normal index `$35` and forced A index `$2A`
 //! with `$0100` give `$20`; with `$0140`, A alone gives `$2A`.
+//! With every layer transparent, backdrop `$07` and forced A index `$20`,
+//! `$0100` gives `$20`, not `$07` AND `$20`.
 //! For each freeze, seed different entries, activate during its producer and
 //! consumer phases separately, and check which old entry is reused; do not
 //! accept an all-black frame as proof. Exact pixel transients are not goldens
@@ -445,8 +449,11 @@ mod render;
 use crate::sms::render::MdMode4Picture;
 use crate::{Access, Config, Control, Raster, Scalars};
 use render::Pipeline;
-pub use render::{DotSink, HackId, RenderError, VideoDot, VideoHacks};
+pub use render::{DotSink, HackId, RenderError, VideoDot, VideoHackDefaults, VideoHacks};
 use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, pod_struct};
+
+/// Colour bits that the Mode 5 word view of an entry holds.
+const COLOUR_MASK: u16 = 0xeee;
 
 /// Unresolved DMA operations stop advancing and remain observable to the caller.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -785,22 +792,30 @@ impl Ports {
         self.raster.state.second && self.dma_command(word.to_le_bytes()[0] >> 2)
     }
     fn dma_command(&self, code: u8) -> bool {
-        self.dma.phase == DmaPhase::Idle && code & 32 != 0 && self.raster.state.reg[1] & 16 != 0
+        // CD5 cannot be written with M5 clear.
+        self.raster.mode5()
+            && self.dma.phase == DmaPhase::Idle
+            && code & 32 != 0
+            && self.raster.state.reg[1] & 16 != 0
     }
     pub fn write_control(&mut self, word: u16) -> Control {
         // SPEC-QUESTION: 13 (U-0112), register/address AND collision window
         // during VRAM read-ahead is unmeasured. Keep the pending fetch intact.
         let was_mode4 = self.raster.mode4();
         let previous = [self.raster.state.reg[1], self.raster.state.reg[12]];
-        if self.raster.state.second {
+        let mode5 = self.raster.mode5();
+        if mode5 && self.raster.state.second {
             self.address_high = (word & 7) as u8;
-        } else if matches!(self.dma.phase, DmaPhase::Fill | DmaPhase::AwaitFillWord) {
+        } else if mode5 && matches!(self.dma.phase, DmaPhase::Fill | DmaPhase::AwaitFillWord) {
             // Even register-shaped first halves drive the live fill address.
             let s = &mut self.raster.state;
             s.address = (u32::from(self.address_high) << 14) | u32::from(word & 0x3fff);
             s.code = (s.code & !3) | (word >> 14) as u8;
         }
         let event = self.raster.write_control(word);
+        if !self.raster.mode5() {
+            self.address_high = 0;
+        }
         if event == Control::Register && matches!((word >> 8) & 31, 1 | 16) {
             self.refresh_plane_size();
         }
@@ -836,7 +851,7 @@ impl Ports {
                         DmaPhase::Bus
                     }
                     (2, 1) if !self.wide() => DmaPhase::AwaitFillWord,
-                    (2, 3 | 5) if self.raster.state.reg[1] & 4 != 0 => DmaPhase::AwaitFillWord,
+                    (2, 3 | 5) => DmaPhase::AwaitFillWord,
                     (3, _) if code & 16 == 0 => {
                         self.prefetch = false;
                         // No copy starts (U-0300 models no lock-up), so the
@@ -867,7 +882,11 @@ impl Ports {
     }
     fn increment(&mut self) {
         let s = &mut self.raster.state;
-        s.address = (s.address + u32::from(s.reg[15])) & 0x1ffff;
+        s.address = if s.reg[1] & 4 == 0 {
+            (s.address + u32::from(s.reg[15]) + 1) & 0x3fff
+        } else {
+            (s.address + u32::from(s.reg[15])) & 0x1ffff
+        };
     }
     /// False holds DTACK. The caller retries the same word after another slot.
     pub fn write_data(&mut self, data: u16) -> bool {
@@ -1137,7 +1156,7 @@ impl Ports {
         let entry = self.fifo[0];
         let [high, low] = entry.data.to_be_bytes();
         let vram = |a: u32| self.vram_address(a) & 0xffff;
-        match entry.code & 15 {
+        match self.destination(entry.code) {
             1 if self.wide() => Some(CommitPreview {
                 space: Some(top_bus::VdpSpace::Vram),
                 offset: u32::try_from(Self::remap(entry.address)).expect("remap within VRAM"),
@@ -1164,9 +1183,9 @@ impl Ports {
             }),
             3 => Some(CommitPreview {
                 space: Some(top_bus::VdpSpace::Cram),
-                offset: entry.address & 0x7e,
+                offset: self.cram_offset(entry.address),
                 lanes: 3,
-                value: entry.data & self.color_mask(),
+                value: self.cram_word(entry.data),
                 completes_entry: true,
                 suppressed: false,
             }),
@@ -1213,11 +1232,10 @@ impl Ports {
             return None;
         }
         let address = self.raster.state.address;
-        let vram = (address & 0xffff) ^ 1;
+        let vram = (self.vram_address(address) & 0xffff) ^ 1;
+        let destination = self.destination(self.fifo[3].code);
         match self.dma.phase {
-            DmaPhase::Fill
-                if self.raster.state.reg[23] >> 6 == 2 && matches!(self.fifo[3].code & 15, 1) =>
-            {
+            DmaPhase::Fill if self.raster.state.reg[23] >> 6 == 2 && destination == 1 => {
                 if self.wide() {
                     return None;
                 }
@@ -1230,25 +1248,17 @@ impl Ports {
                     suppressed: false,
                 })
             }
-            DmaPhase::Fill
-                if self.raster.state.reg[23] >> 6 == 2
-                    && self.raster.state.reg[1] & 4 != 0
-                    && matches!(self.fifo[3].code & 15, 3) =>
-            {
+            DmaPhase::Fill if self.raster.state.reg[23] >> 6 == 2 && destination == 3 => {
                 Some(CommitPreview {
                     space: Some(top_bus::VdpSpace::Cram),
-                    offset: address & 0x7e,
+                    offset: self.cram_offset(address),
                     lanes: 3,
-                    value: self.fifo[0].data & self.color_mask(),
+                    value: self.cram_word(self.fifo[0].data),
                     completes_entry: false,
                     suppressed: false,
                 })
             }
-            DmaPhase::Fill
-                if self.raster.state.reg[23] >> 6 == 2
-                    && self.raster.state.reg[1] & 4 != 0
-                    && matches!(self.fifo[3].code & 15, 5) =>
-            {
+            DmaPhase::Fill if self.raster.state.reg[23] >> 6 == 2 && destination == 5 => {
                 let index = address as usize & 0x7e;
                 Some(CommitPreview {
                     space: Some(top_bus::VdpSpace::Vsram),
@@ -1277,14 +1287,36 @@ impl Ports {
         self.picture.flags = 0;
         ports | self.raster.read_raster_status(second_half_pixel) | (residue & 0xfc00)
     }
-    fn color_mask(&self) -> u16 {
-        if self.raster.mode4() { 0xee } else { 0xeee }
+    /// The Mode 5 word view that a colour write stores.
+    fn cram_word(&self, data: u16) -> u16 {
+        if self.raster.mode5() {
+            data & COLOUR_MASK
+        } else {
+            crate::mode4::native_colour(data)
+        }
+    }
+    fn cram_offset(&self, address: u32) -> u32 {
+        if self.raster.mode5() {
+            address & 0x7e
+        } else {
+            (address & 31) << 1
+        }
     }
     fn vram_address(&self, address: u32) -> u32 {
-        if self.raster.mode4() {
-            address & 0x3fff
-        } else {
+        if self.raster.mode5() {
             address
+        } else {
+            crate::mode4::native_vram(address)
+        }
+    }
+    /// Write code that the slot committing an entry sees: 1 for VRAM, 3 for
+    /// CRAM, 5 for VSRAM. Other codes are invalid, and only exist with M5 set.
+    fn destination(&self, code: u8) -> u8 {
+        match code & 15 {
+            code if self.raster.mode5() => code,
+            5 => 5,
+            code if code & 2 != 0 => 3,
+            _ => 1,
         }
     }
     fn wide(&self) -> bool {
@@ -1295,20 +1327,8 @@ impl Ports {
     }
     fn pop_byte_or_word(&mut self) {
         let entry = self.fifo[0];
-        // SPEC-QUESTION: U-0109. Mark an odd-command write into a cached
-        // half-entry for the pixel-output policy. Ordinary even word writes
-        // also use the swapped physical lane and do not trigger this case.
-        let delta = entry.address.wrapping_sub(self.sat_base());
-        if entry.code & 15 == 1
-            && !self.wide()
-            && entry.address & 1 != 0
-            && delta < 640
-            && delta & 7 < 4
-        {
-            self.picture.uncertain_sat = true;
-        }
         let [high, low] = entry.data.to_be_bytes();
-        match entry.code & 15 {
+        match self.destination(entry.code) {
             1 if self.wide() => {
                 let _ = self.vram.set(Self::remap(entry.address), low);
                 // The cache snoops the port word before the external DRAM lanes.
@@ -1316,17 +1336,17 @@ impl Ports {
                 self.cache_byte(entry.address | 1, high);
             }
             1 if !entry.second_byte => {
-                self.store_byte(self.vram_address(entry.address) ^ 1, high);
+                self.store_word_half(entry.address, 1, high);
                 self.fifo[0].second_byte = true;
                 return;
             }
             1 => {
-                self.store_byte(self.vram_address(entry.address), low);
+                self.store_word_half(entry.address, 0, low);
             }
             3 => self.store_colour(
                 entry.address,
                 entry.data,
-                self.count > 1 && self.fifo[1].code & 15 == 3,
+                self.count > 1 && self.destination(self.fifo[1].code) == 3,
             ),
             5 => self.store_scroll(entry.address, entry.data),
             // Invalid writes consume FIFO bandwidth (single-source).
@@ -1352,15 +1372,15 @@ impl Ports {
     }
     fn store_colour(&mut self, address: u32, data: u16, next_cram: bool) {
         // The palette write commits now. Its dot reaches the DAC two pixels later.
-        let address = address as usize & 0x7e;
+        let address = self.cram_offset(address) as usize;
         self.picture.pending_address = address.to_le_bytes()[0];
         let old = &self.cram.bytes()[address..address + 2];
         self.picture.previous_colour = u16::from_be_bytes([old[0], old[1]]);
         self.picture.dot_delay = 2;
-        self.picture.pending_dot = data & self.color_mask();
+        self.picture.pending_dot = self.cram_word(data);
         self.picture.pending_pixels = if next_cram { 2 } else { 1 };
         let _ = self.cram.set16(address, self.picture.pending_dot);
-        self.palette[address / 2] = self.picture.pending_dot & 0xeee;
+        self.palette[address / 2] = self.picture.pending_dot;
     }
     fn store_scroll(&mut self, address: u32, data: u16) {
         let index = address as usize & 0x7e;
@@ -1385,12 +1405,13 @@ impl Ports {
             }
             12 => (self.residue & 0xff00) | u16::from(self.vram.bytes()[a ^ 1]),
             code @ (4 | 8) => {
-                let (ram, mask) = if code == 4 {
-                    (&self.vsram, 0x03ff)
+                let address = self.fetch_address;
+                let (ram, mask, index) = if code == 4 {
+                    (&self.vsram, 0x03ff, address & 0x7e)
                 } else {
-                    (&self.cram, self.color_mask())
+                    (&self.cram, COLOUR_MASK, self.cram_offset(address))
                 };
-                let index = a & 0x7e;
+                let index = index as usize;
                 // SPEC-QUESTION: 8 (U-0012), use FIFO residue for absent VSRAM.
                 let stored = match (ram.get(index), ram.get(index + 1)) {
                     (Some(hi), Some(lo)) => u16::from_be_bytes([hi, lo]),
@@ -1436,7 +1457,7 @@ impl Ports {
     /// another read immediately if there is space left in the FIFO.
     #[must_use]
     pub fn next_fast_dma_source(&self) -> Option<u32> {
-        let code = self.raster.state.code & 15;
+        let code = self.destination(self.raster.state.code);
         let fast = matches!(code, 3 | 5) || (code == 1 && self.wide());
         (self.bus_request() && self.count < 4 && fast).then(|| self.source_address())
     }
@@ -1462,16 +1483,13 @@ impl Ports {
                     return;
                 }
                 // Empty ring: slot 0 is next to push, slot 3 was last pushed.
-                match self.fifo[3].code & 15 {
+                match self.destination(self.fifo[3].code) {
                     1 if !self.wide() => {
-                        self.store_byte(address ^ 1, self.fifo[3].data.to_be_bytes()[0]);
+                        let data = self.fifo[3].data.to_be_bytes()[0];
+                        self.store_byte(self.vram_address(address) ^ 1, data);
                     }
-                    3 if self.raster.state.reg[1] & 4 != 0 => {
-                        self.store_colour(address, self.fifo[0].data, false);
-                    }
-                    5 if self.raster.state.reg[1] & 4 != 0 => {
-                        self.store_scroll(address, self.fifo[0].data);
-                    }
+                    3 => self.store_colour(address, self.fifo[0].data, false),
+                    5 => self.store_scroll(address, self.fifo[0].data),
                     _ => {
                         self.dma.phase = DmaPhase::Unsupported;
                         return;
@@ -1481,12 +1499,13 @@ impl Ports {
             DmaPhase::CopyRead if !self.wide() => {
                 let r = &self.raster.state.reg;
                 let source = u16::from_le_bytes([r[21], r[22]]);
-                self.dma.byte = self.vram.bytes()[usize::from(source ^ 1)];
+                let source = self.vram_address(u32::from(source)) ^ 1;
+                self.dma.byte = self.vram.bytes()[source as usize];
                 self.dma.phase = DmaPhase::CopyWrite;
                 return;
             }
             DmaPhase::CopyWrite if !self.wide() => {
-                self.store_byte(address ^ 1, self.dma.byte);
+                self.store_byte(self.vram_address(address) ^ 1, self.dma.byte);
                 self.dma.phase = DmaPhase::CopyRead;
             }
             _ => {
@@ -1767,14 +1786,20 @@ impl Ports {
         }
         crate::mode4_planes::unpack(planes)
     }
-    /// Driven and discarded words of one SMS fetch. The extra address
-    /// crosses the 16 KiB boundary without wrapping (crates/top-vdp/src/lib.rs, 128 KiB mode).
+    /// Driven and discarded words of one SMS fetch. On the native bus they are
+    /// the two halves of one 32-bit cell, whose logical addresses differ in
+    /// bit 9. The converter profile keeps its unpermuted map, where the extra
+    /// address crosses the 16 KiB boundary without wrapping.
     #[must_use]
     pub fn mode4_fetch(&self, byte_address: u16) -> (u16, u16) {
         let a = usize::from(byte_address & 0x3ffe);
         let ram = self.vram.bytes();
         let word = |i: usize| u16::from_le_bytes([ram[i], ram[i + 1]]);
-        (word(a), word(a + 512))
+        if self.pbc.is_some() {
+            return (word(a), word(a + 512));
+        }
+        let a = crate::mode4::native_vram(u32::from(byte_address & 0x3ffe)) as usize;
+        (word(a), word(a ^ 2))
     }
 }
 

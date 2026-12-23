@@ -2,7 +2,7 @@
 use core::num::NonZeroU64;
 use top_core::{
     System, Time,
-    ngp::{BIOS_LEN, Model},
+    ngp::{BIOS_LEN, Model, NgpExt},
 };
 use top_host_api::{DebugError, Probe, SourceId, TraceCpuMask, TraceRegisters};
 use top_session::{NgpDebugSession, NgpRun, TLCS900H, TLCS900H_SPACE};

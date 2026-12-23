@@ -106,70 +106,57 @@ impl Store {
     }
 }
 
-/// The Neo Geo CD board rule for a byte write: the lane follows the parity of
-/// the word index, so A1 clear replaces the high half and A1 set the low half.
-/// The chip takes the lanes, so a board's policy lives outside it.
+/// The Neo Geo CD board rule for a byte write: the byte is stored in both halves
+/// of the word. The chip takes the lanes, so a board's policy lives outside it.
 fn cd_byte_write(chip: &mut Lspc, offset: usize, byte: u8) {
-    let (value, lanes) = if offset & 2 == 0 {
-        (u16::from(byte) << 8, Lanes::HIGH)
+    chip.palette_word_write(offset, u16::from_be_bytes([byte, byte]));
+}
+
+/// A second board rule, with one write strobe per half: the CPU address bit 0
+/// picks the lane. The cartridge rule is open (U-2476), so this stands for a
+/// board that picks differently from the CD.
+fn strobed_byte_write(chip: &mut Lspc, offset: usize, byte: u8) {
+    let lanes = if offset & 1 == 0 {
+        Lanes::HIGH
     } else {
-        (u16::from(byte), Lanes::LOW)
+        Lanes::LOW
     };
-    chip.palette_write(offset, value, lanes);
+    chip.palette_write(offset, u16::from_be_bytes([byte, byte]), lanes);
 }
 
-/// A second board rule, from the wiki account of the cartridge interface: the
-/// byte is copied into both halves of the word. The cartridge rule is open
-/// (U-2476), so this stands for a board that picks differently from the CD.
-fn replicated_byte_write(chip: &mut Lspc, offset: usize, byte: u8) {
-    chip.palette_write(offset, u16::from_be_bytes([byte, byte]), Lanes::BOTH);
-}
-
-/// Spec section 4: on a palette byte write the lane follows the parity of the
-/// word index, so even indices replace the high half and odd indices the low
-/// half, and the CPU address bit 0 does not choose the lane.
+/// Spec section 4: a CD palette byte write stores the byte in both halves of the
+/// addressed word, at an even or an odd address.
 #[test]
-fn cd_palette_byte_write_lane_follows_the_word_index_parity() {
+fn cd_palette_byte_write_fills_both_halves_of_the_word() {
     let mut chip = Lspc::new();
-    for (offset, value) in [
-        (0, 0x11),
-        (1, 0x22),
-        (2, 0x33),
-        (3, 0x44),
-        (4, 0x55),
-        (6, 0x66),
-        (7, 0x77),
-    ] {
+    for (offset, value) in [(0, 0x11), (3, 0x22), (4, 0x33), (4, 0x44), (7, 0x55)] {
         cd_byte_write(&mut chip, offset, value);
     }
-    // Word 0 high (0x11, then 0x22 by the odd address), word 1 low (0x33, then
-    // 0x44), word 2 high, word 3 low (0x66, then 0x77).
     assert_eq!(
-        chip.palette_bytes()[..8],
-        [0x22, 0, 0, 0x44, 0x55, 0, 0, 0x77]
+        chip.palette_bytes()[..10],
+        [0x11, 0x11, 0x22, 0x22, 0x44, 0x44, 0x55, 0x55, 0, 0]
     );
     // The 8 KiB aperture mirrors, and bank 1 is a separate store.
-    cd_byte_write(&mut chip, 0x2004, 0xaa);
-    assert_eq!(chip.palette_bytes()[4], 0xaa);
+    cd_byte_write(&mut chip, 0x2005, 0xaa);
+    assert_eq!(chip.palette_bytes()[4..6], [0xaa, 0xaa]);
     chip.select_bank(true);
     cd_byte_write(&mut chip, 0, 0x99);
-    assert_eq!(chip.palette_bytes()[0x2000], 0x99);
-    assert_eq!(chip.palette_bytes()[0], 0x22);
+    assert_eq!(chip.palette_bytes()[0x2000..0x2002], [0x99, 0x99]);
+    assert_eq!(chip.palette_bytes()[..2], [0x11, 0x11]);
 }
 
-/// The same store with another board rule: the byte fills both halves.
+/// The same store with another board rule: each byte address keeps its own half.
 #[test]
-fn a_board_that_replicates_the_byte_uses_the_same_store() {
+fn a_board_that_strobes_one_lane_uses_the_same_store() {
     let mut chip = Lspc::new();
-    for (offset, value) in [(0, 0x11), (1, 0x22), (2, 0x33), (3, 0x44)] {
-        replicated_byte_write(&mut chip, offset, value);
+    for (offset, value) in [(0, 0x11), (1, 0x22), (3, 0x44)] {
+        strobed_byte_write(&mut chip, offset, value);
     }
-    // The second write to each word wins in both halves.
-    assert_eq!(chip.palette_bytes()[..4], [0x22, 0x22, 0x44, 0x44]);
+    assert_eq!(chip.palette_bytes()[..4], [0x11, 0x22, 0, 0x44]);
     chip.select_bank(true);
-    replicated_byte_write(&mut chip, 0x2002, 0x5a);
-    assert_eq!(chip.palette_bytes()[0x2002..0x2004], [0x5a, 0x5a]);
-    assert_eq!(chip.palette_bytes()[..4], [0x22, 0x22, 0x44, 0x44]);
+    strobed_byte_write(&mut chip, 0x2002, 0x5a);
+    assert_eq!(chip.palette_bytes()[0x2002..0x2004], [0x5a, 0]);
+    assert_eq!(chip.palette_bytes()[..4], [0x11, 0x22, 0, 0x44]);
 }
 
 /// Lane masks replace exactly the named half of the word and keep the other.
@@ -453,12 +440,14 @@ fn palette_storage_does_not_depend_on_the_grid() {
     for chip in [&mut cd, &mut other] {
         chip.palette_word_write(0x10, 0x4f00);
         cd_byte_write(chip, 0x13, 0xaa);
+        strobed_byte_write(chip, 0x15, 0x5a);
         chip.select_bank(true);
         chip.palette_dma_write(0x2020, 0x8000);
     }
     assert_eq!(cd.palette_bytes(), other.palette_bytes());
     assert_eq!(cd.palette_bytes()[0x10..0x12], [0x4f, 0x00]);
-    assert_eq!(cd.palette_bytes()[0x12..0x14], [0x00, 0xaa]);
+    assert_eq!(cd.palette_bytes()[0x12..0x14], [0xaa, 0xaa]);
+    assert_eq!(cd.palette_bytes()[0x14..0x16], [0x00, 0x5a]);
     assert_eq!(cd.palette_bytes()[0x2020..0x2022], [0x80, 0x00]);
 }
 

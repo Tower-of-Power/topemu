@@ -103,7 +103,6 @@ pub(crate) struct AdapterChanges {
 pub(crate) struct AdapterWindow<'a, const DIRECT: bool = false> {
     cooperative: Option<&'a mut crate::x32::XIsland>,
     main_service: MainService,
-    boot_policy: crate::x32::map::BootPolicy,
     pub watchdog: bool,
     pub command_sample: (u64, u8),
     pub map: &'a mut Map,
@@ -129,7 +128,6 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
         map: &'a mut Map,
         overlay: &'a [u8],
         comm: Comm,
-        boot_policy: crate::x32::map::BootPolicy,
         main_service: MainService,
         cooperative: Option<&'a mut crate::x32::XIsland>,
     ) -> Self {
@@ -137,7 +135,6 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
         Self {
             cooperative,
             main_service,
-            boot_policy,
             map,
             overlay,
             comm,
@@ -248,7 +245,7 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
             return None;
         }
         let cart = route.target == Target::Cartridge;
-        let comm = req.master == MAIN && self.boot_policy.crosses(self.map.aden, &req);
+        let comm = req.master == MAIN && crate::x32::map::md_crosses(self.map.aden, &req);
         if !self.crossing_route(route, &req) && !comm {
             return None;
         }
@@ -394,7 +391,7 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
     ) -> Route {
         let map = &*self.map;
         match select {
-            MdSelect::X32(Select::Host) if self.boot_policy.access(map.aden, req).is_some() => {
+            MdSelect::X32(Select::Host) if crate::x32::map::answers_before_aden(req) => {
                 route.target = Target::Float;
             }
             MdSelect::Host | MdSelect::X32(Select::Host) => return chips.route(route, req),
@@ -430,10 +427,7 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
         at: u64,
     ) -> Option<(u16, u16)> {
         self.observe_guest(chips, route, req, at);
-        if DIRECT && let Some(id) = self.boot_policy.access(self.map.aden, req) {
-            self.map.boot_fired |= crate::VideoHacks::STRICT.with(id, true).bits();
-        }
-        if DIRECT && self.boot_policy.ren && crate::x32::map::ren_read(req) {
+        if DIRECT && crate::x32::map::ren_read(req) {
             let word = u16::from_be_bytes(
                 [0xa1_5100, 0xa1_5101].map(|a| self.map.read(self.overlay, &self.comm, a)),
             ) | 0x80;
@@ -459,8 +453,9 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
             }
         }
         if route.target == Target::Float
-            && self.map.select(route.address) == Select::Adapter
             && !req.kind.is_write()
+            && (self.map.select(route.address) == Select::Adapter
+                || crate::x32::map::answers_before_aden(req))
         {
             if let Some((posted, data)) = self.effect
                 && posted == *req
@@ -508,14 +503,8 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
                 addr: route.address,
                 ..*req
             };
-
-            if let Some(id) = self.boot_policy.access(self.map.aden, req) {
-                self.map.boot_fired |= crate::VideoHacks::STRICT.with(id, true).bits();
-            }
             let rv = self.map.rv;
-            if (self.map.aden || self.boot_policy.access(false, req).is_some())
-                && x.md_access(hooks, self.map, chips, &mapped, at).is_some()
-            {
+            if x.md_access(hooks, self.map, chips, &mapped, at).is_some() {
                 if rv != self.map.rv {
                     chips.diagnostics.rv_toggle();
                     self.changes.map_changed = Some(at);
@@ -573,9 +562,12 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
             }
         } else {
             chips.apply(hooks, route, req, at);
+            // With M5 clear, R0.M4 also moves the picture and the V step.
             if route.target == Target::VdpStatus
                 && req.kind.is_write()
-                && matches!(req.data & 0xff00, 0x8100 | 0x8c00)
+                && (matches!(req.data & 0xff00, 0x8100 | 0x8c00)
+                    || (req.data & 0xff00 == 0x8000
+                        && chips.vdp.raster().observed_position().mode[1] & 4 == 0))
             {
                 self.changes.timing_changed = true;
                 self.changes.map_changed = Some(at);
@@ -1385,14 +1377,7 @@ mod tests {
     }
 
     fn test_window(map: &mut Map) -> AdapterWindow<'_> {
-        AdapterWindow::new(
-            map,
-            &[],
-            Comm::EMPTY,
-            crate::x32::map::BootPolicy::DEFAULT,
-            MainService::CARTRIDGE,
-            None,
-        )
+        AdapterWindow::new(map, &[], Comm::EMPTY, MainService::CARTRIDGE, None)
     }
 
     #[test]

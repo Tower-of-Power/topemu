@@ -14,7 +14,7 @@ use top_time::Time;
 use super::{
     Tdo, TdoConfig, TdoController, TdoFirmware, TdoFrameDisposition, TdoNvramProfiles, TdoProfile,
     TdoVideoArena, audio_tests::PcmCollector, drive_tests::load_cd2_data_disc_from_path,
-    tests::file_bytes,
+    prelude::*, tests::file_bytes,
 };
 use crate::{Play, RunOutcome, System};
 

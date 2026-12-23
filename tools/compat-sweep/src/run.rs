@@ -848,7 +848,7 @@ mod tests {
         assert_eq!(default_hypotheses(&plane, VideoHacks::STRICT), None);
         assert_eq!(
             hack_unknowns(MdOptions::DEFAULT_HACKS),
-            ["U-0292", "U-0109", "U-0003", "U-0197", "U-0002"]
+            ["U-0292", "U-0003", "U-0197"]
         );
     }
 

@@ -4,14 +4,14 @@ component: "Super Scope"
 question: "How long does the IR receiver window latch `IOBit` (~85 ms vs continuous vs Fire/Cursor), is Fire masked when offscreen, when does Noise assert, and what is the CRT H/V offset?"
 impact: medium
 impact_note: "Super Scope aiming calibration, offscreen shots, and button reporting."
-filed_from: "[SNES system specification](../../crates/top-core/src/snes/sys.rs) (S-SNES-SYS #865) on 2026-12-20"
+filed_from: "[SNES system specification](../../crates/top-snes/src/sys.rs) (S-SNES-SYS #865) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1592 — Super Scope IR transmission window, latch gating, Fire offscreen masking, Noise bit, and CRT offset
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — [SNES system specification](../../crates/top-core/src/snes/sys.rs), S-SNES-SYS #865, M-SNES epic #651, P-SNES-PERIF #941
+- Source keys and contract — [SNES system specification](../../crates/top-snes/src/sys.rs), S-SNES-SYS #865, M-SNES epic #651, P-SNES-PERIF #941
 
 ## Question
 

@@ -86,7 +86,8 @@ file is no longer updated for that session.
   [#653](https://github.com/Tower-of-Power/topemu/issues/653),
   [#657](https://github.com/Tower-of-Power/topemu/issues/657)).
 - Hardware behaviour that is still unknown is listed in the module headers
-  under `crates/top-core/src/gba/` (sparse ids in the U-2600 to U-2679 block).
+  of `crates/top-gba/`, `crates/top-cart/src/gba/` and
+  `crates/top-core/src/gba/` (sparse ids in the U-2600 to U-2679 block).
 
 The debugger has ARM panels, hardware viewers and a GDB target. The reference
 emulator setup used during development is described in

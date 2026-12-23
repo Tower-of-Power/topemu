@@ -157,6 +157,13 @@ fn verify_case(bus: &mut VectorBus, mut case: Cursor<'_>, byte: u8) {
         if tma_zero {
             regs.a = expected.regs.a;
         }
+        // These vectors take Z from A AND the old byte. The hardware report
+        // and the captured golden take it from the written result (U-1603).
+        if matches!(byte, 0x04 | 0x0c | 0x14 | 0x1c) {
+            let written = cycles[cycles.len() - 1].to_le_bytes()[3];
+            assert_eq!(regs.p & 2 != 0, written == 0, "{name}: Z");
+            regs.p = (regs.p & !2) | (expected.regs.p & 2);
+        }
         assert_eq!(regs, expected.regs, "{name}");
         for &(address, value) in &expected.ram {
             assert_eq!(bus.ram[address], value, "{name} RAM ${address:06X}");

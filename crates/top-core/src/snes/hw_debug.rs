@@ -10,9 +10,7 @@
 //! Legacy SPC players reconstruct hidden counters and DSP state on load.
 //! Layout reference: <https://wiki.superfamicom.org/spc-and-rsn-file-format>
 
-use super::{DmaChannel, Machine, Snes, SpcRegisters};
-use crate::System;
-use top_sppu::PpuPortLatches;
+use super::{Machine, SpcRegisters};
 
 /// 5A22 arithmetic and H/V timer state at the current cut.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -51,65 +49,6 @@ pub struct SpcSnapshot<'a> {
     pub aram: &'a [u8],
     pub io: [u8; 16],
     pub dsp: &'a [u8; 128],
-}
-
-impl System<Snes> {
-    /// Peek all DMA and HDMA channels without a transfer or bus read.
-    #[must_use]
-    pub fn snes_dma_channels(&self) -> [DmaChannel; 8] {
-        self.machine.sys.state.dma.channels_view()
-    }
-
-    /// Peek the 5A22 arithmetic and timer state without acknowledging interrupts.
-    #[must_use]
-    pub fn snes_cpu_io_view(&self) -> CpuIoView {
-        let state = &self.machine.sys.state;
-        let math = state.math;
-        let (dividing, busy_cycles) = math.busy_state();
-        CpuIoView {
-            factor: math.factor,
-            dividend: math.dividend,
-            quotient: math.quotient,
-            product_or_remainder: math.product,
-            dividing,
-            busy_cycles,
-            nmitimen: state.io.enable,
-            htime: state.io.h_target,
-            vtime: state.io.v_target,
-            irq_pending: state.io.irq,
-        }
-    }
-
-    /// Inspect the video port state without accessing the PPU bus.
-    #[must_use]
-    pub const fn snes_ppu_latches(&self) -> PpuPortLatches {
-        self.machine.sys.state.ppu.port_latches()
-    }
-
-    /// Inspect the live directional port latches and any queued late writes.
-    #[must_use]
-    pub const fn snes_apu_ports(&self) -> ApuPorts {
-        let (cpu_to_smp, smp_to_cpu, pending_cpu_to_smp) = self.machine.sys.apu.smp.port_latches();
-        ApuPorts {
-            cpu_to_smp,
-            smp_to_cpu,
-            pending_cpu_to_smp,
-        }
-    }
-
-    /// Inspect the DSP envelope and decode state for all eight voices.
-    #[must_use]
-    pub fn snes_voice_views(&self) -> [super::VoiceView; 8] {
-        self.machine.sys.apu.dsp.voice_views()
-    }
-
-    /// Borrow the data required by an SPC v0.30 exporter.
-    ///
-    /// # Errors
-    /// Refuses cuts outside the quiet window described in this module.
-    pub fn snes_spc_snapshot(&self) -> Result<SpcSnapshot<'_>, SpcCaptureError> {
-        self.machine.sys.spc_snapshot()
-    }
 }
 
 impl Machine {

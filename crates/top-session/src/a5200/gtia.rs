@@ -6,7 +6,10 @@
 //! the picture or the recorded output.
 
 use alloc::{vec, vec::Vec};
-use top_core::a5200::chips::{Layer, Signals, size_factor};
+use top_core::a5200::{
+    chips::{Layer, Signals, size_factor},
+    prelude::*,
+};
 use top_host_api::{
     DebugError, GTIA_LAYERS, GTIA_RENDER_BLANK, GTIA_RENDER_COLOURS, GTIA_RENDER_CONFLICT,
     GtiaColour, GtiaRenderFrame, GtiaRenderOptions, GtiaView,

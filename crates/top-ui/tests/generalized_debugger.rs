@@ -1211,7 +1211,7 @@ fn memory_window_shows_custom_spaces_and_32bit_and_dma_last_writers() {
         "Select byte at $0004, value $AD",
     );
     assert!(
-        dma.contains_substring("Last written by MADAM DMA beat 7, value $AD at tick 60"),
+        dma.contains_substring("Last written by MADAM, beat 7, value $AD at tick 60"),
         "{:#?}",
         dma.texts()
     );

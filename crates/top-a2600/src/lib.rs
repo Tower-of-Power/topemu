@@ -3,8 +3,9 @@
 //!
 //! [`eeprom`] is the right-jack 24LC256 behind `SaveKey` and `AtariVox`
 //! (R-IO §11). [`cart`] holds the cartridge bus, every mapper scheme and the
-//! Supercharger tape. The composition, the scheduler, the state adapters and
-//! the debugger stay in `top-core::a2600`.
+//! Supercharger tape. [`io`] models the controller jacks and their devices.
+//! The composition, scheduler, state adapters and debugger live in
+//! `top-core::a2600`.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -25,6 +26,12 @@ pub const BACKING_RIOT_RAM: u8 = 2;
 
 pub mod cart;
 pub mod eeprom;
+pub mod io;
+
+/// Scheduler ticks per TIA colour clock.
+pub const COLOUR_TICKS: u64 = top_tia::PERIOD as u64;
+/// Scheduler ticks per normal TIA scanline.
+pub const LINE_TICKS: u64 = top_tia::LINE_TICKS as u64;
 
 #[cfg(test)]
 mod eeprom_tests;

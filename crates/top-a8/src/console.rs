@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Atari 8-bit console panel switches.
+//! Atari XEGS console panel switches.
 //!
 //! Start, Select and Option drive active-low connector bits 0, 1 and 2.
 //! GTIA owns CONSOL readback and the speaker output. Reset has a separate
-//! contact and the board owns its model-specific delivery.
+//! contact and the board owns its hardware reset delivery.
 //!
 //! 1. The console panel remains usable when the detachable keyboard is absent.
-//! 2. A new Reset closure supplies one accepted press. Physical qualification
-//!    of the 400/800 RNMI line is unresolved (U-3302).
+//! 2. A new Reset closure supplies one accepted press.
 //!
 //! References: ADR-0039 §3 and the reset and keyboard panel notes in
-//! `top-core/src/a8/mod.rs`.
+//! `top-machine-a8/src/lib.rs`.
 
 /// Switches on the console panel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -22,13 +21,27 @@ pub enum ConsoleKey {
     Reset = 3,
 }
 
+top_state::pod_enum!(ConsoleKey: u8 { Start = 0, Select = 1, Option = 2, Reset = 3 });
+
 /// Held console panel contacts.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConsolePanel {
     closed: u8,
 }
 
+top_state::pod_struct!(ConsolePanel {
+    1 => closed: u8 => 0..16,
+});
+
+impl Default for ConsolePanel {
+    fn default() -> Self {
+        Self::RELEASED
+    }
+}
+
 impl ConsolePanel {
+    const RELEASED: Self = Self { closed: 0 };
+
     /// Change a switch and return true on a new Reset closure.
     pub fn set_key(&mut self, key: ConsoleKey, pressed: bool) -> bool {
         let mask = 1 << (key as u8);

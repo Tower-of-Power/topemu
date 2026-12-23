@@ -4,14 +4,14 @@ component: "SA-1 timers"
 question: "Do the SA-1 H/V and 18-bit linear timers synchronize with PPU short/long scanlines, what is the exact `CTR` phase reset, and do timers run while SA-1 is halted or in reset?"
 impact: high
 impact_note: "raster-aligned SA-1 timer IRQs and linear cycle budgeting; Mesen2 omits timers"
-filed_from: "[SA-1 coprocessor specification](../../crates/top-core/src/snes/chips/sa1.rs) (issue #904) on 2026-12-20"
+filed_from: "[SA-1 coprocessor specification](../../crates/top-snes/src/chips/sa1.rs) (issue #904) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3001 — SA-1 H/V and 18-bit linear timer PPU synchronization, phase, and halt behavior
 
 - System — `snes`
 - Impact — high
-- Source keys and contract — SA-1 coprocessor specification (`crates/top-core/src/snes/chips/sa1.rs`), S-SNES-SA1 #904, M-SNES epic #651
+- Source keys and contract — SA-1 coprocessor specification (`crates/top-snes/src/chips/sa1.rs`), S-SNES-SA1 #904, M-SNES epic #651
 
 ## Question
 
@@ -31,4 +31,4 @@ Run a test ROM on real NTSC and PAL SA-1 cartridges that starts `CTR` at a known
 
 ## Current implementation choice
 
-Adopt the ares/bsnes/MAME consensus timer model (4-master-clock dot cadence, fixed 341 × 262/312 H/V wrap, 9+9-bit linear wrap, atomic `$2302` latch, free-running across `RDYB`/`RESB`) because Mesen2 omits timers (`crates/top-core/src/snes/chips/sa1.rs`, note 9).
+Adopt the ares/bsnes/MAME consensus timer model (4-master-clock dot cadence, fixed 341 × 262/312 H/V wrap, 9+9-bit linear wrap, atomic `$2302` latch, free-running across `RDYB`/`RESB`) because Mesen2 omits timers (`crates/top-snes/src/chips/sa1.rs`, note 9).

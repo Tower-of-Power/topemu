@@ -2,7 +2,7 @@
 //! Local protocol tests for the right-jack 24LC256.
 //!
 //! The expectations come from the spec in the `eeprom` module header and R-IO
-//! §11 (`crates/top-core/src/a2600/io.rs`, items 50-63), which cites Microchip
+//! §11 (`crates/top-a2600/src/io.rs`, items 50-63), which cites Microchip
 //! DS20001203 §§4-8: byte `1010_000w`, a 15-bit word address, 64-byte pages
 //! that wrap on STOP, current-address and random reads, roll-over from
 //! `0x7FFF` to `0x0000`, and a write cycle that ignores STARTs until

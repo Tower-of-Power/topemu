@@ -19,7 +19,7 @@ sha1 = { version = "0.10", default-features = false }
 sha2 = { version = "0.10", default-features = false }
 top-probe = { path = "../top-probe" }
 top-cheats = { path = "../top-cheats" }
-top-core = { path = "../top-core", features = ["identify"] }
+top-core = { package = "top-systems", path = "../top-systems", features = ["identify"] }
 top-enhance = { path = "../top-enhance" }
 top-host-api = { path = "../top-host-api" }
 top-state = { path = "../top-state" }
@@ -29,5 +29,5 @@ top-time = { path = "../top-time" }
 workspace = true
 
 [dev-dependencies]
-top-core = { path = "../top-core", features = ["native-bench"] }
+top-core = { package = "top-systems", path = "../top-systems", features = ["native-bench"] }
 top-mmi-synth = { path = "../top-mmi-synth" }

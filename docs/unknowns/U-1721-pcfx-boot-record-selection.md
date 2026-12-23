@@ -24,6 +24,7 @@ The disc probe names a boot track and gives a bootability verdict. A wrong rule 
 
 - On three retail discs the marker `PC-FX:Hu_CD-ROM` is at `INDEX 01` of a data track, and the second sector holds a title, a program sector of 2, a count, a load address and an entry address (`single-source (corpus)`).
 - One of those discs has an earlier data track that starts with the same copyright text and no marker.
+- The v1.00 console BIOS compares all 2,048 bytes of the boot sector with a copyright block in its own ROM and refuses the disc on the first difference (`single-source (firmware inspection)`; a disc that carried only the marker was refused by the menu).
 
 ## How it could be settled
 
@@ -31,4 +32,4 @@ Trace the BIOS in the reference with synthetic discs that move the marker and va
 
 ## Current implementation choice
 
-The first data track with the marker is the boot track. The program must lie inside that track and main RAM. The verdict is advisory.
+The first data track with the marker is the boot track. The program must lie inside that track and main RAM. The probe matches the marker only, so it can call a disc bootable that the BIOS refuses. The verdict is advisory.

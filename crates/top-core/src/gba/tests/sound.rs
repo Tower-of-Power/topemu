@@ -10,8 +10,11 @@ use alloc::{vec, vec::Vec};
 use top_agb_ppu::ports::Mmio;
 use top_bus::Size;
 
-use super::{Samples, Trace, cut, synthetic, traced};
-use crate::gba::{Gba, GbaCut, GbaEvent, GbaWriter, MasterCycle, System, board::ram_access};
+use super::{Samples, Trace, cut, setup, synthetic, traced};
+use crate::gba::{
+    Gba, GbaCut, GbaDebugExt, GbaEvent, GbaExt, GbaStateExt, GbaWriter, MasterCycle, System,
+    board::ram_access,
+};
 
 const SOURCE: u32 = 0x0300_0000;
 const FIFO_A: u32 = 0x0400_00a0;
@@ -31,31 +34,37 @@ const WORDS: [u32; 8] = [
 ];
 
 fn write_sound(system: &mut System<Gba>, offset: u16, size: Size, value: u32) {
-    system.machine.sys.devices.sound.mmio(
-        MasterCycle(0),
-        Mmio::Write {
-            offset,
-            size,
-            value,
-        },
-    );
+    setup(system, |m| {
+        m.devices.sound.mmio(
+            MasterCycle(0),
+            Mmio::Write {
+                offset,
+                size,
+                value,
+            },
+        );
+    });
 }
 
 /// Direct Sound A at full gain on both sides, Timer 0, DMA1 feeding it.
 fn pcm_system(control: u32) -> System<Gba> {
     let mut system = synthetic(&[0x46c0; 16]);
-    system.machine.sys.seed_halt_fixture();
-    for (word, value) in (0..).zip(WORDS) {
-        let at = 4 * word;
-        ram_access(&mut system.machine.sys.iwram, at, Size::Long, Some(value));
-    }
+    setup(&mut system, |m| {
+        m.seed_halt_fixture();
+        for (word, value) in (0..).zip(WORDS) {
+            ram_access(&mut m.iwram, 4 * word, Size::Long, Some(value));
+        }
+    });
     write_sound(&mut system, 0x84, Size::Byte, 0x80);
     write_sound(&mut system, 0x82, Size::Word, 0x0304);
-    let machine = &mut system.machine.sys;
-    machine.dma.write(0, 0xbc, Size::Long, SOURCE);
-    machine.dma.write(0, 0xc0, Size::Long, FIFO_A);
-    machine.dma.write(0, 0xc4, Size::Long, (control << 16) | 1);
-    machine.timers.write(0, 0x100, Size::Long, 0x0080_ff00);
+    setup(&mut system, |machine| {
+        machine.dma.write(0, 0xbc, Size::Long, SOURCE);
+        machine.dma.write(0, 0xc0, Size::Long, FIFO_A);
+        machine.dma.write(0, 0xc4, Size::Long, (control << 16) | 1);
+        machine.timers.write(0, 0x100, Size::Long, 0x0080_ff00);
+    });
+    // These writes belong to cycle 0, so the first cut is after it.
+    system.run_to(cut(1), &mut ()).unwrap();
     system
 }
 
@@ -137,16 +146,17 @@ fn pop_coincides_with_a_fifo_reset_and_two_refill_requests() {
     for value in [0x0403_0201, 0x0807_0605, 0x0c0b_0a09] {
         write_sound(&mut system, 0xa0, Size::Long, value);
     }
-    let machine = &mut system.machine.sys;
-    machine.dma.write(0, 0xc8, Size::Long, SOURCE + 16);
-    machine.dma.write(0, 0xcc, Size::Long, FIFO_B);
-    machine.dma.write(0, 0xd0, Size::Long, (REPEAT << 16) | 1);
-    // DMA3 is in flight already: enabled at 253, its halfword write to
-    // SOUNDCNT_H (reset A) lands on the overflow cycle 258.
-    ram_access(&mut machine.iwram, 0x200, Size::Word, Some(0x0b04));
-    machine.dma.write(253, 0xd4, Size::Long, SOURCE + 0x200);
-    machine.dma.write(253, 0xd8, Size::Long, 0x0400_0082);
-    machine.dma.write(253, 0xdc, Size::Long, 0x8040_0001);
+    setup(&mut system, |machine| {
+        machine.dma.write(0, 0xc8, Size::Long, SOURCE + 16);
+        machine.dma.write(0, 0xcc, Size::Long, FIFO_B);
+        machine.dma.write(0, 0xd0, Size::Long, (REPEAT << 16) | 1);
+        // DMA3 is in flight already: enabled at 253, its halfword write to
+        // SOUNDCNT_H (reset A) lands on the overflow cycle 258.
+        ram_access(&mut machine.iwram, 0x200, Size::Word, Some(0x0b04));
+        machine.dma.write(253, 0xd4, Size::Long, SOURCE + 0x200);
+        machine.dma.write(253, 0xd8, Size::Long, 0x0400_0082);
+        machine.dma.write(253, 0xdc, Size::Long, 0x8040_0001);
+    });
 
     system.run_to(cut(258), &mut ()).unwrap();
     assert_eq!(system.gba_sound().fifo(0).queued_words(), 3);

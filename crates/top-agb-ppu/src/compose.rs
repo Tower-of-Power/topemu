@@ -147,6 +147,69 @@ pod_struct!(Composition {
     10 => mix: Mix,
 });
 
+/// Composition state carried from pixel to pixel.
+struct Phases {
+    obj_latch: ObjPixel,
+    bg_x: u8,
+    obj_x: u8,
+    even_color: u16,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Background {
+    id: u8,
+    priority: u8,
+    mosaic: bool,
+    text: bool,
+}
+
+/// Register decode shared by the composition slots until the next write or
+/// raster edge.
+pub(super) struct Compositor {
+    blank: bool,
+    objects: bool,
+    /// Displayed layers, foremost first.
+    backgrounds: [Background; 4],
+    count: usize,
+    /// Horizontal BG and OBJ mosaic sizes.
+    mosaic: [u8; 2],
+}
+
+impl Compositor {
+    pub(super) fn new(ppu: &AgbPpu) -> Self {
+        let mode = ppu.video_mode();
+        let mut backgrounds = [Background::default(); 4];
+        let mut count = 0;
+        for bg in 0..4_u8 {
+            let index = usize::from(bg);
+            let text = is_text(mode, index);
+            if ppu.enabled(0x100 << bg) && (text || is_affine(mode, index)) {
+                let [control, _] = ppu.state.base.regs[4 + index].to_le_bytes();
+                let layer = Background {
+                    id: bg,
+                    priority: control & 3,
+                    mosaic: control & 0x40 != 0,
+                    text,
+                };
+                let at = backgrounds[..count]
+                    .iter()
+                    .position(|other| other.priority > layer.priority)
+                    .unwrap_or(count);
+                backgrounds.copy_within(at..count, at + 1);
+                backgrounds[at] = layer;
+                count += 1;
+            }
+        }
+        Self {
+            blank: ppu.forced_blank(),
+            objects: ppu.enabled(0x1000),
+            backgrounds,
+            count,
+            mosaic: [ppu.mosaic_dimension(0), ppu.mosaic_dimension(8)],
+        }
+    }
+}
+
 impl Composition {
     pub(super) fn valid(&self) -> bool {
         self.mix
@@ -170,15 +233,19 @@ impl AgbPpu {
     }
 
     pub(super) fn window_slot(&mut self, cycle: u16) {
-        if cycle & 3 != 0 || cycle >= 1024 {
-            return;
-        }
-        let x = (cycle / 4).to_le_bytes()[0];
-        let regs = &self.state.base.regs;
+        self.window_span(cycle, cycle);
+    }
+
+    /// Run the horizontal comparators of cycles `first..=last`.
+    pub(super) fn window_span(&mut self, first: u16, last: u16) {
+        let bounds = [self.state.base.regs[32], self.state.base.regs[33]];
         let compose = &mut self.state.compose;
-        compose.horizontal = window_flags(compose.horizontal, [regs[32], regs[33]], x);
-        if let Some(coverage) = compose.coverage.get_mut(usize::from(x)) {
-            *coverage = compose.horizontal & compose.vertical;
+        for x in first.div_ceil(4)..(last / 4 + 1).min(256) {
+            let x = x.to_le_bytes()[0];
+            compose.horizontal = window_flags(compose.horizontal, bounds, x);
+            if let Some(coverage) = compose.coverage.get_mut(usize::from(x)) {
+                *coverage = compose.horizontal & compose.vertical;
+            }
         }
     }
 
@@ -202,37 +269,189 @@ impl AgbPpu {
         };
     }
 
-    pub(super) fn composition_slot(&mut self, cycle: u16, out: &mut impl AgbPixelSink) {
+    pub(super) fn composition_slot(
+        &mut self,
+        cycle: u16,
+        at: MasterCycle,
+        compositor: &Compositor,
+        out: &mut impl AgbPixelSink,
+    ) {
         match cycle {
             // Top palette sample, labelled f and settled at f+1.
-            47..=1003 if cycle & 3 == 3 => self.select_layers(usize::from((cycle - 47) / 4)),
+            47..=1003 if cycle & 3 == 3 => {
+                self.select_layers(usize::from((cycle - 47) / 4), compositor);
+            }
             // Effect and optional second palette sample, f+2 settled at f+3.
-            49..=1005 if cycle & 3 == 1 => self.finish_pixel((cycle - 49) / 4, out),
+            49..=1005 if cycle & 3 == 1 => {
+                self.finish_pixel((cycle - 49) / 4, at, compositor, out);
+            }
             _ => {}
         }
     }
 
-    fn select_layers(&mut self, x: usize) {
+    /// Both slots of the whole pixels `first..=last`. The cycle count of the
+    /// line's start is `edge`. Same result as the single slots.
+    pub(super) fn composition_run(
+        &mut self,
+        first: u16,
+        last: u16,
+        edge: u64,
+        compositor: &Compositor,
+        out: &mut impl AgbPixelSink,
+    ) {
+        let at = |x: u16| MasterCycle(edge.wrapping_add(u64::from(49 + 4 * x)));
+        if !compositor.blank {
+            let last = usize::from(last);
+            let done = self.compose_pixels(usize::from(first)..last, compositor, |x, pair| {
+                let y = u16::from(self.state.base.line);
+                out.pixel(at(x), x - 1, y, pair[0]);
+                out.pixel(at(x), x, y, pair[1]);
+            });
+            let compose = &mut self.state.compose;
+            (compose.obj_latch, compose.bg_x, compose.obj_x) =
+                (done.obj_latch, done.bg_x, done.obj_x);
+            self.state.base.even_color = done.even_color;
+        }
+        // The last pixel leaves the latches of both slots.
+        let first = if compositor.blank { first } else { last };
+        for x in first..=last {
+            self.select_layers(usize::from(x), compositor);
+            self.finish_pixel(x, at(x), compositor, out);
+        }
+    }
+
+    /// Compose pixels without the layer latches in between.
+    fn compose_pixels(
+        &self,
+        range: core::ops::Range<usize>,
+        compositor: &Compositor,
+        mut pair: impl FnMut(u16, [u16; 2]),
+    ) -> Phases {
+        let regs = &self.state.base.regs;
+        let effects = [regs[40], regs[41], regs[42]];
+        let effect = (effects[0] >> 6) & 3;
+        let swap = regs[1] & 1 != 0;
+        let palette = self.palette.bytes();
+        let sample = |color: Color| {
+            let [lo, hi, direct, _] = color.code.to_le_bytes();
+            let data = u16::from_le_bytes([lo, hi]);
+            if direct == 0 {
+                let at = 2 * usize::from(data - 1);
+                u16::from_le_bytes([palette[at], palette[at + 1]])
+            } else {
+                data
+            }
+        };
+        let compose = &self.state.compose;
+        let mut phases = Phases {
+            obj_latch: compose.obj_latch,
+            bg_x: compose.bg_x,
+            obj_x: compose.obj_x,
+            even_color: self.state.base.even_color,
+        };
+        let backgrounds = &compositor.backgrounds[..compositor.count];
+        for x in range {
+            let obj = mosaic_object(
+                phases.obj_latch,
+                self.state.base.obj_display[x],
+                phases.obj_x,
+            );
+            phases.obj_latch = obj;
+            let window = self.window_at(x, compositor.objects);
+            let mask = self.window_mask(window);
+
+            // The two foremost layers, or one if nothing can blend with it.
+            let mut object =
+                (obj.index != 0 && compositor.objects && mask & 0x10 != 0).then(|| Layer {
+                    color: Color {
+                        code: 257 + u32::from(obj.index),
+                    },
+                    id: 4,
+                    priority: obj.priority,
+                    alpha: obj.alpha,
+                });
+            let mut mix = Mix {
+                window,
+                ..Mix::default()
+            };
+            let mut found = 0;
+            let wanted = if effect == 1 || obj.alpha { 2 } else { 1 };
+            for bg in backgrounds {
+                if let Some(layer) = object.take_if(|layer| layer.priority <= bg.priority) {
+                    mix.layers[found] = layer;
+                    found += 1;
+                    if found == wanted {
+                        break;
+                    }
+                }
+                if mask & (1 << bg.id) == 0 {
+                    continue;
+                }
+                let color = self.background_at(*bg, x, phases.bg_x);
+                if color.code != 0 {
+                    mix.layers[found] = Layer {
+                        color,
+                        id: bg.id,
+                        priority: bg.priority,
+                        alpha: false,
+                    };
+                    found += 1;
+                    if found == wanted {
+                        break;
+                    }
+                }
+            }
+            if let Some(layer) = object.filter(|_| found < wanted) {
+                mix.layers[found] = layer;
+            }
+
+            let top = sample(mix.layers[0].color);
+            let color = if effect == 0 && !mix.layers[0].alpha {
+                top & 0x7fff
+            } else {
+                apply_effect(mix, top, mask, effects, sample)
+            };
+            let [bg_width, obj_width] = compositor.mosaic;
+            phases.bg_x = next_phase(phases.bg_x, bg_width);
+            phases.obj_x = next_phase(phases.obj_x, obj_width);
+            if x & 1 == 0 {
+                phases.even_color = color;
+            } else {
+                let x = u16::try_from(x).unwrap_or_default();
+                pair(x, green_swap(phases.even_color, color, swap));
+            }
+        }
+        phases
+    }
+
+    fn select_layers(&mut self, x: usize, compositor: &Compositor) {
         let obj = self.mosaic_object(x);
-        if self.forced_blank() {
+        if compositor.blank {
             self.state.compose.mix.blank = true;
             self.state.base.top_color = 0x7fff;
             return;
         }
 
-        let mix = self.layers_at(x, obj, 0x1f, self.state.compose.bg_x);
+        let mix = self.layers_at(x, obj, 0x1f, self.state.compose.bg_x, compositor);
         self.state.compose.mix = mix;
         self.state.base.top_color = mix.layers[0].color.sample(self);
     }
 
-    fn layers_at(&self, x: usize, obj: ObjPixel, visibility: u8, bg_phase: u8) -> Mix {
-        let window = self.window_at(x);
+    fn layers_at(
+        &self,
+        x: usize,
+        obj: ObjPixel,
+        visibility: u8,
+        bg_phase: u8,
+        compositor: &Compositor,
+    ) -> Mix {
+        let window = self.window_at(x, compositor.objects);
         let mask = self.window_mask(window) & visibility;
         let mut mix = Mix {
             window,
             ..Mix::default()
         };
-        if obj.index != 0 && self.enabled(0x1000) && mask & 0x10 != 0 {
+        if obj.index != 0 && compositor.objects && mask & 0x10 != 0 {
             mix.add(Layer {
                 color: Color {
                     code: 257 + u32::from(obj.index),
@@ -242,13 +461,16 @@ impl AgbPpu {
                 alpha: obj.alpha,
             });
         }
-        for bg in 0..4_u8 {
-            if self.enabled(0x100 << bg) && mask & (1 << bg) != 0 {
-                let (color, priority) = self.background_at(usize::from(bg), x, bg_phase);
+        for bg in &compositor.backgrounds[..compositor.count] {
+            // The rest are no closer than the two layers already found.
+            if bg.priority >= mix.layers[1].priority {
+                break;
+            }
+            if mask & (1 << bg.id) != 0 {
                 mix.add(Layer {
-                    color,
-                    id: bg,
-                    priority,
+                    color: self.background_at(*bg, x, bg_phase),
+                    id: bg.id,
+                    priority: bg.priority,
                     alpha: false,
                 });
             }
@@ -256,22 +478,17 @@ impl AgbPpu {
         mix
     }
 
-    fn background_at(&self, bg: usize, x: usize, phase: u8) -> (Color, u8) {
-        let control = self.state.base.regs[4 + bg];
-        let priority = control.to_le_bytes()[0] & 3;
-        let phase = if control & 0x40 != 0 { phase } else { 0 };
+    fn background_at(&self, bg: Background, x: usize, phase: u8) -> Color {
+        let phase = if bg.mosaic { phase } else { 0 };
         let Some(src) = x.checked_sub(usize::from(phase)) else {
-            return (Color::default(), priority);
+            return Color::default();
         };
-        let mode = self.video_mode();
-        let color = if is_text(mode, bg) {
-            Color::bg(self.state.base.text[bg].pixels[src])
-        } else if is_affine(mode, bg) {
-            self.state.affine[bg - 2].pixels[src]
+        let index = usize::from(bg.id);
+        if bg.text {
+            Color::bg(self.state.base.text[index].pixels[src])
         } else {
-            Color::default()
-        };
-        (color, priority)
+            self.state.affine[index - 2].pixels[src]
+        }
     }
 
     fn mosaic_object(&mut self, x: usize) -> ObjPixel {
@@ -284,15 +501,14 @@ impl AgbPpu {
         compose.obj_latch
     }
 
-    fn window_at(&self, x: usize) -> u8 {
+    fn window_at(&self, x: usize, objects: bool) -> u8 {
         let enabled = self.state.base.regs[0] >> 13;
         let rectangles = enabled.to_le_bytes()[0] & self.state.compose.coverage[x];
         if rectangles & 1 != 0 {
             0
         } else if rectangles & 2 != 0 {
             1
-        } else if enabled & 4 != 0 && self.enabled(0x1000) && self.state.base.obj_display[x].window
-        {
+        } else if enabled & 4 != 0 && objects && self.state.base.obj_display[x].window {
             3
         } else if enabled == 0 {
             4
@@ -312,10 +528,15 @@ impl AgbPpu {
         }
     }
 
-    fn finish_pixel(&mut self, x: u16, out: &mut impl AgbPixelSink) {
+    fn finish_pixel(
+        &mut self,
+        x: u16,
+        at: MasterCycle,
+        compositor: &Compositor,
+        out: &mut impl AgbPixelSink,
+    ) {
         let color = self.effect();
-        let bg_width = self.mosaic_dimension(0);
-        let obj_width = self.mosaic_dimension(8);
+        let [bg_width, obj_width] = compositor.mosaic;
         let compose = &mut self.state.compose;
         compose.bg_x = next_phase(compose.bg_x, bg_width);
         compose.obj_x = next_phase(compose.obj_x, obj_width);
@@ -323,17 +544,9 @@ impl AgbPpu {
         if x & 1 == 0 {
             self.state.base.even_color = color;
         } else {
-            let at = MasterCycle(self.state.base.at);
             let y = u16::from(self.state.base.line);
-            let even = self.state.base.even_color;
-            let (even, odd) = if self.state.base.regs[1] & 1 != 0 {
-                (
-                    (even & !0x3e0) | (color & 0x3e0),
-                    (color & !0x3e0) | (even & 0x3e0),
-                )
-            } else {
-                (even, color)
-            };
+            let swap = self.state.base.regs[1] & 1 != 0;
+            let [even, odd] = green_swap(self.state.base.even_color, color, swap);
             out.pixel(at, x - 1, y, even);
             out.pixel(at, x, y, odd);
         }
@@ -364,6 +577,7 @@ impl AgbPpu {
         let bg_width = usize::from(self.mosaic_dimension(0));
         let obj_width = usize::from(self.mosaic_dimension(8));
         let regs = &self.state.base.regs;
+        let compositor = Compositor::new(self);
         let sample = |color: Color| {
             let code = color.code;
             let [lo, hi, ..] = code.to_le_bytes();
@@ -391,6 +605,7 @@ impl AgbPpu {
                 latch,
                 visibility,
                 u8::try_from(x % bg_width).unwrap_or_default(),
+                &compositor,
             );
             Some(apply_effect(
                 mix,
@@ -428,6 +643,17 @@ impl AgbPpu {
         } else {
             2
         }
+    }
+}
+
+fn green_swap(even: u16, odd: u16, swap: bool) -> [u16; 2] {
+    if swap {
+        [
+            (even & !0x3e0) | (odd & 0x3e0),
+            (odd & !0x3e0) | (even & 0x3e0),
+        ]
+    } else {
+        [even, odd]
     }
 }
 

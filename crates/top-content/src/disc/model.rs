@@ -318,11 +318,11 @@
 //!
 //! # Known unknowns
 //!
-//! - U-0213 — gate publication timing (sync slot, IRQ6) for the synthesized symbols (`crate::mcd::cdd`).
+//! - U-0213 — gate publication timing (sync slot, IRQ6) for the synthesized symbols (`top_mcd::cdd`).
 //!
 //! # References
 //!
-//! 1. **H1-H3** — 2352-byte audio sectors (588 pairs, 75/s), Mode 1 sync/header/2048/EDC/ECC, and P-W/Q packing: ECMA-130 recording format and the drive contract in `crates/top-core/src/mcd/cdd.rs`; `official` for formats, gate publication timing U-0213 `unknown`.
+//! 1. **H1-H3** — 2352-byte audio sectors (588 pairs, 75/s), Mode 1 sync/header/2048/EDC/ECC, and P-W/Q packing: ECMA-130 recording format and the drive contract in `crates/top-mcd/src/cdd.rs`; `official` for formats, gate publication timing U-0213 `unknown`.
 //! 2. **CRC** — ECMA-130 CRC-16 (polynomial `0x1021`, initial zero, MSB first, transmitted complemented high byte first), as stated in the subcode note.
 
 use std::sync::Arc;

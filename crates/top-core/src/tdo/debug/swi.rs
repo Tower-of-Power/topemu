@@ -2,24 +2,15 @@
 //! Committed SWI observations and passive access to their live memory context.
 //! See `docs/specs/3do-portfolio-os-debug.md` §§1, 3.3 and 4.
 
-use core::convert::Infallible;
-
 use alloc::{collections::VecDeque, string::String};
 
-use top_bus::{
-    ProbeEvent,
-    av::{AudioSink, FrameSink},
-    guest::GuestDiagnostic,
-    tdo_observe::TdoRasterStamp,
-};
+use top_bus::{ProbeEvent, guest::GuestDiagnostic, tdo_observe::TdoRasterStamp};
 use top_dspp::DsppObserver;
 use top_madam::{RamAddress, RamLayout};
-use top_state::Slot;
-use top_time::Time;
 
 use crate::{
-    Rewind, RunOutcome, System,
-    tdo::{Tdo, TdoFaultProbe, TdoMachine, bus::TdoBus},
+    Rewind,
+    tdo::{TdoFaultProbe, bus::TdoBus},
 };
 
 use super::Tap;
@@ -74,13 +65,6 @@ impl<'a> ArmMemory<'a> {
             .and_then(|n| address.checked_add(n))
             .is_some_and(|last| self.layout.vram_offset(last).is_some())
             && self.layout.vram_offset(address).is_some()
-    }
-}
-
-impl System<Tdo> {
-    #[must_use]
-    pub fn tdo_arm_memory(&self) -> ArmMemory<'_> {
-        ArmMemory::new(&self.machine.sys.bus)
     }
 }
 
@@ -167,9 +151,9 @@ impl Rewind for SwiTrace {
     }
 }
 
-struct Capture<'a> {
-    trace: &'a mut SwiTrace,
-    resolve: SwiResolver,
+pub(in crate::tdo) struct Capture<'a> {
+    pub(in crate::tdo) trace: &'a mut SwiTrace,
+    pub(in crate::tdo) resolve: SwiResolver,
 }
 
 impl DsppObserver for Capture<'_> {
@@ -189,9 +173,9 @@ impl Tap for Capture<'_> {
     }
 }
 
-struct FaultsAndSwi<'a> {
-    faults: &'a mut TdoFaultProbe,
-    capture: Capture<'a>,
+pub(in crate::tdo) struct FaultsAndSwi<'a> {
+    pub(in crate::tdo) faults: &'a mut TdoFaultProbe,
+    pub(in crate::tdo) capture: Capture<'a>,
 }
 
 impl DsppObserver for FaultsAndSwi<'_> {
@@ -215,45 +199,6 @@ impl Tap for FaultsAndSwi<'_> {
 
     fn swi(&mut self, event: SwiEvent, memory: ArmMemory<'_>) {
         self.capture.swi(event, memory);
-    }
-}
-
-impl System<Tdo> {
-    /// Advance a retained interval and publish its video, indexed audio and
-    /// SWI entries. Call the ordinary Play entry point for speculative runs.
-    pub fn run_tdo_until_av_with_swi(
-        &mut self,
-        target: Time,
-        recovery: &mut Slot<TdoMachine>,
-        video: &mut impl FrameSink,
-        audio: &mut impl AudioSink,
-        trace: &mut SwiTrace,
-        resolve: SwiResolver,
-    ) -> RunOutcome<Infallible> {
-        self.run_tdo_av_with_tap(
-            target,
-            recovery,
-            video,
-            audio,
-            &mut Capture { trace, resolve },
-        )
-    }
-
-    /// Advance one retained interval with both passive captures enabled.
-    pub fn run_tdo_until_av_with_faults_and_swi(
-        &mut self,
-        target: Time,
-        recovery: &mut Slot<TdoMachine>,
-        video: &mut impl FrameSink,
-        audio: &mut impl AudioSink,
-        faults: &mut TdoFaultProbe,
-        (trace, resolve): (&mut SwiTrace, SwiResolver),
-    ) -> RunOutcome<Infallible> {
-        let mut tap = FaultsAndSwi {
-            faults,
-            capture: Capture { trace, resolve },
-        };
-        self.run_tdo_av_with_tap(target, recovery, video, audio, &mut tap)
     }
 }
 

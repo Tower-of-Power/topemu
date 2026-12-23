@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use top_core::{
     Play, RunOutcome as CoreOutcome, System, av,
     gb::{
-        Gb, GbConfig,
+        Gb, GbConfig, GbExt, GbPairExt,
         pair::{
             CartIr, GbPair, GbPairOptions, GbPairOutput, GbSeat, IrRoute, LcdState,
             PAIR_DELIVERY_TICKS, SerialTopology,

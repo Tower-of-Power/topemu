@@ -10,7 +10,7 @@ impact_note: "guest-fault detection and silicon-exact errata checks."
 
 - System — `snes`
 - Impact — low
-- Source keys and contract — S-SNES-GSU (issue #911), `crates/top-core/src/snes/chips/superfx.rs`, M-SNES epic #651
+- Source keys and contract — S-SNES-GSU (issue #911), `crates/top-snes/src/chips/superfx.rs`, M-SNES epic #651
 
 ## Question
 
@@ -30,4 +30,4 @@ Test `STW` followed by 0, 1, 2 and 3 `NOP`s before `STOP` on MARIO CHIP 1, GSU-1
 
 ## Current implementation choice
 
-Follow four-emulator consensus (neither erratum triggers a hang or corrupt read) and keep this entry open for future guest-fault detection or silicon-exact profiling (`crates/top-core/src/snes/chips/superfx.rs`, §3 and §8).
+Follow four-emulator consensus (neither erratum triggers a hang or corrupt read) and keep this entry open for future guest-fault detection or silicon-exact profiling (`crates/top-snes/src/chips/superfx.rs`, §3 and §8).

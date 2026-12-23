@@ -4,14 +4,14 @@ component: "Sharp S-RTC calendar"
 question: "How does Sharp S-RTC silicon handle year `2100` leap rules, midnight weekday rollover (omitted in ares/bsnes), invalid BCD/month nibbles, and battery-loss cold state?"
 impact: low
 impact_note: "long-range offline catch-up and multi-day determinism on `SHVC-LJ3R-01`"
-filed_from: "[SNES miscellaneous chips specification](../../crates/top-core/src/snes/chips/misc.rs) (S-SNES-MISC #915: S-DD1, SPC7110 + RTC-4513, OBC1, S-RTC) on 2026-12-20"
+filed_from: "[SNES miscellaneous chips specification](../../crates/top-snes/src/chips/misc.rs) (S-SNES-MISC #915: S-DD1, SPC7110 + RTC-4513, OBC1, S-RTC) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3044 — Sharp S-RTC century leap years, weekday rollover, invalid nibbles, and cold-boot state
 
 - System — `snes`
 - Impact — low
-- Source keys and contract — [SNES miscellaneous chips specification](../../crates/top-core/src/snes/chips/misc.rs), S-SNES-MISC #915, M-SNES epic #651
+- Source keys and contract — [SNES miscellaneous chips specification](../../crates/top-snes/src/chips/misc.rs), S-SNES-MISC #915, M-SNES epic #651
 
 ## Question
 

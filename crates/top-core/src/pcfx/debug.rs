@@ -7,21 +7,21 @@ use alloc::vec::Vec;
 use core::convert::Infallible;
 
 use top_bus::{
-    Apply, Class, CycleKind, CycleStatus, InputKind, Observer, PcfxProbeContext, PcfxRetirement,
-    PcfxStorage, PcfxStorageWrite, ProbeEvent, Reservation, Size, SourceId,
+    Apply, Class, CycleKind, CycleStatus, Flow, InputKind, Observer, PcfxProbeContext,
+    PcfxRetirement, PcfxStorage, PcfxStorageWrite, ProbeEvent, Reservation, Size, SourceId,
 };
 use top_state::Slot;
 use top_time::Time;
 use top_v810::{Beat, BusState, Exception, ExceptionKind, Retirement, Space, Width};
 
 use super::{
-    Pcfx, PcfxMachine, PcfxOutput, PcfxSaveStore,
+    Pcfx, PcfxMachine, PcfxOutput, PcfxSaveStore, Q,
     bus::Receipt,
     machine::{CPU, KING, TABLE},
 };
 use crate::{
-    Composition, Exec, Execution, Inspect, Rewind, RuleMatch, RunOutcome, System,
-    exec::{DebugHistory, Pass, RunMark, flatten, site_order, take_ties},
+    Composition, Exec, Execution, Inspect, Rewind, RuleMatch, RunOutcome, StopSite, System,
+    exec::{DebugHistory, Hit, Pass, RunMark, flatten, site_order, take_ties},
 };
 
 /// Local observer master ID of the V810.
@@ -105,6 +105,9 @@ fn probe_context<X: Exec>(
     beat: Option<Beat>,
     value: Option<u32>,
 ) {
+    if !X::OBSERVED {
+        return;
+    }
     if let Some(obs) = run
         .exec
         .observer()
@@ -143,6 +146,9 @@ pub(super) fn issue<X: Exec>(
     beat: Beat,
     at: u64,
 ) {
+    if !X::OBSERVED {
+        return;
+    }
     probe_context(
         run,
         machine,
@@ -165,6 +171,9 @@ pub(super) fn storage_write<X: Exec>(
     pc: Option<u32>,
     at: u64,
 ) {
+    if !X::OBSERVED {
+        return;
+    }
     if let Some(obs) = run
         .exec
         .observer()
@@ -191,6 +200,9 @@ pub(super) fn storage_write<X: Exec>(
 }
 
 pub(super) fn granted<X: Exec>(run: &mut Execution<'_, X>, receipt: Receipt) {
+    if !X::OBSERVED {
+        return;
+    }
     let grant = receipt.grant();
     run.reserve(
         resource(grant.beat),
@@ -212,6 +224,9 @@ pub(super) fn applied<X: Exec>(
     receipt: Receipt,
     open: bool,
 ) {
+    if !X::OBSERVED {
+        return;
+    }
     let beat = receipt.grant().beat;
     let status = if open {
         CycleStatus::OpenBus
@@ -296,6 +311,9 @@ pub(super) fn instruction<X: Exec>(
     at: u64,
     handler: Option<u32>,
 ) {
+    if !X::OBSERVED {
+        return;
+    }
     if handler == Some(pc) {
         run.probe(&ProbeEvent::HandlerEntry {
             master: CPU,
@@ -318,6 +336,9 @@ pub(super) fn instruction<X: Exec>(
 }
 
 pub(super) fn cache_eviction<X: Exec>(run: &mut Execution<'_, X>, cpu: &top_v810::Cpu) {
+    if !X::OBSERVED {
+        return;
+    }
     if let Some(obs) = run
         .exec
         .observer()
@@ -336,6 +357,9 @@ pub(super) fn retired<X: Exec>(
     machine: &PcfxMachine,
     at: u64,
 ) {
+    if !X::OBSERVED {
+        return;
+    }
     if let Some(obs) = run.exec.observer() {
         let mut backing = [None; 4];
         if obs.wants_pcfx_backing() {
@@ -363,10 +387,17 @@ pub(super) fn retired<X: Exec>(
             backing,
         });
     }
+    // The next instruction starts on this edge. Its stops land after the edge,
+    // where this instruction's results are visible.
+    run.last_commit[usize::from(CPU)] = at;
     run.probe_committed(&ProbeEvent::InsnEnd { master: CPU, at }, Some(at));
 }
 
 pub(super) fn exception<X: Exec>(run: &mut Execution<'_, X>, exception: Exception, at: u64) {
+    if !X::OBSERVED {
+        return;
+    }
+    run.last_commit[usize::from(CPU)] = at;
     run.pcfx_application(
         CPU_EXCEPTION,
         &Apply {
@@ -393,6 +424,9 @@ pub(super) fn exception<X: Exec>(run: &mut Execution<'_, X>, exception: Exceptio
 }
 
 pub(super) fn progress<X: Exec>(run: &mut Execution<'_, X>, at: u64) {
+    if !X::OBSERVED {
+        return;
+    }
     run.apply(
         STRING_PROGRESS,
         &Apply {
@@ -453,7 +487,7 @@ pub(super) fn signal<X: Exec>(
     );
 }
 
-/// Register targets accepted by a debugger transaction at an instruction boundary.
+/// Register targets accepted by a debugger transaction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PcfxRegisterEdit {
     Pc(u32),
@@ -695,8 +729,9 @@ impl System<Pcfx> {
         true
     }
 
-    /// Apply a batch at a CPU instruction boundary. A refused batch leaves
-    /// all registers unchanged. Valid writes keep the effective bit masks.
+    /// Apply a batch before the current instruction executes. A refused batch
+    /// leaves all registers unchanged. Valid writes keep the effective bit
+    /// masks. A PC edit abandons a fetch that is still on the bus.
     pub fn pcfx_edit_registers(&mut self, edits: &[PcfxRegisterEdit]) -> bool {
         if self.machine.canonical().is_err() {
             return false;
@@ -713,6 +748,11 @@ impl System<Pcfx> {
             }
         }
         if self.machine.sys.cpu != cpu {
+            let edge = self.cut().edge;
+            let clock = &mut self.machine.sys.clock;
+            if cpu.bus_state().is_none() && clock.receipt.take().is_some() {
+                clock.cpu_at = edge.next_multiple_of(Q);
+            }
             self.machine.sys.cpu = cpu;
             self.debug_epoch = self.debug_epoch.wrapping_add(1);
         }
@@ -1048,5 +1088,36 @@ impl Rewind for PcfxTrace {
     fn rewind(&mut self, &(len, gap): &Self::Mark) {
         self.entries.truncate(len);
         self.gap = gap;
+    }
+}
+
+trait PcfxObserve {
+    /// Deliver an application, then stop after its edge if a PC-FX rule matches it.
+    fn pcfx_application(&mut self, resource: u16, event: &Apply);
+}
+
+impl<X: Exec> PcfxObserve for Execution<'_, X> {
+    fn pcfx_application(&mut self, resource: u16, event: &Apply) {
+        self.apply(resource, event);
+        if !self.matching() {
+            return;
+        }
+        let Some(Flow::Stop(reason)) =
+            self.observe(|obs| Observer::pcfx_application(obs, resource, event))
+        else {
+            return;
+        };
+        self.submit_hit(Hit {
+            site: StopSite::Application {
+                resource,
+                event: *event,
+            },
+            source: event.source,
+            at: event.at,
+            cut: self.time(event.at.edge + 1),
+            occurrence: 0,
+            reason,
+            pending: false,
+        });
     }
 }

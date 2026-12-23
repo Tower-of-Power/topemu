@@ -3,23 +3,19 @@ use sha2::{Digest, Sha256};
 
 use top_cart::sms::PayloadIdentity;
 use top_state::{
-    Form, Scratch,
+    Scratch,
     file::{
-        self, CpuFile, CpuImage, Directory, Error, FileMachine, FillProfile, Identity,
-        IdentityField, Key, LoadReport, MediaPolicy, Medium, PowerOn, Schema, SessionChunk,
-        Visitor,
+        CpuFile, CpuImage, Directory, Error, FileMachine, FillProfile, Identity, IdentityField,
+        Key, Medium, PowerOn, Schema, Visitor,
     },
 };
 
 use super::{
     AudioScalars, BoardConfig, BusScalars, BusState, DomainId, HOST_SLOTS, InputKind, Latches,
-    Receiving, RecordPhase, SG_COLD_PRESET, SG_STATE_TAG, ScIo, SgBusState, Sms, SmsBoard,
-    SmsMachine, SmsScalars, StateError, Stateful, System, TABLE, Time, Transaction, Z80,
+    Receiving, RecordPhase, SG_COLD_PRESET, SG_STATE_TAG, ScIo, SgBusState, SmsBoard, SmsMachine,
+    SmsScalars, StateError, Stateful, TABLE, Time, Transaction, Z80,
     io::{HostChangeV1, HostChangeV2, HostChangeV3, HostChangeV4, IoV1, IoV2, IoV4},
-    pair::{
-        self, GgPair, GgPairMachine, GgPairManifest, GgPairScalars, GgPairSeatIdentity,
-        GgPairState, GgSeat,
-    },
+    pair::{GgPairMachine, GgPairManifest, GgPairScalars, GgPairSeatIdentity, GgPairState, GgSeat},
     pod_struct,
 };
 
@@ -375,7 +371,7 @@ fn validate_common_cut(
     Ok(())
 }
 
-fn identity<T>(
+pub(super) fn identity<T>(
     config: BoardConfig,
     payload: PayloadIdentity,
     bios: Option<[u8; 32]>,
@@ -549,7 +545,7 @@ impl GgPairManifest {
         digest.finalize().into()
     }
 
-    fn with_file_identity<T>(self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+    pub(super) fn with_file_identity<T>(self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
         let [a, b] = self.seats.map(GgPairSeatIdentity::config_bytes);
         f(&Identity {
             major: 0,
@@ -696,9 +692,9 @@ impl FileMachine for GgPairMachine {
 
 /// Reusable File allocations for a native Game Gear pair.
 pub struct GgPairFileTools {
-    scratch: Scratch<GgPairMachine>,
-    directory: Directory,
-    bound: usize,
+    pub(super) scratch: Scratch<GgPairMachine>,
+    pub(super) directory: Directory,
+    pub(super) bound: usize,
 }
 
 impl GgPairFileTools {
@@ -708,117 +704,11 @@ impl GgPairFileTools {
     }
 }
 
-impl System<GgPair> {
-    /// # Errors
-    /// Refuses unrepresentable state buffer sizes or invalid CPU continuations.
-    pub fn gg_pair_file_tools(&self) -> Result<GgPairFileTools, Error> {
-        let mut scratch = self.state_scratch();
-        let (bound, chunks) =
-            self.machine.sys.manifest().with_file_identity(|id| {
-                file::buffer_requirements(&self.machine, id, &mut scratch)
-            })?;
-        Ok(GgPairFileTools {
-            scratch,
-            directory: Directory::try_new(chunks.max(32))?,
-            bound,
-        })
-    }
-
-    /// # Errors
-    /// Refuses provisional cuts and short output buffers.
-    pub fn gg_pair_save_file(
-        &self,
-        out: &mut [u8],
-        tools: &mut GgPairFileTools,
-    ) -> Result<usize, Error> {
-        self.gg_pair_save_file_with_session(out, tools, &[])
-    }
-
-    /// Encode the pair and host metadata in one File image.
-    ///
-    /// # Errors
-    /// Refuses provisional cuts and short output buffers.
-    pub fn gg_pair_save_file_with_session(
-        &self,
-        out: &mut [u8],
-        tools: &mut GgPairFileTools,
-        chunks: &[file::SessionChunk<'_>],
-    ) -> Result<usize, Error> {
-        self.machine.sys.manifest().with_file_identity(|id| {
-            file::encode_with_session(&self.machine, id, out, &mut tools.scratch, chunks)
-        })
-    }
-
-    /// # Errors
-    /// Refuses incompatible or invalid Files before committing either seat.
-    pub fn gg_pair_load_file(
-        &mut self,
-        input: &[u8],
-        tools: &mut GgPairFileTools,
-    ) -> Result<LoadReport, Error> {
-        if file::image_epoch(input)? != pair::BEHAVIOUR_EPOCH {
-            return Err(Error::Identity("Game Gear pair behaviour epoch"));
-        }
-        let report = self.machine.sys.manifest().with_file_identity(|id| {
-            file::decode(
-                &mut self.machine,
-                id,
-                input,
-                &mut tools.scratch,
-                &mut tools.directory,
-                MediaPolicy::Require,
-            )
-        })?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(report)
-    }
-
-    #[must_use]
-    pub const fn gg_pair_positional_len(&self) -> usize {
-        top_state::size_bound(&self.machine)
-    }
-
-    /// Save a Positional recovery image, including for Netplay.
-    ///
-    /// # Errors
-    /// Refuses provisional cuts and short output buffers.
-    pub fn gg_pair_encode(
-        &self,
-        out: &mut [u8],
-        scratch: &mut Scratch<GgPairMachine>,
-    ) -> Result<(), StateError> {
-        top_state::encode(&self.machine, Form::Positional, out, scratch)
-    }
-
-    /// Restore a Positional recovery image, including for Netplay.
-    ///
-    /// # Errors
-    /// Refuses incompatible or invalid images before committing either seat.
-    pub fn gg_pair_decode(
-        &mut self,
-        input: &[u8],
-        scratch: &mut Scratch<GgPairMachine>,
-    ) -> Result<(), StateError> {
-        if input.len() != self.gg_pair_positional_len() {
-            return Err(StateError::Layout);
-        }
-        top_state::decode_checked(
-            &mut self.machine,
-            Form::Positional,
-            input,
-            scratch,
-            GgPairMachine::validate_image,
-        )?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
-    }
-}
-
 /// Allocations shared by File and Positional loads for one SMS/GG configuration.
 pub struct SmsFileTools {
-    scratch: Scratch<SmsMachine>,
-    directory: Directory,
-    bound: usize,
+    pub(super) scratch: Scratch<SmsMachine>,
+    pub(super) directory: Directory,
+    pub(super) bound: usize,
 }
 
 impl SmsFileTools {
@@ -828,136 +718,12 @@ impl SmsFileTools {
     }
 }
 
-impl System<Sms> {
-    /// # Errors
-    /// Refuses unrepresentable state buffer sizes.
-    pub fn sms_file_tools(&self) -> Result<SmsFileTools, Error> {
-        let mut scratch = self.state_scratch();
-        let sys = &self.machine.sys;
-        let (bound, chunks) = identity(
-            sys.config,
-            sys.cartridge.identity(),
-            sys.bios.as_ref().map(super::SmsBios::sha256),
-            |id| file::buffer_requirements(&self.machine, id, &mut scratch),
-        )?;
-        Ok(SmsFileTools {
-            scratch,
-            directory: Directory::try_new(chunks.max(32))?,
-            bound,
-        })
-    }
-
-    /// # Errors
-    /// Refuses provisional cuts, unregistered schemas and short output buffers.
-    pub fn sms_save_file(&self, out: &mut [u8], tools: &mut SmsFileTools) -> Result<usize, Error> {
-        self.sms_save_file_with_session(out, tools, &[])
-    }
-
-    /// # Errors
-    /// Refuses invalid session metadata or an unencodable core state.
-    pub fn sms_save_file_with_session(
-        &self,
-        out: &mut [u8],
-        tools: &mut SmsFileTools,
-        chunks: &[SessionChunk<'_>],
-    ) -> Result<usize, Error> {
-        let sys = &self.machine.sys;
-        identity(
-            sys.config,
-            sys.cartridge.identity(),
-            sys.bios.as_ref().map(super::SmsBios::sha256),
-            |id| file::encode_with_session(&self.machine, id, out, &mut tools.scratch, chunks),
-        )
-    }
-
-    #[must_use]
-    pub fn sms_content_hash(&self) -> [u8; 32] {
-        self.machine.sys.cartridge.identity().sha256
-    }
-
-    /// # Errors
-    /// Refuses an incompatible, invalid or unsupported File before committing.
-    pub fn sms_load_file(
-        &mut self,
-        input: &[u8],
-        tools: &mut SmsFileTools,
-    ) -> Result<LoadReport, Error> {
-        let sys = &self.machine.sys;
-        if file::image_epoch(input).is_ok_and(|epoch| self.incompatible_enhancement(epoch)) {
-            return Err(Error::Identity("Enhanced PSG"));
-        }
-        let report = identity(
-            sys.config,
-            sys.cartridge.identity(),
-            sys.bios.as_ref().map(super::SmsBios::sha256),
-            |id| {
-                file::decode(
-                    &mut self.machine,
-                    id,
-                    input,
-                    &mut tools.scratch,
-                    &mut tools.directory,
-                    MediaPolicy::Require,
-                )
-            },
-        )?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(report)
-    }
-
-    fn incompatible_enhancement(&self, epoch: u32) -> bool {
-        // Epochs 13 and 14 distinguish the PSG options before the VDP blanking change.
-        matches!(
-            (self.machine.sys.config.2, epoch),
-            (false, 14 | super::ENHANCED_PSG_EPOCH) | (true, 13 | super::BEHAVIOUR_EPOCH)
-        )
-    }
-
-    #[must_use]
-    pub const fn sms_positional_len(&self) -> usize {
-        top_state::size_bound(&self.machine)
-    }
-
-    /// # Errors
-    /// Refuses provisional cuts and short output buffers.
-    pub fn sms_encode(
-        &self,
-        out: &mut [u8],
-        scratch: &mut Scratch<SmsMachine>,
-    ) -> Result<(), StateError> {
-        top_state::encode(&self.machine, Form::Positional, out, scratch)
-    }
-
-    /// # Errors
-    /// Refuses an incompatible or invalid Positional image before committing.
-    pub fn sms_decode(
-        &mut self,
-        input: &[u8],
-        scratch: &mut Scratch<SmsMachine>,
-    ) -> Result<(), StateError> {
-        if top_state::positional_epoch(input)
-            .is_ok_and(|epoch| self.incompatible_enhancement(epoch))
-        {
-            return Err(StateError::IncompatibleOption("Enhanced PSG"));
-        }
-        if input.len() != self.sms_positional_len() {
-            return Err(StateError::Layout);
-        }
-        top_state::decode_checked(
-            &mut self.machine,
-            Form::Positional,
-            input,
-            scratch,
-            SmsMachine::validate_image,
-        )?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::{SmsExt, SmsStateExt};
     use super::*;
+    use crate::System;
+    use top_state::file;
 
     #[test]
     fn gg_pair_content_hash_covers_order_and_each_identity_field() {

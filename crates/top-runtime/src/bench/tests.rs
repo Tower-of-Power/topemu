@@ -1,0 +1,502 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The thread around the law: what the host's timing may not change, and what
+//! the commands of the two handles do.
+use top_host_api::{HostEvent, HostEventKind, Rule, RuleSelector, Time};
+use top_test_pattern::{SOURCE, TestPatternSession};
+
+use super::*;
+use crate::{
+    Command, CommandError, Event, FrameReceiver, Reply, Runtime, RuntimeOptions,
+    input::{Button, Control, ControlChange, Input, ScriptedInput, default_bindings},
+    tests::{FIELD, Scratch, ScriptedPattern, VirtualClock},
+};
+
+const LEFT: SeatIndex = SeatIndex(0);
+const RIGHT: SeatIndex = SeatIndex(1);
+const START: Control = Control::Gamepad(0, Button::Start);
+/// The machine at this rate has no rewind.
+const NO_REWIND: u64 = 75;
+/// Fields a session can run. After that it stops inside one.
+const FIELDS: usize = 300;
+
+struct Player {
+    runtime: Runtime,
+    _frames: FrameReceiver,
+    pads: mpsc::Receiver<(u64, HostEvent)>,
+    digests: Arc<Mutex<Vec<u64>>>,
+}
+
+impl Player {
+    fn place(
+        bench: &BenchRuntime,
+        clock: &VirtualClock,
+        fps: u64,
+        locked: bool,
+        rewinds: bool,
+        cost: impl Fn(usize) -> Duration,
+    ) -> io::Result<Self> {
+        let (pad_events, pads) = mpsc::channel();
+        // Without its sender the script ends instead of blocking the bench.
+        let (costs, script) = mpsc::channel();
+        for field in 0..FIELDS {
+            costs.send(cost(field)).unwrap();
+        }
+        drop(costs);
+        let digests = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&digests);
+        let fixture_clock = clock.clone();
+        let options = RuntimeOptions {
+            input: Some(Input::new(ScriptedInput::default(), default_bindings())),
+            bench: bench.place(format!("pattern-{fps}"), [1; 32], [2; 32]),
+            ..RuntimeOptions::default()
+        };
+        let (runtime, frames) = Runtime::spawn_with(clock.clone(), None, options, move |_| {
+            Ok(ScriptedPattern {
+                fps,
+                fixture: TestPatternSession::new(),
+                mark_audio: false,
+                pad_events,
+                clock: fixture_clock,
+                started: mpsc::channel().0,
+                script,
+                digests: kept,
+                cadence: None,
+                locked,
+                ring: rewinds.then(Vec::new),
+            })
+        })?;
+        Ok(Self {
+            runtime,
+            _frames: frames,
+            pads,
+            digests,
+        })
+    }
+
+    fn command(&self, command: Command) -> Result<Reply, CommandError> {
+        self.runtime.send(7, command).unwrap();
+        loop {
+            if let Event::Command { tag: 7, result } = self.runtime.events().recv().unwrap() {
+                return result;
+            }
+        }
+    }
+
+    fn stop_after(&self, field: u64) {
+        let rule = Rule {
+            source: SOURCE,
+            selector: RuleSelector::Field { index: field },
+        };
+        self.command(Command::SetRule(rule)).unwrap();
+    }
+
+    fn wait_for_stop(&self) {
+        while !matches!(self.runtime.events().recv().unwrap(), Event::Stopped(_)) {}
+    }
+
+    fn fields(&self) -> u64 {
+        self.runtime.status().cut.edge / FIELD
+    }
+
+    /// What port one received, with the field that was about to run.
+    fn port_one(&self) -> Vec<(u64, u16)> {
+        self.pads
+            .try_iter()
+            .filter_map(|(field, event)| match event.kind {
+                HostEventKind::Pad { port: 0, buttons } => Some((field, buttons)),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+struct Rig {
+    // Dropped before the bench, as an application does.
+    players: Vec<Player>,
+    bench: BenchRuntime,
+}
+
+impl Rig {
+    fn new(
+        rates: &[u64],
+        script: &[(u64, Control, bool)],
+        router: InputRouter,
+        cost: impl Fn(usize, usize) -> Duration,
+    ) -> Self {
+        let mut input = ScriptedInput::default();
+        for &(poll, control, pressed) in script {
+            input.push(poll, ControlChange { control, pressed });
+        }
+        let clock = VirtualClock::default();
+        let options = BenchOptions {
+            input: Some(Box::new(input)),
+            record: true,
+            ..BenchOptions::default()
+        };
+        let bench = BenchRuntime::start(clock.clone(), options).unwrap();
+        let players = rates
+            .iter()
+            .enumerate()
+            .map(|(seat, &fps)| {
+                Player::place(&bench, &clock, fps, false, fps != NO_REWIND, |field| {
+                    cost(seat, field)
+                })
+                .unwrap()
+            })
+            .collect();
+        bench.power_on(Vec::new(), router).unwrap();
+        Self { players, bench }
+    }
+
+    fn even() -> Self {
+        Self::new(&[60, 60], &[], both(), |_, _| Duration::ZERO)
+    }
+
+    fn command(&self, command: BenchCommand) -> Result<BenchReply, BenchCommandError> {
+        self.bench.send(3, command).unwrap();
+        loop {
+            if let BenchNotice::Command { tag: 3, result } = self.bench.notices().recv().unwrap() {
+                return result;
+            }
+        }
+    }
+
+    fn run(&self, command: BenchCommand) {
+        assert!(matches!(self.command(command), Ok(BenchReply::Done)));
+    }
+
+    fn save(&self) -> Vec<u8> {
+        match self.command(BenchCommand::Save) {
+            Ok(BenchReply::State(bytes)) => bytes,
+            other => panic!("no state: {other:?}"),
+        }
+    }
+
+    fn fields(&self) -> Vec<u64> {
+        self.players.iter().map(Player::fields).collect()
+    }
+
+    fn held(&self) -> Vec<bool> {
+        self.bench.state().seats.iter().map(|s| s.held).collect()
+    }
+}
+
+/// The first player drives port one of both seats.
+fn both() -> InputRouter {
+    InputRouter::new(vec![Route::Mirror {
+        seats: vec![(LEFT, 0), (RIGHT, 0)],
+    }])
+}
+
+#[test]
+fn host_timing_changes_neither_states_nor_log() {
+    let play = |cost: fn(usize, usize) -> Duration| {
+        let script = [
+            (3, START, true),
+            (4, START, false),
+            (9, Control::Gamepad(0, Button::A), true),
+            (30, Control::Gamepad(0, Button::A), false),
+        ];
+        let rig = Rig::new(&[60, 50], &script, both(), cost);
+        rig.players[0].stop_after(40);
+        rig.run(BenchCommand::Resume);
+        rig.players[0].wait_for_stop();
+        // The last turn began at 39/60 s. The slower machine had begun its
+        // field at 32/50 s by then and not the next one.
+        assert_eq!(rig.fields(), [40, 33]);
+        assert!(rig.bench.state().paused);
+        let Ok(BenchReply::Log(log)) = rig.command(BenchCommand::TakeLog) else {
+            panic!("no log")
+        };
+        assert!(!log.records().is_empty());
+        let seats: Vec<_> = rig
+            .players
+            .iter()
+            .map(|p| {
+                let pads: Vec<_> = p.pads.try_iter().collect();
+                let digests = p.digests.lock().unwrap().clone();
+                (pads, digests)
+            })
+            .collect();
+        (rig.save(), log, seats, rig.bench.state().slips)
+    };
+    let (state, log, seats, slips) = play(|_, _| Duration::ZERO);
+    assert_eq!(slips, 0);
+    // From no time at all to several fields too late.
+    let jittery = play(|seat, field| {
+        Duration::from_millis([0, 3, 21, 1, 130, 0, 17][(seat * 3 + field) % 7])
+    });
+    assert!(jittery.3 > 0);
+    assert_eq!(jittery.0, state);
+    assert_eq!(jittery.1, log);
+    assert_eq!(jittery.2, seats);
+}
+
+#[test]
+fn a_tap_between_two_fields_of_a_slower_machine_is_kept_for_it() {
+    // The polls are at the instants of the fast machine. The slow one is not
+    // due at the second.
+    let script = [(2, START, true), (2, START, false)];
+    let left = InputRouter::new(vec![Route::Seat {
+        seat: LEFT,
+        port: 0,
+    }]);
+    let rig = Rig::new(&[60, 30], &script, left, |_, _| Duration::ZERO);
+    rig.run(BenchCommand::Route {
+        player: 0,
+        route: Route::Seat {
+            seat: RIGHT,
+            port: 0,
+        },
+    });
+    rig.players[1].stop_after(3);
+    rig.run(BenchCommand::Resume);
+    rig.players[1].wait_for_stop();
+    assert_eq!(rig.players[1].port_one(), [(0, 0), (1, 8), (2, 0)]);
+    let left = rig.players[0].port_one();
+    assert!(left.iter().all(|&(_, buttons)| buttons == 0));
+}
+
+#[test]
+fn a_hold_waits_and_an_advance_moves_one_machine() {
+    let rig = Rig::even();
+    rig.run(BenchCommand::Advance(LEFT));
+    rig.run(BenchCommand::Advance(LEFT));
+    rig.run(BenchCommand::Advance(RIGHT));
+    assert_eq!(rig.fields(), [2, 1]);
+    assert_eq!(rig.held(), [false, false]);
+
+    rig.run(BenchCommand::Hold(LEFT));
+    rig.run(BenchCommand::Step);
+    rig.run(BenchCommand::Step);
+    assert_eq!(rig.fields(), [2, 3]);
+    // A held machine can be moved on its own and waits again.
+    rig.run(BenchCommand::Advance(LEFT));
+    assert_eq!(rig.fields(), [3, 3]);
+    assert_eq!(rig.held(), [true, false]);
+    // Holding the only one that runs changes their places.
+    rig.run(BenchCommand::Hold(RIGHT));
+    assert_eq!(rig.held(), [false, true]);
+    rig.run(BenchCommand::Step);
+    assert_eq!(rig.fields(), [4, 3]);
+    rig.run(BenchCommand::Release(RIGHT));
+    assert_eq!(rig.held(), [false, false]);
+}
+
+#[test]
+fn a_load_puts_every_machine_back() {
+    let rig = Rig::even();
+    for _ in 0..3 {
+        rig.run(BenchCommand::Step);
+    }
+    let kept = rig.save();
+    assert_eq!(rig.fields(), [2, 1]);
+    rig.run(BenchCommand::Hold(LEFT));
+    for _ in 0..3 {
+        rig.run(BenchCommand::Step);
+    }
+    assert_eq!(rig.fields(), [2, 4]);
+    rig.run(BenchCommand::Load(kept.clone()));
+    assert_eq!(rig.fields(), [2, 1]);
+    assert_eq!(rig.held(), [false, false]);
+    assert_eq!(rig.save(), kept);
+
+    assert!(matches!(
+        rig.command(BenchCommand::Load(vec![0; 40])),
+        Err(BenchCommandError::File(_))
+    ));
+    assert_eq!(rig.save(), kept);
+}
+
+#[test]
+fn a_seat_loads_its_own_state_and_keeps_its_place() {
+    let rig = Rig::even();
+    for _ in 0..4 {
+        rig.run(BenchCommand::Step);
+    }
+    let image = 9_u64.to_be_bytes().to_vec();
+    rig.players[1].command(Command::Load(image)).unwrap();
+    assert_eq!(rig.fields(), [2, 9]);
+    rig.run(BenchCommand::Step);
+    rig.run(BenchCommand::Step);
+    assert_eq!(rig.fields(), [3, 10]);
+    // Frame advance of a debugger keeps the machines side by side.
+    rig.players[1].command(Command::RunField).unwrap();
+    assert_eq!(rig.fields(), [4, 11]);
+}
+
+#[test]
+fn a_closed_seat_leaves_and_the_others_go_on() {
+    let mut rig = Rig::even();
+    rig.run(BenchCommand::Hold(RIGHT));
+    let left = rig.players.remove(0);
+    left.runtime.shutdown().unwrap();
+    rig.run(BenchCommand::Step);
+    let seats = rig.bench.state().seats;
+    assert_eq!(
+        seats.iter().map(|s| s.present).collect::<Vec<_>>(),
+        [false, true]
+    );
+    assert_eq!(rig.held(), [false, false]);
+    assert_eq!(rig.fields(), [1]);
+
+    let Rig { players, bench } = rig;
+    bench.shutdown().unwrap();
+    for player in players {
+        player.runtime.shutdown().unwrap();
+    }
+}
+
+#[test]
+fn a_refused_power_on_retires_the_bench() {
+    let clock = VirtualClock::default();
+    let bench = BenchRuntime::start(clock.clone(), BenchOptions::default()).unwrap();
+    let place = || Player::place(&bench, &clock, 60, false, true, |_| Duration::ZERO);
+    let _player = place().unwrap();
+    let nowhere = InputRouter::new(vec![Route::Seat {
+        seat: SeatIndex(5),
+        port: 0,
+    }]);
+    assert!(bench.power_on(Vec::new(), nowhere).is_err());
+    assert!(place().is_err(), "a late seat would take a wrong number");
+    assert!(bench.power_on(Vec::new(), InputRouter::default()).is_err());
+}
+
+#[test]
+fn a_bench_refuses_integrity_mode_and_late_seats() {
+    let clock = VirtualClock::default();
+    let bench = BenchRuntime::start(clock.clone(), BenchOptions::default()).unwrap();
+    let place = |locked| Player::place(&bench, &clock, 60, locked, true, |_| Duration::ZERO);
+    let refused = place(true).err().map(|error| error.kind());
+    assert_eq!(refused, Some(io::ErrorKind::Unsupported));
+    bench.send(1, BenchCommand::Resume).unwrap();
+    assert!(matches!(
+        bench.notices().recv().unwrap(),
+        BenchNotice::Command {
+            tag: 1,
+            result: Err(BenchCommandError::PoweredOff)
+        }
+    ));
+    let player = place(false).unwrap();
+    bench.power_on(Vec::new(), InputRouter::default()).unwrap();
+    assert!(place(false).is_err());
+    assert!(bench.power_on(Vec::new(), InputRouter::default()).is_err());
+    assert_eq!(player.runtime.status().cut, Time::md(0));
+    assert_eq!(bench.state().seats.len(), 1);
+}
+
+#[test]
+fn a_step_back_undoes_one_turn_of_the_whole_bench() {
+    let rig = Rig::even();
+    for _ in 0..3 {
+        rig.run(BenchCommand::Step);
+    }
+    let kept = rig.save();
+    rig.run(BenchCommand::Hold(LEFT));
+    rig.run(BenchCommand::Step);
+    rig.run(BenchCommand::Step);
+    assert_eq!(rig.fields(), [2, 3]);
+    assert_eq!(rig.bench.state().rewind, Some(5));
+
+    rig.run(BenchCommand::StepBack);
+    assert_eq!(rig.fields(), [2, 2]);
+    assert_eq!(rig.held(), [true, false]);
+    rig.run(BenchCommand::StepBack);
+    assert_eq!(rig.fields(), [2, 1]);
+    // The hold came after the cut.
+    assert_eq!(rig.held(), [false, false]);
+    assert_eq!(rig.save(), kept);
+    for _ in 0..3 {
+        rig.run(BenchCommand::StepBack);
+    }
+    assert_eq!(rig.fields(), [0, 0]);
+    assert!(matches!(
+        rig.command(BenchCommand::StepBack),
+        Err(BenchCommandError::NoHistory)
+    ));
+}
+
+#[test]
+fn a_held_rewind_goes_to_the_start_and_the_same_run_follows() {
+    let rig = Rig::new(&[60, 50], &[], both(), |_, _| Duration::ZERO);
+    rig.players[0].stop_after(30);
+    rig.run(BenchCommand::Resume);
+    rig.players[0].wait_for_stop();
+    let first = rig.save();
+    let Ok(BenchReply::Log(log)) = rig.command(BenchCommand::TakeLog) else {
+        panic!("no log")
+    };
+
+    rig.run(BenchCommand::RewindHold(true));
+    while rig.bench.state().rewind != Some(0) {
+        thread::sleep(Duration::from_millis(1));
+    }
+    rig.run(BenchCommand::RewindHold(false));
+    assert_eq!(rig.fields(), [0, 0]);
+    assert!(rig.bench.state().paused);
+
+    rig.run(BenchCommand::Resume);
+    rig.players[0].wait_for_stop();
+    assert_eq!(rig.save(), first);
+    let Ok(BenchReply::Log(again)) = rig.command(BenchCommand::TakeLog) else {
+        panic!("no log")
+    };
+    assert_eq!(again, log);
+}
+
+#[test]
+fn a_rewind_says_how_much_of_a_taken_log_is_void() {
+    let rig = Rig::even();
+    for _ in 0..4 {
+        rig.run(BenchCommand::Step);
+    }
+    let Ok(BenchReply::Log(log)) = rig.command(BenchCommand::TakeLog) else {
+        panic!("no log")
+    };
+    let last = log.records().iter().filter(|r| r.turn() == 3).count();
+    assert!(last > 0);
+    rig.bench.send(3, BenchCommand::StepBack).unwrap();
+    let BenchNotice::LogShortened(void) = rig.bench.notices().recv().unwrap() else {
+        panic!("no notice")
+    };
+    assert_eq!(void, last as u64);
+}
+
+#[test]
+fn one_machine_without_rewind_leaves_the_bench_without() {
+    let rig = Rig::new(&[60, NO_REWIND], &[], both(), |_, _| Duration::ZERO);
+    rig.run(BenchCommand::Step);
+    assert_eq!(rig.bench.state().rewind, None);
+    assert!(matches!(
+        rig.command(BenchCommand::RewindHold(true)),
+        Err(BenchCommandError::NoHistory)
+    ));
+    assert_eq!(rig.fields(), [1, 0]);
+}
+
+#[test]
+fn slots_belong_to_one_bench() {
+    let scratch = Scratch::new();
+    let rig = Rig::even();
+    let slots = BenchSlots::new(
+        &scratch.0.join("bench"),
+        rig.bench.state().identity.unwrap(),
+    );
+    assert!(slots.read(1).unwrap().is_none());
+    rig.run(BenchCommand::Step);
+    let state = rig.save();
+    slots.write(1, &state).unwrap();
+    assert_eq!(slots.read(1).unwrap(), Some(state.clone()));
+    assert!(slots.read(2).unwrap().is_none());
+    rig.run(BenchCommand::Step);
+    rig.run(BenchCommand::Load(slots.read(1).unwrap().unwrap()));
+    assert_eq!(rig.save(), state);
+
+    let other = Rig::new(&[60, 50], &[], both(), |_, _| Duration::ZERO);
+    let identity = other.bench.state().identity.unwrap();
+    assert_ne!(BenchSlots::new(&scratch.0, identity).path(1), slots.path(1));
+    assert!(matches!(
+        other.command(BenchCommand::Load(state)),
+        Err(BenchCommandError::Load(LoadError::Identity(_)))
+    ));
+}

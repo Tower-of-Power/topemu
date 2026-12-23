@@ -88,7 +88,7 @@ lists:
         ; H16 suppresses the two bytes above $D000.
         .byte $FF, $3D, $CF, 0
         ; The map reads remain visible even as both patterns are in holes.
-        .byte <map, $20, >map, $3E, 16
+        .byte <map, $60, >map, $3E, 16
         .byte 0, 0
         .res $50-(*-lists), 0
 

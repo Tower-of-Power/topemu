@@ -44,10 +44,10 @@ use top_core::{
         Board, BootError, BootMode, DebugRequest, IplIdentity, IplRequest, Machine, Memory,
         Msu1Source, RtcBootPolicy, RtcDirtyState, RtcPersistRecord, SNES_MAX_INTERLACED_HEIGHT,
         SNES_PRESENT_WIDTH, ST018_SRAM_BYTES, SgbBiosInput, SgbBiosSpec, SgbBootError,
-        SgbComposition, Snes, SnesAvPrefix, SnesAvStage, SnesField, SnesLogicalTarget,
-        SnesMemoryWrite, SnesPresentBuffer, SnesPresentationInfo, St018FirmwareInput, StopOutcome,
-        XBAND_KEYBOARD_QUEUE_CAP, XbandFirmwareInput, XbandFirmwareSpec, board::PowerOnPolicy,
-        cart::Mapper,
+        SgbComposition, Snes, SnesAvPrefix, SnesAvStage, SnesDebugExt, SnesExt, SnesField,
+        SnesInputExt, SnesLogicalTarget, SnesMemoryWrite, SnesPresentBuffer, SnesPresentationInfo,
+        SnesStateExt, St018FirmwareInput, StopOutcome, XBAND_KEYBOARD_QUEUE_CAP,
+        XbandFirmwareInput, XbandFirmwareSpec, board::PowerOnPolicy, cart::Mapper,
     },
 };
 use top_host_api::{
@@ -928,22 +928,22 @@ impl SnesSession {
     }
 
     #[must_use]
-    pub const fn board(&self) -> Board {
+    pub fn board(&self) -> Board {
         self.system.snes_board()
     }
 
     #[must_use]
-    pub const fn mapper(&self) -> Mapper {
+    pub fn mapper(&self) -> Mapper {
         self.system.snes_mapper()
     }
 
     #[must_use]
-    pub const fn multitap_enabled(&self) -> bool {
+    pub fn multitap_enabled(&self) -> bool {
         self.system.snes_multitap_enabled()
     }
 
     #[must_use]
-    pub const fn has_xband(&self) -> bool {
+    pub fn has_xband(&self) -> bool {
         self.system.snes_has_xband()
     }
 
@@ -978,7 +978,7 @@ impl SnesSession {
     }
 
     #[must_use]
-    pub const fn ticks_per_second(&self) -> NonZeroU64 {
+    pub fn ticks_per_second(&self) -> NonZeroU64 {
         if self.system.snes_board().pal() {
             PAL_TICKS_PER_SECOND
         } else {
@@ -989,7 +989,7 @@ impl SnesSession {
     /// Exact rational master-clock frequency in Hz (`236,250,000 / 11` NTSC or
     /// `21,281,370 / 1` PAL).
     #[must_use]
-    pub const fn ticks_per_second_ratio(&self) -> Ratio {
+    pub fn ticks_per_second_ratio(&self) -> Ratio {
         if self.system.snes_board().pal() {
             ratio(21_281_370, 1)
         } else {
@@ -1045,7 +1045,7 @@ impl SnesSession {
     /// Resolved normalized PRG SHA-256 used for `Hardcore` achievement lookup
     /// (never the raw copier-prefixed file digest).
     #[must_use]
-    pub const fn hardcore_lookup_digest(&self) -> [u8; 32] {
+    pub fn hardcore_lookup_digest(&self) -> [u8; 32] {
         self.system.snes_media_digest()
     }
 

@@ -26,7 +26,7 @@ use top_core::{
     SubmitError, System, Time,
     cartridge::ngp::{FlashSave, FlashSaveError, Profile, SaveIdentity},
     ngp::{
-        BootError, Cartridge, ConsoleProfile, Input, Inputs, Model, Ngp, Start, flash_key,
+        BootError, Cartridge, ConsoleProfile, Input, Inputs, Model, Ngp, NgpExt, Start, flash_key,
         persist::{
             self, Capture, CartBody, Expected, FormatError, Loaded, Outcome, ProfileBody, Terminal,
             VERSION, Warning, Writer, unseal,

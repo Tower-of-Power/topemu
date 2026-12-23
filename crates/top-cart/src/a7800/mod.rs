@@ -8,7 +8,7 @@
 //!
 //! The fixed-size A78 envelope describes a ROM's intended cartridge, peripherals
 //! and TV profile. Decode it into claims and resolve those claims to the board
-//! configuration used by `top-core/src/a7800/cart`. The loader also accepts raw ROMs
+//! configuration used by `top-a7800/src/cart`. The loader also accepts raw ROMs
 //! whose identity or explicit configuration supplies the required board facts.
 //! Confidence below distinguishes format documentation, emulator behavior,
 //! measurements on media and TopEmu policy. \[1\]\[2\]\[3\]
@@ -159,6 +159,7 @@
 //!    and the Mega Drive header parser in `top-cart`.
 
 mod header;
+pub mod mapper;
 
 #[cfg(any(feature = "identify", feature = "board-exceptions"))]
 mod resolver;

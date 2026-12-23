@@ -73,10 +73,7 @@ use top_bus::guest::{
     GuestAccess, GuestCpu, GuestDetail, GuestDiagnostic, GuestDiagnosticKind as Rule, GuestLatch,
 };
 
-use super::{
-    Nes, NesBoard, NesConsoleProfile, NesMachine,
-    machine::{RicohCpu, WRAM_LEN},
-};
+use super::{Nes, NesBoard, NesConsoleProfile, NesExt, NesMachine, RicohCpu, machine::WRAM_LEN};
 use crate::System;
 
 const INITIAL_RESET_M2: u64 = 7;
@@ -195,10 +192,10 @@ impl NesFaultProbe {
             tracking: Tracking {
                 latch: GuestLatch::default(),
                 written: [0; WRAM_LEN / 8],
-                ram_armed: system.cut().edge <= initial_reset_ticks && system.debug_epoch == 0,
+                ram_armed: system.cut().edge <= initial_reset_ticks && system.debug_epoch() == 0,
                 instruction: None,
                 pads: [PadWatch::default(); 2],
-                out_high: system.machine.sys.joy.out_latched & 1 != 0,
+                out_high: system.machine().joy.out_latched & 1 != 0,
                 dmc_held_port: None,
                 sprite: SpriteWatch::default(),
             },

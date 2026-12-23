@@ -930,6 +930,8 @@ mod tests {
     #[test]
     fn high_score_resolves_from_header_and_catalogue_with_cold_override() {
         let mut bytes = image(4, 32_768);
+        // The envelope agrees with the title's joystick ports.
+        bytes[0x37..0x39].fill(1);
         bytes[0x3a] = 1;
         let hinted = resolve(&bytes, BoardChoice::Auto).unwrap();
         assert_eq!(hinted.board().expansion, Expansion::HighScore);

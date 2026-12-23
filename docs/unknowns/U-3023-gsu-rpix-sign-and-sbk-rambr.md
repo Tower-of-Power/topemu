@@ -10,7 +10,7 @@ impact_note: "8bpp `RPIX`, `SBK` after `STW`, and 128 KiB bitmap layouts."
 
 - System — `snes`
 - Impact — low
-- Source keys and contract — S-SNES-GSU (issue #911), `crates/top-core/src/snes/chips/superfx.rs`, M-SNES epic #651
+- Source keys and contract — S-SNES-GSU (issue #911), `crates/top-snes/src/chips/superfx.rs`, M-SNES epic #651
 
 ## Question
 
@@ -30,4 +30,4 @@ Run a GSU test ROM on real hardware that executes `RPIX` on pixel `$80` in 8bpp 
 
 ## Current implementation choice
 
-Follow four-emulator consensus: `RPIX` clears `SFR.S` (bit-15 test on zero-extended byte), all eight load/store opcodes update `RAMADDR`, `SBK` uses live `RAMBR`, and `SCBR` ignores `RAMBR` (`crates/top-core/src/snes/chips/superfx.rs`, §3 and §6).
+Follow four-emulator consensus: `RPIX` clears `SFR.S` (bit-15 test on zero-extended byte), all eight load/store opcodes update `RAMADDR`, `SBK` uses live `RAMBR`, and `SCBR` ignores `RAMBR` (`crates/top-snes/src/chips/superfx.rs`, §3 and §6).

@@ -272,6 +272,16 @@ impl Audio {
         mono_level(self.stems[0] + self.stems[1])
     }
 
+    /// Number of clock starts before the next level can change.
+    #[must_use]
+    pub const fn clocks_before_closure(&self) -> u8 {
+        match self.phase {
+            0..=37 => OUTPUT[0] - self.phase,
+            38..=149 => OUTPUT[1] - self.phase,
+            _ => PERIOD - self.phase + OUTPUT[0],
+        }
+    }
+
     /// The write registers this block decodes.
     #[must_use]
     pub const fn decodes(register: u8) -> bool {

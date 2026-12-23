@@ -93,6 +93,13 @@ pub fn family(value: Option<&str>) -> FamilyChoice {
         .unwrap_or_default()
 }
 
+/// Whether the cartridge system option lists this family.
+pub fn offers(family: Family) -> bool {
+    FAMILY_CHOICES
+        .iter()
+        .any(|&(_, _, choice)| choice == FamilyChoice::Explicit(family))
+}
+
 pub fn pbc_launch(environment: Environment) -> Result<PbcLaunch, &'static str> {
     PbcLaunch::resolve(
         variable(environment, PbcLaunch::HOST).as_deref(),

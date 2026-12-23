@@ -2,7 +2,7 @@
 ; Project-authored open Game Boy monochrome boot ROM body (DMG / MGB, 256 bytes).
 ;
 ; Clean-room implementation from firmware/gb-boot/README.md (R-BOOT #766),
-; crates/top-core/src/gb/boot.rs, and crates/top-core/src/gb/board.rs (R-SYS #761).
+; crates/top-gb/src/boot.rs, and crates/top-gb/src/board.rs (R-SYS #761).
 ;
 ; Properties:
 ; - Contains ZERO Nintendo logo bytes: logo tiles are expanded live at runtime

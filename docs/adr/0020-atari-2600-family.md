@@ -35,14 +35,13 @@ RAM, ports and timer. Keep mapper modules in `top_a2600::cart`, which
 `top_core::a2600::cart` re-exports. Keep chip
 crates under the architecture lint, free of host formats and I/O.
 
-The [top-a2600] crate is the family crate. It owns the right-jack
+The [top-a2600] crate is the family crate. It owns the [controller and jack models][I/O], the right-jack
 [24LC256 EEPROM][eeprom] (`SaveKey` and `AtariVox`) and the [cartridge
 logic][cartridge]: the bus trait, every mapper scheme (tier 1 and tier 2,
 the 3E family, DPC, the ARM carts DPC+/CDF/CDFJ and the Supercharger with its
 tape), the three backing-space numbers and the unit tests that drive a
 mapper or the EEPROM directly. Run `cargo test -p top-a2600 --lib` to
-exercise them independently. Its dependencies are `top-6502`, `top-arm`,
-`top-bus`, `top-cart` (for `Scheme` and `MapperError`) and `top-state`.
+exercise them independently. The I/O models use the TIA colour-clock and line periods from `top-tia`.
 `top_core::a2600` keeps `System<A2600>`, the scheduler, the state adapters
 and the debugger, and re-exports the moved items through its own `eeprom`
 and `cart` modules. The write-cycle length depends on `Config` and
@@ -561,7 +560,7 @@ and their frame-step target in ADR-0013.
 [TIA]: ../../crates/top-tia/src/lib.rs
 [RIOT]: ../../crates/top-riot/src/lib.rs
 [cartridge]: ../../crates/top-a2600/src/cart/mod.rs
-[I/O]: ../../crates/top-core/src/a2600/io.rs
+[I/O]: ../../crates/top-a2600/src/io.rs
 [top-a2600]: ../../crates/top-a2600/src/lib.rs
 [eeprom]: ../../crates/top-a2600/src/eeprom.rs
 [unknowns]: ../unknowns/INDEX.md
@@ -577,5 +576,5 @@ and their frame-step target in ADR-0013.
 [catalogue]: ../../crates/top-cart/src/a2600_catalogue.tsv
 [firmware catalogue]: ../../crates/top-content/src/firmware.rs
 [MediaControl]: ../../crates/top-host-api/src/lib.rs
-[standalone_ids]: ../../crates/top-core/tests/standalone_ids.rs
+[standalone_ids]: ../../crates/top-systems/tests/standalone_ids/a2600.rs
 [CONTRIBUTING]: ../../CONTRIBUTING.md

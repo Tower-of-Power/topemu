@@ -136,7 +136,7 @@
 //!   rewound pass cannot disturb them. A hit's occurrence is the rule's match count, while
 //!   the `occurrence` of a reported `DebugStop` is the core's ordinal among the stops at
 //!   that edge, so the two differ once earlier hits have resumed.
-//! - **Hardware viewers** (`ngp_views`, F-NGP-DBG3). [`Probe::ngp_view`] copies the graphics
+//! - **Hardware viewers** (`ngp_views`, F-NGP-DBG3). [`NgpProbeExt::ngp_view`] copies the graphics
 //!   chip (registers, tile maps, sprites with their chains resolved, shade LUTs, palette RAM,
 //!   tiles, the window, the raster and the values the line in progress latched), the
 //!   TMP95C061 peripherals (interrupt requests and levels, timers, micro-DMA channels and
@@ -164,8 +164,8 @@ use top_core::{
     Apply, Event, Flow, Inspect, Observer, Play, ProbeEvent, Rewind, RuleMatch, RunOutcome, Slot,
     StopRequest, StopSite, System, TableKind, Time,
     ngp::{
-        InstructionByte, InstructionIteration, Machine, Ngp, Registers, SoundEvent, TraceObserver,
-        disassemble,
+        InstructionByte, InstructionIteration, Machine, Ngp, NgpDebugExt, NgpExt, NgpViewExt,
+        Registers, SoundEvent, TraceObserver, disassemble,
     },
 };
 use top_host_api::observe::{StackBoundary, StackFlow, StackLevel};
@@ -173,10 +173,10 @@ use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, CallHistory, CdlConfig, CdlSummary,
     DebugCpu, DebugError, DebugStop, FreezeEntry, LastWriter, ListingLine, Location,
     MAX_TRACE_BYTES, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
-    MemorySearchRevision, MemorySearchSummary, NgpBiosLogView, NgpHardwareView, NgpProfilerView,
-    Probe, Register, RegisterPoke, Rule, RuleAction, RuleHit, RuleHitCategory, RuleId,
-    RuleSelector, RuleStatus, RuleTrigger, SourceId, StepUnit, StopDetail, StopReason, TraceConfig,
-    TraceCpuMask, TraceEntry, TraceLogView, TraceRegisters, TranscriptView,
+    MemorySearchRevision, MemorySearchSummary, NgpBiosLogView, NgpHardwareView, NgpProbeExt,
+    NgpProfilerView, Probe, Register, RegisterPoke, Rule, RuleAction, RuleHit, RuleHitCategory,
+    RuleId, RuleSelector, RuleStatus, RuleTrigger, SourceId, StepUnit, StopDetail, StopReason,
+    TraceConfig, TraceCpuMask, TraceEntry, TraceLogView, TraceRegisters, TranscriptView,
 };
 use top_probe::ngp::{Cpu as NameCpu, NgpSymbols};
 
@@ -945,6 +945,14 @@ impl top_core::av::AudioSink for PcmCollector<'_> {
 }
 
 impl Probe for NgpDebugSession {
+    fn ngp_ext(&self) -> Option<&dyn NgpProbeExt> {
+        Some(self)
+    }
+
+    fn ngp_ext_mut(&mut self) -> Option<&mut dyn NgpProbeExt> {
+        Some(self)
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         &[
             DebugCpu {
@@ -1362,98 +1370,8 @@ impl Probe for NgpDebugSession {
         Ok(())
     }
 
-    fn ngp_iterations(&self) -> Option<bool> {
-        Some(self.iterations())
-    }
-
-    fn set_ngp_iterations(&mut self, enabled: bool) -> Result<(), DebugError> {
-        self.set_iterations(enabled);
-        Ok(())
-    }
-
     fn steps_fields(&self) -> bool {
         false
-    }
-
-    fn ngp_profiler_enabled(&self) -> Option<bool> {
-        Some(self.profiler.is_some())
-    }
-
-    fn set_ngp_profiler(&mut self, enabled: bool) -> Result<(), DebugError> {
-        if enabled {
-            if self.profiler.is_none() {
-                self.profiler = Some(Profiler::new(self.profiler_epoch));
-                self.exec.obs.stage = Some(profile::Stages::default());
-                // An instruction decoded before the capture began has no start to measure.
-                // It stays for the call history.
-                if let Some(current) = &mut self.exec.obs.current {
-                    current.profiled = false;
-                }
-            }
-        } else if self.profiler.take().is_some() {
-            self.profiler_epoch = self.profiler_epoch.wrapping_add(1);
-            self.exec.obs.stage = None;
-        }
-        Ok(())
-    }
-
-    fn ngp_profiler_view(&self) -> Result<NgpProfilerView, DebugError> {
-        self.profiler
-            .as_ref()
-            .map(Profiler::view)
-            .ok_or(DebugError::Unavailable)
-    }
-
-    fn clear_ngp_profiler(&mut self) -> Result<(), DebugError> {
-        self.profiler
-            .as_mut()
-            .ok_or(DebugError::Unavailable)?
-            .clear();
-        Ok(())
-    }
-
-    fn ngp_hardware(&self) -> bool {
-        true
-    }
-
-    fn ngp_view(&self) -> Result<NgpHardwareView, DebugError> {
-        ngp_views::capture(&self.system).ok_or(DebugError::Unavailable)
-    }
-
-    fn ngp_bios_log_tracking(&self) -> Option<bool> {
-        Some(self.exec.obs.bios.is_some())
-    }
-
-    fn set_ngp_bios_log(&mut self, enabled: bool) -> Result<(), DebugError> {
-        if enabled {
-            if self.exec.obs.bios.is_none() {
-                self.exec.obs.bios = Some(BiosLog::new(self.bios_epoch, self.bios_table()));
-            }
-        } else if self.exec.obs.bios.take().is_some() {
-            self.bios_epoch = self.bios_epoch.wrapping_add(1);
-        }
-        Ok(())
-    }
-
-    fn ngp_bios_log_view(&self) -> Result<NgpBiosLogView, DebugError> {
-        self.exec
-            .obs
-            .bios
-            .as_ref()
-            .map(BiosLog::view)
-            .ok_or(DebugError::Unavailable)
-    }
-
-    fn clear_ngp_bios_log(&mut self) -> Result<(), DebugError> {
-        let epoch = self.bios_epoch.wrapping_add(1);
-        self.exec
-            .obs
-            .bios
-            .as_mut()
-            .ok_or(DebugError::Unavailable)?
-            .clear(epoch);
-        self.bios_epoch = epoch;
-        Ok(())
     }
 
     fn last_writer_tracking(&self) -> Option<bool> {
@@ -1561,6 +1479,98 @@ impl Probe for NgpDebugSession {
 
     fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
+    }
+}
+
+impl NgpProbeExt for NgpDebugSession {
+    fn ngp_iterations(&self) -> Option<bool> {
+        Some(self.iterations())
+    }
+
+    fn set_ngp_iterations(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.set_iterations(enabled);
+        Ok(())
+    }
+
+    fn ngp_profiler_enabled(&self) -> Option<bool> {
+        Some(self.profiler.is_some())
+    }
+
+    fn set_ngp_profiler(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            if self.profiler.is_none() {
+                self.profiler = Some(Profiler::new(self.profiler_epoch));
+                self.exec.obs.stage = Some(profile::Stages::default());
+                // An instruction decoded before the capture began has no start to measure.
+                // It stays for the call history.
+                if let Some(current) = &mut self.exec.obs.current {
+                    current.profiled = false;
+                }
+            }
+        } else if self.profiler.take().is_some() {
+            self.profiler_epoch = self.profiler_epoch.wrapping_add(1);
+            self.exec.obs.stage = None;
+        }
+        Ok(())
+    }
+
+    fn ngp_profiler_view(&self) -> Result<NgpProfilerView, DebugError> {
+        self.profiler
+            .as_ref()
+            .map(Profiler::view)
+            .ok_or(DebugError::Unavailable)
+    }
+
+    fn clear_ngp_profiler(&mut self) -> Result<(), DebugError> {
+        self.profiler
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .clear();
+        Ok(())
+    }
+
+    fn ngp_hardware(&self) -> bool {
+        true
+    }
+
+    fn ngp_view(&self) -> Result<NgpHardwareView, DebugError> {
+        ngp_views::capture(&self.system).ok_or(DebugError::Unavailable)
+    }
+
+    fn ngp_bios_log_tracking(&self) -> Option<bool> {
+        Some(self.exec.obs.bios.is_some())
+    }
+
+    fn set_ngp_bios_log(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            if self.exec.obs.bios.is_none() {
+                self.exec.obs.bios = Some(BiosLog::new(self.bios_epoch, self.bios_table()));
+            }
+        } else if self.exec.obs.bios.take().is_some() {
+            self.bios_epoch = self.bios_epoch.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    fn ngp_bios_log_view(&self) -> Result<NgpBiosLogView, DebugError> {
+        self.exec
+            .obs
+            .bios
+            .as_ref()
+            .map(BiosLog::view)
+            .ok_or(DebugError::Unavailable)
+    }
+
+    fn clear_ngp_bios_log(&mut self) -> Result<(), DebugError> {
+        let epoch = self.bios_epoch.wrapping_add(1);
+        self.exec
+            .obs
+            .bios
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .clear(epoch);
+        self.bios_epoch = epoch;
+        Ok(())
     }
 }
 

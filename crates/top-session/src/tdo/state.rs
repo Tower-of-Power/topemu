@@ -2,7 +2,7 @@
 use alloc::{collections::VecDeque, vec::Vec};
 use top_core::{
     Slot, System,
-    tdo::{PBUS_SLOTS, Tdo, TdoFileTools, TdoMachine},
+    tdo::{PBUS_SLOTS, Tdo, TdoFileTools, TdoMachine, prelude::*},
 };
 use top_host_api::{StateContext, StateError, StateToken, Time};
 use top_state::{Get, HashCache, Put, Scratch, StateHash, Xxh64, file};

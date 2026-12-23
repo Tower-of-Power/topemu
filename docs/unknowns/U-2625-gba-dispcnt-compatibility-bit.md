@@ -2,7 +2,7 @@
 system: gba
 component: "Which Advance-mode writes to DISPCNT bit 3 can be read back, and when can hardware enter GB compatibility"
 question: "Which Advance-mode writes to DISPCNT bit 3 can be read back, and when can hardware enter GB compatibility?"
-impact: unrated
+impact: low
 filed_from: "S-GBA-PPU (#468)"
 ---
 # U-2625 — Which Advance-mode writes to DISPCNT bit 3 can be read back, and when can hardware enter GB compatibility

@@ -3101,15 +3101,13 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
         self.exec.combined_boundary_horizon().unwrap_or(u64::MAX)
     }
     fn retain_boundary(&mut self, master: u8, at: u64, _: Option<u32>) {
-        self.exec.retain_sh_boundary(master, at);
+        self.exec.retain_forward_boundary(master, at);
     }
     fn probe(&mut self, event: &ProbeEvent) {
         if Self::OBSERVED {
-            if matches!(event, ProbeEvent::InsnEnd { .. }) {
-                self.exec.probe_committed(event, Some(self.at));
-            } else {
-                self.exec.probe(event);
-            }
+            let commit = matches!(event, ProbeEvent::InsnEnd { .. }).then_some(self.at);
+            self.exec
+                .probe_with_rules(event, commit, super::SH2_PROBE_RULES);
         }
     }
 }

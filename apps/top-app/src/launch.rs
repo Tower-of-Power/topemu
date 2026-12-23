@@ -718,6 +718,7 @@ pub(crate) fn sms_settings(
         | Family::NeoGeoCd
         | Family::Atari2600
         | Family::Atari5200
+        | Family::Atari8Bit
         | Family::NeoGeoPocket
         | Family::NeoGeoPocketColor
         | Family::NeoGeo
@@ -1658,6 +1659,14 @@ fn stage_bytes_with_key(
     }
     if resolution.family == Family::Atari5200 {
         return a5200::stage(config, folders, source, key, bytes, resolution);
+    }
+    if resolution.family == Family::Atari8Bit {
+        return Err(refuse(
+            Some(&key),
+            load_error::unsupported_family(top_session::UnsupportedCartridgeFamily(
+                resolution.family.label(),
+            )),
+        ));
     }
     if resolution.family.is_pocket() {
         return ngp::stage(config, folders, source, key, bytes, resolution);
@@ -3270,7 +3279,7 @@ impl Staged {
         let firmware = md.firmware.clone();
         let symbols = md.symbols.symbols.clone();
         Runtime::spawn_with(clock, save_path, options, move |save| {
-            let session = media
+            let mut session = media
                 .session(
                     top_runtime::mdcd::CartridgeLaunch {
                         settings: &settings,
@@ -3284,8 +3293,6 @@ impl Staged {
                     identity,
                 )
                 .map_err(|error| io::Error::other(load_error::Refused(error)))?;
-            crate::diagnostic_log::stderr!("topemu: {}", top_runtime::megasd::HACK);
-            let mut session = session;
             *session.symbols() = symbols;
             Ok(session)
         })

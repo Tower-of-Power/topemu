@@ -3,14 +3,14 @@ system: a7800
 component: "Console switches seen by 2600 software"
 question: "In 2600 mode, does SWCHB D3 carry the Pause button exactly as in 7800 mode, and do PB2/PB4 keep controlling the pin-6 supply?"
 impact: low
-filed_from: "[Atari 7800 I/O specification](../../crates/top-core/src/a7800/io.rs) (S-A78-IO #588) on 2026-12-21"
+filed_from: "[Atari 7800 I/O specification](../../crates/top-a7800/src/io.rs) (S-A78-IO #588) on 2026-12-21"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1847 — Console switches seen by 2600 software
 
 - System — `a7800`
 - Impact — low
-- Source keys and contract — Atari 7800 I/O specification (`crates/top-core/src/a7800/io.rs`, issue #588), M-A78 epic #535
+- Source keys and contract — Atari 7800 I/O specification (`crates/top-a7800/src/io.rs`, issue #588), M-A78 epic #535
 
 ## Question
 

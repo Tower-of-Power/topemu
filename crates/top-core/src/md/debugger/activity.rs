@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::{Md, MdMachine};
+use crate::md::MdPass;
 use crate::{
     AddressRegister, Composition, Exec, Execution, IssuedAccess, MasterActivity, Play,
     RegisterChange, System, TableKind,
@@ -36,8 +37,8 @@ impl Exec for Edge {
     fn resumed(&self, _: &ProbeEvent) -> bool {
         false
     }
-    fn md_activity(&mut self) -> Option<&mut [MasterActivity; 2]> {
-        Some(&mut self.0)
+    fn activity(&mut self, master: u8) -> Option<&mut MasterActivity> {
+        self.0.get_mut(usize::from(master))
     }
 }
 

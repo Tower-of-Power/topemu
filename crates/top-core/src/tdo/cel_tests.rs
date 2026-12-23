@@ -28,7 +28,8 @@ use top_time::Time;
 use super::{
     ARM_MASTER_ID, AUDIO_RATE, MADAM_CEL_MASTER_ID, ROM_LEN, Tdo, TdoConfig, TdoFirmware,
     TdoProfile, TdoVideoArena,
-    tests::{file_bytes, positional_bytes, run_to},
+    prelude::*,
+    tests::{file_bytes, positional_bytes, run_to, tamper},
 };
 use crate::{Inspect, Play, Rewind, RunOutcome, System, TableKind};
 
@@ -177,31 +178,25 @@ fn boot_cel_rom(words: &[(u32, u32)]) -> System<Tdo> {
             .unwrap();
     // Default PPMPC to opaque 1:1 passthrough (`*8 /8`) for CEL1/CEL2 fixtures;
     // CEL3 tests override via `LDPPMP` or direct register writes.
-    sys.machine.sys.bus.madam.write_word(0x0120, 0x1F00_1F00);
+    tamper(&mut sys, |m| m.bus.madam.write_word(0x0120, 0x1F00_1F00));
     sys
 }
 
 fn write_dram_words(sys: &mut System<Tdo>, offset: usize, words: &[u32]) {
     for (idx, &w) in words.iter().enumerate() {
-        assert!(
-            sys.machine
-                .sys
-                .bus
-                .dram
-                .write(offset + idx * 4, &w.to_be_bytes())
-        );
+        assert!(tamper(sys, |m| m
+            .bus
+            .dram
+            .write(offset + idx * 4, &w.to_be_bytes())));
     }
 }
 
 fn write_vram_words(sys: &mut System<Tdo>, offset: usize, words: &[u32]) {
     for (idx, &w) in words.iter().enumerate() {
-        assert!(
-            sys.machine
-                .sys
-                .bus
-                .vram
-                .write(offset + idx * 4, &w.to_be_bytes())
-        );
+        assert!(tamper(sys, |m| m
+            .bus
+            .vram
+            .write(offset + idx * 4, &w.to_be_bytes())));
     }
 }
 
@@ -228,12 +223,12 @@ fn install_bypass_vdl(sys: &mut System<Tdo>, bg_rgb: u32, reload_row0_each_line:
         display_cmd,
     ];
     write_vram_words(sys, 0x0001_0000, &vdl);
-    sys.machine.sys.bus.madam.write_word(0x0580, 0x0021_0000);
-    sys.machine
-        .sys
-        .bus
-        .madam
-        .write_word(0x0008, mctl::CLUT_DMA | mctl::VIDEO_DMA);
+    tamper(sys, |m| {
+        m.bus.madam.write_word(0x0580, 0x0021_0000);
+        m.bus
+            .madam
+            .write_word(0x0008, mctl::CLUT_DMA | mctl::VIDEO_DMA);
+    });
 }
 
 fn dot_code_at(field: &Field<'_>, raster: u16, dot: u16) -> PixelCode {
@@ -577,10 +572,12 @@ fn tie_witness_a_cel_vram_write_vs_vdl_sam_capture() {
             RunOutcome::Reached(Time::tdo(t_align))
         );
         // Align CLIO raster to end of line 4 so line 5 VDL capture lands at `t_capture`.
-        sys.machine.sys.bus.clio.set_vcnt(4);
-        sys.machine.sys.bus.clio.set_hcnt(779);
-        let _ = sys.machine.sys.bus.clio.render_blank_dot();
-        sys.machine.sys.bus.board.dot_epoch = t_align;
+        tamper(&mut sys, |m| {
+            m.bus.clio.set_vcnt(4);
+            m.bus.clio.set_hcnt(779);
+            let _ = m.bus.clio.render_blank_dot();
+            m.bus.board.dot_epoch = t_align;
+        });
 
         let mut log = DotLog::default();
         let end = Time::tdo(t_capture + 2 * line);
@@ -728,7 +725,7 @@ fn tie_witness_c_cel_pause_has_no_clio_timer_interrupt() {
             }
         );
         assert_eq!(sys.tdo_clio().int0_pending_effective() & (1 << 9), 0);
-        assert!(!sys.machine.sys.bus.board.fiq_line);
+        assert!(!sys.machine().bus.board.fiq_line);
         assert_eq!(sys.tdo_registers().r[5], 0);
     }
 }
@@ -1024,7 +1021,7 @@ fn boot_cel_rom_with_override(
     let mut sys =
         System::<Tdo>::tdo_power_on(TdoConfig::stock(TdoProfile::Fz1Usa), firmware, INSTANCE)
             .unwrap();
-    sys.machine.sys.bus.madam.write_word(0x0120, 0x1F00_1F00);
+    tamper(&mut sys, |m| m.bus.madam.write_word(0x0120, 0x1F00_1F00));
     sys
 }
 
@@ -1277,10 +1274,12 @@ fn tie_witness_packed_row_transparent_cost_vs_vdl_sam_capture() {
             sys.run_tdo_until_video(Time::tdo(t_align), &mut s, &mut ()),
             RunOutcome::Reached(Time::tdo(t_align))
         );
-        sys.machine.sys.bus.clio.set_vcnt(4);
-        sys.machine.sys.bus.clio.set_hcnt(779);
-        let _ = sys.machine.sys.bus.clio.render_blank_dot();
-        sys.machine.sys.bus.board.dot_epoch = t_align;
+        tamper(&mut sys, |m| {
+            m.bus.clio.set_vcnt(4);
+            m.bus.clio.set_hcnt(779);
+            let _ = m.bus.clio.render_blank_dot();
+            m.bus.board.dot_epoch = t_align;
+        });
 
         let mut log = DotLog::default();
         let end = Time::tdo(t_capture + 2 * line);
@@ -1484,7 +1483,7 @@ fn packed_mid_packet_and_mid_row_slot_positional_file_round_trips() {
         let mut t = start;
         while t < stop {
             run_to(&mut finder, t);
-            let s = finder.machine.sys.bus.madam.state();
+            let s = finder.machine().bus.madam.state();
             if s.cel_phase() == CelPhase::ScanPixel
                 && s.cel_pkt_mode() == want
                 && (want == CelPacketMode::NeedRowHeader || s.cel_pkt_rem() > 0)
@@ -1525,7 +1524,7 @@ fn packed_mid_packet_and_mid_row_slot_positional_file_round_trips() {
     ] {
         let mut check = make();
         run_to(&mut check, cut);
-        let madam = check.machine.sys.bus.madam.state();
+        let madam = check.machine().bus.madam.state();
         assert_eq!(madam.cel_pkt_mode(), want_mode, "{label} pkt_mode");
         if matches!(want_mode, CelPacketMode::Literal | CelPacketMode::Repeat) {
             assert!(madam.cel_pkt_rem() > 0, "{label} pkt_rem > 0");
@@ -1549,7 +1548,7 @@ fn install_cel3_pixc_vid2_ccb_list(sys: &mut System<Tdo>) {
 
 fn install_cel3_pixc_row0_ccbs(sys: &mut System<Tdo>) {
     // Enable REGCTL2 = VRAM base (0x0020_0000) for framebuffer RMW reads.
-    sys.machine.sys.bus.madam.write_word(0x0138, 0x0020_0000);
+    tamper(sys, |m| m.bus.madam.write_word(0x0138, 0x0020_0000));
 
     // Seed VRAM row 0 (high half) and row 1 (low half) for cols 0..=5:
     let row0_1: [u32; 6] = [
@@ -1562,7 +1561,7 @@ fn install_cel3_pixc_row0_ccbs(sys: &mut System<Tdo>) {
     ];
     write_vram_words(sys, 0x0000, &row0_1);
     // PLUT[1] = rgb555(24,24,24) = 0x6318 for coded 16 bpp AMV CCB.
-    sys.machine.sys.bus.madam.write_word(0x0180, 0x0000_6318);
+    tamper(sys, |m| m.bus.madam.write_word(0x0180, 0x0000_6318));
 
     write_dram_words(sys, 0x1000, &[0x03E0_001F, 0x7C00_0000]);
     write_dram_words(sys, 0x1020, &[0x0000_0000, 0x0000_0000]);
@@ -1746,7 +1745,7 @@ fn synthetic_cel3_pixc_blended_translucent_shadow_golden_through_vid2() {
 }
 
 fn setup_single_translucent_cel(sys: &mut System<Tdo>, color: u16) {
-    sys.machine.sys.bus.madam.write_word(0x0138, 0x0020_0000);
+    tamper(sys, |m| m.bus.madam.write_word(0x0138, 0x0020_0000));
     write_dram_words(sys, 0x1000, &[u32::from(color) << 16, 0]);
     let ccb: [u32; 13] = [
         ccb_flags::LAST
@@ -1903,10 +1902,12 @@ fn tie_witness_pixc_rmw_write_vs_vdl_sam_capture() {
             sys.run_tdo_until_video(Time::tdo(t_align), &mut s, &mut ()),
             RunOutcome::Reached(Time::tdo(t_align))
         );
-        sys.machine.sys.bus.clio.set_vcnt(4);
-        sys.machine.sys.bus.clio.set_hcnt(779);
-        let _ = sys.machine.sys.bus.clio.render_blank_dot();
-        sys.machine.sys.bus.board.dot_epoch = t_align;
+        tamper(&mut sys, |m| {
+            m.bus.clio.set_vcnt(4);
+            m.bus.clio.set_hcnt(779);
+            let _ = m.bus.clio.render_blank_dot();
+            m.bus.board.dot_epoch = t_align;
+        });
 
         let mut log = DotLog::default();
         let end = Time::tdo(t_capture + 2 * line);
@@ -2003,7 +2004,7 @@ fn tie_witness_pixc_rmw_read_vs_sport_flash_fill() {
 }
 
 fn install_mixed_rmw_64x2_ccb(sys: &mut System<Tdo>) {
-    sys.machine.sys.bus.madam.write_word(0x0138, 0x0020_0000);
+    tamper(sys, |m| m.bus.madam.write_word(0x0138, 0x0020_0000));
     // Seed VRAM with red/blue background so translucent blends change every pixel.
     let bg = [0x7C00_001F_u32; 64];
     write_vram_words(sys, 0x0000, &bg);
@@ -2078,7 +2079,7 @@ fn pixc_mid_rmw_slot_positional_file_round_trips() {
         let mut t = start;
         while t < stop {
             run_to(&mut finder, t);
-            let s = finder.machine.sys.bus.madam.state();
+            let s = finder.machine().bus.madam.state();
             if s.cel_phase() == CelPhase::ScanPixel && s.cel_rmw_state() == want {
                 return t;
             }
@@ -2112,7 +2113,7 @@ fn pixc_mid_rmw_slot_positional_file_round_trips() {
         let mut check = make();
         run_to(&mut check, cut);
         assert_eq!(
-            check.machine.sys.bus.madam.state().cel_rmw_state(),
+            check.machine().bus.madam.state().cel_rmw_state(),
             want_rmw,
             "{label} rmw_state"
         );
@@ -2313,38 +2314,40 @@ fn install_cel4_scene_tail_ccbs(sys: &mut System<Tdo>, base_flags: u32) {
 fn make_cel4_matrix_scene(enable_early_busy: bool) -> System<Tdo> {
     let mut sys = boot_cel_rom_with_override(ROM_CEL_DRAM_LAUNCH, 0x0090, 0x6450_0000);
     let q16 = |n: i32| u32::from_be_bytes((n << 16).to_be_bytes());
-    let madam = &mut sys.machine.sys.bus.madam;
-    madam.write_word(0x0138, 0x0020_0000);
-    if enable_early_busy {
-        madam.write_word(0x07F0, matrix_ctrl::EARLY_BUSY);
-    }
-    madam.write_word(0x0600, q16(1));
-    madam.write_word(0x0614, q16(1));
-    madam.write_word(0x0628, q16(1));
-    madam.write_word(0x0640, q16(10));
-    madam.write_word(0x0644, q16(-4));
-    madam.write_word(0x0648, q16(2));
-    madam.write_word(0x0680, q16(160));
-    madam.write_word(0x0650, q16(4));
-    madam.write_word(0x0654, q16(4));
-    madam.write_word(0x0658, 8 << 20);
-    madam.write_word(0x0678, 8 << 20);
-    madam.write_word(0x0674, q16(4));
-    madam.write_word(0x0690, q16(1));
+    tamper(&mut sys, |m| {
+        let madam = &mut m.bus.madam;
+        madam.write_word(0x0138, 0x0020_0000);
+        if enable_early_busy {
+            madam.write_word(0x07F0, matrix_ctrl::EARLY_BUSY);
+        }
+        madam.write_word(0x0600, q16(1));
+        madam.write_word(0x0614, q16(1));
+        madam.write_word(0x0628, q16(1));
+        madam.write_word(0x0640, q16(10));
+        madam.write_word(0x0644, q16(-4));
+        madam.write_word(0x0648, q16(2));
+        madam.write_word(0x0680, q16(160));
+        madam.write_word(0x0650, q16(4));
+        madam.write_word(0x0654, q16(4));
+        madam.write_word(0x0658, 8 << 20);
+        madam.write_word(0x0678, 8 << 20);
+        madam.write_word(0x0674, q16(4));
+        madam.write_word(0x0690, q16(1));
+    });
 
     for (idx, &w) in [0x9BFE_u16, 0xE200, 0x9BFF, 0xFE00, 0x8380]
         .iter()
         .enumerate()
     {
-        sys.machine
-            .sys
-            .bus
-            .dspp
-            .write_n(u16::try_from(idx).unwrap(), w);
+        tamper(&mut sys, |m| {
+            m.bus.dspp.write_n(u16::try_from(idx).unwrap(), w);
+        });
     }
-    sys.machine.sys.bus.dspp.set_running(true);
-    sys.machine.sys.bus.sync_dspp_to_clio();
-    let _ = sys.machine.sys.bus.clio.write_word(0x0024, 0xC002_0F0F);
+    tamper(&mut sys, |m| {
+        m.bus.dspp.set_running(true);
+        m.bus.sync_dspp_to_clio();
+        let _ = m.bus.clio.write_word(0x0024, 0xC002_0F0F);
+    });
 
     write_dram_words(&mut sys, 0x0400, DRAM_CEL4_MATRIX_SCENE);
     install_cel4_scene_ccbs(&mut sys);
@@ -2460,14 +2463,16 @@ fn tie_witness_matrix_commit_vs_cpu_status_and_output_read() {
     for delay in [1u32, 2] {
         for nops in 0..=14usize {
             let mut sys = boot_cel_rom(ROM_CEL_DRAM_LAUNCH);
-            let madam = &mut sys.machine.sys.bus.madam;
-            madam.write_word(0x07F4, matrix_ctrl::DELAY_MASK);
-            madam.write_word(0x07F0, delay);
-            madam.write_word(0x0600, 0x0001_0000);
-            madam.write_word(0x063C, 0x0001_0000);
-            madam.write_word(0x0640, 0x0007_0000);
-            madam.write_word(0x064C, 0x0001_0000);
-            madam.write_word(0x0660, 0xDEAD_BEEF);
+            tamper(&mut sys, |m| {
+                let madam = &mut m.bus.madam;
+                madam.write_word(0x07F4, matrix_ctrl::DELAY_MASK);
+                madam.write_word(0x07F0, delay);
+                madam.write_word(0x0600, 0x0001_0000);
+                madam.write_word(0x063C, 0x0001_0000);
+                madam.write_word(0x0640, 0x0007_0000);
+                madam.write_word(0x064C, 0x0001_0000);
+                madam.write_word(0x0660, 0xDEAD_BEEF);
+            });
 
             let mut code = Vec::with_capacity(nops + 6);
             code.push(0xE3A0_2001); // mov r2, #1 (Op 1: 4x4 MAC)
@@ -2599,10 +2604,12 @@ fn tie_witness_perspective_quad_pixel_vs_vdl_sam_capture() {
             sys.run_tdo_until_video(Time::tdo(t_align), &mut s, &mut ()),
             RunOutcome::Reached(Time::tdo(t_align))
         );
-        sys.machine.sys.bus.clio.set_vcnt(4);
-        sys.machine.sys.bus.clio.set_hcnt(779);
-        let _ = sys.machine.sys.bus.clio.render_blank_dot();
-        sys.machine.sys.bus.board.dot_epoch = t_align;
+        tamper(&mut sys, |m| {
+            m.bus.clio.set_vcnt(4);
+            m.bus.clio.set_hcnt(779);
+            let _ = m.bus.clio.render_blank_dot();
+            m.bus.board.dot_epoch = t_align;
+        });
 
         let mut log = DotLog::default();
         let end = Time::tdo(t_capture + 2 * line);
@@ -2838,9 +2845,11 @@ fn guest_faults_check_cel_header_and_live_pointer_ranges() {
         );
         write_dram_words(&mut sys, DATA as usize, &[LAST | SKIP, 0, 0, 0, 0, 0]);
         write_vram_words(&mut sys, 0xF_FFFC, &[LAST | ABSOLUTE]);
-        let madam = &mut sys.machine.sys.bus.madam;
-        madam.write_word(0x5A4, head);
-        madam.write_word(0x100, 1);
+        tamper(&mut sys, |m| {
+            let madam = &mut m.bus.madam;
+            madam.write_word(0x5A4, head);
+            madam.write_word(0x100, 1);
+        });
         let mut faults = super::TdoFaultProbe::default();
         super::tests::run_faults_to(&mut sys, 4_000_000, &mut faults);
         match (faults.found(), expected) {
@@ -2919,23 +2928,25 @@ fn arm_cel_chain_inherits_stepped_regis_geometry_at_the_ccb_boundary() {
 #[test]
 fn arm_matrix_prediv_short_div_and_reserved_bank_transitions() {
     let mut sys = boot_cel_rom(ROM_CEL_DRAM_LAUNCH);
-    let madam = &mut sys.machine.sys.bus.madam;
-    // Op 9 will consume the second bank. First use the ARM set/clear alias
-    // and a reserved trigger to make that bank B0.
-    for (addr, value) in [
-        (0x0650, 0x40000),
-        (0x0654, 0x80000),
-        (0x0658, 0x80000),
-        (0x0674, 0x40000),
-        (0x0698, 0x4000),
-        (0x069C, 0x2000),
-        (0x0640, 0),
-        (0x0680, 0xFFFF_0000),
-        (0x0684, 0x1234),
-        (0x068C, 0x5678),
-    ] {
-        madam.write_word(addr, value);
-    }
+    tamper(&mut sys, |m| {
+        let madam = &mut m.bus.madam;
+        // Op 9 will consume the second bank. First use the ARM set/clear alias
+        // and a reserved trigger to make that bank B0.
+        for (addr, value) in [
+            (0x0650, 0x40000),
+            (0x0654, 0x80000),
+            (0x0658, 0x80000),
+            (0x0674, 0x40000),
+            (0x0698, 0x4000),
+            (0x069C, 0x2000),
+            (0x0640, 0),
+            (0x0680, 0xFFFF_0000),
+            (0x0684, 0x1234),
+            (0x068C, 0x5678),
+        ] {
+            madam.write_word(addr, value);
+        }
+    });
     write_dram_words(
         &mut sys,
         0x0400,

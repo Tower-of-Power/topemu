@@ -3,7 +3,7 @@ system: a7800
 component: "Small cartridge RAM decode"
 question: "Which other PCB revisions mirror or partially decode their 8 KiB SRAM, and does the 2 KiB Rescue on Fractalus circuit decode beyond $4fff?"
 impact: medium
-filed_from: "[S-A78-CART board specification](../../crates/top-core/src/a7800/cart/mod.rs) and [S-A78-CART container specification](../../crates/top-cart/src/a7800/mod.rs) (issue #581)"
+filed_from: "[S-A78-CART board specification](../../crates/top-a7800/src/cart/mod.rs) and [S-A78-CART container specification](../../crates/top-cart/src/a7800/mod.rs) (issue #581)"
 ---
 # U-1828 — Small cartridge RAM decode
 
@@ -21,7 +21,7 @@ CPU and MARIA may read different bytes at the edges of the RAM aperture if a mir
 
 ## What the references say
 
-The Stolberg guide documents $6000–$7fff on 8 KiB SuperGame boards and duplicated 256-byte pages at $4000–$4fff on Rescue on Fractalus (period notes). The traced C300565 sheet 1 confirms the high-half decode for its 6264 configuration. A7800 v5.2 uses a larger window in the generic profile (single-source, A7800). See the [S-A78-CART board specification](../../crates/top-core/src/a7800/cart/mod.rs) and [S-A78-CART container specification](../../crates/top-cart/src/a7800/mod.rs) for source locations.
+The Stolberg guide documents $6000–$7fff on 8 KiB SuperGame boards and duplicated 256-byte pages at $4000–$4fff on Rescue on Fractalus (period notes). The traced C300565 sheet 1 confirms the high-half decode for its 6264 configuration. A7800 v5.2 uses a larger window in the generic profile (single-source, A7800). See the [S-A78-CART board specification](../../crates/top-a7800/src/cart/mod.rs) and [S-A78-CART container specification](../../crates/top-cart/src/a7800/mod.rs) for source locations.
 
 ## How it could be settled
 

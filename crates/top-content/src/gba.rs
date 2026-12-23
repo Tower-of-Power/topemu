@@ -193,8 +193,9 @@ mod tests {
         use top_core::{
             System,
             gba::{
-                GBA_BEHAVIOR_EPOCH, Gba, GbaConfig, GbaConsole, GbaContent, GbaCut, GbaEntry,
-                GbaFirmwareSource, GbaIdentity, Size, layout_identity, resolve_gba_firmware,
+                GBA_BEHAVIOR_EPOCH, Gba, GbaConfig, GbaConsole, GbaContent, GbaCut, GbaDebugExt,
+                GbaEntry, GbaExt, GbaFirmwareSource, GbaIdentity, Size, layout_identity,
+                resolve_gba_firmware,
             },
         };
 

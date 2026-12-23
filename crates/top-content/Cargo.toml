@@ -19,7 +19,7 @@ sha2 = { version = "0.10", default-features = false }
 # mp3-gapless-v1. Scalar only: no default features and no opt-simd*.
 symphonia = { version = "=0.6.1", default-features = false, features = ["wav", "pcm", "flac", "mp3"] }
 top-cart = { path = "../top-cart", features = ["identify"] }
-top-core = { path = "../top-core" }
+top-core = { package = "top-systems", path = "../top-systems" }
 top-music = { path = "../top-music" }
 # ZipIterable preserves duplicate member names and uses bounded metadata memory.
 # The zstd-rs feature selects the Rust backend for both archive crates.
@@ -30,7 +30,7 @@ sevenz-rust2 = { version = "0.27", default-features = false, features = ["brotli
 png = "0.18"
 sha2 = { version = "0.10", default-features = false }
 top-mmi-synth = { path = "../top-mmi-synth" }
-top-core = { path = "../top-core" }
+top-core = { package = "top-systems", path = "../top-systems" }
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress"] }
 
 [lints]

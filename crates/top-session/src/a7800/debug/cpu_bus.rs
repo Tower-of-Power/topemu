@@ -89,6 +89,7 @@ fn record_fetch(
     }
 }
 
+#[allow(clippy::too_many_lines)] // One arm per board event.
 fn bus_view(probe: &dyn A7800Probe) -> Option<A7800CpuBusView> {
     use top_core::a7800::{CpuWait, GuestBoardEvent};
 
@@ -224,7 +225,7 @@ fn bus_view(probe: &dyn A7800Probe) -> Option<A7800CpuBusView> {
 use alloc::{boxed::Box, string::String, vec::Vec};
 use top_core::{
     CycleKind, CycleStatus, Time,
-    a7800::{BusMaster, DebugPhase, SallyAccessKind, SallyDirection},
+    a7800::{A7800DebugExt, A7800Ext, BusMaster, DebugPhase, SallyAccessKind, SallyDirection},
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, CpuAccess, CpuActivity, DebugCpu,
@@ -848,12 +849,11 @@ impl Probe for A7800Session {
                 return Err(DebugError::Refused);
             }
         }
-        use top_host_api::A7800MemoryRegion as Region;
         let space = match location.region {
-            Region::ConsoleRam => mutation::BASE_RAM,
-            Region::RiotRam => mutation::RIOT_RAM,
-            Region::CartridgeRam => mutation::CART_RAM,
-            Region::HscSram => mutation::HSC_SRAM,
+            top_host_api::A7800MemoryRegion::ConsoleRam => mutation::BASE_RAM,
+            top_host_api::A7800MemoryRegion::RiotRam => mutation::RIOT_RAM,
+            top_host_api::A7800MemoryRegion::CartridgeRam => mutation::CART_RAM,
+            top_host_api::A7800MemoryRegion::HscSram => mutation::HSC_SRAM,
             _ => return Err(DebugError::Refused),
         };
         self.edit_debug_ram(

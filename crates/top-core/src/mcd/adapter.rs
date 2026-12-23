@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! MD view of the CD expansion connector during one serial window.
 use super::{
-    MdExt, MdMachine,
+    MdExt, MdMachine, VDP_FAULT_SOURCE,
     chips::{Chips, DMA},
     decode::{Route, Target},
     scheduler::{DeviceEdges, DeviceView, Devices, ExpansionRoute, LocalDecode},
@@ -344,7 +344,7 @@ impl MdMachine {
         let reached = super::scheduler::Runtime::new(&mut self.island, &mut devices, exec, from)
             .run_window::<PLAY>();
         if let Some((at, error)) = self.chips.error {
-            exec.stop_device(at, error);
+            exec.stop_device(at, VDP_FAULT_SOURCE, error);
         }
         reached
     }

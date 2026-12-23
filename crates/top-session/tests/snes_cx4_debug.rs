@@ -6,8 +6,8 @@ use core::num::NonZeroU64;
 use top_core::{
     System, Time,
     snes::{
-        Board, BootMode, Cx4BoardSpec, Cx4FirmwareInput, IplRequest, Snes, board::PowerOnPolicy,
-        snes_cx4_synthetic_data_rom,
+        Board, BootMode, Cx4BoardSpec, Cx4FirmwareInput, IplRequest, Snes, SnesExt,
+        board::PowerOnPolicy, snes_cx4_synthetic_data_rom,
     },
 };
 use top_host_api::{
@@ -138,9 +138,10 @@ fn cx4_debugger_context_disassembly_memory_and_breakpoints() {
     assert_eq!(reg_val("R0"), Some(0x11));
     assert_eq!(reg_val("R1"), Some(0x00));
 
-    // Program cache RAM holds the fetched words.
+    // Program cache RAM holds the fetched words. The first miss fills the page
+    // that is not selected, so they are in the second 512-byte page.
     let mut pram_word = [0u8; 2];
-    session.peek(CX4_PRAM, 0, &mut pram_word).unwrap();
+    session.peek(CX4_PRAM, 512, &mut pram_word).unwrap();
     assert_eq!(u16::from_le_bytes(pram_word), 0x6411);
 
     // Single-step past PC=2 (`LD A, #$22`) -> A=$22, PC=3.

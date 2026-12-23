@@ -1,8 +1,11 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # HACK-0014 — Consuming GG RX data clears framing error
 
-- Registered for the linked GG UART in ADR-0015 cut 2, default on.
-- Applies to any linked seat that consumes $04 with $05.D2 set after a bad stop bit.
-- With the hypothesis enabled, clear that seat's framing-error flag on the consuming read. With it disabled, retain the error until receive completion or reset. A debugger peek preserves all flags. Request release and ready handling are independent.
-- The core reports activation with its seat through the observer and includes the setting in pair state. Strict execution stops before the affected read commits. Runtime, UI, MCP, replay and netplay consume the setting and diagnostic when the pair session is wired.
-- Sega documents request release. Clearing framing error on the same read has unknown hardware confidence. Inject a bad stop, observe $05 before and after consuming $04 with no intervening reception, and repeat near a receive completion on identified boards. `System §5.3` (`crates/top-sms/src/link.rs`), measurement prior discussion.
+- Status: replaced-by-model. See System §5.3 rule 5 (`crates/top-sms/src/link.rs`).
+- Component: linked Game Gear UART, `HackId::GgRxErrorClear`.
+- Affects: any linked seat that consumes $04 with $05.D2 set after a bad stop bit, independent of title.
+- Former symptom with the switch disabled: strict execution stopped before the affected read.
+- Former interim model: the consuming read clears that seat's framing-error flag. The behaviour is unchanged. It is now the specified rule and no longer reported as a hypothesis.
+- Evidence: MAME, MiSTer and Gearsystem, the implementations inspected that model GG reception, all clear the flag on this read (`consensus`, citations in §5.3). ares exposes the flag but has no receiver, and Cega does not model the link, so neither contradicts it. Sega documents only the interrupt-request release. No hardware measurement is known.
+- Evidence still wanted: the framing-error sweep in the unknown below. A contrary measurement replaces the rule.
+- Unknown: [U-0444](../unknowns/U-0444-gg-link-port-serial-timing-and-nmi.md).

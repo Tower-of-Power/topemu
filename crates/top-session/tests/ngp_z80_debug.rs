@@ -5,7 +5,7 @@
 use core::num::{NonZeroU32, NonZeroU64};
 use top_core::{
     System, Time,
-    ngp::{BIOS_LEN, Model},
+    ngp::{BIOS_LEN, Model, NgpExt},
     observe::StackFlow,
 };
 use top_host_api::{

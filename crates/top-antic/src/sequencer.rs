@@ -7,16 +7,119 @@ use super::{
     video,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LineEdge {
+    None,
+    Start,
+    Opcode,
+    EarlyRow,
+    Status,
+    NmiFirst,
+    NmiSecond,
+    Refresh,
+    Wsync,
+    RefreshEnd,
+    LateRow,
+}
+
+// These strobes depend only on the cycle, independently of DMA ownership.
+static LINE_EDGES: [LineEdge; crate::SLOTS_PER_LINE as usize] = {
+    let mut edges = [LineEdge::None; crate::SLOTS_PER_LINE as usize];
+    edges[0] = LineEdge::Start;
+    edges[1] = LineEdge::Opcode;
+    edges[6] = LineEdge::EarlyRow;
+    edges[7] = LineEdge::Status;
+    edges[8] = LineEdge::NmiFirst;
+    edges[9] = LineEdge::NmiSecond;
+    let mut refresh = 25;
+    while refresh <= 57 {
+        edges[refresh] = LineEdge::Refresh;
+        refresh += 4;
+    }
+    edges[105] = LineEdge::Wsync;
+    edges[107] = LineEdge::RefreshEnd;
+    edges[109] = LineEdge::LateRow;
+    edges
+};
+
 impl Antic {
+    /// Open an ordinary slot and emit even AN in one phase transition.
+    /// Returns `None` with no change when the split opening is required.
+    #[inline]
+    pub fn open_plain_slot(&mut self, bus: u8) -> Option<(crate::SlotStart, crate::PreCpu)> {
+        let (rdy, even_an) = self.try_open_plain_slot(bus, false)?;
+        let start = crate::SlotStart {
+            halt: false,
+            rdy,
+            nmi: false,
+            refresh: false,
+            special_address: None,
+        };
+        Some((start, crate::PreCpu { even_an, pm: None }))
+    }
+
+    /// Open a plain slot only when RDY is high, returning its even AN code.
+    /// A rejected opening leaves the slot untouched.
+    #[inline]
+    pub fn open_ready_slot(&mut self, bus: u8) -> Option<u8> {
+        self.try_open_plain_slot(bus, true).map(|(_, an)| an)
+    }
+
+    #[inline]
+    fn try_open_plain_slot(&mut self, bus: u8, require_ready: bool) -> Option<(bool, u8)> {
+        let s = &mut self.s;
+        let cycle = usize::from(s.cycle);
+        // C0–C7 can deliver phantom P/M or update opening-only latches.
+        if self.dirty
+            || cycle < 8
+            || self.slots[cycle] != 0
+            || LINE_EDGES[cycle] != LineEdge::None
+            || s.cycle >= self.next_capture
+            || s.font_writes != [None; 2]
+            || s.active.phase != crate::Phase::Closed
+        {
+            return None;
+        }
+        let rdy = s.wsync_line.is_none() || s.wsync_grace;
+        if require_ready && !rdy {
+            return None;
+        }
+        s.wsync_grace = false;
+        s.active = crate::Active {
+            phase: crate::Phase::Transfer,
+            previous_bus: bus,
+            special_byte: bus,
+            ..crate::Active::CLOSED
+        };
+        Some((rdy, self.an(false)))
+    }
+
+    #[inline]
     pub(super) fn enter_slot(&mut self) {
-        let beam = self.beam();
         let s = &mut self.s;
         if let Some(base) = s.font_writes[0] {
             s.chbase = base;
         }
-        s.font_writes = [s.font_writes[1], None];
-        match beam.cycle {
-            0 => {
+        if s.font_writes != [None; 2] {
+            s.font_writes = [s.font_writes[1], None];
+        }
+        let cycle = s.cycle;
+        let edge = LINE_EDGES[usize::from(cycle)];
+        if edge != LineEdge::None {
+            self.enter_edge(edge);
+        }
+        // Only the two comparator deadlines can change the capture latches.
+        if cycle >= self.next_capture {
+            self.s.clock.capture(cycle);
+            self.next_capture = self.s.clock.next_capture();
+        }
+    }
+
+    fn enter_edge(&mut self, edge: LineEdge) {
+        let beam = self.beam();
+        let s = &mut self.s;
+        match edge {
+            LineEdge::Start => {
                 s.first = s.late_row_end || beam.line == 8;
                 s.phantom_entry = s.dmactl & (DL | PM) == DL;
                 s.phantom_first = 0;
@@ -35,31 +138,33 @@ impl Antic {
                     s.pixels.hires_blank = false;
                 }
                 s.clock.reset_edges(s.window());
+                self.next_capture = s.clock.next_capture();
                 self.dirty = true;
+                self.update_video();
             }
-            1 if beam.line == 8 => s.waiting = false,
-            6 => s.early_row_end = s.row == s.last_row(),
-            7 => s.status_edge(beam),
-            8 => {
+            LineEdge::Opcode if beam.line == 8 => s.waiting = false,
+            LineEdge::EarlyRow => s.early_row_end = s.row == s.last_row(),
+            LineEdge::Status => {
+                s.status_edge(beam);
+                if beam.line == 248 {
+                    self.update_video();
+                }
+            }
+            LineEdge::NmiFirst => {
                 s.active.nmi = s.nmi_qualified;
                 s.nmi_qualified = !s.nmi_qualified && s.nmien & s.nmi_source != 0;
             }
-            9 => {
+            LineEdge::NmiSecond => {
                 s.active.nmi = s.nmi_qualified;
                 s.nmi_qualified = false;
                 s.nmi_source = 0;
             }
-            105 if s.wsync_line == Some(s.line) => s.wsync_line = None,
-            109 => s.late_row_end = s.row == s.last_row(),
+            LineEdge::Wsync if s.wsync_line == Some(s.line) => s.wsync_line = None,
+            LineEdge::LateRow => s.late_row_end = s.row == s.last_row(),
+            LineEdge::Refresh => s.refresh_pending = true,
+            LineEdge::RefreshEnd => s.refresh_pending = false,
             _ => (),
         }
-        let c = beam.cycle;
-        if (25..=57).contains(&c) && c % 4 == 1 {
-            s.refresh_pending = true;
-        } else if c == 107 {
-            s.refresh_pending = false;
-        }
-        s.clock.capture(c);
     }
 
     pub(super) fn configure_line(&mut self) {
@@ -77,11 +182,14 @@ impl Antic {
         }
         s.clock.change_mode(old_mode, s.mode());
         s.clock.reset_edges(s.window());
+        self.next_capture = s.clock.next_capture();
         self.dirty = true;
+        self.update_video();
     }
 
     pub(super) fn retime(&mut self) {
         self.s.clock.retime(self.s.cycle, self.s.window());
+        self.next_capture = self.s.clock.next_capture();
         self.dirty = true;
     }
 }
@@ -124,7 +232,7 @@ impl AnticState {
     }
 
     pub(super) fn special(&self) -> Special {
-        if !(8..248).contains(&self.line) {
+        if self.cycle >= 8 || !(8..248).contains(&self.line) {
             return Special::None;
         }
         match self.cycle {
@@ -265,7 +373,12 @@ impl AnticState {
         let store = self.cycle == 0
             || self.cycle >= 7
             || (self.active.special == Special::None && !dma::is_real(plan));
-        let name = self.buffer_byte(self.glyph_cursor);
+        // A combined name/glyph transfer must sample the old buffered name.
+        let name = if store && plan & GLYPH != 0 {
+            self.buffer_byte(self.glyph_cursor)
+        } else {
+            0
+        };
         if plan & (NAME | BITMAP) != 0 {
             self.scan = increment_low(self.scan, 0x0fff);
             if store {
@@ -298,5 +411,9 @@ const fn increment_low(value: u16, mask: u16) -> u16 {
 }
 
 fn advance_cursor(cursor: &mut u8) {
-    *cursor = (*cursor + 1) % 63;
+    *cursor = if *cursor == 62 { 0 } else { *cursor + 1 };
 }
+
+#[cfg(test)]
+#[path = "sequencer_reference.rs"]
+mod reference;

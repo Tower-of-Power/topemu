@@ -1,6 +1,6 @@
 //! Display fetch windows, SATB search, tile decode and dot composition.
 
-use super::raster::{NEVER, Raster};
+use super::raster::{NEVER, Raster, first_from};
 use super::{BusOwner, CR, Layer, Pixel, RasterTick, Vdc};
 use crate::state::wire_fields;
 use crate::{SATB_ENTRIES, SPRITE_CELLS_PER_LINE};
@@ -301,6 +301,37 @@ impl Render {
             })
     }
 
+    /// Earliest pending background slot, background end or sprite search.
+    pub(super) fn next_event(&self) -> u64 {
+        let background = if self.bg.live() {
+            self.bg.next.min(self.bg.end)
+        } else {
+            NEVER
+        };
+        background.min(self.search_at)
+    }
+
+    /// First pending edge that does not fall on a dot of the grid at `first`.
+    pub(super) fn off_grid(&self, first: RasterTick) -> u64 {
+        let off = |edge: u64| {
+            let on = edge
+                .checked_sub(first.master)
+                .is_some_and(|gap| gap % u64::from(first.divider) == 0);
+            if on { NEVER } else { edge }
+        };
+        let background = if self.bg.live() {
+            off(self.bg.next).min(off(self.bg.end))
+        } else {
+            NEVER
+        };
+        let search = if self.search_at == NEVER {
+            NEVER
+        } else {
+            off(self.search_at)
+        };
+        background.min(search)
+    }
+
     pub(super) fn end_line(&mut self) {
         self.bg.next = NEVER;
         self.search_at = NEVER;
@@ -314,6 +345,29 @@ impl Render {
         self.sprite_start = master;
         self.sprite_reserved_until =
             master + u64::from(divider) * sprite_cost(mwr) * u64::from(self.next_cells.len);
+    }
+
+    /// First search strobe, background slot or window end at or after `now`.
+    pub(super) fn next_event_from(&self, now: u64) -> u64 {
+        let bg = if self.bg.live() {
+            [self.bg.next, self.bg.end]
+        } else {
+            [NEVER; 2]
+        };
+        first_from(now, [self.search_at, bg[0], bg[1]])
+    }
+
+    /// First sprite search strobe or background-window close at or after `now`.
+    pub(super) fn next_non_slot_from(&self, now: u64) -> u64 {
+        let bg_end = if self.bg.live() { self.bg.end } else { NEVER };
+        first_from(now, [self.search_at, bg_end])
+    }
+
+    /// The next background slot, if it comes in `now..stop` and before the
+    /// clock that closes the window.
+    pub(super) fn next_bg_slot(&self, now: u64, stop: u64) -> Option<u64> {
+        let at = self.bg.next;
+        (self.bg.live() && now <= at && at < stop.min(self.bg.end)).then_some(at)
     }
 
     pub(super) const fn sprite_slot_reserved(&self, now: u64) -> bool {
@@ -368,7 +422,7 @@ impl Vdc {
         }
     }
 
-    fn bg_slot(&mut self, tick: RasterTick) {
+    pub(super) fn bg_slot(&mut self, tick: RasterTick) {
         let bg = &self.s.render.bg;
         let mode = self.s.raster.mwr & 3;
         let pattern = (bg.word << 4) | u16::from(bg.pattern_row);

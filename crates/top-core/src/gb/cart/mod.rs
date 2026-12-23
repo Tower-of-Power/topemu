@@ -383,18 +383,7 @@
 //! 7. `c-sp`, [gameboy-test-roms v7.0 (`8e1f6d7f3a`)](https://github.com/c-sp/gameboy-test-roms/releases/tag/v7.0),
 //!    `corpus/testroms/gb.sha1` (Mooneye `emulator-only/mbc*`, `rtc3test`, `mbc3-tester`, `gbmicrotest`).
 
-pub mod camera;
-pub mod huc;
-pub mod mbc1;
-pub mod mbc2;
-pub mod mbc3;
-pub mod mbc5;
-pub mod mbc6;
-pub mod mbc7;
-pub mod mmm01;
 pub mod sonar;
-pub mod tama5;
-pub mod unlicensed;
 
 use alloc::{boxed::Box, vec::Vec};
 use top_bus::av::Level;
@@ -408,6 +397,7 @@ pub use mbc3::RtcSnapshot;
 pub use resolver::RtcWarning;
 pub use top_cart::gb::MapperKind as GbMapperKind;
 pub use top_cart::gb::{MapperKind, UnsupportedMapper};
+pub use top_cart::gb::{camera, huc, mbc1, mbc2, mbc3, mbc5, mbc6, mbc7, mmm01, tama5, unlicensed};
 
 #[cfg(test)]
 mod tests;

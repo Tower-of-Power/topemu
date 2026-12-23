@@ -122,6 +122,10 @@ pub(super) fn a7800_listing(text: &str) -> Result<Listing, String> {
     parse_listing(text, true)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over the columns of a listing row"
+)]
 fn parse_listing(text: &str, track_origins: bool) -> Result<Listing, String> {
     if text.len() > MAX_BYTES {
         return Err("listing exceeds the debugger's size limit".to_string());

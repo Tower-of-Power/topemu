@@ -30,7 +30,8 @@ machine cycles. Repeat on identified boards and expansion kits.
 
 **Current implementation choice** — Pull up the defined mapping signals.
 Use deterministic Altirra-style decay for unused inputs and the stock
-board masks in the board spec. For deadlines, use the reference XL range
-of 1206–1436 pairs of scanlines for the 600XL, 800XL, 65XE, 800XE and
-XEGS, and 1939–3604 pairs of scanlines for the 130XE. These are model
-defaults, with the exact decay of a physical board still unmeasured.
+board masks in the [board spec](../../crates/top-machine-a8/src/lib.rs).
+For deadlines, use the reference XL range of 1206–1436 pairs of scanlines
+for the 600XL, 800XL, 65XE, 800XE and XEGS, and 1939–3604 pairs of
+scanlines for the 130XE. These are model defaults, with the exact decay
+of a physical board still unmeasured.

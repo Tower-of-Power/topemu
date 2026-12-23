@@ -145,13 +145,13 @@ fn rejects_missing_wrong_slot_and_unidentified_bios() {
 }
 
 #[test]
-fn strict_session_reports_the_boot_hypothesis_at_its_bus_effect() {
+fn strict_session_reads_ren_before_aden_without_a_stop() {
     use top_host_api::{
-        CoreSession, Diagnostic, ExecutionPhase, FrameOutputs, RunControl, RunOutcome, VideoOut,
+        CoreSession, ExecutionPhase, FrameOutputs, RunControl, RunOutcome, VideoOut,
     };
     let mut cart = cartridge();
-    // MOVE.B $A15101,D0 reads REN as the first instruction after reset.
-    cart[0x200..0x206].copy_from_slice(&[0x10, 0x39, 0, 0xa1, 0x51, 1]);
+    // MOVE.B $A15101,D0; BRA.S * reads REN right after reset.
+    cart[0x200..0x208].copy_from_slice(&[0x10, 0x39, 0, 0xa1, 0x51, 1, 0x60, 0xfe]);
     let mut settings = top_session::MdSettings::default();
     settings.select("md_strict_video", "on").unwrap();
     let mut session = settings
@@ -176,14 +176,7 @@ fn strict_session_reports_the_boot_hypothesis_at_its_bus_effect() {
         audio: &mut audio,
         effects: &mut Discard,
     };
-    let RunOutcome::Stopped(reason) = session.run_frame(ctl, &mut out) else {
-        panic!("expected REN stop");
-    };
-    let required = top_core::VideoHacks::STRICT.with(top_core::HackId::X32ResetEnable, true);
-    assert_eq!(
-        reason.device_errors[0].diagnostics,
-        [Diagnostic::Value(u64::from(required.bits()))]
-    );
+    assert_eq!(session.run_frame(ctl, &mut out), RunOutcome::FrameDone);
 }
 
 #[test]

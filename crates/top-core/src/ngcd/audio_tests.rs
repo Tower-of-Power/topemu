@@ -53,7 +53,7 @@ pub(super) fn sound_program(m: &mut NgcdMachine, from: u64, code: &[u8]) {
 
 fn io_edge(code: &[u8]) -> u64 {
     let mut sys = boot(&[0x60fe]);
-    sound_program(&mut sys.machine.sys, 0, code);
+    tamper(&mut sys, |m| sound_program(m, 0, code));
     let mut slot = sys.slot();
     let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
     run(&mut sys, &mut trace, 100_000, &mut slot);
@@ -115,12 +115,13 @@ fn timer_overflow_precedes_status_read_and_tied_clear_leaves_timer_b_on_int() {
         let delay = io_edge(code);
         for expiry in [t - 1, t, t + 1] {
             let mut sys = boot(&[0x60fe]);
-            let m = &mut sys.machine.sys;
-            sound_program(m, t - delay, code);
-            m.audio.chip = Opnb::power_on(expiry - 16 * FM_PERIOD);
-            for (addr, value) in [(0x24, 0xfc), (0x26, 0xff), (0x27, 0x0f)] {
-                register(&mut m.audio.chip, 0, addr, value);
-            }
+            tamper(&mut sys, |m| {
+                sound_program(m, t - delay, code);
+                m.audio.chip = Opnb::power_on(expiry - 16 * FM_PERIOD);
+                for (addr, value) in [(0x24, 0xfc), (0x26, 0xff), (0x27, 0x0f)] {
+                    register(&mut m.audio.chip, 0, addr, value);
+                }
+            });
             let (_, trace) = run_tie(&mut sys, t, t + 2);
             let effects: Vec<_> = trace
                 .effects
@@ -133,10 +134,10 @@ fn timer_overflow_precedes_status_read_and_tied_clear_leaves_timer_b_on_int() {
                 assert_eq!(effects[0].sampled, if expiry <= t { 3 } else { 0 });
             }
             assert_eq!(
-                sys.machine.sys.audio.chip.read(4) & 3,
+                tamper(&mut sys, |m| m.audio.chip.read(4)) & 3,
                 if port == 5 && expiry <= t { 2 } else { 3 }
             );
-            assert!(sys.machine.sys.audio.chip.irq());
+            assert!(sys.machine().audio.chip.irq());
         }
     }
 }
@@ -144,34 +145,37 @@ fn timer_overflow_precedes_status_read_and_tied_clear_leaves_timer_b_on_int() {
 #[test]
 fn z80_accepts_timer_interrupt_and_busyreq_does_not_stop_ym() {
     let mut sys = boot(&[0x60fe]);
-    let m = &mut sys.machine.sys;
-    // IM 1 enables a handler at $0038, which writes the mailbox result.
-    sound_program(m, 0, &[0x31, 0x00, 0x80, 0xed, 0x56, 0xfb, 0x76, 0x76]);
-    assert!(m.memory.ram[board::SOUND_RAM].write(0x38, &[0x3e, 0x73, 0xd3, 0x0c, 0x76]));
-    for (addr, value) in [(0x24, 0xff), (0x25, 3), (0x27, 5)] {
-        register(&mut m.audio.chip, 0, addr, value);
-    }
-    write(m, 0xff_0127, Size::Byte, 0);
+    tamper(&mut sys, |m| {
+        // IM 1 enables a handler at $0038, which writes the mailbox result.
+        sound_program(m, 0, &[0x31, 0x00, 0x80, 0xed, 0x56, 0xfb, 0x76, 0x76]);
+        assert!(m.memory.ram[board::SOUND_RAM].write(0x38, &[0x3e, 0x73, 0xd3, 0x0c, 0x76]));
+        for (addr, value) in [(0x24, 0xff), (0x25, 3), (0x27, 5)] {
+            register(&mut m.audio.chip, 0, addr, value);
+        }
+        write(m, 0xff_0127, Size::Byte, 0);
+    });
     let mut slot = sys.slot();
     run(&mut sys, &mut Play, FM_PERIOD + 1, &mut slot);
-    let m = &mut sys.machine.sys;
-    assert!(m.audio.chip.irq());
-    assert_eq!(read(m, 0x32_0000, Size::Byte), 0);
+    tamper(&mut sys, |m| {
+        assert!(m.audio.chip.irq());
+        assert_eq!(read(m, 0x32_0000, Size::Byte), 0);
+    });
     // Release on a legal scheduler edge through a main-CPU strobe.
     let mut code = Vec::new();
     immediate_move(&mut code, 0x13fc, 0, 0xff_0147);
     code.push(0x60fe);
     let mut live = boot(&code);
-    let m = &mut live.machine.sys;
-    sound_program(m, 0, &[0x31, 0x00, 0x80, 0xed, 0x56, 0xfb, 0x76, 0x76]);
-    assert!(m.memory.ram[board::SOUND_RAM].write(0x38, &[0x3e, 0x73, 0xd3, 0x0c, 0x76]));
-    for (addr, value) in [(0x24, 0xff), (0x25, 3), (0x27, 5)] {
-        register(&mut m.audio.chip, 0, addr, value);
-    }
-    write(m, 0xff_0127, Size::Byte, 0);
+    tamper(&mut live, |m| {
+        sound_program(m, 0, &[0x31, 0x00, 0x80, 0xed, 0x56, 0xfb, 0x76, 0x76]);
+        assert!(m.memory.ram[board::SOUND_RAM].write(0x38, &[0x3e, 0x73, 0xd3, 0x0c, 0x76]));
+        for (addr, value) in [(0x24, 0xff), (0x25, 3), (0x27, 5)] {
+            register(&mut m.audio.chip, 0, addr, value);
+        }
+        write(m, 0xff_0127, Size::Byte, 0);
+    });
     let mut slot = live.slot();
     run(&mut live, &mut Play, 4 * FM_PERIOD, &mut slot);
-    assert_eq!(read(&mut live.machine.sys, 0x32_0000, Size::Byte), 0x73);
+    assert_eq!(tamper(&mut live, |m| read(m, 0x32_0000, Size::Byte)), 0x73);
 }
 
 #[test]
@@ -187,15 +191,16 @@ fn pcm_upload_tie_latches_the_whole_old_byte_and_changes_later_fetches() {
     let t = 2 * ADPCM_PERIOD;
     for fetch in [t - 1, t, t + 1] {
         let mut sys = boot(&code);
-        let m = &mut sys.machine.sys;
-        m.main = M68000::power_on(MAIN_CPU, crate::md::initial_main(), t - delay);
-        write(m, 0xff_0105, Size::Byte, 1);
-        write(m, 0xff_0123, Size::Byte, 0);
-        write(m, 0xe0_0001, Size::Byte, 0x17);
-        m.audio.chip = Opnb::power_on(fetch - ADPCM_PERIOD);
-        for (addr, value) in [(1, 0x3f), (8, 0x9f), (0, 1)] {
-            register(&mut m.audio.chip, 1, addr, value);
-        }
+        tamper(&mut sys, |m| {
+            m.main = M68000::power_on(MAIN_CPU, crate::cpu_identity::initial_main(), t - delay);
+            write(m, 0xff_0105, Size::Byte, 1);
+            write(m, 0xff_0123, Size::Byte, 0);
+            write(m, 0xe0_0001, Size::Byte, 0x17);
+            m.audio.chip = Opnb::power_on(fetch - ADPCM_PERIOD);
+            for (addr, value) in [(1, 0x3f), (8, 0x9f), (0, 1)] {
+                register(&mut m.audio.chip, 1, addr, value);
+            }
+        });
         let high = t.div_ceil(Grid::OUTPUT_PAIR) + 1;
         let low = (t + ADPCM_PERIOD).div_ceil(Grid::OUTPUT_PAIR) + 1;
         let (pcm, trace) = run_tie(&mut sys, t, low * Grid::OUTPUT_PAIR + 1);
@@ -213,11 +218,12 @@ fn register_write_at_generator_edge_only_changes_the_next_held_mix() {
     let delay = io_edge(&code);
     for edge in [t - 1, t, t + 1] {
         let mut sys = boot(&[0x60fe]);
-        let m = &mut sys.machine.sys;
-        sound_program(m, t - delay, &code);
-        m.audio.chip = Opnb::power_on(edge - 4 * SSG_PERIOD);
-        register(&mut m.audio.chip, 0, 7, 0x3f);
-        m.audio.chip.write(4, 8);
+        tamper(&mut sys, |m| {
+            sound_program(m, t - delay, &code);
+            m.audio.chip = Opnb::power_on(edge - 4 * SSG_PERIOD);
+            register(&mut m.audio.chip, 0, 7, 0x3f);
+            m.audio.chip.write(4, 8);
+        });
         let (pcm, _) = run_tie(&mut sys, t, 3 * Grid::OUTPUT_PAIR + 1);
         let first = if edge <= t {
             0
@@ -245,15 +251,16 @@ const PAIRS: [[i16; 2]; 8] = [
 fn state_resumes_from_a_partial_output_interval_and_pcm_byte() {
     let configured = || {
         let mut sys = boot(&[0x60fe]);
-        let m = &mut sys.machine.sys;
-        m.audio.pairs = &PAIRS;
-        assert!(m.memory.ram[PCM].write(0, &[0x17; 256]));
-        for (addr, value) in [(1, 0x3f), (8, 0x9f), (0, 1)] {
-            register(&mut m.audio.chip, 1, addr, value);
-        }
-        for (addr, value) in [(7, 0x3f), (8, 0x10), (11, 3), (13, 0xe)] {
-            register(&mut m.audio.chip, 0, addr, value);
-        }
+        tamper(&mut sys, |m| {
+            m.audio.pairs = &PAIRS;
+            assert!(m.memory.ram[PCM].write(0, &[0x17; 256]));
+            for (addr, value) in [(1, 0x3f), (8, 0x9f), (0, 1)] {
+                register(&mut m.audio.chip, 1, addr, value);
+            }
+            for (addr, value) in [(7, 0x3f), (8, 0x10), (11, 3), (13, 0xe)] {
+                register(&mut m.audio.chip, 0, addr, value);
+            }
+        });
         sys
     };
     let mut sys = configured();
@@ -268,11 +275,11 @@ fn state_resumes_from_a_partial_output_interval_and_pcm_byte() {
     let current_cdda = PAIRS[1];
     let meter = |v: i16| u32::from(u16::from_ne_bytes(v.to_ne_bytes()).reverse_bits());
     assert_eq!(
-        read(&mut sys.machine.sys, 0xff_0188, Size::Word),
+        tamper(&mut sys, |m| read(m, 0xff_0188, Size::Word)),
         meter(current_cdda[0])
     );
     assert_eq!(
-        read(&mut sys.machine.sys, 0xff_018a, Size::Word),
+        tamper(&mut sys, |m| read(m, 0xff_018a, Size::Word)),
         meter(current_cdda[1])
     );
 
@@ -327,10 +334,11 @@ fn tray_open_withdraws_only_cdda_and_keeps_area_before_the_edge() {
     let pair_edge = 2 * Grid::CDDA_PAIR;
     for open in [pair_edge - 1, pair_edge, pair_edge + 1] {
         let mut sys = boot(&[0x60fe]);
-        let m = &mut sys.machine.sys;
-        m.audio.pairs = &PAIRS;
-        register(&mut m.audio.chip, 0, 7, 0x3f);
-        register(&mut m.audio.chip, 0, 8, 15);
+        tamper(&mut sys, |m| {
+            m.audio.pairs = &PAIRS;
+            register(&mut m.audio.chip, 0, 7, 0x3f);
+            register(&mut m.audio.chip, 0, 8, 15);
+        });
         sys.submit_ngcd(Time::ngcd(open), Input::TrayOpen(true))
             .unwrap();
         let (pcm, _) = run_tie(&mut sys, pair_edge, 5 * Grid::OUTPUT_PAIR + 1);
@@ -341,7 +349,7 @@ fn tray_open_withdraws_only_cdda_and_keeps_area_before_the_edge() {
         assert_eq!(pcm.frames[3], [11_078, 10_547]);
         assert!(pcm.frames[4][0] > 0);
         assert_eq!(pcm.frames[4][0], pcm.frames[4][1]);
-        assert_eq!(read(&mut sys.machine.sys, 0xff_0188, Size::Word), 0);
+        assert_eq!(tamper(&mut sys, |m| read(m, 0xff_0188, Size::Word)), 0);
     }
 }
 
@@ -349,9 +357,10 @@ fn tray_open_withdraws_only_cdda_and_keeps_area_before_the_edge() {
 fn output_deadline_is_exclusive_and_reset_preserves_the_old_area() {
     let edge = Grid::OUTPUT_PAIR;
     let mut sys = boot(&[0x60fe]);
-    let m = &mut sys.machine.sys;
-    register(&mut m.audio.chip, 0, 7, 0x3f);
-    register(&mut m.audio.chip, 0, 8, 15);
+    tamper(&mut sys, |m| {
+        register(&mut m.audio.chip, 0, 7, 0x3f);
+        register(&mut m.audio.chip, 0, 8, 15);
+    });
     sys.submit_ngcd(Time::ngcd(edge), Input::Reset).unwrap();
     let (samples, _) = run_tie(&mut sys, edge, 2 * edge + 1);
     let first = i16::try_from(10_921 * (edge - SSG_PERIOD) / edge).unwrap();
@@ -365,13 +374,13 @@ fn host_and_watchdog_resets_restart_dividers_on_the_ym_input_grid() {
         // A watchdog deadline can be on a master edge between YM clocks.
         let at = 5 * Grid::YM + if watchdog { Grid::MASTER } else { 1 };
         if watchdog {
-            sys.machine.sys.controls.watchdog = Some(at);
+            tamper(&mut sys, |m| m.controls.watchdog = Some(at));
         } else {
             sys.submit_ngcd(Time::ngcd(at), Input::Reset).unwrap();
         }
         let mut slot = sys.slot();
         run(&mut sys, &mut Play, at, &mut slot);
-        assert_eq!(sys.machine.sys.audio.chip.next(), SSG_PERIOD);
+        assert_eq!(sys.machine().audio.chip.next(), SSG_PERIOD);
         run(&mut sys, &mut Play, at + 1, &mut slot);
 
         // These are the ordered /32 SSG, /144 FM and /432 ADPCM deadlines.
@@ -380,7 +389,7 @@ fn host_and_watchdog_resets_restart_dividers_on_the_ym_input_grid() {
             32, 64, 96, 128, 144, 160, 192, 224, 256, 288, 320, 352, 384, 416, 432, 448,
         ] {
             let deadline = (6 + clocks) * Grid::YM;
-            assert_eq!(sys.machine.sys.audio.chip.next(), deadline);
+            assert_eq!(sys.machine().audio.chip.next(), deadline);
             run(&mut sys, &mut Play, deadline + 1, &mut slot);
         }
     }
@@ -398,38 +407,41 @@ pub(super) fn batch_fixture() -> System<Ngcd> {
         0x1039, 0x32, 0,      // MOVE.B $320000,D0
         0x60e4, // BRA.S back to the first write
     ]);
-    sound_program(
-        &mut sys.machine.sys,
-        0,
-        &[
-            0x31, 0, 0x80, // LD SP,$8000
-            0xed, 0x56, // IM 1
-            0xfb, // EI
-            0xd3, 8, // Enable command NMI
-            0xdb, 0, // IN A,($00)
-            0x32, 0, 0x80, // LD ($8000),A
-            0x3a, 0, 0x80, // LD A,($8000)
-            0xd3, 0x0c, // OUT ($0C),A
-            0x18, 0xf4, // JR back to IN
-        ],
-    );
+    tamper(&mut sys, |m| {
+        sound_program(
+            m,
+            0,
+            &[
+                0x31, 0, 0x80, // LD SP,$8000
+                0xed, 0x56, // IM 1
+                0xfb, // EI
+                0xd3, 8, // Enable command NMI
+                0xdb, 0, // IN A,($00)
+                0x32, 0, 0x80, // LD ($8000),A
+                0x3a, 0, 0x80, // LD A,($8000)
+                0xd3, 0x0c, // OUT ($0C),A
+                0x18, 0xf4, // JR back to IN
+            ],
+        );
+    });
     visible_sprite(&mut sys);
-    let m = &mut sys.machine.sys;
-    // Select $27, stop Timer A and clear its IRQ, then RETI.
-    assert!(m.memory.ram[board::SOUND_RAM].write(
-        0x38,
-        &[0x3e, 0x27, 0xd3, 4, 0x3e, 0x10, 0xd3, 5, 0xed, 0x4d]
-    ));
-    // The first command disables further NMIs in the handler, then RETN.
-    assert!(m.memory.ram[board::SOUND_RAM].write(0x66, &[0xd3, 0x18, 0xed, 0x45]));
-    write(m, 0xff_0004, Size::Word, 0x30);
-    dma_tests::program(m, 0xffcd, 0x400, 0, 32);
-    register(&mut m.audio.chip, 0, 7, 0x3f);
-    register(&mut m.audio.chip, 0, 8, 15);
-    // Timer A starts at $3fd and overflows on the third FM tick.
-    for (addr, value) in [(0x24, 0xff), (0x25, 1), (0x27, 5)] {
-        register(&mut m.audio.chip, 0, addr, value);
-    }
+    tamper(&mut sys, |m| {
+        // Select $27, stop Timer A and clear its IRQ, then RETI.
+        assert!(m.memory.ram[board::SOUND_RAM].write(
+            0x38,
+            &[0x3e, 0x27, 0xd3, 4, 0x3e, 0x10, 0xd3, 5, 0xed, 0x4d]
+        ));
+        // The first command disables further NMIs in the handler, then RETN.
+        assert!(m.memory.ram[board::SOUND_RAM].write(0x66, &[0xd3, 0x18, 0xed, 0x45]));
+        write(m, 0xff_0004, Size::Word, 0x30);
+        dma_tests::program(m, 0xffcd, 0x400, 0, 32);
+        register(&mut m.audio.chip, 0, 7, 0x3f);
+        register(&mut m.audio.chip, 0, 8, 15);
+        // Timer A starts at $3fd and overflows on the third FM tick.
+        for (addr, value) in [(0x24, 0xff), (0x25, 1), (0x27, 5)] {
+            register(&mut m.audio.chip, 0, addr, value);
+        }
+    });
     sys.submit_ngcd(Time::ngcd(Grid::FIELD), Input::Reset)
         .unwrap();
     sys
@@ -441,11 +453,11 @@ fn batch_cuts() -> (Vec<u64>, u64, u64) {
     let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
     let overflow = 3 * FM_PERIOD;
     run(&mut probe, &mut trace, overflow, &mut probe_slot);
-    assert!(!probe.machine.sys.audio.chip.irq());
+    assert!(!probe.machine().audio.chip.irq());
     run(&mut probe, &mut trace, overflow + 1, &mut probe_slot);
-    assert!(probe.machine.sys.audio.chip.irq());
+    assert!(probe.machine().audio.chip.irq());
     run(&mut probe, &mut trace, 1_000_000, &mut probe_slot);
-    assert!(!probe.machine.sys.audio.chip.irq());
+    assert!(!probe.machine().audio.chip.irq());
     let dma = effect_edge(&trace.obs, MAIN, 0xff_0061);
     let iack = |cpu| {
         trace
@@ -552,7 +564,7 @@ fn play_matches_single_step_across_private_cycles_and_shared_strobes() {
     let (play, pcm) = lockstep(batch_fixture, &cuts, &[dma + 1, Grid::OUTPUT_PAIR]);
     assert!(pcm.frames.iter().any(|pair| *pair != [0; 2]));
     assert_eq!(
-        play.machine.sys.memory.ram[board::SOUND_RAM].bytes()[0x8000],
+        play.machine().memory.ram[board::SOUND_RAM].bytes()[0x8000],
         0x34
     );
 }
@@ -561,16 +573,18 @@ fn play_matches_single_step_across_private_cycles_and_shared_strobes() {
 fn play_matches_single_step_across_raster_irq_and_reload() {
     let fixture = || {
         let mut sys = boot(&[0x46fc, 0x2000, 0x60fe]);
-        let video = &mut sys.machine.sys.memory.video;
-        video.port_write(6, 0xf0, 0);
-        video.port_write(10, 200, 0);
+        tamper(&mut sys, |m| {
+            let video = &mut m.memory.video;
+            video.port_write(6, 0xf0, 0);
+            video.port_write(10, 200, 0);
+        });
         sys
     };
     let period = 200 * Grid::DOT;
     let reload = top_lspc::LINE_SAMPLE;
     let expiry = reload - reload % Grid::DOT + period;
     let (play, _) = lockstep(fixture, &[period, reload, expiry], &[]);
-    let m = &play.machine.sys;
+    let m = play.machine();
     assert_eq!(m.controls.irq.level(), 3);
     assert_eq!(m.memory.video.timer_deadline(), expiry + period);
 }
@@ -579,18 +593,21 @@ fn play_matches_single_step_across_raster_irq_and_reload() {
 fn play_matches_single_step_across_drive_and_decoder_irqs() {
     let fixture = || {
         let mut sys = cd_tests::mounted_mode1(&[0x46fc, 0x2000, 0x60fe]);
-        let m = &mut sys.machine.sys;
-        write(m, 0xff_0002, Size::Word, 0x0550);
-        write(m, 0xff_0181, Size::Byte, 1);
-        cd_tests::start_mode1(m, 0);
+        tamper(&mut sys, |m| {
+            write(m, 0xff_0002, Size::Word, 0x0550);
+            write(m, 0xff_0181, Size::Byte, 1);
+            cd_tests::start_mode1(m, 0);
+        });
         sys
     };
     let (mut play, _) = lockstep(fixture, &[Grid::DATA_SECTOR], &[]);
-    let c = &mut play.machine.sys.controls;
-    assert_eq!(c.irq.status, 0x30);
-    assert_eq!(c.irq.acknowledge(2), Some(0x15));
-    assert_eq!(c.irq.acknowledge(2), Some(0x16));
-    assert_eq!(c.next_data, 2 * Grid::DATA_SECTOR);
+    tamper(&mut play, |m| {
+        let c = &mut m.controls;
+        assert_eq!(c.irq.status, 0x30);
+        assert_eq!(c.irq.acknowledge(2), Some(0x15));
+        assert_eq!(c.irq.acknowledge(2), Some(0x16));
+        assert_eq!(c.next_data, 2 * Grid::DATA_SECTOR);
+    });
 }
 
 #[test]
@@ -614,8 +631,8 @@ fn play_matches_single_step_with_pad_and_tray_inside_a_batch() {
     // Also let one run cross both off-grid inputs without intermediate cuts.
     lockstep(fixture, &[pad, tray], &[]);
     let (play, _) = lockstep(fixture, &[Grid::OUTPUT_PAIR], &[]);
-    assert_eq!(play.machine.sys.controls.pads[0], 0x51);
-    assert!(play.machine.sys.controls.open);
+    assert_eq!(play.machine().controls.pads[0], 0x51);
+    assert!(play.machine().controls.open);
 }
 
 pub(super) fn sound_rig_parity_program() -> Vec<u8> {
@@ -675,13 +692,15 @@ pub(super) fn sound_rig_parity_program() -> Vec<u8> {
 #[test]
 fn core_pcm_matches_sound_rig_replay_bit_for_bit() {
     let mut sys = boot(&[0x60fe]);
-    let m = &mut sys.machine.sys;
-    let pattern: Vec<_> = (0..=u8::MAX)
-        .map(|i| i.wrapping_mul(0x35).wrapping_add(0x11))
-        .collect();
-    assert!(m.memory.ram[PCM].write(0, &pattern));
-    let pcm_ram = m.memory.ram[PCM].bytes().to_vec();
-    sound_program(m, 0, &sound_rig_parity_program());
+    let pcm_ram = tamper(&mut sys, |m| {
+        let pattern: Vec<_> = (0..=u8::MAX)
+            .map(|i| i.wrapping_mul(0x35).wrapping_add(0x11))
+            .collect();
+        assert!(m.memory.ram[PCM].write(0, &pattern));
+        let pcm_ram = m.memory.ram[PCM].bytes().to_vec();
+        sound_program(m, 0, &sound_rig_parity_program());
+        pcm_ram
+    });
 
     let end = 32 * Grid::OUTPUT_PAIR;
     let mut slot = sys.slot();

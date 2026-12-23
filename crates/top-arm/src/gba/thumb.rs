@@ -240,8 +240,8 @@ impl GbaCpu {
                 self.thumb_add(self.reg(rd), b, true);
             }
             2 => self.result(rd, b),
-            _ if op & 0x80 == 0 => self.bx(b),
-            _ => self.thumb_reserved(),
+            // Bit 7 is ignored: there is no link form on ARMv4T (GBA-6).
+            _ => self.bx(b),
         }
     }
 

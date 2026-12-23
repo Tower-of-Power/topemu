@@ -15,6 +15,8 @@ use super::{
 };
 #[cfg(any(test, feature = "calendar-verify"))]
 use super::{FloorAudit, master_id};
+#[cfg(any(test, feature = "calendar-verify"))]
+use crate::md::MdPass;
 
 #[inline]
 pub(super) fn admission_mutated(id: u8) -> bool {
@@ -2261,8 +2263,8 @@ mod tests {
         support::emit(
             &mut rom,
             &[
-                0x33fc, 0x4000, 0x00c0, 4, 0x33fc, 0, 0x00c0, 4, 0x33fc, 0x1234, 0x00c0, 0, 0x3039,
-                0x00c0, 4, 0x3239, 0x00c0, 8, 0x3439, 0x00a1, 0, 0xc0c1, 0x60d2,
+                0x33fc, 0x4000, 0x00c0, 4, 0x33fc, 0x4000, 0x00c0, 4, 0x33fc, 0x1234, 0x00c0, 0,
+                0x3039, 0x00c0, 4, 0x3239, 0x00c0, 8, 0x3439, 0x00a1, 0, 0xc0c1, 0x60d2,
             ],
         );
         rom

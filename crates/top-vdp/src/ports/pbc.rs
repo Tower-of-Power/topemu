@@ -28,7 +28,7 @@
 //! [U-0410]: archived source
 //! [U-0411]: archived source
 //!
-//! PBC picture, timing and sound on the MD VDP in Mode 4. Citations refer to the numbered references in `crates/top-core/src/md/pbc.rs`.
+//! PBC picture, timing and sound on the MD VDP in Mode 4. Citations refer to the numbered references in `crates/top-md/src/pbc.rs`.
 //!
 //! ### Timing and clocks
 //!
@@ -41,7 +41,32 @@
 //!
 //! Host oscillators and Z80 divisor are `consensus`. A Genesis running SMS software has 171 two-dot slots per active line (`hw-measured`). Using the host H32 ratios and regional frame totals for both PBC profiles is the project choice pending a named PAL PBC capture. Genesis Mode 4 capture \[8], `U-0503` (`docs/unknowns/U-0503-pbc-bus-timing.md`).
 //!
-//! **Wait states (project choice).** Use ordinary Z80 bus-cycle lengths with zero additional T-states for cartridge fetch/read/write, WRAM fetch/read/write and VDP I/O. Preserve the CPU’s built-in I/O timing. A VDP port strobe and the internal VRAM transfer are separate events. Service queued byte transfers in order, one per eligible slot strictly after the strobe. Use the `active-line slot table` (`crates/top-vdp/src/sms/mod.rs`) and its provisional phase on active and pre-active lines. Provisionally allow every two-dot slot on other lines and with display disabled. A buffered data read returns the current byte at the strobe and schedules its refill. Status and control-register accesses take effect at the strobe. Neither the VRAM capture nor Sega’s SMS software spacing guidance establishes a PBC /WAIT penalty. `U-0503` (`docs/unknowns/U-0503-pbc-bus-timing.md`) (`unknown` for bus waits, overrun and blank-line service).
+//! **Wait states (project choice).** Use ordinary Z80 bus-cycle lengths with zero additional T-states for cartridge fetch/read/write, WRAM fetch/read/write and VDP I/O. Preserve the CPU’s built-in I/O timing. A VDP port strobe and the internal VRAM transfer are separate events. Service queued byte transfers in order, one per eligible slot strictly after the strobe. Eligible slots are listed under *Slot schedule* below. A buffered data read returns the current byte at the strobe and schedules its refill. Status and control-register accesses take effect at the strobe. Neither the VRAM capture nor Sega’s SMS software spacing guidance establishes a PBC /WAIT penalty. `U-0503` (`docs/unknowns/U-0503-pbc-bus-timing.md`) (`unknown` for bus waits and overrun).
+//!
+//! ### Slot schedule
+//!
+//! Slot numbers follow the Genesis capture: slot 0 is the first sprite X/name read, and the `active-line slot table` (`crates/top-vdp/src/sms/raster.rs`) lists what each slot fetches. Dots count from d=0, with source X=0 at d=16.
+//!
+//! 1. **Phase.** Slot s starts at d=(293+2×(s−14)) modulo 342. In the capture's raw samples \[8] /HSYNC falls 0.3–0.4 dot before the /RAS of slot 14 and rises 0.2 dot before that of slot 27, on both captured lines (`hw-measured`, our reading of the published trace). It has no video channel. The die model \[9] reproduces both edges within 0.15 dot and puts X=0 65 dots after the falling sync edge, so sync falls at d=293. `BlastEm` \[10] has the same 65 dots between slot 14 and X=0 (`consensus` of die model and emulator, no video capture). The earlier d=295 applied an original SMS pin measurement to this chip.
+//! 2. **Active schedule.** Slots 12–16, 29–30, 40+16k (k=0…7) and 167–170 are free for the CPU. No slot is a refresh. (`hw-measured` \[8], also \[9] and \[10].)
+//! 3. **Blank schedule.** A line outside 0–191 and 511, or any slot with R1.D6 clear, has five refreshes at slots 32, 64, 96, 128 and 160. The other 166 slots are free. The five positions are `single-source` (die model \[9]); the count of 166 is `consensus` (\[9], \[10], Genesis Plus GX). `BlastEm` puts the five elsewhere and calls them a guess. A post in the capture thread assumes TMS9918-style alternate refreshes from an SMS2, which the die model contradicts.
+//! 4. **Pre-active line.** V=511 uses the active schedule. (`hw-measured` for sprite preparation on SMS2 \[8], die model \[9] and \[10] for this chip.)
+//! 5. **Where the schedule switches.** V increments between slots 28 and 29, so slot 29 (d=323) is the first one decoded with the new line. The active schedule runs from slot 29 of the raster row before line 511 to slot 28 of row 191. (`single-source`, die model \[9]. `BlastEm` switches at slot 26.)
+//! 6. **Display enable.** R1.D6 is not latched per line. A change selects the schedule of the next slot to start. (`consensus` of \[9] and \[10]; the exact dot is `unknown`.)
+//! 7. **Service.** One byte moves per free slot, at the slot start, strictly after its strobe. (`hw-measured` for one byte per slot \[8].) The die model needs the byte one to two dots before the slot and `BlastEm` waits three slots, so the minimum latency is `unknown`.
+//!
+//! Known differences from the die model, all tracked in `U-0503`:
+//!
+//! - The queue is lossless. The die model holds four entries and appears to lose data when a fifth arrives; `BlastEm` holds four and delays the writer. Neither has a /WAIT to the Z80. The 512-entry limit is a guard that a Z80 cannot reach, not hardware behaviour.
+//! - Sprite and background fetches keep updating the picture latches while R1.D6 is clear. The die model stops them.
+//! - V, the line event and the frame flag keep their earlier phase. The capture thread measures the V increment and the line event 25 dots after /HSYNC falls (d=318). This model has them at d=256 and d=313.
+//!
+//! These rules replaced `HACK-0012`. The native word port has its own schedule in `crates/top-vdp/src/mode4.rs`.
+//!
+//! \[8] [Genesis Mode 4 VRAM timing thread](https://www.smspower.org/forums/16485-GenesisMode4VRAMTiming), Mask of Destiny's 100 MHz capture `mode4_analysis.zip`, about two active lines of one unidentified console, and `TmEE`'s SMS2 observations.
+//! \[9] [Nuked-MD](https://github.com/nukeykt/Nuked-MD) commit `594ca2a4`, die-derived netlist read statically, not simulated: `vdp.c:1801-1861` and `1928-2038` (slot decode), `1888` and `2142-2169` (sync), `1904`, `5454`, `5526`, `5654` (pixel delay), `1192` and `1706-1712` (FIFO).
+//! \[10] [`BlastEm`](https://github.com/libretro/blastem) commit `b910633a`: `vdp.c:4619-4730` (slot map), `569-580` (refresh), `932` (display enable), `6082-6110` (full FIFO). Genesis Plus GX commit `6f6d34f4`: `core/vdp_ctrl.c:188`.
+//!
 //! ### Picture and sound
 //!
 //! | Observable on MD through PBC | Evidence and confidence |
@@ -51,12 +76,11 @@
 //! | R1.D1 selects 8×8 or 8×16 sprites. R1.D0 leaves their size unchanged. The 315-5246 doubles sprites on request, and the 315-5124 has partial horizontal doubling. | `SMS VDP sprite evaluation and PBC comparison` (`crates/top-vdp/src/sms/mod.rs`) (`single-source`) |
 //! | A lone first control byte leaves the old address effective. A data write leaves the old read buffer intact. Data writes with code 10 or 11 select CRAM. Whether a register write leaves code 10 active is disputed. The provisional choice retains it. | `MacDonald` §13 \[1], `VDP comparison` (`crates/top-vdp/src/sms/mod.rs`), [U-0411] (`single-source` for each PBC observation) |
 //! | A CRAM byte supplies two bits per channel, in the order xxBBGGRR. Codes 0–3 select MD DAC levels 0, 99, 162 and 255 on the normalized 8-bit scale. `TmEE` measured approximately 0, 368, 604 and 952 mV in SMS mode on MD1/MD2. | `VDP comparison` (`crates/top-vdp/src/sms/mod.rs`) (`single-source` for PBC byte packing), [TmEE measurement](https://gendev.spritesmind.net/forum/viewtopic.php?t=2189#p27367), `MD DAC, claim 49` (`crates/top-vdp/src/lib.rs` video dac output levels) (`hw-measured` for those boards) |
-//! | MD active-line VRAM fetch blocks and CPU access opportunities have a published trace. The internal schedule across all line types and transitions remains open. Use the measured block positions for the observed case. | [Genesis timing capture](https://www.smspower.org/forums/16485-GenesisMode4VRAMTiming#95841) (`hw-measured`), [U-0002] (`unknown` for gaps) |
+//! | MD active-line VRAM fetch blocks and CPU access opportunities have a published trace. See *Slot schedule* for other lines and transitions. | [Genesis timing capture](https://www.smspower.org/forums/16485-GenesisMode4VRAMTiming#95841) (`hw-measured`), [U-0503] (`unknown` for gaps) |
 //!
 //! The host’s integrated Sega PSG supplies three tone channels and one noise channel through the SMS write ports. The original converter supplies no YM2413. The native MD YM2612 has no register window in this Z80 map. `MacDonald` reports $FF on reads at $F0–$F2 and ignored writes on his MD/PBC. Use that result for the stock profile. Reports of possible bus contention with external FM hardware leave readback on other board/adapter combinations open. Port map \[7], FM board discussion \[6], `U-0504` (`docs/unknowns/U-0504-pbc-fm-port-readback.md`). `MD PSG` (`crates/top-psg/src/lib.rs`), `system §§1.4, 6.2` (`crates/top-core/src/sms/mod.rs`), PBC hardware \[2] (`single-source` for stock PBC routing).
 //!
 //!
-//! [U-0002]: archived source
 //! [U-0411]: archived source
 //! [U-0500]: archived source
 //! [U-0503]: archived source
@@ -65,7 +89,7 @@ use super::{DotSink, MemBlock, MemClass, MemId, Ports, RenderError, StateError, 
 use crate::mode4::{self, Mode4Access, Mode4Run};
 use crate::sms::render::{self, MdMode4Picture};
 use crate::{Raster, Region};
-use top_bus::{HackId, observe::PbcTransfer};
+use top_bus::observe::PbcTransfer;
 use top_state::{Pod, Put};
 
 const STATE: MemId = MemId {
@@ -405,7 +429,6 @@ impl Ports {
     /// sees only transfers queued before this dot.
     ///
     /// # Errors
-    /// Stops before advancing a Mode 4 dot when its timing hypothesis is disabled.
     /// Propagates native renderer errors when the guest selects Mode 5.
     pub fn pbc_clock_dot(
         &mut self,
@@ -423,10 +446,6 @@ impl Ports {
             return self.pbc_render_mode5(at, hacks, sink);
         }
         let mode4 = self.raster.mode4();
-        let required = VideoHacks::STRICT.with(HackId::PbcMode4SlotPhase, mode4);
-        if mode4 && !hacks.used(HackId::PbcMode4SlotPhase) {
-            return Err(RenderError::DisabledHacks(required));
-        }
         if at != 0 {
             advance_beam(&mut self.raster);
         }
@@ -454,14 +473,22 @@ impl Ports {
             }
             _ => {}
         }
-        self.emit_mode4_dot(at, required, sink);
+        self.emit_mode4_dot(at, VideoHacks::STRICT, sink);
         Ok(())
     }
 
     pub(super) fn mode4_output_line(&self) -> u16 {
         let s = &self.raster.state;
-        if (V_STEP..LINE_ORIGIN).contains(&s.h) {
-            previous_v(self.raster.config.region, s.v)
+        let region = self.raster.config.region;
+        if self.pbc.is_none() {
+            // Native V steps nine dots after the raster line begins.
+            if (mode4::NATIVE_LINE_ORIGIN..mode4::NATIVE_V_STEP).contains(&s.h) {
+                next_v(region, s.v)
+            } else {
+                s.v
+            }
+        } else if (V_STEP..LINE_ORIGIN).contains(&s.h) {
+            previous_v(region, s.v)
         } else {
             s.v
         }
@@ -474,7 +501,7 @@ impl Ports {
         }
     }
 
-    /// The two bus profiles share the fetches and differ at an external slot.
+    /// The converter's slot phase. Native play shares the fetches.
     fn mode4_slot(&mut self) -> Option<(u16, u16, u16, bool)> {
         let s = &self.raster.state;
         let dot = mode4::pbc_dot(s.h);
@@ -494,23 +521,54 @@ impl Ports {
         } else {
             v
         };
-        let scheduled = (line < HEIGHT || line == 511) && display;
-        self.mode4_fetch_slot(v, slot);
-        Some((line, dot, slot, !scheduled || mode4::pbc_external(slot)))
+        let schedule_line = if dot >= mode4::PBC_SCHEDULE_DOT {
+            v
+        } else {
+            line
+        };
+        let scheduled = (schedule_line < HEIGHT || schedule_line == 511) && display;
+        self.mode4_fetch_slot(v, slot, v < HEIGHT);
+        let external = if scheduled {
+            mode4::pbc_external(slot)
+        } else {
+            !mode4::pbc_blank_refresh(slot)
+        };
+        Some((line, dot, slot, external))
     }
 
     pub(super) fn native_mode4_slot(&mut self, read: impl FnOnce(u32) -> Option<u16>) {
-        if self.raster.state.h == 0x1ed {
+        use crate::Access;
+        let s = &self.raster.state;
+        let (h, v) = (s.h, s.v);
+        let display = s.reg[1] & 0x40 != 0;
+        if h == 0 {
+            self.mode4_picture.start_line();
+        } else if h == 0x1ed {
             self.mode4_latch_scroll();
         }
-        if let Some((_, _, _, external)) = self.mode4_slot() {
-            if external {
-                self.service_bus_slot(crate::Access::External, read);
+        let Some(slot) = mode4::native_slot(h) else {
+            return;
+        };
+        let line = if (mode4::NATIVE_V_STEP..mode4::NATIVE_SCHEDULE_SWITCH).contains(&h) {
+            previous_v(self.raster.config.region, v)
+        } else {
+            v
+        };
+        let active = line < HEIGHT || line == 511;
+        self.mode4_fetch_slot(v, slot, active);
+        let access = if active && display {
+            if mode4::pbc_external(slot) {
+                Access::External
             } else {
-                // A fetch ages the FIFO, but cannot commit a native word.
-                self.destination_slot(crate::Access::PatternA);
+                // Any fetch only ages the FIFO and lets the source side run.
+                Access::PatternA
             }
-        }
+        } else if mode4::pbc_blank_refresh(slot) {
+            Access::Refresh
+        } else {
+            Access::External
+        };
+        self.service_bus_slot(access, read);
     }
 
     fn mode4_latch_scroll(&mut self) {
@@ -536,11 +594,11 @@ impl Ports {
         }
     }
 
-    fn mode4_fetch_slot(&mut self, v: u16, slot: u16) {
+    fn mode4_fetch_slot(&mut self, v: u16, slot: u16, sprites: bool) {
         let regs = self.mode4_registers();
         let mut picture;
         match slot {
-            0..=11 | 17..=28 if v < HEIGHT => {
+            0..=11 | 17..=28 if sprites => {
                 let (run, offset) = if slot < 12 {
                     (Mode4Run::Sprites0To3, slot)
                 } else {

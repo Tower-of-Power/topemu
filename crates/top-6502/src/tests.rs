@@ -92,6 +92,74 @@ fn cycle<P: Profile>(cpu: &mut Cpu<P>, tick: u64, data: u8, lines: Lines) {
     assert_eq!(cpu.complete(id, tick + 3), Err(BusError::WrongRequest));
 }
 
+#[test]
+fn sally_granted_slots_match_split_cycles_for_every_opcode() {
+    for opcode in 0..=u8::MAX {
+        for interrupt in [2, 5, 9] {
+            let registers = Registers {
+                pc: 0x40fd,
+                a: 0xdf,
+                x: 7,
+                y: 3,
+                s: 0xfe,
+                p: if interrupt == 5 { D | C } else { 0 },
+            };
+            let mut split = Cpu::<Sally>::new(registers);
+            let mut combined = Cpu::<Sally>::new(registers);
+            for slot in 0..40u64 {
+                let at = 2 * slot;
+                let phi2 = at + 1;
+                let end = at + 2;
+                let lines = Lines {
+                    nmi_low: slot == interrupt || slot == interrupt + 11,
+                    irq_low: (interrupt + 1..interrupt + 10).contains(&slot),
+                    so_low: slot % 2 == 0,
+                };
+                if let Some(id) = split.occupied() {
+                    split.complete(id, at).unwrap();
+                }
+                let proposal = split.proposal().unwrap();
+                if slot % 7 == 2 || slot % 7 == 3 && proposal.would_read_now() {
+                    if let Some(id) = combined.occupied() {
+                        combined.complete(id, at).unwrap();
+                    }
+                    combined.hold_offered_cycle(lines);
+                    split.hold(proposal.id, lines).unwrap();
+                } else {
+                    let (address, direction) = combined.begin_granted_slot(at);
+                    assert_eq!(combined.snapshot(), split.snapshot());
+                    assert_eq!(
+                        (address, direction),
+                        (proposal.pin_address, proposal.direction)
+                    );
+                    let read = match address {
+                        0x40fd if slot == 0 => opcode,
+                        0x40fe => 0xff,
+                        0x40ff => 0x20,
+                        _ => address.to_le_bytes()[0] ^ slot.to_le_bytes()[0],
+                    };
+                    split
+                        .grant(proposal.id, at, Timing::timed(phi2, phi2, end))
+                        .unwrap();
+                    let transfer = split.effect_on(proposal, phi2, |_| read).unwrap();
+                    split.sample(proposal.id, phi2, lines).unwrap();
+                    let data = match direction {
+                        Direction::Read => read,
+                        Direction::Write(byte) => byte,
+                    };
+                    assert_eq!(data, transfer.data);
+                    combined.sample_granted_slot(at, phi2, end, data, lines);
+                }
+                assert_eq!(
+                    combined.snapshot(),
+                    split.snapshot(),
+                    "opcode {opcode:02x}, slot {slot}"
+                );
+            }
+        }
+    }
+}
+
 fn run_steps<P: Profile>(cpu: &mut Cpu<P>, tick: &mut u64, script: &[Step]) {
     for &expected in script {
         check::<P>(cpu.proposal().unwrap(), expected);
@@ -193,6 +261,154 @@ const AT: Registers = Registers {
     p: 0,
 };
 
+const PUSH_A: [Step; 3] = [
+    step(0x0200, Opcode, 0x48),
+    step(0x0201, DummyRead, 0x68),
+    step(0x0100, StackPush, 0x55),
+];
+const DECIMAL_ADC: (u8, u8) = (0x69, 0);
+
+fn cpu_bytes<P: Profile>(cpu: &Cpu<P>) -> Vec<u8> {
+    let mut bytes = Bytes::default();
+    cpu.snapshot().put(&mut bytes);
+    bytes.0
+}
+
+fn compare_uninterrupted<P: Profile>(cpu: &mut Cpu<P>, tick: u64, byte: u8, lines: Lines) {
+    let proposal = cpu.proposal().unwrap();
+    let mut fused = Cpu::<P>::new(Registers::ZERO);
+    fused.load_scalars(&cpu.snapshot());
+    fused
+        .complete_uninterrupted(
+            proposal.id,
+            byte,
+            lines,
+            GrantPins {
+                rdy_low: matches!(proposal.direction, Direction::Write(_)),
+                ..GrantPins::RELEASED
+            },
+        )
+        .unwrap();
+    cycle(cpu, tick, byte, lines);
+    assert_eq!(cpu_bytes(&fused), cpu_bytes(cpu));
+    assert_eq!(fused.proposal(), cpu.proposal());
+    assert!(fused.in_flight().is_none());
+}
+
+fn rejected_uninterrupted<P: Profile>(cpu: &mut Cpu<P>, id: u64, pins: GrantPins, error: BusError) {
+    let before = cpu_bytes(cpu);
+    assert_eq!(
+        cpu.complete_uninterrupted(id, 0, Lines::default(), pins),
+        Err(error)
+    );
+    assert_eq!(cpu_bytes(cpu), before);
+}
+
+fn uninterrupted_profile<P: Profile>() {
+    let mut cpu = Cpu::<P>::new(AT);
+    let id = cpu.proposal().unwrap().id;
+    rejected_uninterrupted(
+        &mut cpu,
+        id.wrapping_add(1),
+        GrantPins::RELEASED,
+        BusError::WrongRequest,
+    );
+    rejected_uninterrupted(
+        &mut cpu,
+        id,
+        GrantPins {
+            rdy_low: true,
+            ..GrantPins::RELEASED
+        },
+        BusError::PhaseNotDue,
+    );
+    if P::ID == Sally::ID {
+        rejected_uninterrupted(
+            &mut cpu,
+            id,
+            GrantPins {
+                halt_low: true,
+                ..GrantPins::RELEASED
+            },
+            BusError::PhaseNotDue,
+        );
+    }
+    let mut occupied = Cpu::<P>::new(AT);
+    occupied.grant(id, 0, Timing::timed(1, 1, 3)).unwrap();
+    rejected_uninterrupted(
+        &mut occupied,
+        id,
+        GrantPins::RELEASED,
+        BusError::WrongRequest,
+    );
+    let mut reset = Cpu::<P>::new(AT);
+    reset.reset(true);
+    let reset_id = reset.snapshot().id;
+    rejected_uninterrupted(
+        &mut reset,
+        reset_id,
+        GrantPins::RELEASED,
+        BusError::WrongRequest,
+    );
+
+    for (i, phase) in PUSH_A.into_iter().enumerate() {
+        let proposal = cpu.proposal().unwrap();
+        assert_eq!(proposal.kind, phase.kind);
+        assert_eq!(
+            proposal.direction,
+            if i == 2 {
+                Direction::Write(phase.data)
+            } else {
+                Direction::Read
+            }
+        );
+        if i == 2 && P::ID == Sally::ID {
+            rejected_uninterrupted(
+                &mut cpu,
+                proposal.id,
+                GrantPins {
+                    halt_low: true,
+                    ..GrantPins::RELEASED
+                },
+                BusError::PhaseNotDue,
+            );
+        }
+        compare_uninterrupted(
+            &mut cpu,
+            i as u64 * 3,
+            phase.data,
+            Lines {
+                irq_low: i == 1,
+                nmi_low: i == 2,
+                so_low: false,
+            },
+        );
+    }
+    let mut cpu = Cpu::<P>::new(Registers {
+        a: 0x79,
+        p: D | C,
+        ..AT
+    });
+    compare_uninterrupted(&mut cpu, 0, DECIMAL_ADC.0, Lines::default());
+    compare_uninterrupted(&mut cpu, 3, DECIMAL_ADC.1, Lines::default());
+    if !cpu.at_instruction_boundary() {
+        // The CMOS decimal correction consumes the extra read.
+        compare_uninterrupted(&mut cpu, 6, DECIMAL_ADC.1, Lines::default());
+    }
+    assert!(cpu.at_instruction_boundary());
+}
+
+#[test]
+fn uninterrupted_cycles_match_the_staged_protocol_on_every_profile() {
+    uninterrupted_profile::<M6502>();
+    uninterrupted_profile::<M6507>();
+    uninterrupted_profile::<Rp2a03>();
+    uninterrupted_profile::<Rp2a07>();
+    uninterrupted_profile::<Sally>();
+    uninterrupted_profile::<M65sc02>();
+    uninterrupted_profile::<M65sc02BitOps>();
+}
+
 fn addressing_matrix<P: Profile>() {
     matrix::<P>(
         AT,
@@ -260,9 +476,9 @@ fn stack_matrix<P: Profile>() {
     matrix::<P>(
         AT,
         &[
-            step(0x0200, Opcode, 0x48),
-            step(0x0201, DummyRead, 0x68),
-            step(0x0100, StackPush, 0x55),
+            PUSH_A[0],
+            PUSH_A[1],
+            PUSH_A[2],
             step(0x0201, Opcode, 0x68),
             step(0x0202, DummyRead, 0x20),
             step(0x01ff, DummyRead, 0x12),
@@ -764,7 +980,7 @@ fn check_ricoh_decimal<P: Profile>() {
 fn ricoh_ignores_decimal_flag_while_preserving_d_bit() {
     check_ricoh_decimal::<Rp2a03>();
     check_ricoh_decimal::<Rp2a07>();
-    check_decimal_immediate::<M6502>(0x69, (0x79, 0x00, C), (0x80, N | V));
+    check_decimal_immediate::<M6502>(DECIMAL_ADC.0, (0x79, DECIMAL_ADC.1, C), (0x80, N | V));
     check_decimal_immediate::<M6502>(0xe9, (0xba, 0x1b, 0), (0x98, N | C));
 }
 

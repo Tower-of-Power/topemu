@@ -142,7 +142,7 @@ fn snapshot(s: &System<Ngp>) -> Vec<u8> {
     bytes
 }
 fn restore(s: &System<Ngp>) -> System<Ngp> {
-    let mut fresh = fixture(s.machine.sys.config.model);
+    let mut fresh = fixture(s.machine().config.model);
     fresh
         .load_ngp_positional(&snapshot(s), &mut fresh.state_scratch())
         .unwrap();
@@ -176,7 +176,7 @@ fn paired_reset_to_hello_across_grants_and_cuts() {
     assert_eq!(straight.ngp_peek(0x4000), 0xa5);
     assert_eq!(straight.ngp_registers().index[3], 0x6c00);
     let expected = hash(&mut straight);
-    assert_eq!(expected, 0x65a5_76c1_e7c5_fcd4);
+    assert_eq!(expected, 0xed90_f6fb_9e1c_8b21);
     std::println!(
         "pending={} pass={} hash={expected:016x}",
         writes[0].at.edge,
@@ -294,8 +294,8 @@ fn fixed_regions_select_priority_and_official_wait_codes() {
 #[test]
 fn file_roundtrip_with_both_processors_in_flight() {
     let mut s = fixture(Model::Ngpc);
-    let m = &mut s.machine.sys;
-    m.board.gate(&mut m.mcu, &mut m.sound, 0x55, 0);
+    s.access(&KEY)
+        .with_auxiliary(|m| m.board.gate(&mut m.mcu, &mut m.sound, 0x55, 0));
     run(&mut s, 773);
     let mut scratch = s.state_scratch();
     let (len, chunks) = s.ngp_file_requirements(&mut scratch).unwrap();
@@ -312,26 +312,28 @@ fn file_roundtrip_with_both_processors_in_flight() {
 
 fn poke(s: &mut System<Ngp>, a: u32, v: u8) {
     let at = s.cut().edge;
-    let m = &mut s.machine.sys;
-    let mut play = Play;
-    let mut exec = Execution::new_reference(&mut play, Time::ngp(at + 1), &TABLE);
-    MainPort {
-        exec: &mut exec,
-        board: &mut m.board,
-        rtc: &mut m.rtc,
-        off: &mut m.off,
-        flash: &mut m.flash,
-        profile: m.config.profile,
-        model: m.config.model,
-        instruction_address: m.cpu.instruction_address(),
-        prior: m.mcu,
-        mcu: &mut m.mcu,
-        memory: &mut m.memory,
-        sound: &mut m.sound,
-        audio: &mut m.audio,
-        data: top_tlcs900::Data::default(),
-    }
-    .write(a, v, at);
+    s.access(&KEY).with_auxiliary(|m| {
+        let mut play = Play;
+        let mut exec = Execution::new_reference(&mut play, Time::ngp(at + 1), &TABLE);
+        MainPort {
+            tracing: PhantomData::<Untraced>,
+            exec: &mut exec,
+            board: &mut m.board,
+            rtc: &mut m.rtc,
+            off: &mut m.off,
+            flash: &mut m.flash,
+            profile: m.config.profile,
+            model: m.config.model,
+            instruction_address: m.cpu.instruction_address(),
+            prior: m.mcu,
+            mcu: &mut m.mcu,
+            memory: &mut m.memory,
+            sound: &mut m.sound,
+            audio: &mut m.audio,
+            data: top_tlcs900::Data::default(),
+        }
+        .write(a, v, at);
+    });
 }
 
 #[test]
@@ -345,16 +347,16 @@ fn panel_order_power_gate_and_edge_retention() {
     let mut s = restore(&s);
     run(&mut s, 101);
     assert_eq!((s.ngp_peek(0xb0), s.ngp_peek(0xb1)), (0x75, 6));
-    assert!(!s.machine.sys.mcu.pending(Source::Nmi));
+    assert!(!s.machine().mcu.pending(Source::Nmi));
     poke(&mut s, 0xb3, 4);
     s.submit_ngp(Time::ngp(102), Input::Power(true)).unwrap();
     run(&mut s, 103);
-    assert!(!s.machine.sys.mcu.pending(Source::Nmi));
+    assert!(!s.machine().mcu.pending(Source::Nmi));
     for down in [false, true] {
         s.submit_ngp(Time::ngp(104), Input::Power(down)).unwrap();
     }
     run(&mut s, 105);
-    assert!(s.machine.sys.mcu.pending(Source::Nmi));
+    assert!(s.machine().mcu.pending(Source::Nmi));
     assert_eq!(
         s.submit_ngp(Time::ngp(104), Input::Reset),
         Err(SubmitError::Past)
@@ -365,26 +367,28 @@ fn panel_order_power_gate_and_edge_retention() {
 fn bus_read(s: &mut System<Ngp>, a: u32) -> u8 {
     let value = s.ngp_peek(a);
     let at = s.cut().edge;
-    let m = &mut s.machine.sys;
-    let mut play = Play;
-    let mut exec = Execution::new_reference(&mut play, Time::ngp(at + 1), &TABLE);
-    MainPort {
-        exec: &mut exec,
-        board: &mut m.board,
-        rtc: &mut m.rtc,
-        off: &mut m.off,
-        flash: &mut m.flash,
-        profile: m.config.profile,
-        model: m.config.model,
-        instruction_address: m.cpu.instruction_address(),
-        prior: m.mcu,
-        mcu: &mut m.mcu,
-        memory: &mut m.memory,
-        sound: &mut m.sound,
-        audio: &mut m.audio,
-        data: top_tlcs900::Data::default(),
-    }
-    .cart_read(a);
+    s.access(&KEY).with_auxiliary(|m| {
+        let mut play = Play;
+        let mut exec = Execution::new_reference(&mut play, Time::ngp(at + 1), &TABLE);
+        MainPort {
+            tracing: PhantomData::<Untraced>,
+            exec: &mut exec,
+            board: &mut m.board,
+            rtc: &mut m.rtc,
+            off: &mut m.off,
+            flash: &mut m.flash,
+            profile: m.config.profile,
+            model: m.config.model,
+            instruction_address: m.cpu.instruction_address(),
+            prior: m.mcu,
+            mcu: &mut m.mcu,
+            memory: &mut m.memory,
+            sound: &mut m.sound,
+            audio: &mut m.audio,
+            data: top_tlcs900::Data::default(),
+        }
+        .cart_read(a);
+    });
     value
 }
 
@@ -418,8 +422,10 @@ fn z80_mailbox_timer_ack_and_nmi() {
         0x76, // HALT
     ];
     let handler = [0x3e, 0x96, 0x32, 0, 0x80, 0xd3, 0xfe, 0xd3, 0xff, 0x76];
-    assert!(s.machine.sys.memory.shared.write(0, &code));
-    assert!(s.machine.sys.memory.shared.write(0x66, &handler));
+    s.access(&KEY).with_auxiliary(|m| {
+        assert!(m.memory.shared.write(0, &code));
+        assert!(m.memory.shared.write(0x66, &handler));
+    });
     poke(&mut s, 0xbc, 0x45);
     for (a, v) in [(0x26, 1), (0x27, 2), (0x28, 1), (0x20, 0x8c), (0x25, 0xfc)] {
         poke(&mut s, a, v);
@@ -428,13 +434,13 @@ fn z80_mailbox_timer_ack_and_nmi() {
     assert_eq!(s.ngp_peek(0x7fff), 0);
     poke(&mut s, 0xba, 0);
     poke(&mut s, 0xb9, 0x55);
-    assert_eq!(s.machine.sys.board.nmi, 0);
+    assert_eq!(s.machine().board.nmi, 0);
     run(&mut s, 513);
     assert_eq!(s.ngp_peek(0x7fff), 0x45);
-    assert!(s.machine.sys.mcu.z80_irq() && s.machine.sys.mcu.pending(Source::Int5));
+    assert!(s.machine().mcu.z80_irq() && s.machine().mcu.pending(Source::Int5));
     poke(&mut s, 0xba, 0);
     poke(&mut s, 0xba, 1);
-    assert_eq!(s.machine.sys.board.nmi, 1);
+    assert_eq!(s.machine().board.nmi, 1);
     let mut other = restore(&s);
     run(&mut s, 950);
     for t in [514, 540, 601, 689, 720, 822, 950] {
@@ -442,12 +448,12 @@ fn z80_mailbox_timer_ack_and_nmi() {
     }
     assert_eq!(hash(&mut s), hash(&mut other));
     assert_eq!(s.ngp_peek(0xbc), 0x96);
-    assert!(!s.machine.sys.mcu.z80_irq());
-    assert!(s.machine.sys.mcu.pending(Source::Int5));
+    assert!(!s.machine().mcu.z80_irq());
+    assert!(s.machine().mcu.pending(Source::Int5));
     poke(&mut s, 0xb9, 0xaa);
-    let now = s.machine.sys.sound.now();
+    let now = s.machine().sound.now();
     run(&mut s, 1200);
-    assert_eq!(s.machine.sys.sound.now(), now);
+    assert_eq!(s.machine().sound.now(), now);
     poke(&mut s, 0xb9, 0x55);
     assert_eq!((s.ngp_peek(0xbc), s.ngp_peek(0x7000)), (0x96, 0x31));
 }
@@ -470,11 +476,12 @@ fn dma_from(source: u32) -> System<Ngp> {
         count: 1,
         mode: 0,
     };
-    s.machine.sys.cpu = Cpu::queued(regs, &[0; 4]).unwrap();
+    s.access(&KEY)
+        .with_auxiliary(|m| m.cpu = Cpu::queued(regs, &[0; 4]).unwrap());
     poke(&mut s, 0x80, 0);
     poke(&mut s, 0x4000, 0x76);
     poke(&mut s, 0x7c, 0x10);
-    s.machine.sys.mcu.request(Source::T0);
+    s.access(&KEY).with_auxiliary(|m| m.mcu.request(Source::T0));
     s
 }
 
@@ -484,19 +491,19 @@ fn dma_from(source: u32) -> System<Ngp> {
 fn shared_dma_and_m1_grants_survive_retry_and_restore() {
     let mut s = dma_setup();
     run(&mut s, 10);
-    let grant = s.machine.sys.mcu.dma_deadline().unwrap() + 8;
+    let grant = s.machine().mcu.dma_deadline().unwrap() + 8;
     run(&mut s, grant);
     poke(&mut s, 0xb9, 0x55);
     run(&mut s, grant + 1);
-    assert_eq!(s.machine.sys.board.retry, grant + 4);
+    assert_eq!(s.machine().board.retry, grant + 4);
     let mut resumed = restore(&s);
     run(&mut s, grant + 80);
     run(&mut resumed, grant + 8);
     assert_eq!(resumed.ngp_peek(0x7000), 0);
-    assert_eq!(resumed.machine.sys.board.retry, grant + 8);
+    assert_eq!(resumed.machine().board.retry, grant + 8);
     run(&mut resumed, grant + 9);
     assert_eq!(resumed.ngp_peek(0x7000), 0x76);
-    assert_eq!(resumed.machine.sys.board.sound.timing().grant, grant + 8);
+    assert_eq!(resumed.machine().board.sound.timing().grant, grant + 8);
     run(&mut resumed, grant + 80);
     assert_eq!(hash(&mut resumed), hash(&mut s));
     assert_eq!(s.ngp_registers().dma[0].count, 0);
@@ -505,8 +512,8 @@ fn shared_dma_and_m1_grants_survive_retry_and_restore() {
     run(&mut older, grant - 4);
     poke(&mut older, 0xb9, 0x55);
     run(&mut older, grant + 5);
-    assert_eq!(older.machine.sys.board.shared_until, grant + 12);
-    assert!(older.machine.sys.board.beat.is_none());
+    assert_eq!(older.machine().board.shared_until, grant + 12);
+    assert!(older.machine().board.beat.is_none());
     let mut cancelled = restore(&older);
     cancelled
         .submit_ngp(Time::ngp(grant + 12), Input::Reset)
@@ -514,7 +521,7 @@ fn shared_dma_and_m1_grants_survive_retry_and_restore() {
     run(&mut cancelled, grant + 21);
     assert_eq!(cancelled.ngp_peek(0x7000), 0);
     run(&mut older, grant + 9);
-    assert!(older.machine.sys.board.shared_m1_tail.is_some());
+    assert!(older.machine().board.shared_m1_tail.is_some());
     let mut restored = restore(&older);
     run(&mut older, grant + 21);
     run(&mut restored, grant + 20);
@@ -564,12 +571,13 @@ fn mode_checks_the_issuing_instruction_and_physical_board() {
         (Model::Ngpc, 0x4100, 0),
     ] {
         let mut s = fixture(model);
-        let m = &mut s.machine.sys;
-        m.config.bios[..code.len()].copy_from_slice(&code);
-        assert!(m.memory.work.write(0x100, &code));
-        m.cpu = Cpu::new(top_tlcs900::Registers {
-            pc,
-            ..top_tlcs900::Registers::COLD
+        s.access(&KEY).with_auxiliary(|m| {
+            m.config.bios[..code.len()].copy_from_slice(&code);
+            assert!(m.memory.work.write(0x100, &code));
+            m.cpu = Cpu::new(top_tlcs900::Registers {
+                pc,
+                ..top_tlcs900::Registers::COLD
+            });
         });
         poke(&mut s, 0x87f0, 0xaa);
         run(&mut s, 4096);
@@ -586,14 +594,14 @@ fn mode_checks_origin_after_wrapping_out_of_bios() {
         ..top_tlcs900::Registers::COLD
     };
     regs.index[0] = 0x87e2;
-    s.machine.sys.cpu = Cpu::queued(regs, &[0x00, 0xb4, 0x00, 0xff]).unwrap();
+    s.access(&KEY)
+        .with_auxiliary(|m| m.cpu = Cpu::queued(regs, &[0x00, 0xb4, 0x00, 0xff]).unwrap());
 
     while s.cut().edge < 1024 {
-        let at = s.machine.sys.next();
+        let at = s.machine().next();
         run(&mut s, at + 1);
         if let Some(beat) = s
-            .machine
-            .sys
+            .machine()
             .board
             .beat
             .filter(|beat| beat.req.address == 0x87e2)
@@ -658,7 +666,7 @@ fn stock_video() {
         let boot = || {
             let mut s =
                 System::ngp_bios(model, bios.clone().into(), rtc::FIXED, NonZeroU64::MIN).unwrap();
-            let cs = s.machine.sys.board.selects;
+            let cs = s.machine().board.selects;
             assert_eq!((cs.select(0x20_0000), cs.select(0x80_0000)), (2, 2));
             s.submit_ngp(Time::ngp(90 * Grid::FIELD), Input::Power(true))
                 .unwrap();
@@ -668,9 +676,9 @@ fn stock_video() {
         };
         let mut s = boot();
         run(&mut s, 90 * Grid::FIELD);
-        let cs = s.machine.sys.board.selects;
+        let cs = s.machine().board.selects;
         assert_eq!((cs.select(0x20_0000), cs.select(0x80_0000)), (0, 1));
-        assert!(s.machine.sys.cpu.halted());
+        assert!(s.machine().cpu.halted());
         assert_eq!(s.ngp_peek(0xb3), 4);
         // Restore leg: the field-90 cut resumes in a fresh machine, with the
         // queued Power events inside the snapshot, and meets the straight run.
@@ -721,7 +729,7 @@ fn stock_video() {
 }
 
 fn frame_hash(s: &System<Ngp>) -> u64 {
-    let kind = s.machine.sys.config.model.kind();
+    let kind = s.machine().config.model.kind();
     let rgb: Vec<u8> = s
         .ngp_frame()
         .pixels()
@@ -732,7 +740,7 @@ fn frame_hash(s: &System<Ngp>) -> u64 {
 }
 
 fn write_ppm(s: &System<Ngp>, path: &std::path::Path) {
-    let kind = s.machine.sys.config.model.kind();
+    let kind = s.machine().config.model.kind();
     let mut out = b"P6\n160 152\n255\n".to_vec();
     for &p in s.ngp_frame().pixels() {
         out.extend(top_k2ge::rgb8(kind, p));
@@ -792,7 +800,8 @@ fn raster_fixture(model: Model) -> System<Ngp> {
         mode: 0x08,
     };
     // JR T,-2 keeps the CPU on one instruction.
-    s.machine.sys.cpu = Cpu::queued(regs, &[0x68, 0xfe, 0, 0]).unwrap();
+    s.access(&KEY)
+        .with_auxiliary(|m| m.cpu = Cpu::queued(regs, &[0x68, 0xfe, 0, 0]).unwrap());
     poke(&mut s, 0x4100, 0x68);
     poke(&mut s, 0x4101, 0xfe);
     poke(&mut s, 0x80, 0);
@@ -915,12 +924,13 @@ fn video_registers_read_through_the_bus() {
 fn adc_read_clears_only_at_commit() {
     fn setup() -> System<Ngp> {
         let mut s = fixture(Model::Ngp);
-        let m = &mut s.machine.sys;
-        // LD A,($61) then JR to self (srcB.20).
-        assert!(m.memory.work.write(0x100, &[0xc0, 0x61, 0x21, 0x68, 0xfe]));
-        m.cpu = Cpu::new(top_tlcs900::Registers {
-            pc: 0x4100,
-            ..top_tlcs900::Registers::COLD
+        s.access(&KEY).with_auxiliary(|m| {
+            // LD A,($61) then JR to self (srcB.20).
+            assert!(m.memory.work.write(0x100, &[0xc0, 0x61, 0x21, 0x68, 0xfe]));
+            m.cpu = Cpu::new(top_tlcs900::Registers {
+                pc: 0x4100,
+                ..top_tlcs900::Registers::COLD
+            });
         });
         s
     }
@@ -946,13 +956,13 @@ fn adc_read_clears_only_at_commit() {
         run(&mut s, end);
         let high = s.ngp_peek(0x61);
         assert_eq!(high, if done < end { 255 } else { 0 });
-        assert_eq!(s.machine.sys.mcu.pending(Source::Ad), done < end);
+        assert_eq!(s.machine().mcu.pending(Source::Ad), done < end);
         let mut resumed = restore(&s);
         run(&mut s, end + 2);
         run(&mut resumed, end + 1);
-        assert!(!resumed.machine.sys.mcu.pending(Source::Ad));
+        assert!(!resumed.machine().mcu.pending(Source::Ad));
         run(&mut resumed, end + 2);
-        assert_eq!(s.machine.sys.mcu.pending(Source::Ad), done > end);
+        assert_eq!(s.machine().mcu.pending(Source::Ad), done > end);
         assert_eq!(s.ngp_peek(0x6d), if done > end { 128 } else { 0 });
         assert_eq!(hash(&mut s), hash(&mut resumed));
     }
@@ -975,21 +985,22 @@ fn power_release_obeys_iimc_and_closed_gate_tracks_level() {
             s.submit_ngp(Time::ngp(tick), Input::Power(down)).unwrap();
         }
         run(&mut s, 2);
-        assert_eq!(s.machine.sys.mcu.sample().vector, 0x20);
-        s.machine.sys.mcu.clear(Source::Nmi);
+        let offer = s.access(&KEY).with_auxiliary(|m| m.mcu.sample());
+        assert_eq!(offer.vector, 0x20);
+        s.access(&KEY).with_auxiliary(|m| m.mcu.clear(Source::Nmi));
         let mut s = restore(&s);
         run(&mut s, 3);
-        assert!(!s.machine.sys.mcu.pending(Source::Nmi));
+        assert!(!s.machine().mcu.pending(Source::Nmi));
         run(&mut s, 4);
-        assert_eq!(s.machine.sys.mcu.pending(Source::Nmi), both);
+        assert_eq!(s.machine().mcu.pending(Source::Nmi), both);
         run(&mut s, 5);
-        s.machine.sys.mcu.clear(Source::Nmi);
+        s.access(&KEY).with_auxiliary(|m| m.mcu.clear(Source::Nmi));
         poke(&mut s, 0xb3, 0);
         run(&mut s, 6);
-        assert!(!s.machine.sys.mcu.pending(Source::Nmi));
+        assert!(!s.machine().mcu.pending(Source::Nmi));
         poke(&mut s, 0xb3, 4);
         run(&mut s, 7);
-        assert!(s.machine.sys.mcu.pending(Source::Nmi));
+        assert!(s.machine().mcu.pending(Source::Nmi));
     }
 }
 
@@ -1000,13 +1011,15 @@ fn rtc_live_bcd_through_stop_and_year_carry() {
     let mut s = fixture(Model::Ngp);
     poke(&mut s, 0x6e, 4);
     poke(&mut s, 0x6f, 0xb1);
-    s.machine.sys.cpu = Cpu::queued(top_tlcs900::Registers::COLD, &[5, 0, 0, 0]).unwrap();
+    s.access(&KEY).with_auxiliary(|m| {
+        m.cpu = Cpu::queued(top_tlcs900::Registers::COLD, &[5, 0, 0, 0]).unwrap();
+    });
     for (a, v) in (0x90..=0x97).zip([0xe0, 0x99, 0x12, 0x31, 0x23, 0x59, 0x59, 0x36]) {
         poke(&mut s, a, v);
     }
     let second = TICKS_PER_SECOND;
     run(&mut s, second + 375);
-    assert!(s.machine.sys.cpu.halted());
+    assert!(s.machine().cpu.halted());
     assert_eq!(s.ngp_peek(0x96), 0x59);
     poke(&mut s, 0x90, 0xe1);
     run(&mut s, 2 * second);
@@ -1051,7 +1064,7 @@ fn rtc_seed_is_validated_and_binds_state_identity() {
         s.load_ngp_positional(&snapshot(&other), &mut s.state_scratch()),
         Err(StateError::Identity)
     );
-    s.machine.sys.rtc.second();
+    s.access(&KEY).with_auxiliary(|m| m.rtc.second());
     assert_eq!(
         (s.ngp_peek(0x92), s.ngp_peek(0x93), s.ngp_peek(0x97)),
         (3, 1, 4)
@@ -1061,25 +1074,30 @@ fn rtc_seed_is_validated_and_binds_state_identity() {
 #[test]
 fn dma_serial_read_acknowledges_at_the_strobe() {
     let mut s = dma_from(0x50);
-    s.machine.sys.mcu.request(Source::Rx0);
+    s.access(&KEY)
+        .with_auxiliary(|m| m.mcu.request(Source::Rx0));
     run(&mut s, 10);
-    let read = s.machine.sys.mcu.dma_deadline().unwrap() + 8;
+    let read = s.machine().mcu.dma_deadline().unwrap() + 8;
     run(&mut s, read);
     assert_eq!(s.ngp_peek(0x50), 0);
-    assert!(s.machine.sys.mcu.pending(Source::Rx0));
+    assert!(s.machine().mcu.pending(Source::Rx0));
     let mut resumed = restore(&s);
     run(&mut resumed, read + 1);
-    assert!(!resumed.machine.sys.mcu.pending(Source::Rx0));
-    resumed.machine.sys.mcu.request(Source::Rx0);
+    assert!(!resumed.machine().mcu.pending(Source::Rx0));
+    resumed
+        .access(&KEY)
+        .with_auxiliary(|m| m.mcu.request(Source::Rx0));
     run(&mut resumed, read + 32);
-    assert!(resumed.machine.sys.mcu.pending(Source::Rx0));
+    assert!(resumed.machine().mcu.pending(Source::Rx0));
 }
 
 #[test]
 fn rejects_future_shared_hold_without_a_grant() {
     let mut forged = hello(Model::Ngpc);
     run(&mut forged, 16_384);
-    forged.machine.sys.board.shared_until = u64::MAX;
+    forged
+        .access(&KEY)
+        .with_auxiliary(|m| m.board.shared_until = u64::MAX);
 
     let mut live = hello(Model::Ngpc);
     let before = hash(&mut live);

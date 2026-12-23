@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-laseractive"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Pioneer LaserActive player hardware shared by the Sega PAC and the NEC PAC"
+
+[lints]
+workspace = true
+
+[dependencies]
+sha2 = { version = "0.10", default-features = false }
+top-disc = { path = "../top-disc" }
+top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }

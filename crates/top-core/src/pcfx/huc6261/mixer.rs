@@ -130,6 +130,8 @@ struct Candidate {
 /// The values of one line that every sample shares.
 struct Line {
     regs: Huc6261Regs,
+    /// Order and coefficient pair of each enabled plane.
+    planes: [Option<(u8, u8)>; 7],
     cellophane: Cellophane,
     backdrop: Yuv,
     fixed: Yuv,
@@ -137,11 +139,8 @@ struct Line {
 
 impl Line {
     fn candidate(&self, plane: Plane, color: Yuv) -> Option<Candidate> {
-        plane.enabled(&self.regs).then(|| Candidate {
-            order: plane.priority(&self.regs) * 8 + plane as u8,
-            color,
-            pair: plane.blend_pair(&self.regs),
-        })
+        let (order, pair) = self.planes[plane as usize]?;
+        Some(Candidate { order, color, pair })
     }
 
     fn blend(&self, pair: u8, upper: Yuv, lower: Yuv) -> Yuv {
@@ -152,7 +151,15 @@ impl Line {
 
     /// Apply the candidates, back to front.
     fn compose(&self, candidates: &mut [Candidate]) -> Yuv {
-        candidates.sort_unstable_by_key(|c| c.order);
+        // At most three, so insertion beats a general sort.
+        for end in 1..candidates.len() {
+            for i in (0..end).rev() {
+                if candidates[i].order < candidates[i + 1].order {
+                    break;
+                }
+                candidates.swap(i, i + 1);
+            }
+        }
         let (mut result, mut below) = match self.cellophane {
             Cellophane::Off | Cellophane::Normal => (self.backdrop, false),
             Cellophane::Back => (self.fixed, true),
@@ -226,6 +233,12 @@ impl Huc6261 {
         };
         Line {
             fixed: Yuv::from_palette(regs.ccr),
+            planes: Plane::ALL.map(|plane| {
+                plane.enabled(&regs).then(|| {
+                    let order = plane.priority(&regs) * 8 + plane as u8;
+                    (order, plane.blend_pair(&regs))
+                })
+            }),
             regs,
             cellophane,
             backdrop,
@@ -295,7 +308,10 @@ impl Huc6261 {
         let mut samples = [Yuv::BLACK; MAX_LINE_SAMPLES];
         let format = self.mix_line(&mut samples);
         let mut codes = [PixelCode(0); MAX_LINE_SAMPLES];
-        for (code, c) in codes.iter_mut().zip(&samples) {
+        for (code, c) in codes
+            .iter_mut()
+            .zip(&samples[..usize::from(format.samples)])
+        {
             *code = PixelCode(source | u32::from_be_bytes([0, c.y, c.u, c.v]));
         }
         sink.span(

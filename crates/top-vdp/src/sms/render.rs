@@ -765,16 +765,17 @@ impl Vdp {
         }
         let backdrop = backdrop_index(registers);
         let blank = vertical_blank(height, self.config.pal);
-        match line {
-            y if y < height => {
-                if !self.display_at(x) {
-                    return self.palette_signal(backdrop, false);
-                }
-                self.palette_signal(self.state.picture.pixel(x), false)
+        if line < height {
+            if !self.display_at(x) {
+                return self.palette_signal(backdrop, false);
             }
-            y if (blank.start + 3..blank.start + 6).contains(&y) => VideoSignal::Sync,
-            y if blank.contains(&y) => VideoSignal::Blank,
-            _ => self.palette_signal(backdrop, true),
+            self.palette_signal(self.state.picture.pixel(x), false)
+        } else if (blank.start + 3..blank.start + 6).contains(&line) {
+            VideoSignal::Sync
+        } else if blank.contains(&line) {
+            VideoSignal::Blank
+        } else {
+            self.palette_signal(backdrop, true)
         }
     }
 

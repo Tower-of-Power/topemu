@@ -48,7 +48,7 @@ impl Default for VideoDimensions {
     }
 }
 
-/// Picture region inside a QON stream (`crates/top-content/src/mmi/mod.rs` notes 5-8, `crates/top-core/src/mld/transport.rs` §2).
+/// Picture region inside a QON stream (`crates/top-content/src/mmi/mod.rs` notes 5-8, `crates/top-laseractive/src/transport.rs` §2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VideoRegion {
     /// Lead-in region (`0..lead_in`).

@@ -72,7 +72,7 @@
 //! $300000–$39FFFF  Controller ports, sound mailbox, watchdog kick and status as listed below. Geolith uses the exact listed addresses. Its undefined accesses return $FF/$FFFF or ignore writes.                                                                                                                                                                  [16], [19], [21], [U-0701] (single-source (Geolith) for exact decode)
 //! $3A0000–$3BFFFF  System-latch strobes below, exact odd bytes in Geolith. Reads $FF/$FFFF. Other writes ignored.                                                                                                                                                                                                                                                 [16], [19], [21], [U-0701] (single-source (Geolith) for extent/width)
 //! $3C0000–$3FFFFF  LSPC at $3C0000–$3C000E on aligned word addresses. Geolith also treats an even-address byte write as a word with the byte duplicated on both lanes, with byte reads returning $FF and odd byte writes ignored. Reads at offsets $0/$2/$8/$A return VRAM data, $4/$C return modulo and $6/$E return mode. The rest falls through to $FF/$FFFF.  [16], [19], [21], [U-0701] (single-source (Geolith) for byte behavior and decode)
-//! $400000–$7FFFFF  One selected 8 KiB palette bank, mirrored every $2000, two banks and 16 KiB total. Aligned words read/write both lanes. Byte reads use A0. Geolith byte writes use A1 for lane selection in the addressed word (A1 clear high, A1 set low). $3A000F and $3A001F select bank 1 and 0, respectively.                                             [16], [22], [19], [23], [21], [U-0701] (consensus for banking and word data, single-source (Geolith) on byte writes, consensus with MAME on mirror extent)
+//! $400000–$7FFFFF  One selected 8 KiB palette bank, mirrored every $2000, two banks and 16 KiB total. Aligned words read/write both lanes. Byte reads use A0. A byte write stores the byte in both halves of the addressed word (LSPC §4). $3A000F and $3A001F select bank 1 and 0, respectively.                                             [16], [22], [19], [23], [21], [U-0701] (consensus for banking and word data, consensus of the wiki and MAME on byte writes, inferred for CD, U-0734, consensus with MAME on mirror extent)
 //! $800000–$BFFFFF  8 KiB built-in card on an 8-bit bus, decoded every $4000 in Geolith. §7 specifies lane behavior and reference differences.                                                                                                                                                                                                                     [16], [24], [17], [U-0702] (single-source (Geolith) for full mirror extent)
 //! $C00000–$CFFFFF  Read-only system ROM, $80000 bytes mirrored at $C80000. Byte and word reads, writes ignored. Zoom ROM has no CPU mapping here.                                                                                                                                                                                                                 [16], [19], [17], [3] (consensus)
 //! $D00000–$DFFFFF  Geolith exposes volatile-in-CD 64 KiB SRAM at $D00000 mirrored every $10000, byte/word, writable after $3A001D and until $3A000D. MAME treats this as an unmapped read, NeoCD reports a bus error and maps no RAM there. Keep Geolith's model for now, independent of the built-in card.                                                       [16], [25], [17], [19], [U-0701] (single-source (Geolith))
@@ -988,7 +988,7 @@ use super::{
 };
 use crate::profile::{Hooks, Stage};
 use top_bus::{CycleKind, CycleReq, CycleStatus, Received, Receiving, Size, Transaction};
-use top_lspc::{Graphics, Lanes, Lspc, PALETTE_BANK_BYTES};
+use top_lspc::{Graphics, Lspc, PALETTE_BANK_BYTES};
 use top_ngcd::irq::Irq;
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
 use top_time::Time;
@@ -1095,6 +1095,8 @@ pub(super) struct Controls {
     requests: u8,
     sprite_bank: u8,
     pcm_bank: u8,
+    /// Bit 0 is the immediate VRAM hypothesis. Bit 1 belonged to the retired
+    /// HACK-0025: older states can carry it, and it is never set or reported.
     pub(super) video_hacks_fired: u8,
     pub(super) dma: Dma,
     pub(super) decoder: Decoder,
@@ -1729,20 +1731,11 @@ impl Memory {
                     c.irq.acknowledge_video(ack);
                 }
             }
-            0x40_0000..=0x7f_ffff if word => {
-                self.video
-                    .palette_word_write(addr, u16::from_be_bytes([hi, lo]));
-            }
             0x40_0000..=0x7f_ffff => {
-                // NGCD lane rule: the byte lands in the half chosen by A1 of the
-                // addressed word, the high half when clear (single-source (Geolith),
-                // U-0734). The shared palette store only takes the lane.
-                let (value, lanes) = if addr & 2 == 0 {
-                    (u16::from(lo) << 8, Lanes::HIGH)
-                } else {
-                    (u16::from(lo), Lanes::LOW)
-                };
-                self.video.palette_write(addr, value, lanes);
+                // A byte write stores the byte in both halves of the addressed
+                // word, at an even or an odd address (LSPC §4, U-0734).
+                self.video
+                    .palette_word_write(addr, u16::from_be_bytes([if word { hi } else { lo }, lo]));
             }
             0x80_0000..=0xbf_ffff => {
                 assert!(self.ram[CARD].set((addr >> 1) & (CARD_LEN - 1), lo));

@@ -6,8 +6,9 @@ use core::num::NonZeroU64;
 use top_core::{
     Accessory, Attachment, Board, CdBios, CdLoadError, CdRegion, CdToc, HackId, InputEvent, Md,
     MdCd, MdLoadError, MdOptions, Mode1Config, PbcHost, PbcLoadError, PbcMedia, PortId, System,
-    VideoHacks, WordRamProfile,
+    VideoHackDefaults, VideoHacks, WordRamProfile,
     cartridge::{Board as CartBoard, Format, sms},
+    sms::SmsExt,
 };
 
 use crate::board_choice::{BOARD_CHOICES, BoardChoice, board_choice, select_board};
@@ -106,39 +107,18 @@ const HACKS: [(HackId, &str, &str, &str); 15] = [
     ),
 ];
 
-const MARS_HACKS: [(HackId, &str, &str, &str); 3] = [
-    (
-        HackId::X32PreEnableComm,
-        "HACK-0018",
-        "Pre-enable COMM writes",
-        "32X pre-enable COMM writes",
-    ),
-    (
-        HackId::X32ResetEnable,
-        "HACK-0019",
-        "Adapter reset readiness",
-        "32X adapter reset readiness",
-    ),
-    (
-        HackId::X32FastCartridgeRom,
-        X32_FAST_CARTRIDGE_ROM_KEY,
-        "Fast cartridge ROM access (homebrew)",
-        "32X fast cartridge ROM access",
-    ),
-];
+const MARS_HACKS: [(HackId, &str, &str, &str); 1] = [(
+    HackId::X32FastCartridgeRom,
+    X32_FAST_CARTRIDGE_ROM_KEY,
+    "Fast cartridge ROM access (homebrew)",
+    "32X fast cartridge ROM access",
+)];
 
-const SG_HACKS: [(HackId, &str, &str); 2] = [
-    (
-        HackId::TiVdpAccessPhase,
-        "HACK-0016",
-        "Discrete TI VDP access and status phase",
-    ),
-    (
-        HackId::ScBusRead,
-        "HACK-0017",
-        "SC-3000 floating and overlapping I/O reads",
-    ),
-];
+const SC_HACKS: [(HackId, &str, &str); 1] = [(
+    HackId::ScBusRead,
+    "HACK-0017",
+    "SC-3000 floating and overlapping I/O reads",
+)];
 
 const NGCD_HACKS: [(HackId, &str, &str); 4] = [
     (
@@ -172,7 +152,7 @@ pub fn fired_video_hack_titles(
         .iter()
         .chain(&MARS_HACKS)
         .map(|&(hack, key, _, title)| (hack, key, title))
-        .chain(SG_HACKS)
+        .chain(SC_HACKS)
         .chain(NGCD_HACKS)
         .filter_map(move |(hack, key, title)| {
             let bit = VideoHacks::STRICT.with(hack, true).bits();
@@ -552,10 +532,22 @@ impl MdSettings {
 
     /// Extend the configured MD options for an attached cartridge adapter.
     pub fn add_s32x_hacks(&mut self) {
-        self.add_mars_hacks(true);
+        for (hack, key, label, _) in MARS_HACKS {
+            if self.index(key).is_some() {
+                continue;
+            }
+            let mut def = option(key, label, "general", TOGGLE, 0);
+            def.description = "Removes the 32X cartridge read wait states. Some homebrew made on emulators needs it to run at full frame rate. Not accurate to real hardware; leave off for commercial games. Changes apply at the next start because cartridge timing is part of the machine's save state and replay identity.".into();
+            def.enhancement = Some(EnhancementClass::MachineAltering);
+            self.schema.push(def);
+            let selected =
+                usize::from(self.machine.video_hacks.is_some_and(|bits| bits.used(hack)));
+            self.selected.push(selected);
+            self.active.push(selected);
+        }
     }
 
-    /// Add the execution profile and MARS boot policies for 32X CD.
+    /// Add the execution profile for 32X CD.
     pub fn add_x32cd_options(&mut self) {
         if self.index(X32CD_PROFILE_KEY).is_none() {
             self.schema.push(OptionDef {
@@ -569,7 +561,6 @@ impl MdSettings {
             self.selected.push(0);
             self.active.push(0);
         }
-        self.add_mars_hacks(false);
     }
 
     #[must_use]
@@ -577,43 +568,6 @@ impl MdSettings {
         match self.value(X32CD_PROFILE_KEY) {
             Some("exact") => top_core::S32xCdProfile::Exact,
             _ => top_core::S32xCdProfile::Play,
-        }
-    }
-
-    fn add_mars_hacks(&mut self, cartridge: bool) {
-        if self.index(MARS_HACKS[0].1).is_some() {
-            return;
-        }
-        for (hack, key, label, _) in MARS_HACKS {
-            let fast_rom = hack == HackId::X32FastCartridgeRom;
-            if fast_rom && !cartridge {
-                continue;
-            }
-            let default = cartridge && !fast_rom;
-            let mut def = option(
-                key,
-                label,
-                if fast_rom { "general" } else { "hacks" },
-                TOGGLE,
-                usize::from(default),
-            );
-            if fast_rom {
-                def.description = "Removes the 32X cartridge read wait states. Some homebrew made on emulators needs it to run at full frame rate. Not accurate to real hardware; leave off for commercial games. Changes apply at the next start because cartridge timing is part of the machine's save state and replay identity.".into();
-                def.enhancement = Some(EnhancementClass::MachineAltering);
-            } else if !cartridge {
-                def.description = match hack {
-                    HackId::X32PreEnableComm => "Allows writes to the 32X communication registers before the adapter is enabled. Applies at the next start.",
-                    _ => "Reports the 32X adapter as ready during reset. Applies at the next start.",
-                }.into();
-            }
-            self.schema.push(def);
-            let selected = usize::from(
-                self.machine
-                    .video_hacks
-                    .map_or(default, |bits| bits.used(hack)),
-            );
-            self.selected.push(selected);
-            self.active.push(selected);
         }
     }
 
@@ -791,7 +745,7 @@ impl MdSettings {
             }
             if hack == HackId::XbandOffline
                 || (pbc && hack == HackId::NativeMode4Timing)
-                || (!pbc && hack == HackId::PbcMode4SlotPhase)
+                || hack == HackId::PbcMode4SlotPhase
             {
                 continue;
             }
@@ -1269,7 +1223,7 @@ impl MdSettings {
     /// Regional CD BIOS slot implied by the selected machine region.
     #[must_use]
     pub fn cd_region(&self) -> Option<CdRegion> {
-        CdRegion::from_board(self.load_board())
+        top_core::cd_region_from_board(self.load_board())
     }
 
     /// Select the regional board straps for an explicit BIOS launch.
@@ -2145,11 +2099,11 @@ impl SmsSettings {
         }
         .into();
         let discrete_hacks = if board.is_discrete_ti() {
-            for (_, key, label) in SG_HACKS.into_iter().take(if board.is_sc() { 2 } else { 1 }) {
-                let def = option(key, label, "hacks", TOGGLE, 1);
-                schema.push(def);
+            if board.is_sc() {
+                schema
+                    .extend(SC_HACKS.map(|(_, key, label)| option(key, label, "hacks", TOGGLE, 1)));
             }
-            VideoHacks::TI_DEFAULT.with(HackId::ScBusRead, board.is_sc())
+            VideoHacks::STRICT.with(HackId::ScBusRead, board.is_sc())
         } else {
             schema.push(enhanced_psg_option());
             VideoHacks::STRICT
@@ -2207,12 +2161,7 @@ impl SmsSettings {
     /// Select a registered discrete-board hypothesis for the next boot.
     #[must_use]
     pub const fn with_discrete_hack(mut self, hack: HackId, enabled: bool) -> Self {
-        let supported = match hack {
-            HackId::TiVdpAccessPhase => self.board.is_discrete_ti(),
-            HackId::ScBusRead => self.board.is_sc(),
-            _ => false,
-        };
-        if supported {
+        if matches!(hack, HackId::ScBusRead) && self.board.is_sc() {
             self.discrete_hacks = self.discrete_hacks.with(hack, enabled);
         }
         self
@@ -2490,12 +2439,8 @@ impl OptionSet for SmsSettings {
         if key == top_host_api::ENHANCED_PSG_KEY {
             return Some(if self.enhanced_psg { "on" } else { "off" });
         }
-        if self.board.is_discrete_ti() {
-            for (hack, option, _) in
-                SG_HACKS
-                    .into_iter()
-                    .take(if self.board.is_sc() { 2 } else { 1 })
-            {
+        if self.board.is_sc() {
+            for (hack, option, _) in SC_HACKS {
                 if key == option {
                     return Some(if self.discrete_hacks.used(hack) {
                         "on"
@@ -2715,11 +2660,28 @@ mod tests {
     fn registry_boot_hypotheses_default_on() {
         let sc = SmsSettings::new(top_core::sms::SmsBoard::Sc3000Ntsc);
         assert_eq!(sc.value("HACK-0017"), Some("on"));
+        let sg = SmsSettings::new(top_core::sms::SmsBoard::Sg1000Ntsc);
+        let hacks = |settings: &SmsSettings| {
+            let schema = settings.schema().iter();
+            schema.filter(|def| def.key.starts_with("HACK-")).count()
+        };
+        assert_eq!((hacks(&sc), hacks(&sg)), (1, 0));
+    }
+
+    #[test]
+    fn retired_adapter_keys_are_refused_without_changing_the_settings() {
         let mut md = MdSettings::default();
         md.add_s32x_hacks();
+        let selected = md.selected.clone();
         for key in ["HACK-0018", "HACK-0019"] {
-            assert_eq!(md.value(key), Some("on"));
+            assert_eq!(md.value(key), None);
+            for value in ["on", "off"] {
+                assert_eq!(md.select(key, value), Err(EventError::Unsupported));
+            }
         }
+        assert_eq!(md.selected, selected);
+        // HACK-0027 is an enhancement, not a boot hypothesis.
+        assert_eq!(md.value(X32_FAST_CARTRIDGE_ROM_KEY), Some("off"));
     }
 
     #[test]

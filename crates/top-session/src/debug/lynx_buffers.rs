@@ -11,7 +11,10 @@
 
 use alloc::{boxed::Box, collections::VecDeque, vec};
 
-use top_core::{System, Time, lynx::Lynx};
+use top_core::{
+    System, Time,
+    lynx::{Lynx, LynxDebugExt, LynxRunExt},
+};
 use top_host_api::{
     LYNX_BUF_BYTES, LYNX_BUF_HEIGHT, LYNX_BUF_PIXELS, LYNX_BUF_STRIDE, LYNX_BUF_WIDTH,
     LYNX_COLLISION_PALETTE, LynxBufferFlipEvent, LynxBufferFlipLog, LynxBufferFollowMode,

@@ -25,7 +25,7 @@ sha1 = { version = "0.10", default-features = false }
 toml = "0.9"
 sha2 = { version = "0.10", default-features = false }
 top-cart = { path = "../top-cart", features = ["identify"] }
-top-core = { path = "../top-core" }
+top-core = { package = "top-systems", path = "../top-systems" }
 top-host-api = { path = "../top-host-api" }
 top-libretro-abi = { path = "../top-libretro-abi" }
 top-session = { path = "../top-session" }

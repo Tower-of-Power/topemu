@@ -26,4 +26,4 @@ Capture a GBA program’s first register and I/O snapshot on AGB, AGS, OXY and G
 
 Use the architectural entry and open exception policy from the spec, with the NanoBoyAdvance event phase.
 
-See the [firmware header](../../crates/top-core/src/gba/firmware.rs), [SIO header](../../crates/top-core/src/gba/sio.rs) and [open BIOS specification](../../firmware/gba-openbios/README.md) for cited behavior.
+See the [firmware header](../../crates/top-gba/src/firmware.rs), [SIO header](../../crates/top-gba/src/sio.rs) and [open BIOS specification](../../firmware/gba-openbios/README.md) for cited behavior.

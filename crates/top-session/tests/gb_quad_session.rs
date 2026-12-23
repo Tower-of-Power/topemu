@@ -4,7 +4,7 @@ use std::num::NonZeroU64;
 use top_core::{
     Play, RunOutcome as CoreOutcome, System,
     gb::{
-        Gb, GbConfig,
+        Gb, GbConfig, GbExt, GbQuadExt,
         dmg07::{Dmg07Options, GbQuad, GbQuadOutput, GbQuadSeat, QUAD_DELIVERY_TICKS},
     },
 };

@@ -16,7 +16,7 @@ rm -r "$output"
 ```
 
 Compare the digest with `sha256`. The core embeds the resulting bytes in
-`crates/top-core/src/snes/ipl.rs`. The stock boot option uses a caller-supplied
+`crates/top-snes/src/ipl.rs`. The stock boot option uses a caller-supplied
 dump matched to the hash inventory. Its mapped bytes, internal entry points,
 and exact polling cadence are specific to that image. Open IPL is ineligible
 for Hardcore, Ranked and Verify.

@@ -23,7 +23,7 @@ Today `cdd.rs` stops with `Unknown::Cdd` on these commands in both profiles. If 
 
 ## What the references say
 
-- **`crates/top-core/src/mcd/cdd.rs` "Command and status space"** — 5 invalid in B, B named "track cue" by A and B, E and F unknown. Field meanings beyond those names are `unknown`.
+- **`crates/top-mcd/src/cdd.rs` "Command and status space"** — 5 invalid in B, B named "track cue" by A and B, E and F unknown. Field meanings beyond those names are `unknown`.
 - **G `cdd.c:2356–2361`** — Any unhandled command leaves the reported drive state unchanged and recomputes the checksum.
 - **A `cdd.cpp:512–516`** — Track cue is commented out. Any unhandled command reports a command error.
 - **B `cdd_mcu.c:584–586`** — An unimplemented command type does nothing, so the reported state is unchanged. B reports a command error only for a bad checksum or a nonzero TC1 (`cdd_mcu.c:397–405`).
@@ -36,4 +36,4 @@ On a Model 1 and a Model 2 with and without a disc, a Mode 1 test cartridge send
 
 ## Current implementation choice
 
-Spec [`crates/top-core/src/mcd/cdd.rs` §6](../../crates/top-core/src/mcd/cdd.rs) adopts the G/B consensus (state unchanged) for the non-strict Mode 2 profile, **only after** the M1 trace shows the BIOS sending one of these commands. Strict mode keeps the stop. No hack is registered.
+Spec [`crates/top-mcd/src/cdd.rs` §6](../../crates/top-mcd/src/cdd.rs) adopts the G/B consensus (state unchanged) for the non-strict Mode 2 profile, **only after** the M1 trace shows the BIOS sending one of these commands. Strict mode keeps the stop. No hack is registered.

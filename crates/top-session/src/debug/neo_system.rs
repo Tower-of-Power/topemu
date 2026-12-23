@@ -12,6 +12,7 @@
 
 use alloc::{format, string::String, vec, vec::Vec};
 
+use top_core::neogeo::prelude::*;
 use top_core::neogeo::{
     Board, FixBank, Kof98OverlayState, NeoGeo, NeoGeoFixSource, NeoGeoProtectionView, RtcPolicy,
     SmaDevice, inspect,

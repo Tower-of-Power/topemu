@@ -4,7 +4,9 @@ use core::num::NonZeroU64;
 use top_core::{
     System,
     av::{self, FieldPrefix},
-    sms::{FIELD_TICKS, GgPair, GgPairSessionIdentity, GgRxErrorClear, GgSeat, SmsInput},
+    sms::{
+        FIELD_TICKS, GgPair, GgPairExt, GgPairSessionIdentity, GgPairStateExt, GgSeat, SmsInput,
+    },
 };
 use top_host_api::{
     AvInfo, ControlError, CoreInfo, CoreSession, DebugError, EnhancementClass, EventError,
@@ -466,13 +468,9 @@ impl CoreSession for GgPairSession {
     }
 
     fn integrity(&self) -> IntegrityReport {
-        let options = self.system.gg_link_options();
         let mut report = IntegrityReport::default();
-        if options.cable_model {
+        if self.system.gg_link_options().cable_model {
             report.hacks.push("HACK-0015".into());
-        }
-        if options.rx_error_clear == GgRxErrorClear::Clear {
-            report.hacks.push("HACK-0014".into());
         }
         if self
             .session_identity()

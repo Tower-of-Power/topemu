@@ -5,6 +5,8 @@ use alloc::vec::Vec;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WorkspaceCommand {
+    /// A command owned by one family. New family commands go in `debug/family/<fam>.rs`.
+    Family(super::FamilyCommand),
     Dma(bool),
     ClearDma,
     Bus(bool),
@@ -110,9 +112,6 @@ pub enum WorkspaceCommand {
     NeoSystemLiveDips(u8),
     /// Write the two debugger-only Debug DIP bytes via the session gate (T-NEO-DBG6).
     NeoSystemDebugDips([u8; 2]),
-    /// Report each element of a TLCS-900/H block repeat. See [`super::Probe::set_ngp_iterations`].
-    NgpIterations(bool),
-    /// Pocket BIOS system-call log.
     GbaSwi(bool),
     ClearGbaSwi,
     GbaEvents(bool),
@@ -134,8 +133,6 @@ pub enum WorkspaceCommand {
         irq: bool,
         exception: bool,
     },
-    NgpBios(bool),
-    ClearNgpBios,
     /// Game Boy / Game Boy Color 456 × 154 event viewer and PPU mode timeline (`#828`).
     GbEvents(bool),
     ClearGbEvents,
@@ -165,6 +162,9 @@ impl WorkspaceCommand {
     /// Desktop edits and search samples are admitted only at a stable pause.
     #[must_use]
     pub const fn requires_pause(&self) -> bool {
+        if let Self::Family(command) = self {
+            return command.requires_pause();
+        }
         matches!(
             self,
             Self::Write(..)
@@ -192,6 +192,7 @@ impl WorkspaceCommand {
     )]
     pub fn apply(self, probe: &mut dyn Probe) -> Result<(), DebugError> {
         match self {
+            Self::Family(command) => command.apply(probe),
             Self::ClearA7800GuestFaults => probe.clear_a7800_guest_faults(),
             Self::Dma(on) => probe.set_dma_fifo_tracking(on),
             Self::ClearDma => probe.clear_dma_fifo_history(),
@@ -200,12 +201,14 @@ impl WorkspaceCommand {
             Self::Raster(on) => probe.set_vdp_raster_tracking(on),
             Self::Profiler(on) if probe.profiler_enabled().is_some() => probe.set_profiler(on),
             Self::ClearProfile if probe.profiler_enabled().is_some() => probe.clear_profiler(),
-            Self::Profiler(on) if probe.ngp_profiler_enabled().is_some() => {
-                probe.set_ngp_profiler(on)
-            }
-            Self::ClearProfile if probe.ngp_profiler_enabled().is_some() => {
-                probe.clear_ngp_profiler()
-            }
+            Self::Profiler(on) if ngp_profiler(probe) => probe
+                .ngp_ext_mut()
+                .ok_or(DebugError::Unsupported)?
+                .set_ngp_profiler(on),
+            Self::ClearProfile if ngp_profiler(probe) => probe
+                .ngp_ext_mut()
+                .ok_or(DebugError::Unsupported)?
+                .clear_ngp_profiler(),
             Self::Profiler(on) if probe.a2600_profiler_enabled().is_some() => {
                 probe.set_a2600_profiler(on)
             }
@@ -214,7 +217,6 @@ impl WorkspaceCommand {
             }
             Self::Profiler(on) => probe.set_md_profiler(on),
             Self::ClearProfile => probe.clear_md_profiler(),
-            Self::NgpIterations(on) => probe.set_ngp_iterations(on),
             Self::GbaSwi(on) => probe.set_gba_swi_tracking(on),
             Self::ClearGbaSwi => probe.clear_gba_swi_log(),
             Self::GbaEvents(on) => probe.set_gba_events(on),
@@ -229,8 +231,6 @@ impl WorkspaceCommand {
             Self::GbaExceptionStops { irq, exception } => {
                 probe.set_gba_exception_stops(irq, exception)
             }
-            Self::NgpBios(on) => probe.set_ngp_bios_log(on),
-            Self::ClearNgpBios => probe.clear_ngp_bios_log(),
             Self::GbConsole(config) => probe.set_gb_console(config),
             Self::ClearRaster => probe.clear_vdp_raster_history(),
             Self::PceRaster(on) => probe.set_pce_raster_tracking(on),
@@ -326,4 +326,11 @@ impl WorkspaceCommand {
             Self::A7800AudioMix(mix) => probe.set_a7800_audio_mix(mix),
         }
     }
+}
+
+/// Whether the shared profiler commands go to the Pocket's profiler.
+fn ngp_profiler(probe: &dyn Probe) -> bool {
+    probe
+        .ngp_ext()
+        .is_some_and(|ngp| ngp.ngp_profiler_enabled().is_some())
 }

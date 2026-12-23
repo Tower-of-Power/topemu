@@ -55,9 +55,16 @@
 //!    replace the RX byte (including on overrun), set ready, and set error to
 //!    the sampled stop-bit failure. Initialize RX readback to $FF. A consuming
 //!    $04 read returns the latched byte and clears ready, error and the
-//!    serial request. Clearing error on this read is an independent hypothesis
-//!    (`HACK-0014` (`docs/hacks/HACK-0014-gg-rx-error-clear.md`)). With it disabled,
-//!    retain error until the next receive completion or reset. $05 reads controls plus error/ready/full in bits 2/1/0.
+//!    serial request. Every implementation inspected that models GG reception
+//!    clears error on this read (`consensus`, not a hardware measurement):
+//!    `ref: mame@f8e4e45:src/devices/machine/sega_md_ioport.cpp:440-456`,
+//!    `ref: mister-sms@bb77fbd:rtl/io.vhd:345-349`,
+//!    `ref: gearsystem@090621c:src/GameGearIOPorts.cpp:553-562`. The FC1004
+//!    model of the related Mega Drive UART does the same for `RxData`
+//!    (`crates/top-io/src/uart.rs`). Sega documents only the request release.
+//!    A debugger peek clears nothing. The rule replaced `HACK-0014`
+//!    (`docs/hacks/HACK-0014-gg-rx-error-clear.md`) and applies in strict
+//!    execution too. $05 reads controls plus error/ready/full in bits 2/1/0.
 //! 6. Apply Sega's inverted OR once per seat after all clears and sets.
 //!    Disabling parallel NMI via $02.D7 resets its request (NINT). A
 //!    disable→enable transition arms PC6 after the next complete Z80
@@ -109,15 +116,17 @@ fn divider(rate: u8) -> u64 {
     u64::from(TIMING.half_bits_per_second[usize::from(rate)])
 }
 
-/// Independent policies for a consuming RX data read with framing error set.
+/// Policies for a consuming RX data read with framing error set. The clear is
+/// the documented rule (system §5.3 rule 5), so no policy is a hypothesis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum GgRxErrorClear {
-    /// Apply HACK-0014.
+    /// Clear the flag with ready and the serial request.
     Clear,
-    /// Keep the flag until another frame completes or the board resets.
+    /// Comparison policy, never a default: keep the flag until another frame
+    /// completes or the board resets.
     Retain,
-    /// Stop at the exclusive cut before the affected read.
+    /// Reserved serialized value. Acts as `Clear`.
     Strict,
 }
 pod_enum!(GgRxErrorClear: u8 { Clear = 0, Retain = 1, Strict = 2 });
@@ -128,6 +137,8 @@ pub struct GgLinkOptions {
     /// Enable the revision 1 hypothesis for both seats. Strict mode
     /// stops at the first connected EXT access that uses it.
     pub cable_model: bool,
+    /// Framing error policy of a consuming $04 read. It never stops strict
+    /// execution.
     pub rx_error_clear: GgRxErrorClear,
 }
 pod_struct!(GgLinkOptions { 1 => cable_model: bool, 2 => rx_error_clear: GgRxErrorClear });
@@ -235,6 +246,7 @@ pub struct Endpoint {
     // Received uses logical assertion (1 for physical /NMI low).
     pub nmi: Received,
     used_model: bool,
+    // Retained so existing states keep their bytes. Not a hypothesis report.
     used_error_clear: bool,
 }
 pod_struct!(Endpoint {
@@ -330,20 +342,14 @@ impl Endpoint {
         }
     }
 
-    #[must_use]
-    pub fn error(&self) -> bool {
-        self.error
-    }
-
-    pub fn consume_rx(&mut self, policy: GgRxErrorClear) -> bool {
+    /// Apply the side effects of a CPU read of port $04.
+    pub fn consume_rx(&mut self, policy: GgRxErrorClear) {
         self.ready = false;
         self.serial_request = false;
-        let fires = self.error && policy == GgRxErrorClear::Clear;
-        if fires {
+        if self.error && policy != GgRxErrorClear::Retain {
             self.error = false;
             self.used_error_clear = true;
         }
-        fires
     }
 
     pub fn activate_model(&mut self) -> bool {
@@ -354,7 +360,6 @@ impl Endpoint {
     pub fn hack_used(&self, id: HackId) -> bool {
         match id {
             HackId::GgLinkModel => self.used_model,
-            HackId::GgRxErrorClear => self.used_error_clear,
             _ => false,
         }
     }

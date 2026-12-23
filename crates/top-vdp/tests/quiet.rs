@@ -3,7 +3,8 @@
 //! composition stop calling the chip at every dot.
 
 use top_vdp::{
-    Config, DotSink, Level4Ack, PalInterlace, PortRead, Ports, Raster, Region, VideoDot, VideoHacks,
+    Config, DotSink, Level4Ack, PalInterlace, PortRead, Ports, Raster, Region, VideoDot,
+    VideoHackDefaults, VideoHacks,
 };
 
 /// Grants every DMA source beat at once and watches the Z80 INT points.

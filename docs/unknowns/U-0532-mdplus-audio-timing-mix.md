@@ -1,7 +1,7 @@
 ---
 system: md
 component: "MegaSD MD+ audio timing, transitions and mixing"
-question: "What are the measured command/busy latency and audio onset boundaries? Is fade completion also command completion? What happen to cursor and gain on pause, fade/resume, same-track replay and replacement play? What are volume defaults, gain law, clipping/filtering, DAC rate and FM/PSG-relative levels? Are independent CDDA and direct-WAV streams possible? What are precise loop/end sample boundaries, CUE parsing/conflicting-directive rules, pregap handling and `$1B` overrides?"
+question: "How long do commands take, and do onset, loops, fades and mix level match the emulator-derived contract?"
 impact: high
 impact_note: determinism, music synchronization, fades and effects mix
 ---
@@ -28,7 +28,8 @@ pass a game smoke test while breaking synchronization, replay and savestates.
 
 ## What the references say
 
-See `crates/top-cart/src/megasd.rs` keys D/U/S/C/A.
+See the references in `crates/top-cart/src/megasd.rs`: D is [1], U [2], S [3],
+C [4] and A [6].
 D pp. 3–7 (`official`) defines fade duration in 75 audio sectors per second,
 playback status 0/1, busy high-byte polling, sector loop units, direct-WAV
 sample loop units and 44.1 kHz/16-bit/stereo input. It gives no cycle counts,
@@ -36,48 +37,56 @@ fade curve or analog mix transfer function. U's volume options (`official`)
 default CDDA/PCM to 80% and warn higher values may distort; this does not set
 an MD+ command-register reset value. C/S (`single-source`) use pause as stop;
 S uses a 150-sector fade. A (`single-source`) is an unverified WAV/SFX experiment
-whose author lacked hardware, not evidence for simultaneous streams. The
-questions above remain `unknown`.
+whose author lacked hardware, not evidence for simultaneous streams.
+
+Genesis Plus GX [7] (`single-source`) models the transitions: a linear fade that
+ends in a pause and restores the volume, `$15` rescaling a running fade, `$14`
+acting only while paused, gapless loops, and CUE loop comments that also apply
+to `$1B`. It states that it does not emulate command processing time. PicoDrive
+[8] has no volume or fades, applies no CUE comment to `$1B`, and keeps a play
+command busy until its next 1/75-second update. Real latency, the DAC, the
+analog level and simultaneous streams remain `unknown`.
 
 ## How it could be settled
 
-Use original tones/impulses and a self-written command ROM on named firmware;
-capture guest timestamps alongside cartridge/console audio and bus traces.
-Measure onset, end/loop, status/busy, gain steps, fade envelopes and resume
-cursor. Repeat for PAL/NTSC, CUE directives and direct WAV. Preserve captures
-outside the repo, identifying them by hash.
+Use original tones and impulses and a self-written command ROM on a named
+MegaSD with firmware 1.03 and 1.04. Capture the console audio output, and pulse
+a controller-port pin at each command write so the recording and the guest
+share a time base. Repeat for PAL and NTSC.
+
+1. Latency: from RAM, write each command, then sample the command port and the
+   H/V counter in a loop until its high byte is zero. Log every distinct port
+   value and the elapsed time. Repeat at least 32 times per command, with the
+   track on the first and last file of a pack.
+2. Onset: play a track that starts with an impulse and measure from the write
+   pulse to the impulse. Compare it with the ready edge.
+3. Loops: use a ramp whose end and loop samples are known, and count missing or
+   repeated samples for `$12`, `$1A`, `$1B` and both CUE comments.
+4. Fades: on a constant tone, send `$1396`, then `$15`, `$14`, `$1300`, `$1320`
+   or a play command halfway through. Record the envelope, the state after the
+   fade, and the level and position after `$14`.
+5. Levels: step `$15` through 0, 1, 64, 128, 192 and 255 on a full-scale tone at
+   menu volumes 80% and 100%, next to an FM and a PSG tone of known level.
+6. Ranges: run `$1B` with the end before the start, an end past the disc, a loop
+   sector before the start and in a later track, and a CUE comment on the start
+   track.
+
+Preserve captures outside the repo, identifying them by hash.
 
 ## Current implementation choice
 
-P1 introduced no playback implementation or timing default. P2 registered its
-provisional command/reset model below. P3 now extends it with the PCM and mixer
-hypotheses listed at the end of this entry.
+The device follows the contract in `crates/top-cart/src/megasd.rs`, behaviour
+notes 3, 4, 7 and 8, which replaced
+[HACK-0020](../hacks/HACK-0020-megasd-command-model.md). A command takes effect
+at the next reference tick, so software never sees a busy port; a driver that
+fails to poll works here and may fail on a cartridge. Playback starts with the
+command's effect and loops have no gap. The mix level is the vendor's 80%
+default as linear amplitude, not a measured analog ratio. PCM position advances
+only against the exact emulated NTSC and PAL tick rates, independently of host
+audio buffers.
 
-P1 host import now supports the documented loop directives, while refusing
-repeated or noncanonical directives, invalid offsets, explicit gaps, extra
-indices and flags. These refusals do not resolve the hardware questions above;
-see [MD+ pack import policy](../../crates/top-content/src/disc/mdplus.rs). No timing,
-mixing or playback hypothesis is introduced.
-
-P2 uses [HACK-0020](../hacks/HACK-0020-megasd-command-model.md) for a finite
-384-master-cycle command interval, reset and parameter/error policy. Fade is
-only saved playback intent in this milestone; P3 must add PCM progress. The
-API `MdPlusLoop::resolve_sectors` explicitly takes/returns sector offsets.
-Whether CUE overrides apply to sample-offset `$1F` is **unspecified**, just as
-for `$1B`; `$1F` remains an unsupported capability. No sample-to-sector
-conversion or override is inferred. No hardware timing gap is resolved here.
-
-HACK-0020 provisionally makes `$14` resume cancel any in-progress fade, even
-when already playing. It separately makes `$15` volume cancel any in-progress
-fade and apply the requested volume. Neither cancellation rule is verified
-firmware behavior. Fade-out has an implicit zero-volume destination; state
-stores duration, starting volume and start edge rather than a constant target.
-
-P3 implements the HACK-0020 provisional PCM policies: linear register/255 gain,
-linear N/75-second fade to cursor-preserving pause, retained register gain on
-resume, zero extra onset delay, zero-gap loops and a zero-order hold onto the
-48 kHz mix grid. The mix gain is 80/100 linear amplitude relative to signed-16
-expansion full scale. These choices do not measure or resolve any hardware
-uncertainty above; their constants, rounding, migration policy and replacement
-measurements are recorded in HACK-0020. PCM position and phase advance only
-against exact emulated NTSC/PAL tick rates, independently of host audio buffers.
+The host importer supports the documented loop comments and refuses repeated or
+noncanonical ones, invalid offsets, explicit gaps, extra indices and flags; see
+[MD+ pack import policy](../../crates/top-content/src/disc/mdplus.rs). Whether
+CUE comments apply to the sample-based `$1F` is unspecified, and `$1F` stays
+unsupported.

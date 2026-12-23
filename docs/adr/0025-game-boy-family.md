@@ -826,15 +826,15 @@ or write-phase cases, with their unknown IDs tracked in the
 [R-SM83]: ../../crates/top-sm83/src/lib.rs
 [R-PPU]: ../../crates/top-gb-ppu/src/lib.rs
 [R-APU]: ../../crates/top-gb-apu/src/lib.rs
-[R-SYS]: ../../crates/top-core/src/gb/board.rs
+[R-SYS]: ../../crates/top-gb/src/board.rs
 [R-CART]: ../../crates/top-cart/src/gb/mod.rs
-[R-BOOT]: ../../crates/top-core/src/gb/boot.rs
+[R-BOOT]: ../../crates/top-gb/src/boot.rs
 [R-LINK]: ../../crates/top-core/src/gb/pair.rs
-[serial]: ../../crates/top-core/src/gb/serial.rs
-[joypad]: ../../crates/top-core/src/gb/joypad.rs
+[serial]: ../../crates/top-gb/src/serial.rs
+[joypad]: ../../crates/top-gb/src/joypad.rs
 [cartridge spec]: ../../crates/top-core/src/gb/cart/mod.rs
-[camera]: ../../crates/top-core/src/gb/cart/camera.rs
-[MBC7]: ../../crates/top-core/src/gb/cart/mbc7.rs
+[camera]: ../../crates/top-cart/src/gb/camera.rs
+[MBC7]: ../../crates/top-cart/src/gb/mbc7.rs
 [firmware/gb-boot]: ../../firmware/gb-boot/README.md
 [top-time]: ../../crates/top-time/src/lib.rs
 [grid]: ../../crates/top-audio/src/lib.rs#L484

@@ -13,7 +13,7 @@ workspace = true
 [dependencies]
 top-host-api = { path = "../../crates/top-host-api" }
 top-cart = { path = "../../crates/top-cart", features = ["identify"] }
-top-core = { path = "../../crates/top-core" }
+top-core = { package = "top-systems", path = "../../crates/top-systems" }
 top-session = { path = "../../crates/top-session" }
 png = "0.18"
 serde = { version = "1", features = ["derive"] }

@@ -16,5 +16,11 @@ top-6502 = { path = "../top-6502" }
 top-arm = { path = "../top-arm" }
 top-bus = { path = "../top-bus" }
 top-cortexm = { path = "../top-cortexm" }
+top-io = { path = "../top-io" }
 top-cart = { path = "../top-cart", default-features = false }
 top-state = { path = "../top-state" }
+top-tia = { path = "../top-tia" }
+
+[package.metadata.top-arch]
+layer = "family"
+deps = ["top-6502", "top-arm", "top-cart", "top-cortexm", "top-io", "top-tia"]

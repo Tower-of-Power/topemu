@@ -3,23 +3,22 @@
 //!
 //! The chip crates copy their own state in the encoding their registers use.
 //! This module maps those copies to the host-facing types and adds what a
-//! reader needs from the console's standard: the audio shift rate.
+//! reader needs from the console's standard: the audio shift rate, which
+//! `crate::tia` derives.
 
 use top_core::{
     System,
     a2600::{
-        A2600, BallView, COLOUR_TICKS, ChannelView, MissileView, ObjectView, PlayerView,
-        QueuedWrite, RiotView, SoundView, TiaView,
+        A2600, A2600Ext, BallView, COLOUR_TICKS, MissileView, ObjectView, PlayerView, QueuedWrite,
+        RiotView, TiaView,
     },
 };
 use top_host_api::{
-    A2600Ball, A2600Channel, A2600Collisions, A2600Debug, A2600Missile, A2600Object, A2600Player,
-    A2600Riot, A2600Sound, A2600Tia, A2600Write,
+    A2600Ball, A2600Collisions, A2600Debug, A2600Missile, A2600Object, A2600Player, A2600Riot,
+    A2600Tia, A2600Write,
 };
 
-/// Colour clocks between two output shifts of an audio channel: the
-/// 228-clock period holds two.
-const SHIFT_CLOCKS: u64 = 114;
+use crate::tia::sound;
 
 /// Both chips at the current cut.
 pub(super) fn capture(system: &System<A2600>) -> A2600Debug {
@@ -96,28 +95,6 @@ fn tia(view: &TiaView) -> A2600Tia {
         hmove_step: view.hmove_step,
         hmove_on_line: view.hmove_on_line,
         queued: view.queued.map(|queued| queued.map(write)),
-    }
-}
-
-const fn channel(view: ChannelView) -> A2600Channel {
-    A2600Channel {
-        control: view.control,
-        frequency: view.frequency,
-        volume: view.volume,
-        divider: view.divider,
-        shift4: view.shift4,
-        shift5: view.shift5,
-        armed: view.armed,
-        output: view.output,
-    }
-}
-
-pub(crate) fn sound(view: &SoundView, ticks_per_second: u64, colour_ticks: u64) -> A2600Sound {
-    A2600Sound {
-        channels: view.channels.map(channel),
-        phase: view.phase,
-        stems: view.stems,
-        shift_millihertz: ticks_per_second * 1000 / (colour_ticks * SHIFT_CLOCKS),
     }
 }
 

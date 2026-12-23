@@ -5,7 +5,26 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Atari 7800 cartridge address decoders and bank latches."
+description = "Atari 7800 console, expansion and peripheral hardware."
 
 [lints]
 workspace = true
+
+[dependencies]
+sha1 = { version = "0.10", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+top-a2600 = { path = "../top-a2600" }
+top-bus = { path = "../top-bus" }
+top-cart = { path = "../top-cart" }
+top-maria = { path = "../top-maria" }
+top-pokey = { path = "../top-pokey" }
+top-riot = { path = "../top-riot" }
+top-state = { path = "../top-state" }
+top-tia = { path = "../top-tia" }
+top-time = { path = "../top-time" }
+top-ym2151 = { path = "../top-ym2151" }
+
+[package.metadata.top-arch]
+layer = "family"
+deps = ["top-cart", "top-maria", "top-pokey", "top-riot", "top-tia", "top-ym2151"]
+contains = ["top-a2600"]

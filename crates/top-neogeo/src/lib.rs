@@ -26,8 +26,8 @@
 //! Irritating Maze trackball, `kizuna4p` `NEO-FTC1B` splitter and Pop 'n Bounce
 //! dial) to [`peripherals`]. I-NG-SLOTS1 (#927) adds the multi-slot selector
 //! and LED/marquee display model to [`slots`] and enables `MV-2B` through
-//! `MV-6F`. The
-//! composition lives in `top_core::neogeo`, which re-exports this crate. The
+//! `MV-6F`. [`sound_player`] (T-NEO-DBG5) runs the sound half of a board alone.
+//! The composition lives in `top_core::neogeo`, which re-exports this crate. The
 //! cartridge side of the connector is `top_cart::neogeo`.
 
 #![no_std]
@@ -54,5 +54,6 @@ pub mod protection;
 pub mod regs;
 pub mod rtc;
 pub mod slots;
+pub mod sound_player;
 pub mod variant;
 pub mod watchdog;

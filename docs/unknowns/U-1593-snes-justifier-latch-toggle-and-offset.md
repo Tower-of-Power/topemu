@@ -4,14 +4,14 @@ component: "Konami Justifier"
 question: "What exact edge toggles the active-gun selector (bit 28) on single and dual Justifiers, and what is the measured CRT H/V latch offset (absent from Mesen2)?"
 impact: medium
 impact_note: "*Lethal Enforcers* 1P/2P aiming and Stage 2 verification without a Mesen2 oracle."
-filed_from: "[SNES system specification](../../crates/top-core/src/snes/sys.rs) (S-SNES-SYS #865) on 2026-12-20"
+filed_from: "[SNES system specification](../../crates/top-snes/src/sys.rs) (S-SNES-SYS #865) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1593 — Konami Justifier H/V calibration offset and active-gun toggle trigger
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — [SNES system specification](../../crates/top-core/src/snes/sys.rs), S-SNES-SYS #865, M-SNES epic #651, P-SNES-PERIF #941
+- Source keys and contract — [SNES system specification](../../crates/top-snes/src/sys.rs), S-SNES-SYS #865, M-SNES epic #651, P-SNES-PERIF #941
 
 ## Question
 

@@ -165,6 +165,7 @@ pub mod gba;
 #[cfg(feature = "identify")]
 pub mod identify;
 mod image;
+mod lock_on;
 pub mod lynx;
 mod mapper;
 mod meganet;
@@ -179,9 +180,12 @@ pub mod pce;
 mod pier_spi;
 #[cfg(feature = "board-exceptions")]
 mod profiles;
+mod slot;
 pub mod sms;
 pub mod snes;
 mod transport;
+pub mod x32;
+pub mod x32cd;
 mod xband;
 pub mod xband_asic;
 
@@ -200,12 +204,15 @@ pub use image::{
     Format, HEADER_PREFIX, Header, Image, ImageError, Territories, header_from_prefix,
 };
 
+pub use lock_on::LockOnMedia;
 /// Bytes the Mega Net UART queues in each direction.
 pub use meganet::QUEUE as MEGANET_QUEUE;
+pub use slot::SlotPath;
 pub use xband::XBAND_GAME_PATH;
 
 use eeprom::Serial;
 use mapper::{APERTURE, Latches};
+use slot::CartSlot;
 use transport::{BUFFER, TRANSPORT_LEN, Transport};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -548,7 +555,8 @@ pub struct Cartridge {
     /// Mega Net UART registers and both byte queues.
     meganet: Option<MemBlock>,
     xband_sram: Option<xband_asic::Sram>,
-    xband_game: Option<Box<Cartridge>>,
+    /// The board's own cartridge edge. `Empty` unless it passes through.
+    through: CartSlot,
     /// Session cheat patches consulted on ROM reads. Empty unless the
     /// host enabled cheats; never serialized (see top-cheats).
     cheats: top_cheats::Patches,
@@ -571,8 +579,8 @@ impl Cartridge {
     /// caller supplies an instance path and incorporates image and board
     /// identity into the machine identity.
     ///
-    /// For lock-on, the combined backing has the base at offset 0, top at
-    /// `0x200000` and optional UPMEM at `0x600000`.
+    /// For `Mapper::LockOn`, the combined backing has the base at offset 0,
+    /// top at `0x200000` and optional UPMEM at `0x600000`.
     ///
     /// # Errors
     /// The board descriptor contains an invalid aperture, device or clock,
@@ -675,7 +683,7 @@ impl Cartridge {
             megasd_tracks: Box::new([]),
             meganet,
             xband_sram,
-            xband_game: None,
+            through: CartSlot::Empty,
             cheats: top_cheats::Patches::new(),
         })
     }
@@ -688,13 +696,17 @@ impl Cartridge {
     /// Install the session's enabled cheat patches. Only the ROM part
     /// is consulted here, on cartridge reads; the session applies the
     /// RAM part itself. Passing an empty set restores the stock read
-    /// path. The patches also go to a nested XBAND game cartridge,
-    /// whose reads sit behind the same connector pins.
+    /// path. A game on the XBAND edge takes the patches alone. Both lock-on
+    /// units take them, since each answers in its own part of the map.
     pub fn set_cheats(&mut self, patches: top_cheats::Patches) {
-        if let Some(game) = &mut self.xband_game {
-            game.set_cheats(patches);
-        } else {
-            self.cheats = patches;
+        let shared = self.config.board.mapper != Mapper::Xband;
+        match self.through.cart_mut() {
+            Some(cart) if shared => {
+                cart.set_cheats(patches.clone());
+                self.cheats = patches;
+            }
+            Some(cart) => cart.set_cheats(patches),
+            None => self.cheats = patches,
         }
     }
 
@@ -826,8 +838,8 @@ impl Cartridge {
 
     /// Console reset keeps retained arrays and powered EEPROM state.
     pub fn reset(&mut self) {
-        if let Some(game) = &mut self.xband_game {
-            game.reset();
+        if let Some(cart) = self.through.cart_mut() {
+            cart.reset();
         }
         let Latches {
             pad_one, pad_two, ..
@@ -1116,7 +1128,7 @@ impl Cartridge {
     /// Whether ROM reads can be affected by an active cheat.
     #[must_use]
     pub fn rom_patched(&self) -> bool {
-        !self.cheats.rom_is_empty() || self.xband_game.as_deref().is_some_and(Self::rom_patched)
+        !self.cheats.rom_is_empty() || self.through.cart().is_some_and(Self::rom_patched)
     }
 
     /// Borrow immutable storage for a ROM-only beat at this bus address.
@@ -1198,8 +1210,8 @@ impl Cartridge {
         let Some(beat) = Beat::new(req) else {
             return false;
         };
-        if let Some(game) = self.selected_xband_game() {
-            return !xband::selector_write(beat, req) && game.selects_save(req);
+        if let Some(unit) = self.selected_unit(beat.addr) {
+            return !self.selector_write(beat, req) && unit.selects_save(req);
         }
         if beat.time_port() {
             return req.kind.is_write()
@@ -1263,8 +1275,8 @@ impl Cartridge {
     #[must_use]
     pub fn debug_port(&self, address: u32) -> bool {
         let bus = address & !1;
-        if let Some(game) = self.selected_xband_game() {
-            return game.debug_port(address);
+        if let Some(unit) = self.selected_unit(bus) {
+            return unit.debug_port(address);
         }
         if self.config.board.megasd.is_some()
             && self.scalars.megasd.overlay
@@ -1302,8 +1314,11 @@ impl Cartridge {
         let Some(beat) = Beat::new(req).filter(|_| !req.kind.is_write()) else {
             return Driven::OPEN;
         };
-        if let Some(driven) = self.read_xband(beat, req, effect) {
+        if let Some(driven) = self.read_xband(beat, req) {
             return driven;
+        }
+        if let Some(unit) = self.selected_unit(beat.addr) {
+            return unit.read_driven(req, effect);
         }
         let (data, mask) = if let Some(word) = self
             .config
@@ -1541,11 +1556,11 @@ impl Cartridge {
         let Some(beat) = Beat::new(req) else {
             return false;
         };
-        if !xband::selector_write(beat, req)
-            && self.scalars.mapper.xband_game_selected()
-            && let Some(game) = &mut self.xband_game
+        if !self.selector_write(beat, req)
+            && self.selects_through(beat.addr)
+            && let Some(unit) = self.through.cart_mut()
         {
-            let wrote = game.apply_with_sram_report(req, effect);
+            let wrote = unit.apply_with_sram_report(req, effect);
             if req.kind.is_write() {
                 self.refresh_output_change();
             }
@@ -1588,8 +1603,15 @@ impl Cartridge {
             self.write_cd_ram(beat);
         } else if beat.time_port() {
             self.write_time(beat);
+            if matches!(self.config.board.mapper, Mapper::LockOnUnit { .. })
+                && let Some(top) = self.through.cart_mut()
+            {
+                // `/TIME` reaches both units, so the save latch stays with
+                // the cartridge that owns the save.
+                top.apply(req, effect);
+            }
         } else {
-            if self.xband_game.is_some() {
+            if self.config.board.mapper == Mapper::Xband && self.through.cart().is_some() {
                 self.scalars.mapper.select_xband_game(beat);
             }
             self.scalars.mapper.write(self.config.board.mapper, beat);
@@ -1758,8 +1780,8 @@ impl Cartridge {
 
     /// Advances EEPROM programming; the time must be in MD reference ticks.
     pub fn advance_to(&mut self, to: Time) {
-        if let Some(game) = &mut self.xband_game {
-            game.advance_to(to);
+        if let Some(cart) = self.through.cart_mut() {
+            cart.advance_to(to);
             self.refresh_output_change();
         }
         if let Some(config) = self.config.board.megasd {
@@ -1792,12 +1814,7 @@ impl Cartridge {
             .deadline
             .unwrap_or(u64::MAX)
             .min(self.scalars.megasd_deadline().unwrap_or(u64::MAX))
-            .min(
-                self.xband_game
-                    .as_ref()
-                    .and_then(|game| game.scalars.serial.deadline)
-                    .unwrap_or(u64::MAX),
-            )
+            .min(self.through.next_change())
     }
 
     fn refresh_output_change(&mut self) {
@@ -1805,6 +1822,48 @@ impl Cartridge {
             self.device_window = self.fresh_device_window();
         }
         self.output_change = self.fresh_output_change();
+    }
+
+    /// This board's own memory, without the units plugged into it.
+    fn own_blocks(&self, f: &mut impl FnMut(&MemBlock)) {
+        for block in [
+            self.writable.as_ref(),
+            self.save_block(),
+            self.backup.as_ref(),
+            self.transport.as_ref(),
+            self.meganet.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            f(block);
+        }
+        if let Some(mem) = &self.paprium {
+            f(&mem.shared);
+            f(&mem.sdram);
+        }
+    }
+
+    fn own_blocks_mut(&mut self, f: &mut impl FnMut(&mut MemBlock)) {
+        for block in [
+            self.writable.as_mut(),
+            self.xband_sram
+                .as_mut()
+                .map(xband_asic::Sram::block_mut)
+                .or(self.save.as_mut()),
+            self.backup.as_mut(),
+            self.transport.as_mut(),
+            self.meganet.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            f(block);
+        }
+        if let Some(mem) = &mut self.paprium {
+            f(&mut mem.shared);
+            f(&mut mem.sdram);
+        }
     }
 }
 
@@ -1820,6 +1879,10 @@ fn device_window(board: Board) -> core::ops::Range<u32> {
         // ROM below the UART window stays on the linear path.
         return meganet::FIRST..APERTURE;
     }
+    if matches!(board.mapper, Mapper::LockOnUnit { .. }) {
+        // The base chip is always linear. The rest follows the edge.
+        return 0x20_0000..APERTURE;
+    }
     if board.mapper != Mapper::Linear || board.jcart || board.md_plus {
         return 0..APERTURE;
     }
@@ -1834,7 +1897,7 @@ fn device_window(board: Board) -> core::ops::Range<u32> {
 
 fn valid_board(board: Board) -> bool {
     let valid_mapper = match board.mapper {
-        Mapper::Flatmap64 | Mapper::MegaNet => {
+        Mapper::Flatmap64 | Mapper::MegaNet | Mapper::LockOnUnit { .. } => {
             board.save == Save::None && !board.jcart && !board.md_plus
         }
         Mapper::LockOn { top_mask, .. } => top_mask <= 0x3f_ffff,
@@ -1968,50 +2031,13 @@ impl Stateful for Cartridge {
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
-        for block in [
-            self.writable.as_ref(),
-            self.save_block(),
-            self.backup.as_ref(),
-            self.transport.as_ref(),
-            self.meganet.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            f(block);
-        }
-        if let Some(save) = self.xband_game.as_ref().and_then(|game| game.save.as_ref()) {
-            f(save);
-        }
-        if let Some(mem) = &self.paprium {
-            f(&mem.shared);
-            f(&mem.sdram);
+        for (_, unit) in self.units() {
+            unit.own_blocks(&mut f);
         }
     }
 
-    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
-        for block in [
-            self.writable.as_mut(),
-            self.xband_sram
-                .as_mut()
-                .map(xband_asic::Sram::block_mut)
-                .or(self.save.as_mut()),
-            self.backup.as_mut(),
-            self.transport.as_mut(),
-            self.meganet.as_mut(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            f(block);
-        }
-        if let Some(save) = self.xband_game.as_mut().and_then(|game| game.save.as_mut()) {
-            f(save);
-        }
-        if let Some(mem) = &mut self.paprium {
-            f(&mut mem.shared);
-            f(&mut mem.sdram);
-        }
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, f: F) {
+        self.chain_blocks_mut(f);
     }
 }
 

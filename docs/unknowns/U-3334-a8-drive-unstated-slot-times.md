@@ -2,11 +2,14 @@
 system: a8
 component: "SIO drives"
 question: "When does a drive answer a refused format or an empty-drive read, and what follows a disk change during a command?"
-impact: low
-filed_from: "[Atari 8-bit disk drive specification](../../crates/top-a8/src/drive.rs) (issue #1825) on 2026-12-22"
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
+filed_from: "Atari 8-bit disk drive specification (issue #1825) on 2026-12-22"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3334 — Slot times the drive quirks do not give
+
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
 
 **Question** — At what time does the `E` of a refused format leave the drive? Does an empty 810 start its motor for a read? What does a read or format report when the disk is changed while it runs?
 

@@ -6,7 +6,7 @@ use core::num::NonZeroU64;
 use top_core::{
     Play, RunOutcome, System, Time,
     av::{AudioSink, PcmBatch, audio_digest},
-    tdo::{AUDIO_RATE, ROM_LEN, Tdo, TdoConfig, TdoFirmware, TdoProfile},
+    tdo::{AUDIO_RATE, ROM_LEN, Tdo, TdoConfig, TdoFirmware, TdoProfile, prelude::*},
 };
 use top_host_api::{TdoAudioChannelControl, TdoAudioMeter, TdoAudioMixControl, TdoAudioSignal};
 

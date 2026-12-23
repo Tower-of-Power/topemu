@@ -12,6 +12,7 @@ use top_core::{
     a5200::{
         A5200, DebugRegister, MutationError,
         debug_bus::{AccessRole, Chip, Detail, Event},
+        prelude::*,
     },
 };
 use top_host_api::{

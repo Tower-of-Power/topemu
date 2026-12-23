@@ -88,7 +88,8 @@ fn setup_rainbow(core: &mut System<Pcfx>) {
     for (i, pair) in stream.chunks_exact(2).enumerate() {
         assert!(kram.set16w(0x1000 + i, u16::from_le_bytes([pair[0], pair[1]])));
     }
-    for i in 0..8 {
+    // Two words for each of the 32 lines of the 16-pixel KING bitmap.
+    for i in 0..64 {
         assert!(kram.set16w(i, 0x5555));
     }
     let mut set = |address, word| {
@@ -108,7 +109,7 @@ fn setup_rainbow(core: &mut System<Pcfx>) {
     for (index, word) in [
         (0x10, 1),
         (0x12, 4),
-        (0x2c, 0x44),
+        (0x2c, 0x45),
         (0x13, 0),
         (0x14, 0),
         (0x40, 1),
@@ -286,8 +287,8 @@ fn upper_vdc_pen_wins_and_transparent_upper_pen_reveals_lower_vdc() {
             .restore_block(Vdc::VRAM_BLOCK, &words)
             .unwrap();
         register(&mut core, 0, port, 5, 0x80);
-        // HDS = 32 dots, putting HDW at encoder display clock zero.
-        register(&mut core, 0, port, 0x0a, 0x0300);
+        // HDS = 24 dots, putting HDW at encoder display clock zero.
+        register(&mut core, 0, port, 0x0a, 0x0200);
     }
     register(&mut core, 0, 0x300, 0, 0x0100);
     palette(&mut core, 0, 1, 0x2888);
@@ -353,4 +354,100 @@ fn fxga_dots_take_the_lower_encoder_palette_path() {
     io(&mut core, start(24), 0x0050_0028, 0);
     run(&mut core, start(24) + 1024 * Q + 1, &mut picture);
     assert_eq!(picture.yuv(24), Some(PcfxSample::Yuv([0x28, 0x80, 0x80])));
+}
+
+#[test]
+fn sixteen_wide_sprites_fit_after_a_full_width_line() {
+    use top_huc6270::Vdc;
+
+    let mut core = boot();
+    let vdc = &mut core.machine.sys.bus.vdc[0];
+    let mut words = vec![0; 0x1_0000];
+    words[0x1000..0x1010].fill(0xffff); // Pattern 0x40, plane 0.
+    // Sixteen sprites side by side on the first lines, covering 256 dots.
+    let table = 0x7f00;
+    for (index, sprite) in words[table..table + 64].chunks_exact_mut(4).enumerate() {
+        let x = u16::try_from(index * 16).unwrap() + 32;
+        sprite.copy_from_slice(&[64, x, 0x80, 0x80]);
+    }
+    vdc.restore_block(Vdc::VRAM_BLOCK, &words).unwrap();
+    for (index, word) in [
+        (0x0a, 0x0202),
+        (0x0b, 0x041f),
+        (0x0c, 0x1102),
+        (0x0d, 239),
+        (0x0e, 2),
+        (0x0f, 0x10),
+        (0x13, 0x7f00),
+        (0x05, 0xc0),
+    ] {
+        register(&mut core, 0, 0x400, index, word);
+    }
+    register(&mut core, 0, 0x300, 0, 0x0200);
+    register(&mut core, 0, 0x300, 4, 0);
+    register(&mut core, 0, 0x300, 8, 0x0010);
+    palette(&mut core, 0, 1, 0x7888);
+    for _ in 0..3 {
+        let field = core.pcfx_field();
+        core.run_pcfx_field(&mut Play, field, &mut ());
+    }
+    // The wrap is on the raster step at clock 1072 of a line. Read the last
+    // dot of a line that is well inside the sprites.
+    let line = core.machine.sys.bus.video.wrap + 24 * LINE - 1072 * Q;
+    run(&mut core, line + LINE + 1024 * Q, &mut ());
+    let dots = core.pcfx_encoder().vdc_dots;
+    assert_eq!(dots, 256);
+    for dot in 0..256 {
+        let (lower, _) = core.machine.sys.bus.encoder.peek_vdc_dot(dot).unwrap();
+        assert_eq!(lower.bits() & 0x10f, 0x101, "dot {dot}");
+    }
+}
+
+fn read_status(core: &mut System<Pcfx>) {
+    let beat = top_v810::Beat {
+        space: Space::Io,
+        address: 0x400,
+        width: Width::Half,
+        ..top_v810::Beat::default()
+    };
+    assert!(core.machine.sys.bus.access(beat, 0).is_some());
+}
+
+#[test]
+fn standard_240_line_timing_ends_its_display_before_the_next_vsync() {
+    let mut core = boot();
+    for (index, word) in [
+        (0x0a, 0x0202),
+        (0x0b, 0x041f),
+        (0x0c, 0x1102),
+        (0x0d, 239),
+        (0x0e, 2),
+        (0x05, 0x88),
+    ] {
+        register(&mut core, 0, 0x400, index, word);
+    }
+    run(&mut core, start(1), &mut ());
+    let mut wrap = core.machine.sys.bus.video.wrap;
+    // Three VSW lines and nineteen VDS lines put relative line 0 on raster 22,
+    // the first active line, in long and short fields.
+    // The first field starts mid-sync, so its vertical blank does not count.
+    run(&mut core, wrap + 20 * LINE, &mut ());
+    read_status(&mut core);
+    for _ in 0..3 {
+        run(&mut core, wrap + 21 * LINE + 600 * Q, &mut ());
+        let before = core.pcfx_vdc(PcfxVdc::A).beam();
+        assert_eq!((before.line, before.vertical_display), (21, false));
+        run(&mut core, wrap + 22 * LINE + 600 * Q, &mut ());
+        let first = core.pcfx_vdc(PcfxVdc::A).beam();
+        assert_eq!((first.line, first.vertical_display), (22, true));
+        assert_eq!(first.relative_line, 0);
+        assert!(!core.pcfx_vdc(PcfxVdc::A).irq());
+        wrap = core.machine.sys.bus.video.wrap;
+        run(&mut core, wrap + LINE, &mut ());
+        let vdc = core.pcfx_vdc(PcfxVdc::A);
+        assert!(!vdc.beam().vertical_display);
+        assert!(vdc.irq(), "vertical blank is latched once the display ends");
+        read_status(&mut core);
+        assert!(!core.pcfx_vdc(PcfxVdc::A).irq());
+    }
 }

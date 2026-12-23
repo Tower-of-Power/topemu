@@ -1142,18 +1142,24 @@ pub struct Antic {
     slots: [u8; SLOTS_PER_LINE as usize],
     schedule: Option<(dma::ScheduleKey, u8)>,
     dirty: bool,
+    next_capture: u8,
+    video: video::Scanline,
 }
 
 impl Antic {
     /// Power on at physical beam origin.
     #[must_use]
     pub fn new(timing: Timing) -> Self {
+        let s = AnticState::cold();
+        let video = video::Scanline::new(&s, timing.sync_lines.contains(&s.line));
         Self {
             timing,
-            s: AnticState::cold(),
+            s,
             slots: [0; SLOTS_PER_LINE as usize],
             schedule: None,
             dirty: true,
+            next_capture: u8::MAX,
+            video,
         }
     }
 
@@ -1175,6 +1181,8 @@ impl Antic {
             ..AnticState::cold()
         };
         self.dirty = true;
+        self.next_capture = self.s.clock.next_capture();
+        self.update_video();
     }
 
     /// Current physical raster position.
@@ -1241,6 +1249,7 @@ impl Antic {
                 s.dmactl = new;
                 if changed {
                     self.retime();
+                    self.update_video();
                 }
             }
             1 => s.chactl = value & 7,
@@ -1248,10 +1257,13 @@ impl Antic {
             3 => s.dlist = (s.dlist & 0x00ff) | (u16::from(value) << 8),
             4 => {
                 let new = value & 15;
-                let changed = s.ir & 0x10 != 0 && (s.hscroll ^ new) & 0x0e != 0;
+                let changed = if s.ir & 0x10 != 0 { s.hscroll ^ new } else { 0 };
                 s.hscroll = new;
-                if changed {
+                if changed & 0x0e != 0 {
                     self.retime();
+                }
+                if changed & 1 != 0 {
+                    self.update_video();
                 }
             }
             5 => s.vscroll = value & 15,
@@ -1298,35 +1310,38 @@ impl Antic {
     pub fn begin_slot(&mut self, previous_bus: u8) -> SlotStart {
         assert_eq!(self.s.active.phase, Phase::Closed);
         self.enter_slot();
-        self.prepare_suffix();
+        if self.dirty {
+            self.prepare_suffix();
+        }
         let c = self.s.cycle;
         let s = &mut self.s;
-        let special = s.special();
         let playfield = self.slots[usize::from(c)];
         let refresh = playfield & REFRESH != 0;
         if refresh {
             s.refresh_pending = false;
             s.refresh_row = s.refresh_row.wrapping_add(1);
         }
-        let special_address = s
-            .special_address(special, self.timing.lines)
-            .map(|address| {
-                if c == 0 {
-                    address
-                } else {
-                    address & s.playfield_mask(playfield, false)
-                }
-            });
+        let special = s.special();
+        let special_address = if special == Special::None {
+            None
+        } else {
+            s.special_address(special, self.timing.lines)
+                .map(|address| {
+                    if c == 0 {
+                        address
+                    } else {
+                        address & s.playfield_mask(playfield, false)
+                    }
+                })
+        };
         let rdy = s.wsync_line.is_none() || s.wsync_grace;
         s.wsync_grace = false;
-        s.active = Active {
-            phase: Phase::Special,
-            previous_bus,
-            special,
-            playfield,
-            nmi: s.active.nmi,
-            ..Active::CLOSED
-        };
+        // The special-byte latch is already clear. Keep the NMI level sampled
+        // at the opening edge while setting the new slot's inputs.
+        s.active.phase = Phase::Special;
+        s.active.previous_bus = previous_bus;
+        s.active.special = special;
+        s.active.playfield = playfield;
         SlotStart {
             halt: refresh || special != Special::None || dma::is_real(playfield),
             rdy,
@@ -1375,19 +1390,13 @@ impl Antic {
     /// Panics unless called after opening the slot and before the CPU transfer.
     pub fn complete_pre_cpu(&mut self, special_byte: u8) -> PreCpu {
         assert_eq!(self.s.active.phase, Phase::Special);
-        let s = &mut self.s;
-        let special = s.active.special;
-        let pm = s.pm_delivery(special, special_byte);
-        s.active.special_byte = special_byte;
-        s.complete_special(special, special_byte);
-        if s.cycle == 1 && self.beam().visible() {
-            self.configure_line();
-        }
-        if self.s.cycle == 7 {
-            self.s.write_cursor = 0;
-            self.s.glyph_cursor = 0;
-            self.s.bitmap_cursor = 0;
-        }
+        self.s.active.special_byte = special_byte;
+        // C0–C7 cover both the real special slots and all phantom players.
+        let pm = if self.s.cycle < 8 {
+            self.complete_opening(special_byte)
+        } else {
+            None
+        };
         self.s.active.phase = Phase::Transfer;
         PreCpu {
             even_an: self.an(false),
@@ -1395,10 +1404,28 @@ impl Antic {
         }
     }
 
+    fn complete_opening(&mut self, special_byte: u8) -> Option<PmDelivery> {
+        let s = &mut self.s;
+        let special = s.active.special;
+        let pm = s.pm_delivery(special, special_byte);
+        s.complete_special(special, special_byte);
+        match s.cycle {
+            1 if s.beam().visible() => self.configure_line(),
+            7 => {
+                s.write_cursor = 0;
+                s.glyph_cursor = 0;
+                s.bitmap_cursor = 0;
+            }
+            _ => {}
+        }
+        pm
+    }
+
     /// Emit the odd AN code before a GTIA collision read samples its result.
     ///
     /// # Panics
     /// Panics unless called once after completing pre-CPU for this slot.
+    #[inline]
     pub fn odd_an(&mut self) -> u8 {
         assert_eq!(self.s.active.phase, Phase::Transfer);
         self.s.active.phase = Phase::Odd;
@@ -1409,14 +1436,38 @@ impl Antic {
     /// Query after completing pre-CPU and before closing the slot. C7 can
     /// issue this read after its high operand under the same HALT interval.
     #[must_use]
+    #[inline]
     pub fn playfield_address(&self) -> Option<u16> {
         let s = &self.s;
         let plan = s.active.playfield;
-        let outstanding = s.active.special == Special::None || s.cycle == 7;
-        (matches!(s.active.phase, Phase::Transfer | Phase::Odd)
-            && outstanding
-            && dma::is_real(plan))
-        .then(|| s.playfield_mask(plan, s.cycle < 7))
+        if !dma::is_real(plan) || !matches!(s.active.phase, Phase::Transfer | Phase::Odd) {
+            return None;
+        }
+        if s.active.special != Special::None && s.cycle != 7 {
+            return None;
+        }
+        // A bitmap or name-only transfer drives the scan counter directly.
+        Some(if plan & GLYPH == 0 {
+            s.scan
+        } else {
+            s.playfield_mask(plan, s.cycle < 7)
+        })
+    }
+
+    /// Close an ordinary slot without consuming DMA or rebuilding the line.
+    /// Returns false with the slot untouched when full completion is needed.
+    #[inline]
+    pub fn finish_plain_slot(&mut self) -> bool {
+        if self.dirty
+            || self.s.active.playfield != 0
+            || self.s.cycle == 113
+            || self.s.active.phase != Phase::Odd
+        {
+            return false;
+        }
+        self.s.cycle += 1;
+        self.s.active = Active::CLOSED;
+        true
     }
 
     /// Capture the post-transfer sample and advance to the next slot.
@@ -1428,26 +1479,37 @@ impl Antic {
     /// Panics if the odd AN clock has not been emitted.
     pub fn finish_slot(&mut self, bus_sample: u8) {
         assert_eq!(self.s.active.phase, Phase::Odd);
-        self.prepare_suffix();
+        if self.dirty {
+            self.prepare_suffix();
+        }
         let s = &mut self.s;
         let plan = s.active.playfield;
-        let special_drives =
-            s.active.special != Special::None && (s.cycle != 7 || !dma::is_real(plan));
-        let byte = if special_drives {
-            s.active.special_byte
-        } else {
-            bus_sample
-        };
-        let next = self
-            .slots
-            .get(usize::from(s.cycle) + 1)
-            .copied()
-            .unwrap_or(0);
-        s.consume_playfield(plan, next, byte);
+        if plan & (NAME | GLYPH | dma::BITMAP | dma::REPLAY) != 0 {
+            let special_drives =
+                s.active.special != Special::None && (s.cycle != 7 || !dma::is_real(plan));
+            let byte = if special_drives {
+                s.active.special_byte
+            } else {
+                bus_sample
+            };
+            // Only bitmap replays and reloads need to look ahead.
+            let next = if plan & (dma::BITMAP | dma::REPLAY) != 0 {
+                self.slots
+                    .get(usize::from(s.cycle) + 1)
+                    .copied()
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            s.consume_playfield(plan, next, byte);
+        }
         if s.cycle == 113 {
             s.clock.finish_line(s.mode());
             s.cycle = 0;
-            s.line = (s.line + 1) % self.timing.lines;
+            s.line += 1;
+            if s.line == self.timing.lines {
+                s.line = 0;
+            }
         } else {
             s.cycle += 1;
         }
@@ -1474,6 +1536,8 @@ impl Stateful for Antic {
         self.s = *src;
         self.schedule = None;
         self.dirty = true;
+        self.next_capture = self.s.clock.next_capture();
+        self.update_video();
         self.prepare_suffix();
     }
 
@@ -1506,3 +1570,6 @@ extern crate std;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod reference;

@@ -15,7 +15,7 @@ allowed window.
 
 **What the references say.** GBATEK documents capture lines 2–161 and a shared DREQ/IRQ pin.
 NanoBoyAdvance samples arming near line 162 and exposes DRQ storage without a pin trigger.
-See the [dma header](../../crates/top-core/src/gba/dma.rs) for pinned line citations and the
+See the [dma header](../../crates/top-gba/src/dma.rs) for pinned line citations and the
 confidence of the baseline.
 
 **How it could be settled.** Vary enable relative to line 162 and repeat across frames. Use

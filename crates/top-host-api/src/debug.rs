@@ -6,6 +6,9 @@ use core::ops::RangeInclusive;
 
 use crate::{Field, FieldInfo, SourceId, Time};
 
+mod family;
+pub use family::*;
+use family::{family_accessors, with_families};
 mod workspace;
 pub use workspace::WorkspaceCommand;
 mod a2600;
@@ -1546,6 +1549,9 @@ impl From<A7800Device> for SourceId {
 }
 
 pub trait Probe {
+    // Per-family accessors. New family methods go in `debug/family/<fam>.rs`, not here.
+    with_families!(family_accessors);
+
     /// Passive audio snapshot at the current cut.
     ///
     /// # Errors
@@ -3269,26 +3275,6 @@ pub trait Probe {
     fn a2600_render_frame(&self) -> Result<A2600RenderFrame, DebugError> {
         Err(DebugError::Unsupported)
     }
-    /// Whether this probe can treat each element of a TLCS-900/H block repeat as its own
-    /// instruction event, and whether that switch is on.
-    ///
-    /// `None` on every machine except the Neo Geo Pocket. The switch is off in a new
-    /// session: a block repeat is one instruction, one trace entry and one step. Turning
-    /// it on reports each element that continues, and discards the retained stop history
-    /// because the same run would stop at different places. The shared surface is this
-    /// probe, which is what a desktop workspace calls; [`DebugCpu`] only names the CPU.
-    fn ngp_iterations(&self) -> Option<bool> {
-        None
-    }
-
-    /// Turn the Pocket block-repeat switch on or off.
-    ///
-    /// # Errors
-    /// Returns `Unsupported` on other probes.
-    fn set_ngp_iterations(&mut self, _enabled: bool) -> Result<(), DebugError> {
-        Err(DebugError::Unsupported)
-    }
-
     /// Whether this CPU can step a branch together with its delay slot.
     fn steps_branch_delay_slot(&self, _master: SourceId) -> bool {
         false
@@ -3299,28 +3285,6 @@ pub trait Probe {
         true
     }
 
-    /// Whether this probe supports Pocket profiling and whether it is enabled.
-    fn ngp_profiler_enabled(&self) -> Option<bool> {
-        None
-    }
-    /// Enable or disable the TLCS-900/H profiler. Disabling releases the capture.
-    /// # Errors
-    /// Returns `Unsupported` on other probes.
-    fn set_ngp_profiler(&mut self, _enabled: bool) -> Result<(), DebugError> {
-        Err(DebugError::Unsupported)
-    }
-    /// Read the retained Pocket profiling totals and bounded tables.
-    /// # Errors
-    /// Returns `Unsupported` on other probes or `Unavailable` when profiling is disabled.
-    fn ngp_profiler_view(&self) -> Result<NgpProfilerView, DebugError> {
-        Err(DebugError::Unsupported)
-    }
-    /// Clear totals and start a new capture epoch.
-    /// # Errors
-    /// Returns `Unsupported` on other probes or `Unavailable` when profiling is disabled.
-    fn clear_ngp_profiler(&mut self) -> Result<(), DebugError> {
-        Err(DebugError::Unsupported)
-    }
     /// Whether this probe provides the Game Boy PPU viewers.
     fn gb_ppu_supported(&self) -> bool {
         false
@@ -3546,43 +3510,6 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
-    /// Whether this probe has the Pocket hardware viewers.
-    ///
-    /// This is the cheap check the panel list uses. [`Self::ngp_view`] copies the chips.
-    fn ngp_hardware(&self) -> bool {
-        false
-    }
-    /// The Neo Geo Pocket hardware viewers at the current cut: the graphics chip, the
-    /// TMP95C061 peripherals, the sound chip and the cartridge flash. A view reads nothing
-    /// through a bus, so taking one never changes the machine.
-    /// # Errors
-    /// Returns `Unsupported` on other probes.
-    fn ngp_view(&self) -> Result<NgpHardwareView, DebugError> {
-        Err(DebugError::Unsupported)
-    }
-    /// Whether this probe supports the Pocket BIOS-call log and whether it is on.
-    fn ngp_bios_log_tracking(&self) -> Option<bool> {
-        None
-    }
-    /// Start or stop logging BIOS system calls. Stopping releases the log. While it is on every
-    /// run takes the observed path.
-    /// # Errors
-    /// Returns `Unsupported` on other probes.
-    fn set_ngp_bios_log(&mut self, _enabled: bool) -> Result<(), DebugError> {
-        Err(DebugError::Unsupported)
-    }
-    /// The retained BIOS system calls with their arguments and, once they return, results.
-    /// # Errors
-    /// Returns `Unsupported` on other probes or `Unavailable` when the log is off.
-    fn ngp_bios_log_view(&self) -> Result<NgpBiosLogView, DebugError> {
-        Err(DebugError::Unsupported)
-    }
-    /// Drop the logged calls and start a new epoch.
-    /// # Errors
-    /// Returns `Unsupported` on other probes or `Unavailable` when the log is off.
-    fn clear_ngp_bios_log(&mut self) -> Result<(), DebugError> {
-        Err(DebugError::Unsupported)
-    }
     /// Whether this probe supports Atari 2600 profiling and whether it is enabled.
     fn a2600_profiler_enabled(&self) -> Option<bool> {
         None

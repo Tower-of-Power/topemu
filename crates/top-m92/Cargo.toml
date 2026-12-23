@@ -9,3 +9,6 @@ description = "Irem M92 cartridge board for the R-Type Leo 32X kit"
 
 [lints]
 workspace = true
+
+[package.metadata.top-arch]
+layer = "chip"

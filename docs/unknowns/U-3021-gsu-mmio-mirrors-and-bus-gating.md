@@ -10,7 +10,7 @@ impact_note: "single-byte host writes and MMIO polling while GSU runs."
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — S-SNES-GSU (issue #911), `crates/top-core/src/snes/chips/superfx.rs`, M-SNES epic #651
+- Source keys and contract — S-SNES-GSU (issue #911), `crates/top-snes/src/chips/superfx.rs`, M-SNES epic #651
 
 ## Question
 
@@ -30,4 +30,4 @@ Run an S-CPU probe on MARIO CHIP 1 and GSU-2 cartridges that sweeps `$3000–$35
 
 ## Current implementation choice
 
-Follow Mesen2 (`addr & $33FF`, `G == 1` gate returning `$00`, shared even-byte latch with `$301D` prefetch trigger, `$3031` read-only) (`crates/top-core/src/snes/chips/superfx.rs`, §1 and §7).
+Follow Mesen2 (`addr & $33FF`, `G == 1` gate returning `$00`, shared even-byte latch with `$301D` prefetch trigger, `$3031` read-only) (`crates/top-snes/src/chips/superfx.rs`, §1 and §7).

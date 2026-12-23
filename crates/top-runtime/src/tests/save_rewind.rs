@@ -308,6 +308,7 @@ fn palette_capture_command_follows_native_packets_and_releases_when_closed() {
 #[test]
 fn ngcd_titles_share_a_card_across_restore_and_conflicting_writers() {
     use std::num::NonZeroU64;
+    use top_core::ngcd::prelude::*;
     use top_core::{
         System,
         ngcd::{Board, CARD_LEN, Firmware, Profile, Region, SYSTEM_ROM_LEN, ZOOM_ROM_LEN},

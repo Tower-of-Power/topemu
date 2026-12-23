@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{vec, vec::Vec};
+use top_core::nes::prelude::*;
 use top_core::{
     Slot, System,
     nes::{Nes, NesFileTools, NesFrameWorkspace, NesMachine},
@@ -66,7 +67,7 @@ impl NesSession {
     /// Exact size of this machine's fixed-layout Positional image.
     #[must_use]
     pub const fn positional_len(&self) -> usize {
-        self.system.nes_positional_len()
+        Nes::positional_len(&self.system)
     }
 
     /// Fixed frontend buffer size for either File or Positional snapshots.
@@ -81,7 +82,7 @@ impl NesSession {
 
     #[must_use]
     pub const fn peer_identity(&self) -> NesPeerIdentity {
-        let (fingerprint, behaviour_epoch, schema) = self.system.nes_state_identity();
+        let (fingerprint, behaviour_epoch, schema) = Nes::state_identity(&self.system);
         NesPeerIdentity {
             fingerprint,
             behaviour_epoch,

@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use top_core::{
     System, Time,
     a7800::{
-        A7800, A7800TimingProfile, Config, DebugRun, HscMedia, Input, RunError, Stop,
+        A7800, A7800Ext, A7800TimingProfile, Config, DebugRun, HscMedia, Input, RunError, Stop,
         cartridge_battery_key,
     },
     cartridge::a7800::{BoardConfig, Conflicts, Controller, Region, Resolution},
@@ -407,13 +407,13 @@ impl A7800Session {
     }
 
     #[must_use]
-    pub const fn region(&self) -> A7800TimingProfile {
+    pub fn region(&self) -> A7800TimingProfile {
         self.system.a7800_timebase().profile()
     }
 
     /// The console switches the board reads at the current cut.
     #[must_use]
-    pub const fn console_switches(&self) -> ConsoleState {
+    pub fn console_switches(&self) -> ConsoleState {
         let port_b = self.system.a7800_console_switches();
         ConsoleState {
             reset: port_b & 0x01 == 0,
@@ -424,13 +424,13 @@ impl A7800Session {
     }
 
     #[must_use]
-    pub const fn ticks_per_second(&self) -> u64 {
+    pub fn ticks_per_second(&self) -> u64 {
         self.system.a7800_timebase().ticks_per_second()
     }
 
     /// Whether publication follows the compatibility-mode TIA raster.
     #[must_use]
-    pub const fn tia_regime(&self) -> bool {
+    pub fn tia_regime(&self) -> bool {
         self.system.a7800_inptctrl() & 3 == 1
     }
 
@@ -444,7 +444,7 @@ impl A7800Session {
     }
 
     #[must_use]
-    pub const fn nominal_maria_field_ticks(&self) -> u64 {
+    pub fn nominal_maria_field_ticks(&self) -> u64 {
         self.system.a7800_timebase().maria_field()
     }
 

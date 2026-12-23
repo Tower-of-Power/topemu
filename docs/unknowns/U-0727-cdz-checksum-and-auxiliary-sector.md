@@ -58,4 +58,32 @@ The [Redump DAT](http://redump.org/datfile/ngcd/) catalogs track hashes.
 The CHD corpus inventory (`crates/top-core/src/ngcd/board.rs`)
 lists 113 entries. Corpus-wide coverage of the payload digest remains unknown.
 
+## Test design
+
+Status: queued in the [hardware lab queue](HARDWARE-LAB-QUEUE.md#neo-geo-cd-ngcd). Batch it with
+[U-0723](U-0723-disc-recognition-queries.md): same console, discs and capture
+session.
+
+**Signals.** Add the decoder register bus (address, data, chip select, read and
+write strobes), its interrupt and its transfer-request pins to the U-0723 probe
+set. Sample from the recognition reply until the program loads or the firmware
+returns to the CD player.
+
+**Original pressings.** Log every decoder register write around the protection
+record read, the requested sector address, the status bytes, and whether a
+second (auxiliary) sector is requested. Compare the delivered bytes with a raw
+read of the same sector.
+
+**Authored discs.** Write CD-Rs with a synthetic root record and vary one field
+per disc: checksum, marker, flags, region, and the last payload byte that the
+overlay replaces. Add one disc with correct user bytes and damaged parity. Note
+accept or reject for each. If no CD-R passes recognition, record that and apply
+the variations to an emulated drive on the serial bus.
+
+**Decision.** The capture must explain why an original passes with the payload
+that the images carry. If the delivered byte already differs on an original, the
+images lost it and the overlay of [HACK-0026](../hacks/HACK-0026-ngcd-protection-bypass.md) becomes media evidence. If it does not
+differ, correct the check or decoder model and retire the overlay. Record only
+hashes, register sequences and behaviour summaries.
+
 See the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) for the behaviour contract and pinned references.

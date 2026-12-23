@@ -1,20 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{boxed::Box, vec};
-use core::convert::Infallible;
 
 use top_bus::av::{
-    AudioSink, Field, FieldPrefix, FieldWriter, FrameSink, PixelCode, SourceId, SourceLine,
-    SourceSpan, Span,
+    FieldPrefix, FieldWriter, FrameSink, PixelCode, SourceId, SourceLine, SourceSpan, Span,
 };
-use top_mikey::{Lcd, LcdPixel, PIXEL_TICKS};
-use top_state::Slot;
-use top_time::Time;
-
-use super::{Lynx, LynxField, Machine, board::TABLE};
-use crate::{
-    Play, RunOutcome, System,
-    exec::{Composition, Execution},
-};
+use top_mikey::{LcdPixel, PIXEL_TICKS};
 
 /// Canonical Atari Lynx LCD width in pixels.
 pub const LYNX_WIDTH: usize = 160;
@@ -124,87 +114,5 @@ impl LynxVideoArena {
 impl Default for LynxVideoArena {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl System<Lynx> {
-    /// Side-effect-free inspection of Mikey's LCD DMA, palette, and scanout state.
-    #[must_use]
-    pub const fn lynx_lcd(&self) -> &Lcd {
-        self.machine.sys.bus.mikey.lcd_ref()
-    }
-
-    /// Finalize a captured `FieldWriter` at `field.target` into a canonical
-    /// `SourceId::LynxLcd` `Field` for `VID2` digests and presentation.
-    #[must_use]
-    pub fn finish_lynx_field<'a>(
-        &self,
-        field: LynxField,
-        writer: FieldWriter<'a>,
-    ) -> Option<Field<'a>> {
-        let info = self.lynx_field_info(field)?;
-        Some(writer.finish_source(info, SourceId::LynxLcd, field.video_origin()))
-    }
-
-    /// Advance in `Play` mode to `target`, emitting canonical timed colour
-    /// spans on `SourceId::LynxLcd`.
-    pub fn run_lynx_until_video(
-        &mut self,
-        target: Time,
-        recovery: &mut Slot<Machine>,
-        video: &mut impl FrameSink,
-    ) -> RunOutcome<Infallible> {
-        let from = self.cut();
-        if Lynx::reference_bounds(&self.machine.sys, from, target).is_none() {
-            return RunOutcome::InvalidTarget;
-        }
-        if let Err(error) = self
-            .machine
-            .canonical()
-            .and_then(|()| recovery.check(&self.machine))
-        {
-            return RunOutcome::StateError(error);
-        }
-        if target == from {
-            return RunOutcome::Reached(from);
-        }
-        self.machine.begin_provisional();
-        let mut exec = Play;
-        let mut run = Execution::new_reference(&mut exec, target, &TABLE);
-        self.machine.sys.run_with_video(&mut run, from.edge, video);
-        self.machine.set_cut(target);
-        RunOutcome::Reached(target)
-    }
-
-    /// Advance in `Play` mode to `target`, publishing canonical video spans
-    /// and retained PCM samples.
-    pub fn run_lynx_with_av(
-        &mut self,
-        target: Time,
-        recovery: &mut Slot<Machine>,
-        video: &mut impl FrameSink,
-        audio: &mut impl AudioSink,
-    ) -> RunOutcome<Infallible> {
-        let first = self.machine.sys.bus.mixer.index();
-        self.machine.sys.bus.pcm.arm(first);
-        let outcome = self.run_lynx_until_video(target, recovery, video);
-        let keep = matches!(outcome, RunOutcome::Reached(_));
-        self.machine.sys.bus.pcm.finish(keep, audio);
-        outcome
-    }
-
-    /// Advance the remaining portion of a selected `LynxField`, publishing
-    /// canonical `SourceId::LynxLcd` video spans and retained PCM samples.
-    pub fn run_lynx_field_av(
-        &mut self,
-        field: LynxField,
-        recovery: &mut Slot<Machine>,
-        video: &mut impl FrameSink,
-        audio: &mut impl AudioSink,
-    ) -> RunOutcome<Infallible> {
-        if self.cut().edge < field.start.edge {
-            return RunOutcome::InvalidTarget;
-        }
-        self.run_lynx_with_av(field.target, recovery, video, audio)
     }
 }

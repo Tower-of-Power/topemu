@@ -7,7 +7,7 @@ use sha1::{Digest, Sha1};
 use top_core::{
     RunOutcome, System,
     av::{AudioSink, PcmBatch},
-    tdo::{ROM_LEN, Tdo, TdoConfig, TdoFirmware, TdoProfile, TdoVideoArena},
+    tdo::{ROM_LEN, Tdo, TdoConfig, TdoFirmware, TdoProfile, TdoVideoArena, prelude::*},
 };
 use top_runtime::performance::{self, Stage};
 

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Two independent CPU buses, shared board effects ordered by the scheduler.
 use super::{
-    Grid, MAIN, NgcdMachine, PALETTE_HYPOTHESIS, SOUND, VRAM_HYPOTHESIS,
+    Grid, HYPOTHESIS_SOURCE, MAIN, NgcdMachine, SOUND, VRAM_HYPOTHESIS,
     board::{Controls, Memory},
     dma::{self, Dma, Start},
     later,
+    telemetry::NeoBusObserve,
 };
 use crate::{
     ArbiterId, Exec, Execution, Resource,
@@ -87,16 +88,20 @@ impl NgcdMachine {
             return None;
         }
         let req = *record.req();
-        let hooks = exec.exec.hooks();
-        if master == MAIN
-            && let Some((id, bit)) = self.video_hypothesis(req, at)
-        {
-            if self.stop_without_hypothesis(exec, at, id) {
+        let hooks = exec.policy().hooks();
+        if master == MAIN && self.immediate_vram(req, at) {
+            if self.stop_without_hypothesis(exec, at, VRAM_HYPOTHESIS) {
                 return None;
             }
-            self.controls.video_hacks_fired |= bit;
+            self.controls.video_hacks_fired |= 1;
             if X::OBSERVED {
-                exec.event(MAIN, &Event::HardwareHypothesis { id, at });
+                exec.event(
+                    MAIN,
+                    &Event::HardwareHypothesis {
+                        id: VRAM_HYPOTHESIS,
+                        at,
+                    },
+                );
             }
         }
         if master == MAIN && Dma::is_start(&req) {
@@ -200,30 +205,27 @@ impl NgcdMachine {
         }
         exec.stop_device(
             at,
+            HYPOTHESIS_SOURCE,
             top_vdp::RenderError::DisabledHacks(crate::VideoHacks::STRICT.with(id, true)),
         );
         true
     }
 
-    fn video_hypothesis(&self, req: CycleReq, at: u64) -> Option<(HackId, u8)> {
+    fn immediate_vram(&self, req: CycleReq, at: u64) -> bool {
         let addr = req.addr as usize & 0xff_ffff;
         let write = req.kind.is_write();
         let word = req.size == Size::Word;
         if req.kind == CycleKind::Pin || req.kind == CycleKind::Iack {
-            return None;
-        }
-        if (0x40_0000..=0x7f_ffff).contains(&addr) && !word && write {
-            return Some((PALETTE_HYPOTHESIS, 2));
+            return false;
         }
         if !(0x3c_0000..=0x3c_000e).contains(&addr) || addr & 1 != 0 || !word && !write {
-            return None;
+            return false;
         }
         let [lo, hi, ..] = req.data.to_le_bytes();
         let value = u16::from_be_bytes([if word { hi } else { lo }, lo]);
         self.memory
             .video
             .needs_immediate_vram(addr & 15, write, value, at)
-            .then_some((VRAM_HYPOTHESIS, 1))
     }
 }
 
@@ -253,7 +255,7 @@ impl<'a, 'e, X: Exec> Port<'a, 'e, X> {
     }
 
     fn private_access(&mut self, req: &CycleReq) -> Option<u32> {
-        let _scope = self.exec.exec.hooks().scope(Stage::BusDecode);
+        let _scope = self.exec.policy().hooks().scope(Stage::BusDecode);
         match (self.master, req.kind) {
             (MAIN, CycleKind::Pin | CycleKind::Iack) => None,
             (MAIN, _) => self.memory.main_memory(self.controls, req),
@@ -272,7 +274,7 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
 
     fn stack_boundary(&mut self, event: top_bus::observe::StackBoundary) {
         // Neither CPU banks its stack, so the bank slot of the shared channel is zero.
-        if let Some(observer) = self.exec.exec.observer() {
+        if let Some(observer) = self.exec.policy_mut().observer() {
             observer.md_stack(self.master, event, 0);
         }
     }
@@ -393,7 +395,7 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
     }
 
     fn until(&self) -> u64 {
-        self.until.min(self.exec.target)
+        self.until.min(self.exec.target())
     }
 
     fn charge(&mut self, nominal: u16) -> u32 {
@@ -406,25 +408,19 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
     }
 
     fn interrupt_at(&mut self, accepted: Option<u64>) {
-        self.exec.irq_at[usize::from(self.master)] = accepted.map(|at| self.exec.time(at));
+        self.exec.set_interrupt_acceptance(self.master, accepted);
     }
 
     fn committed(&mut self, at: u64) {
-        self.exec.last_commit[usize::from(self.master)] = at;
+        self.exec.note_commit(self.master, at);
     }
 
     fn boundary_horizon(&self) -> u64 {
-        self.exec.target
+        self.exec.target()
     }
 
     fn retain_boundary(&mut self, master: u8, at: u64, handler_pc: Option<u32>) {
-        let index = usize::from(master) * 2 + usize::from(handler_pc.is_some());
-        self.exec.boundaries[index] = Some(crate::exec::Boundary::with_time(
-            master,
-            self.exec.time(at),
-            handler_pc,
-            self.exec.irq_at[usize::from(master)],
-        ));
+        self.exec.announce_boundary(master, at, handler_pc);
     }
 
     fn probe(&mut self, event: &ProbeEvent) {

@@ -7,7 +7,7 @@
 //!
 //! # References
 //!
-//! 1. `crates/top-core/src/gba/firmware.rs` (`STOCK_BIOS_SHA256`,
+//! 1. `crates/top-gba/src/firmware.rs` (`STOCK_BIOS_SHA256`,
 //!    `resolve_gba_firmware`).
 //! 2. `docs/compatibility/gba-oracle.md` (stock BIOS SHA-1).
 

@@ -294,7 +294,7 @@ struct BoardScalars {
 
 impl JagMachine {
     pub(super) fn scalars(&self) -> JagScalars {
-        let mut cpu = M68000::scalar_seed(crate::md::initial_main(), 0);
+        let mut cpu = M68000::scalar_seed(crate::cpu_identity::initial_main(), 0);
         self.cpu.save_scalars(&mut cpu);
         JagScalars {
             cd: self.board.cd.as_ref().map(|cd| CdScalars {
@@ -388,7 +388,7 @@ impl Stateful for JagMachine {
         Self::describe_instances(w);
         if self.params.has_cd() {
             describe::<top_butch::Butch>(w, cdunit::CHUNK, 1);
-            describe::<DriveState>(w, cdunit::DRIVE_CHUNK, 1);
+            describe::<DriveState>(w, cdunit::DRIVE_CHUNK, cdunit::DRIVE_VERSION);
             describe::<NvmState>(w, cdunit::NVM_CHUNK, cdunit::NVM_VERSION);
         }
     }
@@ -596,7 +596,7 @@ impl FileMachine for JagMachine {
         if self.params.has_cd() {
             let cd = s.cd.get_or_insert_with(CdScalars::default);
             visit(v, cdunit::CHUNK, 1, &mut cd.chip)?;
-            visit(v, cdunit::DRIVE_CHUNK, 1, &mut cd.drive)?;
+            visit(v, cdunit::DRIVE_CHUNK, cdunit::DRIVE_VERSION, &mut cd.drive)?;
             visit(v, cdunit::NVM_CHUNK, cdunit::NVM_VERSION, &mut cd.nvm)?;
         } else {
             s.cd = None;
@@ -773,12 +773,16 @@ fn registered_file_layouts_match_descriptors() {
         (jerry::CHUNK.0, layout::<top_jerry::Jerry>()),
         (AUDIO_CHUNK.0, layout::<top_audio::StereoBox>()),
         (cdunit::CHUNK.0, layout::<top_butch::Butch>()),
-        (cdunit::DRIVE_CHUNK.0, layout::<DriveState>()),
         (cdunit::NVM_CHUNK.0, layout::<NvmState>()),
     ] {
         assert_locked_layout(tag, 1, digest);
     }
     assert_locked_layout(BOARD.0, BOARD_VERSION, layout::<BoardState>());
+    assert_locked_layout(
+        cdunit::DRIVE_CHUNK.0,
+        cdunit::DRIVE_VERSION,
+        layout::<DriveState>(),
+    );
     assert_locked_layout(
         super::ports::CHUNK.0,
         super::ports::VERSION,

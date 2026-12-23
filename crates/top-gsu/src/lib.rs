@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Super FX execution engine. The hardware contract and provenance live in
-//! `top-core/src/snes/chips/superfx.rs`.
+//! `top-snes/src/chips/superfx.rs`.
 
 #![no_std]
 #![forbid(unsafe_code)]

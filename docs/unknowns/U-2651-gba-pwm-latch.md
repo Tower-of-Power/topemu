@@ -2,8 +2,8 @@
 system: gba
 component: "PWM quantizer, rate changes and coincident edges"
 question: "When does a resolution change take effect, and which input state is seen when a timer pop, PSG edge or bus write lands on a PWM latch tick?"
-impact: unrated
-filed_from: "[GBA sound specification](../../crates/top-core/src/gba/sound.rs) (S-GBA-SOUND #470)"
+impact: medium
+filed_from: "[GBA sound specification](../../crates/top-gba/src/sound.rs) (S-GBA-SOUND #470)"
 ---
 # U-2651 — PWM quantizer, rate changes and coincident edges
 
@@ -17,4 +17,4 @@ filed_from: "[GBA sound specification](../../crates/top-core/src/gba/sound.rs) (
 
 **Current implementation choice.** Use high bits of the clamped input for duty, retain the pending event on mode changes, and use oscillator/timer edges before PWM and bus effects after it for ties.
 
-Reference revisions and line numbers are in the [sound spec](../../crates/top-core/src/gba/sound.rs) and [native PSG spec](../../crates/top-gb-apu/src/lib.rs).
+Reference revisions and line numbers are in the [sound spec](../../crates/top-gba/src/sound.rs) and [native PSG spec](../../crates/top-gb-apu/src/lib.rs).

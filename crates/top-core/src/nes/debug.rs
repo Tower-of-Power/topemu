@@ -23,9 +23,8 @@ use top_ppu::{Ppu, PpuBus, PpuRevision};
 use top_state::MemBlock;
 
 use super::{
-    Mirroring, Nes, NesBoard, NesBoardTrait, NesMachine, NesRasterPosition, ppu_regs::palette_index,
+    Mirroring, NesBoard, NesBoardTrait, NesMachine, NesRasterPosition, ppu_regs::palette_index,
 };
-use crate::System;
 
 /// Logical buses and physically indexed NES storage.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -381,61 +380,7 @@ fn ppu_storage(machine: &NesMachine, address: u16) -> Option<(NesMemory, usize)>
     }
 }
 
-impl System<Nes> {
-    /// Borrow the immutable debugger view of the current cut.
-    #[must_use]
-    pub const fn nes_debug_view(&self) -> NesDebugView<'_> {
-        NesDebugView(&self.machine.sys)
-    }
-
-    /// Edit bytes atomically at a canonical instruction boundary. Entries
-    /// apply in list order when multiple addresses alias.
-    ///
-    /// # Errors
-    /// Refuses a provisional or mid-instruction cut, an invalid address,
-    /// cartridge ROM, unmapped space or device ports.
-    pub fn nes_debug_edit(
-        &mut self,
-        edits: &[(NesMemory, usize, u8)],
-    ) -> Result<alloc::vec::Vec<NesMemoryChange>, NesEditError> {
-        if self.machine.canonical().is_err() || !self.cpu_between_instructions() {
-            return Err(NesEditError::Refused);
-        }
-        let mut resolved = alloc::collections::BTreeMap::new();
-        let view = self.nes_debug_view();
-        for &(space, address, value) in edits {
-            let (space, offset) = edit_target(view, space, address)?;
-            let value = match space {
-                NesMemory::Palette => value & 0x3f,
-                NesMemory::Oam if offset & 3 == 2 => value & 0xe3,
-                _ => value,
-            };
-            resolved.insert((space, offset), value);
-        }
-        let changes: alloc::vec::Vec<_> = resolved
-            .into_iter()
-            .filter_map(|((space, offset), after)| {
-                let before = view.peek(space, offset)?;
-                (before != after).then_some(NesMemoryChange {
-                    space,
-                    offset,
-                    before,
-                    after,
-                })
-            })
-            .collect();
-        if !changes.is_empty() {
-            let machine = &mut self.machine.sys;
-            for change in &changes {
-                edit_byte(machine, change.space, change.offset, change.after);
-            }
-            self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        }
-        Ok(changes)
-    }
-}
-
-fn edit_target(
+pub(super) fn edit_target(
     view: NesDebugView<'_>,
     space: NesMemory,
     address: usize,
@@ -467,7 +412,7 @@ fn edit_target(
     }
 }
 
-fn edit_byte(machine: &mut NesMachine, space: NesMemory, offset: usize, value: u8) {
+pub(super) fn edit_byte(machine: &mut NesMachine, space: NesMemory, offset: usize, value: u8) {
     use NesMemory as M;
     let ppu = &mut machine.ppu;
     let written = match space {
@@ -494,66 +439,6 @@ fn edit_byte(machine: &mut NesMachine, space: NesMemory, offset: usize, value: u
 }
 
 impl NesMachine {
-    pub(super) fn debug_raster<X: crate::exec::Exec>(
-        &self,
-        exec: &mut crate::exec::Execution<'_, X>,
-        hook: NesDebugHook<X>,
-        at: u64,
-    ) {
-        if !X::OBSERVED {
-            return;
-        }
-        let line = self.ppu.state.line;
-        let dot = self.ppu.state.dot;
-        if hook(
-            exec.exec,
-            NesDebugView(self),
-            NesDebugEvent::Raster { line, dot },
-            at,
-        ) {
-            exec.probe(&top_bus::ProbeEvent::Before {
-                master: 0,
-                addr: (u32::from(line) << 16) | u32::from(dot),
-                kind: top_bus::CycleKind::Read,
-                at,
-            });
-        }
-    }
-
-    pub(super) fn debug_after<X: crate::exec::Exec>(
-        &self,
-        exec: &mut crate::exec::Execution<'_, X>,
-        hook: NesDebugHook<X>,
-        at: u64,
-        event: NesDebugEvent,
-    ) {
-        if !X::OBSERVED {
-            return;
-        }
-        if hook(exec.exec, NesDebugView(self), event, at) {
-            let (addr, value) = event.operand().unwrap_or_default();
-            let kind = if matches!(
-                event,
-                NesDebugEvent::Cpu { write: true, .. }
-                    | NesDebugEvent::Ppu { write: true, .. }
-                    | NesDebugEvent::Storage { write: true, .. }
-            ) {
-                top_bus::CycleKind::Write
-            } else {
-                top_bus::CycleKind::Read
-            };
-            exec.probe(&top_bus::ProbeEvent::After {
-                master: 0,
-                addr,
-                size: top_bus::Size::Byte,
-                pc: Some(u32::from(self.registers().pc)),
-                data: u32::from(value),
-                kind,
-                at,
-            });
-        }
-    }
-
     pub(super) fn dma_ppu_accesses(
         &self,
         (v, oam_addr, cooldown): (u16, u8, u8),
@@ -628,7 +513,7 @@ pub(super) fn ppu_register_effect(
     }
 }
 
-fn ppu_capture<'a>(
+pub(super) fn ppu_capture<'a>(
     ppu: &'a mut super::ppu_regs::PpuRegs,
     board: &'a mut NesBoard,
     cycle: u64,
@@ -651,13 +536,13 @@ fn ppu_capture<'a>(
 
 // Captures real PPU strobes. Logical bus and physical internal-RAM accesses
 // share the same ordered journal, including multiple accesses within one dot.
-struct PpuBusCapture<'a> {
+pub(super) struct PpuBusCapture<'a> {
     board: &'a mut NesBoard,
     ciram: &'a mut MemBlock,
     oam: &'a mut MemBlock,
     palette: &'a mut MemBlock,
     cycle: u64,
-    render: bool,
+    pub(super) render: bool,
     palette_port: Option<u16>,
     journal: &'a mut Vec<NesDebugEvent>,
 }
@@ -802,52 +687,11 @@ impl PpuBus for PpuBusCapture<'_> {
     }
 }
 
-impl NesMachine {
-    pub(super) fn debug_dot<X: crate::exec::Exec>(
-        &mut self,
-        exec: &mut crate::exec::Execution<'_, X>,
-        hook: NesDebugHook<X>,
-        at: u64,
-        output: &mut impl top_bus::av::FrameSink,
-        journal: &mut Vec<NesDebugEvent>,
-    ) -> super::ppu_regs::DotEvent {
-        let revision = PpuRevision::from_timing(self.config.profile.timing());
-        let secondary = secondary_access(&self.ppu.state, revision);
-        let rendering_dot = (self.ppu.state.line < 240
-            || self.ppu.state.line == revision.pre_render_line())
-            && self.ppu.state.effective_rendering();
-        let (state, mut bus) =
-            ppu_capture(&mut self.ppu, &mut self.cart, self.board.m2_cycle, journal);
-        bus.render = rendering_dot;
-        let dot = Ppu::tick_dot(state, revision, at, &mut bus, output);
-        for event in journal.drain(..) {
-            self.debug_after(exec, hook, at, event);
-        }
-        if let Some((offset, count, write)) = secondary {
-            for index in offset..offset + count {
-                let value = self.ppu.state.secondary_oam[index];
-                self.debug_after(
-                    exec,
-                    hook,
-                    at,
-                    NesDebugEvent::Storage {
-                        space: NesMemory::SecondaryOam,
-                        offset: index,
-                        value,
-                        write,
-                    },
-                );
-            }
-        }
-        dot
-    }
-}
-
 // Secondary OAM is internal to the PPU state. Report the latch's accesses
 // from the pre-dot pipeline phase, including stores of an unchanged byte.
 // The evaluation-done bit is from top-ppu/src/state.rs and the latch phases
 // are in top-ppu/src/{pipeline,sprites}.rs.
-fn secondary_access(
+pub(super) fn secondary_access(
     state: &super::PpuRegState,
     revision: PpuRevision,
 ) -> Option<(usize, usize, bool)> {
@@ -880,8 +724,10 @@ fn secondary_access(
 
 #[cfg(test)]
 mod tests {
+    use super::super::Nes;
+    use super::super::{prelude::*, tests::tamper};
     use super::*;
-    use crate::Play;
+    use crate::{Play, System};
     use alloc::vec;
     use core::num::NonZeroU64;
     use top_time::Time;
@@ -931,28 +777,28 @@ mod tests {
                 }
             }
             assert!(view.state().raster.vblank);
-            let before = system.machine.sys.ppu.state;
+            let before = system.machine().ppu.state;
             assert_eq!(view.peek(NesMemory::CpuBus, 0x2002).unwrap() & 0x80, 0x80);
             assert_eq!(
                 view.peek(NesMemory::CpuBus, 0x2007),
                 Some(before.read_buffer)
             );
-            assert_eq!(system.machine.sys.ppu.state, before);
+            assert_eq!(system.machine().ppu.state, before);
         }
     }
 
     #[test]
     fn mapper_peeks_preserve_irq_filter_and_registers() {
         let mut system = system(true, 4);
-        system.machine.sys.cart.write_cpu(0x8000, 0x86, 0);
-        system.machine.sys.cart.write_cpu(0x8001, 0x01, 1);
-        let before = system.machine.sys.cart.save_state().mmc3;
+        tamper(&mut system, |m| m.cart.write_cpu(0x8000, 0x86, 0));
+        tamper(&mut system, |m| m.cart.write_cpu(0x8001, 0x01, 1));
+        let before = system.machine().cart.save_state().mmc3;
         let view = system.nes_debug_view();
         for address in [0x0000, 0x1000, 0x0000, 0x3000] {
             assert!(view.peek(NesMemory::PpuBus, address).is_some());
         }
         assert!(view.peek(NesMemory::CpuBus, 0x8000).is_some());
-        assert_eq!(system.machine.sys.cart.save_state().mmc3, before);
+        assert_eq!(system.machine().cart.save_state().mmc3, before);
     }
     #[derive(Default)]
     struct Signals(u8);
@@ -993,17 +839,18 @@ mod tests {
     #[test]
     fn scheduler_observes_nmi_irq_and_sprite_zero_transitions() {
         let mut system = system(false, 0);
-        let machine = &mut system.machine.sys;
-        let chr = machine.cart.chr_ram_block_mut().unwrap();
-        assert!(chr.write(16, &[0xff; 8]));
-        assert!(chr.write(0x1020, &[0xff; 16]));
-        assert!(machine.ppu.ciram.write(0, &[1; 960]));
-        assert!(machine.ppu.oam.write(0, &[10, 2, 0, 16]));
-        for sprite in 1..64 {
-            assert!(machine.ppu.oam.set(sprite * 4, 0xff));
-        }
-        machine.ppu.state.ctrl = 0x88;
-        machine.ppu.state.mask = 0x1e;
+        tamper(&mut system, |machine| {
+            let chr = machine.cart.chr_ram_block_mut().unwrap();
+            assert!(chr.write(16, &[0xff; 8]));
+            assert!(chr.write(0x1020, &[0xff; 16]));
+            assert!(machine.ppu.ciram.write(0, &[1; 960]));
+            assert!(machine.ppu.oam.write(0, &[10, 2, 0, 16]));
+            for sprite in 1..64 {
+                assert!(machine.ppu.oam.set(sprite * 4, 0xff));
+            }
+            machine.ppu.state.ctrl = 0x88;
+            machine.ppu.state.mask = 0x1e;
+        });
         let mut inspect = crate::Inspect::trace(Signals::default(), crate::TableKind::Exact);
         inspect.stopping = true;
         let mut recovery = system.slot();

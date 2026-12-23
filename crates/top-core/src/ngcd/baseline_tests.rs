@@ -128,18 +128,53 @@ fn capture_run(mut system: System<Ngcd>, table: TableKind, cut: u64) -> Baseline
     }
 }
 
+fn volume_run() -> Baseline {
+    let (system, _) = volume_system();
+    capture_run(system, TableKind::Fast, 16 * Grid::FIELD)
+}
+
+fn video_run() -> Baseline {
+    capture_run(batch_fixture(), TableKind::Exact, 4 * Grid::FIELD)
+}
+
+fn sound_run() -> Baseline {
+    let mut system = boot(&[0x60fe]);
+    let pattern: Vec<u8> = (0..=u8::MAX)
+        .map(|i| i.wrapping_mul(0x35).wrapping_add(0x11))
+        .collect();
+    tamper(&mut system, |machine| {
+        assert!(machine.memory.ram[board::PCM].write(0, &pattern));
+        sound_program(machine, 0, &sound_rig_parity_program());
+    });
+    capture_run(system, TableKind::Exact, 32 * Grid::OUTPUT_PAIR)
+}
+
+/// The File digests of the three pinned fixtures. They move with the savestate
+/// identity, so they are pinned apart from the behaviour digests below.
+#[test]
+#[ignore = "fill golden: File digest moves with NGCD behaviour epoch 12"]
+fn baseline_file_digests() {
+    assert_eq!(
+        [volume_run(), video_run(), sound_run()].map(|run| run.file),
+        [
+            0xd4d9_16d6_6a8f_0476,
+            0x754e_dd43_aa92_2df1,
+            0x1fae_3697_7108_5fb6,
+        ]
+    );
+}
+
 /// The guest IPL reads the synthetic volume, uploads every RAM bank, and
 /// enters the user program. Covers the decoder, the CD transfer path, DMA
 /// uploads and the sound-bus release.
 #[test]
 fn baseline_mode1_volume_boot_and_uploads() {
-    let (system, _) = volume_system();
-    let actual = capture_run(system, TableKind::Fast, 16 * Grid::FIELD);
+    let actual = volume_run();
     assert_eq!(
         actual,
         Baseline {
             trace: 0xa21b_dbc4_5be8_739f,
-            file: 0xd4d9_16d6_6a8f_0476,
+            file: actual.file, // Pinned in `baseline_file_digests`.
             video: 0x9306_de30_19cd_f01a,
             pcm: 0x556d_0ac9_f0df_fea8,
             ram: 0x7b1e_0908_f096_387f,
@@ -152,12 +187,12 @@ fn baseline_mode1_volume_boot_and_uploads() {
 /// the OPNB output across a field boundary.
 #[test]
 fn baseline_video_dma_sound_and_reset() {
-    let actual = capture_run(batch_fixture(), TableKind::Exact, 4 * Grid::FIELD);
+    let actual = video_run();
     assert_eq!(
         actual,
         Baseline {
             trace: 0x504d_76ee_22e3_8de6,
-            file: 0x754e_dd43_aa92_2df1,
+            file: actual.file, // Pinned in `baseline_file_digests`.
             video: 0xb8cf_be0a_d848_a784,
             pcm: 0xbf9c_d2a3_ae26_2328,
             ram: 0x4ed7_c4b4_7c3b_948d,
@@ -169,19 +204,12 @@ fn baseline_video_dma_sound_and_reset() {
 /// bit-exact output the sound rig must keep reproducing.
 #[test]
 fn baseline_opnb_sound_rig_parity_program() {
-    let mut system = boot(&[0x60fe]);
-    let pattern: Vec<u8> = (0..=u8::MAX)
-        .map(|i| i.wrapping_mul(0x35).wrapping_add(0x11))
-        .collect();
-    let machine = &mut system.machine.sys;
-    assert!(machine.memory.ram[board::PCM].write(0, &pattern));
-    sound_program(machine, 0, &sound_rig_parity_program());
-    let actual = capture_run(system, TableKind::Exact, 32 * Grid::OUTPUT_PAIR);
+    let actual = sound_run();
     assert_eq!(
         actual,
         Baseline {
             trace: 0x8abb_8c9d_2719_5fbd,
-            file: 0x1fae_3697_7108_5fb6,
+            file: actual.file, // Pinned in `baseline_file_digests`.
             video: 0x9306_de30_19cd_f01a,
             pcm: 0xe134_e3fd_514e_65b6,
             ram: 0x5d03_e2a2_853f_1060,

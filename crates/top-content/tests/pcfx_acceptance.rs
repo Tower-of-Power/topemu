@@ -19,7 +19,7 @@ use top_core::{
     av::{FrameSink, Parity, PcmBatch, PixelCode, Span, pcfx::PcfxSample},
     pcfx::{
         Pcfx, PcfxBios, PcfxHostEvent, PcfxPortDevice, PcfxProfile, PcfxSaveStore, PcfxSpace,
-        PcfxTimebase, PcfxWidth,
+        PcfxTimebase, PcfxVdc, PcfxWidth,
         board::{PCFX_BIOS_SHA1, PCFX_FXGA_BIOS_SHA1},
         debug,
         huc6261::Yuv,
@@ -44,12 +44,22 @@ enum Mode {
     HuExe,
 }
 
+/// Which run path a probe drives. The observed one visits every clock.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Run {
+    Observed,
+    Play,
+    /// Both, comparing state, picture and sound after every field.
+    Compare,
+}
+
 struct Options {
     mode: Mode,
     frames: u64,
     stall: u64,
     pad: BTreeMap<u64, u16>,
     dump: Option<PathBuf>,
+    run: Run,
     fxbmp: bool,
 }
 
@@ -89,6 +99,12 @@ impl Options {
             stall: number("PCFX_STALL_FIELDS", 90),
             pad,
             dump: env::var_os("PCFX_PNG_DIR").map(PathBuf::from),
+            run: match env::var("PCFX_RUN").as_deref() {
+                Err(_) | Ok("observed") => Run::Observed,
+                Ok("play") => Run::Play,
+                Ok("compare") => Run::Compare,
+                Ok(value) => panic!("unknown PCFX_RUN {value:?}"),
+            },
             fxbmp: env::var_os("PCFX_FXBMP").is_some_and(|value| value == "1"),
         }
     }
@@ -112,6 +128,14 @@ fn bios(mode: Mode, board: PcfxBoard) -> Option<PcfxBios> {
                 .expect("audio witness firmware"),
         );
     }
+    let path = bios_path(board)?;
+    Some(
+        firmware::pcfx::load_for_board(board, Some(&path))
+            .unwrap_or_else(|error| panic!("{error}")),
+    )
+}
+
+fn bios_path(board: PcfxBoard) -> Option<PathBuf> {
     let sha1 = match board {
         PcfxBoard::Console => PCFX_BIOS_SHA1[0],
         PcfxBoard::Fxga => PCFX_FXGA_BIOS_SHA1,
@@ -122,17 +146,29 @@ fn bios(mode: Mode, board: PcfxBoard) -> Option<PcfxBios> {
             .into_iter()
             .find(|path| path.is_file())
     });
-    let Some(path) = path.filter(|path| path.exists()) else {
+    let path = path.filter(|path| path.exists());
+    if path.is_none() {
         eprintln!("SKIP PC-FX: provide BIOS SHA-1 {sha1} via PCFX_BIOS_DIR or PCFX_BIOS");
-        return None;
-    };
-    Some(
-        firmware::pcfx::load_for_board(board, Some(&path))
-            .unwrap_or_else(|error| panic!("{error}")),
-    )
+    }
+    path
 }
 
-fn synthetic_disc(audio: bool) -> CdMedia {
+/// The BIOS boots a disc only if all 2,048 bytes of its first sector equal the
+/// copyright block in the ROM, so the synthetic disc borrows that block from
+/// the supplied image at run time.
+fn copyright_sector() -> Option<[u8; 2048]> {
+    const MARKER: &[u8] = b"PC-FX:Hu_CD-ROM ";
+    let rom = std::fs::read(bios_path(PcfxBoard::Console)?).unwrap();
+    let start = rom
+        .windows(MARKER.len() + 1)
+        .position(|window| window.starts_with(MARKER) && window[MARKER.len()] != 0)
+        .expect("copyright block in the BIOS");
+    Some(rom[start..start + 2048].try_into().unwrap())
+}
+
+/// An audio disc, or a bootable data disc for the given first sector.
+fn synthetic_disc(record: Option<&[u8; 2048]>) -> CdMedia {
+    let audio = record.is_none();
     let count = if audio { 150 } else { 3 };
     let mut sectors = vec![
         CdSector {
@@ -149,10 +185,9 @@ fn synthetic_disc(audio: bool) -> CdMedia {
                 pair[2..].copy_from_slice(&(-sample).to_le_bytes());
             }
         }
-    } else {
-        let mut user = [[0; 2048]; 3];
-        let marker = b"PC-FX:Hu_CD-ROM TopEmu";
-        user[0][..marker.len()].copy_from_slice(marker);
+    }
+    if let Some(record) = record {
+        let mut user = [*record, [0; 2048], [0; 2048]];
         user[1][..6].copy_from_slice(b"TopEmu");
         for (index, value) in [2u32, 1, LOAD, LOAD].into_iter().enumerate() {
             user[1][0x20 + index * 4..0x24 + index * 4].copy_from_slice(&value.to_le_bytes());
@@ -187,8 +222,8 @@ fn disc(mode: Mode) -> Option<(Box<[CdMedia]>, PcfxBoard)> {
     let disc = match mode {
         Mode::Menu => return Some((Box::default(), board)),
         Mode::HuExe => return Some((Box::default(), PcfxBoard::Fxga)),
-        Mode::Audio => synthetic_disc(true),
-        Mode::Synthetic => synthetic_disc(false),
+        Mode::Audio => synthetic_disc(None),
+        Mode::Synthetic => synthetic_disc(Some(&copyright_sector()?)),
         Mode::Disc | Mode::FxgaDisc => {
             let path = env::var_os("PCFX_DISC")
                 .map(PathBuf::from)
@@ -372,6 +407,24 @@ struct Capture {
 }
 
 impl Capture {
+    fn new() -> Self {
+        Self {
+            rgb: Vec::new(),
+            samples: 0,
+            energy: [0; 2],
+            peak: [0; 2],
+            parity: Parity::Progressive,
+        }
+    }
+
+    /// Whether both saw the same picture and sound so far.
+    fn same(&self, other: &Self) -> bool {
+        self.rgb == other.rgb
+            && self.samples == other.samples
+            && self.energy == other.energy
+            && self.peak == other.peak
+    }
+
     fn begin(&mut self, parity: Parity) {
         self.parity = parity;
         let size = WIDTH * HEIGHT * 3 * if parity == Parity::Progressive { 1 } else { 2 };
@@ -530,13 +583,7 @@ fn boot_board(options: &Options) -> Option<(System<Pcfx>, Option<u32>)> {
     Some(boot)
 }
 
-#[test]
-#[ignore = "maintainer PC-FX media acceptance probe"]
-fn pcfx_acceptance() {
-    let options = Options::read();
-    let Some((mut core, entry)) = boot_board(&options) else {
-        return;
-    };
+fn connect(core: &mut System<Pcfx>, mode: Mode) {
     core.submit_pcfx(
         Time::pcfx(0),
         PcfxHostEvent::Device {
@@ -545,10 +592,35 @@ fn pcfx_acceptance() {
         },
     )
     .unwrap();
-    if options.mode == Mode::Audio {
-        start_audio(&mut core);
+    if mode == Mode::Audio {
+        start_audio(core);
     }
+}
 
+/// Neither run asks for a stop, so only the type of the reason differs.
+fn plain<R: std::fmt::Debug>(outcome: RunOutcome<R>) -> RunOutcome<()> {
+    match outcome {
+        RunOutcome::Reached(cut) => RunOutcome::Reached(cut),
+        other => panic!("PC-FX run stopped: {other:?}"),
+    }
+}
+
+fn state(core: &System<Pcfx>) -> Vec<u8> {
+    let mut tools = core.pcfx_file_tools().unwrap();
+    let mut image = vec![0; tools.bound];
+    let len = core.pcfx_save_file(&mut image, &mut tools).unwrap();
+    image.truncate(len);
+    image
+}
+
+#[test]
+#[ignore = "maintainer PC-FX media acceptance probe"]
+fn pcfx_acceptance() {
+    let options = Options::read();
+    let Some((mut core, entry)) = boot_board(&options) else {
+        return;
+    };
+    connect(&mut core, options.mode);
     let mut exec = Inspect::trace(
         Trace {
             entry,
@@ -556,13 +628,13 @@ fn pcfx_acceptance() {
         },
         TableKind::Exact,
     );
-    let mut capture = Capture {
-        rgb: Vec::new(),
-        samples: 0,
-        energy: [0; 2],
-        peak: [0; 2],
-        parity: Parity::Progressive,
-    };
+    let mut capture = Capture::new();
+    let mut twin = (options.run == Run::Compare).then(|| {
+        let (mut twin, _) = boot_board(&options).expect("second board");
+        connect(&mut twin, options.mode);
+        (twin, Capture::new())
+    });
+    let started = std::time::Instant::now();
     let mut fields = 0;
     let mut picture = [0; 20];
     let mut watchdog = LoopWatch::default();
@@ -577,7 +649,30 @@ fn pcfx_acceptance() {
         let field = core.pcfx_field();
         capture.begin(field.parity());
         exec.obs.pc.clear();
-        let outcome = core.run_pcfx_field(&mut exec, field, &mut capture);
+        let outcome = if options.run == Run::Play {
+            plain(core.run_pcfx_field(&mut Play, field, &mut capture))
+        } else {
+            core.run_pcfx_field(&mut exec, field, &mut capture)
+        };
+        if let Some((twin, other)) = &mut twin {
+            if let Some(&buttons) = options.pad.get(&frame) {
+                twin.submit_pcfx(twin.cut(), PcfxHostEvent::Pad { port: 0, buttons })
+                    .unwrap();
+            }
+            other.begin(field.parity());
+            let fast = plain(twin.run_pcfx_field(&mut Play, twin.pcfx_field(), other));
+            assert_eq!(fast, outcome, "outcome of field {frame}");
+            let states = [state(twin), state(&core)];
+            if states[0] != states[1] {
+                if let Some(directory) = &options.dump {
+                    for (name, bytes) in ["play", "observed"].iter().zip(&states) {
+                        fs::write(directory.join(format!("{name}.state")), bytes).unwrap();
+                    }
+                }
+                panic!("state after field {frame}");
+            }
+            assert!(other.same(&capture), "output of field {frame}");
+        }
         picture = Sha1::digest(&capture.rgb).into();
         if !matches!(outcome, RunOutcome::Reached(_)) {
             fault = Some(outcome);
@@ -600,17 +695,23 @@ fn pcfx_acceptance() {
             break;
         }
     }
+    println!(
+        "host time per field={:?}",
+        started.elapsed() / u32::try_from(fields.max(1)).unwrap()
+    );
     report(&core, &exec.obs, &capture, fields, reason, picture);
     if let Some(directory) = options.dump {
         capture.dump(&directory);
     }
     assert!(fault.is_none(), "PC-FX probe stopped: {fault:?}");
-    match options.mode {
+    judge(options.mode, &core, &exec.obs, &capture);
+}
+
+/// What each mode must have shown by the end of its run.
+fn judge(mode: Mode, core: &System<Pcfx>, trace: &Trace, capture: &Capture) {
+    match mode {
         Mode::Audio => {
-            assert!(
-                exec.obs.nonzero_cdda > 0,
-                "the drive emitted no audible pairs"
-            );
+            assert!(trace.nonzero_cdda > 0, "the drive emitted no audible pairs");
             assert!(
                 capture.peak.iter().all(|&peak| peak > 0),
                 "the stereo mixer emitted silence"
@@ -618,17 +719,17 @@ fn pcfx_acceptance() {
         }
         Mode::Synthetic => {
             assert!(
-                exec.obs.entered_payload,
+                trace.entered_payload,
                 "the BIOS did not enter the disc program"
             );
             assert_eq!(
-                mailbox(&core),
+                mailbox(core),
                 PASS,
                 "the disc program did not write the DRAM mailbox"
             );
         }
         Mode::HuExe => assert!(
-            exec.obs.entered_payload,
+            trace.entered_payload,
             "the V810 did not execute the HuEXE entry"
         ),
         Mode::Menu | Mode::Disc | Mode::FxgaDisc => {}
@@ -698,6 +799,25 @@ fn report(
         "V810 exceptions code -> (count, last return PC, handler)={:x?}",
         trace.exceptions
     );
+    println!(
+        "PSW={:08x} interrupt [sources, mask, level 0, level 1]={:04x?}",
+        core.pcfx_v810().system_register(5),
+        [0xe00, 0xe40, 0xe80, 0xec0].map(|port| core.pcfx_peek(
+            PcfxSpace::Io,
+            port,
+            PcfxWidth::Half
+        ))
+    );
+    for vdc in [PcfxVdc::A, PcfxVdc::B] {
+        let chip = core.pcfx_vdc(vdc);
+        println!(
+            "{vdc:?} registers={:04x?} beam={:?}",
+            (0u8..20)
+                .map(|index| chip.peek_register(index).unwrap_or(0xffff))
+                .collect::<Vec<_>>(),
+            chip.beam()
+        );
+    }
     println!(
         "unmapped beats={} (up to {OPEN_LIMIT} distinct addresses listed)",
         trace.open_count

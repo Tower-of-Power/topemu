@@ -13,6 +13,7 @@ use super::{
     CpuReadResult, DiscreteState, Mirroring, Mmc1Board, Mmc1Config, Mmc1State, Mmc1Variant,
     Mmc3State, Nes, NesBoardTrait, NesCartState, NesConfig, state::NesScalars,
 };
+use super::{prelude::*, tests::tamper};
 use crate::{Play, RunOutcome, System, Time};
 
 const PRG: usize = 0x4000;
@@ -334,7 +335,7 @@ fn rmw_split(machine: &mut System<Nes>) -> Time {
     for tick in 1..=200 {
         let cut = Time::nes(tick * NesTimebase::NTSC_CPU_TICKS);
         run(machine, cut);
-        let state = machine.machine.sys.cart.save_state().mmc1;
+        let state = machine.machine().cart.save_state().mmc1;
         if state.chr[0] == 8 && state.shift == 0x18 {
             return cut;
         }
@@ -371,9 +372,11 @@ fn file_positional_and_slot_continue_the_same_rmw_and_restore_both_ram_chips() {
     run(&mut source, target);
     let expected_end = digest(&mut source);
     assert_eq!(source.peek_cpu(0x8000), 1);
-    let cart = &mut source.machine.sys.cart;
-    assert!(cart.prg_ram_block_mut().unwrap().set(0, 0));
-    assert!(cart.extra_prg_ram_block_mut().unwrap().set(0, 0));
+    tamper(&mut source, |m| {
+        let cart = &mut m.cart;
+        assert!(cart.prg_ram_block_mut().unwrap().set(0, 0));
+        assert!(cart.extra_prg_ram_block_mut().unwrap().set(0, 0));
+    });
     source.load(&mut slot).unwrap();
 
     for restored in [&mut by_file, &mut by_position, &mut source] {

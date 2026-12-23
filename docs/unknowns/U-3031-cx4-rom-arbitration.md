@@ -10,7 +10,7 @@ impact_note: "changes what the S-CPU fetches during Cx4 work."
 
 - System — `snes`
 - Impact — high
-- Source keys and contract — [Cx4 specification](../../crates/top-core/src/snes/chips/cx4.rs), behaviour 7, S-SNES-CX4 #913, M-SNES epic #651
+- Source keys and contract — [Cx4 specification](../../crates/top-snes/src/chips/cx4.rs), behaviour 7, S-SNES-CX4 #913, M-SNES epic #651
 
 ## Question
 

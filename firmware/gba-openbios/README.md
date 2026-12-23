@@ -3,8 +3,8 @@
 The deliverable for the implementation stage is an original 16 KiB
 little-endian ARM7TDMI image mapped at `00000000–00003FFF`. Reset, hardware
 exceptions and SWIs run as guest instructions. The core owns timing, access
-gating, DMA and pin state. See the [firmware header](../../crates/top-core/src/gba/firmware.rs)
-and [SIO header](../../crates/top-core/src/gba/sio.rs). All addresses and SWI
+gating, DMA and pin state. See the [firmware header](../../crates/top-gba/src/firmware.rs)
+and [SIO header](../../crates/top-gba/src/sio.rs). All addresses and SWI
 numbers below are hexadecimal unless otherwise indicated.
 
 This is a clean-room research specification for #474. Sources are
@@ -397,14 +397,14 @@ returns `05D46F1D` for this revision. A source change updates both values.
 ### How the application obtains the image
 
 The core embeds project-authored bytes as a Rust array in
-[`openbios.rs`](../../crates/top-core/src/gba/openbios.rs), following
+[`openbios.rs`](../../crates/top-gba/src/openbios.rs), following
 the [SNES IPL](../snes-ipl/README.md). Cargo has no Arm binutils dependency.
 The array stores the image through its last nonzero byte and zero-pads to
 16 KiB. Regenerate it with the same pinned assembler and compare the
 resulting image with the recorded digest before updating the embedded array.
 
 ```sh
-firmware/gba-openbios/build.sh --rust crates/top-core/src/gba/openbios.rs
+firmware/gba-openbios/build.sh --rust crates/top-gba/src/openbios.rs
 ```
 
 Direct multiboot preset 1 loads the supplied image at `02000000`,

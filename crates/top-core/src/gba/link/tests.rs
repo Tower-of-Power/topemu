@@ -6,8 +6,13 @@ use alloc::{vec, vec::Vec};
 
 use super::*;
 use crate::gba::{
-    GbaContent, GbaEntry, GbaFirmwareSource, board::Mutation, resolve_gba_firmware,
-    tests::fixture_config,
+    GbaContent, GbaEntry, GbaFirmwareSource, GbaLinkStateExt,
+    board::Mutation,
+    resolve_gba_firmware,
+    tests::{
+        fixture_config,
+        quiet::{Random, SERIAL_IO, program},
+    },
 };
 
 fn cut(cycle: u64) -> GbaCut {
@@ -16,6 +21,30 @@ fn cut(cycle: u64) -> GbaCut {
 
 fn after(cycle: u64) -> GbaCut {
     GbaCut::new(cut(cycle).edge() + 1)
+}
+
+/// Prepare a cable fixture directly, without a debugger history entry.
+fn setup<T>(system: &mut System<GbaLink>, op: impl FnOnce(&mut GbaLinkMachine) -> T) -> T {
+    system.access(&OWNER).with_auxiliary(op)
+}
+
+/// Every edge through the full same-edge order.
+fn step_to<const REVERSE: bool>(
+    system: &mut System<GbaLink>,
+    to: GbaCut,
+    out: &mut dyn GbaLinkOutput,
+) {
+    let mut access = system.access(&OWNER);
+    let mut pass = access.begin_pass();
+    let machine = pass.machine_mut();
+    loop {
+        let edge = machine.next();
+        if edge >= to.edge() {
+            break;
+        }
+        machine.step::<REVERSE>(edge, out);
+    }
+    pass.commit(to.into());
 }
 
 fn link(count: usize) -> System<GbaLink> {
@@ -33,20 +62,24 @@ fn link(count: usize) -> System<GbaLink> {
             .collect(),
     })
     .unwrap();
-    for seat in &mut system.machine.sys.seats {
-        seat.bios.fill(0);
-    }
+    setup(&mut system, |m| {
+        for seat in &mut m.seats {
+            seat.bios.fill(0);
+        }
+    });
     system
 }
 
 fn write(system: &mut System<GbaLink>, i: usize, cycle: u64, offset: u32, size: Size, value: u32) {
-    let mutation = &mut system.machine.sys.seats[i].board.mutation;
-    assert!(mutation.is_none());
-    *mutation = Some(Mutation {
-        edge: cut(cycle).edge(),
-        address: 0x0400_0000 + offset,
-        size,
-        value,
+    setup(system, |m| {
+        let mutation = &mut m.seats[i].board.mutation;
+        assert!(mutation.is_none());
+        *mutation = Some(Mutation {
+            edge: cut(cycle).edge(),
+            address: 0x0400_0000 + offset,
+            size,
+            value,
+        });
     });
 }
 
@@ -67,10 +100,10 @@ fn write_control(system: &mut System<GbaLink>, i: usize, cycle: u64, control: u1
 #[test]
 fn normal8_and_normal32_crossed_data_and_exclusive_completion() {
     // At 2 Mbit/s the 32-bit round takes 256 cycles. The slow byte round
-    // takes 512. The 8-bit path must preserve the send register's upper lane.
+    // takes 512. The clock starts six cycles late. The 8-bit path must preserve the send register's upper lane.
     for (mode, size, offset, cycles, words) in [
-        (0, Size::Word, 0x12a, 512, [0x12a5, 0x563c]),
-        (0x1002, Size::Long, 0x120, 256, [0x0123_4567, 0x89ab_cdef]),
+        (0, Size::Word, 0x12a, 518, [0x12a5, 0x563c]),
+        (0x1002, Size::Long, 0x120, 262, [0x0123_4567, 0x89ab_cdef]),
     ] {
         let mut system = link(2);
         for i in 0..2 {
@@ -182,11 +215,7 @@ fn multiplayer_order_and_atomic_midround_restore() {
 
         system.load_gba_link_slot(&mut slot).unwrap();
         assert_eq!(positional(&system), mid);
-        let m = &mut system.machine.sys;
-        while m.next() < end.edge() {
-            m.step::<true>(m.next(), &mut ());
-        }
-        system.machine.set_cut(end.into());
+        step_to::<true>(&mut system, end, &mut ());
         assert_eq!(positional(&system), expected);
 
         let mut scratch = system.gba_link_scratch();
@@ -210,17 +239,17 @@ fn gpio_falling_si_wakes_only_the_stopped_seat() {
     run(&mut system, after(2));
     write(&mut system, 1, 8, 0x301, Size::Byte, 0x80);
     run(&mut system, after(8));
-    assert!(system.machine.sys.seats[1].firmware.power.stopped);
+    assert!(system.machine().seats[1].firmware.power.stopped);
     assert_eq!(read(&system, 1, 0x134, Size::Word) & 4, 4);
     write(&mut system, 0, 100, 0x134, Size::Byte, 0x80);
     run(&mut system, cut(100));
-    assert_eq!(system.machine.sys.seats[1].board.tick, 9);
+    assert_eq!(system.machine().seats[1].board.tick, 9);
     run(&mut system, after(100));
-    assert!(!system.machine.sys.seats[1].firmware.power.stopped);
-    assert_eq!(system.machine.sys.seats[1].board.tick, 9);
+    assert!(!system.machine().seats[1].firmware.power.stopped);
+    assert_eq!(system.machine().seats[1].board.tick, 9);
     assert_eq!(read(&system, 1, 0x134, Size::Word) & 4, 0);
     run(&mut system, after(102));
-    assert_eq!(system.machine.sys.seats[1].board.tick, 11);
+    assert_eq!(system.machine().seats[1].board.tick, 11);
     assert_eq!(read(&system, 1, 0x202, Size::Byte), 0x80);
     assert_eq!(read(&system, 0, 0x202, Size::Byte), 0);
 
@@ -255,7 +284,7 @@ fn exchange(system: &mut System<GbaLink>, cycle: &mut u64, word: u16) -> u16 {
     run(system, after(*cycle));
     *cycle += 1;
     write_control(system, 0, *cycle, 0x1081);
-    *cycle += 2048;
+    *cycle += 2054;
     run(system, after(*cycle));
     crate::gba::board::low_halfword(read(system, 0, 0x120, Size::Long) >> 16)
 }
@@ -314,7 +343,6 @@ fn single_pak_boots_downloaded_code_through_guest_bios() {
     run(&mut system, after(cycle));
     let header: Vec<u16> = (0..0x60).map(|i| 0x1100 ^ (i * 19)).collect();
     send_header(&mut system, &mut cycle, &header);
-    let sender = &mut system.machine.sys.seats[0];
     let mut params = [0; 0x4c];
     params[0x14] = 0x69;
     params[0x19..0x1c].copy_from_slice(&[0x5a, 0xff, 0xff]);
@@ -330,12 +358,16 @@ fn single_pak_boots_downloaded_code_through_guest_bios() {
     payload[..4].copy_from_slice(&0xea00_0000u32.to_le_bytes());
     payload[8..12].copy_from_slice(&mark.to_le_bytes());
     payload[12..16].copy_from_slice(&SPIN.to_le_bytes());
-    assert!(sender.ewram.write(0x1000, &payload));
-    assert!(sender.ewram.write(0x2000, &params));
+    setup(&mut system, |m| {
+        let sender = &mut m.seats[0];
+        assert!(sender.ewram.write(0x1000, &payload));
+        assert!(sender.ewram.write(0x2000, &params));
+    });
 
-    run(&mut system, cut(cycle + 500_000));
-    let sender = system.machine.sys.seats[0].cpu.snapshot();
-    let receiver = system.machine.sys.seats[1].cpu.snapshot();
+    // The sender first waits 1/16 s (README note 15), 1,048,576 cycles.
+    run(&mut system, cut(cycle + 1_500_000));
+    let sender = system.machine().seats[0].cpu.snapshot();
+    let receiver = system.machine().seats[1].cpu.snapshot();
     assert_eq!(sender.execute_address, 0x0800_0018);
     assert_eq!(sender.architecture.r[0], 0);
     assert_eq!(receiver.execute_address, ENTRY + 12);
@@ -353,7 +385,7 @@ fn keypad_stop(system: &mut System<GbaLink>, start: u64) {
     run(system, after(start + 1));
     write(system, 1, start + 2, 0x301, Size::Byte, 0x80);
     run(system, after(start + 2));
-    assert!(system.machine.sys.seats[1].firmware.power.stopped);
+    assert!(system.machine().seats[1].firmware.power.stopped);
 }
 
 fn wake_keypad(system: &mut System<GbaLink>, cycle: u64) {
@@ -366,7 +398,7 @@ fn wake_keypad(system: &mut System<GbaLink>, cycle: u64) {
         })
         .unwrap();
     run(system, after(cycle + 2));
-    assert!(!system.machine.sys.seats[1].firmware.power.stopped);
+    assert!(!system.machine().seats[1].firmware.power.stopped);
 }
 
 #[test]
@@ -381,9 +413,9 @@ fn stopped_normal_receiver_tracks_pins_without_shifting() {
     write(&mut system, 0, 10, 0x12a, Size::Word, 0x003c);
     run(&mut system, after(10));
     write_control(&mut system, 0, 11, 0x0083);
-    run(&mut system, after(15)); // first falling SC at 11 + 4
+    run(&mut system, after(21)); // first falling SC at 11 + 6 + 4
     assert_eq!(read(&system, 1, 0x134, Size::Byte) & 1, 0);
-    run(&mut system, after(75)); // last rising SC at 11 + 64
+    run(&mut system, after(81)); // last rising SC at 11 + 6 + 64
     assert_eq!(read(&system, 1, 0x134, Size::Byte) & 1, 1);
     assert_eq!(read(&system, 1, 0x128, Size::Byte) & 0x80, 0x80);
     assert_eq!(read(&system, 1, 0x12a, Size::Word), 0x56a5);
@@ -393,7 +425,7 @@ fn stopped_normal_receiver_tracks_pins_without_shifting() {
     write(&mut system, 0, 103, 0x12a, Size::Word, 0x003c);
     run(&mut system, after(103));
     write_control(&mut system, 0, 104, 0x0083);
-    run(&mut system, after(169));
+    run(&mut system, after(175));
     assert_eq!(read(&system, 0, 0x12a, Size::Word), 0xa5);
     assert_eq!(read(&system, 1, 0x12a, Size::Word), 0x563c);
     assert_eq!(read(&system, 1, 0x202, Size::Byte), 0x80);
@@ -418,5 +450,53 @@ fn stopped_multiplayer_child_reports_the_abort_after_resume() {
         assert_eq!(read(&system, 1, 0x128, Size::Byte) & 0xf0, 0x50);
         assert_eq!(read(&system, 1, 0x120, Size::Word), 0xffff);
         system.load_gba_link_slot(&mut slot).unwrap();
+    }
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct Pictures([Vec<(u16, u64, u32)>; MAX_SEATS]);
+
+impl GbaLinkOutput for Pictures {
+    fn span(&mut self, seat: SeatId, span: Span, codes: &[PixelCode]) {
+        self.0[usize::from(seat.0)]
+            .extend(codes.iter().map(|code| (span.raster, span.start, code.0)));
+    }
+}
+
+#[test]
+fn seats_that_run_ahead_leave_the_state_of_lockstep() {
+    for seed in 1..=8_u32 {
+        let count = 2 + seed as usize % 3;
+        let mounted = || {
+            let mut system = link(count);
+            setup(&mut system, |m| {
+                for (i, seat) in (1..).zip(&mut m.seats) {
+                    // Different programs, so that the seats drift apart.
+                    let rom = program(seed.wrapping_mul(0x9e37_79b9) ^ i, SERIAL_IO);
+                    let rom = rom.iter().flat_map(|half| half.to_le_bytes()).collect();
+                    let config = fixture_config(rom, seat.identity.boot, seat.bios.clone());
+                    *seat = Machine::mount(config, seat.fingerprint).unwrap();
+                    seat.seed_rom_fixture(false, (seed ^ i) & 1 != 0);
+                    // The IRQ vector returns at once: SUBS PC, LR, #4.
+                    seat.bios[0x18..0x1c].copy_from_slice(&0xe25e_f004_u32.to_le_bytes());
+                }
+            });
+            system
+        };
+        let (mut ahead, mut lockstep) = (mounted(), mounted());
+        let mut random = Random(seed);
+        let mut pictures = [Pictures::default(), Pictures::default()];
+        let mut cycle = 0;
+        while cycle < 16_000 {
+            cycle += 1 + u64::from(random.next() % 3000);
+            let to = GbaCut::new(cut(cycle).edge() + u64::from(random.next() % 3));
+            ahead.run_gba_link(to, &mut pictures[0]).unwrap();
+            step_to::<false>(&mut lockstep, to, &mut pictures[1]);
+            assert!(
+                positional(&ahead) == positional(&lockstep),
+                "{seed}: {cycle}"
+            );
+        }
+        assert!(pictures[0] == pictures[1], "{seed}");
     }
 }

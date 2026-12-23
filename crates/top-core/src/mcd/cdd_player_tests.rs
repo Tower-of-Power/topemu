@@ -4,8 +4,12 @@ extern crate std;
 use super::super::{Boot, MdCd, Mode1Config, WordRamProfile};
 use super::*;
 use crate::{Inspect, Play, RunOutcome, Silent, TableKind, Time};
+use alloc::{boxed::Box, vec::Vec};
 use core::num::{NonZeroU32, NonZeroU64};
 use top_bus::{CycleKind, Size};
+use top_disc::CdSector;
+use top_mcd::cdd::msf;
+use top_time::DriveClock;
 
 fn write(data: u16) -> CycleReq {
     CycleReq {
@@ -69,7 +73,7 @@ fn power(toc: &CdMedia, pal: bool, phase: u64, boot: Boot, id: u64) -> crate::Sy
     bios[0x200..0x202].copy_from_slice(&[0x60, 0xfe]);
     let bios = super::super::CdBios::new(
         bios.into_boxed_slice(),
-        super::super::CdRegion::from_board(board).unwrap(),
+        super::super::cd_region_from_board(board).unwrap(),
         super::super::CdModel::Model1,
         super::super::CdBiosStatus::Candidate,
     )
@@ -181,25 +185,10 @@ fn cdda_publication_after_a_coincident_md_tick_keeps_exact_time() {
     }
 }
 
-/// No-move is consensus G/A; paused/mute follows G (`crates/top-core/src/mcd/cdd.rs` §6).
+/// No-move is consensus G/A; paused/mute follows G (`crates/top-mcd/src/cdd.rs` §6).
 #[test]
-fn track_jump_pauses_without_moving_and_strict_keeps_its_stop() {
+fn track_jump_during_play_matches_exact_and_mutes() {
     let toc = media(3, |_| [12345, -23456]);
-    for state in [0, 1, 2, 3, 4] {
-        let mut d = Cdd::power(&toc);
-        (d.state, d.pos, d.audio, d.seek_left) = (state, 151, true, 7);
-        d.tx = packet(10, 0);
-        d.register(0x4a, &write(u16::from(d.tx[9])), 0, false)
-            .unwrap();
-        (d.hock, d.next) = (true, Some(80));
-        d.sector = None;
-        d.tick(&toc).unwrap();
-        assert_eq!((d.state, d.pos, d.audio, d.seek_left), (4, 151, false, 0));
-        assert_eq!((d.packet[0], d.packet[9]), (4, checksum(&d.packet)));
-        let mut strict = Cdd::power(&toc);
-        strict.tx = packet(10, 0);
-        assert_eq!(strict.register(0x4a, &write(0), 0, true), Err(Unknown::Cdd));
-    }
     let mut a = power(&toc, false, 0, Boot::Cartridge, 1);
     let mut b = power(&toc, false, 0, Boot::Cartridge, 2);
     let mut exact = Inspect::trace(Silent, TableKind::Exact);
@@ -213,8 +202,7 @@ fn track_jump_pauses_without_moving_and_strict_keeps_its_stop() {
     run(&mut b, &mut exact, 1000, &mut bb);
     for s in [&mut a, &mut b] {
         let d = &mut s.machine.sys.c.cdd;
-        d.tx = packet(10, 0);
-        (d.hock, d.next, d.sending) = (true, Some(1100), true);
+        d.seed_exchange(1100, Some(packet(10, 0)));
     }
     for edge in [1099, 1100, 1101, 2000] {
         run(&mut a, &mut Play, edge, &mut aa);
@@ -229,76 +217,6 @@ fn track_jump_pauses_without_moving_and_strict_keeps_its_stop() {
     assert!(!a.machine.sys.c.cdd.audio);
 }
 
-/// prior discussion: adopted admission policy, not a measured mechanism boundary.
-#[test]
-fn track_jump_keeps_an_open_tray_and_preserves_no_disc_reply_payload() {
-    let disc = media(3, |_| [1000; 2]);
-    let empty = CdMedia::default();
-    for (toc, state, expected) in [
-        (&disc, 5, 5),
-        (&empty, 5, 5),
-        (&empty, 11, 11),
-        (&empty, 0, 11),
-    ] {
-        let mut d = Cdd::power(toc);
-        (d.state, d.pos, d.seek_left) = (state, 151, 0);
-        d.packet = [11, 3, 1, 2, 3, 4, 5, 6, 7, 0];
-        let payload = d.packet[1..9].to_vec();
-        d.tx = packet(0xa, 0);
-        d.register(0x4a, &write(u16::from(d.tx[9])), 0, false)
-            .unwrap();
-        (d.hock, d.next, d.sector) = (true, Some(80), None);
-        d.tick(toc).unwrap();
-        assert_eq!(
-            (d.state, d.pos, d.packet[0], d.audio),
-            (expected, 151, expected, false)
-        );
-        assert_eq!(d.packet[9], checksum(&d.packet));
-        if expected == 11 {
-            assert_eq!(d.packet[1..9], payload);
-        }
-        let read = CycleReq::default();
-        assert_ne!(d.register(0x36, &read, 0, false).unwrap() & 0x100, 0);
-    }
-}
-
-/// The latency curve is single-source G (`crates/top-core/src/mcd/cdd.rs` §4.1), shared by MSU-MD.
-#[test]
-fn seek_latency_vectors_count_report_periods_in_both_directions() {
-    let toc = CdMedia::new(
-        alloc::vec![CdTrack {
-            start: 0,
-            index_one: 150,
-            data: true
-        }]
-        .into_boxed_slice(),
-        449_999,
-    )
-    .unwrap();
-    for (from, to, reports) in [
-        (150, 150, 12),
-        (150, 151, 12),
-        (150, 2400, 13),
-        (150, 270_150, 132),
-        (270_150, 150, 132),
-        (150, 449_998, 211),
-    ] {
-        for (op, after) in [(3, 1), (4, 4)] {
-            let mut d = Cdd::power(&toc);
-            d.pos = from;
-            d.tx = packet(op, to);
-            d.command(&toc).unwrap();
-            assert_eq!(d.seek_left, reports);
-            for i in 1..=reports {
-                d.sector = Some(u64::from(i) * PERIOD);
-                d.tick(&toc).unwrap();
-                assert_eq!(d.state, if i == reports { after } else { 2 });
-                assert_eq!(d.pos, if i == reports { to } else { from });
-            }
-        }
-    }
-}
-
 #[test]
 fn msu_md_seek_timing_and_mid_seek_file_match_exact() {
     let toc = media(3, |_| [1000; 2]);
@@ -306,10 +224,8 @@ fn msu_md_seek_timing_and_mid_seek_file_match_exact() {
         let build = |id| {
             let mut s = power(&toc, false, 0, boot, id);
             let d = &mut s.machine.sys.c.cdd;
-            d.tx = packet(4, 151);
-            d.command(&toc).unwrap();
             // First sector edge at 80, then the independent 75 Hz cadence.
-            d.sector = Some(80);
+            d.seed_command(&toc, packet(4, 151), Some(80)).unwrap();
             s
         };
         let mut a = build(1);
@@ -345,9 +261,9 @@ fn msu_md_seek_timing_and_mid_seek_file_match_exact() {
                 }
             );
             if edge == 81 {
-                assert_eq!(d.seek_left, 11);
+                assert_eq!(d.seek_left(), 11);
                 reload(&mut a, build(3));
-                assert_eq!(a.machine.sys.c.cdd.seek_left, 11);
+                assert_eq!(a.machine.sys.c.cdd.seek_left(), 11);
             }
         }
         assert_eq!(aa, bb);
@@ -536,48 +452,6 @@ fn cdda_high_tone_rejects_the_hold_image_in_the_audio_band() {
         image < fundamental * 0.4,
         "image={image},fundamental={fundamental}"
     );
-}
-
-#[test]
-fn pregap_relative_countdown_uses_timeline_for_stored_and_virtual_gaps() {
-    // Storage provenance is irrelevant to the normalized timeline: two
-    // INDEX 00 intervals, one per storage case from `crates/top-content/src/disc/stream.rs` S7.
-    let toc = CdMedia::new(
-        alloc::vec![
-            CdTrack {
-                start: 0,
-                index_one: 150,
-                data: true
-            },
-            CdTrack {
-                start: 200,
-                index_one: 350,
-                data: false
-            },
-            CdTrack {
-                start: 400,
-                index_one: 550,
-                data: false
-            },
-        ]
-        .into_boxed_slice(),
-        600,
-    )
-    .unwrap();
-    for start in [200, 400] {
-        let mut d = Cdd::power(&toc);
-        (d.state, d.format) = (4, 1);
-        for (position, expected) in [
-            (start, [0, 0, 0, 2, 0, 0]),
-            (start + 149, [0, 0, 0, 0, 0, 1]),
-            (start + 150, [0; 6]),
-            (start + 151, [0, 0, 0, 0, 0, 1]),
-        ] {
-            d.pos = position;
-            d.report(&toc).unwrap();
-            assert_eq!(d.packet[2..8], expected);
-        }
-    }
 }
 
 #[test]

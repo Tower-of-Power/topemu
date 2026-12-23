@@ -10,7 +10,7 @@
 use alloc::{collections::VecDeque, string::String, vec::Vec};
 use top_core::{
     CycleKind, Flow, ProbeEvent, RuleMatch,
-    ngp::SoundEvent,
+    ngp::{NgpDebugExt, SoundEvent},
     observe::{RegisterSample, StackBoundary, StackFlow, Z80Sample},
 };
 use top_host_api::{

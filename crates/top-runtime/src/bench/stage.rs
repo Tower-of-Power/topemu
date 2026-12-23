@@ -1,0 +1,1450 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The bench thread: commands, pacing, sound and publication around the turns.
+use std::{
+    collections::VecDeque,
+    io,
+    num::NonZeroU64,
+    sync::{Arc, Mutex, PoisonError, mpsc},
+    thread,
+    time::Duration,
+};
+
+use top_host_api::{
+    DebugError, EventError, HostEvent, HostEventKind, Probe, Ratio, RuleId, StateError, StepUnit,
+    StopReason,
+};
+use top_session::GuardError;
+use top_workbench::{
+    Bench, BenchError, BenchEvent, BenchFile, BenchHost, BenchStatus, HostSample, InputRouter,
+    Instant, LoadError, Refusal, RefusalReason, SeatImage, SeatIndex, SeatSink, StepError, TurnEnd,
+};
+
+use super::{
+    BenchCommand, BenchCommandError, BenchMessage, BenchNotice, BenchOptions, BenchReply,
+    BenchState, Closed, NewSeat, SeatState, Starter, history::History, input::Controls,
+    port::SeatPort, seat::FieldSeat,
+};
+use crate::{
+    AudioFamily, AudioMonitor, Balance, Clock, Command, CommandError, ConsoleOff, Discontinuity,
+    Event, FastForwardSpeed, Message, PacingMode, Reply,
+    audio::{Audio, Mixer},
+    events::EventCloser,
+    pacing::{Pacer, SpeedMeter},
+};
+
+/// The bench timeline as the pacer counts it.
+const NANOSECONDS: Ratio = Ratio {
+    numerator: 1_000_000_000,
+    denominator: NonZeroU64::MIN,
+};
+
+/// How far one tick of a held rewind goes, and how long it lasts.
+const REWIND_TICK: u64 = 1_000_000_000 / 60;
+
+fn nanoseconds(at: Instant) -> u64 {
+    let (seconds, den) = at.seconds();
+    let den = u128::from(den);
+    let whole = (seconds / den).saturating_mul(1_000_000_000);
+    let rest = seconds % den * 1_000_000_000 / den;
+    u64::try_from(whole.saturating_add(rest)).unwrap_or(u64::MAX)
+}
+
+/// The machines, before and after they share a timeline.
+struct Machines {
+    /// In the order of their places. `None` for one that was closed.
+    waiting: Vec<Option<FieldSeat>>,
+    bench: Option<Bench<FieldSeat>>,
+}
+
+impl Machines {
+    fn get(&mut self, seat: SeatIndex) -> Option<&mut FieldSeat> {
+        match &mut self.bench {
+            Some(bench) => bench.seat_mut(seat),
+            None => self.waiting.get_mut(usize::from(seat.0))?.as_mut(),
+        }
+    }
+
+    fn held(&self, seat: SeatIndex) -> bool {
+        self.bench.as_ref().is_some_and(|bench| bench.is_held(seat))
+    }
+
+    fn instant(&self, seat: SeatIndex) -> Option<Duration> {
+        let bench = self.bench.as_ref()?;
+        let cut = bench.seat(seat)?.session.cut();
+        let at = bench.clock(seat)?.instant(cut).ok()?;
+        Some(Duration::from_nanos(nanoseconds(at)))
+    }
+}
+
+/// What the bench keeps for the handle of one seat.
+struct Station {
+    /// `None` once the handle is gone.
+    inbox: Option<mpsc::Receiver<Message>>,
+    port: SeatPort,
+    closed: mpsc::Sender<io::Result<()>>,
+    /// The save workers died of this.
+    broken: Option<io::Error>,
+}
+
+struct Host<'a> {
+    controls: &'a mut Controls,
+    stations: &'a mut [Station],
+}
+
+impl BenchHost for Host<'_> {
+    fn sample(&mut self, _: Instant, due: &[SeatIndex]) -> HostSample {
+        HostSample {
+            pads: Vec::new(),
+            direct: self.controls.sample(due),
+        }
+    }
+
+    fn sink(&mut self, seat: SeatIndex) -> &mut dyn SeatSink {
+        &mut self.stations[usize::from(seat.0)].port
+    }
+}
+
+/// A change that arrived inside a turn and waits for its end.
+enum Change {
+    Hold(SeatIndex),
+    Release(SeatIndex),
+    Event(BenchEvent),
+}
+
+#[allow(clippy::struct_excessive_bools)] // Independent parts of the thread's state.
+pub(super) struct Stage<'a> {
+    clock: &'a dyn Clock,
+    inbox: mpsc::Receiver<BenchMessage>,
+    notices: mpsc::Sender<BenchNotice>,
+    shared: Arc<Mutex<BenchState>>,
+    closers: Arc<Mutex<Vec<EventCloser>>>,
+    machines: Machines,
+    /// A power-on failed, and the machines are gone.
+    refused: bool,
+    stations: Vec<Station>,
+    controls: Controls,
+    audio: Audio,
+    /// Built at power-on.
+    mixer: Option<Mixer>,
+    balance: Balance,
+    record: bool,
+    paused: bool,
+    fast_forward: Option<FastForwardSpeed>,
+    /// A debugger step under way. Nothing sounds until it ends.
+    stepping: Option<(SeatIndex, RuleId, StepUnit)>,
+    changes: VecDeque<Change>,
+    pacer: Pacer,
+    meter: SpeedMeter,
+    speed: f64,
+    /// Bench nanoseconds at the start of the next turn. Never decreases
+    /// between two anchors.
+    edge: u64,
+    deadline: Option<Duration>,
+    slips: u64,
+    history: History,
+    rewinding: bool,
+    identity: Option<u64>,
+}
+
+impl<'a> Stage<'a> {
+    pub(super) fn new(
+        clock: &'a dyn Clock,
+        options: BenchOptions,
+        inbox: mpsc::Receiver<BenchMessage>,
+        notices: mpsc::Sender<BenchNotice>,
+        shared: Arc<Mutex<BenchState>>,
+        closers: Arc<Mutex<Vec<EventCloser>>>,
+    ) -> Self {
+        // The mixer brings every machine to this family's level, which plays
+        // without make-up gain.
+        let mut audio = Audio::new(options.audio_device, options.audio, AudioFamily::MegaDrive);
+        audio.discontinuity(true);
+        let mut stage = Self {
+            clock,
+            inbox,
+            notices,
+            shared,
+            closers,
+            machines: Machines {
+                waiting: Vec::new(),
+                bench: None,
+            },
+            refused: false,
+            stations: Vec::new(),
+            controls: Controls::new(options.input),
+            audio,
+            mixer: None,
+            balance: options.balance,
+            record: options.record,
+            paused: true,
+            fast_forward: None,
+            stepping: None,
+            changes: VecDeque::new(),
+            pacer: Pacer::new(clock.now(), 0, NANOSECONDS),
+            meter: SpeedMeter::default(),
+            speed: 0.0,
+            edge: 0,
+            deadline: None,
+            slips: 0,
+            history: History::new(options.rewind_seconds),
+            rewinding: false,
+            identity: None,
+        };
+        stage.publish();
+        stage
+    }
+
+    pub(super) fn audio_monitor(&self) -> AudioMonitor {
+        self.audio.monitor()
+    }
+
+    pub(super) fn drive(&mut self) {
+        #[cfg(target_os = "macos")]
+        let mut activity = None;
+        while !self.admit() {
+            let now = self.clock.now();
+            self.audio.poll(now);
+            let retry = self.poll_saves(now);
+            #[cfg(target_os = "macos")]
+            if self.paused && !self.rewinding {
+                activity = None;
+            } else {
+                activity.get_or_insert_with(crate::macos_activity::GameActivity::begin);
+            }
+            let idle = if self.rewinding {
+                self.history.cuts().unwrap_or(0) == 0
+            } else {
+                self.paused
+            };
+            if idle {
+                match retry {
+                    Some(retry) => self.clock.wait_until(retry),
+                    None => thread::park(),
+                }
+            } else if let Some(due) = self.deadline.filter(|due| *due > now) {
+                self.clock
+                    .wait_until(retry.map_or(due, |retry| due.min(retry)));
+            } else if self.rewinding {
+                self.rewind_tick(now);
+                self.publish();
+            } else {
+                self.turn(self.stepping.is_some());
+                self.publish();
+            }
+        }
+        self.audio.discontinuity(true);
+        for seat in self.seats() {
+            self.close(seat);
+        }
+    }
+
+    /// Every place, also those of closed seats.
+    fn seats(&self) -> impl Iterator<Item = SeatIndex> + use<> {
+        (0..=u8::MAX).map(SeatIndex).take(self.stations.len())
+    }
+
+    fn station(&mut self, seat: SeatIndex) -> &mut Station {
+        &mut self.stations[usize::from(seat.0)]
+    }
+
+    fn emit(&self, seat: SeatIndex, event: Event) {
+        self.stations[usize::from(seat.0)].port.events.send(event);
+    }
+
+    fn notify(&self, notice: BenchNotice) {
+        // A host that dropped the receiver does not want to know.
+        let _ = self.notices.send(notice);
+    }
+
+    fn status(&self) -> BenchStatus {
+        self.machines
+            .bench
+            .as_ref()
+            .map_or(BenchStatus::Ready, Bench::status)
+    }
+
+    /// Offer dirty save memory to the workers. A seat whose worker is gone
+    /// can write nothing more, so the bench pauses.
+    fn poll_saves(&mut self, now: Duration) -> Option<Duration> {
+        if self.rewinding {
+            // The writes wait until the timeline is chosen.
+            return None;
+        }
+        let mut retry: Option<Duration> = None;
+        for seat in self.seats() {
+            let station = &mut self.stations[usize::from(seat.0)];
+            let Some(machine) = self.machines.get(seat) else {
+                continue;
+            };
+            match machine.poll_saves(now, &station.port.events) {
+                Ok(due) => retry = retry.into_iter().chain(due).min(),
+                Err(error) => {
+                    let copy = io::Error::new(error.kind(), error.to_string());
+                    station.port.events.send(Event::SaveFailed(copy));
+                    station.broken = Some(error);
+                    self.pause(false);
+                    self.publish();
+                }
+            }
+        }
+        retry
+    }
+
+    /// Take everything that waits. True when the bench is to end.
+    fn admit(&mut self) -> bool {
+        let mut busy = true;
+        let mut any = false;
+        while std::mem::take(&mut busy) {
+            loop {
+                match self.inbox.try_recv() {
+                    Ok(BenchMessage::Seat(starter, reply)) => {
+                        let _ = reply.send(self.place(starter));
+                    }
+                    Ok(BenchMessage::PowerOn {
+                        phases,
+                        router,
+                        reply,
+                    }) => {
+                        let result = self.power_on(&phases, router);
+                        self.publish();
+                        let _ = reply.send(result);
+                    }
+                    Ok(BenchMessage::Command(tag, command)) => {
+                        let result = self.command(command);
+                        self.publish();
+                        self.notify(BenchNotice::Command { tag, result });
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Ok(BenchMessage::Shutdown) | Err(mpsc::TryRecvError::Disconnected) => {
+                        return true;
+                    }
+                }
+                busy = true;
+            }
+            for seat in self.seats() {
+                while let Some(inbox) = &self.stations[usize::from(seat.0)].inbox {
+                    match inbox.try_recv() {
+                        Ok(Message::Shutdown) | Err(mpsc::TryRecvError::Disconnected) => {
+                            self.close(seat);
+                            self.publish();
+                        }
+                        Ok(message) => self.message(seat, message),
+                        Err(mpsc::TryRecvError::Empty) => break,
+                    }
+                    busy = true;
+                }
+            }
+            any |= busy;
+        }
+        if any {
+            self.publish();
+        }
+        false
+    }
+
+    fn place(&mut self, starter: Starter) -> io::Result<Closed> {
+        if self.machines.bench.is_some() {
+            return Err(io::Error::other("the bench is powered on: no seat is free"));
+        }
+        self.usable()?;
+        let NewSeat {
+            mut seat,
+            refused,
+            endpoints,
+        } = starter()?;
+        let (sender, closed) = mpsc::channel();
+        for error in refused {
+            endpoints.outbox.send(Event::SaveFailed(error));
+        }
+        self.closers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(endpoints.outbox.closer());
+        self.controls.add(endpoints.input);
+        self.stations.push(Station {
+            inbox: Some(endpoints.inbox),
+            port: SeatPort::new(
+                endpoints.video,
+                endpoints.outbox,
+                endpoints.status,
+                &mut seat,
+            ),
+            closed: sender,
+            broken: None,
+        });
+        self.machines.waiting.push(Some(seat));
+        self.publish();
+        Ok(closed)
+    }
+
+    fn usable(&self) -> io::Result<()> {
+        if self.refused {
+            return Err(io::Error::other("the power-on of this bench was refused"));
+        }
+        Ok(())
+    }
+
+    fn power_on(&mut self, phases: &[u64], router: InputRouter) -> io::Result<()> {
+        if self.machines.bench.is_some() {
+            return Err(io::Error::other("the bench is already powered on"));
+        }
+        self.usable()?;
+        if self.machines.waiting.iter().any(Option::is_none) {
+            return Err(io::Error::other("a seat was closed before power-on"));
+        }
+        let seats: Vec<_> = std::mem::take(&mut self.machines.waiting)
+            .into_iter()
+            .flatten()
+            .collect();
+        let families: Vec<_> = seats.iter().map(|s| s.session.audio_family()).collect();
+        let phases = phases.iter().copied().chain(std::iter::repeat(0));
+        let bench =
+            Bench::power_on(seats.into_iter().zip(phases).collect(), router).map_err(|error| {
+                self.refused = true;
+                io::Error::other(format!("bench power-on: {error:?}"))
+            })?;
+        self.identity = Some(bench.identity().digest());
+        self.machines.bench = Some(bench);
+        self.mixer = Some(Mixer::new(self.audio.rate(), &families, self.balance));
+        self.anchor(None);
+        self.restart_history();
+        Ok(())
+    }
+
+    /// End a seat and tell its handle how its saves went.
+    fn close(&mut self, seat: SeatIndex) {
+        if self.station(seat).inbox.take().is_none() {
+            return;
+        }
+        let mut result = match self.machines.get(seat) {
+            Some(machine) => machine.close(true),
+            None => Ok(()),
+        };
+        let station = self.station(seat);
+        if let Some(error) = station.broken.take() {
+            result = Err(error);
+        }
+        let _ = station.closed.send(result);
+        if self.stepping.is_some_and(|(stepping, ..)| stepping == seat) {
+            self.stepping = None;
+        }
+        if self.machines.bench.is_some() {
+            self.request(Change::Event(BenchEvent::Remove { seat }));
+        } else if let Some(waiting) = self.machines.waiting.get_mut(usize::from(seat.0)) {
+            *waiting = None;
+        }
+    }
+
+    // --- The timeline ---
+
+    /// Take one turn. A quiet one is neither heard nor paced.
+    fn turn(&mut self, quiet: bool) {
+        let Self {
+            machines: Machines {
+                bench: Some(bench), ..
+            },
+            controls,
+            stations,
+            mixer,
+            history,
+            ..
+        } = self
+        else {
+            self.pause(false);
+            return;
+        };
+        if controls.router != *bench.router() {
+            controls.router = bench.router().clone();
+        }
+        for (index, station) in stations.iter_mut().enumerate() {
+            let Some(seat) = u8::try_from(index)
+                .ok()
+                .and_then(|index| bench.seat_mut(SeatIndex(index)))
+            else {
+                continue;
+            };
+            controls.observe(index, seat.view());
+            if seat.codes.is_none() {
+                seat.codes = station.port.video.spare_codes();
+            }
+        }
+        let report = match bench.step(&mut Host { controls, stations }) {
+            Ok(report) => report,
+            Err(StepError::Empty | StepError::Faulted(_) | StepError::Broken) => {
+                self.pause(false);
+                return;
+            }
+        };
+        let members = bench.component(report.seat);
+        let mut stops = Vec::new();
+        let mut off = Vec::new();
+        for &member in &members {
+            let index = usize::from(member.0);
+            let (Some(seat), Some(station)) = (bench.seat_mut(member), stations.get_mut(index))
+            else {
+                continue;
+            };
+            station.port.flush(seat);
+            if let Some(mixer) = mixer.as_mut().filter(|_| !quiet) {
+                mixer.push(index, &station.port.pcm);
+            }
+            station.port.pcm.clear();
+            stops.extend(seat.stop.take().map(|reason| (member, reason)));
+            if seat.switched_off() {
+                off.push(member);
+            }
+        }
+        if !self.record {
+            drop(bench.take_log());
+        }
+        let at = bench.next_turn().map_or(0, |(_, at)| nanoseconds(at));
+        let failures = history.record(bench, &members, at);
+        self.report_captures(failures);
+        self.report_refused(report.refused);
+        match report.end {
+            TurnEnd::Complete => {}
+            TurnEnd::Stopped(reason) => stops.push((report.seat, reason)),
+            TurnEnd::Failed(fault) => {
+                self.pause(false);
+                self.notify(BenchNotice::Fault {
+                    seat: report.seat,
+                    fault,
+                });
+            }
+        }
+        for (seat, reason) in stops {
+            self.stopped(seat, reason);
+        }
+        for seat in off {
+            self.power_off(seat);
+        }
+        self.apply_changes();
+        if !self.paused {
+            self.pace(quiet);
+        }
+    }
+
+    fn report_refused(&self, refused: Vec<Refusal>) {
+        for Refusal { seat, reason } in refused {
+            if let RefusalReason::Event(error) = reason {
+                self.emit(seat, Event::InputFailed(error));
+            }
+        }
+    }
+
+    fn report_captures(&self, failures: Vec<(SeatIndex, StateError)>) {
+        for (seat, error) in failures {
+            self.emit(seat, Event::RewindCaptureFailed(error));
+        }
+    }
+
+    fn stopped(&mut self, seat: SeatIndex, reason: StopReason) {
+        if !reason.step_pending && self.stepping.is_some_and(|(stepping, ..)| stepping == seat) {
+            self.stepping = None;
+        }
+        self.pause(false);
+        self.publish();
+        self.emit(seat, Event::Stopped(reason));
+        self.notify(BenchNotice::Stopped(seat));
+    }
+
+    fn power_off(&mut self, seat: SeatIndex) {
+        self.pause(false);
+        let station = &self.stations[usize::from(seat.0)];
+        if let Some(machine) = self.machines.get(seat)
+            && let Err(error) = machine.commit(&station.port.events)
+        {
+            station.port.events.send(Event::SaveFailed(error));
+        }
+        self.publish();
+        self.emit(seat, Event::ConsoleOff(ConsoleOff::PoweredOff));
+    }
+
+    fn pace(&mut self, quiet: bool) {
+        let now = self.clock.now();
+        self.advance_edge();
+        self.speed = self.meter.sample(now, self.edge, NANOSECONDS);
+        self.deadline = None;
+        let limit = self.fast_forward.map(FastForwardSpeed::multiplier);
+        if limit != Some(None) {
+            let (due, slip) = self.pacer.after_run(now, self.edge);
+            self.deadline = Some(due);
+            self.slips += u64::from(slip.is_some());
+        }
+        if quiet {
+            return;
+        }
+        let limit = limit.flatten().map_or(f64::INFINITY, f64::from);
+        let speed = (self.speed > 0.0).then_some(self.speed.min(limit));
+        self.audio
+            .observe_speed(now, speed, self.fast_forward.is_some());
+        if let Some(mixer) = &mut self.mixer {
+            let pcm = mixer.mix();
+            if !pcm.is_empty() {
+                self.audio.submit(speed, pcm);
+            }
+        }
+    }
+
+    fn advance_edge(&mut self) {
+        let next = self.machines.bench.as_ref().and_then(Bench::next_turn);
+        if let Some((_, at)) = next {
+            self.edge = self.edge.max(nanoseconds(at));
+        }
+    }
+
+    /// Start the pacing afresh from the present instant.
+    fn anchor(&mut self, reason: Option<Discontinuity>) {
+        let now = self.clock.now();
+        self.edge = 0;
+        self.advance_edge();
+        let limit = self.fast_forward.and_then(FastForwardSpeed::multiplier);
+        self.pacer = Pacer::new(now, self.edge, NANOSECONDS).with_multiplier(limit.unwrap_or(1));
+        self.meter.reset(now, self.edge);
+        self.speed = 0.0;
+        self.deadline = None;
+        let suspended = self.paused || self.rewinding || self.stepping.is_some();
+        let continues = matches!(
+            reason,
+            Some(Discontinuity::Resume | Discontinuity::PacingChanged)
+        );
+        if !continues || !self.audio.resume_after_user_pause(suspended) {
+            self.silence(suspended);
+        }
+        if let Some(reason) = reason {
+            for seat in self.seats() {
+                self.emit(seat, Event::Discontinuity(reason));
+            }
+        }
+    }
+
+    /// Drop all sound that waits.
+    fn silence(&mut self, suspended: bool) {
+        self.audio.discontinuity(suspended);
+        if let Some(mixer) = &mut self.mixer {
+            mixer.flush();
+        }
+    }
+
+    /// With `drain`, play out what was produced and go on from there later.
+    fn pause(&mut self, drain: bool) {
+        self.paused = true;
+        self.rewinding = false;
+        self.controls.set_suspended(true);
+        if drain {
+            self.audio.pause_after_pending();
+        } else {
+            self.silence(true);
+        }
+        self.deadline = None;
+        self.speed = 0.0;
+    }
+
+    fn resume(&mut self) -> Result<(), BenchCommandError> {
+        self.runnable()?;
+        self.paused = false;
+        self.rewinding = false;
+        self.controls.set_suspended(false);
+        self.anchor(Some(Discontinuity::Resume));
+        Ok(())
+    }
+
+    fn runnable(&self) -> Result<(), BenchCommandError> {
+        let bench = self
+            .machines
+            .bench
+            .as_ref()
+            .ok_or(BenchCommandError::PoweredOff)?;
+        match bench.status() {
+            BenchStatus::Ready | BenchStatus::Interrupted(_) => Ok(()),
+            BenchStatus::Faulted(seat) => Err(BenchCommandError::Faulted(seat)),
+            BenchStatus::Broken => Err(BenchCommandError::Bench(BenchError::Broken)),
+        }
+    }
+
+    // --- Rewind ---
+
+    fn restart_history(&mut self) {
+        if std::mem::take(&mut self.rewinding) {
+            self.controls.set_suspended(self.paused);
+            self.deadline = None;
+        }
+        if let Some(bench) = &mut self.machines.bench {
+            let at = bench.next_turn().map_or(0, |(_, at)| nanoseconds(at));
+            let failures = self.history.restart(bench, at);
+            self.report_captures(failures);
+        }
+    }
+
+    fn rewind_hold(&mut self, enabled: bool) -> Result<(), BenchCommandError> {
+        if self.rewinding == enabled {
+            return Ok(());
+        }
+        if enabled {
+            self.finish_field()?;
+            if self.history.cuts().is_none() {
+                return Err(BenchCommandError::NoHistory);
+            }
+            // The workers stay idle while the machines go back.
+            self.settle(None);
+        }
+        self.rewinding = enabled;
+        self.controls.set_suspended(enabled || self.paused);
+        self.anchor(Some(Discontinuity::Rewind));
+        Ok(())
+    }
+
+    fn step_back(&mut self) -> Result<(), BenchCommandError> {
+        if !self.paused {
+            return Err(BenchCommandError::MustBePaused);
+        }
+        self.rewinding = false;
+        self.finish_field()?;
+        self.settle(None);
+        self.go_back(u64::MAX)?;
+        self.anchor(Some(Discontinuity::Rewind));
+        Ok(())
+    }
+
+    /// Complete a field that a breakpoint has interrupted: history begins and
+    /// ends at bench cuts.
+    fn finish_field(&mut self) -> Result<(), BenchCommandError> {
+        self.bench()?;
+        if matches!(self.status(), BenchStatus::Interrupted(_)) {
+            self.turn(true);
+        }
+        match self.status() {
+            BenchStatus::Interrupted(_) => Err(BenchCommandError::Bench(BenchError::MidTurn)),
+            BenchStatus::Broken => Err(BenchCommandError::Bench(BenchError::Broken)),
+            BenchStatus::Ready | BenchStatus::Faulted(_) => Ok(()),
+        }
+    }
+
+    fn rewind_tick(&mut self, now: Duration) {
+        let at = self.edge.saturating_sub(REWIND_TICK);
+        if self.go_back(at).is_err() {
+            self.rewinding = false;
+            self.pause(false);
+            return;
+        }
+        let tick = Duration::from_nanos(REWIND_TICK);
+        let due = self.deadline.unwrap_or(now).saturating_add(tick);
+        self.deadline = Some(if due > now { due } else { now + tick });
+    }
+
+    /// Go back to the newest cut at or before `at`, by one cut at least.
+    fn go_back(&mut self, at: u64) -> Result<(), BenchCommandError> {
+        let bench = self
+            .machines
+            .bench
+            .as_mut()
+            .ok_or(BenchCommandError::PoweredOff)?;
+        let back = self
+            .history
+            .back(bench, at)
+            .ok_or(BenchCommandError::NoHistory)?
+            .map_err(BenchCommandError::Load)?;
+        for seat in back.moved {
+            let index = usize::from(seat.0);
+            if let Some(machine) = self.machines.get(seat) {
+                self.controls.loaded(index);
+                self.stations[index].port.rewound(machine);
+            }
+        }
+        if self.record && back.surplus != 0 {
+            self.notify(BenchNotice::LogShortened(back.surplus));
+        }
+        self.stepping = None;
+        self.sync_holds();
+        self.edge = 0;
+        self.advance_edge();
+        Ok(())
+    }
+
+    // --- Changes of the bench ---
+
+    /// Make a change, or keep it for the end of the turn that a breakpoint
+    /// has interrupted. A refusal then arrives as [`BenchNotice::Refused`].
+    fn request(&mut self, change: Change) {
+        self.changes.push_back(change);
+        self.apply_changes();
+    }
+
+    fn apply_changes(&mut self) {
+        if matches!(self.status(), BenchStatus::Interrupted(_)) {
+            return;
+        }
+        while let Some(change) = self.changes.pop_front() {
+            if let Err(error) = self.apply(change) {
+                self.notify(BenchNotice::Refused(error));
+            }
+        }
+    }
+
+    /// Make a change now if the bench is at a cut, and report how it went.
+    fn change(&mut self, change: Change) -> Result<(), BenchError> {
+        if matches!(self.status(), BenchStatus::Interrupted(_)) {
+            self.changes.push_back(change);
+            return Ok(());
+        }
+        self.apply(change)
+    }
+
+    fn apply(&mut self, change: Change) -> Result<(), BenchError> {
+        let result = match change {
+            Change::Hold(seat) => self.hold(seat),
+            Change::Release(seat) => self.release(seat),
+            Change::Event(event) => self.event(event),
+        };
+        self.sync_holds();
+        result
+    }
+
+    /// Tell the controls and the mixer who waits.
+    fn sync_holds(&mut self) {
+        for seat in self.seats() {
+            let index = usize::from(seat.0);
+            let waits = self.machines.held(seat) || self.machines.get(seat).is_none();
+            self.controls.set_held(index, waits);
+            if let Some(mixer) = &mut self.mixer {
+                mixer.set_held(index, waits);
+            }
+        }
+        if !self.paused {
+            // Someone else may be next, later than the one who was.
+            self.advance_edge();
+            if self.deadline.is_some() {
+                self.deadline = Some(self.pacer.due(self.edge));
+            }
+        }
+    }
+
+    fn event(&mut self, event: BenchEvent) -> Result<(), BenchError> {
+        let bench = self.machines.bench.as_mut().ok_or(BenchError::MidTurn)?;
+        let reset = matches!(event, BenchEvent::Reset { .. });
+        // These replace a machine's own ring or take the machine away.
+        let restart =
+            reset || matches!(event, BenchEvent::Import { .. } | BenchEvent::Remove { .. });
+        let refused = bench.apply(event)?;
+        if restart {
+            self.restart_history();
+        }
+        if reset {
+            self.controls.clear_gun_pulses();
+        }
+        self.report_refused(refused);
+        Ok(())
+    }
+
+    fn component(&self, seat: SeatIndex) -> Result<Vec<SeatIndex>, BenchError> {
+        let bench = self.machines.bench.as_ref();
+        bench
+            .filter(|bench| bench.seat(seat).is_some())
+            .map(|bench| bench.component(seat))
+            .ok_or(BenchError::NoSuchSeat(seat))
+    }
+
+    /// Hold a seat with its component. The last one that runs changes places
+    /// with those that wait.
+    fn hold(&mut self, seat: SeatIndex) -> Result<(), BenchError> {
+        let seats = self.component(seat)?;
+        if self.machines.held(seat) {
+            return Ok(());
+        }
+        let first = self.event(BenchEvent::Hold {
+            seats: seats.clone(),
+        });
+        if first != Err(BenchError::LastRunning) {
+            return first;
+        }
+        let waiting = self.components(true);
+        if waiting.is_empty() {
+            return first;
+        }
+        for seats in waiting {
+            self.event(BenchEvent::Release { seats })?;
+        }
+        self.event(BenchEvent::Hold { seats })
+    }
+
+    fn release(&mut self, seat: SeatIndex) -> Result<(), BenchError> {
+        let seats = self.component(seat)?;
+        if self.machines.held(seat) {
+            self.event(BenchEvent::Release { seats })?;
+        }
+        Ok(())
+    }
+
+    /// The components that wait, or those that run.
+    fn components(&self, held: bool) -> Vec<Vec<SeatIndex>> {
+        let Some(bench) = &self.machines.bench else {
+            return Vec::new();
+        };
+        bench
+            .seats()
+            .map(|(seat, _)| seat)
+            .filter(|&seat| bench.is_held(seat) == held)
+            .map(|seat| bench.component(seat))
+            .filter({
+                let mut seen = Vec::new();
+                move |seats| {
+                    let new = !seen.contains(seats);
+                    if new {
+                        seen.push(seats.clone());
+                    }
+                    new
+                }
+            })
+            .collect()
+    }
+
+    /// One field of one component while the others wait (H6).
+    fn advance(&mut self, seat: SeatIndex) -> Result<(), BenchCommandError> {
+        if !self.paused {
+            return Err(BenchCommandError::MustBePaused);
+        }
+        self.rewinding = false;
+        self.runnable()?;
+        if matches!(self.status(), BenchStatus::Interrupted(_)) {
+            return Err(BenchCommandError::Bench(BenchError::MidTurn));
+        }
+        let own = self.component(seat).map_err(BenchCommandError::Bench)?;
+        let waited = self.machines.held(seat);
+        let others: Vec<_> = self
+            .components(false)
+            .into_iter()
+            .filter(|seats| *seats != own)
+            .collect();
+        let mut result = Ok(());
+        if waited {
+            result = self.change(Change::Release(seat));
+        }
+        let mut held = Vec::new();
+        for other in others {
+            if result.is_ok() {
+                result = self.change(Change::Hold(other[0]));
+                held.push(other[0]);
+            }
+        }
+        if result.is_ok() {
+            self.turn(true);
+            self.silence(true);
+        }
+        // Behind a breakpoint inside the field these wait for its end.
+        for other in held {
+            self.request(Change::Release(other));
+        }
+        if waited {
+            self.request(Change::Hold(seat));
+        }
+        result.map_err(BenchCommandError::Bench)
+    }
+
+    fn command(&mut self, command: BenchCommand) -> Result<BenchReply, BenchCommandError> {
+        let change = match command {
+            BenchCommand::Pause => {
+                self.user_pause();
+                return Ok(BenchReply::Done);
+            }
+            BenchCommand::Resume => {
+                self.resume()?;
+                return Ok(BenchReply::Done);
+            }
+            BenchCommand::Step => {
+                if !self.paused {
+                    return Err(BenchCommandError::MustBePaused);
+                }
+                self.rewinding = false;
+                self.runnable()?;
+                self.turn(true);
+                self.silence(true);
+                return Ok(BenchReply::Done);
+            }
+            BenchCommand::Advance(seat) => {
+                self.advance(seat)?;
+                return Ok(BenchReply::Done);
+            }
+            BenchCommand::FastForward(speed) => {
+                if self.fast_forward != speed {
+                    self.fast_forward = speed;
+                    self.anchor(Some(Discontinuity::PacingChanged));
+                }
+                return Ok(BenchReply::Done);
+            }
+            BenchCommand::RewindHold(enabled) => {
+                self.rewind_hold(enabled)?;
+                return Ok(BenchReply::Done);
+            }
+            BenchCommand::StepBack => {
+                self.step_back()?;
+                return Ok(BenchReply::Done);
+            }
+            BenchCommand::SetRewindSeconds(seconds) => {
+                self.history.set_seconds(seconds);
+                self.restart_history();
+                return Ok(BenchReply::Done);
+            }
+            BenchCommand::SetBalance(balance) => {
+                self.balance = balance;
+                if let Some(mixer) = &mut self.mixer {
+                    mixer.set_balance(balance);
+                }
+                return Ok(BenchReply::Done);
+            }
+            BenchCommand::SetAudioBufferTarget(target) => {
+                self.audio.set_buffer_target(target);
+                return Ok(BenchReply::Done);
+            }
+            BenchCommand::Save => {
+                let file = self.bench()?.save().map_err(BenchCommandError::Save)?;
+                return Ok(BenchReply::State(file.encode()));
+            }
+            BenchCommand::Load(bytes) => {
+                self.load(&bytes)?;
+                return Ok(BenchReply::Done);
+            }
+            BenchCommand::TakeLog => return Ok(BenchReply::Log(self.bench()?.take_log())),
+            BenchCommand::Hold(seat) => Change::Hold(seat),
+            BenchCommand::Release(seat) => Change::Release(seat),
+            BenchCommand::Route { player, route } => {
+                Change::Event(BenchEvent::Route { player, route })
+            }
+            BenchCommand::Reset { seat, kind } => Change::Event(BenchEvent::Reset { seat, kind }),
+        };
+        self.bench()?;
+        self.change(change).map_err(BenchCommandError::Bench)?;
+        Ok(BenchReply::Done)
+    }
+
+    fn bench(&mut self) -> Result<&mut Bench<FieldSeat>, BenchCommandError> {
+        self.machines
+            .bench
+            .as_mut()
+            .ok_or(BenchCommandError::PoweredOff)
+    }
+
+    /// A field that a breakpoint interrupted and that runs again is finished
+    /// first, as on a machine of its own.
+    fn user_pause(&mut self) {
+        if self.rewinding {
+            self.pause(false);
+        }
+        if !self.paused && matches!(self.status(), BenchStatus::Interrupted(_)) {
+            self.turn(true);
+        }
+        if !self.paused {
+            self.pause(true);
+        }
+    }
+
+    fn load(&mut self, bytes: &[u8]) -> Result<(), BenchCommandError> {
+        self.bench()?;
+        let file = BenchFile::decode(bytes).map_err(BenchCommandError::File)?;
+        self.settle(None);
+        let result = self.bench()?.load(&file);
+        // A machine that was put back has moved as well.
+        if !matches!(
+            result,
+            Ok(_) | Err(LoadError::Restore { .. } | LoadError::Cable { .. })
+        ) {
+            return result.map(drop).map_err(BenchCommandError::Load);
+        }
+        for seat in self.seats() {
+            self.moved(seat);
+        }
+        self.settle(None);
+        if result.is_ok() {
+            self.changes.clear();
+        }
+        if self.status() == BenchStatus::Broken {
+            self.pause(false);
+        }
+        self.stepping = None;
+        // The holds are those of the file.
+        self.sync_holds();
+        self.restart_history();
+        self.anchor(Some(Discontinuity::Load));
+        result.map(drop).map_err(BenchCommandError::Load)
+    }
+
+    /// The machine of this seat may stand anywhere now.
+    fn moved(&mut self, seat: SeatIndex) {
+        let index = usize::from(seat.0);
+        if let Some(machine) = self.machines.get(seat) {
+            self.controls.loaded(index);
+            self.stations[index].port.loaded(machine);
+        }
+    }
+
+    /// Wait for the save writes of one seat or of all.
+    fn settle(&mut self, only: Option<SeatIndex>) {
+        let now = self.clock.now();
+        for seat in self.seats() {
+            if only.is_none_or(|only| only == seat)
+                && let Some(machine) = self.machines.get(seat)
+            {
+                machine.settle(now, &self.stations[usize::from(seat.0)].port.events);
+            }
+        }
+    }
+
+    // --- The handle of one seat ---
+
+    fn message(&mut self, seat: SeatIndex, message: Message) {
+        match message {
+            Message::Command(tag, command) => {
+                let result = self.seat_command(seat, command);
+                self.publish();
+                self.emit(seat, Event::Command { tag, result });
+            }
+            Message::Inspect(read) => {
+                if let Some(machine) = self.machines.get(seat) {
+                    let core = machine.session.core();
+                    let integrity = core.integrity();
+                    read(core.probe().map(|probe| &*probe), integrity);
+                }
+            }
+            Message::Mld(operation) => operation(None),
+            Message::Debug(operation) => {
+                if self.paused && !self.rewinding {
+                    operation(self.probe(seat));
+                    self.publish();
+                } else {
+                    operation(Err(CommandError::MustBePaused));
+                }
+            }
+            Message::ReadEvents(reply) => {
+                let packet = self.machines.get(seat).and_then(|machine| {
+                    machine
+                        .session
+                        .presenter_session()
+                        .and_then(top_session::DebugSession::read_observation)
+                });
+                let _ = reply.send(packet);
+            }
+            Message::HostedSnapshot(reply) => {
+                let machine = self.machines.get(seat);
+                let _ = reply.send(machine.and_then(|m| m.session.hosted_snapshot()));
+            }
+            Message::CommitSave(reply) => {
+                let result = if self.rewinding {
+                    Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "rewind is active",
+                    ))
+                } else {
+                    self.commit(seat)
+                };
+                let _ = reply.send(result);
+            }
+            Message::Hold(reply) => {
+                let running = !self.paused;
+                self.pause(false);
+                let result = self.commit(seat);
+                if result.is_err() && running {
+                    let _ = self.resume();
+                }
+                self.publish();
+                let _ = reply.send(result.map(|()| running));
+            }
+            Message::StartGdb { reply, .. } => {
+                let _ = reply.send(Err(unsupported()));
+            }
+            Message::StopGdb(reply) => {
+                let _ = reply.send(Ok(()));
+            }
+            Message::SerializeAchievementProgress(reply) => {
+                let _ = reply.send(None);
+            }
+            // The bench has its own pacing and no achievements. `Shutdown` was
+            // taken before.
+            Message::Diagnostics(_)
+            | Message::SetVsync(_)
+            | Message::Presented(..)
+            | Message::DeserializeAchievementProgress(_)
+            | Message::Shutdown => {}
+        }
+    }
+
+    fn commit(&mut self, seat: SeatIndex) -> io::Result<()> {
+        let events = &self.stations[usize::from(seat.0)].port.events;
+        self.machines
+            .get(seat)
+            .map_or(Ok(()), |machine| machine.commit(events))
+    }
+
+    fn probe(&mut self, seat: SeatIndex) -> Result<&mut dyn Probe, CommandError> {
+        self.machines
+            .get(seat)
+            .and_then(|machine| machine.session.core().probe())
+            .ok_or_else(unsupported)
+    }
+
+    #[expect(clippy::too_many_lines, reason = "one arm per command")]
+    fn seat_command(&mut self, seat: SeatIndex, command: Command) -> Result<Reply, CommandError> {
+        let index = usize::from(seat.0);
+        let debug = CommandError::Debug;
+        let rule = |result: Result<RuleId, _>| result.map(Reply::Rule).map_err(debug);
+        match command {
+            Command::Pause => return self.seat_pause(seat, false),
+            Command::UserPause => return self.seat_pause(seat, true),
+            Command::NoticePause => {
+                let running = !self.paused;
+                self.seat_pause(seat, true)?;
+                return Ok(Reply::NoticePaused(running));
+            }
+            Command::Resume => self
+                .resume()
+                .map_err(|_| CommandError::Input(EventError::Refused))?,
+            Command::RunField => self.run_field(seat)?,
+            Command::Input(event) => self.seat_input(seat, event)?,
+            Command::Save { label } => {
+                let machine = self.machines.get(seat).ok_or_else(unsupported)?;
+                let saved = machine.session.save_user(&label);
+                return saved.map(Reply::State).map_err(CommandError::State);
+            }
+            Command::Load(bytes) => self.seat_load(seat, bytes)?,
+            Command::SetBindings(bindings) => {
+                self.controls
+                    .update(index, |input| input.set_bindings(bindings));
+            }
+            Command::SetSeatBindings { seats, bindings } => {
+                self.controls
+                    .update(index, |input| input.set_seat_bindings(seats, bindings));
+            }
+            Command::ConfigureInput(bindings, profiles) => {
+                self.controls
+                    .update(index, |input| input.configure(bindings, profiles));
+            }
+            Command::Console(action) => {
+                self.controls
+                    .update(index, |input| input.console_action(action));
+            }
+            Command::A5200Keypad { port, keys } => {
+                self.controls
+                    .update(index, |input| input.set_a5200_keys(port, keys));
+            }
+            Command::JagKeypad { port, keys } => {
+                self.controls
+                    .update(index, |input| input.set_jag_keys(port, keys));
+            }
+            Command::A5200Sticks(sticks) => {
+                self.controls
+                    .update(index, |input| input.set_a5200_sticks(sticks));
+            }
+            Command::SetMasterVolume(volume) => self.audio.set_volume(volume),
+            Command::SetAudioBufferTarget(target) => self.audio.set_buffer_target(target),
+            // The bench has its own fast-forward and rewind.
+            Command::SetPlayback(_) => {}
+            Command::NativeCapture => {
+                let machine = self.machines.get(seat).ok_or_else(unsupported)?;
+                let frame = machine.session.native_capture();
+                return Ok(Reply::NativeCapture(frame.map(|f| Box::new(f.into()))));
+            }
+            Command::Workspace(action) => {
+                if action.requires_pause() && !self.paused {
+                    return Err(CommandError::MustBePaused);
+                }
+                action.apply(self.probe(seat)?).map_err(debug)?;
+            }
+            Command::TrackLastWriter(enabled) => self
+                .probe(seat)?
+                .set_last_writer_tracking(enabled)
+                .map_err(debug)?,
+            Command::SetKDebugConsole(enabled) => self
+                .probe(seat)?
+                .set_kdebug_console(enabled)
+                .map_err(debug)?,
+            Command::ClearKDebugConsole => {
+                self.probe(seat)?.clear_kdebug_console().map_err(debug)?;
+            }
+            Command::BreakAtLabel(label) => {
+                return rule(self.probe(seat)?.break_at_label(&label));
+            }
+            Command::SetRule(new) => return rule(self.probe(seat)?.set_rule(new)),
+            Command::ReplaceRule(id, new) => {
+                return rule(self.probe(seat)?.replace_rule(id, new));
+            }
+            Command::ClearRule(id) => {
+                self.probe(seat)?.clear_rule(id).map_err(debug)?;
+                if self
+                    .stepping
+                    .is_some_and(|(stepping, step, _)| (stepping, step) == (seat, id))
+                {
+                    self.stepping = None;
+                }
+            }
+            Command::Step(unit) => {
+                if self.machines.held(seat) || self.runnable().is_err() {
+                    return Err(debug(DebugError::Refused));
+                }
+                let id = self.probe(seat)?.step(unit).map_err(debug)?;
+                self.stepping = Some((seat, id, unit));
+                let _ = self.resume();
+                return Ok(Reply::Rule(id));
+            }
+            _ => return Err(unsupported()),
+        }
+        Ok(Reply::Done)
+    }
+
+    fn seat_pause(&mut self, seat: SeatIndex, user: bool) -> Result<Reply, CommandError> {
+        if user {
+            self.user_pause();
+        }
+        let machine = self.machines.get(seat).ok_or_else(unsupported)?;
+        let cut = match machine.session.core().probe() {
+            Some(probe) => probe.pause().map_err(CommandError::Debug)?,
+            None => machine.session.cut(),
+        };
+        if self
+            .stepping
+            .is_some_and(|(_, _, unit)| unit.navigation_cpu().is_some())
+        {
+            self.stepping = None;
+        }
+        if !self.paused {
+            self.pause(user);
+        }
+        Ok(Reply::Paused(cut))
+    }
+
+    /// Turns in their order until this machine has run a field or something
+    /// stopped. The others keep their distance.
+    fn run_field(&mut self, seat: SeatIndex) -> Result<(), CommandError> {
+        if !self.paused {
+            return Err(CommandError::MustBePaused);
+        }
+        self.rewinding = false;
+        if self.runnable().is_err() || self.machines.held(seat) {
+            return Err(CommandError::State(StateError::Refused));
+        }
+        while let Some(bench) = &self.machines.bench {
+            let Some((next, _)) = bench.next_turn() else {
+                break;
+            };
+            let last = bench.component(next).contains(&seat);
+            let before = bench.turns();
+            self.turn(true);
+            // A stop or a fault completes no turn.
+            let after = self.machines.bench.as_ref().map(Bench::turns);
+            if last || after == Some(before) {
+                break;
+            }
+        }
+        self.silence(true);
+        Ok(())
+    }
+
+    fn seat_input(&mut self, seat: SeatIndex, event: HostEvent) -> Result<(), CommandError> {
+        let refused = || CommandError::Input(EventError::Refused);
+        if let HostEventKind::Reset(kind) = event.kind {
+            // At the present cut, whatever time the event names: a reset is a
+            // change of the bench.
+            return self
+                .change(Change::Event(BenchEvent::Reset { seat, kind }))
+                .map_err(|error| match error {
+                    BenchError::Reset(error) => CommandError::Input(error),
+                    _ => refused(),
+                });
+        }
+        let option = matches!(event.kind, HostEventKind::Option { .. });
+        let bench = self.machines.bench.as_mut().ok_or_else(refused)?;
+        match bench.admit(seat, event) {
+            Ok(Ok(())) => {}
+            Ok(Err(Refusal {
+                reason: RefusalReason::Event(error),
+                ..
+            })) => return Err(CommandError::Input(error)),
+            Ok(Err(_)) | Err(_) => return Err(refused()),
+        }
+        if option && let Some(machine) = self.machines.get(seat) {
+            // The option may have changed the view or a device in a port.
+            self.stations[usize::from(seat.0)].port.redraw(machine);
+            let ports = machine.session.core().ports();
+            let devices = [ports.device(0), ports.device(1)];
+            self.controls
+                .update(usize::from(seat.0), |input| input.observe_devices(devices));
+        }
+        Ok(())
+    }
+
+    fn seat_load(&mut self, seat: SeatIndex, bytes: Vec<u8>) -> Result<(), CommandError> {
+        let refused = |error| CommandError::Load(GuardError::Load(error));
+        if self.machines.bench.is_none() || matches!(self.status(), BenchStatus::Interrupted(_)) {
+            return Err(refused(StateError::Refused));
+        }
+        self.settle(Some(seat));
+        let image = SeatImage(bytes);
+        let result = self.apply(Change::Event(BenchEvent::Import { seat, image }));
+        if !matches!(result, Ok(()) | Err(BenchError::Import { .. })) {
+            return Err(refused(StateError::Refused));
+        }
+        self.moved(seat);
+        self.settle(Some(seat));
+        if self.stepping.is_some_and(|(stepping, ..)| stepping == seat) {
+            self.stepping = None;
+        }
+        if self.status() == BenchStatus::Broken {
+            self.pause(false);
+        }
+        self.anchor(Some(Discontinuity::Load));
+        result.map_err(|error| match error {
+            BenchError::Import { error, .. } => refused(error),
+            _ => refused(StateError::Refused),
+        })
+    }
+
+    // --- Publication ---
+
+    fn publish(&mut self) {
+        let audio = self.audio.status();
+        let rewind = self.history.cuts();
+        let mut seats = Vec::with_capacity(self.stations.len());
+        for seat in self.seats() {
+            let held = self.machines.held(seat);
+            let at = self.machines.instant(seat).unwrap_or_default();
+            let machine = self.machines.get(seat);
+            let present = machine.is_some();
+            seats.push(SeatState { present, held, at });
+            let port = &mut self.stations[usize::from(seat.0)].port;
+            port.shown.paused = self.paused;
+            port.shown.speed = if held { 0.0 } else { self.speed };
+            port.shown.deadline = self.deadline;
+            port.shown.slips = self.slips;
+            port.shown.fast_forward = self.fast_forward;
+            port.shown.audio = audio;
+            port.shown.rewinding = self.rewinding;
+            port.shown.rewind_fields = rewind.unwrap_or(0);
+            port.shown.pacing = if self.fast_forward == Some(FastForwardSpeed::Unlimited) {
+                PacingMode::Unpaced
+            } else {
+                PacingMode::Timer
+            };
+            if let Some(machine) = machine {
+                port.publish(machine);
+            }
+        }
+        let state = BenchState {
+            powered: self.machines.bench.is_some(),
+            paused: self.paused,
+            status: self.status(),
+            turns: self.machines.bench.as_ref().map_or(0, Bench::turns),
+            seats,
+            fast_forward: self.fast_forward,
+            identity: self.identity,
+            rewind,
+            rewinding: self.rewinding,
+            speed: self.speed,
+            deadline: self.deadline,
+            slips: self.slips,
+            balance: self.balance,
+            audio,
+        };
+        *self.shared.lock().unwrap_or_else(PoisonError::into_inner) = state;
+    }
+}
+
+const fn unsupported() -> CommandError {
+    CommandError::Debug(DebugError::Unsupported)
+}

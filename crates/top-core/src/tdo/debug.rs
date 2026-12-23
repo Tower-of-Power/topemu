@@ -11,7 +11,7 @@
 //! each completed sample reports its actual X25M issue budget. Partial
 //! samples at the start of capture are omitted.
 
-mod swi;
+pub(super) mod swi;
 
 pub use swi::{ArmMemory, SwiContext, SwiEntry, SwiEvent, SwiResolver, SwiTrace};
 
@@ -29,15 +29,12 @@ use top_state::{Slot, StateError};
 use top_time::Time;
 
 use super::{
-    Tdo, TdoMachine,
-    bus::TdoTarget,
-    machine::{TABLE, VideoOut},
+    Tdo, TdoDebugExt, TdoExt, TdoMachine,
+    bus::{TdoBus, TdoTarget},
+    machine::{KEY, VideoOut, drive, finish_pcm},
     video::{NoVideo, SinkOut},
 };
-use crate::{
-    Play, System,
-    exec::{Composition, Execution},
-};
+use crate::System;
 
 pub(super) trait Tap: DsppObserver {
     const FAULTS: bool = false;
@@ -863,10 +860,55 @@ impl VideoJournal {
     }
 }
 
+impl TdoBus {
+    /// Edits contiguous, directly readable RAM and reports whether it changed.
+    fn edit_arm_ram(&mut self, address: u32, bytes: &[u8]) -> Result<bool, Error> {
+        if self.board.overlay_active {
+            return Err(Error::Unavailable);
+        }
+        let Some((target, offset)) = self.ram_target(address) else {
+            return Err(Error::Unavailable);
+        };
+        if bytes.is_empty() {
+            return Ok(false);
+        }
+        let len_u32 = u32::try_from(bytes.len()).map_err(|_| Error::InvalidTarget)?;
+        let last_addr = address
+            .checked_add(len_u32 - 1)
+            .ok_or(Error::InvalidTarget)?;
+        let first_mib = address >> 20;
+        let last_mib = last_addr >> 20;
+        for mib in (first_mib + 1)..=last_mib {
+            let boundary = mib << 20;
+            let delta = usize::try_from(boundary - address).map_err(|_| Error::InvalidTarget)?;
+            let expected = offset.checked_add(delta).ok_or(Error::InvalidTarget)?;
+            if self.ram_target(boundary) != Some((target, expected)) {
+                return Err(Error::InvalidTarget);
+            }
+        }
+        let block = match target {
+            TdoTarget::Dram => &mut self.dram,
+            TdoTarget::Vram => &mut self.vram,
+            _ => return Err(Error::Unavailable),
+        };
+        let end = offset
+            .checked_add(bytes.len())
+            .ok_or(Error::InvalidTarget)?;
+        let before = block.bytes().get(offset..end).ok_or(Error::InvalidTarget)?;
+        if before == bytes {
+            return Ok(false);
+        }
+        if !block.write(offset, bytes) {
+            return Err(Error::InvalidTarget);
+        }
+        Ok(true)
+    }
+}
+
 /// Non-generic controller for an owned 3DO system. Integrity is fixed at
 /// attachment so every view, mutation and debugger command shares the gate.
 pub struct Debugger {
-    system: System<Tdo>,
+    pub(super) system: System<Tdo>,
     integrity: bool,
     recording: bool,
     rules: BTreeMap<u64, Rule>,
@@ -1081,7 +1123,7 @@ impl Debugger {
     /// Refuses integrity sessions and unavailable logical addresses.
     pub fn peek(&self, space: Space, address: u32) -> Result<u32, Error> {
         self.permit()?;
-        let bus = &self.system.machine.sys.bus;
+        let bus = &self.system.machine().bus;
         match space {
             Space::Arm if bus.classify_target(address, false) != TdoTarget::Unclaimed => {
                 Ok(u32::from(bus.peek_byte(address)))
@@ -1108,45 +1150,14 @@ impl Debugger {
     ///
     /// # Errors
     /// Refuses integrity mode, overlay-covered RAM and unmapped or read-only addresses.
+    /// Returns a state error if the machine is provisional.
     pub fn write_arm_ram(&mut self, address: u32, bytes: &[u8]) -> Result<(), Error> {
         self.permit()?;
-        let bus = &mut self.system.machine.sys.bus;
-        if bus.board.overlay_active {
-            return Err(Error::Unavailable);
-        }
-        let Some((target, offset)) = bus.ram_target(address) else {
-            return Err(Error::Unavailable);
-        };
-        if bytes.is_empty() {
-            return Ok(());
-        }
-        let len_u32 = u32::try_from(bytes.len()).map_err(|_| Error::InvalidTarget)?;
-        let last_addr = address
-            .checked_add(len_u32 - 1)
-            .ok_or(Error::InvalidTarget)?;
-        let first_mib = address >> 20;
-        let last_mib = last_addr >> 20;
-        for mib in (first_mib + 1)..=last_mib {
-            let boundary = mib << 20;
-            let delta = usize::try_from(boundary - address).map_err(|_| Error::InvalidTarget)?;
-            let expected = offset.checked_add(delta).ok_or(Error::InvalidTarget)?;
-            if bus.ram_target(boundary) != Some((target, expected)) {
-                return Err(Error::InvalidTarget);
-            }
-        }
-        let block = match target {
-            TdoTarget::Dram => &mut bus.dram,
-            TdoTarget::Vram => &mut bus.vram,
-            _ => return Err(Error::Unavailable),
-        };
-        let end = offset
-            .checked_add(bytes.len())
-            .ok_or(Error::InvalidTarget)?;
-        let before = block.bytes().get(offset..end).ok_or(Error::InvalidTarget)?;
-        if before != bytes {
-            if !block.write(offset, bytes) {
-                return Err(Error::InvalidTarget);
-            }
+        let changed = self.system.access(&KEY).edit(|machine| {
+            let changed = machine.bus.edit_arm_ram(address, bytes)?;
+            Ok::<_, Error>((changed, changed))
+        })?;
+        if changed {
             self.resume.clear();
             self.nav.goal = None;
         }
@@ -1158,12 +1169,16 @@ impl Debugger {
     ///
     /// # Errors
     /// Refuses integrity sessions and addresses outside the N-memory window.
+    /// Returns a state error if the machine is provisional.
     pub fn write_dspp_program(&mut self, address: u16, word: u16) -> Result<(), Error> {
         self.permit()?;
-        let dspp = &mut self.system.machine.sys.bus.dspp;
+        let dspp = self.system.tdo_dspp();
         let old = dspp.peek_n(address).ok_or(Error::InvalidTarget)?;
         if old != word {
-            dspp.write_n(address, word);
+            self.system.access(&KEY).edit(|machine| {
+                machine.bus.dspp.write_n(address, word);
+                Ok::<_, Error>(((), true))
+            })?;
             self.resume.clear();
             self.nav.goal = None;
         }
@@ -1176,6 +1191,7 @@ impl Debugger {
     /// # Errors
     /// Refuses integrity mode, invalid registers, unaligned PCs, unsupported
     /// status changes and PC changes during an outstanding transfer.
+    /// Returns a state error if the machine is provisional.
     pub fn poke_arm(&mut self, values: &[(usize, u32)]) -> Result<(), Error> {
         self.permit()?;
         let mut next = *self.system.tdo_registers();
@@ -1197,7 +1213,10 @@ impl Debugger {
             }
         }
         if arm.state() != self.system.tdo_registers() {
-            self.system.machine.sys.arm = arm;
+            self.system.access(&KEY).edit(|machine| {
+                machine.arm = arm;
+                Ok::<_, Error>(((), true))
+            })?;
             self.resume.clear();
             self.nav = Navigation::new();
             self.arm_stop_pc = pc;
@@ -1245,15 +1264,6 @@ impl Debugger {
         Ok(outcome)
     }
 
-    fn validate_target(&self, target: Time) -> Result<Time, Error> {
-        let from = self.cut();
-        if Tdo::reference_bounds(&self.system.machine.sys, from, target).is_none() {
-            return Err(Error::InvalidTarget);
-        }
-        self.system.machine.canonical()?;
-        Ok(from)
-    }
-
     fn play(
         &mut self,
         from: Time,
@@ -1265,7 +1275,7 @@ impl Debugger {
         drive(&mut self.system, from, target, video, pcm, &mut ());
         self.nav = Navigation::new();
         self.arm_stop_pc = None;
-        self.system.machine.sys.bus.pcm.finish(pcm, audio);
+        finish_pcm(&mut self.system, pcm, audio);
     }
 
     fn run<V: VideoOut + Default>(
@@ -1292,7 +1302,7 @@ impl Debugger {
         }
         if armed {
             let slot = self.recovery.get_or_insert_with(|| self.system.slot());
-            top_state::save(&mut self.system.machine, slot)?;
+            self.system.save(slot)?;
         }
 
         let mut result = self.pass(from, target, video, pcm, armed);
@@ -1303,7 +1313,7 @@ impl Debugger {
             stops = core::mem::take(&mut result.stops);
             if self.cut() != cut {
                 let slot = self.recovery.as_mut().ok_or(Error::Unavailable)?;
-                top_state::load(&mut self.system.machine, slot)?;
+                self.system.access(&KEY).restore_recovery(slot)?;
                 *video = V::default();
                 result = self.pass(from, cut, video, pcm, false);
             }
@@ -1311,25 +1321,25 @@ impl Debugger {
 
         if armed
             && cut == target
-            && self.system.machine.sys.debug_edge_due(target.edge)
+            && self.system.machine().debug_edge_due(target.edge)
             && !stops.iter().any(|stop| stop.pending)
         {
             let ties = match self.check_ceiling(from, target, &result.nav) {
                 Ok(ties) => ties,
                 Err(error) => {
                     let slot = self.recovery.as_mut().ok_or(Error::Unavailable)?;
-                    top_state::load(&mut self.system.machine, slot)?;
-                    self.system.machine.sys.bus.pcm.finish(false, audio);
+                    self.system.access(&KEY).restore_recovery(slot)?;
+                    finish_pcm(&mut self.system, false, audio);
                     return Err(error);
                 }
             };
             stops.extend(ties);
         }
-        let period = self.system.machine.sys.bus.dspp_period;
+        let period = self.system.machine().bus.dspp_period;
         for item in result.journal {
             self.history.record(item, period);
         }
-        self.system.machine.sys.bus.pcm.finish(pcm, audio);
+        finish_pcm(&mut self.system, pcm, audio);
         self.swi_history.append(result.swi_batch);
         self.nav = result.nav;
         self.arm_stop_pc = stops
@@ -1387,13 +1397,12 @@ impl Debugger {
             return Ok(Vec::new());
         };
         let slot = self.equality.get_or_insert_with(|| self.system.slot());
-        top_state::save(&mut self.system.machine, slot)?;
+        self.system.save(slot)?;
         // Keep the retained PCM batch armed. The equality pass can append to
         // it, so lend a fresh capture while probing the single speculative edge.
-        let mut pcm = core::mem::replace(
-            &mut self.system.machine.sys.bus.pcm,
-            super::audio::TdoPcmCapture::new(),
-        );
+        let pcm = self.system.access(&KEY).with_auxiliary(|machine| {
+            core::mem::replace(&mut machine.bus.pcm, super::audio::TdoPcmCapture::new())
+        });
         let mut pass = Pass::new(
             &self.rules,
             &self.resume,
@@ -1412,8 +1421,9 @@ impl Debugger {
         );
         let result = pass.finish();
         let slot = self.equality.as_mut().ok_or(Error::Unavailable)?;
-        let restored = top_state::load(&mut self.system.machine, slot);
-        core::mem::swap(&mut self.system.machine.sys.bus.pcm, &mut pcm);
+        let mut access = self.system.access(&KEY);
+        let restored = access.restore_recovery(slot);
+        access.with_auxiliary(|machine| machine.bus.pcm = pcm);
         restored?;
         Ok(if result.candidate == Some(target.edge) {
             result.stops
@@ -1430,23 +1440,25 @@ enum Capture {
     Pcm,
 }
 
-fn drive(
-    system: &mut System<Tdo>,
-    from: Time,
-    target: Time,
-    video: &mut impl VideoOut,
-    pcm: bool,
-    tap: &mut impl Tap,
-) {
-    if pcm {
-        let bus = &mut system.machine.sys.bus;
-        bus.pcm.arm(bus.audio.output_index);
+/// Delivery of 3DO system events to an observer that subscribes to them.
+pub(super) trait TdoObserve {
+    fn tdo_system(
+        &mut self,
+        stamp: top_bus::tdo_observe::TdoRasterStamp,
+        event: top_bus::tdo_observe::TdoSystemEvent,
+    );
+}
+
+impl<X: crate::Exec> TdoObserve for crate::Execution<'_, X> {
+    fn tdo_system(
+        &mut self,
+        stamp: top_bus::tdo_observe::TdoRasterStamp,
+        event: top_bus::tdo_observe::TdoSystemEvent,
+    ) {
+        if X::OBSERVED && <X::Obs as top_bus::Observer>::TDO_SYSTEM {
+            self.observe(|obs| top_bus::Observer::tdo_system(obs, stamp, event));
+        }
     }
-    system.machine.begin_provisional();
-    let mut play = Play;
-    let mut run = Execution::new_reference(&mut play, target, &TABLE);
-    let reached = system.machine.sys.run_loop(&mut run, from.edge, video, tap);
-    system.machine.set_cut(Time::tdo(reached));
 }
 
 #[cfg(test)]
@@ -1455,8 +1467,8 @@ mod tests {
     use core::num::NonZeroU64;
 
     use super::*;
-    use crate::RunOutcome;
-    use crate::tdo::{ROM_LEN, TdoConfig, TdoFirmware, TdoProfile};
+    use crate::tdo::{ROM_LEN, TdoConfig, TdoFirmware, TdoProfile, tests::tamper};
+    use crate::{Play, RunOutcome};
 
     const ROM_PC: u32 = 0x0300_0040;
     const HORIZON: Time = Time::tdo(32_000_000);
@@ -1553,12 +1565,14 @@ mod tests {
 
     fn dsp_fixture() -> System<Tdo> {
         let mut system = fixture();
-        let dspp = &mut system.machine.sys.bus.dspp;
-        for (pc, word) in [(0, 0x9920), (1, 0xc05a), (2, 0x8380)] {
-            dspp.write_n(pc, word);
-        }
-        dspp.set_running(true);
-        dspp.set_reload(10);
+        tamper(&mut system, |m| {
+            let dspp = &mut m.bus.dspp;
+            for (pc, word) in [(0, 0x9920), (1, 0xc05a), (2, 0x8380)] {
+                dspp.write_n(pc, word);
+            }
+            dspp.set_running(true);
+            dspp.set_reload(10);
+        });
         system
     }
 
@@ -1633,16 +1647,17 @@ mod tests {
     #[test]
     fn dspp_sample_profiler_counts_subroutine_issues_against_the_reload_budget() {
         let mut system = dsp_fixture();
-        let dspp = &mut system.machine.sys.bus.dspp;
-        for (pc, word) in [
-            (0, 0x8804),
-            (1, 0x8000),
-            (2, 0x8380),
-            (4, 0x8200),
-            (5, 0x8000),
-        ] {
-            dspp.write_n(pc, word);
-        }
+        tamper(&mut system, |m| {
+            for (pc, word) in [
+                (0, 0x8804),
+                (1, 0x8000),
+                (2, 0x8380),
+                (4, 0x8200),
+                (5, 0x8000),
+            ] {
+                m.bus.dspp.write_n(pc, word);
+            }
+        });
         let mut debug = Debugger::new(system, false);
         debug.record(true).unwrap();
         assert_eq!(debug.run_until(HORIZON).unwrap(), Outcome::Reached(HORIZON));
@@ -1679,23 +1694,53 @@ mod tests {
     }
 
     #[test]
+    fn debugger_edits_advance_the_debug_epoch_and_host_levels_do_not() {
+        let mut debug = Debugger::new(fixture(), false);
+        tamper(&mut debug.system, |m| {
+            m.bus.board.overlay_active = false;
+            m.bus.madam.write_word(0x0004, 0x41);
+        });
+        let start = debug.system.debug_epoch();
+
+        assert!(debug.system.tdo_set_pad(0, Some(1)));
+        debug.system.tdo_open_tray();
+        debug.system.tdo_schedule_tray_close_empty(1_000);
+        assert!(debug.system.tdo_write_host_ram(0x10, &[0x55]));
+        assert_eq!(debug.system.tdo_dram()[0x10], 0x55);
+        assert_eq!(debug.system.debug_epoch(), start);
+
+        debug.write_arm_ram(0x10, &[0xAA]).unwrap();
+        assert_eq!(debug.system.debug_epoch(), start + 1);
+        debug.write_dspp_program(0, 0x8380).unwrap();
+        assert_eq!(debug.system.debug_epoch(), start + 2);
+        debug.poke_arm(&[(0, 0x1234)]).unwrap();
+        assert_eq!(debug.system.debug_epoch(), start + 3);
+
+        // Writing the values already present is not an edit.
+        debug.write_arm_ram(0x10, &[0xAA]).unwrap();
+        debug.write_dspp_program(0, 0x8380).unwrap();
+        debug.poke_arm(&[(0, 0x1234)]).unwrap();
+        assert_eq!(debug.system.debug_epoch(), start + 3);
+    }
+
+    #[test]
     fn write_arm_ram_follows_live_msysbits_and_rejects_window_crossings() {
         let mut debug = Debugger::new(fixture(), false);
-        debug.system.machine.sys.bus.board.overlay_active = false;
+        tamper(&mut debug.system, |m| m.bus.board.overlay_active = false);
 
         // MSYSBits = 0x22: 1 MiB DRAM set 0, 2 MiB declared VRAM (1 MiB fitted at 0x0010_0000).
-        debug.system.machine.sys.bus.madam.write_word(0x0004, 0x22);
+        tamper(&mut debug.system, |m| m.bus.madam.write_word(0x0004, 0x22));
         assert!(
             debug
                 .write_arm_ram(0x0010_0004, &[0x12, 0x34, 0x56, 0x78])
                 .is_ok()
         );
         assert_eq!(
-            &debug.system.machine.sys.bus.vram.bytes()[4..8],
+            &debug.system.machine().bus.vram.bytes()[4..8],
             &[0x12, 0x34, 0x56, 0x78]
         );
         assert_eq!(
-            &debug.system.machine.sys.bus.dram.bytes()[0x0010_0004..0x0010_0008],
+            &debug.system.machine().bus.dram.bytes()[0x0010_0004..0x0010_0008],
             &[0; 4]
         );
         assert_eq!(debug.peek(Space::Arm, 0x0010_0004).unwrap(), 0x12);
@@ -1709,10 +1754,10 @@ mod tests {
         ));
 
         // MSYSBits = 0x41: 4 MiB declared DRAM set 0 mirrored every 1 MiB onto physical DRAM set 0.
-        debug.system.machine.sys.bus.madam.write_word(0x0004, 0x41);
+        tamper(&mut debug.system, |m| m.bus.madam.write_word(0x0004, 0x41));
         assert!(debug.write_arm_ram(0x0010_0010, &[0xDE, 0xAD]).is_ok());
         assert_eq!(
-            &debug.system.machine.sys.bus.dram.bytes()[0x10..0x12],
+            &debug.system.machine().bus.dram.bytes()[0x10..0x12],
             &[0xDE, 0xAD]
         );
         assert_eq!(debug.peek(Space::Arm, 0x0000_0010).unwrap(), 0xDE);
@@ -1722,10 +1767,10 @@ mod tests {
         ));
 
         // MSYSBits = 0x29: contiguous 2 MiB DRAM allows crossing 1 MiB; DRAM->VRAM fails.
-        debug.system.machine.sys.bus.madam.write_word(0x0004, 0x29);
+        tamper(&mut debug.system, |m| m.bus.madam.write_word(0x0004, 0x29));
         assert!(debug.write_arm_ram(0x000F_FFFE, &[9, 8, 7, 6]).is_ok());
         assert_eq!(
-            &debug.system.machine.sys.bus.dram.bytes()[0x000F_FFFE..0x0010_0002],
+            &debug.system.machine().bus.dram.bytes()[0x000F_FFFE..0x0010_0002],
             &[9, 8, 7, 6]
         );
         assert!(matches!(

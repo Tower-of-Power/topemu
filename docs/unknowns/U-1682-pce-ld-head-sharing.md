@@ -10,7 +10,7 @@ impact_note: affects loading, video sync and stops
 
 - System — `pce`
 - Impact — high
-- Source keys and contract — [pac-ld](../../crates/top-core/src/pce/ld.rs) quirks 12–16
+- Source keys and contract — [pac-ld](../../crates/top-pce/src/ld.rs) quirks 12–16
 
 ## Question
 

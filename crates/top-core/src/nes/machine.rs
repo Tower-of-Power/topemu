@@ -7,10 +7,7 @@
 use alloc::boxed::Box;
 use core::fmt;
 
-use top_6502::{
-    AccessKind, BusError, Cpu, DebugPokeError, DebugRegister, Direction, Lines, Proposal,
-    Registers, Rp2a03, Rp2a07, Snapshot as CpuSnapshot, Timing, Transfer,
-};
+use top_6502::{AccessKind, Direction, Lines, Proposal, Registers, Timing, Transfer};
 use top_apu::{ApuStems, Resampler, mix_versioned};
 use top_bus::{
     Apply, Class, CycleKind, CycleStatus, Event, InputKind, ProbeEvent, Reservation, Size,
@@ -20,19 +17,23 @@ use top_bus::{
 };
 use top_cart::nes::{fme7::Sunsoft5bState, loader::LoadError};
 use top_io::nes::NesPortDevice;
+use top_nes::family_basic::{FamilyBasic, NesTapeImage};
+use top_ppu::{Ppu, PpuRevision};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::Time;
 
 use super::{
-    AudioStrobe, CpuBusOp, NesBoard, NesBoardTrait,
+    AudioStrobe, CpuBusOp, NesBoard, NesBoardTrait, RicohCpu,
     apu_stub::{self, ApuFrameState},
-    debug::{NesDebugEvent, NesDebugHook, NesDebugView, ppu_register_effect},
+    debug::{
+        NesDebugEvent, NesDebugHook, NesDebugView, NesMemory, ppu_capture, ppu_register_effect,
+        secondary_access,
+    },
     dma::{
-        DmaArbiter, DmaBusContext, DmaState, DmaStepOutcome, DmcRequestKind, DmcTransfer,
-        NES_MASTER_DMC_DMA, NES_MASTER_OAM_DMA, ScriptedDmcRequester, contiguous_controller_oe,
+        DmaArbiter, DmaBusContext, DmaState, DmaStepOutcome, DmcRequestKind, NES_MASTER_DMC_DMA,
+        NES_MASTER_OAM_DMA, ScriptedDmcRequester, contiguous_controller_oe,
         sample_joy_port_no_shift_at,
     },
-    family_basic::{FamilyBasic, NesTapeImage},
     fault_probe::{BusAccess, NesFaultProbe},
     joy::JoyPortsState,
     nrom::{NromCart, NromLoadError},
@@ -43,7 +44,7 @@ use super::{
     sunsoft5b::{Sunsoft5bAudio, scale_sunsoft5b},
     vrc7_audio::Vrc7Audio,
 };
-use crate::exec::{Exec, Execution, Resource, Storage};
+use crate::{Exec, Execution, Resource, Storage};
 
 pub(crate) const BOARD_MEM_PATH: [u8; 4] = [0, 0, 0, 0];
 pub(crate) const WRAM_KEY: u8 = 1;
@@ -53,200 +54,6 @@ const BOARD_FLAG_IS_PUT: u8 = 1 << 0;
 const BOARD_FLAG_SAMPLE_TAKEN: u8 = 1 << 1;
 const BOARD_FLAG_EFFECT_TAKEN: u8 = 1 << 2;
 const BOARD_FLAG_HELD_CYCLE: u8 = 1 << 3;
-
-/// Closed enum over the two Ricoh 6502 CPU silicon profiles (`ADR-0029` §1.1).
-pub enum RicohCpu {
-    /// NTSC `RP2A03` and Dendy `UA6527P` profile.
-    Rp2a03(Cpu<Rp2a03>),
-    /// PAL `RP2A07` profile.
-    Rp2a07(Cpu<Rp2a07>),
-}
-
-impl RicohCpu {
-    /// Construct a cold-boot Ricoh CPU with `S = $00`, `A = X = Y = 0`, and
-    /// `RES` pulsed so the first seven CPU cycles execute the hardware reset
-    /// sequence (`S = $FD`, `I = 1`, vector `$FFFC/$FFFD`; `S-NES-SYS` §6).
-    #[must_use]
-    pub fn cold(profile: NesConsoleProfile) -> Self {
-        let mut cpu = if profile.is_pal_cpu() {
-            Self::Rp2a07(Cpu::<Rp2a07>::new(Registers::ZERO))
-        } else {
-            Self::Rp2a03(Cpu::<Rp2a03>::new(Registers::ZERO))
-        };
-        cpu.reset(true);
-        cpu.reset(false);
-        cpu
-    }
-
-    #[must_use]
-    pub fn registers(&self) -> Registers {
-        match self {
-            Self::Rp2a03(cpu) => cpu.registers(),
-            Self::Rp2a07(cpu) => cpu.registers(),
-        }
-    }
-
-    #[must_use]
-    pub fn proposal(&self) -> Option<Proposal> {
-        match self {
-            Self::Rp2a03(cpu) => cpu.proposal(),
-            Self::Rp2a07(cpu) => cpu.proposal(),
-        }
-    }
-
-    #[must_use]
-    pub fn in_flight(&self) -> Option<(Proposal, u64, Timing)> {
-        match self {
-            Self::Rp2a03(cpu) => cpu.in_flight(),
-            Self::Rp2a07(cpu) => cpu.in_flight(),
-        }
-    }
-
-    /// Record a denied pre-grant hold on an eligible read proposal.
-    ///
-    /// # Errors
-    /// Propagates [`BusError`] if the request is not pending or not hold-eligible.
-    pub fn hold(&mut self, id: u64, lines: Lines) -> Result<(), BusError> {
-        match self {
-            Self::Rp2a03(cpu) => cpu.hold(id, lines),
-            Self::Rp2a07(cpu) => cpu.hold(id, lines),
-        }
-    }
-
-    /// Grant the pending proposal with board-resolved `sample`, `effect`, and `end` edges.
-    ///
-    /// # Errors
-    /// Propagates [`BusError`] on mismatched request ID or invalid timing.
-    pub fn grant(&mut self, id: u64, at: u64, timing: Timing) -> Result<(), BusError> {
-        match self {
-            Self::Rp2a03(cpu) => cpu.grant(id, at, timing),
-            Self::Rp2a07(cpu) => cpu.grant(id, at, timing),
-        }
-    }
-
-    /// Reissue an occupied receipt with newly resolved timing edges.
-    ///
-    /// # Errors
-    /// Propagates [`BusError`] on mismatched request ID or invalid timing extension.
-    pub fn reissue(&mut self, id: u64, at: u64, timing: Timing) -> Result<(), BusError> {
-        match self {
-            Self::Rp2a03(cpu) => cpu.reissue(id, at, timing),
-            Self::Rp2a07(cpu) => cpu.reissue(id, at, timing),
-        }
-    }
-
-    /// Whether the current CPU proposal experienced a denied arbitration attempt.
-    #[must_use]
-    pub fn was_held(&self) -> bool {
-        match self {
-            Self::Rp2a03(cpu) => cpu.was_held(),
-            Self::Rp2a07(cpu) => cpu.was_held(),
-        }
-    }
-
-    /// Sample interrupt lines at the cycle's `sample` edge.
-    ///
-    /// # Errors
-    /// Propagates [`BusError`] if the sample is not due or already taken.
-    pub fn sample(&mut self, id: u64, at: u64, lines: Lines) -> Result<(), BusError> {
-        match self {
-            Self::Rp2a03(cpu) => cpu.sample(id, at, lines),
-            Self::Rp2a07(cpu) => cpu.sample(id, at, lines),
-        }
-    }
-
-    /// Execute the single bus transfer strobe at the cycle's `effect` edge.
-    ///
-    /// # Errors
-    /// Propagates [`BusError`] if the effect is not due or already applied.
-    pub fn effect(
-        &mut self,
-        id: u64,
-        at: u64,
-        apply: impl FnOnce(Proposal) -> u8,
-    ) -> Result<Transfer, BusError> {
-        match self {
-            Self::Rp2a03(cpu) => cpu.effect(id, at, apply),
-            Self::Rp2a07(cpu) => cpu.effect(id, at, apply),
-        }
-    }
-
-    /// Complete the granted cycle at its exclusive `end` edge.
-    ///
-    /// # Errors
-    /// Propagates [`BusError`] if sample/effect are incomplete or `end` is not due.
-    pub fn complete(&mut self, id: u64, at: u64) -> Result<u64, BusError> {
-        match self {
-            Self::Rp2a03(cpu) => cpu.complete(id, at),
-            Self::Rp2a07(cpu) => cpu.complete(id, at),
-        }
-    }
-
-    pub fn reset(&mut self, asserted: bool) {
-        match self {
-            Self::Rp2a03(cpu) => cpu.reset(asserted),
-            Self::Rp2a07(cpu) => cpu.reset(asserted),
-        }
-    }
-
-    #[must_use]
-    pub fn jammed(&self) -> bool {
-        match self {
-            Self::Rp2a03(cpu) => cpu.jammed(),
-            Self::Rp2a07(cpu) => cpu.jammed(),
-        }
-    }
-
-    #[must_use]
-    pub fn at_instruction_boundary(&self) -> bool {
-        match self {
-            Self::Rp2a03(cpu) => cpu.at_instruction_boundary(),
-            Self::Rp2a07(cpu) => cpu.at_instruction_boundary(),
-        }
-    }
-
-    #[must_use]
-    pub fn debug_between_instructions(&self) -> bool {
-        match self {
-            Self::Rp2a03(cpu) => cpu.debug_between_instructions(),
-            Self::Rp2a07(cpu) => cpu.debug_between_instructions(),
-        }
-    }
-
-    /// Poke a CPU register between instructions (debugger / `nestest` `$C000` entry).
-    ///
-    /// # Errors
-    /// Propagates [`DebugPokeError`] when not between instructions or out of range.
-    pub fn debug_poke(
-        &mut self,
-        register: DebugRegister,
-        value: u32,
-    ) -> Result<(), DebugPokeError> {
-        match self {
-            Self::Rp2a03(cpu) => cpu.debug_poke(register, value),
-            Self::Rp2a07(cpu) => cpu.debug_poke(register, value),
-        }
-    }
-
-    #[must_use]
-    pub fn snapshot(&self) -> CpuSnapshot {
-        match self {
-            Self::Rp2a03(cpu) => cpu.snapshot(),
-            Self::Rp2a07(cpu) => cpu.snapshot(),
-        }
-    }
-
-    /// Restore a validated CPU snapshot matching this Ricoh profile.
-    ///
-    /// # Errors
-    /// Propagates [`StateError`] on profile mismatch or invalid continuation.
-    pub fn restore(&mut self, snapshot: &CpuSnapshot) -> Result<(), StateError> {
-        match self {
-            Self::Rp2a03(cpu) => cpu.restore(snapshot),
-            Self::Rp2a07(cpu) => cpu.restore(snapshot),
-        }
-    }
-}
 
 /// Side-effect-free snapshot of the current PPU raster position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -389,6 +196,109 @@ pub struct NesMachine {
 }
 
 impl NesMachine {
+    pub(super) fn debug_raster<X: Exec>(
+        &self,
+        exec: &mut Execution<'_, X>,
+        hook: NesDebugHook<X>,
+        at: u64,
+    ) {
+        if !X::OBSERVED {
+            return;
+        }
+        let line = self.ppu.state.line;
+        let dot = self.ppu.state.dot;
+        if hook(
+            exec.policy_mut(),
+            NesDebugView(self),
+            NesDebugEvent::Raster { line, dot },
+            at,
+        ) {
+            exec.probe(&top_bus::ProbeEvent::Before {
+                master: 0,
+                addr: (u32::from(line) << 16) | u32::from(dot),
+                kind: top_bus::CycleKind::Read,
+                at,
+            });
+        }
+    }
+
+    pub(super) fn debug_after<X: Exec>(
+        &self,
+        exec: &mut Execution<'_, X>,
+        hook: NesDebugHook<X>,
+        at: u64,
+        event: NesDebugEvent,
+    ) {
+        if !X::OBSERVED {
+            return;
+        }
+        if hook(exec.policy_mut(), NesDebugView(self), event, at) {
+            let (addr, value) = event.operand().unwrap_or_default();
+            let kind = if matches!(
+                event,
+                NesDebugEvent::Cpu { write: true, .. }
+                    | NesDebugEvent::Ppu { write: true, .. }
+                    | NesDebugEvent::Storage { write: true, .. }
+            ) {
+                top_bus::CycleKind::Write
+            } else {
+                top_bus::CycleKind::Read
+            };
+            exec.probe(&top_bus::ProbeEvent::After {
+                master: 0,
+                addr,
+                size: top_bus::Size::Byte,
+                pc: Some(u32::from(self.registers().pc)),
+                data: u32::from(value),
+                kind,
+                at,
+            });
+        }
+    }
+}
+
+impl NesMachine {
+    pub(super) fn debug_dot<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        hook: NesDebugHook<X>,
+        at: u64,
+        output: &mut impl top_bus::av::FrameSink,
+        journal: &mut alloc::vec::Vec<NesDebugEvent>,
+    ) -> super::ppu_regs::DotEvent {
+        let revision = PpuRevision::from_timing(self.config.profile.timing());
+        let secondary = secondary_access(&self.ppu.state, revision);
+        let rendering_dot = (self.ppu.state.line < 240
+            || self.ppu.state.line == revision.pre_render_line())
+            && self.ppu.state.effective_rendering();
+        let (state, mut bus) =
+            ppu_capture(&mut self.ppu, &mut self.cart, self.board.m2_cycle, journal);
+        bus.render = rendering_dot;
+        let dot = Ppu::tick_dot(state, revision, at, &mut bus, output);
+        for event in journal.drain(..) {
+            self.debug_after(exec, hook, at, event);
+        }
+        if let Some((offset, count, write)) = secondary {
+            for index in offset..offset + count {
+                let value = self.ppu.state.secondary_oam[index];
+                self.debug_after(
+                    exec,
+                    hook,
+                    at,
+                    NesDebugEvent::Storage {
+                        space: NesMemory::SecondaryOam,
+                        offset: index,
+                        value,
+                        write,
+                    },
+                );
+            }
+        }
+        dot
+    }
+}
+
+impl NesMachine {
     /// Construct a cold-powered machine with deterministic RAM fill (`S-NES-SYS` §6).
     ///
     /// # Errors
@@ -518,12 +428,6 @@ impl NesMachine {
     /// Detach any scripted DMC requester.
     pub fn clear_scripted_dmc(&mut self) {
         self.dma.clear_scripted_dmc();
-    }
-
-    /// Consume and return the most recently completed DMC sample fetch, if any.
-    #[must_use]
-    pub fn take_dmc_sample(&mut self) -> Option<DmcTransfer> {
-        self.dma.take_dmc_sample()
     }
 
     /// Submit a DMC DMA request directly to the shared arbiter (for APU integration).
@@ -736,6 +640,21 @@ impl NesMachine {
         Time::nes(edge)
     }
 
+    /// Whether `cut` stands at the unexecuted `VBlank` frame cut.
+    pub(super) fn at_vblank_frame_cut(&self, cut: Time) -> bool {
+        let tb = self.config.profile.timebase();
+        self.board.next_ppu_dot_at == cut.edge
+            && self.ppu.state.line == tb.vblank_start_line()
+            && self.ppu.state.dot == 1
+    }
+
+    /// Whether `cut` stands at the unexecuted first dot of line `raster`.
+    pub(super) fn at_line_start(&self, cut: Time, raster: u16) -> bool {
+        self.board.next_ppu_dot_at == cut.edge
+            && self.ppu.state.line == raster
+            && self.ppu.state.dot == 0
+    }
+
     pub(crate) fn advance<X: Exec>(
         &mut self,
         exec: &mut Execution<'_, X>,
@@ -793,7 +712,7 @@ impl NesMachine {
         let mut exp_sample = hook.map(|_| self.expansion_audio_sample());
         if let (Some(hook), Some(expansion_sample)) = (hook, exp_sample) {
             hook(
-                exec.exec,
+                exec.policy_mut(),
                 NesDebugView(self),
                 NesDebugEvent::Audio {
                     stems,
@@ -821,7 +740,7 @@ impl NesMachine {
                 .min(host_at)
                 .min(vrc7_at);
             // Phase 0: exclusive cut check before any mutation at `at`.
-            if at >= exec.stop_at {
+            if at >= exec.stop_at() {
                 break;
             }
             // Exclusive frame cut at start of VBlank (line 241/291, dot 1),
@@ -832,7 +751,7 @@ impl NesMachine {
                 && self.ppu.state.line == vbl_line
                 && self.ppu.state.dot == 1
             {
-                exec.stop_at = exec.stop_at.min(at);
+                exec.limit_stop(at);
                 break;
             }
             // Exclusive LineStart cut at start of the requested scanline (`dot == 0`).
@@ -841,7 +760,7 @@ impl NesMachine {
                 && at > from
                 && self.ppu.state.dot == 0
             {
-                exec.stop_at = exec.stop_at.min(at);
+                exec.limit_stop(at);
                 break;
             }
 
@@ -870,7 +789,7 @@ impl NesMachine {
                     let next_exp = self.expansion_audio_sample();
                     exp_sample = Some(next_exp);
                     hook(
-                        exec.exec,
+                        exec.policy_mut(),
                         NesDebugView(self),
                         NesDebugEvent::Audio {
                             stems,
@@ -1003,7 +922,7 @@ impl NesMachine {
                     if stems_changed || exp_sample != Some(next_exp_sample) {
                         exp_sample = Some(next_exp_sample);
                         hook(
-                            exec.exec,
+                            exec.policy_mut(),
                             NesDebugView(self),
                             NesDebugEvent::Audio {
                                 stems,
@@ -1017,10 +936,10 @@ impl NesMachine {
         }
         // A cut can fall anywhere inside a held DAC span or at a sample boundary.
         self.mixer
-            .advance(exec.stop_at, timing, &mut PcmOutput(output));
-        self.joy.expire_zappers(exec.stop_at);
+            .advance(exec.stop_at(), timing, &mut PcmOutput(output));
+        self.joy.expire_zappers(exec.stop_at());
         if let Some(device) = &mut self.family_basic {
-            device.flush(exec.stop_at);
+            device.flush(exec.stop_at());
         }
     }
 
@@ -1391,7 +1310,7 @@ impl NesMachine {
             if proposal.kind == AccessKind::Opcode {
                 if let Some(hook) = hook {
                     hook(
-                        exec.exec,
+                        exec.policy_mut(),
                         NesDebugView(self),
                         NesDebugEvent::Instruction(proposal.logical_address),
                         at,
@@ -1846,7 +1765,7 @@ impl NesCpuBus<'_> {
                 } else {
                     0x8000
                 };
-                super::cheats::intercept_cpu_read(
+                top_nes::game_genie::intercept_cpu_read(
                     rom_start,
                     self.cheats,
                     addr,

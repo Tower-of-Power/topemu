@@ -21,7 +21,7 @@ Speed changes, short timer periods and IRQ-sensitive routines can hit DIV, TAC, 
 
 ## What the references say
 
-[R-SYS timer](../../crates/top-core/src/gb/timer.rs) notes 2–4 cite Pan Docs for the CGB gate placement and unit dependence. SameBoy applies the monochrome TAC rule to color and stages TMA ahead of the visible reload boundary (single-source (SameBoy)). Pan Docs describes cancellation of the pending IF request on a TIMA write, while SameBoy retains it. Mooneye supplies author-verified timer and reload probes at M-cycle resolution.
+[R-SYS timer](../../crates/top-gb/src/timer.rs) notes 2–4 cite Pan Docs for the CGB gate placement and unit dependence. SameBoy applies the monochrome TAC rule to color and stages TMA ahead of the visible reload boundary (single-source (SameBoy)). Pan Docs describes cancellation of the pending IF request on a TIMA write, while SameBoy retains it. Mooneye supplies author-verified timer and reload probes at M-cycle resolution.
 
 ## How it could be settled
 

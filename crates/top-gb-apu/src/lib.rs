@@ -840,7 +840,7 @@
 //!    2,097,152 Hz advancement API and 512 Hz native frame sequencer. The
 //!    GBA board applies `SOUNDCNT_L` stereo selection/volume and
 //!    `SOUNDCNT_H[1:0]` (25%, 50%, 100%, prohibited), adds Direct Sound and
-//!    applies `SOUNDBIAS` and PWM. See `crates/top-core/src/gba/sound.rs`
+//!    applies `SOUNDBIAS` and PWM. See `crates/top-gba/src/sound.rs`
 //!    for the integer arithmetic, master-off behavior and 48 kHz projection.
 //!    For native `PsgStems`, carry the same unscaled contribution in both
 //!    `channels[ch]` positions. The board applies `routing` and `volumes`

@@ -1308,20 +1308,33 @@ option-jag-port-2-mouse-st = Mouse de Atari ST
 option-jag-port-2-mouse-amiga = Mouse de Amiga
 # Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
 option-jag-port-2-mouse-amiga-st = Mouse de Amiga no adaptador ST
+# Context: Heading of the Jaguar hardware options in the settings.
 option-category-jag-machine = Console Jaguar
+# Context: Jaguar machine option with its help text: how fast the CD unit reads data.
 option-jag-cd-speed = Velocidade de dados do CD
     .help = Uma velocidade fixa exige um firmware de CD verificado e vale só para dados. O áudio do CD continua em 44,1 kHz.
+# Context: Value of CD data speed: the game chooses the speed.
 option-jag-cd-speed-native = Controlada pelo jogo
+# Context: Value of CD data speed: always single speed.
 option-jag-cd-speed-1x = Fixa 1×
+# Context: Value of CD data speed: always double speed.
 option-jag-cd-speed-2x = Fixa 2×
+# Context: Jaguar machine option with its help text: overclocks the whole console.
 option-jag-clock-scale = Clock do console
     .help = Ajusta juntos os clocks da CPU, do barramento, do vídeo e do áudio interno.
+# Context: Value of Console clock: the original speed.
 option-jag-clock-scale-1-1 = Original (1/1)
+# Context: Value of Console clock: 25 percent faster, as a fraction.
 option-jag-clock-scale-5-4 = 5/4
+# Context: Jaguar machine option with its help text: a speed-up while the console waits. 68000 is a processor.
 option-jag-idle-loop-skip = Salto de loop ocioso
     .help = Pula as leituras do barramento num desvio do 68000 para si mesmo na ROM do console. Pode alterar a disputa pelo barramento.
+# Context: Jaguar option with its help text: shows the picture earlier to reduce input delay.
 option-jag-run-ahead = Run-ahead
     .help = Mostra um campo previsto; o áudio e os saves continuam no campo retido.
+# Context: Value of Run-ahead: disabled.
 option-jag-run-ahead-0 = Desligado
+# Context: Value of Run-ahead: one field, a 60th or 50th of a second.
 option-jag-run-ahead-1 = 1 campo
+# Context: Value of Run-ahead: two fields.
 option-jag-run-ahead-2 = 2 campos

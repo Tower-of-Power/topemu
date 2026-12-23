@@ -3,6 +3,7 @@
 mod inspect;
 mod raster;
 mod render;
+mod span;
 
 use alloc::{boxed::Box, vec};
 use top_state::{MemBlock, MemClass, MemId};
@@ -593,6 +594,12 @@ impl Vdc {
         }
     }
 
+    /// Populated words of a memory with either storage format, zero if absent.
+    #[must_use]
+    pub fn word_count(&self, key: u16) -> usize {
+        self.words(key).map_or(0, Words::len)
+    }
+
     /// Inspect a physically populated word with either storage format.
     #[must_use]
     pub fn peek_word(&self, key: u16, index: usize) -> Option<u16> {
@@ -706,6 +713,87 @@ impl Vdc {
             let _ = words.set(index, u16::from_le_bytes([pair[0], pair[1]]));
         }
         Ok(())
+    }
+
+    /// First edge after the last clocked one at which the chip does more than
+    /// follow the raster position, not counting dots and line starts, which
+    /// the encoder times. A register access can bring it closer.
+    #[must_use]
+    pub fn next_work(&self) -> u64 {
+        let raster = &self.s.raster;
+        if !raster.synced() {
+            return 0;
+        }
+        let now = raster.now();
+        let service = if self.s.transfer.dma() || self.s.transfer.busy() {
+            now - now % 3 + 3
+        } else {
+            u64::MAX
+        };
+        raster
+            .next_event()
+            .min(self.s.render.next_event())
+            .min(service)
+    }
+
+    /// Follow `edges` master edges, all before [`Self::next_work`], that
+    /// start neither a dot nor a line. `divider` is the encoder's.
+    pub fn skip(&mut self, edges: u16, divider: u8) {
+        debug_assert!(self.s.raster.now() + u64::from(edges) < self.next_work());
+        self.transfer_count = 0;
+        self.s.raster.follow(edges, divider);
+    }
+
+    /// First edge after the last clocked one that can assert the interrupt
+    /// with no register access in between, not counting line starts.
+    #[must_use]
+    pub fn next_interrupt(&self) -> u64 {
+        let raster = &self.s.raster;
+        let enabled = self.s.regs[CR] & 15;
+        if self.irq() {
+            u64::MAX
+        } else if !raster.synced() || enabled & 1 != 0 {
+            // A sprite collision can appear on any dot.
+            0
+        } else if self.s.transfer.dma() && self.s.regs[DCR] & 3 != 0 {
+            self.next_work()
+        } else {
+            raster.next_interrupt()
+        }
+    }
+
+    /// Edge before which dots from `first` need nothing but display fetches,
+    /// sprite search and mixing. Zero if a transfer is pending.
+    #[must_use]
+    pub fn dots_until(&self, first: RasterTick) -> u64 {
+        if !self.s.raster.synced() || self.s.transfer.busy() || self.s.transfer.dma() {
+            return 0;
+        }
+        self.s
+            .raster
+            .next_event()
+            .min(self.s.render.off_grid(first))
+    }
+
+    /// Clock one dot into each pixel, starting at `first`, all before
+    /// [`Self::dots_until`] and in one line.
+    pub fn clock_dots(&mut self, first: RasterTick, pixels: &mut [Pixel]) {
+        self.transfer_count = 0;
+        self.observe_reads = false;
+        let mut tick = first;
+        let picture = self.s.raster.picture_started();
+        if !picture && self.s.render.next_event() == u64::MAX {
+            pixels.fill(Pixel::BORDER);
+        } else {
+            for pixel in &mut *pixels {
+                self.finish_render_work(tick);
+                *pixel = if picture { self.dot() } else { Pixel::BORDER };
+                tick.master += u64::from(tick.divider);
+            }
+        }
+        let count = u16::try_from(pixels.len()).unwrap_or(u16::MAX);
+        let offset = count.saturating_sub(1) * u16::from(first.divider);
+        self.s.raster.follow_to(first, offset);
     }
 
     /// Observe transfers completed by the most recent clock call.

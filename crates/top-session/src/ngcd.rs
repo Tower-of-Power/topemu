@@ -4,6 +4,7 @@
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 use sha2::{Digest, Sha256};
+use top_core::ngcd::prelude::*;
 use top_core::{
     DiagnosticMachine as _, Play, ProfiledPlay, Slot, SubmitError, System, av,
     ngcd::{
@@ -475,7 +476,7 @@ impl NgcdSession {
     }
 
     #[must_use]
-    pub const fn protection_status(&self) -> ProtectionStatus {
+    pub fn protection_status(&self) -> ProtectionStatus {
         self.system.ngcd_protection_status()
     }
 
@@ -563,7 +564,7 @@ impl NgcdSession {
     }
 
     #[must_use]
-    pub const fn profile(&self) -> Profile {
+    pub fn profile(&self) -> Profile {
         self.system.ngcd_profile()
     }
 
@@ -679,7 +680,7 @@ impl NgcdSession {
     }
 
     #[must_use]
-    pub const fn tray(&self) -> (bool, Option<u8>) {
+    pub fn tray(&self) -> (bool, Option<u8>) {
         self.system.ngcd_tray()
     }
 

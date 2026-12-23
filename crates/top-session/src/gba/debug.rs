@@ -13,8 +13,9 @@ use flow::{Flow, ReturnSite, T};
 use top_core::{
     CycleKind, ProbeEvent,
     gba::{
-        ArmDebugEvent, GbaCut, GbaDebugView, GbaDebugWrite, GbaEvent, GbaGrant, GbaProbeSink,
-        GbaRegion, GbaSnapshot, GbaStop, GbaTimebase, GbaWriter, MutationError, PeekError, Size,
+        ArmDebugEvent, GbaCut, GbaDebugExt, GbaDebugView, GbaDebugWrite, GbaEvent, GbaExt,
+        GbaFieldExt, GbaGrant, GbaProbeSink, GbaRegion, GbaSnapshot, GbaStop, GbaTimebase,
+        GbaWriter, MutationError, PeekError, Size,
     },
 };
 use top_host_api::{

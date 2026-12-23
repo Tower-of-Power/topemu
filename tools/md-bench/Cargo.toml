@@ -10,7 +10,7 @@ rust-version.workspace = true
 top-runtime = { path = "../../crates/top-runtime", default-features = false }
 top-gfx = { path = "../../crates/top-gfx" }
 top-probe = { path = "../../crates/top-probe" }
-top-core = { path = "../../crates/top-core", features = ["md-bench"] }
+top-core = { package = "top-systems", path = "../../crates/top-systems", features = ["md-bench"] }
 top-state = { path = "../../crates/top-state" }
 top-host-api = { path = "../../crates/top-host-api" }
 top-session = { path = "../../crates/top-session", features = ["md-bench"] }

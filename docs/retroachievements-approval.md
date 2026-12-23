@@ -187,7 +187,7 @@ Verified against `all_exported_options_carry_expected_enhancement_class` (`crate
 | `neogeo_run_ahead` | `Configuration` in schema (`neogeo.rs:434`); refused under integrity claim (`ffi/neogeo.rs:37`) | **`0`**, `1`, `2` | `"!0"` | `crates/top-session/src/neogeo.rs:96,427-435`, `crates/top-libretro/src/ffi/neogeo.rs:37` |
 
 **Note on other options:**
-- Registered MD/32X hacks (`HACK-0001`..`HACK-0013`, `HACK-0018`, `HACK-0019`, `HACK-0022`) are exported with `enhancement: None` (`crates/top-libretro/src/ffi/options.rs:960-962`) and should remain tracked if upstream RAdmin requests explicit pinning away from registry defaults.
+- Registered MD/32X hacks (`HACK-0001`..`HACK-0013`, `HACK-0022`) are exported with `enhancement: None` (`crates/top-libretro/src/ffi/options.rs:960-962`) and should remain tracked if upstream RAdmin requests explicit pinning away from registry defaults.
 - **Native-only keys not yet exported by `top-libretro`** (kept blocked by native `top-session` integrity claims; add to `rc_libretro.c` if per-system libretro cores later export them):
   - Atari 2600 (`crates/top-session/src/a2600/mod.rs:78,96-106,1387-1467`): `a2600_standard` (`"!auto"`, `MachineAltering`), `a2600_power_on` (`"!documented"`, `MachineAltering`), `a2600_fast_load` (`"on"`, `MachineAltering`), `a2600_elf_fast` (`"on"`, `MachineAltering`), `a2600_run_ahead` (`"!0"`).
   - Neo Geo Pocket (`crates/top-session/src/ngp.rs:121,129,1567-1606`): `ngp.hle_bios` (`"on"`, `MachineAltering`), `ngp.run_ahead` (`"!0"`).

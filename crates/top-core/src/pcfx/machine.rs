@@ -22,7 +22,7 @@ use super::{
     Q, RUN_HORIZON,
     backup::{Backup, PcfxSaveStore},
     board::{PCFX_BIOS_SHA1, PCFX_BIOS_SIZE, PCFX_FXGA_BIOS_SHA1, PCFX_RAM_SIZE},
-    bus::{BoardBus, Gates, Receipt},
+    bus::{BoardBus, Gates, Private, Receipt},
     cd::Drive,
     debug,
     devices::Device,
@@ -54,7 +54,7 @@ pub(super) const CPU: u8 = PcfxMaster::Cpu as u8;
 pub(super) const KING: u8 = PcfxMaster::King as u8;
 const VIDEO: u8 = PcfxMaster::Video as u8;
 
-pub(super) const POLICY: &[u8] = b"pcfx/king-cd-video-psg/epoch-5/tie-3/video-2/mixer-1";
+pub(super) const POLICY: &[u8] = b"pcfx/king-cd-video-psg/epoch-6/tie-3/video-3/mixer-1";
 pub(super) static TABLE: ResourceTable = ResourceTable::exact::<
     { PcfxMaster::COUNT },
     { Resource::Global as usize + 1 },
@@ -178,8 +178,12 @@ impl PcfxBios {
     pub fn resolve_fxga(bytes: Option<Box<[u8]>>) -> Result<Self, PcfxBiosError> {
         let bytes = bytes.ok_or(PcfxBiosError::Missing)?;
         let hash = Self::digest(&bytes)?;
-        if alloc::format!("{hash:x}") != PCFX_FXGA_BIOS_SHA1 {
+        let text = alloc::format!("{hash:x}");
+        if PCFX_BIOS_SHA1.contains(&text.as_str()) {
             return Err(PcfxBiosError::ProfileMismatch);
+        }
+        if text != PCFX_FXGA_BIOS_SHA1 {
+            return Err(PcfxBiosError::Unknown);
         }
         Ok(Self {
             bytes,
@@ -293,6 +297,9 @@ pub struct PcfxMachine {
     /// Mute or solo presentation: the mix and its own integrator, which feeds
     /// the sink instead of `mixer`. Never saved.
     pub(super) monitor: Option<(AudioMix, Mixer)>,
+    /// No coasting before this edge: an access may still be settling on the
+    /// SCSI bus. Never saved, so a restored machine starts on the exact path.
+    pub(super) settle_until: u64,
 }
 
 impl System<Pcfx> {
@@ -392,6 +399,7 @@ impl System<Pcfx> {
             },
             mixer: Mixer::default(),
             monitor: None,
+            settle_until: 0,
         };
         if fxga {
             machine.bus.gates.irq = Interrupt::fxga();
@@ -410,7 +418,7 @@ impl System<Pcfx> {
             instance,
             &top_state::MachineIdentity {
                 fingerprint: id,
-                behaviour_epoch: if fxga { 1 } else { 5 },
+                behaviour_epoch: if fxga { 2 } else { 6 },
                 tables: TABLE.fingerprint(),
                 continuations: &continuations[..if fxga { 2 } else { 1 }],
                 host_event_capacity: 32,
@@ -581,13 +589,131 @@ impl PcfxMachine {
             self.interrupts(run, at, 7);
             if self.clock.host[0].is_some_and(|event| event.at == at) {
                 self.host_effects(run, at);
+                self.settle_until = at + 2 * Q;
                 self.interrupts(run, at, 8);
             }
             if self.clock.cpu_at == at {
-                self.cpu_edge(run, at);
+                self.cpu_edge(run, at, at);
             }
             self.set_levels();
             run.through = Some(at);
+            if !X::OBSERVED {
+                self.coast(run, at, sink);
+            }
+        }
+    }
+
+    /// Let the CPU run alone until a chip can act on its own or the CPU
+    /// reaches one, then bring the chips up to that edge. The state equals
+    /// that of [`PcfxMachine::run_av`] visiting each clock.
+    fn coast<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, sink: &mut impl FrameSink) {
+        let start = self.clock.king_at;
+        if self.clock.reset || self.bus.fxga.is_some() || at < self.settle_until {
+            return;
+        }
+        let until = [
+            run.stop_at,
+            self.clock.host[0].map_or(u64::MAX, |event| event.at),
+            self.bus.sound.next_edge(),
+            self.bus.gates.timer.next_edge(),
+            self.bus.kport.next_edge(),
+            self.bus.video_quiet_until(),
+        ]
+        .into_iter()
+        .fold(u64::MAX, u64::min);
+        if until <= start {
+            return;
+        }
+        let quiet = self.bus.king_quiet_clocks(start);
+        if quiet == 0 {
+            return;
+        }
+        let until = self.coast_cpu(run, until.min(start + u64::from(quiet) * Q));
+        self.coast_audio(run, until, sink);
+        let clocks = until.saturating_sub(start).div_ceil(Q);
+        // Line events bound a run to fewer clocks than a line.
+        let Ok(span @ 1..) = u16::try_from(clocks) else {
+            return;
+        };
+        let hooks = run.exec.hooks();
+        {
+            let _scope = hooks.scope(Stage::PcfxVideo);
+            self.bus.video_span(start, span);
+            hooks.work(Stage::PcfxVideo, clocks);
+        }
+        let last = start + (clocks - 1) * Q;
+        self.bus.king.board_coast(self.bus.video.position(last));
+        self.bus.drive.chip.coast(u32::from(span));
+        hooks.work(Stage::PcfxKing, clocks);
+        self.clock.king_at = last + Q;
+        run.through = Some(last);
+    }
+
+    /// Run the CPU up to `until` or its first access to a chip. Returns the
+    /// edge it stopped at. The interrupt lines hold still meanwhile.
+    fn coast_cpu<X: Exec>(&mut self, run: &mut Execution<'_, X>, until: u64) -> u64 {
+        loop {
+            let at = self.clock.cpu_at;
+            if at >= until {
+                return until;
+            }
+            if self.clock.receipt.is_some_and(|receipt| {
+                receipt.result.is_none()
+                    && receipt.effect == at
+                    && !self.bus.private(receipt.grant().beat)
+            }) {
+                return at;
+            }
+            self.cpu_edge(run, at, until);
+        }
+    }
+
+    /// Bring the PSG and the mixers to the last edge before `until`.
+    fn coast_audio<X: Exec>(
+        &mut self,
+        run: &Execution<'_, X>,
+        until: u64,
+        sink: &mut impl FrameSink,
+    ) {
+        let hooks = run.exec.hooks();
+        let _scope = hooks.scope(Stage::PcfxAudio);
+        let last = until.saturating_sub(1) / Q * Q;
+        loop {
+            let edge = self.psg_edge().min(self.mixer.next_due());
+            if edge >= until {
+                break;
+            }
+            self.audio_edge(&hooks, edge, sink);
+            self.set_levels();
+        }
+        if last > self.mixer.at() {
+            self.audio_edge(&hooks, last, sink);
+        }
+    }
+
+    /// Integrate the held level up to `at` and advance the PSG to it.
+    fn audio_edge(&mut self, hooks: &impl Hooks, at: u64, sink: &mut impl FrameSink) {
+        // Read before the mixer moves: it is the PSG's cursor too.
+        let psg_ticks = at / PSG_TICK - self.psg_ticks();
+        let monitored = self.monitor.is_some();
+        let mut emit = |first, pair| {
+            sink.pcm(PcmBatch {
+                first,
+                rate: 48_000,
+                frames: &[pair],
+            });
+            hooks.work(Stage::PcfxAudio, 1);
+        };
+        self.mixer.advance(at, |first, pair| {
+            if !monitored {
+                emit(first, pair);
+            }
+        });
+        if let Some((_, monitor)) = &mut self.monitor {
+            monitor.advance(at, emit);
+        }
+        if psg_ticks != 0 {
+            self.bus.psg.advance(psg_ticks, |_, _| {});
         }
     }
 
@@ -646,27 +772,9 @@ impl PcfxMachine {
         sink: &mut impl FrameSink,
     ) {
         let hooks = run.exec.hooks();
-        // Read before the mixer moves: it is the PSG's cursor too.
-        let psg_ticks = at / PSG_TICK - self.psg_ticks();
         {
             let _scope = hooks.scope(Stage::PcfxAudio);
-            let monitored = self.monitor.is_some();
-            let mut emit = |first, pair| {
-                sink.pcm(PcmBatch {
-                    first,
-                    rate: 48_000,
-                    frames: &[pair],
-                });
-                hooks.work(Stage::PcfxAudio, 1);
-            };
-            self.mixer.advance(at, |first, pair| {
-                if !monitored {
-                    emit(first, pair);
-                }
-            });
-            if let Some((_, monitor)) = &mut self.monitor {
-                monitor.advance(at, emit);
-            }
+            self.audio_edge(&hooks, at, sink);
         }
         if at == self.clock.king_at {
             self.clock_aurora(run, at);
@@ -731,10 +839,6 @@ impl PcfxMachine {
             let _scope = hooks.scope(Stage::PcfxKing);
             self.king_clock(run, at, output);
             hooks.work(Stage::PcfxKing, 1);
-        }
-        if psg_ticks != 0 {
-            let _scope = hooks.scope(Stage::PcfxAudio);
-            self.bus.psg.advance(psg_ticks, |_, _| {});
         }
         self.bus.gates.timer.service(at);
         self.bus.kport.service(at);
@@ -1014,13 +1118,25 @@ impl PcfxMachine {
             if X::OBSERVED {
                 debug::applied(run, self, receipt, open);
             }
-            self.interrupts(run, at, 8);
+            if X::OBSERVED || !self.bus.private(grant.beat) {
+                // Give a write's work one ordinary clock. A read leaves the
+                // chips in a state the quiet predicates describe in full.
+                if grant.beat.write.is_some() {
+                    self.settle_until = at + Q;
+                }
+                self.interrupts(run, at, 8);
+            }
         }
         true
     }
 
-    fn cpu_edge<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
+    /// Take the CPU phases due at `at`. Whole instructions may run ahead, to
+    /// an edge before `until`.
+    fn cpu_edge<X: Exec>(&mut self, run: &mut Execution<'_, X>, mut at: u64, until: u64) {
         loop {
+            if at < until {
+                at = self.cpu_leap(run, at, until);
+            }
             if !self.complete_due(run, at) {
                 return;
             }
@@ -1097,6 +1213,26 @@ impl PcfxMachine {
                 }
             }
         }
+    }
+
+    /// Run the CPU through instructions that need no other part of the board.
+    fn cpu_leap<X: Exec>(&mut self, run: &Execution<'_, X>, at: u64, until: u64) -> u64 {
+        let hooks = run.exec.hooks();
+        let _scope = hooks.scope(Stage::PcfxCpu);
+        // A run of clocks is shorter than a field.
+        let limit = u32::try_from((until - at) / Q).unwrap_or(0);
+        let mut bus = Private {
+            bus: &mut self.bus,
+            ordinal: &mut self.clock.ordinal,
+        };
+        let leap = self.cpu.leap(&mut bus, limit);
+        if leap.issued {
+            self.clock.handler = None;
+        }
+        if leap.retired != 0 {
+            hooks.work(Stage::PcfxCpu, u64::from(leap.retired));
+        }
+        at + u64::from(leap.clocks) * Q
     }
 
     fn cpu_exception<X: Exec>(

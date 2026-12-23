@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::vec::Vec;
+use top_core::nes::prelude::*;
 use top_core::{
     Rewind,
     av::{FrameSink, PcmBatch, PixelCode, Span},

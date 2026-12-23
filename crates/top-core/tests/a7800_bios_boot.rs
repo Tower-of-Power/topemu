@@ -8,7 +8,7 @@ use top_6502::{AccessKind, Direction};
 use top_cart::a7800::{self as media, BoardChoice, Region};
 use top_core::{
     System,
-    a7800::{A7800, BiosRole, BoardEvent, BusMaster, Config, FrameEnd, PowerOnError},
+    a7800::{A7800, A7800Ext, BiosRole, BoardEvent, BusMaster, Config, FrameEnd, PowerOnError},
 };
 use top_time::Time;
 
@@ -232,6 +232,17 @@ fn ntsc_retail_reset_fetch_with_cartridge_mapped() {
     );
 }
 
+struct HandOff;
+impl top_core::av::FrameSink for HandOff {
+    fn wants_pixels(&self) -> bool {
+        false
+    }
+    fn span(&mut self, _: top_core::av::Span, _: &[top_core::av::PixelCode]) {}
+    fn a7800_stop_after_frame(&self) -> bool {
+        true
+    }
+}
+
 #[test]
 fn ntsc_invalid_signature_locks_2600_and_keeps_riot_ram() {
     let (Some(bios), Some(cart)) = (media_file(NTSC_BIOS), media_file(INVALID)) else {
@@ -241,17 +252,9 @@ fn ntsc_invalid_signature_locks_2600_and_keeps_riot_ram() {
     let mut fallback = None;
     let mut riot_writes = [None; 128];
     let mut logo_dma = false;
+    // MARIA off selects the 2600 map, where the stack page is RIOT RAM.
+    let mut maria_on = false;
     let deadline = NTSC_LIMIT * system.a7800_timebase().ticks_per_second();
-    struct HandOff;
-    impl top_core::av::FrameSink for HandOff {
-        fn wants_pixels(&self) -> bool {
-            false
-        }
-        fn span(&mut self, _: top_core::av::Span, _: &[top_core::av::PixelCode]) {}
-        fn a7800_stop_after_frame(&self) -> bool {
-            true
-        }
-    }
     while system.cut().edge < deadline && fallback.is_none() {
         system
             .a7800_run_observed(Time::a7800(deadline), Some(&mut HandOff), &mut |event| {
@@ -259,6 +262,13 @@ fn ntsc_invalid_signature_locks_2600_and_keeps_riot_ram() {
                     BoardEvent::CpuStrobe { at, proposal, .. } => {
                         match (proposal.logical_address, proposal.direction) {
                             (0x0008, Direction::Write(0xfd)) => fallback = Some(at),
+                            (0x0001 | 0x0008, Direction::Write(byte)) => maria_on = byte & 2 != 0,
+                            (
+                                address @ (0x0080..=0x00ff | 0x0180..=0x01ff),
+                                Direction::Write(byte),
+                            ) if !maria_on => {
+                                riot_writes[usize::from(address & 0x7f)] = Some(byte);
+                            }
                             (
                                 address @ (0x0480..=0x04ff | 0x0580..=0x05ff),
                                 Direction::Write(byte),
@@ -348,8 +358,9 @@ fn high_score_rom_uses_exact_firmware_and_reopens_a_profile_image() {
     };
     let mut config = config(Region::Ntsc);
     config.cartridge.expansion = Expansion::HighScore;
+    let payload = vec![0; 0x8000];
     assert!(matches!(
-        System::a7800_power_on(config, &[0; 4096], &[&bios], INSTANCE),
+        System::a7800_power_on(config, &payload, &[&bios], INSTANCE),
         Err(PowerOnError::HscRomMissing)
     ));
     let mut wrong = rom.clone();
@@ -368,21 +379,21 @@ fn high_score_rom_uses_exact_firmware_and_reopens_a_profile_image() {
         )
     };
     assert!(matches!(
-        boot(&[0; 4096], &wrong, None),
+        boot(&payload, &wrong, None),
         Err(PowerOnError::HscRomWrong)
     ));
     assert!(matches!(
-        boot(&[0; 4096], &rom, Some(&[0; 4])),
+        boot(&payload, &rom, Some(&[0; 4])),
         Err(PowerOnError::HscSramSize(4))
     ));
-    let mut bytes = boot(&[0; 4096], &rom, None)
+    let mut bytes = boot(&payload, &rom, None)
         .unwrap()
         .a7800_hsc_sram()
         .unwrap()
         .to_vec();
     assert_eq!(bytes, [0xff; 2048]);
     bytes[10] = 0x42;
-    let next = boot(&[1; 4096], &rom, Some(&bytes)).unwrap();
+    let next = boot(&vec![1; 0x8000], &rom, Some(&bytes)).unwrap();
     assert_eq!(next.a7800_hsc_sram(), Some(bytes.as_slice()));
 }
 

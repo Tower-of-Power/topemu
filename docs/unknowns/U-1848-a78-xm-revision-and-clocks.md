@@ -4,7 +4,7 @@ component: "XM registers and clocks"
 question: "Which register map and sound clocks does a real XM have?"
 impact: high
 impact_note: "read the XM schematic or CPLD equations from the maker."
-filed_from: "[HSC and XM specification](../../crates/top-core/src/a7800/expansion.rs) (issue #594) on 2026-12-21"
+filed_from: "[HSC and XM specification](../../crates/top-a7800/src/expansion.rs) (issue #594) on 2026-12-21"
 ---
 # U-1848 — XM register map revision and sound clocks
 
@@ -33,4 +33,4 @@ Read the XM schematic or CPLD equations from the maker. Measure both oscillators
 
 ## Current implementation choice
 
-The A7800 map and fixed clocks, as written in [the XM specification](../../crates/top-core/src/a7800/expansion.rs) (quirks 6 and 15).
+The A7800 map and fixed clocks, as written in [the XM specification](../../crates/top-a7800/src/expansion.rs) (quirks 6 and 15).

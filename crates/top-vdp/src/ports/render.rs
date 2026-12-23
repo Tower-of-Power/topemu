@@ -13,7 +13,7 @@
 //!
 //! A nametable entry is one word:
 //!
-//! ```
+//! ```text
 //! bit 15     priority
 //! bits 14–13 palette
 //! bit 12     vertical flip
@@ -72,7 +72,7 @@
 //!
 //! Four phases, Kabuto (`hw-measured`):
 //!
-//! 1. **Two lines before the line is shown.** Walk the linked list using the cached Y and size. Keep the first 20 (H40) or 16 (H32) sprites whose Y range covers the line. The rate is two sprites per slot, which is one sprite per pixel: Kabuto's "VDP cycle" in this paragraph is the two-pixel cycle, not a pixel and not a 68000 clock. The previous draft swapped that rate with the window length (two sprites per pixel for 40 pixels). The window is 40 slots on H40, which tests 80 sprites, the walk limit. It starts 6 slots after the first sprite-pattern fetch of the `s×23` burst and does not scan the external slot between `s×23` and `s×11`. A sprite-table write in that slot does not affect the first 34 sprites and does affect the 46 after them, which is 17 scan slots (34 sprites) already done when the hole arrives. The other 12 slots of the 40 are after that burst. ares also checks two sprites per call and calls it 40 times on an H40 line with the display on, but it starts on the fifth sprite-pattern slot (4 slots after the first fetch, not 6) and has scanned 38 sprites by the hole. **Divergence** on the start and on the 34-versus-38 split. Implement Kabuto's 6-slot start and the 34/46 split. The sprite ROM's rewrite-during-that-slot result is the test. H32 walks at most 64 sprites, so 32 slots at the same rate; Kabuto puts the 64 in parentheses next to the 80 and states the 40-cycle figure for the H40 walk. ares calls the scan 32 times on an H32 line with the display on. No sprites are checked while the display is disabled (Kabuto, and ares returns immediately). The result is a 20-deep (or 16-deep) shift register of sprite indices. The cache is write-through: a VRAM write whose address matches the sprite table updates the cached Y or size/link word. Moving register `$05` does not rebuild the cache. The cache compare includes A16 even in 64 KiB mode. A byte write at an odd VRAM address in 64 KiB mode is a separate question from address bit 0 in 128 KiB mode, and Kabuto left the cache side of it as a TODO. `unknown`. See 128 KiB mode.
+//! 1. **Two lines before the line is shown.** Walk the linked list using the cached Y and size. Keep the first 20 (H40) or 16 (H32) sprites whose Y range covers the line. The rate is two sprites per slot, which is one sprite per pixel: Kabuto's "VDP cycle" in this paragraph is the two-pixel cycle, not a pixel and not a 68000 clock. The previous draft swapped that rate with the window length (two sprites per pixel for 40 pixels). The window is 40 slots on H40, which tests 80 sprites, the walk limit. It starts 6 slots after the first sprite-pattern fetch of the `s×23` burst and does not scan the external slot between `s×23` and `s×11`. A sprite-table write in that slot does not affect the first 34 sprites and does affect the 46 after them, which is 17 scan slots (34 sprites) already done when the hole arrives. The other 12 slots of the 40 are after that burst. ares also checks two sprites per call and calls it 40 times on an H40 line with the display on, but it starts on the fifth sprite-pattern slot (4 slots after the first fetch, not 6) and has scanned 38 sprites by the hole. **Divergence** on the start and on the 34-versus-38 split. Implement Kabuto's 6-slot start and the 34/46 split. The sprite ROM's rewrite-during-that-slot result is the test. H32 walks at most 64 sprites, so 32 slots at the same rate; Kabuto puts the 64 in parentheses next to the 80 and states the 40-cycle figure for the H40 walk. ares calls the scan 32 times on an H32 line with the display on. No sprites are checked while the display is disabled (Kabuto, and ares returns immediately). The result is a 20-deep (or 16-deep) shift register of sprite indices. The cache is write-through: a VRAM write whose address matches the sprite table updates the cached Y or size/link word. Moving register `$05` does not rebuild the cache. The cache compare includes A16 even in 64 KiB mode. A 68000 or bus-DMA word written to VRAM reaches the cache as the word that was on the port, and address bit 0 takes no part: the high data byte updates the high half (Y bits 9–8, or size) and the low data byte the low half (Y bits 7–0, or link). This holds in 64 KiB mode as well as in 128 KiB mode. VRAM itself does swap the two bytes when the address is odd in 64 KiB mode, so after an odd-address write into Y or size/link the cache and VRAM hold opposite byte orders. Confidence: die analysis, by static trace of the `Nuked-MD` netlist (*Nuked-MD static*), not simulated and not run on a console. **Divergence:** `BlastEm`, ares and Genesis Plus GX all update the cache with the swapped bytes, that is, with what VRAM holds. The die-derived model wins by the rule in `docs/process/CLEAN-ROOM.md`. Kabuto left this case as a TODO; the console check is U-0109. Fill and copy steps keep the per-byte rule (the cache follows the VRAM byte written), which is what the three cores do; the netlist trace of those two paths is not conclusive (U-0109).
 //!
 //! 2. **One line before.** For each index kept in phase 1, fetch X and the tile word (`S` slots). Unused slots fetch sprite 0 and discard it. Y and size are read from the cache again. The row inside the sprite is `(line − Y) mod 32`, added to the tile address. If software changes Y after phase 1, the sprite is still drawn, using that 5-bit row, so a sprite looks 32 pixels tall and repeating. Vertical flip, per Tiido via Kabuto: height 1 shows rows 0,1,2,3 each flipped; height 2 shows 1,0,3,2; height 3 shows 2,1,0,3; height 4 shows 3,2,1,0. Kabuto did not re-test height 1. `single-source` for the flip order.
 //!
@@ -249,6 +249,7 @@ pub(super) struct Pipeline {
     debug: u16,
     pub(super) running: bool,
     pub(super) transition: bool,
+    /// Marker of the retired HACK-0006, kept for the saved layout only.
     pub(super) uncertain_sat: bool,
     pub(super) window: [u8; 2],
     /// Screen X of the first plane-A group following a left-side window.
@@ -346,105 +347,22 @@ impl Pipeline {
     }
 }
 
-pub use top_bus::HackId;
+pub use top_bus::{DeviceError as RenderError, HackId, HackSet as VideoHacks};
 
-/// Independently selectable hypotheses, also used to report observed firings.
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub struct VideoHacks(u32);
-
-impl core::fmt::Debug for VideoHacks {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let mut ids = f.debug_set();
-        let mut bits = self.0;
-        while bits != 0 {
-            ids.entry(&format_args!("HACK-{:04}", bits.trailing_zeros() + 1));
-            bits &= bits - 1;
-        }
-        ids.finish()
-    }
-}
-
-impl Default for VideoHacks {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
-impl VideoHacks {
-    pub const STRICT: Self = Self(0);
-    /// Registry defaults for the discrete TI VDP.
-    pub const TI_DEFAULT: Self = Self::STRICT.with(HackId::TiVdpAccessPhase, true);
+/// Registry defaults for the video hypotheses.
+pub trait VideoHackDefaults {
     /// Registry defaults for video hypotheses.
-    pub const DEFAULT: Self = Self::STRICT
-        .with(HackId::DisplayTransition, true)
-        .with(HackId::OddSatWrite, true)
-        .with(HackId::DebugForcing, true)
-        .with(HackId::DebugUnresolved, true)
-        .with(HackId::NativeMode4Timing, true);
+    const DEFAULT: Self;
     /// Registry defaults for the PBC video profile.
-    pub const PBC_DEFAULT: Self = Self::DEFAULT
-        .with(HackId::NativeMode4Timing, false)
-        .with(HackId::PbcMode4SlotPhase, true);
-
-    #[must_use]
-    pub const fn with(self, id: HackId, enabled: bool) -> Self {
-        let bit = 1 << (id as u32 - 1);
-        Self((self.0 & !bit) | ((enabled as u32) * bit))
-    }
-    #[must_use]
-    pub const fn used(self, id: HackId) -> bool {
-        self.0 & (1 << (id as u32 - 1)) != 0
-    }
-    pub(crate) const fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-    #[must_use]
-    pub const fn bits(self) -> u32 {
-        self.0
-    }
-
-    /// The original MD state and configuration fields use a 16-bit mask.
-    ///
-    /// # Panics
-    /// Panics if a hypothesis requires a bit outside that format.
-    #[must_use]
-    pub const fn legacy_bits(self) -> u16 {
-        assert!(
-            self.0 <= u16::MAX as u32,
-            "hack mask does not fit the MD state format"
-        );
-        let [lo, hi, ..] = self.0.to_le_bytes();
-        u16::from_le_bytes([lo, hi])
-    }
-
-    fn require(self, enabled: Self) -> Result<(), RenderError> {
-        let missing = Self(self.0 & !enabled.0);
-        if missing == Self::STRICT {
-            Ok(())
-        } else {
-            Err(RenderError::DisabledHacks(missing))
-        }
-    }
+    const PBC_DEFAULT: Self;
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum RenderError {
-    UnknownClock,
-    DisabledHacks(VideoHacks),
-    DmaCopyCd4Clear,
-    Slot,
-    LegacySchedule,
-    UnsupportedPlaneSize,
-    DebugMode,
-    DebugWrite {
-        selector: u8,
-        word: u16,
-        master: u8,
-        pc: Option<u32>,
-        required: VideoHacks,
-    },
-    PsgOverride(u16),
-    PbcTransferBusy,
+impl VideoHackDefaults for VideoHacks {
+    const DEFAULT: Self = Self::STRICT
+        .with(HackId::DisplayTransition, true)
+        .with(HackId::DebugForcing, true)
+        .with(HackId::DebugUnresolved, true);
+    const PBC_DEFAULT: Self = Self::DEFAULT;
 }
 
 struct RasterTap<'a> {
@@ -552,9 +470,22 @@ impl Ports {
         };
         u32::from(self.raster.state.reg[5] & mask) << 9
     }
+    /// Every mode passes the Mode 5 address, so the sprite cache keeps
+    /// matching VRAM across a native Mode 4 session.
     pub(super) fn store_byte(&mut self, address: u32, data: u8) {
         let _ = self.vram.set(address as usize & 0xffff, data);
         self.cache_byte(address, data);
+    }
+    /// Store one byte of a FIFO word, `lane` 1 for the high half. With M5
+    /// set the sprite cache takes the port lane (phase 1, U-0109). With M5 clear
+    /// the address order changes and the cache follows the Mode 5 address.
+    pub(super) fn store_word_half(&mut self, address: u32, lane: u32, data: u8) {
+        if self.raster.mode5() {
+            let _ = self.vram.set((address ^ lane) as usize & 0xffff, data);
+            self.cache_byte((address & !1) | lane, data);
+        } else {
+            self.store_byte(self.vram_address(address) ^ lane, data);
+        }
     }
     pub(super) fn cache_byte(&mut self, address: u32, data: u8) {
         let delta = address.wrapping_sub(self.sat_base());
@@ -1017,7 +948,7 @@ impl Ports {
         read: impl FnOnce(u32) -> Option<u16>,
     ) -> Result<(), RenderError> {
         if self.raster.mode4() {
-            self.native_mode4_hypothesis(VideoHacks::STRICT)?;
+            self.native_mode4_ready()?;
         }
         let line = if slot == 0 {
             self.raster.state.v
@@ -1242,12 +1173,10 @@ impl Ports {
     }
     #[inline]
     fn dynamic_hypothesis(&self, slot: Option<u16>, blank: bool) -> VideoHacks {
-        VideoHacks::STRICT
-            .with(
-                HackId::DisplayTransition,
-                self.picture.transition && slot != Some(0) && !blank,
-            )
-            .with(HackId::OddSatWrite, self.picture.uncertain_sat)
+        VideoHacks::STRICT.with(
+            HackId::DisplayTransition,
+            self.picture.transition && slot != Some(0) && !blank,
+        )
     }
     #[must_use]
     pub fn debug_subset_supported(&self) -> bool {
@@ -1300,8 +1229,8 @@ impl Ports {
         read: impl FnOnce(u32) -> Option<u16>,
     ) -> Result<VideoDot, RenderError> {
         if self.raster.mode4() {
-            let required = self.native_mode4_hypothesis(hack)?;
-            let dot = self.native_mode4_dot(required, tap, read);
+            self.native_mode4_ready()?;
+            let dot = self.native_mode4_dot(tap, read);
             self.tick_pixel();
             return Ok(dot);
         }
@@ -1336,7 +1265,7 @@ impl Ports {
         sink: &mut S,
     ) -> Result<(), RenderError> {
         if self.raster.mode4() {
-            return self.sample_native_mode4(hack, next, until, sink, |_, _| {});
+            return self.sample_native_mode4(next, until, sink, |_, _| {});
         }
         if sink.wants_palette() {
             return self.sample_palette_dots(hack, next, until, sink);
@@ -1363,7 +1292,7 @@ impl Ports {
         emit: &mut dyn FnMut(MdRasterEvent),
     ) -> Result<(), RenderError> {
         if self.raster.mode4() {
-            return self.sample_native_mode4(hack, next, until, sink, |ports, tick| {
+            return self.sample_native_mode4(next, until, sink, |ports, tick| {
                 if ports.raster.state.h == 0 {
                     emit(MdRasterEvent {
                         tick,
@@ -1558,7 +1487,6 @@ impl Ports {
     #[cold]
     fn sample_native_mode4(
         &mut self,
-        hacks: VideoHacks,
         mut next: u64,
         until: u64,
         sink: &mut impl DotSink,
@@ -1570,11 +1498,11 @@ impl Ports {
         if next != 0 {
             self.tick_for(sink, next);
         }
-        let required = self.native_mode4_hypothesis(hacks)?;
+        self.native_mode4_ready()?;
         loop {
             observe(self, next);
             self.native_mode4_slot(|address| sink.source(address, next));
-            self.emit_mode4_dot(next, required, sink);
+            self.emit_mode4_dot(next, VideoHacks::STRICT, sink);
             next = next.saturating_add(u64::from(super::pbc::DOT_TICKS));
             if next >= until {
                 return Ok(());
@@ -1583,26 +1511,21 @@ impl Ports {
         }
     }
 
-    pub(crate) fn native_mode4_hypothesis(
-        &self,
-        hacks: VideoHacks,
-    ) -> Result<VideoHacks, RenderError> {
+    /// Debug-register effects are only modelled for Mode 5.
+    pub(crate) const fn native_mode4_ready(&self) -> Result<(), RenderError> {
         if self.picture.debug != 0 {
             return Err(RenderError::DebugMode);
         }
-        let required = VideoHacks::STRICT.with(HackId::NativeMode4Timing, true);
-        required.require(hacks)?;
-        Ok(required)
+        Ok(())
     }
 
     pub(crate) fn native_mode4_dot<T: LayerSink>(
         &mut self,
-        required: VideoHacks,
         tap: &mut T,
         read: impl FnOnce(u32) -> Option<u16>,
     ) -> VideoDot {
         self.native_mode4_slot(read);
-        let (dot, _, _) = self.mode4_output(required);
+        let (dot, _, _) = self.mode4_output(VideoHacks::STRICT);
         if T::ENABLED {
             tap.native(
                 Position {
@@ -1676,13 +1599,16 @@ impl Ports {
         let region = self.raster.config.region;
         let line = self.mode4_output_line();
         let h = s.h;
-        let x = h.wrapping_sub(PICTURE_START);
+        // The borders and the blanking move with the picture.
+        let start = self.mode4_picture_start();
+        let border = H32_TIMING.border_start + start - PICTURE_START;
+        let x = h.wrapping_sub(start);
         let mode4 = self.raster.mode4();
         let physical = pbc::physical_row(region, line);
         let blank = !mode4
             || crate::sms::vertical_blank(HEIGHT, region == crate::Region::Pal).contains(&physical)
-            || h < H32_TIMING.border_start
-            || h >= PICTURE_START + 256 + 14;
+            || h < border
+            || h >= start + 256 + 14;
         let backdrop = crate::sms::render::backdrop_index(&s.reg);
         let active =
             line < HEIGHT && x < 256 && s.reg[1] & 0x40 != 0 && (x >= 8 || s.reg[0] & 0x20 == 0);
@@ -1710,6 +1636,15 @@ impl Ports {
         )
     }
 
+    /// The converter keeps the Mode 5 origin.
+    const fn mode4_picture_start(&self) -> u16 {
+        if self.pbc.is_some() {
+            PICTURE_START
+        } else {
+            crate::mode4::NATIVE_PICTURE_START
+        }
+    }
+
     fn mode4_colour(&self, index: u8) -> u16 {
         let word = self.palette[usize::from(index)];
         if self.pbc.is_some() {
@@ -1721,7 +1656,7 @@ impl Ports {
         }
     }
 
-    // crates/top-core/src/mld/video.rs note 5: CRAM dots and generated fill key as backdrop.
+    // crates/top-mld/src/video.rs note 5: CRAM dots and generated fill key as backdrop.
     // No DAC signal has no marker.
     fn ld_backdrop(&self, code: PixelCode) -> bool {
         code.0 & (1 << 18) == 0
@@ -1955,7 +1890,6 @@ impl Ports {
                     self.raster.state.h += 1;
                     self.tick_dac();
                 }
-                // OddSatWrite can first become visible on the dot after a drain.
                 if i + 1 == count {
                     observed = observed.union(self.dynamic_hypothesis(None, blank));
                 }
@@ -2328,12 +2262,14 @@ impl Ports {
     #[must_use]
     pub fn beam_position(&self) -> Option<(u16, u16)> {
         let w = self.raster.width();
-        let x = self.raster.state.h.checked_sub(PICTURE_START)?;
+        let h = self.raster.state.h;
         if self.raster.mode4() {
+            let x = h.checked_sub(self.mode4_picture_start())?;
             let y = self.mode4_output_line();
             return (x < 256 && y < super::pbc::HEIGHT && self.raster.state.reg[1] & 64 != 0)
                 .then_some((x, y));
         }
+        let x = h.checked_sub(PICTURE_START)?;
         let y = self.picture.line;
         (x < w.pixels() && self.raster.state.reg[1] & 64 != 0 && self.raster.picture_active(y))
             .then_some((x, y))
@@ -2568,25 +2504,30 @@ impl Ports {
         let r = &self.raster.state.reg;
         let backdrop = r[7] & 63;
         let i = usize::from(x);
-        let (index, gain) = if active && !(x < 8 && r[0] & 32 != 0) {
-            mix(
-                self.picture.planes[0][i & 63],
-                self.picture.planes[1][i & 63],
-                self.picture.shift[i & 7],
-                backdrop,
-                r[12] & 8 != 0,
-            )
+        let picture = active && !(x < 8 && r[0] & 32 != 0);
+        let (plane_a, plane_b, sprite) = (
+            self.picture.planes[0][i & 63],
+            self.picture.planes[1][i & 63],
+            self.picture.shift[i & 7],
+        );
+        let sh = r[12] & 8 != 0;
+        let (index, gain) = if picture {
+            mix(plane_a, plane_b, sprite, backdrop, sh)
         } else {
             (backdrop, 0)
         };
         if self.picture.debug & 0x1c0 != 0 && r[1] & 64 != 0 {
             let selected = match (self.picture.debug >> 7) & 3 {
-                1 => self.picture.shift[i & 7] & 63,
-                2 => self.picture.planes[0][i & 63] & 63,
-                3 => self.picture.planes[1][i & 63] & 63,
+                1 => sprite & 63,
+                2 => plane_a & 63,
+                3 => plane_b & 63,
                 _ => backdrop,
             };
-            if self.picture.debug & 64 != 0 {
+            // The backdrop takes no part in the AND.
+            if self.picture.debug & 64 != 0
+                || !picture
+                || backdrop_wins(plane_a, plane_b, sprite, sh)
+            {
                 (selected, gain)
             } else {
                 (index & selected, gain)
@@ -2877,9 +2818,9 @@ impl Raster {
         if r.interlace() != 0 {
             return None;
         }
-        let (timing, jump, resume, vstep, line) = match r.clock_select() {
-            0 => (&H32_TIMING, 0x127, 0x1d2, 0x10a, 3420 * 3),
-            0x81 => (&H40_TIMING, 0x16c, 0x1c9, 0x14a, 3420 * 3),
+        let (timing, jump, resume, line) = match r.clock_select() {
+            0 => (&H32_TIMING, 0x127, 0x1d2, 3420 * 3),
+            0x81 => (&H40_TIMING, 0x16c, 0x1c9, 3420 * 3),
             _ => return None,
         };
         let h = r.state.h;
@@ -2897,10 +2838,15 @@ impl Raster {
         } else {
             return None;
         };
-        let row = (u64::from(row) + rows - u64::from(h >= vstep)) % rows;
+        let row = (u64::from(row) + rows - u64::from(h >= r.v_step())) % rows;
         let period = line * rows;
         // The beam phase above is counted from H = 0, not capture slot zero.
-        let origin = u64::from(PICTURE_START * timing.picture_period);
+        let start = if r.mode4() {
+            crate::mode4::NATIVE_PICTURE_START
+        } else {
+            PICTURE_START
+        };
+        let origin = u64::from(start * timing.picture_period);
         Some((
             (row * line + horizontal + period - origin) % period,
             period,

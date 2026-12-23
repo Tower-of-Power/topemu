@@ -17,7 +17,7 @@ serial-measurement = ["top-core/serial-measurement", "dep:serde", "dep:serde_jso
 top-content = { path = "../../crates/top-content" }
 top-runtime = { path = "../../crates/top-runtime", default-features = false }
 top-session = { path = "../../crates/top-session" }
-top-core = { path = "../../crates/top-core" }
+top-core = { package = "top-systems", path = "../../crates/top-systems" }
 top-cheats = { path = "../../crates/top-cheats" }
 top-host-api = { path = "../../crates/top-host-api" }
 serde = { version = "1", features = ["derive"], optional = true }

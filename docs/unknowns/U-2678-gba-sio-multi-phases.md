@@ -26,4 +26,4 @@ Capture SC, SD and each chain token for all rates and topologies. Sample registe
 
 Use the spec completion table and documented frame contents, treating intra-round gaps as model choices. The ideal local cable delivers tokens in order. A START while the seats cannot participate has no effect. If a child enters STOP during a round, end the round with a link error at the next cable dispatch. The stopped child retains its words and busy latch until it resumes, then reports the error through the normal completion path.
 
-See the [firmware header](../../crates/top-core/src/gba/firmware.rs), [SIO header](../../crates/top-core/src/gba/sio.rs) and [open BIOS specification](../../firmware/gba-openbios/README.md) for cited behavior.
+See the [firmware header](../../crates/top-gba/src/firmware.rs), [SIO header](../../crates/top-gba/src/sio.rs) and [open BIOS specification](../../firmware/gba-openbios/README.md) for cited behavior.

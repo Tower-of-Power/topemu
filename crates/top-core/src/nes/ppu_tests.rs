@@ -17,6 +17,7 @@ use super::{
     Core1Snapshot, Mirroring, Nes, NesBoardTrait, NesConfig, NesConsoleProfile, NesFrameWorkspace,
     ppu_regs::PpuRegs,
 };
+use super::{prelude::*, tests::tamper};
 use crate::{Play, RunOutcome, System};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
@@ -124,23 +125,23 @@ fn system_nes_renders_bg_sprite0_hit_and_emits_canonical_nesv_v1() {
     // Run one more frame to clear warm-up at (261, 0) and reach the next VBlank cut.
     // Entering ev2, frame_count is now 1 (odd).
     let (_, _, cut1) = capture_one_frame(&mut sys, 1);
-    assert!(!sys.machine.sys.ppu.state.in_warm_up());
+    assert!(!sys.machine().ppu.state.in_warm_up());
 
     // Populate nametable 0 with tile 1, palette entries, and sprite 0 at (x=16, y=10).
     let fill_nt = [1u8; 960];
-    assert!(sys.machine.sys.ppu.ciram.write(0, &fill_nt));
-    assert!(sys.machine.sys.ppu.palette.set(0, 0x0f)); // Backdrop
-    assert!(sys.machine.sys.ppu.palette.set(1, 0x16)); // BG color 1
-    assert!(sys.machine.sys.ppu.palette.set(0x13, 0x30)); // Sprite palette 0 color 3
+    assert!(tamper(&mut sys, |m| m.ppu.ciram.write(0, &fill_nt)));
+    assert!(tamper(&mut sys, |m| m.ppu.palette.set(0, 0x0f))); // Backdrop
+    assert!(tamper(&mut sys, |m| m.ppu.palette.set(1, 0x16))); // BG color 1
+    assert!(tamper(&mut sys, |m| m.ppu.palette.set(0x13, 0x30))); // Sprite palette 0 color 3
     // Sprite 0 at Y=10 (appears on lines 11..=18), tile 2, attr 0, X=16.
-    assert!(sys.machine.sys.ppu.oam.write(0, &[10, 2, 0x00, 16]));
+    assert!(tamper(&mut sys, |m| m.ppu.oam.write(0, &[10, 2, 0x00, 16])));
     for s in 1..64usize {
-        assert!(sys.machine.sys.ppu.oam.set(s * 4, 0xff));
+        assert!(tamper(&mut sys, |m| m.ppu.oam.set(s * 4, 0xff)));
     }
 
     // Enable sprites at $1000 (PPUCTRL = $08) and full rendering (PPUMASK = $1E).
-    sys.machine.sys.ppu.state.ctrl = 0x08;
-    sys.machine.sys.ppu.state.mask = 0x1e;
+    tamper(&mut sys, |m| m.ppu.state.ctrl = 0x08);
+    tamper(&mut sys, |m| m.ppu.state.mask = 0x1e);
 
     // Frame 2 (odd rendering frame): NTSC skips pre-render dot (261, 340) -> 89,341 dots!
     let (ev2, codes2, cut2) = capture_one_frame(&mut sys, 2);
@@ -148,7 +149,7 @@ fn system_nes_renders_bg_sprite0_hit_and_emits_canonical_nesv_v1() {
     assert!(ev2.metadata.short_frame);
     assert_eq!(cut2.edge - cut1.edge, NesTimebase::NTSC_SHORT_FRAME_TICKS);
     assert!(
-        sys.machine.sys.ppu.state.sprite0_hit(),
+        sys.machine().ppu.state.sprite0_hit(),
         "rendering frame must latch sprite-0 hit where sprite 0 overlaps BG tile 1"
     );
     // Verify active picture contains both BG color 0x16 and sprite 0 color 0x30,
@@ -261,21 +262,18 @@ fn split_restore_mid_scanline_produces_identical_nesv_v1_digest_and_state_hash()
     });
 
     let setup = |sys: &mut System<Nes>| {
-        sys.machine.sys.ppu.state.flags = 0;
-        sys.machine.sys.ppu.state.ctrl = 0x08;
-        sys.machine.sys.ppu.state.mask = 0x1e;
+        tamper(sys, |m| m.ppu.state.flags = 0);
+        tamper(sys, |m| m.ppu.state.ctrl = 0x08);
+        tamper(sys, |m| m.ppu.state.mask = 0x1e);
         let nt: Vec<u8> = (0..960u16)
             .map(|i| u8::try_from((i * 3 + 1) & 0x3f).unwrap_or(0))
             .collect();
-        assert!(sys.machine.sys.ppu.ciram.write(0, &nt));
-        assert!(
-            sys.machine
-                .sys
-                .ppu
-                .palette
-                .write(0, &[0x0f, 0x11, 0x22, 0x33])
-        );
-        assert!(sys.machine.sys.ppu.oam.write(0, &[20, 5, 0x01, 40]));
+        assert!(tamper(sys, |m| m.ppu.ciram.write(0, &nt)));
+        assert!(tamper(sys, |m| m
+            .ppu
+            .palette
+            .write(0, &[0x0f, 0x11, 0x22, 0x33])));
+        assert!(tamper(sys, |m| m.ppu.oam.write(0, &[20, 5, 0x01, 40])));
     };
 
     // Uninterrupted run over 10 visible scanlines (mid-frame).

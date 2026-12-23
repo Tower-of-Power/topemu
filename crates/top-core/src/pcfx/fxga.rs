@@ -13,6 +13,11 @@
 //!    (U-1754). The gate-array revision register is at port 0CC0.
 //! 4. **Video and time.** Aurora advances on the same master-clock grid as KING. It receives
 //!    the encoder's active-low sync and every dot, including blank dots.
+//!    Its HSYNC falls at line clock 1097 (5 MHz) or 1098 (7 MHz), inferred
+//!    from the official settings: `EHB` 61 narrow and 82 wide then start at
+//!    KING dot 0, and the widest recommended window (`EHB` 103) ends at the
+//!    right edge. VSYNC is taken at that edge, so `EVB` 22 is raster 22.
+//!    The real pin edges are unmeasured (U-1743).
 //!    Its selected output follows the lower VDC input's 9-bit interpretation.
 //!    A selected transparent dot still displaces the VDC. U-1752 tracks
 //!    the upper bits in full 12-bit mode.
@@ -23,7 +28,7 @@
 use top_huc6273::{HuC6273, Straps, TextureBanks};
 use top_v810::{Space, Width, WordBus};
 
-use super::huc6261::{ACTIVE_CLOCKS, Huc6261, VdcPixel};
+use super::huc6261::{Huc6261, RASTER_STEP_CLOCK, VSYNC_END_RASTER, VdcPixel};
 
 pub(super) const STRAPS: Straps = Straps {
     wide_texels: false,
@@ -147,11 +152,24 @@ impl Fxga {
     }
 
     pub fn video_edge(&mut self, encoder: &Huc6261, dot: bool) -> Option<VdcPixel> {
-        self.aurora.set_sync(encoder.hsync(), encoder.vsync());
+        let clock = encoder.line_clock();
+        let divider = encoder.dot_divider();
+        let fall = if divider == 3 { 1098 } else { 1097 };
+        // The encoder steps its raster before this edge.
+        let raster = u32::from(encoder.raster());
+        let vsync = if (RASTER_STEP_CLOCK..fall).contains(&clock) {
+            (1..=VSYNC_END_RASTER).contains(&raster)
+        } else {
+            raster < VSYNC_END_RASTER
+        };
+        self.aurora
+            .set_sync((fall..encoder.hsync_end()).contains(&clock), vsync);
         if !dot {
             return None;
         }
-        let value = self.aurora.clock_dot(encoder.line_clock() == ACTIVE_CLOCKS);
+        let value = self
+            .aurora
+            .clock_dot((fall..fall + divider).contains(&clock));
         self.aurora
             .video_selected()
             .then(|| VdcPixel::from_bits(value))

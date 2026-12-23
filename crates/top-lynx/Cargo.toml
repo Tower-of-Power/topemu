@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-lynx"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Atari Lynx family hardware for TopEmu"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-audio = { path = "../top-audio" }
+top-bus = { path = "../top-bus" }
+top-state = { path = "../top-state" }
+
+[package.metadata.top-arch]
+layer = "family"
+deps = ["top-audio"]

@@ -5,9 +5,29 @@ use alloc::vec::Vec;
 
 use sha2::{Digest, Sha256};
 use top_audio::pce::{OutputPath, PceMixer};
+use top_cart::pce::card::{
+    self as mapper, CardState,
+    arcade::{self, PceArcadeView},
+};
 use top_huc6270::{Vdc, vce::Vce, vpc::Vpc};
 use top_huc6280::{Cpu, Phase, Snapshot};
 use top_hucpsg::{Psg, PsgScalars};
+use top_pce::{
+    cd::{
+        self, AdpcmView, BRAM_CHUNK, BRAM_PATH, BramState, CdBoard, SUPER_CHUNK, SUPER_PATH,
+        SUPER_RAM, SuperState, adpcm,
+    },
+    expansion::{CdExpansion, CdState, Expansion},
+    input::{
+        self, PadState, PceButtons,
+        memory_base::{self, MemoryBaseState},
+        port::PortState,
+    },
+    ld::{self, PacState},
+    profile::PceProfile,
+    sound::{self, SoundState},
+    video::{self, Clock, Raster, Saved, SavedSecondary, VceImage, VdcImage, Video},
+};
 use top_state::{
     Form, Get, MachineIdentity, MemBlock, MemId, Pod, Put, Scratch, StateError, Stateful,
     file::{
@@ -18,27 +38,9 @@ use top_state::{
 use top_time::{PceTimebase as Grid, Time};
 
 use super::{
-    PceController,
+    PceController, PceStateExt,
     board::{self, MASTER, Machine, Pce, PceAccessories, PceError, PceHostInput, QUEUE},
-    cd::{
-        self, AdpcmView, CdBoard, adpcm,
-        board::{BRAM_CHUNK, BRAM_PATH, BramState, SUPER_CHUNK, SUPER_PATH, SUPER_RAM, SuperState},
-    },
     debug::cpu_timing,
-    expansion::{CdState, Expansion},
-    input::{
-        self, PadState, PceButtons,
-        memory_base::{self, MemoryBaseState},
-        port::PortState,
-    },
-    ld::{self, PacState},
-    mapper::{
-        self, CardState,
-        arcade::{self, PceArcadeView},
-    },
-    profile::PceProfile,
-    sound::{self, SoundState},
-    video::{self, Clock, Raster, Saved, SavedSecondary, VceImage, VdcImage, Video},
 };
 use crate::System;
 
@@ -50,7 +52,8 @@ const PORT_VERSION: u16 = 2;
 const EPOCH: u32 = 1;
 const CD_EPOCH: u32 = 2;
 const CD_POLICY: &[u8] = b"PCE CD data and audio v2";
-const ARCADE_POLICY: &[u8] = b"PCE Arcade Card ports v1";
+// Version 1 states omitted the card DRAM, so they must not load.
+const ARCADE_POLICY: &[u8] = b"PCE Arcade Card ports v2";
 const SINGLE_POLICY: &[u8] = b"PCE single VDC/VCE v1; master lattice; tie order 1; VCE tap 1";
 const SGX_POLICY: &[u8] = b"PCE SuperGrafx v1; master lattice; VDC0 then VDC1; VPC then VCE";
 const LIVE_VIDEO_VERSION: u16 = 2;
@@ -112,8 +115,7 @@ impl Parameters {
             return Err(PceError::CdMedia);
         }
         for disc in discs {
-            self.media
-                .push(cd::board::medium(disc).ok_or(PceError::CdMedia)?);
+            self.media.push(cd::medium(disc).ok_or(PceError::CdMedia)?);
         }
         self.cd = Some(board);
         Ok(())
@@ -127,7 +129,7 @@ impl Parameters {
                 .collect(),
         );
         for (medium, side) in self.media[1..].iter_mut().zip(sides) {
-            medium.hash = crate::mld::manifest_digest(core::slice::from_ref(side));
+            medium.hash = top_laseractive::manifest_digest(core::slice::from_ref(side));
         }
         if let Some(card) = card {
             self.media.push(Medium {
@@ -585,7 +587,7 @@ impl Machine {
             mix: self.devices.sound.save(),
             board: self.board,
             video: self.devices.video.save(),
-            cd: cd.map(super::expansion::CdExpansion::save),
+            cd: cd.map(CdExpansion::save),
             pac: cd.and_then(|cd| cd.drive.pac.as_ref()).map(|pac| pac.state),
             bram: self.devices.expansion.bram().map(|(_, gate)| gate),
             adpcm: cd.map_or_else(AdpcmView::default, |cd| cd.adpcm.state),
@@ -654,10 +656,10 @@ impl Stateful for Machine {
             base.state = core.memory_base.expect("validated Memory Base state");
         }
         if let (Some(chips), Some(saved)) = (self.devices.video.chips_mut(), &s.single) {
-            chips.load(saved);
             if let (Some(second), Some(saved)) = (&mut chips.secondary, &s.secondary) {
                 second.load(saved);
             }
+            chips.load(saved);
         } else {
             self.devices.video = Video::Blank(core.video);
         }
@@ -738,11 +740,12 @@ impl Stateful for Machine {
         const _: () = assert!(
             MemId::ordered(&[
                 adpcm::RAM,
-                cd::board::BRAM,
+                arcade::RAM,
+                cd::BRAM,
                 mapper::RAM,
                 mapper::TENNOKOE_RAM,
-                cd::board::WORK,
-                cd::board::STAGED,
+                cd::WORK,
+                cd::STAGED,
                 memory_base::RAM,
                 board::WRAM,
                 sound::WAVE,
@@ -757,6 +760,9 @@ impl Stateful for Machine {
         );
         if let Expansion::Cd(cd) = &self.devices.expansion {
             f(&cd.adpcm.ram);
+            if let Some(card) = &cd.arcade {
+                f(&card.ram);
+            }
         }
         if let Some((ram, _)) = self.devices.expansion.bram() {
             f(ram);
@@ -789,6 +795,9 @@ impl Stateful for Machine {
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         if let Expansion::Cd(cd) = &mut self.devices.expansion {
             f(&mut cd.adpcm.ram);
+            if let Some(card) = &mut cd.arcade {
+                f(&mut card.ram);
+            }
         }
         if let Some((ram, _)) = self.devices.expansion.bram_mut() {
             f(ram);
@@ -1212,53 +1221,38 @@ pub struct PceFileTools {
     pub bound: usize,
 }
 
-impl System<Pce> {
-    #[must_use]
-    pub const fn pce_positional_len(&self) -> usize {
-        top_state::size_bound(&self.machine)
+impl PceStateExt for System<Pce> {
+    fn pce_positional_len(&self) -> usize {
+        top_state::size_bound(self.state())
     }
 
-    #[must_use]
-    pub const fn pce_fingerprint(&self) -> [u8; 16] {
-        self.machine.identity_fingerprint()
+    fn pce_fingerprint(&self) -> [u8; 16] {
+        self.state().identity_fingerprint()
     }
 
-    #[must_use]
-    pub const fn pce_schema_digest(&self) -> u64 {
-        self.machine.schema_digest()
+    fn pce_schema_digest(&self) -> u64 {
+        self.state().schema_digest()
     }
 
-    /// # Errors
-    /// Refuses a provisional cut or short output buffer.
-    pub fn pce_encode(
-        &self,
-        out: &mut [u8],
-        scratch: &mut Scratch<Machine>,
-    ) -> Result<(), StateError> {
-        top_state::encode(&self.machine, Form::Positional, out, scratch)
+    fn pce_encode(&self, out: &mut [u8], scratch: &mut Scratch<Machine>) -> Result<(), StateError> {
+        top_state::encode(self.state(), Form::Positional, out, scratch)
     }
 
-    /// # Errors
-    /// Rejects an incompatible or malformed state before applying it.
-    pub fn pce_decode(
+    fn pce_decode(
         &mut self,
         input: &[u8],
         scratch: &mut Scratch<Machine>,
     ) -> Result<(), StateError> {
-        top_state::decode(&mut self.machine, Form::Positional, input, scratch)?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+        self.access(&board::owner::KEY)
+            .replace_state(|machine| top_state::decode(machine, Form::Positional, input, scratch))
     }
 
-    /// # Errors
-    /// Refuses unregistered schemas or unrepresentable state buffer sizes.
-    pub fn pce_file_tools(&self) -> Result<PceFileTools, Error> {
+    fn pce_file_tools(&self) -> Result<PceFileTools, Error> {
         let mut scratch = self.state_scratch();
         let (bound, chunks) = self
-            .machine
-            .sys
+            .machine()
             .params
-            .with_file(|id| file::buffer_requirements(&self.machine, id, &mut scratch))?;
+            .with_file(|id| file::buffer_requirements(self.state(), id, &mut scratch))?;
         Ok(PceFileTools {
             scratch,
             directory: Directory::try_new(chunks)?,
@@ -1266,34 +1260,29 @@ impl System<Pce> {
         })
     }
 
-    /// # Errors
-    /// Refuses a provisional cut, unregistered schemas or a short output buffer.
-    pub fn pce_save_file(&self, out: &mut [u8], tools: &mut PceFileTools) -> Result<usize, Error> {
-        self.machine
-            .sys
+    fn pce_save_file(&self, out: &mut [u8], tools: &mut PceFileTools) -> Result<usize, Error> {
+        self.machine()
             .params
-            .with_file(|id| file::encode(&self.machine, id, out, &mut tools.scratch))
+            .with_file(|id| file::encode(self.state(), id, out, &mut tools.scratch))
     }
 
-    /// # Errors
-    /// Rejects an incompatible or malformed state before applying it.
-    pub fn pce_load_file(
+    fn pce_load_file(
         &mut self,
         input: &[u8],
         tools: &mut PceFileTools,
     ) -> Result<LoadReport, Error> {
-        let params = self.machine.sys.params.duplicate();
-        let report = params.with_file(|id| {
-            file::decode(
-                &mut self.machine,
-                id,
-                input,
-                &mut tools.scratch,
-                &mut tools.directory,
-                MediaPolicy::Require,
-            )
-        })?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(report)
+        let params = self.machine().params.duplicate();
+        self.access(&board::owner::KEY).replace_state(|machine| {
+            params.with_file(|id| {
+                file::decode(
+                    machine,
+                    id,
+                    input,
+                    &mut tools.scratch,
+                    &mut tools.directory,
+                    MediaPolicy::Require,
+                )
+            })
+        })
     }
 }

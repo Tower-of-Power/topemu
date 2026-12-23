@@ -6,10 +6,10 @@ use top_6502::Direction;
 use top_time::{A7800Timebase, Time};
 
 use super::{
-    A7800, A7800TimingProfile, BiosRole, BoardConfig, BusMaster, Config, FrameEnd, PowerOnError,
-    System,
-    board::Bios,
+    A7800, A7800Ext, A7800StateExt, A7800TimingProfile, Bios, BiosRole, BoardConfig, BusMaster,
+    Config, FrameEnd, Machine, PowerOnError, System,
     decode::{Control, Decode, Target},
+    owner,
 };
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
@@ -38,13 +38,23 @@ pub(super) fn configured(config: Config, program: &[u8]) -> System<A7800> {
 
 fn sound_fixture(config: Config, program: &[u8], payload_len: usize) -> System<A7800> {
     let region = config.timing();
-    let len = BiosRole::for_region(region).len();
+    let len = BiosRole::for_region(region).image_len();
     let mut image = vec![0xea; len];
     image[..program.len()].copy_from_slice(program);
     let [lo, hi] = (u16::MAX - u16::try_from(len - 1).unwrap()).to_le_bytes();
     image[len - 4..len - 2].copy_from_slice(&[lo, hi]);
     let payload = vec![0x5a; payload_len];
-    System::<A7800>::power_on(config, &payload, Bios::synthetic(&image), INSTANCE, None).unwrap()
+    A7800::power_on_with_bios(config, &payload, Bios::synthetic(&image), INSTANCE, None).unwrap()
+}
+
+/// Place the machine in an authored state at the current cut.
+pub(super) fn tamper<T>(system: &mut System<A7800>, op: impl FnOnce(&mut Machine) -> T) -> T {
+    let cut = system.cut();
+    let mut access = system.access(&owner::KEY);
+    let mut pass = access.begin_pass();
+    let value = op(pass.machine_mut());
+    pass.commit(cut);
+    value
 }
 
 fn run(machine: &mut System<A7800>, edge: u64) {
@@ -126,15 +136,16 @@ fn overlay_rom_and_open_bus_follow_latch() {
             assert_eq!(system.a7800_peek(master, 0xc000), ntsc_padding);
         }
         run(&mut system, 1800);
-        let m = &mut system.machine.sys;
-        assert_eq!(m.bus.control.bits, 2);
-        let cycle = Decode::new(m.bus.control, 0x031f, BusMaster::Sally, false);
-        assert!(cycle.inptctrl);
-        m.transfer(cycle, 0x031f, Direction::Write(0xf7), 1803);
-        assert_eq!(m.bus.control.bits, 7);
-        let cycle = Decode::new(m.bus.control, 0x0008, BusMaster::Sally, false);
-        assert!(!cycle.inptctrl);
-        m.transfer(cycle, 0x0008, Direction::Write(0xfd), 1814);
+        tamper(&mut system, |m| {
+            assert_eq!(m.bus.control.bits, 2);
+            let cycle = Decode::new(m.bus.control, 0x031f, BusMaster::Sally, false);
+            assert!(cycle.inptctrl);
+            m.transfer(cycle, 0x031f, Direction::Write(0xf7), 1803);
+            assert_eq!(m.bus.control.bits, 7);
+            let cycle = Decode::new(m.bus.control, 0x0008, BusMaster::Sally, false);
+            assert!(!cycle.inptctrl);
+            m.transfer(cycle, 0x0008, Direction::Write(0xfd), 1814);
+        });
         assert_eq!(system.a7800_inptctrl(), 7);
         assert_eq!(system.a7800_peek(BusMaster::Sally, base), 0x5a);
         assert_eq!(system.a7800_peek(BusMaster::Sally, 0x2800), 0xfd);
@@ -149,7 +160,7 @@ fn bios_resolution_requires_the_region_hash() {
         let role = BiosRole::for_region(region);
         assert!(matches!(System::a7800_power_on(config, &[], &[], INSTANCE),
             Err(PowerOnError::BiosMissing(actual)) if actual == role));
-        let bad = vec![0; role.len()];
+        let bad = vec![0; role.image_len()];
         assert!(
             matches!(System::a7800_power_on(config, &[], &[&bad], INSTANCE),
             Err(PowerOnError::BiosWrong(actual)) if actual == role)
@@ -188,10 +199,10 @@ fn fallback_cuts_once_after_the_granted_effect() {
 fn compatibility_mapper_snoops_tia_writes_and_masks_cartridge_addresses() {
     // 3F's bank command is an A12-low transfer directed to the TIA as well.
     let mut cart = [0; 8192];
-    for (value, bank) in cart.chunks_exact_mut(2048).enumerate() {
-        bank.fill(value as u8);
+    for (value, bank) in (0..).zip(cart.chunks_exact_mut(2048)) {
+        bank.fill(value);
     }
-    let mut system = System::<A7800>::assemble(
+    let mut system = A7800::assemble(
         Config::default(),
         &cart,
         Bios::synthetic(&[0; 4096]),
@@ -202,23 +213,24 @@ fn compatibility_mapper_snoops_tia_writes_and_masks_cartridge_addresses() {
         Some(top_cart::A2600Scheme::ThreeF),
     )
     .unwrap();
-    let machine = &mut system.machine.sys;
-    machine.bus.control = Control {
-        bits: 13,
-        writes: 2,
-    };
-    let mut proposal = machine.cpu.proposal().unwrap();
-    proposal.pin_address = 0xc03f;
-    proposal.direction = Direction::Write(2);
-    let decode = Decode::new(
-        machine.bus.control,
-        proposal.pin_address,
-        BusMaster::Sally,
-        false,
-    );
-    assert_eq!(decode.target, Target::Tia);
-    assert_eq!(decode.period(machine.bus.control), A7800Timebase::CPU_SLOW);
-    machine.transfer_cpu(decode, proposal, 121);
+    tamper(&mut system, |machine| {
+        machine.bus.control = Control {
+            bits: 13,
+            writes: 2,
+        };
+        let mut proposal = machine.cpu.proposal().unwrap();
+        proposal.pin_address = 0xc03f;
+        proposal.direction = Direction::Write(2);
+        let decode = Decode::new(
+            machine.bus.control,
+            proposal.pin_address,
+            BusMaster::Sally,
+            false,
+        );
+        assert_eq!(decode.target, Target::Tia);
+        assert_eq!(decode.period(machine.bus.control), A7800Timebase::CPU_SLOW);
+        machine.transfer_cpu(decode, proposal, 121);
+    });
     for address in [0x1000, 0x7000, 0xf000] {
         assert_eq!(system.a7800_peek(BusMaster::Sally, address), 2);
     }
@@ -288,13 +300,15 @@ fn state_round_trips_on_both_sides_of_a_cpu_effect() {
 }
 
 #[test]
-#[ignore = "M-A78 general check: fill golden"]
 fn flat_identity_golden() {
     let system = fixture(A7800TimingProfile::Ntsc, &[0x4c, 0, 0xf0]);
-    panic!(
-        "replace with identity assertions for schema {:016x} and fingerprint {:02x?}",
-        system.a7800_schema_digest(),
-        system.a7800_fingerprint()
+    assert_eq!(system.a7800_schema_digest(), 0xae4b_a118_dcb5_f165);
+    assert_eq!(
+        system.a7800_fingerprint(),
+        [
+            0x29, 0x95, 0x64, 0xc9, 0x2a, 0x50, 0x45, 0x24, 0x05, 0xee, 0x2c, 0x12, 0x53, 0x1c,
+            0xdb, 0x92
+        ]
     );
 }
 
@@ -310,10 +324,8 @@ fn bus_trace_switches_speed_on_the_next_grant_and_resolves_sram_aliases() {
     ];
     let mut system = fixture(A7800TimingProfile::Ntsc, &program);
     let mut strobes = vec![];
-    system
-        .machine
-        .sys
-        .advance(
+    tamper(&mut system, |m| {
+        m.advance(
             0,
             None,
             super::slots::Trace {
@@ -330,7 +342,8 @@ fn bus_trace_switches_speed_on_the_next_grant_and_resolves_sram_aliases() {
                 }),
             },
         )
-        .unwrap();
+    })
+    .unwrap();
     let latch = strobes
         .iter()
         .position(|&(_, addr, direction, _)| addr == 8 && matches!(direction, Direction::Write(2)))
@@ -394,9 +407,10 @@ mod cartridge_sound {
     }
 
     fn write(system: &mut System<A7800>, address: u16, data: u8) {
-        let m = &mut system.machine.sys;
-        let decoded = Decode::new(m.bus.control, address, BusMaster::Sally, false);
-        m.transfer(decoded, address, Direction::Write(data), 2000);
+        tamper(system, |m| {
+            let decoded = Decode::new(m.bus.control, address, BusMaster::Sally, false);
+            m.transfer(decoded, address, Direction::Write(data), 2000);
+        });
     }
 
     #[test]
@@ -438,8 +452,9 @@ mod cartridge_sound {
         };
         assert!(overlay.pokey_4000_write_only(2 * 0xc000));
         run(&mut system, 2000);
-        system.machine.sys.bus.sound =
-            super::super::sound::ConnectorSound::new(overlay, 2 * 0xc000);
+        tamper(&mut system, |m| {
+            m.bus.sound = super::super::sound::ConnectorSound::new(overlay, 2 * 0xc000);
+        });
         write(&mut system, 0x7ff1, 0x1b);
         assert_eq!(
             system.a7800_cartridge_pokey_audio()[0].unwrap().stems,
@@ -452,7 +467,7 @@ mod cartridge_sound {
     }
 
     fn half_clock(system: &System<A7800>) -> u64 {
-        let state = system.machine.sys.bus.sound.snapshot()[0].unwrap();
+        let state = system.machine().bus.sound.snapshot()[0].unwrap();
         let mut chip = top_pokey::Pokey::new();
         top_state::Stateful::load_scalars(&mut chip, &state);
         chip.half_clock()
@@ -475,12 +490,13 @@ mod cartridge_sound {
                 ],
                 0x8000,
             );
-            let m = &mut system.machine.sys;
-            m.maria.write_register(0x2c, 0x18);
-            m.maria.write_register(0x30, 0);
-            m.maria.write_register(0x3c, 0x40);
-            assert!(m.bus.ram.write(0, &[0, 0x19, 0, 0, 0x19, 0]));
-            assert!(m.bus.ram.write(0x100, &[0, 0]));
+            tamper(&mut system, |m| {
+                m.maria.write_register(0x2c, 0x18);
+                m.maria.write_register(0x30, 0);
+                m.maria.write_register(0x3c, 0x40);
+                assert!(m.bus.ram.write(0, &[0, 0x19, 0, 0, 0x19, 0]));
+                assert!(m.bus.ram.write(0x100, &[0, 0]));
+            });
             system
         };
         let mut probe = fixture();
@@ -629,15 +645,15 @@ mod cartridge_sound {
                 assert_eq!(system.a7800_peek(BusMaster::Sally, base + 14) & 1, 0);
             }
             assert_eq!(
-                system.machine.sys.cartridge_irq_low(),
+                system.machine().cartridge_irq_low(),
                 routes.pokey_1 || routes.pokey_2
             );
             write(&mut system, 0x045e, 0);
             assert_eq!(system.a7800_peek(BusMaster::Sally, 0x045e) & 1, 1);
             assert_eq!(system.a7800_peek(BusMaster::Sally, 0x044e) & 1, 0);
-            assert_eq!(system.machine.sys.cartridge_irq_low(), routes.pokey_2);
+            assert_eq!(system.machine().cartridge_irq_low(), routes.pokey_2);
             write(&mut system, 0x044e, 0);
-            assert!(!system.machine.sys.cartridge_irq_low());
+            assert!(!system.machine().cartridge_irq_low());
         }
     }
 
@@ -699,6 +715,15 @@ mod cartridge_sound {
         pcm.0
     }
 
+    fn pcm_digest(region: A7800TimingProfile) -> u64 {
+        let bytes: Vec<u8> = pcm_stream(region)
+            .iter()
+            .flatten()
+            .flat_map(|sample| sample.to_le_bytes())
+            .collect();
+        top_state::xxh64(0, &bytes)
+    }
+
     #[test]
     fn pokey_pcm_phase_and_restore_ntsc() {
         pcm_stream(A7800TimingProfile::Ntsc);
@@ -710,21 +735,13 @@ mod cartridge_sound {
     }
 
     #[test]
-    #[ignore = "M-A78 general check: fill golden"]
     fn pokey_pcm_golden_ntsc() {
-        panic!(
-            "replace with NTSC PCM assertion: {:?}",
-            pcm_stream(A7800TimingProfile::Ntsc)
-        );
+        assert_eq!(pcm_digest(A7800TimingProfile::Ntsc), 0x0ef1_1f19_261d_4feb);
     }
 
     #[test]
-    #[ignore = "M-A78 general check: fill golden"]
     fn pokey_pcm_golden_pal() {
-        panic!(
-            "replace with PAL PCM assertion: {:?}",
-            pcm_stream(A7800TimingProfile::Pal)
-        );
+        assert_eq!(pcm_digest(A7800TimingProfile::Pal), 0xfa33_f87b_ff1d_33c0);
     }
 }
 
@@ -744,7 +761,7 @@ mod xm {
         config.cartridge.controllers[1] = Controller::AtariVox;
         config.cartridge.pokey = Pokey::At0450;
         let hsc = crate::a7800::expansion::HighScore::with_sram(media).unwrap();
-        let mut firmware = vec![0xea; BiosRole::for_region(region).len()];
+        let mut firmware = vec![0xea; BiosRole::for_region(region).image_len()];
         let length = firmware.len();
         firmware[..7].copy_from_slice(&[
             0xa9,
@@ -765,7 +782,7 @@ mod xm {
             };
             0x8000
         ];
-        let mut system = System::<A7800>::assemble(
+        let mut system = A7800::assemble(
             config,
             &payload,
             Bios::synthetic(&firmware),
@@ -782,9 +799,10 @@ mod xm {
 
     fn write(system: &mut System<A7800>, address: u16, data: u8) {
         let at = system.cut().edge;
-        let m = &mut system.machine.sys;
-        let decoded = Decode::new(m.bus.control, address, BusMaster::Sally, false);
-        m.transfer(decoded, address, Direction::Write(data), at);
+        tamper(system, |m| {
+            let decoded = Decode::new(m.bus.control, address, BusMaster::Sally, false);
+            m.transfer(decoded, address, Direction::Write(data), at);
+        });
     }
 
     #[test]
@@ -914,7 +932,7 @@ mod xm {
             assert_eq!(*system.a7800_xm_ym2151().unwrap(), expected);
             write(&mut system, 0x0470, 0x80);
             assert_eq!(system.a7800_peek(BusMaster::Sally, 0x0461), 1);
-            assert!(!system.machine.sys.cartridge_irq_low());
+            assert!(!system.machine().cartridge_irq_low());
         }
     }
 }

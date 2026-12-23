@@ -5,6 +5,9 @@
 //! writes each as `design-<scene>.png`, for a person to look at what the
 //! design tokens (`top_ui::design`, frontend.md "Design tokens") come to
 //! on screen.
+#[path = "support/a7800_screens.rs"]
+mod a7800_screens;
+
 use std::{collections::BTreeMap, num::NonZeroU64};
 
 use top_gfx::{
@@ -406,6 +409,30 @@ fn running_game_shows_toolbar_and_status() {
     // A command that is unavailable says so to a screen reader as well.
     assert!(state.node(Role::Button, "Load state").1.is_disabled());
     state.dump("running");
+}
+
+/// The toolbar the player keeps during play (#2120): in its own room above
+/// the picture, first with the menu bar over it as play starts, then alone.
+#[test]
+fn player_keeps_the_toolbar_during_play() {
+    let mut gallery = gallery();
+    gallery.shell.library.view.toolbar_in_play = true;
+    let model = ShellModel {
+        audience: top_ui::shell::Audience::Player,
+        motion: top_ui::motion::Motion::REDUCED,
+        ..running(&EMPTY)
+    };
+    let starting = gallery.settled(model);
+    starting.node(Role::Button, "View");
+    starting.dump("toolbar-in-play-menu-bar");
+    for _ in 0..180 {
+        gallery.frame(model, [], |_, _| {});
+    }
+    let alone = gallery.see().frame(model, [], |_, _| {});
+    alone.node(Role::Toolbar, "Emulator commands");
+    assert!(alone.find(Role::Button, "View").is_none());
+    assert_eq!(alone.output.video_rect, starting.output.video_rect);
+    alone.dump("toolbar-in-play");
 }
 
 #[test]
@@ -2877,13 +2904,13 @@ fn atari_2600_secam_console_disables_the_tv_type_switch() {
     state.dump("atari-console-bar-secam");
 }
 
-/// The Atari 2600 settings rows as a desktop offers them.
-struct A2600Rows(
+/// Settings schema and its defaults for the gallery.
+struct GalleryOptions(
     Vec<top_host_api::OptionCategory>,
     Vec<top_host_api::OptionDef>,
 );
 
-impl top_host_api::OptionSet for A2600Rows {
+impl top_host_api::OptionSet for GalleryOptions {
     fn categories(&self) -> &[top_host_api::OptionCategory] {
         &self.0
     }
@@ -2898,9 +2925,9 @@ impl top_host_api::OptionSet for A2600Rows {
     }
 }
 
-fn a2600_rows() -> A2600Rows {
+fn a2600_rows() -> GalleryOptions {
     let (categories, rows) = top_session::a2600_option_schema(true);
-    A2600Rows(categories, rows)
+    GalleryOptions(categories, rows)
 }
 
 #[test]
@@ -3182,7 +3209,7 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
     };
 
     let (categories, rows) = top_session::ngp_option_schema();
-    let options = A2600Rows(categories, rows);
+    let options = GalleryOptions(categories, rows);
     let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
     let row = |key, label, status: &str| BiosRow {
         key,
@@ -3512,7 +3539,7 @@ fn lspc_raster_page_shows_the_beam_and_auto_animation() {
 #[test]
 fn the_pocket_lcd_settings_are_on_the_console_page() {
     let (categories, rows) = top_session::ngp_option_schema();
-    let options = A2600Rows(categories, rows);
+    let options = GalleryOptions(categories, rows);
     let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
     let model = |integrity_mode| SettingsModel {
         options: &options,
@@ -4178,7 +4205,7 @@ fn neogeo_system_aes_panel_shows_card_banks_and_generic_protection() {
 #[test]
 fn the_pocket_hle_bios_setting_states_its_limits_and_locks_under_integrity() {
     let (categories, rows) = top_session::ngp_option_schema();
-    let options = A2600Rows(categories, rows);
+    let options = GalleryOptions(categories, rows);
     let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
     let model = |integrity_mode| SettingsModel {
         options: &options,
@@ -4962,7 +4989,7 @@ fn ngcd_universe_card_prep_button_emits_edit_and_respects_busy_and_running_state
         })
     }
 
-    let options = A2600Rows(Vec::new(), Vec::new());
+    let options = GalleryOptions(Vec::new(), Vec::new());
     let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
     let make_model = |ngcd_card_prep| SettingsModel {
         options: &options,
@@ -5069,7 +5096,7 @@ fn audio_latency_page_renders_fallback_and_emits_target_edit() {
         })
     }
 
-    let options = A2600Rows(Vec::new(), Vec::new());
+    let options = GalleryOptions(Vec::new(), Vec::new());
     let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
     let model = SettingsModel {
         options: &options,
@@ -5230,7 +5257,7 @@ fn the_game_boy_bios_settings_controls_and_refusal_screens() {
         key: key.into(),
         label: label.into(),
     };
-    let options = A2600Rows(
+    let options = GalleryOptions(
         vec![
             OptionCategory {
                 key: "general".into(),
@@ -6093,7 +6120,7 @@ fn jag_bus_timeline_lists_waiters_refresh_and_page_changes() {
 
 /// The rows the desktop offers for a Jaguar: the session's own, and the
 /// console and port rows of the host.
-fn jaguar_rows(cd: bool) -> A2600Rows {
+fn jaguar_rows(cd: bool) -> GalleryOptions {
     use top_host_api::{EnhancementClass, OptionDef, OptionValue};
     let (categories, session) = top_session::jag::option_schema(cd);
     let row = |key: &str, label: &str, values: &[(&str, &str)], default: &str| OptionDef {
@@ -6157,7 +6184,7 @@ fn jaguar_rows(cd: bool) -> A2600Rows {
             "pad",
         ));
     }
-    A2600Rows(categories, rows)
+    GalleryOptions(categories, rows)
 }
 
 /// The library sidebar lists Jaguar and Jaguar CD as two systems.
@@ -6193,7 +6220,7 @@ fn jaguar_and_jaguar_cd_are_two_library_systems() {
     let shown = gallery.see().page([], |ui| {
         list.show(ui);
     });
-    for name in ["Jaguar, 1 game", "Jaguar CD, 1 game"] {
+    for name in ["Atari - Jaguar, 1 game", "Atari - Jaguar CD, 1 game"] {
         shown.node(Role::Button, name);
     }
     shown.dump("jaguar-library");

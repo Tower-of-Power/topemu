@@ -59,6 +59,7 @@ impl MdCpuOnly {
 
 impl Composition for MdCpuOnly {
     type Machine = MdIsland;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
 
     fn table(kind: TableKind) -> &'static ResourceTable {
         match kind {
@@ -109,6 +110,7 @@ impl MdWithDormantMaster {
 #[cfg(feature = "md-bench")]
 impl Composition for MdWithDormantMaster {
     type Machine = MdIsland<3>;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
 
     fn table(kind: TableKind) -> &'static ResourceTable {
         match kind {

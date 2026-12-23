@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Game Boy Advance Game Pak resolver: header, save hardware and board wiring.
 //!
-//! Hardware behaviour lives in the `top_core::gba::cart` headers. This module
+//! Hardware behaviour lives in the [`cart`] headers. This module
 //! owns the typed decision that precedes construction (ADR-0034, D6).
 //!
 //! # Save hardware precedence
@@ -45,6 +45,9 @@
 //! proof of it: [`BoardProfile::rtc_detected`] reports a clock that rests on
 //! it alone. An e-Reader never has a clock, and neither does a catalogued
 //! Video Pak.
+
+pub mod cart;
+pub mod ports;
 
 use alloc::vec::Vec;
 

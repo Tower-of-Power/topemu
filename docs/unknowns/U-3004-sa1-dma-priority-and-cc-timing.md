@@ -4,14 +4,14 @@ component: "SA-1 DMA and CC1/CC2"
 question: "How does `DPRIO` interleave CPU and DMA, does `DTC = 0` transfer 0 or 65,536 bytes, does DMA bypass write protection, and how does CC1 double-buffer tiles in I-RAM?"
 impact: medium
 impact_note: "concurrent CPU/DMA timing, CC1 S-CPU DMA races, and CC2 bank selection"
-filed_from: "[SA-1 coprocessor specification](../../crates/top-core/src/snes/chips/sa1.rs) (issue #904) on 2026-12-20"
+filed_from: "[SA-1 coprocessor specification](../../crates/top-snes/src/chips/sa1.rs) (issue #904) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3004 — DPRIO CPU/DMA interleaving, DTC = 0 count, DMA write protection, and CC1/CC2 pipeline timing
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — SA-1 coprocessor specification (`crates/top-core/src/snes/chips/sa1.rs`), S-SNES-SA1 #904, M-SNES epic #651
+- Source keys and contract — SA-1 coprocessor specification (`crates/top-snes/src/chips/sa1.rs`), S-SNES-SA1 #904, M-SNES epic #651
 
 ## Question
 
@@ -31,4 +31,4 @@ Run a hardware test ROM on an SA-1 cartridge measuring SA-1 loop progress during
 
 ## Current implementation choice
 
-Follow Mesen2's normal DMA and CC1/CC2 baseline (CPU stalled during normal DMA, `DTC = 0` transfers 0 bytes, write protection bypassed during DMA, on-demand CC1 tile conversion, `row & 1` CC2 bank selection, `DMAEN = 0` resets CC2 row counter; `crates/top-core/src/snes/chips/sa1.rs`, notes 5–6).
+Follow Mesen2's normal DMA and CC1/CC2 baseline (CPU stalled during normal DMA, `DTC = 0` transfers 0 bytes, write protection bypassed during DMA, on-demand CC1 tile conversion, `row & 1` CC2 bank selection, `DMAEN = 0` resets CC2 row counter; `crates/top-snes/src/chips/sa1.rs`, notes 5–6).

@@ -4,14 +4,14 @@ component: "5A22 math ALU"
 question: "Does the multiply/divide ALU pause during DMA/HDMA/refresh, and what happens when $4203/$4206 is written on the exact final cycle of an active op?"
 impact: medium
 impact_note: "early ALU reads and tight back-to-back math loops."
-filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-core/src/snes/board.rs) specifications (issue #778) on 2026-12-20"
+filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-snes/src/board.rs) specifications (issue #778) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1508 — 5A22 multiply/divide ALU clocking during DMA/refresh and write-on-last-cycle behaviour
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — 5A22 board specification (`crates/top-core/src/snes/board.rs`), S-SNES-CPU #778, M-SNES epic #651
+- Source keys and contract — 5A22 board specification (`crates/top-snes/src/board.rs`), S-SNES-CPU #778, M-SNES epic #651
 
 ## Question
 

@@ -34,26 +34,34 @@ demo-count = { $count ->
         [one] One save state
        *[other] { $count } save states
     }
+# Context: x
 demo-console = Insert the Mega Drive cartridge
+# Context: x
 demo-button =
     .label = Open settings
 -brand = TopEmu
+# Context: x
 demo-about = About { -brand }
 """
 
 TARGET_FTL = """\
 ### Comentário do recurso.
 
+# Context: x
 demo-hello = Olá, { $name }!
+# Context: x
 demo-count = { $count ->
         [0] Nenhum estado salvo
         [one] { $count } estado salvo
        *[other] { $count } estados salvos
     }
+# Context: x
 demo-console = Insira o cartucho de Mega Drive
+# Context: x
 demo-button =
     .label = Abrir configurações
 -brand = TopEmu
+# Context: x
 demo-about = Sobre o { -brand }
 """
 
@@ -142,7 +150,7 @@ class TreeCase(unittest.TestCase):
     def target(self, text=TARGET_FTL, lock=True):
         write(self.root, "pt-BR/demo.ftl", text)
         if lock:
-            sync.write_lock("pt-BR", self.root)
+            sync.write_locks("pt-BR", self.root)
 
     def lint_errors(self, text):
         self.target(text)
@@ -335,19 +343,21 @@ class GlossaryTests(unittest.TestCase):
 class LockStatusTests(TreeCase):
     def test_lock_round_trip(self):
         self.target()
-        lock = sync.read_lock("pt-BR", self.root)
+        locks = sync.read_locks("pt-BR", self.root)
+        self.assertEqual(list(locks), ["demo.ftl"])
+        lock = locks["demo.ftl"]
         source = sync.load_catalogue("en-US", self.root)
         self.assertEqual(set(lock), set(source.entries))
         for key, digest in lock.items():
             self.assertEqual(digest, source.entries[key].digest())
-        text = (self.root / "pt-BR" / "sources.lock").read_text(encoding="utf-8")
+        text = (self.root / "pt-BR" / "demo.lock").read_text(encoding="utf-8")
         self.assertTrue(text.startswith(sync.LOCK_HEADER))
         body = [line for line in text.splitlines() if not line.startswith("#")]
         self.assertEqual(body, sorted(body))
 
     def test_missing_lock_reads_empty(self):
         self.target(lock=False)
-        self.assertEqual(sync.read_lock("pt-BR", self.root), {})
+        self.assertEqual(sync.read_locks("pt-BR", self.root), {})
         # Every translated id is then stale.
         self.assertEqual(len(sync.status("pt-BR", self.root).stale), 6)
 
@@ -375,6 +385,65 @@ class LockStatusTests(TreeCase):
         write(self.root, "en-XA/demo.ftl", "demo-hello = x\n")
         (self.root / "empty").mkdir()
         self.assertEqual(sync.target_locales(self.root), ["pt-BR"])
+
+
+class FamilyFileTests(TreeCase):
+    """A second file per locale loads, lints and locks on its own."""
+
+    def setUp(self):
+        super().setUp()
+        write(self.root, "en-US/jag.ftl", "# Context: x\njag-bus = Memory bus of { -brand }\n")
+        write(self.root, "pt-BR/jag.ftl", "# Context: x\njag-bus = Barramento do { -brand }\n")
+        self.target()
+
+    def test_loads_lints_and_locks(self):
+        self.assertEqual(sync.load_catalogue("pt-BR", self.root).entries["jag-bus"].file, "jag.ftl")
+        self.assertEqual(sync.lint("pt-BR", self.root).errors, [])
+        self.assertTrue(sync.status("pt-BR", self.root).clean)
+        locks = sync.read_locks("pt-BR", self.root)
+        self.assertEqual(set(locks["jag.ftl"]), {"jag-bus"})
+        self.assertNotIn("jag-bus", locks["demo.ftl"])
+
+    def test_a_family_string_touches_only_family_files(self):
+        def snapshot():
+            return {p.relative_to(self.root).as_posix(): p.read_bytes() for p in self.root.rglob("*.*")}
+
+        before = snapshot()
+        write(self.root, "en-US/jag.ftl", "# Context: x\njag-bus = Memory bus of { -brand }\njag-new = New\n")
+        write(self.root, "pt-BR/jag.ftl", "# Context: x\njag-bus = Barramento do { -brand }\njag-new = Novo\n")
+        self.assertEqual(sync.status("pt-BR", self.root).stale, ["jag-new"])
+        sync.write_locks("pt-BR", self.root)
+        self.assertTrue(sync.status("pt-BR", self.root).clean)
+        after = snapshot()
+        changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
+        self.assertEqual(changed, {"en-US/jag.ftl", "pt-BR/jag.ftl", "pt-BR/jag.lock"})
+
+    def test_duplicate_across_files(self):
+        write(self.root, "pt-BR/jag.ftl", "# Context: x\njag-bus = B { -brand }\ndemo-hello = Oi, { $name }\n")
+        errors = sync.lint("pt-BR", self.root).errors
+        self.assertTrue(any("pt-BR/jag.ftl:3: `demo-hello` is defined twice" in e for e in errors), errors)
+
+    def test_duplicate_across_source_files(self):
+        write(self.root, "en-US/zz.ftl", "jag-bus = Again\n")
+        errors = sync.lint("pt-BR", self.root).errors
+        self.assertTrue(any("en-US/zz.ftl:1: `jag-bus` is defined twice" in e for e in errors), errors)
+
+    def test_a_moved_string_is_stale_until_locked(self):
+        write(self.root, "en-US/demo.ftl", SOURCE_FTL.replace("demo-console = Insert the Mega Drive cartridge\n", ""))
+        write(self.root, "en-US/jag.ftl", "jag-bus = Memory bus of { -brand }\ndemo-console = Insert the Mega Drive cartridge\n")
+        write(self.root, "pt-BR/demo.ftl", TARGET_FTL.replace("demo-console = Insira o cartucho de Mega Drive\n", ""))
+        write(self.root, "pt-BR/jag.ftl", "# Context: x\njag-bus = Barramento do { -brand }\ndemo-console = Insira o cartucho de Mega Drive\n")
+        self.assertEqual(sync.status("pt-BR", self.root).stale, ["demo-console"])
+        sync.write_locks("pt-BR", self.root)
+        self.assertTrue(sync.status("pt-BR", self.root).clean)
+
+    def test_leftover_lock_fails_lint_and_lock_removes_it(self):
+        old = write(self.root, "pt-BR/sources.lock", sync.LOCK_HEADER)
+        errors = sync.lint("pt-BR", self.root).errors
+        self.assertTrue(any("pt-BR/sources.lock: no `.ftl` file" in e for e in errors), errors)
+        sync.write_locks("pt-BR", self.root)
+        self.assertFalse(old.exists())
+        self.assertEqual(sync.lint("pt-BR", self.root).errors, [])
 
 
 # --------------------------------------------------------------------------
@@ -430,6 +499,17 @@ class LintTests(TreeCase):
         self.assertTrue(any("orphan `demo-extra`" in error for error in errors), errors)
         self.assertTrue(any("`demo-hello` is defined twice" in error for error in errors), errors)
 
+    def test_message_without_context(self):
+        self.target(TARGET_FTL.replace("# Context: x\ndemo-console", "# x\ndemo-console"))
+        write(self.root, "en-US/demo.ftl", SOURCE_FTL.replace("# Context: x\ndemo-about", "demo-about"))
+        errors = sync.lint("pt-BR", self.root).errors
+        self.assertEqual(len(errors), 2, errors)
+        self.assertRegex(errors[0], r"^en-US/demo.ftl:\d+: `demo-about` has no `# Context:` comment$")
+        self.assertRegex(errors[1], r"^pt-BR/demo.ftl:\d+: `demo-console` has no `# Context:` comment$")
+
+    def test_term_needs_no_context(self):
+        self.assertNotIn("-brand", " ".join(self.lint_errors(TARGET_FTL)))
+
     def test_junk_line(self):
         self.assert_error(TARGET_FTL + "isto não é fluent\n", "unparsed line")
 
@@ -445,7 +525,7 @@ class LintTests(TreeCase):
     def test_entry_in_the_wrong_file(self):
         self.target(TARGET_FTL.replace("demo-hello = Olá, { $name }!\n", ""))
         write(self.root, "pt-BR/other.ftl", "demo-hello = Olá, { $name }!\n")
-        sync.write_lock("pt-BR", self.root)
+        sync.write_locks("pt-BR", self.root)
         errors = sync.lint("pt-BR", self.root).errors
         self.assertTrue(any("is in demo.ftl in en-US" in error for error in errors), errors)
 
@@ -505,7 +585,7 @@ class BatchTests(TreeCase):
     def setUp(self):
         super().setUp()
         write(self.root, "pt-BR/demo.ftl", "demo-hello = Olá, { $name }!\n")
-        write(self.root, "pt-BR/sources.lock", sync.LOCK_HEADER + "demo-hello " + "0" * 64 + "\n")
+        write(self.root, "pt-BR/demo.lock", sync.LOCK_HEADER + "demo-hello " + "0" * 64 + "\n")
         self.out = Path(self._tmp.name) / "batches"
         self.gallery = Path(self._tmp.name) / "gallery"
         write(self.gallery, "demo-01.png", "")
@@ -593,7 +673,7 @@ class MainTests(TreeCase):
         self.assertEqual(self.run_main("status")[0], 0)
         code, out = self.run_main("lock", "--locale", "pt-BR")
         self.assertEqual(code, 0)
-        self.assertIn("pt-BR: locked 6 ids", out)
+        self.assertIn("pt-BR: locked 6 ids in 1 files", out)
         self.assertEqual(self.run_main("status", "--locale", "pt-BR", "--check")[0], 0)
 
     def test_lint_exit_code(self):

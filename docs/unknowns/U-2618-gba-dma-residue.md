@@ -15,7 +15,7 @@ stale values.
 
 **What the references say.** NanoBoyAdvance tracks per-channel and shared words plus
 previous DMA provenance, with no explicit initialization of the shared word in DMA reset.
-See the [dma header](../../crates/top-core/src/gba/dma.rs) for pinned line citations and the
+See the [dma header](../../crates/top-gba/src/dma.rs) for pinned line citations and the
 confidence of the baseline.
 
 **How it could be settled.** Probe an invalid first read after cold reset, then vary DMA

@@ -5,7 +5,10 @@
 
 use alloc::{vec, vec::Vec};
 
-use top_core::{System, Time, tdo::Tdo};
+use top_core::{
+    System, Time,
+    tdo::{Tdo, prelude::*},
+};
 use top_host_api::{
     TDO_NO_CEL_OWNER, TdoCelCycles, TdoCelDisposition, TdoCelEngineSummary, TdoCelEntry,
     TdoCelHitMap, TdoCelSourcePreview,

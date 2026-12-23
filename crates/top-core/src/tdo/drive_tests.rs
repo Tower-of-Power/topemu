@@ -19,6 +19,8 @@ use super::{
     TdoProfile, XBUS_DMA_MASTER_ID, XBUS_DMA_MIN_BEAT_B_TICKS, XbusFabric, XbusFabricState,
     bus::CpuTransfer,
     frame_to_msf, msf_to_frame,
+    prelude::*,
+    tests::tamper,
     xbus::{
         SENSE_ADDRESS, SENSE_CMD_FIELD, SENSE_DISC_ABSENT, SENSE_END_OF_RANGE, SENSE_ILLEGAL_REQ,
         SENSE_MEDIA_CHANGED, SENSE_NOT_READY, SENSE_OK, SENSE_RESET, SENSE_UNRECOVERED_READ,
@@ -394,7 +396,7 @@ fn boot_with_disc(words: &[(u32, u32)], disc: TdoDisc) -> System<Tdo> {
     )
     .unwrap();
     // These firmware fragments start after cold-boot media acknowledgement.
-    system.machine.sys.bus.drive.write_poll(0x80);
+    tamper(&mut system, |m| m.bus.drive.write_poll(0x80));
     system
 }
 
@@ -429,7 +431,8 @@ fn send_mei_cmd(drive: &mut MeiDrive, cmd: [u8; 7], timing: DriveTiming) {
 }
 
 fn xbus_cpu_strobe(sys: &mut System<Tdo>, at: u64, offset: u32, write: Option<u32>) -> u32 {
-    let (value, status, _) = sys.machine.sys.bus.apply_cpu_transfer(CpuTransfer {
+    let cycle_end = at + u64::from(sys.tdo_timebase().dspp());
+    let transfer = CpuTransfer {
         kind: if write.is_some() {
             CycleKind::Write
         } else {
@@ -440,8 +443,9 @@ fn xbus_cpu_strobe(sys: &mut System<Tdo>, at: u64, offset: u32, write: Option<u3
         data: write.unwrap_or_default(),
         privileged: true,
         effect_tick: at,
-        cycle_end: at + u64::from(sys.tdo_timebase().dspp()),
-    });
+        cycle_end,
+    };
+    let (value, status, _) = tamper(sys, |m| m.bus.apply_cpu_transfer(transfer));
     assert_eq!(status, CycleStatus::Ok);
     value
 }
@@ -501,7 +505,7 @@ fn granted_xbus_tick(sys: &mut System<Tdo>, offset: u32) -> u64 {
     (0..300)
         .find_map(|step| {
             run_to(sys, start + step * period);
-            let board = &sys.machine.sys.bus.board;
+            let board = &sys.machine().bus.board;
             (board.in_flight_active && board.in_flight_addr == 0x0340_0000 + offset)
                 .then_some(board.in_flight_effect)
         })
@@ -510,21 +514,23 @@ fn granted_xbus_tick(sys: &mut System<Tdo>, offset: u32) -> u64 {
 
 fn arm_xbus_write_dma(sys: &mut System<Tdo>, words: u32, first_beat: u64, arm_owns_bus: bool) {
     assert!(first_beat >= sys.cut().edge);
-    let bus = &mut sys.machine.sys.bus;
-    bus.madam.write_word(0x0540, 0x1000);
-    bus.madam.write_word(0x0544, 4 * (words - 1));
-    let _ = bus.clio.write_word(0x040c, 4 * words);
-    let _ = bus.clio.write_word(0x0400, 0x0a00);
-    let _ = bus.clio.write_word(0x0304, 1 << 20);
-    assert!(
-        bus.clio.arm_ctl(),
-        "arming DMA leaves ARM bus ownership intact"
-    );
-    if !arm_owns_bus {
-        let _ = bus.clio.write_word(0x0404, 0x80);
-    }
-    bus.xbus
-        .arm_dma(true, true, bus.drive.peek_media_generation(), first_beat);
+    tamper(sys, |m| {
+        let bus = &mut m.bus;
+        bus.madam.write_word(0x0540, 0x1000);
+        bus.madam.write_word(0x0544, 4 * (words - 1));
+        let _ = bus.clio.write_word(0x040c, 4 * words);
+        let _ = bus.clio.write_word(0x0400, 0x0a00);
+        let _ = bus.clio.write_word(0x0304, 1 << 20);
+        assert!(
+            bus.clio.arm_ctl(),
+            "arming DMA leaves ARM bus ownership intact"
+        );
+        if !arm_owns_bus {
+            let _ = bus.clio.write_word(0x0404, 0x80);
+        }
+        bus.xbus
+            .arm_dma(true, true, bus.drive.peek_media_generation(), first_beat);
+    });
 }
 
 fn assert_xbus_dma_completed(sys: &System<Tdo>, beats: u32) {
@@ -608,27 +614,29 @@ fn xbus_dipir_reset_applies_at_the_deferred_cycle_end() {
     let rom = xbus_witness_rom(0x30, [0xE581_0028, ARM_NOP, ARM_NOP, ARM_NOP, ARM_NOP]);
     let mut sys = super::tests::boot_synthetic(TdoProfile::Fz1Usa, &rom);
     let strobe = granted_xbus_tick(&mut sys, 0x0028);
-    let clio = &mut sys.machine.sys.bus.clio;
-    assert!(clio.record_dipir(0x80));
-    assert!(clio.record_dipir(0x81));
-    clio.soft_reset(true);
-    assert!(clio.record_dipir(0));
-    let _ = clio.write_word(0x0304, (1 << 20) | 1);
+    tamper(&mut sys, |m| {
+        let clio = &mut m.bus.clio;
+        assert!(clio.record_dipir(0x80));
+        assert!(clio.record_dipir(0x81));
+        clio.soft_reset(true);
+        assert!(clio.record_dipir(0));
+        let _ = clio.write_word(0x0304, (1 << 20) | 1);
+    });
 
     run_to(&mut sys, strobe + 1);
-    assert!(sys.machine.sys.bus.board.pending_soft_reset);
-    let t = sys.machine.sys.bus.board.soft_reset_at;
+    assert!(sys.machine().bus.board.pending_soft_reset);
+    let t = sys.machine().bus.board.soft_reset_at;
     assert!(t > strobe + 1);
     for cut in [t - 1, t] {
         run_to(&mut sys, cut);
-        assert!(sys.machine.sys.bus.board.pending_soft_reset);
+        assert!(sys.machine().bus.board.pending_soft_reset);
         assert_eq!(sys.tdo_clio().peek_word(0x0410), 0x8000);
         assert_eq!(sys.tdo_clio().peek_word(0x0414), 0x4081);
         assert_ne!(sys.tdo_clio().peek_word(0x0060) & 2, 0);
         assert_eq!(sys.tdo_clio().peek_word(0x0304), (1 << 20) | 1);
     }
     run_to(&mut sys, t + 1);
-    assert!(!sys.machine.sys.bus.board.pending_soft_reset);
+    assert!(!sys.machine().bus.board.pending_soft_reset);
     assert_eq!(sys.tdo_clio().peek_word(0x0410), 0x4000);
     assert_eq!(sys.tdo_clio().peek_word(0x0414), 0);
     assert_eq!(sys.tdo_clio().peek_word(0x0060) & 2, 0);
@@ -654,12 +662,12 @@ fn xbus_reset_release_latches_media_access_between_live_poll_reads() {
         let mut sys = super::tests::boot_synthetic(TdoProfile::Fz1Usa, &rom);
         let period = u64::from(sys.tdo_timebase().dspp());
         if release == 0x0404 {
-            sys.machine.sys.bus.drive.write_poll(0x80);
+            tamper(&mut sys, |m| m.bus.drive.write_poll(0x80));
             xbus_cpu_strobe(&mut sys, 0, 0x0400, Some(0x8000));
         } else {
             // Enter local reset, with or without acknowledging the old MDAFF.
             let reset_poll = if before_poll == 0x88 { 0x08 } else { 0x88 };
-            sys.machine.sys.bus.drive.write_poll(reset_poll);
+            tamper(&mut sys, |m| m.bus.drive.write_poll(reset_poll));
         }
 
         // The first POLL read and the release can share an address, so first
@@ -712,12 +720,14 @@ fn mei_reply_publication_precedes_tied_arm_reads() {
                     bus_period: period,
                     timebase: sys.tdo_timebase(),
                 };
-                let drive = &mut sys.machine.sys.bus.drive;
-                send_mei_cmd(drive, cmd, timing);
-                let mut state = *drive.state();
-                assert!(state.status_len >= 2 && !state.status_published);
-                state.reply_ready_at = publication;
-                drive.load_state(state).unwrap();
+                tamper(&mut sys, |m| {
+                    let drive = &mut m.bus.drive;
+                    send_mei_cmd(drive, cmd, timing);
+                    let mut state = *drive.state();
+                    assert!(state.status_len >= 2 && !state.status_published);
+                    state.reply_ready_at = publication;
+                    drive.load_state(state).unwrap();
+                });
 
                 run_to(&mut sys, t + 50 * period);
                 let regs = sys.tdo_registers().r;
@@ -1353,10 +1363,10 @@ fn adr0026_tie_command_strobe_vs_sector_publication_and_xbus_dma() {
         // Align fixture-owned optical sector phase while keeping CPU strobe on legal edge.
         let mut st = *straight.tdo_drive().state();
         st.next_sector_at = pub_at;
-        straight.machine.sys.bus.drive.load_state(st).unwrap();
+        tamper(&mut straight, |m| m.bus.drive.load_state(st).unwrap());
         let mut xst = *straight.tdo_xbus().state();
         xst.dma_next_beat_at = armed_cut;
-        straight.machine.sys.bus.xbus.load_state(xst).unwrap();
+        tamper(&mut straight, |m| m.bus.xbus.load_state(xst).unwrap());
 
         let saved_before = file_bytes(&straight);
         run_to(&mut straight, final_cut);
@@ -1506,13 +1516,13 @@ fn malformed_drive_and_xbus_state_rejected() {
 
     // Cross-device generation fence rejection in TdoMachine::validate.
     let live = boot_with_disc(ROM_MEI_TOC_SUBQ_SEEK_AND_DMA, disc);
-    let mut bad_scalars = live.machine.sys.scalars();
+    let mut bad_scalars = live.machine().scalars();
     bad_scalars.xbus.dma_active = true;
     bad_scalars.xbus.dma_armed = true;
     bad_scalars.xbus.dma_write = false;
     bad_scalars.xbus.dma_generation = bad_scalars.drive.media_generation.wrapping_add(1);
     assert_eq!(
-        TdoMachine::validate(&bad_scalars, &live.machine.sys.parameters),
+        TdoMachine::validate(&bad_scalars, &live.machine().parameters),
         Err(StateError::InvalidScalar)
     );
 }
@@ -2790,7 +2800,7 @@ pub(super) fn defer_second_pio_sector(sys: &mut System<Tdo>) -> u64 {
     let mut drive = *sys.tdo_drive().state();
     assert_eq!(drive.read_remaining, 1);
     drive.next_sector_at = first_published + 2 * timebase.field();
-    sys.machine.sys.bus.drive.load_state(drive).unwrap();
+    tamper(sys, |m| m.bus.drive.load_state(drive).unwrap());
     first_published
 }
 
@@ -2860,7 +2870,7 @@ fn adr0026_tie_multi_sector_data_streaming_vs_cpu_pio() {
         run_to(&mut straight, s0_done_cut);
         let mut st = *straight.tdo_drive().state();
         st.next_sector_at = pub_at;
-        straight.machine.sys.bus.drive.load_state(st).unwrap();
+        tamper(&mut straight, |m| m.bus.drive.load_state(st).unwrap());
         let saved_before = file_bytes(&straight);
         run_to(&mut straight, final_cut);
 
@@ -2943,10 +2953,10 @@ fn adr0026_tie_dipir_dma_fencing() {
         let mut st = *straight.tdo_drive().state();
         st.media_access = true;
         st.next_sector_at = armed_cut + 1;
-        straight.machine.sys.bus.drive.load_state(st).unwrap();
+        tamper(&mut straight, |m| m.bus.drive.load_state(st).unwrap());
         let mut xst = *straight.tdo_xbus().state();
         xst.dma_next_beat_at = beat_at;
-        straight.machine.sys.bus.xbus.load_state(xst).unwrap();
+        tamper(&mut straight, |m| m.bus.xbus.load_state(xst).unwrap());
 
         let saved_before = file_bytes(&straight);
         run_to(&mut straight, final_cut);
@@ -3054,10 +3064,10 @@ fn adr0026_tie_xbus_dma_completion_vs_cpu_read() {
         run_to(&mut straight, armed_cut);
         let mut st = *straight.tdo_drive().state();
         st.next_sector_at = armed_cut + 1;
-        straight.machine.sys.bus.drive.load_state(st).unwrap();
+        tamper(&mut straight, |m| m.bus.drive.load_state(st).unwrap());
         let mut xst = *straight.tdo_xbus().state();
         xst.dma_next_beat_at = dma_at;
-        straight.machine.sys.bus.xbus.load_state(xst).unwrap();
+        tamper(&mut straight, |m| m.bus.xbus.load_state(xst).unwrap());
 
         let saved_before = file_bytes(&straight);
         run_to(&mut straight, final_cut);

@@ -469,7 +469,7 @@ impl XIsland {
         q: &CycleReq,
         at: u64,
     ) -> Option<u32> {
-        if (map.aden || q.kind.is_write())
+        if (map.aden || super::map::answers_before_aden(q))
             && let Some(o) = Comm::md_offset(q)
         {
             return Some(self.pair.comm.access(q, o));
@@ -524,10 +524,9 @@ impl XIsland {
         &'a mut self,
         map: &'a mut Map,
         overlay: &'a [u8],
-        policy: super::map::BootPolicy,
         service: MainService,
     ) -> crate::md::AdapterWindow<'a, true> {
-        crate::md::AdapterWindow::new(map, overlay, self.pair.comm, policy, service, Some(self))
+        crate::md::AdapterWindow::new(map, overlay, self.pair.comm, service, Some(self))
     }
 
     /// A lagging SH must see the previous reset level before the MD write,
@@ -576,13 +575,10 @@ impl<const SCI: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI, GRID,
         while from < exec.target {
             deliver_play_irqs(&mut self.irq_edges, &mut self.map, from);
             let limit = exec.target.min(next_irq(&self.irq_edges));
-            let mut window = self.x.play_window(
-                &mut self.map,
-                &self.overlay,
-                self.config.boot_policy,
-                self.config.main_service,
-            );
-            exec.md_window(from, limit, |exec, start| {
+            let mut window =
+                self.x
+                    .play_window(&mut self.map, &self.overlay, self.config.main_service);
+            exec.fault_window(from, limit, |exec, start| {
                 let _md = hooks.scope(Stage::Scheduler);
                 from = self
                     .m

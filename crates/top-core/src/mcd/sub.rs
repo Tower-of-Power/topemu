@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::gate::{Gate, Port, Unknown};
+use super::gate::{self, Gate, Port, Unknown};
+use crate::md::MdPass;
 use crate::{Exec, Execution, Observer};
 use core::num::NonZeroU64;
 use top_bus::{
@@ -7,10 +8,20 @@ use top_bus::{
     Master, Receiver, Receiving, RecordPhase, SampleAt, Size, Stop, Timing, Transaction,
 };
 use top_m68000::{Config, Inputs, M68000};
+use top_mcd::word;
 use top_state::{MemBlock, MemClass, MemId, Stateful, pod_struct};
 use top_time::{ClockDef, DomainId, DomainTimebase, Ratio, Time};
 
 pub(super) const SUB: u8 = 3;
+/// Identifier of the Sub CPU in [`Exec::activity`]. Its scheduler slot is taken
+/// by another master in the combined machine, so it has its own number there.
+pub(crate) const SUB_ACTIVITY: u8 = 7;
+/// Without a combined history, a stop at a Sub CPU instruction cuts before a
+/// commit at the same edge.
+pub(crate) const SUB_PROBE_RULES: crate::ProbeRules = crate::ProbeRules {
+    instruction_before_same_edge_commit: true,
+    ..crate::ProbeRules::ORDINARY
+};
 pub(super) const CLOCK: ClockDef = ClockDef {
     domain: DomainId::Cd,
     period: NonZeroU64::new(super::SUB_PERIOD as u64).unwrap(),
@@ -41,11 +52,11 @@ pub(super) struct Lines {
     pub awaiting_release: bool,
     pub stopped: bool,
     pub ipl: Receiving<1>,
-    pub word_mode: super::word::Mode,
+    pub word_mode: word::Mode,
     pub arbitration: Option<u64>,
 }
 
-pod_struct!(Lines {1 => reset: AsyncIn, 2 => decided: u64, 3 => awaiting_release: bool, 4 => stopped: bool, 5 => ipl: Receiving<1>, 6 => word_mode:super::word::Mode, 7 => arbitration:Option<u64>});
+pod_struct!(Lines {1 => reset: AsyncIn, 2 => decided: u64, 3 => awaiting_release: bool, 4 => stopped: bool, 5 => ipl: Receiving<1>, 6 => word_mode:word::Mode, 7 => arbitration:Option<u64>});
 
 pub(super) struct Island {
     pub diagnostics: crate::diagnostics::Ring,
@@ -103,7 +114,7 @@ impl Island {
             stream: super::Stream::power(),
             cdd: super::cdd::Cdd::power(toc),
             inserted: None,
-            cpu: M68000::power_on(CONFIG, crate::md::initial_main(), 0),
+            cpu: M68000::power_on(CONFIG, crate::cpu_identity::initial_main(), 0),
             ram: MemBlock::new(
                 MemId {
                     path: *b"scd ",
@@ -121,7 +132,7 @@ impl Island {
                 256 * 1024,
             ),
             lines: Lines {
-                word_mode: super::word::Mode::POWER,
+                word_mode: word::Mode::POWER,
                 arbitration: None,
                 reset: AsyncIn {
                     level: 1,
@@ -206,13 +217,13 @@ impl Island {
         Ok(value)
     }
     pub fn cpu_image(&self) -> top_m68000::Scalars {
-        let mut state = M68000::scalar_seed(crate::md::initial_main(), 0);
+        let mut state = M68000::scalar_seed(crate::cpu_identity::initial_main(), 0);
         self.cpu.save_scalars(&mut state);
         state
     }
 
     fn check_gate_write(&self, address: u32, req: &CycleReq) -> Result<(), Unknown> {
-        // `crates/top-core/src/mcd/gate.rs` §14.1: only the odd byte's interval phase remains
+        // `crates/top-mcd/src/gate.rs` §14.1: only the odd byte's interval phase remains
         // diagnostic; word and even-byte reloads are measured.
         if address == 0xf8031 && req.size == Size::Byte && req.kind.is_write() {
             return Err(Unknown::TimerPhase);
@@ -388,11 +399,15 @@ impl Island {
                             self.reset_peripherals::<PAC, _>(exec, edge, order, config);
                         }
                         let offset = address & 0x1fe;
-                        let value =
-                            self.gate
-                                .register_sub::<PAC>(offset, &req, edge, &mut self.pac)?;
+                        let value = gate::register_sub::<PAC>(
+                            &mut self.gate,
+                            offset,
+                            &req,
+                            edge,
+                            &mut self.pac,
+                        )?;
                         if offset == 2 && req.kind.is_write() && self.diagnostics.enabled() {
-                            self.gate.note_word_ram(&mut self.diagnostics);
+                            gate::note_word_ram(&self.gate, &mut self.diagnostics);
                         }
                         value
                     }
@@ -504,7 +519,7 @@ impl Island {
         // remains eligible, including a result owed to the caller.
         let stop = loop {
             let debug = if X::OBSERVED {
-                port.exec.exec.sub_activity()
+                port.exec.exec.activity(SUB_ACTIVITY)
             } else {
                 None
             };
@@ -518,7 +533,7 @@ impl Island {
                 },
             );
             if let Some(before) = before
-                && let Some(activity) = port.exec.exec.sub_activity()
+                && let Some(activity) = port.exec.exec.activity(SUB_ACTIVITY)
             {
                 before.record(&self.cpu, activity);
             }
@@ -544,7 +559,7 @@ struct SubBus<'a, 'b, X: Exec, const PAC: bool> {
     record: &'a mut Transaction,
     lines: &'a mut Lines,
     profile: super::WordRamProfile,
-    mode: super::word::Mode,
+    mode: word::Mode,
     stamp_end: Option<u64>,
     held: bool,
     exact: bool,
@@ -623,7 +638,7 @@ impl<X: Exec, const PAC: bool> Bus for SubBus<'_, '_, X, PAC> {
             let end = self.at.saturating_add(4 * u64::from(clocks));
             let word = matches!(crate::mld::sub_address::<PAC>(req.addr), 0x80000..=0xdffff)
                 && !matches!(req.kind, CycleKind::Pin | CycleKind::Iack);
-            let wait = word && self.mode.sub_wait::<PAC>(req.addr);
+            let wait = word && self.mode.sub_wait(crate::mld::sub_address::<PAC>(req.addr));
             self.lines.word_mode = self.mode;
             let select = if word && !wait {
                 self.profile

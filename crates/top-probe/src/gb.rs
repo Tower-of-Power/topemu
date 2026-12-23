@@ -10,7 +10,7 @@
 use alloc::{format, string::String, vec::Vec};
 use top_core::{
     System,
-    gb::{Gb, GbBankedAddress, GbMemoryRegion},
+    gb::{Gb, GbBankedAddress, GbDebugExt, GbExt, GbMemoryRegion},
 };
 
 const R8: [&str; 8] = ["B", "C", "D", "E", "H", "L", "(HL)", "A"];

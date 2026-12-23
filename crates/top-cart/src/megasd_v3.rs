@@ -31,7 +31,8 @@ pub(crate) struct StateV3 {
     pub unsupported: [u8; 32],
     pub rejected_busy: u32,
     pub invalid_requests: u32,
-    /// Visible activation of HACK-0020, including its power-on reset policy.
+    /// Frozen layout marker with no meaning: once the activation flag of a
+    /// retired provisional model. Always true for an installed profile.
     pub hack_active: bool,
     /// Attachment diagnostic, recomputed from live immutable metadata on load.
     /// True means the bound track projection is missing; play cannot select it.

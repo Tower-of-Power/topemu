@@ -834,3 +834,62 @@ fn refresh_holds_cpu_writes_through_the_whole_slot() {
         assert_eq!(d.s.refresh_row, 1);
     }
 }
+
+#[test]
+fn plain_slot_matches_split_phases_under_register_traffic_in_all_modes() {
+    let mut random = 0x59e2_4d75_u32;
+    let mut byte = || {
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        random.to_be_bytes()[0]
+    };
+    for mode in 0..16_u8 {
+        let read = |address: u16| {
+            if address >> 12 == 4 {
+                mode
+            } else {
+                let [lo, hi] = address.to_le_bytes();
+                lo.wrapping_mul(45) ^ hi
+            }
+        };
+        let mut split = at_line(8, 0x3e);
+        split.s.dlist = 0x4000;
+        split.s.scan = 0x5000;
+        let mut fast = at_line(8, 0x3e);
+        fast.s = split.s;
+        let mut opened_plain = 0;
+        for slot in 0..usize::from(SLOTS_PER_LINE) * 96 {
+            let bus = byte();
+            let start = split.begin_slot(bus);
+            let pre = split.complete_pre_cpu(start.special_address.map_or(bus, read));
+            let (fast_start, fast_pre) = if let Some(opened) = fast.open_plain_slot(bus) {
+                opened_plain += 1;
+                opened
+            } else {
+                let start = fast.begin_slot(bus);
+                let pre = fast.complete_pre_cpu(start.special_address.map_or(bus, read));
+                (start, pre)
+            };
+            assert_eq!(fast_start, start);
+            assert_eq!(fast_pre.even_an, pre.even_an);
+            assert_eq!(fast_pre.pm, pre.pm);
+            assert_eq!(fast.s, split.s);
+
+            if slot >= usize::from(SLOTS_PER_LINE) && byte() < 36 {
+                let address = u16::from(byte() & 15);
+                let value = byte();
+                split.write(address, value);
+                fast.write(address, value);
+            }
+            assert_eq!(fast.odd_an(), split.odd_an());
+            let address = split.playfield_address();
+            assert_eq!(fast.playfield_address(), address);
+            let sample = address.map_or(bus, read);
+            split.finish_slot(sample);
+            if !fast.finish_plain_slot() {
+                fast.finish_slot(sample);
+            }
+            assert_eq!(fast.s, split.s);
+        }
+        assert!(opened_plain > 0, "mode {mode}");
+    }
+}

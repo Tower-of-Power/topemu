@@ -23,7 +23,7 @@
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 
-use top_bus::guest::GuestDiagnostic;
+use top_bus::{av::FrameSink, guest::GuestDiagnostic};
 use top_state::StateError;
 use top_time::{GbTimebase, Time};
 
@@ -35,12 +35,14 @@ pub use top_sm83::{
 use super::fault_probe::{FaultProbe, Mark as FaultMark};
 use super::{
     ArbitrationStrobe, BootRom, CGB_VRAM_LEN, CGB_WRAM_LEN, CartInspect, CpuAccessDecision,
-    DMG_VRAM_LEN, DMG_WRAM_LEN, Gb, GbDmaState, GbDrainedFrameEvents, GbFrameBoundary,
-    GbFrameWorkspace, GbPpu, GbRetain, HRAM_LEN, Machine, MapperKind, OAM_LEN, StandaloneOutput,
+    DMG_VRAM_LEN, DMG_WRAM_LEN, Gb, GbDebugExt, GbDmaState, GbDrainedFrameEvents, GbExt,
+    GbFrameBoundary, GbFrameWorkspace, GbPpu, GbRetain, HRAM_LEN, KEY, Machine, MapperKind,
+    OAM_LEN, StandaloneOutput,
     debug_events::{
         GbBeamSample, GbEventCollector, GbEventCollectorMark, GbOamDmaPre, GbPpuDotPre, GbStatPre,
         GbVramDmaBurstInfo,
     },
+    frame_boundary,
 };
 use crate::{Composition, Execution, Play, Rewind, System};
 
@@ -489,7 +491,7 @@ impl GbSharedObserver {
     pub fn start_faults(&mut self, system: &System<Gb>) {
         if self.faults.is_none() {
             let cold = system.cut().edge == 0 && system.gb_debug_epoch() == 0;
-            self.faults = Some(Box::new(FaultProbe::new(&system.machine.sys, cold)));
+            self.faults = Some(Box::new(FaultProbe::new(system.machine(), cold)));
         }
     }
 
@@ -1345,43 +1347,29 @@ impl Machine {
     }
 }
 
-impl System<Gb> {
-    /// Side-effect-free resolution of `addr` to its active region and bank.
-    #[must_use]
-    pub fn gb_banked_address(&self, addr: u16) -> GbBankedAddress {
-        self.machine.sys.banked_address(addr)
+impl GbDebugExt for System<Gb> {
+    fn gb_banked_address(&self, addr: u16) -> GbBankedAddress {
+        self.machine().banked_address(addr)
     }
 
-    /// Side-effect-free PPU beam snapshot at the current cut.
-    #[must_use]
-    pub const fn gb_beam(&self) -> GbBeam {
-        self.machine.sys.beam()
+    fn gb_beam(&self) -> GbBeam {
+        self.machine().beam()
     }
 
-    /// Monotonic debug epoch bumped on admitted mutations and state loads.
-    #[must_use]
-    pub const fn gb_debug_epoch(&self) -> u64 {
-        self.debug_epoch
+    fn gb_debug_epoch(&self) -> u64 {
+        self.debug_epoch()
     }
 
-    /// Whether the SM83 `EI` delay latch is armed.
-    #[must_use]
-    pub const fn gb_ei_armed(&self) -> bool {
-        self.machine.sys.cpu.ei_armed()
+    fn gb_ei_armed(&self) -> bool {
+        self.machine().cpu.ei_armed()
     }
 
-    /// Side-effect-free peek of a specific region/bank/address, even if that
-    /// bank is not currently mapped onto the bus.
-    #[must_use]
-    pub fn gb_peek_banked(&self, region: GbMemoryRegion, bank: u16, addr: u16) -> Option<u8> {
-        self.machine
-            .sys
+    fn gb_peek_banked(&self, region: GbMemoryRegion, bank: u16, addr: u16) -> Option<u8> {
+        self.machine()
             .peek_banked(region, bank, addr, self.cut().edge)
     }
 
-    /// Physical length of the writable WRAM backing block (`8 KiB` DMG, `32 KiB` CGB).
-    #[must_use]
-    pub const fn gb_wram_len(&self) -> usize {
+    fn gb_wram_len(&self) -> usize {
         if self.gb_profile().is_color() {
             CGB_WRAM_LEN
         } else {
@@ -1389,9 +1377,7 @@ impl System<Gb> {
         }
     }
 
-    /// Physical length of the VRAM backing block (`8 KiB` DMG, `16 KiB` CGB).
-    #[must_use]
-    pub const fn gb_vram_len(&self) -> usize {
+    fn gb_vram_len(&self) -> usize {
         if self.gb_profile().is_color() {
             CGB_VRAM_LEN
         } else {
@@ -1399,157 +1385,54 @@ impl System<Gb> {
         }
     }
 
-    /// True when the SM83 stands at an instruction boundary or before an
-    /// un-strobed base opcode fetch (`Stage::Fetch`, never `CbFetch`).
-    #[must_use]
-    pub fn gb_at_instruction_start(&self) -> bool {
-        self.machine.sys.at_instruction_start()
+    fn gb_at_instruction_start(&self) -> bool {
+        self.machine().at_instruction_start()
     }
 
-    /// Write one byte to writable physical storage for gated debugger edits and freezes.
-    /// Returns the previous byte value.
-    ///
-    /// # Errors
-    /// Rejects provisional cuts, read-only regions, absent SRAM, and out-of-range offsets.
-    pub fn gb_debug_write_physical(
+    fn gb_debug_write_physical(
         &mut self,
         region: GbMemoryRegion,
         offset: usize,
         value: u8,
         bump_epoch: bool,
     ) -> Result<u8, GbMutationError> {
-        if self.machine.canonical().is_err() {
-            return Err(GbMutationError::Provisional);
-        }
-        let sys = &mut self.machine.sys;
-        let (previous, stored) = match region {
-            GbMemoryRegion::Wram0 | GbMemoryRegion::WramX => {
-                let old = sys.wram.get(offset).ok_or(GbMutationError::OutOfRange)?;
-                if old != value {
-                    let _ = sys.wram.set(offset, value);
-                }
-                (old, value)
-            }
-            GbMemoryRegion::Vram => {
-                let old = sys.vram.get(offset).ok_or(GbMutationError::OutOfRange)?;
-                if old != value {
-                    let _ = sys.vram.set(offset, value);
-                }
-                (old, value)
-            }
-            GbMemoryRegion::Oam => {
-                if offset >= OAM_LEN {
-                    return Err(GbMutationError::OutOfRange);
-                }
-                let old = sys.oam.get(offset).ok_or(GbMutationError::OutOfRange)?;
-                if old != value {
-                    let _ = sys.oam.set(offset, value);
-                }
-                (old, value)
-            }
-            GbMemoryRegion::Hram => {
-                if offset >= HRAM_LEN {
-                    return Err(GbMutationError::OutOfRange);
-                }
-                let old = sys.hram.get(offset).ok_or(GbMutationError::OutOfRange)?;
-                if old != value {
-                    let _ = sys.hram.set(offset, value);
-                }
-                (old, value)
-            }
-            GbMemoryRegion::Ie => {
-                if offset != 0 {
-                    return Err(GbMutationError::OutOfRange);
-                }
-                let old = sys.board.ie_reg;
-                sys.board.ie_reg = value;
-                (old, value)
-            }
-            GbMemoryRegion::Sram => {
-                let config = sys.cart.config();
-                if config.ram_bytes == 0
-                    || config.mapper == MapperKind::Tama5
-                    || config.mapper.eeprom_bytes() != 0
-                {
-                    return Err(GbMutationError::Unavailable);
-                }
-                if offset >= config.ram_bytes {
-                    return Err(GbMutationError::OutOfRange);
-                }
-                let masked = if config.mapper == MapperKind::Mbc2 {
-                    value & 0x0f
-                } else {
-                    value
-                };
-                let ram = sys
-                    .cart
-                    .ram_block_mut()
-                    .ok_or(GbMutationError::Unavailable)?;
-                let old = ram.get(offset).ok_or(GbMutationError::OutOfRange)?;
-                if old != masked {
-                    let _ = ram.set(offset, masked);
-                    if config.battery {
-                        let scalars = sys.cart.scalars();
-                        let _ = sys.cart.restore(&scalars);
-                    }
-                }
-                (old, masked)
-            }
-            GbMemoryRegion::Boot
-            | GbMemoryRegion::Rom0
-            | GbMemoryRegion::RomX
-            | GbMemoryRegion::Unused
-            | GbMemoryRegion::Io => return Err(GbMutationError::ReadOnlyRegion),
-        };
-        if bump_epoch && previous != stored {
-            self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        }
-        Ok(previous)
+        self.access(&KEY).edit_with(
+            |_| GbMutationError::Provisional,
+            |sys| {
+                let (previous, stored) = sys.write_physical(region, offset, value)?;
+                Ok((previous, bump_epoch && previous != stored))
+            },
+        )
     }
 
-    /// Atomically replace SM83 architectural registers (and optionally `IME`)
-    /// at an instruction start cut.
-    ///
-    /// # Errors
-    /// Rejects provisional cuts or mid-instruction cuts where an opcode fetch
-    /// has already taken effect or is mid-execution.
-    pub fn gb_debug_poke_registers(
+    fn gb_debug_poke_registers(
         &mut self,
         mut regs: Sm83Registers,
         ime: Option<bool>,
     ) -> Result<(), GbMutationError> {
-        if self.machine.canonical().is_err() {
-            return Err(GbMutationError::Provisional);
-        }
-        if !self.gb_at_instruction_start() {
-            return Err(GbMutationError::NotAtInstructionBoundary);
-        }
         regs.f &= 0xf0;
-        let pending_grant = self.machine.sys.cpu.granted();
-        let next_ime = ime.unwrap_or(self.machine.sys.cpu.ime());
-        let next_ei = if ime.is_some() {
-            false
-        } else {
-            self.machine.sys.cpu.ei_armed()
-        };
-        self.machine.sys.cpu.reset(regs);
-        let _ = self.machine.sys.cpu.load_interrupt_state(next_ime, next_ei);
-        if let Some((timing, false)) = pending_grant
-            && let Some(proposal) = self.machine.sys.cpu.proposal()
-        {
-            let _ = self.machine.sys.cpu.grant(proposal.seq, timing);
-        }
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+        self.access(&KEY).edit_with(
+            |_| GbMutationError::Provisional,
+            |sys| {
+                if !sys.at_instruction_start() {
+                    return Err(GbMutationError::NotAtInstructionBoundary);
+                }
+                let pending_grant = sys.cpu.granted();
+                let next_ime = ime.unwrap_or(sys.cpu.ime());
+                let next_ei = ime.is_none() && sys.cpu.ei_armed();
+                sys.cpu.reset(regs);
+                let _ = sys.cpu.load_interrupt_state(next_ime, next_ei);
+                if let Some((timing, false)) = pending_grant
+                    && let Some(proposal) = sys.cpu.proposal()
+                {
+                    let _ = sys.cpu.grant(proposal.seq, timing);
+                }
+                Ok(((), true))
+            },
+        )
     }
 
-    /// Run one bounded logical frame with the non-generic [`GbSharedObserver`].
-    ///
-    /// When [`GbSharedObserver::is_active`] is `false`, delegates directly to
-    /// the zero-cost `Play` path. When active, executes ADR-0013 exclusive-cut
-    /// discovery, recovery rollback, retain replay, and equal-cut tie probing
-    /// without altering emulation state or canonical digests.
-    pub fn gb_run_frame_debug<S: GbRetain>(
+    fn gb_run_frame_debug<S: GbRetain>(
         &mut self,
         observer: &mut GbSharedObserver,
         horizon: Time,
@@ -1572,11 +1455,11 @@ impl System<Gb> {
                 boundary: run.boundary,
             };
         }
-        let outcome = self.run_frame_debug_inner(observer, horizon, workspace, output);
+        let outcome = run_frame_debug_inner(self, observer, horizon, workspace, output);
         let boundary = match &outcome {
-            GbDebugOutcome::Reached(cut) | GbDebugOutcome::Stopped { cut, .. } => self
-                .gb_last_frame_boundary()
-                .filter(|b| b.at > from.edge && b.at == cut.edge),
+            GbDebugOutcome::Reached(cut) | GbDebugOutcome::Stopped { cut, .. } => {
+                frame_boundary(self, from, *cut)
+            }
             GbDebugOutcome::InvalidTarget | GbDebugOutcome::StateError(_) => None,
         };
         if !observer.faults_suspended
@@ -1596,244 +1479,337 @@ impl System<Gb> {
         }
         GbDebugRun { outcome, boundary }
     }
+}
 
-    #[allow(clippy::too_many_lines)]
-    fn run_frame_debug_inner<S: GbRetain>(
+impl Machine {
+    /// Returns the byte before and after the write.
+    fn write_physical(
         &mut self,
+        region: GbMemoryRegion,
+        offset: usize,
+        value: u8,
+    ) -> Result<(u8, u8), GbMutationError> {
+        Ok(match region {
+            GbMemoryRegion::Wram0 | GbMemoryRegion::WramX => {
+                let old = self.wram.get(offset).ok_or(GbMutationError::OutOfRange)?;
+                if old != value {
+                    let _ = self.wram.set(offset, value);
+                }
+                (old, value)
+            }
+            GbMemoryRegion::Vram => {
+                let old = self.vram.get(offset).ok_or(GbMutationError::OutOfRange)?;
+                if old != value {
+                    let _ = self.vram.set(offset, value);
+                }
+                (old, value)
+            }
+            GbMemoryRegion::Oam => {
+                if offset >= OAM_LEN {
+                    return Err(GbMutationError::OutOfRange);
+                }
+                let old = self.oam.get(offset).ok_or(GbMutationError::OutOfRange)?;
+                if old != value {
+                    let _ = self.oam.set(offset, value);
+                }
+                (old, value)
+            }
+            GbMemoryRegion::Hram => {
+                if offset >= HRAM_LEN {
+                    return Err(GbMutationError::OutOfRange);
+                }
+                let old = self.hram.get(offset).ok_or(GbMutationError::OutOfRange)?;
+                if old != value {
+                    let _ = self.hram.set(offset, value);
+                }
+                (old, value)
+            }
+            GbMemoryRegion::Ie => {
+                if offset != 0 {
+                    return Err(GbMutationError::OutOfRange);
+                }
+                let old = self.board.ie_reg;
+                self.board.ie_reg = value;
+                (old, value)
+            }
+            GbMemoryRegion::Sram => {
+                let config = self.cart.config();
+                if config.ram_bytes == 0
+                    || config.mapper == MapperKind::Tama5
+                    || config.mapper.eeprom_bytes() != 0
+                {
+                    return Err(GbMutationError::Unavailable);
+                }
+                if offset >= config.ram_bytes {
+                    return Err(GbMutationError::OutOfRange);
+                }
+                let masked = if config.mapper == MapperKind::Mbc2 {
+                    value & 0x0f
+                } else {
+                    value
+                };
+                let ram = self
+                    .cart
+                    .ram_block_mut()
+                    .ok_or(GbMutationError::Unavailable)?;
+                let old = ram.get(offset).ok_or(GbMutationError::OutOfRange)?;
+                if old != masked {
+                    let _ = ram.set(offset, masked);
+                    if config.battery {
+                        let scalars = self.cart.scalars();
+                        let _ = self.cart.restore(&scalars);
+                    }
+                }
+                (old, masked)
+            }
+            GbMemoryRegion::Boot
+            | GbMemoryRegion::Rom0
+            | GbMemoryRegion::RomX
+            | GbMemoryRegion::Unused
+            | GbMemoryRegion::Io => return Err(GbMutationError::ReadOnlyRegion),
+        })
+    }
+
+    /// Run one observed pass of a bounded frame. Returns its exclusive stop.
+    fn advance_debug(
+        &mut self,
+        from: Time,
+        target: Time,
+        output: &mut impl FrameSink,
         observer: &mut GbSharedObserver,
-        horizon: Time,
-        workspace: &mut GbFrameWorkspace<'_>,
-        mut output: Option<&mut S>,
-    ) -> GbDebugOutcome {
-        let from = self.cut();
-        if Gb::reference_bounds(&self.machine.sys, from, horizon).is_none() {
-            return GbDebugOutcome::InvalidTarget;
-        }
-        if let Err(error) = workspace
-            .equality
-            .check(&self.machine)
-            .and_then(|()| self.save(workspace.recovery))
+    ) -> u64 {
+        let mut play = Play;
+        let mut run =
+            Execution::new_reference(&mut play, target, Gb::table(crate::TableKind::Fast));
+        self.advance_observed::<Play, _, true>(
+            &mut run,
+            from.edge,
+            true,
+            false,
+            &mut StandaloneOutput(output),
+            Some(observer),
+        );
+        run.stop_at()
+    }
+}
+
+/// The debugger's own discovery, replay and equal-cut loop. Its observer is
+/// not an `Inspect` policy and keeps its own hits, waivers and history, so
+/// the standard stoppable driver does not apply.
+#[allow(clippy::too_many_lines)]
+fn run_frame_debug_inner<S: GbRetain>(
+    system: &mut System<Gb>,
+    observer: &mut GbSharedObserver,
+    horizon: Time,
+    workspace: &mut GbFrameWorkspace<'_>,
+    mut output: Option<&mut S>,
+) -> GbDebugOutcome {
+    let from = system.cut();
+    if Gb::reference_bounds(system.machine(), from, horizon).is_none() {
+        return GbDebugOutcome::InvalidTarget;
+    }
+    if let Err(error) = workspace
+        .equality
+        .check(system.state())
+        .and_then(|()| system.save(workspace.recovery))
+    {
+        return GbDebugOutcome::StateError(error);
+    }
+    if from == horizon {
+        return GbDebugOutcome::Reached(from);
+    }
+
+    // Sync or invalidate debug history when timeline or admissions changed.
+    let stamp = system.history_stamp();
+    if let Some(history) = observer.history {
+        if history.instance != stamp.instance()
+            || history.epoch != stamp.epoch()
+            || history.cut != from
         {
+            observer.invalidate_history();
+            if !observer.faults_suspended {
+                observer.invalidate_faults();
+            }
+        } else if history.admissions != stamp.admissions() {
+            observer.clear_resume();
+        }
+    }
+
+    // If stepping by line while LCD is off, bound the pass to one scanline
+    // duration so `StepUnit::Line` always terminates deterministically.
+    let lcd_off_line_step = matches!(
+        observer.step,
+        Some(GbArmedStep {
+            goal: GbStepGoal::Line,
+            ..
+        })
+    ) && !system.machine().ppu.lcd_enabled();
+    let pass_horizon = if lcd_off_line_step {
+        Time::gb(horizon.edge.min(from.edge.saturating_add(GbTimebase::LINE)))
+    } else {
+        horizon
+    };
+
+    let obs_mark = observer.mark();
+    let prefix = output.as_deref().map(GbRetain::mark);
+
+    // Pass 1: Armed discovery pass.
+    observer.begin_pass(GbPass::Armed, from.edge, pass_horizon.edge);
+    let mut access = system.access(&KEY);
+    let mut pass = access.begin_pass();
+    let stop_at = if let Some(writer) = output.as_deref_mut() {
+        pass.machine_mut()
+            .advance_debug(from, pass_horizon, writer, observer)
+    } else {
+        pass.machine_mut()
+            .advance_debug(from, pass_horizon, &mut (), observer)
+    };
+    let cut_edge = stop_at.min(observer.stop_at());
+    let cut = Time::gb(cut_edge);
+
+    let mut ties: Vec<GbStopHit> = observer
+        .hits
+        .iter()
+        .filter(|entry| entry.cut == cut_edge)
+        .map(|entry| entry.hit)
+        .collect();
+
+    // Pass 2: If discovery executed an edge >= cut (pre-edge pending stop),
+    // roll back recovery + observer + output prefix and replay cleanly to cut.
+    if observer.overshot(cut_edge) {
+        observer.rewind(&obs_mark);
+        if let Some((writer, mark)) = output.as_deref_mut().zip(prefix) {
+            writer.resume(mark);
+        }
+        if let Err(error) = access.restore_recovery(workspace.recovery) {
             return GbDebugOutcome::StateError(error);
         }
-        if from == horizon {
-            return GbDebugOutcome::Reached(from);
-        }
-
-        // Sync or invalidate debug history when timeline or admissions changed.
-        if let Some(history) = observer.history {
-            if history.instance != self.machine.instance()
-                || history.epoch != self.debug_epoch
-                || history.cut != from
-            {
-                observer.invalidate_history();
-                if !observer.faults_suspended {
-                    observer.invalidate_faults();
-                }
-            } else if history.admissions != self.debug_admissions {
-                observer.clear_resume();
-            }
-        }
-
-        // If stepping by line while LCD is off, bound the pass to one scanline
-        // duration so `StepUnit::Line` always terminates deterministically.
-        let lcd_off_line_step = matches!(
-            observer.step,
-            Some(GbArmedStep {
-                goal: GbStepGoal::Line,
-                ..
-            })
-        ) && !self.machine.sys.ppu.lcd_enabled();
-        let pass_horizon = if lcd_off_line_step {
-            Time::gb(horizon.edge.min(from.edge.saturating_add(GbTimebase::LINE)))
+        observer.begin_pass(GbPass::Retain, from.edge, cut_edge);
+        pass = access.begin_pass();
+        if let Some(writer) = output.as_deref_mut() {
+            pass.machine_mut()
+                .advance_debug(from, cut, writer, observer);
         } else {
-            horizon
-        };
-
-        let table = Gb::table(crate::TableKind::Fast);
-        let obs_mark = observer.mark();
-        let prefix = output.as_deref().map(GbRetain::mark);
-
-        // Pass 1: Armed discovery pass.
-        observer.begin_pass(GbPass::Armed, from.edge, pass_horizon.edge);
-        self.machine.begin_provisional();
-        let cut_edge = {
-            let mut play = Play;
-            let mut run = Execution::new_reference(&mut play, pass_horizon, table);
-            if let Some(writer) = output.as_deref_mut() {
-                self.machine.sys.advance_observed::<Play, _, true>(
-                    &mut run,
-                    from.edge,
-                    true,
-                    false,
-                    &mut StandaloneOutput(writer),
-                    Some(observer),
-                );
-            } else {
-                self.machine.sys.advance_observed::<Play, _, true>(
-                    &mut run,
-                    from.edge,
-                    true,
-                    false,
-                    &mut StandaloneOutput(&mut ()),
-                    Some(observer),
-                );
-            }
-            run.stop_at.min(observer.stop_at())
-        };
-        let cut = Time::gb(cut_edge);
-
-        let mut ties: Vec<GbStopHit> = observer
-            .hits
-            .iter()
-            .filter(|entry| entry.cut == cut_edge)
-            .map(|entry| entry.hit)
-            .collect();
-
-        // Pass 2: If discovery executed an edge >= cut (pre-edge pending stop),
-        // roll back recovery + observer + output prefix and replay cleanly to cut.
-        if observer.overshot(cut_edge) {
-            observer.rewind(&obs_mark);
-            if let Some((writer, mark)) = output.as_deref_mut().zip(prefix) {
-                writer.resume(mark);
-            }
-            if let Err(error) = top_state::load(&mut self.machine, workspace.recovery) {
-                return GbDebugOutcome::StateError(error);
-            }
-            observer.begin_pass(GbPass::Retain, from.edge, cut_edge);
-            self.machine.begin_provisional();
-            let mut play = Play;
-            let mut retain = Execution::new_reference(&mut play, cut, table);
-            if let Some(writer) = output.as_deref_mut() {
-                self.machine.sys.advance_observed::<Play, _, true>(
-                    &mut retain,
-                    from.edge,
-                    true,
-                    false,
-                    &mut StandaloneOutput(writer),
-                    Some(observer),
-                );
-            } else {
-                self.machine.sys.advance_observed::<Play, _, true>(
-                    &mut retain,
-                    from.edge,
-                    true,
-                    false,
-                    &mut StandaloneOutput(&mut ()),
-                    Some(observer),
-                );
-            }
-            ties.retain(|hit| hit.at.edge < cut_edge);
+            pass.machine_mut()
+                .advance_debug(from, cut, &mut (), observer);
         }
+        ties.retain(|hit| hit.at.edge < cut_edge);
+    }
 
-        self.machine.set_cut(cut);
+    pass.commit(cut);
 
-        // Pass 3: Equal-cut tie probe for pending events exactly at `cut`.
-        if let Err(error) = self.debug_equal_cut(observer, cut, workspace.equality, &mut ties) {
-            observer.rewind(&obs_mark);
-            if let Some((writer, mark)) = output.zip(prefix) {
-                writer.resume(mark);
-            }
-            return GbDebugOutcome::StateError(
-                top_state::load(&mut self.machine, workspace.recovery)
-                    .err()
-                    .unwrap_or(error),
-            );
+    // Pass 3: Equal-cut tie probe for pending events exactly at `cut`.
+    if let Err(error) = debug_equal_cut(system, observer, cut, workspace.equality, &mut ties) {
+        observer.rewind(&obs_mark);
+        if let Some((writer, mark)) = output.zip(prefix) {
+            writer.resume(mark);
         }
+        return GbDebugOutcome::StateError(
+            system
+                .access(&KEY)
+                .restore_recovery(workspace.recovery)
+                .err()
+                .unwrap_or(error),
+        );
+    }
 
-        // LCD-off line step reached its synthetic scanline boundary.
-        if lcd_off_line_step
-            && cut == pass_horizon
-            && cut.edge > from.edge
-            && let Some(step) = observer.step
-            && ties.iter().all(|hit| hit.rule_id != step.rule_id)
-        {
-            let banked = self.gb_banked_address(self.gb_registers().pc);
-            let beam = self.gb_beam();
+    // LCD-off line step reached its synthetic scanline boundary.
+    if lcd_off_line_step
+        && cut == pass_horizon
+        && cut.edge > from.edge
+        && let Some(step) = observer.step
+        && ties.iter().all(|hit| hit.rule_id != step.rule_id)
+    {
+        let banked = system.gb_banked_address(system.gb_registers().pc);
+        let beam = system.gb_beam();
+        ties.push(GbStopHit {
+            site: GbStopSite::Beam {
+                line: beam.line,
+                dot: beam.dot,
+            },
+            at: cut,
+            occurrence: 0,
+            rule_id: step.rule_id,
+            reason: GbStopReason::Step {
+                goal: step.goal,
+                banked,
+            },
+            pending: false,
+        });
+    }
+
+    // Frame-end step or field rule when ending on a logical frame boundary.
+    if let Some(boundary) = frame_boundary(system, from, cut) {
+        let frame_rule = observer.frame_step.or_else(|| {
+            observer
+                .step
+                .and_then(|step| matches!(step.goal, GbStepGoal::Frame).then_some(step.rule_id))
+        });
+        if let Some(rule_id) = frame_rule {
             ties.push(GbStopHit {
-                site: GbStopSite::Beam {
-                    line: beam.line,
-                    dot: beam.dot,
+                site: GbStopSite::FieldEnd {
+                    sequence: boundary.sequence,
                 },
                 at: cut,
-                occurrence: 0,
-                rule_id: step.rule_id,
-                reason: GbStopReason::Step {
-                    goal: step.goal,
-                    banked,
+                occurrence: boundary.sequence,
+                rule_id,
+                reason: GbStopReason::FieldEnd {
+                    sequence: boundary.sequence,
                 },
                 pending: false,
             });
         }
-
-        // Frame-end step or field rule when ending on a logical frame boundary.
-        if let Some(boundary) = self
-            .gb_last_frame_boundary()
-            .filter(|b| b.at > from.edge && b.at == cut.edge)
-        {
-            let frame_rule = observer.frame_step.or_else(|| {
-                observer
-                    .step
-                    .and_then(|step| matches!(step.goal, GbStepGoal::Frame).then_some(step.rule_id))
-            });
-            if let Some(rule_id) = frame_rule {
-                ties.push(GbStopHit {
-                    site: GbStopSite::FieldEnd {
-                        sequence: boundary.sequence,
-                    },
-                    at: cut,
-                    occurrence: boundary.sequence,
-                    rule_id,
-                    reason: GbStopReason::FieldEnd {
-                        sequence: boundary.sequence,
-                    },
-                    pending: false,
-                });
-            }
-        }
-
-        observer.history = Some(GbDebugHistory {
-            instance: self.machine.instance(),
-            epoch: self.debug_epoch,
-            admissions: self.debug_admissions,
-            cut,
-        });
-        if cut != from {
-            observer.clear_resume();
-        }
-        ties.sort_by_key(|stop| {
-            (
-                stop.at.edge,
-                stop.site.order(),
-                stop.occurrence,
-                stop.rule_id,
-            )
-        });
-        if ties.is_empty() {
-            GbDebugOutcome::Reached(cut)
-        } else {
-            GbDebugOutcome::Stopped { cut, stops: ties }
-        }
     }
 
-    fn debug_equal_cut(
-        &mut self,
-        observer: &mut GbSharedObserver,
-        cut: Time,
-        equality: &mut crate::Slot<Machine>,
-        ties: &mut Vec<GbStopHit>,
-    ) -> Result<(), StateError> {
-        if cut.edge >= GbTimebase::HORIZON - 1 {
-            return Ok(());
-        }
-        self.save(equality)?;
-        let mark = observer.mark();
-        let table = Gb::table(crate::TableKind::Fast);
-        observer.begin_pass(GbPass::Ties, cut.edge, cut.edge + 1);
-        self.machine.begin_provisional();
-        let mut play = Play;
-        let mut instant = Execution::new_reference(&mut play, Time::gb(cut.edge + 1), table);
-        self.machine.sys.advance_observed::<Play, _, true>(
+    let stamp = system.history_stamp();
+    observer.history = Some(GbDebugHistory {
+        instance: stamp.instance(),
+        epoch: stamp.epoch(),
+        admissions: stamp.admissions(),
+        cut: stamp.cut(),
+    });
+    if cut != from {
+        observer.clear_resume();
+    }
+    ties.sort_by_key(|stop| {
+        (
+            stop.at.edge,
+            stop.site.order(),
+            stop.occurrence,
+            stop.rule_id,
+        )
+    });
+    if ties.is_empty() {
+        GbDebugOutcome::Reached(cut)
+    } else {
+        GbDebugOutcome::Stopped { cut, stops: ties }
+    }
+}
+
+fn debug_equal_cut(
+    system: &mut System<Gb>,
+    observer: &mut GbSharedObserver,
+    cut: Time,
+    equality: &mut crate::Slot<Machine>,
+    ties: &mut Vec<GbStopHit>,
+) -> Result<(), StateError> {
+    if cut.edge >= GbTimebase::HORIZON - 1 {
+        return Ok(());
+    }
+    system.save(equality)?;
+    let mark = observer.mark();
+    observer.begin_pass(GbPass::Ties, cut.edge, cut.edge + 1);
+    let mut access = system.access(&KEY);
+    let mut play = Play;
+    let mut instant = Execution::new_reference(
+        &mut play,
+        Time::gb(cut.edge + 1),
+        Gb::table(crate::TableKind::Fast),
+    );
+    access
+        .begin_pass()
+        .machine_mut()
+        .advance_observed::<Play, _, true>(
             &mut instant,
             cut.edge,
             false,
@@ -1841,14 +1817,13 @@ impl System<Gb> {
             &mut StandaloneOutput(&mut ()),
             Some(observer),
         );
-        for entry in &observer.hits {
-            if entry.cut == cut.edge && !ties.contains(&entry.hit) {
-                ties.push(entry.hit);
-            }
+    for entry in &observer.hits {
+        if entry.cut == cut.edge && !ties.contains(&entry.hit) {
+            ties.push(entry.hit);
         }
-        observer.rewind(&mark);
-        top_state::load(&mut self.machine, equality)
     }
+    observer.rewind(&mark);
+    access.restore_recovery(equality)
 }
 
 #[cfg(test)]

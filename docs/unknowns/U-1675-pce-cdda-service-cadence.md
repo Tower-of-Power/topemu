@@ -21,11 +21,11 @@ tied IRQ sample or meter read.
 
 ## What the references say
 
-The [CD audio spec](../../crates/top-core/src/pce/cd/audio.rs) §6 records
+The [CD audio spec](../../crates/top-pce/src/cd/audio.rs) §6 records
 the nominal 44.1 kHz rate and a single-source reference with a
 three-master-clock service quantum and a rounded 487-master-clock
 comparison. It records playback starts resetting the accumulator.
-The [CD interface spec](../../crates/top-core/src/pce/cd.rs) §5 relates
+The [CD interface spec](../../crates/top-pce/src/cd.rs) §5 relates
 subcode progress to the CD-DA sample clock. These rules describe the
 reference behaviour; physical sample/CPU phase is unmeasured.
 

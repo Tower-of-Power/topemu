@@ -40,7 +40,6 @@
 //! The pinned digests prove stability of this emulator against these media,
 //! not correctness against hardware. U-1355 records what is still open.
 use super::*;
-use crate::ngp::debugger::{InstructionByte, TraceObserver};
 use top_cart::ngp::{Chip, Density, Evidence, FlashSave, FlashSaveError, SaveIdentity, Timing};
 
 /// `VECT_FLASHWRITE`, `VECT_FLASHALLERS` and `VECT_FLASHERS` in the BIOS
@@ -249,7 +248,7 @@ fn sha256_hex(bytes: &[u8]) -> alloc::string::String {
 
 /// The usual BIOS-programmed chip-select mapping the watched windows assume.
 fn assert_canonical_selects(s: &System<Ngp>) {
-    let cs = s.machine.sys.board.selects;
+    let cs = s.machine().board.selects;
     assert_eq!(
         (cs.select(0x20_0000), cs.select(0x80_0000)),
         (0, 1),
@@ -259,7 +258,7 @@ fn assert_canonical_selects(s: &System<Ngp>) {
 
 fn arrays(s: &System<Ngp>) -> [Option<Vec<u8>>; 2] {
     [0, 1].map(|select| {
-        s.machine.sys.memory.flash[select]
+        s.machine().memory.flash[select]
             .as_ref()
             .map(|m| m.bytes().to_vec())
     })

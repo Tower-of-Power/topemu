@@ -220,7 +220,7 @@
 //! 14. Charles `MacDonald`, *Sega Master System technical documentation*
 //!     (`smstech-20021112.txt`). `single-source`.
 //! 15. Internal provenance specs carried over from
-//!     `crates/top-core/src/md/board.rs` and `crates/top-core/src/md/pbc.rs`.
+//!     `crates/top-core/src/md/board.rs` and `crates/top-md/src/pbc.rs`.
 
 use top_bus::{CycleKind, CycleReq, Size};
 use top_state::{Get, Pod, Put, StateError};

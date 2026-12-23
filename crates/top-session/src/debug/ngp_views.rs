@@ -21,7 +21,7 @@
 use top_core::{
     System,
     ngp::{
-        Busy, CommandPhase, FlashChip, Model, Ngp, SoundSnapshot,
+        Busy, CommandPhase, FlashChip, Model, Ngp, NgpExt, NgpViewExt, SoundSnapshot,
         mcu::view::{McuView, PairView, WideView},
     },
 };
@@ -242,10 +242,11 @@ mod tests {
     use core::num::NonZeroU64;
     use top_core::{
         System, Time,
-        ngp::{BIOS_LEN, Model},
+        ngp::{BIOS_LEN, Model, NgpExt},
     };
     use top_host_api::{
-        DebugError, NgpBiosForm, NgpChip, NgpFlashBusy, NgpFlashPhase, NgpMixControl, Probe,
+        DebugError, NgpBiosForm, NgpChip, NgpFlashBusy, NgpFlashPhase, NgpMixControl, NgpProbeExt,
+        Probe,
     };
 
     const START: u32 = 0xff_0000;

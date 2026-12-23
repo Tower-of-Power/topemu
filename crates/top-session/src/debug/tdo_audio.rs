@@ -7,7 +7,10 @@
 //! - `crates/top-clio/src/dspp_host.rs:101` (DMA enable and mode).
 //! - `crates/top-core/src/tdo/audio.rs:71` (DAC resampler history).
 
-use top_core::{System, tdo::Tdo};
+use top_core::{
+    System,
+    tdo::{Tdo, prelude::*},
+};
 use top_host_api::{
     TdoAudioDebug, TdoAudioDmaBurst, TdoAudioDmaRequest, TdoAudioEiDebug, TdoAudioEoDebug,
     TdoAudioMeter, TdoAudioSignal, TdoDsppDebug,

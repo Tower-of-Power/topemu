@@ -24,10 +24,10 @@ const STATUS_EMPTY: u8 = 0x01;
 const STATUS_ERR: u8 = 0xff;
 
 /// Dispatch an HLE BIOS trap when the CPU is quiescent at a trap PC.
-pub(super) fn dispatch<X: Exec>(
+pub(super) fn dispatch<X: Exec, P>(
     cpu: &mut Cpu,
     hle: &mut Hle,
-    port: &mut MainPort<'_, '_, X>,
+    port: &mut MainPort<'_, '_, X, P>,
     config: &Config,
     at: u64,
 ) {
@@ -59,10 +59,10 @@ pub(super) fn dispatch<X: Exec>(
 
 /// Cold reset / boot handoff: configure board, video, MCU and BIOS work RAM,
 /// then enter the cartridge at its header entry address (S-NGP-SYS §§2, 6–10).
-fn boot<X: Exec>(
+fn boot<X: Exec, P>(
     cpu: &mut Cpu,
     hle: &mut Hle,
-    port: &mut MainPort<'_, '_, X>,
+    port: &mut MainPort<'_, '_, X, P>,
     config: &Config,
     at: u64,
 ) {
@@ -101,7 +101,7 @@ fn boot<X: Exec>(
     port.off.b6(0x05, at, true);
     port.board.mailbox = 0x00;
     port.audio
-        .main_write(0xb8, 0x55, at, port.exec.exec.hooks());
+        .main_write(0xb8, 0x55, at, port.exec.policy().hooks());
     port.board.gate(port.mcu, port.sound, 0xaa, at);
 
     // Video registers, shade LUTs, K2GE compatibility palette and default system font.
@@ -126,7 +126,12 @@ fn boot<X: Exec>(
     }
 }
 
-fn boot_video<X: Exec>(port: &mut MainPort<'_, '_, X>, model: Model, cart_mode: u8, at: u64) -> u8 {
+fn boot_video<X: Exec, P>(
+    port: &mut MainPort<'_, '_, X, P>,
+    model: Model,
+    cart_mode: u8,
+    at: u64,
+) -> u8 {
     for (off, value) in [
         (0x002, 0x00),
         (0x003, 0x00),
@@ -173,8 +178,8 @@ fn boot_video<X: Exec>(port: &mut MainPort<'_, '_, X>, model: Model, cart_mode: 
     compat_mode
 }
 
-fn boot_work_ram<X: Exec>(
-    port: &mut MainPort<'_, '_, X>,
+fn boot_work_ram<X: Exec, P>(
+    port: &mut MainPort<'_, '_, X, P>,
     config: &Config,
     cart_mode: u8,
     compat_mode: u8,
@@ -217,7 +222,7 @@ fn boot_work_ram<X: Exec>(
 }
 
 /// Complete the HLE shutdown sequence (`$B6 = $50` + STOP-mode HALT in BIOS space).
-fn shutdown<X: Exec>(cpu: &mut Cpu, port: &mut MainPort<'_, '_, X>, at: u64) {
+fn shutdown<X: Exec, P>(cpu: &mut Cpu, port: &mut MainPort<'_, '_, X, P>, at: u64) {
     port.board.io[4] = 0x50;
     port.off.b6(0x50, at, true);
     // Disable watchdog and select STOP standby mode (WDMOD HALTM = 01).
@@ -231,7 +236,7 @@ fn shutdown<X: Exec>(cpu: &mut Cpu, port: &mut MainPort<'_, '_, X>, at: u64) {
 
 /// `VBlank` (`INT4`) BIOS preamble: service watchdog, refresh `$6F82` pad copy,
 /// honour clock-gear auto-restore on panel input, then jump to `$6FCC`.
-fn vblank<X: Exec>(cpu: &mut Cpu, hle: &mut Hle, port: &mut MainPort<'_, '_, X>) {
+fn vblank<X: Exec, P>(cpu: &mut Cpu, hle: &mut Hle, port: &mut MainPort<'_, '_, X, P>) {
     port.mcu.write(0x6f, 0x4e);
     let pad = port.board.pad;
     write_work_byte(port, 0x6f82, pad);
@@ -244,7 +249,7 @@ fn vblank<X: Exec>(cpu: &mut Cpu, hle: &mut Hle, port: &mut MainPort<'_, '_, X>)
 
 /// RTC alarm (`INT0`) BIOS preamble: disarm the alarm line, and if a running
 /// alarm was armed via `VECT_ALARMSET`, dispatch to `$6FC8`.
-fn alarm<X: Exec>(cpu: &mut Cpu, hle: &mut Hle, port: &mut MainPort<'_, '_, X>) {
+fn alarm<X: Exec, P>(cpu: &mut Cpu, hle: &mut Hle, port: &mut MainPort<'_, '_, X, P>) {
     let ctrl = port.rtc.read(0x90) & !0x02;
     port.rtc.write(0x90, ctrl);
     port.mcu.pin(Source::Int0, port.rtc.line());
@@ -260,7 +265,7 @@ fn alarm<X: Exec>(cpu: &mut Cpu, hle: &mut Hle, port: &mut MainPort<'_, '_, X>) 
 
 /// Read a 24-bit handler pointer from work RAM `slot` (`$6FB8..=$6FFC`) and
 /// jump there, falling back to `DEFAULT_RETI` if null or pointing at an HLE trap.
-fn jump_hook<X: Exec>(cpu: &mut Cpu, port: &MainPort<'_, '_, X>, slot: u32) {
+fn jump_hook<X: Exec, P>(cpu: &mut Cpu, port: &MainPort<'_, '_, X, P>, slot: u32) {
     let off = (slot - 0x4000) as usize;
     let bytes: [u8; 4] = port.memory.work.bytes()[off..off + 4]
         .try_into()
@@ -276,11 +281,11 @@ fn jump_hook<X: Exec>(cpu: &mut Cpu, port: &MainPort<'_, '_, X>, slot: u32) {
 /// Execute BIOS system call `id` (S-NGP-SYS §8). Returns `true` if the caller
 /// should proceed to its `RET`/`RETI` stub, or `false` if control transferred
 /// away (such as `VECT_SHUTDOWN`).
-fn call<X: Exec>(
+fn call<X: Exec, P>(
     id: u8,
     cpu: &mut Cpu,
     hle: &mut Hle,
-    port: &mut MainPort<'_, '_, X>,
+    port: &mut MainPort<'_, '_, X, P>,
     config: &Config,
     at: u64,
 ) -> bool {
@@ -382,7 +387,7 @@ fn call<X: Exec>(
     true
 }
 
-fn set_int_level<X: Exec>(port: &mut MainPort<'_, '_, X>, rc3: u8, rb3: u8) {
+fn set_int_level<X: Exec, P>(port: &mut MainPort<'_, '_, X, P>, rc3: u8, rb3: u8) {
     if let Some(src) = IntSource::from_rc3(rc3) {
         let mcu_src = match src {
             IntSource::Alarm => Source::Int0,
@@ -402,11 +407,11 @@ fn set_int_level<X: Exec>(port: &mut MainPort<'_, '_, X>, rc3: u8, rb3: u8) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn com_call<X: Exec>(
+fn com_call<X: Exec, P>(
     call: SysCall,
     cpu: &mut Cpu,
     hle: &mut Hle,
-    port: &mut MainPort<'_, '_, X>,
+    port: &mut MainPort<'_, '_, X, P>,
     config: &Config,
     rb3: u8,
     xhl3: u32,
@@ -465,9 +470,9 @@ fn com_call<X: Exec>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn flash_write<X: Exec>(
+fn flash_write<X: Exec, P>(
     cpu: &mut Cpu,
-    port: &mut MainPort<'_, '_, X>,
+    port: &mut MainPort<'_, '_, X, P>,
     config: &Config,
     chip: u8,
     units: u16,
@@ -502,9 +507,9 @@ fn flash_write<X: Exec>(
     }
 }
 
-fn set_alarm<X: Exec>(
+fn set_alarm<X: Exec, P>(
     hle: &mut Hle,
-    port: &mut MainPort<'_, '_, X>,
+    port: &mut MainPort<'_, '_, X, P>,
     day: u8,
     hour: u8,
     minute: u8,
@@ -538,7 +543,7 @@ fn set_alarm<X: Exec>(
     STATUS_OK
 }
 
-fn load_sysfont<X: Exec>(port: &mut MainPort<'_, '_, X>, colors: u8, at: u64) {
+fn load_sysfont<X: Exec, P>(port: &mut MainPort<'_, '_, X, P>, colors: u8, at: u64) {
     let mut tiles = [0u8; 0x1000];
     render_sysfont(colors, &mut tiles);
     // Pattern RAM tiles 0..256 sit at $A000..=$AFFF (video block offset $2000).
@@ -547,7 +552,7 @@ fn load_sysfont<X: Exec>(port: &mut MainPort<'_, '_, X>, colors: u8, at: u64) {
     }
 }
 
-fn write_work_byte<X: Exec>(port: &mut MainPort<'_, '_, X>, addr: u32, value: u8) {
+fn write_work_byte<X: Exec, P>(port: &mut MainPort<'_, '_, X, P>, addr: u32, value: u8) {
     let _ = port.memory.work.write((addr - 0x4000) as usize, &[value]);
 }
 

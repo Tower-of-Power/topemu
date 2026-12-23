@@ -174,10 +174,16 @@ fn tx_disable_aborts_both_buffers_and_restores_parallel_latch() {
     tick(&mut cable, 5, |_, levels| assert_eq!(levels[1] & RX, RX));
 }
 
+// Error clear on a consuming read is `consensus` (system §5.3 rule 5), not a
+// hardware measurement. Retain is a comparison policy.
 #[test]
 fn bad_stop_and_consuming_read_at_completion_neighbors() {
     let completion = phase(1, 19, 4800);
-    for policy in [GgRxErrorClear::Clear, GgRxErrorClear::Retain] {
+    for policy in [
+        GgRxErrorClear::Clear,
+        GgRxErrorClear::Strict,
+        GgRxErrorClear::Retain,
+    ] {
         for read_at in completion - 1..=completion + 1 {
             let mut cable = Cable::new(GgLinkOptions::DEFAULT);
             tick(&mut cable, 0, |c, _| {
@@ -192,10 +198,8 @@ fn bad_stop_and_consuming_read_at_completion_neighbors() {
                 let completed = read_at > completion;
                 assert_eq!(b.peek(4, levels[1]), if completed { 0 } else { 0xff });
                 assert_eq!(b.peek(5, levels[1]) & 6, if completed { 6 } else { 0 });
-                assert_eq!(
-                    b.consume_rx(policy),
-                    completed && policy == GgRxErrorClear::Clear
-                );
+                b.consume_rx(policy);
+                assert!(!b.hack_used(HackId::GgRxErrorClear));
             });
             before(&mut cable, completion + 2);
             let b = &cable.endpoints[1];
@@ -208,6 +212,7 @@ fn bad_stop_and_consuming_read_at_completion_neighbors() {
             );
             assert_eq!(b.nmi.edge_id, 1);
             assert_eq!(b.nmi.level, u8::from(!consumed));
+            assert!(!b.hack_used(HackId::GgRxErrorClear));
         }
     }
 }
@@ -544,7 +549,7 @@ fn assert_negative_cut_validations(
 }
 
 #[test]
-fn pad_aliases_hack_reporting_strict_error_clear_and_tick_rate() {
+fn pad_aliases_hack_reporting_error_clear_latch_and_tick_rate() {
     use top_state::Pod;
 
     assert_eq!(TICK_RATE, top_time::md_ticks_per_second(false));
@@ -569,25 +574,27 @@ fn pad_aliases_hack_reporting_strict_error_clear_and_tick_rate() {
     assert!(!endpoint.hack_used(HackId::ScBusRead));
 
     let completion = phase(1, 19, 4800) + 1;
-    let mut strict_cable = Cable::new(GgLinkOptions::DEFAULT);
-    tick(&mut strict_cable, 0, |c, _| {
+    let mut cable = Cable::new(GgLinkOptions::DEFAULT);
+    tick(&mut cable, 0, |c, _| {
         c.endpoints[0].write(1, !TX);
         c.endpoints[0].write(2, !TX);
         c.endpoints[1].write(5, RX | SERIAL_NMI);
     });
-    before(&mut strict_cable, completion);
-    let mut clear_cable = strict_cable;
-
-    let strict_rx = &mut strict_cable.endpoints[1];
-    assert!(strict_rx.error() && strict_rx.ready && strict_rx.serial_request);
-    assert!(!strict_rx.consume_rx(GgRxErrorClear::Strict));
-    assert!(strict_rx.error() && !strict_rx.ready && !strict_rx.serial_request);
-    assert!(!strict_rx.hack_used(HackId::GgRxErrorClear));
-
-    let clear_rx = &mut clear_cable.endpoints[1];
-    assert!(clear_rx.consume_rx(GgRxErrorClear::Clear));
-    assert!(!clear_rx.error() && !clear_rx.ready && !clear_rx.serial_request);
-    assert!(clear_rx.hack_used(HackId::GgRxErrorClear));
+    before(&mut cable, completion);
+    for (policy, clears) in [
+        (GgRxErrorClear::Clear, true),
+        (GgRxErrorClear::Strict, true),
+        (GgRxErrorClear::Retain, false),
+    ] {
+        let mut rx = cable.endpoints[1];
+        assert!(rx.error && rx.ready && rx.serial_request && !rx.used_error_clear);
+        rx.consume_rx(policy);
+        assert!(!rx.ready && !rx.serial_request);
+        assert_eq!(rx.error, !clears);
+        // The serialized latch still records the clear, but reports nothing.
+        assert_eq!(rx.used_error_clear, clears);
+        assert!(!rx.hack_used(HackId::GgRxErrorClear));
+    }
 
     const { assert!(Cable::WIRE_LEN > 0) };
     const { assert!(Cable::FILE_LEN > Cable::WIRE_LEN) };

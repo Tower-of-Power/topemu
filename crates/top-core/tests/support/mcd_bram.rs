@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! `crates/top-core/src/mcd/bram.rs` B1–B5/B7. Authored firmware; high lane is single-source GPGX.
+//! `crates/top-mcd/src/bram.rs` B1–B5/B7. Authored firmware; high lane is single-source GPGX.
 extern crate std;
 use super::mode1_tests::{
     Trace, mode1_config, move_b, move_b_imm, move_l_imm, move_w, move_w_imm, rom_with_code,

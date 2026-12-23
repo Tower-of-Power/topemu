@@ -5,11 +5,11 @@ use alloc::{vec, vec::Vec};
 use core::{num::NonZeroU64, ops::ControlFlow};
 use top_core::{
     System, Time,
-    a2600::Retain,
     a7800::{
-        A7800, A7800TimingProfile, BoardEvent, DebugRun, DebugWorkspace, FrameBoundary, RunError,
+        A7800, A7800DebugExt, A7800Ext, A7800TimingProfile, BoardEvent, DebugRun, DebugWorkspace,
+        FrameBoundary, RunError,
     },
-    av::{self, FrameSink, PixelCode},
+    av::{self, FrameSink, PixelCode, Retain},
 };
 use top_host_api::{
     A7800AudioMix, FieldInfo, FrameRef, Line, PixelFormat, Ratio, SourceId, StopDetail,
@@ -385,14 +385,16 @@ impl Capture {
         });
         self.projected.clear();
         if boundary.mixed {
+            let [maria_spans, maria_codes] = [maria.spans.len(), maria.codes.len()]
+                .map(|len| u32::try_from(len).expect("one field of picture"));
             append_source(&mut self.projected, &maria, 0);
-            append_source(&mut self.projected, &tia, maria.spans.len() as u32);
+            append_source(&mut self.projected, &tia, maria_spans);
             self.mixed_codes.extend_from_slice(maria.codes);
             self.mixed_codes.extend_from_slice(tia.codes);
             self.mixed_spans.extend_from_slice(maria.spans);
             self.mixed_spans
                 .extend(tia.spans.iter().map(|span| av::SourceSpan {
-                    first: span.first + maria.codes.len() as u32,
+                    first: span.first + maria_codes,
                     ..*span
                 }));
             let sources = [maria, tia];
@@ -576,6 +578,10 @@ impl FrameSink for Output<'_> {
         writer.raster_span(origin, span, codes);
     }
 
+    fn relaxed_stream_order(&self) -> bool {
+        true
+    }
+
     fn a7800_select(&mut self, at: u64, source: av::SourceId) {
         if self.mux.last().is_none_or(|&(_, prior)| source != prior) {
             self.mux.push((at, source));
@@ -659,8 +665,7 @@ impl Picture {
             let colours = settings.palette_region.unwrap_or(region);
             calibration = core::array::from_fn(|code| {
                 if self.tia {
-                    crate::a2600::regional_rgb_palette(colours == A7800TimingProfile::Pal)
-                        [code & 127]
+                    crate::tia::regional_rgb_palette(colours == A7800TimingProfile::Pal)[code & 127]
                 } else {
                     display_rgb(colours, code.to_le_bytes()[0])
                 }
@@ -771,9 +776,11 @@ fn tint(base: [u8; 3], swing: i32) -> [u8; 3] {
 }
 
 // Use the repository's regional Atari presentation palettes as endpoints
-// and interpolate the 7800's 16 luminance steps within each hue.
+// and interpolate the 7800's 16 luminance steps within each hue. Those tables
+// keep a raised black (code 0); the 7800 picture removes that pedestal, so
+// code 0 is black and full scale stays full scale.
 pub(super) fn display_rgb(region: A7800TimingProfile, code: u8) -> [u8; 3] {
-    let palette = crate::a2600::regional_rgb_palette(region == A7800TimingProfile::Pal);
+    let palette = crate::tia::regional_rgb_palette(region == A7800TimingProfile::Pal);
     let hue = usize::from(code >> 4) * 8;
     let scaled = usize::from(code & 15) * 7;
     let step = scaled / 15;
@@ -782,7 +789,9 @@ pub(super) fn display_rgb(region: A7800TimingProfile, code: u8) -> [u8; 3] {
     let b = palette[hue + (step + 1).min(7)];
     core::array::from_fn(|i| {
         let mixed = (usize::from(a[i]) * (15 - weight) + usize::from(b[i]) * weight + 7) / 15;
-        mixed.to_le_bytes()[0]
+        let black = usize::from(palette[0][i]);
+        let level = (mixed.saturating_sub(black) * 255 + (255 - black) / 2) / (255 - black);
+        level.to_le_bytes()[0]
     })
 }
 
@@ -791,6 +800,15 @@ mod artifact_tests {
     use super::*;
 
     const GREY: u32 = 0x08;
+
+    #[test]
+    fn code_zero_is_black_in_both_regions() {
+        for region in [A7800TimingProfile::Ntsc, A7800TimingProfile::Pal] {
+            assert_eq!(display_rgb(region, 0), [0; 3]);
+            let greys: Vec<_> = (0..16).map(|code| display_rgb(region, code)[0]).collect();
+            assert!(greys.windows(2).all(|pair| pair[0] < pair[1]));
+        }
+    }
 
     /// The XRGB words of the first `dots` of a line holding `codes`.
     fn line(codes: &[u32], artifact: A7800Artifact, region: A7800TimingProfile) -> Vec<[u8; 3]> {

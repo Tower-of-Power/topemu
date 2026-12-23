@@ -7,7 +7,8 @@ use top_bus::{Apply, Event, Flow, Observer, ProbeEvent, Reservation, SourceId};
 use top_state::MemId;
 use top_state::file::{Compatibility, Error as FileError};
 
-use crate::sms::{FIELD_TICKS, HOST_CAPACITY, VideoSignal, tests};
+use crate::sms::{FIELD_TICKS, GgRxErrorClear, HOST_CAPACITY, SmsExt, SmsStateExt, tests};
+use top_vdp::sms::VideoSignal;
 
 const WIRING: cart::Board = cart::Board::sega(cart::SegaWiring::Pages3, Some(cart::SramSize::KiB8));
 const LABELS: [u8; 2] = [3, 5];
@@ -90,11 +91,12 @@ impl Put for Descriptors {
 #[test]
 fn pair_block_and_scalar_paths_follow_seats_in_both_views() {
     let mut pair = boot_pair();
-    let machine = &mut pair.machine.sys;
+    let mut mutable = Vec::new();
+    pair.access(&KEY)
+        .drive(|machine| machine.blocks_mut(|b| mutable.push(b.id())));
+    let machine = pair.machine();
     let mut ids = Vec::new();
     machine.blocks(|b| ids.push(b.id()));
-    let mut mutable = Vec::new();
-    machine.blocks_mut(|b| mutable.push(b.id()));
     let blocks = |path| [MemId { path, key: 1 }, MemId { path, key: 2 }];
     assert_eq!(ids, mutable);
     assert_eq!(
@@ -118,7 +120,7 @@ fn pair_block_and_scalar_paths_follow_seats_in_both_views() {
     assert_eq!(scalars, descriptors.paths);
 
     let mut ids = Vec::new();
-    boot_single(3, 2).machine.sys.blocks(|b| ids.push(b.id()));
+    boot_single(3, 2).machine().blocks(|b| ids.push(b.id()));
     assert_eq!(ids, [blocks([0; 4]), blocks(*b"SVDP")].concat());
 }
 
@@ -130,7 +132,9 @@ fn start_capture(board: &mut SmsMachine) {
 fn copy_for_standalone_hash(source: &SmsMachine, mirror: &mut System<Sms>, at: Time) {
     let mut scalars = Sms::scalar_seed(source);
     source.save_scalars(&mut scalars);
-    let target = &mut mirror.machine.sys;
+    let mut access = mirror.access(&KEY);
+    let mut pass = access.begin_pass();
+    let target = pass.machine_mut();
     target.load_scalars(&scalars);
     let mut blocks = Vec::new();
     source.blocks(|b| blocks.push((b.id().key, b.bytes().to_vec())));
@@ -141,7 +145,7 @@ fn copy_for_standalone_hash(source: &SmsMachine, mirror: &mut System<Sms>, at: T
         assert!(block.write(0, &bytes));
     });
     assert!(blocks.next().is_none());
-    mirror.machine.set_cut(at);
+    pass.commit(at);
 }
 
 #[test]
@@ -151,9 +155,10 @@ fn each_seat_matches_standalone_through_split_cuts_and_common_reset() {
     let mut mirrors = [boot_single(3, 4), boot_single(5, 5)];
     let mut pair_slot = pair.slot();
     let mut single_slots = singles.each_ref().map(System::slot);
-    for (board, single) in pair.machine.sys.boards.iter_mut().zip(&mut singles) {
-        start_capture(board);
-        start_capture(&mut single.machine.sys);
+    pair.access(&KEY)
+        .with_auxiliary(|machine| machine.boards.iter_mut().for_each(start_capture));
+    for single in &mut singles {
+        single.access(&KEY).with_auxiliary(start_capture);
     }
 
     let mut split = 0;
@@ -201,9 +206,9 @@ fn each_seat_matches_standalone_through_split_cuts_and_common_reset() {
         }
         for (index, single) in singles.iter_mut().enumerate() {
             tests::run(single, &mut Play, target, &mut single_slots[index]);
-            let board = &pair.machine.sys.boards[index];
-            assert_eq!(board.video_output, single.machine.sys.video_output);
-            assert_eq!(board.audio.output, single.machine.sys.audio.output);
+            let board = &pair.machine().boards[index];
+            assert_eq!(board.video_output, single.machine().video_output);
+            assert_eq!(board.audio.output, single.machine().audio.output);
             let mirror = &mut mirrors[index];
             copy_for_standalone_hash(board, mirror, Time::md(target));
             assert_eq!(
@@ -214,7 +219,7 @@ fn each_seat_matches_standalone_through_split_cuts_and_common_reset() {
         }
     }
     assert_eq!(pair.gg_field_origin(), FIELD_TICKS);
-    let [a, b] = &pair.machine.sys.boards;
+    let [a, b] = &pair.machine().boards;
     for (board, label) in [a, b].into_iter().zip(LABELS) {
         assert_eq!(board.cartridge.sram().unwrap().bytes()[0], label);
         assert!(
@@ -244,19 +249,20 @@ fn a_seat_with_no_due_phase_does_not_settle_irq() {
         pair.run_until(&mut Play, Time::md(1), &mut slot),
         RunOutcome::Reached(_)
     ));
-    let seat = &mut pair.machine.sys.boards[1];
+    let seat = &pair.machine().boards[1];
     assert!(seat.next_deadline().at > 1);
     assert!(!seat.vdp.sega().unwrap().irq_asserted());
     // A deliberately unsettled level makes any inadvertent call to the
     // inactive seat's IRQ settlement observable.
-    seat.bus.irq.level = 1;
+    pair.access(&KEY)
+        .drive(|machine| machine.boards[1].bus.irq.level = 1);
     pair.gg_submit_input(GgSeat::A, Time::md(1), SmsInput::PadA(1))
         .unwrap();
     assert!(matches!(
         pair.run_until(&mut Play, Time::md(2), &mut slot),
         RunOutcome::Reached(_)
     ));
-    assert_eq!(pair.machine.sys.boards[1].bus.irq.level, 1);
+    assert_eq!(pair.machine().boards[1].bus.irq.level, 1);
     assert_eq!(
         pair.sms_input_slots_remaining(GgSeat::A),
         usize::from(HOST_CAPACITY)
@@ -267,9 +273,7 @@ fn a_seat_with_no_due_phase_does_not_settle_irq() {
 fn pad_queues_and_reset_admission_are_independent() {
     let mut pair = boot_pair();
     let cut = pair.cut();
-    for (board, label) in pair.machine.sys.boards.iter_mut().zip(LABELS) {
-        assert!(board.cartridge.sram_mut().unwrap().set(0, label));
-    }
+    seed_sram(&mut pair, LABELS);
     for _ in 0..HOST_CAPACITY {
         pair.gg_submit_input(GgSeat::A, cut, SmsInput::PadA(1))
             .unwrap();
@@ -299,13 +303,13 @@ fn pad_queues_and_reset_admission_are_independent() {
         pair.run_until(&mut Play, cut, &mut slot),
         RunOutcome::Reached(_)
     ));
-    assert!(pair.machine.sys.reset_pending);
+    assert!(pair.machine().reset_pending);
     assert!(matches!(
         pair.run_until(&mut Play, Time::md(cut.edge + 1), &mut slot),
         RunOutcome::Reached(_)
     ));
-    assert!(!pair.machine.sys.reset_pending);
-    for (board, label) in pair.machine.sys.boards.iter().zip(LABELS) {
+    assert!(!pair.machine().reset_pending);
+    for (board, label) in pair.machine().boards.iter().zip(LABELS) {
         assert_eq!(board.cartridge.sram().unwrap().bytes()[0], label);
     }
     assert_eq!(
@@ -544,7 +548,7 @@ fn execute<X: Exec>(
     pair: &mut System<GgPair>,
     exec: &mut X,
     at: u64,
-) -> RunOutcome<crate::exec::Reason<X>>
+) -> RunOutcome<crate::run::Reason<X>>
 where
     X::Obs: Rewind,
 {
@@ -565,14 +569,11 @@ fn connected_cpu_strobes_exchange_bytes_and_link_edge_traces_ignore_seat_travers
             execute(&mut normal, &mut forward_trace, end),
             RunOutcome::Reached(_)
         ));
-        reversed.machine.begin_provisional();
-        let mut run = Execution::new(&mut reverse_trace, end, &TABLE);
-        reversed
-            .machine
-            .sys
-            .advance::<_, true>(&mut run, 0)
-            .unwrap();
-        reversed.machine.set_cut(Time::md(end));
+        let mut run = Execution::new_reference(&mut reverse_trace, Time::md(end), &TABLE);
+        let mut access = reversed.access(&KEY);
+        let mut pass = access.begin_pass();
+        pass.machine_mut().advance::<_, true>(&mut run, 0).unwrap();
+        pass.commit(Time::md(end));
 
         assert_eq!(pair_hash(&mut normal), pair_hash(&mut reversed));
         assert_eq!(forward_trace.obs.deliveries, reverse_trace.obs.deliveries);
@@ -580,7 +581,7 @@ fn connected_cpu_strobes_exchange_bytes_and_link_edge_traces_ignore_seat_travers
         assert!(!forward_trace.obs.deliveries.is_empty());
         for (seat, byte) in GgSeat::ALL.into_iter().zip([0xa2, 0x53]) {
             assert_eq!(
-                normal.machine.sys.boards[seat as usize].wram.get(0x100),
+                normal.machine().boards[seat as usize].wram.get(0x100),
                 Some(byte)
             );
             assert_eq!(normal.gg_peek_link_port(seat, 4), Some(byte));
@@ -619,7 +620,7 @@ fn connected_aliases_take_the_delivered_pins_and_preserve_local_controls() {
         execute(&mut pair, &mut Play, 6000),
         RunOutcome::Reached(_)
     ));
-    let b = &pair.machine.sys.boards[1].wram.bytes()[0x100..0x103];
+    let b = &pair.machine().boards[1].wram.bytes()[0x100..0x103];
     assert_eq!(b, [0xbe, 0x7f, 0x3e]);
     assert_eq!(pair.gg_peek_link_port(GgSeat::B, 0xc0), Some(b[0]));
     assert_eq!(pair.gg_peek_link_port(GgSeat::B, 0xc1), Some(b[1]));
@@ -641,21 +642,23 @@ fn cpu_retirement_arms_pc6_at_the_instruction_boundary() {
         ));
         // Feed the peer pins at an arbitrary tick to put the physical
         // delivery exactly on either side of the CPU's clock boundary.
-        let cable = &mut pair.machine.sys.cable;
-        cable.endpoints[1].write(1, 0x3f);
-        cable.endpoints[1].write(2, 0xbf);
-        cable.finish_tick(fall - 1, cable.levels(), [false; 2]);
+        pair.access(&KEY).drive(|machine| {
+            let cable = &mut machine.cable;
+            cable.endpoints[1].write(1, 0x3f);
+            cable.endpoints[1].write(2, 0xbf);
+            cable.finish_tick(fall - 1, cable.levels(), [false; 2]);
+        });
         assert!(matches!(
             execute(&mut pair, &mut Play, fall.max(retirement) + 1),
             RunOutcome::Reached(_)
         ));
-        let line = pair.machine.sys.cable.endpoints[0].nmi;
+        let line = pair.machine().cable.endpoints[0].nmi;
         assert_eq!(line.edge_id, u64::from(fall > retirement));
     }
 }
 
 #[test]
-fn strict_cuts_leave_the_link_strobes_due_and_error_clear_reports_its_seat() {
+fn strict_cuts_leave_the_link_strobes_due_and_error_clear_is_not_a_hypothesis() {
     let bad_stop = || {
         [
             rom(&[0x3e, 0xef, 0xd3, 1, 0xd3, 2, 0x76]), // Hold B RX low.
@@ -674,14 +677,15 @@ fn strict_cuts_leave_the_link_strobes_due_and_error_clear_reports_its_seat() {
     assert_eq!(evidence, "GG seats A and B require HACK-0015 (U-0444)");
     assert!(trace.obs.hypotheses.is_empty());
     assert_eq!(strict.gg_peek_link_port(GgSeat::A, 1), Some(0x7f));
-    for board in &strict.machine.sys.boards {
+    for board in &strict.machine().boards {
         assert_eq!(board.bus.transaction.pending_effect(), Some(cut.edge));
     }
 
-    for policy in [
-        GgRxErrorClear::Strict,
-        GgRxErrorClear::Clear,
-        GgRxErrorClear::Retain,
+    // The clear is `consensus` (system §5.3 rule 5). Retain is a comparison policy.
+    for (policy, status) in [
+        (GgRxErrorClear::Clear, 0x28),
+        (GgRxErrorClear::Strict, 0x28),
+        (GgRxErrorClear::Retain, 0x2c),
     ] {
         let options = GgLinkOptions {
             rx_error_clear: policy,
@@ -689,44 +693,36 @@ fn strict_cuts_leave_the_link_strobes_due_and_error_clear_reports_its_seat() {
         };
         let mut pair = linked_pair(bad_stop(), [false; 2], options);
         let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
-        let result = execute(&mut pair, &mut trace, end);
-        let observed = trace
-            .obs
-            .hypotheses
-            .iter()
-            .any(|&(seat, id, _)| seat == 1 && id == HackId::GgRxErrorClear);
-        assert_eq!(observed, policy == GgRxErrorClear::Clear);
-        assert_eq!(
-            pair.gg_link_hack_used(GgSeat::B, HackId::GgRxErrorClear),
-            observed
-        );
-        assert_eq!(pair.gg_peek_link_port(GgSeat::B, 4), Some(0));
-        match policy {
-            GgRxErrorClear::Strict => {
-                let RunOutcome::UnknownHardware { cut, evidence } = result else {
-                    panic!("strict error read must stop");
-                };
-                assert_eq!(evidence, "GG seat B requires HACK-0014 (U-0444)");
-                assert_eq!(pair.gg_peek_link_port(GgSeat::B, 5), Some(0x2e));
-                assert_eq!(pair.machine.sys.cable.endpoints[1].nmi.level, 1);
-                assert_eq!(
-                    pair.machine.sys.boards[1].bus.transaction.pending_effect(),
-                    Some(cut.edge)
-                );
-                // A debugger peek and a repeated strict attempt leave the same cut.
-                let hash = pair_hash(&mut pair);
-                assert_eq!(execute(&mut pair, &mut trace, end), result);
-                assert_eq!(pair_hash(&mut pair), hash);
-            }
-            GgRxErrorClear::Clear | GgRxErrorClear::Retain => {
-                assert!(matches!(result, RunOutcome::Reached(_)));
-                assert_eq!(
-                    pair.gg_peek_link_port(GgSeat::B, 5),
-                    Some(if observed { 0x28 } else { 0x2c })
-                );
-                assert_eq!(pair.machine.sys.cable.endpoints[1].nmi.level, 0);
-            }
+        // Stop between the bad stop and the CPU read of $04.
+        let mut cut = 300_000;
+        while pair.gg_peek_link_port(GgSeat::B, 5) != Some(0x2e) {
+            assert!(cut < end, "no framing error before the read");
+            assert!(matches!(
+                execute(&mut pair, &mut trace, cut),
+                RunOutcome::Reached(_)
+            ));
+            cut += super::super::Z;
         }
+        // Debugger peeks clear nothing.
+        assert_eq!(pair.gg_peek_link_port(GgSeat::B, 4), Some(0));
+        assert_eq!(pair.gg_peek_link_port(GgSeat::B, 5), Some(0x2e));
+        assert_eq!(pair.machine().cable.endpoints[1].nmi.level, 1);
+
+        assert!(matches!(
+            execute(&mut pair, &mut trace, end),
+            RunOutcome::Reached(_)
+        ));
+        assert_eq!(pair.gg_peek_link_port(GgSeat::B, 4), Some(0));
+        assert_eq!(pair.gg_peek_link_port(GgSeat::B, 5), Some(status));
+        assert_eq!(pair.machine().cable.endpoints[1].nmi.level, 0);
+        assert!(
+            trace
+                .obs
+                .hypotheses
+                .iter()
+                .all(|&(_, id, _)| id != HackId::GgRxErrorClear)
+        );
+        assert!(!pair.gg_link_hack_used(GgSeat::B, HackId::GgRxErrorClear));
     }
 }
 
@@ -746,17 +742,18 @@ fn file_image(pair: &System<GgPair>) -> Vec<u8> {
 }
 
 fn sram(pair: &System<GgPair>) -> [Vec<u8>; 2] {
-    pair.machine
-        .sys
+    pair.machine()
         .boards
         .each_ref()
         .map(|board| board.cartridge.sram().unwrap().bytes().to_vec())
 }
 
 fn seed_sram(pair: &mut System<GgPair>, values: [u8; 2]) {
-    for (board, value) in pair.machine.sys.boards.iter_mut().zip(values) {
-        assert!(board.cartridge.sram_mut().unwrap().set(0, value));
-    }
+    pair.access(&KEY).drive(|machine| {
+        for (board, value) in machine.boards.iter_mut().zip(values) {
+            assert!(board.cartridge.sram_mut().unwrap().set(0, value));
+        }
+    });
 }
 
 #[test]
@@ -788,7 +785,7 @@ fn pair_file_restores_pending_delivery_mid_bit_and_held_nmi() {
             execute(&mut source, &mut Play, cut),
             RunOutcome::Reached(_)
         ));
-        let cable = &source.machine.sys.cable;
+        let cable = &source.machine().cable;
         if cut == delivery {
             assert_eq!(cable.deadline(), cut);
             assert_eq!(cable.levels(), [0x7f; 2]);
@@ -802,7 +799,7 @@ fn pair_file_restores_pending_delivery_mid_bit_and_held_nmi() {
                     .iter()
                     .all(|endpoint| endpoint.nmi.level == 1)
             );
-            for board in &source.machine.sys.boards {
+            for board in &source.machine().boards {
                 assert_eq!(board.cpu.state().sampled_inputs().1, 1);
             }
         }
@@ -841,10 +838,7 @@ fn pair_file_restores_pending_delivery_mid_bit_and_held_nmi() {
             execute(&mut restored, &mut Play, end + 1),
             RunOutcome::Reached(_)
         ));
-        assert_eq!(
-            restored.machine.sys.cable,
-            Cable::new(GgLinkOptions::DEFAULT)
-        );
+        assert_eq!(restored.machine().cable, Cable::new(GgLinkOptions::DEFAULT));
         assert_eq!(sram(&restored), sram(&source));
     }
 }
@@ -931,7 +925,7 @@ fn pair_rejects_damaged_and_single_board_images_atomically() {
     let mut live = live_pair_for_rejection();
     let before = positional(&live);
     let before_sram = sram(&live);
-    let before_epoch = live.debug_epoch;
+    let before_epoch = live.debug_epoch();
     let mut tools = live.gg_pair_file_tools().unwrap();
     let mut scratch = live.state_scratch();
     let mut changed_epoch = file.clone();
@@ -1010,7 +1004,7 @@ fn pair_rejects_damaged_and_single_board_images_atomically() {
     );
     assert_eq!(tests::hash(&mut single), single_before);
     assert_eq!(single.sms_save_bytes(), single_sram);
-    assert_eq!(live.debug_epoch, before_epoch);
+    assert_eq!(live.debug_epoch(), before_epoch);
 
     live.gg_pair_load_file(&file, &mut tools).unwrap();
     assert_eq!(positional(&live), source_pos);
@@ -1026,9 +1020,9 @@ fn pair_positional_round_trip_keeps_pending_delivery_and_enhanced_psg() {
         execute(&mut pair, &mut Play, cut),
         RunOutcome::Reached(_)
     ));
-    assert_eq!(pair.machine.sys.cable.deadline(), cut);
-    assert_eq!(pair.machine.sys.cable.levels(), [0x7f; 2]);
-    assert!(pair.machine.sys.boards[1].audio.enhanced.is_some());
+    assert_eq!(pair.machine().cable.deadline(), cut);
+    assert_eq!(pair.machine().cable.levels(), [0x7f; 2]);
+    assert!(pair.machine().boards[1].audio.enhanced.is_some());
     let bytes = positional(&pair);
     let mut restored = uart_pair(0, [false, true]);
     let mut scratch = restored.state_scratch();
@@ -1050,7 +1044,23 @@ fn pair_positional_round_trip_keeps_pending_delivery_and_enhanced_psg() {
 
 #[test]
 fn armed_pair_replays_an_a_breakpoint_at_a_shared_exclusive_cut() {
-    use crate::exec::{Pass, RunMark, flatten};
+    use crate::run::{Pass, PassReport, Receipts, RunMark, flatten};
+
+    fn pass(
+        pair: &mut System<GgPair>,
+        trace: &mut Inspect<Trace>,
+        (from, target): (u64, u64),
+        kind: Pass,
+    ) -> PassReport<Vec<RuleMatch<Breakpoint>>> {
+        let mut run = Execution::new_reference(trace, Time::md(target), &TABLE)
+            .with_observer_matches(from, kind, &Receipts::new());
+        pair.access(&KEY)
+            .begin_pass()
+            .machine_mut()
+            .advance::<_, false>(&mut run, from)
+            .unwrap();
+        run.finish()
+    }
 
     let mut pair = uart_pair(0, [false; 2]);
     let mut control = uart_pair(0, [false; 2]);
@@ -1066,17 +1076,11 @@ fn armed_pair_replays_an_a_breakpoint_at_a_shared_exclusive_cut() {
     trace.stopping = true;
     let entry = RunMark::take(&mut trace);
     let end = 400_000;
-    let mut discovery = Execution::new(&mut trace, end, &TABLE);
-    discovery.pass = Pass::Armed;
-    discovery.with_matches();
-    pair.machine
-        .sys
-        .advance::<_, false>(&mut discovery, 0)
-        .unwrap();
+    let discovery = pass(&mut pair, &mut trace, (0, end), Pass::Armed);
     let cut = discovery.stop_at;
     assert!(cut < end);
     assert_eq!(discovery.through, Some(cut));
-    let stops = flatten(discovery.requests, |_| None);
+    let stops = flatten(discovery.hits, |_| None);
     assert_eq!(stops.len(), 1);
     assert_eq!(stops[0].at, Time::md(cut));
     assert_eq!(stops[0].source, SourceId::Master(0));
@@ -1086,15 +1090,9 @@ fn armed_pair_replays_an_a_breakpoint_at_a_shared_exclusive_cut() {
     // retain only the work before the common cut (ADR-0013).
     entry.restore(&mut trace);
     pair.load(&mut anchor).unwrap();
-    let mut retained = Execution::new(&mut trace, cut, &TABLE);
-    retained.pass = Pass::Retain;
-    retained.with_matches();
-    pair.machine
-        .sys
-        .advance::<_, false>(&mut retained, 0)
-        .unwrap();
+    let retained = pass(&mut pair, &mut trace, (0, cut), Pass::Retain);
     assert!(retained.frontier_at_target);
-    pair.machine.set_cut(Time::md(cut));
+    pair.access(&KEY).begin_pass().commit(Time::md(cut));
     assert!(matches!(
         execute(&mut control, &mut Play, cut),
         RunOutcome::Reached(_)
@@ -1106,30 +1104,16 @@ fn armed_pair_replays_an_a_breakpoint_at_a_shared_exclusive_cut() {
     pair.save(&mut ceiling).unwrap();
     let at_ceiling = RunMark::take(&mut trace);
     let before = trace.obs.probes;
-    let mut instant = Execution::new(&mut trace, cut + 1, &TABLE);
-    instant.from = cut;
-    instant.pass = Pass::Ties;
-    instant.with_matches();
-    pair.machine
-        .sys
-        .advance::<_, false>(&mut instant, cut)
-        .unwrap();
-    assert_eq!(flatten(instant.requests, |_| None), stops);
+    let instant = pass(&mut pair, &mut trace, (cut, cut + 1), Pass::Ties);
+    assert_eq!(flatten(instant.hits, |_| None), stops);
     assert_eq!(trace.obs.probes, before.map(|count| count + 1));
     at_ceiling.restore(&mut trace);
     pair.load(&mut ceiling).unwrap();
 
     trace.resume.replace(&stops);
-    let mut resumed = Execution::new(&mut trace, end, &TABLE);
-    resumed.from = cut;
-    resumed.pass = Pass::Armed;
-    resumed.with_matches();
-    pair.machine
-        .sys
-        .advance::<_, false>(&mut resumed, cut)
-        .unwrap();
-    assert!(resumed.requests.is_empty());
-    pair.machine.set_cut(Time::md(end));
+    let resumed = pass(&mut pair, &mut trace, (cut, end), Pass::Armed);
+    assert!(resumed.hits.is_empty());
+    pair.access(&KEY).begin_pass().commit(Time::md(end));
     assert!(matches!(
         execute(&mut control, &mut Play, end),
         RunOutcome::Reached(_)
@@ -1154,12 +1138,12 @@ fn pair_image_rejects_cpu_nmi_sample_newer_than_its_endpoint() {
             let at = held + step * super::super::Z;
             let cut = Time::md(at);
             assert_eq!(execute(&mut pair, &mut Play, at), RunOutcome::Reached(cut));
-            let cpu = &pair.machine.sys.boards[1].cpu;
+            let cpu = &pair.machine().boards[1].cpu;
             let sampled = cpu.state().sampled_inputs().0[2];
             (sampled.edge_id > 0 && sampled.since > 0).then_some((cut, sampled))
         })
         .expect("an instruction sampled the held /NMI");
-    let machine = &pair.machine.sys;
+    let machine = pair.machine();
     let mut image = GgPair::scalar_seed(machine);
     machine.save_scalars(&mut image);
     assert_eq!(

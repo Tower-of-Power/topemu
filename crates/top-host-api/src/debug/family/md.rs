@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Debugger extension of the Mega Drive, Mega-CD and 32X.
+
+use crate::{DebugError, Probe};
+
+/// Debugger methods of the Mega Drive, Mega-CD and 32X.
+pub trait MdProbeExt: Probe {}
+
+/// Debugger commands of the Mega Drive, Mega-CD and 32X.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MdCommand {}
+
+impl MdCommand {
+    /// Whether the command is admitted only at a stable pause.
+    #[must_use]
+    pub const fn requires_pause(&self) -> bool {
+        match *self {}
+    }
+
+    /// Apply the command to a session that implements the extension.
+    ///
+    /// # Errors
+    /// Forwards the session's debugger admission errors.
+    pub fn apply(self, _probe: &mut dyn MdProbeExt) -> Result<(), DebugError> {
+        match self {}
+    }
+}

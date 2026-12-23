@@ -10,7 +10,7 @@
 use alloc::vec::Vec;
 use top_core::{
     System,
-    gb::{CartInspect, Gb, GbBeam, Sm83Registers},
+    gb::{CartInspect, Gb, GbBeam, GbDebugExt, GbExt, Sm83Registers},
 };
 
 use super::{
@@ -683,7 +683,7 @@ fn binary_op(token: &str) -> Option<(u8, Binary)> {
 mod tests {
     use super::*;
 
-    fn sample_ctx<'a>(peek: &'a dyn Fn(u16) -> u8) -> GbExpressionContext<'a> {
+    fn sample_ctx(peek: &dyn Fn(u16) -> u8) -> GbExpressionContext<'_> {
         GbExpressionContext {
             registers: Sm83Registers {
                 a: 0x42,

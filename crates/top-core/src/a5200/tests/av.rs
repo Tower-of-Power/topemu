@@ -72,16 +72,17 @@ fn a5200_native_field_keeps_odd_scroll_hires_and_mode9_context_across_cuts() {
         let mut writer = raster.writer();
         let field = sys.a5200_predict_field().unwrap();
         mode_e(&mut sys, 0x22);
-        let machine = &mut sys.machine.sys;
-        assert!(machine.dram.set(0x1100, 0x5f)); // Mode F LMS with HSCROL
-        assert!(machine.dram.fill(0x1000, 48, 0x55));
-        machine.bus_write(0xd404, 1);
-        machine.bus_write(0xc017, 0x0c);
-        machine.bus_write(0xc018, 0x42);
-        machine.bus_write(0xc01a, 0x24);
-        machine.bus_write(0xc000, 60);
-        machine.bus_write(0xc00d, 0x80);
-        machine.bus_write(0xc01d, 2);
+        tamper(&mut sys, |machine| {
+            assert!(machine.dram.set(0x1100, 0x5f)); // Mode F LMS with HSCROL
+            assert!(machine.dram.fill(0x1000, 48, 0x55));
+            machine.bus_write(0xd404, 1);
+            machine.bus_write(0xc017, 0x0c);
+            machine.bus_write(0xc018, 0x42);
+            machine.bus_write(0xc01a, 0x24);
+            machine.bus_write(0xc000, 60);
+            machine.bus_write(0xc00d, 0x80);
+            machine.bus_write(0xc01d, 2);
+        });
         // The PRIOR write uses the free slot between two mode F bitmap reads.
         // At x203 and x204 the shifted 0x55 pattern yields AN data 1 and 1.
         let slot = g(8, 101);
@@ -89,12 +90,9 @@ fn a5200_native_field_keeps_odd_scroll_hires_and_mode9_context_across_cuts() {
         let odd = slot + COLOUR_TICKS;
         capture(&mut sys, &mut Play, slot, &mut writer);
         arm_store(&mut sys, 0xc01b, 0x40);
-        assert!(
-            sys.machine
-                .sys
-                .dram
-                .write(usize::from(RAM_CODE + 3), &[0xad, 0x04, 0xc0])
-        );
+        assert!(tamper(&mut sys, |m| m
+            .dram
+            .write(usize::from(RAM_CODE + 3), &[0xad, 0x04, 0xc0])));
         if split {
             for edge in [
                 odd - 23,
@@ -112,7 +110,7 @@ fn a5200_native_field_keeps_odd_scroll_hires_and_mode9_context_across_cuts() {
                 }
                 if edge == odd + 23 {
                     assert_eq!(
-                        sys.machine.sys.gtia.held_clock(),
+                        sys.machine().gtia.held_clock(),
                         Some(u8::try_from(x).unwrap())
                     );
                     assert_eq!(writer.prefix().codes(), 8 * 228 + x);
@@ -275,13 +273,14 @@ fn a5200_consol_bit3_stays_out_of_pokey() {
     for tone in [false, true] {
         let setup = || {
             let mut sys = boot(Config::default());
-            let m = &mut sys.machine.sys;
-            m.bus_write(0xe80f, 3);
-            if tone {
-                m.bus_write(0xe808, 0x40); // Clock channel 1 at the fast rate.
-                m.bus_write(0xe800, 2);
-                m.bus_write(0xe801, 0xaf);
-            }
+            tamper(&mut sys, |m| {
+                m.bus_write(0xe80f, 3);
+                if tone {
+                    m.bus_write(0xe808, 0x40); // Clock channel 1 at the fast rate.
+                    m.bus_write(0xe800, 2);
+                    m.bus_write(0xe801, 0xaf);
+                }
+            });
             sys
         };
         // Choose a real POKEY output edge to coincide with the CONSOL write.
@@ -292,9 +291,9 @@ fn a5200_consol_bit3_stays_out_of_pokey() {
                 .find(|&slot| {
                     let edge = slot + COLOUR_TICKS;
                     run(&mut witness, edge);
-                    let before = witness.machine.sys.pokey.audio().mixed;
+                    let before = witness.machine().pokey.audio().mixed;
                     run(&mut witness, edge + 1);
-                    witness.machine.sys.pokey.audio().mixed != before
+                    witness.machine().pokey.audio().mixed != before
                 })
                 .expect("fast tone must change at phi2")
         } else {
@@ -319,7 +318,7 @@ fn a5200_consol_bit3_stays_out_of_pokey() {
                     capture(&mut sys, &mut Play, edge, &mut output);
                 }
                 capture(&mut sys, &mut Play, edge + 1, &mut output);
-                pins.push(sys.machine.sys.pokey.audio());
+                pins.push(sys.machine().pokey.audio());
                 capture(&mut sys, &mut Play, edge + 7_000, &mut output);
             }
             (pcm, pins, sys.a5200_peek(0xe80a))
@@ -408,7 +407,7 @@ fn oracle_probe(bios: &[u8]) -> (PathBuf, System<A5200>) {
     );
     let sys = System::a5200_power_on(
         Config::default(),
-        Scheme::Linear16TwoChip,
+        Scheme::Linear16OneChip,
         &cart,
         FirmwareRole::Stock,
         Some(bios),
@@ -560,4 +559,235 @@ fn a5200_debug_replay_commits_one_av_prefix() {
         (picture.digest().unwrap(), pcm, hash(&mut sys))
     };
     assert_eq!(run_field(true), run_field(false));
+}
+
+#[test]
+fn a5200_batched_video_matches_inspect_and_odd_run_lengths() {
+    use top_bus::av::{FrameSink, Span};
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Callback {
+        Raster(u64, u16, u64, u64, usize),
+        Pcm(u64, usize),
+    }
+
+    #[derive(Default)]
+    struct Capture {
+        pixels: Vec<(u64, u16, u64, PixelCode)>,
+        pcm: Pcm,
+        calls: Vec<Callback>,
+    }
+
+    impl FrameSink for Capture {
+        fn span(&mut self, span: Span, pixels: &[PixelCode]) {
+            self.raster_span(span.start, span, pixels);
+        }
+
+        fn raster_span(&mut self, origin: u64, span: Span, pixels: &[PixelCode]) {
+            self.calls.push(Callback::Raster(
+                origin,
+                span.raster,
+                span.start,
+                span.period,
+                pixels.len(),
+            ));
+            self.pixels.extend(
+                (span.start..)
+                    .step_by(usize::try_from(span.period).unwrap())
+                    .zip(pixels.iter().copied())
+                    .map(|(at, code)| (origin, span.raster, at, code)),
+            );
+        }
+
+        fn pcm(&mut self, batch: PcmBatch<'_>) {
+            self.calls
+                .push(Callback::Pcm(batch.first, batch.frames.len()));
+            self.pcm.push(batch);
+        }
+    }
+
+    let exercise = |split: bool, observed: bool| {
+        let mut sys = boot(Config::default());
+        mode_e(&mut sys, 0x3e); // Display list and single-line player/missile DMA
+        tamper(&mut sys, |machine| {
+            machine.bus_write(0xd407, 0x20);
+            machine.bus_write(0xc000, 55);
+            machine.bus_write(0xc004, 59);
+            machine.bus_write(0xc012, 0x9a);
+            machine.bus_write(0xc01d, 3);
+            assert!(machine.dram.fill(0x2300, 0x500, 0xff));
+        });
+        program_at(
+            &mut sys,
+            &[
+                0xa9, 0x03, 0x8d, 0x0f, 0xe8, // Enable POKEY clocks
+                0xa9, 0x02, 0x8d, 0x00, 0xe8, // AUDF1
+                0xa9, 0xaf, 0x8d, 0x01, 0xe8, // AUDC1
+                0xa2, 0x00, // LDX #0
+                0x8a, 0x8d, 0x1b, 0xcf, // TXA / STA PRIOR mirror
+                0x8d, 0x1a, 0xc0, // STA COLBK
+                0xad, 0x04, 0xcf, 0x85, 0x80, // Read collision mirror / store result
+                0x8d, 0x1e, 0xc0, // Clear collision latches
+                0x8a, 0x18, 0x69, 0x40, 0xaa, // Advance PRIOR through all modes
+                0x4c, 0x11, 0x06, // JMP loop
+            ],
+        );
+        let mut output = Capture::default();
+        let mut trace = Inspect::trace(BusTrace::default(), TableKind::Exact);
+        let target = g(88, 54) + 7;
+        if split {
+            for edge in (1031..target).step_by(1031) {
+                capture(&mut sys, &mut Play, edge, &mut output);
+            }
+        }
+        if observed {
+            capture(&mut sys, &mut trace, target, &mut output);
+            assert!(trace.obs.events.iter().any(|event| matches!(
+                event,
+                ProbeEvent::After {
+                    addr: 0xcf04,
+                    kind: CycleKind::Read,
+                    ..
+                }
+            )));
+        } else {
+            capture(&mut sys, &mut Play, target, &mut output);
+        }
+        let mut saved = vec![0; sys.a5200_positional_len()];
+        sys.a5200_encode(&mut saved, &mut sys.state_scratch())
+            .unwrap();
+        (saved, output)
+    };
+
+    let (state, whole) = exercise(false, false);
+    let (observed_state, observed) = exercise(false, true);
+    assert_eq!(observed.calls, whole.calls);
+    assert!(whole.pcm.0.iter().any(|(_, frame)| frame[0] != 0));
+    let (split_state, split) = exercise(true, false);
+    assert_eq!(observed_state, state);
+    assert_eq!(split_state, state);
+    assert_eq!(observed.pixels, whole.pixels);
+    assert_eq!(split.pixels, whole.pixels);
+    assert_eq!(observed.pcm, whole.pcm);
+    assert_eq!(split.pcm, whole.pcm);
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct AvCapture {
+    pcm: Pcm,
+    pixels: Vec<(u16, u64, u64, PixelCode)>,
+}
+
+impl top_bus::av::FrameSink for AvCapture {
+    fn span(&mut self, span: top_bus::av::Span, codes: &[PixelCode]) {
+        self.raster_span(span.start, span, codes);
+    }
+
+    fn raster_span(&mut self, origin: u64, span: top_bus::av::Span, codes: &[PixelCode]) {
+        let ticks = (span.start..).step_by(usize::try_from(span.period).unwrap());
+        self.pixels.extend(
+            ticks
+                .zip(codes.iter().copied())
+                .map(|(at, code)| (span.raster, origin, at, code)),
+        );
+    }
+
+    fn pcm(&mut self, batch: PcmBatch<'_>) {
+        self.pcm.push(batch);
+    }
+}
+
+#[test]
+fn a5200_granted_slots_and_deferred_audio_match_inspection_at_odd_cuts() {
+    let setup = || {
+        let mut sys = boot(Config::default());
+        wide_scroll(&mut sys);
+        let mut code = vec![
+            0x78, // SEI
+            0xa9, 0x40, 0x8d, 0x08, 0xe8, // Fast timer 1 with muted timers 2–4
+            0xa9, 0x7f, 0x8d, 0x00, 0xe8, // AUDF1
+            0xa9, 0xaf, 0x8d, 0x01, 0xe8, // AUDC1
+            0xa9, 0x03, 0x8d, 0x0f, 0xe8, // SKCTL
+            0xa9, 0x01, 0x8d, 0x0e, 0xe8, // IRQEN
+            0x8d, 0x09, 0xe8, // STIMER
+        ];
+        let [lo, hi] = (RAM_CODE + u16::try_from(code.len()).unwrap()).to_le_bytes();
+        code.extend_from_slice(&[
+            0xa9, 0x0c, 0x8d, 0x1f, 0xc0, // CONSOL with speaker and pots on
+            0x8d, 0x0b, 0xe8, // POTGO
+            0xa2, 0x00, // LDX #0
+            0xad, 0x0a, 0xe8, 0x4d, 0x00, 0xe8, 0x85, 0x80, // RANDOM xor POT0
+            0xca, 0xd0, 0xf5, // DEX / BNE back to RANDOM
+            0xa9, 0x04, 0x8d, 0x1f, 0xc0, // CONSOL with speaker off
+            0x4c, lo, hi,
+        ]);
+        program_at(&mut sys, &code);
+        for (tick, axes, upper_fire) in [
+            (g(9, 12) + 13, [32, 224], true),
+            (e(18, 19), [200, 64], false),
+        ] {
+            sys.a5200_input(
+                Some(Time::md(tick)),
+                Input::Controller(Controller {
+                    port: 0,
+                    axes,
+                    keys: 1 << 13,
+                    lower_fire: false,
+                    upper_fire,
+                }),
+            )
+            .unwrap();
+        }
+        sys.a5200_input(Some(Time::md(g(61, 3) + 5)), Input::WarmReset)
+            .unwrap();
+        sys
+    };
+    let saved = |sys: &System<A5200>| {
+        let mut state = vec![0; sys.a5200_positional_len()];
+        sys.a5200_encode(&mut state, &mut sys.state_scratch())
+            .unwrap();
+        state
+    };
+
+    let end = g(64, 19) + 13;
+    let (mut long, mut split, mut observed, mut observed_split) =
+        (setup(), setup(), setup(), setup());
+    let (mut expected, mut short_output, mut observed_output) = (
+        AvCapture::default(),
+        AvCapture::default(),
+        AvCapture::default(),
+    );
+    capture(&mut long, &mut Play, end, &mut expected);
+    let mut trace = Inspect::trace(BusTrace::default(), TableKind::Exact);
+    capture(&mut observed, &mut trace, end, &mut observed_output);
+    let mut inspected_prefix = AvCapture::default();
+    let opening = g(1, 10);
+    for edge in [
+        opening + 1,
+        opening + COLOUR_TICKS,
+        opening + COLOUR_TICKS + 1,
+    ] {
+        capture(&mut split, &mut Play, edge, &mut short_output);
+        capture(&mut observed_split, &mut trace, edge, &mut inspected_prefix);
+        assert_eq!(saved(&split), saved(&observed_split), "edge {edge}");
+    }
+    let mut cut = opening + COLOUR_TICKS + 1;
+    for step in [831, 1021, 1973].into_iter().cycle() {
+        cut = (cut + step).min(end);
+        capture(&mut split, &mut Play, cut, &mut short_output);
+        capture(&mut observed_split, &mut trace, cut, &mut inspected_prefix);
+        assert_eq!(saved(&split), saved(&observed_split), "edge {cut}");
+        if cut == end {
+            break;
+        }
+    }
+
+    assert!(expected.pcm.0.iter().any(|(_, frame)| frame[0] != 0));
+    assert!(!expected.pixels.is_empty());
+    assert_eq!(short_output, expected);
+    assert_eq!(observed_output, expected);
+    assert_eq!(inspected_prefix, expected);
+    let expected_state = saved(&long);
+    assert_eq!(saved(&split), expected_state);
+    assert_eq!(saved(&observed), expected_state);
 }

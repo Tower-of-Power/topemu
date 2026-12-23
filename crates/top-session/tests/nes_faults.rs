@@ -2,6 +2,7 @@
 //! Synthetic 6502 programs exercising the NES guest-fault observation path.
 
 use core::num::NonZeroU64;
+use top_core::nes::prelude::*;
 use top_core::{
     RunOutcome, System,
     nes::{NesConfig, NesConsoleProfile, NesHostEvent},

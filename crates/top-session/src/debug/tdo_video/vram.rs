@@ -4,7 +4,10 @@
 
 use alloc::{collections::VecDeque, vec, vec::Vec};
 
-use top_core::{System, Time, tdo::Tdo};
+use top_core::{
+    System, Time,
+    tdo::{Tdo, prelude::*},
+};
 use top_host_api::{
     TDO_VRAM_PAGE_BYTES, TDO_VRAM_PAGE_COUNT, TdoCelEntry, TdoFramebufferView, TdoRgbImage,
     TdoSportFunction, TdoSportOp, TdoSportSamStatus, TdoVdlDebug, TdoVdlLine, TdoVramDebug,

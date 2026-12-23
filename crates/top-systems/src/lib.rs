@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Public assembly facade for TopEmu consumers.
+//! It re-exports the emulation kernel and its current machine API.
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+pub use top_core::*;
+pub use top_machine_a8 as a8;

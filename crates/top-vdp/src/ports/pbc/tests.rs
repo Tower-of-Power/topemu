@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use crate::VideoHackDefaults;
 use crate::{Config, Level4Ack, PalInterlace, VideoDot};
 use alloc::vec::Vec;
 use top_bus::av::PixelCode;
@@ -61,30 +62,31 @@ fn clock(ports: &mut Ports, trace: &mut Trace, dots: core::ops::Range<u64>) {
 
 #[test]
 fn active_and_preactive_trace_all_nineteen_opportunities_in_raster_order() {
-    // Source-dot and trace indices from the accepted rotation, in order
-    // starting at d=0. The v counter increments before the final eleven.
+    // Slot 14 starts at d=293 (PBC slot schedule, item 1). Order starts at
+    // d=0. The v counter increments before the final eleven. Row 191 keeps
+    // the active schedule only to slot 28 and is covered separately.
     let expected = [
-        (5, 40),
-        (37, 56),
-        (69, 72),
-        (101, 88),
-        (133, 104),
-        (165, 120),
-        (197, 136),
-        (229, 152),
-        (259, 167),
-        (261, 168),
-        (263, 169),
-        (265, 170),
-        (291, 12),
-        (293, 13),
-        (295, 14),
-        (297, 15),
-        (299, 16),
-        (325, 29),
-        (327, 30),
+        (3, 40),
+        (35, 56),
+        (67, 72),
+        (99, 88),
+        (131, 104),
+        (163, 120),
+        (195, 136),
+        (227, 152),
+        (257, 167),
+        (259, 168),
+        (261, 169),
+        (263, 170),
+        (289, 12),
+        (291, 13),
+        (293, 14),
+        (295, 15),
+        (297, 16),
+        (323, 29),
+        (325, 30),
     ];
-    for line in [0, 191, 511] {
+    for line in [0, 190, 511] {
         let mut vdp = ports(line, true);
         command(&mut vdp, 0x3ff8, 1);
         for value in 0..20 {
@@ -109,35 +111,84 @@ fn active_and_preactive_trace_all_nineteen_opportunities_in_raster_order() {
     }
 }
 
+const BLANK_REFRESH: [u16; 5] = [32, 64, 96, 128, 160];
+
 #[test]
-fn blank_line_and_display_disabled_service_each_two_dot_slot() {
+fn blank_line_and_display_disabled_service_all_but_five_refresh_slots() {
     for (line, display) in [(192, true), (0, false), (511, false)] {
         let mut vdp = ports(line, display);
         command(&mut vdp, 0x200, 1);
         vdp.pbc_write_data(0x5a).unwrap();
         let mut trace = Trace::default();
         clock(&mut vdp, &mut trace, 0..342);
-        assert_eq!(trace.slots.len(), 171);
         assert_eq!(
             trace.slots[0],
             (
                 line,
                 1,
-                38,
+                39,
                 Some(PbcTransfer::Vram {
                     address: 0x200,
                     value: 0x5a
                 })
             )
         );
+        let expected: Vec<_> = (0..171)
+            .map(|i| (line, 2 * i + 1, (i + 39) % 171))
+            .filter(|(_, _, slot)| !BLANK_REFRESH.contains(slot))
+            .collect();
+        assert_eq!(expected.len(), 166);
         assert!(
             trace
                 .slots
                 .iter()
-                .zip((1..342).step_by(2))
-                .all(|(entry, dot)| { entry.0 == line && entry.1 == dot })
+                .map(|&(row, dot, slot, _)| (row, dot, slot))
+                .eq(expected)
         );
     }
+}
+
+#[test]
+fn schedule_changes_at_slot_29_after_v_increments() {
+    // Row 191 turns blank and the row before line 511 turns active at d=323.
+    for (line, before, after) in [(191, 17, 9), (510, 157, 2)] {
+        let mut vdp = ports(line, true);
+        let mut trace = Trace::default();
+        clock(&mut vdp, &mut trace, 0..342);
+        let split = trace.slots.partition_point(|&(_, dot, ..)| dot < 323);
+        assert_eq!((split, trace.slots.len() - split), (before, after));
+        assert_eq!((trace.slots[split].1, trace.slots[split].2), (323, 29));
+        assert!(trace.slots.iter().all(|&(row, ..)| row == line));
+    }
+}
+
+#[test]
+fn display_enable_selects_the_schedule_of_the_next_slot() {
+    let mut vdp = ports(0, true);
+    let mut trace = Trace::default();
+    clock(&mut vdp, &mut trace, 0..100);
+    vdp.raster.state.reg[1] &= !0x40;
+    clock(&mut vdp, &mut trace, 100..106);
+    vdp.raster.state.reg[1] |= 0x40;
+    clock(&mut vdp, &mut trace, 106..132);
+    let slots: Vec<_> = trace
+        .slots
+        .iter()
+        .map(|&(_, dot, slot, _)| (dot, slot))
+        .collect();
+    assert_eq!(
+        slots,
+        [
+            (3, 40),
+            (35, 56),
+            (67, 72),
+            (99, 88),
+            (101, 89),
+            (103, 90),
+            (105, 91),
+            (131, 104)
+        ]
+    );
 }
 
 #[test]
@@ -145,18 +196,18 @@ fn strobe_on_a_slot_defers_and_cram_is_visible_on_its_commit_pixel() {
     let mut vdp = ports(0, true);
     let mut trace = Trace::default();
     command(&mut vdp, 0, 3);
-    // Strobe at d=5, after the scheduler has sampled the due dot and slot.
-    clock(&mut vdp, &mut trace, 0..6);
+    // Strobe at d=3, after the scheduler has sampled the due dot and slot.
+    clock(&mut vdp, &mut trace, 0..4);
     vdp.pbc_write_data(3).unwrap();
     command(&mut vdp, 0, 1); // The queued transfer keeps its CRAM route.
-    clock(&mut vdp, &mut trace, 6..38);
+    clock(&mut vdp, &mut trace, 4..36);
     assert_eq!(
         trace.slots,
         [
-            (0, 5, 40, None),
+            (0, 3, 40, None),
             (
                 0,
-                37,
+                35,
                 56,
                 Some(PbcTransfer::Cram {
                     address: 0,
@@ -165,8 +216,8 @@ fn strobe_on_a_slot_defers_and_cram_is_visible_on_its_commit_pixel() {
             )
         ]
     );
-    assert_eq!(trace.dots[36], PixelCode(PixelCode::MD_MODE4));
-    assert_eq!(trace.dots[37], PixelCode(PixelCode::MD_MODE4 | 6));
+    assert_eq!(trace.dots[34], PixelCode(PixelCode::MD_MODE4));
+    assert_eq!(trace.dots[35], PixelCode(PixelCode::MD_MODE4 | 6));
 }
 
 #[test]

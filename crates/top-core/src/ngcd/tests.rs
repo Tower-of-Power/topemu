@@ -132,7 +132,7 @@ fn drive_service_at(m: &mut NgcdMachine, deadline: u64) {
 
 fn delay_main(m: &mut NgcdMachine, delay: u64) {
     assert_eq!(delay % u64::from(Grid::M68000.get()), 0);
-    m.main = M68000::power_on(MAIN_CPU, crate::md::initial_main(), delay);
+    m.main = M68000::power_on(MAIN_CPU, crate::cpu_identity::initial_main(), delay);
 }
 
 fn hash(sys: &mut System<Ngcd>) -> crate::StateHash {
@@ -166,9 +166,22 @@ fn cpu_access(
         )
         .0;
     let mut play = Play;
-    let mut exec = crate::Execution::new(&mut play, at, Ngcd::table(TableKind::Fast));
+    let mut exec =
+        Execution::new_reference(&mut play, Time::ngcd(at), Ngcd::table(TableKind::Fast));
     m.drive_strobe(&mut exec, req, at).unwrap();
     value
+}
+
+/// Edit the machine behind its bus. The cut and the debug epoch stay put.
+pub(super) fn tamper<T>(system: &mut System<Ngcd>, op: impl FnOnce(&mut NgcdMachine) -> T) -> T {
+    system.access(&owner::KEY).with_auxiliary(op)
+}
+
+/// Publish a cut the test reached by stepping the devices itself.
+fn set_cut(system: &mut System<Ngcd>, cut: Time) {
+    let mut access = system.access(&owner::KEY);
+    let pass = access.begin_pass();
+    pass.commit(cut);
 }
 
 fn read(m: &mut NgcdMachine, addr: u32, size: Size) -> u32 {
@@ -184,11 +197,13 @@ fn reset_reads_rom_vectors_and_guest_writes_underlay() {
     // MOVE.W #$7634,$000000.l; MOVE.B #0,$3A0013.l; BRA.S *
     let mut sys = boot(&[0x33fc, 0x7634, 0, 0, 0x13fc, 0, 0x003a, 0x0013, 0x60fe]);
     assert_eq!(sys.cut(), Time::ngcd(0));
-    let m = &mut sys.machine.sys;
-    assert!(
-        m.memory.ram[board::PROGRAM].write(0, &[0xab, 0xcd, 0x12, 0x34, 0x44, 0x55, 0x66, 0x77])
-    );
-    assert_eq!(read(m, 0xc8_0000, Size::Word), 0x10);
+    tamper(&mut sys, |m| {
+        assert!(
+            m.memory.ram[board::PROGRAM]
+                .write(0, &[0xab, 0xcd, 0x12, 0x34, 0x44, 0x55, 0x66, 0x77])
+        );
+        assert_eq!(read(m, 0xc8_0000, Size::Word), 0x10);
+    });
     let mut slot = sys.slot();
     let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
     run(&mut sys, &mut trace, 100_000, &mut slot);
@@ -207,99 +222,102 @@ fn reset_reads_rom_vectors_and_guest_writes_underlay() {
             .iter()
             .all(|r| r.master == MAIN && Grid.is_live(r.grant))
     );
-    assert_eq!(read(&mut sys.machine.sys, 0, Size::Word), 0x7634);
-    assert_eq!(sys.machine.sys.main.registers().ssp, 0x0010_d000);
+    assert_eq!(tamper(&mut sys, |m| read(m, 0, Size::Word)), 0x7634);
+    assert_eq!(sys.machine().main.registers().ssp, 0x0010_d000);
 }
 
 #[test]
 fn board_decode_and_empty_toc() {
     let mut sys = boot(&[0x60fe]);
-    let m = &mut sys.machine.sys;
-    assert_eq!(read(m, 0x1234, Size::Word), 0);
-    assert_eq!(read(m, 0x20_0000, Size::Word), 0xffff);
-    assert_eq!(read(m, 0x32_0000, Size::Word), 0xffff);
-    assert_eq!(read(m, 0x32_0001, Size::Byte), 7);
-    write(m, 0x80_0000, Size::Word, 0xab34);
-    write(m, 0x84_0000, Size::Byte, 0x12);
-    assert_eq!(read(m, 0xbf_c000, Size::Word), 0xff12);
-    assert_eq!(read(m, 0x80_0000, Size::Byte), 0xff);
-    write(m, 0xd0_0000, Size::Word, 0x789a);
-    assert_eq!(read(m, 0xd1_0000, Size::Word), 0);
-    write(m, 0x3a_001d, Size::Byte, 0);
-    write(m, 0xd0_0000, Size::Word, 0x789a);
-    assert_eq!(read(m, 0xd1_0000, Size::Word), 0x789a);
-    write(m, 0xff_0004, Size::Word, 0xa301);
-    assert_eq!(read(m, 0xf0_0204, Size::Word), 0xa301);
-    assert_eq!(read(m, 0xff_011c, Size::Word), 0xdf00);
-    m.controls.open = true;
-    assert_eq!(read(m, 0xff_011c, Size::Word), 0xcf00);
-    m.config.profile.board = Board::Cdz;
-    assert_eq!(read(m, 0xff_011c, Size::Word), 0xdf00);
-    assert_eq!(read(m, 0xff_0161, Size::Byte), 0x1a);
-    assert_eq!(read(m, 0xff_0188, Size::Word), 0);
-    assert_eq!(read(m, 0xff_018a, Size::Word), 0);
-    let mut packet = [2, 0, 0, 4, 0, 0, 0, 0, 0, 4];
-    for expected in [
-        [0, 4, 0, 1, 0, 0, 0, 0, 0, 5],
-        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0xa],
-    ] {
-        for nibble in packet {
-            write(m, 0xff_0163, Size::Byte, nibble);
-            write(m, 0xff_0165, Size::Byte, 1);
+    tamper(&mut sys, |m| {
+        assert_eq!(read(m, 0x1234, Size::Word), 0);
+        assert_eq!(read(m, 0x20_0000, Size::Word), 0xffff);
+        assert_eq!(read(m, 0x32_0000, Size::Word), 0xffff);
+        assert_eq!(read(m, 0x32_0001, Size::Byte), 7);
+        write(m, 0x80_0000, Size::Word, 0xab34);
+        write(m, 0x84_0000, Size::Byte, 0x12);
+        assert_eq!(read(m, 0xbf_c000, Size::Word), 0xff12);
+        assert_eq!(read(m, 0x80_0000, Size::Byte), 0xff);
+        write(m, 0xd0_0000, Size::Word, 0x789a);
+        assert_eq!(read(m, 0xd1_0000, Size::Word), 0);
+        write(m, 0x3a_001d, Size::Byte, 0);
+        write(m, 0xd0_0000, Size::Word, 0x789a);
+        assert_eq!(read(m, 0xd1_0000, Size::Word), 0x789a);
+        write(m, 0xff_0004, Size::Word, 0xa301);
+        assert_eq!(read(m, 0xf0_0204, Size::Word), 0xa301);
+        assert_eq!(read(m, 0xff_011c, Size::Word), 0xdf00);
+        m.controls.open = true;
+        assert_eq!(read(m, 0xff_011c, Size::Word), 0xcf00);
+        m.config.profile.board = Board::Cdz;
+        assert_eq!(read(m, 0xff_011c, Size::Word), 0xdf00);
+        assert_eq!(read(m, 0xff_0161, Size::Byte), 0x1a);
+        assert_eq!(read(m, 0xff_0188, Size::Word), 0);
+        assert_eq!(read(m, 0xff_018a, Size::Word), 0);
+        let mut packet = [2, 0, 0, 4, 0, 0, 0, 0, 0, 4];
+        for expected in [
+            [0, 4, 0, 1, 0, 0, 0, 0, 0, 5],
+            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0xa],
+        ] {
+            for nibble in packet {
+                write(m, 0xff_0163, Size::Byte, nibble);
+                write(m, 0xff_0165, Size::Byte, 1);
+            }
+            write(m, 0xff_0180, Size::Word, 1);
+            for nibble in expected {
+                write(m, 0xff_0165, Size::Byte, 2);
+                assert_eq!(read(m, 0xff_0161, Size::Byte), nibble);
+                write(m, 0xff_0165, Size::Byte, 3);
+                assert_eq!(read(m, 0xff_0161, Size::Byte), 0x10 | nibble);
+            }
+            packet[9] = 0xb; // malformed checksum resets reply payload, not transport
         }
-        write(m, 0xff_0180, Size::Word, 1);
-        for nibble in expected {
-            write(m, 0xff_0165, Size::Byte, 2);
-            assert_eq!(read(m, 0xff_0161, Size::Byte), nibble);
-            write(m, 0xff_0165, Size::Byte, 3);
-            assert_eq!(read(m, 0xff_0161, Size::Byte), 0x10 | nibble);
-        }
-        packet[9] = 0xb; // malformed checksum resets reply payload, not transport
-    }
+    });
 }
 
 #[test]
 fn sound_upload_mailbox_nmi_and_holds() {
     let mut sys = boot(&[0x60fe]);
-    let m = &mut sys.machine.sys;
-    write(m, 0xff_0105, Size::Byte, 4);
-    write(m, 0xe0_0001, Size::Byte, 0xff);
-    assert_eq!(read(m, 0xe0_0000, Size::Word), 0xffff);
-    write(m, 0xff_0127, Size::Byte, 0);
-    assert_eq!(read(m, 0xe0_0000, Size::Word), 0xff00);
-    // IN A,($00); OUT ($0C),A; EI; HALT. NMI handler: LD A,$C5; OUT ($0C),A; RETN.
-    for (i, code) in [0xdb, 0, 0xd3, 0x0c, 0xfb, 0x76, 0x18, 0xfd]
-        .into_iter()
-        .enumerate()
-    {
-        write(
-            m,
-            0xe2_0000 + 2 * u32::try_from(i).unwrap(),
-            Size::Word,
-            code,
-        );
-    }
-    for (i, code) in [0x3e, 0xc5, 0xd3, 0x0c, 0xed, 0x45].into_iter().enumerate() {
-        write(
-            m,
-            0xe0_00cd + 2 * u32::try_from(i).unwrap(),
-            Size::Byte,
-            code,
-        );
-    }
-    write(m, 0x32_0000, Size::Word, 0x9a00);
-    assert_eq!(m.controls.sound.nmi(1).edge_id, 0);
-    write(m, 0xff_0183, Size::Byte, 1);
+    tamper(&mut sys, |m| {
+        write(m, 0xff_0105, Size::Byte, 4);
+        write(m, 0xe0_0001, Size::Byte, 0xff);
+        assert_eq!(read(m, 0xe0_0000, Size::Word), 0xffff);
+        write(m, 0xff_0127, Size::Byte, 0);
+        assert_eq!(read(m, 0xe0_0000, Size::Word), 0xff00);
+        // IN A,($00); OUT ($0C),A; EI; HALT. NMI handler: LD A,$C5; OUT ($0C),A; RETN.
+        for (i, code) in [0xdb, 0, 0xd3, 0x0c, 0xfb, 0x76, 0x18, 0xfd]
+            .into_iter()
+            .enumerate()
+        {
+            write(
+                m,
+                0xe2_0000 + 2 * u32::try_from(i).unwrap(),
+                Size::Word,
+                code,
+            );
+        }
+        for (i, code) in [0x3e, 0xc5, 0xd3, 0x0c, 0xed, 0x45].into_iter().enumerate() {
+            write(
+                m,
+                0xe0_00cd + 2 * u32::try_from(i).unwrap(),
+                Size::Byte,
+                code,
+            );
+        }
+        write(m, 0x32_0000, Size::Word, 0x9a00);
+        assert_eq!(m.controls.sound.nmi(1).edge_id, 0);
+        write(m, 0xff_0183, Size::Byte, 1);
+    });
     let mut slot = sys.slot();
     let mut trace = Inspect::trace(Trace::default(), TableKind::Fast);
     run(&mut sys, &mut trace, 1_000, &mut slot);
     assert!(trace.obs.grants.iter().all(|r| r.master == MAIN));
-    let m = &mut sys.machine.sys;
-    write(m, 0xff_0147, Size::Byte, 0);
-    m.sound
-        .resume_suspended(Grid.align_up(&SOUND_CLOCK, Time::ngcd(1_000)));
+    tamper(&mut sys, |m| {
+        write(m, 0xff_0147, Size::Byte, 0);
+        m.sound
+            .resume_suspended(Grid.align_up(&SOUND_CLOCK, Time::ngcd(1_000)));
+    });
     run(&mut sys, &mut trace, 100_000, &mut slot);
-    assert_eq!(read(&mut sys.machine.sys, 0x32_0000, Size::Byte), 0x9a);
+    assert_eq!(tamper(&mut sys, |m| read(m, 0x32_0000, Size::Byte)), 0x9a);
     assert!(trace.obs.grants.iter().any(|r| r.master == SOUND));
 }
 
@@ -322,8 +340,8 @@ fn watchdog_beats_kick_and_preserves_memory_and_enable() {
         let mut sys = boot(&[0x33fc, 0, 0x0030, 0, 0x60fe]);
         // Place the expiry near the real legal strobe, without waiting a whole
         // watchdog period for each ordering witness.
-        sys.machine.sys.controls.watchdog = Some(expiry);
-        write(&mut sys.machine.sys, 0x80_0001, Size::Byte, 0x6a);
+        tamper(&mut sys, |m| m.controls.watchdog = Some(expiry));
+        tamper(&mut sys, |m| write(m, 0x80_0001, Size::Byte, 0x6a));
         let mut slot = sys.slot();
         let mut trace = Inspect::trace(Trace::default(), TableKind::Fast);
         run(&mut sys, &mut trace, kick, &mut slot);
@@ -335,7 +353,7 @@ fn watchdog_beats_kick_and_preserves_memory_and_enable() {
         assert_eq!(hash(&mut sys), retained);
         assert_eq!(sys.ngcd_card()[0], 0x6a);
         assert_eq!(
-            sys.machine.sys.controls.watchdog,
+            sys.machine().controls.watchdog,
             Some(WATCHDOG + expiry.min(kick))
         );
         let kicks = trace
@@ -348,12 +366,12 @@ fn watchdog_beats_kick_and_preserves_memory_and_enable() {
     }
 
     let mut sys = boot(&[0x60fe]);
-    write(&mut sys.machine.sys, 0xff_016f, Size::Byte, 0);
+    tamper(&mut sys, |m| write(m, 0xff_016f, Size::Byte, 0));
     let mut slot = sys.slot();
     run(&mut sys, &mut Play, WATCHDOG, &mut slot);
-    assert_eq!(sys.machine.sys.controls.watchdog, Some(WATCHDOG));
+    assert_eq!(sys.machine().controls.watchdog, Some(WATCHDOG));
     run(&mut sys, &mut Play, WATCHDOG + 1, &mut slot);
-    assert_eq!(sys.machine.sys.controls.watchdog, Some(2 * WATCHDOG));
+    assert_eq!(sys.machine().controls.watchdog, Some(2 * WATCHDOG));
 }
 
 fn transaction(
@@ -389,35 +407,36 @@ fn simultaneous_cd_assertions_select_decoder_first() {
         Grid.align_up(&MAIN_CLOCK, Time::ngcd(Grid::IDLE_COMM)) + 30 * u64::from(Grid::Z80.get());
     for dt in [t - 1, t, t + 1] {
         let mut sys = boot(&[0x60fe]);
-        let m = &mut sys.machine.sys;
-        m.main = M68000::power_on(MAIN_CPU, crate::md::initial_main(), t + 2);
-        m.sound = Z80::new(SOUND_CPU, top_z80::Registers::power_on(), t + 2);
-        m.controls.irq.cd_mask = 0x550;
-        m.controls.irq.comm_enabled = true;
-        m.controls.irq.communication();
-        drive_service_at(m, dt);
-        m.controls.records[0] = transaction(MAIN, CycleKind::Iack, 0xff_fff5, Size::Byte, 0, t);
-        let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
-        let mut exec = Execution::new_reference(&mut trace, Time::ngcd(t + 2), &TABLE);
-        for at in t - 1..=t + 1 {
-            m.step_with(&mut exec, at, |c, _| {
-                if at == dt {
-                    c.irq.decoder();
-                }
-            });
-        }
-        let expected = if dt <= t { 0x15 } else { 0x16 };
-        assert_eq!(trace.obs.effects[0].sampled, expected);
-        assert_eq!(m.controls.irq.status, 0x30);
-        assert_eq!(
-            m.controls.irq.acknowledge(2),
-            Some(if dt <= t { 0x16 } else { 0x15 })
-        );
-        if dt > t {
-            // The later communication service requests a fresh interrupt.
-            assert_eq!(m.controls.irq.acknowledge(2), Some(0x16));
-        }
-        assert_eq!(m.controls.irq.level(), 0);
+        tamper(&mut sys, |m| {
+            m.main = M68000::power_on(MAIN_CPU, crate::cpu_identity::initial_main(), t + 2);
+            m.sound = Z80::new(SOUND_CPU, top_z80::Registers::power_on(), t + 2);
+            m.controls.irq.cd_mask = 0x550;
+            m.controls.irq.comm_enabled = true;
+            m.controls.irq.communication();
+            drive_service_at(m, dt);
+            m.controls.records[0] = transaction(MAIN, CycleKind::Iack, 0xff_fff5, Size::Byte, 0, t);
+            let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+            let mut exec = Execution::new_reference(&mut trace, Time::ngcd(t + 2), &TABLE);
+            for at in t - 1..=t + 1 {
+                m.step_with(&mut exec, at, |c, _| {
+                    if at == dt {
+                        c.irq.decoder();
+                    }
+                });
+            }
+            let expected = if dt <= t { 0x15 } else { 0x16 };
+            assert_eq!(trace.obs.effects[0].sampled, expected);
+            assert_eq!(m.controls.irq.status, 0x30);
+            assert_eq!(
+                m.controls.irq.acknowledge(2),
+                Some(if dt <= t { 0x16 } else { 0x15 })
+            );
+            if dt > t {
+                // The later communication service requests a fresh interrupt.
+                assert_eq!(m.controls.irq.acknowledge(2), Some(0x16));
+            }
+            assert_eq!(m.controls.irq.level(), 0);
+        });
     }
 }
 
@@ -446,7 +465,7 @@ fn replay_tie(
     run_audio(sys, &mut whole, end, &mut origin, &mut pcm);
     let expected_pcm = pcm.0;
     let expected_video = sys.ngcd_video().digest();
-    assert_result(&mut sys.machine.sys, &whole.obs);
+    tamper(sys, |m| assert_result(m, &whole.obs));
     let expected = hash(sys);
 
     sys.load(&mut origin).unwrap();
@@ -467,7 +486,7 @@ fn replay_tie(
         }
         assert_eq!(pcm.0, expected_pcm);
         assert_eq!(sys.ngcd_video().digest(), expected_video);
-        assert_result(&mut sys.machine.sys, &split.obs);
+        tamper(sys, |m| assert_result(m, &split.obs));
         assert_eq!(split.obs.effects, whole.obs.effects);
         assert_eq!(split.obs.grants, whole.obs.grants);
         assert_eq!(hash(sys), expected);
@@ -499,9 +518,10 @@ fn sound_strobes_across_coincident_command_request_and_reset() {
         let main_effect = effect_edge(&trace.obs, MAIN, main);
         // Trace the unshifted sound program to locate its I/O strobe.
         let mut reference = boot(&[0x60fe]);
-        let m = &mut reference.machine.sys;
-        assert!(m.memory.ram[board::SOUND_RAM].write(0, &[op, port, 0x76]));
-        write(m, 0xff_0183, Size::Byte, 1);
+        tamper(&mut reference, |m| {
+            assert!(m.memory.ram[board::SOUND_RAM].write(0, &[op, port, 0x76]));
+            write(m, 0xff_0183, Size::Byte, 1);
+        });
         let mut slot = reference.slot();
         let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
         run(&mut reference, &mut trace, t, &mut slot);
@@ -523,15 +543,20 @@ fn sound_strobes_across_coincident_command_request_and_reset() {
         // legal Z80 edges and split/restore at t−1/t/t+1 for each schedule.
         for sound_at in [t - period, t, t + period] {
             let mut sys = boot(&code);
-            let m = &mut sys.machine.sys;
-            assert!(m.memory.ram[board::SOUND_RAM].write(0, &[op, port, 0x76]));
-            write(m, 0xff_0183, Size::Byte, 1);
-            m.main = M68000::power_on(MAIN_CPU, crate::md::initial_main(), t - main_effect);
-            m.sound = Z80::new(
-                SOUND_CPU,
-                top_z80::Registers::power_on(),
-                sound_at - sound_effect,
-            );
+            tamper(&mut sys, |m| {
+                assert!(m.memory.ram[board::SOUND_RAM].write(0, &[op, port, 0x76]));
+                write(m, 0xff_0183, Size::Byte, 1);
+                m.main = M68000::power_on(
+                    MAIN_CPU,
+                    crate::cpu_identity::initial_main(),
+                    t - main_effect,
+                );
+                m.sound = Z80::new(
+                    SOUND_CPU,
+                    top_z80::Registers::power_on(),
+                    sound_at - sound_effect,
+                );
+            });
             replay_tie(&mut sys, t, t + 6 * period, |m, trace| {
                 let io = trace
                     .events
@@ -581,9 +606,11 @@ fn timer_expiry_and_software_acknowledge_across_the_strobe() {
     assert_eq!(t % Grid::DOT, 0);
     for expiry in [t - Grid::DOT, t, t + Grid::DOT] {
         let mut sys = boot(&code);
-        let video = &mut sys.machine.sys.memory.video;
-        video.port_write(6, 0x30, expiry - 2 * Grid::DOT);
-        video.port_write(10, 2, expiry - 2 * Grid::DOT);
+        tamper(&mut sys, |m| {
+            let video = &mut m.memory.video;
+            video.port_write(6, 0x30, expiry - 2 * Grid::DOT);
+            video.port_write(10, 2, expiry - 2 * Grid::DOT);
+        });
         replay_tie(&mut sys, t, t + Grid::DOT + 1, |m, _| {
             assert_eq!(
                 m.memory.video.timer_deadline(),
@@ -597,22 +624,23 @@ fn timer_expiry_and_software_acknowledge_across_the_strobe() {
 #[test]
 fn vblank_replays_on_enable_and_ipl_samples_the_old_level() {
     let mut sys = boot(&[0x60fe]);
-    let m = &mut sys.machine.sys;
-    let t = 100 * Grid::DOT;
-    m.controls.irq.vblank();
-    assert_eq!(m.controls.irq.level(), 0);
-    m.controls.irq.set_vblank_mask(0xff30);
-    assert_eq!(m.controls.irq.level(), 1);
-    m.controls.ipl.drive(&Grid, &IPL, 1, Time::ngcd(t));
-    assert_eq!(m.controls.ipl.sample(&Grid, &IPL, t).level, 0);
-    assert_eq!(m.controls.ipl.sample(&Grid, &IPL, t + 1).level, 1);
-    assert_eq!(m.controls.irq.acknowledge(1), Some(0x1a));
-    m.controls.irq.set_vblank_mask(0xff30);
-    assert_eq!(m.controls.irq.level(), 0);
-    let wrap = 15 * Grid::LINE + 1_424 * Grid::MASTER;
-    assert_eq!(m.memory.video.port_read(6, wrap - 1) >> 7, 0x1ff);
-    assert_eq!(m.memory.video.port_read(6, wrap) >> 7, 0xf8);
-    assert_eq!(m.memory.video.port_read(6, wrap + 1) >> 7, 0xf8);
+    tamper(&mut sys, |m| {
+        let t = 100 * Grid::DOT;
+        m.controls.irq.vblank();
+        assert_eq!(m.controls.irq.level(), 0);
+        m.controls.irq.set_vblank_mask(0xff30);
+        assert_eq!(m.controls.irq.level(), 1);
+        m.controls.ipl.drive(&Grid, &IPL, 1, Time::ngcd(t));
+        assert_eq!(m.controls.ipl.sample(&Grid, &IPL, t).level, 0);
+        assert_eq!(m.controls.ipl.sample(&Grid, &IPL, t + 1).level, 1);
+        assert_eq!(m.controls.irq.acknowledge(1), Some(0x1a));
+        m.controls.irq.set_vblank_mask(0xff30);
+        assert_eq!(m.controls.irq.level(), 0);
+        let wrap = 15 * Grid::LINE + 1_424 * Grid::MASTER;
+        assert_eq!(m.memory.video.port_read(6, wrap - 1) >> 7, 0x1ff);
+        assert_eq!(m.memory.video.port_read(6, wrap) >> 7, 0xf8);
+        assert_eq!(m.memory.video.port_read(6, wrap + 1) >> 7, 0xf8);
+    });
 }
 
 #[derive(Default)]
@@ -664,10 +692,10 @@ fn cuts_round_trip_with_in_flight_cycles_and_pending_tray() {
     image[38] = 3;
     let saved = hash(&mut sys);
     audio_run(&mut sys, &mut slot, &mut pcm, Grid::FIELD);
-    assert!(!sys.machine.sys.controls.open);
+    assert!(!sys.machine().controls.open);
     audio_run(&mut sys, &mut slot, &mut pcm, Grid::FIELD);
     audio_run(&mut sys, &mut slot, &mut pcm, Grid::FIELD + 1);
-    assert!(sys.machine.sys.controls.open);
+    assert!(sys.machine().controls.open);
     assert_eq!(pcm.0, (Grid::FIELD + 1).div_ceil(Grid::OUTPUT_PAIR));
     let uninterrupted = hash(&mut sys);
     sys.load_ngcd_positional(&image, &mut scratch).unwrap();
@@ -701,7 +729,7 @@ fn debugger_stop_uses_ngcd_time_and_retains_exclusive_state() {
     };
     assert!(Grid.is_live(cut));
     assert_eq!(stops[0].at, Time::ngcd(cut.edge - 1));
-    assert_eq!(sys.machine.sys.main.registers().d[0], 0);
+    assert_eq!(sys.machine().main.registers().d[0], 0);
     let mut uninterrupted = boot(&[0x7002, 0x60fe]);
     let mut slot = uninterrupted.slot();
     run(&mut uninterrupted, &mut Play, cut.edge, &mut slot);
@@ -716,7 +744,7 @@ fn debugger_stop_uses_ngcd_time_and_retains_exclusive_state() {
         ),
         RunOutcome::Reached(Time::ngcd(90_000))
     );
-    assert_eq!(sys.machine.sys.main.registers().d[0], 2);
+    assert_eq!(sys.machine().main.registers().d[0], 2);
 }
 
 fn immediate_move(code: &mut Vec<u16>, opcode: u16, data: u16, address: u32) {
@@ -742,9 +770,11 @@ fn command_edge_survives_busreq_and_restore_until_z80_accepts() {
     let handler = [0xdb, 0, 0xd3, 0x0c, 0xed, 0x45]; // Forward command to result.
     let machine = || {
         let mut sys = boot(&code);
-        let ram = &mut sys.machine.sys.memory.ram[board::SOUND_RAM];
-        assert!(ram.write(0, &z80));
-        assert!(ram.write(0x66, &handler));
+        tamper(&mut sys, |m| {
+            let ram = &mut m.memory.ram[board::SOUND_RAM];
+            assert!(ram.write(0, &z80));
+            assert!(ram.write(0x66, &handler));
+        });
         sys
     };
     let end = 300_000;
@@ -785,7 +815,7 @@ fn command_edge_survives_busreq_and_restore_until_z80_accepts() {
         1
     );
     assert_eq!(
-        read(&mut uninterrupted.machine.sys, 0x32_0000, Size::Byte),
+        tamper(&mut uninterrupted, |m| read(m, 0x32_0000, Size::Byte)),
         0x5a
     );
 
@@ -794,9 +824,9 @@ fn command_edge_survives_busreq_and_restore_until_z80_accepts() {
     let mut trace_split = Inspect::trace(Trace::default(), TableKind::Exact);
     run(&mut sys, &mut trace_split, command - 1, &mut slot);
     run(&mut sys, &mut trace_split, command, &mut slot);
-    assert_eq!(sys.machine.sys.controls.sound.nmi(command).edge_id, 0);
+    assert_eq!(sys.machine().controls.sound.nmi(command).edge_id, 0);
     run(&mut sys, &mut trace_split, command + 1, &mut slot);
-    assert_eq!(sys.machine.sys.controls.sound.nmi(command + 1).edge_id, 1);
+    assert_eq!(sys.machine().controls.sound.nmi(command + 1).edge_id, 1);
     sys.save(&mut slot).unwrap();
     let mark = trace_split.obs.mark();
     run(&mut sys, &mut trace_split, end, &mut slot);
@@ -831,7 +861,7 @@ fn word_palette_strobe_is_after_the_timed_raster_fetch() {
 
     for at in [t - 1, t, t + 1] {
         let mut sys = boot(&code);
-        write(&mut sys.machine.sys, 0x40_0000, Size::Word, 0x1234);
+        tamper(&mut sys, |m| write(m, 0x40_0000, Size::Word, 0x1234));
         let mut slot = sys.slot();
         run(&mut sys, &mut Play, at, &mut slot);
         sys.save(&mut slot).unwrap();
@@ -839,11 +869,13 @@ fn word_palette_strobe_is_after_the_timed_raster_fetch() {
             let mut play = Play;
             let mut exec = Execution::new_reference(&mut play, Time::ngcd(at + 1), &TABLE);
             let mut sampled = None;
-            sys.machine.sys.step_with(&mut exec, at, |_, m| {
-                sampled = m.video.palette_bytes().first_chunk::<2>().copied();
+            tamper(sys, |machine| {
+                machine.step_with(&mut exec, at, |_, m| {
+                    sampled = m.video.palette_bytes().first_chunk::<2>().copied();
+                });
             });
-            sys.machine.sys.audio.mixer.advance(at + 1);
-            sys.machine.set_cut(Time::ngcd(at + 1));
+            tamper(sys, |m| m.audio.mixer.advance(at + 1));
+            set_cut(sys, Time::ngcd(at + 1));
             u16::from_be_bytes(sampled.unwrap())
         };
         let expected = if at <= t { 0x1234 } else { 0x5678 };
@@ -854,7 +886,7 @@ fn word_palette_strobe_is_after_the_timed_raster_fetch() {
         assert_eq!(witness(&mut sys), expected);
         run(&mut sys, &mut Play, t + 2, &mut slot);
         assert_eq!(hash(&mut sys), uninterrupted);
-        assert_eq!(read(&mut sys.machine.sys, 0x40_0000, Size::Word), 0x5678);
+        assert_eq!(tamper(&mut sys, |m| read(m, 0x40_0000, Size::Word)), 0x5678);
     }
 }
 
@@ -863,11 +895,12 @@ fn live_iack_uses_the_decoder_edge_and_restores_its_granted_receipt() {
     let machine = || {
         // MOVE #$2000,SR; NOP; BRA *. The vector entries point to RTE.
         let mut sys = cd_tests::mounted_mode1(&[0x46fc, 0x2000, 0x4e71, 0x60fe]);
-        let m = &mut sys.machine.sys;
-        delay_main(m, Grid.align_up(&MAIN_CLOCK, Time::ngcd(Grid::IDLE_COMM)));
-        let c = &mut m.controls;
-        c.irq.cd_mask = 0x550;
-        c.irq.comm_enabled = true;
+        tamper(&mut sys, |m| {
+            delay_main(m, Grid.align_up(&MAIN_CLOCK, Time::ngcd(Grid::IDLE_COMM)));
+            let c = &mut m.controls;
+            c.irq.cd_mask = 0x550;
+            c.irq.comm_enabled = true;
+        });
         sys
     };
     let end = Grid::IDLE_COMM + 140_000;
@@ -896,9 +929,10 @@ fn live_iack_uses_the_decoder_edge_and_restores_its_granted_receipt() {
         let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
         let playing_at = Grid::IDLE_COMM + 1;
         run(&mut sys, &mut trace, playing_at, &mut slot);
-        let m = &mut sys.machine.sys;
-        cd_tests::start_mode1(m, playing_at);
-        drive_service_at(m, publication);
+        tamper(&mut sys, |m| {
+            cd_tests::start_mode1(m, playing_at);
+            drive_service_at(m, publication);
+        });
         run(&mut sys, &mut trace, at - 1, &mut slot);
         let mut saved = sys.slot();
         sys.save(&mut saved).unwrap();
@@ -931,7 +965,7 @@ fn live_iack_uses_the_decoder_edge_and_restores_its_granted_receipt() {
             })
             .collect();
         assert_eq!(observed, expected);
-        assert_eq!(sys.machine.sys.controls.irq.status, 0x30);
+        assert_eq!(sys.machine().controls.irq.status, 0x30);
         let hash_after = hash(&mut sys);
         let effects = trace.obs.effects.clone();
         let grants = trace.obs.grants.clone();
@@ -950,10 +984,11 @@ fn opening_tray_precedes_the_stand_in_publication_and_keeps_idle_service() {
     let t = before_sample * Grid::OUTPUT_PAIR;
     for opened in [t - 1, t, t + 1] {
         let mut sys = boot(&[0x60fe]);
-        let m = &mut sys.machine.sys;
-        m.controls.irq.cd_mask = 0x50;
-        m.controls.irq.comm_enabled = true;
-        drive_service_at(m, t);
+        tamper(&mut sys, |m| {
+            m.controls.irq.cd_mask = 0x50;
+            m.controls.irq.comm_enabled = true;
+            drive_service_at(m, t);
+        });
         sys.submit_ngcd(Time::ngcd(opened), Input::TrayOpen(true))
             .unwrap();
         let mut slot = sys.slot();
@@ -966,7 +1001,7 @@ fn opening_tray_precedes_the_stand_in_publication_and_keeps_idle_service() {
             );
             assert_eq!(output.0, count);
         }
-        assert_eq!(sys.machine.sys.controls.open, opened < t);
+        assert_eq!(sys.machine().controls.open, opened < t);
         sys.save(&mut slot).unwrap();
         let mark = trace.obs.mark();
         let mut retained = None;
@@ -978,19 +1013,21 @@ fn opening_tray_precedes_the_stand_in_publication_and_keeps_idle_service() {
             let mut exec = Execution::new_reference(&mut trace, Time::ngcd(t + 1), &TABLE);
             let mut publication_allowed = None;
             let mut status_before_comm = None;
-            sys.machine.sys.step_with(&mut exec, t, |c, _| {
-                publication_allowed = Some(!c.open);
-                status_before_comm = Some(c.irq.status);
+            tamper(&mut sys, |machine| {
+                machine.step_with(&mut exec, t, |c, _| {
+                    publication_allowed = Some(!c.open);
+                    status_before_comm = Some(c.irq.status);
+                });
             });
             assert_eq!(publication_allowed, Some(opened > t));
             assert_eq!(status_before_comm, Some(0));
-            assert_eq!(sys.machine.sys.controls.irq.status, 0x10);
-            assert_eq!(sys.machine.sys.controls.next_comm, t + Grid::IDLE_COMM);
-            assert_eq!(read(&mut sys.machine.sys, 0xff_0188, Size::Word), 0);
-            sys.machine.sys.audio.mixer.advance(t + 1);
-            sys.machine.set_cut(Time::ngcd(t + 1));
+            assert_eq!(sys.machine().controls.irq.status, 0x10);
+            assert_eq!(sys.machine().controls.next_comm, t + Grid::IDLE_COMM);
+            assert_eq!(tamper(&mut sys, |m| read(m, 0xff_0188, Size::Word)), 0);
+            tamper(&mut sys, |m| m.audio.mixer.advance(t + 1));
+            set_cut(&mut sys, Time::ngcd(t + 1));
             run(&mut sys, &mut trace, t + 2, &mut slot);
-            assert!(sys.machine.sys.controls.open);
+            assert!(sys.machine().controls.open);
             let observed = (
                 hash(&mut sys),
                 trace.obs.effects.clone(),
@@ -1017,7 +1054,7 @@ fn reset_at_raster_slot_still_serves_vblank_and_animation() {
             for reset_at in [t - 1, t, t + 1] {
                 let mut sys = boot(&code);
                 if watchdog {
-                    sys.machine.sys.controls.watchdog = Some(reset_at);
+                    tamper(&mut sys, |m| m.controls.watchdog = Some(reset_at));
                 } else {
                     sys.submit_ngcd(Time::ngcd(reset_at), Input::Reset).unwrap();
                 }
@@ -1059,10 +1096,9 @@ fn reset_at_idle_communication_tick_restarts_the_period() {
     for watchdog in [false, true] {
         for reset_at in [t - 1, t, t + 1] {
             let mut sys = boot(&[0x60fe]);
-            let c = &mut sys.machine.sys.controls;
-            c.irq.cd_mask = 0x50;
+            tamper(&mut sys, |m| m.controls.irq.cd_mask = 0x50);
             if watchdog {
-                c.watchdog = Some(reset_at);
+                tamper(&mut sys, |m| m.controls.watchdog = Some(reset_at));
             } else {
                 sys.submit_ngcd(Time::ngcd(reset_at), Input::Reset).unwrap();
             }
@@ -1078,21 +1114,23 @@ fn reset_at_idle_communication_tick_restarts_the_period() {
                     trace.obs.rewind(&mark);
                 }
                 let mut exec = Execution::new_reference(&mut trace, Time::ngcd(t + 1), &TABLE);
-                sys.machine.sys.step_with(&mut exec, t, |c, _| {
-                    assert_eq!(c.irq.cd_mask, if reset_at > t { 0x50 } else { 0 });
-                    assert_eq!(c.irq.status, 0);
-                    // Enable the masked request here to make the service observable.
-                    c.irq.cd_mask = 0x50;
-                    c.irq.comm_enabled = true;
+                tamper(&mut sys, |machine| {
+                    machine.step_with(&mut exec, t, |c, _| {
+                        assert_eq!(c.irq.cd_mask, if reset_at > t { 0x50 } else { 0 });
+                        assert_eq!(c.irq.status, 0);
+                        // Enable the masked request here to make the service observable.
+                        c.irq.cd_mask = 0x50;
+                        c.irq.comm_enabled = true;
+                    });
                 });
                 assert_eq!(
-                    sys.machine.sys.controls.irq.status,
+                    sys.machine().controls.irq.status,
                     if reset_at <= t { 0 } else { 0x10 }
                 );
-                sys.machine.sys.audio.mixer.advance(t + 1);
-                sys.machine.set_cut(Time::ngcd(t + 1));
+                tamper(&mut sys, |m| m.audio.mixer.advance(t + 1));
+                set_cut(&mut sys, Time::ngcd(t + 1));
                 run(&mut sys, &mut trace, t + 2, &mut slot);
-                assert_eq!(sys.machine.sys.controls.irq.status, 0);
+                assert_eq!(sys.machine().controls.irq.status, 0);
                 let observed = (
                     hash(&mut sys),
                     trace.obs.effects.clone(),
@@ -1174,9 +1212,10 @@ fn video_file_roundtrip_preserves_published_pixels_and_prepared_bank() {
     run(&mut system, &mut Play, at + 1, &mut slot);
     let pixel = system.ngcd_video().pixel(20, 0).unwrap();
     assert_eq!((pixel.bank, pixel.word), (false, 0x4f00));
-    let m = &mut system.machine.sys;
-    write(m, 0x3a_000f, Size::Byte, 0);
-    write(m, 0x40_0462, Size::Word, 0x20f0);
+    tamper(&mut system, |m| {
+        write(m, 0x3a_000f, Size::Byte, 0);
+        write(m, 0x40_0462, Size::Word, 0x20f0);
+    });
     let (mut scratch, _) = system.hash_tools();
     let mut bytes = vec![0; system.ngcd_positional_size()];
     let size = system.save_ngcd_file(&mut bytes, &mut scratch).unwrap();
@@ -1221,30 +1260,33 @@ fn shifted_main(system: &mut System<Ngcd>, code: &[u16], address: u32, at: u64) 
     run(&mut origin, &mut trace, 100_000, &mut slot);
     let shift = at - effect_edge(&trace.obs, MAIN, address);
     assert_eq!(shift % u64::from(Grid::M68000.get()), 0);
-    system.machine.sys.main = M68000::power_on(MAIN_CPU, crate::md::initial_main(), shift);
+    tamper(system, |m| {
+        m.main = M68000::power_on(MAIN_CPU, crate::cpu_identity::initial_main(), shift);
+    });
 }
 
 fn visible_sprite(system: &mut System<Ngcd>) {
-    let m = &mut system.machine.sys;
-    write(m, 0xff_0119, Size::Byte, 1);
-    write(m, 0xff_0121, Size::Byte, 0xff);
-    // Plane 0 is the second byte. Upload while the renderer still owns its
-    // independent fetch path, then leave the request held.
-    for offset in (1..128).step_by(4) {
-        write(m, 0xe0_0080 + offset, Size::Byte, 0xff);
-    }
-    for (addr, word) in [
-        (0x8001, 0x0fff),
-        (0x8201, 0xf801),
-        (0x8401, 20 << 7),
-        (64, 1),
-        (65, 0x2300),
-    ] {
-        write(m, 0x3c_0000, Size::Word, addr);
-        write(m, 0x3c_0002, Size::Word, word);
-    }
-    write(m, 0x40_0462, Size::Word, 0x4f00);
-    write(m, 0x40_1ffe, Size::Word, 0x8000);
+    tamper(system, |m| {
+        write(m, 0xff_0119, Size::Byte, 1);
+        write(m, 0xff_0121, Size::Byte, 0xff);
+        // Plane 0 is the second byte. Upload while the renderer still owns its
+        // independent fetch path, then leave the request held.
+        for offset in (1..128).step_by(4) {
+            write(m, 0xe0_0080 + offset, Size::Byte, 0xff);
+        }
+        for (addr, word) in [
+            (0x8001, 0x0fff),
+            (0x8201, 0xf801),
+            (0x8401, 20 << 7),
+            (64, 1),
+            (65, 0x2300),
+        ] {
+            write(m, 0x3c_0000, Size::Word, addr);
+            write(m, 0x3c_0002, Size::Word, word);
+        }
+        write(m, 0x40_0462, Size::Word, 0x4f00);
+        write(m, 0x40_1ffe, Size::Word, 0x8000);
+    });
 }
 
 #[test]
@@ -1262,20 +1304,21 @@ fn raster_slot_samples_before_guest_palette_scb_and_dma_strobes() {
         let mut sys = boot(&code);
         visible_sprite(&mut sys);
         shifted_main(&mut sys, &code, address, at);
-        let m = &mut sys.machine.sys;
-        if address == 0x3c_0002 {
-            write(m, 0x3c_0000, Size::Word, 0x8401);
-        } else if address == 0xff_0061 {
-            for (addr, word) in [
-                (0xff_0064, 0x0040),
-                (0xff_0066, 0x0462),
-                (0xff_006c, 0x20f0),
-                (0xff_0072, 1),
-                (0xff_007e, 0xffcd),
-            ] {
-                write(m, addr, Size::Word, word);
+        tamper(&mut sys, |m| {
+            if address == 0x3c_0002 {
+                write(m, 0x3c_0000, Size::Word, 0x8401);
+            } else if address == 0xff_0061 {
+                for (addr, word) in [
+                    (0xff_0064, 0x0040),
+                    (0xff_0066, 0x0462),
+                    (0xff_006c, 0x20f0),
+                    (0xff_0072, 1),
+                    (0xff_007e, 0xffcd),
+                ] {
+                    write(m, addr, Size::Word, word);
+                }
             }
-        }
+        });
         replay_tie(&mut sys, at, at + 3 * Grid::LINE + 1, |m, trace| {
             assert_eq!(effect_edge(trace, MAIN, address), at);
             assert_eq!(
@@ -1318,7 +1361,7 @@ fn vblank_ties_mask_enable_and_software_acknowledge() {
         let mut sys = boot(&code);
         shifted_main(&mut sys, &code, address, at);
         if level == 0 {
-            sys.machine.sys.controls.irq.set_vblank_mask(0x30);
+            tamper(&mut sys, |m| m.controls.irq.set_vblank_mask(0x30));
         }
         replay_tie(&mut sys, at, at + 10_000, |m, trace| {
             assert_eq!(effect_edge(trace, MAIN, address), at);
@@ -1334,75 +1377,181 @@ fn vblank_ties_mask_enable_and_software_acknowledge() {
 }
 
 #[test]
-fn palette_lanes_and_early_vram_access_stop_independently() {
+fn palette_byte_writes_fill_both_halves_of_the_word() {
+    const FILL: [u32; 4] = [0x1234, 0x5678, 0x9abc, 0xdef0];
     let mut fixture = boot(&[0x60fe]);
-    let m = &mut fixture.machine.sys;
-    for addr in [0x40_0000, 0x40_0002] {
-        write(m, addr, Size::Word, 0x1234);
-        write(m, addr, Size::Byte, 0xab);
-        write(m, addr + 1, Size::Byte, 0xcd);
-    }
-    assert_eq!(read(m, 0x42_2000, Size::Word), 0xcd34);
-    assert_eq!(read(m, 0x40_0002, Size::Word), 0x12cd);
-    assert_eq!(read(m, 0x40_0000, Size::Byte), 0xcd);
-    assert_eq!(read(m, 0x40_0001, Size::Byte), 0x34);
-
-    // VRAM byte ports replicate even writes, discard odd writes, and read FF.
-    write(m, 0x3c_0000, Size::Byte, 0x12);
-    write(m, 0x3c_0002, Size::Byte, 0x53);
-    write(m, 0x3c_0003, Size::Byte, 0xae);
-    assert_eq!(read(m, 0x3c_0008, Size::Word), 0x5353);
-    assert_eq!(read(m, 0x3c_0002, Size::Byte), 0xff);
-    assert_eq!(read(m, 0x3c_0010, Size::Word), 0xffff);
-
-    // MOVE.W D0,(A0); MOVE.W (A0),D1 has a short address-to-read interval.
-    let vram = [0x207c, 0x003c, 0, 0x3080, 0x3210, 0x60fe];
-    let palette = [0x13fc, 0x23, 0x0040, 0x0001, 0x60fe];
-    for (code, id, address) in [
-        (&vram[..], VRAM_HYPOTHESIS, 0x3c_0000),
-        (&palette[..], PALETTE_HYPOTHESIS, 0x40_0001),
-    ] {
-        let mut strict = boot_with_policy(code, true);
-        let mut slot = strict.slot();
-        let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
-        let outcome = strict.run_until(&mut trace, Time::ngcd(100_000), &mut slot);
-        let RunOutcome::DeviceStopped { cut, errors, .. } = outcome else {
-            panic!("expected {id:?}: {outcome:?}");
+    tamper(&mut fixture, |m| {
+        let words = |m: &mut NgcdMachine| {
+            [0x40_0000, 0x40_0002, 0x40_0004, 0x40_0006].map(|addr| read(m, addr, Size::Word))
         };
-        assert_eq!(
-            errors,
-            [(
-                HYPOTHESIS_SOURCE,
-                crate::RenderError::DisabledHacks(crate::VideoHacks::STRICT.with(id, true),)
-            )]
-        );
-        assert!(
-            trace
-                .obs
-                .effects
-                .iter()
-                .all(|effect| effect.at.edge < cut.edge)
-        );
-        assert!(!strict.ngcd_fired_hacks().used(id));
+        // Bytes 2 to 5 cover both parities of the address and of the word index.
+        // $422000 is a mirror of $400000.
+        for base in [0x40_0000, 0x42_2000] {
+            for (offset, expected) in [
+                (2, [0x1234, 0xabab, 0x9abc, 0xdef0]),
+                (3, [0x1234, 0xabab, 0x9abc, 0xdef0]),
+                (4, [0x1234, 0x5678, 0xabab, 0xdef0]),
+                (5, [0x1234, 0x5678, 0xabab, 0xdef0]),
+            ] {
+                for (addr, word) in (0x40_0000..).step_by(2).zip(FILL) {
+                    write(m, addr, Size::Word, word);
+                }
+                write(m, base + offset, Size::Byte, 0xab);
+                assert_eq!(words(m), expected, "byte write at {:#x}", base + offset);
+                assert_eq!(read(m, 0x40_0000 + (offset & !1), Size::Byte), 0xab);
+                assert_eq!(read(m, 0x40_0000 + (offset | 1), Size::Byte), 0xab);
+            }
+        }
+        assert_eq!(read(m, 0x40_0000, Size::Byte), 0x12);
+        assert_eq!(read(m, 0x40_0001, Size::Byte), 0x34);
 
-        let mut normal = boot(code);
-        let mut slot = normal.slot();
+        // The second bank replicates too and leaves the first one alone.
+        let first = words(m);
+        write(m, 0x3a_000f, Size::Byte, 0);
+        write(m, 0x40_0000, Size::Word, 0x1234);
+        write(m, 0x40_0002, Size::Word, 0x5678);
+        write(m, 0x40_0001, Size::Byte, 0xcd);
+        assert_eq!(read(m, 0x40_0000, Size::Word), 0xcdcd);
+        assert_eq!(read(m, 0x40_0002, Size::Word), 0x5678);
+        write(m, 0x3a_001f, Size::Byte, 0);
+        assert_eq!(words(m), first);
+    });
+}
+
+#[test]
+fn palette_byte_writes_need_no_hypothesis() {
+    // MOVE.B #$23,$400001.l; BRA.S *
+    let code = [0x13fc, 0x23, 0x0040, 0x0001, 0x60fe];
+    for strict in [true, false] {
+        let mut sys = boot_with_policy(&code, strict);
+        assert!(
+            !sys.ngcd_configured_hacks()
+                .used(top_bus::HackId::NgcdPaletteByteLane)
+        );
+        let mut slot = sys.slot();
         let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
-        run(&mut normal, &mut trace, 100_000, &mut slot);
-        assert!(normal.ngcd_fired_hacks().used(id));
+        run(&mut sys, &mut trace, 100_000, &mut slot);
         assert_eq!(
             trace
                 .obs
                 .effects
                 .iter()
-                .filter(|effect| effect.addr == address && effect.at == cut)
+                .filter(|effect| effect.addr == 0x40_0001)
                 .count(),
             1
         );
-        assert_eq!(trace.obs.events.iter().filter(|(_, event)| {
-            matches!(event, Event::HardwareHypothesis { id: fired, at } if *fired == id && *at == cut.edge)
-        }).count(), 1);
+        assert!(
+            !trace
+                .obs
+                .events
+                .iter()
+                .any(|(_, event)| matches!(event, Event::HardwareHypothesis { .. }))
+        );
+        assert_eq!(sys.ngcd_fired_hacks(), crate::VideoHacks::STRICT);
+        assert_eq!(
+            tamper(&mut sys, |m| read(m, 0x40_0000, Size::Word)),
+            0x2323,
+            "strict {strict}"
+        );
     }
+}
+
+/// States of behaviour epoch 11 can carry fired bit 1 of the retired HACK-0025.
+/// They still load, and the ID is not reported.
+#[test]
+fn a_saved_retired_palette_bit_restores_without_a_report() {
+    for (fired, vram) in [(2, false), (3, true)] {
+        let mut source = boot(&[0x60fe]);
+        tamper(&mut source, |m| m.controls.video_hacks_fired = fired);
+        let mut scratch = source.state_scratch();
+        let mut file = vec![0; source.ngcd_file_requirements(&mut scratch).unwrap().0];
+        let len = source.save_ngcd_file(&mut file, &mut scratch).unwrap();
+        file.truncate(len);
+        // Rewrite the epoch of the envelope and of the leading identity chunk.
+        let epoch = (BEHAVIOUR_EPOCH - 1).to_be_bytes();
+        file[6..10].copy_from_slice(&epoch);
+        assert_eq!(&file[22..26], b"IDEN");
+        let end = 45 + u32::from_be_bytes(file[41..45].try_into().unwrap()) as usize;
+        file[45..49].copy_from_slice(&epoch);
+        let checksum = top_state::xxh64(0, &file[22..end]);
+        file[end..end + 8].copy_from_slice(&checksum.to_be_bytes());
+
+        let mut restored = boot(&[0x60fe]);
+        let report = restored
+            .load_ngcd_file(
+                &file,
+                &mut scratch,
+                &mut top_state::file::Directory::new(32),
+            )
+            .unwrap();
+        assert_eq!(
+            report.compatibility,
+            top_state::file::Compatibility::Migrated
+        );
+        assert_eq!(restored.machine().controls.video_hacks_fired, fired);
+        assert_eq!(
+            restored.ngcd_fired_hacks(),
+            crate::VideoHacks::STRICT.with(VRAM_HYPOTHESIS, vram)
+        );
+    }
+}
+
+#[test]
+fn vram_byte_ports_and_early_access_stop() {
+    let mut fixture = boot(&[0x60fe]);
+    tamper(&mut fixture, |m| {
+        // VRAM byte ports replicate even writes, discard odd writes, and read FF.
+        write(m, 0x3c_0000, Size::Byte, 0x12);
+        write(m, 0x3c_0002, Size::Byte, 0x53);
+        write(m, 0x3c_0003, Size::Byte, 0xae);
+        assert_eq!(read(m, 0x3c_0008, Size::Word), 0x5353);
+        assert_eq!(read(m, 0x3c_0002, Size::Byte), 0xff);
+        assert_eq!(read(m, 0x3c_0010, Size::Word), 0xffff);
+    });
+
+    // MOVE.W D0,(A0); MOVE.W (A0),D1 has a short address-to-read interval.
+    let code = [0x207c, 0x003c, 0, 0x3080, 0x3210, 0x60fe];
+    let id = VRAM_HYPOTHESIS;
+    let mut strict = boot_with_policy(&code, true);
+    let mut slot = strict.slot();
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    let outcome = strict.run_until(&mut trace, Time::ngcd(100_000), &mut slot);
+    let RunOutcome::DeviceStopped { cut, errors, .. } = outcome else {
+        panic!("expected {id:?}: {outcome:?}");
+    };
+    assert_eq!(
+        errors,
+        [(
+            HYPOTHESIS_SOURCE,
+            crate::RenderError::DisabledHacks(crate::VideoHacks::STRICT.with(id, true),)
+        )]
+    );
+    assert!(
+        trace
+            .obs
+            .effects
+            .iter()
+            .all(|effect| effect.at.edge < cut.edge)
+    );
+    assert!(!strict.ngcd_fired_hacks().used(id));
+
+    let mut normal = boot(&code);
+    let mut slot = normal.slot();
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    run(&mut normal, &mut trace, 100_000, &mut slot);
+    assert!(normal.ngcd_fired_hacks().used(id));
+    assert_eq!(
+        trace
+            .obs
+            .effects
+            .iter()
+            .filter(|effect| effect.addr == 0x3c_0000 && effect.at == cut)
+            .count(),
+        1
+    );
+    assert_eq!(trace.obs.events.iter().filter(|(_, event)| {
+        matches!(event, Event::HardwareHypothesis { id: fired, at } if *fired == id && *at == cut.edge)
+    }).count(), 1);
 }
 
 #[test]
@@ -1411,9 +1560,11 @@ fn timer_low_write_on_expiry_replaces_the_repeat_count_after_irq() {
     let at = 300 * Grid::DOT;
     let mut sys = boot(&code);
     shifted_main(&mut sys, &code, 0x3c_000a, at);
-    let video = &mut sys.machine.sys.memory.video;
-    video.port_write(6, 0xb0, at - Grid::DOT);
-    video.port_write(10, 1, at - Grid::DOT);
+    tamper(&mut sys, |m| {
+        let video = &mut m.memory.video;
+        video.port_write(6, 0xb0, at - Grid::DOT);
+        video.port_write(10, 1, at - Grid::DOT);
+    });
     replay_tie(&mut sys, at, at + 2, |m, trace| {
         assert_eq!(effect_edge(trace, MAIN, 0x3c_000a), at);
         assert_eq!(m.controls.irq.level(), 3);
@@ -1437,7 +1588,7 @@ fn irq_reset_clears_all_latches_on_all_four_profiles() {
         )
         .unwrap();
 
-        let irq = &sys.machine.sys.controls.irq;
+        let irq = &sys.machine().controls.irq;
         assert_eq!(irq.level(), 0);
         assert_eq!(irq.pending(), 0);
         assert_eq!(irq.status, 0);
@@ -1446,32 +1597,36 @@ fn irq_reset_clears_all_latches_on_all_four_profiles() {
         assert!(!irq.comm_enabled);
         assert!(irq.valid());
 
-        let irq = &mut sys.machine.sys.controls.irq;
-        irq.vblank();
-        irq.cd_mask = 0x0550;
-        irq.comm_enabled = true;
-        irq.decoder();
-        irq.communication();
-        irq.timer();
-        assert_eq!(irq.level(), 3);
-        assert_eq!(irq.status, 0x30);
-        assert!(irq.valid());
+        tamper(&mut sys, |m| {
+            let irq = &mut m.controls.irq;
+            irq.vblank();
+            irq.cd_mask = 0x0550;
+            irq.comm_enabled = true;
+            irq.decoder();
+            irq.communication();
+            irq.timer();
+            assert_eq!(irq.level(), 3);
+            assert_eq!(irq.status, 0x30);
+            assert!(irq.valid());
+        });
 
-        sys.machine.sys.controls.reset(Grid::FIELD, board);
+        tamper(&mut sys, |m| m.controls.reset(Grid::FIELD, board));
 
-        let irq = &mut sys.machine.sys.controls.irq;
-        assert_eq!(irq.level(), 0);
-        assert_eq!(irq.pending(), 0);
-        assert_eq!(irq.status, 0);
-        assert_eq!(irq.cd_mask, 0);
-        assert_eq!(irq.vblank_mask(), 0);
-        assert!(!irq.comm_enabled);
-        assert!(irq.valid());
+        tamper(&mut sys, |m| {
+            let irq = &mut m.controls.irq;
+            assert_eq!(irq.level(), 0);
+            assert_eq!(irq.pending(), 0);
+            assert_eq!(irq.status, 0);
+            assert_eq!(irq.cd_mask, 0);
+            assert_eq!(irq.vblank_mask(), 0);
+            assert!(!irq.comm_enabled);
+            assert!(irq.valid());
 
-        irq.set_vblank_mask(0x0030);
-        assert_eq!(irq.level(), 0);
-        assert_eq!(irq.pending(), 0);
-        assert!(irq.valid());
+            irq.set_vblank_mask(0x0030);
+            assert_eq!(irq.level(), 0);
+            assert_eq!(irq.pending(), 0);
+            assert!(irq.valid());
+        });
     }
 }
 

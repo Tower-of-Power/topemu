@@ -4,7 +4,7 @@
 use alloc::vec::Vec;
 pub use top_6502::{DebugPokeError, DebugRegister};
 
-use super::{A7800, BusMaster, CpuWait, System, decode::Decode};
+use super::{BusMaster, CpuWait, Machine, decode::Decode};
 use top_time::A7800Timebase as Clock;
 
 /// A writable physical storage view.
@@ -66,47 +66,33 @@ impl From<DebugPokeError> for A7800MutationError {
     }
 }
 
-impl System<A7800> {
-    /// The count of admitted debugger mutations and loads, for stale-history checks.
-    #[must_use]
-    pub const fn a7800_debug_epoch(&self) -> u64 {
-        self.debug_epoch
+// An edit returns its changes and whether there are any.
+impl Machine {
+    pub(super) fn hsc_sram(&self) -> Option<&[u8]> {
+        self.bus.hsc.as_ref().map(|hsc| hsc.sram.bytes())
     }
 
-    /// One writable view, read directly from storage.
-    #[must_use]
-    pub fn a7800_memory(&self, space: A7800Memory) -> Option<&[u8]> {
-        let bus = &self.machine.sys.bus;
+    pub(super) fn memory(&self, space: A7800Memory) -> Option<&[u8]> {
+        let bus = &self.bus;
         match space {
             A7800Memory::BaseRam => Some(bus.ram.bytes()),
             A7800Memory::RiotRam => Some(bus.riot.ram.bytes()),
             A7800Memory::CartRam => bus.cart_memory().map(top_state::MemBlock::bytes),
-            A7800Memory::HscSram => self.a7800_hsc_sram(),
+            A7800Memory::HscSram => self.hsc_sram(),
         }
     }
 
-    /// Write byte ranges directly to physical storage.
-    ///
-    /// # Errors
-    /// `Provisional` at a provisional cut, `InvalidTarget` for a range outside its view
-    /// or two writes of one batch that touch the same byte. Nothing is applied on error.
-    ///
-    /// # Panics
-    /// Panics only if a range validated above is inconsistent with its storage block.
-    pub fn a7800_debug_write(
+    pub(super) fn debug_write(
         &mut self,
         writes: &[A7800MemoryWrite],
-    ) -> Result<Vec<A7800MemoryChange>, A7800MutationError> {
-        if self.machine.canonical().is_err() {
-            return Err(A7800MutationError::Provisional);
-        }
+    ) -> Result<(Vec<A7800MemoryChange>, bool), A7800MutationError> {
         let mut touched: Vec<(u8, u64, u64)> = Vec::new();
         for write in writes {
             if write.bytes.is_empty() {
                 continue;
             }
             let storage = self
-                .a7800_memory(write.space)
+                .memory(write.space)
                 .ok_or(A7800MutationError::Unavailable)?;
             let end = write
                 .offset
@@ -129,7 +115,7 @@ impl System<A7800> {
             }
             // Validated above: the range lies inside the view.
             let start = usize::try_from(write.offset).expect("validated offset");
-            let current = &self.a7800_memory(write.space).expect("validated space")
+            let current = &self.memory(write.space).expect("validated space")
                 [start..start + write.bytes.len()];
             if current == write.bytes.as_slice() {
                 continue;
@@ -142,9 +128,9 @@ impl System<A7800> {
             });
         }
         if changes.is_empty() {
-            return Ok(changes);
+            return Ok((changes, false));
         }
-        let bus = &mut self.machine.sys.bus;
+        let bus = &mut self.bus;
         for change in &changes {
             let start = usize::try_from(change.offset).expect("validated offset");
             let stored = match change.space {
@@ -158,48 +144,21 @@ impl System<A7800> {
                 "a validated range lies inside its storage block"
             );
         }
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(changes)
+        Ok((changes, true))
     }
 
-    /// The projected value of one Sally register.
-    #[must_use]
-    pub fn a7800_debug_register(&self, register: DebugRegister) -> u16 {
-        self.machine.sys.cpu.debug_register(register)
+    /// Whether the Sally stands between two instructions with no captured fetch.
+    pub(super) fn debug_quiescent(&self) -> bool {
+        self.board.slot.is_none_or(|slot| slot.captured.is_none())
+            && self.cpu.debug_between_instructions()
     }
 
-    /// Whether registers may change at this cut.
-    #[must_use]
-    pub fn a7800_debug_quiescent(&self) -> bool {
-        self.machine.canonical().is_ok()
-            && self
-                .machine
-                .sys
-                .board
-                .slot
-                .is_none_or(|slot| slot.captured.is_none())
-            && self.machine.sys.cpu.debug_between_instructions()
-    }
-
-    /// Poke Sally registers. A register named twice takes its last value.
-    ///
-    /// # Errors
-    /// `Provisional` at a provisional cut, `Unavailable` unless the Sally stands between
-    /// two instructions or a granted replacement fetch would require a different
-    /// slot period, `InvalidTarget` for a value wider than its register. Nothing is
-    /// applied on error.
-    ///
-    /// # Panics
-    /// Panics if a validated register write fails at an idle CPU boundary.
-    pub fn a7800_debug_poke(
+    pub(super) fn debug_poke(
         &mut self,
         pokes: &[(DebugRegister, u32)],
-    ) -> Result<Vec<A7800RegisterChange>, A7800MutationError> {
-        if self.machine.canonical().is_err() {
-            return Err(A7800MutationError::Provisional);
-        }
-        let cpu = &self.machine.sys.cpu;
-        if !self.a7800_debug_quiescent() {
+    ) -> Result<(Vec<A7800RegisterChange>, bool), A7800MutationError> {
+        let cpu = &self.cpu;
+        if !self.debug_quiescent() {
             return Err(A7800MutationError::Unavailable);
         }
         let mut plan: Vec<(DebugRegister, u16)> = Vec::with_capacity(pokes.len());
@@ -224,7 +183,7 @@ impl System<A7800> {
         }
         // The fetch proposal is regenerated from PC. A granted slot can keep
         // its original timing only when the replacement decode has that period.
-        let replacement = if let Some(slot) = self.machine.sys.board.slot
+        let replacement = if let Some(slot) = self.board.slot
             && let Some(pc) = changes
                 .iter()
                 .find(|change| change.register == DebugRegister::Pc)
@@ -242,19 +201,17 @@ impl System<A7800> {
         } else {
             None
         };
-        let cpu = &mut self.machine.sys.cpu;
+        let cpu = &mut self.cpu;
         for change in &changes {
             cpu.debug_poke(change.register, u32::from(change.after))
                 .expect("validated register at an idle Sally boundary");
         }
         if let Some(decode) = replacement
-            && let Some(slot) = &mut self.machine.sys.board.slot
+            && let Some(slot) = &mut self.board.slot
         {
             slot.decode = decode;
         }
-        if !changes.is_empty() {
-            self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        }
-        Ok(changes)
+        let any = !changes.is_empty();
+        Ok((changes, any))
     }
 }

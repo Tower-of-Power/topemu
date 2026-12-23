@@ -73,16 +73,20 @@ resulting board and ROM to `top_core::pce::cd::CdBoot` with the admitted disc
 manifest and optional BRAM, then construct the system with
 `System::new_pce_cd`.
 
-| Owner under `crates/top-core/src/pce/` | Contract and cut |
+Units without kernel or disc types live outside the core: cards in
+`crates/top-cart/src/pce/card/`, the other units in `crates/top-pce/src/`. The
+owners below keep their contracts there.
+
+| Owner under `crates/top-core/src/pce/`, or the named crate | Contract and cut |
 | --- | --- |
-| `mod.rs`, `board.rs`, `profile.rs` | #514 composition exports, resolved parts, reset and fixed resource table. Keep the hardware spec in the `board.rs` header. Later profile additions use per-part constructors. |
-| `decode.rs`, `cpu_bus.rs`, `run.rs` | #514 physical routing, CPU adapter, phase dispatch, timestamping, output and observer hooks. Decode selects a slot/device or open bus. Each target owns the register semantics. |
+| `mod.rs`, `board.rs`, `top-pce` `profile.rs` | #514 composition exports, resolved parts, reset and fixed resource table. Keep the hardware spec in the `board.rs` header. Later profile additions use per-part constructors. |
+| `decode.rs`, `cpu_bus.rs`, `run.rs`, `top-pce` `decode.rs` and `port.rs` | #514 physical routing, CPU adapter, phase dispatch, timestamping, output and observer hooks. Decode selects a slot/device or open bus. Each target owns the register semantics. |
 | `state.rs`, `debug.rs` | #514 traversal and validation, cut/identity, common probe/space registration. Each sibling device supplies its own scalar, block and inspection methods. |
-| `mapper/mod.rs` | #514 closed slot enum and linear mapper, #519 extended normalization, SF2 and Populous in sibling mapper files. Slot owns cartridge register latches, RAM, banking and physical-to-storage attribution. Normalize in `top-cart` with `top-content` identification. |
-| `video/mod.rs` | #514 device adapter, `video/single.rs` #530 VDC/VCE wiring, `video/supergrafx.rs` #547 extends topology. `top-huc6270` owns chip sequencing, display/DMA slot rules and machine-independent register/state interfaces for reuse by PC-FX. VCE clocks both VDCs. VPC chooses a palette index before the VCE converts it. |
-| `sound.rs` | #514 routing and timed sink, #536 adds `top-hucpsg` plus `top-audio::pce`. PSG shares the CPU package in hardware and owns independent state in the core. |
-| `input/mod.rs` | #514 single digital pad and port latch, #568 implements tap, Avenue and mouse in sibling files. A serial memory accessory intercepts SEL/CLR and composes with the downstream device here. |
-| `expansion.rs`, `cd.rs`, `cd/board.rs`, `cd/audio.rs` | #514 expansion interface and absent implementation. #555 adds transport, CD-DA and BRAM, with subsequent ADPCM and Arcade cuts in `cd/adpcm.rs` and `mapper/arcade.rs`. Keep merged CD spec headers. The expansion owns its IRQ and page/port claims. |
+| `top-cart` `pce/card/mod.rs` | #514 closed slot enum and linear mapper, #519 extended normalization, SF2 and Populous in sibling mapper files. Slot owns cartridge register latches, RAM, banking and physical-to-storage attribution. Normalize in `top-cart` with `top-content` identification. |
+| `top-pce` `video/mod.rs` | #514 device adapter, `video/single.rs` #530 VDC/VCE wiring, `video/supergrafx.rs` #547 extends topology. `top-huc6270` owns chip sequencing, display/DMA slot rules and machine-independent register/state interfaces for reuse by PC-FX. VCE clocks both VDCs. VPC chooses a palette index before the VCE converts it. |
+| `top-pce` `sound.rs` | #514 routing and timed sink, #536 adds `top-hucpsg` plus `top-audio::pce`. PSG shares the CPU package in hardware and owns independent state in the core. |
+| `top-pce` `input/mod.rs` | #514 single digital pad and port latch, #568 implements tap, Avenue and mouse in sibling files. A serial memory accessory intercepts SEL/CLR and composes with the downstream device here. |
+| `top-pce` `expansion.rs`, `cd.rs`, `cd/board.rs`, `cd/audio.rs`, `ld.rs` and `tennokoe2.rs` | #514 expansion interface and absent implementation. #555 adds transport, CD-DA and BRAM, with subsequent ADPCM and Arcade cuts in `cd/adpcm.rs` and `top-cart` `pce/card/arcade.rs`. Keep merged CD spec headers. The expansion owns its IRQ and page/port claims. |
 | Outside the core | #539 owns `top-session/src/pce.rs` and `pce/{state,video}.rs`, prepared content and driver routing in `top-runtime`, and `top-run`. Reuse existing rewind, run-ahead, movie and I/O services. |
 
 ### What #514 lands
@@ -295,6 +299,9 @@ armed debugging. Initially Play, Exact and armed runs drive the same
 device phases through the same scheduler. Permit batching only once
 straight, split, restored and armed streams agree at common cuts,
 including observations, A/V, independent fixture values and state roots.
+Plain Play now batches: the CPU runs alone up to the next edge at which a
+device can move its pins, and the VDCs and VCE catch up at that edge, at a
+video port access and at the cut. Observed runs keep the master lattice.
 Never confirm durable writes from a provisional pass or a mid-field stop.
 
 ## 4. Native video and presentation
@@ -571,8 +578,8 @@ is consulted in `top-core`.
   [HuC6202](../../crates/top-huc6270/src/vpc.rs) (#481).
 - [HuC6280 PSG](../../crates/top-hucpsg/src/lib.rs) (#477).
 - [Board, HuCard and controller](../../crates/top-core/src/pce/board.rs)
-  (#486), [CD-ROM²](../../crates/top-core/src/pce/cd.rs) and
-  [CD audio and ADPCM](../../crates/top-core/src/pce/cd/audio.rs) (#493).
+  (#486), [CD-ROM²](../../crates/top-pce/src/cd.rs) and
+  [CD audio and ADPCM](../../crates/top-pce/src/cd/audio.rs) (#493).
 - [ADR-0003 state](0003-state-model.md),
   [ADR-0005 integrity](0005-presentation-enhancement-integrity.md),
   [ADR-0013 exclusive stops](0013-debugger-stop-and-replay.md),

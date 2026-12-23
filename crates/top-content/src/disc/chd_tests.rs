@@ -893,6 +893,7 @@ fn ngcd_evidence_view_distinguishes_raw_cooked_subcode_and_preserves_user_hash()
 #[allow(clippy::too_many_lines)]
 fn cooked_iso_desktop_and_libretro_share_identity_and_diagnose_protection_on() {
     use std::num::NonZeroU64;
+    use top_core::ngcd::prelude::*;
     use top_core::{
         MainChannelEvidence, Play, RunOutcome, System, Time,
         ngcd::{

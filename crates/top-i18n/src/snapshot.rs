@@ -45,7 +45,7 @@ impl fmt::Debug for LocaleSnapshot {
     }
 }
 
-fn bundle(locale: &InstalledLocale, pseudo: bool) -> Bundle {
+pub(crate) fn bundle(locale: &InstalledLocale, pseudo: bool) -> Bundle {
     // The pseudo-locale keeps English plural rules: it is English text.
     let tag = if pseudo { SOURCE_LOCALE } else { locale.tag };
     let language: LanguageIdentifier = tag.parse().unwrap_or_default();

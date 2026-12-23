@@ -15,7 +15,7 @@ use super::{
     BAUD, Cable, FRAME_BITS, GBA_BEHAVIOR_EPOCH, GBA_LINK_TAG, GbaLink, GbaLinkMachine,
     GbaLinkScalars, MAX_SEATS, Machine, MemBlock, MountedLink, System, scope,
 };
-use crate::gba::{GbaContent, layout_identity};
+use crate::gba::{GbaContent, GbaLinkStateExt, OWNER, layout_identity};
 
 impl Stateful for GbaLinkMachine {
     type Scalars = GbaLinkScalars;
@@ -279,49 +279,36 @@ pub struct GbaLinkFileTools {
     pub bound: usize,
 }
 
-impl System<GbaLink> {
-    #[must_use]
-    pub fn gba_link_slot(&self) -> GbaLinkSlot {
-        Slot::new(&self.machine, self.machine.sys.scalars())
+impl GbaLinkStateExt for System<GbaLink> {
+    fn gba_link_slot(&self) -> GbaLinkSlot {
+        Slot::new(self.state(), self.machine().scalars())
     }
 
-    /// # Errors
-    /// The slot must have a compatible allocation.
-    pub fn save_gba_link_slot(&mut self, slot: &mut GbaLinkSlot) -> Result<(), StateError> {
-        top_state::save(&mut self.machine, slot)
+    fn save_gba_link_slot(&mut self, slot: &mut GbaLinkSlot) -> Result<(), StateError> {
+        self.save(slot)
     }
 
-    /// # Errors
-    /// Rejects empty and incompatible slots before restoring any seat.
-    pub fn load_gba_link_slot(&mut self, slot: &mut GbaLinkSlot) -> Result<(), StateError> {
-        top_state::load(&mut self.machine, slot)?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+    fn load_gba_link_slot(&mut self, slot: &mut GbaLinkSlot) -> Result<(), StateError> {
+        self.load(slot)
     }
 
-    #[must_use]
-    pub const fn gba_link_positional_size(&self) -> usize {
-        top_state::size_bound(&self.machine)
+    fn gba_link_positional_size(&self) -> usize {
+        top_state::size_bound(self.state())
     }
 
-    #[must_use]
-    pub fn gba_link_scratch(&self) -> Scratch<GbaLinkMachine> {
-        Scratch::new(self.machine.sys.scalars())
+    fn gba_link_scratch(&self) -> Scratch<GbaLinkMachine> {
+        Scratch::new(self.machine().scalars())
     }
 
-    /// # Errors
-    /// Rejects short buffers and provisional states.
-    pub fn save_gba_link_positional(
+    fn save_gba_link_positional(
         &self,
         bytes: &mut [u8],
         scratch: &mut Scratch<GbaLinkMachine>,
     ) -> Result<(), StateError> {
-        top_state::encode(&self.machine, Form::Positional, bytes, scratch)
+        top_state::encode(self.state(), Form::Positional, bytes, scratch)
     }
 
-    /// # Errors
-    /// Rejects incompatible or malformed images before restoring any seat.
-    pub fn load_gba_link_positional(
+    fn load_gba_link_positional(
         &mut self,
         bytes: &[u8],
         scratch: &mut Scratch<GbaLinkMachine>,
@@ -329,24 +316,22 @@ impl System<GbaLink> {
         if bytes.len() != self.gba_link_positional_size() {
             return Err(StateError::Envelope);
         }
-        top_state::decode_checked(
-            &mut self.machine,
-            Form::Positional,
-            bytes,
-            scratch,
-            GbaLinkMachine::validate_cut,
-        )?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+        self.access(&OWNER).replace_state(|machine| {
+            top_state::decode_checked(
+                machine,
+                Form::Positional,
+                bytes,
+                scratch,
+                GbaLinkMachine::validate_cut,
+            )
+        })
     }
 
-    /// # Errors
-    /// Reports size overflow or layout errors.
-    pub fn gba_link_file_tools(&self) -> Result<GbaLinkFileTools, Error> {
-        let header = FileHeader::new(&self.machine.sys);
+    fn gba_link_file_tools(&self) -> Result<GbaLinkFileTools, Error> {
+        let header = FileHeader::new(self.machine());
         let mut scratch = self.gba_link_scratch();
         let (bound, chunks) =
-            header.with(|id| file::buffer_requirements(&self.machine, id, &mut scratch))?;
+            header.with(|id| file::buffer_requirements(self.state(), id, &mut scratch))?;
         Ok(GbaLinkFileTools {
             header,
             scratch,
@@ -355,42 +340,38 @@ impl System<GbaLink> {
         })
     }
 
-    /// # Errors
-    /// Reports short buffers and invalid or incompatible layouts.
-    pub fn save_gba_link_file(
+    fn save_gba_link_file(
         &self,
         bytes: &mut [u8],
         tools: &mut GbaLinkFileTools,
     ) -> Result<usize, Error> {
-        if tools.header.fingerprint != self.machine.sys.fingerprint {
+        if tools.header.fingerprint != self.machine().fingerprint {
             return Err(Error::Identity("ordered GBA boards and cable"));
         }
         tools
             .header
-            .with(|id| file::encode(&self.machine, id, bytes, &mut tools.scratch))
+            .with(|id| file::encode(self.state(), id, bytes, &mut tools.scratch))
     }
 
-    /// # Errors
-    /// Rejects incompatible or malformed images before restoring any seat.
-    pub fn load_gba_link_file(
+    fn load_gba_link_file(
         &mut self,
         bytes: &[u8],
         tools: &mut GbaLinkFileTools,
     ) -> Result<LoadReport, Error> {
-        if tools.header.fingerprint != self.machine.sys.fingerprint {
+        if tools.header.fingerprint != self.machine().fingerprint {
             return Err(Error::Identity("ordered GBA boards and cable"));
         }
-        let report = tools.header.with(|id| {
-            file::decode(
-                &mut self.machine,
-                id,
-                bytes,
-                &mut tools.scratch,
-                &mut tools.directory,
-                MediaPolicy::Require,
-            )
-        })?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(report)
+        self.access(&OWNER).replace_state(|machine| {
+            tools.header.with(|id| {
+                file::decode(
+                    machine,
+                    id,
+                    bytes,
+                    &mut tools.scratch,
+                    &mut tools.directory,
+                    MediaPolicy::Require,
+                )
+            })
+        })
     }
 }

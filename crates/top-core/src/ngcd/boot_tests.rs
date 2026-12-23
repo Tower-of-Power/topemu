@@ -124,7 +124,7 @@ fn raw(sector: &[u8; BLOCK], absolute: usize) -> CdSector {
     raw[1..11].fill(0xff);
     raw[12..16].copy_from_slice(&[0, bcd(absolute / 75), bcd(absolute % 75), 1]);
     raw[16..2064].copy_from_slice(sector);
-    let edc = crate::cdrom::edc(&raw[..2064]);
+    let edc = top_disc::cdrom::edc(&raw[..2064]);
     raw[2064..2068].copy_from_slice(&edc.to_le_bytes());
     CdSector {
         raw,
@@ -237,28 +237,29 @@ fn mode1_volume_reaches_user_after_guest_ipl_and_uploads() {
     );
     assert!(trace.obs.user.is_some());
     assert!(!trace.obs.rejected);
-    let machine = &mut system.machine.sys;
-    let program = machine.memory.ram[board::PROGRAM].bytes();
-    assert_eq!(&program[0x3000..0x3002], &[0x12, 0x34]);
-    assert_eq!(&program[IPL_RAM as usize..][..BLOCK], &sectors[IPL]);
-    for (region, offset, lba) in [
-        (board::PROGRAM, 0, PRG),
-        (board::SPRITE, 0x20_0000, SPR),
-        (board::FIX, 0, FIX),
-        (board::PCM, 0x08_0000, PCM),
-        (board::SOUND_RAM, 0, Z80),
-    ] {
-        let bytes = &machine.memory.ram[region].bytes()[offset..][..BLOCK];
-        assert_eq!(
-            top_state::xxh64(0, bytes),
-            top_state::xxh64(0, &sectors[lba]),
-            "LBA {lba}"
-        );
-    }
-    assert!(machine.controls.sound.released);
-    assert_eq!(read(machine, 0, Size::Word), 0x000e); // DRAM vectors selected.
-    for area in [0, 5, 1, 4] {
-        write(machine, 0xff_0105, Size::Byte, area);
-        assert_eq!(read(machine, UPLOAD, Size::Word), 0xffff, "area {area}");
-    }
+    tamper(&mut system, |machine| {
+        let program = machine.memory.ram[board::PROGRAM].bytes();
+        assert_eq!(&program[0x3000..0x3002], &[0x12, 0x34]);
+        assert_eq!(&program[IPL_RAM as usize..][..BLOCK], &sectors[IPL]);
+        for (region, offset, lba) in [
+            (board::PROGRAM, 0, PRG),
+            (board::SPRITE, 0x20_0000, SPR),
+            (board::FIX, 0, FIX),
+            (board::PCM, 0x08_0000, PCM),
+            (board::SOUND_RAM, 0, Z80),
+        ] {
+            let bytes = &machine.memory.ram[region].bytes()[offset..][..BLOCK];
+            assert_eq!(
+                top_state::xxh64(0, bytes),
+                top_state::xxh64(0, &sectors[lba]),
+                "LBA {lba}"
+            );
+        }
+        assert!(machine.controls.sound.released);
+        assert_eq!(read(machine, 0, Size::Word), 0x000e); // DRAM vectors selected.
+        for area in [0, 5, 1, 4] {
+            write(machine, 0xff_0105, Size::Byte, area);
+            assert_eq!(read(machine, UPLOAD, Size::Word), 0xffff, "area {area}");
+        }
+    });
 }

@@ -34,12 +34,12 @@ fn system(ports: bool) -> System<Gba> {
         config.identity.extensions_sha256 = gba_log_ports_extensions();
     }
     let mut system = System::new_gba(config).unwrap();
-    system.machine.sys.bios.fill(0);
+    setup(&mut system, |m| m.bios.fill(0));
     system
 }
 
 fn write(system: &mut System<Gba>, offset: u32, size: Size, value: u32) {
-    system.machine.sys.seed_firmware_io(offset, size, value);
+    setup(system, |m| m.seed_firmware_io(offset, size, value));
 }
 
 fn step(system: &mut System<Gba>, lines: &mut Lines) {

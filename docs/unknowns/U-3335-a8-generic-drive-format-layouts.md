@@ -2,16 +2,18 @@
 system: a8
 component: "Layouts a drive can format"
 question: "Which PERCOM layouts does the generic double-density drive format, and what does a drive answer to a layout it cannot format?"
-impact: low
-impact_note: "formats other than single, enhanced and double density"
-filed_from: "[drive](../../crates/top-a8/src/drive.rs) (issue #1826)"
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
+filed_from: "drive (issue #1826)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3335 — Layouts a drive can format
 
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
+
 - System — `a8`
 - Impact — low — formats other than single, enhanced and double density
-- Source keys and contract — [drive](../../crates/top-a8/src/drive.rs), quirk 34
+- Source keys and contract — drive, quirk 34
 
 ## Question
 
@@ -37,6 +39,8 @@ double-density drive of the XF551 class.
 ## Current implementation choice
 
 The block holds the larger of the image and the largest density of the fitted
-drives (double sided double density, 368,640 bytes, for the generic drive). A
+drives (double sided double density, 368,640 bytes, for the generic drive and
+the XF551; single sided double density, 184,320 bytes, for the US Doubler,
+whose 1050 mechanism has one head). A
 layout that does not fit ends with `E` and the refused-format frame, and the
 controller status is kept.

@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use top_content::firmware::ngcd::{Request, Resolved, Revision, Selection, Strap, load};
 use top_core::av::audio_digest;
+use top_core::ngcd::prelude::*;
 use top_core::ngcd::{
     Board, CARD_LEN, CdSpeed, Disc, Input, Ngcd, NgcdOptions, NgcdTimebase as Grid, ProtectionMode,
     ProtectionRules,

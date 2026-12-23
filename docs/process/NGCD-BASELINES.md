@@ -15,7 +15,7 @@ names the reason, and re-pins in the same change.
 | Layer | Where | Needs private media |
 |-------|-------|---------------------|
 | Synthetic behaviour digests (trace, File, pixels, PCM, RAM) | `crates/top-core/src/ngcd/baseline_tests.rs` | no |
-| Identity witness (table fingerprint, behaviour epoch, schema digest, File hash) | `crates/top-core/tests/standalone_ids.rs`: `ngcd_tables_files_and_probes`, `ngcd_state_identity_per_profile` | no |
+| Identity witness (table fingerprint, behaviour epoch, schema digest, File hash) | `crates/top-core/tests/standalone_ids.rs`: `ngcd_tables_files_and_probes`, `ngcd_file_digest`, `ngcd_state_identity_per_profile` | no |
 | Existing fixture suites (boot and upload, DMA, CD, audio, options) | `crates/top-core/src/ngcd/*_tests.rs` | no |
 | Legacy File load and board layout lock | `legacy_empty_board_file_preserves_phase_and_queued_tray_input`, `ngcd_board_v4_layout_is_locked` in `crates/top-core/src/ngcd/state.rs` | no |
 | Sound-rig parity (strobe timing and bit-exact PCM) | `crates/top-core/tests/ngcd_music_l2.rs` | no |
@@ -50,7 +50,8 @@ directory. The focused form for a change that stays inside the NGCD module is
 - `baseline_table_kinds_agree_on_state_and_output`: Fast, Exact and Audit
   must agree on the File, picture, PCM and RAM digests.
 
-Each fixture pins five values:
+Each fixture records five values. The three `file` pins live together in
+`baseline_file_digests`, apart from the behaviour digests:
 
 | Field | Covers |
 |-------|--------|
@@ -59,6 +60,10 @@ Each fixture pins five values:
 | `video` | The retained 320x224 pixels |
 | `pcm` | The 48 kHz stereo frames published during the run |
 | `ram` | The five RAM banks |
+
+Behaviour epoch 12 (replicated palette byte writes, #269) moved every File
+digest. `baseline_file_digests` and `ngcd_file_digest` are ignored and hold the
+epoch 11 values until a run refills them.
 
 The `file` digest also moves with any savestate identity bump (chunk version,
 schema digest, behaviour epoch). When it moves alone, check that `trace`,

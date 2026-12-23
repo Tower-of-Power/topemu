@@ -8,7 +8,9 @@
 //! input kind and its values. Unused bytes are zero.
 
 use alloc::vec::Vec;
-use top_core::pce::{PceDeviceInput, PceError, PceHostInput, PcePad3Switch, PcePad6Mode, PceTurbo};
+use top_core::pce::{
+    PceDeviceInput, PceError, PceHostInput, PcePad3Switch, PcePad6Mode, PceTurbo, prelude::*,
+};
 use top_host_api::{EventError, StateContext, StateError, Time};
 
 use top_state::{Put, Xxh64};

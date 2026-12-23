@@ -8,9 +8,9 @@ use top_time::{DomainId, DomainTimebase, Time, Timebase};
 
 use super::{Machine, Profile, S32xCd, ids};
 use crate::exec::{
-    BoundaryHistory, DebugHistory, Hit, Pass, RunMark, device_errors, flatten, site_order,
-    take_ties_by,
+    BoundaryHistory, DebugHistory, Hit, Pass, RunMark, flatten, site_order, take_ties_by,
 };
+use crate::md::MdPass;
 use crate::{
     Composition, Exec, Execution, Inspect, Observer, Rewind, RuleMatch, RunFault, RunOutcome,
     StopSite, System,
@@ -19,7 +19,7 @@ use crate::{
 type Matches<R> = Vec<RuleMatch<R>>;
 
 enum Fault {
-    Device(top_vdp::RenderError),
+    Device(crate::DeviceStop),
     Cd(RunFault),
 }
 
@@ -351,9 +351,9 @@ impl System<S32xCd> {
             None
         });
         Ok(match fault.map(|(_, fault)| fault) {
-            Some(Fault::Device(error)) => RunOutcome::DeviceStopped {
+            Some(Fault::Device(stop)) => RunOutcome::DeviceStopped {
                 cut,
-                errors: device_errors(error),
+                errors: alloc::vec![(stop.source, stop.error)],
                 stops,
             },
             Some(Fault::Cd(fault)) => fault.outcome(cut),
@@ -537,7 +537,7 @@ where
         .map(|(at, fault)| (at, Fault::Cd(fault)));
     let fault = run
         .device_stop
-        .map(|(at, error)| (Time::md(at), Fault::Device(error)))
+        .map(|stop| (stop.at, Fault::Device(stop)))
         .or(cd_fault);
     let mut ceiling = fault
         .as_ref()

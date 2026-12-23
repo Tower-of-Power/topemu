@@ -181,7 +181,7 @@ mod tests {
                 .resolve(&folder, Some(&path))
                 .unwrap_err()
                 .kind(),
-            io::ErrorKind::InvalidData
+            io::ErrorKind::Other
         );
         assert!(matches!(
             BiosChoice::Open.resolve(&folder, Some(&path)).unwrap(),

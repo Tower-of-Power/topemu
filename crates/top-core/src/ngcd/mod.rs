@@ -1,5 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native Neo Geo CD composition (ADR-0016).
+//!
+//! ## Physical units and connectors
+//!
+//! | Unit or connector | Implementation | Kernel needed |
+//! |---|---|---|
+//! | Front, early top, late top and CDZ main boards (68000, Z80, RAM, input and upload decode, watchdog and sound mailbox) | `mod.rs`, `board`, `bus`, `firmware`; `top_ngcd::{irq, profile}` | Assembly, decode and bus wiring |
+//! | Video and sound chips | `top_lspc`, `top_opnb`; `board`, `audio` | Board adapters and scheduling |
+//! | Controller ports | `board` (input register decode), `mod.rs` (host inputs) | Yes |
+//! | Built-in memory card and board interface | `board`, `mod.rs` | Yes |
+//! | CD transport, lid, disc and ten-nibble command/response link | `drive`, `options` | Drive orchestration and shared disc support |
+//! | LC89515/LC89513 sector decoder | `decoder` | Shared disc support |
+//! | Program DMA and upload aperture | `dma`, `board` | Board controls, memory and decoder transfer |
+
 mod audio;
 mod board;
 mod bus;
@@ -7,18 +20,20 @@ mod debugger;
 mod decoder;
 mod dma;
 mod drive;
+mod ext;
 mod firmware;
 mod options;
 mod protection_catalogue;
 mod state;
 mod telemetry;
+pub(crate) use telemetry::NeoBusObserve;
 
 #[cfg(test)]
 mod tests;
 
 use crate::{
-    Composition, Exec, Execution, Frame, MediaFault, Resource, ResourceTable, Rewind, RunFault,
-    RunOutcome, SubmitError, System, TableKind,
+    Composition, Exec, Execution, Frame, MachineOwner, MediaFault, Resource, ResourceTable, Rewind,
+    RunFault, RunOutcome, Scratch, SubmitError, System, TableKind,
     profile::{Hooks, Stage},
 };
 use alloc::boxed::Box;
@@ -26,22 +41,25 @@ use audio::Audio;
 use board::{CARD, Controls, Memory, PCM};
 use core::num::NonZeroU64;
 use sha2::{Digest, Sha256};
+use state::{FileConfig, validate_cut};
 use top_bus::{
     CycleReq, EdgeRule, Event, Filter, InputKind, Limit, Master, ProbeEvent, Received, Receiver,
     RecordPhase, Size, Stop, Transaction,
 };
 use top_m68000::{Config, Inputs, M68000};
-use top_state::{MachineIdentity, Slot, StateError, Synced, pod_enum, pod_struct};
+use top_state::{
+    Form, MachineIdentity, Slot, StateError, Stateful, Synced,
+    file::{self, Directory, Error, LoadReport, MediaPolicy},
+    pod_enum, pod_struct,
+};
 use top_time::{ClockDef, DomainId, Ratio, Time, Timebase};
 use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
 
 use NgcdTimebase as Grid;
 pub use debugger::{NgcdCpu, NgcdDebugMemory, NgcdMemoryChange, NgcdMemoryWrite, NgcdWriteSpace};
 pub use drive::{Disc, DiscAdmissionError};
-pub use firmware::{
-    Board, CARD_LEN, Firmware, FirmwareIdentity, FirmwareSize, Profile, Region, SYSTEM_ROM_LEN,
-    ZOOM_ROM_LEN,
-};
+pub use ext::{NgcdDebugExt, NgcdExt, NgcdStateExt};
+pub use firmware::{Firmware, FirmwareIdentity, FirmwareSize};
 pub use options::{
     BootRecordOverlayRule, CdSpeed, DECODER_TIMING_REVISION, HARDCORE_PROTECTION_NOTICE,
     NgcdBootError, NgcdFirmwareClass, NgcdOptions, PROTECTION_HACK, PROTECTION_RULES_VERSION,
@@ -57,9 +75,15 @@ pub use top_lspc::{
     WIDTH as VIDEO_WIDTH,
 };
 pub use top_ngcd::irq;
+pub use top_ngcd::profile::{Board, CARD_LEN, Profile, Region, SYSTEM_ROM_LEN, ZOOM_ROM_LEN};
 pub use top_opnb::{OpnbSnapshot, StemMask};
 
 pub use top_time::NgcdTimebase;
+
+/// The extension traits, for callers that use the console's methods.
+pub mod prelude {
+    pub use super::{NgcdDebugExt, NgcdExt, NgcdStateExt};
+}
 
 /// Player-menu input schedule `(field, duration, pad, start_select)` that
 /// selects `SYSTEM = CDZ` and saves it from a blank card under Universe BIOS
@@ -124,7 +148,7 @@ pub fn prepare_universe_cdz_card(
     if profile.board != Board::Cdz {
         return Err(UniverseCardPrepError::NotCdzBoard);
     }
-    let mut player = System::ngcd_boot(profile, firmware, None, NonZeroU64::MIN)
+    let mut player = Ngcd::boot(profile, firmware, None, NonZeroU64::MIN)
         .map_err(UniverseCardPrepError::Boot)?;
     for (field, duration, pad, start_select) in UNIVERSE_CDZ_CARD_PREP_INPUTS {
         for (at, buttons, switches) in [(field, pad, start_select), (field + duration, 0, 0)] {
@@ -179,16 +203,11 @@ const IPL: Receiver = Receiver {
     edge_rule: EdgeRule::Into(7),
 };
 const HOST_CAPACITY: usize = 32;
-const BEHAVIOUR_EPOCH: u32 = 11;
+const BEHAVIOUR_EPOCH: u32 = 12;
 const VRAM_HYPOTHESIS: top_bus::HackId = top_bus::HackId::NgcdImmediateVram;
-const PALETTE_HYPOTHESIS: top_bus::HackId = top_bus::HackId::NgcdPaletteByteLane;
-pub const DEFAULT_HYPOTHESES: crate::VideoHacks = video_hypotheses(3).with(dma::HYPOTHESIS, true);
-
-const fn video_hypotheses(bits: u8) -> crate::VideoHacks {
-    crate::VideoHacks::STRICT
-        .with(VRAM_HYPOTHESIS, bits & 1 != 0)
-        .with(PALETTE_HYPOTHESIS, bits & 2 != 0)
-}
+pub const DEFAULT_HYPOTHESES: crate::VideoHacks = crate::VideoHacks::STRICT
+    .with(VRAM_HYPOTHESIS, true)
+    .with(dma::HYPOTHESIS, true);
 const HYPOTHESIS_SOURCE: top_bus::SourceId = top_bus::SourceId::Master(MAIN);
 
 static TABLE: ResourceTable =
@@ -208,7 +227,8 @@ pub struct NgcdConfig {
 }
 
 pub struct NgcdMachine {
-    diagnostics: crate::diagnostics::Ring,
+    /// Drive log that this board and `drive.rs` write for `DiagnosticMachine`.
+    diagnostics: top_bus::telemetry::Ring,
     config: NgcdConfig,
     main: M68000,
     sound: Z80,
@@ -309,9 +329,20 @@ const fn batched<X: Exec>() -> bool {
     !X::OBSERVED && !X::COUNTED && !X::STEPPED
 }
 
+/// Restricts machine edits to this family.
+mod owner {
+    pub struct Key(());
+    pub(super) const KEY: Key = Key(());
+}
+
+impl MachineOwner for Ngcd {
+    type Key = owner::Key;
+}
+
 impl Composition for Ngcd {
     type Machine = NgcdMachine;
     const REFERENCE_DOMAIN: DomainId = DomainId::Ngcd;
+    const PROFILE_RECOVERY: bool = true;
 
     fn table(_kind: TableKind) -> &'static ResourceTable {
         &TABLE
@@ -324,16 +355,11 @@ impl Composition for Ngcd {
     fn device_can_stop(m: &NgcdMachine) -> bool {
         !m.hypotheses.used(dma::HYPOTHESIS)
             || !m.hypotheses.used(VRAM_HYPOTHESIS)
-            || !m.hypotheses.used(PALETTE_HYPOTHESIS)
             || !m.config.discs.is_empty()
     }
 
-    fn device_stop_source() -> top_bus::SourceId {
-        HYPOTHESIS_SOURCE
-    }
-
     fn run<X: Exec>(m: &mut NgcdMachine, exec: &mut Execution<'_, X>, from: u64) {
-        Self::run_interval(m, exec, from, Time::ngcd(exec.target))
+        Self::run_interval(m, exec, from, Time::ngcd(exec.target()))
             .expect("fallible NGCD runs use the interval entry point");
     }
 
@@ -344,26 +370,26 @@ impl Composition for Ngcd {
         _target: Time,
     ) -> Result<(), (Time, RunFault)> {
         let mut deadlines = m.deadlines(from);
-        while from < exec.target {
+        while from < exec.target() {
             debug_assert_eq!(deadlines, m.deadlines(from));
             let at = m.next_with(deadlines);
             exec.check_frontier(at);
-            if at >= exec.target {
+            if at >= exec.target() {
                 break;
             }
             exec.verify_cut(at);
             m.step_devices(exec, at, &mut deadlines, |_, _| {})
                 .map_err(|fault| (Time::ngcd(at), RunFault::Media(fault)))?;
-            if exec.device_stop.is_some() {
+            if exec.device_stop().is_some() {
                 break;
             }
             from = at + 1;
         }
         // A provisional debugger pass may have executed the stop tick;
         // its replay will integrate only to the retained exclusive cut.
-        let cut = exec.stop_at.min(exec.target);
-        if exec.device_stop.is_none() && m.audio.mixer.at() <= cut {
-            let _scope = exec.exec.hooks().scope(Stage::NgcdMix);
+        let cut = exec.stop_at().min(exec.target());
+        if exec.device_stop().is_none() && m.audio.mixer.at() <= cut {
+            let _scope = exec.policy().hooks().scope(Stage::NgcdMix);
             m.audio.advance_to(cut);
         }
         Ok(())
@@ -480,7 +506,7 @@ impl NgcdMachine {
             }
         }
         let c = &mut self.controls;
-        let hooks = exec.exec.hooks();
+        let hooks = exec.policy().hooks();
         if !batched::<X>() || at == deadlines.video {
             self.memory.video_events(at, &mut c.irq, hooks);
         }
@@ -499,7 +525,7 @@ impl NgcdMachine {
         }
         let data_before_strobe = self.controls.next_data;
         let main = self.effect(exec, MAIN, at);
-        if exec.device_stop.is_some() {
+        if exec.device_stop().is_some() {
             return Ok(());
         }
         if let Some(req) = main
@@ -570,7 +596,7 @@ impl NgcdMachine {
             // The main port yields before any shared access takes effect.
             // Thus its next phase then bounds all Z80 work, including
             // pending RAM cycles carried over from a previous interval.
-            deadlines.next().min(exec.target)
+            deadlines.next().min(exec.target())
         } else {
             at + 1
         };
@@ -683,7 +709,7 @@ impl NgcdMachine {
         self.memory.video.reset(at);
         self.main = M68000::power_on(
             MAIN_CPU,
-            crate::md::initial_main(),
+            crate::cpu_identity::initial_main(),
             Grid.align_up(&MAIN_CLOCK, Time::ngcd(at)),
         );
         self.sound = Z80::new(
@@ -691,8 +717,8 @@ impl NgcdMachine {
             top_z80::Registers::power_on(),
             Grid.align_up(&SOUND_CLOCK, Time::ngcd(at)),
         );
-        exec.boundaries[..4].fill(None);
-        exec.irq_at[..2].fill(None);
+        exec.forget_announcements(MAIN);
+        exec.forget_announcements(SOUND);
         if X::OBSERVED {
             exec.probe(&ProbeEvent::Accept {
                 master: MAIN,
@@ -711,8 +737,7 @@ impl NgcdMachine {
             top_z80::Registers::power_on(),
             Grid.align_after(&SOUND_CLOCK, Time::ngcd(at)),
         );
-        exec.boundaries[2..4].fill(None);
-        exec.irq_at[1] = None;
+        exec.forget_announcements(SOUND);
         if X::OBSERVED {
             exec.probe(&ProbeEvent::Accept {
                 master: SOUND,
@@ -736,7 +761,7 @@ impl NgcdMachine {
             if self.controls.records[0].phase() == RecordPhase::Idle
                 && self.main.now() == self.main.skipped_now(self.main.now())
             {
-                let target = until.min(exec.target);
+                let target = until.min(exec.target());
                 let period = u64::from(Grid::M68000.get());
                 if self.main.now() < target {
                     let mut clocks = (target - self.main.now()).div_ceil(period);
@@ -754,13 +779,13 @@ impl NgcdMachine {
         } else {
             exec.steps()
         };
-        while at < exec.target && (at..until).contains(&self.next_main()) {
+        while at < exec.target() && (at..until).contains(&self.next_main()) {
             // A later first phase may reuse the input image only while it is stable.
             debug_assert!(
                 self.main.now() == at
                     || inputs.ipl == self.controls.ipl.sample(&Grid, &IPL, self.main.now())
             );
-            let _scope = exec.exec.hooks().scope(Stage::M68000);
+            let _scope = exec.policy().hooks().scope(Stage::M68000);
             let mut bus = bus::Port::new(exec, until, MAIN, &mut self.controls, &mut self.memory);
             let stop = self.main.run(&mut bus, &inputs, Limit { until, steps });
             if stop == Stop::Dormant {
@@ -781,9 +806,9 @@ impl NgcdMachine {
         until: u64,
     ) {
         let steps = if until == at + 1 { 1 } else { exec.steps() };
-        while at < exec.target && (at..until).contains(&self.next_sound()) {
+        while at < exec.target() && (at..until).contains(&self.next_sound()) {
             debug_assert!(self.sound.now() == at || inputs == self.sound_inputs(self.sound.now()));
-            let _scope = exec.exec.hooks().scope(Stage::Z80);
+            let _scope = exec.policy().hooks().scope(Stage::Z80);
             let mut bus = bus::Port::new(exec, until, SOUND, &mut self.controls, &mut self.memory);
             let stop = self.sound.run(&mut bus, &inputs, Limit { until, steps });
             if stop == Stop::Dormant && self.sound.now() == at {
@@ -818,37 +843,32 @@ fn later(at: u64, ticks: u64) -> u64 {
     at.saturating_add(ticks)
 }
 
-impl System<Ngcd> {
+impl Ngcd {
     /// Construct a board with a closed, empty drive and CPU reset vectors pending.
     ///
     /// # Errors
     /// Reports an invalid internal memory layout.
-    pub fn ngcd_boot(
+    pub fn boot(
         profile: Profile,
         firmware: Firmware,
         card: Option<&[u8; CARD_LEN]>,
         instance: NonZeroU64,
-    ) -> Result<Self, StateError> {
-        Self::ngcd_boot_with_hypotheses(profile, firmware, card, instance, DEFAULT_HYPOTHESES)
+    ) -> Result<System<Self>, StateError> {
+        Self::boot_with_hypotheses(profile, firmware, card, instance, DEFAULT_HYPOTHESES)
     }
 
-    /// Boot with all three provisional NGCD hypotheses disabled.
+    /// Boot with both provisional NGCD hypotheses (atomic DMA and immediate VRAM
+    /// access) disabled.
     ///
     /// # Errors
     /// Reports an invalid internal memory layout.
-    pub fn ngcd_boot_strict(
+    pub fn boot_strict(
         profile: Profile,
         firmware: Firmware,
         card: Option<&[u8; CARD_LEN]>,
         instance: NonZeroU64,
-    ) -> Result<Self, StateError> {
-        Self::ngcd_boot_with_hypotheses(
-            profile,
-            firmware,
-            card,
-            instance,
-            crate::VideoHacks::STRICT,
-        )
+    ) -> Result<System<Self>, StateError> {
+        Self::boot_with_hypotheses(profile, firmware, card, instance, crate::VideoHacks::STRICT)
     }
 
     /// Boot with independently selected NGCD hypotheses. Other families' flags
@@ -856,14 +876,14 @@ impl System<Ngcd> {
     ///
     /// # Errors
     /// Reports an invalid internal memory layout.
-    pub fn ngcd_boot_with_hypotheses(
+    pub fn boot_with_hypotheses(
         profile: Profile,
         firmware: Firmware,
         card: Option<&[u8; CARD_LEN]>,
         instance: NonZeroU64,
         hypotheses: crate::VideoHacks,
-    ) -> Result<Self, StateError> {
-        Self::boot_ngcd(
+    ) -> Result<System<Self>, StateError> {
+        Self::assemble(
             profile,
             firmware,
             card,
@@ -887,15 +907,15 @@ impl System<Ngcd> {
     ///
     /// # Errors
     /// Rejects a manifest of more than 256 discs or an invalid starting index.
-    pub fn ngcd_boot_with_media(
+    pub fn boot_with_media(
         profile: Profile,
         firmware: Firmware,
         card: Option<&[u8; CARD_LEN]>,
         instance: NonZeroU64,
         discs: Box<[Disc]>,
         inserted: Option<u8>,
-    ) -> Result<Self, StateError> {
-        Self::boot_ngcd(
+    ) -> Result<System<Self>, StateError> {
+        Self::assemble(
             profile,
             firmware,
             card,
@@ -913,7 +933,7 @@ impl System<Ngcd> {
     ///
     /// # Errors
     /// Reports an unqualified speed or an invalid media manifest/layout.
-    pub fn ngcd_boot_with_options(
+    pub fn boot_with_options(
         profile: Profile,
         firmware: Firmware,
         card: Option<&[u8; CARD_LEN]>,
@@ -921,7 +941,7 @@ impl System<Ngcd> {
         discs: Box<[Disc]>,
         inserted: Option<u8>,
         options: NgcdOptions,
-    ) -> Result<Self, NgcdBootError> {
+    ) -> Result<System<Self>, NgcdBootError> {
         if !is_speed_available(
             profile.board,
             firmware.identity().system_sha256,
@@ -936,7 +956,7 @@ impl System<Ngcd> {
         }
         let hypotheses =
             DEFAULT_HYPOTHESES.with(PROTECTION_HACK, options.protection.bypass_enabled());
-        Self::boot_ngcd(
+        Self::assemble(
             profile, firmware, card, instance, hypotheses, discs, inserted, options,
         )
         .map_err(NgcdBootError::State)
@@ -946,7 +966,7 @@ impl System<Ngcd> {
     ///
     /// # Errors
     /// Rejects an invalid media manifest or layout.
-    pub fn ngcd_boot_unqualified_speed_probe(
+    pub fn boot_unqualified_speed_probe(
         profile: Profile,
         firmware: Firmware,
         card: Option<&[u8; CARD_LEN]>,
@@ -954,16 +974,16 @@ impl System<Ngcd> {
         discs: Box<[Disc]>,
         inserted: Option<u8>,
         options: NgcdOptions,
-    ) -> Result<Self, StateError> {
+    ) -> Result<System<Self>, StateError> {
         let hypotheses =
             DEFAULT_HYPOTHESES.with(PROTECTION_HACK, options.protection.bypass_enabled());
-        Self::boot_ngcd(
+        Self::assemble(
             profile, firmware, card, instance, hypotheses, discs, inserted, options,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn boot_ngcd(
+    fn assemble(
         profile: Profile,
         firmware: Firmware,
         card: Option<&[u8; CARD_LEN]>,
@@ -972,7 +992,7 @@ impl System<Ngcd> {
         discs: Box<[Disc]>,
         inserted: Option<u8>,
         options: NgcdOptions,
-    ) -> Result<Self, StateError> {
+    ) -> Result<System<Self>, StateError> {
         if discs.len() > 256 || inserted.is_some_and(|id| usize::from(id) >= discs.len()) {
             return Err(StateError::Layout);
         }
@@ -981,20 +1001,16 @@ impl System<Ngcd> {
         let rules_digest = options.rules.digest();
         let mut digest = Sha256::new();
         let enabled = [
-            dma::HYPOTHESIS,
-            VRAM_HYPOTHESIS,
-            PALETTE_HYPOTHESIS,
-            PROTECTION_HACK,
-        ]
-        .map(|id| {
-            if id == PROTECTION_HACK {
-                options.protection.bypass_enabled()
-            } else {
-                hypotheses.used(id)
-            }
-        });
-        let hypotheses = video_hypotheses(u8::from(enabled[1]) | (u8::from(enabled[2]) << 1))
+            hypotheses.used(dma::HYPOTHESIS),
+            hypotheses.used(VRAM_HYPOTHESIS),
+            // The retired HACK-0025 slot, at its former default so that the
+            // fingerprint of a default boot does not move.
+            true,
+            options.protection.bypass_enabled(),
+        ];
+        let hypotheses = crate::VideoHacks::STRICT
             .with(dma::HYPOTHESIS, enabled[0])
+            .with(VRAM_HYPOTHESIS, enabled[1])
             .with(PROTECTION_HACK, enabled[3]);
         digest.update(b"NGCD LSPC1 board, raster and tie policy v2");
         digest.update([dma::COST_REVISION, DECODER_TIMING_REVISION]);
@@ -1031,7 +1047,7 @@ impl System<Ngcd> {
         fingerprint.copy_from_slice(&digest.finalize()[..16]);
         let mut machine = Synced::new(
             NgcdMachine {
-                diagnostics: crate::diagnostics::Ring::default(),
+                diagnostics: top_bus::telemetry::Ring::default(),
                 config: NgcdConfig {
                     profile,
                     discs,
@@ -1039,7 +1055,7 @@ impl System<Ngcd> {
                     options,
                     rules_digest,
                 },
-                main: M68000::power_on(MAIN_CPU, crate::md::initial_main(), 0),
+                main: M68000::power_on(MAIN_CPU, crate::cpu_identity::initial_main(), 0),
                 sound: Z80::new(SOUND_CPU, top_z80::Registers::power_on(), 0),
                 memory: Memory::new(firmware, card),
                 controls,
@@ -1054,67 +1070,124 @@ impl System<Ngcd> {
                 fingerprint,
                 behaviour_epoch: BEHAVIOUR_EPOCH,
                 tables: TABLE.fingerprint(),
-                continuations: &crate::md::continuation_identity(),
+                continuations: &crate::cpu_identity::continuation_identity(),
                 host_event_capacity: u16::try_from(HOST_CAPACITY)
                     .map_err(|_| StateError::Layout)?,
             },
         )?;
         machine.set_cut(Time::ngcd(0));
-        Ok(Self::new(machine))
+        Ok(System::from_synced(machine))
+    }
+}
+
+impl NgcdExt for System<Ngcd> {
+    fn ngcd_boot(
+        profile: Profile,
+        firmware: Firmware,
+        card: Option<&[u8; CARD_LEN]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, StateError> {
+        Ngcd::boot(profile, firmware, card, instance)
     }
 
-    #[must_use]
-    pub const fn ngcd_configured_hacks(&self) -> crate::VideoHacks {
-        self.machine.sys.hypotheses
+    fn ngcd_boot_strict(
+        profile: Profile,
+        firmware: Firmware,
+        card: Option<&[u8; CARD_LEN]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, StateError> {
+        Ngcd::boot_strict(profile, firmware, card, instance)
     }
 
-    #[must_use]
-    pub fn ngcd_fired_hacks(&self) -> crate::VideoHacks {
-        video_hypotheses(self.machine.sys.controls.video_hacks_fired)
-            .with(dma::HYPOTHESIS, self.machine.sys.controls.dma.fired)
+    fn ngcd_boot_with_hypotheses(
+        profile: Profile,
+        firmware: Firmware,
+        card: Option<&[u8; CARD_LEN]>,
+        instance: NonZeroU64,
+        hypotheses: crate::VideoHacks,
+    ) -> Result<Self, StateError> {
+        Ngcd::boot_with_hypotheses(profile, firmware, card, instance, hypotheses)
+    }
+
+    fn ngcd_boot_with_media(
+        profile: Profile,
+        firmware: Firmware,
+        card: Option<&[u8; CARD_LEN]>,
+        instance: NonZeroU64,
+        discs: Box<[Disc]>,
+        inserted: Option<u8>,
+    ) -> Result<Self, StateError> {
+        Ngcd::boot_with_media(profile, firmware, card, instance, discs, inserted)
+    }
+
+    fn ngcd_boot_with_options(
+        profile: Profile,
+        firmware: Firmware,
+        card: Option<&[u8; CARD_LEN]>,
+        instance: NonZeroU64,
+        discs: Box<[Disc]>,
+        inserted: Option<u8>,
+        options: NgcdOptions,
+    ) -> Result<Self, NgcdBootError> {
+        Ngcd::boot_with_options(profile, firmware, card, instance, discs, inserted, options)
+    }
+
+    fn ngcd_boot_unqualified_speed_probe(
+        profile: Profile,
+        firmware: Firmware,
+        card: Option<&[u8; CARD_LEN]>,
+        instance: NonZeroU64,
+        discs: Box<[Disc]>,
+        inserted: Option<u8>,
+        options: NgcdOptions,
+    ) -> Result<Self, StateError> {
+        Ngcd::boot_unqualified_speed_probe(
+            profile, firmware, card, instance, discs, inserted, options,
+        )
+    }
+
+    fn ngcd_configured_hacks(&self) -> crate::VideoHacks {
+        self.machine().hypotheses
+    }
+
+    fn ngcd_fired_hacks(&self) -> crate::VideoHacks {
+        crate::VideoHacks::STRICT
+            .with(
+                VRAM_HYPOTHESIS,
+                self.machine().controls.video_hacks_fired & 1 != 0,
+            )
+            .with(dma::HYPOTHESIS, self.machine().controls.dma.fired)
             .with(
                 PROTECTION_HACK,
-                self.machine
-                    .sys
-                    .controls
-                    .protection
-                    .any_substitution_fired(),
+                self.machine().controls.protection.any_substitution_fired(),
             )
     }
 
-    #[must_use]
-    pub const fn ngcd_speed(&self) -> CdSpeed {
-        self.machine.sys.config.options.speed
+    fn ngcd_speed(&self) -> CdSpeed {
+        self.machine().config.options.speed
     }
 
-    #[must_use]
-    pub const fn ngcd_protection_mode(&self) -> ProtectionMode {
-        self.machine.sys.config.options.protection
+    fn ngcd_protection_mode(&self) -> ProtectionMode {
+        self.machine().config.options.protection
     }
 
-    #[must_use]
-    pub const fn ngcd_protection_rules_digest(&self) -> [u8; 32] {
-        self.machine.sys.config.rules_digest
+    fn ngcd_protection_rules_digest(&self) -> [u8; 32] {
+        self.machine().config.rules_digest
     }
 
-    #[must_use]
-    pub const fn ngcd_protection_status(&self) -> ProtectionStatus {
-        self.machine.sys.controls.protection
+    fn ngcd_protection_status(&self) -> ProtectionStatus {
+        self.machine().controls.protection
     }
 
-    #[must_use]
-    pub const fn ngcd_firmware_identity(&self) -> FirmwareIdentity {
-        self.machine.sys.memory.firmware.identity
+    fn ngcd_firmware_identity(&self) -> FirmwareIdentity {
+        self.machine().memory.firmware.identity
     }
 
-    #[must_use]
-    pub const fn ngcd_dma_cost_revision(&self) -> u8 {
+    fn ngcd_dma_cost_revision(&self) -> u8 {
         dma::COST_REVISION
     }
 
-    /// SHA-256 digests of `[program, sprite, pcm, fix, sound]` RAMs for verification harnesses.
-    #[must_use]
-    pub fn ngcd_ram_digests(&self) -> [[u8; 32]; 5] {
+    fn ngcd_ram_digests(&self) -> [[u8; 32]; 5] {
         [
             board::PROGRAM,
             board::SPRITE,
@@ -1122,12 +1195,10 @@ impl System<Ngcd> {
             board::FIX,
             board::SOUND_RAM,
         ]
-        .map(|idx| Sha256::digest(self.machine.sys.memory.ram[idx].bytes()).into())
+        .map(|idx| Sha256::digest(self.machine().memory.ram[idx].bytes()).into())
     }
 
-    /// Read-only view of one addressable NGCD RAM bank (`0=program, 1=sprite, 2=pcm, 3=fix, 4=sound`).
-    #[must_use]
-    pub fn ngcd_ram_slice(&self, bank: usize) -> Option<&[u8]> {
+    fn ngcd_ram_slice(&self, bank: usize) -> Option<&[u8]> {
         let idx = match bank {
             0 => board::PROGRAM,
             1 => board::SPRITE,
@@ -1136,47 +1207,38 @@ impl System<Ngcd> {
             4 => board::SOUND_RAM,
             _ => return None,
         };
-        Some(self.machine.sys.memory.ram[idx].bytes())
+        Some(self.machine().memory.ram[idx].bytes())
     }
 
-    #[must_use]
-    pub const fn ngcd_profile(&self) -> Profile {
-        self.machine.sys.config.profile
+    fn ngcd_profile(&self) -> Profile {
+        self.machine().config.profile
     }
 
-    #[must_use]
-    pub fn ngcd_card(&self) -> &[u8] {
-        self.machine.sys.memory.ram[CARD].bytes()
+    fn ngcd_card(&self) -> &[u8] {
+        self.machine().memory.ram[CARD].bytes()
     }
 
-    /// Import the frontend's dense physical card at a host boundary.
-    ///
-    /// # Panics
-    /// Panics if the machine was constructed with an invalid card block.
-    pub fn import_ngcd_card(&mut self, bytes: &[u8; CARD_LEN]) {
-        assert!(self.machine.sys.memory.ram[CARD].write(0, bytes));
+    fn import_ngcd_card(&mut self, bytes: &[u8; CARD_LEN]) {
+        // The host may swap the card in any state, so debugger history is kept.
+        let written = self
+            .access(&owner::KEY)
+            .drive(|machine| machine.memory.ram[CARD].write(0, bytes));
+        assert!(written);
     }
 
-    /// Ordered immutable media identities for native replay.
-    pub fn ngcd_media_manifest(&self) -> impl ExactSizeIterator<Item = [u8; 32]> + '_ {
-        self.machine.sys.config.discs.iter().map(Disc::identity)
+    fn ngcd_media_manifest(&self) -> impl ExactSizeIterator<Item = [u8; 32]> + '_ {
+        self.machine().config.discs.iter().map(Disc::identity)
     }
 
-    /// Lid and inserted disc after all already-applied inputs.
-    #[must_use]
-    pub const fn ngcd_tray(&self) -> (bool, Option<u8>) {
-        let controls = &self.machine.sys.controls;
+    fn ngcd_tray(&self) -> (bool, Option<u8>) {
+        let controls = &self.machine().controls;
         (controls.open, controls.drive.inserted)
     }
 
-    /// Tray state after accepted events at the current cut, for synchronous
-    /// frontend controls. The events still take effect on the emulated timeline.
-    #[must_use]
-    pub fn ngcd_requested_tray(&self) -> (bool, Option<u8>) {
+    fn ngcd_requested_tray(&self) -> (bool, Option<u8>) {
         let (mut open, mut inserted) = self.ngcd_tray();
         for event in self
-            .machine
-            .sys
+            .machine()
             .host
             .iter()
             .flatten()
@@ -1192,12 +1254,7 @@ impl System<Ngcd> {
         (open, inserted)
     }
 
-    /// Admit both parts of one pad sample together. Start/Select update only
-    /// this port even when both ports queue changes at the same tick.
-    ///
-    /// # Errors
-    /// Rejects invalid values or times and a queue with fewer than two places.
-    pub fn submit_ngcd_pad(
+    fn submit_ngcd_pad(
         &mut self,
         at: Time,
         port: u8,
@@ -1210,29 +1267,28 @@ impl System<Ngcd> {
         if at.edge < self.cut().edge {
             return Err(SubmitError::Past);
         }
-        if self.machine.sys.host[HOST_CAPACITY - 2].is_some() {
+        if self.machine().host[HOST_CAPACITY - 2].is_some() {
             return Err(SubmitError::Full);
         }
         self.submit_ngcd(at, Input::Pad { port, pressed })?;
         // A per-port Start/Select update cannot change media-queue validity.
-        self.queue_ngcd(at, InputSource::StartSelect, (16 << port) | start_select)
+        queue_ngcd(
+            self,
+            at,
+            InputSource::StartSelect,
+            (16 << port) | start_select,
+        )
     }
 
-    /// Digital pixels retained at the current cut, in the 320×224 aperture.
-    #[must_use]
-    pub fn ngcd_video(&self) -> Surface<'_> {
-        self.machine.sys.memory.video.surface()
+    fn ngcd_video(&self) -> Surface<'_> {
+        self.machine().memory.video.surface()
     }
 
-    /// Digital blank/reference/sync at the retained beam position.
-    #[must_use]
-    pub fn ngcd_video_signal(&self) -> (Beam, Signal) {
-        self.machine.sys.memory.video.signal(self.cut().edge)
+    fn ngcd_video_signal(&self) -> (Beam, Signal) {
+        self.machine().memory.video.signal(self.cut().edge)
     }
 
-    /// # Errors
-    /// Rejects foreign or past times, invalid pad values and a full queue.
-    pub fn submit_ngcd(&mut self, at: Time, input: Input) -> Result<(), SubmitError> {
+    fn submit_ngcd(&mut self, at: Time, input: Input) -> Result<(), SubmitError> {
         let (source, data) = match input {
             Input::Reset => (InputSource::Reset, 0),
             Input::TrayOpen(open) => (InputSource::Tray, u8::from(open)),
@@ -1243,44 +1299,10 @@ impl System<Ngcd> {
             Input::StartSelect(pressed) if pressed < 16 => (InputSource::StartSelect, pressed),
             Input::Pad { .. } | Input::StartSelect(_) => return Err(SubmitError::Invalid),
         };
-        self.queue_ngcd(at, source, data)
+        queue_ngcd(self, at, source, data)
     }
 
-    fn queue_ngcd(&mut self, at: Time, source: InputSource, data: u8) -> Result<(), SubmitError> {
-        let event = HostChange {
-            at: at.edge,
-            source,
-            data,
-        };
-        if !Grid.is_live(at) || !event.valid() {
-            return Err(SubmitError::Invalid);
-        }
-        if at.edge < self.cut().edge {
-            return Err(SubmitError::Past);
-        }
-        let m = &mut self.machine.sys;
-        let host = &mut m.host;
-        if host[HOST_CAPACITY - 1].is_some() {
-            return Err(SubmitError::Full);
-        }
-        let index = host.partition_point(|entry| entry.is_some_and(|prior| prior.at <= at.edge));
-        let proposed = host[..index]
-            .iter()
-            .flatten()
-            .copied()
-            .chain(core::iter::once(event))
-            .chain(host[index..].iter().flatten().copied());
-        if !valid_media_queue(m.controls.open, m.config.discs.len(), proposed) {
-            return Err(SubmitError::Invalid);
-        }
-        host[index..].rotate_right(1);
-        host[index] = Some(event);
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
-    }
-
-    /// Run the board and publish indexed PCM for the retained interval.
-    pub fn run_ngcd_with_audio<X: Exec>(
+    fn run_ngcd_with_audio<X: Exec>(
         &mut self,
         exec: &mut X,
         target: Time,
@@ -1290,11 +1312,14 @@ impl System<Ngcd> {
     where
         X::Obs: Rewind,
     {
-        let first = self.machine.sys.audio.mixer.index();
-        self.machine.sys.audio.begin_capture(first);
+        let first = self.machine().audio.mixer.index();
+        self.access(&owner::KEY)
+            .with_auxiliary(|machine| machine.audio.begin_capture(first));
         let outcome = self.run_until(exec, target, recovery);
-        let retained = self.machine.sys.audio.mixer.index().saturating_sub(first);
-        if let Some(capture) = self.machine.sys.audio.finish_capture(retained)
+        let retained = self.machine().audio.mixer.index().saturating_sub(first);
+        if let Some(capture) = self
+            .access(&owner::KEY)
+            .with_auxiliary(|machine| machine.audio.finish_capture(retained))
             && matches!(
                 outcome,
                 RunOutcome::Reached(_)
@@ -1310,5 +1335,138 @@ impl System<Ngcd> {
             });
         }
         outcome
+    }
+}
+
+fn queue_ngcd(
+    system: &mut System<Ngcd>,
+    at: Time,
+    source: InputSource,
+    data: u8,
+) -> Result<(), SubmitError> {
+    let event = HostChange {
+        at: at.edge,
+        source,
+        data,
+    };
+    if !Grid.is_live(at) || !event.valid() {
+        return Err(SubmitError::Invalid);
+    }
+    if at.edge < system.cut().edge {
+        return Err(SubmitError::Past);
+    }
+    system.access(&owner::KEY).admit_with(
+        |_| SubmitError::Invalid,
+        |m| {
+            let host = &mut m.host;
+            if host[HOST_CAPACITY - 1].is_some() {
+                return Err(SubmitError::Full);
+            }
+            let index =
+                host.partition_point(|entry| entry.is_some_and(|prior| prior.at <= at.edge));
+            let proposed = host[..index]
+                .iter()
+                .flatten()
+                .copied()
+                .chain(core::iter::once(event))
+                .chain(host[index..].iter().flatten().copied());
+            if !valid_media_queue(m.controls.open, m.config.discs.len(), proposed) {
+                return Err(SubmitError::Invalid);
+            }
+            host[index..].rotate_right(1);
+            host[index] = Some(event);
+            Ok(())
+        },
+    )
+}
+
+impl NgcdStateExt for System<Ngcd> {
+    fn ngcd_state_identity(&self) -> ([u8; 16], u32, u64) {
+        (
+            self.state().configuration_fingerprint(),
+            self.state().behaviour_epoch(),
+            self.state().schema_digest(),
+        )
+    }
+
+    fn ngcd_file_requirements(
+        &self,
+        scratch: &mut Scratch<NgcdMachine>,
+    ) -> Result<(usize, usize), Error> {
+        let config = FileConfig::new(self.machine());
+        config.with_identity(|identity| file::buffer_requirements(self.state(), identity, scratch))
+    }
+
+    fn ngcd_positional_size(&self) -> usize {
+        top_state::size_bound(self.state())
+    }
+
+    fn save_ngcd_positional(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<NgcdMachine>,
+    ) -> Result<(), StateError> {
+        top_state::encode(self.state(), Form::Positional, out, scratch)
+    }
+
+    fn load_ngcd_positional(
+        &mut self,
+        bytes: &[u8],
+        scratch: &mut Scratch<NgcdMachine>,
+    ) -> Result<(), StateError> {
+        self.access(&owner::KEY).replace_state(|machine| {
+            top_state::decode_checked(
+                machine,
+                Form::Positional,
+                bytes,
+                scratch,
+                |scalars, config, cut| {
+                    NgcdMachine::validate(scalars, config)?;
+                    validate_cut(scalars, cut)
+                },
+            )
+        })
+    }
+
+    fn save_ngcd_file(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<NgcdMachine>,
+    ) -> Result<usize, Error> {
+        let config = FileConfig::new(self.machine());
+        config.with_identity(|identity| file::encode(self.state(), identity, out, scratch))
+    }
+
+    fn save_ngcd_file_with_session(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<NgcdMachine>,
+        chunks: &[file::SessionChunk<'_>],
+    ) -> Result<usize, Error> {
+        let config = FileConfig::new(self.machine());
+        config.with_identity(|identity| {
+            file::encode_with_session(self.state(), identity, out, scratch, chunks)
+        })
+    }
+
+    fn load_ngcd_file(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<NgcdMachine>,
+        directory: &mut Directory,
+    ) -> Result<LoadReport, Error> {
+        let config = FileConfig::new(self.machine());
+        self.access(&owner::KEY).replace_state(|machine| {
+            config.with_identity(|identity| {
+                file::decode(
+                    machine,
+                    identity,
+                    input,
+                    scratch,
+                    directory,
+                    MediaPolicy::Require,
+                )
+            })
+        })
     }
 }

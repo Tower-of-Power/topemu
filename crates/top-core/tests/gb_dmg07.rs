@@ -5,7 +5,7 @@ use top_core::{
     Play, RunOutcome, System,
     av::PcmBatch,
     gb::{
-        Gb, GbConfig, GbFrameBoundary,
+        Gb, GbConfig, GbExt, GbFrameBoundary, GbPairExt, GbQuadExt,
         dmg07::{
             DMG07_BIT_TICKS, DMG07_BYTE_TICKS, DMG07_PING_BYTE_GAP_TICKS,
             DMG07_PING_DEFAULT_GAP_TICKS, Dmg07Options, Dmg07Phase, GbQuad, GbQuadOutput,

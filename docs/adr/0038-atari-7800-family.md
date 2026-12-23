@@ -29,15 +29,16 @@ board tie orders and peripheral ownership. [ADR-0020], [NES], [PCE],
 
 | Owner | Contract |
 |---|---|
-| `top-core::a7800` | `System<A7800>` and the machine continuation. Keep decode, bus residue, grant and effect times, INPTCTRL, physical CPU/DMA ownership, chip instances, interrupts, mixer state and frame-boundary detection here. The board takes resolved media and configuration without host I/O. |
-| `top-a7800` (new, created by #669) | Family cartridge scheme logic and passive board descriptions of active banks, RAM and fitted devices. Start with one module per tier-1 scheme. The interface takes a bus master established by the board. Expansion devices, console address priority, bus holds and IRQ wiring stay in `top-core::a7800`. Keep the flat implementation in the core at #645 and move its scheme logic in #669. |
+| `top-core::a7800` | `System<A7800>` and the machine continuation. Keep decode, bus residue, grant and effect times, INPTCTRL, physical CPU/DMA ownership, chip instances, interrupts, mixer state and frame-boundary detection here. The board takes resolved media and configuration without host I/O. Amended 2026-12-22 (architecture phase 1): address decode, `INPTCTRL`, the bus residue and the PCM mixer are implemented in `top-a7800`; the machine here owns the instances and drives them. Amended 2026-12-23 (architecture phase 2): the host-facing methods are the extension traits `A7800Ext`, `A7800StateExt` and `A7800DebugExt`, and the module uses only the public kernel API. |
+| `top-a7800` (new, created by #669) | Family cartridge scheme logic and passive board descriptions of active banks, RAM and fitted devices. Start with one module per tier-1 scheme. The interface takes a bus master established by the board. Expansion devices, console address priority, bus holds and IRQ wiring stay in `top-core::a7800`. Keep the flat implementation in the core at #645 and move its scheme logic in #669. Amended 2026-12-22 (architecture phase 1): the mapper logic now lives in `top_cart::a7800::mapper`. `top-a7800` is the family hardware crate and holds the units that need no kernel: the console bus with its address decode and priority, `INPTCTRL`, boot ROM, the cartridge slot, cartridge POKEY wiring, HSC, XM, the controller jacks and their devices, frame receipts and the PCM mixer. It contains `top-a2600` hardware, as the console does. Bus holds, the slot calendar and IRQ sampling stay in `top-core::a7800`. |
 | `top-maria`, `top-6502`, `top-riot`, `top-tia`, `top-pokey`, `top-ym2151` | Device logic in device clocks. Reuse shared Sally from #479, including its whole-cycle HALT contract, and chip-local state and schemas. The board converts device time. |
 | `top-cart::a7800`, `top-content` | The no-std parser, stripped payload, catalogue facts and resolved typed config live in `top-cart`. File/archive I/O, accepted suffixes and firmware lookup live in `top-content`. |
 | `top-a2600` and `top-tia` | Share 2600 cartridge schemes and EEPROM protocol, and the TIA timing and VSYNC detector. Extract or parameterize the clock-dependent seam in its existing owner. `top-core::a2600` keeps the standalone 2600 bus, timebase and composition. |
 | `top-audio`, `top-session`, `top-runtime` | Put the integer audio projector in `top-audio`. `A7800Session` owns the host-facing buffers, compatibility checks, options, journals and durable writer. Runtime dispatch and pacing consume the resolved profile and the actual cut. |
 
 Family crates follow the dependencies of [top-a2600], [top-neogeo] and
-[top-ngp]. Register the new crate in `CHIP_CRATES`. Keep chip and mapper
+[top-ngp]. For the existing chip-layer registration, declare `layer = "chip"`
+under `[package.metadata.top-arch]` in the crate manifest. Keep chip and mapper
 logic integer-only and free of serde and host I/O.
 
 ## Timebase
@@ -503,14 +504,14 @@ LTO and scheduler-instantiation thresholds.
 [6502 bus API]: ../../crates/top-6502/src/bus.rs#L177
 [Atari 5200]: 0036-atari-5200-family.md
 [MARIA]: ../../crates/top-maria/src/lib.rs#L22
-[Board]: ../../crates/top-core/src/a7800/board.rs#L37
-[Cart]: ../../crates/top-core/src/a7800/cart/mod.rs#L8
+[Board]: ../../crates/top-a7800/src/board.rs#L37
+[Cart]: ../../crates/top-a7800/src/cart/mod.rs#L8
 [A78]: ../../crates/top-cart/src/a7800/mod.rs#L69
-[POKEY wiring]: ../../crates/top-core/src/a7800/sound.rs
+[POKEY wiring]: ../../crates/top-a7800/src/sound.rs
 [POKEY]: ../../crates/top-pokey/src/lib.rs#L238
 [POKEY API]: ../../crates/top-pokey/src/lib.rs#L659
-[I/O]: ../../crates/top-core/src/a7800/io.rs#L120
-[Expansion]: ../../crates/top-core/src/a7800/expansion.rs#L129
+[I/O]: ../../crates/top-a7800/src/io.rs#L120
+[Expansion]: ../../crates/top-a7800/src/expansion.rs#L129
 [YM2151]: ../../crates/top-ym2151/src/lib.rs#L92
 [ORACLE0]: ../tools/A7800-ORACLE.md
 [ADR-0003]: 0003-state-model.md

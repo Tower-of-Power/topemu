@@ -3,7 +3,7 @@
 """Sign and verify Atari 7800 cartridge images for project-authored test ROMs.
 
 Written from the "Cartridge signature (NTSC)" section of
-crates/top-core/src/a7800/board.rs. No vendor value lives here: the modulus and
+crates/top-a7800/src/board.rs. No vendor value lives here: the modulus and
 the substitution table are read from the user's NTSC BIOS, and the two factors
 from the user's key file. The key is never printed.
 """

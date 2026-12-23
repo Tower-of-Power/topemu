@@ -4,7 +4,9 @@
 use top_cheats::gba::{ListError, Operation, Program, RawPatch, Target, Width};
 use top_state::Pod;
 
-use super::{Gba, GbaContent, GbaCut, GbaIdentity, System};
+use super::{
+    Gba, GbaCheatExt, GbaContent, GbaCut, GbaExt, GbaIdentity, OWNER, System, board::Machine,
+};
 
 /// Maximum number of enabled raw patches in a standalone set.
 pub const GBA_MAX_CHEATS: usize = 64;
@@ -136,17 +138,10 @@ pub enum GbaCheatError {
     List(ListError),
 }
 
-impl System<Gba> {
-    /// Queue a replacement for the complete enabled set at the current cut.
-    ///
-    /// # Errors
-    /// Refuses a foreign cut, overlapping mutation, or invalid patch set.
-    pub fn queue_gba_cheats(
-        &mut self,
-        at: GbaCut,
-        patches: &[RawPatch],
-    ) -> Result<(), GbaCheatError> {
-        self.queue_cheat_operations(
+impl GbaCheatExt for System<Gba> {
+    fn queue_gba_cheats(&mut self, at: GbaCut, patches: &[RawPatch]) -> Result<(), GbaCheatError> {
+        queue_operations(
+            self,
             at,
             patches
                 .iter()
@@ -155,18 +150,13 @@ impl System<Gba> {
         )
     }
 
-    /// Queue a validated device program for the same timestamped cheat point.
-    ///
-    /// # Errors
-    /// Refuses a foreign cut, overlapping mutation, or incompatible program.
-    pub fn queue_gba_cheat_program(
+    fn queue_gba_cheat_program(
         &mut self,
         at: GbaCut,
         program: &Program,
     ) -> Result<(), GbaCheatError> {
         let id = self
-            .machine
-            .sys
+            .machine()
             .devices
             .cart
             .0
@@ -175,100 +165,106 @@ impl System<Gba> {
             .and_then(|bytes| bytes.try_into().ok())
             .map(u32::from_le_bytes);
         program.check_game_id(id).map_err(GbaCheatError::List)?;
-        self.queue_cheat_operations(at, program.entries())
+        queue_operations(self, at, program.entries())
     }
 
-    fn queue_cheat_operations(
-        &mut self,
-        at: GbaCut,
-        operations: impl ExactSizeIterator<Item = (usize, Operation)>,
-    ) -> Result<(), GbaCheatError> {
-        if at != self.gba_cut() || at.edge() == u64::MAX {
-            return Err(GbaCheatError::WrongCut);
-        }
-        let machine = &mut self.machine.sys;
-        if machine.cheats.pending.is_some() {
-            return Err(GbaCheatError::AlreadyQueued);
-        }
-        let mut operations = operations.peekable();
-        if operations.peek().is_some_and(|&(line, _)| line == 0)
-            && operations.len() > GBA_MAX_CHEATS
-        {
-            return Err(GbaCheatError::TooMany);
-        }
-        let mut list = PatchList::default();
-        let mut index = 0;
-        for (line, mut op) in operations {
-            if let Operation::Patch(patch) = op {
-                patch.validate().map_err(GbaCheatError::Invalid)?;
-            }
-            if let Operation::RomHalf { offset, value } = op {
-                let address = 0x0800_0000 | offset;
-                let physical = machine
-                    .devices
-                    .cart
-                    .0
-                    .as_ref()
-                    .and_then(|cart| cart.cheat_address(address, Width::Half));
-                if physical != Some(address) {
-                    return Err(GbaCheatError::List(ListError {
-                        line,
-                        reason: "ROM patch is outside the physical cartridge image",
-                    }));
-                }
-                op = Operation::Patch(RawPatch {
-                    kind: Target::Rom,
-                    address,
-                    width: Width::Half,
-                    value: u32::from(value),
-                });
-            } else if let Operation::Patch(patch) = &mut op
-                && patch.kind == Target::Rom
-            {
-                patch.address = machine
-                    .devices
-                    .cart
-                    .0
-                    .as_ref()
-                    .and_then(|cart| cart.cheat_address(patch.address, patch.width))
-                    .ok_or({
-                        if line == 0 {
-                            GbaCheatError::OutsideRom
-                        } else {
-                            GbaCheatError::List(ListError {
-                                line,
-                                reason: "ROM patch is outside the unbanked cartridge image",
-                            })
-                        }
-                    })?;
-            }
-            let record = op.to_record();
-            let len = Operation::record_len(record[0]);
-            let dest = list.records.get_mut(index..index + len).ok_or({
-                if line == 0 {
-                    GbaCheatError::TooMany
-                } else {
-                    GbaCheatError::List(ListError {
-                        line,
-                        reason: "enabled cheat program exceeds machine capacity",
-                    })
-                }
-            })?;
-            dest.copy_from_slice(&record[..len]);
-            index += len;
-        }
-        machine.cheats.pending = Some(Pending {
-            at: at.edge(),
-            patches: list,
-        });
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
-    }
-
-    /// Whether the current or pending set changes the ordinary machine.
-    #[must_use]
-    pub fn gba_live_cheats(&self) -> bool {
-        let cheats = &self.machine.sys.cheats;
+    fn gba_live_cheats(&self) -> bool {
+        let cheats = &self.machine().cheats;
         !cheats.active.is_empty() || cheats.pending.is_some_and(|set| !set.patches.is_empty())
     }
+}
+
+fn queue_operations(
+    system: &mut System<Gba>,
+    at: GbaCut,
+    operations: impl ExactSizeIterator<Item = (usize, Operation)>,
+) -> Result<(), GbaCheatError> {
+    if at != system.gba_cut() || at.edge() == u64::MAX {
+        return Err(GbaCheatError::WrongCut);
+    }
+    system.access(&OWNER).admit_with(
+        |_| GbaCheatError::WrongCut,
+        |machine| stage(machine, at, operations),
+    )
+}
+
+/// Validate the complete set, then leave it pending for the next step.
+fn stage(
+    machine: &mut Machine,
+    at: GbaCut,
+    operations: impl ExactSizeIterator<Item = (usize, Operation)>,
+) -> Result<(), GbaCheatError> {
+    if machine.cheats.pending.is_some() {
+        return Err(GbaCheatError::AlreadyQueued);
+    }
+    let mut operations = operations.peekable();
+    if operations.peek().is_some_and(|&(line, _)| line == 0) && operations.len() > GBA_MAX_CHEATS {
+        return Err(GbaCheatError::TooMany);
+    }
+    let mut list = PatchList::default();
+    let mut index = 0;
+    for (line, mut op) in operations {
+        if let Operation::Patch(patch) = op {
+            patch.validate().map_err(GbaCheatError::Invalid)?;
+        }
+        if let Operation::RomHalf { offset, value } = op {
+            let address = 0x0800_0000 | offset;
+            let physical = machine
+                .devices
+                .cart
+                .0
+                .as_ref()
+                .and_then(|cart| cart.cheat_address(address, Width::Half));
+            if physical != Some(address) {
+                return Err(GbaCheatError::List(ListError {
+                    line,
+                    reason: "ROM patch is outside the physical cartridge image",
+                }));
+            }
+            op = Operation::Patch(RawPatch {
+                kind: Target::Rom,
+                address,
+                width: Width::Half,
+                value: u32::from(value),
+            });
+        } else if let Operation::Patch(patch) = &mut op
+            && patch.kind == Target::Rom
+        {
+            patch.address = machine
+                .devices
+                .cart
+                .0
+                .as_ref()
+                .and_then(|cart| cart.cheat_address(patch.address, patch.width))
+                .ok_or({
+                    if line == 0 {
+                        GbaCheatError::OutsideRom
+                    } else {
+                        GbaCheatError::List(ListError {
+                            line,
+                            reason: "ROM patch is outside the unbanked cartridge image",
+                        })
+                    }
+                })?;
+        }
+        let record = op.to_record();
+        let len = Operation::record_len(record[0]);
+        let dest = list.records.get_mut(index..index + len).ok_or({
+            if line == 0 {
+                GbaCheatError::TooMany
+            } else {
+                GbaCheatError::List(ListError {
+                    line,
+                    reason: "enabled cheat program exceeds machine capacity",
+                })
+            }
+        })?;
+        dest.copy_from_slice(&record[..len]);
+        index += len;
+    }
+    machine.cheats.pending = Some(Pending {
+        at: at.edge(),
+        patches: list,
+    });
+    Ok(())
 }

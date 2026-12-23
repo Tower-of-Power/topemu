@@ -2,7 +2,7 @@
 //! Linked cold movies with one admission timeline and ordered seat evidence.
 
 use alloc::vec::Vec;
-use top_core::gba::{GbaCut, GbaInput, GbaInputEvent, SeatId};
+use top_core::gba::{GbaCut, GbaInput, GbaInputEvent, GbaLinkExt, GbaLinkStateExt, SeatId};
 
 use super::{
     super::{

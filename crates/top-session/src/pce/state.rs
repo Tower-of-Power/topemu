@@ -4,7 +4,7 @@
 use alloc::{sync::Arc, vec::Vec};
 use top_core::{
     Slot, System,
-    pce::{Machine, Pce, PceFileTools},
+    pce::{Machine, Pce, PceFileTools, prelude::*},
 };
 use top_host_api::{StateContext, StateError};
 use top_state::{HashCache, Scratch, StateHash};

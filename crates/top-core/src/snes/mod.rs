@@ -10,32 +10,69 @@
 //! - Sibling Stage 1 specifications in this epic cover S-CPU/5A22 (`#778`),
 //!   S-PPU1/S-PPU2 (`#808`), S-SMP/S-DSP (`#852`), and cartridges/MSU-1
 //!   (`#859`), followed by the family ADR (`#869`).
-
-pub mod board;
-pub mod cart;
-pub mod sys;
+//!
+//! # Unit inventory
+//!
+//! "Kernel" says whether the module uses `System`, `Execution`,
+//! `Composition` or `crate::profile`. Units without it are in `top-snes`.
+//! This directory uses only the public kernel API: the family's `System`
+//! methods are the extension traits [`SnesExt`], [`SnesStateExt`],
+//! [`SnesRunExt`], [`SnesInputExt`] and [`SnesDebugExt`], and changes to the
+//! machine go through its owner key.
+//!
+//! ```text
+//! Physical unit                          | Module                                  | Kernel
+//! Console: board rows, clocks, steppings | top_snes::{sys, board}                  | no
+//! S-CPU address decode, WRAM mirrors     | top_snes::decode                        | no
+//! S-CPU I/O, joypad ports, H/V timers    | top_snes::io                            | no
+//! S-CPU multiplier and divider           | top_snes::math                          | no
+//! S-CPU DMA and HDMA                     | dma                                     | no; part of `Machine`
+//! S-PPU beam and board profile           | top_snes::ppu (core: top-sppu)          | no
+//! S-SMP and S-DSP                        | apu (cores: top-spc700, top-sdsp)       | profile hooks
+//! APU boot ROM admission                 | top_snes::ipl                           | no
+//! Audio output clock                     | top_snes::audio                         | no
+//! Pad, multitap, mouse, light guns       | top_snes::{io, peripheral}              | no
+//! Cartridge slot, ROM/SRAM boards        | top_snes::cart                          | no
+//! SA-1                                   | top_snes::chips::sa1                    | no
+//! Super FX                               | top_snes::chips::superfx                | no
+//! NEC DSP-1/2/3/4, ST010, ST011          | top_snes::chips::nec_dsp                | no
+//! ST018                                  | top_snes::chips::st018                  | no
+//! Cx4                                    | top_snes::chips::cx4                    | no
+//! S-DD1, SPC7110, OBC1, both RTCs        | top_snes::chips::misc                   | no
+//! MSU-1                                  | top_snes::chips::msu1                   | no
+//! Satellaview: BS-X cartridge, receiver  | top_snes::chips::bsx_st                 | no
+//! Sufami Turbo: base and two slots       | top_snes::chips::sufami_turbo           | no
+//! Super Game Boy (contains a Game Boy)   | chips::sgb                              | through `crate::gb`
+//! XBAND modem, pass-through slot         | xband                                   | no; moves later
+//! Bus arbitration, wiring, Play path     | machine, play_fast                      | profile hooks
+//! Run loop and `Composition`             | scheduler                               | yes
+//! Savestates, boot, resets               | state                                   | yes
+//! Field and audio presentation           | video                                   | yes
+//! Debugger                               | debug, hw_debug                         | yes
+//! Bus events, fault probe                | events, fault_probe                     | no; read `Machine`
+//! Raster write witness                   | top_snes::witness                       | no
+//! ```
+//!
+//! The expansion port carries no device module: the Satellaview receiver is
+//! modelled with its cartridge. Media identification is in `top_cart::snes`.
 
 mod apu;
-mod audio;
 mod chips;
 mod debug;
 mod dma;
 mod events;
 mod fault_probe;
 mod hw_debug;
-mod io;
-mod ipl;
 mod machine;
-mod math;
-mod peripheral;
 mod play_fast;
-mod ppu;
 mod scheduler;
 mod state;
 mod video;
 mod xband;
 
-pub mod witness;
+use top_snes::{audio, io, ipl, ppu};
+pub use top_snes::{board, cart, sys, witness};
+
 pub use chips::misc::{
     MiscChipKind, Obc1, Rtc4513, RtcBootPolicy, RtcChipKind, RtcDirtyState, RtcPersistRecord, Sdd1,
     SharpRtc, Spc7110,
@@ -50,6 +87,10 @@ pub use top_sppu::PpuPortLatches;
 
 #[cfg(test)]
 mod apu_tests;
+#[cfg(test)]
+mod test_machine;
+#[cfg(test)]
+use test_machine::WithMachine;
 #[cfg(test)]
 mod bsx_tests;
 #[cfg(test)]
@@ -111,16 +152,16 @@ pub use chips::sufami_turbo::{
     synthetic_mini_cart as snes_st_synthetic_mini_cart,
 };
 pub use debug::{
-    Beam, Memory, SnesAddressMap, SnesLogicalTarget, SnesMemoryChange, SnesMemoryWrite,
-    SnesMutationError, logical_access,
+    Beam, Memory, SnesAddressMap, SnesDebugExt, SnesInputExt, SnesLogicalTarget, SnesMemoryChange,
+    SnesMemoryWrite, SnesMutationError, logical_access,
 };
 pub use ipl::{BootMode, IplError, IplIdentity, IplRequest, OPEN_IPL};
 pub use machine::{BusBeat, Machine, Scalars};
-pub use peripheral::{SnesGunInput, SnesMouseInput, SnesPeripheral};
 pub use scheduler::{
-    DebugObserver, DebugRequest, DebugStop, Resume, SNES_VIDEO_SOURCE, StopOutcome, StopReasons,
+    DebugObserver, DebugRequest, DebugStop, Resume, SNES_VIDEO_SOURCE, SnesRunExt, StopOutcome,
+    StopReasons,
 };
-pub use state::BootError;
+pub use state::{BootError, SnesExt, SnesStateExt};
 pub use sys::Board;
 pub use top_arm::armv3::{Arm60State as St018Registers, ArmInstruction as St018Instruction};
 pub use top_audio::{SnesMixer, SnesSample};
@@ -177,6 +218,7 @@ pub use top_hg51b::{
     disassemble as cx4_disassemble, disassemble_bytes as cx4_disassemble_bytes,
 };
 pub use top_sdsp::{Dsp as SpcDsp, SampleStems};
+pub use top_snes::{SnesGunInput, SnesMouseInput, SnesPeripheral};
 pub use top_spc700::{
     Cycle as SpcCycle, CycleRole as SpcCycleRole, DspPort as SpcDspPort, Halt as SpcHalt,
     RamDisable as SpcRamDisable, Registers as SpcRegisters, Smp as SpcSmp,
@@ -224,3 +266,14 @@ pub use xband::{
 
 /// Native SNES family marker for [`crate::System`].
 pub struct Snes;
+
+mod owner {
+    /// Capability for changing an SNES machine outside its scheduler.
+    pub struct Key(());
+    pub(super) const KEY: Key = Key(());
+}
+use owner::KEY;
+
+impl crate::MachineOwner for Snes {
+    type Key = owner::Key;
+}

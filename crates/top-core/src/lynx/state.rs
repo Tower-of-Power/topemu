@@ -2,7 +2,9 @@
 use sha2::{Digest, Sha256};
 
 use top_6502::{Cpu, Lines, M65sc02, M65sc02BitOps, Profile, Registers, Snapshot, Timing};
+use top_cart::lynx::cart::{self, CART_PATH, CartState};
 use top_cart::lynx::{BankKind, BootMode, Eeprom, Resolved};
+use top_lynx::audio::{self, LynxMixer};
 use top_mikey::{
     Audio, LCD_CHUNK, LCD_VERSION, Lcd, Mikey, MikeyState, UART_CHUNK, UART_VERSION, Uart,
 };
@@ -17,10 +19,9 @@ use top_suzy::Suzy;
 use top_time::{DomainId, Time};
 
 use super::{
-    Lynx, LynxBoot, LynxConfig, LynxModel, Machine,
-    audio::{self, LynxMixer},
+    Lynx, LynxBoot, LynxConfig, LynxModel, LynxStateExt, Machine,
     board::{LynxBoard, MAX_CYCLE, MainCpu, POLICY},
-    cart::{self, CART_PATH, CartState},
+    owner::KEY,
 };
 use crate::System;
 
@@ -270,11 +271,12 @@ impl Stateful for Machine {
         }
         let lynx_ii = parameters.config.model.lynx_ii();
         let mikey = Mikey::from_scalars(s.mikey, s.lcd, s.uart);
+        let pins = mikey.cart_pins();
         if !mikey.valid(lynx_ii)
             || !s.audio.valid(lynx_ii, mikey.timer7_period())
             || !s.mixer.valid(s.audio.stems(), s.audio.active_weights())
             || !s.suzy.valid()
-            || !s.cart.valid(mikey.cart_pins(), parameters.eeprom)
+            || !s.cart.valid(pins.strobe, pins.audin, parameters.eeprom)
             || (mikey.sleeping() && (!s.suzy.eligible() || mikey.done_pending()))
             || (!s.board.map_written && s.board.map != 0)
             || s.board.row.is_some_and(|row| row & 15 != 0)
@@ -541,49 +543,38 @@ pub struct LynxFileTools {
     pub bound: usize,
 }
 
-impl System<Lynx> {
-    #[must_use]
-    pub const fn lynx_positional_len(&self) -> usize {
-        top_state::size_bound(&self.machine)
+impl LynxStateExt for System<Lynx> {
+    fn lynx_positional_len(&self) -> usize {
+        top_state::size_bound(self.state())
     }
 
-    /// Compatibility fingerprint including model, boot and physical media.
-    #[must_use]
-    pub fn lynx_replay_fingerprint(&self) -> [u8; 16] {
-        self.machine.sys.parameters.fingerprint()
+    fn lynx_replay_fingerprint(&self) -> [u8; 16] {
+        self.machine().parameters.fingerprint()
     }
 
-    /// # Errors
-    /// Refuses a provisional cut or short output buffer.
-    pub fn lynx_encode(
+    fn lynx_encode(
         &self,
         out: &mut [u8],
         scratch: &mut Scratch<Machine>,
     ) -> Result<(), StateError> {
-        top_state::encode(&self.machine, Form::Positional, out, scratch)
+        top_state::encode(self.state(), Form::Positional, out, scratch)
     }
 
-    /// # Errors
-    /// Refuses invalid input before applying any bytes to live state.
-    pub fn lynx_decode(
+    fn lynx_decode(
         &mut self,
         input: &[u8],
         scratch: &mut Scratch<Machine>,
     ) -> Result<(), StateError> {
-        top_state::decode(&mut self.machine, Form::Positional, input, scratch)?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+        self.access(&KEY)
+            .replace_state(|machine| top_state::decode(machine, Form::Positional, input, scratch))
     }
 
-    /// # Errors
-    /// Refuses unrepresentable state buffer sizes.
-    pub fn lynx_file_tools(&self) -> Result<LynxFileTools, Error> {
+    fn lynx_file_tools(&self) -> Result<LynxFileTools, Error> {
         let mut scratch = self.state_scratch();
         let (bound, chunks) = self
-            .machine
-            .sys
+            .machine()
             .parameters
-            .with_identity(|id| file::buffer_requirements(&self.machine, id, &mut scratch))?;
+            .with_identity(|id| file::buffer_requirements(self.state(), id, &mut scratch))?;
         Ok(LynxFileTools {
             scratch,
             directory: Directory::try_new(chunks)?,
@@ -591,39 +582,29 @@ impl System<Lynx> {
         })
     }
 
-    /// # Errors
-    /// Refuses a provisional cut, unregistered schema, or short buffer.
-    pub fn lynx_save_file(
-        &self,
-        out: &mut [u8],
-        tools: &mut LynxFileTools,
-    ) -> Result<usize, Error> {
-        self.machine
-            .sys
+    fn lynx_save_file(&self, out: &mut [u8], tools: &mut LynxFileTools) -> Result<usize, Error> {
+        self.machine()
             .parameters
-            .with_identity(|id| file::encode(&self.machine, id, out, &mut tools.scratch))
+            .with_identity(|id| file::encode(self.state(), id, out, &mut tools.scratch))
     }
 
-    /// # Errors
-    /// Refuses mismatched identity or invalid continuations before committing
-    /// state, including a partially executed Suzy sprite.
-    pub fn lynx_load_file(
+    fn lynx_load_file(
         &mut self,
         input: &[u8],
         tools: &mut LynxFileTools,
     ) -> Result<LoadReport, Error> {
-        let identity_copy = self.machine.sys.parameters.clone();
-        let report = identity_copy.with_identity(|id| {
-            file::decode(
-                &mut self.machine,
-                id,
-                input,
-                &mut tools.scratch,
-                &mut tools.directory,
-                MediaPolicy::Require,
-            )
-        })?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(report)
+        let identity_copy = self.machine().parameters.clone();
+        self.access(&KEY).replace_state(|machine| {
+            identity_copy.with_identity(|id| {
+                file::decode(
+                    machine,
+                    id,
+                    input,
+                    &mut tools.scratch,
+                    &mut tools.directory,
+                    MediaPolicy::Require,
+                )
+            })
+        })
     }
 }

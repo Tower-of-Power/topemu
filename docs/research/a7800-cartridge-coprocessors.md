@@ -17,7 +17,7 @@ audio device. Souper's ROM banking, RAM paging and MARIA fetch remapping are
 already modelled in TopEmu. Confidence is **official** for the publisher's
 hardware description and **single-source** for the public register notes.
 [PenguiNet release FAQ][rv], [public Souper register notes][souper],
-[TopEmu cartridge specification](../../crates/top-core/src/a7800/cart/mod.rs).
+[TopEmu cartridge specification](../../crates/top-a7800/src/cart/mod.rs).
 
 **Single-source (ProSystem).** ProSystem decodes the command byte into reset,
 pause, resume, stop, track selection and volume. Its CDF loader takes a
@@ -48,7 +48,7 @@ questions are tracked in [U-1833](../unknowns/U-1833-a7800-souper-hardware.md).
 | --- | --- |
 | 7800 GameDrive ADPCM | RetroHQ documents a standalone `$0420` command port, numbered stereo ADPCM sidecars and a public encoder. The examples describe enough to scope a separate high-level playback target. The evidence covers the GameDrive's streaming substitute for Rikki & Vikki and its homebrew port. Defer until there is a specific media target and a playback comparison. [RetroHQ developer notes][gd], [command example][gd-example], [encoder][gd-encoder]. |
 | COVOX | A78 names `$0430` and RetroHQ advertises sampled audio. The public descriptions identify a DAC interface. Defer board-specific decode, scaling and mix until there is a target that needs it. [A78 header specification][a78], [RetroHQ GameDrive][gd-product]. |
-| POKEY, YM2151, XM and BankSet | Existing audio, expansion or mapper paths cover these catalogue features. They require no new BupChip work. SUBPAR and SUBLET appear in the Souper register notes as mapper variants and have no explicit catalogue rows. [TopEmu cartridge specification](../../crates/top-core/src/a7800/cart/mod.rs), [public Souper register notes][souper]. |
+| POKEY, YM2151, XM and BankSet | Existing audio, expansion or mapper paths cover these catalogue features. They require no new BupChip work. SUBPAR and SUBLET appear in the Souper register notes as mapper variants and have no explicit catalogue rows. [TopEmu cartridge specification](../../crates/top-a7800/src/cart/mod.rs), [public Souper register notes][souper]. |
 
 ## Affected payloads
 

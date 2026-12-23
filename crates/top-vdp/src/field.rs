@@ -2,7 +2,7 @@
 //! Chip-side field prediction and half-open output batches. A session keeps the
 //! prediction across stops, lends the sink and arbitrates DMA through the bus.
 use crate::ports::pbc;
-use crate::{Ports, Raster, Region, RenderError, VideoHacks, Width};
+use crate::{Ports, Raster, Region, RenderError, VideoHacks};
 use top_bus::av::{FieldCut, FrameSink, LayerSink, Parity, PixelCode, Span};
 
 impl Raster {
@@ -27,14 +27,19 @@ impl Raster {
         }
     }
 
+    /// H and V of the host field cut. It is at the same distance from the line
+    /// origin in every H32 mode, but native Mode 4 has not stepped V there yet.
+    fn field_edge(&self) -> (u16, u16) {
+        if self.mode4() {
+            (crate::mode4::NATIVE_FIELD_CUT, pbc::HEIGHT - 1)
+        } else {
+            (self.v_step(), self.active_lines())
+        }
+    }
+
     #[must_use]
     pub fn at_field_edge(&self) -> bool {
-        let edge = if self.width() == Width::H40 {
-            0x14a
-        } else {
-            0x10a
-        };
-        self.state.h == edge && self.state.v == self.active_lines()
+        (self.state.h, self.state.v) == self.field_edge()
     }
     #[must_use]
     pub fn parity(&self) -> Parity {
@@ -63,11 +68,7 @@ impl Raster {
             state: self.state,
             config: self.config,
         };
-        let edge = if r.width() == Width::H40 {
-            0x14a
-        } else {
-            0x10a
-        };
+        let (edge, _) = r.field_edge();
         let max = self.field_max_ticks();
         let mut ticks = 0;
         loop {
@@ -123,16 +124,14 @@ impl Ports {
         }
         // Registers 0–18 and the debug word only change between calls.
         let mode4 = self.raster().mode4();
-        let required = if mode4 {
-            self.native_mode4_hypothesis(hack)?
-        } else {
-            VideoHacks::STRICT
-        };
+        if mode4 {
+            self.native_mode4_ready()?;
+        }
         let plan = if mode4 { None } else { Some(self.dot_plan()?) };
         while cursor.next_dot < end {
             let sample = match &plan {
                 Some(plan) => self.dot(plan, hack, tap, &mut read),
-                None => Ok(self.native_mode4_dot(required, tap, &mut read)),
+                None => Ok(self.native_mode4_dot(tap, &mut read)),
             };
             let dot = match sample {
                 Ok(dot) => dot,

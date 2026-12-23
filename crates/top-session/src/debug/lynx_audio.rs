@@ -4,7 +4,7 @@ use alloc::{collections::VecDeque, vec::Vec};
 
 use top_core::{
     Apply, System,
-    lynx::{Lynx, lynx_pcm_boundary},
+    lynx::{Lynx, LynxDebugExt, lynx_pcm_boundary},
 };
 use top_host_api::{LynxAudioMix, LynxAudioScope, LynxAudioView, LynxAudioVoice};
 

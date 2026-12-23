@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Mesen MLB and FCEUX NameLists. See the parent module for format references.
+//! Mesen MLB and FCEUX `NameList`s. See the parent module for format references.
 
 use super::{MAX_SYMBOLS, NesLocation, NesSymbol, bounded};
 use alloc::{format, string::String, sync::Arc, vec::Vec};

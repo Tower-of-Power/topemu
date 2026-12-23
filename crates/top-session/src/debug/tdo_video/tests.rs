@@ -9,7 +9,7 @@ use top_core::{
     av::{AudioSink, PcmBatch, audio_digest},
     tdo::{
         AUDIO_RATE, MADAM_CEL_MASTER_ID, ROM_LEN, Tdo, TdoConfig, TdoFirmware, TdoProfile,
-        TdoVideoArena,
+        TdoVideoArena, prelude::*,
     },
 };
 use top_host_api::{

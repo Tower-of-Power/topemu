@@ -14,6 +14,8 @@ pub use a5200::{
     A5200Artifact, A5200Aspect, A5200Checkpoint, A5200Crop, A5200Identity, A5200Movie,
     A5200Palette, A5200Presentation, A5200Seed, A5200Session, A5200SharedObserver,
 };
+mod a8;
+pub use a8::{A8Crop, A8PalPicture, a8_pal_colour};
 mod achievements;
 pub use a2600::{
     A2600_AMIGA_MOUSE, A2600_ASPECT_KEY, A2600_ATARI_MOUSE, A2600_BOOSTER_GRIP, A2600_COMPUMATE,
@@ -286,6 +288,7 @@ mod sealed;
 pub use sealed::{SealedField, SealedFieldResolver};
 mod settings;
 mod system;
+mod tia;
 mod video;
 
 pub use board_choice::{
@@ -548,11 +551,23 @@ impl Capture {
     }
 }
 
-#[derive(Clone)]
 struct Pcm {
     first: u64,
     frames: Vec<[i16; 2]>,
     complete: bool,
+}
+
+impl Clone for Pcm {
+    /// The capacity is the field's sample budget, so a copy must keep it.
+    fn clone(&self) -> Self {
+        let mut frames = Vec::with_capacity(self.frames.capacity());
+        frames.extend_from_slice(&self.frames);
+        Self {
+            first: self.first,
+            frames,
+            complete: self.complete,
+        }
+    }
 }
 
 impl Pcm {

@@ -10,8 +10,9 @@ use crate::{
     System,
     gba::{
         GBA_MULTIBOOT_ENTRY, GBA_MULTIBOOT_STATUS, Gba, GbaConfigError, GbaConsole, GbaContent,
-        GbaFirmwareSource, GbaMultibootError, GbaMultibootImage, GbaMultibootState,
-        GbaMultibootStatus, GbaMultibootTransfer, SeatId,
+        GbaDebugExt, GbaExt, GbaFirmwareSource, GbaLinkExt, GbaLinkStateExt, GbaMultibootError,
+        GbaMultibootImage, GbaMultibootState, GbaMultibootStatus, GbaMultibootTransfer,
+        GbaStateExt, SeatId,
         link::{GbaLink, GbaLinkOutput},
     },
 };

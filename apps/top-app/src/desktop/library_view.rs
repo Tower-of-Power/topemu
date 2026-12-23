@@ -71,6 +71,9 @@ pub(super) fn load(config: &Config) -> LibraryView {
     if let Some(toolbar) = table.get("toolbar").and_then(Value::as_bool) {
         view.toolbar = toolbar;
     }
+    if let Some(toolbar) = table.get("toolbar_in_play").and_then(Value::as_bool) {
+        view.toolbar_in_play = toolbar;
+    }
     if let Some(open) = table.get("systems_open").and_then(Value::as_bool) {
         view.systems_open = open;
     }
@@ -200,6 +203,9 @@ pub(super) fn store(config: &mut Config, old: LibraryView, view: LibraryView) {
     if old.toolbar != view.toolbar {
         table.insert("toolbar".into(), view.toolbar.into());
     }
+    if old.toolbar_in_play != view.toolbar_in_play {
+        table.insert("toolbar_in_play".into(), view.toolbar_in_play.into());
+    }
     for column in Column::ALL {
         let key = column.key();
         let before = old.columns[column as usize];
@@ -238,6 +244,7 @@ fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
         (Some(Family::Atari2600), false) => System::Atari2600,
         (Some(Family::Atari7800), false) => System::Atari7800,
         (Some(Family::Atari5200), false) => System::Atari5200,
+        (Some(Family::Atari8Bit), false) => System::Atari8Bit,
         (Some(Family::Jaguar), false) => System::Jaguar,
         (Some(Family::NeoGeo), false) => System::NeoGeo,
         (Some(Family::NeoGeoCd), false) => System::NeoGeoCd,
@@ -1046,6 +1053,9 @@ mod tests {
         view.mode = ViewMode::List;
         view.toggle(Column::Region);
         view.toolbar = false;
+        // Never asked for: quiet play (#2120).
+        assert!(!old.toolbar_in_play);
+        view.toolbar_in_play = true;
         view.systems_open = false;
         view.system = System::GameGear;
         view.performance = true;

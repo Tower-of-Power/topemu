@@ -25,35 +25,10 @@
 //!   savestates (`NESB` / `NESC` identities remain byte-identical).
 
 use alloc::vec::Vec;
-use sha1::{Digest as _, Sha1};
-use top_cart::nes::{
-    board::CpuReadResult,
-    container::{self, Container},
-    mmc3::Mmc3Revision,
-};
+use top_cart::nes::mmc3::Mmc3Revision;
 use top_state::MemId;
 
-use super::{Nes, NesBoard, machine::NesMachine};
-use crate::System;
-
-/// Intercept a cartridge CPU read on the NES Game Genie bus pass-through.
-///
-/// Active only on `/ROMSEL` (`$8000..=$FFFF`) when the cartridge drives the
-/// data bus. FDS adapter RAM and open-bus reads pass straight through.
-#[inline]
-pub(super) fn intercept_cpu_read(
-    rom_start: u16,
-    cheats: &top_cheats::Patches,
-    addr: u16,
-    read: CpuReadResult,
-    open_bus: u8,
-) -> u8 {
-    let visible = read.resolve(open_bus);
-    if cheats.rom_is_empty() || addr < rom_start || matches!(read, CpuReadResult::OpenBus) {
-        return visible;
-    }
-    cheats.rom_byte(u32::from(addr), visible).unwrap_or(visible)
-}
+use super::{NesBoard, machine::NesMachine};
 
 /// Whether the mounted cartridge has banked or switchable `$6000..=$7FFF`
 /// memory where raw linear RAM cheat writes could corrupt the wrong bank
@@ -200,85 +175,20 @@ impl NesMachine {
     }
 }
 
-impl System<Nes> {
-    /// Install session-side NES cheat patches (Game Genie ROM overrides).
-    /// Session state only: never serialized into savestates.
-    pub fn set_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
-        self.machine.sys.cheats = patches.clone();
-        top_cheats::Support::FULL
-    }
-
-    /// Currently installed session-side NES cheat patches.
-    #[must_use]
-    pub const fn cheats(&self) -> &top_cheats::Patches {
-        &self.machine.sys.cheats
-    }
-
-    /// Apply one field of NES PAR / raw RAM cheat writes at the current cut
-    /// through the `Synced::import_page` barrier. Returns `true` when at least
-    /// one memory page changed.
-    pub fn apply_cheat_ram(&mut self, patches: &top_cheats::Patches) -> bool {
-        let pages = self.machine.sys.cheat_ram_pages(patches);
-        let mut changed = false;
-        for (id, page, bytes) in pages {
-            changed |= self.machine.import_page(id, page, &bytes).unwrap_or(false);
-        }
-        changed
-    }
-
-    /// Mounted board PRG-RAM CPU aperture `(start, end, physical_len)`, if the
-    /// board exposes a single unbanked PRG-RAM window.
-    #[must_use]
-    pub fn nes_prg_ram_range(&self) -> Option<(u16, u16, usize)> {
-        prg_ram_range(&self.machine.sys.cart)
-    }
-
-    /// Whether the mounted board has banked or switchable `$6000..=$7FFF`
-    /// memory (MMC1 SOROM/SXROM, Sunsoft FME-7, or multi-bank PRG-RAM) that
-    /// must fail closed for PRG-RAM cheats.
-    #[must_use]
-    pub fn nes_has_banked_prg_ram(&self) -> bool {
-        has_banked_prg_ram(&self.machine.sys.cart)
-    }
-
-    /// Canonical PRG+CHR payload SHA-256 of the mounted cartridge.
-    #[must_use]
-    pub fn nes_payload_sha256(&self) -> [u8; 32] {
-        self.machine.sys.cart.payload_sha256()
-    }
-
-    /// Compute the canonical PRG+CHR payload SHA-1 for an iNES, NES 2.0, UNIF,
-    /// or raw headerless NES image, matching the games-index cheat key.
-    #[must_use]
-    pub fn nes_payload_sha1(bytes: &[u8]) -> Option<[u8; 20]> {
-        let mut hasher = Sha1::new();
-        match container::parse(bytes).ok()? {
-            Container::Cartridge(image) => {
-                for chip in image.chips.prg.iter().chain(&image.chips.chr) {
-                    hasher.update(chip);
-                }
-            }
-            Container::Headerless(raw) => {
-                hasher.update(raw);
-            }
-            Container::Other(_) => return None,
-        }
-        Some(hasher.finalize().into())
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::prelude::*;
     use alloc::{vec, vec::Vec};
     use core::num::NonZeroU64;
 
+    use top_cart::nes::board::CpuReadResult;
     use top_cheats::{Kind, Patch, Patches, System as CheatSystem, decode};
+    use top_nes::game_genie::intercept_cpu_read;
     use top_time::Time;
 
-    use super::*;
     use crate::{
-        Play,
-        nes::{NesConfig, NromPrgRamPolicy},
+        Play, System,
+        nes::{Nes, NesConfig, NromPrgRamPolicy},
     };
 
     const INSTANCE: NonZeroU64 = NonZeroU64::MIN;

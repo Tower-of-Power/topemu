@@ -16,6 +16,7 @@ struct Fragment {
     y: u16,
     z: u16,
     i: u16,
+    light: u16,
     u: u8,
     v: u8,
 }
@@ -46,6 +47,7 @@ fn fragment<const N: usize>(
         y: at[1],
         z: interpolate(vertices.map(|v| v.z), weights, divisor),
         i: interpolate(vertices.map(|v| v.i), weights, divisor).min(63),
+        light: interpolate(vertices.map(|v| v.light), weights, divisor),
         u: u8::try_from(interpolate(
             vertices.map(|v| u16::from(v.u)),
             weights,
@@ -107,6 +109,7 @@ impl PixelEngine {
                 for vertex in &mut ends {
                     vertex.z = a.z;
                     vertex.i = a.i;
+                    vertex.light = a.light;
                 }
             }
             ends[1].c = c.c;
@@ -261,7 +264,8 @@ impl PixelEngine {
             source.color,
             ColorSource::Indexed | ColorSource::IndexedTexture
         );
-        let color = self.primitive_color(color, pixel.i, index, textured(source), stored, pixel.z);
+        let light = textured(source).then_some([pixel.i, pixel.light]);
+        let color = self.primitive_color(color, light, index, stored, pixel.z);
         self.write_planes(at, color, Some(pixel.z));
     }
 }

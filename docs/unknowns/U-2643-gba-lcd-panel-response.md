@@ -2,7 +2,7 @@
 system: gba
 component: "What measured color transfer and temporal response profiles distinguish AGB, AGS-001, AGS-101 and OXY, and what presentation filter represents Game Boy Player"
 question: "What measured color transfer and temporal response profiles distinguish AGB, AGS-001, AGS-101 and OXY, and what presentation filter represents Game Boy Player?"
-impact: unrated
+impact: medium
 filed_from: "S-GBA-PPU (#468)"
 ---
 # U-2643 — What measured color transfer and temporal response profiles distinguish AGB, AGS-001, AGS-101 and OXY, and what presentation filter represents Game Boy Player

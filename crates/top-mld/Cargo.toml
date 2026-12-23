@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-mld"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Mega LD Sega PAC hardware modules for TopEmu"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-audio = { path = "../top-audio" }
+top-bus = { path = "../top-bus" }
+top-disc = { path = "../top-disc" }
+top-laseractive = { path = "../top-laseractive" }
+top-mcd = { path = "../top-mcd" }
+top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
+
+[package.metadata.top-arch]
+layer = "family"
+foundation = ["top-bus", "top-state", "top-time"]
+deps = ["top-audio", "top-disc", "top-laseractive"]
+contains = ["top-mcd"]

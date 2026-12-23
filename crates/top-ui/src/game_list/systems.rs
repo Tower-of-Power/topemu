@@ -52,6 +52,7 @@ pub enum System {
     Atari5200,
     Jaguar,
     JaguarCd,
+    Atari8Bit,
 }
 
 pub struct SystemInfo {
@@ -79,15 +80,16 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 33] = [
+    pub const ROWS: [Self; 34] = [
         Self::All,
         Self::Tdo,
         Self::Atari2600,
-        Self::Atari7800,
         Self::Atari5200,
+        Self::Atari7800,
         Self::Jaguar,
         Self::JaguarCd,
         Self::Lynx,
+        Self::Atari8Bit,
         Self::PcEngineLd,
         Self::PcEngine,
         Self::PcEngineCd,
@@ -155,6 +157,13 @@ impl System {
                 "Atari 5200",
                 Color32::from_rgb(192, 122, 110),
                 "5200",
+            ),
+            Self::Atari8Bit => info(
+                "atari.a8",
+                "Atari XEGS",
+                "Atari XEGS",
+                Color32::from_rgb(192, 145, 105),
+                "A8",
             ),
             Self::Jaguar => info(
                 "atari.jaguar",
@@ -312,11 +321,13 @@ impl System {
         }
     }
 
+    /// Systems offered in pickers and settings. A system without a machine to
+    /// launch stays out.
     pub const CATALOG: [Self; 31] = [
         Self::Tdo,
         Self::Atari2600,
-        Self::Atari7800,
         Self::Atari5200,
+        Self::Atari7800,
         Self::Jaguar,
         Self::JaguarCd,
         Self::Lynx,
@@ -1006,7 +1017,7 @@ mod tests {
         }
         let expected_catalog: Vec<_> = System::ROWS
             .into_iter()
-            .filter(|&s| s != System::All && s != System::Unidentified)
+            .filter(|&s| !matches!(s, System::All | System::Unidentified | System::Atari8Bit))
             .collect();
         assert_eq!(System::CATALOG.as_slice(), expected_catalog.as_slice());
     }

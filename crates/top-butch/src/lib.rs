@@ -200,10 +200,13 @@
 //!    restores SMODE `$15`, Jerry supplies the internal bit clock
 //!    `system clock / (2 × (SCLK + 1))`. The reference models external
 //!    SSI at 44.1 kHz in both modes. ADR-0035 uses 588 pairs per data sector
-//!    at 75 or 150 sectors/s, with CD-DA fixed at 44.1 kHz. External
-//!    clock-switch and idle timing remain U-2867.
+//!    at 75 or 150 sectors/s, with CD-DA fixed at 44.1 kHz. A powered
+//!    mechanism keeps clocking zero words at 44.1 kHz when paused, stopped,
+//!    seeking or empty. The idle signal feeds slave Jerry through the serial
+//!    route and leaves the FIFO and sector status alone. Hardware timing
+//!    when entering or leaving idle or switching clocks remains U-2867.
 //!    (**official** \[1]\[2]\[8], **single-source (Virtual Jaguar)** for
-//!    current external SSI cadence \[4])
+//!    the external SSI cadence and idle behavior \[4])
 //!
 //! 7. **Data within audio tracks.** Jaguar game data uses the raw audio
 //!    sector stream. The TOC and 2,352-byte frames do not contain a

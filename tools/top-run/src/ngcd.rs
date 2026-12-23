@@ -11,6 +11,7 @@ use top_content::{
     stream_disc,
 };
 use top_core::av::audio_digest;
+use top_core::ngcd::prelude::*;
 use top_core::ngcd::{
     Board, CdSpeed, Input, Ngcd, NgcdOptions, NgcdTimebase, ProtectionMode, ProtectionRules,
 };

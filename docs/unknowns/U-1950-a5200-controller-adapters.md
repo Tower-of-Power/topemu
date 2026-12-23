@@ -2,7 +2,8 @@
 system: a5200
 component: "5200 Masterplay and Wico analog outputs"
 question: "What exact POT levels, transients and fire/control mapping result at the console inputs for each accessory revision and switch position?"
-impact: unrated
+impact: low
+impact_note: "third-party controllers only"
 filed_from: "[5200 board](../../crates/top-core/src/a5200/mod.rs) and [cartridge](../../crates/top-cart/src/a5200/mod.rs) specifications (#466)"
 ---
 # U-1950 — 5200 Masterplay and Wico analog outputs

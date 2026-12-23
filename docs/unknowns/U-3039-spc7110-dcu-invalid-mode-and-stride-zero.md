@@ -4,14 +4,14 @@ component: "SPC7110 DCU edges"
 question: "How does SPC7110 handle mode `3`, `$4807 = 0` with stride enabled, `$4808`/`$58:xxxx`, and `$4800`/`$50` reads while `$480C.7 = 0`?"
 impact: low
 impact_note: synthetic directory tables and diagnostic probes
-filed_from: "[SNES miscellaneous chips specification](../../crates/top-core/src/snes/chips/misc.rs) (S-SNES-MISC #915: S-DD1, SPC7110 + RTC-4513, OBC1, S-RTC) on 2026-12-20"
+filed_from: "[SNES miscellaneous chips specification](../../crates/top-snes/src/chips/misc.rs) (S-SNES-MISC #915: S-DD1, SPC7110 + RTC-4513, OBC1, S-RTC) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3039 — SPC7110 DCU invalid mode 3, stride zero, `$4808`, and inactive `$4800` reads
 
 - System — `snes`
 - Impact — low
-- Source keys and contract — [SNES miscellaneous chips specification](../../crates/top-core/src/snes/chips/misc.rs), S-SNES-MISC #915, M-SNES epic #651
+- Source keys and contract — [SNES miscellaneous chips specification](../../crates/top-snes/src/chips/misc.rs), S-SNES-MISC #915, M-SNES epic #651
 
 ## Question
 

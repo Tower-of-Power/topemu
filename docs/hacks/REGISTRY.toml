@@ -20,7 +20,7 @@ id = "HACK-0001"
 title = "H32 slot phase"
 status = "replaced-by-model"
 component = "top-vdp"
-issue = 154
+issue = 187
 default = false
 
 [[hacks]]
@@ -36,7 +36,7 @@ id = "HACK-0003"
 title = "First blank line schedule"
 status = "replaced-by-model"
 component = "top-vdp"
-issue = 154
+issue = 187
 default = false
 
 [[hacks]]
@@ -58,10 +58,10 @@ default = false
 [[hacks]]
 id = "HACK-0006"
 title = "Odd sprite cache write"
-status = "active"
+status = "replaced-by-model"
 component = "top-vdp"
 issue = 155
-default = true
+default = false
 
 [[hacks]]
 id = "HACK-0007"
@@ -106,26 +106,26 @@ default = true
 [[hacks]]
 id = "HACK-0012"
 title = "MD Mode 4 PBC slot phase"
-status = "active"
+status = "replaced-by-model"
 component = "top-vdp"
-issue = 511
-default = true
+issue = 247
+default = false
 
 [[hacks]]
 id = "HACK-0013"
 title = "Native MD Mode 4 timing"
-status = "active"
+status = "replaced-by-model"
 component = "top-vdp"
 issue = 514
-default = true
+default = false
 
 [[hacks]]
 id = "HACK-0014"
 title = "Consuming GG RX data clears framing error"
-status = "active"
+status = "replaced-by-model"
 component = "top-core"
 issue = 524
-default = true
+default = false
 
 [[hacks]]
 id = "HACK-0015"
@@ -138,10 +138,10 @@ default = true
 [[hacks]]
 id = "HACK-0016"
 title = "Discrete TI VDP access and status phase"
-status = "active"
+status = "replaced-by-model"
 component = "top-vdp"
-issue = 542
-default = true
+issue = 253
+default = false
 
 [[hacks]]
 id = "HACK-0017"
@@ -154,25 +154,25 @@ default = true
 [[hacks]]
 id = "HACK-0018"
 title = "32X pre-enable COMM writes"
-status = "active"
+status = "replaced-by-model"
 component = "top-core"
-issue = 555
-default = true
+issue = 255
+default = false
 
 [[hacks]]
 id = "HACK-0019"
 title = "32X adapter reset readiness"
-status = "active"
+status = "replaced-by-model"
 component = "top-core"
-issue = 555
-default = true
+issue = 255
+default = false
 
 [[hacks]]
 id = "HACK-0020"
 title = "MegaSD MD+ interim command/reset model"
-status = "active"
+status = "replaced-by-model"
 component = "top-cart"
-issue = 586
+issue = 260
 default = true
 
 [[hacks]]
@@ -210,17 +210,17 @@ default = true
 [[hacks]]
 id = "HACK-0025"
 title = "Neo Geo CD palette byte-write lane"
-status = "active"
+status = "replaced-by-model"
 component = "top-core"
 issue = 732
-default = true
+default = false
 
 [[hacks]]
 id = "HACK-0026"
 title = "Neo Geo CD copy-protection compatibility bypass"
 status = "active"
 component = "top-core"
-issue = 742
+issue = 270
 default = false
 
 [[hacks]]
@@ -228,7 +228,7 @@ id = "HACK-0027"
 title = "32X fast cartridge ROM access"
 status = "active"
 component = "top-core"
-issue = 794
+issue = 278
 default = false
 
 [[hacks]]

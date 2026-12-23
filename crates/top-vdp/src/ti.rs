@@ -45,7 +45,7 @@
 //! * On a line select the first four vertically eligible records. Later records cannot draw or cause coincidence on that line. Transparent colour, blank pattern and horizontal clipping still consume a slot. If a fifth is encountered with frame flag clear, latch D6 and the first excluded index (zero-based) in D4:0. D6 alone never requests an interrupt. \[1] §§2.3.2–3, 2.4.5 (`official`), \[3] §4.3 (`single-source` for eligibility edge cases).
 //! * With D6 clear, D4:0 has no documented overflow meaning (\[1] §2.3.3, `official`). For deterministic reads follow the \[5] lines 195–203, 543–565, 640–646 and 771–772 (`single-source`). Its reset status byte is zero and its separate sprite index starts at 31. Evaluation records the last entry examined, including a $D0 terminator (31 after a full scan). While D6 is clear, the completed sprite scan publishes that index in D4:0. A status read returns the old byte and leaves the current index in D4:0 for the next read.
 //! * D5 latches when set pattern pixels of two active sprites coincide. TI includes transparent-colour sprites and sprites partially or wholly offscreen. Overlap with the background or an excluded fifth sprite does not qualify. Render priority cannot hide a valid coincidence from status. \[1] §§2.3.2, 2.4, 2.4.5 (`official`).
-//! * D7 latches at the end of the last active line independently of enable. /INT is low while D7 and R1.D5 are both set. Changing enable while a flag is pending changes the level. CPU interrupt acceptance leaves the flag pending. Reading status returns it then clears D7/D6/D5 and releases the interrupt. A later eligible event can set a flag again. Status read at the frame edge can miss F. Exact ordering is [U-0525]. \[1] §§2.1.6, 2.3 (`official`).
+//! * D7 latches at the end of the last active line independently of enable. /INT is low while D7 and R1.D5 are both set. Changing enable while a flag is pending changes the level. CPU interrupt acceptance leaves the flag pending. Reading status returns it then clears D7/D6/D5 and releases the interrupt. A later eligible event can set a flag again. A status read near the frame edge can miss F, see “Frame flag and status reads” below. \[1] §§2.1.6, 2.3 (`official`).
 //!
 //! ### Raster and access windows
 //!
@@ -61,9 +61,53 @@
 //! | Display disabled in R1 | Effectively zero | About 2 µs |
 //! | Vertical refresh | Effectively zero in TI's specified 4.3 ms interval following the frame interrupt | About 2 µs |
 //!
-//! Table authority is \[1] §2.1.5 (`official`). The 4.3 ms interval is a published fast-transfer budget. Horizontal blank still includes sprite/refresh work. The exact dot-by-dot opportunities, arbitration after a premature write and PAL fast-interval endpoints remain [U-0525]. \[7] “TMS9918”, \[8] (`single-source` for extrapolation to SG boards).
+//! Table authority is \[1] §2.1.5 (`official`). The 4.3 ms interval is a published fast-transfer budget. Horizontal blank still includes sprite/refresh work. The model below gives the dot-by-dot opportunities. \[7] “TMS9918”, \[8] (`single-source` for extrapolation to SG boards).
 //!
 //! External /RESET low for at least 3 µs synchronizes counters/clocks and clears R0/R1 and status flags. VRAM refresh stops while reset is asserted and resumes with the display blank after release. Software initializes table bases, palette indices and VRAM. A hardware all-zero image of VRAM, R2–R7, address or prefetch buffer has not been established. \[1] §§2.1.7, 2.3 (`official`), [U-0524].
+//!
+//! ### VRAM access slots
+//!
+//! One memory cycle takes two dots. The chip runs a fixed schedule of memory cycles per line, and a waiting CPU request is served in the first free cycle (slot) that is far enough after the request. The positions below come from a TI timing diagram of 1978, as reconstructed in \[7] and separately in \[10]. After conversion to the dot numbering of this module (dot 0 is the first dot of the left border, dot 13 the first graphics dot) both give the same Graphics and Multicolour positions. Nobody has published a /RAS trace of these parts, so the absolute position is `single-source`. The spacing agrees with the TI bounds in the table above.
+//!
+//! | Grid | CPU slots (dot at which the cycle starts) |
+//! |---|---|
+//! | Graphics I and II | 5 + 32n for n = 0…7, then 259, 261, 291, 293, 295, 297, 299, 321, 323, 325, 327 |
+//! | Multicolour | The Graphics slots plus 7 + 8n for n = 0…31 (the unused colour fetch) |
+//! | Text | 1, 3, 5, 7, then 11 + 6n for n = 0…39, then every odd dot 249…341 |
+//! | Refresh | 1, then 5 + 4n for n = 0…63, then every odd dot 259…341 |
+//!
+//! The Refresh grid applies while R1.D6 is clear and on lines without display fetches. The fetch line advances at dot 299, before the end of the raster line: dots 299…341 of line L already belong to the fetches of line L + 1. Display fetches run for fetch lines 0…191 and for the last line of the field, which prepares line 0. The fast interval therefore ends about 69 lines (4.4 ms) after the frame flag on a 262-line field, in agreement with TI's 4.3 ms. \[10] (`single-source`), \[1] §2.1.5 (`official` for 4.3 ms). In \[10] the text and refresh grids are sparser during horizontal blanking. The denser positions of \[7] are used because the gap of 22 dots in the sparser text grid contradicts both TI's bound of three memory cycles and the error-free 12-T-state spacing measured in \[9].
+//!
+//! The Multicolour grid keeps TI's bound of four memory cycles only between dots 5 and 261. The gap of 30 dots in horizontal blanking agrees with \[9], where Multicolour needs the same spacing as Graphics.
+//!
+//! For unsupported mixed modes the grid follows Text if R1.D4 is set, otherwise Multicolour if R1.D3 is set. This is a project convention ([U-0526]).
+//!
+//! ### CPU requests and overspeed accesses
+//!
+//! Times in this section count quarter dots (q) from the end of the four-T-state Z80 I/O cycle, the tick at which the board performs the port access. The published values count from the start of T2. The difference is three T-states, 4.5 dots or 18 q at the NTSC clock ratio. The same 18 q are used on the PAL SC-3000, whose separate 3.58 MHz CPU oscillator runs at almost the same rate.
+//!
+//! * A data write loads the one-byte buffer at the access, so a data read right after it returns the written byte. \[4] §6 (`hw-measured` for the echo).
+//! * A write request can use a slot that starts at least 10 q after the access, a read request one that starts at least 19 q after it. The write value separates 26 T-states (errors) from 27 (none) between Graphics II writes. It agrees with \[9]: no error at 27 T-states in 1.6 million bytes on 17 MSX1 machines. The read value was fitted to a TMS9918A that fails at 25 T-states and not at 26. \[11], \[12] (`hw-measured` on the named MSX machines).
+//! * Each accepted request takes the current address and advances it by one.
+//! * A write that finds a write waiting replaces its data. The waiting write keeps its address and slot, and the address advances once more: one byte holds the next value, the following address is left unwritten and all later bytes are in place. The same happens if the waiting write was served less than 18 q before the access. \[11] (`hw-measured` on a TMS9928A).
+//! * A write 18 q or more but less than 26 q after the previous write was served also stores its data at that previous address. It is then done normally at its own address. \[11] (`hw-measured` pattern, fitted width).
+//! * A read that finds a read waiting returns the current buffer. If the slot of the waiting read starts 2 q or more after the access, the new request is lost: the waiting read is served as it was and the address does not advance again. If it starts less than 2 q after the access, the waiting read is done one address further and the address advances once more. If the previous read was served less than 9 q before the access, the CPU still gets the buffer from before that service, and the rest is as in the 2 q case. From 9 q on the read is normal. \[11] (`hw-measured` patterns on a TMS9918A, fitted widths).
+//! * A read that finds a write waiting, or a write that finds a read waiting, replaces the kind and data of the waiting request, which keeps its address and slot. The address does not advance again. A read-address setup replaces the waiting request, including its address, and keeps its slot. No measurement covers these cases (`single-source` for the kind, project convention for the address, [U-0525]).
+//! * Control writes change the address at once and do not change the address of a waiting request (project convention, [U-0525]). The grid and the DRAM organization bit are sampled when the slot starts. A control write also ends the effect of the previous service on the next access (project convention, [U-0525]).
+//!
+//! A write is free of the overspeed cases if it comes at least the longest slot gap plus 9 dots after the previous one: 10 q until the slot can be used and 26 q after the service. That is 13 dots in the Refresh grid and 15 in Text, both less than the 16.5 dots (11 T-states) of the shortest Z80 output instruction. It is 41 dots (7.6 µs) in Graphics, within TI's 8 µs. In Multicolour it is 17 dots (3.2 µs) between dots 5 and 261, within TI's 3.5 µs, but 39 dots (7.3 µs) across the gap in horizontal blanking. Software that writes at TI's Multicolour budget can therefore lose bytes there, as \[9] found. Reads need less.
+//!
+//! ### Frame flag and status reads
+//!
+//! F is set at dot 0 of line 192. The CPU samples the status before the end of its I/O cycle, so a read that ends just after the edge does not see F. In a narrow window the read also loses F for that frame. The width of the window was measured with a polling program: about 6 q on a TMS9918A and 11 q on a TMS9928A. Its position was not measured. The split below scales the one measured on a V9938. The TMS9929A is assumed to equal the TMS9928A. \[13] (`hw-measured` width on MSX machines, `single-source` position).
+//!
+//! | Access after F was set | TMS9918A | TMS9928A, TMS9929A |
+//! |---|---|---|
+//! | Reads F = 0, F stays pending | 0…15 q | 0…13 q |
+//! | Reads F = 0, F is cleared | more than 15 q, less than 21 q | more than 13 q, less than 24 q |
+//! | Reads F = 1, F is cleared | from 21 q | from 24 q |
+//!
+//! The rule applies only to a flag that goes from clear to set. A flag still pending from an earlier frame reads as set. D6, D5 and D4:0 are sampled at the access and acknowledged in all three cases.
 //!
 //! ### Palette and signal levels
 //!
@@ -112,7 +156,7 @@
 //! | Public [TMS9918 Color Test Program](https://www.smspower.org/forums/8224-TMS9918ColorsForSMSVDP) | Compare legacy index ordering across implementations. SMS/GG results in that thread apply to the stated console. No discrete SG electrical-level golden found there. `single-source` for an SG expectation. |
 //! | Public VATT, MSX build | Transfer-spacing sweep on related silicon. Published MSX measurements include successful 27-T-state spacing on tested machines. This is cross-platform timing evidence, not an SG cartridge. \[8], \[9] (`single-source` for use on SG). |
 //! | Synthetic sprite/status probe | Place five records on one line, transparent first sprite overlapping a second set pixel, then terminate the list. With F cleared expect C=1, 5S=1, index 4. Read twice outside evaluation and verify D7:5 clear on the second read. Repeat with the fifth sprite alone overlapping another to test exclusion. \[1] §2.3 (`single-source` expectation). |
-//! | Synthetic port/raster probe | Read two known bytes straddling $3FFF with safe spacing, interrupt a control pair with a status read, compare fast writes during display-off and Graphics II. Count 342 dots and 262/313 lines per frame. Use [U-0525] for overspeed values. \[1] §§2.1, 3.6 and \[3] §2.3 (`single-source` expectation). |
+//! | Synthetic port/raster probe | Read two known bytes straddling $3FFF with safe spacing, interrupt a control pair with a status read, compare fast writes during display-off and Graphics II. Count 342 dots and 262/313 lines per frame. Overspeed values follow “CPU requests and overspeed accesses”. \[1] §§2.1, 3.6 and \[3] §2.3 (`single-source` expectation). |
 //!
 //! ### I-SG1b presentation and phase conventions
 //!
@@ -127,23 +171,22 @@
 //! Actual SG/SC output calibration remains unknown ([U-0527]). The selected DAC
 //! profile and the line source determine the table, independently of pixel tags.
 //!
-//! The HACK-0016 transfer model uses the 2 µs disabled-display budget for
-//! unsupported mixed modes, which display the backdrop in this model. It
-//! samples R1.D7 at service completion when the modeled DRAM access occurs.
-//! The pin mapping specifies the permutation. Evidence for which setting an
-//! in-flight transfer uses when R1.D7 changes between the CPU strobe and
-//! service is unknown ([U-0525]).
+//! Sprites are evaluated at the first graphics dot of their line. Coincidence is
+//! sampled at each sprite dot, with the positions left of the picture folded
+//! into the first graphics dot. The chip compares the vertical positions during
+//! the preceding line (\[10], `single-source`), so only software that rewrites the
+//! sprite tables or reads the status within a line can observe the
+//! difference ([U-0525]).
 //!
 //! TI §2.3.2 includes partially and wholly offscreen sprites in coincidence
-//! (`official`). Therefore the provisional per-dot model continues testing
-//! coincidence to the right of graphics x=255, including dots beyond the
-//! captured right border. The latch timing remains under HACK-0016 ([U-0525]).
+//! (`official`). The per-dot model therefore continues testing coincidence to
+//! the right of graphics x=255, including dots beyond the captured right border.
 //!
 //! # Known unknowns
 //!
 //! - [U-0406] — Status D4–0 versus sprite evaluation
 //! - [U-0524] — U-0524 · Which RAM bytes and PSG internal states are reproducible at power-on?
-//! - [U-0525] — U-0525 · At which dot is each VRAM transfer or simultaneous status read serviced?
+//! - [U-0525] — U-0525 · Do the published slot, overspeed and status-read timings hold on Sega's boards?
 //! - [U-0526] — U-0526 · How do nonstandard mode selections and Graphics II masks differ across Sega-fitted TI parts?
 //! - [U-0527] — U-0527 · What are the measured palette levels at each stock Sega video output?
 //!
@@ -158,6 +201,10 @@
 //! 7. Timing reconstruction: <https://map.grauw.nl/articles/vdp-vram-timing/vdp-timing-2.html>
 //! 8. VATT: <https://www.msx.org/forum/msx-talk/development/vatt-vram-access-timing-tester?page=12>
 //! 9. MSX results: <https://aoineko.org/msxgl/index.php?title=VRAM_access_timing>
+//! 10. Slot schedule in Cega: <https://gitlab.com/jgemu/cega/-/blob/6748abcc5b5692eb538bc2610536577f196d63ce/src/tms9918.c> lines 38–110, 190–270, 440–450
+//! 11. Overspeed measurements (Toshiba HX-21 with TMS9928A, Toshiba HX-10D with TMS9918A): <https://github.com/openMSX/openMSX/blob/eb9a806e65/doc/internal/tms99x8-too-fast-writes/README.md>
+//! 12. Request delay in openMSX: <https://github.com/openMSX/openMSX/blob/eb9a806e65/src/video/VDP.cc> `scheduleTMS99x8VramAccess`
+//! 13. Status-read window on MSX1: <https://github.com/openMSX/openMSX/blob/70d92a8155/doc/internal/vdp-status-race/msx1/README.md>
 //!
 //!
 //! [U-0406]: archived source
@@ -170,22 +217,26 @@ mod picture;
 #[cfg(test)]
 mod tests;
 
+use core::cmp::Ordering;
 use core::num::NonZeroU32;
 use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, file, pod_enum, pod_struct};
 
+use crate::VideoHacks;
 use crate::sms::VideoSample;
-use crate::{HackId, VideoHacks};
 pub use picture::PICTURE_DOTS;
-use picture::{Mode, SpriteLine};
+use picture::SpriteLine;
 
 pub const DOTS_PER_LINE: u16 = 342;
 pub const ACTIVE_LINES: u16 = 192;
-const INPUT_HZ: u64 = 10_738_635;
 const VRAM_MASK: u16 = 0x3fff;
 const FRAME: u8 = 0x80;
 const OVERFLOW: u8 = 0x40;
 const COLLISION: u8 = 0x20;
-const TIMING: HackId = HackId::TiVdpAccessPhase;
+/// First dot that belongs to the fetches of the next line.
+const FETCH_LINE_DOT: u16 = 299;
+/// Quarter dots from a port access to the first slot it can use.
+const WRITE_DELAY: u64 = 10;
+const READ_DELAY: u64 = 19;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -235,13 +286,23 @@ impl Config {
         Self {
             part,
             input_ticks,
-            hacks: VideoHacks::TI_DEFAULT,
+            hacks: VideoHacks::STRICT,
         }
     }
 
     #[must_use]
     pub const fn dot_ticks(self) -> u64 {
         self.input_ticks.get() as u64 * 2
+    }
+
+    /// Compare a tick interval with a number of quarter dots, exactly.
+    fn cmp_quarters(self, ticks: u64, quarters: u64) -> Ordering {
+        ticks.saturating_mul(4).cmp(&(quarters * self.dot_ticks()))
+    }
+
+    /// Smallest whole tick interval of at least this many quarter dots.
+    const fn quarters_ceil(self, quarters: u64) -> u64 {
+        (quarters * self.dot_ticks()).div_ceil(4)
     }
 }
 
@@ -256,14 +317,12 @@ pub enum PortAccess {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Event {
     Video(VideoSample),
-    HackActivated { tick: u64, id: HackId },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     Past,
     DeadlineOverflow,
-    DisabledHack { tick: u64, id: HackId },
 }
 
 pub struct TiVdp {
@@ -272,32 +331,72 @@ pub struct TiVdp {
     vram: MemBlock,
 }
 
+/// Schedule of free memory cycles, see "VRAM access slots".
+#[derive(Clone, Copy)]
+enum Grid {
+    Graphics,
+    Multicolor,
+    Text,
+    Refresh,
+}
+
+impl Grid {
+    const fn is_slot(self, dot: u16) -> bool {
+        match self {
+            Self::Graphics => {
+                dot <= 229 && dot % 32 == 5
+                    || matches!(
+                        dot,
+                        259 | 261 | 291 | 293 | 295 | 297 | 299 | 321 | 323 | 325 | 327
+                    )
+            }
+            Self::Multicolor => Self::Graphics.is_slot(dot) || dot <= 255 && dot % 8 == 7,
+            Self::Text => {
+                matches!(dot, 1 | 3 | 5 | 7)
+                    || dot >= 11 && dot <= 245 && (dot - 11) % 6 == 0
+                    || dot >= 249 && dot % 2 == 1
+            }
+            Self::Refresh => {
+                dot == 1 || dot >= 5 && dot <= 257 && dot % 4 == 1 || dot >= 259 && dot % 2 == 1
+            }
+        }
+    }
+}
+
+const fn next_address(address: u16) -> u16 {
+    (address + 1) & VRAM_MASK
+}
+
+/// A CPU request that waits for the first slot at or after `ready`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct Transfer {
-    deadline: u64,
     address: u16,
     write: Option<u8>,
+    ready: u64,
 }
 
 pod_struct!(Transfer {
-    1 => deadline: u64, 2 => address: u16 => 0..0x4000, 3 => write: Option<u8>,
+    2 => address: u16 => 0..0x4000, 3 => write: Option<u8>, 4 => ready: u64,
 });
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u8)]
-enum Timing {
-    Strict,
-    Enabled,
-    Fired,
+/// The last served request. An access soon after it can still change it.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct Service {
+    tick: u64,
+    address: u16,
+    write: bool,
+    /// Read buffer from before this service.
+    buffer: u8,
 }
 
-pod_enum!(Timing: u8 { Strict = 0, Enabled = 1, Fired = 2 });
+pod_struct!(Service {
+    1 => tick: u64, 2 => address: u16 => 0..0x4000, 3 => write: bool, 4 => buffer: u8,
+});
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Scalars {
     part: TiPart,
     input_ticks: u32,
-    timing: Timing,
     registers: [u8; 8],
     address: u16,
     second: bool,
@@ -309,14 +408,18 @@ pub struct Scalars {
     next_dot: u64,
     cursor: u64,
     consumed_cursor: bool,
+    last_service: Option<Service>,
+    /// When F went from clear to set, while it stays set.
+    frame_edge: Option<u64>,
 }
 
 pod_struct!(Scalars {
-    1 => part: TiPart, 2 => input_ticks: u32, 3 => timing: Timing,
+    1 => part: TiPart, 2 => input_ticks: u32,
     4 => registers: [u8; 8], 5 => address: u16 => 0..0x4000,
     6 => second: bool, 7 => buffer: u8, 8 => transfer: Option<Transfer>,
     9 => status: u8, 10 => last_sprite: u8 => 0..32, 11 => sprites: SpriteLine,
     12 => next_dot: u64, 13 => cursor: u64, 14 => consumed_cursor: bool,
+    15 => last_service: Option<Service>, 16 => frame_edge: Option<u64>,
 });
 
 impl TiVdp {
@@ -339,11 +442,6 @@ impl TiVdp {
         Scalars {
             part: config.part,
             input_ticks: config.input_ticks.get(),
-            timing: if config.hacks.used(TIMING) {
-                Timing::Enabled
-            } else {
-                Timing::Strict
-            },
             registers: [0; 8],
             address: 0,
             second: false,
@@ -355,6 +453,8 @@ impl TiVdp {
             next_dot: 0,
             cursor: 0,
             consumed_cursor: false,
+            last_service: None,
+            frame_edge: None,
         }
     }
 
@@ -386,11 +486,6 @@ impl TiVdp {
         self.state.irq_asserted()
     }
 
-    #[must_use]
-    pub const fn fired_hacks(&self) -> VideoHacks {
-        VideoHacks::STRICT.with(TIMING, matches!(self.state.timing, Timing::Fired))
-    }
-
     /// Tick and (line, dot) of the next raster event.
     #[must_use]
     pub fn next_dot(&self) -> (u64, u16, u16) {
@@ -407,18 +502,17 @@ impl TiVdp {
     }
 
     /// Earliest pending device deadline for a board driving INT independently
-    /// of the CPU accesses. At a shared deadline, service runs before video.
+    /// of the CPU accesses. A CPU slot also starts on a dot and runs before
+    /// the video work of that dot.
     #[must_use]
-    pub fn next_event(&self) -> u64 {
-        self.state.transfer.map_or(self.state.next_dot, |transfer| {
-            transfer.deadline.min(self.state.next_dot)
-        })
+    pub const fn next_event(&self) -> u64 {
+        self.state.next_dot
     }
 
     /// Advance to an exclusive cut, leaving events at the cut pending.
     ///
     /// # Errors
-    /// Stops before a disabled hypothesis or unrepresentable deadline.
+    /// Rejects a tick already passed or an unrepresentable deadline.
     pub fn advance_until(&mut self, cut: u64, mut emit: impl FnMut(Event)) -> Result<(), Error> {
         self.advance(cut, false, &mut emit)
     }
@@ -426,7 +520,7 @@ impl TiVdp {
     /// Advance through the specified timestamp before a board samples INT.
     ///
     /// # Errors
-    /// Stops before a disabled hypothesis or unrepresentable deadline.
+    /// Rejects a tick already passed or an unrepresentable deadline.
     pub fn advance_through(&mut self, tick: u64, mut emit: impl FnMut(Event)) -> Result<(), Error> {
         self.advance(tick, true, &mut emit)
     }
@@ -435,7 +529,7 @@ impl TiVdp {
     /// The caller orders multiple strobes at the same tick.
     ///
     /// # Errors
-    /// Stops before a disabled hypothesis or unrepresentable deadline.
+    /// Rejects a tick already passed or an unrepresentable deadline.
     pub fn access(
         &mut self,
         tick: u64,
@@ -443,33 +537,107 @@ impl TiVdp {
         mut emit: impl FnMut(Event),
     ) -> Result<Option<u8>, Error> {
         self.advance(tick, true, &mut emit)?;
-        let address = self.state.address;
-        match access {
-            PortAccess::ReadStatus => {
-                let value = self.state.status;
-                self.state.status = self.state.last_sprite;
-                self.state.second = false;
-                Ok(Some(value))
-            }
-            PortAccess::ReadData => {
-                let value = self.state.buffer;
-                self.request(tick, address, None, &mut emit)?;
-                self.state.second = false;
-                Ok(Some(value))
-            }
+        let value = match access {
+            PortAccess::ReadStatus => Some(self.read_status(tick)),
+            PortAccess::ReadData => Some(self.read_data(tick)?),
             PortAccess::WriteData(value) => {
-                self.request(tick, address, Some(value), &mut emit)?;
-                self.state.second = false;
-                Ok(None)
+                self.write_data(tick, value)?;
+                None
             }
             PortAccess::WriteControl(value) => {
-                self.control(tick, value, &mut emit)?;
-                Ok(None)
+                self.control(tick, value)?;
+                return Ok(None);
             }
-        }
+        };
+        self.state.second = false;
+        Ok(value)
     }
 
-    fn control(&mut self, tick: u64, value: u8, emit: &mut impl FnMut(Event)) -> Result<(), Error> {
+    fn read_status(&mut self, tick: u64) -> u8 {
+        let mut value = self.state.status;
+        let mut left = self.state.last_sprite;
+        if let Some(edge) = self.state.frame_edge {
+            // Quarter dots after the edge: last read that leaves F pending,
+            // first read that sees F.
+            let (kept, seen) = match self.config.part {
+                TiPart::Tms9918a => (15, 21),
+                TiPart::Tms9928a | TiPart::Tms9929a => (13, 24),
+            };
+            let age = tick - edge;
+            if self.config.cmp_quarters(age, seen).is_lt() {
+                value &= !FRAME;
+            }
+            if self.config.cmp_quarters(age, kept).is_le() {
+                left |= FRAME;
+            } else {
+                self.state.frame_edge = None;
+            }
+        }
+        self.state.status = left;
+        value
+    }
+
+    fn read_data(&mut self, tick: u64) -> Result<u8, Error> {
+        let value = self.state.buffer;
+        if let Some(mut pending) = self.state.transfer {
+            if pending.write.is_some() {
+                pending.write = None;
+                self.state.transfer = Some(pending);
+                return Ok(value);
+            }
+            // Less than half a dot away, only the next dot can be the slot.
+            let (next, line, dot) = self.next_dot();
+            let imminent = next >= pending.ready
+                && self.config.cmp_quarters(next - tick, 2).is_lt()
+                && self.is_cpu_slot(line, dot);
+            if !imminent {
+                return Ok(value); // This request is lost.
+            }
+            pending.address = next_address(pending.address);
+            self.state.transfer = Some(pending);
+            self.state.address = next_address(self.state.address);
+            return Ok(value);
+        }
+        if let Some(mut last) = self.state.last_service
+            && !last.write
+            && self.config.cmp_quarters(tick - last.tick, 9).is_lt()
+        {
+            last.address = next_address(last.address);
+            self.state.buffer = self.read_vram(usize::from(last.address));
+            self.state.address = next_address(self.state.address);
+            self.state.last_service = Some(last);
+            return Ok(last.buffer);
+        }
+        self.request(tick, self.state.address, None)?;
+        Ok(value)
+    }
+
+    fn write_data(&mut self, tick: u64, value: u8) -> Result<(), Error> {
+        if let Some(pending) = &mut self.state.transfer {
+            // Only a second write advances the address once more.
+            if pending.write.replace(value).is_some() {
+                self.state.address = next_address(self.state.address);
+            }
+        } else {
+            // The previous write still drives its address for a short time.
+            let overlap = self.state.last_service.filter(|last| {
+                last.write && self.config.cmp_quarters(tick - last.tick, 26).is_lt()
+            });
+            if overlap.is_some_and(|last| self.config.cmp_quarters(tick - last.tick, 18).is_lt()) {
+                self.state.address = next_address(self.state.address);
+            } else {
+                self.request(tick, self.state.address, Some(value))?;
+            }
+            if let Some(last) = overlap {
+                self.write_vram(last.address, value);
+            }
+        }
+        self.state.buffer = value;
+        Ok(())
+    }
+
+    fn control(&mut self, tick: u64, value: u8) -> Result<(), Error> {
+        self.state.last_service = None;
         // Low-address updates on the first byte and register commands follow
         // the spec's single-source host address side effects.
         let low = self.state.address & 0xff;
@@ -480,7 +648,15 @@ impl TiVdp {
         }
         let address = (u16::from(value & 0x3f) << 8) | low;
         match value >> 6 {
-            0 => self.request(tick, address, None, emit)?,
+            0 => {
+                if let Some(pending) = &mut self.state.transfer {
+                    pending.address = address;
+                    pending.write = None;
+                    self.state.address = next_address(address);
+                } else {
+                    self.request(tick, address, None)?;
+                }
+            }
             1 => self.state.address = address,
             2 | 3 => {
                 self.state.address = address;
@@ -492,49 +668,47 @@ impl TiVdp {
         Ok(())
     }
 
-    fn request(
-        &mut self,
-        tick: u64,
-        address: u16,
-        write: Option<u8>,
-        emit: &mut impl FnMut(Event),
-    ) -> Result<(), Error> {
-        let budget_ns = if !self.display_enabled() || self.in_vertical_refresh_budget(tick) {
-            2_000
+    /// Queue a request while no other one waits.
+    fn request(&mut self, tick: u64, address: u16, write: Option<u8>) -> Result<(), Error> {
+        let delay = if write.is_some() {
+            WRITE_DELAY
         } else {
-            match self.mode() {
-                Mode::GraphicsI | Mode::GraphicsII => 8_000,
-                Mode::Text => 3_100,
-                Mode::Multicolor => 3_500,
-                Mode::Mixed => 2_000,
-            }
+            READ_DELAY
         };
-        let duration = self.budget_ticks(budget_ns);
-        let deadline = tick.checked_add(duration).ok_or(Error::DeadlineOverflow)?;
-        self.require_timing(tick, emit)?;
+        let ready = tick
+            .checked_add(self.config.quarters_ceil(delay))
+            .ok_or(Error::DeadlineOverflow)?;
         self.state.transfer = Some(Transfer {
-            deadline,
             address,
             write,
+            ready,
         });
-        self.state.address = (address + 1) & VRAM_MASK;
+        self.state.address = next_address(address);
         Ok(())
     }
 
-    fn budget_ticks(&self, nanoseconds: u64) -> u64 {
-        let ticks = u128::from(nanoseconds)
-            * u128::from(INPUT_HZ)
-            * u128::from(self.config.input_ticks.get());
-        u64::try_from(ticks.div_ceil(1_000_000_000)).unwrap()
-    }
-
-    fn in_vertical_refresh_budget(&self, tick: u64) -> bool {
-        let line_ticks = self.config.dot_ticks() * u64::from(DOTS_PER_LINE);
-        let phase = tick % (line_ticks * u64::from(self.config.part.lines_per_field()));
-        let frame_edge = line_ticks * u64::from(ACTIVE_LINES);
-        // TI's guaranteed fast interval begins at the frame interrupt.
-        // Outside it, use the conservative budget for the display mode.
-        (frame_edge..frame_edge + self.budget_ticks(4_300_000)).contains(&phase)
+    /// Whether a CPU memory cycle starts at this dot in the grid in force.
+    fn is_cpu_slot(&self, line: u16, dot: u16) -> bool {
+        let last_line = self.config.part.lines_per_field() - 1;
+        let fetch_line = if dot < FETCH_LINE_DOT {
+            line
+        } else if line == last_line {
+            0
+        } else {
+            line + 1
+        };
+        let fetching = fetch_line < ACTIVE_LINES || fetch_line == last_line;
+        let r1 = self.state.registers[1];
+        let grid = if !self.display_enabled() || !fetching {
+            Grid::Refresh
+        } else if r1 & 0x10 != 0 {
+            Grid::Text
+        } else if r1 & 8 != 0 {
+            Grid::Multicolor
+        } else {
+            Grid::Graphics
+        };
+        grid.is_slot(dot)
     }
 
     fn advance(
@@ -549,28 +723,14 @@ impl TiVdp {
             return Err(Error::Past);
         }
         loop {
-            let at = self.next_event();
+            let at = self.state.next_dot;
             if at > tick || (at == tick && !inclusive) {
                 break;
             }
-            let next_dot = if self.state.next_dot == at {
-                Some(
-                    at.checked_add(self.config.dot_ticks())
-                        .ok_or(Error::DeadlineOverflow)?,
-                )
-            } else {
-                None
-            };
-            if self
-                .state
-                .transfer
-                .is_some_and(|pending| pending.deadline == at)
-            {
-                self.service_transfer();
-            }
-            if let Some(next) = next_dot {
-                self.step_dot(next, emit)?;
-            }
+            let next = at
+                .checked_add(self.config.dot_ticks())
+                .ok_or(Error::DeadlineOverflow)?;
+            self.step_dot(next, emit);
             self.set_cursor(at, true);
         }
         self.set_cursor(tick, inclusive);
@@ -582,27 +742,31 @@ impl TiVdp {
         self.state.cursor = tick;
     }
 
-    fn service_transfer(&mut self) {
-        let pending = self.state.transfer.take().unwrap();
-        let physical = self.physical_address(usize::from(pending.address));
-        self.state.buffer = if let Some(value) = pending.write {
-            let _ = self.vram.write(physical, &[value]);
-            value
-        } else {
-            self.vram.bytes()[physical]
+    /// Perform the waiting request in the slot that starts at this dot.
+    fn service_transfer(&mut self, tick: u64, line: u16, dot: u16) {
+        let Some(pending) = self.state.transfer else {
+            return;
         };
+        if tick < pending.ready || !self.is_cpu_slot(line, dot) {
+            return;
+        }
+        self.state.transfer = None;
+        self.state.last_service = Some(Service {
+            tick,
+            address: pending.address,
+            write: pending.write.is_some(),
+            buffer: self.state.buffer,
+        });
+        if let Some(value) = pending.write {
+            self.write_vram(pending.address, value);
+        } else {
+            self.state.buffer = self.read_vram(usize::from(pending.address));
+        }
     }
 
-    fn require_timing(&mut self, tick: u64, emit: &mut impl FnMut(Event)) -> Result<(), Error> {
-        match self.state.timing {
-            Timing::Strict => Err(Error::DisabledHack { tick, id: TIMING }),
-            Timing::Enabled => {
-                self.state.timing = Timing::Fired;
-                emit(Event::HackActivated { tick, id: TIMING });
-                Ok(())
-            }
-            Timing::Fired => Ok(()),
-        }
+    fn write_vram(&mut self, address: u16, value: u8) {
+        let physical = self.physical_address(usize::from(address));
+        let _ = self.vram.write(physical, &[value]);
     }
 
     fn read_vram(&self, address: usize) -> u8 {
@@ -628,7 +792,7 @@ impl Stateful for TiVdp {
     type Scalars = Scalars;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"TIVD";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &Config {
         &self.config
@@ -643,16 +807,12 @@ impl Stateful for TiVdp {
     }
 
     fn validate(s: &Scalars, config: &Config) -> Result<(), StateError> {
-        if (s.part, s.input_ticks, s.timing != Timing::Strict)
-            != (
-                config.part,
-                config.input_ticks.get(),
-                config.hacks.used(TIMING),
-            )
-        {
+        if (s.part, s.input_ticks) != (config.part, config.input_ticks.get()) {
             return Err(StateError::IncompatibleOption("TI VDP configuration"));
         }
         let pending = |tick| tick > s.cursor || tick == s.cursor && !s.consumed_cursor;
+        let line = config.dot_ticks() * u64::from(DOTS_PER_LINE);
+        let field = line * u64::from(config.part.lines_per_field());
         if s.address > VRAM_MASK
             || s.last_sprite >= 32
             || !s.sprites.valid()
@@ -660,10 +820,19 @@ impl Stateful for TiVdp {
             || s.next_dot - s.cursor > config.dot_ticks()
             || s.next_dot % config.dot_ticks() != 0
             || s.transfer.is_some_and(|transfer| {
-                !pending(transfer.deadline)
-                    || transfer.address > VRAM_MASK
-                    || s.timing != Timing::Fired
+                // Every grid has a slot at dot 259, so no request waits a line.
+                transfer.address > VRAM_MASK
+                    || transfer.ready > s.cursor.saturating_add(config.quarters_ceil(READ_DELAY))
+                    || s.cursor.saturating_sub(transfer.ready) >= line
             })
+            || s.last_service.is_some_and(|last| {
+                last.address > VRAM_MASK
+                    || pending(last.tick)
+                    || last.tick % config.dot_ticks() != 0
+            })
+            || s.frame_edge.is_some() != (s.status & FRAME != 0)
+            || s.frame_edge
+                .is_some_and(|edge| pending(edge) || edge % field != line * u64::from(ACTIVE_LINES))
         {
             return Err(StateError::InvalidScalar);
         }
@@ -691,13 +860,12 @@ impl Scalars {
         self.status & FRAME != 0 && self.registers[1] & 0x20 != 0
     }
 
-    /// The raster and the pending service must belong to this exclusive cut.
+    /// The raster must belong to this exclusive cut.
     #[must_use]
     pub fn valid_at_cut(&self, cut: u64, config: Config) -> bool {
         let period = config.dot_ticks();
         self.next_dot == cut.div_ceil(period).saturating_mul(period)
             && (self.cursor < cut || self.cursor == cut && !self.consumed_cursor)
-            && self.transfer.is_none_or(|t| t.deadline >= cut)
     }
 
     /// Visit the TI instance in a File state, standalone or in a composition.
@@ -709,7 +877,7 @@ impl Scalars {
             TiVdp::CHUNK,
             &file::Schema {
                 tag: TiVdp::CHUNK,
-                version: 1,
+                version: TiVdp::VERSION,
                 previous: None,
             },
             self,

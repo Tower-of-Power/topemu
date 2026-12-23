@@ -982,11 +982,17 @@ pcfx-exe-invalid = PC-FXGA のプログラムを読み込めませんでした: 
 # Context: Refusal to export PC-FX backup memory onto the file the console is saving to.
 pcfx-export-live = 別のファイルを選んでください。このファイルには本体がバックアップメモリを保存しています。
 
+# Context: BIOS settings row: firmware of the NEC module for the Pioneer LaserActive. Product name. Room: ~44 characters.
 settings-bios-slot-pce-nec-pac = LaserActive NEC PAC
+# Context: BIOS settings row and launch-failure text: LaserActive NEC PAC firmware. Room: one line.
 pce-ld-bios-missing = NEC PAC のファームウェアが見つかりません。
+# Context: BIOS settings row and launch-failure text: LaserActive NEC PAC firmware. Room: one line.
 pce-ld-bios-invalid = 検証済みの 512 KiB の NEC PAC ファームウェアイメージを選択してください。
+# Context: BIOS settings row and launch-failure text: LaserActive NEC PAC firmware. Room: one line.
 pce-ld-bios-region = 選択したファームウェア（{ $found }）は別の地域用です。
+# Context: BIOS settings row and launch-failure text: LaserActive NEC PAC firmware. Room: one line.
 pce-ld-bios-required = LD-ROM² にはこの地域用の NEC PAC ファームウェアが必要です。
+# Context: Launch failure: the LaserDisc image cannot be used. Room: one line.
 pce-ld-media-invalid = LD-ROM² イメージを開けませんでした。
 
 ## Atari 5200 (M-A52, ADR-0036 section 6).
@@ -1045,6 +1051,7 @@ jag-saves-memory-track = Memory Track(全ディスク共通)
 jag-saves-cartridge = カートリッジの EEPROM
 # Context: Jaguar save manager: the cartridge has no save memory. Room: one line.
 jag-saves-none = このカートリッジにはセーブ用のメモリがありません。
+# Context: Jaguar save manager for a disc game without the Memory Track save cartridge. Room: two lines.
 jag-saves-no-memory-track = Memory Track は装着されていません。設定 → BIOS でカートリッジイメージを選び、「Memory Track」の設定を確認してください。
 # Context: Jaguar save manager opened without a game. Room: two lines.
 jag-saves-choose-game = カートリッジのセーブデータを管理するには、ゲームの設定を開いてください。

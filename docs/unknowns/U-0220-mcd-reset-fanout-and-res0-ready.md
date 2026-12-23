@@ -29,7 +29,7 @@ A program upload that assumes the wrong preserved registers will boot into a sta
 - **B `segacd.c:19–20,703–708,799–804`** (`single-source`) — Models a 100 ms busy window (5,000,000 CD clocks), but opens it on a write of **1** to bit 0. A write of 0, which is what the BIOS and the manual use, reads ready immediately.
 - **G `scd.c:590–595,833–841,1858–1900`** — The read always returns 1. A write of 0 resets the CDC mode register, stopwatch, timer, IRQ mask and pending requests, CDD/CDC/stamp/PCM state and the registers from `$FF8030` up. Mailboxes, flags, memory mode, LEDs and the Main-visible IFL2 bit are kept.
 - **A `io-internal.cpp:4–7,196–199`** — The read always returns 1. A write of 0 resets only the drive. Its comment says the bit should stay low for about 100 ms.
-- **M1e trace** (report; this project's emulation, not a hardware measurement) — Under a 5,000,000-edge busy, all three regional retail BIOSes repeat RES0 and never finish Sub initialization. A diagnostic build with an immediate ready bit gets past it (`crates/top-core/src/mcd/gate.rs` §13.1).
+- **M1e trace** (report; this project's emulation, not a hardware measurement) — Under a 5,000,000-edge busy, all three regional retail BIOSes repeat RES0 and never finish Sub initialization. A diagnostic build with an immediate ready bit gets past it (`crates/top-mcd/src/gate.rs` §13.1).
 
 ## How it could be settled
 
@@ -37,7 +37,7 @@ On MCD1 and MCD2, fill sentinel patterns in PRG-RAM, Word RAM, the mailbox, WP, 
 
 ## Current implementation choice
 
-Spec [`crates/top-core/src/mcd/gate.rs` §4.1](../../crates/top-core/src/mcd/gate.rs) (2026-12-10, after the M1e trace) is the implementation contract for both non-strict profiles. The ready bit reads 1 immediately, and RES0 applies G's fan-out. Strict mode keeps the `ResetFanout` stop at the write. The 100 ms busy and the exact fan-out on hardware stay open here. Code before that change held the bit at 0 for 5,000,000 CD edges and reset only the PCM. No hack is registered: this is the reference behaviour (`consensus` for the ready bit, `single-source` G for the fan-out).
+Spec [`crates/top-mcd/src/gate.rs` §4.1](../../crates/top-mcd/src/gate.rs) (2026-12-10, after the M1e trace) is the implementation contract for both non-strict profiles. The ready bit reads 1 immediately, and RES0 applies G's fan-out. Strict mode keeps the `ResetFanout` stop at the write. The 100 ms busy and the exact fan-out on hardware stay open here. Code before that change held the bit at 0 for 5,000,000 CD edges and reset only the PCM. No hack is registered: this is the reference behaviour (`consensus` for the ready bit, `single-source` G for the fan-out).
 
 ## Open spec-review point: RES0 while the stamp engine is busy
 

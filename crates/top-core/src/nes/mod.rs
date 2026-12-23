@@ -8,6 +8,24 @@
 //! UMC UA6527P ÷15 / UA6538 Dendy-class board profile. The Famicom Disk
 //! System RAM adapter attaches in place of a cartridge. \[1]\[2]\[3] (consensus).
 //!
+//! # Physical units and connectors
+//!
+//! | Physical unit | Implementation | Needs the kernel? |
+//! | --- | --- | --- |
+//! | NES-001, NES-101, PAL NES, HVC-001, HVC-101, Dendy boards | `machine`, `top_nes::profile`, `scheduler`, `state` | Assembly only |
+//! | Ricoh CPU, APU and OAM/DMC DMA | `top-6502`, `top-apu`, `top_nes::cpu`, `apu_stub`, `dma` | Scheduler hookup only |
+//! | PPU and CIRAM | `top-ppu`, `ppu_regs` | No |
+//! | NES 72-pin / Famicom 60-pin cartridge slot | `board::NesBoard` | No in production |
+//! | NROM, discrete, MMC1/2/3/4/5, FME-7, VRC2/4/6/7, Namco 163 and tier-2 cartridges | `top-cart::nes` | No |
+//! | Sunsoft 5B PSG and VRC7 OPLL | `top_nes::{sunsoft5b, vrc7_audio}` | No |
+//! | Game Genie pass-through | `top_nes::game_genie`, `machine` | Board routing only |
+//! | FDS HVC-023 RAM adapter, HVC-022 drive, drive connection and Quick Disk | `top-cart::nes::fds` | No |
+//! | NES/Famicom 7-pin controller ports, hardwired pad leads, DA-15 and bottom expansion wiring | `top_nes::{joy, profile}`, `machine`, `top_io::nes` | Board routing only |
+//! | Standard pads and RF Famicom pad 2 microphone | `top_nes::joy` | No |
+//! | Zapper, Four Score, Hori 4 Players, Vaus, Power Pad, Family Trainer, SNES Mouse and passive adapter | `top_io::nes`, `top_nes::joy` | No |
+//! | HVC-007 Family BASIC keyboard and HVC-008 Data Recorder | `top_nes::family_basic`, `top_io::nes_famibasic`, `top_io::cassette` | No |
+//! | HVC-031 3D glasses and HVC-032 adapter | `shutter` | No; depends on Sega's shared eye type |
+//!
 //! # Overview
 //!
 //! The CPU package contains a 6502 with decimal correction disabled, the
@@ -527,20 +545,15 @@ mod board_view;
 mod cheats;
 mod debug;
 mod dma;
-mod family_basic;
+mod ext;
 mod fault_probe;
-mod joy;
 mod machine;
 mod nrom;
-mod nsf;
 mod ppu_regs;
 mod ppu_view;
-mod profile;
 mod scheduler;
 mod shutter;
 mod state;
-mod sunsoft5b;
-mod vrc7_audio;
 
 #[cfg(test)]
 mod apu_tests;
@@ -620,6 +633,8 @@ pub use top_io::nes::{
     ZapperTrigger, four_score_turbo_half_period_ticks, snes_mouse_magnitude, zapper_luminance_mv,
     zapper_persistence_dots, zapper_pixel_persistence_ticks, zapper_trigger_release_ticks,
 };
+pub use top_nes::cpu::RicohCpu;
+use top_nes::{joy, profile, sunsoft5b, vrc7_audio};
 pub use top_ppu::{
     DotClass, NesVideoEvidence, NesVideoMetadata, PpuRevision, carrier_phase_at_dot, nesv_digest,
 };
@@ -647,30 +662,46 @@ pub use dma::{
     NES_MASTER_DMC_DMA, NES_MASTER_OAM_DMA, ScriptedDmcAction, ScriptedDmcEvent,
     ScriptedDmcRequester, contiguous_controller_oe, next_dmc_addr,
 };
-pub use family_basic::{FamilyBasicState, NesTapeImage};
+pub use ext::{NesDebugExt, NesExt, NesStateExt};
 pub use fault_probe::NesFaultProbe;
-pub use joy::{JoyButton, JoyPortsState};
-pub use machine::{NesMachine, NesPowerOnError, NesRasterPosition, RicohCpu};
+pub use machine::{NesMachine, NesPowerOnError, NesRasterPosition};
 pub use nrom::{Mirroring, NromCart, NromLoadError, NromPrgRamPolicy};
-pub use nsf::{
-    Nsf2FeatureMask, NsfBoardCadence, NsfBoardConfig, NsfBoardError, NsfExpansionMask,
-    NsfExpansionSamples, NsfMixLevels, NsfPlayerBoard, NsfVrc7Chip, NsfVrc7Config,
-};
 pub use ppu_regs::PpuRegState;
 pub use ppu_view::{NesChrBankMap, NesChrBankSelect, NesPpuSnapshot, physical_nametable_pages};
-pub use profile::{NesConfig, NesConsoleProfile, PowerOnRamPattern};
 pub use scheduler::{NesFrameRun, NesFrameSteps, NesFrameWorkspace};
 pub use state::{
     Core1Snapshot, Core1SnapshotError, NesBootMedia, NesContinuation, NesFileTools, NesHostEvent,
     NesHostEventError, NesSnapshotScalars,
 };
-pub use sunsoft5b::{Sunsoft5bAudio, scale_sunsoft5b};
 pub use top_6502::{AccessKind as NesCpuAccess, Registers as NesCpuRegisters};
 pub use top_io::{
     cassette::{CassetteKey, CassetteRate},
     nes_famibasic::FamilyBasicKey,
 };
-pub use vrc7_audio::{NVRC_CHUNK, NVRC_VERSION, Vrc7AudioState};
+pub use top_nes::family_basic::{FamilyBasicState, NesTapeImage};
+pub use top_nes::joy::{JoyButton, JoyPortsState};
+pub use top_nes::nsf::{
+    Nsf2FeatureMask, NsfBoardCadence, NsfBoardConfig, NsfBoardError, NsfExpansionMask,
+    NsfExpansionSamples, NsfMixLevels, NsfPlayerBoard, NsfVrc7Chip, NsfVrc7Config,
+};
+pub use top_nes::profile::{NesConfig, NesConsoleProfile, PowerOnRamPattern};
+pub use top_nes::sunsoft5b::{Sunsoft5bAudio, scale_sunsoft5b};
+pub use top_nes::vrc7_audio::{NVRC_CHUNK, NVRC_VERSION, Vrc7AudioState};
 
 /// Native NES / Famicom / Dendy family marker for [`crate::System`].
 pub struct Nes;
+
+/// The family's extension traits for [`crate::System`].
+pub mod prelude {
+    pub use super::{NesDebugExt, NesExt, NesStateExt};
+}
+
+mod owner {
+    /// Capability for editing and running the NES machine.
+    pub struct Key(());
+    pub(super) const KEY: Key = Key(());
+}
+
+impl crate::MachineOwner for Nes {
+    type Key = owner::Key;
+}

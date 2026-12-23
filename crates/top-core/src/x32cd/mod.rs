@@ -30,6 +30,34 @@
 //! senses the child image separately. A non-bootable backup cartridge
 //! requires separate evidence (§8; U-0806).
 //!
+//! # Unit inventory
+//!
+//! This family adds one physical board of its own, the paged RAM cartridge.
+//! Everything else joins units owned by `md`, `mcd` and `x32`.
+//!
+//! ```text
+//! Unit or connector            Module                          Kernel
+//! Paged RAM cartridge (PCB)    top-cart x32cd::ram_cart        no
+//! Mega Drive console           md (MdMachine)                  yes
+//! 32X adapter, both SH-2s      x32 (XIsland, XLink)            yes
+//! Mega CD unit                 mcd (CdIsland, CdLink)          yes
+//! Mega EverDrive PRO board     x32::pro                        no
+//! Cartridge slot select        x32::map (CartridgeSlot)        no
+//! Stacked bus decode           md::adapter (run_32xcd)         yes
+//! Joint run loop               driver                          yes
+//! Master and resource maps     ids                             yes
+//! Power-on, state, identity    mod                             yes
+//! File save                    file                            yes
+//! Exact stops, inspection      debugger                        yes
+//! Host entry points            session                         yes
+//! ```
+//!
+//! The hand-written combinations are `S32xCd` itself, its `advance` over
+//! `CdPlayView::advance_slices` (Play) and `CdPlayView::advance_serial`
+//! (Exact), and the two resource projections in `ids`. The kernel's CD observation bank
+//! takes `CD_SLOTS`, `LocalMaster`, `tables`, `cd_reservation`,
+//! `cd_application` and `cd_probe` from `ids`.
+//!
 //! # Register / port map
 //!
 //! ```text
@@ -128,8 +156,9 @@
 //!    on ADEN but applies no blanket ADEN check to I/O; preserve
 //!    device-specific FM and busy checks. R pp. 15–16, 21–27, 36–45
 //!    (official \[7]) for locations; A `m32x/bus-external.cpp:1–15,44–63`,
-//!    `m32x/io-external.cpp:1–170,271–383` \[1]. Pre-enable response unknown,
-//!    U-0201.
+//!    `m32x/io-external.cpp:1–170,271–383` \[1]. Before ADEN the ID,
+//!    adapter control and COMM respond as in `crates/top-core/src/x32/map.rs`;
+//!    the other offsets are unknown, U-0201.
 //! 4. **Other MD initiators — Z80.** The bank selects a 32 KiB Main page for
 //!    `$8000–$FFFF`; preserve the low 15 bits, byte parity and originating
 //!    master. Thus bank `$40` reaches Word RAM on pure disc and native
@@ -220,8 +249,9 @@
 //!    when the adapter FIFO survives; a subsequent push/pop updates the two
 //!    DREQ0 inputs (§10). Restart through RES preserves the SH scheduling
 //!    clock \[1] (`m32x/bus-internal.cpp:1–9`, `m32x/sh7604.cpp:117–137`,
-//!    `sh2.cpp:32–64`, `exceptions.cpp:1–15`, `thread.cpp:60–64`). A's
-//!    initial REN is a model value; the physical edge remains U-0201. Keep
+//!    `sh2.cpp:32–64`, `exceptions.cpp:1–15`, `thread.cpp:60–64`). REN
+//!    reads 1 throughout (`crates/top-core/src/x32/map.rs`, consensus); its
+//!    physical rise time remains U-0201. Keep
 //!    `crates/top-core/src/mcd/mod.rs` §4 for reset *inside* the CD: Main's forced
 //!    gate initialization (word `$FF00` at `$A12002`, then bytes 3, 2, 0 at
 //!    `$A12001`) targets Sub functions including refresh, interrupts and
@@ -652,7 +682,7 @@
 //! - [U-0806] — Combined backup-cartridge select/CART result.
 //! - [U-0807] — Other disc designations and hybrid fallback.
 //! - [U-0808] — Relative audio levels and overload.
-//! - [U-0201] — x32 pre-enable decode; SH initial REN edge.
+//! - [U-0201] — x32 pre-enable decode outside ID, control and COMM; REN rise time.
 //! - [U-0203], [U-0056] — DREQ count edge, abort and multiple consumers.
 //! - [U-0021] — Word RAM DMA first word/end state; U-0205, U-0550,
 //!   U-0220 — reset retention; U-0222 — CD H-INT high word/byte writes;
@@ -714,7 +744,6 @@ mod debugger;
 mod driver;
 pub(super) mod file;
 pub(crate) mod ids;
-pub(crate) mod ram_cart;
 mod session;
 
 use alloc::{boxed::Box, vec::Vec};
@@ -728,6 +757,8 @@ use top_state::{
 };
 use top_time::{Time, Timebase};
 
+pub(crate) use top_cart::x32cd::ram_cart;
+
 use crate::{
     Board, CdBios, CdLoadError, CdMachine, CdToc, Composition, Exec, Execution, FieldInterval,
     MdCd, MdLoadError, MdMachine, MdOptions, Mode1Config, Observer, ResourceTable, Rewind,
@@ -739,7 +770,7 @@ use crate::{
     x32::{
         XIsland, XLink, XScalars,
         cooperative::MainService,
-        map::{BootPolicy, CartridgeSlot},
+        map::{CartridgeSlot, RETIRED_BOOT_BITS},
     },
 };
 
@@ -863,7 +894,7 @@ pub struct Config {
     pcb: Option<ram_cart::PcbConfig>,
     pro: Option<crate::x32::pro::Config>,
     overlay: Box<[u8; 256]>,
-    policy: BootPolicy,
+    strict: bool,
     service: MainService,
     profile: Profile,
     initial_video: crate::x32::InitialVideo,
@@ -915,7 +946,7 @@ impl Scalars {
             || self.projected != self.x.edge()
             || !link.map.valid()
             || link.map.vres_at.is_some_and(|at| at >= self.projected)
-            || link.map.boot_fired & !c.policy.enabled(crate::VideoHacks::STRICT).bits() != 0
+            || link.map.boot_fired & !RETIRED_BOOT_BITS != 0
             || link
                 .irq_edges
                 .iter()
@@ -932,7 +963,7 @@ impl Scalars {
             let x = owner == MdLink::X32;
             if cd != (owner == MdLink::Cd)
                 || x != (c.profile == Profile::Exact
-                    && md.pending_tagged_comm(slot, link.map.aden, x, c.policy))
+                    && md.pending_tagged_comm(slot, link.map.aden, x))
             {
                 return Err(StateError::InvalidScalar);
             }
@@ -1052,6 +1083,7 @@ impl Stateful for Machine {
 
 impl Composition for S32xCd {
     type Machine = Machine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
 
     fn table(kind: TableKind) -> &'static ResourceTable {
         ids::tables(kind).0
@@ -1142,7 +1174,7 @@ impl Composition for S32xCd {
 }
 
 fn continuation_identity() -> [u64; 4] {
-    let [main, sound] = md::continuation_identity();
+    let [main, sound] = crate::cpu_identity::continuation_identity();
     let sh = top_sh7604::CONTINUATION_REVISIONS.map(u16::to_be_bytes);
     [
         main,
@@ -1192,7 +1224,8 @@ impl Config {
                     u8::from(pcb.write_protected),
                 ]
             });
-            let policy = [self.policy.comm, self.policy.ren, self.policy.strict].map(u8::from);
+            // Former HACK-0018 and HACK-0019 switches, then strict.
+            let policy = [1, 1, u8::from(self.strict)];
             let service = self.service.play_identity(false);
             let tables = [TableKind::Fast, TableKind::Exact]
                 .map(|kind| S32xCd::table(kind).fingerprint().to_be_bytes());
@@ -1669,15 +1702,15 @@ impl System<S32xCd> {
             }
         }
         mcd::validate_disc_set(&discs, inserted)?;
-        // Save the adapter switches here so only the 32X policy binds them in the identity.
-        let policy = BootPolicy::from_options(options);
-        if (profile == Profile::Play && policy.strict)
+        let strict = options.strict_video;
+        if (profile == Profile::Play && strict)
             || options
                 .video_hacks
                 .is_some_and(|bits| bits.used(crate::HackId::X32FastCartridgeRom))
         {
             return Err(CdLoadError::InvalidProfile);
         }
+        // Older configs and movies can carry the two retired adapter bits.
         options.video_hacks = options.video_hacks.map(|bits| {
             bits.with(crate::HackId::X32PreEnableComm, false)
                 .with(crate::HackId::X32ResetEnable, false)
@@ -1690,7 +1723,7 @@ impl System<S32xCd> {
                 toc: CdToc::default(),
                 phase,
                 drive_phase,
-                strict: policy.strict,
+                strict,
                 word: crate::WordRamProfile::default(),
             },
             image,
@@ -1723,7 +1756,7 @@ impl System<S32xCd> {
                 pro: pro_config,
                 overlay,
                 profile,
-                policy,
+                strict,
                 service,
                 adapter_firmware,
             },
@@ -1813,6 +1846,7 @@ pub(crate) mod differential;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::md::MdPass;
     use crate::{CD_BIOS_LEN, CdBiosStatus, CdModel, CdRegion, CdTrack, MemClass, Time};
     use alloc::vec;
     use top_state::Slot;
@@ -1933,6 +1967,12 @@ mod tests {
             let mut p = power(boot, Profile::Play);
             p.options.strict_video = true;
             assert_eq!(build(p).err(), Some(CdLoadError::InvalidProfile));
+            for profile in [Profile::Play, Profile::Exact] {
+                let mut p = power(boot, profile);
+                p.options.video_hacks =
+                    Some(MdOptions::DEFAULT_HACKS.with(crate::HackId::X32FastCartridgeRom, true));
+                assert_eq!(build(p).err(), Some(CdLoadError::InvalidProfile));
+            }
             let mut p = power(boot, Profile::Exact);
             p.inserted = Some(1);
             assert_eq!(build(p).err(), Some(CdLoadError::InvalidProfile));
@@ -1959,7 +1999,6 @@ mod tests {
             m.cd.assert_cold(&m.links.cd);
             m.x.assert_cold(slot);
             assert_eq!(m.config.slot, slot);
-            assert!(m.config.policy.ren);
             let map = &mut m.links.x.map;
             assert!(map.released && !map.aden && !map.rv && !map.irq.fm);
             assert_eq!(
@@ -2530,6 +2569,21 @@ mod tests {
             }
             assert_eq!(system.cut(), at);
             assert_eq!(hash(&mut system), before);
+        }
+    }
+
+    #[test]
+    fn retired_firing_bits_load_and_other_bits_do_not() {
+        let system = build(power(Boot::Disc, Profile::Exact)).unwrap();
+        let machine = &system.machine.sys;
+        let mut s = S32xCd::scalar_seed(machine);
+        assert_eq!(s.link.map.boot_fired, 0);
+        for bit in 0..32 {
+            s.link.map.boot_fired = 1 << bit;
+            assert_eq!(
+                Machine::validate(&s, machine.config()).is_ok(),
+                RETIRED_BOOT_BITS & 1 << bit != 0
+            );
         }
     }
 

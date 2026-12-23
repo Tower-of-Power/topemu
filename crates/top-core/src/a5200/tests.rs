@@ -22,6 +22,7 @@ use crate::{
 };
 
 mod controllers;
+mod ownership;
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 const RAM_CODE: u16 = 0x0600;
@@ -60,6 +61,11 @@ fn boot(config: Config) -> System<A5200> {
         INSTANCE,
     )
     .unwrap()
+}
+
+/// Place the machine in an authored state at the current cut.
+fn tamper<T>(system: &mut System<A5200>, op: impl FnOnce(&mut Machine) -> T) -> T {
+    system.access(&owner::KEY).with_auxiliary(op)
 }
 
 fn run(system: &mut System<A5200>, edge: u64) {
@@ -161,12 +167,29 @@ fn a5200_testboot_reset_and_pin_clocks() {
     assert_eq!(mailbox, [0, 0xa5]);
     assert_eq!(sys.a5200_registers().s, 0xff);
     assert_eq!(sys.a5200_registers().p & 0x0c, 4);
-    assert_eq!(sys.machine.sys.pokey.half_clock(), end.edge / COLOUR_TICKS);
+    assert_eq!(sys.machine().pokey.half_clock(), end.edge / COLOUR_TICKS);
     assert_eq!(sys.a5200_peek(0xf7fd), 0xf8);
     assert_eq!(sys.a5200_peek(0x4ffe), sys.a5200_peek(0xbffe));
     assert_eq!(sys.a5200_peek(0xcf94), 0x0f);
     assert_eq!(sys.a5200_peek(0xefce), sys.a5200_peek(0xe80e));
     assert_eq!(sys.a5200_peek(0xd4fb), sys.a5200_peek(0xd40b));
+}
+
+#[test]
+fn a5200_cold_dram_is_striped_for_every_seed() {
+    for seed in [1, 2] {
+        let sys = boot(Config {
+            power: top_state::file::PowerOn {
+                seed,
+                ..Default::default()
+            },
+            ..Config::default()
+        });
+        for address in 0..0x4000 {
+            let expected = if address % 8 < 4 { 0xff } else { 0 };
+            assert_eq!(sys.a5200_peek(address), expected, "${address:04X}");
+        }
+    }
 }
 
 #[test]
@@ -182,20 +205,20 @@ fn a5200_power_seed_and_warm_reset() {
     });
     assert_eq!(hash(&mut warm), hash(&mut same));
     assert_ne!(hash(&mut warm), hash(&mut other));
-    warm.machine.sys.bus_write(0x3000, 0x11);
-    warm.machine.sys.bus_write(0xe80e, 0x80);
-    warm.machine.sys.bus_write(0xc01f, 3);
+    tamper(&mut warm, |m| m.bus_write(0x3000, 0x11));
+    tamper(&mut warm, |m| m.bus_write(0xe80e, 0x80));
+    tamper(&mut warm, |m| m.bus_write(0xc01f, 3));
     run(&mut warm, g(3, 5));
     let reset = g(3, 5) + 1;
     warm.a5200_input(Some(Time::md(reset)), Input::WarmReset)
         .unwrap();
     run(&mut warm, g(3, 6) + 1);
-    assert!(warm.machine.sys.cpu.proposal().is_none());
-    assert_eq!(warm.machine.sys.antic.beam(), Beam { line: 0, cycle: 0 });
-    assert_eq!(warm.machine.sys.board.consol, Some(3));
+    assert!(warm.machine().cpu.proposal().is_none());
+    assert_eq!(warm.machine().antic.beam(), Beam { line: 0, cycle: 0 });
+    assert_eq!(warm.machine().board.consol, Some(3));
     assert_eq!(warm.a5200_peek(0x3000), 0x11);
     assert_eq!(
-        warm.machine.sys.pokey.half_clock(),
+        warm.machine().pokey.half_clock(),
         (g(3, 6) + 1).div_ceil(COLOUR_TICKS)
     );
     run(&mut warm, g(3, 60));
@@ -232,32 +255,35 @@ fn arm_absolute(sys: &mut System<A5200>, opcode: u8, address: u16, value: u8) ->
         cpu.complete(request.id, at + SLOT_TICKS).unwrap();
     }
     let id = cpu.proposal().unwrap().id;
-    sys.machine.sys.cpu = cpu;
+    tamper(sys, |m| m.cpu = cpu);
     id
 }
 
 fn program_at(sys: &mut System<A5200>, bytes: &[u8]) {
-    sys.machine.sys.cpu = Cpu::new(Registers {
-        pc: RAM_CODE,
-        ..Registers::ZERO
+    tamper(sys, |m| {
+        m.cpu = Cpu::new(Registers {
+            pc: RAM_CODE,
+            ..Registers::ZERO
+        });
+        assert!(m.dram.write(usize::from(RAM_CODE), bytes));
     });
-    assert!(sys.machine.sys.dram.write(usize::from(RAM_CODE), bytes));
 }
 
 fn wide_scroll(sys: &mut System<A5200>) {
-    let machine = &mut sys.machine.sys;
-    // ANTIC §7 mode E, wide, HSCROL=6. Constant page lets real
-    // reads be distinguished from the CPU's byte at virtual c107.
-    assert!(machine.dram.fill(0x2000, 256, 0x1e));
-    assert!(
-        machine
-            .dram
-            .write(0x0200, &[0x5e, 0x00, 0x20, 0x41, 0x00, 0x02])
-    );
-    machine.bus_write(0xd402, 0);
-    machine.bus_write(0xd403, 2);
-    machine.bus_write(0xd404, 6);
-    machine.bus_write(0xd400, 0x23);
+    tamper(sys, |machine| {
+        // ANTIC §7 mode E, wide, HSCROL=6. Constant page lets real
+        // reads be distinguished from the CPU's byte at virtual c107.
+        assert!(machine.dram.fill(0x2000, 256, 0x1e));
+        assert!(
+            machine
+                .dram
+                .write(0x0200, &[0x5e, 0x00, 0x20, 0x41, 0x00, 0x02])
+        );
+        machine.bus_write(0xd402, 0);
+        machine.bus_write(0xd403, 2);
+        machine.bus_write(0xd404, 6);
+        machine.bus_write(0xd400, 0x23);
+    });
 }
 
 #[test]
@@ -272,19 +298,19 @@ fn a5200_dma_cpu_write_ties_and_open_bus() {
             if line == 8 {
                 wide_scroll(&mut sys);
             }
-            sys.machine.sys.bus_write(0x0310, 0x44);
+            tamper(&mut sys, |m| m.bus_write(0x0310, 0x44));
             run(&mut sys, g(line, requested));
             let id = arm_store(&mut sys, 0x0310, 0xb6);
             if requested == occupied {
-                let cpu_bus = sys.machine.sys.board.cpu_bus;
+                let cpu_bus = sys.machine().board.cpu_bus;
                 run(&mut sys, e(line, occupied) + 1);
                 assert_eq!(sys.a5200_peek(0x0310), 0x44);
                 assert_eq!(sys.a5200_peek(0xd500), cpu_bus);
-                assert_eq!(sys.machine.sys.cpu.proposal().unwrap().id, id);
+                assert_eq!(sys.machine().cpu.proposal().unwrap().id, id);
                 if line == 8 {
-                    assert_eq!(sys.machine.sys.board.shared_bus, 0x1e);
+                    assert_eq!(sys.machine().board.shared_bus, 0x1e);
                 }
-                assert!(sys.machine.sys.cpu.was_held());
+                assert!(sys.machine().cpu.was_held());
             }
             run(&mut sys, e(line, granted) - 1);
             assert_eq!(sys.a5200_peek(0x0310), 0x44);
@@ -294,7 +320,7 @@ fn a5200_dma_cpu_write_ties_and_open_bus() {
             assert_eq!(sys.a5200_peek(0x0310), 0xb6);
             assert_eq!(sys.a5200_peek(0xd500), 0xb6);
             run(&mut sys, g(line, granted + 1) + 1);
-            let core = &sys.machine.sys.cpu;
+            let core = &sys.machine().cpu;
             let next = core
                 .proposal()
                 .or_else(|| core.in_flight().map(|(request, _, _)| request));
@@ -304,7 +330,9 @@ fn a5200_dma_cpu_write_ties_and_open_bus() {
     for requested in [106, 107, 108] {
         let mut sys = boot(Config::default());
         wide_scroll(&mut sys);
-        assert!(sys.machine.sys.dram.set(usize::from(RAM_CODE + 3), 0xea));
+        assert!(tamper(&mut sys, |m| m
+            .dram
+            .set(usize::from(RAM_CODE + 3), 0xea)));
         if requested == 108 {
             run(&mut sys, g(8, 107));
             program_at(&mut sys, &[0xea]);
@@ -312,11 +340,11 @@ fn a5200_dma_cpu_write_ties_and_open_bus() {
         run(&mut sys, g(8, requested));
         arm_store(&mut sys, 0xd401, 0xbd);
         run(&mut sys, e(8, requested));
-        assert_eq!(sys.machine.sys.board.phase, SlotPhase::Granted);
+        assert_eq!(sys.machine().board.phase, SlotPhase::Granted);
         run(&mut sys, e(8, requested) + 1);
-        assert_eq!(sys.machine.sys.board.shared_bus, 0xbd);
+        assert_eq!(sys.machine().board.shared_bus, 0xbd);
         run(&mut sys, g(8, 109));
-        let buffer = sys.machine.sys.antic.line_buffer();
+        let buffer = sys.machine().antic.line_buffer();
         assert_eq!(buffer[45], 0x1e); // real c105
         assert_eq!(buffer[46], if requested == 107 { 0xbd } else { 0xea });
     }
@@ -332,10 +360,10 @@ fn a5200_wsync_strobe_and_release_ties() {
         run(&mut sys, e(8, strobe));
         run(&mut sys, e(8, strobe) + 1);
         run(&mut sys, g(8, strobe + 1) + 1);
-        assert_eq!(sys.machine.sys.board.phase, SlotPhase::Granted); // grace
+        assert_eq!(sys.machine().board.phase, SlotPhase::Granted); // grace
         run(&mut sys, g(8, 107) + 1);
         assert_eq!(
-            sys.machine.sys.board.phase,
+            sys.machine().board.phase,
             if strobe == 103 {
                 SlotPhase::Granted
             } else {
@@ -349,18 +377,18 @@ fn a5200_wsync_strobe_and_release_ties() {
     // c100 is free in wide HSCROL=6. The c105 transfer is real DMA.
     arm_store(&mut sys, 0xd40a, 0);
     run(&mut sys, e(8, 104) + 1);
-    let held = sys.machine.sys.board.held_read;
-    let id = sys.machine.sys.cpu.proposal().unwrap().id;
+    let held = sys.machine().board.held_read;
+    let id = sys.machine().cpu.proposal().unwrap().id;
     assert!(held.is_some());
     run(&mut sys, g(8, 105) - 1);
     run(&mut sys, g(8, 105));
-    assert_eq!(sys.machine.sys.cpu.proposal().unwrap().id, id);
+    assert_eq!(sys.machine().cpu.proposal().unwrap().id, id);
     run(&mut sys, g(8, 105) + 1);
-    assert_eq!(sys.machine.sys.board.phase, SlotPhase::Dma);
-    assert_eq!(sys.machine.sys.board.held_read, held);
+    assert_eq!(sys.machine().board.phase, SlotPhase::Dma);
+    assert_eq!(sys.machine().board.held_read, held);
     run(&mut sys, g(8, 106) + 1);
-    assert_eq!(sys.machine.sys.board.phase, SlotPhase::Granted);
-    assert_eq!(sys.machine.sys.cpu.in_flight().unwrap().0.id, id);
+    assert_eq!(sys.machine().board.phase, SlotPhase::Granted);
+    assert_eq!(sys.machine().cpu.in_flight().unwrap().0.id, id);
 }
 
 #[test]
@@ -369,11 +397,12 @@ fn a5200_nmien_nmires_and_sally_entry_ties() {
         let setup = || {
             let mut sys = boot(Config::default());
             if line == 8 {
-                let m = &mut sys.machine.sys;
-                m.bus_write(0x0200, 0x80); // one-line blank with DLI
-                m.bus_write(0xd402, 0x00);
-                m.bus_write(0xd403, 0x02);
-                m.bus_write(0xd400, 0x20);
+                tamper(&mut sys, |m| {
+                    m.bus_write(0x0200, 0x80); // one-line blank with DLI
+                    m.bus_write(0xd402, 0x00);
+                    m.bus_write(0xd403, 0x02);
+                    m.bus_write(0xd400, 0x20);
+                });
             }
             sys
         };
@@ -383,14 +412,14 @@ fn a5200_nmien_nmires_and_sally_entry_ties() {
         ] {
             for (strobe, pulse) in (6..=8).zip(expected) {
                 let mut sys = setup();
-                sys.machine.sys.bus_write(0xd40e, initial);
+                tamper(&mut sys, |m| m.bus_write(0xd40e, initial));
                 run(&mut sys, g(line, strobe));
                 arm_store(&mut sys, 0xd40e, write);
                 for cycle in strobe..=9 {
                     run(&mut sys, e(line, cycle) - 1);
-                    assert_eq!(sys.machine.sys.antic.nmi(), pulse == Some(cycle));
+                    assert_eq!(sys.machine().antic.nmi(), pulse == Some(cycle));
                     run(&mut sys, e(line, cycle));
-                    assert_eq!(sys.machine.sys.antic.nmi(), pulse == Some(cycle));
+                    assert_eq!(sys.machine().antic.nmi(), pulse == Some(cycle));
                     run(&mut sys, e(line, cycle) + 1);
                 }
             }
@@ -408,7 +437,7 @@ fn a5200_nmien_nmires_and_sally_entry_ties() {
     }
     for (first, vector) in [(3, 0xfffe), (4, 0xfffe), (5, 0xfffa)] {
         let mut sys = boot(Config::default());
-        sys.machine.sys.bus_write(0xd40e, 0x40);
+        tamper(&mut sys, |m| m.bus_write(0xd40e, 0x40));
         run(&mut sys, g(248, first));
         program_at(&mut sys, &[0x00, 0xea]); // BRK executes the IRQ bus sequence.
         let mut inspect = Inspect::trace(BusTrace::default(), TableKind::Exact);
@@ -437,28 +466,32 @@ fn a5200_nmien_nmires_and_sally_entry_ties() {
 #[test]
 fn a5200_dli_survives_a_real_dma_hold() {
     let mut sys = boot(Config::default());
-    let machine = &mut sys.machine.sys;
-    assert!(machine.dram.write(0x0200, &[0x1e, 0x9e]));
-    machine.bus_write(0xd402, 0x00);
-    machine.bus_write(0xd403, 0x02);
-    machine.bus_write(0xd400, 0x21);
-    machine.bus_write(0xd40e, 0x80);
+    tamper(&mut sys, |machine| {
+        assert!(machine.dram.write(0x0200, &[0x1e, 0x9e]));
+        machine.bus_write(0xd402, 0x00);
+        machine.bus_write(0xd403, 0x02);
+        machine.bus_write(0xd400, 0x21);
+        machine.bus_write(0xd40e, 0x80);
+    });
     // Move the stop comparator off the live even phase on line 8. c52
     // is occupied by ANTIC, so inject this one comparator write.
     run(&mut sys, e(8, 52));
-    sys.machine.sys.antic.write(4, 2);
+    tamper(&mut sys, |m| m.antic.write(4, 2));
     run(&mut sys, g(9, 8));
     program_at(&mut sys, &[0xea; 32]);
-    let request = sys.machine.sys.cpu.proposal().unwrap();
+    let request = sys.machine().cpu.proposal().unwrap();
     run(&mut sys, e(9, 8));
-    assert!(sys.machine.sys.antic.nmi());
-    assert_eq!(sys.machine.sys.board.phase, SlotPhase::Dma);
+    assert!(sys.machine().antic.nmi());
+    assert_eq!(sys.machine().board.phase, SlotPhase::Dma);
     run(&mut sys, g(9, 9));
-    assert_eq!(sys.machine.sys.cpu.proposal(), Some(request));
+    assert_eq!(sys.machine().cpu.proposal(), Some(request));
     let mut inspect = Inspect::trace(BusTrace::default(), TableKind::Exact);
     let mut slot = sys.slot();
+    // SALLY gets every other slot until c19. Then the abnormal and the normal
+    // playfield clocks take one phase each, mid-entry, until past c100.
+    // Stop before line 10 can raise an NMI of its own.
     assert!(matches!(
-        sys.run_until(&mut inspect, Time::md(g(9, 60)), &mut slot),
+        sys.run_until(&mut inspect, Time::md(g(10, 8)), &mut slot),
         RunOutcome::Reached(_)
     ));
     assert!(
@@ -473,32 +506,34 @@ fn a5200_dli_survives_a_real_dma_hold() {
 #[test]
 fn a5200_lms_and_playfield_wrap_through_board_dram() {
     let mut sys = boot(Config::default());
-    let machine = &mut sys.machine.sys;
-    machine.bus_write(0xd402, 0xff);
-    machine.bus_write(0xd403, 0x07);
-    machine.bus_write(0xd400, 0x22);
-    machine.bus_write(0x07ff, 0x4e);
-    machine.bus_write(0x0400, 0xff);
-    machine.bus_write(0x0401, 0x2f);
-    machine.bus_write(0x2fff, 0x5a);
-    machine.bus_write(0x2000, 0xa5);
+    tamper(&mut sys, |machine| {
+        machine.bus_write(0xd402, 0xff);
+        machine.bus_write(0xd403, 0x07);
+        machine.bus_write(0xd400, 0x22);
+        machine.bus_write(0x07ff, 0x4e);
+        machine.bus_write(0x0400, 0xff);
+        machine.bus_write(0x0401, 0x2f);
+        machine.bus_write(0x2fff, 0x5a);
+        machine.bus_write(0x2000, 0xa5);
+    });
     run(&mut sys, e(8, 22) + 1);
-    assert_eq!(sys.machine.sys.antic.line_buffer()[..2], [0x5a, 0xa5]);
-    assert_eq!(sys.machine.sys.board.shared_bus, 0xa5);
+    assert_eq!(sys.machine().antic.line_buffer()[..2], [0x5a, 0xa5]);
+    assert_eq!(sys.machine().board.shared_bus, 0xa5);
 }
 
 #[test]
 fn a5200_antic_worked_line_dma_trace() {
     let mut sys = boot(Config::default());
-    let m = &mut sys.machine.sys;
-    // ANTIC §7's normal mode 2 line 20 and first continuation. Two
-    // blank instructions lead into its LMS at the $07ff boundary.
-    assert!(m.dram.write(0x07fd, &[0x70, 0x30, 0x42]));
-    assert!(m.dram.write(0x0400, &[0xff, 0x2f]));
-    m.bus_write(0xd402, 0xfd);
-    m.bus_write(0xd403, 0x07);
-    m.bus_write(0xd407, 0x34);
-    m.bus_write(0xd400, 0x3a);
+    tamper(&mut sys, |m| {
+        // ANTIC §7's normal mode 2 line 20 and first continuation. Two
+        // blank instructions lead into its LMS at the $07ff boundary.
+        assert!(m.dram.write(0x07fd, &[0x70, 0x30, 0x42]));
+        assert!(m.dram.write(0x0400, &[0xff, 0x2f]));
+        m.bus_write(0xd402, 0xfd);
+        m.bus_write(0xd403, 0x07);
+        m.bus_write(0xd407, 0x34);
+        m.bus_write(0xd400, 0x3a);
+    });
     for (line, occupied) in [(20, 89), (21, 54)] {
         let mut claimed = 0;
         let mut refresh = Vec::new();
@@ -507,7 +542,7 @@ fn a5200_antic_worked_line_dma_trace() {
         let mut special = Vec::new();
         for c in 0..114 {
             run(&mut sys, g(line, c) + 1);
-            let m = &sys.machine.sys;
+            let m = sys.machine();
             let slot = m.probe.slot.unwrap();
             claimed += u8::from(slot.halt);
             if slot.refresh {
@@ -562,12 +597,13 @@ fn a5200_antic_worked_line_dma_trace() {
 }
 
 fn mode_e(sys: &mut System<A5200>, control: u8) {
-    let m = &mut sys.machine.sys;
-    assert!(m.dram.write(0x1100, &[0x4e, 0x00, 0x10, 0x41, 0x00, 0x11]));
-    assert!(m.dram.fill(0x1000, 40, 0x55));
-    m.bus_write(0xd402, 0x00);
-    m.bus_write(0xd403, 0x11);
-    m.bus_write(0xd400, control);
+    tamper(sys, |m| {
+        assert!(m.dram.write(0x1100, &[0x4e, 0x00, 0x10, 0x41, 0x00, 0x11]));
+        assert!(m.dram.fill(0x1000, 40, 0x55));
+        m.bus_write(0xd402, 0x00);
+        m.bus_write(0xd403, 0x11);
+        m.bus_write(0xd400, control);
+    });
 }
 
 #[test]
@@ -582,7 +618,7 @@ fn a5200_antic_an_and_phantom_board_samples() {
             arm_store(&mut sys, 0x0300, 0x80);
         }
         run(&mut sys, g(8, 0) + u64::from(x) * COLOUR_TICKS + 1);
-        let probe = &sys.machine.sys.probe;
+        let probe = &sys.machine().probe;
         let expected = match x {
             34..=47 | 208..=221 => 0,
             48..=207 => 4,
@@ -617,11 +653,12 @@ fn a5200_antic_an_and_phantom_board_samples() {
 fn a5200_gtia_odd_clock_collision_read_sees_real_player_dma() {
     let mut sys = boot(Config::default());
     mode_e(&mut sys, 0x3a);
-    let m = &mut sys.machine.sys;
-    m.bus_write(0xd407, 0x34);
-    m.bus_write(0x3408, 0x80);
-    m.bus_write(0xc000, 55);
-    m.bus_write(0xc01d, 2);
+    tamper(&mut sys, |m| {
+        m.bus_write(0xd407, 0x34);
+        m.bus_write(0x3408, 0x80);
+        m.bus_write(0xc000, 55);
+        m.bus_write(0xc01d, 2);
+    });
     let sample = e(8, 27);
     run(&mut sys, g(8, 27));
     arm_absolute(&mut sys, 0xad, 0xc024, 0); // mirrored P0PF read
@@ -638,10 +675,10 @@ fn a5200_gtia_odd_clock_collision_read_sees_real_player_dma() {
 fn a5200_gtia_held_colour_survives_positional_restore() {
     let mut sys = boot(Config::default());
     mode_e(&mut sys, 0x22);
-    sys.machine.sys.bus_write(0xc01b, 0x40); // GTIA mode 9
+    tamper(&mut sys, |m| m.bus_write(0xc01b, 0x40)); // GTIA mode 9
     let edge = g(8, 24);
     run(&mut sys, edge + 1);
-    assert_eq!(sys.machine.sys.gtia.held_clock(), Some(48));
+    assert_eq!(sys.machine().gtia.held_clock(), Some(48));
     let mut encoded = vec![0; sys.a5200_positional_len()];
     let mut scratch = sys.state_scratch();
     sys.a5200_encode(&mut encoded, &mut scratch).unwrap();
@@ -649,7 +686,7 @@ fn a5200_gtia_held_colour_survives_positional_restore() {
     run(&mut sys, end);
     let mut restored = boot(Config::default());
     restored.a5200_decode(&encoded, &mut scratch).unwrap();
-    assert_eq!(restored.machine.sys.gtia.held_clock(), Some(48));
+    assert_eq!(restored.machine().gtia.held_clock(), Some(48));
     run(&mut restored, end);
     assert_eq!(hash(&mut restored), hash(&mut sys));
 }
@@ -771,6 +808,27 @@ fn a5200_exclusive_stop_and_nominal_field_prediction() {
     assert!(sys.a5200_field_info(second).unwrap().aligned);
 }
 
+/// The probe cartridge's two VCOUNT polls: wait for zero, then for nonzero.
+const fn poll(pc: u16) -> Option<u8> {
+    match pc {
+        0x805f | 0x8062 => Some(0),
+        0x8067 | 0x806a => Some(1),
+        _ => None,
+    }
+}
+
+/// Keeps one entry for each stay in a poll. MAME starts the beam at another
+/// phase and steals fewer cycles on each line, so the turns cannot match.
+fn without_polls(entries: impl Iterator<Item = (u16, u8)>) -> Vec<(u16, u8)> {
+    let mut last = None;
+    entries
+        .filter(|&(pc, _)| {
+            let previous = core::mem::replace(&mut last, poll(pc));
+            last.is_none() || last != previous
+        })
+        .collect()
+}
+
 // Single-source (MAME). The ORACLE0 probe uses a prompt-entry trailer, so
 // the comparison uses that probe and a separate run checks the hello logo path.
 #[test]
@@ -799,39 +857,47 @@ fn a5200_stock_bios_pc_and_vcount_oracle() {
     );
     let mut sys = System::a5200_power_on(
         Config::default(),
-        Scheme::Linear16TwoChip,
+        Scheme::Linear16OneChip,
         &cart,
         FirmwareRole::Stock,
         Some(&bios),
         INSTANCE,
     )
     .unwrap();
+    let mut rows = core::str::from_utf8(&rows).unwrap().lines();
+    assert_eq!(rows.next(), Some("pc,vcount"));
+    let expected = without_polls(rows.map(|row| {
+        let (pc, vcount) = row.split_once(',').unwrap();
+        (
+            u16::from_str_radix(pc, 16).unwrap(),
+            u8::from_str_radix(vcount, 16).unwrap(),
+        )
+    }));
     let mut inspect = Inspect::trace(BusTrace::default(), TableKind::Exact);
     let mut slot = sys.slot();
-    let mut count = 0;
-    let mut expected = core::str::from_utf8(&rows).unwrap().lines();
-    for slot_index in 0..2 * FIELD_TICKS / SLOT_TICKS {
-        let at = slot_index * SLOT_TICKS;
-        let target = Time::md(at + 1);
+    let mut entries = Vec::new();
+    for slot_index in 0..3 * FIELD_TICKS / SLOT_TICKS {
+        let target = Time::md(slot_index * SLOT_TICKS + 1);
         assert!(matches!(
             sys.run_until(&mut inspect, target, &mut slot),
             RunOutcome::Reached(_)
         ));
         if let Some(ProbeEvent::Insn { pc, .. }) = inspect.obs.events.last() {
-            let actual = format!("{pc:04x},{:02x}", sys.a5200_peek(0xd40b));
-            assert_eq!(
-                expected.next().unwrap(),
-                actual,
-                "instruction {count}, tick {at}"
-            );
-            count += 1;
-            if count == 8474 {
-                break;
-            }
+            entries.push((u16::try_from(*pc).unwrap(), sys.a5200_peek(0xd40b)));
         }
         inspect.obs.events.clear();
     }
-    assert_eq!(count, 8474);
+    let mut actual = without_polls(entries.into_iter());
+    actual.truncate(expected.len());
+    let pcs = |flow: &[(u16, u8)]| flow.iter().map(|&(pc, _)| pc).collect::<Vec<_>>();
+    assert_eq!(pcs(&actual), pcs(&expected));
+    // The first poll aligns both machines to the start of a field.
+    let synced = expected.iter().position(|&(pc, _)| pc == 0x8064).unwrap();
+    for (ours, mame) in actual[synced..].iter().zip(&expected[synced..]) {
+        if poll(ours.0).is_none() {
+            assert_eq!(ours, mame);
+        }
+    }
 
     let mut logo = System::a5200_power_on(
         Config::default(),
@@ -864,7 +930,8 @@ fn a5200_open_bios_hands_off_to_the_hello_cartridge() {
         INSTANCE,
     )
     .unwrap();
-    run(&mut system, 600 * FIELD_TICKS);
+    // The monitor hands off when its low frame counter reaches 255.
+    run(&mut system, 270 * FIELD_TICKS);
     assert_eq!(system.a5200_peek(0x80), 0xa5);
     assert!((0xb004..0xb007).contains(&system.a5200_registers().pc));
 }

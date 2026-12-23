@@ -29,9 +29,11 @@ fn sleep(s: &mut System<Ngp>) {
     ] {
         poke(s, address, value);
     }
-    s.machine.sys.cpu = Cpu::new(Registers {
-        pc: 0x4100,
-        ..Registers::COLD
+    s.access(&KEY).with_auxiliary(|m| {
+        m.cpu = Cpu::new(Registers {
+            pc: 0x4100,
+            ..Registers::COLD
+        });
     });
 }
 
@@ -61,7 +63,7 @@ fn armed() -> System<Ngp> {
 }
 
 fn int0(s: &System<Ngp>) -> bool {
-    s.machine.sys.mcu.pending(Source::Int0)
+    s.machine().mcu.pending(Source::Int0)
 }
 
 #[test]
@@ -69,20 +71,20 @@ fn alarm_raises_edge_mode_int0_at_the_carry_across_cuts_and_restores() {
     let mut s = armed();
     run(&mut s, SECOND);
     // The carry is due at the exclusive cut and has not run yet.
-    assert!(!int0(&s) && !s.machine.sys.rtc.line());
+    assert!(!int0(&s) && !s.machine().rtc.line());
     let mut resumed = restore(&s);
     run(&mut s, SECOND + 1);
     run(&mut resumed, SECOND + 1);
     for machine in [&s, &resumed] {
         assert_eq!(machine.ngp_peek(0x95), 0x30);
-        assert!(machine.machine.sys.rtc.line());
+        assert!(machine.machine().rtc.line());
         assert!(int0(machine), "the alarm raised enabled edge-mode INT0");
     }
     assert_eq!(hash(&mut s), hash(&mut resumed));
     // Disarm after the carry: the line drops, the latched edge stays pending.
     poke(&mut s, 0x90, 1);
-    assert!(!s.machine.sys.rtc.line());
-    assert!(!s.machine.sys.mcu.level(Source::Int0));
+    assert!(!s.machine().rtc.line());
+    assert!(!s.machine().mcu.level(Source::Int0));
     assert!(int0(&s));
     let mut again = restore(&s);
     run(&mut s, SECOND + 5000);
@@ -100,7 +102,7 @@ fn a_disarm_before_the_carry_leaves_no_match() {
         run(&mut s, SECOND + 1);
         run(&mut resumed, SECOND + 1);
         for machine in [&s, &resumed] {
-            assert!(!int0(machine) && !machine.machine.sys.rtc.line());
+            assert!(!int0(machine) && !machine.machine().rtc.line());
             assert_eq!(machine.ngp_peek(0x95), 0x30, "the calendar still rolls");
         }
         assert_eq!(hash(&mut s), hash(&mut resumed));
@@ -113,7 +115,7 @@ fn phase_and_pending_alarm_are_restored_exactly() {
     let mid = SECOND / 2 + 37;
     run(&mut s, mid);
     let mut resumed = restore(&s);
-    assert_eq!(resumed.machine.sys.rtc, s.machine.sys.rtc);
+    assert_eq!(resumed.machine().rtc, s.machine().rtc);
     let profile = s.ngp_console_profile();
     assert_eq!(profile.rtc.phase, 6_144_037);
     assert_eq!(resumed.ngp_console_profile().rtc, profile.rtc);
@@ -125,7 +127,7 @@ fn phase_and_pending_alarm_are_restored_exactly() {
     run(&mut s, SECOND + 1);
     run(&mut resumed, SECOND + 1);
     let mut held = restore(&s);
-    assert!(held.machine.sys.rtc.line() && int0(&held));
+    assert!(held.machine().rtc.line() && int0(&held));
     assert_eq!(hash(&mut s), hash(&mut resumed));
     assert_eq!(hash(&mut s), hash(&mut held));
 }
@@ -134,10 +136,10 @@ fn phase_and_pending_alarm_are_restored_exactly() {
 fn a_held_alarm_wakes_stop_mode_through_int0() {
     let mut s = armed();
     run(&mut s, SECOND);
-    assert!(s.machine.sys.cpu.halted());
+    assert!(s.machine().cpu.halted());
     run(&mut s, SECOND + 40_000);
     // The wake path restarted the CPU on the loop after the HALT.
-    assert!(!s.machine.sys.cpu.halted());
+    assert!(!s.machine().cpu.halted());
     assert!(int0(&s), "a masked INT0 resumes without being acknowledged");
 }
 
@@ -155,13 +157,15 @@ fn gate_enable_against_power_fall_through_the_board() {
         run_to(&mut s, t + 1);
         run_to(&mut resumed, t + 1);
         for machine in [&s, &resumed] {
-            assert_eq!(machine.machine.sys.mcu.pending(Source::Nmi), nmi, "{gate}");
-            assert!(!machine.machine.sys.mcu.level(Source::Nmi));
+            assert_eq!(machine.machine().mcu.pending(Source::Nmi), nmi, "{gate}");
+            assert!(!machine.machine().mcu.level(Source::Nmi));
         }
         assert_eq!(hash(&mut s), hash(&mut resumed));
         // Releasing and pressing again after the gate opened is an ordinary edge.
         for machine in [&mut s, &mut resumed] {
-            machine.machine.sys.mcu.clear(Source::Nmi);
+            machine
+                .access(&KEY)
+                .with_auxiliary(|m| m.mcu.clear(Source::Nmi));
             machine
                 .submit_ngp(Time::ngp(t + 2), Input::Power(false))
                 .unwrap();
@@ -169,7 +173,7 @@ fn gate_enable_against_power_fall_through_the_board() {
                 .submit_ngp(Time::ngp(t + 3), Input::Power(true))
                 .unwrap();
             run(machine, t + 4);
-            assert!(machine.machine.sys.mcu.pending(Source::Nmi));
+            assert!(machine.machine().mcu.pending(Source::Nmi));
         }
         assert_eq!(hash(&mut s), hash(&mut resumed));
     }
@@ -185,7 +189,9 @@ fn forged_pin_levels_are_rejected() {
     ] {
         let mut forged = hello(Model::Ngpc);
         run(&mut forged, 16_384);
-        forged.machine.sys.mcu.pin(source, level);
+        forged
+            .access(&KEY)
+            .with_auxiliary(|m| m.mcu.pin(source, level));
         let mut live = hello(Model::Ngpc);
         let before = hash(&mut live);
         let mut scratch = live.state_scratch();
@@ -255,10 +261,10 @@ fn a_retained_profile_boots_with_its_ram_and_the_time_spent_off() {
     assert_eq!(b.cut(), Time::ngp(0));
     assert_eq!((b.ngp_peek(0x4010), b.ngp_peek(0x7010)), (0x77, 0x66));
     assert_eq!(calendar(&b), [0x24, 6, 0x15, 0x10, 0x30, 0x15, 3]);
-    assert!(b.machine.sys.rtc.line(), "the alarm latched while off");
+    assert!(b.machine().rtc.line(), "the alarm latched while off");
     // IIMC resets to level mode: the held line is visible to the firmware as a
     // level and sets no pending request until an edge mode is selected.
-    assert!(b.machine.sys.mcu.level(Source::Int0));
+    assert!(b.machine().mcu.level(Source::Int0));
     assert!(!int0(&b));
     assert_eq!(b.ngp_boot_record()[..16], Inputs::host(SEED, 45).to_bytes());
 
@@ -298,7 +304,7 @@ fn a_retained_profile_boots_with_its_ram_and_the_time_spent_off() {
     .unwrap();
     assert_eq!(calendar(&fixed), SEED);
     assert_eq!(fixed.ngp_console_profile().rtc.control, 3);
-    assert!(!fixed.machine.sys.rtc.line());
+    assert!(!fixed.machine().rtc.line());
 }
 
 #[test]
@@ -459,7 +465,8 @@ fn off_path(code: &[u8], at_bios: bool) -> System<Ngp> {
     poke(&mut s, 0x6e, 4);
     poke(&mut s, 0x6f, 0xb1);
     let pc = if at_bios {
-        s.machine.sys.config.bios[0x200..0x200 + code.len()].copy_from_slice(code);
+        s.access(&KEY)
+            .with_auxiliary(|m| m.config.bios[0x200..0x200 + code.len()].copy_from_slice(code));
         0xff_0200
     } else {
         for (i, &byte) in code.iter().enumerate() {
@@ -467,9 +474,11 @@ fn off_path(code: &[u8], at_bios: bool) -> System<Ngp> {
         }
         0x4100
     };
-    s.machine.sys.cpu = Cpu::new(Registers {
-        pc,
-        ..Registers::COLD
+    s.access(&KEY).with_auxiliary(|m| {
+        m.cpu = Cpu::new(Registers {
+            pc,
+            ..Registers::COLD
+        });
     });
     s
 }
@@ -577,7 +586,7 @@ fn a_guest_disarm_on_the_carry_tick_loses_to_the_carry() {
     let build = |carry: u64| {
         let mut s = off_path(&code, false);
         arm_alarm(&mut s);
-        s.machine.sys.rtc.next = carry;
+        s.access(&KEY).with_auxiliary(|m| m.rtc.next = carry);
         s
     };
     // The control byte reads `$01` from the first cut that includes the store.
@@ -606,7 +615,7 @@ fn a_guest_disarm_on_the_carry_tick_loses_to_the_carry() {
         run(&mut s, landed + 40);
         assert_eq!(s.ngp_peek(0x95), 0x30, "the calendar rolls in every order");
         assert_eq!(s.ngp_peek(0x90), 1, "the store landed");
-        assert!(!s.machine.sys.rtc.line(), "the disarm lowered the line");
+        assert!(!s.machine().rtc.line(), "the disarm lowered the line");
         assert_eq!(int0(&s), matches, "carry at {carry}, store at {landed}");
     }
 }

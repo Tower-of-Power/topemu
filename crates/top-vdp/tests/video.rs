@@ -4,7 +4,8 @@
 use top_bus::av::{Fetch, FrameSink, LayerSink, PixelCode, Span};
 use top_state::Stateful;
 use top_vdp::{
-    Config, Level4Ack, PalInterlace, Ports, Region, RenderError, VideoCursor, VideoHacks, Width,
+    Config, Level4Ack, PalInterlace, Ports, Region, RenderError, VideoCursor, VideoHackDefaults,
+    VideoHacks, Width,
 };
 
 const PROVISIONAL: VideoHacks = VideoHacks::DEFAULT;
@@ -366,9 +367,10 @@ fn sms_bitplanes_alias_and_discarded_word() {
     let mut bank = 0;
     p.blocks_mut(|b| {
         if bank == 0 {
-            assert!(b.set16(0x3ffc, 0x4080));
+            // Mode 5 names of logical $3FFC, $3FFE and $3DFC (mode4.rs).
+            assert!(b.set16(0x3ffa, 0x4080));
             assert!(b.set16(0x3ffe, 0x1020));
-            assert!(b.set16(0x41fc, 0x3412));
+            assert!(b.set16(0x3ff8, 0x3412));
         }
         bank += 1;
     });
@@ -380,7 +382,6 @@ fn sms_bitplanes_alias_and_discarded_word() {
         [1, 2, 4, 8, 0, 0, 0, 0]
     );
     p.write_control(0xc000);
-    p.write_control(0);
     p.write_data(0xffff);
     for _ in 0..4 {
         p.service_slot(top_vdp::Access::External);
@@ -388,24 +389,20 @@ fn sms_bitplanes_alias_and_discarded_word() {
     let mut bank = 0;
     p.blocks(|b| {
         if bank == 1 {
-            assert_eq!(&b.bytes()[..2], &[0, 0xee]);
+            assert_eq!(&b.bytes()[..2], &[0x0e, 0xee]);
         }
         bank += 1;
     });
-    assert!(
-        p.step_video(PROVISIONAL, &mut (), |_| None)
-            .unwrap()
-            .hack
-            .used(top_vdp::HackId::NativeMode4Timing)
-    );
+    let dot = p.step_video(VideoHacks::STRICT, &mut (), |_| None).unwrap();
+    assert_eq!(dot.hack, VideoHacks::STRICT);
 }
 
 #[test]
 fn native_mode4_word_port_fetches_and_restores_mode5() {
-    // Kabuto's native CRAM packing (single-source). HACK-0013 supplies the
-    // slot phase. A solid one-bit plane is distinguishable from the backdrop.
+    // A solid one-bit plane is distinguishable from the backdrop.
     let mut p = fixture(Region::Ntsc, 0x81, 0, false);
-    for command in [0x8004, 0x820e, 0x8700, 0x8140] {
+    // Each address step adds one to R15, which only Mode 5 can write.
+    for command in [0x8f01, 0x8004, 0x820e, 0x8700, 0x8140] {
         p.write_control(command);
     }
     assert_eq!(p.raster().width(), Width::H32);
@@ -413,7 +410,6 @@ fn native_mode4_word_port_fetches_and_restores_mode5() {
     assert_eq!(p.inspect_ports().registers[12], 0x81);
     // Plane zero of every row of tile zero. The Mode 4 name table contains zeroes.
     p.write_control(0x4000);
-    p.write_control(0);
     for row in 0..8 {
         for word in [0xff00, 0] {
             assert!(p.write_data(word));
@@ -423,10 +419,9 @@ fn native_mode4_word_port_fetches_and_restores_mode5() {
         }
         assert_eq!(p.inspect_ports().address, (row + 1) * 4);
     }
-    // A native CRAM write with independent blue, green and red components.
-    p.write_control(0xc002);
-    p.write_control(0);
-    assert!(p.write_data(0x00ca));
+    // Entry 1, packed --BBGGRR: blue 3, green 1, red 1.
+    p.write_control(0xc001);
+    assert!(p.write_data(0x0035));
     let mut capture = Capture::default();
     let mut cursor = VideoCursor { next_dot: 0 };
     p.render_until(
@@ -447,21 +442,14 @@ fn native_mode4_word_port_fetches_and_restores_mode5() {
     assert!(capture.0.windows(2).all(|pair| pair[1].0 - pair[0].0 == 30));
 
     let mode4 = p.scalars();
-    // The disabled hypothesis must stop before consuming the dot or FIFO.
-    assert_eq!(
-        p.step_video(VideoHacks::STRICT, &mut (), |_| None),
-        Err(RenderError::DisabledHacks(
-            VideoHacks::STRICT.with(top_vdp::HackId::NativeMode4Timing, true)
-        ))
-    );
-    assert_eq!(p.scalars(), mode4);
+    let dot = p.step_video(VideoHacks::STRICT, &mut (), |_| None).unwrap();
+    assert_eq!(dot.hack, VideoHacks::STRICT);
     p.write_control(0x8c00); // Ignored in Mode 4.
     p.write_control(0x8144);
     assert_eq!(p.raster().width(), Width::H40);
     assert_eq!(p.active_area().1, 224);
     let dot = p.step_video(PROVISIONAL, &mut (), |_| None).unwrap();
     assert_eq!(dot.code.0 & PixelCode::MD_MODE4, 0);
-    assert!(!dot.hack.used(top_vdp::HackId::NativeMode4Timing));
 
     p.load_scalars(&mode4);
     let a: Vec<_> = (0..400)

@@ -16,7 +16,7 @@ use top_core::{
 pub use top_core::{
     System,
     gb::{
-        Gb, GbConfig, GbProfile,
+        Gb, GbConfig, GbExt, GbPairExt, GbProfile,
         pair::{GbPair, GbPairOptions, GbSeat, IrRoute, SerialTopology},
     },
 };

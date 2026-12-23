@@ -9,9 +9,12 @@
 use alloc::boxed::Box;
 use core::num::NonZeroU64;
 
-use top_state::MemBlock;
+use top_state::{MemBlock, PAGE};
 
-use super::{NVRAM_LEN, Tdo, TdoBootError, TdoConfig, TdoFirmware, TdoProfile};
+use super::{
+    NVRAM_LEN, Tdo, TdoBootError, TdoConfig, TdoExt, TdoFirmware, TdoProfile, bus::NVRAM_ID,
+    machine::KEY,
+};
 use crate::System;
 
 // TdoProfile skips discriminant 6, leaving slot 6 unused.
@@ -82,7 +85,12 @@ impl TdoNvramProfiles {
     ) -> Result<System<Tdo>, TdoBootError> {
         let mut system = System::<Tdo>::tdo_power_on(config, firmware, instance)?;
         if let Some(image) = self.image(config.profile) {
-            assert!(system.machine.sys.bus.nvram.write(0, image));
+            let mut access = system.access(&KEY);
+            for (page, bytes) in image.chunks(PAGE).enumerate() {
+                access
+                    .patch_page(NVRAM_ID, page, bytes)
+                    .expect("the image has the board's NVRAM size");
+            }
         }
         Ok(system)
     }

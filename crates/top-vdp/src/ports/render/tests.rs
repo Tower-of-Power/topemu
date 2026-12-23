@@ -350,6 +350,76 @@ fn cache_compare_includes_a16_and_base_moves_do_not_reload() {
     assert_eq!(p.picture.sat[0][0], 44);
 }
 
+/// Die analysis by static netlist trace, not simulated and not run on a
+/// console (U-0109): the cache takes the port word and ignores address bit 0,
+/// while 64 KiB VRAM swaps the bytes of an odd-address word.
+#[test]
+fn sprite_cache_takes_the_unswapped_port_word() {
+    for wide in [false, true] {
+        for half in [0u16, 2] {
+            for odd in [0u16, 1] {
+                let mut p = device();
+                p.write_control(if wide { 0x81c4 } else { 0x8144 });
+                p.raster.state.code = 1;
+                let address = p.sat_base() + u32::from(half + odd);
+                p.raster.state.address = address;
+                assert!(p.write_data(0x1234));
+                p.pop_byte_or_word();
+                if !wide {
+                    assert_eq!(p.count, 1);
+                    p.pop_byte_or_word();
+                }
+                assert_eq!(p.count, 0);
+                // Stored lanes are low byte first, in the cache and in VRAM.
+                let i = usize::from(half);
+                assert_eq!(p.picture.sat[0][i..i + 2], [0x34, 0x12]);
+                if wide {
+                    assert_eq!(p.vram.bytes()[Ports::remap(address)], 0x34);
+                } else {
+                    let stored = if odd == 1 { [0x12, 0x34] } else { [0x34, 0x12] };
+                    assert_eq!(p.vram.bytes()[i..i + 2], stored);
+                }
+                assert!(!p.picture.uncertain_sat);
+            }
+        }
+    }
+}
+
+/// The fill rule is `unknown` (U-0109): the cache follows the VRAM byte.
+#[test]
+fn fill_updates_the_sprite_cache_per_byte() {
+    for address in [0u8, 1] {
+        let mut p = device();
+        p.picture.sat[0] = [0; 4];
+        p.raster.state.reg[23] = 0x80;
+        p.raster.state.address = u32::from(address);
+        p.fifo[3].code = 1;
+        p.fifo[3].data = 0x1234;
+        p.dma.phase = super::super::DmaPhase::Fill;
+        p.internal_dma_slot();
+        let mut expected = [0; 4];
+        expected[usize::from(address ^ 1)] = 0x12;
+        assert_eq!(p.picture.sat[0], expected);
+        assert_eq!(p.vram.bytes()[usize::from(address ^ 1)], 0x12);
+    }
+}
+
+/// A state saved while HACK-0006 was active carries its marker. It loads and
+/// raises nothing.
+#[test]
+fn restored_retired_sat_marker_raises_no_hypothesis() {
+    use top_state::Stateful;
+
+    let mut p = device();
+    let mut saved = p.scalars();
+    saved.picture.uncertain_sat = true;
+    Ports::validate(&saved, p.config()).unwrap();
+    p.load_scalars(&saved);
+    let dot = p.step_video(VideoHacks::STRICT, &mut (), |_| None).unwrap();
+    assert_eq!(dot.hack, VideoHacks::STRICT);
+    assert!(p.scalars().picture.uncertain_sat);
+}
+
 #[test]
 fn debug_layer_force_preserves_slot_ownership_and_freezes_sprite_storage() {
     let mut p = device();
@@ -386,14 +456,14 @@ fn debug_layer_force_preserves_slot_ownership_and_freezes_sprite_storage() {
 #[test]
 fn simultaneous_hypotheses_can_be_disabled_independently_and_retried() {
     let mut p = device();
-    p.picture.uncertain_sat = true;
+    p.picture.transition = true;
     p.write_debug(0x180).unwrap();
     let both = VideoHacks::STRICT
-        .with(HackId::OddSatWrite, true)
+        .with(HackId::DisplayTransition, true)
         .with(HackId::DebugForcing, true);
     let before = p.scalars();
-    for id in [HackId::OddSatWrite, HackId::DebugForcing] {
-        let selected = VideoHacks::default().with(id, false);
+    for id in [HackId::DisplayTransition, HackId::DebugForcing] {
+        let selected = VideoHacks::DEFAULT.with(id, false);
         assert_eq!(
             p.step_video(selected, &mut (), |_| None),
             Err(RenderError::DisabledHacks(
@@ -418,7 +488,7 @@ fn display_transition_is_observed_in_border_but_not_dac_vblank() {
         p.raster.state.h = 30;
         p.write_control(0x8104);
         let dot = p
-            .step_video(VideoHacks::default(), &mut (), |_| None)
+            .step_video(VideoHacks::DEFAULT, &mut (), |_| None)
             .unwrap();
         assert_eq!(dot.hack.used(HackId::DisplayTransition), visible);
     }
@@ -558,6 +628,60 @@ fn debug_register_zero_vectors() {
             assert_eq!(p.scalars(), before);
         }
     }
+}
+
+/// Consensus of the cores and the netlist (ports.rs § Debug register, "Forced
+/// layer over the backdrop"): the backdrop takes no part in the AND.
+#[test]
+fn debug_forced_layer_replaces_the_backdrop() {
+    let mut p = device();
+    p.write_control(0x8707);
+    // Transparent pixels still carry their palette lines.
+    p.picture.planes[0][0] = 0x20;
+    p.picture.planes[1][0] = 0x10;
+    p.picture.shift[0] = 0x30;
+    for (word, index) in [
+        (0, 7),
+        (0x0080, 0x30),
+        (0x0100, 0x20),
+        (0x0180, 0x10),
+        (0x0040, 7),
+        (0x0140, 0x20),
+    ] {
+        p.write_debug(word).unwrap();
+        assert_eq!(p.colour_index(0, true), (index, 0), "word={word:04x}");
+        // The left and right borders have no winner.
+        assert_eq!(p.colour_index(0, false), (index, 0), "word={word:04x}");
+    }
+
+    // The hidden column shows the forced layer even under an opaque plane.
+    p.write_control(0x8020);
+    for x in [0, 8] {
+        p.picture.planes[0][x] = 0x2a;
+        p.picture.planes[1][x] = 0x13;
+    }
+    p.write_debug(0x0180).unwrap();
+    assert_eq!(p.colour_index(0, true).0, 0x13);
+    assert_eq!(p.colour_index(8, true).0, 0x2a & 0x13);
+
+    // An operator sprite over the backdrop keeps its gain.
+    p.write_control(0x8000);
+    p.write_control(0x8c89);
+    p.picture.planes[0][0] = 0x20;
+    p.picture.planes[1][0] = 0x10;
+    p.write_debug(0x0100).unwrap();
+    for (sprite, gain) in [(63, 1), (62, 0)] {
+        p.picture.shift[0] = sprite;
+        assert_eq!(p.colour_index(0, true), (0x20, gain));
+    }
+    // Over an opaque plane the winner is ANDed.
+    p.picture.planes[1][0] = 0x31;
+    p.write_debug(0x0080).unwrap();
+    assert_eq!(p.colour_index(0, true).0, 0x31 & 0x3e);
+
+    // Display off keeps the plain backdrop (U-0003).
+    p.write_control(0x8104);
+    assert_eq!(p.colour_index(0, false).0, 7);
 }
 
 /// Register-0 sprite freezes stop their respective producer. The next
@@ -723,9 +847,9 @@ impl DotSink for SpanProbe {
 }
 
 #[test]
-fn span_fifo_drain_and_hypothesis_have_distinct_first_cuts() {
+fn span_fifo_drain_has_its_own_first_cut() {
     // H40 external slot 22 at H=21. End immediately before, on and
-    // after that slot. An odd SAT drain raises a hypothesis on the NEXT dot.
+    // after that slot. An odd SAT drain raises no hypothesis.
     for dots in 2..=4 {
         let mut p = device();
         p.raster.state.h = 18;
@@ -737,8 +861,7 @@ fn span_fifo_drain_and_hypothesis_have_distinct_first_cuts() {
         p.sample_dots(VideoHacks::DEFAULT, 24, 24 * (1 + dots), &mut sink)
             .unwrap();
         assert_eq!(p.fifo[0].second_byte, dots >= 3, "FIFO drain at H=21");
-        let odd = VideoHacks::STRICT.with(HackId::OddSatWrite, true).bits();
-        assert_eq!(sink.bits & odd != 0, dots >= 4, "hypothesis at H=22");
+        assert_eq!(sink.bits, 0);
     }
 }
 
@@ -1234,10 +1357,10 @@ fn bus_dma_to_vram_keeps_dot_order_across_an_aligned_group() {
 }
 
 /// A queued odd SAT write drains at the group's external slot (dot 3). The
-/// group must report `OddSatWrite` from dot 4, as the dot path does, before
-/// the cut that ends it.
+/// group must report an active hypothesis up to the cut, as the dot path
+/// does, and the drain itself raises none.
 #[test]
-fn odd_sat_drain_in_the_last_group_reports_before_the_cut() {
+fn odd_sat_drain_in_the_last_group_matches_the_dot_path() {
     struct Seen(u32);
     impl DotSink for Seen {
         const SPANS: bool = true;
@@ -1259,6 +1382,7 @@ fn odd_sat_drain_in_the_last_group_reports_before_the_cut() {
         assert!(p.write_data(0x1234));
         p.fifo[0].delay = 0;
         p.raster.state.h = 33; // the next dot starts the group at X = 8
+        p.picture.transition = true;
         p
     };
     for dots in 3..=8 {
@@ -1277,7 +1401,8 @@ fn odd_sat_drain_in_the_last_group_reports_before_the_cut() {
         fast.sample_dots(VideoHacks::DEFAULT, 24, time, &mut got)
             .unwrap();
         assert_eq!(fast.scalars(), exact.scalars());
-        assert_eq!(VideoHacks(want).used(HackId::OddSatWrite), dots >= 5);
+        let transition = VideoHacks::STRICT.with(HackId::DisplayTransition, true);
+        assert_eq!(want, transition.bits());
         assert_eq!(got.0, want);
     }
 }
@@ -1421,13 +1546,8 @@ fn play<const SPANS: bool>(
                         Err(RenderError::DisabledHacks(missing)) if reports.is_some() => {
                             reports.as_mut().unwrap().push(missing);
                             hacks = hacks.union(missing);
-                            let dot = if p.raster.mode4() {
-                                let required = p.native_mode4_hypothesis(hacks).unwrap();
-                                p.native_mode4_dot(required, &mut (), |_| None)
-                            } else {
-                                let plan = p.sample_plan.clone().unwrap();
-                                p.dot(&plan, hacks, &mut (), |_| None).unwrap()
-                            };
+                            let plan = p.sample_plan.clone().unwrap();
+                            let dot = p.dot(&plan, hacks, &mut (), |_| None).unwrap();
                             sink.dot(sink.ticked, &dot);
                         }
                         Err(e) => return (sink.dots, Some(e)),
@@ -1446,11 +1566,12 @@ fn play<const SPANS: bool>(
 
 const LINE: u64 = 3420;
 
-/// Each scenario raises the listed active hypotheses (crates/top-vdp/src/lib.rs, HACKS.md).
+/// Each scenario raises exactly the listed active hypotheses (crates/top-vdp/src/lib.rs, HACKS.md).
 fn hypothesis_scenarios() -> Vec<(&'static str, Vec<Step>, VideoHacks)> {
     use Step::{Control, Data, Debug, Run};
     let transition = vec![Run(2 * LINE + 1500), Control(0x8104), Run(2 * LINE)];
     // VRAM write to $0001: odd byte of SAT entry 0 at the default SAT base.
+    // HACK-0006 is retired, so it raises nothing.
     let odd_sat = vec![
         Run(2 * LINE),
         Control(0x4001),
@@ -1472,11 +1593,11 @@ fn hypothesis_scenarios() -> Vec<(&'static str, Vec<Step>, VideoHacks)> {
     let forced = one(HackId::DebugForcing).with(HackId::DisplayTransition, true);
     vec![
         ("transition", transition, one(HackId::DisplayTransition)),
-        ("odd SAT", odd_sat, one(HackId::OddSatWrite)),
+        ("odd SAT", odd_sat, VideoHacks::STRICT),
         ("debug bit 6", debug(0x0040), forced),
         ("debug bit 7", debug(0x0080), forced),
         ("debug bit 8", debug(0x0100), forced),
-        ("native Mode 4", mode4, one(HackId::NativeMode4Timing)),
+        ("native Mode 4", mode4, VideoHacks::STRICT),
         ("all", all, VideoHacks::DEFAULT),
     ]
 }
@@ -1514,7 +1635,7 @@ fn hypothesis_switch_sweep_changes_only_its_own_firings() {
         assert_eq!(error, None, "{name}");
         assert_eq!(codes(&spans), codes(&want), "{name}: spans");
 
-        let mut masks = vec![VideoHacks::STRICT, VideoHacks(0x5ff)];
+        let mut masks = vec![VideoHacks::STRICT, VideoHacks::from_bits(0x5ff)];
         for id in ALL_IDS {
             masks.push(VideoHacks::DEFAULT.with(id, false));
             masks.push(VideoHacks::DEFAULT.with(id, true));
@@ -1529,7 +1650,7 @@ fn hypothesis_switch_sweep_changes_only_its_own_firings() {
                     assert_eq!(got, want, "{name} {mask:?}");
                 }
                 Some(i) => {
-                    let missing = VideoHacks(want[i].2 & !mask.bits());
+                    let missing = VideoHacks::from_bits(want[i].2 & !mask.bits());
                     assert_eq!(
                         error,
                         Some(RenderError::DisabledHacks(missing)),
@@ -1567,11 +1688,11 @@ fn strict_resume_reports_every_needed_hypothesis() {
             if missing != 0 {
                 assert_eq!(
                     reports.first(),
-                    Some(&VideoHacks(missing)),
+                    Some(&VideoHacks::from_bits(missing)),
                     "{name} dot {i}"
                 );
                 reports.remove(0);
-                enabled = enabled.union(VideoHacks(missing));
+                enabled = enabled.union(VideoHacks::from_bits(missing));
             }
         }
         assert!(reports.is_empty(), "{name}: {reports:?}");
@@ -1580,34 +1701,45 @@ fn strict_resume_reports_every_needed_hypothesis() {
 }
 
 /// HACKS.md: strict mode reports before the dot is serviced. At every dot of
-/// two lines, on both the tile and single-dot paths, a stop leaves the device
-/// exactly as a bare tick does, and nothing is delivered.
+/// two lines on the single-dot path (debug forcing), and up to slot 0 on the
+/// tile path (display transition), a stop leaves the device exactly as a bare
+/// tick does, and nothing is delivered.
 #[test]
 fn strict_stop_precedes_slot_service_at_every_dot() {
-    let (mut p, mut twin) = (device(), device());
-    for d in [&mut p, &mut twin] {
-        d.picture.uncertain_sat = true;
-    }
-    let odd = VideoHacks::STRICT.with(HackId::OddSatWrite, true);
-    let mut next = 24;
-    for _ in 0..2 * 420 {
-        let mut sink = Sweep::<false>::default();
-        assert_eq!(
-            p.sample_dots(VideoHacks::STRICT, next, next + LINE, &mut sink),
-            Err(RenderError::DisabledHacks(odd))
-        );
-        assert!(sink.dots.is_empty());
-        twin.tick_pixel();
-        assert_eq!(p.scalars(), twin.scalars(), "H={}", twin.raster.state.h);
-        let plan = p.sample_plan.clone().unwrap();
-        let dot = p
-            .dot(&plan, VideoHacks::DEFAULT, &mut (), |_| None)
-            .unwrap();
-        let same = twin
-            .dot(&plan, VideoHacks::DEFAULT, &mut (), |_| None)
-            .unwrap();
-        assert_eq!(dot, same);
-        next += u64::from(dot.period);
+    // Slot 0 is the 397th dot after H=0 and ends the display transition.
+    for (id, dots) in [
+        (HackId::DebugForcing, 2 * 420),
+        (HackId::DisplayTransition, 396),
+    ] {
+        let (mut p, mut twin) = (device(), device());
+        for d in [&mut p, &mut twin] {
+            if id == HackId::DebugForcing {
+                d.write_debug(0x40).unwrap();
+            } else {
+                d.picture.transition = true;
+            }
+        }
+        let missing = VideoHacks::STRICT.with(id, true);
+        let mut next = 24;
+        for _ in 0..dots {
+            let mut sink = Sweep::<false>::default();
+            assert_eq!(
+                p.sample_dots(VideoHacks::STRICT, next, next + LINE, &mut sink),
+                Err(RenderError::DisabledHacks(missing))
+            );
+            assert!(sink.dots.is_empty());
+            twin.tick_pixel();
+            assert_eq!(p.scalars(), twin.scalars(), "H={}", twin.raster.state.h);
+            let plan = p.sample_plan.clone().unwrap();
+            let dot = p
+                .dot(&plan, VideoHacks::DEFAULT, &mut (), |_| None)
+                .unwrap();
+            let same = twin
+                .dot(&plan, VideoHacks::DEFAULT, &mut (), |_| None)
+                .unwrap();
+            assert_eq!(dot, same);
+            next += u64::from(dot.period);
+        }
     }
 }
 
@@ -1698,7 +1830,7 @@ fn palette_attribution_marks_operator_gain_and_backdrop_by_layer_not_colour() {
     assert_eq!(p.palette_attribution(PixelCode(1 << 18)), PixelCode(0));
 }
 
-// crates/top-core/src/mld/video.rs note 5 (single-source, ares). Same palette entry and RGB,
+// crates/top-mld/src/video.rs note 5 (single-source, ares). Same palette entry and RGB,
 // alternating opaque and transparent lanes, including operator sprites.
 #[test]
 fn pac_backdrop_follows_the_underlying_winner_in_groups_and_scalar_dots() {

@@ -35,11 +35,11 @@
 //! the initial card inputs are boot inputs.
 
 use super::{
-    HOST_CAPACITY, HostChange, NeoGeo, NeoGeoConfig, NeoGeoMachine, System, TIE_REVISION,
+    HOST_CAPACITY, HostChange, NeoGeoConfig, NeoGeoMachine, TIE_REVISION,
     bus::cycle_timing,
     memory::{CABINET_PATH, CARD_PATH, Controls, SLOT_PATHS, SlotState},
 };
-use crate::{Scratch, StateError};
+use crate::StateError;
 use alloc::vec::Vec;
 use top_audio::NeoGeoMixer;
 use top_bus::{RecordPhase, SampleAt, Size, Transaction};
@@ -56,11 +56,8 @@ use top_neogeo::{
 };
 use top_opnb::CartOpnb;
 use top_state::{
-    Form, MemBlock, Pod, Put, Stateful,
-    file::{
-        self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
-        PowerOn, Schema, Visitor,
-    },
+    MemBlock, Pod, Put, Stateful,
+    file::{self, Error, FileMachine, Identity, IdentityField, PowerOn, Schema, Visitor},
     pod_struct,
 };
 use top_time::Time;
@@ -261,7 +258,7 @@ impl NeoGeoMachine {
     pub(super) fn scalars(&self) -> NeoGeoScalars {
         let mut s = NeoGeoScalars {
             board: BoardScalars {
-                main: M68000::scalar_seed(crate::md::initial_main(), 0),
+                main: M68000::scalar_seed(crate::cpu_identity::initial_main(), 0),
                 sound: *self.sound.state(),
                 controls: self.controls,
                 host: self.host,
@@ -489,7 +486,11 @@ fn valid_record(grid: top_time::NeoGeoTimebase, index: usize, record: &Transacti
     clocks == record.charged() && expected == actual
 }
 
-fn validate_cut(s: &NeoGeoScalars, config: &NeoGeoConfig, cut: Time) -> Result<(), StateError> {
+pub(super) fn validate_cut(
+    s: &NeoGeoScalars,
+    config: &NeoGeoConfig,
+    cut: Time,
+) -> Result<(), StateError> {
     let board = config.board();
     let grid = board.grid();
     let c = &s.board.controls;
@@ -529,7 +530,7 @@ fn terminal_wait(tx: &Transaction) -> bool {
 /// The File identity of one machine: board, tie revision, firmware roles and
 /// cartridge regions by their SHA-256 (ADR-0021 `IDEN` v1). Owned, so a load
 /// can borrow the machine mutably while the identity is in use.
-struct FileConfig {
+pub(super) struct FileConfig {
     ids: Vec<u8>,
     cabinet: Vec<u8>,
     link: [u8; 1],
@@ -542,7 +543,7 @@ struct FileConfig {
 }
 
 impl FileConfig {
-    fn new(config: &NeoGeoConfig) -> Self {
+    pub(super) fn new(config: &NeoGeoConfig) -> Self {
         let mut manifest = Vec::new();
         for slot in 0..usize::from(config.slot_count) {
             if let Some(c) = config.cartridge_at(slot) {
@@ -632,7 +633,7 @@ impl FileConfig {
         }
     }
 
-    fn with_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+    pub(super) fn with_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
         f(&Identity {
             major: 1,
             release: super::BEHAVIOUR_EPOCH,
@@ -682,108 +683,6 @@ impl FileConfig {
         })
     }
 }
-
-impl System<NeoGeo> {
-    #[must_use]
-    pub const fn neogeo_positional_size(&self) -> usize {
-        top_state::size_bound(&self.machine)
-    }
-
-    /// # Errors
-    /// Rejects a provisional cut or a short output buffer.
-    pub fn save_neogeo_positional(
-        &self,
-        out: &mut [u8],
-        scratch: &mut Scratch<NeoGeoMachine>,
-    ) -> Result<(), StateError> {
-        top_state::encode(&self.machine, Form::Positional, out, scratch)
-    }
-
-    /// # Errors
-    /// Invalid or incompatible images leave the machine unchanged.
-    pub fn load_neogeo_positional(
-        &mut self,
-        bytes: &[u8],
-        scratch: &mut Scratch<NeoGeoMachine>,
-    ) -> Result<(), StateError> {
-        top_state::decode_checked(
-            &mut self.machine,
-            Form::Positional,
-            bytes,
-            scratch,
-            |scalars, config, cut| {
-                NeoGeoMachine::validate(scalars, config)?;
-                validate_cut(scalars, config, cut)
-            },
-        )?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
-    }
-
-    /// # Errors
-    /// Rejects an unrepresentable File size or directory bound.
-    pub fn neogeo_file_requirements(
-        &self,
-        scratch: &mut Scratch<NeoGeoMachine>,
-    ) -> Result<(usize, usize), Error> {
-        FileConfig::new(&self.machine.sys.config)
-            .with_identity(|identity| file::buffer_requirements(&self.machine, identity, scratch))
-    }
-
-    /// Save a portable File.
-    ///
-    /// # Errors
-    /// Reports an invalid cut, a schema mismatch or a short output buffer.
-    pub fn save_neogeo_file(
-        &self,
-        out: &mut [u8],
-        scratch: &mut Scratch<NeoGeoMachine>,
-    ) -> Result<usize, Error> {
-        FileConfig::new(&self.machine.sys.config)
-            .with_identity(|identity| file::encode(&self.machine, identity, out, scratch))
-    }
-
-    /// Save a portable Neo Geo cartridge File with frontend slot metadata.
-    ///
-    /// # Errors
-    /// Reports an invalid cut, a schema mismatch or a short output buffer.
-    pub fn save_neogeo_file_with_session(
-        &self,
-        out: &mut [u8],
-        scratch: &mut Scratch<NeoGeoMachine>,
-        chunks: &[file::SessionChunk<'_>],
-    ) -> Result<usize, Error> {
-        FileConfig::new(&self.machine.sys.config).with_identity(|identity| {
-            file::encode_with_session(&self.machine, identity, out, scratch, chunks)
-        })
-    }
-
-    /// Restore a compatible portable File.
-    ///
-    /// # Errors
-    /// A malformed or incompatible image leaves the machine unchanged.
-    pub fn load_neogeo_file(
-        &mut self,
-        input: &[u8],
-        scratch: &mut Scratch<NeoGeoMachine>,
-        directory: &mut Directory,
-    ) -> Result<LoadReport, Error> {
-        let config = FileConfig::new(&self.machine.sys.config);
-        let report = config.with_identity(|identity| {
-            file::decode(
-                &mut self.machine,
-                identity,
-                input,
-                scratch,
-                directory,
-                MediaPolicy::Require,
-            )
-        })?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(report)
-    }
-}
-
 #[cfg(test)]
 mod layout_tests {
     use super::*;

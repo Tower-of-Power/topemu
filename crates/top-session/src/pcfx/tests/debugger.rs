@@ -160,8 +160,9 @@ fn stops_publish_exact_addresses_values_and_owning_pc_then_resume() {
 
     let first = stop(&mut session);
     assert_eq!(first.stops[0].rule_id, pc);
-    assert!(first.stops[0].pending);
-    assert_eq!(first.cut, first.stops[0].at);
+    // The previous instruction retires on the same edge, so the cut follows it.
+    assert_eq!(first.cut.edge, first.stops[0].at.edge + 1);
+    assert_eq!(session.location(PCFX_V810).unwrap().pc, BASE + 6);
     let before_write = stop(&mut session);
     assert_eq!(before_write.stops[0].rule_id, pre);
     assert_eq!(

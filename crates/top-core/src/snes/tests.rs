@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use crate::snes::WithMachine;
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;
 use top_state::file::Directory;
@@ -7,7 +8,8 @@ use top_time::{DomainId, SnesTimebase, Time};
 use top_w65c816::CycleProposal;
 
 use super::{
-    Board, BusBeat, DebugObserver, DebugRequest, Snes, StopOutcome,
+    Board, BusBeat, DebugObserver, DebugRequest, Snes, SnesDebugExt, SnesExt, SnesInputExt,
+    SnesRunExt, SnesStateExt, StopOutcome,
     board::{BusSpeed, PowerOnPolicy},
     cart::Mapper,
     dma::Phase,
@@ -105,7 +107,7 @@ fn plain_cart_sram_aliases_and_exhirom_halves() {
         (Mapper::ExHiRom, 0x80_6123, 0x81_6123),
     ] {
         let mut sys = fixture(map);
-        sys.machine.sys.write(address, 0x71, 0, false);
+        sys.with_machine(|m| m.write(address, 0x71, 0, false));
         assert_eq!(sys.snes_peek(mirror), Some(0x71));
         assert_ne!(sys.snes_peek(0x7e_0123), Some(0x71));
     }
@@ -292,81 +294,84 @@ fn master_apu_tie_retains_t_minus_one_t_and_t_plus_one() {
 #[test]
 fn math_advances_one_bit_per_completed_cpu_cycle() {
     let mut sys = fixture(LOROM);
-    let m = &mut sys.machine.sys;
-    m.write(0x4202, 0x17, 0, false);
-    m.write(0x4203, 3, 0, false);
-    assert_eq!(m.peek(0x4216), 0);
-    assert!(!m.state.math.tick());
-    assert_eq!(m.peek(0x4216), 3);
-    for _ in 1..7 {
+    sys.with_machine(|m| {
+        m.write(0x4202, 0x17, 0, false);
+        m.write(0x4203, 3, 0, false);
+        assert_eq!(m.peek(0x4216), 0);
         assert!(!m.state.math.tick());
-    }
-    assert!(m.state.math.tick());
-    assert_eq!(m.peek(0x4216), 0x45);
-    assert_eq!(m.peek(0x4214), 3);
+        assert_eq!(m.peek(0x4216), 3);
+        for _ in 1..7 {
+            assert!(!m.state.math.tick());
+        }
+        assert!(m.state.math.tick());
+        assert_eq!(m.peek(0x4216), 0x45);
+        assert_eq!(m.peek(0x4214), 3);
 
-    m.write(0x4204, 0x34, 0, false);
-    m.write(0x4205, 0x12, 0, false);
-    m.write(0x4206, 0, 0, false);
-    for _ in 0..15 {
-        assert!(!m.state.math.tick());
-    }
-    assert!(m.state.math.tick());
-    assert_eq!(
-        [
-            m.peek(0x4214),
-            m.peek(0x4215),
-            m.peek(0x4216),
-            m.peek(0x4217)
-        ],
-        [0xff, 0xff, 0x34, 0x12]
-    );
+        m.write(0x4204, 0x34, 0, false);
+        m.write(0x4205, 0x12, 0, false);
+        m.write(0x4206, 0, 0, false);
+        for _ in 0..15 {
+            assert!(!m.state.math.tick());
+        }
+        assert!(m.state.math.tick());
+        assert_eq!(
+            [
+                m.peek(0x4214),
+                m.peek(0x4215),
+                m.peek(0x4216),
+                m.peek(0x4217)
+            ],
+            [0xff, 0xff, 0x34, 0x12]
+        );
+    });
 }
 
 #[test]
 fn wram_port_wrap_open_bus_and_peeks() {
     let mut sys = fixture(LOROM);
-    let m = &mut sys.machine.sys;
-    for (address, value) in [
-        (0x2181, 0xff),
-        (0x2182, 0xff),
-        (0x2183, 0xff),
-        (0x2180, 0xa5),
-        (0x2180, 0x5a),
-    ] {
-        m.write(address, value, 0, false);
-    }
-    assert_eq!(m.peek(0x7f_ffff), 0xa5);
-    assert_eq!(m.peek(0x80_0000), 0x5a);
-    m.write(0x2181, 0, 0, false);
-    assert_eq!(m.peek(0x2180), 0x5a);
-    assert_eq!(m.peek(0x2180), 0x5a);
-    assert_eq!(m.read(0x2180), 0x5a);
-    assert_eq!(m.peek(0x2180), 0);
-    m.write(0x5000, 0x70, 0, false);
-    assert_eq!(m.read(0x4210), 0x72);
-    assert_eq!(m.read(0x4017), 0x7c);
-    assert_eq!(m.read(0x5000), 0x70);
+    sys.with_machine(|m| {
+        for (address, value) in [
+            (0x2181, 0xff),
+            (0x2182, 0xff),
+            (0x2183, 0xff),
+            (0x2180, 0xa5),
+            (0x2180, 0x5a),
+        ] {
+            m.write(address, value, 0, false);
+        }
+        assert_eq!(m.peek(0x7f_ffff), 0xa5);
+        assert_eq!(m.peek(0x80_0000), 0x5a);
+        m.write(0x2181, 0, 0, false);
+        assert_eq!(m.peek(0x2180), 0x5a);
+        assert_eq!(m.peek(0x2180), 0x5a);
+        assert_eq!(m.read(0x2180), 0x5a);
+        assert_eq!(m.peek(0x2180), 0);
+        m.write(0x5000, 0x70, 0, false);
+        assert_eq!(m.read(0x4210), 0x72);
+        assert_eq!(m.read(0x4017), 0x7c);
+        assert_eq!(m.read(0x5000), 0x70);
+    });
 }
 
 #[test]
 fn dma_byte_strobes_and_wram_conflict() {
     let mut sys = fixture(LOROM);
     let _ = sys.run_snes(Time::snes_master(1), DebugRequest::default(), &mut ());
-    let m = &mut sys.machine.sys;
-    for (address, value) in [
-        (0x4300, 0),
-        (0x4301, 0x80),
-        (0x4302, 0),
-        (0x4303, 0x80),
-        (0x4304, 0),
-        (0x4305, 2),
-        (0x4306, 0),
-        (0x420b, 1),
-    ] {
-        m.write(address, value, 0, false);
-    }
-    m.state.dma.start(0, 8);
+    sys.with_machine(|m| {
+        for (address, value) in [
+            (0x4300, 0),
+            (0x4301, 0x80),
+            (0x4302, 0),
+            (0x4303, 0x80),
+            (0x4304, 0),
+            (0x4305, 2),
+            (0x4306, 0),
+            (0x420b, 1),
+        ] {
+            m.write(address, value, 0, false);
+        }
+        m.state.dma.start(0, 8);
+    });
     let mut trace = Trace::default();
     let end = Time::snes_master(50);
     assert_eq!(
@@ -383,67 +388,69 @@ fn dma_byte_strobes_and_wram_conflict() {
             .collect::<Vec<_>>(),
         [28, 32, 36, 40]
     );
-    assert_eq!(sys.machine.sys.state.dma.mask, 0);
+    assert_eq!(sys.machine().state.dma.mask, 0);
 
-    let m = &mut sys.machine.sys;
-    m.write(0x4300, 0x80, 50, false);
-    m.write(0x4304, 0x7e, 50, false);
-    m.write(0x4303, 0, 50, false);
-    m.write(0x4305, 1, 50, false);
-    m.write(0x420b, 1, 50, false);
-    m.state.dma.start(49, 8);
+    sys.with_machine(|m| {
+        m.write(0x4300, 0x80, 50, false);
+        m.write(0x4304, 0x7e, 50, false);
+        m.write(0x4303, 0, 50, false);
+        m.write(0x4305, 1, 50, false);
+        m.write(0x420b, 1, 50, false);
+        m.state.dma.start(49, 8);
+    });
     let _ = sys.run_snes(Time::snes_master(100), DebugRequest::default(), &mut ());
     assert_eq!(sys.snes_peek(0x7e_0002), Some(0xff));
-    assert_eq!(sys.machine.sys.state.wram_addr, 2);
+    assert_eq!(sys.machine().state.wram_addr, 2);
 }
 
 #[test]
 fn nmi_irq_and_counter_latch_phase() {
     let mut sys = fixture(LOROM);
-    let m = &mut sys.machine.sys;
-    m.state.raster.v = 225;
-    m.state.raster.h = 1;
-    m.write(0x4200, 0x80, 1, false);
-    m.state.io.tick(m.state.raster, 1);
-    assert_eq!(m.peek(0x4210) & 0x80, 0);
-    for edge in 2..=6 {
-        m.state.raster.h = u16::try_from(edge).unwrap();
-        m.state.io.tick(m.state.raster, edge);
-        assert_ne!(m.read(0x4210) & 0x80, 0);
-    }
-    assert!(m.state.io.nmi_pending);
-    assert_eq!(m.peek(0x4210) & 0x80, 0);
+    sys.with_machine(|m| {
+        m.state.raster.v = 225;
+        m.state.raster.h = 1;
+        m.write(0x4200, 0x80, 1, false);
+        m.state.io.tick(m.state.raster, 1);
+        assert_eq!(m.peek(0x4210) & 0x80, 0);
+        for edge in 2..=6 {
+            m.state.raster.h = u16::try_from(edge).unwrap();
+            m.state.io.tick(m.state.raster, edge);
+            assert_ne!(m.read(0x4210) & 0x80, 0);
+        }
+        assert!(m.state.io.nmi_pending);
+        assert_eq!(m.peek(0x4210) & 0x80, 0);
 
-    m.state.raster.h = 18;
-    m.state.raster.v = 225;
-    m.state.io.tick(m.state.raster, 18);
-    m.write(0x4207, 1, 18, false);
-    m.write(0x4208, 0, 18, false);
-    m.write(0x4209, 225, 18, false);
-    m.write(0x420a, 0, 18, false);
-    m.write(0x4200, 0x30, 18, false);
-    m.state.io.tick(m.state.raster, 21);
-    assert_eq!(m.peek(0x4211) & 0x80, 0);
-    m.state.io.tick(m.state.raster, 22);
-    assert_ne!(m.read(0x4211) & 0x80, 0);
-    assert!(!m.state.io.irq_pin);
-    m.state.io.tick(m.state.raster, 26);
-    assert!(m.state.io.irq_pin);
-    assert_ne!(m.read(0x4211) & 0x80, 0);
-    assert!(!m.state.io.irq_pin);
+        m.state.raster.h = 18;
+        m.state.raster.v = 225;
+        m.state.io.tick(m.state.raster, 18);
+        m.write(0x4207, 1, 18, false);
+        m.write(0x4208, 0, 18, false);
+        m.write(0x4209, 225, 18, false);
+        m.write(0x420a, 0, 18, false);
+        m.write(0x4200, 0x30, 18, false);
+        m.state.io.tick(m.state.raster, 21);
+        assert_eq!(m.peek(0x4211) & 0x80, 0);
+        m.state.io.tick(m.state.raster, 22);
+        assert_ne!(m.read(0x4211) & 0x80, 0);
+        assert!(!m.state.io.irq_pin);
+        m.state.io.tick(m.state.raster, 26);
+        assert!(m.state.io.irq_pin);
+        assert_ne!(m.read(0x4211) & 0x80, 0);
+        assert!(!m.state.io.irq_pin);
 
-    m.state.raster.h = 1292;
-    m.state.raster.v = 259;
-    assert_eq!(m.read(0x2137), m.state.mdr);
-    assert_eq!(m.peek(0x213c), 67);
-    assert_eq!(m.peek(0x213c), 67);
-    assert_eq!(m.read(0x213c), 67);
-    assert_eq!(m.read(0x213c) & 1, 1);
-    assert_eq!(m.read(0x213d), 3);
-    assert_ne!(m.read(0x213f) & 0x40, 0);
-    assert_eq!(m.read(0x213f) & 0x40, 0);
-    assert_eq!(m.read(0x213c), 67);
-    assert_eq!(m.read(0x213d), 3);
+        m.state.raster.h = 1292;
+        m.state.raster.v = 259;
+        assert_eq!(m.read(0x2137), m.state.mdr);
+        assert_eq!(m.peek(0x213c), 67);
+        assert_eq!(m.peek(0x213c), 67);
+        assert_eq!(m.read(0x213c), 67);
+        assert_eq!(m.read(0x213c) & 1, 1);
+        assert_eq!(m.read(0x213d), 3);
+        assert_ne!(m.read(0x213f) & 0x40, 0);
+        assert_eq!(m.read(0x213f) & 0x40, 0);
+        assert_eq!(m.read(0x213c), 67);
+        assert_eq!(m.read(0x213d), 3);
+    });
 }
 
 #[test]
@@ -466,12 +473,12 @@ fn fastrom_and_refresh_timing() {
     }
     let mut sys = fixture(LOROM);
     let _ = sys.run_snes(Time::snes_master(539), DebugRequest::default(), &mut ());
-    assert_eq!(sys.machine.sys.state.refresh_remaining, 39);
+    assert_eq!(sys.machine().state.refresh_remaining, 39);
     let _ = sys.run_snes(Time::snes_master(578), DebugRequest::default(), &mut ());
-    assert_eq!(sys.machine.sys.state.refresh_remaining, 0);
-    assert_eq!(sys.machine.sys.state.dma.phase, Phase::Idle);
-    sys.machine.sys.write(0x420d, 1, 578, false);
-    assert!(sys.machine.sys.state.fastrom);
+    assert_eq!(sys.machine().state.refresh_remaining, 0);
+    assert_eq!(sys.machine().state.dma.phase, Phase::Idle);
+    sys.with_machine(|m| m.write(0x420d, 1, 578, false));
+    assert!(sys.machine().state.fastrom);
 }
 
 #[test]
@@ -522,7 +529,7 @@ fn auto_joypad_busy_duration_and_shift_order() {
     let mut sys = fixture(LOROM);
     assert!(sys.snes_pad(0, Some(0x9a50)));
     assert!(sys.snes_pad(1, Some(0x42c0)));
-    sys.machine.sys.write(0x4200, 1, 0, false);
+    sys.with_machine(|m| m.write(0x4200, 1, 0, false));
     let entry = 1364 * 225;
     let busy = (entry + 130u64).next_multiple_of(256);
     let mut run = |t| {
@@ -545,7 +552,7 @@ fn named_raster_profiles_have_the_expected_exceptional_lines() {
 
     let field_len = |board, interlace| {
         let mut raster = Raster::cold();
-        raster.write(0x2133, u8::from(interlace));
+        raster.setini = u8::from(interlace);
         let mut fields = [0; 2];
         for duration in &mut fields {
             let field = raster.field;
@@ -566,20 +573,21 @@ fn named_raster_profiles_have_the_expected_exceptional_lines() {
 fn dma_restore_keeps_the_read_until_the_pending_write() {
     let mut sys = fixture(LOROM);
     let _ = sys.run_snes(Time::snes_master(1), DebugRequest::default(), &mut ());
-    let m = &mut sys.machine.sys;
-    for (address, value) in [
-        (0x4300, 0),
-        (0x4301, 0x80),
-        (0x4302, 0),
-        (0x4303, 0x80),
-        (0x4304, 0),
-        (0x4305, 1),
-        (0x4306, 0),
-        (0x420b, 1),
-    ] {
-        m.write(address, value, 0, false);
-    }
-    m.state.dma.start(0, 8);
+    sys.with_machine(|m| {
+        for (address, value) in [
+            (0x4300, 0),
+            (0x4301, 0x80),
+            (0x4302, 0),
+            (0x4303, 0x80),
+            (0x4304, 0),
+            (0x4305, 1),
+            (0x4306, 0),
+            (0x420b, 1),
+        ] {
+            m.write(address, value, 0, false);
+        }
+        m.state.dma.start(0, 8);
+    });
     let mut trace = Trace::default();
     let _ = sys.run_snes(Time::snes_master(32), DebugRequest::default(), &mut trace);
     assert_eq!(trace.bus.len(), 1);
@@ -614,7 +622,7 @@ fn warm_reset_preserves_ram_and_absolute_frontiers() {
     assert_eq!(sys.snes_beam().h, 0);
     assert_eq!(sys.snes_peek(0x7e_0100), Some(b'T'));
     assert_eq!(
-        (sys.machine.sys.state.master, sys.machine.sys.state.apu),
+        (sys.machine().state.master, sys.machine().state.apu),
         grid.frontiers(end).unwrap()
     );
 }
@@ -634,7 +642,7 @@ fn dma_fixture(board: Board, cpu: bool) -> System<Snes> {
     )
     .unwrap();
     if !cpu {
-        sys.machine.sys.state.startup = u64::MAX;
+        sys.with_machine(|m| m.state.startup = u64::MAX);
     }
     sys
 }
@@ -657,11 +665,12 @@ fn run_to(sys: &mut System<Snes>, edge: u64, trace: &mut impl DebugObserver) {
 
 fn start_mdma(sys: &mut System<Snes>, edge: u64, mask: u8) {
     run_to(sys, edge + 1, &mut ());
-    let m = &mut sys.machine.sys;
-    m.write(0x420b, mask, edge, false);
-    if m.state.dma.mask != 0 {
-        m.state.dma.start(edge, 8);
-    }
+    sys.with_machine(|m| {
+        m.write(0x420b, mask, edge, false);
+        if m.state.dma.mask != 0 {
+            m.state.dma.start(edge, 8);
+        }
+    });
 }
 
 fn raster_writes(trace: &Trace) -> Vec<RasterWrite> {
@@ -678,18 +687,20 @@ fn mdma_alignment_priority_and_zero_count() {
         for phase in 0..8 {
             for count in [1, 2, 4, 16] {
                 let mut sys = dma_fixture(Board::default(), false);
-                let m = &mut sys.machine.sys;
-                channel_setup(m, 0, 0x08, 0x26, 0x7e_1000, count);
-                m.write(0x420b, 1, phase, false);
-                m.state.dma.start(phase, speed);
-                let byte_end = 24 + 8 * u64::from(count);
-                let elapsed = byte_end - phase;
-                let end = byte_end + u64::from(speed) - elapsed % u64::from(speed);
-                let mut writes = Vec::new();
-                for now in phase + 1..=end {
-                    m.tick_master(now, &mut |beat| writes.extend(beat.raster_write));
-                    assert_eq!(m.state.dma.phase == Phase::Idle, now == end);
-                }
+                let writes = sys.with_machine(|m| {
+                    channel_setup(m, 0, 0x08, 0x26, 0x7e_1000, count);
+                    m.write(0x420b, 1, phase, false);
+                    m.state.dma.start(phase, speed);
+                    let byte_end = 24 + 8 * u64::from(count);
+                    let elapsed = byte_end - phase;
+                    let end = byte_end + u64::from(speed) - elapsed % u64::from(speed);
+                    let mut writes = Vec::new();
+                    for now in phase + 1..=end {
+                        m.tick_master(now, &mut |beat| writes.extend(beat.raster_write));
+                        assert_eq!(m.state.dma.phase == Phase::Idle, now == end);
+                    }
+                    writes
+                });
                 assert_eq!(
                     writes.iter().map(|w| w.master).collect::<Vec<_>>(),
                     (1..=u64::from(count))
@@ -702,11 +713,12 @@ fn mdma_alignment_priority_and_zero_count() {
 
     let mut sys = dma_fixture(Board::default(), false);
     for channel in 0u16..8 {
-        let m = &mut sys.machine.sys;
-        let byte = channel.to_le_bytes()[0];
-        let address = 0x7e_1000 + u32::from(channel);
-        m.write(address, byte, 0, false);
-        channel_setup(m, channel, 0, 0x26, address, 1);
+        sys.with_machine(|m| {
+            let byte = channel.to_le_bytes()[0];
+            let address = 0x7e_1000 + u32::from(channel);
+            m.write(address, byte, 0, false);
+            channel_setup(m, channel, 0, 0x26, address, 1);
+        });
     }
     start_mdma(&mut sys, 0, 0xff);
     let mut trace = Trace::default();
@@ -720,16 +732,15 @@ fn mdma_alignment_priority_and_zero_count() {
             .map(|ch| (BusSource::Mdma(ch), ch))
             .collect::<Vec<_>>(),
     );
-    let m = &mut sys.machine.sys;
-    channel_setup(m, 0, 0x10, 0x80, 0x7e_0000, 0);
-    // Keep an A-bus WRAM source but select a different B-bus port.
-    m.write(0x4301, 0x81, 159, false);
+    sys.with_machine(|m| {
+        channel_setup(m, 0, 0x10, 0x80, 0x7e_0000, 0);
+        // Keep an A-bus WRAM source but select a different B-bus port.
+        m.write(0x4301, 0x81, 159, false);
+    });
     start_mdma(&mut sys, 160, 1);
     let mut written = 0_u32;
     for now in 161..600_000 {
-        sys.machine
-            .sys
-            .tick_master(now, &mut |beat| written += u32::from(beat.write));
+        sys.with_machine(|m| m.tick_master(now, &mut |beat| written += u32::from(beat.write)));
     }
     assert_eq!(written, 65_536);
     let ch = sys.snes_dma_channel(0).unwrap();
@@ -741,10 +752,11 @@ fn mdma_alignment_priority_and_zero_count() {
 fn mdma_forbidden_a_bus_and_forward_wram_conflict() {
     for address in [0x00_2100, 0x80_420b, 0x00_420c, 0x80_4300, 0x00_5000] {
         let mut sys = dma_fixture(Board::default(), false);
-        let m = &mut sys.machine.sys;
-        channel_setup(m, 0, 0, 0x26, address, 1);
+        sys.with_machine(|m| {
+            channel_setup(m, 0, 0, 0x26, address, 1);
+        });
         start_mdma(&mut sys, 0, 1);
-        sys.machine.sys.state.mdr = 0x51;
+        sys.with_machine(|m| m.state.mdr = 0x51);
         let mut trace = Trace::default();
         run_to(&mut sys, 50, &mut trace);
         assert_eq!(raster_writes(&trace)[0].value, 0x51);
@@ -753,8 +765,9 @@ fn mdma_forbidden_a_bus_and_forward_wram_conflict() {
             usize::from(address == 0x00_5000)
         );
 
-        let m = &mut sys.machine.sys;
-        channel_setup(m, 0, 0x80, 0x3e, address, 1);
+        sys.with_machine(|m| {
+            channel_setup(m, 0, 0x80, 0x3e, address, 1);
+        });
         start_mdma(&mut sys, 50, 1);
         let mut trace = Trace::default();
         run_to(&mut sys, 100, &mut trace);
@@ -764,17 +777,18 @@ fn mdma_forbidden_a_bus_and_forward_wram_conflict() {
     }
 
     let mut sys = dma_fixture(Board::default(), false);
-    let m = &mut sys.machine.sys;
-    m.write(0x7e_0000, 0x26, 0, false);
-    m.write(0x7e_0001, 0x83, 0, false);
-    m.write(0x2181, 1, 0, false);
-    channel_setup(m, 0, 0, 0x80, 0x7e_0000, 1);
+    sys.with_machine(|m| {
+        m.write(0x7e_0000, 0x26, 0, false);
+        m.write(0x7e_0001, 0x83, 0, false);
+        m.write(0x2181, 1, 0, false);
+        channel_setup(m, 0, 0, 0x80, 0x7e_0000, 1);
+    });
     start_mdma(&mut sys, 0, 1);
     let mut trace = Trace::default();
     run_to(&mut sys, 50, &mut trace);
     assert_eq!(trace.bus.len(), 1);
     assert!(!trace.bus[0].write);
-    assert_eq!(sys.machine.sys.state.wram_addr, 1);
+    assert_eq!(sys.machine().state.wram_addr, 1);
     assert_eq!(sys.snes_peek(0x7e_0001), Some(0x83));
 }
 
@@ -793,19 +807,20 @@ fn hdma_direct_and_indirect_modes() {
     for (mode, offsets) in (0..8).zip(patterns) {
         for indirect in [false, true] {
             let mut sys = dma_fixture(Board::default(), false);
-            let m = &mut sys.machine.sys;
-            channel_setup(m, 0, mode | (u8::from(indirect) << 6), 0x26, 0x7e_1000, 0);
-            let data = if indirect { 0x7e_1200 } else { 0x7e_1001 };
-            m.write(0x7e_1000, 1, 0, false);
-            for (i, offset) in (0_u8..).zip(offsets) {
-                m.write(data + u32::from(i), 0x90 | offset, 0, false);
-            }
-            if indirect {
-                for (address, value) in [(0x7e_1001, 0), (0x7e_1002, 0x12), (0x7e_1004, 0x81)] {
-                    m.write(address, value, 0, false);
+            sys.with_machine(|m| {
+                channel_setup(m, 0, mode | (u8::from(indirect) << 6), 0x26, 0x7e_1000, 0);
+                let data = if indirect { 0x7e_1200 } else { 0x7e_1001 };
+                m.write(0x7e_1000, 1, 0, false);
+                for (i, offset) in (0_u8..).zip(offsets) {
+                    m.write(data + u32::from(i), 0x90 | offset, 0, false);
                 }
-            }
-            m.write(0x420c, 1, 0, false);
+                if indirect {
+                    for (address, value) in [(0x7e_1001, 0), (0x7e_1002, 0x12), (0x7e_1004, 0x81)] {
+                        m.write(address, value, 0, false);
+                    }
+                }
+                m.write(0x420c, 1, 0, false);
+            });
             let mut init = Trace::default();
             run_to(&mut sys, 80, &mut init);
             let clocks: &[u64] = if indirect { &[28, 36, 44] } else { &[28] };
@@ -845,13 +860,14 @@ fn hdma_direct_and_indirect_modes() {
 #[test]
 fn hdma_aborts_only_its_channel_and_leaves_other_mdma_bytes_ordered() {
     let mut sys = dma_fixture(Board::default(), false);
-    let m = &mut sys.machine.sys;
-    m.write(0x7e_1000, 1, 0, false);
-    m.write(0x7e_1001, 0xa2, 0, false);
-    m.write(0x7e_1100, 0x5b, 0, false);
-    channel_setup(m, 0, 0, 0x26, 0x7e_1000, 20);
-    channel_setup(m, 1, 0, 0x26, 0x7e_1100, 1);
-    m.write(0x420c, 1, 0, false);
+    sys.with_machine(|m| {
+        m.write(0x7e_1000, 1, 0, false);
+        m.write(0x7e_1001, 0xa2, 0, false);
+        m.write(0x7e_1100, 0x5b, 0, false);
+        channel_setup(m, 0, 0, 0x26, 0x7e_1000, 20);
+        channel_setup(m, 1, 0, 0x26, 0x7e_1100, 1);
+        m.write(0x420c, 1, 0, false);
+    });
     start_mdma(&mut sys, 1040, 3);
     let mut trace = Trace::default();
     run_to(&mut sys, 1200, &mut trace);
@@ -885,7 +901,7 @@ fn mdma_phase_survives_refresh_on_both_cpu_revisions() {
         (Board::Ntsc3Chip213, [528, 536, 584, 592]),
     ] {
         let mut sys = dma_fixture(board, false);
-        channel_setup(&mut sys.machine.sys, 0, 0, 0x26, 0x7e_1000, 4);
+        sys.with_machine(|m| channel_setup(m, 0, 0, 0x26, 0x7e_1000, 4));
         start_mdma(&mut sys, 500, 1);
         let mut trace = Trace::default();
         run_to(&mut sys, 620, &mut trace);
@@ -909,11 +925,12 @@ fn dma_errata_follow_cpu_stepping_and_bbad() {
     ] {
         let rev1 = board == Board::NtscShvc111;
         let mut sys = dma_fixture(board, false);
-        let m = &mut sys.machine.sys;
-        m.write(0x7e_1000, 1, 0, false);
-        channel_setup(m, 0, 0, 0x26, 0x7e_1000, 1);
-        channel_setup(m, 1, 0, 0x26, 0x7e_1100, 5);
-        m.write(0x420c, 1, 0, false);
+        sys.with_machine(|m| {
+            m.write(0x7e_1000, 1, 0, false);
+            channel_setup(m, 0, 0, 0x26, 0x7e_1000, 1);
+            channel_setup(m, 1, 0, 0x26, 0x7e_1100, 5);
+            m.write(0x420c, 1, 0, false);
+        });
         assert_eq!(
             sys.snes_peek(0x4210).unwrap() & 0x0f,
             if rev1 { 1 } else { 2 }
@@ -926,20 +943,21 @@ fn dma_errata_follow_cpu_stepping_and_bbad() {
 
         for workaround in [false, true] {
             let mut sys = dma_fixture(board, false);
-            let m = &mut sys.machine.sys;
-            m.write(0x7e_1000, 1, 0, false);
-            m.write(0x7e_1001, 7, 0, false);
-            m.write(0x7e_1002, if workaround { 7 } else { 0 }, 0, false);
-            channel_setup(
-                m,
-                0,
-                u8::from(workaround),
-                if workaround { 0xff } else { 0 },
-                0x7e_1000,
-                1,
-            );
-            channel_setup(m, 1, 0, 0x26, 0x7e_1100, 1);
-            m.write(0x420c, 1, 0, false);
+            sys.with_machine(|m| {
+                m.write(0x7e_1000, 1, 0, false);
+                m.write(0x7e_1001, 7, 0, false);
+                m.write(0x7e_1002, if workaround { 7 } else { 0 }, 0, false);
+                channel_setup(
+                    m,
+                    0,
+                    u8::from(workaround),
+                    if workaround { 0xff } else { 0 },
+                    0x7e_1000,
+                    1,
+                );
+                channel_setup(m, 1, 0, 0x26, 0x7e_1100, 1);
+                m.write(0x420c, 1, 0, false);
+            });
             start_mdma(&mut sys, 1200, 2);
             let display = sys.snes_last_ppu_write(0x2100).unwrap();
             assert_eq!((display.source(), display.value), (BusSource::Hdma(0), 7));
@@ -956,14 +974,15 @@ fn dma_errata_follow_cpu_stepping_and_bbad() {
 fn hdma_request_uses_pre_strobe_enable_and_stops_at_vblank() {
     for edge in [1103, 1104, 1105] {
         let mut sys = dma_fixture(Board::default(), false);
-        let m = &mut sys.machine.sys;
-        channel_setup(m, 0, 0, 0x26, 0x7e_1000, 1);
-        m.write(0x7e_1000, 0x82, 0, false);
-        m.write(0x420c, 1, 0, false);
+        sys.with_machine(|m| {
+            channel_setup(m, 0, 0, 0x26, 0x7e_1000, 1);
+            m.write(0x7e_1000, 0x82, 0, false);
+            m.write(0x420c, 1, 0, false);
+        });
         run_to(&mut sys, 80, &mut ());
-        sys.machine.sys.write(0x420c, 0, 79, false);
+        sys.with_machine(|m| m.write(0x420c, 0, 79, false));
         run_to(&mut sys, edge + 1, &mut ());
-        sys.machine.sys.write(0x420c, 1, edge, false);
+        sys.with_machine(|m| m.write(0x420c, 1, edge, false));
         run_to(&mut sys, 1200, &mut ());
         assert_eq!(sys.snes_last_ppu_write(0x2126).is_some(), edge < 1104);
     }
@@ -971,14 +990,16 @@ fn hdma_request_uses_pre_strobe_enable_and_stops_at_vblank() {
     for display_end in [225, 240] {
         for line in [display_end - 1, display_end] {
             let mut sys = dma_fixture(Board::default(), false);
-            let m = &mut sys.machine.sys;
-            channel_setup(m, 0, 0, 0x26, 0x7e_1000, 1);
-            m.write(0x7e_1000, 2, 0, false);
-            m.write(0x420c, 1, 0, false);
+            sys.with_machine(|m| {
+                channel_setup(m, 0, 0, 0x26, 0x7e_1000, 1);
+                m.write(0x7e_1000, 2, 0, false);
+                m.write(0x420c, 1, 0, false);
+            });
             run_to(&mut sys, 80, &mut ());
-            let m = &mut sys.machine.sys;
-            m.state.raster.display_end = display_end;
-            m.state.raster.v = line;
+            sys.with_machine(|m| {
+                m.state.raster.display_end = display_end;
+                m.state.raster.v = line;
+            });
             let mut trace = Trace::default();
             run_to(&mut sys, 1200, &mut trace);
             assert_eq!(raster_writes(&trace).len(), usize::from(line < display_end));
@@ -991,18 +1012,19 @@ fn raster_strobes_and_dma_state_survive_all_continuations() {
     for cut in [350, 700, 1126, 2488] {
         let make = || {
             let mut sys = dma_fixture(Board::default(), true);
-            let m = &mut sys.machine.sys;
-            channel_setup(m, 0, 0, 0x26, 0x7e_1000, 0);
-            channel_setup(m, 1, 0, 0x26, 0x7e_1100, 1);
-            for (address, value) in [
-                (0x7e_1000, 0x82),
-                (0x7e_1001, 0x12),
-                (0x7e_1002, 0x13),
-                (0x7e_1100, 0x10),
-            ] {
-                m.write(address, value, 0, false);
-            }
-            m.write(0x420c, 1, 0, false);
+            sys.with_machine(|m| {
+                channel_setup(m, 0, 0, 0x26, 0x7e_1000, 0);
+                channel_setup(m, 1, 0, 0x26, 0x7e_1100, 1);
+                for (address, value) in [
+                    (0x7e_1000, 0x82),
+                    (0x7e_1001, 0x12),
+                    (0x7e_1002, 0x13),
+                    (0x7e_1100, 0x10),
+                ] {
+                    m.write(address, value, 0, false);
+                }
+                m.write(0x420c, 1, 0, false);
+            });
             start_mdma(&mut sys, 320, 2);
             sys
         };
@@ -1069,20 +1091,21 @@ fn raster_strobes_and_dma_state_survive_all_continuations() {
 #[test]
 fn hdma_write_once_reverse_and_two_indirect_terminators() {
     let mut sys = dma_fixture(Board::default(), false);
-    let m = &mut sys.machine.sys;
-    // Channel 0 finishes while channel 1 is still active, so its
-    // terminator consumes both indirect pointer bytes.
-    for (offset, value) in (0..).zip([1, 0, 0x12, 0, 0x34, 0x56]) {
-        m.write(0x7e_1000 + offset, value, 0, false);
-    }
-    for (offset, value) in (0..).zip([2, 0, 0x13, 0, 0x78]) {
-        m.write(0x7e_1100 + offset, value, 0, false);
-    }
-    m.write(0x7e_1200, 0x45, 0, false);
-    m.write(0x7e_1301, 0xa5, 0, false);
-    channel_setup(m, 0, 0x40, 0x26, 0x7e_1000, 0);
-    channel_setup(m, 1, 0xc0, 0x3e, 0x7e_1100, 0);
-    m.write(0x420c, 3, 0, false);
+    sys.with_machine(|m| {
+        // Channel 0 finishes while channel 1 is still active, so its
+        // terminator consumes both indirect pointer bytes.
+        for (offset, value) in (0..).zip([1, 0, 0x12, 0, 0x34, 0x56]) {
+            m.write(0x7e_1000 + offset, value, 0, false);
+        }
+        for (offset, value) in (0..).zip([2, 0, 0x13, 0, 0x78]) {
+            m.write(0x7e_1100 + offset, value, 0, false);
+        }
+        m.write(0x7e_1200, 0x45, 0, false);
+        m.write(0x7e_1301, 0xa5, 0, false);
+        channel_setup(m, 0, 0x40, 0x26, 0x7e_1000, 0);
+        channel_setup(m, 1, 0xc0, 0x3e, 0x7e_1100, 0);
+        m.write(0x420c, 3, 0, false);
+    });
 
     let mut first = Trace::default();
     run_to(&mut sys, 1250, &mut first);
@@ -1119,10 +1142,11 @@ fn hdma_init_phase_and_terminated_indirect_pointer() {
         (Board::NtscShvc211, [28, 36]),
     ] {
         let mut sys = dma_fixture(board, false);
-        let m = &mut sys.machine.sys;
-        channel_setup(m, 0, 0x40, 0x26, 0x7e_1000, 0xffff);
-        m.write(0x7e_1001, 0xab, 0, false);
-        m.write(0x420c, 1, 0, false);
+        sys.with_machine(|m| {
+            channel_setup(m, 0, 0x40, 0x26, 0x7e_1000, 0xffff);
+            m.write(0x7e_1001, 0xab, 0, false);
+            m.write(0x420c, 1, 0, false);
+        });
         let mut trace = Trace::default();
         run_to(&mut sys, 80, &mut trace);
         assert_eq!(
@@ -1141,11 +1165,12 @@ fn hdma_init_phase_and_terminated_indirect_pointer() {
 }
 
 fn peripheral_report(sys: &mut System<Snes>, port: u32, bits: u8) -> u32 {
-    let board = &mut sys.machine.sys;
-    board.write(0x4016, 1, 0, false);
-    board.write(0x4016, 0, 0, false);
-    (0..bits).fold(0, |report, _| {
-        (report << 1) | u32::from(board.read(port) & 1)
+    sys.with_machine(|board| {
+        board.write(0x4016, 1, 0, false);
+        board.write(0x4016, 0, 0, false);
+        (0..bits).fold(0, |report, _| {
+            (report << 1) | u32::from(board.read(port) & 1)
+        })
     })
 }
 
@@ -1164,7 +1189,7 @@ fn mouse_sign_magnitude_retains_direction_and_cycles_measured_curves() {
         }
     ));
     assert_eq!(peripheral_report(&mut sys, 0x4016, 32), 0x00c1_8784);
-    assert_eq!(sys.machine.sys.read(0x4016) & 1, 1);
+    assert_eq!(sys.with_machine(|m| m.read(0x4016)) & 1, 1);
     // A second latch consumes no additional motion, but both axes stay negative.
     assert_eq!(peripheral_report(&mut sys, 0x4016, 32), 0x00c1_8080);
 
@@ -1174,13 +1199,14 @@ fn mouse_sign_magnitude_retains_direction_and_cycles_measured_curves() {
         (i32::MIN, 300, 0x0001_7fff),
     ] {
         assert!(sys.snes_mouse(0, SnesMouseInput { dx, dy, buttons: 0 }));
-        let board = &mut sys.machine.sys;
-        board.write(0x4016, 1, 0, false);
-        assert_eq!(board.peek(0x4016) & 1, 0);
-        assert_eq!(board.read(0x4016) & 1, 0);
-        board.write(0x4016, 0, 0, false);
-        let report = (0..32).fold(0, |report, _| {
-            (report << 1) | u32::from(board.read(0x4016) & 1)
+        let report = sys.with_machine(|board| {
+            board.write(0x4016, 1, 0, false);
+            assert_eq!(board.peek(0x4016) & 1, 0);
+            assert_eq!(board.read(0x4016) & 1, 0);
+            board.write(0x4016, 0, 0, false);
+            (0..32).fold(0, |report, _| {
+                (report << 1) | u32::from(board.read(0x4016) & 1)
+            })
         });
         assert_eq!(report, expected);
     }
@@ -1195,13 +1221,14 @@ fn run_to_gun_dot(sys: &mut System<Snes>, edge: u64) {
 }
 
 fn assert_gun_counters(sys: &mut System<Snes>, h: u8, v: u8) {
-    let board = &mut sys.machine.sys;
-    assert_ne!(board.read(0x213f) & 0x40, 0);
-    assert_eq!(board.read(0x213c), h);
-    assert_eq!(board.read(0x213c) & 1, 0);
-    assert_eq!(board.read(0x213d), v);
-    assert_eq!(board.read(0x213d) & 1, 0);
-    assert_eq!(board.read(0x213f) & 0x40, 0);
+    sys.with_machine(|board| {
+        assert_ne!(board.read(0x213f) & 0x40, 0);
+        assert_eq!(board.read(0x213c), h);
+        assert_eq!(board.read(0x213c) & 1, 0);
+        assert_eq!(board.read(0x213d), v);
+        assert_eq!(board.read(0x213d) & 1, 0);
+        assert_eq!(board.read(0x213f) & 0x40, 0);
+    });
 }
 
 #[test]
@@ -1218,7 +1245,7 @@ fn scope_latches_only_at_calibrated_dot_and_reports_button_edges() {
     ));
     let target = 12 * 1364 + 44 * 4;
     run_to_gun_dot(&mut sys, target);
-    assert_eq!(sys.machine.sys.read(0x213f) & 0x40, 0);
+    assert_eq!(sys.with_machine(|m| m.read(0x213f)) & 0x40, 0);
     run_to_gun_dot(&mut sys, target + 1);
     assert_gun_counters(&mut sys, 44, 12);
     assert_eq!(peripheral_report(&mut sys, 0x4017, 16), 0xd0ff);
@@ -1232,7 +1259,7 @@ fn scope_latches_only_at_calibrated_dot_and_reports_button_edges() {
     ));
     assert_eq!(peripheral_report(&mut sys, 0x4017, 16), 0xe2ff);
     assert_eq!(peripheral_report(&mut sys, 0x4017, 16), 0xe2ff);
-    assert_eq!(sys.machine.sys.read(0x4017) & 3, 1);
+    assert_eq!(sys.with_machine(|m| m.read(0x4017)) & 3, 1);
 }
 
 #[test]
@@ -1260,15 +1287,15 @@ fn justifiers_alternate_gun_at_out0_falling_edge_and_obey_wrio() {
         run_to_gun_dot(&mut sys, 230 * 1364);
         let flags = if dual { 0x98 } else { 0x88 };
         assert_eq!(peripheral_report(&mut sys, 0x4017, 32), 0x000e_5500 | flags);
-        assert_eq!(sys.machine.sys.read(0x4017) & 3, 1);
+        assert_eq!(sys.with_machine(|m| m.read(0x4017)) & 3, 1);
 
         run_to_gun_dot(&mut sys, FIELD + 20 * 1364 + 88 * 4);
-        assert_eq!(sys.machine.sys.read(0x213f) & 0x40, 0);
+        assert_eq!(sys.with_machine(|m| m.read(0x213f)) & 0x40, 0);
         run_to_gun_dot(&mut sys, FIELD + 20 * 1364 + 88 * 4 + 1);
         if dual {
             assert_gun_counters(&mut sys, 88, 20);
         } else {
-            assert_eq!(sys.machine.sys.read(0x213f) & 0x40, 0);
+            assert_eq!(sys.with_machine(|m| m.read(0x213f)) & 0x40, 0);
         }
         assert_eq!(
             peripheral_report(&mut sys, 0x4017, 32),
@@ -1276,10 +1303,10 @@ fn justifiers_alternate_gun_at_out0_falling_edge_and_obey_wrio() {
         );
 
         // WRIO falling edge latches immediately, then disarms the sensor.
-        sys.machine.sys.write(0x4201, 0, 0, false);
-        assert_ne!(sys.machine.sys.read(0x213f) & 0x40, 0);
+        sys.with_machine(|m| m.write(0x4201, 0, 0, false));
+        assert_ne!(sys.with_machine(|m| m.read(0x213f)) & 0x40, 0);
         run_to_gun_dot(&mut sys, 2 * FIELD - 4 + 10 * 1364 + 56 * 4 + 1);
-        sys.machine.sys.write(0x4201, 0x80, 0, false);
+        sys.with_machine(|m| m.write(0x4201, 0x80, 0, false));
         assert_gun_counters(&mut sys, 88, 20);
     }
 }

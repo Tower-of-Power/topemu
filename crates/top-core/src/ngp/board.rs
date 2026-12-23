@@ -2,8 +2,10 @@
 //! SYS §§1–5, 12. One main-bus receipt serves the TLCS and its DMA substitute.
 use super::{
     Audio, CAPACITY, Config, Exec, Execution, Input, Mcu, Model, Off, Resource, Rtc, Source, Z80,
+    trace::{self, Tracing},
 };
 use crate::profile::Hooks;
+use core::marker::PhantomData;
 use top_bus::{
     Apply, Class, CycleKind, CycleStatus, ProbeEvent, Reservation, Size, SourceId, Transaction,
 };
@@ -326,7 +328,9 @@ impl Board {
     }
 }
 
-pub(super) struct MainPort<'a, 'e, X: Exec> {
+pub(super) struct MainPort<'a, 'e, X: Exec, P> {
+    /// Selects the [`Tracing`] policy of the pass.
+    pub tracing: PhantomData<P>,
     pub exec: &'a mut Execution<'e, X>,
     pub board: &'a mut Board,
     pub memory: &'a mut Memory,
@@ -343,7 +347,7 @@ pub(super) struct MainPort<'a, 'e, X: Exec> {
     pub audio: &'a mut Audio,
 }
 
-impl<X: Exec> MainPort<'_, '_, X> {
+impl<X: Exec, P> MainPort<'_, '_, X, P> {
     pub(super) fn write(&mut self, a: u32, v: u8, at: u64) {
         let b = &mut *self.board;
         match a {
@@ -354,7 +358,7 @@ impl<X: Exec> MainPort<'_, '_, X> {
                 // The alarm line is INT0 itself (MCU §21, U-1322).
                 self.mcu.pin(Source::Int0, self.rtc.line());
             }
-            0xa0..=0xa3 | 0xb8 => self.audio.main_write(a, v, at, self.exec.exec.hooks()),
+            0xa0..=0xa3 | 0xb8 => self.audio.main_write(a, v, at, self.exec.policy().hooks()),
             0xb2 => b.io[0] = v & 1,
             0xb3 => b.io[1] = v & 4,
             0xb6 => {
@@ -466,28 +470,31 @@ impl<X: Exec> MainPort<'_, '_, X> {
         }
         self.board.beat = None;
         if X::OBSERVED && matches!(r.kind, Kind::Data | Kind::Stack) {
-            self.exec.probe(&ProbeEvent::After {
-                master: 0,
-                addr: r.address & 0xff_ffff,
-                size: match r.bytes {
-                    1 => Size::Byte,
-                    2 => Size::Word,
-                    _ => Size::Long,
+            trace::probe(
+                self.exec,
+                &ProbeEvent::After {
+                    master: 0,
+                    addr: r.address & 0xff_ffff,
+                    size: match r.bytes {
+                        1 => Size::Byte,
+                        2 => Size::Word,
+                        _ => Size::Long,
+                    },
+                    // A micro-DMA transfer has no originating instruction.
+                    pc: (!self.mcu.dma_active()).then_some(self.instruction_address),
+                    data: if r.write {
+                        r.value.into()
+                    } else {
+                        self.data.value.into()
+                    },
+                    kind: if r.write {
+                        CycleKind::Write
+                    } else {
+                        CycleKind::Read
+                    },
+                    at: end,
                 },
-                // A micro-DMA transfer has no originating instruction.
-                pc: (!self.mcu.dma_active()).then_some(self.instruction_address),
-                data: if r.write {
-                    r.value.into()
-                } else {
-                    self.data.value.into()
-                },
-                kind: if r.write {
-                    CycleKind::Write
-                } else {
-                    CycleKind::Read
-                },
-                at: end,
-            });
+            );
         }
         self.exec.apply(
             Resource::Main as u16,
@@ -508,35 +515,41 @@ impl<X: Exec> MainPort<'_, '_, X> {
         );
     }
 }
-impl<'a, 'e, X: Exec> super::mcu::MainBus for MainPort<'a, 'e, X> {
+impl<'a, 'e, X: Exec, P: Tracing<X>> super::mcu::MainBus for MainPort<'a, 'e, X, P> {
     fn mcu(&mut self) -> &mut Mcu {
         self.mcu
     }
-    fn dma_hooks(&self) -> impl Hooks + use<'a, 'e, X> {
-        self.exec.exec.hooks()
+    fn dma_hooks(&self) -> impl Hooks + use<'a, 'e, X, P> {
+        self.exec.policy().hooks()
     }
 }
-impl<X: Exec> Bus for MainPort<'_, '_, X> {
-    const TRACE_INSTRUCTIONS: bool = X::NGP_TRACE || X::OBSERVED;
-    const TRACE_ITERATIONS: bool = X::NGP_ITERATIONS;
+impl<X: Exec, P: Tracing<X>> Bus for MainPort<'_, '_, X, P> {
+    const TRACE_INSTRUCTIONS: bool = P::BYTES || X::OBSERVED;
+    const TRACE_ITERATIONS: bool = P::ITERATIONS;
 
     fn iteration(&mut self, at: u64, pc: u32, registers: &top_tlcs900::Registers) {
-        if !self.exec.exec.ngp_iterations() {
+        if !P::wants_iterations(self.exec.policy_mut()) {
             return;
         }
-        self.exec.exec.ngp_iteration(super::InstructionIteration {
-            at: Time::ngp(at),
-            pc,
-            registers,
-        });
+        P::iteration(
+            self.exec.policy_mut(),
+            super::InstructionIteration {
+                at: Time::ngp(at),
+                pc,
+                registers,
+            },
+        );
         // Stamped like an instruction start: the cut one edge on holds the completed element
         // and none of the next one's work.
         if X::OBSERVED {
-            self.exec.probe(&ProbeEvent::Insn {
-                master: 0,
-                pc,
-                at: at + 1,
-            });
+            trace::probe(
+                self.exec,
+                &ProbeEvent::Insn {
+                    master: 0,
+                    pc,
+                    at: at + 1,
+                },
+            );
         }
     }
 
@@ -548,24 +561,30 @@ impl<X: Exec> Bus for MainPort<'_, '_, X> {
         byte: u8,
         registers: &top_tlcs900::Registers,
     ) {
-        if X::NGP_TRACE {
-            self.exec.exec.ngp_instruction_byte(super::InstructionByte {
-                at: Time::ngp(at),
-                pc,
-                offset,
-                byte,
-                registers,
-            });
+        if P::BYTES {
+            P::instruction_byte(
+                self.exec.policy_mut(),
+                super::InstructionByte {
+                    at: Time::ngp(at),
+                    pc,
+                    offset,
+                    byte,
+                    registers,
+                },
+            );
         }
         // The previous instruction retires on the same edge that decode takes this
         // instruction's first byte, ahead of it. The site is stamped one edge later so the
         // exclusive cut at it holds that retirement and not yet any of this instruction's work.
         if X::OBSERVED && offset == 0 {
-            self.exec.probe(&ProbeEvent::Insn {
-                master: 0,
-                pc,
-                at: at + 1,
-            });
+            trace::probe(
+                self.exec,
+                &ProbeEvent::Insn {
+                    master: 0,
+                    pc,
+                    at: at + 1,
+                },
+            );
         }
     }
 

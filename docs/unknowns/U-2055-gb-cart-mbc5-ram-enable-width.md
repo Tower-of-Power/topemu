@@ -11,7 +11,7 @@ filed_from: "[Game Boy cartridge](../../crates/top-core/src/gb/cart/mod.rs) and 
 
 - System — `gb`
 - Impact — low
-- Source keys and contract — MBC5 specification (`crates/top-core/src/gb/cart/mbc5.rs`), R-CART #762, M-GB epic #742
+- Source keys and contract — MBC5 specification (`crates/top-cart/src/gb/mbc5.rs`), R-CART #762, M-GB epic #742
 
 ## Question
 

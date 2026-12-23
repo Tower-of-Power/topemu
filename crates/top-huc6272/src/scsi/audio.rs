@@ -150,17 +150,23 @@ impl CdDrive {
         self.state.audio_state = STOPPED;
     }
 
+    /// What one clock adds to the sample accumulator while audio runs.
+    pub(super) fn sample_step(&self) -> Option<u32> {
+        let rate = i32::from(self.state.mode.pitch()) + 100;
+        matches!(self.state.audio_state, PLAYING | SCANNING)
+            .then(|| 1232 * u32::try_from(rate).unwrap_or_default())
+    }
+
     pub(super) fn clock_audio<D: CdDisc>(
         &mut self,
         disc: Option<&D>,
         observe: &mut Option<&mut impl FnMut(super::SectorRead)>,
     ) -> Result<DriveOutput, D::Fault> {
-        if !matches!(self.state.audio_state, PLAYING | SCANNING) {
+        let Some(step) = self.sample_step() else {
             let pcm = core::mem::take(&mut self.state.mute_pending).then_some([0; 2]);
             return Ok(DriveOutput { pcm, subcode: None });
-        }
-        let rate = i32::from(self.state.mode.pitch()) + 100;
-        let acc = self.state.sample_acc + 1232 * u32::try_from(rate).unwrap_or_default();
+        };
+        let acc = self.state.sample_acc + step;
         if acc < SAMPLE_PERIOD {
             self.state.sample_acc = acc;
             return Ok(DriveOutput::default());

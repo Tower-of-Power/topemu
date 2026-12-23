@@ -448,6 +448,7 @@ fn seed<const N: usize>(m: &MdIsland<N>) -> board::IslandScalars<N> {
 
 impl<const BOARD_ONLY: bool> Composition for Three<BOARD_ONLY> {
     type Machine = Fixture<BOARD_ONLY>;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
     fn table(kind: TableKind) -> &'static ResourceTable {
         match kind {
             TableKind::Fast => &THREE_FAST,
@@ -717,10 +718,10 @@ fn partial_dma_reads_audit_the_residue_even_when_the_lane_matches() {
             assert_eq!(
                 md.run_until(&mut audit, Time::md(effect + 1), &mut md.slot()),
                 RunOutcome::AuditError(crate::AuditError {
-                    storage: crate::Storage::Residue,
+                    storage: crate::Storage::Residue.into(),
                     master: DMA,
                     at: Time::md(effect),
-                    missing: crate::AuditDeclaration::Witness(Resource::Main),
+                    missing: crate::AuditDeclaration::Witness(Resource::Main as u8),
                 }),
             );
         } else {
@@ -1337,6 +1338,7 @@ struct AuditMd<const MUTANT: u8>;
 
 impl<const MUTANT: u8> Composition for AuditMd<MUTANT> {
     type Machine = MdIsland;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
     fn scalar_seed(m: &MdIsland) -> LegacyScalars {
         seed(m)
     }
@@ -1420,7 +1422,7 @@ fn audit_detects_table_mutants_at_the_storage_access() {
             result,
             RunOutcome::AuditError(AuditError {
                 at: first.at,
-                storage,
+                storage: storage.into(),
                 master,
                 missing
             })
@@ -2138,7 +2140,7 @@ fn undeclared_device_storage_access_is_refused_even_for_equal_values() {
                     result,
                     RunOutcome::AuditError(crate::AuditError {
                         at: Time::md(60),
-                        storage: crate::Storage::WorkRam,
+                        storage: crate::Storage::WorkRam.into(),
                         master: DMA,
                         missing: crate::AuditDeclaration::ForeignAccess,
                     })
@@ -2442,7 +2444,7 @@ fn audit_rejects_a_storage_effect_that_drives_a_line() {
         md.run_until(&mut inspect, Time::md(136), &mut md.slot()),
         RunOutcome::AuditError(AuditError {
             at: Time::md(84),
-            storage: Storage::BusControl,
+            storage: Storage::BusControl.into(),
             master: MAIN,
             missing: AuditDeclaration::Drive,
         })

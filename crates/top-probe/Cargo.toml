@@ -13,7 +13,7 @@ workspace = true
 elf = { version = "=0.8.0", default-features = false }
 gimli = { version = "=0.32.3", default-features = false, features = ["read"] }
 top-bus = { path = "../top-bus" }
-top-core = { path = "../top-core" }
+top-core = { package = "top-systems", path = "../top-systems" }
 top-host-api = { path = "../top-host-api" }
 top-v810 = { path = "../top-v810" }
 

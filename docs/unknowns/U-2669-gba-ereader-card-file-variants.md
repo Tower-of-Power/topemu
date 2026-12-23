@@ -2,7 +2,7 @@
 system: gba
 component: "e-Reader card file variants and recognition"
 question: "Which BMP encodings and strip framings occur in the owner's set, which producers treat the global Data Header checksum as advisory, and when does reduced BIN need a nondefault Primary Type?"
-impact: unrated
+impact: medium
 filed_from: "e-Reader spec (#475)"
 ---
 # U-2669 — e-Reader card file variants and recognition

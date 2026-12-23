@@ -6,7 +6,7 @@ use top_core::{
     System,
     tdo::{
         Tdo, TdoCdSpeed, TdoCdSpeedQualification, TdoCelSpeed, TdoClockMultiplier, TdoConfig,
-        TdoDisc, TdoFirmware, TdoFirmwareClass, TdoProfile, tdo_cd_speed_qualification,
+        TdoDisc, TdoFirmware, TdoFirmwareClass, TdoProfile, prelude::*, tdo_cd_speed_qualification,
     },
 };
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
@@ -156,17 +156,14 @@ pub struct TdoReplayIdentity {
 impl TdoReplayIdentity {
     /// Captures the complete replay/netplay identity from a booted system and media.
     #[must_use]
-    pub const fn from_parts(
+    pub fn from_parts(
         system: &System<Tdo>,
         firmware: &TdoFirmware,
         disc: Option<&TdoDisc>,
     ) -> Self {
         let (machine, behaviour_epoch, schema) = system.tdo_state_identity();
         let config = system.tdo_config();
-        let disc_manifest_sha256 = match disc {
-            Some(mounted) => Some(mounted.manifest_digest()),
-            None => None,
-        };
+        let disc_manifest_sha256 = disc.map(TdoDisc::manifest_digest);
         Self {
             machine,
             behaviour_epoch,

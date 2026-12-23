@@ -6,7 +6,7 @@
 //! # Used in
 //!
 //! Streaming CUE/BIN, cooked ISO and CHD (`chd.rs`) media behind the
-//! core's `FrameSource` interface (`crates/top-core/src/mcd/cdd.rs`).
+//! core's `FrameSource` interface (`crates/top-disc/src/media.rs`).
 //! Decoded compressed audio members keep the resident path and its
 //! ceiling (`budget.rs`).
 //!
@@ -133,9 +133,9 @@
 //!
 //! # References
 //!
-//! 1. Core/host interface contract: `crates/top-core/src/mcd/cdd.rs` (`CdMedia`, `FrameSource`, `MediaFault`).
+//! 1. Core/host interface contract: `crates/top-disc/src/media.rs` (`CdMedia`, `FrameSource`, `MediaFault`).
 //! 2. Canonical fingerprint definition: `crates/top-content/src/disc/model.rs` (`disc-canon-v1`, `media_digest`).
-//! 3. **G** — Genesis Plus GX at `2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0` (libretro eject/image-index behaviour for tray events, in `crate::mcd::cdd`).
+//! 3. **G** — Genesis Plus GX at `2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0` (libretro eject/image-index behaviour for tray events, in `top_mcd::cdd`).
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};

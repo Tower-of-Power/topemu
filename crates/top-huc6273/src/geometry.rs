@@ -13,6 +13,8 @@ pub(crate) struct Projected {
     pub y: i64,
     pub z: i64,
     pub intensity: i64,
+    /// Lit texel multiplier, zero without lighting.
+    pub light: i64,
     pub color: u16,
     pub u: i64,
     pub v: i64,
@@ -30,6 +32,7 @@ impl From<Projected> for Vertex {
             y: (p.y >> (FRACTION - SUBPIXEL_BITS)) as i32,
             z: (p.z + UNIT - 1).clamp(0, UNIT - 1) as u16,
             i: (p.intensity >> FRACTION) as u16,
+            light: p.light as u16,
             c: p.color,
             u: (p.u >> FRACTION) as u8,
             v: (p.v >> FRACTION) as u8,
@@ -45,6 +48,7 @@ impl Projected {
             y: lerp(self.y, other.y),
             z: lerp(self.z, other.z),
             intensity: lerp(self.intensity, other.intensity),
+            light: lerp(self.light, other.light),
             color: self.color,
             u: lerp(self.u, other.u),
             v: lerp(self.v, other.v),
@@ -128,6 +132,7 @@ pub(crate) fn coincident_line(vertices: [Projected; 3]) -> Option<[Projected; 2]
     let mut line = [vertices[0], vertices[second]];
     line[1].z = line[0].z;
     line[1].intensity = line[0].intensity;
+    line[1].light = line[0].light;
     Some(line)
 }
 

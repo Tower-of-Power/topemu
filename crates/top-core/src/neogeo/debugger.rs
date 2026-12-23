@@ -8,14 +8,15 @@
 //! read, and the Z80 bank-select ports never move a bank.
 use super::{
     Board, Cabinet, CartRamProfile, Fetch, Fit, FixBank, Kof98OverlayState, MemoryCard, NeoGeo,
-    NeoGeoMachine, ProtectionKind, PvcDevice, RtcPolicy, SmaVariant, TABLE, Upd4990a, inspect,
-    latch,
+    NeoGeoDebugExt, NeoGeoExt, NeoGeoMachine, ProtectionKind, PvcDevice, RtcPolicy, SmaVariant,
+    TABLE, Upd4990a, inspect, latch,
     memory::{self, SOUND_RAM, WORK},
+    owner,
 };
 use crate::{
     Composition, DebugRegisterChange, DebugRegisterId, DebugRegisterPoke, DebugRegisterPokeError,
     DebugWriteMemoryError, Execution, Inspect, Rewind, RuleMatch, RunOutcome, System,
-    exec::{DebugHistory, Pass, RunMark, flatten, match_announced, site_order, take_ties},
+    run::{Pass, RunMark, flatten, site_order, take_ties},
 };
 use alloc::vec::Vec;
 use top_bus::Observer;
@@ -83,7 +84,7 @@ pub enum NeoGeoWriteSpace {
     Sound,
 }
 
-/// One contiguous byte range for [`System::neogeo_debug_write_memory`].
+/// One contiguous byte range for [`NeoGeoDebugExt::neogeo_debug_write_memory`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NeoGeoMemoryWrite {
     pub space: NeoGeoWriteSpace,
@@ -250,20 +251,13 @@ pub struct NeoGeoSystemSnapshot {
     pub debug_dips: Option<[u8; 2]>,
 }
 
-impl System<NeoGeo> {
-    /// The debugger epoch. An edit that changes the machine advances it, which
-    /// invalidates retained receipts and the history of the stop.
-    #[must_use]
-    pub const fn neogeo_debug_epoch(&self) -> u64 {
-        self.debug_epoch
-    }
-
+impl NeoGeo {
     /// The raster grid the event viewer places a tick on (T-NEO-DBG4): ticks per
     /// dot, dots per line, lines per field and the physical line the field cut
     /// falls on.
     #[must_use]
     #[allow(clippy::cast_possible_truncation)] // 384, 264 and 248 fit.
-    pub const fn neogeo_beam_grid(board: Board) -> (u64, u32, u32, u32) {
+    pub const fn beam_grid(board: Board) -> (u64, u32, u32, u32) {
         (
             board.lspc_grid().dot(),
             top_lspc::DOTS as u32,
@@ -271,36 +265,30 @@ impl System<NeoGeo> {
             top_lspc::FIELD_CUT_LINE as u32,
         )
     }
+}
 
-    /// Eligible sprite count per displayed line, on the sprite list at the cut.
-    #[must_use]
-    pub fn neogeo_debug_sprite_lines(&self) -> [u16; top_lspc::HEIGHT] {
-        self.machine.sys.memory.video.eligible_sprites_per_line()
+impl NeoGeoDebugExt for System<NeoGeo> {
+    fn neogeo_debug_epoch(&self) -> u64 {
+        self.debug_epoch()
     }
 
-    /// The work RAM offset behind a 68000 address, when it decodes to work RAM.
-    #[must_use]
-    pub fn neogeo_debug_work_offset(&self, address: u32) -> Option<usize> {
+    fn neogeo_debug_sprite_lines(&self) -> [u16; top_lspc::HEIGHT] {
+        self.machine().memory.video.eligible_sprites_per_line()
+    }
+
+    fn neogeo_debug_work_offset(&self, address: u32) -> Option<usize> {
         let addr = address & 0xff_ffff;
         matches!(super::map::decode(addr), super::map::Region::WorkRam)
             .then_some(addr as usize & 0xffff)
     }
 
-    /// Write bytes into writable cartridge RAM (68000 work RAM and Z80 RAM) at
-    /// this canonical cut, atomically.
-    ///
-    /// # Errors
-    /// The refusal reason. Nothing is applied on error.
-    ///
-    /// # Panics
-    /// Only if a range validated here is inconsistent with its storage.
-    pub fn neogeo_debug_write_memory(
+    fn neogeo_debug_write_memory(
         &mut self,
         writes: &[NeoGeoMemoryWrite],
     ) -> Result<Vec<NeoGeoMemoryChange>, DebugWriteMemoryError> {
         use alloc::collections::BTreeSet;
 
-        if self.machine.canonical().is_err() {
+        if self.state().canonical().is_err() {
             return Err(DebugWriteMemoryError::Provisional);
         }
         let mut resolved: Vec<(usize, usize, u8, usize, usize)> = Vec::new();
@@ -311,14 +299,14 @@ impl System<NeoGeo> {
                     .address
                     .checked_add(i as u64)
                     .ok_or(DebugWriteMemoryError::InvalidTarget)?;
-                let (block, offset) = self.resolve_neogeo_write(write.space, address)?;
+                let (block, offset) = resolve_write(self, write.space, address)?;
                 if !seen.insert((block, offset)) {
                     return Err(DebugWriteMemoryError::InvalidTarget);
                 }
                 resolved.push((block, offset, byte, index, i));
             }
         }
-        let memory = &self.machine.sys.memory;
+        let memory = &self.machine().memory;
         let mut changes: Vec<NeoGeoMemoryChange> = Vec::new();
         let mut moved: Vec<(usize, usize, u8)> = Vec::new();
         for &(block, offset, after, index, i) in &resolved {
@@ -345,7 +333,7 @@ impl System<NeoGeo> {
             }
         }
         let mut refill = None;
-        if let Some(pc) = self.machine.sys.main.debug_boundary_running_pc() {
+        if let Some(pc) = self.machine().main.debug_boundary_running_pc() {
             let mut window = [0u8; 4];
             let mut touched = false;
             for (i, slot) in (0..4u32).zip(window.iter_mut()) {
@@ -372,94 +360,31 @@ impl System<NeoGeo> {
                 ));
             }
         }
-        for (block, offset, after) in moved {
-            let ok = self.machine.sys.memory.ram[block].write(offset, &[after]);
-            assert!(ok, "a validated debugger write stays inside its block");
-        }
-        if let Some((ir_ird, irc)) = refill {
-            self.machine.sys.main.debug_refill_prefetch(ir_ird, irc);
-        }
-        if !changes.is_empty() {
-            self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        }
-        Ok(changes)
+        self.access(&owner::KEY).edit_with(
+            |_| DebugWriteMemoryError::Provisional,
+            |machine| {
+                for (block, offset, after) in moved {
+                    let ok = machine.memory.ram[block].write(offset, &[after]);
+                    assert!(ok, "a validated debugger write stays inside its block");
+                }
+                if let Some((ir_ird, irc)) = refill {
+                    machine.main.debug_refill_prefetch(ir_ird, irc);
+                }
+                let edited = !changes.is_empty();
+                Ok((changes, edited))
+            },
+        )
     }
 
-    fn resolve_neogeo_write(
-        &self,
-        space: NeoGeoWriteSpace,
-        address: u64,
-    ) -> Result<(usize, usize), DebugWriteMemoryError> {
-        let sys = &self.machine.sys;
-        let offset = usize::try_from(address).map_err(|_| DebugWriteMemoryError::InvalidTarget)?;
-        let (block, limit) = match space {
-            NeoGeoWriteSpace::Storage(storage) => {
-                let block = match storage {
-                    NeoGeoDebugMemory::Work => WORK,
-                    NeoGeoDebugMemory::SoundRam => SOUND_RAM,
-                    NeoGeoDebugMemory::Palette
-                    | NeoGeoDebugMemory::Program
-                    | NeoGeoDebugMemory::Bios
-                    | NeoGeoDebugMemory::Backup
-                    | NeoGeoDebugMemory::Card
-                    | NeoGeoDebugMemory::Vram
-                    | NeoGeoDebugMemory::Sprites
-                    | NeoGeoDebugMemory::CartridgeFix
-                    | NeoGeoDebugMemory::BoardFix
-                    | NeoGeoDebugMemory::CartRam
-                    | NeoGeoDebugMemory::PvcRam => return Err(DebugWriteMemoryError::Refused),
-                };
-                (block, sys.memory.ram[block].bytes().len())
-            }
-            NeoGeoWriteSpace::Main => {
-                if address > 0xff_ffff {
-                    return Err(DebugWriteMemoryError::InvalidTarget);
-                }
-                let addr =
-                    u32::try_from(address).map_err(|_| DebugWriteMemoryError::InvalidTarget)?;
-                return self
-                    .neogeo_debug_work_offset(addr)
-                    .map(|off| (WORK, off))
-                    .ok_or(DebugWriteMemoryError::Refused);
-            }
-            NeoGeoWriteSpace::Sound => {
-                if address > 0xffff {
-                    return Err(DebugWriteMemoryError::InvalidTarget);
-                }
-                if address < 0xf800 {
-                    return Err(DebugWriteMemoryError::Refused);
-                }
-                (SOUND_RAM, sys.memory.ram[SOUND_RAM].bytes().len())
-            }
-        };
-        let resolved = if space == NeoGeoWriteSpace::Sound {
-            offset - 0xf800
-        } else {
-            offset
-        };
-        if resolved >= limit {
-            return Err(DebugWriteMemoryError::InvalidTarget);
-        }
-        Ok((block, resolved))
-    }
-
-    /// Poke a batch of architectural registers at this canonical cut,
-    /// atomically. Both CPUs are validated first, so a refusal applies nothing.
-    ///
-    /// # Errors
-    /// The refusal reason. Nothing is applied on error.
-    ///
-    /// # Panics
-    /// Only if a value validated here no longer fits its register.
     #[allow(clippy::too_many_lines)] // One atomic validate/apply pipeline, matching NGCD.
-    pub fn neogeo_debug_poke_registers(
+    fn neogeo_debug_poke_registers(
         &mut self,
         pokes: &[DebugRegisterPoke],
     ) -> Result<Vec<DebugRegisterChange>, DebugRegisterPokeError> {
         use top_m68000::DebugRegister as MReg;
         use top_z80::DebugRegister as ZReg;
 
-        if self.machine.canonical().is_err() {
+        if self.state().canonical().is_err() {
             return Err(DebugRegisterPokeError::Provisional);
         }
         let mut m68k: Vec<(MReg, u64)> = Vec::new();
@@ -505,8 +430,7 @@ impl System<NeoGeo> {
         }
         let regs: Vec<MReg> = m68k.iter().map(|&(reg, _)| reg).collect();
         if !regs.is_empty() {
-            self.machine
-                .sys
+            self.machine()
                 .main
                 .debug_validate_registers(&regs)
                 .map_err(|error| match error {
@@ -518,8 +442,7 @@ impl System<NeoGeo> {
                 })?;
         }
         if !z80.is_empty() {
-            self.machine
-                .sys
+            self.machine()
                 .sound
                 .debug_validate_registers(&z80)
                 .map_err(|error| match error {
@@ -550,108 +473,100 @@ impl System<NeoGeo> {
             )
             .transpose()?;
 
-        let m_before = self.machine.sys.main.registers();
-        let pc_before = u64::from(self.machine.sys.main.debug_pc() & 0xff_ffff);
-        let z_before = self.machine.sys.sound.state().regs;
-        let applied: Vec<(MReg, u32)> = m68k
-            .iter()
-            .map(|&(reg, value)| (reg, u32::try_from(value & 0xffff_ffff).expect("masked")))
-            .collect();
-        self.machine
-            .sys
-            .main
-            .debug_apply_registers(&applied, refill);
-        self.machine.sys.sound.debug_apply_registers(&z80);
-        let m_after = self.machine.sys.main.registers();
-        let pc_after = u64::from(self.machine.sys.main.debug_pc() & 0xff_ffff);
-        let z_after = self.machine.sys.sound.state().regs;
+        self.access(&owner::KEY).edit_with(
+            |_| DebugRegisterPokeError::Provisional,
+            |machine| {
+                let m_before = machine.main.registers();
+                let pc_before = u64::from(machine.main.debug_pc() & 0xff_ffff);
+                let z_before = machine.sound.state().regs;
+                let applied: Vec<(MReg, u32)> = m68k
+                    .iter()
+                    .map(|&(reg, value)| (reg, u32::try_from(value & 0xffff_ffff).expect("masked")))
+                    .collect();
+                machine.main.debug_apply_registers(&applied, refill);
+                machine.sound.debug_apply_registers(&z80);
+                let m_after = machine.main.registers();
+                let pc_after = u64::from(machine.main.debug_pc() & 0xff_ffff);
+                let z_after = machine.sound.state().regs;
 
-        let mut changes = Vec::new();
-        let mut push = |id: DebugRegisterId, before: u64, after: u64| {
-            if before != after {
-                changes.push(DebugRegisterChange { id, before, after });
-            }
-        };
-        for i in 0..8u8 {
-            push(
-                DebugRegisterId::M68k(MReg::D(i)),
-                u64::from(m_before.d[usize::from(i)]),
-                u64::from(m_after.d[usize::from(i)]),
-            );
-        }
-        for i in 0..7u8 {
-            push(
-                DebugRegisterId::M68k(MReg::A(i)),
-                u64::from(m_before.a[usize::from(i)]),
-                u64::from(m_after.a[usize::from(i)]),
-            );
-        }
-        push(
-            DebugRegisterId::M68k(MReg::Usp),
-            u64::from(m_before.usp),
-            u64::from(m_after.usp),
-        );
-        push(
-            DebugRegisterId::M68k(MReg::Ssp),
-            u64::from(m_before.ssp),
-            u64::from(m_after.ssp),
-        );
-        push(
-            DebugRegisterId::M68k(MReg::Sr),
-            u64::from(m_before.sr),
-            u64::from(m_after.sr),
-        );
-        push(DebugRegisterId::M68k(MReg::Pc), pc_before, pc_after);
-        for reg in [
-            ZReg::A,
-            ZReg::F,
-            ZReg::Bc,
-            ZReg::De,
-            ZReg::Hl,
-            ZReg::AfAlt,
-            ZReg::BcAlt,
-            ZReg::DeAlt,
-            ZReg::HlAlt,
-            ZReg::Ix,
-            ZReg::Iy,
-            ZReg::Sp,
-            ZReg::Pc,
-            ZReg::I,
-            ZReg::R,
-            ZReg::Im,
-            ZReg::Iff1,
-            ZReg::Iff2,
-        ] {
-            push(
-                DebugRegisterId::Z80(reg),
-                z80_value(&z_before, reg),
-                z80_value(&z_after, reg),
-            );
-        }
-        if !changes.is_empty() {
-            self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        }
-        Ok(changes)
+                let mut changes = Vec::new();
+                let mut push = |id: DebugRegisterId, before: u64, after: u64| {
+                    if before != after {
+                        changes.push(DebugRegisterChange { id, before, after });
+                    }
+                };
+                for i in 0..8u8 {
+                    push(
+                        DebugRegisterId::M68k(MReg::D(i)),
+                        u64::from(m_before.d[usize::from(i)]),
+                        u64::from(m_after.d[usize::from(i)]),
+                    );
+                }
+                for i in 0..7u8 {
+                    push(
+                        DebugRegisterId::M68k(MReg::A(i)),
+                        u64::from(m_before.a[usize::from(i)]),
+                        u64::from(m_after.a[usize::from(i)]),
+                    );
+                }
+                push(
+                    DebugRegisterId::M68k(MReg::Usp),
+                    u64::from(m_before.usp),
+                    u64::from(m_after.usp),
+                );
+                push(
+                    DebugRegisterId::M68k(MReg::Ssp),
+                    u64::from(m_before.ssp),
+                    u64::from(m_after.ssp),
+                );
+                push(
+                    DebugRegisterId::M68k(MReg::Sr),
+                    u64::from(m_before.sr),
+                    u64::from(m_after.sr),
+                );
+                push(DebugRegisterId::M68k(MReg::Pc), pc_before, pc_after);
+                for reg in [
+                    ZReg::A,
+                    ZReg::F,
+                    ZReg::Bc,
+                    ZReg::De,
+                    ZReg::Hl,
+                    ZReg::AfAlt,
+                    ZReg::BcAlt,
+                    ZReg::DeAlt,
+                    ZReg::HlAlt,
+                    ZReg::Ix,
+                    ZReg::Iy,
+                    ZReg::Sp,
+                    ZReg::Pc,
+                    ZReg::I,
+                    ZReg::R,
+                    ZReg::Im,
+                    ZReg::Iff1,
+                    ZReg::Iff2,
+                ] {
+                    push(
+                        DebugRegisterId::Z80(reg),
+                        z80_value(&z_before, reg),
+                        z80_value(&z_after, reg),
+                    );
+                }
+                let edited = !changes.is_empty();
+                Ok((changes, edited))
+            },
+        )
     }
 
-    /// One byte of the 68000 map with no side effect, or `None` for a port or
-    /// unmapped address.
-    #[must_use]
-    pub fn neogeo_debug_main_byte(&self, address: u32) -> Option<u8> {
-        self.machine.sys.peek(address & 0xff_ffff)
+    fn neogeo_debug_main_byte(&self, address: u32) -> Option<u8> {
+        self.machine().peek(address & 0xff_ffff)
     }
 
-    /// One byte of the Z80 map with no side effect. A bank-select port is not
-    /// part of the memory map, so a peek never moves a bank.
-    #[must_use]
-    pub fn neogeo_debug_sound_byte(&self, address: u16) -> u8 {
-        self.machine.sys.z80_peek(address)
+    fn neogeo_debug_sound_byte(&self, address: u16) -> u8 {
+        self.machine().z80_peek(address)
     }
 
-    /// Read-only view of a block of storage.
-    #[must_use]
-    pub fn neogeo_debug_memory(&self, memory: NeoGeoDebugMemory) -> &[u8] {
-        let sys = &self.machine.sys;
+    fn neogeo_debug_memory(&self, memory: NeoGeoDebugMemory) -> &[u8] {
+        let sys = self.machine();
         let active = sys.controls.active_slot();
         match memory {
             NeoGeoDebugMemory::Work => sys.memory.ram[WORK].bytes(),
@@ -676,11 +591,8 @@ impl System<NeoGeo> {
         }
     }
 
-    /// The fix source in effect now, and the recipe's bank type that applies to
-    /// it ([`FixBank::None`] for the board SFIX).
-    #[must_use]
-    pub fn neogeo_debug_fix_source(&self) -> (NeoGeoFixSource, FixBank) {
-        let sys = &self.machine.sys;
+    fn neogeo_debug_fix_source(&self) -> (NeoGeoFixSource, FixBank) {
+        let sys = self.machine();
         let fetch = memory::fetch(&sys.config, &sys.controls);
         let source = if sys
             .controls
@@ -695,32 +607,24 @@ impl System<NeoGeo> {
         (source, fetch.banking)
     }
 
-    /// The pens of one sprite tile through the same adapter the renderer uses:
-    /// `[row][column]` of the final 16 by 16 pixels, before any flip.
-    #[must_use]
-    pub fn neogeo_debug_sprite_tile(&self, tile: u32) -> [[u8; 16]; 16] {
-        let sys = &self.machine.sys;
+    fn neogeo_debug_sprite_tile(&self, tile: u32) -> [[u8; 16]; 16] {
+        let sys = self.machine();
         let fetch = memory::fetch(&sys.config, &sys.controls);
         core::array::from_fn(|row| {
             core::array::from_fn(|col| fetch.sprite_pen(tile, row, col).to_le_bytes()[0] & 15)
         })
     }
 
-    /// The pens of one fix tile of one bank through the same adapter the
-    /// renderer uses: `[row][column]` of the 8 by 8 pixels.
-    #[must_use]
-    pub fn neogeo_debug_fix_tile(&self, tile: u16, bank: u8) -> [[u8; 8]; 8] {
-        let sys = &self.machine.sys;
+    fn neogeo_debug_fix_tile(&self, tile: u16, bank: u8) -> [[u8; 8]; 8] {
+        let sys = self.machine();
         let fetch = memory::fetch(&sys.config, &sys.controls);
         core::array::from_fn(|row| {
             core::array::from_fn(|col| fetch.fix_pen(tile, bank, row, col).to_le_bytes()[0] & 15)
         })
     }
 
-    /// The bank of every fix map cell, row then column, from the same adapter
-    /// the renderer asks. `out` is filled up to 40 by 32 cells. A peek.
-    pub fn neogeo_debug_fix_banks(&self, out: &mut [u8]) {
-        let sys = &self.machine.sys;
+    fn neogeo_debug_fix_banks(&self, out: &mut [u8]) {
+        let sys = self.machine();
         let fetch = memory::fetch(&sys.config, &sys.controls);
         let vram = sys.memory.video.vram_bytes();
         let word = |index: usize| {
@@ -734,17 +638,12 @@ impl System<NeoGeo> {
         }
     }
 
-    /// Latches and the beam at this cut, without strobing a port.
-    #[must_use]
-    pub fn neogeo_lspc_controls(&self) -> super::LspcControls {
-        self.machine.sys.memory.video.controls(self.cut().edge)
+    fn neogeo_lspc_controls(&self) -> super::LspcControls {
+        self.machine().memory.video.controls(self.cut().edge)
     }
 
-    /// Side-effect-free snapshot of the cartridge bank latches and runtime
-    /// protection device state at this cut (banks/protection panel model).
-    #[must_use]
-    pub fn neogeo_debug_banks_protection(&self) -> NeoGeoBanksProtectionView {
-        let sys = &self.machine.sys;
+    fn neogeo_debug_banks_protection(&self) -> NeoGeoBanksProtectionView {
+        let sys = self.machine();
         let active = sys.controls.active_slot();
         let c = &sys.controls.slots[active];
         let cart = sys.config.cartridge_at(active);
@@ -846,16 +745,9 @@ impl System<NeoGeo> {
         }
     }
 
-    /// Side-effect-free snapshot of the Neo Geo cartridge system panel state at
-    /// this cut (T-NEO-DBG6, #944).
-    ///
-    /// Copies the uPD4990A before advancing it to the cut so the live chip
-    /// state is never mutated, and reads backup RAM, memory card, link status,
-    /// protection state and Debug DIPs without side effects.
-    #[must_use]
-    pub fn neogeo_debug_system(&self) -> NeoGeoSystemSnapshot {
+    fn neogeo_debug_system(&self) -> NeoGeoSystemSnapshot {
         let cut = self.cut();
-        let sys = &self.machine.sys;
+        let sys = self.machine();
         let board = sys.config.board;
         let has_pair = board.has_system_pair();
         let l = sys.controls.regs.latch;
@@ -926,28 +818,16 @@ impl System<NeoGeo> {
         }
     }
 
-    /// Write the two "Debug DIP" bytes in 68000 work RAM at the pointer stored
-    /// at cartridge header offset `$00010E` (S-NG-SYS, U-2412, T-NEO-DBG6).
-    ///
-    /// This is a guest-RAM mutation and **must** go through the `top-session`
-    /// debugger gate (ADR-0021). Returns the validated 32-bit work-RAM pointer
-    /// (`$100000..=$1FFFFF`) on success.
-    ///
-    /// # Errors
-    /// Returns [`DebugWriteMemoryError::Provisional`] if the machine is not at
-    /// a canonical cut, or [`DebugWriteMemoryError::Unavailable`] if no valid
-    /// work-RAM pointer exists at `$00010E`.
-    pub fn neogeo_debug_write_debug_dips(
+    fn neogeo_debug_write_debug_dips(
         &mut self,
         values: [u8; 2],
     ) -> Result<u32, DebugWriteMemoryError> {
-        if self.machine.canonical().is_err() {
+        if self.state().canonical().is_err() {
             return Err(DebugWriteMemoryError::Provisional);
         }
-        let active = self.machine.sys.controls.active_slot();
+        let active = self.machine().controls.active_slot();
         let Some(ptr) = self
-            .machine
-            .sys
+            .machine()
             .config
             .cartridge_at(active)
             .and_then(|cart| inspect::resolve_debug_dip_pointer(&cart.p))
@@ -960,19 +840,20 @@ impl System<NeoGeo> {
         ) else {
             return Err(DebugWriteMemoryError::Unavailable);
         };
-        let work = &mut self.machine.sys.memory.ram[WORK];
-        if !work.set(off0, values[0]) || !work.set(off1, values[1]) {
-            return Err(DebugWriteMemoryError::InvalidTarget);
-        }
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(ptr)
+        self.access(&owner::KEY).edit_with(
+            |_| DebugWriteMemoryError::Provisional,
+            |machine| {
+                let work = &mut machine.memory.ram[WORK];
+                if !work.set(off0, values[0]) || !work.set(off1, values[1]) {
+                    return Err(DebugWriteMemoryError::InvalidTarget);
+                }
+                Ok((ptr, true))
+            },
+        )
     }
 
-    /// The bank the renderer gives the fix map cell at `column` and `row` in the
-    /// VRAM as it stands now.
-    #[must_use]
-    pub fn neogeo_debug_fix_bank(&self, column: usize, row: usize) -> u8 {
-        let sys = &self.machine.sys;
+    fn neogeo_debug_fix_bank(&self, column: usize, row: usize) -> u8 {
+        let sys = self.machine();
         let fetch = memory::fetch(&sys.config, &sys.controls);
         let vram = sys.memory.video.vram_bytes();
         let word = |index: usize| {
@@ -982,49 +863,37 @@ impl System<NeoGeo> {
         fetch.fix_bank(&word, column, row)
     }
 
-    #[must_use]
-    pub fn neogeo_main_registers(&self) -> top_m68000::Registers {
-        self.machine.sys.main.registers()
+    fn neogeo_main_registers(&self) -> top_m68000::Registers {
+        self.machine().main.registers()
     }
 
-    #[must_use]
-    pub fn neogeo_sound_registers(&self) -> top_z80::Registers {
-        self.machine.sys.sound.state().regs
+    fn neogeo_sound_registers(&self) -> top_z80::Registers {
+        self.machine().sound.state().regs
     }
 
-    /// The current or pending 68000 instruction at a debugger cut.
-    #[must_use]
-    pub fn neogeo_main_debug_pc(&self) -> u32 {
-        self.machine.sys.main.debug_pc() & 0xff_ffff
+    fn neogeo_main_debug_pc(&self) -> u32 {
+        self.machine().main.debug_pc() & 0xff_ffff
     }
 
-    /// Instruction at the cut, including an end announced beyond it.
-    #[must_use]
-    pub fn neogeo_debug_location(&self, cpu: NeoGeoCpu) -> Option<u32> {
+    fn neogeo_debug_location(&self, cpu: NeoGeoCpu) -> Option<u32> {
         let master = match cpu {
             NeoGeoCpu::Main => super::MAIN,
             NeoGeoCpu::Sound => super::SOUND,
         };
-        let owed = self.receipts.epoch == self.debug_epoch
-            && self.receipts.boundaries[usize::from(master) * 2].is_some();
-        let sys = &self.machine.sys;
+        let owed = self.receipts().instruction_end_announced(master);
+        let sys = self.machine();
         match cpu {
             NeoGeoCpu::Main => sys.main.debug_location(owed).map(|pc| pc & 0xff_ffff),
             NeoGeoCpu::Sound => sys.sound.debug_location(owed).map(u32::from),
         }
     }
 
-    /// Read-only snapshot of the cartridge YM2610 (FM, SSG, ADPCM-A, ADPCM-B, timers, LFO).
-    #[must_use]
-    pub fn neogeo_ym2610_snapshot(&self) -> top_opnb::OpnbSnapshot {
-        self.machine.sys.audio.chip.inspect()
+    fn neogeo_ym2610_snapshot(&self) -> top_opnb::OpnbSnapshot {
+        self.machine().audio.chip.inspect()
     }
 
-    /// Read-only snapshot of the 68000–Z80 sound link:
-    /// `(command, reply, nmi_enabled, command_pending)`.
-    #[must_use]
-    pub const fn neogeo_sound_mailbox(&self) -> (u8, u8, bool, bool) {
-        let link = self.machine.sys.controls.regs.link;
+    fn neogeo_sound_mailbox(&self) -> (u8, u8, bool, bool) {
+        let link = self.machine().controls.regs.link;
         (
             link.command_byte(),
             link.reply_byte(),
@@ -1033,127 +902,99 @@ impl System<NeoGeo> {
         )
     }
 
-    /// Read-only view of the cartridge ADPCM ROM regions `(V-A, optional V-B)`
-    /// for VGM capture data blocks. Empty slices when no cartridge is fitted.
-    #[must_use]
-    pub fn neogeo_debug_pcm_regions(&self) -> (&[u8], Option<&[u8]>) {
-        let active = self.machine.sys.controls.active_slot();
-        self.machine
-            .sys
+    fn neogeo_debug_pcm_regions(&self) -> (&[u8], Option<&[u8]>) {
+        let active = self.machine().controls.active_slot();
+        self.machine()
             .config
             .cartridge_at(active)
             .map_or((&[], None), |c| (&c.va, c.vb.as_deref()))
     }
 
-    /// Set the host-only YM2610 presentation mute/solo mask (T-NEO-DBG5).
-    /// Canonical chip state, mixer state, savestate and PCM stay bit-identical.
-    pub fn neogeo_set_ym2610_preview_mix(&mut self, mask: top_opnb::StemMask) {
-        self.machine.sys.audio.set_preview_mix(mask);
+    fn neogeo_set_ym2610_preview_mix(&mut self, mask: top_opnb::StemMask) {
+        self.access(&owner::KEY)
+            .with_auxiliary(|machine| machine.audio.set_preview_mix(mask));
     }
 
-    /// Whether a host-only YM2610 preview mix is active.
-    #[must_use]
-    pub const fn neogeo_has_preview_mix(&self) -> bool {
-        self.machine.sys.audio.preview.is_some()
+    fn neogeo_has_preview_mix(&self) -> bool {
+        self.machine().audio.preview.is_some()
     }
 
-    /// Take the host-only preview frames produced by the most recent run, if
-    /// preview mixing is active. Returns `(first_index, frames)`.
-    pub fn neogeo_take_preview_audio(&mut self) -> Option<(u64, Vec<[i16; 2]>)> {
-        let preview = self.machine.sys.audio.preview.as_mut()?;
-        if preview.frames.is_empty() {
-            return None;
-        }
-        let frames = core::mem::take(&mut preview.frames);
-        Some((preview.first, frames))
+    fn neogeo_take_preview_audio(&mut self) -> Option<(u64, Vec<[i16; 2]>)> {
+        self.access(&owner::KEY).with_auxiliary(|machine| {
+            let preview = machine.audio.preview.as_mut()?;
+            if preview.frames.is_empty() {
+                return None;
+            }
+            let frames = core::mem::take(&mut preview.frames);
+            Some((preview.first, frames))
+        })
     }
 
-    /// Whether the 68000 is parked for Z80-only sound-command testing.
-    #[must_use]
-    pub const fn neogeo_debug_hold_68000(&self) -> bool {
-        self.machine.sys.hold_68000
+    fn neogeo_debug_hold_68000(&self) -> bool {
+        self.machine().hold_68000
     }
 
-    /// Park or release the 68000 at a canonical cut so the Z80 sound driver can
-    /// run without the 68000 (T-NEO-DBG5). Must be gated by `top-session`.
-    ///
-    /// # Errors
-    /// Returns [`DebugWriteMemoryError::Provisional`] if the machine is not at
-    /// a canonical cut.
-    pub fn neogeo_debug_set_hold_68000(&mut self, held: bool) -> Result<(), DebugWriteMemoryError> {
-        if self.machine.canonical().is_err() {
-            return Err(DebugWriteMemoryError::Provisional);
-        }
-        if self.machine.sys.hold_68000 != held {
-            self.machine.sys.hold_68000 = held;
-            self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        }
-        Ok(())
+    fn neogeo_debug_set_hold_68000(&mut self, held: bool) -> Result<(), DebugWriteMemoryError> {
+        self.access(&owner::KEY).edit_with(
+            |_| DebugWriteMemoryError::Provisional,
+            |machine| {
+                let changed = machine.hold_68000 != held;
+                machine.hold_68000 = held;
+                Ok(((), changed))
+            },
+        )
     }
 
-    /// Clear 68000 sound-test hold on an external savestate load or integrity claim.
-    pub fn neogeo_clear_hold_68000(&mut self) {
-        self.machine.sys.hold_68000 = false;
+    fn neogeo_clear_hold_68000(&mut self) {
+        // The hold is a host switch outside the savestate, so clearing it moves no epoch.
+        self.access(&owner::KEY)
+            .with_auxiliary(|machine| machine.hold_68000 = false);
     }
 
-    /// Post a sound command byte directly to the Z80 command latch at the
-    /// canonical cut, asserting Z80 NMI when enabled (T-NEO-DBG5). Must be
-    /// gated by `top-session`.
-    ///
-    /// # Errors
-    /// Returns [`DebugWriteMemoryError::Provisional`] if the machine is not at
-    /// a canonical cut.
-    pub fn neogeo_debug_send_sound_command(
+    fn neogeo_debug_send_sound_command(
         &mut self,
         command: u8,
     ) -> Result<(), DebugWriteMemoryError> {
-        if self.machine.canonical().is_err() {
-            return Err(DebugWriteMemoryError::Provisional);
-        }
-        let cut = self.cut().edge;
-        let at = cut.saturating_sub(1);
-        self.machine.sys.controls.regs.link.post(command, at);
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+        // Place the NMI edge strictly before the next Z80 sample at the cut so
+        // the Z80 observes it immediately upon resuming, matching a write that
+        // committed before the cut.
+        let at = self.cut().edge.saturating_sub(1);
+        self.access(&owner::KEY).edit_with(
+            |_| DebugWriteMemoryError::Provisional,
+            |machine| {
+                machine.controls.regs.link.post(command, at);
+                Ok(((), true))
+            },
+        )
     }
 
-    /// Reset the Z80, YM2610, sound link and NEO-ZMC banks at the canonical cut
-    /// without resetting the 68000 (T-NEO-DBG5). Must be gated by `top-session`.
-    ///
-    /// # Errors
-    /// Returns [`DebugWriteMemoryError::Provisional`] if the machine is not at
-    /// a canonical cut.
-    pub fn neogeo_debug_reset_sound(&mut self) -> Result<(), DebugWriteMemoryError> {
+    fn neogeo_debug_reset_sound(&mut self) -> Result<(), DebugWriteMemoryError> {
         use top_time::Timebase as _;
-        if self.machine.canonical().is_err() {
-            return Err(DebugWriteMemoryError::Provisional);
-        }
         let cut = self.cut().edge;
-        let sys = &mut self.machine.sys;
-        let board = sys.config.board();
-        let grid = board.grid();
-        sys.audio.silence_chip(cut);
-        sys.audio.chip.reset_sound();
-        sys.controls.regs.link.reset();
-        let active = sys.controls.active_slot();
-        sys.controls.slots[active].banks = top_cart::neogeo::z80_banking::Z80Banks::linear();
-        sys.controls.records[1] = top_bus::Transaction::default();
-        sys.sound = top_z80::Z80::new(
-            sys.config.sound_cpu(),
-            top_z80::Registers::power_on(),
-            grid.align_up(&super::sound_clock(board), sys.time(cut)),
-        );
-        self.receipts.boundaries[2..4].fill(None);
-        self.receipts.irq_at[1] = None;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+        // The new epoch also retires the Z80 boundaries earlier runs announced.
+        self.access(&owner::KEY).edit_with(
+            |_| DebugWriteMemoryError::Provisional,
+            |sys| {
+                let board = sys.config.board();
+                let grid = board.grid();
+                sys.audio.silence_chip(cut);
+                sys.audio.chip.reset_sound();
+                sys.controls.regs.link.reset();
+                let active = sys.controls.active_slot();
+                sys.controls.slots[active].banks =
+                    top_cart::neogeo::z80_banking::Z80Banks::linear();
+                sys.controls.records[1] = top_bus::Transaction::default();
+                sys.sound = top_z80::Z80::new(
+                    sys.config.sound_cpu(),
+                    top_z80::Registers::power_on(),
+                    grid.align_up(&super::sound_clock(board), sys.time(cut)),
+                );
+                Ok(((), true))
+            },
+        )
     }
 
-    /// [`Self::run_neogeo_stoppable`] that publishes the retained PCM once.
-    ///
-    /// A replay or a rejected tie pass rewinds the capture with the mixer, so
-    /// the batch holds exactly the frames up to the returned cut.
-    pub fn run_neogeo_stoppable_with_audio<O, R>(
+    fn run_neogeo_stoppable_with_audio<O, R>(
         &mut self,
         inspect: &mut Inspect<O>,
         target: Time,
@@ -1164,11 +1005,14 @@ impl System<NeoGeo> {
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
-        let first = self.machine.sys.audio.mixer.index();
-        self.machine.sys.audio.begin_capture(first);
+        let first = self.machine().audio.mixer.index();
+        self.access(&owner::KEY)
+            .with_auxiliary(|machine| machine.audio.begin_capture(first));
         let outcome = self.run_neogeo_stoppable(inspect, target, recovery, endpoint);
-        let retained = self.machine.sys.audio.mixer.index().saturating_sub(first);
-        if let Some(capture) = self.machine.sys.audio.finish_capture(retained)
+        let retained = self.machine().audio.mixer.index().saturating_sub(first);
+        if let Some(capture) = self
+            .access(&owner::KEY)
+            .with_auxiliary(|machine| machine.audio.finish_capture(retained))
             && matches!(
                 outcome,
                 RunOutcome::Reached(_)
@@ -1187,12 +1031,8 @@ impl System<NeoGeo> {
         outcome
     }
 
-    /// Run to the first stop or exclusive target, retaining only its prefix.
-    ///
-    /// The caller lends a recovery slot for the start and one for the
-    /// provisional endpoint check (ADR-0013 §§2–3).
     #[allow(clippy::too_many_lines)] // Save, rewind and publish share one transaction.
-    pub fn run_neogeo_stoppable<O, R>(
+    fn run_neogeo_stoppable<O, R>(
         &mut self,
         inspect: &mut Inspect<O>,
         target: Time,
@@ -1203,18 +1043,18 @@ impl System<NeoGeo> {
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
         let from = self.cut();
-        let domain = self.machine.sys.config.board().domain();
+        let domain = self.machine().config.board().domain();
         let at = |edge: u64| Time { domain, edge };
-        if NeoGeo::reference_bounds(&self.machine.sys, from, target).is_none() {
+        if NeoGeo::reference_bounds(self.machine(), from, target).is_none() {
             return RunOutcome::InvalidTarget;
         }
         if !inspect.stopping {
             return RunOutcome::InvalidPolicy;
         }
         if let Err(error) = self
-            .machine
+            .state()
             .canonical()
-            .and_then(|()| endpoint.check(&self.machine))
+            .and_then(|()| endpoint.check(self.state()))
         {
             return RunOutcome::StateError(error);
         }
@@ -1224,128 +1064,74 @@ impl System<NeoGeo> {
         if let Err(error) = self.save(recovery) {
             return RunOutcome::StateError(error);
         }
-        if let Some(history) = inspect.history {
-            if history.instance != self.machine.instance()
-                || history.epoch != self.debug_epoch
-                || history.cut != from
-            {
-                inspect.invalidate_history();
-            } else if history.admissions != self.debug_admissions {
-                inspect.resume.clear();
-            }
-        }
-        self.validate_receipts();
+        inspect.prepare_history(self.history_stamp(), |a, b| a == b);
         let entry = RunMark::take(inspect);
-        let mut announced =
-            match_announced(inspect, &self.receipts.boundaries, target.edge, &entry);
+        // `run_until` keeps its announcements in the system, so start from those.
+        let mut accepted = self.receipts();
+        let mut announced = accepted.match_through(inspect, target);
         let horizon = announced
             .iter()
             .map(|hit| hit.cut.edge)
             .fold(target.edge, u64::min);
-        self.machine.begin_provisional();
-        let mut run = Execution::new_reference(inspect, at(horizon), &TABLE);
-        run.pass = Pass::Armed;
-        run.from = from.edge;
-        run.irq_at = self.receipts.irq_at;
-        run.with_matches();
-        let fault =
-            NeoGeo::run_interval(&mut self.machine.sys, &mut run, from.edge, at(horizon)).err();
-        if let Some(fault) = fault
-            && fault.0.edge <= run.stop_at
-        {
-            return match self.retain_fault_prefix(
-                &mut run,
-                recovery,
-                &entry,
-                (from, from.edge),
-                fault,
-            ) {
-                Ok((cut, fault)) => fault.outcome(cut),
-                Err(error) => RunOutcome::StateError(error),
-            };
-        }
-        let cut = at(run.stop_at);
+        let mut access = self.access(&owner::KEY);
+        let mut pass = access.begin_pass();
+        let mut run = Execution::new_reference(inspect, at(horizon), &TABLE).with_observer_matches(
+            from.edge,
+            Pass::Armed,
+            &accepted,
+        );
+        NeoGeo::run(pass.machine_mut(), &mut run, from.edge);
+        let mut report = run.finish();
+        let cut = at(report.stop_at);
         let mut ties = Vec::new();
         take_ties(&mut announced, cut.edge, &mut ties);
-        take_ties(&mut run.requests, cut.edge, &mut ties);
-        let (boundaries, irq) = if run.through.is_some_and(|edge| edge >= cut.edge) {
-            entry.restore(run.exec);
-            if let Err(error) = top_state::load(&mut self.machine, recovery) {
+        take_ties(&mut report.hits, cut.edge, &mut ties);
+        if report.through.is_some_and(|edge| edge >= cut.edge) {
+            entry.restore(inspect);
+            if let Err(error) = access.restore_recovery(recovery) {
                 return RunOutcome::StateError(error);
             }
-            self.machine.begin_provisional();
-            let mut retained = Execution::new_reference(run.exec, cut, &TABLE);
-            retained.pass = Pass::Retain;
-            retained.from = from.edge;
-            retained.irq_at = self.receipts.irq_at;
-            retained.with_matches();
-            if let Err(fault) =
-                NeoGeo::run_interval(&mut self.machine.sys, &mut retained, from.edge, cut)
-            {
-                return match self.retain_fault_prefix(
-                    &mut retained,
-                    recovery,
-                    &entry,
-                    (from, from.edge),
-                    fault,
-                ) {
-                    Ok((cut, fault)) => fault.outcome(cut),
-                    Err(error) => RunOutcome::StateError(error),
-                };
-            }
-            take_ties(&mut retained.requests, cut.edge, &mut ties);
-            (retained.boundaries, retained.irq_at)
+            let mut pass = access.begin_pass();
+            let mut retained = Execution::new_reference(inspect, cut, &TABLE)
+                .with_observer_matches(from.edge, Pass::Retain, &accepted);
+            NeoGeo::run(pass.machine_mut(), &mut retained, from.edge);
+            let mut retained = retained.finish();
+            take_ties(&mut retained.hits, cut.edge, &mut ties);
+            report.receipts = retained.receipts;
+            pass.commit(cut);
         } else {
-            (run.boundaries, run.irq_at)
-        };
-        let inspect = run.exec;
-        self.machine.set_cut(cut);
-        if cut.edge != u64::MAX && self.machine.sys.next(cut.edge) == cut.edge {
+            pass.commit(cut);
+        }
+        if cut.edge != u64::MAX && self.machine().next(cut.edge) == cut.edge {
             if let Err(error) = self.save(endpoint) {
                 entry.restore(inspect);
-                let error = top_state::load(&mut self.machine, recovery)
+                let error = self
+                    .access(&owner::KEY)
+                    .restore_recovery(recovery)
                     .err()
                     .unwrap_or(error);
                 return RunOutcome::StateError(error);
             }
+            // The tie pass starts from what the retained prefix announced.
+            let carried = accepted.accept(&report.receipts, cut);
+            debug_assert!(carried);
             let mark = RunMark::take(inspect);
-            self.machine.begin_provisional();
-            let mut instant = Execution::new_reference(inspect, at(cut.edge + 1), &TABLE);
-            instant.pass = Pass::Ties;
-            instant.from = cut.edge;
-            instant.irq_at = irq;
-            instant.with_matches();
-            let fault = NeoGeo::run_interval(
-                &mut self.machine.sys,
-                &mut instant,
-                cut.edge,
-                at(cut.edge + 1),
-            )
-            .err();
-            take_ties(&mut instant.requests, cut.edge, &mut ties);
-            mark.restore(instant.exec);
-            if let Err(error) = top_state::load(&mut self.machine, endpoint) {
+            let mut access = self.access(&owner::KEY);
+            let mut pass = access.begin_pass();
+            let mut instant = Execution::new_reference(inspect, at(cut.edge + 1), &TABLE)
+                .with_observer_matches(cut.edge, Pass::Ties, &accepted);
+            NeoGeo::run(pass.machine_mut(), &mut instant, cut.edge);
+            take_ties(&mut instant.finish().hits, cut.edge, &mut ties);
+            mark.restore(inspect);
+            if let Err(error) = access.restore_recovery(endpoint) {
                 entry.restore(inspect);
-                let error = top_state::load(&mut self.machine, recovery)
-                    .err()
-                    .unwrap_or(error);
+                let error = access.restore_recovery(recovery).err().unwrap_or(error);
                 return RunOutcome::StateError(error);
             }
-            if let Some((_, fault)) = fault {
-                self.receipts.retain(&boundaries, irq, cut);
-                return fault.outcome(cut);
-            }
         }
-        self.receipts.retain(&boundaries, irq, cut);
-        inspect.history = Some(DebugHistory {
-            instance: self.machine.instance(),
-            epoch: self.debug_epoch,
-            admissions: self.debug_admissions,
-            cut,
-        });
-        if cut != from {
-            inspect.resume.clear();
-        }
+        let published = self.access(&owner::KEY).accept_receipts(&report.receipts);
+        debug_assert!(published);
+        inspect.accept_history(self.history_stamp(), cut != from);
         let mut stops = flatten(ties, |_| None);
         stops.sort_by_key(|s| {
             (
@@ -1366,4 +1152,61 @@ impl System<NeoGeo> {
             RunOutcome::Stopped { cut, stops }
         }
     }
+}
+
+fn resolve_write(
+    system: &System<NeoGeo>,
+    space: NeoGeoWriteSpace,
+    address: u64,
+) -> Result<(usize, usize), DebugWriteMemoryError> {
+    let sys = system.machine();
+    let offset = usize::try_from(address).map_err(|_| DebugWriteMemoryError::InvalidTarget)?;
+    let (block, limit) = match space {
+        NeoGeoWriteSpace::Storage(storage) => {
+            let block = match storage {
+                NeoGeoDebugMemory::Work => WORK,
+                NeoGeoDebugMemory::SoundRam => SOUND_RAM,
+                NeoGeoDebugMemory::Palette
+                | NeoGeoDebugMemory::Program
+                | NeoGeoDebugMemory::Bios
+                | NeoGeoDebugMemory::Backup
+                | NeoGeoDebugMemory::Card
+                | NeoGeoDebugMemory::Vram
+                | NeoGeoDebugMemory::Sprites
+                | NeoGeoDebugMemory::CartridgeFix
+                | NeoGeoDebugMemory::BoardFix
+                | NeoGeoDebugMemory::CartRam
+                | NeoGeoDebugMemory::PvcRam => return Err(DebugWriteMemoryError::Refused),
+            };
+            (block, sys.memory.ram[block].bytes().len())
+        }
+        NeoGeoWriteSpace::Main => {
+            if address > 0xff_ffff {
+                return Err(DebugWriteMemoryError::InvalidTarget);
+            }
+            let addr = u32::try_from(address).map_err(|_| DebugWriteMemoryError::InvalidTarget)?;
+            return system
+                .neogeo_debug_work_offset(addr)
+                .map(|off| (WORK, off))
+                .ok_or(DebugWriteMemoryError::Refused);
+        }
+        NeoGeoWriteSpace::Sound => {
+            if address > 0xffff {
+                return Err(DebugWriteMemoryError::InvalidTarget);
+            }
+            if address < 0xf800 {
+                return Err(DebugWriteMemoryError::Refused);
+            }
+            (SOUND_RAM, sys.memory.ram[SOUND_RAM].bytes().len())
+        }
+    };
+    let resolved = if space == NeoGeoWriteSpace::Sound {
+        offset - 0xf800
+    } else {
+        offset
+    };
+    if resolved >= limit {
+        return Err(DebugWriteMemoryError::InvalidTarget);
+    }
+    Ok((block, resolved))
 }

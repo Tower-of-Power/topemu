@@ -9,6 +9,24 @@
 //! CPU/audio architecture serve both models. See the firmware and cartridge
 //! matrix below. \[1]\[5]\[8]
 //!
+//! # Physical units and connectors
+//!
+//! | Unit or connector | Implementation | Needs the kernel |
+//! | --- | --- | --- |
+//! | Pocket and Pocket Color console boards | `board`, `mod.rs` (assembly) | Yes |
+//! | TMP95C061 main MCU and peripherals | `mcu`, `top-tlcs900` (CPU) | Yes for MCU scheduling and profiling |
+//! | Sound Z80 and stereo PSG/DAC | `sound`, `audio`, `top-z80`, `top-psg::t6w28`, `top-audio::ngp` | Yes for wiring and profiling |
+//! | LCD and K1GE/K2GE controller | `top-k2ge`, `video` (frame), `mod.rs` (wiring) | Yes for wiring |
+//! | Battery-backed clock | `top-ngp::rtc` | No |
+//! | Built-in stick, A, B, Option and Power | `mod.rs` (input), `board` (I/O) | Yes for wiring |
+//! | Shutdown tracker | `top-ngp::shutdown` | No |
+//! | Cartridge | `top-cart::ngp` | No |
+//! | Cartridge slot | `board` (chip selects) | Yes |
+//! | Link port | `board` (sense), `mcu::serial` (local serial) | Yes for wiring |
+//! | Headphone and external power jacks | No separate model | — |
+//!
+//! There are no separate add-on or external peripheral units in the assembly.
+//!
 //! # Overview
 //!
 //! The TLCS-900/H runs the SNK system ROM and cartridge program. It shares a
@@ -288,10 +306,10 @@
 //!    independently of the console cells. The durable formats, the paired
 //!    profile-and-flash transaction store, the Power publication fence and the
 //!    writer are `top_ngp::persist` (host writer in `top-runtime`); this
-//!    module exposes only the confirmed-cut images ([`System::ngp_capture`],
-//!    [`System::ngp_flash_save`]), the pending shutdown marker
-//!    ([`System::ngp_shutdown_marker`]) and a boot from a flash save
-//!    ([`System::ngp_boot_saved`], whose hash joins the state identity only
+//!    module exposes only the confirmed-cut images ([`NgpExt::ngp_capture`],
+//!    [`NgpExt::ngp_flash_save`]), the pending shutdown marker
+//!    ([`NgpExt::ngp_shutdown_marker`]) and a boot from a flash save
+//!    ([`NgpExt::ngp_boot_saved`], whose hash joins the state identity only
 //!    when a save is present). When main power is off, the
 //!    backed RTC domain keeps time while the ordinary CPU/video/audio work
 //!    stops. Wake on the powered-off alarm is conditional on the BIOS's
@@ -497,58 +515,62 @@ mod hle;
 mod inspect;
 mod mutation;
 mod session;
-mod shutdown;
 mod sound;
 mod state;
+mod trace;
 mod video;
 pub use inspect::{
-    Busy, ChipView, CommandPhase, FlashBlock, FlashChip, RtcView, SoundSnapshot, VideoView,
+    Busy, ChipView, CommandPhase, FlashBlock, FlashChip, NgpViewExt, RtcView, SoundSnapshot,
+    VideoView,
 };
 pub use session::{PAIR_TICKS, VIDEO_HEIGHT, VIDEO_WIDTH};
-pub use shutdown::Shutdown;
 pub use video::Frame;
 #[cfg(test)]
 mod tests;
 
 use crate::{
-    Composition, Exec, Execution, Resource, ResourceTable, RunFault, SubmitError, System,
-    TableKind,
+    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, Rewind, RunFault,
+    RunOutcome, SubmitError, System, TableKind,
     profile::{Hooks, Stage},
+    run::Reason,
 };
 use alloc::boxed::Box;
-use audio::{Audio, Capture};
+use audio::Audio;
 pub use board::Board;
 use board::{MainPort, Memory};
-use core::num::NonZeroU64;
-pub use debugger::{
-    InstructionByte, InstructionIteration, Registers, SoundEvent, TraceObserver, disassemble,
-};
+use core::{marker::PhantomData, num::NonZeroU64};
+pub use debugger::{NgpDebugExt, Registers, disassemble};
 use mcu::{Mcu, Source};
 pub use mutation::{
-    NgpFlashChange, NgpFlashError, NgpFlashWrite, NgpMemory, NgpMemoryChange, NgpMemoryWrite,
-    NgpMutationError, NgpRegisterChange, NgpVideoChange, NgpVideoError, NgpVideoWrite,
+    NgpEditExt, NgpFlashChange, NgpFlashError, NgpFlashWrite, NgpMemory, NgpMemoryChange,
+    NgpMemoryWrite, NgpMutationError, NgpRegisterChange, NgpVideoChange, NgpVideoError,
+    NgpVideoWrite,
 };
 use sha2::{Digest, Sha256};
-use shutdown::{Off, OffState};
-use top_bus::Master;
+use top_bus::{Master, av::AudioSink};
 use top_cart::ngp::{
     Evidence, Flash, FlashSave, Profile, SaveIdentity, Timing, normalize, resolve,
 };
 pub use top_k2ge::Access as NgpVideoAccess;
+use top_k2ge::{DRAW_TICKS, LINE_TICKS};
 use top_ngp::TICKS_PER_SECOND;
 use top_ngp::hle::{Hle, HleState};
 pub use top_ngp::persist;
 use top_ngp::persist::{Capture as SaveCapture, CartBody, ProfileBody};
 use top_ngp::rtc;
 pub use top_ngp::rtc::{Backup, Inputs, Policy, Rtc};
-use top_state::{MachineIdentity, MemBlock, StateError, Synced};
+pub use top_ngp::shutdown::Shutdown;
+use top_ngp::shutdown::{Off, OffState};
+use top_state::{MachineIdentity, MemBlock, Slot, StateError, Synced};
 use top_time::{DomainId, Time};
 use top_tlcs900::{Cpu, Stop};
 pub use top_tlcs900::{DebugPokeError, DebugRegister};
 use top_z80::Z80;
+pub use trace::{InstructionByte, InstructionIteration, SoundEvent, TraceObserver};
+use trace::{Tracing, Untraced};
 
 use NgpTimebase as Grid;
-pub use state::Scalars;
+pub use state::{NgpStateExt, Scalars};
 pub use top_time::NgpTimebase;
 
 pub const BIOS_LEN: usize = 0x1_0000;
@@ -899,31 +921,29 @@ impl Config {
     }
 }
 
-impl System<Ngp> {
-    /// Explicit paired synthetic fixture only. No path or production firmware lookup.
-    /// The reset stub omits chip-select setup, so its harness supplies the SYS §2
-    /// settings. Ordinary reset starts with CS0 and CS1 disabled.
-    /// # Errors
-    /// Rejects invalid fixture geometry, header or state layout.
-    pub fn ngp_testboot(
-        model: Model,
-        bios: Box<[u8]>,
-        cart: Box<[u8]>,
-        instance: NonZeroU64,
-    ) -> Result<Self, StateError> {
-        Self::ngp_testboot_timed(model, bios, cart, Timing::IMMEDIATE, instance)
-    }
+mod owner {
+    /// Capability for changing a Pocket machine outside its scheduler.
+    pub struct Key(());
+    pub(super) const KEY: Key = Key(());
+}
+use owner::KEY;
 
-    /// As [`Self::ngp_testboot`] with a scripted flash timing profile.
+impl MachineOwner for Ngp {
+    type Key = owner::Key;
+}
+
+/// Constructors for new code. The `System::ngp_*` spellings of [`NgpExt`] forward here.
+impl Ngp {
+    /// Power on the explicit paired synthetic fixture. See [`NgpExt::ngp_testboot_timed`].
     /// # Errors
     /// Rejects invalid fixture geometry, header or state layout.
-    pub fn ngp_testboot_timed(
+    pub fn testboot(
         model: Model,
         bios: Box<[u8]>,
         cart: Box<[u8]>,
         timing: Timing,
         instance: NonZeroU64,
-    ) -> Result<Self, StateError> {
+    ) -> Result<System<Self>, StateError> {
         if bios.len() != BIOS_LEN
             || !matches!(cart.len(), 0x8_0000 | 0x10_0000 | 0x20_0000 | 0x40_0000)
             || top_cart::ngp::classify(&cart, false, cart.len() == 0x40_0000).is_err()
@@ -934,7 +954,7 @@ impl System<Ngp> {
             .map_err(|_| StateError::Layout)?
             .profile;
         let (boot, started) = Boot::resolve(&Start::FIXED).map_err(|_| StateError::Layout)?;
-        Self::power_on_ngp(
+        Self::power_on(
             Config::new(model, bios, cart, profile, true, false, boot),
             &started,
             None,
@@ -943,79 +963,18 @@ impl System<Ngp> {
         )
     }
 
-    /// Boot a resolved stock BIOS with a cartridge and a fixed RTC seed. The
-    /// caller validates the firmware role and SHA-1 in top-content and the
-    /// cartridge header with `top_cart::ngp::classify`. The flash profile
-    /// follows Flash §2.
+    /// Power on a resolved stock BIOS. See [`NgpExt::ngp_boot_saved`].
     /// # Errors
-    /// See [`Self::ngp_boot`].
-    pub fn ngp_cartridge(
-        model: Model,
-        bios: Box<[u8]>,
-        cartridge: Cartridge,
-        calendar: [u8; 7],
-        instance: NonZeroU64,
-    ) -> Result<Self, BootError> {
-        let start = Start {
-            rtc: Inputs::fixed(calendar),
-            profile: None,
-        };
-        Self::ngp_boot(model, bios, Some(cartridge), &start, instance)
-    }
-
-    /// Boot a resolved stock BIOS without a cartridge, with a fixed RTC seed.
-    /// The caller validates the firmware role and SHA-1 in top-content.
-    /// Calendar bytes follow $91–97 (MCU §20).
-    /// # Errors
-    /// See [`Self::ngp_boot`].
-    pub fn ngp_bios(
-        model: Model,
-        bios: Box<[u8]>,
-        calendar: [u8; 7],
-        instance: NonZeroU64,
-    ) -> Result<Self, BootError> {
-        let start = Start {
-            rtc: Inputs::fixed(calendar),
-            profile: None,
-        };
-        Self::ngp_boot(model, bios, None, &start, instance)
-    }
-
-    /// Boot a resolved stock BIOS with or without a cartridge from the
-    /// session's RTC inputs and the retained console profile (ADR-0019 D6–D7).
-    /// The machine never reads a clock: the host date and the seconds spent off
-    /// arrive in `start`, and both are recorded in the state identity. The
-    /// profile is applied before the first tick.
-    /// # Errors
-    /// Rejects a firmware that is not 64 KiB, an image no flash profile can
-    /// hold, an invalid seed, elapsed time with nothing to advance, a malformed
-    /// retained profile or an invalid state layout.
-    pub fn ngp_boot(
-        model: Model,
-        bios: Box<[u8]>,
-        cartridge: Option<Cartridge>,
-        start: &Start,
-        instance: NonZeroU64,
-    ) -> Result<Self, BootError> {
-        Self::ngp_boot_saved(model, bios, cartridge, start, None, instance)
-    }
-
-    /// As [`Self::ngp_boot`], starting the cartridge from a durable flash
-    /// save (ADR-0019 "Flash save v1") instead of the pristine base. The save
-    /// must have been validated against this cartridge's
-    /// [`Cartridge::save_identity`]. Its hash joins the state identity, so a
-    /// recording names the flash it started from.
-    /// # Errors
-    /// As [`Self::ngp_boot`], and a save that does not belong to the cartridge
+    /// As [`NgpExt::ngp_boot`], and a save that does not belong to the cartridge
     /// or is given without one.
-    pub fn ngp_boot_saved(
+    pub fn boot(
         model: Model,
         bios: Box<[u8]>,
         cartridge: Option<Cartridge>,
         start: &Start,
         flash: Option<&FlashSave>,
         instance: NonZeroU64,
-    ) -> Result<Self, BootError> {
+    ) -> Result<System<Self>, BootError> {
         if bios.len() != BIOS_LEN {
             return Err(BootError::Firmware);
         }
@@ -1046,7 +1005,7 @@ impl System<Ngp> {
         if flash.is_some_and(|save| save.identity != config.flash || cart_absent(&config)) {
             return Err(BootError::Flash);
         }
-        Ok(Self::power_on_ngp(
+        Ok(Self::power_on(
             config,
             &started,
             start.profile.as_ref(),
@@ -1055,33 +1014,16 @@ impl System<Ngp> {
         )?)
     }
 
-    /// Boot a cartridge with the optional HLE BIOS enhancement (no stock SNK
-    /// firmware dump, ADR-0005 `MachineAltering`). Refused under Hardcore,
-    /// Ranked and Verify.
+    /// Power on the optional HLE BIOS enhancement. See [`NgpExt::ngp_boot_hle_saved`].
     /// # Errors
-    /// Rejects a cartridge that fits no flash profile, an invalid RTC seed,
-    /// elapsed time without a retained profile, a malformed profile or an
-    /// invalid state layout.
-    pub fn ngp_boot_hle(
-        model: Model,
-        cartridge: Cartridge,
-        start: &Start,
-        instance: NonZeroU64,
-    ) -> Result<Self, BootError> {
-        Self::ngp_boot_hle_saved(model, cartridge, start, None, instance)
-    }
-
-    /// As [`Self::ngp_boot_hle`], starting the cartridge from a durable flash
-    /// save (ADR-0019 "Flash save v1") instead of the pristine base.
-    /// # Errors
-    /// As [`Self::ngp_boot_hle`], and a save that does not belong to the cartridge.
-    pub fn ngp_boot_hle_saved(
+    /// As [`NgpExt::ngp_boot_hle`], and a save that does not belong to the cartridge.
+    pub fn boot_hle(
         model: Model,
         cartridge: Cartridge,
         start: &Start,
         flash: Option<&FlashSave>,
         instance: NonZeroU64,
-    ) -> Result<Self, BootError> {
+    ) -> Result<System<Self>, BootError> {
         let (mut boot, started) = Boot::resolve(start)?;
         let Cartridge {
             image,
@@ -1099,7 +1041,7 @@ impl System<Ngp> {
         if flash.is_some_and(|save| save.identity != config.flash || cart_absent(&config)) {
             return Err(BootError::Flash);
         }
-        Ok(Self::power_on_ngp(
+        Ok(Self::power_on(
             config,
             &started,
             start.profile.as_ref(),
@@ -1108,20 +1050,20 @@ impl System<Ngp> {
         )?)
     }
 
-    fn power_on_ngp(
+    fn power_on(
         config: Config,
         started: &rtc::Started,
         profile: Option<&ConsoleProfile>,
         flash: Option<&FlashSave>,
         instance: NonZeroU64,
-    ) -> Result<Self, StateError> {
+    ) -> Result<System<Self>, StateError> {
         let identity = MachineIdentity {
             fingerprint: config.fingerprint(),
             behaviour_epoch: EPOCH,
             tables: TABLE.fingerprint(),
             continuations: &[
                 Cpu::continuation_digest(),
-                crate::md::continuation_identity()[1],
+                crate::cpu_identity::z80_continuations(),
             ],
             host_event_capacity: u16::try_from(CAPACITY).map_err(|_| StateError::Layout)?,
         };
@@ -1161,59 +1103,352 @@ impl System<Ngp> {
         };
         let mut synced = Synced::new(machine, instance, &identity)?;
         synced.set_cut(Time::ngp(0));
-        Ok(Self::new(synced))
+        Ok(System::from_synced(synced))
     }
+}
+
+/// The Pocket machine: construction, host input, durable images and board output.
+pub trait NgpExt: Sized {
+    /// Explicit paired synthetic fixture only. No path or production firmware lookup.
+    /// The reset stub omits chip-select setup, so its harness supplies the SYS §2
+    /// settings. Ordinary reset starts with CS0 and CS1 disabled.
+    /// # Errors
+    /// Rejects invalid fixture geometry, header or state layout.
+    fn ngp_testboot(
+        model: Model,
+        bios: Box<[u8]>,
+        cart: Box<[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, StateError>;
+
+    /// As [`Self::ngp_testboot`] with a scripted flash timing profile.
+    /// # Errors
+    /// Rejects invalid fixture geometry, header or state layout.
+    fn ngp_testboot_timed(
+        model: Model,
+        bios: Box<[u8]>,
+        cart: Box<[u8]>,
+        timing: Timing,
+        instance: NonZeroU64,
+    ) -> Result<Self, StateError>;
+
+    /// Boot a resolved stock BIOS with a cartridge and a fixed RTC seed. The
+    /// caller validates the firmware role and SHA-1 in top-content and the
+    /// cartridge header with `top_cart::ngp::classify`. The flash profile
+    /// follows Flash §2.
+    /// # Errors
+    /// See [`Self::ngp_boot`].
+    fn ngp_cartridge(
+        model: Model,
+        bios: Box<[u8]>,
+        cartridge: Cartridge,
+        calendar: [u8; 7],
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError>;
+
+    /// Boot a resolved stock BIOS without a cartridge, with a fixed RTC seed.
+    /// The caller validates the firmware role and SHA-1 in top-content.
+    /// Calendar bytes follow $91–97 (MCU §20).
+    /// # Errors
+    /// See [`Self::ngp_boot`].
+    fn ngp_bios(
+        model: Model,
+        bios: Box<[u8]>,
+        calendar: [u8; 7],
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError>;
+
+    /// Boot a resolved stock BIOS with or without a cartridge from the
+    /// session's RTC inputs and the retained console profile (ADR-0019 D6–D7).
+    /// The machine never reads a clock: the host date and the seconds spent off
+    /// arrive in `start`, and both are recorded in the state identity. The
+    /// profile is applied before the first tick.
+    /// # Errors
+    /// Rejects a firmware that is not 64 KiB, an image no flash profile can
+    /// hold, an invalid seed, elapsed time with nothing to advance, a malformed
+    /// retained profile or an invalid state layout.
+    fn ngp_boot(
+        model: Model,
+        bios: Box<[u8]>,
+        cartridge: Option<Cartridge>,
+        start: &Start,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError>;
+
+    /// As [`Self::ngp_boot`], starting the cartridge from a durable flash
+    /// save (ADR-0019 "Flash save v1") instead of the pristine base. The save
+    /// must have been validated against this cartridge's
+    /// [`Cartridge::save_identity`]. Its hash joins the state identity, so a
+    /// recording names the flash it started from.
+    /// # Errors
+    /// As [`Self::ngp_boot`], and a save that does not belong to the cartridge
+    /// or is given without one.
+    fn ngp_boot_saved(
+        model: Model,
+        bios: Box<[u8]>,
+        cartridge: Option<Cartridge>,
+        start: &Start,
+        flash: Option<&FlashSave>,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError>;
+
+    /// Boot a cartridge with the optional HLE BIOS enhancement (no stock SNK
+    /// firmware dump, ADR-0005 `MachineAltering`). Refused under Hardcore,
+    /// Ranked and Verify.
+    /// # Errors
+    /// Rejects a cartridge that fits no flash profile, an invalid RTC seed,
+    /// elapsed time without a retained profile, a malformed profile or an
+    /// invalid state layout.
+    fn ngp_boot_hle(
+        model: Model,
+        cartridge: Cartridge,
+        start: &Start,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError>;
+
+    /// As [`Self::ngp_boot_hle`], starting the cartridge from a durable flash
+    /// save (ADR-0019 "Flash save v1") instead of the pristine base.
+    /// # Errors
+    /// As [`Self::ngp_boot_hle`], and a save that does not belong to the cartridge.
+    fn ngp_boot_hle_saved(
+        model: Model,
+        cartridge: Cartridge,
+        start: &Start,
+        flash: Option<&FlashSave>,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError>;
 
     /// The console profile at the current cut: the work and shared RAM and the
     /// battery RTC contents with the time already spent in the current second.
     /// A session writes it only from a confirmed cut (ADR-0019 D7).
     #[must_use]
-    pub fn ngp_console_profile(&self) -> ConsoleProfile {
-        let m = &self.machine.sys;
-        ConsoleProfile {
-            work: m.memory.work.bytes().into(),
-            shared: m.memory.shared.bytes().into(),
-            rtc: m.rtc.backup(self.cut().edge),
-        }
-    }
+    fn ngp_console_profile(&self) -> ConsoleProfile;
 
     /// The RTC inputs and resolved start this machine booted from, as the
     /// state identity, movies and replay headers record them: policy, seed,
     /// applied off seconds, start phase, start calendar and initial profile hash.
     #[must_use]
-    pub fn ngp_boot_record(&self) -> [u8; 59] {
-        self.machine.sys.config.boot.bytes()
-    }
+    fn ngp_boot_record(&self) -> [u8; 59];
 
     /// The durable flash save of this cartridge at the current cut: every
     /// physical block that differs from the normalized base. Completed
     /// nonvolatile effects only (Flash §7). `None` without a cartridge. A
     /// session writes it only from a confirmed cut.
     #[must_use]
-    pub fn ngp_flash_save(&self) -> Option<FlashSave> {
-        let m = &self.machine.sys;
-        if let Some(held) = &m.held {
-            return held.flash.clone();
-        }
-        if cart_absent(&m.config) {
-            return None;
-        }
-        let base = normalize(&m.config.profile, &m.config.cart);
-        let current = [0, 1].map(|select| m.memory.flash[select].as_ref().map(MemBlock::bytes));
-        Some(FlashSave::capture(
-            m.config.flash,
-            &m.config.profile,
-            [base[0].as_deref(), base[1].as_deref()],
-            current,
-        ))
-    }
+    fn ngp_flash_save(&self) -> Option<FlashSave>;
 
     /// Both durable images of the current cut, for the host writer
     /// (`top_ngp::persist`). `anchor` is the host time of the confirmed image,
     /// which the session samples and the machine never sees.
     #[must_use]
-    pub fn ngp_capture(&self, anchor: u64) -> SaveCapture {
-        let m = &self.machine.sys;
+    fn ngp_capture(&self, anchor: u64) -> SaveCapture;
+
+    /// SHA-256 of the durable flash save this machine started from, zero when
+    /// it started from the pristine base. Movie and replay headers seal it
+    /// beside [`Self::ngp_boot_record`] (ADR-0019 "RTC lifecycle", item 3).
+    #[must_use]
+    fn ngp_flash_record(&self) -> [u8; 32];
+
+    /// The tick of the BIOS shutdown marker (`$50` to `$B6` from powered-on
+    /// operation) while it is pending: after the marker and before a wake
+    /// write or the completed shutdown. The writer's fence starts here.
+    #[must_use]
+    fn ngp_shutdown_marker(&self) -> Option<u64>;
+
+    /// The completed BIOS shutdown, once the BIOS wrote `$50` to `$B6` and
+    /// halted in STOP mode from powered-on operation. The session then
+    /// confirms the terminal cut and commits the profile and flash pair.
+    #[must_use]
+    fn ngp_shutdown(&self) -> Option<Shutdown>;
+
+    /// The BIOS has written its `$05` wake marker and not yet shut down.
+    #[must_use]
+    fn ngp_powered_on(&self) -> bool;
+
+    /// # Errors
+    /// Refuses invalid, retroactive or excess events before changing the queue.
+    fn submit_ngp(&mut self, at: Time, input: Input) -> Result<(), SubmitError>;
+
+    /// Run the board and publish the indexed 48 kHz pairs of the retained interval.
+    ///
+    /// `first` is the index of the first pair on the power-on grid. Pairs of an
+    /// interval that did not reach its target are withdrawn with the interval.
+    fn run_ngp_with_audio<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        audio: &mut dyn AudioSink,
+    ) -> RunOutcome<Reason<X>>
+    where
+        X::Obs: Rewind;
+
+    /// Side-effect-free view for the headless harness.
+    #[must_use]
+    fn ngp_peek(&self, address: u32) -> u8;
+
+    /// The most recent finished lines, converted by the caller with
+    /// [`top_k2ge::rgb8`]. Output only: a state load keeps the previous
+    /// lines until the raster redraws them.
+    #[must_use]
+    fn ngp_frame(&self) -> &Frame;
+
+    #[must_use]
+    fn ngp_registers(&self) -> &top_tlcs900::Registers;
+
+    /// Length in bytes of the normalized cartridge image, zero with no cartridge.
+    #[must_use]
+    fn ngp_cartridge_len(&self) -> usize;
+
+    /// The first strictly future tick at which the raster enters line 152, from
+    /// the raster the current cut holds. See ADR-0019, “One clock grid”.
+    #[must_use]
+    fn ngp_field_end(&self) -> Time;
+
+    /// Whether the cut stands exactly before an entry into line 152: the
+    /// start of an aligned field, or the end of one.
+    #[must_use]
+    fn ngp_field_aligned(&self) -> bool;
+
+    /// SHA-256 over the normalized cartridge images: the content identity
+    /// that a named slot records.
+    #[must_use]
+    fn ngp_content_digest(&self) -> [u8; 32];
+
+    /// Index of the next stereo pair the mixer will emit.
+    #[must_use]
+    fn ngp_audio_index(&self) -> u64;
+
+    /// Whether this machine was built from the explicit paired synthetic
+    /// fixture rather than a production firmware.
+    #[must_use]
+    fn ngp_synthetic(&self) -> bool;
+
+    /// Whether this machine boots with the optional HLE BIOS enhancement.
+    #[must_use]
+    fn ngp_hle(&self) -> bool;
+
+    /// SHA-1 of the firmware image the machine runs.
+    #[must_use]
+    fn ngp_bios_sha1(&self) -> [u8; 20];
+
+    /// A cartridge is fitted.
+    #[must_use]
+    fn ngp_has_cartridge(&self) -> bool;
+
+    /// A cartridge is fitted whose resolved profile holds a chip that cannot
+    /// be written: bounded read-only access with a reason (ADR-0019 content
+    /// resolution), which is not a qualified geometry.
+    #[must_use]
+    fn ngp_flash_read_only(&self) -> bool;
+
+    /// The last finished image as `0x00RRGGBB` words, row-major, converted
+    /// for the resolved board. At most [`VIDEO_WIDTH`] × [`VIDEO_HEIGHT`]
+    /// words are written.
+    fn ngp_xrgb8888(&self, out: &mut [u32]);
+}
+
+impl NgpExt for System<Ngp> {
+    fn ngp_testboot(
+        model: Model,
+        bios: Box<[u8]>,
+        cart: Box<[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, StateError> {
+        Self::ngp_testboot_timed(model, bios, cart, Timing::IMMEDIATE, instance)
+    }
+
+    fn ngp_testboot_timed(
+        model: Model,
+        bios: Box<[u8]>,
+        cart: Box<[u8]>,
+        timing: Timing,
+        instance: NonZeroU64,
+    ) -> Result<Self, StateError> {
+        Ngp::testboot(model, bios, cart, timing, instance)
+    }
+
+    fn ngp_cartridge(
+        model: Model,
+        bios: Box<[u8]>,
+        cartridge: Cartridge,
+        calendar: [u8; 7],
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        let start = Start {
+            rtc: Inputs::fixed(calendar),
+            profile: None,
+        };
+        Self::ngp_boot(model, bios, Some(cartridge), &start, instance)
+    }
+
+    fn ngp_bios(
+        model: Model,
+        bios: Box<[u8]>,
+        calendar: [u8; 7],
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        let start = Start {
+            rtc: Inputs::fixed(calendar),
+            profile: None,
+        };
+        Self::ngp_boot(model, bios, None, &start, instance)
+    }
+
+    fn ngp_boot(
+        model: Model,
+        bios: Box<[u8]>,
+        cartridge: Option<Cartridge>,
+        start: &Start,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        Self::ngp_boot_saved(model, bios, cartridge, start, None, instance)
+    }
+
+    fn ngp_boot_saved(
+        model: Model,
+        bios: Box<[u8]>,
+        cartridge: Option<Cartridge>,
+        start: &Start,
+        flash: Option<&FlashSave>,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        Ngp::boot(model, bios, cartridge, start, flash, instance)
+    }
+
+    fn ngp_boot_hle(
+        model: Model,
+        cartridge: Cartridge,
+        start: &Start,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        Self::ngp_boot_hle_saved(model, cartridge, start, None, instance)
+    }
+
+    fn ngp_boot_hle_saved(
+        model: Model,
+        cartridge: Cartridge,
+        start: &Start,
+        flash: Option<&FlashSave>,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        Ngp::boot_hle(model, cartridge, start, flash, instance)
+    }
+
+    fn ngp_console_profile(&self) -> ConsoleProfile {
+        self.machine().console_profile(self.cut().edge)
+    }
+
+    fn ngp_boot_record(&self) -> [u8; 59] {
+        self.machine().config.boot.bytes()
+    }
+
+    fn ngp_flash_save(&self) -> Option<FlashSave> {
+        self.machine().flash_save()
+    }
+
+    fn ngp_capture(&self, anchor: u64) -> SaveCapture {
+        let m = self.machine();
         let profile = m
             .held
             .as_ref()
@@ -1227,138 +1462,61 @@ impl System<Ngp> {
         }
     }
 
-    /// SHA-256 of the durable flash save this machine started from, zero when
-    /// it started from the pristine base. Movie and replay headers seal it
-    /// beside [`Self::ngp_boot_record`] (ADR-0019 "RTC lifecycle", item 3).
-    #[must_use]
-    pub fn ngp_flash_record(&self) -> [u8; 32] {
-        self.machine.sys.config.boot.flash
+    fn ngp_flash_record(&self) -> [u8; 32] {
+        self.machine().config.boot.flash
     }
 
-    /// The tick of the BIOS shutdown marker (`$50` to `$B6` from powered-on
-    /// operation) while it is pending: after the marker and before a wake
-    /// write or the completed shutdown. The writer's fence starts here.
-    #[must_use]
-    pub fn ngp_shutdown_marker(&self) -> Option<u64> {
-        self.machine.sys.off.marker()
+    fn ngp_shutdown_marker(&self) -> Option<u64> {
+        self.machine().off.marker()
     }
 
-    /// The completed BIOS shutdown, once the BIOS wrote `$50` to `$B6` and
-    /// halted in STOP mode from powered-on operation. The session then
-    /// confirms the terminal cut and commits the profile and flash pair.
-    #[must_use]
-    pub fn ngp_shutdown(&self) -> Option<Shutdown> {
-        self.machine.sys.off.report()
+    fn ngp_shutdown(&self) -> Option<Shutdown> {
+        self.machine().off.report()
     }
 
-    /// The BIOS has written its `$05` wake marker and not yet shut down.
-    #[must_use]
-    pub fn ngp_powered_on(&self) -> bool {
-        self.machine.sys.off.on()
+    fn ngp_powered_on(&self) -> bool {
+        self.machine().off.on()
     }
 
-    /// # Errors
-    /// Refuses invalid, retroactive or excess events before changing the queue.
-    pub fn submit_ngp(&mut self, at: Time, input: Input) -> Result<(), SubmitError> {
+    fn submit_ngp(&mut self, at: Time, input: Input) -> Result<(), SubmitError> {
         if !Grid.is_live(at) || at.edge == u64::MAX || matches!(input, Input::Pad(128..)) {
             return Err(SubmitError::Invalid);
         }
         if at.edge < self.cut().edge {
             return Err(SubmitError::Past);
         }
-        let queue = &mut self.machine.sys.board.events;
-        if queue[CAPACITY - 1].is_some() {
-            return Err(SubmitError::Full);
-        }
-        let index = queue.partition_point(|e| e.is_some_and(|e| e.at <= at.edge));
-        queue[index..].rotate_right(1);
-        queue[index] = Some(board::Change::new(at.edge, input));
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+        self.access(&KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| {
+                let queue = &mut m.board.events;
+                if queue[CAPACITY - 1].is_some() {
+                    return Err(SubmitError::Full);
+                }
+                let index = queue.partition_point(|e| e.is_some_and(|e| e.at <= at.edge));
+                queue[index..].rotate_right(1);
+                queue[index] = Some(board::Change::new(at.edge, input));
+                Ok(())
+            },
+        )
     }
 
-    /// Run the board and publish the indexed 48 kHz pairs of the retained interval.
-    ///
-    /// `first` is the index of the first pair on the power-on grid. Pairs of an
-    /// interval that did not reach its target are withdrawn with the interval.
-    pub fn run_ngp_with_audio<X: Exec>(
+    fn run_ngp_with_audio<X: Exec>(
         &mut self,
         exec: &mut X,
         target: Time,
-        recovery: &mut top_state::Slot<Machine>,
-        audio: &mut dyn top_bus::av::AudioSink,
-    ) -> crate::RunOutcome<<X::Obs as top_bus::Observer>::Reason>
+        recovery: &mut Slot<Machine>,
+        audio: &mut dyn AudioSink,
+    ) -> RunOutcome<Reason<X>>
     where
-        X::Obs: crate::Rewind,
+        X::Obs: Rewind,
     {
-        let first = self.machine.sys.audio.mixer.index();
-        self.machine.sys.audio.output = Some(Capture {
-            first,
-            frames: alloc::vec::Vec::new(),
-        });
-        let outcome = self.run_until(exec, target, recovery);
-        let keep = matches!(
-            outcome,
-            crate::RunOutcome::Reached(_)
-                | crate::RunOutcome::DeviceStopped { .. }
-                | crate::RunOutcome::MediaFault { .. }
-        );
-        self.ngp_pcm_finish(keep, audio);
-        outcome
+        with_pcm(self, audio, |system| {
+            system.run_until(exec, target, recovery)
+        })
     }
 
-    /// Start collecting indexed pairs into a side buffer. The machine itself is unchanged.
-    pub(crate) fn ngp_pcm_arm(&mut self) {
-        let first = self.machine.sys.audio.mixer.index();
-        self.machine.sys.audio.output = Some(audio::Capture {
-            first,
-            frames: alloc::vec::Vec::new(),
-        });
-    }
-
-    /// Drop pairs collected since [`Self::ngp_pcm_arm`].
-    pub(crate) fn ngp_pcm_discard(&mut self) {
-        self.machine.sys.audio.output = None;
-    }
-
-    /// Take the collected pairs out of the machine so a later probe cannot append to them.
-    pub(crate) fn ngp_pcm_steal(&mut self) -> (u64, alloc::vec::Vec<[i16; 2]>) {
-        self.machine
-            .sys
-            .audio
-            .output
-            .take()
-            .map_or((0, alloc::vec::Vec::new()), |capture| {
-                (capture.first, capture.frames)
-            })
-    }
-
-    /// Publish stolen pairs. An empty capture publishes nothing.
-    pub(crate) fn ngp_pcm_restore(
-        first: u64,
-        frames: &[[i16; 2]],
-        audio: &mut dyn top_bus::av::AudioSink,
-    ) {
-        if !frames.is_empty() {
-            audio.push(top_bus::av::PcmBatch {
-                first,
-                rate: top_audio::RATE,
-                frames,
-            });
-        }
-    }
-
-    fn ngp_pcm_finish(&mut self, keep: bool, audio: &mut dyn top_bus::av::AudioSink) {
-        let (first, frames) = self.ngp_pcm_steal();
-        if keep {
-            Self::ngp_pcm_restore(first, &frames, audio);
-        }
-    }
-
-    /// Side-effect-free view for the headless harness.
-    #[must_use]
-    pub fn ngp_peek(&self, address: u32) -> u8 {
-        let m = &self.machine.sys;
+    fn ngp_peek(&self, address: u32) -> u8 {
+        let m = self.machine();
         m.board.read(
             &m.config,
             &m.memory,
@@ -1370,24 +1528,99 @@ impl System<Ngp> {
         )
     }
 
-    /// The most recent finished lines, converted by the caller with
-    /// [`top_k2ge::rgb8`]. Output only: a state load keeps the previous
-    /// lines until the raster redraws them.
-    #[must_use]
-    pub fn ngp_frame(&self) -> &Frame {
-        &self.machine.sys.frame
+    fn ngp_frame(&self) -> &Frame {
+        &self.machine().frame
     }
 
-    #[must_use]
-    pub fn ngp_registers(&self) -> &top_tlcs900::Registers {
-        self.machine.sys.cpu.registers()
+    fn ngp_registers(&self) -> &top_tlcs900::Registers {
+        self.machine().cpu.registers()
     }
 
-    /// Length in bytes of the normalized cartridge image, zero with no cartridge.
-    #[must_use]
-    pub fn ngp_cartridge_len(&self) -> usize {
-        self.machine.sys.config.cart.len()
+    fn ngp_cartridge_len(&self) -> usize {
+        self.machine().config.cart.len()
     }
+
+    fn ngp_field_end(&self) -> Time {
+        let cut = self.cut().edge;
+        let entry = self.machine().entry_tick();
+        let terminal = u64::from(self.machine().board.kge.raster_view().terminal);
+        Time::ngp(if entry > cut {
+            entry
+        } else {
+            entry + (terminal + 1) * LINE_TICKS
+        })
+    }
+
+    fn ngp_field_aligned(&self) -> bool {
+        self.machine().entry_tick() == self.cut().edge
+    }
+
+    fn ngp_content_digest(&self) -> [u8; 32] {
+        self.machine().config.images
+    }
+
+    fn ngp_audio_index(&self) -> u64 {
+        self.machine().audio.mixer.index()
+    }
+
+    fn ngp_synthetic(&self) -> bool {
+        self.machine().config.synthetic
+    }
+
+    fn ngp_hle(&self) -> bool {
+        self.machine().config.hle
+    }
+
+    fn ngp_bios_sha1(&self) -> [u8; 20] {
+        sha1::Sha1::digest(&self.machine().config.bios).into()
+    }
+
+    fn ngp_has_cartridge(&self) -> bool {
+        !cart_absent(&self.machine().config)
+    }
+
+    fn ngp_flash_read_only(&self) -> bool {
+        self.machine()
+            .config
+            .profile
+            .chips
+            .iter()
+            .flatten()
+            .any(|chip| !chip.writable)
+    }
+
+    fn ngp_xrgb8888(&self, out: &mut [u32]) {
+        let sys = self.machine();
+        let kind = sys.config.model.kind();
+        for (word, &pixel) in out.iter_mut().zip(sys.frame.pixels()) {
+            let [r, g, b] = top_k2ge::rgb8(kind, pixel);
+            *word = u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b);
+        }
+    }
+}
+
+/// First line of vertical blank: the line a field ends on entering.
+const VBLANK_LINE: u64 = 152;
+
+/// Collect the indexed pairs of one run and publish them if the interval stays.
+fn with_pcm<R>(
+    system: &mut System<Ngp>,
+    audio: &mut dyn AudioSink,
+    run: impl FnOnce(&mut System<Ngp>) -> RunOutcome<R>,
+) -> RunOutcome<R> {
+    system.access(&KEY).with_auxiliary(|m| m.audio.arm());
+    let outcome = run(system);
+    let capture = system
+        .access(&KEY)
+        .with_auxiliary(|m| m.audio.output.take());
+    if matches!(
+        outcome,
+        RunOutcome::Reached(_) | RunOutcome::DeviceStopped { .. } | RunOutcome::MediaFault { .. }
+    ) && let Some(capture) = capture
+    {
+        capture.publish(audio);
+    }
+    outcome
 }
 
 /// No cartridge is fitted: no select has a chip.
@@ -1407,11 +1640,9 @@ impl Composition for Ngp {
     fn device_can_stop(_: &Machine) -> bool {
         true
     }
-    fn device_stop_source() -> top_bus::SourceId {
-        top_bus::SourceId::Master(0)
-    }
     fn run<X: Exec>(m: &mut Machine, exec: &mut Execution<'_, X>, from: u64) {
-        Self::run_interval(m, exec, from, Time::ngp(exec.target)).expect("retained Pocket prefix");
+        Self::run_interval(m, exec, from, Time::ngp(exec.target()))
+            .expect("retained Pocket prefix");
     }
     fn run_interval<X: Exec>(
         m: &mut Machine,
@@ -1419,29 +1650,85 @@ impl Composition for Ngp {
         _: u64,
         _: Time,
     ) -> Result<(), (Time, RunFault)> {
-        loop {
-            let at = m.next();
-            exec.check_frontier(at);
-            if at >= exec.target {
-                break;
-            }
-            exec.verify_cut(at);
-            m.step(exec, at)
-                .map_err(|reason| (Time::ngp(at), RunFault::UnknownHardware(reason)))?;
-        }
-        let hooks = exec.exec.hooks();
-        {
-            let _scope = hooks.scope(Stage::NgpMcu);
-            hooks.work(Stage::NgpMcu, 1);
-            m.mcu.advance_to(exec.target.saturating_sub(1));
-        }
-        // `[0, T)` holds exactly `ceil(T / 256)` pairs. A deadline at `T` stays pending.
-        m.audio.advance(exec.target, hooks);
-        Ok(())
+        m.run_to::<X, Untraced>(exec)
     }
 }
 
 impl Machine {
+    /// See [`NgpExt::ngp_console_profile`].
+    fn console_profile(&self, at: u64) -> ConsoleProfile {
+        ConsoleProfile {
+            work: self.memory.work.bytes().into(),
+            shared: self.memory.shared.bytes().into(),
+            rtc: self.rtc.backup(at),
+        }
+    }
+
+    /// See [`NgpExt::ngp_flash_save`].
+    fn flash_save(&self) -> Option<FlashSave> {
+        if let Some(held) = &self.held {
+            return held.flash.clone();
+        }
+        if cart_absent(&self.config) {
+            return None;
+        }
+        let base = normalize(&self.config.profile, &self.config.cart);
+        let current = [0, 1].map(|select| self.memory.flash[select].as_ref().map(MemBlock::bytes));
+        Some(FlashSave::capture(
+            self.config.flash,
+            &self.config.profile,
+            [base[0].as_deref(), base[1].as_deref()],
+            current,
+        ))
+    }
+
+    /// The tick of the next entry into line 152 at or after the cut. It equals
+    /// the cut when the entry is pending there.
+    fn entry_tick(&self) -> u64 {
+        let kge = &self.board.kge;
+        let view = kge.raster_view();
+        let line = u64::from(view.line);
+        let terminal = u64::from(view.terminal);
+        let draw_tail = if view.drawing {
+            LINE_TICKS - DRAW_TICKS
+        } else {
+            0
+        };
+        let line_end = kge.next + draw_tail;
+        if line < VBLANK_LINE {
+            line_end + (VBLANK_LINE - 1 - line) * LINE_TICKS
+        } else {
+            line_end + (terminal.saturating_sub(line) + VBLANK_LINE) * LINE_TICKS
+        }
+    }
+
+    /// Execute up to the exclusive target of the pass. `P` decides whether the
+    /// policy's observer also takes the instruction and sound trace streams.
+    fn run_to<X: Exec, P: Tracing<X>>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+    ) -> Result<(), (Time, RunFault)> {
+        loop {
+            let at = self.next();
+            exec.check_frontier(at);
+            if at >= exec.target() {
+                break;
+            }
+            exec.verify_cut(at);
+            self.step::<X, P>(exec, at)
+                .map_err(|reason| (Time::ngp(at), RunFault::UnknownHardware(reason)))?;
+        }
+        let hooks = exec.policy().hooks();
+        {
+            let _scope = hooks.scope(Stage::NgpMcu);
+            hooks.work(Stage::NgpMcu, 1);
+            self.mcu.advance_to(exec.target().saturating_sub(1));
+        }
+        // `[0, T)` holds exactly `ceil(T / 256)` pairs. A deadline at `T` stays pending.
+        self.audio.advance(exec.target(), hooks);
+        Ok(())
+    }
+
     fn next(&self) -> u64 {
         let b = &self.board;
         let main = b.main_deadline(&self.mcu, &self.cpu);
@@ -1462,8 +1749,12 @@ impl Machine {
         .unwrap_or(u64::MAX)
     }
 
-    fn step<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) -> Result<(), &'static str> {
-        let hooks = exec.exec.hooks();
+    fn step<X: Exec, P: Tracing<X>>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        at: u64,
+    ) -> Result<(), &'static str> {
+        let hooks = exec.policy().hooks();
         // Samples use the state strictly before this edge, even if a strobe,
         // host input or timer changes the same register during this tick.
         let prior = self.mcu;
@@ -1515,6 +1806,7 @@ impl Machine {
             self.reset(at);
         }
         let mut port = MainPort {
+            tracing: PhantomData::<P>,
             exec,
             model: self.config.model,
             instruction_address: 0,
@@ -1556,7 +1848,7 @@ impl Machine {
         hooks.work(Stage::Tlcs900, retired);
         self.off
             .observe(self.mcu.stopped(), self.cpu.registers().pc, at);
-        self.step_sound(exec, at, pins, zdata);
+        self.step_sound::<X, P>(exec, at, pins, zdata);
         self.mcu
             .settle_wake(&mut self.cpu, at)
             .map_err(|_| "NGP wake boundary")

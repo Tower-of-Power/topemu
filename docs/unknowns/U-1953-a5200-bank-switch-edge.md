@@ -2,7 +2,8 @@
 system: a5200
 component: "5200 Bounty Bob and SuperCart bus edges"
 question: "What does a Bounty Bob hotspot put on D0–D7 during the selecting access, and which SuperCart accesses can set the latch on the original PCB before and after the first boot read?"
-impact: unrated
+impact: low
+impact_note: "the bytes read during a bank switch only"
 filed_from: "[5200 board](../../crates/top-core/src/a5200/mod.rs) and [cartridge](../../crates/top-cart/src/a5200/mod.rs) specifications (#466)"
 ---
 # U-1953 — 5200 Bounty Bob and SuperCart bus edges

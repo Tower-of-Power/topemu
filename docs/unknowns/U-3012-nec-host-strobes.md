@@ -10,7 +10,7 @@ impact_note: "DMA and exact cuts can observe byte-lane changes and RQM transitio
 
 - System — `snes`
 - Impact — high
-- Source keys and contract — [S-SNES-NEC](../../crates/top-core/src/snes/chips/nec_dsp.rs), #908, M-SNES D1/D6 (#651)
+- Source keys and contract — [S-SNES-NEC](../../crates/top-snes/src/chips/nec_dsp.rs), #908, M-SNES D1/D6 (#651)
 
 ## Question
 

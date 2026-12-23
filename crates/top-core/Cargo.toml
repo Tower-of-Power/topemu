@@ -42,17 +42,21 @@ top-gsu = { path = "../top-gsu" }
 top-hg51b = { path = "../top-hg51b" }
 top-huc6280 = { path = "../top-huc6280" }
 top-hucpsg = { path = "../top-hucpsg" }
+top-pce = { path = "../top-pce" }
+top-snes = { path = "../top-snes" }
 top-spc700 = { path = "../top-spc700" }
 top-upd77c25 = { path = "../top-upd77c25" }
 top-sdsp = { path = "../top-sdsp" }
 top-sppu = { path = "../top-sppu" }
 top-arm = { path = "../top-arm" }
 top-clio = { path = "../top-clio" }
+top-disc = { path = "../top-disc" }
 top-dspp = { path = "../top-dspp" }
 top-madam = { path = "../top-madam" }
 top-riot = { path = "../top-riot" }
 top-tia = { path = "../top-tia" }
 top-m92 = { path = "../top-m92" }
+top-x32 = { path = "../top-x32" }
 top-tlcs900 = { path = "../top-tlcs900" }
 top-k2ge = { path = "../top-k2ge" }
 sha1 = { version = "0.10", default-features = false }
@@ -61,6 +65,7 @@ top-bus = { path = "../top-bus" }
 top-apu = { path = "../top-apu" }
 top-audio = { path = "../top-audio" }
 top-ay = { path = "../top-ay" }
+top-gb = { path = "../top-gb" }
 top-gb-apu = { path = "../top-gb-apu" }
 top-m68000 = { path = "../top-m68000" }
 top-butch = { path = "../top-butch" }
@@ -92,9 +97,18 @@ top-vdp = { path = "../top-vdp" }
 top-lspc = { path = "../top-lspc" }
 top-neogeo = { path = "../top-neogeo" }
 top-ngcd = { path = "../top-ngcd" }
+top-lynx = { path = "../top-lynx" }
 top-ngp = { path = "../top-ngp" }
+top-gba = { path = "../top-gba" }
+top-nes = { path = "../top-nes" }
 top-md = { path = "../top-md" }
+top-laseractive = { path = "../top-laseractive" }
+top-mcd = { path = "../top-mcd" }
+top-mld = { path = "../top-mld" }
 top-a2600 = { path = "../top-a2600" }
+top-a5200 = { path = "../top-a5200" }
+top-a8 = { path = "../top-a8" }
+top-tdo = { path = "../top-tdo" }
 top-a7800 = { path = "../top-a7800" }
 top-sms = { path = "../top-sms" }
 
@@ -104,6 +118,3 @@ tempfile = "3"
 top-music = { path = "../top-music" }
 top-mmi-synth = { path = "../top-mmi-synth" }
 top-sound-rig = { path = "../top-sound-rig" }
-
-[build-dependencies]
-sha2 = { version = "0.10", default-features = false }

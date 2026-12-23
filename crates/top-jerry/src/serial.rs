@@ -89,7 +89,7 @@ impl Default for Serial {
 }
 
 impl Serial {
-    const fn internal(self) -> bool {
+    pub(crate) const fn internal(&self) -> bool {
         self.mode & INTERNAL != 0
     }
 
@@ -204,6 +204,14 @@ impl Serial {
         (irq, frame)
     }
 
+    pub(crate) fn sample_internal_data(&mut self, at: u64, read: impl FnOnce() -> Option<bool>) {
+        if self.next == Some(at)
+            && let Some(data) = read()
+        {
+            self.input.data = data;
+        }
+    }
+
     pub fn sample(
         &mut self,
         at: u64,
@@ -256,5 +264,37 @@ impl Serial {
             && self.next.is_none_or(|next| {
                 next >= cut && next - cut <= self.half_period(system).saturating_mul(64)
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn internal_serial_samples_data_without_replacing_external_clock_pins() {
+        let input = SerialInput {
+            clock: true,
+            word_select: true,
+            data: false,
+        };
+        let mut serial = Serial {
+            mode: INTERNAL,
+            next: Some(12),
+            input,
+            phase: ReceivePhase::Word,
+            ..Serial::default()
+        };
+        serial.sample_internal_data(11, || panic!("data sampled before the serial edge"));
+        serial.sample_internal_data(12, || Some(true));
+        assert_eq!(
+            serial.input,
+            SerialInput {
+                data: true,
+                ..input
+            }
+        );
+        assert_eq!(serial.sample(12, 1, None), (false, None));
+        assert_eq!(serial.rx_shift, 1);
     }
 }

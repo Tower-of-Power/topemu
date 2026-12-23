@@ -18,6 +18,11 @@
 //! screen 1: the same game, a disc system's shared backup store, a
 //! physical cartridge, an XBAND modem, a linked Game Gear pair or a live
 //! M92 board.
+//!
+//! With time locked, both games sit on one bench ([`super::locked`]). The
+//! sessions here are then the handles of its seats: the bench reads the
+//! controllers and plays the sound, and the gates only say whose pointer
+//! counts.
 use std::{
     collections::BTreeSet,
     fs, io,
@@ -29,16 +34,22 @@ use std::{
     },
 };
 
+use top_i18n::t;
 use top_platform_sdl::{Window, choose_rom};
 use top_runtime::{
     Command, CommandError, Event, Reply, atomic_replace,
     input::{self, Control, ControlChange, InputProvider, TrackballInput},
 };
 use top_ui::shell::{
-    CompareCommand, CompareModel, CompareSide, SAVE_NEEDS_PICTURE, Screen, ShellCommand, SlotNumber,
+    CompareCommand, CompareModel, CompareSide, Controllers, SAVE_NEEDS_PICTURE, Screen,
+    ShellCommand, SlotNumber,
 };
 
-use super::{Desktop, Dialog, Pending, Running, slots};
+use super::{
+    Desktop, Dialog, Pending, Running,
+    locked::{Bench, Second},
+    slots,
+};
 use crate::launch;
 
 /// One session's link to the controllers, shared with its provider on the
@@ -288,9 +299,20 @@ impl<P: InputProvider> InputProvider for Gated<P> {
 
 /// Screen 2 and the compare view's choices.
 pub(super) struct Compare {
-    running: Running,
-    active: Screen,
-    sync: bool,
+    pub(super) running: Running,
+    pub(super) active: Screen,
+    pub(super) controllers: Controllers,
+    /// Both games run on one timeline. Last, so that it ends last.
+    pub(super) bench: Option<Box<Bench>>,
+}
+
+/// Whether the first player, who has the pointers, plays on `screen`.
+fn takes_controllers(screen: Screen, active: Screen, controllers: Controllers) -> bool {
+    match controllers {
+        Controllers::Active => active == screen,
+        Controllers::Both => true,
+        Controllers::Each => screen == Screen::One,
+    }
 }
 
 impl Compare {
@@ -351,6 +373,7 @@ fn system_name(running: &Running) -> &'static str {
         Family::SuperGrafx => Family::SuperGrafx.label(),
         Family::GameBoyAdvance => Family::GameBoyAdvance.label(),
         Family::Atari5200 => Family::Atari5200.label(),
+        Family::Atari8Bit => Family::Atari8Bit.label(),
         Family::Atari7800 => Family::Atari7800.label(),
         Family::Jaguar if crate::launch::jag::cd_game_key(&running.key) => "Jaguar CD",
         Family::Jaguar => Family::Jaguar.label(),
@@ -533,13 +556,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.refuse_compare(source, vec![reason]);
             return;
         }
+        if self.bench().is_some() {
+            // Nobody joins a running bench: both start again.
+            self.regroup(true, Second::Replace(Box::new(staged)));
+            return;
+        }
         // The screen 2 being replaced shuts down first, so its saves are on
         // disk before its replacement reads them, even for the same game.
-        let (active, sync) = self
+        let (active, controllers) = self
             .compare
             .as_ref()
-            .map_or((Screen::One, false), |compare| {
-                (compare.active, compare.sync)
+            .map_or((Screen::One, Controllers::Active), |compare| {
+                (compare.active, compare.controllers)
             });
         if let Some(previous) = self.compare.take() {
             self.presenter.compare = None;
@@ -547,26 +575,47 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.report(format!("Screen 2 stopped with an error: {error}"));
             }
         }
-        let focus = (sync || active == Screen::Two, active == Screen::Two);
+        let focus = (
+            takes_controllers(Screen::Two, active, controllers),
+            active == Screen::Two,
+        );
+        let running = match self.start_screen_two(staged, focus) {
+            Ok(running) => running,
+            Err(refusal) => {
+                // Screen 1 takes the controllers again if screen 2 had them.
+                self.apply_compare_focus();
+                self.refuse_compare(
+                    source,
+                    vec![refusal.problem.summary, refusal.problem.detail],
+                );
+                return;
+            }
+        };
+        let title = running.title.clone();
+        self.compare = Some(Compare {
+            running,
+            active,
+            controllers,
+            bench: None,
+        });
+        self.apply_compare_focus();
+        self.notify(format!("Screen 2: {title}"), 3.);
+    }
+
+    /// Start a staged game for screen 2: running, or waiting for its bench to
+    /// be powered on while one forms.
+    pub(super) fn start_screen_two(
+        &mut self,
+        staged: launch::Staged,
+        focus: (bool, bool),
+    ) -> Result<Running, launch::Refusal> {
         let (options, audio, input_gate) = self.start_options(&staged, focus);
-        let (core, launch_resume) =
-            match staged
-                .spawn(self.clock.clone(), options)
-                .and_then(|mut core| {
-                    let resume = core.send(Command::Resume).map_err(|e| staged.refusal(&e))?;
-                    Ok((core, resume))
-                }) {
-                Ok(started) => started,
-                Err(refusal) => {
-                    // Screen 1 takes the controllers again if screen 2 had them.
-                    self.apply_compare_focus();
-                    self.refuse_compare(
-                        source,
-                        vec![refusal.problem.summary, refusal.problem.detail],
-                    );
-                    return;
-                }
-            };
+        let mut core = staged.spawn(self.clock.clone(), options)?;
+        let launch_resume = if self.forming.is_some() {
+            None
+        } else {
+            Some(core.send(Command::Resume).map_err(|e| staged.refusal(&e))?)
+        };
         let media = (
             super::game_switch::staged_disc(&staged),
             super::game_switch::staged_mdplus(&staged),
@@ -585,7 +634,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ),
         );
         // The launch Resume is still on its way to the new core.
-        running.pause_intent = Some((launch_resume, false));
+        running.pause_intent = launch_resume.map(|tag| (tag, false));
         drop(running.load_wait.take());
         running.load_trace.finish("compare");
         for number in 1..=10 {
@@ -595,17 +644,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => self.report(error),
             }
         }
-        let title = running.title.clone();
-        self.compare = Some(Compare {
-            running,
-            active,
-            sync,
-        });
-        self.apply_compare_focus();
-        self.notify(format!("Screen 2: {title}"), 3.);
+        Ok(running)
     }
 
-    /// Close screen 2 and return to the ordinary view.
+    /// Close screen 2 and return to the ordinary view. With time locked this
+    /// ends screen 1's game as well: `close_screen_two` lets it play on.
     pub(super) fn leave_compare(&mut self) -> io::Result<()> {
         self.compare_picker = None;
         self.presenter.compare = None;
@@ -621,7 +664,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn compare_focus(&self, screen: Screen) -> (bool, bool) {
         self.compare.as_ref().map_or((true, true), |compare| {
             (
-                compare.sync || compare.active == screen,
+                takes_controllers(screen, compare.active, compare.controllers),
                 compare.active == screen,
             )
         })
@@ -644,19 +687,33 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let volume = self.config.settings.master_volume;
         let mut muted = volume;
         muted.muted = true;
-        let (active, sync) = self
+        let (active, controllers) = self
             .compare
             .as_ref()
-            .map_or((Screen::One, true), |compare| {
-                (compare.active, compare.sync)
+            .map_or((Screen::One, Controllers::Both), |compare| {
+                (compare.active, compare.controllers)
             });
+        let routed = self.bench_mut().map(|bench| {
+            bench.set_master_volume(volume);
+            bench.route(active, controllers)
+        });
+        let locked = routed.is_some();
+        if let Some(Err(error)) = routed {
+            self.report(error);
+        }
         let screens = [
             self.game.as_ref(),
             self.compare.as_ref().map(|compare| &compare.running),
         ];
         for (screen, running) in Screen::BOTH.into_iter().zip(screens) {
             let Some(running) = running else { continue };
-            running.input_gate.set_open(sync || active == screen);
+            running
+                .input_gate
+                .set_open(takes_controllers(screen, active, controllers));
+            if locked {
+                // The bench has the sound, and its slider says who is heard.
+                continue;
+            }
             running
                 .core
                 .runtime
@@ -668,8 +725,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Drain screen 2's events and take its newest picture, on every pump.
     /// Returns whether the view changed.
     pub(super) fn refresh_compare(&mut self) -> bool {
+        let spoke = self.refresh_bench();
         let Some(compare) = &mut self.compare else {
-            return false;
+            return spoke;
         };
         if self.game.is_none() {
             if let Err(error) = self.leave_compare() {
@@ -679,7 +737,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if compare.running.core.runtime.events().disconnected() {
             let title = compare.running.title.clone();
-            let reason = match self.leave_compare() {
+            // A bench that is gone cannot give screen 1 back either.
+            let left = self.close_screen_two().and_then(|()| self.leave_compare());
+            let reason = match left {
                 Err(error) => error.to_string(),
                 Ok(()) => "The emulation core stopped.".into(),
             };
@@ -694,14 +754,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let changed = self
             .presenter
             .take_compare(&mut compare.running.core.frames);
-        let changed = changed || !events.is_empty();
+        let changed = changed || spoke || !events.is_empty();
         for event in events {
             self.compare_event(event);
         }
         changed
     }
 
-    fn compare_event(&mut self, event: Event) {
+    pub(super) fn compare_event(&mut self, event: Event) {
         let Some(compare) = &mut self.compare else {
             return;
         };
@@ -821,22 +881,26 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
                 self.apply_compare_focus();
             }
-            CompareCommand::SyncControllers(sync) => {
+            CompareCommand::Controllers(controllers) => {
+                let locked = self.bench().is_some();
                 if let Some(compare) = &mut self.compare {
-                    compare.sync = sync;
+                    compare.controllers = controllers;
                 }
                 self.apply_compare_focus();
+                if locked {
+                    self.remember_controllers(controllers);
+                }
                 self.notify(
-                    if sync {
-                        "Controllers drive both screens.".into()
-                    } else {
-                        "Controllers drive the selected screen.".into()
+                    match controllers {
+                        Controllers::Active => t!("shell-compare-sync-off"),
+                        Controllers::Both => t!("shell-compare-sync-on"),
+                        Controllers::Each => t!("shell-compare-each-on"),
                     },
                     2.,
                 );
             }
             CompareCommand::ChangeGame => self.choose_compare_game(window)?,
-            CompareCommand::Leave => self.leave_compare()?,
+            CompareCommand::Leave => self.close_screen_two()?,
             CompareCommand::StepAhead(Screen::One) => {
                 if self.game.as_ref().is_some_and(|game| !game.paused()) {
                     self.game_command(ShellCommand::TogglePause)?;
@@ -863,6 +927,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     self.game_command(ShellCommand::LoadSlot(slot))?;
                 }
             }
+            CompareCommand::LockTime(_)
+            | CompareCommand::Wait(..)
+            | CompareCommand::AdvanceOnly(_)
+            | CompareCommand::TogglePauseBoth
+            | CompareCommand::RewindBoth
+            | CompareCommand::LoadBoth
+            | CompareCommand::SaveBoth
+            | CompareCommand::Balance(_) => self.bench_command(command, slot)?,
             command => self.compare_screen_two(command, slot)?,
         }
         Ok(())
@@ -929,6 +1001,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         shell: super::playback::Holds,
         column: Option<Screen>,
     ) -> io::Result<()> {
+        if self.bench().is_some() {
+            return self.bench_holds(|buttons| {
+                buttons.shell = super::playback::Holds {
+                    rewind: shell.rewind || column.is_some(),
+                    ..shell
+                };
+            });
+        }
         let Some(compare) = &mut self.compare else {
             return Ok(());
         };
@@ -955,8 +1035,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn compare_model(&self) -> Option<CompareModel> {
         let compare = self.compare.as_ref()?;
         let game = self.game.as_ref()?;
-        let side = |running: &Running, video| {
+        let bench = compare.bench.as_ref().map(|bench| {
+            let slot = self.shell.selected_slot();
+            (bench.state(), bench.slots()[slot.index()].is_some())
+        });
+        let side = |screen: Screen, running: &Running, video| {
             let status = running.core.runtime.status();
+            let seat = bench
+                .as_ref()
+                .and_then(|(state, _)| state.seats.get(screen.index()));
             CompareSide {
                 title: running.title.clone(),
                 system: system_name(running).into(),
@@ -965,15 +1052,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 can_rewind: status.rewinding || status.rewind_fields > 0,
                 slot_ready: status.slot_ready,
                 video,
+                waiting: seat.is_some_and(|seat| seat.held),
+                clock: seat.map(|seat| seat.at),
             }
         };
         Some(CompareModel {
             sides: [
-                side(game, self.presenter.game_video()),
-                side(&compare.running, self.presenter.compare_video()),
+                side(Screen::One, game, self.presenter.game_video()),
+                side(
+                    Screen::Two,
+                    &compare.running,
+                    self.presenter.compare_video(),
+                ),
             ],
             active: compare.active,
-            sync_controllers: compare.sync,
+            controllers: compare.controllers,
+            locked: bench
+                .as_ref()
+                .map(|(state, saved)| Bench::model(state, *saved)),
         })
     }
 }

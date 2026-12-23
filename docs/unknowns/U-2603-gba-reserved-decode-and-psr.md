@@ -2,7 +2,7 @@
 system: gba
 component: "ISA edges"
 question: "Which reserved encodings alias valid instructions on AGB, and which invalid modes, PC operands and MSR-to-T cases retain their reference behaviour?"
-impact: unrated
+impact: low
 impact_note: "Synthetic tests can distinguish UND, internal waits, and unintended PC or bank changes."
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
@@ -30,4 +30,4 @@ Use a synthetic handler that logs UND and returns, sweep the disputed bit patter
 
 ## Current implementation choice
 
-The shared core retains its current policy. The GBA target uses the pinned G1 defaults in GBA-1 and GBA-6.
+The shared core retains its current policy. The GBA target uses the pinned G1 defaults in GBA-1 and GBA-6. Thumb BX with bit 7 set (0x4780-0x47FF) branches like BX, as the `SingleStepTests` vectors and all references but mGBA do. No hardware result confirms it.

@@ -2,7 +2,7 @@
 system: gba
 component: reset timing
 question: "How many clocks elapse from reset release to the first observable BIOS fetch on AGB, and what clock origin is visible to the board timers?"
-impact: unrated
+impact: low
 impact_note: "This changes the timestamp of initial bus activity and timing probes taken around reset."
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->

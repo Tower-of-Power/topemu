@@ -11,7 +11,7 @@ impact_note: "BIOS-owned; CD+G and diagnostics"
 - Component: gate-array subcode buffer (`$FF8068`, `$FF8100–$FF817F`)
 - Impact: **low** — the BIOS owns subcode, so it matters mainly for CD+G players, BIOS timing and diagnostic software
 - Source keys: see *What the references say* (confidence per `docs/process/CLEAN-ROOM.md`).
-- Filed by: R-MCD-CD review (opus-5.5), 2026-11-30, from spec item N4 of [`crates/top-core/src/mcd/cdd.rs`](../../crates/top-core/src/mcd/cdd.rs)
+- Filed by: R-MCD-CD review (opus-5.5), 2026-11-30, from spec item N4 of [`crates/top-mcd/src/cdd.rs`](../../crates/top-mcd/src/cdd.rs)
 
 ## Question
 

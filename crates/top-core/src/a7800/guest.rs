@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Optional facts sampled at the board's existing strobe and completion edges.
 //! Address resolution follows the board map and INPTCTRL routing in
-//! [`super::board`] and [`super::decode`], including fitted overlays and aliases.
+//! `top_a7800::board` and `top_a7800::decode`, including fitted overlays and aliases.
 //! This module observes their existing hardware behavior.
 
 use top_6502::{AccessKind, Direction, Proposal};
@@ -10,17 +10,10 @@ use top_time::A7800TimingProfile;
 
 use super::{
     BusMaster, Machine,
-    board::Bus,
     decode::{Decode, Target},
 };
 
-/// Physical volatile byte after mirrors and cartridge page selection.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum GuestRam {
-    Board(u16),
-    Riot(u16),
-    Cartridge(usize),
-}
+pub use top_a7800::guest::GuestRam;
 
 /// Additional evidence collected only under a guest-page subscription.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -75,58 +68,6 @@ pub(super) struct CpuEvidence {
     ctrl: Option<(u8, bool)>,
     bank: Option<u8>,
     pokey: bool,
-}
-
-impl Bus {
-    fn guest_cart_overlay(&self, address: u16, read: bool) -> (bool, bool) {
-        let hsc = self.control.maria()
-            && self.hsc.is_some()
-            && matches!(address, 0x1000..=0x17ff | 0x3000..=0x3fff);
-        let pokey = if read {
-            self.sound.read(address).is_some()
-        } else {
-            self.sound.selects_write(address)
-        };
-        (hsc, pokey)
-    }
-
-    pub(super) fn guest_storage(
-        &self,
-        decode: Decode,
-        master: BusMaster,
-        read: bool,
-    ) -> (Option<GuestRam>, bool) {
-        match decode.target {
-            Target::Sram => (Some(GuestRam::Board(decode.address)), true),
-            Target::Riot if decode.address & 0x200 == 0 => {
-                (Some(GuestRam::Riot(decode.address & 0x7f)), true)
-            }
-            Target::Bios => (None, self.guest_bios_contains(decode.address)),
-            Target::Cart => {
-                let (hsc, pokey) = self.guest_cart_overlay(decode.address, read);
-                if hsc || pokey {
-                    return (None, hsc);
-                }
-                if let Some((offset, volatile)) =
-                    self.cart.debug_ram_offset(master, decode.address, read)
-                {
-                    return (volatile.then_some(GuestRam::Cartridge(offset)), true);
-                }
-                (
-                    None,
-                    read && self
-                        .cart
-                        .mapped_rom_offset(master, decode.address)
-                        .is_some(),
-                )
-            }
-            _ => (None, false),
-        }
-    }
-
-    fn guest_bios_contains(&self, address: u16) -> bool {
-        usize::from(address) >= 0x1_0000 - self.bios.bytes().len()
-    }
 }
 
 impl Machine {
@@ -212,7 +153,7 @@ mod tests {
     use top_time::Time;
 
     use super::*;
-    use crate::a7800::{BoardEvent, FrameEnd, tests::fixture};
+    use crate::a7800::{A7800Ext, BoardEvent, FrameEnd, tests::fixture};
 
     #[test]
     fn guest_subscription_observes_committed_fallback_without_changing_the_cut() {
@@ -242,7 +183,7 @@ mod tests {
     fn guest_ram_resolves_board_and_riot_aliases_but_excludes_device_registers() {
         let mut system = fixture(A7800TimingProfile::Ntsc, &[0xa9, 2, 0x85, 1, 0xea]);
         system.a7800_run_until(Time::a7800(2_000)).unwrap();
-        let bus = &system.machine.sys.bus;
+        let bus = &system.machine().bus;
         let storage = |address| {
             let decode = Decode::new(bus.control, address, BusMaster::Sally, true);
             bus.guest_storage(decode, BusMaster::Sally, true)

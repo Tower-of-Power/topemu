@@ -26,7 +26,7 @@
 //!
 //! The pattern, in Kabuto's notation:
 //!
-//! ```
+//! ```text
 //! H40: H ssss A s aa B s bb  ((A ~ aa B S bb) × 3   A r aa B S bb) × 5   ~ ~   s × 23   ~   s × 11
 //! H32: H ssss A s aa B s bb  ((A ~ aa B S bb) × 3   A r aa B S bb) × 4   ~ ~   s × 13   ~   s × 13   ~
 //! ```

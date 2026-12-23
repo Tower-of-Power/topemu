@@ -2,7 +2,8 @@
 system: a5200
 component: "5200 CX52 pot transfer curve and scan timing"
 question: "How do board and controller tolerances affect endpoints and a pot conversion that sees motion or a supply change mid-scan?"
-impact: unrated
+impact: medium
+impact_note: "shifts stick calibration; games recalibrate"
 filed_from: "[5200 board](../../crates/top-core/src/a5200/mod.rs) and [cartridge](../../crates/top-cart/src/a5200/mod.rs) specifications (#466)"
 ---
 # U-1948 — 5200 CX52 pot transfer curve and scan timing

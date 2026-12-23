@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! SYS §§3–4. The board owns the interrupt latches, RAM and bus occupancy.
 //! Keep the M1 data edge separate from the last T-state sample.
-use super::{Exec, Execution, Grid, Machine, Mcu, Resource, SoundEvent, Source, board::Board};
+use super::{
+    Exec, Execution, Grid, Machine, Mcu, Resource, SoundEvent, Source,
+    board::Board,
+    trace::{self, Tracing},
+};
 use crate::profile::{Hooks, Stage};
+use core::marker::PhantomData;
 use top_bus::observe::{RegisterSample, StackBoundary, Z80Sample};
 use top_bus::{
     Access, Apply, Bus, Class, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, Received,
@@ -104,14 +109,14 @@ impl Machine {
             _ => {}
         }
     }
-    pub(super) fn step_sound<X: Exec>(
+    pub(super) fn step_sound<X: Exec, P: Tracing<X>>(
         &mut self,
         exec: &mut Execution<'_, X>,
         at: u64,
         pins: Z80Inputs,
         data: u8,
     ) {
-        let hooks = exec.exec.hooks();
+        let hooks = exec.policy().hooks();
         if self.board.sound.pending_effect() == Some(at) {
             let req = *self.board.sound.req();
             if req.kind == CycleKind::Fetch && shared(&req) {
@@ -146,6 +151,7 @@ impl Machine {
         let board = &mut self.board;
         if board.enabled && self.sound.now().max(board.retry) <= at {
             let mut bus = Port {
+                tracing: PhantomData::<P>,
                 board,
                 exec,
                 at,
@@ -170,7 +176,8 @@ impl Machine {
     }
 }
 
-struct Port<'a, 'e, X: Exec> {
+struct Port<'a, 'e, X: Exec, P> {
+    tracing: PhantomData<P>,
     board: &'a mut Board,
     exec: &'a mut Execution<'e, X>,
     at: u64,
@@ -209,23 +216,23 @@ pub(super) fn timing(req: &CycleReq, grant: u64) -> (top_bus::Timing, u32) {
     )
 }
 
-impl<X: Exec> Bus for Port<'_, '_, X> {
+impl<X: Exec, P: Tracing<X>> Bus for Port<'_, '_, X, P> {
     const OBSERVED: bool = X::OBSERVED;
-    const RULE_REGISTERS: bool = X::NGP_TRACE;
-    const STACK_BOUNDARIES: bool = X::NGP_TRACE;
-    const INSTRUCTION_BYTES: bool = X::NGP_TRACE;
+    const RULE_REGISTERS: bool = P::BYTES;
+    const STACK_BOUNDARIES: bool = P::BYTES;
+    const INSTRUCTION_BYTES: bool = P::BYTES;
     fn instruction_retired(&mut self, _: u64) {
         self.retired += 1;
     }
     fn instruction_bytes(&mut self, addr: u32, _: &[u8]) {
-        if X::NGP_TRACE
+        if P::BYTES
             && let Ok(addr) = u16::try_from(addr)
         {
-            self.exec.exec.ngp_sound_event(SoundEvent::Byte { addr });
+            P::sound_event(self.exec.policy_mut(), SoundEvent::Byte { addr });
         }
     }
     fn wants_pc_registers(&self, master: u8, _: u32) -> bool {
-        X::NGP_TRACE && master == 1
+        P::BYTES && master == 1
     }
     fn pc_registers(&mut self, registers: RegisterSample) {
         if let RegisterSample::Z80(sample) = registers {
@@ -233,8 +240,8 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
         }
     }
     fn stack_boundary(&mut self, event: StackBoundary) {
-        if X::NGP_TRACE {
-            self.exec.exec.ngp_sound_event(SoundEvent::Stack(event));
+        if P::BYTES {
+            P::sound_event(self.exec.policy_mut(), SoundEvent::Stack(event));
         }
     }
     fn cycle(&mut self, req: &CycleReq) -> Access {
@@ -287,7 +294,7 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
         u32::from(nominal.max(1))
     }
     fn probe(&mut self, event: &top_bus::ProbeEvent) {
-        if X::NGP_TRACE
+        if P::BYTES
             && let top_bus::ProbeEvent::Insn {
                 master: 1, pc, at, ..
             } = *event
@@ -303,12 +310,15 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
                     .copied()
                     .unwrap_or(0);
             }
-            self.exec.exec.ngp_sound_event(SoundEvent::Instruction {
-                at,
-                pc,
-                bytes,
-                registers,
-            });
+            P::sound_event(
+                self.exec.policy_mut(),
+                SoundEvent::Instruction {
+                    at,
+                    pc,
+                    bytes,
+                    registers,
+                },
+            );
         }
         // The previous instruction retires on the edge this one starts, with its last bus
         // effect. The site is stamped one edge later, so that the exclusive cut at it holds
@@ -318,13 +328,16 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
         if X::OBSERVED
             && let top_bus::ProbeEvent::Insn { master: 1, pc, at } = *event
         {
-            self.exec.probe(&top_bus::ProbeEvent::Insn {
-                master: 1,
-                pc,
-                at: at + 1,
-            });
+            trace::probe(
+                self.exec,
+                &top_bus::ProbeEvent::Insn {
+                    master: 1,
+                    pc,
+                    at: at + 1,
+                },
+            );
         } else {
-            self.exec.probe(event);
+            trace::probe(self.exec, event);
         }
     }
 }

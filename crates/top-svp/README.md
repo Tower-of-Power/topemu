@@ -6,8 +6,11 @@ vector at word address `$FFFC`. The DSP executes that image to install
 interrupt handlers, check the cartridge header and start cartridge code.
 
 The caller can explicitly select [HACK-0010](../../docs/hacks/HACK-0010-svp-cartridge-boot.md)
-when no IROM is available. Reset then enters cartridge word `$0400`.
-`clock` reports a missing IROM access before the effect. A caller in Play
+when no IROM is available. Reset then applies the documented bootstrap
+result: it checks the cartridge header, installs the default interrupt stubs
+and enters at the header's entry word, or spins at `$FC00` if a check fails.
+Outside the few boot words the chip serves itself, `clock` reports a missing
+IROM access before the effect. A caller in Play
 can allow the external cartridge overlay through `clock_with_irom_overlay`.
 
 The crate owns the two data RAM banks, IRAM, shared DRAM and control latches.

@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! `System<Tdo>` composition and ADR-0026 tie-ordered event scheduler.
 
-use core::num::NonZeroU64;
-
-use top_arm::armv3::{Arm60, Arm60Config, Arm60Inputs, Arm60State};
+use top_arm::armv3::{Arm60, Arm60Config, Arm60Inputs};
 use top_bus::{
     Access, Apply, AsyncIn, Bus, Class, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish,
     Limit, Master, MasterId, Observer, ProbeEvent, Received, SampleAt, Size, SourceId, Timing,
     arbitration::{Deadline, DmaChannel, SharedBus},
     arm::{ArmCycleKind, ArmMeta},
-    av::{AudioSink, FrameSink, PixelCode, Span},
+    av::{FrameSink, PixelCode, Span},
     guest::{GuestAccess, GuestCpu, GuestDetail, GuestDiagnostic, GuestDiagnosticKind},
     tdo_observe::{TdoMeiPacket, TdoRasterStamp, TdoSystemEvent, TdoTransferSource},
 };
@@ -18,33 +16,28 @@ use top_dspp::{Dspp, FIFO_DEPTH};
 use top_madam::{
     AUDIO_BURST_WORDS, AUDIO_INTER_BURST_B_TICKS, AudioDmaDirection, CEL_BURST_MAX,
     CelCommitOutcome, CelEndRecord, CelFbRead, CelFetchRecord, CelFetchWord, CelPhase,
-    CelPixelCommit, CelSnapshot, EO_CRC_BASE, MAX_CEL_FETCH_WORDS, MAX_VDL_ENTRY_WORDS, Madam,
-    MatrixSnapshot, SAM_LINE_BYTES, SAM_PAGE_BYTES, SAM_PAGE_WORDS, SAM_SPORT_OFFSET,
-    SAM_VDL_CURR_OFFSET, SAM_VDL_PREV_OFFSET, SportOutcome, VdlDmaSnapshot, VdlFetchRecord,
+    CelPixelCommit, EO_CRC_BASE, MAX_CEL_FETCH_WORDS, MAX_VDL_ENTRY_WORDS, SAM_PAGE_WORDS,
+    SAM_SPORT_OFFSET, SAM_VDL_CURR_OFFSET, SAM_VDL_PREV_OFFSET, SportOutcome, VdlFetchRecord,
     VdlRowCapture, read_sam_row_pixel,
 };
-use top_state::{MachineIdentity, Slot as StateSlot, Synced};
-use top_time::{DomainId, TdoTimebase, Time};
+use top_time::{DomainId, Time};
 
 use super::{
-    audio::TdoAudioState,
     bus::{CpuTransfer, TdoBoardState, TdoBus, TdoTarget},
-    config::{TdoBootError, TdoConfig, TdoFirmware},
-    debug::Tap,
+    debug::{Tap, TdoObserve},
     faults,
-    pbus_chain::{TdoController, TdoPbusState},
     state::{TdoParameters, TdoScalars},
     video::{NoVideo, SinkOut},
-    xbus::{MeiDrive, TRAY_OP_CLOSE, TRAY_OP_CLOSE_EMPTY, TRAY_OP_OPEN, TdoDisc, XbusFabric},
 };
-use crate::{
-    Rewind, RunOutcome, System,
-    exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
-};
+use crate::{Composition, Exec, Execution, Resource, ResourceTable, TableKind};
+
+mod system;
+
+pub(super) use system::{KEY, drive, finish_pcm};
 
 pub(super) const POLICY: &[u8] = b"tdo/epoch-16/tie-11";
 pub(super) const BEHAVIOUR_EPOCH: u32 = 16;
-crate::exec::register_masters!(Slot {
+crate::register_masters!(Slot {
     Arm,
     Pbus,
     XbusDma,
@@ -132,7 +125,8 @@ impl DebugSignals {
         let after = Self::read(bus);
         let stamp = raster_stamp(&bus.clio, at);
         if after.irq != before.irq {
-            run.tdo_system(
+            observe_system(
+                run,
                 stamp,
                 TdoSystemEvent::Interrupts {
                     before: before.irq,
@@ -141,10 +135,10 @@ impl DebugSignals {
             );
         }
         if after.cel_busy != before.cel_busy {
-            run.tdo_system(stamp, TdoSystemEvent::CelBusy(after.cel_busy));
+            observe_system(run, stamp, TdoSystemEvent::CelBusy(after.cel_busy));
         }
         if after.vblank != before.vblank {
-            run.tdo_system(stamp, TdoSystemEvent::VBlank(after.vblank));
+            observe_system(run, stamp, TdoSystemEvent::VBlank(after.vblank));
         }
         *before = after;
     }
@@ -159,6 +153,16 @@ fn raster_stamp(clio: &Clio, tick: u64) -> TdoRasterStamp {
     }
 }
 
+/// Delivers system telemetry to a subscribed observer.
+#[inline]
+fn observe_system<X: Exec>(
+    run: &mut Execution<'_, X>,
+    stamp: TdoRasterStamp,
+    event: TdoSystemEvent,
+) {
+    run.tdo_system(stamp, event);
+}
+
 fn debug_transfer<X: Exec>(
     run: &mut Execution<'_, X>,
     stamp: TdoRasterStamp,
@@ -168,7 +172,8 @@ fn debug_transfer<X: Exec>(
     data: u32,
 ) {
     if X::OBSERVED && X::Obs::TDO_SYSTEM {
-        run.tdo_system(
+        observe_system(
+            run,
             stamp,
             TdoSystemEvent::Transfer {
                 source,
@@ -223,21 +228,19 @@ impl TdoBoardState {
     }
 }
 
-pub(super) static TABLE: ResourceTable = ResourceTable::exact::<
+const EXACT: ResourceTable = ResourceTable::exact::<
     { Slot::COUNT },
     { Resource::Global as usize + 1 },
 >(|seed| top_state::xxh64(seed, POLICY));
-static AUDIT_TABLE: ResourceTable = ResourceTable {
-    audit: true,
-    ..TABLE
-};
+pub(super) static TABLE: ResourceTable = EXACT;
+static AUDIT_TABLE: ResourceTable = EXACT.with_audit();
 
 pub(super) trait VideoOut {
     const EMIT: bool;
     fn span(&mut self, span: Span, codes: &[PixelCode]);
 }
 
-/// 3DO Interactive Multiplayer family marker for [`System<Tdo>`].
+/// 3DO Interactive Multiplayer family marker for [`System<Tdo>`](crate::System).
 pub enum Tdo {}
 
 /// Complete 3DO machine owning ARM60, MADAM, CLIO, XBUS, empty drive, board
@@ -1004,13 +1007,13 @@ impl TdoMachine {
             if X::OBSERVED && X::Obs::TDO_SYSTEM {
                 let stamp = raster_stamp(&self.bus.clio, at);
                 if events.field_end {
-                    run.tdo_system(stamp, TdoSystemEvent::FieldStart);
+                    observe_system(run, stamp, TdoSystemEvent::FieldStart);
                 }
                 if events.vint0 {
-                    run.tdo_system(stamp, TdoSystemEvent::Vint(0));
+                    observe_system(run, stamp, TdoSystemEvent::Vint(0));
                 }
                 if events.vint1 {
-                    run.tdo_system(stamp, TdoSystemEvent::Vint(1));
+                    observe_system(run, stamp, TdoSystemEvent::Vint(1));
                 }
             }
             self.bus.board.dot_epoch = at;
@@ -1172,7 +1175,8 @@ impl TdoMachine {
                 let index = (usize::from(drive.status_head) + offset) % drive.status_fifo.len();
                 *out = drive.status_fifo[index];
             }
-            run.tdo_system(
+            observe_system(
+                run,
                 stamp,
                 TdoSystemEvent::MeiResponse(TdoMeiPacket {
                     bytes,
@@ -1183,7 +1187,8 @@ impl TdoMachine {
         let acquired =
             drive.data_len > data_len && drive.read_next_frame == next_frame.saturating_add(1);
         if let Some(disc) = self.bus.drive.disc().filter(|_| acquired) {
-            run.tdo_system(
+            observe_system(
+                run,
                 stamp,
                 TdoSystemEvent::MeiSector {
                     frame: next_frame,
@@ -1220,11 +1225,11 @@ impl TdoMachine {
             return self.run_play_loop(run, from, video, debug);
         }
         let mut cursor = from;
-        while cursor < run.stop_at {
+        while cursor < run.stop_at() {
             let horizon = if D::ENABLED {
-                debug.ceiling(run.stop_at)
+                debug.ceiling(run.stop_at())
             } else {
-                run.stop_at
+                run.stop_at()
             };
             let next_other = self.next_non_dot_tick(cursor, horizon);
             let next_dot = self.next_dot_tick();
@@ -1242,11 +1247,11 @@ impl TdoMachine {
             let at = next.max(cursor);
             self.service_scheduled_edge(run, at, video, debug, true);
             cursor = at.saturating_add(1);
-            if D::ENABLED && cursor >= debug.ceiling(run.stop_at) {
+            if D::ENABLED && cursor >= debug.ceiling(run.stop_at()) {
                 return cursor;
             }
         }
-        run.stop_at
+        run.stop_at()
     }
 
     // A Play window ends at the next device deadline or at an earlier bus
@@ -1259,7 +1264,7 @@ impl TdoMachine {
         video: &mut V,
         debug: &mut D,
     ) -> u64 {
-        let horizon = run.stop_at;
+        let horizon = run.stop_at();
         let mut cursor = from;
         let mut codes = [PixelCode::rgb888(top_bus::av::SourceId::TdoClio, None); 944];
         while cursor < horizon {
@@ -1558,7 +1563,8 @@ impl TdoMachine {
             DebugSignals::emit_changes(&mut debug_signals, &self.bus, run, at);
         }
         if X::OBSERVED && X::Obs::TDO_SYSTEM && was_fiq != self.bus.board.fiq_line {
-            run.tdo_system(
+            observe_system(
+                run,
                 raster_stamp(&self.bus.clio, at),
                 TdoSystemEvent::Fiq {
                     asserted: self.bus.board.fiq_line,
@@ -1825,10 +1831,8 @@ impl<X: Exec, D: super::debug::Tap, const MEMORY_ONLY: bool> Bus
 
         if X::OBSERVED && X::Obs::TDO_SYSTEM {
             if let Some(packet) = mei.filter(|_| status == CycleStatus::Ok) {
-                self.run.tdo_system(
-                    raster_stamp(&self.bus.clio, b.in_flight_effect),
-                    TdoSystemEvent::MeiCommand(packet),
-                );
+                let stamp = raster_stamp(&self.bus.clio, b.in_flight_effect);
+                observe_system(self.run, stamp, TdoSystemEvent::MeiCommand(packet));
             }
         }
 
@@ -2393,379 +2397,6 @@ fn emit_sport_probe_obs<X: Exec>(
     }
 }
 
-impl System<Tdo> {
-    /// Powers on a 3DO system with validated `firmware`, `config`, and an empty
-    /// closed drive tray.
-    ///
-    /// # Errors
-    /// Returns [`TdoBootError::State`] if the state container rejects the layout.
-    pub fn tdo_power_on(
-        config: TdoConfig,
-        firmware: TdoFirmware,
-        instance: NonZeroU64,
-    ) -> Result<Self, TdoBootError> {
-        Self::tdo_power_on_inner(config, firmware, None, instance)
-    }
-
-    /// Powers on a 3DO system with validated `firmware`, `config`, and a loaded
-    /// optical disc in the closed MEI drive tray.
-    ///
-    /// # Errors
-    /// Returns [`TdoBootError::State`] if the state container rejects the layout.
-    pub fn tdo_power_on_with_disc(
-        config: TdoConfig,
-        firmware: TdoFirmware,
-        disc: TdoDisc,
-        instance: NonZeroU64,
-    ) -> Result<Self, TdoBootError> {
-        Self::tdo_power_on_inner(config, firmware, Some(disc), instance)
-    }
-
-    fn tdo_power_on_inner(
-        config: TdoConfig,
-        firmware: TdoFirmware,
-        disc: Option<TdoDisc>,
-        instance: NonZeroU64,
-    ) -> Result<Self, TdoBootError> {
-        config.validate(firmware.class())?;
-        let parameters = TdoParameters::new(config, &firmware, disc.as_ref());
-        let identity = MachineIdentity {
-            fingerprint: parameters.fingerprint(),
-            behaviour_epoch: BEHAVIOUR_EPOCH,
-            tables: TABLE.fingerprint(),
-            continuations: &[],
-            host_event_capacity: 0,
-        };
-        let machine = TdoMachine {
-            arm: Arm60::new(TdoMachine::arm_config()),
-            bus: TdoBus::power_on(config, firmware, disc),
-            parameters,
-        };
-        let mut synced = Synced::new(machine, instance, &identity).map_err(TdoBootError::State)?;
-        synced.set_cut(Time::tdo(0));
-        Ok(Self::new(synced))
-    }
-
-    /// Opens the MEI CD drive tray immediately, incrementing `media_generation`
-    /// and fencing any in-flight XBUS DMA.
-    pub fn tdo_open_tray(&mut self) {
-        self.machine.sys.bus.drive.open_tray_now();
-        self.machine.sys.bus.fence_xbus_dma();
-        let exint = self
-            .machine
-            .sys
-            .bus
-            .xbus
-            .exint_asserted(&self.machine.sys.bus.drive);
-        self.machine.sys.bus.clio.set_exint(exint);
-    }
-
-    /// Closes the MEI CD drive tray immediately, mounting any staged disc or
-    /// remaining empty if none is staged.
-    pub fn tdo_close_tray(&mut self) {
-        self.machine.sys.bus.drive.close_tray_now(false);
-        self.machine.sys.bus.fence_xbus_dma();
-        let exint = self
-            .machine
-            .sys
-            .bus
-            .xbus
-            .exint_asserted(&self.machine.sys.bus.drive);
-        self.machine.sys.bus.clio.set_exint(exint);
-    }
-
-    /// Closes the MEI CD drive tray empty, keeping disc presence and spindle clear.
-    pub fn tdo_close_tray_empty(&mut self) {
-        self.machine.sys.bus.drive.close_tray_now(true);
-        self.machine.sys.bus.fence_xbus_dma();
-        let exint = self
-            .machine
-            .sys
-            .bus
-            .xbus
-            .exint_asserted(&self.machine.sys.bus.drive);
-        self.machine.sys.bus.clio.set_exint(exint);
-    }
-
-    /// Schedules a host tray-open event to apply in ADR-0026 Step 1 at tick `at`.
-    pub fn tdo_schedule_tray_open(&mut self, at: u64) {
-        self.machine
-            .sys
-            .bus
-            .drive
-            .schedule_tray_op(TRAY_OP_OPEN, at);
-    }
-
-    /// Schedules a host tray-close event to apply in ADR-0026 Step 1 at tick `at`.
-    pub fn tdo_schedule_tray_close(&mut self, at: u64) {
-        self.machine
-            .sys
-            .bus
-            .drive
-            .schedule_tray_op(TRAY_OP_CLOSE, at);
-    }
-
-    /// Schedules a host empty tray-close event to apply in ADR-0026 Step 1 at tick `at`.
-    pub fn tdo_schedule_tray_close_empty(&mut self, at: u64) {
-        self.machine
-            .sys
-            .bus
-            .drive
-            .schedule_tray_op(TRAY_OP_CLOSE_EMPTY, at);
-    }
-
-    /// Returns the live ARM60 scalar state (registers, CPSR, SPSRs, pipeline).
-    #[must_use]
-    pub const fn tdo_registers(&self) -> &Arm60State {
-        self.machine.sys.arm.state()
-    }
-
-    /// Side-effect-free big-endian aligned word peek across the 3DO address map.
-    #[must_use]
-    pub fn tdo_peek_word(&self, addr: u32) -> u32 {
-        self.machine.sys.bus.peek_word(addr)
-    }
-
-    /// Side-effect-free byte peek across the 3DO address map.
-    #[must_use]
-    pub fn tdo_peek_byte(&self, addr: u32) -> u8 {
-        self.machine.sys.bus.peek_byte(addr)
-    }
-
-    /// Returns whether the guest has reached first video setup (non-zero VDL
-    /// head pointer at `MADAM 0x0580`, `MCTL` video DMA enabled, or non-zero
-    /// `VINT0`/`VINT1` with video/CLUT DMA enabled).
-    #[must_use]
-    pub const fn tdo_video_setup_reached(&self) -> bool {
-        self.machine.sys.bus.board.video_setup_reached
-    }
-
-    /// Returns `(configuration_fingerprint, behaviour_epoch, schema_digest)`.
-    #[must_use]
-    pub const fn tdo_state_identity(&self) -> ([u8; 16], u32, u64) {
-        (
-            self.machine.configuration_fingerprint(),
-            self.machine.behaviour_epoch(),
-            self.machine.schema_digest(),
-        )
-    }
-
-    /// Returns the construction-bound 3DO configuration.
-    #[must_use]
-    pub const fn tdo_config(&self) -> TdoConfig {
-        self.machine.sys.bus.config
-    }
-
-    /// Returns the resolved integer timebase grid.
-    #[must_use]
-    pub const fn tdo_timebase(&self) -> TdoTimebase {
-        self.machine.sys.bus.timebase
-    }
-
-    /// Passive read-only view of MADAM.
-    #[must_use]
-    pub const fn tdo_madam(&self) -> &Madam {
-        &self.machine.sys.bus.madam
-    }
-
-    /// Sets a controller slot's held `RetroPad` bits at the current cut.
-    ///
-    /// Slots are zero-indexed; slot zero starts with a neutral standard pad.
-    /// Pass `None` to disconnect a pad. The new state is visible at the next
-    /// PBUS `Load` edge. Returns false if the slot index is out of range.
-    /// Host bits are B, Y, Select, Start, Up, Down, Left, Right, A, X, L, R
-    /// from bit zero up. Y/B/A map to 3DO A/B/C, Select to Stop and Start
-    /// to Play/Pause. Host X is unused.
-    pub fn tdo_set_pad(&mut self, slot: u8, host: Option<u16>) -> bool {
-        self.tdo_set_controller(slot, host.map(|buttons| TdoController::Pad { buttons }))
-    }
-
-    /// Submits held controls or swaps the device in a zero-indexed PBUS slot.
-    ///
-    /// The next `Load` applies the latest device type, buttons and absolute
-    /// axes. Mouse deltas accumulate between `Load` edges. A gun's aim is armed
-    /// at `Load` and the next capture is reported on the following `Load`.
-    /// Pass `None` to disconnect the device. Returns false for an invalid
-    /// slot. A swap leaves the current serial packet intact.
-    pub fn tdo_set_controller(&mut self, slot: u8, host: Option<TdoController>) -> bool {
-        let bus = &mut self.machine.sys.bus;
-        bus.pbus.set_controller(slot, host, bus.timebase)
-    }
-
-    /// Passive read-only view of the PBUS wire.
-    #[must_use]
-    pub const fn tdo_pbus(&self) -> &TdoPbusState {
-        &self.machine.sys.bus.pbus
-    }
-
-    /// Passive read-only view of CLIO.
-    #[must_use]
-    pub const fn tdo_clio(&self) -> &Clio {
-        &self.machine.sys.bus.clio
-    }
-
-    /// Passive read-only view of the embedded DSPP core.
-    #[must_use]
-    pub const fn tdo_dspp(&self) -> &Dspp {
-        &self.machine.sys.bus.dspp
-    }
-
-    /// Passive read-only view of the canonical 48 kHz audio resampler (`TAUD`).
-    #[must_use]
-    pub const fn tdo_audio(&self) -> &TdoAudioState {
-        &self.machine.sys.bus.audio
-    }
-
-    /// Advances to `target` under `exec` and emits canonical 48 kHz stereo PCM
-    /// (`SourceId::TdoClio`) into `sink` upon reaching `target`.
-    pub fn tdo_run_until_audio<X: Exec>(
-        &mut self,
-        exec: &mut X,
-        target: Time,
-        recovery: &mut StateSlot<TdoMachine>,
-        sink: &mut impl AudioSink,
-    ) -> RunOutcome<<X::Obs as Observer>::Reason>
-    where
-        X::Obs: Rewind,
-    {
-        let first = self.machine.sys.bus.audio.output_index;
-        self.machine.sys.bus.pcm.arm(first);
-        let outcome = self.run_until(exec, target, recovery);
-        let keep = matches!(outcome, RunOutcome::Reached(_));
-        self.machine.sys.bus.pcm.finish(keep, sink);
-        outcome
-    }
-
-    /// Returns whether the reset ROM overlay is currently active.
-    #[must_use]
-    pub const fn tdo_overlay_active(&self) -> bool {
-        self.machine.sys.bus.board.overlay_active
-    }
-
-    /// Passive read-only view of 2 MiB DRAM.
-    #[must_use]
-    pub fn tdo_dram(&self) -> &[u8] {
-        self.machine.sys.bus.dram.bytes()
-    }
-
-    /// Passive read-only view of 1 MiB VRAM.
-    #[must_use]
-    pub fn tdo_vram(&self) -> &[u8] {
-        self.machine.sys.bus.vram.bytes()
-    }
-
-    /// Write to canonical physical DRAM or VRAM at the current cut.
-    ///
-    /// Returns false if the write does not fit in one RAM window. This uses
-    /// the memory write barrier and leaves guest bus state and the ROM overlay alone.
-    #[must_use]
-    pub fn tdo_write_host_ram(&mut self, address: u32, bytes: &[u8]) -> bool {
-        let bus = &mut self.machine.sys.bus;
-        match address {
-            0..=0x001F_FFFF => bus.dram.write(address as usize, bytes),
-            0x0020_0000..=0x002F_FFFF => bus.vram.write((address - 0x0020_0000) as usize, bytes),
-            _ => false,
-        }
-    }
-
-    /// Passive read-only view of 32 KiB NVRAM.
-    #[must_use]
-    pub fn tdo_nvram(&self) -> &[u8] {
-        self.machine.sys.bus.nvram.bytes()
-    }
-
-    /// Passive read-only view of the XBUS expansion fabric.
-    #[must_use]
-    pub const fn tdo_xbus(&self) -> &XbusFabric {
-        &self.machine.sys.bus.xbus
-    }
-
-    /// Passive read-only view of the MEI CD-ROM drive (status/data FIFO lengths,
-    /// generation, motion state, and poll flags without side effects).
-    #[must_use]
-    pub const fn tdo_drive(&self) -> &MeiDrive {
-        &self.machine.sys.bus.drive
-    }
-
-    /// Passive read-only view of the MEI drive's 32 KiB staged sector buffer.
-    #[must_use]
-    pub fn tdo_drive_buffer(&self) -> &[u8] {
-        self.machine.sys.bus.drive_buf.bytes()
-    }
-
-    /// Passive read-only view of MADAM's separately stored SAM block (`MADA` key 1).
-    #[must_use]
-    pub fn tdo_sam(&self) -> &[u8] {
-        self.machine.sys.bus.sam.bytes()
-    }
-
-    /// Passive read-only view of the 2 KiB SPORT VRAM serial register.
-    #[must_use]
-    pub fn tdo_peek_sport_sam(&self) -> &[u8] {
-        &self.machine.sys.bus.sam.bytes()[SAM_SPORT_OFFSET..SAM_SPORT_OFFSET + SAM_PAGE_BYTES]
-    }
-
-    /// Passive read-only view of the latched current VDL scanline SAM row.
-    #[must_use]
-    pub fn tdo_peek_vdl_current_row(&self) -> &[u8] {
-        &self.machine.sys.bus.sam.bytes()[SAM_VDL_CURR_OFFSET..SAM_VDL_CURR_OFFSET + SAM_LINE_BYTES]
-    }
-
-    /// Passive read-only view of the latched previous VDL scanline SAM row.
-    #[must_use]
-    pub fn tdo_peek_vdl_previous_row(&self) -> &[u8] {
-        &self.machine.sys.bus.sam.bytes()[SAM_VDL_PREV_OFFSET..SAM_VDL_PREV_OFFSET + SAM_LINE_BYTES]
-    }
-
-    /// Passive read-only view of MADAM's live VDL DMA sequencer state.
-    #[must_use]
-    pub const fn tdo_peek_vdl_state(&self) -> VdlDmaSnapshot {
-        self.machine.sys.bus.madam.peek_vdl_state()
-    }
-
-    /// Passive read-only view of MADAM's latched 32-bit SPORT flash-fill color.
-    #[must_use]
-    pub const fn tdo_peek_sport_flash_color(&self) -> u32 {
-        self.machine.sys.bus.madam.peek_sport_flash_color()
-    }
-
-    /// Passive read-only view of MADAM's live CEL engine state.
-    #[must_use]
-    pub const fn tdo_peek_cel_state(&self) -> CelSnapshot {
-        self.machine.sys.bus.madam.peek_cel_state()
-    }
-
-    /// Reports whether MADAM's CEL engine is currently running (`Status.SPRON`).
-    #[must_use]
-    pub const fn tdo_cel_busy(&self) -> bool {
-        self.machine.sys.bus.madam.cel_busy()
-    }
-
-    /// Reports whether MADAM's CEL engine is paused at a CCB boundary (`Status.SPRPAU`).
-    #[must_use]
-    pub const fn tdo_cel_paused(&self) -> bool {
-        self.machine.sys.bus.madam.cel_paused()
-    }
-
-    /// Passive read-only view of MADAM's 32-entry 16-bit PLUT / PIP palette.
-    #[must_use]
-    pub const fn tdo_peek_plut(&self) -> &[u16; 32] {
-        self.machine.sys.bus.madam.plut()
-    }
-
-    /// Passive read-only view of MADAM's matrix engine state.
-    #[must_use]
-    pub const fn tdo_peek_matrix_state(&self) -> MatrixSnapshot {
-        self.machine.sys.bus.madam.peek_matrix_state()
-    }
-
-    /// Reports whether MADAM's matrix engine currently has an operation in flight.
-    #[must_use]
-    pub const fn tdo_matrix_busy(&self) -> bool {
-        self.machine.sys.bus.madam.matrix_busy()
-    }
-}
-
 #[cfg(test)]
 mod arbitration_tests {
     use super::*;
@@ -2835,7 +2466,9 @@ mod arbitration_tests {
     #[test]
     fn reset_overrides_stored_retry_after_dma_retires() {
         let mut system = boot_synthetic(TdoProfile::Fz1Usa, &[]);
-        let machine = &mut system.machine.sys;
+        let mut access = system.access(&KEY);
+        let mut pass = access.begin_pass();
+        let machine = pass.machine_mut();
         let now = machine.arm.now();
         assert_eq!(machine.bus.madam.state().pbus_effect(), None);
         machine.bus.board.reset_pending_arm = false;

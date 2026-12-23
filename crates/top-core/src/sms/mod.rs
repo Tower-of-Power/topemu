@@ -5,9 +5,36 @@
 //!
 //! Two first profiles: export NTSC SMS2 (two-button pad, Pause, mono PSG, FM absent; first fetch PC $0000 with memory control $AB) and native export NTSC Game Gear (local pad and Start, disconnected EXT, stereo headphones and mono speaker; memory control $A8). Both use the ordered direct-boot preset below and the cartridge rules in `crates/top-cart/src/sms/mod.rs`. The system routes port strobes and pin transitions. The VDP companion in `crates/top-vdp/src/sms/mod.rs` owns register effects, counters, raster and IRQ. The YM2413 companion in `crates/top-ym2413/src/lib.rs` owns FM synthesis and chip timing. This module defines bus and audio routing; confidence labels describe evidence for hardware, and demo policy specifies an emulator decision that two implementations must reproduce.
 //!
+//! # Physical units
+//!
+//! | Physical unit or connector | Implementation | Needs the kernel? |
+//! | --- | --- | --- |
+//! | Master System I/II (NTSC/PAL), Japanese SMS, Mark III boards | `top_sms::board`, `SmsMachine`, `bus`, `top_sms::{io, audio}` | Assembly and scheduled bus only |
+//! | Game Gear board | `top_sms::board`, `SmsMachine`, `bus`, `top_sms::{io::GgIo, audio}` | Assembly and scheduled bus only |
+//! | SG-1000, SG-1000 II and SC-3000 boards | `top_sms::board`, `SmsMachine`, `bus`, `top_sms::{io::ScIo, audio}`, `top_vdp::ti` | Assembly and scheduled bus only |
+//! | Onboard SMS/GG boot ROM | `top_sms::bios::SmsBios` | No |
+//! | Cartridge and cartridge slot, Sega Card and card slot | `top_cart::sms`; slot arbitration in `top_sms::decode`, dispatched by `bus` | Media and arbitration no; scheduled dispatch yes |
+//! | Card Catcher and Dahjee RAM adaptors | `top_cart::sms` models linear card media and Dahjee A/B RAM geometry | No |
+//! | Controller ports, captive SG/GG controls and two-button pad | `top_sms::io`; pad pins in `top_io` | No |
+//! | Light Phaser, Paddle Control and Sports Pad | `top_sms::io::{PeripheralState, Device}` | No |
+//! | `SegaScope` 3-D glasses and card-slot adaptor / built-in shutter jack | `top_io::ShutterEye`, latch dispatch in `bus` | Eye type no; scheduled latch dispatch yes |
+//! | SC-3000 keyboard, 8255A, cassette and printer pins | `top_sms::io::{ScIo, ScContact}` models the keyboard and unconnected pins | No |
+//! | SG keyboard expansion, external Rapid Fire and Terebi Oekaki tablet | Documented in `top_sms::decode`, `top_sms::io` and `top_cart::sms` respectively | No implemented units |
+//! | Enhanced PSG (optional software model) | `top_sms::enhanced_psg` | No |
+//! | Built-in Japanese SMS FM and Mark III expansion connector | `top_sms::{audio, decode}`, `top_audio::sms`; external FM Sound Unit documented only | No |
+//! | Game Gear EXT ports and Gear-to-Gear cable | `top_sms::{io::GgIo, link}`, `bus::LinkPort` | Cable and endpoint no; scheduled dispatch yes |
+//! | Two Game Gears connected by Gear-to-Gear | `pair::GgPair` plus pair file wiring in `file` | Yes |
+//! | Address and I/O port decode of every board | `top_sms::decode` | No |
+//! | VDP fitted on the board (Sega or discrete TI) | `top_sms::board::BoardVideo` over `top_vdp::{sms, ti}` | No |
+//! | Power Base Converter and its slot | `crate::md::pbc` uses the SMS memory strobe and Pause helpers | MD assembly yes; SMS helpers no |
+//!
+//! What stays here needs the kernel: `SmsMachine`, its `Composition` and state wiring (this file), the scheduled bus (`bus`), the state-file image (`file`), the Game Gear pair (`pair`) and the `System` extension traits (declared in `ext`, implemented in `system` and `pair`). Host capture of video and PCM is `top_sms::output`.
+//!
+//! Edges with other families: `md::pbc` takes `bus::store_and_strobe` and `io::set_pause_level`, and the NES 3-D shutter takes `top_io::ShutterEye` through this module's re-export. This family imports no other family's module.
+//!
 //! # Overview
 //!
-//! Detail by submodule: CPU windows, memory-control bits and the per-model port decode in `crates/top-core/src/sms/bus.rs`; pad/control pins, GG $00–$06 and EXT/serial ports and the peripheral interface in `crates/top-core/src/sms/io.rs`; BIOS catalogue and user-BIOS paging in `crates/top-core/src/sms/bios.rs`; PSG/FM sound integration in `crates/top-core/src/sms/audio.rs`; linked GG cable/UART revision 1 in `crates/top-sms/src/link.rs`; cartridge identification, the Sega header and mapper boards in `crates/top-cart/src/sms/mod.rs`, `crates/top-cart/src/sms/header.rs` and `crates/top-cart/src/sms/mapper.rs`. The SG-1000/SC-3000 profiles are documented in the SG/SC section at the end of this header. Numbered citations refer to the references at the end of this header.
+//! Detail by submodule: CPU windows, memory-control bits and the per-model port decode in `crates/top-sms/src/decode.rs`; pad/control pins, GG $00–$06 and EXT/serial ports and the peripheral interface in `crates/top-sms/src/io.rs`; BIOS catalogue and user-BIOS paging in `crates/top-sms/src/bios.rs`; PSG/FM sound integration in `crates/top-sms/src/audio.rs`; linked GG cable/UART revision 1 in `crates/top-sms/src/link.rs`; cartridge identification, the Sega header and mapper boards in `crates/top-cart/src/sms/mod.rs`, `crates/top-cart/src/sms/header.rs` and `crates/top-cart/src/sms/mapper.rs`. The SG-1000/SC-3000 profiles are documented in the SG/SC section at the end of this header. Numbered citations refer to the references at the end of this header.
 //!
 //! # Register / port map
 //!
@@ -19,9 +46,9 @@
 //! $0000–$03FF on a GG with BIOS | BIOS when enabled, otherwise cartridge. $0400–$BFFF stays on cartridge in both cases. | \[1] §4, lines 294–300 (single-source)
 //! ```
 //!
-//! Memory control ($3E, write): a zero enables each implemented function. Bits 7–2 denote expansion, cartridge, card, internal WRAM, BIOS and controller I/O respectively. Bits 1 and 0 have no reported effect in `MacDonald`'s tests. The cold latch is unresolved in [U-0441] (single-source for revision-specific observations). Effective bits by model are in `crates/top-core/src/sms/bus.rs`.
+//! Memory control ($3E, write): a zero enables each implemented function. Bits 7–2 denote expansion, cartridge, card, internal WRAM, BIOS and controller I/O respectively. Bits 1 and 0 have no reported effect in `MacDonald`'s tests. The cold latch is unresolved in [U-0441] (single-source for revision-specific observations). Effective bits by model are in `crates/top-sms/src/decode.rs`.
 //!
-//! Shared port quadrants (low eight address bits): $40–$7F writes PSG, even reads live V and odd reads latched H; $80–$BF even reads/writes VDP data, odd reads status and writes control. Per-model decode is in `crates/top-core/src/sms/bus.rs`.
+//! Shared port quadrants (low eight address bits): $40–$7F writes PSG, even reads live V and odd reads latched H; $80–$BF even reads/writes VDP data, odd reads status and writes control. Per-model decode is in `crates/top-sms/src/decode.rs`.
 //!
 //! # Behaviour and quirks
 //!
@@ -40,16 +67,16 @@
 //!
 //! **Pause.** Sega describes one NMI per press. The `Z80 NMI contract` (`crates/top-z80/src/engine.rs` §7.2) specifies acceptance at an eligible instruction boundary, saving the return PC, clearing IFF1 and vectoring to $0066. **SMS2 demo policy:** latch a pending NMI at the scheduler tick of a released-to-pressed input transition. Process timestamped input in recorded order *before* CPU interrupt acceptance at that tick. A release re-arms without cancelling an already pending NMI. A held press cannot retrigger. A press and release wholly between `VBlanks` still requests service. This follows the button-level description. MAME instead samples Pause at `VBlank` end and also samples GG Start there in SMS mode. Use its `VBlank` sample provisionally for GG SMS mode. Native GG Start is always a polled $00 bit 7 and never causes an NMI. \[4] “NMI”, \[3] “System control port” (official for button functions), `ref: mame@14a711c:src/devices/video/315_5124.cpp:538-564`, `ref: mame@14a711c:src/mame/sega/sms_m.cpp:148-178`, [U-0455] (unknown for physical sampling).
 //!
-//! **Reset.** The export SMS1 Reset button is a polled active-low $DD bit 4. SMS2, Mark III, Japanese SMS, GG and PBC lack that SMS button. GG $DD bit 4 is a fixed high read bit. For MD host Reset after cartridge entry, see the `PBC warm-reset policy` (`crates/top-core/src/md/pbc.rs`). The physical reset domains remain unresolved. \[13], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-495`, [U-0448] (single-source for button wiring).
+//! **Reset.** The export SMS1 Reset button is a polled active-low $DD bit 4. SMS2, Mark III, Japanese SMS, GG and PBC lack that SMS button. GG $DD bit 4 is a fixed high read bit. For MD host Reset after cartridge entry, see the `PBC warm-reset policy` (`crates/top-md/src/pbc.rs`). The physical reset domains remain unresolved. \[13], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-495`, [U-0448] (single-source for button wiring).
 //! **Region and TV detection.** Use TH output readback for SMS nationality (§1.3). Native GG supplies region and TV bits in $00. To identify TV timing, count physical lines between successive frame boundaries, or use the discontinuity for the *current* height. In 192-line mode the NTSC V sequence is $00–$DA then $D5–$FF. A single sample greater than $DA is therefore inconclusive. The `companion V-counter table` (`crates/top-vdp/src/sms/mod.rs`) covers PAL, extended modes and the unresolved NTSC 240 case. \[2] §11 (hw-measured on switched SMS2), \[3] pp. 33–34 (official for GG).
 //!
 //! **Pause.** Sega describes one NMI per press. The `Z80 NMI contract` (`crates/top-z80/src/engine.rs` §7.2) specifies acceptance at an eligible instruction boundary, saving the return PC, clearing IFF1 and vectoring to $0066. **SMS2 demo policy:** latch a pending NMI at the scheduler tick of a released-to-pressed input transition. Process timestamped input in recorded order *before* CPU interrupt acceptance at that tick. A release re-arms without cancelling an already pending NMI. A held press cannot retrigger. A press and release wholly between `VBlanks` still requests service. This follows the button-level description. MAME instead samples Pause at `VBlank` end and also samples GG Start there in SMS mode. Use its `VBlank` sample provisionally for GG SMS mode. Native GG Start is always a polled $00 bit 7 and never causes an NMI. \[4] “NMI”, \[3] “System control port” (official for button functions), `ref: mame@14a711c:src/devices/video/315_5124.cpp:538-564`, `ref: mame@14a711c:src/mame/sega/sms_m.cpp:148-178`, [U-0455] (unknown for physical sampling).
 //!
-//! **Reset.** The export SMS1 Reset button is a polled active-low $DD bit 4. SMS2, Mark III, Japanese SMS, GG and PBC lack that SMS button. GG $DD bit 4 is a fixed high read bit. For MD host Reset after cartridge entry, see the `PBC warm-reset policy` (`crates/top-core/src/md/pbc.rs`). The physical reset domains remain unresolved. \[13], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-495`, [U-0448] (single-source for button wiring).
+//! **Reset.** The export SMS1 Reset button is a polled active-low $DD bit 4. SMS2, Mark III, Japanese SMS, GG and PBC lack that SMS button. GG $DD bit 4 is a fixed high read bit. For MD host Reset after cartridge entry, see the `PBC warm-reset policy` (`crates/top-md/src/pbc.rs`). The physical reset domains remain unresolved. \[13], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-495`, [U-0448] (single-source for button wiring).
 //! **Pause.** Sega describes one NMI per press. The `Z80 NMI contract` (`crates/top-z80/src/engine.rs` §7.2) specifies acceptance at an eligible instruction boundary, saving the return PC, clearing IFF1 and vectoring to $0066. **SMS2 demo policy:** latch a pending NMI at the scheduler tick of a released-to-pressed input transition. Process timestamped input in recorded order *before* CPU interrupt acceptance at that tick. A release re-arms without cancelling an already pending NMI. A held press cannot retrigger. A press and release wholly between `VBlanks` still requests service. This follows the button-level description. MAME instead samples Pause at `VBlank` end and also samples GG Start there in SMS mode. Use its `VBlank` sample provisionally for GG SMS mode. Native GG Start is always a polled $00 bit 7 and never causes an NMI. \[4] “NMI”, \[3] “System control port” (official for button functions), `ref: mame@14a711c:src/devices/video/315_5124.cpp:538-564`, `ref: mame@14a711c:src/mame/sega/sms_m.cpp:148-178`, [U-0455] (unknown for physical sampling).
 //!
-//! **Reset.** The export SMS1 Reset button is a polled active-low $DD bit 4. SMS2, Mark III, Japanese SMS, GG and PBC lack that SMS button. GG $DD bit 4 is a fixed high read bit. For MD host Reset after cartridge entry, see the `PBC warm-reset policy` (`crates/top-core/src/md/pbc.rs`). The physical reset domains remain unresolved. \[13], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-495`, [U-0448] (single-source for button wiring).
-//! **Reset.** The export SMS1 Reset button is a polled active-low $DD bit 4. SMS2, Mark III, Japanese SMS, GG and PBC lack that SMS button. GG $DD bit 4 is a fixed high read bit. For MD host Reset after cartridge entry, see the `PBC warm-reset policy` (`crates/top-core/src/md/pbc.rs`). The physical reset domains remain unresolved. \[13], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-495`, [U-0448] (single-source for button wiring).
+//! **Reset.** The export SMS1 Reset button is a polled active-low $DD bit 4. SMS2, Mark III, Japanese SMS, GG and PBC lack that SMS button. GG $DD bit 4 is a fixed high read bit. For MD host Reset after cartridge entry, see the `PBC warm-reset policy` (`crates/top-md/src/pbc.rs`). The physical reset domains remain unresolved. \[13], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-495`, [U-0448] (single-source for button wiring).
+//! **Reset.** The export SMS1 Reset button is a polled active-low $DD bit 4. SMS2, Mark III, Japanese SMS, GG and PBC lack that SMS button. GG $DD bit 4 is a fixed high read bit. For MD host Reset after cartridge entry, see the `PBC warm-reset policy` (`crates/top-md/src/pbc.rs`). The physical reset domains remain unresolved. \[13], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-495`, [U-0448] (single-source for button wiring).
 //! #### 3.2 Direct boot through the first fetch
 //!
 //! **Demo policy for both NTSC profiles.** With no supplied BIOS, perform the following once at cold start, before any emulated instruction, I/O strobe, input sampling or raster advance. Cartridge selection and any supplied battery save are inputs to this preset.
@@ -147,7 +174,7 @@
 //! [U-0458]: archived source
 //! [U-0459]: archived source
 //!
-//! SG-1000, SG-1000 II and SC-3000 (S-SG-SYS). I/O decode detail is in `crates/top-core/src/sms/bus.rs`, pads/PPI/keyboard/tape in `crates/top-core/src/sms/io.rs`, program media and headerless resolution in `crates/top-cart/src/sms/mod.rs`, discrete sound in `crates/top-core/src/sms/audio.rs`, and the discrete TI VDP in `crates/top-vdp/src/ti.rs`. Citations refer to the numbered references at the end of this section.
+//! SG-1000, SG-1000 II and SC-3000 (S-SG-SYS). I/O decode detail is in `crates/top-sms/src/decode.rs`, pads/PPI/keyboard/tape in `crates/top-sms/src/io.rs`, program media and headerless resolution in `crates/top-cart/src/sms/mod.rs`, discrete sound in `crates/top-sms/src/audio.rs`, and the discrete TI VDP in `crates/top-vdp/src/ti.rs`. Citations refer to the numbered references at the end of this section.
 //!
 //! ## Boards, clocks and address space
 //!
@@ -193,19 +220,23 @@
 //! [U-0524]: archived source
 //! [U-0528]: archived source
 
-mod audio;
+#[cfg(test)]
+mod audio_tests;
 pub(crate) mod bus;
-mod debugger;
-mod enhanced_psg;
-mod enhanced_psg_sine;
+#[cfg(test)]
+mod debugger_tests;
+use top_sms::enhanced_psg;
+mod ext;
+pub use ext::{GgPairExt, GgPairStateExt, SmsDebugExt, SmsExt, SmsStateExt};
 mod file;
-pub use bios::SmsBios;
-pub use debugger::SmsDebugMemory;
+#[cfg(test)]
+mod ownership_tests;
 pub use file::{GgPairFileTools, SmsFileTools};
+pub use top_sms::bios::SmsBios;
+pub(crate) use top_sms::io;
 pub use top_vdp::sms::Revision as SmsVdpRevision;
-mod bios;
-pub(crate) mod io;
 mod pair;
+mod system;
 pub use pair::{
     GgPair, GgPairBoard, GgPairMachine, GgPairManifest, GgPairSeatIdentity, GgPairSessionIdentity,
     GgSeat,
@@ -219,49 +250,45 @@ mod sg_tests;
 mod tests;
 
 use alloc::{boxed::Box, vec::Vec};
-use core::num::{NonZeroU32, NonZeroU64};
+use core::num::NonZeroU32;
 
 use sha2::{Digest, Sha256};
-use top_bus::Master;
-use top_bus::av::{AudioSink, FrameSink, PcmBatch, PixelCode, Span};
-use top_bus::{EdgeRule, Filter, Receiver, Receiving, RecordPhase, Transaction};
+use top_bus::{Filter, Master, Receiving, RecordPhase, Transaction};
 use top_cart::sms::{self as cart, BatterySave, Cartridge, Latches, PayloadIdentity};
-use top_state::{
-    Get, MachineIdentity, MemBlock, MemClass, MemId, PageImportError, Pod, Put, StateError,
-    Stateful, Synced, pod_struct,
-};
-use top_time::{ClockDef, DomainId, DomainTimebase, Epoch, PalScClock, Ratio, Time, Z80_TICKS};
-use top_vdp::sms::{self as video, Vdp, VideoSample, VideoSignal};
+use top_state::{Get, MemBlock, MemClass, MemId, Pod, Put, StateError, Stateful, pod_struct};
+use top_time::{DomainId, DomainTimebase, Epoch, Time};
+use top_vdp::sms::{self as video, Vdp, VideoSample};
 use top_vdp::ti::{self, TiPart, TiVdp};
 use top_vdp::{HackId, VideoHacks};
-use top_z80::{Registers, Silicon, Z80, Z80Config, Z80State};
+use top_z80::{Registers, Z80, Z80State};
 
+#[cfg(test)]
+use crate::System;
 use crate::{
-    Composition, Exec, Execution, Resource, ResourceTable, Rewind, RunOutcome, SubmitError, System,
-    TableKind,
+    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, SubmitError, TableKind,
 };
 
-use self::audio::{Audio, AudioScalars};
 use self::bus::{SmsBus, Target};
-use self::enhanced_psg::EnhancedPsg;
-pub use self::io::{Device as SmsDevice, ScContact, ShutterEye, SmsPort, SmsPortInput};
-use self::io::{HostChange, HostChangeState, InputKind, Io, ScIo, SgInputKind};
-use top_audio::sms::{Board as AudioBoard, Fm};
+use top_audio::sms::Fm;
+use top_sms::audio::{Audio, AudioScalars};
+#[cfg(test)]
+use top_sms::board::Z;
+use top_sms::board::{BoardVideo, CPU};
+pub use top_sms::board::{DOT_PERIOD, FIELD_TICKS, LINE_TICKS, PsgBoot, SmsBoard, VideoBoot};
+use top_sms::enhanced_psg::EnhancedPsg;
+pub use top_sms::io::{
+    Device as SmsDevice, ScContact, ShutterEye, SmsInput, SmsPort, SmsPortInput,
+};
+use top_sms::io::{HostChange, HostChangeState, InputKind, Io, ScIo, SgInputKind};
+pub use top_sms::output::{SmsOutput, pixel_code};
 
-const CPU: u8 = 0;
-const Z: u64 = Z80_TICKS as u64;
 const HOST_CAPACITY: u16 = 64;
 const HOST_SLOTS: usize = HOST_CAPACITY as usize;
 pub use top_vdp::sms::vertical_blank;
 pub use top_vdp::sms::{DOT_TICKS, DOTS_PER_LINE, LINES_PER_FIELD, SOURCE_WIDTH, VideoAperture};
 
-#[allow(clippy::cast_possible_truncation)] // The native VDP period is 30 ticks.
-pub const DOT_PERIOD: u16 = DOT_TICKS as u16;
-pub const LINE_TICKS: u16 = DOTS_PER_LINE * DOT_PERIOD;
-pub const FIELD_TICKS: u64 = LINE_TICKS as u64 * LINES_PER_FIELD as u64;
 pub use top_sms::TICK_RATE;
 
-const WRAM_SIZE: usize = 0x2000;
 const WRAM_ID: MemId = MemId {
     path: [0; 4],
     key: 1,
@@ -286,608 +313,35 @@ const STANDALONE_PATHS: BlockPaths = BlockPaths {
 
 const BEHAVIOUR_EPOCH: u32 = 15;
 const ENHANCED_PSG_EPOCH: u32 = BEHAVIOUR_EPOCH + 1;
-const SG_BEHAVIOUR_EPOCH: u32 = 17;
+const SG_BEHAVIOUR_EPOCH: u32 = 18;
 // Preserve the historical Enhanced PSG and SG/SC epoch assignments.
 const _: () = assert!(BEHAVIOUR_EPOCH == 15 && ENHANCED_PSG_EPOCH < SG_BEHAVIOUR_EPOCH);
 const SG_COLD_PRESET: &[u8] = b"SG/SC discrete cold v1";
-const TI_INPUT_TICKS: NonZeroU32 = NonZeroU32::new(15).unwrap();
 /// Evidence for the SC board bus's strict-mode stop.
 pub const SC_BUS_READ_EVIDENCE: &str = "SC-3000 I/O read requires HACK-0017 (U-0521)";
 
-const SC_HACKS: VideoHacks = VideoHacks::TI_DEFAULT.with(HackId::ScBusRead, true);
 static TABLE: ResourceTable =
     ResourceTable::exact::<1, { Resource::Global as usize + 1 }>(|seed| {
         top_state::xxh64(seed, b"SMS/GG VDP / SESSION1")
     });
 
-const Z80_CONFIG: Z80Config = Z80Config {
-    master: CPU,
-    domain: DomainId::Md,
-    period: NonZeroU32::new(Z80_TICKS).unwrap(),
-    silicon: Silicon::Nmos,
-    private_ram_halt: false,
-};
-const IRQ_RECEIVER: Receiver = Receiver {
-    clock: ClockDef {
-        domain: DomainId::Md,
-        period: NonZeroU64::new(Z80_TICKS as u64).unwrap(),
-        phase: 0,
-        cost: Ratio::IDENTITY,
-    },
-    filter: Filter::Direct,
-    edge_rule: EdgeRule::Into(1),
-};
 const TIMEBASE: DomainTimebase = DomainTimebase::new(Epoch::NTSC_CD);
-
-/// Native board and television profiles in the SMS/GG family.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u8)]
-pub enum SmsBoard {
-    /// 315-5237 system I/O and 315-5246 video.
-    Sms2ExportNtsc,
-    /// Native Game Gear with 315-5378 system control and 315-5377 video.
-    GameGear3155378Ntsc,
-    /// Export SMS1 with 315-5216 I/O and 315-5124 video.
-    Sms1ExportNtsc,
-    /// Japanese SMS with 315-5297 I/O and built-in YM2413.
-    SmsJapanNtsc,
-    /// Mark III with 315-5124 video and no internal firmware.
-    Mark3Ntsc,
-    /// Export SMS1 with 315-5124 video on the PAL timebase.
-    Sms1ExportPal,
-    /// Export SMS2 with 315-5246 video on the PAL timebase.
-    Sms2ExportPal,
-    /// Original NTSC SG-1000 with a TMS9918A and an SN76489AN.
-    Sg1000Ntsc,
-    /// Discrete NTSC 171-5141 revision of the SG-1000 II.
-    Sg1000IiNtsc,
-    /// NTSC SC-3000 with discrete sound, video and an onboard 8255A.
-    Sc3000Ntsc,
-    /// PAL SC-3000 with a TMS9929A and an independent CPU/PSG oscillator.
-    Sc3000Pal,
-}
-
-impl SmsBoard {
-    #[must_use]
-    pub const fn is_gg(self) -> bool {
-        matches!(self, Self::GameGear3155378Ntsc)
-    }
-
-    #[must_use]
-    pub const fn has_reset_button(self) -> bool {
-        matches!(self, Self::Sms1ExportNtsc | Self::Sms1ExportPal)
-    }
-
-    #[must_use]
-    pub const fn is_discrete_ti(self) -> bool {
-        matches!(
-            self,
-            Self::Sg1000Ntsc | Self::Sg1000IiNtsc | Self::Sc3000Ntsc | Self::Sc3000Pal
-        )
-    }
-
-    #[must_use]
-    pub const fn is_sc(self) -> bool {
-        matches!(self, Self::Sc3000Ntsc | Self::Sc3000Pal)
-    }
-
-    const fn default_hacks(self) -> VideoHacks {
-        if self.is_sc() {
-            SC_HACKS
-        } else {
-            VideoHacks::TI_DEFAULT
-        }
-    }
-
-    const fn wram_bytes(self, wiring: cart::Board) -> usize {
-        match self {
-            Self::Sg1000Ntsc | Self::Sg1000IiNtsc if !wiring.disables_wram() => 0x400,
-            Self::Sc3000Ntsc | Self::Sc3000Pal if !wiring.disables_wram() => 0x800,
-            _ if self.is_discrete_ti() => 0,
-            _ => WRAM_SIZE,
-        }
-    }
-
-    pub(super) const fn has_fm(self) -> bool {
-        self.audio_board().has_fm()
-    }
-
-    #[must_use]
-    pub const fn export_sms(self) -> bool {
-        matches!(
-            self,
-            Self::Sms1ExportNtsc | Self::Sms2ExportNtsc | Self::Sms1ExportPal | Self::Sms2ExportPal
-        )
-    }
-
-    #[must_use]
-    pub const fn is_pal(self) -> bool {
-        matches!(
-            self,
-            Self::Sms1ExportPal | Self::Sms2ExportPal | Self::Sc3000Pal
-        )
-    }
-
-    #[must_use]
-    pub const fn ticks_per_second(self) -> u64 {
-        self.audio_board().ticks_per_second()
-    }
-
-    const fn audio_board(self) -> AudioBoard {
-        match self {
-            Self::Sms1ExportNtsc | Self::Sms2ExportNtsc | Self::Mark3Ntsc => AudioBoard::SmsNtsc,
-            Self::Sms1ExportPal | Self::Sms2ExportPal => AudioBoard::SmsPal,
-            Self::SmsJapanNtsc => AudioBoard::SmsFm,
-            Self::GameGear3155378Ntsc => AudioBoard::GameGear,
-            Self::Sg1000Ntsc | Self::Sg1000IiNtsc | Self::Sc3000Ntsc => AudioBoard::Sg1000,
-            Self::Sc3000Pal => AudioBoard::Sc3000Pal,
-        }
-    }
-
-    #[must_use]
-    pub const fn lines_per_field(self) -> u16 {
-        if self.is_discrete_ti() {
-            self.ti_config().part.lines_per_field()
-        } else {
-            self.vdp_config().lines_per_field()
-        }
-    }
-
-    #[must_use]
-    pub const fn field_ticks(self) -> u64 {
-        self.dot_period() as u64 * DOTS_PER_LINE as u64 * self.lines_per_field() as u64
-    }
-
-    /// Board-local ticks between adjacent dots.
-    #[must_use]
-    pub const fn dot_period(self) -> u32 {
-        if matches!(self, Self::Sc3000Pal) {
-            2 * PalScClock::VIDEO_PERIOD.get()
-        } else {
-            DOT_PERIOD as u32
-        }
-    }
-
-    /// Keep a scanline of headroom at the end of the PAL SC epoch for
-    /// already scheduled CPU and TI service effects.
-    pub(super) const fn valid_cut(self, edge: u64) -> bool {
-        !matches!(self, Self::Sc3000Pal)
-            || edge
-                .checked_add(self.dot_period() as u64 * DOTS_PER_LINE as u64)
-                .is_some()
-    }
-
-    const fn ti_config(self) -> ti::Config {
-        if matches!(self, Self::Sc3000Pal) {
-            ti::Config::new(TiPart::Tms9929a, PalScClock::VIDEO_PERIOD)
-        } else {
-            ti::Config::new(TiPart::Tms9918a, TI_INPUT_TICKS)
-        }
-    }
-
-    const fn cpu_config(self) -> Z80Config {
-        if matches!(self, Self::Sc3000Pal) {
-            Z80Config {
-                period: PalScClock::CPU_PSG_PERIOD,
-                ..Z80_CONFIG
-            }
-        } else {
-            Z80_CONFIG
-        }
-    }
-
-    const fn cpu_period(self) -> u64 {
-        self.cpu_config().period.get() as u64
-    }
-
-    const fn irq_receiver(self) -> Receiver {
-        Receiver {
-            clock: ClockDef {
-                period: NonZeroU64::new(self.cpu_period()).unwrap(),
-                ..IRQ_RECEIVER.clock
-            },
-            ..IRQ_RECEIVER
-        }
-    }
-
-    #[must_use]
-    pub const fn key(self) -> &'static str {
-        match self {
-            Self::Sms2ExportNtsc => "sms2-export-ntsc",
-            Self::GameGear3155378Ntsc => "gg-315-5378-ntsc",
-            Self::Sms1ExportNtsc => "sms1-export-ntsc",
-            Self::SmsJapanNtsc => "sms-japan-ntsc",
-            Self::Mark3Ntsc => "mark-iii-ntsc",
-            Self::Sms1ExportPal => "sms1-export-pal",
-            Self::Sms2ExportPal => "sms2-export-pal",
-            Self::Sg1000Ntsc => "sg-1000-ntsc",
-            Self::Sg1000IiNtsc => "sg-1000-ii-171-5141-ntsc",
-            Self::Sc3000Ntsc => "sc-3000-ntsc",
-            Self::Sc3000Pal => "sc-3000-pal",
-        }
-    }
-
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Sms2ExportNtsc => "Master System II export NTSC",
-            Self::GameGear3155378Ntsc => "Game Gear export NTSC",
-            Self::Sms1ExportNtsc => "Master System I export NTSC",
-            Self::SmsJapanNtsc => "Japanese Master System NTSC",
-            Self::Mark3Ntsc => "Mark III NTSC",
-            Self::Sms1ExportPal => "Master System I export PAL",
-            Self::Sms2ExportPal => "Master System II export PAL",
-            Self::Sg1000Ntsc => "SG-1000 NTSC",
-            Self::Sg1000IiNtsc => "SG-1000 II (171-5141) NTSC",
-            Self::Sc3000Ntsc => "SC-3000 NTSC",
-            Self::Sc3000Pal => "SC-3000 PAL",
-        }
-    }
-
-    /// Profiles selectable before loading, independently of cartridge wiring.
-    pub const SMS_PROFILES: [Self; 6] = [
-        Self::Sms1ExportNtsc,
-        Self::Sms2ExportNtsc,
-        Self::SmsJapanNtsc,
-        Self::Mark3Ntsc,
-        Self::Sms1ExportPal,
-        Self::Sms2ExportPal,
-    ];
-
-    pub const SG_PROFILES: [Self; 4] = [
-        Self::Sg1000Ntsc,
-        Self::Sg1000IiNtsc,
-        Self::Sc3000Ntsc,
-        Self::Sc3000Pal,
-    ];
-
-    #[must_use]
-    pub const fn cartridge_system(self) -> cart::System {
-        match self {
-            Self::Sg1000Ntsc | Self::Sg1000IiNtsc => cart::System::Sg1000,
-            Self::Sc3000Ntsc | Self::Sc3000Pal => cart::System::Sc3000,
-            Self::GameGear3155378Ntsc => cart::System::GameGear,
-            _ => cart::System::MasterSystem,
-        }
-    }
-
-    /// Resolve a discrete profile. Headerless content defaults to NTSC.
-    #[must_use]
-    pub fn for_sg_cartridge(sc: bool, choice: Option<&str>) -> Self {
-        Self::SG_PROFILES
-            .into_iter()
-            .find(|board| board.is_sc() == sc && choice == Some(board.key()))
-            .unwrap_or(if sc {
-                Self::Sc3000Ntsc
-            } else {
-                Self::Sg1000Ntsc
-            })
-    }
-
-    /// Resolve the SMS board after the host has selected the family.
-    #[must_use]
-    pub fn for_sms_cartridge(payload: &[u8], choice: Option<&str>) -> Self {
-        Self::for_sms_cartridge_with_tv(payload, choice, false)
-    }
-
-    /// An explicit board wins over the host TV setting. The cartridge header
-    /// informs nationality only. PAL selects the default export SMS2 board.
-    #[must_use]
-    pub fn for_sms_cartridge_with_tv(payload: &[u8], choice: Option<&str>, pal: bool) -> Self {
-        Self::SMS_PROFILES
-            .into_iter()
-            .find(|board| choice == Some(board.key()))
-            .unwrap_or_else(|| {
-                if pal {
-                    Self::Sms2ExportPal
-                } else if cart::Header::parse(payload).is_some_and(|header| header.region == 3) {
-                    Self::SmsJapanNtsc
-                } else {
-                    Self::Sms2ExportNtsc
-                }
-            })
-    }
-
-    /// The optional firmware slot, shared by hosts.
-    #[must_use]
-    pub const fn bios_filename(self) -> Option<&'static str> {
-        match self {
-            Self::Sms2ExportNtsc | Self::Sms2ExportPal => Some("top-sms2.bin"),
-            Self::GameGear3155378Ntsc => Some("top-gg.bin"),
-            Self::Sms1ExportNtsc | Self::Sms1ExportPal => Some("top-sms1.bin"),
-            Self::SmsJapanNtsc => Some("top-sms-jp.bin"),
-            Self::Mark3Ntsc
-            | Self::Sg1000Ntsc
-            | Self::Sg1000IiNtsc
-            | Self::Sc3000Ntsc
-            | Self::Sc3000Pal => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn bios_capacity(self) -> usize {
-        match self {
-            Self::GameGear3155378Ntsc => 0x400,
-            Self::Mark3Ntsc
-            | Self::Sg1000Ntsc
-            | Self::Sg1000IiNtsc
-            | Self::Sc3000Ntsc
-            | Self::Sc3000Pal => 0,
-            _ => 0x40000,
-        }
-    }
-
-    const fn vdp_config(self) -> video::Config {
-        video::Config::new(self.vdp_revision(), self.is_pal())
-    }
-
-    const fn vdp_revision(self) -> video::Revision {
-        match self {
-            Self::Sms2ExportNtsc | Self::Sms2ExportPal => video::Revision::Sms2,
-            Self::Sms1ExportNtsc | Self::Sms1ExportPal | Self::SmsJapanNtsc | Self::Mark3Ntsc => {
-                video::Revision::Sms1
-            }
-            Self::GameGear3155378Ntsc => video::Revision::GameGear3155377,
-            _ => panic!("discrete TI board has no Sega VDP"),
-        }
-    }
-
-    /// The §3.2 direct-boot video seed for a Sega VDP board.
-    ///
-    /// # Panics
-    /// The discrete profiles have a separate TI preset.
-    #[must_use]
-    pub const fn video_boot(self) -> VideoBoot {
-        let revision = self.vdp_revision();
-        let registers = revision.boot_registers();
-        VideoBoot {
-            registers,
-            line_counter: registers[10],
-            vram: &[0; 0x4000],
-            cram: match revision {
-                video::Revision::Sms1 | video::Revision::Sms2 => {
-                    &[0; video::Revision::Sms2.cram_bytes()]
-                }
-                video::Revision::GameGear3155377 => {
-                    &[0; video::Revision::GameGear3155377.cram_bytes()]
-                }
-            },
-            address: 0,
-            code: 0,
-            read_buffer: 0,
-            pending_colour_byte: 0,
-            h_latch: 0,
-            status: 0,
-            second_command_byte: false,
-            frame_pending: false,
-            line_pending: false,
-            line: 0,
-            dot: 0,
-        }
-    }
-
-    /// The §3.2 logical PSG seed, in the specification's notation.
-    #[must_use]
-    pub const fn psg_boot(self) -> PsgBoot {
-        PsgBoot {
-            tone_periods: [0; 3],
-            counters: [0; 4],
-            outputs: [false; 4],
-            noise_control: 0,
-            divider_phase: 0,
-            latched_register: 0,
-            noise_shift: if self.is_discrete_ti() { 0 } else { 0x8000 },
-            attenuations: [15; 4],
-        }
-    }
-}
-
-/// The board-specific video preset from system spec §3.2.
-pub struct VideoBoot {
-    pub registers: [u8; 11],
-    pub line_counter: u8,
-    pub vram: &'static [u8],
-    pub cram: &'static [u8],
-    pub address: u16,
-    pub code: u8,
-    pub read_buffer: u8,
-    pub pending_colour_byte: u8,
-    pub h_latch: u8,
-    /// Clear frame and sprite flags. The VDP supplies idle low-bit readback.
-    pub status: u8,
-    pub second_command_byte: bool,
-    pub frame_pending: bool,
-    pub line_pending: bool,
-    pub line: u16,
-    pub dot: u16,
-}
-
-/// Logical reset values for the PSG, before chip-specific encoding.
-pub struct PsgBoot {
-    pub tone_periods: [u16; 3],
-    pub counters: [u16; 4],
-    pub outputs: [bool; 4],
-    pub noise_control: u8,
-    pub divider_phase: u8,
-    pub latched_register: u8,
-    pub noise_shift: u16,
-    pub attenuations: [u8; 4],
-}
-
-/// Timestamped input. Pad masks use the six low bits of `top_io::buttons`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SmsInput {
-    Peripheral {
-        port: SmsPort,
-        input: SmsPortInput,
-    },
-    PadA(u16),
-    PadB(u16),
-    /// The local pad and console button are one accepted host sample.
-    PadAWithConsole {
-        held: u16,
-        pressed: bool,
-    },
-    PadAWithReset {
-        held: u16,
-        pause: bool,
-        reset: bool,
-    },
-    Pause(bool),
-    Start(bool),
-    ScContact {
-        contact: ScContact,
-        pressed: bool,
-    },
-    /// Physical SMS1 Reset at $DD or the separate SC-3000 NMI key.
-    Reset(bool),
-    /// Restart the machine using its loaded boot mode at the current cut.
-    WarmReset,
-    DebugColour {
-        index: u8,
-        word: u16,
-    },
-}
 
 pub struct Sms;
 
-/// Retained native VDP output workspace. Samples are borrowed by the sink
-/// during the run, then the allocation is reused at the next cut.
-pub struct SmsOutput {
-    samples: Vec<VideoSample>,
-    pcm: Vec<[i16; 2]>,
-    first: Option<(u16, u16, u64)>,
+mod owner {
+    /// Capability of the Sega 8-bit family to edit, run and recover its machines.
+    pub struct Key(());
+    pub(super) const KEY: Key = Key(());
 }
 
-impl Default for SmsOutput {
-    /// Reserve capture for one native field.
-    fn default() -> Self {
-        Self::for_board(SmsBoard::Sms2ExportNtsc)
-    }
+impl MachineOwner for Sms {
+    type Key = owner::Key;
 }
 
-impl SmsOutput {
-    #[must_use]
-    pub fn for_board(board: SmsBoard) -> Self {
-        Self {
-            samples: Vec::with_capacity(
-                usize::from(board.lines_per_field())
-                    * usize::from(if board.is_discrete_ti() {
-                        ti::PICTURE_DOTS
-                    } else {
-                        SOURCE_WIDTH
-                    }),
-            ),
-            // One ordinary field at 48 kHz occupies fewer than 1,000 frames.
-            pcm: Vec::with_capacity(1_000),
-            first: None,
-        }
-    }
-
-    /// Physical raster row, source column and tick of the first sample.
-    #[must_use]
-    pub const fn first(&self) -> Option<(u16, u16, u64)> {
-        self.first
-    }
-    fn start_capture(&mut self, board: &mut SmsMachine) {
-        board.video_output = Some(core::mem::take(&mut self.samples));
-        board.audio.output = Some(core::mem::take(&mut self.pcm));
-    }
-
-    fn finish_video(
-        &mut self,
-        video: &mut impl FrameSink,
-        (start, end, origin): (u64, u64, u64),
-        period: u32,
-    ) {
-        let first = self
-            .samples
-            .partition_point(|sample| origin + sample.tick < start);
-        let last = self
-            .samples
-            .partition_point(|sample| origin + sample.tick < end);
-        let captured = &self.samples[first..last];
-        self.first = captured
-            .first()
-            .map(|sample| (sample.line, sample.x, origin + sample.tick));
-        let mut codes = [PixelCode(0); ti::PICTURE_DOTS as usize];
-        for line in captured.chunk_by(|a, b| a.line == b.line && a.x + 1 == b.x) {
-            for (dst, sample) in codes.iter_mut().zip(line) {
-                *dst = pixel_code(sample.signal);
-            }
-            video.span(
-                Span {
-                    raster: line[0].line,
-                    start: origin + line[0].tick,
-                    period: u64::from(period),
-                },
-                &codes[..line.len()],
-            );
-        }
-        self.samples.clear();
-    }
-}
-
-fn publish_sms_pcm(pcm: &mut Vec<[i16; 2]>, audio: &mut impl AudioSink, first: u64, end: u64) {
-    // Restore clears discarded provisional output before retained replay.
-    let elapsed = end.saturating_sub(first);
-    let count = usize::try_from(elapsed)
-        .unwrap_or(usize::MAX)
-        .min(pcm.len());
-    if count != 0 {
-        audio.push(PcmBatch {
-            first,
-            rate: top_audio::RATE,
-            frames: &pcm[..count],
-        });
-    }
-    pcm.clear();
-}
-
-/// Preserve each VDP's native source code on the family video interface.
-#[must_use]
-pub fn pixel_code(signal: VideoSignal) -> PixelCode {
-    use top_vdp::ti::TiOutput;
-    let ti = |output, index| {
-        let part = match output {
-            TiOutput::Composite => PixelCode::TI_COMPOSITE,
-            TiOutput::Component => PixelCode::TI_COMPONENT,
-        };
-        part | u32::from(index)
-    };
-    // Preserve border and sync observations in the family source flags.
-    PixelCode(match signal {
-        VideoSignal::Active(colour) => u32::from(colour),
-        VideoSignal::Border(colour) => (1 << 19) | u32::from(colour),
-        VideoSignal::ActiveRgb444(colour) => u32::from(colour),
-        VideoSignal::BorderRgb444(colour) => (1 << 19) | u32::from(colour),
-        VideoSignal::ActiveTi(output, index) => ti(output, index),
-        VideoSignal::BorderTi(output, index) => (1 << 19) | ti(output, index),
-        VideoSignal::Blank => 1 << 18,
-        VideoSignal::Sync => (1 << 18) | (1 << 20),
-    })
-}
-
-#[allow(clippy::large_enum_variant)] // Keep each chip inline with its existing RAM ownership.
-enum BoardVideo {
-    Sega(Vdp),
-    Ti(TiVdp),
-}
-
-impl BoardVideo {
-    fn sega(&self) -> Option<&Vdp> {
-        match self {
-            Self::Sega(vdp) => Some(vdp),
-            Self::Ti(_) => None,
-        }
-    }
-
-    fn sega_mut(&mut self) -> &mut Vdp {
-        match self {
-            Self::Sega(vdp) => vdp,
-            Self::Ti(_) => unreachable!("a Sega-only operation reached the TI VDP"),
-        }
-    }
+/// The extension traits of `System<Sms>` and `System<GgPair>`, for a glob import.
+pub mod prelude {
+    pub use super::{GgPairExt, GgPairStateExt, SmsDebugExt, SmsExt, SmsStateExt};
 }
 
 type BoardConfig = (SmsBoard, cart::Board, bool, Option<ti::Config>);
@@ -1225,6 +679,7 @@ impl Stateful for SmsMachine {
 
 impl Composition for Sms {
     type Machine = SmsMachine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
 
     fn reference_bounds(m: &SmsMachine, from: Time, target: Time) -> Option<(u64, u64)> {
         (from.domain == DomainId::Md
@@ -1352,13 +807,13 @@ impl SmsMachine {
     ) -> Result<(), (Time, &'static str)> {
         loop {
             let next = self.next_deadline();
-            if next.at >= exec.target {
+            if next.at >= exec.target() {
                 break;
             }
             debug_assert!(next.at >= from);
             self.step::<_, CPU>(next, exec, None)?;
         }
-        self.finish_cut(from, exec.target);
+        self.finish_cut(from, exec.target());
         Ok(())
     }
 
@@ -1418,15 +873,10 @@ impl SmsMachine {
             wiring.unwrap_or_else(|| cart::Board::for_payload(identity.bytes))
         };
         let ti = discrete.then(|| ti::Config {
-            hacks: VideoHacks::TI_DEFAULT
-                .with(
-                    HackId::TiVdpAccessPhase,
-                    hacks.used(HackId::TiVdpAccessPhase),
-                )
-                .with(
-                    HackId::ScBusRead,
-                    board.is_sc() && hacks.used(HackId::ScBusRead),
-                ),
+            hacks: VideoHacks::STRICT.with(
+                HackId::ScBusRead,
+                board.is_sc() && hacks.used(HackId::ScBusRead),
+            ),
             ..board.ti_config()
         });
         let cartridge = Cartridge::new(
@@ -1741,640 +1191,11 @@ impl SmsSessionIdentity {
     }
 }
 
-fn z80_continuation_digest() -> u64 {
-    top_z80::ENTRIES.iter().fold(0, |seed, entry| {
-        top_state::xxh64(
-            top_state::xxh64(seed, &entry.id.to_le_bytes()),
-            &entry.continuation.to_le_bytes(),
-        )
-    })
-}
-
-impl System<Sms> {
-    /// Direct boot a raw cartridge using the demo's default board.
-    ///
-    /// # Errors
-    /// Returns an error if the cartridge or machine layout cannot be built.
-    pub fn sms_direct_boot(
-        board: SmsBoard,
-        payload: Box<[u8]>,
-        instance: NonZeroU64,
-    ) -> Result<Self, StateError> {
-        Self::sms_boot_cartridge(board, payload, None, None, instance)
-    }
-
-    /// Direct boot an extracted cartridge with optional explicit wiring and
-    /// matching physical battery SRAM.
-    ///
-    /// # Errors
-    /// Returns an error if the save or machine layout does not match.
-    ///
-    pub fn sms_boot_cartridge(
-        board: SmsBoard,
-        payload: Box<[u8]>,
-        wiring: Option<cart::Board>,
-        save: Option<BatterySave<'_>>,
-        instance: NonZeroU64,
-    ) -> Result<Self, StateError> {
-        Self::sms_boot_with_firmware(board, payload, wiring, save, None, instance)
-    }
-
-    /// Boot with the selected board's optional firmware.
-    ///
-    /// # Errors
-    /// Rejects incompatible firmware, battery SRAM or machine layout.
-    pub fn sms_boot_with_firmware(
-        board: SmsBoard,
-        payload: Box<[u8]>,
-        wiring: Option<cart::Board>,
-        save: Option<BatterySave<'_>>,
-        bios: Option<SmsBios>,
-        instance: NonZeroU64,
-    ) -> Result<Self, StateError> {
-        Self::sms_boot_configured(board, payload, wiring, save, bios, false, instance)
-    }
-
-    /// Boot with the selected board, firmware and Enhanced PSG setting.
-    ///
-    /// # Errors
-    /// Rejects incompatible firmware, battery SRAM or machine layout.
-    pub fn sms_boot_configured(
-        board: SmsBoard,
-        payload: Box<[u8]>,
-        wiring: Option<cart::Board>,
-        save: Option<BatterySave<'_>>,
-        bios: Option<SmsBios>,
-        enhanced_psg: bool,
-        instance: NonZeroU64,
-    ) -> Result<Self, StateError> {
-        let machine = SmsMachine::power_on(
-            board,
-            payload,
-            wiring,
-            save,
-            bios,
-            enhanced_psg,
-            STANDALONE_PATHS,
-        )?;
-        Self::sync_board(machine, instance)
-    }
-
-    /// Construct a discrete SG/SC profile with explicitly selected hypotheses.
-    /// The ordinary direct-boot entry point selects the registered defaults.
-    ///
-    /// # Errors
-    /// Rejects Sega VDP boards and incompatible cartridge wiring or battery saves.
-    pub fn sg_boot_configured(
-        board: SmsBoard,
-        payload: Box<[u8]>,
-        wiring: Option<cart::Board>,
-        save: Option<BatterySave<'_>>,
-        hacks: VideoHacks,
-        instance: NonZeroU64,
-    ) -> Result<Self, StateError> {
-        if !board.is_discrete_ti() {
-            return Err(StateError::Identity);
-        }
-        let machine = SmsMachine::power_on_with_hacks(
-            board,
-            payload,
-            wiring,
-            save,
-            None,
-            false,
-            STANDALONE_PATHS,
-            hacks,
-        )?;
-        Self::sync_board(machine, instance)
-    }
-
-    fn sync_board(machine: SmsMachine, instance: NonZeroU64) -> Result<Self, StateError> {
-        let board = machine.config.0;
-        let enhanced_psg = machine.config.2;
-        let identity = machine.cartridge.identity();
-        let wiring = machine.config.1;
-        let mut digest = Sha256::new();
-        if let Some(ti) = machine.config.3 {
-            digest.update(SG_COLD_PRESET);
-            digest.update([board as u8, board.psg_config().variant as u8, ti.part as u8]);
-            digest.update(board.ticks_per_second().to_le_bytes());
-            digest.update(ti.input_ticks.get().to_le_bytes());
-            digest.update(board.cpu_config().period.get().to_le_bytes());
-            digest.update(ti.hacks.bits().to_le_bytes());
-        } else {
-            digest.update(b"SMS/GG VDP / SESSION1");
-            digest.update([
-                board as u8,
-                board.psg_config().variant as u8,
-                board.vdp_revision() as u8,
-            ]);
-        }
-        if board.is_pal() {
-            digest.update(board.ticks_per_second().to_le_bytes());
-            digest.update(board.field_ticks().to_le_bytes());
-        }
-        if board.has_fm() {
-            digest.update(b"YM2413 FM Sound Unit v1");
-        }
-        digest.update(wiring.identity_bytes());
-        digest.update(identity.bytes.to_le_bytes());
-        digest.update(identity.sha256);
-        if let Some(bios) = &machine.bios {
-            digest.update(bios.sha256());
-        }
-        if enhanced_psg {
-            digest.update(enhanced_psg::IDENTITY);
-        }
-        let mut fingerprint = [0; 16];
-        fingerprint.copy_from_slice(&digest.finalize()[..16]);
-
-        Synced::new(
-            machine,
-            instance,
-            &MachineIdentity {
-                fingerprint,
-                behaviour_epoch: if board.is_discrete_ti() {
-                    SG_BEHAVIOUR_EPOCH
-                } else if enhanced_psg {
-                    ENHANCED_PSG_EPOCH
-                } else {
-                    BEHAVIOUR_EPOCH
-                },
-                tables: TABLE.fingerprint(),
-                continuations: &[z80_continuation_digest()],
-                host_event_capacity: HOST_CAPACITY,
-            },
-        )
-        .map(Self::new)
-    }
-
-    /// Effective cold-boot enhancement identity and ordinary compatibility fields.
-    #[must_use]
-    pub const fn sms_session_identity(&self) -> SmsSessionIdentity {
-        let machine = &self.machine.sys;
-        SmsSessionIdentity {
-            discrete: if let Some(ti) = machine.config.3 {
-                Some(SgSessionIdentity {
-                    board: machine.config.0,
-                    payload: machine.cartridge.identity(),
-                    wiring: machine.config.1,
-                    silicon: ti.part,
-                    tick_rate: machine.config.0.ticks_per_second(),
-                    vdp_input_ticks: ti.input_ticks,
-                    cpu_psg_input_ticks: machine.config.0.cpu_config().period,
-                    cold_preset: SG_COLD_PRESET,
-                    hacks: ti.hacks,
-                })
-            } else {
-                None
-            },
-            enhanced_psg: if self.machine.sys.config.2 {
-                Some(enhanced_psg::REVISION)
-            } else {
-                None
-            },
-            fingerprint: self.machine.identity_fingerprint(),
-            behaviour_epoch: self.machine.behaviour_epoch(),
-            schema: self.machine.schema_digest(),
-        }
-    }
-
-    /// SHA-256 of the firmware selected at load, if booting with firmware.
-    #[must_use]
-    pub fn sms_bios_hash(&self) -> Option<[u8; 32]> {
-        self.machine.sys.bios.as_ref().map(SmsBios::sha256)
-    }
-
-    /// Raster origin for the next run. A reset already accepted at the
-    /// current cut starts a new field there.
-    #[must_use]
-    pub fn sms_field_origin(&self) -> u64 {
-        let bus = &self.machine.sys.bus;
-        let at = self.cut().edge;
-        if bus
-            .host
-            .iter()
-            .flatten()
-            .take_while(|change| change.at == at)
-            .any(|change| matches!(change.kind, InputKind::WarmReset))
-        {
-            at
-        } else {
-            bus.reset_at
-        }
-    }
-
-    #[must_use]
-    pub const fn sms_board(&self) -> SmsBoard {
-        self.machine.sys.config.0
-    }
-
-    /// Native Game Gear LCD region in source pixels for presentation.
-    #[must_use]
-    pub fn sms_lcd_aperture(&self) -> Option<video::VideoAperture> {
-        self.machine.sys.vdp.sega().and_then(Vdp::lcd_aperture)
-    }
-
-    #[must_use]
-    pub const fn sms_cpu(&self) -> &Z80State {
-        self.machine.sys.cpu.state()
-    }
-
-    #[must_use]
-    pub fn sms_wram(&self) -> &[u8] {
-        self.machine.sys.wram.bytes()
-    }
-
-    /// Import one physical work RAM page at the current cut.
-    ///
-    /// # Errors
-    /// Refuses a provisional cut or an invalid page or page length.
-    pub fn sms_import_wram(&mut self, page: usize, bytes: &[u8]) -> Result<bool, PageImportError> {
-        self.machine
-            .import_page(self.machine.sys.wram.id(), page, bytes)
-    }
-
-    /// Install the session's enabled cheat patches on the cartridge
-    /// ROM read path. Session state only.
-    pub fn set_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
-        self.machine.sys.cartridge.set_cheats(patches.clone());
-        top_cheats::Support::FULL
-    }
-
-    /// Apply one field of cheat RAM writes at the current cut. Z80
-    /// addresses `0xC000..0x10000` reach work RAM (mirrored in its
-    /// physical size); writes elsewhere change nothing. Returns true
-    /// when a page changed.
-    pub fn apply_cheat_ram(&mut self, patches: &top_cheats::Patches) -> bool {
-        struct Region<'a> {
-            bytes: &'a mut [u8],
-        }
-        impl top_cheats::Memory for Region<'_> {
-            fn write_byte(&mut self, address: u32, value: u8) {
-                if (0xC000..=0xFFFF).contains(&address) && !self.bytes.is_empty() {
-                    let index = (address - 0xC000) as usize % self.bytes.len();
-                    self.bytes[index] = value;
-                }
-            }
-
-            fn write_word(&mut self, address: u32, bytes: [u8; 2]) {
-                // Whole word or nothing: a word at 0xFFFF must not
-                // wrap its second byte to the start of work RAM. The
-                // high byte stays in the mirrored window only when
-                // both bytes are below 0x10000.
-                if !(0xC000..0xFFFF).contains(&address) || self.bytes.len() < 2 {
-                    return;
-                }
-                self.write_byte(address, bytes[0]);
-                self.write_byte(address + 1, bytes[1]);
-            }
-        }
-        if patches.ram_is_empty() {
-            return false;
-        }
-        let current = self.sms_wram();
-        let mut copy = current.to_vec();
-        top_cheats::apply_ram(
-            top_cheats::System::MasterSystem,
-            patches,
-            &mut Region { bytes: &mut copy },
-        );
-        let pages: alloc::vec::Vec<(usize, alloc::vec::Vec<u8>)> = copy
-            .chunks(top_state::PAGE)
-            .zip(current.chunks(top_state::PAGE))
-            .enumerate()
-            .filter(|(_, (new, old))| new != old)
-            .map(|(page, (new, _))| (page, new.to_vec()))
-            .collect();
-        let mut changed = false;
-        for (page, bytes) in pages {
-            changed |= self.sms_import_wram(page, &bytes).unwrap_or(false);
-        }
-        changed
-    }
-
-    /// Import one physical battery RAM page at the current cut.
-    ///
-    /// # Errors
-    /// Refuses a provisional cut, missing SRAM, or an invalid page or page length.
-    pub fn sms_import_sram(&mut self, page: usize, bytes: &[u8]) -> Result<bool, PageImportError> {
-        if self.sms_battery_save().is_none() {
-            return Err(PageImportError::MissingBlock);
-        }
-        self.sms_import_cart_ram(page, bytes)
-    }
-
-    /// Import a physical cartridge RAM page at the current cut.
-    ///
-    /// # Errors
-    /// Refuses a provisional cut, missing RAM, or an invalid page or page length.
-    pub fn sms_import_cart_ram(
-        &mut self,
-        page: usize,
-        bytes: &[u8],
-    ) -> Result<bool, PageImportError> {
-        let sram = self
-            .machine
-            .sys
-            .cartridge
-            .sram()
-            .ok_or(PageImportError::MissingBlock)?;
-        self.machine.import_page(sram.id(), page, bytes)
-    }
-
-    /// Attached peripheral after all changes already admitted at this cut.
-    #[must_use]
-    pub fn sms_port_device(&self, port: SmsPort) -> SmsDevice {
-        let bus = &self.machine.sys.bus;
-        bus.host
-            .iter()
-            .flatten()
-            .take_while(|event| event.at <= self.cut().edge)
-            .filter_map(|event| event.kind.peripheral())
-            .filter_map(|(index, device)| (index == port as usize).then_some(device))
-            .last()
-            .unwrap_or_else(|| bus.io.port_device(port))
-    }
-
-    /// Current knob position, centered if a paddle has yet to send input.
-    #[must_use]
-    pub fn sms_paddle_position(&self, port: SmsPort) -> u8 {
-        self.machine.sys.bus.io.paddle_position(port)
-    }
-
-    /// Most recent `SegaScope` shutter selection, if the program has written one.
-    #[must_use]
-    pub const fn sms_shutter_eye(&self) -> Option<ShutterEye> {
-        self.machine.sys.bus.io.shutter
-    }
-
-    /// Shutter selection at the first pixel of the last started field.
-    #[must_use]
-    pub const fn sms_picture_eye(&self) -> Option<ShutterEye> {
-        self.machine.sys.bus.io.picture_eye
-    }
-
-    #[must_use]
-    pub fn sms_video_aperture(&self) -> Option<VideoAperture> {
-        if self.sms_board().is_gg() {
-            self.sms_lcd_aperture()
-        } else {
-            Some(VideoAperture {
-                x: 0,
-                y: 0,
-                width: if self.sms_board().is_discrete_ti() {
-                    ti::PICTURE_DOTS
-                } else {
-                    SOURCE_WIDTH
-                },
-                height: self
-                    .machine
-                    .sys
-                    .vdp
-                    .sega()
-                    .map_or(ti::ACTIVE_LINES, Vdp::height),
-            })
-        }
-    }
-
-    #[must_use]
-    pub fn sms_save_bytes(&self) -> &[u8] {
-        self.sms_battery_save().map_or(&[], |save| save.bytes)
-    }
-
-    /// Current physical battery bytes and the key used to reopen them.
-    #[must_use]
-    pub fn sms_battery_save(&self) -> Option<BatterySave<'_>> {
-        self.machine.sys.cartridge.battery_save()
-    }
-
-    /// Physical cartridge RAM, including volatile BASIC/expansion memory.
-    #[must_use]
-    pub fn sms_cart_ram(&self) -> &[u8] {
-        self.machine
-            .sys
-            .cartridge
-            .sram()
-            .map_or(&[], MemBlock::bytes)
-    }
-
-    #[must_use]
-    pub fn sms_fired_hacks(&self) -> VideoHacks {
-        let m = &self.machine.sys;
-        let video = if let BoardVideo::Ti(vdp) = &m.vdp {
-            vdp.fired_hacks()
-        } else {
-            VideoHacks::STRICT
-        };
-        video.with(HackId::ScBusRead, m.sc.is_some_and(|io| io.bus_read_fired))
-    }
-
-    #[must_use]
-    pub const fn sms_memory_control(&self) -> u8 {
-        self.machine.sys.bus.io.memory_control
-    }
-
-    /// Index of the first PCM frame at or after the machine cut.
-    #[must_use]
-    pub const fn sms_audio_position(&self) -> u64 {
-        self.machine.sys.audio.mixer.index()
-    }
-
-    /// Current unmasked mono PSG level, in thousandths of one channel's
-    /// full-scale level. GG's built-in speaker uses this mix. This is an
-    /// instantaneous reading. The 48 kHz host stream carries the headphone pair.
-    #[must_use]
-    pub fn sms_psg_mono_level(&self) -> i32 {
-        self.machine.sys.audio.mono_level()
-    }
-
-    /// Run an exclusive interval and publish its canonical PCM on the
-    /// power-on anchored 48 kHz grid. Native GG delivers the headphone pair.
-    pub fn run_with_audio<X: Exec>(
-        &mut self,
-        exec: &mut X,
-        target: Time,
-        recovery: &mut top_state::Slot<SmsMachine>,
-        audio: &mut impl AudioSink,
-    ) -> RunOutcome<<X::Obs as top_bus::Observer>::Reason>
-    where
-        X::Obs: Rewind,
-    {
-        self.capture_pcm(&mut Vec::new(), audio, |system| {
-            system.run_until(exec, target, recovery)
-        })
-    }
-
-    /// Capture the native VDP and PCM streams from the retained part of an
-    /// exclusive interval. The reusable output workspace never enters state.
-    pub fn run_with_sms_output<X: Exec>(
-        &mut self,
-        exec: &mut X,
-        target: Time,
-        recovery: &mut top_state::Slot<SmsMachine>,
-        output: &mut SmsOutput,
-        video: &mut impl FrameSink,
-        audio: &mut impl AudioSink,
-    ) -> RunOutcome<<X::Obs as top_bus::Observer>::Reason>
-    where
-        X::Obs: Rewind,
-    {
-        self.capture_sms_output(output, video, audio, |system| {
-            system.run_until(exec, target, recovery)
-        })
-    }
-
-    fn capture_sms_output<R>(
-        &mut self,
-        output: &mut SmsOutput,
-        video: &mut impl FrameSink,
-        audio: &mut impl AudioSink,
-        run: impl FnOnce(&mut Self) -> RunOutcome<R>,
-    ) -> RunOutcome<R> {
-        let start = self.cut().edge;
-        let origin = self.sms_field_origin();
-        self.machine.sys.video_output = Some(core::mem::take(&mut output.samples));
-        let outcome = self.capture_pcm(&mut output.pcm, audio, run);
-        output.samples = self.machine.sys.video_output.take().unwrap_or_default();
-        let end = self.cut().edge;
-        output.finish_video(video, (start, end, origin), self.sms_board().dot_period());
-        outcome
-    }
-
-    fn capture_pcm<R>(
-        &mut self,
-        pcm: &mut Vec<[i16; 2]>,
-        audio: &mut impl AudioSink,
-        run: impl FnOnce(&mut Self) -> RunOutcome<R>,
-    ) -> RunOutcome<R> {
-        let first = self.sms_audio_position();
-        self.machine.sys.audio.output = Some(core::mem::take(pcm));
-        let outcome = run(self);
-        *pcm = self.machine.sys.audio.output.take().unwrap_or_default();
-        publish_sms_pcm(pcm, audio, first, self.sms_audio_position());
-        outcome
-    }
-
-    /// Diff a frame-boundary keyboard sample against the admitted SC levels.
-    /// The queue stores physical edges in contact ID order, followed by RESET.
-    ///
-    /// # Errors
-    /// Rejects other boards, unwired contacts or insufficient queue space.
-    pub fn sample_sc_keyboard(&mut self, rows: [u16; 7], reset: bool) -> Result<(), SubmitError> {
-        let at = self.cut();
-        let sys = &self.machine.sys;
-        let mut io = sys.sc.ok_or(SubmitError::Invalid)?;
-        if rows
-            .iter()
-            .zip(ScContact::WIRED)
-            .any(|(&held, wired)| held & !wired != 0)
-        {
-            return Err(SubmitError::Invalid);
-        }
-
-        // Include edges already queued at this cut, for instance during a
-        // controller change or immediately after restoring a saved queue.
-        // SC RESET drives the NMI input shared with the consoles' Pause
-        // switch. The separate CPU reset latch belongs to SMS1.
-        let mut was_reset = sys.bus.io.pause.level != 0;
-        for change in sys
-            .bus
-            .host
-            .iter()
-            .map_while(Option::as_ref)
-            .take_while(|c| c.at == at.edge)
-        {
-            match change.kind {
-                InputKind::ScContact => io.set_contact(change.value.to_le_bytes()[0]),
-                InputKind::Reset => was_reset = change.value != 0,
-                InputKind::WarmReset => {
-                    io = ScIo::COLD;
-                    was_reset = false;
-                }
-                _ => {}
-            }
-        }
-        let changed = core::array::from_fn::<_, 7, _>(|row| io.contacts[row] ^ rows[row]);
-        let count = changed
-            .iter()
-            .map(|mask| mask.count_ones() as usize)
-            .sum::<usize>()
-            + usize::from(was_reset != reset);
-        if count > self.sms_input_slots_remaining() {
-            return Err(SubmitError::Full);
-        }
-        for (row, mask) in (0u8..).zip(changed) {
-            for bit in 0..12 {
-                if mask & (1 << bit) != 0
-                    && let Some(contact) = ScContact::new(row, bit)
-                {
-                    self.submit_input(
-                        at,
-                        SmsInput::ScContact {
-                            contact,
-                            pressed: rows[usize::from(row)] & (1 << bit) != 0,
-                        },
-                    )?;
-                }
-            }
-        }
-        if was_reset != reset {
-            self.submit_input(at, SmsInput::Reset(reset))?;
-        }
-        Ok(())
-    }
-
-    /// Number of timestamped host changes that can be admitted immediately.
-    #[must_use]
-    pub fn sms_input_slots_remaining(&self) -> usize {
-        self.machine.sys.bus.input_slots_remaining()
-    }
-
-    /// Queue a change in MD reference ticks. Same-tick changes apply in
-    /// acceptance order before the CPU samples its inputs.
-    ///
-    /// # Errors
-    /// Rejects a past tick, an unsupported input/time, or a full queue.
-    pub fn submit_input(&mut self, at: Time, input: SmsInput) -> Result<(), SubmitError> {
-        let change = if let SmsInput::DebugColour { index, word } = input {
-            let gg = self.sms_board().is_gg();
-            if index >= 32 || word > if gg { 0xfff } else { 0x3f } {
-                return Err(SubmitError::Invalid);
-            }
-            let (kind, value) = if gg {
-                let kind = if index < 16 {
-                    InputKind::DebugColourGg
-                } else {
-                    InputKind::DebugColourGgUpper
-                };
-                (kind, u16::from(index & 15) << 12 | word)
-            } else {
-                (InputKind::DebugColourSms, u16::from(index) << 6 | word)
-            };
-            HostChange {
-                at: at.edge,
-                kind,
-                value: u32::from(value),
-            }
-        } else {
-            HostChange::new(at.edge, input)
-        };
-        let (board, cut) = (self.sms_board(), self.cut());
-        self.machine.sys.bus.submit(board, at, cut, change)?;
-        if matches!(input, SmsInput::WarmReset) {
-            self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        }
-        // An NMI transition admitted at the cut can suppress a pending
-        // instruction start. A later input or a CRAM edit cannot replace it.
-        if at == self.cut()
-            && !self.sms_board().is_gg()
-            && (matches!(
-                change.kind,
-                InputKind::Pause | InputKind::PadAWithConsole | InputKind::PadAWithReset
-            ) || board.is_sc() && matches!(change.kind, InputKind::Reset))
-        {
-            self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        }
-        Ok(())
-    }
+#[derive(Clone, Copy)]
+pub enum SmsDebugMemory {
+    Rom,
+    Wram,
+    Vram,
+    Cram,
+    Sram,
 }

@@ -11,8 +11,9 @@ use top_core::{
     Inspect, Slot, SubmitError, System, av,
     cartridge::lynx::{BootMode, CatalogueStatus, Model, Resolved, Rotation, SaveWarning},
     lynx::{
-        FIELD_MAX, Lynx, LynxBoot, LynxClaim, LynxConfig, LynxError, LynxField, LynxInput,
-        LynxModel, LynxSaveError, LynxVideoArena, Machine, check_lynx_claim,
+        FIELD_MAX, Lynx, LynxBoot, LynxClaim, LynxConfig, LynxDebugExt, LynxError, LynxExt,
+        LynxField, LynxInput, LynxModel, LynxRunExt, LynxSaveError, LynxVideoArena, Machine,
+        check_lynx_claim,
     },
 };
 use top_host_api::{

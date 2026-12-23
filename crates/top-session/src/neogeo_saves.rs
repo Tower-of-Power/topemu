@@ -13,6 +13,7 @@
 //! - Feeds [`Writer`] from confirmed cuts only, never from live cursors or
 //!   speculative run-ahead frames.
 use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
+use top_core::neogeo::prelude::*;
 use top_core::{
     SubmitError, System, Time,
     neogeo::{

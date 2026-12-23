@@ -292,7 +292,7 @@ impl Capture {
                 master: PCFX_CPU_MASTER,
                 pc,
                 at,
-            } if self.trace.is_some() || self.live.profiler.is_some() => {
+            } => {
                 let registers = self
                     .live
                     .registers
@@ -451,9 +451,6 @@ impl Capture {
             start.registers = None;
             start.trace = false;
         }
-        if self.live.profiler.is_none() {
-            self.abandon();
-        }
     }
 
     pub(crate) fn trace_view(&self) -> TraceLogView {
@@ -568,9 +565,17 @@ impl Capture {
             if let Some(start) = self.live.start.as_mut() {
                 start.profile = false;
             }
-            if self.trace.is_none() {
-                self.abandon();
-            }
+        }
+    }
+
+    /// Include the instruction that starts at a stop in collectors that were
+    /// enabled there. One that is further along stays out.
+    pub(crate) fn admit_start(&mut self, cut: Time) {
+        if let Some(start) = self.live.start.as_mut()
+            && start.at.edge + 1 == cut.edge
+        {
+            start.trace |= self.trace.is_some();
+            start.profile |= self.live.profiler.is_some();
         }
     }
 

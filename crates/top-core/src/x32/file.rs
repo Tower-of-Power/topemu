@@ -320,7 +320,7 @@ impl Configuration {
         overlay: &[u8],
         boot_profile: u8,
         wdt: bool,
-        policy: super::map::BootPolicy,
+        strict: bool,
     ) -> Self {
         let mut tables = [0; 24];
         for (out, kind) in
@@ -350,9 +350,11 @@ impl Configuration {
                 boot_profile,
                 u8::from(LINK),
                 u8::from(wdt),
-                u8::from(policy.comm),
-                u8::from(policy.ren),
-                u8::from(policy.strict),
+                // Former HACK-0018 and HACK-0019 switches, fixed at their
+                // default so files saved with it still match.
+                1,
+                1,
+                u8::from(strict),
             ],
             tables,
         }

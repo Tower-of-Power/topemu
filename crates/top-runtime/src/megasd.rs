@@ -25,9 +25,6 @@ use std::{
 };
 use top_session::{MegaSdContent, MegaSdFirmware, NativeSession};
 
-pub const HACK: &str =
-    "HACK-0020: provisional MegaSD command timing, reset, volume, fade and mixing";
-
 /// Imported once, then shared by staged launches without copying PCM.
 pub struct MegaSdMedia {
     pub pack: top_content::MdPlusPack,

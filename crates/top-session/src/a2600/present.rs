@@ -17,7 +17,7 @@ use top_core::{
     av::{Field, PixelCode},
 };
 
-use super::palette_data::{NTSC, PAL, SECAM};
+use crate::tia::palette_data::{NTSC, PAL, SECAM};
 
 /// Visible pixels per line: colour clocks 68 to 227.
 pub const WIDTH: usize = 160;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Unit tests for `top-upd77c25` covering all core fixtures from
-//! `crates/top-core/src/snes/chips/nec_dsp.rs` §Fixture list.
+//! `crates/top-snes/src/chips/nec_dsp.rs` §Fixture list.
 
 use alloc::{vec, vec::Vec};
 use top_state::Pod;

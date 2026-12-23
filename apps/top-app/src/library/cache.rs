@@ -226,6 +226,7 @@ pub(super) mod family {
             Family::Fds,
             Family::Lynx,
             Family::Atari5200,
+            Family::Atari8Bit,
             Family::PcEngine,
             Family::SuperGrafx,
             Family::GameBoyAdvance,

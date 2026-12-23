@@ -27,7 +27,7 @@ use top_time::{DomainTimebase, DriveClock, Time, Timebase};
 use super::{
     Boot, CLOCK, CdBios, CdConfig, CdMachine, CdPlayView, Crossing, Frame, FrameSource, MD,
     MediaFault, Stream, Unknown, Window, cdc, cdd,
-    gate::{Gate, Port},
+    gate::{self, Gate, Port},
     graphics, pcm,
     sub::{self, IPL, Island, Lines, cd},
 };
@@ -452,16 +452,14 @@ impl<const PAC: bool> SubPeripherals<'_, PAC> {
                 break;
             }
             if self.gate.graphics.occupied_until() == Some(edge) {
-                let result = self
-                    .gate
-                    .graphics
-                    .effect_diagnostic(
-                        self.word,
-                        self.gate.word.stamp_priority(),
-                        false,
-                        self.diagnostics,
-                    )
-                    .map_err(|why| (cd(edge), why.into()))?;
+                let result = graphics::effect_diagnostic(
+                    &mut self.gate.graphics,
+                    self.word,
+                    self.gate.word.stamp_priority(),
+                    false,
+                    self.diagnostics,
+                )
+                .map_err(|why| (cd(edge), why.into()))?;
                 if result.finished {
                     self.gate.stamp_done();
                     self.drive_ipl(t, cd(edge));
@@ -766,7 +764,7 @@ impl CdMachine {
             target,
             |md, exec, from, limit, _, port| {
                 let mut cursor = from;
-                exec.md_window(from, limit, |exec, start| {
+                exec.fault_window(from, limit, |exec, start| {
                     cursor = md.run_cd::<_, true, PAC>(exec, start, port);
                 });
                 cursor
@@ -1384,7 +1382,12 @@ impl CdPlayView<'_> {
             let pending_eff = self.c.cycle.pending_effect();
             if phase == RecordPhase::Granted && self.c.cycle.timing().end.is_none() {
                 // Check whether Word RAM ownership changed outside `main_effect` (e.g. test hook).
-                if !self.c.gate.word.sub_wait::<PAC>(self.c.cycle.req().addr) {
+                if !self
+                    .c
+                    .gate
+                    .word
+                    .sub_wait(crate::mld::sub_address::<PAC>(self.c.cycle.req().addr))
+                {
                     self.wake_word::<PAC>(t, cd(cur))?;
                     continue;
                 }
@@ -1755,7 +1758,7 @@ impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks> SubPlayBus<'_, PAC, LOOKA
 
     fn word_ram_timing(&mut self, req: &CycleReq, at: u64, clocks: u32) -> (bool, u64) {
         let mode = self.periph.gate.word;
-        let wait = mode.sub_wait::<PAC>(req.addr);
+        let wait = mode.sub_wait(crate::mld::sub_address::<PAC>(req.addr));
         self.periph.lines.word_mode = mode;
         if wait {
             self.periph.lines.arbitration = None;
@@ -2128,20 +2131,21 @@ impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks> SubPlayBus<'_, PAC, LOOKA
                 }
                 let owned_before = self.periph.gate.word.main_blocked();
                 let level_before = self.periph.gate.level();
-                let res =
-                    match self
-                        .periph
-                        .gate
-                        .register_sub::<PAC>(off, req, base_end, self.periph.pac)
-                    {
-                        Ok(w) => w,
-                        Err(why) => {
-                            self.error = Some((cd(base_end), why.into()));
-                            return Access::Posted;
-                        }
-                    };
+                let res = match gate::register_sub::<PAC>(
+                    self.periph.gate,
+                    off,
+                    req,
+                    base_end,
+                    self.periph.pac,
+                ) {
+                    Ok(w) => w,
+                    Err(why) => {
+                        self.error = Some((cd(base_end), why.into()));
+                        return Access::Posted;
+                    }
+                };
                 if off == 2 && req.kind.is_write() && self.periph.diagnostics.enabled() {
-                    self.periph.gate.note_word_ram(self.periph.diagnostics);
+                    gate::note_word_ram(self.periph.gate, self.periph.diagnostics);
                 }
                 if !owned_before && self.periph.gate.word.main_blocked() {
                     self.periph.gate.graphics.release(base_end);

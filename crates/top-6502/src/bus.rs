@@ -3,7 +3,7 @@ use core::fmt;
 
 use top_state::Pod;
 
-use crate::{Cpu, Profile};
+use crate::{Cpu, Profile, Sally};
 
 /// The role of a transfer in the CPU microsequence, independent of its address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -77,6 +77,21 @@ pub struct Lines {
     pub nmi_low: bool,
     #[id(3)]
     pub so_low: bool,
+}
+
+/// Arbitration inputs at the start of a cycle, separate from the lines
+/// sampled during the cycle. HALT is connected on SALLY.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GrantPins {
+    pub rdy_low: bool,
+    pub halt_low: bool,
+}
+
+impl GrantPins {
+    pub const RELEASED: Self = Self {
+        rdy_low: false,
+        halt_low: false,
+    };
 }
 
 /// Absolute board ticks for a granted access. A `None` edge is still open.
@@ -181,10 +196,17 @@ impl<P: Profile> Cpu<P> {
     /// # Errors
     /// The request must be pending and eligible for a hold.
     pub fn hold(&mut self, id: u64, lines: Lines) -> Result<(), BusError> {
-        let request = self.pending(id)?;
-        debug_assert!(request.hold_eligible);
-        if !request.hold_eligible {
-            return Err(BusError::IneligibleHold);
+        // Every request of a HALT profile can wait, so skip building it.
+        if P::HOLD_WRITES {
+            if !self.offers(id) {
+                return Err(BusError::WrongRequest);
+            }
+        } else {
+            let request = self.pending(id)?;
+            debug_assert!(request.hold_eligible);
+            if !request.hold_eligible {
+                return Err(BusError::IneligibleHold);
+            }
         }
         self.on_hold(lines);
         Ok(())
@@ -251,10 +273,26 @@ impl<P: Profile> Cpu<P> {
         apply: impl FnOnce(Proposal) -> u8,
     ) -> Result<Transfer, BusError> {
         let proposal = self.current_request();
-        let receipt = self.receipt_mut(id)?;
-        if receipt.timing.effect != Some(at) || receipt.data.is_some() {
-            return Err(BusError::PhaseNotDue);
+        if proposal.id != id {
+            return Err(BusError::WrongRequest);
         }
+        self.effect_on(proposal, at, apply)
+    }
+
+    /// [`Self::effect`] for a board that still holds the request it read
+    /// from [`Self::in_flight`] at this same edge.
+    ///
+    /// # Errors
+    /// As [`Self::effect`].
+    #[inline]
+    pub fn effect_on(
+        &mut self,
+        proposal: Proposal,
+        at: u64,
+        apply: impl FnOnce(Proposal) -> u8,
+    ) -> Result<Transfer, BusError> {
+        debug_assert_eq!(proposal, self.current_request());
+        let receipt = self.effect_receipt(proposal.id, at)?;
         let read = apply(proposal);
         let data = match proposal.direction {
             Direction::Read => read,
@@ -262,6 +300,24 @@ impl<P: Profile> Cpu<P> {
         };
         receipt.data = Some(data);
         Ok(Transfer { proposal, data })
+    }
+
+    /// Record the byte from a strobe the board already decoded and applied.
+    /// For writes the caller passes the byte driven by the proposal.
+    ///
+    /// # Errors
+    /// The identified effect must be due and previously unconsumed.
+    pub fn capture_effect(&mut self, id: u64, at: u64, data: u8) -> Result<(), BusError> {
+        self.effect_receipt(id, at)?.data = Some(data);
+        Ok(())
+    }
+
+    fn effect_receipt(&mut self, id: u64, at: u64) -> Result<&mut Receipt, BusError> {
+        let receipt = self.receipt_mut(id)?;
+        if receipt.timing.effect != Some(at) || receipt.data.is_some() {
+            return Err(BusError::PhaseNotDue);
+        }
+        Ok(receipt)
     }
 
     /// Deliver the captured byte and lines once, returning elapsed board
@@ -286,6 +342,57 @@ impl<P: Profile> Cpu<P> {
         Ok(cost)
     }
 
+    /// Deliver the sampled byte and lines of the current occupied cycle.
+    ///
+    /// # Errors
+    /// The board must have captured the effect and sample, and the cycle
+    /// must end at this tick.
+    #[inline]
+    pub fn complete_current(&mut self, at: u64) -> Result<u64, BusError> {
+        self.complete(self.state.id, at)
+    }
+
+    /// Complete a cycle whose board grant, strobe and line sample are settled.
+    /// Pass the sampled read byte or the byte driven by the write proposal.
+    /// The resulting CPU state is bit-identical to grant, sample, effect
+    /// and completion of the same cycle, including the empty receipt and
+    /// the next proposal. The board must keep the completion edge strictly
+    /// inside its current observation boundary.
+    ///
+    /// # Errors
+    /// Returns `WrongRequest` for reset, an occupied receipt, or a stale
+    /// proposal identity. Returns `PhaseNotDue` if RDY holds the read or
+    /// SALLY's HALT input is asserted. An error leaves the CPU unchanged.
+    #[inline]
+    pub fn complete_uninterrupted(
+        &mut self,
+        id: u64,
+        data: u8,
+        lines: Lines,
+        pins: GrantPins,
+    ) -> Result<(), BusError> {
+        if !self.offers(id) {
+            return Err(BusError::WrongRequest);
+        }
+        if (P::ID == Sally::ID && pins.halt_low)
+            || (pins.rdy_low && self.current_request().would_read_now())
+        {
+            return Err(BusError::PhaseNotDue);
+        }
+        self.advance(data, lines);
+        Ok(())
+    }
+
+    /// The id of an occupied cycle, without rebuilding its request.
+    #[must_use]
+    pub const fn occupied(&self) -> Option<u64> {
+        if self.state.receipt.is_some() {
+            Some(self.state.id)
+        } else {
+            None
+        }
+    }
+
     /// Timing of an occupied cycle, including open edges, for scheduling.
     #[must_use]
     pub fn in_flight(&self) -> Option<(Proposal, u64, Timing)> {
@@ -306,5 +413,60 @@ impl<P: Profile> Cpu<P> {
             .as_mut()
             .filter(|_| self.state.id == id)
             .ok_or(BusError::WrongRequest)
+    }
+}
+
+impl Cpu<Sally> {
+    /// Begin an uninterrupted, pre-arbitrated slot. The board must have
+    /// granted the bus, released RES and included both halves in the run.
+    /// Any previous receipt must have both its byte and lines captured and
+    /// be due at `at`. Finish with [`Self::sample_granted_slot`] before
+    /// exposing CPU state or making any other CPU call.
+    ///
+    /// # Panics
+    /// Panics if the previous occupied cycle has no effect byte or line sample.
+    #[must_use]
+    #[inline]
+    pub fn begin_granted_slot(&mut self, at: u64) -> (u16, Direction) {
+        if let Some(receipt) = &self.state.receipt {
+            debug_assert_eq!(receipt.timing.end, Some(at));
+            if let (Some(data), Some(lines)) = (receipt.data, receipt.lines) {
+                self.state.receipt = None;
+                self.advance(data, lines);
+            } else {
+                unreachable!("previous SALLY transfer must be sampled");
+            }
+        }
+        debug_assert!(self.offers(self.state.id));
+        let (address, direction, _) = self.request_access();
+        (self.driven_address(address), direction)
+    }
+
+    /// Record the effect byte and pin sample of a slot begun with
+    /// [`Self::begin_granted_slot`]. Pass the byte driven by the CPU for a
+    /// write and its sampled bus byte for a read. Both effects occur at
+    /// `phi2`, with `at <= phi2 < end`.
+    ///
+    /// # Panics
+    /// Debug builds check that the CPU can grant a cycle and the edges are ordered.
+    #[inline]
+    pub fn sample_granted_slot(&mut self, at: u64, phi2: u64, end: u64, data: u8, lines: Lines) {
+        debug_assert!(self.offers(self.state.id));
+        debug_assert!(at <= phi2 && phi2 < end);
+        self.state.receipt = Some(Receipt {
+            grant: at,
+            timing: Timing::timed(phi2, phi2, end),
+            data: Some(data),
+            lines: Some(lines),
+        });
+    }
+
+    /// Sample a denied slot without constructing its bus pins. SALLY can
+    /// hold every offered cycle, and offers none while RES is asserted.
+    #[inline]
+    pub fn hold_offered_cycle(&mut self, lines: Lines) {
+        if self.offers(self.state.id) {
+            self.on_hold(lines);
+        }
     }
 }

@@ -1,23 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
 use top_6502::Snapshot;
 use top_state::{
-    Form, MemBlock, Pod, Put, Scratch, StateError, Stateful,
+    MemBlock, Pod, Put, Scratch, StateError, Stateful,
     file::{
-        self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
-        PowerOn, Schema, Visitor,
+        self, Directory, Error, FileMachine, Identity, IdentityField, PowerOn, Schema, Visitor,
     },
 };
 
 use super::{
-    A2600, CART_PATH, COLOUR_TICKS, CPU_PATH, CPU_TICKS, Config, Cpu, Direction, DomainId,
-    InputPins, Lines, M6507, MAX_CUT, Machine, RIOT_PATH, Registers, System, TIA_PATH, Time,
-    Timing, VideoStandard, eeprom,
-    io::{A2600InputChange, Controller, Jack, mates},
-};
-use super::{
     A2600BoardState,
     audio::TiaSound,
     cart::{Geometry, Latches},
+};
+use super::{
+    CART_PATH, COLOUR_TICKS, CPU_PATH, CPU_TICKS, Config, Cpu, Direction, DomainId, InputPins,
+    Lines, M6507, MAX_CUT, Machine, RIOT_PATH, Registers, TIA_PATH, Time, Timing, VideoStandard,
+    eeprom,
+    io::{A2600InputChange, Controller, mates},
 };
 use top_tia::Tia;
 
@@ -59,7 +58,7 @@ pub struct Scalars {
     // Spelled with the crate path so the arch-lint C6 rule can resolve the moved type.
     cart: top_a2600::cart::Latches,
     #[id(6)]
-    jacks: [Jack; 2],
+    jacks: [top_a2600::io::Jack; 2],
     #[id(7)]
     pins: InputPins,
     #[id(8)]
@@ -69,7 +68,7 @@ pub struct Scalars {
 }
 
 impl Machine {
-    fn medium(&self) -> file::Medium {
+    pub(super) fn medium(&self) -> file::Medium {
         file::Medium {
             hash: self.medium.hash,
             len: self.medium.len,
@@ -104,7 +103,11 @@ pub(super) const ELF_FAST_IDENTITY: &[u8] = b"A2600 ELF fast Arm v1";
 pub(super) const FAST_LOAD_AND_ELF_FAST_IDENTITY: &[u8] =
     b"A2600 Supercharger fast tape load v1 + A2600 ELF fast Arm v1";
 
-fn with_identity<T>(config: Config, medium: file::Medium, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+pub(super) fn with_identity<T>(
+    config: Config,
+    medium: file::Medium,
+    f: impl FnOnce(&Identity<'_>) -> T,
+) -> T {
     let bytes = config_bytes(config);
     let fields = [
         IdentityField {
@@ -207,8 +210,8 @@ impl Stateful for Machine {
         describe::<Tia, _>(w, TIA_PATH, TIA_CHUNK);
         describe::<top_riot::Registers, _>(w, RIOT_PATH, RIOT_CHUNK);
         describe::<Latches, _>(w, CART_PATH, CART_CHUNK);
-        describe::<Jack, _>(w, LEFT_PATH, JACK_CHUNK);
-        describe::<Jack, _>(w, RIGHT_PATH, JACK_CHUNK);
+        describe::<top_a2600::io::Jack, _>(w, LEFT_PATH, JACK_CHUNK);
+        describe::<top_a2600::io::Jack, _>(w, RIGHT_PATH, JACK_CHUNK);
         describe::<InputPins, _>(w, INPUT_PATH, INPUT_CHUNK);
         describe::<eeprom::Serial, _>(w, eeprom::PATH, SERIAL_CHUNK);
         describe::<TiaSound, _>(w, SOUND_PATH, SOUND_CHUNK);
@@ -455,9 +458,9 @@ fn version(tag: [u8; 4]) -> u16 {
 
 /// Reusable File staging and directory for an Atari 2600 console.
 pub struct A2600FileTools {
-    scratch: Scratch<Machine>,
-    directory: Directory,
-    bound: usize,
+    pub(super) scratch: Scratch<Machine>,
+    pub(super) directory: Directory,
+    pub(super) bound: usize,
 }
 
 impl A2600FileTools {
@@ -467,105 +470,15 @@ impl A2600FileTools {
     }
 }
 
-impl System<A2600> {
-    /// # Errors
-    /// Refuses unrepresentable state buffer sizes.
-    pub fn a2600_file_tools(&self) -> Result<A2600FileTools, Error> {
-        let mut scratch = self.state_scratch();
-        let (bound, chunks) = with_identity(
-            self.machine.sys.parameters.config,
-            self.machine.sys.medium(),
-            |id| file::buffer_requirements(&self.machine, id, &mut scratch),
-        )?;
-        Ok(A2600FileTools {
-            scratch,
-            directory: Directory::try_new(chunks)?,
-            bound,
-        })
-    }
-
-    /// # Errors
-    /// Refuses provisional cuts, unregistered schemas or short buffers.
-    pub fn a2600_save_file(
-        &self,
-        out: &mut [u8],
-        tools: &mut A2600FileTools,
-    ) -> Result<usize, Error> {
-        with_identity(
-            self.machine.sys.parameters.config,
-            self.machine.sys.medium(),
-            |id| file::encode(&self.machine, id, out, &mut tools.scratch),
-        )
-    }
-
-    /// # Errors
-    /// Refuses incompatible or malformed images before committing state.
-    pub fn a2600_load_file(
-        &mut self,
-        bytes: &[u8],
-        tools: &mut A2600FileTools,
-    ) -> Result<LoadReport, Error> {
-        let config = self.machine.sys.parameters.config;
-        let medium = self.machine.sys.medium();
-        let report = with_identity(config, medium, |id| {
-            file::decode(
-                &mut self.machine,
-                id,
-                bytes,
-                &mut tools.scratch,
-                &mut tools.directory,
-                MediaPolicy::Require,
-            )
-        })?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(report)
-    }
-
-    #[must_use]
-    pub const fn a2600_positional_len(&self) -> usize {
-        top_state::size_bound(&self.machine)
-    }
-
-    /// # Errors
-    /// Refuses a provisional cut or short buffer.
-    pub fn a2600_encode(
-        &self,
-        out: &mut [u8],
-        scratch: &mut Scratch<Machine>,
-    ) -> Result<(), StateError> {
-        top_state::encode(&self.machine, Form::Positional, out, scratch)
-    }
-
-    /// # Errors
-    /// Refuses incompatible or malformed images before committing state.
-    pub fn a2600_decode(
-        &mut self,
-        bytes: &[u8],
-        scratch: &mut Scratch<Machine>,
-    ) -> Result<(), StateError> {
-        if bytes.len() != self.a2600_positional_len() {
-            return Err(StateError::Layout);
-        }
-        top_state::decode_checked(
-            &mut self.machine,
-            Form::Positional,
-            bytes,
-            scratch,
-            Machine::validate_cut,
-        )?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use alloc::vec::Vec;
 
+    use super::super::{A2600, System, owner, prelude::*};
     use super::*;
     use crate::a2600::{
         ConsoleSwitch,
-        tests::{boot, file, play, positional, program},
+        tests::{boot, file, play, positional, program, tamper},
     };
 
     const PENDING_WRITE: u64 = 12 * CPU_TICKS;
@@ -573,7 +486,7 @@ mod tests {
     fn a2600_controller_chunks_are_locked_at_their_versions() {
         for (tag, digest) in [
             (BOARD_CHUNK, file::layout::<A2600BoardState>()),
-            (JACK_CHUNK, file::layout::<Jack>()),
+            (JACK_CHUNK, file::layout::<top_a2600::io::Jack>()),
             (SOUND_CHUNK, file::layout::<TiaSound>()),
         ] {
             top_state::file::assert_locked_layout(tag, version(tag), digest);
@@ -630,17 +543,18 @@ mod tests {
                 self.0.extend_from_slice(bytes);
             }
         }
-        let tia = &mut source.machine.sys.tia;
         let mut bytes = Bytes(Vec::new());
-        tia.put(&mut bytes);
-        // Horizontal count is the leading u16 in the TIA Positional scalar.
-        bytes.0[..2].copy_from_slice(&top_tia::LINE_CLOCKS.to_be_bytes());
-        tia.get(&mut bytes.0.as_slice()).unwrap();
+        tamper(source, |m| {
+            m.tia.put(&mut bytes);
+            // Horizontal count is the leading u16 in the TIA Positional scalar.
+            bytes.0[..2].copy_from_slice(&top_tia::LINE_CLOCKS.to_be_bytes());
+            m.tia.get(&mut bytes.0.as_slice()).unwrap();
+        });
     }
 
     fn corrupt_tia_write(source: &mut System<A2600>) {
         play(source, PENDING_WRITE);
-        source.machine.sys.board.tia_write.as_mut().unwrap()[0] = 4;
+        tamper(source, |m| m.board.tia_write.as_mut().unwrap()[0] = 4);
     }
 
     fn corrupt_switch_order(source: &mut System<A2600>) {
@@ -650,11 +564,13 @@ mod tests {
         source
             .a2600_submit_switch(Time::md(3), ConsoleSwitch::Reset, false)
             .unwrap();
-        source.machine.sys.board.events.swap(0, 1);
+        tamper(source, |m| m.board.events.swap(0, 1));
     }
 
     fn corrupt_grant(source: &mut System<A2600>) {
-        let board = &mut source.machine.sys;
+        let mut access = source.access(&owner::KEY);
+        let mut pass = access.begin_pass();
+        let board = pass.machine_mut();
         let cycle = board.cpu.proposal().unwrap();
         board.cpu.hold(cycle.id, Lines::default()).unwrap();
         board
@@ -666,6 +582,6 @@ mod tests {
             )
             .unwrap();
         board.board.requested_at = Some(0);
-        source.machine.set_cut(Time::md(2));
+        pass.commit(Time::md(2));
     }
 }

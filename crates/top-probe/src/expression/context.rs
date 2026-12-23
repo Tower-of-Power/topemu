@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::{Cpu, Unavailable, register::Register};
+use top_core::snes::SnesDebugExt;
 use top_core::{
     M68kRegisters, MasterSlot, Md, System, Z80Registers,
     observe::{self, Detail, ObservationFact, RasterPosition},

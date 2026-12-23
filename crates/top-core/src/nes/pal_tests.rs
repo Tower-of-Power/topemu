@@ -22,6 +22,7 @@ use super::{
     Nes, NesConfig, NesConsoleProfile, NesFrameWorkspace, ScriptedDmcEvent, ScriptedDmcRequester,
     dma,
 };
+use super::{prelude::*, tests::tamper};
 use crate::{Inspect, Play, Rewind, RunOutcome, System, TableKind};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
@@ -210,7 +211,7 @@ fn fill_wram_page(sys: &mut System<Nes>, page: u8) {
         let low = u8::try_from(idx).unwrap_or(0);
         *slot = low ^ 0xa5;
     }
-    assert!(sys.machine.sys.wram.write(base, &buf));
+    assert!(tamper(sys, |m| m.wram.write(base, &buf)));
 }
 
 fn assert_oam_matches_pattern(sys: &System<Nes>) {
@@ -294,19 +295,19 @@ fn pal_timing_no_odd_skip_vblank_241_emphasis_swap_and_reset() {
     assert_eq!(cut0, Time::nes((241 * 341 + 1) * PAL_DOT));
     assert_eq!(ev0.lines, 242);
     assert!(!sys.raster_position().vblank);
-    assert!(sys.machine.sys.ppu.state.in_warm_up());
+    assert!(sys.machine().ppu.state.in_warm_up());
 
     // Frame 1 passes pre-render (311, 0) clearing warm-up and reaches next (241, 1).
     let (ev1, _, cut1) = capture_one_frame(&mut sys, 1);
     assert_eq!(cut1.edge - cut0.edge, PAL_FRAME);
     assert_eq!(ev1.dots, 106_392);
     assert!(!ev1.metadata.short_frame);
-    assert!(!sys.machine.sys.ppu.state.in_warm_up());
+    assert!(!sys.machine().ppu.state.in_warm_up());
 
     // Enable rendering + NMI + PAL Red emphasis (PPUMASK bit 6 = Red on RP2C07).
-    assert!(sys.machine.sys.ppu.palette.set(0, 0x16));
-    sys.machine.sys.ppu.state.ctrl = 0x80;
-    sys.machine.sys.ppu.state.mask = 0x5e;
+    assert!(tamper(&mut sys, |m| m.ppu.palette.set(0, 0x16)));
+    tamper(&mut sys, |m| m.ppu.state.ctrl = 0x80);
+    tamper(&mut sys, |m| m.ppu.state.mask = 0x5e);
 
     // Even and odd rendering frames both take 106,392 dots (no odd-frame skip).
     let (ev2, codes2, cut2) = capture_one_frame(&mut sys, 2);
@@ -331,19 +332,19 @@ fn pal_timing_no_odd_skip_vblank_241_emphasis_swap_and_reset() {
     assert_eq!(sys.peek_cpu(0x0010), 2);
 
     // PalNes warm reset resets CPU, APU, AND PPU while preserving WRAM, v, and palette.
-    assert!(sys.machine.sys.wram.set(0x20, 0x5a));
-    sys.machine.sys.ppu.state.v = 0x2345;
-    assert!(sys.machine.sys.ppu.palette.set(0, 0x27));
+    assert!(tamper(&mut sys, |m| m.wram.set(0x20, 0x5a)));
+    tamper(&mut sys, |m| m.ppu.state.v = 0x2345);
+    assert!(tamper(&mut sys, |m| m.ppu.palette.set(0, 0x27)));
     sys.nes_reset();
     let after = sys.raster_position();
     assert_eq!(
         (after.line, after.dot, after.frame, after.vblank),
         (0, 0, 0, false)
     );
-    assert!(sys.machine.sys.ppu.state.in_warm_up());
-    assert_eq!(sys.machine.sys.ppu.state.ctrl, 0);
-    assert_eq!(sys.machine.sys.ppu.state.mask, 0);
-    assert_eq!(sys.machine.sys.ppu.state.v, 0x2345);
+    assert!(sys.machine().ppu.state.in_warm_up());
+    assert_eq!(sys.machine().ppu.state.ctrl, 0);
+    assert_eq!(sys.machine().ppu.state.mask, 0);
+    assert_eq!(sys.machine().ppu.state.v, 0x2345);
     assert_eq!(sys.peek_palette(0), 0x27);
     assert_eq!(sys.peek_cpu(0x0020), 0x5a);
 }
@@ -368,7 +369,7 @@ fn pal_forced_oam_refresh_blocks_cpu_oam_dma_while_dendy_allows_it() {
     let early_start = 242 * 341 * PAL_DOT;
     run_to(&mut pal_early, early_start);
     fill_wram_page(&mut pal_early, 0x02);
-    assert!(pal_early.machine.sys.wram.set(0x00, 0x01));
+    assert!(tamper(&mut pal_early, |m| m.wram.set(0x00, 0x01)));
     run_to(&mut pal_early, early_start + 600 * PAL_CPU);
     assert_oam_matches_pattern(&pal_early);
     assert_eq!(pal_early.peek_cpu(0x0001), 0xa5);
@@ -378,10 +379,13 @@ fn pal_forced_oam_refresh_blocks_cpu_oam_dma_while_dendy_allows_it() {
     let mut pal_refresh = System::<Nes>::nes_power_on(NesConfig::pal(), &rom, INSTANCE).unwrap();
     let refresh_start = 270 * 341 * PAL_DOT;
     run_to(&mut pal_refresh, refresh_start);
-    assert_eq!(pal_refresh.machine.sys.ppu.state.mask, 0);
-    assert!(pal_refresh.machine.sys.ppu.oam.write(0, &[0x33u8; 256]));
+    assert_eq!(pal_refresh.machine().ppu.state.mask, 0);
+    assert!(tamper(&mut pal_refresh, |m| m
+        .ppu
+        .oam
+        .write(0, &[0x33u8; 256])));
     fill_wram_page(&mut pal_refresh, 0x02);
-    assert!(pal_refresh.machine.sys.wram.set(0x00, 0x01));
+    assert!(tamper(&mut pal_refresh, |m| m.wram.set(0x00, 0x01)));
     run_to(&mut pal_refresh, refresh_start + 600 * PAL_CPU);
     for idx in 0..=255u8 {
         let expected = if (idx & 3) == 2 { 0x23 } else { 0x33 };
@@ -392,9 +396,9 @@ fn pal_forced_oam_refresh_blocks_cpu_oam_dma_while_dendy_allows_it() {
     // 3. Dendy at scanline 270 (post-render, PPUMASK == 0): NO forced OAM refresh.
     let mut dendy = System::<Nes>::nes_power_on(NesConfig::dendy(), &rom, INSTANCE).unwrap();
     run_to(&mut dendy, refresh_start);
-    assert!(dendy.machine.sys.ppu.oam.write(0, &[0x33u8; 256]));
+    assert!(tamper(&mut dendy, |m| m.ppu.oam.write(0, &[0x33u8; 256])));
     fill_wram_page(&mut dendy, 0x02);
-    assert!(dendy.machine.sys.wram.set(0x00, 0x01));
+    assert!(tamper(&mut dendy, |m| m.wram.set(0x00, 0x01)));
     run_to(&mut dendy, refresh_start + 600 * DENDY_CPU);
     assert_oam_matches_pattern(&dendy);
     assert_eq!(dendy.peek_cpu(0x0001), 0xa5);
@@ -442,12 +446,12 @@ fn dendy_timing_50_post_render_lines_vblank_291_no_skip_and_reset_keeps_ppu() {
     assert_eq!(cut1.edge - cut0.edge, PAL_FRAME);
     assert_eq!(ev1.dots, 106_392);
     assert!(!ev1.metadata.short_frame);
-    assert!(!sys.machine.sys.ppu.state.in_warm_up());
+    assert!(!sys.machine().ppu.state.in_warm_up());
 
     // Enable rendering + NMI + Dendy Green emphasis (PPUMASK bit 5 = Green on UA6538).
-    assert!(sys.machine.sys.ppu.palette.set(0, 0x21));
-    sys.machine.sys.ppu.state.ctrl = 0x80;
-    sys.machine.sys.ppu.state.mask = 0x3e;
+    assert!(tamper(&mut sys, |m| m.ppu.palette.set(0, 0x21)));
+    tamper(&mut sys, |m| m.ppu.state.ctrl = 0x80);
+    tamper(&mut sys, |m| m.ppu.state.mask = 0x3e);
 
     let (ev2, codes2, cut2) = capture_one_frame(&mut sys, 2);
     assert_eq!(cut2.edge - cut1.edge, PAL_FRAME);
@@ -472,12 +476,12 @@ fn dendy_timing_50_post_render_lines_vblank_291_no_skip_and_reset_keeps_ppu() {
 
     // Dendy warm reset keeps the PPU running (U-1103) while preserving WRAM.
     let before = sys.raster_position();
-    assert!(sys.machine.sys.wram.set(0x20, 0x7c));
+    assert!(tamper(&mut sys, |m| m.wram.set(0x20, 0x7c)));
     sys.nes_reset();
     assert_eq!(sys.raster_position(), before);
-    assert!(!sys.machine.sys.ppu.state.in_warm_up());
-    assert_eq!(sys.machine.sys.ppu.state.ctrl, 0x80);
-    assert_eq!(sys.machine.sys.ppu.state.mask, 0x3e);
+    assert!(!sys.machine().ppu.state.in_warm_up());
+    assert_eq!(sys.machine().ppu.state.ctrl, 0x80);
+    assert_eq!(sys.machine().ppu.state.mask, 0x3e);
     assert_eq!(sys.peek_cpu(0x0020), 0x7c);
 }
 
@@ -493,7 +497,7 @@ fn pal_vs_dendy_apu_frame_counter_tables_through_machine() {
     assert_eq!(dendy_fc.peek_cpu(0x4015) & 0x40, 0);
     run_to(&mut dendy_fc, (3 + 29_828) * DENDY_CPU + 1);
     assert_eq!(dendy_fc.peek_cpu(0x4015) & 0x40, 0x40);
-    assert!(dendy_fc.machine.sys.sample_lines().irq_low);
+    assert!(dendy_fc.machine().sample_lines().irq_low);
 
     let mut pal_fc = System::<Nes>::nes_power_on(NesConfig::pal(), &spin_rom, INSTANCE).unwrap();
     run_to(&mut pal_fc, (3 + 29_828) * PAL_CPU + 1);
@@ -506,7 +510,7 @@ fn pal_vs_dendy_apu_frame_counter_tables_through_machine() {
     assert_eq!(pal_fc.peek_cpu(0x4015) & 0x40, 0);
     run_to(&mut pal_fc, (3 + 33_252) * PAL_CPU + 1);
     assert_eq!(pal_fc.peek_cpu(0x4015) & 0x40, 0x40);
-    assert!(pal_fc.machine.sys.sample_lines().irq_low);
+    assert!(pal_fc.machine().sample_lines().irq_low);
 
     // 2. 5-step Frame Counter half-frame step 1: PAL 16,627 vs Dendy 14,913 CPU cycles.
     let step5_code: &[u8] = &[
@@ -587,18 +591,18 @@ fn pal_vs_dendy_apu_dmc_and_noise_tables_and_swapped_duty_check() {
     let mut pal_noise =
         System::<Nes>::nes_power_on(NesConfig::pal(), &noise_rom, INSTANCE).unwrap();
     run_to(&mut pal_noise, 139 * PAL_CPU);
-    assert_eq!(pal_noise.machine.sys.apu.stems().noise, 15);
+    assert_eq!(pal_noise.machine().apu.stems().noise, 15);
     run_to(&mut pal_noise, 139 * PAL_CPU + 1);
-    assert_eq!(pal_noise.machine.sys.apu.stems().noise, 0);
+    assert_eq!(pal_noise.machine().apu.stems().noise, 0);
 
     let mut dendy_noise =
         System::<Nes>::nes_power_on(NesConfig::dendy(), &noise_rom, INSTANCE).unwrap();
     run_to(&mut dendy_noise, 139 * DENDY_CPU + 1);
-    assert_eq!(dendy_noise.machine.sys.apu.stems().noise, 15);
+    assert_eq!(dendy_noise.machine().apu.stems().noise, 15);
     run_to(&mut dendy_noise, 155 * DENDY_CPU);
-    assert_eq!(dendy_noise.machine.sys.apu.stems().noise, 15);
+    assert_eq!(dendy_noise.machine().apu.stems().noise, 15);
     run_to(&mut dendy_noise, 155 * DENDY_CPU + 1);
-    assert_eq!(dendy_noise.machine.sys.apu.stems().noise, 0);
+    assert_eq!(dendy_noise.machine().apu.stems().noise, 0);
 
     // 3. Verify baseline Ua6527p keeps 25% duty (2 high steps) while DendySwappedDuty
     //    swaps 25% (01) and 50% (10) pulse duties (4 high steps).
@@ -666,15 +670,15 @@ fn pal_rp2a07_oam_dma_alignment_and_4000_halt_opcode_readback() {
     let oam_40_rom = make_nrom128(oam_40_code, &[], 0xc005, 0xc000, 0xc005);
     let mut sys_40 = System::<Nes>::nes_power_on(NesConfig::pal(), &oam_40_rom, INSTANCE).unwrap();
     run_to(&mut sys_40, 12 * PAL_CPU);
-    sys_40.machine.sys.apu.flags |= 0x0c; // assert Frame IRQ
-    sys_40.machine.sys.joy.shift = [0x01, 0x01];
-    sys_40.machine.sys.joy.shifts_done = [0, 0];
+    tamper(&mut sys_40, |m| m.apu.flags |= 0x0c); // assert Frame IRQ
+    tamper(&mut sys_40, |m| m.joy.shift = [0x01, 0x01]);
+    tamper(&mut sys_40, |m| m.joy.shifts_done = [0, 0]);
     run_to(&mut sys_40, 540 * PAL_CPU);
 
-    assert!(sys_40.machine.sys.apu.irq_asserted());
-    assert_eq!(sys_40.machine.sys.joy.shifts_done, [0, 0]);
+    assert!(sys_40.machine().apu.irq_asserted());
+    assert_eq!(sys_40.machine().joy.shifts_done, [0, 0]);
     for idx in [0x00u8, 0x15, 0x16, 0x17, 0x1f] {
-        assert_eq!(sys_40.machine.sys.ppu.oam.get(usize::from(idx)), Some(0x4c));
+        assert_eq!(sys_40.machine().ppu.oam.get(usize::from(idx)), Some(0x4c));
         let expected_peek = if (idx & 3) == 2 { 0x4c & 0xe3 } else { 0x4c };
         assert_eq!(sys_40.peek_oam(idx), expected_peek);
     }
@@ -695,7 +699,7 @@ fn pal_rp2a07_dmc_sync_gating_avoids_io_repeats() {
         ScriptedDmcEvent::reload(10, 0xc080),
     ]));
     run_to(&mut sys_2002, 9 * PAL_CPU);
-    sys_2002.machine.sys.ppu.state.flags = 0x03; // VBlank + w
+    tamper(&mut sys_2002, |m| m.ppu.state.flags = 0x03); // VBlank + w
     let trace_2002 = run_traced(&mut sys_2002, 25 * PAL_CPU);
     assert_eq!(sys_2002.peek_cpu(0x0000) & 0x80, 0x80);
     let dmc_addrs: Vec<(u64, u32)> = trace_2002
@@ -717,21 +721,17 @@ fn pal_rp2a07_dmc_sync_gating_avoids_io_repeats() {
         ScriptedDmcEvent::reload(10, 0xc080),
     ]));
     run_to(&mut sys_2007, 9 * PAL_CPU);
-    sys_2007.machine.sys.ppu.state.flags = 0;
-    sys_2007.machine.sys.ppu.state.v = 0x2000;
-    sys_2007.machine.sys.ppu.state.read_buffer = 0x10;
-    assert!(
-        sys_2007
-            .machine
-            .sys
-            .ppu
-            .ciram
-            .write(0, &[0x11, 0x22, 0x33, 0x44])
-    );
+    tamper(&mut sys_2007, |m| m.ppu.state.flags = 0);
+    tamper(&mut sys_2007, |m| m.ppu.state.v = 0x2000);
+    tamper(&mut sys_2007, |m| m.ppu.state.read_buffer = 0x10);
+    assert!(tamper(&mut sys_2007, |m| m
+        .ppu
+        .ciram
+        .write(0, &[0x11, 0x22, 0x33, 0x44])));
     run_to(&mut sys_2007, 25 * PAL_CPU);
     assert_eq!(sys_2007.peek_cpu(0x0000), 0x10);
-    assert_eq!(sys_2007.machine.sys.ppu.state.read_buffer, 0x11);
-    assert_eq!(sys_2007.machine.sys.ppu.state.v, 0x2001);
+    assert_eq!(sys_2007.machine().ppu.state.read_buffer, 0x11);
+    assert_eq!(sys_2007.machine().ppu.state.v, 0x2001);
 
     // 3. $4015: Frame IRQ stays set for the CPU read.
     let code_4015: &[u8] = &[0xad, 0x15, 0x40, 0x85, 0x00, 0x4c, 0x05, 0xc0];
@@ -741,7 +741,7 @@ fn pal_rp2a07_dmc_sync_gating_avoids_io_repeats() {
         ScriptedDmcEvent::reload(10, 0xc080),
     ]));
     run_to(&mut sys_4015, 9 * PAL_CPU);
-    sys_4015.machine.sys.apu.flags |= 0x0c;
+    tamper(&mut sys_4015, |m| m.apu.flags |= 0x0c);
     run_to(&mut sys_4015, 25 * PAL_CPU);
     assert_eq!(sys_4015.peek_cpu(0x0000) & 0x40, 0x40);
 
@@ -755,11 +755,13 @@ fn pal_rp2a07_dmc_sync_gating_avoids_io_repeats() {
             ScriptedDmcEvent::reload(10, 0xc080),
         ]));
         run_to(&mut sys_joy, 9 * PAL_CPU);
-        sys_joy.machine.sys.joy.shift = [JoyButton::A as u8, JoyButton::A as u8];
-        sys_joy.machine.sys.joy.shifts_done = [0, 0];
+        tamper(&mut sys_joy, |m| {
+            m.joy.shift = [JoyButton::A as u8, JoyButton::A as u8];
+        });
+        tamper(&mut sys_joy, |m| m.joy.shifts_done = [0, 0]);
         run_to(&mut sys_joy, 25 * PAL_CPU);
         assert_eq!(sys_joy.peek_cpu(0x0000) & 0x01, 1);
-        assert_eq!(sys_joy.machine.sys.joy.shifts_done[port], 1);
+        assert_eq!(sys_joy.machine().joy.shifts_done[port], 1);
     }
 }
 
@@ -846,7 +848,7 @@ fn pal_rp2a07_discarded_opcode_halt_vs_vector_skip() {
     let irq_rom = make_nrom128(&irq_code, &[(0xc080, 0x6d)], 0xc020, 0xc000, 0xc020);
 
     let mut pal_disc = System::<Nes>::nes_power_on(NesConfig::pal(), &irq_rom, INSTANCE).unwrap();
-    pal_disc.machine.sys.mapper_irq_at_m2 = Some(9);
+    tamper(&mut pal_disc, |m| m.mapper_irq_at_m2 = Some(9));
     pal_disc.attach_scripted_dmc(ScriptedDmcRequester::from_slice(&[
         ScriptedDmcEvent::reload(11, 0xc080),
     ]));
@@ -863,7 +865,7 @@ fn pal_rp2a07_discarded_opcode_halt_vs_vector_skip() {
     );
 
     let mut pal_skip = System::<Nes>::nes_power_on(NesConfig::pal(), &irq_rom, INSTANCE).unwrap();
-    pal_skip.machine.sys.mapper_irq_at_m2 = Some(9);
+    tamper(&mut pal_skip, |m| m.mapper_irq_at_m2 = Some(9));
     pal_skip.attach_scripted_dmc(ScriptedDmcRequester::from_slice(&[
         ScriptedDmcEvent::reload(12, 0xc080),
     ]));
@@ -907,7 +909,7 @@ fn pal_rp2a07_oam_dmc_overlap_and_sync_gated_abort() {
             .count();
         assert_eq!(total_dma, expected_total_dma);
         assert_eq!(
-            sys.take_dmc_sample(),
+            tamper(&mut sys, |m| m.dma.take_dmc_sample()),
             Some(DmcTransfer {
                 address: 0xc080,
                 byte: 0x3c,
@@ -940,7 +942,7 @@ fn pal_rp2a07_oam_dmc_overlap_and_sync_gated_abort() {
             .iter()
             .all(|r| r.master != NES_MASTER_DMC_DMA)
     );
-    assert_eq!(pal_zero.take_dmc_sample(), None);
+    assert_eq!(tamper(&mut pal_zero, |m| m.dma.take_dmc_sample()), None);
     assert_eq!(pal_zero.dma_state().dmc_phase, dma::DMC_IDLE);
 
     let mut dendy_one =
@@ -957,7 +959,7 @@ fn pal_rp2a07_oam_dmc_overlap_and_sync_gated_abort() {
         .map(|r| r.grant.edge / DENDY_CPU)
         .collect();
     assert_eq!(dendy_one_dmc, vec![9]);
-    assert_eq!(dendy_one.take_dmc_sample(), None);
+    assert_eq!(tamper(&mut dendy_one, |m| m.dma.take_dmc_sample()), None);
 
     let mut pal_one = System::<Nes>::nes_power_on(NesConfig::pal(), &abort_rom, INSTANCE).unwrap();
     pal_one.attach_scripted_dmc(ScriptedDmcRequester::from_slice(&[
@@ -972,7 +974,7 @@ fn pal_rp2a07_oam_dmc_overlap_and_sync_gated_abort() {
         .map(|r| r.grant.edge / PAL_CPU)
         .collect();
     assert_eq!(pal_one_dmc, vec![11]);
-    assert_eq!(pal_one.take_dmc_sample(), None);
+    assert_eq!(tamper(&mut pal_one, |m| m.dma.take_dmc_sample()), None);
 }
 
 #[test]
@@ -991,13 +993,14 @@ fn pal_phi2_gated_oe_and_io_exec_split_decode_vs_dendy_contiguous_oe() {
     ] {
         let mut sys =
             System::<Nes>::nes_power_on(NesConfig::new(profile), &seq_rom, INSTANCE).unwrap();
-        sys.machine.sys.mapper_irq_at_m2 = Some(10);
+        tamper(&mut sys, |m| m.mapper_irq_at_m2 = Some(10));
         run_to(&mut sys, 11 * cpu_ticks);
-        sys.machine.sys.joy.shift = [0x0f, 0x00];
-        sys.machine.sys.joy.shifts_done = [0, 0];
+        tamper(&mut sys, |m| m.joy.shift = [0x0f, 0x00]);
+        tamper(&mut sys, |m| m.joy.shifts_done = [0, 0]);
         run_to(&mut sys, 25 * cpu_ticks);
         assert_eq!(
-            sys.machine.sys.joy.shifts_done[0], expected_shifts,
+            sys.machine().joy.shifts_done[0],
+            expected_shifts,
             "{profile:?} consecutive $4016 reads"
         );
     }
@@ -1014,18 +1017,18 @@ fn pal_phi2_gated_oe_and_io_exec_split_decode_vs_dendy_contiguous_oe() {
         ScriptedDmcEvent::reload(10, 0xc016),
     ]));
     run_to(&mut pal_sys, 9 * PAL_CPU);
-    pal_sys.machine.sys.joy.shift = [0x00, 0x00];
-    pal_sys.machine.sys.joy.shifts_done = [0, 0];
+    tamper(&mut pal_sys, |m| m.joy.shift = [0x00, 0x00]);
+    tamper(&mut pal_sys, |m| m.joy.shifts_done = [0, 0]);
     run_to(&mut pal_sys, 14 * PAL_CPU);
     assert_eq!(
-        pal_sys.take_dmc_sample(),
+        tamper(&mut pal_sys, |m| m.dma.take_dmc_sample()),
         Some(DmcTransfer {
             address: 0xc016,
             byte: 0xab,
             m2_cycle: 13,
         })
     );
-    assert_eq!(pal_sys.machine.sys.joy.shifts_done[0], 3);
+    assert_eq!(pal_sys.machine().joy.shifts_done[0], 3);
 
     // 3. Contrast Dendy: PUT-halted LDA $4016 + DMC GET $C016 uses 2A03 split decode
     //    (0 extra shifts, AND-merge 0xAB & controller bits -> 0xA1 / 0xA0).
@@ -1040,12 +1043,12 @@ fn pal_phi2_gated_oe_and_io_exec_split_decode_vs_dendy_contiguous_oe() {
             ScriptedDmcEvent::reload(10, 0xc016),
         ]));
         run_to(&mut dendy_sys, 9 * DENDY_CPU);
-        dendy_sys.machine.sys.joy.shift = [pad_bits, 0x00];
-        dendy_sys.machine.sys.joy.shifts_done = [0, 0];
+        tamper(&mut dendy_sys, |m| m.joy.shift = [pad_bits, 0x00]);
+        tamper(&mut dendy_sys, |m| m.joy.shifts_done = [0, 0]);
         run_to(&mut dendy_sys, 25 * DENDY_CPU);
-        assert_eq!(dendy_sys.machine.sys.joy.shifts_done[0], 1);
+        assert_eq!(dendy_sys.machine().joy.shifts_done[0], 1);
         assert_eq!(
-            dendy_sys.take_dmc_sample(),
+            tamper(&mut dendy_sys, |m| m.dma.take_dmc_sample()),
             Some(DmcTransfer {
                 address: 0xc016,
                 byte: expected_dmc_byte,
@@ -1057,15 +1060,12 @@ fn pal_phi2_gated_oe_and_io_exec_split_decode_vs_dendy_contiguous_oe() {
 
 fn boot_active_ppu(config: NesConfig, rom: &[u8]) -> System<Nes> {
     let mut sys = System::<Nes>::nes_power_on(config, rom, INSTANCE).unwrap();
-    sys.machine.sys.ppu.state.flags = 0;
-    sys.machine.sys.ppu.state.mask = 0x1e;
-    assert!(
-        sys.machine
-            .sys
-            .ppu
-            .palette
-            .write(0, &[0x0f, 0x16, 0x2a, 0x30])
-    );
+    tamper(&mut sys, |m| m.ppu.state.flags = 0);
+    tamper(&mut sys, |m| m.ppu.state.mask = 0x1e);
+    assert!(tamper(&mut sys, |m| m
+        .ppu
+        .palette
+        .write(0, &[0x0f, 0x16, 0x2a, 0x30])));
     sys
 }
 

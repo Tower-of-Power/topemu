@@ -239,6 +239,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     | System::Atari2600
                     | System::Atari7800
                     | System::Atari5200
+                    | System::Atari8Bit
                     | System::NeoGeoPocket
                     | System::NeoGeoPocketColor
                     | System::GameBoy

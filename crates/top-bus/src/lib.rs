@@ -35,11 +35,14 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 pub mod a5200;
 pub mod a7800;
 pub mod arbitration;
 pub mod arm;
 pub mod av;
+mod device;
 pub mod diagnostic;
 pub mod guest;
 mod line;
@@ -49,7 +52,9 @@ pub mod pcfx_events;
 mod record;
 pub mod sync;
 pub mod tdo_observe;
+pub mod telemetry;
 
+pub use device::{DeviceError, HackSet};
 pub use line::{EdgeRule, Filter, Received, Receiver, Receiving};
 pub use record::{Cost, RecordPhase, Transaction};
 
@@ -89,6 +94,7 @@ pub enum HackId {
     NativeMode4Timing = 13,
     GgRxErrorClear = 14,
     GgLinkModel = 15,
+    /// Replaced by the TI slot model. The ID stays reserved.
     TiVdpAccessPhase = 16,
     ScBusRead = 17,
     X32PreEnableComm = 18,
@@ -97,6 +103,7 @@ pub enum HackId {
     XbandOffline = 22,
     NgcdAtomicDma = 23,
     NgcdImmediateVram = 24,
+    /// Reserved: HACK-0025 was replaced by the model and never fires.
     NgcdPaletteByteLane = 25,
     NgcdProtectionBypass = 26,
     X32FastCartridgeRom = 27,
@@ -1293,8 +1300,9 @@ pub enum NeoBusEvent {
     /// port window (`0` to `14`, even) and `value` the 16 bits the chip took.
     LspcWrite { port: u8, value: u16, at: u64 },
     /// The 68000 wrote the palette aperture (T-NEO-DBG4). `offset` is the byte offset
-    /// inside the aperture. `lanes` is `0b11` for a word and `0b10` or `0b01` for the
-    /// high or low byte of `value`.
+    /// inside the aperture. `lanes` is `0b11` when both halves are stored (a word, or
+    /// a byte the board replicates) and `0b10` or `0b01` for the high or low byte
+    /// of `value`.
     PaletteWrite {
         offset: u32,
         value: u16,

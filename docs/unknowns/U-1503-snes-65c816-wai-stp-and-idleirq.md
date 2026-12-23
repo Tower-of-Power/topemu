@@ -4,7 +4,7 @@ component: "65C816 WAI/STP"
 question: "What are the exact WAI/STP entry and wake cycle counts on 5A22, and do XBA or STP convert cycle 2 to a dummy read on pending IRQ?"
 impact: low
 impact_note: "raster-synced WAI loops and XBA across IRQ edges."
-filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-core/src/snes/board.rs) specifications (issue #778) on 2026-12-20"
+filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-snes/src/board.rs) specifications (issue #778) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1503 — 65C816 `WAI`/`STP` exact cycle counts and `XBA`/`STP` `idleIRQ` conversion

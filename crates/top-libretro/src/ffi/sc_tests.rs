@@ -100,6 +100,10 @@ fn attach_probe() {
 }
 
 #[test]
+#[cfg_attr(
+    any(feature = "tower-nes", feature = "tower-pcfx"),
+    ignore = "this core serves another system"
+)]
 fn sc_libretro_keyboard_at_frame_boundaries() {
     let mut expected = probe();
     attach_probe();

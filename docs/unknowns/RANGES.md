@@ -39,6 +39,7 @@ one plan take numbers from the sub-range of their own component.
 | U-3200..U-3219 | E10.1, RetroAchievements | #159 | any | |
 | U-3220 | M-UX, player and developer interface | #1031 | any | |
 | U-3300..U-3379 | M-A8, Atari 400/800, XL, XE and XEGS | #1805 | a8 | board, banking, reset, keyboard and ROMs U-3300..U-3314; PIA U-3315..U-3319; SIO and drives U-3320..U-3339; media formats U-3340..U-3349; cartridges U-3350..U-3364; computer and PAL deltas for ANTIC, GTIA and POKEY U-3365..U-3374; spare U-3375..U-3379 |
+| U-3400..U-3419 | Multi-machine bench (ADR-0040) | — | any | |
 
 ## Notes
 

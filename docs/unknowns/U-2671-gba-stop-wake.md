@@ -26,4 +26,4 @@ Arrange independent time-stamped keypad, Game Pak and link-edge stimuli and repo
 
 Freeze the native domains, latch wake independently of IF and resume paused domains without catching them up.
 
-See the [firmware header](../../crates/top-core/src/gba/firmware.rs), [SIO header](../../crates/top-core/src/gba/sio.rs) and [open BIOS specification](../../firmware/gba-openbios/README.md) for cited behavior.
+See the [firmware header](../../crates/top-gba/src/firmware.rs), [SIO header](../../crates/top-gba/src/sio.rs) and [open BIOS specification](../../firmware/gba-openbios/README.md) for cited behavior.

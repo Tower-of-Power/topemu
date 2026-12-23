@@ -4,14 +4,14 @@ component: "SA-1 variable-length bit decoder"
 question: "Does `$2258 = $80` shift 16 or 0 bits, which memory regions can `VDA` fetch from, and what reload cycles or ROM contention occur on VBD reads?"
 impact: low
 impact_note: "*Jumpin' Derby* and homebrew bitstream decoders"
-filed_from: "[SA-1 coprocessor specification](../../crates/top-core/src/snes/chips/sa1.rs) (issue #904) on 2026-12-20"
+filed_from: "[SA-1 coprocessor specification](../../crates/top-snes/src/chips/sa1.rs) (issue #904) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3006 — VBD $2258 = $80 shift width, VBR bus reach, and reload cycle penalties
 
 - System — `snes`
 - Impact — low
-- Source keys and contract — SA-1 coprocessor specification (`crates/top-core/src/snes/chips/sa1.rs`), S-SNES-SA1 #904, M-SNES epic #651
+- Source keys and contract — SA-1 coprocessor specification (`crates/top-snes/src/chips/sa1.rs`), S-SNES-SA1 #904, M-SNES epic #651
 
 ## Question
 
@@ -31,4 +31,4 @@ Run a VBD hardware probe on a real SA-1 cartridge writing `$2258 = $80` followed
 
 ## Current implementation choice
 
-Document both behaviors and note the Mesen2 `$2258 = $80` divergence against the ares/bsnes/MAME 3-way consensus (16-bit shift when `VB == 0` in either mode), with zero VBR reload cycles until measured (`crates/top-core/src/snes/chips/sa1.rs`, note 8).
+Document both behaviors and note the Mesen2 `$2258 = $80` divergence against the ares/bsnes/MAME 3-way consensus (16-bit shift when `VB == 0` in either mode), with zero VBR reload cycles until measured (`crates/top-snes/src/chips/sa1.rs`, note 8).

@@ -10,7 +10,7 @@ impact_note: "concurrent S-CPU/GSU access and reset behavior."
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — S-SNES-GSU (issue #911), `crates/top-core/src/snes/chips/superfx.rs`, M-SNES epic #651
+- Source keys and contract — S-SNES-GSU (issue #911), `crates/top-snes/src/chips/superfx.rs`, M-SNES epic #651
 
 ## Question
 
@@ -30,4 +30,4 @@ Probe `$70:0000` reads/writes from the S-CPU while a GSU loop runs with `RAN = 1
 
 ## Current implementation choice
 
-Follow Mesen2: S-CPU RAM conflict reads return `$00` and writes are ignored, `RON`/`RAN` wait flags pause the GSU until `SCMR` restores ownership, and warm reset resets GSU registers/cache RAM while preserving Game Pak RAM (`crates/top-core/src/snes/chips/superfx.rs`, §7 and §9).
+Follow Mesen2: S-CPU RAM conflict reads return `$00` and writes are ignored, `RON`/`RAN` wait flags pause the GSU until `SCMR` restores ownership, and warm reset resets GSU registers/cache RAM while preserving Game Pak RAM (`crates/top-snes/src/chips/superfx.rs`, §7 and §9).

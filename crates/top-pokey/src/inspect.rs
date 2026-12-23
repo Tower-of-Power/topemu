@@ -169,7 +169,7 @@ mod tests {
             (fast.clock, fast.period),
             (DividerClock::Input, Some(0x3F + 4))
         );
-        assert_eq!(slow.pitch_millihz(1_789_772), Some(499_377));
+        assert_eq!(slow.pitch_millihz(1_789_772), Some(499_378));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 system: gba
 component: "Which cycle latches DMA3 special mode, which writes cancel an armed frame, and does frame parity matter"
 question: "Which cycle latches DMA3 special mode, which writes cancel an armed frame, and does frame parity matter?"
-impact: unrated
+impact: medium
 filed_from: "S-GBA-PPU (#468)"
 ---
 # U-2642 — Which cycle latches DMA3 special mode, which writes cancel an armed frame, and does frame parity matter

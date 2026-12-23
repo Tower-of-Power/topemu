@@ -122,10 +122,9 @@ faults. A `FrameDone` without a canonical A/V digest is retained as a null per-f
 digest and listed in `incomplete_fields`; execution continues. Such a field
 cannot establish an input response. The final `incomplete_output` class
 flags these observations without treating them as a device or host stop.
-Normal-pass `fired_hypotheses` records HACK-0018 and HACK-0019 when
-the boot-policy runtime reports activation. The strict probe disables all
-hypotheses and records its first device stop within a 60-field budget, without
-enabling or replaying past it. Device fault codes and diagnostic entries are native host-API reports;
+The strict probe disables all hypotheses and records its first device stop
+within a 60-field budget, without enabling or replaying past it. Device fault
+codes and diagnostic entries are native host-API reports;
 they are not translated into unsupported hardware diagnoses.
 
 Image signal means spatial colour variation in the active native composite;

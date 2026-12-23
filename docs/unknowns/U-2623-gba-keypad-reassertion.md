@@ -14,7 +14,7 @@ change in key condition?
 
 **What the references say.** GBATEK describes matching all selected keys. NanoBoyAdvance
 compares the entire pressed set and evaluates on input events and control writes. See the
-[irq header](../../crates/top-core/src/gba/irq.rs) for pinned line citations and the
+[irq header](../../crates/top-gba/src/irq.rs) for pinned line citations and the
 confidence of the baseline.
 
 **How it could be settled.** Use a programmable button fixture to press extra keys, clear IF

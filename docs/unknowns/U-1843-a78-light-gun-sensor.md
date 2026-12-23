@@ -3,14 +3,14 @@ system: a7800
 component: "XG-1 sensor latency, aperture and threshold"
 question: "What are the XG-1 sensor's delay from pixel emission, the size and shape of its sensitive area, the luminance it needs, its pulse length, and the same values in 2600 mode?"
 impact: high
-filed_from: "[Atari 7800 I/O specification](../../crates/top-core/src/a7800/io.rs) (S-A78-IO #588) on 2026-12-21"
+filed_from: "[Atari 7800 I/O specification](../../crates/top-a7800/src/io.rs) (S-A78-IO #588) on 2026-12-21"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1843 — XG-1 sensor latency, aperture and threshold
 
 - System — `a7800`
 - Impact — high
-- Source keys and contract — Atari 7800 I/O specification (`crates/top-core/src/a7800/io.rs`, issue #588), M-A78 epic #535
+- Source keys and contract — Atari 7800 I/O specification (`crates/top-a7800/src/io.rs`, issue #588), M-A78 epic #535
 
 ## Question
 
@@ -32,7 +32,7 @@ Photodiode or XG-1 capture on a real console against test patterns of known posi
 
 Disc of radius 8, latency 56 MARIA clocks, lit for any colour byte other than `$00`, dark in blank; same in 2600 mode.
 
-The 7800-mode board (`crates/top-core/src/a7800/gun.rs`, #685) also chooses:
+The 7800-mode board (`crates/top-a7800/src/gun.rs`, #685) also chooses:
 
 - the pixel is judged against the aim in force when it is emitted;
 - border dots left of the picture count, with negative columns; the dots after the last column are taken as the start of the next line and do not;

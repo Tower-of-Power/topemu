@@ -4,14 +4,14 @@ component: "PAL boards / video timing"
 question: "Did any retail PAL `SNSP-CPU-01` ship with PPU2 rev 1/2, and what is the dot layout of the 1368-clock PAL interlace odd-field scanline 311?"
 impact: medium
 impact_note: "PAL board-row completeness and PAL interlaced scanline timing."
-filed_from: "[SNES system specification](../../crates/top-core/src/snes/sys.rs) (S-SNES-SYS #865) on 2026-12-20"
+filed_from: "[SNES system specification](../../crates/top-snes/src/sys.rs) (S-SNES-SYS #865) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1586 — PAL PPU2 revision population and interlace 1368-clock scanline 311 dot layout
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — [SNES system specification](../../crates/top-core/src/snes/sys.rs), S-SNES-SYS #865, M-SNES epic #651 (D4)
+- Source keys and contract — [SNES system specification](../../crates/top-snes/src/sys.rs), S-SNES-SYS #865, M-SNES epic #651 (D4)
 
 ## Question
 

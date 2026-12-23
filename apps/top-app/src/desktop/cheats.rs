@@ -49,7 +49,8 @@ fn cheat_system(family: Family) -> Option<System> {
         | Family::Nes
         | Family::Fds
         | Family::Atari7800
-        | Family::Jaguar => None,
+        | Family::Jaguar
+        | Family::Atari8Bit => None,
     }
 }
 

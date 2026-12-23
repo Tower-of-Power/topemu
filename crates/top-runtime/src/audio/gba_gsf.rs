@@ -14,7 +14,7 @@
 //! # References
 //!
 //! - `crates/top-content/src/gsf.rs` (container specification).
-//! - `crates/top-core/src/gba/firmware.rs` (direct boot presets).
+//! - `crates/top-gba/src/firmware.rs` (direct boot presets).
 //! - `crates/top-runtime/src/audio/nes_nsf.rs` (transport precedent).
 
 use std::{
@@ -38,8 +38,8 @@ use top_core::{
     av::{FrameSink, PcmBatch, PixelCode, Span},
     gba::{
         GBA_BEHAVIOR_EPOCH, Gba, GbaBoot, GbaCartConfig, GbaConfig, GbaConsole, GbaContent, GbaCut,
-        GbaEntry, GbaFirmwareSource, GbaIdentity, GbaTimebase, MediaId, cart, layout_identity,
-        resolve_gba_firmware,
+        GbaEntry, GbaExt, GbaFirmwareSource, GbaIdentity, GbaTimebase, MediaId, cart,
+        layout_identity, resolve_gba_firmware,
     },
 };
 

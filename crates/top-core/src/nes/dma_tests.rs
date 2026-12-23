@@ -14,6 +14,7 @@ use super::{
     dma::{self, DmaBusContext},
     next_dmc_addr,
 };
+use super::{prelude::*, tests::tamper};
 use crate::{Inspect, Play, Rewind, RunOutcome, System, TableKind};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
@@ -146,7 +147,7 @@ fn fill_wram_page(sys: &mut System<Nes>, page: u8) {
         let low = u8::try_from(idx).unwrap_or(0);
         *slot = low ^ 0xa5;
     }
-    let ok = sys.machine.sys.wram.write(base, &buf);
+    let ok = tamper(sys, |m| m.wram.write(base, &buf));
     assert!(ok);
 }
 
@@ -252,7 +253,7 @@ fn write_cycles_are_never_halted_rmw_4014_latest_page_wins_and_stack_pushes_proc
         .collect();
     assert_eq!(dmc_grants, vec![12, 13, 14]);
     assert_eq!(
-        brk_sys.take_dmc_sample(),
+        tamper(&mut brk_sys, |m| m.dma.take_dmc_sample()),
         Some(DmcTransfer {
             address: 0xc080,
             byte: 0x5c,
@@ -284,7 +285,7 @@ fn dmc_load_vs_reload_delays_and_ffff_to_8000_wrap() {
         .collect();
     assert_eq!(cycles_get, vec![12, 13, 14]);
     assert_eq!(
-        sys_load_get.take_dmc_sample(),
+        tamper(&mut sys_load_get, |m| m.dma.take_dmc_sample()),
         Some(DmcTransfer {
             address: 0xffff,
             byte: 0xc0,
@@ -307,7 +308,7 @@ fn dmc_load_vs_reload_delays_and_ffff_to_8000_wrap() {
         .collect();
     assert_eq!(cycles_put, vec![12, 13, 14]);
     assert_eq!(
-        sys_load_put.take_dmc_sample(),
+        tamper(&mut sys_load_put, |m| m.dma.take_dmc_sample()),
         Some(DmcTransfer {
             address: 0xc080,
             byte: 0x7a,
@@ -329,7 +330,7 @@ fn dmc_load_vs_reload_delays_and_ffff_to_8000_wrap() {
         .collect();
     assert_eq!(cycles_reload, vec![9, 10, 11, 12]);
     assert_eq!(
-        sys_reload.take_dmc_sample(),
+        tamper(&mut sys_reload, |m| m.dma.take_dmc_sample()),
         Some(DmcTransfer {
             address: 0xc080,
             byte: 0x7a,
@@ -356,7 +357,7 @@ fn dmc_disable_abort_zero_stolen_vs_one_stolen_cycle() {
         .map(|r| r.grant.edge / NTSC_CPU)
         .collect();
     assert_eq!(dmc_one, vec![9]);
-    assert_eq!(sys_one.take_dmc_sample(), None);
+    assert_eq!(tamper(&mut sys_one, |m| m.dma.take_dmc_sample()), None);
     assert_eq!(sys_one.dma_state().dmc_phase, dma::DMC_IDLE);
 
     // 2. 0-stolen-cycle abort: same timing, but CPU executes `STA $00` whose Write lands on
@@ -379,7 +380,7 @@ fn dmc_disable_abort_zero_stolen_vs_one_stolen_cycle() {
             .iter()
             .all(|r| r.master != NES_MASTER_DMC_DMA)
     );
-    assert_eq!(sys_zero.take_dmc_sample(), None);
+    assert_eq!(tamper(&mut sys_zero, |m| m.dma.take_dmc_sample()), None);
     assert_eq!(sys_zero.dma_state().dmc_phase, dma::DMC_IDLE);
 
     // 3. Real CPU `STA $4015` (#$00) on PUT m2_cycle 12 (+3 -> expires at end of PUT 14)
@@ -405,7 +406,7 @@ fn dmc_disable_abort_zero_stolen_vs_one_stolen_cycle() {
         .map(|r| r.grant.edge / NTSC_CPU)
         .collect();
     assert_eq!(dmc_put_dis, vec![14]);
-    assert_eq!(sys_put_dis.take_dmc_sample(), None);
+    assert_eq!(tamper(&mut sys_put_dis, |m| m.dma.take_dmc_sample()), None);
 }
 
 #[test]
@@ -444,7 +445,7 @@ fn dmc_over_oam_priority_normal_plus2_penultimate_plus1_final_plus3() {
             "reload_cycle={reload_cycle} expected {expected_total_dma} DMA cycles"
         );
         assert_eq!(
-            sys.take_dmc_sample(),
+            tamper(&mut sys, |m| m.dma.take_dmc_sample()),
             Some(DmcTransfer {
                 address: 0xc080,
                 byte: 0x3c,
@@ -473,24 +474,24 @@ fn open_bus_4015_internal_preservation_and_oam_4000_outside_window() {
 
     // Advance to right before m2_cycle 10 (after OpHi read at cycle 9).
     run_to(&mut sys, 10 * NTSC_CPU);
-    sys.machine.sys.apu.flags |= 0x0c; // assert Frame IRQ flag + line
-    sys.machine.sys.board.open_bus = 0x2a; // bit 5 = 1, distinct sentinel
+    tamper(&mut sys, |m| m.apu.flags |= 0x0c); // assert Frame IRQ flag + line
+    tamper(&mut sys, |m| m.board.open_bus = 0x2a); // bit 5 = 1, distinct sentinel
 
     // Execute Halt (cycle 10, GET) and Dummy (cycle 11, PUT): repeated $4015 reads.
     run_to(&mut sys, 12 * NTSC_CPU);
-    assert!(!sys.machine.sys.apu.irq_asserted());
-    assert_eq!(sys.machine.sys.board.open_bus, 0x2a);
+    assert!(!sys.machine().apu.irq_asserted());
+    assert_eq!(sys.machine().board.open_bus, 0x2a);
 
     // Execute DMC GET (cycle 12, GET from $C080 = $77): updates external open_bus to $77.
     run_to(&mut sys, 13 * NTSC_CPU);
-    assert_eq!(sys.machine.sys.board.open_bus, 0x77);
+    assert_eq!(sys.machine().board.open_bus, 0x77);
 
     // Execute released CPU `LDA $4015` (cycle 13) through its completion edge at 14 * NTSC_CPU
     // (+1 tick, before cycle 14's effect edge): sees bit 5 from $77 ($20), and leaves external
     // open_bus unchanged during the $4015 read.
     run_to(&mut sys, 14 * NTSC_CPU + 1);
     assert_eq!(sys.registers().a & 0x20, 0x20);
-    assert_eq!(sys.machine.sys.board.open_bus, 0x77);
+    assert_eq!(sys.machine().board.open_bus, 0x77);
 
     // 2. OAM DMA reading page $40 while held CPU is outside $4000-$401F ($C005)
     //    must NOT select $4015/$4016/$4017 and returns external open_bus.
@@ -503,13 +504,13 @@ fn open_bus_4015_internal_preservation_and_oam_4000_outside_window() {
     let mut sys_oam =
         System::<Nes>::nes_power_on(NesConfig::ntsc(), &oam_40_rom, INSTANCE).unwrap();
     run_to(&mut sys_oam, 12 * NTSC_CPU);
-    sys_oam.machine.sys.apu.flags |= 0x0c; // assert Frame IRQ
-    sys_oam.machine.sys.joy.shift = [0x01, 0x01];
-    sys_oam.machine.sys.joy.shifts_done = [0, 0];
+    tamper(&mut sys_oam, |m| m.apu.flags |= 0x0c); // assert Frame IRQ
+    tamper(&mut sys_oam, |m| m.joy.shift = [0x01, 0x01]);
+    tamper(&mut sys_oam, |m| m.joy.shifts_done = [0, 0]);
     run_to(&mut sys_oam, 540 * NTSC_CPU);
 
-    assert!(sys_oam.machine.sys.apu.irq_asserted());
-    assert_eq!(sys_oam.machine.sys.joy.shifts_done, [0, 0]);
+    assert!(sys_oam.machine().apu.irq_asserted());
+    assert_eq!(sys_oam.machine().joy.shifts_done, [0, 0]);
     // Halt repeated read of $C005 loaded opcode $4C onto open_bus; OAM read of $4015
     // outside split-decode window returns open_bus ($4C), not APU status.
     assert_eq!(sys_oam.peek_oam(0x15), 0x4c);
@@ -529,7 +530,7 @@ fn repeated_read_strobes_on_2002_2007_4015_4016_4017() {
     let mut ctrl_2002 =
         System::<Nes>::nes_power_on(NesConfig::ntsc(), &rom_2002, INSTANCE).unwrap();
     run_to(&mut ctrl_2002, 9 * NTSC_CPU);
-    ctrl_2002.machine.sys.ppu.state.flags = 0x03; // VBlank + w
+    tamper(&mut ctrl_2002, |m| m.ppu.state.flags = 0x03); // VBlank + w
     run_to(&mut ctrl_2002, 20 * NTSC_CPU);
     assert_eq!(ctrl_2002.peek_cpu(0x0000) & 0x80, 0x80);
 
@@ -539,10 +540,10 @@ fn repeated_read_strobes_on_2002_2007_4015_4016_4017() {
         ScriptedDmcEvent::reload(10, 0xc080),
     ]));
     run_to(&mut dma_2002, 9 * NTSC_CPU);
-    dma_2002.machine.sys.ppu.state.flags = 0x03; // VBlank + w
+    tamper(&mut dma_2002, |m| m.ppu.state.flags = 0x03); // VBlank + w
     run_to(&mut dma_2002, 25 * NTSC_CPU);
     assert_eq!(dma_2002.peek_cpu(0x0000) & 0x80, 0x00);
-    assert!(!dma_2002.machine.sys.ppu.state.write_toggle());
+    assert!(!dma_2002.machine().ppu.state.write_toggle());
 
     // 2. $2007 repeated read with 6-dot suppression on 4-cycle PUT-halted DMC reload:
     //    Halt (10) accepted, Dummy (11, +3 dots) suppressed, Align (12, +6 dots) accepted,
@@ -560,21 +561,17 @@ fn repeated_read_strobes_on_2002_2007_4015_4016_4017() {
         ScriptedDmcEvent::reload(10, 0xc080),
     ]));
     run_to(&mut sys_2007, 9 * NTSC_CPU);
-    sys_2007.machine.sys.ppu.state.flags = 0;
-    sys_2007.machine.sys.ppu.state.v = 0x2000;
-    sys_2007.machine.sys.ppu.state.read_buffer = 0x10;
-    assert!(
-        sys_2007
-            .machine
-            .sys
-            .ppu
-            .ciram
-            .write(0, &[0x11, 0x22, 0x33, 0x44])
-    );
+    tamper(&mut sys_2007, |m| m.ppu.state.flags = 0);
+    tamper(&mut sys_2007, |m| m.ppu.state.v = 0x2000);
+    tamper(&mut sys_2007, |m| m.ppu.state.read_buffer = 0x10);
+    assert!(tamper(&mut sys_2007, |m| m
+        .ppu
+        .ciram
+        .write(0, &[0x11, 0x22, 0x33, 0x44])));
     run_to(&mut sys_2007, 25 * NTSC_CPU);
     assert_eq!(sys_2007.peek_cpu(0x0000), 0x22);
-    assert_eq!(sys_2007.machine.sys.ppu.state.read_buffer, 0x33);
-    assert_eq!(sys_2007.machine.sys.ppu.state.v, 0x2003);
+    assert_eq!(sys_2007.machine().ppu.state.read_buffer, 0x33);
+    assert_eq!(sys_2007.machine().ppu.state.v, 0x2003);
 
     // 3. $4016 & $4017 repeated reads: NES-001 contiguous /OE (1 extra shift) vs
     //    FamicomRf per-cycle /OE (3 extra shifts) on 4-cycle PUT-halted DMC from $C080.
@@ -598,11 +595,11 @@ fn repeated_read_strobes_on_2002_2007_4015_4016_4017() {
             ]));
             run_to(&mut sys_joy, 9 * NTSC_CPU);
             // Bit pattern 0b0000_1010: bit 0 = 0, bit 1 = 1, bit 2 = 0, bit 3 = 1.
-            sys_joy.machine.sys.joy.shift = [0x0a, 0x0a];
-            sys_joy.machine.sys.joy.shifts_done = [0, 0];
+            tamper(&mut sys_joy, |m| m.joy.shift = [0x0a, 0x0a]);
+            tamper(&mut sys_joy, |m| m.joy.shifts_done = [0, 0]);
             run_to(&mut sys_joy, 25 * NTSC_CPU);
             assert_eq!(sys_joy.peek_cpu(0x0000) & 0x01, expected_bit);
-            assert_eq!(sys_joy.machine.sys.joy.shifts_done[port], expected_shifts);
+            assert_eq!(sys_joy.machine().joy.shifts_done[port], expected_shifts);
         }
     }
 }
@@ -633,15 +630,15 @@ fn split_decode_4016_c016_and_merge_witness_plus_c017_and_c015() {
     ]));
     run_to(&mut sys_nes, 9 * NTSC_CPU);
     // Bit 0 = 1 (A pressed), bit 1..4 = 0.
-    sys_nes.machine.sys.joy.shift = [JoyButton::A as u8, 0x00];
-    sys_nes.machine.sys.joy.shifts_done = [0, 0];
+    tamper(&mut sys_nes, |m| m.joy.shift = [JoyButton::A as u8, 0x00]);
+    tamper(&mut sys_nes, |m| m.joy.shifts_done = [0, 0]);
     run_to(&mut sys_nes, 25 * NTSC_CPU);
 
-    assert_eq!(sys_nes.machine.sys.joy.shifts_done[0], 1); // 0 extra shifts!
+    assert_eq!(sys_nes.machine().joy.shifts_done[0], 1); // 0 extra shifts!
     assert_eq!(sys_nes.peek_cpu(0x0000) & 0x01, 1); // CPU still read A!
     // ROM $C016 = 0xAB (1010_1011), controller drives 0x01 on 0x1F -> (0xAB & 0xE0) | (0x01 & 0x0B) = 0xA1.
     assert_eq!(
-        sys_nes.take_dmc_sample(),
+        tamper(&mut sys_nes, |m| m.dma.take_dmc_sample()),
         Some(DmcTransfer {
             address: 0xc016,
             byte: 0xa1,
@@ -655,11 +652,11 @@ fn split_decode_4016_c016_and_merge_witness_plus_c017_and_c015() {
         ScriptedDmcEvent::reload(10, 0xc016),
     ]));
     run_to(&mut sys_nes_low, 9 * NTSC_CPU);
-    sys_nes_low.machine.sys.joy.shift = [0x00, 0x00];
-    sys_nes_low.machine.sys.joy.shifts_done = [0, 0];
+    tamper(&mut sys_nes_low, |m| m.joy.shift = [0x00, 0x00]);
+    tamper(&mut sys_nes_low, |m| m.joy.shifts_done = [0, 0]);
     run_to(&mut sys_nes_low, 25 * NTSC_CPU);
     assert_eq!(
-        sys_nes_low.take_dmc_sample(),
+        tamper(&mut sys_nes_low, |m| m.dma.take_dmc_sample()),
         Some(DmcTransfer {
             address: 0xc016,
             byte: 0xa0,
@@ -675,10 +672,10 @@ fn split_decode_4016_c016_and_merge_witness_plus_c017_and_c015() {
         ScriptedDmcEvent::reload(10, 0xc016),
     ]));
     run_to(&mut sys_fc, 9 * NTSC_CPU);
-    sys_fc.machine.sys.joy.shift = [JoyButton::Up as u8, 0x00]; // bit 4 = 1
-    sys_fc.machine.sys.joy.shifts_done = [0, 0];
+    tamper(&mut sys_fc, |m| m.joy.shift = [JoyButton::Up as u8, 0x00]); // bit 4 = 1
+    tamper(&mut sys_fc, |m| m.joy.shifts_done = [0, 0]);
     run_to(&mut sys_fc, 25 * NTSC_CPU);
-    assert_eq!(sys_fc.machine.sys.joy.shifts_done[0], 5);
+    assert_eq!(sys_fc.machine().joy.shifts_done[0], 5);
     assert_eq!(sys_fc.peek_cpu(0x0000) & 0x01, 1); // CPU read bit 4 (Up)
 
     // 3. NES-001: PUT halt on $4016 + DMC GET from $C017 -> 1 extra clock on port 2 + 1 extra on port 1.
@@ -687,15 +684,17 @@ fn split_decode_4016_c016_and_merge_witness_plus_c017_and_c015() {
         ScriptedDmcEvent::reload(10, 0xc017),
     ]));
     run_to(&mut sys_c017, 9 * NTSC_CPU);
-    sys_c017.machine.sys.joy.shift = [JoyButton::B as u8, JoyButton::A as u8];
-    sys_c017.machine.sys.joy.shifts_done = [0, 0];
+    tamper(&mut sys_c017, |m| {
+        m.joy.shift = [JoyButton::B as u8, JoyButton::A as u8];
+    });
+    tamper(&mut sys_c017, |m| m.joy.shifts_done = [0, 0]);
     run_to(&mut sys_c017, 25 * NTSC_CPU);
-    assert_eq!(sys_c017.machine.sys.joy.shifts_done[0], 2);
-    assert_eq!(sys_c017.machine.sys.joy.shifts_done[1], 1);
+    assert_eq!(sys_c017.machine().joy.shifts_done[0], 2);
+    assert_eq!(sys_c017.machine().joy.shifts_done[1], 1);
     assert_eq!(sys_c017.peek_cpu(0x0000) & 0x01, 1); // shifted to B on port 1
     // ROM $C017 = 0xCD (1100_1101), port 2 drives 0x01 on 0x1F -> 0xC1.
     assert_eq!(
-        sys_c017.take_dmc_sample(),
+        tamper(&mut sys_c017, |m| m.dma.take_dmc_sample()),
         Some(DmcTransfer {
             address: 0xc017,
             byte: 0xc1,
@@ -710,13 +709,13 @@ fn split_decode_4016_c016_and_merge_witness_plus_c017_and_c015() {
         ScriptedDmcEvent::reload(10, 0xc015),
     ]));
     run_to(&mut sys_c015, 9 * NTSC_CPU);
-    sys_c015.machine.sys.apu.flags |= 0x0c; // Frame IRQ asserted
-    sys_c015.machine.sys.apu.length_counter[0] = 10; // Pulse 1 active (bit 0)
+    tamper(&mut sys_c015, |m| m.apu.flags |= 0x0c); // Frame IRQ asserted
+    tamper(&mut sys_c015, |m| m.apu.length_counter[0] = 10); // Pulse 1 active (bit 0)
     run_to(&mut sys_c015, 25 * NTSC_CPU);
-    assert!(!sys_c015.machine.sys.apu.irq_asserted());
+    assert!(!sys_c015.machine().apu.irq_asserted());
     // External read of $C015 ($FF) sets open_bus bit 5 = 1, so APU status = 0x40 | 0x20 | 0x01 = 0x61.
     assert_eq!(
-        sys_c015.take_dmc_sample(),
+        tamper(&mut sys_c015, |m| m.dma.take_dmc_sample()),
         Some(DmcTransfer {
             address: 0xc015,
             byte: 0x61,
@@ -740,8 +739,8 @@ fn pal_rp2a07_logical_sync_gating_and_dma_get_controller_suppression() {
         ScriptedDmcEvent::reload(10, 0xc080),
     ]));
     run_to(&mut sys, 9 * PAL_CPU);
-    sys.machine.sys.joy.shift = [JoyButton::A as u8, 0x00];
-    sys.machine.sys.joy.shifts_done = [0, 0];
+    tamper(&mut sys, |m| m.joy.shift = [JoyButton::A as u8, 0x00]);
+    tamper(&mut sys, |m| m.joy.shifts_done = [0, 0]);
 
     let trace = run_traced(&mut sys, 25 * PAL_CPU);
     let dmc_cycles: Vec<u64> = trace
@@ -752,40 +751,39 @@ fn pal_rp2a07_logical_sync_gating_and_dma_get_controller_suppression() {
         .collect();
     // Cycle 10 ($4016 data read) skipped; halt begins at cycle 11 (PUT opcode fetch -> 11, 12, 13, 14).
     assert_eq!(dmc_cycles, vec![11, 12, 13, 14]);
-    assert_eq!(sys.machine.sys.joy.shifts_done[0], 1); // zero extra shifts!
+    assert_eq!(sys.machine().joy.shifts_done[0], 1); // zero extra shifts!
     assert_eq!(sys.peek_cpu(0x0000) & 0x01, 1);
 
     // 2. PAL DMA-get controller suppression: directly execute DMC GET from $C016
     //    while held_addr == $4016 on PalNes -> controller clock suppressed, raw ROM byte returned.
     let mut pal_sys = System::<Nes>::nes_power_on(NesConfig::pal(), &rom, INSTANCE).unwrap();
-    pal_sys.machine.sys.joy.shift = [0x00, 0x00];
-    pal_sys.machine.sys.joy.shifts_done = [0, 0];
+    tamper(&mut pal_sys, |m| m.joy.shift = [0x00, 0x00]);
+    tamper(&mut pal_sys, |m| m.joy.shifts_done = [0, 0]);
 
     let mut arbiter = DmaArbiter::cold();
     arbiter.state.dmc_phase = dma::DMC_READY;
     arbiter.state.dmc_addr = 0xc016;
     arbiter.state.held_addr = 0x4016;
 
-    let mut ctx = DmaBusContext {
-        expansion: [0; 2],
-        profile: NesConsoleProfile::PalNes,
-        is_put: false, // GET cycle
-        at: 20 * PAL_CPU,
-        m2_cycle: 20,
-        wram: &pal_sys.machine.sys.wram,
-        ppu: &mut pal_sys.machine.sys.ppu,
-        apu: &mut pal_sys.machine.sys.apu,
-        joy: &mut pal_sys.machine.sys.joy,
-        cart: &mut pal_sys.machine.sys.cart,
-        open_bus: &mut pal_sys.machine.sys.board.open_bus,
-        last_audio_strobe: None,
-    };
-    let (outcome, _, cycle_oe) = arbiter.step_effect(&mut ctx);
-    arbiter.finish_cycle_oe(
-        &mut pal_sys.machine.sys.joy,
-        NesConsoleProfile::PalNes,
-        cycle_oe,
-    );
+    let outcome = tamper(&mut pal_sys, |m| {
+        let mut ctx = DmaBusContext {
+            expansion: [0; 2],
+            profile: NesConsoleProfile::PalNes,
+            is_put: false, // GET cycle
+            at: 20 * PAL_CPU,
+            m2_cycle: 20,
+            wram: &m.wram,
+            ppu: &mut m.ppu,
+            apu: &mut m.apu,
+            joy: &mut m.joy,
+            cart: &mut m.cart,
+            open_bus: &mut m.board.open_bus,
+            last_audio_strobe: None,
+        };
+        let (outcome, _, cycle_oe) = arbiter.step_effect(&mut ctx);
+        arbiter.finish_cycle_oe(&mut m.joy, NesConsoleProfile::PalNes, cycle_oe);
+        outcome
+    });
     assert_eq!(
         outcome,
         DmaStepOutcome::DmcRead(DmcTransfer {
@@ -794,7 +792,7 @@ fn pal_rp2a07_logical_sync_gating_and_dma_get_controller_suppression() {
             m2_cycle: 20,
         })
     );
-    assert_eq!(pal_sys.machine.sys.joy.shifts_done[0], 0);
+    assert_eq!(pal_sys.machine().joy.shifts_done[0], 0);
 }
 
 #[test]

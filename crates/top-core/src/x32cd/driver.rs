@@ -46,11 +46,10 @@ impl Machine {
                     let mut window = self.x.play_window(
                         &mut link.map,
                         config.overlay.as_slice(),
-                        config.policy,
                         config.service,
                     );
                     let mut cursor = at;
-                    exec.md_window(at, limit.min(irq), |exec, start| {
+                    exec.fault_window(at, limit.min(irq), |exec, start| {
                         cursor = md.run_32xcd::<_, true, PRO>(
                             exec,
                             start,
@@ -104,7 +103,7 @@ impl Machine {
                     irq_edges: &mut link.irq_edges,
                     sound_cart_end: &mut link.sound_cart_end,
                     overlay: config.overlay.as_slice(),
-                    boot_policy: config.policy,
+                    strict: config.strict,
                     main_service: config.service,
                     corrected_wdt: false,
                 }

@@ -10,7 +10,7 @@ impact_note: "dithered translucent pixels and 2bpp plots with high bits set."
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — S-SNES-GSU (issue #911), `crates/top-core/src/snes/chips/superfx.rs`, M-SNES epic #651
+- Source keys and contract — S-SNES-GSU (issue #911), `crates/top-snes/src/chips/superfx.rs`, M-SNES epic #651
 
 ## Question
 
@@ -33,4 +33,4 @@ Run a GSU test ROM on real hardware plotting `COLR = $05` and `$50` across adjac
 
 ## Current implementation choice
 
-Follow Mesen2 (pre-dither transparency check, with 2bpp masking `$03` and 4bpp masking `$0F`) (`crates/top-core/src/snes/chips/superfx.rs`, §6).
+Follow Mesen2 (pre-dither transparency check, with 2bpp masking `$03` and 4bpp masking `$0F`) (`crates/top-snes/src/chips/superfx.rs`, §6).

@@ -711,8 +711,10 @@ fn catalogue(rows: &[Value]) -> SessionCatalogue {
 
 fn marker_at(raw: &mut [u8], offset: usize) {
     for (out, input) in raw[offset..offset + MARKER.len()]
-        .chunks_exact_mut(2)
-        .zip(MARKER.chunks_exact(2))
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(MARKER.as_chunks::<2>().0)
     {
         out.copy_from_slice(&[input[1], input[0]]);
     }
@@ -722,11 +724,13 @@ fn write_chd(path: &Path, one: &[u8], two: &[u8], tags: &[&str]) {
     const UNIT: usize = BIN + 96;
     let mut units = vec![0x99; UNIT * 8];
     for (start, raw) in [(0, one), (4, two)] {
-        for (index, sector) in raw.chunks_exact(BIN).enumerate() {
+        for (index, sector) in raw.as_chunks::<BIN>().0.iter().enumerate() {
             let at = (start + index) * UNIT;
             for (dest, source) in units[at..at + BIN]
-                .chunks_exact_mut(2)
-                .zip(sector.chunks_exact(2))
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip(sector.as_chunks::<2>().0)
             {
                 dest.copy_from_slice(&[source[1], source[0]]);
             }
@@ -916,7 +920,7 @@ fn jaguar_probe_preserves_all_candidates_and_is_bounded_and_word_aligned() {
     write_opera_label(&mut sectors[225], 240, 1, &[226]);
     write_opera_root_with_file(&mut sectors[226], 227, 512, 1);
     let mut raw = vec![0; BIN * sectors.len()];
-    for (frame, user) in raw.chunks_exact_mut(BIN).zip(sectors) {
+    for (frame, user) in raw.as_chunks_mut::<BIN>().0.iter_mut().zip(sectors) {
         frame[16..2064].copy_from_slice(&user);
     }
     let text = CUE.replace("TRACK 01 AUDIO", "TRACK 01 MODE1/2352");

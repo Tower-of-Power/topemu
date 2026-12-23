@@ -103,6 +103,58 @@ fn fast_cartridge_rom_binds_states_and_movies() {
 }
 
 #[test]
+fn fast_cartridge_rom_refuses_integrity_and_yields_to_strict() {
+    use top_host_api::DebugError;
+    use top_session::{IntegrityClaim, X32_FAST_CARTRIDGE_ROM_KEY as KEY};
+
+    let open = |strict| {
+        let mut settings = top_session::MdSettings::default();
+        settings.add_s32x_hacks();
+        settings.select(KEY, "on").unwrap();
+        settings
+            .select("md_strict_video", if strict { "on" } else { "off" })
+            .unwrap();
+        settings
+            .load_s32x(
+                &fixture::cartridge(),
+                top_session::Format::Raw,
+                Box::default(),
+                fixture::firmware(),
+                core::num::NonZeroU64::MIN,
+                None,
+            )
+            .unwrap()
+    };
+
+    let mut enhanced = open(false);
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        assert!(matches!(
+            enhanced.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityOption(_))
+        ));
+    }
+    assert!(matches!(
+        enhanced.set_integrity_mode(true),
+        Err(DebugError::IntegrityOption(_))
+    ));
+    assert!(!enhanced.integrity_mode());
+    assert_eq!(enhanced.active_integrity_claim(), None);
+
+    let strict = open(true).integrity();
+    assert!(!strict.hacks.iter().any(|key| key == KEY));
+    assert!(
+        strict
+            .options
+            .iter()
+            .any(|(key, value)| key == KEY && value == "off")
+    );
+}
+
+#[test]
 fn fast_cartridge_rom_refuses_exact() {
     use top_core::{HackId, Inspect, RenderError, Silent, TableKind, Time};
     let mut exact = top_core::System::<top_core::S32x>::load_cartridge(

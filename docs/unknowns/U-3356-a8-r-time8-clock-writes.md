@@ -2,11 +2,13 @@
 system: a8
 component: cartridge
 question: "How do M3002 date/time writes and status behave during an update, including reads or writes that straddle a second boundary?"
-impact: low
-impact_note: "Drivers set and poll the RTC through the same nibble port."
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
 filed_from: "[Atari 8-bit cartridge specification](../../crates/top-cart/src/a8/mod.rs) (issue #1813)"
 ---
 # U-3356 — R-Time 8 clock writes and update status
+
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
 
 ## Question
 

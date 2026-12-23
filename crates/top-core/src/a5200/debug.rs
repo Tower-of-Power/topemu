@@ -1,23 +1,26 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Immutable debugger operands and typed observation delivery for the 5200 board.
 
+use alloc::vec::Vec;
+
 use top_6502::{AccessKind, Direction, Proposal};
 use top_antic::{Beam, DmaKind};
 use top_bus::a5200::{
     AccessRole, BIOS_BACKING, Chip, Context, Detail, Event, Interrupt, Owner, Position,
     RAM_BACKING, ROM_BACKING,
 };
-use top_bus::{CycleBacking, Size};
+use top_bus::{CycleBacking, Flow, Observer, Size, SourceId};
 use top_cart::a5200::{Introspect, Window};
 use top_time::Time;
 
 use super::board::{BIOS_LEN, Select, select};
+use super::mutation::{self, DebugRegister, MutationError};
 use super::{
-    A5200, Machine,
+    A5200, A5200DebugExt, A5200RunExt, Machine,
     run::{SALLY, cycle_kind},
     state::SlotPhase,
 };
-use crate::{Exec, ProbeEvent, System, exec::Execution};
+use crate::{Exec, Execution, ProbeEvent, StopSite, System, run::Hit};
 
 #[derive(Clone, Copy)]
 pub(super) enum ProbePhase {
@@ -40,78 +43,86 @@ fn access_role(kind: AccessKind) -> AccessRole {
     }
 }
 
-impl System<A5200> {
-    /// Raw character and player/missile storage selected by ANTIC.
-    #[must_use]
-    pub fn a5200_antic_memory_layout(&self) -> top_antic::MemoryLayout {
-        self.machine.sys.antic.debug_memory_layout()
+impl A5200DebugExt for System<A5200> {
+    fn a5200_antic_memory_layout(&self) -> top_antic::MemoryLayout {
+        self.machine().antic.debug_memory_layout()
     }
 
-    /// Physical ANTIC position at the exclusive cut.
-    #[must_use]
-    pub fn a5200_position(&self) -> Position {
-        self.machine.sys.debug_position(self.a5200_beam())
+    fn a5200_position(&self) -> Position {
+        self.machine().debug_position(self.a5200_beam())
     }
 
-    /// The mapper bank and physical payload offset visible at this address.
-    #[must_use]
-    pub fn a5200_window(&self, address: u16) -> Option<top_cart::a5200::Window> {
+    fn a5200_window(&self, address: u16) -> Option<top_cart::a5200::Window> {
         use top_cart::a5200::Introspect;
-        self.machine.sys.cart.window(address)
+        self.machine().cart.window(address)
     }
 
-    /// The mounted cartridge and its immutable debug mapping.
-    #[must_use]
-    pub fn a5200_cartridge(&self) -> &top_cart::a5200::Cartridge {
-        &self.machine.sys.cart
+    fn a5200_cartridge(&self) -> &top_cart::a5200::Cartridge {
+        &self.machine().cart
     }
 
-    /// Length of the cartridge payload.
-    #[must_use]
-    pub fn a5200_rom_len(&self) -> usize {
-        self.machine.sys.cart.rom().len()
+    fn a5200_rom_len(&self) -> usize {
+        self.machine().cart.rom().len()
     }
 
-    /// The GTIA, for read-only inspection.
-    #[must_use]
-    pub fn a5200_gtia(&self) -> &top_gtia::Gtia {
-        &self.machine.sys.gtia
+    fn a5200_gtia(&self) -> &top_gtia::Gtia {
+        &self.machine().gtia
     }
 
-    /// The POKEY, for read-only inspection.
-    #[must_use]
-    pub fn a5200_pokey(&self) -> &top_pokey::Pokey {
-        &self.machine.sys.pokey
+    fn a5200_pokey(&self) -> &top_pokey::Pokey {
+        &self.machine().pokey
     }
 
-    /// The board audio coupling, which a presentation mixer starts from.
-    #[must_use]
-    pub fn a5200_mixer(&self) -> top_audio::a5200::Mixer {
-        self.machine.sys.audio
+    fn a5200_mixer(&self) -> top_audio::a5200::Mixer {
+        self.machine().audio
     }
 
-    /// Address ranges that the installed cartridge decodes as bank-select writes.
-    #[must_use]
-    pub fn a5200_bank_write_ranges(&self) -> impl Iterator<Item = (u16, u16)> + use<> {
+    fn a5200_bank_write_ranges(&self) -> impl Iterator<Item = (u16, u16)> {
         use top_cart::a5200::Introspect;
-        self.machine
-            .sys
+        self.machine()
             .cart
             .hotspots()
             .iter()
             .filter_map(|hotspot| hotspot.on_write.then_some((hotspot.first, hotspot.last)))
     }
 
-    /// Whether the next SALLY operation is an opcode fetch.
-    #[must_use]
-    pub fn a5200_between_instructions(&self) -> bool {
-        self.machine.sys.cpu.debug_between_instructions()
+    fn a5200_between_instructions(&self) -> bool {
+        self.machine().cpu.debug_between_instructions()
     }
 
-    /// Whether ANTIC is holding the CPU with WSYNC.
-    #[must_use]
-    pub fn a5200_wsync(&self) -> bool {
-        self.machine.sys.antic.waiting_for_wsync()
+    fn a5200_wsync(&self) -> bool {
+        self.machine().antic.waiting_for_wsync()
+    }
+
+    fn a5200_rom(&self) -> &[u8] {
+        self.machine().cart.rom()
+    }
+
+    fn a5200_bios(&self) -> &[u8] {
+        &self.machine().bios
+    }
+
+    fn a5200_debug_epoch(&self) -> u64 {
+        self.debug_epoch()
+    }
+
+    fn a5200_debug_canonical(&self) -> bool {
+        self.state().canonical().is_ok()
+    }
+
+    fn a5200_debug_write(&mut self, writes: &[(usize, Vec<u8>)]) -> Result<bool, MutationError> {
+        mutation::write_dram(self, writes)
+    }
+
+    fn a5200_debug_register(&self, register: DebugRegister) -> u16 {
+        self.machine().cpu.debug_register(register)
+    }
+
+    fn a5200_debug_poke(
+        &mut self,
+        pokes: &[(DebugRegister, u32)],
+    ) -> Result<Vec<(DebugRegister, u16, u16)>, MutationError> {
+        mutation::poke(self, pokes)
     }
 }
 
@@ -134,8 +145,8 @@ impl Machine {
         beam: Beam,
         detail: Detail,
     ) {
-        if let Some(observer) = run.exec.observer() {
-            top_bus::Observer::a5200_event(
+        run.observe(|observer| {
+            Observer::a5200_event(
                 observer,
                 Event {
                     at: Time::md(at),
@@ -143,7 +154,7 @@ impl Machine {
                     detail,
                 },
             );
-        }
+        });
     }
 
     pub(super) fn observe_colour_clock<X: Exec>(
@@ -152,20 +163,18 @@ impl Machine {
         x: u8,
         signals: u32,
     ) {
-        if let Some(observer) = run.exec.observer() {
-            top_bus::Observer::a5200_colour_clock(observer, beam.line, x, signals);
-        }
+        run.observe(|observer| Observer::a5200_colour_clock(observer, beam.line, x, signals));
     }
 
     pub(super) fn observe_audio<X: Exec>(&self, run: &mut Execution<'_, X>, at: u64) {
-        if let Some(observer) = run.exec.observer() {
-            top_bus::Observer::a5200_audio(
+        run.observe(|observer| {
+            Observer::a5200_audio(
                 observer,
                 Time::md(at),
                 self.pokey.audio().stems,
                 self.audio.speaker(),
             );
-        }
+        });
     }
 
     pub(super) fn observe_opening<X: Exec>(
@@ -392,5 +401,48 @@ pub(super) const fn register(address: u16) -> Option<(Chip, u8)> {
         Select::Gtia => Some((Chip::Gtia, low & 0x1f)),
         Select::Pokey => Some((Chip::Pokey, low & 0x0f)),
         _ => None,
+    }
+}
+
+/// Matching of Atari 5200 beam positions and SALLY phases.
+pub(super) trait A5200Observe {
+    /// Match an exclusive beam coordinate. A `reset` stops after its edge.
+    fn a5200_timing(&mut self, position: Position, odd: bool, edge: u64, reset: bool);
+    fn a5200_probe<P: Fn(u16) -> u8>(&mut self, event: &ProbeEvent, context: &Context<P>);
+}
+
+impl<X: Exec> A5200Observe for Execution<'_, X> {
+    fn a5200_timing(&mut self, position: Position, odd: bool, edge: u64, reset: bool) {
+        if !self.matching() {
+            return;
+        }
+        let at = self.time(edge);
+        let clock = u16::from(position.cycle) * 2 + u16::from(odd);
+        let Some(Flow::Stop(reason)) =
+            self.observe(|obs| Observer::a5200_timing(obs, position, clock, at))
+        else {
+            return;
+        };
+        self.submit_hit(Hit {
+            site: if clock == 0 {
+                StopSite::LineStart {
+                    raster: position.scanline,
+                }
+            } else {
+                StopSite::Observed { kind: clock }
+            },
+            source: SourceId::Device(0),
+            at,
+            cut: self.time(edge + u64::from(reset)),
+            occurrence: 0,
+            reason,
+            pending: !reset,
+        });
+    }
+
+    fn a5200_probe<P: Fn(u16) -> u8>(&mut self, event: &ProbeEvent, context: &Context<P>) {
+        self.probe_contextual(event, None, |obs, resumed, waived| {
+            Observer::a5200_probe(obs, event, context, resumed, waived)
+        });
     }
 }

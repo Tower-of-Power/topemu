@@ -50,7 +50,7 @@ embed-resource = "3"
 [dev-dependencies]
 top-mmi-synth = { path = "../../crates/top-mmi-synth" }
 top-session = { path = "../../crates/top-session", features = ["pac-test-fixtures"] }
-top-core = { path = "../../crates/top-core" }
+top-core = { package = "top-systems", path = "../../crates/top-systems" }
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress"] }
 zip = { version = "=9.9.0", default-features = false }
 

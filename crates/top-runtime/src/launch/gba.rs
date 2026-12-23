@@ -553,7 +553,9 @@ pub struct GbaLaunchParams {
 
 /// The runtime session: the machine, its battery and its clock record.
 pub struct GbaDesktop {
-    session: GbaSession,
+    /// On the heap: a launch passes the desktop up by value through several
+    /// callers, and each unoptimized frame would hold a copy of the machine.
+    session: Box<GbaSession>,
     saves: Option<GbaSaves>,
     /// A cheat list waiting for an earlier one to take effect.
     queued_cheats: Option<Program>,
@@ -607,6 +609,7 @@ impl GbaDesktop {
                 rtc: clock,
             },
         )
+        .map(Box::new)
         .map_err(|error| invalid(format!("Game Boy Advance power-on failed: {error:?}")))?;
         let mut desktop = Self {
             session,
@@ -637,6 +640,7 @@ impl GbaDesktop {
             source,
             Some(&params.bios.bytes),
         )
+        .map(Box::new)
         .map_err(|error| invalid(format!("Game Boy Advance power-on failed: {error:?}")))?;
         session.set_presentation(params.presentation);
         Ok(Self {
@@ -800,7 +804,7 @@ impl RuntimeRewind for GbaDesktop {
 
 impl RuntimeSession for GbaDesktop {
     fn achievement_memory(&self) -> Option<&dyn AchievementMemory> {
-        Some(&self.session)
+        Some(self.session())
     }
 
     fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
@@ -1016,6 +1020,7 @@ mod tests {
                 (GBA_SAVE_TYPE_KEY, "auto"),
                 (GBA_CLOCK_KEY, "auto"),
                 (GBA_RTC_KEY, "host"),
+                (GBA_LOG_PORTS_KEY, "off"),
                 (GBA_SCREEN_KEY, "agb"),
                 (GBA_BLEND_KEY, "off"),
             ]

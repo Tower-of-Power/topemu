@@ -6,7 +6,10 @@ use alloc::{
     vec::Vec,
 };
 
-use top_core::{System, tdo::Tdo};
+use top_core::{
+    System,
+    tdo::{Tdo, prelude::*},
+};
 use top_host_api::{
     TdoPortfolioCompletion, TdoPortfolioDevice, TdoPortfolioFolio, TdoPortfolioIoBuffer,
     TdoPortfolioIoReq, TdoPortfolioMessage, TdoPortfolioPort, TdoPortfolioRegisters,

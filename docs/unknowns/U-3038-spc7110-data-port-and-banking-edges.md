@@ -4,14 +4,14 @@ component: "SPC7110 Data ROM / banking"
 question: "What do disabled-SRAM reads (`$4830.7 = 0`) return, how do `$10–$3F/$90–$BF:$8000–$FFFF` and `$4834` out-of-range reads decode, and does `$4810` require an activation write?"
 impact: medium
 impact_note: "Far East of Eden Zero self-test and Data ROM verification depend on banking and SRAM gating"
-filed_from: "[SNES miscellaneous chips specification](../../crates/top-core/src/snes/chips/misc.rs) (S-SNES-MISC #915: S-DD1, SPC7110 + RTC-4513, OBC1, S-RTC) on 2026-12-20"
+filed_from: "[SNES miscellaneous chips specification](../../crates/top-snes/src/chips/misc.rs) (S-SNES-MISC #915: S-DD1, SPC7110 + RTC-4513, OBC1, S-RTC) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3038 — SPC7110 direct Data ROM activation, SRAM enable gate, upper-half bank mirrors, and `$4834` decode
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — [SNES miscellaneous chips specification](../../crates/top-core/src/snes/chips/misc.rs), S-SNES-MISC #915, M-SNES epic #651
+- Source keys and contract — [SNES miscellaneous chips specification](../../crates/top-snes/src/chips/misc.rs), S-SNES-MISC #915, M-SNES epic #651
 
 ## Question
 

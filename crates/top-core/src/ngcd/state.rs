@@ -1,21 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::{
     Controls, DECODER_TIMING_REVISION, Grid, HOST_CAPACITY, HostChange, InputSource, MAIN_CPU,
-    Ngcd, NgcdConfig, NgcdMachine, SOUND_CPU, System,
+    NgcdConfig, NgcdMachine, SOUND_CPU,
     board::{LegacyControls, V2Controls},
     bus, dma, valid_media_queue,
 };
-use crate::{Scratch, StateError};
+use crate::StateError;
 use top_audio::NgcdMixer;
 use top_bus::{CycleKind, RecordPhase, SampleAt, Size, Transaction};
 use top_m68000::M68000;
 use top_opnb::Opnb;
 use top_state::{
-    Form, MemBlock, Pod, Put, Stateful,
-    file::{
-        self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
-        PowerOn, Schema, Visitor,
-    },
+    MemBlock, Pod, Put, Stateful,
+    file::{self, Error, FileMachine, Identity, IdentityField, PowerOn, Schema, Visitor},
     pod_enum, pod_struct,
 };
 use top_time::Time;
@@ -230,7 +227,7 @@ impl NgcdMachine {
     pub(super) fn scalars(&self) -> NgcdScalars {
         let mut s = NgcdScalars {
             board: BoardScalars {
-                main: M68000::scalar_seed(crate::md::initial_main(), 0),
+                main: M68000::scalar_seed(crate::cpu_identity::initial_main(), 0),
                 sound: *self.sound.state(),
                 controls: self.controls,
                 host: self.host,
@@ -421,122 +418,7 @@ fn valid_record(index: usize, record: &Transaction, dma_release: Option<u64>) ->
     }
     clocks == record.charged() && expected == actual
 }
-
-impl System<Ngcd> {
-    /// The resolved fingerprint, behaviour epoch and positional schema.
-    #[must_use]
-    pub const fn ngcd_state_identity(&self) -> ([u8; 16], u32, u64) {
-        (
-            self.machine.configuration_fingerprint(),
-            self.machine.behaviour_epoch(),
-            self.machine.schema_digest(),
-        )
-    }
-
-    /// # Errors
-    /// Rejects an unrepresentable File size or directory bound.
-    pub fn ngcd_file_requirements(
-        &self,
-        scratch: &mut Scratch<NgcdMachine>,
-    ) -> Result<(usize, usize), Error> {
-        let config = FileConfig::new(&self.machine.sys);
-        config.with_identity(|identity| file::buffer_requirements(&self.machine, identity, scratch))
-    }
-
-    #[must_use]
-    pub const fn ngcd_positional_size(&self) -> usize {
-        top_state::size_bound(&self.machine)
-    }
-
-    /// # Errors
-    /// Rejects a provisional cut or a short output buffer.
-    pub fn save_ngcd_positional(
-        &self,
-        out: &mut [u8],
-        scratch: &mut Scratch<NgcdMachine>,
-    ) -> Result<(), StateError> {
-        top_state::encode(&self.machine, Form::Positional, out, scratch)
-    }
-
-    /// # Errors
-    /// Invalid or incompatible images leave the machine unchanged.
-    pub fn load_ngcd_positional(
-        &mut self,
-        bytes: &[u8],
-        scratch: &mut Scratch<NgcdMachine>,
-    ) -> Result<(), StateError> {
-        top_state::decode_checked(
-            &mut self.machine,
-            Form::Positional,
-            bytes,
-            scratch,
-            |scalars, profile, cut| {
-                NgcdMachine::validate(scalars, profile)?;
-                validate_cut(scalars, cut)
-            },
-        )?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
-    }
-}
-
-impl System<Ngcd> {
-    /// Save a portable NGCD File, including both prepared lines and the picture.
-    ///
-    /// # Errors
-    /// Reports an invalid cut, a schema mismatch or a short output buffer.
-    pub fn save_ngcd_file(
-        &self,
-        out: &mut [u8],
-        scratch: &mut Scratch<NgcdMachine>,
-    ) -> Result<usize, Error> {
-        let config = FileConfig::new(&self.machine.sys);
-        config.with_identity(|identity| file::encode(&self.machine, identity, out, scratch))
-    }
-
-    /// Save a portable NGCD File with frontend slot metadata.
-    ///
-    /// # Errors
-    /// Reports an invalid cut, a schema mismatch or a short output buffer.
-    pub fn save_ngcd_file_with_session(
-        &self,
-        out: &mut [u8],
-        scratch: &mut Scratch<NgcdMachine>,
-        chunks: &[file::SessionChunk<'_>],
-    ) -> Result<usize, Error> {
-        let config = FileConfig::new(&self.machine.sys);
-        config.with_identity(|identity| {
-            file::encode_with_session(&self.machine, identity, out, scratch, chunks)
-        })
-    }
-
-    /// Restore a compatible portable NGCD File.
-    ///
-    /// # Errors
-    /// A malformed or incompatible image leaves the machine unchanged.
-    pub fn load_ngcd_file(
-        &mut self,
-        input: &[u8],
-        scratch: &mut Scratch<NgcdMachine>,
-        directory: &mut Directory,
-    ) -> Result<LoadReport, Error> {
-        let config = FileConfig::new(&self.machine.sys);
-        let report = config.with_identity(|identity| {
-            file::decode(
-                &mut self.machine,
-                identity,
-                input,
-                scratch,
-                directory,
-                MediaPolicy::Require,
-            )
-        })?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(report)
-    }
-}
-
-struct FileConfig {
+pub(super) struct FileConfig {
     board_region: [u8; 2],
     speed_and_revisions: [u8; 3],
     protection_mode: [u8; 1],
@@ -546,7 +428,7 @@ struct FileConfig {
 }
 
 impl FileConfig {
-    fn new(machine: &NgcdMachine) -> Self {
+    pub(super) fn new(machine: &NgcdMachine) -> Self {
         Self {
             board_region: [
                 machine.config.profile.board as u8,
@@ -572,7 +454,7 @@ impl FileConfig {
         }
     }
 
-    fn with_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+    pub(super) fn with_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
         f(&Identity {
             major: 1,
             release: super::BEHAVIOUR_EPOCH,
@@ -615,7 +497,7 @@ impl FileConfig {
     }
 }
 
-fn validate_cut(s: &NgcdScalars, cut: Time) -> Result<(), StateError> {
+pub(super) fn validate_cut(s: &NgcdScalars, cut: Time) -> Result<(), StateError> {
     if !Grid.is_live(cut)
         || !s.board.controls.valid_at(cut.edge)
         || !s.video.valid_at(cut.edge)
@@ -656,6 +538,7 @@ fn terminal_wait(tx: &Transaction) -> bool {
 #[cfg(test)]
 #[test]
 fn legacy_empty_board_file_preserves_phase_and_queued_tray_input() {
+    use super::prelude::*;
     use alloc::{vec, vec::Vec};
 
     struct Bytes(Vec<u8>);
@@ -669,7 +552,7 @@ fn legacy_empty_board_file_preserves_phase_and_queued_tray_input() {
         vec![0; super::ZOOM_ROM_LEN].into_boxed_slice(),
     )
     .unwrap();
-    let mut system = System::ngcd_boot(
+    let mut system = crate::System::ngcd_boot(
         super::Profile {
             board: super::Board::Cdz,
             region: super::Region::Japan,
@@ -683,7 +566,7 @@ fn legacy_empty_board_file_preserves_phase_and_queued_tray_input() {
     let mut file = vec![0; 9 * 1024 * 1024];
     let len = system.save_ngcd_file(&mut file, &mut scratch).unwrap();
     file.truncate(len);
-    let controls = system.machine.sys.controls;
+    let controls = system.machine().controls;
     let mut old = LegacyBoardFile {
         controls: LegacyControls::seed(&controls),
         host: [None; HOST_CAPACITY],
@@ -717,13 +600,13 @@ fn legacy_empty_board_file_preserves_phase_and_queued_tray_input() {
         offset = next;
     }
     let report = system
-        .load_ngcd_file(&file, &mut scratch, &mut Directory::new(32))
+        .load_ngcd_file(&file, &mut scratch, &mut file::Directory::new(32))
         .unwrap();
     assert_eq!(report.compatibility, file::Compatibility::Migrated);
-    assert_eq!(system.machine.sys.controls.next_comm, controls.next_comm);
-    assert_eq!(system.machine.sys.controls.drive.inserted, None);
+    assert_eq!(system.machine().controls.next_comm, controls.next_comm);
+    assert_eq!(system.machine().controls.drive.inserted, None);
     assert!(matches!(
-        system.machine.sys.host[0],
+        system.machine().host[0],
         Some(HostChange {
             at: 1234,
             source: InputSource::Tray,

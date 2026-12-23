@@ -4,7 +4,7 @@ component: "XM control registers"
 question: "What do the XM control bits that no reference models do?"
 impact: low
 impact_note: "obtain the maker's register document."
-filed_from: "[HSC and XM specification](../../crates/top-core/src/a7800/expansion.rs) (issue #594) on 2026-12-21"
+filed_from: "[HSC and XM specification](../../crates/top-a7800/src/expansion.rs) (issue #594) on 2026-12-21"
 ---
 # U-1850 — XM control bits with no modelled effect
 

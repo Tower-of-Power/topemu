@@ -126,7 +126,7 @@ fn hle_syscalls_via_swi1_and_subroutine_call_work_and_roundtrip_state() {
     assert_eq!(cal, rtc::FIXED);
     // Gear 2 active, auto-restore latched in HleState.
     assert_eq!(s.ngp_peek(0x80), 2);
-    assert!(s.machine.sys.hle.state.gear_auto_restore);
+    assert!(s.machine().hle.state.gear_auto_restore);
     // VECT_SYSFONTSET wrote ' ' ($20) with bg=1 -> 0x5555 at $A000 + $20*16.
     assert_eq!((s.ngp_peek(0xa200), s.ngp_peek(0xa201)), (0x55, 0x55));
     // VECT_GEMODESET switched to K1GE compatibility mode.
@@ -142,17 +142,17 @@ fn hle_syscalls_via_swi1_and_subroutine_call_work_and_roundtrip_state() {
         .load_ngp_positional(&bytes, &mut restored.state_scratch())
         .unwrap();
     assert_eq!(hash(&mut restored), hash(&mut s));
-    assert_eq!(restored.machine.sys.hle.state, s.machine.sys.hle.state);
+    assert_eq!(restored.machine().hle.state, s.machine().hle.state);
 
     // Non-HLE validation rejects non-default HleState.
     let stock = hello(Model::Ngpc);
-    let mut forged = stock.machine.sys.scalars();
+    let mut forged = stock.machine().scalars();
     forged.hle = HleState {
         gear_auto_restore: true,
         ..HleState::NEW
     };
     assert_eq!(
-        Machine::validate(&forged, &stock.machine.sys.config),
+        Machine::validate(&forged, &stock.machine().config),
         Err(StateError::InvalidScalar)
     );
 }

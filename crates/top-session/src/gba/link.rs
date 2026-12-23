@@ -7,7 +7,7 @@ use top_core::{
     System,
     gba::{
         GbaConfigError, GbaConsole, GbaContent, GbaCut, GbaIdentity, GbaInput, GbaInputEvent,
-        InputError, SeatId,
+        GbaLinkExt, GbaLinkStateExt, InputError, SeatId,
         cart::{CartError, RtcSeed},
         link::{
             GbaLink, GbaLinkConfig, GbaLinkFileTools, GbaLinkMachine, GbaLinkSlot, GbaLinkTopology,
@@ -195,7 +195,7 @@ impl GbaLinkSession {
 
     #[must_use]
     pub const fn cut(&self) -> GbaCut {
-        self.system.gba_link_cut()
+        GbaCut::new(self.system.cut().edge)
     }
 
     #[must_use]

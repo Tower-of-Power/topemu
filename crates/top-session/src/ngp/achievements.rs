@@ -61,7 +61,7 @@
 //!    shared `$7000..=$7FFF`): `crates/top-core/src/ngp/mod.rs:28-52`, and the
 //!    view bases and sizes in `crates/top-core/src/ngp/mutation.rs:35-80`.
 
-use top_core::ngp::NgpMemory;
+use top_core::ngp::{NgpEditExt, NgpMemory};
 
 use super::NgpSession;
 

@@ -80,6 +80,20 @@ impl Clock {
         self.end_fixed = false;
     }
 
+    pub(super) fn next_capture(self) -> u8 {
+        let start = if self.start != 0 && !self.start_fixed {
+            self.start - 1
+        } else {
+            u8::MAX
+        };
+        let end = if self.end != 0 && !self.end_fixed {
+            self.end - 1
+        } else {
+            u8::MAX
+        };
+        start.min(end)
+    }
+
     pub(super) fn capture(&mut self, cycle: u8) {
         self.start_fixed |= self.start != 0 && cycle >= self.start - 1;
         self.end_fixed |= self.end != 0 && cycle >= self.end - 1;
@@ -254,10 +268,8 @@ impl ScheduleKey {
 }
 
 impl Antic {
+    #[cold]
     pub(super) fn prepare_suffix(&mut self) {
-        if !self.dirty {
-            return;
-        }
         let start = self.s.cycle + u8::from(self.s.active.phase != Phase::Closed);
         let key = ScheduleKey::new(&self.s);
         if self
@@ -295,3 +307,7 @@ pub(super) const fn valid_slot(slot: u8, cycle: u8) -> bool {
         && (slot & REFRESH == 0 || (cycle >= 25 && cycle <= 106))
         && (slot & FAST_MODE8 == 0 || slot & (BITMAP | REPLAY) != 0)
 }
+
+#[cfg(test)]
+#[path = "dma_reference.rs"]
+mod reference;

@@ -340,7 +340,7 @@
 //! - **Bus timing.** An ordinary Sub cycle with no added wait. G and A add
 //!   none, `consensus`. The bulletin #2 spacing rules are enforced only as
 //!   strict stops (C6).
-//! - **CDC DMA destination 4** keeps the CD-drive contract (`crates/top-core/src/mcd/cdd.rs`)
+//! - **CDC DMA destination 4** keeps the CD-drive contract (`crates/top-mcd/src/cdd.rs`)
 //!   (offset `(register × 4) mod 4096`). Each beat writes into the bank
 //!   selected **at that beat's effect** and wraps inside the 4 KiB bank
 //!   (G `pcm.c:399–425`, `single-source` for bank-at-beat, P10).

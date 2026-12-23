@@ -15,6 +15,7 @@
 //!   `neogeo_system_view`, `neogeo_set_live_dips`, `neogeo_write_debug_dips`.
 
 use alloc::{string::String, vec::Vec};
+use top_core::neogeo::prelude::*;
 use top_core::{
     DebugRegisterId, DebugRegisterPoke, DebugRegisterPokeError, DebugWriteMemoryError,
     M68kRegisters, System, Z80Registers,
@@ -92,7 +93,7 @@ const SPACES: [(AddressSpace, &str); 13] = [
 const CPUS: [DebugCpu; 2] = neo::cpus::<System<NeoGeo>>();
 
 const fn neogeo_beam_grid(board: Board) -> NeoBeamGrid {
-    let (dot_ticks, dots, lines, cut_line) = System::<NeoGeo>::neogeo_beam_grid(board);
+    let (dot_ticks, dots, lines, cut_line) = NeoGeo::beam_grid(board);
     NeoBeamGrid::new(dot_ticks, dots, lines, cut_line)
 }
 

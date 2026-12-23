@@ -746,42 +746,107 @@ mod tests {
 }
 
 #[cfg(test)]
-#[allow(clippy::float_arithmetic, clippy::cast_precision_loss)]
 mod coefficient_tests {
+    //! Integer arithmetic only, so the result does not depend on the host's
+    //! math library or on fused multiply-add.
+
     use super::*;
 
+    /// Fraction bits of the reference values. A Q48 unit is `1 << 12` here, and
+    /// the truncations below add up to less than 0.01 of one.
+    const BITS: u32 = 60;
+    const UNITY: i128 = 1 << BITS;
+    /// pi, rounded down.
+    const PI: i128 = 3_622_009_729_038_561_421;
+
+    /// Sum a Taylor series whose first term is `term`, for x to the `power`:
+    /// the cosine for (1, 0) and the sine for (x, 1).
+    fn taylor(x: i128, mut term: i128, mut power: i128) -> i128 {
+        let square = (x * x) >> BITS;
+        let mut sum = 0;
+        while term != 0 {
+            sum += term;
+            term = -((term * square) / UNITY) / ((power + 1) * (power + 2));
+            power += 2;
+        }
+        sum
+    }
+
+    fn cosine(x: i128) -> i128 {
+        taylor(x, UNITY, 0)
+    }
+
+    fn sine(x: i128) -> i128 {
+        taylor(x, x, 1)
+    }
+
+    /// The generator computes in binary64 and then rounds to Q48. That is half a
+    /// unit for the rounding, plus three binary64 steps of 1/16 unit each (the
+    /// step of a value in 1..2) for the arithmetic before it. The committed
+    /// tables reach 0.652 unit.
+    const TOLERANCE: i128 = (1 << (BITS - 48)) * 11 / 16;
+
     #[test]
-    fn all_sections_are_stable_and_within_half_a_q48_unit() {
-        for (table, hz) in [
-            (&coefficients::NTSC[..], 161_079_525u64),
-            (&coefficients::PAL[..], 159_610_272),
+    fn all_sections_are_stable_and_match_the_exact_butterworth_filter() {
+        for (region, table, hz) in [
+            ("NTSC", &coefficients::NTSC[..], 161_079_525i128),
+            ("PAL", &coefficients::PAL[..], 159_610_272),
         ] {
-            for (index, sections) in table.iter().enumerate() {
-                let period = u32::try_from(index + 1).unwrap();
-                let angle =
-                    2.0 * core::f64::consts::PI * 22_000.0 * 7.0 * f64::from(period) / hz as f64;
-                for (row, k) in sections.iter().zip([1.0, 3.0, 5.0]) {
-                    let q = 1.0 / (2.0 * (k * core::f64::consts::PI / 12.0).cos());
-                    let alpha = angle.sin() / (2.0 * q);
-                    let c = angle.cos();
-                    for (actual, value) in row.iter().zip([
-                        (1.0 - c) / 2.0,
-                        1.0 - c,
-                        (1.0 - c) / 2.0,
-                        -2.0 * c,
-                        1.0 - alpha,
-                    ]) {
+            for (period, sections) in (1i128..).zip(table) {
+                let angle = 2 * PI * 22_000 * 7 * period / hz;
+                let c = cosine(angle);
+                for (row, k) in sections.iter().zip([1, 3, 5]) {
+                    // sin(angle) / 2Q, where 1 / 2Q is cos(k * pi / 12).
+                    let alpha = (sine(angle) * cosine(k * PI / 12)) >> BITS;
+                    let exact = [
+                        (UNITY - c) / 2,
+                        UNITY - c,
+                        (UNITY - c) / 2,
+                        -2 * c,
+                        UNITY - alpha,
+                    ]
+                    .map(|value| value * UNITY / (UNITY + alpha));
+                    for (index, (actual, exact)) in row.iter().zip(exact).enumerate() {
+                        let difference = (i128::from(*actual) << (BITS - 48)) - exact;
                         assert!(
-                            (*actual as f64 - value / (1.0 + alpha) * (1u64 << 48) as f64).abs()
-                                <= 0.5
+                            difference.abs() <= TOLERANCE,
+                            "{region} period {period} section k={k} coefficient {index}: \
+                             {actual} is {difference}/4096 of a Q48 unit from the exact value"
                         );
                     }
                     let [_, _, _, a1, a2] = *row;
-                    assert!(a2.unsigned_abs() < (1u64 << 48));
-                    assert!((1i64 << 48) + a1 + a2 > 0);
-                    assert!((1i64 << 48) - a1 + a2 > 0);
+                    assert!(
+                        a2.unsigned_abs() < (1u64 << 48)
+                            && (1i64 << 48) + a1 + a2 > 0
+                            && (1i64 << 48) - a1 + a2 > 0,
+                        "{region} period {period} section k={k} is unstable: a1={a1} a2={a2}"
+                    );
                 }
             }
+        }
+    }
+
+    /// Pins every bit of the generator's output, because the tolerance above
+    /// can let a change of one unit pass. FNV-1a over the little-endian values.
+    #[test]
+    fn the_tables_are_the_generated_ones() {
+        for (region, table, expected) in [
+            ("NTSC", &coefficients::NTSC[..], 0x4f97_00aa_340e_126f_u64),
+            ("PAL", &coefficients::PAL[..], 0x9fbf_5d58_5558_8892),
+        ] {
+            let digest = table
+                .as_flattened()
+                .as_flattened()
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                    (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+                });
+            assert_eq!(
+                digest, expected,
+                "{region} table digest is {digest:#x}: if tools/generate-pwm-filter.py \
+                 changed on purpose, update the expected value"
+            );
         }
     }
 }

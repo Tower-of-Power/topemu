@@ -41,9 +41,9 @@
 //! | FLAC | Native FLAC stream and decoded sample count | RFC 9639 <https://www.rfc-editor.org/rfc/rfc9639.html>, §§6, 8.2, 9; STREAMINFO count may be unknown | File-format standard |
 //! | MP3 | Encoder priming/padding and decoder latency are distinct | LAME Technical FAQ <https://libzplay.sourceforge.net/LAMETAG.html>, delay discussion; LAME decoder options <https://github.com/lameproject/lame/blob/master/doc/html/detailed.html#decode-mp3delay> | Format/decoder documentation; not a universal sample-offset oracle |
 //! | DEC | Pinned backend supports MP3 gapless decoding; scalar feature control | Symphonia 0.6.1 documentation <https://docs.rs/symphonia/0.6.1/symphonia/>, support and optimizations; 0.6.1 FormatOptions <https://docs.rs/symphonia-core/0.6.1/symphonia_core/formats/struct.FormatOptions.html> | Software documentation, not cross-architecture qualification |
-//! | H1 | 2352 audio bytes = 588 signed 16-bit stereo pairs, 75 sectors/s = 44100 pairs/s | Drive spec, CD-DA and subcode (`crates/top-core/src/mcd/cdd.rs`), ECMA-130 recording format and LC7883 evidence | `official` (inherited) |
-//! | H2 | Mode 1 sync/header, 2048 payload, EDC, reserve and P/Q error-correction bytes | ECMA-130, second edition <https://ecma-international.org/publications-and-standards/standards/ecma-130/>, recording format/error coding; drive decoder controls (`crates/top-core/src/mcd/cdc.rs`) | `official` (inherited) |
-//! | H3 | Position Q, P–W symbol packing and CRC transport | Drive CD-DA/subcode (`crates/top-core/src/mcd/cdd.rs`), ECMA-130 subcoding and Sega H p.55 | `official` for format; gate publication timing is U-0213, `unknown` |
+//! | H1 | 2352 audio bytes = 588 signed 16-bit stereo pairs, 75 sectors/s = 44100 pairs/s | Drive spec, CD-DA and subcode (`crates/top-mcd/src/cdd.rs`), ECMA-130 recording format and LC7883 evidence | `official` (inherited) |
+//! | H2 | Mode 1 sync/header, 2048 payload, EDC, reserve and P/Q error-correction bytes | ECMA-130, second edition <https://ecma-international.org/publications-and-standards/standards/ecma-130/>, recording format/error coding; drive decoder controls (`crates/top-mcd/src/cdc.rs`) | `official` (inherited) |
+//! | H3 | Position Q, P–W symbol packing and CRC transport | Drive CD-DA/subcode (`crates/top-mcd/src/cdd.rs`), ECMA-130 subcoding and Sega H p.55 | `official` for format; gate publication timing is U-0213, `unknown` |
 //! ```
 //!
 //! The rules below are normative **project policy v1**. Their bounds are deliberate
@@ -85,7 +85,7 @@
 //!
 //! # Known unknowns
 //!
-//! - U-0213 — gate subcode publication timing rides on the synthesized P/Q here (`crate::mcd::cdd`).
+//! - U-0213 — gate subcode publication timing rides on the synthesized P/Q here (`top_mcd::cdd`).
 //! - U-0571 — CHD RW vs `RW_RAW` subcode layouts (see `chd`).
 //!
 //! # References
@@ -93,7 +93,7 @@
 //! 1. **CUE** — [GNU ccd2cue manual](https://www.gnu.org/software/ccd2cue/manual/ccd2cue.html); [CUE conventions](https://wiki.hydrogenaudio.org/index.php?title=Cue_sheet); [libodraw CUE document](https://github.com/libyal/libodraw/blob/main/documentation/CUE%20sheet%20format.asciidoc) §§2.7, 2.9, 5.3, 5.6, 5.8, 5.10, 6.1. File-format documentation; no silicon confidence claim.
 //! 2. **WAV** — [McGill WAVE specification](https://www.mmsp.ece.mcgill.ca/Documents/AudioFormats/WAVE/WAVE.html) (fmt/data chunks, PCM formats). **FLAC** — [RFC 9639](https://www.rfc-editor.org/rfc/rfc9639.html) §§6, 8.2, 9.
 //! 3. **MP3/DEC** — [LAME delay discussion](https://libzplay.sourceforge.net/LAMETAG.html) and [decoder options](https://github.com/lameproject/lame/blob/master/doc/html/detailed.html#decode-mp3delay); [Symphonia 0.6.1](https://docs.rs/symphonia/0.6.1/symphonia/) and its `AudioDecoderOptions`. Software documentation, not cross-architecture qualification.
-//! 4. **H1-H3** — 2352-byte audio sectors (588 pairs, 75/s), Mode 1 sync/header/2048/EDC/ECC, and P-W/Q packing: ECMA-130 recording format and the drive contract in `crates/top-core/src/mcd/cdd.rs`; `official` for formats, gate publication timing U-0213 `unknown`.
+//! 4. **H1-H3** — 2352-byte audio sectors (588 pairs, 75/s), Mode 1 sync/header/2048/EDC/ECC, and P-W/Q packing: ECMA-130 recording format and the drive contract in `crates/top-mcd/src/cdd.rs`; `official` for formats, gate publication timing U-0213 `unknown`.
 
 mod budget;
 mod coding;

@@ -2,7 +2,7 @@
 system: gba
 component: "e-Reader capture timing, polarity and line overwrite"
 question: "What is the line period at each camera mode, how do overrun, resync and gating behave, and what waveform does the PGA deliver for a known black/white edge?"
-impact: unrated
+impact: medium
 filed_from: "e-Reader spec (#475)"
 ---
 # U-2667 — e-Reader capture timing, polarity and line overwrite

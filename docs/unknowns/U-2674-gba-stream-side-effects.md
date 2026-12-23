@@ -26,4 +26,4 @@ Use guarded synthetic payloads with sentinels, vary alignment and tail length, a
 
 Follow the specified access widths. Use the open-image invalid-header and padded-store policies.
 
-See the [firmware header](../../crates/top-core/src/gba/firmware.rs), [SIO header](../../crates/top-core/src/gba/sio.rs) and [open BIOS specification](../../firmware/gba-openbios/README.md) for cited behavior.
+See the [firmware header](../../crates/top-gba/src/firmware.rs), [SIO header](../../crates/top-gba/src/sio.rs) and [open BIOS specification](../../firmware/gba-openbios/README.md) for cited behavior.

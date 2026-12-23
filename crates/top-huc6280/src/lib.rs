@@ -293,6 +293,10 @@
 //! compare, shift or logical instruction. \[1]\[2]\[3]\[4]\[5]\[8]
 //! (consensus for flag effects above, single-source (Mesen2) baseline
 //! where contradicted by the hardware report, U-1603).
+//! Z follows the written result in \[3] and in the captured `cpu-oracle`
+//! trace. The vectors in \[7], generated from an unpinned Mesen build,
+//! record Z from A AND the old byte instead. The vector test names that
+//! exception.
 //!
 //! **T lifetime and access order.** Latch the old T and clear P.T at
 //! instruction start, before F in the reference. Only ADC, AND, ORA and
@@ -792,8 +796,8 @@ mod micro;
 mod tables;
 
 pub use bus::{
-    Access, AccessKind, Bus, Direction, Event, Lines, Phase, Progress, Read, Retirement, Target,
-    Transfer,
+    Access, AccessKind, Bus, Direction, Event, Lines, Memory, MemoryRun, Phase, Progress, Read,
+    Retirement, Target, Transfer,
 };
 pub use cpu::{Cpu, Registers, Snapshot, Speed, translate};
 pub use io::Io;

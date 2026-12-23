@@ -16,7 +16,11 @@
 //!
 //! # Overview
 //!
-//! No emulator MD+/MegaSD source or FPGA implementation was read. Hack
+//! The vendor manual \[1] is the primary contract. Where it is silent, this
+//! device follows Genesis Plus GX \[7], compared with `PicoDrive` \[8]:
+//! `consensus` where the two agree, `single-source (GPGX)` where they
+//! differ or only \[7] models the point. Neither is a hardware
+//! measurement; U-0531 and U-0532 list what a cartridge must confirm. Hack
 //! driver source was read as the software under test; no source is
 //! reproduced here. `official` below means authoritative for Terraonion's
 //! own device. Driver observations are `single-source`, not measurements
@@ -27,9 +31,10 @@
 //!
 //! The default-disabled overlay occupies `$03F7F6–$03FFFF`; accesses
 //! otherwise reach ordinary game ROM. Enable it with **one word write** of
-//! `$CD54` to `$03F7FA`; two byte writes do not enable it. Any other value
+//! `$CD54` to `$03F7FA`; two byte writes do not enable it. Any other word
 //! written to that port closes it and restores ROM visibility (official
-//! \[1] p. 2). See `State::write`.
+//! \[1] p. 2). Byte writes to the port change nothing, open or closed
+//! (consensus \[7]\[8]). See `State::write`.
 //!
 //! # Register / port map
 //!
@@ -37,7 +42,7 @@
 //! Address           Open-overlay function ([1] p. 2, official)
 //! $03F7F6           ID word $4241 (ASCII BA)
 //! $03F7F8           ID word $5445 (ASCII TE)
-//! $03F7FA           Overlay key/control
+//! $03F7FA           Overlay key/control; reads $CD54 while open ([7][8])
 //! $03F7FC           Response to previous command, where defined
 //! $03F7FE           Command write / command-completion read
 //! $03F800-$03FFFF   2,048-byte shared parameter/result area
@@ -115,19 +120,37 @@
 //!    synthesized by the emulator.
 //! 3. **Commands and responses.** Commands require word writes. Response
 //!    data is at `$03F7FC` unless a shared-area output is specified
-//!    (official \[1] p. 2). This model's provisional command timing,
-//!    reset and error policy is HACK-0020 ([`COMMAND_MASTER_CYCLES`],
-//!    confidence `unknown`, not hardware evidence): one command takes 384
-//!    MD master cycles (1,152 reference ticks); busy reads `$0100`, ready
-//!    `$0000`; parameters are captured on submission; busy writes are
-//!    ignored and counted; unsupported and firmware-unavailable commands
-//!    set a sticky opcode diagnostic bit and preserve the shared area and
-//!    playback intent. Unsupported `$1C`–`$1F` return their documented
-//!    error value 0 so a stale playing response cannot masquerade as
-//!    success; other unsupported opcodes retain the previous response
-//!    because their response behaviour is unspecified. Disabling
-//!    HACK-0020 ([`Config::command_model`]) refuses construction before
-//!    guessing reset state. See `State::advance`.
+//!    (official \[1] p. 2).
+//!    - *Completion.* No source gives a processing time. \[7] completes
+//!      every command inside the write and always reads the command port as
+//!      `$0000`; \[8] does the same except that a play command stays busy
+//!      until its next 1/75-second update. This device follows \[7]
+//!      (single-source (GPGX)): the command takes effect at the next MD
+//!      reference tick, which orders it after the write and before any later
+//!      bus cycle, so software always reads ready. A real ARM is slower
+//!      (U-0532). A pending edge restored from an older savestate still
+//!      completes at its saved tick, reads busy as `$0100` until then, and
+//!      ignores and counts further command writes.
+//!    - *Parameters.* Shared u32 fields are big endian (consensus \[7]\[8]).
+//!    - *Reset.* Power-on and console reset close the overlay (official
+//!      \[1] p. 2), clear the response and stop playback (consensus
+//!      \[7]\[8]), clear the shared area and restore volume 255
+//!      (single-source (GPGX)). The volume is a register value, not the
+//!      manual's separate 80% menu option (note 8).
+//!    - *Unavailable commands.* `$1C`–`$21` are unsupported and answer 0
+//!      (single-source (GPGX); 0 is also the documented error for
+//!      `$1C`–`$1F`). `$17`–`$19` without a data track, and undefined
+//!      opcodes, change nothing, including the previous response
+//!      (single-source (GPGX); \[8] clears the response instead).
+//!      Firmware 1.03 treats `$16`, `$1A` and `$1B` as undefined
+//!      (official \[1] for their introduction in 1.04). All of these set a
+//!      sticky opcode diagnostic bit and leave the shared area and playback
+//!      untouched.
+//!    - *Invalid selection.* A play command for an absent track is ignored:
+//!      current playback and the response are kept and a diagnostic counts
+//!      it (single-source (GPGX); \[8] clears the response).
+//!
+//!    See `State::advance`.
 //! 4. **No stop opcode.** There is no separate stop opcode or track-select
 //!    latch documented: track selection is the parameter of a play
 //!    command. Drivers use `$1300` as stop (and as pause in Comix Zone),
@@ -137,14 +160,25 @@
 //!    inventory; single-source \[4] lines 32–57 and \[3] stop/fade
 //!    routines). 150/75 = 2 seconds; the 8-bit parameter allows at most
 //!    255/75 = 3.4 seconds in that encoding (official units; bounds are
-//!    arithmetic). The manual does not define volume gain law, initial
-//!    volume, fade curve, post-fade cursor/gain restoration, repeated-play
-//!    restart semantics, invalid tracks or missing media responses for
-//!    `$11/$12`; do not invent a fade-in command (U-0531, U-0532,
-//!    `unknown`, absence in \[1] pp. 2–7). HACK-0020 provisionally uses a
-//!    linear register/255 gain, a linear fade to a cursor-preserving
-//!    pause, retained register volume on resume, and makes `$14` resume
-//!    and `$15` volume cancel an in-progress fade. See [`State::pcm_level`].
+//!    arithmetic). There is no fade-in command. The manual does not define
+//!    the points below; they are single-source (GPGX) \[7], because \[8]
+//!    implements neither volume nor fades:
+//!    - `$13` acts only while playing. Parameter 0 pauses at once and
+//!      cancels a running fade. A nonzero parameter starts a fade of that
+//!      many sectors, or restarts a running one from the volume register.
+//!    - The fade is linear from the volume register to silence. At its end
+//!      playback is paused, the cursor stays where it was and the volume
+//!      register is unchanged, so `$14` resumes at full register volume.
+//!    - `$14` acts only while paused. It neither restarts a stopped or
+//!      ended track nor disturbs a running fade.
+//!    - `$15` during a fade keeps the fade running: the new volume scales
+//!      the rest of the envelope and is the volume left afterwards.
+//!    - Volume is linear, register/255.
+//!    - A play command cancels a fade and starts at the selection's first
+//!      sample, including when the same track is already playing. A track
+//!      that ends during a fade is ended and its fade cancelled.
+//!
+//!    See [`State::pcm_level`].
 //! 5. **Ready is different from playing.** After command submission the
 //!    ARM is busy; software must send no further command until it
 //!    completes. Read `$03F7FE`: **high byte zero** means command
@@ -152,13 +186,12 @@
 //!    not prescribe a `$FFFF` busy value or a particular low-byte value.
 //!    The overlay may be closed while a command runs, then reopened to poll
 //!    it (official \[1] p. 6). Command completion is not track completion:
-//!    use `$16` for the documented playing/not-playing response. Busy
-//!    duration in 68000 cycles, time to first sample, command-to-audio
-//!    ordering, result visibility during busy, writes while busy, and
-//!    whether a fade command remains busy through its duration are not
-//!    specified, and no cycle count or instantaneous-completion assumption
-//!    is licensed by the manual (official \[1] pp. 3, 6, for the separate
-//!    interfaces; remaining questions `unknown`, U-0532).
+//!    use `$16` for the documented playing/not-playing response, 0 or 1 in
+//!    the response word (official \[1] p. 3; \[8] places it in the high
+//!    byte). A fading track is still playing. The manual gives no busy
+//!    duration, time to first sample, result visibility during busy or
+//!    effect of a write while busy; note 3 states the adopted contract and
+//!    U-0532 keeps the hardware question open.
 //! 6. **Data and file commands.** These are part of the vendor interface
 //!    (register map above), even though no use of them was found in the
 //!    inspected music command paths; do not silently advertise them as
@@ -173,7 +206,7 @@
 //!    semantics. It also documents `$03F808 = $00` as "Transfer to ROM",
 //!    implying a destination-type selector whose other values it never
 //!    defines; treat every other value as undefined (U-0531). Multi-byte
-//!    field endianness, short reads and bus ownership timing also need
+//!    file fields, short reads and bus ownership timing also need
 //!    confirmation (U-0531, `unknown`). This device marks these opcodes
 //!    unsupported (note 3) and never invents successful empty results;
 //!    future file support must bind guest paths to an immutable prepared
@@ -202,10 +235,26 @@
 //!    looping, `REM LOOP n` restarts `n` sectors from track start, and
 //!    `REM NOLOOP` forces no loop (official \[1] pp. 6–7). Do not convert
 //!    sample-offset `$1F` loop fields into sector offsets without
-//!    preserving their units. Conflicting repeated comments, parsing
-//!    case/spacing, invalid offsets, INDEX/pregap interactions and whether
-//!    comments override sector-range `$1B` playback are unspecified
-//!    (`unknown`, U-0532). A soundpack can pair a CUE with audio files,
+//!    preserving their units. A loop offset at or past the end of its track
+//!    loops from the track start (single-source (GPGX)). For `$1B`
+//!    (single-source (GPGX) unless noted; \[8] applies no CUE override):
+//!    - Bit 0 of the parameter selects looping; other bits are ignored.
+//!    - The start track is the first one that ends after the start sector.
+//!      Without one the command is ignored like an absent track. A start
+//!      sector before that track moves to its first sector.
+//!    - The end sector is exclusive. One past the last track is clamped to
+//!      that track's end. One at or before the start sector selects the end
+//!      of the start track.
+//!    - The start track's CUE comment replaces the command's loop mode and
+//!      loop sector, with its offset counted from the track start.
+//!    - The loop sector must lie from the start track's first sector up to
+//!      the effective end, otherwise the start track's first sector is
+//!      used. That sector can precede the start sector. \[7] also refuses a
+//!      loop sector in a later track; the manual states no such limit, so
+//!      it is accepted here (official \[1] pp. 2–5; \[8] accepts it too).
+//!
+//!    Conflicting repeated comments, parsing case/spacing and
+//!    INDEX/pregap interactions are unspecified (`unknown`, U-0532). A soundpack can pair a CUE with audio files,
 //!    leaving the ROM/patch separate; CUE filenames are lookup metadata,
 //!    not a firmware identity test. The host import subset, its fail-closed
 //!    boundaries and the pack fingerprint are in
@@ -223,7 +272,10 @@
 //!    (official \[2]). `$15` affects CDDA/WAV, with no documented command
 //!    controlling console FM/PSG (official \[1] p. 3). 44.1 kHz/16-bit/
 //!    stereo is explicitly specified for direct WAV playback (official
-//!    \[1] p. 5). The permitted references do not provide `MegaSD` DAC rate,
+//!    \[1] p. 5). The mixer applies the documented 80% default as linear
+//!    amplitude, the law \[7] uses for its own CD-DA percentage
+//!    (single-source (GPGX); its default is 100%). The references do not
+//!    provide `MegaSD` DAC rate,
 //!    filtering, gain in dB relative to FM/PSG, clipping arithmetic, output
 //!    delay, seek latency, gapless-loop sample boundaries or PAL/NTSC
 //!    timing effects (U-0532, `unknown`). The 2023 WAV/SFX experiment \[6]
@@ -287,15 +339,16 @@
 //!     Phase is a remainder over the exact MD reference tick frequency.
 //!     End, loop and fade transitions are device deadlines, independent of
 //!     the host mix grid. The source is projected onto the mixer as
-//!     expansion PCM under the HACK-0020 gain/hold policy; no native FM/PSG
-//!     timing is changed. CART File chunk v3 appended the command state and
+//!     expansion PCM with the gain of note 8, each output sample holding the
+//!     latest source pair as Mode 1 CD-DA does; no native FM/PSG timing is
+//!     changed. A play command's first pair sounds when the command takes
+//!     effect, and a loop continues without a gap (single-source (GPGX)). CART File chunk v3 appended the command state and
 //!     v4 appends the clocked cursor; the frozen v2 layout and its migration
 //!     (MD+ absent) are retained, the enclosing MD/CD/32X File chunks remain
 //!     separate and retain their versions, and positional images still
 //!     require an exact matching schema. A v3 save with a fade in progress
 //!     restarts the full requested fade duration at the load cut; elapsed
-//!     fade progress is unavailable. Provisional behaviour is HACK-0020,
-//!     not additional hardware evidence. See [`State`], [`Cursor`] and
+//!     fade progress is unavailable. See [`State`], [`Cursor`] and
 //!     `Cartridge::install_megasd_tracks`.
 //! 11. **Verified media identities.** Metadata observation only; no hardware
 //!     authority. Columns, `ArcadeTV` v20230330 (the smaller of two Columns
@@ -328,11 +381,12 @@
 //!
 //! # Known unknowns
 //!
-//! - [U-0531] — Per-hack FM fallback; identification/reset/lane behaviour,
-//!   serial byte order, the malformed serial endpoint, `$1D` destination
+//! - [U-0531] — Per-hack FM fallback; hardware confirmation of the reset,
+//!   readback and error contract; serial byte order, the malformed serial endpoint, `$1D` destination
 //!   byte-range text and destination-type values, error/field gaps.
-//! - [U-0532] — Command latency, audio transitions, fade/volume/DAC/mix,
-//!   simultaneous streams, CUE edge cases and `$1B`/`$1F` override rules.
+//! - [U-0532] — Real command latency, hardware confirmation of the audio
+//!   transitions, DAC and mix level, simultaneous streams, CUE edge cases
+//!   and `$1F` override rules.
 //! - [U-0533] — Bounded corpus coverage (IPS presence, other audio
 //!   formats), per-hack extra-device requirements.
 //! - [U-0167] — Flash-cart command matrix for other vendors and shipping
@@ -368,11 +422,20 @@
 //!    reads against emulated timestamps, one-shot/loop/range/volume/fade
 //!    exercises compared by sample hash and transition timestamp, replay
 //!    under different host buffer sizes, and per-hack acceptance against
-//!    recorded hardware runs. Only the vendor PDF attachment was fetched
-//!    from the emulator repository; no linked emulator implementation was
-//!    opened. The `msuplus-tracker` API lookup returned 404, and the
+//!    recorded hardware runs. The `msuplus-tracker` API lookup returned 404, and the
 //!    accessible `msu-md-sonic`/`msu-md-sonic2` repositories are MSU-MD, so
 //!    they were not substituted as MD+ driver evidence.
+//! 7. Genesis Plus GX (GPGX), commit `6f6d34f43e4bb691588361f99f0733b78424c698`
+//!    (`single-source`, the only complete MD+ model found):
+//!    `core/cart_hw/megasd.c:79-101` reset, `:355-474` playback, loop and
+//!    fade progress, `:479-890` overlay writes and commands, `:892-973`
+//!    overlay reads, `core/cd_hw/cdd.c:212-234` CD reset, `:1500-1590`
+//!    volume and mix percentage. Its own comment says that command
+//!    processing time is not emulated.
+//! 8. `PicoDrive`, commit `acf78313371b412fb021c849298ad7b03b9e8d95`,
+//!    `pico/cd/megasd.c:38-272` (`single-source`; its author states that it
+//!    was written from \[1] without the device). It returns `RATE` instead
+//!    of the manual's numeric ID; note 1 stands.
 //!
 //! [U-0167]: archived source
 //! [U-0531]: archived source
@@ -383,23 +446,14 @@ use top_state::{Pod, Put, Xxh64, pod_struct};
 use crate::Beat;
 use crate::megasd_v3::StateV3;
 
-/// U-0532, HACK-0020: one command takes 384 MD master-clock cycles
-/// (1,152 reference ticks). This is a hypothesis, not a measured ARM latency.
-pub const COMMAND_MASTER_CYCLES: u64 = 384;
-const COMMAND_TICKS: u64 = COMMAND_MASTER_CYCLES * 3;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HackId {
-    /// HACK-0020, provisional command/reset/error model.
-    MegaSdCommandModel,
-}
+/// Reference ticks from a command write to its effect (note 3): after the
+/// write, before any later bus cycle. The real ARM latency is U-0532.
+const COMMAND_TICKS: u64 = 1;
 
 pub const PCM_RATE: u64 = 44_100;
 pub const SAMPLES_PER_SECTOR: u64 = 588;
 pub const SECTORS_PER_SECOND: u64 = 75;
-/// HACK-0020 uses linear register/255 amplitude, zero additional onset delay,
-/// zero loop gap, and a linear fade to a cursor-preserving pause. Resume
-/// restores the retained register volume. Native PCM is held onto the mix grid.
+/// Full scale of the linear `$15` volume register (note 4).
 pub const VOLUME_FULL_SCALE: u8 = 255;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -456,7 +510,7 @@ impl Cursor {
                 || state.play != 1
                 || self.position < u64::from(state.end_sector) * SAMPLES_PER_SECTOR)
             && (state.source == 0
-                || (u64::from(state.start_sector) * SAMPLES_PER_SECTOR
+                || (u64::from(state.first_sector()) * SAMPLES_PER_SECTOR
                     ..=u64::from(state.end_sector) * SAMPLES_PER_SECTOR)
                     .contains(&self.position))
     }
@@ -496,8 +550,6 @@ pub struct Config {
     pub pack_fingerprint: [u8; 32],
     /// Digest of the immutable track projection installed before running.
     pub tracks_digest: u64,
-    /// Disabling HACK-0020 refuses construction, before guessing reset state.
-    pub command_model: bool,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -506,27 +558,10 @@ impl Default for Config {
             build: 0,
             pack_fingerprint: [0; 32],
             tracks_digest: tracks_digest(&[]),
-            command_model: true,
         }
     }
 }
 impl Config {
-    /// Enable or disable a named provisional model. Disabling HACK-0020
-    /// refuses construction until a measured replacement exists.
-    #[must_use]
-    pub const fn with_hack(mut self, id: HackId, enabled: bool) -> Self {
-        match id {
-            HackId::MegaSdCommandModel => self.command_model = enabled,
-        }
-        self
-    }
-    #[must_use]
-    pub const fn hack_enabled(&self, id: HackId) -> bool {
-        match id {
-            HackId::MegaSdCommandModel => self.command_model,
-        }
-    }
-
     /// Bind the immutable projection before constructing the explicit board.
     /// Index zero means CUE track 1; omitted trailing entries are absent.
     #[must_use]
@@ -541,10 +576,12 @@ impl Config {
         self.build.put(out);
         self.pack_fingerprint.put(out);
         self.tracks_digest.put(out);
-        self.command_model.put(out);
+        // Retired model gate. Every constructible profile had it on, so the
+        // byte stays to keep existing machine identities unchanged.
+        true.put(out);
     }
     pub(crate) fn valid(&self) -> bool {
-        matches!(self.firmware, 3 | 4) && self.hack_enabled(HackId::MegaSdCommandModel)
+        matches!(self.firmware, 3 | 4)
     }
 }
 
@@ -578,7 +615,8 @@ pub struct State {
     pub unsupported: [u8; 32],
     pub rejected_busy: u32,
     pub invalid_requests: u32,
-    /// Visible activation of HACK-0020, including its power-on reset policy.
+    /// Frozen layout marker with no meaning: once the activation flag of a
+    /// retired provisional model. Always true for an installed profile.
     pub hack_active: bool,
     /// Attachment diagnostic, recomputed from live immutable metadata on load.
     /// True means the bound track projection is missing; play cannot select it.
@@ -706,12 +744,13 @@ impl State {
     pub fn unsupported_opcode(&self, opcode: u8) -> bool {
         self.unsupported[usize::from(opcode / 8)] & (1 << (opcode % 8)) != 0
     }
-    #[must_use]
-    pub const fn active_hack(&self) -> Option<HackId> {
-        if self.hack_active {
-            Some(HackId::MegaSdCommandModel)
+    /// First sector the selection can play. A `$1B` loop sector may precede
+    /// the start sector (note 7).
+    fn first_sector(&self) -> u32 {
+        if self.looping {
+            self.start_sector.min(self.loop_sector)
         } else {
-            None
+            self.start_sector
         }
     }
     pub(crate) fn valid(&self, config: Option<Config>) -> bool {
@@ -723,19 +762,20 @@ impl State {
             && self.source <= 2
             && self.track <= 99
             && self.play <= 3
+            // Only a play command leaves the stopped state, and it selects.
+            && (self.play == 0 || self.source != 0)
             && self.cursor.valid(self)
             && (self.firmware >= 4 || self.fade_sectors == 0)
             && (self.source == 0
                 || (self.start_sector < self.end_sector
-                    && (!self.looping
-                        || (self.start_sector..self.end_sector).contains(&self.loop_sector))))
+                    && (!self.looping || self.loop_sector < self.end_sector)))
+            // Older saves can hold a later edge than this model schedules.
             && (!self.pending || self.completion_tick >= COMMAND_TICKS)
     }
     /// Overlay reads: the numeric BATE ID words at `$03F7F6/$03F7F8`, the
     /// previous response at `$03F7FC`, and busy-as-`$0100` / ready-as-`$0000`
-    /// at `$03F7FE`. The key/control port reads undriven: its readback lane
-    /// behaviour is undefined in the manual (U-0531), so no value is
-    /// invented. Shared-area reads are big-endian word pairs.
+    /// at `$03F7FE`. The key/control port reads back `$CD54` while open.
+    /// Shared-area reads are big-endian word pairs.
     pub(crate) fn read(&self, addr: u32) -> Option<(u16, u16)> {
         if !self.overlay {
             return None;
@@ -743,8 +783,7 @@ impl State {
         Some(match addr {
             0x03_f7f6 => (0x4241, 0xffff),
             0x03_f7f8 => (0x5445, 0xffff),
-            // Undefined key readback floats; never invent an ID/control value.
-            0x03_f7fa => (0, 0),
+            0x03_f7fa => (0xcd54, 0xffff),
             0x03_f7fc => (self.response, 0xffff),
             0x03_f7fe => (if self.pending { 0x0100 } else { 0 }, 0xffff),
             0x03_f800..=0x03_fffe => {
@@ -757,13 +796,15 @@ impl State {
             _ => return None,
         })
     }
-    /// Overlay writes. Only one word write of `$CD54` to `$03F7FA` opens
-    /// the overlay; any other value there (including byte writes) closes
-    /// it. Commands are word writes to `$03F7FE` only, ignored and counted
-    /// while busy (HACK-0020 policy, note 3 of the module header).
+    /// Overlay writes. A word write of `$CD54` to `$03F7FA` opens the
+    /// overlay and any other word closes it; byte writes there change
+    /// nothing. Commands are word writes to `$03F7FE` only, ignored and
+    /// counted while busy (note 3 of the module header).
     pub(crate) fn write(&mut self, beat: Beat, tick: u64) -> bool {
         if beat.addr == 0x03_f7fa {
-            self.overlay = beat.word() && beat.data == 0xcd54;
+            if beat.word() {
+                self.overlay = beat.data == 0xcd54;
+            }
             return true;
         }
         if !self.overlay || !(0x03_f7f6..=0x03_fffe).contains(&beat.addr) {
@@ -789,12 +830,11 @@ impl State {
         }
         true
     }
-    /// Complete a pending command at its HACK-0020 edge. Firmware < 1.04
-    /// rejects `$16/$1A/$1B` as unsupported. Every other unimplemented
-    /// opcode (the data/file commands `$17–$21` except the implemented
-    /// audio set) sets a sticky unsupported bit; `$1C–$1F` also return
-    /// their documented error response 0. Invalid track/range requests
-    /// preserve playback intent and increment `invalid_requests`.
+    /// Complete a pending command at its edge (note 3). Firmware < 1.04
+    /// treats `$16/$1A/$1B` as undefined. Every unimplemented or undefined
+    /// opcode sets a sticky unsupported bit; the file commands `$1C–$21`
+    /// also answer 0. A play command that selects no track preserves
+    /// playback intent and increments `invalid_requests`.
     pub(crate) fn advance(&mut self, config: Config, tracks: &[Track], tick: u64) {
         if !self.pending || tick < self.completion_tick {
             self.advance_pcm(tick);
@@ -830,33 +870,37 @@ impl State {
                 ]);
             }
             0x11 | 0x12 | 0x1a => self.select_track(config, tracks, op, param),
-            0x13 => {
+            // Notes 3 and 4: pause and resume act only from the opposite state.
+            0x13 if self.play == 1 => {
                 self.fade_sectors = if config.firmware >= 4 { param } else { 0 };
                 self.fade_start_tick = self.completion_tick;
                 self.fade_start_volume = self.volume;
-                if self.fade_sectors == 0 && self.play == 1 {
+                if self.fade_sectors == 0 {
                     self.play = 2;
                     self.cursor.transition_tick = self.completion_tick;
                 }
             }
-            0x14 => {
-                if self.play == 2 {
-                    self.play = 1;
-                    self.cursor.transition_tick = self.completion_tick;
-                }
+            0x14 if self.play == 2 => {
+                self.play = 1;
+                // An older save can hold a fade requested while paused.
                 self.fade_sectors = 0;
+                self.cursor.transition_tick = self.completion_tick;
             }
+            0x13 | 0x14 => {}
             0x15 => {
                 self.volume = param;
-                self.fade_sectors = 0;
+                // Rescale a running envelope without moving its edges.
+                if self.play == 1 && self.fade_sectors != 0 {
+                    self.fade_start_volume = param;
+                }
             }
             0x16 => self.response = u16::from(self.play == 1),
-            0x1b => self.select_range(tracks, param),
+            0x1b => self.select_range(config, tracks, param),
             _ => {
                 self.unsupported[usize::from(op / 8)] |= 1 << (op % 8);
-                // HACK-0020: documented file-operation errors must not expose
-                // a stale playing=1 response as apparent open/read success.
-                if (0x1c..=0x1f).contains(&op) {
+                // Note 3: a file command must not leave a stale playing=1
+                // response as apparent open/read success.
+                if (0x1c..=0x21).contains(&op) {
                     self.response = 0;
                 }
             }
@@ -930,7 +974,7 @@ impl State {
             .saturating_add(sample_ticks(frames, self.cursor.phase, self.cursor.hz))
             .min(self.fade_end().unwrap_or(u64::MAX))
     }
-    /// Linear amplitude and fade envelope, HACK-0020; division truncates toward zero.
+    /// Linear amplitude and fade envelope (note 4); division truncates toward zero.
     #[must_use]
     pub fn pcm_level(&self, frame: [i16; 2]) -> [i32; 2] {
         if self.play != 1 || self.cursor.hz == 0 {
@@ -981,8 +1025,7 @@ impl State {
             offset = if looping { track.cue_offset_sectors } else { 0 };
         }
         if offset >= track.length_sectors {
-            self.invalid_requests = self.invalid_requests.saturating_add(1);
-            return;
+            offset = 0; // Note 7: loop from the track start.
         }
         self.cursor.seek(self.completion_tick, track.start_sector);
         self.source = 1;
@@ -995,31 +1038,43 @@ impl State {
         self.play = 1;
         self.fade_sectors = 0;
     }
-    fn select_range(&mut self, tracks: &[Track], param: u8) {
+    /// `$1B` sector range, corrected against the track list (note 7).
+    fn select_range(&mut self, config: Config, tracks: &[Track], param: u8) {
         let (start, end, restart) = (self.field(0), self.field(4), self.field(8));
-        // U-0532: no CUE override is inferred for range commands.
-        if param > 1
-            || start >= end
-            || (param == 1 && !(start..end).contains(&restart))
-            || (self.cursor.hz != 0
-                && end
-                    > tracks
-                        .iter()
-                        .map(|t| t.start_sector + t.length_sectors)
-                        .max()
-                        .unwrap_or(0))
-        {
+        // Installed extents are checked, so a track end cannot overflow.
+        let track_end = |t: &Track| t.start_sector + t.length_sectors;
+        let present = || tracks.iter().filter(|t| t.length_sectors != 0);
+        let (Some(track), Some(last_end)) = (
+            present().find(|t| track_end(t) > start),
+            present().map(track_end).max(),
+        ) else {
             self.invalid_requests = self.invalid_requests.saturating_add(1);
             return;
-        }
+        };
+        let start = start.max(track.start_sector);
+        let end = if end <= start {
+            track_end(track)
+        } else {
+            end.min(last_end)
+        };
+        let from_cue = config.firmware >= 4 && track.cue_loop != 0;
+        let (looping, restart) = match track.cue_loop {
+            1 if from_cue => (true, track.start_sector + track.cue_offset_sectors),
+            _ if from_cue => (false, track.start_sector),
+            _ => (param & 1 != 0, restart),
+        };
         self.cursor.seek(self.completion_tick, start);
         self.source = 2;
         self.track = 0;
         self.start_sector = start;
         self.end_sector = end;
-        self.looping = param == 1;
-        self.loop_sector = restart;
-        self.loop_from_cue = false;
+        self.looping = looping;
+        self.loop_sector = if (track.start_sector..end).contains(&restart) {
+            restart
+        } else {
+            track.start_sector
+        };
+        self.loop_from_cue = from_cue;
         self.play = 1;
         self.fade_sectors = 0;
     }
@@ -1046,7 +1101,70 @@ pub(crate) fn valid_tracks(config: Config, tracks: &[Track]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, State};
+    use super::{Config, Cursor, State, Track};
+    use crate::{Board, CartScalars, Cartridge, Format, Image};
+    use alloc::vec::Vec;
+    use top_bus::{CycleKind, CycleReq, Device, Size};
+    use top_state::{Pod, Put, Stateful};
+    use top_time::Time;
+
+    struct Bytes(Vec<u8>);
+    impl Put for Bytes {
+        fn put(&mut self, data: &[u8]) {
+            self.0.extend_from_slice(data);
+        }
+    }
+    const COMMAND: u32 = 0x03_f7fe;
+    const TRACKS: [Track; 1] = [Track {
+        start_sector: 150,
+        length_sectors: 100,
+        cue_loop: 0,
+        cue_offset_sectors: 0,
+    }];
+    fn open_cart() -> Cartridge {
+        let mut cart = Cartridge::new(
+            Image::load(&[], Format::Raw).unwrap(),
+            Board {
+                megasd: Some(Config::default().with_tracks(&TRACKS)),
+                ..Board::linear(160_000)
+            },
+            *b"test",
+        )
+        .unwrap();
+        cart.install_megasd_tracks(&TRACKS).unwrap();
+        write(&mut cart, 0x03_f7fa, 0xcd54, 0);
+        cart
+    }
+    fn request(addr: u32, kind: CycleKind, data: u16) -> CycleReq {
+        CycleReq {
+            addr,
+            kind,
+            size: Size::Word,
+            data: data.into(),
+            ..CycleReq::default()
+        }
+    }
+    fn write(cart: &mut Cartridge, addr: u32, data: u16, tick: u64) {
+        cart.apply(&request(addr, CycleKind::Write, data), Time::md(tick));
+    }
+    fn command_port(cart: &Cartridge) -> u16 {
+        cart.read_driven(&request(COMMAND, CycleKind::Read, 0), Time::md(0))
+            .data
+    }
+    /// Encode and decode altered scalars, then load them into a fresh machine.
+    fn restore(cart: &Cartridge, alter: impl FnOnce(&mut State)) -> Cartridge {
+        let mut saved = CartScalars::power_on();
+        cart.save_scalars(&mut saved);
+        alter(&mut saved.megasd);
+        let mut bytes = Bytes(Vec::new());
+        saved.put_file(&mut bytes);
+        let mut decoded = CartScalars::power_on();
+        decoded.get_file(&mut bytes.0.as_slice()).unwrap();
+        let mut restored = open_cart();
+        Cartridge::validate(&decoded, restored.config()).unwrap();
+        restored.load_scalars(&decoded);
+        restored
+    }
 
     #[test]
     fn firmware_103_rejects_nonzero_fade_in_saved_state() {
@@ -1058,5 +1176,77 @@ mod tests {
         assert!(state.valid(Some(config)));
         state.fade_sectors = 1;
         assert!(!state.valid(Some(config)));
+    }
+
+    #[test]
+    fn retired_model_gate_keeps_its_identity_byte_and_layout_marker() {
+        let config = Config::default();
+        let mut bytes = Bytes(Vec::new());
+        config.identity(&mut bytes);
+        assert_eq!(bytes.0.len(), 11 + 2 + 32 + 8 + 1);
+        assert_eq!(bytes.0.last(), Some(&1));
+        let mut state = State::reset(config);
+        assert!(state.hack_active);
+        state.hack_active = false;
+        assert!(!state.valid(Some(config)));
+    }
+
+    #[test]
+    fn legacy_pending_edge_stays_busy_until_its_saved_tick() {
+        let mut cart = open_cart();
+        write(&mut cart, COMMAND, 0x1201, 100);
+        // Older versions saved a completion edge 1,152 ticks after the write.
+        let mut restored = restore(&cart, |state| state.completion_tick = 1252);
+        assert_eq!(restored.next_output_change(), Time::md(1252));
+        restored.advance_to(Time::md(1251));
+        assert_eq!(command_port(&restored), 0x0100);
+        write(&mut restored, COMMAND, 0x1300, 1251);
+        let state = restored.megasd_state().unwrap();
+        assert_eq!((state.play, state.rejected_busy), (0, 1));
+        assert_eq!(state.completion_tick, 1252);
+        restored.advance_to(Time::md(1252));
+        assert_eq!(command_port(&restored), 0);
+        let state = restored.megasd_state().unwrap();
+        assert_eq!((state.play, state.looping, state.pending), (1, true, false));
+        assert_eq!(state.cursor.transition_tick, 1252);
+    }
+
+    #[test]
+    fn resume_drops_a_fade_an_older_save_holds_while_paused() {
+        let mut cart = open_cart();
+        for (word, tick) in [(0x1201, 100), (0x1300, 200)] {
+            write(&mut cart, COMMAND, word, tick);
+            cart.advance_to(Time::md(tick + 1));
+        }
+        let mut restored = restore(&cart, |state| state.fade_sectors = 150);
+        write(&mut restored, COMMAND, 0x1400, 300);
+        restored.advance_to(Time::md(301));
+        let state = restored.megasd_state().unwrap();
+        assert_eq!((state.play, state.fade_sectors), (1, 0));
+    }
+
+    #[test]
+    fn saved_cursor_may_precede_the_start_only_down_to_an_earlier_loop_sector() {
+        let config = Config::default();
+        let state = |position: u64, looping| State {
+            source: 2,
+            start_sector: 160,
+            end_sector: 170,
+            looping,
+            loop_sector: 150,
+            play: 1,
+            cursor: Cursor {
+                position,
+                ..Cursor::cold()
+            },
+            ..State::reset(config)
+        };
+        assert!(state(150 * 588, true).valid(Some(config)));
+        assert!(!state(150 * 588 - 1, true).valid(Some(config)));
+        assert!(!state(160 * 588 - 1, false).valid(Some(config)));
+        assert!(state(160 * 588, false).valid(Some(config)));
+        let mut late_loop = state(160 * 588, true);
+        late_loop.loop_sector = 170;
+        assert!(!late_loop.valid(Some(config)));
     }
 }

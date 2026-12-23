@@ -185,6 +185,15 @@ pub enum GbaBusReceipt {
     },
 }
 
+/// The CPU's visible program counters and instruction queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GbaBusContext {
+    pub pc: u32,
+    pub execute: u32,
+    pub pipe: [u32; 2],
+    pub thumb: bool,
+}
+
 /// Side-effect-free register and pipeline view for the debugger and BIOS bus.
 /// Queued opcodes are in execution order. During refill, the first slot
 /// becomes valid when the second fetch is next.
@@ -356,7 +365,7 @@ impl GbaCpu {
 
     #[must_use]
     pub const fn snapshot(&self) -> GbaSnapshot {
-        let boundary = matches!(self.s.phase, Phase::Boundary);
+        let boundary = self.at_boundary();
         let reset_refill = matches!(self.s.refill, Refill::Initial)
             && matches!(self.s.phase, Phase::RefillFirst | Phase::RefillSecond);
         GbaSnapshot {
@@ -378,11 +387,7 @@ impl GbaCpu {
                 let [_, _, _, _, _, _, _, _, r8, r9, r10, r11, r12, ..] = self.s.regs.r;
                 [r8, r9, r10, r11, r12]
             },
-            execute_address: if boundary {
-                self.s.regs.r[15].wrapping_sub(2 * self.width()) & !1
-            } else {
-                self.s.insn_pc
-            },
+            execute_address: self.execute_address(),
             opcode: if boundary || reset_refill {
                 self.s.regs.pipe[0]
             } else {
@@ -393,6 +398,31 @@ impl GbaCpu {
             internal: self.s.idle,
             at_boundary: boundary,
             at_dispatch: boundary || matches!(self.s.phase, Phase::Lead),
+        }
+    }
+
+    /// The part of [`Self::snapshot`] that decides open-bus reads.
+    #[must_use]
+    pub const fn bus_context(&self) -> GbaBusContext {
+        GbaBusContext {
+            pc: self.s.regs.r[15],
+            execute: self.execute_address(),
+            pipe: self.s.regs.pipe,
+            thumb: self.thumb(),
+        }
+    }
+
+    /// Between two instructions.
+    #[must_use]
+    pub const fn at_boundary(&self) -> bool {
+        matches!(self.s.phase, Phase::Boundary)
+    }
+
+    const fn execute_address(&self) -> u32 {
+        if self.at_boundary() {
+            self.s.regs.r[15].wrapping_sub(2 * self.width()) & !1
+        } else {
+            self.s.insn_pc
         }
     }
 
@@ -957,7 +987,7 @@ impl Stateful for GbaCpu {
     type Config = GbaConfig;
 
     const CHUNK: [u8; 4] = *b"ARM7";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &GbaConfig {
         &self.config

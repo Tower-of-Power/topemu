@@ -8,7 +8,7 @@
 //! 1. Parse errors, junk and duplicate ids (`catalogue_problems`).
 //! 2. Parity: the same messages, terms and attributes in the same files, the
 //!    same `$variable` names in every pattern, references that resolve inside
-//!    the translation, and a `sources.lock` that lists exactly the
+//!    the translation, and beside each file a lock that lists exactly its
 //!    translated ids (`tools/i18n/sync.py` checks the hashes).
 //! 3. Selectors: string selectors keep the source's keys; plural selectors
 //!    use only categories the target language has (probed through
@@ -510,6 +510,7 @@ struct Report {
 /// One translation under check.
 struct Target<'a> {
     tag: Text,
+    files: &'static [(Text, Text)],
     units: BTreeMap<String, Unit>,
     bundle: Bundle,
     categories: BTreeSet<String>,
@@ -521,6 +522,7 @@ impl<'a> Target<'a> {
     fn new(locale: &InstalledLocale, glossary: &'a Glossary) -> Self {
         Self {
             tag: locale.tag,
+            files: locale.files,
             units: units(locale),
             bundle: bundle(locale.tag, locale.files),
             categories: plural_categories(locale.tag),
@@ -694,30 +696,59 @@ impl<'a> Target<'a> {
         }
     }
 
-    /// `locales/<tag>/sources.lock` lists exactly the translated ids.
+    /// Each `locales/<tag>/<name>.lock` lists exactly the ids translated in
+    /// `<name>.ftl`, and no lock is left without its catalogue file.
     fn check_lock(&self, report: &mut Report) {
         let tag = self.tag;
-        let path = repository().join("locales").join(tag).join("sources.lock");
-        let Ok(lock) = std::fs::read_to_string(&path) else {
-            report
-                .problems
-                .push(format!("{tag}: {} is missing", path.display()));
-            return;
-        };
-        let locked: BTreeSet<&str> = lock
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
-            .filter_map(|line| line.split_whitespace().next())
-            .collect();
-        let translated: BTreeSet<&str> = self.units.keys().map(String::as_str).collect();
-        if locked != translated {
-            let stale: Vec<_> = locked.symmetric_difference(&translated).collect();
-            report.problems.push(format!(
-                "{tag}: sources.lock is out of date for {stale:?}; run tools/i18n/sync.py lock --locale {tag}"
-            ));
+        let directory = repository().join("locales").join(tag);
+        let mut translated: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+        for (file, _) in self.files {
+            translated.insert(lock_name(file), BTreeSet::new());
+        }
+        for (id, unit) in &self.units {
+            translated
+                .entry(lock_name(unit.file))
+                .or_default()
+                .insert(id);
+        }
+        for (name, translated) in &translated {
+            let Ok(lock) = std::fs::read_to_string(directory.join(name)) else {
+                report.problems.push(format!(
+                    "{tag}/{name} is missing; run tools/i18n/sync.py lock"
+                ));
+                continue;
+            };
+            let locked: BTreeSet<&str> = lock
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                .filter_map(|line| line.split_whitespace().next())
+                .collect();
+            if locked != *translated {
+                let stale: Vec<_> = locked.symmetric_difference(translated).collect();
+                report.problems.push(format!(
+                    "{tag}/{name} is out of date for {stale:?}; run tools/i18n/sync.py lock"
+                ));
+            }
+        }
+        let entries = std::fs::read_dir(&directory).expect("the locale directory");
+        for name in entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok()) {
+            if Path::new(&name)
+                .extension()
+                .is_some_and(|ext| ext == "lock")
+                && !translated.contains_key(&name)
+            {
+                report.problems.push(format!(
+                    "{tag}/{name} has no .ftl file; run tools/i18n/sync.py lock"
+                ));
+            }
         }
     }
+}
+
+/// The lock beside a catalogue file: `shell.lock` for `shell.ftl`.
+fn lock_name(file: &str) -> String {
+    format!("{}.lock", file.strip_suffix(".ftl").unwrap_or(file))
 }
 
 /// The repository root, from this crate's manifest directory.

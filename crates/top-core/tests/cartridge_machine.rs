@@ -642,7 +642,7 @@ impl Observer for Hypotheses {
 fn default_video_reports_each_hypothesis_once() {
     let mut rom = header();
     for word in [0x8144, 0x4001, 0x0000] {
-        write(&mut rom, 0xc0_0004, word, true); // VRAM write to the odd SAT byte
+        write(&mut rom, 0xc0_0004, word, true); // VRAM write to the odd SAT byte: reports nothing
     }
     write(&mut rom, 0xc0_0000, 0xface, true);
     write(&mut rom, 0xc0_001c, 0x0040, true); // debug layer forcing
@@ -660,7 +660,6 @@ fn default_video_reports_each_hypothesis_once() {
             .legacy_bits()
     };
     let all = bits(&[
-        top_vdp::HackId::OddSatWrite,
         top_vdp::HackId::DebugForcing,
         top_vdp::HackId::DisplayTransition,
     ]);
@@ -670,7 +669,7 @@ fn default_video_reports_each_hypothesis_once() {
         all,
         "{reports:x?}"
     );
-    assert_eq!(reports.iter().map(|r| r.1.count_ones()).sum::<u32>(), 3);
+    assert_eq!(reports.iter().map(|r| r.1.count_ones()).sum::<u32>(), 2);
     assert!(reports.windows(2).all(|w| w[0].0 < w[1].0));
     assert_eq!(md.video_observations().hacks, all);
 }
@@ -1029,24 +1028,26 @@ fn compare_svp_cuts(rom: &[u8], cuts: &[u64]) -> System<top_core::Md> {
 
 #[test]
 fn svp_without_irom_checks_program_access_in_play_and_exact() {
-    use top_core::{HackId, RenderError, VideoHacks, cartridge::Format};
+    use top_core::{HackId, RenderError, VideoHackDefaults, VideoHacks, cartridge::Format};
     let hack = VideoHacks::STRICT.with(HackId::SvpCartridgeBoot, true);
     for (program, mailbox) in [
         (&[0x4c00u16, 0x0400][..], 0),              // BRA $0400
-        (&[0x4c00u16, 0xfc00][..], 0xbeef),         // Fetch
-        (&[0x0830u16, 0xfc00, 0x4ab0][..], 0x08b0), // Program-data read
+        (&[0x4c00u16, 0xfc10][..], 0xbeef),         // Fetch
+        (&[0x0830u16, 0xfc10, 0x4ab0][..], 0x08b0), // Program-data read
     ] {
         let mut rom = header();
         // Continuously copy XST to work RAM so both DSP paths expose their result.
         emit(&mut rom, &[0x33f9, 0x00a1, 0x5000, 0x00ff, 0, 0x60f4]);
         rom.resize(0x20000, 0);
         rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+        rom[0x1ca..0x1cc].copy_from_slice(&1u16.to_be_bytes());
         rom[0x1ce..0x1d0].copy_from_slice(&0x0400u16.to_be_bytes());
         for (pair, word) in rom[0x800..].chunks_exact_mut(2).zip(program) {
             pair.copy_from_slice(&word.to_be_bytes());
         }
-        // The Play overlay reads cartridge program words in this range.
-        rom[0x1f800..0x1f808].copy_from_slice(&[0x08, 0xb0, 0xbe, 0xef, 0x4c, 0, 0x04, 0]);
+        // The Play overlay reads cartridge program words from $FC10, which
+        // the documented bootstrap does not cover.
+        rom[0x1f820..0x1f828].copy_from_slice(&[0x08, 0xb0, 0xbe, 0xef, 0x4c, 0, 0x04, 0]);
         let build = |options, instance| {
             System::load_image(
                 Board::EARLY_NTSC,

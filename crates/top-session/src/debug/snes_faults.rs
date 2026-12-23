@@ -48,8 +48,8 @@
 //! report observed model outcomes at these boundaries.
 //!
 //! [1] `crates/top-sppu/src/lib.rs:232` (PPU memory arbitration).
-//! [2] `crates/top-core/src/snes/board.rs:128`, `:298`, `:418`, `:628`.
-//! [3] `crates/top-core/src/snes/sys.rs:47`, `:559`, `:802`.
+//! [2] `crates/top-snes/src/board.rs:128`, `:298`, `:418`, `:628`.
+//! [3] `crates/top-snes/src/sys.rs:47`, `:559`, `:802`.
 //! [4] `crates/top-spc700/src/lib.rs:94`, `:330`, `:725`.
 //! [5] `crates/top-sdsp/src/lib.rs:503`, `:650`.
 //!
@@ -59,8 +59,8 @@ use alloc::{boxed::Box, vec, vec::Vec};
 use top_core::{
     Scratch, Slot, StateError, Time,
     snes::{
-        BusBeat, CpuCycleKind, FaultCell, FaultEvent, FaultProbe, Machine, Memory, SpcCycle,
-        SpcCycleRole, witness::BusSource,
+        BusBeat, CpuCycleKind, FaultCell, FaultEvent, FaultProbe, Machine, Memory, SnesDebugExt,
+        SnesExt, SnesStateExt, SpcCycle, SpcCycleRole, witness::BusSource,
     },
 };
 use top_host_api::guest::{

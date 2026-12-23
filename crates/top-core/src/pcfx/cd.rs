@@ -4,15 +4,17 @@
 
 use alloc::boxed::Box;
 
-use crate::{CdMedia, MediaFault};
+use crate::{CdMedia, Frame, MediaFault, SectorKind};
 use top_huc6272::{
     bus::ScsiBus,
-    scsi::{CdDrive, DriveOutput, SectorRead},
+    scsi::{CdDisc, CdDrive, DriveOutput, SectorRead, Track},
 };
 
 pub(super) struct Drive {
     pub chip: CdDrive,
     pub discs: Box<[CdMedia]>,
+    /// The same immutable discs behind the target's media trait.
+    targets: Box<[ScsiDisc]>,
     pub mounted: Option<u8>,
 }
 
@@ -21,6 +23,7 @@ impl Drive {
         let mounted = (!discs.is_empty()).then_some(0);
         Self {
             chip: CdDrive::power_on(),
+            targets: discs.iter().cloned().map(ScsiDisc).collect(),
             discs,
             mounted,
         }
@@ -42,7 +45,7 @@ impl Drive {
     pub fn bus(&mut self) -> impl ScsiBus + '_ {
         let disc = self
             .mounted
-            .and_then(|index| self.discs.get(usize::from(index)));
+            .and_then(|index| self.targets.get(usize::from(index)));
         self.chip.bus(disc)
     }
 
@@ -52,7 +55,47 @@ impl Drive {
     ) -> Result<DriveOutput, MediaFault> {
         let disc = self
             .mounted
-            .and_then(|index| self.discs.get(usize::from(index)));
+            .and_then(|index| self.targets.get(usize::from(index)));
         self.chip.clock_with_sectors(disc, observe)
+    }
+}
+
+/// Shared disc as the SCSI target sees it. PC-FX uses logical block addresses;
+/// the shared media timeline includes the 150-frame lead-in bias. The
+/// normalized frame supplies PCM/raw and P–W together.
+struct ScsiDisc(CdMedia);
+
+impl CdDisc for ScsiDisc {
+    type Fault = MediaFault;
+
+    fn last_track(&self) -> u8 {
+        u8::try_from(self.0.tracks().len()).unwrap_or_default()
+    }
+
+    fn track(&self, number: u8) -> Option<Track> {
+        let track = self.0.tracks().get(usize::from(number.checked_sub(1)?))?;
+        Some(Track {
+            lba: track.index_one - 150,
+            adr: 1,
+            control: if track.data { 4 } else { 0 },
+        })
+    }
+
+    fn lead_out(&self) -> u32 {
+        self.0.lead_out().saturating_sub(150)
+    }
+
+    fn read(
+        &self,
+        lba: u32,
+        raw: &mut [u8; 2352],
+        subcode: &mut [u8; 96],
+    ) -> Result<bool, MediaFault> {
+        let mut frame = Frame::default();
+        self.0
+            .read_normalized(lba.saturating_add(150), &mut frame)?;
+        *raw = frame.raw;
+        *subcode = frame.subcode;
+        Ok(frame.kind == SectorKind::Mode1)
     }
 }

@@ -4,8 +4,8 @@ use core::num::{NonZeroU16, NonZeroU64};
 use top_core::{
     Play, Slot, System, av,
     sms::{
-        DOT_PERIOD, LINE_TICKS, SOURCE_WIDTH, ScContact, ShutterEye, Sms, SmsInput, SmsMachine,
-        SmsOutput, SmsPort, SmsPortInput, VideoAperture,
+        DOT_PERIOD, LINE_TICKS, SOURCE_WIDTH, ScContact, ShutterEye, Sms, SmsDebugExt, SmsExt,
+        SmsInput, SmsMachine, SmsOutput, SmsPort, SmsPortInput, SmsStateExt, VideoAperture,
     },
 };
 use top_host_api::{
@@ -260,7 +260,7 @@ impl SmsSession {
 
     /// Resolved machine configuration for movie or netplay compatibility.
     #[must_use]
-    pub const fn session_identity(&self) -> top_core::sms::SmsSessionIdentity {
+    pub fn session_identity(&self) -> top_core::sms::SmsSessionIdentity {
         self.system.sms_session_identity()
     }
 
@@ -392,7 +392,7 @@ impl SmsSession {
     }
 
     #[must_use]
-    pub const fn shutter_eye(&self) -> Option<ShutterEye> {
+    pub fn shutter_eye(&self) -> Option<ShutterEye> {
         self.system.sms_shutter_eye()
     }
 
@@ -428,13 +428,13 @@ impl SmsSession {
     }
 
     #[must_use]
-    pub const fn board(&self) -> crate::SmsBoard {
+    pub fn board(&self) -> crate::SmsBoard {
         self.system.sms_board()
     }
 
     #[must_use]
     #[allow(clippy::missing_panics_doc)] // The board rates are nonzero constants.
-    pub const fn ticks_per_second(&self) -> NonZeroU64 {
+    pub fn ticks_per_second(&self) -> NonZeroU64 {
         NonZeroU64::new(self.board().ticks_per_second()).unwrap()
     }
 
@@ -1013,20 +1013,18 @@ mod tests {
         use top_core::HackId;
         let sc = crate::SmsBoard::Sc3000Ntsc;
         let settings = SmsSettings::new(sc);
-        assert_eq!(settings.value("HACK-0016"), Some("on"));
+        assert_eq!(settings.value("HACK-0016"), None);
         assert_eq!(settings.value("HACK-0017"), Some("on"));
-        assert_eq!(SmsSettings::new(SMS).value("HACK-0016"), None);
+        assert_eq!(SmsSettings::new(SMS).value("HACK-0017"), None);
         assert_eq!(
             SmsSettings::new(crate::SmsBoard::Sg1000Ntsc).value("HACK-0017"),
             None
         );
 
         let mut strict = settings
-            .with_discrete_hack(HackId::TiVdpAccessPhase, false)
             .with_discrete_hack(HackId::ScBusRead, false)
             .load([0xdb, 0xe0, 0x76].into(), None, None, NonZeroU64::MIN)
             .unwrap();
-        assert_eq!(strict.options().value("HACK-0016"), Some("off"));
         assert_eq!(strict.options().value("HACK-0017"), Some("off"));
         assert!(strict.integrity().hacks.is_empty());
         let mut out = FrameOutputs {
@@ -1103,8 +1101,8 @@ mod tests {
         assert_eq!(&frame.pixels[row..row + 4], &0x0033_dde6u32.to_ne_bytes());
         assert_eq!(session.system.sms_cart_ram()[0], 0x40);
         assert!(session.save_write().is_none());
-        assert_eq!(session.integrity().hacks, ["HACK-0016", "HACK-0017"]);
-        assert_eq!(session.fired_video_hacks(), (1 << 15) | (1 << 16));
+        assert_eq!(session.integrity().hacks, ["HACK-0017"]);
+        assert_eq!(session.fired_video_hacks(), 1 << 16);
     }
 
     #[test]

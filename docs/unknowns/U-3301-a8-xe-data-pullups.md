@@ -2,10 +2,12 @@
 system: a8
 component: "XE data bus"
 question: "Which 65XE and 800XE board revisions fit data-bus pull-ups?"
-impact: medium
-impact_note: affects undriven reads
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
 ---
 # U-3301 — Data-bus pull-ups on 65XE and 800XE board revisions
+
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
 
 **Question** — Which 64 KiB XE board revisions and regions fit the data
 bus pull-up network, and do they use the same pull-ups on all eight bits?

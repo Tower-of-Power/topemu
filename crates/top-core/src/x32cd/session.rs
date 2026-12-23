@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Host entry points for the internal combined session.
 
+use alloc::collections::BTreeSet;
+
 use super::{Profile, S32xCd, ids};
 use crate::{Accessory, Board, CdBramError, InputEvent, PortId, SubmitError, System, VideoHacks};
 
@@ -44,13 +46,7 @@ impl System<S32xCd> {
 
     #[must_use]
     pub fn video_hacks(&self) -> VideoHacks {
-        let m = &self.machine.sys;
-        m.config.policy.enabled(m.md.video_hacks_at())
-    }
-
-    #[must_use]
-    pub fn fired_adapter_hacks(&self) -> u32 {
-        self.machine.sys.links.x.map.boot_fired
+        self.machine.sys.md.video_hacks_at()
     }
 
     pub fn take_video_hack_firings(&mut self) -> crate::VideoHackFirings {
@@ -184,5 +180,135 @@ impl System<S32xCd> {
 
     pub fn drain_x32cd_sector_reads(&mut self, visit: impl FnMut(i32)) -> u64 {
         self.machine.sys.cd.drain_sector_reads(visit)
+    }
+
+    /// Live PCB battery bytes.
+    #[must_use]
+    pub fn x32cd_pcb_battery(&self) -> Option<&[u8]> {
+        let cart = self.machine.sys.md.pcb_ram_cart()?;
+        Some(cart.sram.bytes())
+    }
+
+    /// Live Mega `EverDrive` PRO battery bytes.
+    #[must_use]
+    pub fn x32cd_pro_battery(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .md
+            .pro()
+            .map(crate::x32::pro::Cart::battery)
+    }
+
+    /// Drain dirty pages in the mounted PRO battery span.
+    pub fn take_x32cd_pro_writes(&mut self) -> BTreeSet<usize> {
+        self.machine
+            .sys
+            .md
+            .pro_mut()
+            .map(crate::x32::pro::Cart::take_written)
+            .unwrap_or_default()
+    }
+
+    /// Drain physical 4 KiB pages written by the guest since the last drain.
+    /// Snapshot restoration itself is never reported as a battery write.
+    pub fn take_x32cd_pcb_writes(&mut self) -> BTreeSet<usize> {
+        self.machine
+            .sys
+            .md
+            .pcb_ram_cart_mut()
+            .map(|cart| core::mem::take(&mut cart.written_pages))
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::boxed::Box;
+
+    use top_state::Stateful;
+
+    use super::S32xCd;
+    use crate::x32cd::ram_cart::{PcbCapacity, PcbConfig, PcbSlot};
+
+    #[test]
+    fn pcb_restores_sram_and_pages_in_all_three_state_formats() {
+        use crate::x32cd::{
+            Boot, Machine, Profile,
+            tests::{build, power},
+        };
+
+        let build_pcb = |pcb| {
+            let mut params = power(Boot::Disc, Profile::Play);
+            params.pcb = Some((pcb, Box::default()));
+            build(params).unwrap()
+        };
+        let pcb = PcbConfig {
+            capacity: PcbCapacity::Mib8,
+            slot: PcbSlot::FIRST,
+            write_protected: false,
+        };
+        let mut system = build_pcb(pcb);
+        let mut other = build_pcb(pcb);
+        let cart = system.machine.sys.md.pcb_ram_cart_mut().unwrap();
+        cart.pages = [3, 2];
+        assert!(cart.sram.set16(0x20_0200, 0x42c9)); // outside both mapped windows
+        let mut slot = system.slot();
+        system.save(&mut slot).unwrap();
+        let mut scratch = system.state_scratch();
+        let mut positional = alloc::vec![0; system.x32cd_positional_len()];
+        system.encode_x32cd(&mut positional, &mut scratch).unwrap();
+        let mut tools = system.x32cd_file_tools(0).unwrap();
+        let mut file = alloc::vec![0; tools.size_bound()];
+        let len = system.save_x32cd_file(&mut file, &mut tools).unwrap();
+
+        let check = |system: &crate::System<S32xCd>| {
+            let cart = system.machine.sys.md.pcb_ram_cart().unwrap();
+            assert_eq!(cart.pages, [3, 2]);
+            assert_eq!(&cart.sram.bytes()[0x20_0200..0x20_0202], &[0x42, 0xc9]);
+            assert!(cart.written_pages.is_empty());
+        };
+        other.load_x32cd_file(&file[..len], &mut tools).unwrap();
+        check(&other);
+        other.decode_x32cd(&positional, &mut scratch).unwrap();
+        check(&other);
+        let cart = system.machine.sys.md.pcb_ram_cart_mut().unwrap();
+        cart.pages = [0, 1];
+        assert!(cart.sram.set16(0x20_0200, 0));
+        system.load(&mut slot).unwrap();
+        check(&system);
+
+        let machine = &system.machine.sys;
+        let mut scalars = <S32xCd as crate::Composition>::scalar_seed(machine);
+        scalars.pcb_pages = Some([3, 4]);
+        assert_eq!(
+            Machine::validate(&scalars, machine.config()),
+            Err(top_state::StateError::InvalidScalar)
+        );
+        for different in [
+            PcbConfig {
+                slot: PcbSlot::new(2).unwrap(),
+                ..pcb
+            },
+            PcbConfig {
+                write_protected: true,
+                ..pcb
+            },
+            PcbConfig {
+                capacity: PcbCapacity::Mib4,
+                ..pcb
+            },
+        ] {
+            let mut incompatible = build_pcb(different);
+            let mut tools = incompatible.x32cd_file_tools(0).unwrap();
+            assert!(
+                incompatible
+                    .load_x32cd_file(&file[..len], &mut tools)
+                    .is_err()
+            );
+            assert_eq!(
+                incompatible.machine.sys.md.pcb_ram_cart().unwrap().pages,
+                [0, 1]
+            );
+        }
     }
 }

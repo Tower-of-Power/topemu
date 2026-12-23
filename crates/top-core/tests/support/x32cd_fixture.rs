@@ -433,7 +433,7 @@ fn mode1_cart_handoff_and_checksum() {
     }
 }
 
-// Single-source F, crates/top-core/src/x32cd/ram_cart.rs. The guest checks both SH
+// Single-source F, crates/top-cart/src/x32cd/ram_cart.rs. The guest checks both SH
 // responses after RV releases and checks that neither read completes early.
 #[test]
 #[ignore = "build testroms/32xcd and set TOP_32XCD_FIXTURE_DIR"]

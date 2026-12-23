@@ -3,6 +3,7 @@
 
 use crate::{SaveWrite, WriteAck, persistence::SaveRam};
 use alloc::string::String;
+use top_core::a7800::A7800Ext;
 use top_time::A7800TimingProfile;
 
 use super::A7800Session;
