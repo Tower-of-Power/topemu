@@ -45,7 +45,7 @@
 //! long again (`top-a7800::sound` quirk 9), so a program that touches them
 //! often plays a little flat. The figure reported here is for fast cycles.
 
-use top_sound_rig::pokey::{DividerClock, channel};
+use top_sound_rig::pokey::{DividerClock, PokeyRegister, PokeyWrite, channel};
 
 use super::voice::{hz_q16, nearest_pitch};
 
@@ -143,6 +143,83 @@ pub fn tuning(input_hz: u32, audctl: u8, index: usize, pitch: i32) -> Option<Tun
     })
 }
 
+/// What one channel sounds during a frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Voice {
+    /// The note, in 1/256 semitones.
+    pub pitch: i32,
+    /// AUDC bits 7–4: the distortion and the volume-only bit. `0xA0` is the
+    /// pure tone. The low four bits are ignored.
+    pub control: u8,
+    /// The volume, 0..=15. Zero still programs the divider, which is how a
+    /// muted channel 3 or 4 clocks the high-pass of channel 1 or 2.
+    pub volume: u8,
+}
+
+/// The audio registers as the replay routine last wrote them, in
+/// [`PokeyRegister`] order. A song compiler keeps one and asks it for the
+/// writes of each frame, so a frame carries only the registers that change.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Registers([u8; 9]);
+
+impl Registers {
+    /// The state after the routine's `ts_init`: every audio register zero.
+    pub const INIT: Self = Self([0; 9]);
+
+    /// The value last written to `register`.
+    #[must_use]
+    pub const fn get(self, register: PokeyRegister) -> u8 {
+        self.0[register.index() as usize]
+    }
+
+    /// The writes that bring the chip to `audctl` and `voices` (channels 1 to
+    /// 4), AUDCTL first and then each channel's AUDF and AUDC. A channel
+    /// without a voice keeps its divider and distortion and drops to volume
+    /// zero. So does the low channel of a joined pair, whose AUDF belongs to
+    /// the voice of the high channel.
+    pub fn frame(
+        &mut self,
+        input_hz: u32,
+        audctl: u8,
+        voices: [Option<Voice>; 4],
+    ) -> Vec<PokeyWrite> {
+        let mut want = self.0;
+        want[usize::from(PokeyRegister::Audctl.index())] = audctl;
+        for (index, voice) in voices.into_iter().enumerate() {
+            let divider_at = usize::from(PokeyRegister::audf(index).index());
+            let control_at = usize::from(PokeyRegister::audc(index).index());
+            let placed = voice.and_then(|voice| {
+                tuning(input_hz, audctl, index, voice.pitch).map(|tuning| (voice, tuning))
+            });
+            if let Some((voice, tuning)) = placed {
+                let (own, low) = tuning.audf();
+                want[divider_at] = own;
+                if let Some(low) = low {
+                    want[divider_at - 2] = low;
+                }
+                want[control_at] = (voice.control & 0xF0) | (voice.volume & 0x0F);
+            } else {
+                want[control_at] &= 0xF0;
+            }
+        }
+        let order = [PokeyRegister::Audctl]
+            .into_iter()
+            .chain(PokeyRegister::ALL.into_iter().take(8));
+        let mut writes = Vec::new();
+        for register in order {
+            let index = usize::from(register.index());
+            if self.0[index] != want[index] {
+                self.0[index] = want[index];
+                writes.push(PokeyWrite {
+                    register,
+                    value: want[index],
+                });
+            }
+        }
+        writes
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use top_sound_rig::pokey::NTSC_INPUT_HZ;
@@ -150,6 +227,84 @@ mod tests {
     use super::*;
 
     const A4: i32 = 57 * 256;
+
+    fn write(register: PokeyRegister, value: u8) -> PokeyWrite {
+        PokeyWrite { register, value }
+    }
+
+    #[test]
+    fn a_frame_writes_only_what_changes() {
+        let tone = |pitch, volume| {
+            Some(Voice {
+                pitch,
+                control: 0xA0,
+                volume,
+            })
+        };
+        let mut registers = Registers::INIT;
+        // A joined pair on the input clock (voice on channel 2) and an 8-bit
+        // voice on channel 3. A voice on the pair's low channel has no pitch.
+        let first = registers.frame(
+            NTSC_INPUT_HZ,
+            0x50,
+            [tone(A4, 9), tone(A4, 8), tone(A4, 6), None],
+        );
+        let solo = tuning(NTSC_INPUT_HZ, 0x50, 2, A4)
+            .unwrap()
+            .divider
+            .to_le_bytes()[0];
+        assert_eq!(
+            first,
+            [
+                write(PokeyRegister::Audctl, 0x50),
+                write(PokeyRegister::Audf1, 0xEB),
+                write(PokeyRegister::Audf2, 0x07),
+                write(PokeyRegister::Audc2, 0xA8),
+                write(PokeyRegister::Audf3, solo),
+                write(PokeyRegister::Audc3, 0xA6),
+            ]
+        );
+        assert_eq!(registers.get(PokeyRegister::Audc1), 0);
+        // The same frame again writes nothing.
+        let voices = [None, tone(A4, 8), tone(A4, 6), None];
+        assert!(registers.frame(NTSC_INPUT_HZ, 0x50, voices).is_empty());
+        // A volume step and a release each cost one register. The released
+        // channel keeps its distortion and its divider.
+        let voices = [None, tone(A4, 7), None, None];
+        assert_eq!(
+            registers.frame(NTSC_INPUT_HZ, 0x50, voices),
+            [
+                write(PokeyRegister::Audc2, 0xA7),
+                write(PokeyRegister::Audc3, 0xA0),
+            ]
+        );
+        assert_eq!(registers.get(PokeyRegister::Audf3), solo);
+        // A muted voice on channel 3 still programs the divider that clocks
+        // the high-pass of channel 1.
+        let filter = registers.frame(
+            NTSC_INPUT_HZ,
+            0x04,
+            [tone(A4, 8), None, tone(A4 - 256, 0), None],
+        );
+        let own = tuning(NTSC_INPUT_HZ, 0x04, 0, A4)
+            .unwrap()
+            .divider
+            .to_le_bytes()[0];
+        let clock = tuning(NTSC_INPUT_HZ, 0x04, 2, A4 - 256)
+            .unwrap()
+            .divider
+            .to_le_bytes()[0];
+        assert_eq!(
+            filter,
+            [
+                write(PokeyRegister::Audctl, 0x04),
+                write(PokeyRegister::Audf1, own),
+                write(PokeyRegister::Audc1, 0xA8),
+                write(PokeyRegister::Audc2, 0xA0),
+                write(PokeyRegister::Audf3, clock),
+            ]
+        );
+    }
 
     #[test]
     fn periods_follow_the_decoder() {
