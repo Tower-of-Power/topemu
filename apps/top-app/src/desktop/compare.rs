@@ -546,6 +546,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.notify("Start a game first: it becomes screen 1.".into(), 5.);
             return;
         };
+        if self.starting.is_some() {
+            self.refuse_compare(
+                source,
+                vec!["The game for screen 1 is still starting. Try again when it runs.".into()],
+            );
+            return;
+        }
         // Screen 2 has a trace of its own; screen 1's stays with its launch.
         let first = std::mem::replace(&mut self.load_trace, crate::load_trace::Trace::start());
         let staged = self.stage(source);
