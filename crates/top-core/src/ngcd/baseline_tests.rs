@@ -142,9 +142,10 @@ fn sound_run() -> Baseline {
     let pattern: Vec<u8> = (0..=u8::MAX)
         .map(|i| i.wrapping_mul(0x35).wrapping_add(0x11))
         .collect();
-    let machine = &mut system.machine.sys;
-    assert!(machine.memory.ram[board::PCM].write(0, &pattern));
-    sound_program(machine, 0, &sound_rig_parity_program());
+    tamper(&mut system, |machine| {
+        assert!(machine.memory.ram[board::PCM].write(0, &pattern));
+        sound_program(machine, 0, &sound_rig_parity_program());
+    });
     capture_run(system, TableKind::Exact, 32 * Grid::OUTPUT_PAIR)
 }
 

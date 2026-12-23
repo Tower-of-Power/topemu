@@ -3829,12 +3829,14 @@ dependencies = [
 name = "top-neogeo"
 version = "0.1.0"
 dependencies = [
+ "top-audio",
  "top-bus",
  "top-cart",
  "top-lspc",
  "top-opnb",
  "top-state",
  "top-time",
+ "top-z80",
 ]
 
 [[package]]
@@ -4307,6 +4309,14 @@ name = "top-w65c816"
 version = "0.1.0"
 dependencies = [
  "top-state",
+]
+
+[[package]]
+name = "top-workbench"
+version = "0.1.0"
+dependencies = [
+ "top-host-api",
+ "top-time",
 ]
 
 [[package]]

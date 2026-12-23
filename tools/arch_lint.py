@@ -156,7 +156,7 @@ ASSEMBLY_CRATES = {"top-systems"}
 BASE_CORE_LAYER = FOUNDATION | SHARED_HARDWARE | ASSEMBLY_CRATES | {"top-core", "top-sound-rig"}
 
 # Frontend plan §1.4. The resolved package/licence gate of §2.6 is F7.
-PURE_FRONTEND = {"top-host-api", "top-probe", "top-session", "top-test-pattern"}
+PURE_FRONTEND = {"top-host-api", "top-probe", "top-session", "top-test-pattern", "top-workbench"}
 # The locked runtime closure of the core's image hashing dependencies.
 PURE_FRONTEND_EXTERNAL_ALLOWLIST = {
     "elf", "gimli",  # F13 (frontend Q45): byte-slice readers, default features off.
@@ -222,6 +222,8 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-cheats": set(),
     "top-host-api": {"top-time", "top-bus"},
     "top-test-pattern": {"top-host-api"},
+    # The bench law (ADR-0040 §2.2): never the kernel, never a family.
+    "top-workbench": {"top-time", "top-host-api"},
     "top-state": {"top-time", DERIVE_CRATE},
     "top-bus": {"top-time", "top-state"},
     # MD mixer feed extraction (ADR-0018 D4) plus the SMS FM chip, beside
