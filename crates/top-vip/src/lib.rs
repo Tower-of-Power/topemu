@@ -95,11 +95,14 @@
 //!    end. The time a block takes depends on its content (U-4127). **Not
 //!    written here:** tickets VB-VIP3 to VB-VIP6.
 //! 4. **Brightness.** A pixel of level 1, 2 or 3 is lit for `BRTA`, `BRTB`
-//!    or `BRTA + BRTB + BRTC` units in each column time, times the repeat
-//!    count of the column's table entry plus one (`doc-recalled`). The
-//!    unit and the clamp against the column time are U-4126. A column
-//!    table entry is one halfword: high byte repeat, low byte column
-//!    length minus one in units of 200 ns, four clocks.
+//!    or `BRTA + BRTB + BRTC` units in each column time (`doc-recalled`),
+//!    and the pulses are produced repeat-plus-one times per column. The
+//!    brightness registers and `REST` count units of 5 ns. A column table
+//!    entry is one halfword: the high byte is the repeat count minus one
+//!    and the low byte is the column length minus one in units of 200 ns,
+//!    four clocks or 40 brightness units (`doc-verified` for the units
+//!    and the entry format). What happens when the pulses do not fit the
+//!    column time is U-4126.
 //! 5. **Resets.** `DPRST` clears the display interrupts in `INTPND` and
 //!    `INTENB`; `XPRST` clears the drawing interrupts and stops the
 //!    drawing pass (`doc-recalled`).
@@ -119,7 +122,7 @@
 //! # Known unknowns
 //!
 //! - U-4120: exact frame period.
-//! - U-4126: brightness registers to emitted light.
+//! - U-4126: pulses that exceed the column time, and the LED response.
 //! - U-4127: duration of the drawing pass.
 //! - U-4128: SBOUT pulse length.
 //! - U-4129: frame buffer shown first after reset and the swap instant.
@@ -129,7 +132,8 @@
 //!
 //! 1. Guy Perfect, *Virtual Boy Sacred Tech Scroll*, section "VIP",
 //!    <https://www.virtual-boy.com/documents/virtual-boy-sacred-tech-scroll/>.
-//!    Read on 2026-12-23 (memory map and register addresses).
+//!    Read on 2026-12-23 (memory map, register addresses, brightness
+//!    units and the column table entry).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -200,6 +204,10 @@ pub const RIGHT_START: u32 = 260_000;
 pub const RIGHT_END: u32 = 360_000;
 /// Clocks of one column-length unit, 200 ns.
 pub const COLUMN_UNIT_CLOCKS: u32 = 4;
+/// Nanoseconds of one unit of `BRTA`, `BRTB`, `BRTC` and `REST`.
+pub const BRIGHTNESS_UNIT_NS: u32 = 5;
+/// Brightness units in one column-length unit.
+pub const BRIGHTNESS_UNITS_PER_COLUMN_UNIT: u32 = 40;
 /// Blocks of 8 rows in a drawing pass.
 pub const DRAW_BLOCKS: u8 = 28;
 /// The value `VER` returns.
@@ -537,8 +545,8 @@ pub const fn palette_level(palette: u8, pixel: u8) -> Option<u8> {
 }
 
 /// Emitted light of one pixel in one frame, in brightness-register units
-/// (behaviour 4). No clamp against the column time is applied: the clamp
-/// needs the unit, which is U-4126.
+/// of 5 ns (behaviour 4). No clamp against the column time is applied:
+/// whether hardware cuts pulses that do not fit is U-4126.
 #[must_use]
 pub const fn light(level: u8, brightness: [u8; 3], repeat: u8) -> u32 {
     let [a, b, c] = brightness;
