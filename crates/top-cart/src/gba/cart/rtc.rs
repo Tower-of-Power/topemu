@@ -334,7 +334,7 @@ pub enum RtcStage {
 }
 
 /// Battery calendar and serial interface.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Rtc {
     /// Seconds since 2000 at power-on.
     #[id(1)]
@@ -372,6 +372,25 @@ const fn payload_bytes(command: u8) -> u8 {
 }
 
 impl Rtc {
+    /// Interface at power-on with no calendar, as on a board without an RTC.
+    /// [`Self::new`] sets the calendar and control of a fitted chip.
+    pub(super) const COLD: Self = Self {
+        // 2000-01-01 with no control bit set.
+        origin: 0,
+        phase: 0,
+        weekday_bias: 0,
+        control: 0,
+        // CS is low, so the interface waits for a command and drives
+        // nothing. This is also the state [`Self::deselect`] restores.
+        stage: RtcStage::Command,
+        selected: false,
+        clock: false,
+        output: false,
+        command: 0,
+        bits: 0,
+        data: [0; 7],
+    };
+
     pub(super) fn new(seed: RtcSeed) -> Self {
         let origin = seed.seconds();
         let days = origin / SECONDS_PER_DAY;
@@ -380,7 +399,7 @@ impl Rtc {
             phase: seed.subsecond,
             weekday_bias: low_byte((u64::from(seed.weekday) + 7 - days % 7) % 7),
             control: seed.control,
-            ..Self::default()
+            ..Self::COLD
         }
     }
 

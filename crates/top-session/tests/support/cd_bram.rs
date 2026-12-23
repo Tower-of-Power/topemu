@@ -268,7 +268,7 @@ fn gate_p_conformance_mdcd() {
             s.load_state(StateContext::File, StateSource::Bytes(&saved.0)),
             Err(StateError::Refused)
         );
-        assert_eq!(s.rewind(1), Err(StateError::Unsupported));
+        assert_eq!(s.rewind(1), Err(StateError::Refused));
         assert!(matches!(
             s.import_cd_bram(&[7; top_core::CD_BRAM_LEN]),
             Err(DebugError::IntegrityOption(_))

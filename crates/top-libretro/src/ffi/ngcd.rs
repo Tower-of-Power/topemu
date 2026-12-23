@@ -169,9 +169,13 @@ pub(super) fn definitions(menu: &MenuProfile) -> impl Iterator<Item = OptionDef>
             })
             .collect(),
         takes_effect_on_load: true,
-        // Keep BIOS conservative (None) because non-stock choices (Universe,
-        // diagnostic overrides) are refused under Hardcore (ADR-0022 §4).
-        enhancement: (key != BIOS).then_some(EnhancementClass::Configuration),
+        // Non-stock BIOS choices (Universe, diagnostic overrides) are refused
+        // under Hardcore (ADR-0022 §4).
+        enhancement: Some(if key == BIOS {
+            EnhancementClass::MachineAltering
+        } else {
+            EnhancementClass::Configuration
+        }),
     })
     .chain(menu.drive_options())
 }

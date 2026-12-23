@@ -5,7 +5,7 @@ use core::ops::Range;
 use super::{Aram, ECHO_WRITE_DISABLE, Transfer, TransferKind, clip16, scale, wrap16};
 use top_state::pod_struct;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Echo {
     page: u8,
     offset: u16,
@@ -26,6 +26,25 @@ pod_struct!(Echo {
 });
 
 impl Echo {
+    /// Echo unit at power-on and after a reset.
+    pub(super) const COLD: Self = Self {
+        // Reset clears the buffer offset and the history position (see
+        // "Power-on and reset state" in the crate header).
+        offset: 0,
+        position: 0,
+        // The references state no contents for the other latches, so they
+        // start at zero like the register file (U-1556).
+        page: 0,
+        length: 0,
+        pointer: 0,
+        history: [[0; 2]; 8],
+        fir_sum: [0; 2],
+        filtered: [0; 2],
+        send: [0; 2],
+        // FLG starts at $E0, which disables echo writes.
+        write_enabled: false,
+    };
+
     pub(super) fn valid(&self) -> bool {
         self.position < 8
             && self.offset <= 30_720
@@ -133,7 +152,7 @@ mod tests {
 
     #[test]
     fn delay_changes_only_at_wrap_and_address_wraps_at_64_kib() {
-        let mut echo = Echo::default();
+        let mut echo = Echo::COLD;
         for _ in 0..512 {
             let delay = if echo.offset == 0 { 1 } else { 2 };
             echo.advance(delay, 0xff);
@@ -151,7 +170,7 @@ mod tests {
     fn fir_wraps_before_the_last_tap_and_clamps_after_it() {
         let mut echo = Echo {
             history: [[16_383, -16_384]; 8],
-            ..Echo::default()
+            ..Echo::COLD
         };
         let mut registers = [0; 128];
         for tap in 0..7 {

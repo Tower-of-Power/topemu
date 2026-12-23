@@ -14,6 +14,8 @@ use top_host_api::{AudioSink, Effect, EffectSink, PcmBatch};
 use super::*;
 use crate::WriteAck;
 
+mod live_debug;
+
 const SRAM_BYTE: usize = 0x100;
 const TEST_VALUE: u8 = 0x5a;
 

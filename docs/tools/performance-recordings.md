@@ -75,21 +75,77 @@ are CPU wall times, **not GPU execution timestamps or physical scanout times**.
   failed to keep up with the device. `pitch_changing` indicates measured
   speed below the audio threshold, and `recovering` marks the hold after
   speed is back in range. Device-rate conversion runs independently of band
-  selection.
+  selection. Input latency fields are described below.
 * `sample`: the existing once-per-30-fields core instrumentation, independent
   of whether that picture survives the mailbox. Contains `host_ns`, the
   runtime `field` counter, `wall_ms` (estimated exclusive stage CPU wall times),
   and `work` (deterministic unit counts indexed by `stage_names`). Runtime field counters
   may change across resets/restores; timestamps remain monotonic.
+* `field`: one row for **every completed core field** except the first, whether
+  or not the shell showed its picture. `field` is the counter `sample` uses.
+  `machine_ms`, `disc_ms`, `rewind_ms`, `audio_ms`, `other_ms` and `wait_ms`
+  add up to the time from the start of the field to `host_ns`, the start of the
+  next. `rewind_ms` covers saving the field into the rewind history, the
+  worker's result and dropped old cuts. It is not part of `emulation_ms`. The
+  NES, SNES, Game Boy, Neo Geo Pocket, Atari 2600 and Mega LD sessions capture
+  inside their field, so most of that cost is in their `machine_ms`.
+  `captured` is `full`, `delta` or null: what the field stored in the rewind
+  history. `rewind` and `pictures` hold counts, not times: see `RewindActivity` and
+  `PictureActivity` in `top-runtime`. The CLI prints the times of full and
+  delta captures apart, and the counts at the last field. Recordings made
+  before this row existed have none, and a `top-perf` from before it rejects a
+  recording that has it.
 * `end`: `dropped_rows`, the number of rows rejected by the bounded writer
   channel. A nonzero value means the recording is incomplete. A missing end
   row means it was interrupted or writing failed; the CLI marks this explicitly.
 
-No ROM bytes, save contents, controller inputs, game paths, device names,
+No ROM bytes, save contents, key or button values, game paths, device names,
 usernames or hostnames are recorded. Only the requested filename title and
 content hash identify a game. The worker reports filesystem errors through
 the desktop notice. An interrupted recording can still be inspected up to its
 last complete JSON line.
+
+## Input latency
+
+A `frame` row that shows a field for the first time also follows its input.
+All times are on the shared host clock. A field is null, or absent in older
+recordings, when it is unknown or does not apply. A redraw has none of them.
+
+| Field | Meaning |
+|---|---|
+| `input_publication` | Number of the publication of controls that the field latched |
+| `input_change` | Number of the newest control change, only on the first picture that can show it |
+| `dequeue_to_publish_ms` | From reading that change from the SDL queue to offering it to the core |
+| `dequeue_to_latch_ms` | To the start of the first field that latched it |
+| `dequeue_to_return_ms` | To the return of the present call of this picture |
+| `missed_latch` | An earlier field latched after the change was read and before it was published |
+| `latch_to_post_ms` | From this field's latch to handing its picture over |
+| `post_to_take_ms` | From there to the desktop taking the picture |
+| `latch_to_submit_ms` | From this field's latch to just before the present call |
+
+`top-perf` prints how many samples stand behind these columns and how many
+latches were missed, then their p50/p95/p99 with the other columns. The session
+diagnostic log has one summary line for each five seconds with a change.
+
+What the numbers do not say:
+
+* The first time is when the application **reads** the event. The device, the
+  system and SDL's queue can hold it before that. An event that waited in the
+  queue during a swap is not counted as a missed latch, because its arrival
+  time is not known.
+* The last time is when the present call returns, not when the display shows
+  the picture.
+* Only buttons and keys that reach the game are numbered. Sticks, pointer
+  devices and captured keyboards are not. If several changes arrive before one
+  field, the newest is followed.
+* A picture that is overtaken before it is shown hands its change to the one
+  that replaced it. A change from before a pause, a load or another playback
+  jump is dropped, and so is one whose picture was never drawn because the
+  window was hidden.
+
+Button to screen, including the device and the panel, needs an external test:
+film the controller and the screen at a high frame rate, or use a light sensor
+on the screen. Keep that result apart from these columns.
 
 ## Accounting and presentation boundaries
 

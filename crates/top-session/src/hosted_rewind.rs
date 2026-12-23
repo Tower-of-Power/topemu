@@ -8,7 +8,7 @@ use top_host_api::{FrameRef, PixelFormat, Ratio, StateError, Time};
 
 use crate::{
     picture_codec,
-    rewind::{self, KEY_INTERVAL, Payload, RewindCapture, RewindResult},
+    rewind::{self, KEY_INTERVAL, Payload, RewindCapture, RewindCounters, RewindResult},
 };
 
 /// An owned software frame associated with a hosted rewind cut.
@@ -87,21 +87,21 @@ impl PackedPicture {
     }
 }
 
-enum Picture {
+pub(crate) enum Picture {
     /// Shared with the worker until it has packed the picture.
     Raw(Arc<HostedRewindPicture>),
     Packed(Box<PackedPicture>),
 }
 
 impl Picture {
-    fn retained_bytes(&self) -> usize {
+    pub(crate) fn retained_bytes(&self) -> usize {
         match self {
             Self::Raw(picture) => picture.retained_bytes(),
             Self::Packed(picture) => picture.retained_bytes(),
         }
     }
 
-    fn unpack(&self) -> Result<HostedRewindPicture, StateError> {
+    pub(crate) fn unpack(&self) -> Result<HostedRewindPicture, StateError> {
         match self {
             Self::Raw(picture) => Ok(HostedRewindPicture::clone(picture)),
             Self::Packed(picture) => picture.unpack(),
@@ -118,9 +118,11 @@ struct Entry {
 
 impl Entry {
     fn retained_bytes(&self) -> usize {
-        size_of::<Self>()
-            + self.payload.len()
-            + self.picture.as_ref().map_or(0, Picture::retained_bytes)
+        size_of::<Self>() + self.payload.len() + self.picture_bytes()
+    }
+
+    fn picture_bytes(&self) -> usize {
+        self.picture.as_ref().map_or(0, Picture::retained_bytes)
     }
 }
 
@@ -140,6 +142,7 @@ pub struct HostedRewindRing {
     field_limit: usize,
     hidden: usize,
     memory_limited: bool,
+    counters: RewindCounters,
 }
 
 impl HostedRewindRing {
@@ -156,6 +159,7 @@ impl HostedRewindRing {
             field_limit,
             hidden: 0,
             memory_limited: false,
+            counters: RewindCounters::default(),
         }
     }
 
@@ -186,6 +190,7 @@ impl HostedRewindRing {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.bytes = 0;
+        self.counters.picture_bytes = 0;
         self.hidden = 0;
         self.memory_limited = false;
         self.fork();
@@ -246,6 +251,8 @@ impl HostedRewindRing {
         let raw = Arc::new(raw);
         // choose_payload has already made room for this entry.
         self.bytes += overhead + raw.len();
+        self.counters.picture_bytes += picture_bytes;
+        self.counters.captured(distance == 0, raw.len());
         let picture = picture.map(Arc::new);
         self.entries.push_back(Entry {
             cut,
@@ -260,6 +267,7 @@ impl HostedRewindRing {
             cut,
             raw,
             picture,
+            self.counters,
         ))
     }
 
@@ -273,6 +281,7 @@ impl HostedRewindRing {
             return false;
         };
         let before = entry.retained_bytes();
+        let picture_before = entry.picture_bytes();
         let mut replaced = false;
         if let Some(packed) = payload
             && let Payload::Raw(raw) = &entry.payload
@@ -288,6 +297,7 @@ impl HostedRewindRing {
         }
         let saved = before.saturating_sub(entry.retained_bytes());
         self.bytes = self.bytes.saturating_sub(saved);
+        self.counters.picture_bytes -= picture_before - entry.picture_bytes();
         replaced
     }
 
@@ -319,6 +329,7 @@ impl HostedRewindRing {
         let restored = (entry.cut, image, picture);
         for entry in self.entries.drain(target.saturating_add(1)..) {
             self.bytes = self.bytes.saturating_sub(entry.retained_bytes());
+            self.counters.picture_bytes -= entry.picture_bytes();
         }
         self.fork();
         Ok(restored)
@@ -336,7 +347,10 @@ impl HostedRewindRing {
 
     fn evict_group(&mut self) {
         while let Some(entry) = self.entries.pop_front() {
-            self.bytes = self.bytes.saturating_sub(entry.retained_bytes());
+            let bytes = entry.retained_bytes();
+            self.bytes = self.bytes.saturating_sub(bytes);
+            self.counters.picture_bytes -= entry.picture_bytes();
+            self.counters.evicted(bytes);
             self.hidden = self.hidden.saturating_sub(1);
             if self.entries.front().is_none_or(|next| next.distance == 0) {
                 break;
@@ -784,6 +798,43 @@ mod tests {
             evicted |= ring.usage().2;
         }
         assert!(evicted);
+    }
+
+    #[test]
+    fn counters_add_up_to_the_retained_history() {
+        let mut ring = HostedRewindRing::new(8 * 1024, 3 * KEY_INTERVAL);
+        let mut state = [0; 1024];
+        let mut last = RewindCounters::default();
+        for index in 0..3 * KEY_INTERVAL {
+            state[index % 1024] ^= 1;
+            let capture = ring
+                .capture(Time::nes(index as u64), &state, Some(picture()))
+                .unwrap();
+            last = capture.counters();
+            assert_eq!(last.full + last.deltas, index as u64 + 1);
+            assert_eq!(
+                last.full + last.deltas - last.evicted,
+                ring.entries.len() as u64
+            );
+            let pictures = |ring: &HostedRewindRing| -> usize {
+                ring.entries.iter().map(Entry::picture_bytes).sum()
+            };
+            assert_eq!(last.picture_bytes, pictures(&ring));
+            if index % 2 == 0
+                && let Some(result) = capture.compress()
+            {
+                ring.accept(result);
+            }
+            assert_eq!(ring.counters.picture_bytes, pictures(&ring));
+        }
+        assert!(last.evicted > 0 && last.evicted_bytes > 0);
+        assert!(last.full_bytes >= 1024 * last.full);
+        // Going back is not an eviction.
+        ring.rewind(Time::nes(3 * KEY_INTERVAL as u64 - 1), 2)
+            .unwrap();
+        assert_eq!(ring.counters.evicted, last.evicted);
+        ring.clear();
+        assert_eq!(ring.counters.picture_bytes, 0);
     }
 
     #[test]

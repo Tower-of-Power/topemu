@@ -72,7 +72,7 @@ impl NesBoard {
     pub fn from_resolved(resolved: &ResolvedCartridge<'_>) -> Result<Self, LoadError> {
         match resolved.board.mapper.value {
             0 => resolved.to_nrom().map(Self::Nrom),
-            1 => resolved.to_mmc1().map(Self::Mmc1),
+            1 | 155 => resolved.to_mmc1().map(Self::Mmc1),
             4 | 206 => resolved.to_mmc3().map(Self::Mmc3),
             5 => resolved.to_mmc5().map(Self::Mmc5),
             2 | 3 | 7 | 11 | 34 | 66 | 71 => resolved.to_discrete().map(Self::Discrete),
