@@ -81,6 +81,8 @@ fn detached_console_contacts_and_reset_then_fresh_power_on() {
         assert_eq!(read(&machine, 0xd012), 0);
     }
 
+    // Let the reset sequence and the program reach the sentinel store.
+    run(&mut machine, &mut recovery, 10_000);
     assert_eq!(read(&machine, 0x80), 0x42);
     console(&mut machine, 20_001, ConsoleKey::Reset, true);
     run(&mut machine, &mut recovery, 20_070);
