@@ -34,7 +34,7 @@ const SLOT_TICKS: u64 = 12;
 const WINDOW_TICKS: u64 = 24;
 const PORTS: core::ops::RangeInclusive<u16> = 0xf4..=0xf7;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(super) struct ApuPhase {
     origin: u64,
     cycle_start: u64,
@@ -74,7 +74,7 @@ impl Apu {
         *phase = ApuPhase {
             origin: next_apu,
             cycle_start: next_apu,
-            ..ApuPhase::default()
+            ..ApuPhase::COLD
         };
     }
 
@@ -271,6 +271,16 @@ impl DspPort for DspRegisters<'_> {
 }
 
 impl ApuPhase {
+    /// Phase at time zero, before the first S-SMP cycle.
+    pub(super) const COLD: Self = Self {
+        origin: 0,
+        cycle_start: 0,
+        // No port read has sampled the S-CPU latch.
+        sampled_port: None,
+        // The S-DSP has finished no sample.
+        stems: SampleStems::SILENT,
+    };
+
     pub(super) const fn at_spc_boundary(self, frontier: u64) -> bool {
         self.cycle_start == frontier.saturating_sub(1) && self.sampled_port.is_none()
     }
