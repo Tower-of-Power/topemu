@@ -1283,7 +1283,7 @@ button = "Start"
         .game_options
         .entry("synthetic-content-key".into())
         .or_default()
-        .insert("md_region".into(), "pal".into());
+        .insert("md_region".into(), "europe".into());
     file.save().unwrap();
     let raw: toml::Table = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(raw["version"].as_integer(), Some(1));
@@ -1294,7 +1294,7 @@ button = "Start"
     let reopened = ConfigFile::open(path).unwrap();
     assert_eq!(
         reopened.settings.game_options["synthetic-content-key"]["md_region"],
-        "pal"
+        "europe"
     );
     assert!(matches!(
         reopened.warnings(),
@@ -1313,11 +1313,11 @@ version = 2
 content_paths = ["roms"]
 
 [options]
-md_region = "pal"
+md_region = "europe"
 md_scale = 3
 
 [game_options.synthetic-content-key]
-md_region = "ntsc"
+md_region = "usa"
 md_scale = 2.5
 "#;
     std::fs::write(&path, source).unwrap();
@@ -1334,11 +1334,11 @@ md_scale = 2.5
         file.settings.content_paths,
         [std::path::PathBuf::from("roms")]
     );
-    assert_eq!(file.settings.options["md_region"], "pal");
+    assert_eq!(file.settings.options["md_region"], "europe");
     assert!(!file.settings.options.contains_key("md_scale"));
     file.settings
         .options
-        .insert("md_region".into(), "ntsc".into());
+        .insert("md_region".into(), "usa".into());
     // A value set since the load replaces the one kept.
     file.settings
         .game_options
@@ -1348,10 +1348,10 @@ md_scale = 2.5
     file.save().unwrap();
     let raw: toml::Table = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(raw["version"].as_integer(), Some(2));
-    assert_eq!(raw["options"]["md_region"].as_str(), Some("ntsc"));
+    assert_eq!(raw["options"]["md_region"].as_str(), Some("usa"));
     assert_eq!(raw["options"]["md_scale"].as_integer(), Some(3));
     let game = &raw["game_options"]["synthetic-content-key"];
-    assert_eq!(game["md_region"].as_str(), Some("ntsc"));
+    assert_eq!(game["md_region"].as_str(), Some("usa"));
     assert_eq!(game["md_scale"].as_str(), Some("1"));
 }
 

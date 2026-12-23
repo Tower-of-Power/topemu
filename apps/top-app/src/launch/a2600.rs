@@ -645,6 +645,7 @@ fn finish(
         family: Family::Atari2600,
         svp_cartridge_boot: false,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::A2600(Box::new(A2600Launch {
             settings,
             cassette,

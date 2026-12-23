@@ -473,6 +473,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let pce_saves = staged.pce_saves();
         let ereader = staged.gba_ereader();
         let gba_game_id = staged.gba_game_id();
+        self.consoles.insert(
+            staged.key.clone(),
+            launch::GameConsole {
+                key: staged.key.clone(),
+                machine_key: staged.machine_key.clone(),
+                region: staged.automatic_region(),
+            },
+        );
         Running {
             gba_sensors: staged.gba_sensors(),
             live_m92,

@@ -546,6 +546,18 @@ fn family_settings(config: &Config, key: &str, family: top_content::Family) -> M
     configure_settings(settings, config, key)
 }
 
+/// Settings for one cartridge, with the region its header declares.
+fn cartridge_settings(
+    config: &Config,
+    key: &str,
+    family: top_content::Family,
+    bytes: &[u8],
+) -> MdSettings {
+    let mut settings = family_settings(config, key, family);
+    settings.detect_region(top_content::cartridge_region(bytes, bytes.len() as u64));
+    settings
+}
+
 fn configure_settings(mut settings: MdSettings, config: &Config, key: &str) -> MdSettings {
     for (name, value) in config
         .options

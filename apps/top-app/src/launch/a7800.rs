@@ -407,6 +407,7 @@ pub(super) fn stage(
         svp_cartridge_boot: false,
         family: resolution.family,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::A7800(Box::new(A7800Start {
             prepared,
             region,
@@ -474,6 +475,7 @@ pub(super) fn stage_2600_cart(
         family: top_content::Family::Atari2600,
         svp_cartridge_boot: false,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::A7800(Box::new(A7800Start {
             prepared,
             region,

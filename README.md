@@ -48,6 +48,12 @@ TopEmu hosts software-rendered cores. GPU hardware rendering (Tier H2) is
 deferred. See the [libretro host spec](docs/specs/libretro-host.md) for
 compatibility, discovery and save behaviour.
 
+## Mega Drive region
+
+A Mega Drive, 32X or Mega CD game starts on the console region it declares.
+**Region**, in the Mega Drive settings, selects Japan, USA or Europe instead.
+See [Mega Drive region](docs/mega-drive-region.md) for the rules.
+
 ## What the library lists
 
 The library lists a file when it can tell which system it is for. A file whose

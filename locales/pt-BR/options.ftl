@@ -33,25 +33,6 @@ option-toggle-on = Ligado
 
 ## Mega Drive family: console (shared by Mega Drive, Mega CD, 32X, 32X CD and Mega LD).
 
-# Context: Mega Drive General tab, the TV standard the console runs at (60 or 50 fields a second). Room: ~24 characters.
-option-md-region = Padrão de vídeo
-# Context: Video standard choice; a TV standard name, usually left untranslated. Room: ~32 characters.
-option-md-region-ntsc = NTSC
-# Context: Video standard choice; a TV standard name, usually left untranslated. Room: ~32 characters.
-option-md-region-pal = PAL
-
-# Context: Mega Drive General tab (advanced), which console board revision is emulated. Room: ~24 characters.
-option-md-board = Placa do console
-# Context: Console board choice; Export means a console sold outside Japan. Room: ~32 characters.
-option-md-board-early = Mega Drive antigo (Exportação)
-# Context: Console board choice; Export means a console sold outside Japan. Room: ~32 characters.
-option-md-board-early-japan = Mega Drive antigo (Japão)
-
-# Context: Console board choice: the board described by the loaded content, from a console sold outside Japan. Room: ~32 characters.
-option-md-board-supplied-for-export = Placa fornecida (Exportação)
-# Context: Console board choice: the board described by the loaded content, from a Japanese console. Room: ~32 characters.
-option-md-board-supplied-for-japan = Placa fornecida (Japão)
-
 # Context: Mega Drive General tab (advanced), whether the console boots through its TMSS firmware. Room: ~24 characters.
 option-md-tmss = Firmware TMSS
     .help = Usa o firmware TMSS selecionado ou a ROM de boot aberta embutida.
