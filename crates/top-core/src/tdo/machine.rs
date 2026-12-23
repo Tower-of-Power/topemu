@@ -208,7 +208,9 @@ fn debug_transfer<X: Exec>(
 }
 
 /// A command is accepted only at the unit-zero command port and on a
-/// successful CPU strobe. The final byte is still in the bus data word.
+/// successful CPU strobe. The final byte is still in the bus data word. The
+/// strobe also succeeds while XBUS or the drive is held in reset, but the
+/// drive never receives that byte.
 fn debug_mei_command(
     bus: &TdoBus,
     kind: CycleKind,
@@ -218,6 +220,8 @@ fn debug_mei_command(
     if !kind.is_write()
         || !(0x0340_0580..=0x0340_05bf).contains(&address)
         || bus.clio.xbus_dev_sel() & 0x0f != 0
+        || bus.clio.xbus_in_reset()
+        || bus.drive.local_reset_held()
     {
         return None;
     }

@@ -8,8 +8,7 @@
 
 use std::{
     fmt::{self, Write as _},
-    fs,
-    io::{self, Read},
+    io,
     num::NonZeroU64,
     path::{Path, PathBuf},
 };
@@ -17,7 +16,7 @@ use std::{
 use sha1::{Digest, Sha1};
 use top_cheats::gba::Program;
 use top_content::{
-    firmware::{Folder, Slot, gba::BIOS_LEN},
+    firmware::{Folder, Slot, gba::BIOS_LEN, images},
     gba::{BoardProfile, FlashId, Overrides, SaveHardware, SaveSource, SaveStatus, catalog_record},
 };
 use top_core::gba::{
@@ -394,21 +393,13 @@ fn read_stock(path: &Path) -> Result<Vec<u8>, GbaBiosError> {
         path: path.to_path_buf(),
         message: error.to_string(),
     };
-    let file = fs::File::open(path).map_err(unreadable)?;
-    let meta = file.metadata().map_err(unreadable)?;
-    if !meta.is_file() {
-        return Err(unreadable(io::Error::other("Choose a regular file.")));
-    }
-    if meta.len() != BIOS_LEN {
+    let (bytes, found) = images::read(path, BIOS_LEN).map_err(unreadable)?;
+    if found != BIOS_LEN {
         return Err(GbaBiosError::WrongLength {
             path: path.to_path_buf(),
-            found: meta.len(),
+            found,
         });
     }
-    let mut bytes = Vec::new();
-    file.take(BIOS_LEN)
-        .read_to_end(&mut bytes)
-        .map_err(unreadable)?;
     Ok(bytes)
 }
 
@@ -888,7 +879,7 @@ impl RuntimeSession for GbaDesktop {
     fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
         Some(FixedVsyncField {
             ticks: FIELD_EDGES,
-            tolerance: GbaTimebase::MASTER_CYCLE,
+            tolerance: 0,
         })
     }
 
@@ -955,6 +946,7 @@ mod tests {
     use top_session::gba::cards::CardFormat;
 
     use super::*;
+    use std::fs;
 
     /// A cartridge image carrying one SDK save marker and no real code.
     fn image(marker: &[u8]) -> Vec<u8> {

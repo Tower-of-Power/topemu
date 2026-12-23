@@ -28,7 +28,7 @@ use crate::frt::Frt;
 use crate::{
     Acceptance, BranchOverrun, BusKind, BusRequest, Config, DiscardedFetch, Env, FetchAhead,
     Hypotheses, Init, LoadUse, MacResult, MacwSaturation, Partitions100And101, PurgeLru, Regs,
-    Retire, RetireKind, RteSlot, SlotAcceptance, UntakenSlash, sr,
+    Retire, RetireKind, RteSlot, RunStateChange, SlotAcceptance, UntakenSlash, sr,
 };
 
 /// Stage kinds after IF.
@@ -233,8 +233,10 @@ pub struct Sh2Ref {
     retire_count: u64,
     retired: Vec<Retire>,
     accepted: Vec<Acceptance>,
-    /// Behaviour the model does not cover was reached (address error,
-    /// SLEEP, ...). The run is not a valid comparison past this point.
+    /// Asleep, with the address the exception that ends it stacks.
+    asleep: Option<u32>,
+    run_states: Vec<RunStateChange>,
+    /// Behaviour the model does not cover was reached (address error, ...). The run is not a valid comparison past this point.
     unmodelled: Vec<String>,
     /// Print one line per slot to stderr (debugging aid).
     pub trace: bool,
@@ -324,6 +326,8 @@ impl Sh2Ref {
             retire_count: 0,
             retired: Vec::new(),
             accepted: Vec::new(),
+            asleep: None,
+            run_states: Vec::new(),
             unmodelled: Vec::new(),
             trace: false,
         }
@@ -361,6 +365,11 @@ impl Sh2Ref {
     /// Take the acceptance records produced so far.
     pub fn drain_accepted(&mut self) -> Vec<Acceptance> {
         std::mem::take(&mut self.accepted)
+    }
+
+    /// Take the sleep entries and exits produced so far.
+    pub fn drain_run_states(&mut self) -> Vec<RunStateChange> {
+        std::mem::take(&mut self.run_states)
     }
 
     /// Notes about behaviour the model does not cover that a run reached.
@@ -803,8 +812,9 @@ impl Sh2Ref {
                 redirect_at = Some(7);
             }
             K::Sleep => {
-                stages.push(St::Ex);
-                self.unmodelled.push("SLEEP".into());
+                // Three states (P §5). The CPU stops after them (H
+                // §14.3.1). Only sleep mode is modelled, not standby.
+                stages.extend([St::Ex, St::Ex, St::Ex]);
             }
             _ => stages.push(St::Ex),
         }
@@ -908,6 +918,9 @@ impl Sh2Ref {
     /// Run one pipeline slot. Returns the clock after it.
     #[allow(clippy::too_many_lines)]
     pub fn step_slot<E: Env>(&mut self, env: &mut E) -> u64 {
+        if let Some(pc) = self.asleep {
+            return self.sleep_clock(env, pc);
+        }
         let start = self.clock;
         self.sample_irl(env, start);
 
@@ -1248,6 +1261,77 @@ impl Sh2Ref {
         }
     }
 
+    /// The request an acceptance point at `clock` takes: the qualified IRL
+    /// level and the FRT request; the higher level wins, IRL first at equal
+    /// levels (H table 5.4). Returns (level, vector, from IRL).
+    fn interrupt_request(&mut self, clock: u64) -> Option<(u8, u8, bool)> {
+        self.frt.sync(clock);
+        let irl = self.irl_qualified;
+        let (level, vector, from_irl) = match self.frt.request_at(clock) {
+            Some((l, v)) if l > irl => (l, v, false),
+            _ => (irl, 64 + (irl >> 1), true),
+        };
+        let mask = (self.live.sr & sr::I) >> 4;
+        (level > 0 && u32::from(level) > mask).then_some((level, vector, from_irl))
+    }
+
+    /// Replace the instruction at `j` with the interrupt's exception
+    /// sequence, which leaves `overrun` words fetched past it.
+    fn accept_interrupt<E: Env>(
+        &mut self,
+        env: &mut E,
+        j: usize,
+        clock: u64,
+        (level, vector, from_irl): (u8, u8, bool),
+        overrun: u32,
+    ) {
+        self.make_exception(j, vector, Some(level), false);
+        let saved_pc = self.insts[j].pc;
+        self.insts[j].saved_pc = saved_pc;
+        let new_sr = (self.live.sr & !sr::I) | (u32::from(level) << 4);
+        self.w(j, Reg::Sr, new_sr);
+        self.arm_redirect(j, overrun);
+        if from_irl {
+            env.acknowledge(level, clock);
+        }
+        let retire_index =
+            self.retire_count + self.insts.iter().take(j).filter(|x| !x.squashed).count() as u64;
+        self.accepted.push(Acceptance {
+            clock,
+            level,
+            vector,
+            saved_pc,
+            retire_index,
+        });
+        self.last_decoded = None;
+    }
+
+    /// One clock of sleep mode. The CPU does nothing but wait for an
+    /// interrupt above the SR mask (H §14.3.2); the FRT keeps counting. Every
+    /// clock is an acceptance point, and an accepted request takes the place
+    /// of an ID stage, as at any other boundary. The words fetched past SLEEP
+    /// are not used, so the sequence fetches nothing before its target.
+    fn sleep_clock<E: Env>(&mut self, env: &mut E, pc: u32) -> u64 {
+        let clock = self.clock;
+        self.sample_irl(env, clock);
+        if let Some(request) = self.interrupt_request(clock) {
+            self.asleep = None;
+            self.run_states.push(RunStateChange {
+                clock,
+                asleep: false,
+            });
+            let mut inst = Inst::fetched(self.next_seq, pc, 0x0009);
+            inst.started = 1;
+            self.next_seq += 1;
+            self.insts.push_back(inst);
+            self.fetch_pc = pc.wrapping_add(2);
+            self.pair = None;
+            self.accept_interrupt(env, 0, clock, request, 0);
+        }
+        self.clock = clock + 1;
+        self.clock
+    }
+
     /// ID: interrupt sample, slot checks, decode (§7.7.7, H §4.6.1).
     fn do_id<E: Env>(&mut self, env: &mut E, j: usize, clock: u64) {
         // Squash wrong-path instructions after a pending redirect.
@@ -1284,45 +1368,19 @@ impl Sh2Ref {
         let in_slot = self.insts[j].slot != SlotOf::None;
         let after_blocking = self.last_decoded.is_some_and(K::blocks_interrupt_after);
 
-        // Interrupt acceptance: the qualified IRL level and the FRT
-        // request; the higher level wins, IRL first at equal levels (H
-        // table 5.4).
-        self.frt.sync(clock);
-        let irl = self.irl_qualified;
-        let (level, vector, from_irl) = match self.frt.request_at(clock) {
-            Some((l, v)) if l > irl => (l, v, false),
-            _ => (irl, 64 + (irl >> 1), true),
-        };
-        let mask = (self.live.sr & sr::I) >> 4;
         let slot_ok =
             !in_slot || self.hyp.u0028_slot_acceptance == SlotAcceptance::SplitNegativeControl;
-        if level > 0 && u32::from(level) > mask && slot_ok && !after_blocking {
-            if let SlotOf::Taken(b) = self.insts[j].slot {
-                // Negative control only: the branch's redirect is dropped.
-                if self.redirect_owner == Some(b) {
-                    self.redirect_owner = None;
+        if slot_ok && !after_blocking {
+            if let Some(request) = self.interrupt_request(clock) {
+                if let SlotOf::Taken(b) = self.insts[j].slot {
+                    // Negative control only: the branch's redirect is dropped.
+                    if self.redirect_owner == Some(b) {
+                        self.redirect_owner = None;
+                    }
                 }
+                self.accept_interrupt(env, j, clock, request, 1);
+                return;
             }
-            self.make_exception(j, vector, Some(level), false);
-            let saved_pc = self.insts[j].pc;
-            self.insts[j].saved_pc = saved_pc;
-            let new_sr = (self.live.sr & !sr::I) | (u32::from(level) << 4);
-            self.w(j, Reg::Sr, new_sr);
-            self.arm_redirect(j, 1);
-            if from_irl {
-                env.acknowledge(level, clock);
-            }
-            let retire_index = self.retire_count
-                + self.insts.iter().take(j).filter(|x| !x.squashed).count() as u64;
-            self.accepted.push(Acceptance {
-                clock,
-                level,
-                vector,
-                saved_pc,
-                retire_index,
-            });
-            self.last_decoded = None;
-            return;
         }
 
         let k = self.insts[j].op.k;
@@ -1360,6 +1418,10 @@ impl Sh2Ref {
         if self.insts[j].redirect_at.is_some() {
             let n = self.overrun_words(k);
             self.arm_redirect(j, n);
+        } else if k == K::Sleep {
+            // Nothing past SLEEP runs: a redirect whose target only the
+            // waking exception supplies.
+            self.arm_redirect(j, 1);
         }
     }
 
@@ -2124,6 +2186,14 @@ impl Sh2Ref {
                 regs: self.arch,
             });
             self.retire_count += 1;
+            if inst.role == Role::Normal && inst.op.k == K::Sleep {
+                self.insts.clear();
+                self.asleep = Some(inst.pc.wrapping_add(2));
+                self.run_states.push(RunStateChange {
+                    clock: self.clock,
+                    asleep: true,
+                });
+            }
         }
     }
 }

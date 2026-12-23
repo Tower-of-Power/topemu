@@ -12,7 +12,8 @@
   files are deferred (debugger checkpoints use the Slot form).
   Amended by [ADR-0007](0007-amendments-from-first-implementation.md)
   (proposed).
-  Amended by [ADR-0013](0013-debugger-stop-and-replay.md) (accepted r2) — §10: session-lent slot for debugger replay.
+  Amended by [ADR-0013](0013-debugger-stop-and-replay.md) (accepted r2) — §10: session-lent slot for debugger replay. Amended by [ADR-0042](0042-movie-container.md) (accepted) — §10: in a movie, a turn admits no more events for a machine than its queue holds, and nothing is admitted inside a turn.
+  Note of 2026-12-23 in §11: the ARM64 Rust-versus-C++ tripwire is retired.
 - Date: 2026-11-29
 - Author: fable-5.2 (design sub-agent). Deciders: owner.
 - Independent review (second architecture voice, per
@@ -1165,6 +1166,13 @@ measured quantity is the tail, not the mean:
     save + load + advances × t_advance + presentation ≤ display interval, at p99
 
 Until those measurements exist the defaults are depth 0 and no claim.
+
+> **Note of 2026-12-23** ([issue #185](https://github.com/Tower-of-Power/topemu/issues/185)).
+> The ARM64 Rust-versus-C++ tripwire that would have shared the ARM64 host
+> with these measurements is retired, because the Rust SH-2 core is the
+> production one and speed is tracked by instruction budgets and the
+> performance census. No ARM64 result for P3 is recorded. Pages stay 4 KiB, and the
+> gate above still applies to any speculative feature.
 
 **P3 measures**, on x86-64 and on ARM64, each separately:
 

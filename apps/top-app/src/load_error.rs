@@ -658,6 +658,18 @@ impl Problem {
         use top_runtime::firmware::S32xCdFirmwareError as Error;
         use top_runtime::mdcd::cd_region_label;
 
+        if let Error::InvalidDump { slot, source } = &error
+            && crate::bios::is_missing_choice(source)
+        {
+            return Self {
+                firmware: true,
+                firmware_system: Some(top_ui::game_list::System::X32Cd),
+                ..Self::new(
+                    source.to_string(),
+                    format!("Missing firmware slot {}", slot.key()),
+                )
+            };
+        }
         let (kind, detail, firmware) = match error {
             Error::Missing(slot) => (
                 X32CdFirmwareProblem::Missing(slot),
@@ -941,18 +953,24 @@ impl fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 #[derive(Debug)]
-pub(crate) struct SvpIromFile(pub PathBuf);
+pub(crate) struct SvpIromFile {
+    pub path: PathBuf,
+    /// Why the file could not be read, or was refused.
+    pub cause: io::Error,
+}
 
 impl fmt::Display for SvpIromFile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "The 2,048-byte SVP internal ROM at {} could not be used. Choose its file in Settings → BIOS.",
-            self.0.display()
+            "The 2,048-byte SVP internal ROM at {} could not be used ({}). Choose its file in Settings → BIOS.",
+            self.path.display(),
+            self.cause
         )
     }
 }
 
+// The message has the cause, so `source` does not repeat it.
 impl std::error::Error for SvpIromFile {}
 
 pub(crate) fn foreign_problem(foreign: Foreign) -> Problem {
@@ -1095,9 +1113,9 @@ pub(crate) fn from_start(error: &io::Error, save: &Path) -> Problem {
         .and_then(|inner| inner.downcast_ref::<SvpIromFile>())
     {
         return Problem::typed(
-            ProblemKind::SvpIromFile(file.0.clone()),
+            ProblemKind::SvpIromFile(file.path.clone()),
             "",
-            "MdLoadError::SvpIromMissing",
+            format!("MdLoadError::SvpIromMissing: {}", file.cause),
         );
     }
     match error
@@ -1705,8 +1723,19 @@ pub(crate) mod tests {
         let problem = from_start(&error, &scratch.0.join("save.ram"));
         assert!(problem.summary.contains("2,048-byte SVP internal ROM"));
         assert!(problem.summary.contains(&path.display().to_string()));
-        assert_eq!(problem.detail, "MdLoadError::SvpIromMissing");
+        assert_eq!(
+            problem.detail,
+            "MdLoadError::SvpIromMissing: Expected 2048 bytes."
+        );
         assert!(!problem.choose_board);
+
+        // A file that is gone keeps the system's own reason.
+        std::fs::remove_file(&path).unwrap();
+        let error = crate::svp_irom(&path).unwrap_err();
+        let gone = from_start(&error, &scratch.0.join("save.ram"));
+        assert_eq!(gone.kind, ProblemKind::SvpIromFile(path.clone()));
+        let reason = std::fs::read(&path).unwrap_err().to_string();
+        assert!(gone.detail.contains(&reason), "{}", gone.detail);
     }
 
     /// UX-A5: a file that is gone is its own kind, found by the error kind

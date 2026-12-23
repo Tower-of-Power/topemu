@@ -26,6 +26,7 @@ use std::{
 use sha2::Sha256;
 use top_content::{
     DiscError, PceCdEvidence, ResidentDisc, Source,
+    firmware::images,
     pce::{GamesExpressBootError, Options as HuCardOptions, prepare_hucard, resolve_games_express},
 };
 use top_i18n::t;
@@ -225,13 +226,17 @@ fn plausible_size(length: u64) -> bool {
 
 fn identify(path: &Path) -> Result<Dump, Fault> {
     let read = |error: io::Error| Fault::Read(error.to_string());
-    let length = fs::metadata(path).map_err(read)?.len();
+    let length = images::size(path).map_err(read)?;
     if !plausible_size(length) {
         return Err(Fault::Size(length));
     }
-    let bytes = fs::read(path).map_err(read)?;
+    let (bytes, _) = images::read(path, length).map_err(read)?;
+    identify_bytes(&bytes)
+}
+
+fn identify_bytes(bytes: &[u8]) -> Result<Dump, Fault> {
     let prepared =
-        prepare_hucard(&bytes, HuCardOptions::default(), &[]).map_err(|_| Fault::Unknown)?;
+        prepare_hucard(bytes, HuCardOptions::default(), &[]).map_err(|_| Fault::Unknown)?;
     let name = prepared.known.ok_or(Fault::Unknown)?.name;
     let card = Card::ALL
         .into_iter()
@@ -246,9 +251,7 @@ fn identify(path: &Path) -> Result<Dump, Fault> {
 }
 
 fn inspect_slot(card: Card, path: &Path) -> Result<Dump, Fault> {
-    let length = fs::metadata(path)
-        .map_err(|error| Fault::Read(error.to_string()))?
-        .len();
+    let length = images::size(path).map_err(|error| Fault::Read(error.to_string()))?;
     let fits = length == card.size() || length == card.size() + 512;
     match identify(path) {
         Ok(dump) if dump.card == card => Ok(dump),
@@ -273,18 +276,16 @@ struct Inventory(Vec<(Card, &'static str, PathBuf)>);
 
 impl Inventory {
     fn scan(folder: &Path) -> Self {
-        let mut found: Vec<_> = fs::read_dir(folder)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| {
-                let path = entry.path();
-                let dump = identify(&path).ok()?;
-                Some((dump.card, dump.name, path))
-            })
-            .collect();
-        found.sort_by(|a, b| a.2.cmp(&b.2));
-        Self(found)
+        let found = images::scan(folder, plausible_size, |bytes| {
+            let dump = identify_bytes(bytes).ok()?;
+            Some((dump.card, dump.name))
+        });
+        Self(
+            found
+                .into_iter()
+                .map(|((card, name), path)| (card, name, path))
+                .collect(),
+        )
     }
 
     /// The image for a slot, in the slot's order of preference.
@@ -314,9 +315,9 @@ pub(crate) fn bios_rows(config: &Config, folder: &Path) -> Vec<BiosRow> {
             let explicit = crate::bios::path(config, card.key());
             let (status, warning) = match explicit.or_else(|| inventory.find(card)) {
                 Some(path) => match inspect_slot(card, path) {
-                    Ok(dump) => (format!("{} · {}", file_name(path), dump.name), false),
+                    Ok(dump) => (format!("{} · {}", images::label(path), dump.name), false),
                     Err(fault) => (
-                        format!("{} · {}", file_name(path), fault.message(card)),
+                        format!("{} · {}", path.display(), fault.message(card)),
                         true,
                     ),
                 },
@@ -338,13 +339,6 @@ pub(crate) fn bios_rows(config: &Config, folder: &Path) -> Vec<BiosRow> {
             }
         })
         .collect()
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned()
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

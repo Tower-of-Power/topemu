@@ -691,5 +691,11 @@ mod tests {
         assert_eq!(measured.work[Stage::Scheduler as usize], cadence.ticks);
         let fixed = runtime.fixed_vsync_field().unwrap();
         assert!(cadence.ticks.abs_diff(fixed.ticks) <= fixed.tolerance);
+        // The next field has the other length and also stays in the window.
+        frame(&mut runtime);
+        let second = runtime.take_field_cadence().unwrap();
+        assert_ne!(second.ticks, cadence.ticks);
+        assert_eq!(cadence.ticks + second.ticks, 2 * fixed.ticks);
+        assert!(second.ticks.abs_diff(fixed.ticks) <= fixed.tolerance);
     }
 }

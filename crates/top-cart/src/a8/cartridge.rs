@@ -50,6 +50,7 @@ impl core::error::Error for CartridgeError {}
 pub struct Cartridge {
     scheme: Scheme,
     rom: Arc<[u8]>,
+    unpatched_rom: Option<Arc<[u8]>>,
     board: Board,
 }
 
@@ -143,8 +144,32 @@ impl Cartridge {
                 ),
                 _ => rom,
             },
+            unpatched_rom: None,
             board,
         })
+    }
+
+    /// Replace physical ROM byte patches by offset in the mounted (CPU-order)
+    /// image. An invalid offset leaves the image and the mapper latch intact.
+    pub fn replace_rom_patches(&mut self, writes: &[(usize, u8)]) -> bool {
+        if writes.iter().any(|&(offset, _)| offset >= self.rom.len()) {
+            return false;
+        }
+        let base = self
+            .unpatched_rom
+            .take()
+            .unwrap_or_else(|| self.rom.clone());
+        if writes.is_empty() {
+            self.rom = base;
+        } else {
+            let mut rom = base.to_vec();
+            for &(offset, value) in writes {
+                rom[offset] = value;
+            }
+            self.rom = rom.into();
+            self.unpatched_rom = Some(base);
+        }
+        true
     }
 
     #[must_use]

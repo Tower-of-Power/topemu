@@ -655,7 +655,10 @@ fn plan(jobs: Vec<(Job, Arc<AtomicBool>)>, stop: &AtomicBool) -> Option<Vec<Plan
             if stop.load(Ordering::Relaxed) {
                 return None;
             }
-            if let Ok(members) = top_content::cue_bin_members(cue) {
+            // The disc probe follows a linked sheet to the tracks beside the
+            // real one.
+            let real = linked_target(cue);
+            if let Ok(members) = top_content::cue_bin_members(real.as_deref().unwrap_or(cue)) {
                 cue_members.extend(members);
             }
         }
@@ -669,11 +672,20 @@ fn plan(jobs: Vec<(Job, Arc<AtomicBool>)>, stop: &AtomicBool) -> Option<Vec<Plan
                         || !path
                             .strip_prefix(&plan.job.root)
                             .is_ok_and(|relative| cue_members.contains(&canonical.join(relative)))
+                            && !linked_target(path)
+                                .is_some_and(|target| cue_members.contains(&target))
                 });
             }
         }
     }
     Some(plans)
+}
+
+/// The file a symbolic link leads to; nothing for any other path.
+fn linked_target(path: &Path) -> Option<PathBuf> {
+    path.is_symlink()
+        .then(|| path.canonicalize().ok())
+        .flatten()
 }
 
 // An unrecognized extension can still hold a cartridge or archive. Skip the
@@ -893,6 +905,35 @@ mod revision_tests {
         super::tests::drain(&mut scan);
         assert!(Arc::ptr_eq(&cart_entry, &scan.cached_file(&cart).unwrap()));
         assert!(Arc::ptr_eq(&disc_entry, &scan.cached_file(&disc).unwrap()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_cue_hides_its_linked_tracks() {
+        use std::os::unix::fs::symlink;
+        let outside = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            outside.path().join("game.cue"),
+            "FILE \"track.bin\" BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\n",
+        )
+        .unwrap();
+        for name in ["track.bin", "other.bin"] {
+            fs::write(outside.path().join(name), []).unwrap();
+        }
+        for name in ["game.cue", "track.bin", "other.bin"] {
+            symlink(outside.path().join(name), dir.path().join(name)).unwrap();
+        }
+        let job = Job {
+            root: dir.path().to_owned(),
+            options: Arc::new(ScanOptions::default()),
+        };
+        let jobs = vec![(job, Arc::new(AtomicBool::new(false)))];
+        let plans = plan(jobs, &AtomicBool::new(false)).unwrap();
+        assert_eq!(
+            plans[0].walk.paths,
+            [dir.path().join("game.cue"), dir.path().join("other.bin")]
+        );
     }
 
     #[test]

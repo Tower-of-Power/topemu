@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0014 — The desktop shell is egui on SDL3, drawn by our own painter
 
-- Status: **accepted** (2026-12-03), decided by the orchestrator under the owner's delegation after cross-family review by gpt-6.2-astra. The review said accept after changes, and this text applies them. The production shell may start once this ADR is on `main` (§6).
+- Status: **accepted** (2026-12-03), decided by the orchestrator under the owner's delegation after cross-family review by gpt-6.2-astra. The review said accept after changes, and this text applies them. The production shell may start once this ADR is on `main` (§6). Amended in place on 2026-12-23 under Decision: the C++23 tripwire is retired.
 - Date: 2026-12-03
 - Author: fable-5.2 (design sub-agent). Deciders: owner, delegated to the orchestrator.
 - Amends: ADR-0001 item 1 (the desktop clause), and [ADR-0006 r2](0006-frontend-core-contract-and-video-backends.md) §4.1 (the crate list and the banned-dependency set). It adds reading notes to ADR-0006 §§2.5, 3.1, 3.2, R4 and P7. The notes change wording and no rule.
@@ -25,6 +25,8 @@ The frontend plan proposed a Rust-native shell. Its reviewer agreed for the Linu
 ADR-0001's other items stand. Replace item 1 with:
 
 > 1. **Rust core, a Rust desktop shell, native mobile shells.** On desktop the shell is `top-app`, a Rust binary. The whole application UI is egui, laid out in `top-ui` and drawn by the one painter of ADR-0006 §3.4 over `top-gfx`, in a window that SDL3 creates and owns. There is no Qt and no C ABI between the desktop shell and the runtime. Kotlin/Compose on Android and SwiftUI/Metal on iOS remain, and reach the runtime through the plain C ABI (`top-ffi`). libretro is a Rust `cdylib` and a static library. The C++23 tripwire stands as the owner's amendment of 2026-11-29 left it.
+
+**Amended 2026-12-23** ([issue #185](https://github.com/Tower-of-Power/topemu/issues/185)), decided by the architecture guardian: the C++23 tripwire named in the last sentence of the quoted item is retired. The ARM64 Rust-versus-C++ comparison has no recorded result, and it no longer informs anything now that the Rust SH-2 core is the production one. Instruction budgets and the performance census track speed.
 
 Item 4 already puts SDL3 on desktop for input. SDL3 now also owns the desktop window and the main loop.
 

@@ -31,4 +31,4 @@ Self-measuring ROM (E1.7): start a long VDP DMA, have the Z80 perform banked rea
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+the access waits. The DMA hold in `crates/top-core/src/md/scheduler.rs` (`hold_main`) keeps the main bus, and a pending Z80 bank access completes once after the release. The reported corruption is not modelled, and no hack is registered.

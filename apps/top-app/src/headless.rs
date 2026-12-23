@@ -90,6 +90,9 @@ impl MegaCdRegion {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
+    OpenA8 {
+        options: Box<top_runtime::launch::a8::Options>,
+    },
     OpenDisc {
         disc: PathBuf,
         bios: PathBuf,
@@ -201,6 +204,8 @@ struct PadChange {
 #[derive(Default, Serialize)]
 struct Transcript {
     frames: Vec<Frame>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    a8_frames: Vec<top_runtime::launch::a8::FrameDigest>,
     screenshots: Vec<String>,
     warnings: Vec<String>,
     frame_pumps: u64,
@@ -219,6 +224,20 @@ struct Frame {
     aud1: Option<String>,
     stop_rules: Vec<u64>,
     field_finalized: bool,
+}
+
+pub(crate) fn run_a8(args: &[std::ffi::OsString]) -> io::Result<()> {
+    let options = top_runtime::launch::a8::parse_cli(args.iter().cloned())
+        .map_err(crate::launch::a8::error)?;
+    let session = crate::launch::a8::prepare(
+        options,
+        Path::new("."),
+        &top_runtime::config::Config::default(),
+        |digest| println!("{digest}"),
+    )?;
+    let seed = session.boot_identity().seed;
+    println!("a8 power-on seed={} origin={seed:?}", seed.value());
+    Ok(())
 }
 
 pub(crate) fn run(path: &Path) -> io::Result<()> {
@@ -363,10 +382,13 @@ struct Runner<'a, B> {
 }
 
 fn report_cd_import(prepared: &top_runtime::PreparedMdCd) {
-    if prepared.manifest.provenance.files.iter().any(|f| {
-        f.audio
-            .is_some_and(|a| a.trim != top_content::TrimRecord::NotApplicable)
-    }) {
+    if prepared
+        .manifest
+        .provenance
+        .files
+        .iter()
+        .any(|f| f.audio.is_some_and(|a| a.trim.is_mp3()))
+    {
         eprintln!("topemu: MP3 cross-platform normalization is unqualified");
     }
     if !prepared.manifest.provenance.source_status.is_empty() {
@@ -467,6 +489,7 @@ impl<B: GfxBackend> Runner<'_, B> {
                     )
                 }
             }
+            Action::OpenA8 { options } => self.open_a8(*options, base, config),
             Action::OpenDisc { disc, bios, region } => self.open_disc_boot(
                 Some(&base.join(bios)),
                 None,
@@ -632,7 +655,7 @@ impl<B: GfxBackend> Runner<'_, B> {
                 given,
                 &rom,
             );
-            let firmware = crate::bios::MdFirmware::resolve(Some(config), path, None);
+            let firmware = crate::bios::MdFirmware::resolve(Some(config), &key, path, None);
             return self.open_mars(rom, settings, firmware, adapter, profile, pro);
         }
         if resolution.family.is_pocket() {
@@ -716,7 +739,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         let settings = config.map_or_else(top_session::MdSettings::default, |config| {
             automatic_region(settings(config, &key), true, &rom)
         });
-        let firmware = crate::bios::MdFirmware::resolve(config, path, None);
+        let firmware = crate::bios::MdFirmware::resolve(config, &key, path, None);
         let imports = if let Some(path) = symbols {
             let mut imports = crate::launch::Sidecars::default();
             imports.load(&path);
@@ -897,6 +920,37 @@ impl<B: GfxBackend> Runner<'_, B> {
         Ok(())
     }
 
+    fn open_a8(
+        &mut self,
+        options: top_runtime::launch::a8::Options,
+        base: &Path,
+        config: Option<&top_runtime::config::Config>,
+    ) -> io::Result<()> {
+        let mut frames = Vec::new();
+        let defaults = top_runtime::config::Config::default();
+        let session =
+            crate::launch::a8::prepare(options, base, config.unwrap_or(&defaults), |digest| {
+                frames.push(digest);
+            })?;
+        let runtime = Runtime::spawn_with(
+            MonotonicClock::default(),
+            None,
+            RuntimeOptions {
+                audio_device: Box::new(NullAudioDevice::default()),
+                ..RuntimeOptions::default()
+            },
+            move |_| Ok(session),
+        )?;
+        self.game = Some(GameRuntime::new(runtime));
+        self.breakpoint = None;
+        self.mars_view = None;
+        self.presenter.picture = None;
+        self.presenter.video_rotation = top_gfx::Rotation::R0;
+        self.transcript.a8_frames.extend(frames);
+        self.field_step_only = true;
+        Ok(())
+    }
+
     fn open_a5200(
         &mut self,
         config: &top_runtime::config::Config,
@@ -1006,7 +1060,7 @@ impl<B: GfxBackend> Runner<'_, B> {
             top_runtime::megasd::MegaSdMedia::import(&cue, &top_content::ImportOptions::new())
                 .map_err(io::Error::other)?;
         let settings = automatic_region(settings(config, &key), given, &rom);
-        let bios = crate::bios::MdFirmware::resolve(Some(config), rom_path, None);
+        let bios = crate::bios::MdFirmware::resolve(Some(config), &key, rom_path, None);
         let replacement = Runtime::spawn_with(
             MonotonicClock::default(),
             None,
@@ -1222,7 +1276,8 @@ impl<B: GfxBackend> Runner<'_, B> {
         let settings = config.map_or_else(top_session::MdSettings::default, |config| {
             settings(config, &crate::game_key(&rom))
         });
-        let firmware = crate::bios::MdFirmware::resolve(config, rom_path, None);
+        let firmware =
+            crate::bios::MdFirmware::resolve(config, &crate::game_key(&rom), rom_path, None);
         let mut prepared = top_runtime::build_mdcd_session(top_runtime::MdCdLaunch {
             settings: &settings,
             rom: &rom,
@@ -1410,6 +1465,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         }
         match action {
             Action::Open { .. }
+            | Action::OpenA8 { .. }
             | Action::OpenCd { .. }
             | Action::OpenMegaCd { .. }
             | Action::OpenDisc { .. }

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Host controls are sampled together at the start of a field.
+//!
+//! Opposite directions held together both reach the machine: a keyboard can
+//! hold them, and nothing here picks one.
 use std::collections::{BTreeMap, BTreeSet};
 
 mod a5200;
@@ -1549,6 +1552,25 @@ impl Input {
                         at: Some(cut),
                         kind: HostEventKind::TenKey { port, rows },
                     })?;
+                } else if device == Some(top_session::MD_ACTIVATOR) {
+                    let map = self
+                        .profiles
+                        .devices
+                        .get(&(port as usize, Profile::Activator));
+                    let mut sensors = 0;
+                    for &(bit, _, usage, _) in top_host_api::keyboard::ACTIVATOR {
+                        let control = map
+                            .and_then(|m| m.get(&bit))
+                            .copied()
+                            .unwrap_or(Some(Control::Key(usage)));
+                        if control.is_some_and(|c| self.pressed.contains(&c)) {
+                            sensors |= 1 << bit;
+                        }
+                    }
+                    push(HostEvent {
+                        at: Some(cut),
+                        kind: HostEventKind::Activator { port, sensors },
+                    })?;
                 }
             }
             let mouse = self.provider.mouse();
@@ -1615,7 +1637,14 @@ impl Input {
         }
         if self.layout == Layout::MasterSystem {
             let input = self.provider.gun().unwrap_or_default();
-            let trackball = self.provider.trackball();
+            // Hovering reports through the trackball, a captured pointer
+            // through the mouse. One pointer moves one Sports Pad: the first.
+            let mut trackball = self.provider.trackball();
+            let mouse = self.provider.mouse();
+            for (sum, delta) in trackball.delta.iter_mut().zip(mouse.delta) {
+                *sum = sum.saturating_add(delta);
+            }
+            trackball.buttons |= mouse.buttons;
             for (port, device) in [0, 1].into_iter().zip(devices) {
                 let kind = match device {
                     Some(top_session::SMS_PHASER | top_session::SMS_PADDLE) => HostEventKind::Gun {
@@ -1631,18 +1660,21 @@ impl Input {
                             ..input
                         },
                     },
-                    Some(top_session::SMS_SPORTS_PAD) => HostEventKind::Trackball {
-                        port,
-                        input: TrackballInput {
-                            buttons: self.profiles.pointer(
-                                port as usize,
-                                profiles[port as usize],
-                                trackball.buttons,
-                                &self.pressed,
-                            ),
-                            ..trackball
-                        },
-                    },
+                    Some(top_session::SMS_SPORTS_PAD) => {
+                        let pointer = std::mem::take(&mut trackball);
+                        HostEventKind::Trackball {
+                            port,
+                            input: TrackballInput {
+                                buttons: self.profiles.pointer(
+                                    port as usize,
+                                    profiles[port as usize],
+                                    pointer.buttons,
+                                    &self.pressed,
+                                ),
+                                ..pointer
+                            },
+                        }
+                    }
                     _ => continue,
                 };
                 push(HostEvent {

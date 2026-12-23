@@ -679,16 +679,16 @@ fn board_refusals_name_the_family_when_the_census_knows_it() {
     let variant =
         |mapper, submapper| LoadError::UnsupportedSubmapper { mapper, submapper }.to_string();
     assert_eq!(
-        board(185, 4),
-        "NES cartridge refused: Nintendo CNROM with CHR-ROM disable, mapper 185.4 is unsupported"
+        board(96, 0),
+        "NES cartridge refused: Bandai Oeka Kids tablet board, mapper 96.0 is unsupported"
     );
     assert_eq!(
         board(1024, 0),
         "NES cartridge refused: mapper 1024.0 is unsupported"
     );
     assert_eq!(
-        variant(206, 1),
-        "NES cartridge refused: Namcot 3407 / 3417 / 3451, submapper 1 of mapper 206 is unsupported"
+        variant(1, 6),
+        "NES cartridge refused: Famicom Network System 2ME, submapper 6 of mapper 1 is unsupported"
     );
     assert_eq!(
         variant(4, 2),

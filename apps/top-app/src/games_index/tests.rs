@@ -174,6 +174,62 @@ fn cache_refresh_is_atomic_and_stale_entries_survive_a_failed_request() {
 }
 
 #[test]
+fn the_cache_drops_its_oldest_downloads_past_the_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let online = Arc::new(AtomicBool::new(true));
+    let mut cache = Cache::new(dir.path().into(), online.clone());
+    cache.budget = 100;
+    let url = |name: &str| format!("{ROOT}hacks/example/{name}.png");
+    let path = |name: &str| dir.path().join(format!("{:x}", Sha256::digest(url(name))));
+    let length = |bytes: &[u8]| -> io::Result<usize> { Ok(bytes.len()) };
+    let age = |path: &Path, hours: u64| {
+        let time = std::time::SystemTime::now() - Duration::from_secs(hours * 3600);
+        // Windows changes the time only through a handle that can write.
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(time).unwrap();
+    };
+    for (name, hours) in [("old", 9), ("middle", 6), ("new", 3)] {
+        cache_file(dir.path(), &url(name), &[0; 30]);
+        age(&path(name), hours);
+    }
+    // Files the cache did not name are neither counted nor removed.
+    let notes = dir.path().join("notes.txt");
+    fs::write(&notes, [0_u8; 500]).unwrap();
+    age(&notes, 90);
+    // An interrupted write leaves its temporary file; another may be running.
+    let entry = "a".repeat(64);
+    let abandoned = dir.path().join(format!(".{entry}.1.0.tmp"));
+    let running = dir.path().join(format!(".{entry}.1.1.tmp"));
+    fs::write(&abandoned, [0_u8; 30]).unwrap();
+    age(&abandoned, 2);
+    fs::write(&running, [0_u8; 30]).unwrap();
+
+    // A write that fails still answers, and evicts nothing.
+    fs::create_dir(path("blocked")).unwrap();
+    let get = |name: &str| cache.get_with(&url(name), 100, length, || Ok(vec![0; 30]));
+    assert_eq!(get("blocked").unwrap(), 30);
+    assert!(
+        ["old", "middle", "new"]
+            .iter()
+            .all(|name| path(name).is_file())
+    );
+    assert!(abandoned.is_file());
+
+    assert_eq!(get("latest").unwrap(), 30);
+    assert!(!path("old").exists());
+    assert!(
+        ["middle", "new", "latest"]
+            .iter()
+            .all(|name| path(name).is_file())
+    );
+    assert!(notes.is_file() && running.is_file() && !abandoned.exists());
+
+    online.store(false, Ordering::Release);
+    assert_eq!(get("middle").unwrap(), 30);
+    assert!(get("old").is_err());
+}
+
+#[test]
 fn rejects_invalid_index_and_hack_fields_before_use() {
     let key = "a".repeat(40);
     let original = entry("Example", 1, &key, b"patch", b"rom");

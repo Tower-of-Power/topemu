@@ -10,10 +10,10 @@
 //! `$0100–$01FF`; packed 2,048-byte images are rejected rather than hashed as
 //! conventional images. Never substitute one role's image for another.
 
-use super::{open_image, read_image};
+use super::images;
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Stored length of each monochrome Game Boy boot ROM (`$0000–$00FF`).
 pub const MONO_BIOS_LEN: usize = 256;
@@ -329,13 +329,24 @@ pub fn resolve(role: Role, bytes: Option<&[u8]>) -> Result<Entry, Diagnostic> {
 /// # Errors
 /// Reports filesystem failures. Wrong-size or unrecognized files return `Ok(None)`.
 pub fn inspect(path: &Path) -> std::io::Result<Option<Entry>> {
-    let file = open_image(path)?;
-    let len = file.metadata()?.len();
+    let file = images::open(path)?;
+    let len = file.size();
     if len != MONO_BIOS_LEN as u64 && len != COLOR_BIOS_LEN as u64 {
         return Ok(None);
     }
-    let bytes = read_image(file, len)?;
+    let bytes = images::read_exact(file, len)?;
     Ok(identify_bytes(&bytes).ok())
+}
+
+/// The catalogued images of the BIOS folder and its ZIP archives, loose files
+/// first ([`images::visit`]).
+#[must_use]
+pub fn scan(folder: &Path) -> Vec<(Entry, PathBuf)> {
+    images::scan(
+        folder,
+        |len| len == MONO_BIOS_LEN as u64 || len == COLOR_BIOS_LEN as u64,
+        |bytes| identify_bytes(bytes).ok(),
+    )
 }
 
 #[cfg(test)]

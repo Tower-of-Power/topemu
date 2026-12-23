@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-//! C4.2 Play witnesses. All times are local integer edges. See
-//! docs/research/32xcd-differential.md for the pinned interpreter run.
+//! C4.2 Play witnesses. All times are local integer edges. The pinned
+//! interpreter run and its cases are in testroms/32xcd/README.md, "C4.2
+//! differential".
+//!
+//! The line-end tie is the `line` case: Main's command ends exactly on a line
+//! boundary (`command % 10_260 == 0`), so the line cut and the bus effect fall
+//! on one edge. The `tie` case is a different one: the gate timer expires on
+//! the edge of the Sub synchronization that the first poll forces.
 extern crate std;
 use super::{MainService, Profile, fixture, tests::build};
 use crate::{
@@ -19,6 +25,24 @@ struct Event {
     value: u32,
 }
 
+/// More events than any case records. A full recorder fails the test, because
+/// a shorter trace could still satisfy the checks on its first events.
+const EVENT_LIMIT: usize = 2048;
+
+/// ares minus Tower for the interval from the Main command to the Sub accept,
+/// in the common integer unit of [`accept_delta`]. `None` has not been recorded yet and fails the test, which
+/// then prints every measured value. `control` runs the `same` disc.
+const ACCEPT_DELTAS: [(&str, Option<i128>); 8] = [
+    ("same", None),
+    ("blocked", None),
+    ("hold", None),
+    ("line", None),
+    ("early", None),
+    ("tie", None),
+    ("late", None),
+    ("control", None),
+];
+
 // No global sink in the machine or extra scheduler cuts. Record effects in
 // presentation order, including a lagging CPU with an earlier local time.
 std::thread_local! {
@@ -31,7 +55,8 @@ pub(crate) fn record(who: &'static str, at: u64, address: u32, value: u32) {
             if events.is_empty() && (address != 0xa1_2010 || value != 0x1234) {
                 return;
             }
-            if events.len() < 2048 && events.last().is_none_or(|e| e.address != 0x402a) {
+            if events.last().is_none_or(|e| e.address != 0x402a) {
+                assert!(events.len() < EVENT_LIMIT, "the event recorder is full");
                 events.push(Event {
                     who,
                     at,
@@ -185,24 +210,28 @@ fn verify_beats(case: &str, events: &[Event], trace: &str) {
     assert_eq!(sum, 0x13e7_a550);
 }
 
-fn compare_mailbox(case: &str, trace: &str, command: u64, accept: u64, polls: &[&Event]) {
-    let foreign = |kind: &str| {
-        trace
-            .lines()
-            .find(|l| l.starts_with(kind))
-            .unwrap()
-            .split_whitespace()
-            .nth(1)
-            .unwrap()
-            .parse::<u64>()
-            .unwrap()
-    };
-    // Normalize to the command. Absolute cold-boot times already differ.
-    // Compare scaled integer times without rounding to the Main grid.
-    let ares_accept = i128::from(foreign("accept")) * 737_869_762_948 + 6
-        - (i128::from(foreign("command")) * 1_202_454_357_251 + 7);
+fn foreign(trace: &str, kind: &str) -> u64 {
+    trace
+        .lines()
+        .find(|l| l.starts_with(kind))
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+/// Normalize to the command. Absolute cold-boot times already differ.
+/// Compare scaled integer times without rounding to the Main grid.
+fn accept_delta(trace: &str, command: u64, accept: u64) -> i128 {
+    let ares_accept = i128::from(foreign(trace, "accept")) * 737_869_762_948 + 6
+        - (i128::from(foreign(trace, "command")) * 1_202_454_357_251 + 7);
     let tower_accept = i128::from(accept) * 567 - i128::from(command) * 176;
-    assert_ne!(ares_accept * 21 * 176, tower_accept * 1_202_454_357_251);
+    ares_accept * 21 * 176 - tower_accept * 1_202_454_357_251
+}
+
+fn compare_mailbox(case: &str, trace: &str, polls: &[&Event]) {
     let samples: Vec<_> = trace
         .lines()
         .filter(|l| l.starts_with("poll "))
@@ -214,7 +243,7 @@ fn compare_mailbox(case: &str, trace: &str, command: u64, accept: u64, polls: &[
     assert!(polls[offset..].iter().map(|p| p.value).eq(samples));
     assert_eq!(polls.last().unwrap().value, 0x1234);
     if case == "same" {
-        let publication = (u128::from(foreign("publish")) * 737_869_762_948 - 1) * 21;
+        let publication = (u128::from(foreign(trace, "publish")) * 737_869_762_948 - 1) * 21;
         let positive = trace.lines().rfind(|l| l.starts_with("poll ")).unwrap();
         let at = positive
             .split_whitespace()
@@ -254,7 +283,7 @@ fn compare(case: &str, events: &[Event], trace: &str, expected: [u64; 5]) {
     let done = pick("comm", 0x402a);
     assert_eq!([command, accept, publish, seen, pop], expected);
     assert!(done < command + 100_000);
-    compare_mailbox(case, trace, command, accept, &polls);
+    compare_mailbox(case, trace, &polls);
     let sync = pick("sync", 0xa1_2020);
     assert_eq!(sync, (poll * 44).div_ceil(567) * 4);
     match case {
@@ -312,7 +341,7 @@ fn compare(case: &str, events: &[Event], trace: &str, expected: [u64; 5]) {
 fn same_line_differential() {
     // Command (MD), accept and publish (CD oscillator), first positive poll
     // and first DMA pop (MD). Diagnostic cadence stays local to this test.
-    for (case, expected) in [
+    let deltas = [
         (
             "same",
             [48_777_120, 15_140_764, 15_144_004, 48_788_040, 48_792_541],
@@ -345,12 +374,13 @@ fn same_line_differential() {
             "control",
             [48_777_120, 15_140_764, 15_144_004, 48_788_040, 48_792_709],
         ),
-    ] {
-        run_case(case, expected);
-    }
+    ]
+    .map(|(case, expected)| (case, Some(run_case(case, expected))));
+    assert_eq!(deltas, ACCEPT_DELTAS);
 }
 
-fn run_case(case: &str, expected: [u64; 5]) {
+/// Runs one case and returns its [`accept_delta`].
+fn run_case(case: &str, expected: [u64; 5]) -> i128 {
     let disc = if case == "control" { "same" } else { case };
     let trace = oracle(disc);
     let mut power = fixture::disc_fixture(
@@ -416,4 +446,6 @@ fn run_case(case: &str, expected: [u64; 5]) {
         }
     }
     assert_eq!(last_cut, 24);
+    let [command, accept, ..] = expected;
+    accept_delta(&trace, command, accept)
 }

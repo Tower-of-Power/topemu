@@ -22,6 +22,7 @@ pub enum A8Operation {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum A8RefusalReason {
+    Cheats,
     Firmware,
     CartridgeProvenance,
     UserSeed,
@@ -60,6 +61,9 @@ impl A8Session {
             claim: Some(claim),
             reason,
         };
+        if !self.cheats.is_empty() {
+            return Err(refusal(A8RefusalReason::Cheats));
+        }
         check_identity(&self.staging.identity, claim).map_err(refusal)?;
         if self.integrity_gate.check_entry(self.cut().edge).is_err()
             || self.staging.recording.is_some()

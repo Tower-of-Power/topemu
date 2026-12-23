@@ -110,6 +110,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             };
         self.options
             .set_automatic_region(self.shown_console().and_then(|console| console.region));
+        self.options.set_paired_profile(
+            self.settings_window
+                .game()
+                .is_some_and(|key| crate::pairing::Mode1::exists(&self.config.settings, key)),
+        );
+        let cd_bios = self.shown_console().and_then(|console| {
+            crate::bios::cd_option(
+                &self.config.settings,
+                &self.bios.page,
+                console,
+                self.options.region_option(),
+            )
+        });
+        self.options.set_cd_bios(cd_bios);
         let controls = self.controls_page();
         let hotkeys = self.hotkey_rows();
         let locations =
@@ -1057,6 +1071,7 @@ fn status_bar<'a>(
                 && game.patched.is_none()
         });
         model.no_disc = game.is_some_and(|game| game.no_disc);
+        model.patched_rom = game.is_some_and(|game| game.patched.is_some());
         model.sms_vdp = game.is_some_and(|game| {
             game.hosted.is_none()
                 && matches!(

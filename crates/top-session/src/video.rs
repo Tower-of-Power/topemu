@@ -164,7 +164,10 @@ fn resolve_colour(colour: Colour<'_>, code: PixelCode) -> [u8; 4] {
     let Colour::Indexed(table) = colour else {
         return top_core::jag::present::xrgb8888(top_core::av::PixelCode(code.0));
     };
-    // Indexed sources use bit 18 for blanking. Jaguar dispatch precedes it.
+    indexed_colour(table, code)
+}
+
+fn indexed_colour(table: Option<&DacTable>, code: PixelCode) -> [u8; 4] {
     if code.0 & (1 << 18) != 0 {
         return [0; 4];
     }
@@ -188,7 +191,12 @@ pub struct Surface {
     order: RasterOrder,
     period: usize,
     width: usize,
+    /// The aspect of the active picture, or of the whole surface when
+    /// `nominal` is not known.
     aspect: Ratio,
+    /// Width in ticks and rows of the nominal mode's active rectangle, also
+    /// while the whole raster is shown.
+    nominal: Option<(u16, u16)>,
     profile: &'static str,
     active: Option<(core::ops::Range<usize>, core::ops::Range<u16>)>,
 }
@@ -246,6 +254,7 @@ impl Surface {
             period: FINE,
             width,
             aspect,
+            nominal: None,
             profile: PLACEHOLDER.id,
             active: None,
         }
@@ -331,6 +340,17 @@ impl Surface {
         self.pixels.fill(0);
     }
 
+    /// The active rectangle of the nominal mode, shown alone if `cropped`
+    /// and inside its raster if not.
+    pub(crate) fn show_area(&mut self, area: (core::ops::Range<u16>, u16), cropped: bool) {
+        self.set_nominal_area(&area);
+        self.set_active_area(cropped.then_some(area));
+    }
+
+    pub(crate) fn set_nominal_area(&mut self, (ticks, rows): &(core::ops::Range<u16>, u16)) {
+        self.nominal = Some((ticks.end - ticks.start, *rows));
+    }
+
     pub(crate) fn set_active_area(&mut self, area: Option<(core::ops::Range<u16>, u16)>) {
         self.active = area.map(|(x, height)| (usize::from(x.start)..usize::from(x.end), 0..height));
     }
@@ -358,8 +378,20 @@ impl Surface {
         ));
     }
 
-    pub(crate) const fn aspect(&self) -> Ratio {
-        self.aspect
+    /// The aspect of the rectangle this surface shows. A pixel has the same
+    /// shape in the full raster as in the active picture (ADR-0005 §3.2).
+    pub(crate) fn aspect(&self) -> Ratio {
+        let Some((ticks, rows)) = self.nominal.filter(|_| self.active.is_none()) else {
+            return self.aspect;
+        };
+        raster_aspect(
+            self.aspect,
+            [(self.width * self.period) as u64, u64::from(ticks)],
+            [
+                progressive_rows(self.order.height()) as u64,
+                u64::from(rows),
+            ],
+        )
     }
 
     fn bounds(&self) -> (usize, usize, usize, usize) {
@@ -731,7 +763,7 @@ impl Surface {
             height: u32::try_from(height).unwrap_or_default(),
             pitch: u32::try_from(pitch).unwrap_or_default(),
             format: PixelFormat::Xrgb8888,
-            aspect: self.aspect,
+            aspect: self.aspect(),
             field: Some(info),
         }
     }
@@ -811,6 +843,38 @@ pub struct SurfaceDigest {
 
 // Number of cell centres strictly before the tick boundary. Doubled ticks
 // preserve the half-tick centre even for an odd cell period.
+/// The rows of the progressive raster for a field of `rows` rows. The long
+/// or short field of an interlaced picture must not move its rectangle.
+const fn progressive_rows(rows: usize) -> usize {
+    match rows {
+        263 => 262,
+        312 => 313,
+        rows => rows,
+    }
+}
+
+/// The aspect of a raster whose active part has the aspect `active`, so that
+/// a pixel has one shape in both (ADR-0005 §3.2). `width` and `rows` hold the
+/// raster's extent and then the active one, in any one unit each.
+pub(crate) const fn raster_aspect(active: Ratio, width: [u64; 2], rows: [u64; 2]) -> Ratio {
+    let numerator = active.numerator * width[0] * rows[1];
+    let denominator = active.denominator.get() * width[1] * rows[0];
+    let (mut divisor, mut rest) = (numerator, denominator);
+    while rest != 0 {
+        (divisor, rest) = (rest, divisor % rest);
+    }
+    if divisor == 0 {
+        return active;
+    }
+    match core::num::NonZeroU64::new(denominator / divisor) {
+        Some(denominator) => Ratio {
+            numerator: numerator / divisor,
+            denominator,
+        },
+        None => active,
+    }
+}
+
 pub(crate) const fn cells(ticks: usize, period: usize) -> usize {
     ticks
         .saturating_mul(2)
@@ -900,14 +964,30 @@ fn paint_table(
     for (x, pixel) in (from..to).zip(dest.chunks_exact_mut(PIXEL_BYTES)) {
         let centre = x * period + period / 2;
         let code = codes[(centre - left) / dot];
-        pixel.copy_from_slice(&resolve_colour(colour, code));
+        pixel.copy_from_slice(&match colour {
+            Colour::Indexed(table) => indexed_colour(table, code),
+            Colour::Jaguar => resolve_colour(colour, code),
+        });
     }
 }
 
 /// Only invoked for spans whose dots each cover an equal number of cells.
 fn paint_aligned<const BYTES: usize>(dest: &mut [u8], colour: Colour<'_>, codes: &[PixelCode]) {
+    match colour {
+        Colour::Indexed(table) => {
+            fill_dots::<BYTES>(dest, codes, |code| indexed_colour(table, code));
+        }
+        Colour::Jaguar => fill_dots::<BYTES>(dest, codes, |code| resolve_colour(colour, code)),
+    }
+}
+
+fn fill_dots<const BYTES: usize>(
+    dest: &mut [u8],
+    codes: &[PixelCode],
+    resolve: impl Fn(PixelCode) -> [u8; 4],
+) {
     for (run, &code) in dest.chunks_exact_mut(BYTES).zip(codes) {
-        let pixel = resolve_colour(colour, code);
+        let pixel = resolve(code);
         for dst in run.chunks_exact_mut(PIXEL_BYTES) {
             dst.copy_from_slice(&pixel);
         }
@@ -1034,7 +1114,7 @@ impl GgComposite {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use core::num::NonZeroU64;
     use top_host_api::{Aperture, FieldInfo, Line, Parity, SelectRun, Span, Time, VideoStandard};
@@ -1406,6 +1486,60 @@ mod tests {
         assert_eq!(row(&surface, 17), [0x0077_8899]);
         assert_eq!(row(&surface, 28), [0x0011_2233]);
         assert_eq!(row(&surface, 252), [0x00aa_bbcc]);
+    }
+
+    /// Width to height of one pixel, as a reduced fraction.
+    pub(crate) fn pixel_shape((aspect, width, height): (Ratio, u32, u32)) -> Ratio {
+        raster_aspect(aspect, [1, u64::from(width)], [1, u64::from(height)])
+    }
+
+    #[test]
+    fn a_pixel_keeps_its_shape_between_the_active_area_and_the_full_raster() {
+        // The rasters are those of the VDP's vertical counter for each
+        // television and height; the spans are ADR-0005 §3.2's.
+        for (rows, lines, full_rows) in [
+            ((0xea, 0x1e5), 224, 262),
+            ((511, 512), 240, 512),
+            ((0x102, 0x1ca), 224, 313),
+            ((0x10a, 0x1d2), 240, 313),
+        ] {
+            for (ticks, grids) in [(1470..9150, [30, 6]), (1206..8886, [24, 6])] {
+                for period in grids {
+                    let mut surface = Surface::md();
+                    surface.set_md_raster_order(rows.0, rows.1);
+                    surface.start_grid(period);
+                    let [active, full] = [true, false].map(|cropped| {
+                        surface.show_area((ticks.clone(), lines), cropped);
+                        let frame = surface.frame(&INFO);
+                        (frame.aspect, frame.width, frame.height)
+                    });
+                    assert_eq!(active.0, ASPECT);
+                    assert_eq!((active.2, full.2), (u32::from(lines), full_rows));
+                    assert!(full.1 > active.1);
+                    assert_eq!(
+                        pixel_shape(active),
+                        pixel_shape(full),
+                        "{lines} of {full_rows} rows, {period}-tick grid"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_two_fields_of_an_interlaced_picture_share_one_rectangle() {
+        for (even, odd) in [
+            ((0xea, 0x1e5), (0xea, 0x1e4)),
+            ((0x102, 0x1ca), (0x101, 0x1ca)),
+        ] {
+            let aspect = [even, odd].map(|(last, first)| {
+                let mut surface = Surface::md();
+                surface.set_md_raster_order(last, first);
+                surface.show_area((1206..8886, 224), false);
+                surface.aspect()
+            });
+            assert_eq!(aspect[0], aspect[1]);
+        }
     }
 
     #[test]

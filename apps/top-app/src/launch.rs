@@ -38,6 +38,7 @@ pub(crate) mod a2600;
 pub(crate) mod a5200;
 pub(crate) mod a7800;
 pub(crate) mod a7800_symbols;
+pub(crate) mod a8;
 pub(crate) mod gb;
 pub(crate) mod gba;
 pub(crate) mod jag;
@@ -173,7 +174,7 @@ pub(crate) fn no_disc_media(
         .ok_or_else(|| io::Error::other("The selected machine region has no Mega CD BIOS slot."))?;
     let path = match explicit_bios {
         Some(path) => path.to_owned(),
-        None => crate::bios::MdFirmware::resolve(config, Path::new(""), default_bios)
+        None => crate::bios::MdFirmware::resolve(config, key, Path::new(""), default_bios)
             .cd_path(&settings)?,
     };
     top_runtime::mdcd::NoDiscMedia::prepare(&settings, &path, strict)
@@ -1356,6 +1357,15 @@ pub(crate) struct GameConsole {
     /// [`DiscGame::key`], when it is not `key`.
     pub machine_key: Option<String>,
     pub region: Option<top_session::CdRegion>,
+    /// Whether the game runs with the CD unit, and so with its BIOS.
+    pub cd: bool,
+}
+
+impl GameConsole {
+    /// The key of the choices that decide the console and its BIOS.
+    pub fn settings_key(&self) -> &str {
+        self.machine_key.as_ref().unwrap_or(&self.key)
+    }
 }
 
 /// The settings of a Mega CD or 32X CD game that is not running. A disc that
@@ -1373,6 +1383,7 @@ pub(crate) fn sega_disc_console(
                 region: staged.automatic_region(),
                 key: staged.key,
                 machine_key: staged.machine_key,
+                cd: true,
             });
         }
         Err(refusal) => refusal,
@@ -1388,6 +1399,7 @@ pub(crate) fn sega_disc_console(
         key,
         machine_key: None,
         region: Some(set.region.unwrap_or(top_session::CdRegion::Usa)),
+        cd: true,
     })
 }
 
@@ -1421,6 +1433,7 @@ fn stage_sega_disc_set(
         settings.detect_region(region);
         let (firmware, dump) = match crate::bios::x32cd_firmware(
             config,
+            &key,
             &folders.default_bios(),
             &settings,
         ) {
@@ -1888,7 +1901,7 @@ fn stage_bytes_with_key(
     let span = trace.step("firmware_scan");
     // The same build the runtime makes, so its refusal arrives now.
     let firmware =
-        crate::bios::MdFirmware::resolve(Some(config), rom, Some(&folders.default_bios()));
+        crate::bios::MdFirmware::resolve(Some(config), &key, rom, Some(&folders.default_bios()));
     drop(span);
     let span = trace.step("core_preflight");
     let svp_cartridge_boot = if resolution.family == Family::S32x {
@@ -2082,6 +2095,10 @@ fn stage_pbc(
     })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Stage one 8-bit Sega cartridge in order."
+)]
 fn stage_sms(
     config: &Config,
     folders: &crate::folders::Folders,
@@ -2424,13 +2441,22 @@ impl Staged {
                 let mode1 = launch.mode1.is_some();
                 let label = if mode1 { "32X CD Mode 1" } else { "32X CD" };
                 diagnostic_sega_cd(&mut info, label, &launch.media.cd);
+                info.execution_profile = Some(if self.x32cd_play() { "Play" } else { "Exact" });
                 info.is_disc_boot = !mode1;
                 info.firmware.extend(diagnostic_adapter(&launch.media));
             }
             Launch::Ngcd(media) => return media.diagnostic_media(),
             Launch::Tdo(media) => return media.diagnostic_media(),
             Launch::Pcfx(media) => return media.diagnostic_media(),
-            Launch::Jag(_) => info.system = "jag",
+            Launch::Jag(jaguar) => {
+                use top_runtime::launch::jag::ExecutionProfile;
+
+                info.system = "jag";
+                info.execution_profile = Some(match jaguar.launch.machine_options.execution {
+                    ExecutionProfile::Exact => "Exact",
+                    ExecutionProfile::Play => "Play",
+                });
+            }
             Launch::Mld(media) => return media.diagnostic_media(),
             Launch::A2600(a2600) => info.region = Some(a2600.region()),
             Launch::A7800(a7800) => {
@@ -2652,7 +2678,8 @@ impl Staged {
     }
 
     /// SHA-1 of the primary cartridge bytes the session starts with, or the
-    /// catalogue identity of a PC Engine disc.
+    /// catalogue identity of a PC Engine disc. A Neo Geo game is named by its
+    /// normalized 68000 program.
     pub fn rom_sha1(&self) -> String {
         if let Some(sha1) = self.pce_disc_sha1() {
             return sha1.into();
@@ -2663,6 +2690,7 @@ impl Staged {
             Launch::Libretro(hosted) => hosted.rom_bytes.as_deref().unwrap_or(&[]),
             Launch::Nes(nes) => nes.canonical_payload(),
             Launch::Pce(pce) => pce.canonical_rom_bytes(),
+            Launch::NeoGeo(neogeo) => neogeo.cheat_program().unwrap_or(&[]),
             Launch::Jag(jag) => jag
                 .launch
                 .cartridge
@@ -2671,6 +2699,11 @@ impl Staged {
             _ => self.bytes.as_slice(),
         };
         crate::games_index::rom_sha1(bytes)
+    }
+
+    /// Whether [`Self::rom_sha1`] names one game, so its cheats have a place.
+    pub(crate) fn names_one_game(&self) -> bool {
+        !matches!(&self.launch, Launch::NeoGeo(neogeo) if neogeo.cheat_program().is_none())
     }
 
     pub(crate) fn pce_disc_sha1(&self) -> Option<&str> {
@@ -2774,6 +2807,7 @@ impl Staged {
     /// deferred (`Neo Geo` cartridges per ADR-0022 §4 / `#960`).
     ///
     /// Must be called before [`Self::take_patch_bytes`], which moves `self.bytes`.
+    #[expect(clippy::too_many_lines, reason = "One arm per system.")]
     pub(crate) fn achievement_media(&self) -> Option<AchievementMedia<'_>> {
         use top_host_api::achievements::AchievementConsole;
         let path_hint = self.source.game_path().file_name().and_then(|n| n.to_str());
@@ -2882,11 +2916,23 @@ impl Staged {
         }
     }
 
-    /// Keep a patched cartridge available to Tools while the session is running.
+    /// Mark this launch as the patched `image`. A family that hands its
+    /// cartridge over at staging kept no bytes here, so the image fills them.
+    pub fn set_patch(&mut self, title: String, image: Vec<u8>) {
+        self.patch_title = Some(title);
+        if self.bytes.is_empty() {
+            self.bytes = image;
+        }
+    }
+
+    /// Keep a patched cartridge available to Tools while the session is
+    /// running. A titled disc has no such image.
     pub fn take_patch_bytes(&mut self) -> Option<std::sync::Arc<Vec<u8>>> {
         self.patch_title
             .as_ref()
-            .map(|_| std::sync::Arc::new(std::mem::take(&mut self.bytes)))
+            .map(|_| std::mem::take(&mut self.bytes))
+            .filter(|bytes| !bytes.is_empty())
+            .map(std::sync::Arc::new)
     }
 
     pub fn is_linked(&self) -> bool {
@@ -4046,6 +4092,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_patched_launch_keeps_its_image_and_a_titled_disc_keeps_none() {
+        let scratch = Scratch::new("patch-image");
+        let cart = scratch.0.join("game.sms");
+        let image = vec![0; 0x8000];
+        fs::write(&cart, &image).unwrap();
+        let folders = crate::folders::Folders::legacy(scratch.0.join("data"));
+        let stage = || {
+            let source = Source::file(&cart);
+            stage_bytes(&Config::default(), &folders, source, image.clone(), None).unwrap()
+        };
+
+        let mut patched = stage();
+        patched.set_patch("Patch".into(), image.clone());
+        assert_eq!(patched.take_patch_bytes().as_deref(), Some(&image));
+        // Jaguar staging hands the cartridge over and keeps no bytes.
+        let mut handed_over = stage();
+        handed_over.bytes.clear();
+        handed_over.set_patch("Patch".into(), image.clone());
+        assert_eq!(handed_over.take_patch_bytes().as_deref(), Some(&image));
+        // A LaserDisc title is named the same way and has no image.
+        let mut disc = stage();
+        disc.bytes.clear();
+        disc.patch_title = Some("Disc".into());
+        assert_eq!(disc.take_patch_bytes(), None);
+        assert_eq!(stage().take_patch_bytes(), None);
+    }
+
+    #[test]
     fn sms_board_override_uses_full_payload_key_and_distinct_save_file() {
         let scratch = Scratch::new("sms-board");
         let cart = scratch.0.join("game.sms");
@@ -4878,6 +4952,16 @@ pub(crate) mod no_disc_tests {
         config.options.clear();
         crate::bios::set_path(&mut config, "mega_cd_europe", bios.to_str());
         assert_eq!(region(&config), CdRegion::Europe);
+
+        // An export board cannot be a Japanese console, so its BIOS is no way out.
+        crate::bios::set_path(&mut config, "mega_cd_usa", None);
+        config.options.insert("md_board".into(), "export".into());
+        bytes[0x1f0] = b'J';
+        fs::write(&path, &bytes).unwrap();
+        let mut staged = stage_game(&config, &folders, &Source::file(&path), None).unwrap();
+        staged.fit_attached_cd();
+        let settings = &staged.md().unwrap().settings;
+        assert_eq!(settings.cd_region(), Some(CdRegion::Europe));
     }
 
     #[test]
@@ -4924,6 +5008,130 @@ pub(crate) mod no_disc_tests {
                 .summary
                 .contains("Duplicate disc playlist member")
         );
+    }
+
+    /// Two images of one region: both listed, and the disc starts with the
+    /// one chosen for all games or for itself.
+    #[test]
+    #[allow(clippy::too_many_lines)] // One configuration walks every kind of choice.
+    fn a_disc_starts_with_the_bios_chosen_from_two_of_its_region() {
+        use top_runtime::firmware::Slot;
+
+        let dir = tempfile::tempdir().unwrap();
+        let folders = crate::folders::Folders::legacy(dir.path().into());
+        let bios = folders.default_bios();
+        fs::create_dir_all(&bios).unwrap();
+        let first = stand_in();
+        let mut second = stand_in();
+        *second.last_mut().unwrap() = 1;
+        fs::write(bios.join("first.bin"), &first).unwrap();
+        fs::write(bios.join("second.bin"), &second).unwrap();
+        let sha1 = |name: &str| Slot::CdUsa.inspect(&bios.join(name)).unwrap().sha1;
+        let (first, second) = (sha1("first.bin"), sha1("second.bin"));
+
+        for enhanced in [false, true] {
+            let (cue, _) = crate::disc_target::tests::cue(dir.path(), "Game", enhanced);
+            let source = Source::file(&cue);
+            let mut config = Config::default();
+            if enhanced {
+                x32cd_bios(&mut config, dir.path());
+                for name in ["first.bin", "second.bin"] {
+                    fs::copy(bios.join(name), dir.path().join(name)).unwrap();
+                }
+                config.bios.remove(Slot::CdUsa.key());
+            }
+            // The image the disc starts with, or the reason it does not.
+            let launch = |config: &Config| {
+                let staged = stage_game(config, &folders, &source, None)
+                    .map_err(|refusal| refusal.problem.summary)?;
+                Ok::<_, String>(staged.sega_cd().unwrap().status())
+            };
+            let console = sega_disc_console(&config, &folders, &source).unwrap();
+            let settings_key = console.settings_key().to_owned();
+            let desktop = crate::shading::DesktopOptions::default();
+            let row = |config: &Config| {
+                let page = crate::bios::Settings::new(config, bios.clone()).page;
+                let console = sega_disc_console(config, &folders, &source).unwrap();
+                assert_eq!(console.settings_key(), settings_key);
+                crate::bios::cd_option(config, &page, &console, desktop.region_option()).unwrap()
+            };
+
+            // Unverified images are listed as such, and never automatic.
+            let listed = row(&config);
+            assert_eq!(listed.key, "mega_cd_usa");
+            assert_eq!(listed.default, "auto");
+            assert!(listed.takes_effect_on_load);
+            let mut keys: Vec<_> = listed.values.iter().map(|value| &*value.key).collect();
+            assert_eq!(keys.remove(0), "auto");
+            assert!(keys.contains(&&*first) && keys.contains(&&*second));
+            let label = &listed
+                .values
+                .iter()
+                .find(|value| value.key == second)
+                .unwrap()
+                .label;
+            assert!(
+                label.contains("Unverified") && label.contains("second.bin"),
+                "{label}"
+            );
+            assert!(launch(&config).is_err());
+
+            let folder = if enhanced { dir.path() } else { bios.as_path() };
+            crate::bios::set_path(
+                &mut config,
+                Slot::CdUsa.key(),
+                folder.join("second.bin").to_str(),
+            );
+            assert_eq!(row(&config).default, second);
+            let status = launch(&config).unwrap();
+            assert!(status.contains(&second[..8]), "{status}");
+
+            let choose = |config: &mut Config, value: &str| {
+                config
+                    .game_options
+                    .entry(settings_key.clone())
+                    .or_default()
+                    .insert(Slot::CdUsa.key().into(), value.into());
+            };
+            choose(&mut config, &first);
+            let status = launch(&config).unwrap();
+            assert!(status.contains(&first[..8]), "{status}");
+            choose(&mut config, "auto");
+            assert!(launch(&config).is_err());
+
+            // A choice that is gone is refused by name, not replaced.
+            let gone = "0123456789abcdef0123456789abcdef01234567";
+            choose(&mut config, gone);
+            let refusal = launch(&config).unwrap_err();
+            assert!(refusal.contains("01234567"), "{refusal}");
+            let missing = row(&config).values.pop().unwrap();
+            assert_eq!(missing.key, gone);
+            assert!(missing.label.contains("Missing"), "{}", missing.label);
+
+            // A file for all games that is gone is shown as the reason, not
+            // as the automatic choice.
+            let mut broken = config.clone();
+            broken.game_options.remove(&settings_key);
+            crate::bios::set_path(&mut broken, Slot::CdUsa.key(), Some("gone.bin"));
+            assert!(launch(&broken).is_err());
+            let shown = row(&broken);
+            let value = shown
+                .values
+                .iter()
+                .find(|value| value.key == shown.default)
+                .unwrap();
+            assert!(value.label.contains("gone.bin"), "{}", value.label);
+            choose(&mut broken, &shown.default);
+            assert!(launch(&broken).is_err());
+
+            // Another region does not see the choice.
+            config
+                .game_options
+                .get_mut(&settings_key)
+                .unwrap()
+                .insert("md_region".into(), "europe".into());
+            assert!(launch(&config).unwrap_err().contains("Europe"));
+        }
     }
 
     #[test]

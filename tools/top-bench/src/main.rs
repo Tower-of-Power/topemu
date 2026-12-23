@@ -15,6 +15,7 @@ use top_session::DebugSession;
 
 mod a5200;
 mod a7800;
+mod a8;
 mod bench;
 #[path = "../../../crates/top-core/tests/support/mod.rs"]
 mod fixture;
@@ -27,7 +28,7 @@ mod ngp;
 mod snes;
 mod tdo;
 
-const USAGE: &str = "top-bench [idle|dual|gb|gba-idle|gba-heavy|gba-rom|lynx|a5200-blank|a5200-wide|a5200-midline|a7800-dma|ngp|ngpc|nes-idle-nrom|nes-scroll-sprites-midframe|nes-heavy-oam-dmc-dma|nes-mmc3-a12|nes-mmc3-a12-exp-audio|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|tdo-cel|tdo-dspp|jag-arbiter|jag-gpu-sram|jag-op|jag-blitter|jag-fifo|SHA1|bench:MACHINE+MACHINE...] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nMachines of a bench: idle, dual, gb, a7800-dma, SHA1\nSNES options: --snes-export FILE, --snes-hold";
+const USAGE: &str = "top-bench [idle|dual|gb|gba-idle|gba-heavy|gba-rom|lynx|a5200-blank|a5200-wide|a5200-midline|a7800-dma|a8-blank|a8-wide|ngp|ngpc|nes-idle-nrom|nes-scroll-sprites-midframe|nes-heavy-oam-dmc-dma|nes-mmc3-a12|nes-mmc3-a12-exp-audio|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|tdo-cel|tdo-dspp|jag-arbiter|jag-gpu-sram|jag-op|jag-blitter|jag-fifo|SHA1|bench:MACHINE+MACHINE...] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nMachines of a bench: idle, dual, gb, a7800-dma, SHA1\nSNES options: --snes-export FILE, --snes-hold";
 struct Options {
     workload: String,
     warmup: u32,
@@ -196,6 +197,11 @@ struct Row {
     budget: Option<u64>,
 }
 
+#[allow(clippy::cast_precision_loss)]
+fn regressed(actual: u64, base: u64, threshold: f64) -> bool {
+    actual as f64 > base as f64 * (1. + threshold / 100.)
+}
+
 fn compare(old: &Report, now: &Report, threshold: f64) -> Result<(), String> {
     if (
         old.version,
@@ -224,6 +230,18 @@ fn compare(old: &Report, now: &Report, threshold: f64) -> Result<(), String> {
         return Err("incompatible baseline, workload or final state".into());
     }
     let mut failures = Vec::new();
+    // Plain Play runs without hooks, so its total can grow while every
+    // instrumented row holds. Some workloads never measure it.
+    if let Some(base) = old.plain_instructions_per_second {
+        let actual = now
+            .plain_instructions_per_second
+            .ok_or("run lacks plain retired instructions")?;
+        if regressed(actual, base, threshold) {
+            failures.push(format!(
+                "Plain Play: {actual} (baseline {base}, threshold {threshold}%)"
+            ));
+        }
+    }
     for (name, row) in &now.stages {
         let baseline = &old.stages[name];
         let base = baseline
@@ -232,9 +250,8 @@ fn compare(old: &Report, now: &Report, threshold: f64) -> Result<(), String> {
         let actual = row
             .instructions_per_second
             .ok_or("run lacks retired instructions")?;
-        #[allow(clippy::cast_precision_loss)]
-        let regressed = actual as f64 > base as f64 * (1. + threshold / 100.);
-        if regressed || baseline.budget.is_some_and(|limit| actual > limit) {
+        if regressed(actual, base, threshold) || baseline.budget.is_some_and(|limit| actual > limit)
+        {
             failures.push(format!(
                 "{name}: {actual} (baseline {base}, threshold {threshold}%, budget {:?})",
                 baseline.budget
@@ -350,6 +367,9 @@ fn run() -> Result<(), String> {
     let cpu = None;
     if let Some(names) = bench::seats(&opts.workload) {
         return bench::run(&names, &opts, cpu);
+    }
+    if let Some(workload) = a8::Workload::parse(&opts.workload) {
+        return a8::run(workload, &opts, cpu);
     }
     if let Some(workload) = a5200::Workload::parse(&opts.workload) {
         return a5200::run(workload, &opts, cpu);
@@ -506,6 +526,38 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn report(plain: Option<u64>) -> Report {
+        Report {
+            version: 1,
+            target: String::new(),
+            cpu: None,
+            sha1: String::new(),
+            firmware_sha1: None,
+            warmup: 1,
+            fields: 1,
+            ticks: 1,
+            hz: 1,
+            width: 0,
+            vdp_columns: 0,
+            state: 0,
+            plain_instructions_per_second: plain,
+            plain_ms_per_field: 0.,
+            profiled_ms_per_field: None,
+            stages: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn compare_checks_the_plain_rate() {
+        let base = report(Some(1000));
+        assert!(compare(&base, &report(Some(1020)), 3.).is_ok());
+        let error = compare(&base, &report(Some(1040)), 3.).unwrap_err();
+        assert!(error.starts_with("Plain Play: 1040 (baseline 1000"));
+        assert!(compare(&base, &report(None), 3.).is_err());
+        assert!(compare(&report(None), &report(Some(1040)), 3.).is_ok());
+    }
+
     #[test]
     fn profiling_preserves_every_field_and_counts_replayable_work() {
         let rom = cartridge("dual").unwrap();

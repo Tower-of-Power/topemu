@@ -20,7 +20,7 @@ use std::{
 
 use field_time::FieldTimes;
 use sha2::{Digest, Sha256};
-use top_content::Source;
+use top_content::{Source, firmware::images};
 use top_runtime::{
     Command, Event, Status,
     diagnostics::{Entry as RuntimeEntry, Sink, Stamp},
@@ -542,6 +542,7 @@ pub(crate) fn recent(dir: &Path) -> HashMap<String, PathBuf> {
 #[derive(Default)]
 pub(crate) struct Media {
     pub system: &'static str,
+    pub execution_profile: Option<&'static str>,
     pub region: Option<String>,
     pub firmware: Vec<Firmware>,
     pub discs: Vec<Disc>,
@@ -671,7 +672,7 @@ impl Media {
                     log.detail(format_args!("BIOS / firmware: {name} | {identity}"));
                 }
                 Firmware::File(name, path) => {
-                    let hash = File::open(path).and_then(|mut file| {
+                    let hash = images::open(path).and_then(|mut file| {
                         let mut hash = Sha256::new();
                         let mut buffer = [0; 8192];
                         loop {
@@ -727,6 +728,7 @@ struct Totals {
     speed: f64,
     active_seconds: f64,
     underruns: u64,
+    audio_dropped: u64,
     dropped: u64,
     duplicated: u64,
 }
@@ -873,6 +875,10 @@ impl Run {
             .audio
             .underruns
             .saturating_sub(self.baseline.audio.underruns);
+        totals.audio_dropped += status
+            .audio
+            .dropped
+            .saturating_sub(self.baseline.audio.dropped);
         totals.dropped += status
             .dropped_frames
             .saturating_sub(self.baseline.dropped_frames);
@@ -891,8 +897,8 @@ impl Run {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let timing = log.field_time_summary();
             log.footer(format_args!(
-                "\nRun summary ({outcome})\nLogged duration: {:.3} s\nAverage emulation speed: {average:.2}%\nAudio underruns: {}\nDropped frames: {}\nDuplicated frames: {}{timing}",
-                totals.logged_seconds, totals.underruns, totals.dropped, totals.duplicated,
+                "\nRun summary ({outcome})\nLogged duration: {:.3} s\nAverage emulation speed: {average:.2}%\nAudio underruns: {}\nAudio frames dropped, queue full: {}\nDropped frames: {}\nDuplicated frames: {}{timing}",
+                totals.logged_seconds, totals.underruns, totals.audio_dropped, totals.dropped, totals.duplicated,
             ))?;
         }
         Ok(())

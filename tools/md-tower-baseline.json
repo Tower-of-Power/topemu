@@ -15,7 +15,8 @@
       "topemu": {
         "build_command": "cargo build --locked --release -p top-app --bin topemu",
         "binary_sha256": "3403ee3a63525582c25ed7c591c036b78400b4dda71d11e5e6fa804eea15560a",
-        "n0": 88,
+        "n0": 89,
+        "n0_reason": "88 measured, plus one observed Mega CD run for the debugger (#2202), accepted by the architecture guardian on 2026-12-23. Not measured yet.",
         "run_window": {
           "distinct": 83,
           "symbols": 88
@@ -160,7 +161,7 @@
     },
     "result_on_this_commit": "FAIL, in both passes: both, h40-resolver and h32-resolver are over the limits recorded on 2026-12-08. These are known excesses of main, not of a migration step.",
     "suspects": {
-      "h40-resolver, h32-resolver": "UNCONFIRMED suspect: 44c393102, which put the choice of the Jaguar decoder inside the colour conversion of each dot.",
+      "h40-resolver, h32-resolver": "CONFIRMED in part: 44c393102 put the choice of the Jaguar decoder inside the colour conversion of each dot. This commit with only that choice moved out of the dot loop (#2181) measures 3481809 per field on h40-resolver and 2284898 on h32-resolver. The rest of the excess has no known cause (#2182).",
       "both": "UNCONFIRMED suspect: 325523456, which widened clock and raster timing. The baseline commit 83a6c941 is outside the public history."
     },
     "note": "tools/md-bench-baseline.json is not refreshed here. Its other rows are 16 to 30% above this commit, so a PASS against it does not show that a step is neutral."
@@ -279,8 +280,55 @@
     }
   },
   "sh2_pair_bench": {
-    "command": "taskset -c 5 python3 tools/sh2-pair-bench.py",
-    "protocol": "median of 9 runs, user-mode instructions",
-    "rows": "not measured"
+    "command": "CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 taskset -c CPU python3 tools/sh2-pair-bench.py",
+    "profile": "release with LTO off, codegen-units=1. This is its own recipe.",
+    "note": "Never compare these rows with the shipping rows in this file, with tools/sh2-pair-bench-baseline.json or with a build that uses another number of codegen units. The tool compares with that baseline file and reported FAIL on all ten rows (+4.85 to +13.57%); the recipes differ, so this does not show a regression, and it does not rule one out.",
+    "protocol": "median of 9 runs, user-mode instructions; both passes of the tool gave the same medians",
+    "rows": {
+      "unwired": {
+        "both-uncached": {
+          "host_instructions": 3051.34,
+          "per": "external cycle"
+        },
+        "uncached-asleep": {
+          "host_instructions": 1044.34,
+          "per": "external cycle"
+        },
+        "uncached-cached": {
+          "host_instructions": 3526.08,
+          "per": "external cycle"
+        },
+        "both-cached": {
+          "host_instructions": 230.56,
+          "per": "guest instruction"
+        },
+        "cached-asleep": {
+          "host_instructions": 226.38,
+          "per": "guest instruction"
+        }
+      },
+      "wired": {
+        "both-uncached": {
+          "host_instructions": 3105.67,
+          "per": "external cycle"
+        },
+        "uncached-asleep": {
+          "host_instructions": 1044.34,
+          "per": "external cycle"
+        },
+        "uncached-cached": {
+          "host_instructions": 4506.75,
+          "per": "external cycle"
+        },
+        "both-cached": {
+          "host_instructions": 275.48,
+          "per": "guest instruction"
+        },
+        "cached-asleep": {
+          "host_instructions": 226.38,
+          "per": "guest instruction"
+        }
+      }
+    }
   }
 }
