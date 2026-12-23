@@ -8,6 +8,7 @@ use top_bus::{Apply, CycleKind, Event, Flow, Observer, ProbeEvent, Reservation, 
 use top_time::Time;
 
 use super::*;
+use crate::md::MdPass;
 use crate::{Inspect, Play, RunOutcome, Silent, Storage, exec::SchedulerPath};
 
 #[path = "bounded.rs"]
@@ -1028,18 +1029,21 @@ fn a_probe_stop_leaves_crossing_phases_at_the_cut_pending() {
 
     impl Observer for StopAt {
         const ENABLED: bool = true;
-        type Reason = ();
+        type Reason = Vec<crate::RuleMatch<()>>;
 
         fn event(&mut self, _: u8, _: &Event) {}
         fn apply(&mut self, _: u16, _: &Apply) {}
 
-        fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<()> {
-            if resumed || !matches!(event, ProbeEvent::Before { master: 0, .. }) {
+        fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
+            if resumed || self.0 == 0 || !matches!(event, ProbeEvent::Before { master: 0, .. }) {
                 return Flow::Continue;
             }
             self.0 -= 1;
             if self.0 == 0 {
-                Flow::Stop(())
+                Flow::Stop(vec![crate::RuleMatch {
+                    rule_id: 0,
+                    reason: (),
+                }])
             } else {
                 Flow::Continue
             }
@@ -1047,9 +1051,21 @@ fn a_probe_stop_leaves_crossing_phases_at_the_cut_pending() {
     }
     let stop = |md: &mut System<S32x>| {
         let mut exec = Inspect::trace(StopAt(9), TableKind::Audit);
-        exec.stopping = true;
-        md.legacy_stop(&mut exec, Time::md(100_000), &mut md.slot())
-            .edge
+        let mut recovery = md.slot();
+        md.save(&mut recovery).unwrap();
+        let mark = crate::run::RunMark::take(&mut exec);
+        let table = S32x::table(TableKind::Audit);
+        let from = md.cut().edge;
+        let mut run = Execution::new(&mut exec, 100_000, table);
+        run.with_matches();
+        S32x::run(&mut md.machine.sys, &mut run, from);
+        let cut = run.finish().hits[0].cut;
+        md.load(&mut recovery).unwrap();
+        mark.restore(&mut exec);
+        let mut retained = Execution::new(&mut exec, cut.edge, table);
+        S32x::run(&mut md.machine.sys, &mut retained, from);
+        md.machine.set_cut(cut);
+        cut.edge
     };
     let cut = stop(&mut machine(false, 1));
 

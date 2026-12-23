@@ -27,5 +27,5 @@
   [U-0521](../unknowns/U-0521-sc-bus-contention.md#how-to-settle-it), run on an
   identified board. They need no logic analyser.
 - References: [U-0521](../unknowns/U-0521-sc-bus-contention.md) (sources and
-  confidence), the SC strobe decode in `crates/top-core/src/sms/bus.rs`,
+  confidence), the SC strobe decode in `crates/top-sms/src/decode.rs`,
   [ADR-0015 Q-13](../adr/0015-sms-gg-family.md#resolutions-q-12-through-q-18).

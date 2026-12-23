@@ -85,8 +85,8 @@ for start in range(0, len(payload), 16):
 lines.extend([
     "];",
     "",
-    "pub(super) static IMAGE: [u8; super::firmware::BIOS_LEN] = {",
-    "    let mut image = [0; super::firmware::BIOS_LEN];",
+    "pub static IMAGE: [u8; crate::firmware::BIOS_LEN] = {",
+    "    let mut image = [0; crate::firmware::BIOS_LEN];",
     "    let mut i = 0;",
     "    while i < PAYLOAD.len() {",
     "        image[i] = PAYLOAD[i];",
