@@ -174,6 +174,7 @@ impl Interlocks {
             .multiplier_free
             .max(at.saturating_add(clocks * u64::from(SH2_TICKS)));
     }
+    #[allow(clippy::too_many_lines)] // One exhaustive row per operation.
     pub fn issue(
         &mut self,
         word: u16,
@@ -197,7 +198,136 @@ impl Interlocks {
             | I::LdsMach
             | I::PopMacl
             | I::PopMach => (1, 0),
-            _ => return u16::from(depends) + u16::from(rte_id && matches!(op, I::Rte)),
+            // RTE's extra ID stall is U-0027. No other operation here waits for
+            // the multiplier.
+            I::Rte => return u16::from(depends) + u16::from(rte_id),
+            I::MovImm
+            | I::Mov
+            | I::StoreB
+            | I::StoreW
+            | I::StoreL
+            | I::LoadB
+            | I::LoadW
+            | I::LoadL
+            | I::PushB
+            | I::PushW
+            | I::PushL
+            | I::PopB
+            | I::PopW
+            | I::PopL
+            | I::StoreIndexB
+            | I::StoreIndexW
+            | I::StoreIndexL
+            | I::LoadIndexB
+            | I::LoadIndexW
+            | I::LoadIndexL
+            | I::StoreDispB
+            | I::StoreDispW
+            | I::LoadDispB
+            | I::LoadDispW
+            | I::StoreDispL
+            | I::LoadDispL
+            | I::StoreGlobalB
+            | I::StoreGlobalW
+            | I::StoreGlobalL
+            | I::LoadGlobalB
+            | I::LoadGlobalW
+            | I::LoadGlobalL
+            | I::LoadPcW
+            | I::LoadPcL
+            | I::Mova
+            | I::Movt
+            | I::SwapB
+            | I::SwapW
+            | I::Xtrct
+            | I::Add
+            | I::AddImm
+            | I::Sub
+            | I::Addc
+            | I::Addv
+            | I::Subc
+            | I::Subv
+            | I::Negc
+            | I::Neg
+            | I::Eq
+            | I::EqImm
+            | I::Hs
+            | I::Ge
+            | I::Div1
+            | I::Hi
+            | I::Gt
+            | I::Pz
+            | I::Pl
+            | I::Str
+            | I::Dt
+            | I::Extub
+            | I::Extuw
+            | I::Extsb
+            | I::Extsw
+            | I::Div0u
+            | I::Div0s
+            | I::Tst
+            | I::And
+            | I::Xor
+            | I::Or
+            | I::Tsti
+            | I::Andi
+            | I::Xori
+            | I::Ori
+            | I::TstByte
+            | I::AndByte
+            | I::XorByte
+            | I::OrByte
+            | I::Not
+            | I::Tas
+            | I::Shll
+            | I::Shlr
+            | I::Shal
+            | I::Shar
+            | I::Rotl
+            | I::Rotr
+            | I::Rotcl
+            | I::Rotcr
+            | I::Shll2
+            | I::Shlr2
+            | I::Shll8
+            | I::Shlr8
+            | I::Shll16
+            | I::Shlr16
+            | I::Bt
+            | I::Bf
+            | I::Bts
+            | I::Bfs
+            | I::Bra
+            | I::Bsr
+            | I::Braf
+            | I::Bsrf
+            | I::Jmp
+            | I::Jsr
+            | I::Rts
+            | I::Trapa
+            | I::Clrt
+            | I::Sett
+            | I::Clrmac
+            | I::Nop
+            | I::Sleep
+            | I::LdcSr
+            | I::LdcGbr
+            | I::LdcVbr
+            | I::PopSr
+            | I::PopGbr
+            | I::PopVbr
+            | I::StcSr
+            | I::StcGbr
+            | I::StcVbr
+            | I::PushSr
+            | I::PushGbr
+            | I::PushVbr
+            | I::LdsPr
+            | I::PopPr
+            | I::StsPr
+            | I::PushPr
+            | I::Illegal => return u16::from(depends),
         };
         let access = at.saturating_add((stages - 1) * u64::from(SH2_TICKS));
         let free =
@@ -228,6 +358,7 @@ impl Interlocks {
     }
 }
 #[allow(clippy::match_same_arms)] // Keep the instruction families grouped as in P tables 5.3–5.8.
+#[allow(clippy::too_many_lines)] // One exhaustive row per operation.
 const fn operands(op: I, n: u8, m: u8) -> (u32, u32) {
     let rn = 1 << n;
     let rm = 1 << m;
@@ -286,7 +417,34 @@ const fn operands(op: I, n: u8, m: u8) -> (u32, u32) {
         I::LdcSr => (sr, rn),
         I::Clrt | I::Sett | I::Div0u => (sr, 0),
         I::Mova | I::LoadGlobalB | I::LoadGlobalW | I::LoadGlobalL => (1, 0),
-        _ => (0, 0),
+        // No general or tracked special register, except TRAPA's stack pointer,
+        // which the exception sequence uses and not the instruction.
+        I::Bra | I::Trapa | I::Clrmac | I::Nop | I::Sleep | I::Illegal => (0, 0),
+        // `Decoded::form` exempts MAC from the interlock.
+        I::Macw | I::Macl => (0, 0),
+        // These use registers that the table does not list. The empty masks are
+        // the behaviour so far, kept until issue #193 settles each one.
+        I::StoreGlobalB
+        | I::StoreGlobalW
+        | I::StoreGlobalL
+        | I::TstByte
+        | I::AndByte
+        | I::XorByte
+        | I::OrByte
+        | I::Tas
+        | I::Rte
+        | I::PopSr
+        | I::PopGbr
+        | I::PopVbr
+        | I::PushSr
+        | I::PushGbr
+        | I::PushVbr
+        | I::PopMach
+        | I::PopMacl
+        | I::PopPr
+        | I::PushMach
+        | I::PushMacl
+        | I::PushPr => (0, 0),
     }
 }
 #[derive(Clone, Copy)]
@@ -356,6 +514,7 @@ impl Decoded {
 
     // R1 and R2 stand for the opcode's n and m fields. All other
     // bits denote fixed operands (R0, SR and PR).
+    #[allow(clippy::too_many_lines)] // One exhaustive row per operation.
     const fn form(op: I) -> Self {
         let load = match op {
             I::LoadB
@@ -376,7 +535,127 @@ impl Decoded {
             I::PopPr => 18,
             I::PopMach => 19,
             I::PopMacl => 20,
-            _ => 0,
+            I::MovImm
+            | I::Mov
+            | I::StoreB
+            | I::StoreW
+            | I::StoreL
+            | I::PushB
+            | I::PushW
+            | I::PushL
+            | I::StoreIndexB
+            | I::StoreIndexW
+            | I::StoreIndexL
+            | I::StoreDispB
+            | I::StoreDispW
+            | I::StoreDispL
+            | I::StoreGlobalB
+            | I::StoreGlobalW
+            | I::StoreGlobalL
+            | I::Mova
+            | I::Movt
+            | I::SwapB
+            | I::SwapW
+            | I::Xtrct
+            | I::Add
+            | I::AddImm
+            | I::Sub
+            | I::Addc
+            | I::Addv
+            | I::Subc
+            | I::Subv
+            | I::Negc
+            | I::Neg
+            | I::Eq
+            | I::EqImm
+            | I::Hs
+            | I::Ge
+            | I::Div1
+            | I::Dmulu
+            | I::Hi
+            | I::Gt
+            | I::Pz
+            | I::Pl
+            | I::Str
+            | I::Dt
+            | I::Extub
+            | I::Extuw
+            | I::Extsb
+            | I::Extsw
+            | I::Div0u
+            | I::Div0s
+            | I::Mulu
+            | I::Muls
+            | I::Mul
+            | I::Dmuls
+            | I::Macw
+            | I::Macl
+            | I::Tst
+            | I::And
+            | I::Xor
+            | I::Or
+            | I::Tsti
+            | I::Andi
+            | I::Xori
+            | I::Ori
+            | I::TstByte
+            | I::AndByte
+            | I::XorByte
+            | I::OrByte
+            | I::Not
+            | I::Tas
+            | I::Shll
+            | I::Shlr
+            | I::Shal
+            | I::Shar
+            | I::Rotl
+            | I::Rotr
+            | I::Rotcl
+            | I::Rotcr
+            | I::Shll2
+            | I::Shlr2
+            | I::Shll8
+            | I::Shlr8
+            | I::Shll16
+            | I::Shlr16
+            | I::Bt
+            | I::Bf
+            | I::Bts
+            | I::Bfs
+            | I::Bra
+            | I::Bsr
+            | I::Braf
+            | I::Bsrf
+            | I::Jmp
+            | I::Jsr
+            | I::Rts
+            | I::Rte
+            | I::Trapa
+            | I::Clrt
+            | I::Sett
+            | I::Clrmac
+            | I::Nop
+            | I::Sleep
+            | I::LdcSr
+            | I::LdcGbr
+            | I::LdcVbr
+            | I::PopSr
+            | I::PopGbr
+            | I::PopVbr
+            | I::StcSr
+            | I::StcGbr
+            | I::StcVbr
+            | I::PushSr
+            | I::PushGbr
+            | I::PushVbr
+            | I::LdsMach
+            | I::LdsMacl
+            | I::LdsPr
+            | I::StsPr
+            | I::PushMach
+            | I::PushMacl
+            | I::PushPr
+            | I::Illegal => 0,
         };
         let (mut dest, mut src) = operands(op, FORM_REG_N, FORM_REG_M);
         // MAC does not interlock with a prior load in this model.

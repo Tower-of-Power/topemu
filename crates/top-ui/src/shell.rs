@@ -382,6 +382,8 @@ pub enum ShellCommand {
         japan: bool,
     },
     FindHacks(Option<GameId>),
+    /// Choose a file for the patched ROM the running game started from.
+    ExportPatchedRom,
     FindLibraryHack(GameId, usize),
     RevealLibraryGame(GameId),
     VolumeUp,
@@ -1077,6 +1079,11 @@ impl Shell {
             self.mouse_hint_started = None;
         }
         self.mouse_capture = capture;
+    }
+
+    #[must_use]
+    pub fn mouse_captured(&self) -> bool {
+        self.mouse_capture == Some(true)
     }
 
     pub fn set_sc_capture(&mut self, capture: Option<bool>) {
@@ -2576,6 +2583,15 @@ impl Shell {
                             &t!("shell-menu-rom-hacks"),
                             model.game.is_some(),
                             ShellCommand::FindHacks(None),
+                            out,
+                        );
+                    }
+                    if model.status.patched_rom {
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-export-patched-rom"),
+                            true,
+                            ShellCommand::ExportPatchedRom,
                             out,
                         );
                     }
