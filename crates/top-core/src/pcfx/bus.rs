@@ -62,7 +62,7 @@ enum Target {
     Part,
 }
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub(super) struct Gates {
     #[id(1)]
     pub page: u32,
@@ -79,6 +79,20 @@ pub(super) struct Gates {
 }
 
 impl Gates {
+    /// Power-on and reset values, which are the same event for this gate array
+    /// (board note 21, U-1719).
+    pub const RESET: Self = Self {
+        // The page tracker starts on page 0, so a first access there is free (note 1).
+        page: 0,
+        irq: Interrupt::RESET,
+        timer: Timer::RESET,
+        // Port 700 releases the expansion buses, and both AR hold latches read 0.
+        expanding_reset: false,
+        ar: [0; 2],
+        // Port C80 write-protects internal backup and the FX-BMP card.
+        backup: 0,
+    };
+
     pub fn valid(self, cut: u64) -> bool {
         self.page <= 0x00ff_f800
             && self.page % PCFX_DRAM_PAGE_SIZE == 0
@@ -360,7 +374,7 @@ impl BoardBus {
 
     pub fn reset(&mut self, at: u64) {
         assert!(self.dram.fill(0, self.dram.bytes().len(), 0));
-        self.gates = Gates::default();
+        self.gates = Gates::RESET;
         self.kport.irq = false;
         self.encoder.reset();
         self.video = VideoClock::new(at, self.video.index);

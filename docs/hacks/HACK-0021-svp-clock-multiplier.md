@@ -23,7 +23,7 @@
   settle. Synthetic programs verify clock scaling, split/save determinism and
   the unchanged 1× hashes. Hardware measurements improve the baseline separately.
 - References: owner request; frontend enhancement policy.
-- Issue: #263
+- Issue: #2260
 
 The integer edge sequence for accelerated clocks is `ceil(k × 14 / h)` MD
 master ticks, where `h` is twice the selected multiplier. The saved next edge

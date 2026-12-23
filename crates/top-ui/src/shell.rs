@@ -382,6 +382,8 @@ pub enum ShellCommand {
         japan: bool,
     },
     FindHacks(Option<GameId>),
+    /// Choose a file for the patched ROM the running game started from.
+    ExportPatchedRom,
     FindLibraryHack(GameId, usize),
     RevealLibraryGame(GameId),
     VolumeUp,
@@ -1077,6 +1079,11 @@ impl Shell {
             self.mouse_hint_started = None;
         }
         self.mouse_capture = capture;
+    }
+
+    #[must_use]
+    pub fn mouse_captured(&self) -> bool {
+        self.mouse_capture == Some(true)
     }
 
     pub fn set_sc_capture(&mut self, capture: Option<bool>) {
@@ -1827,6 +1834,19 @@ impl Shell {
         true
     }
 
+    /// Whether a menu, popup or dialog is over the fullscreen view, the
+    /// host's own ([`ShellModel::host_overlay`]) included.
+    fn menu_or_dialog_open(&self, ui: &Ui, model: &ShellModel<'_>) -> bool {
+        egui::Popup::is_any_open(ui.ctx())
+            || self.picker.is_open()
+            // These two are drawn later in the pass that opens them.
+            || self.palette.is_open()
+            || self.open_sc_input_menu
+            || model.host_overlay
+            || model.quick_menu.is_some()
+            || !ui.memory(|memory| memory.is_above_modal_layer(ui.layer_id()))
+    }
+
     #[allow(clippy::too_many_lines)] // Fullscreen overlay chrome and edge reveal.
     fn fullscreen(
         &mut self,
@@ -1851,7 +1871,9 @@ impl Shell {
         if entering {
             egui::Popup::close_all(ui.ctx());
         }
-        if moved || entering || !focused {
+        // A menu or dialog needs the pointer for as long as it is open, and
+        // the two seconds start again once it closes.
+        if moved || entering || !focused || self.menu_or_dialog_open(ui, model) {
             self.fullscreen_cursor_until = Some(now + 2.);
         }
         if focused {
@@ -1882,12 +1904,12 @@ impl Shell {
             );
         }
         // With a game, Escape opens the quick menu instead (UX-A4): only
-        // the Fullscreen hotkey leaves.
+        // the Fullscreen hotkey leaves. A menu, dialog or text field that is
+        // open takes this Escape first.
         let exit = focused
             && model.game.is_none()
-            && !self.picker.is_open()
+            && !self.menu_or_dialog_open(ui, model)
             && !ui.ctx().text_edit_focused()
-            && ui.memory(|memory| memory.is_above_modal_layer(ui.layer_id()))
             && ui.input(|input| {
                 input.events.iter().any(|event| {
                     matches!(
@@ -1902,7 +1924,6 @@ impl Shell {
                 })
             });
         if exit {
-            egui::Popup::close_all(ui.ctx());
             output.commands.push(ShellCommand::ToggleFullscreen);
             return;
         }
@@ -2562,6 +2583,15 @@ impl Shell {
                             &t!("shell-menu-rom-hacks"),
                             model.game.is_some(),
                             ShellCommand::FindHacks(None),
+                            out,
+                        );
+                    }
+                    if model.status.patched_rom {
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-export-patched-rom"),
+                            true,
+                            ShellCommand::ExportPatchedRom,
                             out,
                         );
                     }

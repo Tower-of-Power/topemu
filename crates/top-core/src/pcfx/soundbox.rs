@@ -430,7 +430,7 @@ pub enum Write {
     Ignored,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Channel {
     predictor: i16,
     index: u8,
@@ -452,6 +452,19 @@ top_state::pod_struct!(Channel {
 });
 
 impl Channel {
+    /// Cold start (behavior 2).
+    const POWER_ON: Self = Self {
+        // Reset clears the decoder, the buffered word and the nibble cursor.
+        predictor: 0,
+        index: 0,
+        word: 0,
+        valid: false,
+        nibble: 0,
+        // At cold start there is no pending increment. A later reset keeps one.
+        increment: 0,
+        count: 0,
+    };
+
     /// Consume the next buffered nibble and schedule its increment.
     fn decode(&mut self, divider: u8, interpolate: bool, held_in_reset: bool) {
         let code = (self.word >> (4 * self.nibble)) & 0xF;
@@ -493,7 +506,7 @@ impl Channel {
 }
 
 /// Smoothing state of one ADPCM gain (one channel, one side).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct GainFilter {
     input: u64,
     output: u64,
@@ -505,6 +518,12 @@ top_state::pod_struct!(GainFilter {
 });
 
 impl GainFilter {
+    /// Reset clears the filter history (behavior 2), so a gain rises from silence.
+    const RESET: Self = Self {
+        input: 0,
+        output: 0,
+    };
+
     /// Emit with the current gain, then advance the filter towards `register`.
     fn apply(&mut self, predictor: i16, register: u8) -> i16 {
         // Output never exceeds unity, so the quotient fits the predictor range.
@@ -614,8 +633,8 @@ impl SoundBox {
             control: 0,
             adpcm_volume: [[0; 2]; 2],
             line_volume: [0; 2],
-            channels: [Channel::default(); 2],
-            filters: [[GainFilter::default(); 2]; 2],
+            channels: [Channel::POWER_ON; 2],
+            filters: [[GainFilter::RESET; 2]; 2],
             adpcm_level: [[0; 2]; 2],
             line: [0; 2],
             countdown: 0,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Neo Geo CD desktop profile and disc preflight.
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
@@ -9,9 +9,12 @@ use sha2::{Digest, Sha256};
 use top_content::{
     DiscEvidence, DiscFamily, DiscIdentification, ImportOptions, IsoDiagnostic, OperaDiagnostic,
     ResidentDisc, Source, StreamOptions,
-    firmware::ngcd::{
-        self, Board, Cause, Diagnostic, Entry, Region, Request, Resolved, Revision, Role,
-        Selection, Strap,
+    firmware::{
+        images,
+        ngcd::{
+            self, Board, Cause, Diagnostic, Entry, Region, Request, Resolved, Revision, Role,
+            Selection, Strap,
+        },
     },
 };
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
@@ -225,23 +228,9 @@ pub(crate) struct Inventory(Vec<(Entry, PathBuf)>);
 
 impl Inventory {
     pub(crate) fn scan(folder: &Path) -> Self {
-        let mut files: Vec<_> = fs::read_dir(folder)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| {
-                let kind = entry.file_type().ok()?;
-                if !(kind.is_file() || kind.is_symlink()) {
-                    return None;
-                }
-                let path = entry.path();
-                Some((ngcd::inspect(&path).ok()??, path))
-            })
-            .collect();
-        files.sort_by(|(a, ap), (b, bp)| {
-            (a.revision == Some(Revision::Universe32), ap)
-                .cmp(&(b.revision == Some(Revision::Universe32), bp))
-        });
+        let mut files = ngcd::scan(folder);
+        // A stable sort keeps loose files before archive members.
+        files.sort_by_key(|(entry, _)| entry.revision == Some(Revision::Universe32));
         Self(files)
     }
 
@@ -265,12 +254,14 @@ impl Inventory {
                     Some((path, Ok(entry))) => (
                         format!(
                             "{} · {}",
-                            filename(path),
+                            images::label(path),
                             entry.revision.map_or("Verified zoom ROM", revision_name)
                         ),
                         false,
                     ),
-                    Some((path, Err(error))) => (format!("{} · {error}", filename(path)), true),
+                    Some((path, Err(error))) => {
+                        (format!("{} · {error}", images::label(path)), true)
+                    }
                     None => (format!("Missing · {}", slot.files()), true),
                 };
                 BiosRow {
@@ -379,6 +370,7 @@ pub(crate) struct PreparedUniverseCardJob {
     save_dir: PathBuf,
 }
 
+#[expect(clippy::result_large_err, reason = "Cold launch-error path.")]
 pub(crate) fn stage_universe_card_prep(
     config: &Config,
     key: &str,
