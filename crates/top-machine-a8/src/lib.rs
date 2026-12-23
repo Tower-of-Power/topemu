@@ -253,7 +253,7 @@ pub use top_a8::{
     controller::{ControllerChange, ControllerKind, Direction, Joystick, Paddle},
     controller_peripherals::xg1::Xg1Levels,
     keyboard::{Key as MatrixKey, Modifier as KeyboardModifier},
-    mmu::{Region, RomImages},
+    mmu::{Io, Region, RomImages},
     profile::{BoardProfile, Boot, LaunchError, Model, VideoStandard},
     xegs::MissingGameRom,
 };

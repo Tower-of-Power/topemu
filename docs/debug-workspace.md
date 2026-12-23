@@ -44,6 +44,27 @@ hexadecimal. Undo and redo require a matching machine state at the same
 cut. See the [mutation rules](debug-mutation.md) for storage masks, register
 restrictions and the effect on session integrity.
 
+## Watch values while the game runs
+
+The **RAM watch** list sits below the search in the **Search** panel. A row is
+a physical space, a hexadecimal offset, a width, a byte order, a sign and a
+label of your choice. The list holds up to 64 rows.
+
+1. Choose **Watch** beside a search match to add it with the format of the
+   search. Or fill in **Watch storage**, **Watch hex offset** and the format
+   under the list and choose **Add watch**.
+2. Let the game run. Each row shows its value now, in decimal, and the value
+   it had before its last change. Reading a watch changes nothing in the
+   machine.
+3. Type in the first cell of a row to name it. **Remove** takes the row off
+   the list.
+4. Pause and choose **Freeze** in a row to hold its bytes as they are. It is
+   the same freeze as the one of a search match and is listed under
+   **Edit & freeze**.
+
+A row reads `not readable` when the session refuses the read. The list is
+kept while the debugger is open and is not saved with the game yet.
+
 ## Measure a run
 
 Start capture before the event of interest, then run or step and pause to

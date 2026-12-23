@@ -173,7 +173,7 @@ impl PortLines {
 }
 
 /// Stick, two side buttons and keypad of a hand controller.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HandController {
     directions: u8,
     keys: u16,
@@ -188,7 +188,21 @@ pod_struct!(HandController {
     4 => right_fire: bool,
 });
 
+impl Default for HandController {
+    fn default() -> Self {
+        Self::RELEASED
+    }
+}
+
 impl HandController {
+    /// Every contact open.
+    pub const RELEASED: Self = Self {
+        directions: 0,
+        keys: 0,
+        left_fire: false,
+        right_fire: false,
+    };
+
     /// Close or open one direction contact. Several may be closed together.
     pub const fn set_direction(&mut self, direction: Direction, pressed: bool) {
         let mask = 1 << direction as u8;
@@ -260,7 +274,7 @@ pub enum Pin9Edge {
 }
 
 /// Two-phase rotary encoder: speed roller, steering wheel or one ball axis.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Encoder {
     phase: u8,
 }
@@ -269,7 +283,17 @@ pod_struct!(Encoder {
     1 => phase: u8 => 0..4,
 });
 
+impl Default for Encoder {
+    fn default() -> Self {
+        Self::REST
+    }
+}
+
 impl Encoder {
+    /// The phase with both pins at the released level. The phase a real
+    /// encoder rests in is wherever it was left.
+    pub const REST: Self = Self { phase: 0 };
+
     /// Level of pin 7 for the current quadrature phase.
     #[must_use]
     pub const fn pin7(self) -> bool {
@@ -310,7 +334,7 @@ impl Encoder {
 /// Super Action Controller: a hand controller with two more triggers and a
 /// speed roller (note 3). Yellow and red are the hand controller's left and
 /// right fire.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SuperAction {
     pub hand: HandController,
     pub roller: Encoder,
@@ -325,7 +349,21 @@ pod_struct!(SuperAction {
     4 => blue: bool,
 });
 
+impl Default for SuperAction {
+    fn default() -> Self {
+        Self::RELEASED
+    }
+}
+
 impl SuperAction {
+    /// Every contact open and the roller at rest.
+    pub const RELEASED: Self = Self {
+        hand: HandController::RELEASED,
+        roller: Encoder::REST,
+        purple: false,
+        blue: false,
+    };
+
     /// Press or release the purple trigger.
     pub const fn set_purple(&mut self, pressed: bool) {
         self.purple = pressed;
@@ -353,7 +391,7 @@ impl SuperAction {
 }
 
 /// Expansion Module #2: steering wheel and accelerator pedal (note 4).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DrivingModule {
     pub wheel: Encoder,
     pedal: bool,
@@ -364,7 +402,19 @@ pod_struct!(DrivingModule {
     2 => pedal: bool,
 });
 
+impl Default for DrivingModule {
+    fn default() -> Self {
+        Self::RELEASED
+    }
+}
+
 impl DrivingModule {
+    /// Pedal up and the wheel at rest.
+    pub const RELEASED: Self = Self {
+        wheel: Encoder::REST,
+        pedal: false,
+    };
+
     /// Press or release the pedal.
     pub const fn set_pedal(&mut self, pressed: bool) {
         self.pedal = pressed;
@@ -421,7 +471,7 @@ pod_enum!(RollerSwitch: u8 { Roller = 0, Joystick = 1 });
 
 /// Roller Controller: a ball with two encoders, occupying both connectors
 /// and carrying two hand controllers (note 5).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Roller {
     pub switch: RollerSwitch,
     pub horizontal: Encoder,
@@ -436,7 +486,21 @@ pod_struct!(Roller {
     4 => hands: [HandController; 2],
 });
 
+impl Default for Roller {
+    fn default() -> Self {
+        Self::RELEASED
+    }
+}
+
 impl Roller {
+    /// Switch at ROLLER, the ball at rest and both hand controllers released.
+    pub const RELEASED: Self = Self {
+        switch: RollerSwitch::Roller,
+        horizontal: Encoder::REST,
+        vertical: Encoder::REST,
+        hands: [HandController::RELEASED; 2],
+    };
+
     /// Pin levels on one connector for the selected half. The axis per
     /// connector and the JOYSTICK position follow note 5 (U-4011).
     #[must_use]
@@ -461,7 +525,7 @@ pub enum ControllerBay {
 impl Default for ControllerBay {
     /// A hand controller in each connector, as the console was sold.
     fn default() -> Self {
-        Self::Separate([PortDevice::Hand(HandController::default()); 2])
+        Self::Separate([PortDevice::Hand(HandController::RELEASED); 2])
     }
 }
 
@@ -478,12 +542,7 @@ impl ControllerBay {
 
 const _: () = {
     // Two keys read as the AND of their codes: 1 and 2 give the code of 7.
-    let mut hand = HandController {
-        directions: 0,
-        keys: 0,
-        left_fire: false,
-        right_fire: false,
-    };
+    let mut hand = HandController::RELEASED;
     hand.set_key(Key::Digit1, true);
     hand.set_key(Key::Digit2, true);
     assert!(hand.key_code() == KEY_CODES[Key::Digit7 as usize]);

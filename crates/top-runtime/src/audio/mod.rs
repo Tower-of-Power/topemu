@@ -23,7 +23,9 @@
 //!    `1 / TREND_STEP` fields, is above `FOLLOW_TREND` (rule 1 is saturated and
 //!    the queue is still falling), or at once when one field leaves the queue
 //!    below `LOW_FILL` of the target. A queue that is still priming is not
-//!    read. One late field meets neither condition: the pacer recovers it and
+//!    read, and neither is a field submitted without an observation of its
+//!    host time: a single step waits for the user, not for the machine. One
+//!    late field meets neither condition: the pacer recovers it and
 //!    the queue absorbs it.
 //! 3. **The slowdown is learned from the queue.** While following, the output
 //!    is stretched by `1 + slowdown`. Each field adds
@@ -924,12 +926,9 @@ impl Audio {
         self.observed = None;
     }
 
-    /// Record the field about to be submitted at the last observed host time.
-    fn note_pace(&mut self, pcm: &PcmQueue) {
+    /// Record the observed field about to be submitted.
+    fn note_pace(&mut self, now: Duration, pcm: &PcmQueue) {
         self.emulated += pcm.seconds();
-        let Some(now) = self.observed else {
-            return;
-        };
         if let Some(last) = self.fields.back_mut().filter(|last| last.0 == now) {
             last.1 = self.emulated;
         } else {
@@ -953,8 +952,24 @@ impl Audio {
     /// Rules 2 to 5: the source step per output sample that the learned
     /// slowdown asks for, before fill control.
     fn follow(&mut self, pcm: &PcmQueue, priming: bool) -> f64 {
-        self.note_pace(pcm);
         let target = frames_as_f64(self.target);
+        // A field submitted without an observation of its host time, as a
+        // single step is, teaches nothing: the time between steps is the
+        // user's, not the machine's.
+        if let Some(now) = self.observed.take() {
+            self.note_pace(now, pcm);
+            self.learn(pcm, priming, target);
+        }
+        if !self.following() {
+            return 1.0;
+        }
+        let base = 1.0 / (1.0 + self.slowdown);
+        let excess = self.average_fill(pcm, base) / target - 1.0;
+        base + (1.0 - base) * (excess / OVERFILL).clamp(0.0, 1.0)
+    }
+
+    /// Rules 2 to 4: read the queue before one observed field is written.
+    fn learn(&mut self, pcm: &PcmQueue, priming: bool, target: f64) {
         // A queue that is still priming says nothing about the machine.
         let error = if priming {
             0.0
@@ -968,7 +983,7 @@ impl Audio {
             self.full_speed_since = None;
         }
         if !self.following() {
-            return 1.0;
+            return;
         }
         if danger
             && let Some(pace) = self
@@ -988,9 +1003,6 @@ impl Audio {
             self.slowdown -= RESIDUE_LEAK;
         }
         self.slowdown = self.slowdown.clamp(0.0, MAX_SLOWDOWN);
-        let base = 1.0 / (1.0 + self.slowdown);
-        let excess = self.average_fill(pcm, base) / target - 1.0;
-        base + (1.0 - base) * (excess / OVERFILL).clamp(0.0, 1.0)
     }
 
     /// Average fill across the field about to be submitted, if it were

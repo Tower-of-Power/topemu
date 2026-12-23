@@ -224,9 +224,15 @@ impl Standard {
 }
 
 /// Latch of the `MegaCart`: the bank shown at `$C000–FFFF`.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MegaCartState {
     bank: u8,
+}
+
+impl Default for MegaCartState {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
 }
 
 pod_struct!(MegaCartState {
@@ -234,6 +240,9 @@ pod_struct!(MegaCartState {
 });
 
 impl MegaCartState {
+    /// Bank 0 in the switchable window (note 2).
+    pub const POWER_ON: Self = Self { bank: 0 };
+
     /// Bank shown in the switchable window.
     #[must_use]
     pub const fn bank(self) -> u8 {
@@ -263,7 +272,7 @@ impl MegaCart {
             Ok(count) if supported => Ok(Self {
                 rom,
                 banks: count,
-                state: MegaCartState::default(),
+                state: MegaCartState::POWER_ON,
             }),
             _ => Err(CartridgeError::UnsupportedBankCount {
                 board: BoardKind::MegaCart,
@@ -348,17 +357,19 @@ pod_struct!(ActivisionState {
 });
 
 impl Default for ActivisionState {
-    /// Bank 0 and both lines released, the idle state of an I²C bus.
     fn default() -> Self {
-        Self {
-            bank: 0,
-            scl: true,
-            sda: true,
-        }
+        Self::POWER_ON
     }
 }
 
 impl ActivisionState {
+    /// Bank 0 and both lines released, the idle state of an I²C bus.
+    pub const POWER_ON: Self = Self {
+        bank: 0,
+        scl: true,
+        sda: true,
+    };
+
     /// Bank shown in the switchable window.
     #[must_use]
     pub const fn bank(self) -> u8 {
@@ -446,7 +457,7 @@ impl Activision {
         Ok(Self {
             rom,
             eeprom,
-            state: ActivisionState::default(),
+            state: ActivisionState::POWER_ON,
         })
     }
 

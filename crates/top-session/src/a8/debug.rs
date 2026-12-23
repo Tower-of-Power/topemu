@@ -28,6 +28,8 @@
 //! armed, because ANTIC's raster runs freely. A System Reset during such a step
 //! restarts the raster, and the step still ends at its tick.
 //!
+//! The memory views and the PIA are in the `memory` module.
+//!
 //! Interrupt selectors are not offered: the board reports an NMI and an `/IRQ`
 //! but not their sources.
 
@@ -41,9 +43,9 @@ use top_core::{
     a5200::debug_bus::Position,
 };
 use top_host_api::{
-    AddressSpace, BeamPosition, BeamTarget, DebugCpu, DebugError, LastWriter, ListingLine,
-    Location, Probe, Register, Rule, RuleHit, RuleId, RuleOptions, RuleSelector, RuleStatus,
-    RuleTrigger, SourceId, StepUnit,
+    A8ProbeExt, AddressSpace, BeamPosition, BeamTarget, DebugCpu, DebugError, LastWriter,
+    ListingLine, Location, Probe, Register, Rule, RuleHit, RuleId, RuleOptions, RuleSelector,
+    RuleStatus, RuleTrigger, SourceId, StepUnit,
 };
 use top_probe::{
     expression::{
@@ -54,13 +56,14 @@ use top_probe::{
 };
 
 use super::{
-    A8Operation, A8Session, VideoStandard,
+    A8Operation, A8Session, VideoStandard, memory,
+    memory::Writers,
     observe::{A8Observer, RULE},
 };
 use crate::a5200::rules::{ArmedRule, Goal, PendingStep};
 
 pub(super) const SALLY: SourceId = SourceId(0);
-const BUS: AddressSpace = AddressSpace(0);
+pub(super) const BUS: AddressSpace = AddressSpace(0);
 const COLOUR_TICKS: u64 = 45;
 const LINE_CLOCKS: u16 = 228;
 const LINE_TICKS: u64 = LINE_CLOCKS as u64 * COLOUR_TICKS;
@@ -283,11 +286,24 @@ impl Probe for A8Session {
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
-        &[(BUS, "CPU bus")]
+        memory::SPACES
     }
 
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
-        (space == BUS).then_some(0x1_0000)
+        memory::memory_len(space)
+    }
+
+    /// Nothing is editable yet.
+    fn editable_spaces(&self) -> Vec<AddressSpace> {
+        Vec::new()
+    }
+
+    fn a8_ext(&self) -> Option<&dyn A8ProbeExt> {
+        Some(self)
+    }
+
+    fn a8_ext_mut(&mut self) -> Option<&mut dyn A8ProbeExt> {
+        Some(self)
     }
 
     fn io_space(&self, master: SourceId) -> Option<AddressSpace> {
@@ -477,7 +493,11 @@ impl Probe for A8Session {
             return Err(DebugError::InvalidTarget);
         }
         for (address, byte) in (address..).zip(out) {
-            *byte = self.peek_cpu(u16::try_from(address).map_err(|_| DebugError::InvalidTarget)?);
+            *byte = if space == BUS {
+                self.peek_cpu(u16::try_from(address).map_err(|_| DebugError::InvalidTarget)?)
+            } else {
+                self.peek_physical(space, address)?
+            };
         }
         Ok(())
     }
@@ -549,8 +569,31 @@ impl Probe for A8Session {
         self.native_field()
     }
 
-    fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
-        Err(DebugError::Unsupported)
+    fn last_writer_tracking(&self) -> Option<bool> {
+        Some(self.tracks_writers())
+    }
+
+    fn set_last_writer_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        if enabled != self.tracks_writers() {
+            self.debugger().obs.writers = enabled.then(|| Writers::new(cut));
+        }
+        self.detach_idle_observer();
+        Ok(())
+    }
+
+    fn last_writer_storage(
+        &self,
+        space: AddressSpace,
+        address: u64,
+    ) -> Option<(AddressSpace, u64)> {
+        self.writer_storage(space, address)
+    }
+
+    fn last_writer(&self, space: AddressSpace, offset: u64) -> Result<LastWriter, DebugError> {
+        self.admit_debug()?;
+        self.writer(space, offset)
     }
 
     fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
