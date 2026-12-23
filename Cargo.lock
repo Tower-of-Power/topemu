@@ -3357,9 +3357,11 @@ dependencies = [
  "top-cart",
  "top-cheats",
  "top-clio",
+ "top-disc",
  "top-dspp",
  "top-gb-apu",
  "top-gb-ppu",
+ "top-gba",
  "top-gsu",
  "top-gtia",
  "top-hg51b",
@@ -3389,6 +3391,7 @@ dependencies = [
  "top-ngp",
  "top-opn2",
  "top-opnb",
+ "top-pce",
  "top-pokey",
  "top-ppu",
  "top-psg",
@@ -3425,6 +3428,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-disc"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "top-dspp"
 version = "0.1.0"
 dependencies = [
@@ -3452,6 +3462,21 @@ name = "top-gb-ppu"
 version = "0.1.0"
 dependencies = [
  "top-bus",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
+name = "top-gba"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "top-agb-ppu",
+ "top-arm",
+ "top-audio",
+ "top-bus",
+ "top-cart",
+ "top-gb-apu",
  "top-state",
  "top-time",
 ]
@@ -3710,8 +3735,15 @@ dependencies = [
 name = "top-md"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
+ "top-audio",
  "top-bus",
+ "top-cart",
+ "top-io",
+ "top-sms",
  "top-state",
+ "top-time",
+ "top-vdp",
 ]
 
 [[package]]
@@ -3812,6 +3844,20 @@ dependencies = [
 name = "top-opnb"
 version = "0.1.0"
 dependencies = [
+ "top-state",
+ "top-time",
+]
+
+[[package]]
+name = "top-pce"
+version = "0.1.0"
+dependencies = [
+ "top-audio",
+ "top-bus",
+ "top-cart",
+ "top-huc6270",
+ "top-huc6280",
+ "top-hucpsg",
  "top-state",
  "top-time",
 ]
