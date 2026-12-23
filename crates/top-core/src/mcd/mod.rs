@@ -837,9 +837,13 @@ impl CdIsland {
         self.c.gate.word.peek_main_window(offset, &self.c.word)
     }
 
-    /// The Word RAM view of the Sub CPU. An access in flight keeps the view it
-    /// was granted. The next one takes the gate's mode, so a latch left by an
-    /// earlier cycle does not count while the Sub is held or stopped.
+    /// The Word RAM view of the Sub CPU for the debugger pane.
+    ///
+    /// Use the latched `lines.word_mode` only while a granted Sub access to
+    /// Word RAM is in flight, and the gate's mode otherwise. Both halves are
+    /// needed, so do not reduce this to one of them: a mode change does not
+    /// reach the access already granted, and the latch is stale once that
+    /// access ends, for example while the Sub is held or stopped.
     fn sub_word_view(&self) -> word::Mode {
         let cycle = &self.c.cycle;
         let in_flight = cycle.phase() == top_bus::RecordPhase::Granted
