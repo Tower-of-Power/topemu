@@ -119,7 +119,8 @@ Rules (claims 10 to 13):
    `$F2` internal error. After one of them the adapter sends no reply and searches for a new packet.
    When a packet has both an unknown command and a wrong checksum, \[2\] reports `$F1`.
 2. `$F2` has two known causes: the transfer buffer is full, or the command was cancelled because the
-   console was silent for more than about 2 s but less than the 3 s of the sleep timer.
+   console was silent for more than about 2 s but less than the 3 s of the sleep timer. Both come from a
+   comment in \[2\]; no code there raises this error (U-3782).
 3. The sender repeats the whole packet after a transport error. The number of attempts and the pause
    are the console's choice; the sources give different numbers.
 4. The byte after acknowledge 2 must be `$4B`. If it is not, the adapter drops the command, sends no
@@ -319,7 +320,7 @@ Color cannot do these transfers, but the command itself works in 8-bit mode and 
 | `$16` that cannot disconnect | Error 0 | Never fails; a comment says 2 | Cannot occur offline (U-3784) |
 | `$14` with no call | Fails at once | Fails after 1 s | \[1\] (U-3788) |
 | Call type 16 on blue | Accepted | Error 2 | \[1\] (U-3783) |
-| `$10` with other data | Error 2 | Red accepts more than 8 bytes that begin with `NINTENDO` and echoes 8. All accept a second, 32-byte phrase | Error 2 except the red case. The phrase is not needed |
+| `$10` with other data | Error 2 | Red accepts more than 8 bytes that begin with `NINTENDO` and echoes 8. All accept a second, 32-byte phrase | Error 2 except the red case. The phrase is not needed: \[1\] documents only `NINTENDO`, and \[3\] sends only that (`ma_bios.c` 201–208) |
 | `$17` without a phone | `$FF` | Never returned | \[1\] |
 | `$25`, `$26` | Described | Not implemented | \[1\] |
 | `$3F` | Test state | Error 1 | \[1\] (U-3785) |
@@ -335,8 +336,9 @@ State on `main` at `26162cf19`.
   `SerialTopology` in `crates/top-gb/src/link.rs` has no value for it.
 - **Model**: the printer of #818, `crates/top-gb/src/printer.rs`. It offers `reply()` for the next bit
   that the console samples, `shift()` for each clock edge, `advance()` and `deadline()` for its
-  timers, and `valid()` for loaded state. The pair machine calls them in `step` and `deliver`. This
-  device fits the same five operations.
+  timers, and `valid()` for loaded state. The pair machine calls `advance()` and `reply()` in
+  `step`, `shift()` in `deliver`, `deadline()` when it schedules, and `valid()` when it validates a cut.
+  This device fits the same five operations.
 
 The reply byte of the next transfer depends on the byte just completed, so it must be ready when that
 byte ends. The clock edge reaches the device one tick later than the console, and the next bit comes at
@@ -459,7 +461,7 @@ The page places its content in the public domain.
 `ref: REONTeam/libmobile@0704f56902f23b7ebf05c82c222e0e145e3140b6`
 
 \[3\] mid-kid, [libma](https://github.com/mid-kid/libma), a decompilation of the vendor's client library.
-`ref: mid-kid/libma@8a32cf4cdcc2b57ac66060f26cd21f14b832810f`
+`ref: mid-kid/libma4f5360e1625e75660a7e166c1c01b8cc400c42c2@`
 
 \[4\] zenaror, [MAGB-TestSuite](https://github.com/zenaror/MAGB-TestSuite).
-`ref: zenaror/MAGB-TestSuite@4f5360e1625e75660a7e166c1c01b8cc400c42c2:gbdk/docs/protocol-notes.md`
+`ref: zenaror/MAGB-TestSuite@8a32cf4cdcc2b57ac66060f26cd21f14b832810f:gbdk/docs/protocol-notes.md`
