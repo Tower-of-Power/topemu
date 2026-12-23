@@ -46,6 +46,7 @@ pub mod patch;
 pub mod pce;
 pub mod pcfx;
 mod region;
+pub mod rom_overlay;
 pub mod snes;
 mod snes_msu1;
 
