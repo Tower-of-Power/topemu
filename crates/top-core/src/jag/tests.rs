@@ -591,6 +591,129 @@ fn a_headerless_image_runs_from_the_cartridge_window_and_keeps_an_eeprom() {
     }
 }
 
+/// Code that starts the board's USB controller, passes a word through its RAM,
+/// programs a word of flash and starts an erase.
+fn skunkboard_system(execution: super::ExecutionProfile) -> System<Jag> {
+    fn store(code: &mut Vec<u8>, writes: &[(u32, u16)]) {
+        for (addr, value) in writes {
+            code.extend_from_slice(&[0x33, 0xfc]);
+            code.extend_from_slice(&value.to_be_bytes());
+            code.extend_from_slice(&addr.to_be_bytes());
+        }
+    }
+
+    let mut code = Vec::new();
+    store(
+        &mut code,
+        &[
+            (0x00f0_0000, 0x001b), // ROMHI and a 16-bit cartridge
+            (0x00f0_0002, 0x100c),
+            (0x00c0_0000, 0x7bad),
+            (0x00c0_0000, 0x4004),
+            (0x00c0_0000, 0x1800),
+            (0x0080_0000, 0x5807),
+            (0x00c0_0000, 0x4000),
+            (0x00c0_0000, 0x1800),
+            (0x0080_036a, 0x9098),
+            (0x0080_1c94, 0xc501),
+            (0x0080_036a, 0x8088),
+            (0x0080_4000, 0x1234),
+        ],
+    );
+    // Longer than the time to program a word.
+    code.extend_from_slice(&[0x4e, 0x71].repeat(64));
+    for (from, to) in [(0x00c0_0000_u32, 0x1000_u32), (0x0080_4000, 0x1002)] {
+        code.extend_from_slice(&[0x33, 0xf9]);
+        code.extend_from_slice(&from.to_be_bytes());
+        code.extend_from_slice(&to.to_be_bytes());
+    }
+    store(
+        &mut code,
+        &[
+            (0x0080_036a, 0x9098),
+            (0x0080_1c94, 0xc501),
+            (0x0080_036a, 0x8008),
+            (0x0080_036a, 0x9098),
+            (0x0080_1c94, 0xc501),
+            (0x0080_8000, 0x8480),
+        ],
+    );
+    code.extend_from_slice(&[0x60, 0xfe]);
+
+    let mut firmware = firmware(Profile::default());
+    let mut rom = firmware.console.bytes.to_vec();
+    rom[0x100..0x100 + code.len()].copy_from_slice(&code);
+    firmware.console = Image::new(&rom);
+    let board = super::Cartridge::skunkboard(&[0; 0x2000]).unwrap();
+    power_on_with_profile(firmware, Some(board), execution)
+}
+
+#[test]
+fn a_skunkboard_answers_the_window_and_keeps_its_flash() {
+    use super::{ExecutionProfile, SaveKind};
+
+    for execution in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+        let mut dense = skunkboard_system(execution);
+        let s = dense.jag_timebase().system_period().get();
+        let split = dense.jag_turn_cut(Time::jag(3000 * s)).unwrap().edge;
+        let end = dense.jag_turn_cut(Time::jag(20_000 * s)).unwrap().edge;
+        run(&mut dense, &mut Play, end);
+        assert_eq!(&dense.jag_dram()[0x1000..0x1004], &[0x58, 0x07, 0x12, 0x34]);
+        let save = dense.jag_save_image(SaveKind::Cartridge).unwrap();
+        assert_eq!((save.bytes.len(), save.generation), (0x80_0000, 1));
+        assert_eq!(save.bytes[0x4000..0x4004], [0x12, 0x34, 0xff, 0xff]);
+        // The erase runs for 0.4 seconds.
+        let board = dense.machine.sys.board.cart.skunkboard.as_ref().unwrap();
+        assert!(board.deadline().is_some_and(|due| due > end));
+
+        // Before and after the split the board is in different steps.
+        let mut sliced = skunkboard_system(execution);
+        run(&mut sliced, &mut Play, split);
+        let mut slot = sliced.slot();
+        sliced.save(&mut slot).unwrap();
+        run(&mut sliced, &mut Play, end);
+        sliced.load(&mut slot).unwrap();
+        run(&mut sliced, &mut Play, end);
+        assert_eq!(position(&sliced), position(&dense));
+
+        // A File in the middle of the erase, into a machine at power-on.
+        let file = file_image(&dense);
+        let mut fresh = skunkboard_system(execution);
+        let mut tools = fresh.jag_file_tools().unwrap();
+        fresh.jag_load_file(&file, &mut tools).unwrap();
+        assert_eq!(position(&fresh), position(&dense));
+    }
+}
+
+#[test]
+fn a_skunkboard_is_another_machine_and_starts_from_its_saved_flash() {
+    let mut firmware = firmware(Profile::default());
+    let image = [0; 0x2000];
+    let plain = System::jag_power_on(firmware.clone(), Some(&image), 0, NonZeroU64::MIN).unwrap();
+    let start = |firmware: &Firmware| {
+        let board = super::Cartridge::skunkboard(&image).unwrap();
+        System::jag_power_on_cartridge(firmware.clone(), Some(board), 0, NonZeroU64::MIN)
+    };
+    let mut board = start(&firmware).unwrap();
+    assert_ne!(plain.jag_state_identity().0, board.jag_state_identity().0);
+
+    let mut flash = vec![0xff; 0x80_0000];
+    flash[0x2000] = 0x42;
+    assert!(!board.jag_seed_save(super::SaveKind::Cartridge, &flash[1..]));
+    assert!(board.jag_seed_save(super::SaveKind::Cartridge, &flash));
+    let save = board.jag_save_image(super::SaveKind::Cartridge).unwrap();
+    assert!(save.bytes == flash);
+
+    // Memory Track is a cartridge of its own.
+    firmware = self::firmware(Profile {
+        board: Board::Cd,
+        ..Profile::default()
+    });
+    assert!(start(&firmware).is_ok());
+    firmware.memory_track = Some(super::MemoryTrack::Am29f010);
+    assert!(start(&firmware).is_err());
+}
+
 #[test]
 fn sideload_is_refused_for_retail_roms_and_integrity_mode() {
     let mut retail = firmware(Profile::default());

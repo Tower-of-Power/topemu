@@ -149,16 +149,16 @@ fn overlapping_sh_and_cd_grants_complete_cd_once_in_either_priority_order() {
                     s.run_until(&mut trace, t, &mut recovery),
                     RunOutcome::Reached(t)
                 );
-                let links = &s.machine.sys.links;
-                links.x.pair_comm_cycle.pending_effect()?;
-                links.cd.main_effect()
+                let sys = &s.machine.sys;
+                sys.slot.link.pair_comm_cycle.pending_effect()?;
+                sys.expansion.link.main_effect()
             })
             .expect("overlapping SH COMM and Main CD gate grants");
         trace.obs.effects.clear();
         reach(&mut s, &mut trace, effect);
-        assert_eq!(s.machine.sys.links.cd.main_effect(), Some(effect));
+        assert_eq!(s.machine.sys.expansion.link.main_effect(), Some(effect));
         reach(&mut s, &mut trace, effect + 1);
-        assert_eq!(s.machine.sys.links.cd.main_effect(), None);
+        assert_eq!(s.machine.sys.expansion.link.main_effect(), None);
         reach(&mut s, &mut trace, effect + 21);
         let reads: Vec<_> = trace
             .obs
@@ -196,7 +196,7 @@ fn vres_during_prg_grant_at_line_end_keeps_one_effect() {
         assert!(trace.obs.effects.is_empty(), "{:?}", trace.obs.effects);
         let granted = reset >= grant;
         assert_eq!(
-            s.machine.sys.links.cd.main_effect(),
+            s.machine.sys.expansion.link.main_effect(),
             granted.then_some(end),
             "reset at {reset}"
         );
@@ -206,10 +206,10 @@ fn vres_during_prg_grant_at_line_end_keeps_one_effect() {
         reach(&mut s, &mut trace, end + 200);
         let m = &s.machine.sys;
         assert!(m.md.system_reset_asserted());
-        assert_eq!(m.links.x.map.vres_at, Some(reset));
-        assert_eq!(m.links.x.map.irq.levels(), [14; 2]);
-        assert!(m.links.x.map.released);
-        assert_eq!(m.links.cd.main_effect(), None);
+        assert_eq!(m.slot.link.map.vres_at, Some(reset));
+        assert_eq!(m.slot.link.map.irq.levels(), [14; 2]);
+        assert!(m.slot.link.map.released);
+        assert_eq!(m.expansion.link.main_effect(), None);
         let writes: Vec<_> = trace
             .obs
             .effects
@@ -246,14 +246,14 @@ fn sub_res0_then_sres_preserve_the_adapter_and_partial_fifo() {
     }
     write(&mut sub, 0xff_8020, 0x5678);
     sub.extend([0x30, 0x39, 0, 8, 0, 0, 0x60, 0xfe]);
-    s.machine.sys.cd.blocks_mut(|b| {
+    s.machine.sys.expansion.island.blocks_mut(|b| {
         if b.id().key == 1 {
             assert!(b.write(0, &sub));
         }
     });
     let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
     reach(&mut s, &mut trace, 10_000);
-    s.machine.sys.cd.assert_sub_held();
+    s.machine.sys.expansion.island.assert_sub_held();
     let mut slot = s.slot();
     s.save(&mut slot).unwrap();
     s.load(&mut slot).unwrap();
@@ -276,10 +276,10 @@ fn sub_res0_then_sres_preserve_the_adapter_and_partial_fifo() {
     ];
     assert_eq!(sub_reads, once.repeat(2));
     let m = &s.machine.sys;
-    assert!(m.links.x.map.aden && m.links.x.map.released);
-    assert_eq!(m.links.x.map.vres_at, None);
-    m.x.assert_sh_pins([1; 2], [0; 2]);
-    let fifo = m.x.cd_fifo();
+    assert!(m.slot.link.map.aden && m.slot.link.map.released);
+    assert_eq!(m.slot.link.map.vres_at, None);
+    m.slot.island.assert_sh_pins([1; 2], [0; 2]);
+    let fifo = m.slot.island.cd_fifo();
     assert!(fifo.armed && !fifo.pin);
     assert_eq!((fifo.count, fifo.write, fifo.read), (5, 3, 0));
     assert_eq!(&fifo.blocks[0][..3], &[0x8123, 0x8124, 0x8125]);
@@ -296,14 +296,14 @@ fn adapter_res_clears_irqs_but_keeps_queued_words_and_warm_vectors() {
     let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
     reach(&mut s, &mut trace, 5500);
     let m = &s.machine.sys;
-    assert!(!m.links.x.map.released);
-    assert_eq!(m.links.x.map.irq.command(), 0);
-    m.x.assert_sh_pins([2; 2], [0; 2]);
-    let fifo = m.x.cd_fifo();
+    assert!(!m.slot.link.map.released);
+    assert_eq!(m.slot.link.map.irq.command(), 0);
+    m.slot.island.assert_sh_pins([2; 2], [0; 2]);
+    let fifo = m.slot.island.cd_fifo();
     assert_eq!((fifo.count, fifo.ready, fifo.read), (4, 1, 0));
     assert!(fifo.armed && fifo.pin);
     reach(&mut s, &mut trace, 13000);
-    assert!(s.machine.sys.links.x.map.released);
+    assert!(s.machine.sys.slot.link.map.released);
     for chip in [3, 4] {
         let vectors: Vec<_> = trace
             .obs
@@ -334,9 +334,9 @@ fn vres_does_not_cancel_a_sampled_dma_word() {
             s.machine.sys.md.queue_reset_for_test(reset, true);
             reach(&mut s, &mut trace, 8000);
             let m = &s.machine.sys;
-            m.x.assert_sh_pins([1; 2], [14; 2]);
-            assert!(m.links.x.map.released);
-            assert_eq!(m.x.cd_fifo().read, 4);
+            m.slot.island.assert_sh_pins([1; 2], [14; 2]);
+            assert!(m.slot.link.map.released);
+            assert_eq!(m.slot.island.cd_fifo().read, 4);
             let actual = trace.obs.dma();
             assert_eq!(actual, dma);
         }
@@ -359,7 +359,7 @@ fn res_revokes_dma_but_settles_physical_grants_once() {
             s.load(&mut saved).unwrap();
             trace.obs = Trace::default();
             reach(&mut s, &mut trace, reset);
-            s.machine.sys.x.receive_res(reset);
+            s.machine.sys.slot.island.receive_res(reset);
             reach(&mut s, &mut trace, reset + 1);
             let mut slot = s.slot();
             s.save(&mut slot).unwrap();
@@ -368,7 +368,7 @@ fn res_revokes_dma_but_settles_physical_grants_once() {
             let expected = grants.partition_point(|&g| g < reset);
             let actual = trace.obs.dma();
             assert_eq!(actual, dma[..expected], "RES at {reset}, grants {grants:?}");
-            let fifo = s.machine.sys.x.cd_fifo();
+            let fifo = s.machine.sys.slot.island.cd_fifo();
             assert_eq!(usize::from(fifo.read), expected.div_ceil(2));
             assert_eq!((fifo.count, fifo.ready), (4, 1));
         }
@@ -385,7 +385,7 @@ fn reset_request_waits_for_main_to_accept_before_revoking_open_video() {
     let mut slot = s.slot();
     for at in (0..4000).step_by(21) {
         reach(&mut s, &mut trace, at);
-        let cycle = &s.machine.sys.links.x.comm_cycle;
+        let cycle = &s.machine.sys.slot.link.comm_cycle;
         if cycle.req().addr != 0xa1_5200 || cycle.phase() != top_bus::RecordPhase::Granted {
             continue;
         }
@@ -398,7 +398,7 @@ fn reset_request_waits_for_main_to_accept_before_revoking_open_video() {
                 .unwrap_or_else(|e| panic!("reset {at}, restore {edge}: {e:?}"));
         }
         assert_eq!(
-            s.machine.sys.links.x.comm_cycle,
+            s.machine.sys.slot.link.comm_cycle,
             top_bus::Transaction::default()
         );
         assert!(s.machine.sys.md.system_reset_asserted());
@@ -418,7 +418,7 @@ fn natural_exhaustion_keeps_both_fifo_blocks_until_consumer_drain() {
         let mut s = machine(main, false);
         let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
         reach(&mut s, &mut trace, 8000);
-        let fifo = s.machine.sys.x.cd_fifo();
+        let fifo = s.machine.sys.slot.island.cd_fifo();
         assert!(!fifo.armed);
         if abort {
             assert_eq!(

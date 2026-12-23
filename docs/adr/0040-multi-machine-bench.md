@@ -673,19 +673,31 @@ asked: the two ends of every possible arrival order.
   waits for it; the bench thread does no emulation of its own in this mode.
   Two seats need two workers.
 - R4. **One thread as an option, and for the debugger.** Early starts are off
-  by default. The host also switches them off while a debugger is attached to
-  any seat or a breakpoint is armed, so that a stop finds every peer at the
-  published cut and E6 stays the rare case of a stop nobody planned. With
-  early starts off a resident seat is called one turn at a time, which is the
-  one-thread order on other threads.
+  by default (`BenchOptions::early_starts`, `BenchCommand::SetEarlyStarts`).
+  They are not used while the bench is paused or a debugger step is under
+  way, so a step, an advance of one side and the end of an interrupted field
+  take exactly one turn each. With early starts off a resident seat is called
+  one turn at a time, which is the one-thread order on other threads.
+- R4a. **The turns of one instant are one unit for the host.** The bench
+  thread takes the turns that began together without pacing, pausing or
+  applying a command between them. A pause, also the one that follows a stop
+  at a field boundary, therefore takes effect behind the last of them, up to
+  one turn per other seat later than on one thread; the timeline is the same
+  and the log says where it stands. The bench rests with a seat early only in
+  the two cases of E6: a stop inside a field and a fault. Changes that wait
+  for the end of a turn then wait for the early seats too, except the one
+  that clears the fault.
 - R5. **The test of §2.12** runs resident seats with delays injected into the
   workers' turns and requires the state hash of every seat, the bench log and
   every report equal to the one-thread run.
 
 Order of work: the law with this amendment; the resident seat with its test;
+the option in `BenchOptions` and the bench thread taking an instant as a unit;
 then the bench thread's own use of the seats (status, saves, rewind captures
-and the debugger, about twenty direct reads) moves behind the handle and the
-option reaches `BenchOptions`.
+and the debugger, about twenty direct reads) moves behind the handle, with a
+tape for the picture, sound and effects of a real session. Until that last
+step the option changes the order of work on one thread and nothing runs
+side by side.
 
 ### 2.13 Cost budget
 

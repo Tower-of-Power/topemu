@@ -10,9 +10,10 @@ use top_core::{
     observe::{InputKind, InstructionStart, StackBoundary, StackFlow, StackLevel},
 };
 use top_host_api::{
-    MAX_PROFILE_FUNCTIONS, MAX_PROFILE_PASS_EVENTS, MAX_PROFILE_PCS, MAX_PROFILE_PENDING_EVENTS,
-    MAX_PROFILE_STACK_DEPTH, MAX_PROFILE_SYMBOL_BYTES, MdProfilerView, ProfileAddress, ProfileCost,
-    ProfileCpu, ProfileFunction, ProfileLoss, ProfilePc,
+    MAX_PROFILE_CALL_NODES, MAX_PROFILE_FUNCTIONS, MAX_PROFILE_PASS_EVENTS, MAX_PROFILE_PCS,
+    MAX_PROFILE_PENDING_EVENTS, MAX_PROFILE_STACK_DEPTH, MAX_PROFILE_SYMBOL_BYTES, MdProfilerView,
+    ProfileAddress, ProfileCallNode, ProfileCallTree, ProfileCost, ProfileCpu, ProfileFunction,
+    ProfileLoss, ProfilePc,
 };
 use top_probe::{listing::Cpu, symbols::Symbols};
 
@@ -113,6 +114,21 @@ struct Frame {
     level: StackLevel,
     return_to: ProfileAddress,
     caller: StackLevel,
+    /// This frame's call path, or `None` when the call tree had no room for it.
+    path: Option<usize>,
+}
+
+/// The parent of a call path that starts a tree.
+const PATH_START: usize = usize::MAX;
+
+/// One node of the call tree: a function reached through one chain of callers.
+#[derive(Clone, Copy)]
+struct CallPath {
+    /// The caller's node, or [`PATH_START`].
+    parent: usize,
+    entry: ProfileAddress,
+    entries: u64,
+    own: ProfileCost,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -134,7 +150,15 @@ struct CpuLog {
     resets: u64,
     start: Option<InstructionStart>,
     root: Option<ProfileAddress>,
+    /// The call path of `root`, or `None` when the call tree had no room for it.
+    root_path: Option<usize>,
     stack: Vec<Frame>,
+    /// The call tree, in first-seen order: a parent precedes its children.
+    paths: Vec<CallPath>,
+    /// Finds a node from its parent and entry.
+    path_index: BTreeMap<(usize, ProfileAddress), usize>,
+    /// Cost of the paths the full tree left out.
+    omitted_paths: ProfileCost,
     future: [Option<Sample>; MAX_PROFILE_PENDING_EVENTS],
 }
 
@@ -211,6 +235,39 @@ impl CpuLog {
     fn forget_context(&mut self) {
         self.stack.clear();
         self.root = None;
+        self.root_path = None;
+    }
+
+    /// The call path of `entry` under `parent`, added when the tree has room.
+    /// A parent the tree left out leaves its callees out too.
+    fn path(&mut self, parent: Option<usize>, entry: ProfileAddress) -> Option<usize> {
+        let parent = parent?;
+        if let Some(&path) = self.path_index.get(&(parent, entry)) {
+            return Some(path);
+        }
+        if self.paths.len() >= MAX_PROFILE_CALL_NODES {
+            return None;
+        }
+        let path = self.paths.len();
+        self.paths.push(CallPath {
+            parent,
+            entry,
+            entries: 0,
+            own: ProfileCost::default(),
+        });
+        self.path_index.insert((parent, entry), path);
+        Some(path)
+    }
+
+    /// Charge one instruction to the call path that ran it.
+    fn credit_path(&mut self, path: Option<usize>, ticks: u64) {
+        if let Some(path) = path
+            && let Some(node) = self.paths.get_mut(path)
+        {
+            add(&mut node.own, ticks);
+        } else {
+            add(&mut self.omitted_paths, ticks);
+        }
     }
 
     fn lose_stack(&mut self) {
@@ -278,11 +335,18 @@ impl CpuLog {
             } else {
                 self.root.filter(|root| root.bank == pc.bank).unwrap_or(pc)
             };
+            // An inferred root that stays the same keeps its path.
+            if self.root != Some(entry) || self.root_path.is_none() {
+                self.root_path = self.path(Some(PATH_START), entry);
+            }
             self.root = Some(entry);
             self.credit_function(entry, ticks, true, true);
+            self.credit_path(self.root_path, ticks);
             return;
         }
 
+        let running = self.stack.last().and_then(|frame| frame.path);
+        self.credit_path(running, ticks);
         for index in (0..self.stack.len()).rev() {
             let entry = self.stack[index].entry;
             self.credit_function(entry, ticks, index + 1 == self.stack.len(), false);
@@ -325,11 +389,25 @@ impl CpuLog {
                     self.forget_context();
                 }
                 let return_bank = start.and_then(|start| start.bank).unwrap_or(bank);
+                // The caller is the running frame, else the inferred root, else
+                // nothing known: the callee then starts a tree of its own.
+                let parent = match self.stack.last() {
+                    Some(frame) => frame.path,
+                    None if self.root.is_some() => self.root_path,
+                    None => Some(PATH_START),
+                };
+                let path = self.path(parent, pc);
+                if let Some(path) = path
+                    && let Some(node) = self.paths.get_mut(path)
+                {
+                    increment(&mut node.entries);
+                }
                 self.stack.push(Frame {
                     entry: pc,
                     level: boundary.level,
                     return_to: address(self.banking, cpu, return_pc, Some(return_bank)),
                     caller,
+                    path,
                 });
             }
             (Return { popped }, _) => {
@@ -434,10 +512,27 @@ impl CpuLog {
                 row.entry,
             )
         });
+        let calls = ProfileCallTree {
+            nodes: self
+                .paths
+                .iter()
+                .map(|path| ProfileCallNode {
+                    parent: (path.parent != PATH_START).then_some(path.parent),
+                    entry: path.entry,
+                    symbol: resolve(self.banking, symbols, cpu, path.entry).and_then(
+                        |(name, offset)| (offset == 0).then(|| bounded_name(name).into()),
+                    ),
+                    entries: path.entries,
+                    self_cost: path.own,
+                })
+                .collect(),
+            omitted: self.omitted_paths,
+        };
         ProfileCpu {
             total: self.total,
             pcs,
             functions,
+            calls,
             resets: self.resets,
             loss: self.loss.clone(),
         }
@@ -801,5 +896,109 @@ mod tests {
             log.cpus[0].loss.dropped_events,
             (MAX_PROFILE_PENDING_EVENTS + 1) as u64
         );
+    }
+
+    #[test]
+    fn md_profiler_call_tree_follows_calls_and_returns() {
+        let symbols = Symbols::default();
+        let mut cpu = CpuLog::default();
+        let inside = StackLevel {
+            sp: 0xffc,
+            supervisor: false,
+        };
+        let run = |cpu: &mut CpuLog, from: u64, pc: u32, boundary: StackBoundary| {
+            cpu.observe(Cpu::M68k, &symbols, Sample::Start(start(from, pc)));
+            cpu.observe(Cpu::M68k, &symbols, Sample::Boundary(boundary, 0));
+        };
+        // Two instructions of the unlabeled root, the second one a call.
+        run(&mut cpu, 0, 0x100, ordinary(4));
+        run(
+            &mut cpu,
+            4,
+            0x102,
+            StackBoundary {
+                pc: 0x200,
+                level: inside,
+                flow: StackFlow::Call {
+                    return_pc: 0x106,
+                    caller: LEVEL,
+                },
+                ..ordinary(10)
+            },
+        );
+        // Two instructions of the callee, the second one its return.
+        run(
+            &mut cpu,
+            10,
+            0x200,
+            StackBoundary {
+                pc: 0x202,
+                level: inside,
+                ..ordinary(13)
+            },
+        );
+        run(
+            &mut cpu,
+            13,
+            0x202,
+            StackBoundary {
+                pc: 0x106,
+                flow: StackFlow::Return { popped: LEVEL },
+                ..ordinary(20)
+            },
+        );
+        // Back in the root, which keeps its path.
+        run(&mut cpu, 20, 0x106, ordinary(22));
+
+        assert_eq!(cpu.loss, ProfileLoss::default());
+        assert!(cpu.stack.is_empty());
+        let view = cpu.view(Cpu::M68k, &symbols);
+        let calls = &view.calls;
+        assert_eq!(calls.nodes.len(), 2);
+        assert_eq!(calls.nodes[0].parent, None);
+        assert_eq!(calls.nodes[0].entries, 0);
+        assert_eq!(
+            calls.nodes[0].self_cost,
+            ProfileCost {
+                executions: 3,
+                ticks: 12
+            }
+        );
+        assert_eq!(calls.nodes[1].parent, Some(0));
+        assert_eq!(calls.nodes[1].entry.pc, 0x200);
+        assert_eq!(calls.nodes[1].entries, 1);
+        assert_eq!(
+            calls.nodes[1].self_cost,
+            ProfileCost {
+                executions: 2,
+                ticks: 10
+            }
+        );
+        assert_eq!(calls.omitted, ProfileCost::default());
+        assert_eq!(view.total.ticks, 22);
+        assert_eq!(calls.folded(6), "$000100 12\n$000100;$000200 10\n");
+    }
+
+    #[test]
+    fn md_profiler_call_tree_is_bounded_and_keeps_the_total() {
+        let symbols = Symbols::default();
+        let mut cpu = CpuLog::default();
+        for index in 0..MAX_PROFILE_CALL_NODES + 3 {
+            let pc = u32::try_from(index).unwrap() * 2;
+            cpu.complete_instruction(Cpu::M68k, &symbols, start(1, pc), 3);
+            // Give each otherwise unlabeled test address a new root.
+            cpu.forget_context();
+        }
+        assert_eq!(cpu.paths.len(), MAX_PROFILE_CALL_NODES);
+        assert_eq!(
+            cpu.omitted_paths,
+            ProfileCost {
+                executions: 3,
+                ticks: 6
+            }
+        );
+        let calls = cpu.view(Cpu::M68k, &symbols).calls;
+        let kept: u64 = calls.nodes.iter().map(|node| node.self_cost.ticks).sum();
+        assert_eq!(kept + calls.omitted.ticks, cpu.total.ticks);
     }
 }
