@@ -714,6 +714,23 @@ fn a_change_on_the_timer_survives_an_overtaken_picture_and_changes_no_output() {
         assert_eq!(shown.latched, duration(2));
         assert_eq!(shown.posted.is_some(), measured);
         assert_eq!(shown.change.unwrap().latched, duration(1));
+        let read = Duration::from_millis(1);
+        let ms = |time: Duration| Some(time.as_secs_f64() * 1_000.);
+        let latency = shown.latency(Some(duration(3)), duration(4));
+        assert_eq!(latency.dequeue_to_publish_ms, Some(0.));
+        assert_eq!(
+            latency.dequeue_to_latch_ms,
+            ms(duration(1).saturating_sub(read))
+        );
+        assert_eq!(
+            latency.dequeue_to_return_ms,
+            ms(duration(4).saturating_sub(read))
+        );
+        assert_eq!(
+            latency.latch_to_submit_ms,
+            ms(duration(3).saturating_sub(duration(2)))
+        );
+        assert_eq!(latency.latch_to_post_ms, measured.then_some(2.));
 
         rig.script.send(EMULATE).unwrap();
         begin(&rig, 4);
@@ -724,4 +741,29 @@ fn a_change_on_the_timer_survives_an_overtaken_picture_and_changes_no_output() {
         rig.digests.lock().unwrap().clone()
     };
     assert_eq!(run(true), run(false));
+}
+
+#[test]
+fn a_change_from_before_a_game_started_is_never_its_input() {
+    let ms = Duration::from_millis;
+    let host = Stamped::default();
+    // The controls outlive a game: this change launched the new one.
+    host.publish(1, ms(900), ms(901));
+    let mut rig = host.rig(true);
+    rig.clock.wait_until(ms(5_000));
+    rig.command(Command::Resume);
+    begin(&rig, 0);
+    rig.script.send(EMULATE).unwrap();
+    begin(&rig, 1);
+    assert!(rig.frames.take_for_present().is_some());
+    let first = rig.frames.input.unwrap();
+    assert_eq!((first.publication, first.change), (1, None));
+
+    host.publish(2, ms(5_001), ms(5_001));
+    for field in 1..3 {
+        rig.script.send(EMULATE).unwrap();
+        begin(&rig, field + 1);
+    }
+    assert!(rig.frames.take_for_present().is_some());
+    assert_eq!(rig.frames.input.unwrap().change.unwrap().sequence, 2);
 }
