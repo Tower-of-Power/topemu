@@ -82,13 +82,9 @@ impl NesBoard {
             21 | 22 | 23 | 25 => resolved.to_vrc24().map(Self::Vrc24),
             24 | 26 => resolved.to_vrc6().map(Self::Vrc6),
             85 => resolved.to_vrc7().map(Self::Vrc7),
-            16 | 18 | 28 | 32 | 33 | 48 | 64 | 65 | 68 | 70 | 75 | 78 | 79 | 80 | 87 | 88 | 93
-            | 94 | 113 | 118 | 119 | 140 | 148 | 152 | 153 | 154 | 159 | 180 | 184 | 207 | 210
-            | 232 => resolved.to_tier2().map(Self::Tier2),
-            mapper => Err(LoadError::UnsupportedBoard {
-                mapper,
-                submapper: resolved.board.submapper.value,
-            }),
+            // The tier-2 profile table lists the remaining boards and refuses
+            // every other number.
+            _ => resolved.to_tier2().map(Self::Tier2),
         }
     }
 

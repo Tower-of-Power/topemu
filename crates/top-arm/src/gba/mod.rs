@@ -121,8 +121,9 @@ struct Continuation {
 }
 
 impl Continuation {
-    /// Between instructions no body is in progress. Each instruction that
-    /// needs a continuation sets the fields its body uses.
+    /// No instruction body in progress, as at reset release and after every
+    /// retirement. A decoder starts from it and writes only the fields its body
+    /// needs. None of it is a register the program can read.
     const IDLE: Self = Self {
         body: Body::None,
         address: 0,
