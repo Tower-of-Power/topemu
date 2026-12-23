@@ -491,7 +491,9 @@ pub trait Exec {
         false
     }
     fn hooks(&self) -> impl crate::profile::Hooks + use<Self> {}
-    fn pce_hooks(&self) -> impl crate::profile::Hooks + '_ {
+    /// Like [`Self::hooks`], but the hooks may borrow profiling state that
+    /// the policy owns.
+    fn run_hooks(&self) -> impl crate::profile::Hooks + '_ {
         self.hooks()
     }
     fn md_device_hooks(&self) -> impl crate::profile::Hooks + '_ {
@@ -537,13 +539,10 @@ pub trait Exec {
     fn measurement_frame(&mut self, _: crate::measurement::FrameBoundary) {}
     #[cfg(feature = "serial-measurement")]
     fn cd_measurement(&mut self, _: Time, _: crate::measurement::CdWork) {}
-    /// Optional per-phase debugger output for an exact, single-edge MD pass.
+    /// Per-phase debugger output for one master in an exact, single-edge pass.
+    /// The identifier is the one the policy's observer knows the master by.
     #[doc(hidden)]
-    fn md_activity(&mut self) -> Option<&mut [MasterActivity; 2]> {
-        None
-    }
-    #[doc(hidden)]
-    fn sub_activity(&mut self) -> Option<&mut MasterActivity> {
+    fn activity(&mut self, _master: u8) -> Option<&mut MasterActivity> {
         None
     }
     fn counters(&mut self) -> Option<&mut Counters> {
@@ -605,8 +604,8 @@ impl<'a, X: Exec> Exec for SingleStep<'a, X> {
     fn hooks(&self) -> impl crate::profile::Hooks + use<'a, X> {
         self.0.hooks()
     }
-    fn pce_hooks(&self) -> impl crate::profile::Hooks + '_ {
-        self.0.pce_hooks()
+    fn run_hooks(&self) -> impl crate::profile::Hooks + '_ {
+        self.0.run_hooks()
     }
     fn md_device_hooks(&self) -> impl crate::profile::Hooks + '_ {
         self.0.md_device_hooks()
@@ -617,11 +616,8 @@ impl<'a, X: Exec> Exec for SingleStep<'a, X> {
     ) -> impl crate::profile::Hooks + '_ {
         self.0.md_hooks(cause)
     }
-    fn md_activity(&mut self) -> Option<&mut [MasterActivity; 2]> {
-        self.0.md_activity()
-    }
-    fn sub_activity(&mut self) -> Option<&mut MasterActivity> {
-        self.0.sub_activity()
+    fn activity(&mut self, master: u8) -> Option<&mut MasterActivity> {
+        self.0.activity(master)
     }
     fn counters(&mut self) -> Option<&mut Counters> {
         self.0.counters()
@@ -882,23 +878,24 @@ pub struct Inspect<O: Observer> {
     pub counters: Counters,
     pub(crate) future: Vec<Hit<O::Reason>>,
     pub(crate) history: Option<DebugHistory>,
-    pce_profile: Option<crate::profile::PceInspectProfile>,
+    profile: Option<crate::profile::InspectProfile>,
 }
 
 impl<O: Observer> Inspect<O> {
-    /// Attach host profiling to a PC Engine command using the same observer
-    /// and scheduler specialization as an unprofiled inspection.
-    pub fn with_pce_profiling<R>(
+    /// Attach host profiling to the runs made by `run`, using the same observer
+    /// and scheduler specialization as an unprofiled inspection. Only a board
+    /// that reports through [`Exec::run_hooks`] is measured.
+    pub fn with_profiling<R>(
         &mut self,
         callbacks: Option<crate::profile::Callbacks>,
         run: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let save = core::mem::replace(
-            &mut self.pce_profile,
-            callbacks.map(crate::profile::PceInspectProfile::new),
+            &mut self.profile,
+            callbacks.map(crate::profile::InspectProfile::new),
         );
         let result = run(self);
-        if let Some(profile) = core::mem::replace(&mut self.pce_profile, save) {
+        if let Some(profile) = core::mem::replace(&mut self.profile, save) {
             profile.finish();
         }
         result
@@ -920,14 +917,14 @@ impl<O: Observer> Inspect<O> {
             counters: core::mem::take(&mut self.counters),
             future: core::mem::take(&mut self.future),
             history: self.history,
-            pce_profile: self.pce_profile.take(),
+            profile: self.profile.take(),
         };
         let result = run(&mut wrapped);
         self.resume = wrapped.resume;
         self.counters = wrapped.counters;
         self.future = wrapped.future;
         self.history = wrapped.history;
-        self.pce_profile = wrapped.pce_profile;
+        self.profile = wrapped.profile;
         result
     }
 
@@ -941,7 +938,7 @@ impl<O: Observer> Inspect<O> {
             resume: ResumeSet::new(),
             future: Vec::new(),
             history: None,
-            pce_profile: None,
+            profile: None,
             counters: Counters {
                 masters: [MasterCounters::EMPTY; MAX_MASTERS],
                 buses: [BusCounters {
@@ -1011,8 +1008,8 @@ impl<O: Observer, C: CaptureCause> crate::profile::Hooks for CaptureHooks<'_, O,
 }
 
 impl<O: Observer> Exec for Inspect<O> {
-    fn pce_hooks(&self) -> impl crate::profile::Hooks + '_ {
-        crate::profile::PceInspectHooks(self.pce_profile.as_ref())
+    fn run_hooks(&self) -> impl crate::profile::Hooks + '_ {
+        crate::profile::InspectHooks(self.profile.as_ref())
     }
     fn md_device_hooks(&self) -> impl crate::profile::Hooks + '_ {
         CaptureHooks(&self.obs, ())
@@ -2198,34 +2195,14 @@ impl<X: Exec> Execution<'_, X> {
         }
     }
 
-    pub(crate) fn tdo_system(
-        &mut self,
-        stamp: top_bus::tdo_observe::TdoRasterStamp,
-        event: top_bus::tdo_observe::TdoSystemEvent,
-    ) {
-        if !(X::OBSERVED && X::Obs::TDO_SYSTEM) {
-            return;
-        }
-        if let Some(obs) = self.exec.observer() {
-            obs.tdo_system(stamp, event);
-        }
-    }
-
-    /// Whether the observer consumes Neo Geo bus and interrupt telemetry. A call site
-    /// reads and builds a fact only when this is true, so an observer that does not
-    /// subscribe costs nothing and can never see a difference.
-    pub(crate) fn wants_neo_bus(&mut self) -> bool {
-        X::OBSERVED
-            && X::Obs::NEO_BUS_TELEMETRY
-            && self.exec.observer().is_some_and(|obs| obs.wants_neo_bus())
-    }
-
-    pub(crate) fn neo_bus(&mut self, event: top_bus::NeoBusEvent) {
-        if X::OBSERVED
-            && X::Obs::NEO_BUS_TELEMETRY
-            && let Some(obs) = self.exec.observer()
-        {
-            obs.neo_bus(event);
+    /// Lend the enabled observer to `f`, for a board-specific notification.
+    /// Returns `None` without calling `f` when the policy has no observer.
+    #[inline]
+    pub fn observe<T>(&mut self, f: impl FnOnce(&mut X::Obs) -> T) -> Option<T> {
+        if X::OBSERVED {
+            self.exec.observer().map(f)
+        } else {
+            None
         }
     }
 
@@ -2237,34 +2214,6 @@ impl<X: Exec> Execution<'_, X> {
         {
             obs.apply(resource, event);
         }
-    }
-
-    pub(crate) fn pcfx_application(&mut self, resource: u16, event: &Apply) {
-        self.apply(resource, event);
-        if !X::OBSERVED || self.filter.is_none() {
-            return;
-        }
-        let Some(observer) = self.exec.observer() else {
-            return;
-        };
-        let Flow::Stop(reason) = observer.pcfx_application(resource, event) else {
-            return;
-        };
-        self.collect_hit(
-            Hit {
-                site: StopSite::Application {
-                    resource,
-                    event: *event,
-                },
-                source: event.source,
-                at: event.at,
-                cut: self.time(event.at.edge + 1),
-                occurrence: 0,
-                reason,
-                pending: false,
-            },
-            false,
-        );
     }
 
     /// Deliver a resource reservation to the enabled observer.
@@ -2330,13 +2279,7 @@ impl<X: Exec> Execution<'_, X> {
     where
         X::Obs: Observer<Reason = Vec<RuleMatch<R>>>,
     {
-        if self.filter.is_none()
-            || hit.reason.is_empty()
-            || hit.at.domain != self.domain
-            || hit.cut.domain != self.domain
-            || hit.cut.edge < hit.at.edge
-            || matches!(hit.source, top_bus::SourceId::Master(id) if usize::from(id) >= MAX_MASTERS)
-        {
+        if hit.reason.is_empty() || !self.accepts_hit(&hit) {
             return;
         }
         hit.pending &= hit.cut == hit.at;
@@ -2348,53 +2291,29 @@ impl<X: Exec> Execution<'_, X> {
         self.collect_hit(hit, resumed);
     }
 
-    pub(crate) fn a5200_timing(
-        &mut self,
-        position: top_bus::a5200::Position,
-        odd: bool,
-        edge: u64,
-        reset: bool,
-    ) {
-        if X::OBSERVED && self.filter.is_some() {
-            let at = self.time(edge);
-            let clock = u16::from(position.cycle) * 2 + u16::from(odd);
-            if let Some(obs) = self.exec.observer()
-                && let Flow::Stop(reason) = obs.a5200_timing(position, clock, at)
-            {
-                let site = if clock == 0 {
-                    StopSite::LineStart {
-                        raster: position.scanline,
-                    }
-                } else {
-                    StopSite::Observed { kind: clock }
-                };
-                self.collect_hit(
-                    Hit {
-                        site,
-                        at,
-                        source: top_bus::SourceId::Device(0),
-                        cut: Time {
-                            edge: edge + u64::from(reset),
-                            ..at
-                        },
-                        occurrence: 0,
-                        pending: !reset,
-                        reason,
-                    },
-                    false,
-                );
-            }
+    /// Whether this pass collects stop matches. A board can skip a matching
+    /// callback that has no other effect when it does not.
+    #[inline]
+    #[must_use]
+    pub fn matching(&self) -> bool {
+        X::OBSERVED && self.filter.is_some()
+    }
+
+    /// Submit a hit the observer has already matched. It lowers the cut like
+    /// any other hit, and the resume set never waives it. Ignores the hits
+    /// that [`Self::insert_hit`] ignores.
+    pub fn submit_hit(&mut self, hit: Hit<Reason<X>>) {
+        if self.accepts_hit(&hit) {
+            self.collect_hit(hit, false);
         }
     }
 
-    pub(crate) fn a5200_probe<P: Fn(u16) -> u8>(
-        &mut self,
-        event: &ProbeEvent,
-        context: &top_bus::a5200::Context<P>,
-    ) {
-        self.probe_using::<true>(event, None, |obs, resumed, _, waived| {
-            obs.a5200_probe(event, context, resumed, waived)
-        });
+    fn accepts_hit(&self, hit: &Hit<Reason<X>>) -> bool {
+        self.filter.is_some()
+            && hit.at.domain == self.domain
+            && hit.cut.domain == self.domain
+            && hit.cut.edge >= hit.at.edge
+            && !matches!(hit.source, top_bus::SourceId::Master(id) if usize::from(id) >= MAX_MASTERS)
     }
 
     #[allow(clippy::inline_always)] // Preserve the compile-time unobserved path.

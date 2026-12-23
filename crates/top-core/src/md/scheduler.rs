@@ -4287,7 +4287,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 1,
             ));
         }
-        let before = if X::OBSERVED && port.exec.exec.md_activity().is_some() {
+        let before = if X::OBSERVED && port.exec.exec.activity(master_id(i)).is_some() {
             super::debugger::activity::PhaseRegisters::sample(
                 i,
                 self.island.main,
@@ -4382,9 +4382,9 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 .observe_open_main(port.board, self.island.main.debug_pc(), at);
         }
         if let Some(before) = before
-            && let Some(activity) = port.exec.exec.md_activity()
+            && let Some(activity) = port.exec.exec.activity(master_id(i))
         {
-            before.record(self.island.main, self.island.sound, &mut activity[i]);
+            before.record(self.island.main, self.island.sound, activity);
         }
         let limit = port.until();
         let now = match i {

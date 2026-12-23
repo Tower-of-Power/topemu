@@ -12,6 +12,7 @@
 //! LSPC, the palette, work RAM, the cartridge link window and the cartridge latch.
 
 use super::{MAIN, NeoGeoConfig, NeoGeoMachine};
+use crate::ngcd::NeoBusObserve;
 use crate::{
     Exec, Execution, Resource,
     profile::{Hooks, Stage},
