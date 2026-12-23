@@ -189,6 +189,21 @@ impl<C: MachineOwner> MachineAccess<'_, C> {
         Ok(value)
     }
 
+    /// Record that a pass of a custom loop finished, after its cut is published.
+    /// The machine and its receipts do not change.
+    ///
+    /// Use it when a board's own resume state must stop applying once a pass
+    /// moved the cut or stopped. It advances the same counter as [`Self::admit`],
+    /// so take the [`HistoryStamp`] that belongs to the new cut afterwards. A
+    /// loop that resumes through [`Inspect::accept_history`] does not need it.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    #[inline]
+    pub fn record_finished_pass(&mut self) -> Result<(), StateError> {
+        self.admit(|_| Ok(()))
+    }
+
     /// Access auxiliary buffers, logging or caches, including during
     /// recovery. The callback must leave canonical machine state intact. For
     /// levels the host holds on the machine's inputs, use [`Self::drive`].

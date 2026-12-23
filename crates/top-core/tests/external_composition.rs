@@ -245,6 +245,31 @@ fn edits_admissions_and_auxiliary_access_record_distinct_changes() {
 }
 
 #[test]
+fn a_finished_pass_changes_only_the_admission_count() {
+    let mut system = system(4);
+    let update = announce(&mut system, time(4), |run| {
+        run.announce_boundary(0, 9, None);
+    });
+    assert!(system.access(&KEY).accept_receipts(&update));
+    let before = system.history_stamp();
+    let (mut scratch, mut cache) = system.hash_tools();
+    let hash = system.state_hash(&mut scratch, &mut cache).unwrap();
+
+    assert_eq!(system.access(&KEY).record_finished_pass(), Ok(()));
+    let after = system.history_stamp();
+    assert_eq!(after.admissions(), before.admissions() + 1);
+    assert_eq!(after.epoch(), before.epoch());
+    assert_eq!(system.cut(), time(4));
+    assert_eq!(system.state_hash(&mut scratch, &mut cache).unwrap(), hash);
+    assert!(system.receipts().instruction_end_announced(0));
+
+    // Dropping the guard leaves the machine provisional.
+    let _ = system.access(&KEY).begin_pass();
+    assert!(system.access(&KEY).record_finished_pass().is_err());
+    assert!(system.history_stamp() == after);
+}
+
+#[test]
 fn replace_state_advances_debug_epoch_only_after_a_successful_decode() {
     let mut system = system(4);
     let mut scratch = system.state_scratch();
