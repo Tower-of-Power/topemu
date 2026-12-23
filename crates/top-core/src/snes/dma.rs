@@ -602,7 +602,16 @@ impl Transfer {
                 reverse: self.reverse,
             });
         }
-        if self.reverse && blocked(self.a) || !self.reverse && conflict {
+        if self.reverse && blocked(self.a) {
+            bus.fault(FaultEvent::DmaForbidden {
+                at: Time::snes_master(now),
+                source: self.source,
+                a: self.a,
+                reverse: true,
+            });
+            return false;
+        }
+        if !self.reverse && conflict {
             return false;
         }
         let address = if self.reverse { self.a } else { self.b };
@@ -676,6 +685,12 @@ impl Machine {
         bus: &mut B,
     ) -> u8 {
         if blocked(address) {
+            bus.fault(FaultEvent::DmaForbidden {
+                at: Time::snes_master(now),
+                source,
+                a: address,
+                reverse: false,
+            });
             self.state.mdr
         } else {
             self.dma_read(address, source, now, bus)

@@ -48,7 +48,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-pub use debug::{ARM60, ARM60_BUS, DSPP, DSPP_DATA, DSPP_PROGRAM};
+pub use debug::{ARM60, ARM60_BUS, DRAM, DSPP, DSPP_DATA, DSPP_PROGRAM, VRAM};
 pub use input::{TdoInput, TdoMovieEntry};
 pub use movie::TdoMovie;
 pub use nvram::{TdoLaunchError, TdoNvramProfiles, TdoNvramStatus, tdo_nvram_filename};
@@ -421,6 +421,7 @@ impl TdoSession {
             let field = self.system.tdo_field();
             if field.start_cut().is_none() {
                 self.apply_field_cheats();
+                self.apply_freezes();
             }
             self.capture
                 .reset(field, self.system.tdo_audio().output_index);

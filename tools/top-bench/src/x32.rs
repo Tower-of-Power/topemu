@@ -337,9 +337,9 @@ fn run() {
     let mut hashes = Vec::new();
     let mut media = Vec::new();
     let mut per_field = env::var_os("TOP_X32_PER_FIELD").map(|_| {
-        let mut counter = perf_event::Builder::new().observe_self().build().unwrap();
-        counter.enable().unwrap();
-        (counter, Vec::new())
+        let mut instructions = perf_event::Builder::new().observe_self().build().unwrap();
+        instructions.enable().unwrap();
+        (instructions, Vec::new())
     });
     println!("READY {}", std::process::id());
     handshake();

@@ -122,7 +122,7 @@ use crate::classify;
 const TRACK_ONE_PREGAP: u32 = 150;
 
 const ANOMALY_CAP: usize = 32;
-const CANCEL_STRIDE: u32 = 64;
+pub(super) const CANCEL_STRIDE: u32 = 64;
 pub(super) const PROBE: usize = 8192;
 
 /// Cancellation for one import.
@@ -189,7 +189,7 @@ impl<'a> ImportOptions<'a> {
             .unwrap_or_else(|| super::SessionCatalogue::shipped())
     }
 
-    fn report(&self, completed: u32, total: u32) {
+    pub(super) fn report(&self, completed: u32, total: u32) {
         if let Some(progress) = self.progress {
             progress(completed, total);
         }
@@ -213,6 +213,14 @@ pub struct ResidentDisc {
 }
 
 impl ResidentDisc {
+    pub(super) fn from_parts(toc: CdToc, fingerprint: [u8; 32], manifest: DiscManifest) -> Self {
+        Self {
+            toc,
+            fingerprint,
+            manifest,
+        }
+    }
+
     /// Timeline the core mounts.
     #[must_use]
     pub fn toc(&self) -> &CdToc {
@@ -1806,7 +1814,7 @@ fn file_record(file: &Prepared) -> FileRecord {
 }
 
 #[derive(Clone, Default)]
-struct Anomalies {
+pub(super) struct Anomalies {
     kept: Vec<String>,
     count: u32,
 }
@@ -1888,7 +1896,7 @@ fn checked(left: u32, right: u32) -> Result<u32, DiscError> {
     left.checked_add(right).ok_or_else(|| overflow("timeline"))
 }
 
-fn ensure_running(options: &ImportOptions<'_>) -> Result<(), DiscError> {
+pub(super) fn ensure_running(options: &ImportOptions<'_>) -> Result<(), DiscError> {
     if options.is_cancelled() {
         Err(DiscError::new(ErrorKind::Cancelled, "import cancelled"))
     } else {
@@ -1948,4 +1956,5 @@ fn io_at(path: &Path, error: &std::io::Error) -> DiscError {
 
 #[path = "import_stream.rs"]
 mod streaming;
+pub(super) use streaming::{CachedIdentity, read_identity_cache, write_identity_cache};
 pub use streaming::{DiscFileProbe, StreamOptions, probe_disc, probe_disc_file, stream_disc};

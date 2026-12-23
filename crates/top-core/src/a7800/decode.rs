@@ -122,6 +122,9 @@ impl Machine {
                         });
                 if !(expansion_claimed || self.bus.sound.write(decoded.address, data)) {
                     self.bus.cart.write(decoded.address, data);
+                    if let Some(chip) = &mut self.bus.bupchip {
+                        chip.write(decoded.address, data);
+                    }
                 }
                 #[cfg(test)]
                 if let Some((pokey, _)) = &mut self.test_pokey

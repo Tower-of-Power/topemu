@@ -3,7 +3,7 @@
 use crate::{
     DacProfile, MD_VIDEO,
     md::ASPECT,
-    video::{colour, raster_aspect},
+    video::{Palette, raster_aspect},
 };
 use alloc::{sync::Arc, vec, vec::Vec};
 use top_core::{
@@ -223,7 +223,7 @@ impl Request {
             (0, 0, FULL, FULL_ROWS)
         };
         let mut pixels = vec![0; width * height * 4];
-        let table = dac.table(MD_VIDEO);
+        let palette = Palette::new(dac.table(MD_VIDEO));
         for (line_index, (line, ld)) in self.field.lines.iter().zip(&self.field.mix).enumerate() {
             let y = match line.raster {
                 232..=234 => usize::from(line.raster) - 232,
@@ -275,12 +275,9 @@ impl Request {
                         {
                             let index = span.first as usize
                                 + usize::try_from((local - span.start) / span.period).unwrap();
-                            let [_, red, green, blue] = u32::from_ne_bytes(colour(
-                                crate::MD_VIDEO,
-                                table,
-                                self.field.codes[index],
-                            ))
-                            .to_be_bytes();
+                            let [_, red, green, blue] =
+                                u32::from_ne_bytes(palette.colour(self.field.codes[index]))
+                                    .to_be_bytes();
                             ([red, green, blue], self.field.backdrop[index] != 0)
                         } else {
                             ([0; 3], false)

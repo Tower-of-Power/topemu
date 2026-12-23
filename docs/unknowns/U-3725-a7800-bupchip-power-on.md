@@ -4,7 +4,7 @@ component: "BupChip, Souper cartridge audio"
 question: "How long after power-on does the BupChip accept its first command, and does anything but a power cycle reset the board register or the microcontroller?"
 impact: low
 impact_note: "Only software that sends a command in the first moments after power-on can notice."
-filed_from: "[BupChip specification](../specs/a7800/bupchip.md) (issue #1746)"
+filed_from: "[BupChip specification](../../crates/top-a7800/src/bupchip/mod.rs) (issue #1746)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3725 — BupChip power-on delay and reset wiring
@@ -33,4 +33,4 @@ On a cartridge, send one Play command at increasing delays after power-on and re
 
 ## Current implementation choice
 
-None yet. The specification proposes: ready at power-on, reset only by a power cycle.
+[The implementation](../../crates/top-a7800/src/bupchip/mod.rs) is ready at power-on, and only a power cycle resets it.

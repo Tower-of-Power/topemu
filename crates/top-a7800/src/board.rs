@@ -428,7 +428,8 @@ use top_tia::{Revision, TriggerInputs, audio::Audio};
 use top_time::A7800TimingProfile;
 
 use crate::{
-    bios::Bios, cart::Slot, decode::Control, eeprom, expansion, ports, ports::Ports, sound,
+    bios::Bios, bupchip::BupChip, cart::Slot, decode::Control, eeprom, expansion, ports,
+    ports::Ports, sound,
 };
 
 #[derive(Clone, Copy, Pod)]
@@ -494,6 +495,7 @@ pub struct Bus {
     pub hsc: Option<expansion::HighScore>,
     pub xm: Option<Box<expansion::Xm>>,
     pub sound: sound::ConnectorSound,
+    pub bupchip: Option<Box<BupChip>>,
     pub bios: Bios,
 }
 
