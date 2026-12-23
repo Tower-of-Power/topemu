@@ -101,3 +101,81 @@ impl MemoryFile {
         result.map(|()| true)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{num::NonZeroU64, sync::mpsc};
+
+    use top_host_api::{Effect, EffectSink, ExecutionPhase, StateContext};
+    use top_session::gb_pair::{
+        Fitting, Gb, GbConfig, GbExt, GbPair, GbPairExt, GbPairOptions, GbSeat, MEMORY_BYTES,
+        SerialTopology, System,
+    };
+
+    use super::*;
+
+    struct Discard;
+    impl EffectSink for Discard {
+        fn stage(&mut self, _: Effect) {}
+    }
+
+    fn pair(memory: [u8; MEMORY_BYTES]) -> GbPairSession {
+        let seat = || {
+            let mut rom = vec![0; 0x8000];
+            rom[0x100..0x102].copy_from_slice(&[0x18, 0xfe]); // JR to itself
+            rom[0x14d] = rom[0x134..0x14d]
+                .iter()
+                .fold(0u8, |sum, &byte| sum.wrapping_sub(byte).wrapping_sub(1));
+            System::<Gb>::gb_power_on(
+                GbConfig::cgb_handover(),
+                rom.into_boxed_slice(),
+                None,
+                NonZeroU64::MIN,
+            )
+            .unwrap()
+        };
+        let options = GbPairOptions {
+            serial: SerialTopology::MobileAdapter(GbSeat::A),
+            mobile: Fitting::default(),
+            ..GbPairOptions::default()
+        };
+        let mut system =
+            System::<GbPair>::gb_pair_from_seats([seat(), seat()], options, NonZeroU64::MIN)
+                .unwrap();
+        system.gb_pair_load_mobile_memory(memory).unwrap();
+        GbPairSession::from_gb_pair_system(system)
+    }
+
+    /// Give `session` another memory in a confirmed frame.
+    fn change(session: &mut GbPairSession, memory: [u8; MEMORY_BYTES]) {
+        let state = pair(memory).save_bytes().unwrap();
+        session
+            .load_bytes(StateContext::SameInstance, &state)
+            .unwrap();
+        let cut = session.system().gb_pair_next_cut();
+        assert!(
+            session
+                .advance_to(cut, ExecutionPhase::Retained, &mut Discard)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn flush_leaves_the_newest_memory_on_disk() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("adapter.sav");
+        let (failures, notices) = mpsc::channel();
+        let mut file = MemoryFile::open(path.clone(), failures).unwrap();
+        let mut session = pair([0; MEMORY_BYTES]);
+        file.flush(&mut session).unwrap();
+        assert!(!path.exists());
+
+        change(&mut session, [1; MEMORY_BYTES]);
+        file.poll(&mut session);
+        change(&mut session, [2; MEMORY_BYTES]);
+        file.flush(&mut session).unwrap();
+        file.close().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), [2; MEMORY_BYTES]);
+        assert!(notices.try_recv().is_err());
+    }
+}

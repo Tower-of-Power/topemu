@@ -10,7 +10,11 @@ use top_core::{
         pair::{Adapter, Fitting, GbPair, GbPairOptions, GbSeat, Phone, SerialTopology},
     },
 };
-use top_host_api::Time;
+use top_host_api::{
+    AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, PcmBatch, RunControl,
+    RunOutcome, StateContext, Time, VideoOut, WriteAck,
+};
+use top_session::gb_pair::{GbPairSession, mobile_save_filename};
 
 const BLUE: Fitting = Fitting {
     adapter: Adapter::Blue,
@@ -200,4 +204,100 @@ fn identity_names_the_seat_and_the_fitting_only_while_attached() {
     ] {
         assert_eq!(fingerprint(serial, BLUE), fingerprint(serial, red));
     }
+}
+
+struct Discard;
+impl EffectSink for Discard {
+    fn stage(&mut self, _: Effect) {}
+}
+impl AudioSink for Discard {
+    fn push(&mut self, _: PcmBatch<'_>) {}
+}
+
+fn run_retained(session: &mut GbPairSession) {
+    let mut out = FrameOutputs {
+        audio: &mut Discard,
+        video: VideoOut::None,
+        effects: &mut Discard,
+    };
+    let control = RunControl {
+        video: true,
+        audio: true,
+        audio_never_needed: false,
+        phase: ExecutionPhase::Retained,
+    };
+    assert_eq!(session.run_frame(control, &mut out), RunOutcome::FrameDone);
+}
+
+#[test]
+fn only_confirmed_frames_write_the_configuration_memory() {
+    let mut script = begin_script();
+    script.extend_from_slice(&packet(0x1a, &[0x10, 1, 2, 3]));
+    let mut kept = [0; 256];
+    kept[0xff] = 0xa5;
+    let mut expected = kept;
+    expected[0x10..0x13].copy_from_slice(&[1, 2, 3]);
+
+    let mut system = pair(&script, SerialTopology::MobileAdapter(GbSeat::A), BLUE);
+    system.gb_pair_load_mobile_memory(kept).unwrap();
+    let mut session = GbPairSession::from_gb_pair_system(system);
+    assert_eq!(
+        session.mobile_save_filename(),
+        Some(mobile_save_filename(Adapter::Blue))
+    );
+    let start = session.save_bytes().unwrap();
+    let memory = |session: &GbPairSession| *session.system().gb_pair_mobile().unwrap().memory();
+
+    for _ in 0..3 {
+        let cut = session.system().gb_pair_next_cut();
+        assert!(
+            session
+                .advance_to(cut, ExecutionPhase::Speculative, &mut Discard)
+                .unwrap()
+        );
+    }
+    assert_eq!(memory(&session), expected);
+    assert!(session.take_mobile_write().is_none());
+
+    session
+        .load_bytes(StateContext::SameInstance, &start)
+        .unwrap();
+    assert_eq!(memory(&session), kept);
+    session.set_run_ahead(true);
+    for _ in 0..3 {
+        run_retained(&mut session);
+    }
+    let write = session.take_mobile_write().unwrap();
+    assert_eq!(write.bytes, expected);
+    assert!(session.take_mobile_write().is_none());
+    session.acknowledge_mobile_write(write.id, WriteAck::Incomplete);
+    let again = session.take_mobile_write().unwrap();
+    assert_eq!(again.bytes, expected);
+    session.acknowledge_mobile_write(again.id, WriteAck::Complete);
+    run_retained(&mut session);
+    assert!(session.take_mobile_write().is_none());
+
+    // A state file from another time must not replace the kept memory.
+    session.load_bytes(StateContext::File, &start).unwrap();
+    for _ in 0..3 {
+        run_retained(&mut session);
+    }
+    assert_eq!(memory(&session), expected);
+    assert!(session.take_mobile_write().is_none());
+}
+
+#[test]
+fn memory_loads_only_into_an_attached_adapter_before_the_first_run() {
+    let mut bare = pair(&[0], SerialTopology::PeerConsole, BLUE);
+    assert!(bare.gb_pair_mobile().is_none());
+    assert!(bare.gb_pair_load_mobile_memory([0; 256]).is_err());
+    let session = GbPairSession::from_gb_pair_system(bare);
+    assert_eq!(session.mobile_save_filename(), None);
+
+    let mut attached = pair(&[0], SerialTopology::MobileAdapter(GbSeat::B), BLUE);
+    attached.gb_pair_load_mobile_memory([7; 256]).unwrap();
+    let cut = attached.gb_pair_next_cut().edge;
+    advance(&mut attached, cut);
+    assert!(attached.gb_pair_load_mobile_memory([0; 256]).is_err());
+    assert_eq!(attached.gb_pair_mobile().unwrap().memory(), &[7; 256]);
 }
