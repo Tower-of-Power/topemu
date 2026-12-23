@@ -1930,7 +1930,8 @@ fn the_topemu_boot_rom_starts_a_cartridge() {
     firmware.console = Image::new(&open_boot::image());
     firmware.console_class = Console::TopEmu;
     let cartridge = Cartridge::parse(&image, CartridgeFormat::J64).unwrap();
-    let mut system = System::jag_power_on(firmware, Some(cartridge), 0, NonZeroU64::MIN).unwrap();
+    let mut system =
+        System::jag_power_on_cartridge(firmware, Some(cartridge), 0, NonZeroU64::MIN).unwrap();
     assert!(system.jag_uses_open_boot());
     let second = 26_590_906 * system.jag_timebase().system_period().get();
     run(&mut system, &mut Play, second);
