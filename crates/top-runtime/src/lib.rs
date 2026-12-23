@@ -228,6 +228,8 @@ pub enum Command {
     },
     /// Stop the live GDB stub, clear GDB-owned rules, and resume if GDB paused.
     StopGdb,
+    /// Record or play a movie of a single game.
+    Movie(movie::MovieCommand),
 }
 
 #[derive(Debug)]
@@ -246,6 +248,8 @@ pub enum Reply {
     NoticePaused(bool),
     /// Bound loopback address of the live GDB stub.
     Gdb(std::net::SocketAddr),
+    /// A recording that ended, or a movie that was bound.
+    Movie(Box<top_workbench::BenchMovie>),
 }
 
 #[derive(Debug)]
@@ -260,6 +264,14 @@ pub enum CommandError {
     PauseRateLimited {
         frames_remaining: u32,
     },
+    /// By the movie that is active, or of a movie command.
+    Movie(movie::MovieRefusal),
+}
+
+impl From<movie::MovieRefusal> for CommandError {
+    fn from(refusal: movie::MovieRefusal) -> Self {
+        Self::Movie(refusal)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -297,6 +309,8 @@ pub enum Event {
     /// A known guest-software mistake that real hardware rejects. Each kind
     /// arrives at most once per session; emulation is unaffected.
     GuestDiagnostic(top_host_api::guest::GuestDiagnostic),
+    /// A playback paused the machine.
+    Movie(movie::MovieEvent),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -448,6 +462,8 @@ pub struct Status {
     pub gdb_addr: Option<std::net::SocketAddr>,
     /// Live Neo Geo cartridge cabinet and memory-card state.
     pub neogeo: Option<NeoGeoStatus>,
+    /// The movie that records or plays.
+    pub movie: Option<movie::MovieStatus>,
 }
 
 /// Live Neo Geo cabinet and memory-card snapshot published in [`Status`].

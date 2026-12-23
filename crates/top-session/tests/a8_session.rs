@@ -8,11 +8,11 @@ use top_core::{
     cartridge::a8::{Fact, Scheme, resolve},
 };
 use top_host_api::{
-    A8Storage, AddressSpace, AudioSink, BeamTarget, CoreSession, DebugError, Effect, EffectSink,
-    ExecutionPhase, FrameOutputs, GtiaRenderOptions, HostEvent, HostEventKind, LastWriter,
-    PcmBatch, PortSet, Probe, ResetKind, Rule, RuleOptions, RuleSelector, RuleTrigger, RunControl,
-    RunOutcome, SourceId, StateContext, StateError, StepUnit, StopDetail, StopReason, Time,
-    VideoOut, WriterOrigin, a8,
+    A8Storage, A5200EventDetail, A5200SlotOwner, AddressSpace, AudioSink, BeamTarget, CoreSession,
+    DebugError, Effect, EffectSink, ExecutionPhase, FrameOutputs, GtiaRenderOptions, HostEvent,
+    HostEventKind, LastWriter, PcmBatch, PokeyMix, PortSet, Probe, ResetKind, Rule, RuleOptions,
+    RuleSelector, RuleTrigger, RunControl, RunOutcome, SourceId, StateContext, StateError,
+    StepUnit, StopDetail, StopReason, Time, VideoOut, WriterOrigin, a8,
 };
 use top_session::{
     FrameDigests, IntegrityClaim,
@@ -1325,5 +1325,81 @@ fn chip_views_follow_the_standard_and_leave_the_run_unchanged() {
 
         machine.set_gtia_render(GtiaRenderOptions::OFF).unwrap();
         assert_eq!(machine.gtia_render_frame(), Err(DebugError::Unavailable));
+    }
+}
+
+#[test]
+fn the_dma_map_covers_a_field_of_each_standard_and_leaves_the_run_unchanged() {
+    for (video, lines) in [(VideoStandard::Ntsc, 262), (VideoStandard::Pal, 312)] {
+        let mut straight = session(video);
+        let expected = frame(&mut straight);
+        let mut machine = session(video);
+        machine.set_a5200_video_tracking(true).unwrap();
+        assert!(!machine.armed());
+        assert_eq!(frame(&mut machine), expected);
+
+        let view = machine.a5200_dma().unwrap();
+        assert_eq!((view.lines.len(), view.slots.len()), (lines, lines * 114));
+        assert_eq!(view.lines[100].observed, 114);
+        let owners = &view.slots[100 * 114..101 * 114];
+        for owner in [A5200SlotOwner::Cpu, A5200SlotOwner::Refresh] {
+            assert!(owners.iter().any(|slot| slot.owner == Some(owner)));
+        }
+        // The guest writes COLBK once.
+        assert!(view.events.iter().any(|event| matches!(
+            event.detail,
+            A5200EventDetail::Write {
+                address: 0xd01a,
+                value: 0x36,
+                register: Some(_),
+            }
+        )));
+        // It leaves ANTIC's DMA off, so no display list was fetched.
+        let list = machine.a5200_display_list().unwrap();
+        assert_eq!(list.frame, view.frame);
+        assert!(list.instructions.is_empty());
+
+        machine.set_a5200_video_tracking(false).unwrap();
+        assert_eq!(machine.a5200_dma().unwrap().frame, None);
+    }
+}
+
+#[test]
+fn mute_and_solo_change_host_playback_only() {
+    const MUTE: PokeyMix = PokeyMix {
+        muted: [true; 4],
+        solo: [false; 4],
+    };
+    const SOLO: PokeyMix = PokeyMix {
+        muted: [true; 4],
+        solo: [true, false, false, false],
+    };
+    for video in [VideoStandard::Ntsc, VideoStandard::Pal] {
+        let mut straight = session(video);
+        let mut muted = session(video);
+        let mut solo = session(video);
+        muted.set_pokey_mix(MUTE).unwrap();
+        solo.set_pokey_mix(SOLO).unwrap();
+        assert_eq!(muted.pokey_view().unwrap().mix, MUTE);
+        for _ in 0..3 {
+            let expected = frame(&mut straight);
+            let seen = frame(&mut muted);
+            assert_eq!(seen.digests, expected.digests);
+            assert_eq!(seen.pixels, expected.pixels);
+            assert_eq!(
+                (seen.first, seen.pcm.len()),
+                (expected.first, expected.pcm.len())
+            );
+            // The guest drives channel 1 only, so its solo is the whole mix.
+            assert_ne!(seen.pcm, expected.pcm);
+            assert_eq!(frame(&mut solo), expected);
+        }
+        assert_eq!(
+            muted.save_bytes(FILE).unwrap(),
+            straight.save_bytes(FILE).unwrap()
+        );
+
+        muted.set_pokey_mix(PokeyMix::default()).unwrap();
+        assert_eq!(frame(&mut muted), frame(&mut straight));
     }
 }

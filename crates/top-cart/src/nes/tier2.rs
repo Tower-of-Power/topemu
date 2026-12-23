@@ -1343,6 +1343,7 @@ mod sachen;
 mod small_asics;
 mod sunsoft3;
 mod txc;
+mod unlicensed;
 mod vrc3;
 mod waixing;
 mod x1_017;
@@ -1494,6 +1495,7 @@ impl Registers {
             79 | 148 => simple && bank <= 1 && self.chr[0] <= 7,
             36 | 132 | 136 | 147 | 172 | 173 => txc::registers_valid(&self, mapper),
             83 | 264 => yoko::registers_valid(&self),
+            38 | 41 | 107 | 133 | 143 | 144 | 145 | 149 | 193 => self.valid_unlicensed(mapper),
             13 => self.only_latches(0, [0, 3]),
             89 => {
                 self.only_latches(7, [15, 0])
@@ -1971,6 +1973,7 @@ impl Tier2Board {
             172 | 173 => [true, true, true, true],
             83 | 264 => self.yoko_prg_fixed(),
             91 | 156 | 518 => self.small_asic_prg_fixed(),
+            38 | 41 | 107 | 133 | 143 | 144 | 145 | 149 | 193 => self.unlicensed_prg_fixed(),
             13 => [true, true, true, true],
             89 => [false, false, true, true],
             97 => [true, true, false, false],
@@ -2166,6 +2169,7 @@ impl Tier2Board {
             173 => self.txc173_chr_bank()? * 8 + slot,
             83 | 264 => self.yoko_chr_bank(slot),
             91 | 156 | 518 => self.small_asic_chr_bank(slot),
+            41 | 193 => self.unlicensed_chr_bank(slot),
             13 => usize::from(regs.chr[slot / 4]) * 4 + slot % 4,
             185 if regs.chr[0] + 4 != self.config.submapper => return None,
             185 => slot,
@@ -2225,6 +2229,7 @@ impl Tier2Board {
             91 => 2 * KIB,
             156 => KIB,
             518 => 4 * KIB,
+            193 => 2 * KIB,
             83 => KIB,
             13 => 4 * KIB,
             _ => 8 * KIB,
@@ -2286,6 +2291,7 @@ impl NesBoardTrait for Tier2Board {
             36 | 132 | 136 | 147 | 172 | 173 => self.write_txc(addr, value),
             83 | 264 => self.write_yoko(addr, value),
             91 | 156 | 518 => self.write_small_asic(addr, value),
+            38 | 41 | 107 | 133 | 143 | 144 | 145 | 149 | 193 => self.write_unlicensed(addr, value),
             72 => self.write_jf17(addr, value),
             86 => self.write_jf13(addr, value),
             92 => self.write_jf17(addr, value),
@@ -2386,6 +2392,7 @@ impl NesBoardTrait for Tier2Board {
         if matches!(self.config.mapper, 227 | 242) {
             self.reset_address_latch();
         }
+        self.reset_unlicensed();
         if matches!(self.config.mapper, 224 | 268) {
             self.reset_aa6023();
         }
@@ -2424,6 +2431,9 @@ impl NesBoardTrait for Tier2Board {
         }
         if let Some(value) = self.speech_status(addr) {
             return CpuReadResult::Partial { value, mask: value };
+        }
+        if let Some(read) = self.unlicensed_read(addr) {
+            return read;
         }
         if let Some(value) = self.waixing_feedback(addr) {
             return CpuReadResult::Partial { value, mask: 4 };

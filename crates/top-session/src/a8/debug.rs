@@ -28,7 +28,7 @@
 //! armed, because ANTIC's raster runs freely. A System Reset during such a step
 //! restarts the raster, and the step still ends at its tick.
 //!
-//! The GTIA and POKEY inspectors are in the `chips` module. The memory views and the PIA are in the `memory` module, and edits in
+//! The ANTIC, GTIA and POKEY inspectors are in the `chips` module. The memory views and the PIA are in the `memory` module, and edits in
 //! `mutation`.
 //!
 //! Interrupt selectors are not offered: the board reports an NMI and an `/IRQ`
@@ -44,11 +44,12 @@ use top_core::{
     a5200::debug_bus::Position,
 };
 use top_host_api::{
-    A8ProbeExt, AddressSpace, BeamPosition, BeamTarget, DebugCpu, DebugError, FreezeEntry,
-    GtiaRenderFrame, GtiaRenderOptions, GtiaView, LastWriter, ListingLine, Location,
-    MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision,
-    MemorySearchSummary, MutationOrigin, PokeyView, Probe, Register, RegisterPoke, Rule, RuleHit,
-    RuleId, RuleOptions, RuleSelector, RuleStatus, RuleTrigger, SourceId, StepUnit, TranscriptView,
+    A8ProbeExt, A5200DisplayListView, A5200DmaView, AddressSpace, BeamPosition, BeamTarget,
+    DebugCpu, DebugError, FreezeEntry, GtiaRenderFrame, GtiaRenderOptions, GtiaView, LastWriter,
+    ListingLine, Location, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
+    MemorySearchRevision, MemorySearchSummary, MutationOrigin, PokeyMix, PokeyView, Probe,
+    Register, RegisterPoke, Rule, RuleHit, RuleId, RuleOptions, RuleSelector, RuleStatus,
+    RuleTrigger, SourceId, StepUnit, TranscriptView,
 };
 use top_probe::{
     expression::{
@@ -198,7 +199,7 @@ impl A8Session {
         Ok(())
     }
 
-    fn peek_cpu(&self, address: u16) -> u8 {
+    pub(super) fn peek_cpu(&self, address: u16) -> u8 {
         self.system.machine().peek(self.cut().edge, address).value
     }
 
@@ -574,6 +575,27 @@ impl Probe for A8Session {
         mos6502::decode(u16::try_from(pc).ok()?, bytes).map(|row| row.marked_text())
     }
 
+    fn a5200_video_tracking(&self) -> Option<bool> {
+        Some(
+            self.staging
+                .inspect
+                .as_ref()
+                .is_some_and(|inspect| inspect.obs.video.is_some()),
+        )
+    }
+
+    fn set_a5200_video_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.set_video_tracking(enabled)
+    }
+
+    fn a5200_display_list(&self) -> Result<A5200DisplayListView, DebugError> {
+        self.display_list_view()
+    }
+
+    fn a5200_dma(&self) -> Result<A5200DmaView, DebugError> {
+        self.dma_view()
+    }
+
     fn gtia_supported(&self) -> bool {
         true
     }
@@ -600,6 +622,10 @@ impl Probe for A8Session {
 
     fn pokey_view(&self) -> Result<PokeyView, DebugError> {
         self.pokey_snapshot()
+    }
+
+    fn set_pokey_mix(&mut self, mix: PokeyMix) -> Result<(), DebugError> {
+        self.set_pokey_presentation(mix)
     }
 
     fn field(&self) -> Option<top_host_api::Field<'_>> {

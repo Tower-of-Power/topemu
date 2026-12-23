@@ -25,7 +25,8 @@
 //! `X`. (Official \[1].)
 //!
 //! This crate is a skeleton: it holds the register map, the Copper
-//! instruction model and the beam and slot constants. The engines are
+//! instruction model, the Blitter's logic and fill functions and the beam
+//! and slot constants. The engines are
 //! tickets A-3 to A-22 and L-1 to L-16 of the plan.
 //!
 //! # Register map
@@ -104,5 +105,6 @@
 #![deny(clippy::float_arithmetic)]
 
 pub mod beam;
+pub mod blitter;
 pub mod copper;
 pub mod regs;
