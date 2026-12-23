@@ -6,7 +6,8 @@
 //! Trace digests reflect the `ProbeEvent::After` size, pc and write-payload fields added for post-write breakpoints in 4d2b169.
 use std::{convert::Infallible, fmt::Debug, num::NonZeroU64};
 
-use top_core::nes::prelude::*;
+use top_core::neogeo::prelude::*;
+use top_core::ngcd::prelude::*;
 use top_core::{
     Apply, Board, CD_BIOS_LEN, CdBios, CdBiosStatus, CdModel, CdRegion, CdToc, Composition, Event,
     Flow, Inspect, Md, MdCd, MdOptions, Mode1Config, Mode2Config, Observer, Play, ProbeEvent,
@@ -1195,6 +1196,7 @@ fn tdo_board_identity() {
 
 #[test]
 fn nes_standalone_identity_and_file_round_trip() {
+    use top_core::nes::prelude::*;
     use top_core::{
         RunOutcome, Time,
         nes::{

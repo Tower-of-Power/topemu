@@ -12,6 +12,7 @@
 //! raise Z80 NMI when enabled. Mute/solo presentation mixing runs in a parallel
 //! preview mixer and never alters chip state or canonical PCM.
 
+use crate::{link::Link, pcm::CartridgePcm, profile::Board};
 use alloc::{boxed::Box, vec, vec::Vec};
 use top_audio::{NeoGeoMixer, NgcdMixer};
 use top_bus::{
@@ -19,7 +20,6 @@ use top_bus::{
     SampleAt, Stop, Timing, Transaction,
 };
 use top_cart::neogeo::{pcm_buses::PcmRegions, z80_banking::Z80Banks};
-use top_neogeo::{link::Link, pcm::CartridgePcm, profile::Board};
 use top_opnb::{CartOpnb, Opnb, OpnbSnapshot, StemMask, YmClock};
 use top_time::{DomainId, NgcdTimebase};
 use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
