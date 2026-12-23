@@ -207,11 +207,11 @@ impl Serial {
     }
 
     pub(crate) fn can_advance_run(self, run: SerialRun) -> bool {
-        self.internal()
-            || (self.phase == ReceivePhase::Word
-                && self.word_select == run.word_select
-                && self.input.clock != (run.first & 1 != 0)
-                && (self.mode & EVERYWORD == 0 || self.bits != 0 || run.rises() == 0))
+        !self.internal()
+            && self.phase == ReceivePhase::Word
+            && self.word_select == run.word_select
+            && self.input.clock != (run.first & 1 != 0)
+            && (self.mode & EVERYWORD == 0 || self.bits != 0 || run.rises() == 0)
     }
 
     pub(crate) fn advance_run(&mut self, run: SerialRun) -> bool {
@@ -220,21 +220,19 @@ impl Serial {
         }
 
         let last = run.last();
-        if !self.internal() {
-            let first_bit = run.first / 2;
-            let accepted = run.rises().min(16 - self.bits);
-            let last_fall = last & !1;
-            if last_fall >= run.first {
-                let bit = self.bits + (last_fall / 2 - first_bit).min(16 - self.bits);
-                self.tx_pin = bit < 16 && (self.tx_word >> (15 - bit)) & 1 != 0;
-            }
-            if accepted != 0 {
-                let bits = run.word >> (16 - first_bit - accepted);
-                let mask = u16::MAX >> (16 - accepted);
-                self.rx_shift =
-                    self.rx_shift.checked_shl(u32::from(accepted)).unwrap_or(0) | (bits & mask);
-                self.bits += accepted;
-            }
+        let first_bit = run.first / 2;
+        let accepted = run.rises().min(16 - self.bits);
+        let last_fall = last & !1;
+        if last_fall >= run.first {
+            let bit = self.bits + (last_fall / 2 - first_bit).min(16 - self.bits);
+            self.tx_pin = bit < 16 && (self.tx_word >> (15 - bit)) & 1 != 0;
+        }
+        if accepted != 0 {
+            let bits = run.word >> (16 - first_bit - accepted);
+            let mask = u16::MAX >> (16 - accepted);
+            self.rx_shift =
+                self.rx_shift.checked_shl(u32::from(accepted)).unwrap_or(0) | (bits & mask);
+            self.bits += accepted;
         }
 
         self.input = SerialInput {

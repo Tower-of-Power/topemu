@@ -60,11 +60,13 @@ impl ClockScale {
     }
 }
 
-/// Construction-time Jaguar scheduler profile for the Play timing spike.
+/// Construction-time Jaguar scheduler profile. Each profile has its own state identity.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ExecutionProfile {
+    /// Exact board scheduling.
     #[default]
     Exact,
+    /// Opt-in scheduling with 64-system-clock publication turns.
     Play,
 }
 

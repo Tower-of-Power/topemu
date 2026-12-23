@@ -155,6 +155,19 @@ pub struct JagSession {
 }
 
 impl JagSession {
+    /// Start a new interval of Play blitter fallback measurements.
+    #[cfg(feature = "jag-play-stats")]
+    pub fn start_blitter_fallback_stats(&mut self) {
+        self.system.jag_start_blitter_fallback_stats();
+    }
+
+    /// Play blitter fallback measurements since collection began.
+    #[cfg(feature = "jag-play-stats")]
+    #[must_use]
+    pub fn blitter_fallback_stats(&self) -> Option<top_core::jag::BlitterFallbackStats> {
+        self.system.jag_blitter_fallback_stats()
+    }
+
     /// Start the resolved firmware with an optional native cartridge image.
     ///
     /// # Errors

@@ -11,7 +11,7 @@
 //! see the HDB counter throughout that pass. Inline scanout remains stable
 //! between device edges, and samples through a tied video MMIO access
 //! before applying its write. This keeps mid-line video writes visible;
-//! the Play spike does not buffer them until the next half-line.
+//! Play keeps them visible during the current half-line.
 //!
 //! A DRAM blit applies its writes at launch. IDLE and the GPU interrupt
 //! wait until its charged end. The unboosted 68000 waits for the blitter.
@@ -28,9 +28,11 @@
 //! instructions while a restored Exact transaction is still draining.
 //! Jerry and CD preserve the word strobes, receive latches, FIFO pairs
 //! and frame publications. A quiet word body is shifted arithmetically
-//! up to a device effect or a cut. With both Jerry's clock and routed CD
-//! data active, the independent pin edges are retained.
+//! up to a device effect or a cut. With routed CD data and Jerry on its
+//! internal clock, sample the live data pin at each Jerry half-edge.
 pub(super) mod blit;
+#[cfg(feature = "jag-play-stats")]
+pub(super) mod blitter_stats;
 mod bus;
 mod sound;
 pub(super) mod video;
@@ -56,12 +58,14 @@ use super::{
 
 pub(super) const TURN_CLOCKS: u64 = 64;
 pub(super) const MAX_RISC_LEAD: u64 = 1024;
-pub(super) const IDENTITY: &[u8] = b"jag/play-v1";
+/// Behaviour epoch of the opt-in Play profile.
+pub const PLAY_BEHAVIOUR_EPOCH: u32 = 19;
+pub(super) const SCHEDULE_VERSION: u32 = 1;
 
 pub(super) const fn epoch(profile: ExecutionProfile) -> u32 {
     match profile {
         ExecutionProfile::Exact => EPOCH,
-        ExecutionProfile::Play => EPOCH + 1,
+        ExecutionProfile::Play => PLAY_BEHAVIOUR_EPOCH,
     }
 }
 

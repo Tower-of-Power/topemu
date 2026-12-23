@@ -23,7 +23,7 @@ use super::{
     drive::DriveState,
     firmware::{Console, Firmware, Image},
     gpu, jerry,
-    machine::{DSP, EPOCH, GPU, POLICY, cpu_config},
+    machine::{DSP, GPU, POLICY, cpu_config},
     nvm::{MemoryTrack, NvmState},
     op,
     ports::Ports,
@@ -164,16 +164,14 @@ impl Parameters {
     }
 
     pub(super) fn fingerprint(&self) -> [u8; 16] {
-        self.fingerprint_for(self.options.execution)
-    }
-
-    fn fingerprint_for(&self, execution: super::ExecutionProfile) -> [u8; 16] {
         let mut hash = Sha256::new();
         hash.update(POLICY);
         hash.update(self.seed.to_be_bytes());
         hash.update(self.geometry);
-        if execution == super::ExecutionProfile::Play {
-            hash.update(super::play::IDENTITY);
+        if self.options.execution == super::ExecutionProfile::Play {
+            hash.update(b"jag/play");
+            hash.update(super::play::PLAY_BEHAVIOUR_EPOCH.to_be_bytes());
+            hash.update(super::play::SCHEDULE_VERSION.to_be_bytes());
             hash.update(super::play::TURN_CLOCKS.to_be_bytes());
         }
         for medium in &self.media {
@@ -365,8 +363,9 @@ impl Stateful for JagMachine {
         if let Some(eeprom) = &mut self.board.cart.eeprom {
             eeprom.restore(s.cart);
         }
-        self.board.blitter =
-            blitter::Blitter::from_state(&s.blitter).expect("validated blitter continuation");
+        self.board.blitter.replace(
+            blitter::Blitter::from_state(&s.blitter).expect("validated blitter continuation"),
+        );
         self.board.gpu_host_busy = false;
         let mut sram = [0; 2048];
         for (src, dst) in self.board.gpu_ram.bytes().chunks_exact(4).zip(&mut sram) {
@@ -581,11 +580,6 @@ fn visit<T: Pod>(
 }
 
 impl FileMachine for JagMachine {
-    fn prior_file_fingerprint(&self, epoch: u32) -> Option<[u8; 16]> {
-        (epoch == EPOCH && self.params.options.execution == super::ExecutionProfile::Play)
-            .then(|| self.params.fingerprint_for(super::ExecutionProfile::Exact))
-    }
-
     fn visit<V: Visitor>(s: &mut JagScalars, v: &mut V) -> Result<(), Error> {
         let s = &mut s.base;
         visit(v, BOARD, BOARD_VERSION, &mut s.board)?;

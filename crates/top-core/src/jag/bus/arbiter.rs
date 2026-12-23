@@ -297,6 +297,13 @@ impl Arbiter {
         }
     }
 
+    #[cfg(feature = "jag-play-stats")]
+    pub fn dma_service_ticks(&self, owner: u8, seq: u32) -> Option<u64> {
+        self.state.receipts[usize::from(owner)]
+            .filter(|r| r.req.seq == seq)
+            .map(|r| (r.end - r.grant) / self.period)
+    }
+
     pub fn drop_pending_op(&mut self) -> bool {
         self.state.pending[usize::from(OP)].take().is_some()
     }

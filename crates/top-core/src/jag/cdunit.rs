@@ -122,14 +122,10 @@ impl CdUnit {
         if !self.serial_listening(jerry) {
             return self.deadline(from, false);
         }
-        let serial = self
-            .serial_run(from, jerry)
-            .map_or_else(
-                || self.drive.serial_edge(from),
-                |(at, period, run)| {
-                    at.saturating_add(u64::from(run.edges()).saturating_mul(period))
-                },
-            );
+        let serial = self.serial_run(from, jerry).map_or_else(
+            || self.drive.serial_edge(from),
+            |(at, period, run)| at.saturating_add(u64::from(run.edges()).saturating_mul(period)),
+        );
         self.chip
             .deadline()
             .into_iter()
@@ -152,9 +148,9 @@ impl CdUnit {
         from: u64,
         jerry: &top_jerry::Jerry,
     ) -> Option<(u64, u64, top_jerry::SerialRun)> {
-        self.drive.serial_run(from).filter(|&(_, _, run)| {
-            !self.chip.irq_pending() && jerry.can_advance_serial_run(run)
-        })
+        self.drive
+            .serial_run(from)
+            .filter(|&(_, _, run)| !self.chip.irq_pending() && jerry.can_advance_serial_run(run))
     }
 
     /// Leave any tied input for the ordinary sample phase.

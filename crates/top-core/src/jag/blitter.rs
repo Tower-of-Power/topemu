@@ -11,6 +11,9 @@ use super::{
     machine::BLITTER,
 };
 
+#[cfg(feature = "jag-play-stats")]
+use super::play::blitter_stats::BlitterStats;
+
 pub(super) const VERSION: u16 = 3;
 pub(super) const CHUNK: ([u8; 4], [u8; 4]) = (*b"JBLT", [3, 3, 0, 0]);
 
@@ -20,6 +23,8 @@ pub(super) struct Blitter {
     next_local: Option<u64>,
     posted_at: Option<u64>,
     seq: u32,
+    #[cfg(feature = "jag-play-stats")]
+    pub stats: Option<BlitterStats>,
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -36,7 +41,7 @@ pub(super) struct State {
 
 impl Device for Blitter {
     fn reset(&mut self) {
-        *self = Self::default();
+        self.replace(Self::default());
     }
 
     fn deadline(&self) -> Option<u64> {
@@ -47,6 +52,10 @@ impl Device for Blitter {
         if self.next_local == Some(at) {
             self.next_local = None;
             if self.engine.active() {
+                #[cfg(feature = "jag-play-stats")]
+                if let Some(stats) = &mut self.stats {
+                    stats.charge(1);
+                }
                 self.complete(0, signals);
             } else {
                 signals.gpu |= 1 << 4;
@@ -78,6 +87,12 @@ impl Blitter {
                 self.engine.write_while_busy(offset & !1, data, mask);
             } else {
                 self.engine.write_word(offset & !1, data, mask);
+            }
+            #[cfg(feature = "jag-play-stats")]
+            if let Some(stats) = &mut self.stats
+                && !self.engine.active()
+            {
+                stats.cause = None;
             }
             None
         } else {
@@ -134,8 +149,19 @@ impl Blitter {
         period: u64,
         transfer: impl FnMut(Transfer) -> Option<(u64, u64)>,
     ) {
-        if let Some(clocks) = self.engine.play_burst(transfer) {
+        let result = self.engine.play_burst(transfer);
+        if let Ok(clocks) = result {
             self.next_local = Some(deadline(at, clocks, period));
+            #[cfg(feature = "jag-play-stats")]
+            if let Some(stats) = &mut self.stats {
+                stats.cause = None;
+            }
+        }
+        #[cfg(feature = "jag-play-stats")]
+        if let Err(reason) = result
+            && let Some(stats) = &mut self.stats
+        {
+            stats.refused(reason);
         }
     }
 
@@ -145,6 +171,12 @@ impl Blitter {
 
     pub fn finish_bus(&mut self, bus: &mut Arbiter, signals: &mut Signals) {
         if self.posted_at.is_some() {
+            #[cfg(feature = "jag-play-stats")]
+            if let Some(stats) = self.stats.as_mut().filter(|stats| stats.cause.is_some())
+                && let Some(ticks) = bus.dma_service_ticks(BLITTER, self.seq)
+            {
+                stats.charge(ticks);
+            }
             if let Some(data) = bus.take_dma_result(BLITTER, self.seq) {
                 self.posted_at = None;
                 self.seq = self.seq.wrapping_add(1);
@@ -155,6 +187,10 @@ impl Blitter {
 
     fn complete(&mut self, data: u64, signals: &mut Signals) {
         if self.engine.complete(data) {
+            #[cfg(feature = "jag-play-stats")]
+            if let Some(stats) = &mut self.stats {
+                stats.cause = None;
+            }
             signals.gpu |= 1 << 4;
         }
     }
@@ -256,7 +292,24 @@ impl Blitter {
             next_local: state.next_local,
             posted_at: state.posted_at,
             seq: state.seq,
+            #[cfg(feature = "jag-play-stats")]
+            stats: None,
         })
+    }
+
+    /// Keep diagnostic totals across hardware reset or restore, but clear
+    /// attribution for an operation from an earlier execution interval.
+    pub fn replace(&mut self, replacement: Self) {
+        #[cfg(feature = "jag-play-stats")]
+        let replacement = {
+            let mut replacement = replacement;
+            replacement.stats = self.stats.take();
+            if let Some(stats) = &mut replacement.stats {
+                stats.cause = None;
+            }
+            replacement
+        };
+        *self = replacement;
     }
 
     pub fn valid_at(&self, bus: &BusState, cut: u64, period: u64, play: bool) -> bool {

@@ -22,7 +22,10 @@ pub(super) fn deadline(machine: &JagMachine, from: u64) -> u64 {
         chip.play_deadline(machine.bus.period, constant_input),
         board.ports.deadline(),
         board.cart.deadline(),
-        board.cd.as_ref().and_then(|cd| cd.play_deadline(from, chip)),
+        board
+            .cd
+            .as_ref()
+            .and_then(|cd| cd.play_deadline(from, chip)),
     ]
     .into_iter()
     .flatten()

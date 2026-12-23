@@ -986,6 +986,27 @@ impl System<Jag> {
         play::publication_cut(&self.machine.sys.params, at)
     }
 
+    /// Start a new interval of Play blitter fallback measurements.
+    /// Enable it at power-on or after loading a starting state.
+    #[cfg(feature = "jag-play-stats")]
+    pub fn jag_start_blitter_fallback_stats(&mut self) {
+        self.machine.sys.board.blitter.stats = Some(Default::default());
+    }
+
+    /// Totals since collection began. Reset and state restore keep the totals
+    /// and discard the attribution of any in-flight command.
+    #[cfg(feature = "jag-play-stats")]
+    #[must_use]
+    pub fn jag_blitter_fallback_stats(&self) -> Option<super::BlitterFallbackStats> {
+        self.machine
+            .sys
+            .board
+            .blitter
+            .stats
+            .as_ref()
+            .map(|stats| stats.totals)
+    }
+
     /// Whether this machine was started as a development sideload.
     #[must_use]
     pub fn jag_is_sideload(&self) -> bool {

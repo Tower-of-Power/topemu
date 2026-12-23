@@ -99,64 +99,119 @@ fn play_dram_uses_the_same_rows_lanes_and_clock_costs_as_the_transfer_engine() {
         }
     }
 }
+fn power_on_with_profile(
+    firmware: Firmware,
+    cartridge: Option<super::Cartridge>,
+    execution: super::ExecutionProfile,
+) -> System<Jag> {
+    System::jag_power_on_with_options(
+        firmware,
+        cartridge,
+        alloc::sync::Arc::from([]),
+        0,
+        NonZeroU64::MIN,
+        super::JagOptions {
+            execution,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+fn play_system() -> System<Jag> {
+    power_on_with_profile(
+        firmware(Profile::default()),
+        None,
+        super::ExecutionProfile::Play,
+    )
+}
+
+fn file_image(sys: &System<Jag>) -> Vec<u8> {
+    let mut tools = sys.jag_file_tools().unwrap();
+    let mut bytes = vec![0; tools.bound];
+    let len = sys.jag_save_file(&mut bytes, &mut tools).unwrap();
+    bytes.truncate(len);
+    bytes
+}
+
 #[test]
-fn play_turns_are_guest_anchored_across_cuts_and_file_restore() {
-    let make = || {
-        System::jag_power_on_with_options(
-            firmware(Profile::default()),
-            None,
-            alloc::sync::Arc::from([]),
-            0,
-            NonZeroU64::MIN,
-            super::JagOptions {
-                execution: super::ExecutionProfile::Play,
-                ..Default::default()
-            },
-        )
-        .unwrap()
-    };
+fn exact_and_play_refuse_each_others_states() {
+    use top_state::{StateError, file::Error};
+
     let mut exact = system(0);
+    let mut play = play_system();
+    let (exact_fingerprint, exact_epoch, exact_schema) = exact.jag_state_identity();
+    let (play_fingerprint, play_epoch, play_schema) = play.jag_state_identity();
+    assert_ne!(play_fingerprint, exact_fingerprint);
+    assert_eq!(exact_epoch, super::BEHAVIOUR_EPOCH);
+    assert_eq!(play_epoch, super::PLAY_BEHAVIOUR_EPOCH);
+    assert_eq!(play_schema, exact_schema);
     let period = exact.jag_timebase().system_period().get();
     run(&mut exact, &mut Play, 79 * period + 1);
-    let file = |sys: &System<Jag>| {
+    run(&mut play, &mut Play, 128 * period);
+    let exact_pos = position(&exact);
+    let play_pos = position(&play);
+    let exact_file = file_image(&exact);
+    let play_file = file_image(&play);
+
+    for (sys, foreign_file, foreign_pos, original, error) in [
+        (&mut exact, &play_file, &play_pos, &exact_pos, Error::Newer),
+        (
+            &mut play,
+            &exact_file,
+            &exact_pos,
+            &play_pos,
+            Error::Identity("fingerprint"),
+        ),
+    ] {
         let mut tools = sys.jag_file_tools().unwrap();
-        let mut bytes = vec![0; tools.bound];
-        let len = sys.jag_save_file(&mut bytes, &mut tools).unwrap();
-        bytes.truncate(len);
-        bytes
-    };
-    let old = file(&exact);
-    let load = |sys: &mut System<Jag>, bytes: &[u8]| {
-        let mut tools = sys.jag_file_tools().unwrap();
-        sys.jag_load_file(bytes, &mut tools).unwrap();
-    };
+        assert_eq!(
+            sys.jag_load_file(foreign_file, &mut tools).unwrap_err(),
+            error
+        );
+        assert_eq!(
+            sys.jag_decode(foreign_pos, &mut sys.state_scratch()),
+            Err(StateError::Layout)
+        );
+        assert_eq!(&position(sys), original);
+    }
+}
+
+#[test]
+fn play_turns_are_guest_anchored_across_cuts_and_file_restore() {
+    let mut direct = play_system();
+    let period = direct.jag_timebase().system_period().get();
     let advance = |sys: &mut System<Jag>, clocks: u64| {
         let mut slot = sys.slot();
         let requested = Time::jag(clocks * period + 7);
-        let turn = sys.jag_turn_cut(requested).unwrap();
-        assert_eq!(turn.edge % (super::play::TURN_CLOCKS * period), 0);
-        assert!(
-            turn.edge >= requested.edge
-                && turn.edge - requested.edge < super::play::TURN_CLOCKS * period
+        let turn = Time::jag(requested.edge.div_ceil(64 * period) * 64 * period);
+        assert_eq!(sys.jag_turn_cut(requested), Some(turn));
+        assert_eq!(
+            sys.run_until(&mut Play, requested, &mut slot),
+            RunOutcome::Reached(turn)
         );
-        assert!(matches!(sys.run_until(&mut Play, requested, &mut slot),
-            RunOutcome::Reached(cut) if cut == turn));
     };
 
-    let mut direct = make();
-    load(&mut direct, &old);
+    let power_on = file_image(&direct);
     advance(&mut direct, 2047);
     assert_eq!(direct.jag_dram()[MAILBOX..MAILBOX + 2], RESULT);
 
-    let mut split = make();
-    load(&mut split, &old);
+    let mut split = play_system();
+    let mut tools = split.jag_file_tools().unwrap();
+    split.jag_load_file(&power_on, &mut tools).unwrap();
+    assert_eq!(file_image(&split), power_on);
     for clocks in [95, 155, 267, 1111] {
         advance(&mut split, clocks);
     }
-    let mut restored = make();
-    load(&mut restored, &file(&split));
+    let at_cut = file_image(&split);
+    let mut restored = play_system();
+    restored.jag_load_file(&at_cut, &mut tools).unwrap();
+    assert_eq!(position(&restored), position(&split));
+    advance(&mut split, 2047);
     advance(&mut restored, 2047);
-    assert_eq!(file(&restored), file(&direct));
+    let expected = file_image(&direct);
+    assert_eq!(file_image(&split), expected);
+    assert_eq!(file_image(&restored), expected);
 }
 
 #[test]
@@ -1539,6 +1594,14 @@ fn blitter_system() -> System<Jag> {
 }
 
 fn blitter_program(registers: &[(u32, u32)]) -> System<Jag> {
+    power_on_with_profile(
+        blitter_firmware(registers),
+        None,
+        super::ExecutionProfile::Exact,
+    )
+}
+
+fn blitter_firmware(registers: &[(u32, u32)]) -> Firmware {
     let mut fitted = firmware(Profile::default());
     // Extend the mailbox program with ordinary 68000 longword MMIO writes.
     let mut offset = 0x120;
@@ -1551,7 +1614,43 @@ fn blitter_program(registers: &[(u32, u32)]) -> System<Jag> {
     }
     fitted.console.bytes[offset..offset + 2].copy_from_slice(&[0x60, 0xfe]);
     fitted.console = Image::new(&fitted.console.bytes);
-    System::jag_power_on(fitted, None, 0, NonZeroU64::MIN).unwrap()
+    fitted
+}
+
+#[cfg(feature = "jag-play-stats")]
+#[test]
+fn play_blitter_fallback_counts_commands_and_exact_service() {
+    // Two 16-bit pixel writes into Tom's line buffer. Each uses a single
+    // two-clock ASIC beat, and no local blitter ticks are requested.
+    let firmware = blitter_firmware(&[
+        (0x00, 0xf0_0400),
+        (0x04, 0x1_1020),
+        (0x3c, 0x1_0002),
+        (0x6c, 0x1122),
+        (0x38, 0x0001_0000),
+    ]);
+    let mut measured = power_on_with_profile(firmware.clone(), None, super::ExecutionProfile::Play);
+    let mut reference = power_on_with_profile(firmware, None, super::ExecutionProfile::Play);
+    assert_eq!(measured.jag_blitter_fallback_stats(), None);
+    measured.jag_start_blitter_fallback_stats();
+    let period = measured.jag_timebase().system_period().get();
+    let end = 2048 * period;
+    run(&mut measured, &mut Play, end);
+    run(&mut reference, &mut Play, end);
+
+    let stats = super::BlitterFallbackStats {
+        bus_target: super::BlitterFallbackCount {
+            commands: 1,
+            system_ticks: 4,
+        },
+        ..Default::default()
+    };
+    assert_eq!(measured.jag_blitter_fallback_stats(), Some(stats));
+    assert_eq!(file_image(&measured), file_image(&reference));
+    let image = file_image(&reference);
+    let mut tools = measured.jag_file_tools().unwrap();
+    measured.jag_load_file(&image, &mut tools).unwrap();
+    assert_eq!(measured.jag_blitter_fallback_stats(), Some(stats));
 }
 
 #[test]
@@ -2294,16 +2393,19 @@ fn authored_boot_fixture_decides_cartridge_acceptance() {
     for (signature, expected) in [(0, [0; 2]), (0x5a17_u16, RESULT)] {
         cart[0x408..0x40a].copy_from_slice(&signature.to_be_bytes());
         let cartridge = super::Cartridge::parse(&cart, super::CartridgeFormat::J64).unwrap();
-        let mut sys =
-            System::jag_power_on_cartridge(boot.clone(), Some(cartridge), 0, NonZeroU64::MIN)
-                .unwrap();
-        let mut slot = sys.slot();
-        let end = Time::jag(2048 * sys.jag_timebase().system_period().get());
-        assert!(matches!(
-            sys.jag_run_until_av(&mut Play, end, &mut slot, &mut (), &mut ()),
-            RunOutcome::Reached(cut) if cut == end
-        ));
-        assert_eq!(sys.jag_dram()[MAILBOX..MAILBOX + 2], expected);
+        for profile in [
+            super::ExecutionProfile::Exact,
+            super::ExecutionProfile::Play,
+        ] {
+            let mut sys = power_on_with_profile(boot.clone(), Some(cartridge.clone()), profile);
+            let mut slot = sys.slot();
+            let end = Time::jag(2048 * sys.jag_timebase().system_period().get());
+            assert!(matches!(
+                sys.jag_run_until_av(&mut Play, end, &mut slot, &mut (), &mut ()),
+                RunOutcome::Reached(cut) if cut == end
+            ));
+            assert_eq!(sys.jag_dram()[MAILBOX..MAILBOX + 2], expected);
+        }
     }
 }
 
@@ -3137,6 +3239,48 @@ mod cd {
         sys.load(&mut slot).unwrap();
         run(&mut sys, &mut Play, 128 * half + 1);
         assert_eq!(position(&sys), expected);
+    }
+
+    #[test]
+    fn play_cd_idle_serial_survives_clock_source_changes() {
+        use top_state::{Pod, Xxh64};
+
+        let firmware = firmware(Profile {
+            board: Board::Cd,
+            ..Profile::default()
+        });
+        let mut exact = power_on_with_profile(
+            firmware.clone(),
+            None,
+            super::super::ExecutionProfile::Exact,
+        );
+        let mut play = power_on_with_profile(firmware, None, super::super::ExecutionProfile::Play);
+        let period = exact.jag_timebase().system_period().get();
+        let serial = |sys: &System<Jag>| {
+            let mut hash = Xxh64::new(0);
+            sys.machine.sys.board.jerry.chip.put_file(&mut hash);
+            hash.finish()
+        };
+        for sys in [&mut exact, &mut play] {
+            access(sys, 0x10, Some(7));
+        }
+        let mut observed = Inspect::trace(Trace::default(), TableKind::Exact);
+        for (mode, clocks) in [(0x14, 512), (0x15, 2048), (0x14, 2816)] {
+            for sys in [&mut exact, &mut play] {
+                let at = sys.cut().edge;
+                sys.machine
+                    .sys
+                    .board
+                    .jerry
+                    .chip
+                    .write(0xa156, mode, u16::MAX, at, period);
+            }
+            run(&mut exact, &mut observed, clocks * period);
+            run(&mut play, &mut Play, clocks * period);
+            assert_eq!(serial(&play), serial(&exact));
+            assert_eq!(play.jag_debug_audio().rx, [0; 2]);
+            assert_eq!(access(&mut play, 0x10, None) & 0x10, 0);
+        }
     }
 
     #[test]

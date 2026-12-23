@@ -275,10 +275,15 @@ impl Drive {
     }
 
     pub fn deadline_with_serial(&self, serial: Option<u64>) -> Option<u64> {
-        [self.state.ready_at, self.state.seek_at, self.state.next, serial]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            self.state.ready_at,
+            self.state.seek_at,
+            self.state.next,
+            serial,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// The quiet word body starting at the first external edge at or after `from`.
@@ -290,9 +295,17 @@ impl Drive {
         let (phase, words, period) =
             if self.state.phase != 0 && at < idle_at.saturating_add(2 * idle_half) {
                 let half = self.half_period();
-                (at.saturating_sub(self.state.serial_at) / half, self.state.words, half)
+                (
+                    at.saturating_sub(self.state.serial_at) / half,
+                    self.state.words,
+                    half,
+                )
             } else {
-                ((at.saturating_sub(idle_at) / idle_half) % HALF_EDGES, [0; 2], idle_half)
+                (
+                    (at.saturating_sub(idle_at) / idle_half) % HALF_EDGES,
+                    [0; 2],
+                    idle_half,
+                )
             };
         let (first, end, side) = match phase {
             2..=31 => (2, 32, 0),

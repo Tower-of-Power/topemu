@@ -13,21 +13,42 @@ use super::{
 };
 use ink::Ink;
 
+/// Why an inline Play blit could not complete.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BurstRefusal {
+    /// Collision stop is enabled.
+    CollisionStop,
+    /// The programmed outer count is zero.
+    ZeroOuterCount,
+    /// The programmed iteration budget exceeds the inline limit.
+    IterationLimit,
+    /// The board declined to service a transfer inline.
+    BusTarget,
+    /// There is no runnable command.
+    NotRunning,
+}
+
 impl Blitter {
     /// Complete a bounded command and return the total number of Tom clocks.
-    /// The callback returns the transfer cost and data, or declines a slot
+    /// The callback returns the data and its transfer cost, or declines a slot
     /// that must use the exact bus. A declined slot is left pending.
+    ///
+    /// # Errors
+    /// Gives the first reason the command could not finish inline.
     pub fn play_burst(
         &mut self,
         mut transfer: impl FnMut(Transfer) -> Option<(u64, u64)>,
-    ) -> Option<u64> {
-        let op = self.active.as_ref()?;
+    ) -> Result<u64, BurstRefusal> {
+        let op = self.active.as_ref().ok_or(BurstRefusal::NotRunning)?;
         let (outer, inner) = halves(op.regs.0[B_COUNT]);
-        if self.programmed.0[B_STOP] & STOPEN != 0
-            || outer == 0
-            || u32::from(inner.max(1)) * u32::from(outer) > 262_144
-        {
-            return None;
+        if self.programmed.0[B_STOP] & STOPEN != 0 {
+            return Err(BurstRefusal::CollisionStop);
+        }
+        if outer == 0 {
+            return Err(BurstRefusal::ZeroOuterCount);
+        }
+        if u32::from(inner.max(1)) * u32::from(outer) > 262_144 {
+            return Err(BurstRefusal::IterationLimit);
         }
         let generators = op.generators();
         let (_, phrase, width) = op.format();
@@ -45,13 +66,13 @@ impl Blitter {
         phrase: bool,
         width: u8,
         mut transfer: impl FnMut(Transfer) -> Option<(u64, u64)>,
-    ) -> Option<u64> {
-        let op = self.active.as_mut()?;
+    ) -> Result<u64, BurstRefusal> {
+        let op = self.active.as_mut().ok_or(BurstRefusal::NotRunning)?;
         let mut clocks = 0;
         loop {
             let data = match op.action_with_ink::<INK>(generators, phrase, width) {
                 Action::Transfer(slot) => {
-                    let (data, ticks) = transfer(slot)?;
+                    let (data, ticks) = transfer(slot).ok_or(BurstRefusal::BusTarget)?;
                     clocks += ticks.max(1);
                     data
                 }
@@ -59,11 +80,11 @@ impl Blitter {
                     clocks += 1;
                     0
                 }
-                Action::Idle | Action::Stopped => return None,
+                Action::Idle | Action::Stopped => return Err(BurstRefusal::NotRunning),
             };
             if op.finish(data, false) {
                 self.writeback();
-                return Some(clocks);
+                return Ok(clocks);
             }
         }
     }

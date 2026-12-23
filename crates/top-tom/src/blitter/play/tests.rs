@@ -84,7 +84,7 @@ fn generated_play_blits_match_exact_slots_clocks_and_writeback() {
                 Some(transfer(slot))
             });
             assert_eq!(expected.next(), None);
-            assert_eq!(elapsed, Some(clocks), "shape {shape}, seed {seed}");
+            assert_eq!(elapsed, Ok(clocks), "shape {shape}, seed {seed}");
             assert_eq!(fast.image(), reference.image());
         }
     }
