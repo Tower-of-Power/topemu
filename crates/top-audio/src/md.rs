@@ -16,7 +16,9 @@ pub mod filter;
 use top_opn2::Opn2;
 use top_psg::Psg;
 
-use crate::{FmReconstruction, MdAudioMix, MdMixer, MdProjection, PsgFilter, StemHistory};
+use crate::{
+    FmReconstruction, MdAudioMix, MdMixer, MdOutputFilter, MdProjection, PsgFilter, StemHistory,
+};
 
 pub const FM_CONFIG: top_opn2::Config = top_opn2::Config::YM2612;
 pub const PSG_CONFIG: top_psg::PsgConfig = top_psg::PsgConfig {
@@ -62,6 +64,12 @@ pub struct MdAudioFrontEnd<'a> {
     pub stems: &'a mut StemHistory,
     pub reconstruction: &'a mut FmReconstruction,
     pub projection: MdProjection,
+    /// The board output filter and its saved history ([`filter`]).
+    pub board_filter: &'a mut MdOutputFilter,
+    /// History for the audible sum while a channel mute is active. It is
+    /// host presentation: keep it outside the saved state and unseed it
+    /// after a load.
+    pub audible_filter: &'a mut MdOutputFilter,
     pub mix: MdAudioMix,
     /// Cache of `mixer.next_tick(hz)`. Refresh it if the mixer is restored.
     pub next_tick: &'a mut u64,
@@ -73,6 +81,12 @@ impl MdAudioFrontEnd<'_> {
     /// finish clocking both chips to `at`. The sink receives the grid tick,
     /// frame index and stereo base in PCM units before the final clamp.
     /// A host discarding PCM may skip PSG projection while keeping its history.
+    ///
+    /// The board output filter runs only on samples whose PCM is kept
+    /// (`project_psg`). Its saved history follows the complete sources: it
+    /// advances while no channel is muted and is dropped otherwise, when a
+    /// second, unsaved history filters the audible sum. A discarded sample
+    /// drops both, so it costs no filter work and no PSG projection.
     pub fn advance_before(
         &mut self,
         at: u64,
@@ -99,9 +113,32 @@ impl MdAudioFrontEnd<'_> {
             } else {
                 0
             };
-            let (index, base) =
+            let (index, base) = if project_psg && self.board_filter.active() {
+                let complete = self.mix.fm_enabled & MdAudioMix::VA3.fm_enabled
+                    == MdAudioMix::VA3.fm_enabled
+                    && self.mix.psg_enabled & MdAudioMix::VA3.psg_enabled
+                        == MdAudioMix::VA3.psg_enabled;
+                let history = if complete {
+                    self.audible_filter.unseed();
+                    &mut *self.board_filter
+                } else {
+                    self.board_filter.unseed();
+                    self.audible_filter.select(self.board_filter.board());
+                    &mut *self.audible_filter
+                };
+                self.mixer.sample_filtered_base(
+                    psg_level,
+                    self.mix,
+                    fm_sum,
+                    self.projection,
+                    history,
+                )
+            } else {
+                self.board_filter.unseed();
+                self.audible_filter.unseed();
                 self.mixer
-                    .sample_projected_base(psg_level, self.mix, fm_sum, self.projection);
+                    .sample_projected_base(psg_level, self.mix, fm_sum, self.projection)
+            };
             emit(next, index, base);
             next = self.mixer.next_tick(self.hz);
         }

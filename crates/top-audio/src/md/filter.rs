@@ -108,7 +108,13 @@
 //!    ratio, `single-source` conclusion, U-3832).
 //! 8. **Host independence.** FM and PSG are filtered separately and the
 //!    percentages are applied afterwards, so host volumes never reach the
-//!    history. The history is machine state.
+//!    history. The history is machine state, and it holds values only
+//!    while they are those of the complete, unmuted sources: a sample
+//!    whose audio is discarded, or one taken under a channel mute, leaves
+//!    the saved history unseeded (`MdAudioFrontEnd::advance_before`). A
+//!    run that discards audio therefore does no filter work and no PSG
+//!    projection for it, and a muted run filters the audible sum with a
+//!    second history that is never saved.
 //! 9. **Level-dependent boards.** Model 1 VA7 and Model 2 VA0, VA1 and
 //!    VA1.8 lose more treble as the level grows, so no linear filter fits
 //!    them over the whole range. Their rows hold the linear part (U-3830).
@@ -470,8 +476,12 @@ impl MdOutputFilter {
     }
 
     /// Drop the history. The next filtered sample seeds it again (note 6).
+    /// An unseeded filter costs one test.
+    #[inline]
     pub fn unseed(&mut self) {
-        *self = Self::new(self.board);
+        if self.seeded {
+            *self = Self::new(self.board);
+        }
     }
 
     /// Whether a decoded state is one this filter can have produced: an
