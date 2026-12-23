@@ -67,6 +67,9 @@ fn serves_both_processors_in_the_order_of_gdb() {
     }
     for (packet, expected) in [
         ("P0=00000001", "E30"),
+        ("M26001000,2:1234", "OK"),
+        ("m26001000,2", "1234"),
+        ("M0,1:00", "E30"),
         ("Z0,100,2", "OK"),
         ("Z0,101,2", "E22"),
         ("Z2,26000000,4", "OK"),

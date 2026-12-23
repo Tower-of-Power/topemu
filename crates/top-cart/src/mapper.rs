@@ -878,6 +878,19 @@ impl Latches {
         latches
     }
 
+    /// The latches after a console reset. The game ports' pads stay held.
+    pub(crate) fn after_reset(self, mapper: Mapper, bank_count: usize) -> Self {
+        Self {
+            pad_one: self.pad_one,
+            pad_two: self.pad_two,
+            select: match mapper {
+                Mapper::Codemasters2In1 { .. } => self.select ^ 1,
+                _ => Self::for_board(mapper).select,
+            },
+            ..Self::for_image(mapper, bank_count)
+        }
+    }
+
     pub(crate) fn valid_wide(self, bank_count: usize) -> bool {
         self.banks[0] == 0
             && self
@@ -909,6 +922,7 @@ impl Latches {
                 Mapper::Radica64 | Mapper::MulticartRotate => self.select <= 63,
                 Mapper::Radica128 => self.select <= 31,
                 Mapper::PierSolar { .. } => self.select <= 3,
+                Mapper::Codemasters2In1 { .. } => self.select <= 1,
                 _ => true,
             }
     }
@@ -996,6 +1010,9 @@ impl Latches {
             Mapper::Xband => return (addr < 0x8_0000).then_some(addr),
             Mapper::LockOnUnit { patch } => {
                 return crate::lock_on::rom_index(patch, self.control, addr);
+            }
+            Mapper::Codemasters2In1 { split } => {
+                return crate::reset_pair::rom_index(split, self.select != 0, addr);
             }
             Mapper::PierSolar { boot_offset } if self.select != 0 => {
                 return boot_offset.checked_add(addr & 0x7fff);

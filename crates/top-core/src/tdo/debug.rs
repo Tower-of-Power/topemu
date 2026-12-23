@@ -34,7 +34,7 @@ use super::{
     machine::{KEY, VideoOut, drive, finish_pcm, validate_target},
     video::{NoVideo, SinkOut},
 };
-use crate::System;
+use crate::{Play, System};
 
 pub(super) trait Tap: DsppObserver {
     const FAULTS: bool = false;
@@ -1479,7 +1479,7 @@ impl DebugState {
         audio: &mut impl AudioSink,
         pcm: bool,
     ) {
-        drive(system, from, target, video, pcm, &mut ());
+        drive(&mut Play, system, from, target, video, pcm, &mut ());
         self.nav = Navigation::new();
         self.arm_stop_pc = None;
         self.dspp_stop_pc = None;
@@ -1620,7 +1620,7 @@ impl DebugState {
             .or(self.swi_resolver);
         pass.issues = taps.instructions.is_some().then(Vec::new);
         pass.faults = taps.faults.as_deref().cloned();
-        drive(system, from, target, video, pcm, &mut pass);
+        drive(&mut Play, system, from, target, video, pcm, &mut pass);
         pass.finish()
     }
 
@@ -1650,6 +1650,7 @@ impl DebugState {
             true,
         );
         drive(
+            &mut Play,
             system,
             target,
             Time::tdo(next),
@@ -1859,8 +1860,8 @@ mod tests {
     use core::num::NonZeroU64;
 
     use super::*;
+    use crate::RunOutcome;
     use crate::tdo::{ROM_LEN, TdoConfig, TdoFirmware, TdoProfile, tests::tamper};
-    use crate::{Play, RunOutcome};
 
     const ROM_PC: u32 = 0x0300_0040;
     const HORIZON: Time = Time::tdo(32_000_000);
