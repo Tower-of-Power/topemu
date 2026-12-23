@@ -1475,7 +1475,7 @@ pub fn save_filename(rom: &[u8], board: &BoardProfile, profile: GbProfile) -> Op
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use top_host_api::{AudioSink, EffectSink, ExecutionPhase, PcmBatch, VideoOut};
 
@@ -1487,7 +1487,7 @@ mod tests {
         fn stage(&mut self, _: top_host_api::Effect) {}
     }
 
-    fn synthetic_rom(
+    pub(crate) fn synthetic_rom(
         title: &str,
         cgb_flag: u8,
         sgb_enhanced: bool,

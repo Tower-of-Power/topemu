@@ -1095,7 +1095,11 @@ impl Driver<'_> {
                     self.session.native_capture().map(|f| Box::new(f.into())),
                 ));
             }
-            Command::SetCheats(patches) => return Ok(self.set_cheats(patches)),
+            Command::SetCheats(patches) => {
+                let reply = self.set_cheats(patches);
+                self.reopen_rewind();
+                return Ok(reply);
+            }
             Command::SetGbaCheats(program) => {
                 self.set_rewinding(false);
                 self.session
@@ -1184,6 +1188,7 @@ impl Driver<'_> {
                 self.status.rewinding = false;
                 self.loaded(Discontinuity::Load);
                 self.capture_rewind();
+                self.reopen_rewind();
             }
             Command::UndoLoad => {
                 if self.integrity_active() {
@@ -1194,6 +1199,7 @@ impl Driver<'_> {
                 self.status.rewinding = false;
                 self.loaded(Discontinuity::Load);
                 self.capture_rewind();
+                self.reopen_rewind();
             }
             Command::Rewind { fields } => {
                 if self.integrity_active() {
@@ -1220,7 +1226,9 @@ impl Driver<'_> {
                 if self.status.rewinding || (action.requires_pause() && !self.status.paused) {
                     return Err(CommandError::MustBePaused);
                 }
-                action.apply(self.probe()?).map_err(CommandError::Debug)?;
+                let applied = action.apply(self.probe()?);
+                self.reopen_rewind();
+                applied.map_err(CommandError::Debug)?;
             }
             Command::TrackLastWriter(enabled) => self
                 .probe()?
@@ -1336,6 +1344,9 @@ impl Driver<'_> {
         let Some(poll) = poll else {
             return;
         };
+        if poll.dirty {
+            self.reopen_rewind();
+        }
         let mut changed = poll.dirty;
         match poll.event {
             crate::gdb::live::LiveEvent::None => {}
@@ -2092,6 +2103,22 @@ impl Driver<'_> {
             native.disable_rewind();
             self.set_rewinding(false);
             self.rewind_status();
+        }
+    }
+
+    /// Configure rewind again after a call that may have cleared it. Some
+    /// sessions drop the whole history there, not only its fields, and then
+    /// capture nothing until they are configured again.
+    ///
+    /// A history that still holds a field is left alone, because
+    /// configuring replaces it on some sessions.
+    fn reopen_rewind(&mut self) {
+        let empty = self
+            .session
+            .rewind_session()
+            .is_some_and(|native| native.rewind_storage().0 == 0);
+        if empty && self.io.playback.rewind_enabled {
+            self.configure_rewind();
         }
     }
 
@@ -3579,3 +3606,5 @@ mod tests {
 mod achievement_tests;
 #[cfg(test)]
 mod pause_tests;
+#[cfg(test)]
+mod rewind_tests;
