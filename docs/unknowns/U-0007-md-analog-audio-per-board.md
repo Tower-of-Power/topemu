@@ -1,15 +1,15 @@
 ---
 system: md
 component: "Board audio path"
-question: "For each board revision, what are the analog filter topology and cutoff, the PSG/FM (and Mega CD / 32X) mix ratios, and the headphone vs AV output ..."
-impact: high
-impact_note: "VISION requires selectable per-board audio"
+question: "What are the absolute output level, the expansion mix ratios and the unmeasured boards' filters (Model 1 VA0/VA4/VA5, Model 2 VA2)?"
+impact: medium
+impact_note: "the low-pass of the recorded boards is settled; see the output filter specification"
 ---
 # U-0007 — Analog audio path per board: filters, mix ratios, output stages
 
 - System: `md`
 - Component: Board audio path
-- Impact: **high** — VISION requires selectable per-board audio
+- Impact: **medium** — VISION requires selectable per-board audio; the low-pass of the recorded boards is settled
 - Source keys: see *What the references say* (confidence per `docs/process/CLEAN-ROOM.md`).
 
 ## Question
@@ -18,13 +18,25 @@ For each board revision, what are the analog filter topology and cutoff, the PSG
 
 ## Why it matters
 
-VISION requires every replicable sound-chip/board variant. Today there is no official frequency-response data for any board and community claims contradict each other, so any filter we ship would be a guess.
+VISION requires every replicable sound-chip/board variant. Today there is no official frequency-response data for any board and community claims contradict each other, so any filter we shipped was a guess until the 2026-12-23 analysis below.
 
 ## What the references say
 
 - **docs/research/docs-census.md, §12 and §9.2** — status `unknown` (no derived spec). Community claims conflict: 'MD2 is much more filtered' (Libretro forum) versus 'MD1 has the heavier filter' (Vogons); a 1st-order vs 2nd-order claim is `single-source` and contradicted elsewhere.
 - **docs/research/docs-census.md, §9.2** — PSG/FM mix ratio 'not publicly known' officially; schematic-derived and emulator-tuned figures disagree (Exodus about -16 dB class estimates, Regen 1.00/1.55); status `unknown`. Early MD1 headphone preamp overdrive reported by ConsoleMods (`single-source`).
 - **docs/research/test-rom-census.md, §2.3** — MDFourier published hardware recordings (2020-06-14 MD/Mega CD set) are the only downloadable real-hardware audio goldens (`hw-measured`).
+
+- **MDFourier recordings, own analysis (2026-12-23)**, `hw-measured` for the recorded units: the [output filter specification](../specs/md/output-filter.md) fits the FM and PSG low-pass of 16 boards.
+
+## Settled on 2026-12-23
+
+The [output filter specification](../specs/md/output-filter.md) answers the low-pass part of the question for the boards that have a usable recording:
+
+- Model 1 VA1, VA2, VA3, VA6 and VA6.5 have one first-order low-pass, 3.2 to 3.7 kHz, shared by FM and PSG.
+- Model 2, Nomad, X'Eye and CDX add a second-order low-pass on FM only. Model 1 VA7 belongs to this group.
+- So both community claims have a basis. PSG rolls off alike on most boards, Model 2 FM keeps more level up to about 5 kHz, and it falls much faster above that.
+
+Still open here: Model 1 VA0, VA4 and VA5 and Model 2 VA2 (no usable recording), the FM/PSG balance of the Genesis 3 (its recordings are mono), differences between units, the absolute output level, and the output differences in [U-0134](U-0134-md-board-headphone-vs-av-gain.md). Separate entries hold the [LM324 level dependence](U-3830-md-lm324-output-stage-level-dependence.md), the [coupling corners](U-3831-md-output-coupling-high-pass.md) and the [expansion input response](U-3832-md-expansion-audio-response.md).
 
 ## How it could be settled
 
@@ -39,8 +51,8 @@ pair and two other boards quantify the limits of this fit. The spec
 records the stimulus, amplitudes, method and confidence.
 [Baseline relative level](../../crates/top-audio/src/lib.rs).
 
-Absolute output voltage, DAC-to-jack transfer, connector load, broadband
-filters and expansion gains remain open. The [stereo preset table](../specs/md/audio-mix-profiles.md)
+Absolute output voltage, connector load and expansion gains remain open.
+The broadband low-pass is specified but not implemented. The [stereo preset table](../specs/md/audio-mix-profiles.md)
 lists the measured specimens. Model 1 VA0/4/5, Model 2 VA2 and Wondermega
 lack an identified comparable stereo pair here. Genesis 3 recordings are
 mono. Additional specimens, loaded versus unloaded outputs and a DAC test

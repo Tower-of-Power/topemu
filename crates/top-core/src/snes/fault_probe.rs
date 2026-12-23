@@ -319,7 +319,8 @@ pub(super) trait BusAccess {
 }
 
 pub(super) struct BoardBus<'a> {
-    pub(super) strobe: &'a mut dyn FnMut(BusBeat),
+    /// Absent in a quiet run, which then makes no call per bus strobe.
+    pub(super) strobe: Option<&'a mut dyn FnMut(BusBeat)>,
     pub(super) faults: Option<&'a mut FaultProbe>,
     pub(super) events: Option<&'a mut alloc::vec::Vec<super::RasterEvent>>,
 }
@@ -356,7 +357,9 @@ impl BoardBus<'_> {
         if let (Some(events), Some(before)) = (self.events.as_deref_mut(), before) {
             m.emit_bus_events(beat, before, events);
         }
-        (self.strobe)(beat);
+        if let Some(strobe) = &mut self.strobe {
+            strobe(beat);
+        }
         beat.data
     }
 
@@ -384,7 +387,9 @@ impl BoardBus<'_> {
         if let (Some(events), Some(before)) = (self.events.as_deref_mut(), before) {
             m.emit_bus_events(beat, before, events);
         }
-        (self.strobe)(beat);
+        if let Some(strobe) = &mut self.strobe {
+            strobe(beat);
+        }
     }
 
     pub(super) fn fault(&mut self, event: FaultEvent) {

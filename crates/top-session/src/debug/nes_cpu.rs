@@ -3,6 +3,7 @@
 
 use alloc::{string::String, sync::Arc};
 use top_core::nes::{NesCpuRegisters, NesDebugState, NesDebugView, NesMemory};
+use top_host_api::ListingLine;
 use top_probe::mos6502;
 
 /// CPU and PPU state at a debugger cut.
@@ -78,7 +79,22 @@ impl NesListingRow {
     }
 }
 
-pub(super) fn instruction_bytes(view: NesDebugView<'_>, pc: u16) -> [u8; 3] {
+impl From<NesListingRow> for ListingLine {
+    fn from(row: NesListingRow) -> Self {
+        let name = |label: Option<(Arc<str>, u32)>| {
+            label.map(|(name, offset)| (String::from(&*name), offset))
+        };
+        Self {
+            pc: u32::from(row.pc),
+            bytes: row.bytes[..usize::from(row.len)].to_vec(),
+            label: name(row.label),
+            text: row.text,
+            target: name(row.operand_label),
+        }
+    }
+}
+
+pub(crate) fn instruction_bytes(view: NesDebugView<'_>, pc: u16) -> [u8; 3] {
     [0, 1, 2].map(|delta| {
         view.peek(NesMemory::CpuBus, usize::from(pc.wrapping_add(delta)))
             .unwrap_or(0)

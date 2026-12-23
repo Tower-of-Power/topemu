@@ -1052,7 +1052,7 @@ impl IrMedium {
     }
 }
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 struct Drives {
     #[id(1)]
     data: [u8; 2],
@@ -1062,7 +1062,16 @@ struct Drives {
     clocks: [Option<bool>; 2],
 }
 
+/// The seed an optional delivery decodes into.
+impl Default for Drives {
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
+
 impl Drives {
+    /// Both ends before the first sample: no transfer armed and SB bit 7 low,
+    /// both infrared emitters off, and no clock edge under way.
     const ZERO: Self = Self {
         data: [0; 2],
         light: [0; 2],
