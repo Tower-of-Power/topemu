@@ -184,7 +184,10 @@ mod tests {
     use super::*;
     use crate::{
         System,
-        lynx::{Lynx, LynxBoot, LynxConfig, tests::positional},
+        lynx::{
+            Lynx, LynxBoot, LynxConfig, LynxDebugExt, LynxExt,
+            tests::{positional, tamper},
+        },
     };
 
     fn eeprom_system() -> System<Lynx> {
@@ -214,25 +217,27 @@ mod tests {
     }
 
     fn clock_eeprom_bits(system: &mut System<Lynx>, pattern: u32, count: u32) {
-        let bus = &mut system.machine.sys.bus;
-        // Reset ripple counter via SYSCTL1 strobe and release it.
-        bus.mikey.write(0x87, 0x03, false);
-        bus.sync_cart_pins();
-        bus.mikey.write(0x87, 0x02, false);
-        bus.sync_cart_pins();
-        // Raise CS (offset bit 7 = 0x80) by 128 RCART0 reads.
-        for _ in 0..128 {
-            let _ = bus.cart.access(0, None);
-        }
-        for bit in (0..count).rev() {
-            let iodat = if pattern & (1 << bit) != 0 { 0x10 } else { 0 };
-            bus.mikey.write(0x8b, iodat, false);
+        tamper(system, |machine| {
+            let bus = &mut machine.bus;
+            // Reset ripple counter via SYSCTL1 strobe and release it.
+            bus.mikey.write(0x87, 0x03, false);
             bus.sync_cart_pins();
-            // Four RCART0 reads produce one full CLK low->high->low cycle on bit 1.
-            for _ in 0..4 {
+            bus.mikey.write(0x87, 0x02, false);
+            bus.sync_cart_pins();
+            // Raise CS (offset bit 7 = 0x80) by 128 RCART0 reads.
+            for _ in 0..128 {
                 let _ = bus.cart.access(0, None);
             }
-        }
+            for bit in (0..count).rev() {
+                let iodat = if pattern & (1 << bit) != 0 { 0x10 } else { 0 };
+                bus.mikey.write(0x8b, iodat, false);
+                bus.sync_cart_pins();
+                // Four RCART0 reads produce one full CLK low->high->low cycle on bit 1.
+                for _ in 0..4 {
+                    let _ = bus.cart.access(0, None);
+                }
+            }
+        });
     }
 
     #[test]
@@ -242,44 +247,48 @@ mod tests {
 
         // 1. Arm Timer 0 (1 us, count = 77) and advance prescaler phase.
         {
-            let bus = &mut system.machine.sys.bus;
-            bus.mikey.write(0x00, 158, false);
-            bus.mikey.write(0x02, 77, false);
-            bus.mikey.write(0x01, 0x18, false);
-            // 2. Populate UART RX queue with 0x5A via turbo local loopback.
-            bus.mikey.write(0x9c, 0x10, false);
-            bus.mikey.write(0x8c, 0x04, false); // TXOPEN
-            bus.mikey.write(0x8d, 0x5a, false);
-            for _ in 0..256 {
-                let wire = bus.mikey.tx_pin_drive();
-                let edges = bus.mikey.tick_timers();
-                bus.mikey.tick_uart(wire, edges.timer4);
-            }
-            // 3. Drive EEPROM EWEN + WRITE cell 0 so busy_polls == 100 and counter offset != 0.
-            bus.mikey.write(0x8a, 0x10, false); // IODIR.4 = output
+            tamper(&mut system, |machine| {
+                let bus = &mut machine.bus;
+                bus.mikey.write(0x00, 158, false);
+                bus.mikey.write(0x02, 77, false);
+                bus.mikey.write(0x01, 0x18, false);
+                // 2. Populate UART RX queue with 0x5A via turbo local loopback.
+                bus.mikey.write(0x9c, 0x10, false);
+                bus.mikey.write(0x8c, 0x04, false); // TXOPEN
+                bus.mikey.write(0x8d, 0x5a, false);
+                for _ in 0..256 {
+                    let wire = bus.mikey.tx_pin_drive();
+                    let edges = bus.mikey.tick_timers();
+                    bus.mikey.tick_uart(wire, edges.timer4);
+                }
+                // 3. Drive EEPROM EWEN + WRITE cell 0 so busy_polls == 100 and counter offset != 0.
+                bus.mikey.write(0x8a, 0x10, false); // IODIR.4 = output
+            });
         }
         clock_eeprom_bits(&mut system, 0b100_110000, 9);
         clock_eeprom_bits(&mut system, 0b1_0100_0000_1010_0101_0011_1100, 25);
         {
-            let bus = &mut system.machine.sys.bus;
-            // Release CS so EEPROM enters busy state, then switch IODIR.4 to input (poll mode).
-            bus.mikey.write(0x87, 0x03, false);
-            bus.sync_cart_pins();
-            bus.mikey.write(0x87, 0x02, false);
-            bus.sync_cart_pins();
-            // Advance 74HC4040 ripple counter to a non-zero offset (5).
-            for _ in 0..5 {
-                let _ = bus.cart.access(0, None);
-            }
-            bus.mikey.write(0x8a, 0x00, false); // IODIR.4 = input
-            bus.sync_cart_pins();
-            // 4. Trigger Suzy multiply (44 ticks), then clear UNSAFE via SPRSYS write so
-            //    any non-peek read of $FC00..=$FC83 would immediately re-latch UNSAFE.
-            bus.suzy.write(0x52, 7, |_, _| 0xff);
-            bus.suzy.write(0x53, 0, |_, _| 0xff);
-            bus.suzy.write(0x54, 6, |_, _| 0xff);
-            bus.suzy.write(0x55, 0, |_, _| 0xff);
-            bus.suzy.write(0x92, 0x04, |_, _| 0xff); // Clear UNSAFE while math is still busy.
+            tamper(&mut system, |machine| {
+                let bus = &mut machine.bus;
+                // Release CS so EEPROM enters busy state, then switch IODIR.4 to input (poll mode).
+                bus.mikey.write(0x87, 0x03, false);
+                bus.sync_cart_pins();
+                bus.mikey.write(0x87, 0x02, false);
+                bus.sync_cart_pins();
+                // Advance 74HC4040 ripple counter to a non-zero offset (5).
+                for _ in 0..5 {
+                    let _ = bus.cart.access(0, None);
+                }
+                bus.mikey.write(0x8a, 0x00, false); // IODIR.4 = input
+                bus.sync_cart_pins();
+                // 4. Trigger Suzy multiply (44 ticks), then clear UNSAFE via SPRSYS write so
+                //    any non-peek read of $FC00..=$FC83 would immediately re-latch UNSAFE.
+                bus.suzy.write(0x52, 7, |_, _| 0xff);
+                bus.suzy.write(0x53, 0, |_, _| 0xff);
+                bus.suzy.write(0x54, 6, |_, _| 0xff);
+                bus.suzy.write(0x55, 0, |_, _| 0xff);
+                bus.suzy.write(0x92, 0x04, |_, _| 0xff); // Clear UNSAFE while math is still busy.
+            });
         }
 
         // Verify preconditions before any peek.

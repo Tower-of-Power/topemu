@@ -1634,7 +1634,7 @@ fn file_chunks(bytes: &[u8]) -> Vec<([u8; 4], u16, u64)> {
 fn lynx_standalone_and_link_identity() {
     use top_6502::Snapshot as Cpu65scSnapshot;
     use top_core::lynx::{
-        Lynx, LynxBoot, LynxConfig, LynxModel, Machine as LynxMachine,
+        Lynx, LynxBoot, LynxConfig, LynxExt, LynxModel, LynxStateExt, Machine as LynxMachine,
         link::{LynxLink, LynxLinkMachine},
     };
     use top_mikey::{

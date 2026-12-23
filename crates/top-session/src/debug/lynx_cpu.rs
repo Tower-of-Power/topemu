@@ -16,7 +16,7 @@ use core::{num::NonZeroU32, ops::RangeInclusive};
 
 use top_core::{
     StopRequest, System, Time,
-    lynx::{Lynx, LynxMappedTarget, MikeyDebugView},
+    lynx::{Lynx, LynxDebugExt, LynxExt, LynxMappedTarget, LynxRunExt, MikeyDebugView},
 };
 use top_host_api::{
     ANY_EVENT_SOURCE, AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugError, DebugStop,
@@ -1065,7 +1065,7 @@ mod tests {
 
     use top_core::{
         cartridge::lynx::{ResolveOptions, resolve},
-        lynx::{LynxConfig, LynxModel},
+        lynx::{LynxConfig, LynxDebugExt, LynxModel, LynxRunExt},
     };
     use top_host_api::{
         AccessPhase, CoreSession, DebugError, ExecutionPhase, FrameOutputs, HostEvent,
