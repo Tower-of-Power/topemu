@@ -28,12 +28,13 @@
 //! armed, because ANTIC's raster runs freely. A System Reset during such a step
 //! restarts the raster, and the step still ends at its tick.
 //!
-//! The memory views and the PIA are in the `memory` module.
+//! The memory views and the PIA are in the `memory` module, and edits in
+//! `mutation`.
 //!
 //! Interrupt selectors are not offered: the board reports an NMI and an `/IRQ`
 //! but not their sources.
 
-use alloc::{borrow::ToOwned, format, string::String, vec::Vec};
+use alloc::{borrow::ToOwned, boxed::Box, format, string::String, vec::Vec};
 use top_core::{
     CycleBacking, Inspect, TableKind, Time,
     a8::{
@@ -43,9 +44,11 @@ use top_core::{
     a5200::debug_bus::Position,
 };
 use top_host_api::{
-    A8ProbeExt, AddressSpace, BeamPosition, BeamTarget, DebugCpu, DebugError, LastWriter,
-    ListingLine, Location, Probe, Register, Rule, RuleHit, RuleId, RuleOptions, RuleSelector,
-    RuleStatus, RuleTrigger, SourceId, StepUnit,
+    A8ProbeExt, AddressSpace, BeamPosition, BeamTarget, DebugCpu, DebugError, FreezeEntry,
+    LastWriter, ListingLine, Location, MemorySearchPage, MemorySearchRefinement,
+    MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, MutationOrigin, Probe,
+    Register, RegisterPoke, Rule, RuleHit, RuleId, RuleOptions, RuleSelector, RuleStatus,
+    RuleTrigger, SourceId, StepUnit, TranscriptView,
 };
 use top_probe::{
     expression::{
@@ -60,7 +63,13 @@ use super::{
     memory::Writers,
     observe::{A8Observer, RULE},
 };
-use crate::a5200::rules::{ArmedRule, Goal, PendingStep};
+use crate::{
+    a5200::rules::{ArmedRule, Goal, PendingStep},
+    debug::{
+        memory_search::Search,
+        mutation::{EntryKind, mos_register},
+    },
+};
 
 pub(super) const SALLY: SourceId = SourceId(0);
 pub(super) const BUS: AddressSpace = AddressSpace(0);
@@ -293,9 +302,9 @@ impl Probe for A8Session {
         memory::memory_len(space)
     }
 
-    /// Nothing is editable yet.
+    /// The PIA shadow is a record of guest writes.
     fn editable_spaces(&self) -> Vec<AddressSpace> {
-        Vec::new()
+        Vec::from([memory::DRAM])
     }
 
     fn a8_ext(&self) -> Option<&dyn A8ProbeExt> {
@@ -596,8 +605,167 @@ impl Probe for A8Session {
         self.writer(space, offset)
     }
 
-    fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
-        Err(DebugError::Unsupported)
+    fn write(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        lanes: u8,
+        value: u64,
+        at: Time,
+    ) -> Result<(), DebugError> {
+        let [high, low] = u16::try_from(value)
+            .map_err(|_| DebugError::InvalidTarget)?
+            .to_be_bytes();
+        let bytes: &[u8] = match lanes {
+            1 => &[low],
+            2 => &[high],
+            3 => &[high, low],
+            _ => return Err(DebugError::InvalidTarget),
+        };
+        self.write_bytes(space, address, bytes, at)
+    }
+
+    fn write_bytes(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+        at: Time,
+    ) -> Result<(), DebugError> {
+        self.admit_mutation()?;
+        let cut = self.cut();
+        if at.domain != cut.domain || at.edge > cut.edge {
+            return Err(DebugError::InvalidTarget);
+        }
+        if at.edge < cut.edge {
+            return Err(DebugError::Refused);
+        }
+        self.mutate_ram(space, address, bytes, MutationOrigin::GdbWrite)
+    }
+
+    fn edit_memory(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), DebugError> {
+        self.mutate_ram(space, address, bytes, MutationOrigin::UserEdit)
+    }
+
+    fn poke_registers(&mut self, pokes: &[RegisterPoke]) -> Result<(), DebugError> {
+        self.admit_mutation()?;
+        let plan = pokes
+            .iter()
+            .map(|poke| {
+                if poke.master != SALLY {
+                    return Err(DebugError::InvalidTarget);
+                }
+                Ok((
+                    mos_register(poke.name)?,
+                    u32::try_from(poke.value).map_err(|_| DebugError::InvalidTarget)?,
+                ))
+            })
+            .collect::<Result<Vec<_>, DebugError>>()?;
+        self.mutate_registers(&plan, EntryKind::Normal)
+    }
+
+    fn mutation_transcript(&self) -> Option<TranscriptView> {
+        self.admit_debug().ok().map(|()| self.edit_history())
+    }
+
+    fn undo_mutation(&mut self) -> Result<(), DebugError> {
+        self.reverse_edit(true)
+    }
+
+    fn redo_mutation(&mut self) -> Result<(), DebugError> {
+        self.reverse_edit(false)
+    }
+
+    fn add_freeze(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        len: u64,
+    ) -> Result<u64, DebugError> {
+        self.freeze_dram(space, address, len)
+    }
+
+    fn remove_freeze(&mut self, id: u64) -> Result<(), DebugError> {
+        self.unfreeze_dram(id)
+    }
+
+    fn freezes(&self) -> Vec<FreezeEntry> {
+        self.staging.memory.freezes.clone()
+    }
+
+    fn clear_freezes(&mut self) -> Result<(), DebugError> {
+        self.admit_mutation()?;
+        self.staging.memory.freezes.clear();
+        Ok(())
+    }
+
+    fn memory_search_start(
+        &mut self,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_debug()?;
+        if request.space != memory::DRAM {
+            return Err(DebugError::InvalidTarget);
+        }
+        let search = Search::start(request, self.cut(), self.dram())?;
+        let summary = search.summary();
+        self.staging.memory.search = Some(Box::new(search));
+        Ok(summary)
+    }
+
+    fn memory_search_refine(
+        &mut self,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        self.staging
+            .memory
+            .search
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .refine(refinement, cut, self.system.machine().ram())
+    }
+
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        self.admit_debug()?;
+        self.staging
+            .memory
+            .search
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .page(offset, limit)
+    }
+
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.staging.memory.search = None;
+        Ok(())
+    }
+
+    fn freeze_memory_search_result(
+        &mut self,
+        revision: &MemorySearchRevision,
+        address: u64,
+    ) -> Result<u64, DebugError> {
+        self.admit_mutation()?;
+        let search = self
+            .staging
+            .memory
+            .search
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?;
+        let len = search.verify_freeze(revision, self.cut(), address, self.dram())?;
+        self.freeze_dram(memory::DRAM, address, len)
     }
 }
 
