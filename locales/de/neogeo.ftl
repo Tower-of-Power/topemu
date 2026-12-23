@@ -47,3 +47,7 @@ debug-neo-fault-low-byte-text = Der 68000 schrieb ein Byte nach { $address }, in
 debug-neo-fault-palette = Palettenzugriff während des Bildaufbaus
 # Context: Neo Geo Guest faults panel, description (also in the copied prompt): $address is a hex address, $line the picture line. Room: a paragraph.
 debug-neo-fault-palette-text = Der 68000 griff in Bildzeile { $line } auf das Paletten-RAM bei { $address } zu. Auf der Konsole kann die Farbe kurz auf dem Bildschirm aufblitzen. Aktualisiere die Palette in der vertikalen Austastlücke.
+# Context: Neo Geo Guest faults panel, title: the game read an address where no hardware answers. Room: ~48 characters.
+debug-neo-fault-open = Adresse ohne Antwort gelesen
+# Context: Neo Geo Guest faults panel, description (also in the copied prompt): $address is a hex address. Room: a paragraph.
+debug-neo-fault-open-text = Der 68000 las { $address }, wo kein Baustein antwortet. Emulatoren liefern dafür unterschiedliche Werte, und der Wert einer echten Konsole ist nicht bestätigt. Prüfe den Zeiger oder halte Kopien von Registern, die nur beschreibbar sind, im RAM.
