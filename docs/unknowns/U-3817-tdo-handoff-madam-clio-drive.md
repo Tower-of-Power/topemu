@@ -1,20 +1,20 @@
 ---
 system: tdo
 component: "Firmware handoff"
-question: "Which `MCTL`, `SLTIME`, fence, interrupt, timer, watchdog, reset-cause and drive settings does stock firmware leave at kernel entry, and which does the kernel set itself?"
+question: "Which `MCTL` refresh and bus bits, `SLTIME` and fence values does stock firmware leave at kernel entry?"
 impact: medium
-impact_note: "settings that the kernel assumes must come from the open firmware"
+impact_note: "the disc system never sets them, so the open firmware must"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3817 — MADAM, CLIO and drive state at handoff
 
 - System — `tdo`
 - Impact — medium
-- Source and contract — [3DO board specification](../../crates/top-core/src/tdo/board.rs), [design note](../research/tdo-open-firmware.md), #905, M-3DO epic #422
+- Source and contract — [3DO board specification](../../crates/top-core/src/tdo/board.rs), [boot specification](../specs/3do-open-firmware-boot.md), [design note](../research/tdo-open-firmware.md), #905, M-3DO epic #422
 
 ## Question
 
-Which `MCTL`, `SLTIME`, fence, interrupt, timer, watchdog, reset-cause and drive settings does stock firmware leave at kernel entry, and which does the kernel set itself?
+Which `MCTL` refresh and bus bits, `SLTIME` and fence values does stock firmware leave at kernel entry?
 
 ## Why it matters
 
@@ -22,11 +22,11 @@ A running watchdog that nobody services resets the machine. A missing timer or b
 
 ## What the references say
 
-Board notes 8 to 11 and the CLIO and MADAM specifications give fields and reset values. They do not say who writes most of them between reset and the first Portfolio task. For the timer slack, board note 9 names the firmware and CLIO note 7 names Portfolio.
+§8.1 and §8.2 of the [boot specification](../specs/3do-open-firmware-boot.md) answer the rest (`official (vendor source)`): the kernel clears the abort bits, sets the timer slack and enables the fence. Interrupt enables are cleared, the watchdog is not running, and the drive is ready at double speed but set up again by the disc's driver. The archive has no cold-reset code. A search of the kernel, graphics folio and operator found no code that sets `SLTIME` in full or the `MCTL` refresh bits, so those values come from the ROM and are not recorded.
 
 ## How it could be settled
 
-Record register writes with their PC on a stock boot, split at kernel entry.
+Record writes to `MCTL`, `SLTIME` and the fence registers with their PC on a stock boot, until kernel entry.
 
 ## Current implementation choice
 
