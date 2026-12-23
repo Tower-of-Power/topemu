@@ -41,6 +41,7 @@ mod pcfx_video;
 mod profile;
 mod render;
 mod search;
+mod sms_faults;
 mod snes_events;
 mod snes_hw;
 mod snes_ppu;
@@ -343,6 +344,10 @@ pub(super) enum Data {
     A7800Graphics(Option<Box<top_host_api::A7800GraphicsView>>),
     A7800Memory(Box<a7800_memory::Snapshot>),
     A7800Guest(Box<GuestFaultsView>),
+    SmsFaults {
+        on: bool,
+        view: Option<Box<top_host_api::SmsFaultsView>>,
+    },
     A7800Audio(Box<top_host_api::A7800AudioView>),
     Jag(jag::Data),
 }
@@ -497,6 +502,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.a5200_faults_tracking().is_some()
         || probe.a2600_faults_tracking().is_some()
         || probe.gb_faults_tracking().is_some()
+        || sms_faults(probe).is_some()
         || probe.lynx_faults_tracking().is_some()
         || probe.pcfx_faults_tracking().is_some()
         || probe.jag_faults_tracking().is_some()
@@ -911,6 +917,14 @@ impl Request {
                         view,
                         toggle: Box::new(Action::GbFaults(!on)),
                         clear: Box::new(Action::ClearGbFaults),
+                    }
+                } else if let Some(on) = sms_faults(probe) {
+                    Data::SmsFaults {
+                        on,
+                        view: probe
+                            .sms_ext()
+                            .and_then(|sms| sms.sms_faults_view().ok())
+                            .map(Box::new),
                     }
                 } else if let Some(on) = probe.lynx_faults_tracking() {
                     let view = probe.lynx_faults_view().ok().map(Box::new);
@@ -1664,6 +1678,9 @@ impl Tools {
             (Panel::Faults, Data::A2600Faults { on, view }) => {
                 faults::show(ui, *on, view.as_deref())
             }
+            (Panel::Faults, Data::SmsFaults { on, view }) => {
+                sms_faults::show(ui, *on, view.as_deref())
+            }
             (Panel::Render, Data::A2600Render(options, frame)) => {
                 return self
                     .render
@@ -1760,6 +1777,13 @@ fn lspc_page(
             name: save.name,
             bytes: save.png,
         })
+}
+
+/// Whether the Master System detectors run, when the session has them.
+fn sms_faults(probe: &dyn Probe) -> Option<bool> {
+    probe
+        .sms_ext()
+        .and_then(top_host_api::SmsProbeExt::sms_faults_tracking)
 }
 
 fn tracking(ui: &mut Ui, on: bool, toggle: fn(bool) -> Action, clear: Action) -> Option<Action> {
