@@ -29,6 +29,8 @@ pub(in crate::md) struct SlotContents {
 
 impl SlotContents {
     pub(super) fn new(cart: Media, svp: Option<Svp<'static>>) -> Self {
+        // `reset` relies on it: the converter has no cartridge chip to reset.
+        debug_assert!(svp.is_none() || cart.native().is_some());
         Self {
             cart,
             pro: None,
