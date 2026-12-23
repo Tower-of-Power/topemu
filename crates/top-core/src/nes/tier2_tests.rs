@@ -1087,6 +1087,42 @@ board_case!(
 );
 
 board_case!(
+    mapper_264_moved_address_lines,
+    (264, 0, 32, 64, 0, 0),
+    |cart| {
+        write(cart, 0x8000, 0x19);
+        assert_prg(cart, 0x8001, 50);
+        assert_prg(cart, 0xe001, 63);
+        // $8100 is the base register here, and $8400 is the mode register.
+        write(cart, 0x8100, 0x12);
+        assert_prg(cart, 0x8001, 36);
+        assert_prg(cart, 0xc001, 46);
+        write(cart, 0x8400, 0x11);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        write(cart, 0x8c00, 0x13);
+        assert_prg(cart, 0x8001, 35);
+        assert_prg(cart, 0xe001, 47);
+        for (addr, value) in [(0x8c10, 1), (0x8c11, 5), (0x8c16, 0x89), (0x8c17, 0x0f)] {
+            write(cart, addr, value);
+        }
+        for (slot, page) in [2, 3, 10, 11, 0x112, 0x113, 30, 31].into_iter().enumerate() {
+            let addr = u16::try_from(slot).unwrap() << 10;
+            assert_eq!(chr_page(cart, addr), Some(page));
+        }
+        write(cart, 0x5400, 0xa5);
+        assert_eq!(cart.peek_cpu(0x5400, 0), CpuReadResult::Driven(0xa5));
+        assert_chip_read(cart, 0x5100, 0, 3);
+        write(cart, 0x8400, 0x80);
+        write(cart, 0x8800, 0xff);
+        write(cart, 0x8801, 0xff);
+        cart.tick_m2(0);
+        assert!(cart.irq_asserted());
+        write(cart, 0x8800, 0);
+        assert!(!cart.irq_asserted());
+    }
+);
+
+board_case!(
     mapper_132_txc_adder_and_banks,
     (132, 0, 4, 4, 0, 0),
     |cart| {

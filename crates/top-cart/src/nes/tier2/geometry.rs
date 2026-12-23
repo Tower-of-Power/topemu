@@ -38,8 +38,9 @@ impl Profile {
         if chr > max * KIB || chr % (unit * KIB) != 0 || (required && chr == 0) {
             return Err(LoadError::Geometry(GeometryError::ChrRom { bytes: chr }));
         }
-        if board.mapper.value == 83 {
-            let (prg_max, chr_max) = super::yoko::rom_limits(board.submapper.value);
+        if matches!(board.mapper.value, 83 | 264) {
+            let kind = super::yoko::kind(board.mapper.value, board.submapper.value);
+            let (prg_max, chr_max) = super::yoko::rom_limits(kind);
             if prg > prg_max {
                 return Err(LoadError::Geometry(GeometryError::PrgRom { bytes: prg }));
             }
@@ -97,6 +98,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         172 => (1, (32, 32, 32), (8, 32, true)),
         173 => (1, (16, 16, 32), (8, 32, true)),
         83 => (0x0f, (32, 16, 4096), (8, 1024, true)),
+        264 => (1, (32, 16, 4096), (8, 512, true)),
         13 => (1, (32, 32, 32), (8, 0, false)),
         137 => (1, (32, 32, 128), (8, 32, true)),
         138 | 243 => (1, (32, 32, 128), (8, 128, true)),
@@ -207,7 +209,7 @@ pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool
                 | 207,
             _
         ) | (32, 0)
-            | (83, _)
+            | (83 | 264, _)
             | (172, _)
             | (177 | 227 | 242, _)
             | (210, 2)

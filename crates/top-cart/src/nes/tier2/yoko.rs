@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Cony / Yoko boards: iNES mapper `83`, submappers `0` to `3`.
+//! Cony / Yoko boards: iNES mapper `83`, submappers `0` to `3`, and `NES 2.0`
+//! mapper `264`.
 //!
 //! # Overview
 //!
 //! One chip-on-board ASIC switches PRG-ROM and CHR-ROM, sets the mirroring and
-//! has a 16-bit IRQ counter and four bytes of RAM. Four circuit boards connect
+//! has a 16-bit IRQ counter and four bytes of RAM. Five circuit boards connect
 //! it in different ways. All facts are `single-source` \[1], except where noted.
 //!
 //! ```text
@@ -13,6 +14,8 @@
 //! 1          to 4 MiB         to 512 KiB, 2 KiB banks   PRG-ROM
 //! 2          4 x 256 KiB      4 x 256 KiB               32 KiB PRG-RAM, 8 KiB banks
 //! 3          to 1 MiB, inner  4 x 256 KiB               PRG-ROM
+//!            bank 128 KiB
+//! 264        to 4 MiB, inner  to 512 KiB, 2 KiB banks   PRG-ROM
 //!            bank 128 KiB
 //! ```
 //!
@@ -34,21 +37,24 @@
 //! $5100+n  $F100   read and write: four bytes of RAM
 //! ```
 //!
+//! Mapper `264` connects CPU A11-A10 to the chip inputs A9-A8. Its registers are
+//! at `$8000`, `$8400`, `$8800`, `$8C00`, `$8C10`, `$8C18`, `$5000` and `$5400`.
+//!
 //! # Behaviour and quirks
 //!
 //! 1. **PRG modes.** Mode 0 is like `UNROM`: the base bank at `$8000` and the
 //!    last bank of the inner block at `$C000`. Mode 1 shows the base bank in both
 //!    halves. Modes 2 and 3 use the 8 KiB registers inside the inner block, and
 //!    `$E000` shows its last bank. The inner block is 256 KiB, or 128 KiB on
-//!    submapper `3`.
+//!    submapper `3` and mapper `264`.
 //! 2. **`$6000` window.** Bit `6` shows the PRG-ROM bank of register `$8303`. It
 //!    has no effect on submapper `2`, which always shows PRG-RAM there. With the
 //!    bit clear the window is open bus (`TopEmu policy`).
 //! 3. **Mirroring `NN`:** 0 vertical, 1 horizontal, 2 and 3 one screen, page 0
 //!    and 1.
-//! 4. **Submapper `1`** moves the CHR address lines by one, so each bank has
-//!    2 KiB. The chip then sees only registers 0, 1, 6 and 7, for PPU `$0000`,
-//!    `$0800`, `$1000` and `$1800`.
+//! 4. **Submapper `1` and mapper `264`** move the CHR address lines by one, so
+//!    each bank has 2 KiB. The chip then sees only registers 0, 1, 6 and 7, for
+//!    PPU `$0000`, `$0800`, `$1000` and `$1800`.
 //! 5. **IRQ.** While counting is enabled and the counter is not zero, each clock
 //!    adds or subtracts 1. When that gives zero, counting stops and the IRQ is
 //!    raised. A byte write changes the counter directly.
@@ -74,7 +80,6 @@
 //! # Known unknowns
 //!
 //! - `U-3459`: which data bits of `$8318` select the IRQ clock.
-//! - Mapper `264`, the same chip with other address lines, is refused.
 //!
 //! # References
 //!
@@ -93,12 +98,19 @@ const DOWN: u8 = 0x40;
 const LOW_WINDOW: u8 = 0x20;
 const UNUSED: u8 = 0x04;
 
-/// Largest `(PRG-ROM, CHR-ROM)` that the board of a submapper can address.
+/// Kind of board: the submapper of mapper `83`, or [`MAPPER_264`].
+pub(super) const fn kind(mapper: u16, submapper: u8) -> u8 {
+    if mapper == 264 { MAPPER_264 } else { submapper }
+}
+
+const MAPPER_264: u8 = 4;
+
+/// Largest `(PRG-ROM, CHR-ROM)` that a kind of board can address.
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
-pub(super) const fn rom_limits(submapper: u8) -> (usize, usize) {
-    match submapper {
+pub(super) const fn rom_limits(kind: u8) -> (usize, usize) {
+    match kind {
         0 => (4096 * KIB, 256 * KIB),
-        1 => (4096 * KIB, 512 * KIB),
+        1 | MAPPER_264 => (4096 * KIB, 512 * KIB),
         _ => (1024 * KIB, 1024 * KIB),
     }
 }
@@ -113,7 +125,21 @@ pub(super) fn registers_valid(regs: &Registers) -> bool {
 }
 
 impl Tier2Board {
+    const fn yoko_kind(&self) -> u8 {
+        kind(self.config.mapper, self.config.submapper)
+    }
+
+    /// The register address with the chip inputs A9 and A8 in place.
+    const fn yoko_register(&self, addr: u16) -> u16 {
+        if self.config.mapper == 264 {
+            (addr & !0x0300) | ((addr >> 2) & 0x0300)
+        } else {
+            addr
+        }
+    }
+
     pub(super) fn write_yoko(&mut self, addr: u16, value: u8) {
+        let addr = self.yoko_register(addr);
         let regs = &mut self.state.regs;
         if addr & 0xf100 == 0x5100 {
             let mut ram = regs.rom_timer.to_le_bytes();
@@ -163,8 +189,9 @@ impl Tier2Board {
     pub(super) fn yoko_prg_offset(&self, addr: u16) -> usize {
         let regs = &self.state.regs;
         // 16 KiB banks of the base register and of one inner block.
-        let (base, inner) = match self.config.submapper {
+        let (base, inner) = match self.yoko_kind() {
             0 | 1 => (usize::from(regs.select), 15),
+            MAPPER_264 => (usize::from(regs.select), 7),
             2 => (usize::from(regs.select & 0x3f), 15),
             _ => (usize::from(regs.select & 0x3f), 7),
         };
@@ -195,8 +222,8 @@ impl Tier2Board {
     /// 1 KiB CHR-ROM bank of a pattern-table slot.
     pub(super) fn yoko_chr_bank(&self, slot: usize) -> usize {
         let regs = &self.state.regs;
-        let outer = match self.config.submapper {
-            1 => {
+        let outer = match self.yoko_kind() {
+            1 | MAPPER_264 => {
                 let register = if slot < 4 { slot / 2 } else { slot / 2 + 4 };
                 return usize::from(regs.chr[register]) * 2 + slot % 2;
             }
@@ -215,6 +242,7 @@ impl Tier2Board {
 
     /// Solder pads and the four bytes of RAM.
     pub(super) fn yoko_read(&self, addr: u16) -> Option<CpuReadResult> {
+        let addr = self.yoko_register(addr);
         match addr & 0xf100 {
             0x5000 => Some(CpuReadResult::Partial { value: 0, mask: 3 }),
             0x5100 => {
