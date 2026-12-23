@@ -13,10 +13,12 @@ use std::{
 use top_core::{
     System,
     snes::{
-        Board, BootMode, DebugRequest, IplRequest, Snes, SnesAvStage, SnesDebugExt, SnesExt,
-        SnesInputExt, StopOutcome,
+        Board, BootError, BootMode, DebugRequest, IplRequest, NecBoardSpec, NecBusMap, NecChip,
+        NecDataEncoding, NecFirmwareInput, NecProgramEncoding, Snes, SnesAvStage, SnesDebugExt,
+        SnesExt, SnesInputExt, StopOutcome,
         board::PowerOnPolicy,
         cart::{GsuRevision, Mapper},
+        nec_pack_program_word, snes_nec_digest_firmware_pair,
     },
 };
 
@@ -32,6 +34,7 @@ pub(super) enum Scenario {
     HdmaHeavy,
     Sa1,
     SuperFx,
+    Dsp1,
 }
 
 impl Scenario {
@@ -42,6 +45,7 @@ impl Scenario {
             "snes-hdma-heavy" => Some(Self::HdmaHeavy),
             "snes-sa1" => Some(Self::Sa1),
             "snes-superfx" => Some(Self::SuperFx),
+            "snes-dsp1" => Some(Self::Dsp1),
             _ => None,
         }
     }
@@ -170,6 +174,62 @@ fn sa1_workload(rom: &mut [u8]) {
     rom[0x7fde..0x7fe0].copy_from_slice(&sum.to_le_bytes());
 }
 
+/// Word that the DSP-1 microprogram keeps publishing.
+const DSP1_WORD: u16 = 0x1234;
+
+/// The light cartridge with a DSP-1 beside it. The Play fast path refuses this
+/// board, so the workload measures the reference loop. The authored microprogram
+/// never settles into the self-poll that the board skips.
+fn boot_dsp1(
+    board: Board,
+    rom: Box<[u8]>,
+    ipl: IplRequest<'_>,
+) -> Result<System<Snes>, Box<BootError>> {
+    let chip = NecChip::Dsp1;
+    let mut program = vec![0; chip.prog_bytes()];
+    // LD DR,#word / NOP x 6 / JMP 0
+    let mut words = [0; 8];
+    words[0] = (3 << 22) | (u32::from(DSP1_WORD) << 6) | 6;
+    words[7] = (2 << 22) | (0x100 << 13);
+    for (slot, word) in program.chunks_exact_mut(3).zip(words) {
+        slot.copy_from_slice(&nec_pack_program_word(word));
+    }
+    let data = vec![0; chip.data_bytes()];
+    let pair = snes_nec_digest_firmware_pair(
+        "bench-dsp1",
+        "bench-dsp1-program",
+        "bench-dsp1-data",
+        &program,
+        &data,
+    );
+    System::snes_boot_with_nec_pair(
+        board,
+        NecBoardSpec {
+            chip,
+            bus_map: NecBusMap::LoRomUpper,
+            mapper: Mapper::LoRom {
+                lower_rom: false,
+                full_sram: false,
+            },
+            sram_bytes: 0,
+            pcb: None,
+        },
+        rom,
+        &pair,
+        NecFirmwareInput::Split {
+            program: Some(&program),
+            program_encoding: NecProgramEncoding::PackedLe,
+            data: Some(&data),
+            data_encoding: NecDataEncoding::PackedLe,
+        },
+        PowerOnPolicy::Zeroed,
+        NonZeroU64::MIN,
+        ipl,
+        BootMode::Play,
+    )
+    .map_err(Box::new)
+}
+
 #[allow(clippy::too_many_lines)]
 pub(super) fn run(scenario: Scenario, opts: &Options) -> Result<(), Error> {
     let heavy = scenario.heavy();
@@ -192,7 +252,7 @@ pub(super) fn run(scenario: Scenario, opts: &Options) -> Result<(), Error> {
             sa1_workload(&mut rom);
             (rom, Mapper::Sa1 { battery: false }, 0x2000)
         }
-        Scenario::LightLoRom | Scenario::HdmaHeavy => (
+        Scenario::LightLoRom | Scenario::HdmaHeavy | Scenario::Dsp1 => (
             fixture::cartridge(heavy),
             Mapper::LoRom {
                 lower_rom: true,
@@ -215,16 +275,22 @@ pub(super) fn run(scenario: Scenario, opts: &Options) -> Result<(), Error> {
         IplRequest::StockIpl(Some(bytes))
     });
     let board = board()?;
-    let mut system = System::snes_boot_with_ipl(
-        board,
-        mapper,
-        rom.into_boxed_slice(),
-        sram_len,
-        PowerOnPolicy::Zeroed,
-        NonZeroU64::MIN,
-        request,
-        BootMode::Play,
-    )
+    let rom = rom.into_boxed_slice();
+    let mut system = if matches!(scenario, Scenario::Dsp1) {
+        boot_dsp1(board, rom, request)
+    } else {
+        System::snes_boot_with_ipl(
+            board,
+            mapper,
+            rom,
+            sram_len,
+            PowerOnPolicy::Zeroed,
+            NonZeroU64::MIN,
+            request,
+            BootMode::Play,
+        )
+        .map_err(Box::new)
+    }
     .map_err(|error| Error::Replay(format!("SNES benchmark boot: {error:?}")))?;
     let _ = system.snes_pad(0, Some(0));
     let _ = system.snes_pad(1, None);
@@ -241,6 +307,14 @@ pub(super) fn run(scenario: Scenario, opts: &Options) -> Result<(), Error> {
     if matches!(scenario, Scenario::SuperFx) && system.snes_sram().first() != Some(&0xff) {
         return Err(Error::Replay(
             "Super FX fixture did not flush its first sliver during warmup".into(),
+        ));
+    }
+
+    if matches!(scenario, Scenario::Dsp1)
+        && system.snes_nec_registers().map(|regs| regs.dr) != Some(DSP1_WORD)
+    {
+        return Err(Error::Replay(
+            "DSP-1 fixture did not run its program during warmup".into(),
         ));
     }
 

@@ -254,7 +254,7 @@ pub trait RuntimeSession {
 
     /// The session the live GDB stub attaches to: a native Mega Drive session
     /// (not Power Base Converter mode), a Neo Geo family session, a Jaguar
-    /// session or a PC-FX session. Other
+    /// session, a 32X cartridge session or a PC-FX session. Other
     /// compositions answer `None` and the stub refuses to start on them.
     fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
         self.presenter_session()
@@ -876,6 +876,14 @@ impl RuntimeSession for DebugSession {
 impl<const PEER: bool> RuntimeSession
     for top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>
 {
+    fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
+        if self.has_accelerator() {
+            None
+        } else {
+            Some(self)
+        }
+    }
+
     fn diagnostic_machine(&mut self) -> Option<&mut dyn top_core::DiagnosticMachine> {
         Some(self)
     }
