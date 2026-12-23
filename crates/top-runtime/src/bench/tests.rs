@@ -348,6 +348,21 @@ fn a_closed_seat_leaves_and_the_others_go_on() {
 }
 
 #[test]
+fn a_refused_power_on_retires_the_bench() {
+    let clock = VirtualClock::default();
+    let bench = BenchRuntime::start(clock.clone(), BenchOptions::default()).unwrap();
+    let place = || Player::place(&bench, &clock, 60, false, |_| Duration::ZERO);
+    let _player = place().unwrap();
+    let nowhere = InputRouter::new(vec![Route::Seat {
+        seat: SeatIndex(5),
+        port: 0,
+    }]);
+    assert!(bench.power_on(Vec::new(), nowhere).is_err());
+    assert!(place().is_err(), "a late seat would take a wrong number");
+    assert!(bench.power_on(Vec::new(), InputRouter::default()).is_err());
+}
+
+#[test]
 fn a_bench_refuses_integrity_mode_and_late_seats() {
     let clock = VirtualClock::default();
     let bench = BenchRuntime::start(clock.clone(), BenchOptions::default()).unwrap();
