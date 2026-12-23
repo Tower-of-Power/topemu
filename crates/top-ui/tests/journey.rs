@@ -1866,11 +1866,7 @@ mod settings {
             "Integrity mode is on, so settings that change how the machine is emulated are locked."
         ));
         assert!(hacks.shows("Locked by integrity mode."));
-        for (role, label) in [
-            (Role::CheckBox, "Strict video"),
-            (Role::CheckBox, "Use global for Strict video"),
-            (Role::ComboBox, "Hack choice"),
-        ] {
+        for (role, label) in [(Role::ComboBox, "Hack choice")] {
             let (id, control) = hacks.node(role, label);
             assert!(control.is_disabled());
             assert_eq!(
@@ -1904,6 +1900,10 @@ mod settings {
         let video = s.click(&locked, Role::Tab, "Video");
         // DAC profile sits in the Player view's advanced fold (UX-A5).
         let video = s.click(&video, Role::DisclosureTriangle, "Show advanced options");
+        // It changes the machine, so integrity mode locks it here too.
+        for label in ["Strict video", "Use global for Strict video"] {
+            assert!(video.node(Role::CheckBox, label).1.is_disabled());
+        }
         assert!(video.shows("Saved value “future” is not available, so Active area is used."));
         assert_eq!(
             video.node(Role::ComboBox, "DAC profile").1.value(),

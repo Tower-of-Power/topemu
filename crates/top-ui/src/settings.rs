@@ -3008,7 +3008,8 @@ fn is_advanced_option(key: &str) -> bool {
             | "a2600_fast_load"
             | "a2600_elf_fast"
             | "gb.power_on_random"
-            // Video: the colour table and frame presentation.
+            // Video: the exact renderer, the colour table and frame presentation.
+            | "md_strict_video"
             | "dac_profile"
             | "md_interlace"
             | "32x_video_view"

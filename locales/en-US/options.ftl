@@ -45,7 +45,7 @@ option-toggle-on = On
 option-md-tmss = TMSS firmware
     .help = Use the selected TMSS firmware or the built-in open boot ROM.
 
-# Context: Mega Drive accuracy workaround switch: draws the picture with the exact, slower renderer. Room: ~24 characters.
+# Context: Mega Drive Video tab, switch: draws the picture with the exact, slower renderer. Room: ~24 characters.
 option-md-strict-video = Strict video
 
 # Context: 32X CD General tab (advanced), the execution profile: Play (fast) or Exact (debugger). Room: ~24 characters.
