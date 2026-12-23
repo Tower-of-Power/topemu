@@ -12,6 +12,29 @@ pub struct BiosPage {
     pub folder_overridden: bool,
     pub note: Option<String>,
     pub rows: Vec<BiosRow>,
+    /// The images a row chooses from by name, for the rows that have them.
+    pub images: Vec<BiosImages>,
+}
+
+/// The images one BIOS row can use. A row with this list has a menu that
+/// shows the current choice, in place of the menu of candidates.
+#[derive(Clone, Debug)]
+pub struct BiosImages {
+    /// [`BiosRow::key`].
+    pub slot: &'static str,
+    /// The automatic choice, with the image it picks.
+    pub automatic: String,
+    pub images: Vec<BiosImage>,
+    /// The chosen image. `None` is the automatic choice, or a file that
+    /// cannot be used, which the row's status reports.
+    pub chosen: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub struct BiosImage {
+    pub path: PathBuf,
+    pub label: String,
+    pub sha1: String,
 }
 
 #[derive(Debug)]
@@ -97,6 +120,7 @@ pub(super) fn draw_rows(
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
     }
+    let mut rule_shown = false;
     for (index, row) in model.rows.iter().enumerate() {
         // The slot's name by its stable key (UX-B3), else the row's English.
         let label = super::option_text::keyed("settings-bios-slot", row.key, row.label);
@@ -128,6 +152,13 @@ pub(super) fn draw_rows(
             });
             if let Some(alternative) = row.alternative_boot {
                 boot_button(ui, row, alternative, &mut edit);
+            }
+            if let Some(images) = model.images.iter().find(|images| images.slot == row.key) {
+                image_menu(ui, row, images, label.as_str(), &mut edit);
+                // Once, for the rows of all regions.
+                if !std::mem::replace(&mut rule_shown, true) {
+                    ui.weak(t!("md-bios-rule"));
+                }
             }
             if !row.candidates.is_empty() {
                 candidate_menu(ui, row, &label, &choose.inner, &mut edit);
@@ -187,6 +218,14 @@ fn button_width(ui: &Ui, text: &str) -> f32 {
     galley.size().x + 2. * ui.spacing().button_padding.x
 }
 
+/// Whether Escape closes the open menu with this salt in this pass.
+fn menu_cancelled(ui: &Ui, salt: &'static str) -> bool {
+    // `ComboBox` makes its id from an `IdSalt`, which hashes differently from
+    // the bare string.
+    ComboBox::is_open(ui.ctx(), ui.make_persistent_id(egui::IdSalt::new(salt)))
+        && ui.input(|input| input.key_pressed(egui::Key::Escape))
+}
+
 /// The other files that fit this row. The focus returns to the menu when it
 /// closes, or to `choose` when the last file in it was picked: the menu goes
 /// with it.
@@ -198,10 +237,7 @@ fn candidate_menu(
     edit: &mut impl FnMut(BiosEdit),
 ) {
     const MENU: &str = "size candidates";
-    // `ComboBox` makes its id from an `IdSalt`, which hashes differently from
-    // the bare string.
-    let cancel = ComboBox::is_open(ui.ctx(), ui.make_persistent_id(egui::IdSalt::new(MENU)))
-        && ui.input(|input| input.key_pressed(egui::Key::Escape));
+    let cancel = menu_cancelled(ui, MENU);
     let mut picked = false;
     let response = ComboBox::from_id_salt(MENU)
         .selected_text(t!("settings-bios-candidate"))
@@ -226,6 +262,54 @@ fn candidate_menu(
         response.request_focus();
     }
     if picked || cancel {
+        ui.ctx().request_repaint();
+    }
+}
+
+fn image_menu(
+    ui: &mut Ui,
+    row: &BiosRow,
+    images: &BiosImages,
+    slot: &str,
+    edit: &mut impl FnMut(BiosEdit),
+) {
+    let chosen = images.chosen.and_then(|at| images.images.get(at));
+    let none = t!("settings-bios-candidate");
+    let current = match chosen {
+        Some(image) => &image.label,
+        None if row.overridden => &none,
+        None => &images.automatic,
+    };
+    let mut closed = menu_cancelled(ui, "images");
+    let response = ComboBox::from_id_salt("images")
+        .width(ui.available_width().min(420.))
+        .selected_text(current)
+        .show_ui(ui, |ui| {
+            let automatic = !row.overridden;
+            let item = ui.selectable_label(automatic, &images.automatic);
+            focus_ring(ui, &item);
+            closed |= item.clicked();
+            if item.clicked() && !automatic {
+                edit(BiosEdit::UseFolder(row.key));
+            }
+            for (at, image) in images.images.iter().enumerate() {
+                let selected = images.chosen == Some(at);
+                let item = ui.selectable_label(selected, &image.label);
+                focus_ring(ui, &item);
+                closed |= item.clicked();
+                if item.clicked() && !selected {
+                    edit(BiosEdit::ChooseCandidate(row.key, image.path.clone()));
+                }
+            }
+        })
+        .response;
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_label(t!("settings-bios-image-for", slot = slot));
+        node.set_value(current.as_str());
+    });
+    focus_ring(ui, &response);
+    if closed {
+        response.request_focus();
         ui.ctx().request_repaint();
     }
 }

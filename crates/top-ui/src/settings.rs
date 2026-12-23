@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 pub use achievements::{
     AchievementsAuthStatus, AchievementsSettingsEdit, AchievementsSettingsPage,
 };
-pub use bios::{AlternativeBoot, BiosEdit, BiosPage, BiosRow};
+pub use bios::{AlternativeBoot, BiosEdit, BiosImage, BiosImages, BiosPage, BiosRow};
 pub(crate) use controls::State as ControlsState;
 pub use controls::{
     BindingEdit, BindingRow, BindingTarget, ControlsPage, DeviceCatalog, HotkeyRow,
