@@ -13,7 +13,8 @@ set -euo pipefail
 version=2.44
 sha256=ce2017e059d63e67ddb9240e9d4ec49c2893605035cd60e92ad53177f4377237
 
-cache=$(realpath -m "${TOPEMU_GBA_CACHE:-$HOME/.cache/topemu/gba}")
+cache=${TOPEMU_GBA_CACHE:-$HOME/.cache/topemu/gba}
+[[ $cache == /* ]] || cache=$PWD/$cache
 prefix="$cache/binutils-$version"
 tools=(as ld objcopy objdump nm)
 missing=0

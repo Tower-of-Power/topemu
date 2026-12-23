@@ -94,7 +94,8 @@ Music** editor before listening.
 Choose **Debug → Open debugger**. The [workspace guide](docs/debug-workspace.md)
 covers memory search, edits, CPU profiling, hardware diagnostics and local GDB.
 Agents can run and debug games without a window through the
-[MCP server](docs/tools/mcp.md) (`topemu --mcp`).
+[MCP server](docs/tools/mcp.md) (`topemu --mcp`). The [agent skills](skills/README.md)
+teach a coding agent to use it.
 For an Atari 2600 game, see the [Atari 2600 debugger guide](docs/debug-atari-2600.md).
 For a Game Boy or Game Boy Color game, see the [Game Boy debugger guide](docs/debug-game-boy.md).
 For an Atari 5200 game, see the [Atari 5200 debugger guide](docs/debug-atari-5200.md).
