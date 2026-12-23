@@ -403,8 +403,8 @@ Exit status 0 means nothing to review, 1 means there are matches to review, and
 or at another revision. Status 2 is never a pass. When a row of the baseline
 table changes, change the manifest in the same pull request.
 
-**Who may read what.** The report holds only paths, line ranges, scores and the
-kind of match, so anyone may read it, including the implementer of the
+**Who may read what.** The report holds only paths, line ranges, scores, the kind
+of match and an id, so anyone may read it, including the implementer of the
 component. Opening the reference at a reported range is stage 1 reading. Only a
 reviewer who does not implement that component may do it, and from then on that
 reviewer does not implement it. The reviewer reports a verdict in their own

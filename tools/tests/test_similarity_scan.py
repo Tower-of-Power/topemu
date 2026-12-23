@@ -196,6 +196,28 @@ class CodePass(unittest.TestCase):
         self.assertGreaterEqual(match.score, scan.THRESHOLD)
         self.assertTrue(2 <= match.lines[0] <= 5, match)
 
+    def test_definition_shapes(self) -> None:
+        head, body = MIXER_C[MIXER_C.index("static") :].split("\n{\n", 1)
+        for shape in (
+            f"{head}\n{{\n{body}",
+            f"{head} const noexcept\n{{\n{body}",
+            f"auto tick(int *in, int off) -> int {{\n{body}",
+            f"int tick(T *a, int n) requires HasSize<T> {{\n{body}",
+            f"int tick(int a) try {{\n{body} catch (...) {{ }}\n",
+            f"Mixer() : x{{1}}, y(2), z{{{{3}}}} {{\n{body}",
+            f"Mixer() : base<T>{{}} {{\n{body}",
+            f"struct alignas(16) Mixer {{ int x; void tick(int a = f(1)) {{\n{body} int y; }};\n",
+            f"namespace a {{ struct S : B {{ static mixer *tick(int a) {{\n{body} }}; }}\n",
+        ):
+            windows, _ = scan.analyse("DECLARE(x)\nint t[] = {1, 2};\n" + shape, False)
+            self.assertEqual(len(windows), 1, shape[:60])
+            self.assertGreaterEqual(score(COPIED_RS, shape), 0.7, shape[:60])
+
+    def test_nested_rust_function(self) -> None:
+        nested = COPIED_RS.replace("let mut l:", "fn inner(a: u32) -> u32 { a }\n        let mut l:")
+        windows, _ = scan.analyse(nested + "struct S { a: u32 }\n" + COPIED_RS, True)
+        self.assertEqual(len({w.function for w in windows}), 2)
+
     def test_unbalanced_conditional_does_not_swallow_the_file(self) -> None:
         broken = "void a(void)\n{\n#ifdef X\n  if (q) {\n#else\n  if (r) {\n#endif\n  }\n}\n"
         windows, _ = scan.analyse(broken + MIXER_C, False)
@@ -237,11 +259,12 @@ class TablePass(unittest.TestCase):
             ("0x1F", True, 31), ("0x1Fu32", True, 31), ("1_000u16", True, 1000), ("0b101", True, 5),
             ("0o17", True, 15), ("017", False, 15), ("017", True, 17), ("10UL", False, 10),
             ("1.5e-3f", False, 0.0015), ("0xFFull", False, 255), ("08", False, None),
+            ("0x1.8p1", False, 3.0), ("0x1p-1f", False, 0.5),
         ):  # fmt: skip
             self.assertEqual(scan.number_value(text, rust), value, text)
 
     def test_negative_values_and_arithmetic(self) -> None:
-        _, (table,) = scan.analyse("int t[] = {" + "-1, 2, " * 8 + "};", False)
+        _, (table,) = scan.analyse("int t[] = {" + "-1, +2, " * 8 + "};", False)
         self.assertEqual(table.values, (-1, 2) * 8)
         self.assertEqual(scan.analyse("int t[] = {" + "3 - 1, " * 20 + "};", False)[1], [])
 

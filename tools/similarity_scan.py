@@ -94,13 +94,14 @@ TOKEN = re.compile(
   | (?P<str>\bb?r(?P<h>\#*)".*?"(?P=h)|(?:\b(?:b|c|L|u8|u|U))?"(?:[^"\\]|\\.)*")
   | (?P<chr>\bb?'(?:\\(?:x[0-9a-fA-F]+|u\{[^}\n]*\}|[0-7]+|.)|[^\\'\n])'|'(?!\w+'))
   | (?P<life>'\w+)
-  | (?P<num>\d(?:[eE][+-]\d|\.\d|'\d|\w)*|\.\d(?:[eE][+-]\d|\w)*)
+  | (?P<num>0[xX](?:[pP][+-]\d|\.[0-9a-fA-F]|'\w|\w)*|\d(?:[eE][+-]\d|\.\d|'\d|\w)*|\.\d(?:[eE][+-]\d|\w)*)
   | (?P<id>(?:(?:->|\.|::)\s*)?[A-Za-z_]\w*!?(?:\s*(?:->|\.(?!\.)|::)\s*\w+)*)
   | (?P<op><<=|>>=|\.\.[.=]?|&&|\|\||\+\+|--|=>|->|::|<<|>>|[-+*/%&|^=!<>]=|[-+*/%&|^=!<>~?:;,.(){}\[\]])
     """,
     re.VERBOSE | re.DOTALL | re.MULTILINE,
 )
-HEX_FLOAT_E = re.compile(r"^(0[xX][0-9a-fA-F_']*[eE])([+-]\d.*)$")
+# `)` of these does not end a parameter list.
+ATTRIBUTES = {"alignas", "__attribute__", "__declspec", "decltype"}
 
 DROP = set(
     """
@@ -177,6 +178,8 @@ def number_value(text: str, rust: bool) -> int | float | None:
     body = text.replace("_", "").replace("'", "").lower()
     prefix = body[:2]
     try:
+        if prefix == "0x" and ("p" in body or "." in body):
+            return float.fromhex(body.rstrip("fl") if "p" in body else body)
         if prefix == "0x":
             return int(re.match(r"0x[0-9a-f]+", body)[0], 16)
         if prefix == "0b":
@@ -208,12 +211,17 @@ def analyse(text: str, rust: bool) -> tuple[list[Window], list[Table]]:
     at: list[int] = []  # their offsets
     inside = False
     depth = 0
-    pending = False  # Rust: `fn` seen, body not yet
+    pending = False  # Rust: `fn` seen, body not yet. C: parameter list seen
+    parens = 0  # C, outside functions
+    attribute = False  # C: inside the parentheses of an attribute
+    members = False  # C++: after the `:` of a constructor
+    braces = 0  # C++: open braces of `: member{value}`
+    name = ""  # the previous token, if it is a word
     squares = 0
     case = False
     operand = False  # the previous token ends an operand
     after_type = False
-    last = ""  # the previous operator, "" for anything else
+    previous = ""  # the previous operator
     run: list = []  # numeric values of the current run
     run_at: list[int] = []
     negative = False
@@ -242,6 +250,7 @@ def analyse(text: str, rust: bool) -> tuple[list[Window], list[Table]]:
             continue
         start = token.start()
         word = token[0]
+        before, name = name, word if kind == "id" else ""
 
         if kind == "id":
             operand = True
@@ -250,10 +259,8 @@ def analyse(text: str, rust: bool) -> tuple[list[Window], list[Table]]:
             if symbol is not None:
                 operand = False
             elif word in DROP:
-                if word not in ("const", "override", "final", "noexcept"):
-                    last = ""  # `void f() const {` still opens a function
-                if word == "fn":
-                    pending = rust
+                if word == "fn" and rust and not inside:
+                    pending = True
                 after_type = word in TYPES or typed
                 if word not in TYPES and run:
                     end_run()
@@ -261,13 +268,10 @@ def analyse(text: str, rust: bool) -> tuple[list[Window], list[Table]]:
                 continue
             elif word == "case" and not rust:
                 case = True
-                last = ""
                 operand = False
                 continue
             elif rust and word.split(":", 1)[0] in TYPES:
-                last = ""
                 continue  # `u32::from`, `u8::MAX`
-            last = ""
             if run:
                 end_run()
             if not inside:
@@ -290,12 +294,39 @@ def analyse(text: str, rust: bool) -> tuple[list[Window], list[Table]]:
         after_c_type, after_type = after_type and not rust, False
 
         if kind == "op":
-            previous, last = last, word
+            if not rust and not inside:
+                # At file scope, a parameter list and then a `{` before any
+                # `;`, `=` or `}` is a definition, whatever stands between
+                # them (`const`, `-> int`, `requires`, `try`, initialisers).
+                if word == "(":
+                    if parens == 0:
+                        attribute = before in ATTRIBUTES
+                    parens += 1
+                elif word == ")":
+                    parens = max(0, parens - 1)
+                    if parens == 0 and not attribute:
+                        pending = True
+                elif word == "{" and pending and (braces or members and (before or previous == ">")):
+                    braces += 1
+                    previous = word
+                    operand = False
+                    continue
+                elif word == "}" and braces:
+                    braces -= 1
+                    previous = word
+                    operand = False
+                    continue
+                elif word == ":" and pending:
+                    members = True
+                elif word in ";}" or word == "=" and parens == 0:
+                    pending = members = False
+                    parens = braces = 0
+            previous = word
             if word == "{":
                 if inside:
                     depth += 1
-                elif pending if rust else previous == ")":
-                    inside, pending, depth = True, False, 1
+                elif pending:
+                    inside, pending, members, parens, depth = True, False, False, 0, 1
                 operand = False
                 continue
             if word == "}":
@@ -311,11 +342,11 @@ def analyse(text: str, rust: bool) -> tuple[list[Window], list[Table]]:
                 squares += 1
             elif word == "]":
                 squares -= 1
-            elif word == ";" and pending and squares <= 0:
+            elif word == ";" and rust and pending and squares <= 0:
                 pending = False
             if run and word not in ",()[]":
-                if word == "-" and not operand:
-                    negative = True
+                if word in "+-" and not operand:
+                    negative = word == "-"
                 else:
                     end_run()
             elif word == "-" and not operand:
@@ -349,7 +380,6 @@ def analyse(text: str, rust: bool) -> tuple[list[Window], list[Table]]:
                 at.append(start)
             continue
 
-        last = ""
         if kind == "num" or kind == "chr":
             operand = True
             if kind == "num":
@@ -837,7 +867,7 @@ def run(options: argparse.Namespace) -> int:
             print(f"== {title}: {len(group)}")
             for match in group:
                 print(show(match))
-    print("== References")
+    print("== References" + (" (PARTIAL scan, --only)" if options.only else ""))
     for name, state in states.items():
         print(f"{name}: {state}")
     if not options.only:
