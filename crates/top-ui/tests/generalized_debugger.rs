@@ -1056,6 +1056,7 @@ impl Harness {
             events,
             |ui| {
                 self.workspace.show_memory_windows(ui, &view);
+                self.workspace.show_watch_overlay(ui, &view);
             },
         );
         out.textures.clear();
@@ -1329,6 +1330,17 @@ fn a_watched_address_takes_a_typed_value() {
     let written = harness.click(&mut probe, &typed, "Write watch $000010");
     assert_eq!(probe.dram[0x10], 0x5a);
     assert!(written.contains_substring("was $DE"));
+
+    // The values stay on screen, and follow the game, without the workspace.
+    harness.click(&mut probe, &written, "Keep watch list on screen");
+    probe.dram[0x10] = 0x5b;
+    harness.memory_frame(&mut probe, []);
+    let overlay = harness.memory_frame(&mut probe, []);
+    assert!(overlay.contains_substring("$5B"));
+    harness.workspace.close_watch_overlay();
+    harness.memory_frame(&mut probe, []);
+    let closed = harness.memory_frame(&mut probe, []);
+    assert!(!closed.contains_substring("$5B"));
 }
 
 #[test]
