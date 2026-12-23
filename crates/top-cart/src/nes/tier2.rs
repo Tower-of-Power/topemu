@@ -1047,6 +1047,12 @@
 //! - **Vendor source exposure:** Zero original vendor source code was read,
 //!   referenced, or quoted.
 
+#![allow(
+    clippy::match_same_arms,
+    clippy::match_like_matches_macro,
+    reason = "each board keeps its own arm, so that two boards never share a line"
+)]
+
 use alloc::boxed::Box;
 use top_state::{MemBlock, Pod, StateError};
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
@@ -1184,7 +1190,8 @@ impl Registers {
                     && self.mode <= 1
                     && self.ram_control <= 1
                     && self.nametables.iter().all(|&bank| bank <= 127)
-                    && (submapper == 1 || self.rom_timer == 0)
+                    && (self.rom_timer == 0
+                        || (submapper == 1 && self.rom_timer <= licensed::LICENSING_TICKS))
             }
             70 | 78 | 113 | 152 => simple && bank <= 7 && self.chr[0] <= 15,
             75 => simple && self.chr[..2].iter().all(|&bank| bank <= 31),
@@ -1255,7 +1262,6 @@ impl Tier2State {
         geometry::profile(self.mapper).is_some_and(|profile| profile.supports(self.submapper))
             && Mirroring::from_u8(self.regs.mirroring).is_some()
             && self.regs.valid(self.mapper, self.submapper)
-            && self.regs.rom_timer <= licensed::LICENSING_TICKS
             && self.irq.valid(self.mapper, self.submapper)
             && if matches!(self.mapper, 118 | 119) {
                 self.mmc3.valid_tier2() && self.regs == Self::cold().regs
@@ -1486,8 +1492,7 @@ impl Tier2Board {
             }
         });
         let mmc3 = matches!(mapper, 118 | 119).then_some(self.state.mmc3);
-        let irq =
-            matches!(mapper, 16 | 18 | 48 | 64 | 65 | 153 | 159).then_some(self.state.irq.debug());
+        let irq = irq::has_counter(mapper).then_some(self.state.irq.debug());
         Tier2DebugSnapshot {
             mapper,
             submapper: self.config.submapper,

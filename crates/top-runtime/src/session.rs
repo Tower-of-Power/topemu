@@ -1078,6 +1078,10 @@ impl RuntimeSession for top_session::SmsSession {
 }
 
 impl RuntimeSession for top_session::A2600Session {
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        top_session::A2600Session::set_cheats(self, patches)
+    }
+
     fn diagnostic_epoch(&self) -> Option<u32> {
         None
     }
@@ -1204,6 +1208,10 @@ fn a7800_window(session: &top_session::A7800Session) -> (usize, usize, usize, us
 }
 
 impl RuntimeSession for top_session::A7800Session {
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        top_session::A7800Session::set_cheats(self, &patches)
+    }
+
     fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
         Some(self)
     }
@@ -1790,6 +1798,104 @@ mod tests {
         );
         assert_eq!(session.ports().keyboard_capacity(0), 16);
     }
+
+    #[test]
+    fn pc_engine_cheats_are_refused_in_integrity_mode() {
+        let mut rom = vec![0; 8192];
+        rom[..3].copy_from_slice(&[0x4c, 0x00, 0xe0]);
+        rom[0x1ffe..].copy_from_slice(&0xe000u16.to_le_bytes());
+        let mut session = top_session::PceSession::boot(
+            top_core::pce::PceProfile::default(),
+            &rom,
+            std::num::NonZeroU64::MIN,
+        )
+        .unwrap();
+        let session: &mut dyn RuntimeSession = &mut session;
+        let codes = || {
+            top_cheats::Patches::from_patches([top_cheats::Patch::RamByte {
+                address: 0x2010,
+                value: 5,
+            }])
+        };
+        assert!(session.set_cheats(codes()).ram);
+        session.set_integrity_mode(true).unwrap();
+        assert_eq!(session.set_cheats(codes()), top_cheats::Support::NONE);
+    }
+
+    fn ram_code(address: u32) -> top_cheats::Patches {
+        top_cheats::Patches::from_patches([top_cheats::Patch::RamByte { address, value: 5 }])
+    }
+
+    #[test]
+    fn nes_cheats_reach_the_session_and_are_refused_in_integrity_mode() {
+        // One 16 KiB bank that starts with a jump to itself.
+        let mut rom = vec![0xea; 16 + 0x4000];
+        rom[..16].fill(0);
+        rom[..4].copy_from_slice(b"NES\x1a");
+        rom[4] = 1;
+        rom[16..19].copy_from_slice(&[0x4c, 0x00, 0xc0]);
+        rom[16 + 0x3ffc..16 + 0x3ffe].copy_from_slice(&0xc000u16.to_le_bytes());
+        let boot = || {
+            let id = std::num::NonZeroU64::MIN;
+            top_session::NesSession::boot(top_core::nes::NesConfig::ntsc(), &rom, id).unwrap()
+        };
+        let mut session = boot();
+        let runtime: &mut dyn RuntimeSession = &mut session;
+        assert_eq!(
+            runtime.set_cheats(ram_code(0x10)),
+            top_cheats::Support::FULL
+        );
+        assert_eq!(session.cheats(), &ram_code(0x10));
+
+        let mut session = boot();
+        let runtime: &mut dyn RuntimeSession = &mut session;
+        runtime.set_integrity_mode(true).unwrap();
+        assert_eq!(
+            runtime.set_cheats(ram_code(0x10)),
+            top_cheats::Support::NONE
+        );
+        assert!(session.cheats().is_empty());
+    }
+
+    #[test]
+    fn atari_2600_cheats_reach_the_session_and_are_refused_in_integrity_mode() {
+        let mut rom = vec![0xea; 4096];
+        rom[..3].copy_from_slice(&[0x4c, 0x00, 0xf0]);
+        rom[0xffc..0xffe].copy_from_slice(&0xf000u16.to_le_bytes());
+        let mut session = top_session::A2600Session::new(
+            top_session::A2600Settings::new(top_core::a2600::Config::default()),
+            rom.into(),
+            None,
+            std::num::NonZeroU64::MIN,
+        )
+        .unwrap();
+        let runtime: &mut dyn RuntimeSession = &mut session;
+        let support = runtime.set_cheats(ram_code(0x80));
+        assert!(support.ram && !support.rom);
+        assert_eq!(session.cheats(), &ram_code(0x80));
+
+        let runtime: &mut dyn RuntimeSession = &mut session;
+        assert!(runtime.set_cheats(top_cheats::Patches::new()).ram);
+        runtime.set_integrity_mode(true).unwrap();
+        assert_eq!(
+            runtime.set_cheats(ram_code(0x80)),
+            top_cheats::Support::NONE
+        );
+        assert!(session.cheats().is_empty());
+    }
+
+    #[test]
+    fn atari_7800_cheats_reach_the_session() {
+        let mut session = top_session::A7800Session::dma_fixture(
+            top_core::a7800::Config::default(),
+            std::num::NonZeroU64::MIN,
+        )
+        .unwrap();
+        let runtime: &mut dyn RuntimeSession = &mut session;
+        let support = runtime.set_cheats(ram_code(0x1810));
+        assert!(support.ram && !support.rom);
+        assert_eq!(session.cheats(), &ram_code(0x1810));
+    }
 }
 
 runtime_rewind!(
@@ -2200,6 +2306,10 @@ impl RuntimeRewind for top_session::LynxSession {
 }
 
 impl RuntimeSession for top_session::NesSession {
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        top_session::NesSession::set_cheats(self, patches)
+    }
+
     fn core(&mut self) -> &mut dyn CoreSession {
         self
     }
@@ -2565,6 +2675,9 @@ impl RuntimeSession for top_session::PceSession {
         crate::performance::Stage::PceBoard
     }
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        if top_session::PceSession::integrity_mode(self) {
+            return top_cheats::Support::NONE;
+        }
         // HuCards are ROM: only work RAM codes apply.
         let mut patches = patches;
         let support = top_cheats::Support {

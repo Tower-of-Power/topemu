@@ -88,7 +88,8 @@ impl MarsPicture {
         }
         self.width = u32::try_from(width).expect("native raster width");
         self.height = u32::try_from(height).expect("native raster height");
-        self.aspect = presented.aspect;
+        // The active picture alone, whatever part `presented` shows.
+        self.aspect = Some(layout.aspect);
         self.info = Some(*info);
         true
     }
@@ -268,7 +269,7 @@ impl MarsPicture {
                 }
             }
         }
-        let mut aspect = surface.aspect;
+        let mut aspect = surface.aspect();
         aspect.numerator *= panes as u64;
         self.info = Some(*info);
         self.width = u32::try_from(stride).expect("one raster with at most three panes");

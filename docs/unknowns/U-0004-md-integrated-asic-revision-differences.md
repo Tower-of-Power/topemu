@@ -32,4 +32,4 @@ Self-measuring revision-fingerprint ROM (E1.7, test-rom-census gap 8): probe sha
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+every Mega Drive profile uses one VDP model in `crates/top-vdp`, an early-board baseline with the late-board rule for the H40 partial column. The board options in `crates/top-md/src/board.rs` select region, version, TMSS, TAS and refresh, not an ASIC, so no per-ASIC shadow/highlight or PAL difference is modelled. No hack is registered.

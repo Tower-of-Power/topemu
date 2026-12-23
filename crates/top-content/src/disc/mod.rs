@@ -40,6 +40,7 @@
 //! | WAV | RIFF/WAVE chunks and PCM/IEEE-float representations | McGill WAVE specification <https://www.mmsp.ece.mcgill.ca/Documents/AudioFormats/WAVE/WAVE.html>, fmt/data chunks and PCM format, linking Microsoft's specifications | File-format documentation |
 //! | FLAC | Native FLAC stream and decoded sample count | RFC 9639 <https://www.rfc-editor.org/rfc/rfc9639.html>, §§6, 8.2, 9; STREAMINFO count may be unknown | File-format standard |
 //! | MP3 | Encoder priming/padding and decoder latency are distinct | LAME Technical FAQ <https://libzplay.sourceforge.net/LAMETAG.html>, delay discussion; LAME decoder options <https://github.com/lameproject/lame/blob/master/doc/html/detailed.html#decode-mp3delay> | Format/decoder documentation; not a universal sample-offset oracle |
+//! | OGG | Page framing and CRC; granule position as the end sample of a page | RFC 3533 <https://www.rfc-editor.org/rfc/rfc3533.html>, §6; Vorbis I specification <https://xiph.org/vorbis/doc/Vorbis_I_spec.html>, §A.2 | File-format standard; the policy is in `decode/vorbis.rs` |
 //! | DEC | Pinned backend supports MP3 gapless decoding; scalar feature control | Symphonia 0.6.1 documentation <https://docs.rs/symphonia/0.6.1/symphonia/>, support and optimizations; 0.6.1 FormatOptions <https://docs.rs/symphonia-core/0.6.1/symphonia_core/formats/struct.FormatOptions.html> | Software documentation, not cross-architecture qualification |
 //! | H1 | 2352 audio bytes = 588 signed 16-bit stereo pairs, 75 sectors/s = 44100 pairs/s | Drive spec, CD-DA and subcode (`crates/top-mcd/src/cdd.rs`), ECMA-130 recording format and LC7883 evidence | `official` (inherited) |
 //! | H2 | Mode 1 sync/header, 2048 payload, EDC, reserve and P/Q error-correction bytes | ECMA-130, second edition <https://ecma-international.org/publications-and-standards/standards/ecma-130/>, recording format/error coding; drive decoder controls (`crates/top-mcd/src/cdc.rs`) | `official` (inherited) |
@@ -63,7 +64,7 @@
 //! | Container | Status | Frame source |
 //! | CUE + BINARY (raw 2352, `MODE1/2048`, `AUDIO`) | exists (C1) | file offset per FILE/track |
 //! | CUE + WAVE | exists (C1) | decoded PCM, resident (§2.6) |
-//! | CUE + FLAC/MP3 (MSU-MD packs) | exists (C2) | decoded PCM, resident (§2.6) |
+//! | CUE + FLAC/MP3/OGG (MSU-MD packs) | exists (C2) | decoded PCM, resident (§2.6) |
 //! | ISO (single cooked Mode 1 track) | **new**, small | 2,048-byte payload. Sync, header, EDC and ECC are synthesized deterministically (CD "Disc input contract"). One data track, lead-out after the last sector. |
 //! | CHD v5, CD codecs | **new** | §1.2–1.3 |
 //! ```
@@ -145,7 +146,7 @@ pub use import::{
 pub use model::{
     AudioCounts, CANON_SCHEMA, DECODER, DECODER_FEATURES, DECODER_OPTIONS, DiscManifest,
     FileRecord, IndexPoint, ManifestTrack, NORMALIZER_MATH, PCM_POLICY, Provenance, SESSION_SCHEMA,
-    SUBCODE_POLICY, TRIM_POLICY, TextRecord, TrimRecord,
+    SUBCODE_POLICY, TRIM_POLICY, TextRecord, TrimRecord, VORBIS_TRIM_POLICY,
 };
 pub use operafs::{
     OperaAvatar, OperaDiagnostic, OperaDirectoryEntry, OperaIndex, OperaLabelProvenance,
@@ -154,3 +155,5 @@ pub use operafs::{
 
 #[cfg(test)]
 mod audio_tests;
+#[cfg(test)]
+mod vorbis_tests;
