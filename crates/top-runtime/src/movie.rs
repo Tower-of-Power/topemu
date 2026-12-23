@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Movies of running machines (ADR-0042): what a machine says about itself,
 //! and whether it is the one a movie was made on.
+mod deck;
+
 use std::fmt;
 
 use sha2::{Digest as _, Sha256};
@@ -9,6 +11,9 @@ use top_host_api::{
     wire::{Entry, EntryKind},
 };
 use top_workbench::{Console, Manifest, Medium, SeatIdentity, SeatIndex, SeatManifest};
+
+pub(crate) use deck::{Deck, Door, MovieState, Playback, SEAT, door};
+pub use deck::{MovieCommand, MovieEvent, MovieMode, MovieRefusal, MovieStatus};
 
 use crate::{RuntimeSession, session::Inspected};
 
