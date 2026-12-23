@@ -66,6 +66,15 @@ impl Controllers {
         len: 0,
     };
 
+    /// The jacks as a power cycle finds them: the same devices are plugged
+    /// in and held, and no change is pending.
+    pub(super) const fn cold_boot(&self) -> Self {
+        Self {
+            jacks: self.jacks,
+            ..Self::COLD
+        }
+    }
+
     /// Equal ticks keep admission order.
     pub(super) fn insert(&mut self, tick: u64, input: ControllerInput) -> Result<(), InputError> {
         if usize::from(input.port) >= self.jacks.len() {
@@ -171,11 +180,11 @@ impl Controllers {
 pub(super) fn pot_inputs(ports: [ControllerDevice; 2]) -> [PotInput; 8] {
     let mut inputs = [PotInput::Grounded; 8];
     for (port, device) in ports.iter().enumerate() {
-        let pots = device.pot_drives().map(|drive| match drive {
+        let drives = device.pot_drives().map(|drive| match drive {
             PotDrive::Open => PotInput::Open,
             PotDrive::Position(position) => PotInput::from_position(position),
         });
-        inputs[port * 2..port * 2 + 2].copy_from_slice(&pots);
+        inputs[port * 2..port * 2 + 2].copy_from_slice(&drives);
     }
     inputs
 }

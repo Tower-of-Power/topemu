@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! OSS split 4 KiB apertures and simultaneous EPROM selects (quirk 4).
 
+use top_state::StateError;
+
+use super::cartridge::OFF;
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Wiring {
     Oss034M,
@@ -40,8 +44,35 @@ impl Oss {
         !matches!(self.lower, Page::Off)
     }
 
+    pub(super) const fn latch(self) -> u8 {
+        match self.lower {
+            Page::Off => OFF,
+            Page::High => 4,
+            Page::One(page) => page.to_le_bytes()[0],
+            Page::And(0, 1) => 5,
+            Page::And(0, 2) => 6,
+            Page::And(_, _) => 7,
+        }
+    }
+
+    pub(super) fn restore_latch(&mut self, latch: u8) -> Result<(), StateError> {
+        let lower = (0..=15)
+            .map(|address| Self {
+                wiring: self.wiring,
+                lower: self.decode(address),
+            })
+            .find(|candidate| candidate.latch() == latch)
+            .ok_or(StateError::InvalidScalar)?;
+        *self = lower;
+        Ok(())
+    }
+
     pub(super) fn select(&mut self, address: u16) {
-        self.lower = match self.wiring {
+        self.lower = self.decode(address);
+    }
+
+    fn decode(self, address: u16) -> Page {
+        match self.wiring {
             Wiring::Oss034M | Wiring::Oss043M => {
                 let (a, b) = if matches!(self.wiring, Wiring::Oss034M) {
                     (1, 2)
@@ -69,7 +100,7 @@ impl Oss {
                 9 => Page::One(0),
                 _ => Page::Off,
             },
-        };
+        }
     }
 
     pub(super) fn read(self, rom: &[u8], offset: usize) -> u8 {

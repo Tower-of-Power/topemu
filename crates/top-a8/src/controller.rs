@@ -15,9 +15,10 @@
 //! 5. A device swap releases every contact and POT line of the old device.
 //!    The new one starts released, with paddle knobs at mid travel. Levels
 //!    for a device that is not fitted are dropped.
-//! 6. A paddle turned during a scan changes its charge rate from that edge.
-//!    Accumulated charge and completed `POTn` latches stay (`top-pokey`
-//!    note 9). Unplugging stops the charge current in the same way.
+//! 6. A paddle turned during a scan changes its charge rate within one
+//!    half-clock of that edge. Accumulated charge and completed `POTn`
+//!    latches stay (`top-pokey` note 9). Unplugging stops the charge current
+//!    in the same way.
 //!
 //! References: ADR-0039 §3 and the PORTB inputs and controllers note in
 //! `top-machine-a8/src/lib.rs`.

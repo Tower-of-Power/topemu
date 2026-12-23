@@ -235,7 +235,7 @@ fn paddle_scans_reach_both_extremes_and_report_their_buttons() {
             // Positions 0 and 255 are 1 and 228 counts. The tap phase at
             // POTGO can move a reading by one.
             assert!(pots[first] <= 2, "{pots:?}");
-            assert!((226..=228).contains(&pots[first + 1]), "{pots:?}");
+            assert!((227..=228).contains(&pots[first + 1]), "{pots:?}");
             // The empty jack's lines are open and end at the terminal count.
             assert_eq!(pots[2 - first..4 - first], [228; 2], "{pots:?}");
         }
@@ -264,7 +264,7 @@ fn a_knob_turned_during_a_scan_keeps_its_charge() {
     // The next scan measures the new positions from empty.
     rig.run(2 * FIRST_SCAN);
     let [slowed, sped, ..] = rig.pots();
-    assert!((226..=228).contains(&slowed), "{slowed}");
+    assert!((227..=228).contains(&slowed), "{slowed}");
     assert!(sped <= 2, "{sped}");
 }
 
@@ -315,6 +315,46 @@ fn a_device_swap_releases_contacts_and_pot_lines() {
     rig.run(FIRST_SCAN);
     assert_eq!(rig.ram(PORTA), 0xff);
     assert_eq!(rig.pots(), [228; 4]);
+}
+
+#[test]
+fn a_power_cycle_keeps_the_jacks_and_drops_pending_changes() {
+    let plugged = |instance| {
+        let mut rig = Rig::new(instance, 0, 0);
+        rig.plug(0, 0, ControllerKind::Joystick, stick(&[Up], true));
+        rig.plug(
+            0,
+            1,
+            ControllerKind::Paddles,
+            paddles([40, 180], [true, false]),
+        );
+        rig
+    };
+    let mut rig = plugged(1);
+    rig.run(STEP);
+    // Both are still pending when the power goes.
+    rig.send(FIRST_SCAN / 2, 0, stick(&[Down], false));
+    rig.send(
+        FIRST_SCAN / 2,
+        1,
+        ControllerChange::attach(ControllerKind::Empty),
+    );
+
+    rig.system.a8_power_cycle().unwrap();
+    rig.recovery = rig.system.slot();
+    assert_eq!(rig.system.cut(), Time::md(0));
+    assert_eq!([rig.ram(0xd010), rig.ram(0xd011)], [0, 1]);
+    // The restored jacks and chips agree with each other.
+    let mut checkpoint = rig.system.slot();
+    rig.system.save(&mut checkpoint).unwrap();
+    rig.system.load(&mut checkpoint).unwrap();
+
+    rig.run(FIRST_SCAN);
+    assert_eq!(rig.pins(), [0xbe, 0, 1]);
+    let mut fresh = plugged(3);
+    fresh.run(FIRST_SCAN);
+    assert_eq!(rig.pots(), fresh.pots());
+    assert_eq!(rig.pots()[..2], [228; 2]);
 }
 
 /// Changes at, one tick from and between the clock edges, several of them

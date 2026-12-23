@@ -10,6 +10,10 @@ use super::oss::{Oss, Wiring};
 use super::sparta::Sparta;
 use super::{CartEdge, Claims, Driven, Scheme, Select, Slot};
 
+mod mapper_state;
+
+pub(super) use mapper_state::OFF;
+
 pub(super) const WINDOW: usize = 0x2000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari XEGS guest input levels (ADR-0039 §3).
 
+#[path = "a8_keyboard.rs"]
+pub mod keyboard;
+
 /// A keyboard switch as seen by the `POKEY` keyboard connector.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Key {

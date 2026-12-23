@@ -55,7 +55,6 @@ mod tests {
         board::{Board, apply_boot_inputs},
         console::ConsolePanel,
         controller::ControllerDevice,
-        keyboard::KeyboardMatrix,
         mmu::{Region, RomImages},
         profile::{BoardProfile, LaunchError},
     };
@@ -66,10 +65,7 @@ mod tests {
     use top_time::Time;
 
     fn keyboard(connected: bool) -> KeyboardConnector {
-        KeyboardConnector::Detachable {
-            matrix: KeyboardMatrix::default(),
-            connected,
-        }
+        KeyboardConnector::new(connected)
     }
 
     fn board(boot: Boot, game: bool, primary: Slot) -> Result<Board, LaunchError> {
