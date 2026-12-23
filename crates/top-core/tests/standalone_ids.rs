@@ -1335,7 +1335,9 @@ fn game_boy_cartridge_chunk_layout() {
 
 #[test]
 fn snes_board_identity() {
-    use top_core::snes::{Board, Machine, Scalars, board::PowerOnPolicy, cart::Mapper};
+    use top_core::snes::{
+        Board, Machine, Scalars, SnesExt, SnesStateExt, board::PowerOnPolicy, cart::Mapper,
+    };
     use top_state::Stateful;
 
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"SNES", 2));

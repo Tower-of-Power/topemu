@@ -720,6 +720,7 @@ impl SmsFileTools {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{SmsExt, SmsStateExt};
     use super::*;
     use crate::System;
     use top_state::file;

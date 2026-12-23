@@ -9,6 +9,15 @@
 //! [`CompareModel`] before each pass ([`Shell::set_compare`]) and receives
 //! [`CompareCommand`]s, plus which screen's Rewind is held
 //! ([`ShellOutput::compare_rewind`]).
+//!
+//! With **Lock time** on, the host runs both games on one timeline
+//! (ADR-0040 §2.11). The screens then pause, rewind and save together, so
+//! those buttons stand once. Each screen gains two of its own: one makes it
+//! wait while the other plays, and one runs a single frame of it. That is
+//! how a player lines two games up (§2.9.1). A bar under the pictures holds
+//! the slider between the sound of the two screens.
+use std::time::Duration;
+
 use egui::{
     Align2, Color32, CursorIcon, PointerButton, Pos2, Rect, Role, Sense, Shape, Stroke, Ui,
     UiBuilder, WidgetInfo, accesskit::Toggled, pos2, vec2,
@@ -16,7 +25,9 @@ use egui::{
 
 use top_i18n::t;
 
-use super::{Audience, GameVideo, Shell, ShellCommand, ShellOutput, draw_game, physical_rect};
+use super::{
+    Audience, GameVideo, Hotkey, Shell, ShellCommand, ShellOutput, draw_game, physical_rect,
+};
 use crate::design::{self, DARK, ToolButton, size, space};
 
 /// One of the two pictures of the compare view.
@@ -63,6 +74,38 @@ pub struct CompareSide {
     /// A slot can be saved at this cut (`top_runtime::Status::slot_ready`).
     pub slot_ready: bool,
     pub video: Option<GameVideo>,
+    /// Time is locked and this screen waits while the other one plays.
+    pub waiting: bool,
+    /// Where this screen stands on the shared timeline, while time is locked.
+    pub clock: Option<Duration>,
+}
+
+/// Who plays on which screen.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Controllers {
+    /// Every controller belongs to the active screen.
+    #[default]
+    Active,
+    /// Every controller drives both screens.
+    Both,
+    /// Player 1 has screen 1 and player 2 has screen 2. Only while time is
+    /// locked.
+    Each,
+}
+
+/// What both screens share while time is locked.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // Independent readings of the shared timeline.
+pub struct LockedTime {
+    pub paused: bool,
+    pub rewinding: bool,
+    /// There is history to go back to.
+    pub can_rewind: bool,
+    /// The selected slot holds a save of these two games together.
+    pub slot_saved: bool,
+    /// The sound slider: -100 is screen 1 alone, 0 is each screen in its own
+    /// speaker, 100 is screen 2 alone.
+    pub balance: i8,
 }
 
 /// The host's compare state for one pass.
@@ -72,8 +115,9 @@ pub struct CompareModel {
     /// The screen that takes the controllers (without sync), the audio and
     /// the playback hotkeys.
     pub active: Screen,
-    /// Both screens take the controllers.
-    pub sync_controllers: bool,
+    pub controllers: Controllers,
+    /// Set while both games run on one timeline.
+    pub locked: Option<LockedTime>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -90,7 +134,20 @@ pub enum CompareCommand {
     /// Pause a running screen, then run one field.
     StepAhead(Screen),
     TogglePause(Screen),
-    SyncControllers(bool),
+    Controllers(Controllers),
+    /// Put both games on one timeline, or let each run on its own again.
+    LockTime(bool),
+    /// Make this screen wait, or let it play again. Only while time is locked,
+    /// like every command below up to [`Self::Balance`].
+    Wait(Screen, bool),
+    /// Run one frame of this screen while the other stands still.
+    AdvanceOnly(Screen),
+    TogglePauseBoth,
+    RewindBoth,
+    LoadBoth,
+    SaveBoth,
+    /// Move the sound slider. See [`LockedTime::balance`].
+    Balance(i8),
     /// Choose another game for screen 2.
     ChangeGame,
     /// Close screen 2 and return to the ordinary view.
@@ -107,6 +164,12 @@ enum Icon {
     Rewind,
     Step,
     Sync,
+    /// Two rails with one bar across: one time for both screens.
+    Lock,
+    /// Two separate players.
+    Each,
+    /// An hourglass.
+    Wait,
     Leave,
 }
 
@@ -163,6 +226,42 @@ impl Icon {
                     painter.line_segment([from, to], stroke);
                     painter.line_segment([to, to + vec2(-3. * direction, -3.)], stroke);
                     painter.line_segment([to, to + vec2(-3. * direction, 3.)], stroke);
+                }
+            }
+            Self::Lock => {
+                let stroke = Stroke::new(1.8, color);
+                for y in [-5., 5.] {
+                    painter.line_segment([center + vec2(-7., y), center + vec2(7., y)], stroke);
+                }
+                painter.line_segment([center + vec2(0., -7.5), center + vec2(0., 7.5)], stroke);
+            }
+            Self::Each => {
+                for (x, number) in [(-5., '1'), (5., '2')] {
+                    crate::i18n::paint_text(
+                        painter,
+                        center + vec2(x, 0.),
+                        Align2::CENTER_CENTER,
+                        number,
+                        design::text::semibold(12.),
+                        color,
+                    );
+                }
+                painter.line_segment(
+                    [center + vec2(0., -6.), center + vec2(0., 6.)],
+                    Stroke::new(1.2, color),
+                );
+            }
+            Self::Wait => {
+                for side in [-1., 1.] {
+                    painter.add(Shape::convex_polygon(
+                        vec![
+                            center + vec2(-5., 7. * side),
+                            center + vec2(5., 7. * side),
+                            center,
+                        ],
+                        color,
+                        Stroke::NONE,
+                    ));
                 }
             }
             Self::Leave => {
@@ -239,6 +338,24 @@ impl Shell {
         self.slot
     }
 
+    /// What a compare hotkey does now. Nothing while time is not locked.
+    pub(super) fn compare_hotkey(&self, action: Hotkey) -> Option<CompareCommand> {
+        let model = self.compare.as_ref()?;
+        let locked = model.locked?;
+        let wait =
+            |screen: Screen| CompareCommand::Wait(screen, !model.sides[screen.index()].waiting);
+        let advance = |screen| {
+            (locked.paused && !locked.rewinding).then_some(CompareCommand::AdvanceOnly(screen))
+        };
+        match action {
+            Hotkey::CompareHoldOne => Some(wait(Screen::One)),
+            Hotkey::CompareHoldTwo => Some(wait(Screen::Two)),
+            Hotkey::CompareAdvanceOne => advance(Screen::One),
+            Hotkey::CompareAdvanceTwo => advance(Screen::Two),
+            _ => None,
+        }
+    }
+
     /// Lay out both pictures in `area`, with the middle column when
     /// `controls` is set. Sets the output's picture rectangles. The column
     /// offers rewind and frame stepping only to the Developer `audience`.
@@ -254,6 +371,13 @@ impl Shell {
         let Some(model) = self.compare.clone() else {
             return;
         };
+        let mut area = area;
+        if let Some(locked) = model.locked.filter(|_| controls) {
+            let top = (area.bottom() - BALANCE_BAR).max(area.top());
+            let bar = Rect::from_min_max(pos2(area.left(), top), area.max);
+            area.max.y = top;
+            balance_bar(ui, bar, locked.balance, output);
+        }
         let column = if controls { COLUMN } else { space::XS };
         let half = ((area.width() - column) / 2.).max(0.);
         let left = Rect::from_min_size(area.min, vec2(half, area.height()));
@@ -285,6 +409,9 @@ impl Shell {
     /// frame are Developer commands (plan §3): the Player view lists neither.
     fn compare_tools(&self, model: &CompareModel, audience: Audience) -> Vec<Tool> {
         use CompareCommand as C;
+        if let Some(locked) = model.locked {
+            return self.locked_tools(model, locked, audience);
+        }
         let slot = self.slot.get();
         let mut tools = Vec::new();
         for screen in Screen::BOTH {
@@ -337,27 +464,96 @@ impl Shell {
             };
             tools.push(Tool::new(pause, Icon::Glyph(glyph), C::TogglePause(screen)));
             if screen == Screen::One {
-                let name = if model.sync_controllers {
-                    t!("shell-compare-sync-on")
-                } else {
-                    t!("shell-compare-sync-off")
-                };
-                tools.push(
-                    Tool::new(
-                        name,
-                        Icon::Sync,
-                        C::SyncControllers(!model.sync_controllers),
-                    )
-                    .selected(model.sync_controllers),
-                );
+                tools.push(lock_tool(false));
+                tools.push(sync_tool(model.controllers));
             }
         }
+        tools.extend(view_tools());
+        tools
+    }
+
+    /// The column while time is locked: what belongs to one screen, then what
+    /// the screens do together. A screen may wait, and advance alone, for
+    /// every audience: without them two games cannot be lined up.
+    fn locked_tools(
+        &self,
+        model: &CompareModel,
+        locked: LockedTime,
+        audience: Audience,
+    ) -> Vec<Tool> {
+        use CompareCommand as C;
+        let slot = self.slot.get();
+        let mut tools = Vec::new();
+        for screen in Screen::BOTH {
+            let waiting = model.sides[screen.index()].waiting;
+            let number = screen.index() + 1;
+            let active = model.active == screen;
+            let name = if active {
+                t!("shell-compare-takes-pads", screen = number)
+            } else {
+                t!("shell-compare-give-pads", screen = number)
+            };
+            tools.push(
+                Tool::new(name, Icon::Number(screen.number()), C::Activate(screen))
+                    .selected(active),
+            );
+            let name = if waiting {
+                t!("shell-compare-release", screen = number)
+            } else {
+                t!("shell-compare-hold", screen = number)
+            };
+            tools.push(Tool::new(name, Icon::Wait, C::Wait(screen, !waiting)).selected(waiting));
+            tools.push(
+                Tool::new(
+                    t!("shell-compare-advance", screen = number),
+                    Icon::Step,
+                    C::AdvanceOnly(screen),
+                )
+                .enabled(locked.paused && !locked.rewinding)
+                .hint(Some(t!("shell-compare-needs-pause"))),
+            );
+            if screen == Screen::One {
+                tools.push(lock_tool(true));
+                tools.push(sync_tool(model.controllers));
+                let each = model.controllers == Controllers::Each;
+                let (name, next) = if each {
+                    (t!("shell-compare-each-on"), Controllers::Active)
+                } else {
+                    (t!("shell-compare-each-off"), Controllers::Each)
+                };
+                tools.push(Tool::new(name, Icon::Each, C::Controllers(next)).selected(each));
+            }
+        }
+        let (pause, glyph) = if locked.paused {
+            (t!("shell-compare-both-resume"), '\u{f4f5}')
+        } else {
+            (t!("shell-compare-both-pause"), '\u{f4c4}')
+        };
+        tools.push(Tool::new(pause, Icon::Glyph(glyph), C::TogglePauseBoth));
+        if audience.is_developer() {
+            let mut rewind =
+                Tool::new(t!("shell-compare-both-rewind"), Icon::Rewind, C::RewindBoth)
+                    .enabled(locked.can_rewind || locked.rewinding)
+                    .selected(locked.rewinding)
+                    .hint(Some(t!("shell-compare-no-rewind")));
+            rewind.hold = Some(model.active);
+            tools.push(rewind);
+        }
+        tools.push(
+            Tool::new(
+                t!("shell-compare-both-load", slot = slot),
+                Icon::Glyph('\u{f1bc}'),
+                C::LoadBoth,
+            )
+            .enabled(locked.slot_saved)
+            .hint(Some(t!("shell-compare-slot-empty"))),
+        );
         tools.push(Tool::new(
-            t!("shell-compare-change-game"),
-            Icon::Glyph('\u{f3d8}'),
-            C::ChangeGame,
+            t!("shell-compare-both-save", slot = slot),
+            Icon::Glyph('\u{f1c6}'),
+            C::SaveBoth,
         ));
-        tools.push(Tool::new(t!("shell-compare-leave"), Icon::Leave, C::Leave));
+        tools.extend(view_tools());
         tools
     }
 
@@ -382,8 +578,9 @@ impl Shell {
                     // Groups: screen 1, sync, screen 2, then the view's own.
                     if matches!(
                         tool.command,
-                        CompareCommand::SyncControllers(_)
+                        CompareCommand::LockTime(_)
                             | CompareCommand::Activate(Screen::Two)
+                            | CompareCommand::TogglePauseBoth
                             | CompareCommand::ChangeGame
                     ) {
                         divider(ui);
@@ -421,6 +618,115 @@ impl Shell {
     }
 }
 
+/// Both games on one timeline, or each on its own.
+fn lock_tool(locked: bool) -> Tool {
+    let name = if locked {
+        t!("shell-compare-lock-on")
+    } else {
+        t!("shell-compare-lock-off")
+    };
+    Tool::new(name, Icon::Lock, CompareCommand::LockTime(!locked)).selected(locked)
+}
+
+fn sync_tool(controllers: Controllers) -> Tool {
+    let both = controllers == Controllers::Both;
+    let (name, next) = if both {
+        (t!("shell-compare-sync-on"), Controllers::Active)
+    } else {
+        (t!("shell-compare-sync-off"), Controllers::Both)
+    };
+    Tool::new(name, Icon::Sync, CompareCommand::Controllers(next)).selected(both)
+}
+
+/// The commands of the view itself, last in the column.
+fn view_tools() -> [Tool; 2] {
+    [
+        Tool::new(
+            t!("shell-compare-change-game"),
+            Icon::Glyph('\u{f3d8}'),
+            CompareCommand::ChangeGame,
+        ),
+        Tool::new(
+            t!("shell-compare-leave"),
+            Icon::Leave,
+            CompareCommand::Leave,
+        ),
+    ]
+}
+
+/// The height of the bar with the sound slider.
+const BALANCE_BAR: f32 = size::TOOL_COMPACT + 2. * space::XS;
+/// The slider catches on the middle within this many percent.
+const BALANCE_CATCH: i8 = 6;
+
+/// The bar under both pictures: the slider between their sounds.
+fn balance_bar(ui: &mut Ui, bar: Rect, balance: i8, output: &mut ShellOutput) {
+    ui.painter().rect_filled(bar, 0., DARK.panel);
+    // Centred under the pictures, as wide as its parts were last pass.
+    let id = ui.make_persistent_id("compare balance width");
+    let width = ui
+        .data(|data| data.get_temp::<f32>(id))
+        .unwrap_or(bar.width())
+        .min(bar.width());
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(Rect::from_center_size(
+                bar.center(),
+                vec2(width, bar.height()),
+            ))
+            .layout(egui::Layout::left_to_right(egui::Align::Center))
+            .id_salt("compare balance"),
+    );
+    child.set_clip_rect(bar.intersect(ui.clip_rect()));
+    child.spacing_mut().item_spacing.x = space::SM;
+    let quiet = |text: String| {
+        egui::RichText::new(text)
+            .font(design::text::regular(design::text::SM))
+            .color(DARK.muted)
+    };
+    let name = t!("shell-compare-balance");
+    child.label(quiet(t!("shell-compare-balance-one")));
+    let mut value = balance;
+    let slider = egui::Slider::new(&mut value, -100..=100)
+        .show_value(false)
+        .trailing_fill(false);
+    let response = design::slider(&mut child, slider);
+    child.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_label(name.as_str());
+    });
+    if response.on_hover_text(&name).changed() {
+        if value.abs() < BALANCE_CATCH && value.abs() < balance.abs() {
+            value = 0;
+        }
+        output
+            .commands
+            .push(ShellCommand::Compare(CompareCommand::Balance(value)));
+    }
+    child.label(quiet(t!("shell-compare-balance-two")));
+    let split = egui::Button::new(quiet(t!("shell-compare-balance-split")));
+    if child.add_enabled(balance != 0, split).clicked() {
+        output
+            .commands
+            .push(ShellCommand::Compare(CompareCommand::Balance(0)));
+    }
+    let used = child.min_rect().width();
+    if (used - width).abs() > 0.5 {
+        ui.data_mut(|data| data.insert_temp(id, used));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Minutes, seconds and thousandths.
+fn clock_text(at: Duration) -> String {
+    let seconds = at.as_secs();
+    format!(
+        "{}:{:02}.{:03}",
+        seconds / 60,
+        seconds % 60,
+        at.subsec_millis()
+    )
+}
+
 #[allow(clippy::too_many_arguments)] // One side's picture, caption and activation.
 fn compare_side(
     ui: &mut Ui,
@@ -447,12 +753,33 @@ fn compare_side(
                 DARK.accent,
             );
         }
+        // What the shared timeline says of this screen stands at the right.
+        let mut room = bar;
+        if let Some(at) = side.clock {
+            let mut text = clock_text(at);
+            if side.waiting {
+                text = format!("{} · {text}", t!("shell-compare-waiting"));
+            }
+            let color = if side.waiting {
+                DARK.accent
+            } else {
+                DARK.muted
+            };
+            let galley = ui.painter().layout_no_wrap(text, font.clone(), color);
+            let left = bar.right() - space::MD - galley.size().x;
+            ui.painter().with_clip_rect(bar).galley(
+                pos2(left, bar.center().y - galley.size().y / 2.),
+                galley,
+                Color32::PLACEHOLDER,
+            );
+            room.max.x = (left - space::MD).max(bar.left());
+        }
         let label = format!("{} · {} — {}", screen.number(), side.system, side.title);
         // One line: a long title runs off under the clip, never wraps.
         let galley =
             ui.painter()
                 .layout_no_wrap(label, font, if active { DARK.strong } else { DARK.muted });
-        ui.painter().with_clip_rect(bar).galley(
+        ui.painter().with_clip_rect(room).galley(
             pos2(
                 bar.left() + space::MD,
                 bar.center().y - galley.size().y / 2.,
@@ -545,7 +872,8 @@ mod tests {
                 },
             ],
             active: Screen::Two,
-            sync_controllers: false,
+            controllers: Controllers::Active,
+            locked: None,
         }
     }
 
@@ -564,7 +892,8 @@ mod tests {
                 C::RewindField(Screen::One),
                 C::StepAhead(Screen::One),
                 C::TogglePause(Screen::One),
-                C::SyncControllers(true),
+                C::LockTime(true),
+                C::Controllers(Controllers::Both),
                 C::Activate(Screen::Two),
                 C::LoadState(Screen::Two),
                 C::SaveState(Screen::Two),
@@ -590,7 +919,8 @@ mod tests {
                 C::LoadState(Screen::One),
                 C::SaveState(Screen::One),
                 C::TogglePause(Screen::One),
-                C::SyncControllers(true),
+                C::LockTime(true),
+                C::Controllers(Controllers::Both),
                 C::Activate(Screen::Two),
                 C::LoadState(Screen::Two),
                 C::SaveState(Screen::Two),
@@ -600,6 +930,62 @@ mod tests {
             ]
         );
         assert!(tools.iter().all(|tool| tool.hold.is_none()));
+    }
+
+    #[test]
+    fn locked_time_lists_what_the_screens_do_together_once() {
+        use CompareCommand as C;
+        let shell = Shell::default();
+        let mut model = model();
+        model.sides[1].waiting = true;
+        model.locked = Some(LockedTime {
+            can_rewind: true,
+            ..LockedTime::default()
+        });
+        let tools = shell.compare_tools(&model, Audience::Developer);
+        let commands: Vec<_> = tools.iter().map(|tool| tool.command).collect();
+        assert_eq!(
+            commands,
+            [
+                C::Activate(Screen::One),
+                C::Wait(Screen::One, true),
+                C::AdvanceOnly(Screen::One),
+                C::LockTime(false),
+                C::Controllers(Controllers::Both),
+                C::Controllers(Controllers::Each),
+                C::Activate(Screen::Two),
+                C::Wait(Screen::Two, false),
+                C::AdvanceOnly(Screen::Two),
+                C::TogglePauseBoth,
+                C::RewindBoth,
+                C::LoadBoth,
+                C::SaveBoth,
+                C::ChangeGame,
+                C::Leave,
+            ]
+        );
+        let enabled = |tools: &[Tool], command| {
+            let tool = tools.iter().find(|tool| tool.command == command);
+            tool.expect("listed").enabled
+        };
+        // Advancing one screen waits for the pause, and the slot is empty.
+        assert!(!enabled(&tools, C::AdvanceOnly(Screen::One)));
+        assert!(!enabled(&tools, C::LoadBoth));
+        model.locked = Some(LockedTime {
+            paused: true,
+            slot_saved: true,
+            ..LockedTime::default()
+        });
+        let tools = shell.compare_tools(&model, Audience::Player);
+        assert!(enabled(&tools, C::AdvanceOnly(Screen::One)));
+        assert!(enabled(&tools, C::LoadBoth));
+        assert!(tools.iter().all(|tool| tool.command != C::RewindBoth));
+    }
+
+    #[test]
+    fn the_clock_of_a_screen_counts_minutes_and_thousandths() {
+        assert_eq!(clock_text(Duration::from_millis(5)), "0:00.005");
+        assert_eq!(clock_text(Duration::from_millis(3_725_040)), "62:05.040");
     }
 
     #[test]

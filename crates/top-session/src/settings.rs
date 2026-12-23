@@ -8,6 +8,7 @@ use top_core::{
     MdCd, MdLoadError, MdOptions, Mode1Config, PbcHost, PbcLoadError, PbcMedia, PortId, System,
     VideoHackDefaults, VideoHacks, WordRamProfile,
     cartridge::{Board as CartBoard, Format, sms},
+    sms::SmsExt,
 };
 
 use crate::board_choice::{BOARD_CHOICES, BoardChoice, board_choice, select_board};

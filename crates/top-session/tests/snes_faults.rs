@@ -4,7 +4,10 @@
 use core::num::NonZeroU64;
 use top_core::{
     System, Time,
-    snes::{Board, BusBeat, Memory, Snes, board::PowerOnPolicy, cart::Mapper, witness::BusSource},
+    snes::{
+        Board, BusBeat, Memory, Snes, SnesDebugExt, SnesExt, SnesStateExt, board::PowerOnPolicy,
+        cart::Mapper, witness::BusSource,
+    },
 };
 use top_host_api::{
     Probe, RegisterPoke,

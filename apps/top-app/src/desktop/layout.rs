@@ -137,10 +137,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let screen_two = two.map(|running| running.core.runtime.status());
         self.presenter.compare_rotation =
             screen_two.map_or(top_gfx::Rotation::R0, |s| s.video_rotation);
-        let slots = two
-            .or(self.game.as_ref())
-            .map_or([None; SLOT_COUNT], |game| {
-                std::array::from_fn(|index| game.slots[index].as_ref().map(slots::Slot::view))
+        // With time locked, a slot holds both games.
+        let slots = self
+            .compare
+            .as_ref()
+            .and_then(|compare| compare.bench.as_deref())
+            .map(super::locked::Bench::slots)
+            .or_else(|| two.or(self.game.as_ref()).map(|game| &game.slots))
+            .map_or([None; SLOT_COUNT], |slots| {
+                std::array::from_fn(|index| slots[index].as_ref().map(slots::Slot::view))
             });
         let hacks: Vec<_> =
             top_session::fired_video_hack_titles(status.map_or(0, |s| s.fired_video_hacks))

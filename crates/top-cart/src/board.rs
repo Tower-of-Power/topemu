@@ -358,7 +358,7 @@
 //! **Flatmap64 (`doragasu`)** | `SEGA MEGA DRIVE` with ROM end `$007FFFFF` and blank `$1B0` (no SRAM) | No bank registers; hardware ties `A22` to `#CART` so `$000000–$7FFFFF` maps continuously without colliding with Mega-CD | Flat linear | **8 MiB** | N/A | Flash `#WE` for CFI NOR save | Optional CFI NOR flash-save (`FL`, e.g. `$7D0000–$7EFFFF`, tracked in `U-0265`) | **Missing (`Mapper::Flatmap64`)** | \[35\], \[34\] — `official`
 //! **Pier Solar (`T-5740`)** | Product code `T-5740*` (8 MiB) | Custom `/TIME` banking + boot protection + `/TIME` SPI EEPROM (`$A13009`/`$A1300B`) | Custom | **8 MiB** | Custom | No | 25-series 512 Kbit-class (64 KiB) SPI EEPROM inside `Mapper::PierSolar` | `Mapper::PierSolar { boot_offset }` (already models SPI EEPROM) | \[41\] (\[21\], \[22\], \[23\]), `U-0168`, `U-0263` — `single-source` / `unknown`
 //! **Paprium (WaterMelon)** | Revision profile (~10 MiB / 80 Mbit) | Custom replacement boundary in `crates/top-cart/src/lib.rs` | Custom | **~10 MiB** (80 Mbit) | Custom | SDRAM | Custom | `Mapper::PapriumReplacement` | \[41\] (`W1`, `W2`), `U-0169` — `single-source` / `unknown`
-//! **Sonic & Knuckles Lock-On** | Revision / paired-cart profile | `$A130F1` D0 toggles 256 KiB UPMEM patch at `$300000–$3FFFFF` (see `crates/top-cart/src/lib.rs`) | Base 2 MiB + top cart + 256 KiB patch | **4.25–5.25 MiB** combined | No | No | Inherited from locked top cart | `Mapper::LockOn` | \[41\] (\[19\]), \[25\] (`sk`) — `hw-measured` / `consensus`
+//! **Sonic & Knuckles Lock-On** | Revision / paired-cart profile | `$A130F1` D0 toggles 256 KiB UPMEM patch at `$300000–$3FFFFF` (see `crates/top-cart/src/lib.rs`) | Base 2 MiB + top cart + 256 KiB patch | **4.25–5.25 MiB** combined | No | No | Inherited from locked top cart | `Mapper::LockOnUnit` with the top cart on its edge; `Mapper::LockOn` is the superseded one-image form | \[41\] (\[19\]), \[25\] (`sk`) — `hw-measured` / `consensus`
 //!```
 //!
 //! Note: crates/top-cart/src/lib.rs (\[41\], citing its `K4`) also lists a `10M` mapper ID among
@@ -774,6 +774,9 @@ pub enum Mapper {
     EverDriveCdRam256,
     MegaSdSsf2,
     MegaSdWritable,
+    /// Lock-on over one pre-combined image. Superseded by [`Self::LockOnUnit`]
+    /// with a second cartridge on its edge; removal is step 9 of ADR-0041.
+    /// Build it from no new code.
     LockOn {
         top_present: bool,
         top_mask: u32,
@@ -812,6 +815,11 @@ pub enum Mapper {
     MegaNet,
     /// Catapult XBAND (USA) modem cartridge.
     Xband,
+    /// Lock-on unit with its own cartridge edge (`crates/top-cart/src/lock_on.rs`).
+    /// `patch` tells whether the 256 KiB patch chip is fitted.
+    LockOnUnit {
+        patch: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1208,8 +1216,9 @@ impl Board {
             (Mapper::Ssf, _) => SSF_LIMIT,
             (Mapper::SsfWide8, _) => WIDE_SSF_LIMIT,
             (Mapper::Xband, _) => 0x8_0000,
-            // The UART decodes from $200000.
-            (Mapper::MegaNet, _) => LINEAR_LIMIT / 2,
+            // The upper cartridge or the Mega Net UART decodes from $200000.
+            (Mapper::LockOnUnit { patch: false } | Mapper::MegaNet, _) => LINEAR_LIMIT / 2,
+            (Mapper::LockOnUnit { patch: true }, _) => LINEAR_LIMIT / 2 + 0x4_0000,
             (Mapper::EverDriveX | Mapper::EverDriveV2 | Mapper::EverDrivePro, _) => 0x100_0000,
             (
                 Mapper::Linear
@@ -1303,6 +1312,7 @@ impl Mapper {
             Self::SsfWide8 => 26,
             Self::MegaNet => 27,
             Self::Xband => 28,
+            Self::LockOnUnit { .. } => 29,
         };
         tag.put(w);
         match self {
@@ -1313,6 +1323,7 @@ impl Mapper {
                 top_present.put(w);
                 top_mask.put(w);
             }
+            Self::LockOnUnit { patch } => patch.put(w),
             Self::Multicart1800 { menu } => menu.put(w),
             Self::PierSolar { boot_offset } => boot_offset.put(w),
             Self::PapriumReplacement { cpu, sdram_bytes } => {

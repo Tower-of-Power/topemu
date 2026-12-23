@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! ADR-0028 acceptance gates, `Play == Exact`, HDMA witness, and viewer tests for `top-sppu`.
 
+use crate::snes::WithMachine;
 use alloc::{vec, vec::Vec};
 use top_bus::av::{
     FieldCut, FieldWriter, FrameSink, Parity, PixelCode, SourceId, SourceLine, SourceSpan, Span,
@@ -13,8 +14,8 @@ use top_state::file::Directory;
 use top_time::Time;
 
 use super::{
-    Board, DebugRequest, Memory, SNES_VIDEO_SOURCE, Snes, SnesAvStage, SnesPresentBuffer,
-    StopOutcome,
+    Board, DebugRequest, Memory, SNES_VIDEO_SOURCE, Snes, SnesAvStage, SnesDebugExt, SnesExt,
+    SnesPresentBuffer, SnesRunExt, SnesStateExt, StopOutcome,
     board::PowerOnPolicy,
     machine::Machine,
     tests::{INSTANCE, LOROM},
@@ -72,7 +73,7 @@ fn ppu_fixture(code: &[u8]) -> System<Snes> {
     )
     .unwrap();
     if code.is_empty() {
-        sys.machine.sys.state.startup = u64::MAX;
+        sys.with_machine(|m| m.state.startup = u64::MAX);
     }
     sys
 }
@@ -157,26 +158,27 @@ fn vid2_digest(
 fn adr0028_gate1_fetch_boundary_cut_and_restore() {
     let make = || {
         let mut sys = ppu_fixture(&[]);
-        let m = &mut sys.machine.sys;
-        fill_solid_2bpp_tile(m, 0x2000, 1, 1);
-        fill_solid_2bpp_tile(m, 0x2000, 2, 2);
-        for col in 0..32_u16 {
-            write_vram_word(m, col, 1);
-            write_vram_word(m, 0x0400 + col, 2);
-        }
-        m.ppu_ram.write_cgram_word(1, 0x001f); // Red
-        m.ppu_ram.write_cgram_word(2, 0x03e0); // Green
-        for (reg, val) in [
-            (0x2105_u16, 0x00),
-            (0x2107, 0x00),
-            (0x210b, 0x02),
-            (0x210e, 0xff),
-            (0x210e, 0x03),
-            (0x212c, 0x01),
-            (0x2100, 0x0f),
-        ] {
-            m.write(u32::from(reg), val, 0, false);
-        }
+        sys.with_machine(|m| {
+            fill_solid_2bpp_tile(m, 0x2000, 1, 1);
+            fill_solid_2bpp_tile(m, 0x2000, 2, 2);
+            for col in 0..32_u16 {
+                write_vram_word(m, col, 1);
+                write_vram_word(m, 0x0400 + col, 2);
+            }
+            m.ppu_ram.write_cgram_word(1, 0x001f); // Red
+            m.ppu_ram.write_cgram_word(2, 0x03e0); // Green
+            for (reg, val) in [
+                (0x2105_u16, 0x00),
+                (0x2107, 0x00),
+                (0x210b, 0x02),
+                (0x210e, 0xff),
+                (0x210e, 0x03),
+                (0x212c, 0x01),
+                (0x2100, 0x0f),
+            ] {
+                m.write(u32::from(reg), val, 0, false);
+            }
+        });
         sys
     };
 
@@ -192,7 +194,7 @@ fn adr0028_gate1_fetch_boundary_cut_and_restore() {
         let mut ref_codes = vec![PixelCode(0); 512];
         let mut ref_writer = FieldWriter::new(&mut ref_lines, &mut ref_spans, &mut ref_codes);
         run_video_to(&mut ref_sys, write_at + 1, &mut ref_writer);
-        ref_sys.machine.sys.write(0x2107, 0x04, write_at, false);
+        ref_sys.with_machine(|m| m.write(0x2107, 0x04, write_at, false));
         run_video_to(&mut ref_sys, end, &mut ref_writer);
         let ref_state = positional_bytes(&ref_sys);
         let ref_digest = vid2_digest(&ref_sys, 1364, 0, end, ref_writer);
@@ -201,7 +203,7 @@ fn adr0028_gate1_fetch_boundary_cut_and_restore() {
         let mut cap = VideoCapture::default();
         let mut check_sys = make();
         run_video_to(&mut check_sys, write_at + 1, &mut cap);
-        check_sys.machine.sys.write(0x2107, 0x04, write_at, false);
+        check_sys.with_machine(|m| m.write(0x2107, 0x04, write_at, false));
         run_video_to(&mut check_sys, end, &mut cap);
         let line1 = cap.line(1);
         assert_eq!(line1.len(), 256);
@@ -220,7 +222,7 @@ fn adr0028_gate1_fetch_boundary_cut_and_restore() {
         let mut codes = vec![PixelCode(0); 512];
         let mut writer = FieldWriter::new(&mut lines, &mut spans, &mut codes);
         run_video_to(&mut split, cut, &mut writer);
-        split.machine.sys.write(0x2107, 0x04, write_at, false);
+        split.with_machine(|m| m.write(0x2107, 0x04, write_at, false));
         let prefix = writer.prefix();
 
         let mut slot = split.slot();
@@ -258,23 +260,24 @@ fn adr0028_gate1_fetch_boundary_cut_and_restore() {
 fn adr0028_gate2_sprite_eval_cut_and_34_sliver_overflow() {
     let make = || {
         let mut sys = ppu_fixture(&[]);
-        let m = &mut sys.machine.sys;
-        fill_solid_4bpp_tile(m, 0x0000, 0, 0);
-        fill_solid_4bpp_tile(m, 0x0000, 1, 1);
-        fill_solid_4bpp_tile(m, 0x0000, 2, 2);
-        m.ppu_ram.write_cgram_word(129, 0x001f); // Red
-        m.ppu_ram.write_cgram_word(130, 0x03e0); // Green
-        for i in 0..128_u8 {
-            set_oam_sprite(m, i, 0, 240, 0, 0, false);
-        }
-        set_oam_sprite(m, 0, 10, 0, 0, 0x30, false);
-        set_oam_sprite(m, 1, 10, 0, 1, 0x30, false);
-        for i in 2..33_u8 {
-            set_oam_sprite(m, i, 10, 0, 2, 0x30, false);
-        }
-        m.write(0x2101, 0x00, 0, false);
-        m.write(0x212c, 0x10, 0, false);
-        m.write(0x2100, 0x0f, 0, false);
+        sys.with_machine(|m| {
+            fill_solid_4bpp_tile(m, 0x0000, 0, 0);
+            fill_solid_4bpp_tile(m, 0x0000, 1, 1);
+            fill_solid_4bpp_tile(m, 0x0000, 2, 2);
+            m.ppu_ram.write_cgram_word(129, 0x001f); // Red
+            m.ppu_ram.write_cgram_word(130, 0x03e0); // Green
+            for i in 0..128_u8 {
+                set_oam_sprite(m, i, 0, 240, 0, 0, false);
+            }
+            set_oam_sprite(m, 0, 10, 0, 0, 0x30, false);
+            set_oam_sprite(m, 1, 10, 0, 1, 0x30, false);
+            for i in 2..33_u8 {
+                set_oam_sprite(m, i, 10, 0, 2, 0x30, false);
+            }
+            m.write(0x2101, 0x00, 0, false);
+            m.write(0x212c, 0x10, 0, false);
+            m.write(0x2100, 0x0f, 0, false);
+        });
         sys
     };
 
@@ -325,17 +328,18 @@ fn adr0028_gate2_sprite_eval_cut_and_34_sliver_overflow() {
 
     // Autonomous 34-sliver time overflow with five 64-wide sprites (40 tiles).
     let mut sys40 = ppu_fixture(&[]);
-    let m = &mut sys40.machine.sys;
-    fill_solid_4bpp_tile(m, 0x0000, 0, 1);
-    for i in 0..128_u8 {
-        set_oam_sprite(m, i, 0, 240, 0, 0, false);
-    }
-    for i in 0..5_u8 {
-        set_oam_sprite(m, i, i16::from(i) * 32, 0, 0, 0x30, true);
-    }
-    m.write(0x2101, 0x40, 0, false); // 8x8 / 64x64
-    m.write(0x212c, 0x10, 0, false);
-    m.write(0x2100, 0x0f, 0, false);
+    sys40.with_machine(|m| {
+        fill_solid_4bpp_tile(m, 0x0000, 0, 1);
+        for i in 0..128_u8 {
+            set_oam_sprite(m, i, 0, 240, 0, 0, false);
+        }
+        for i in 0..5_u8 {
+            set_oam_sprite(m, i, i16::from(i) * 32, 0, 0, 0x30, true);
+        }
+        m.write(0x2101, 0x40, 0, false); // 8x8 / 64x64
+        m.write(0x212c, 0x10, 0, false);
+        m.write(0x2100, 0x0f, 0, false);
+    });
     run_video_to(&mut sys40, 1364, &mut ());
     let eval = sys40.snes_evaluated_sprites();
     assert!(!eval.range_overflow);
@@ -349,11 +353,12 @@ fn adr0028_gate2_sprite_eval_cut_and_34_sliver_overflow() {
 fn adr0028_gate3_midline_cgram_restore() {
     let make = || {
         let mut sys = ppu_fixture(&[]);
-        let m = &mut sys.machine.sys;
-        m.ppu_ram.write_cgram_word(0, 0x001f); // Initial red backdrop
-        m.ppu_ram.write_cgram_word(0x37, 0x1234); // Sentinel
-        m.write(0x212c, 0x00, 0, false);
-        m.write(0x2100, 0x0f, 0, false);
+        sys.with_machine(|m| {
+            m.ppu_ram.write_cgram_word(0, 0x001f); // Initial red backdrop
+            m.ppu_ram.write_cgram_word(0x37, 0x1234); // Sentinel
+            m.write(0x212c, 0x00, 0, false);
+            m.write(0x2100, 0x0f, 0, false);
+        });
         sys
     };
 
@@ -369,11 +374,11 @@ fn adr0028_gate3_midline_cgram_restore() {
     let mut ref_codes = vec![PixelCode(0); 512];
     let mut ref_writer = FieldWriter::new(&mut ref_lines, &mut ref_spans, &mut ref_codes);
     run_video_to(&mut ref_sys, t_cgadd + 1, &mut ref_writer);
-    ref_sys.machine.sys.write(0x2121, 0x37, t_cgadd, false);
+    ref_sys.with_machine(|m| m.write(0x2121, 0x37, t_cgadd, false));
     run_video_to(&mut ref_sys, t_low + 1, &mut ref_writer);
-    ref_sys.machine.sys.write(0x2122, 0x00, t_low, false);
+    ref_sys.with_machine(|m| m.write(0x2122, 0x00, t_low, false));
     run_video_to(&mut ref_sys, t_high + 1, &mut ref_writer);
-    ref_sys.machine.sys.write(0x2122, 0x7c, t_high, false);
+    ref_sys.with_machine(|m| m.write(0x2122, 0x7c, t_high, false));
     run_video_to(&mut ref_sys, end, &mut ref_writer);
     let ref_state = positional_bytes(&ref_sys);
     let ref_digest = vid2_digest(&ref_sys, 1364, 0, end, ref_writer);
@@ -385,9 +390,9 @@ fn adr0028_gate3_midline_cgram_restore() {
     let mut codes = vec![PixelCode(0); 512];
     let mut writer = FieldWriter::new(&mut lines, &mut spans, &mut codes);
     run_video_to(&mut split, t_cgadd + 1, &mut writer);
-    split.machine.sys.write(0x2121, 0x37, t_cgadd, false);
+    split.with_machine(|m| m.write(0x2121, 0x37, t_cgadd, false));
     run_video_to(&mut split, t_low + 1, &mut writer);
-    split.machine.sys.write(0x2122, 0x00, t_low, false);
+    split.with_machine(|m| m.write(0x2122, 0x00, t_low, false));
     let prefix = writer.prefix();
 
     let mut slot = split.slot();
@@ -414,7 +419,7 @@ fn adr0028_gate3_midline_cgram_restore() {
         let mut r_writer = FieldWriter::new(&mut r_lines, &mut r_spans, &mut r_codes);
         r_writer.resume(prefix);
         run_video_to(&mut split, t_high + 1, &mut r_writer);
-        split.machine.sys.write(0x2122, 0x7c, t_high, false);
+        split.with_machine(|m| m.write(0x2122, 0x7c, t_high, false));
         run_video_to(&mut split, end, &mut r_writer);
         assert_eq!(positional_bytes(&split), ref_state);
         assert_eq!(vid2_digest(&split, 1364, 0, end, r_writer), ref_digest);
@@ -427,11 +432,11 @@ fn adr0028_gate3_midline_cgram_restore() {
     let mut cap = VideoCapture::default();
     let mut sys = make();
     run_video_to(&mut sys, t_cgadd + 1, &mut cap);
-    sys.machine.sys.write(0x2121, 0x37, t_cgadd, false);
+    sys.with_machine(|m| m.write(0x2121, 0x37, t_cgadd, false));
     run_video_to(&mut sys, t_low + 1, &mut cap);
-    sys.machine.sys.write(0x2122, 0x00, t_low, false);
+    sys.with_machine(|m| m.write(0x2122, 0x00, t_low, false));
     run_video_to(&mut sys, t_high + 1, &mut cap);
-    sys.machine.sys.write(0x2122, 0x7c, t_high, false);
+    sys.with_machine(|m| m.write(0x2122, 0x7c, t_high, false));
     run_video_to(&mut sys, end, &mut cap);
     let line1 = cap.line(1);
     assert!(line1[..=78].iter().all(|&c| pixel_bgr555(c) == 0x001f));
@@ -441,29 +446,30 @@ fn adr0028_gate3_midline_cgram_restore() {
 #[test]
 fn hdma_brightness_witness_fixture5() {
     let mut sys = ppu_fixture(&[]);
-    let m = &mut sys.machine.sys;
-    // White backdrop ($7FFF), initial brightness 15.
-    m.ppu_ram.write_cgram_word(0, 0x7fff);
-    m.write(0x212c, 0x00, 0, false);
-    m.write(0x2100, 0x0f, 0, false);
+    sys.with_machine(|m| {
+        // White backdrop ($7FFF), initial brightness 15.
+        m.ppu_ram.write_cgram_word(0, 0x7fff);
+        m.write(0x212c, 0x00, 0, false);
+        m.write(0x2100, 0x0f, 0, false);
 
-    // HDMA channel 0 -> $2100 (INIDISP):
-    // Line 0 (V=0, H~282): write 0x0F (keeps brightness 15 for V=1).
-    // Line 1 (V=1, H~282): write 0x05 (sets brightness 5 for V=2).
-    m.write(0x7e_1000, 0x82, 0, false); // Repeat mode, 2 lines
-    m.write(0x7e_1001, 0x0f, 0, false);
-    m.write(0x7e_1002, 0x05, 0, false);
-    m.write(0x7e_1003, 0x00, 0, false); // Terminator
-    for (reg, val) in [
-        (0x4300, 0x00), // Direct, 1 byte
-        (0x4301, 0x00), // B-bus $2100 (INIDISP)
-        (0x4302, 0x00),
-        (0x4303, 0x10),
-        (0x4304, 0x7e),
-        (0x420c, 0x01), // Enable HDMA ch0
-    ] {
-        m.write(reg, val, 0, false);
-    }
+        // HDMA channel 0 -> $2100 (INIDISP):
+        // Line 0 (V=0, H~282): write 0x0F (keeps brightness 15 for V=1).
+        // Line 1 (V=1, H~282): write 0x05 (sets brightness 5 for V=2).
+        m.write(0x7e_1000, 0x82, 0, false); // Repeat mode, 2 lines
+        m.write(0x7e_1001, 0x0f, 0, false);
+        m.write(0x7e_1002, 0x05, 0, false);
+        m.write(0x7e_1003, 0x00, 0, false); // Terminator
+        for (reg, val) in [
+            (0x4300, 0x00), // Direct, 1 byte
+            (0x4301, 0x00), // B-bus $2100 (INIDISP)
+            (0x4302, 0x00),
+            (0x4303, 0x10),
+            (0x4304, 0x7e),
+            (0x420c, 0x01), // Enable HDMA ch0
+        ] {
+            m.write(reg, val, 0, false);
+        }
+    });
 
     let mut cap = VideoCapture::default();
     run_video_to(&mut sys, 1364 * 3, &mut cap);
@@ -553,16 +559,17 @@ fn play_and_exact_produce_bit_identical_state_and_video_digest() {
 #[test]
 fn snes_debug_viewers_and_memory_spaces_are_read_only() {
     let mut sys = ppu_fixture(&[]);
-    let m = &mut sys.machine.sys;
-    fill_solid_2bpp_tile(m, 0x1000, 2, 3);
-    fill_solid_4bpp_tile(m, 0x2000, 4, 9);
-    write_vram_word(m, 0x0800 + 3, 0x6c04); // tile 4, pal 3, prio, hflip
-    m.ppu_ram.write_cgram_word(12, 0x03ff);
-    set_oam_sprite(m, 5, 40, 12, 7, 0x26, true);
-    m.write(0x2101, 0x20, 0, false); // 8x8 / 32x32
-    m.write(0x2107, 0x08, 0, false); // BG1 map 0x0800
-    m.write(0x210b, 0x02, 0, false); // BG1 char 0x2000
-    m.write(0x212c, 0x11, 0, false);
+    sys.with_machine(|m| {
+        fill_solid_2bpp_tile(m, 0x1000, 2, 3);
+        fill_solid_4bpp_tile(m, 0x2000, 4, 9);
+        write_vram_word(m, 0x0800 + 3, 0x6c04); // tile 4, pal 3, prio, hflip
+        m.ppu_ram.write_cgram_word(12, 0x03ff);
+        set_oam_sprite(m, 5, 40, 12, 7, 0x26, true);
+        m.write(0x2101, 0x20, 0, false); // 8x8 / 32x32
+        m.write(0x2107, 0x08, 0, false); // BG1 map 0x0800
+        m.write(0x210b, 0x02, 0, false); // BG1 char 0x2000
+        m.write(0x212c, 0x11, 0, false);
+    });
     run_video_to(&mut sys, 1, &mut ());
 
     let before = positional_bytes(&sys);
@@ -623,16 +630,17 @@ fn play_equals_exact_modes_2_to_7_windows_math_hires_and_interlace() {
     ];
 
     let seed_vram = |sys: &mut System<Snes>| {
-        let m = &mut sys.machine.sys;
-        for row in 0..8_u16 {
-            write_vram_word(m, row, 0x55aa);
-            write_vram_word(m, 0x0008 + row, 0x33cc);
-        }
-        // Also seed Mode 7 map/tile bytes in VRAM for subsequent Mode 7 check.
-        for i in 0..64_u16 {
-            m.ppu_ram.write_vram_high(64 + i, 0x81);
-        }
-        m.ppu_ram.write_vram_low(0, 1);
+        sys.with_machine(|m| {
+            for row in 0..8_u16 {
+                write_vram_word(m, row, 0x55aa);
+                write_vram_word(m, 0x0008 + row, 0x33cc);
+            }
+            // Also seed Mode 7 map/tile bytes in VRAM for subsequent Mode 7 check.
+            for i in 0..64_u16 {
+                m.ppu_ram.write_vram_high(64 + i, 0x81);
+            }
+            m.ppu_ram.write_vram_low(0, 1);
+        });
     };
 
     let target = Time::snes_master(1364 * 4);
@@ -705,41 +713,42 @@ fn mixed_256_512_vid2_presentation_8_7_par_and_interlace_weave() {
     // 1. Mixed 256/512 field with mid-line pseudo-hires switch at H=100 (Fixture 7).
     let mut sys = ppu_fixture(&[]);
     {
-        let m = &mut sys.machine.sys;
-        fill_solid_2bpp_tile(m, 0x2000, 1, 1);
-        for t in 2..=3_u16 {
-            for row in 0..8_u16 {
-                write_vram_word(m, 0x3000 + t * 16 + row, 0x55aa);
-                write_vram_word(m, 0x3000 + t * 16 + 8 + row, 0x0000);
+        sys.with_machine(|m| {
+            fill_solid_2bpp_tile(m, 0x2000, 1, 1);
+            for t in 2..=3_u16 {
+                for row in 0..8_u16 {
+                    write_vram_word(m, 0x3000 + t * 16 + row, 0x55aa);
+                    write_vram_word(m, 0x3000 + t * 16 + 8 + row, 0x0000);
+                }
             }
-        }
-        for col in 0..32_u16 {
-            write_vram_word(m, col, 1);
-            write_vram_word(m, 0x0400 + col, 2);
-            write_vram_word(m, 0x0800 + col, (1 << 10) | 1);
-            write_vram_word(m, 0x0c00 + col, (2 << 10) | 1);
-        }
-        m.ppu_ram.write_cgram_word(1, 0x001f); // Red
-        m.ppu_ram.write_cgram_word(2, 0x7c00); // Blue
-        m.ppu_ram.write_cgram_word(5, 0x03e0); // Green (BG1 pal 1)
-        m.ppu_ram.write_cgram_word(9, 0x7c00); // Blue (BG1 pal 2)
-        m.ppu_ram.write_cgram_word(33, 0x001f); // Red (Mode 0 BG2)
+            for col in 0..32_u16 {
+                write_vram_word(m, col, 1);
+                write_vram_word(m, 0x0400 + col, 2);
+                write_vram_word(m, 0x0800 + col, (1 << 10) | 1);
+                write_vram_word(m, 0x0c00 + col, (2 << 10) | 1);
+            }
+            m.ppu_ram.write_cgram_word(1, 0x001f); // Red
+            m.ppu_ram.write_cgram_word(2, 0x7c00); // Blue
+            m.ppu_ram.write_cgram_word(5, 0x03e0); // Green (BG1 pal 1)
+            m.ppu_ram.write_cgram_word(9, 0x7c00); // Blue (BG1 pal 2)
+            m.ppu_ram.write_cgram_word(33, 0x001f); // Red (Mode 0 BG2)
 
-        for (reg, val) in [
-            (0x2105_u16, 0x00),
-            (0x2107, 0x08),
-            (0x2108, 0x00),
-            (0x210b, 0x22),
-            (0x210e, 0xff),
-            (0x210e, 0x03),
-            (0x2110, 0xff),
-            (0x2110, 0x03),
-            (0x212c, 0x01),
-            (0x212d, 0x00),
-            (0x2100, 0x0f),
-        ] {
-            m.write(u32::from(reg), val, 0, false);
-        }
+            for (reg, val) in [
+                (0x2105_u16, 0x00),
+                (0x2107, 0x08),
+                (0x2108, 0x00),
+                (0x210b, 0x22),
+                (0x210e, 0xff),
+                (0x210e, 0x03),
+                (0x2110, 0xff),
+                (0x2110, 0x03),
+                (0x212c, 0x01),
+                (0x212d, 0x00),
+                (0x2100, 0x0f),
+            ] {
+                m.write(u32::from(reg), val, 0, false);
+            }
+        });
     }
 
     let mut stage = SnesAvStage::new();
@@ -752,10 +761,10 @@ fn mixed_256_512_vid2_presentation_8_7_par_and_interlace_weave() {
         &mut (),
     );
     // Line 2: Mode 5 hires Red/Blue.
-    sys.machine.sys.write(0x2105, 0x05, 1364 * 2, false);
-    sys.machine.sys.write(0x2107, 0x04, 1364 * 2, false);
-    sys.machine.sys.write(0x210b, 0x03, 1364 * 2, false);
-    sys.machine.sys.write(0x212d, 0x01, 1364 * 2, false);
+    sys.with_machine(|m| m.write(0x2105, 0x05, 1364 * 2, false));
+    sys.with_machine(|m| m.write(0x2107, 0x04, 1364 * 2, false));
+    sys.with_machine(|m| m.write(0x210b, 0x03, 1364 * 2, false));
+    sys.with_machine(|m| m.write(0x212d, 0x01, 1364 * 2, false));
     let _ = stage.run_to(
         &mut sys,
         Time::snes_master(1364 * 3),
@@ -763,11 +772,11 @@ fn mixed_256_512_vid2_presentation_8_7_par_and_interlace_weave() {
         &mut (),
     );
     // Line 3: Pseudo-hires Red sub / Blue main.
-    sys.machine.sys.write(0x2105, 0x00, 1364 * 3, false);
-    sys.machine.sys.write(0x2107, 0x0c, 1364 * 3, false);
-    sys.machine.sys.write(0x210b, 0x22, 1364 * 3, false);
-    sys.machine.sys.write(0x212d, 0x02, 1364 * 3, false);
-    sys.machine.sys.write(0x2133, 0x08, 1364 * 3, false);
+    sys.with_machine(|m| m.write(0x2105, 0x00, 1364 * 3, false));
+    sys.with_machine(|m| m.write(0x2107, 0x0c, 1364 * 3, false));
+    sys.with_machine(|m| m.write(0x210b, 0x22, 1364 * 3, false));
+    sys.with_machine(|m| m.write(0x212d, 0x02, 1364 * 3, false));
+    sys.with_machine(|m| m.write(0x2133, 0x08, 1364 * 3, false));
     let _ = stage.run_to(
         &mut sys,
         Time::snes_master(1364 * 4),
@@ -775,14 +784,14 @@ fn mixed_256_512_vid2_presentation_8_7_par_and_interlace_weave() {
         &mut (),
     );
     // Line 4: Start low-res, switch pseudo-hires ON after H=100 (t=1364*4 + 400).
-    sys.machine.sys.write(0x2133, 0x00, 1364 * 4, false);
+    sys.with_machine(|m| m.write(0x2133, 0x00, 1364 * 4, false));
     let _ = stage.run_to(
         &mut sys,
         Time::snes_master(1364 * 4 + 401),
         DebugRequest::default(),
         &mut (),
     );
-    sys.machine.sys.write(0x2133, 0x08, 1364 * 4 + 400, false);
+    sys.with_machine(|m| m.write(0x2133, 0x08, 1364 * 4 + 400, false));
     let _ = stage.run_to(
         &mut sys,
         Time::snes_master(1364 * 5),
@@ -832,9 +841,9 @@ fn mixed_256_512_vid2_presentation_8_7_par_and_interlace_weave() {
 
     // 2. Interlaced weaving: distinct colors per parity preserve the other field's rows!
     let mut il = ppu_fixture(&[]);
-    il.machine.sys.ppu_ram.write_cgram_word(0, 0x001f); // Field 0 = Red
-    il.machine.sys.write(0x2133, 0x01, 0, false); // Interlace ON
-    il.machine.sys.write(0x2100, 0x0f, 0, false);
+    il.with_machine(|m| m.ppu_ram.write_cgram_word(0, 0x001f)); // Field 0 = Red
+    il.with_machine(|m| m.write(0x2133, 0x01, 0, false)); // Interlace ON
+    il.with_machine(|m| m.write(0x2100, 0x0f, 0, false));
 
     let mut il_stage = SnesAvStage::new();
     let f0_pred = il_stage.begin_field(&il);
@@ -854,7 +863,7 @@ fn mixed_256_512_vid2_presentation_8_7_par_and_interlace_weave() {
     assert_eq!(weave.row(1).unwrap()[0], [0, 0, 0]);
 
     // Switch backdrop to Blue for Field 1 (Parity::Odd) and verify Field 0's even rows stay Red!
-    il.machine.sys.ppu_ram.write_cgram_word(0, 0x7c00);
+    il.with_machine(|m| m.ppu_ram.write_cgram_word(0, 0x7c00));
     let f1_pred = il_stage.begin_field(&il);
     assert_eq!(f1_pred.target, Time::snes_master(358_732 + 357_368)); // Field 1 = 262 lines
     assert_eq!(
@@ -878,7 +887,7 @@ fn mixed_256_512_vid2_presentation_8_7_par_and_interlace_weave() {
     );
 
     // Re-presenting an Even field (Green) overwrites even rows while preserving Field 1's odd Blue rows!
-    il.machine.sys.ppu_ram.write_cgram_word(0, 0x03e0);
+    il.with_machine(|m| m.ppu_ram.write_cgram_word(0, 0x03e0));
     let f2_pred = il_stage.begin_field(&il);
     assert_eq!(
         il_stage.run_field(&mut il, DebugRequest::default(), &mut ()),
@@ -905,10 +914,11 @@ fn mixed_256_512_vid2_presentation_8_7_par_and_interlace_weave() {
 fn av_prefix_staging_internal_stop_replay_vs_incomplete_external_file_restore() {
     let make = || {
         let mut sys = ppu_fixture(&[]);
-        let m = &mut sys.machine.sys;
-        m.ppu_ram.write_cgram_word(0, 0x03e0); // Green backdrop
-        m.write(0x212c, 0x00, 0, false);
-        m.write(0x2100, 0x0f, 0, false);
+        sys.with_machine(|m| {
+            m.ppu_ram.write_cgram_word(0, 0x03e0); // Green backdrop
+            m.write(0x212c, 0x00, 0, false);
+            m.write(0x2100, 0x0f, 0, false);
+        });
         sys
     };
 

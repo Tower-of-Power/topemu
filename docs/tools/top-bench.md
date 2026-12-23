@@ -49,6 +49,19 @@ Save a known-good release report with `--json`. A row's optional `budget` is an 
 
 A proposed release gate is to baseline the two redistributable fixtures on the designated profiling host, repeat each to establish variation, then run `--compare` with reviewed budgets. Corpus rows can be run privately. The existing merge gate continues to use its existing benchmarks.
 
+## Several machines on one bench
+
+`top-bench bench:A+B` measures what the bench of [ADR-0040](../adr/0040-multi-machine-bench.md) costs (§2.13). It runs each machine alone on its own core thread and then all of them on one bench thread. Both go through `top-runtime` with software video, the null sound device and rewind off. The machines are `idle`, `dual`, `gb`, `a7800-dma` or the SHA-1 of a Mega Drive cartridge in the corpus; there can be more than two, and the same one twice.
+
+```sh
+taskset -c 5 target/release/top-bench bench:dual+gb --fields 600 --json bench.json
+taskset -c 5 target/release/top-bench bench:dual+gb --fields 600 --compare bench.json
+```
+
+A clock that never waits makes the threads run flat out. The threads read their own counters when emulated time enters and leaves the window. `--warmup` and `--fields` count sixtieths of an emulated second here, for every machine. Time is processor time of the measured thread on Linux and wall time elsewhere.
+
+The output gives host seconds per emulated second for each machine alone and for the bench. It then compares the bench with the sum of the machines. The bench must stay under one on a single core. The longest single machine is the lower limit for a bench that would run its machines in parallel. The report has one stage per machine and one for the bench; its `state` is always `0`, because the threads stop wherever they are.
+
 ## Neo Geo Pocket
 
 `top-bench ngpc` and `top-bench ngp` run the synthetic Pocket fixture on the Color and monochrome boards (ADR-0019). They go through `NgpSession::run_frame` with video and PCM delivery, as the desktop does, and use the same protocol, report layout, `--json`, `--compare` and `--threshold` as the Mega Drive rows. Two things differ. Each pass boots a fresh machine and warms it up, instead of restoring a saved slot, so the plain, instruction-counted and timed passes cover the same interval. The field is the Pocket's: the cut at each entry into line 152, 199 lines of 1,030 ticks at the 12.288 MHz board grid. The report's `vdp_columns` is `0` and `firmware_sha1` is the SHA-1 of the synthetic BIOS image.

@@ -7,8 +7,8 @@ use top_core::{
     ProbeEvent, System, Time,
     snes::{
         BusBeat, CX4_MAX_LOGICAL_PC, CpuCycleProposal, CpuDormant, CpuRegisters, CpuWidthFlags,
-        Cx4Registers, DebugObserver, NecRegisters, PixelCode, SampleStems, Snes, SnesSample, Span,
-        SpcCycle, SpcCycleRole, SpcHalt, SpcRegisters, nec_pack_program_word,
+        Cx4Registers, DebugObserver, NecRegisters, PixelCode, SampleStems, Snes, SnesDebugExt,
+        SnesSample, Span, SpcCycle, SpcCycleRole, SpcHalt, SpcRegisters, nec_pack_program_word,
     },
 };
 

@@ -15,11 +15,16 @@
 //! - **No lock.** The timer paces by actual cut edges. A game that changes
 //!   its line count, alternates 262 and 263 lines, or runs a 312-line field
 //!   on a 50 Hz display that misses by 0.279 % stays on the timer.
-//! - **Lock lost.** An unaligned or off-length field, a discontinuity (load,
-//!   resume, rewind), a failed rate check, a withdrawn refresh, fast-forward
-//!   or a field without a header returns to the timer in the same step, with
-//!   the usual audio flush of a pacing change. Sixteen new qualified fields
-//!   are needed to lock again.
+//! - **Lock gained.** The emulated timeline is continuous, so the queued
+//!   audio stays. The timer paces one more field start, and that field is the
+//!   first one presented in sync.
+//! - **Lock lost.** An unaligned or off-length field, a failed rate check or a
+//!   field without a header returns to the timer in the same step. The queued
+//!   audio stays, and the next field starts one period after this one. A
+//!   discontinuity (load, resume, rewind), a withdrawn refresh or fast-forward
+//!   also ends the lock, with the usual audio flush (a resume after a user
+//!   pause keeps what is queued). Sixteen new qualified fields are needed to
+//!   lock again.
 //! - **Swap does not block.** The shared speed check (`VSYNC_SPEED_LIMIT`)
 //!   still drops the refresh and falls back to the timer.
 //!

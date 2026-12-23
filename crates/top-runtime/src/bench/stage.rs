@@ -67,6 +67,13 @@ impl Machines {
     fn held(&self, seat: SeatIndex) -> bool {
         self.bench.as_ref().is_some_and(|bench| bench.is_held(seat))
     }
+
+    fn instant(&self, seat: SeatIndex) -> Option<Duration> {
+        let bench = self.bench.as_ref()?;
+        let cut = bench.seat(seat)?.session.cut();
+        let at = bench.clock(seat)?.instant(cut).ok()?;
+        Some(Duration::from_nanos(nanoseconds(at)))
+    }
 }
 
 /// What the bench keeps for the handle of one seat.
@@ -1396,11 +1403,10 @@ impl<'a> Stage<'a> {
         let mut seats = Vec::with_capacity(self.stations.len());
         for seat in self.seats() {
             let held = self.machines.held(seat);
+            let at = self.machines.instant(seat).unwrap_or_default();
             let machine = self.machines.get(seat);
-            seats.push(SeatState {
-                present: machine.is_some(),
-                held,
-            });
+            let present = machine.is_some();
+            seats.push(SeatState { present, held, at });
             let port = &mut self.stations[usize::from(seat.0)].port;
             port.shown.paused = self.paused;
             port.shown.speed = if held { 0.0 } else { self.speed };

@@ -5,8 +5,8 @@ use core::num::NonZeroU64;
 use top_core::{
     System, Time,
     snes::{
-        Board, DebugRequest, Snes, StopOutcome, board::PowerOnPolicy, cart::Mapper,
-        witness::BusSource,
+        Board, DebugRequest, Snes, SnesDebugExt, SnesExt, SnesRunExt, SnesStateExt, StopOutcome,
+        board::PowerOnPolicy, cart::Mapper, witness::BusSource,
     },
 };
 use top_host_api::{

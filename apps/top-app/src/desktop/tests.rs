@@ -40,6 +40,7 @@ include!("guest_tests.rs");
 include!("session_flow_tests.rs");
 include!("living_room_tests.rs");
 include!("lynx_tests.rs");
+include!("locked_tests.rs");
 
 #[test]
 fn palette_notice_is_once_per_session_and_preserves_pending_confirmations() {

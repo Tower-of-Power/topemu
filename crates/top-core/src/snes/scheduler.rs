@@ -2,7 +2,7 @@
 //! ADR-0028 exclusive cuts and ordered board edges.
 
 use super::{
-    BusBeat, FaultEvent, FaultProbe, Machine, Scalars, Snes, SnesSample,
+    BusBeat, FaultEvent, FaultProbe, KEY, Machine, Scalars, Snes, SnesField, SnesSample,
     audio::AudioClock,
     chips::{
         cx4::cycle_budget as cx4_cycle_budget,
@@ -10,13 +10,11 @@ use super::{
         nec_dsp::instruction_budget,
     },
     fault_probe::BoardBus,
+    video,
 };
 use crate::{
-    System,
-    exec::{
-        Composition, Exec, Execution, Resource, ResourceTable, RunFault, TableKind, static_table,
-    },
-    profile::Hooks,
+    Composition, Exec, Execution, Resource, ResourceTable, RunFault, System, TableKind,
+    profile::Hooks, static_table,
 };
 use core::cmp::Ordering;
 use top_bus::av::{
@@ -493,7 +491,7 @@ impl Composition for Snes {
 
     fn run<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, _: u64) {
         let _ = machine.run(
-            Time::snes_master(exec.target),
+            Time::snes_master(exec.target()),
             DebugRequest::default(),
             &mut ExecObserver(exec),
             None,
@@ -1295,186 +1293,143 @@ fn forward_faults(probe: &mut Option<&mut FaultProbe>, observer: &mut dyn DebugO
         }
     }
 }
-
-impl System<Snes> {
+/// Runs to an exclusive cut or a debugger stop, and field timing.
+pub trait SnesRunExt: Sized {
     /// Run to an exact exclusive cut or to the earliest matching SNES stop.
     /// Pending stop discovery includes the host target and both domains at a tie.
     #[must_use]
-    pub fn run_snes(
+    fn run_snes(
         &mut self,
         target: Time,
         request: DebugRequest<'_>,
         observer: &mut dyn DebugObserver,
-    ) -> StopOutcome {
-        self.run_snes_inner(target, request, observer, None, false, ())
-    }
+    ) -> StopOutcome;
 
     /// Run to an exact exclusive cut with host-supplied profiling hooks.
     #[must_use]
-    pub fn run_snes_with_hooks<H: Hooks>(
+    fn run_snes_with_hooks<H: Hooks>(
         &mut self,
         target: Time,
         request: DebugRequest<'_>,
         observer: &mut dyn DebugObserver,
         hooks: H,
-    ) -> StopOutcome {
-        self.run_snes_inner(target, request, observer, None, false, hooks)
-    }
+    ) -> StopOutcome;
 
     /// Run to the same exclusive cut with optional physical guest-fault instrumentation.
     #[must_use]
-    pub fn run_snes_with_fault_probe(
+    fn run_snes_with_fault_probe(
         &mut self,
         target: Time,
         request: DebugRequest<'_>,
         observer: &mut dyn DebugObserver,
         probe: Option<&mut FaultProbe>,
-    ) -> StopOutcome {
-        self.run_snes_inner(target, request, observer, probe, false, ())
-    }
+    ) -> StopOutcome;
 
     /// Like [`Self::run_snes`], with an additional exclusive cut at field completion.
     /// A reached cut can precede the requested target when a field completes.
     #[must_use]
-    pub fn run_snes_to_field_end(
+    fn run_snes_to_field_end(
         &mut self,
         target: Time,
         request: DebugRequest<'_>,
         observer: &mut dyn DebugObserver,
-    ) -> StopOutcome {
-        self.run_snes_inner(target, request, observer, None, true, ())
-    }
+    ) -> StopOutcome;
 
     /// Like [`Self::run_snes_to_field_end`], with optional physical guest-fault instrumentation.
     #[must_use]
-    pub fn run_snes_to_field_end_with_fault_probe(
+    fn run_snes_to_field_end_with_fault_probe(
         &mut self,
         target: Time,
         request: DebugRequest<'_>,
         observer: &mut dyn DebugObserver,
         probe: Option<&mut FaultProbe>,
-    ) -> StopOutcome {
-        self.run_snes_inner(target, request, observer, probe, true, ())
-    }
+    ) -> StopOutcome;
 
     /// Compare live SNES cuts across the two supported clock domains.
     #[must_use]
-    pub fn snes_compare_cuts(&self, left: Time, right: Time) -> Option<Ordering> {
-        self.machine.sys.board.clocks().compare(left, right)
-    }
-
-    /// Run to an exact exclusive cut using the bit-exact Play fast path.
-    pub(super) fn run_snes_play_fast(
-        &mut self,
-        target: Time,
-        video: &mut super::video::DirectVideoSink<'_, '_>,
-        pcm: &mut alloc::vec::Vec<SnesSample>,
-        pcm_stereo: &mut alloc::vec::Vec<[i16; 2]>,
-    ) -> StopOutcome {
-        let from = self.cut();
-        let grid = self.machine.sys.board.clocks();
-        let Some(target) = grid.normalize(target) else {
-            return StopOutcome::InvalidTarget;
-        };
-        if !grid.compare(from, target).is_some_and(Ordering::is_le) {
-            return StopOutcome::InvalidTarget;
-        }
-        if let Err(error) = self.machine.canonical() {
-            return StopOutcome::StateError(error);
-        }
-        let cut = self
-            .machine
-            .sys
-            .run_play_fast(target, video, pcm, pcm_stereo);
-        if cut != from {
-            self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        }
-        self.machine.set_cut(cut);
-        StopOutcome::Reached(cut)
-    }
-
-    #[allow(clippy::large_types_passed_by_value)]
-    fn run_snes_inner<H: Hooks>(
-        &mut self,
-        target: Time,
-        request: DebugRequest<'_>,
-        observer: &mut dyn DebugObserver,
-        probe: Option<&mut FaultProbe>,
-        stop_at_field_end: bool,
-        hooks: H,
-    ) -> StopOutcome {
-        let from = self.cut();
-        let grid = self.machine.sys.board.clocks();
-        let Some(target) = grid.normalize(target) else {
-            return StopOutcome::InvalidTarget;
-        };
-        let max_nec_pc = self
-            .machine
-            .sys
-            .nec_dsp
-            .as_ref()
-            .map_or(0x3FFF, |nec| nec.variant().prog_mask());
-        if !grid.compare(from, target).is_some_and(Ordering::is_le)
-            || request.edges.iter().any(|edge| !grid.is_live(*edge))
-            || request.pcs.iter().any(|&pc| pc > 0xff_ffff)
-            || request.nec_pcs.iter().any(|&pc| pc > max_nec_pc)
-            || request.st018_pcs.iter().any(|pc| pc & 3 != 0)
-            || request
-                .cx4_pcs
-                .iter()
-                .any(|&pc| pc > top_hg51b::MAX_LOGICAL_PC)
-        {
-            return StopOutcome::InvalidTarget;
-        }
-        if let Err(error) = self.machine.canonical() {
-            return StopOutcome::StateError(error);
-        }
-        if request.resume.is_some_and(|resume| {
-            resume.instance != self.machine.instance()
-                || resume.epoch != self.debug_epoch
-                || resume.admission != self.debug_admissions
-                || resume.cut != from
-        }) {
-            return StopOutcome::InvalidResume;
-        }
-        let (cut, reasons, pending, media_fault) = self.machine.sys.run(
-            target,
-            request,
-            observer,
-            probe,
-            stop_at_field_end.then_some(from),
-            hooks,
-        );
-        if cut != from || reasons != StopReasons::default() {
-            self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        }
-        self.machine.set_cut(cut);
-        if let Some(error) = media_fault {
-            return StopOutcome::MediaFault { cut, error };
-        }
-        if reasons == StopReasons::default() {
-            StopOutcome::Reached(cut)
-        } else {
-            let resume = pending.then(|| Resume {
-                instance: self.machine.instance(),
-                epoch: self.debug_epoch,
-                admission: self.debug_admissions,
-                cut,
-                reasons,
-            });
-            StopOutcome::Stopped(DebugStop {
-                cut,
-                reasons,
-                pending,
-                resume,
-            })
-        }
-    }
+    fn snes_compare_cuts(&self, left: Time, right: Time) -> Option<Ordering>;
 
     /// Run to an exact exclusive cut while forwarding canonical S-PPU spans to
     /// `video` (`FrameSink`, tagged with [`SourceId::SnesPpu`]).
     #[must_use]
-    pub fn run_snes_video(
+    fn run_snes_video(
+        &mut self,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+        video: &mut dyn FrameSink,
+    ) -> StopOutcome;
+
+    /// Build [`FieldInfo`] metadata for a published SNES video interval whose
+    /// `FieldWriter::finish_source` source tag is [`SourceId::SnesPpu`].
+    #[must_use]
+    fn snes_field_info(&self, start: u64, end: u64, complete: bool, aligned: bool) -> FieldInfo;
+
+    /// Whether the current cut lies on an exact physical raster wrap boundary
+    /// (`V=0, H=0` on `DomainId::SnesMaster`).
+    #[must_use]
+    fn snes_at_field_boundary(&self) -> bool;
+
+    /// Predict the next physical SNES field wrap from the current cut, assuming
+    /// no subsequent guest register writes (ADR-0028 §5).
+    #[must_use]
+    fn snes_predict_field(&self) -> SnesField;
+}
+
+impl SnesRunExt for System<Snes> {
+    fn run_snes(
+        &mut self,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+    ) -> StopOutcome {
+        run_inner(self, target, request, observer, None, false, ())
+    }
+
+    fn run_snes_with_hooks<H: Hooks>(
+        &mut self,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+        hooks: H,
+    ) -> StopOutcome {
+        run_inner(self, target, request, observer, None, false, hooks)
+    }
+
+    fn run_snes_with_fault_probe(
+        &mut self,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+        probe: Option<&mut FaultProbe>,
+    ) -> StopOutcome {
+        run_inner(self, target, request, observer, probe, false, ())
+    }
+
+    fn run_snes_to_field_end(
+        &mut self,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+    ) -> StopOutcome {
+        run_inner(self, target, request, observer, None, true, ())
+    }
+
+    fn run_snes_to_field_end_with_fault_probe(
+        &mut self,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+        probe: Option<&mut FaultProbe>,
+    ) -> StopOutcome {
+        run_inner(self, target, request, observer, probe, true, ())
+    }
+
+    fn snes_compare_cuts(&self, left: Time, right: Time) -> Option<Ordering> {
+        self.machine().board.clocks().compare(left, right)
+    }
+
+    fn run_snes_video(
         &mut self,
         target: Time,
         request: DebugRequest<'_>,
@@ -1488,17 +1443,8 @@ impl System<Snes> {
         self.run_snes(target, request, &mut combined)
     }
 
-    /// Build [`FieldInfo`] metadata for a published SNES video interval whose
-    /// `FieldWriter::finish_source` source tag is [`SourceId::SnesPpu`].
-    #[must_use]
-    pub fn snes_field_info(
-        &self,
-        start: u64,
-        end: u64,
-        complete: bool,
-        aligned: bool,
-    ) -> FieldInfo {
-        let raster = self.machine.sys.state.raster;
+    fn snes_field_info(&self, start: u64, end: u64, complete: bool, aligned: bool) -> FieldInfo {
+        let raster = self.machine().state.raster;
         let parity = if !raster.interlace {
             Parity::Progressive
         } else if raster.field {
@@ -1510,7 +1456,7 @@ impl System<Snes> {
             index: raster.frame,
             complete,
             aperture: Aperture::FullRaster,
-            standard: if self.machine.sys.board.pal() {
+            standard: if self.machine().board.pal() {
                 VideoStandard::Pal
             } else {
                 VideoStandard::Ntsc
@@ -1521,5 +1467,130 @@ impl System<Snes> {
             aligned,
             start_cut: None,
         }
+    }
+
+    fn snes_at_field_boundary(&self) -> bool {
+        video::at_field_boundary(self)
+    }
+
+    fn snes_predict_field(&self) -> SnesField {
+        video::predict_field(self)
+    }
+}
+
+/// Count a pass that moved the cut or stopped, so that a [`Resume`] taken before
+/// it no longer applies.
+fn count_pass(system: &mut System<Snes>) {
+    let counted = system.access(&KEY).record_finished_pass();
+    debug_assert!(counted.is_ok(), "the pass published its cut");
+}
+
+/// Run to an exact exclusive cut using the bit-exact Play fast path.
+pub(super) fn run_play_fast(
+    system: &mut System<Snes>,
+    target: Time,
+    video: &mut super::video::DirectVideoSink<'_, '_>,
+    pcm: &mut alloc::vec::Vec<SnesSample>,
+    pcm_stereo: &mut alloc::vec::Vec<[i16; 2]>,
+) -> StopOutcome {
+    let from = system.cut();
+    let grid = system.machine().board.clocks();
+    let Some(target) = grid.normalize(target) else {
+        return StopOutcome::InvalidTarget;
+    };
+    if !grid.compare(from, target).is_some_and(Ordering::is_le) {
+        return StopOutcome::InvalidTarget;
+    }
+    if let Err(error) = system.state().canonical() {
+        return StopOutcome::StateError(error);
+    }
+    let mut access = system.access(&KEY);
+    let mut pass = access.begin_pass();
+    let cut = pass
+        .machine_mut()
+        .run_play_fast(target, video, pcm, pcm_stereo);
+    pass.commit(cut);
+    if cut != from {
+        count_pass(system);
+    }
+    StopOutcome::Reached(cut)
+}
+
+#[allow(clippy::large_types_passed_by_value)]
+fn run_inner<H: Hooks>(
+    system: &mut System<Snes>,
+    target: Time,
+    request: DebugRequest<'_>,
+    observer: &mut dyn DebugObserver,
+    probe: Option<&mut FaultProbe>,
+    stop_at_field_end: bool,
+    hooks: H,
+) -> StopOutcome {
+    let from = system.cut();
+    let grid = system.machine().board.clocks();
+    let Some(target) = grid.normalize(target) else {
+        return StopOutcome::InvalidTarget;
+    };
+    let max_nec_pc = system
+        .machine()
+        .nec_dsp
+        .as_ref()
+        .map_or(0x3FFF, |nec| nec.variant().prog_mask());
+    if !grid.compare(from, target).is_some_and(Ordering::is_le)
+        || request.edges.iter().any(|edge| !grid.is_live(*edge))
+        || request.pcs.iter().any(|&pc| pc > 0xff_ffff)
+        || request.nec_pcs.iter().any(|&pc| pc > max_nec_pc)
+        || request.st018_pcs.iter().any(|pc| pc & 3 != 0)
+        || request
+            .cx4_pcs
+            .iter()
+            .any(|&pc| pc > top_hg51b::MAX_LOGICAL_PC)
+    {
+        return StopOutcome::InvalidTarget;
+    }
+    if let Err(error) = system.state().canonical() {
+        return StopOutcome::StateError(error);
+    }
+    if request.resume.is_some_and(|resume| {
+        resume.instance != system.state().instance()
+            || resume.epoch != system.debug_epoch()
+            || resume.admission != system.history_stamp().admissions()
+            || resume.cut != from
+    }) {
+        return StopOutcome::InvalidResume;
+    }
+    let mut access = system.access(&KEY);
+    let mut pass = access.begin_pass();
+    let (cut, reasons, pending, media_fault) = pass.machine_mut().run(
+        target,
+        request,
+        observer,
+        probe,
+        stop_at_field_end.then_some(from),
+        hooks,
+    );
+    pass.commit(cut);
+    if cut != from || reasons != StopReasons::default() {
+        count_pass(system);
+    }
+    if let Some(error) = media_fault {
+        return StopOutcome::MediaFault { cut, error };
+    }
+    if reasons == StopReasons::default() {
+        StopOutcome::Reached(cut)
+    } else {
+        let resume = pending.then(|| Resume {
+            instance: system.state().instance(),
+            epoch: system.debug_epoch(),
+            admission: system.history_stamp().admissions(),
+            cut,
+            reasons,
+        });
+        StopOutcome::Stopped(DebugStop {
+            cut,
+            reasons,
+            pending,
+            resume,
+        })
     }
 }

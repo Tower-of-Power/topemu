@@ -519,6 +519,7 @@ fn setup<S: RuntimeSession + 'static>(
         refresh: None,
         ticket: 0,
         field_period,
+        field_start: (Duration::ZERO, cut.edge),
         anchored: Duration::ZERO,
         speed: SpeedMeter::default(),
         audio,
@@ -572,6 +573,8 @@ struct Driver<'a> {
     refresh: Option<top_host_api::Ratio>,
     ticket: u64,
     field_period: Duration,
+    /// Host time and emulated edge at which the latest field started.
+    field_start: (Duration, u64),
     anchored: Duration,
     speed: SpeedMeter,
     audio: Audio,
@@ -1648,8 +1651,9 @@ impl Driver<'_> {
         true
     }
 
-    /// Rephase presentation on a continuous emulation timeline. The PCM
-    /// queue and emulated-tick anchor survive while both modes use the timer.
+    /// Change what the next field waits for on a continuous emulation
+    /// timeline. The queued PCM stays valid, so the next field must also start
+    /// one period after this one: starting it early would pile up audio.
     fn update_cadence_pacing(&mut self, now: Duration) {
         let desired = if self.refresh.is_some()
             && (self.fixed.is_none() || self.cadence_locked)
@@ -1663,15 +1667,15 @@ impl Driver<'_> {
             PacingMode::Timer
         };
         if self.status.pacing != desired {
+            // The field that locks has no present to wait for. The timer still
+            // paces the next one, which is the first to be presented in sync.
+            self.status.deadline =
+                (desired == PacingMode::Vsync).then(|| self.pacer.due(self.session.cut().edge));
             self.status.pacing = desired;
             self.vsync = VsyncPacer::default();
-            self.pacer = Pacer::new(
-                now,
-                self.session.cut().edge,
-                self.session.ticks_per_second_ratio(),
-            );
+            let (host, edge) = self.field_start;
+            self.pacer = Pacer::new(host, edge, self.session.ticks_per_second_ratio());
             self.anchored = now;
-            self.status.deadline = None;
         }
         self.emit(Event::Discontinuity(Discontinuity::PacingChanged));
     }
@@ -1765,6 +1769,7 @@ impl Driver<'_> {
         let started =
             (!single && self.status.pacing == PacingMode::Vsync).then(|| self.clock.now());
         let measuring = self.diagnostics.as_ref().map(|_| self.clock.now());
+        self.field_start = (self.clock.now(), self.session.cut().edge);
         self.latch_input();
         let (outcome, packet) = if self.performance.is_some() {
             self.measured_frame()
