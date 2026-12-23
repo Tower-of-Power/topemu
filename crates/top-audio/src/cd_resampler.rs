@@ -181,7 +181,9 @@ impl CdResampler {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
+    use std::vec::Vec;
 
     /// Run the source and the grid in emulated time order: pair `k` at
     /// `k * 160` and output `n` at `n * 147`, in units of 1 / 7,056,000 s.
