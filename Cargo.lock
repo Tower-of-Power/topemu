@@ -3415,6 +3415,7 @@ dependencies = [
  "top-v810",
  "top-vdp",
  "top-w65c816",
+ "top-x32",
  "top-ym2151",
  "top-ym2413",
  "top-z80",
@@ -4278,6 +4279,16 @@ name = "top-w65c816"
 version = "0.1.0"
 dependencies = [
  "top-state",
+]
+
+[[package]]
+name = "top-x32"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-m92",
+ "top-state",
+ "top-time",
 ]
 
 [[package]]

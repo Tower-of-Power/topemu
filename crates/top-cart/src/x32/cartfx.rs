@@ -300,7 +300,7 @@ impl Default for Engine {
 }
 
 #[derive(Clone)]
-pub(super) struct Board {
+pub struct Board {
     sram: Vec<u16>,
     engine: Engine,
 }
@@ -320,7 +320,7 @@ impl Default for Board {
     }
 }
 impl Board {
-    pub(super) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.engine = Engine::default();
     }
 
@@ -332,7 +332,10 @@ impl Board {
             | ((u16::try_from(e.shown).unwrap()) << 2)
             | (u16::from(e.error) << 3)
     }
-    pub(super) fn peek(&self, offset: u32) -> Option<u16> {
+    /// # Panics
+    /// Never: the command queue holds at most 1024 words.
+    #[must_use]
+    pub fn peek(&self, offset: u32) -> Option<u16> {
         let e = &self.engine;
         if !e.enabled {
             return None;
@@ -349,7 +352,7 @@ impl Board {
         }
     }
 
-    pub(super) fn advance(&mut self, ram: &[u8], at: u64, hz: u64) -> u64 {
+    pub fn advance(&mut self, ram: &[u8], at: u64, hz: u64) -> u64 {
         let now =
             u64::try_from((u128::from(at) * 1_000_000_000) / u128::from(hz)).unwrap_or(u64::MAX);
         while self.engine.deadline != 0 && self.engine.deadline <= now {
@@ -365,7 +368,9 @@ impl Board {
         now
     }
 
-    pub(super) fn read(&mut self, offset: u32, ram: &[u8], at: u64, hz: u64) -> Option<u16> {
+    /// # Panics
+    /// Never: the word address is masked to 16 bits first.
+    pub fn read(&mut self, offset: u32, ram: &[u8], at: u64, hz: u64) -> Option<u16> {
         if offset < 0x3e_0000 {
             return None;
         }

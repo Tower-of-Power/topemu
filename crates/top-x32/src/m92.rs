@@ -47,7 +47,7 @@
 //! Physical board timing and pin behaviour have no measurements in \[1].
 //!
 //! # References
-//! 1. [M92 live cartridge spec](../../../../../docs/specs/m92-live.md),
+//! 1. [M92 live cartridge spec](../../../docs/specs/m92-live.md),
 //!    single-source, pinned cd32x-v1.17. W and H are defined there.
 
 use alloc::{boxed::Box, string::String, vec};
@@ -141,7 +141,7 @@ impl Host for Native {
     }
 }
 
-pub(super) struct Window {
+pub struct Window {
     host: Box<dyn Host>,
     failure: Option<String>,
     high: u16,
@@ -172,11 +172,13 @@ pub(super) struct Window {
 }
 
 impl Window {
-    pub(super) fn onboard() -> Self {
+    #[must_use]
+    pub fn onboard() -> Self {
         Self::new(Box::<Native>::default())
     }
 
-    pub(super) fn new(host: Box<dyn Host>) -> Self {
+    #[must_use]
+    pub fn new(host: Box<dyn Host>) -> Self {
         Self {
             host,
             failure: None,
@@ -208,7 +210,8 @@ impl Window {
         }
     }
 
-    pub(super) fn failure(&self) -> Option<&str> {
+    #[must_use]
+    pub fn failure(&self) -> Option<&str> {
         self.failure.as_deref()
     }
 
@@ -231,7 +234,7 @@ impl Window {
         self.paused = false;
     }
 
-    pub(super) fn power_reset(&mut self) {
+    pub fn power_reset(&mut self) {
         if self.armed {
             self.host.reset();
         }
@@ -250,7 +253,7 @@ impl Window {
         self.clear_published();
     }
 
-    pub(super) fn advance(&mut self, now: u64) {
+    pub fn advance(&mut self, now: u64) {
         // A cooperative SH turn can arrive with an earlier local edge.
         self.now = self.now.max(now);
         if !self.running || self.paused {
@@ -305,7 +308,10 @@ impl Window {
             .unwrap();
     }
 
-    pub(super) fn write(&mut self, offset: u32, word: u16, psram: &[u8]) {
+    /// # Panics
+    /// Panics when an arm command arrives and `psram` is shorter than the
+    /// $B80000 staged bytes.
+    pub fn write(&mut self, offset: u32, word: u16, psram: &[u8]) {
         if !(0x4_1000..=0x4_13fe).contains(&offset) {
             return;
         }
@@ -349,7 +355,9 @@ impl Window {
         }
     }
 
-    pub(super) fn read(&mut self, offset: u32, psram: &[u8]) -> Option<u16> {
+    /// # Panics
+    /// Panics when an effects load reads past the end of `psram`.
+    pub fn read(&mut self, offset: u32, psram: &[u8]) -> Option<u16> {
         if !self.armed {
             return None;
         }
@@ -411,7 +419,10 @@ impl Window {
         self.peek(offset)
     }
 
-    pub(super) fn peek(&self, offset: u32) -> Option<u16> {
+    /// # Panics
+    /// Never: the published indices fit in 16 bits.
+    #[must_use]
+    pub fn peek(&self, offset: u32) -> Option<u16> {
         if !self.armed {
             return None;
         }

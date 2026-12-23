@@ -202,7 +202,7 @@ impl Monitor {
             16 => self.control,
             17 => self.stats.changes,
             18 => self.resets,
-            19 => u16::from(controls & super::super::W != 0),
+            19 => u16::from(controls & crate::x32::WRITE_ENABLE != 0),
             20 | 21 => half(self.stats.writes, i),
             22 | 23 => half(self.last_write, i),
             24 => self.data,
