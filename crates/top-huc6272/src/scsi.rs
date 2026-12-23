@@ -112,7 +112,7 @@ pub struct DriveOutput {
 }
 
 /// Scalar continuation for the drive and both sides of an in-flight handshake.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent bus, media and audio latches"
@@ -194,7 +194,9 @@ pod_struct!(DriveState {
 });
 
 impl DriveState {
-    /// Bus free, tray closed, nothing queued.
+    /// Full chip power-on: bus free with no handshake, tray closed, no command,
+    /// sense or sector queued, audio stopped with cleared filters, empty Q
+    /// caches and the default mode pages (KING specification notes 7 and 9–12).
     fn idle() -> Self {
         Self {
             phase: ScsiPhase::BusFree as u8,

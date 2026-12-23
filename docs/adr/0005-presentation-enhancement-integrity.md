@@ -337,7 +337,9 @@ the native and the libretro path share.
   pixels elsewhere on that row. Both fragments keep their original
   positions in the canonical field and its VID2 digest.
 - **Aspect** is carried beside the rectangle and never inferred from its
-  width: 256 and 320 cells fill the same screen.
+  width: 256 and 320 cells fill the same screen. The
+  [amendment below](#amendment-2026-12-23--mega-drive-picture-aspect) gives
+  the value for the Mega Drive family.
 - **Crop.** The aperture is always resolved whole. Showing only the active
   area is a sub-rectangle of the same surface: another pointer, width and
   height over the same pitch, no copy.
@@ -1138,6 +1140,53 @@ soft-patched content is eligible for claims under its own identity; hacks
 at their registry default are eligible; any final-presentation shader is
 eligible while packs and overlays are not, in v1.
 
+## Amendment (2026-12-23) — Mega Drive picture aspect
+
+Decided by the architecture guardian for
+[#197](https://github.com/Tower-of-Power/topemu/issues/197). It completes the
+Aspect and Crop entries of §3.2 for the Mega Drive, Mega CD, 32X, 32X CD and
+Mega LD sessions, which share one constant.
+
+**Problem.** The active area and the full raster were both labelled 4:3. The
+full raster also holds borders, blanking and sync, so changing "Video area"
+changed the shape of every pixel.
+
+**Rule.**
+
+1. The active rectangle of the nominal mode is 4:3. This holds for H32 and
+   H40, for 224 and 240 rows, and for NTSC and PAL. It is the convention of the
+   Master System family ([ADR-0015](0015-sms-gg-family.md)).
+2. The full raster keeps the pixel shape of that rectangle:
+
+   `aspect = 4/3 × (raster width / active width) × (active rows / raster rows)`
+
+   Both widths are in reference ticks and the active width is always 7680. The
+   raster width is that of the surface's grid: 10080 ticks on the native H40
+   grid and 10260 on the others.
+3. The raster rows are those of the progressive raster: 262, 313, or 512 for
+   NTSC with 240 rows, whose line counter never jumps. The one row
+   more or less of an interlaced field does not move the rectangle.
+4. A 32X view with several panes multiplies the aspect by the number of panes.
+5. Mega LD follows the same rule, through the shared constant.
+6. Pixel shape is equal inside one mode only. 224 and 240 rows each fill 4:3,
+   so their pixels differ.
+
+| Full raster | H40 native grid | H32 and fine grid |
+| --- | --- | --- |
+| NTSC, 224 rows | 1.496 | 1.523 |
+| NTSC, 240 rows (512-line raster) | 0.820 | 0.835 |
+| PAL, 224 rows | 1.252 | 1.275 |
+| PAL, 240 rows | 1.342 | 1.366 |
+
+**Consequences.** The default picture, the active area, does not change. The
+aspect is presentation: no digest of §6 and no savestate identity depends on
+it.
+
+**A different convention from the NES family.** Here the nominal active picture
+is 4:3. [ADR-0029](0029-nes-family.md) derives a pixel aspect from the Rec. 601
+sampling rates, which would make the NTSC active area 64:49. Unifying the two
+is a separate decision.
+
 ## Supersession
 
 None. This decision fills the core-side contracts reserved by ADR-0006
@@ -1156,3 +1205,4 @@ None. This decision fills the core-side contracts reserved by ADR-0006
   A1–A5. Section numbers changed throughout.
 - r3, 2026-12-20, ADR-0030 expands the §3.1 tag and distinguishes
   legacy flags from native RGB888. The §6 stream and §7 tap are unchanged.
+- r4, 2026-12-23, the Mega Drive picture aspect amendment completes §3.2.
