@@ -43,9 +43,9 @@
 //! 2. **`JF-17` bus conflicts.** The PRG-ROM is not disabled during a write,
 //!    so all eight bits are the CPU value `AND` the ROM byte under the bank
 //!    that was selected before the write. The page of mapper `72` states the
-//!    conflict (`single-source` \[1]). The page of mapper `92` says only that the board equals
-//!    mapper `72` except for the PRG layout \[2], so the conflict on `92` is
-//!    `single-source` (`U-3465`).
+//!    conflict (`single-source` \[1]). The page of mapper `92` says only that
+//!    the board equals mapper `72` except for the PRG layout \[2], so the
+//!    conflict on `92` follows from that sentence alone (`U-3465`).
 //! 3. **PRG layout.** Mapper `72` switches `$8000` and fixes the last bank at
 //!    `$C000` \[1]. Mapper `92` fixes the first bank at `$8000` and switches
 //!    `$C000` \[2], so the CPU vectors come from the switched bank. A dump
