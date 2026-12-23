@@ -454,7 +454,7 @@ impl Port {
 /// The controller ports: the program's row latch and the attached devices.
 /// Ports have neither a bus initiator nor IRQ. Host input is applied at
 /// input boundaries, before tied MMIO.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 #[retired(2, 3)]
 pub(super) struct Ports {
     #[id(1)]
@@ -464,6 +464,20 @@ pub(super) struct Ports {
     armed: bool,
     #[id(5)]
     jacks: [Port; 2],
+}
+
+impl Default for Ports {
+    /// Power-on state with the default pads.
+    fn default() -> Self {
+        Self {
+            // Reset disables the row drivers, `JOYSTICK` bit 15 (Jerry note 30).
+            row: 0,
+            // Nothing has written `$F14000` yet (note 8).
+            armed: false,
+            // A pad in each port with every switch released.
+            jacks: [Port::new(Controller::Pad); 2],
+        }
+    }
 }
 
 /// A controller jack observed without polling or advancing its encoders.

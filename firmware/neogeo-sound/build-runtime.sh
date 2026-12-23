@@ -4,7 +4,10 @@
 # the pinned ngdevkit toolchain (see testroms/neogeo/README.md).
 # usage: build-runtime.sh OUTPUT_DIR
 set -euo pipefail
-out=$(realpath -m "${1:?usage: build-runtime.sh OUTPUT_DIR}")
+# macOS ships shasum instead.
+command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 "$@"; }
+out=${1:?usage: build-runtime.sh OUTPUT_DIR}
+[[ $out == /* ]] || out=$PWD/$out
 src=$(realpath "$(dirname "$0")")
 pin=5479fbf10bfb
 cache=${TOPEMU_NGDEVKIT_CACHE:-$HOME/.cache/topemu/ngdevkit}

@@ -38,7 +38,7 @@ pub(super) fn risc_local(variant: Variant, addr: u32) -> bool {
 pub(super) const DRAM_MASK: u32 = 0x1f_ffff;
 pub(super) const DRAM_LEN: usize = DRAM_MASK as usize + 1;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 #[allow(clippy::struct_excessive_bools)] // Independent wire and latch states.
 pub(super) struct BoardState {
     #[id(1)]
@@ -56,6 +56,26 @@ pub(super) struct BoardState {
     pub sideloaded: bool,
 }
 
+impl BoardState {
+    /// State at a console reset. Power-on uses tick zero; a later reset sets
+    /// `next_system` to the first system tick after it.
+    const RESET: Self = Self {
+        // The boot ROM covers the address space until MEMCON1 is written
+        // (`mod.rs` note 4).
+        overlay_done: false,
+        next_system: 0,
+        reset: None,
+        // Tom and Jerry reset with every interrupt source quiet.
+        ipl: Received {
+            level: 0,
+            since: 0,
+            edge_id: 0,
+        },
+        dint: false,
+        sideloaded: false,
+    };
+}
+
 pub(super) struct Board {
     pub state: BoardState,
     pub dram: MemBlock,
@@ -68,6 +88,8 @@ pub(super) struct Board {
     pub tom: Tom,
     pub op: ObjectProcessor,
     pub blitter: Blitter,
+    #[cfg(feature = "jag-play-stats")]
+    pub play_counters: Option<super::play::stats::PlayCounters>,
     pub jerry: Jerry,
     pub ports: Ports,
     region: JagStandard,
@@ -86,7 +108,7 @@ impl Board {
         cd_speed: super::CdSpeed,
     ) -> Self {
         Self {
-            state: BoardState::default(),
+            state: BoardState::RESET,
             dram: MemBlock::new(
                 MemId {
                     path: [0; 4],
@@ -118,8 +140,10 @@ impl Board {
             }),
             gpu: alloc::boxed::Box::new(Cpu::new(Variant::Gpu)),
             tom: Tom::new(firmware.profile.region, grid),
-            op: ObjectProcessor::default(),
+            op: ObjectProcessor::RESET,
             blitter: Blitter::default(),
+            #[cfg(feature = "jag-play-stats")]
+            play_counters: None,
             jerry: Jerry::new(),
             ports: Ports::default(),
             region: firmware.profile.region,
@@ -133,7 +157,7 @@ impl Board {
     pub fn reset(&mut self, at: u64, next_system: u64) {
         self.state = BoardState {
             next_system,
-            ..BoardState::default()
+            ..BoardState::RESET
         };
         *self.gpu = Cpu::new(Variant::Gpu);
         let written = self.gpu_ram.write(0, &[0; 0x1000]);
