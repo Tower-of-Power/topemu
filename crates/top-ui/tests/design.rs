@@ -7,6 +7,8 @@
 //! on screen.
 #[path = "support/a7800_screens.rs"]
 mod a7800_screens;
+#[path = "support/md_bios_screen.rs"]
+mod md_bios_screen;
 
 use std::{collections::BTreeMap, num::NonZeroU64};
 
@@ -3246,6 +3248,7 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
         candidates: Vec::new(),
     };
     let bios = BiosPage {
+        images: vec![],
         folder: "/home/player/TopEmu/BIOS".into(),
         folder_overridden: false,
         note: None,
@@ -5363,6 +5366,7 @@ fn the_game_boy_bios_settings_controls_and_refusal_screens() {
     );
     let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
     let bios = BiosPage {
+        images: vec![],
         folder: "/home/player/TopEmu/BIOS".into(),
         folder_overridden: false,
         note: Some(
@@ -6272,6 +6276,7 @@ fn jaguar_bios_settings_and_controls_screens() {
     };
     // A first start: nothing is in the BIOS folder yet.
     let bios = BiosPage {
+        images: vec![],
         folder: "/home/player/TopEmu/BIOS".into(),
         folder_overridden: false,
         note: None,

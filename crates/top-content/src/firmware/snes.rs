@@ -290,23 +290,11 @@ pub fn resolve_sgb_program_bios(
         .map(Path::to_owned)
         .or_else(|| folder.detected(slot).map(|dump| dump.path.clone()))
         .ok_or(SgbProgramBiosError::Missing { model })?;
-    let file = super::open_image(&path).map_err(|error| SgbProgramBiosError::Unreadable {
+    let file = super::images::open(&path).map_err(|error| SgbProgramBiosError::Unreadable {
         path: path.clone(),
         message: error.to_string(),
     })?;
-    let meta = file
-        .metadata()
-        .map_err(|error| SgbProgramBiosError::Unreadable {
-            path: path.clone(),
-            message: error.to_string(),
-        })?;
-    if !meta.is_file() {
-        return Err(SgbProgramBiosError::Unreadable {
-            path,
-            message: "Choose a regular file.".into(),
-        });
-    }
-    let found = meta.len();
+    let found = file.size();
     let expected = slot.size();
     let other_expected = other_model.expected_bios_bytes() as u64;
     if found != expected && found != other_expected {

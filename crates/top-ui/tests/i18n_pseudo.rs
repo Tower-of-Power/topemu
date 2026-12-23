@@ -1055,6 +1055,7 @@ impl SettingsFixture {
                 ..LibraryFolders::default()
             },
             bios: BiosPage {
+                images: vec![],
                 folder: "/home/player/TopEmu/BIOS".into(),
                 folder_overridden: false,
                 note: None,

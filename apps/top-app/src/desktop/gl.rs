@@ -272,6 +272,14 @@ impl<T: Send + 'static> Builds<T> {
             .any(Compile::busy)
     }
 
+    /// Never drop the builds that are still tracked. Quit ran out of time
+    /// for a worker, and the process exits under it. Until then this thread
+    /// keeps its reference to the worker's context, so a build that fails
+    /// meanwhile does not destroy the context on its own thread.
+    pub fn keep_until_exit(&mut self) {
+        std::mem::forget(std::mem::take(self));
+    }
+
     /// Wait at most `limit` for every worker to end, dropping what each
     /// made. Whether SDL may be torn down: every worker ended and released
     /// GL.

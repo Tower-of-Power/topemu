@@ -1290,6 +1290,114 @@ fn hle_bios_boots_without_dump_reports_enhancement_and_refuses_every_claim() {
     ));
 }
 
+/// Whether the Power button is down (`$B1` bit 0, active low).
+fn power_down(session: &NgpSession) -> bool {
+    session.system.ngp_peek(0xb1) & 1 == 0
+}
+
+/// Run `fields` fields and name the ones that ended with Power down, counted
+/// from the first field of this call.
+fn power_fields(session: &mut NgpSession, fields: u64) -> Vec<u64> {
+    (0..fields)
+        .filter(|_| {
+            retained(session);
+            power_down(session)
+        })
+        .collect()
+}
+
+fn press_power(session: &mut NgpSession) {
+    session
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: NGP_POWER_KEY.into(),
+                value: "press".into(),
+            },
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_launch_holds_power_once_long_enough_for_a_stock_bios() {
+    let mut s = session();
+    assert!(!s.cold_boot_invalidated, "the press is part of the launch");
+    // An event due at a cut is applied by the field that starts there.
+    let held: Vec<u64> = (90..120).collect();
+    assert_eq!(power_fields(&mut s, 200), held);
+
+    // A state taken during the hold finishes it, and one taken after it does
+    // not press again.
+    let mut s = session();
+    power_fields(&mut s, 100);
+    let during = save(&mut s, StateContext::File);
+    power_fields(&mut s, 30);
+    let after = save(&mut s, StateContext::File);
+    let mut fresh = session();
+    fresh
+        .load_state(StateContext::File, StateSource::Bytes(&during))
+        .unwrap();
+    assert_eq!(power_fields(&mut fresh, 150), (0..20).collect::<Vec<_>>());
+    let mut fresh = session();
+    fresh
+        .load_state(StateContext::File, StateSource::Bytes(&after))
+        .unwrap();
+    assert!(power_fields(&mut fresh, 150).is_empty());
+}
+
+#[test]
+fn a_soft_reset_switches_a_stock_bios_on_again() {
+    let mut s = session();
+    power_fields(&mut s, 130);
+    s.begin_movie().unwrap();
+    s.reset(ResetKind::Soft).unwrap();
+    assert_eq!(power_fields(&mut s, 200), (90..120).collect::<Vec<_>>());
+    // The recording holds the reset and both edges of the press.
+    let movie = s.finish_movie().unwrap();
+    assert_eq!(movie.entries.len(), 3);
+}
+
+#[test]
+fn power_switches_a_waiting_console_on_without_closing_it() {
+    let game = game();
+    let (_, loaded) = empty_store(&game);
+    let mut s = boot_with(
+        Model::Ngpc,
+        bios(false),
+        game,
+        RtcChoice::Fixed(CAL),
+        Some(&loaded),
+    );
+    power_fields(&mut s, 130);
+    assert!(!s.system.ngp_powered_on());
+    press_power(&mut s);
+    assert_eq!(s.saves_mut().unwrap().writer().fence().deadline(), None);
+    assert_eq!(power_fields(&mut s, 60), (0..30).collect::<Vec<_>>());
+    assert_eq!(s.ended(), None);
+}
+
+#[test]
+fn the_hle_bios_gets_no_launch_press_and_power_closes_it() {
+    let mut s = NgpSession::boot(NgpBoot {
+        model: Model::Ngpc,
+        bios: None,
+        cartridge: Some(game()),
+        rtc: RtcChoice::Fixed(CAL),
+        loaded: None,
+        factory: false,
+        instance: NonZeroU64::MIN,
+    })
+    .unwrap();
+    assert!(power_fields(&mut s, 130).is_empty());
+    s.reset(ResetKind::Soft).unwrap();
+    assert!(power_fields(&mut s, 130).is_empty());
+    assert_eq!(s.ended(), None, "nothing switched the console off");
+    assert_eq!(s.system.ngp_peek(0x4000), 0xa5);
+    press_power(&mut s);
+    retained(&mut s);
+    assert_eq!(s.ended(), Some(NgpEnd::Shutdown));
+}
+
 fn lcd(session: &mut NgpSession, key: &str, value: &str) {
     session
         .push_event(HostEvent {

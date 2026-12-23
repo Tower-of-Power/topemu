@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 pub use achievements::{
     AchievementsAuthStatus, AchievementsSettingsEdit, AchievementsSettingsPage,
 };
-pub use bios::{AlternativeBoot, BiosEdit, BiosPage, BiosRow};
+pub use bios::{AlternativeBoot, BiosEdit, BiosImage, BiosImages, BiosPage, BiosRow};
 pub(crate) use controls::State as ControlsState;
 pub use controls::{
     BindingEdit, BindingRow, BindingTarget, ControlsPage, DeviceCatalog, HotkeyRow,
@@ -2085,7 +2085,10 @@ impl OpenSettings {
             } else {
                 match key {
                     Some("phaser") => notes.push(t!("settings-howto-phaser")),
-                    Some("sports-pad") => notes.push(t!("settings-howto-sports-pad")),
+                    Some("sports-pad") => {
+                        notes.push(t!("settings-howto-sports-pad"));
+                        notes.push(t!("shell-mouse-capture-help"));
+                    }
                     Some("paddle") => notes.push(t!("settings-howto-paddle")),
                     _ => {}
                 }
@@ -2177,7 +2180,12 @@ impl OpenSettings {
             }
             return;
         }
-        let current = choice(option, custom).or_else(|| global_choice(model, option));
+        let current = if option.key == top_host_api::JAG_EXECUTION_PROFILE_KEY {
+            // Jaguar applies an explicit unsupported value as Exact at launch.
+            choice(option, custom.or(global)).or_else(|| choice(option, Some(&option.default)))
+        } else {
+            choice(option, custom).or_else(|| global_choice(model, option))
+        };
         if let Some(edit) = ui
             .push_id(&option.key, |ui| {
                 self.row(ui, model, option, current, custom, global)
@@ -3005,6 +3013,7 @@ fn is_advanced_option(key: &str) -> bool {
         "md_board"
             | "md_tmss"
             | "32xcd_profile"
+            | top_host_api::JAG_EXECUTION_PROFILE_KEY
             | "pbc_host"
             | "pbc_slot"
             | "pbc_pad"

@@ -11,4 +11,4 @@
 - References: [ADR-0027](../adr/0027-atari-lynx-family.md) (§9.2, §11.3), [U-2258](../unknowns/U-2258-lynx-bll-direct-load-handoff-and-epyx-headerless.md), `crates/top-cart/src/lynx/mod.rs`, `crates/top-core/src/lynx/cart.rs`.
 - Disable / integrity policy: Enabled by default (`default = true`) for BLL `.o` media; disable via `LynxConfig { bll_direct_load: false, .. }` so strict mode refuses BLL cleanly without mutating live state. Bound into machine launch and `File` savestate identity, visible via `System::<Lynx>::lynx_active_hack()`, and unconditionally refused under all integrity claims (`Hardcore`, `Ranked`, `Verify`).
 - Removal criteria: Replace if a verified stock-boot-ROM ComLynx BLL stub flow supersedes direct RAM loading or hardware captures settle the exact BLL handoff contract.
-- Issue: #401
+- Issue: #2264

@@ -45,6 +45,7 @@ mod lynx_link;
 mod mdplus;
 mod music;
 mod nav_sounds;
+mod patched_rom;
 mod pce_saves;
 mod performance;
 mod playback;
@@ -394,6 +395,9 @@ impl shutdown::Shutdown for Desktop {
     fn settle_builds(&mut self, limit: Duration) -> bool {
         self.finish_shader_builds(limit)
     }
+    fn keep_builds(&mut self) {
+        self.keep_shader_builds();
+    }
     fn release_window(&mut self) {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
@@ -472,6 +476,10 @@ fn event_loop(
             editor.as_mut().map(music::EditorWindow::target),
         );
         drop(pump_span);
+        // The core latches as soon as this arrives, so it follows the pump
+        // that published the input of the last swap, and precedes every way
+        // out of the pass.
+        app.release_present();
         // Pump, including the runtime drain, precedes every skip, resize,
         // paused repaint and drawable frame. The core counts any wait for it.
         debug_assert_eq!(
@@ -637,7 +645,8 @@ fn event_loop(
         }
         // The synchronized swap already waited. Wait on SDL events instead of
         // sleeping blindly so OS input and newly posted frames wake at once.
-        if !synced || ticket.is_none() {
+        // A held acknowledgement goes out after the next pump, at once.
+        if !app.holds_present() && (!synced || ticket.is_none()) {
             let wait_instant = if painted { Instant::now() } else { now_instant };
             let max_wait = if drawable && !awaiting_field {
                 redraw_state.wait_cap(
@@ -879,6 +888,8 @@ struct Desktop<I = SdlInput> {
     /// `VSync` is on in the Video page, but the presenter refused it, so
     /// the timer paces (UX-A9).
     vsync_refused: bool,
+    /// The last synchronized picture, acknowledged after the next pump.
+    held_present: Option<presentation::HeldPresent>,
     /// Whether the UI has made its first pass, which makes the font atlas.
     laid_out: bool,
     /// The `gl` presenter, which has the window while a preset is in effect.
@@ -985,6 +996,8 @@ struct Desktop<I = SdlInput> {
     /// The recording being chosen for Game → Open tape.
     tape_picker: Option<Receiver<FileChoice>>,
     recent_xband: HashMap<GameId, top_content::Source>,
+    /// The patched ROM being written for Tools → Export patched ROM.
+    patched_export: Option<patched_rom::Exported>,
     notice: Option<(String, f64)>,
     screenshot_file: Option<PathBuf>,
     vdp_exports: (Sender<VdpExportChoice>, Receiver<VdpExportChoice>),
@@ -1154,6 +1167,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             shader: None,
             shader_off: None,
             vsync_refused: false,
+            held_present: None,
             laid_out: false,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             gl: None,
@@ -1215,6 +1229,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             xband_file_picker: None,
             tape_picker: None,
             recent_xband: HashMap::new(),
+            patched_export: None,
             notice: None,
             screenshot_file: None,
             vdp_exports: mpsc::channel(),
@@ -1540,6 +1555,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed |= self.poll_music_file();
         changed |= self.poll_libretro();
         changed |= self.poll_hacks();
+        changed |= self.poll_patched_export();
         changed |= self.poll_library_data();
         changed |= self.poll_library_details();
         changed |= self.poll_soundtrack();
@@ -1864,6 +1880,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::DiscTarget(id, target) => self.set_disc_target(id, target)?,
             ShellCommand::Disc(id, choice) => self.choose_disc(id, choice, window)?,
             ShellCommand::FindHacks(id) => self.find_hacks(id)?,
+            ShellCommand::ExportPatchedRom => self.export_patched_rom(window)?,
             ShellCommand::FindLibraryHack(id, index) => self.find_library_hack(id, index)?,
             ShellCommand::RevealLibraryGame(id) => self.reveal_library_game(id)?,
             ShellCommand::Launch(id) => self.launch(id),

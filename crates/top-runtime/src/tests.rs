@@ -1153,8 +1153,11 @@ fn config_file_round_trips_bindings_and_unknown_values() {
     file.save().unwrap();
     drop(file);
     let default = std::fs::read_to_string(&path).unwrap();
-    let source = format!("future = {{ mode = 'arcade', flags = [2, 3] }}\n{default}");
-    let source = source.replacen("[[bindings]]", "[[bindings]]\nthreshold = 0.75", 1);
+    assert!(!default.contains("bindings"), "{default}");
+    let source = format!(
+        "future = {{ mode = 'arcade', flags = [2, 3] }}\n{default}\n\
+         [[bindings]]\nthreshold = 0.75\ncontrol = {{ Key = 44 }}\nport = \"One\"\nbutton = \"A\"\n"
+    );
     std::fs::write(&path, source).unwrap();
     #[cfg(unix)]
     let mode = restrict_mode(&path);

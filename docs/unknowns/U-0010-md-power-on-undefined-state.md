@@ -33,4 +33,4 @@ Self-measuring ROM (E1.7): at first boot before any writes, checksum and dump po
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+the VDP fills VRAM, CRAM and VSRAM with a repeatable pattern from a seed (`Ports::new` in `crates/top-vdp/src/ports.rs`), which the Mega Drive composition fixes at 0. 68000 work RAM and Z80 RAM start at zero (`crates/top-core/src/md/board.rs`). No hack is registered.

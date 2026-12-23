@@ -167,9 +167,9 @@
 //! [U-0713]: archived source
 //! [U-0712]: archived source
 //! [U-0714]: archived source
-use super::{open_image, read_image};
+use super::images;
 use sha1::{Digest, Sha1};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 pub use top_core::ngcd::{Board, Profile, Region};
 use top_core::ngcd::{Firmware, SYSTEM_ROM_LEN, ZOOM_ROM_LEN};
 
@@ -638,13 +638,13 @@ fn complete(
 /// # Errors
 /// Reports errors opening or reading the file.
 pub fn inspect(path: &Path) -> std::io::Result<Option<Entry>> {
-    let file = open_image(path)?;
-    let len = file.metadata()?.len();
+    let file = images::open(path)?;
+    let len = file.size();
     let role = [Role::System, Role::Zoom]
         .into_iter()
         .find(|role| len == role.size() as u64);
     let Some(role) = role else { return Ok(None) };
-    let bytes = read_image(file, len)?;
+    let bytes = images::read_exact(file, len)?;
     Ok(identify(CATALOG, role, bytes.len(), &digest(&bytes)))
 }
 
@@ -659,12 +659,9 @@ pub fn load(
 ) -> Result<Resolved, Diagnostic> {
     let read = |profile: Profile, role: Role, path: Option<&Path>| {
         path.map(|path| {
-            let file = open_image(path)
+            let file = images::open(path)
                 .map_err(|error| problem(CATALOG, request, profile, role, Cause::Io(error)))?;
-            let observed_len = file
-                .metadata()
-                .map_err(|error| problem(CATALOG, request, profile, role, Cause::Io(error)))?
-                .len();
+            let observed_len = file.size();
             if observed_len != role.size() as u64 {
                 return Err(problem(
                     CATALOG,
@@ -674,7 +671,7 @@ pub fn load(
                     Cause::WrongLength { observed_len },
                 ));
             }
-            read_image(file, role.size() as u64)
+            images::read_exact(file, role.size() as u64)
                 .map_err(|error| problem(CATALOG, request, profile, role, Cause::Io(error)))
         })
         .transpose()
@@ -688,6 +685,23 @@ pub fn load(
         entry,
         system,
         read(profile, Role::Zoom, zoom)?,
+    )
+}
+
+/// The catalogued images of the BIOS folder and its ZIP archives, loose files
+/// first ([`images::visit`]).
+#[must_use]
+pub fn scan(folder: &Path) -> Vec<(Entry, PathBuf)> {
+    const ROLES: [Role; 2] = [Role::System, Role::Zoom];
+    images::scan(
+        folder,
+        |len| ROLES.iter().any(|role| len == role.size() as u64),
+        |bytes| {
+            let digest = digest(bytes);
+            ROLES
+                .into_iter()
+                .find_map(|role| identify(CATALOG, role, bytes.len(), &digest))
+        },
     )
 }
 
