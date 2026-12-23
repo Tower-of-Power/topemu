@@ -227,6 +227,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod cartridge;
 mod input;
 mod machine;
 mod run;

@@ -161,8 +161,9 @@ pub use cartridge::{Cartridge, CartridgeError};
 pub use edge::{CartEdge, Claims, Driven, Select, Slot};
 #[cfg(feature = "identify")]
 pub use resolve::{
-    CandidateFamily, Fact, HeaderEvidence, HeaderRejection, Provenance, Resolution, ResolveError,
-    resolve, resolve_with_family_candidates,
+    AtariChoice, AtariResolution, AtariResolveError, CandidateFamily, Fact, HeaderEvidence,
+    HeaderRejection, Provenance, Resolution, ResolveError, resolve, resolve_atari_cartridge,
+    resolve_with_family_candidates,
 };
 pub use scheme::{Geometry, Scheme, SlotConstraint};
 

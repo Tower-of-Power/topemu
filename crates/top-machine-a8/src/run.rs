@@ -62,7 +62,28 @@ impl A8 {
         rom: RomImages,
         instance: NonZeroU64,
     ) -> Result<System<Self>, PowerOnError> {
-        let machine = Machine::new(config, rom).map_err(PowerOnError::Launch)?;
+        Self::from_machine(Machine::new(config, rom), instance)
+    }
+
+    /// Power on a resolved cartridge launch at local tick zero.
+    ///
+    /// # Errors
+    /// Refuses incompatible firmware or cartridge geometry, or a state layout
+    /// the kernel cannot represent.
+    pub fn power_on_with_cartridge(
+        config: Config,
+        rom: RomImages,
+        cartridge: &top_cart::a8::Resolution<'_>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, PowerOnError> {
+        Self::from_machine(Machine::with_cartridge(config, rom, cartridge), instance)
+    }
+
+    fn from_machine(
+        machine: Result<Machine, LaunchError>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, PowerOnError> {
+        let machine = machine.map_err(PowerOnError::Launch)?;
         let identity = machine.identity();
         let mut synced = Synced::new(machine, instance, &identity).map_err(PowerOnError::State)?;
         synced.set_cut(Time::md(0));
@@ -552,7 +573,7 @@ pub trait A8Ext {
     /// Rejects past or foreign ticks, a full queue, or provisional state.
     fn a8_keyboard(&mut self, at: Time, input: KeyboardInput) -> Result<(), InputError>;
 
-    /// Cold boot with the same firmware, seed and live panel levels.
+    /// Cold boot with the same firmware, cartridge, seed and live panel levels.
     ///
     /// The new instance starts at tick zero with a fresh input queue.
     ///
@@ -620,11 +641,7 @@ impl A8Ext for System<A8> {
             .and_then(|instance| instance.checked_add(1))
             .ok_or(PowerOnError::InstanceExhausted)?;
         let old = self.machine();
-        let mut fresh = A8::power_on(
-            old.params.config(),
-            old.board.rom_images().clone(),
-            instance,
-        )?;
+        let mut fresh = A8::from_machine(old.cold_boot(), instance)?;
         fresh.access(&owner::KEY).drive(|machine| {
             machine.console = old.console;
             machine.keyboard = old.keyboard;

@@ -4,6 +4,10 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 use top_cart::{identify as cartridge, sms};
 
+pub use top_cart::a8::{
+    AtariChoice, AtariResolution, AtariResolveError, Fact as XegsCartFact, resolve_atari_cartridge,
+};
+
 pub use cartridge::{
     CartridgeLaunch, DeclaredSystem, Family, FamilyCandidates, FamilyChoice, FamilyError,
     FamilyProvenance, FamilyResolution, Foreign, HEAD, PBC_KEY, PBC_LABEL, ROM_EXTENSIONS,
@@ -118,6 +122,64 @@ mod tests {
             resolve("test.rom"),
             Err(FamilyError::Foreign(Foreign::NotCartridge))
         );
+    }
+
+    #[test]
+    fn atari_cartridge_resolver_preserves_family_evidence_and_requests_raw_choices() {
+        use top_cart::{a8, a5200};
+
+        let mut image = vec![0; 16 + 0x8000];
+        image[..4].copy_from_slice(b"CART");
+        image[4..8].copy_from_slice(&12_u32.to_be_bytes());
+        let auto = AtariChoice::Auto;
+        assert!(matches!(
+            resolve_atari_cartridge(&image, auto, &[]),
+            Ok(AtariResolution::Xegs(resolution))
+                if resolution.scheme == a8::Scheme::Xegs32
+                    && resolution.provenance == a8::Provenance::Header
+        ));
+
+        image[4..8].copy_from_slice(&4_u32.to_be_bytes());
+        let legacy = a5200::resolve(&image, None).unwrap();
+        assert_eq!(legacy.provenance, a5200::Provenance::Header);
+        assert_eq!(
+            resolve_atari_cartridge(&image, auto, &[]),
+            Ok(AtariResolution::Atari5200(legacy))
+        );
+
+        image[11] = 1; // Bad checksum: 5200 header cannot settle the family.
+        for bytes in [&image[..], &image[16..]] {
+            assert!(matches!(
+                resolve_atari_cartridge(bytes, auto, &[]),
+                Err(AtariResolveError::Xegs(a8::ResolveError::AmbiguousFamily {
+                    candidates, ..
+                })) if candidates == [
+                    a8::CandidateFamily::Atari8Bit,
+                    a8::CandidateFamily::Other(Family::Atari5200)
+                ]
+            ));
+        }
+
+        let raw = &image[16..];
+        let choice = AtariChoice::Xegs(Some(12));
+        let Ok(AtariResolution::Xegs(resolved)) = resolve_atari_cartridge(raw, choice, &[]) else {
+            panic!("explicit XEGS mapper was refused");
+        };
+        let facts = [XegsCartFact {
+            sha1: resolved.sha1,
+            payload_len: raw.len(),
+            type_id: 5,
+        }];
+        assert!(matches!(
+            resolve_atari_cartridge(raw, auto, &facts),
+            Ok(AtariResolution::Xegs(resolution))
+                if resolution.scheme == a8::Scheme::Db32
+                    && resolution.provenance == a8::Provenance::Hash
+        ));
+        assert!(matches!(
+            resolve_atari_cartridge(&[0; 0x800], auto, &[]),
+            Ok(AtariResolution::Xegs(resolution)) if resolution.scheme == a8::Scheme::Standard2
+        ));
     }
 
     #[test]
