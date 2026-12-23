@@ -505,6 +505,7 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-huc6271/src/decoder.rs": {"Registers"},
     "crates/top-huc6272/src/scsi.rs": {"DriveState"},
     "crates/top-huc6272/src/state.rs": {"Bat"},
+    "crates/top-huc6280/src/cpu.rs": {"Block", "Snapshot"},
     "crates/top-jerry/src/peripheral.rs": {"Uart"},
     "crates/top-jerry/src/serial.rs": {"SerialInput"},
     "crates/top-k2ge/src/chip.rs": {"Sprite"},

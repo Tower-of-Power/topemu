@@ -88,7 +88,7 @@ enum Program {
     BlockFinish = 4,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
 struct Block {
     #[id(1)]
     source: u16,
@@ -100,20 +100,9 @@ struct Block {
     odd: bool,
 }
 
-impl Block {
-    /// No block transfer in progress. The instruction loads each field from its
-    /// operands before the first byte moves.
-    const IDLE: Self = Self {
-        source: 0,
-        destination: 0,
-        remaining: 0,
-        odd: false,
-    };
-}
-
 /// Complete CPU continuation. The board saves its memory, pins and devices
 /// at the same cut. Restoring this image performs no bus access.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
 pub struct Snapshot {
     #[id(1)]
     registers: Registers,
@@ -159,47 +148,6 @@ pub struct Snapshot {
     post_wait: u32,
     #[id(22)]
     effect_data: u8,
-}
-
-impl Snapshot {
-    /// The deterministic power-cycle image of specification section 1. Zeros
-    /// for state that RESET leaves undefined follow the reference (U-1600).
-    fn power_on() -> Self {
-        Self {
-            registers: Registers::default(),
-            speed: Speed::Low,
-            io: Io::default(),
-            mpr_latch: 0,
-            // At an instruction boundary. The fetch writes the row, opcode,
-            // address, operands and data latches before the program reads them.
-            program: Program::Fetch,
-            row: 0,
-            opcode: 0,
-            instruction_pc: 0,
-            operands: [0; 6],
-            pointer: [0; 2],
-            data: 0,
-            t_data: 0,
-            t_latch: false,
-            block: Block::IDLE,
-            // Every request is clear and none has been sampled or accepted.
-            irq_sample: 0,
-            nmi_level: false,
-            nmi_pending: false,
-            vector: 0,
-            // No bus cycle has started.
-            phase: Phase::Start,
-            remaining_ticks: 0,
-            post_wait: 0,
-            effect_data: 0,
-        }
-    }
-}
-
-impl Default for Snapshot {
-    fn default() -> Self {
-        Self::power_on()
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
