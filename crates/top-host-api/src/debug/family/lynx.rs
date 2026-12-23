@@ -15,6 +15,14 @@ pub trait LynxProbeExt: Probe {
     /// Returns `Refused` in integrity mode or with no debugger attached.
     fn lynx_mikey_view(&self) -> Result<LynxMikeyView, DebugError>;
 
+    /// Start or stop keeping Mikey's history: the timer clocks and the palette
+    /// writes with their scan-out position. Starting leaves integrity mode.
+    /// [`LynxMikeyView::history`] is present while it is kept.
+    ///
+    /// # Errors
+    /// Forwards the session's debugger admission errors.
+    fn set_lynx_mikey_history(&mut self, enabled: bool) -> Result<(), DebugError>;
+
     /// Whether sprite control block inspection is on.
     fn lynx_scb_inspection(&self) -> bool;
 
@@ -38,15 +46,17 @@ pub trait LynxProbeExt: Probe {
 pub enum LynxCommand {
     /// Start or stop sprite control block inspection.
     ScbInspection(bool),
+    /// Start or stop keeping Mikey's history.
+    MikeyHistory(bool),
 }
 
 impl LynxCommand {
-    /// Whether the command is admitted only at a stable pause. The command
-    /// does not need one.
+    /// Whether the command is admitted only at a stable pause. Neither
+    /// command needs one.
     #[must_use]
     pub const fn requires_pause(&self) -> bool {
         match self {
-            Self::ScbInspection(_) => false,
+            Self::ScbInspection(_) | Self::MikeyHistory(_) => false,
         }
     }
 
@@ -57,6 +67,7 @@ impl LynxCommand {
     pub fn apply(self, probe: &mut dyn LynxProbeExt) -> Result<(), DebugError> {
         match self {
             Self::ScbInspection(enabled) => probe.set_lynx_scb_inspection(enabled),
+            Self::MikeyHistory(enabled) => probe.set_lynx_mikey_history(enabled),
         }
     }
 }
