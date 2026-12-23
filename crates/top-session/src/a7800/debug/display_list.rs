@@ -37,7 +37,7 @@ impl Collect for Event {
 
 use alloc::{vec, vec::Vec};
 use top_core::a7800::{
-    MARIA_ACTIVE_DOT, MARIA_DMA_DOT, MARIA_LINE_CELLS, MariaFetchKind, MariaZone,
+    A7800Ext, MARIA_ACTIVE_DOT, MARIA_DMA_DOT, MARIA_LINE_CELLS, MariaFetchKind, MariaZone,
 };
 use top_host_api::{A7800DisplayListView, A7800DisplayObject, A7800DisplayRow, A7800DisplayZone};
 

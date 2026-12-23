@@ -35,7 +35,7 @@ impl Collect for Event {
 use alloc::{format, vec::Vec};
 use top_core::{
     System,
-    a7800::{A7800, BusMaster},
+    a7800::{A7800, A7800DebugExt, A7800Ext, BusMaster},
 };
 use top_host_api::{DebugError, ListingLine, Location, SourceRow, SourceView};
 use top_probe::mos6502;
