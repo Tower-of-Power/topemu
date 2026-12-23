@@ -134,7 +134,7 @@ impl SeatPort {
         self.shown.dropped_frames = self.video.dropped();
         self.shown.duplicated_frames = self.video.duplicated;
         driver::observe_session(session, &mut self.shown);
-        self.shown = driver::live_status(session, self.shown);
+        self.shown = driver::live_status(session, &self.shown);
         let failures = seat.save_failures();
         self.shown.save_failures = failures;
         *self.status.lock().unwrap_or_else(PoisonError::into_inner) = self.shown;
