@@ -410,6 +410,10 @@ impl Writer {
             DiagnosticEvent::MapperBank { register, data } => self.detail(format_args!(
                 "Cartridge mapper: bank register {register} ← {data:#04x}",
             )),
+            DiagnosticEvent::MissingRom { sha1 } => self.detail(format_args!(
+                "Cartridge: a ROM chip of this board is not loaded, SHA-1 {}",
+                super::hex(&sha1),
+            )),
             DiagnosticEvent::Pwm { running } => self.detail(format_args!(
                 "32X PWM {}",
                 if running { "started" } else { "stopped" },

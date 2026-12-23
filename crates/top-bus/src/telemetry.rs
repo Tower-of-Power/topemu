@@ -111,6 +111,10 @@ pub enum DiagnosticEvent {
     },
     FramebufferSwaps(u32),
     RvToggles(u32),
+    /// The board has a place for this ROM chip and the media leave it out.
+    MissingRom {
+        sha1: [u8; 20],
+    },
 }
 
 /// Opt-in event queue. Disabled by default, when every call is a no-op.
@@ -125,6 +129,7 @@ pub enum Signal {
     SubCpu,
     Fader,
     WordRam,
+    Media,
     Mute,
 }
 

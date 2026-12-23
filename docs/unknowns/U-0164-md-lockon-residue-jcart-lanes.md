@@ -33,4 +33,4 @@ Trace an original lock-on adapter with and without a top cart, with two differen
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+An empty lock-on edge drives nothing, so the bus keeps its residue. `$A130F1` writes reach both units (`crates/top-cart/src/lock_on.rs`). J-Cart TH takes bit 0 of the value the handler receives. Game Genie and Action Replay boards are not modelled. No hack is registered for this behaviour.

@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Cartridge edge connector and the chain of units behind it (ADR-0041 §2.2).
 //!
-//! A pass-through board, such as the XBAND modem, has its own cartridge edge.
+//! A pass-through board (XBAND modem, lock-on) has its own cartridge edge.
 //! It owns the cartridge plugged there by value, so one [`Cartridge`] is the
 //! whole chain. A [`SlotPath`] names a unit by its position in that chain.
 //! Nothing is plugged or pulled after power-on.
 
-use super::{Box, CartConfig, CartError, CartScalars, Cartridge, MemBlock, Stateful};
+use super::{
+    Beat, Box, CartConfig, CartError, CartScalars, Cartridge, CycleReq, Mapper, MemBlock, Stateful,
+    lock_on, xband,
+};
 
 /// Depth of a unit from the slot that owns the chain. It is bounded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -71,6 +74,26 @@ impl Cartridge {
         self.through = CartSlot::Cart(Box::new(cart));
         self.refresh_output_change();
         Ok(())
+    }
+
+    /// Whether this board leaves `addr` to the unit on its edge.
+    pub(super) fn selects_through(&self, addr: u32) -> bool {
+        let latches = &self.scalars.mapper;
+        match self.config.board.mapper {
+            Mapper::Xband => latches.xband_game_selected(),
+            Mapper::LockOnUnit { .. } => lock_on::shows_top(latches.control, addr),
+            _ => false,
+        }
+    }
+
+    /// The unit on this board's edge, if it is the one that answers at `addr`.
+    pub(super) fn selected_unit(&self, addr: u32) -> Option<&Self> {
+        self.through.cart().filter(|_| self.selects_through(addr))
+    }
+
+    /// The XBAND selector stays with the modem even while the game is selected.
+    pub(super) fn selector_write(&self, beat: Beat, req: &CycleReq) -> bool {
+        self.config.board.mapper == Mapper::Xband && xband::selector_write(beat, req)
     }
 
     /// The units of this chain from the console outwards, with their position.
