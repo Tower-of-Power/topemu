@@ -24,9 +24,9 @@
 //!   bench (§2.9).
 //! - A seat's own sound device, clock, playback settings, modem and achievement
 //!   hook are not used.
-//! - Rewind, fast-forward, cheats, a change of the devices in the ports and
-//!   the GDB server answer `Unsupported` on a seat, and a session in integrity
-//!   mode is refused.
+//! - Rewind, fast-forward, cheats, the command that changes the devices in the
+//!   ports and the GDB server answer `Unsupported` on a seat, and a session in
+//!   integrity mode is refused. A host event may still change an option.
 //! - Pacing uses the timer and the newest picture wins.
 use std::{
     io,
