@@ -58,3 +58,5 @@
 41555241 1 ff8a71261c4f0e15
 # Atari 8-bit 6520 PIA (ADR-0039, M-A8).
 50494120 1 9091989b8b03c95d
+# SH-2 without the retirement count and last interrupt time, which are observations (#195).
+53483220 6 24014dd882b00593
