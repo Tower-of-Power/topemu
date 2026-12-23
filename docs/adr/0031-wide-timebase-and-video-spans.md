@@ -6,7 +6,7 @@
 - Scope: Shared clocks, frame sinks, host video spans and canonical evidence
 - Basis: [ADR-0002](0002-timebase-and-scheduling.md),
   [ADR-0005](0005-presentation-enhancement-integrity.md) and the
-  [3DO timing audit](../../crates/top-core/src/tdo/board.rs) §7
+  [3DO timing audit](../../crates/top-machine-tdo/src/board.rs) §7
 
 ## Decision
 

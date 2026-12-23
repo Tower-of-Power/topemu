@@ -33,14 +33,14 @@ mod debug;
 mod display_list;
 mod dma;
 mod faults;
-mod gtia;
+pub(crate) mod gtia;
 mod memory;
 mod movie;
 mod observe;
 mod palette;
-mod pokey;
+pub(crate) mod pokey;
 mod present;
-mod rules;
+pub(crate) mod rules;
 mod state;
 mod symbols;
 #[cfg(test)]

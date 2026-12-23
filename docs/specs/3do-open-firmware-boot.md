@@ -18,9 +18,18 @@ from retail firmware.
   documentation listed in §1. The author must **not** write any ROM or core code
   for this contract. The implementer uses this file and the specifications on
   main only, and does not open the sources.
-- Read or observed: every value here was **read** in a source or derived from
-  one. **No value was observed** on a running console ROM, and no console ROM or
-  retail disc was opened for this work.
+- Read or observed: most values were **read** in a source. Values marked
+  **observed** come from the [disc survey](../research/tdo-boot-survey.md) of the
+  maintainer's private set: static reading of the boot components, and runs of
+  the disc kernels alone in a small ARM interpreter with stub devices. **No
+  console ROM was run.**
+
+> **Read this first: the entry form depends on the kernel version.** Kernels
+> before version 24 are entered with R6 = `0x100` and the label in R7. Version 24
+> needs `0x101` and boot data. A second split matters as much: kernels before
+> version 23 are **not relocatable**. The rule is in §5.2 and §4.3. It covers every
+> kernel in the survey. Versions outside it are
+> [U-3885](../unknowns/U-3885-tdo-kernel-entry-form-by-version.md).
 
 ---
 
@@ -40,6 +49,7 @@ Confidence marks:
 - **single-source**: only T says it.
 - **V+T**: both say it. T was written with knowledge of V, so this is not
   `consensus`. T adds experience with retail discs.
+- **observed**: seen in the survey, on real disc data but not on a console.
 - **inferred**: follows from cited facts, with the reasoning given.
 - **unknown**: linked to an unknown file.
 
@@ -207,8 +217,8 @@ Payload layout (V `dipir/cdromdipir.c:229-263`):
    image. The next file follows directly.
 3. A word 0 in the *address* position ends the list.
 
-The value of a non-zero address is **ignored**: the loader chooses the
-address. Sizes are multiples of 4, because the copy works in words
+The stock loader in V **ignores** the value of a non-zero address and chooses
+its own. The open ROM must honour it for a fixed kernel, §4.3. Sizes are multiples of 4, because the copy works in words
 (`:216-219`).
 
 Component `0x07` holds exactly three files in this order: kernel, operator,
@@ -218,25 +228,75 @@ accepts at most eight files in total (`:201-205`).
 ### 4.2 File image
 
 Each file starts with a 128-byte AIF header and a 128-byte 3DO header
-(V `kernel/includes/aif.h:131-190`). The loader needs:
+(V `kernel/includes/aif.h:131-190`).
+
+**The images are stored compressed and unpack themselves** (observed, all
+surveyed discs). The first header word is a branch to the image's own unpacker,
+which works in place when the file is entered. The loader does not unpack
+anything. It follows that the stored file is **smaller** than the sizes in the
+header, that code read before entry is not the final code, and that the memory
+after the stored file must be free up to the *memory size*. The unpacker does not
+write beyond the *memory size* (observed for the kernels).
+
+The loader needs:
 
 | Offset in image | Field |
 | --- | --- |
-| `0x14` | Size of the read-only part, header included |
+| `0x04` | Relocation word. A branch-with-link: the image relocates itself. A no-operation (`0xE1A00000`): it runs only at its base address |
+| `0x14` | Size of the read-only part, unpacked, header included |
 | `0x18` | Size of the read-write part |
 | `0x20` | Size of the zero-initialised part |
+| `0x28` | Base address the image was linked for |
+| `0x94` | Version, one byte |
+| `0x95` | Revision, one byte |
 | `0xA4` | 3DO flags: `0x08` launched, `0x10` keeps running without a disc, `0x20` accepts data discs |
 | `0xA8` | Stack size |
 | `0xC0` | 32-byte name |
 
-*Memory size* below means the sum of the first three sizes. The kernel's version
-and revision are bytes in the item node at the start of the 3DO header. The
-offsets are in the [Portfolio debugging specification](3do-portfolio-os-debug.md)
-§1. Stock reads the OS version of a disc from there and not from the record,
+*Memory size* below means the sum of the first three sizes.
+
+**Version and revision.** The 3DO header at `0x80` starts with an item node, and
+the two bytes are at `0x14` and `0x15` of that node, so at `0x94` and `0x95` of the
+image (V `kernel/includes/nodes.h:80-91`). The offsets are the same for every
+surveyed kernel, relocatable or fixed (observed). Among the fixed ones they read
+20.20, 20.21 and 21.10. Two older kernels hold 0 in both bytes: read 0.0 as "not
+filled in", and as older than 24. The headers are outside the compressed part, so
+the bytes are valid in the stored file, before entry (observed). Stock reads the OS version of a disc from there and not from the record,
 because the record's version can be missing or 0.0 (V
 `dipir/cdipir.c:1120-1145`).
 
 ### 4.3 Placement
+
+**Recommended rule: load every file at the address stored in front of it** (§4.1),
+for all discs. The stored addresses are consistent on all 622 surveyed discs, and
+the kernels ran from them (observed). Only two layouts exist:
+
+| File | Fixed kernel | Relocatable kernel |
+| --- | --- | --- |
+| Helper code | `0x1E000` | `0x14000` |
+| Kernel | `0x10000` | `0x18000` |
+| Operator | `0x20000` | `0x28000` |
+| Filesystem | `0x28000` | `0x38000` |
+
+Both are free of overlap for the *memory sizes* in the survey, including 10 KiB of
+stacks below the kernel. The search described below finds the operator and
+filesystem of a relocatable kernel at these addresses (inferred from their sizes).
+Still clear the gaps, taking the files in address order, and refuse a disc whose addresses fail the checks of §4.7.
+
+The rest of this section describes the constraints, and what stock does instead.
+The kernel's relocation word separates two cases.
+
+**Fixed kernel** (word `0x04` is a no-operation; versions before 23, observed).
+The stored addresses are the only possible ones. The kernel's equals its base
+address.
+
+The kernel's stacks take up to 10 KiB below `0x10000`. The resident part, its stack,
+the label and the boot data must therefore end at or below `0xD800` (observed).
+How V would load such a kernel is not shown: it ignores the stored addresses, but
+it would run a newer kernel from the ROM instead.
+
+**Relocatable kernel** (word `0x04` is a branch; versions 23 and 24, observed). The
+stock loader chooses the addresses as follows.
 
 Stock uses `0xA0000` as a scratch area of up to `0x100000` bytes for the stored
 component, then copies each file to its place (V `dipir/dipir.h:44-45`). The open
@@ -260,7 +320,7 @@ the start of the next (`:313-335`). That covers the zero-initialised parts of al
 files except the last. The open ROM should clear that one as
 well, from the end of the stored file to the end of its *memory size*.
 
-**How the kernel finds the others** (V `kernel/mem.c:677-715`, `:1150-1205`). It
+**How a relocatable kernel finds the others** (V `kernel/mem.c:677-715`, `:1150-1205`). It
 gets no pointer to them. It rounds up the end of its own image to a page and
 compares, page by page, the 32-byte name at `0xC0` with `Operator`, ignoring
 case. From the operator it searches for `FileSystem` in the same way. If one is
@@ -298,15 +358,15 @@ discs (V `kernel/includes/miscfunc.h:14-30`, `kernel/miscfuncs.c:71-93`,
 - It must be in **writable** RAM for the whole session. The kernel patches a
   known defect in it.
 
-**Old-form class.** The earliest discs have only record `0x0F`. Its payload is
-not usable, and stock instead takes the functions out of the disc's kernel image
-at fixed positions (V `dipir/cdromdipir.c:886-1038`). The positions are not
-recorded here, on purpose. How many discs belong to the class is unknown
-([U-3887](../unknowns/U-3887-tdo-old-helper-code-discs.md)). A clean route exists:
-the 14 functions are ordinary and specified by their names, so the ROM could
-supply **its own** helper library. Whether such a kernel accepts it is not
-verified. Until T3 decides, the open ROM refuses these discs with a message that
-names the reason.
+**Old-form class.** Three surveyed discs have only record `0x0F`, whose payload is
+not usable. Stock takes the functions out of the disc's kernel image at fixed
+positions instead (V `dipir/cdromdipir.c:886-1038`). The positions are not
+recorded here, on purpose. All three carry kernel 0.0, which ignores R8 and did
+not call the helper code in the survey run (observed). The first thing to try is
+therefore to load the kernel, operator and filesystem without any helper code and
+pass 0 in R8. Whether such a disc then boots is
+[U-3887](../unknowns/U-3887-tdo-old-helper-code-discs.md). For any other kernel the
+helper code is required.
 
 ### 4.5 Splash picture
 
@@ -334,10 +394,12 @@ rely on, and must check before copying (inferred requirements):
 
 - record offset and size inside the volume; size at least 64 + 8 + 4;
 - file size at least 256, a multiple of 4, and inside the payload;
-- read-only + read-write size not larger than the stored file size;
+- *memory size* not smaller than the stored file size, and below 1 MiB (the files are
+  compressed, so the header sizes are normally the larger ones);
 - placed files inside DRAM, without overlap with the resident part, the scratch
   area in use, or each other;
-- three files in `0x07`, with the operator and filesystem names of §4.3.
+- three files in `0x07`. Check the names of §4.3 only for a relocatable kernel:
+  the name fields of older images are empty (observed).
 
 ## 5. Kernel entry
 
@@ -356,13 +418,15 @@ Sources: V `kernel/startup.s:30-283`, `dipir/cdipir.c:669-699`,
 | R7 | Pointer, §5.2 |
 | R8 | Address of the helper code. 0, or 16 MiB and above, selects a fixed address built into the kernel, so always pass the real one |
 | R14 | A return address on stock. The kernel does not return |
-| R13 and other registers | Not used. The kernel sets the stacks of all modes |
+| R13 | **Must** point to the top of a free stack of at least 1 KiB. The unpacker saves registers there before the kernel sets its own stacks. It used about 820 bytes (observed) |
+| Other registers | Not used |
 | Word `0x28` | Kernel image address, written before entry |
 
-The kernel puts 8 KiB of stacks directly below its image, for FIQ, IRQ,
+The kernel puts its stacks directly below its image, 8 KiB in V and up to 10 KiB
+in other versions (observed), for FIQ, IRQ,
 supervisor, abort and undefined modes, and fills them at once. §4.3 reserves the
-space, provided that the header's stack size is at least 8 KiB. For a smaller
-value the open ROM should reserve 8 KiB (inferred).
+space, provided that the header's stack size is large enough. For a smaller
+value the open ROM should reserve 10 KiB (inferred).
 
 ### 5.2 Boot form
 
@@ -377,21 +441,30 @@ R6 is a mode value, optionally combined with bit 0:
 | bit 0 set | R7 points to boot data (§5.3) |
 | bit 0 clear | R7 points to the volume label. An older form |
 
-Stock V passes `0x101`. Two facts make this the most delicate value of the boot:
+The form to use, from running the start of every kernel in the survey (observed):
 
-- The kernel in V **needs** the new form. It accepts the old one in its startup
-  code, but its main routine then leaves the volume name at `rom`, because it
-  reads the label address only through the boot data (V `kernel/main.c:205-225`).
-  The disc then boots as if there were no disc.
-- A kernel older than the new form probably compares R6 with `0x100` exactly, and
-  would take `0x101` for a debugger (inferred: V marks one use of R7 "old" and the
-  other "new"). On stock, each disc's bootstrap was made with its kernel, so the
-  two matched (inferred from the disc layout, which stores both). A newer ROM loader that enters an old disc kernel would
-  meet the same problem, but V does not show how it is avoided.
+| Kernel version in the image header | R6 | R7 | Kernel |
+| --- | --- | --- | --- |
+| 0.0 (empty field), 20.20, 20.21, 21.10 | `0x100` | Label | Fixed |
+| 23.10 | `0x100` | Label | Relocatable |
+| 24.225, 24.226 | `0x101` | Boot data | Relocatable |
 
-The kernel version at which the form changed is unknown
-([U-3885](../unknowns/U-3885-tdo-kernel-entry-form-by-version.md)). The ROM needs
-both forms and a rule to choose. T2 must collect it before the loader is written.
+What goes wrong with the other form:
+
+- A kernel before 24 compares R6 with exactly `0x100`. With `0x101` it takes the
+  debugger path and does not install all vectors (observed).
+- A version 24 kernel accepts `0x100` in its startup code, but then leaves the
+  volume name at `rom`, because its main routine reads the label only through the
+  boot data (V `kernel/main.c:205-225`; confirmed by a run). The disc then boots as
+  if there were no disc.
+
+**Rule.** Version 24 or later: new form. Anything else: old form. Read the version
+from the image header (§4.2), because the record of older discs says 0.16. The
+fields of the header are outside the compressed part. For a version that is not in
+the table the rule is a guess, U-3885: show the version on a diagnostic screen.
+
+R8 is passed in both forms. Versions 0.0 and 21.10 ignore it, which is one more
+reason to load the helper code at its stored address.
 
 ### 5.3 Boot data
 
@@ -451,7 +524,7 @@ entry points are a table of words at `0x200`. Each is one ARM branch, except slo
 | 4 | `0x210` | Set system information (tag, value, size) | Kernel defaults |
 | 5 | `0x214` | Correct a CD sector in software (buffer) | Treated as result 0 |
 | 6 | `0x218` | Data: number of slots, 11 | See below |
-| 7–9 | `0x21C`–`0x224` | Open, read, close a ROM component | — |
+| 7–9 | `0x21C`–`0x224` | Open, read, close a ROM component | No caller in the kernel, see below |
 | 10 | `0x228` | Version of the disc's system, `major << 8 | minor` | Kernel's own version |
 
 **Table size** (V `kernel/drivers.c:198-228`). If one of slots 3 to 6 is zero, the
@@ -475,8 +548,57 @@ privileged folios and drivers do not start otherwise. This must be part of the
 authentication policy recorded by T3: the user-visible claim is "not
 authenticated", although this internal call answers yes.
 
-**Slot 3** (V `kernel/sysinfo.c:23-129`). Replies `0xFFFFFFFF` (unknown tag) and
-`0xFFFFFFFE` (unsupported) also select the kernel's defaults. The defaults
+**Slot 3, form of a reply** (V `kernel/sysinfo.c:23-129`,
+`dipir/romsysinfo.c:161-164`, `:208-258`, `:441-515`). Arguments: tag in R0, buffer
+address in R1, buffer size in bytes in R2.
+
+- **R0 is the answer.** The kernel hands it to its caller unchanged. There is no
+  separate status. What R0 means depends on the tag: a value, a set of bits, or a
+  status.
+- Two R0 values are not answers: `0xFFFFFFFF` (unknown tag) and `0xFFFFFFFE`
+  (unsupported). Both select the kernel's default for that tag.
+- **The buffer carries extra data, for some tags only.** Write it only when R1 is
+  not zero and R2 is at least the size of the data. Otherwise leave it alone and
+  return the same R0.
+- For a tag whose R0 is only a status, 0 means success, unless the table says
+  otherwise.
+
+| Tag | R0 | Buffer |
+| --- | --- | --- |
+| `0x10001` field frequency | The frequency: 60 or 50 | Not used |
+| `0x10002` platform | 0, success | 4 bytes: manufacturer, chip, version, revision |
+| `0x10007` second ROM address | 0, success | One word, the address |
+| `0x20004` display support | The bits below | Not used. The graphics folio passes address 0 and size 0 |
+| `0x20009` horizontal delay | 1, supported | One word, the value |
+| `0x30002` ROM filesystem | 1 supported, **0 not supported** | One word, the address, only when supported |
+| `0x40001` audio output | 1, present | One word, the output type |
+| `0x40003` DSPP clock | 1, success | One word, the clock in Hz |
+
+So the open ROM answers `0x10001` with R0 = 60, and `0x30002` with R0 = 0, and
+writes no buffer for either. A 0 here is a real answer and does not select the
+default. The one caller of `0x30002` found in V compares R0 with 1 and otherwise
+does not set up the ROM filesystem (V `app/oper/ramdevice.c:132-141`). No caller of
+`0x10001` was found in V, and the ROM variants in V answer it "unsupported", so 60
+is this project's choice and not stock behaviour (inferred).
+
+Bits of `0x20004` (V `kernel/includes/sysinfo.h:123-129`):
+
+| Standard | Supported | Default | Current |
+| --- | --- | --- | --- |
+| NTSC | 0 | 8 | 16 |
+| PAL | 1 | 9 | 17 |
+
+| Board | R0 |
+| --- | --- |
+| NTSC only | `0x00010101` |
+| PAL only | `0x00020202` |
+| Both, running as PAL | `0x00020203` |
+
+The ROM variants in V whose board can do both set both "supported" bits. Which form
+a given PAL console's stock ROM returns is not known. The graphics folio tests the
+PAL default bit first, so both PAL forms select PAL.
+
+**Slot 3, which tags to answer.** The defaults
 describe the first target, with two exceptions worth an own answer:
 
 | Tag | Default | Open ROM, FZ-1 USA |
@@ -501,6 +623,19 @@ interlace pins. The open ROM may answer `0xFFFFFFFF` to everything.
 
 **Slot 5.** The first target's drive corrects errors itself, so 0 is
 sufficient (inferred: V selects software correction only for the Anvil variant, `dipir/GNUmakefile:39-121`).
+
+**Slots 7 to 9** (V `dipir/cdipir.c:887-947`). A ROM without components returns 0
+from all three:
+
+| Slot | Arguments | R0 | With no components |
+| --- | --- | --- | --- |
+| 7 open | Subsystem, component type | A handle, or 0: no such component | 0 |
+| 8 read | Handle, offset, length, buffer | Number of bytes copied | 0, and the buffer is left alone |
+| 9 close | Handle | No result | Return. R0 is ignored |
+
+No caller was found in the kernel, the operator or the folios of V. The services are
+for DIPIR and for the code it loads. The kernel therefore has no
+"no such component" test of its own. The 0 is the contract of the service itself.
 
 **Slot 10.** 0 is taken to mean version 1.0 (V `kernel/drivers.c:240-274`). Return
 the version from the disc kernel's header, §4.2.
@@ -621,7 +756,7 @@ it. *Free* means that the system sets it itself before use.
 | `MCTL` refresh and bus bits | **Must** be valid. No later code sets them. The stock value is not in V: [U-3817](../unknowns/U-3817-tdo-handoff-madam-clio-drive.md) | V `kernel/startup.s`, `kernel/main.c` |
 | `MCTL` `FENCEEN` | Free. The kernel sets it | V `kernel/main.c`, `kernel/fence.c` |
 | Fence bounds | Free. The kernel loads them for each task | V `kernel/fence.c:57-103` |
-| `MCTL` `VSCTXEN`, `CLUTXEN` | On in V. The line that would restore the old value before entry is disabled. See §8.3 | V `dipir/cdromdipir.c:581-583`, `:828` |
+| `MCTL` `VSCTXEN`, `CLUTXEN` | Any. The kernel sets both early, §8.3 | V `dipir/cdromdipir.c:581-583`, `:828` |
 | `MCTL` `PLAYXEN`, `SLIPXEN` | Off | V `app/oper/duckandcover.c:27-49` |
 | `SLTIME` | **Must** be valid. Neither kernel, graphics folio nor operator sets it in full. Stock value unknown, U-3817 | V, search of all three |
 | Abort bits | Free. The kernel clears them | V `kernel/main.c:150-155` |
@@ -654,18 +789,26 @@ mode is not a hard requirement (inferred).
 
 | Item | Requirement | Citation |
 | --- | --- | --- |
-| Display list and frame buffer | A valid list in VRAM while video DMA is on. Stock keeps a 320 × 240 × 16 buffer 256 KiB below the end of VRAM | V `dipir/display.c:49-58` |
+| Display list and frame buffer | **Must**: a valid list in VRAM, and the display list pointer set to it. Stock keeps a 320 × 240 × 16 buffer 256 KiB below the end of VRAM | V `dipir/display.c:49-58` |
+| Video gates | The kernel sets `CLUTXEN` and then `VSCTXEN` while it starts its I/O, long before the graphics folio runs. It keeps the other `MCTL` bits and writes no list pointer | V `kernel/fence.c:121-131`, `kernel/vdl.c:148-166`; observed for all surveyed kernels |
 | Replacement | The graphics folio builds its own lists, points the hardware to them and then sets `CLUTXEN` and `VSCTXEN` | V `graphics/intgraf.c:618-659` |
 | `HDELAY` | **Must** be set. The folio reads the register and keeps the value. Constants in V: `0xC6` NTSC, `0x182` and `0x102` for the two PAL modes | V `graphics/intgraf.c:302-334`, `:540-552` |
 | Video encoder | **Must** be set up. Not in V: [U-3818](../unknowns/U-3818-tdo-handoff-video-audio.md) | — |
 
-Between kernel entry and the folio's start, all of VRAM is free memory (§4.3), so
-a list left there can be overwritten while the hardware still follows it. The
-comments in V also say that older systems expect video to be **off** at entry,
-while its code leaves it on (`dipir/cdipir.c:679`, `:1964`). Switching both gates off
-just before entry is safe for both: the folio switches them on without looking at
-the old state. The picture goes black for that time. This is the recommended
-handoff (inferred); that stock differs is U-3818.
+The ROM therefore cannot avoid the problem by switching video off before entry: the
+kernel switches it on again and follows whatever list the pointer names. The ROM
+must hand over a list that stays valid until the graphics folio replaces it.
+
+All of VRAM is free memory for the kernel (§4.3), so the list can in principle be
+overwritten. The kernel starts its allocation structures at the **bottom** of VRAM
+(observed). Put the frame buffer where stock has it, 256 KiB below the end, because
+the kernel uses that address for its own messages, and put the list directly
+above the buffer. 320 × 240 × 16 leaves about 108 KiB there (inferred). A list whose
+last entry points to itself is the simplest one to keep valid.
+
+The comments in V that the system expects video to be off
+(`dipir/cdipir.c:679`, `:1964`) sit beside disabled code and match no surveyed
+kernel. Both gates on or both off at entry give the same result.
 
 ### 8.4 Audio
 
@@ -698,25 +841,25 @@ Differences that V selects when a ROM is built (V `dipir/GNUmakefile:39-121`,
 
 | Item | File |
 | --- | --- |
-| Boot form (`0x100` or `0x101`) by kernel version | [U-3885](../unknowns/U-3885-tdo-kernel-entry-form-by-version.md) |
+| Boot form and placement for kernel versions outside the survey | [U-3885](../unknowns/U-3885-tdo-kernel-entry-form-by-version.md) |
 | Discs whose own kernel stock replaces with a newer ROM kernel | [U-3886](../unknowns/U-3886-tdo-superseded-disc-kernels.md) |
 | Discs with only the old-form helper code | [U-3887](../unknowns/U-3887-tdo-old-helper-code-discs.md) |
 | Value of the data-disc flag | [U-3888](../unknowns/U-3888-tdo-data-disc-flag-value.md) |
 | Applications that read ROM content | [U-3814](../unknowns/U-3814-tdo-disc-os-rom-dependencies.md) |
 | Stock `MCTL` and `SLTIME` values | [U-3817](../unknowns/U-3817-tdo-handoff-madam-clio-drive.md) |
-| Stock display list, encoder setup, video gates | [U-3818](../unknowns/U-3818-tdo-handoff-video-audio.md) |
+| Stock display list and encoder setup | [U-3818](../unknowns/U-3818-tdo-handoff-video-audio.md) |
 | Checks by firmware hash | [U-3819](../unknowns/U-3819-tdo-firmware-disc-acceptance-by-model.md) |
 
 ## 11. Go or no-go inputs
 
 Input for T3. This section takes no decision. A disc can match several rows; the
-least favourable one applies. **No row has a disc count**: that is T2.
+least favourable one applies. Counts are in the [disc survey](../research/tdo-boot-survey.md).
 
 | Class, by what the disc requires from the ROM | Covered by this path | Open point |
 | --- | --- | --- |
-| 1. Own kernel newer than any ROM kernel, helper code `0x10`, no ROM content | **Yes.** Loader, entry, services and warm DIPIR are specified | Boot form, U-3885 |
-| 2. Same, but a stock ROM would run its own newer kernel instead | **Loadable.** The disc carries a complete system (§4.6). Behaviour on that system is not proven | U-3886, U-3885 |
-| 3. Only old-form helper code | **No.** Possible with an own helper library, not verified | U-3887 |
+| 1. Own kernel newer than any ROM kernel, helper code `0x10`, no ROM content | **Yes.** Loader, entry, services and warm DIPIR are specified. The boot form is known for every surveyed kernel | Versions outside the survey, U-3885 |
+| 2. Same, but a stock ROM would run its own newer kernel instead | **Loadable.** The disc carries a complete system (§4.6). Behaviour on that system is not proven | U-3886 |
+| 3. Only old-form helper code | **Possibly.** The only kernel seen in this class did not call the helper code | U-3887 |
 | 4. Kernel from disc, but the application reads files of the ROM filesystem or a module that exists only in ROM | **No.** Not estimated. The boot itself needs no such module: in disc mode the system takes its folios, drivers and tasks from the boot volume (V `app/oper/operator.c:219-263`, `:415-435`) | U-3814 |
 | 5. Needs the font in the second ROM | **No.** Not estimated. An original font would be a separate product | U-3814 |
 | 6. Needs the ROM's own kernel, because the older one on the disc does not work for it | **No.** Not estimated. It needs an open Portfolio | U-3886 |
@@ -734,8 +877,8 @@ Facts that speak for the path:
 
 Facts that speak against it, or must be settled first:
 
-- The boot form can be wrong for a whole range of kernel versions. T2 must settle
-  U-3885 before the loader is written.
+- Older kernels run only at fixed addresses (§4.3), which limits the resident part
+  to `0xD800`.
 - The kernel's signature question must be answered "valid" for files nobody
   checked. ADR-0026 must allow that explicitly.
 - Four stock settings are not in any source read: `MCTL` refresh bits, `SLTIME`,
@@ -744,8 +887,5 @@ Facts that speak against it, or must be settled first:
 - Vendor source is one snapshot. Every contract here should be confirmed on a
   stock boot before the code of T5 and T6 is accepted.
 
-What T2 should record for each disc, by hash only: presence of records `0x07`,
-`0x10`, `0x0F` and `0x17`; kernel version from the image header and from the
-record; volume flags; whether the kernel tests bit 0 of R6; and, on a stock boot,
-the R6 value at entry, whether the kernel came from disc or ROM, and reads of the
-ROM area after entry.
+Still to record, on a stock boot and by hash only: R6 and R7 at entry, whether the
+kernel came from disc or ROM, and reads of the ROM area after entry.

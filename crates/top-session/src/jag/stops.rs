@@ -18,7 +18,7 @@ use super::{
     metrics::{Load, Profile},
     video_debug::Recorder,
 };
-use crate::M68K;
+use crate::{M68K, debug::memory_search::Search};
 
 const WRITES: usize = 32_768;
 pub(super) const OP: SourceId = SourceId(debug::OP as u32 + 32);
@@ -187,6 +187,7 @@ pub(super) struct Debug {
     pub load: Option<Box<Load>>,
     pub bus_timeline: Option<Box<Load>>,
     pub profile_epoch: u64,
+    pub search: Option<Search>,
     next_id: RuleId,
     progress: Progress,
     trial: Progress,
@@ -249,6 +250,7 @@ impl Debug {
     }
 
     pub fn restored(&mut self, cut: Time, hold: (Option<u8>, u64)) {
+        self.search = None;
         self.invalidate_resume();
         self.progress = Progress::default();
         self.trial = Progress::default();

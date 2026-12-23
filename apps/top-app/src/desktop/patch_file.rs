@@ -1,21 +1,24 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Applies an IPS, BPS or UPS file from the player's disk to a game, in
-//! memory. The patched image starts the way an entry of the ROM hacks browser
-//! does, so its own hash names its saves, states and settings, and neither the
-//! game's file nor the patch is written.
+//! Applies an IPS, BPS, UPS or xdelta file from the player's disk to a game, in
+//! memory. The file may be a ZIP that holds one of them. The patched image
+//! starts the way an entry of the ROM hacks browser does, so its own hash names
+//! its saves, states and settings, and neither the game's file nor the patch is
+//! written.
 use super::{
     Desktop,
     hack_browser::{Base, Patched, Target},
 };
-use crate::launch;
+use crate::{launch, patch_text};
 use std::{
-    fs::File,
-    io::{self, Read as _},
+    io,
     path::Path,
     sync::mpsc::{Receiver, TryRecvError},
     thread,
 };
-use top_content::patch::{self, PatchFormat};
+use top_content::{
+    patch,
+    patch_file::{self, PatchFile},
+};
 use top_i18n::t;
 use top_runtime::{config::Config, input::InputProvider};
 use top_ui::game_list::GameId;
@@ -24,10 +27,10 @@ use top_ui::game_list::GameId;
 pub(super) type Choice = Receiver<io::Result<Option<Applied>>>;
 
 pub(super) struct Applied {
-    patched: Patched,
-    key: String,
+    pub patched: Patched,
+    pub key: String,
     /// IPS has no checksum, so a wrong base goes unnoticed.
-    unchecked: bool,
+    pub unchecked: bool,
 }
 
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
@@ -94,17 +97,21 @@ fn apply(target: &Target, config: &Config, path: &Path) -> io::Result<Applied> {
     if !launch::is_single_rom(&target.source) {
         return Err(io::Error::other(t!("shell-notice-patch-not-one-rom")));
     }
-    let patch = read_patch(path)?;
+    let PatchFile {
+        title,
+        bytes: patch,
+    } = patch_file::read(path)?;
     let format = patch::detect(&patch)
         .ok_or(patch::PatchError::UnknownFormat)
-        .map_err(io::Error::other)?;
+        .map_err(|error| io::Error::other(patch_text::patch(&error)))?;
     let Base {
         source,
         bytes: base,
         card,
         ..
     } = Base::read(target, config)?;
-    let bytes = patch::apply(format, &base, &patch).map_err(io::Error::other)?;
+    let patch::Applied { bytes, checked } = patch::apply_reporting(format, &base, &patch)
+        .map_err(|error| io::Error::other(patch_text::patch(&error)))?;
     if bytes == *base {
         return Err(io::Error::other(t!("shell-notice-patch-no-change")));
     }
@@ -112,29 +119,13 @@ fn apply(target: &Target, config: &Config, path: &Path) -> io::Result<Applied> {
         key: crate::game_key(&bytes),
         patched: Patched {
             source,
-            title: path
-                .file_stem()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-                .into_owned(),
+            title,
             bytes,
+            lineage: vec![launch::sha256(&base), launch::sha256(&patch)],
             card,
         },
-        unchecked: format == PatchFormat::Ips,
+        unchecked: !checked,
     })
-}
-
-/// Read a patch no larger than the largest image one may produce.
-fn read_patch(path: &Path) -> io::Result<Vec<u8>> {
-    let limit = patch::MAX_OUTPUT_BYTES;
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(limit as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > limit {
-        return Err(io::ErrorKind::FileTooLarge.into());
-    }
-    Ok(bytes)
 }
 
 #[cfg(test)]

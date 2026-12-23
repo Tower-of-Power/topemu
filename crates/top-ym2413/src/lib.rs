@@ -1391,7 +1391,7 @@ const fn carrier(slot: u8) -> bool {
     (slot / 3) & 1 != 0
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Channel {
     low: u8,
     control: u8,
@@ -1400,6 +1400,16 @@ struct Channel {
 
 pod_struct!(Channel { 1 => low: u8, 2 => control: u8, 3 => instrument_volume: u8 });
 
+impl Channel {
+    /// `IC` clears the register file ([Reset](crate#reset), C5): key off,
+    /// F-number 0, instrument 0 (the user patch), volume attenuation 0.
+    const COLD: Self = Self {
+        low: 0,
+        control: 0,
+        instrument_volume: 0,
+    };
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Voice {
     Modulator,
@@ -1407,7 +1417,7 @@ enum Voice {
     PercussionModulator,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Patch {
     fnum: u16,
     block: u8,
@@ -1425,6 +1435,18 @@ pod_struct!(Patch {
 });
 
 impl Patch {
+    /// No operator has been captured yet; every field reads 0 (C16c).
+    const COLD: Self = Self {
+        fnum: 0,
+        block: 0,
+        flags: 0,
+        wave_feedback: 0,
+        total_level: 0,
+        ksl: 0,
+        attack_decay: 0,
+        sustain_release: 0,
+    };
+
     fn capture(channel: Channel, bytes: [u8; 8], voice: Voice) -> Self {
         let carrier = voice == Voice::Carrier;
         let half = usize::from(carrier);
@@ -1473,7 +1495,7 @@ impl Patch {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Lfo {
     am_word: u16,
     am_down: bool,
@@ -1491,6 +1513,21 @@ pod_struct!(Lfo {
 });
 
 impl Lfo {
+    /// The die schedule's reset (C10c, C16c). What a real `IC` pulse leaves
+    /// here is U-0487.
+    const COLD: Self = Self {
+        am_word: 0,
+        // Counting up.
+        am_down: false,
+        am_carry: 0,
+        am_step: false,
+        am_level: 0,
+        sample: 0,
+        vibrato: 0,
+        // The first shift inserts a 1, so the register cannot stick at 0.
+        noise: 0,
+    };
+
     fn clock(&mut self, step: u8, test: u8) {
         let fast = test & 8 != 0;
         let reset = test & 2 != 0;
@@ -1540,7 +1577,7 @@ impl Lfo {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LogSample {
     code: u16,
     negative: bool,
@@ -1549,7 +1586,13 @@ struct LogSample {
 
 pod_struct!(LogSample { 1 => code: u16, 2 => negative: bool, 3 => wave_bits: u8 });
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+impl Default for LogSample {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Exponent {
     mantissa: i16,
     shift: u8,
@@ -1563,6 +1606,14 @@ pod_struct!(Exponent {
 });
 
 impl LogSample {
+    /// The absent sample a savestate decodes into. The chip itself starts with
+    /// no sample at all.
+    const EMPTY: Self = Self {
+        code: 0,
+        negative: false,
+        wave_bits: 0,
+    };
+
     fn new(index: u16, wave_bits: u8) -> Self {
         let low = index as u8;
         let quarter = if index & 0x100 == 0 { low } else { !low };
@@ -1586,6 +1637,16 @@ impl LogSample {
 }
 
 impl Exponent {
+    /// Mantissa 0 until the first operator reaches this stage. Raw-silence is
+    /// not inferred from the levels of 127 (C16c, U-0487).
+    const COLD: Self = Self {
+        mantissa: 0,
+        shift: 0,
+        negative: false,
+        wave_bits: 0,
+        silent: false,
+    };
+
     const fn linear(self, carrier_style: bool) -> i16 {
         let half_wave = self.wave_bits & (if carrier_style { 0x10 } else { 0x08 }) != 0;
         let shift = if self.silent || (self.negative && half_wave) {
@@ -1612,25 +1673,23 @@ struct Rhythm {
     replays: [i16; 5],
 }
 
-impl Default for Rhythm {
-    fn default() -> Self {
-        Self {
-            mode: 0,
-            delay: 0,
-            record: 6,
-            hat_phase: 0,
-            cymbal_phase: 0,
-            replays: [0; 5],
-        }
-    }
-}
-
 pod_struct!(Rhythm {
     1 => mode: u8, 2 => delay: u8, 3 => record: u8,
     4 => hat_phase: u16, 5 => cymbal_phase: u16, 6 => replays: [i16; 5],
 });
 
 impl Rhythm {
+    /// Rhythm off (C16c).
+    const COLD: Self = Self {
+        mode: 0,
+        delay: 0,
+        // Parked past the last drum, the top cymbal.
+        record: 6,
+        hat_phase: 0,
+        cymbal_phase: 0,
+        replays: [0; 5],
+    };
+
     fn age(&mut self, mode: Option<u8>, step: u8) {
         self.record = (self.record + 1).min(6);
         self.delay = (self.delay >> 1) | (self.delay & 0x80);
@@ -1726,7 +1785,7 @@ pub enum OutputSource {
 
 /// The complete YM2413 image, including pending bus writes and all in-flight
 /// pipeline values. Its [`top_state::Pod`] encoding supports mid-sample saves.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ym2413 {
     step: u8,
     channels: [Channel; 9],
@@ -1759,10 +1818,44 @@ pod_struct!(Ym2413 {
     19 => drive: i16, 20 => pins: [i16; 2],
 });
 
+impl Default for Ym2413 {
+    fn default() -> Self {
+        Self::COLD
+    }
+}
+
 impl Ym2413 {
+    /// The cold digital image of [Reset](crate#reset) (C16c). It is the die
+    /// schedule's reset. What a real `IC` pulse clears beyond the registers is
+    /// U-0487.
+    pub const COLD: Self = Self {
+        step: 0,
+        channels: [Channel::COLD; 9],
+        user_patch: [0; 8],
+        test: 0,
+        phase: [0; STEPS as usize],
+        phase_base: 0,
+        increment: 0,
+        patch: Patch::COLD,
+        envelope: Envelope::COLD,
+        lfo: Lfo::COLD,
+        bus: Bus::COLD,
+        // No operator has reached the logarithm stage yet.
+        log: None,
+        exponent: Exponent::COLD,
+        linear: 0,
+        feedback: [[0; 2]; 9],
+        feedback_sum: 0,
+        modulator: 0,
+        rhythm: Rhythm::COLD,
+        drive: 0,
+        // Both latches hold 0 until a pin driver runs.
+        pins: [0; 2],
+    };
+
     /// Install the cold digital image.
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self::COLD;
     }
 
     /// The operator step due on the next clock call.
@@ -1888,7 +1981,7 @@ impl Ym2413 {
         // read. U-0487: provisionally keep a zero exponent during pipeline fill.
         self.exponent = self
             .log
-            .map_or_else(Exponent::default, |log| log.exponent(&self.envelope));
+            .map_or(Exponent::COLD, |log| log.exponent(&self.envelope));
         self.log = Some(LogSample::new(
             base.wrapping_add(offset),
             self.patch.wave_feedback & 0x18,
@@ -1974,7 +2067,7 @@ impl Ym2413 {
     }
 
     pub(crate) fn cold_vrc7() -> Self {
-        let mut chip = Self::default();
+        let mut chip = Self::COLD;
         chip.rhythm.mode = 0x20;
         chip.rhythm.delay = 0x80;
         chip
@@ -2009,9 +2102,7 @@ impl Ym2413 {
             && self.rhythm.mode == 0x20
             && self.rhythm.newest()
             && self.pins[1] == 0
-            && self.channels[6..]
-                .iter()
-                .all(|ch| *ch == Channel::default())
+            && self.channels[6..].iter().all(|ch| *ch == Channel::COLD)
     }
 
     /// Check bounds before installing a decoded image.

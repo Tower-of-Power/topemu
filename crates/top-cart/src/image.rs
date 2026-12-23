@@ -535,6 +535,20 @@ impl<'a> Header<'a> {
         })
     }
 
+    /// The flash board of an `FL` declaration, when its save area is a whole
+    /// number of words in the first 4 MiB. The loader does not select it on its
+    /// own (`crates/top-cart/src/flash.rs`, rule 2).
+    #[must_use]
+    pub fn flash_save(self) -> Option<crate::Flash> {
+        let (start, end) = self.save_range();
+        (&self.bytes[0x1b0..0x1b2] == b"FL"
+            && start % 2 == 0
+            && end % 2 == 1
+            && start < end
+            && end < 0x40_0000)
+            .then(|| crate::Flash::s29gl064n(start, end))
+    }
+
     #[must_use]
     pub fn save_range(self) -> (u32, u32) {
         (self.long(0x1b4), self.long(0x1b8))

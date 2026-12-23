@@ -50,6 +50,7 @@
 //!   super-clipping across all four `REGCTL1` bounds, and the resumable MADAM
 //!   matrix engine (`crates/top-madam/src/matrix.rs`).
 
+use top_bus::av::draw::{Quad, Target};
 use top_state::{MemBlock, Pod};
 
 use crate::Madam;
@@ -470,6 +471,18 @@ pub struct CelSnapshot {
     pub ready_at: u64,
 }
 
+/// What the draw list of ADR-0044 says about the pending CEL pixel write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CelDraw {
+    /// The write surface: `REGCTL3` base, `REGCTL0` write stride, and the
+    /// `REGCTL1` clip. Corners carry 20 fractional bits.
+    pub target: Target,
+    /// Outline of the source sample being drawn.
+    pub quad: Quad,
+    /// Dot the pending pixel write addresses, as `[x, y]`.
+    pub dot: [u16; 2],
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DecodedPixel {
     r: u16,
@@ -751,6 +764,40 @@ impl Madam {
         }
     }
 
+    /// Passive view of the pixel the engine is about to write, for the draw
+    /// list (ADR-0044). It reads state only and is meant to be taken before
+    /// the write beat commits, while the sample and the dot are still latched.
+    ///
+    /// - `flat` is the test the engine itself makes before a pixel: the PIXC
+    ///   half selected for this sample reads no framebuffer pixel.
+    /// - `spread` also needs both windings enabled and no `MARIA` point fill,
+    ///   so that no part of the outline can be culled.
+    #[must_use]
+    pub fn peek_cel_draw(&self) -> CelDraw {
+        let s = &self.state;
+        let decoded = self.decode_sample_raw(s.cel_cur_pixel);
+        let flat = !pixc_needs_fb(s.cel_flags, s.ppmpc, decoded.pos_v);
+        let both = ccb_flags::ACW | ccb_flags::ACCW;
+        let whole = (s.cel_flags & ccb_flags::MARIA) == 0 && (s.cel_flags & both) == both;
+        let (clip_x, clip_y) = self.clip_bounds();
+        let [_, stride, ..] = s.regctl[0].to_le_bytes();
+        CelDraw {
+            target: Target {
+                surface: s.regctl[3] & CEL_ADDR_MASK,
+                width: u16::try_from(decode_regctl0_width(stride)).unwrap_or(u16::MAX),
+                height: clip_y.saturating_add(1),
+                clip: [clip_x, clip_y],
+                frac_bits: 20,
+            },
+            quad: Quad {
+                corners: self.sample_corners().map(|(x, y)| [x, y]),
+                flat,
+                spread: flat && whole,
+            },
+            dot: [s.cel_quad_x, s.cel_quad_y],
+        }
+    }
+
     /// Reports whether the CEL engine is currently running (`Status.SPRON`).
     #[must_use]
     pub const fn cel_busy(&self) -> bool {
@@ -1007,6 +1054,27 @@ impl Madam {
             }
             CelPhase::Idle | CelPhase::SetupWait | CelPhase::EndCcb => false,
         }
+    }
+
+    /// Delays the engine for CPU bus cycles of `cycle` ticks, for a schedule
+    /// that does not run the CPU beside it. After a full burst the CPU takes
+    /// one cycle. In a pause between pixels it takes the bus until the first
+    /// end of a cycle at which the engine is ready, unless it is `idle`.
+    pub fn yield_cel_to_cpu(&mut self, at: u64, cycle: u64, idle: bool) {
+        let state = &mut self.state;
+        if state.cel_phase != CelPhase::ScanPixel {
+            return;
+        }
+        let pause = state.cel_ready_at.saturating_sub(at);
+        let burst = state.cel_burst_count >= CEL_BURST_MAX;
+        if (pause == 0 && !burst) || (pause != 0 && idle) {
+            return;
+        }
+        if burst {
+            state.cel_burst_count = 0;
+        }
+        let cycles = pause.div_ceil(cycle).max(1);
+        state.cel_ready_at = at.saturating_add(cycles * cycle).min(u64::MAX - 1);
     }
 
     fn commit_ccb_fetch<const CHECK: bool>(

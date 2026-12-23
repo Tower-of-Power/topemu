@@ -1473,3 +1473,52 @@ fn xegs_uses_byte_wide_ram_and_physical_cartridge_offsets() {
         Err(DecodeError::OutOfRange(_))
     ));
 }
+
+#[test]
+fn a_set_goes_through_its_patches_and_each_has_its_own_text() {
+    let list = [
+        (
+            Patch::RamByte {
+                address: 0xff_0010,
+                value: 5,
+            },
+            "ram:FF0010:05",
+        ),
+        (
+            Patch::RomByte {
+                address: 0x10,
+                value: 5,
+                compare: Some(0xa0),
+            },
+            "rom:000010:A0?05",
+        ),
+        (
+            Patch::RomByte {
+                address: 0x10,
+                value: 5,
+                compare: None,
+            },
+            "rom:000010:05",
+        ),
+        (
+            Patch::RomWord {
+                address: 0x10,
+                value: 5,
+            },
+            "rom:000010:0005",
+        ),
+        (
+            Patch::RamWord {
+                address: 0xff_0010,
+                value: 5,
+            },
+            "ram:FF0010:0005",
+        ),
+    ];
+    for (patch, text) in list {
+        assert_eq!(patch.to_string(), text);
+    }
+    let set = Patches::from_patches(list.map(|(patch, _)| patch));
+    assert_eq!(set.patches().count(), list.len());
+    assert_eq!(Patches::from_patches(set.patches()), set);
+}

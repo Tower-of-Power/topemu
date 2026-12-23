@@ -291,6 +291,8 @@ struct PendingTransfer {
     sampled: bool,
     #[id(6)]
     before: bool,
+    /// Edge of the first request of a posted cycle, kept so that a retry
+    /// repeats it. Zero in every other receipt state.
     #[id(7)]
     request_edge: u64,
 }
@@ -877,6 +879,10 @@ impl Arm60 {
                 Err(Stop::Blocked)
             }
             Access::Granted(timing) => {
+                // The edge of a postponed request is read only while the
+                // cycle is posted. A host that postpones the cycle and one
+                // that does not must leave the same state at the grant.
+                self.s.pending.request_edge = 0;
                 self.spend(bus, limit, timing.grant);
                 self.s.pending.receipt = Receipt::Granted;
                 self.s.pending.effect = timing.effect;
@@ -885,6 +891,7 @@ impl Arm60 {
                 Ok(())
             }
             Access::Done(done) => {
+                self.s.pending.request_edge = 0;
                 self.spend(bus, limit, done.grant);
                 self.receive_result(bus, done);
                 Ok(())

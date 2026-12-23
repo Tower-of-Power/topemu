@@ -16,7 +16,7 @@ use top_host_api::{
     ProfileCpu, ProfileFunction, ProfileLoss, ProfilePc, ProfilerView, Time,
 };
 
-use super::gb::SM83;
+use super::{call_paths::CallPaths, gb::SM83};
 
 /// Bank identity included in [`ProfileAddress::bank`] for banked GB regions.
 #[must_use]
@@ -89,6 +89,8 @@ pub(crate) struct GbProfiler {
     total: ProfileCost,
     pcs: BTreeMap<ProfileAddress, ProfileCost>,
     functions: BTreeMap<ProfileAddress, ProfileFunction>,
+    /// The call tree: every retired instruction charged to its live chain.
+    calls: CallPaths,
     loss: ProfileLoss,
     resets: u64,
 }
@@ -108,6 +110,7 @@ impl GbProfiler {
             total: ProfileCost::default(),
             pcs: BTreeMap::new(),
             functions: BTreeMap::new(),
+            calls: CallPaths::default(),
             loss: ProfileLoss::default(),
             resets: 0,
         }
@@ -250,6 +253,14 @@ impl GbProfiler {
                 false,
             );
         }
+        // After the block above, the root is present exactly when this
+        // instruction was charged to it.
+        self.calls.charge(
+            self.root
+                .into_iter()
+                .chain(self.stack.iter().map(|frame| frame.entry)),
+            ticks,
+        );
     }
 
     /// Aggregated execution counts and ticks grouped by bank identity (`None` for unbanked).
@@ -302,6 +313,7 @@ impl GbProfiler {
                     total: self.total,
                     pcs,
                     functions,
+                    calls: self.calls.view(),
                     resets: self.resets,
                     loss: self.loss.clone(),
                 },

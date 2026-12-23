@@ -557,6 +557,24 @@ fn per_option_claim_refusals_and_integrity_reports_on_and_off() {
         );
     }
 
+    // The project's open boot ROM is a class of its own with its own reason,
+    // distinct from the fixture class.
+    let open_rom = ResolvedTdoSettings::from_config(stock_cfg, TdoFirmwareClass::TopEmuOpenRom);
+    assert_eq!(
+        open_rom.all_claim_refusal_reasons(),
+        [TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL]
+    );
+    for claim in claims {
+        assert_eq!(
+            open_rom.claim_refusal_reason(claim),
+            Some(TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL)
+        );
+    }
+    assert_ne!(
+        TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL,
+        TDO_OPEN_FIRMWARE_CLAIM_REFUSAL
+    );
+
     // Each machine-altering option (Fast CD, ARM overclock, Fast CEL) carries its own
     // distinct refusal reason on live sessions across Hardcore/Ranked/Verify — including
     // Fast CEL at tick 0 with zero CEL draws.

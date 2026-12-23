@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Guest-fault detector of the Master System and Game Gear.
+//! Guest-fault detectors of the Master System and Game Gear.
 //!
 //! Used by the debugger of the boards with a Sega VDP. The collector is host-only
 //! metadata fed by the session's observer. It reads machine state only between runs,
@@ -23,11 +23,38 @@
 //!    overrun does to the pending access is U-0400, so a finding is a risk, not a proof
 //!    of lost data.
 //!
+//! # Rule: Game Gear palette write in the picture
+//!
+//! 1. Sega reports flicker when the program writes CRAM while the beam is in the scanned
+//!    area, even with the display off (`crates/top-vdp/src/sms/raster.rs`, "Visible palette
+//!    writes", `official` for the Game Gear). The colour itself is stored.
+//! 2. The write is reported on a line of the picture, while the beam is in source pixels
+//!    0 to 255. Sega's area also has the border, and the exact dot where the write shows is
+//!    U-0400, so writes near the edge of horizontal blanking are left out.
+//! 3. The Master System is not covered: its manual does not say this.
+//!
+//! # Rule: read of a port nothing drives
+//!
+//! 1. A read of a port that no device of the console decodes returns whatever the board
+//!    leaves on the bus. That is the last fetched byte on the first Master System and $FF
+//!    on the second (`crates/top-sms/src/decode.rs`, port decode, `hw-measured` for
+//!    `IN A,(n)` on the first and `single-source` on the second, U-0440).
+//! 2. The decode differs between consoles. Export Master Systems answer the pads on all of
+//!    $C0 to $FF, while the Japanese model and the Game Gear answer only $C0, $C1, $DC and
+//!    $DD, so a program that reads a mirror works on one console only.
+//! 3. The machine's own decode says which reads are unclaimed: the core marks their bus
+//!    cycle as open.
+//! 4. $F2 is left out. Programs read it to look for the FM unit, and an unclaimed answer
+//!    is one they expect.
+//!
 //! The line comes from the field origin and the display enable from the last value written
 //! to R1. Both are read from the machine before each run and R1 is followed inside it.
 
 use alloc::vec::Vec;
-use top_core::{CycleKind, ProbeEvent, sms::LINE_TICKS};
+use top_core::{
+    CycleKind, ProbeEvent,
+    sms::{DOT_PERIOD, LINE_TICKS},
+};
 use top_host_api::{SmsFaultKind, SmsFaultsView, SmsFinding, Time};
 use top_probe::Z80Access;
 
@@ -36,6 +63,13 @@ const T_STATE: u64 = LINE_TICKS as u64 / 228;
 const SMS_MINIMUM: u64 = 29;
 const GG_MINIMUM: u64 = 28;
 const DISPLAY_ENABLE: u8 = 0x40;
+/// The command code that sends data writes to CRAM.
+pub(crate) const PALETTE_CODE: u8 = 3;
+/// The dot of source pixel 0, and the pixels of a line (`raster.rs`, "H counter").
+const PICTURE_DOT: u64 = 16;
+const PICTURE_WIDTH: u64 = 256;
+/// Where programs look for the FM unit.
+const FM_DETECT: u8 = 0xf2;
 
 /// What the collector takes from the machine before a run.
 #[derive(Clone, Copy, Debug)]
@@ -47,6 +81,8 @@ pub(crate) struct Anchor {
     pub(crate) r1: u8,
     /// The first byte of a command the VDP is still waiting to complete.
     pub(crate) command: Option<u8>,
+    /// Whether data writes go to CRAM.
+    pub(crate) palette: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -57,6 +93,9 @@ pub(crate) struct Spacing {
     last: Option<u64>,
     pc: Option<u16>,
     found: Option<SmsFinding>,
+    game_gear: bool,
+    palette: Option<SmsFinding>,
+    port: Option<SmsFinding>,
 }
 
 impl Spacing {
@@ -67,6 +106,9 @@ impl Spacing {
             last: None,
             pc: None,
             found: None,
+            game_gear,
+            palette: None,
+            port: None,
         }
     }
 
@@ -83,11 +125,18 @@ impl Spacing {
 
     pub(crate) const fn clear(&mut self) {
         self.found = None;
+        self.palette = None;
+        self.port = None;
     }
 
     pub(crate) fn view(&self) -> SmsFaultsView {
         SmsFaultsView {
-            found: self.found.into_iter().collect::<Vec<_>>(),
+            found: self
+                .found
+                .into_iter()
+                .chain(self.palette)
+                .chain(self.port)
+                .collect::<Vec<_>>(),
         }
     }
 
@@ -107,7 +156,7 @@ impl Spacing {
             return;
         }
         if access.address & 1 == 0 {
-            self.data(at);
+            self.data(at, access.kind == CycleKind::IoWrite);
         } else {
             self.control(
                 (access.kind == CycleKind::IoWrite)
@@ -117,29 +166,62 @@ impl Spacing {
         }
     }
 
+    /// The program read a port that no device drove.
+    pub(crate) fn unclaimed(&mut self, at: u64, port: u8) {
+        if port == FM_DETECT {
+            return;
+        }
+        let found = self.port.get_or_insert(SmsFinding {
+            kind: SmsFaultKind::UnclaimedPortRead,
+            first: Time::md(at),
+            last: Time::md(at),
+            count: 0,
+            pc: self.pc,
+            line: 0,
+            measured: u64::from(port),
+            bound: 0,
+            worst: 0,
+        });
+        // An access the observer hears twice after a resumed stop is one access.
+        if found.count == 0 || found.last != Time::md(at) {
+            found.last = Time::md(at);
+            found.count = found.count.saturating_add(1);
+        }
+    }
+
     /// A command byte, or `None` for a status read, which ends a partial command.
     fn control(&mut self, byte: Option<u8>) {
         let Some(anchor) = &mut self.anchor else {
             return;
         };
         match (anchor.command.take(), byte) {
-            (Some(low), Some(high)) if high & 0xcf == 0x81 => anchor.r1 = low,
+            (Some(low), Some(high)) => {
+                anchor.palette = high >> 6 == PALETTE_CODE;
+                if high & 0xcf == 0x81 {
+                    anchor.r1 = low;
+                }
+            }
             (None, Some(low)) => anchor.command = Some(low),
             _ => {}
         }
     }
 
-    fn data(&mut self, at: u64) {
+    fn data(&mut self, at: u64, write: bool) {
         // Kept outside the picture too: the last access of vertical blank can be too close
         // to the first one of the picture.
         let previous = self.last.replace(at);
-        let Some(anchor) = &mut self.anchor else {
+        let Some(mut anchor) = self.anchor else {
             return;
         };
         // Any data access ends a partial command.
         anchor.command = None;
+        self.anchor = Some(anchor);
         let since_origin = at.saturating_sub(anchor.field_origin) % anchor.field_ticks.max(1);
         let line = since_origin / u64::from(LINE_TICKS);
+        if self.game_gear && write && anchor.palette && line < u64::from(anchor.height) {
+            let dot = since_origin % u64::from(LINE_TICKS) / u64::from(DOT_PERIOD);
+            self.palette_write(at, line, dot);
+        }
         if anchor.r1 & DISPLAY_ENABLE == 0 || line >= u64::from(anchor.height) {
             return;
         }
@@ -166,6 +248,31 @@ impl Spacing {
         found.count = found.count.saturating_add(1);
         found.worst = found.worst.min(cycles);
     }
+
+    fn palette_write(&mut self, at: u64, line: u64, dot: u64) {
+        let Some(column) = dot
+            .checked_sub(PICTURE_DOT)
+            .filter(|column| *column < PICTURE_WIDTH)
+        else {
+            return;
+        };
+        let found = self.palette.get_or_insert(SmsFinding {
+            kind: SmsFaultKind::PaletteInPicture,
+            first: Time::md(at),
+            last: Time::md(at),
+            count: 0,
+            pc: self.pc,
+            line: u16::try_from(line).unwrap_or(u16::MAX),
+            measured: column,
+            bound: 0,
+            worst: 0,
+        });
+        // An access the observer hears twice after a resumed stop is one access.
+        if found.count == 0 || found.last != Time::md(at) {
+            found.last = Time::md(at);
+            found.count = found.count.saturating_add(1);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -181,6 +288,7 @@ mod tests {
             height: 192,
             r1,
             command: None,
+            palette: false,
         });
         spacing
     }
@@ -256,6 +364,47 @@ mod tests {
     }
 
     #[test]
+    fn a_game_gear_palette_write_in_the_picture_is_reported() {
+        // Line 10: T-state 100 is dot 150, pixel 134. T-state 200 is dot 300, past the picture.
+        let line = 10 * 228;
+        for (game_gear, code, t, expected) in [
+            (true, 0xc0, line + 100, true),
+            (true, 0xc0, line + 200, false),
+            (true, 0xc0, 200 * 228 + 100, false),
+            (true, 0x40, line + 100, false),
+            (false, 0xc0, line + 100, false),
+        ] {
+            // The display off, which does not matter to this rule.
+            let mut s = spacing(game_gear, 0);
+            port(&mut s, 0xbf, CycleKind::IoWrite, 0, 10);
+            port(&mut s, 0xbf, CycleKind::IoWrite, code, 21);
+            write(&mut s, t);
+            write(&mut s, t);
+            let found = s.view().found;
+            assert_eq!(found.len(), usize::from(expected));
+            if let [found] = found[..] {
+                assert_eq!(found.kind, SmsFaultKind::PaletteInPicture);
+                assert_eq!((found.count, found.line, found.measured), (1, 10, 134));
+            }
+        }
+    }
+
+    #[test]
+    fn an_unclaimed_port_is_reported_once_per_access_and_fm_detection_is_not() {
+        let mut s = Spacing::new(true);
+        s.unclaimed(50, FM_DETECT);
+        assert!(s.view().found.is_empty());
+        for (at, port) in [(100, 0xde), (100, 0xde), (200, 0x10)] {
+            s.unclaimed(at, port);
+        }
+        let found = s.view().found[0];
+        assert_eq!(found.kind, SmsFaultKind::UnclaimedPortRead);
+        assert_eq!((found.measured, found.count), (0xde, 2));
+        s.clear();
+        assert!(s.view().found.is_empty());
+    }
+
+    #[test]
     fn a_gap_forgets_the_previous_access() {
         let mut s = spacing(false, 0x40);
         write(&mut s, 100);
@@ -266,6 +415,7 @@ mod tests {
             height: 192,
             r1: 0x40,
             command: None,
+            palette: false,
         });
         write(&mut s, 116);
         assert!(s.view().found.is_empty());

@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::PaletteEdit;
-use super::sms_faults::{Anchor, Spacing};
+use super::sms_faults::{Anchor, PALETTE_CODE, Spacing};
 use super::{
-    DEBUG_PAUSE, FIELD_PAUSE, PauseHandle, VDP, Z80, Z80_SPACE, field_stop, z80_registers,
+    DEBUG_PAUSE, FIELD_PAUSE, PauseHandle, VDP, Z80, Z80_SPACE, field_stop, memory_search::Search,
+    z80_registers,
 };
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use top_core::{Inspect, ProbeEvent, StopSite, System, TableKind};
 use top_host_api::{
     AddressSpace, CpuAccess, CpuActivity, DebugCpu, DebugError, DebugStop, LastWriter, ListingLine,
-    Location, Probe, Register, Rule, RuleId, RuleSelector, SourceId, StepUnit, StopDetail,
-    StopReason, Time,
+    Location, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchSummary,
+    Probe, Register, Rule, RuleId, RuleSelector, SourceId, StepUnit, StopDetail, StopReason, Time,
 };
 use top_probe::listing::{self, Cpu};
 
 use top_core::{
-    CycleKind, Flow, Observer, Rewind, RuleMatch, SubmitError,
+    CycleKind, CycleStatus, Flow, Observer, Rewind, RuleMatch, SubmitError,
     sms::{LINE_TICKS, Sms, SmsDebugExt, SmsDebugMemory, SmsExt, SmsInput, SmsVdpRevision},
 };
 use top_host_api::{AccessKind, AccessPhase, AccessSpace, SmsFaultsView, SmsProbeExt, SmsVdpDebug};
@@ -53,6 +54,25 @@ pub(crate) struct MuxSms {
     faults: Option<Spacing>,
 }
 
+impl MuxSms {
+    fn watch_faults(&mut self, event: &ProbeEvent) {
+        let Some(faults) = &mut self.faults else {
+            return;
+        };
+        faults.event(event);
+        if let ProbeEvent::After {
+            at,
+            addr,
+            kind: CycleKind::IoRead,
+            ..
+        } = *event
+            && self.last_apply == Some((Time::md(at), addr, CycleStatus::OpenBus as u32))
+        {
+            faults.unclaimed(at, addr.to_le_bytes()[0]);
+        }
+    }
+}
+
 impl Observer for MuxSms {
     type Reason = Vec<RuleMatch<StopDetail>>;
     const ENABLED: bool = true;
@@ -65,9 +85,7 @@ impl Observer for MuxSms {
     }
 
     fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
-        if let Some(faults) = &mut self.faults {
-            faults.event(event);
-        }
+        self.watch_faults(event);
         let access = Z80Access::from_event(*event).map(|a| {
             let space = AccessSpace::Architectural(if a.port { PORTS } else { Z80_SPACE });
             let kind = match a.kind {
@@ -186,6 +204,7 @@ pub(crate) struct SmsDebugger {
     locks: [Option<u16>; 32],
     originals: [Option<u16>; 32],
     lock_retry: bool,
+    search: Option<Search>,
 }
 
 impl Default for SmsDebugger {
@@ -197,12 +216,14 @@ impl Default for SmsDebugger {
             locks: [None; 32],
             originals: [None; 32],
             lock_retry: false,
+            search: None,
         }
     }
 }
 
 impl SmsDebugger {
     pub(crate) fn loaded(&mut self) {
+        self.search = None;
         self.exec.invalidate_history();
         self.cancel_step();
         self.pause.update(DEBUG_PAUSE | FIELD_PAUSE, false);
@@ -223,6 +244,7 @@ impl SmsDebugger {
                 command: vdp
                     .second_command_byte
                     .then_some(vdp.address.to_le_bytes()[0]),
+                palette: vdp.code == PALETTE_CODE,
             });
         }
     }
@@ -461,6 +483,7 @@ impl crate::SmsSession {
                 self.staging.debug.exec.obs.faults = None;
                 self.staging.debug.clear_palette_edits();
                 self.system.sms_discard_debug_edits();
+                self.disable_rewind();
                 self.integrity_gate.force_without_claim();
             }
         } else {
@@ -491,6 +514,7 @@ impl crate::SmsSession {
         self.staging.debug.exec.obs.faults = None;
         self.staging.debug.clear_palette_edits();
         self.system.sms_discard_debug_edits();
+        self.disable_rewind();
         self.integrity_gate.enter(claim);
         Ok(())
     }
@@ -809,6 +833,46 @@ impl Probe for crate::SmsSession {
             pc = next;
         }
         Ok(lines)
+    }
+    fn memory_search_start(
+        &mut self,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_sms_debug()?;
+        let bytes = storage(&self.system, request.space).ok_or(DebugError::InvalidTarget)?;
+        let search = Search::start(request, self.cut(), bytes)?;
+        let summary = search.summary();
+        self.staging.debug.search = Some(search);
+        Ok(summary)
+    }
+    fn memory_search_refine(
+        &mut self,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_sms_debug()?;
+        let cut = self.cut();
+        let search = self
+            .staging
+            .debug
+            .search
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?;
+        let bytes = storage(&self.system, search.space()).ok_or(DebugError::Unavailable)?;
+        search.refine(refinement, cut, bytes)
+    }
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        self.admit_sms_debug()?;
+        let search = self.staging.debug.search.as_ref();
+        search.ok_or(DebugError::Unavailable)?.page(offset, limit)
+    }
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.admit_sms_debug()?;
+        self.staging.debug.search = None;
+        Ok(())
     }
     fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
         Err(DebugError::Unsupported)

@@ -77,23 +77,23 @@
 //! enables and gain choices are presentation settings.
 //!
 //! ```text
-//! Key          Profile                     PSG%  FM/PSG  MDFourier recording
-//! model1_va3   Model 1 VA3 (US headphones)  100   1.181   A-MD1UTVA3-M192.flac
-//! model1_va1   Model 1 VA1 (Japan)          99    1.195   A-MD1JJVA1_M192.flac
-//! model1_va2   Model 1 VA2 (US)             91    1.300   MJ-MD1UTVA2-LA.flac
-//! model1_va6_jp Model 1 VA6 (Japan)         94    1.252   A-MD1JJVA6_M192.flac
-//! model1_va6_us Model 1 VA6 (US, Japan-built) 99  1.188   A-MD1UJVA6-M192.flac
-//! model1_va65  Model 1 VA6.5 (US)           95    1.244   MJ-MD1UJVA65-LA.flac
-//! model1_va7   Model 1 VA7 (US)             93    1.274   MJ-MD1UJVA7-LA.flac
-//! model2_va0   Model 2 VA0                  79    1.488   MJ-MD2UJVA0-LA.flac
-//! model2_va1   Model 2 VA1                  80    1.474   MJ-MD2UTVA1-LA.flac
-//! model2_va18  Model 2 VA1.8                88    1.349   A-MD2UCVA18_M192.flac
-//! model2_va23  Model 2 VA2.3                70    1.681   MJ-MD2UHVA23-LA.flac
-//! model2_va3   Model 2 VA3                  79    1.494   MJ-MD2UCVA3-LA.flac
-//! model2_va4   Model 2 VA4                  92    1.289   MJ-MD2UCVA4-LA.flac
-//! nomad        Nomad (headphones)           82    1.446   A-NMUT_M192.flac
-//! xeye         JVC X'Eye (DIN)              79    1.495   SCD/JVC_XEye-DIN.flac
-//! cdx          Sega CDX (DIN)               59    2.003   SCD/Sega-CDX-DIN.flac
+//! Key           Profile                       PSG%  FM/PSG  Output      MDFourier recording
+//! model1_va3    Model 1 VA3 (US headphones)    100  1.181   headphones  A-MD1UTVA3-M192.flac
+//! model1_va1    Model 1 VA1 (Japan)             99  1.195   headphones  A-MD1JJVA1_M192.flac
+//! model1_va2    Model 1 VA2 (US)                91  1.300   not stated  MJ-MD1UTVA2-LA.flac
+//! model1_va6_jp Model 1 VA6 (Japan)             94  1.252   headphones  A-MD1JJVA6_M192.flac
+//! model1_va6_us Model 1 VA6 (US, Japan-built)   99  1.188   headphones  A-MD1UJVA6-M192.flac
+//! model1_va65   Model 1 VA6.5 (US)              95  1.244   not stated  MJ-MD1UJVA65-LA.flac
+//! model1_va7    Model 1 VA7 (US)                93  1.274   not stated  MJ-MD1UJVA7-LA.flac
+//! model2_va0    Model 2 VA0                     79  1.488   not stated  MJ-MD2UJVA0-LA.flac
+//! model2_va1    Model 2 VA1                     80  1.474   not stated  MJ-MD2UTVA1-LA.flac
+//! model2_va18   Model 2 VA1.8                   88  1.349   AV          A-MD2UCVA18_M192.flac
+//! model2_va23   Model 2 VA2.3                   70  1.681   not stated  MJ-MD2UHVA23-LA.flac
+//! model2_va3    Model 2 VA3                     79  1.494   not stated  MJ-MD2UCVA3-LA.flac
+//! model2_va4    Model 2 VA4                     92  1.289   not stated  MJ-MD2UCVA4-LA.flac
+//! nomad         Nomad (headphones)              82  1.446   headphones  A-NMUT_M192.flac
+//! xeye          JVC X'Eye (DIN)                 79  1.495   DIN         SCD/JVC_XEye-DIN.flac
+//! cdx           Sega CDX (DIN)                  59  2.003   DIN         SCD/Sega-CDX-DIN.flac
 //! ```
 //!
 //! Recordings: [2020 archive](https://junkerhq.net/MDFourier/files/MDFourier-Genesis-SegaCD-Recordings-14062020.zip)
@@ -101,6 +101,17 @@
 //! \[3\]. Note: `crates/top-session` still parses this preset table from
 //! the retained `docs/specs/md/audio-mix-profiles.md` via `include_str!`;
 //! keep the two in sync.
+//!
+//! Output is the connector each recording was taken from, where this
+//! header states it: headphones for the Model 1 VA1, VA3 and VA6 captures
+//! and AV for Model 2 VA1.8 (baseline table and board notes), and the
+//! connector already given in the profile name for the Nomad and the two
+//! DIN rows. For the eight `MJ-*` recordings it is not stated here and
+//! their file names carry no connector word, so the column does not guess.
+//! Headphone, AV and line outputs differ by more than a gain (U-0134), so
+//! each of those eight percentages describes an unidentified stereo output
+//! of its specimen until it is identified against the `MDFourier` board and
+//! connector table \[3\] (U-0007).
 //!
 //! ## Canonical MD output level
 //!
@@ -372,6 +383,8 @@
 
 pub mod a2600;
 pub mod a5200;
+mod cd_resampler;
+pub use cd_resampler::CdResampler;
 mod fm;
 pub mod md;
 pub mod neogeo;
@@ -384,6 +397,7 @@ pub use ngcd::NgcdMixer;
 mod pcm;
 mod snes;
 pub use fm::FmReconstruction;
+pub use md::filter::{MdBoardFilter, MdOutputFilter};
 pub use pcm::{PcmInput, StereoBox};
 pub use snes::{SnesMixer, SnesSample};
 mod psg;
@@ -413,9 +427,15 @@ impl MdAudioMix {
     ///
     /// To reproduce the recording ratios, decode the June 2020 files \[3]
     /// at 48 kHz stereo. Mark the first rising sync edge. FM starts 40
-    /// NTSC fields later and lasts 96 notes of 20 fields each. Pair FM
-    /// blocks 43, 55 and 62 (zero-based) with PSG blocks 0, 1 and 2. Use
-    /// fields 5 inclusive through 11 exclusive in each block. Remove the
+    /// NTSC fields later and lasts 96 notes of 20 fields each. The PSG
+    /// run follows directly, so its first block starts 40 + 96 × 20 =
+    /// 1960 fields after that edge, also in 20-field blocks (output
+    /// filter spec, `docs/specs/md/output-filter.md:72`). Zero-based FM
+    /// block n therefore starts at field 40 + 20n and PSG block n at
+    /// field 1960 + 20n. Pair FM blocks 43, 55 and 62 with PSG blocks
+    /// 0, 1 and 2, which start at fields 900, 1140 and 1280 and at
+    /// fields 1960, 1980 and 2000. Use fields 5 inclusive through 11
+    /// exclusive of each block, counted from the block's start. Remove the
     /// mean, apply a Hann window, zero-pad to 131072 points and find the
     /// largest FFT magnitude bin within 3% of the fundamental without
     /// peak interpolation. Scale by 2 / window sum. At the middle pair
@@ -578,24 +598,58 @@ impl MdMixer {
         fm_sum: [i32; 2],
         projection: MdProjection,
     ) -> (u64, [i64; 2]) {
+        let (fm, psg) = self.sources(psg_milli, fm_sum, projection);
+        (self.finish_sample(), Self::gains(fm, psg, mix))
+    }
+
+    /// [`Self::sample_projected_base`] with the board output filter between
+    /// each source's base conversion and its percentage (`md::filter`). The
+    /// bypass gives the same values and keeps no history.
+    pub fn sample_filtered_base(
+        &mut self,
+        psg_milli: i32,
+        mix: MdAudioMix,
+        fm_sum: [i32; 2],
+        projection: MdProjection,
+        filter: &mut MdOutputFilter,
+    ) -> (u64, [i64; 2]) {
+        let (fm, psg) = self.sources(psg_milli, fm_sum, projection);
+        let (fm, psg) = filter.apply(fm, psg);
+        (self.finish_sample(), Self::gains(fm, psg, mix))
+    }
+
+    /// The base conversion of each source: FM per side and mono PSG, each
+    /// truncated toward zero once.
+    fn sources(
+        &self,
+        psg_milli: i32,
+        fm_sum: [i32; 2],
+        projection: MdProjection,
+    ) -> ([i64; 2], i64) {
         let count = i64::from(self.count.max(1));
         let (fm_numerator, fm_divisor, psg_numerator, psg_divisor) = match projection {
             MdProjection::RawSlots => (32, 1, 32_767, 48_000),
             MdProjection::CompleteFrames => (32, 24, 32_767, 48_000),
             MdProjection::Reference => (2528, 15 * 24, 2_588_593, 720_000),
         };
-        // Truncate each rational source conversion once, then its percentage.
-        // Expansion sources retain their own units; cancellation precedes clamp.
         let psg = i64::from(psg_milli) * psg_numerator / psg_divisor;
-        let base = core::array::from_fn(|i| {
-            let fm = i64::from(fm_sum[i]) * fm_numerator / (count * fm_divisor);
-            fm * i64::from(mix.fm_percent) / 100 + psg * i64::from(mix.psg_percent) / 100
-        });
+        let fm = fm_sum.map(|sum| i64::from(sum) * fm_numerator / (count * fm_divisor));
+        (fm, psg)
+    }
+
+    /// Each source's percentage, truncated once. Expansion sources retain
+    /// their own units; cancellation precedes the clamp.
+    fn gains(fm: [i64; 2], psg: i64, mix: MdAudioMix) -> [i64; 2] {
+        let psg = psg * i64::from(mix.psg_percent) / 100;
+        fm.map(|side| side * i64::from(mix.fm_percent) / 100 + psg)
+    }
+
+    fn finish_sample(&mut self) -> u64 {
         let index = self.index;
         self.sum = [0; 2];
         self.count = 0;
         self.index += 1;
-        (index, base)
+        index
     }
 
     /// Add expansion stereo units to a pre-expansion base sample and clamp once.

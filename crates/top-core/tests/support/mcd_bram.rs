@@ -114,7 +114,8 @@ fn b1_authored_sub_aliases_and_complete_store_decode_both_boot_modes() {
             for i in 0..5usize {
                 for read_alias in 0..4usize {
                     assert_eq!(
-                        s.machine.sys.c.ram.bytes()[0x1000 + alias * 32 + i * 4 + read_alias],
+                        s.machine.sys.expansion.island.c.ram.bytes()
+                            [0x1000 + alias * 32 + i * 4 + read_alias],
                         u8::try_from(alias * 16 + i + 1).unwrap()
                     );
                 }
@@ -131,8 +132,8 @@ fn b1_authored_sub_aliases_and_complete_store_decode_both_boot_modes() {
                 ..CycleReq::default()
             };
             bram::access(
-                &mut s.machine.sys.c.bram,
-                &mut s.machine.sys.c.bram_generation,
+                &mut s.machine.sys.expansion.island.c.bram,
+                &mut s.machine.sys.expansion.island.c.bram_generation,
                 &req,
                 false,
             )
@@ -145,8 +146,8 @@ fn b1_authored_sub_aliases_and_complete_store_decode_both_boot_modes() {
                 };
                 assert_eq!(
                     bram::access(
-                        &mut s.machine.sys.c.bram,
-                        &mut s.machine.sys.c.bram_generation,
+                        &mut s.machine.sys.expansion.island.c.bram,
+                        &mut s.machine.sys.expansion.island.c.bram_generation,
                         &read,
                         false
                     )
@@ -175,7 +176,7 @@ fn b2_b3_authored_lanes_word_and_longword() {
     run(&mut s, Time::md(30_000));
     assert_eq!(&s.export_cd_bram()[..2], &[0x56, 0x78]);
     assert_eq!(
-        &s.machine.sys.c.ram.bytes()[0x1000..0x100a],
+        &s.machine.sys.expansion.island.c.ram.bytes()[0x1000..0x100a],
         &[0xff, 0x12, 0xff, 0x34, 0xff, 0, 0xff, 0x56, 0xff, 0x78]
     );
 }
@@ -199,7 +200,7 @@ fn b3_strict_high_lane_reads_stop_before_effect_and_replay() {
             "{outcome:?}"
         );
         assert_eq!(s.export_cd_bram()[0], 0x42);
-        assert_eq!(s.machine.sys.c.ram.bytes()[0x1000], 0);
+        assert_eq!(s.machine.sys.expansion.island.c.ram.bytes()[0x1000], 0);
         let before = tests::digest(&mut s);
         let mut saved = s.slot();
         s.save(&mut saved).unwrap();
@@ -239,7 +240,10 @@ fn b4_raw_round_trip_blank_and_invalid_length_transactional() {
     let mut other = build(&code, false, false, 2);
     other.import_cd_bram(fresh.export_cd_bram()).unwrap();
     run(&mut other, Time::md(20_000));
-    assert_eq!(other.machine.sys.c.ram.bytes()[0x1000], 0xa5);
+    assert_eq!(
+        other.machine.sys.expansion.island.c.ram.bytes()[0x1000],
+        0xa5
+    );
 }
 
 #[test]
@@ -274,7 +278,7 @@ fn b5_all_reset_paths_preserve_internal_store() {
         );
         assert_eq!(s.export_cd_bram(), image);
         assert_eq!(
-            &s.machine.sys.c.ram.bytes()[0x1800..0x1802],
+            &s.machine.sys.expansion.island.c.ram.bytes()[0x1800..0x1802],
             &[image[0x91a]; 2]
         );
         for (addr, data) in [

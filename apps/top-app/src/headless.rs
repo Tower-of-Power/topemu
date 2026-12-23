@@ -120,7 +120,7 @@ enum Action {
         xband_keyboard: bool,
         #[serde(default)]
         xband_no_offline_modem: bool,
-        /// ROM overlay packs, in the order they apply.
+        /// Overlay packs for a ROM or a disc, in the order they apply.
         #[serde(default)]
         overlays: Vec<PathBuf>,
     },
@@ -868,7 +868,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         Ok(())
     }
 
-    /// A cartridge under a chain of overlay packs, staged as a patched game.
+    /// A cartridge or a disc under a chain of overlay packs.
     fn open_overlaid(
         &mut self,
         rom: &Path,
@@ -2285,7 +2285,7 @@ pub(crate) fn run_cartridge_device(
     )
 }
 
-/// Command-line launch of a cartridge under a chain of ROM overlay packs.
+/// Command-line launch of a cartridge or a disc under a chain of overlay packs.
 pub(crate) fn run_overlay(rom: &Path, packs: Vec<PathBuf>, fields: u32) -> io::Result<()> {
     run_on(
         Path::new("."),

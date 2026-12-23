@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use alloc::vec::Vec;
+use core::fmt;
 
 use crate::DecodeError;
 
@@ -277,6 +278,18 @@ impl Operation {
             Self::Nop => Ok(()),
             _ => Err("invalid operation target or value"),
         }
+    }
+}
+
+/// The notation of the active-entry list (ADR-0042 §2.4): `gba:` and the words
+/// of [`Operation::to_record`], which movies keep.
+impl fmt::Display for Operation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let record = self.to_record();
+        f.write_str("gba")?;
+        record[..Self::record_len(record[0])]
+            .iter()
+            .try_for_each(|word| write!(f, ":{word:016X}"))
     }
 }
 

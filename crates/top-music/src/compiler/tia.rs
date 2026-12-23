@@ -44,7 +44,7 @@ use top_sound_rig::{
 
 use super::{
     Error, Limit, Location, Options, slots, traverse,
-    voice::{Voice, hz_q16},
+    voice::{Voice, hz_q16, nearest_pitch},
 };
 use crate::{Instrument, MacroTarget, RenderProfile, Row, Song, System, driver::Write};
 
@@ -125,6 +125,31 @@ pub fn tuning(profile: RenderProfile, audc: u8, pitch: i32) -> Option<Tuning> {
         audf: u8::try_from(clamped - 1).expect("5-bit divider"),
         in_range,
     })
+}
+
+/// The pitch waveform `audc` sounds at divider `audf` (0..=31), in 1/256
+/// semitones. The 32 values of one waveform are its whole pitch set. A
+/// waveform without a rising edge (AUDC 0 and 11) returns `None`.
+///
+/// # Panics
+/// Never in practice: an audio frequency fits 48 bits with its fraction.
+#[must_use]
+pub fn sounding_pitch(profile: RenderProfile, audc: u8, audf: u8) -> Option<i32> {
+    let cycle = u128::from(mean_cycle(audc)?);
+    let numerator = u128::from(profile.tick_hz()) * 65_536 * 128;
+    let denominator =
+        u128::from(CLOCK_TICKS) * u128::from(DIVIDER_CLOCKS) * cycle * (u128::from(audf & 31) + 1);
+    Some(nearest_pitch(
+        u64::try_from(numerator / denominator).expect("an audio frequency"),
+    ))
+}
+
+/// The tuning error of a note on waveform `audc`: the pitch of the register
+/// [`tuning`] picks minus the note, in 1/256 semitones. Negative is flat.
+#[must_use]
+pub fn tuning_error(profile: RenderProfile, audc: u8, pitch: i32) -> Option<i32> {
+    let chosen = tuning(profile, audc, pitch)?;
+    Some(sounding_pitch(profile, audc, chosen.audf)? - pitch)
 }
 
 /// Compile a cartridge-oriented stream for a TIA subsong.

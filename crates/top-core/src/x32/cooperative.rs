@@ -2,13 +2,14 @@
 //! Cartridge 32X Play. The MD waits while the two SHs take turns on one board.
 use super::turn::Turns;
 use super::{
-    S32xMachine, XIsland,
+    S32xMachine, XIsland, XLink,
     map::{CartridgeSlot, Comm, Map},
     pwm::Pwm,
     video::Video,
 };
 use crate::{
-    Exec, Execution,
+    Exec, Execution, MdMachine,
+    md::{AdapterWindow, ExpansionSide, NoExpansion},
     profile::{Hooks, Stage},
 };
 use top_bus::{CycleReq, Size};
@@ -43,10 +44,13 @@ impl MainService {
 /// Silent execution compiles out the SH probe sites.
 pub(crate) trait Probes {
     const ENABLED: bool;
+    /// Whether the observer wants the data accesses of the turn interpreter.
+    const DATA: bool = false;
     fn probe(&mut self, event: &top_bus::ProbeEvent);
 }
 impl<X: Exec> Probes for Execution<'_, X> {
     const ENABLED: bool = X::OBSERVED;
+    const DATA: bool = X::OBSERVED && <X::Obs as top_bus::Observer>::SH2_DATA;
     fn probe(&mut self, event: &top_bus::ProbeEvent) {
         Execution::probe(self, event);
     }
@@ -547,6 +551,60 @@ impl XIsland {
         crate::md::AdapterWindow::new(map, overlay, self.pair.comm, service, Some(self))
     }
 
+    /// One Play window of the console with the adapter on its cartridge edge,
+    /// then the turn of the two SHs. `run` runs the console with whatever is
+    /// on its expansion edge. An expansion that slices time calls this inside
+    /// a slice that ends at `slice_end`; without one, `limit` and `slice_end`
+    /// are both the target of the run. Returns the edge the console reached.
+    #[allow(clippy::inline_always)] // Both drivers had this body inline.
+    #[allow(clippy::too_many_arguments)] // The parts are lent from two owners.
+    #[inline(always)]
+    pub(crate) fn play_step<E: ExpansionSide, X: Exec, const PRO: bool>(
+        &mut self,
+        md: &mut MdMachine,
+        link: &mut XLink,
+        overlay: &[u8],
+        service: MainService,
+        exec: &mut Execution<'_, X>,
+        at: u64,
+        limit: u64,
+        slice_end: u64,
+        run: impl FnOnce(
+            &mut MdMachine,
+            &mut Execution<'_, X>,
+            u64,
+            &mut AdapterWindow<'_, true>,
+        ) -> u64,
+    ) -> u64 {
+        deliver_play_irqs(&mut link.irq_edges, &mut link.map, at);
+        let irq = next_irq(&link.irq_edges);
+        let mut window = self.play_window(&mut link.map, overlay, service);
+        let mut cursor = at;
+        exec.fault_window(at, limit.min(irq), |exec, start| {
+            cursor = run(md, exec, start, &mut window);
+        });
+        let changes = window.changes;
+        if let Some((released, edge)) = changes.reset {
+            self.old_reset_tail::<PRO>(md, &mut link.map, released, edge, exec);
+        }
+        if changes.timing_changed {
+            self.rephase_play(md, cursor, exec.exec.hooks());
+        }
+        // A post to the expansion or a forced effect alone is not a Main
+        // offer. Keep the cadence and the grants of the slice intact.
+        if !E::SLICES_TIME
+            || cursor == slice_end
+            || cursor == irq
+            || changes.map_changed.is_some()
+            || changes.reset.is_some()
+            || changes.timing_changed
+            || exec.device_stop.is_some()
+        {
+            md.cooperative_tail::<PRO>(self, &mut link.map, cursor, exec);
+        }
+        cursor
+    }
+
     /// A lagging SH must see the previous reset level before the MD write,
     /// even if discovery ran the MD past that write. This is not a Main wait.
     pub(crate) fn old_reset_tail<const PRO: bool>(
@@ -591,29 +649,21 @@ impl<const SCI: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI, GRID,
         let hooks = exec.exec.hooks();
         let _driver = hooks.scope(Stage::XDriver);
         while from < exec.target {
-            deliver_play_irqs(&mut self.irq_edges, &mut self.map, from);
-            let limit = exec.target.min(next_irq(&self.irq_edges));
-            let mut window =
-                self.x
-                    .play_window(&mut self.map, &self.overlay, self.config.main_service);
-            exec.fault_window(from, limit, |exec, start| {
-                let _md = hooks.scope(Stage::Scheduler);
-                from = self
-                    .m
-                    .board
-                    .run_adapter::<_, true, PRO>(exec, start, &mut window);
-            });
-            let changes = window.changes;
-            if let Some((released, at)) = changes.reset {
-                self.x
-                    .old_reset_tail::<PRO>(&mut self.m.board, &mut self.map, released, at, exec);
-            }
-            if changes.timing_changed {
-                self.x.rephase_play(&self.m.board, from, hooks);
-            }
-            self.m
-                .board
-                .cooperative_tail::<PRO>(&mut self.x, &mut self.map, from, exec);
+            let target = exec.target;
+            from = self.slot.island.play_step::<NoExpansion, _, PRO>(
+                &mut self.md,
+                &mut self.slot.link,
+                &self.slot.harness.overlay,
+                self.config.main_service,
+                exec,
+                from,
+                target,
+                target,
+                |md, exec, start, window| {
+                    let _md = hooks.scope(Stage::Scheduler);
+                    md.run_adapter::<_, true, PRO>(exec, start, window)
+                },
+            );
             if exec.device_stop.is_some() {
                 break;
             }
@@ -733,17 +783,17 @@ mod tests {
             let gap_end = (last_wait_cut + clock..12_000)
                 .step_by(usize::try_from(clock).unwrap())
                 .find(|&cut| {
-                    let deadline = system.machine.sys.x.cooperative.next_md;
+                    let deadline = system.machine.sys.slot.island.cooperative.next_md;
                     trace.0.get_mut().clear();
                     run(&mut system, &mut trace, cut);
                     let machine = &system.machine.sys;
-                    assert!(machine.m.board.vdp_dma_holds_main());
-                    assert!(machine.x.cooperative.active);
+                    assert!(machine.md.vdp_dma_holds_main());
+                    assert!(machine.slot.island.cooperative.active);
                     if trace.0.get_mut().contains(&SchedulerPath::X32MainWait) {
                         last_wait_cut = cut;
                         return false;
                     }
-                    assert_eq!(machine.x.cooperative.next_md, deadline);
+                    assert_eq!(machine.slot.island.cooperative.next_md, deadline);
                     cut - last_wait_cut > period && deadline < cut
                 })
                 .expect("DMA spans a full service period without an eligible wait");
@@ -764,7 +814,10 @@ mod tests {
                 .count();
             assert_eq!(offers, 1);
             let wait = (after_wait - 1) / clock * clock;
-            assert_eq!(system.machine.sys.x.cooperative.next_md, wait + period);
+            assert_eq!(
+                system.machine.sys.slot.island.cooperative.next_md,
+                wait + period
+            );
         }
     }
 }

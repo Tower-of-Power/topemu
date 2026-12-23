@@ -20,9 +20,10 @@ use top_core::{
     av::{FieldWriter, VideoStandard},
     profile::{Callbacks, Hooks, Stage},
     tdo::{
-        DRAM_LEN, NVRAM_LEN, PBUS_SLOTS, Tdo, TdoConfig, TdoDisc, TdoFaultProbe, TdoFirmware,
-        TdoFirmwareClass, TdoFrameDisposition, TdoMachine, TdoProfile, VRAM_LEN,
-        debug::{Outcome, Stop, SwiResolver, SwiTrace, Taps},
+        DRAM_LEN, NVRAM_LEN, PBUS_SLOTS, Tdo, TdoConfig, TdoDisc, TdoExecutionProfile,
+        TdoFaultProbe, TdoFirmware, TdoFirmwareClass, TdoFrameDisposition, TdoMachine, TdoProfile,
+        VRAM_LEN,
+        debug::{DebugState, Outcome, Stop, SwiResolver, SwiTrace, Taps},
         prelude::*,
     },
 };
@@ -40,6 +41,7 @@ use crate::{
     system::profiled_play,
 };
 
+mod cdl;
 mod cheats;
 mod debug;
 mod faults;
@@ -51,17 +53,23 @@ mod presentation;
 mod state;
 #[cfg(test)]
 mod tests;
+mod writers;
 
-pub use debug::{ARM60, ARM60_BUS, DRAM, DSPP, DSPP_DATA, DSPP_PROGRAM, VRAM};
+pub use debug::{
+    ARM60, ARM60_BUS, AUDIO_DMA, CEL, DRAM, DSPP, DSPP_DATA, DSPP_PROGRAM, PLAYER_BUS_DMA,
+    ROM_WINDOW, VRAM, XBUS_DMA,
+};
 pub use input::{TdoInput, TdoMovieEntry};
 pub use movie::TdoMovie;
 pub use nvram::{TdoLaunchError, TdoNvramProfiles, TdoNvramStatus, tdo_nvram_filename};
 pub use options::{
     ResolvedTdoSettings, TDO_ARM_CLOCK_KEY, TDO_ARM_OVERCLOCK_CLAIM_REFUSAL,
-    TDO_CD_SPEED_CLAIM_REFUSAL, TDO_CD_SPEED_KEY, TDO_CEL_SPEED_KEY, TDO_FAST_CD_WARNING,
-    TDO_FAST_CEL_CLAIM_REFUSAL, TDO_OPEN_FIRMWARE_CLAIM_REFUSAL, TDO_PATCHED_NORSA_CLAIM_REFUSAL,
-    TDO_RUN_AHEAD_CLAIM_REFUSAL, TdoReplayIdentity, tdo_arm_clock_option, tdo_cd_speed_option,
-    tdo_cel_speed_option, tdo_option_schema,
+    TDO_CD_SPEED_CLAIM_REFUSAL, TDO_CD_SPEED_KEY, TDO_CEL_SPEED_KEY, TDO_EXECUTION_KEY,
+    TDO_FAST_CD_WARNING, TDO_FAST_CEL_CLAIM_REFUSAL, TDO_OPEN_FIRMWARE_CLAIM_REFUSAL,
+    TDO_PATCHED_NORSA_CLAIM_REFUSAL, TDO_PLAY_PROFILE_CLAIM_REFUSAL,
+    TDO_PLAY_PROFILE_DEBUG_REFUSAL, TDO_RUN_AHEAD_CLAIM_REFUSAL, TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL,
+    TdoReplayIdentity, tdo_arm_clock_option, tdo_cd_speed_option, tdo_cel_speed_option,
+    tdo_option_schema,
 };
 pub use presentation::{TDO_RGB_REVISION, TdoPresentation};
 pub use state::TdoCheckpoint;
@@ -231,7 +239,7 @@ impl TdoSession {
             faults: None,
             portfolio_swi_resolver: None,
             portfolio_swi: SwiTrace::default(),
-            debug: LiveDebug::new(),
+            debug: LiveDebug::new(settings.execution),
         })
     }
 
@@ -346,10 +354,13 @@ impl TdoSession {
     /// Enable SWI recording on the retained timeline.
     ///
     /// # Errors
-    /// Refuses integrity sessions.
+    /// Refuses integrity sessions and the Play execution profile.
     pub fn record_portfolio_swi(&mut self, enabled: bool) -> Result<(), DebugError> {
         if self.integrity_mode() {
             return Err(DebugError::Refused);
+        }
+        if enabled && self.settings.execution == TdoExecutionProfile::Play {
+            return Err(DebugError::RefusedBecause(TDO_PLAY_PROFILE_DEBUG_REFUSAL));
         }
         self.portfolio_swi_resolver = enabled.then_some(top_probe::tdo_portfolio::resolve_swi);
         Ok(())
@@ -443,7 +454,7 @@ impl TdoSession {
         self.history.clear();
         self.portfolio_swi_resolver = None;
         self.portfolio_swi = SwiTrace::default();
-        self.debug = LiveDebug::new();
+        self.debug = LiveDebug::new(self.settings.execution);
         self.gate.enter(claim);
         Ok(())
     }
@@ -463,12 +474,13 @@ impl TdoSession {
         }
     }
 
-    fn open_capture(&mut self) {
+    /// Start a field. `log` keeps what the host writes for the last writer.
+    fn open_capture(&mut self, log: bool) {
         if !self.capture_open {
             let field = self.system.tdo_field();
             if field.start_cut().is_none() {
-                self.apply_field_cheats();
-                self.apply_freezes();
+                self.apply_field_cheats(log);
+                self.apply_freezes(log);
             }
             self.capture
                 .reset(field, self.system.tdo_audio().output_index);
@@ -498,7 +510,7 @@ impl TdoSession {
         }
         if target != self.cut() {
             self.debug.moved();
-            self.open_capture();
+            self.open_capture(false);
             self.advance(target, !self.private, false)?;
         }
         Ok(())
@@ -579,6 +591,16 @@ impl TdoSession {
     /// before `stop`, or on it when the event is due there.
     fn advance_debugged(&mut self, stop: Time, record: bool) -> Result<Vec<Stop>, StateError> {
         let mut issues = Vec::new();
+        let mut touches = Vec::new();
+        let mut writes = Vec::new();
+        if let Some(writers) = &mut self.debug.writers {
+            writers.cover(self.system.cut());
+        }
+        let ram = self
+            .debug
+            .cdl
+            .is_some()
+            .then(|| DebugState::ram_map(&self.system));
         let swi = match self.portfolio_swi_resolver {
             Some(resolve) if record => Some((&mut self.portfolio_swi, resolve)),
             _ => None,
@@ -591,6 +613,8 @@ impl TdoSession {
             pcm,
             Taps {
                 instructions: self.debug.trace.is_some().then_some(&mut issues),
+                touches: self.debug.cdl.is_some().then_some(&mut touches),
+                ram_writes: self.debug.writers.is_some().then_some(&mut writes),
                 faults: self.faults.as_deref_mut().filter(|_| record),
                 swi,
             },
@@ -601,6 +625,15 @@ impl TdoSession {
             _ => return Err(StateError::Invalid),
         };
         self.capture.prefix = Some(video.prefix());
+        if let Some(writers) = &mut self.debug.writers {
+            for write in &writes {
+                writers.record(write);
+            }
+        }
+        if let Some(log) = self.debug.cdl.as_mut() {
+            let ram = ram.filter(|ram| *ram == DebugState::ram_map(&self.system));
+            cdl::record(log, &touches, ram);
+        }
         if let Some(trace) = self.debug.trace.as_mut() {
             for issue in issues {
                 debug::record(trace, issue);
@@ -617,7 +650,7 @@ impl TdoSession {
         record: bool,
         debug: bool,
     ) -> Result<Vec<Stop>, StateError> {
-        self.open_capture();
+        self.open_capture(debug);
         let field = self.capture.field;
         let stops = self.advance(field.target, record, debug)?;
         if self.cut() != field.target {
@@ -829,6 +862,7 @@ impl CoreSession for TdoSession {
             && self.admit_debug().is_ok();
         if !debug {
             self.debug.state.forget_cut();
+            self.debug.interrupt_writers();
         }
         let Ok(stops) = self.finish_field(show, confirmed, debug) else {
             return self.stopped(target, Vec::new());
@@ -929,9 +963,17 @@ impl CoreSession for TdoSession {
             TDO_CEL_SPEED_KEY.into(),
             self.settings.cel_speed.key().into(),
         ));
+        let play = self.settings.execution == TdoExecutionProfile::Play;
+        if play {
+            report.options.push((
+                TDO_EXECUTION_KEY.into(),
+                self.settings.execution.key().into(),
+            ));
+        }
         let mut machine_altering = self.settings.cd_speed.is_enhanced()
             || self.settings.multiplier.is_overclock()
-            || self.settings.cel_speed.is_fast();
+            || self.settings.cel_speed.is_fast()
+            || play;
         match self.firmware.class() {
             TdoFirmwareClass::Stock => {}
             TdoFirmwareClass::PatchedNoRsa => {
@@ -944,6 +986,12 @@ impl CoreSession for TdoSession {
                 report
                     .options
                     .push(("tdo_open_firmware".into(), "enabled".into()));
+                report.enhancements.push(EnhancementClass::Configuration);
+            }
+            TdoFirmwareClass::TopEmuOpenRom => {
+                report
+                    .options
+                    .push(("tdo_topemu_open_rom".into(), "enabled".into()));
                 report.enhancements.push(EnhancementClass::Configuration);
             }
         }

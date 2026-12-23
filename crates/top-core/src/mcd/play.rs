@@ -757,7 +757,7 @@ impl CdMachine {
     ) -> Result<(), (Time, crate::RunFault)> {
         self.publish_pending_cdda(exec);
         let (md, mut cd) = self.split_port();
-        cd.advance_slices::<PAC, false, _>(
+        cd.advance_slices::<PAC, crate::md::ConsoleSlot, _>(
             md,
             exec,
             md_at,
@@ -776,7 +776,7 @@ impl CdMachine {
 impl CdPlayView<'_> {
     /// One CD slice owns the crossing dispositions and the receipt window
     /// across all MD returns, including X-only changes on the combined board.
-    pub(crate) fn advance_slices<const PAC: bool, const COMBINED: bool, X: Exec>(
+    pub(crate) fn advance_slices<const PAC: bool, S: crate::md::SlotSide, X: Exec>(
         &mut self,
         md: &mut MdMachine,
         exec: &mut Execution<'_, X>,
@@ -817,7 +817,7 @@ impl CdPlayView<'_> {
                     {
                         break Err(fault);
                     }
-                    if COMBINED {
+                    if S::ADDS_MASTERS {
                         // Forced Sub execution may have armed or cancelled
                         // the timer. Refresh only the bounds, never promote
                         // inline grants or discard receipts on re-entry.

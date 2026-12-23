@@ -70,3 +70,21 @@ debug-jag-bios-at-once = sofort zurück
 debug-jag-bios-wait = warten
 # Context: CD BIOS call argument: move to the position without storing data.
 debug-jag-bios-seek = nur Suche
+
+# Context: Jaguar General tab, the circuit board the cartridge image is put on. Room: ~24 characters.
+option-jag-cartridge-board = Modulplatine
+    .help = Skunkboard und GameDrive sind für Homebrew. Das Skunkboard braucht seine Firmware unter Einstellungen → BIOS: Drücke auf dem grünen Bildschirm Oben, um das Spiel zu starten, oder A und Oben, wenn es größer als 4 MB ist. GameDrive nimmt Abbilder bis 16 MB und hat keine Speicherkarte. Im Hardcore-Modus nicht verfügbar.
+# Context: Cartridge board choice: the board games were sold on.
+option-jag-cartridge-board-standard = Standard
+# Context: Cartridge board choice: Skunkboard is a product name.
+option-jag-cartridge-board-skunkboard = Skunkboard
+# Context: Cartridge board choice: GameDrive is a product name.
+option-jag-cartridge-board-gamedrive = GameDrive
+# Context: Launch-failure reason: a development board is chosen and Hardcore is on. $board is Skunkboard or GameDrive. Room: a paragraph.
+jaguar-board-hardcore = Ein { $board }-Modul kann im Hardcore-Modus von RetroAchievements nicht laufen. Schalte Hardcore aus oder wähle die Modulplatine Standard.
+# Context: BIOS settings row and launch-failure text: the Skunkboard development cartridge's own program. Room: ~32 characters.
+settings-bios-slot-jag-skunkboard = Skunkboard-Firmware
+# Context: BIOS settings row, description of the Skunkboard firmware. Room: one line.
+jaguar-bios-skunkboard-detail = Programm im Flash des Skunkboards. Optional, für Spiele mit dieser Platine.
+# Context: Launch-failure reason: the Skunkboard is chosen without its firmware. $folder is a path. Room: a paragraph.
+jaguar-need-skunkboard = Dieses Spiel ist auf das Skunkboard eingestellt, aber es wurde keine Skunkboard-Firmware gefunden. Wähle sie unter Einstellungen → BIOS oder lege sie in den BIOS-Ordner: { $folder }. Du kannst auch die Modulplatine Standard wählen.

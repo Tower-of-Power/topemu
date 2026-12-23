@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: MPL-2.0
+//! General DMA and sound DMA of the colour chips (crate header \[9],
+//! `single-source (WSdev)`). Both use the processor's access slot, so the
+//! processor stops while they run.
+
+use top_state::Pod;
+
+/// Port `0x48`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GeneralControl(pub u8);
+
+impl GeneralControl {
+    /// Bit 7: start. It clears when the transfer ends.
+    #[must_use]
+    pub const fn enable(self) -> bool {
+        self.0 & 0x80 != 0
+    }
+    /// Bit 6: addresses count down instead of up.
+    #[must_use]
+    pub const fn decrement(self) -> bool {
+        self.0 & 0x40 != 0
+    }
+}
+
+/// General DMA: word copy from cartridge ROM or internal RAM into internal
+/// RAM. The source must be on a 16-bit bus without wait states; save RAM or
+/// slow ROM aborts the transfer at once, even in the middle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+pub struct General {
+    /// Ports `0x40-0x42`: 20-bit source, bit 0 unused.
+    #[id(1)]
+    pub source: u32,
+    /// Port `0x44`: destination in internal RAM, bit 0 unused.
+    #[id(2)]
+    pub destination: u16,
+    /// Port `0x46`: length in bytes, bit 0 unused.
+    #[id(3)]
+    pub length: u16,
+    /// Port `0x48`.
+    #[id(4)]
+    pub control: u8,
+}
+
+impl General {
+    /// Words still to copy.
+    #[must_use]
+    pub const fn words(&self) -> u16 {
+        self.length >> 1
+    }
+
+    /// Processor clocks a transfer of `words` words takes: `5 + 2 * words`,
+    /// and nothing for an empty or refused transfer.
+    #[must_use]
+    pub const fn cost(words: u16) -> u32 {
+        if words == 0 { 0 } else { 5 + 2 * words as u32 }
+    }
+}
+
+/// Port `0x52`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SoundControl(pub u8);
+
+/// Where sound DMA writes its byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoundTarget {
+    /// Port `0x89`, the channel 2 voice sample.
+    Channel2,
+    /// Port `0x69`, the Hyper Voice input.
+    HyperVoice,
+}
+
+/// Divisors of 24 000 Hz for control bits 1..0: 4 000, 6 000, 12 000 and
+/// 24 000 Hz.
+pub const SOUND_DIVISORS: [u8; 4] = [6, 4, 2, 1];
+/// Sound DMA runs once per window of this many processor clocks.
+pub const SOUND_WINDOW: u32 = 128;
+/// Clock inside the window at which a sound DMA transfer starts.
+pub const SOUND_PHASE: u32 = 117;
+
+impl SoundControl {
+    /// Bit 7. Setting it with a length of zero fails.
+    #[must_use]
+    pub const fn enable(self) -> bool {
+        self.0 & 0x80 != 0
+    }
+    /// Bit 6.
+    #[must_use]
+    pub const fn decrement(self) -> bool {
+        self.0 & 0x40 != 0
+    }
+    /// Bit 4.
+    #[must_use]
+    pub const fn target(self) -> SoundTarget {
+        if self.0 & 0x10 == 0 {
+            SoundTarget::Channel2
+        } else {
+            SoundTarget::HyperVoice
+        }
+    }
+    /// Bit 3: at the end the source and length are restored from their
+    /// shadow copies and the transfer goes on.
+    #[must_use]
+    pub const fn repeat(self) -> bool {
+        self.0 & 0x08 != 0
+    }
+    /// Bit 2: the counters stand still and zero is written each time.
+    #[must_use]
+    pub const fn hold(self) -> bool {
+        self.0 & 0x04 != 0
+    }
+    /// Bits 1..0: sample windows between transfers.
+    #[must_use]
+    pub const fn divisor(self) -> u8 {
+        SOUND_DIVISORS[(self.0 & 3) as usize]
+    }
+}
+
+/// Sound DMA: byte copy to channel 2 or Hyper Voice. Any source works; a slow
+/// one makes the transfer longer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+pub struct Sound {
+    /// Running 20-bit source.
+    #[id(1)]
+    pub source: u32,
+    /// Running 20-bit length in bytes.
+    #[id(2)]
+    pub length: u32,
+    /// Source as written through ports `0x4A-0x4C`.
+    #[id(3)]
+    pub source_shadow: u32,
+    /// Length as written through ports `0x4E-0x50`.
+    #[id(4)]
+    pub length_shadow: u32,
+    /// Port `0x52`.
+    #[id(5)]
+    pub control: u8,
+}
+
+impl Sound {
+    /// Processor clocks one transfer takes: `6 + n`, `n` being the access
+    /// time of the source (normally 1).
+    #[must_use]
+    pub const fn cost(access_clocks: u32) -> u32 {
+        6 + access_clocks
+    }
+
+    /// Writes one byte (0..2) of the source ports. Only that byte of the
+    /// shadow copy changes; the running value takes the same byte
+    /// (`inferred`: the page describes the shadow only).
+    pub fn write_source(&mut self, byte: u8, value: u8) {
+        self.source_shadow = replace_byte(self.source_shadow, byte, value) & 0xF_FFFF;
+        self.source = replace_byte(self.source, byte, value) & 0xF_FFFF;
+    }
+
+    /// Writes one byte (0..2) of the length ports, as [`Self::write_source`].
+    pub fn write_length(&mut self, byte: u8, value: u8) {
+        self.length_shadow = replace_byte(self.length_shadow, byte, value) & 0xF_FFFF;
+        self.length = replace_byte(self.length, byte, value) & 0xF_FFFF;
+    }
+}
+
+const fn replace_byte(word: u32, byte: u8, value: u8) -> u32 {
+    let shift = (byte as u32 & 3) * 8;
+    (word & !(0xFF << shift)) | ((value as u32) << shift)
+}

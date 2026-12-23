@@ -18,7 +18,7 @@ def group(symbol):
     boundary = (
         # On the serial board these functions drive grants, handoffs and input delivery.
         "top_core::x32::driver::", "top_core::x32::pair::", "top_core::x32::input::",
-        "top_core::x32::S32xMachine>::", "top_core::x32::devices::sh_ready",
+        "top_core::x32::S32xConfig>>::", "top_core::x32::devices::sh_ready",
         "top_core::x32::turn::", "::direct_turn", "XIsland>::catch_up",
         "XIsland>::offer", ">::md_wait", ">::run_cooperative",
         "::cooperative::Board<",
@@ -82,7 +82,8 @@ def profile(args):
     # PlayPort instantiation requires an admitted slice to execute guest work.
     result["md_play_port_samples"] = sum(
         count for symbol, count in counts.items()
-        if "play::PlayPort<top_core::md::adapter::Devices32x" in symbol
+        if ("play::PlayPort<top_core::md::attached::Attached<"
+            "top_core::md::adapter::AdapterEdge") in symbol
         and "top_core::exec::Play," in symbol
     )
     result.update(samples=samples, samples_by_component=groups, top_symbols=counts.most_common(45),

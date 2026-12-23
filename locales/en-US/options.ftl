@@ -78,7 +78,7 @@ option-hack-0021-4 = 4×
 
 # Context: 32X game settings, check box that removes cartridge wait states for homebrew. Room: ~40 characters.
 option-hack-0027 = Fast cartridge ROM access (homebrew)
-    .help = Removes the 32X cartridge read wait states. Some homebrew made on emulators needs it to run at full frame rate. Not accurate to real hardware; leave off for commercial games. Changes apply at the next start because cartridge timing is part of the machine's save state and replay identity.
+    .help = Removes the 32X cartridge read wait states. Some homebrew made on emulators needs it to run at full frame rate. The 32X processors then run more code in every frame, so emulation needs more of this computer's CPU and can fall below full speed. Not accurate to real hardware; leave off for commercial games. Changes apply at the next start because cartridge timing is part of the machine's save state and replay identity.
 
 ## Mega Drive family: controllers.
 
@@ -192,6 +192,7 @@ option-mcd-internal-resolution-4x = 4×
 
 # Context: Mega Drive Audio tab, the measured console model whose FM/PSG balance is used. Model names stay in English. Room: ~24 characters.
 option-md-mix-profile = Mix profile
+    .help = Uses the FM and PSG balance measured on the chosen console model. Custom lets you set both levels yourself.
 # Context: Mix profile choice that unlocks the two volume rows. Room: ~32 characters.
 option-md-mix-profile-custom = Custom
 

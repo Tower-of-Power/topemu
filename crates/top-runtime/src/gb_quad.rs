@@ -29,6 +29,7 @@ use crate::{
     Clock, FieldCadence, FrameReceiver, Runtime, RuntimeOptions, RuntimeSession,
     input::{Button, Control, InputProvider},
     io_worker::SaveWorker,
+    session::RuntimeRewind,
 };
 
 const BUTTONS: [Button; 8] = [
@@ -269,6 +270,10 @@ impl<I: InputProvider> RuntimeSession for LinkedGbQuad<I> {
 
     fn restored_picture(&self) -> Option<FrameRef<'_>> {
         Some(self.session.picture())
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(&mut self.session)
     }
 
     fn run_field<'frame>(

@@ -2,10 +2,11 @@
 //! The debugger probe of the playing session.
 
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, MemorySearchEndian, MemorySearchFormat,
-    MemorySearchInitial, MemorySearchRefinement, MemorySearchRequest, MemorySearchSignedness,
-    MemorySearchWidth, RegisterPoke, Rule, RuleAction, RuleId, RuleSelector, SourceId, StepUnit,
-    StopDetail, TraceConfig, TraceCpuMask, TraceRegisters,
+    AccessKind, AccessPhase, AccessSpace, CdlConfig, CdlFlags, CdlSummary, LastWriter,
+    MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchRefinement,
+    MemorySearchRequest, MemorySearchSignedness, MemorySearchWidth, RegisterPoke, Rule, RuleAction,
+    RuleId, RuleSelector, SourceId, StepUnit, StopDetail, TraceConfig, TraceCpuMask,
+    TraceRegisters, WriterOrigin,
 };
 
 use super::*;
@@ -18,9 +19,8 @@ const IDLE: u32 = ROM + 0x68;
 /// Boot code that sizes the RAM, drops the reset overlay with a store to 0x100
 /// and writes 0x5a and then 0x5b to SRAM. All of it runs in the first field.
 fn boot_program() -> TdoSession {
-    let mut words = [0; 0x1d];
-    for (offset, word) in [
-        (0, 0xe59f_f010_u32), // ldr pc, =ROM + 0x40
+    boot(&[
+        (0, 0xe59f_f010), // ldr pc, =ROM + 0x40
         (0x18, ROM + 0x40),
         (0x40, 0xe59f_3024), // ldr r3, =MSYSBits
         (0x44, 0xe3a0_4029), // mov r4, #0x29
@@ -35,7 +35,29 @@ fn boot_program() -> TdoSession {
         (0x68, 0xeaff_fffe), // b .
         (0x6c, 0x0330_0004),
         (0x70, SRAM),
-    ] {
+    ])
+}
+
+/// Boot code that calls the subroutine at `CALLED` and then starts the DSPP.
+fn call_program() -> TdoSession {
+    boot(&[
+        (0, 0xe59f_f010), // ldr pc, =ROM + 0x40
+        (0x18, ROM + 0x40),
+        (0x40, 0xe59f_1018), // ldr r1, =DSPPGW
+        (0x44, 0xeb00_0001), // bl CALLED
+        (0x48, 0xe581_0000), // str r0, [r1]
+        (0x4c, 0xeaff_fffe), // b .
+        (0x50, 0xe3a0_0001), // mov r0, #1
+        (0x54, 0xe1a0_f00e), // mov pc, lr
+        (0x60, 0x0340_17fc),
+    ])
+}
+
+const CALLED: u32 = ROM + 0x50;
+
+fn boot(program: &[(usize, u32)]) -> TdoSession {
+    let mut words = [0; 0x1d];
+    for &(offset, word) in program {
         words[offset / 4] = word;
     }
     TdoSession::boot(
@@ -411,6 +433,34 @@ fn a_claim_refuses_the_debugger_and_still_pauses() {
 }
 
 #[test]
+fn the_play_profile_refuses_the_debugger_and_runs_on() {
+    let mut session = TdoSession::boot(
+        TdoConfig::default().with_execution(TdoExecutionProfile::Play),
+        fixture_firmware(0),
+        None,
+        NonZeroU64::MIN,
+        None,
+    )
+    .unwrap();
+    let refused = Some(DebugError::RefusedBecause(TDO_PLAY_PROFILE_DEBUG_REFUSAL));
+    let rule = Rule {
+        source: ARM60,
+        selector: RuleSelector::Instruction { pc: ROM },
+    };
+    let into = StepUnit::Instruction { master: ARM60 };
+    assert_eq!(session.set_rule(rule).err(), refused);
+    assert_eq!(session.step(into).err(), refused);
+    assert_eq!(session.registers(ARM60).err(), refused);
+    assert_eq!(session.record_portfolio_swi(true).err(), refused);
+    assert!(!session.armed());
+    assert_eq!(session.pause().unwrap(), session.cut());
+    assert_eq!(
+        field(&mut session, &mut Output::default()),
+        RunOutcome::FrameDone
+    );
+}
+
+#[test]
 fn prediction_does_not_stop_and_rules_outlive_a_reset() {
     // This program stores to SRAM in the odd field, so the field predicted
     // after the first one reaches the store before the retained timeline does.
@@ -504,4 +554,196 @@ fn a_search_result_can_be_frozen() {
         session.memory_search_page(0, 8),
         Err(DebugError::Unavailable)
     );
+}
+
+#[test]
+fn the_code_and_data_log_is_by_storage_and_outlives_a_load() {
+    let mut session = boot_program();
+    assert_eq!(session.cdl_summary(), Ok(CdlSummary::default()));
+    session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    run(&mut session, ExecutionPhase::Retained);
+    let code = CdlFlags::CODE;
+    let operand = CdlFlags::OPERAND;
+    assert_eq!(
+        session.cdl_read(ROM_WINDOW, 0x68, 4).unwrap(),
+        [code, operand, operand, operand]
+    );
+    // The literal pool is data, and nothing reads the word after it.
+    assert_eq!(
+        session.cdl_read(ROM_WINDOW, 0x70, 1).unwrap(),
+        [CdlFlags::DATA_READ]
+    );
+    assert_eq!(
+        session.cdl_read(ROM_WINDOW, 0x74, 1).unwrap(),
+        [CdlFlags::NONE]
+    );
+    let epoch = session.cdl_summary().unwrap().epoch;
+
+    let state = session.save_bytes(StateContext::SameBinary).unwrap();
+    session
+        .load_bytes(StateContext::SameBinary, &state)
+        .unwrap();
+    assert!(session.cdl_summary().unwrap().epoch > epoch);
+    assert_eq!(session.cdl_read(ROM_WINDOW, 0x68, 1).unwrap(), [code]);
+
+    session.clear_cdl().unwrap();
+    assert_eq!(
+        session.cdl_read(ROM_WINDOW, 0x68, 1).unwrap(),
+        [CdlFlags::NONE]
+    );
+    session.set_cdl_logging(None).unwrap();
+    assert_eq!(session.clear_cdl(), Err(DebugError::Unavailable));
+    assert_eq!(
+        session.cdl_read(ROM_WINDOW, 0, 1),
+        Err(DebugError::Unavailable)
+    );
+}
+
+#[test]
+fn the_last_writer_is_kept_until_the_timeline_breaks() {
+    let mut session = boot_program();
+    assert_eq!(session.last_writer_tracking(), Some(false));
+    assert_eq!(
+        session.last_writer(DRAM, 0x103),
+        Err(DebugError::Unavailable)
+    );
+    session.set_last_writer_tracking(true).unwrap();
+    let start = session.cut();
+    run(&mut session, ExecutionPhase::Retained);
+
+    let LastWriter::Covered {
+        from,
+        through,
+        write,
+    } = session.last_writer(DRAM, 0x103).unwrap()
+    else {
+        panic!("the store to 0x100 was not seen")
+    };
+    assert_eq!((from, through), (start, session.cut()));
+    assert_eq!(write.origin, WriterOrigin::Instruction { pc: ROM + 0x50 });
+    assert_eq!((write.source, write.value), (ARM60, 0x29));
+    // The ARM60 bus names the same byte.
+    assert_eq!(
+        session.last_writer_storage(ARM60_BUS, 0x103),
+        Some((DRAM, 0x103))
+    );
+    assert_eq!(
+        session.last_writer(ARM60_BUS, 0x103),
+        session.last_writer(DRAM, 0x103)
+    );
+    assert_eq!(session.last_writer_storage(ROM_WINDOW, 0), None);
+    assert_eq!(
+        session.last_writer(DRAM, DRAM_LEN as u64),
+        Err(DebugError::InvalidTarget)
+    );
+    assert!(matches!(
+        session.last_writer(DRAM, 0x200),
+        Ok(LastWriter::UnknownBeforeCoverage { .. })
+    ));
+
+    session.edit_memory(VRAM, 0x40, &[9]).unwrap();
+    assert!(matches!(
+        session.last_writer(VRAM, 0x40),
+        Ok(LastWriter::Covered { write, .. })
+            if write.origin == WriterOrigin::DebugMutation && write.value == 9
+    ));
+
+    let state = session.save_bytes(StateContext::SameBinary).unwrap();
+    session
+        .load_bytes(StateContext::SameBinary, &state)
+        .unwrap();
+    let cut = session.cut();
+    assert_eq!(
+        session.last_writer(DRAM, 0x103),
+        Ok(LastWriter::UnknownBeforeCoverage {
+            from: cut,
+            through: cut
+        })
+    );
+    session.set_last_writer_tracking(false).unwrap();
+    assert_eq!(session.last_writer_tracking(), Some(false));
+}
+
+/// Step from the current stop and return where the step ends.
+fn step_to(session: &mut TdoSession, unit: StepUnit, master: SourceId) -> u32 {
+    let id = session.step(unit).unwrap();
+    let reason = stop(session);
+    assert!(reason.stops.iter().any(|stop| stop.rule_id == id));
+    session.location(master).unwrap().pc
+}
+
+#[test]
+fn arm_steps_go_over_a_call_and_out_of_it() {
+    let mut session = call_program();
+    let id = break_at(&mut session, ROM + 0x44);
+    stop(&mut session);
+    let over = StepUnit::Over { master: ARM60 };
+    assert_eq!(step_to(&mut session, over, ARM60), ROM + 0x48);
+    session.clear_rule(id).unwrap();
+
+    let mut session = call_program();
+    break_at(&mut session, CALLED);
+    stop(&mut session);
+    let out = StepUnit::Out { master: ARM60 };
+    assert_eq!(step_to(&mut session, out, ARM60), ROM + 0x48);
+    assert_eq!(register(&session, "r0"), 1);
+}
+
+/// The DSPP program: jsr 4; nop; sleep; (3 is not used); rts; nop. The JSR
+/// returns to the word after it, which is also its delay slot.
+fn load_dspp(session: &mut TdoSession) {
+    let program = [0x88, 0x04, 0x80, 0, 0x83, 0x80, 0x80, 0, 0x82, 0, 0x80, 0];
+    session.edit_memory(DSPP_PROGRAM, 0, &program).unwrap();
+}
+
+fn break_dspp(session: &mut TdoSession, pc: u32) {
+    let rule = Rule {
+        source: DSPP,
+        selector: RuleSelector::Instruction { pc },
+    };
+    session.set_rule(rule).unwrap();
+}
+
+#[test]
+fn dspp_stops_and_steps_use_word_addresses() {
+    let mut session = call_program();
+    load_dspp(&mut session);
+    break_dspp(&mut session, 0);
+    let reason = stop(&mut session);
+    assert_eq!(reason.stops[0].source, DSPP);
+    let location = session.location(DSPP).unwrap();
+    assert_eq!(
+        (location.pc, location.bytes.as_slice()),
+        (0, &[0x88, 4][..])
+    );
+    let over = StepUnit::Over { master: DSPP };
+    assert_eq!(step_to(&mut session, over, DSPP), 1);
+
+    let mut session = call_program();
+    load_dspp(&mut session);
+    break_dspp(&mut session, 4);
+    stop(&mut session);
+    assert_eq!(session.location(DSPP).unwrap().pc, 4);
+    let out = StepUnit::Out { master: DSPP };
+    assert_eq!(step_to(&mut session, out, DSPP), 1);
+}
+
+#[test]
+fn the_trace_can_have_the_dspp_only() {
+    let mut session = call_program();
+    load_dspp(&mut session);
+    let dspp = TraceCpuMask::from_bits(0x20);
+    session
+        .set_trace_logging(Some(TraceConfig::for_cpus(dspp)))
+        .unwrap();
+    run(&mut session, ExecutionPhase::Retained);
+    let log = session.trace_log().unwrap();
+    assert!(log.entries.iter().all(|entry| entry.source == DSPP));
+    let call = log.entries.iter().find(|entry| entry.pc == 0).unwrap();
+    assert_eq!(call.bytes[..usize::from(call.len)], [0x88, 4]);
+    assert_eq!(
+        session.disassemble_trace(call),
+        session.disassemble(DSPP, 0, &[0x88, 4])
+    );
+    assert!(log.entries.iter().any(|entry| entry.pc == 4));
 }

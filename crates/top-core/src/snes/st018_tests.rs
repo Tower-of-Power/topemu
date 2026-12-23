@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Synthetic ST018 CPU, bridge, firmware and continuation fixtures.
 
-use crate::snes::WithMachine;
+use crate::snes::{WithMachine, assert_play_matches_reference};
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;
 use top_state::file::Directory;
@@ -338,4 +338,28 @@ fn real_host_bus_and_irregular_positional_and_file_cuts_agree() {
         positional == expected,
         "all scalar and memory blocks should match"
     );
+}
+
+#[test]
+fn play_fast_path_matches_the_reference_loop() {
+    // Hold and release the ARM, then exchange a new byte in every pass.
+    let cpu = [
+        0xa9, 0x01, 0x8d, 0x04, 0x38, // LDA #1; STA $3804
+        0xa9, 0x00, 0x8d, 0x04, 0x38, // LDA #0; STA $3804
+        0xee, 0x11, 0x00, // next: INC $0011
+        0xad, 0x11, 0x00, // LDA $0011
+        0x8d, 0x02, 0x38, // STA $3802
+        0xad, 0x04, 0x38, // poll: LDA $3804
+        0x29, 0x01, // AND #1
+        0xf0, 0xf9, // BEQ poll
+        0xad, 0x00, 0x38, // LDA $3800
+        0x8d, 0x10, 0x00, // STA $0010
+        0x80, 0xe8, // BRA next
+    ];
+    for reset_at in [None, Some(25_001), Some(39_375)] {
+        assert_play_matches_reference(|| boot(&cpu, MAILBOX, 0), reset_at);
+    }
+    let mut system = boot(&cpu, MAILBOX, 0);
+    run_to(&mut system, 160_000);
+    assert!(system.snes_peek(0x11).unwrap() > 1, "the mailbox answers");
 }

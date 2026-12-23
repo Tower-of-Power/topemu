@@ -12,6 +12,7 @@ use top_antic::{Antic, Beam, DmaKind};
 use top_audio::a5200::RATE;
 use top_bus::{
     CycleKind, Observer, ProbeEvent, Size,
+    a5200::Interrupt,
     av::{
         Aperture, Field, FieldCut, FieldInfo, FieldWriter, FrameSink, Parity, PixelCode, Retain,
         VideoStandard as RasterStandard,
@@ -31,6 +32,7 @@ use top_time::{DomainId, Time};
 use crate::{
     Config, ConsoleInput, ControllerInput, InputError, KeyboardInput, LaunchError, Machine,
     RomImages, Scalars, VideoStandard,
+    debug::Facts,
     input::PanelInput,
     machine::{COLOUR_TICKS, LINE_TICKS, MAX_CUT, SLOT_TICKS, changes_pins, grid, previous},
     state::SlotPhase,
@@ -141,6 +143,9 @@ impl Machine {
         self.bus.held_read = None;
         self.bus.reset_held = true;
         self.inputs.reset_pending = false;
+        // The raster restarts, and the light guns with it.
+        self.controllers.begin_field();
+        self.schedule_guns(at);
         self.output.retime = self.output.retime.wrapping_add(1);
     }
 }
@@ -151,7 +156,7 @@ impl Board for Machine {
     const CPU_MASTER: u8 = SALLY;
 
     type Select = crate::Region;
-    type Completion = (bool, bool);
+    type Completion = (Option<u16>, bool, bool);
 
     #[inline]
     fn cpu(&mut self) -> &mut Cpu<Sally> {
@@ -243,6 +248,21 @@ impl Board for Machine {
     #[inline]
     fn next_input(&self) -> u64 {
         self.inputs.next().min(self.controllers.next())
+    }
+
+    fn next_pin_edge(&self) -> u64 {
+        self.gun_edge
+    }
+
+    fn service_pins(&mut self, at: u64, _: &mut Output<'_, impl FrameSink + ?Sized>) {
+        self.service_guns(at);
+    }
+
+    #[inline]
+    fn before_pokey(&mut self, at: u64, _: &mut Output<'_, impl FrameSink + ?Sized>) {
+        if self.gun_edge == at {
+            self.service_guns(at);
+        }
     }
 
     fn apply_input(&mut self) -> bool {
@@ -342,13 +362,13 @@ impl Board for Machine {
         &mut self,
         run: &mut Execution<'_, X>,
         at: u64,
-        _: Beam,
+        beam: Beam,
         selected: Self::Select,
         request: Proposal,
     ) -> u8 {
         let byte = self.cpu_bus(at, selected, request.pin_address, request.direction);
         if X::OBSERVED {
-            run.probe(&ProbeEvent::After {
+            let event = ProbeEvent::After {
                 master: SALLY,
                 addr: u32::from(request.pin_address),
                 size: Size::Byte,
@@ -356,7 +376,8 @@ impl Board for Machine {
                 data: u32::from(byte),
                 kind: cycle_kind(request),
                 at,
-            });
+            };
+            self.probe_request(run, &event, (at, beam), request);
         }
         byte
     }
@@ -390,6 +411,7 @@ impl Board for Machine {
     #[inline]
     fn field_cut(&mut self) {
         self.output.fields = self.output.fields.wrapping_add(1);
+        self.controllers.begin_field();
     }
 
     #[inline]
@@ -431,13 +453,12 @@ impl Board for Machine {
         output: &mut Output<'_, impl FrameSink + ?Sized>,
     ) {
         let at = self.bus.next_half;
-        self.output.video.clock(
-            at - u64::from(x) * COLOUR_TICKS,
-            beam.line,
-            at,
-            resolved,
-            output,
-        );
+        let origin = at - u64::from(x) * COLOUR_TICKS;
+        let word = resolved.current.map_or(PixelCode(0), video::pack);
+        self.sense_light(origin, beam.line, x, &[word], resolved.held);
+        self.output
+            .video
+            .clock(origin, beam.line, at, resolved, output);
     }
 
     fn video_clocks(
@@ -449,6 +470,9 @@ impl Board for Machine {
         held: Option<ColourClock>,
         output: &mut Output<'_, impl FrameSink + ?Sized>,
     ) {
+        // A line has 228 color clocks.
+        let [first, ..] = ((at - origin) / COLOUR_TICKS).to_le_bytes();
+        self.sense_light(origin, raster, first, words, held);
         self.output
             .video
             .clocks(origin, raster, at, words, held, output);
@@ -465,8 +489,9 @@ impl Board for Machine {
 
     fn before_cpu_complete(&self) -> Self::Completion {
         (
-            self.cpu.debug_interrupt_vector().is_some(),
+            self.cpu.debug_interrupt_vector(),
             self.cpu.debug_completing_instruction(),
+            self.cpu.debug_completing_return(),
         )
     }
 
@@ -474,20 +499,37 @@ impl Board for Machine {
         &mut self,
         run: &mut Execution<'_, X>,
         at: u64,
-        _: Beam,
-        (interrupt, instruction): Self::Completion,
+        beam: Beam,
+        (vector, instruction, returning): Self::Completion,
     ) {
         if !X::OBSERVED {
             return;
         }
-        if interrupt && !self.inputs.reset_pending {
-            run.probe(&ProbeEvent::HandlerEntry {
+        if let Some(vector) = vector
+            && !self.inputs.reset_pending
+        {
+            let pc = self.cpu.registers().pc;
+            let event = ProbeEvent::HandlerEntry {
                 master: SALLY,
-                pc: u32::from(self.cpu.registers().pc),
+                pc: u32::from(pc),
                 at,
-            });
+            };
+            let facts = Facts {
+                interrupt: Some(if vector == 0xfffa {
+                    Interrupt::Nmi
+                } else {
+                    Interrupt::Pokey
+                }),
+                ..Facts::default()
+            };
+            self.probe(run, &event, (at, beam), Some(pc), facts);
         } else if instruction && self.cpu.debug_at_dispatch() {
-            run.probe(&ProbeEvent::InsnEnd { master: SALLY, at });
+            let event = ProbeEvent::InsnEnd { master: SALLY, at };
+            let facts = Facts {
+                returning,
+                ..Facts::default()
+            };
+            self.probe(run, &event, (at, beam), None, facts);
         }
     }
 
@@ -504,42 +546,46 @@ impl Board for Machine {
     ) {
     }
     fn observe_slot_owner<X: Exec>(&self, _: &mut Execution<'_, X>, _: u64, _: Beam) {}
-    fn observe_colour<X: Exec>(&self, _: &mut Execution<'_, X>, _: Beam, _: u8, _: u32) {}
+    fn observe_colour<X: Exec>(&self, run: &mut Execution<'_, X>, beam: Beam, x: u8, signals: u32) {
+        run.observe(|observer| Observer::a5200_colour_clock(observer, beam.line, x, signals));
+    }
     fn observe_audio<X: Exec>(&self, _: &mut Execution<'_, X>, _: u64) {}
 
     fn observe_insn<X: Exec>(
         &self,
         run: &mut Execution<'_, X>,
         at: u64,
-        _: Beam,
+        beam: Beam,
         request: Proposal,
     ) {
         if !X::OBSERVED {
             return;
         }
-        run.probe(&ProbeEvent::Insn {
+        let event = ProbeEvent::Insn {
             master: SALLY,
             pc: u32::from(request.pin_address),
             at,
-        });
+        };
+        self.probe_request(run, &event, (at, beam), request);
     }
 
     fn observe_before<X: Exec>(
         &self,
         run: &mut Execution<'_, X>,
         at: u64,
-        _: Beam,
+        beam: Beam,
         request: Proposal,
     ) {
         if !X::OBSERVED {
             return;
         }
-        run.probe(&ProbeEvent::Before {
+        let event = ProbeEvent::Before {
             master: SALLY,
             addr: u32::from(request.pin_address),
             kind: cycle_kind(request),
             at,
-        });
+        };
+        self.probe_request(run, &event, (at, beam), request);
     }
 }
 
@@ -664,6 +710,7 @@ impl A8Ext for System<A8> {
             machine.publish_console();
             machine.publish_triggers();
             machine.drive_pots();
+            machine.schedule_guns(0);
         });
         *self = fresh;
         Ok(())

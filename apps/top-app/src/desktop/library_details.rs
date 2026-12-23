@@ -32,6 +32,23 @@ pub(super) struct Details {
     cache: VecDeque<(Request, Arc<SidebarFacts>)>,
 }
 
+impl Details {
+    /// The packs of a listed variant, in the order they apply.
+    pub fn variant(&self, id: GameId, index: usize) -> Option<Vec<PathBuf>> {
+        let key = (id, SidebarData::Variants);
+        let (_, facts) = self.cache.iter().find(|(cached, _)| *cached == key)?;
+        let links = &facts.variants.get(index)?.links;
+        Some(links.iter().map(|link| link.path.clone()).collect())
+    }
+
+    /// Where a listed pack from outside the Packs folder lies.
+    pub fn added_pack(&self, id: GameId, index: usize) -> Option<PathBuf> {
+        let key = (id, SidebarData::Variants);
+        let (_, facts) = self.cache.iter().find(|(cached, _)| *cached == key)?;
+        Some(facts.added_packs.get(index)?.path.clone())
+    }
+}
+
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn invalidate_library_details(&mut self) {
         self.library_data.details = Details::default();
@@ -45,6 +62,12 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn poll_library_details(&mut self) -> bool {
         let target = self.shell.library.details_request();
         let state = &mut self.library_data.details;
+        if target.is_some() && target != state.shown {
+            // The Packs folder may have changed since it was last listed.
+            state
+                .cache
+                .retain(|((_, data), _)| *data != SidebarData::Variants);
+        }
         if let Some((key, results)) = &state.pending {
             match results.try_recv() {
                 Ok(facts) => {
@@ -113,6 +136,12 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     SidebarData::Saves => running_files
                         .or_else(|| save_files(&folders, &config, key, family, pbc))
                         .map_or_else(SidebarFacts::default, read_saves),
+                    SidebarData::Variants => super::variants::read(
+                        &config,
+                        &source,
+                        &folders.path(DataFolder::Packs, &config),
+                        super::variants::added(&config, key),
+                    ),
                 };
                 if send.send(facts).is_ok()
                     && let Some(wake) = wake
@@ -218,7 +247,7 @@ fn read_board(config: &Config, key: &str, family: Family, source: &Source) -> Op
             Some(crate::launch::gb::cartridge_status(config, key, &bytes, source).0)
         }
         Family::Lynx => Some(crate::launch::lynx::cartridge_status(config, key, &bytes).0),
-        Family::Jaguar => Some(crate::launch::jag::cartridge_status(&bytes, source).0),
+        Family::Jaguar => Some(crate::launch::jag::cartridge_status(config, key, &bytes, source).0),
         Family::Atari7800 => crate::launch::a7800::describe_board_short(config, key, &bytes),
         Family::GameBoyAdvance => {
             if crate::library::is_gsf_path(source.game_path()) {

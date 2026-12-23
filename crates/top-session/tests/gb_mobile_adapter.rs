@@ -109,7 +109,13 @@ fn packet(command: u8, data: &[u8]) -> Vec<u8> {
     let mut bytes = vec![command, 0, 0, u8::try_from(data.len()).unwrap()];
     bytes.extend_from_slice(data);
     let sum = bytes.iter().map(|&b| u16::from(b)).sum::<u16>();
-    [&[0x99, 0x66], &bytes[..], &sum.to_be_bytes(), &[0x80, 0]].concat()
+    [
+        &[0x99, 0x66][..],
+        &bytes[..],
+        &sum.to_be_bytes()[..],
+        &[0x80, 0][..],
+    ]
+    .concat()
 }
 
 fn begin_script() -> Vec<u8> {
@@ -547,4 +553,16 @@ fn a_pair_refuses_service_events_that_it_does_not_wait_for() {
     let bare = pair(&[0], SerialTopology::PeerConsole, ONLINE);
     let mut bare = GbPairSession::from_gb_pair_system(bare);
     assert!(bare.push_service_event(answer(0)).is_err());
+}
+
+#[test]
+fn a_telephone_line_ends_the_rewind_history() {
+    let mut session = online_session();
+    assert!(session.configure_rewind(16 << 20, 8));
+    session.capture_rewind().unwrap().unwrap();
+    run_retained(&mut session);
+    assert_eq!(session.rewind_available(), 1);
+    session.connect_line().unwrap();
+    assert_eq!(session.rewind_available(), 0);
+    assert!(!session.configure_rewind(16 << 20, 8));
 }

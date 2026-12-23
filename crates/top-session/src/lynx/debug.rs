@@ -1039,7 +1039,45 @@ fn field_stop(rule_id: RuleId, cut: Time) -> DebugStop {
     }
 }
 
+impl top_host_api::LynxProbeExt for LynxSession {
+    fn lynx_mikey_view(&self) -> Result<LynxMikeyView, DebugError> {
+        self.lynx_mikey_panels()
+    }
+
+    fn lynx_scb_inspection(&self) -> bool {
+        self.lynx_collectors()
+            .contains(LynxCollectorFlags::SCB_INSPECTOR)
+    }
+
+    fn set_lynx_scb_inspection(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            return self.open_lynx_scb_inspector();
+        }
+        let mut flags = self.lynx_collectors();
+        flags.remove(LynxCollectorFlags::SCB_INSPECTOR);
+        self.set_lynx_collectors(flags)
+    }
+
+    fn lynx_scb_view(&self) -> Result<Vec<LynxScbLaunch>, DebugError> {
+        if !self.lynx_scb_inspection() {
+            return Err(DebugError::Unavailable);
+        }
+        Ok(self
+            .lynx_scb_launches()
+            .map(|launches| launches.iter().cloned().collect())
+            .unwrap_or_default())
+    }
+}
+
 impl Probe for LynxSession {
+    fn lynx_ext(&self) -> Option<&dyn top_host_api::LynxProbeExt> {
+        Some(self)
+    }
+
+    fn lynx_ext_mut(&mut self) -> Option<&mut dyn top_host_api::LynxProbeExt> {
+        Some(self)
+    }
+
     fn evaluate_address(&self, space: AddressSpace, text: &str) -> Result<u64, DebugError> {
         self.allow_mutation()?;
         lynx_cpu::evaluate_address(&self.system, &self.symbols, space, text)

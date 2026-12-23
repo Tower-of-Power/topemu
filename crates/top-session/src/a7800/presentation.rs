@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Canonical MARIA and TIA capture and downstream RGB presentation (ADR-0038).
 
-use alloc::{vec, vec::Vec};
+use alloc::{sync::Arc, vec, vec::Vec};
 use core::{num::NonZeroU64, ops::ControlFlow};
 use top_core::{
     System, Time,
@@ -12,11 +12,11 @@ use top_core::{
     av::{self, FrameSink, PixelCode, Retain},
 };
 use top_host_api::{
-    A7800AudioMix, FieldInfo, FrameRef, Line, PixelFormat, Ratio, SourceId, StopDetail,
+    A7800AudioMix, FieldInfo, FrameRef, Line, PixelFormat, Ratio, SourceId, StateError, StopDetail,
 };
 use top_time::A7800Timebase;
 
-use crate::FrameDigests;
+use crate::{FrameDigests, HostedRewindPicture, hosted_rewind, picture_codec};
 
 use super::debug::A7800SharedObserver;
 
@@ -646,13 +646,41 @@ pub(super) struct Picture {
     field: Option<FieldInfo>,
 }
 
-impl crate::rewind::RewindPicture for Picture {
-    fn retained_bytes(&self) -> usize {
-        self.surface.capacity() + self.codes.capacity() * core::mem::size_of::<PixelCode>()
-    }
-}
+/// The colour codes of a rewind cut, with the TIA flag and field metadata.
+/// The drawn surface is left out, because a rewind draws the picture again.
+pub(super) type StoredPicture = hosted_rewind::StoredPicture<(bool, Option<FieldInfo>)>;
 
 impl Picture {
+    /// The codes for the rewind history, one word a dot. `None` without codes.
+    pub(super) fn store(&self) -> Option<StoredPicture> {
+        if self.codes.is_empty() {
+            return None;
+        }
+        let words = HostedRewindPicture {
+            width: u32::try_from(self.codes.len()).ok()?,
+            height: 1,
+            pitch: u32::try_from(self.codes.len() * 4).ok()?,
+            format: PixelFormat::Xrgb8888,
+            aspect: ratio(1, 1),
+            pixels: picture_codec::code_pixels(&self.codes).into_boxed_slice(),
+        };
+        Some(StoredPicture::new(Arc::new(words), (self.tia, self.field)))
+    }
+
+    /// The stored codes, not drawn yet.
+    ///
+    /// # Errors
+    /// Refuses malformed packed codes.
+    pub(super) fn restore(stored: &StoredPicture) -> Result<Self, StateError> {
+        let (tia, field) = stored.about;
+        Ok(Self {
+            codes: picture_codec::pixel_codes(&stored.pixels()?.pixels),
+            tia,
+            surface: Vec::new(),
+            field,
+        })
+    }
+
     pub(super) fn render(&mut self, settings: &Presentation, region: A7800TimingProfile) {
         let (x, y, width, height) = picture_window(settings, region, self.tia);
         let stride = if self.tia { TIA_WIDTH } else { WIDTH };

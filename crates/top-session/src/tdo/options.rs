@@ -6,7 +6,8 @@ use top_core::{
     System,
     tdo::{
         Tdo, TdoCdSpeed, TdoCdSpeedQualification, TdoCelSpeed, TdoClockMultiplier, TdoConfig,
-        TdoDisc, TdoFirmware, TdoFirmwareClass, TdoProfile, prelude::*, tdo_cd_speed_qualification,
+        TdoDisc, TdoExecutionProfile, TdoFirmware, TdoFirmwareClass, TdoProfile, prelude::*,
+        tdo_cd_speed_qualification,
     },
 };
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
@@ -20,6 +21,9 @@ pub const TDO_ARM_CLOCK_KEY: &str = "tdo_arm_clock";
 /// Stable option key for 3DO MADAM CEL timing policy (ADR-0026).
 pub const TDO_CEL_SPEED_KEY: &str = "tdo_cel_speed";
 
+/// Integrity report key of the execution profile, listed when it is Play.
+pub const TDO_EXECUTION_KEY: &str = "tdo_execution";
+
 /// Informational note shown beside flow-controlled Fast CD options.
 pub const TDO_FAST_CD_WARNING: &str = "Flow-controlled Fast CD accelerates data sector production only; MSF/TOC stay in 75-frame units and CD-DA keeps native 1× cadence.";
 
@@ -29,10 +33,16 @@ pub const TDO_CD_SPEED_CLAIM_REFUSAL: &str = "Flow-controlled Fast CD is a machi
 pub const TDO_ARM_OVERCLOCK_CLAIM_REFUSAL: &str = "ARM60 overclock is a machine-altering enhancement and is refused under Hardcore, Ranked, and Verify.";
 /// Explicit claim refusal reason when Fast CEL is enabled (even with zero CEL draws).
 pub const TDO_FAST_CEL_CLAIM_REFUSAL: &str = "Fast CEL is a machine-altering enhancement and is refused under Hardcore, Ranked, and Verify even before any CEL draw occurs.";
+/// Explicit claim refusal reason when the machine runs the Play execution profile.
+pub const TDO_PLAY_PROFILE_CLAIM_REFUSAL: &str = "The Play execution profile services devices on a coarser schedule and is refused under Hardcore, Ranked, and Verify.";
+/// Refusal of a debugger operation that needs the Exact schedule (ADR-0026).
+pub const TDO_PLAY_PROFILE_DEBUG_REFUSAL: &str = "The 3DO Play execution profile does not support tracing, stops or replay. Power on with the Exact profile to use them.";
 /// Explicit claim refusal reason when `-norsa` patched firmware is loaded.
 pub const TDO_PATCHED_NORSA_CLAIM_REFUSAL: &str = "PatchedNoRsa firmware is machine-altering for claim admission and is refused under Hardcore, Ranked, and Verify.";
 /// Explicit claim refusal reason when non-stock `OpenFirmware` / synthetic firmware is loaded.
 pub const TDO_OPEN_FIRMWARE_CLAIM_REFUSAL: &str = "OpenFirmware is a separate non-stock machine identity and is refused for stock Hardcore, Ranked, and Verify claims.";
+/// Explicit claim refusal reason when the project's open boot ROM is loaded.
+pub const TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL: &str = "The TopEmu open boot ROM loads media without a signature check. It is a separate non-stock machine identity and is refused for Hardcore, Ranked, and Verify claims.";
 /// Explicit claim refusal reason when run-ahead, movies, or a detached/private timeline is active.
 pub const TDO_RUN_AHEAD_CLAIM_REFUSAL: &str =
     "3DO stock claims require a live timeline without prediction or movies.";
@@ -45,6 +55,7 @@ pub struct ResolvedTdoSettings {
     pub cd_speed: TdoCdSpeed,
     pub multiplier: TdoClockMultiplier,
     pub cel_speed: TdoCelSpeed,
+    pub execution: TdoExecutionProfile,
     pub cd_qualification: TdoCdSpeedQualification,
 }
 
@@ -58,6 +69,7 @@ impl ResolvedTdoSettings {
             cd_speed: config.cd_speed,
             multiplier: config.multiplier,
             cel_speed: config.cel_speed,
+            execution: config.execution,
             cd_qualification: tdo_cd_speed_qualification(config.profile, firmware_class),
         }
     }
@@ -65,7 +77,7 @@ impl ResolvedTdoSettings {
     /// Checks ADR-0005 / ADR-0026 claim eligibility for `Hardcore`, `Ranked`, or `Verify`.
     ///
     /// Returns `None` when the resolved configuration is stock-eligible (`Native` CD,
-    /// `1×` ARM, `Exact` CEL, `Stock` firmware), or the explicit refusal reason for
+    /// `1×` ARM, `Exact` CEL and execution, `Stock` firmware), or the explicit refusal reason for
     /// the first disqualifying machine-altering or non-stock option.
     #[must_use]
     pub const fn claim_refusal_reason(&self, _claim: IntegrityClaim) -> Option<&'static str> {
@@ -78,10 +90,14 @@ impl ResolvedTdoSettings {
         if self.cel_speed.is_fast() {
             return Some(TDO_FAST_CEL_CLAIM_REFUSAL);
         }
+        if matches!(self.execution, TdoExecutionProfile::Play) {
+            return Some(TDO_PLAY_PROFILE_CLAIM_REFUSAL);
+        }
         match self.firmware_class {
             TdoFirmwareClass::Stock => None,
             TdoFirmwareClass::PatchedNoRsa => Some(TDO_PATCHED_NORSA_CLAIM_REFUSAL),
             TdoFirmwareClass::OpenFirmware => Some(TDO_OPEN_FIRMWARE_CLAIM_REFUSAL),
+            TdoFirmwareClass::TopEmuOpenRom => Some(TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL),
         }
     }
 
@@ -98,10 +114,14 @@ impl ResolvedTdoSettings {
         if self.cel_speed.is_fast() {
             reasons.push(TDO_FAST_CEL_CLAIM_REFUSAL);
         }
+        if self.execution == TdoExecutionProfile::Play {
+            reasons.push(TDO_PLAY_PROFILE_CLAIM_REFUSAL);
+        }
         match self.firmware_class {
             TdoFirmwareClass::Stock => {}
             TdoFirmwareClass::PatchedNoRsa => reasons.push(TDO_PATCHED_NORSA_CLAIM_REFUSAL),
             TdoFirmwareClass::OpenFirmware => reasons.push(TDO_OPEN_FIRMWARE_CLAIM_REFUSAL),
+            TdoFirmwareClass::TopEmuOpenRom => reasons.push(TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL),
         }
         reasons
     }

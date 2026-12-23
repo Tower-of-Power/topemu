@@ -2342,6 +2342,19 @@ fn inspect_hands_out_the_active_entry_list() {
     assert_eq!(refused_class(IntegrityClaim::Hardcore, &entries), None);
 }
 
+#[test]
+fn the_host_adds_the_patches_of_its_content() {
+    let patch = patch_entry(0, vec![[1; 32], [2; 32], [3; 32]]);
+    let options = RuntimeOptions {
+        content: vec![patch.clone()],
+        ..RuntimeOptions::default()
+    };
+    let (rt, _) =
+        Runtime::spawn_with(VirtualClock::default(), None, options, |_| Ok(native(None))).unwrap();
+    let inspected = rt.inspect(|_, inspected| inspected).unwrap();
+    assert!(inspected.recv().unwrap().entries.contains(&patch));
+}
+
 /// The PC Engine report is empty, so the list takes the depth from the
 /// session's option.
 #[test]
@@ -2350,7 +2363,7 @@ fn an_option_the_report_leaves_out_is_listed_with_its_live_value() {
     let profile = top_core::pce::PceProfile::default();
     let mut session = top_session::PceSession::boot(profile, &rom, NonZeroU64::MIN).unwrap();
     session.set_run_ahead(NonZeroU8::new(1));
-    let Inspected { report, entries } = Inspected::of(&mut session);
+    let Inspected { report, entries } = Inspected::of(&mut session, &[]);
     assert!(report.options.is_empty());
     let key = top_session::PCE_RUN_AHEAD_KEY;
     let row = entries.iter().find(|row| row.id == key).unwrap();
@@ -2359,6 +2372,30 @@ fn an_option_the_report_leaves_out_is_listed_with_its_live_value() {
         refused_class(IntegrityClaim::Hardcore, &entries),
         Some(EnhancementClass::InformedPresentation)
     );
+}
+
+#[test]
+fn enabled_cheats_are_rows_of_the_list() {
+    use top_cheats::{Patch, Patches};
+    use top_host_api::wire::{Entry, EntryKind};
+    let code = |address| Patch::RamByte { address, value: 5 };
+    let mut session = native(None);
+    session.set_cheats(Patches::from_patches([code(0xff_0010), code(0xff_0011)]));
+    let row = |entries: &[Entry], id: &str| {
+        let row = entries.iter().find(|row| row.id == id)?;
+        Some((row.kind, row.value.clone()))
+    };
+    let entries = Inspected::of(&mut session, &[]).entries;
+    let cheat = |value: &str| Some((EntryKind::Cheat, value.to_owned()));
+    assert_eq!(row(&entries, "cheat:0"), cheat("ram:FF0010:05"));
+    assert_eq!(row(&entries, "cheat:1"), cheat("ram:FF0011:05"));
+    assert_eq!(row(&entries, "unlisted:machine-altering"), None);
+
+    // A run that had cheats keeps the class after they are off.
+    session.set_cheats(Patches::new());
+    let entries = Inspected::of(&mut session, &[]).entries;
+    assert_eq!(row(&entries, "cheat:0"), None);
+    assert!(row(&entries, "unlisted:machine-altering").is_some());
 }
 
 /// Synthetic NGCD firmware: release the Z80 onto a NOP sled, then count in D0.

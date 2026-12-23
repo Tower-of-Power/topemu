@@ -16,6 +16,9 @@ const X1_017_FLAG: u8 = 8;
 /// `Irq::width` bit of the Sunsoft-3: the next `$C800` write loads the low byte.
 const LOW_BYTE: u8 = 1;
 
+/// `Irq::width` bit of the Yoko chip: PPU A12 clocks the counter, not M2.
+const YOKO_A12: u8 = 1;
+
 /// `VRC3` control bits that [`Irq::width`] holds, at their register positions.
 const VRC3_ENABLE_AFTER_ACK: u8 = 1;
 const VRC3_BYTE_MODE: u8 = 4;
@@ -100,6 +103,12 @@ const fn limits(mapper: u16, submapper: u8) -> Option<Limits> {
         },
         67 => Limits {
             width: LOW_BYTE,
+            latch: 0,
+            ..Limits::M2
+        },
+        83 | 264 => Limits {
+            flags: ENABLED | PENDING | A12_HIGH,
+            width: YOKO_A12,
             latch: 0,
             ..Limits::M2
         },
@@ -367,6 +376,52 @@ impl Irq {
             self.flags |= PENDING;
         } else {
             self.flags &= !PENDING;
+        }
+    }
+
+    /// One byte of the Yoko counter. `count` is the enable bit that the high
+    /// byte copies.
+    pub(super) fn write_yoko(&mut self, high: bool, value: u8, count: bool) {
+        set_byte(&mut self.counter, high, value);
+        if high {
+            self.enable(count);
+        } else {
+            self.acknowledge();
+        }
+    }
+
+    pub(super) fn select_yoko_clock(&mut self, a12: bool) {
+        self.width = if a12 { YOKO_A12 } else { 0 };
+    }
+
+    pub(super) fn tick_yoko(&mut self, down: bool) {
+        if self.width & YOKO_A12 == 0 {
+            self.clock_yoko(down);
+        }
+    }
+
+    pub(super) fn observe_yoko(&mut self, addr: u16, down: bool) {
+        if addr & 0x1000 == 0 {
+            self.flags &= !A12_HIGH;
+        } else if !self.has(A12_HIGH) {
+            self.flags |= A12_HIGH;
+            if self.width & YOKO_A12 != 0 {
+                self.clock_yoko(down);
+            }
+        }
+    }
+
+    fn clock_yoko(&mut self, down: bool) {
+        if !self.has(ENABLED) || self.counter == 0 {
+            return;
+        }
+        self.counter = if down {
+            self.counter - 1
+        } else {
+            self.counter.wrapping_add(1)
+        };
+        if self.counter == 0 {
+            self.flags = (self.flags | PENDING) & !ENABLED;
         }
     }
 

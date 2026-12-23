@@ -198,6 +198,8 @@ struct CpuProfile {
     pcs: BTreeMap<u32, Cost>,
     functions: BTreeMap<u32, Function>,
     stack: Vec<Frame>,
+    /// The call tree: every retired instruction charged to its live chain.
+    calls: super::call_paths::CallPaths,
     loss: ProfileLoss,
 }
 
@@ -330,6 +332,13 @@ impl CpuProfile {
                 }
             }
         }
+        self.calls.charge(
+            frames.iter().map(|frame| ProfileAddress {
+                pc: frame.entry,
+                bank: None,
+            }),
+            ticks,
+        );
         self.stack = frames;
         match flow {
             Flow::Plain => {}
@@ -407,6 +416,7 @@ impl CpuProfile {
             total: self.total.view(),
             pcs,
             functions,
+            calls: self.calls.view(),
             resets: 0,
             loss: self.loss.clone(),
         }
