@@ -13,7 +13,7 @@
 
 use top_dspp::Dspp;
 
-use crate::profile::{Hooks, Stage};
+use top_core::profile::{Hooks, Stage};
 
 /// Open `stage` while measuring, if `works` says the component has work.
 pub(super) fn enter<H: Hooks>(

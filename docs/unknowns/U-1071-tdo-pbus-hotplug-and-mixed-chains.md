@@ -11,7 +11,7 @@ impact_note: "affects hot-plug debounce, splitters, and mixed-device chains"
 - System — `tdo`
 - Component — Control Port (PBUS) topology
 - Impact — **medium** — affects hot-plug handling, splitter chains, and multi-device ordering
-- Source keys and contract — 3DO Control Port / PBUS specification (`crates/top-core/src/tdo/pbus.rs`), S-3DO-IO #448, M-3DO epic #422
+- Source keys and contract — 3DO Control Port / PBUS specification (`crates/top-machine-tdo/src/pbus.rs`), S-3DO-IO #448, M-3DO epic #422
 
 ## Question
 
@@ -34,4 +34,4 @@ Test mixed chains (pads, flightstick, mouse, retail GameGun, and a Control Port 
 
 ## Current implementation choice
 
-Follow `crates/top-core/src/tdo/pbus.rs` §3: allow arbitrary mixed chains up to the 256-byte staging buffer (keeping active chains within Portfolio's 196-byte payload window for OS compatibility), emit clean `0xFF` padding past the last attached device, and preserve deterministic slot ordering across hot-swap boundaries.
+Follow `crates/top-machine-tdo/src/pbus.rs` §3: allow arbitrary mixed chains up to the 256-byte staging buffer (keeping active chains within Portfolio's 196-byte payload window for OS compatibility), emit clean `0xFF` padding past the last attached device, and preserve deterministic slot ordering across hot-swap boundaries.

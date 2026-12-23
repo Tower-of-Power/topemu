@@ -31,7 +31,7 @@ use super::{
     prelude::*,
     tests::{file_bytes, positional_bytes, run_to, tamper},
 };
-use crate::{
+use top_core::{
     Exec, Inspect, Play, ProfiledPlay, Rewind, RunOutcome, System, TableKind,
     profile::{Hooks, Stage},
 };

@@ -21,7 +21,7 @@ use super::{
     prelude::*,
     tests::{boot_synthetic, file_bytes, positional_bytes, run_to, tamper},
 };
-use crate::{Inspect, Play, Rewind, RunOutcome, System, TableKind};
+use top_core::{Inspect, Play, Rewind, RunOutcome, System, TableKind};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 const IDLE_ROM: &[(u32, u32)] = &[(0, 0xEAFF_FFFE)];

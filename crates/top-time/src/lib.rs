@@ -17,7 +17,7 @@
 //! ## References
 //!
 //! 1. `docs/adr/0026-3do-family.md:122–220`, adopted timing and wire contract.
-//! 2. `crates/top-core/src/tdo/board.rs:210–347`, nominal board clocks and
+//! 2. `crates/top-machine-tdo/src/board.rs:210–347`, nominal board clocks and
 //!    range audit. The ratios admitted here follow the ADR.
 #![no_std]
 #![forbid(unsafe_code)]

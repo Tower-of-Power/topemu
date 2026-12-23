@@ -22,7 +22,7 @@ use super::{
     TdoField, TdoFileTools, TdoFirmware, TdoMachine, TdoPbusState, XbusFabric,
     debug::{ArmMemory, SwiResolver, SwiTrace},
 };
-use crate::{Exec, Inspect, Rewind, RunOutcome};
+use top_core::{Exec, Inspect, Rewind, RunOutcome};
 
 /// Power-on, media, host input, hardware views and runs of a 3DO console.
 pub trait TdoExt: Sized {

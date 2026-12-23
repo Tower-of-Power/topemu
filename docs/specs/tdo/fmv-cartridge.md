@@ -10,7 +10,7 @@ spec (and its tests), not the reference sources cited here.
 - System / chip: `tdo` / cartridge on the 68-pin FMV connector (Woody bridge, C-Cube CL450, audio
   decoder, cartridge ROM)
 - Status: draft. No part of the cartridge is implemented. Issue #903.
-- Sources: the survey in `crates/top-core/src/tdo/pbus.rs` (register map section 8, behaviour
+- Sources: the survey in `crates/top-machine-tdo/src/pbus.rs` (register map section 8, behaviour
   section 11), the Panasonic FZ-1 Technical Guide and the C-Cube CL450 manual. The author of this
   document did not read the vendor source or any emulator. Claims that rest on vendor source are
   taken from the survey and keep its confidence level.
@@ -217,7 +217,7 @@ Recommendations for the implementation issue, not hardware facts.
 
 ## Claims, citations and confidence
 
-"Survey" is `crates/top-core/src/tdo/pbus.rs`, whose own references give the pinned files. "CL450"
+"Survey" is `crates/top-machine-tdo/src/pbus.rs`, whose own references give the pinned files. "CL450"
 is the *CL450 MPEG Video Decoder User's Manual*, C-Cube part 90-1450-101, 1994
 (<https://bitsavers.org/components/c-cube/>). "FZ-1" is the *Panasonic FZ-1 Technical Guide*, order
 CPD9310013G0 (<https://3dodev.com/documentation/manuals_and_schematics>).

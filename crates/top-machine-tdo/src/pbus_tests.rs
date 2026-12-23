@@ -4,13 +4,11 @@ use top_state::{StateError, xxh64};
 use top_time::{TdoStandard, TdoTimebase};
 
 use crate::{
-    System,
-    tdo::{
-        Tdo, TdoFaultProbe, TdoProfile,
-        prelude::*,
-        tests::{boot_synthetic, file_bytes, positional_bytes, run_faults_to, run_to, tamper},
-    },
+    Tdo, TdoFaultProbe, TdoProfile,
+    prelude::*,
+    tests::{boot_synthetic, file_bytes, positional_bytes, run_faults_to, run_to, tamper},
 };
+use top_core::System;
 use top_tdo::pbus_chain::{BIT_CLOCKS, LOAD_CLOCKS, Phase, TdoController, TdoPbusState};
 
 const NTSC: TdoTimebase = TdoTimebase::new(TdoStandard::Ntsc);
@@ -121,12 +119,12 @@ fn chain_dma() -> System<Tdo> {
 
 #[test]
 fn a_debugger_sees_every_player_bus_write_to_ram() {
-    use crate::tdo::debug::{RamWriter, checked_ram_writes};
+    use crate::debug::{RamWriter, checked_ram_writes};
 
     let mut system = chain_dma();
     let clock = u64::from(system.tdo_timebase().dspp());
     let end = (2 + LOAD_CLOCKS + 32 * BIT_CLOCKS + 200) * clock;
-    let writes = checked_ram_writes(&mut system, crate::Time::tdo(end));
+    let writes = checked_ram_writes(&mut system, top_core::Time::tdo(end));
     let last = writes
         .iter()
         .rfind(|write| write.offset == DST + 4)
@@ -571,7 +569,8 @@ fn dma_writes_are_attributed_to_channel_eight_and_watched_once() {
     use top_bus::{Apply, CycleKind, Event, Flow, Observer, ProbeEvent, SourceId};
     use top_time::Time;
 
-    use crate::{Inspect, Rewind, RunOutcome, TableKind, tdo::PBUS_MASTER_ID};
+    use crate::PBUS_MASTER_ID;
+    use top_core::{Inspect, Rewind, RunOutcome, TableKind};
 
     #[derive(Default)]
     struct Writes {

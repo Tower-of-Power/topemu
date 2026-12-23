@@ -16,7 +16,7 @@ use super::{
     TdoVideoArena, audio_tests::PcmCollector, drive_tests::load_cd2_data_disc_from_path,
     prelude::*, tests::file_bytes,
 };
-use crate::{Play, RunOutcome, System};
+use top_core::{Play, RunOutcome, System};
 
 const PROFILE: TdoProfile = TdoProfile::Fz1Usa;
 const RACE_CHECKPOINT: u32 = 2880;
