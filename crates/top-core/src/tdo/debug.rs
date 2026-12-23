@@ -1150,6 +1150,7 @@ impl Debugger {
     ///
     /// # Errors
     /// Refuses integrity mode, overlay-covered RAM and unmapped or read-only addresses.
+    /// Returns a state error if the machine is provisional.
     pub fn write_arm_ram(&mut self, address: u32, bytes: &[u8]) -> Result<(), Error> {
         self.permit()?;
         let changed = self.system.access(&KEY).edit(|machine| {
@@ -1168,6 +1169,7 @@ impl Debugger {
     ///
     /// # Errors
     /// Refuses integrity sessions and addresses outside the N-memory window.
+    /// Returns a state error if the machine is provisional.
     pub fn write_dspp_program(&mut self, address: u16, word: u16) -> Result<(), Error> {
         self.permit()?;
         let dspp = self.system.tdo_dspp();
@@ -1189,6 +1191,7 @@ impl Debugger {
     /// # Errors
     /// Refuses integrity mode, invalid registers, unaligned PCs, unsupported
     /// status changes and PC changes during an outstanding transfer.
+    /// Returns a state error if the machine is provisional.
     pub fn poke_arm(&mut self, values: &[(usize, u32)]) -> Result<(), Error> {
         self.permit()?;
         let mut next = *self.system.tdo_registers();
