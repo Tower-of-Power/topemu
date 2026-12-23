@@ -19,7 +19,7 @@ pub use top_core::{
         Gb, GbConfig, GbExt, GbPairExt, GbProfile,
         pair::{
             Adapter, Fitting, GbPair, GbPairOptions, GbSeat, IrRoute, MEMORY_BYTES, Phone,
-            SerialTopology,
+            SerialTopology, ServiceAnswer, ServiceEvent, ServiceRequest,
         },
     },
 };
@@ -490,6 +490,31 @@ impl GbPairSession {
         }
     }
 
+    /// Give the attached Mobile Adapter GB an event of its outside service at
+    /// the current cut. A movie records it, so a replay needs no service.
+    ///
+    /// # Errors
+    /// Refuses an event that the adapter does not wait for, and any event
+    /// without an adapter or away from a delivery cut.
+    pub fn push_service_event(&mut self, event: ServiceEvent) -> Result<(), EventError> {
+        self.deliver(&event)?;
+        let at = self.cut();
+        if let Some(movie) = &mut self.movie {
+            movie.entries.push(GbPairMovieEntry {
+                accepted_at: at,
+                at,
+                input: GbPairInput::Service(event),
+            });
+        }
+        Ok(())
+    }
+
+    fn deliver(&mut self, event: &ServiceEvent) -> Result<(), EventError> {
+        self.system
+            .gb_pair_deliver_mobile(event)
+            .map_err(|_| EventError::Refused)
+    }
+
     /// Snapshot one atomic pair cut.
     ///
     /// # Errors
@@ -704,10 +729,10 @@ impl CoreSession for GbPairSession {
         if let Some(movie) = &mut self.movie
             && !matches!(&ev.kind, HostEventKind::Option { key, .. } if key == GB_AUDIO_FOCUS_KEY)
         {
-            movie.entries.push(crate::gb::GbMovieEntry {
+            movie.entries.push(GbPairMovieEntry {
                 accepted_at,
                 at,
-                kind: ev.kind,
+                input: GbPairInput::Host(ev.kind),
             });
         }
         Ok(())
@@ -811,17 +836,33 @@ impl MemoryMap for GbPairSession {
     }
 }
 
+/// An input that changes the state of the pair.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GbPairInput {
+    Host(HostEventKind),
+    /// From the outside service of the attached Mobile Adapter GB.
+    Service(ServiceEvent),
+}
+
+/// One input, with its admission cut and the time of its effect.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GbPairMovieEntry {
+    pub accepted_at: Time,
+    pub at: Time,
+    pub input: GbPairInput,
+}
+
 /// Ordered movie checkpoint and accepted input log. Replay uses private output.
 #[derive(Clone, Debug)]
 pub struct GbPairMovie {
     checkpoint: Vec<u8>,
     identity: GbPairIdentity,
-    entries: Vec<crate::gb::GbMovieEntry>,
+    entries: Vec<GbPairMovieEntry>,
 }
 
 impl GbPairMovie {
     #[must_use]
-    pub fn entries(&self) -> &[crate::gb::GbMovieEntry] {
+    pub fn entries(&self) -> &[GbPairMovieEntry] {
         &self.entries
     }
 
@@ -864,9 +905,11 @@ impl GbPairMovie {
                     return Err(StateError::Invalid);
                 }
                 if entry.accepted_at == cut {
-                    session
-                        .dispatch(entry.at, &entry.kind)
-                        .map_err(|_| StateError::Invalid)?;
+                    match &entry.input {
+                        GbPairInput::Host(kind) => session.dispatch(entry.at, kind),
+                        GbPairInput::Service(event) => session.deliver(event),
+                    }
+                    .map_err(|_| StateError::Invalid)?;
                     *cursor += 1;
                     continue;
                 }
