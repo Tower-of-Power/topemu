@@ -216,7 +216,7 @@
 //!
 //! The manual's frequency, at multiplier 1, is
 //!
-//! ```
+//! ```text
 //! f = fnum × 2^(block − 1) × MUL × fsam / 2^18
 //! ```
 //!
@@ -229,7 +229,7 @@
 //! is set, adjust `w` by the position in the next section, using an arithmetic
 //! shift. Then
 //!
-//! ```
+//! ```text
 //! scaled = (w << block) >> 1
 //! increment = (scaled × twice_mul) >> 1
 //! ```
@@ -237,7 +237,7 @@
 //! Both shifts truncate toward zero on these non-negative values. `twice_mul`
 //! for MUL codes 0 through 15 is
 //!
-//! ```
+//! ```text
 //! 1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 20, 24, 24, 30, 30
 //! ```
 //!
@@ -375,7 +375,7 @@
 //!
 //! Log-sin quarter, 256 codes, index on the left:
 //!
-//! ```
+//! ```text
 //! 00: 859 6C3 607 58B 52E 4E4 4A6 471
 //! 08: 443 41A 3F5 3D3 3B5 398 37E 365
 //! 10: 34E 339 324 311 2FF 2ED 2DC 2CD
@@ -415,7 +415,7 @@
 //! right-shift count applied to the mantissa. The exponent ROM runs from
 //! `0x7FA` down to `0x400`. \[C17a]
 //!
-//! ```
+//! ```text
 //! 00: 7FA 7F5 7EF 7EA 7E4 7DF 7DA 7D4
 //! 08: 7CF 7C9 7C4 7BF 7B9 7B4 7AE 7A9
 //! 10: 7A4 79F 799 794 78F 78A 784 77F
@@ -555,7 +555,7 @@
 //! step 16 reads high-hat bit 8 held from step 13. The noise bit in the
 //! formulas is the LFSR's low bit *before* this step's shift. \[C15]
 //!
-//! ```
+//! ```text
 //! rm = (hh2 XOR hh7) OR (hh3 XOR tc5) OR (tc3 XOR tc5)
 //! ```
 //!
@@ -905,7 +905,7 @@
 //!
 //! The trace path is exactly
 //!
-//! ```
+//! ```text
 //! $TOP_CORPUS_DIR/oracles/opll/<script-id>.ym2413.tpot
 //! ```
 //!
@@ -928,7 +928,7 @@
 //!
 //! A data line of `corpus/oracles/opll.sha256` is exactly
 //!
-//! ```
+//! ```text
 //! <64 lowercase hex digits>  <script-id>.ym2413.tpot
 //! ```
 //!
@@ -969,7 +969,7 @@
 //! line whose first non-space character is `#`, is ignored. The required
 //! header, in this order, is:
 //!
-//! ```
+//! ```text
 //! id <script-id>
 //! chip ym2413
 //! snap 0
@@ -1097,7 +1097,7 @@
 //! manifest file is compared with the trace. The file is created with the
 //! first exception. Records are separated by a blank line. Each record is:
 //!
-//! ```
+//! ```text
 //! sha256: <64 lowercase hex digits of that trace>
 //! script: <script-id>
 //! clock: <master clock of the pin row>
