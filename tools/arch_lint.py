@@ -379,9 +379,9 @@ DYN_ALLOWLIST: dict[str, str] = {
 DYN_SITES: dict[str, dict[str, str]] = {
     "crates/top-bus/src/a7800.rs": {"Any": "typed debugger page, opened by the session"},
     "crates/top-bus/src/lib.rs": {"Fn": "side-effect-free peeks given to an observer"},
+    "crates/top-bus/src/telemetry.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/a7800/mod.rs": {"FnMut": "board events of an observed run"},
     "crates/top-core/src/a7800/slots.rs": {"FnMut": "board events of an observed run"},
-    "crates/top-core/src/diagnostics.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/exec.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/gba/board.rs": {"FnMut": "optional event trace, absent in Play"},
     "crates/top-disc/src/iso9660.rs": {"FnMut": "2,048-byte block reads at identification"},
