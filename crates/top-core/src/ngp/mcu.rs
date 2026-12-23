@@ -635,8 +635,8 @@ pub struct Mcu {
 impl Default for Mcu {
     fn default() -> Self {
         Self {
-            irq: Interrupts::default(),
-            timers: Timers::default(),
+            irq: Interrupts::RESET,
+            timers: Timers::RESET,
             unit: Unit::default(),
             gear: 4,
             wdmod: 0x80,
@@ -648,8 +648,8 @@ impl Default for Mcu {
             restart: 0,
             wake_id: 0,
             warm_until: 0,
-            adc: adc::Adc::default(),
-            serial: [serial::Serial::default(); 2],
+            adc: adc::Adc::RESET,
+            serial: [serial::Serial::RESET; 2],
             ode: 0,
         }
         .cold_pins()

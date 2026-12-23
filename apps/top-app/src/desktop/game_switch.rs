@@ -680,9 +680,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             a7800_audio_panel: false,
             jag_device_capture: None,
             jag_bus_timeline_capture: false,
+            guest_faults_capture: None,
             event_feed: None,
             refresh: true,
             display_rate: None,
+            input_latency: super::input_latency::Window::default(),
             board: staged.board,
             playback: playback::Buttons::default(),
         }
@@ -1122,7 +1124,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.vdp_viewers.close_all();
         self.events = top_ui::events::Viewer::default();
         self.debugger = Debugger::default();
-        self.presenter.picture = None;
+        self.presenter.picture.set(None);
         self.presenter.video_rotation = top_gfx::Rotation::R0;
         self.presenter.mars_view = top_host_api::S32xView::default();
         self.presenter.gg_view = top_ui::shell::GgView::SideBySide;
@@ -1138,6 +1140,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.update_library_systems();
             }
             let closed = if let Some(log) = game.core.diagnostic_log.take() {
+                if let Some(line) = game.input_latency.finish() {
+                    log.detail(format_args!("{line}"));
+                }
                 let (mut status, closed) = game.core.runtime.shutdown_with_status();
                 status.dropped_frames = game.core.frames.dropped();
                 let outcome = if let Err(error) = &closed {

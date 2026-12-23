@@ -22,6 +22,7 @@ use crate::{
     diagnostics::{Buttons, Capture, Entry, FieldAccount, FieldParts},
     io_worker::{self, SaveWorker},
     pacing::{CadenceWindow, Pacer, SpeedMeter, VSYNC_SPEED_LIMIT, VsyncPacer, cadence_locks},
+    performance::latency::{FieldInput, InputTrace},
     performance::recording::{Field as FieldRow, Row},
     rewind_worker::RewindWorker,
     video::FrameSender,
@@ -524,6 +525,7 @@ fn setup<S: RuntimeSession + 'static>(
         ticket: 0,
         field_period,
         field_start: (Duration::ZERO, cut.edge),
+        input_trace: InputTrace::default(),
         anchored: Duration::ZERO,
         speed: SpeedMeter::default(),
         audio,
@@ -589,6 +591,8 @@ struct Driver<'a> {
     field_period: Duration,
     /// Host time and emulated edge at which the latest field started.
     field_start: (Duration, u64),
+    /// Host-only: which field latched the newest control change first.
+    input_trace: InputTrace,
     anchored: Duration,
     speed: SpeedMeter,
     audio: Audio,
@@ -1755,6 +1759,7 @@ impl Driver<'_> {
             .with_multiplier(multiplier.unwrap_or(1));
         self.vsync = VsyncPacer::default();
         self.anchored = now;
+        self.input_trace.reset(now);
         self.account.reset();
         let old_rate = self.status.content_rate;
         if self.update_av_config() || reason != Discontinuity::PacingChanged {
@@ -1840,6 +1845,13 @@ impl Driver<'_> {
         let disc = top_content::disc_read_time();
         self.field_start = (self.clock.now(), self.session.cut().edge);
         self.latch_input();
+        let input = self
+            .io
+            .input
+            .as_ref()
+            .filter(|_| !single)
+            .and_then(crate::input::Input::stamp)
+            .map(|stamp| self.input_trace.latch(self.field_start.0, stamp));
         let (outcome, packet) = if self.performance.is_some() {
             self.measured_frame()
         } else {
@@ -1877,6 +1889,11 @@ impl Driver<'_> {
             });
         match packet {
             Delivery::Packet(packet) => {
+                let measuring = self.recording.is_some() || self.diagnostics.is_some();
+                self.io.video.input = input.map(|input| FieldInput {
+                    posted: measuring.then(|| self.clock.now()),
+                    ..input
+                });
                 self.io
                     .video
                     .post(packet, self.session.active_lines(), ticket);

@@ -1,6 +1,6 @@
 # Z80 action, revision and allowed conditions (ADR-0003 §6.2)
 # behaviour_rev <revision> [<new digest> <same-continuation reason>]
-behaviour_rev 2 2b73614333bedd98 Refresh the digest left stale since the initial import (#258). The changes since then add module-header spec docs, debugger register pokes admitted only at a clean instruction boundary or, without PC, while halted, observer hooks gated on B::ACCESS_PROBES, B::ACCESS_PROBE_STATUS and B::STACK_BOUNDARIES, interrupt_accepted, whose default forwards to interrupt_at, and an exhaustive rewrite of the operand-fetch test with the same truth table. No saved continuation changes meaning.
+behaviour_rev 2 1ebdc2fa1d0372c9 Since the last refresh only stack_boundary changed (712e4c60e): one match now yields the stack flow and whether a return address was pushed, with the same result for every action. It feeds the debugger's stack observer and no CPU state.
 AdcByteDataStep2 1 Next
 AdcByteDataStep4 1 Next
 AdcByteDisplacementStep2 1 Next

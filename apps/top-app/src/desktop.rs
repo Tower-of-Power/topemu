@@ -26,6 +26,7 @@ pub(crate) mod gl;
 mod guest;
 mod gun;
 mod hack_browser;
+mod input_latency;
 mod input_profiles;
 mod input_profiles_pads;
 mod jag_saves;
@@ -306,6 +307,7 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
         wanted.driver.clear();
         app.audio.configure(wanted);
     }
+    platform.set_clock(app.clock.clone());
     let waker: std::sync::Arc<dyn Fn() + Send + Sync> =
         std::sync::Arc::new(top_platform_sdl::repaint_waker(&sdl)?);
     app.library_data.repaint = Some(std::sync::Arc::clone(&waker));
@@ -743,9 +745,13 @@ struct Running {
     a7800_audio_panel: bool,
     jag_device_capture: Option<top_host_api::JagDeviceCapture>,
     jag_bus_timeline_capture: bool,
+    /// The command that stops the guest-fault detectors the open page started.
+    guest_faults_capture: Option<fn(bool) -> top_host_api::WorkspaceCommand>,
     event_feed: Option<events::Reader>,
     refresh: bool,
     display_rate: Option<Ratio>,
+    /// Input latency since the session log's last line about it.
+    input_latency: input_latency::Window,
     board: launch::BoardStatus,
     playback: playback::Buttons,
     last_port_two_device: Option<u32>,
@@ -871,6 +877,9 @@ struct Desktop<I = SdlInput> {
     vdp_viewers: top_ui::vdp::Viewers,
     events: top_ui::events::Viewer,
     settings_window: SettingsWindow,
+    /// How often a pass built the settings pages.
+    #[cfg(test)]
+    settings_page_builds: std::cell::Cell<usize>,
     neogeo_manager: top_ui::neogeo_manager::ManagerWindow,
     neogeo_manager_note: Option<String>,
     controls_layout: input::Layout,
@@ -1161,6 +1170,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             vdp_viewers: top_ui::vdp::Viewers::default(),
             events: top_ui::events::Viewer::default(),
             settings_window: SettingsWindow::default(),
+            #[cfg(test)]
+            settings_page_builds: std::cell::Cell::new(0),
             neogeo_manager: top_ui::neogeo_manager::ManagerWindow::default(),
             neogeo_manager_note: None,
             soundtrack: soundtrack::Player::default(),

@@ -1715,6 +1715,7 @@ fn stage_bytes_with_key(
                     FamilyError::Foreign(
                         top_content::Foreign::OtherSystem(_)
                             | top_content::Foreign::NotCartridge
+                            | top_content::Foreign::NotJaguar
                             | top_content::Foreign::DiscFile(_)
                             | top_content::Foreign::Archive(_)
                     )
@@ -1773,7 +1774,9 @@ fn stage_bytes_with_key(
                     error,
                     FamilyError::Ambiguous { .. }
                         | FamilyError::AmbiguousAtari
-                        | FamilyError::Foreign(top_content::Foreign::NotCartridge)
+                        | FamilyError::Foreign(
+                            top_content::Foreign::NotCartridge | top_content::Foreign::NotJaguar
+                        )
                 ),
                 ..refuse(Some(&key), load_error::family_problem(error))
             };
@@ -1824,6 +1827,18 @@ fn stage_bytes_with_key(
         return nes::stage(config, folders, source, key, bytes, resolution);
     }
     if resolution.family == Family::Jaguar {
+        let extension = source.game_path().extension().and_then(|ext| ext.to_str());
+        let media = top_content::jaguar::classify_declared(extension, &bytes, bytes.len() as u64);
+        // These need a development boot ROM and an upload, which the desktop
+        // cannot arrange yet. As a cartridge they would only show a black screen.
+        if media != top_content::jaguar::Media::Cartridge {
+            return Err(refuse(
+                Some(&key),
+                load_error::unsupported_family(top_session::UnsupportedCartridgeFamily(
+                    "Jaguar executable and headerless",
+                )),
+            ));
+        }
         return jag::stage_cartridge(config, folders, source, key, &bytes, resolution);
     }
     if resolution.family == Family::Lynx {
