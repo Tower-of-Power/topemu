@@ -28,17 +28,20 @@
 //!
 //! ## Physical units
 //!
-//! | Unit | Code | Joined through |
-//! | --- | --- | --- |
-//! | Main board: DRAM, decode, clocks, reset | `board`, `run`, `state`, `video` | assembly |
-//! | SALLY, ANTIC, GTIA, POKEY | `top-6502`, `top-antic`, `top-gtia`, `top-pokey` | chip pins |
-//! | Boot BIOS, stock or open | image lent at power-on, `open_bios` | ROM socket |
-//! | Cartridge | `top_cart::a5200` | cartridge slot, `Scheme` |
-//! | CX52, CX53, Wico, Masterplay | `controller` | jacks 1–4, `Device` |
+//! | Unit | Code | Joined through | Kernel |
+//! | --- | --- | --- | --- |
+//! | Main board: DRAM, decode, clocks, reset, state | `board`, `run`, `state`, `video`, `gtia` | assembly | yes |
+//! | SALLY, ANTIC, GTIA, POKEY | `top-6502`, `top-antic`, `top-gtia`, `top-pokey` | chip pins | no |
+//! | Boot BIOS, stock or open | image lent at power-on, `top_a5200::open_bios` | ROM socket | no |
+//! | Cartridge | `top_cart::a5200` | cartridge slot, `Scheme` | no |
+//! | CX52, CX53, Wico, Masterplay, with keypad | `top_a5200::controller` | jacks 1–4, `Device` | no |
+//! | Jack wiring and pot drive | `controller` | POKEY pot pins | no |
+//! | Television audio path | `top_audio::a5200` | POKEY DAC, CONSOL bit 3 | no |
+//! | Expansion connector, CX55 | not modelled | | |
 //!
-//! `output`, `debug` and `mutation` are host-side. `controller`, `gtia`,
-//! `open_bios` and `output` do not touch the scheduler. No module imports
-//! another console family. The expansion connector is not modelled.
+//! `output`, `debug` and `mutation` are host-side. `controller`, `gtia` and
+//! `output` do not touch the scheduler. No module imports another console
+//! family, and the family has no combined or linked composition.
 //!
 //! ## Register / port map
 //!
@@ -317,8 +320,6 @@ mod run;
 mod state;
 mod video;
 
-mod open_bios;
-
 /// The chips' inspection types, which the session reads through this crate.
 pub mod chips {
     pub use top_audio::a5200::Mixer;
@@ -330,27 +331,15 @@ pub mod chips {
 
 pub use board::{Config, Error, FirmwareRole, Input, Machine, Model};
 pub use controller::Device;
-pub use open_bios::{OPEN_BIOS, OPEN_BIOS_SHA1};
 pub use output::A5200ArmedOutput;
 pub use run::A5200Field;
 pub use state::A5200FileTools;
+pub use top_a5200::controller::Controller;
+pub use top_a5200::open_bios::{OPEN_BIOS, OPEN_BIOS_SHA1};
 pub use top_bus::a5200 as debug_bus;
 
 /// Static NTSC Atari 5200 composition.
 pub struct A5200;
-
-/// The levels for one physical jack, in the guest input encoding.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Controller {
-    /// Zero-based physical jack.
-    pub port: u8,
-    /// Stick position. A Trak-Ball jack ignores it.
-    pub axes: [u8; 2],
-    /// Key bits in keypad row order as specified by `top_host_api::a5200`.
-    pub keys: u16,
-    pub lower_fire: bool,
-    pub upper_fire: bool,
-}
 
 #[cfg(test)]
 mod tests;

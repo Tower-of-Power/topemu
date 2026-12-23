@@ -251,7 +251,7 @@ use top_gb_apu::{AgbApu, PsgStems};
 use top_state::{MemBlock, StateError, Stateful, pod_struct};
 use top_time::gba::{GbaCut, GbaTimebase, MasterCycle};
 
-use super::ports::{FifoRequests, TimerId};
+use crate::ports::{FifoRequests, TimerId};
 
 /// Master-cycle rate, for the 48 kHz window boundaries `B(n)`.
 const MASTER_HZ: u64 = 16_777_216;
@@ -374,7 +374,7 @@ pod_struct!(SoundState {
 });
 
 impl SoundState {
-    pub(super) const COLD: Self = Self {
+    pub const COLD: Self = Self {
         cnt_h: 0,
         bias: BIAS_RESET,
         fifos: [DirectFifo {
@@ -400,7 +400,7 @@ impl SoundState {
     /// Whether this state can sit at a board cut, where `tick` is the next
     /// oscillator cycle and `edge` the exclusive reference edge: every earlier
     /// sample and latch is done and none of the later ones.
-    pub(super) fn valid_at(&self, tick: u64, edge: u64, power: super::power::Power) -> bool {
+    pub fn valid_at(&self, tick: u64, edge: u64, power: crate::power::Power) -> bool {
         let published = self.index.saturating_sub(u64::from(self.pending));
         let psg = tick.saturating_sub(1) / APU_TICK..=tick / APU_TICK;
         published == edge.saturating_sub(1) / GbaTimebase::AUDIO_SAMPLE
@@ -591,7 +591,7 @@ impl Sound {
         self.reset_period(at, self.reference(at));
     }
 
-    pub(super) fn reset_at(&mut self, at: MasterCycle, cut: GbaCut) {
+    pub fn reset_at(&mut self, at: MasterCycle, cut: GbaCut) {
         self.reset_period(at, cut.edge() / GbaTimebase::MASTER_CYCLE);
     }
 
@@ -664,7 +664,7 @@ impl Sound {
         requests
     }
 
-    pub(super) fn monitor_pwm(&self) -> MonitorPwm {
+    pub fn monitor_pwm(&self) -> MonitorPwm {
         MonitorPwm {
             shares: self.stems().routed,
             bias: self.state.bias,
@@ -834,15 +834,15 @@ impl Sound {
         }
     }
 
-    pub(super) fn next_area_edge(&self) -> GbaCut {
+    pub fn next_area_edge(&self) -> GbaCut {
         GbaCut::new(if self.state.pending {
             u64::MAX
         } else {
-            super::board::reference(boundary(self.state.index + 1))
+            crate::bus::reference(boundary(self.state.index + 1))
         })
     }
 
-    pub(super) fn close_area(&mut self, at: GbaCut) {
+    pub fn close_area(&mut self, at: GbaCut) {
         if self.next_area_edge() == at {
             self.integrate(at.edge() / GbaTimebase::MASTER_CYCLE);
         }
@@ -882,7 +882,7 @@ impl Sound {
         self.stop_period(self.reference(at));
     }
 
-    pub(super) fn enter_stop_at(&mut self, at: GbaCut) {
+    pub fn enter_stop_at(&mut self, at: GbaCut) {
         self.stop_period(at.edge() / GbaTimebase::MASTER_CYCLE);
     }
 

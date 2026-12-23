@@ -164,7 +164,7 @@ impl Registers {
     clippy::struct_excessive_bools,
     reason = "The interrupt sequencer retains independent requests and pin levels"
 )]
-pub(super) struct Irq {
+pub struct Irq {
     #[id(1)]
     visible: Registers,
     #[id(2)]
@@ -176,11 +176,11 @@ pub(super) struct Irq {
     #[id(5)]
     pin_due: [Option<bool>; 2],
     #[id(6)]
-    pub(super) wake: bool,
+    pub wake: bool,
     #[id(7)]
-    pub(super) pin: bool,
+    pub pin: bool,
     #[id(8)]
-    pub(super) pin_since: u64,
+    pub pin_since: u64,
     #[id(9)]
     keys: u16,
     #[id(10)]
@@ -190,20 +190,21 @@ pub(super) struct Irq {
 }
 
 impl Irq {
-    pub(super) fn reset(self) -> Self {
+    #[must_use]
+    pub fn reset(self) -> Self {
         Self {
             keys: self.keys,
             ..Self::default()
         }
     }
 
-    pub(super) fn request(&mut self, bits: u16) {
+    pub fn request(&mut self, bits: u16) {
         self.pending.flags |= bits;
         self.publish |= bits != 0;
     }
 
     /// Whether [`Self::step`] and the keypad compare have nothing to do.
-    pub(super) const fn settled(&self) -> bool {
+    pub const fn settled(&self) -> bool {
         !self.publish
             && !self.key_request
             && self.wake_due.is_none()
@@ -211,7 +212,7 @@ impl Irq {
             && self.pin_due[1].is_none()
     }
 
-    pub(super) fn step(&mut self, at: u64) {
+    pub fn step(&mut self, at: u64) {
         if let Some(pin) = self.pin_due[0].take() {
             if pin != self.pin {
                 self.pin_since = at;
@@ -231,7 +232,7 @@ impl Irq {
         }
     }
 
-    pub(super) fn read(&self, offset: u16) -> Option<u8> {
+    pub fn read(&self, offset: u16) -> Option<u8> {
         let word = match offset & !1 {
             0x130 => self.keys ^ 0x03ff,
             0x132 => self.keycnt,
@@ -243,31 +244,31 @@ impl Irq {
         Some(word.to_le_bytes()[usize::from(offset & 1)])
     }
 
-    pub(super) fn set_keys(&mut self, bits: u16) {
+    pub fn set_keys(&mut self, bits: u16) {
         self.keys = bits;
         self.key_request |= self.keys_match();
     }
 
-    pub(super) fn queue_key_compare(&mut self) {
+    pub fn queue_key_compare(&mut self) {
         let keys = self.take_key_compare();
         self.request(keys);
     }
 
-    pub(super) fn take_key_compare(&mut self) -> u16 {
+    pub fn take_key_compare(&mut self) -> u16 {
         if core::mem::take(&mut self.key_request) {
-            super::power::KEYPAD
+            crate::power::KEYPAD
         } else {
             0
         }
     }
 
-    pub(super) const fn enabled(&self) -> u16 {
+    pub const fn enabled(&self) -> u16 {
         self.visible.ie
     }
 
-    pub(super) fn key_control(&mut self, lane: u16, size: top_bus::Size, value: u32) {
-        let next = super::board::merge_bytes(u32::from(self.keycnt), lane, size, value);
-        self.keycnt = super::board::low_halfword(next) & 0xc3ff;
+    pub fn key_control(&mut self, lane: u16, size: top_bus::Size, value: u32) {
+        let next = crate::bus::merge_bytes(u32::from(self.keycnt), lane, size, value);
+        self.keycnt = crate::bus::low_halfword(next) & 0xc3ff;
         if self.keys_match() {
             self.request(1 << 12);
         }
@@ -283,7 +284,7 @@ impl Irq {
         self.keycnt & 0x4000 != 0 && matches
     }
 
-    pub(super) fn write_byte(&mut self, offset: u16, value: u8) {
+    pub fn write_byte(&mut self, offset: u16, value: u8) {
         let shift = 8 * (offset & 1);
         let data = u16::from(value) << shift;
         match offset {
@@ -297,7 +298,7 @@ impl Irq {
         self.publish = true;
     }
 
-    pub(super) fn valid(&self, tick: u64) -> bool {
+    pub fn valid(&self, tick: u64) -> bool {
         self.pending.ie | self.pending.flags | self.visible.ie | self.visible.flags <= 0x3fff
             && self.keys <= 0x03ff
             && self.keycnt & !0xc3ff == 0
