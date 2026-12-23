@@ -802,12 +802,11 @@ impl GameList {
     }
 
     /// The columns drawn now. The System column steps aside while a single
-    /// system is shown, and comes back for All Games, Unidentified and
+    /// system is shown, and comes back for All Games and
     /// Recently played (UX-A5). The stored preference is kept as it is.
     fn table_view(&self) -> LibraryView {
         let mut view = self.view;
-        let single = !self.filter.recently_played
-            && !matches!(self.filter.system, System::All | System::Unidentified);
+        let single = !self.filter.recently_played && self.filter.system != System::All;
         let others = view
             .columns
             .iter()

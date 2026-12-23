@@ -68,7 +68,7 @@ pub struct SettingsModel<'a> {
     /// to keys owned or shared by the running system.
     pub running_options: Option<&'a dyn OptionSet>,
     /// System entries shown below emulator-wide pages in global settings, in
-    /// library sidebar order (excluding All Games and Unidentified).
+    /// library sidebar order (excluding All Games).
     pub systems: &'a [System],
     /// The game's system when the window is open for a single game.
     /// `None` in a per-game settings view represents a hosted-core context
@@ -566,7 +566,7 @@ impl SettingsWindow {
 
     /// Open the global settings on Mega Drive's Controls tab. The shell
     /// opens a system's tab with [`Self::open_controls_for`]; from All Games
-    /// or Unidentified it falls back to Mega Drive, as the BIOS shortcut does.
+    /// it falls back to Mega Drive, as the BIOS shortcut does.
     pub fn open_controls(&mut self, opener: &Response) {
         self.open_controls_for(opener, System::MegaDrive);
     }

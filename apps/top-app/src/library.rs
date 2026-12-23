@@ -2,6 +2,28 @@
 //! The library folders, the controller bindings and the hotkeys as the
 //! settings pages show them. Scans run on a worker thread so a large folder
 //! does not stop the window.
+//!
+//! # Which system a file is listed under
+//!
+//! The library lists a file only under a system. The strength of the
+//! evidence decides (`Listed::candidate`):
+//!
+//! - A file identified as one system is listed there.
+//! - A file with a header, signature or known hash that fits several systems
+//!   is listed under one of them, chosen by a fixed order: the order of the
+//!   library sidebar with Master System ahead of Game Gear (`preference`),
+//!   or for a disc the order of the dialog that asks for its system.
+//! - Any other file is not listed, counted or searched. A size, a file
+//!   extension that names no system, a mapper byte pattern or an Atari 7800
+//!   footer (its collision rate is unknown, U-1835) is a guess, and a chip
+//!   dump from an arcade archive passes those checks as easily as a game does.
+//!
+//! Each game inside an archive is its own row, so an archive with one game and
+//! stray files lists the game alone, and one with no game lists nothing.
+//!
+//! Starting a file whose system the scan could not settle records the system
+//! it ran as (`library-meta.toml`), and the file is listed there from then
+//! on, including one the scan had left out.
 mod cache;
 mod scanner;
 
@@ -19,7 +41,10 @@ pub(crate) use scanner::Scanner;
 use std::thread;
 
 use crate::pairing::{Overrides, Pair};
-use top_content::{ArchiveFormat, Family, FamilyError, Foreign, HEAD, Source, identify};
+use top_content::{
+    ArchiveFormat, DiscFamily, Family, FamilyCandidates, FamilyError, Foreign, HEAD, Source,
+    identify,
+};
 use top_runtime::content::{PBC_KEY, cartridge_system, family_choice};
 use top_runtime::{
     config::Config,
@@ -27,7 +52,7 @@ use top_runtime::{
 };
 use top_ui::{
     Key, Modifiers,
-    game_list::CartridgeDetails,
+    game_list::{CartridgeDetails, System},
     settings::{BindingRow, Folder, HotkeyRow, LibraryFolders, PortBindings},
     shell::{Hotkey, Hotkeys, KeyboardShortcut},
 };
@@ -46,6 +71,11 @@ pub(crate) struct Listed {
     pub family: Option<Family>,
     pub pbc: bool,
     pub disc: Option<ListedDisc>,
+    /// Where a file the scan could not settle is listed: the preferred
+    /// system its evidence fits, or the one it last ran as. A row with
+    /// neither this nor a settled system is remembered but not listed.
+    #[serde(default, with = "cache::system")]
+    pub candidate: Option<System>,
     #[serde(default)]
     pub disc_members: Vec<crate::disc_target::Member>,
     pub xband_compatible: bool,
@@ -106,6 +136,18 @@ impl Listed {
             return title.clone();
         }
         self.source.title()
+    }
+
+    /// The scan settled on one system.
+    pub fn settled(&self) -> bool {
+        self.pbc
+            || self.family.is_some()
+            || self.disc.is_some_and(|disc| disc != ListedDisc::Ambiguous)
+    }
+
+    /// The file has a system to be listed under.
+    pub fn is_listed(&self) -> bool {
+        self.settled() || self.candidate.is_some()
     }
 
     pub fn resolved_disc(&self, config: &Config) -> Option<ListedDisc> {
@@ -170,7 +212,7 @@ fn scan_with(folders: &[PathBuf], stop: &AtomicBool, open: Open<'_>, discs: bool
             }
             if discs || !disc_scan_path(&path) {
                 let found = inspect(&path, stop, open, &options, None);
-                summary.games += found.games.len();
+                summary.games += found.listed();
                 result.games.extend(found.games);
             }
         }
@@ -278,7 +320,7 @@ fn inspect(
     found
 }
 
-fn disc_scan_path(path: &Path) -> bool {
+pub(crate) fn disc_scan_path(path: &Path) -> bool {
     crate::launch::mld::is_mmi(path)
         || crate::launch::ngcd::disc_extension(path)
         || crate::disc_target::is_playlist(path)
@@ -289,7 +331,7 @@ fn inspect_disc(
     stop: &AtomicBool,
     found: &mut FileEntry,
 ) -> io::Result<Option<Listed>> {
-    use top_content::{DiscFamily, DiscIdentification};
+    use top_content::DiscIdentification;
 
     let cancelled = || stop.load(Ordering::Relaxed);
     let options = top_content::ImportOptions::cancelling(&cancelled);
@@ -316,6 +358,10 @@ fn inspect_disc(
             | DiscIdentification::AudioOnly
             | DiscIdentification::Empty => None,
         };
+        if let DiscIdentification::Ambiguous { candidates } = evidence.identification {
+            // The dialog that asks for the system offers them in this order.
+            game.candidate = candidates.as_slice().first().copied().map(disc_system);
+        }
         if game.disc == Some(ListedDisc::Tdo) {
             game.details.header_name = crate::launch::tdo::opera_title(evidence);
         }
@@ -546,22 +592,78 @@ fn companion_badge(path: &Path, choice: Option<&str>) -> Option<top_ui::game_lis
     Pair::resolve(path, choice, || top_runtime::mdcd::companion_cue(path)).badge()
 }
 
+const fn disc_system(family: DiscFamily) -> System {
+    match family {
+        DiscFamily::Sega => System::MegaCd,
+        DiscFamily::NeoGeoCd => System::NeoGeoCd,
+        DiscFamily::Tdo => System::Tdo,
+        DiscFamily::JaguarCd => System::JaguarCd,
+        DiscFamily::PceCd => System::PcEngineCd,
+        DiscFamily::PcFx => System::PcFx,
+    }
+}
+
+/// A system's place in the fixed order that lists a file fitting several:
+/// the sidebar's, with Master System ahead of Game Gear.
+fn preference(system: System) -> (usize, bool) {
+    let place = if system == System::GameGear {
+        System::MasterSystem
+    } else {
+        system
+    };
+    let row = System::ROWS.iter().position(|&row| row == place);
+    (row.unwrap_or(usize::MAX), place != system)
+}
+
+/// The system to list an unsettled cartridge under, if it shows positive
+/// evidence of a game. See the module header.
+fn candidate_system(error: FamilyError, evidence: Option<FamilyCandidates>) -> Option<System> {
+    let (first, second) = match error {
+        // One side at least is a header, a signature or a known hash.
+        FamilyError::Ambiguous { first, second } => (first, second),
+        // `TMR SEGA` with a region of neither console.
+        FamilyError::Foreign(Foreign::NotCartridge)
+            if evidence.is_some_and(|evidence| evidence.sega_header.is_some()) =>
+        {
+            (Family::MasterSystem, Family::GameGear)
+        }
+        // A size, a mapper suffix or pattern, or a 7800 footer (U-1835):
+        // guesses.
+        FamilyError::AmbiguousAtari | FamilyError::Foreign(_) => return None,
+    };
+    [first, second]
+        .map(crate::shading::system_for_family)
+        .into_iter()
+        .min_by_key(|&system| preference(system))
+}
+
 fn cartridge(source: Source, head: &[u8], size: u64, system: Option<&str>) -> Option<Listed> {
     let path = source.game_path();
+    let evidence = || top_content::identify_family(Some(path), head, size, None).ok();
+    let mut candidate = None;
     let (family, pbc) = match cartridge_system(path, head, size, system) {
         Ok(launch) => (Some(launch.payload.family), launch.pbc),
-        Err(FamilyError::Ambiguous { .. } | FamilyError::AmbiguousAtari) => (None, false),
+        Err(error @ (FamilyError::Ambiguous { .. } | FamilyError::AmbiguousAtari)) => {
+            candidate = candidate_system(error, None);
+            (None, false)
+        }
         Err(FamilyError::Foreign(Foreign::OtherSystem(
             "Mega Drive" | "Game Gear" | "SG-1000" | "SC-3000" | "Atari 2600",
         ))) if system == Some(PBC_KEY) => {
             // Keep the row available so its rejected override can be edited.
-            let auto = cartridge_system(path, head, size, None).ok();
-            (auto.map(|launch| launch.payload.family), false)
+            let family = match cartridge_system(path, head, size, None) {
+                Ok(launch) => Some(launch.payload.family),
+                Err(error) => {
+                    candidate = candidate_system(error, evidence());
+                    None
+                }
+            };
+            (family, false)
         }
-        Err(FamilyError::Foreign(Foreign::NotCartridge))
-            if top_content::identify_family(Some(path), head, size, None)
-                .is_ok_and(|candidate| candidate.sega_header.is_some()) =>
+        Err(error @ FamilyError::Foreign(Foreign::NotCartridge))
+            if evidence().is_some_and(|evidence| evidence.sega_header.is_some()) =>
         {
+            candidate = candidate_system(error, evidence());
             (None, false)
         }
         Err(_) => return None,
@@ -575,6 +677,7 @@ fn cartridge(source: Source, head: &[u8], size: u64, system: Option<&str>) -> Op
     };
     let mut game = listed(source, size, family, raw.as_ref());
     game.pbc = pbc;
+    game.candidate = candidate;
     game.details.xband = top_content::is_xband(head, size);
     if family.is_some_and(Family::is_game_boy) {
         let ext = game
@@ -785,11 +888,14 @@ fn scan_archive(
             digest = sha2::digest::Output::<sha2::Sha256>::from(member.prefix_sha256)
         );
         let choice = systems.find_prefix(&source, &prefix, member.size <= HEAD as u64);
-        let launch = member.family.and_then(|candidate| {
-            candidate
-                .resolve_launch(family_choice(choice), choice == Some(PBC_KEY))
-                .ok()
+        let resolved = member.family.map(|evidence| {
+            evidence.resolve_launch(family_choice(choice), choice == Some(PBC_KEY))
         });
+        let candidate = match resolved {
+            Some(Err(error)) => candidate_system(error, member.family),
+            _ => None,
+        };
+        let launch = resolved.and_then(Result::ok);
         let mut game = listed(
             source,
             member.size,
@@ -797,6 +903,7 @@ fn scan_archive(
             member.header.as_ref(),
         );
         game.pbc = launch.is_some_and(|launch| launch.pbc);
+        game.candidate = candidate;
         game.details.xband = member
             .family
             .is_some_and(top_content::FamilyCandidates::is_xband);
@@ -834,6 +941,7 @@ fn listed(source: Source, size: u64, family: Option<Family>, raw: Option<&[u8; 0
         family,
         pbc: false,
         disc: None,
+        candidate: None,
         disc_members: Vec::new(),
         xband_compatible: family == Some(Family::MegaDrive)
             && raw.is_some_and(top_content::xband_compatible),
@@ -2407,6 +2515,7 @@ pub(crate) mod tests {
                     family: Some(Family::S32x),
                     pbc: false,
                     disc: None,
+                    candidate: None,
                     disc_members: Vec::new(),
                     xband_compatible: false,
                     snes_xband_fingerprint: None,
@@ -2420,6 +2529,7 @@ pub(crate) mod tests {
                     family: Some(Family::MegaDrive),
                     pbc: false,
                     disc: None,
+                    candidate: None,
                     disc_members: Vec::new(),
                     xband_compatible: false,
                     snes_xband_fingerprint: None,
@@ -2777,6 +2887,7 @@ pub(crate) mod tests {
                 family: Some(Family::MegaDrive),
                 pbc: false,
                 disc: None,
+                candidate: None,
                 disc_members: Vec::new(),
                 xband_compatible: false,
                 snes_xband_fingerprint: None,
@@ -2792,6 +2903,7 @@ pub(crate) mod tests {
             family: Some(Family::MegaDrive),
             pbc: false,
             disc: None,
+            candidate: None,
             disc_members: Vec::new(),
             xband_compatible: false,
             snes_xband_fingerprint: None,
@@ -2805,6 +2917,7 @@ pub(crate) mod tests {
             family: Some(Family::S32x),
             pbc: false,
             disc: None,
+            candidate: None,
             disc_members: Vec::new(),
             xband_compatible: false,
             snes_xband_fingerprint: None,
@@ -2877,6 +2990,7 @@ pub(crate) mod tests {
                     family: Some(Family::MegaDrive),
                     pbc: false,
                     disc: None,
+                    candidate: None,
                     disc_members: Vec::new(),
                     xband_compatible: false,
                     snes_xband_fingerprint: None,
@@ -2890,6 +3004,7 @@ pub(crate) mod tests {
                     family: Some(Family::MegaDrive),
                     pbc: false,
                     disc: None,
+                    candidate: None,
                     disc_members: Vec::new(),
                     xband_compatible: false,
                     snes_xband_fingerprint: None,
@@ -3101,5 +3216,195 @@ mod metadata_tests {
         assert_eq!(entry.details.publisher.as_deref(), Some("Composer"));
         assert_eq!(entry.details.console_badge.as_deref(), Some("NSF"));
         assert_eq!(entry.region.as_deref(), Some("NTSC"));
+    }
+
+    /// Synthetic bytes with no header, signature or known hash.
+    fn chip(size: usize, seed: u32) -> Vec<u8> {
+        let mut state = seed;
+        (0..size)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                // The high bit keeps the bytes from reading as text.
+                state.to_be_bytes()[0] | 0x80
+            })
+            .collect()
+    }
+
+    /// File shapes of an arcade set: a cartridge-sized `.bin`, a board
+    /// position as the extension, a large mask ROM, no extension at all.
+    fn arcade_chips() -> Vec<(&'static str, Vec<u8>)> {
+        let mirrored = chip(4096, 9).repeat(2);
+        let mut footer = chip(20 * 1024, 10);
+        let end = footer.len() - 8;
+        footer[end..].copy_from_slice(&[0xff, 0xc7, 0, 0xc0, 0, 0xc0, 0, 0xc0]);
+        vec![
+            ("m_boot.bin", chip(2048, 1)),
+            ("g_boot.bin", chip(256, 2)),
+            ("s_boot.bin", chip(1024, 3)),
+            ("315-0000.bin", chip(8192, 4)),
+            ("eeprom.bin", chip(128, 5)),
+            ("epr-00000a.7", chip(128 << 10, 6)),
+            ("opr00000", chip(128 << 10, 7)),
+            ("epr-00001.14", chip(512 << 10, 8)),
+            ("mpr-00002.32", chip(2 << 20, 11)),
+            ("dsp4.bin", chip(4096, 12)),
+            ("dsp64.bin", chip(64 << 10, 13)),
+            ("dsp512.bin", chip(512 << 10, 14)),
+            ("mirrored.bin", mirrored),
+            ("footer.bin", footer),
+            ("suffix.F8S", chip(8192, 15)),
+        ]
+    }
+
+    fn pack(path: &Path, members: &[(&str, Vec<u8>)]) {
+        use std::io::Write as _;
+        let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        for (name, bytes) in members {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    fn drain(scanner: &mut Scanner, root: &Path) {
+        scanner.start(vec![root.to_owned()]).unwrap();
+        while scanner.scanning() {
+            scanner.poll_updates();
+            thread::yield_now();
+        }
+    }
+
+    fn sega_header(region: u8) -> Vec<u8> {
+        let mut bytes = vec![0; 0x8000];
+        bytes[0x7ff0..0x7ff8].copy_from_slice(b"TMR SEGA");
+        bytes[0x7fff] = region << 4 | 0xc;
+        bytes
+    }
+
+    #[test]
+    fn arcade_chip_dumps_are_not_listed_beside_a_game() {
+        let scratch = crate::launch::tests::Scratch::new("library-arcade-chips");
+        let mut members = arcade_chips();
+        for (name, bytes) in &members {
+            fs::write(scratch.0.join(name), bytes).unwrap();
+        }
+        pack(&scratch.0.join("arcade.zip"), &members);
+        members.push(("game.sms", sega_header(4)));
+        pack(&scratch.0.join("mixed.zip"), &members);
+
+        let found = scan(std::slice::from_ref(&scratch.0), &AtomicBool::new(false)).unwrap();
+        // The scan does meet the "possible Atari image" guess, loose and packed.
+        for name in ["m_boot.bin", "footer.bin", "mirrored.bin", "suffix.F8S"] {
+            let rows = found
+                .games
+                .iter()
+                .filter(|game| game.source.game_path().ends_with(name));
+            assert_eq!(rows.count(), 3, "{name}");
+        }
+        assert_eq!(found.folders[0].games, 1);
+
+        let mut scanner = Scanner::default();
+        drain(&mut scanner, &scratch.0);
+        let listed: Vec<_> = scanner
+            .listed()
+            .into_iter()
+            .map(|(_, game)| (game.source.game_path().to_owned(), game.family))
+            .collect();
+        assert_eq!(
+            listed,
+            [("game.sms".into(), Some(Family::MasterSystem))],
+            "one game among the stray files"
+        );
+        assert_eq!(scanner.folders[0].games, 1);
+    }
+
+    #[test]
+    fn shared_evidence_lists_a_file_under_the_preferred_system() {
+        let scratch = crate::launch::tests::Scratch::new("library-shared-evidence");
+        let cases = [
+            // The name says one console, the header another.
+            ("a.sms", sega_header(6), System::MasterSystem),
+            ("b.gg", sega_header(4), System::MasterSystem),
+            ("c.sg", sega_header(6), System::GameGear),
+            // A Sega 8-bit header that names neither console.
+            ("d.bin", sega_header(0), System::MasterSystem),
+        ];
+        for (name, bytes, _) in &cases {
+            fs::write(scratch.0.join(name), bytes).unwrap();
+        }
+        pack(
+            &scratch.0.join("pack.zip"),
+            &cases.clone().map(|(name, bytes, _)| (name, bytes)),
+        );
+        let mut scanner = Scanner::default();
+        drain(&mut scanner, &scratch.0);
+        let listed = scanner.listed();
+        assert_eq!(listed.len(), 2 * cases.len());
+        for (_, game) in listed {
+            let name = game.source.game_path();
+            let (_, _, system) = cases.iter().find(|case| name.ends_with(case.0)).unwrap();
+            assert!(!game.settled(), "{name:?}");
+            assert_eq!(game.candidate, Some(*system), "{name:?}");
+        }
+        assert_eq!(scanner.folders[0].games, 2 * cases.len());
+    }
+
+    #[test]
+    fn a_file_is_listed_under_the_system_it_ran_as() {
+        let scratch = crate::launch::tests::Scratch::new("library-ran-as");
+        let root = scratch.0.join("games");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("both.sms"), sega_header(6)).unwrap();
+        fs::write(root.join("settled.sms"), sega_header(4)).unwrap();
+        fs::write(root.join("chip.bin"), chip(4096, 1)).unwrap();
+        fs::write(root.join("other.bin"), chip(4096, 2)).unwrap();
+        fs::write(root.join("blank.iso"), vec![0; 2048 * 32]).unwrap();
+        pack(&root.join("set.zip"), &arcade_chips());
+
+        let cache = scratch.0.join("library.json");
+        let mut scanner = Scanner::load(cache.clone(), std::slice::from_ref(&root));
+        drain(&mut scanner, &root);
+        let names = |scanner: &mut Scanner| -> Vec<_> {
+            scanner
+                .listed()
+                .into_iter()
+                .map(|(_, game)| {
+                    let name = game.source.game_path().to_string_lossy();
+                    let name = name.rsplit(['/', '\\']).next().unwrap().to_owned();
+                    (name, game.candidate)
+                })
+                .collect()
+        };
+        let both = |system| ("both.sms".to_owned(), Some(system));
+        let settled = ("settled.sms".to_owned(), None);
+        assert_eq!(
+            names(&mut scanner),
+            [both(System::MasterSystem), settled.clone()]
+        );
+
+        scanner.place(|source| {
+            let name = source.game_path().file_name()?.to_str()?;
+            match name {
+                "both.sms" | "settled.sms" => Some(System::GameGear),
+                "chip.bin" | "dsp4.bin" => Some(System::Atari2600),
+                "blank.iso" => Some(System::PcFx),
+                _ => None,
+            }
+        });
+        let placed = [
+            ("blank.iso".to_owned(), Some(System::PcFx)),
+            both(System::GameGear),
+            ("chip.bin".to_owned(), Some(System::Atari2600)),
+            ("dsp4.bin".to_owned(), Some(System::Atari2600)),
+            settled,
+        ];
+        assert_eq!(names(&mut scanner), placed);
+        assert_eq!(scanner.folders[0].games, placed.len());
+        // The snapshot keeps the placement for the next start.
+        drop(scanner);
+        let mut reopened = Scanner::load(cache, std::slice::from_ref(&root));
+        assert_eq!(names(&mut reopened), placed);
+        assert_eq!(reopened.folders[0].games, placed.len());
     }
 }

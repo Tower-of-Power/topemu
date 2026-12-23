@@ -51,7 +51,10 @@ fn system_label(disc: Option<ListedDisc>, game: &Listed, paired: bool) -> Option
         _ if game.family == Some(top_content::Family::NeoGeoPocketColor) => "Pocket Color",
         _ if game.family == Some(top_content::Family::GameBoy) => "GB",
         _ if game.family == Some(top_content::Family::GameBoyColor) => "GBC",
-        _ => top_runtime::content::family_label(game.family?),
+        _ => match game.family {
+            Some(family) => top_runtime::content::family_label(family),
+            None => game.candidate?.info().short,
+        },
     };
     Some(label.into())
 }
@@ -226,35 +229,27 @@ pub(super) fn store(config: &mut Config, old: LibraryView, view: LibraryView) {
     }
 }
 
-fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
-    use top_content::Family;
-    match (family, pbc) {
-        (_, true) | (Some(Family::MasterSystem), false) => System::MasterSystem,
-        (Some(Family::MegaDrive), false) => System::MegaDrive,
-        (Some(Family::S32x), false) => System::S32x,
-        (Some(Family::GameGear), false) => System::GameGear,
-        (Some(Family::Sg1000), false) => System::Sg1000,
-        (Some(Family::Sc3000), false) => System::Sc3000,
-        (Some(Family::Atari2600), false) => System::Atari2600,
-        (Some(Family::Atari7800), false) => System::Atari7800,
-        (Some(Family::Atari5200), false) => System::Atari5200,
-        (Some(Family::Atari8Bit), false) => System::Atari8Bit,
-        (Some(Family::Jaguar), false) => System::Jaguar,
-        (Some(Family::NeoGeo), false) => System::NeoGeo,
-        (Some(Family::NeoGeoCd), false) => System::NeoGeoCd,
-        (Some(Family::NeoGeoPocket), false) => System::NeoGeoPocket,
-        (Some(Family::NeoGeoPocketColor), false) => System::NeoGeoPocketColor,
-        (Some(Family::GameBoy), false) => System::GameBoy,
-        (Some(Family::GameBoyColor), false) => System::GameBoyColor,
-        (Some(Family::Nes), false) => System::Nes,
-        (Some(Family::Fds), false) => System::Fds,
-        (Some(Family::Snes), false) => System::Snes,
-        (Some(Family::Lynx), false) => System::Lynx,
-        (Some(Family::PcEngine), false) => System::PcEngine,
-        (Some(Family::SuperGrafx), false) => System::SuperGrafx,
-        (Some(Family::GameBoyAdvance), false) => System::Gba,
-        (None, false) => System::Unidentified,
-    }
+/// The system a game is listed under. `None` leaves the file out.
+fn catalogue_system(disc: Option<ListedDisc>, game: &Listed) -> Option<System> {
+    Some(match disc {
+        Some(ListedDisc::MegaCd) => System::MegaCd,
+        Some(ListedDisc::X32Cd) => System::X32Cd,
+        Some(ListedDisc::MegaLd) => System::MegaLd,
+        Some(ListedDisc::PceLd) => System::PcEngineLd,
+        Some(ListedDisc::NeoGeoCd) => System::NeoGeoCd,
+        Some(ListedDisc::Tdo) => System::Tdo,
+        Some(ListedDisc::PceCd) => System::PcEngineCd,
+        Some(ListedDisc::PcFx) => System::PcFx,
+        Some(ListedDisc::JaguarCd) => System::JaguarCd,
+        None if game.pbc => System::MasterSystem,
+        Some(ListedDisc::Ambiguous) => return game.candidate,
+        None => {
+            return game
+                .family
+                .map(crate::shading::system_for_family)
+                .or(game.candidate);
+        }
+    })
 }
 
 pub(super) struct PendingSettings {
@@ -343,17 +338,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .map(|(source, family, played)| (source, (family, played)))
                 .collect();
         let now = super::library_meta::now();
+        if self.library_meta.has_systems() {
+            let meta = &self.library_meta;
+            self.library.place(|source| meta.system(source));
+        }
         let mut games: Vec<_> = self
             .library
             .listed()
             .into_iter()
-            .map(|(id, game)| {
+            .filter_map(|(id, game)| {
+                let disc = game.resolved_disc(&self.config.settings);
+                let catalogue_system = catalogue_system(disc, game)?;
                 if logging
                     && let Some(name) = self.report_logs.filename(id, &game.source, current_log)
                 {
                     report_names.insert(id, name);
                 }
-                let disc = game.resolved_disc(&self.config.settings);
                 let local = self.library_data.local(id);
                 let badge = mode1_badge(
                     game,
@@ -367,25 +367,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 details.disc = badge
                     .or_else(|| self.disc_reports.get(&game.source).cloned())
                     .or(details.disc);
-                Game {
+                Some(Game {
                     id,
                     title: game.title(),
                     system: system_label(disc, game, paired),
                     details,
                     sha1: local.map(|local| local.hashes.sha1),
-                    catalogue_system: match disc {
-                        Some(ListedDisc::MegaCd) => System::MegaCd,
-                        Some(ListedDisc::X32Cd) => System::X32Cd,
-                        Some(ListedDisc::MegaLd) => System::MegaLd,
-                        Some(ListedDisc::PceLd) => System::PcEngineLd,
-                        Some(ListedDisc::NeoGeoCd) => System::NeoGeoCd,
-                        Some(ListedDisc::Tdo) => System::Tdo,
-                        Some(ListedDisc::PceCd) => System::PcEngineCd,
-                        Some(ListedDisc::PcFx) => System::PcFx,
-                        Some(ListedDisc::JaguarCd) => System::JaguarCd,
-                        Some(ListedDisc::Ambiguous) => System::Unidentified,
-                        None => catalogue_system(game.family, game.pbc),
-                    },
+                    catalogue_system,
                     size_bytes: Some(game.size),
                     region: game.region.clone(),
                     date_added: meta.added,
@@ -394,7 +382,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         .remove(&game.source)
                         .map(|(_, played)| played)
                         .or_else(|| meta.played.and_then(super::library_meta::last_played)),
-                }
+                })
             })
             .collect();
         self.recent_xband.clear();
@@ -424,7 +412,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 },
                 sha1: None,
                 system: Some(top_runtime::content::family_label(family).into()),
-                catalogue_system: catalogue_system(Some(family), false),
+                catalogue_system: crate::shading::system_for_family(family),
                 size_bytes: None,
                 region: None,
                 date_added: None,
@@ -845,24 +833,16 @@ mod tests {
         assert_eq!(mark(top_content::PBC_LABEL), mark("Master System"));
     }
 
+    /// A saved view of the removed Unidentified entry opens on All Games.
     #[test]
-    fn library_family_and_pbc_assign_catalogue_systems() {
-        use top_content::Family;
-        for (family, system) in [
-            (Family::MegaDrive, System::MegaDrive),
-            (Family::MasterSystem, System::MasterSystem),
-            (Family::GameGear, System::GameGear),
-            (Family::S32x, System::S32x),
-            (Family::Sg1000, System::Sg1000),
-            (Family::Sc3000, System::Sc3000),
-        ] {
-            assert_eq!(catalogue_system(Some(family), false), system);
+    fn a_saved_view_of_a_removed_system_opens_all_games() {
+        let mut config = Config::default();
+        for key in ["unidentified", "sega.gg"] {
+            config.library_view.insert("system".into(), key.into());
+            let expected = System::from_key(key).unwrap_or(System::All);
+            assert_eq!(load(&config).system, expected, "{key}");
         }
-        assert_eq!(
-            catalogue_system(Some(Family::MegaDrive), true),
-            System::MasterSystem
-        );
-        assert_eq!(catalogue_system(None, false), System::Unidentified);
+        assert_eq!(System::from_key("unidentified"), None);
     }
 
     #[test]

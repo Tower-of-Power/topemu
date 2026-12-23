@@ -978,7 +978,7 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::GameGear => ("GG", "sys:gg"),
         System::Sg1000 => ("SG1000", "sys:sg1000"),
         // The games repository does not publish an SC-3000 label.
-        System::All | System::Sc3000 | System::Unidentified => ("SYS", ""),
+        System::All | System::Sc3000 => ("SYS", ""),
     }
 }
 
