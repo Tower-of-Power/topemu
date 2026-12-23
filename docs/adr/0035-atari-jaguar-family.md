@@ -320,6 +320,9 @@ the timed work entered from Play.
   cause: the video event, a peripheral deadline, a bus or blitter
   deadline, or a processor that ended its budget early. Every edge runs
   one whole board step.
+- Batch stops count each GPU and DSP batch by why it returned to the
+  board: its clock limit, code outside quiet memory, the core's own
+  control registers, a local device, the shared bus, or an interrupt.
 
 `--blitter-fallback-stats` prints just the blitter counters. The totals
 live outside savestates and persist through restore. A restore clears
