@@ -885,6 +885,7 @@ fn boot(
                     sram: scores,
                 },
                 eeprom,
+                bupchip: None,
             },
             top_cheats::Patches::new(),
             std::num::NonZeroU64::MIN,

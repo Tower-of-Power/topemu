@@ -9,7 +9,7 @@ use top_core::{
     System, Time,
     a7800::{
         A7800, A7800Ext, A7800TimingProfile, Config, DebugRun, HscMedia, Input, RunError, Stop,
-        cartridge_battery_key,
+        bupchip::BupChip, cartridge_battery_key,
     },
     cartridge::a7800::{BoardConfig, Conflicts, Controller, Region, Resolution},
 };
@@ -191,7 +191,10 @@ impl A7800Session {
             power,
             bios,
             battery,
-            top_core::a7800::SaveMedia { hsc, eeprom: None },
+            top_core::a7800::SaveMedia {
+                hsc,
+                ..top_core::a7800::SaveMedia::default()
+            },
             patches,
             instance,
         )
@@ -244,6 +247,9 @@ impl A7800Session {
         for &(offset, byte, _) in patches.rom_bytes() {
             hash.update(offset.to_le_bytes());
             hash.update([byte]);
+        }
+        if let Some(music) = media.bupchip {
+            hash.update(music.identity().0);
         }
         let cold = Cold {
             config,
@@ -584,6 +590,7 @@ impl A7800Session {
                         sram: self.system.a7800_hsc_sram(),
                     },
                     eeprom: self.system.a7800_eeprom(),
+                    bupchip: self.system.a7800_bupchip().map(BupChip::music),
                 },
             )
         }
