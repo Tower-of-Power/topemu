@@ -37,7 +37,7 @@ option-toggle-on = オン
 option-md-tmss = TMSS ファームウェア
     .help = 選択した TMSS ファームウェアか、内蔵のオープンなブート ROM を使います。
 
-# Context: Mega Drive accuracy workaround switch: draws the picture with the exact, slower renderer. Room: ~24 characters.
+# Context: Mega Drive Video tab, switch: draws the picture with the exact, slower renderer. Room: ~24 characters.
 option-md-strict-video = 厳密な映像
 
 # Context: 32X CD General tab (advanced), the execution profile: Play (fast) or Exact (debugger). Room: ~24 characters.
@@ -97,6 +97,8 @@ option-md-pad-1-ten-key = Mega Anser Ten Key Pad
 option-md-pad-1-ps2-low = PS/2 キーボード（D0/D1 アダプター）
 # Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
 option-md-pad-1-ps2-high = PS/2 キーボード（D2/D3 アダプター）
+# Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
+option-md-pad-1-activator = Activator
 
 # Context: Mega Drive Controls tab, what is plugged into the second controller port. Room: ~24 characters.
 option-md-pad-2 = コントローラー 2
@@ -121,6 +123,8 @@ option-md-pad-2-ten-key = Mega Anser Ten Key Pad
 option-md-pad-2-ps2-low = PS/2 キーボード（D0/D1 アダプター）
 # Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
 option-md-pad-2-ps2-high = PS/2 キーボード（D2/D3 アダプター）
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-activator = Activator
 # Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
 option-md-pad-2-menacer = Menacer
 # Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
@@ -235,6 +239,8 @@ option-shader-scanlines = スキャンライン
 option-shader-scale2x = Scale2x
 # Context: Shader preset; Scale2x and Scale4x are algorithm names. Room: ~32 characters.
 option-shader-scale4x = Scale4x
+# Context: Shader preset choice that draws the player's own preset file. Also the living room's Display panel value. Room: ~32 characters.
+option-shader-custom = カスタムプリセット
 
 # Context: Neo Geo Pocket Video tab, the same shader row named for the handheld's LCD. Room: ~24 characters.
 option-shader-for-ngp = 液晶の表示

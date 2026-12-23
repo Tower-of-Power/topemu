@@ -561,10 +561,7 @@ fn shared_writes(trace: &Trace) -> Vec<(u8, u64, u64, u64, u32)> {
 
 fn check_exchange_dma(pair: &Sh2Pair, trace: &Trace, chip: usize, expected: u32) {
     let request = EXCHANGE_DREQ + 5 * TICK;
-    assert_eq!(
-        pair.cpu[chip].state().last_interrupt,
-        Some(request + 17 * TICK)
-    );
+    assert_eq!(pair.cpu[chip].last_interrupt(), Some(request + 17 * TICK));
     assert_eq!(read(pair, IRQ_OUT), 0x5a);
     assert_eq!(read(pair, DMA_DEST), 0);
     assert_eq!(read(pair, DMA_DEST + 4), expected);
@@ -604,7 +601,7 @@ fn arm_dma(p: &mut Program) {
     p.emit(0x402e); // LDC R0,VBR
     p.emit(0xe000); // MOV #0,R0
     p.emit(0x400e); // LDC R0,SR
-    for (i, control) in [0x801, 0x845].into_iter().enumerate() {
+    for (i, control) in [0x801, 0x825].into_iter().enumerate() {
         let start = 0xffff_ff80 + u32::try_from(i).unwrap() * 16;
         p.write_register(start, SHARED | THROUGH, Size::Long);
         p.write_register(
@@ -739,7 +736,7 @@ fn later_eligible_dreq_runs_in_its_own_slot_and_wakes_the_cpu() {
     );
     assert_eq!(read(pair, DMA_DEST), 0);
     assert_eq!(read(pair, DMA_DEST + 4), ORIGINAL);
-    assert_eq!(pair.cpu[0].state().last_interrupt, Some(write_end + TICK));
+    assert_eq!(pair.cpu[0].last_interrupt(), Some(write_end + TICK));
     assert_eq!(read(pair, IRQ_OUT), 0x5a);
     need(
         &paths,
@@ -1062,12 +1059,12 @@ fn cached_receiver_takes_rxi_on_the_peer_clock_edge() {
         if cut < SCK {
             assert_eq!(pair.cpu[0].next_sci_edge(), Some(SCK));
             assert_eq!(receiver.peripherals.serial_register(4) & 0x40, 0);
-            assert_eq!(receiver.last_interrupt, None);
+            assert_eq!(pair.cpu[1].last_interrupt(), None);
         } else {
             assert_eq!(receiver.peripherals.serial_register(5), 0x93);
             // The request has no timestamp. The ID sample taken one S clock
             // before the SCK accepts it (U-0331).
-            assert_eq!(receiver.last_interrupt, Some(SCK - TICK));
+            assert_eq!(pair.cpu[1].last_interrupt(), Some(SCK - TICK));
         }
     }
     assert_eq!(read(&play.machine.sys.x.pair, IRQ_OUT), 0x5a);
@@ -1109,8 +1106,9 @@ fn sck_one_clock_after_a_peer_write_meets_the_receiver_in_time() {
             .unwrap();
         assert_eq!(effect - select, 11 * TICK);
         // SCK at effect + 1 S clock, accepted by the ID sample before it.
-        let receiver = play.machine.sys.x.pair.cpu[1].state();
-        assert_eq!(receiver.last_interrupt, Some(effect), "{spins} spins");
+        let receiver = &play.machine.sys.x.pair.cpu[1];
+        assert_eq!(receiver.last_interrupt(), Some(effect), "{spins} spins");
+        let receiver = receiver.state();
         assert_ne!(receiver.peripherals.serial_register(4) & 0x40, 0);
     }
 }
@@ -1680,7 +1678,7 @@ fn bench_profile<const LINK: bool>() {
     let fast = S32xProfile::<LINK>::table(TableKind::Fast);
     pair.run(&mut Execution::for_test(&mut Play, WARM, fast), WARM);
     if std::env::var_os("TOP_PAIR_MEASURE").is_none() {
-        let before = pair.cpu.each_ref().map(|cpu| cpu.state().retired);
+        let before = pair.cpu.each_ref().map(top_sh7604::Sh7604::retired);
         let exact = S32xProfile::<LINK>::table(TableKind::Exact);
         let mut count = Inspect::trace(Silent, TableKind::Exact);
         count.steps = NonZeroU32::MIN;
@@ -1693,7 +1691,7 @@ fn bench_profile<const LINK: bool>() {
             .cpu
             .iter()
             .zip(before)
-            .map(|(cpu, start)| cpu.state().retired - start)
+            .map(|(cpu, start)| cpu.retired() - start)
             .sum();
         std::println!("RETIRED {instructions}");
         std::println!("STATE {}", hash(&mut system));
@@ -1971,7 +1969,7 @@ fn external_clock_rxi_wakes_a_sleeping_receiver() {
         let pair = &play.machine.sys.x.pair;
         assert_ne!(pair.cpu[1].state().peripherals.serial_register(4) & 0x40, 0);
         // U-0331 pins the sleeping case to the pair's same-edge SCI ordering.
-        assert_eq!(pair.cpu[1].state().last_interrupt, Some(accepted));
+        assert_eq!(pair.cpu[1].last_interrupt(), Some(accepted));
         assert_eq!(read(pair, IRQ_OUT), 0x5a);
     }
 }
@@ -2768,10 +2766,7 @@ fn external_input_frontier_times_a_sleeping_nmi_from_delivery() {
     let due = at + 2 * TICK;
     assert_eq!(system.machine.sys.x.pair.frontier(), due);
     run_pair(&mut system, &mut Play, due + 1);
-    assert_eq!(
-        system.machine.sys.x.pair.cpu[1].state().last_interrupt,
-        Some(due)
-    );
+    assert_eq!(system.machine.sys.x.pair.cpu[1].last_interrupt(), Some(due));
 }
 
 #[test]
@@ -3188,7 +3183,7 @@ fn sleeping_cart_dma_fixture() -> System<S32x> {
     program.write_register(0xffff_ff90, 0x2200_0100, Size::Long);
     program.write_register(0xffff_ff94, (SHARED + 0x80) | THROUGH, Size::Long);
     program.write_register(0xffff_ff98, 16, Size::Long);
-    program.write_register(0xffff_ff9c, 0x5841, Size::Long);
+    program.write_register(0xffff_ff9c, 0x5821, Size::Long);
     program.write_register(0xffff_ffb0, 1, Size::Long);
     program.sleep();
     let mut system = seed([program, sleep_program()]);

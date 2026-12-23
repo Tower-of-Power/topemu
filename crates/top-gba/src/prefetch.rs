@@ -4,7 +4,7 @@
 use top_bus::Size;
 use top_state::Pod;
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub struct Prefetch {
     #[id(1)]
     words: [u32; 8],
@@ -40,6 +40,22 @@ pub struct PrefetchRead {
 }
 
 impl Prefetch {
+    /// Empty buffer with no stream, as WAITCNT resets with prefetch disabled.
+    pub const COLD: Self = Self {
+        // `count` says how many words are valid.
+        words: [0; 8],
+        index: 0,
+        count: 0,
+        // [`Self::arm`] sets the stream. Width zero marks it stopped.
+        head: 0,
+        fill: 0,
+        duty: 0,
+        remaining: 0,
+        width: 0,
+        low: 0,
+        force_n: false,
+    };
+
     const fn capacity(self) -> u8 {
         if self.width == 4 { 4 } else { 8 }
     }
@@ -51,7 +67,7 @@ impl Prefetch {
             duty,
             remaining: duty,
             width: size as u8,
-            ..Self::default()
+            ..Self::COLD
         };
     }
 
@@ -63,7 +79,7 @@ impl Prefetch {
         );
         *self = Self {
             force_n: self.force_n,
-            ..Self::default()
+            ..Self::COLD
         };
         extra
     }

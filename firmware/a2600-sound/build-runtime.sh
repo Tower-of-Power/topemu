@@ -3,7 +3,10 @@
 # Assemble the Atari 2600 TopSound player with cc65 (ca65 and ld65).
 # usage: build-runtime.sh OUTPUT_DIR   writes OUTPUT_DIR/a2600-player.bin
 set -euo pipefail
-out=$(realpath -m "${1:?usage: build-runtime.sh OUTPUT_DIR}")
+# macOS ships shasum instead.
+command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 "$@"; }
+out=${1:?usage: build-runtime.sh OUTPUT_DIR}
+[[ $out == /* ]] || out=$PWD/$out
 src=$(realpath "$(dirname "$0")")
 export PATH="$HOME/.local/bin:$PATH"
 for tool in ca65 ld65; do

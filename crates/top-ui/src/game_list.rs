@@ -355,6 +355,7 @@ impl Entry {
     fn matches(&self, query: &str) -> bool {
         query.split_whitespace().all(|word| {
             self.title.contains(word)
+                || self.header_name.as_ref().is_some_and(|s| s.contains(word))
                 || self.system.as_ref().is_some_and(|s| s.contains(word))
                 || self.region.as_ref().is_some_and(|s| s.contains(word))
         })
@@ -857,11 +858,7 @@ impl GameList {
             let leaving_control = ui.memory(|memory| {
                 self.empty_widget.is_some_and(|id| memory.has_focus(id))
                     || match self.view.mode {
-                        ViewMode::Table => self
-                            .table_headers
-                            .iter()
-                            .flatten()
-                            .any(|&id| memory.has_focus(id)),
+                        ViewMode::Table => self.header_in(memory),
                         ViewMode::Grid | ViewMode::List => {
                             mode == ViewMode::Table
                                 && self.sort_trigger.is_some_and(|id| memory.has_focus(id))
@@ -875,6 +872,18 @@ impl GameList {
             self.focus.scroll_to_selection();
             ui.ctx().request_repaint();
         }
+    }
+
+    fn header_in(&self, memory: &egui::Memory) -> bool {
+        self.table_headers
+            .iter()
+            .flatten()
+            .any(|&id| memory.has_focus(id))
+    }
+
+    /// A column header of the table holds the keyboard focus.
+    fn header_focused(&self, ui: &Ui) -> bool {
+        ui.memory(|memory| self.header_in(memory))
     }
 
     fn view_shortcut(&mut self, ui: &Ui, switch: egui::Id) {
@@ -1100,7 +1109,9 @@ impl GameList {
         collection_has_focus: bool,
     ) {
         let take = |modifiers, key| sidebar::take(ui, modifiers, key);
-        if take(Modifiers::COMMAND, Key::I) {
+        // On a column header the pad's X button opens the column chooser.
+        let columns = crate::bridge::pad_active(ui) && self.header_focused(ui);
+        if !columns && take(Modifiers::COMMAND, Key::I) {
             if self.details.toggle(ui, narrow, &mut self.view) {
                 self.focus.enter();
             }
@@ -1427,8 +1438,9 @@ impl GameList {
             },
             self.filter.system,
         );
+        let header = self.header_focused(ui);
         if crate::bridge::pad_active(ui)
-            && (has_systems || collection_has_focus || self.details.focused(ui))
+            && (has_systems || collection_has_focus || header || self.details.focused(ui))
             && ui.memory(|m| m.is_above_modal_layer(ui.layer_id()) || self.sidebar.drawer_is_open())
         {
             let hints = egui::Rect::from_min_max(
@@ -1444,6 +1456,16 @@ impl GameList {
                     } else {
                         t!("library-hint-open")
                     },
+                );
+            } else if header {
+                systems::draw_hints(
+                    ui,
+                    hints,
+                    &[
+                        ("A", t!("library-hint-sort").as_str()),
+                        ("X", t!("library-hint-columns").as_str()),
+                        ("LB RB", t!("library-hint-areas").as_str()),
+                    ],
                 );
             } else if collection_has_focus && !has_systems && self.selected_game().is_some() {
                 systems::draw_hints(
@@ -1924,6 +1946,19 @@ impl GameList {
             })
     }
 
+    /// Whether a window that is not modal is shown. It leaves the focus where
+    /// it was, so what is typed at it must not reach the library behind.
+    /// Popups and modals are in higher layers and are checked on their own.
+    fn window_in_front(ui: &Ui) -> bool {
+        ui.memory(|m| {
+            m.layer_ids().any(|layer| {
+                layer.order == egui::Order::Middle
+                    && layer != ui.layer_id()
+                    && m.areas().is_visible(&layer)
+            })
+        })
+    }
+
     fn typing(ui: &Ui) -> bool {
         ui.input(|input| {
             input.focused
@@ -1964,7 +1999,8 @@ impl GameList {
                 )
                 .inner;
             // Leave the original events for TextEdit, including IME preedit.
-            let started = type_ahead && self.list_waits(ui) && Self::typing(ui);
+            let started =
+                type_ahead && self.list_waits(ui) && !Self::window_in_front(ui) && Self::typing(ui);
             if started {
                 ui.memory_mut(|m| m.request_focus(filter_id));
             }
@@ -2364,6 +2400,7 @@ impl GameList {
             // The same inset as the cells, so a header lines up with its column.
             ui.spacing_mut().button_padding.x = CELL_INSET;
             let view = self.table_view();
+            let mut grips = Vec::with_capacity(Column::ALL.len());
             for (column, cell) in view.visible() {
                 let sort = self.sort();
                 let active = sort.column == column;
@@ -2394,42 +2431,27 @@ impl GameList {
                     response.scroll_to_me(None);
                 }
                 self.table_headers[column as usize] = Some(response.id);
-                design::context_menu(&response, |ui| {
-                    let last = self.view.columns.iter().filter(|c| c.visible).count() == 1;
-                    for col in Column::ALL {
-                        let mut visible = self.view.columns[col as usize].visible;
-                        if design::menu_indent(ui, |ui| {
-                            ui.add_enabled(
-                                !last || !visible,
-                                egui::Checkbox::new(&mut visible, col.label()),
-                            )
-                        })
-                        .changed()
-                        {
-                            self.view.toggle(col);
-                            ui.ctx().request_repaint();
-                        }
+                let (toggled, by_key) =
+                    presentation::columns_menu(ui, &response, column, &self.view);
+                if let Some(toggled) = toggled {
+                    self.view.toggle(toggled);
+                    if by_key && toggled == column {
+                        // The header leaves with its column.
+                        self.focus.enter();
                     }
-                });
+                    ui.ctx().request_repaint();
+                }
                 let edge = response.rect.right_center();
                 let grip = egui::Rect::from_center_size(edge, vec2(6., response.rect.height()));
-                let drag = ui
-                    .interact(grip, response.id.with("resize"), Sense::DRAG)
-                    .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
                 ui.painter()
                     .vline(edge.x, grip.y_range().shrink(space::SM), design::hairline());
-                if drag.dragged()
-                    && let Some(pos) = drag.interact_pointer_pos()
-                {
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let width = (pos.x - response.rect.left()).round() as u16;
-                    self.view.columns[column as usize].width = width.clamp(
-                        *LibraryView::WIDTH_RANGE.start(),
-                        *LibraryView::WIDTH_RANGE.end(),
-                    );
-                }
+                grips.push((column, response.id, response.rect.left(), grip));
                 ui.ctx().accesskit_node_builder(response.id, |node| {
                     node.set_label(label);
+                    node.set_description(t!(
+                        "library-columns-shortcut",
+                        key = presentation::COLUMNS_KEY
+                    ));
                     if active {
                         node.set_sort_direction(if sort.descending {
                             accesskit::SortDirection::Descending
@@ -2440,6 +2462,24 @@ impl GameList {
                 });
                 if response.clicked() {
                     self.sort_by(ui, column);
+                }
+            }
+            // After every header, so a grip lies over both headers it
+            // touches. It takes clicks as well as drags: a click on the edge
+            // must not sort. It is not a stop for the Tab key.
+            for (column, header, left, grip) in grips {
+                let drag = ui
+                    .interact(grip, header.with("resize"), Sense::CLICK | Sense::DRAG)
+                    .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                if drag.dragged()
+                    && let Some(pos) = drag.interact_pointer_pos()
+                {
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let width = (pos.x - left).round() as u16;
+                    self.view.columns[column as usize].width = width.clamp(
+                        *LibraryView::WIDTH_RANGE.start(),
+                        *LibraryView::WIDTH_RANGE.end(),
+                    );
                 }
             }
         });

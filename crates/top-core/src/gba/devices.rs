@@ -41,7 +41,7 @@ impl Devices {
             ppu: AgbPpu::new(),
             sound: Sound::power_on(),
             cart: Slot(cart),
-            sio: Sio::default(),
+            sio: Sio::COLD,
         }
     }
 }

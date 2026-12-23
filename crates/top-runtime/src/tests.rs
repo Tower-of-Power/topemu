@@ -595,9 +595,6 @@ fn native_with_video_registers(
     initial: Option<&[u8]>,
     registers: &[u16],
 ) -> top_session::DebugSession {
-    use top_core::{Board, MdOptions, System, cartridge::Format};
-    use top_session::DebugSession;
-
     let mut rom = vec![0; 0x800];
     rom[..8].copy_from_slice(&[0x00, 0xff, 0x10, 0x00, 0, 0, 2, 0]);
     rom[0x100..0x104].copy_from_slice(b"SEGA");
@@ -615,9 +612,25 @@ fn native_with_video_registers(
         0x4e, 0x72, 0x27, 0x00, // stop #$2700
         0x60, 0xfe, // bra.s *
     ]);
+    native_from_image(&rom, initial)
+}
+
+/// A machine that runs `program` from its reset vector.
+pub(crate) fn native_running(program: &[u8]) -> top_session::DebugSession {
+    let mut rom = vec![0; 0x800];
+    rom[..8].copy_from_slice(&[0x00, 0xff, 0x10, 0x00, 0, 0, 2, 0]);
+    rom[0x100..0x104].copy_from_slice(b"SEGA");
+    rom[0x200..0x200 + program.len()].copy_from_slice(program);
+    native_from_image(&rom, None)
+}
+
+fn native_from_image(rom: &[u8], initial: Option<&[u8]>) -> top_session::DebugSession {
+    use top_core::{Board, MdOptions, System, cartridge::Format};
+    use top_session::DebugSession;
+
     let mut system = System::load_image(
         Board::EARLY_NTSC,
-        &rom,
+        rom,
         Format::Auto,
         Box::new([]),
         &[],
@@ -1153,8 +1166,11 @@ fn config_file_round_trips_bindings_and_unknown_values() {
     file.save().unwrap();
     drop(file);
     let default = std::fs::read_to_string(&path).unwrap();
-    let source = format!("future = {{ mode = 'arcade', flags = [2, 3] }}\n{default}");
-    let source = source.replacen("[[bindings]]", "[[bindings]]\nthreshold = 0.75", 1);
+    assert!(!default.contains("bindings"), "{default}");
+    let source = format!(
+        "future = {{ mode = 'arcade', flags = [2, 3] }}\n{default}\n\
+         [[bindings]]\nthreshold = 0.75\ncontrol = {{ Key = 44 }}\nport = \"One\"\nbutton = \"A\"\n"
+    );
     std::fs::write(&path, source).unwrap();
     #[cfg(unix)]
     let mode = restrict_mode(&path);
@@ -1367,6 +1383,16 @@ fn scan_identifies_renamed_files_with_or_without_a_dat() {
     fs::write(subdir.join("notes.txt"), b"abc").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(&scratch.0, subdir.join("loop")).unwrap();
+    #[cfg(unix)]
+    {
+        let links = Scratch::new();
+        std::os::unix::fs::symlink(subdir.join("renamed.BIN"), links.0.join("link.bin")).unwrap();
+        std::os::unix::fs::symlink(links.0.join("none"), links.0.join("broken.md")).unwrap();
+        let found = scan(&links.0, &GameDb::default()).unwrap();
+        assert!(found.skipped.is_empty());
+        assert_eq!(found.files.len(), 1);
+        assert_eq!(found.files[0].path, links.0.join("link.bin"));
+    }
     let mut db = GameDb::default();
     let unknown = scan(&scratch.0, &db).unwrap().files;
     assert_eq!(unknown.len(), 2);

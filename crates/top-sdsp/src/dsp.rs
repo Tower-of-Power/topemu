@@ -34,7 +34,7 @@ const MUTE: u8 = 0x40;
 const SOFT_RESET: u8 = 0x80;
 
 /// Native stereo output and mixer taps captured together at T27.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SampleStems {
     /// Each voice after panning, before bus saturation and master volume.
     /// The signed volume edge case (-32768 × -128) produces +32768.
@@ -43,6 +43,22 @@ pub struct SampleStems {
     pub echo: [i16; 2],
     /// Final stereo PCM after main and echo volume, saturation, and mute.
     pub output: [i16; 2],
+}
+
+/// The seed an optional sample decodes into.
+impl Default for SampleStems {
+    fn default() -> Self {
+        Self::SILENT
+    }
+}
+
+impl SampleStems {
+    /// Silence on every tap.
+    pub const SILENT: Self = Self {
+        voices: [[0; 2]; 8],
+        echo: [0; 2],
+        output: [0; 2],
+    };
 }
 
 /// Complete S-DSP continuation. Clone it at either ARAM slot and save the
@@ -68,7 +84,7 @@ pub struct Dsp {
     sample: Option<SampleStems>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pipeline {
     directory: u8,
     source_number: u8,
@@ -86,6 +102,29 @@ struct Pipeline {
     pitch_modulation: u8,
     noise_enable: u8,
     echo_enable: u8,
+}
+
+impl Pipeline {
+    /// Latches between voice steps at power-on. The references state no
+    /// contents, so they start at zero like the register file (U-1556).
+    const COLD: Self = Self {
+        directory: 0,
+        source_number: 0,
+        sample_address: 0,
+        next_brr_address: 0,
+        pitch: 0,
+        adsr1: 0,
+        brr_header: 0,
+        brr_data: 0,
+        voice_output: 0,
+        looped: 0,
+        end_buffer: 0,
+        out_buffer: 0,
+        env_buffer: 0,
+        pitch_modulation: 0,
+        noise_enable: 0,
+        echo_enable: 0,
+    };
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -177,8 +216,8 @@ impl Dsp {
             step: 0,
             second: None,
             voice: [Voice::default(); 8],
-            pipe: Pipeline::default(),
-            echo: Echo::default(),
+            pipe: Pipeline::COLD,
+            echo: Echo::COLD,
             counter: 0,
             noise: 0x4000,
             every_other_sample: true,

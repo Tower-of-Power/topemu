@@ -42,6 +42,9 @@ one plan take numbers from the sub-range of their own component.
 | U-3400..U-3419 | Multi-machine bench (ADR-0040) | — | any | |
 | U-3440..U-3449 | Mega Drive family region and Mega CD BIOS choice | #2123 | mcd | |
 | U-3455..U-3479 | NES / Famicom boards added after M-NES | #2131 | nes | |
+| U-3500..U-3699 | Issue wave of 2026-12-23: one block per issue, handed out by the architecture guardian | — | any | Pull requests of the wave add no row here; a block is named in the pull request that uses it |
+| U-3700..U-3704 | Written power-on state, Atari Jaguar | #1919 | jag | |
+| U-3705..U-3899 | Issue wave of 2026-12-23: one block per issue, handed out by the architecture guardian | — | any | Pull requests of the wave add no row here; a block is named in the pull request that uses it |
 
 ## Notes
 

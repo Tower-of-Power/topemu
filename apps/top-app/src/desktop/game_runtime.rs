@@ -261,6 +261,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => super::say(&error.to_string()),
             }
         }
+        let guest_faults = request.as_ref().is_some_and(ViewRequest::guest_faults);
+        if !status.rewinding
+            && guest_faults != game.guest_faults_capture.is_some()
+            && let Some(switch) = game.guest_faults_capture.or(game.view.fault_switch())
+        {
+            match game.core.send(Command::Workspace(switch(guest_faults))) {
+                Ok(_) => {
+                    game.guest_faults_capture = guest_faults.then_some(switch);
+                    game.refresh = true;
+                }
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
         if game.reader.is_none()
             && (game.refresh || (request.is_some() && new_picture) || request != game.request)
         {
@@ -376,6 +389,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             top_session::jag::CD_SPEED_CLAIM_REFUSAL => t!("jaguar-claim-cd-speed"),
                             top_session::jag::CLOCK_SCALE_CLAIM_REFUSAL => t!("jaguar-claim-clock-scale"),
                             top_session::jag::IDLE_LOOP_CLAIM_REFUSAL => t!("jaguar-claim-idle-loop"),
+                            top_session::jag::PLAY_CLAIM_REFUSAL => t!("jaguar-claim-play"),
                             _ => t!("jaguar-claim-unqualified"),
                         };
                         self.report(message);
@@ -422,6 +436,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                                 self.notice = Some(("Session debug-modified".into(), now + 4.));
                             }
                         }
+                    }
+                    (
+                        pending,
+                        Err(CommandError::Debug(DebugError::RefusedBecause(
+                            top_session::jag::TIMING_DEBUGGER_REQUIRES_EXACT,
+                        ))),
+                    ) => {
+                        let message = t!("jaguar-debugger-requires-exact");
+                        if self.events.open
+                            && matches!(pending, Some(Pending::Debug(debugger::Command::SetRule(_))))
+                        {
+                            self.events.rule_result = Some(message.clone());
+                        }
+                        self.debugger.command_failed(message);
+                        game.refresh = true;
                     }
                     (Some(Pending::Debug(action)), result) => {
                         if self.events.open && matches!(action, debugger::Command::SetRule(_)) {
@@ -595,6 +624,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     (
                         Some(Pending::Load(slot)),
                         Err(CommandError::Load(top_session::GuardError::Load(
+                            top_host_api::StateError::IncompatibleOption(top_session::jag::STATE_REQUIRES_EXACT),
+                        ))),
+                    ) => self.report(t!("jaguar-state-requires-exact", slot = slot.get())),
+                    (
+                        Some(Pending::Load(slot)),
+                        Err(CommandError::Load(top_session::GuardError::Load(
+                            top_host_api::StateError::IncompatibleOption(top_session::jag::STATE_REQUIRES_PLAY),
+                        ))),
+                    ) => self.report(t!("jaguar-state-requires-play", slot = slot.get())),
+                    (
+                        Some(Pending::Load(slot)),
+                        Err(CommandError::Load(top_session::GuardError::Load(
+                            top_host_api::StateError::IncompatibleOption(top_session::jag::STATE_REQUIRES_OLDER_PLAY),
+                        ))),
+                    ) => self.report(t!("jaguar-state-requires-older-play", slot = slot.get())),
+                    (
+                        Some(Pending::Load(slot)),
+                        Err(CommandError::Load(top_session::GuardError::Load(
                             top_host_api::StateError::IncompatibleOption(top_session::jag::STATE_SAVES),
                         ))),
                     ) => self.report(t!("jaguar-state-save-mismatch", slot = slot.get())),
@@ -602,9 +649,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Some(Pending::Load(slot)),
                         Err(CommandError::Load(top_session::GuardError::Load(error))),
                     ) if game.family == top_content::Family::Jaguar => {
-                        self.report(match error {
-                            top_host_api::StateError::Incompatible => t!("jaguar-state-machine-mismatch", slot = slot.get()),
-                            _ => t!("jaguar-state-invalid", slot = slot.get()),
+                        self.report(if error == top_host_api::StateError::Incompatible {
+                            t!("jaguar-state-machine-mismatch", slot = slot.get())
+                        } else {
+                            t!("jaguar-state-invalid", slot = slot.get())
                         });
                     }
                     // A cartridge can start on another console than the one

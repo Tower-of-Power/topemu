@@ -61,6 +61,11 @@ fn rewind_restores_machine_and_preserves_confirmed_save() {
     session.run_frame().unwrap();
     let second = session.state_hash().unwrap();
     assert_eq!(session.rewind_available(), 2);
+    // The field has captured itself; the worker gets those bytes.
+    let capture = session.capture_rewind_for_worker().unwrap().unwrap();
+    if let Some(result) = capture.compress() {
+        assert!(session.accept_rewind(result));
+    }
 
     session.rewind(1).unwrap();
     assert_eq!(session.state_hash().unwrap(), first);
@@ -372,6 +377,22 @@ fn nes_session_cheats_track_outside_writes_and_respect_integrity_claims() {
     );
     assert_eq!(claimed.set_cheats(rom_only), top_cheats::Support::NONE);
     assert!(claimed.cheats().is_empty());
+}
+
+#[test]
+fn switching_cheats_on_or_off_ends_the_recording() {
+    let rom = banked_board_rom(1, 0x07);
+    let ram = top_cheats::Patches::from_patches([top_cheats::Patch::RamByte {
+        address: 0x10,
+        value: 5,
+    }]);
+    let mut session = NesSession::boot(NesConfig::ntsc(), &rom, NonZeroU64::MIN).unwrap();
+    let none = top_cheats::Patches::new;
+    for (set, kept) in [(none(), true), (ram, false), (none(), false)] {
+        session.begin_movie().unwrap();
+        session.set_cheats(set);
+        assert_eq!(session.finish_movie().is_some(), kept);
+    }
 }
 
 fn banked_board_rom(mapper: u8, prg_ram_byte: u8) -> Vec<u8> {

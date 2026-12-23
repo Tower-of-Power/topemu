@@ -282,7 +282,7 @@ pub use persistence::{
     GgPairBootError, PcbBatteryWrite, SavePage, SaveStoreId, SaveWrite, WriteAck,
     pcfx_backup_filename,
 };
-pub use rewind::{RewindCapture, RewindResult};
+pub use rewind::{RewindCapture, RewindCounters, RewindResult};
 pub use state::{GuardError, SlotInfo, guarded_load, inspect_slot};
 mod run_ahead;
 mod sealed;
@@ -297,10 +297,10 @@ pub use board_choice::{
 };
 pub use settings::ProCdContent;
 pub use settings::{
-    GUN_CROSSHAIR_KEY, GUN_SHOT_MARKER_KEY, INTERLACE_KEY, MCD_RESOLUTION_KEY, MD_BOARD_KEY,
-    MD_EA_TAP, MD_MEGA_MOUSE, MD_PS2_HIGH, MD_PS2_LOW, MD_REGION_KEY, MD_SATURN_KEYBOARD,
-    MD_SEGA_MOUSE, MD_TEAM_PLAYER, MD_TEN_KEY, MD_XBAND_KEYBOARD, MdSettings, MegaSdContent,
-    MegaSdFirmware, Mode1Content, PAD_KEYS, PbcLaunch, SMS_3D_DEFAULT, SMS_3D_KEY,
+    GUN_CROSSHAIR_KEY, GUN_SHOT_MARKER_KEY, INTERLACE_KEY, MCD_RESOLUTION_KEY, MD_ACTIVATOR,
+    MD_BOARD_KEY, MD_EA_TAP, MD_MEGA_MOUSE, MD_PS2_HIGH, MD_PS2_LOW, MD_REGION_KEY,
+    MD_SATURN_KEYBOARD, MD_SEGA_MOUSE, MD_TEAM_PLAYER, MD_TEN_KEY, MD_XBAND_KEYBOARD, MdSettings,
+    MegaSdContent, MegaSdFirmware, Mode1Content, PAD_KEYS, PbcLaunch, SMS_3D_DEFAULT, SMS_3D_KEY,
     SMS_ANAGLYPH_COLOUR_KEY, SMS_APERTURE_KEY, SMS_GLASSES_KEY, SMS_PADDLE, SMS_PHASER,
     SMS_PORT_KEYS, SMS_SPORTS_PAD, SMS_SWAP_EYES_KEY, SMS_TV_KEY, SVP_CLOCK_KEY, SmsSettings,
     TMSS_KEY, X32_FAST_CARTRIDGE_ROM_KEY, X32CdMode1Content, XbandSaveImages,
@@ -647,13 +647,7 @@ impl Surface {
     }
 }
 
-/// Claims that require a clean integrity epoch.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum IntegrityClaim {
-    Hardcore,
-    Ranked,
-    Verify,
-}
+pub use top_host_api::IntegrityClaim;
 
 // Mutation paths check the gate at dispatch, including handles acquired
 // while it was open. Pads, warm reset and port changes are recorded events.

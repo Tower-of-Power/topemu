@@ -336,7 +336,7 @@ impl CartScalars {
             gpio: Gpio::COLD,
             flash: Flash::COLD,
             eeprom: Eeprom::COLD,
-            rtc: Rtc::default(),
+            rtc: Rtc::COLD,
         }
     }
 
@@ -493,7 +493,7 @@ impl Cartridge {
                 rtc: if has_rtc {
                     Rtc::new(cold.rtc)
                 } else {
-                    Rtc::default()
+                    Rtc::COLD
                 },
             },
             video_pak: wiring.video_pak.then(VideoPakState::cold),

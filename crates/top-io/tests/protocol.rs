@@ -891,6 +891,108 @@ fn ten_key_all_byte_pairs_and_documented_masks_single_source() {
     assert_eq!(r.r(A, 9001) & 15, 15);
 }
 
+/// One Activator transaction at Control `$41`: idle, ID, four groups, idle.
+fn activator_read(r: &mut Rig, start: u64) -> [u8; 7] {
+    r.w(A, 0x40, start);
+    r.w(CTRL_A, 0x41, start + 100);
+    let mut at = start;
+    [0x40, 0, 1, 0, 1, 0, 0x40].map(|data| {
+        r.w(A, data, at + 400);
+        at += 800;
+        r.r(A, at) & 0x7f
+    })
+}
+
+#[test]
+fn activator_groups_follow_every_clock_edge_single_source() {
+    let mut r = Rig::new();
+    r.attach(PortId::One, Accessory::Activator, 1);
+    let clear = [0x44, 0x04, 0x3f, 0x3c, 0x3f, 0x3c, 0x44];
+    assert_eq!(activator_read(&mut r, 100), clear);
+    for (at, sensor) in (1_u64..).map(|n| n * 10_000).zip(0..16_usize) {
+        r.event(PortId::One, Event::Activator(1 << sensor), at);
+        let mut expected = clear;
+        expected[2 + sensor / 4] &= !(4 << (sensor % 4));
+        assert_eq!(activator_read(&mut r, at + 100), expected, "{sensor}");
+        restore(&mut r);
+    }
+}
+
+#[test]
+fn activator_edge_cases_single_source() {
+    let mut r = Rig::new();
+    r.attach(PortId::One, Accessory::Activator, 1);
+    r.event(PortId::One, Event::Activator(0x8001), 2);
+    r.w(A, 0x40, 100);
+    r.w(CTRL_A, 0x41, 200);
+    let mut at = 1000;
+    let mut step = |r: &mut Rig, data| {
+        r.w(A, data, at);
+        at += 1000;
+        r.r(A, at - 500) & 0x7f
+    };
+    // The last group holds. A rise of TH in the middle aborts.
+    for (data, level) in [
+        (0, 0x04),
+        (1, 0x3b),
+        (0, 0x3c),
+        (1, 0x3f),
+        (0, 0x1c),
+        (1, 0x1f),
+        (0, 0x1c),
+        (0x40, 0x44),
+        (0, 0x04),
+        (1, 0x3b),
+        (0x41, 0x47),
+        (0x40, 0x78),
+        // TH and D0 together: TH wins and D0 is the new reference.
+        (1, 0x07),
+        (0, 0x38),
+        (0x40, 0x44),
+    ] {
+        assert_eq!(step(&mut r, data), level, "{data:02x}");
+    }
+}
+
+#[test]
+fn activator_is_a_three_button_pad_while_d0_is_an_input_single_source() {
+    use top_io::buttons;
+    let mut r = Rig::new();
+    r.attach(PortId::One, Accessory::Activator, 1);
+    r.w(CTRL_A, 0x40, 2);
+    let low = |panel: u32| 1_u16 << (2 * (panel - 1));
+    let high = |panel: u32| 2_u16 << (2 * (panel - 1));
+    let mut at = 1000;
+    for (sensors, pressed) in [
+        (0, 0),
+        (low(1), buttons::UP),
+        (high(2), buttons::B),
+        (high(3), buttons::RIGHT),
+        (low(3), buttons::RIGHT | buttons::B),
+        (high(4), buttons::A),
+        (low(5), buttons::DOWN),
+        (low(6), buttons::A),
+        (high(7), buttons::LEFT),
+        (low(7), buttons::LEFT | buttons::B),
+        (low(8), buttons::C),
+        (high(4) | high(6), buttons::A | buttons::START),
+    ] {
+        r.event(PortId::One, Event::Activator(sensors), at);
+        r.event(
+            PortId::Two,
+            Event::Attach(Attachment::single(Accessory::Pad3, pressed)),
+            at,
+        );
+        r.w(CTRL_B, 0x40, at);
+        for data in [0x40, 0] {
+            r.w(A, data, at + 500);
+            r.w(B, data, at + 500);
+            at += 1000;
+            assert_eq!(r.r(A, at), r.r(B, at), "{sensors:04x}");
+        }
+    }
+}
+
 #[test]
 fn conventional_peripheral_ids_on_port_probe() {
     for (kind, id) in [
@@ -1080,6 +1182,7 @@ fn random_event(step: u8, draw: [u8; 8], kind: Accessory) -> Event {
             data: value,
             error: shift & 1 != 0,
         },
+        11 if kind == Accessory::Activator => Event::Activator(word),
         11 => Event::TenKey([value; 10]),
         _ => Event::Gun {
             secondary: shift & 1 != 0,
@@ -1109,6 +1212,7 @@ fn random_register_and_host_sequences_are_replayable_across_encoded_cuts() {
         Accessory::TenKey,
         Accessory::Menacer,
         Accessory::Justifier,
+        Accessory::Activator,
     ];
     for seed in 1..=13 {
         let mut random = seed * 0x1a2b_3c4d_u64;

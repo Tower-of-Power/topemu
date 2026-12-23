@@ -10,6 +10,13 @@ const A12_HIGH: u8 = 8;
 const CPU_MODE: u8 = 16;
 const FORCE_CLOCK: u8 = 32;
 
+/// `Irq::width` bit of the Sunsoft-3: the next `$C800` write loads the low byte.
+const LOW_BYTE: u8 = 1;
+
+/// `VRC3` control bits that [`Irq::width`] holds, at their register positions.
+const VRC3_ENABLE_AFTER_ACK: u8 = 1;
+const VRC3_BYTE_MODE: u8 = 4;
+
 /// Side-effect-free peek snapshot of a Tier-2 mapper IRQ counter.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Tier2IrqDebug {
@@ -22,6 +29,76 @@ pub struct Tier2IrqDebug {
     pub delay: u8,
     pub low: u8,
     pub divider: u8,
+}
+
+/// Largest register values that one mapper can reach. `flags` and `width` are
+/// masks, the other fields are inclusive maxima.
+struct Limits {
+    flags: u8,
+    width: u8,
+    delay: u8,
+    low: u8,
+    divider: u8,
+    latch: u16,
+    counter: u16,
+}
+
+impl Limits {
+    /// A 16-bit M2 counter with an enable bit and a pending bit.
+    const M2: Self = Self {
+        flags: ENABLED | PENDING,
+        width: 0,
+        delay: 0,
+        low: 0,
+        divider: 0,
+        latch: u16::MAX,
+        counter: u16::MAX,
+    };
+}
+
+/// Counter limits of a mapper, or `None` when the board has no counter here.
+const fn limits(mapper: u16, submapper: u8) -> Option<Limits> {
+    Some(match mapper {
+        16 | 153 | 159 => Limits::M2,
+        18 => Limits {
+            width: 0x0e,
+            ..Limits::M2
+        },
+        48 => Limits {
+            flags: ENABLED | PENDING | RELOAD | A12_HIGH,
+            width: 0,
+            delay: if submapper == 0 { 22 } else { 6 },
+            low: 3,
+            divider: 0,
+            latch: 255,
+            counter: 255,
+        },
+        64 => Limits {
+            flags: ENABLED | PENDING | RELOAD | A12_HIGH | CPU_MODE | FORCE_CLOCK,
+            width: 0,
+            delay: 2,
+            low: 31,
+            divider: 3,
+            latch: 255,
+            counter: 256,
+        },
+        65 => Limits::M2,
+        67 => Limits {
+            width: LOW_BYTE,
+            latch: 0,
+            ..Limits::M2
+        },
+        73 => Limits {
+            width: VRC3_BYTE_MODE | VRC3_ENABLE_AFTER_ACK,
+            ..Limits::M2
+        },
+        _ => return None,
+    })
+}
+
+/// Whether the mapper uses the shared IRQ counter.
+pub(super) const fn has_counter(mapper: u16) -> bool {
+    limits(mapper, 0).is_some()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
@@ -56,33 +133,18 @@ impl Irq {
     }
 
     pub(super) fn valid(self, mapper: u16, submapper: u8) -> bool {
-        let mask = match mapper {
-            16 | 18 | 65 | 153 | 159 => ENABLED | PENDING,
-            48 => ENABLED | PENDING | RELOAD | A12_HIGH,
-            64 => ENABLED | PENDING | RELOAD | A12_HIGH | CPU_MODE | FORCE_CLOCK,
-            _ => return self == Self::cold(),
+        let Some(limits) = limits(mapper, submapper) else {
+            return self == Self::cold();
         };
-        self.flags & !mask == 0
-            && self.width & if mapper == 18 { !0x0e } else { 0xff } == 0
-            && self.delay
-                <= match mapper {
-                    48 if submapper == 0 => 22,
-                    48 => 6,
-                    64 => 2,
-                    _ => 0,
-                }
-            && self.low
-                <= match mapper {
-                    48 => 3,
-                    64 => 31,
-                    _ => 0,
-                }
-            && self.divider <= if mapper == 64 { 3 } else { 0 }
+        self.flags & !limits.flags == 0
+            && self.width & !limits.width == 0
+            && self.delay <= limits.delay
+            && self.low <= limits.low
+            && self.divider <= limits.divider
+            && self.latch <= limits.latch
+            && self.counter <= limits.counter
             && (self.delay == 0 || self.has(ENABLED))
             && (!self.has(A12_HIGH) || self.low == 0)
-            && (!matches!(mapper, 48 | 64) || self.latch <= 255)
-            && (mapper != 48 || self.counter <= 255)
-            && (mapper != 64 || self.counter <= 256)
     }
 
     const fn has(self, bits: u8) -> bool {
@@ -181,6 +243,29 @@ impl Irq {
         }
     }
 
+    /// `reg` is the register address with the low 12 bits clear.
+    pub(super) fn write_vrc3(&mut self, reg: u16, value: u8) {
+        match reg {
+            0x8000..=0xb000 => {
+                let shift = ((reg >> 12) & 3) * 4;
+                self.latch = (self.latch & !(15 << shift)) | (u16::from(value & 15) << shift);
+            }
+            0xc000 => {
+                self.acknowledge();
+                self.width = value & (VRC3_BYTE_MODE | VRC3_ENABLE_AFTER_ACK);
+                self.enable(value & 2 != 0);
+                if self.has(ENABLED) {
+                    self.counter = self.latch;
+                }
+            }
+            0xd000 => {
+                self.acknowledge();
+                self.enable(self.width & VRC3_ENABLE_AFTER_ACK != 0);
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn write_tc0690(&mut self, reg: u16, value: u8, submapper: u8) {
         match reg {
             0xc000 => {
@@ -218,6 +303,22 @@ impl Irq {
                 self.acknowledge();
             }
             0xe001 => self.enable(true),
+            _ => {}
+        }
+    }
+
+    /// Sunsoft-3 IRQ registers. `reg` is the address masked with `$F800`.
+    pub(super) fn write_sunsoft3(&mut self, reg: u16, value: u8) {
+        match reg {
+            0xc800 => {
+                set_byte(&mut self.counter, self.width & LOW_BYTE == 0, value);
+                self.width ^= LOW_BYTE;
+            }
+            0xd800 => {
+                self.width = 0;
+                self.enable(value & 0x10 != 0);
+            }
+            _ if reg & 0x0800 == 0 => self.acknowledge(),
             _ => {}
         }
     }
@@ -294,6 +395,13 @@ impl Irq {
                     self.flags = (self.flags | PENDING) & !ENABLED;
                 }
             }
+            67 if self.has(ENABLED) => {
+                if self.counter == 0 {
+                    self.flags = (self.flags | PENDING) & !ENABLED;
+                }
+                self.counter = self.counter.wrapping_sub(1);
+            }
+            73 if self.has(ENABLED) => self.tick_vrc3(),
             _ => {}
         }
     }
@@ -312,6 +420,20 @@ impl Irq {
         self.counter = (self.counter & !mask) | next;
         if next == 0 {
             self.flags |= PENDING;
+        }
+    }
+
+    fn tick_vrc3(&mut self) {
+        let mask = if self.width & VRC3_BYTE_MODE != 0 {
+            0x00ff
+        } else {
+            0xffff
+        };
+        if self.counter & mask == mask {
+            self.counter = (self.counter & !mask) | (self.latch & mask);
+            self.flags |= PENDING;
+        } else {
+            self.counter += 1;
         }
     }
 }
