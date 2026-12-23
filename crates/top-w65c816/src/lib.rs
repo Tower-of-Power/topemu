@@ -875,7 +875,7 @@ impl CycleProposal {
 }
 
 /// Interrupt and control inputs sampled by the core from the hosting board (§8).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[allow(clippy::struct_excessive_bools)] // Five independent hardware interrupt/control pins.
 pub struct InterruptLines {
     /// Asserted NMI input (`NMIB` low). Its assertion edge is latched.
@@ -888,6 +888,24 @@ pub struct InterruptLines {
     pub abort: bool,
     /// Asserted reset input (`RESB` low).
     pub reset: bool,
+}
+
+/// The base of a board that drives only some inputs.
+impl Default for InterruptLines {
+    fn default() -> Self {
+        Self::RELEASED
+    }
+}
+
+impl InterruptLines {
+    /// Every input inactive.
+    pub const RELEASED: Self = Self {
+        nmi: false,
+        irq: false,
+        irq_lock: false,
+        abort: false,
+        reset: false,
+    };
 }
 
 /// Completion payload returned by the hosting board for a [`CycleProposal`] (§8).

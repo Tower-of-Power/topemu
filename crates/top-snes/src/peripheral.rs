@@ -23,11 +23,27 @@ pod_enum!(SnesPeripheral: u8 {
 });
 
 /// Raw relative counts and button levels for a Mouse (bit 0 left, bit 1 right).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SnesMouseInput {
     pub dx: i32,
     pub dy: i32,
     pub buttons: u8,
+}
+
+/// The input of a host that has reported nothing.
+impl Default for SnesMouseInput {
+    fn default() -> Self {
+        Self::IDLE
+    }
+}
+
+impl SnesMouseInput {
+    /// No movement and no button held.
+    pub const IDLE: Self = Self {
+        dx: 0,
+        dy: 0,
+        buttons: 0,
+    };
 }
 
 pod_struct!(SnesMouseInput {
@@ -37,17 +53,32 @@ pod_struct!(SnesMouseInput {
 /// Light-gun aim in 256-column beam coordinates, or `None` if offscreen.
 /// Buttons start at bit 0 in report order (Fire/Cursor/Turbo/Pause for Scope,
 /// Trigger/Start for each Justifier).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SnesGunInput {
     pub aim: Option<[u16; 2]>,
     pub buttons: u8,
+}
+
+/// The input of a host that has reported nothing.
+impl Default for SnesGunInput {
+    fn default() -> Self {
+        Self::IDLE
+    }
+}
+
+impl SnesGunInput {
+    /// Aimed away from the screen with no button held.
+    pub const IDLE: Self = Self {
+        aim: None,
+        buttons: 0,
+    };
 }
 
 pod_struct!(SnesGunInput {
     1 => aim: Option<[u16; 2]>, 2 => buttons: u8,
 });
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct Peripheral {
     pub kind: SnesPeripheral,
     pub guns: [SnesGunInput; 2],
@@ -67,12 +98,30 @@ pod_struct!(Peripheral {
 });
 
 impl Peripheral {
+    /// Port at power-on with a standard pad, which uses none of the state
+    /// below. [`Self::set_kind`] starts any other attachment.
+    pub const COLD: Self = Self {
+        kind: SnesPeripheral::Pad,
+        guns: [SnesGunInput::IDLE; 2],
+        mouse: SnesMouseInput::IDLE,
+        shift: 0,
+        // Slow. The start-up state of the Mouse controller is part of U-1591.
+        sensitivity: 0,
+        directions: [false; 2],
+        // No Super Scope button was down and Turbo is off.
+        scope_previous: 0,
+        turbo: false,
+        // The first latch toggles this, so it selects the pink gun
+        // (U-1593).
+        pink_active: false,
+    };
+
     pub fn set_kind(&mut self, kind: SnesPeripheral) {
         if self.kind != kind {
             *self = Self {
                 kind,
                 shift: u32::MAX,
-                ..Self::default()
+                ..Self::COLD
             };
         }
     }
