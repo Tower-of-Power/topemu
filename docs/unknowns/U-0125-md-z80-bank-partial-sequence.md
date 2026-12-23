@@ -32,6 +32,6 @@ Test E-1 from the Z80 spec, scored without assuming either model: write 4 times 
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-core/src/md/board.rs` (`Target::Bank`).
 
 Spec interim (`crates/top-z80/src/lib.rs` §20 D-12): the shift model. Every write shifts immediately. E-1 records partial sequences against both models and is allowed to overturn the interim.

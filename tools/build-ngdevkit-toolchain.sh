@@ -35,7 +35,8 @@ case "${1:-}" in
     *) echo "usage: $0 [--with-gcc]" >&2; exit 2 ;;
 esac
 
-cache=$(realpath -m "${TOPEMU_NGDEVKIT_CACHE:-$HOME/.cache/topemu/ngdevkit}")
+cache=${TOPEMU_NGDEVKIT_CACHE:-$HOME/.cache/topemu/ngdevkit}
+[[ $cache == /* ]] || cache=$PWD/$cache
 prefix="$cache/ngdevkit-toolchain-${pin:0:12}"
 has() { [[ -x "$prefix/$1" ]]; }
 build_binutils=0; build_sdcc=0; build_gcc=0

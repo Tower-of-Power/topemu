@@ -110,6 +110,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             };
         self.options
             .set_automatic_region(self.shown_console().and_then(|console| console.region));
+        let cd_bios = self.shown_console().and_then(|console| {
+            crate::bios::cd_option(
+                &self.config.settings,
+                &self.bios.page,
+                console,
+                self.options.region_option(),
+            )
+        });
+        self.options.set_cd_bios(cd_bios);
         let controls = self.controls_page();
         let hotkeys = self.hotkey_rows();
         let locations =

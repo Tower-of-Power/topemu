@@ -252,7 +252,7 @@ enum Phase {
 }
 
 /// Serial continuation. Time is an absolute edge on the caller's emulated grid.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Continuation {
     #[id(1)]
     phase: Phase,
@@ -270,7 +270,26 @@ pub struct Continuation {
     pub generation: u64,
 }
 
+impl Default for Continuation {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
 impl Continuation {
+    const POWER_ON: Self = Self {
+        // Waiting for a start bit, with no command shifted in (note 1).
+        phase: Phase::Idle,
+        bits: 0,
+        shift: 0,
+        address: 0,
+        // The part powers on write-protected (note 3).
+        enabled: false,
+        // No programming cycle is running, so DO reads 1 (notes 5 and 6).
+        busy_until: 0,
+        generation: 0,
+    };
+
     #[must_use]
     pub fn valid_at(self, part: Option<Part>, at: u64, max_busy: u64) -> bool {
         let Some(part) = part else {

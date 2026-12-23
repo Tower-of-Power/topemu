@@ -33,6 +33,6 @@ Self-measuring ROM on a PAL console. Count internal-V steps on each field, inter
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-vdp/src/field.rs` (`field_rows`). The Mega Drive selects it in `crates/top-md/src/board.rs` (`vdp_config`).
 
 Spec interim (`crates/top-vdp/src/lib.rs`, PAL interlace): do not treat 312/313 as `hw-measured` or as `consensus`. Do not treat "always 313" as measured either. Neither field length is a pass condition until the ROM counts it.
