@@ -75,6 +75,7 @@ desktop it is the **PIA and map** tab.
 
 Edits, freezes and the memory search work on DRAM, including the part a ROM
 covers. An edit through the CPU bus is refused where a ROM or a chip answers.
+The ROM views are read-only and show each fitted ROM whole, mapped or not.
 
 The display list, DMA, GTIA and POKEY views are the Atari 5200's. A PAL field
 has 312 lines in them. Muting a POKEY channel changes host playback only.
