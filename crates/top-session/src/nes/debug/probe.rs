@@ -14,7 +14,7 @@
 //!    as large as the RAM. A banked RAM accepts rules on the processor's bus.
 //! 4. Coverage has no CHR space. The raw FCEUX log keeps CHR-ROM.
 
-use alloc::{string::String, vec::Vec};
+use alloc::{collections::VecDeque, string::String, vec::Vec};
 use core::{num::NonZeroU32, ops::RangeInclusive};
 use top_core::{
     RunOutcome,
@@ -27,7 +27,7 @@ use top_host_api::{
     RuleTrigger, SourceId, SourceView, StateError, StepUnit, StopDetail, Time, TraceConfig,
     TraceCpuMask, TraceLogView,
 };
-use top_probe::{NesExpression, mos6502};
+use top_probe::{NesExpression, expression::Unavailable, mos6502};
 
 use super::{Debugger, MAX_EDIT, MAX_RULES, NesSession};
 use crate::debug::{
@@ -256,13 +256,12 @@ impl NesSession {
                         continue;
                     };
                     if point.once {
-                        inspect.obs.rules.remove(&id);
+                        if let Some(rule) = inspect.obs.rules.get_mut(&id) {
+                            rule.disabled = true;
+                        }
                         inspect.invalidate_rule(id);
                     }
-                    if hits.len() == MAX_HITS {
-                        hits.pop_front();
-                    }
-                    hits.push_back(hit);
+                    push_hit(hits, hit);
                     if hit.category != RuleHitCategory::Stop {
                         continue;
                     }
@@ -322,6 +321,7 @@ impl NesSession {
             debug.transient
                 && !debug.inspect.obs.has_active_tools()
                 && debug.points.is_empty()
+                && debug.inspect.obs.rules.is_empty()
                 && debug.freeze.is_empty()
                 && debug.search.is_none()
         }) {
@@ -533,6 +533,7 @@ impl NesSession {
                 condition,
                 value,
                 data_only: true,
+                disabled: false,
             },
         );
         debug.points.insert(
@@ -638,7 +639,58 @@ impl NesSession {
     }
 }
 
+fn push_hit(hits: &mut VecDeque<RuleHit>, hit: RuleHit) {
+    if hits.len() == MAX_HITS {
+        hits.pop_front();
+    }
+    hits.push_back(hit);
+}
+
+const fn diagnostic(reason: Unavailable) -> &'static str {
+    match reason {
+        Unavailable::DivisionByZero => "division by zero",
+        Unavailable::ByteBudget => "peek byte limit",
+        Unavailable::Storage(_) => "peek address unavailable",
+        _ => "not captured",
+    }
+}
+
 impl Debugger {
+    /// Record the conditions that the retained run could not evaluate. The
+    /// observer already switched their rules off.
+    pub(super) fn record_failures(&mut self) {
+        for failure in self.inspect.obs.failures.drain(..) {
+            let mut hit = RuleHit {
+                rule_id: failure.rule_id,
+                source: 0,
+                at: failure.at,
+                occurrence: 0,
+                category: RuleHitCategory::Unavailable {
+                    offset: failure.error.offset,
+                    reason: diagnostic(failure.error.reason),
+                },
+            };
+            if let Some(point) = self.points.get_mut(&failure.rule_id) {
+                hit.occurrence = point.status.matches;
+                point.status.unavailable += 1;
+                point.status.disabled = true;
+                point.status.last = Some(hit);
+            }
+            push_hit(&mut self.hits, hit);
+        }
+    }
+
+    /// Switch every rule on again with a fresh history, for a new timeline.
+    pub(super) fn restart_rules(&mut self) {
+        self.hits.clear();
+        for rule in self.inspect.obs.rules.values_mut() {
+            rule.disabled = false;
+        }
+        for point in self.points.values_mut() {
+            point.status = RuleStatus::default();
+        }
+    }
+
     fn drop_rule(&mut self, id: RuleId) -> bool {
         self.inspect.invalidate_rule(id);
         let native = self.inspect.obs.rules.remove(&id).is_some();

@@ -18,7 +18,11 @@ use top_host_api::{
     AddressSpace, CdlConfig, CdlFlags, DebugError, RuleId, SourceId, TraceConfig, TraceEntry,
     TraceRegisters,
 };
-use top_probe::{NesExpression, NesExpressionContext, mos6502};
+use top_probe::{
+    NesExpression, NesExpressionContext,
+    expression::{Diagnostic, Unavailable},
+    mos6502,
+};
 
 use super::{
     cdl::{PhysicalCdl, PhysicalCdlSpace},
@@ -197,6 +201,17 @@ pub(crate) struct Rule {
     pub(crate) value: Option<u8>,
     /// Ignore reads that fetch the program.
     pub(crate) data_only: bool,
+    /// Switched off by a failed condition or after its only action. A new
+    /// timeline switches it on again.
+    pub(crate) disabled: bool,
+}
+
+/// A condition that could not be evaluated.
+#[derive(Clone, Copy)]
+pub(crate) struct Failure {
+    pub(crate) rule_id: RuleId,
+    pub(crate) at: Time,
+    pub(crate) error: Diagnostic<Unavailable>,
 }
 
 impl Rule {
@@ -334,6 +349,9 @@ pub(crate) struct NesSharedObserver {
     apu_monitor: NesApuMonitor,
     previous: Option<(NesProfileKey, u64)>,
     pending: Vec<(u64, Fact)>,
+    pending_failures: Vec<Failure>,
+    /// Failures of the retained run, for the session to record.
+    pub(crate) failures: Vec<Failure>,
     pending_events: Vec<(u64, PendingNesEvent)>,
     pending_a12: Vec<(u64, PendingA12Edge)>,
     pending_dmc: Vec<(u64, PendingDmcFetch)>,
@@ -364,6 +382,8 @@ impl NesSharedObserver {
             apu_monitor: NesApuMonitor::new(),
             previous: None,
             pending: Vec::new(),
+            pending_failures: Vec::new(),
+            failures: Vec::new(),
             pending_events: Vec::new(),
             pending_a12: Vec::new(),
             pending_dmc: Vec::new(),
@@ -393,7 +413,7 @@ impl NesSharedObserver {
     }
 
     pub(crate) fn has_active_tools(&self) -> bool {
-        !self.rules.is_empty()
+        self.rules.values().any(|rule| !rule.disabled)
             || self.step.is_some()
             || self.tracing
             || self.trace_log.is_some()
@@ -582,6 +602,16 @@ impl NesSharedObserver {
         pending.clear();
         self.pending = pending;
 
+        for failure in self.pending_failures.drain(..) {
+            // The next run meets an event at the cut again.
+            if failure.at.edge < cut.edge
+                && let Some(rule) = self.rules.get_mut(&failure.rule_id)
+            {
+                rule.disabled = true;
+                self.failures.push(failure);
+            }
+        }
+
         let mut pending_events = core::mem::take(&mut self.pending_events);
         if let Some(log) = self.events.as_mut() {
             log.retain_pass(from, cut, &pending_events);
@@ -750,21 +780,34 @@ impl NesSharedObserver {
         obs.matches.clear();
         obs.collect(view, event, at);
         for (&rule_id, rule) in &obs.rules {
-            if rule.select.matches(view, event)
-                && rule.admits(event)
-                && rule.condition.as_ref().is_none_or(|expr| {
-                    expr.evaluate(NesExpressionContext {
-                        view,
-                        tick: at,
-                        event: Some(event),
-                    })
-                    .is_ok_and(|value| value != 0)
-                })
+            if rule.disabled
+                || !rule.select.matches(view, event)
+                || !rule.admits(event)
+                || obs
+                    .pending_failures
+                    .iter()
+                    .any(|failure| failure.rule_id == rule_id)
             {
-                obs.matches.push(RuleMatch {
+                continue;
+            }
+            let value = rule.condition.as_ref().map_or(Ok(1), |expr| {
+                expr.evaluate(NesExpressionContext {
+                    view,
+                    tick: at,
+                    event: Some(event),
+                })
+            });
+            match value {
+                Ok(0) => {}
+                Ok(_) => obs.matches.push(RuleMatch {
                     rule_id,
                     reason: NesStop::Hit(event),
-                });
+                }),
+                Err(error) => obs.pending_failures.push(Failure {
+                    rule_id,
+                    at: Time::nes(at),
+                    error,
+                }),
             }
         }
         if let Some((rule_id, step, start)) = obs.step
@@ -990,6 +1033,7 @@ fn cpu_offset(
 #[derive(Clone, Copy)]
 pub(crate) struct NesObserverMark {
     facts: usize,
+    failures: usize,
     events: usize,
     a12: usize,
     a12_high: Option<bool>,
@@ -1003,6 +1047,7 @@ impl Rewind for NesSharedObserver {
     fn mark(&mut self) -> Self::Mark {
         NesObserverMark {
             facts: self.pending.len(),
+            failures: self.pending_failures.len(),
             events: self.pending_events.len(),
             a12: self.pending_a12.len(),
             a12_high: self.speculative_a12_high,
@@ -1013,6 +1058,7 @@ impl Rewind for NesSharedObserver {
     }
     fn rewind(&mut self, mark: &Self::Mark) {
         self.pending.truncate(mark.facts);
+        self.pending_failures.truncate(mark.failures);
         self.pending_events.truncate(mark.events);
         self.pending_a12.truncate(mark.a12);
         self.speculative_a12_high = mark.a12_high;
