@@ -79,8 +79,8 @@ use core::num::{NonZeroU8, NonZeroU64};
 use top_core::{
     Play, ProfiledPlay, Slot, SubmitError, System, av,
     ngp::{
-        BootError, Cartridge, Input, Inputs, Machine, Model, Ngp, NgpMemory, NgpMemoryWrite,
-        Policy, Start, VIDEO_HEIGHT, VIDEO_WIDTH,
+        BootError, Cartridge, Input, Inputs, Machine, Model, Ngp, NgpEditExt, NgpExt, NgpMemory,
+        NgpMemoryWrite, NgpStateExt, NgpViewExt, Policy, Start, VIDEO_HEIGHT, VIDEO_WIDTH,
         persist::{self, Lineage, Loaded, Notice, Warning},
     },
     profile::{Callbacks, Hooks, SampleState, Stage},
