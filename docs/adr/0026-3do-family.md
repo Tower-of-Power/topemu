@@ -382,7 +382,7 @@ separate from that analog transfer. [DSPP] §4, [CLIO] §5, [ADR-0005] §§4, 6.
 
 ### Opt-in Play execution profile
 
-Status: proposed. No code implements this section yet.
+Status: accepted 2026-12-23, not implemented.
 
 The profile takes its synchronisation granularity from the [reference
 emulator]. Select it at power-on. Exact remains the default and does not
@@ -464,9 +464,9 @@ not change.
 
 #### Identity and states
 
-- The profile has its own behaviour epoch, the next unused number in the
-  3DO sequence when it lands (17 if nothing else takes it first). The
-  two profiles never share or reuse a number.
+- Play numbers its behaviour epochs in its own range, starting at 1000. Exact
+  continues its present sequence. A bump of one profile can therefore never
+  take a number the other needs.
 - Its fingerprint adds the epoch, a schedule version and the turn length.
   Changing any rule above needs a new schedule version.
 - Both profiles use the same machine and the same state layouts. A CEL list
@@ -480,7 +480,9 @@ not change.
   shared.
 - A public cut rounds up to the next turn boundary. A state is only taken
   there, and splitting a run must not change its result.
-- Tracing, exclusive stops and replay ([ADR-0013]) require Exact at first.
+- Tracing, exclusive stops and replay ([ADR-0013]) require Exact at first. When
+  one of them is requested on a Play machine, the session refuses it with a
+  message that names the Play profile, and does not touch the running machine.
 
 #### Pinned gameplay fields
 
@@ -494,25 +496,40 @@ these checks pass:
 2. The input scripts reach the same scene as under Exact, checked by looking
    at the checkpoint pictures.
 3. In the race scene, the number of frame-buffer swaps per 600 fields is
-   reported next to Exact's. P1 and P2 remove bus stealing, so a higher count
-   is expected. A change in game speed is a failure.
+   within 2% of Exact's. Otherwise the bus-stealing rule below applies.
 4. The PCM has the same length as under Exact and no new gaps.
+
+#### Bus stealing
+
+P1 and P2 first charge ARM60 nothing for CEL and audio DMA beats, as in the
+reference. If check 3 then differs from Exact by more than 2%, Play charges
+the stolen bus time to ARM60: one lump per CEL list and per audio DMA burst,
+from the total number of beats known at its start, spread over the busy
+window. The comparison is then repeated. Play must not show a higher frame
+rate than the hardware.
+
+#### Becoming the default
+
+Play becomes the desktop default only after the four checks pass and the
+race scene's p99 on the target machine is measured under 12.5 ms per field,
+through the real runtime with rewind on. Exact stays selectable for good.
 
 #### Order of implementation
 
 P3, then P2, then P1, each in its own pull request behind the same option.
 Each step bumps the schedule version and reports host instructions per
-field for both profiles from the same build.
+field for both profiles from the same build, the digests of check 1 and the
+swap count of check 3. P3 also reports how many register accesses per field
+bring the devices up to date.
 
 #### Open questions
 
-- **Bus stealing.** The rule above follows the reference and charges nothing.
-  The alternative is to stretch ARM60 RAM cycles during a busy list by the
-  share of the bus the list would have used. That is closer to Exact but has
-  no counterpart in the reference. Decide it from check 3.
+- **Bus stealing.** How closely the lump charge matches real contention is not
+  known. The pull request that implements P3 records it as an unknown.
 - **List start.** A guest that starts a list and then edits a later CCB
   works under Exact and breaks under P1. The reference has the same limit. We
-  have not found a title that does this, and have not searched for one.
+  have not found a title that does this, and have not searched for one. The
+  pull request that implements P1 records it as an unknown.
 
 [R1]: https://github.com/libretro/opera-libretro/blob/ad9d717a44076282f059830ddf52f716bbd844d2/libopera/opera_madam.c#L488-L556
 [R2]: https://github.com/libretro/opera-libretro/blob/ad9d717a44076282f059830ddf52f716bbd844d2/libopera/opera_dsp.c#L1049-L1068
