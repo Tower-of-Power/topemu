@@ -306,6 +306,8 @@ shell-menu-hide-interface-shortcut = Esc para salir
 shell-menu-hide-interface-description = Oculta la interfaz para capturar. Pulsa Escape para restaurarla.
 # Context: View menu check item that shows or hides the toolbar. Room: ~16 characters.
 shell-menu-toolbar = Barra de herramientas
+# Context: View menu, why the Toolbar check item is ticked and cannot be changed in fullscreen: tooltip and accessible description. Room: one line.
+shell-menu-toolbar-fullscreen = En pantalla completa aparece siempre junto a la barra de menús.
 # Context: View menu check item that shows or hides the cheats panel. Room: ~16 characters.
 shell-menu-cheats = Trucos
 # Context: View menu check item, Developer view only, that shows or hides the performance panel. Room: ~16 characters.
