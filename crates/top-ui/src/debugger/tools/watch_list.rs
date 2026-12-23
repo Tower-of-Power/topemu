@@ -9,13 +9,16 @@
 //! through the debugger's freeze table, like one from a search result, and a
 //! new value through the debugger's memory edits.
 //!
+//! The list can also stay on screen in a small window that only shows the
+//! values, with the debugger closed.
+//!
 //! The list goes out and comes in as text, one row on each line. The columns
 //! are separated by tabs: storage name, hexadecimal offset, width in bits,
 //! `big` or `little`, `unsigned` or `signed`, label. The label may be missing.
 //! The storage names are the ones the system shows, so a list belongs to the
 //! system that wrote it. The application keeps this text for each game.
 
-use egui::{Button, ComboBox, TextEdit, Ui};
+use egui::{Button, ComboBox, TextEdit, Ui, Window};
 use top_host_api::{
     AddressSpace, MemorySearchEndian as Endian, MemorySearchFormat, MemorySearchSignedness as Sign,
     MemorySearchWidth as Width, Probe, WorkspaceCommand as Action,
@@ -71,6 +74,8 @@ pub(super) struct WatchList {
     kept: Option<String>,
     /// The text of the list as it was read back.
     read: String,
+    /// Show the values in a small window over the picture.
+    pub(super) overlay: bool,
 }
 
 impl Default for WatchList {
@@ -89,6 +94,7 @@ impl Default for WatchList {
             imported: None,
             kept: None,
             read: String::new(),
+            overlay: false,
         }
     }
 }
@@ -303,8 +309,12 @@ impl WatchList {
     }
 
     /// Read the kept text. Rows this console cannot show are left out, and
-    /// that alone does not count as a change.
+    /// that alone does not count as a change. A view captured before the list
+    /// was on screen names no storage, so the text waits for the next one.
     fn take_kept(&mut self, probe: &dyn Probe) {
+        if probe.searchable_spaces().is_empty() {
+            return;
+        }
         if let Some(text) = self.kept.take() {
             self.import(probe, &text);
             self.read = self.export();
@@ -413,6 +423,45 @@ impl WatchList {
         });
     }
 
+    /// Draw the values in a small window. It takes no edits, so nothing here
+    /// can change the game.
+    pub(super) fn show_overlay(&mut self, ui: &Ui, probe: &dyn Probe) {
+        if !self.overlay {
+            return;
+        }
+        self.take_kept(probe);
+        self.sample(probe);
+        let rows = &self.rows;
+        Window::new("RAM watch")
+            .id(egui::Id::unique("ram watch overlay"))
+            .open(&mut self.overlay)
+            .fade_in(false)
+            .fade_out(false)
+            .default_width(220.)
+            .show(ui.ctx(), |ui| {
+                if rows.is_empty() {
+                    ui.weak("The watch list is empty.");
+                    return;
+                }
+                egui::Grid::new("ram watch values")
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for row in rows {
+                            if row.label.is_empty() {
+                                ui.monospace(format!("{} ${:X}", row.name, row.address));
+                            } else {
+                                ui.label(row.label.as_str());
+                            }
+                            match row.value {
+                                Some(value) => ui.monospace(shown(row.format, value, row.hex)),
+                                None => ui.weak("not readable"),
+                            };
+                            ui.end_row();
+                        }
+                    });
+            });
+    }
+
     /// Draw the list below the search. Returns the freeze or the write the
     /// user asked for.
     pub(super) fn show(&mut self, ui: &mut Ui, probe: &dyn Probe, running: bool) -> Option<Action> {
@@ -421,6 +470,7 @@ impl WatchList {
         self.take_kept(probe);
         self.form(ui, probe);
         self.exchange(ui, probe);
+        ui.checkbox(&mut self.overlay, "Keep watch list on screen");
         if self.rows.is_empty() {
             ui.weak("Add an address here, or use Watch on a search result.");
             return None;
