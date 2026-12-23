@@ -258,7 +258,7 @@ fn active_fs_request_exchanges_both_page_roles_at_vblank() {
         for sys in [&mut play, &mut exact] {
             let video = &mut sys.machine.sys.x.video;
             assert_eq!(
-                video.native_line(0).unwrap()[0].0 & 0x7fff,
+                video.native_line(0)[0].0 & 0x7fff,
                 if cut <= edge { 0x2a55 } else { 0x55aa }
             );
             for (addr, expected) in [
@@ -1013,7 +1013,7 @@ fn shifted_native_rows_include_the_last_source_dot() {
                         crate::av::PixelCode(src | pri | colour)
                     });
                     for line in [0, 1] {
-                        assert_eq!(v.native_line(line).unwrap(), expected);
+                        assert_eq!(v.native_line(line), expected);
                     }
                 }
             }
@@ -1352,9 +1352,73 @@ fn h_count_byte_lanes_reload_only_on_eligible_hblank_end() {
     assert_eq!(v.raster_irq(266 * line + 2560 * m, &mut irq), Some(4));
 }
 
+/// "Page end" in the video spec: the word after $FFFF is $0000 of the same page.
 #[test]
-fn native_capture_reports_unresolved_rows_and_keeps_later_dots() {
-    use top_bus::AdapterObservation::{VdpPhase, VdpTiming};
+fn rows_crossing_the_page_end_continue_at_its_first_word() {
+    for (mode, pointer, sft) in [1_u16, 2, 3].into_iter().flat_map(|mode| {
+        [0xfec0_u16, 0xff00, 0xff60, 0xff61, 0xfff0, 0xffff]
+            .into_iter()
+            .flat_map(move |pointer| [0_u16, 1].map(|sft| (mode, pointer, sft)))
+    }) {
+        // Word 0 is this row's own pointer. RLE uses runs of one to four pixels,
+        // or only single pixels at $FF00 and $FFFF. The first with the shift is
+        // the longest possible fetch, 321 words.
+        let word = |a: u16| match (a, mode) {
+            (0, _) => pointer,
+            (_, 3) if matches!(pointer, 0xff00 | 0xffff) => a & 0xff,
+            (_, 3) => (a & 3) << 8 | (a & 0xff),
+            _ => a.wrapping_mul(0x9e5b),
+        };
+        let colour = |index: u16| index * 0x0101;
+        let mut v = video::Video::new(false);
+        let mut put = |addr, data: u16| {
+            v.access(
+                &vdp_req(MasterSlot::M68000, CycleKind::Write, addr, data.into()),
+                false,
+                0,
+            );
+        };
+        for a in (0..0x200).chain(0xfec0..=0xffff) {
+            put(0x84_0000 + 2 * u32::from(a), word(a));
+        }
+        for index in 0..256 {
+            put(0xa1_5200 + 2 * u32::from(index), colour(index));
+        }
+        put(0xa1_518a, 1);
+        // The other page must never show through.
+        for a in 0..0x200 {
+            put(0x84_0000 + 2 * a, 0x5555);
+        }
+        put(0xa1_5182, sft);
+        put(0xa1_5180, mode);
+        v.latch();
+
+        let skip = usize::from(sft == 1 && pointer & 0xff != 0xff);
+        let words = (0..321).map(|i| word(pointer.wrapping_add(i)));
+        let expected: Vec<u16> = match mode {
+            1 => words
+                .flat_map(u16::to_be_bytes)
+                .map(|i| colour(i.into()))
+                .collect(),
+            2 => words.collect(),
+            _ => words
+                .flat_map(|w| vec![colour(w & 0xff); usize::from(w >> 8) + 1])
+                .collect(),
+        };
+        let row = v.native_line(0).map(|p| {
+            u16::try_from(p.0 & 0x7fff | (p.0 & crate::av::PixelCode::MARS_THROUGH) >> 4).unwrap()
+        });
+        assert_eq!(
+            row.as_slice(),
+            &expected[skip..skip + 320],
+            "mode {mode}, pointer {pointer:#06x}, shift {sft}"
+        );
+    }
+}
+
+#[test]
+fn native_capture_reports_unsynced_rows_and_wraps_at_the_page_end() {
+    use top_bus::AdapterObservation::VdpPhase;
     let line = 3420 * u64::from(top_time::MCLK_TICKS);
     let mut v = video::Video::new(false);
     let write = |v: &mut video::Video, addr, data| {
@@ -1378,9 +1442,10 @@ fn native_capture_reports_unresolved_rows_and_keeps_later_dots() {
             let mut dots = NativeDots::default();
             let missing = v.capture.take().unwrap().publish(&mut dots);
             if locked {
-                assert_eq!(missing, Some(VdpTiming));
-                assert_eq!(dots.0.len(), 320);
-                assert!(dots.0.iter().all(|dot| dot.1 == 1));
+                assert_eq!(missing, None);
+                assert_eq!(dots.0.len(), 640);
+                assert!(dots.0[..320].iter().all(|dot| dot.1 == 0));
+                assert!(dots.0[320..].iter().all(|dot| dot.1 == 1));
             } else {
                 assert_eq!(missing, Some(VdpPhase));
                 assert!(dots.0.is_empty());

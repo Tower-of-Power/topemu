@@ -30,6 +30,11 @@ There is no Nemesis-class suite for the 32X VDP. Autofill timing is known only t
 
 Self-measuring framebuffer ROM (E1.7): FRT-timed fills, copies and autofill triggers per mode (packed/direct/RLE) with swept line-table patterns, with and without concurrent slave-SH-2 rendering and DREQ DMA; durations stored in save RAM. Designed to stay below the old probe's measurement floor by timing with the SH-2 FRT at full rate (subject to the FRT-on-32X unknown) with HV-counter fallback.
 
+For the page end, show a packed, a direct and an RLE row whose pointer is $FFF0,
+with distinct words at $FFF0–$FFFF, at $0000 onward and at the start of the
+other page, each with SFT off and on. The captured row tells the wrap apart from
+a linear read, a repeat and a blank tail.
+
 ## Current implementation choice
 
 The serial 32X model keeps the fill command and destination page until the
@@ -49,8 +54,16 @@ in blank is modeled at the request effect and reports U-0055.
 
 An FS exchange with a pending fill or buffered words emits U-0055 at the
 swap edge, both at VBlank and when the latched bitmap mode becomes blank.
-The native source omits an active row that would fetch beyond the display
-page and reports U-0055 to its consumer. Strict mode selects SH writes overlapping a fill or a requested
+Strict mode selects SH writes overlapping a fill or a requested
 page switch. Inspect retains the full timing record.
+
+An active row that reaches word $FFFF of the display page continues at word
+$0000 of the same page, in packed, direct and RLE modes, and always yields 320
+pixels. This is the `consensus` behaviour of ares, jgenesis and the S32X_MiSTer
+core; the rule and its citations are under "Page end" in the
+[32X VDP spec](../../crates/top-core/src/x32/video.rs). The row is delivered as
+an ordinary one and reports nothing. Not verified on hardware: the wrap itself
+in each mode, the shifted extra pixel across the boundary, and any effect of
+the crossing on fetch timing. The shift in direct and RLE modes is U-0335.
 
 A fill retains its original destination across FS. When that page becomes visible before fill completion, native capture flushes the preceding dots before the completed words become visible together.
