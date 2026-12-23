@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
-out=$(realpath -m "${1:?usage: build-runtime.sh OUTPUT_DIR}")
+# macOS ships shasum instead.
+command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 "$@"; }
+out=${1:?usage: build-runtime.sh OUTPUT_DIR}
+[[ $out == /* ]] || out=$PWD/$out
 src=$(realpath "$(dirname "$0")")
 sdk=${TOP_X32_SDK:-$HOME/.local/opt/top-x32-binutils-2.44}
 export PATH="$sdk/bin:$PATH"

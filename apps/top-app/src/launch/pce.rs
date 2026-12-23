@@ -197,6 +197,7 @@ impl PceStart {
             } else {
                 super::pcecd::NAME
             },
+            execution_profile: None,
             region: Some(self.console().into()),
             firmware: vec![Firmware::Known(
                 disc.card_name.into(),

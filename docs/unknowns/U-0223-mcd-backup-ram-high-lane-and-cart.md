@@ -34,4 +34,4 @@ Read every even address in `$FE0000–$FEFFFF` on MCD1 and MCD2 and record the h
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-mcd/src/bram.rs`.

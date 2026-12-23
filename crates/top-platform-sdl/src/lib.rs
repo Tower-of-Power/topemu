@@ -17,7 +17,7 @@ mod pad_router;
 
 #[cfg(target_os = "linux")]
 pub use accessibility::AtSpi;
-pub use accessibility::{AccessibilityAdapter, NoAccessibility};
+pub use accessibility::{AccessibilityAdapter, NoAccessibility, WindowBounds};
 #[cfg(target_os = "linux")]
 pub type DesktopAccessibility = AtSpi;
 #[cfg(not(target_os = "linux"))]

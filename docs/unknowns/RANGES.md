@@ -43,6 +43,7 @@ one plan take numbers from the sub-range of their own component.
 | U-3440..U-3449 | Mega Drive family region and Mega CD BIOS choice | #2123 | mcd | |
 | U-3455..U-3479 | NES / Famicom boards added after M-NES | #2131 | nes | |
 | U-3690..U-3694 | Written power-on state, Nintendo families | #1919 | gb, gba, nes, snes | |
+| U-3700..U-3704 | Written power-on state, Atari Jaguar | #1919 | jag | |
 
 ## Notes
 
