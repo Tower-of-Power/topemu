@@ -600,15 +600,47 @@ pub(super) fn disc_details(evidence: &DiscEvidence) -> String {
             }
         })
         .collect();
-    lines.extend(
-        evidence
-            .opera
-            .diagnostics
-            .iter()
-            .copied()
-            .map(opera_diagnostic_line),
-    );
+    // Every label and root copy is checked, so one fault is reported many times.
+    let mut faults: Vec<(String, Vec<String>)> = Vec::new();
+    for diagnostic in evidence.opera.diagnostics.iter().copied() {
+        let reason = opera_reason(diagnostic);
+        let line = opera_diagnostic_line(diagnostic);
+        match faults.iter_mut().find(|(known, _)| *known == reason) {
+            Some((_, technical)) if technical.contains(&line) => {}
+            Some((_, technical)) => technical.push(line),
+            None => faults.push((reason, vec![line])),
+        }
+    }
+    for (reason, technical) in faults {
+        lines.push(reason);
+        lines.extend(technical);
+    }
     lines.join("\n")
+}
+
+fn opera_reason(diagnostic: OperaDiagnostic) -> String {
+    match diagnostic {
+        OperaDiagnostic::InvalidRecordType { .. }
+        | OperaDiagnostic::InvalidSync { .. }
+        | OperaDiagnostic::UnsupportedVersion { .. }
+        | OperaDiagnostic::InvalidVolumeBlockSize { .. }
+        | OperaDiagnostic::VolumeOutOfBounds { .. }
+        | OperaDiagnostic::InvalidRootGeometry { .. }
+        | OperaDiagnostic::InvalidRootAvatarCount { .. }
+        | OperaDiagnostic::RootAvatarOutOfBounds { .. } => top_i18n::t!("tdo-disc-label-unread"),
+        OperaDiagnostic::MalformedDirectoryBlock { .. }
+        | OperaDiagnostic::InvalidDirectoryLink { .. }
+        | OperaDiagnostic::DirectoryCycle { .. }
+        | OperaDiagnostic::UnterminatedDirectoryBlock { .. }
+        | OperaDiagnostic::EntryOutOfBounds { .. }
+        | OperaDiagnostic::EmptyEntryName { .. }
+        | OperaDiagnostic::InvalidEntryAvatarCount { .. }
+        | OperaDiagnostic::InvalidEntryGeometry { .. }
+        | OperaDiagnostic::EntryAvatarOutOfBounds { .. } => {
+            top_i18n::t!("tdo-disc-directory-unread")
+        }
+        OperaDiagnostic::ConflictingLabels { .. } => top_i18n::t!("tdo-disc-labels-disagree"),
+    }
 }
 
 fn opera_diagnostic_line(diagnostic: OperaDiagnostic) -> String {
@@ -738,9 +770,54 @@ pub(crate) struct Choice {
     pub probe: Probed,
 }
 
-impl std::fmt::Debug for Choice {
+/// Family evidence from bounded reads. A large image is hashed for its
+/// identity only when it is opened, after its system is known.
+pub(crate) struct Inspected {
+    image: PathBuf,
+    pub evidence: DiscEvidence,
+    disc: Option<ResidentDisc>,
+}
+
+pub(crate) fn inspect(
+    path: &Path,
+    options: &ImportOptions<'_>,
+    streaming: &StreamOptions,
+) -> Result<Inspected, top_content::DiscError> {
+    let probe = top_content::probe_disc(path, options, streaming)?;
+    Ok(Inspected {
+        image: path.to_owned(),
+        evidence: probe.evidence,
+        disc: probe.disc,
+    })
+}
+
+/// A disc whose system is being settled.
+pub(crate) struct Candidate {
+    pub path: PathBuf,
+    pub probe: Inspected,
+}
+
+impl Candidate {
+    pub(crate) fn open(self, streaming: &StreamOptions) -> Result<Choice, top_content::DiscError> {
+        let Inspected {
+            image,
+            evidence,
+            disc,
+        } = self.probe;
+        let probe = match disc {
+            Some(disc) => Probed { disc, evidence },
+            None => probe(&image, &ImportOptions::new(), streaming)?,
+        };
+        Ok(Choice {
+            path: self.path,
+            probe,
+        })
+    }
+}
+
+impl std::fmt::Debug for Candidate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DiscChoice")
+        f.debug_struct("DiscCandidate")
             .field("path", &self.path)
             .field("evidence", &self.probe.evidence)
             .finish_non_exhaustive()

@@ -539,12 +539,12 @@ fn step_instruction_over_out_and_next_interrupt() {
     s1.attach_debugger().unwrap();
     assert_eq!(s1.system().gb_registers().pc, 0x0100);
 
-    let step1 = s1.step(StepUnit::Instruction { master: GB_SM83 }).unwrap();
+    let entry_id = s1.step(StepUnit::Instruction { master: GB_SM83 }).unwrap();
     let stop1 = s1
         .debug_run_until(Time::gb(FIELD_TICKS))
         .unwrap()
         .expect("step instruction must stop");
-    assert_eq!(stop1.stops[0].rule_id, step1);
+    assert_eq!(stop1.stops[0].rule_id, entry_id);
     assert_eq!(s1.system().gb_registers().pc, 0x0150);
 
     let caller_sp = s1.system().gb_registers().sp;
@@ -557,12 +557,12 @@ fn step_instruction_over_out_and_next_interrupt() {
     assert_eq!(s1.system().gb_registers().pc, 0x0153);
     assert_eq!(s1.system().gb_registers().sp, caller_sp);
 
-    let irq_step = s1.step_next_interrupt().unwrap();
+    let irq_id = s1.step_next_interrupt().unwrap();
     let irq_stop = s1
         .debug_run_until(Time::gb(FIELD_TICKS * 2))
         .unwrap()
         .expect("next interrupt must stop at VBlank vector");
-    assert_eq!(irq_stop.stops[0].rule_id, irq_step);
+    assert_eq!(irq_stop.stops[0].rule_id, irq_id);
     assert!(matches!(
         irq_stop.stops[0].detail,
         StopDetail::HandlerEntry { pc: 0x0040, .. }
@@ -621,17 +621,17 @@ fn step_line_run_to_beam_and_step_field() {
     assert_eq!(s3.system().gb_beam().line, 12);
     assert_eq!(s3.system().gb_beam().dot, 84);
 
-    let beam2_id = s3
+    let position_id = s3
         .step(StepUnit::Beam(BeamTarget::Position {
             line: 20,
             clock: 120,
         }))
         .unwrap();
-    let beam2_stop = s3
+    let position_stop = s3
         .debug_run_until(Time::gb(FIELD_TICKS))
         .unwrap()
         .expect("StepUnit::Beam must stop at (20, 120)");
-    assert_eq!(beam2_stop.stops[0].rule_id, beam2_id);
+    assert_eq!(position_stop.stops[0].rule_id, position_id);
     assert_eq!(s3.system().gb_beam().line, 20);
     assert_eq!(s3.system().gb_beam().dot, 120);
 

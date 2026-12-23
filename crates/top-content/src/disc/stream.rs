@@ -649,10 +649,10 @@ impl FrameSource for StreamSource {
         let block = frame / BLOCK * BLOCK;
         // If a later frame in the block is unavailable, the requested frame
         // still succeeds. Cache only complete blocks, never speculative zeros.
-        *out = match self.storage.block(block) {
-            Ok(frames) => frames[(frame - block) as usize].clone(),
-            Err(_) => self.storage.frame(frame)?,
-        };
+        *out = crate::disc::read_time::timed(|| match self.storage.block(block) {
+            Ok(frames) => Ok(frames[(frame - block) as usize].clone()),
+            Err(_) => self.storage.frame(frame),
+        })?;
         if let Some(ahead) = &self.ahead {
             let _ = ahead.try_send(block + BLOCK);
         }

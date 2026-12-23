@@ -66,12 +66,75 @@ impl Buttons {
     }
 }
 
+/// Where the core thread's time went from the start of one field to the start
+/// of the next, in timer or display-paced play. The parts add up to
+/// [`Self::interval`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FieldParts {
+    /// The machine's field, its digests and its picture, without disc reads.
+    pub machine: Duration,
+    /// Disc frame reads made by the machine.
+    pub disc: Duration,
+    /// Saving the machine state and picture into the rewind history.
+    pub rewind: Duration,
+    /// Resampling the field's audio and queueing it for the device.
+    pub audio: Duration,
+    /// Everything else: status, commands, saves and handing the picture over.
+    pub other: Duration,
+    /// Parked until the next deadline or display refresh.
+    pub wait: Duration,
+}
+
+impl FieldParts {
+    #[must_use]
+    pub fn busy(&self) -> Duration {
+        self.machine + self.disc + self.rewind + self.audio + self.other
+    }
+
+    #[must_use]
+    pub fn interval(&self) -> Duration {
+        self.busy() + self.wait
+    }
+}
+
+/// The open account of the running field.
+#[derive(Default)]
+pub(crate) struct FieldAccount {
+    start: Option<Duration>,
+    parts: FieldParts,
+}
+
+impl FieldAccount {
+    /// Open the account of a field at `now` and return the previous one.
+    /// `None` after a reset: there is no interval to share out.
+    pub(crate) fn open(&mut self, now: Duration) -> Option<FieldParts> {
+        let mut parts = std::mem::take(&mut self.parts);
+        let start = self.start.replace(now)?;
+        parts.other = now.saturating_sub(start).saturating_sub(parts.interval());
+        Some(parts)
+    }
+
+    /// Forget the open field: the next interval spans a pause or a jump.
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The part to add to, while a field is open.
+    pub(crate) fn part(&mut self) -> Option<&mut FieldParts> {
+        self.start.is_some().then_some(&mut self.parts)
+    }
+}
+
 /// Delivered on the runtime thread, in field order. The sink is optional
 /// and independent of the runtime's UI event queue.
 #[derive(Clone, Copy, Debug)]
 pub enum Entry {
     Position,
     AudioBand(AudioBand),
+    /// The time of a completed field and of the wait after it.
+    Field(FieldParts),
+    /// The timer gave up on this much lateness and started afresh.
+    Slip(Duration),
     Core(DiagnosticEvent),
     CoreOverflow(u64),
     MldVideoFault(top_session::mld::Fault),
@@ -149,8 +212,12 @@ impl Capture {
     }
 
     pub(crate) fn audio_band(&self, session: &dyn RuntimeSession, field: u64, band: AudioBand) {
+        self.note(session, field, Entry::AudioBand(band));
+    }
+
+    pub(crate) fn note(&self, session: &dyn RuntimeSession, field: u64, entry: Entry) {
         let stamp = Self::stamp(field, session.cut(), session.ticks_per_second().get());
-        (self.sink)(stamp, Entry::AudioBand(band));
+        (self.sink)(stamp, entry);
     }
 
     pub(crate) fn drain(
