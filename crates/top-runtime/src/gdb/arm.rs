@@ -435,6 +435,7 @@ fn host_stop(stop: &debug::Stop) -> DebugStop {
             Step::Into => StepUnit::Instruction { master: source },
             Step::Over => StepUnit::Over { master: source },
             Step::Out => StepUnit::Out { master: source },
+            Step::To(pc) => StepUnit::RunTo { master: source, pc },
         }),
         (_, debug::Access::Execute) => StopDetail::Instruction { pc: event.address },
         (_, access) => StopDetail::Access {
