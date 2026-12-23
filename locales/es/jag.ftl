@@ -14,3 +14,6 @@ jaguar-claim-play = Las acreditaciones de integridad requieren el perfil Exacto 
 jaguar-state-requires-exact = La ranura { $slot } requiere el perfil Exacto de Jaguar. Selecciona Exacto y vuelve a abrir el juego.
 # Context: A savestate needs the Play schedule. The slot is a number.
 jaguar-state-requires-play = La ranura { $slot } requiere el perfil Jugar de Jaguar. Selecciona Jugar y vuelve a abrir el juego.
+
+# Context: A timing debugger command was refused in the Play profile.
+jaguar-debugger-requires-exact = Jugar agrupa la temporización de Jaguar. Selecciona Exacto y vuelve a abrir el juego para usar la depuración temporal.

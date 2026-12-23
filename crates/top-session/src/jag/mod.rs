@@ -42,7 +42,7 @@ mod stops;
 mod timeline;
 mod video_debug;
 
-pub use debug::{DSP, DSP_SPACE, GPU, GPU_SPACE};
+pub use debug::{DSP, DSP_SPACE, GPU, GPU_SPACE, TIMING_DEBUGGER_REQUIRES_EXACT};
 
 pub use options::{
     CD_SPEED_CLAIM_REFUSAL, CD_SPEED_KEY, CLOCK_SCALE_CLAIM_REFUSAL, CLOCK_SCALE_KEY,

@@ -22,6 +22,10 @@ use super::{
 };
 use crate::{M68K, M68K_SPACE, debug::m68k_registers};
 
+/// Timing observation requires relaunching the Jaguar in Exact.
+pub const TIMING_DEBUGGER_REQUIRES_EXACT: &str =
+    "Jaguar Play uses batched timing. Select Exact and reopen the game to use timing controls.";
+
 pub(super) const DRAM: AddressSpace = AddressSpace(u32::from_be_bytes(*b"DRAM"));
 pub const GPU: SourceId = SourceId(u32::from_be_bytes(*b"JGPU"));
 pub const DSP: SourceId = SourceId(top_core::jag::debug::DSP as u32 + 32);
@@ -149,7 +153,7 @@ fn decode_risc(cpu: &RiscCpu, pc: u32, words: &[u16]) -> Option<Disassembly> {
 impl JagSession {
     fn admit_timing_debugger(&self, enable: bool) -> Result<(), DebugError> {
         if enable && !self.system.jag_timing_debugger_supported() {
-            return Err(DebugError::Refused);
+            return Err(DebugError::RefusedBecause(TIMING_DEBUGGER_REQUIRES_EXACT));
         }
         Ok(())
     }

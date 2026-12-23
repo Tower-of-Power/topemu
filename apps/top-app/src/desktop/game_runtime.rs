@@ -450,6 +450,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                                 game.refresh = true;
                                 return;
                             }
+                            Err(CommandError::Debug(DebugError::RefusedBecause(
+                                top_session::jag::TIMING_DEBUGGER_REQUIRES_EXACT,
+                            ))) => {
+                                self.debugger.command_failed(t!("jaguar-debugger-requires-exact"));
+                                game.refresh = true;
+                                return;
+                            }
                             Err(CommandError::Debug(error)) => Err(error),
                             Err(_) => Err(DebugError::Unsupported),
                         };

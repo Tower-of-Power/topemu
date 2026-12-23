@@ -14,3 +14,6 @@ jaguar-claim-play = Für Integritätsnachweise ist das Jaguar-Profil Exakt erfor
 jaguar-state-requires-exact = Speicherplatz { $slot } benötigt das Jaguar-Profil Exakt. Wähle Exakt und öffne das Spiel erneut.
 # Context: A savestate needs the Play schedule. The slot is a number.
 jaguar-state-requires-play = Speicherplatz { $slot } benötigt das Jaguar-Profil Spielen. Wähle Spielen und öffne das Spiel erneut.
+
+# Context: A timing debugger command was refused in the Play profile.
+jaguar-debugger-requires-exact = Jaguar bündelt das Timing im Profil Spielen. Wähle Exakt und öffne das Spiel erneut, um die Timing-Werkzeuge zu nutzen.

@@ -14,3 +14,6 @@ jaguar-claim-play = Integrity claims require the Exact Jaguar profile.
 jaguar-state-requires-exact = Slot { $slot } requires the Exact Jaguar profile. Select Exact and reopen the game.
 # Context: A savestate needs the Play schedule. The slot is a number.
 jaguar-state-requires-play = Slot { $slot } requires the Play Jaguar profile. Select Play and reopen the game.
+
+# Context: A timing debugger command was refused in the Play profile.
+jaguar-debugger-requires-exact = Jaguar Play uses batched timing. Select Exact and reopen the game to use timing controls.

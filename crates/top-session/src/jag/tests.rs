@@ -107,18 +107,19 @@ fn play_refuses_breakpoints_without_changing_pc_or_state() {
     });
     let initial = native(&session);
     let pc = session.location(GPU).unwrap().pc;
+    let refusal = DebugError::RefusedBecause(TIMING_DEBUGGER_REQUIRES_EXACT);
     assert_eq!(
         session.set_rule(Rule {
             source: GPU,
             selector: RuleSelector::Instruction { pc }
         }),
-        Err(DebugError::Refused)
+        Err(refusal)
     );
     assert_eq!(
         session.step(StepUnit::Instruction { master: GPU }),
-        Err(DebugError::Refused)
+        Err(refusal)
     );
-    assert_eq!(session.set_profiler(true), Err(DebugError::Refused));
+    assert_eq!(session.set_profiler(true), Err(refusal));
     assert!(!session.armed());
     assert!(session.rules().is_empty());
     assert_eq!(session.location(GPU).unwrap().pc, pc);
@@ -154,6 +155,13 @@ fn claims_refuse_each_machine_option_and_unqualified_stock() {
                 ..stock
             },
             IDLE_LOOP_CLAIM_REFUSAL,
+        ),
+        (
+            JagOptions {
+                execution: top_core::jag::ExecutionProfile::Play,
+                ..stock
+            },
+            PLAY_CLAIM_REFUSAL,
         ),
     ] {
         let session = boot(settings);

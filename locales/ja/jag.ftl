@@ -14,3 +14,6 @@ jaguar-claim-play = 整合性の認証には Jaguar の 正確 プロファイ�
 jaguar-state-requires-exact = スロット { $slot } には Jaguar の 正確 プロファイルが必要です。正確 を選んでゲームを開き直してください。
 # Context: A savestate needs the Play schedule. The slot is a number.
 jaguar-state-requires-play = スロット { $slot } には Jaguar の プレイ プロファイルが必要です。プレイ を選んでゲームを開き直してください。
+
+# Context: A timing debugger command was refused in the Play profile.
+jaguar-debugger-requires-exact = Jaguar のプレイではタイミングをまとめて処理します。タイミング操作を使うには、正確を選んでゲームを開き直してください。

@@ -14,3 +14,6 @@ jaguar-claim-play = As validações de integridade exigem o perfil Exact do Jagu
 jaguar-state-requires-exact = O slot { $slot } exige o perfil Exact do Jaguar. Selecione Exact e abra o jogo novamente.
 # Context: A savestate needs the Play schedule. The slot is a number.
 jaguar-state-requires-play = O slot { $slot } exige o perfil Play do Jaguar. Selecione Play e abra o jogo novamente.
+
+# Context: A timing debugger command was refused in the Play profile.
+jaguar-debugger-requires-exact = No Jaguar, Play agrupa a temporização. Selecione Exact e abra o jogo novamente para usar os controles de temporização.
