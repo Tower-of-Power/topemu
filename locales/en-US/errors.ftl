@@ -448,3 +448,49 @@ jaguar-disc-ambiguous = This disc image's session layout can be read in more tha
 jaguar-disc-contradictory = This disc image's session layout contradicts its tracks. Use a verified dump of the disc.
 # Context: Appended to the launch failure of a disc that looks like a plain audio CD. Room: a paragraph.
 jaguar-disc-flattened-hint = If this is a Jaguar CD game, the image has lost its session layout (a flattened CHD); use the CUE/BIN dump instead.
+
+## Patches and ROM overlays (ADR-0043). A ROM overlay is a pack that changes
+## a cartridge image. Names between ` marks are keys of the pack's manifest.
+
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the file is not a patch of a known format. Room: one line.
+error-patch-format = The patch format is not supported.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the file is not of the format it was listed as. Room: one line.
+error-patch-other-format = The patch does not match its listed format.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the patch file is cut short. Room: one line.
+error-patch-incomplete = The patch is incomplete.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: damaged data; $reason is a technical detail in English. Room: two lines.
+error-patch-invalid = The patch contains invalid data ({ $reason }).
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: $feature is a technical feature name in English. Room: two lines.
+error-patch-unsupported = The patch uses a feature that is not supported: { $feature }.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the patch points outside the ROM. Room: one line.
+error-patch-offset = The patch refers to an invalid position.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the result is over the size limit. Room: one line.
+error-patch-too-large = The patched ROM is too large.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: out of memory. Room: one line.
+error-patch-memory = There is not enough memory to apply this patch.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the ROM has another size than the patch expects. Room: one line.
+error-patch-size = The ROM size does not match the patch.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the patch file is damaged; $algorithm is CRC32 or SHA-1, for example. Room: one line.
+error-patch-check-patch = The patch failed its { $algorithm } check.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the player's ROM is not the one the patch was made for; $algorithm is CRC32 or SHA-1, for example. Room: one line.
+error-patch-check-base = Your ROM is not the one this patch needs ({ $algorithm } check).
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the result is wrong; $algorithm is CRC32 or SHA-1, for example. Room: one line.
+error-patch-check-result = The patched ROM failed its { $algorithm } check.
+# Context: ROM overlay failure, after the pack's name and a colon: it is a graphics pack. Room: one line.
+error-overlay-graphics = This is a graphics pack. It does not change the ROM.
+# Context: ROM overlay failure, after the pack's name and a colon: it changes a disc. Room: one line.
+error-overlay-needs-disc = This overlay is for a disc, not for a ROM.
+# Context: ROM overlay failure, after the pack's name and a colon: $found is the SHA-1 of the player's ROM, $listed the SHA-1s and titles it accepts, separated by commas. Room: a paragraph.
+error-overlay-other-rom = This overlay is for another ROM. Yours is { $found }. It lists: { $listed }.
+# Context: ROM overlay failure, after the pack's name and a colon: a change is past the end of the ROM. $path is a file, $line a line of pack.toml, $end and $length hexadecimal positions. Room: a paragraph.
+error-overlay-past-end = { $path } (line { $line }) ends at { $end }, past the end of the ROM ({ $length }). Set `grow = true` in `[overlay]` to make the ROM longer.
+# Context: ROM overlay failure, after the pack's name and a colon: one patch file of the pack failed. $path is the file, $reason one of the patch failures above. Room: a paragraph.
+error-overlay-patch = { $path } cannot be applied. { $reason }
+# Context: ROM overlay failure, after the pack's name and a colon: $system is a console's name. Room: two lines.
+error-overlay-not-mega-drive = `md-checksum` is for Mega Drive cartridges. This ROM starts as { $system }.
+# Context: ROM overlay failure, after the pack's name and a colon: the ROM file is in a format of a copier. Room: two lines.
+error-overlay-not-plain = `md-checksum` needs a plain ROM image. This one is interleaved, byte-swapped or has a copier header.
+# Context: ROM overlay failure, after the pack's name and a colon: $length is the size of the result in bytes. Room: two lines.
+error-overlay-no-checksum = `md-checksum` needs an even length and room for the cartridge header. The result has { $length } bytes.
+# Context: ROM overlay failure, after the pack's name and a colon: $expected and $found are SHA-1 checksums. Room: a paragraph.
+error-overlay-other-result = The result is not the one this overlay expects. The ROM or the pack's files have changed. Expected { $expected }, got { $found }.

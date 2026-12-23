@@ -86,9 +86,9 @@ impl Search {
     }
 
     fn setup(&mut self, ui: &mut Ui, probe: &dyn Probe) -> Option<Action> {
-        let editable = probe.editable_spaces();
-        let first = *editable.first()?;
-        let mut selected = self.space.filter(|s| editable.contains(s)).unwrap_or(first);
+        let spaces = probe.searchable_spaces();
+        let first = *spaces.first()?;
+        let mut selected = self.space.filter(|s| spaces.contains(s)).unwrap_or(first);
         if self.space != Some(selected) {
             self.space = Some(selected);
             self.start = "0".into();
@@ -98,7 +98,7 @@ impl Search {
             ComboBox::new("search storage", "Storage")
                 .selected_text(storage(probe, selected))
                 .show_ui(ui, |ui| {
-                    for id in editable {
+                    for id in spaces {
                         if ui
                             .selectable_value(&mut selected, id, storage(probe, id))
                             .changed()
@@ -269,6 +269,7 @@ impl Search {
             }
         });
         let mut watched = None;
+        let editable = probe.editable_spaces().contains(&summary.space);
         egui::Grid::new("search matches")
             .striped(true)
             .show(ui, |ui| {
@@ -276,7 +277,7 @@ impl Search {
                     let digits = space_digits(probe, summary.space, row.address);
                     ui.monospace(format!("${:0digits$X}", row.address));
                     ui.monospace(row.value.to_string());
-                    let freeze = ui.add_enabled(!running, Button::new("Freeze"));
+                    let freeze = ui.add_enabled(!running && editable, Button::new("Freeze"));
                     ui.ctx().accesskit_node_builder(freeze.id, |node| {
                         node.set_label(format!("Freeze ${:0digits$X}", row.address));
                     });

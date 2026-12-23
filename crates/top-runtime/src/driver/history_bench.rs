@@ -99,6 +99,7 @@ fn play(case: &Case, seconds: u32, warm: usize, fields: usize) -> Outcome {
             },
             meganet_server: None,
             achievement_hook: None,
+            content: Vec::new(),
         },
         Box::<crate::NullAudioDevice>::default(),
         AudioConfig::default(),

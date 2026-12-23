@@ -33,6 +33,20 @@
 //!    U-0400, so writes near the edge of horizontal blanking are left out.
 //! 3. The Master System is not covered: its manual does not say this.
 //!
+//! # Rule: read of a port nothing drives
+//!
+//! 1. A read of a port that no device of the console decodes returns whatever the board
+//!    leaves on the bus. That is the last fetched byte on the first Master System and $FF
+//!    on the second (`crates/top-sms/src/decode.rs`, port decode, `hw-measured` for
+//!    `IN A,(n)` on the first and `single-source` on the second, U-0440).
+//! 2. The decode differs between consoles. Export Master Systems answer the pads on all of
+//!    $C0 to $FF, while the Japanese model and the Game Gear answer only $C0, $C1, $DC and
+//!    $DD, so a program that reads a mirror works on one console only.
+//! 3. The machine's own decode says which reads are unclaimed: the core marks their bus
+//!    cycle as open.
+//! 4. $F2 is left out. Programs read it to look for the FM unit, and an unclaimed answer
+//!    is one they expect.
+//!
 //! The line comes from the field origin and the display enable from the last value written
 //! to R1. Both are read from the machine before each run and R1 is followed inside it.
 
@@ -54,6 +68,8 @@ pub(crate) const PALETTE_CODE: u8 = 3;
 /// The dot of source pixel 0, and the pixels of a line (`raster.rs`, "H counter").
 const PICTURE_DOT: u64 = 16;
 const PICTURE_WIDTH: u64 = 256;
+/// Where programs look for the FM unit.
+const FM_DETECT: u8 = 0xf2;
 
 /// What the collector takes from the machine before a run.
 #[derive(Clone, Copy, Debug)]
@@ -79,6 +95,7 @@ pub(crate) struct Spacing {
     found: Option<SmsFinding>,
     game_gear: bool,
     palette: Option<SmsFinding>,
+    port: Option<SmsFinding>,
 }
 
 impl Spacing {
@@ -91,6 +108,7 @@ impl Spacing {
             found: None,
             game_gear,
             palette: None,
+            port: None,
         }
     }
 
@@ -108,6 +126,7 @@ impl Spacing {
     pub(crate) const fn clear(&mut self) {
         self.found = None;
         self.palette = None;
+        self.port = None;
     }
 
     pub(crate) fn view(&self) -> SmsFaultsView {
@@ -116,6 +135,7 @@ impl Spacing {
                 .found
                 .into_iter()
                 .chain(self.palette)
+                .chain(self.port)
                 .collect::<Vec<_>>(),
         }
     }
@@ -143,6 +163,29 @@ impl Spacing {
                     .then_some(access.value)
                     .flatten(),
             );
+        }
+    }
+
+    /// The program read a port that no device drove.
+    pub(crate) fn unclaimed(&mut self, at: u64, port: u8) {
+        if port == FM_DETECT {
+            return;
+        }
+        let found = self.port.get_or_insert(SmsFinding {
+            kind: SmsFaultKind::UnclaimedPortRead,
+            first: Time::md(at),
+            last: Time::md(at),
+            count: 0,
+            pc: self.pc,
+            line: 0,
+            measured: u64::from(port),
+            bound: 0,
+            worst: 0,
+        });
+        // An access the observer hears twice after a resumed stop is one access.
+        if found.count == 0 || found.last != Time::md(at) {
+            found.last = Time::md(at);
+            found.count = found.count.saturating_add(1);
         }
     }
 
@@ -344,6 +387,21 @@ mod tests {
                 assert_eq!((found.count, found.line, found.measured), (1, 10, 134));
             }
         }
+    }
+
+    #[test]
+    fn an_unclaimed_port_is_reported_once_per_access_and_fm_detection_is_not() {
+        let mut s = Spacing::new(true);
+        s.unclaimed(50, FM_DETECT);
+        assert!(s.view().found.is_empty());
+        for (at, port) in [(100, 0xde), (100, 0xde), (200, 0x10)] {
+            s.unclaimed(at, port);
+        }
+        let found = s.view().found[0];
+        assert_eq!(found.kind, SmsFaultKind::UnclaimedPortRead);
+        assert_eq!((found.measured, found.count), (0xde, 2));
+        s.clear();
+        assert!(s.view().found.is_empty());
     }
 
     #[test]

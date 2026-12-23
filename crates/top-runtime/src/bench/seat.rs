@@ -5,7 +5,7 @@ use std::{io, path::PathBuf, sync::Arc, time::Duration};
 use sha2::{Digest, Sha256};
 use top_host_api::{
     EventError, FrameOutputs, HostEvent, Ratio, RunOutcome, StateContext, StateError, StateSource,
-    StopReason, Time, VideoOut,
+    StopReason, Time, VideoOut, wire::Entry,
 };
 use top_session::{Directory, EffectJournal, GuardError, SealedField, guarded_load, inspect_slot};
 use top_workbench::{
@@ -17,7 +17,8 @@ use crate::{
     CommandError, Event, RuntimeSession,
     driver::{self, Opened, RETAIN, SaveRam},
     events::EventSender,
-    session::{Inspected, save_file},
+    movie,
+    session::save_file,
     video::Picture,
 };
 
@@ -25,6 +26,8 @@ pub(super) struct FieldSeat {
     pub(super) session: Box<dyn RuntimeSession>,
     identity: SeatIdentity,
     manifest: Option<SeatManifest>,
+    /// The host's rows of the active-entry list.
+    pub(super) content: Vec<Entry>,
     journal: EffectJournal,
     /// Fields run here, for the journal and the controls. Not machine state.
     field: u64,
@@ -41,27 +44,6 @@ pub(super) struct FieldSeat {
     closed: bool,
 }
 
-fn manifest(session: &mut dyn RuntimeSession, system: &str) -> Option<SeatManifest> {
-    let law = session.replay_law()?;
-    let consoles = session.manifest_consoles()?;
-    Some(SeatManifest {
-        system: system.to_owned(),
-        law,
-        entries: Inspected::of(session).entries,
-        consoles,
-    })
-}
-
-/// The digests of ADR-0042 §2.4.
-fn row_identity(row: &SeatManifest) -> SeatIdentity {
-    SeatIdentity {
-        system: row.system.clone(),
-        media: Sha256::digest(row.media_bytes()).into(),
-        options: Sha256::digest(row.options_bytes()).into(),
-        law: short(&Sha256::digest(row.law_bytes()).into()),
-    }
-}
-
 /// The law digest of a session that gives no manifest.
 fn unrecorded_law(session: &mut dyn RuntimeSession) -> [u8; 16] {
     let epoch = session.diagnostic_epoch();
@@ -73,13 +55,7 @@ fn unrecorded_law(session: &mut dyn RuntimeSession) -> [u8; 16] {
         Some(epoch) => law.update(epoch.to_be_bytes()),
         None => law.update(&info.version),
     }
-    short(&law.finalize().into())
-}
-
-fn short(digest: &[u8; 32]) -> [u8; 16] {
-    let mut short = [0; 16];
-    short.copy_from_slice(&digest[..16]);
-    short
+    movie::short(&law.finalize().into())
 }
 
 impl FieldSeat {
@@ -96,10 +72,11 @@ impl FieldSeat {
             saves,
             pce_save_dir,
             refused,
+            content,
         } = opened;
-        let manifest = manifest(&mut *session, &system);
+        let manifest = movie::seat_manifest(&mut *session, &system, &content);
         let identity = match &manifest {
-            Some(row) => row_identity(row),
+            Some(row) => movie::seat_identity(row),
             None => SeatIdentity {
                 system,
                 media,
@@ -111,6 +88,7 @@ impl FieldSeat {
             session,
             identity,
             manifest,
+            content,
             journal: EffectJournal::default(),
             field: 0,
             saves,
@@ -402,6 +380,7 @@ mod tests {
             saves: Vec::new(),
             pce_save_dir: None,
             refused: Vec::new(),
+            content: Vec::new(),
         };
         FieldSeat::open(opened, "pattern".into(), [1; 32], [2; 32])
             .unwrap()

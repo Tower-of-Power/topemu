@@ -40,6 +40,8 @@ use top_sound_rig::{
     pokey::{PokeyRegister, PokeyWrite},
 };
 
+use crate::compiler::tia::CompiledTia;
+
 #[path = "a7800_replay.rs"]
 mod replay;
 
@@ -325,6 +327,24 @@ pub fn read_frames(stream: &[u8], origin: u16, count: usize) -> Vec<Frame> {
         }
     }
     frames
+}
+
+/// The frames of a compiled TIA subsong of the tracker (the Atari 2600
+/// target), one per field and with no POKEY writes, for a 7800 program that
+/// plays the console's TIA. Pack them with the subsong's `loop_field`. The
+/// stream holds register values, so the pitch is the song's; the tempo is
+/// the rate at which the program calls `ts_frame`, not the field rate of the
+/// song's profile.
+#[must_use]
+pub fn tia_frames(compiled: &CompiledTia) -> Vec<Frame> {
+    compiled
+        .fields
+        .iter()
+        .map(|writes| Frame {
+            pokey: Vec::new(),
+            tia: writes.clone(),
+        })
+        .collect()
 }
 
 /// The POKEY strobes of `frames` played once from the top, for

@@ -58,6 +58,7 @@ pub(crate) mod ngp;
 mod ngp_bios;
 mod ngp_cdl;
 mod ngp_condition;
+mod ngp_faults;
 mod ngp_profiler;
 mod ngp_views;
 pub(crate) mod pce_audio_cd;

@@ -10,3 +10,4 @@ pub mod gb;
 pub mod gba;
 pub mod jag;
 pub mod lynx;
+pub mod md;
