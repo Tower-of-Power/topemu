@@ -10,7 +10,7 @@ impact_note: "S-CPU polling of `$3031` during runs or after masked `STOP`."
 
 - System — `snes`
 - Impact — low
-- Source keys and contract — S-SNES-GSU (issue #911), `crates/top-core/src/snes/chips/superfx.rs`, M-SNES epic #651
+- Source keys and contract — S-SNES-GSU (issue #911), `crates/top-snes/src/chips/superfx.rs`, M-SNES epic #651
 
 ## Question
 
@@ -30,4 +30,4 @@ Run a GSU routine with `CFGR.IRQ = 1` that executes `STOP`, then read `$3031` fr
 
 ## Current implementation choice
 
-Follow emulator consensus: leave `IL`/`IH` clear (`0`) and set `SFR.IRQ = 1` on `STOP` only when `CFGR.IRQ == 0` (`crates/top-core/src/snes/chips/superfx.rs`, §2 and §7).
+Follow emulator consensus: leave `IL`/`IH` clear (`0`) and set `SFR.IRQ = 1` on `STOP` only when `CFGR.IRQ == 0` (`crates/top-snes/src/chips/superfx.rs`, §2 and §7).

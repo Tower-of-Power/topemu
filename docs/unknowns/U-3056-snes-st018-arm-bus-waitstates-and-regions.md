@@ -10,7 +10,7 @@ impact_note: "sets ST018 execution speed relative to S-CPU and unmapped-bus sema
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — [ST018 specification](../../crates/top-core/src/snes/chips/st018.rs), S-SNES-ST018 #920, M-SNES epic #651
+- Source keys and contract — [ST018 specification](../../crates/top-snes/src/chips/st018.rs), S-SNES-ST018 #920, M-SNES epic #651
 
 ## Question
 

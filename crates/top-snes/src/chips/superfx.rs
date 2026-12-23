@@ -775,13 +775,13 @@ use top_state::{MemBlock, MemClass, MemId};
 
 const CACHE_SIZE: usize = 512;
 
-pub(crate) struct Attachment {
-    pub(crate) revision: GsuRevision,
-    pub(crate) cache: MemBlock,
+pub struct Attachment {
+    pub revision: GsuRevision,
+    pub cache: MemBlock,
 }
 
 impl Attachment {
-    pub(crate) fn new(revision: GsuRevision) -> Self {
+    pub fn new(revision: GsuRevision) -> Self {
         Self {
             revision,
             cache: MemBlock::new(
@@ -795,12 +795,12 @@ impl Attachment {
         }
     }
 
-    pub(crate) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         let wrote = self.cache.write(0, &[0; CACHE_SIZE]);
         debug_assert!(wrote);
     }
 
-    pub(crate) fn register(&self, address: u32) -> Option<u16> {
+    pub fn register(&self, address: u32) -> Option<u16> {
         let [lo, hi, bank, _] = address.to_le_bytes();
         let reg = u16::from_le_bytes([lo, hi]);
         let end = if self.revision == GsuRevision::MarioChip1 {
@@ -813,7 +813,7 @@ impl Attachment {
 }
 
 /// Cartridge-side physical selects for the retail wiring rows (§8).
-pub(in crate::snes) fn host_select(
+pub fn host_select(
     revision: GsuRevision,
     address: u32,
     rom_len: usize,
@@ -844,15 +844,15 @@ pub(in crate::snes) fn host_select(
     (rom_len != 0).then(|| Select::Rom(mirror(raw, rom_len)))
 }
 
-pub(crate) const ROM_CONFLICT: [u8; 16] = [0, 1, 0, 1, 4, 1, 0, 1, 0, 1, 8, 1, 0, 1, 12, 1];
+pub const ROM_CONFLICT: [u8; 16] = [0, 1, 0, 1, 4, 1, 0, 1, 0, 1, 8, 1, 0, 1, 12, 1];
 
-pub(crate) struct GsuBus<'a, Ram, Cache> {
-    pub(crate) rom: &'a [u8],
-    pub(crate) ram: Ram,
-    pub(crate) cache: Cache,
+pub struct GsuBus<'a, Ram, Cache> {
+    pub rom: &'a [u8],
+    pub ram: Ram,
+    pub cache: Cache,
 }
 
-pub(crate) fn program_byte(rom: &[u8], ram: &MemBlock, address: u32) -> u8 {
+pub fn program_byte(rom: &[u8], ram: &MemBlock, address: u32) -> u8 {
     let [lo, hi, bank, _] = address.to_le_bytes();
     let offset = usize::from(u16::from_le_bytes([lo, hi]));
     let raw = match bank {

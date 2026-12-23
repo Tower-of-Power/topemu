@@ -6,32 +6,32 @@ use top_state::pod_struct;
 
 #[derive(Clone, Copy)]
 #[allow(clippy::struct_excessive_bools)] // Independent hardware latches.
-pub(super) struct Io {
-    pub(super) enable: u8,
-    pub(super) wrio: u8,
-    pub(super) h_target: u16,
-    pub(super) v_target: u16,
+pub struct Io {
+    pub enable: u8,
+    pub wrio: u8,
+    pub h_target: u16,
+    pub v_target: u16,
     h_counter: u16,
     v_counter: u16,
-    pub(super) nmi: bool,
-    pub(super) nmi_pending: bool,
-    pub(super) irq: bool,
-    pub(super) irq_pin: bool,
+    pub nmi: bool,
+    pub nmi_pending: bool,
+    pub irq: bool,
+    pub irq_pin: bool,
     irq_match: bool,
     irq_at: Option<u64>,
     manual: bool,
     auto_strobe: bool,
-    pub(super) busy: bool,
+    pub busy: bool,
     joy_at: Option<u64>,
     joy_step: u8,
     sampled: [u8; 2],
-    pub(super) pad: [Option<u16>; 2],
+    pub pad: [Option<u16>; 2],
     shift: [u16; 2],
-    pub(super) joy: [u16; 4],
-    pub(super) multitap: bool,
-    pub(super) tap_pad: [Option<u16>; 4],
+    pub joy: [u16; 4],
+    pub multitap: bool,
+    pub tap_pad: [Option<u16>; 4],
     tap_shift: [u16; 4],
-    pub(super) peripherals: [Peripheral; 2],
+    pub peripherals: [Peripheral; 2],
 }
 
 pod_struct!(Io {
@@ -78,7 +78,7 @@ impl Default for Io {
 }
 
 impl Io {
-    pub(super) fn valid(self, master: u64) -> bool {
+    pub fn valid(self, master: u64) -> bool {
         let [p1, p2] = self.peripherals.map(|p| p.kind);
         matches!(p1, SnesPeripheral::Pad | SnesPeripheral::Mouse)
             && p2 != SnesPeripheral::Multitap
@@ -95,7 +95,7 @@ impl Io {
                 .all(|at| at >= master && at >= 4)
     }
 
-    pub(super) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         *self = Self {
             wrio: self.wrio,
             h_target: self.h_target,
@@ -111,14 +111,14 @@ impl Io {
         };
     }
 
-    pub(super) const fn has_light_gun(&self) -> bool {
+    pub const fn has_light_gun(&self) -> bool {
         matches!(
             self.peripherals[1].kind,
             SnesPeripheral::SuperScope | SnesPeripheral::Justifier | SnesPeripheral::DualJustifier
         )
     }
 
-    pub(super) fn max_idle_skip(&self, raster: Raster, now: u64) -> u16 {
+    pub fn max_idle_skip(&self, raster: Raster, now: u64) -> u16 {
         if raster.h < 10 {
             return 0;
         }
@@ -168,12 +168,12 @@ impl Io {
         limit
     }
 
-    pub(super) fn advance_h_counter(&mut self, old_h: u16, new_h: u16) {
+    pub fn advance_h_counter(&mut self, old_h: u16, new_h: u16) {
         debug_assert!(old_h >= 10 && new_h >= old_h);
         self.h_counter += ((new_h + 2) / 4) - ((old_h + 2) / 4);
     }
 
-    pub(super) fn tick_light_gun(&self, raster: &mut Raster) -> bool {
+    pub fn tick_light_gun(&self, raster: &mut Raster) -> bool {
         // Calibrated targets are before the long dots; H is in master clocks.
         if self.wrio & 0x80 != 0
             && raster.h % 4 == 0
@@ -187,7 +187,7 @@ impl Io {
         }
     }
 
-    pub(super) fn tick(&mut self, raster: Raster, now: u64) {
+    pub fn tick(&mut self, raster: Raster, now: u64) {
         if let Some(at) = self.irq_at {
             if at - 4 == now {
                 self.irq = true;
@@ -230,7 +230,7 @@ impl Io {
         self.compare(raster.h, now);
     }
 
-    pub(super) fn compare(&mut self, h: u16, now: u64) {
+    pub fn compare(&mut self, h: u16, now: u64) {
         let enabled = self.enable & 0x30;
         let level = enabled != 0
             && (enabled & 0x10 == 0 || self.h_counter == self.h_target)
@@ -242,14 +242,14 @@ impl Io {
         self.irq_match = level;
     }
 
-    pub(super) fn ack_irq(&mut self) {
+    pub fn ack_irq(&mut self) {
         if self.irq_at.is_none() {
             self.irq = false;
             self.irq_pin = false;
         }
     }
 
-    pub(super) fn write_enable(&mut self, value: u8, raster: Raster, now: u64) {
+    pub fn write_enable(&mut self, value: u8, raster: Raster, now: u64) {
         if value & !self.enable & 0x80 != 0 && self.nmi {
             // The core receives the retained edge at its next legal sample.
             self.nmi_pending = true;
@@ -285,11 +285,11 @@ impl Io {
         self.auto_strobe = auto;
     }
 
-    pub(super) fn manual_strobe(&mut self, active: bool, display_end: u16) {
+    pub fn manual_strobe(&mut self, active: bool, display_end: u16) {
         self.set_strobe(active, self.auto_strobe, display_end);
     }
 
-    pub(super) fn bit(&self, port: usize) -> u8 {
+    pub fn bit(&self, port: usize) -> u8 {
         if port == 1 && self.multitap {
             if self.manual || self.auto_strobe {
                 // Super Multitap presence ID while OUT0 is high: D1=1, D0=0.
@@ -310,7 +310,7 @@ impl Io {
         }
     }
 
-    pub(super) fn clock(&mut self, port: usize) -> u8 {
+    pub fn clock(&mut self, port: usize) -> u8 {
         if port == 1 && self.multitap {
             let base = if self.wrio & 0x80 != 0 { 0 } else { 2 };
             if self.manual || self.auto_strobe {

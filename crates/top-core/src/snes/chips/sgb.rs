@@ -450,13 +450,13 @@
 //!     `crates/top-core/src/gb/state.rs:374–402`,
 //!     `crates/top-time/src/lib.rs:827–848`,
 //!     `firmware/gb-boot/README.md:18–30` and ADR-0025 §9.
-//! 11. `TopEmu` SNES bus/timebase, `crates/top-core/src/snes/board.rs:67–107`,
-//!     `crates/top-core/src/snes/cart.rs:473–530`,
-//!     `crates/top-core/src/snes/sys.rs:751–820`, `crates/top-time/src/snes.rs:10–76`.
+//! 11. `TopEmu` SNES bus/timebase, `crates/top-snes/src/board.rs:67–107`,
+//!     `crates/top-snes/src/cart.rs:473–530`,
+//!     `crates/top-snes/src/sys.rs:751–820`, `crates/top-time/src/snes.rs:10–76`.
 //! 12. `TopEmu` audio, `crates/top-core/src/lib.rs:9`,
 //!     `crates/top-gb-apu/src/lib.rs:982–995,1225–1264`,
 //!     `crates/top-core/src/gb/state.rs:123–162`,
-//!     `crates/top-core/src/snes/audio.rs:18–87`,
+//!     `crates/top-snes/src/audio.rs:18–87`,
 //!     `crates/top-audio/src/snes.rs:7–85`.
 //! 13. `TopEmu` [#953](https://github.com/Tower-of-Power/topemu/issues/953)
 //!     and [#651](https://github.com/Tower-of-Power/topemu/issues/651),
