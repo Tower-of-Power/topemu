@@ -266,6 +266,9 @@ pub trait FrameSink {
     /// What the sink needs from accesses that the board answers in a batch.
     /// `None` asks for every access as a [`crate::guest::GbaGuestFact`],
     /// which costs a full bus transfer for each.
+    ///
+    /// Methods for one family on this shared trait are a known debt. New
+    /// ones should wait for a family extension.
     fn gba_memory_watch(&mut self) -> Option<crate::guest::GbaMemoryWatch<'_>> {
         None
     }
