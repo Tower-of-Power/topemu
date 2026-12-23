@@ -61,9 +61,11 @@ impl Cartridge {
     /// Fit `cart` to this board's own edge.
     ///
     /// # Errors
-    /// Refuses a chain longer than [`SlotPath`] can address.
+    /// Refuses an edge already in use and a chain longer than [`SlotPath`]
+    /// can address.
     pub(super) fn plug(&mut self, cart: Self) -> Result<(), CartError> {
-        if cart.units().any(|(path, _)| path.next().is_none()) {
+        let taken = self.through.cart().is_some();
+        if taken || cart.units().any(|(path, _)| path.next().is_none()) {
             return Err(CartError::Board);
         }
         self.through = CartSlot::Cart(Box::new(cart));
@@ -92,6 +94,8 @@ impl Cartridge {
             unit = unit.through.cart_mut()?;
         }
         let result = edit(unit);
+        // A deadline is recomputed from the chain's scalars, not from the cached
+        // value of the next unit, so the order of this walk does not matter.
         let mut owner = Some(self);
         while let Some(unit) = owner {
             unit.refresh_output_change();
@@ -197,6 +201,9 @@ mod tests {
         let mut cart = unit(*b"edge", 3);
         assert_eq!(cart.plug(chain()), Err(CartError::Board));
         assert_eq!(cart.units().count(), 1);
+        cart.plug(unit(*b"in 1", 1)).unwrap();
+        assert_eq!(cart.plug(unit(*b"in 2", 2)), Err(CartError::Board));
+        assert_eq!(cart.unit(SlotPath::THROUGH).unwrap().rom[0], 1);
     }
 
     #[test]
