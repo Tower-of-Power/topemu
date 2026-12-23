@@ -184,6 +184,7 @@ option-mcd-internal-resolution-4x = 4×
 
 # Context: Mega Drive Audio tab, the measured console model whose FM/PSG balance is used. Model names stay in English. Room: ~24 characters.
 option-md-mix-profile = ミックスプロファイル
+    .help = 選んだ本体モデルで測定した FM と PSG のバランスを使います。カスタムでは両方の音量を自分で設定できます。
 # Context: Mix profile choice that unlocks the two volume rows. Room: ~32 characters.
 option-md-mix-profile-custom = カスタム
 
@@ -1236,7 +1237,7 @@ option-jag-region-ntsc = NTSC (60 Hz)
 option-jag-region-pal = PAL (50 Hz)
 # Context: Jaguar settings, which console boot ROM starts the game. Room: ~24 characters.
 option-jag-boot-rom = ブートROM
-    .help = 「自動」は設定 → BIOS で選んだファイルを使います。指定がなければ Series K、次に Model M です。
+    .help = 「自動」は設定 → BIOS で選んだファイルを使います。指定がなければ Series K、次に Model M です。TopEmu オープンブートROMはファイル不要で、カートリッジ専用です。選んだときだけ使われます。動作しないゲームもあります。
 # Context: Jaguar settings, a choice of Boot ROM. Room: ~32 characters.
 option-jag-boot-rom-auto = 自動
 # Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
@@ -1247,6 +1248,8 @@ option-jag-boot-rom-m = Model M
 option-jag-boot-rom-stub93 = Stubulator '93
 # Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
 option-jag-boot-rom-stub94 = Stubulator '94
+# Context: Jaguar settings, a choice of Boot ROM: the boot ROM made by the TopEmu project. Room: ~32 characters.
+option-jag-boot-rom-topemu = TopEmu オープンブートROM
 # Context: Jaguar settings, which Jaguar CD unit BIOS is used. Room: ~24 characters.
 option-jag-cd-unit = CD BIOS
     .help = Stubulator のブートROMには開発用 BIOS が必要です。

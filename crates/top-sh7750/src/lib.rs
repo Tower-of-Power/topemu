@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Hitachi SH7750 series (SH-4) — the Dreamcast main processor.
+//!
+//! # Used in
+//!
+//! Sega Dreamcast. The console part is marked SH7091; it is an SH7750-series
+//! SH-4 in a Sega-specific package (\[3], medium confidence that there is no
+//! functional difference from the SH7750 beyond packaging and the version
+//! register value, see U-5203). Nothing else in TopEmu uses this core yet.
+//!
+//! # Status
+//!
+//! Skeleton. This crate is not in the workspace `members` list and has never
+//! been compiled. It holds the register model ([`regs`]), the exception model
+//! ([`exception`]), the instruction decode table ([`mod@decode`]), the
+//! register-only instruction effects ([`isa`]) and the on-chip register map
+//! ([`peripherals`]). There is no execution engine, no bus binding, no MMU,
+//! no cache and no FPU arithmetic yet; the next steps are listed at the end
+//! of this header.
+//!
+//! # Overview
+//!
+//! Evidence convention: \[1] is the Hitachi/Renesas SH-4 Software Manual
+//! (programming manual: registers, exception handling, instruction
+//! descriptions), \[2] the SH7750 Series Hardware Manual (on-chip modules,
+//! register addresses, exception tables), \[3] public Dreamcast hardware
+//! documentation (developer documentation and hardware wikis; see
+//! `docs/research/dc/`). Every claim names its key and a confidence. All text
+//! here was written from the manuals in our own words; no emulator source,
+//! vendor source or firmware disassembly was consulted.
+//!
+//! The SH-4 is a 32-bit RISC processor with fixed 16-bit instructions, a
+//! five-stage two-way superscalar pipeline, sixteen general registers of
+//! which R0–R7 are banked, an on-chip FPU with single and double precision
+//! and four-element vector instructions, an MMU with a 64-entry unified TLB
+//! and a 4-entry instruction TLB, separate instruction (8 KiB) and operand
+//! (16 KiB) caches, two 32-byte store queues, and on-chip peripherals: CPG,
+//! WDT, RTC, TMU (three timers), BSC, DMAC (four channels), SCI, SCIF, INTC,
+//! UBC and H-UDI (**Official · \[2] §1 overview; high**).
+//!
+//! In the Dreamcast the core clock is 200 MHz, the bus clock 100 MHz and the
+//! peripheral clock 50 MHz (**\[3]; medium**: the exact rational from the
+//! console master oscillator belongs to the board crate, not here). The
+//! console runs the processor little-endian (**\[3]; high**); the endian is a
+//! pin-strapped property (**Official · \[2] §1; high**) and the core must take
+//! it as configuration.
+//!
+//! # What is shared with the SH-2 core (`top-sh7604`), and what is not
+//!
+//! Shareable:
+//!
+//! 1. The instruction format. Both use fixed 16-bit words with the same
+//!    nibble fields (`n`, `m`, 4/8/12-bit immediates and displacements), and
+//!    the SH-2 instruction set is a strict subset of the SH-4 one with
+//!    identical encodings and architectural results for the user-mode integer
+//!    instructions (**Official · \[1] instruction set chapter against the SH-1/SH-2
+//!    programming manual; high**). The decode of that common subset can come
+//!    from one table generator later: `top-sh7604::decode` classifies with
+//!    `match` arms, this crate carries the same forms as data in
+//!    [`decode::ENTRIES`]. A shared generator is a refactor to do once this
+//!    crate executes; nothing is shared yet, on purpose, so the SH-2 crate's
+//!    pinned behaviour is not disturbed.
+//! 2. The integer semantics of the common subset (DIV1, MAC saturation, ADDC,
+//!    SUBC, rotates, TAS read-modify-write, delayed-branch target latching).
+//!
+//! Not shareable:
+//!
+//! 1. The pipeline and timing. SH-2 is a five-stage scalar pipeline that
+//!    `top-sh7604` models at stage level; SH-4 is two-way superscalar with
+//!    instruction groups and parallel-execution rules (\[1] pipelining
+//!    chapter). Cycle counts differ per instruction.
+//! 2. The exception model. SH-2 pushes SR and PC on the stack and reads a
+//!    vector table through VBR; SH-4 saves to SSR/SPC/SGR, sets MD/RB/BL and
+//!    jumps to one of three fixed offsets from VBR with a cause code in
+//!    EXPEVT or INTEVT ([`exception`]).
+//! 3. Privileged state: SR.MD, register banks, SSR, SPC, SGR, DBR, and the
+//!    privileged forms of LDC/STC.
+//! 4. The FPU, the MMU and the store queues, which the SH7604 does not have.
+//! 5. The cache (different organisation and control register) and every
+//!    on-chip peripheral (different modules at different addresses; the
+//!    SH7604 DIVU, FRT and its DMAC/SCI register layouts do not exist here).
+//!
+//! # Register / port map
+//!
+//! CPU registers are in [`regs`]. The on-chip module registers sit in the P4
+//! area and are listed in [`peripherals`]:
+//!
+//! ```text
+//! FF000000–3F  CCN  (PTEH PTEL TTB TEA MMUCR BASRA BASRB CCR TRA EXPEVT INTEVT PTEA QACR0 QACR1)
+//! FF200000–23  UBC  (BARA BAMRA BBRA BARB BAMRB BBRB BDRB BDMRB BRCR)
+//! FF800000–4B  BSC  (BCR1 BCR2 WCR1–3 MCR PCR RTCSR RTCNT RTCOR RFCR PCTRA PDTRA PCTRB PDTRB GPIOIC)
+//! FFA00000–43  DMAC (SARn DARn DMATCRn CHCRn, n = 0..3; DMAOR)
+//! FFC00000–13  CPG  (FRQCR STBCR WTCNT WTCSR STBCR2)
+//! FFC80000–3F  RTC
+//! FFD00000–0F  INTC (ICR IPRA IPRB IPRC)
+//! FFD80000–2F  TMU  (TOCR TSTR; TCORn TCNTn TCRn, n = 0..2; TCPR2)
+//! FFE00000–1F  SCI
+//! FFE80000–27  SCIF
+//! FFF00000–0B  H-UDI
+//! E0000000–E3FFFFFF  store queues SQ0 / SQ1
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Register banks (Official · \[1] §2 registers; high).** R0–R7 exist
+//!    twice. In privileged mode with SR.RB = 1 the instructions see bank 1 and
+//!    `LDC/STC Rn_BANK` reach bank 0; otherwise (user mode, or RB = 0) the
+//!    instructions see bank 0 and `Rn_BANK` reaches bank 1. Every exception
+//!    entry sets RB = 1, so a handler starts on bank 1.
+//! 2. **FPU banks (Official · \[1] §2 and FPU chapter; high).** Thirty-two
+//!    32-bit cells in two banks of sixteen. FPSCR.FR selects which bank is
+//!    FR0–FR15; the other is XF0–XF15. DRn is the pair FR(2n):FR(2n+1) with
+//!    the even register holding the high word; XDn pairs XF the same way.
+//!    FRCHG toggles FR, FSCHG toggles SZ.
+//! 3. **FPSCR.PR and FPSCR.SZ change the meaning of an encoding at run time
+//!    (Official · \[1] FPU chapter; high).** The same word is FADD single or
+//!    FADD double depending on PR; FMOV moves 32 or 64 bits depending on SZ.
+//!    The decode table therefore names the encoding, not the precision, and a
+//!    cached or recompiled engine must key blocks on PR and SZ.
+//! 4. **Power-on values (Official · \[1] §2, \[2] reset state tables; high).**
+//!    SR = `0x700000F0` (MD, RB, BL set; IMASK = 15), VBR = 0, PC =
+//!    `0xA0000000`, FPSCR = `0x00040001`. Other registers are undefined; this
+//!    crate zeroes them and says so in [`regs::Registers::power_on`].
+//! 5. **Exception entry does not touch the stack (Official · \[1] exception
+//!    chapter; high).** See [`exception`]. SR.IMASK is not changed by
+//!    interrupt acceptance, unlike the SH-2.
+//! 6. **Delay slots (Official · \[1] exception chapter, slot illegal
+//!    instruction; high for the list, medium for completeness).** A branch,
+//!    TRAPA, a write of SR by LDC, a PC-relative MOV or MOVA, an undefined
+//!    word, or a privileged instruction in user mode raises the slot illegal
+//!    instruction exception when it sits in a delay slot. SPC then holds the
+//!    address of the delayed branch, not of the slot.
+//! 7. **Store queues (Official · \[2] cache chapter, store queues; high).**
+//!    Longword writes to `0xE0000000–0xE3FFFFFF` fill SQ0 or SQ1 (address bit
+//!    5 selects the queue, bits 4:2 the longword). PREF on such an address
+//!    writes the 32 bytes of the selected queue to external memory. With the
+//!    MMU off the target is `QACRn.AREA` in address bits 28:26, the PREF
+//!    address bits 25:5 below it and five zero bits. With the MMU on the
+//!    upper bits come from the UTLB entry that maps the queue address. See
+//!    [`peripherals::store_queue_target`].
+//! 8. **Address space (Official · \[2] MMU chapter; high).** P0/U0
+//!    `0x00000000–0x7FFFFFFF`, P1 `0x80000000` (cached, untranslated), P2
+//!    `0xA0000000` (uncached, untranslated), P3 `0xC0000000` (translated), P4
+//!    `0xE0000000` (store queues, cache/TLB arrays, on-chip registers). The
+//!    external address is the low 29 bits.
+//! 9. **FSCA and FSRRA (\[3] and later Renesas SH-4 manuals; medium).** The
+//!    sine/cosine table instruction and the reciprocal square root
+//!    approximation exist on the Dreamcast part although the first SH7750
+//!    manual revisions do not list them. Their exact result bits are U-5201.
+//!
+//! # Known unknowns
+//!
+//! - U-5200 — what the registers hold after an exception is raised while
+//!   SR.BL = 1.
+//! - U-5201 — the exact result bits of FSCA and FSRRA.
+//! - U-5202 — behaviour of the undefined FPU encodings and their interaction
+//!   with SR.FD.
+//! - U-5203 — the processor version register of the SH7091 and any
+//!   functional difference from the SH7750.
+//! - Instruction issue rates and latencies are not transcribed yet
+//!   ([`decode::Entry::issue`] is zero everywhere).
+//!
+//! # Next steps (in order)
+//!
+//! 1. Transcribe the execution-cycle table of \[1] into `decode::Entry::issue`
+//!    and add the latency and instruction-group columns.
+//! 2. Tests for the register-only semantics in `isa` against the SH-2
+//!    crate's architectural vectors where the encodings coincide, then the
+//!    memory forms, branches, MAC and TAS.
+//! 3. Bus binding on `top-bus` and the P0–P4 address decode with the on-chip
+//!    register window.
+//! 4. Exception sequencing in an exact interpreter, then the FPU (IEEE 754
+//!    single and double with FPSCR cause/enable/flag handling), then the MMU
+//!    and the store queues, then TMU, INTC, DMAC and SCIF.
+//! 5. The cached interpreter and the recompilers are foundation work and stay
+//!    outside this crate's exact reference.
+//!
+//! # References
+//!
+//! 1. Hitachi/Renesas, *SH-4 Software Manual* (SH7750 programming manual):
+//!    §2 programming model (registers, SR, FPSCR), the exception handling
+//!    chapter (vector addresses, exception codes, priorities, slot illegal
+//!    instruction), the instruction set summary tables and individual
+//!    instruction descriptions, the FPU chapter.
+//! 2. Hitachi/Renesas, *SH7750 Series Hardware Manual* (SH7750, SH7750S,
+//!    SH7750R): §1 overview, the MMU chapter (address spaces, PTEH/PTEL/
+//!    MMUCR), the cache chapter (CCR, QACR, store queues), exception and
+//!    interrupt controller chapters (INTEVT codes, ICR, IPRA–IPRC), BSC,
+//!    DMAC, CPG, RTC, TMU, SCI, SCIF and UBC chapters, and the register
+//!    address appendix.
+//! 3. Dreamcast research notes in this repository, `docs/research/dc/`.
+#![allow(clippy::doc_markdown)]
+
+pub mod decode;
+pub mod exception;
+pub mod isa;
+pub mod peripherals;
+pub mod regs;
+
+pub use decode::{Entry, Op, decode};
+pub use exception::{Exception, Interrupt, Vector};
+pub use regs::Registers;

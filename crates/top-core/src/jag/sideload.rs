@@ -493,7 +493,7 @@ mod tests {
 
     #[test]
     fn only_listed_boot_roms_have_a_ready_pc() {
-        assert_eq!(ready_pc(&[0; 0x2_0000]), None);
+        assert_eq!(ready_pc(&vec![0; 0x2_0000]), None);
         for (_, pc) in READY {
             assert!(pc & 1 == 0 && (0xe0_0000..0xe2_0000).contains(&pc));
         }

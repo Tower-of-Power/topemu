@@ -1407,3 +1407,125 @@ fn accelerated_clock_phase_survives_split_restore_reset_and_denial() {
         ));
     }
 }
+
+/// `run` must equal one `clock` per edge at every cut, with the same requests
+/// in the same order, over random programs, bounds, denials and host beats.
+#[test]
+#[allow(clippy::too_many_lines)] // One differential driver for both paths.
+fn run_equals_single_edges_at_every_bound() {
+    use crate::ClockMultiplier::{Double, Hardware, OneAndHalf};
+    let mut seed = 0x51f0_a3c7;
+    let mut rom = std::vec![0; 0x2_0000];
+    for chunk in rom.chunks_exact_mut(4) {
+        chunk.copy_from_slice(&rng(&mut seed).to_be_bytes());
+    }
+    let mut irom = media(&[]);
+    for chunk in irom.chunks_exact_mut(4) {
+        chunk.copy_from_slice(&rng(&mut seed).to_be_bytes());
+    }
+    put(&mut irom, 0x3fc, 0x7000);
+    let entries = [
+        0x0000, 0x0010, 0x03f0, 0x0400, 0x7000, 0xfbf0, 0xfc00, 0xfff0,
+    ];
+    let mut reached = [false; 6];
+    for round in 0..384_usize {
+        let config = Config {
+            clock_multiplier: [Hardware, Hardware, OneAndHalf, Double][round % 4],
+            ..Config::BASELINE
+        };
+        let supplied = round % 8 < 5;
+        let build = || {
+            if supplied {
+                Svp::new(config, &rom, &irom, PATH, 0).unwrap()
+            } else {
+                Svp::without_irom(config, rom.clone(), PATH, 0)
+            }
+        };
+        let (mut one, mut many) = (build(), build());
+        let overlay = round % 3 != 0;
+        let st = u16::try_from(rng(&mut seed) & 0xf3e7).unwrap();
+        let pointers: [u8; 8] = rng(&mut seed).to_be_bytes().repeat(2).try_into().unwrap();
+        let code: Vec<u16> = (0..0x400)
+            .map(|_| u16::try_from(rng(&mut seed) >> 16).unwrap())
+            .collect();
+        let mut before = 0;
+        for window in 0..96 {
+            let random = rng(&mut seed);
+            for s in [&mut one, &mut many] {
+                if window == 1 {
+                    s.s.st = st;
+                    s.s.pointers = pointers;
+                    s.s.pc = entries[round / 8 % entries.len()];
+                    s.s.pipe = crate::Pipeline::at(crate::Phase::Boundary);
+                    for (i, value) in code.iter().enumerate() {
+                        assert!(s.iram.set16w(i, *value));
+                    }
+                }
+                if random % 8 == 0 {
+                    write(s, 0x30_0000 + (random >> 8 & 0x1_fffe), 0x0100);
+                    write(s, 0xa1_5002, 0x55aa);
+                    s.interrupt(random.to_le_bytes()[3]);
+                }
+                // Stop for one window in 32, then resume.
+                if random & 31 == 9 {
+                    write(s, 0xa1_5006, 0x000a);
+                } else if s.s.halted {
+                    write(s, 0xa1_5006, 0);
+                }
+                if random & 63 == 11 {
+                    s.reset();
+                }
+            }
+            before += u64::from(random >> 24);
+            let allow =
+                |r: &Request| (r.word ^ random ^ u32::try_from(r.at.edge / 7).unwrap()) & 3 != 0;
+            let (mut asked, mut expected) = (Vec::new(), crate::Batch::default());
+            while one.next_edge().edge < before {
+                let halted = one.s.halted;
+                let event = one.clock_with_irom_overlay(before, overlay, |r| {
+                    asked.push(r);
+                    allow(&r)
+                });
+                expected.edges += 1;
+                reached[0] |= halted;
+                reached[1] |= matches!(event, Event::Waiting(_));
+                reached[2] |= matches!(event, Event::Interrupt(_));
+                reached[3] |= matches!(event, Event::Unresolved(_));
+                match event {
+                    Event::Reset => expected.reset = true,
+                    Event::MissingIrom { .. } => {
+                        expected.missing_irom = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            reached[4] |= expected.reset;
+            reached[5] |= expected.missing_irom;
+            let mut requests = Vec::new();
+            let batch = many.run(before, overlay, |r| {
+                requests.push(r);
+                allow(&r)
+            });
+            assert_eq!(batch, expected, "round {round} window {window}");
+            assert_eq!(requests, asked, "round {round} window {window}");
+            assert_eq!(
+                std::format!("{:?}", many.scalars()),
+                std::format!("{:?}", one.scalars()),
+                "round {round} window {window}"
+            );
+            Svp::validate(&many.s, many.config()).unwrap();
+            for (a, b) in [
+                (&one.data, &many.data),
+                (&one.iram, &many.iram),
+                (&one.dram, &many.dram),
+            ] {
+                assert!(a.bytes() == b.bytes(), "round {round} window {window}");
+            }
+            if expected.missing_irom {
+                break;
+            }
+        }
+    }
+    assert_eq!(reached, [true; 6], "cases reached");
+}

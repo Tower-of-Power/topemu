@@ -216,7 +216,7 @@ fn a_packed_rewind_picture_is_small_and_comes_back_exactly() {
     let back = session.retained_picture().unwrap();
     assert_eq!((back.width, back.height, back.pitch), shape);
     assert_eq!(*back.field.unwrap(), info);
-    assert!(back.pixels == pixels.as_slice());
+    assert_eq!(back.pixels, pixels.as_slice());
 }
 
 #[test]

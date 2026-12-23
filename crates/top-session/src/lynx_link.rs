@@ -389,6 +389,8 @@ pub struct LynxLinkSession {
     schema: Vec<OptionDef>,
     gate: IntegrityGate,
     detached: bool,
+    /// The player was told that a save is detached.
+    detach_told: bool,
     movie: Option<LynxLinkMovie>,
     playback: Option<Playback>,
 }
@@ -469,6 +471,7 @@ impl LynxLinkSession {
             schema: link_option_schema(count),
             gate,
             detached: false,
+            detach_told: false,
             movie: None,
             playback: None,
         };
@@ -892,6 +895,25 @@ impl LynxLinkSession {
     pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateError> {
         self.check_edit().map_err(|_| StateError::Refused)?;
         self.restore(bytes)
+    }
+
+    /// The notice that cartridge storage is no longer written, once per session.
+    pub fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        if self.detach_told
+            || !self.detached
+            || !LynxSeat::ALL.into_iter().any(|seat| {
+                [LynxSaveStore::Eeprom, LynxSaveStore::Nvram]
+                    .into_iter()
+                    .any(|store| {
+                        self.persisted_save(seat, store)
+                            .is_some_and(|bytes| !bytes.is_empty())
+                    })
+            })
+        {
+            return None;
+        }
+        self.detach_told = true;
+        Some(crate::save_notice::detached(self.cut()))
     }
 
     /// Restore a prior checkpoint while retaining any confirmed write offers.

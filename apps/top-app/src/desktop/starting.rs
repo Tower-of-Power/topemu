@@ -13,9 +13,14 @@
 use std::{io, path::PathBuf, sync::mpsc, thread, time::Duration};
 
 use top_content::Source;
-use top_host_api::Entry;
+use top_host_api::wire::Entry;
 use top_platform_sdl::SdlAudio;
-use top_runtime::{Command, RuntimeOptions, config::Config, input};
+use top_runtime::{
+    Command, CommandError, Event, RuntimeOptions,
+    config::Config,
+    input,
+    movie::{BenchMovie, MovieCommand},
+};
 use top_ui::game_list::GameId;
 
 use super::{Desktop, compare::Gate, disc::Attachment, loading::Pending, locked::Rejoin};
@@ -79,6 +84,9 @@ fn build(staged: &launch::Staged, order: Order) -> Result<(NewCore, Vec<Entry>),
     let entries = core
         .ask(order.performance)
         .map_err(|error| staged.refusal(&error))?;
+    if let Some(movie) = staged.movie() {
+        core.play(movie).map_err(|error| staged.refusal(&error))?;
+    }
     Ok((core, entries))
 }
 
@@ -104,6 +112,28 @@ impl NewCore {
                 "The core stopped while the game was starting.",
             )
         })
+    }
+
+    /// Put the movie in, before anything else reaches the machine.
+    fn play(&mut self, movie: &BenchMovie) -> io::Result<()> {
+        let core = self.0.as_mut().expect("a new core is taken once");
+        let sent = core.send(Command::Movie(MovieCommand::Play {
+            movie: Box::new(movie.clone()),
+            unchecked: false,
+        }))?;
+        loop {
+            // The core is new, so what it says before this has no reader yet.
+            let event = core.runtime.events().recv().map_err(io::Error::other)?;
+            if let Event::Command { tag, result } = event
+                && tag == sent
+            {
+                return match result {
+                    Ok(_) => Ok(()),
+                    Err(CommandError::Movie(refusal)) => Err(io::Error::other(refusal.to_string())),
+                    Err(error) => Err(io::Error::other(format!("{error:?}"))),
+                };
+            }
+        }
     }
 
     pub(super) fn into_inner(mut self) -> GameRuntime {
@@ -249,13 +279,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let rebuild = stale || needs_rebuild(&config, current);
         let result = match built {
             None => {
-                self.start_refused(source, Problem::worker_stopped(None), resume);
+                self.start_refused(&source, Problem::worker_stopped(None), resume);
                 Ok(())
             }
             Some(built) if restage => {
                 // The game was prepared with the old settings.
                 drop(built);
-                self.start_refused(source, Problem::settings_changed(), resume);
+                self.start_refused(&source, Problem::settings_changed(), resume);
                 Ok(())
             }
             // The previous game ran on, screen 2 or a setting changed. Hold
@@ -275,9 +305,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         true
     }
 
-    fn start_refused(&mut self, source: Source, problem: Problem, resume: bool) {
+    fn start_refused(&mut self, source: &Source, problem: Problem, resume: bool) {
         self.release(resume);
-        self.refuse(&source, None, problem);
+        self.refuse(source, None, problem);
         if self.game.is_none() {
             self.achievements.unload_game();
         }
@@ -311,7 +341,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let Built { staged, session } = built;
         let result = session.and_then(|(core, entries)| {
             let mut core = core.into_inner();
-            let judged = if setup.on_bench {
+            // A playback earns no achievements.
+            let judged = if setup.on_bench || staged.movie().is_some() {
                 Ok(())
             } else {
                 self.judge(&staged, &mut core, cheats_enabled, rewind_enabled, entries)

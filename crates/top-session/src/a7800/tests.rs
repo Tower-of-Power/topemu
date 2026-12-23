@@ -144,13 +144,13 @@ fn a_rewind_cut_keeps_the_picture_as_packed_codes() {
 
     run(&mut session);
     session.rewind(1).unwrap();
-    assert!(session.picture.codes == codes);
+    assert_eq!(session.picture.codes, codes);
     let back = session.retained_picture().unwrap();
     assert_eq!(
         (back.width, back.height, back.pitch, back.field.copied()),
         shape
     );
-    assert!(back.pixels == pixels.as_slice());
+    assert_eq!(back.pixels, pixels.as_slice());
 }
 
 #[test]

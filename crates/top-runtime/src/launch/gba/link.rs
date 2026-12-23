@@ -666,6 +666,10 @@ impl RuntimeSession for GbaLinkDesktop {
         })
     }
 
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        self.session.take_save_notice()
+    }
+
     fn commit_durable(&mut self) -> io::Result<()> {
         self.flush()
     }

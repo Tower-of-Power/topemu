@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari XEGS native session (ADR-0039 §§6–8).
 
-use alloc::{boxed::Box, collections::VecDeque, vec};
+use alloc::{boxed::Box, collections::VecDeque, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU16, NonZeroU64};
 use sha2::{Digest, Sha256};
 use top_core::{
@@ -30,11 +30,13 @@ use crate::{
 };
 
 mod cheats;
+mod chips;
 mod claims;
 mod debug;
 mod input;
 mod memory;
 mod movie;
+mod mutation;
 mod observe;
 mod palette;
 mod present;
@@ -176,6 +178,9 @@ pub struct A8Staging {
     equality: Slot<Machine>,
     inspect: Option<top_core::Inspect<observe::A8Observer>>,
     debug_serial: u64,
+    memory: mutation::Memory,
+    /// The debugger's address spaces, fixed by the fitted ROMs.
+    spaces: Vec<(top_host_api::AddressSpace, &'static str)>,
     partial: Option<(FieldTarget, av::FieldPrefix)>,
     picture: Picture,
     ahead: Option<Prediction>,
@@ -235,6 +240,8 @@ impl SessionSystem for System<A8> {
             equality: self.slot(),
             inspect: None,
             debug_serial: 0,
+            memory: mutation::Memory::default(),
+            spaces: memory::spaces(self.machine()),
             partial: None,
             picture: Picture::default(),
             ahead: None,
@@ -420,7 +427,7 @@ impl A8Session {
     pub fn set_run_ahead(&mut self, depth: Option<NonZeroU8>) -> Result<(), A8Refusal> {
         if depth.is_some() {
             self.check_operation(A8Operation::Predict)?;
-            if self.staging.inspect.is_some() {
+            if self.staging.inspect.is_some() || !self.staging.memory.freezes.is_empty() {
                 return Err(A8Refusal {
                     claim: self.active_integrity_claim(),
                     reason: A8RefusalReason::DebugAttachment,
@@ -444,17 +451,20 @@ impl A8Session {
     }
 
     fn play_to(&mut self, field: FieldTarget, target: Time) -> Result<(), StopReason> {
-        let staged = &mut *self.staging;
-        let previous = staged.partial.map(|(_, prefix)| prefix);
+        let previous = self.staging.partial.map(|(_, prefix)| prefix);
         if previous.is_none() {
             cheats::apply_ram(&mut self.system, &self.cheats)
                 .map_err(|_| stopped(self.system.cut(), field.target))?;
+            self.apply_freezes();
+        }
+        let staged = &mut *self.staging;
+        if previous.is_none() {
             self.capture.view = None;
             self.field_info = None;
             self.digests = None;
             staged.picture.clear();
             if let Some(inspect) = &mut staged.inspect {
-                inspect.obs.journal.clear();
+                inspect.obs.clear_field();
             }
             self.capture.pcm.first = self.system.audio_position();
             self.capture.pcm.frames.clear();
@@ -477,6 +487,13 @@ impl A8Session {
                 Goal::Timing(at) if at.edge <= target.edge => Some((step, at)),
                 _ => None,
             });
+        if let Some(monitor) = staged
+            .inspect
+            .as_mut()
+            .and_then(|inspect| inspect.obs.monitor.as_mut())
+        {
+            monitor.seed(self.system.machine().mixer());
+        }
         let result = observe::play(
             &mut self.system,
             staged,
@@ -485,6 +502,13 @@ impl A8Session {
             &mut self.capture.pcm,
         );
         staged.partial = Some((field, writer.prefix()));
+        if let Some(monitor) = staged
+            .inspect
+            .as_mut()
+            .and_then(|inspect| inspect.obs.monitor.as_mut())
+        {
+            monitor.finish(self.system.cut().edge);
+        }
         let mut reason = result.err();
         if let Some((step, at)) = timed
             && self.cut() == at
@@ -513,6 +537,7 @@ impl A8Session {
     }
 
     /// A step that finds no goal ends after a bounded number of fields.
+    #[allow(clippy::similar_names)]
     fn expire_step(&mut self, field: FieldTarget, stop: &mut Option<StopReason>) {
         let Some(inspect) = &mut self.staging.inspect else {
             return;
@@ -549,6 +574,14 @@ impl A8Session {
         let Some(captured) = self.system.a8_finish_field(field, writer) else {
             return;
         };
+        if let Some(render) = self
+            .staging
+            .inspect
+            .as_mut()
+            .and_then(|inspect| inspect.obs.render.as_mut())
+        {
+            render.field_done();
+        }
         self.capture.projected.clear();
         let info = crate::project(&captured, &mut self.capture.projected);
         self.capture.view = Some((info, captured.spans.len(), captured.codes.len()));
@@ -626,7 +659,13 @@ impl A8Session {
             out.audio.push(PcmBatch {
                 first: self.capture.pcm.first,
                 rate: ratio(u64::from(SAMPLE_RATE), 1),
-                frames: &self.capture.pcm.frames,
+                // Mute and solo replace host playback only.
+                frames: self
+                    .monitor()
+                    .and_then(|monitor| {
+                        monitor.remixed(self.capture.pcm.first, self.capture.pcm.frames.len())
+                    })
+                    .unwrap_or(&self.capture.pcm.frames),
             });
         }
         if ctl.video && ctl.phase != ExecutionPhase::Speculative {

@@ -1,0 +1,556 @@
+// SPDX-License-Identifier: MPL-2.0
+//! # Saturn Custom Sound Processor (SCSP, Yamaha YMF292-F, Sega 315-5687)
+//!
+//! ## Used in
+//!
+//! Sega Saturn, all console models. Its registers and its 512 KiB sound RAM
+//! are on the private bus of the 68EC000 sound processor and are also
+//! reached by the main processors through the B-bus.
+//!
+//! ## Overview
+//!
+//! 32 slots, each a PCM player (8-bit or 16-bit samples from sound RAM, with
+//! forward, reverse and alternating loops) that can also act as an FM
+//! operator: the output of other slots, taken from a short history buffer
+//! (the sound stack), modulates its phase. Each slot has an envelope
+//! generator, a low-frequency oscillator, a total level, a direct send with
+//! pan and an effect send into a 128-step DSP that uses sound RAM as delay
+//! memory. The chip also has three timers, a MIDI port, a DMA function for
+//! sound RAM and two interrupt systems: one towards the sound processor and
+//! one towards the SCU ("sound request"). CD audio enters as the external
+//! input of the DSP mixer. Official \[1].
+//!
+//! Clock: 22.5792 MHz = 512 x 44,100 Hz; one output sample every 512 clocks.
+//! The 68EC000 runs at half the chip clock. Official \[1].
+//!
+//! ## Register / port map
+//!
+//! Offsets from the SCSP register base (CPU address `05B0_0000h`, sound
+//! processor address `10_0000h`); 16-bit registers. Official \[1].
+//!
+//! ```text
+//! Slot n at n * 20h, n = 0..31:
+//! 00  bit 12 KYONEX, bit 11 KYONB, bits 10..9 SBCTL, bits 8..7 SSCTL,
+//!     bits 6..5 LPCTL, bit 4 PCM8B, bits 3..0 SA 19..16
+//! 02  SA 15..0 (start address)
+//! 04  LSA (loop start)            06  LEA (loop end)
+//! 08  bits 15..11 D2R, bits 10..6 D1R, bit 5 EGHOLD, bits 4..0 AR
+//! 0A  bit 14 LPSLNK, bits 13..10 KRS, bits 9..5 DL, bits 4..0 RR
+//! 0C  bit 9 STWINH, bit 8 SDIR, bits 7..0 TL
+//! 0E  bits 15..12 MDL, bits 11..6 MDXSL, bits 5..0 MDYSL
+//! 10  bits 14..11 OCT, bits 10..0 FNS
+//! 12  bit 15 LFORE, bits 14..10 LFOF, bits 9..8 PLFOWS, bits 7..5 PLFOS,
+//!     bits 4..3 ALFOWS, bits 2..0 ALFOS
+//! 14  bits 6..3 ISEL, bits 2..0 IMXL
+//! 16  bits 15..13 DISDL, bits 12..8 DIPAN, bits 7..5 EFSDL, bits 4..0 EFPAN
+//!
+//! Common, from 400h:
+//! 400  bit 9 MEM4MB, bit 8 DAC18B, bits 7..4 VER, bits 3..0 MVOL
+//! 402  bits 8..7 RBL, bits 6..0 RBP (DSP ring buffer length and position)
+//! 404  MIDI input buffer and flags      406  MIDI output buffer
+//! 408  bits 15..11 MSLC (monitored slot), bits 10..7 CA (its address), read
+//! 412  DMEAL   414  DMEAH, DRGA   416  DGATE, DDIR, DEXE, DTLG (DMA)
+//! 418  bits 10..8 TACTL, bits 7..0 TIMA   41A  timer B   41C  timer C
+//! 41E  SCIEB  420  SCIPD  422  SCIRE (sound processor interrupts)
+//! 424  SCILV0  426  SCILV1  428  SCILV2 (interrupt level bits)
+//! 42A  MCIEB  42C  MCIPD  42E  MCIRE (main processor interrupts)
+//!
+//! DSP, from 700h:
+//! 700  COEF, 64 words (13 bits used)   780  MADRS, 32 words
+//! 800  MPRO, 128 steps of 4 words      C00  TEMP, 128 entries of 2 words
+//! E00  MEMS, 32 entries of 2 words     E80  MIXS, 16 entries of 2 words
+//! EC0  EFREG, 16 words                 EE0  EXTS, 2 words
+//! ```
+//!
+//! ## Behaviour and quirks
+//!
+//! 1. **Key on is latched.** Writing KYONB only stores the request; a write
+//!    with KYONEX set applies the stored requests of all 32 slots at once.
+//!    Official \[1].
+//! 2. **Pitch.** The phase step of a slot is `(1024 + FNS)` shifted by OCT,
+//!    a signed octave from -8 to +7, relative to 44.1 kHz at OCT 0 and FNS 0.
+//!    Official \[1].
+//! 3. **Envelope.** Attack, first decay, second decay and release, with a
+//!    10-bit attenuation, a decay level DL and key rate scaling KRS. The
+//!    rate-to-step tables are not printed in full in \[1]: U-4840.
+//! 4. **Low-frequency oscillator.** Four waveforms for pitch and amplitude
+//!    with separate depths. The frequency table is U-4841.
+//! 5. **FM.** MDXSL and MDYSL pick two entries of the sound stack, MDL scales
+//!    their average, and the result offsets the sample address. The rounding
+//!    is U-4842.
+//! 6. **DSP.** Each sample period runs the 128 steps of MPRO. Inputs come
+//!    from MEMS (delay memory reads), MIXS (slot sends) and EXTS (external
+//!    input); results go to TEMP, to delay memory through MADRS and the ring
+//!    buffer position, and to EFREG, which feeds the output mixer. Delay
+//!    memory words use a 16-bit floating format. Official \[1] for the
+//!    structure; the step encoding as decoded here is a reading to be
+//!    confirmed, and the number format and saturation points are U-4843.
+//! 7. **Timers.** Three 8-bit up-counters, each with a 3-bit prescaler of
+//!    the sample clock; an overflow sets bits 6, 7 and 8 of the interrupt
+//!    pending registers. Official \[1].
+//! 8. **Interrupts.** SCIPD / SCIEB / SCIRE serve the sound processor, with
+//!    the level of each source built from one bit of each SCILV register.
+//!    MCIPD / MCIEB / MCIRE serve the main side through the SCU. Official
+//!    \[1].
+//!
+//! ## Known unknowns
+//!
+//! - U-4840: envelope rate tables and key rate scaling.
+//! - U-4841: LFO frequency table and waveform phases.
+//! - U-4842: FM modulation scaling and rounding.
+//! - U-4843: DSP number format, step encoding details and saturation.
+//!
+//! (The four files are filed with the tickets that implement each part;
+//! only U-4843 is filed with this skeleton, which decodes the DSP memories.)
+//!
+//! ## References
+//!
+//! 1. Sega, *SCSP User's Manual*: register map, slot, DSP, timer and
+//!    interrupt chapters. Page numbers are owed (research ticket R-01 in
+//!    `docs/research/saturn/plan.md`).
+//! 2. Tower of Power, `docs/research/saturn/README.md` §6.
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
+
+extern crate alloc;
+
+use alloc::boxed::Box;
+use alloc::vec;
+
+use top_state::{StateError, Stateful, pod_struct};
+
+/// Number of slots.
+pub const SLOTS: usize = 32;
+/// 16-bit registers per slot that exist (offsets 00h to 16h).
+pub const SLOT_WORDS: usize = 12;
+/// Bytes between two slots in the register map.
+pub const SLOT_STRIDE: u32 = 0x20;
+/// Sound RAM size in bytes.
+pub const SOUND_RAM_BYTES: usize = 0x8_0000;
+/// Chip clocks per output sample.
+pub const CLOCKS_PER_SAMPLE: u32 = 512;
+/// DSP steps per sample.
+pub const DSP_STEPS: usize = 128;
+/// 16-bit common registers, from offset `400h` to `42Eh`.
+pub const COMMON_WORDS: usize = 24;
+
+/// Register offsets from the SCSP register base.
+pub mod reg {
+    /// First common register.
+    pub const COMMON: u32 = 0x400;
+    pub const MIDI_IN: u32 = 0x404;
+    pub const MIDI_OUT: u32 = 0x406;
+    pub const MONITOR: u32 = 0x408;
+    pub const DMEAL: u32 = 0x412;
+    pub const DMEAH: u32 = 0x414;
+    pub const DGATE: u32 = 0x416;
+    pub const TIMER_A: u32 = 0x418;
+    pub const TIMER_B: u32 = 0x41A;
+    pub const TIMER_C: u32 = 0x41C;
+    pub const SCIEB: u32 = 0x41E;
+    pub const SCIPD: u32 = 0x420;
+    pub const SCIRE: u32 = 0x422;
+    pub const SCILV0: u32 = 0x424;
+    pub const SCILV1: u32 = 0x426;
+    pub const SCILV2: u32 = 0x428;
+    pub const MCIEB: u32 = 0x42A;
+    pub const MCIPD: u32 = 0x42C;
+    pub const MCIRE: u32 = 0x42E;
+    pub const COEF: u32 = 0x700;
+    pub const MADRS: u32 = 0x780;
+    pub const MPRO: u32 = 0x800;
+    pub const TEMP: u32 = 0xC00;
+    pub const MEMS: u32 = 0xE00;
+    pub const MIXS: u32 = 0xE80;
+    pub const EFREG: u32 = 0xEC0;
+    pub const EXTS: u32 = 0xEE0;
+    /// One past the last register.
+    pub const END: u32 = 0xEE4;
+}
+
+/// Interrupt source bits of the pending, enable and reset registers.
+/// Official \[1].
+pub mod interrupt {
+    pub const EXTERNAL0: u16 = 1 << 0;
+    pub const EXTERNAL1: u16 = 1 << 1;
+    pub const EXTERNAL2: u16 = 1 << 2;
+    pub const MIDI_IN: u16 = 1 << 3;
+    pub const DMA_END: u16 = 1 << 4;
+    /// Set by software (the CPU-manual interrupt).
+    pub const MANUAL: u16 = 1 << 5;
+    pub const TIMER_A: u16 = 1 << 6;
+    pub const TIMER_B: u16 = 1 << 7;
+    pub const TIMER_C: u16 = 1 << 8;
+    pub const MIDI_OUT: u16 = 1 << 9;
+    /// Raised once per sample.
+    pub const SAMPLE: u16 = 1 << 10;
+    /// Every bit that exists.
+    pub const ALL: u16 = 0x07FF;
+}
+
+/// Loop mode, slot word 00 bits 6..5. Official \[1].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Loop {
+    Off,
+    Forward,
+    Reverse,
+    Alternating,
+}
+
+/// Sound source, slot word 00 bits 8..7. Official \[1].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Source {
+    /// Samples from sound RAM.
+    SoundRam,
+    /// The internal noise generator.
+    Noise,
+    /// Silence (all zero), useful for a pure FM operator.
+    Zero,
+    /// Code 3, which \[1] does not define.
+    Undefined,
+}
+
+/// The registers of one slot, as written. Word `i` is the register at
+/// offset `2 * i`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SlotRegisters {
+    pub words: [u16; SLOT_WORDS],
+}
+
+pod_struct!(SlotRegisters {
+    1 => words: [u16; SLOT_WORDS],
+});
+
+impl SlotRegisters {
+    /// The stored key-on request (KYONB).
+    #[must_use]
+    pub const fn key_on(&self) -> bool {
+        self.words[0] & 0x0800 != 0
+    }
+
+    #[must_use]
+    pub const fn source(&self) -> Source {
+        match (self.words[0] >> 7) & 3 {
+            0 => Source::SoundRam,
+            1 => Source::Noise,
+            2 => Source::Zero,
+            _ => Source::Undefined,
+        }
+    }
+
+    #[must_use]
+    pub const fn loop_mode(&self) -> Loop {
+        match (self.words[0] >> 5) & 3 {
+            0 => Loop::Off,
+            1 => Loop::Forward,
+            2 => Loop::Reverse,
+            _ => Loop::Alternating,
+        }
+    }
+
+    /// Samples are 8 bits wide (otherwise 16).
+    #[must_use]
+    pub const fn pcm8(&self) -> bool {
+        self.words[0] & 0x0010 != 0
+    }
+
+    /// Start address in sound RAM, 20 bits.
+    #[must_use]
+    pub fn start_address(&self) -> u32 {
+        (u32::from(self.words[0] & 0xF) << 16) | u32::from(self.words[1])
+    }
+
+    /// Loop start and loop end, in samples from the start address.
+    #[must_use]
+    pub const fn loop_points(&self) -> (u16, u16) {
+        (self.words[2], self.words[3])
+    }
+
+    /// Attack, first decay, second decay and release rates, 5 bits each.
+    #[must_use]
+    pub const fn rates(&self) -> (u16, u16, u16, u16) {
+        (
+            self.words[4] & 0x1F,
+            (self.words[4] >> 6) & 0x1F,
+            (self.words[4] >> 11) & 0x1F,
+            self.words[5] & 0x1F,
+        )
+    }
+
+    /// Decay level, 5 bits, and key rate scaling, 4 bits.
+    #[must_use]
+    pub const fn decay_level_and_scaling(&self) -> (u16, u16) {
+        ((self.words[5] >> 5) & 0x1F, (self.words[5] >> 10) & 0xF)
+    }
+
+    /// Total level, 8 bits of attenuation.
+    #[must_use]
+    pub const fn total_level(&self) -> u16 {
+        self.words[6] & 0xFF
+    }
+
+    /// Octave, a signed 4-bit value, and frequency number, 11 bits.
+    #[must_use]
+    pub const fn pitch(&self) -> (i8, u16) {
+        let octave = ((self.words[8] >> 11) & 0xF).to_be_bytes()[1];
+        // Sign-extend the 4-bit field.
+        let signed = i8::from_be_bytes([if octave & 8 == 0 {
+            octave
+        } else {
+            octave | 0xF0
+        }]);
+        (signed, self.words[8] & 0x7FF)
+    }
+
+    /// Direct send level (3 bits) and pan (5 bits), effect send level and pan.
+    #[must_use]
+    pub const fn sends(&self) -> (u16, u16, u16, u16) {
+        (
+            (self.words[11] >> 13) & 7,
+            (self.words[11] >> 8) & 0x1F,
+            (self.words[11] >> 5) & 7,
+            self.words[11] & 0x1F,
+        )
+    }
+}
+
+/// Registers and DSP memories. Playback state of the slots (phase, envelope
+/// stage and level, LFO phase, the sound stack) joins with the tickets that
+/// implement it (SCSP-02 onwards).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ScspState {
+    pub slots: [SlotRegisters; SLOTS],
+    /// Common registers, word `i` at offset `400h + 2 * i`.
+    pub common: [u16; COMMON_WORDS],
+    pub coef: [u16; 64],
+    pub madrs: [u16; 32],
+    pub mpro: [[u16; 4]; DSP_STEPS],
+    pub temp: [i32; 128],
+    pub mems: [i32; 32],
+    pub mixs: [i32; 16],
+    pub efreg: [i16; 16],
+    pub exts: [i16; 2],
+    /// Timer counters A, B and C.
+    pub timers: [u8; 3],
+    /// Sample clocks since each timer's prescaler last overflowed.
+    pub prescalers: [u8; 3],
+}
+
+pod_struct!(ScspState {
+    1 => slots: [SlotRegisters; SLOTS],
+    2 => common: [u16; COMMON_WORDS],
+    3 => coef: [u16; 64],
+    4 => madrs: [u16; 32],
+    5 => mpro: [[u16; 4]; DSP_STEPS],
+    6 => temp: [i32; 128],
+    7 => mems: [i32; 32],
+    8 => mixs: [i32; 16],
+    9 => efreg: [i16; 16],
+    10 => exts: [i16; 2],
+    11 => timers: [u8; 3],
+    12 => prescalers: [u8; 3],
+});
+
+impl ScspState {
+    /// All registers and DSP memories zero. \[1] gives no reset values for
+    /// most of them; the sound driver initialises the chip.
+    #[must_use]
+    pub const fn power_on() -> Self {
+        Self {
+            slots: [SlotRegisters {
+                words: [0; SLOT_WORDS],
+            }; SLOTS],
+            common: [0; COMMON_WORDS],
+            coef: [0; 64],
+            madrs: [0; 32],
+            mpro: [[0; 4]; DSP_STEPS],
+            temp: [0; 128],
+            mems: [0; 32],
+            mixs: [0; 16],
+            efreg: [0; 16],
+            exts: [0; 2],
+            timers: [0; 3],
+            prescalers: [0; 3],
+        }
+    }
+
+    /// The common register at `offset` (`400h` to `42Eh`).
+    #[must_use]
+    pub const fn common_at(&self, offset: u32) -> u16 {
+        self.common[((offset - reg::COMMON) as usize / 2) % COMMON_WORDS]
+    }
+
+    /// Master volume, 4 bits.
+    #[must_use]
+    pub const fn master_volume(&self) -> u16 {
+        self.common[0] & 0xF
+    }
+
+    /// The interrupt level (0..=7) of sound processor source `bit` (0..=10),
+    /// built from one bit of each SCILV register. Sources 7 and above share
+    /// the bits of source 7. Official \[1].
+    #[must_use]
+    pub const fn sound_interrupt_level(&self, bit: u32) -> u16 {
+        let shift = if bit > 7 { 7 } else { bit };
+        let level0 = (self.common_at(reg::SCILV0) >> shift) & 1;
+        let level1 = (self.common_at(reg::SCILV1) >> shift) & 1;
+        let level2 = (self.common_at(reg::SCILV2) >> shift) & 1;
+        level0 | (level1 << 1) | (level2 << 2)
+    }
+}
+
+/// Where a register offset lands.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Target {
+    /// Slot number and word index.
+    Slot(usize, usize),
+    /// Index into the common registers.
+    Common(usize),
+    Coef(usize),
+    Madrs(usize),
+    /// Step and word within the step.
+    Mpro(usize, usize),
+    /// Entry and half (0 = low word, 1 = high word); the layout of the two
+    /// halves is part of U-4843.
+    Temp(usize, usize),
+    Mems(usize, usize),
+    Mixs(usize, usize),
+    Efreg(usize),
+    Exts(usize),
+    /// No register (U-4801 for the bus value).
+    None,
+}
+
+/// Decode a register offset (0 to `EE3h`).
+#[must_use]
+pub const fn target(offset: u32) -> Target {
+    let word = (offset / 2) as usize;
+    match offset {
+        0x000..=0x3FF => {
+            let index = word % (SLOT_STRIDE as usize / 2);
+            if index < SLOT_WORDS {
+                Target::Slot(word / (SLOT_STRIDE as usize / 2), index)
+            } else {
+                Target::None
+            }
+        }
+        0x400..=0x42F => Target::Common(word - 0x200),
+        0x700..=0x77F => Target::Coef(word - 0x380),
+        0x780..=0x7BF => Target::Madrs(word - 0x3C0),
+        0x800..=0xBFF => Target::Mpro((word - 0x400) / 4, (word - 0x400) % 4),
+        0xC00..=0xDFF => Target::Temp((word - 0x600) / 2, (word - 0x600) % 2),
+        0xE00..=0xE7F => Target::Mems((word - 0x700) / 2, (word - 0x700) % 2),
+        0xE80..=0xEBF => Target::Mixs((word - 0x740) / 2, (word - 0x740) % 2),
+        0xEC0..=0xEDF => Target::Efreg(word - 0x760),
+        0xEE0..=0xEE3 => Target::Exts(word - 0x770),
+        _ => Target::None,
+    }
+}
+
+/// Board identity of the fitted SCSP. Nothing varies between consoles that
+/// this model knows of.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Config;
+
+/// The SCSP.
+#[derive(Clone, Debug)]
+pub struct Scsp {
+    config: Config,
+    state: Box<ScspState>,
+    sound_ram: Box<[u8]>,
+}
+
+impl Scsp {
+    /// A chip with cleared sound RAM. The power-on contents are undefined on
+    /// hardware; integration replaces the zero fill with the project's
+    /// seeded fill.
+    #[must_use]
+    pub fn new(config: Config) -> Self {
+        Self {
+            config,
+            state: Box::new(ScspState::power_on()),
+            sound_ram: vec![0; SOUND_RAM_BYTES].into_boxed_slice(),
+        }
+    }
+
+    #[must_use]
+    pub fn state(&self) -> &ScspState {
+        &self.state
+    }
+
+    #[must_use]
+    pub fn sound_ram(&self) -> &[u8] {
+        &self.sound_ram
+    }
+
+    pub fn sound_ram_mut(&mut self) -> &mut [u8] {
+        &mut self.sound_ram
+    }
+
+    /// Word write of a slot or common register, or of a DSP coefficient,
+    /// address or program word. Writes to the DSP work memories (TEMP, MEMS,
+    /// MIXS, EFREG, EXTS) and the side effects of the common registers
+    /// (key-on execute, timers, interrupt reset, DMA start) are not modelled
+    /// yet (tickets SCSP-02, SCSP-07, SCSP-08, SCSP-09): the value is stored
+    /// where a plain register exists and otherwise dropped.
+    pub fn write(&mut self, offset: u32, value: u16) {
+        let s = &mut *self.state;
+        match target(offset) {
+            Target::Slot(slot, word) => s.slots[slot].words[word] = value,
+            Target::Common(word) => s.common[word] = value,
+            Target::Coef(index) => s.coef[index] = value,
+            Target::Madrs(index) => s.madrs[index] = value,
+            Target::Mpro(step, word) => s.mpro[step][word] = value,
+            Target::Efreg(_)
+            | Target::Exts(_)
+            | Target::Temp(..)
+            | Target::Mems(..)
+            | Target::Mixs(..)
+            | Target::None => {}
+        }
+    }
+
+    /// Word read of a plain register. The DSP work memories and offsets
+    /// with no register return `None` (U-4801, U-4843).
+    #[must_use]
+    pub fn read(&self, offset: u32) -> Option<u16> {
+        let s = &*self.state;
+        match target(offset) {
+            Target::Slot(slot, word) => Some(s.slots[slot].words[word]),
+            Target::Common(word) => Some(s.common[word]),
+            Target::Coef(index) => Some(s.coef[index]),
+            Target::Madrs(index) => Some(s.madrs[index]),
+            Target::Mpro(step, word) => Some(s.mpro[step][word]),
+            Target::Efreg(index) => Some(u16::from_be_bytes(s.efreg[index].to_be_bytes())),
+            Target::Exts(index) => Some(u16::from_be_bytes(s.exts[index].to_be_bytes())),
+            Target::Temp(..) | Target::Mems(..) | Target::Mixs(..) | Target::None => None,
+        }
+    }
+}
+
+impl Stateful for Scsp {
+    type Scalars = ScspState;
+    type Config = Config;
+    /// Provisional: the tag is assigned at integration (plan decision D16).
+    const CHUNK: [u8; 4] = *b"SCSP";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &Self::Config {
+        &self.config
+    }
+
+    fn save_scalars(&self, out: &mut Self::Scalars) {
+        *out = *self.state;
+    }
+
+    fn load_scalars(&mut self, source: &Self::Scalars) {
+        *self.state = *source;
+    }
+
+    fn validate(_: &Self::Scalars, _: &Self::Config) -> Result<(), StateError> {
+        // Every register word is a plain latch here; the playback state that
+        // needs range checks joins with ticket SCSP-02.
+        Ok(())
+    }
+}

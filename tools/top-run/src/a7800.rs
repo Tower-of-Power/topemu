@@ -84,6 +84,7 @@ impl Options {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     let (path, opts) = Options::parse(args)?;
     let source = Source::file(path);

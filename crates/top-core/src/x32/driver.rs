@@ -9,6 +9,7 @@ use top_bus::{
 use top_state::{StateError, pod_struct};
 use top_time::Time;
 
+use crate::md::{ExpansionSide, NoExpansion};
 use crate::{ArbiterId, Exec, Execution, MdExt, System};
 #[cfg(test)]
 use crate::{ResourceTable, exec::SchedulerPath};
@@ -577,28 +578,19 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
                 (true, true) => machine.run_cooperative::<_, true>(exec, from),
                 #[cfg(test)]
                 (false, false) if slot == CartridgeSlot::PagedRam => {
-                    machine.serial::<true, false>().run_adapter::<false, _>(
-                        exec,
-                        from,
-                        exec.target,
-                        None,
-                    );
+                    machine
+                        .serial::<true, false>()
+                        .run_adapter::<NoExpansion, _>(exec, from, exec.target, None);
                 }
                 (false, false) => {
-                    machine.serial::<false, false>().run_adapter::<false, _>(
-                        exec,
-                        from,
-                        exec.target,
-                        None,
-                    );
+                    machine
+                        .serial::<false, false>()
+                        .run_adapter::<NoExpansion, _>(exec, from, exec.target, None);
                 }
                 (false, true) => {
-                    machine.serial::<true, true>().run_adapter::<false, _>(
-                        exec,
-                        from,
-                        exec.target,
-                        None,
-                    );
+                    machine
+                        .serial::<true, true>()
+                        .run_adapter::<NoExpansion, _>(exec, from, exec.target, None);
                 }
             }
             machine.md.materialize_adapter(exec);
@@ -656,7 +648,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
             if GRID {
                 machine
                     .serial::<false, false>()
-                    .deliver_inputs::<false, _>(exec, at);
+                    .deliver_inputs::<NoExpansion, _>(exec, at);
                 if exec.device_stop.is_some() {
                     return;
                 }
@@ -1378,7 +1370,7 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
                 && self.comm_cycle.timing().end.is_none())
     }
 
-    fn deliver_inputs<const CD: bool, X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
+    fn deliver_inputs<E: ExpansionSide, X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
         if self.x.receiver.failed() {
             exec.stop_device(
                 at,
@@ -1393,7 +1385,7 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             sources |= super::map::Encoder::VRES;
         }
         let delivery =
-            super::input::deliver_board::<CD>(&mut self.x.receiver, &mut self.x.fifo, at, sources);
+            super::input::deliver_board::<E>(&mut self.x.receiver, &mut self.x.fifo, at, sources);
         for source in [1, 4, 8] {
             if sources & source != 0 {
                 self.raise_register_source(exec, at, source);
@@ -2746,7 +2738,7 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
     }
 
     #[allow(clippy::too_many_lines)] // Keep the X/M equality group and exclusive MD window in phase order.
-    pub(crate) fn run_adapter<const CD: bool, X: Exec>(
+    pub(crate) fn run_adapter<E: ExpansionSide, X: Exec>(
         &mut self,
         exec: &mut Execution<'_, X>,
         mut from: u64,
@@ -2758,7 +2750,7 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
 
         // Chip mutation generations survive re-entry. Observer/table/policy
         // changes start a new epoch; restore invalidates the owning leaves.
-        if !CD {
+        if !E::SLICES_TIME {
             self.x.begin_serial(exec);
         }
         // A private empty interval survives passive tails. Any real M entry
@@ -2775,7 +2767,7 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             }
             let external_irq = self.irq_edges.contains(&Some(from));
             if GRID {
-                self.deliver_inputs::<CD, _>(exec, from);
+                self.deliver_inputs::<E, _>(exec, from);
             }
             if exec.device_stop.is_some_and(|stop| stop.at.edge <= from) {
                 return from;
@@ -2809,7 +2801,7 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
                     [self.map.irq.fm; 2]
                 }));
             }
-            if !CD
+            if !E::SLICES_TIME
                 && !PEER
                 && let Some(end) = self.owner_window(exec, from)
             {
@@ -2821,7 +2813,7 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             let prefix_scope =
                 crate::profile::calendar_sample(prefix_hooks, crate::profile::Stage::XPrefix, from);
             let cached_empty = m_empty_until > from;
-            let (m_local_floor, m_stable) = if CD {
+            let (m_local_floor, m_stable) = if E::SLICES_TIME {
                 (from, false)
             } else if cached_empty {
                 #[cfg(any(debug_assertions, feature = "calendar-verify"))]
@@ -3227,7 +3219,7 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
                         exec.exec.hooks(),
                         crate::profile::Stage::Scheduler,
                     );
-                    if CD {
+                    if E::SLICES_TIME {
                         cursor = self.md.run_32xcd::<_, false, PRO>(
                             exec,
                             start,
@@ -3434,7 +3426,7 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
                     self.x.receiver.command(irq_edge, self.map.irq.command());
                 }
                 if let Some((released, at)) = reset {
-                    if CD && !released {
+                    if E::SLICES_TIME && !released {
                         self.map.irq.reset_sh_irqs();
                     }
                     self.x.receiver.reset(at, released);
@@ -3463,7 +3455,7 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             if peer != from {
                 self.x.pair.run(exec, cursor);
             }
-            if CD {
+            if E::SLICES_TIME {
                 self.reconcile_open_grants();
             }
             if !GRID && self.map.irq != irq_before && !self.overlay.is_empty() {

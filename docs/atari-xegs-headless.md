@@ -70,4 +70,12 @@ address `0xA000` with `bank == 3`, or `0xC000` with `in_os`. See
 [Atari XEGS expressions](debug-expressions.md#atari-xegs).
 
 Last-writer tracking covers DRAM and the four PIA registers. The debugger's
-map view lists what each address range reaches. SALLY and ANTIC share it.
+map view lists what each address range reaches. SALLY and ANTIC share it. On the
+desktop it is the **PIA and map** tab.
+
+Edits, freezes and the memory search work on DRAM, including the part a ROM
+covers. An edit through the CPU bus is refused where a ROM or a chip answers.
+The ROM views are read-only and show each fitted ROM whole, mapped or not.
+
+The display list, DMA, GTIA and POKEY views are the Atari 5200's. A PAL field
+has 312 lines in them. Muting a POKEY channel changes host playback only.

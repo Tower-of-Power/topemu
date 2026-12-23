@@ -154,6 +154,19 @@ pub(super) fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>,
                 if at >= end {
                     break;
                 }
+                #[cfg(feature = "jag-play-stats")]
+                if let Some(stats) = &mut machine.board.play_counters {
+                    let count = if video_at <= at {
+                        &mut stats.edges.video
+                    } else if at >= due {
+                        &mut stats.edges.peripheral
+                    } else if at == device {
+                        &mut stats.edges.bus
+                    } else {
+                        &mut stats.edges.actor
+                    };
+                    *count = count.saturating_add(1);
+                }
                 if at == video_at || at == effect || machine.board.state.reset == Some(at) {
                     video::advance(&mut machine.board, period, at, &mut machine.av.video);
                 }
@@ -216,9 +229,15 @@ fn actor_budget<H: Hooks>(
                 video: &mut machine.av.video,
                 reschedule: false,
             };
-            spare.play_run(until.div_ceil(period), cache, &mut port);
+            let stop = spare.play_run(until.div_ceil(period), cache, &mut port);
             hooks.work(risc(variant), spare.now() - was);
             core::mem::swap(risc_core(board, variant), spare);
+            #[cfg(feature = "jag-play-stats")]
+            if let Some(stats) = &mut board.play_counters {
+                stats.stops.count(stop);
+            }
+            #[cfg(not(feature = "jag-play-stats"))]
+            let _ = stop;
         }
         until = until.min(deadline(0, core_clock(board, variant).max(clock), period));
     }

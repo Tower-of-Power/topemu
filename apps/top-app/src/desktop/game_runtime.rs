@@ -2,7 +2,9 @@
 use std::{fs, io, sync::mpsc, time::Instant};
 use top_host_api::{DebugError, EffectKind, MessageTarget, RunOutcome, StepUnit};
 use top_i18n::t;
-use top_runtime::{Clock, Command, CommandError, Event, Reply, atomic_replace, input};
+use top_runtime::{
+    Clock, Command, CommandError, Event, Reply, atomic_replace, input, movie::MovieRefusal,
+};
 use top_session::M68K;
 use top_ui::{
     debugger::{self, View, ViewRequest},
@@ -63,6 +65,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.debugger.clear_tools();
             self.show_debugger = false;
             self.debugger.close_memory_windows();
+            self.debugger.close_watch_overlay();
             if self.vdp_viewers.any_open() {
                 self.vdp_viewers.close_all();
             }
@@ -145,7 +148,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let memory_open = self.debugger.memory_windows_open();
         let request = if self.show_debugger {
             Some(self.debugger.view_request())
-        } else if memory_open || self.debugger.console_open() {
+        } else if memory_open || self.debugger.console_open() || self.debugger.watch_overlay_open()
+        {
             Some(self.debugger.memory_view_request())
         } else {
             None
@@ -538,6 +542,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         };
                         self.report(message);
                     }
+                    (_, Ok(Reply::Movie(movie))) => self.save_movie(&movie),
+                    // Nothing was recording any more when the game closed.
+                    (
+                        Some(Pending::MovieAtClose),
+                        Err(CommandError::Movie(MovieRefusal::Idle)),
+                    ) => {}
+                    (_, Err(CommandError::Movie(refusal))) => self.report(t!(
+                        "shell-notice-movie-refused",
+                        reason = refusal.to_string()
+                    )),
                     (Some(Pending::ExportBram(path)), Ok(Reply::State(bytes))) => {
                         match atomic_replace(&path, &bytes) {
                             Ok(()) => self.notify("Exported backup RAM".into(), 2.),
@@ -695,6 +709,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     _ => {}
                 }
             }
+            Event::Movie(event) => self.movie_event(event),
             Event::Stopped(stop) => {
                 let live_m92_error = game
                     .live_m92

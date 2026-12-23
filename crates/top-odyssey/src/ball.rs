@@ -166,7 +166,7 @@ mod tests {
         let mut previous = lag.millivolts();
         for _ in 0..100_000 {
             lag.step(4_000, LINE_TICKS, tau);
-            assert!(lag.millivolts() >= previous && lag.millivolts() <= 4_000);
+            assert!((previous..=4_000).contains(&lag.millivolts()));
             previous = lag.millivolts();
         }
         assert!(previous >= 3_999);

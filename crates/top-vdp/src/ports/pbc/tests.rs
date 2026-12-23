@@ -401,9 +401,9 @@ fn version_3_images_continue_like_a_fresh_run() {
                     );
                 }
                 assert_eq!(a.slots, b.slots);
-                assert!(a.dots == b.dots);
+                assert_eq!(a.dots, b.dots);
                 assert_eq!(old.pbc().0.bytes(), fresh.pbc().0.bytes());
-                assert!(old.scalars() == fresh.scalars());
+                assert_eq!(old.scalars(), fresh.scalars());
             }
         }
     }

@@ -46,9 +46,9 @@
 //! | EXT port | The same `top_io` port model; no EXT-only unit is implemented | `top_io::PortId::Ext` |
 //!
 //! The `Md` composition covers the console with a native cartridge or the
-//! Power Base Converter. The add-ons are separate hand-written compositions,
-//! `S32x`, `MdCd` and `S32xCd`. Their machine is a `tower::Tower`: an
-//! [`MdMachine`] with the unit of each edge.
+//! Power Base Converter. `S32x`, `MdCd` and `S32xCd` add the units. All four
+//! are a `tower::TowerOf` a unit per edge, and each has its own `tower::Shape`.
+//! The machine of the last three is a `tower::Tower`.
 
 mod adapter;
 mod attached;
@@ -60,7 +60,7 @@ mod tower;
 pub(crate) use adapter::AdapterWindow;
 pub(crate) use attached::{ConsoleSlot, NoExpansion};
 pub(crate) use cd_adapter::CdPort;
-pub(crate) use tower::Tower;
+pub(crate) use tower::{ExpansionSide, Shape, SlotSide, Tower, TowerOf};
 mod board;
 mod chips;
 pub(crate) use crate::cpu_identity::{continuation_identity, initial_main};
@@ -114,7 +114,7 @@ use top_state::{MemBlock, Pod, Put, StateError, Stateful};
 use top_time::{ClockDef, DomainId, DomainTimebase, Epoch, M68000_TICKS, Ratio, Time, Z80_TICKS};
 use top_z80::{Silicon, Z80, Z80Config};
 
-use crate::exec::{Composition, Execution, SubmitError, System, TableKind, static_table};
+use crate::exec::{Execution, SubmitError, System, TableKind, static_table};
 use crate::{MasterSlot, Resource, ResourceTable};
 
 use board::BoardState;
@@ -272,11 +272,14 @@ pub(crate) fn route_requirements() -> Result<[u8; Resource::COUNT], StateError> 
 }
 
 /// Plain Mega Drive composition.
-pub struct Md;
+pub type Md = TowerOf<ConsoleSlot, NoExpansion>;
 
-impl Composition for Md {
+impl Shape for (ConsoleSlot, NoExpansion) {
     type Machine = MdMachine;
-    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
+
+    fn console(machine: &MdMachine) -> &MdMachine {
+        machine
+    }
 
     fn table(kind: TableKind) -> &'static ResourceTable {
         match kind {
@@ -286,19 +289,16 @@ impl Composition for Md {
         }
     }
 
-    fn master_rank(machine: &Self::Machine, master: u8) -> u8 {
-        rank(master, machine.island.board.config.reverse_priority)
-    }
-
     fn scalar_seed(machine: &Self::Machine) -> MdScalars {
         machine.seed()
     }
 
-    fn device_can_stop(_machine: &Self::Machine) -> bool {
-        true
-    }
-
-    fn run<X: crate::Exec>(machine: &mut Self::Machine, exec: &mut Execution<'_, X>, from: u64) {
+    fn enter<X: crate::Exec>(
+        machine: &mut Self::Machine,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+        _target: Time,
+    ) -> Result<(), (Time, crate::RunFault)> {
         machine.settle_guest_diagnostics(from);
         if exec.exact() && machine.video_hacks_at().used(HackId::SvpClockMultiplier) {
             exec.stop_device(
@@ -308,7 +308,7 @@ impl Composition for Md {
                     VideoHacks::STRICT.with(HackId::SvpClockMultiplier, true),
                 ),
             );
-            return;
+            return Ok(());
         }
         machine.chips.console.observation = 0;
         if machine.island.board.pbc {
@@ -325,6 +325,7 @@ impl Composition for Md {
         if let Some((at, error)) = machine.device_error() {
             exec.stop_device(at, VDP_FAULT_SOURCE, error);
         }
+        Ok(())
     }
 }
 

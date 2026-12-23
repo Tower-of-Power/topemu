@@ -548,6 +548,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             {
                 self.show_debugger = true;
             }
+            if !status_model.integrity
+                && self.audience.is_developer()
+                && let Some(game) = &self.game
+            {
+                self.debugger.show_watch_overlay(ui, &game.view);
+            }
             if self
                 .hack_browser
                 .as_mut()
@@ -1109,6 +1115,7 @@ fn status_bar<'a>(
         });
         model.no_disc = game.is_some_and(|game| game.no_disc);
         model.patched_rom = game.is_some_and(|game| game.patched.is_some());
+        model.can_record_movie = game.is_some_and(super::movies::can_record);
         model.sms_vdp = game.is_some_and(|game| {
             game.hosted.is_none()
                 && matches!(

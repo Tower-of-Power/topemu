@@ -6,6 +6,21 @@
 - **Input:** the [research note](README.md). Read its provenance paragraph first: most board facts are still `recalled`.
 - **Status:** proposal. No GitHub issue exists; the ticket list below is the input for the epic.
 
+## Status after the first run (2026-12-23)
+
+Merged, all outside the workspace `members` list and **never compiled or
+tested** (only `rustfmt --edition 2024 --check` was run):
+
+| Crate | What exists | Tickets touched | What is owed |
+|---|---|---|---|
+| `crates/top-ppc` | Register model with the state derive, decode tables for 188 mnemonics, exception entry, BAT and TLB structures, a bus trait with a fault result, an instruction-stepped executor for the integer, branch, load and store, string and system instructions, a base-mnemonic disassembler | C-1, C-2, first cut of C-3..C-20, C-25 | Join the workspace and build; check every opcode number and mask against the manual's appendix (C-26); floating point (needs K1); timing table; trace and breakpoint exceptions; `Stateful` implementation and schema rows |
+| `crates/top-pippin` | Models, RAM and ROM placement, RAM and ROM behind the `top-ppc` bus, pixel formats and line scan-out | B-1, the established part of B-2 and B-19 | Everything behind the I/O controller, which waits for R-MAP; machine tag and memory block identity |
+
+Unknown files written: U-5001..U-5010, U-5020..U-5022, U-5025,
+U-5040..U-5043. Nothing else of the ticket list was started. No
+`top-machine-pippin` crate exists: it needs the kernel interface, and
+writing that without a compiler was judged unsafe.
+
 ## Summary
 
 The Pippin is a PowerPC Macintosh in a console case. Its games are Macintosh

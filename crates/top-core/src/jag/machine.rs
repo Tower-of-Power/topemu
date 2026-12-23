@@ -1069,6 +1069,8 @@ impl System<Jag> {
             blitter: board.blitter.stats.as_ref()?.totals,
             object_processor: counters.object_processor,
             cpu: counters.cpu,
+            edges: counters.edges,
+            stops: counters.stops,
         })
     }
 
@@ -1085,10 +1087,22 @@ impl System<Jag> {
         self.jag_play_fallback_stats().map(|stats| stats.blitter)
     }
 
+    /// Whether the machine started from the boot ROM that TopEmu carries.
+    #[must_use]
+    pub fn jag_uses_open_boot(&self) -> bool {
+        self.machine.sys.params.console == super::Console::TopEmu
+    }
+
     /// Whether this machine was started as a development sideload.
     #[must_use]
     pub fn jag_is_sideload(&self) -> bool {
         self.machine.sys.sideload.is_some()
+    }
+
+    /// The board of the fitted cartridge.
+    #[must_use]
+    pub fn jag_cartridge_board(&self) -> super::CartridgeBoard {
+        self.machine.sys.params.cart_board
     }
 
     /// Whether the upload has replaced the console ROM's execution.

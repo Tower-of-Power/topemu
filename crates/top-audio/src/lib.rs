@@ -77,23 +77,23 @@
 //! enables and gain choices are presentation settings.
 //!
 //! ```text
-//! Key          Profile                     PSG%  FM/PSG  MDFourier recording
-//! model1_va3   Model 1 VA3 (US headphones)  100   1.181   A-MD1UTVA3-M192.flac
-//! model1_va1   Model 1 VA1 (Japan)          99    1.195   A-MD1JJVA1_M192.flac
-//! model1_va2   Model 1 VA2 (US)             91    1.300   MJ-MD1UTVA2-LA.flac
-//! model1_va6_jp Model 1 VA6 (Japan)         94    1.252   A-MD1JJVA6_M192.flac
-//! model1_va6_us Model 1 VA6 (US, Japan-built) 99  1.188   A-MD1UJVA6-M192.flac
-//! model1_va65  Model 1 VA6.5 (US)           95    1.244   MJ-MD1UJVA65-LA.flac
-//! model1_va7   Model 1 VA7 (US)             93    1.274   MJ-MD1UJVA7-LA.flac
-//! model2_va0   Model 2 VA0                  79    1.488   MJ-MD2UJVA0-LA.flac
-//! model2_va1   Model 2 VA1                  80    1.474   MJ-MD2UTVA1-LA.flac
-//! model2_va18  Model 2 VA1.8                88    1.349   A-MD2UCVA18_M192.flac
-//! model2_va23  Model 2 VA2.3                70    1.681   MJ-MD2UHVA23-LA.flac
-//! model2_va3   Model 2 VA3                  79    1.494   MJ-MD2UCVA3-LA.flac
-//! model2_va4   Model 2 VA4                  92    1.289   MJ-MD2UCVA4-LA.flac
-//! nomad        Nomad (headphones)           82    1.446   A-NMUT_M192.flac
-//! xeye         JVC X'Eye (DIN)              79    1.495   SCD/JVC_XEye-DIN.flac
-//! cdx          Sega CDX (DIN)               59    2.003   SCD/Sega-CDX-DIN.flac
+//! Key           Profile                       PSG%  FM/PSG  Output      MDFourier recording
+//! model1_va3    Model 1 VA3 (US headphones)    100  1.181   headphones  A-MD1UTVA3-M192.flac
+//! model1_va1    Model 1 VA1 (Japan)             99  1.195   headphones  A-MD1JJVA1_M192.flac
+//! model1_va2    Model 1 VA2 (US)                91  1.300   not stated  MJ-MD1UTVA2-LA.flac
+//! model1_va6_jp Model 1 VA6 (Japan)             94  1.252   headphones  A-MD1JJVA6_M192.flac
+//! model1_va6_us Model 1 VA6 (US, Japan-built)   99  1.188   headphones  A-MD1UJVA6-M192.flac
+//! model1_va65   Model 1 VA6.5 (US)              95  1.244   not stated  MJ-MD1UJVA65-LA.flac
+//! model1_va7    Model 1 VA7 (US)                93  1.274   not stated  MJ-MD1UJVA7-LA.flac
+//! model2_va0    Model 2 VA0                     79  1.488   not stated  MJ-MD2UJVA0-LA.flac
+//! model2_va1    Model 2 VA1                     80  1.474   not stated  MJ-MD2UTVA1-LA.flac
+//! model2_va18   Model 2 VA1.8                   88  1.349   AV          A-MD2UCVA18_M192.flac
+//! model2_va23   Model 2 VA2.3                   70  1.681   not stated  MJ-MD2UHVA23-LA.flac
+//! model2_va3    Model 2 VA3                     79  1.494   not stated  MJ-MD2UCVA3-LA.flac
+//! model2_va4    Model 2 VA4                     92  1.289   not stated  MJ-MD2UCVA4-LA.flac
+//! nomad         Nomad (headphones)              82  1.446   headphones  A-NMUT_M192.flac
+//! xeye          JVC X'Eye (DIN)                 79  1.495   DIN         SCD/JVC_XEye-DIN.flac
+//! cdx           Sega CDX (DIN)                  59  2.003   DIN         SCD/Sega-CDX-DIN.flac
 //! ```
 //!
 //! Recordings: [2020 archive](https://junkerhq.net/MDFourier/files/MDFourier-Genesis-SegaCD-Recordings-14062020.zip)
@@ -101,6 +101,17 @@
 //! \[3\]. Note: `crates/top-session` still parses this preset table from
 //! the retained `docs/specs/md/audio-mix-profiles.md` via `include_str!`;
 //! keep the two in sync.
+//!
+//! Output is the connector each recording was taken from, where this
+//! header states it: headphones for the Model 1 VA1, VA3 and VA6 captures
+//! and AV for Model 2 VA1.8 (baseline table and board notes), and the
+//! connector already given in the profile name for the Nomad and the two
+//! DIN rows. For the eight `MJ-*` recordings it is not stated here and
+//! their file names carry no connector word, so the column does not guess.
+//! Headphone, AV and line outputs differ by more than a gain (U-0134), so
+//! each of those eight percentages describes an unidentified stereo output
+//! of its specimen until it is identified against the `MDFourier` board and
+//! connector table \[3\] (U-0007).
 //!
 //! ## Canonical MD output level
 //!
@@ -416,9 +427,15 @@ impl MdAudioMix {
     ///
     /// To reproduce the recording ratios, decode the June 2020 files \[3]
     /// at 48 kHz stereo. Mark the first rising sync edge. FM starts 40
-    /// NTSC fields later and lasts 96 notes of 20 fields each. Pair FM
-    /// blocks 43, 55 and 62 (zero-based) with PSG blocks 0, 1 and 2. Use
-    /// fields 5 inclusive through 11 exclusive in each block. Remove the
+    /// NTSC fields later and lasts 96 notes of 20 fields each. The PSG
+    /// run follows directly, so its first block starts 40 + 96 × 20 =
+    /// 1960 fields after that edge, also in 20-field blocks (output
+    /// filter spec, `docs/specs/md/output-filter.md:72`). Zero-based FM
+    /// block n therefore starts at field 40 + 20n and PSG block n at
+    /// field 1960 + 20n. Pair FM blocks 43, 55 and 62 with PSG blocks
+    /// 0, 1 and 2, which start at fields 900, 1140 and 1280 and at
+    /// fields 1960, 1980 and 2000. Use fields 5 inclusive through 11
+    /// exclusive of each block, counted from the block's start. Remove the
     /// mean, apply a Hann window, zero-pad to 131072 points and find the
     /// largest FFT magnitude bin within 3% of the fundamental without
     /// peak interpolation. Scale by 2 / window sum. At the middle pair

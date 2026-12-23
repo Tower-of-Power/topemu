@@ -120,6 +120,8 @@ pub struct A7800Session {
     battery: Option<Battery>,
     eeprom: Option<durable::EepromStore>,
     hsc: Option<durable::HscStore>,
+    /// The player was told that a save is detached.
+    detach_told: bool,
     movie: Option<A7800Movie>,
     capture: Capture,
     prediction_capture: Option<Capture>,
@@ -378,6 +380,7 @@ impl A7800Session {
             battery: None,
             eeprom,
             hsc: None,
+            detach_told: false,
             movie: None,
             capture: Capture::new(),
             prediction_capture: None,

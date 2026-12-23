@@ -11,8 +11,8 @@ use top_host_api::{
     StateToken, Time, cheat_entry, entry_list_with, wire::Entry,
 };
 use top_session::{
-    A2600Session, DebugSession, GgPairSession, GgSeat, GuardError, MediumIdentity, PauseHandle,
-    WriteAck, guarded_load,
+    A2600Session, DebugSession, Directory, GgPairSession, GgSeat, GuardError, MediumIdentity,
+    PauseHandle, WriteAck, guarded_load, inspect_slot,
 };
 use top_workbench::{Console, DigestScheme, DurableImage, Medium, ReplayLaw};
 
@@ -119,6 +119,7 @@ runtime_rewind!(
 runtime_rewind!(DebugSession, DebugSession::integrity_mode);
 runtime_rewind!(GgPairSession, GgPairSession::integrity_mode);
 runtime_rewind!(top_session::gb_pair::GbPairSession, no_integrity_gate);
+runtime_rewind!(top_session::gb_quad::GbQuadSession, no_integrity_gate);
 runtime_rewind!(
     top_session::SmsSession,
     top_session::SmsSession::integrity_mode
@@ -859,6 +860,31 @@ impl RuntimeSession for top_session::SnesSession {
     }
 }
 
+/// The user state of a session at a field boundary.
+pub(crate) fn checkpoint(session: &mut dyn RuntimeSession) -> Result<Vec<u8>, StateError> {
+    // A user save holds a picture. A machine that has run no field since
+    // power-on or since a load has none.
+    if session.slot_ready() {
+        session.save_user("")
+    } else {
+        save_file(session.core())
+    }
+}
+
+/// Load what [`checkpoint`] gave.
+pub(crate) fn restore(session: &mut dyn RuntimeSession, image: &[u8]) -> Result<(), GuardError> {
+    let result = session.load_user(image);
+    // Some sessions want the label and picture that `checkpoint` had to leave
+    // out. A refused load has changed nothing.
+    if matches!(result, Err(GuardError::Load(StateError::Invalid)))
+        && inspect_slot(image, &mut Directory::new(128)).is_err()
+    {
+        let source = StateSource::Bytes(image);
+        return guarded_load(session.core(), StateContext::File, source);
+    }
+    result
+}
+
 /// The core's File state, without the label and picture of a user save.
 pub(crate) fn save_file(core: &mut dyn CoreSession) -> Result<Vec<u8>, StateError> {
     let mut bytes = StateBytes(Vec::new());
@@ -1525,6 +1551,10 @@ impl RuntimeSession for top_session::A7800Session {
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
         self.acknowledge_battery(id, ack);
     }
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        top_session::A7800Session::take_save_notice(self)
+    }
+
     fn a7800_eeprom_write(&mut self) -> Option<(u64, Vec<u8>)> {
         let (write, base) = self.eeprom_write()?;
         Some(save_image(write, base))
@@ -2192,6 +2222,10 @@ impl RuntimeSession for top_session::GbSession {
         Some((write.id(), write.into_bytes()))
     }
 
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        top_session::GbSession::take_save_notice(self)
+    }
+
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
         self.acknowledge_save(id, ack);
     }
@@ -2507,6 +2541,10 @@ impl RuntimeSession for top_session::LynxSession {
         Some(save_image(&write, self.persisted_save(store)))
     }
 
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        top_session::LynxSession::take_save_notice(self)
+    }
+
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
         self.acknowledge_save(top_session::LynxSaveStore::Eeprom, id, ack);
     }
@@ -2784,7 +2822,11 @@ impl RuntimeSession for LinkedGbSession {
 
     fn finish_console(&mut self) -> io::Result<()> {
         let result = self.commit_durable();
-        result.and(self.mobile.take().map_or(Ok(()), |mobile| mobile.close()))
+        result.and(
+            self.mobile
+                .take()
+                .map_or(Ok(()), crate::gb_mobile::MemoryFile::close),
+        )
     }
 }
 
@@ -2871,6 +2913,10 @@ impl RuntimeSession for LinkedLynxSession {
         let write = self.link.save_write(seat, store)?.clone();
         let persisted = self.link.persisted_save(seat, store)?;
         Some(save_image(&write, persisted))
+    }
+
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        self.link.take_save_notice()
     }
 
     fn acknowledge_lynx_link_save(

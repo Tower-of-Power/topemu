@@ -67,6 +67,7 @@ in machine identity. These are identification fingerprints. [Board] note 8,
 | `jag-console-boot` | Stubulator '93 / developer | 131,072 | `8377ff6c6527721e2e7f8458314d782925ce4590` | `e60277bb` |
 | `jag-console-boot` | Stubulator '94 / developer | 131,072 | `4f87982b6e16072e58a5653a3f763c8b4b3bffcc` | `8d15dbc6` |
 | `jag-console-boot` | User-supplied open boot ROM (budboot class), optional explicit replacement on `cart` | 131,072 | No stock hash. Bind the exact user file's SHA-256 at explicit selection. | — |
+| `jag-console-boot` | TopEmu open boot ROM, built from `firmware/jag-open` and carried by TopEmu | 131,072 | `da184f5dd04f80267bfd50eb1fb211ca04159bdd` | — |
 | `jag-cd-expansion` | Retail CD BIOS | 262,144 | `73883e7a6e9b132452436f7ab1aeaeb0776428e5` | `687068d5` |
 | `jag-cd-expansion` | Developer CD BIOS | 262,144 | `d61b7b5912118f114ef00cf44966a5ef62e455a5` | `55a0669c` |
 | `jag-jerry-wave` | Jerry's internal read-only wave ROM | 4,096 | `58117e11fd6478c521fbd3fdbe157f39567552f0` | `7a25ee5b` |
@@ -80,6 +81,13 @@ row with Series K, Model M or either Stubulator on the emulated Butch 2
 interface, diagnostic only until pairing milestones are recorded. Refuse
 a Stubulator with retail CD BIOS at launch. Butch 1 is outside this board
 slice. Track actual firmware and hardware pairings under U-2864.
+
+The TopEmu open boot ROM (amended 2026-12-23) needs no file. It is an
+explicit choice on `cart` with its own console class and image hash in the
+machine identity. Automatic selection never picks it, a cartridge that
+fails under one ROM is never retried under another, and `cd` refuses it.
+It takes no sideloads. Its integrity claims have their own refusal, so
+qualifying a stock row later does not admit it. The wave ROM stays required.
 
 Reject missing, mismatched and ambiguous required files before reset.
 Include profile, role, requested image, expected length and accepted
@@ -308,6 +316,13 @@ the timed work entered from Play.
   One edge can contribute even when no instruction retires. The GPU
   and DSP `edge` rows count Play instruction groups retired alone at a
   system edge, outside a batch: sync points and spans stepped per clock.
+- Edges count every device edge of the Play schedule under its first
+  cause: the video event, a peripheral deadline, a bus or blitter
+  deadline, or a processor that ended its budget early. Every edge runs
+  one whole board step.
+- Batch stops count each GPU and DSP batch by why it returned to the
+  board: its clock limit, code outside quiet memory, the core's own
+  control registers, a local device, the shared bus, or an interrupt.
 
 `--blitter-fallback-stats` prints just the blitter counters. The totals
 live outside savestates and persist through restore. A restore clears

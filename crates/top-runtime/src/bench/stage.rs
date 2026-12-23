@@ -319,9 +319,11 @@ impl<'a> Stage<'a> {
                         self.notify(BenchNotice::Command { tag, result });
                     }
                     Err(mpsc::TryRecvError::Empty) => break,
-                    Ok(BenchMessage::Shutdown(_)) | Err(mpsc::TryRecvError::Disconnected) => {
+                    Ok(BenchMessage::Shutdown(taken)) => {
+                        drop(taken);
                         return true;
                     }
+                    Err(mpsc::TryRecvError::Disconnected) => return true,
                 }
                 busy = true;
             }

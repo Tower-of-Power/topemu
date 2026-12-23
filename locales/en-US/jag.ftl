@@ -70,3 +70,21 @@ debug-jag-bios-at-once = return at once
 debug-jag-bios-wait = wait
 # Context: CD BIOS call argument: move to the position without storing data.
 debug-jag-bios-seek = seek only
+
+# Context: Jaguar General tab, the circuit board the cartridge image is put on. Room: ~24 characters.
+option-jag-cartridge-board = Cartridge board
+    .help = Skunkboard and GameDrive are for homebrew. Skunkboard needs its firmware in Settings → BIOS: on its green screen, press Up to start the game, or A and Up when it is larger than 4 MB. GameDrive takes images up to 16 MB and has no memory card. Not available in Hardcore mode.
+# Context: Cartridge board choice: the board games were sold on.
+option-jag-cartridge-board-standard = Standard
+# Context: Cartridge board choice: Skunkboard is a product name.
+option-jag-cartridge-board-skunkboard = Skunkboard
+# Context: Cartridge board choice: GameDrive is a product name.
+option-jag-cartridge-board-gamedrive = GameDrive
+# Context: Launch-failure reason: a development board is chosen and Hardcore is on. $board is Skunkboard or GameDrive. Room: a paragraph.
+jaguar-board-hardcore = A { $board } cartridge cannot run in RetroAchievements Hardcore mode. Turn Hardcore off or choose the Standard cartridge board.
+# Context: BIOS settings row and launch-failure text: the Skunkboard development cartridge's own program. Room: ~32 characters.
+settings-bios-slot-jag-skunkboard = Skunkboard firmware
+# Context: BIOS settings row, description of the Skunkboard firmware. Room: one line.
+jaguar-bios-skunkboard-detail = The program in the Skunkboard's flash. Optional, used by games set to that board.
+# Context: Launch-failure reason: the Skunkboard is chosen without its firmware. $folder is a path. Room: a paragraph.
+jaguar-need-skunkboard = This game is set to the Skunkboard, and no Skunkboard firmware was found. Choose it in Settings → BIOS or put it in the BIOS folder: { $folder }. You can also choose the Standard cartridge board.

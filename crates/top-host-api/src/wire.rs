@@ -264,6 +264,24 @@ impl Wire for String {
     }
 }
 
+impl Wire for Vec<String> {
+    fn put(&self, out: &mut Vec<u8>) {
+        (self.len() as u64).put(out);
+        for text in self {
+            text.put(out);
+        }
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        // No capacity from the count: it is not checked yet.
+        let mut texts = Self::new();
+        for _ in 0..u64::get(from)? {
+            texts.push(String::get(from)?);
+        }
+        Ok(texts)
+    }
+}
+
 impl Wire for EnhancementClass {
     fn put(&self, out: &mut Vec<u8>) {
         out.push(class_byte(*self));
@@ -430,6 +448,8 @@ tagged!(HostEventKind {
     37 JagTapSocket { port, socket, connected };
     38 JagTapKeypad { port, socket, rows };
     39 Activator { port, sensors };
+    40 PortDevice { port, device };
+    41 Cheats { codes };
 });
 
 tagged!(TapeKey {

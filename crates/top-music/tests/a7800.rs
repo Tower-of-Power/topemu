@@ -102,7 +102,7 @@ fn the_stream_round_trips_and_replays_like_the_preview() {
     // the second note and the stop.
     assert_eq!(stream[0], 0x36);
     assert_eq!(stream[19], 0x01);
-    assert_eq!(stream[22], 0x80 | 18);
+    assert_eq!(stream[22], 0x80 + 18);
     assert_eq!(*stream.last().unwrap(), a7800::STOP);
     let replayed = a7800::read_frames(&stream, ORIGIN, frames.len() + 5);
     assert_eq!(replayed[..frames.len()], frames[..]);
@@ -178,7 +178,7 @@ fn a_loop_jumps_to_its_frame_and_idle_runs_stop_there() {
     // One write, 99 idle frames up to the loop, then runs of 125, 74 and the
     // last write, and the jump to the record of frame 100.
     assert_eq!(stream[..3], [0x01, 1, 0xA8]);
-    assert_eq!(stream[3..6], [0x80 | 99, 0x80 | 125, 0x80 | 74]);
+    assert_eq!(stream[3..6], [0x80 + 99, 0x80 + 125, 0x80 + 74]);
     assert_eq!(stream[6..9], [0x10, 5, 3]);
     assert_eq!(stream[9..], [a7800::JUMP, 0x04, 0x90]);
     let replayed = a7800::read_frames(&stream, ORIGIN, 700);

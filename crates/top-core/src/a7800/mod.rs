@@ -141,7 +141,7 @@ static AUDIT: ResourceTable = EXACT.with_audit();
 pub struct SaveMedia<'a> {
     pub hsc: HscMedia<'a>,
     pub eeprom: Option<&'a [u8]>,
-    /// Music data of a Souper cartridge. The BupChip is fitted when present.
+    /// Music data of a Souper cartridge. The `BupChip` is fitted when present.
     pub bupchip: Option<&'a Music>,
 }
 

@@ -32,11 +32,12 @@
 //! ## What this crate holds today
 //!
 //! The register model, the exception frames, the clock and time constants,
-//! the on-chip address decode and the on-chip register files with their
-//! documented side effects, all as saved state. The execution engine, the
-//! instruction decode table and the per-instruction time table are the next
-//! tickets (plan tickets C2–C10); they take the instruction-set arithmetic
-//! from `top-m68000` once that crate exports it (plan decision D3).
+//! the instruction decode ([`decode`]), the on-chip address decode and the
+//! on-chip register files with their documented side effects, all as saved
+//! state. The execution engine, the addressing-mode legality table and the
+//! per-instruction time table are the next tickets (plan tickets C3–C10);
+//! they take the instruction-set arithmetic from `top-m68000` once that
+//! crate exports it (plan decision D3).
 //!
 //! ## Behaviour and quirks
 //!
@@ -82,6 +83,7 @@
 //! [U-4607]: ../../../docs/unknowns/U-4607-cdi-scc68070-i2c-clock-base.md
 //! [U-4608]: ../../../docs/unknowns/U-4608-cdi-scc68070-on-chip-mirrors.md
 
+pub mod decode;
 pub mod dma;
 pub mod frame;
 pub mod interrupts;

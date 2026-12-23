@@ -8,10 +8,11 @@ use top_core::{
     cartridge::a8::{Fact, Scheme, resolve},
 };
 use top_host_api::{
-    A8Storage, AddressSpace, AudioSink, BeamTarget, CoreSession, DebugError, Effect, EffectSink,
-    ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, LastWriter, PcmBatch, PortSet, Probe,
-    ResetKind, Rule, RuleOptions, RuleSelector, RuleTrigger, RunControl, RunOutcome, SourceId,
-    StateContext, StateError, StepUnit, StopDetail, StopReason, Time, VideoOut, WriterOrigin, a8,
+    A8Storage, A5200EventDetail, A5200SlotOwner, AddressSpace, AudioSink, BeamTarget, CoreSession,
+    DebugError, Effect, EffectSink, ExecutionPhase, FrameOutputs, GtiaRenderOptions, HostEvent,
+    HostEventKind, LastWriter, PcmBatch, PokeyMix, PortSet, Probe, ResetKind, Rule, RuleOptions,
+    RuleSelector, RuleTrigger, RunControl, RunOutcome, SourceId, StateContext, StateError,
+    StepUnit, StopDetail, StopReason, Time, VideoOut, WriterOrigin, a8,
 };
 use top_session::{
     FrameDigests, IntegrityClaim,
@@ -1228,4 +1229,220 @@ fn the_map_and_the_last_writers_are_inspected_without_a_side_effect() {
     machine.load_bytes(FILE, &state).unwrap();
     assert_eq!(machine.last_writer_tracking(), Some(true));
     assert_eq!(origin(machine.last_writer(DRAM, 0x600).unwrap()), None);
+}
+
+#[test]
+fn edits_reach_dram_undo_and_never_pass_through_a_rom() {
+    const BUS: AddressSpace = AddressSpace(0);
+    const DRAM: AddressSpace = AddressSpace(1);
+    let mut straight = self_test();
+    frame(&mut straight);
+    let mut machine = self_test();
+    frame(&mut machine);
+    let state = machine.save_bytes(FILE).unwrap();
+    let read = |machine: &A8Session, address| {
+        let mut byte = [0];
+        Probe::peek(machine, DRAM, address, &mut byte).unwrap();
+        byte[0]
+    };
+
+    // The self-test ROM covers the DRAM at $5000. Only the physical view edits it.
+    assert_eq!(
+        machine.edit_memory(BUS, 0x5000, &[1]),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(
+        machine.edit_memory(BUS, 0x4fff, &[1, 2]),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(
+        machine.edit_memory(DRAM, 0xffff, &[1, 2]),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(machine.save_bytes(FILE).unwrap(), state);
+
+    let covered = read(&machine, 0x5000);
+    machine.edit_memory(DRAM, 0x5000, &[!covered]).unwrap();
+    assert_eq!(read(&machine, 0x5000), !covered);
+    machine.undo_mutation().unwrap();
+    assert_eq!(read(&machine, 0x5000), covered);
+    machine.redo_mutation().unwrap();
+    assert_eq!(read(&machine, 0x5000), !covered);
+    machine.undo_mutation().unwrap();
+    assert_eq!(machine.save_bytes(FILE).unwrap(), state);
+    assert_eq!(frame(&mut machine), frame(&mut straight));
+}
+
+#[test]
+fn a_freeze_holds_its_byte_until_it_is_removed_or_a_state_loads() {
+    const DRAM: AddressSpace = AddressSpace(1);
+    let mut machine = self_test();
+    let state = machine.save_bytes(FILE).unwrap();
+    let id = machine.add_freeze(DRAM, 0x700, 1).unwrap();
+    assert_eq!(machine.freezes()[0].id, id);
+    let held = machine.freezes()[0].bytes[0];
+    machine.edit_memory(DRAM, 0x700, &[!held]).unwrap();
+    frame(&mut machine);
+    let mut byte = [0];
+    Probe::peek(&machine, DRAM, 0x700, &mut byte).unwrap();
+    assert_eq!(byte, [held]);
+    // A prediction would write the byte on a cut it throws away.
+    assert!(machine.set_run_ahead(Some(NonZeroU8::MIN)).is_err());
+    machine.load_bytes(FILE, &state).unwrap();
+    assert!(machine.freezes().is_empty());
+}
+
+#[test]
+fn chip_views_follow_the_standard_and_leave_the_run_unchanged() {
+    for (video, clock_hz, lines) in [
+        (VideoStandard::Ntsc, 1_789_772, 262),
+        (VideoStandard::Pal, 1_773_447, 312),
+    ] {
+        let mut straight = session(video);
+        let expected = frame(&mut straight);
+        let mut machine = session(video);
+        machine
+            .set_gtia_render(GtiaRenderOptions {
+                enabled: true,
+                raw: true,
+                ..GtiaRenderOptions::OFF
+            })
+            .unwrap();
+        assert!(!machine.armed());
+        assert_eq!(frame(&mut machine), expected);
+
+        // The guest set COLBK to $36 and AUDC1 to $1F.
+        let gtia = machine.gtia_view().unwrap();
+        assert_eq!(gtia.colours[8].value, 0x36);
+        assert_eq!(gtia.colours[8].rgb, a8_pal_colour(0x36));
+        let pokey = machine.pokey_view().unwrap();
+        assert_eq!(pokey.clock_hz, clock_hz);
+        assert_eq!(pokey.channels[0].audc, 0x1f);
+        assert!(pokey.channels[0].volume_only);
+        let render = machine.gtia_render_frame().unwrap();
+        assert_eq!((render.width, render.height), (228, lines));
+        assert!(render.pixels.iter().any(|&pixel| pixel != 0));
+
+        machine.set_gtia_render(GtiaRenderOptions::OFF).unwrap();
+        assert_eq!(machine.gtia_render_frame(), Err(DebugError::Unavailable));
+    }
+}
+
+#[test]
+fn the_dma_map_covers_a_field_of_each_standard_and_leaves_the_run_unchanged() {
+    for (video, lines) in [(VideoStandard::Ntsc, 262), (VideoStandard::Pal, 312)] {
+        let mut straight = session(video);
+        let expected = frame(&mut straight);
+        let mut machine = session(video);
+        machine.set_a5200_video_tracking(true).unwrap();
+        assert!(!machine.armed());
+        assert_eq!(frame(&mut machine), expected);
+
+        let view = machine.a5200_dma().unwrap();
+        assert_eq!((view.lines.len(), view.slots.len()), (lines, lines * 114));
+        assert_eq!(view.lines[100].observed, 114);
+        let owners = &view.slots[100 * 114..101 * 114];
+        for owner in [A5200SlotOwner::Cpu, A5200SlotOwner::Refresh] {
+            assert!(owners.iter().any(|slot| slot.owner == Some(owner)));
+        }
+        // The guest writes COLBK once.
+        assert!(view.events.iter().any(|event| matches!(
+            event.detail,
+            A5200EventDetail::Write {
+                address: 0xd01a,
+                value: 0x36,
+                register: Some(_),
+            }
+        )));
+        // It leaves ANTIC's DMA off, so no display list was fetched.
+        let list = machine.a5200_display_list().unwrap();
+        assert_eq!(list.frame, view.frame);
+        assert!(list.instructions.is_empty());
+
+        machine.set_a5200_video_tracking(false).unwrap();
+        assert_eq!(machine.a5200_dma().unwrap().frame, None);
+    }
+}
+
+#[test]
+fn mute_and_solo_change_host_playback_only() {
+    const MUTE: PokeyMix = PokeyMix {
+        muted: [true; 4],
+        solo: [false; 4],
+    };
+    const SOLO: PokeyMix = PokeyMix {
+        muted: [true; 4],
+        solo: [true, false, false, false],
+    };
+    for video in [VideoStandard::Ntsc, VideoStandard::Pal] {
+        let mut straight = session(video);
+        let mut muted = session(video);
+        let mut solo = session(video);
+        muted.set_pokey_mix(MUTE).unwrap();
+        solo.set_pokey_mix(SOLO).unwrap();
+        assert_eq!(muted.pokey_view().unwrap().mix, MUTE);
+        for _ in 0..3 {
+            let expected = frame(&mut straight);
+            let seen = frame(&mut muted);
+            assert_eq!(seen.digests, expected.digests);
+            assert_eq!(seen.pixels, expected.pixels);
+            assert_eq!(
+                (seen.first, seen.pcm.len()),
+                (expected.first, expected.pcm.len())
+            );
+            // The guest drives channel 1 only, so its solo is the whole mix.
+            assert_ne!(seen.pcm, expected.pcm);
+            assert_eq!(frame(&mut solo), expected);
+        }
+        assert_eq!(
+            muted.save_bytes(FILE).unwrap(),
+            straight.save_bytes(FILE).unwrap()
+        );
+
+        muted.set_pokey_mix(PokeyMix::default()).unwrap();
+        assert_eq!(frame(&mut muted), frame(&mut straight));
+    }
+}
+
+#[test]
+fn rom_views_show_the_whole_rom_and_refuse_edits() {
+    const OS: AddressSpace = AddressSpace(3);
+    const CARTRIDGE: AddressSpace = AddressSpace(6);
+    let mut machine = session(VideoStandard::Ntsc);
+    let names: Vec<_> = Probe::address_spaces(&machine)
+        .iter()
+        .map(|&(_, name)| name)
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "CPU bus",
+            "DRAM",
+            "PIA write shadow",
+            "OS ROM",
+            "Cartridge ROM"
+        ]
+    );
+    assert_eq!(Probe::memory_len(&machine, OS), Some(0x4000));
+    assert_eq!(Probe::memory_len(&machine, CARTRIDGE), Some(0x1_0000));
+    // The BASIC socket is empty.
+    assert_eq!(Probe::memory_len(&machine, AddressSpace(4)), None);
+
+    let mut byte = [0];
+    for bank in 0..8_u8 {
+        let offset = u64::from(bank) * 0x2000;
+        Probe::peek(&machine, CARTRIDGE, offset, &mut byte).unwrap();
+        assert_eq!(byte, [0x40 + bank]);
+    }
+    // The first instruction of the synthetic OS, SEI.
+    Probe::peek(&machine, OS, 0x1800, &mut byte).unwrap();
+    assert_eq!(byte, [0x78]);
+    assert_eq!(
+        Probe::peek(&machine, OS, 0x4000, &mut byte),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(
+        machine.edit_memory(CARTRIDGE, 0, &[0]),
+        Err(DebugError::Refused)
+    );
 }

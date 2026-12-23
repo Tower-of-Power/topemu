@@ -41,20 +41,17 @@
         .equ    LABEL_LEN,       132            @ spec 3.1
 
         .equ    TRAILER_LEN,     64             @ spec 4.1: signature trailer
-        .equ    AIF_RELOC,       0x04           @ spec 4.2
         .equ    AIF_RO,          0x14
         .equ    AIF_RW,          0x18
         .equ    AIF_ZI,          0x20
-        .equ    AIF_STACK,       0xA8
         .equ    MEM_LIMIT,       0x100000       @ spec 4.7: below 1 MiB
-        .equ    PAGE_SHIFT,      15             @ spec 4.3: 2 MiB / 64
         .equ    KERNEL_STACKS,   0x2800         @ spec 5.1: reserve 10 KiB
 
 @ One entry of the loader's file table, in placement order: helper code,
 @ kernel, operator, filesystem.
         .equ    F_SRC,           0              @ stored image, 0: no such file
         .equ    F_SIZE,          4              @ stored size in bytes
-        .equ    F_ADDR,          8              @ address stored in front of it
+        .equ    F_ADDR,          8              @ stored address, then lowest address used
         .equ    F_MEM,           12             @ memory size (spec 4.2)
         .equ    F_DEST,          16             @ where it is placed
         .equ    F_ZEND,          20             @ clear from the file's end to here
@@ -98,7 +95,7 @@ res_start:
         b       res_dipir               @ slot 0: DIPIR entry
         b       res_valid               @ slot 1: check signature
         b       res_valid               @ slot 2: general signature check
-        b       res_default             @ slot 3: query system information
+        b       res_query               @ slot 3: query system information
         b       res_default             @ slot 4: set system information
         b       res_zero                @ slot 5: software sector correction
         .word   11                      @ slot 6: number of slots (data)
@@ -122,15 +119,26 @@ res_valid:
         mov     r0, #1
         mov     pc, lr
 
-@ Slots 3 and 4. 0xFFFFFFFF is "unknown tag": the kernel uses its defaults
-@ (spec 6). Owed: the answers for tags 0x10001 and 0x30002, whose reply form
-@ the spec does not give (U-3889).
+@ Slot 3 (spec 6): tag in R0, and the answer in R0. Two tags get an answer of
+@ this ROM: the field frequency is 60, and there is no ROM filesystem (0 is a
+@ real answer here). Neither writes the buffer. Only R0 changes.
+res_query:
+        sub     r0, r0, #0x10000
+        cmp     r0, #1                  @ tag 0x10001: field frequency
+        moveq   r0, #60
+        moveq   pc, lr
+        sub     r0, r0, #0x20000
+        cmp     r0, #2                  @ tag 0x30002: ROM filesystem
+        moveq   r0, #0
+        moveq   pc, lr
+@ Every other tag, and slot 4: 0xFFFFFFFF is "unknown tag", and the kernel
+@ uses its default (spec 6).
 res_default:
         mvn     r0, #0
         mov     pc, lr
 
 @ Slot 5: the drive of the first target corrects sectors itself (spec 6).
-@ Slots 7 to 9: the open ROM holds no components (U-3889 for the result).
+@ Slots 7 to 9: the open ROM holds no components, and 0 says so (spec 6).
 res_zero:
         mov     r0, #0
         mov     pc, lr
@@ -279,6 +287,8 @@ enter_kernel:
 @ Does not return when the system is entered. Returns R0 = 1 when a
 @ structural check of spec 4.7 fails; nothing was copied then.
 @ Owed: the name check of a relocatable system, and error codes per check.
+@ The stock loader chooses its own addresses for a relocatable kernel; this
+@ ROM does not, because the stored ones hold on every surveyed disc (spec 4.3).
 @ ---------------------------------------------------------------------------
         .global load_system
 load_system:
@@ -338,13 +348,10 @@ load_system:
         bne     load_bad
 15:
 
-@ The kernel's relocation word selects the placement of all files (spec 4.3).
-        ldr     r1, [r0, #AIF_RELOC]
-        ldr     r2, nop_word_lit
-        cmp     r1, r2
-        bne     place_relocatable
-
-@ Fixed kernel: every file at the address stored in front of it.
+@ Every file goes to the address stored in front of it (spec 4.3), for fixed
+@ and relocatable kernels alike. F_ADDR then becomes the lowest address the
+@ file needs: its start, and for the kernel 10 KiB less, the room of the
+@ stacks that the kernel puts directly below its image (spec 5.1).
         mov     r2, r8
         mov     r7, #4
 4:      ldr     r0, [r2, #F_ADDR]
@@ -355,74 +362,24 @@ load_system:
         add     r2, r2, #F_LEN
         subs    r7, r7, #1
         bne     4b
-        b       placed
-
-@ Relocatable kernel: a cursor from the end of the resident part.
-place_relocatable:
-        ldr     r0, stack_top_lit
-        ldr     r1, [r8, #F_SRC]
-        cmp     r1, #0
-        strne   r0, [r8, #F_DEST]
-        ldrne   r1, [r8, #F_MEM]
-        addne   r0, r0, r1
-        @ Kernel: round up to 1,024 bytes, then leave room for its stacks.
-        add     r0, r0, #0x400
-        sub     r0, r0, #1
-        mov     r0, r0, lsr #10
-        mov     r0, r0, lsl #10
-        ldr     r1, [r8, #KERNEL + F_SRC]
-        ldr     r2, [r1, #AIF_STACK]
-        cmp     r2, #MEM_LIMIT
-        bcs     load_bad
-        cmp     r2, #KERNEL_STACKS
-        movcc   r2, #KERNEL_STACKS
-        add     r0, r0, r2
-        str     r0, [r8, #KERNEL + F_DEST]
-        ldr     r1, [r8, #KERNEL + F_MEM]
-        add     r0, r0, r1
-        @ Operator: the next page.
-        add     r0, r0, #1 << PAGE_SHIFT
-        sub     r0, r0, #1
-        mov     r0, r0, lsr #PAGE_SHIFT
-        mov     r0, r0, lsl #PAGE_SHIFT
-        str     r0, [r8, #OPERATOR + F_DEST]
-        ldr     r1, [r8, #OPERATOR + F_MEM]
-        add     r0, r0, r1
-        @ Filesystem: the first page at or after the operator's end plus the
-        @ operator's stack size, where the kernel starts its search.
-        ldr     r1, [r8, #OPERATOR + F_SRC]
-        ldr     r2, [r1, #AIF_STACK]
-        cmp     r2, #MEM_LIMIT
-        bcs     load_bad
-        add     r0, r0, r2
-        add     r0, r0, #1 << PAGE_SHIFT
-        sub     r0, r0, #1
-        mov     r0, r0, lsr #PAGE_SHIFT
-        mov     r0, r0, lsl #PAGE_SHIFT
-        str     r0, [r8, #FILESYSTEM + F_DEST]
-        ldr     r1, [r8, #FILESYSTEM + F_MEM]
-        add     r1, r0, r1
-        str     r1, [r8, #FILESYSTEM + F_ZEND]
-        @ Clear from the end of each stored file to the start of the next.
-        str     r0, [r8, #OPERATOR + F_ZEND]
-        ldr     r0, [r8, #OPERATOR + F_DEST]
-        str     r0, [r8, #KERNEL + F_ZEND]
         ldr     r0, [r8, #KERNEL + F_DEST]
-        str     r0, [r8, #F_ZEND]
+        subs    r0, r0, #KERNEL_STACKS
+        bcc     load_bad
+        str     r0, [r8, #KERNEL + F_ADDR]
 
 @ Every file word aligned, above the resident part and below the scratch area.
-placed:
         mov     r2, r8
         mov     r7, #4
 5:      ldr     r0, [r2, #F_SRC]
         cmp     r0, #0
         beq     6f
-        ldr     r0, [r2, #F_DEST]
-        tst     r0, #3
-        bne     load_bad
+        ldr     r0, [r2, #F_ADDR]
         ldr     r1, stack_top_lit
         cmp     r0, r1
         bcc     load_bad
+        ldr     r0, [r2, #F_DEST]
+        tst     r0, #3
+        bne     load_bad
         cmp     r0, r11
         bhi     load_bad
         ldr     r1, [r2, #F_MEM]
@@ -433,7 +390,7 @@ placed:
         subs    r7, r7, #1
         bne     5b
 
-@ No two files overlap.
+@ No two files overlap, the kernel's stack room included.
         mov     r2, r8
         mov     r7, #3
 7:      add     r3, r2, #F_LEN
@@ -443,14 +400,16 @@ placed:
         cmp     r0, #0
         cmpne   r1, #0
         beq     9f
-        ldr     r0, [r2, #F_DEST]
-        ldr     r1, [r3, #F_DEST]
-        ldr     r4, [r3, #F_MEM]
-        add     r4, r1, r4
+        ldr     r0, [r2, #F_ADDR]
+        ldr     r1, [r3, #F_ADDR]
+        ldr     r4, [r3, #F_DEST]
+        ldr     r5, [r3, #F_MEM]
+        add     r4, r4, r5
         cmp     r0, r4
         bcs     9f
-        ldr     r4, [r2, #F_MEM]
-        add     r4, r0, r4
+        ldr     r4, [r2, #F_DEST]
+        ldr     r5, [r2, #F_MEM]
+        add     r4, r4, r5
         cmp     r1, r4
         bcc     load_bad
 9:      add     r3, r3, #F_LEN
@@ -459,6 +418,35 @@ placed:
         add     r2, r2, #F_LEN
         subs    r7, r7, #1
         bne     7b
+
+@ Clear the gaps in address order (spec 4.3): each file is cleared from its
+@ stored end to the start of the nearest file above it. The highest file keeps
+@ the end of its memory size.
+        mov     r2, r8
+        mov     r7, #4
+16:     ldr     r0, [r2, #F_SRC]
+        cmp     r0, #0
+        beq     19f
+        ldr     r0, [r2, #F_DEST]
+        mvn     r4, #0
+        mov     r3, r8
+        mov     r6, #4
+17:     ldr     r1, [r3, #F_SRC]
+        cmp     r1, #0
+        beq     18f
+        ldr     r1, [r3, #F_DEST]
+        cmp     r1, r0
+        bls     18f
+        cmp     r1, r4
+        movcc   r4, r1
+18:     add     r3, r3, #F_LEN
+        subs    r6, r6, #1
+        bne     17b
+        cmn     r4, #1
+        strne   r4, [r2, #F_ZEND]
+19:     add     r2, r2, #F_LEN
+        subs    r7, r7, #1
+        bne     16b
 
 @ Copy each stored file and clear what follows it.
         mov     r2, r8
@@ -538,8 +526,6 @@ clio_lit:
         .word   CLIO
 madam_lit:
         .word   MADAM
-nop_word_lit:
-        .word   0xE1A00000              @ spec 4.2: runs only at its base
 audout_lit:
         .word   0xC0050F0F              @ CLIO note 16
 res_rom_lit:

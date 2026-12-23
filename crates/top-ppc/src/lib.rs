@@ -11,7 +11,8 @@
 //! tables, the exception model and the address-translation structures are
 //! written from the manuals. The executor covers the integer, branch and
 //! system instructions and reports everything else as
-//! [`Step::Unimplemented`]; it never guesses.
+//! [`Step::Unimplemented`]; it never guesses. The disassembler prints base
+//! mnemonics.
 //!
 //! ## Used in
 //!
@@ -129,6 +130,7 @@
 
 pub mod bus;
 pub mod decode;
+pub mod disasm;
 pub mod exception;
 pub mod exec;
 pub mod mmu;
@@ -136,7 +138,11 @@ pub mod reg;
 
 pub use bus::{Access, Bus, BusFault, Size};
 pub use decode::{Insn, Op, decode};
+pub use disasm::disassemble;
 pub use exception::{Exception, ProgramCause, TlbMiss};
 pub use exec::{Cpu, Lines, Step};
 pub use mmu::{Tlb, TlbEntry};
 pub use reg::Registers;
+
+#[cfg(test)]
+mod tests;

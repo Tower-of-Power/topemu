@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari XEGS memory inspection: the PIA, the map PORTB and the cartridge
-//! select, and the last guest write to DRAM and to the PIA.
+//! select, the ROMs, and the last guest write to DRAM and to the PIA. A ROM
+//! view shows the whole ROM, mapped or not, with any ROM patches applied.
 //!
 //! Last-writer coverage is opt-in and starts when it is enabled. A load, a
 //! rewind or a power cycle starts it again. A write of an interrupt sequence
@@ -11,8 +12,8 @@ use alloc::{vec, vec::Vec};
 use top_core::{
     CycleKind, ProbeEvent, Time,
     a8::{
-        Io, Region,
-        debug::{PiaPort, RAM},
+        Io, Machine, Region,
+        debug::{BASIC, CARTRIDGE, GAME, OS, PiaPort, RAM},
     },
     a5200::debug_bus::Context,
     cartridge::a8::Select,
@@ -29,37 +30,45 @@ use super::{
 
 pub(super) const DRAM: AddressSpace = AddressSpace(1);
 pub(super) const PIA_WRITES: AddressSpace = AddressSpace(2);
-pub(super) const SPACES: &[(AddressSpace, &str)] = &[
+const FIXED_SPACES: [(AddressSpace, &str); 3] = [
     (BUS, "CPU bus"),
     (DRAM, "DRAM"),
     (PIA_WRITES, "PIA write shadow"),
 ];
+/// Each ROM view and the probe backing space it shows.
+const ROMS: [(AddressSpace, &str, u8); 4] = [
+    (AddressSpace(3), "OS ROM", OS),
+    (AddressSpace(4), "BASIC ROM", BASIC),
+    (AddressSpace(5), "Built-in game ROM", GAME),
+    (AddressSpace(6), "Cartridge ROM", CARTRIDGE),
+];
 
 const CPU_LEN: u64 = 0x1_0000;
-const PIA_LEN: u64 = 4;
+// PORTA, PORTB, PACTL and PBCTL, in address order.
+const PIA_LEN: usize = 4;
 const DRAM_LEN: usize = 0x1_0000;
 const PORTB: u64 = 1;
 
-pub(super) const fn memory_len(space: AddressSpace) -> Option<u64> {
-    match space {
-        BUS => Some(CPU_LEN),
-        DRAM => Some(DRAM_LEN as u64),
-        // PORTA, PORTB, PACTL and PBCTL, in address order.
-        PIA_WRITES => Some(PIA_LEN),
-        _ => None,
-    }
+/// The spaces of this machine. A ROM that is not fitted has none.
+pub(super) fn spaces(machine: &Machine) -> Vec<(AddressSpace, &'static str)> {
+    let roms = ROMS
+        .into_iter()
+        .filter(|&(_, _, backing)| machine.rom(backing).is_some())
+        .map(|(space, name, _)| (space, name));
+    FIXED_SPACES.into_iter().chain(roms).collect()
+}
+
+pub(super) fn is_rom(space: AddressSpace) -> bool {
+    ROMS.iter().any(|&(rom, _, _)| rom == space)
 }
 
 fn writer_index(space: AddressSpace, offset: u64) -> Option<usize> {
-    if space == BUS || memory_len(space).is_none_or(|len| offset >= len) {
-        return None;
-    }
     let offset = usize::try_from(offset).ok()?;
-    Some(if space == DRAM {
-        offset
-    } else {
-        DRAM_LEN + offset
-    })
+    match space {
+        DRAM => (offset < DRAM_LEN).then_some(offset),
+        PIA_WRITES => (offset < PIA_LEN).then_some(DRAM_LEN + offset),
+        _ => None,
+    }
 }
 
 /// The last write to each tracked byte. Lives in the observer, so a discarded
@@ -77,7 +86,7 @@ impl Writers {
         Self {
             from: cut,
             through: cut,
-            bytes: vec![None; DRAM_LEN + 4],
+            bytes: vec![None; DRAM_LEN + PIA_LEN],
             pending: Vec::new(),
             pc: None,
         }
@@ -116,6 +125,11 @@ impl Writers {
             }
             _ => {}
         }
+    }
+
+    /// A poked register file belongs to no instruction seen so far.
+    pub(super) const fn forget_instruction(&mut self) {
+        self.pc = None;
     }
 
     pub(super) fn mark(&self) -> (usize, Option<u32>) {
@@ -201,11 +215,28 @@ impl A8Session {
         }
     }
 
-    pub(super) fn peek_physical(&self, space: AddressSpace, offset: u64) -> Result<u8, DebugError> {
+    /// The bytes of a DRAM or ROM view.
+    fn physical(&self, space: AddressSpace) -> Option<&[u8]> {
         if space == DRAM {
+            return Some(self.dram());
+        }
+        let &(_, _, backing) = ROMS.iter().find(|(rom, _, _)| *rom == space)?;
+        self.system.machine().rom(backing)
+    }
+
+    pub(super) fn space_len(&self, space: AddressSpace) -> Option<u64> {
+        match space {
+            BUS => Some(CPU_LEN),
+            PIA_WRITES => Some(PIA_LEN as u64),
+            _ => self.physical(space).map(|bytes| bytes.len() as u64),
+        }
+    }
+
+    pub(super) fn peek_physical(&self, space: AddressSpace, offset: u64) -> Result<u8, DebugError> {
+        if let Some(bytes) = self.physical(space) {
             return usize::try_from(offset)
                 .ok()
-                .and_then(|offset| self.system.machine().ram_byte(offset))
+                .and_then(|offset| bytes.get(offset).copied())
                 .ok_or(DebugError::InvalidTarget);
         }
         match self.writer(space, offset)? {

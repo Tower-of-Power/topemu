@@ -27,7 +27,7 @@ the other console models.
 | D7 | **A cartridge is a neutral map description**: ROM segments with width, RAM ranges with width, paged segments, feature flags (voice, ECS, JLP). `.cfg`, `.rom` and the built-in hash table all produce it. | One type per board: the original boards are plain address maps and the files already describe them that way. |
 | D8 | **Homebrew boards:** Intellicart-style bank switching comes with `.rom`; JLP (RAM, multiply and divide, save area) is a later ticket; encrypted LTO Flash files are refused with a clear message. | Supporting device-bound encrypted files: not possible. |
 | D9 | **Firmware is required by SHA-1** (Executive and GROM for every launch; the model variants, the ECS ROM and the speech ROM when selected). No high-level emulation of the Executive. A free boot stub and a free GROM for Executive-independent homebrew is an optional late ticket. | High-level Executive: games call into it at fixed addresses and depend on its timing. |
-| D10 | **Intellivoice is emulated at chip level** from the SP0256 data sheet: serial microcode interpreter and 12-pole filter, plus the 64-entry FIFO chip. | Playing recorded samples: cartridges stream their own speech data. |
+| D10 | **Intellivoice is emulated at chip level**: the filter model from the SP0256 data sheet, the serial microcode format from the published reverse-engineering write-up (prose only), plus the 64-entry FIFO chip. No `top-sp0256` skeleton exists yet because the microcode format was not re-read in the research session. | Playing recorded samples: cartridges stream their own speech data. |
 | D11 | **Controllers are faithful:** the port value is the OR of the contact patterns, conflicts included. The disc takes 16 directions from an analogue stick or 8 from keys; the keypad maps to the numeric pad and to an on-screen keypad that shows the user's overlay image. | "Fixing" disc and keypad conflicts: changes how games behave. |
 | D12 | **One execution profile, Exact.** The machine is small (0.9 MHz processor, 160 × 96 picture); Play is the same engine. A fast engine is added beside it only if measurement asks for it. | Writing a fast path now: no evidence of need. |
 | D13 | **State identity:** machine tag, chunk ids, schema lock and domain use are assigned by the guardian at integration; the skeleton carries provisional names and stays out of the workspace. | Self-assigned numbers: parallel plans already collided once. |
@@ -166,5 +166,6 @@ lock family, an audio rate entry, the firmware pool directory.
    owner supplies the images; I4 gives a firmware-free path for homebrew.
 4. Cartridge files without a map need a hash table we must compile
    ourselves (D7).
-5. Speech quality depends on filter details the data sheet leaves open
-   (U-4306).
+5. The speech chip's microcode format has one community source and no
+   manufacturer document, and speech quality depends on filter details the
+   data sheet leaves open (U-4306).

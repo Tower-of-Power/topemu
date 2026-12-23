@@ -4,6 +4,7 @@
 - **Date:** 2026-12-23
 - **Status:** plan for review by the architecture guardian. Issues and the epic are created after that review, not by this document.
 - **Research:** [README.md](README.md). **Unknown range:** U-4120..U-4179 (U-4120..U-4132 filed).
+- **Skeleton state (2026-12-23):** `top-vsu`, `top-vip` and `top-vb` are merged outside the workspace; `top-machine-vb` is a draft pull request (bus routing and the stepping core).
 
 ## 1. Scope
 
@@ -132,7 +133,11 @@ thread. Order is dependency order; items at the same depth run in parallel.
 3. **A second profile in a shared processor crate (K5).** `top-v810` is in
    the PC-FX hot path with a pinned behaviour digest and savestate identity;
    the profile must cost the PC-FX nothing and must not change its state.
-4. **VSU numbers are recalled, not re-read (U-4131).** The first VSU ticket
-   starts with the re-read; the skeleton marks every such constant.
-5. **Brightness to light (U-4126).** A wrong unit gives pictures that are
-   too dark or saturate; it is cheap to fix but visible everywhere.
+4. **Part of the VSU is not read verbatim (U-4131).** The base clocks, the
+   restart rule and the mixing arithmetic were confirmed after this plan
+   was first written; the envelope, sweep, modulation and noise rules were
+   not. The first VSU ticket starts with that re-read.
+5. **Brightness to light (U-4126).** The units are confirmed (5 ns per
+   brightness count, 200 ns per column-length count). What the display
+   does when the pulses do not fit the column time is still open; it is
+   cheap to fix but visible everywhere.

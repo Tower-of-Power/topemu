@@ -110,3 +110,6 @@ pub mod controller;
 pub mod memory;
 pub mod profile;
 pub mod psg;
+
+#[cfg(test)]
+mod tests;

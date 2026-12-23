@@ -70,3 +70,21 @@ debug-jag-bios-at-once = retorna logo
 debug-jag-bios-wait = espera
 # Context: CD BIOS call argument: move to the position without storing data.
 debug-jag-bios-seek = só busca
+
+# Context: Jaguar General tab, the circuit board the cartridge image is put on. Room: ~24 characters.
+option-jag-cartridge-board = Placa do cartucho
+    .help = Skunkboard e GameDrive são para homebrew. O Skunkboard precisa do firmware dele em Configurações → BIOS: na tela verde, aperte Cima para iniciar o jogo, ou A e Cima se ele tiver mais de 4 MB. O GameDrive aceita imagens de até 16 MB e não tem cartão de memória. Indisponível no modo Hardcore.
+# Context: Cartridge board choice: the board games were sold on.
+option-jag-cartridge-board-standard = Padrão
+# Context: Cartridge board choice: Skunkboard is a product name.
+option-jag-cartridge-board-skunkboard = Skunkboard
+# Context: Cartridge board choice: GameDrive is a product name.
+option-jag-cartridge-board-gamedrive = GameDrive
+# Context: Launch-failure reason: a development board is chosen and Hardcore is on. $board is Skunkboard or GameDrive. Room: a paragraph.
+jaguar-board-hardcore = Um cartucho { $board } não pode rodar no modo Hardcore do RetroAchievements. Desligue o Hardcore ou escolha a placa de cartucho Padrão.
+# Context: BIOS settings row and launch-failure text: the Skunkboard development cartridge's own program. Room: ~32 characters.
+settings-bios-slot-jag-skunkboard = Firmware do Skunkboard
+# Context: BIOS settings row, description of the Skunkboard firmware. Room: one line.
+jaguar-bios-skunkboard-detail = Programa na flash do Skunkboard. Opcional, usado pelos jogos configurados para essa placa.
+# Context: Launch-failure reason: the Skunkboard is chosen without its firmware. $folder is a path. Room: a paragraph.
+jaguar-need-skunkboard = Este jogo está configurado para o Skunkboard, e nenhum firmware do Skunkboard foi encontrado. Escolha-o em Configurações → BIOS ou coloque-o na pasta de BIOS: { $folder }. Você também pode escolher a placa de cartucho Padrão.

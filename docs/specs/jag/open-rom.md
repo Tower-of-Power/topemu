@@ -6,11 +6,10 @@ and this file is then removed.
 # Spec — jag/open-rom: the TopEmu open boot ROM, its test cartridges and its firmware class
 
 - System / chip: `jag` / console ROM and the host code that selects it
-- Status: draft, not implemented
-- Provenance: the author also wrote [cartridge-handoff.md](cartridge-handoff.md) and read original vendor
-  source, two emulators and a replacement ROM for it. **The author must not write the ROM.** The implementer
-  must not have read any of those, nor a stock ROM or a disassembly of one. This file, the hand-over spec and
-  the TopEmu module headers are the whole input.
+- Status: J3 is implemented in [firmware/jag-open](../../../firmware/jag-open/README.md). J4 is implemented in
+  `crates/top-core/src/jag/firmware.rs` and `apps/top-app/src/launch/jag.rs`. J2 is in
+  [testroms/jag](../../../testroms/jag/README.md) except `raster` and `tone`. J5 is open.
+- Provenance: written from [cartridge-handoff.md](cartridge-handoff.md), which lists its sources.
 
 ## Kinds of statement
 
@@ -72,8 +71,8 @@ specification](../../../crates/top-core/src/jag/bus.rs)). The console ROM needs 
 2. **DRAM phase**, from the moment `MEMCON1` gets the cartridge's value. Only code already copied to DRAM may run:
    the last few instructions before the jump, and every handler a cartridge can reach.
 
-Reading the entry word for the acceptance check also needs the cartridge's width, so that check is in the DRAM phase; on refusal the code sets
-`MEMCON1` back to `$1861` and returns to the ROM.
+The header and the entry word need the cartridge's width too. A routine in DRAM sets that width, reads them, puts
+`MEMCON1` back to `$1861` and returns to the ROM with the result.
 
 ### DRAM layout at entry
 
@@ -92,10 +91,9 @@ be idle before entry.
 
 ### Handlers in the resident block
 
-- **Vector `$100` and the autovectors:** clear the pending `INT1` bits, keep the enables as they are, write
-  `INT2`, return. `INT1` cannot simply be written with the clear bits, because the same write sets the
-  enables: read the pending and enable state as the system specification, note 7, and the
-  [video specification](../../../crates/top-tom/src/op.rs) allow, and test it with `irq-default`.
+- **Vector `$100` and the autovectors:** clear the pending `INT1` bits, enable those same sources again, write
+  `INT2`, return. The enables cannot be read back, so an enabled source that is not pending is turned off. A
+  program with two sources needs its own handler.
 - **Bus error, address error, illegal instruction and the other faults:** set the background to a solid colour and stop in a loop. A picture is
   not possible from 1 KiB without the ROM. Do not use red, which players know as the stock ROM's refusal (note 6 of the system
   specification).
@@ -109,13 +107,14 @@ Effects, in the only order that matters:
    (contract tables). The region is bit 4 of `$F14002`: 1 is NTSC.
 2. GPU, DSP, interrupt enables and Jerry's timers are off before anything else runs.
 3. Video is on, first with the STOP list, then with the screen.
-4. The header is read: byte `$800400`, long `$800404`, long `$800408`. Read each with the bus at `$1861`. Only the first
-   is known to be safe at any cartridge width; read the other two again in the DRAM phase and use those values.
+4. The header is read: byte `$800400` with the bus at `$1861`, the rest at the width that byte asks for.
 5. With flags bit 0 clear, the screen stays for 90 fields in NTSC and 75 in PAL, 1.5 seconds. With it set
    there is no screen. The end state is the same.
 6. The state of "Required end state for an open ROM" in the hand-over spec, then the jump.
 
-Fields are counted by polling the vertical counter. The ROM enables no interrupt for itself.
+Fields are counted by polling the vertical counter. The ROM enables no interrupt for itself. The bitmap object is
+rebuilt at the top of each field, not in the vertical blank before it: with `VDE` at `$FFFF` the Object Processor
+still runs there and takes lines from the fresh object.
 
 ### Acceptance
 

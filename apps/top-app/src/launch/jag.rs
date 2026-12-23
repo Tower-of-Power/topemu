@@ -32,12 +32,13 @@ use top_runtime::{
     Clock, RuntimeOptions,
     config::Config,
     launch::jag::{
-        Board, BootError, Cartridge, CartridgeFormat, CdMedia, CdSpeed, ClockScale, Console,
-        Executable, ExecutableFormat, ExecutionProfile, Expansion, Firmware, JagLaunch, JagOptions,
-        JagStandard, MAX_EXECUTABLE_LEN, MemoryTrack, Profile, Role, Sideload, SideloadError,
+        Board, BootError, Cartridge, CartridgeBoard, CartridgeFormat, CdMedia, CdSpeed, ClockScale,
+        Console, Executable, ExecutableFormat, ExecutionProfile, Expansion, Firmware, JagLaunch,
+        JagOptions, JagStandard, MAX_EXECUTABLE_LEN, MemoryTrack, OPEN_BOOT_SHA1, Profile, Role,
+        Sideload, SideloadError,
     },
 };
-use top_session::jag::EXECUTION_PROFILE_KEY;
+use top_session::jag::{CARTRIDGE_BOARD_KEY, EXECUTION_PROFILE_KEY};
 use top_ui::{
     game_list::System,
     settings::{BiosRow, DataFolder},
@@ -103,13 +104,29 @@ const BOOT_ROMS: [BootRom; 4] = [
         "4f87982b6e16072e58a5653a3f763c8b4b3bffcc",
     ),
 ];
+/// The boot ROM that TopEmu carries. It starts cartridges only, and only when
+/// the player asks for it (ADR-0035).
+const TOPEMU_ROM: BootRom = (
+    "topemu",
+    "TopEmu open boot ROM",
+    Console::TopEmu,
+    OPEN_BOOT_SHA1,
+);
 const WAVE_SHA1: &str = "58117e11fd6478c521fbd3fdbe157f39567552f0";
 const CD_RETAIL_SHA1: &str = "73883e7a6e9b132452436f7ab1aeaeb0776428e5";
 const CD_DEVELOPER_SHA1: &str = "d61b7b5912118f114ef00cf44966a5ef62e455a5";
 const BOOT_LEN: u64 = 0x2_0000;
 const WAVE_LEN: u64 = 0x1000;
 const CD_LEN: u64 = 0x4_0000;
-/// The largest cartridge plus a copier header.
+const SKUNKBOARD_LEN: u64 = jaguar::BOOT_HEADER_LEN as u64;
+/// Skunkboard firmware 3.0.2, 3.0.1 and 2.0.5, for the board revisions that
+/// `top_cart::skunkboard` models.
+const SKUNKBOARD_SHA1: [&str; 3] = [
+    "322162663c4f2e992d30680f2eb45fa479815c9d",
+    "0218b1fff9099a4c602383d8884d50ac793d967e",
+    "ad090719a1dc9284a56170ddc7c235b8bbd10e37",
+];
+/// The largest unbanked cartridge plus a copier header.
 const MAX_CARTRIDGE: u64 = 6 * 1024 * 1024 + 512;
 
 /// A Jaguar CD session's key, from the library or the command line.
@@ -117,14 +134,69 @@ pub(crate) fn cd_game_key(key: &str) -> bool {
     key.starts_with("jag-disc-") || key.starts_with("jag-direct-cd-")
 }
 
+fn media(bytes: &[u8], path: &Path) -> Media {
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    jaguar::classify_declared(extension, bytes, bytes.len() as u64)
+}
+
 /// The upload an image starts as; `None` for a cartridge the console boots.
 fn upload(bytes: &[u8], path: &Path) -> Option<Result<Executable, SideloadError>> {
-    let extension = path.extension().and_then(|extension| extension.to_str());
-    match jaguar::classify_declared(extension, bytes, bytes.len() as u64) {
+    match media(bytes, path) {
         Media::Cartridge => None,
         Media::Headerless => Some(Executable::headerless(bytes)),
         Media::Executable => Some(Executable::parse(bytes)),
     }
+}
+
+/// The board a game's cartridge image is put on.
+fn cartridge_board(config: &Config, game: &str) -> CartridgeBoard {
+    match option(config, game, CARTRIDGE_BOARD_KEY) {
+        Some("skunkboard") => CartridgeBoard::Skunkboard,
+        Some("gamedrive") => CartridgeBoard::GameDrive,
+        _ => CartridgeBoard::Standard,
+    }
+}
+
+/// The bytes from `$802000` that a game set to the Skunkboard has in its flash,
+/// as after a flash upload. The board's firmware takes the place of the boot
+/// header, so an image without one needs no development boot ROM. `None` for
+/// another board, and for an executable, which stays an upload.
+fn skunkboard_program(
+    config: &Config,
+    game: &str,
+    bytes: &[u8],
+    path: &Path,
+) -> Option<Result<Vec<u8>, String>> {
+    if cartridge_board(config, game) != CartridgeBoard::Skunkboard {
+        return None;
+    }
+    match media(bytes, path) {
+        Media::Executable => None,
+        Media::Headerless => Some(Ok(bytes.to_vec())),
+        Media::Cartridge => Some(
+            Cartridge::parse(bytes, format_of(path))
+                .map(|cartridge| {
+                    let program = cartridge.bytes().get(jaguar::BOOT_HEADER_LEN..);
+                    program.unwrap_or_default().to_vec()
+                })
+                .map_err(|error| error.to_string()),
+        ),
+    }
+}
+
+/// The cartridge the console boots, on the board the game's setting names. The
+/// Skunkboard starts its own firmware instead, see [`skunkboard_program`].
+fn boot_cartridge(
+    config: &Config,
+    game: &str,
+    bytes: &[u8],
+    path: &Path,
+) -> Result<Cartridge, String> {
+    match cartridge_board(config, game) {
+        CartridgeBoard::GameDrive => Cartridge::gamedrive(bytes),
+        _ => Cartridge::parse(bytes, format_of(path)),
+    }
+    .map_err(|error| error.to_string())
 }
 
 fn upload_status(executable: &Executable) -> String {
@@ -147,15 +219,20 @@ fn upload_status(executable: &Executable) -> String {
 
 /// What a cartridge's settings page says about the image, and whether it is a
 /// problem.
-pub(crate) fn cartridge_status(bytes: &[u8], source: &Source) -> (String, bool) {
+pub(crate) fn cartridge_status(
+    config: &Config,
+    game: &str,
+    bytes: &[u8],
+    source: &Source,
+) -> (String, bool) {
     match upload(bytes, source.game_path()) {
         Some(Ok(executable)) => return (upload_status(&executable), false),
         Some(Err(error)) => return (sideload_message(error), true),
         None => {}
     }
-    match Cartridge::parse(bytes, format_of(source.game_path())) {
+    match boot_cartridge(config, game, bytes, source.game_path()) {
         Ok(cartridge) => {
-            #[allow(clippy::cast_precision_loss)] // At most 6 MiB.
+            #[allow(clippy::cast_precision_loss)] // At most 16 MiB.
             let size = cartridge.bytes().len() as f64 / (1024. * 1024.);
             (
                 t!("jaguar-cartridge-size", size = format!("{size:.0}")),
@@ -176,11 +253,19 @@ pub(crate) fn disc_key(disc: &ResidentDisc) -> String {
 /// The bytes a cartridge's EEPROM keeps; `None` for one without, or for a
 /// file that is no cartridge.
 #[allow(clippy::redundant_closure_for_method_calls)]
-pub(crate) fn eeprom_len(bytes: &[u8], source: &Source) -> Option<usize> {
+pub(crate) fn eeprom_len(
+    config: &Config,
+    game: &str,
+    bytes: &[u8],
+    source: &Source,
+) -> Option<usize> {
     let path = source.game_path();
+    if skunkboard_program(config, game, bytes, path).is_some() {
+        return None;
+    }
     let cartridge = match upload(bytes, path) {
         Some(executable) => executable.ok()?.cartridge()?,
-        None => Cartridge::parse(bytes, format_of(path)).ok()?,
+        None => boot_cartridge(config, game, bytes, path).ok()?,
     };
     cartridge.profile().eeprom.map(|part| part.bytes())
 }
@@ -388,6 +473,7 @@ pub(crate) fn options(cd: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) {
         };
     let boot: Vec<_> = core::iter::once(("auto", "Automatic"))
         .chain(BOOT_ROMS.iter().map(|&(key, name, ..)| (key, name)))
+        .chain((!cd).then_some((TOPEMU_ROM.0, TOPEMU_ROM.1)))
         .collect();
     let mut all = vec![
         row(
@@ -400,7 +486,8 @@ pub(crate) fn options(cd: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) {
         row(
             BOOT,
             "Boot ROM",
-            "Automatic uses the file chosen in Settings → BIOS, else Series K, then Model M.",
+            "Automatic uses the file chosen in Settings → BIOS, else Series K, then Model M. \
+             The TopEmu open boot ROM needs no file, starts cartridges only, and is used only when you choose it. Some games may not work with it.",
             &boot,
             "auto",
         ),
@@ -424,6 +511,20 @@ pub(crate) fn options(cd: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) {
             ],
             "atmel",
         ));
+    } else {
+        let mut board = row(
+            CARTRIDGE_BOARD_KEY,
+            "Cartridge board",
+            "Skunkboard and GameDrive are for homebrew. Skunkboard needs its firmware in Settings → BIOS: on its green screen, press Up to start the game, or A and Up when it is larger than 4 MB. GameDrive takes images up to 16 MB and has no memory card. Not available in Hardcore mode.",
+            &[
+                ("standard", "Standard"),
+                ("skunkboard", "Skunkboard"),
+                ("gamedrive", "GameDrive"),
+            ],
+            "standard",
+        );
+        board.enhancement = Some(EnhancementClass::MachineAltering);
+        all.push(board);
     }
     all.extend(rows);
     for (port, key) in PORTS.into_iter().enumerate() {
@@ -450,15 +551,17 @@ pub(crate) enum Slot {
     CdRetail,
     CdDeveloper,
     MemoryTrack,
+    Skunkboard,
 }
 
 impl Slot {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Boot,
         Self::Wave,
         Self::CdRetail,
         Self::CdDeveloper,
         Self::MemoryTrack,
+        Self::Skunkboard,
     ];
 
     pub(crate) fn from_key(key: &str) -> Option<Self> {
@@ -467,7 +570,17 @@ impl Slot {
 
     /// Whether the slot belongs on the cartridge system's BIOS page too.
     pub(crate) const fn cartridge(self) -> bool {
-        matches!(self, Self::Boot | Self::Wave)
+        matches!(self, Self::Boot | Self::Wave | Self::Skunkboard)
+    }
+
+    /// Whether the slot belongs on the CD system's BIOS page.
+    pub(crate) const fn disc(self) -> bool {
+        !matches!(self, Self::Skunkboard)
+    }
+
+    /// Whether games start without this file.
+    const fn optional(self) -> bool {
+        matches!(self, Self::MemoryTrack | Self::Skunkboard)
     }
 
     pub(crate) const fn key(self) -> &'static str {
@@ -477,6 +590,7 @@ impl Slot {
             Self::CdRetail => "jag_cd_bios",
             Self::CdDeveloper => "jag_cd_bios_developer",
             Self::MemoryTrack => "jag_memory_track",
+            Self::Skunkboard => "jag_skunkboard",
         }
     }
 
@@ -487,6 +601,7 @@ impl Slot {
             Self::CdRetail => "Jaguar CD BIOS · Retail",
             Self::CdDeveloper => "Jaguar CD BIOS · Developer",
             Self::MemoryTrack => "Jaguar Memory Track cartridge",
+            Self::Skunkboard => "Jaguar Skunkboard firmware",
         }
     }
 
@@ -498,6 +613,7 @@ impl Slot {
             Self::CdRetail => t!("settings-bios-slot-jag-cd-bios"),
             Self::CdDeveloper => t!("settings-bios-slot-jag-cd-bios-developer"),
             Self::MemoryTrack => t!("settings-bios-slot-jag-memory-track"),
+            Self::Skunkboard => t!("settings-bios-slot-jag-skunkboard"),
         }
     }
 
@@ -508,6 +624,7 @@ impl Slot {
             Self::CdRetail => t!("jaguar-bios-cd-detail"),
             Self::CdDeveloper => t!("jaguar-bios-cd-developer-detail"),
             Self::MemoryTrack => t!("jaguar-bios-memory-track-detail"),
+            Self::Skunkboard => t!("jaguar-bios-skunkboard-detail"),
         }
     }
 
@@ -520,6 +637,7 @@ impl Slot {
             Self::CdRetail => Some((CD_LEN, vec![CD_RETAIL_SHA1])),
             Self::CdDeveloper => Some((CD_LEN, vec![CD_DEVELOPER_SHA1])),
             Self::MemoryTrack => None,
+            Self::Skunkboard => Some((SKUNKBOARD_LEN, SKUNKBOARD_SHA1.to_vec())),
         }
     }
 
@@ -527,6 +645,10 @@ impl Slot {
     /// Rejects an unreadable file and an image this slot does not take.
     pub(crate) fn inspect(self, path: &Path) -> io::Result<()> {
         let fits = match self.accepted() {
+            // A dump of a real board carries that board's serial number.
+            Some((len, _)) if self == Self::Skunkboard => {
+                skunkboard_image(&read_bounded(path, len)?)
+            }
             Some((len, hashes)) => hashes.contains(&sha1_hex(&read_bounded(path, len)?).as_str()),
             None => Cartridge::parse(&read_bounded(path, MAX_CARTRIDGE)?, format_of(path)).is_ok(),
         };
@@ -546,14 +668,14 @@ impl Slot {
             let (_, hashes) = self.accepted()?;
             hashes.into_iter().find_map(|hash| find(dumps, hash))
         });
-        // The Memory Track is optional; every other empty slot stops a game.
+        // An empty slot that is not optional stops a game.
         let warning = match &found {
             Some(path) => chosen.is_some() && self.inspect(path).is_err(),
-            None => self != Self::MemoryTrack,
+            None => !self.optional(),
         };
         let status = found.map_or_else(
             || {
-                if self == Self::MemoryTrack {
+                if self.optional() {
                     t!("jaguar-bios-optional")
                 } else {
                     t!("jaguar-bios-not-found")
@@ -583,7 +705,7 @@ struct Dump {
 fn scan(folder: &Path) -> Vec<Dump> {
     images::scan(
         folder,
-        |len| [BOOT_LEN, WAVE_LEN, CD_LEN].contains(&len),
+        |len| [BOOT_LEN, WAVE_LEN, CD_LEN, SKUNKBOARD_LEN].contains(&len),
         |bytes| Some(sha1_hex(bytes)),
     )
     .into_iter()
@@ -605,6 +727,41 @@ fn sha1_hex(bytes: &[u8]) -> String {
     )
 }
 
+/// Whether an image looks like the board's firmware: its length, and the
+/// configuration word of a 16-bit cartridge that no game uses.
+fn skunkboard_image(bytes: &[u8]) -> bool {
+    bytes.len() == jaguar::BOOT_HEADER_LEN && bytes.get(0x400..0x404) == Some(&[2; 4])
+}
+
+/// The Skunkboard firmware chosen in Settings → BIOS, or the newest one in the
+/// BIOS folder.
+fn skunkboard_firmware(config: &Config, folder: &Path) -> Result<Vec<u8>, Box<Problem>> {
+    let slot = Slot::Skunkboard;
+    let path = bios::path(config, slot.key())
+        .map(Path::to_owned)
+        .or_else(|| {
+            let dumps = scan(folder);
+            SKUNKBOARD_SHA1.iter().find_map(|sha1| find(&dumps, sha1))
+        })
+        .ok_or_else(|| {
+            let folder = folder.display().to_string();
+            firmware_problem(
+                System::Jaguar,
+                t!("jaguar-need-skunkboard", folder = folder.clone()),
+                folder,
+            )
+        })?;
+    slot.inspect(&path)
+        .and_then(|()| read_bounded(&path, SKUNKBOARD_LEN))
+        .map_err(|error| {
+            firmware_problem(
+                System::Jaguar,
+                t!("jaguar-bios-unreadable", role = slot.title()),
+                format!("{}: {error}", path.display()),
+            )
+        })
+}
+
 fn read_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     // One byte past the limit keeps an oversized file from matching.
     images::read(path, limit + 1).map(|(bytes, _)| bytes)
@@ -617,7 +774,7 @@ fn format_of(path: &Path) -> CartridgeFormat {
     }
 }
 
-pub(crate) fn bios_rows(config: &Config, folder: &Path) -> [BiosRow; 5] {
+pub(crate) fn bios_rows(config: &Config, folder: &Path) -> [BiosRow; 6] {
     let dumps = scan(folder);
     Slot::ALL.map(|slot| slot.row(config, &dumps))
 }
@@ -728,11 +885,14 @@ fn machine(
             chosen_sha1.as_deref() == Some(sha1) || find(&dumps, sha1).is_some()
         })
         .ok_or_else(|| need_development_rom(folder))?
+    } else if !cd && wanted == Some(TOPEMU_ROM.0) {
+        TOPEMU_ROM
     } else {
         cartridge_rom(wanted, chosen_sha1.as_deref(), &dumps)
     };
     // An upload may need another ROM than the one chosen for cartridges.
     let boot_bytes = match chosen_boot {
+        _ if console == Console::TopEmu => None,
         Some(bytes) if !upload || chosen_sha1.as_deref() == Some(boot_sha1) => Some(bytes),
         _ => image(Slot::Boot, find(&dumps, boot_sha1), BOOT_LEN)?,
     };
@@ -919,6 +1079,60 @@ fn staged(config: &Config, folders: &Folders, staging: Staging) -> Result<Staged
     })
 }
 
+fn unusable(error: SideloadError) -> Box<Problem> {
+    Box::new(Problem::new(sideload_message(error), error.to_string()))
+}
+
+/// What a game file starts as: the cartridge the console boots, or an upload.
+fn program(
+    config: &Config,
+    folder: &Path,
+    game: &str,
+    bytes: &[u8],
+    path: &Path,
+) -> Result<(Option<Cartridge>, Option<Executable>), Box<Problem>> {
+    let invalid = |error: String| Box::new(Problem::new(t!("jaguar-cartridge-invalid"), error));
+    if let Some(program) = skunkboard_program(config, game, bytes, path) {
+        let program = program.map_err(invalid)?;
+        let mut flash = skunkboard_firmware(config, folder)?;
+        flash.extend_from_slice(&program);
+        let cartridge =
+            Cartridge::skunkboard(&flash).map_err(|error| invalid(error.to_string()))?;
+        return Ok((Some(cartridge), None));
+    }
+    if let Some(executable) = upload(bytes, path) {
+        return Ok((None, Some(executable.map_err(unusable)?)));
+    }
+    let cartridge = boot_cartridge(config, game, bytes, path).map_err(invalid)?;
+    Ok((Some(cartridge), None))
+}
+
+/// The session's name, refusing development tools while Hardcore mode is on.
+fn cartridge_session(
+    sideload: bool,
+    board: CartridgeBoard,
+    config: &Config,
+) -> Result<String, Box<Problem>> {
+    let name = session_name(Board::Cart, sideload, config).map_err(|error| {
+        Box::new(Problem::new(
+            error.to_string(),
+            "a development upload cannot run in Hardcore mode",
+        ))
+    })?;
+    let board = match board {
+        CartridgeBoard::Standard => return Ok(name),
+        CartridgeBoard::Skunkboard => "Skunkboard",
+        CartridgeBoard::GameDrive => "GameDrive",
+    };
+    if hardcore(config) {
+        return Err(Box::new(Problem::new(
+            t!("jaguar-board-hardcore", board = board),
+            "a development cartridge cannot run in Hardcore mode",
+        )));
+    }
+    Ok(format!("{name} · {board}"))
+}
+
 pub(super) fn stage_cartridge(
     config: &Config,
     folders: &Folders,
@@ -928,45 +1142,20 @@ pub(super) fn stage_cartridge(
     resolution: FamilyResolution,
 ) -> Result<Staged, Refusal> {
     let refuse = |problem: Box<Problem>| Refusal::new(&source, Some(key.clone()), *problem);
-    let unusable = |error: SideloadError| {
-        refuse(Box::new(Problem::new(
-            sideload_message(error),
-            error.to_string(),
-        )))
-    };
-    let executable = upload(bytes, source.game_path())
-        .transpose()
-        .map_err(unusable)?;
-    let cartridge = if executable.is_some() {
-        None
-    } else {
-        let parsed = Cartridge::parse(bytes, format_of(source.game_path()));
-        Some(parsed.map_err(|error| {
-            refuse(Box::new(Problem::new(
-                t!("jaguar-cartridge-invalid"),
-                error.to_string(),
-            )))
-        })?)
-    };
-    let name = session_name(Board::Cart, executable.is_some(), config).map_err(|error| {
-        refuse(Box::new(Problem::new(
-            error.to_string(),
-            "a development upload cannot run in Hardcore mode",
-        )))
-    })?;
-    let machine = machine(
-        config,
-        &folders.path(DataFolder::Bios, config),
-        &key,
-        Board::Cart,
-        executable.is_some(),
-    )
-    .map_err(refuse)?;
+    let bios = folders.path(DataFolder::Bios, config);
+    let (cartridge, executable) =
+        program(config, &bios, &key, bytes, source.game_path()).map_err(refuse)?;
+    let board = cartridge
+        .as_ref()
+        .map_or(CartridgeBoard::Standard, Cartridge::board);
+    let name = cartridge_session(executable.is_some(), board, config).map_err(refuse)?;
+    let machine =
+        machine(config, &bios, &key, Board::Cart, executable.is_some()).map_err(refuse)?;
     let sideload = executable
         .map(|executable| Sideload::qualified(&machine.firmware, executable))
         .transpose()
-        .map_err(unusable)?;
-    let files = folders
+        .map_err(|error| refuse(unusable(error)))?;
+    let mut files = folders
         .game(config, &key, Some(&source.title()))
         .map_err(|error| {
             refuse(Box::new(crate::load_error::from_start(
@@ -974,6 +1163,10 @@ pub(super) fn stage_cartridge(
                 source.game_path(),
             )))
         })?;
+    if board == CartridgeBoard::Skunkboard {
+        // The whole flash is saved, which is no image of the game's EEPROM.
+        files.save.set_extension("skunkboard.srm");
+    }
     let saves = folders.path(DataFolder::Saves, config);
     // The CD slots stay unused on a cartridge board.
     let save_paths = [
@@ -1105,6 +1298,7 @@ impl Args {
                         Some("stub93") => Console::Stubulator93,
                         Some("stub94") => Console::Stubulator94,
                         Some("open") => Console::Open,
+                        Some("topemu") => Console::TopEmu,
                         _ => return Err(usage_error()),
                     }
                 }
@@ -1178,6 +1372,7 @@ impl Args {
         Ok(firmware)
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn stage(self, folders: &Folders, config: &Config) -> io::Result<Staged> {
         let profile = Profile {
             board: if self.cd.is_some() {
@@ -1335,14 +1530,18 @@ fn read(path: Option<&PathBuf>, role: &str) -> io::Result<Option<Vec<u8>>> {
     .transpose()
 }
 
+fn hardcore(config: &Config) -> bool {
+    let achievements = &config.retroachievements;
+    achievements.enabled && achievements.hardcore
+}
+
 /// The console label, refusing an upload while Hardcore mode is on.
 fn session_name(board: Board, sideload: bool, config: &Config) -> io::Result<String> {
     let name = label(board);
     if !sideload {
         return Ok(name);
     }
-    let achievements = &config.retroachievements;
-    if achievements.enabled && achievements.hardcore {
+    if hardcore(config) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             t!("jaguar-sideload-integrity"),
@@ -1537,10 +1736,31 @@ mod tests {
     }
 
     #[test]
+    fn the_topemu_boot_rom_is_for_cartridges_and_never_automatic() {
+        let offers = |cd| {
+            let (_, rows) = options(cd);
+            let row = rows.into_iter().find(|row| row.key == BOOT).unwrap();
+            assert_eq!(row.default, "auto");
+            row.values.iter().any(|value| value.key == TOPEMU_ROM.0)
+        };
+        assert!(offers(false));
+        assert!(!offers(true));
+        for wanted in [None, Some(TOPEMU_ROM.0)] {
+            assert_eq!(cartridge_rom(wanted, None, &[]).0, BOOT_ROMS[0].0);
+        }
+        let args = Args::parse(&["--boot", "topemu"].map(OsString::from)).unwrap();
+        assert_eq!(args.console_kind, Console::TopEmu);
+    }
+
+    #[test]
     fn details_tell_a_cartridge_from_an_executable() {
         let status = |name: &str, bytes: &[u8]| {
             let source = Source::file(PathBuf::from(name));
-            (cartridge_status(bytes, &source), eeprom_len(bytes, &source))
+            let config = Config::default();
+            (
+                cartridge_status(&config, "game", bytes, &source),
+                eeprom_len(&config, "game", bytes, &source),
+            )
         };
         let mut abs = vec![0; 0x24 + 0x40];
         abs[..2].copy_from_slice(&[0x60, 0x1b]);
@@ -1567,6 +1787,77 @@ mod tests {
     }
 
     #[test]
+    fn only_a_game_set_to_the_gamedrive_takes_a_banked_image() {
+        let mut config = Config::default();
+        config
+            .game_options
+            .entry("banked".into())
+            .or_default()
+            .insert(CARTRIDGE_BOARD_KEY.into(), "gamedrive".into());
+        let image = vec![0; 0x80_0000];
+        let path = Path::new("demo.j64");
+        let cartridge = boot_cartridge(&config, "banked", &image, path).unwrap();
+        assert_eq!(cartridge.board(), CartridgeBoard::GameDrive);
+        assert!(boot_cartridge(&config, "other", &image, path).is_err());
+        assert!(options(false).1.iter().any(|row| {
+            row.key == CARTRIDGE_BOARD_KEY
+                && row.enhancement == Some(EnhancementClass::MachineAltering)
+        }));
+        assert!(
+            !options(true)
+                .1
+                .iter()
+                .any(|row| row.key == CARTRIDGE_BOARD_KEY)
+        );
+    }
+
+    #[test]
+    fn a_skunkboard_game_follows_the_board_firmware_in_flash() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config
+            .game_options
+            .entry("game".into())
+            .or_default()
+            .insert(CARTRIDGE_BOARD_KEY.into(), "skunkboard".into());
+        let mut image = vec![0x5a; 0x10_0000];
+        image[..0x2000].fill(0);
+        let path = Path::new("demo.j64");
+        let missing = program(&config, dir.path(), "game", &image, path)
+            .err()
+            .unwrap();
+        assert!(missing.firmware);
+
+        // A board's own dump, whose serial number no list can hold.
+        let mut firmware = vec![0x11; 0x2000];
+        firmware[0x400..0x404].fill(2);
+        let dump = dir.path().join("board.bin");
+        fs::write(&dump, &firmware).unwrap();
+        config
+            .bios
+            .insert(Slot::Skunkboard.key().into(), dump.to_str().unwrap().into());
+        let start = |bytes: &[u8], path: &Path| {
+            let (cartridge, executable) = program(&config, dir.path(), "game", bytes, path)
+                .ok()
+                .unwrap();
+            assert!(executable.is_none());
+            cartridge.unwrap()
+        };
+        let cartridge = start(&image, path);
+        assert_eq!(cartridge.board(), CartridgeBoard::Skunkboard);
+        assert_eq!(&cartridge.bytes()[..0x2000], &firmware[..]);
+        assert_eq!(&cartridge.bytes()[0x2000..], &image[0x2000..]);
+        let source = Source::file(path);
+        assert_eq!(eeprom_len(&config, "game", &image, &source), None);
+
+        // An image without its boot header gives the same flash.
+        let mut headerless = vec![0x5a; 0x8_0000 - 0x2000];
+        headerless[..6].copy_from_slice(&[0x4e, 0xf9, 0x00, 0x80, 0x20, 0x10]);
+        let cartridge = start(&headerless, Path::new("demo.rom"));
+        assert_eq!(&cartridge.bytes()[0x2000..], &headerless[..]);
+    }
+
+    #[test]
     fn cd_saves_stay_put_when_the_video_standard_changes() {
         let dir = tempfile::tempdir().unwrap();
         let folders = Folders::legacy(dir.path().into());
@@ -1585,7 +1876,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let rows = bios_rows(&Config::default(), dir.path());
         let warnings = rows.map(|row| row.warning);
-        assert_eq!(warnings, [true, true, true, true, false]);
+        assert_eq!(warnings, [true, true, true, true, false, false]);
     }
 
     #[test]

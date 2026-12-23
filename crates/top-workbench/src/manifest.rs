@@ -23,7 +23,7 @@
 use alloc::{string::String, vec::Vec};
 
 use top_host_api::{
-    EnhancementClass,
+    entry_binds,
     wire::{Entry, WireError, decode_entries, encode_entries},
 };
 
@@ -183,19 +183,16 @@ impl SeatManifest {
     }
 
     /// What the seat's `options` digest hashes with SHA-256: the encoded list
-    /// of the entries that bind (content, configuration and machine-altering),
-    /// then per console the encoded boot record and ports.
+    /// of the entries that bind ([`entry_binds`]), then per console the encoded
+    /// boot record and ports.
     #[must_use]
     pub fn options_bytes(&self) -> Vec<u8> {
-        let binds = |entry: &&Entry| {
-            matches!(
-                entry.class,
-                EnhancementClass::Content
-                    | EnhancementClass::Configuration
-                    | EnhancementClass::MachineAltering
-            )
-        };
-        let binding: Vec<_> = self.entries.iter().filter(binds).cloned().collect();
+        let binding: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|entry| entry_binds(entry))
+            .cloned()
+            .collect();
         let mut out = Vec::new();
         encode_entries(&binding, &mut out);
         for console in &self.consoles {

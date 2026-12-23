@@ -2714,6 +2714,7 @@ fn program_cdc(c: &mut sub::Island, edge: u64, dest: u16, mode_ar: u16, bytes: &
 /// subcode publication.
 #[test]
 #[ignore = "uses the 5c-1 generated mixed-mode disc"]
+#[allow(clippy::too_many_lines)]
 fn sector_arrives_mid_dma_and_subcode_publication_on_cut_edges() {
     // Payload byte j (raw 16 + j) lands at SRAM j at drive edge 80 + 96 (16 + j).
     let start_drive = 80 + 96 * (16 + 200);
