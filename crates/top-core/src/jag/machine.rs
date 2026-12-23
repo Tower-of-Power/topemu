@@ -409,7 +409,9 @@ impl JagMachine {
                 .op
                 .sample_video(at, &board.tom.raster, &mut self.bus, debug);
             if PLAY {
-                let _objects = enter(hooks, Stage::JagObjects, || board.op.can_draw_inline(at));
+                let _objects = enter(hooks, Stage::JagObjects, || {
+                    board.op.can_draw_inline(at) && self.bus.can_inline_op(at)
+                });
                 play::video::handoff(board, &mut self.bus, at, &mut signals, hooks);
             }
         }
@@ -441,11 +443,15 @@ impl JagMachine {
         }
         {
             let ready = || board.op.waits_for_bus() && self.bus.dma_result_ready(OP);
-            let objects = enter(hooks, Stage::JagObjects, ready);
-            hooks.work(Stage::JagObjects, u64::from(objects.is_some()));
+            let _objects = enter(hooks, Stage::JagObjects, ready);
+            let was = board.op.sequence();
             board
                 .op
                 .finish_bus(&mut self.bus, &board.tom.raster, &mut signals, debug);
+            if !hooks.is_noop() {
+                let phrases = board.op.sequence().wrapping_sub(was);
+                hooks.work(Stage::JagObjects, u64::from(phrases));
+            }
         }
         board.ports.effects(at, &mut signals);
         board.cart.effects(at, &mut signals);
