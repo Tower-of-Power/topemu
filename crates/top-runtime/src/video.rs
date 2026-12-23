@@ -293,6 +293,42 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_picture_leaves_its_input_change_to_the_next_one() {
+        use crate::{
+            input::{InputChange, InputStamp},
+            performance::latency::InputTrace,
+        };
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        let (mut video, mut receiver) = frames();
+        let mut trace = InputTrace::default();
+        let stamp = InputStamp {
+            publication: 1,
+            change: Some(InputChange {
+                sequence: 1,
+                dequeued: ms(10),
+                published: ms(11),
+            }),
+        };
+        video.input = Some(trace.latch(ms(16), stamp));
+        video.post(Picture::Frame(FramePacket::Duplicate), None, Some(1));
+        assert!(receiver.take_for_present().is_some());
+        assert_eq!(receiver.input, None);
+
+        video.input = Some(trace.latch(ms(32), stamp));
+        video.post(Picture::Frame(FramePacket::Blank), None, Some(2));
+        assert!(receiver.take_for_present().is_some());
+        let shown = receiver.input.unwrap();
+        assert_eq!(shown.latched, ms(32));
+        assert_eq!(shown.change.unwrap().latched, ms(16));
+
+        // A picture posted outside a field has no input.
+        video.post(Picture::Frame(FramePacket::Blank), None, None);
+        assert!(receiver.take_for_present().is_some());
+        assert_eq!(receiver.input, None);
+    }
+
+    #[test]
     fn a_ticketed_duplicate_replaces_a_pending_picture() {
         // At a switch to vsync an untaken timer picture can still be
         // pending. Coalescing the ticket away would park the core.
