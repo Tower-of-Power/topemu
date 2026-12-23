@@ -9,7 +9,11 @@
 //!    can shorten a CPU budget without changing the publication grid. This
 //!    is an emulator policy selected during the Play trials [1].
 //! 2. Device effects precede tied DSP, GPU and 68000 work. In a budget these
-//!    masters see ordinary memory in that order. Effects of an instruction
+//!    masters see ordinary memory in that order. A read that lies wholly
+//!    in immutable ROM stays in the budget of all three: the cartridge
+//!    outside the Memory Track pass-through width, and the CD boot ROM.
+//!    Its data cannot depend on that order. The same holds for a DSP
+//!    read of the wave table ROM on its local bus. Effects of an instruction
 //!    group use its first issue edge. Device accesses and IRQ recognition
 //!    are sync points. Earlier masters can have advanced farther when a
 //!    later master reaches one. Pending Exact transfers drain before their
@@ -82,8 +86,10 @@ use super::{
 pub(super) const TURN_CLOCKS: u64 = 64;
 pub(super) const MAX_RISC_LEAD: u64 = 1024;
 pub(super) const PLAY_EPOCH_BASE: u32 = 1000;
-/// Behaviour epoch of the opt-in Play profile.
-pub const PLAY_BEHAVIOUR_EPOCH: u32 = PLAY_EPOCH_BASE;
+/// Behaviour epoch of the opt-in Play profile. 1001: a GPU or DSP read of
+/// immutable ROM no longer ends the core's budget (rule 2). 1002: nor does
+/// a DSP read of the wave table ROM.
+pub const PLAY_BEHAVIOUR_EPOCH: u32 = PLAY_EPOCH_BASE + 2;
 pub(super) const SCHEDULE_VERSION: u32 = 1;
 
 pub(super) const fn epoch(profile: ExecutionProfile) -> u32 {

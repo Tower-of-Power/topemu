@@ -46,7 +46,7 @@ fn md_autofill_finishes_while_both_sh_cpus_are_held_in_reset() {
     const END: u64 = 50_001;
     let make = |id| {
         let mut sys = machine(false, id);
-        sys.machine.sys.fixture_endpoints = false;
+        sys.machine.sys.slot.harness.fixture_endpoints = false;
         let mut writer = Vec::new();
         for (addr, value) in [
             (0xa1_5100, 1), // ADEN, without releasing either SH CPU
@@ -59,8 +59,7 @@ fn md_autofill_finishes_while_both_sh_cpus_are_held_in_reset() {
         emit(&mut writer, &[0x4e72, 0x2700]);
         sys.machine
             .sys
-            .m
-            .board
+            .md
             .seed_writer(&[0, 0xff, 0xff, 0xf0, 0, 0xff, 0x10, 0], &writer);
         sys
     };
@@ -92,8 +91,8 @@ fn md_autofill_finishes_while_both_sh_cpus_are_held_in_reset() {
     cuts.sort_unstable();
     cuts.dedup();
     video_cuts(make, &cuts, |sys, cut| {
-        assert!(!sys.machine.sys.map.released);
-        let video = &sys.machine.sys.x.video;
+        assert!(!sys.machine.sys.slot.link.map.released);
+        let video = &sys.machine.sys.slot.island.video;
         assert_eq!(video.fill_pending(), effect < cut && cut <= due);
         let page = video.pages[1].bytes();
         assert_eq!(
@@ -165,7 +164,7 @@ fn live_sentinels_fill_wrap_and_pending_switch_reload() {
     cuts.sort_unstable();
     cuts.dedup();
     let exact = video_cuts(sentinel_machine, &cuts, |sys, cut| {
-        let v = &sys.machine.sys.x.video;
+        let v = &sys.machine.sys.slot.island.video;
         if cut > fill {
             assert_eq!(&v.pages[1].bytes()[..4], &[0x54, 0xcd, 0, 0]);
             assert_eq!(&v.pages[0].bytes()[..2], &[0xbe, 0xef]);
@@ -217,11 +216,11 @@ fn fm_shared_between_cpus_and_md() {
         if at == 40_013 {
             let sys = &sys.machine.sys;
             assert_eq!(
-                &sys.x.video.pages[1].bytes()[..4],
+                &sys.slot.island.video.pages[1].bytes()[..4],
                 &[0x12, 0x34, 0x56, 0xab]
             );
-            assert_eq!(&sys.x.video.cram.bytes()[2..4], &[0xff, 0xfc]);
-            assert!(!sys.map.irq.fm);
+            assert_eq!(&sys.slot.island.video.cram.bytes()[2..4], &[0xff, 0xfc]);
+            assert!(!sys.slot.link.map.irq.fm);
         }
     });
 }
@@ -238,7 +237,9 @@ fn active_fs_request_exchanges_both_page_roles_at_vblank() {
         // The synthetic program wrote a different line-table entry into each page.
         // Mark the pointed-to first dot so native scanout also identifies the exchange.
         for (page, ptr, word) in [(0, 0xbeef, 0x55aa_u16), (1, 0x54cd, 0x2a55)] {
-            assert!(sys.machine.sys.x.video.pages[page].write(2 * ptr, &word.to_be_bytes()));
+            assert!(
+                sys.machine.sys.slot.island.video.pages[page].write(2 * ptr, &word.to_be_bytes())
+            );
         }
     }
     let nominal = play.field_end().unwrap() + (16 * 8 + 224) * u64::from(top_time::MCLK_TICKS);
@@ -248,7 +249,13 @@ fn active_fs_request_exchanges_both_page_roles_at_vblank() {
         sys.save(&mut slot).unwrap();
         sys.load(&mut slot).unwrap();
     }
-    let edge = play.machine.sys.x.video.switch_edge(nominal - 997);
+    let edge = play
+        .machine
+        .sys
+        .slot
+        .island
+        .video
+        .switch_edge(nominal - 997);
     assert_eq!(edge, nominal);
     let mut one = Inspect::trace(Trace::default(), TableKind::Exact);
     one.steps = NonZeroU32::MIN;
@@ -256,7 +263,7 @@ fn active_fs_request_exchanges_both_page_roles_at_vblank() {
         run(&mut play, &mut Play, cut);
         run(&mut exact, &mut one, cut);
         for sys in [&mut play, &mut exact] {
-            let video = &mut sys.machine.sys.x.video;
+            let video = &mut sys.machine.sys.slot.island.video;
             assert_eq!(
                 video.native_line(0)[0].0 & 0x7fff,
                 if cut <= edge { 0x2a55 } else { 0x55aa }
@@ -318,7 +325,7 @@ fn sh_long_write_survives_reload_between_buffered_words() {
         make,
         &[effect - s, effect + 1, effect + 3 * s, effect + 9 * s],
         |sys, cut| {
-            let v = &sys.machine.sys.x.video;
+            let v = &sys.machine.sys.slot.island.video;
             assert_eq!(v.regs.half.is_some(), cut < effect);
             if cut > effect + 8 * s {
                 assert_eq!(&v.pages[1].bytes()[4..8], &[0xab, 0xcd, 0x12, 0x34]);
@@ -360,7 +367,10 @@ fn packed_palette_access_holds_the_bus_until_pen() {
     };
     let trace = video_cuts(make, &[11_579, 14_299, 17_389, 20_513], |sys, at| {
         let expected = if at == 20_513 { [0xfc, 0x1f] } else { [0, 0] };
-        assert_eq!(&sys.machine.sys.x.video.cram.bytes()[4..6], &expected);
+        assert_eq!(
+            &sys.machine.sys.slot.island.video.cram.bytes()[4..6],
+            &expected
+        );
     });
     let cycle = trace
         .cycles
@@ -674,7 +684,7 @@ fn mov_l_and_dmac_ts10_reach_both_vdp_words() {
             make,
             &[high - 1, high + 1, cycle.1 - 1, cycle.1 + 1],
             |sys, cut| {
-                let v = &sys.machine.sys.x.video;
+                let v = &sys.machine.sys.slot.island.video;
                 assert_eq!(v.regs.half.is_some(), cut > high && cut < cycle.1);
                 if destination >= 0x2000_4200 {
                     let i = (destination & 511) as usize;
@@ -694,7 +704,7 @@ fn mov_l_and_dmac_ts10_reach_both_vdp_words() {
             },
         );
         if destination == 0x2000_4104 {
-            let v = &mut machine.machine.sys.x.video;
+            let v = &mut machine.machine.sys.slot.island.video;
             for (addr, expected) in [(destination, 0xab), (destination + 2, 0x1234)] {
                 assert_eq!(
                     v.access(&vdp_req(source, CycleKind::Read, addr, 0), true, 16009)
@@ -744,7 +754,7 @@ fn fs_exchange_reports_outstanding_work_at_vblank_and_blank_latch() {
     for (buffered, latch) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut machine = sentinel_machine(1);
         run(&mut machine, &mut Play, 40_001);
-        let v = &mut machine.machine.sys.x.video;
+        let v = &mut machine.machine.sys.slot.island.video;
         let edge = if latch {
             v.access(
                 &vdp_req(MasterSlot::M68000, CycleKind::Write, 0xa1_5180, 0),
@@ -762,7 +772,7 @@ fn fs_exchange_reports_outstanding_work_at_vblank_and_blank_latch() {
         } else {
             (MasterSlot::M68000, 0xa1_5188)
         };
-        let v = &mut machine.machine.sys.x.video;
+        let v = &mut machine.machine.sys.slot.island.video;
         v.access(
             &vdp_req(master, CycleKind::Write, addr, 0xabcd),
             buffered,
@@ -937,7 +947,7 @@ fn sh_draw_write_posted_during_a_fill_is_a_strict_timing_stop() {
         );
         assert!(!trace.obs.strict_adapter.iter().any(|o| timing(o, before)));
         assert!(
-            machine.machine.sys.x.video.fill_edge() == u64::MAX,
+            machine.machine.sys.slot.island.video.fill_edge() == u64::MAX,
             "fill finished"
         );
         strict.push(trace.obs.strict_adapter.clone());
@@ -1252,13 +1262,14 @@ fn raster_drives_local_masks_and_shared_h_count() {
             // Start the synthetic scan at active line 220. Its fourth HBlank precedes VINT.
             sys.machine
                 .sys
-                .x
+                .slot
+                .island
                 .video
                 .sync(0, Some((220 * line, 262 * line, true)));
-            sys.machine.sys.x.receiver = input::Receiver::new(
-                sys.machine.sys.map.irq,
-                sys.machine.sys.x.video.irq_raster(),
-                sys.machine.sys.x.video.raster_phase(),
+            sys.machine.sys.slot.island.receiver = input::Receiver::new(
+                sys.machine.sys.slot.link.map.irq,
+                sys.machine.sys.slot.island.video.irq_raster(),
+                sys.machine.sys.slot.island.video.raster_phase(),
             );
             sys
         };
@@ -1280,11 +1291,11 @@ fn raster_drives_local_masks_and_shared_h_count() {
             |sys, cut| {
                 let board = &sys.machine.sys;
                 assert_eq!(
-                    board.map.irq.levels(),
+                    board.slot.link.map.irq.levels(),
                     [if cut > h { 10 } else { 0 }, if cut > v { 12 } else { 0 }]
                 );
                 assert_eq!(
-                    board.x.pair.irq_levels(),
+                    board.slot.island.pair.irq_levels(),
                     [
                         if cut > sample(h) { 10 } else { 0 },
                         if cut > sample(v) { 12 } else { 0 }
@@ -1569,15 +1580,16 @@ fn mask_write_tied_to_raster_observes_only_a_request_or_reload() {
     ] {
         let mut sys = build(new_hen);
         let board = &mut sys.machine.sys;
-        board.map.irq.hen = old_hen;
+        board.slot.link.map.irq.hen = old_hen;
         board
-            .x
+            .slot
+            .island
             .video
             .sync(0, Some((row * line + phase - at, 262 * line, true)));
         let req = vdp_req(MasterSlot::MasterSh2, CycleKind::Write, 0x4004, count);
-        board.map.irq.access(&req, true);
+        board.slot.link.map.irq.access(&req, true);
         if !pending {
-            board.map.irq.hblank_end();
+            board.slot.link.map.irq.hblank_end();
         }
         let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
         run(&mut sys, &mut trace, at + 1);

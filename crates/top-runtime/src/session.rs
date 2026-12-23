@@ -7,7 +7,7 @@ use std::{
 };
 use top_host_api::{
     CoreSession, IntegrityReport, OptionDef, StateContext, StateError, StateSink, StateSource,
-    StateToken, Time, entry_list, wire::Entry,
+    StateToken, Time, cheat_entry, entry_list_with, wire::Entry,
 };
 use top_session::{
     A2600Session, DebugSession, GgPairSession, GgSeat, GuardError, PauseHandle, WriteAck,
@@ -27,6 +27,9 @@ pub struct Inspected {
 impl Inspected {
     pub(crate) fn of(session: &mut dyn RuntimeSession) -> Self {
         let hosted = session.hosted_snapshot().is_some();
+        let texts = session.cheat_texts().into_iter().enumerate();
+        let cheats = texts.map(|(index, text)| cheat_entry(index, text));
+        let cheats = cheats.collect();
         let core = session.core();
         let report = core.integrity();
         let options = core.options();
@@ -44,7 +47,7 @@ impl Inspected {
         // of ours. Without its schema they are listed as configuration with
         // the value in use, which `rc_libretro` judges.
         let schema: &[OptionDef] = if hosted { &[] } else { options.schema() };
-        let entries = entry_list(schema, &full);
+        let entries = entry_list_with(schema, &full, cheats);
         Self { report, entries }
     }
 }
@@ -400,6 +403,23 @@ pub trait RuntimeSession {
         top_cheats::Support::NONE
     }
 
+    /// The cheat patches that apply. `None` for a session that keeps its cheats
+    /// in another form or has none.
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        None
+    }
+
+    /// The cheats that apply, in the notation of the active-entry list. A
+    /// session that cannot name them gives none; its report then raises the
+    /// class.
+    fn cheat_texts(&self) -> Vec<String> {
+        self.enabled_cheats()
+            .into_iter()
+            .flat_map(top_cheats::Patches::patches)
+            .map(|patch| patch.to_string())
+            .collect()
+    }
+
     /// Replace the enabled GBA cheat list. An empty list removes every code.
     ///
     /// # Errors
@@ -691,6 +711,10 @@ impl RuntimeSession for top_session::SnesSession {
         self.gun_geometry()
     }
 
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.cheats())
+    }
+
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         top_session::SnesSession::set_cheats(self, patches)
     }
@@ -884,6 +908,10 @@ fn straps(board: top_core::Board) -> Vec<u8> {
 }
 
 impl RuntimeSession for DebugSession {
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.cheats())
+    }
+
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         top_session::NativeSession::<top_core::Md>::set_cheats(self, patches)
     }
@@ -1042,6 +1070,10 @@ impl<const PEER: bool> RuntimeSession
     fn diagnostic_epoch(&self) -> Option<u32> {
         Some(self.behaviour_epoch())
     }
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.cheats())
+    }
+
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         top_session::NativeSession::<top_core::S32xProfile<false, true, PEER>>::set_cheats(
             self, patches,
@@ -1148,6 +1180,10 @@ impl RuntimeSession for top_session::SmsSession {
         top_session::SmsSession::restored_picture(self)
     }
 
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.cheats())
+    }
+
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         top_session::SmsSession::set_cheats(self, patches)
     }
@@ -1241,6 +1277,10 @@ impl RuntimeSession for top_session::SmsSession {
 }
 
 impl RuntimeSession for top_session::A2600Session {
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.cheats())
+    }
+
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         top_session::A2600Session::set_cheats(self, patches)
     }
@@ -1371,6 +1411,10 @@ fn a7800_window(session: &top_session::A7800Session) -> (usize, usize, usize, us
 }
 
 impl RuntimeSession for top_session::A7800Session {
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.cheats())
+    }
+
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         top_session::A7800Session::set_cheats(self, &patches)
     }
@@ -1615,6 +1659,10 @@ impl RuntimeSession for top_session::NgcdSession {
 }
 
 impl RuntimeSession for top_session::NeoGeoSession {
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.cheats())
+    }
+
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         // `RuntimeSession::set_cheats` is infallible; map gate refusals to `NONE`.
         top_session::NeoGeoSession::set_cheats(self, patches).unwrap_or(top_cheats::Support::NONE)
@@ -2111,6 +2159,10 @@ impl RuntimeSession for top_session::GbSession {
         self.digests()
     }
 
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.cheats())
+    }
+
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         if self.set_patches(patches).is_ok() {
             top_cheats::Support::FULL
@@ -2173,6 +2225,10 @@ impl RuntimeSession for top_session::A5200Session {
 
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
         Some(self)
+    }
+
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.cheats())
     }
 
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
@@ -2278,6 +2334,10 @@ impl RuntimeSession for top_session::A8Session {
 
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
         Some(self)
+    }
+
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.cheats())
     }
 
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
@@ -2397,6 +2457,10 @@ impl RuntimeSession for top_session::LynxSession {
         self.digests()
     }
 
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.cheats())
+    }
+
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         if self.set_patches(patches).is_ok() {
             top_cheats::Support::FULL
@@ -2477,6 +2541,10 @@ impl RuntimeRewind for top_session::LynxSession {
 }
 
 impl RuntimeSession for top_session::NesSession {
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.cheats())
+    }
+
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         top_session::NesSession::set_cheats(self, patches)
     }
@@ -2886,6 +2954,11 @@ impl RuntimeSession for top_session::PceSession {
     fn performance_root(&self) -> crate::performance::Stage {
         crate::performance::Stage::PceBoard
     }
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        // The machine leaves them out in integrity mode.
+        (!top_session::PceSession::integrity_mode(self)).then(|| self.cheats())
+    }
+
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         if top_session::PceSession::integrity_mode(self) {
             return top_cheats::Support::NONE;

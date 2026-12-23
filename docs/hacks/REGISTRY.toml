@@ -183,7 +183,7 @@ default = true
 [[hacks]]
 id = "HACK-0021"
 title = "SVP clock multiplier"
-status = "active"
+status = "enhancement"
 component = "top-svp"
 issue = 2260
 default = false
@@ -255,7 +255,7 @@ default = true
 [[hacks]]
 id = "HACK-0030"
 title = "Atari Jaguar 68000 ROM idle-loop skip"
-status = "active"
+status = "enhancement"
 component = "top-core"
 issue = 2265
 default = false

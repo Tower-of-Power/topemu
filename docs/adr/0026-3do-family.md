@@ -4,6 +4,8 @@
 - Status: proposed
 - Date: 2026-12-20
 - Decider: project owner or delegated orchestrator, after review
+- Amended in place on 2026-12-23 — "Open firmware": the project ROM loads media
+  without a signature check, as part of the machine identity (#905).
 - Inputs: [A-3DO #451], [M-3DO plan] D1–D13, [board], [ARM60],
   [MADAM], [CLIO], [DSPP], [drive], [OperaFS], [PBUS] and [firmware].
 
@@ -573,6 +575,36 @@ policy at entry and when loading state or media. Each opted-in machine-altering
 policy carries its own reason, including fast CEL with zero affected draws
 so far. Existing final-image presentation handling follows ADR-0005.
 
+### Open firmware
+
+*Amendment of 2026-12-23, for [#905].* The first wording asked the open firmware
+for a "handoff with authenticated media". It has no retail key and must not have
+one, so it cannot authenticate. The decision is:
+
+- **No signature check.** The project ROM validates the structure of the boot
+  components and loads them. It never reports a signature as valid to the user.
+  The authentication policy bound in the identity gets the value
+  "not authenticated".
+- **One internal answer differs.** The disc's own kernel asks the resident
+  service table whether its program files are signed, and refuses them otherwise.
+  The project ROM answers yes. This is part of the same policy value and is not
+  a claim about the disc. [3DO boot specification] §6.
+- **Its own label.** The project ROM has a firmware class of its own, bound to its
+  SHA-256 in the catalogue. `TdoFirmwareClass::OpenFirmware` keeps meaning a test
+  fixture or a user file, and never stands for the project ROM.
+- **Selection.** Explicit only, and never automatic. Neither stock nor open firmware is
+  a fallback for the other.
+- **Claims.** Hardcore, Ranked and Verify are refused, as in the table above.
+  States, movies and netplay do not cross to another firmware class.
+- **Scope.** FZ-1 USA first. Discs that carry a complete system start on that system.
+  Discs that need files, a font or a kernel from a console ROM are not covered,
+  and no size is estimated for them. [3DO boot specification] §11.
+
+The [3DO disc survey] found a complete system on every readable disc that has a
+label. That settles the design question of #905 in favour of building the loader.
+It does not show that these discs run: no title was started. #905 closes only
+when a disc from the private set reaches its application on the project ROM.
+
 ### Identity, state and NVRAM
 
 Use the machine tag `tdo`, behaviour epoch 1, tie revision 1 and initial
@@ -704,7 +736,7 @@ to identify the inputs.
 | 5 · #899 DBG4 | Guest-fault detectors with one synthetic positive and negative per detector. Events come from actual device/arbitration outcomes. |
 | Demo · #902 | Maintainer hands-on desktop check with pinned media, controllers, reopened NVRAM and savestate round trip. Check real time on a modest machine and exercise ARM, CEL and GDB on homebrew. Cut the Mac build after user-visible changes. |
 | Post-demo · #903 FMV | Dedicated Woody/Uncle and MPEG-1 cartridge spec from the PBUS survey, followed by device/transport and timing acceptance. |
-| Post-demo · #905 OPENBIOS | Clean-room open firmware spec, distinct catalogue class and machine identity, and Portfolio handoff with authenticated media. |
+| Post-demo · #905 OPENBIOS | Clean-room open firmware spec, distinct catalogue class and machine identity, and Portfolio handoff with ordinary retail media, without a signature check and recorded as such (see "Open firmware"). |
 | Post-demo · #907 ENH | Qualify presentation enhancements under ADR-0005 with the default off and applicable claim refusal. Guest-visible CEL resolution/timing changes require a machine-altering policy. |
 | Deferred · #909 LR | Libretro adapter using the same resolver, identity, A/V and host state contracts with separate frontend conformance. |
 
@@ -779,6 +811,8 @@ the foundation ADRs continue to govern their shared boundaries.
 [I-3DO-DISC #674]: https://github.com/Tower-of-Power/topemu/issues/674
 [#480]: https://github.com/Tower-of-Power/topemu/issues/480
 [#573]: https://github.com/Tower-of-Power/topemu/issues/573
+[3DO boot specification]: ../specs/3do-open-firmware-boot.md
+[3DO disc survey]: ../research/tdo-boot-survey.md
 [#905]: https://github.com/Tower-of-Power/topemu/issues/905
 [PR #1324]: https://github.com/Tower-of-Power/topemu/pull/1324
 [#430 media evidence]: https://github.com/Tower-of-Power/topemu/issues/430#issuecomment-7887866343

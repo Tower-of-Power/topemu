@@ -100,6 +100,7 @@ pub(crate) fn find_cpu(probe: &dyn Probe, want: Option<&str>) -> Result<Cpu> {
         "sub68000" => "mcdm68k",
         // Names the Mesen skill uses for the processor of each console.
         "snes" => "scpu",
+        "nes" => "rp2a03",
         "spc" => "spc700",
         "gsu" => "superfx",
         "pce" => "huc6280",

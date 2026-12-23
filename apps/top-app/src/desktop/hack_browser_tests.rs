@@ -234,7 +234,7 @@ fn the_library_lists_and_starts_the_variants_that_packs_make() {
     let id = app.library.listed()[0].0;
 
     let source = app.library.source_of(id).unwrap().clone();
-    let facts = super::variants::read(&app.config.settings, &source, &packs);
+    let facts = super::variants::read(&app.config.settings, &source, &packs, Vec::new());
     let listed: Vec<Vec<_>> = facts
         .variants
         .iter()
@@ -293,4 +293,39 @@ fn the_library_lists_and_starts_the_variants_that_packs_make() {
     assert_eq!(game(&mut app).key, game_key(&result));
     assert_eq!(fs::read(rom).unwrap(), base);
     app.close().unwrap();
+}
+
+#[test]
+fn a_pack_from_elsewhere_is_remembered_for_its_game() {
+    let scratch = Scratch::new("added-pack");
+    let mut app = desktop(&scratch.0.join("config"));
+    let base = synthetic_cartridge();
+    let roms = scratch.0.join("roms");
+    fs::create_dir(&roms).unwrap();
+    write(&roms, "Color Quest.md", &base);
+    app.config.settings.add_content_path(roms);
+    rescan(&mut app);
+    let id = app.library.listed()[0].0;
+    let source = app.library.source_of(id).unwrap().clone();
+    let root = app.folders.path(DataFolder::Packs, &app.config.settings);
+    let elsewhere = scratch.0.join("elsewhere");
+    rom_overlay(&elsewhere, "mine", &base, 0x170, b'X');
+    rom_overlay(&elsewhere, "other", b"another ROM", 0, b'X');
+
+    let key = game_key(&base);
+    // The dialog gives the manifest of a folder; adding it twice keeps one.
+    for file in ["mine/pack.toml", "other/pack.toml", "mine/pack.toml"] {
+        app.add_pack(&key, elsewhere.join(file)).unwrap();
+    }
+    app.add_pack(&key, elsewhere.join("gone.zip")).unwrap();
+    let added = super::variants::added(&app.config.settings, &key);
+    let expected = ["mine", "other", "gone.zip"].map(|name| elsewhere.join(name));
+    assert_eq!(added, expected);
+
+    let facts = super::variants::read(&app.config.settings, &source, &root, added);
+    assert!(facts.accepts_packs && facts.refused_packs.is_empty());
+    assert_eq!(facts.variants.len(), 1);
+    assert_eq!(facts.variants[0].links[0].path, expected[0]);
+    let faults: Vec<_> = facts.added_packs.iter().map(|pack| pack.fault.is_some()).collect();
+    assert_eq!(faults, [false, true, true]);
 }

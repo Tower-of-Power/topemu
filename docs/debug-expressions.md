@@ -309,3 +309,23 @@ and `peek8(cpu, antic.NMIST) & $80` reads ANTIC's interrupt status.
 `peek8`, `peek16le` and `peek16be` use the live cartridge mapping and
 leave the bus, bank selectors and chips untouched. A write-only symbol
 still has an address. Peeking there has the chip's normal read decode.
+
+## Atari XEGS
+
+SALLY rules use the Atari 5200's register, beam and access names. Chip
+register symbols have this console's addresses, and `pia.PORTA`, `pia.PORTB`,
+`pia.PACTL` and `pia.PBCTL` join them. `peek8`, `peek16le` and `peek16be` take
+the space `cpu` and read the live mapping without a strobe.
+
+PORTB and the cartridge decide what an address reaches. These names describe
+the storage behind the observed address, or behind PC on a stopped machine:
+
+| Name | Value |
+|---|---|
+| `bank` | Selected cartridge bank, or `-1` where no cartridge ROM is mapped |
+| `in_cart`, `in_os`, `in_basic`, `in_game`, `in_ram` | `1` when that storage is mapped there |
+
+A breakpoint on `03:A000` is a PC rule with the condition `bank == 3`. The
+other spellings are `CART:`, `OS:`, `BASIC:`, `GAME:` and `RAM:` before the
+address. A bank counts in the bank size of the cartridge type. An address with
+no prefix stops in every mapping.

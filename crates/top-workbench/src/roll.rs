@@ -16,6 +16,8 @@
 //! - **An edit stays in its row.** Before a cell changes, the row after it gets
 //!   a sample of its own with the value it showed. The same holds for the row
 //!   that follows inserted or deleted rows.
+//! - Setting a cell to what it already shows changes nothing, and a range
+//!   filled or pasted is one edit.
 //! - Every record that is not a pad sample is kept where it is and moves with
 //!   its row. Rows that hold one are not deleted unless the caller insists.
 //! - **Markers** are metadata pairs with the key `marker` and the value
@@ -75,6 +77,33 @@ pub struct RollRow {
     pub pads: Vec<PadCell>,
     /// The records of this turn that are not pad samples.
     pub others: usize,
+}
+
+/// What the pads show in some rows, to write elsewhere.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Clip {
+    columns: Vec<PadColumn>,
+    /// One entry per row, with one state per column.
+    rows: Vec<Vec<u16>>,
+}
+
+impl Clip {
+    /// The rows it holds.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// The pads it holds a state for.
+    #[must_use]
+    pub fn columns(&self) -> &[PadColumn] {
+        &self.columns
+    }
 }
 
 /// A named row.
@@ -279,35 +308,74 @@ impl InputRoll {
         if !self.rows().contains(&turn) {
             return Err(RollError::Turn);
         }
-        let span = self.span(turn);
-        let own: Vec<Sample> = self.movie.log.records()[span.clone()]
-            .iter()
-            .filter_map(pad)
-            .filter(|sample| sample.column == column)
-            .collect();
-        if matches!(own.as_slice(), [only] if !only.timed && only.buttons == buttons) {
-            return Ok(false);
+        let changed = self.write(turn, column, buttons);
+        if changed {
+            self.changed(turn);
         }
-        if turn + 1 < self.movie.end {
-            // Its record goes in front of that row, behind this one.
-            self.pin(turn + 1, column);
+        Ok(changed)
+    }
+
+    /// Set one pad to `buttons` in every row of a range, as one edit. Returns
+    /// whether the movie changed.
+    ///
+    /// # Errors
+    /// Refuses turns outside the rows.
+    pub fn fill(
+        &mut self,
+        turns: Range<u64>,
+        column: PadColumn,
+        buttons: u16,
+    ) -> Result<bool, RollError> {
+        let (Range { start, end }, rows) = (turns, self.rows());
+        if start < rows.start || end > rows.end || start > end {
+            return Err(RollError::Turn);
         }
-        let records = self.movie.log.records_mut();
-        let mut slot = None;
-        let (mut index, mut end) = (span.start, span.end);
-        while index < end {
-            if pad(&records[index]).is_some_and(|sample| sample.column == column) {
-                records.remove(index);
-                slot = slot.or(Some(index));
-                end -= 1;
-            } else {
-                index += 1;
+        let mut first = None;
+        for turn in start..end {
+            if self.write(turn, column, buttons) {
+                first = first.or(Some(turn));
             }
         }
-        records.insert(slot.unwrap_or(end), sample_record(turn, column, buttons));
-        self.add_column(column);
-        self.changed(turn);
-        Ok(true)
+        if let Some(turn) = first {
+            self.changed(turn);
+        }
+        Ok(first.is_some())
+    }
+
+    /// What the pads show in a range of rows, cut to the movie.
+    #[must_use]
+    pub fn copy(&self, turns: Range<u64>) -> Clip {
+        let states =
+            |row: RollRow| -> Vec<u16> { row.pads.iter().map(|cell| cell.buttons).collect() };
+        Clip {
+            columns: self.columns.clone(),
+            rows: self.page(turns).into_iter().map(states).collect(),
+        }
+    }
+
+    /// Write a clip over the rows from `at` on, as one edit: its first row
+    /// goes to `at`. Rows of the clip that would lie behind the end are left
+    /// out; insert rows first to keep them. Returns the rows written.
+    ///
+    /// # Errors
+    /// Refuses a turn that is neither a row nor the end.
+    pub fn paste(&mut self, at: u64, clip: &Clip) -> Result<u64, RollError> {
+        let rows = self.rows();
+        if !(rows.start..=rows.end).contains(&at) {
+            return Err(RollError::Turn);
+        }
+        let mut first = None;
+        for (turn, states) in (at..rows.end).zip(&clip.rows) {
+            for (&column, &buttons) in clip.columns.iter().zip(states) {
+                if self.write(turn, column, buttons) {
+                    first = first.or(Some(turn));
+                }
+            }
+        }
+        if let Some(turn) = first {
+            self.changed(turn);
+        }
+        Ok((rows.end - at).min(clip.rows.len() as u64))
     }
 
     /// Press or release the buttons of `mask` in one row.
@@ -545,6 +613,44 @@ impl InputRoll {
     /// that stood behind its boundary no longer follow the movie.
     pub fn take_stale(&mut self) -> Option<u64> {
         self.stale.take()
+    }
+
+    /// Set a cell of a row and leave the bookkeeping of [`Self::changed`] to
+    /// the caller. Returns whether the log changed. A row with one sample of
+    /// the pad is rewritten in place, which moves no other record.
+    fn write(&mut self, turn: u64, column: PadColumn, buttons: u16) -> bool {
+        let span = self.span(turn);
+        let records = self.movie.log.records();
+        let own: Vec<(usize, Sample)> = (span.start..)
+            .zip(&records[span.clone()])
+            .filter_map(|(index, record)| Some((index, pad(record)?)))
+            .filter(|(_, sample)| sample.column == column)
+            .collect();
+        let shown = own.last().map_or_else(
+            || held(&records[..span.start], column),
+            |(_, sample)| sample.buttons,
+        );
+        if shown == buttons && own.iter().all(|(_, sample)| !sample.timed) {
+            return false;
+        }
+        if turn + 1 < self.movie.end {
+            // Its record goes in front of that row, behind this one.
+            self.pin(turn + 1, column);
+        }
+        let records = self.movie.log.records_mut();
+        let sample = sample_record(turn, column, buttons);
+        if let [(index, _)] = own.as_slice() {
+            records[*index] = sample;
+        } else {
+            // From the back, so that the indices in front stay right.
+            for (index, _) in own.iter().rev() {
+                records.remove(*index);
+            }
+            let slot = own.first().map_or(span.end, |(index, _)| *index);
+            records.insert(slot, sample);
+        }
+        self.add_column(column);
+        true
     }
 
     /// The records of one turn.

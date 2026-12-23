@@ -7,7 +7,7 @@ Behaviour spec written under the two-stage clean-room pipeline
 ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)).
 
 - System / chip: `md`, board output stage, for `top-audio`
-- Status: draft. Nothing is implemented.
+- Status: the arithmetic, the coefficient table and the saved-state type are implemented in `crates/top-audio/src/md/filter.rs`, whose module header now carries this specification. The machine does not run the filter yet: the state layout, the option and the migration of this page's "State and compatibility" section are still to do.
 - Scope: FM and PSG between the chips and the console's audio jack. [Mix presets](audio-mix-profiles.md) hold the levels. [U-0007](../../unknowns/U-0007-md-analog-audio-per-board.md) holds what is still open.
 - Provenance: the author read the audio source of BlastEm, Genesis Plus GX and ares, so another agent implements this stage.
 

@@ -444,6 +444,93 @@ impl PlayPort for Ram {
     }
 }
 
+/// An observed port over plain RAM. `Some(pc)` is an instruction start and
+/// `None` an instruction boundary.
+struct Watched {
+    ram: Ram,
+    level: u8,
+    log: alloc::vec::Vec<Option<u32>>,
+}
+
+impl PlayPort for Watched {
+    const OBSERVED: bool = true;
+    fn instruction(&mut self, pc: u32, _: u64) {
+        self.log.push(Some(pc));
+    }
+    fn retired(&mut self, _: u64) {
+        self.log.push(None);
+    }
+    fn interrupt(&mut self, _: u64) -> u8 {
+        self.level
+    }
+    fn acknowledge_reset(&mut self) {}
+    fn requests(&self) -> [bool; 2] {
+        [false; 2]
+    }
+    fn release_pwm(&mut self) {}
+    fn admit(&mut self, _: Operand, _: u64, _: bool, _: bool, _: bool) -> Admission {
+        Admission::Denied
+    }
+    fn effect(&mut self, _: Operand, _: u64, _: bool) -> u32 {
+        0
+    }
+    fn sdram(&mut self, op: Operand, at: u64, dma: bool) -> u32 {
+        self.ram.sdram(op, at, dma)
+    }
+    fn capture(&self, base: u32) -> [u32; 4] {
+        self.ram.capture(base)
+    }
+}
+
+fn watched(words: &[u16]) -> (Sh7604, PlayState, Watched) {
+    let (mut cpu, p) = machine(0x0600_0000);
+    cpu.s.regs.vbr = 0x2600_1000;
+    cpu.s.regs.r[15] = 0x2600_2000;
+    let bus = Watched {
+        ram: Ram::words(0, words),
+        level: 0,
+        log: alloc::vec::Vec::new(),
+    };
+    (cpu, p, bus)
+}
+
+// ADR-0013: the boundary after a synchronous exception is the end of its
+// entry sequence, so a step over TRAPA stops before the handler starts.
+#[test]
+fn an_observed_trap_ends_at_the_handler_boundary() {
+    let (mut cpu, mut p, mut bus) = watched(&[0xc320, 0x0009]); // TRAPA #32
+    bus.ram.0[0x100..0x104].copy_from_slice(&[0x70, 0x01, 0x70, 0x01]); // ADD #1,R0
+    bus.ram.0[0x1080..0x1084].copy_from_slice(&0x0600_0100_u32.to_be_bytes());
+    let mut line = FetchLine::default();
+    let mut at = 0;
+    while bus.log.len() < 4 && at < 400 * TICK {
+        at = cpu.play_turn(&mut p, &mut bus, &mut line, at, at + TICK, true);
+    }
+    assert_eq!(
+        bus.log[..4],
+        [Some(0x0600_0000), None, Some(0x0600_0100), None]
+    );
+}
+
+// ADR-0013: a pass that stays asleep is not an instruction boundary, so a
+// step on a sleeping CPU stays pending until an interrupt is sampled.
+#[test]
+fn an_observed_sleep_has_no_boundary_until_it_wakes() {
+    let (mut cpu, mut p, mut bus) = watched(&[0x001b, 0x0009]); // SLEEP
+    let mut line = FetchLine::default();
+    let mut at = 0;
+    while at < 40 * TICK {
+        at = cpu.play_turn(&mut p, &mut bus, &mut line, at, at + TICK, true);
+    }
+    assert!(bus.log.len() > 1);
+    assert!(bus.log.iter().all(|e| *e == Some(0x0600_0000)));
+    bus.level = 1;
+    while !bus.log.contains(&None) && at < 400 * TICK {
+        at = cpu.play_turn(&mut p, &mut bus, &mut line, at, at + TICK, true);
+    }
+    assert!(bus.log.contains(&None));
+}
+
 /// One loop in one cache line. Its first word touches the cache, its second
 /// changes the code behind the line, and `ADD #1,R0` fills the rest.
 #[test]

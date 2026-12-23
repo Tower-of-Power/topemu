@@ -31,9 +31,9 @@ impl Machine {
             exec.ensure_cd(config.cd.timebase(), self.md.reverse_rank());
         }
         self.md.settle_guest_diagnostics(from);
-        self.cd.begin_interval(&config.cd, &mut self.links.cd, exec);
-        let mut cd = self.cd.port(&config.cd, &mut self.links.cd);
-        let link = &mut self.links.x;
+        self.expansion.begin_interval(&config.cd, exec);
+        let mut cd = self.expansion.port(&config.cd);
+        let link = &mut self.slot.link;
         if config.profile == Profile::Play {
             return cd.advance_slices::<false, true, _>(
                 &mut self.md,
@@ -43,7 +43,7 @@ impl Machine {
                 |md, exec, at, limit, slice_end, mut port| {
                     deliver_play_irqs(&mut link.irq_edges, &mut link.map, at);
                     let irq = next_irq(&link.irq_edges);
-                    let mut window = self.x.play_window(
+                    let mut window = self.slot.island.play_window(
                         &mut link.map,
                         config.overlay.as_slice(),
                         config.service,
@@ -60,11 +60,16 @@ impl Machine {
                     });
                     let changes = window.changes;
                     if let Some((released, edge)) = changes.reset {
-                        self.x
-                            .old_reset_tail::<PRO>(md, &mut link.map, released, edge, exec);
+                        self.slot.island.old_reset_tail::<PRO>(
+                            md,
+                            &mut link.map,
+                            released,
+                            edge,
+                            exec,
+                        );
                     }
                     if changes.timing_changed {
-                        self.x.rephase_play(md, cursor, exec.exec.hooks());
+                        self.slot.island.rephase_play(md, cursor, exec.exec.hooks());
                     }
                     // A CD post or forced effect alone is not a Main offer.
                     // Keep the cadence and the slice's grant disposition intact.
@@ -75,13 +80,18 @@ impl Machine {
                         || changes.timing_changed
                         || exec.device_stop.is_some()
                     {
-                        md.cooperative_tail::<PRO>(&mut self.x, &mut link.map, cursor, exec);
+                        md.cooperative_tail::<PRO>(
+                            &mut self.slot.island,
+                            &mut link.map,
+                            cursor,
+                            exec,
+                        );
                     }
                     cursor
                 },
             );
         }
-        self.x.begin_serial(exec);
+        self.slot.island.begin_serial(exec);
         // The fine CD resolver settles tied reads, changes and Sub/device
         // starts before lending the MD host to the serial X equality group.
         // Bound each window by the line as well. A Sub timer cannot be
@@ -96,7 +106,7 @@ impl Machine {
                 let limit = limit.min(crate::mcd::play::line_end(at));
                 Serial::<true, false, SPLIT, PRO> {
                     md,
-                    x: &mut self.x,
+                    x: &mut self.slot.island,
                     map: &mut link.map,
                     comm_cycle: &mut link.comm_cycle,
                     pair_comm_cycle: &mut link.pair_comm_cycle,

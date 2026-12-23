@@ -102,10 +102,10 @@ pub use tdo::{
     ResolvedTdoSettings, TDO_ARM_CLOCK_KEY, TDO_ARM_OVERCLOCK_CLAIM_REFUSAL,
     TDO_CD_SPEED_CLAIM_REFUSAL, TDO_CD_SPEED_KEY, TDO_CEL_SPEED_KEY, TDO_FAST_CD_WARNING,
     TDO_FAST_CEL_CLAIM_REFUSAL, TDO_OPEN_FIRMWARE_CLAIM_REFUSAL, TDO_PATCHED_NORSA_CLAIM_REFUSAL,
-    TDO_RGB_REVISION, TDO_RUN_AHEAD_CLAIM_REFUSAL, TdoCheckpoint, TdoInput, TdoLaunchError,
-    TdoMovie, TdoMovieEntry, TdoNvramProfiles, TdoNvramStatus, TdoPresentation, TdoReplayIdentity,
-    TdoSession, tdo_arm_clock_option, tdo_cd_speed_option, tdo_cel_speed_option,
-    tdo_nvram_filename, tdo_option_schema,
+    TDO_RGB_REVISION, TDO_RUN_AHEAD_CLAIM_REFUSAL, TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL,
+    TdoCheckpoint, TdoInput, TdoLaunchError, TdoMovie, TdoMovieEntry, TdoNvramProfiles,
+    TdoNvramStatus, TdoPresentation, TdoReplayIdentity, TdoSession, tdo_arm_clock_option,
+    tdo_cd_speed_option, tdo_cel_speed_option, tdo_nvram_filename, tdo_option_schema,
 };
 pub use top_core::tdo::{
     TdoCdSpeed, TdoCdSpeedQualification, TdoCelSpeed, TdoClockMultiplier, TdoClockMultiplierError,

@@ -595,6 +595,62 @@ fn straight_file_netplay_rewind_and_corrected_replay_agree() {
     );
 }
 
+#[test]
+fn a_pair_rewind_restores_both_screens_and_saves_and_repeats_the_fields() {
+    let mut pair = boot([3, 5], true, 1);
+    assert!(pair.configure_rewind(16 << 20, 8));
+    pair.capture_rewind().unwrap().unwrap();
+    assert!(pair.retained_picture().is_none());
+    let press = |pair: &mut GgPairSession, field: u16| {
+        pad(pair, A, field << 4, None).unwrap();
+        pad(pair, B, (field << 4) | 1, None).unwrap();
+    };
+    let mut cuts = Vec::new();
+    for field in 1..=5 {
+        press(&mut pair, field);
+        let output = frame(&mut pair, RETAINED);
+        let job = pair.capture_rewind().unwrap().unwrap();
+        // Half of the history stays raw, as with a busy worker.
+        if field % 2 == 0 {
+            assert!(pair.accept_rewind(job.compress().unwrap()));
+        }
+        cuts.push((pair.cut(), pair.state_hash().unwrap(), output));
+    }
+    let images = GgSeat::ALL.map(|seat| flush(&mut pair, seat));
+    assert!(pair.capture_rewind().unwrap().is_none());
+    assert_eq!(pair.rewind_storage().0, 6);
+    assert_eq!(pair.rewind_available(), 5);
+    assert_eq!(pair.rewind(6), Err(StateError::Invalid));
+
+    // Cut 4 is packed. Cut 3 is raw.
+    for index in [3, 2] {
+        pair.rewind(1).unwrap();
+        let (cut, hash, (picture, _)) = &cuts[index];
+        assert_eq!(pair.cut(), *cut);
+        assert_eq!(pair.state_hash().unwrap(), *hash);
+        let shown = VideoOut::Software(pair.retained_picture().unwrap());
+        assert_eq!(Frame::from_output(&shown), *picture);
+        assert!(pair.slot_ready());
+        pair.save_named_slot("rewound").unwrap();
+    }
+    for (seat, newest) in GgSeat::ALL.into_iter().zip(images) {
+        assert_ne!(flush(&mut pair, seat), newest);
+    }
+    for (field, (cut, hash, output)) in (4..).zip(&cuts[3..]) {
+        press(&mut pair, field);
+        assert_eq!(frame(&mut pair, RETAINED), *output);
+        assert_eq!(pair.cut(), *cut);
+        assert_eq!(pair.state_hash().unwrap(), *hash);
+    }
+    // The cut at power-on has no picture.
+    pair.rewind(pair.rewind_available()).unwrap();
+    assert_eq!(pair.cut(), Time::md(0));
+    assert!(pair.retained_picture().is_none());
+
+    pair.disable_rewind();
+    assert_eq!(pair.rewind(1), Err(StateError::Unsupported));
+}
+
 fn recorded_events(cut: u64) -> [movie::Input; 3] {
     use movie::{Control, Input};
     [

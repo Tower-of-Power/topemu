@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Debugger extension of the Neo Geo Pocket and Pocket Color.
 
-use crate::{DebugError, NgpBiosLogView, NgpHardwareView, NgpProfilerView, Probe};
+use crate::{DebugError, GuestFaultsView, NgpBiosLogView, NgpHardwareView, NgpProfilerView, Probe};
 
 /// Debugger methods of the Neo Geo Pocket and Pocket Color.
 ///
@@ -76,6 +76,28 @@ pub trait NgpProbeExt: Probe {
     /// # Errors
     /// Returns `Unavailable` when the log is off.
     fn clear_ngp_bios_log(&mut self) -> Result<(), DebugError>;
+
+    /// Whether the guest-fault detectors run. They are off until asked for.
+    fn ngp_faults_tracking(&self) -> Option<bool>;
+
+    /// Start or stop the detectors. Stopping drops the findings. While they are on every
+    /// run takes the observed path.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on a captured view.
+    fn set_ngp_faults(&mut self, enabled: bool) -> Result<(), DebugError>;
+
+    /// The findings so far.
+    ///
+    /// # Errors
+    /// Returns `Unavailable` when the detectors are off.
+    fn ngp_faults_view(&self) -> Result<GuestFaultsView, DebugError>;
+
+    /// Drop the findings and let every rule report again.
+    ///
+    /// # Errors
+    /// Returns `Unavailable` when the detectors are off.
+    fn clear_ngp_faults(&mut self) -> Result<(), DebugError>;
 }
 
 /// Debugger commands of the Neo Geo Pocket and Pocket Color.
@@ -86,6 +108,9 @@ pub enum NgpCommand {
     /// Start or stop the BIOS system-call log.
     BiosLog(bool),
     ClearBiosLog,
+    /// Start or stop the guest-fault detectors.
+    Faults(bool),
+    ClearFaults,
 }
 
 impl NgpCommand {
@@ -104,6 +129,8 @@ impl NgpCommand {
             Self::Iterations(on) => probe.set_ngp_iterations(on),
             Self::BiosLog(on) => probe.set_ngp_bios_log(on),
             Self::ClearBiosLog => probe.clear_ngp_bios_log(),
+            Self::Faults(on) => probe.set_ngp_faults(on),
+            Self::ClearFaults => probe.clear_ngp_faults(),
         }
     }
 }

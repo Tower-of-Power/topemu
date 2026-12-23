@@ -217,7 +217,7 @@ fn live_dreq0_block_transitions_and_consumer_abort() {
         cuts.dedup();
         let exact = interrupt_cuts(make, &cuts, |system, at| {
             if !abort && at > pushes[7] && at <= pops[3].0 + 2 {
-                let mut fifo = system.machine.sys.x.fifo;
+                let mut fifo = system.machine.sys.slot.island.fifo;
                 let req = CycleReq {
                     addr: CONTROL,
                     kind: CycleKind::Read,
@@ -278,7 +278,7 @@ fn pop_against(md: &[u16], md_addr: u32, late: u64) -> (System<S32x>, Trace, u64
     let slave: Vec<_> = slave.into_iter().flat_map(u16::to_be_bytes).collect();
     let attempt = |start| {
         let mut system = live_cart_boot(1, md, &slave);
-        let fifo = &mut system.machine.sys.x.fifo;
+        let fifo = &mut system.machine.sys.slot.island.fifo;
         let mut access = |addr, kind, data| {
             let req = CycleReq {
                 addr,
@@ -301,8 +301,7 @@ fn pop_against(md: &[u16], md_addr: u32, late: u64) -> (System<S32x>, Trace, u64
         system
             .machine
             .sys
-            .m
-            .board
+            .md
             .start_writer(0xff_1000, 0xff_fff0, start);
         let mut audit = Inspect::trace(Trace::default(), TableKind::Audit);
         run(&mut system, &mut audit, 20_000);
@@ -368,12 +367,12 @@ fn push_to_a_full_fifo_on_the_edge_of_a_pop_is_lost() {
     let order: Vec<_> = applied_at(&trace, pop).iter().map(|a| a.0).collect();
     assert_eq!(order, [Master(0), Master(4)]);
     assert!(lost(&trace), "strict inspection reports the write at FULL");
-    let view = system.machine.sys.x.fifo.inspect();
+    let view = system.machine.sys.slot.island.fifo.inspect();
     assert_eq!((view.count, view.write, view.read), (8, 0, 4));
 
     let (system, trace, _) = pop_against(&push, FIFO, 350);
     assert!(!lost(&trace));
-    let view = system.machine.sys.x.fifo.inspect();
+    let view = system.machine.sys.slot.island.fifo.inspect();
     assert_eq!((view.count, view.write, view.read), (7, 1, 4));
     assert_eq!(view.blocks[0][0], 0x5109);
 }
