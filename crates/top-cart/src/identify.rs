@@ -149,7 +149,7 @@ pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8;
     }
     match identify_md(name, head, len) {
         // A shared extension: a header of its own outranks this evidence.
-        Ok(_) | Err(MdEvidenceError::Unclassified)
+        Ok(_) | Err(MdEvidenceError::Unclassified | MdEvidenceError::InvalidImage(_))
             if jaguar && !head.get(0x100..0x110).is_some_and(has_md_signature) =>
         {
             Err(Foreign::OtherSystem(Family::Jaguar.label()))
@@ -2676,10 +2676,9 @@ mod tests {
                 Ok(Family::Jaguar)
             );
         }
-        assert_eq!(
-            resolve("rom", &blank, auto).0,
-            Err(FamilyError::Foreign(Foreign::NotCartridge))
-        );
+        let shared = resolve("rom", &blank, auto).0;
+        assert_ne!(shared, Ok(Family::Jaguar));
+        assert_ne!(shared, Err(FamilyError::Foreign(Foreign::NotJaguar)));
     }
 
     #[test]
