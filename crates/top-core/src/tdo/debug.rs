@@ -29,9 +29,9 @@ use top_state::{Slot, StateError};
 use top_time::Time;
 
 use super::{
-    Tdo, TdoDebugExt, TdoExt, TdoMachine,
+    Tdo, TdoDebugExt, TdoExt, TdoFaultProbe, TdoMachine,
     bus::{TdoBus, TdoTarget},
-    machine::{KEY, VideoOut, drive, finish_pcm},
+    machine::{KEY, VideoOut, drive, finish_pcm, validate_target},
     video::{NoVideo, SinkOut},
 };
 use crate::System;
@@ -210,6 +210,8 @@ pub enum Step {
     Into,
     Over,
     Out,
+    /// Run until this instruction address is next.
+    To(u32),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -348,6 +350,9 @@ struct Call {
     back: u32,
 }
 
+/// Retained ARM call depth.
+const MAX_CALLS: usize = 1024;
+
 #[derive(Clone, Copy)]
 struct Goal {
     id: u64,
@@ -403,7 +408,10 @@ struct Pass<'a> {
     dspp_at: u64,
     arm_word: u32,
     arm_flags: u32,
+    arm_values: ([u32; 4], u32, u32),
     swi_resolver: Option<SwiResolver>,
+    issues: Option<Vec<Issue>>,
+    faults: Option<TdoFaultProbe>,
 }
 
 impl<'a> Pass<'a> {
@@ -432,12 +440,23 @@ impl<'a> Pass<'a> {
             dspp_at: 0,
             arm_word: 0,
             arm_flags: 0,
+            arm_values: ([0; 4], 0, 0),
+            issues: None,
+            faults: None,
         }
     }
 
     fn observe(&mut self, event: Trace, function: Option<u32>, step: Option<Goal>) {
         if self.recording {
             self.journal.push(Journal::Trace(event, function));
+        }
+        if event.access == Access::Execute
+            && let Some(issues) = &mut self.issues
+        {
+            issues.push(Issue {
+                event,
+                arm: (event.space == Space::Arm).then_some(self.arm_values),
+            });
         }
         self.match_stops(event, step);
     }
@@ -527,6 +546,10 @@ impl<'a> Pass<'a> {
                 8
             };
             let back = arm_pc(pc.wrapping_add(4), self.arm_flags);
+            // A task switch leaves calls that never return.
+            if self.nav.arm_stack.len() == MAX_CALLS {
+                self.nav.arm_stack.remove(0);
+            }
             self.nav.arm_stack.push(Call { entry, back });
         }
         self.nav.arm_returned = flow == ArmFlow::Return;
@@ -548,6 +571,7 @@ impl<'a> Pass<'a> {
             (Step::Out, true) => goal.back.map_or(self.nav.arm_returned, |back| {
                 depth < goal.depth && pc == back
             }),
+            (Step::To(target), true) => pc == target,
             _ => false,
         };
         if complete {
@@ -633,6 +657,14 @@ fn instruction(space: Space, address: u32, at: u64, value: u32) -> Trace {
 }
 
 impl Tap for Pass<'_> {
+    const FAULTS: bool = true;
+
+    fn guest_fault(&mut self, diagnostic: top_bus::guest::GuestDiagnostic) {
+        if let Some(faults) = &mut self.faults {
+            faults.guest_fault(diagnostic);
+        }
+    }
+
     fn wants_swi(&self) -> bool {
         self.swi_resolver.is_some()
     }
@@ -653,6 +685,8 @@ impl Tap for Pass<'_> {
     fn arm_context(&mut self, arm: &Arm60State) {
         self.arm_word = arm.pipe[0];
         self.arm_flags = arm.cpsr;
+        let [r0, r1, r2, r3, .., sp, _, _] = arm.r;
+        self.arm_values = ([r0, r1, r2, r3], sp, arm.cpsr);
     }
 
     #[expect(
@@ -660,6 +694,9 @@ impl Tap for Pass<'_> {
         reason = "The hook guard checker recognizes ProbeEvent destructuring in match arms."
     )]
     fn arm_probe(&mut self, event: ProbeEvent) {
+        if let Some(faults) = &mut self.faults {
+            faults.arm_probe(event);
+        }
         match event {
             ProbeEvent::Insn { pc, at, .. } => self.execute_arm(pc, at),
             _ => {}
@@ -789,9 +826,12 @@ impl Pass<'_> {
             .as_mut()
             .filter(|goal| goal.cpu == Cpu::Dspp)?;
         if goal.started {
-            let at_destination = goal
-                .back
-                .is_none_or(|back| returned && u32::from(pc) == back);
+            let at_destination = match goal.mode {
+                Step::To(target) => u32::from(pc) == target,
+                _ => goal
+                    .back
+                    .is_none_or(|back| returned && u32::from(pc) == back),
+            };
             return at_destination.then_some(*goal);
         }
         goal.started = true;
@@ -817,6 +857,8 @@ impl Pass<'_> {
             swi_batch: self.swi_batch,
             candidate: self.candidate,
             stops: self.stops,
+            issues: self.issues.unwrap_or_default(),
+            faults: self.faults,
         }
     }
 }
@@ -827,6 +869,8 @@ struct PassResult {
     swi_batch: SwiTrace,
     candidate: Option<u64>,
     stops: Vec<Stop>,
+    issues: Vec<Issue>,
+    faults: Option<TdoFaultProbe>,
 }
 
 impl Default for NoVideo {
@@ -905,10 +949,32 @@ impl TdoBus {
     }
 }
 
-/// Non-generic controller for an owned 3DO system. Integrity is fixed at
-/// attachment so every view, mutation and debugger command shares the gate.
-pub struct Debugger {
-    pub(super) system: System<Tdo>,
+/// One committed instruction issue of an observed run.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Issue {
+    pub event: Trace,
+    /// ARM R0 to R3, SP and CPSR before the instruction. `None` for the DSPP.
+    pub arm: Option<([u32; 4], u32, u32)>,
+}
+
+/// Observers of the retained execution, for the owner of a live session.
+/// They see each committed event once, whatever the debugger runs to find it.
+#[derive(Default)]
+pub struct Taps<'a> {
+    /// Appended in execution order when the run ends.
+    pub instructions: Option<&'a mut Vec<Issue>>,
+    pub faults: Option<&'a mut TdoFaultProbe>,
+    /// Replaces the history that [`DebugState::record_swi`] keeps.
+    pub swi: Option<(&'a mut SwiTrace, SwiResolver)>,
+}
+
+/// Debugger state for a 3DO system that somebody else owns.
+///
+/// Every call takes the system it debugs. The owner calls [`Self::forget_cut`]
+/// after it moves the system in any other way, and [`Self::rebind`] after it
+/// replaces the system. Integrity is fixed at attachment so every view,
+/// mutation and debugger command shares the gate.
+pub struct DebugState {
     integrity: bool,
     recording: bool,
     rules: BTreeMap<u64, Rule>,
@@ -921,13 +987,13 @@ pub struct Debugger {
     equality: Option<Slot<TdoMachine>>,
     next_id: u64,
     arm_stop_pc: Option<u32>,
+    dspp_stop_pc: Option<u32>,
 }
 
-impl Debugger {
+impl DebugState {
     #[must_use]
-    pub const fn new(system: System<Tdo>, integrity: bool) -> Self {
+    pub const fn new(integrity: bool) -> Self {
         Self {
-            system,
             integrity,
             recording: false,
             rules: BTreeMap::new(),
@@ -940,12 +1006,8 @@ impl Debugger {
             equality: None,
             next_id: 1,
             arm_stop_pc: None,
+            dspp_stop_pc: None,
         }
-    }
-
-    #[must_use]
-    pub const fn cut(&self) -> Time {
-        self.system.cut()
     }
 
     #[must_use]
@@ -963,9 +1025,25 @@ impl Debugger {
         !self.integrity && self.nav.goal.is_some()
     }
 
-    #[must_use]
-    pub fn next_field_cut(&self) -> Time {
-        self.system.next_tdo_field_cut()
+    /// Drop what describes the current cut, for an owner that moved the system
+    /// without this debugger. Rules stay and a pending step is cancelled.
+    pub fn forget_cut(&mut self) {
+        self.resume.clear();
+        self.nav = Navigation::new();
+        self.arm_stop_pc = None;
+        self.dspp_stop_pc = None;
+    }
+
+    /// Follow a replacement system. Recovery slots belong to one instance.
+    pub fn rebind(&mut self) {
+        self.forget_cut();
+        self.recovery = None;
+        self.equality = None;
+    }
+
+    /// Cancel a pending step.
+    pub const fn cancel_step(&mut self) {
+        self.nav.goal = None;
     }
 
     fn permit(&self) -> Result<(), Error> {
@@ -1023,21 +1101,26 @@ impl Debugger {
 
     /// # Errors
     /// Refuses integrity sessions or exhausted rule IDs.
-    pub fn step(&mut self, cpu: Cpu, mode: Step) -> Result<u64, Error> {
+    pub fn step(&mut self, system: &System<Tdo>, cpu: Cpu, mode: Step) -> Result<u64, Error> {
         self.permit()?;
         let id = self.allocate_id()?;
         if self
             .nav
             .arm_boundary
-            .is_some_and(|(at, _)| at <= self.cut().edge)
+            .is_some_and(|(at, _)| at <= system.cut().edge)
         {
             self.nav.arm_boundary = None;
         }
+        // Standing on the target already, a run to it goes round once more.
+        let standing = match cpu {
+            Cpu::Arm => self.arm_instruction(system)?,
+            Cpu::Dspp => self.dspp_stop_pc,
+        };
         self.nav.goal = Some(Goal {
             id,
             cpu,
             mode,
-            started: false,
+            started: matches!(mode, Step::To(target) if standing != Some(target)),
             back: None,
             depth: 0,
         });
@@ -1075,13 +1158,6 @@ impl Debugger {
 
     /// # Errors
     /// Refuses integrity sessions.
-    pub fn system_view(&self) -> Result<&System<Tdo>, Error> {
-        self.permit()?;
-        Ok(&self.system)
-    }
-
-    /// # Errors
-    /// Refuses integrity sessions.
     pub fn history(&self) -> Result<&History, Error> {
         self.permit()?;
         Ok(&self.history)
@@ -1089,41 +1165,71 @@ impl Debugger {
 
     /// # Errors
     /// Refuses integrity sessions.
-    pub fn dspp_registers(&self) -> Result<&PipelineState, Error> {
+    pub fn dspp_registers<'a>(&self, system: &'a System<Tdo>) -> Result<&'a PipelineState, Error> {
         self.permit()?;
-        Ok(self.system.tdo_dspp().peek_pipeline())
+        Ok(system.tdo_dspp().peek_pipeline())
     }
 
-    /// Returns the visible registers and the current instruction address
-    /// when the debugger has observed it. An attachment at an unobserved
-    /// cut initially has only the raw fetch address.
+    /// Returns the visible registers, with the address from
+    /// [`Self::arm_instruction`] in R15. Without one, R15 is the raw fetch
+    /// address, which is ahead of the instruction in progress.
     ///
     /// # Errors
     /// Refuses integrity sessions.
     ///
     /// # Panics
     /// Never panics; index 15 is always within `[u32; 16]`.
-    pub fn arm_registers(&self) -> Result<([u32; 16], u32), Error> {
+    pub fn arm_registers(&self, system: &System<Tdo>) -> Result<([u32; 16], u32), Error> {
         self.permit()?;
-        let state = self.system.tdo_registers();
+        let state = system.tdo_registers();
         let mut regs = state.r;
-        let pc = self.arm_stop_pc.or_else(|| match self.nav.arm_boundary {
-            Some((at, handler)) if at <= self.cut().edge => {
-                handler.or_else(|| Some(arm_pc(regs[15].wrapping_sub(8), state.cpsr)))
-            }
-            _ => self.nav.arm_current,
-        });
-        if let Some(pc) = pc {
+        if let Some(pc) = self.arm_instruction(system)? {
             regs[15] = pc;
         }
         Ok((regs, state.cpsr))
     }
 
+    /// The ARM instruction in progress, or the next one between instructions.
+    /// `None` at a cut inside an instruction that this debugger did not observe.
+    ///
+    /// # Errors
+    /// Refuses integrity sessions.
+    ///
+    /// # Panics
+    /// Never panics; index 15 is always within `[u32; 16]`.
+    pub fn arm_instruction(&self, system: &System<Tdo>) -> Result<Option<u32>, Error> {
+        self.permit()?;
+        let state = system.tdo_registers();
+        // KERNEL-GAP: `Arm60` has no accessor for the address of the
+        // instruction in progress, so an unobserved cut inside one has none.
+        Ok(self
+            .arm_stop_pc
+            .or_else(|| match self.nav.arm_boundary {
+                Some((at, handler)) if at <= system.cut().edge => {
+                    handler.or_else(|| Some(arm_pc(state.r[15].wrapping_sub(8), state.cpsr)))
+                }
+                _ => self.nav.arm_current,
+            })
+            .or_else(|| system.machine().arm.synchronous_pc()))
+    }
+
+    /// The program word the DSPP issues next at a debugger stop. At any other
+    /// cut, the next word it fetches, which can be an operand.
+    ///
+    /// # Errors
+    /// Refuses integrity sessions.
+    pub fn dspp_instruction(&self, system: &System<Tdo>) -> Result<u32, Error> {
+        let pipe = self.dspp_registers(system)?;
+        Ok(self
+            .dspp_stop_pc
+            .unwrap_or_else(|| u32::from(pipe.branch_slot().unwrap_or_else(|| pipe.pc()))))
+    }
+
     /// # Errors
     /// Refuses integrity sessions and unavailable logical addresses.
-    pub fn peek(&self, space: Space, address: u32) -> Result<u32, Error> {
+    pub fn peek(&self, system: &System<Tdo>, space: Space, address: u32) -> Result<u32, Error> {
         self.permit()?;
-        let bus = &self.system.machine().bus;
+        let bus = &system.machine().bus;
         match space {
             Space::Arm if bus.classify_target(address, false) != TdoTarget::Unclaimed => {
                 Ok(u32::from(bus.peek_byte(address)))
@@ -1146,14 +1252,20 @@ impl Debugger {
         }
     }
 
-    /// Edit a contiguous range in directly readable ARM RAM.
+    /// Edit a contiguous range in directly readable ARM RAM and report
+    /// whether it changed.
     ///
     /// # Errors
     /// Refuses integrity mode, overlay-covered RAM and unmapped or read-only addresses.
     /// Returns a state error if the machine is provisional.
-    pub fn write_arm_ram(&mut self, address: u32, bytes: &[u8]) -> Result<(), Error> {
+    pub fn write_arm_ram(
+        &mut self,
+        system: &mut System<Tdo>,
+        address: u32,
+        bytes: &[u8],
+    ) -> Result<bool, Error> {
         self.permit()?;
-        let changed = self.system.access(&KEY).edit(|machine| {
+        let changed = system.access(&KEY).edit(|machine| {
             let changed = machine.bus.edit_arm_ram(address, bytes)?;
             Ok::<_, Error>((changed, changed))
         })?;
@@ -1161,40 +1273,49 @@ impl Debugger {
             self.resume.clear();
             self.nav.goal = None;
         }
-        Ok(())
+        Ok(changed)
     }
 
     /// Edit a DSPP program word. A prefetched branch slot retains its
-    /// already latched opcode until it issues.
+    /// already latched opcode until it issues. Reports whether the word changed.
     ///
     /// # Errors
     /// Refuses integrity sessions and addresses outside the N-memory window.
     /// Returns a state error if the machine is provisional.
-    pub fn write_dspp_program(&mut self, address: u16, word: u16) -> Result<(), Error> {
+    pub fn write_dspp_program(
+        &mut self,
+        system: &mut System<Tdo>,
+        address: u16,
+        word: u16,
+    ) -> Result<bool, Error> {
         self.permit()?;
-        let dspp = self.system.tdo_dspp();
+        let dspp = system.tdo_dspp();
         let old = dspp.peek_n(address).ok_or(Error::InvalidTarget)?;
         if old != word {
-            self.system.access(&KEY).edit(|machine| {
+            system.access(&KEY).edit(|machine| {
                 machine.bus.dspp.write_n(address, word);
                 Ok::<_, Error>(((), true))
             })?;
             self.resume.clear();
             self.nav.goal = None;
         }
-        Ok(())
+        Ok(old != word)
     }
 
     /// Apply a complete ARM register batch atomically. Mode switches and
-    /// edits to reserved CPSR bits are refused.
+    /// edits to reserved CPSR bits are refused. Reports whether anything changed.
     ///
     /// # Errors
     /// Refuses integrity mode, invalid registers, unaligned PCs, unsupported
     /// status changes and PC changes during an outstanding transfer.
     /// Returns a state error if the machine is provisional.
-    pub fn poke_arm(&mut self, values: &[(usize, u32)]) -> Result<(), Error> {
+    pub fn poke_arm(
+        &mut self,
+        system: &mut System<Tdo>,
+        values: &[(usize, u32)],
+    ) -> Result<bool, Error> {
         self.permit()?;
-        let mut next = *self.system.tdo_registers();
+        let mut next = *system.tdo_registers();
         let mut pc = None;
         for &(index, value) in values {
             match index {
@@ -1212,8 +1333,9 @@ impl Debugger {
                 return Err(Error::Unavailable);
             }
         }
-        if arm.state() != self.system.tdo_registers() {
-            self.system.access(&KEY).edit(|machine| {
+        let changed = arm.state() != system.tdo_registers();
+        if changed {
+            system.access(&KEY).edit(|machine| {
                 machine.arm = arm;
                 Ok::<_, Error>(((), true))
             })?;
@@ -1221,143 +1343,155 @@ impl Debugger {
             self.nav = Navigation::new();
             self.arm_stop_pc = pc;
         }
-        Ok(())
+        Ok(changed)
     }
 
     /// Advance the system and discard audiovisual output.
     ///
     /// # Errors
     /// Returns a target or state error if the requested cut cannot be reached.
-    pub fn run_until(&mut self, target: Time) -> Result<Outcome, Error> {
-        self.run(target, &mut NoVideo, &mut (), Capture::None)
+    pub fn run_until(&mut self, system: &mut System<Tdo>, target: Time) -> Result<Outcome, Error> {
+        self.run(
+            system,
+            target,
+            &mut NoVideo,
+            &mut (),
+            Capture::None,
+            Taps::default(),
+        )
     }
 
     /// Advance with instruction tracking for an attached ARM debugger.
     ///
     /// # Errors
     /// Refuses integrity sessions or an invalid target or state.
-    pub fn run_for_arm_debugger(&mut self, target: Time) -> Result<Outcome, Error> {
+    pub fn run_for_arm_debugger(
+        &mut self,
+        system: &mut System<Tdo>,
+        target: Time,
+    ) -> Result<Outcome, Error> {
         self.permit()?;
-        self.run(target, &mut NoVideo, &mut (), Capture::ArmPc)
+        self.run(
+            system,
+            target,
+            &mut NoVideo,
+            &mut (),
+            Capture::ArmPc,
+            Taps::default(),
+        )
     }
 
-    /// Advance and publish only retained pixels and indexed audio.
+    /// Advance and publish only retained pixels, indexed audio and taps.
     ///
     /// # Errors
     /// Returns a target or state error if the requested cut cannot be reached.
     pub fn run_with_sinks(
         &mut self,
+        system: &mut System<Tdo>,
         target: Time,
         video: &mut impl FrameSink,
         audio: &mut impl AudioSink,
+        taps: Taps<'_>,
     ) -> Result<Outcome, Error> {
-        if !self.armed() && !self.recording && self.swi_resolver.is_none() {
-            let from = self.validate_target(target)?;
+        if !self.observes(&taps) {
+            let from = validate_target(system, target)?;
             if from != target {
-                self.play(from, target, &mut SinkOut(video), audio, true);
+                self.play(system, from, target, &mut SinkOut(video), audio, true);
             }
             return Ok(Outcome::Reached(target));
         }
         let mut journal = VideoJournal::default();
-        let outcome = self.run(target, &mut journal, audio, Capture::Pcm)?;
+        let outcome = self.run(system, target, &mut journal, audio, Capture::Pcm, taps)?;
         journal.publish(video);
         Ok(outcome)
     }
 
+    fn observes(&self, taps: &Taps<'_>) -> bool {
+        self.armed()
+            || self.recording
+            || self.swi_resolver.is_some()
+            || taps.instructions.is_some()
+            || taps.faults.is_some()
+            || taps.swi.is_some()
+    }
+
     fn play(
         &mut self,
+        system: &mut System<Tdo>,
         from: Time,
         target: Time,
         video: &mut impl VideoOut,
         audio: &mut impl AudioSink,
         pcm: bool,
     ) {
-        drive(&mut self.system, from, target, video, pcm, &mut ());
+        drive(system, from, target, video, pcm, &mut ());
         self.nav = Navigation::new();
         self.arm_stop_pc = None;
-        finish_pcm(&mut self.system, pcm, audio);
+        self.dspp_stop_pc = None;
+        finish_pcm(system, pcm, audio);
     }
 
     fn run<V: VideoOut + Default>(
         &mut self,
+        system: &mut System<Tdo>,
         target: Time,
         video: &mut V,
         audio: &mut impl AudioSink,
         capture: Capture,
+        taps: Taps<'_>,
     ) -> Result<Outcome, Error> {
         let pcm = matches!(capture, Capture::Pcm);
-        let from = self.validate_target(target)?;
+        let from = validate_target(system, target)?;
         if from == target {
             return Ok(Outcome::Reached(from));
         }
 
         let armed = self.armed();
-        let observed = armed
-            || self.recording
-            || self.swi_resolver.is_some()
-            || matches!(capture, Capture::ArmPc);
-        if !observed {
-            self.play(from, target, video, audio, pcm);
+        if !self.observes(&taps) && !matches!(capture, Capture::ArmPc) {
+            self.play(system, from, target, video, audio, pcm);
             return Ok(Outcome::Reached(target));
         }
         if armed {
-            let slot = self.recovery.get_or_insert_with(|| self.system.slot());
-            self.system.save(slot)?;
+            let slot = self.recovery.get_or_insert_with(|| system.slot());
+            system.save(slot)?;
         }
 
-        let mut result = self.pass(from, target, video, pcm, armed);
+        let mut result = self.pass(system, from, target, video, pcm, armed, &taps);
         let mut cut = target;
         let mut stops = Vec::new();
         if let Some(candidate) = result.candidate {
             cut = Time::tdo(candidate.min(target.edge));
             stops = core::mem::take(&mut result.stops);
-            if self.cut() != cut {
+            if system.cut() != cut {
                 let slot = self.recovery.as_mut().ok_or(Error::Unavailable)?;
-                self.system.access(&KEY).restore_recovery(slot)?;
+                system.access(&KEY).restore_recovery(slot)?;
                 *video = V::default();
-                result = self.pass(from, cut, video, pcm, false);
+                result = self.pass(system, from, cut, video, pcm, false, &taps);
             }
         }
 
         if armed
             && cut == target
-            && self.system.machine().debug_edge_due(target.edge)
+            && system.machine().debug_edge_due(target.edge)
             && !stops.iter().any(|stop| stop.pending)
         {
-            let ties = match self.check_ceiling(from, target, &result.nav) {
+            let ties = match self.check_ceiling(system, from, target, &result.nav) {
                 Ok(ties) => ties,
                 Err(error) => {
                     let slot = self.recovery.as_mut().ok_or(Error::Unavailable)?;
-                    self.system.access(&KEY).restore_recovery(slot)?;
-                    finish_pcm(&mut self.system, false, audio);
+                    system.access(&KEY).restore_recovery(slot)?;
+                    finish_pcm(system, false, audio);
                     return Err(error);
                 }
             };
             stops.extend(ties);
         }
-        let period = self.system.machine().bus.dspp_period;
-        for item in result.journal {
-            self.history.record(item, period);
-        }
-        finish_pcm(&mut self.system, pcm, audio);
-        self.swi_history.append(result.swi_batch);
-        self.nav = result.nav;
-        self.arm_stop_pc = stops
-            .iter()
-            .find(|stop| {
-                stop.pending
-                    && stop.event.space == Space::Arm
-                    && stop.event.access == Access::Execute
-            })
-            .map(|stop| stop.event.address);
+        finish_pcm(system, pcm, audio);
+        let period = system.machine().bus.dspp_period;
         if from != cut {
             self.resume.clear();
         }
-        self.resume
-            .extend(stops.iter().filter(|stop| stop.pending).cloned());
-        if stops.iter().any(|stop| stop.step.is_some()) {
-            self.nav.goal = None;
-        }
+        self.commit(result, &stops, period, taps);
         if stops.is_empty() {
             Ok(Outcome::Reached(cut))
         } else {
@@ -1365,13 +1499,56 @@ impl Debugger {
         }
     }
 
+    /// Keep the results of the pass that reached the published cut.
+    fn commit(&mut self, result: PassResult, stops: &[Stop], period: u64, taps: Taps<'_>) {
+        if self.recording {
+            for item in result.journal {
+                self.history.record(item, period);
+            }
+        }
+        if let Some(sink) = taps.instructions {
+            sink.extend(result.issues);
+        }
+        if let (Some(kept), Some(faults)) = (taps.faults, result.faults) {
+            *kept = faults;
+        }
+        match taps.swi {
+            Some((trace, _)) => trace.append(result.swi_batch),
+            None => self.swi_history.append(result.swi_batch),
+        }
+        self.nav = result.nav;
+        let pending = |space| {
+            stops
+                .iter()
+                .find(|stop| {
+                    stop.pending
+                        && stop.event.space == space
+                        && stop.event.access == Access::Execute
+                })
+                .map(|stop| stop.event.address)
+        };
+        self.arm_stop_pc = pending(Space::Arm);
+        self.dspp_stop_pc = pending(Space::Program);
+        self.resume
+            .extend(stops.iter().filter(|stop| stop.pending).cloned());
+        if stops.iter().any(|stop| stop.step.is_some()) {
+            self.nav.goal = None;
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "One private pass over one interval."
+    )]
     fn pass(
-        &mut self,
+        &self,
+        system: &mut System<Tdo>,
         from: Time,
         target: Time,
         video: &mut impl VideoOut,
         pcm: bool,
         matching: bool,
+        taps: &Taps<'_>,
     ) -> PassResult {
         let mut pass = Pass::new(
             &self.rules,
@@ -1381,14 +1558,20 @@ impl Debugger {
             from.edge,
             matching,
         );
-        pass.swi_resolver = self.swi_resolver;
-        // Borrow the session configuration and machine independently.
-        drive(&mut self.system, from, target, video, pcm, &mut pass);
+        pass.swi_resolver = taps
+            .swi
+            .as_ref()
+            .map(|(_, resolve)| *resolve)
+            .or(self.swi_resolver);
+        pass.issues = taps.instructions.is_some().then(Vec::new);
+        pass.faults = taps.faults.as_deref().cloned();
+        drive(system, from, target, video, pcm, &mut pass);
         pass.finish()
     }
 
     fn check_ceiling(
         &mut self,
+        system: &mut System<Tdo>,
         from: Time,
         target: Time,
         nav: &Navigation,
@@ -1396,11 +1579,11 @@ impl Debugger {
         let Some(next) = target.edge.checked_add(1) else {
             return Ok(Vec::new());
         };
-        let slot = self.equality.get_or_insert_with(|| self.system.slot());
-        self.system.save(slot)?;
+        let slot = self.equality.get_or_insert_with(|| system.slot());
+        system.save(slot)?;
         // Keep the retained PCM batch armed. The equality pass can append to
         // it, so lend a fresh capture while probing the single speculative edge.
-        let pcm = self.system.access(&KEY).with_auxiliary(|machine| {
+        let pcm = system.access(&KEY).with_auxiliary(|machine| {
             core::mem::replace(&mut machine.bus.pcm, super::audio::TdoPcmCapture::new())
         });
         let mut pass = Pass::new(
@@ -1412,7 +1595,7 @@ impl Debugger {
             true,
         );
         drive(
-            &mut self.system,
+            system,
             target,
             Time::tdo(next),
             &mut NoVideo,
@@ -1421,7 +1604,7 @@ impl Debugger {
         );
         let result = pass.finish();
         let slot = self.equality.as_mut().ok_or(Error::Unavailable)?;
-        let mut access = self.system.access(&KEY);
+        let mut access = system.access(&KEY);
         let restored = access.restore_recovery(slot);
         access.with_auxiliary(|machine| machine.bus.pcm = pcm);
         restored?;
@@ -1430,6 +1613,160 @@ impl Debugger {
         } else {
             Vec::new()
         })
+    }
+}
+
+/// Non-generic controller for an owned 3DO system.
+pub struct Debugger {
+    pub(super) system: System<Tdo>,
+    state: DebugState,
+}
+
+impl Debugger {
+    #[must_use]
+    pub const fn new(system: System<Tdo>, integrity: bool) -> Self {
+        Self {
+            system,
+            state: DebugState::new(integrity),
+        }
+    }
+
+    #[must_use]
+    pub const fn cut(&self) -> Time {
+        self.system.cut()
+    }
+
+    #[must_use]
+    pub const fn integrity(&self) -> bool {
+        self.state.integrity()
+    }
+
+    #[must_use]
+    pub fn armed(&self) -> bool {
+        self.state.armed()
+    }
+
+    #[must_use]
+    pub const fn step_pending(&self) -> bool {
+        self.state.step_pending()
+    }
+
+    #[must_use]
+    pub fn next_field_cut(&self) -> Time {
+        self.system.next_tdo_field_cut()
+    }
+
+    /// # Errors
+    /// See [`DebugState::set_rule`].
+    pub fn set_rule(&mut self, rule: Rule) -> Result<u64, Error> {
+        self.state.set_rule(rule)
+    }
+
+    /// # Errors
+    /// See [`DebugState::clear_rule`].
+    pub fn clear_rule(&mut self, rule: u64) -> Result<(), Error> {
+        self.state.clear_rule(rule)
+    }
+
+    /// # Errors
+    /// See [`DebugState::step`].
+    pub fn step(&mut self, cpu: Cpu, mode: Step) -> Result<u64, Error> {
+        self.state.step(&self.system, cpu, mode)
+    }
+
+    /// # Errors
+    /// See [`DebugState::record`].
+    pub fn record(&mut self, enabled: bool) -> Result<(), Error> {
+        self.state.record(enabled)
+    }
+
+    /// # Errors
+    /// See [`DebugState::record_swi`].
+    pub fn record_swi(&mut self, resolver: Option<SwiResolver>) -> Result<(), Error> {
+        self.state.record_swi(resolver)
+    }
+
+    /// # Errors
+    /// See [`DebugState::swi_trace`].
+    pub fn swi_trace(&self) -> Result<&SwiTrace, Error> {
+        self.state.swi_trace()
+    }
+
+    /// # Errors
+    /// Refuses integrity sessions.
+    pub fn system_view(&self) -> Result<&System<Tdo>, Error> {
+        self.state.permit()?;
+        Ok(&self.system)
+    }
+
+    /// # Errors
+    /// See [`DebugState::history`].
+    pub fn history(&self) -> Result<&History, Error> {
+        self.state.history()
+    }
+
+    /// # Errors
+    /// See [`DebugState::dspp_registers`].
+    pub fn dspp_registers(&self) -> Result<&PipelineState, Error> {
+        self.state.dspp_registers(&self.system)
+    }
+
+    /// # Errors
+    /// See [`DebugState::arm_registers`].
+    pub fn arm_registers(&self) -> Result<([u32; 16], u32), Error> {
+        self.state.arm_registers(&self.system)
+    }
+
+    /// # Errors
+    /// See [`DebugState::peek`].
+    pub fn peek(&self, space: Space, address: u32) -> Result<u32, Error> {
+        self.state.peek(&self.system, space, address)
+    }
+
+    /// # Errors
+    /// See [`DebugState::write_arm_ram`].
+    pub fn write_arm_ram(&mut self, address: u32, bytes: &[u8]) -> Result<(), Error> {
+        self.state
+            .write_arm_ram(&mut self.system, address, bytes)
+            .map(drop)
+    }
+
+    /// # Errors
+    /// See [`DebugState::write_dspp_program`].
+    pub fn write_dspp_program(&mut self, address: u16, word: u16) -> Result<(), Error> {
+        self.state
+            .write_dspp_program(&mut self.system, address, word)
+            .map(drop)
+    }
+
+    /// # Errors
+    /// See [`DebugState::poke_arm`].
+    pub fn poke_arm(&mut self, values: &[(usize, u32)]) -> Result<(), Error> {
+        self.state.poke_arm(&mut self.system, values).map(drop)
+    }
+
+    /// # Errors
+    /// See [`DebugState::run_until`].
+    pub fn run_until(&mut self, target: Time) -> Result<Outcome, Error> {
+        self.state.run_until(&mut self.system, target)
+    }
+
+    /// # Errors
+    /// See [`DebugState::run_for_arm_debugger`].
+    pub fn run_for_arm_debugger(&mut self, target: Time) -> Result<Outcome, Error> {
+        self.state.run_for_arm_debugger(&mut self.system, target)
+    }
+
+    /// # Errors
+    /// See [`DebugState::run_with_sinks`].
+    pub fn run_with_sinks(
+        &mut self,
+        target: Time,
+        video: &mut impl FrameSink,
+        audio: &mut impl AudioSink,
+    ) -> Result<Outcome, Error> {
+        self.state
+            .run_with_sinks(&mut self.system, target, video, audio, Taps::default())
     }
 }
 
@@ -1690,7 +2027,7 @@ mod tests {
         assert!(matches!(debug.poke_arm(&[(0, 1)]), Err(Error::Integrity)));
         assert!(matches!(debug.dspp_registers(), Err(Error::Integrity)));
         assert_eq!(debug.run_until(HORIZON).unwrap(), Outcome::Reached(HORIZON));
-        assert!(debug.recovery.is_none() && debug.equality.is_none());
+        assert!(debug.state.recovery.is_none() && debug.state.equality.is_none());
     }
 
     #[test]
@@ -1721,6 +2058,62 @@ mod tests {
         debug.write_dspp_program(0, 0x8380).unwrap();
         debug.poke_arm(&[(0, 0x1234)]).unwrap();
         assert_eq!(debug.system.debug_epoch(), start + 3);
+    }
+
+    #[test]
+    fn a_run_to_an_address_stops_before_it_and_goes_round_when_already_there() {
+        let mut debug = Debugger::new(fixture(), false);
+        let first = debug.step(Cpu::Arm, Step::To(ROM_PC + 8)).unwrap();
+        let (cut, hits) = stopped(debug.run_until(HORIZON).unwrap());
+        assert_eq!((hits[0].rule, hits[0].event.address), (first, ROM_PC + 8));
+        assert!(!debug.step_pending());
+        assert_eq!(debug.arm_registers().unwrap().0[0], 7);
+
+        // The instruction there branches to itself.
+        debug.step(Cpu::Arm, Step::To(ROM_PC + 8)).unwrap();
+        let (again, hits) = stopped(debug.run_until(HORIZON).unwrap());
+        assert!(again.edge > cut.edge);
+        assert_eq!(hits[0].event.address, ROM_PC + 8);
+    }
+
+    #[test]
+    fn taps_see_each_instruction_once_across_a_stop() {
+        let mut free = Vec::new();
+        let mut system = fixture();
+        let mut state = DebugState::new(false);
+        let run = |state: &mut DebugState, system: &mut System<Tdo>, seen: &mut Vec<u32>| {
+            let mut issues = Vec::new();
+            let outcome = state
+                .run_with_sinks(
+                    system,
+                    HORIZON,
+                    &mut (),
+                    &mut (),
+                    Taps {
+                        instructions: Some(&mut issues),
+                        ..Taps::default()
+                    },
+                )
+                .unwrap();
+            seen.extend(issues.iter().map(|issue| issue.event.address));
+            outcome
+        };
+        assert_eq!(
+            run(&mut state, &mut system, &mut free),
+            Outcome::Reached(HORIZON)
+        );
+
+        let mut split = Vec::new();
+        let mut system = fixture();
+        let mut state = DebugState::new(false);
+        let id = state
+            .set_rule(rule(Space::Arm, Access::Execute, ROM_PC + 4))
+            .unwrap();
+        let _ = stopped(run(&mut state, &mut system, &mut split));
+        assert_eq!(split.last(), Some(&8));
+        state.clear_rule(id).unwrap();
+        run(&mut state, &mut system, &mut split);
+        assert_eq!(split, free);
     }
 
     #[test]

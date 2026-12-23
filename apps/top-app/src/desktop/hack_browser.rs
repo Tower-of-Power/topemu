@@ -13,7 +13,7 @@ use std::{
     },
     thread,
 };
-use top_content::{Source, pce::Options as PceCard};
+use top_content::{Source, patch, pce::Options as PceCard};
 use top_runtime::{config::Config, content::family_key, input::InputProvider};
 use top_ui::{
     Ui,
@@ -166,20 +166,9 @@ fn worker(
                 .family
         }
     };
-    // PC Engine patches and hashes use the headerless CPU-order image. The
-    // mapper is read from the unpatched card, so a patched copy keeps it.
-    let (bytes, card) = if family.is_pc_engine() {
-        let prepared =
-            top_content::pce::prepare_hucard(&bytes, launch::pce::card_options(config, &key), &[])
-                .map_err(io::Error::other)?;
-        let card = PceCard {
-            encoding: Some(top_content::pce::Encoding::CpuOrder),
-            mapper: prepared.mapper().into(),
-        };
-        (Arc::new(prepared.rom), Some((card, family)))
-    } else {
-        (bytes, None)
-    };
+    let options = launch::pce::card_options(config, &key);
+    let base = patch::base_image(bytes, family, options).map_err(io::Error::other)?;
+    let (bytes, card) = (base.bytes, base.card.map(|card| (card, family)));
     let hash = games_index::rom_sha1(&bytes);
     let entries = games_index::lookup(cache, family_key(family), &hash)?;
     if results
