@@ -394,6 +394,10 @@ fn the_launch_resume_waits_until_the_game_is_installed() {
     let (_, log) = game(&mut app).report_log().expect("a session log");
     let log = fs::read_to_string(log).unwrap();
     assert!(log.contains("Command 1: Resume"), "{log}");
+    // The log's header asks the core for its settings: a core that has not
+    // been resumed yet answers too.
+    assert!(log.contains("  Enabled hacks: "), "{log}");
+    assert!(!log.contains("Runtime settings unavailable"), "{log}");
     wait_for("the game to run", || {
         !game(&mut app).core.runtime.status().paused
     });
