@@ -12,10 +12,11 @@
 //!
 //! Skeleton. This crate is not in the workspace `members` list and has never
 //! been compiled. It holds the register model ([`regs`]), the exception model
-//! ([`exception`]), the instruction decode table ([`mod@decode`]) and the on-chip
-//! register map ([`peripherals`]). There is no execution engine, no bus
-//! binding, no MMU, no cache and no FPU arithmetic yet; the next steps are
-//! listed at the end of this header.
+//! ([`exception`]), the instruction decode table ([`mod@decode`]), the
+//! register-only instruction effects ([`isa`]) and the on-chip register map
+//! ([`peripherals`]). There is no execution engine, no bus binding, no MMU,
+//! no cache and no FPU arithmetic yet; the next steps are listed at the end
+//! of this header.
 //!
 //! # Overview
 //!
@@ -163,8 +164,9 @@
 //!
 //! 1. Transcribe the execution-cycle table of \[1] into `decode::Entry::issue`
 //!    and add the latency and instruction-group columns.
-//! 2. Integer semantics (an `isa` module) for the common subset, against the
-//!    SH-2 crate's architectural tests where the encodings coincide.
+//! 2. Tests for the register-only semantics in `isa` against the SH-2
+//!    crate's architectural vectors where the encodings coincide, then the
+//!    memory forms, branches, MAC and TAS.
 //! 3. Bus binding on `top-bus` and the P0–P4 address decode with the on-chip
 //!    register window.
 //! 4. Exception sequencing in an exact interpreter, then the FPU (IEEE 754
@@ -191,6 +193,7 @@
 
 pub mod decode;
 pub mod exception;
+pub mod isa;
 pub mod peripherals;
 pub mod regs;
 
