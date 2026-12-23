@@ -38,7 +38,7 @@ use top_core::{Apply, Event, Flow, Observer, ProbeEvent, Rewind, RuleMatch, Time
 use top_host_api::{
     AccessPhase, AccessSpace, RuleHit, RuleHitCategory, RuleId, RuleStatus, StopDetail,
 };
-use top_probe::a5200::A5200Symbols;
+use top_probe::{a5200::A5200Symbols, expression::Unavailable};
 
 use super::debug::{BUS, SALLY};
 use super::gtia::Render;
@@ -367,7 +367,11 @@ impl Observer for A5200SharedObserver {
                     status.unavailable = status.unavailable.saturating_add(1);
                     RuleHitCategory::Unavailable {
                         offset: error.offset,
-                        reason: "operand unavailable",
+                        reason: match error.reason {
+                            Unavailable::DivisionByZero => "division by zero",
+                            Unavailable::ByteBudget => "peek byte budget",
+                            _ => "operand unavailable",
+                        },
                     }
                 }
             };
@@ -399,6 +403,9 @@ impl A5200SharedObserver {
         if matches!(hit.category, RuleHitCategory::Stop | RuleHitCategory::Mark) {
             status.actions = status.actions.saturating_add(1);
             status.disabled = once;
+        } else {
+            // A condition that cannot be evaluated switches its rule off.
+            status.disabled = true;
         }
         status.last = Some(hit);
         if hits.len() == MAX_HITS {
