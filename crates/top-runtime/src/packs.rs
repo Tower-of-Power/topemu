@@ -22,17 +22,22 @@ pub struct FoundPack {
 }
 
 impl FoundPack {
-    /// Whether this is an overlay of a cartridge that lists this image.
+    /// Whether this is an overlay of a cartridge.
     #[must_use]
-    pub fn overlays_rom(&self, sha1: &[u8; 20]) -> bool {
+    pub const fn is_rom_overlay(&self) -> bool {
         matches!(
             self.manifest.body,
             Body::Overlay(Overlay::Bytes { .. } | Overlay::Patch { .. })
-        ) && self
-            .manifest
-            .games
-            .iter()
-            .any(|game| matches!(&game.identity, GameIdentity::RomSha1(listed) if listed == sha1))
+        )
+    }
+
+    /// Whether this is an overlay of a cartridge that lists this image.
+    #[must_use]
+    pub fn overlays_rom(&self, sha1: &[u8; 20]) -> bool {
+        self.is_rom_overlay()
+            && self.manifest.games.iter().any(
+                |game| matches!(&game.identity, GameIdentity::RomSha1(listed) if listed == sha1),
+            )
     }
 }
 

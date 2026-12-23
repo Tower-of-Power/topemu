@@ -4,15 +4,15 @@
 //! One observer carries the rules, the step and the instruction trace of both
 //! the cartridge 32X and the 32X CD. A field without any of them runs Play.
 //!
-//! Watchpoints see what the processor puts on its bus. Every write goes there.
-//! A read that hits the on-chip cache does not, so it is not reported
-//! ([`READ_WATCH_NOTE`]). A cached read that misses fills a 16-byte line, and the
-//! watch reports each read of the fill. DMA is not reported.
+//! Watchpoints see every data access of the processor, whether its cache answers
+//! or not. DMA is not reported. The 32X CD runs the serial driver, which also
+//! shows the bus: there a cached read that misses fills a 16-byte line, and the
+//! watch reports each read of the fill ([`READ_WATCH_NOTE`]).
 use crate::{NativeSession, debug::trace::TraceBuffer};
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use top_core::{
-    CycleKind, Flow, Inspect, Observer, ProbeEvent, Rewind, RuleMatch, S32xMachine, Size, Slot,
-    TableKind,
+    CycleKind, DebugWriteMemoryError, Flow, Inspect, Observer, ProbeEvent, Rewind, RuleMatch,
+    S32xMachine, Size, Slot, TableKind,
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, DebugStop,
@@ -26,7 +26,8 @@ pub const SH_SLAVE: SourceId = SourceId(4);
 pub const SH_MASTER_SPACE: AddressSpace = AddressSpace(3);
 pub const SH_SLAVE_SPACE: AddressSpace = AddressSpace(4);
 
-pub(crate) const READ_WATCH_NOTE: &str = "Bus reads only. Cached reads are not reported.";
+pub(crate) const READ_WATCH_NOTE: &str =
+    "A read that misses the cache loads 16 bytes, so the watch can stop on a neighbour.";
 /// Every byte lane of the 32-bit bus.
 const LANES: u8 = 0xf;
 const TRACE: [TraceCpuMask; 2] = [
@@ -154,6 +155,7 @@ pub(crate) struct Breakpoints {
 impl Observer for Breakpoints {
     const ENABLED: bool = true;
     const BUS_PROBES: u8 = top_core::bus_probes::NONE;
+    const SH2_DATA: bool = true;
     /// The rules here match instruction, instruction-end and handler-entry
     /// probes only. `RULE_EVENTS` is for observers that also fold announced
     /// handlers and batched MD events (`md_announced_handler`, `md_finish`),
@@ -590,8 +592,8 @@ impl<const PEER: bool> MdProbeExt for NativeSession<top_core::S32xProfile<false,
         None
     }
 
-    fn md_read_watch_note(&self, source: SourceId) -> Option<&'static str> {
-        read_watch_note(source)
+    fn md_read_watch_note(&self, _: SourceId) -> Option<&'static str> {
+        None
     }
 }
 
@@ -755,11 +757,94 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
         }
         Err(DebugError::Unsupported)
     }
-    fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
+    /// Lane bits follow the watchpoints: bit 3 is the byte at `address`, which is
+    /// a multiple of four, and `value` is the long there.
+    fn write(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        lanes: u8,
+        value: u64,
+        at: Time,
+    ) -> Result<(), DebugError> {
+        check_write_time(at, self.cut())?;
+        let value = u32::try_from(value).map_err(|_| DebugError::InvalidTarget)?;
+        if lanes == 0 || lanes & !LANES != 0 || address & 3 != 0 {
+            return Err(DebugError::InvalidTarget);
+        }
+        // One contiguous run of lanes, so that the write is one transaction.
+        let first = lanes.leading_zeros() - 4;
+        let count = lanes.count_ones();
+        if lanes != (LANES >> first) & !(LANES >> (first + count)) {
+            return Err(DebugError::InvalidTarget);
+        }
+        let bytes = value.to_be_bytes();
+        self.store_sh(
+            space,
+            address + u64::from(first),
+            &bytes[first as usize..(first + count) as usize],
+        )
+    }
+    fn write_bytes(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+        at: Time,
+    ) -> Result<(), DebugError> {
+        check_write_time(at, self.cut())?;
+        self.store_sh(space, address, bytes)
+    }
+    fn edit_memory(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), DebugError> {
+        self.store_sh(space, address, bytes)
+    }
+}
+
+fn check_write_time(at: Time, cut: Time) -> Result<(), DebugError> {
+    if at.domain != cut.domain || at.edge > cut.edge {
+        Err(DebugError::InvalidTarget)
+    } else if at.edge < cut.edge {
+        Err(DebugError::Refused)
+    } else {
+        Ok(())
+    }
+}
+
+impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
+    fn store_sh(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), DebugError> {
         if self.has_accelerator() || self.integrity_mode() {
             return Err(DebugError::Refused);
         }
-        Err(DebugError::Unsupported)
+        chip(SourceId(space.0))?;
+        let address = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+        let changed = self
+            .system
+            .debug_write_sh(address, bytes)
+            .map_err(|error| match error {
+                DebugWriteMemoryError::Provisional | DebugWriteMemoryError::Unavailable => {
+                    DebugError::Unavailable
+                }
+                DebugWriteMemoryError::Refused => DebugError::RefusedBecause(
+                    "Only SDRAM and the frame buffer page being drawn accept writes.",
+                ),
+                DebugWriteMemoryError::InvalidTarget => DebugError::InvalidTarget,
+            })?;
+        if changed {
+            self.integrity_gate.record_outside_write();
+            // The recorded inputs no longer lead to this state.
+            self.port_movie = None;
+        }
+        Ok(())
     }
 }
 

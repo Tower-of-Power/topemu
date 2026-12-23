@@ -8,6 +8,7 @@ mod a7800;
 mod gba;
 mod jag;
 mod nes;
+mod ngp;
 
 use alloc::{format, string::String};
 use core::fmt::Write;
@@ -65,7 +66,8 @@ impl PromptContext<'_> {
             | GuestCpu::JagGpu
             | GuestCpu::JagDsp
             | GuestCpu::JagOp
-            | GuestCpu::JagBlitter => 6,
+            | GuestCpu::JagBlitter
+            | GuestCpu::Tlcs900h => 6,
         };
         (self.symbol)(cpu, address).map_or_else(
             || format!("${address:0width$X}"),
@@ -194,6 +196,7 @@ pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
         kind if kind.is_jag() => return jag::notice(d),
         kind if kind.is_snes() => return snes_notice(d),
         kind if kind.is_nes() => return nes::notice(d),
+        kind if kind.is_ngp() => return ngp::notice(d),
         kind if kind.is_lynx() => return lynx_notice(d),
         kind if kind.is_gb() => return gb_notice(d, &|address| format!("${address:04X}")),
         _ => return a2600_notice(d, &|address| format!("${address:04X}")),
@@ -425,6 +428,52 @@ fn snes_notice(d: &GuestDiagnostic) -> GuestNotice {
                     "S-CPU Rev 1 DMA collision",
                     format!(
                         "On {board}, the final byte of {source} coincided with the HDMA request and the DMA sequencer latched a CPU halt. Schedule general-purpose DMA away from HDMA request boundaries."
+                    ),
+                )
+            }
+        }
+        (
+            Kind::SnesDmaForbidden,
+            GuestDetail::SnesDma {
+                source, reverse, ..
+            },
+        ) => {
+            let outcome = if reverse {
+                "The write was dropped."
+            } else {
+                "The read did not happen and the last value on the bus was used."
+            };
+            (
+                "SNES DMA address out of reach",
+                format!(
+                    "{source} used ${port:06X} on the A bus, where the DMA cannot reach the PPU and APU ports or its own registers. {outcome} Put ROM, WRAM or cartridge RAM on the A bus, and the port in BBAD."
+                ),
+            )
+        }
+        (
+            Kind::SnesMathBusy,
+            GuestDetail::SnesMath {
+                dividing,
+                remaining,
+            },
+        ) => {
+            let (name, cycles) = if dividing {
+                ("divide", 16)
+            } else {
+                ("multiply", 8)
+            };
+            if d.access == GuestAccess::Write {
+                (
+                    "SNES arithmetic started too early",
+                    format!(
+                        "${port:04X} was written before the {name} already running had finished. The new operation did not start, and RDMPY ($4216) was overwritten. Wait {cycles} CPU cycles after starting a {name}."
+                    ),
+                )
+            } else {
+                (
+                    "SNES arithmetic result read too early",
+                    format!(
+                        "${port:04X} was read with {remaining} CPU cycles of the {name} left, so it returned a partial result. Wait {cycles} CPU cycles after starting a {name}."
                     ),
                 )
             }
@@ -931,6 +980,9 @@ pub fn prompt(d: &GuestDiagnostic, context: &PromptContext<'_>) -> String {
     }
     if d.kind.is_nes() {
         return nes::prompt(d, context);
+    }
+    if d.kind.is_ngp() {
+        return ngp::prompt(d, context);
     }
     if d.kind.is_a7800() {
         return a7800::prompt(d, context);

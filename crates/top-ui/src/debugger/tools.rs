@@ -58,7 +58,7 @@ use top_host_api::{
     GbApuView, GbEventsView, GbMapperDebug, GtiaRenderFrame, GtiaRenderOptions, GtiaView,
     GuestFaultsView, LspcView, LynxEventsView, MdAudioDebug, NeoBusView, NeoEventsView,
     NeoFaultsView, NeoSystemDebug, NesCommand, NgpCommand, NgpProbeExt, PokeyView, Probe,
-    SnesCommand, SnesEventsView, SourceId, TraceLogView, TranscriptView, VdpRasterView,
+    SnesCommand, SnesEventsView, SourceId, TdoCommand, TraceLogView, TranscriptView, VdpRasterView,
     WorkspaceCommand as Action, Ym2610Debug, Ym2610VgmCapture,
 };
 
@@ -340,6 +340,8 @@ pub(super) enum Data {
     /// Detectors that run while the page is open. `None` until they have started.
     OpenFaults {
         view: Option<Box<GuestFaultsView>>,
+        /// Whether the family has a rule for uninitialised memory.
+        memory_rule: bool,
         clear: Box<top_host_api::WorkspaceCommand>,
     },
     /// An Atari 2600 probe on the debug render panel: its options and the frame.
@@ -931,6 +933,7 @@ impl Request {
                 } else if let Some(snes) = probe.snes_ext() {
                     Data::OpenFaults {
                         view: snes.snes_faults_view().ok().map(Box::new),
+                        memory_rule: true,
                         clear: Box::new(Action::Family(top_host_api::FamilyCommand::Snes(
                             SnesCommand::ClearFaults,
                         ))),
@@ -938,9 +941,24 @@ impl Request {
                 } else if let Some(nes) = probe.nes_ext() {
                     Data::OpenFaults {
                         view: nes.nes_faults_view().ok().map(Box::new),
+                        memory_rule: true,
                         clear: Box::new(Action::Family(top_host_api::FamilyCommand::Nes(
                             NesCommand::ClearFaults,
                         ))),
+                    }
+                } else if let Some(tdo) = probe.tdo_ext() {
+                    Data::OpenFaults {
+                        view: tdo.tdo_faults_view().ok().map(Box::new),
+                        memory_rule: false,
+                        clear: Box::new(Action::Family(top_host_api::FamilyCommand::Tdo(
+                            TdoCommand::ClearFaults,
+                        ))),
+                    }
+                } else if let Some(ngp) = ngp_faults(probe) {
+                    Data::OpenFaults {
+                        view: ngp.ngp_faults_view().ok().map(Box::new),
+                        memory_rule: false,
+                        clear: Box::new(ngp::command(NgpCommand::ClearFaults)),
                     }
                 } else if let Some(on) = sms_faults(probe) {
                     Data::SmsFaults {
@@ -1695,9 +1713,14 @@ impl Tools {
                     ram_armed,
                 },
             ) => a5200::faults::show(ui, *on, *ram_armed, rows),
-            (Panel::Faults, Data::OpenFaults { view, clear }) => {
-                guest_faults::show_open(ui, view.as_deref(), clear)
-            }
+            (
+                Panel::Faults,
+                Data::OpenFaults {
+                    view,
+                    memory_rule,
+                    clear,
+                },
+            ) => guest_faults::show_open(ui, view.as_deref(), *memory_rule, clear),
             (Panel::A7800Guest, Data::A7800Guest(view)) => a7800_guest::show(ui, view),
             (Panel::Faults, Data::NeoFaults { on, view }) => {
                 neo_faults::show(ui, *on, view.as_deref())
@@ -1813,9 +1836,17 @@ pub(super) fn fault_switch(probe: &dyn Probe) -> Option<fn(bool) -> Action> {
         Some(snes_faults)
     } else if probe.nes_ext().is_some() {
         Some(nes_faults)
+    } else if probe.tdo_ext().is_some() {
+        Some(tdo_faults)
+    } else if ngp_faults(probe).is_some() {
+        Some(|on| ngp::command(NgpCommand::Faults(on)))
     } else {
         None
     }
+}
+
+const fn tdo_faults(on: bool) -> Action {
+    Action::Family(top_host_api::FamilyCommand::Tdo(TdoCommand::Faults(on)))
 }
 
 const fn nes_faults(on: bool) -> Action {
@@ -1824,6 +1855,13 @@ const fn nes_faults(on: bool) -> Action {
 
 const fn snes_faults(on: bool) -> Action {
     Action::Family(top_host_api::FamilyCommand::Snes(SnesCommand::Faults(on)))
+}
+
+/// The Pocket's extension, when its session has the detectors.
+fn ngp_faults(probe: &dyn Probe) -> Option<&dyn NgpProbeExt> {
+    probe
+        .ngp_ext()
+        .filter(|ngp| ngp.ngp_faults_tracking().is_some())
 }
 
 /// Whether the Master System detectors run, when the session has them.

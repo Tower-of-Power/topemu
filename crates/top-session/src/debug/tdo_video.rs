@@ -68,7 +68,7 @@
 //! - `crates/top-madam/src/vdl_dma.rs:18` (VDL DMA entry fetch and row-pair stepping).
 //! - `crates/top-clio/src/vdl.rs:7` (VDL header and command word decoding).
 //! - `crates/top-clio/src/vdlp.rs:64` (VDLP display control, retain selectors, CLUT and bypass rules).
-//! - `crates/top-core/src/tdo/machine.rs:1383` (`MADAM_VDL_MASTER_ID`, `MADAM_CEL_MASTER_ID`, and `MADAM_SPORT_MASTER_ID` observation events).
+//! - `crates/top-machine-tdo/src/machine.rs:1383` (`MADAM_VDL_MASTER_ID`, `MADAM_CEL_MASTER_ID`, and `MADAM_SPORT_MASTER_ID` observation events).
 //! - `docs/adr/0026-3do-family.md:250` (ADR-0026 tie order and video contract).
 
 mod cel;

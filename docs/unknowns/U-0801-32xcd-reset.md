@@ -38,4 +38,8 @@ state. Repeat with adapter RES, SRES and RES0 as controls.
 
 ## Current implementation choice
 
-Use A for the composed button event and keep each local reset separate. Track same-edge cancellation in [U-0123](U-0123-all-reset-between-grant-and-effect.md). This is an M6 specification decision. No new hack.
+The composed button is each board's documented pulse: Main restarts, both SHs receive the VRES request with ADEN and RES unchanged, and the CD side keeps running (G, and [U-0550](U-0550-mcd-front-panel-reset-fanout.md)). It is not A's button action, which powers the whole stack again and has no VRES request. The manuals are not silent on this point, so the reference-emulator rule does not apply to it: R pp. 29, 71, 83–87 gives the button a VRES request and a hot path chosen from ADEN and RES still being set, and TB #33 states what CD software must do on a reset taken with ADEN=1. [Composition note 6](../../crates/top-core/src/x32cd/mod.rs) carries the reasoning and keeps A's row as the recorded divergence.
+
+Each local reset stays separate. The button path only restarts Main and raises VRES, so it clears none of a pending PRG grant, a partly filled FIFO or a DMA in flight, the same as VRES on the cartridge 32X ([U-0205](U-0205-x32-reset-domain-retention.md)). No source settles what hardware does with them, and that is the part of the question that remains open. Track same-edge cancellation in [U-0123](U-0123-all-reset-between-grant-and-effect.md). This is an M6 specification decision. No new hack.
+
+Tests still owed for the retained cases (issue 280): the button with a partly filled FIFO, RES with a pending CD grant, VRES around DMA grant edges, and the button with the CD side observed running across it.

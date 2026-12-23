@@ -33,3 +33,9 @@ Read the package marking, trace `/CE`, SDA and SCL, and walk address mirrors. Ti
 ## Current implementation choice
 
 The current choice is implemented in `crates/top-cart/src/eeprom.rs`.
+
+Where the sources dispute a part, the loader uses the one that BlastEm, Genesis
+Plus GX and ares agree on: 24C65 for *College Slam*, 24C08 for *Brian Lara
+Cricket* (1995) and 24C16 with a J-Cart for *Micro Machines 2*. The RetroShock
+PCB list contradicts the first and the last, so a board inspection is still
+needed.

@@ -394,6 +394,8 @@ pub struct Debug<'a> {
     pub status: u8,
     pub irq: bool,
     pub address: u16,
+    /// The operation of the last complete command. Code 3 writes CRAM.
+    pub code: u8,
     pub read_buffer: u8,
     pub second_command_byte: bool,
     pub h_latch: u8,
@@ -418,6 +420,7 @@ impl Vdp {
             status: self.peek_status(),
             irq: self.irq_asserted(),
             address: self.state.address,
+            code: self.state.code,
             read_buffer: self.state.read_buffer,
             second_command_byte: self.second_command_byte(),
             h_latch: self.read_h_counter(),

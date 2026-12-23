@@ -674,6 +674,10 @@
 //! 4. Its whole state, with the 256-byte configuration memory, is the
 //!    `GBMA` part of the pair snapshot. The adapter's colour and phone are
 //!    part of the pair fingerprint only while an adapter is attached.
+//! 5. The answers of an outside service enter only at a cut
+//!    (`gb_pair_deliver_mobile`), and a movie records them as inputs.
+//! 6. The pair reports a waiting request and a closed line as output, with
+//!    the tick. A telephone line between two pairs needs that tick.
 //!
 //! ## 12. Where the references disagree
 //!
@@ -798,7 +802,10 @@ use top_gb::{
     link::IrReceiver,
     printer::{PRINTER_RAM, Packet, Printer},
 };
-pub use top_mobile_adapter::{Adapter, Fitting, MobileAdapter, Phone};
+pub use top_mobile_adapter::{
+    Adapter, Exchange, Fitting, Handset, LINE_LATENCY_TICKS, MEMORY_BYTES, MobileAdapter, Phone,
+    ServiceAnswer, ServiceEvent, ServiceRequest, Signal,
+};
 
 use super::{
     GB_PIXEL_BLANK, Gb, GbCart, GbFrameBoundary, GbHostEvent, GbHostInputKind, GbInput, GbOutput,
@@ -868,6 +875,8 @@ pub trait GbPairOutput {
     fn pcm(&mut self, _seat: GbSeat, _batch: PcmBatch<'_>) {}
     fn picture(&mut self, _seat: GbSeat, _boundary: GbFrameBoundary, _pixels: &[u8]) {}
     fn printed(&mut self, _page: PrintedPage) {}
+    /// The attached Mobile Adapter GB did something that its phone must know.
+    fn phone(&mut self, _at: u64, _signal: Signal<'_>) {}
 }
 
 impl GbPairOutput for () {}
@@ -1459,7 +1468,11 @@ impl GbPairMachine {
         }
         self.deliver(at, out);
         self.printer.advance(at);
+        let before = (self.mobile.deadline() <= at).then(|| self.mobile.mark());
         self.mobile.advance(at);
+        if let Some(signal) = before.and_then(|mark| self.mobile.signal(mark)) {
+            out.phone(at, signal);
+        }
         self.infrared.receive(&mut self.boards, self.config.1);
         let topology = self.topology();
         let drives = self.bridge.drives;
@@ -1531,7 +1544,11 @@ impl GbPairMachine {
                     }
                 }
                 SerialTopology::MobileAdapter(attached) if attached == seat => {
+                    let before = self.mobile.mark();
                     self.mobile.shift(self.config.1.mobile, bit, at);
+                    if let Some(signal) = self.mobile.signal(before) {
+                        out.phone(at, signal);
+                    }
                 }
                 SerialTopology::Disconnected
                 | SerialTopology::Printer(_)
@@ -1734,6 +1751,33 @@ impl GbPairExt for System<GbPair> {
             }
         });
         Ok(())
+    }
+
+    fn gb_pair_mobile(&self) -> Option<&MobileAdapter> {
+        let machine = self.machine();
+        matches!(machine.config.1.serial, SerialTopology::MobileAdapter(_))
+            .then_some(&machine.mobile)
+    }
+
+    fn gb_pair_load_mobile_memory(&mut self, memory: [u8; MEMORY_BYTES]) -> Result<(), StateError> {
+        self.state().canonical()?;
+        if self.gb_pair_mobile().is_none() || self.cut() != Time::gb(0) {
+            return Err(StateError::InvalidScalar);
+        }
+        self.access(&KEY)
+            .drive(|m| m.mobile = MobileAdapter::with_memory(memory));
+        Ok(())
+    }
+
+    fn gb_pair_deliver_mobile(&mut self, event: &ServiceEvent) -> Result<(), StateError> {
+        self.state().canonical()?;
+        if self.gb_pair_mobile().is_none() {
+            return Err(StateError::InvalidScalar);
+        }
+        let at = self.cut().edge;
+        self.access(&KEY)
+            .drive(|m| m.mobile.deliver(m.config.1.mobile, event, at))
+            .map_err(|_| StateError::InvalidScalar)
     }
 
     fn gb_pair_ir(&self, seat: GbSeat) -> IrCapabilities {

@@ -156,6 +156,13 @@ pub trait NesBoardTrait {
     /// Inspect a PPU byte without changing board state.
     fn peek_ppu(&self, addr14: u16, ciram: &[u8; 2048]) -> u8;
 
+    /// Inspect the pattern byte that a sprite fetch would return, without
+    /// changing board state. Boards that bank sprites and background apart
+    /// override it.
+    fn peek_sprite_pattern(&self, addr14: u16, ciram: &[u8; 2048]) -> u8 {
+        self.peek_ppu(addr14, ciram)
+    }
+
     /// Whether current NVRAM differs from the last confirmed durable contents.
     fn nvram_dirty(&self) -> bool {
         false

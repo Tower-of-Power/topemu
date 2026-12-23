@@ -53,12 +53,33 @@ MEDIA = {
     "x32_play_price": ("TOP_X32_CORPUS",),
 }
 X32_RUNS = 3
-# Symbols leave out trailing parameters that equal their default
-# (crates/top-core/src/md/adapter.rs).
-DEFAULTS = {
-    "Devices32x": "Devices32x<false, false>",
-    "Devices32x<true>": "Devices32x<true, false>",
+# One type serves the scheduler for every console with a unit on an edge
+# (crates/top-core/src/md/attached.rs). Invariant I-1 keeps the names its four
+# wrappers had, so a baseline from before that type still compares.
+EDGES = {
+    "ConsoleSlot, CdEdge": "DevicesCd",
+    "AdapterEdge, NoExpansion": "Devices32x",
+    "AdapterEdge, CdEdge": "Devices32xCd",
 }
+
+
+def wrapper_name(symbol):
+    """The I-1 name of a scheduler wrapper; other types keep their last segment."""
+    name = re.sub(r"\b\w+::", "", symbol)
+    match = re.fullmatch(r"Attached<(\w+)(?:<([^<>]*)>)?, (\w+)(?:<([^<>]*)>)?>", name)
+    if not match:
+        return name
+    slot, slot_flags, expansion, expansion_flags = match.groups()
+    pair = EDGES.get(f"{slot}, {expansion}")
+    if pair is None:
+        return name
+    if pair == "Devices32xCd":
+        play, pac = expansion_flags.split(", ")
+        slot_play, _ = slot_flags.split(", ")
+        # A pair the model does not admit keeps its full name and fails I-1.
+        if play != slot_play or pac != "false":
+            return name
+    return f"{pair}<{slot_flags or expansion_flags}>"
 
 
 def load(name):
@@ -93,9 +114,7 @@ def combinations(binary):
                 arguments.append(symbol[start:at].strip())
                 start = at + 1
             at += 1
-        path, bracket, parameters = arguments[0].partition("<")
-        wrapper = path.split("::")[-1] + bracket + parameters
-        wrapper = DEFAULTS.get(wrapper, wrapper)
+        wrapper = wrapper_name(arguments[0])
         pbc = "true" if len(arguments) > 3 else "false"
         found.add(f"{wrapper} {match[2]} {pbc}")
     return found

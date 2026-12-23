@@ -1,4 +1,4 @@
-behaviour_rev 1 0eaf0d99b49d91ef Cpu::leap now also serves uncached fetches and an armed address trap, and still reaches the states of Cpu::advance.
+behaviour_rev 1 ba5de22dba44870b Only the generated form digests changed: they no longer hash action source text. Execution is the same.
 Decode 1 Short,Long,Illegal
 Execute 1 Clock,Commit,Exception,Abort,Bus,String,Maintenance ca2b4b6d185a00df load_system only became visible to the debugger register edit.
 Transfer 1 Clock,Request,Grant,Complete,NextBeat 86a92b346df9213b cpu.rs only gained debugger register edits, which restart an uncommitted instruction from decode, and read-only queries.

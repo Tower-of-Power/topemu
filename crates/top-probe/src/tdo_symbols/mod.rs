@@ -29,7 +29,7 @@
 //! - [4] [Acorn Desktop Tools appendix E](https://riscos.com/support/developers/dde/appe.html), ASD.
 //! - [5] [GNU ld](https://sourceware.org/binutils/docs/ld.html) and [GNU nm](https://sourceware.org/binutils/docs/binutils/nm.html).
 //! - [6] [Arm linker guide](https://documentation-service.arm.com/static/5ea19e9f9931941038de96c2#page=128), §6.18.
-//! - Stop API: `crates/top-core/src/tdo/debug.rs:849`, `debug.rs:906`.
+//! - Stop API: `crates/top-machine-tdo/src/debug.rs:849`, `debug.rs:906`.
 
 #![forbid(unsafe_code)]
 

@@ -404,6 +404,10 @@ pub trait Bus {
     const ACCESS_PROBES: bool = Self::OBSERVED;
     /// Include the result status in completed bus probes.
     const ACCESS_PROBE_STATUS: bool = false;
+    /// Report a data read that an on-chip cache answers without a bus cycle.
+    const CACHED_READS: bool = false;
+    /// Such a read, as the [`ProbeEvent::After`] a bus cycle would give.
+    fn cached_read(&mut self, _: &ProbeEvent) {}
     const INSTRUCTION_BYTES: bool = false;
     const MD_RAM_WRITES: bool = false;
     fn md_ram_write(&mut self, _: MdRamWrite) {}
@@ -1597,6 +1601,11 @@ pub trait Observer {
     /// Whether this observer follows Mega CD graphics operations.
     const MCD_STAMPS: bool = false;
     fn mcd_stamp(&mut self, _job: av::md_layers::StampJob<'_>) {}
+    /// Whether this observer consumes the draw list of a machine that draws
+    /// primitives into a framebuffer (ADR-0044). Default false: every
+    /// producer erases its records, so Play has no draw-list code.
+    const DRAW_LIST: bool = false;
+    fn draw(&mut self, _record: av::draw::DrawRecord) {}
     /// Whether this observer consumes the per-cycle bus streams
     /// (`event`/`apply`/`reserve`). Observers that only match CPU probes
     /// set this to `false` so the scheduler can skip constructing bus
@@ -1605,6 +1614,12 @@ pub trait Observer {
     const BUS_STREAMS: bool = true;
     /// MD CPU bus subscription from [`bus_probes`].
     const BUS_PROBES: u8 = bus_probes::ALL;
+    /// Whether this observer wants the SH-2 data accesses that no bus event
+    /// shows, as [`ProbeEvent::After`]: reads that the cache answers on the
+    /// serial driver, and every data access on the turn interpreter, which has
+    /// no bus events. Default false: other observers keep the stream they had,
+    /// and no code is generated.
+    const SH2_DATA: bool = false;
     const MD_RAM_WRITES: bool = false;
     fn md_ram_write(&mut self, _: MdRamWrite) {}
     const STACK_BOUNDARIES: bool = false;
