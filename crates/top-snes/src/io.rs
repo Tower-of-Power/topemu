@@ -72,7 +72,7 @@ impl Default for Io {
             multitap: false,
             tap_pad: [Some(0); 4],
             tap_shift: [0; 4],
-            peripherals: [Peripheral::default(); 2],
+            peripherals: [Peripheral::COLD; 2],
         }
     }
 }
