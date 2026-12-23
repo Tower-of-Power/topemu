@@ -1015,7 +1015,7 @@ const BLOCKS: [(MemClass, usize); 8] = [
     (MemClass::Volatile, DECODER_LEN),
 ];
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(super) struct Sound {
     command: u8,
     result: u8,
@@ -1031,6 +1031,19 @@ pod_struct!(Sound {
 });
 
 impl Sound {
+    /// Cold start (section 3.1, U-0706).
+    const POWER_ON: Self = Self {
+        // Both latches are clear.
+        command: 0,
+        result: 0,
+        // The Z80 has not enabled NMIs and has seen no edge.
+        nmi_enabled: false,
+        nmi_id: 0,
+        nmi_at: 0,
+        // The Z80 stays held until the BIOS uploads its program.
+        released: false,
+    };
+
     /// The command latch, for the debugger's mailbox telemetry.
     pub(super) const fn command(self) -> u8 {
         self.command
@@ -1071,7 +1084,7 @@ impl Sound {
     pub(super) fn reset_released(&mut self) {
         *self = Self {
             released: true,
-            ..Self::default()
+            ..Self::POWER_ON
         };
     }
 }
@@ -1313,7 +1326,7 @@ impl Controls {
             records: [Transaction::default(); 2],
             irq: Irq::default(),
             ipl: Receiving::new(0, Time::ngcd(at), IPL.filter),
-            sound: Sound::default(),
+            sound: Sound::POWER_ON,
             next_comm: later(at, Grid::IDLE_COMM),
             watchdog: None,
             open: false,

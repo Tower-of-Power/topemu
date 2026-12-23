@@ -208,7 +208,7 @@ fn bios_row(config: &Config, folder: &Path, role: Role) -> BiosRow {
             format!("{} · Not a known {} BIOS", name(path), console(role)),
             true,
         ),
-        Some((path, Err(error))) => (format!("{} · {error}", name(path)), true),
+        Some((path, Err(error))) => (format!("{} · {error}", path.display()), true),
         None => (format!("Missing · {}", bios_files(role)), true),
     };
     BiosRow {

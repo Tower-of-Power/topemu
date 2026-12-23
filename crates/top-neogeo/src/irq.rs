@@ -20,7 +20,7 @@ pub const RASTER: u8 = 2;
 pub const VBLANK: u8 = 4;
 
 /// The three request flops.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Interrupts {
     flops: u8,
 }
@@ -81,7 +81,7 @@ mod tests {
 
     #[test]
     fn priority_is_three_over_two_over_one() {
-        let mut irq = Interrupts::default();
+        let mut irq = Interrupts { flops: 0 };
         assert_eq!(irq.level(), 0);
         irq.vblank();
         assert_eq!(irq.level(), 1);
@@ -110,7 +110,7 @@ mod tests {
 
     #[test]
     fn a_pending_request_keeps_its_line_until_it_is_cleared() {
-        let mut irq = Interrupts::default();
+        let mut irq = Interrupts { flops: 0 };
         irq.vblank();
         // Taking the interrupt is not an acknowledge: the vector comes from the
         // level, and the flop stays set (a handler that forgets the write re-enters).
