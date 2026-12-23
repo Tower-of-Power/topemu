@@ -1227,7 +1227,7 @@ impl WindowPost {
     ) -> Option<Self> {
         // Both post slots start empty. Exact run_window runs one master
         // for one step, then returns immediately on crossing_posted().
-        // Devices32xCd::post_adapter_at routes that start to just one port,
+        // md::attached's post_adapter_at routes that start to just one port,
         // and this take drains it before re-entry. SH pair requests use
         // separate records. Thus even tied masters cannot fill both slots
         // today. Keep a second post intact if discovery is ever batched.
