@@ -160,6 +160,8 @@ impl NesSession {
         }
         if !patches.is_empty() {
             self.gate.record_outside_write();
+        }
+        if !patches.is_empty() || !self.cheats.is_empty() {
             self.movie = None;
         }
         let support = self.system.set_cheats(&patches);
@@ -213,6 +215,8 @@ impl NesSession {
         };
         if !filtered.is_empty() {
             self.gate.record_outside_write();
+        }
+        if !filtered.is_empty() || !self.cheats.is_empty() {
             self.movie = None;
         }
         let support = self.system.set_cheats(&filtered);

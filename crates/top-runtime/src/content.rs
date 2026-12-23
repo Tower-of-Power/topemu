@@ -310,7 +310,9 @@ pub struct Scan {
     pub skipped: Vec<(PathBuf, io::Error)>,
 }
 
-/// Recursively scan a media directory in path order, skipping symlinks.
+/// Recursively scan a media directory in path order. A symbolic link to a file
+/// is listed under its own path; a link to a folder is not followed, so no link
+/// can make the scan loop.
 /// Hash the file as stored. Archive extraction and disc assembly belong to E3.4.
 /// # Errors
 /// Fails only when the top directory cannot be listed.
@@ -350,24 +352,28 @@ impl Scan {
             let path = entry.path();
             match entry.file_type() {
                 Ok(ty) if ty.is_dir() => directories.push(path),
-                Ok(ty) if ty.is_file() && is_media(&path) => match identify(&path) {
-                    Ok((sha1, territories)) => {
-                        let matches = db
-                            .by_hash
-                            .get(&sha1)
-                            .into_iter()
-                            .flatten()
-                            .cloned()
-                            .collect();
-                        self.files.push(ContentFile {
-                            path,
-                            sha1,
-                            matches,
-                            territories,
-                        });
+                Ok(ty)
+                    if is_media(&path) && (ty.is_file() || (ty.is_symlink() && path.is_file())) =>
+                {
+                    match identify(&path) {
+                        Ok((sha1, territories)) => {
+                            let matches = db
+                                .by_hash
+                                .get(&sha1)
+                                .into_iter()
+                                .flatten()
+                                .cloned()
+                                .collect();
+                            self.files.push(ContentFile {
+                                path,
+                                sha1,
+                                matches,
+                                territories,
+                            });
+                        }
+                        Err(error) => self.skipped.push((path, error)),
                     }
-                    Err(error) => self.skipped.push((path, error)),
-                },
+                }
                 Ok(_) => {}
                 Err(error) => self.skipped.push((path, error)),
             }

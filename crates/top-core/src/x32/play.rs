@@ -305,7 +305,7 @@ impl Sh2Pair {
         exec: &Execution<'_, X>,
     ) -> bool {
         let (bound, peer) = span;
-        let before = self.cpu[chip].state().retired;
+        let before = self.cpu[chip].retired();
         let mut port = PlayPort::new(
             &mut self.records,
             &mut self.sdram,
@@ -338,7 +338,7 @@ impl Sh2Pair {
             },
             1,
         );
-        let retired = self.cpu[chip].state().retired - before;
+        let retired = self.cpu[chip].retired() - before;
         count(
             exec,
             if chip == 0 {

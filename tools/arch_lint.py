@@ -420,6 +420,7 @@ DYN_SITES: dict[str, dict[str, str]] = {
 # files that may name them (ADR-0004 section 8, ADR-0013).
 INSPECT_OBSERVERS: dict[str, set[str]] = {
     "Breakpoints": {"crates/top-session/src/mars_debug.rs"},
+    "McdObserver": {"crates/top-session/src/mdcd/debug.rs"},
     "MuxSms": {"crates/top-session/src/debug/sms.rs"},
     "SharedObserver": {"crates/top-session/src/debug.rs"},
     "A2600SharedObserver": {"crates/top-session/src/debug/a2600.rs"},
@@ -494,8 +495,6 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     },
     "crates/top-neogeo/src/slots.rs": {"SlotDisplays"},
     "crates/top-ngcd/src/irq.rs": {"Irq"},
-    "crates/top-sh7604/src/isa.rs": {"Operand"},
-    "crates/top-sh7604/src/play.rs": {"PlayState"},
     "crates/top-v810/src/cache.rs": {"Entry"},
     "crates/top-v810/src/cpu.rs": {"InterruptLines"},
     "crates/top-v810/src/state.rs": {"Frame"},

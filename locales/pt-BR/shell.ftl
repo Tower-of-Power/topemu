@@ -110,6 +110,8 @@ shell-notice-lock-media = “{ $title }” usa uma mídia ou um núcleo que este
 shell-notice-lock-no-state = Não foi possível guardar o ponto em “{ $title }”. Deixe o jogo correr um instante e tente de novo.
 # Context: Short-lived notice when an Atari 5200 game starts on the built-in open BIOS because the original one is not available. Room: one or two lines.
 shell-notice-a5200-open-bios = A BIOS original está indisponível. Usando a BIOS aberta integrada do Atari 5200.
+# Context: Short-lived notice when the player opens an archive that holds several games and the first one starts; $title is that game's name. Room: two lines.
+shell-notice-archive-first = “{ $title }” foi iniciado, o primeiro de vários jogos deste arquivo. Adicione a pasta à biblioteca para escolher outro.
 
 ## Quick menu and background session (UX-A4).
 
@@ -945,8 +947,8 @@ shell-cheats-no-rom = Códigos de ROM não estão disponíveis nesta sessão (se
 shell-cheats-add-title = Adicionar código
 # Context: Placeholder of the cheat name field. "Infinite rings" is an example cheat name. Room: ~36 characters.
 shell-cheats-name-hint = Nome, por exemplo Anéis infinitos
-# Context: Placeholder of the cheat code field. SCRA-BJX0 is an example code, never translated. Room: ~36 characters.
-shell-cheats-code-hint = Código, por exemplo SCRA-BJX0
+# Context: Placeholder of the cheat code field. $code is an example code. Room: ~36 characters.
+shell-cheats-code-hint = Código, por exemplo { $code }
 # Context: Cheat code format: Game Genie, a product name, normally kept. Room: ~20 characters.
 shell-cheats-kind-game-genie = Game Genie
 # Context: Cheat code format: Pro Action Replay, a product name, normally kept. Room: ~20 characters.
