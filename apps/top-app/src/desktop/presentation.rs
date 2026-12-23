@@ -449,7 +449,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// shader preset.
     pub(super) fn video_page(&self) -> top_ui::settings::VideoPage {
         // The custom preset has its own error line on this page.
-        let shader_off = (self.shader_off.as_ref().map(|(preset, _)| *preset))
+        let shader_off = self
+            .shader_off
+            .as_ref()
+            .map(|(preset, _)| *preset)
             .filter(|preset| *preset != shading::CUSTOM);
         top_ui::settings::VideoPage {
             renderer: renderer_label(
@@ -464,7 +467,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.vsync_refused,
             ),
             shader_file: Some(top_ui::settings::ShaderFilePage {
-                path: (self.config.settings.shader_file.as_ref())
+                path: self
+                    .config
+                    .settings
+                    .shader_file
+                    .as_ref()
                     .map(|path| path.display().to_string()),
                 error: self.shader_file_error(),
             }),

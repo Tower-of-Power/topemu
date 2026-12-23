@@ -1254,7 +1254,10 @@ mod tests {
         assert!(row.allowed_in_integrity_mode());
         assert!(!row.takes_effect_on_load);
         let labels: Vec<_> = row.values.iter().map(|v| v.label.as_str()).collect();
-        assert_eq!(labels, ["Off", "Scanlines", "Scale2x", "Scale4x"]);
+        assert_eq!(
+            labels,
+            ["Off", "Scanlines", "Scale2x", "Scale4x", "Custom preset"]
+        );
         assert_eq!(options.value(SHADER_KEY), Some("off"));
         assert_eq!(
             options.value(crate::desktop::GUEST_DIAGNOSTICS_KEY),

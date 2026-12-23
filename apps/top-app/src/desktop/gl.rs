@@ -308,7 +308,7 @@ pub(crate) fn compile(
     )
 }
 
-/// [`compile`]; `file` is what the preset [`CUSTOM`] draws with.
+/// Like `compile`, with a load trace; `file` is what the preset [`CUSTOM`] draws with.
 pub(crate) fn compile_traced(
     window: &Window,
     preset: &'static str,
