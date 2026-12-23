@@ -16,6 +16,12 @@ pub(super) const SUB: u8 = 3;
 /// Identifier of the Sub CPU in [`Exec::activity`]. Its scheduler slot is taken
 /// by another master in the combined machine, so it has its own number there.
 pub(crate) const SUB_ACTIVITY: u8 = 7;
+/// Without a combined history, a stop at a Sub CPU instruction cuts before a
+/// commit at the same edge.
+pub(crate) const SUB_PROBE_RULES: crate::ProbeRules = crate::ProbeRules {
+    instruction_before_same_edge_commit: true,
+    ..crate::ProbeRules::ORDINARY
+};
 pub(super) const CLOCK: ClockDef = ClockDef {
     domain: DomainId::Cd,
     period: NonZeroU64::new(super::SUB_PERIOD as u64).unwrap(),

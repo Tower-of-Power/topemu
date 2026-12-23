@@ -275,7 +275,7 @@ const MX_FAST: ResourceTable = ResourceTable {
     ..crate::x32::FAST
 };
 const MX_EXACT: ResourceTable = ResourceTable {
-    x32_cart_trace: MX_FAST.x32_cart_trace,
+    serial_stream: MX_FAST.serial_stream,
     ..ResourceTable::exact::<{ MX_IDS.len() }, ROWS>(describe_exact)
 };
 const MX_AUDIT: ResourceTable = ResourceTable {
