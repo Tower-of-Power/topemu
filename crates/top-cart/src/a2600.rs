@@ -518,6 +518,30 @@ mod mapper_tests {
     }
 
     #[test]
+    fn a2600_blank_images_do_not_suggest_the_family() {
+        for (len, scheme) in [
+            (4096, Scheme::Rom2K),
+            (8192, Scheme::F8Sc),
+            (16_384, Scheme::F6Sc),
+            (32_768, Scheme::F4Sc),
+        ] {
+            for fill in [0x00, 0xff] {
+                let mut image = alloc::vec![fill; len];
+                let signature = Some((scheme, MapperSource::Signature));
+                assert_eq!(detection::probe(&image), signature, "{len} {fill:#x}");
+                assert!(!suggests_family(&image, len as u64), "{len} {fill:#x}");
+
+                // The same layout with program bytes keeps its signature.
+                for half in image.chunks_exact_mut(2048) {
+                    half[0x100] = 0x4c;
+                }
+                assert_eq!(detection::probe(&image), signature, "{len} {fill:#x}");
+                assert!(suggests_family(&image, len as u64), "{len} {fill:#x}");
+            }
+        }
+    }
+
+    #[test]
     fn a2600_full_tail_changes_the_mapper_probe() {
         let mut image = alloc::vec![0; 65_536];
         image[256] = 0xff;
