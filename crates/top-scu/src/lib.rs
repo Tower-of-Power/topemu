@@ -1,0 +1,696 @@
+// SPDX-License-Identifier: MPL-2.0
+//! # Sega Saturn System Control Unit (SCU, Sega 315-5688)
+//!
+//! ## Used in
+//!
+//! Sega Saturn, all console models. One unit between the CPU bus of the two
+//! SH-2 processors and the A-bus (cartridge, CD block) and B-bus (VDP1,
+//! VDP2, SCSP).
+//!
+//! ## Overview
+//!
+//! The SCU has five functions. Official \[1] unless a note says otherwise.
+//!
+//! - **Interrupt controller.** Fourteen internal sources and sixteen
+//!   external (A-bus) sources are masked, prioritised and presented to the
+//!   master SH-2 as a level with an externally supplied vector.
+//! - **DMA.** Three levels, level 0 the highest, direct or indirect.
+//! - **Timers.** Timer 0 counts H-blank-in; timer 1 counts dots from
+//!   H-blank-in.
+//! - **DSP.** A fixed-point processor with its own program and data RAM;
+//!   see the [`dsp`] module.
+//! - **Bus bridge.** A-bus access timing and refresh settings.
+//!
+//! The chip is clocked by the system clock. The DSP executes one instruction
+//! per two system clocks (reading of \[1]; to be confirmed with the page
+//! open, research ticket R-01).
+//!
+//! ## Register / port map
+//!
+//! Offsets from the SCU base (CPU address `05FE_0000h`). All registers are
+//! 32 bits wide. Official \[1].
+//!
+//! ```text
+//! 00 D0R   level-0 read address      04 D0W   level-0 write address
+//! 08 D0C   level-0 byte count        0C D0AD  level-0 address add values
+//! 10 D0EN  level-0 enable / start    14 D0MD  level-0 mode, update, factor
+//! 20..34   the same six for level 1  40..54   the same six for level 2
+//! 60 DSTP  DMA force stop            7C DSTA  DMA status (read)
+//! 80 PPAF  DSP program control port  84 PPD   DSP program RAM data (write)
+//! 88 PDA   DSP data RAM address      8C PDD   DSP data RAM data
+//! 90 T0C   timer 0 compare           94 T1S   timer 1 set data
+//! 98 T1MD  timer 1 mode              A0 IMS   interrupt mask
+//! A4 IST   interrupt status          A8 AIACK A-bus interrupt acknowledge
+//! B0 ASR0  A-bus set (CS0, CS1)      B4 ASR1  A-bus set (CS2, dummy)
+//! B8 AREF  A-bus refresh             C4 RSEL  SDRAM select
+//! C8 VER   version (read)
+//!
+//! DnAD  bit 8      read address add: 0 = none, 1 = 4 bytes
+//!       bits 2..0  write address add: 0, 2, 4, 8, 16, 32, 64, 128 bytes
+//! DnEN  bit 8      enable            bit 0  start (factor 7 only)
+//! DnMD  bit 24     0 direct, 1 indirect
+//!       bit 16     keep the updated read address
+//!       bit 8      keep the updated write address
+//!       bits 2..0  start factor, see `StartFactor`
+//! T1MD  bit 8      0 every line, 1 only the line timer 0 matched
+//!       bit 0      timers enabled
+//! IMS   bit n      1 masks internal source n; bit 15 masks all A-bus sources
+//! IST   bit n      internal source n pending; bits 31..16 A-bus sources
+//! ```
+//!
+//! ## Behaviour and quirks
+//!
+//! 1. **Interrupt table.** Internal source `n` uses vector `40h + n`. The
+//!    levels, in source order, are F, E, D, C, B, A, 9, 8, 8, 6, 6, 5, 3, 2:
+//!    V-blank-in, V-blank-out, H-blank-in, timer 0, timer 1, DSP end, sound
+//!    request, system manager, pad, level-2 DMA end, level-1 DMA end, level-0
+//!    DMA end, DMA illegal, sprite draw end. External source `m` uses vector
+//!    `50h + m`; sources 0..3 are level 7, 4..7 level 4, 8..15 level 1.
+//!    Official \[1].
+//! 2. **External vectors.** The vectors do not follow the SH7604 automatic
+//!    rule, so the master SH-2 must run in external vector mode and the SCU
+//!    answers the acknowledge cycle. Derived from \[1] and \[3] §5.
+//! 3. **Status and mask.** A pending source stays in IST until it is
+//!    accepted or software clears it by writing 0 to its bit; writing 1
+//!    leaves it. Whether acceptance clears the bit at the acknowledge cycle
+//!    or at the level change is not stated: U-4833.
+//! 4. **Reset values.** The address add registers reset to 101h, the mode
+//!    registers to 7 and the mask register to BFFFh (every source masked).
+//!    Reading of \[1], page owed.
+//! 5. **DMA count.** Level 0 counts 20 bits, levels 1 and 2 count 12 bits; a
+//!    count of zero means the maximum (100000h or 1000h bytes). Official \[1].
+//! 6. **DMA legality.** Which source and destination areas, add values and
+//!    modes are legal on each bus, and what an illegal setup does (the "DMA
+//!    illegal" interrupt), is only partly documented: U-4830. This crate
+//!    stores the registers and starts nothing until ticket SCU-05.
+//! 7. **Timer 0** is reset at V-blank-out and incremented at each
+//!    H-blank-in; it interrupts when it equals T0C. **Timer 1** reloads T1S
+//!    at H-blank-in and counts down at the dot clock, interrupting at zero.
+//!    Official \[1]; the dot at which each event lands is U-4802 (filed with
+//!    the board).
+//! 8. **DSP control port** (PPAF): see the [`dsp`] module. Flag behaviour
+//!    and writes while the program runs: U-4832.
+//!
+//! ## Known unknowns
+//!
+//! - U-4830: legal SCU DMA setups and the result of illegal ones.
+//! - U-4832: SCU DSP flag rules, errata and control-port writes while running.
+//! - U-4833: when an accepted interrupt leaves the status register.
+//!
+//! ## References
+//!
+//! 1. Sega, *SCU User's Manual*, third version: register map, interrupt
+//!    table, DMA, timers and DSP chapters. Page numbers are owed (research
+//!    ticket R-01 in `docs/research/saturn/plan.md`).
+//! 2. Sega, *SCU Final Specifications* technical bulletin: DMA restrictions
+//!    and DSP corrections.
+//! 3. Hitachi, *SH7604 Hardware Manual*, ADE-602-085C Rev. 4.0, §5
+//!    (interrupt controller, external vector mode).
+//! 4. Tower of Power, `docs/research/saturn/README.md` §5.
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
+
+pub mod dsp;
+
+use top_state::{StateError, Stateful, pod_struct};
+
+/// Number of DMA levels.
+pub const DMA_LEVELS: usize = 3;
+/// Number of internal interrupt sources.
+pub const INTERNAL_SOURCES: u32 = 14;
+/// Number of external (A-bus) interrupt sources.
+pub const EXTERNAL_SOURCES: u32 = 16;
+/// Vector of internal source 0. Official \[1].
+pub const INTERNAL_VECTOR_BASE: u8 = 0x40;
+/// Vector of external source 0. Official \[1].
+pub const EXTERNAL_VECTOR_BASE: u8 = 0x50;
+/// Level of each internal source, indexed by source number. Official \[1].
+pub const INTERNAL_LEVELS: [u8; 14] = [
+    0xF, 0xE, 0xD, 0xC, 0xB, 0xA, 0x9, 0x8, 0x8, 0x6, 0x6, 0x5, 0x3, 0x2,
+];
+/// IMS bits that exist: the fourteen internal masks and the A-bus mask.
+pub const IMS_MASK: u32 = 0xBFFF;
+/// IMS bit that masks every A-bus source.
+pub const IMS_EXTERNAL: u32 = 0x8000;
+/// IST bits that exist.
+pub const IST_MASK: u32 = 0xFFFF_3FFF;
+
+/// Register offsets from the SCU base.
+pub mod reg {
+    /// Offset of the first register of DMA level `n` is `n * LEVEL_STRIDE`.
+    pub const LEVEL_STRIDE: u32 = 0x20;
+    pub const DNR: u32 = 0x00;
+    pub const DNW: u32 = 0x04;
+    pub const DNC: u32 = 0x08;
+    pub const DNAD: u32 = 0x0C;
+    pub const DNEN: u32 = 0x10;
+    pub const DNMD: u32 = 0x14;
+    pub const DSTP: u32 = 0x60;
+    pub const DSTA: u32 = 0x7C;
+    pub const PPAF: u32 = 0x80;
+    pub const PPD: u32 = 0x84;
+    pub const PDA: u32 = 0x88;
+    pub const PDD: u32 = 0x8C;
+    pub const T0C: u32 = 0x90;
+    pub const T1S: u32 = 0x94;
+    pub const T1MD: u32 = 0x98;
+    pub const IMS: u32 = 0xA0;
+    pub const IST: u32 = 0xA4;
+    pub const AIACK: u32 = 0xA8;
+    pub const ASR0: u32 = 0xB0;
+    pub const ASR1: u32 = 0xB4;
+    pub const AREF: u32 = 0xB8;
+    pub const RSEL: u32 = 0xC4;
+    pub const VER: u32 = 0xC8;
+}
+
+/// Internal interrupt sources, numbered as their IMS and IST bits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Source {
+    VBlankIn = 0,
+    VBlankOut = 1,
+    HBlankIn = 2,
+    Timer0 = 3,
+    Timer1 = 4,
+    DspEnd = 5,
+    SoundRequest = 6,
+    SystemManager = 7,
+    Pad = 8,
+    Dma2End = 9,
+    Dma1End = 10,
+    Dma0End = 11,
+    DmaIllegal = 12,
+    SpriteDrawEnd = 13,
+}
+
+impl Source {
+    /// The IST and IMS bit of this source.
+    #[must_use]
+    pub const fn bit(self) -> u32 {
+        1 << (self as u32)
+    }
+}
+
+/// What the SCU presents to the master SH-2: a level on the IRL pins and the
+/// vector it supplies in the acknowledge cycle.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Request {
+    pub level: u8,
+    pub vector: u8,
+    /// The IST bit to clear when the request is accepted.
+    pub status_bit: u32,
+}
+
+/// Level of external source `m` (0..=15). Official \[1].
+#[must_use]
+pub const fn external_level(source: u32) -> u8 {
+    match source {
+        0..=3 => 7,
+        4..=7 => 4,
+        _ => 1,
+    }
+}
+
+/// The highest-priority unmasked pending request, if any.
+///
+/// Among sources of equal level the lower vector wins; \[1] lists the
+/// sources in that order and does not state a tie rule, so this ordering is
+/// a reading (U-4833 covers the acknowledge side).
+#[must_use]
+pub fn highest_request(status: u32, mask: u32) -> Option<Request> {
+    let mut best: Option<Request> = None;
+    for source in 0..INTERNAL_SOURCES {
+        let bit = 1 << source;
+        if status & bit != 0 && mask & bit == 0 {
+            let level = INTERNAL_LEVELS[source as usize];
+            if best.is_none_or(|b| level > b.level) {
+                best = Some(Request {
+                    level,
+                    vector: INTERNAL_VECTOR_BASE + low8(source),
+                    status_bit: bit,
+                });
+            }
+        }
+    }
+    if mask & IMS_EXTERNAL == 0 {
+        for external in 0..EXTERNAL_SOURCES {
+            let bit = 1 << (16 + external);
+            let level = external_level(external);
+            if status & bit != 0 && best.is_none_or(|b| level > b.level) {
+                best = Some(Request {
+                    level,
+                    vector: EXTERNAL_VECTOR_BASE + low8(external),
+                    status_bit: bit,
+                });
+            }
+        }
+    }
+    best
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "callers pass values below 256"
+)]
+const fn low8(value: u32) -> u8 {
+    value as u8
+}
+
+/// DMA start factor, `DnMD` bits 2..0. Official \[1].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
+pub enum StartFactor {
+    VBlankIn = 0,
+    VBlankOut = 1,
+    HBlankIn = 2,
+    Timer0 = 3,
+    Timer1 = 4,
+    SoundRequest = 5,
+    SpriteDrawEnd = 6,
+    /// The start bit of `DnEN`.
+    #[default]
+    Enable = 7,
+}
+
+/// The six registers of one DMA level, as written.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DmaLevel {
+    /// `DnR`, 27 bits.
+    pub read_address: u32,
+    /// `DnW`, 27 bits.
+    pub write_address: u32,
+    /// `DnC`, 20 bits on level 0 and 12 bits on levels 1 and 2.
+    pub count: u32,
+    /// `DnAD`, bit 8 and bits 2..0.
+    pub add: u32,
+    /// `DnEN`, bit 8 and bit 0.
+    pub enable: u32,
+    /// `DnMD`, bits 24, 16, 8 and 2..0.
+    pub mode: u32,
+}
+
+pod_struct!(DmaLevel {
+    1 => read_address: u32,
+    2 => write_address: u32,
+    3 => count: u32,
+    4 => add: u32,
+    5 => enable: u32,
+    6 => mode: u32,
+});
+
+/// Address mask of `DnR` and `DnW`.
+pub const DMA_ADDRESS_MASK: u32 = 0x07FF_FFFF;
+/// Bits of `DnAD` that exist.
+pub const DMA_ADD_MASK: u32 = 0x0107;
+/// Bits of `DnEN` that exist.
+pub const DMA_ENABLE_MASK: u32 = 0x0101;
+/// Bits of `DnMD` that exist.
+pub const DMA_MODE_MASK: u32 = 0x0101_0107;
+
+impl DmaLevel {
+    /// Count mask of level `level`.
+    #[must_use]
+    pub const fn count_mask(level: usize) -> u32 {
+        if level == 0 { 0x000F_FFFF } else { 0x0FFF }
+    }
+
+    /// Bytes one start moves: a stored zero means the maximum. Official \[1].
+    #[must_use]
+    pub const fn bytes(&self, level: usize) -> u32 {
+        if self.count == 0 {
+            Self::count_mask(level) + 1
+        } else {
+            self.count
+        }
+    }
+
+    /// Bytes added to the read address per transfer unit: 0 or 4.
+    #[must_use]
+    pub const fn read_add(&self) -> u32 {
+        if self.add & 0x100 == 0 { 0 } else { 4 }
+    }
+
+    /// Bytes added to the write address per transfer unit:
+    /// 0, 2, 4, 8, 16, 32, 64 or 128.
+    #[must_use]
+    pub const fn write_add(&self) -> u32 {
+        match self.add & 7 {
+            0 => 0,
+            n => 1 << n,
+        }
+    }
+
+    #[must_use]
+    pub const fn enabled(&self) -> bool {
+        self.enable & 0x100 != 0
+    }
+
+    #[must_use]
+    pub const fn indirect(&self) -> bool {
+        self.mode & 0x0100_0000 != 0
+    }
+
+    #[must_use]
+    pub const fn keeps_read_address(&self) -> bool {
+        self.mode & 0x0001_0000 != 0
+    }
+
+    #[must_use]
+    pub const fn keeps_write_address(&self) -> bool {
+        self.mode & 0x0000_0100 != 0
+    }
+
+    #[must_use]
+    pub const fn factor(&self) -> StartFactor {
+        match self.mode & 7 {
+            0 => StartFactor::VBlankIn,
+            1 => StartFactor::VBlankOut,
+            2 => StartFactor::HBlankIn,
+            3 => StartFactor::Timer0,
+            4 => StartFactor::Timer1,
+            5 => StartFactor::SoundRequest,
+            6 => StartFactor::SpriteDrawEnd,
+            _ => StartFactor::Enable,
+        }
+    }
+}
+
+/// Board identity of the fitted SCU.
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    /// Value of the version register. It differs between console revisions;
+    /// the board profile supplies it.
+    pub version: u8,
+}
+
+/// Registers, latches and the DSP.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ScuState {
+    pub dma: [DmaLevel; DMA_LEVELS],
+    /// DSTA as the bus reads it.
+    pub dma_status: u32,
+    /// T0C, 10 bits.
+    pub timer0_compare: u32,
+    /// T1S, 9 bits.
+    pub timer1_set: u32,
+    /// T1MD, bits 8 and 0.
+    pub timer1_mode: u32,
+    /// Timer 0 line counter.
+    pub timer0: u32,
+    /// Timer 1 dot counter.
+    pub timer1: u32,
+    /// IMS. Power-on value masks every source.
+    pub mask: u32,
+    /// IST.
+    pub status: u32,
+    /// AIACK bit 0.
+    pub abus_ack: u32,
+    pub abus_set: [u32; 2],
+    pub abus_refresh: u32,
+    pub sdram_select: u32,
+    pub dsp: dsp::DspState,
+}
+
+pod_struct!(ScuState {
+    1 => dma: [DmaLevel; DMA_LEVELS],
+    2 => dma_status: u32,
+    3 => timer0_compare: u32,
+    4 => timer1_set: u32,
+    5 => timer1_mode: u32,
+    6 => timer0: u32,
+    7 => timer1: u32,
+    8 => mask: u32,
+    9 => status: u32,
+    10 => abus_ack: u32,
+    11 => abus_set: [u32; 2],
+    12 => abus_refresh: u32,
+    13 => sdram_select: u32,
+    14 => dsp: dsp::DspState,
+});
+
+impl ScuState {
+    /// Registers after power-on: every interrupt masked, nothing pending.
+    #[must_use]
+    pub const fn power_on() -> Self {
+        let level = DmaLevel {
+            read_address: 0,
+            write_address: 0,
+            count: 0,
+            add: 0x101,
+            enable: 0,
+            mode: 7,
+        };
+        Self {
+            dma: [level; DMA_LEVELS],
+            dma_status: 0,
+            timer0_compare: 0,
+            timer1_set: 0,
+            timer1_mode: 0,
+            timer0: 0,
+            timer1: 0,
+            mask: IMS_MASK,
+            status: 0,
+            abus_ack: 0,
+            abus_set: [0; 2],
+            abus_refresh: 0,
+            sdram_select: 0,
+            dsp: dsp::DspState::power_on(),
+        }
+    }
+}
+
+/// What a register write asks the board to do next. The SCU itself moves no
+/// data in this skeleton (tickets SCU-05 and SCU-08).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Effect {
+    None,
+    /// The start bit of this DMA level was written with enable set and
+    /// factor 7 selected.
+    DmaStart(usize),
+    /// DSTP bit 0 was written.
+    DmaStop,
+    /// The interrupt lines may have changed.
+    Interrupts,
+    /// A DSP port was written.
+    Dsp,
+}
+
+/// The System Control Unit.
+#[derive(Clone, Debug)]
+pub struct Scu {
+    config: Config,
+    state: ScuState,
+}
+
+impl Scu {
+    #[must_use]
+    pub const fn new(config: Config) -> Self {
+        Self {
+            config,
+            state: ScuState::power_on(),
+        }
+    }
+
+    #[must_use]
+    pub const fn state(&self) -> &ScuState {
+        &self.state
+    }
+
+    /// The request the master SH-2 sees now.
+    #[must_use]
+    pub fn request(&self) -> Option<Request> {
+        highest_request(self.state.status, self.state.mask)
+    }
+
+    /// Raise an internal source.
+    pub fn raise(&mut self, source: Source) {
+        self.state.status |= source.bit();
+    }
+
+    /// Raise external (A-bus) source `source` (0..=15).
+    pub fn raise_external(&mut self, source: u32) {
+        self.state.status |= 1 << (16 + (source & 15));
+    }
+
+    /// The master accepted `request`: the source leaves the status register.
+    /// The instant is U-4833; the board calls this at the acknowledge cycle.
+    pub fn accept(&mut self, request: Request) {
+        self.state.status &= !request.status_bit;
+    }
+
+    /// Long read of the register at `offset` (a multiple of four below
+    /// `D0h`). Registers that \[1] marks write-only, and offsets with no
+    /// register, return `None`: the board decides the bus value (U-4801).
+    /// Reading the DSP data port advances its address, so this is a bus
+    /// read, never a debugger peek.
+    pub fn read(&mut self, offset: u32) -> Option<u32> {
+        let s = &mut self.state;
+        match offset {
+            0x00..=0x57 => {
+                let level = (offset / reg::LEVEL_STRIDE) as usize;
+                let d = &s.dma[level];
+                match offset % reg::LEVEL_STRIDE {
+                    reg::DNR => Some(d.read_address),
+                    reg::DNW => Some(d.write_address),
+                    reg::DNC => Some(d.count),
+                    reg::DNAD => Some(d.add),
+                    reg::DNEN => Some(d.enable),
+                    reg::DNMD => Some(d.mode),
+                    _ => None,
+                }
+            }
+            reg::DSTA => Some(s.dma_status),
+            reg::PPAF => Some(s.dsp.control_read()),
+            reg::PDD => Some(s.dsp.data_port_read()),
+            reg::T0C => Some(s.timer0_compare),
+            reg::T1S => Some(s.timer1_set),
+            reg::T1MD => Some(s.timer1_mode),
+            reg::IMS => Some(s.mask),
+            reg::IST => Some(s.status),
+            reg::AIACK => Some(s.abus_ack),
+            reg::ASR0 => Some(s.abus_set[0]),
+            reg::ASR1 => Some(s.abus_set[1]),
+            reg::AREF => Some(s.abus_refresh),
+            reg::RSEL => Some(s.sdram_select),
+            reg::VER => Some(u32::from(self.config.version)),
+            _ => None,
+        }
+    }
+
+    /// Long write of the register at `offset`.
+    pub fn write(&mut self, offset: u32, value: u32) -> Effect {
+        let s = &mut self.state;
+        match offset {
+            0x00..=0x57 => write_dma(&mut s.dma, offset, value),
+            reg::DSTP => {
+                if value & 1 == 0 {
+                    Effect::None
+                } else {
+                    Effect::DmaStop
+                }
+            }
+            reg::PPAF => {
+                s.dsp.control_write(value);
+                Effect::Dsp
+            }
+            reg::PPD => {
+                s.dsp.program_port_write(value);
+                Effect::Dsp
+            }
+            reg::PDA => {
+                s.dsp.data_address_write(value);
+                Effect::Dsp
+            }
+            reg::PDD => {
+                s.dsp.data_port_write(value);
+                Effect::Dsp
+            }
+            reg::T0C => {
+                s.timer0_compare = value & 0x3FF;
+                Effect::None
+            }
+            reg::T1S => {
+                s.timer1_set = value & 0x1FF;
+                Effect::None
+            }
+            reg::T1MD => {
+                s.timer1_mode = value & 0x101;
+                Effect::None
+            }
+            reg::IMS => {
+                s.mask = value & IMS_MASK;
+                Effect::Interrupts
+            }
+            reg::IST => {
+                // Writing 0 clears a pending bit, writing 1 keeps it (quirk 3).
+                s.status &= value & IST_MASK;
+                Effect::Interrupts
+            }
+            reg::AIACK => {
+                s.abus_ack = value & 1;
+                Effect::Interrupts
+            }
+            reg::ASR0 => {
+                s.abus_set[0] = value;
+                Effect::None
+            }
+            reg::ASR1 => {
+                s.abus_set[1] = value;
+                Effect::None
+            }
+            reg::AREF => {
+                s.abus_refresh = value & 0x1F;
+                Effect::None
+            }
+            reg::RSEL => {
+                s.sdram_select = value & 1;
+                Effect::None
+            }
+            _ => Effect::None,
+        }
+    }
+}
+
+/// Write to one of the eighteen DMA level registers.
+fn write_dma(dma: &mut [DmaLevel; DMA_LEVELS], offset: u32, value: u32) -> Effect {
+    let level = (offset / reg::LEVEL_STRIDE) as usize;
+    let d = &mut dma[level];
+    match offset % reg::LEVEL_STRIDE {
+        reg::DNR => d.read_address = value & DMA_ADDRESS_MASK,
+        reg::DNW => d.write_address = value & DMA_ADDRESS_MASK,
+        reg::DNC => d.count = value & DmaLevel::count_mask(level),
+        reg::DNAD => d.add = value & DMA_ADD_MASK,
+        reg::DNEN => {
+            d.enable = value & DMA_ENABLE_MASK;
+            if d.enable == DMA_ENABLE_MASK && d.mode & 7 == 7 {
+                return Effect::DmaStart(level);
+            }
+        }
+        reg::DNMD => d.mode = value & DMA_MODE_MASK,
+        _ => {}
+    }
+    Effect::None
+}
+
+impl Stateful for Scu {
+    type Scalars = ScuState;
+    type Config = Config;
+    /// Provisional: the tag is assigned at integration (plan decision D16).
+    const CHUNK: [u8; 4] = *b"SCU ";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &Self::Config {
+        &self.config
+    }
+
+    fn save_scalars(&self, out: &mut Self::Scalars) {
+        *out = self.state;
+    }
+
+    fn load_scalars(&mut self, source: &Self::Scalars) {
+        self.state = *source;
+    }
+
+    fn validate(st: &Self::Scalars, _: &Self::Config) -> Result<(), StateError> {
+        let registers_fit = st.mask & !IMS_MASK == 0
+            && st.status & !IST_MASK == 0
+            && st.timer0_compare <= 0x3FF
+            && st.timer1_set <= 0x1FF
+            && st.timer1_mode & !0x101 == 0;
+        let dma_fits = st.dma.iter().enumerate().all(|(level, d)| {
+            d.read_address & !DMA_ADDRESS_MASK == 0
+                && d.write_address & !DMA_ADDRESS_MASK == 0
+                && d.count & !DmaLevel::count_mask(level) == 0
+                && d.add & !DMA_ADD_MASK == 0
+                && d.enable & !DMA_ENABLE_MASK == 0
+                && d.mode & !DMA_MODE_MASK == 0
+        });
+        if registers_fit && dma_fits {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+}
