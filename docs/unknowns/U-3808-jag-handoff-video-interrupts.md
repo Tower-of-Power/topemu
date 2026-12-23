@@ -1,20 +1,22 @@
 ---
 system: jag
 component: "Firmware handoff"
-question: "Which `VMODE`, raster, `OLP`, `VI`, `INT1` and `INT2` state does a retail boot ROM leave for a cartridge, in NTSC and PAL?"
-impact: medium
-impact_note: "a cartridge that sets only some registers would show a blank or misplaced picture"
+question: "Does any cartridge depend on the video registers that differ between the two retail ROMs at handoff: `VI`, `VDE` and PAL `HEQ`?"
+impact: low
+impact_note: "both sets of values are stock, so an open ROM can use either"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3808 — Video and interrupt registers at handoff
 
 - System — `jaguar`
-- Impact — medium
+- Impact — low
 - Source and contract — [Tom video specification](../../crates/top-tom/src/op.rs), [design note](../research/jag-open-firmware.md), #791, M-JAG epic #523
 
 ## Question
 
-Which `VMODE`, raster, `OLP`, `VI`, `INT1` and `INT2` state does a retail boot ROM leave for a cartridge, in NTSC and PAL?
+Does any cartridge depend on the video registers that differ between the two retail ROMs at handoff: `VI`, `VDE` and PAL `HEQ`?
+
+The first question filed here, which values the ROMs leave, is answered.
 
 ## Why it matters
 
@@ -22,12 +24,14 @@ Registers that a cartridge does not write keep the firmware's values. The Object
 
 ## What the references say
 
-Note 9 gives reference startup values for `HP` and `VP` in each region. It gives none for the sync, blanking and display windows or for `VMODE`. The object list in use at handoff is not described.
+The [hand-over specification](../specs/jag/cartridge-handoff.md) lists every register for both ROMs and both regions, observed in an emulator; a second emulator gives the same values for Series K in NTSC. `VMODE` is `$06C1`, the object list holds only a STOP object, and all `INT1` enables are off. Atari's Technical Reference Manual V10, p. 4, promises the running display and the STOP list (official).
+
+`VI` matters: a cartridge that enables the video interrupt without writing `VI` needs a line that occurs (single-source, Virtual Jaguar `src/core/jaguar.c`, the `VI` comment in the start without a console ROM).
 
 ## How it could be settled
 
-Read the registers at the first cartridge instruction of a stock boot in each region. Compare Series K with Model M.
+Run a cartridge library with each ROM's values under the open ROM and compare the start.
 
 ## Current implementation choice
 
-None. Stock firmware decides. The open ROM design uses the reference raster and a list with only a STOP object.
+None. Stock firmware decides. The open ROM leaves the stock values.

@@ -1,9 +1,9 @@
 ---
 system: jag
 component: "Firmware handoff"
-question: "What GPU, DSP, `SMODE`, `SCLK`, Jerry timer and joystick state does a retail boot ROM leave, and does any cartridge rely on it?"
+question: "Which cartridges use the sound program or other data that a retail boot ROM leaves in DSP RAM, GPU RAM or the workspace?"
 impact: medium
-impact_note: "an open ROM that never starts the GPU leaves a different state"
+impact_note: "those cartridges may have faulty sound under an open ROM"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3809 — GPU, DSP, sound and joystick state at handoff
@@ -14,7 +14,9 @@ impact_note: "an open ROM that never starts the GPU leaves a different state"
 
 ## Question
 
-What GPU, DSP, `SMODE`, `SCLK`, Jerry timer and joystick state does a retail boot ROM leave, and does any cartridge rely on it?
+Which cartridges use the sound program or other data that a retail boot ROM leaves in DSP RAM, GPU RAM or the workspace?
+
+The register state, the other half of the first question filed here, is answered.
 
 ## Why it matters
 
@@ -22,12 +24,14 @@ The retail check runs on the GPU and the retail ROM plays a startup sound. A car
 
 ## What the references say
 
-Note 6 says firmware uses the GPU and initializes sound. The [Jerry specification](../../crates/top-jerry/src/lib.rs) describes reset state and leaves the `SMODE` and `SCLK` reset values to U-2851. No specification describes the state after the ROM has finished.
+The [hand-over specification](../specs/jag/cartridge-handoff.md) records it, observed on both retail ROMs in an emulator. Both processors are stopped with their flags clear and big-endian mode set. `SCLK` is `$13`, `SMODE` is `$15`, Jerry's timers are 0, and `JOYSTICK` has outputs and audio on. DSP RAM still holds the startup sound program.
+
+Virtual Jaguar's source reports cartridges with faulty sound only when the stock ROM did not run, and says that copying the sound program alone did not repair them (`src/core/jaguar.c`, comments after the timer setup in the start without a console ROM; single-source).
 
 ## How it could be settled
 
-Read the registers and stopped-core state at the first cartridge instruction of a stock boot. Then run the project's test cartridges under the open ROM and look for differences.
+Under a stock ROM, set a read and execute watch on DSP RAM and GPU RAM from cartridge entry to the cartridge's first write of each address. Then clear one area at a time before entry and listen for a difference.
 
 ## Current implementation choice
 
-None. Stock firmware decides. The open ROM design leaves both processors and the timers stopped.
+None. Stock firmware decides. The open ROM leaves both processors and the timers stopped and their RAM at fixed values.
