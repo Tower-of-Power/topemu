@@ -2060,6 +2060,8 @@ impl Driver<'_> {
                     field: self.field,
                     wall_ms: meter.wall.iter().map(|t| t.as_secs_f64() * 1000.).collect(),
                     work: meter.work.to_vec(),
+                    clock_read_ns: u64::try_from(meter.clock_read.as_nanos()).unwrap_or(u64::MAX),
+                    unattributed_ms: meter.unattributed.as_secs_f64() * 1000.,
                 },
             ));
         }

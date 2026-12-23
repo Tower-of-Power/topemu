@@ -531,6 +531,14 @@ impl TdoSession {
 }
 
 impl Probe for TdoSession {
+    fn tdo_ext(&self) -> Option<&dyn top_host_api::TdoProbeExt> {
+        Some(self)
+    }
+
+    fn tdo_ext_mut(&mut self) -> Option<&mut dyn top_host_api::TdoProbeExt> {
+        Some(self)
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
     }
