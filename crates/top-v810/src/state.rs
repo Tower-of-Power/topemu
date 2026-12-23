@@ -32,7 +32,7 @@ pub enum Phase {
     DataCommit,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Frame {
     pub first: u16,
     pub tail: u16,
@@ -44,24 +44,6 @@ pub(crate) struct Frame {
     pub next_pc: u32,
     pub address: u32,
     pub result: u32,
-}
-
-impl Frame {
-    /// No instruction in progress. This is the canonical form of an idle frame,
-    /// which `Snapshot::valid` checks: fetch and decode write each field before
-    /// an execution phase reads it, so no program sees these zeros.
-    pub const EMPTY: Self = Self {
-        first: 0,
-        tail: 0,
-        form: 0,
-        graph: 0,
-        a: 0,
-        b: 0,
-        aux: 0,
-        next_pc: 0,
-        address: 0,
-        result: 0,
-    };
 }
 
 /// Stable description of the in-progress instruction and clock countdown.
@@ -150,11 +132,25 @@ impl Snapshot {
         phase: Phase::Boundary,
         previous: Class::Other,
         halt: Halt::Running,
-        frame: Frame::EMPTY,
+        frame: Frame {
+            first: 0,
+            tail: 0,
+            form: 0,
+            graph: 0,
+            a: 0,
+            b: 0,
+            aux: 0,
+            next_pc: 0,
+            address: 0,
+            result: 0,
+        },
         clocks: 0,
         transfer: None,
         sequence: 0,
-        lines: InterruptLines::INACTIVE,
+        lines: InterruptLines {
+            irq: None,
+            nmi: false,
+        },
         nmi_pending: false,
         held_irq: None,
         reset_pending: false,
@@ -194,10 +190,10 @@ impl Snapshot {
             let frame = if phase == Phase::Tail {
                 Frame {
                     first: self.frame.first,
-                    ..Frame::EMPTY
+                    ..Frame::default()
                 }
             } else {
-                Frame::EMPTY
+                Frame::default()
             };
             if self.frame != frame || (phase == Phase::Tail && i.byte_len() != 4) {
                 return false;
@@ -244,7 +240,7 @@ impl Snapshot {
                             tail: self.frame.tail,
                             form: self.frame.form,
                             graph: self.frame.graph,
-                            ..Frame::EMPTY
+                            ..Frame::default()
                         }
             }
             Phase::Execute => {

@@ -11,26 +11,12 @@ use crate::{
     string::StringWork,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct InterruptLines {
     /// Highest asserted external level, in 0..=15.
     pub irq: Option<u8>,
     /// An inactive-to-active transition latches an NMI.
     pub nmi: bool,
-}
-
-impl InterruptLines {
-    /// Both inputs inactive. The board drives them from its first clock.
-    pub(crate) const INACTIVE: Self = Self {
-        irq: None,
-        nmi: false,
-    };
-}
-
-impl Default for InterruptLines {
-    fn default() -> Self {
-        Self::INACTIVE
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -163,7 +149,7 @@ impl Cpu {
             let Frame { first, tail, .. } = self.s.frame;
             self.s.frame = Frame {
                 first,
-                ..Frame::EMPTY
+                ..Frame::default()
             };
             self.fetched(false, tail);
         }
@@ -455,7 +441,7 @@ impl Cpu {
         self.s.pc = pc;
         self.s.previous = self.instruction().op.form().class;
         self.s.phase = Phase::Retire;
-        self.s.string = StringWork::EMPTY;
+        self.s.string = StringWork::default();
     }
 
     fn retirement(&mut self) -> Event {
@@ -473,8 +459,8 @@ impl Cpu {
 
     fn clear_work(&mut self) {
         self.s.phase = Phase::Boundary;
-        self.s.frame = Frame::EMPTY;
-        self.s.string = StringWork::EMPTY;
+        self.s.frame = Frame::default();
+        self.s.string = StringWork::default();
         self.s.index = 0;
         self.s.clocks = 0;
         self.s.fault_code = 0;
