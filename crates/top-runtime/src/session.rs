@@ -119,6 +119,7 @@ runtime_rewind!(
 runtime_rewind!(DebugSession, DebugSession::integrity_mode);
 runtime_rewind!(GgPairSession, GgPairSession::integrity_mode);
 runtime_rewind!(top_session::gb_pair::GbPairSession, no_integrity_gate);
+runtime_rewind!(top_session::gb_quad::GbQuadSession, no_integrity_gate);
 runtime_rewind!(
     top_session::SmsSession,
     top_session::SmsSession::integrity_mode
