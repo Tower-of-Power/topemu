@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 This spec is a staging document for #797. It moves into the header of the module that implements the
-board, in the same pull request, and this file is then removed.
+board, in the later pull request that adds it, and this file is then removed.
 
 # Spec — jag/cart: Skunkboard development cartridge
 
@@ -40,7 +40,7 @@ a command, the console can address only HPI locations with that bit clear: all o
 and none of the controller's registers at `$C000`.
 
 All accesses are 16 bits wide; a longword is two word accesses, high word first. What a byte write
-does is not documented.
+does is not documented ([U-3765](../../unknowns/U-3765-jag-skunkboard-rev2-decode.md)).
 
 ### CPLD commands
 
@@ -56,8 +56,9 @@ does is not documented.
 | `$4BA0`, `$4BA1` | Select flash bank 0 or 1 | 2, 3 |
 | `$7BAC`, `$7BAD` | Assert or release reset of the flash and the USB controller | all |
 
-Revision 1 compares bits 15–3 for a mode command and bits 15–1 for a reset command, and ignores any
-other value with bit 14 set (claim 4). How revisions 2 and 3 decode the rest, how they still accept
+Revision 1 compares bits 15–3 for a mode command and bits 15–1 for a reset command, and ignores
+other values with bit 14 set (claim 4). It therefore also accepts `$4002` and `$4003`, which turn off
+the flash and the controller in the `$800000` window; no use of either on revision 1 was found. How revisions 2 and 3 decode the rest, how they still accept
 commands at `$C00000` in 6 MiB mode, and which flash bytes appear there are open
 ([U-3765](../../unknowns/U-3765-jag-skunkboard-rev2-decode.md)).
 
@@ -176,7 +177,7 @@ A dump of a real board can have another hash, since each board carries its own s
 Version 4.0.0 is published only as a binary
 ([U-3769](../../unknowns/U-3769-jag-skunkboard-firmware-4.md)).
 
-What a program can rely on:
+What a program can rely on (claim 18):
 
 | Address | Content |
 |---|---|
@@ -285,12 +286,13 @@ two pins are driven at reset or what revisions 1 to 3 do on EEPROM accesses
 | 9 | Small boot sectors in bank 0 only | \[2\] lines 994–1019 | `official` |
 | 10 | Commands and status, revisions 2 and 3 | \[2\] lines 223–300, 745–760, 1048–1059, 1168–1187 | `official` |
 | 11 | Commands and status, revision 1 | \[6\] lines 46–72 | `official` |
-| 12 | Buffers, states, start-up and start of a program | \[2\] lines 595–643, 765–952, 1338–1425; \[5\] lines 45–60; \[4\] lines 8–33 | `official` |
+| 12 | Buffers, states, start-up and start of a program | \[2\] lines 595–643, 765–952, 1338–1425; \[5\] lines 45–60; \[4\] lines 8–44 | `official` |
 | 13 | DRAM limits and buffer order | \[4\] lines 1034–1167 | `official` |
 | 14 | Console services | \[5\] lines 64–86 | `official` |
 | 15 | USB identity and console reset | \[4\] lines 607–640, 1338–1375 | `official` |
 | 16 | Flash upload program | \[7\] lines 7–18; \[2\] lines 962–1165 | `official` |
 | 17 | EEPROM positions | \[8\] lines 1–5, 35–41 | `official` |
+| 18 | Header and vectors | \[2\] lines 263–270; \[5\] lines 115–122 | `official` |
 
 ## Divergences
 

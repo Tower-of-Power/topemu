@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 This spec is a staging document for #797. It moves into the header of the module that implements the
-board, in the same pull request, and this file is then removed.
+board, in the later pull request that adds it, and this file is then removed.
 
 # Spec — jag/cart: Jaguar GameDrive cartridge
 
@@ -99,12 +99,12 @@ D0, D1, A0 and A1 can change; other registers are preserved. A result is in D0 (
 
 | N | Function | Input | Result |
 |---|---|---|---|
-| 1 | Initialise; called once after the block is loaded | none | |
-| 2 | Install the GPU read handler | A0: 224-byte block in GPU RAM; D0: 0 preserves registers, 1 is faster | |
+| 1 | Initialise; called once after the block is loaded | none | none |
+| 2 | Install the GPU read handler | A0: 224-byte block in GPU RAM; D0: 0 preserves registers, 1 is faster | none |
 | 3 | GDBIOS version | none | BCD word |
-| 4 | Enable writes to the cartridge area | D0: 0 or 1 | |
-| 5 | Set one page | D0: page in the high word, bank in the low word | |
-| 6 | Set all pages | D0: one bank per nibble, page 0 in the lowest | |
+| 4 | Enable writes to the cartridge area | D0: 0 or 1 | none |
+| 5 | Set one page | D0: page in the high word, bank in the low word | none |
+| 6 | Set all pages | D0: one bank per nibble, page 0 in the lowest | none |
 | 7, 8 | Serial number of the cartridge or of the card | A0: 16-byte buffer | 0 if successful |
 | 9 | Card present | none | 0 or 1 |
 | 10 | Open a file | A0: name; D0: mode | Handle, or negative |
@@ -113,12 +113,14 @@ D0, D1, A0 and A1 can change; other registers are preserved. A result is in D0 (
 | 13 | Read | D0: method (0 CPU, 1 GPU, 2 GPU in the background) in the high word, handle in the low; A0: buffer; D1: size | 0, or negative |
 | 14 | Write | D0: handle; A0: buffer; D1: size | 0, or negative |
 | 15, 16 | Position; size | D0: handle | Value, or −1 |
-| 17–19 | Background read: position, wait for the end, active | none | |
+| 17 | Position of a background read | none | Position |
+| 18 | Wait for the end of a background read | none | none |
+| 19 | Background read active | none | Whether one is in progress; the values are not stated |
 | 20 | File information | A0: name; A1: buffer; D0: 1 adds the long name | Not negative if successful |
 | 21–23 | Open, read and close a directory | A0: name, then D0: handle; for the read, A0: buffer and D0 high word: 1 adds the long name | As for files |
-| 24 | Reset the console | D0: 0 normal, 1 to the menu, 2 to the debug stub | |
-| 25 | Set the LED | D0: state | |
-| 26 | Send text to the USB serial port | A0: string | |
+| 24 | Reset the console | D0: 0 normal, 1 to the menu, 2 to the debug stub | A word; its meaning is not stated |
+| 25 | Set the LED | D0: state | A word; its meaning is not stated |
+| 26 | Send text to the USB serial port | A0: string | none |
 
 Open modes: 1 read and 2 write, combined with one of 0 (must exist), 4 (must be new), 8 (always
 create), `$10` (create if missing) or `$30` (append).
@@ -235,4 +237,4 @@ All with synthetic images and 68000 code written for the test.
 \[6\] `ref: cubanismo/open_jaggd@4640cd297d6622c3c332bdb9d4f1dc6e93de91b1:jaggd.c`
 
 \[7\] `ref: libretro/virtualjaguar-libretro@128e158ea460cdf0ff76b1341b7ff12f1bc6c78e:src/core/jaggd.c`
-and `docs/jgd-interface-notes.md:197-234,296-345`
+and `ref:` same commit`:docs/jgd-interface-notes.md:197-234,296-345`
