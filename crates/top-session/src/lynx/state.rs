@@ -7,10 +7,10 @@ use top_core::{
 use top_host_api::{FieldInfo, OptionDef, PortDevice, StateContext, StateError};
 use top_state::{HashCache, Scratch, StateHash};
 
-use super::{JOYPAD, LynxCheckpoint, LynxSession, Pcm, option_schema, present::Picture};
+use super::{JOYPAD, LynxCheckpoint, LynxSession, Pcm, option_schema, present::StoredPicture};
 use crate::{
     RewindCapture, RewindResult,
-    rewind::{RewindPicture, Ring},
+    rewind::Ring,
     state::{file_error, positional_error},
 };
 
@@ -25,7 +25,7 @@ pub(super) struct States {
     scratch: Scratch<Machine>,
     hash: Option<HashCache>,
     file: Option<LynxFileTools>,
-    history: Option<Ring<Picture>>,
+    history: Option<Ring<StoredPicture>>,
 }
 
 impl States {
@@ -54,12 +54,6 @@ impl States {
             self.file = Some(system.lynx_file_tools().map_err(file_error)?);
         }
         self.file.as_mut().ok_or(StateError::Invalid)
-    }
-}
-
-impl RewindPicture for Picture {
-    fn retained_bytes(&self) -> usize {
-        self.retained_bytes()
     }
 }
 
@@ -240,7 +234,7 @@ impl LynxSession {
         if history.ends_at(cut) {
             return Ok(None);
         }
-        let picture = self.picture.frame().map(|_| Arc::new(self.picture.clone()));
+        let picture = self.picture.store().map(Arc::new);
         history.capture(
             &mut self.system,
             &mut self.states.scratch,
@@ -270,9 +264,9 @@ impl LynxSession {
         })?;
         self.detach_if_changed();
         self.after_restore();
-        if let Some(picture) = picture.filter(|picture| picture.matches(self.presentation)) {
-            self.picture.clone_from(&picture);
-            self.picture.invalidate_history();
+        // A damaged picture loses only itself: the machine state is intact.
+        if let Some(stored) = picture.filter(|stored| stored.about.1 == self.presentation) {
+            let _ = self.picture.restore(&stored);
         }
         Ok(())
     }
