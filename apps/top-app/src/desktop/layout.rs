@@ -110,6 +110,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             };
         self.options
             .set_automatic_region(self.shown_console().and_then(|console| console.region));
+        self.options.set_paired_profile(
+            self.settings_window
+                .game()
+                .is_some_and(|key| crate::pairing::Mode1::exists(&self.config.settings, key)),
+        );
         let controls = self.controls_page();
         let hotkeys = self.hotkey_rows();
         let locations =
