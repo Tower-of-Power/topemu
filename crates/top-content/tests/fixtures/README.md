@@ -73,6 +73,11 @@ verbatim subframes, explicit sample counts and calculated CRC-8/CRC-16; it
 needs no encoder or stored media. The normalizer is also compared with a
 separate dense integer implementation of the specified FIR law.
 
+Ogg Vorbis tests author their streams the same way (`disc/vorbis_tests.rs`): a
+small writer builds the headers, floor, residue and Ogg pages from the Vorbis I
+specification and RFC 3533. The PCM digests pinned there must be equal on every
+host. No encoder or stored media is involved.
+
 MP3 qualification uses `generate-audio.py` once **before** the Rust test run.
 It creates only authored ramps and asymmetric impulses, with impulses placed
 at encoder/packet boundaries. No game, recording or extracted asset is used.

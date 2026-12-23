@@ -484,6 +484,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         let was_locked = old_bench.is_some();
         let started = self.launch_id;
+        // This starts a game that was already chosen, so it is not the answer
+        // to an archive opened as a whole.
+        self.opened_whole = None;
         if let Err(error) = self.switch(one, None, None) {
             self.report(error);
         }
@@ -583,6 +586,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Bring screen 1's game back without a bench after one failed.
     fn restart_alone(&mut self, source: &Source, image: Vec<u8>, running: bool) {
         self.forming = None;
+        self.opened_whole = None;
         if let Err(error) = self.close() {
             self.report(error);
         }

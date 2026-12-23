@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MPL-2.0
+# Matches of tools/similarity_scan.py that a reviewer accepted. The rules are
+# in docs/process/CLEAN-ROOM.md, "Similarity scan". One entry per match:
+#
+#   [[allow]]
+#   id = "0123456789ab"            # printed by the scan
+#   kind = "table"                 # or "code"
+#   ours = "crates/top-x/src/y.rs" # our file, as printed
+#   reason = "Sine ROM of the chip, measured from silicon: see the module header [3]."
+#   reviewer = "who read the match"
+#
+# An id changes when our function or table changes, so an edited region is
+# reviewed again. A table entry holds for every reference; a code entry holds
+# for one reference file.

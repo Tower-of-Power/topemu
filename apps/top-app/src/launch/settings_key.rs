@@ -59,6 +59,7 @@ pub(crate) fn settings_key(
         key,
         machine_key: None,
         region: None,
+        cd: false,
     };
     Ok((console, source))
 }
@@ -81,6 +82,7 @@ fn cartridge(source: Source) -> io::Result<(GameConsole, Source)> {
             key,
             machine_key: None,
             region: None,
+            cd: false,
         };
         return Ok((console, source));
     }
@@ -91,6 +93,7 @@ fn cartridge(source: Source) -> io::Result<(GameConsole, Source)> {
         key: crate::game_key(&bytes),
         machine_key: None,
         region: Some(region),
+        cd: false,
     };
     Ok((console, source))
 }

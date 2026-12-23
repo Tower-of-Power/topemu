@@ -505,8 +505,8 @@ impl AchievementMemory for SnesSession {
     }
 
     fn read_achievement_memory(&self, address: u32, out: &mut [u8]) -> usize {
-        let wram = self.system.snes_memory(top_core::snes::Memory::Wram);
-        let sram = self.system.snes_sram();
+        let wram = self.debug.system.snes_memory(top_core::snes::Memory::Wram);
+        let sram = self.debug.system.snes_sram();
         read_with(address, out, |cur| read_snes_byte(wram, sram, cur))
     }
 }

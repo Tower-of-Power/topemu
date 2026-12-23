@@ -243,7 +243,8 @@
 //!    - **No 64-bit long multiplies**: `UMULL`, `UMLAL`, `SMULL`, and `SMLAL` (bit 23 = `1` in
 //!      multiply space) do not exist.
 //!    - **No `System` mode**: `CPSR.M[4:0] = 11111` is invalid on ARM60; only the six 32-bit
-//!      modes and four 26-bit modes exist \[1] (official, §3.3 Table 2 p.12).
+//!      modes \[1] (official, §3.3 Table 2 p.12) and four 26-bit modes \[12] (official, Table
+//!      8-1 p.A8-9) exist.
 //!    - **Unallocated encodings**: The datasheet warns that certain undefined bit patterns in
 //!      the `000` multiply/PSR space (explicitly citing a multiply encoding with bit 6 set to
 //!      `1`) do **not** take the Undefined instruction trap on ARM60 silicon \[1] (official,
@@ -411,7 +412,9 @@
 //!      bit in `addr[31:26]` is non-zero \[1]\[10] (official / consensus, `arm7core.hxx:145-153`).
 //!    - Even with `PROG32 = 1` and `DATA32 = 1`, privileged software can enter a 26-bit mode via
 //!      `MSR CPSR_c` with `M[4] = 0`; any subsequent exception returns to a 32-bit mode because
-//!      `PROG32 = 1`.
+//!      `PROG32 = 1` \[12] (official, §A8.5.1 p.A8-10). Version 3 must support the 26-bit modes;
+//!      a processor without them, such as the ARM7TDMI, reads `M[4]` as `1` and ignores writes
+//!      to it \[12] (official, §A8.5 p.A8-9).
 //!    - On Panasonic FZ-1 \[6] and FZ-10 \[7] schematics, `PROG32`, `DATA32`, `BIGEND`,
 //!      `LATEABT`, `nWAIT`, `nIRQ`, `ALE`, and `ABE` are all hard-wired HIGH (`+5V`), and JTAG
 //!      inputs (`TCK`, `TMS`, `nTRST`, `TDI`) are tied LOW (`GND`) (official). `GoldStar`
@@ -568,8 +571,15 @@
 //!       2. In `arm_mul_mla`: mask `CPSR.C` (bit 29; U-1015 / U-1463) and skip `Rd == Rm`
 //!          cases (ARM60 produces `0` for `MUL`, unlike ARM7TDMI).
 //!       3. In `arm_msr_imm` / `arm_msr_reg`: skip cases setting `s`/`x` field-mask bits
-//!          (`bits 18:17 != 00`) or writing `CPSR[5]` (`T`).
-//!       4. Skip `TEQP`/`TSTP`/`CMPP`/`CMNP` (`Rd = 15, S = 1`) in User mode (U-1017), empty
+//!          (`bits 18:17 != 00`), writing `CPSR[5]` (`T`), or writing `CPSR` control bits with
+//!          `M[4] = 0` from a privileged mode. The vectors show `M[4]` forced to `1`; ARM60
+//!          enters the 26-bit mode instead (note 9).
+//!       4. Skip every data-processing case with `Rd = 15, S = 1` in User mode (U-1017): the
+//!          vectors write the ALU flags, but ARM60 only moves `SPSR` to `CPSR` in this form and
+//!          User mode has no `SPSR`. For `TEQP`/`TSTP`/`CMPP`/`CMNP` the datasheet states that
+//!          nothing happens \[1] (official, §4.4.6 p.28); for the opcodes that write `R15` it
+//!          only forbids the form \[1] (official, §4.4.4 p.28), and the core writes `R15` and
+//!          keeps `CPSR`. Also skip empty
 //!          `LDM`/`STM` register lists (`rlist == 0`), and `R15`-as-base/destination
 //!          unpredictable corners (`armv4t.rs` note 18 / U-1017).
 //!       5. Ignore the read-cycle `LOCK` bit difference in `arm_swp` (ARM60 officially locks
@@ -588,7 +598,7 @@
 //!   `AbortBits` bit 12) on unaligned word accesses or allow ARM60 big-endian `LDR` rotation.
 //! - U-1017: ARM60 silicon behaviour on unallocated `000`-space / `ARMv4` encodings (multiply
 //!   holes, `BX`, `System` mode), empty `LDM`/`STM` lists, `MLA` with `Rd == Rm`, User-mode
-//!   `SPSR` and `TEQP`, and `MSR` `s`/`x` field bits.
+//!   `SPSR`, `TEQP` and `MOVS PC`-class forms, and `MSR` `s`/`x` field bits.
 //! - U-1018: Undefined instruction / absent-coprocessor trap cycle count (`2S + 1N + 1I` in
 //!   datasheet Table 21 vs `2S + 1N` in Table 23 and Opera).
 //! - U-1019: `LATEABT` pin strapping on non-Panasonic 3DO boards (`GoldStar`, Sanyo, Creative)
@@ -646,6 +656,9 @@
 //! 11. `SingleStepTests`, *arm7tdmi*, `https://github.com/SingleStepTests/arm7tdmi` at
 //!     `e3097d88d428752736b949d94c094d5da50f0db6`, directory `v1` (45 `.json.bin` files pinned
 //!     by SHA-256 in `crates/top-arm/tests/vectors.sha256`).
+//! 12. ARM Limited, *ARM Architecture Reference Manual*, ARM DDI 0100E, June 2000 (archived at
+//!     `https://datasheets.chipdb.org/ARM/arm.pdf`). Opened first-hand: §A8.5 Backwards
+//!     compatibility from 32-bit architectures (pp.A8-9 to A8-10).
 
 #[rustfmt::skip]
 mod bus;

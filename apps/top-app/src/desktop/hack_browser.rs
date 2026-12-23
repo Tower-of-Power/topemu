@@ -358,6 +358,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .as_ref()
             .filter(|g| g.files.notice.is_some())
             .map(|g| (g.key.as_str(), &g.files));
+        let image = bytes.clone();
         let staged = match card {
             Some((card, family)) => launch::stage_pce_patched(
                 &self.config.settings,
@@ -384,8 +385,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             }
         };
         staged.trace = self.load_trace.clone();
-        staged.patch_title = Some(title);
+        staged.set_patch(title, image);
         self.import = None;
+        self.opened_whole = None;
         self.switch(staged, None, None)
     }
 }

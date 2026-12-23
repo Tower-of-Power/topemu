@@ -382,10 +382,13 @@ struct Runner<'a, B> {
 }
 
 fn report_cd_import(prepared: &top_runtime::PreparedMdCd) {
-    if prepared.manifest.provenance.files.iter().any(|f| {
-        f.audio
-            .is_some_and(|a| a.trim != top_content::TrimRecord::NotApplicable)
-    }) {
+    if prepared
+        .manifest
+        .provenance
+        .files
+        .iter()
+        .any(|f| f.audio.is_some_and(|a| a.trim.is_mp3()))
+    {
         eprintln!("topemu: MP3 cross-platform normalization is unqualified");
     }
     if !prepared.manifest.provenance.source_status.is_empty() {
@@ -652,7 +655,7 @@ impl<B: GfxBackend> Runner<'_, B> {
                 given,
                 &rom,
             );
-            let firmware = crate::bios::MdFirmware::resolve(Some(config), path, None);
+            let firmware = crate::bios::MdFirmware::resolve(Some(config), &key, path, None);
             return self.open_mars(rom, settings, firmware, adapter, profile, pro);
         }
         if resolution.family.is_pocket() {
@@ -736,7 +739,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         let settings = config.map_or_else(top_session::MdSettings::default, |config| {
             automatic_region(settings(config, &key), true, &rom)
         });
-        let firmware = crate::bios::MdFirmware::resolve(config, path, None);
+        let firmware = crate::bios::MdFirmware::resolve(config, &key, path, None);
         let imports = if let Some(path) = symbols {
             let mut imports = crate::launch::Sidecars::default();
             imports.load(&path);
@@ -1057,7 +1060,7 @@ impl<B: GfxBackend> Runner<'_, B> {
             top_runtime::megasd::MegaSdMedia::import(&cue, &top_content::ImportOptions::new())
                 .map_err(io::Error::other)?;
         let settings = automatic_region(settings(config, &key), given, &rom);
-        let bios = crate::bios::MdFirmware::resolve(Some(config), rom_path, None);
+        let bios = crate::bios::MdFirmware::resolve(Some(config), &key, rom_path, None);
         let replacement = Runtime::spawn_with(
             MonotonicClock::default(),
             None,
@@ -1273,7 +1276,8 @@ impl<B: GfxBackend> Runner<'_, B> {
         let settings = config.map_or_else(top_session::MdSettings::default, |config| {
             settings(config, &crate::game_key(&rom))
         });
-        let firmware = crate::bios::MdFirmware::resolve(config, rom_path, None);
+        let firmware =
+            crate::bios::MdFirmware::resolve(config, &crate::game_key(&rom), rom_path, None);
         let mut prepared = top_runtime::build_mdcd_session(top_runtime::MdCdLaunch {
             settings: &settings,
             rom: &rom,

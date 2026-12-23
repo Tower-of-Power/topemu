@@ -32,6 +32,6 @@ A self-measuring ROM that sets bits 2–1 to `10`, in both V28 and V30, NTSC and
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-vdp/src/lib.rs` (`live_hv`).
 
 Spec interim (`crates/top-vdp/src/lib.rs`, register `$0C`): treat code `10` as progressive unless a test says otherwise. Do not call that `hw-measured`.
