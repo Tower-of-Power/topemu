@@ -842,7 +842,7 @@ tdo-clock-help = 1 倍を超える設定はエミュレーションのタイミ�
 # Context: 3DO system settings label for choosing where BIOS firmware is loaded from.
 tdo-firmware-source = ファームウェアの場所
 # Context: 3DO system settings help text for the firmware source selector.
-tdo-firmware-source-help = BIOS 設定で指定したファイルを使うか、BIOS フォルダーから機種に合う純正ファイルを名前で探します。
+tdo-firmware-source-help = BIOS 設定で指定したファイルを使うか、BIOS フォルダーから機種に合う純正ファイルを探します。ファイルは内容で識別します。
 # Context: 3DO firmware source option that uses the files chosen in BIOS settings.
 tdo-firmware-configured = BIOS 設定
 # Context: 3DO firmware source option that scans the BIOS folder by filename.
@@ -856,7 +856,7 @@ tdo-firmware-optional = 日本向け機種で使用します
 # Context: 3DO refusal message pointing the user to Settings → BIOS.
 tdo-firmware-setup = 設定 → BIOS で 3DO のファームウェアを確認してください。
 # Context: 3DO refusal detail listing accepted filenames; $role is the firmware slot and $files lists matching filenames.
-tdo-firmware-required = 設定 → BIOS で { $role } を選ぶか、対応ファイルを BIOS フォルダーに置いてください（{ $files }）。
+tdo-firmware-required = 設定 → BIOS で { $model } 用の { $role } を選ぶか、BIOS フォルダーに置いてください。ファイル名は自由です。
 # Context: 3DO refusal detail when no compatible stock firmware is known; $model is the selected console model.
 tdo-firmware-unqualified = 別の機種を選んでください。{ $model } に対応する純正ファームウェアは登録されていません。
 # Context: 3DO controls page heading for a physical daisy-chained control port; $number is the port number.

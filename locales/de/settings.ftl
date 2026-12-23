@@ -842,7 +842,7 @@ tdo-clock-help = Multiplikatoren über 1× ändern das emulierte Timing. Hardcor
 # Context: 3DO system settings label for choosing where BIOS firmware is loaded from.
 tdo-firmware-source = Firmware-Quelle
 # Context: 3DO system settings help text for the firmware source selector.
-tdo-firmware-source-help = Verwende die in den BIOS-Einstellungen gewählten Dateien oder suche im BIOS-Ordner nach den Originaldateien des Modells.
+tdo-firmware-source-help = Verwende die in den BIOS-Einstellungen gewählten Dateien oder suche im BIOS-Ordner nach den Originaldateien des Modells. Dateien werden am Inhalt erkannt.
 # Context: 3DO firmware source option that uses the files chosen in BIOS settings.
 tdo-firmware-configured = BIOS-Einstellungen
 # Context: 3DO firmware source option that scans the BIOS folder by filename.
@@ -856,7 +856,7 @@ tdo-firmware-optional = Für japanische Modelle
 # Context: 3DO refusal message pointing the user to Settings → BIOS.
 tdo-firmware-setup = Prüfe die 3DO-Firmware unter Einstellungen → BIOS.
 # Context: 3DO refusal detail listing accepted filenames; $role is the firmware slot and $files lists matching filenames.
-tdo-firmware-required = Wähle { $role } unter Einstellungen → BIOS oder lege eine passende Datei im BIOS-Ordner ab: { $files }.
+tdo-firmware-required = Wähle { $role } für { $model } unter Einstellungen → BIOS oder lege die Datei im BIOS-Ordner ab. Der Dateiname ist beliebig.
 # Context: 3DO refusal detail when no compatible stock firmware is known; $model is the selected console model.
 tdo-firmware-unqualified = Wähle ein anderes Konsolenmodell. Für { $model } ist keine kompatible Original-Firmware erfasst.
 # Context: 3DO controls page heading for a physical daisy-chained control port; $number is the port number.
