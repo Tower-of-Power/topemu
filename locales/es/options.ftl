@@ -184,6 +184,7 @@ option-mcd-internal-resolution-4x = 4×
 
 # Context: Mega Drive Audio tab, the measured console model whose FM/PSG balance is used. Model names stay in English. Room: ~24 characters.
 option-md-mix-profile = Perfil de mezcla
+    .help = Usa el equilibrio entre FM y PSG medido en el modelo de consola elegido. Personalizado permite ajustar los dos niveles.
 # Context: Mix profile choice that unlocks the two volume rows. Room: ~32 characters.
 option-md-mix-profile-custom = Personalizado
 

@@ -30,6 +30,7 @@ use crate::{
 };
 
 mod cheats;
+mod chips;
 mod claims;
 mod debug;
 mod input;
@@ -460,7 +461,7 @@ impl A8Session {
             self.digests = None;
             staged.picture.clear();
             if let Some(inspect) = &mut staged.inspect {
-                inspect.obs.journal.clear();
+                inspect.obs.clear_field();
             }
             self.capture.pcm.first = self.system.audio_position();
             self.capture.pcm.frames.clear();
@@ -555,6 +556,14 @@ impl A8Session {
         let Some(captured) = self.system.a8_finish_field(field, writer) else {
             return;
         };
+        if let Some(render) = self
+            .staging
+            .inspect
+            .as_mut()
+            .and_then(|inspect| inspect.obs.render.as_mut())
+        {
+            render.field_done();
+        }
         self.capture.projected.clear();
         let info = crate::project(&captured, &mut self.capture.projected);
         self.capture.view = Some((info, captured.spans.len(), captured.codes.len()));

@@ -508,6 +508,8 @@ pub(crate) struct NeoObserver {
     bus_events: Vec<NeoBusEvent>,
     /// What the trace, the logger, the profiler and the detectors stage (T-NEO-DBG7).
     stage: Stage,
+    /// The latest cycle that no device drove, for the event that follows it.
+    open: Option<(u64, u32)>,
 }
 
 /// What a rule's access range and lanes see of one completed data cycle.
@@ -571,7 +573,11 @@ impl Observer for NeoObserver {
     }
 
     fn event(&mut self, _: u8, _: &top_core::Event) {}
-    fn apply(&mut self, _: u16, _: &top_core::Apply) {}
+    fn apply(&mut self, _: u16, applied: &top_core::Apply) {
+        if applied.status == top_core::CycleStatus::OpenBus {
+            self.open = Some((applied.at.edge, applied.addr));
+        }
+    }
 
     #[allow(clippy::too_many_lines)] // One match over the family's probe events.
     fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
@@ -696,6 +702,16 @@ impl Observer for NeoObserver {
                     at,
                     origin.or(self.pcs[usize::from(master)]),
                 );
+                if cpu == NeoCpu::M68k
+                    && matches!(
+                        kind,
+                        top_core::CycleKind::Read | top_core::CycleKind::RmwRead
+                    )
+                    && self.open == Some((at, addr))
+                {
+                    let pc = origin.or(self.pcs[usize::from(master)]);
+                    self.stage.open_read(addr, at, pc);
+                }
                 let access = match kind {
                     top_core::CycleKind::Read | top_core::CycleKind::RmwRead => AccessKind::Read,
                     top_core::CycleKind::Write | top_core::CycleKind::RmwWrite => AccessKind::Write,

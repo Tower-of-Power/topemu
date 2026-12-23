@@ -546,7 +546,9 @@ impl Board for Machine {
     ) {
     }
     fn observe_slot_owner<X: Exec>(&self, _: &mut Execution<'_, X>, _: u64, _: Beam) {}
-    fn observe_colour<X: Exec>(&self, _: &mut Execution<'_, X>, _: Beam, _: u8, _: u32) {}
+    fn observe_colour<X: Exec>(&self, run: &mut Execution<'_, X>, beam: Beam, x: u8, signals: u32) {
+        run.observe(|observer| Observer::a5200_colour_clock(observer, beam.line, x, signals));
+    }
     fn observe_audio<X: Exec>(&self, _: &mut Execution<'_, X>, _: u64) {}
 
     fn observe_insn<X: Exec>(

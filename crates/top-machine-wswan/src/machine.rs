@@ -4,7 +4,11 @@
 use alloc::boxed::Box;
 
 use top_v30mz::{Chip, Cpu};
-use top_wswan::{model::Model, timing};
+use top_wswan::{
+    model::Model,
+    timing,
+    video::{LINE_DOTS, compose_line, line::RAM_BYTES},
+};
 
 use crate::board::Board;
 
@@ -15,6 +19,10 @@ pub struct Machine {
     /// Processor clocks already consumed of the current line: an instruction
     /// that crosses a line boundary carries its remainder into the next line.
     pub line_clock: u32,
+    /// The picture: 144 lines of 224 dots, top line first. Each value is a
+    /// 4-bit shade in mono mode or a 12-bit colour word otherwise; turning
+    /// either into light is the presentation's work (plan decision D10).
+    pub frame: Box<[u16]>,
 }
 
 impl Machine {
@@ -36,11 +44,12 @@ impl Machine {
             cpu: Cpu::new(chip),
             board: Board::new(model, rom, save_bytes, boot_rom),
             line_clock: 0,
+            frame: alloc::vec![0; LINE_DOTS * timing::VISIBLE_LINES as usize].into_boxed_slice(),
         }
     }
 
-    /// Run the processor to the end of the current line, then apply the
-    /// events of the next line's start.
+    /// Run the processor to the end of the current line, draw the line, then
+    /// apply the events of the next line's start.
     pub fn run_line(&mut self) {
         while self.line_clock < timing::CLOCKS_PER_LINE {
             let irq = self.board.interrupt_line();
@@ -48,7 +57,33 @@ impl Machine {
             self.line_clock += step.clocks;
         }
         self.line_clock -= timing::CLOCKS_PER_LINE;
+        self.draw_line();
         self.board.begin_line();
+    }
+
+    /// Compose the current line into the picture from the registers as they
+    /// stand at the end of the line's clocks (quirk 5 of the crate header).
+    fn draw_line(&mut self) {
+        let line = self.board.line;
+        if u32::from(line) >= timing::VISIBLE_LINES {
+            return;
+        }
+        let start = usize::from(line) * LINE_DOTS;
+        let Ok(ram) = <&[u8; RAM_BYTES]>::try_from(&*self.board.ram) else {
+            return;
+        };
+        let Ok(out) = <&mut [u16; LINE_DOTS]>::try_from(&mut self.frame[start..start + LINE_DOTS])
+        else {
+            return;
+        };
+        compose_line(
+            &self.board.video_registers(),
+            self.board.video_mode(),
+            ram,
+            &self.board.sprite_table,
+            line,
+            out,
+        );
     }
 
     /// Run one frame of 159 lines.

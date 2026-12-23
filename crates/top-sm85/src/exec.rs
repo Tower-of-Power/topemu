@@ -84,8 +84,8 @@ impl Sm85 {
         true
     }
 
-    /// Read a word of the register file: the high byte is at the lower
-    /// address \[1] Fig. 1.
+    /// Read a word, high byte at the lower address: the layout of a word
+    /// in the register file \[1] Fig. 1.
     fn load_pair<B: Bus>(&self, bus: &mut B, address: u16, access: Access) -> u16 {
         let high = self.load(bus, address, access);
         let low = self.load(bus, address.wrapping_add(1), access);
@@ -355,6 +355,63 @@ impl Sm85 {
                     let value = self.load(bus, target, Access::Data);
                     self.store(bus, register, value, Access::Register);
                 }
+            }
+            // Rows 30..3C go through a register pair. The notes [2] show
+            // only the plain indirect mode for them, so a mode field other
+            // than zero is refused (U-4422). A word in memory is taken
+            // high byte first, like a word in the register file
+            // (`inferred`, U-4423).
+            (operation, S::RegPairMemory { store }) => {
+                let operand = self.fetch(bus, Access::Operand);
+                if Mode::from_operand(operand) != Mode::Indirect {
+                    return false;
+                }
+                let pointer = self.register_address(pair_register(operand & 7));
+                let register = self.register_address((operand >> 3) & 7);
+                let target = self.load_pair(bus, pointer, Access::Register);
+                if operation != M::Mov {
+                    let src = self.load(bus, target, Access::Data);
+                    return self.alu_at(bus, operation, register, Access::Register, src);
+                }
+                if store {
+                    let value = self.load(bus, register, Access::Register);
+                    self.store(bus, target, value, Access::Data);
+                } else {
+                    let value = self.load(bus, target, Access::Data);
+                    self.store(bus, register, value, Access::Register);
+                }
+            }
+            (M::Movw, S::PairPairMemory { store }) => {
+                let operand = self.fetch(bus, Access::Operand);
+                if Mode::from_operand(operand) != Mode::Indirect {
+                    return false;
+                }
+                let upper = self.register_address(pair_register((operand >> 3) & 7));
+                let lower = self.register_address(pair_register(operand & 7));
+                if store {
+                    // 3B: the pair in bits 5..3 points and the pair in
+                    // bits 2..0 is the source.
+                    let target = self.load_pair(bus, upper, Access::Register);
+                    let value = self.load_pair(bus, lower, Access::Register);
+                    self.store_pair(bus, target, value, Access::Data);
+                } else {
+                    // 3A: the pair in bits 2..0 points and the pair in
+                    // bits 5..3 is the destination.
+                    let target = self.load_pair(bus, lower, Access::Register);
+                    let value = self.load_pair(bus, target, Access::Data);
+                    self.store_pair(bus, upper, value, Access::Register);
+                }
+            }
+            (M::Movw, S::PairPair) => {
+                let operand = self.fetch(bus, Access::Operand);
+                // The notes call a mode field other than zero illegal here.
+                if operand & 0xc0 != 0 {
+                    return false;
+                }
+                let dst = self.register_address(pair_register((operand >> 3) & 7));
+                let src = self.register_address(pair_register(operand & 7));
+                let value = self.load_pair(bus, src, Access::Register);
+                self.store_pair(bus, dst, value, Access::Register);
             }
             (operation, S::RegReg) => {
                 let operand = self.fetch(bus, Access::Operand);
