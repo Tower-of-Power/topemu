@@ -988,7 +988,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }) {
             return Some(System::MegaCd);
         }
-        self.game_family(key).map(crate::shading::system_for_family)
+        // The family the launch resolves. A file it cannot resolve keeps the
+        // system the library lists it under.
+        self.game_family(key)
+            .map(crate::shading::system_for_family)
+            .or_else(|| self.listed_systems.get(key).copied())
     }
 
     pub(super) fn selected_settings_system(&self) -> Option<System> {

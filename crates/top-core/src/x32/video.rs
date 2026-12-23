@@ -58,11 +58,10 @@
 //! pixels. At 224 or 240 active rows, line entries beyond the active height
 //! are unused. A 320-word direct-color line consumes enough RAM that only
 //! 204 independent rows fit alongside the table. Software can reuse row
-//! pointers. Streaming across word $FFFF wraps in both emulators. \[1] warns
-//! against crossing the end of the page and describes overwrite-window data
-//! there. The physical boundary behavior remains in U-0055. A also decodes framebuffer mirrors across the broader CS2 range, including the alias at $24040000 discussed in the [32XDK video notes](https://github.com/viciious/32XDK/wiki/Video). The full physical extent and ownership behavior of those aliases are U-0201. (\[1] pp. 40,
+//! pointers. A row crossing word $FFFF continues at word $0000 of the same
+//! page (see "Page end" below). A also decodes framebuffer mirrors across the broader CS2 range, including the alias at $24040000 discussed in the [32XDK video notes](https://github.com/viciious/32XDK/wiki/Video). The full physical extent and ownership behavior of those aliases are U-0201. (\[1] pp. 40,
 //! 46–52, `official`; \[10] vdp.cpp:40–66 and \[9] vdp.rs:410–497
-//! `consensus` for wrapped scanout in those models; \[10] bus-internal.cpp:24–28,43–61 `single-source` for full CS2 alias extent.)
+//! `consensus` for the pointer; \[10] bus-internal.cpp:24–28,43–61 `single-source` for full CS2 alias extent.)
 //!
 //! | Mode | Interpret scan data | Evidence |
 //! |---|---|---|
@@ -70,6 +69,37 @@
 //! | Packed | Two 8-bit CRAM indices per word, high byte first. With SFT=1 start at the low byte of the first word and take the next 320 pixels. SFT is ineffective when the line table entry's low byte is $FF. | \[1] pp. 50–51, \[7] #14 `official`; \[9] vdp.rs:499–503 also reports hardware verification |
 //! | Direct | One BGR555-plus-through word per pixel. CRAM is bypassed. SFT effects outside packed mode are disputed below. | \[1] pp. 44, 49, 51 `official` |
 //! | RLE | Each word is high-byte run field and low-byte CRAM index. Emit run field + 1 pixels, including a one-pixel run for zero, and clip the last run at x=320. | \[1] Fig. 3.13 (PDF 52), including the high-byte length-minus-one label, `official` |
+//!
+//! **Page end.** The scan address is a 16-bit word counter inside the displayed
+//! page: after word $FFFF comes word $0000 of that page, never the other page.
+//! This holds in packed, direct and RLE modes, and every active row yields 320
+//! pixels. The counter uses all 16 pointer bits, so the wrapped part of a row
+//! shows the line table. Write P for the pointer, S for the effective shift
+//! (0 or 1) and x for the output pixel.
+//!
+//! | Mode | Word read | Crosses the page end when |
+//! |---|---|---|
+//! | Packed | (P + floor((x + S) / 2)) mod $10000, high byte for even x + S | P > $FF60, or P ≥ $FF60 with S = 1 |
+//! | Direct | (P + x + S) mod $10000 | P > $FEC0, or P ≥ $FEC0 with S = 1 |
+//! | RLE | Run words P, P + 1, ... mod $10000 until 320 pixels are out. A run word at $FFFF is emitted in full before word $0000 | The runs up to $FFFF give fewer than 320 + S pixels |
+//!
+//! S follows the low byte of the original pointer, not of the wrapped address.
+//! Example: P = $FFF0 in packed mode with S = 0 takes pixels 0–31 from words
+//! $FFF0–$FFFF and pixels 32–319 from words $0000–$008F. With S = 1 the row
+//! starts at the low byte of $FFF0 and pixel 319 is the high byte of $0090.
+//! Confidence: `consensus` for the wrap in all three modes (ares vdp.cpp:40–68,
+//! 95–102; jgenesis vdp.rs:410–497; `S32X_MiSTer` VDP.sv:414–461). \[1] p. 47
+//! says the VDP mechanically displays 320 pixels and shows overwrite-window
+//! data past the page, which rules out a blank or shortened row (`official`);
+//! that the next word is $0000 is not stated there. Two models differ.
+//! `PicoDrive` reads on linearly (draw.c:223–224, 309–310) and MAME wraps only in
+//! direct mode (mega32x.cpp:1534–1616). No board capture confirms the wrap, so
+//! the hardware question stays in U-0055. Sources, at the revisions read:
+//! [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/md/m32x/vdp.cpp),
+//! [jgenesis](https://github.com/jsgroth/jgenesis/blob/65e14f99bd03166defb2f04817bbf23334b44774/backend/s32x-core/src/vdp.rs),
+//! [S32X_MiSTer](https://github.com/MiSTer-devel/S32X_MiSTer/blob/28ab9a4b5e6807d339f5996fe9acc069a0879989/rtl/32X/VDP.sv),
+//! [PicoDrive](https://github.com/irixxxx/picodrive/blob/ea492ccde64acd11eb0e492001b9274d4d410d90/pico/32x/draw.c)
+//! and [MAME](https://github.com/mamedev/mame/blob/416c6b059ff40a3f207ef89d88f48fb7673a4de6/src/mame/shared/mega32x.cpp).
 //!
 //! **Timing.** Use the MD master clock M and the SH-2 clock S. \[1] p. 54
 //! gives M=53.693175 MHz NTSC and 53.203424 MHz PAL, MD CPU=M/7 and
@@ -320,8 +350,9 @@
 //!   colour and less blur. These observations lack a board-specific switching
 //!   delay, H32 coordinate transform or DAC transfer curve. \12, \13
 //! - R4 warns about a 320-pixel fetch extending past page end. It gives no
-//!   beat-by-beat address trace there. Keep that boundary separate from RLE
-//!   clipping within an ordinary line. [R4 PDF 47, Display precautions, `official`]
+//!   beat-by-beat address trace there. The adopted wrap is in "Page end"
+//!   above. Keep that boundary separate from RLE clipping within an ordinary
+//!   line. [R4 PDF 47, Display precautions, `official`]
 //!
 //! #### Test expectations
 //!
