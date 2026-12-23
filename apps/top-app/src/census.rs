@@ -801,8 +801,7 @@ pub(crate) fn run(media: &OsString, args: &[OsString]) -> io::Result<()> {
             .stage(&LoadRequest {
                 path: options.media.clone(),
                 system: options.system.clone(),
-                bios: None,
-                base_dir: None,
+                ..LoadRequest::default()
             })
             .map_err(|error| io::Error::other(error.0))?;
         let row = measure(&staged, &options, &sha1, rewind, stages)?;
