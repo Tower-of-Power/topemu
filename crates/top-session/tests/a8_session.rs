@@ -9,9 +9,10 @@ use top_core::{
 };
 use top_host_api::{
     A8Storage, AddressSpace, AudioSink, BeamTarget, CoreSession, DebugError, Effect, EffectSink,
-    ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, LastWriter, PcmBatch, PortSet, Probe,
-    ResetKind, Rule, RuleOptions, RuleSelector, RuleTrigger, RunControl, RunOutcome, SourceId,
-    StateContext, StateError, StepUnit, StopDetail, StopReason, Time, VideoOut, WriterOrigin, a8,
+    ExecutionPhase, FrameOutputs, GtiaRenderOptions, HostEvent, HostEventKind, LastWriter,
+    PcmBatch, PortSet, Probe, ResetKind, Rule, RuleOptions, RuleSelector, RuleTrigger, RunControl,
+    RunOutcome, SourceId, StateContext, StateError, StepUnit, StopDetail, StopReason, Time,
+    VideoOut, WriterOrigin, a8,
 };
 use top_session::{
     FrameDigests, IntegrityClaim,
@@ -1289,4 +1290,40 @@ fn a_freeze_holds_its_byte_until_it_is_removed_or_a_state_loads() {
     assert!(machine.set_run_ahead(Some(NonZeroU8::MIN)).is_err());
     machine.load_bytes(FILE, &state).unwrap();
     assert!(machine.freezes().is_empty());
+}
+
+#[test]
+fn chip_views_follow_the_standard_and_leave_the_run_unchanged() {
+    for (video, clock_hz, lines) in [
+        (VideoStandard::Ntsc, 1_789_772, 262),
+        (VideoStandard::Pal, 1_773_447, 312),
+    ] {
+        let mut straight = session(video);
+        let expected = frame(&mut straight);
+        let mut machine = session(video);
+        machine
+            .set_gtia_render(GtiaRenderOptions {
+                enabled: true,
+                raw: true,
+                ..GtiaRenderOptions::OFF
+            })
+            .unwrap();
+        assert!(!machine.armed());
+        assert_eq!(frame(&mut machine), expected);
+
+        // The guest set COLBK to $36 and AUDC1 to $1F.
+        let gtia = machine.gtia_view().unwrap();
+        assert_eq!(gtia.colours[8].value, 0x36);
+        assert_eq!(gtia.colours[8].rgb, a8_pal_colour(0x36));
+        let pokey = machine.pokey_view().unwrap();
+        assert_eq!(pokey.clock_hz, clock_hz);
+        assert_eq!(pokey.channels[0].audc, 0x1f);
+        assert!(pokey.channels[0].volume_only);
+        let render = machine.gtia_render_frame().unwrap();
+        assert_eq!((render.width, render.height), (228, lines));
+        assert!(render.pixels.iter().any(|&pixel| pixel != 0));
+
+        machine.set_gtia_render(GtiaRenderOptions::OFF).unwrap();
+        assert_eq!(machine.gtia_render_frame(), Err(DebugError::Unavailable));
+    }
 }
