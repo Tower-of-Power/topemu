@@ -90,6 +90,20 @@ fn locked_time_controls_reach_both_games() {
         cuts(&mut app).0 != one
     });
     assert_eq!(cuts(&mut app).1, two, "screen 2 stood still");
+    // Advance frame goes on with whoever does not wait.
+    let (one, two) = cuts(&mut app);
+    locked_command(&mut app, C::Wait(Screen::One, true));
+    wait_for("the screens to change places", || {
+        pump_compare(&mut app);
+        let sides = app.compare_model().unwrap().sides;
+        sides[0].waiting && !sides[1].waiting
+    });
+    app.bench_shell_command(ShellCommand::AdvanceFrame).unwrap();
+    wait_for("one field of screen 2", || {
+        pump_compare(&mut app);
+        cuts(&mut app).1 != two
+    });
+    assert_eq!(cuts(&mut app).0, one, "screen 1 stood still");
     locked_command(&mut app, C::SaveBoth);
     wait_for("the slot of both games", || {
         pump_compare(&mut app);

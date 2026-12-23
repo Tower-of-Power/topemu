@@ -764,9 +764,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 return Ok(());
             }
             ShellCommand::AdvanceFrame => {
-                // The active screen runs one field and the other keeps up.
+                // Both run a field. One that waits cannot set the pace.
                 let active = self.compare_active().unwrap_or_default();
-                if let Some(running) = self.on_screen(active) {
+                let Some(bench) = self.bench_mut() else {
+                    return Ok(());
+                };
+                if !bench.paused() {
+                    bench.set_paused(true)?;
+                }
+                let seats = bench.state().seats;
+                let waits =
+                    |screen: Screen| seats.get(screen.index()).is_some_and(|seat| seat.held);
+                let pace = Screen::BOTH.into_iter().find(|&screen| !waits(screen));
+                let pace = if waits(active) { pace } else { Some(active) };
+                if let Some(running) = pace.and_then(|screen| self.on_screen(screen)) {
                     running.core.send(Command::RunField)?;
                 }
                 return Ok(());
