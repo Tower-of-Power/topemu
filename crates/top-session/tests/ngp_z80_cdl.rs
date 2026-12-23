@@ -6,8 +6,8 @@ mod z80;
 
 use top_core::Time;
 use top_host_api::{
-    AccessKind, AddressSpace, CdlConfig, CdlFlags, DebugError, NgpProfileCpu, Probe, ProfileCost,
-    ProfileCpu, ProfileLoss, TraceConfig, TraceCpuMask,
+    AccessKind, AddressSpace, CdlConfig, CdlFlags, DebugError, NgpProbeExt, NgpProfileCpu, Probe,
+    ProfileCost, ProfileCpu, ProfileLoss, TraceConfig, TraceCpuMask,
 };
 use top_session::{
     NGP_SHARED_RAM, NGP_SOUND_Z80, NGP_SOUND_Z80_SPACE, NGP_WORK_RAM, NgpDebugSession,
