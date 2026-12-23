@@ -22,6 +22,10 @@
 //!    that a write would resolve to RAM.
 //! 7. The edit history has no undo. A debugger that only an edit attached
 //!    lets go at once, and its history goes with it.
+//! 8. Last-writer tracking covers RAM from the cut where it was switched on.
+//!    A load, a rewind or a step back starts the coverage again. The log
+//!    names the instruction that was running, also for a byte that the PPU
+//!    or a DMA stored meanwhile. Secondary OAM is not covered.
 
 use alloc::{collections::VecDeque, string::String, vec, vec::Vec};
 use core::{
@@ -49,7 +53,7 @@ use crate::debug::{
     memory_search::Search,
     nes::{
         AccessLog, CPU, NesAccess, NesBreak, NesStep, NesStop, PRG_PAGE, RamWindow,
-        Rule as NativeRule, space_id,
+        Rule as NativeRule, WriterLog, space_id, writer_memory,
     },
     nes_cpu::instruction_bytes,
     trace::TraceBuffer,
@@ -695,6 +699,10 @@ impl NesSession {
     fn trace_buffer(&self) -> Option<&TraceBuffer> {
         self.debugger.as_ref()?.inspect.obs.trace_log.as_ref()
     }
+
+    fn writer_log(&self) -> Option<&WriterLog> {
+        self.debugger.as_ref()?.inspect.obs.writers.as_ref()
+    }
 }
 
 fn push_hit(hits: &mut VecDeque<RuleHit>, hit: RuleHit) {
@@ -982,8 +990,47 @@ impl Probe for NesSession {
         self.nes_evaluate(text)
     }
 
-    fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
-        Err(DebugError::Unsupported)
+    fn last_writer_tracking(&self) -> Option<bool> {
+        Some(self.writer_log().is_some())
+    }
+
+    fn set_last_writer_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.debug_admit()?;
+        if enabled {
+            if self.writer_log().is_none() {
+                let ram = self.ram_window();
+                let cut = self.cut();
+                let log = WriterLog::new(self.system.nes_debug_view(), ram, cut);
+                self.attach_probe()?.inspect.obs.writers = Some(log);
+            }
+        } else if let Some(debug) = self.debugger.as_mut() {
+            debug.inspect.obs.writers = None;
+            self.release_idle();
+        }
+        Ok(())
+    }
+
+    fn last_writer_storage(
+        &self,
+        space: AddressSpace,
+        address: u64,
+    ) -> Option<(AddressSpace, u64)> {
+        let space = memory(space).ok()?;
+        let at = offset(address).ok()?;
+        let (space, at) = if space == NesMemory::PpuBus {
+            let address = u16::try_from(at).ok()?;
+            self.system.nes_debug_view().ppu_storage(address)?
+        } else {
+            self.edited(space, at)
+        };
+        writer_memory(space).then_some((space_id(space), at as u64))
+    }
+
+    fn last_writer(&self, storage: AddressSpace, at: u64) -> Result<LastWriter, DebugError> {
+        self.debug_admit()?;
+        self.writer_log()
+            .ok_or(DebugError::Unavailable)?
+            .last_writer(storage, at)
     }
 
     fn write(

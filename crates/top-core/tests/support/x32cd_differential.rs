@@ -499,7 +499,10 @@ fn run_case(case: &str, expected: [u64; 5]) -> i128 {
             compare(case, &events, &trace, expected);
             verify_order(case, &events);
             fixture::verify_handoff(machine);
-            assert_eq!(&machine.x.cd_comm()[12..14], &0x8123_u16.to_be_bytes());
+            assert_eq!(
+                &machine.slot.island.cd_comm()[12..14],
+                &0x8123_u16.to_be_bytes()
+            );
             let counts = [
                 Stage::ShMaster,
                 Stage::ShSlave,
