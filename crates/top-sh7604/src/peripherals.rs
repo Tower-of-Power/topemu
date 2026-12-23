@@ -459,8 +459,9 @@ impl Wdt {
     /// ticks only the prescaler moves, so the division waits for a tick.
     #[inline]
     fn play_interval(&mut self, clocks: u8) {
+        debug_assert!(self.control & 0x60 == 0x20, "running in interval mode");
         let phase = u64::from(self.phase) + u64::from(clocks);
-        if self.pulse | self.reset_clocks == 0 && phase < self.divisor() {
+        if (self.pulse | self.reset_clocks) == 0 && phase < self.divisor() {
             self.phase = phase as u16;
         } else {
             self.advance(u64::from(clocks));
@@ -1270,16 +1271,20 @@ mod play_interval_tests {
     #[test]
     fn interval_steps_match_the_general_advance() {
         for select in 0..8 {
-            for (count, pulse, reset_clocks) in [
-                (0, 0, 0),
-                (0xff, 0, 0),
-                (0xfe, 3, 0),
-                (0x80, 0, 500),
-                (0xff, 128, 512),
+            for (count, phase, pulse, reset_clocks) in [
+                (0, 0, 0, 0),
+                (0xff, 0, 0, 0),
+                (0xfe, 0, 3, 0),
+                (0x80, 0, 0, 500),
+                (0xff, 0, 128, 512),
+                // A clock select write can leave the phase past the new divisor.
+                (0x10, 5000, 0, 0),
+                (0xfe, 8191, 0, 0),
             ] {
                 let mut fast = Wdt {
                     control: 0x38 | select,
                     count,
+                    phase,
                     pulse,
                     reset_clocks,
                     ..Wdt::POWER
