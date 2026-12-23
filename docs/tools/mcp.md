@@ -149,7 +149,8 @@ debugger tools depend on the system:
 | 32X cartridge | Both SH-2s, with execution breakpoints and steps only |
 | 32X CD | Breakpoints and steps on the main 68000 and the Z80. No trace or code and data log. |
 | SNES | Registers and memory reads only. The session that plays games has no rules, steps, disassembly, trace, log or memory writes. |
-| NES, Famicom Disk System, 3DO | None |
+| 3DO | The ARM60 and the DSPP: breakpoints, watchpoints, steps, disassembly, trace and memory writes. No conditions and no code and data log. DSPP breakpoints and watchpoints take word addresses, and its memory views take byte offsets. |
+| NES, Famicom Disk System | None |
 
 Within a row, each processor decides which watch shapes, conditions and step
 modes it accepts. For example, `line` and `source` steps and `over`, `out` and

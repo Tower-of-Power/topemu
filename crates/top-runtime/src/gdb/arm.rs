@@ -19,8 +19,7 @@ use top_host_api::{
 use super::{ByteOrder, GdbArch, GdbConfig, GdbRegister, GdbServer, GdbTarget};
 
 /// Architectural source and byte address space exposed to the probe.
-pub const ARM60: SourceId = SourceId(0x3344_0000);
-pub const ARM60_SPACE: AddressSpace = AddressSpace(0x3344_0000);
+pub use top_session::tdo::{ARM60, ARM60_BUS as ARM60_SPACE};
 
 const CPU: DebugCpu = DebugCpu {
     source: ARM60,

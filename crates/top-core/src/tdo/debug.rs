@@ -2082,7 +2082,7 @@ mod tests {
         let mut free = Vec::new();
         let mut system = fixture();
         let mut state = DebugState::new(false);
-        let mut run = |state: &mut DebugState, system: &mut System<Tdo>, seen: &mut Vec<u32>| {
+        let run = |state: &mut DebugState, system: &mut System<Tdo>, seen: &mut Vec<u32>| {
             let mut sink = |issue: Issue| seen.push(issue.event.address);
             state
                 .run_with_sinks(
