@@ -336,6 +336,11 @@ pub enum HostEventKind {
         port: u32,
         rows: [u8; 10],
     },
+    /// Beams broken on the Activator ring, as [`keyboard::ACTIVATOR`] bits.
+    Activator {
+        port: u32,
+        sensors: u16,
+    },
     /// One pad plugged into a multitap socket (0..4).
     TapPad {
         /// True for the two-plug EA adapter.
