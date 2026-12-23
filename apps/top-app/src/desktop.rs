@@ -1038,6 +1038,8 @@ struct Desktop<I = SdlInput> {
     recent_xband: HashMap<GameId, top_content::Source>,
     /// The patch being chosen and applied for Tools → Apply patch file.
     patch_file: Option<patch_file::Choice>,
+    /// The settings key of the game a pack is being chosen for.
+    pack_picker: Option<(String, Receiver<FileChoice>)>,
     /// The patched ROM being written for Tools → Export patched ROM.
     patched_export: Option<patched_rom::Exported>,
     notice: Option<(String, f64)>,
@@ -1284,6 +1286,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             tape_picker: None,
             recent_xband: HashMap::new(),
             patch_file: None,
+            pack_picker: None,
             patched_export: None,
             notice: None,
             screenshot_file: None,
@@ -1615,6 +1618,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed |= self.poll_libretro();
         changed |= self.poll_hacks();
         changed |= self.poll_patch_file();
+        changed |= self.poll_pack_picker();
         changed |= self.poll_patched_export();
         changed |= self.poll_library_data();
         changed |= self.poll_library_details();
@@ -1944,6 +1948,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::ExportPatchedRom => self.export_patched_rom(window)?,
             ShellCommand::FindLibraryHack(id, index) => self.find_library_hack(id, index)?,
             ShellCommand::PlayVariant(id, index) => self.play_variant(id, index)?,
+            ShellCommand::AddPack(id) => self.choose_pack(id, window)?,
+            ShellCommand::RemovePack(id, index) => self.remove_pack(id, index)?,
             ShellCommand::RevealLibraryGame(id) => self.reveal_library_game(id)?,
             ShellCommand::Launch(id) => self.launch(id),
             ShellCommand::ResumeFromState { game, slot } => self.resume_from_state(game, slot),
