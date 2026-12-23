@@ -351,6 +351,23 @@ pub fn choose_patch(
     )
 }
 
+/// Choose a pack: a zip, or the `pack.toml` of a folder.
+/// # Errors
+/// Returns an error initiating the dialog.
+pub fn choose_pack(
+    window: &Window,
+    finished: impl FnOnce(io::Result<Option<PathBuf>>) + Send + 'static,
+) -> io::Result<()> {
+    choose_file(
+        window,
+        &[sdl3::dialog::DialogFileFilter {
+            name: "pack.toml, ZIP",
+            pattern: "toml;zip",
+        }],
+        finished,
+    )
+}
+
 /// Choose a tracker project with the native file picker.
 /// # Errors
 /// Returns an error initiating the dialog.

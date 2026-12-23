@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-arm920t"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "ARM920T additions (CP15, MMU, cache geometry) to the shared ARM core for TopEmu"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }
+
+[package.metadata.top-arch]
+layer = "chip"

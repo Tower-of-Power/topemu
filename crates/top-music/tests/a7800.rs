@@ -2,11 +2,13 @@
 //! POKEY and TIA register stream for the Atari 7800: tuning, packing and the
 //! round trip through the chip.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use top_music::{
-    RenderProfile,
+    ENGINE, Expansion, Id, Instrument, Note, RenderProfile, Row, SCHEMA, Song, Subsong, System,
+    TiaInstrument, compiler,
     compiler::{pokey, tia},
     rom::a7800::{self, Frame},
 };
@@ -183,6 +185,97 @@ fn a_loop_jumps_to_its_frame_and_idle_runs_stop_there() {
     assert_eq!(replayed[..300], frames[..]);
     assert_eq!(replayed[300..500], frames[100..]);
     assert_eq!(replayed[500..700], frames[100..]);
+}
+
+#[test]
+fn the_source_form_leaves_the_jump_to_the_linker() {
+    let mut frames = vec![Frame::default(); 20];
+    frames[0].pokey = vec![pokey_write(PokeyRegister::Audc1, 0xA8)];
+    frames[19].tia = vec![tia_write(TiaRegister::Audv1, 3)];
+    let looped = a7800::to_ca65(&frames, Some(1), "song").unwrap();
+    assert_eq!(
+        looped,
+        "; TopSound register stream: 20 frames\n\
+         .export song\n\
+         song:\n    .byte $01, $01, $A8, $92, $10, $05, $03\n    .byte $FE\n    .word song + 3\n"
+    );
+    let once = a7800::to_ca65(&frames, None, "song").unwrap();
+    assert!(once.ends_with("    .byte $01, $01, $A8, $92, $10, $05, $03, $FF\n"));
+    assert!(!once.contains(".word"));
+    assert_eq!(
+        a7800::to_ca65(&frames, Some(20), "song"),
+        Err(a7800::Error::Loop { frame: 20 })
+    );
+}
+
+/// A tracker song for the TIA: one note on the first channel, then a note off.
+fn tia_song() -> Song {
+    let row = |note, instrument| Row {
+        note,
+        instrument,
+        volume: None,
+        effects: vec![None],
+    };
+    let patterns = [
+        vec![row(Note::Pitch(57), Some(Id(0))), row(Note::Off, None)],
+        vec![Row::default(); 2],
+    ]
+    .into_iter()
+    .map(|rows| BTreeMap::from([(Id(0), rows)]))
+    .collect();
+    Song {
+        version: SCHEMA,
+        engine: ENGINE,
+        render_profile: RenderProfile::A2600Ntsc,
+        target: System::A2600,
+        expansion: Expansion::None,
+        pwm_rate: None,
+        instruments: BTreeMap::from([(
+            Id(0),
+            Instrument::Tia(TiaInstrument {
+                waveform: 12,
+                volume: 12,
+                macros: BTreeMap::new(),
+            }),
+        )]),
+        samples: BTreeMap::new(),
+        subsongs: vec![Subsong {
+            speed: 2,
+            grooves: BTreeMap::new(),
+            orders: vec![vec![Id(0); 2]],
+            patterns,
+        }],
+        ext: toml::Table::new(),
+    }
+}
+
+#[test]
+fn a_tia_song_of_the_tracker_becomes_a_stream() {
+    let compiled = tia::compile(&tia_song(), 0, compiler::Options::default()).unwrap();
+    let frames = a7800::tia_frames(&compiled);
+    assert_eq!(frames.len(), compiled.fields.len());
+    assert!(frames.iter().all(|frame| frame.pokey.is_empty()));
+    // A4 on AUDC 12 is 3,579,545 / 114 / 6 / 12 = 436.1 Hz: AUDF 11.
+    assert_eq!(
+        frames[0].tia,
+        [
+            tia_write(TiaRegister::Audc0, 12),
+            tia_write(TiaRegister::Audf0, 11),
+            tia_write(TiaRegister::Audv0, 12),
+        ]
+    );
+    let stream = a7800::pack(&frames, compiled.loop_field, ORIGIN).unwrap();
+    assert_eq!(stream[..7], [0x30, 0, 12, 2, 11, 4, 12]);
+    let replayed = a7800::read_frames(&stream, ORIGIN, frames.len());
+    for (frame, field) in replayed.iter().zip(&compiled.fields) {
+        assert_eq!(&frame.tia, field);
+    }
+    // The note off silences the channel with one AUDV write.
+    assert!(
+        replayed
+            .iter()
+            .any(|frame| frame.tia == [tia_write(TiaRegister::Audv0, 0)])
+    );
 }
 
 #[test]

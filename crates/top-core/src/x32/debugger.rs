@@ -150,28 +150,30 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
         let m = &self.machine.sys;
         S32xDebugView {
             cut: self.cut(),
-            main: m.m.board.main_registers(),
-            sound: m.m.board.sound_registers(),
-            sh: m.x.pair.inspect(),
-            sh_retired: m.x.pair.retired(),
-            sh_private_clocks: PEER.then_some(m.x.pair.turns.clocks),
-            adapter: m.map.inspect(),
-            encoder: m.map.irq.inspect(),
-            vdp: m.x.video.regs.inspect(),
-            pwm: m.x.pwm.inspect(
-                m.map
+            main: m.md.main_registers(),
+            sound: m.md.sound_registers(),
+            sh: m.slot.island.pair.inspect(),
+            sh_retired: m.slot.island.pair.retired(),
+            sh_private_clocks: PEER.then_some(m.slot.island.pair.turns.clocks),
+            adapter: m.slot.link.map.inspect(),
+            encoder: m.slot.link.map.irq.inspect(),
+            vdp: m.slot.island.video.regs.inspect(),
+            pwm: m.slot.island.pwm.inspect(
+                m.slot
+                    .link
+                    .map
                     .sh_read_high
-                    .filter(|_| super::pwm::Pwm::sh(m.pair_comm_cycle.req())),
+                    .filter(|_| super::pwm::Pwm::sh(m.slot.link.pair_comm_cycle.req())),
             ),
-            dreq: if m.x.cooperative.active {
-                m.x.cooperative.devices.inspect()
+            dreq: if m.slot.island.cooperative.active {
+                m.slot.island.cooperative.devices.inspect()
             } else {
-                m.x.fifo.inspect()
+                m.slot.island.fifo.inspect()
             },
-            comm: m.x.pair.comm.bytes,
-            sh_transactions: m.x.pair.debug_records(),
-            md_transaction: m.comm_cycle,
-            sh_transaction: m.pair_comm_cycle,
+            comm: m.slot.island.pair.comm.bytes,
+            sh_transactions: m.slot.island.pair.debug_records(),
+            md_transaction: m.slot.link.comm_cycle,
+            sh_transaction: m.slot.link.pair_comm_cycle,
         }
     }
     /// Copy a stable memory block, including caches, SDRAM and both pages.
@@ -189,7 +191,9 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
     #[must_use]
     pub fn debug_sh_byte(&self, master: u8, address: u32) -> Option<u8> {
         let m = &self.machine.sys;
-        m.x.debug_sh_storage(&m.m.board, self.cut().edge, master, address)
+        m.slot
+            .island
+            .debug_sh_storage(&m.md, self.cut().edge, master, address)
     }
     /// Store bytes in the RAM of an SH-2 address at the current cut, as a host
     /// edit outside the machine's time. Returns whether a byte changed.
@@ -223,7 +227,8 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
             let copies = self
                 .machine
                 .sys
-                .x
+                .slot
+                .island
                 .debug_sh_copies(at)
                 .ok_or(DebugWriteMemoryError::Refused)?;
             writes.extend(copies.into_iter().map(|(id, offset)| (id, offset, value)));
@@ -325,13 +330,12 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
             }
         }
         self.validate_receipts();
-        self.machine.sys.x.video.capture = Some(alloc::boxed::Box::new(
+        self.machine.sys.slot.island.video.capture = Some(alloc::boxed::Box::new(
             super::video::Capture::new(from.edge),
         ));
         self.machine
             .sys
-            .m
-            .board
+            .md
             .begin_output(crate::MdOutput::default(), true);
         let entry = RunMark::take(exec);
         let mut publication = Publication::default();
@@ -363,15 +367,11 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
             }
             publication.md.take()
         } else {
-            self.machine
-                .sys
-                .m
-                .board
-                .publish_output(&outcome, &mut (), audio)
+            self.machine.sys.md.publish_output(&outcome, &mut (), audio)
         };
         let end = self.cut().edge;
-        self.machine.sys.x.video.capture_until(end);
-        if let Some((mars, md)) = self.machine.sys.x.video.capture.take().zip(md) {
+        self.machine.sys.slot.island.video.capture_until(end);
+        if let Some((mars, md)) = self.machine.sys.slot.island.video.capture.take().zip(md) {
             *complete &= mars.compose(md, video, layers).is_none();
         }
         outcome
@@ -427,12 +427,12 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
                 return RunOutcome::StateError(error);
             }
             let mark = RunMark::take(exec);
-            publication.md = self.machine.sys.m.board.publish_output(
+            publication.md = self.machine.sys.md.publish_output(
                 &RunOutcome::<R>::Reached(cut),
                 &mut (),
                 publication,
             );
-            let saved_mars = self.machine.sys.x.video.capture.take();
+            let saved_mars = self.machine.sys.slot.island.video.capture.take();
 
             let mut instant =
                 self.probe_pass(exec, cut.edge, cut.edge + 1, Pass::Ties, discovery.irq_at);
@@ -441,7 +441,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
                 return RunOutcome::StateError(error);
             }
 
-            self.machine.sys.x.video.capture = saved_mars;
+            self.machine.sys.slot.island.video.capture = saved_mars;
             if let Some(error) = instant.audit_error {
                 return RunOutcome::AuditError(error);
             }
@@ -776,13 +776,13 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
     ) -> Result<[crate::MasterActivity; 7], top_state::StateError> {
         self.save(saved)?;
         if publication.md.is_none() {
-            publication.md = self.machine.sys.m.board.publish_output(
+            publication.md = self.machine.sys.md.publish_output(
                 &RunOutcome::<()>::Reached(cut),
                 &mut (),
                 publication,
             );
         }
-        let mars = self.machine.sys.x.video.capture.take();
+        let mars = self.machine.sys.slot.island.video.capture.take();
         top_state::load(&mut self.machine, entry)?;
         let edge = cut.edge - 1;
         if from < edge {
@@ -818,7 +818,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
             edge,
         );
         top_state::load(&mut self.machine, saved)?;
-        self.machine.sys.x.video.capture = mars;
+        self.machine.sys.slot.island.video.capture = mars;
         Ok(activity.into_activities())
     }
 }

@@ -417,11 +417,7 @@ fn all_forms_sweep_real_producer_edges_and_confirm_sram() {
 
 fn rv_wait(id: u64) -> System<S32x> {
     let mut sys = live_cart_machine(id, &[0x3039, 0x0088, 0x0100, 0x60fe]);
-    sys.machine
-        .sys
-        .m
-        .board
-        .start_writer(0xff_1000, 0xff_fff0, 147);
+    sys.machine.sys.md.start_writer(0xff_1000, 0xff_fff0, 147);
     sys
 }
 #[test]
@@ -447,7 +443,7 @@ fn invalid_files_and_positional_images_leave_the_live_cut_unchanged() {
         assert_eq!(hash(&mut dest), before);
     }
     // The writer recomputes framing/checksums: these are semantic refusals.
-    source.machine.sys.irq_edges[0] = Some(source.cut().edge - 1);
+    source.machine.sys.slot.link.irq_edges[0] = Some(source.cut().edge - 1);
     let invalid = file_image(&source);
     assert_eq!(
         dest.load_file(&invalid, &mut tools),
@@ -666,13 +662,13 @@ fn all_forms_preserve_pwm_long_status_halves_and_stopped_timer() {
 fn file_preserves_session_metadata_and_both_sci_profiles() {
     fn profile<const LINK: bool>() {
         let mut source = machine_profile::<LINK>(false, 1);
-        source.machine.sys.fixture_endpoints = false;
+        source.machine.sys.slot.harness.fixture_endpoints = false;
         run(&mut source, &mut Play, 1_003);
         let mut tools = source.file_tools(0).unwrap();
         let mut bytes = vec![0; tools.size_bound()];
         let n = source.save_file(&mut bytes, &mut tools).unwrap();
         let mut dest = machine_profile::<LINK>(false, 2);
-        dest.machine.sys.fixture_endpoints = false;
+        dest.machine.sys.slot.harness.fixture_endpoints = false;
         let mut tools = dest.file_tools(0).unwrap();
         dest.load_file(&bytes[..n], &mut tools).unwrap();
         assert_eq!(hash(&mut source), hash(&mut dest));
@@ -808,7 +804,7 @@ impl crate::Rewind for Breaks {
 fn debugger_reads_sh_sdram_mirrors() {
     let mut sys = machine(false, 1);
     let samples = [(0, 0x31), (0x1000, 0x72), (0x3_ffff, 0xa5)];
-    sys.machine.sys.x.pair.blocks_mut(|block| {
+    sys.machine.sys.slot.island.pair.blocks_mut(|block| {
         if block.id().path == *b"X32 " && block.id().key == 1 {
             for (offset, byte) in samples {
                 assert!(block.write(offset as usize, &[byte]));
@@ -1016,7 +1012,7 @@ fn debugger_same_edge_activity_survives_fast_cartridge_rom() {
             },
             false,
         );
-        assert_eq!(sys.machine.sys.x.pair.fast_cartridge_rom, fast);
+        assert_eq!(sys.machine.sys.slot.island.pair.fast_cartridge_rom, fast);
         let mut exec = Inspect::trace(CommWrite, TableKind::Fast);
         exec.stopping = true;
         let RunOutcome::Stopped { cut, stops } = sys.run_stoppable(
@@ -1278,23 +1274,22 @@ fn banked_file_replay_keeps_the_two_bus_ends_separate() {
         let mut source = live_cart_machine(2, &writer);
         let mut dest = live_cart_machine(3, &writer);
         run(&mut source, &mut Play, grant);
-        let before = source.machine.sys.m.board.seed();
+        let before = source.machine.sys.md.seed();
         run(&mut source, &mut Play, cut);
         let bytes = file_image(&source);
         let mut tools = dest.file_tools(0).unwrap();
         dest.load_file(&bytes, &mut tools).unwrap();
         assert_eq!(hash(&mut source), hash(&mut dest), "cut {cut}");
         if cut == grant + 2 {
-            let good = source.machine.sys.m.board.seed();
+            let good = source.machine.sys.md.seed();
             source
                 .machine
                 .sys
-                .m
-                .board
+                .md
                 .load_scalars(&good.with_pregrant_reservation(&before));
             let corrupt = file_image(&source);
             assert!(dest.load_file(&corrupt, &mut tools).is_err());
-            source.machine.sys.m.board.load_scalars(&good);
+            source.machine.sys.md.load_scalars(&good);
         }
         run(&mut source, &mut Play, 80_000);
         run(&mut dest, &mut Play, 80_000);
@@ -1368,7 +1363,8 @@ fn cooperative_file_resumes_a_pending_sh_word() {
         ));
         if a.machine
             .sys
-            .x
+            .slot
+            .island
             .cooperative
             .turns
             .cpu

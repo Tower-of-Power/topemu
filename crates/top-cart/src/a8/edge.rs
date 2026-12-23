@@ -3,7 +3,7 @@
 
 use top_time::Time;
 
-use super::Cartridge;
+use super::{Cartridge, Window};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Select {
@@ -106,6 +106,15 @@ impl Slot {
         match self {
             Self::Empty => Driven::OPEN,
             Self::Mounted(cart) => cart.peek(address),
+        }
+    }
+
+    /// The mounted unit's [`Cartridge::window`].
+    #[must_use]
+    pub fn window(&self, address: u16) -> Option<Window> {
+        match self {
+            Self::Empty => None,
+            Self::Mounted(cart) => cart.window(address),
         }
     }
 }

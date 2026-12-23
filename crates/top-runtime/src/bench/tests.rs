@@ -233,6 +233,60 @@ fn host_timing_changes_neither_states_nor_log() {
     assert_eq!(jittery.2, seats);
 }
 
+fn assert_prefix<T: PartialEq + std::fmt::Debug>(short: &[T], long: &[T]) {
+    assert!(short.len() <= long.len());
+    assert_eq!(short, &long[..short.len()]);
+}
+
+#[test]
+fn early_starts_change_neither_states_nor_log() {
+    let play = |early: bool| {
+        let script = [
+            (3, START, true),
+            (4, START, false),
+            (9, Control::Gamepad(0, Button::A), true),
+            (30, Control::Gamepad(0, Button::A), false),
+        ];
+        // Machines of one rate stand together at every instant.
+        let rig = Rig::new(&[60, 60], &script, both(), |_, _| Duration::ZERO);
+        rig.run(BenchCommand::SetEarlyStarts(early));
+        rig.players[0].stop_after(40);
+        rig.run(BenchCommand::Resume);
+        rig.players[0].wait_for_stop();
+        assert!(rig.bench.state().paused);
+        let Ok(BenchReply::Log(log)) = rig.command(BenchCommand::TakeLog) else {
+            panic!("no log")
+        };
+        let seats: Vec<_> = rig
+            .players
+            .iter()
+            .map(|p| {
+                let pads: Vec<_> = p.pads.try_iter().collect();
+                let digests = p.digests.lock().unwrap().clone();
+                (pads, digests)
+            })
+            .collect();
+        (log, seats, rig.bench.state().turns)
+    };
+    let (log, seats, turns) = play(false);
+    let (early_log, early_seats, early_turns) = play(true);
+    // With early starts the stop pauses the bench behind the turns that
+    // began beside the stopped one, so it may stand one turn further. Up to
+    // where the one-thread run stands, the two are the same run.
+    assert!(turns > 60, "{turns}");
+    assert!(
+        (turns..=turns + 1).contains(&early_turns),
+        "{turns} {early_turns}"
+    );
+    assert_prefix(log.records(), early_log.records());
+    assert!(!log.records().is_empty());
+    for ((pads, digests), (early_pads, early_digests)) in seats.iter().zip(&early_seats) {
+        assert_prefix(pads, early_pads);
+        assert_prefix(digests, early_digests);
+        assert!(digests.len() > 30);
+    }
+}
+
 #[test]
 fn a_tap_between_two_fields_of_a_slower_machine_is_kept_for_it() {
     // The polls are at the instants of the fast machine. The slow one is not
@@ -582,6 +636,7 @@ fn native_seat(save: Option<&[u8]>) -> FieldSeat {
         saves: Vec::new(),
         pce_save_dir: None,
         refused: Vec::new(),
+        content: Vec::new(),
     };
     let (seat, _) = FieldSeat::open(opened, "md".into(), [1; 32], [2; 32]).unwrap();
     seat

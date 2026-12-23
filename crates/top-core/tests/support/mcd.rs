@@ -17,7 +17,10 @@ fn machine(rom: Vec<u8>, id: u64) -> System<MdCd> {
 }
 
 fn mounted_media(m: &System<MdCd>) -> &CdToc {
-    m.machine.sys.config.media(m.machine.sys.c.inserted)
+    m.machine
+        .sys
+        .config
+        .media(m.machine.sys.expansion.island.c.inserted)
 }
 
 pub(super) fn digest(m: &mut System<MdCd>) -> crate::StateHash {
@@ -63,7 +66,7 @@ fn six_button_reacquires_during_continuous_polling() {
             RunOutcome::Reached(cut)
         );
         for m in [&mut play, &mut exact] {
-            let gate = &mut m.machine.sys.c.gate;
+            let gate = &mut m.machine.sys.expansion.island.c.gate;
             assert_eq!(
                 gate.register(Port::Main, 0x20, &CycleReq::default(), 0),
                 Ok(expected)
@@ -90,7 +93,7 @@ fn palette_dma_sustains_one_word_per_slot() {
         RunOutcome::Reached(cut)
     );
     for m in [&mut play, &mut exact] {
-        let gate = &mut m.machine.sys.c.gate;
+        let gate = &mut m.machine.sys.expansion.island.c.gate;
         let mut read = |offset| {
             gate.register(Port::Main, offset, &CycleReq::default(), 0)
                 .unwrap()
@@ -138,8 +141,14 @@ fn authored_upload_command_and_iack() {
         );
         if cut == Time::md(75_436) || cut == Time::md(75_437) {
             let held = cut.edge == 75_436;
-            assert_eq!(play.machine.sys.c.cpu.held_in_reset(), held);
-            assert_eq!(play.machine.sys.c.lines.awaiting_release, held);
+            assert_eq!(
+                play.machine.sys.expansion.island.c.cpu.held_in_reset(),
+                held
+            );
+            assert_eq!(
+                play.machine.sys.expansion.island.c.lines.awaiting_release,
+                held
+            );
         }
         let mut slot = play.slot();
         play.save(&mut slot).unwrap();
@@ -163,7 +172,7 @@ fn authored_upload_command_and_iack() {
         assert_eq!(digest(&mut play), digest(&mut restored));
         play = restored;
     }
-    let c = &mut play.machine.sys.c;
+    let c = &mut play.machine.sys.expansion.island.c;
     assert_eq!(&c.ram.bytes()[..8], &[0, 7, 0xff, 0xf0, 0, 0, 0, 0x80]);
     assert_eq!(c.lines.reset.released, Some(23_416));
     for bank in 0..4 {
@@ -491,12 +500,12 @@ fn pal_reverse_rank_phases_replay_native_output_and_effects() {
     assert_eq!(a, audio);
     assert!(!v.0.is_empty() && !a.0.is_empty());
     assert_eq!(
-        &play.machine.sys.c.ram.bytes()[0x1fe..0x202],
-        &exact.machine.sys.c.ram.bytes()[0x1fe..0x202]
+        &play.machine.sys.expansion.island.c.ram.bytes()[0x1fe..0x202],
+        &exact.machine.sys.expansion.island.c.ram.bytes()[0x1fe..0x202]
     );
     assert_eq!(
-        &whole.machine.sys.c.ram.bytes()[0x1fe..0x202],
-        &exact.machine.sys.c.ram.bytes()[0x1fe..0x202]
+        &whole.machine.sys.expansion.island.c.ram.bytes()[0x1fe..0x202],
+        &exact.machine.sys.expansion.island.c.ram.bytes()[0x1fe..0x202]
     );
     assert!(
         reference
@@ -664,22 +673,30 @@ fn timer_expiry_and_iack_share_an_edge() {
         data: 8,
         ..CycleReq::default()
     };
-    board.c.gate.register(Port::Sub, 0x32, &write, 0).unwrap();
     board
+        .expansion
+        .island
+        .c
+        .gate
+        .register(Port::Sub, 0x32, &write, 0)
+        .unwrap();
+    board
+        .expansion
+        .island
         .c
         .gate
         .register(Port::Sub, 0x30, &CycleReq { data: 1, ..write }, 0)
         .unwrap();
-    board.c.gate.tick(3072);
-    assert_eq!(board.c.gate.level(), 3);
+    board.expansion.island.c.gate.tick(3072);
+    assert_eq!(board.expansion.island.c.gate.level(), 3);
     let edge = 6144;
-    board.c.cycle = Transaction::posted(CycleReq {
+    board.expansion.island.c.cycle = Transaction::posted(CycleReq {
         kind: CycleKind::Iack,
         addr: 6,
         request: cd(edge - 16),
         ..write
     });
-    assert!(board.c.cycle.grant(
+    assert!(board.expansion.island.c.cycle.grant(
         0,
         Timing {
             grant: edge - 16,
@@ -702,9 +719,9 @@ fn timer_expiry_and_iack_share_an_edge() {
     board
         .settle::<false, _>(&mut exec, &time, cd(edge), 0, true, false, &mut window)
         .unwrap();
-    assert_eq!(board.c.gate.level(), 0);
-    board.c.gate.tick(edge);
-    assert_eq!(board.c.gate.level(), 3);
+    assert_eq!(board.expansion.island.c.gate.level(), 0);
+    board.expansion.island.c.gate.tick(edge);
+    assert_eq!(board.expansion.island.c.gate.level(), 3);
 }
 
 fn main_req(addr: u32, size: top_bus::Size, data: u32) -> CycleReq {
@@ -787,12 +804,12 @@ fn int2_request_needs_ien2() {
 
 /// Give the Sub a granted cycle whose effect falls at `edge`.
 fn sub_cycle(board: &mut CdMachine, req: CycleReq, edge: u64) {
-    board.c.cycle = Transaction::posted(CycleReq {
+    board.expansion.island.c.cycle = Transaction::posted(CycleReq {
         master: sub::SUB,
         request: cd(edge - 16),
         ..req
     });
-    assert!(board.c.cycle.grant(
+    assert!(board.expansion.island.c.cycle.grant(
         0,
         Timing {
             grant: edge - 16,
@@ -830,8 +847,16 @@ fn res0_is_immediately_ready_and_strict_stops_only_on_the_write() {
     board
         .settle::<false, _>(&mut exec, &time, cd(edge), 0, true, false, &mut window)
         .unwrap();
-    let read =
-        |board: &mut CdMachine, at| board.c.gate.register(Port::Sub, 0, &status, at).unwrap() & 1;
+    let read = |board: &mut CdMachine, at| {
+        board
+            .expansion
+            .island
+            .c
+            .gate
+            .register(Port::Sub, 0, &status, at)
+            .unwrap()
+            & 1
+    };
     assert_eq!(read(board, edge), 1);
     assert_eq!(read(board, edge + 4), 1);
     board.config.strict = true;
@@ -846,6 +871,8 @@ fn res0_is_immediately_ready_and_strict_stops_only_on_the_write() {
     };
     assert_eq!(
         board
+            .expansion
+            .island
             .c
             .gate
             .register(Port::Sub, 0, &word, edge + 16)
@@ -883,7 +910,7 @@ fn res0_cdda_stem_uses_the_drive_domain() {
     }
     let mut system = machine(loop_rom(), 1);
     let board = &mut system.machine.sys;
-    board.c.stream.held = [123, -456];
+    board.expansion.island.c.stream.held = [123, -456];
     let at = cd(4096);
     let time = DomainTimebase::new(board.config.epoch);
     let expected = Time::drive(board.config.drive.align_up(time, at));
@@ -925,6 +952,8 @@ fn res0_resets_peripherals_and_keeps_main_latches_and_memories() {
         (Port::Sub, 0x4e, 0xffff),
     ] {
         board
+            .expansion
+            .island
             .c
             .gate
             .register(port, offset, &write(0, data), 0)
@@ -932,26 +961,32 @@ fn res0_resets_peripherals_and_keeps_main_latches_and_memories() {
     }
     for i in 0..8 {
         board
+            .expansion
+            .island
             .c
             .gate
             .register(Port::Main, 0x10 + i * 2, &write(0, 0xa000 + i), 0)
             .unwrap();
         board
+            .expansion
+            .island
             .c
             .gate
             .register(Port::Sub, 0x20 + i * 2, &write(0, 0xb000 + i), 0)
             .unwrap();
     }
     board
+        .expansion
+        .island
         .c
         .gate
         .register(Port::Main, 0, &write(0, 0x0102), 0)
         .unwrap();
-    board.c.gate.publish_subcode(&[0x5a; 96]);
-    board.c.gate.drive_irq |= 0x30;
-    board.c.gate.tick(4);
-    assert_eq!(board.c.gate.level(), 6);
-    board.c.gate.word.command(Port::Main, 2);
+    board.expansion.island.c.gate.publish_subcode(&[0x5a; 96]);
+    board.expansion.island.c.gate.drive_irq |= 0x30;
+    board.expansion.island.c.gate.tick(4);
+    assert_eq!(board.expansion.island.c.gate.level(), 6);
+    board.expansion.island.c.gate.word.command(Port::Main, 2);
     for (offset, value) in [
         (0x58, 7),
         (0x5a, 0x1234),
@@ -963,33 +998,49 @@ fn res0_resets_peripherals_and_keeps_main_latches_and_memories() {
         (0x66, 0x88),
     ] {
         board
+            .expansion
+            .island
             .c
             .gate
             .graphics
             .register(offset, &write(0, value), 0, true, false)
             .unwrap();
     }
-    assert!(board.c.gate.graphics.active());
-    program_cdc(&mut board.c, edge - 16, 7, 1, &[2, 0, 0, 0, 0, 0]);
-    assert!(board.c.cdc.next.is_some());
-    board.c.cdd.register(0x36, &write(0, 4), 0, false).unwrap();
+    assert!(board.expansion.island.c.gate.graphics.active());
+    program_cdc(
+        &mut board.expansion.island.c,
+        edge - 16,
+        7,
+        1,
+        &[2, 0, 0, 0, 0, 0],
+    );
+    assert!(board.expansion.island.c.cdc.next.is_some());
     board
+        .expansion
+        .island
+        .c
+        .cdd
+        .register(0x36, &write(0, 4), 0, false)
+        .unwrap();
+    board
+        .expansion
+        .island
         .c
         .cdd
         .register(0x34, &write(0, 0x02a2), 0, false)
         .unwrap();
-    board.c.stream.gain = 42;
+    board.expansion.island.c.stream.gain = 42;
     for ram in [
-        &mut board.c.ram,
-        &mut board.c.word,
-        &mut board.c.bram,
-        &mut board.c.buffer,
+        &mut board.expansion.island.c.ram,
+        &mut board.expansion.island.c.word,
+        &mut board.expansion.island.c.bram,
+        &mut board.expansion.island.c.buffer,
     ] {
         assert!(ram.set(0x100, 0x5a));
     }
     let cpu_hash = |board: &CdMachine| {
         let mut h = top_state::Xxh64::new(0);
-        board.c.cpu_image().put(&mut h);
+        board.expansion.island.c.cpu_image().put(&mut h);
         h.finish()
     };
     let cpu = cpu_hash(board);
@@ -1002,13 +1053,15 @@ fn res0_resets_peripherals_and_keeps_main_latches_and_memories() {
     board
         .settle::<false, _>(&mut exec, &t, cd(edge - 1), 0, true, false, &mut window)
         .unwrap();
-    assert_eq!(board.c.gate.level(), 6);
+    assert_eq!(board.expansion.island.c.gate.level(), 6);
     board
         .settle::<false, _>(&mut exec, &t, cd(edge), 0, true, false, &mut window)
         .unwrap();
     assert_eq!(cpu_hash(board), cpu);
     let mut rd = |port, offset| {
         board
+            .expansion
+            .island
             .c
             .gate
             .register(
@@ -1040,15 +1093,18 @@ fn res0_resets_peripherals_and_keeps_main_latches_and_memories() {
         assert_eq!(rd(Port::Sub, offset), 0);
     }
     assert_eq!(rd(Port::Main, 0) & 0x100, 0x100);
-    assert_eq!(board.c.gate.deadline(), None);
-    assert_eq!(board.c.gate.level(), 0);
-    assert_eq!(board.c.gate.drive_irq, 0);
+    assert_eq!(board.expansion.island.c.gate.deadline(), None);
+    assert_eq!(board.expansion.island.c.gate.level(), 0);
+    assert_eq!(board.expansion.island.c.gate.drive_irq, 0);
     for offset in [0x68, 0x100, 0x102, 0x17e] {
-        assert_eq!(board.c.gate.read_subcode(offset, false), Ok(0));
+        assert_eq!(
+            board.expansion.island.c.gate.read_subcode(offset, false),
+            Ok(0)
+        );
     }
     for offset in (0x58..=0x66).step_by(2) {
         assert_eq!(
-            board.c.gate.graphics.register(
+            board.expansion.island.c.gate.graphics.register(
                 offset,
                 &CycleReq {
                     kind: CycleKind::Read,
@@ -1061,10 +1117,10 @@ fn res0_resets_peripherals_and_keeps_main_latches_and_memories() {
             Ok(0)
         );
     }
-    assert!(!board.c.gate.graphics.active());
+    assert!(!board.expansion.island.c.gate.graphics.active());
     for (offset, expected) in [(4, 0), (8, 0xffff), (10, 0xffff)] {
         assert_eq!(
-            board.c.cdc.register(
+            board.expansion.island.c.cdc.register(
                 Port::Sub,
                 offset,
                 &CycleReq {
@@ -1077,10 +1133,10 @@ fn res0_resets_peripherals_and_keeps_main_latches_and_memories() {
             Ok(expected)
         );
     }
-    assert!(!board.c.cdc.irq());
-    assert_eq!(board.c.cdc.next, None);
+    assert!(!board.expansion.island.c.cdc.irq());
+    assert_eq!(board.expansion.island.c.cdc.next, None);
     assert_eq!(
-        board.c.cdd.register(
+        board.expansion.island.c.cdd.register(
             0x36,
             &CycleReq {
                 kind: CycleKind::Read,
@@ -1100,7 +1156,7 @@ fn res0_resets_peripherals_and_keeps_main_latches_and_memories() {
             0
         };
         assert_eq!(
-            board.c.cdd.register(
+            board.expansion.island.c.cdd.register(
                 offset,
                 &CycleReq {
                     kind: CycleKind::Read,
@@ -1112,27 +1168,38 @@ fn res0_resets_peripherals_and_keeps_main_latches_and_memories() {
             Ok(expected)
         );
     }
-    assert_eq!(board.c.stream.gain, 1024);
-    assert_eq!(board.c.cdd.gain_target, 1024);
-    for ram in [&board.c.ram, &board.c.word, &board.c.bram, &board.c.buffer] {
+    assert_eq!(board.expansion.island.c.stream.gain, 1024);
+    assert_eq!(board.expansion.island.c.cdd.gain_target, 1024);
+    for ram in [
+        &board.expansion.island.c.ram,
+        &board.expansion.island.c.word,
+        &board.expansion.island.c.bram,
+        &board.expansion.island.c.buffer,
+    ] {
         assert_eq!(ram.bytes()[0x100], 0x5a);
     }
     // RES0 erased the request without erasing Main IFL2; enabling cannot revive it.
     board
+        .expansion
+        .island
         .c
         .gate
         .register(Port::Sub, 0x32, &write(0, 4), edge)
         .unwrap();
-    assert_eq!(board.c.gate.level(), 0);
+    assert_eq!(board.expansion.island.c.gate.level(), 0);
     board
+        .expansion
+        .island
         .c
         .gate
         .register(Port::Main, 0, &write(0, 0x0102), edge)
         .unwrap();
-    assert_eq!(board.c.gate.level(), 2);
-    board.c.gate.iack(2);
+    assert_eq!(board.expansion.island.c.gate.level(), 2);
+    board.expansion.island.c.gate.iack(2);
     assert_eq!(
         board
+            .expansion
+            .island
             .c
             .gate
             .register(
@@ -1196,8 +1263,8 @@ fn mailbox_read_racing_its_write_samples_old_data() {
             },
             4
         ));
-        board.crossings[0] = Crossing {
-            word: board.c.gate.word,
+        board.expansion.link.crossings[0] = Crossing {
+            word: board.expansion.island.c.gate.word,
             cycle,
             address: read.addr,
             select: 0,
@@ -1219,7 +1286,12 @@ fn mailbox_read_racing_its_write_samples_old_data() {
         .unwrap();
     assert_eq!(window.effects[0].map(|(_, value)| value), Some(0));
     assert_eq!(
-        board.c.gate.register(Port::Main, 0x20, &read, edge),
+        board
+            .expansion
+            .island
+            .c
+            .gate
+            .register(Port::Main, 0x20, &read, edge),
         Ok(0x4321)
     );
 }
@@ -1238,7 +1310,7 @@ fn main_observes_sub_status_cleared_between_two_publications() {
     }
     let build = |id| {
         let mut m = machine(rom.clone(), id);
-        let c = &mut m.machine.sys.c;
+        let c = &mut m.machine.sys.expansion.island.c;
         c.gate.released = true;
         c.gate.requested = false;
         assert!(c.ram.set16(0, 7));
@@ -1278,7 +1350,7 @@ fn main_observes_sub_status_cleared_between_two_publications() {
         RunOutcome::Reached(cut)
     );
     let read = |system: &mut System<MdCd>, offset| {
-        system.machine.sys.c.gate.register(
+        system.machine.sys.expansion.island.c.gate.register(
             Port::Main,
             offset,
             &CycleReq {
@@ -1310,7 +1382,7 @@ fn main_observes_sub_flag_set_and_cleared_in_one_line() {
         }
         let build = |id| {
             let mut m = machine(rom.clone(), id);
-            let c = &mut m.machine.sys.c;
+            let c = &mut m.machine.sys.expansion.island.c;
             c.gate.released = true;
             c.gate.requested = false;
             assert!(c.ram.set16(0, 7));
@@ -1338,7 +1410,7 @@ fn main_observes_sub_flag_set_and_cleared_in_one_line() {
             RunOutcome::Reached(cut)
         );
         for (name, system) in [("Exact", &mut exact), ("Play", &mut play)] {
-            let command = system.machine.sys.c.gate.register(
+            let command = system.machine.sys.expansion.island.c.gate.register(
                 Port::Main,
                 0x10,
                 &CycleReq {
@@ -1431,7 +1503,7 @@ fn sub_samples_a_coincident_sres_release_on_its_next_edge() {
             }
             for m in [&play, &exact] {
                 assert_eq!(
-                    m.machine.sys.c.lines.reset.released,
+                    m.machine.sys.expansion.island.c.lines.reset.released,
                     Some(after),
                     "{phase} {pad}"
                 );
@@ -1514,8 +1586,13 @@ fn word_ram_handoff_and_dma() {
         assert_eq!(digest(&mut fast), digest(&mut exact));
         assert_eq!(video.0.len(), exact_video.0.len(), "{cut:?}");
         assert_eq!(audio.0.len(), exact_audio.0.len(), "{cut:?}");
-        let pending = observe_word_wait(&exact.machine.sys.c, &mut held, &mut woken);
-        let play_pending = observe_word_wait(&play.machine.sys.c, &mut play_held, &mut play_woken);
+        let pending =
+            observe_word_wait(&exact.machine.sys.expansion.island.c, &mut held, &mut woken);
+        let play_pending = observe_word_wait(
+            &play.machine.sys.expansion.island.c,
+            &mut play_held,
+            &mut play_woken,
+        );
         let mut tools = exact.cd_file_tools().unwrap();
         let mut bytes = alloc::vec![0;tools.size_bound()];
         if pending {
@@ -1618,7 +1695,7 @@ fn check_word_results(trace: &Trace, machine: &mut CdMachine) {
         .collect();
     assert_eq!(uncontended, [16, 16]);
     assert_eq!(held_writes, [(6_756, 13_432)]);
-    let c = &mut machine.c;
+    let c = &mut machine.expansion.island.c;
     for (offset, expected) in [
         (0x10, 0xface),
         (0x12, 0xabcd),
@@ -1640,7 +1717,7 @@ fn check_word_results(trace: &Trace, machine: &mut CdMachine) {
         .map(|(_, e)| (e.addr, e.sampled))
         .collect();
     assert_eq!(dma, [(0x60_0000, 0), (0x60_0002, 0xabcd)]);
-    assert_eq!(machine.dma_latch, 0x3456);
+    assert_eq!(machine.expansion.link.dma_latch, 0x3456);
 }
 
 #[test]
@@ -1846,10 +1923,10 @@ fn refresh_and_dtack_release_grids() {
     let mut system = machine(loop_rom(), 1);
     let board = &mut system.machine.sys;
     board.config.word = profile;
-    board.c.gate.released = true;
-    board.c.gate.word.command(Port::Main, 2);
+    board.expansion.island.c.gate.released = true;
+    board.expansion.island.c.gate.word.command(Port::Main, 2);
     let hold = |board: &mut CdMachine| {
-        board.c.cycle = Transaction::posted(CycleReq {
+        board.expansion.island.c.cycle = Transaction::posted(CycleReq {
             master: sub::SUB,
             request: cd(0),
             addr: 0x80004,
@@ -1858,7 +1935,7 @@ fn refresh_and_dtack_release_grids() {
             data: 0xcafe,
             ..CycleReq::default()
         });
-        assert!(board.c.cycle.grant(
+        assert!(board.expansion.island.c.cycle.grant(
             0,
             Timing {
                 grant: 0,
@@ -1875,15 +1952,15 @@ fn refresh_and_dtack_release_grids() {
         board.split_port().1.wake_word::<false>(&time, cd(32)),
         Err((cd(32), Unknown::WordRam.into()))
     );
-    assert_eq!(board.c.cycle.timing().end, None);
+    assert_eq!(board.expansion.island.c.cycle.timing().end, None);
     board.config.strict = false;
     board
         .split_port()
         .1
         .wake_word::<false>(&time, cd(32))
         .unwrap();
-    assert_eq!(board.c.lines.arbitration, Some(40));
-    assert_eq!(board.c.cycle.pending_effect(), Some(44));
+    assert_eq!(board.expansion.island.c.lines.arbitration, Some(40));
+    assert_eq!(board.expansion.island.c.cycle.pending_effect(), Some(44));
     // A release on an arbiter edge outside refresh starts there (at or
     // after), and DTACK is sampled on the next Sub edge (strictly after).
     hold(board);
@@ -1892,8 +1969,8 @@ fn refresh_and_dtack_release_grids() {
         .1
         .wake_word::<false>(&time, cd(20))
         .unwrap();
-    assert_eq!(board.c.lines.arbitration, Some(20));
-    assert_eq!(board.c.cycle.pending_effect(), Some(24));
+    assert_eq!(board.expansion.island.c.lines.arbitration, Some(20));
+    assert_eq!(board.expansion.island.c.cycle.pending_effect(), Some(24));
 }
 
 #[test]
@@ -1902,7 +1979,7 @@ fn main_word_ram_effect_racing_ret_keeps_its_grant_view() {
     let mut system = machine(loop_rom(), 1);
     let board = &mut system.machine.sys;
     let time = DomainTimebase::new(board.config.epoch);
-    board.c.gate.word.command(Port::Main, 2);
+    board.expansion.island.c.gate.word.command(Port::Main, 2);
     let write = CycleReq {
         kind: CycleKind::Write,
         ..main_req(0x60_0000, Size::Word, 0xbeef)
@@ -1929,13 +2006,13 @@ fn main_word_ram_effect_racing_ret_keeps_its_grant_view() {
     );
     // Granted while Sub owned both banks; Sub then returns them with RET=1.
     let crossing = Crossing {
-        word: board.c.gate.word,
+        word: board.expansion.island.c.gate.word,
         cycle,
         address: write.addr,
         select,
         dtack,
     };
-    board.c.gate.word.command(Port::Sub, 1);
+    board.expansion.island.c.gate.word.command(Port::Sub, 1);
     board.config.strict = true;
     assert_eq!(
         board
@@ -1952,12 +2029,12 @@ fn main_word_ram_effect_racing_ret_keeps_its_grant_view() {
             .main_effect::<false>(crossing, 0, false),
         Ok(0)
     );
-    assert_eq!(&board.c.word.bytes()[..2], &[0, 0]);
+    assert_eq!(&board.expansion.island.c.word.bytes()[..2], &[0, 0]);
     // In 1M a read granted on bank 0 keeps that bank when Sub swaps before
     // its effect (ADR-0002 §4.3 grant latch, U-0021).
-    assert!(board.c.word.set16(0, 0x0b00));
-    assert!(board.c.word.set16(2, 0x0b01));
-    board.c.gate.word.command(Port::Sub, 4);
+    assert!(board.expansion.island.c.word.set16(0, 0x0b00));
+    assert!(board.expansion.island.c.word.set16(2, 0x0b01));
+    board.expansion.island.c.gate.word.command(Port::Sub, 4);
     let read = Transaction::posted(CycleReq {
         kind: CycleKind::Read,
         ..write
@@ -1974,11 +2051,11 @@ fn main_word_ram_effect_racing_ret_keeps_its_grant_view() {
         4
     ));
     let crossing = Crossing {
-        word: board.c.gate.word,
+        word: board.expansion.island.c.gate.word,
         cycle,
         ..crossing
     };
-    board.c.gate.word.command(Port::Sub, 5);
+    board.expansion.island.c.gate.word.command(Port::Sub, 5);
     board.config.strict = true;
     assert_eq!(
         board
@@ -1999,7 +2076,7 @@ fn main_word_ram_effect_racing_ret_keeps_its_grant_view() {
 
 #[test]
 fn debugger_sub_view_follows_an_access_in_flight_across_a_mode_change() {
-    let (_, mut board, ..) = machine(loop_rom(), 1).machine.sys.into_parts();
+    let mut board = machine(loop_rom(), 1).machine.sys.expansion.island;
     // $080000 reads this word in 2M. In 1M it is a dot-image cell.
     assert!(board.c.word.set16(0, 0x1234));
     board.c.cycle = Transaction::default();
@@ -2041,7 +2118,7 @@ fn debugger_sub_view_follows_an_access_in_flight_across_a_mode_change() {
 #[test]
 fn blocked_sub_read_holds_until_dmna_and_samples_released_data() {
     let mut system = machine(loop_rom(), 1);
-    let c = &mut system.machine.sys.c;
+    let c = &mut system.machine.sys.expansion.island.c;
     // Vectors, then MOVE.W $080006,D0; MOVE.W D0,$FF8020; BRA.S *.
     for (at, word) in [
         (0, 7),
@@ -2065,7 +2142,7 @@ fn blocked_sub_read_holds_until_dmna_and_samples_released_data() {
         system.run_until(&mut Play, held, &mut system.slot()),
         RunOutcome::Reached(held)
     );
-    let c = &mut system.machine.sys.c;
+    let c = &mut system.machine.sys.expansion.island.c;
     // Main owns 2M Word RAM at power. The Sub read waits like a write.
     assert_eq!(c.cycle.phase(), top_bus::RecordPhase::Granted);
     assert_eq!(c.cycle.timing().end, None);
@@ -2078,12 +2155,12 @@ fn blocked_sub_read_holds_until_dmna_and_samples_released_data() {
         RunOutcome::Reached(done)
     );
     assert_eq!(
-        system
-            .machine
-            .sys
-            .c
-            .gate
-            .register(Port::Main, 0x20, &CycleReq::default(), 0),
+        system.machine.sys.expansion.island.c.gate.register(
+            Port::Main,
+            0x20,
+            &CycleReq::default(),
+            0
+        ),
         Ok(0x1234)
     );
 }
@@ -2167,8 +2244,8 @@ fn drive_mailbox_crosses_irq_and_restores_partial_reply() {
             assert_eq!(x, y, "first divergent instance at {cut:?}");
         }
         assert_eq!(digest(&mut play), digest(&mut exact));
-        assert_eq!(play.machine.sys.c.gate.level() == 4, irq);
-        let drive = &mut play.machine.sys.c.cdd;
+        assert_eq!(play.machine.sys.expansion.island.c.gate.level() == 4, irq);
+        let drive = &mut play.machine.sys.expansion.island.c.cdd;
         let req = CycleReq::default();
         if md == 1_213_333 {
             // Disc-present TOC reply (`crates/top-mcd/src/cdd.rs` §7.1). RS0 is 9,
@@ -2283,7 +2360,7 @@ fn sector_machine_with(id: u64, pos: u32, rom: Vec<u8>) -> System<MdCd> {
         toc,
     )
     .unwrap();
-    let c = &mut machine.machine.sys.c;
+    let c = &mut machine.machine.sys.expansion.island.c;
     c.cdd.acquiring(pos, 80);
     c.gate
         .register(Port::Sub, 0x32, &bus_write(0, 0x60), 0)
@@ -2332,13 +2409,16 @@ fn sector_delivery_and_fade_cross_exclusive_cuts() {
             if pos == 169 && md == 61_013 {
                 // Acquisition at D80; the 17th source pair starts at D6224.
                 // The independent 384-edge fade clock has taken 16 steps.
-                assert_eq!(play.machine.sys.c.stream.held, [1023, -1023]);
-                assert_eq!(play.machine.sys.c.stream.gain, 1008);
+                assert_eq!(
+                    play.machine.sys.expansion.island.c.stream.held,
+                    [1023, -1023]
+                );
+                assert_eq!(play.machine.sys.expansion.island.c.stream.gain, 1008);
             }
 
             assert_eq!(digest(&mut play), digest(&mut exact));
             if md > 579 {
-                let c = &play.machine.sys.c;
+                let c = &play.machine.sys.expansion.island.c;
                 assert_eq!(c.gate.level(), 6);
                 if md < 2_000_000 {
                     let sub = &mounted_media(&play).sector(pos).unwrap().subcode;
@@ -2349,7 +2429,7 @@ fn sector_delivery_and_fade_cross_exclusive_cuts() {
                 }
             }
             if md == 2_157_081 {
-                let c = &mut play.machine.sys.c;
+                let c = &mut play.machine.sys.expansion.island.c;
                 if pos < 166 {
                     let sec = &play
                         .machine
@@ -2399,7 +2479,7 @@ fn dma_odd_lengths_and_word_owner_release_survive_cuts() {
     for dest in [2, 3, 4, 5, 7] {
         let build = |id| {
             let mut s = machine(loop_rom(), id);
-            let c = &mut s.machine.sys.c;
+            let c = &mut s.machine.sys.expansion.island.c;
             assert!(c.buffer.write(0x3ffc, &[0x11, 0x22, 0x33, 0x44]));
             assert!(c.buffer.write(0, &[0x55, 0x66, 0x77, 0x88, 0x99]));
             c.pcm.bank = 3;
@@ -2443,8 +2523,8 @@ fn dma_odd_lengths_and_word_owner_release_survive_cuts() {
                 assert_eq!(digest(&mut play), digest(&mut exact));
             }
             for (record, c) in [
-                (true, &mut play.machine.sys.c),
-                (false, &mut exact.machine.sys.c),
+                (true, &mut play.machine.sys.expansion.island.c),
+                (false, &mut exact.machine.sys.expansion.island.c),
             ] {
                 if edge == 85 {
                     assert_eq!(&c.word.bytes()[8..10], &[0xbe, 0xbe]);
@@ -2482,7 +2562,7 @@ fn dma_odd_lengths_and_word_owner_release_survive_cuts() {
                 assert_eq!(digest(&mut play), digest(&mut exact));
             }
         }
-        let c = &play.machine.sys.c;
+        let c = &play.machine.sys.expansion.island.c;
         match dest {
             2 | 3 => assert_eq!(host, [0x1122, 0x3344, 0x5566, 0x7788]),
             4 => assert_eq!(
@@ -2538,7 +2618,7 @@ fn stream_work_counters() {
         );
         // Two sectors acquired. The second raw block has started; the audio
         // stream has emitted its first pairs beyond the 588 in sector one.
-        let c = &machine.machine.sys.c;
+        let c = &machine.machine.sys.expansion.island.c;
         assert_eq!(work.0[crate::measurement::CdWork::Sector as usize], 2);
         let pairs = work.0[crate::measurement::CdWork::AudioPair as usize];
         assert_eq!(
@@ -2647,7 +2727,7 @@ fn sector_arrives_mid_dma_and_subcode_publication_on_cut_edges() {
     ] {
         let build = |id| {
             let mut s = sector_machine(id, 150);
-            let c = &mut s.machine.sys.c;
+            let c = &mut s.machine.sys.expansion.island.c;
             assert!(c.buffer.fill(0, 16384, 0xa5));
             assert!(c.wave.fill(0, 65536, 0x5a));
             assert!(c.word.fill(0, 0x40000, 0x5a));
@@ -2693,8 +2773,8 @@ fn sector_arrives_mid_dma_and_subcode_publication_on_cut_edges() {
             if !programmed {
                 programmed = true;
                 for s in [&mut play, &mut exact, &mut fast] {
-                    let edge = s.machine.sys.next_sub;
-                    let c = &mut s.machine.sys.c;
+                    let edge = s.machine.sys.expansion.island.next_sub;
+                    let c = &mut s.machine.sys.expansion.island.c;
                     // IFCTRL DTEIEN|DOUTEN, DBC 1535 (1,536 bytes), DAC 0, DTTRG.
                     program_cdc(c, edge, dest, 1, &[0x42, 0xff, 0x05, 0, 0, 1]);
                     c.cdc
@@ -2704,7 +2784,15 @@ fn sector_arrives_mid_dma_and_subcode_publication_on_cut_edges() {
             }
             // The next sector's subcode lands on its drive edge, which lies
             // strictly inside MD tick `publish - 1`.
-            let published = play.machine.sys.c.gate.read_subcode(0x68, false).unwrap();
+            let published = play
+                .machine
+                .sys
+                .expansion
+                .island
+                .c
+                .gate
+                .read_subcode(0x68, false)
+                .unwrap();
             assert_eq!(published, if md >= publish { 68 } else { 98 }, "{md}");
             let mut tools = play.cd_file_tools().unwrap();
             let mut bytes = alloc::vec![0;tools.size_bound()];
@@ -2713,7 +2801,7 @@ fn sector_arrives_mid_dma_and_subcode_publication_on_cut_edges() {
             play.load_cd_file(&bytes[..n], &mut tools).unwrap();
             assert_eq!(digest(&mut play), digest(&mut exact));
         }
-        let c = &play.machine.sys.c;
+        let c = &play.machine.sys.expansion.island.c;
         let payload = &mounted_media(&play).sector(150).unwrap().raw[16..16 + 1536];
         let out: Vec<u8> = if dest == 4 {
             // Bank 0, wave offset 2 * 4 = 8.
@@ -2761,21 +2849,40 @@ fn cdc_indexed_port_flags_and_acknowledges() {
     let ar = |board: &mut CdMachine, ar: u32| {
         let lower = main_req(0xff_8005, Size::Byte, ar);
         board
+            .expansion
+            .island
             .c
             .cdc
             .register(Port::Sub, 4, &lower, 0, false)
             .unwrap()
     };
-    let rd = |board: &mut CdMachine| board.c.cdc.register(Port::Sub, 6, &word, 0, false).unwrap();
+    let rd = |board: &mut CdMachine| {
+        board
+            .expansion
+            .island
+            .c
+            .cdc
+            .register(Port::Sub, 6, &word, 0, false)
+            .unwrap()
+    };
     let wr = |board: &mut CdMachine, v: u16| {
         board
+            .expansion
+            .island
             .c
             .cdc
             .register(Port::Sub, 6, &bus_write(0, v), 0, false)
             .unwrap();
     };
-    let mode =
-        |board: &mut CdMachine, port| board.c.cdc.register(port, 4, &word, 0, false).unwrap();
+    let mode = |board: &mut CdMachine, port| {
+        board
+            .expansion
+            .island
+            .c
+            .cdc
+            .register(port, 4, &word, 0, false)
+            .unwrap()
+    };
     // AR 0 stays selected; COMIN is empty. F wraps to 0. Idle IFSTAT is FF.
     ar(board, 0);
     assert_eq!(
@@ -2790,8 +2897,10 @@ fn cdc_indexed_port_flags_and_acknowledges() {
     assert_eq!(mode(board, Port::Main) & 255, 0);
     assert_eq!(mode(board, Port::Sub) & 255, 9);
     // Destination 3, IFCTRL DTEIEN|DOUTEN, DBC 1 (two bytes), DAC 0x10, DTTRG.
-    assert!(board.c.buffer.write(0x10, &[0x12, 0x34]));
+    assert!(board.expansion.island.c.buffer.write(0x10, &[0x12, 0x34]));
     board
+        .expansion
+        .island
         .c
         .cdc
         .register(Port::Sub, 4, &bus_write(0, 0x301), 0, false)
@@ -2799,16 +2908,16 @@ fn cdc_indexed_port_flags_and_acknowledges() {
     for v in [0x42, 1, 0, 0x10, 0, 1] {
         wr(board, v);
     }
-    assert_eq!(board.c.cdc.next, Some(16));
+    assert_eq!(board.expansion.island.c.cdc.next, Some(16));
     ar(board, 1);
     // /DTBSY and /DTEN low while the transfer runs.
     assert_eq!(rd(board), 0xf5);
-    let c = &mut board.c;
+    let c = &mut board.expansion.island.c;
     c.cdc.strobe(16, &c.buffer);
     assert_eq!((c.cdc.next, mode(board, Port::Sub) >> 8), (Some(32), 3));
-    let c = &mut board.c;
+    let c = &mut board.expansion.island.c;
     c.cdc.strobe(32, &c.buffer);
-    assert!(board.c.cdc.irq());
+    assert!(board.expansion.island.c.cdc.irq());
     // Last word staged: EDT and DSR, DTEI pending, DBCH carries the borrow.
     assert_eq!(mode(board, Port::Sub) >> 8, 0xc3);
     ar(board, 1);
@@ -2817,20 +2926,30 @@ fn cdc_indexed_port_flags_and_acknowledges() {
     assert_eq!(rd(board) >> 4, 0xf);
     // Main sees the latch without consuming it; Sub consumes it once.
     assert_eq!(
-        board.c.cdc.register(Port::Main, 8, &word, 0, false),
+        board
+            .expansion
+            .island
+            .c
+            .cdc
+            .register(Port::Main, 8, &word, 0, false),
         Ok(0x1234)
     );
     assert_eq!(mode(board, Port::Main) >> 8, 0xc3);
     assert_eq!(
-        board.c.cdc.register(Port::Sub, 8, &word, 36, false),
+        board
+            .expansion
+            .island
+            .c
+            .cdc
+            .register(Port::Sub, 8, &word, 36, false),
         Ok(0x1234)
     );
     assert_eq!(mode(board, Port::Sub) >> 8, 0x83);
-    assert_eq!(board.c.cdc.next, None);
+    assert_eq!(board.expansion.island.c.cdc.next, None);
     // DTACK releases DTEI only.
     ar(board, 7);
     wr(board, 0);
-    assert!(!board.c.cdc.irq());
+    assert!(!board.expansion.island.c.cdc.irq());
     ar(board, 1);
     assert_eq!(rd(board), 0xff);
     // A decoded block raises DECI; reading STAT3 releases it, the valid
@@ -2842,40 +2961,40 @@ fn cdc_indexed_port_flags_and_acknowledges() {
         wr(board, 0x20);
         ar(board, 10);
         wr(board, 0x80);
-        let c = &mut board.c;
+        let c = &mut board.expansion.island.c;
         c.cdc
             .incoming(cdc::MONITOR_REPORT_BYTE, &raw, &mut c.buffer, 1000);
-        assert!(board.c.cdc.irq());
+        assert!(board.expansion.island.c.cdc.irq());
         ar(board, 1);
         assert_eq!(rd(board), 0xdf);
         if release_by_ctrl0 {
             ar(board, 10);
             wr(board, 0);
-            assert!(!board.c.cdc.irq());
+            assert!(!board.expansion.island.c.cdc.irq());
             ar(board, 15);
             assert_eq!(rd(board), 0x80);
         } else {
             ar(board, 15);
             assert_eq!(rd(board), 0);
-            assert!(!board.c.cdc.irq());
-            assert!(board.c.cdc.valid_until.is_some());
-            board.c.cdc.expire();
+            assert!(!board.expansion.island.c.cdc.irq());
+            assert!(board.expansion.island.c.cdc.valid_until.is_some());
+            board.expansion.island.c.cdc.expire();
             ar(board, 15);
             assert_eq!(rd(board), 0x80);
         }
-        assert!(!board.c.cdc.irq());
+        assert!(!board.expansion.island.c.cdc.irq());
     }
     // Enabling DECIEN while DECI is pending drives /INT low at the write.
     ar(board, 1);
     wr(board, 0);
     ar(board, 10);
     wr(board, 0x80);
-    let c = &mut board.c;
+    let c = &mut board.expansion.island.c;
     c.cdc
         .incoming(cdc::MONITOR_REPORT_BYTE, &raw, &mut c.buffer, 2000);
-    assert!(!board.c.cdc.irq());
+    assert!(!board.expansion.island.c.cdc.irq());
     ar(board, 1);
-    board.c.gate.drive_irq = 0;
+    board.expansion.island.c.gate.drive_irq = 0;
     let time = DomainTimebase::new(board.config.epoch);
     let mut play = Play;
     let mut exec = Execution::new(&mut play, 30000, &FAST);
@@ -2888,15 +3007,23 @@ fn cdc_indexed_port_flags_and_acknowledges() {
     board
         .settle::<false, _>(&mut exec, &time, cd(4096), 0, true, false, &mut window)
         .unwrap();
-    assert!(board.c.cdc.irq());
-    assert_eq!(board.c.gate.drive_irq, 32);
+    assert!(board.expansion.island.c.cdc.irq());
+    assert_eq!(board.expansion.island.c.gate.drive_irq, 32);
     // Writing the destination resets the gate DMA address (H p. 27).
     let dma = |board: &mut CdMachine, req: &CycleReq| {
-        board.c.cdc.register(Port::Sub, 10, req, 0, false).unwrap()
+        board
+            .expansion
+            .island
+            .c
+            .cdc
+            .register(Port::Sub, 10, req, 0, false)
+            .unwrap()
     };
     dma(board, &bus_write(0, 5));
     assert_eq!(dma(board, &word), 5);
     board
+        .expansion
+        .island
         .c
         .cdc
         .register(Port::Sub, 4, &bus_write(0, 0x500), 0, false)
@@ -2907,10 +3034,10 @@ fn cdc_indexed_port_flags_and_acknowledges() {
     for v in [0x02, 1, 0, 0, 0, 1] {
         wr(board, v);
     }
-    assert!(board.c.cdc.next.is_some());
+    assert!(board.expansion.island.c.cdc.next.is_some());
     ar(board, 1);
     wr(board, 0);
-    assert_eq!(board.c.cdc.next, None);
+    assert_eq!(board.expansion.island.c.cdc.next, None);
     ar(board, 1);
     assert_eq!(rd(board), 0xdf);
 }
@@ -2924,7 +3051,7 @@ fn cdc_indexed_port_flags_and_acknowledges() {
 fn decoded_block_registers_read_back() {
     for pos in [150, 160] {
         let mut s = sector_machine(1, pos);
-        program_cdc(&mut s.machine.sys.c, 0, 0, 1, &[0x20]);
+        program_cdc(&mut s.machine.sys.expansion.island.c, 0, 0, 1, &[0x20]);
         let drive = s.machine.sys.config.drive;
         let cut = Time::md(drive.md_ceiling(80 + 96 * 2351) + 1);
         assert_eq!(
@@ -2933,10 +3060,10 @@ fn decoded_block_registers_read_back() {
         );
         let raw = mounted_media(&s).sector(pos).unwrap().raw;
         // DECI fell with IEN5 set: level 5 waits under the subcode's level 6.
-        let mut gate = s.machine.sys.c.gate;
+        let mut gate = s.machine.sys.expansion.island.c.gate;
         gate.iack(6);
         assert_eq!(gate.level(), 5);
-        let mut probe = s.machine.sys.c.cdc;
+        let mut probe = s.machine.sys.expansion.island.c.cdc;
         let word = CycleReq {
             size: top_bus::Size::Word,
             ..CycleReq::default()
@@ -2978,7 +3105,7 @@ fn decoded_block_registers_read_back() {
             RunOutcome::Reached(cut)
         );
         let next = mounted_media(&s).sector(pos + 1).unwrap().raw;
-        let mut probe = s.machine.sys.c.cdc;
+        let mut probe = s.machine.sys.expansion.island.c.cdc;
         assert_eq!(read_from(&mut probe, 4, 4), &next[12..16], "{pos}");
     }
 }
@@ -3021,7 +3148,7 @@ fn decoder_correction_writes_back_and_reports() {
             toc,
         )
         .unwrap();
-        let c = &mut s.machine.sys.c;
+        let c = &mut s.machine.sys.expansion.island.c;
         c.cdd.acquiring(150, 80);
         program_cdc(c, 0, 0, 8, &[0, 0, ctrl0, ctrl1]);
         let cut = Time::md(
@@ -3036,7 +3163,7 @@ fn decoder_correction_writes_back_and_reports() {
             s.run_until(&mut Play, cut, &mut s.slot()),
             RunOutcome::Reached(cut)
         );
-        let mut probe = s.machine.sys.c.cdc;
+        let mut probe = s.machine.sys.expansion.island.c.cdc;
         probe
             .register(Port::Sub, 4, &bus_write(0, 12), 0, false)
             .unwrap();
@@ -3053,7 +3180,10 @@ fn decoder_correction_writes_back_and_reports() {
             })
             .collect();
         assert_eq!((stat[0], stat[3]), (stat0, stat3), "{ctrl0:x} {ctrl1:x}");
-        assert_eq!(s.machine.sys.c.buffer.bytes()[191], written);
+        assert_eq!(
+            s.machine.sys.expansion.island.c.buffer.bytes()[191],
+            written
+        );
         probe
             .register(Port::Sub, 4, &bus_write(0, 8), 0, false)
             .unwrap();
@@ -3138,7 +3268,7 @@ fn cdda_mix_is_independent_of_the_cut_schedule() {
 #[test]
 fn evidence_stops_for_xa_correction_and_stores_def() {
     let mut system = machine(loop_rom(), 1);
-    let c = &mut system.machine.sys.c;
+    let c = &mut system.machine.sys.expansion.island.c;
     program_cdc(c, 0, 0, 10, &[0x87]);
     assert_eq!(c.cdc.check_mode(15, 1), Ok(()));
     assert_eq!(c.cdc.check_mode(15, 2), Err(Unknown::CdcDecode));
@@ -3167,7 +3297,7 @@ fn cdda_mix_with_a_running_sub_is_independent_of_the_window_schedule() {
             (6, 0x0200),
             (0x200, 0x60fe),
         ] {
-            assert!(s.machine.sys.c.ram.set16(at, word));
+            assert!(s.machine.sys.expansion.island.c.ram.set16(at, word));
         }
         s
     };
@@ -3203,7 +3333,7 @@ fn cdda_mix_with_a_running_sub_is_independent_of_the_window_schedule() {
         split.run_cd_with_sinks(&mut Play, end, &mut split.slot(), &mut (), &mut c),
         RunOutcome::Reached(end)
     );
-    assert!(!reference.machine.sys.c.cpu.held_in_reset());
+    assert!(!reference.machine.sys.expansion.island.c.cpu.held_in_reset());
     assert!(a.0.iter().any(|(_, v)| v[0] > 0 && v[1] < 0));
     assert_eq!(a, b);
     assert_eq!(a, c);
@@ -3221,7 +3351,7 @@ fn drive_stops_replay_the_exclusive_sector_or_decoder_edge() {
             let mut s = sector_machine(id, if strict { 150 } else { 160 });
             s.machine.sys.config.strict = strict;
             if !strict {
-                program_cdc(&mut s.machine.sys.c, 0, 0, 10, &[0x97]);
+                program_cdc(&mut s.machine.sys.expansion.island.c, 0, 0, 10, &[0x97]);
             }
             s
         };
@@ -3283,7 +3413,7 @@ fn decoder_and_transfer_interrupts_release_independently() {
     for decode_first in [true, false] {
         for ack_decode_first in [true, false] {
             let mut s = machine(loop_rom(), 1);
-            let c = &mut s.machine.sys.c;
+            let c = &mut s.machine.sys.expansion.island.c;
             program_cdc(c, 0, 3, 10, &[0x80]);
             program_cdc(c, 0, 3, 1, &[0x62, 0, 0, 0, 0, 1]);
             let raw = [0; 2352];
@@ -3352,7 +3482,7 @@ fn maximum_word_dma_switches_banks_after_a_denied_beat() {
             },
         )
         .unwrap();
-        let c = &mut s.machine.sys.c;
+        let c = &mut s.machine.sys.expansion.island.c;
         assert!(c.buffer.write(0, &source));
         assert!(c.word.fill(0, 0x4000, 0xbe));
         // DBC=4095 is the maximum transfer, starting from odd DAC=1.
@@ -3388,7 +3518,7 @@ fn maximum_word_dma_switches_banks_after_a_denied_beat() {
         play.load_cd_file(&bytes[..n], &mut tools).unwrap();
         assert_eq!(digest(&mut play), digest(&mut exact));
         for s in [&mut play, &mut exact] {
-            let mode = &mut s.machine.sys.c.gate.word;
+            let mode = &mut s.machine.sys.expansion.island.c.gate.word;
             match edge {
                 47 => mode.command(Port::Main, 2),
                 53 => mode.command(Port::Sub, 4),
@@ -3397,7 +3527,7 @@ fn maximum_word_dma_switches_banks_after_a_denied_beat() {
             }
         }
     }
-    let bytes = play.machine.sys.c.word.bytes();
+    let bytes = play.machine.sys.expansion.island.c.word.bytes();
     assert_eq!(&bytes[0x1000..0x1002], &source[1..3]);
     assert_eq!(&bytes[0x1002..0x1004], &[0xbe; 2]);
     assert_eq!(&bytes[0x2006..0x2008], &source[3..5]);
@@ -3518,7 +3648,7 @@ fn authored_timer_odd_byte_strict_stop_replays_before_effect() {
                 move_w_imm(&mut code, 3, addr);
             }
             code.extend_from_slice(&[0x4e, 0x72, 0x27, 0]);
-            let c = &mut s.machine.sys.c;
+            let c = &mut s.machine.sys.expansion.island.c;
             assert!(c.ram.write(0, &[0, 7, 0xff, 0xf0, 0, 0, 0, 0x80]));
             assert!(c.ram.write(0x80, &code));
             c.gate.released = true;
@@ -3531,14 +3661,23 @@ fn authored_timer_odd_byte_strict_stop_replays_before_effect() {
         let result = play.run_until(&mut Play, target, &mut play.slot());
         if addr == 0xff_8030 {
             assert_eq!(result, RunOutcome::Reached(target));
-            assert!(play.machine.sys.c.gate.deadline().is_some());
+            assert!(
+                play.machine
+                    .sys
+                    .expansion
+                    .island
+                    .c
+                    .gate
+                    .deadline()
+                    .is_some()
+            );
             continue;
         }
         assert!(
             matches!(result, RunOutcome::UnknownHardware { evidence, .. } if evidence == Unknown::TimerPhase.evidence()),
             "{result:?}"
         );
-        assert_eq!(play.machine.sys.c.gate.deadline(), None);
+        assert_eq!(play.machine.sys.expansion.island.c.gate.deadline(), None);
         let mut exact = build(2, true);
         assert_eq!(
             exact.run_until(
@@ -3560,7 +3699,17 @@ fn authored_timer_odd_byte_strict_stop_replays_before_effect() {
             playable.run_until(&mut Play, target, &mut playable.slot()),
             RunOutcome::Reached(target)
         );
-        assert!(playable.machine.sys.c.gate.deadline().is_some());
+        assert!(
+            playable
+                .machine
+                .sys
+                .expansion
+                .island
+                .c
+                .gate
+                .deadline()
+                .is_some()
+        );
     }
 }
 
@@ -3589,7 +3738,7 @@ fn authored_stopwatch_byte_accesses_run_in_strict_and_playable_profiles() {
         code.extend_from_slice(&[0x60, 0x00]);
         let displacement = -i16::try_from(code.len()).unwrap();
         code.extend_from_slice(&displacement.to_be_bytes());
-        let c = &mut system.machine.sys.c;
+        let c = &mut system.machine.sys.expansion.island.c;
         assert!(c.ram.write(0, &[0, 7, 0xff, 0xf0, 0, 0, 0, 0x80]));
         assert!(c.ram.write(0x80, &code));
         c.gate.released = true;
@@ -3635,7 +3784,7 @@ fn play_wave_ram_dma_precedes_pcm_frame_within_slice() {
     };
     let build = |id| {
         let mut s = machine(loop_rom(), id);
-        let c = &mut s.machine.sys.c;
+        let c = &mut s.machine.sys.expansion.island.c;
         // Fill CDC buffer with non-zero positive PCM wave bytes ($FE, avoiding $FF loop marker).
         assert!(c.buffer.write(0, &[0xfe; 64]));
         // Configure RF5C164 channel 0 to play from wave RAM bank 0 offset 0 at full volume,
@@ -3718,7 +3867,7 @@ fn play_device_stop_replay_handles_earlier_sub_fault_without_panicking() {
     )
     .unwrap();
     {
-        let c = &mut s.machine.sys.c;
+        let c = &mut s.machine.sys.expansion.island.c;
         c.gate.released = true;
         c.gate.requested = false;
         assert!(c.ram.write(0, &[0, 7, 0xff, 0xf0, 0, 0, 0, 0x80]));
@@ -3792,8 +3941,8 @@ fn play_cd_port_carries_inline_dma_across_exits_and_promotes_it_only_at_a_cut() 
     let mut system = machine(loop_rom(), 1);
     let b = &mut system.machine.sys;
     let t = DomainTimebase::with_drive(b.config.epoch, b.config.drive);
-    b.dma_latch = 0x1234;
-    assert!(b.c.word.set16(0, 0x5678));
+    b.expansion.link.dma_latch = 0x1234;
+    assert!(b.expansion.island.c.word.set16(0, 0x5678));
     let (md, mut view) = b.split_port();
     let mut window = Window::default();
     let req = CycleReq {
@@ -3855,7 +4004,12 @@ fn play_cd_port_bounds_the_slice_and_catches_sub_up_only_at_a_forced_write() {
     let b = &mut system.machine.sys;
     let t = DomainTimebase::with_drive(b.config.epoch, b.config.drive);
     let timer = main_req(0xff_8030, Size::Word, 1);
-    b.c.gate.register(Port::Sub, 0x30, &timer, 0).unwrap();
+    b.expansion
+        .island
+        .c
+        .gate
+        .register(Port::Sub, 0x30, &timer, 0)
+        .unwrap();
     let (md, mut view) = b.split_port();
     let target = Time::md(20_520);
     let mut slice = view.next_play_slice(&t, 0, target.edge, t.align_up(&CLOCK, target), target);
@@ -3905,16 +4059,25 @@ fn play_cd_port_stretches_dma_until_a_granted_stamp_releases_word_ram() {
     let b = &mut system.machine.sys;
     let t = DomainTimebase::with_drive(b.config.epoch, b.config.drive);
     // G8/G9 comparison model. A stamp beat remains granted across the handoff.
-    b.c.gate.word.command(Port::Main, 2);
+    b.expansion.island.c.gate.word.command(Port::Main, 2);
     for (offset, value) in [(0x62, 1), (0x64, 1), (0x66, 0)] {
         let write = main_req(0xff_8000 + offset, Size::Word, value);
-        b.c.gate
+        b.expansion
+            .island
+            .c
+            .gate
             .graphics
             .register(offset, &write, 32, true, false)
             .unwrap();
     }
-    b.c.gate.graphics.grant(32, None, false).unwrap();
-    b.c.gate.word.command(Port::Sub, 1);
+    b.expansion
+        .island
+        .c
+        .gate
+        .graphics
+        .grant(32, None, false)
+        .unwrap();
+    b.expansion.island.c.gate.word.command(Port::Sub, 1);
     let (md, mut view) = b.split_port();
     let mut window = Window::default();
     let mut port = md::CdPort::<true> {

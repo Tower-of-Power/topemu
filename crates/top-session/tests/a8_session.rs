@@ -8,9 +8,10 @@ use top_core::{
     cartridge::a8::{Fact, Scheme, resolve},
 };
 use top_host_api::{
-    AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, HostEvent,
-    HostEventKind, PcmBatch, PortSet, ResetKind, RunControl, RunOutcome, StateContext, StateError,
-    StopDetail, Time, VideoOut, a8,
+    AddressSpace, AudioSink, BeamTarget, CoreSession, DebugError, Effect, EffectSink,
+    ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, PcmBatch, PortSet, Probe, ResetKind,
+    Rule, RuleOptions, RuleSelector, RuleTrigger, RunControl, RunOutcome, SourceId, StateContext,
+    StateError, StepUnit, StopDetail, StopReason, Time, VideoOut, a8,
 };
 use top_session::{
     FrameDigests, IntegrityClaim,
@@ -730,7 +731,6 @@ fn verify_checks_dispatch_and_movie_entry_is_atomic() {
 #[test]
 fn cheats_apply_to_guest_ram_and_the_selected_rom_bank_and_replace_atomically() {
     use top_cheats::{Patch, Patches};
-    use top_host_api::DebugError;
 
     let mut machine = build(config(VideoStandard::Ntsc), STOCK, 0, Some(0x40), true);
     let freeze = Patch::RamByte {
@@ -797,7 +797,6 @@ fn cheats_apply_to_guest_ram_and_the_selected_rom_bank_and_replace_atomically() 
 #[test]
 fn active_cheats_refuse_every_claim_and_verify_refuses_cheat_installation() {
     use top_cheats::{Patch, Patches, Support};
-    use top_host_api::DebugError;
 
     let boot = config(VideoStandard::Ntsc);
     let clean = || build(boot, STOCK, 0, Some(0x40), true);
@@ -916,4 +915,208 @@ fn verify_requires_pinned_host_seed_and_cartridge_and_rejects_a_public_checkpoin
             reason: A8RefusalReason::RequiresColdBoot,
         }))
     );
+}
+
+const SALLY: SourceId = SourceId(0);
+
+/// An OS that calls `$A000` in banks 2 and 3 in turn, through a cartridge whose
+/// banks differ only in the byte their routine loads.
+fn banked() -> A8Session {
+    let code = [
+        0x78, 0xa2, 0xff, 0x9a, // SEI; LDX #$FF; TXS.
+        0xad, 0x02, 0xd5, 0x20, 0x00, 0xa0, // $D804: bank 2; JSR $A000.
+        0xad, 0x03, 0xd5, 0x20, 0x00, 0xa0, // $D80A: bank 3; JSR $A000.
+        0x4c, 0x04, 0xd8, // JMP $D804.
+    ];
+    let mut os = vec![0xea; 0x4000];
+    os[0x1800..0x1800 + code.len()].copy_from_slice(&code);
+    os[0x3ffc..0x3ffe].copy_from_slice(&0xd800_u16.to_le_bytes());
+    let mut payload = vec![0xea; 0x1_0000];
+    for (bank, bytes) in payload.chunks_exact_mut(0x2000).enumerate() {
+        // LDA #bank; RTS.
+        bytes[..3].copy_from_slice(&[0xa9, bank.to_le_bytes()[0], 0x60]);
+    }
+    let cart = resolve(&payload, Some(Scheme::Williams64.cart_type()), &[]).unwrap();
+    A8Session::boot(
+        config(VideoStandard::Ntsc),
+        RomImages {
+            os: Some(os.into()),
+            ..RomImages::default()
+        },
+        A8FirmwareOrigin::Test,
+        Some(&cart),
+        NonZeroU64::MIN,
+    )
+    .unwrap()
+}
+
+fn debug_stop(machine: &mut A8Session) -> StopReason {
+    let (outcome, _) = run(machine, None, ExecutionPhase::Retained);
+    let RunOutcome::Stopped(reason) = outcome else {
+        panic!("wanted a debugger stop");
+    };
+    reason
+}
+
+fn step(machine: &mut A8Session, unit: StepUnit) -> StopReason {
+    let id = Probe::step(machine, unit).unwrap();
+    let reason = debug_stop(machine);
+    assert_eq!(reason.stops[0].rule_id, id);
+    assert_eq!(reason.stops[0].detail, StopDetail::Step(unit));
+    assert!(!reason.step_pending);
+    reason
+}
+
+fn pc(machine: &A8Session) -> u32 {
+    machine.location(SALLY).unwrap().pc
+}
+
+#[test]
+fn a_banked_breakpoint_stops_only_in_its_bank_and_leaves_the_run_unchanged() {
+    let mut straight = banked();
+    let expected = frame(&mut straight);
+    let state = straight.save_bytes(FILE).unwrap();
+
+    let mut machine = banked();
+    let id = machine.break_at_label("03:A000").unwrap();
+    assert_eq!(
+        machine.rules(),
+        [(
+            id,
+            Rule {
+                source: SALLY,
+                selector: RuleSelector::Conditional {
+                    trigger: RuleTrigger::Pc(0xa000),
+                    options: RuleOptions {
+                        condition: Some("bank == 3".into()),
+                        ..RuleOptions::default()
+                    },
+                },
+            }
+        )]
+    );
+    for matches in 1..=20 {
+        let reason = debug_stop(&mut machine);
+        assert_eq!(reason.stops[0].rule_id, id);
+        let location = reason.stops[0].location.as_ref().unwrap();
+        assert_eq!(location.bytes, [0xa9, 3]);
+        assert_eq!(
+            location.label,
+            Some(("Bank 03 · ROM $06000".into(), 0)),
+            "the location names the mapped storage"
+        );
+        assert_eq!(machine.evaluate_expression(SALLY, "bank"), Ok(3));
+        assert_eq!(machine.rule_status(id).unwrap().matches, matches);
+    }
+    // The other bank gets there too, and a storage that never maps does not.
+    let other = machine.break_at_label("02:A000").unwrap();
+    let never = machine.break_at_label("RAM:A000").unwrap();
+    let reason = debug_stop(&mut machine);
+    assert_eq!(reason.stops[0].rule_id, other);
+    assert_eq!(debug_stop(&mut machine).stops[0].rule_id, id);
+    assert_eq!(machine.rule_status(never).unwrap().matches, 0);
+    assert!(!machine.rule_status(never).unwrap().disabled);
+    for id in [id, other, never] {
+        machine.clear_rule(id).unwrap();
+    }
+    assert!(!machine.armed());
+    assert_eq!(machine.clear_rule(id), Err(DebugError::UnknownRule));
+    assert_eq!(frame(&mut machine), expected);
+    assert_eq!(machine.save_bytes(FILE).unwrap(), state);
+}
+
+#[test]
+fn steps_follow_calls_and_the_beam_and_leave_the_run_unchanged() {
+    let mut straight = banked();
+    let expected = frame(&mut straight);
+
+    let mut machine = banked();
+    let entry = machine.break_at_label("OS:D807").unwrap();
+    debug_stop(&mut machine);
+    machine.clear_rule(entry).unwrap();
+    assert_eq!(pc(&machine), 0xd807);
+    let rows = machine.listing(SALLY, 0xd804, 2).unwrap();
+    assert_eq!((rows[0].pc, rows[1].pc), (0xd804, 0xd807));
+    assert_eq!(rows[1].bytes, [0x20, 0x00, 0xa0]);
+    assert_eq!(rows[0].label, Some(("OS · ROM $1804".into(), 0)));
+
+    step(&mut machine, StepUnit::Instruction { master: SALLY });
+    assert_eq!(pc(&machine), 0xa000);
+    step(&mut machine, StepUnit::Out { master: SALLY });
+    assert_eq!(pc(&machine), 0xd80a);
+    step(
+        &mut machine,
+        StepUnit::RunTo {
+            master: SALLY,
+            pc: 0xd80d,
+        },
+    );
+    step(&mut machine, StepUnit::Over { master: SALLY });
+    assert_eq!(pc(&machine), 0xd810);
+    let registers = machine.registers(SALLY).unwrap();
+    assert_eq!((registers[1].name, registers[1].value), ("A", 3));
+
+    step(&mut machine, StepUnit::Line);
+    let beam = machine.beam().unwrap();
+    assert_eq!(beam.clock, 0);
+    let target = beam.line + 2;
+    step(
+        &mut machine,
+        StepUnit::Beam(BeamTarget::Position {
+            line: target,
+            clock: 7,
+        }),
+    );
+    let beam = machine.beam().unwrap();
+    assert_eq!((beam.line, beam.clock), (target, 7));
+    assert_eq!(
+        machine.step(StepUnit::Beam(BeamTarget::Position {
+            line: 262,
+            clock: 0
+        })),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(frame(&mut machine), expected);
+    assert_eq!(
+        machine.save_bytes(FILE).unwrap(),
+        straight.save_bytes(FILE).unwrap()
+    );
+
+    let end = step(&mut machine, StepUnit::Field);
+    assert!(end.field_finalized);
+    assert_eq!(machine.beam().unwrap().line, 248);
+}
+
+#[test]
+fn the_probe_is_closed_to_what_the_board_does_not_offer() {
+    let mut machine = banked();
+    assert!(machine.probe().is_some());
+    let event = Rule {
+        source: SALLY,
+        selector: RuleSelector::Conditional {
+            trigger: RuleTrigger::Event {
+                kind: 0x5203,
+                claim: None,
+            },
+            options: RuleOptions::default(),
+        },
+    };
+    assert_eq!(machine.set_rule(event), Err(DebugError::Unsupported));
+    assert_eq!(
+        machine.break_at_label("PIA:D300"),
+        Err(DebugError::InvalidTarget)
+    );
+    let mut bytes = [0; 2];
+    Probe::peek(&machine, AddressSpace(0), 0xa000, &mut bytes).unwrap();
+    assert_eq!(bytes, [0xa9, 0]);
+    assert_eq!(
+        Probe::peek(&machine, AddressSpace(0), 0xffff, &mut bytes),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(
+        machine.evaluate_expression(SALLY, "pia.PORTB == $D301 && gtia.COLBK == $D01A"),
+        Ok(1)
+    );
+    machine.set_run_ahead(Some(NonZeroU8::MIN)).unwrap();
+    assert!(machine.probe().is_none());
 }

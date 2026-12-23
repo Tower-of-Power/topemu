@@ -1,0 +1,1001 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Instruction-stepped executor of the `PowerPC` 603: the exact
+//! interpreter's first cut (plan decision D2).
+//!
+//! One call to [`Cpu::step`] takes a pending interrupt or executes one
+//! instruction. Implemented: integer arithmetic and logic, rotates and
+//! shifts, compares, condition register logic, branches, traps, system
+//! call and `rfi`, register moves, byte / halfword / word loads and stores
+//! with their update, indexed and byte-reversed forms, `lmw` / `stmw`,
+//! `lwarx` / `stwcx.`, the TLB instructions and `dcbz`.
+//!
+//! Not implemented, reported as [`Step::Unimplemented`] with the state
+//! untouched: every floating-point instruction (it needs the shared
+//! soft-float library, KERNEL-GAP K1), the string instructions, `eciwx` /
+//! `ecowx` and `tlbia` (U-5004). Not modelled: instruction timing (the
+//! executor counts instructions only), the caches (the cache instructions
+//! other than `dcbz` do nothing), little-endian mode, trace exceptions and
+//! the instruction address breakpoint.
+//!
+//! Numbered notes:
+//!
+//! 1. A divide by zero, and `0x8000_0000 / -1`, leave an undefined value in
+//!    `rD` \[2] ch. 8. This executor writes zero. What the 603 leaves is
+//!    U-5009.
+//! 2. An access that crosses a page boundary translates both pages before
+//!    any byte moves, so a miss on the second page leaves memory untouched.
+//!    Whether the 603 can store to the first page before faulting on the
+//!    second is U-5010.
+//! 3. `rfi` restores the `MSR` bits listed in `reg::msr::SAVED` and clears
+//!    `TGPR` and `POW`. Whether it restores other bits is U-5007.
+
+use top_state::Pod;
+
+use crate::bus::{Access, Bus, Size};
+use crate::decode::{Insn, Op, decode, rotate_mask};
+use crate::exception::{Exception, ProgramCause, TlbMiss, dsisr, isi};
+use crate::mmu::{self, Tlb};
+use crate::reg::{PVR_603_VERSION, Registers, cr, msr, spr, xer};
+
+/// Latched interrupt requests, sampled at instruction boundaries.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+pub struct Lines {
+    /// Level of the external interrupt input.
+    #[id(1)]
+    pub external: bool,
+    /// Level of the system management interrupt input.
+    #[id(2)]
+    pub system_management: bool,
+    /// Set when the decrementer passes from zero to all ones; cleared when
+    /// the exception is taken.
+    #[id(3)]
+    pub decrementer: bool,
+}
+
+/// Result of one [`Cpu::step`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The instruction completed.
+    Executed(Op),
+    /// An exception was taken; `pc` is at its vector.
+    Exception(Exception),
+    /// The instruction is decoded but this executor does not implement it.
+    /// Nothing changed; `pc` still points at it.
+    Unimplemented(Op),
+    /// Machine check with `MSR[ME]` clear: the processor stops.
+    Checkstop,
+}
+
+enum Flow {
+    Next,
+    Jump(u32),
+    Unimplemented,
+}
+
+/// A `PowerPC` 603.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cpu {
+    pub reg: Registers,
+    pub itlb: Tlb,
+    pub dtlb: Tlb,
+    pub lines: Lines,
+    /// Lower half of the processor version register (U-5001).
+    pub revision: u16,
+}
+
+impl Cpu {
+    /// A processor in its hard-reset state.
+    #[must_use]
+    pub const fn new(revision: u16) -> Self {
+        Self {
+            reg: Registers::reset(),
+            itlb: Tlb::new(),
+            dtlb: Tlb::new(),
+            lines: Lines {
+                external: false,
+                system_management: false,
+                decrementer: false,
+            },
+            revision,
+        }
+    }
+
+    /// Hard reset.
+    pub fn reset(&mut self) {
+        *self = Self::new(self.revision);
+    }
+
+    /// Advance the time base and the decrementer by `ticks` steps (one
+    /// step is four bus clocks, `reg::BUS_CLOCKS_PER_TIMEBASE_TICK`).
+    pub fn advance_timebase(&mut self, ticks: u64) {
+        self.reg.tb = self.reg.tb.wrapping_add(ticks);
+        if ticks > u64::from(self.reg.dec) {
+            self.lines.decrementer = true;
+        }
+        self.reg.dec = self.reg.dec.wrapping_sub(ticks as u32);
+    }
+
+    /// Execute one instruction or take one pending interrupt.
+    pub fn step<B: Bus>(&mut self, bus: &mut B) -> Step {
+        let pc = self.reg.pc;
+        if let Some(exception) = self.pending() {
+            exception.enter(&mut self.reg, pc);
+            return Step::Exception(exception);
+        }
+        let word = match self.fetch(bus, pc) {
+            Ok(word) => word,
+            Err(exception) => return self.take(exception, pc),
+        };
+        let op = decode(word);
+        match self.execute(bus, op, Insn(word), pc) {
+            Ok(Flow::Next) => {
+                self.reg.pc = pc.wrapping_add(4);
+                Step::Executed(op)
+            }
+            Ok(Flow::Jump(target)) => {
+                self.reg.pc = target;
+                Step::Executed(op)
+            }
+            Ok(Flow::Unimplemented) => Step::Unimplemented(op),
+            Err(exception) => self.take(exception, pc),
+        }
+    }
+
+    /// Highest-priority enabled asynchronous exception, if any. The
+    /// decrementer request is consumed when returned.
+    fn pending(&mut self) -> Option<Exception> {
+        if self.reg.msr & msr::EE == 0 {
+            return None;
+        }
+        if self.lines.system_management {
+            return Some(Exception::SystemManagement);
+        }
+        if self.lines.external {
+            return Some(Exception::External);
+        }
+        if self.lines.decrementer {
+            self.lines.decrementer = false;
+            return Some(Exception::Decrementer);
+        }
+        None
+    }
+
+    /// Take a synchronous exception raised by the instruction at `pc`.
+    fn take(&mut self, exception: Exception, pc: u32) -> Step {
+        if exception == Exception::MachineCheck && self.reg.msr & msr::ME == 0 {
+            return Step::Checkstop;
+        }
+        let resume = if exception.resumes_after() {
+            pc.wrapping_add(4)
+        } else {
+            pc
+        };
+        exception.enter(&mut self.reg, resume);
+        Step::Exception(exception)
+    }
+
+    /// Translate an effective address (`mmu` header).
+    ///
+    /// # Errors
+    /// The DSI, ISI or TLB miss exception the access raises.
+    pub fn translate(&mut self, ea: u32, access: Access) -> Result<u32, Exception> {
+        let instruction = access == Access::Fetch;
+        let write = access == Access::Write;
+        let enable = if instruction { msr::IR } else { msr::DR };
+        if self.reg.msr & enable == 0 {
+            return Ok(ea);
+        }
+        let supervisor = self.reg.supervisor();
+        let bats = if instruction {
+            &self.reg.ibat
+        } else {
+            &self.reg.dbat
+        };
+        if let Some(hit) = mmu::bat_lookup(bats, ea, supervisor) {
+            return if hit.permission.allows(write) {
+                Ok(hit.physical)
+            } else {
+                Err(Self::protection(ea, instruction, write))
+            };
+        }
+        let segment = self.reg.sr[(ea >> 28) as usize];
+        if segment & mmu::SR_T != 0 || (instruction && segment & mmu::SR_N != 0) {
+            // Direct-store segments are not supported by the 603; the
+            // exact DSISR value for a data access to one is U-5008.
+            return Err(if instruction {
+                Exception::Isi {
+                    srr1: isi::NO_EXECUTE,
+                }
+            } else {
+                Self::protection(ea, false, write)
+            });
+        }
+        let vsid = segment & mmu::SR_VSID;
+        let key_bit = if supervisor { mmu::SR_KS } else { mmu::SR_KP };
+        let key = segment & key_bit != 0;
+        let (found, way) = {
+            let tlb = if instruction {
+                &mut self.itlb
+            } else {
+                &mut self.dtlb
+            };
+            (tlb.lookup(vsid, ea), tlb.victim_way(ea))
+        };
+        if let Some(entry) = found {
+            if !mmu::page_permission(key, entry.pte_low & mmu::PTE_PP).allows(write) {
+                return Err(Self::protection(ea, instruction, write));
+            }
+            // Crate header, note 2: a store through an entry whose changed
+            // bit is clear goes to the store-miss handler.
+            if !write || entry.pte_low & mmu::PTE_C != 0 {
+                return Ok((entry.pte_low & mmu::PTE_RPN) | (ea & 0xFFF));
+            }
+        }
+        let hash = mmu::primary_hash(vsid, ea);
+        self.reg.hash1 = mmu::pteg_address(self.reg.sdr1, hash);
+        self.reg.hash2 = mmu::pteg_address(self.reg.sdr1, !hash & 0x0007_FFFF);
+        let compare = mmu::compare_word(vsid, ea);
+        if instruction {
+            self.reg.imiss = ea;
+            self.reg.icmp = compare;
+        } else {
+            self.reg.dmiss = ea;
+            self.reg.dcmp = compare;
+        }
+        Err(Exception::TlbMiss(TlbMiss {
+            instruction,
+            store: write,
+            key,
+            way,
+        }))
+    }
+
+    const fn protection(ea: u32, instruction: bool, write: bool) -> Exception {
+        if instruction {
+            Exception::Isi {
+                srr1: isi::PROTECTION,
+            }
+        } else {
+            let store = if write { dsisr::STORE } else { 0 };
+            Exception::Dsi {
+                dar: ea,
+                dsisr: dsisr::PROTECTION | store,
+            }
+        }
+    }
+
+    fn fetch<B: Bus>(&mut self, bus: &mut B, pc: u32) -> Result<u32, Exception> {
+        let physical = self.translate(pc, Access::Fetch)?;
+        bus.read(physical, Size::Word, Access::Fetch)
+            .map(|word| word as u32)
+            .map_err(|_| Exception::MachineCheck)
+    }
+
+    /// Load `size` bytes (at most a word) from an effective address.
+    fn load<B: Bus>(&mut self, bus: &mut B, ea: u32, size: Size) -> Result<u32, Exception> {
+        let bytes = size.bytes();
+        if (ea & 0xFFF) + bytes <= 0x1000 {
+            let physical = self.translate(ea, Access::Read)?;
+            return bus
+                .read(physical, size, Access::Read)
+                .map(|value| value as u32)
+                .map_err(|_| Exception::MachineCheck);
+        }
+        // Note 2: translate both pages first.
+        self.translate(ea, Access::Read)?;
+        self.translate(ea.wrapping_add(bytes - 1), Access::Read)?;
+        let mut value = 0;
+        for offset in 0..bytes {
+            let physical = self.translate(ea.wrapping_add(offset), Access::Read)?;
+            let byte = bus
+                .read(physical, Size::Byte, Access::Read)
+                .map_err(|_| Exception::MachineCheck)?;
+            value = (value << 8) | (byte as u32 & 0xFF);
+        }
+        Ok(value)
+    }
+
+    /// Store the low `size` bytes (at most a word) of `value`.
+    fn store<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        ea: u32,
+        size: Size,
+        value: u32,
+    ) -> Result<(), Exception> {
+        let bytes = size.bytes();
+        if (ea & 0xFFF) + bytes <= 0x1000 {
+            let physical = self.translate(ea, Access::Write)?;
+            return bus
+                .write(physical, size, u64::from(value))
+                .map_err(|_| Exception::MachineCheck);
+        }
+        self.translate(ea, Access::Write)?;
+        self.translate(ea.wrapping_add(bytes - 1), Access::Write)?;
+        for offset in 0..bytes {
+            let physical = self.translate(ea.wrapping_add(offset), Access::Write)?;
+            let byte = (value >> (8 * (bytes - 1 - offset))) & 0xFF;
+            bus.write(physical, Size::Byte, u64::from(byte))
+                .map_err(|_| Exception::MachineCheck)?;
+        }
+        Ok(())
+    }
+
+    /// `rA` as a base register: zero when the field is 0.
+    const fn base(&self, i: Insn) -> u32 {
+        if i.a() == 0 { 0 } else { self.reg.gpr[i.a()] }
+    }
+
+    fn privileged(&self) -> Result<(), Exception> {
+        if self.reg.supervisor() {
+            Ok(())
+        } else {
+            Err(Exception::Program(ProgramCause::Privileged))
+        }
+    }
+
+    /// `rD = a + b + carry_in` with the optional carry, overflow and record
+    /// effects.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one flag per architectural side effect"
+    )]
+    fn add(
+        &mut self,
+        i: Insn,
+        a: u32,
+        b: u32,
+        carry_in: u32,
+        carry: bool,
+        overflow: bool,
+        record: bool,
+    ) {
+        let wide = u64::from(a) + u64::from(b) + u64::from(carry_in);
+        let result = wide as u32;
+        if carry {
+            self.reg.set_carry(wide >> 32 != 0);
+        }
+        if overflow {
+            self.reg
+                .set_overflow((a ^ result) & (b ^ result) & 0x8000_0000 != 0);
+        }
+        self.reg.gpr[i.d()] = result;
+        if record {
+            self.reg.record(result);
+        }
+    }
+
+    /// Write a logical or shift result to `rA`.
+    fn logical(&mut self, i: Insn, result: u32, record: bool) {
+        self.reg.gpr[i.a()] = result;
+        if record {
+            self.reg.record(result);
+        }
+    }
+
+    fn compare_signed(&mut self, field: u32, a: i32, b: i32) {
+        let order = match a.cmp(&b) {
+            core::cmp::Ordering::Less => cr::LT,
+            core::cmp::Ordering::Greater => cr::GT,
+            core::cmp::Ordering::Equal => cr::EQ,
+        };
+        let so = u32::from(self.reg.xer & xer::SO != 0);
+        self.reg.set_cr_field(field, order | so);
+    }
+
+    fn compare_unsigned(&mut self, field: u32, a: u32, b: u32) {
+        let order = match a.cmp(&b) {
+            core::cmp::Ordering::Less => cr::LT,
+            core::cmp::Ordering::Greater => cr::GT,
+            core::cmp::Ordering::Equal => cr::EQ,
+        };
+        let so = u32::from(self.reg.xer & xer::SO != 0);
+        self.reg.set_cr_field(field, order | so);
+    }
+
+    /// Evaluate the `BO` / `BI` fields of a conditional branch. `count`
+    /// is false for `bcctr`, which never decrements `CTR`.
+    fn branch_taken(&mut self, i: Insn, count: bool) -> bool {
+        let bo = i.d() as u32;
+        let mut counter_ok = true;
+        if count && bo & 4 == 0 {
+            self.reg.ctr = self.reg.ctr.wrapping_sub(1);
+            counter_ok = (self.reg.ctr != 0) != (bo & 2 != 0);
+        }
+        let condition_ok = bo & 16 != 0 || self.reg.cr_bit(i.a() as u32) == (bo & 8 != 0);
+        counter_ok && condition_ok
+    }
+
+    fn trap(to: u32, a: u32, b: u32) -> Result<(), Exception> {
+        let (sa, sb) = (a as i32, b as i32);
+        let hit = (to & 16 != 0 && sa < sb)
+            || (to & 8 != 0 && sa > sb)
+            || (to & 4 != 0 && a == b)
+            || (to & 2 != 0 && a < b)
+            || (to & 1 != 0 && a > b);
+        if hit {
+            Err(Exception::Program(ProgramCause::Trap))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn read_spr(&self, number: u32) -> Result<u32, Exception> {
+        if number & 0x10 != 0 {
+            self.privileged()?;
+        }
+        let r = &self.reg;
+        Ok(match number {
+            spr::XER => r.xer,
+            spr::LR => r.lr,
+            spr::CTR => r.ctr,
+            spr::DSISR => r.dsisr,
+            spr::DAR => r.dar,
+            spr::DEC => r.dec,
+            spr::SDR1 => r.sdr1,
+            spr::SRR0 => r.srr0,
+            spr::SRR1 => r.srr1,
+            spr::SPRG0..=spr::SPRG3 => r.sprg[(number - spr::SPRG0) as usize],
+            spr::EAR => r.ear,
+            spr::PVR => PVR_603_VERSION | u32::from(self.revision),
+            528..=535 => {
+                let index = (number - spr::IBAT0U) as usize;
+                r.ibat[index / 2][index % 2]
+            }
+            536..=543 => {
+                let index = (number - spr::DBAT0U) as usize;
+                r.dbat[index / 2][index % 2]
+            }
+            spr::DMISS => r.dmiss,
+            spr::DCMP => r.dcmp,
+            spr::HASH1 => r.hash1,
+            spr::HASH2 => r.hash2,
+            spr::IMISS => r.imiss,
+            spr::ICMP => r.icmp,
+            spr::RPA => r.rpa,
+            spr::HID0 => r.hid0,
+            spr::IABR => r.iabr,
+            _ => return Err(Exception::Program(ProgramCause::Illegal)),
+        })
+    }
+
+    fn write_spr(&mut self, number: u32, value: u32) -> Result<(), Exception> {
+        if number & 0x10 != 0 {
+            self.privileged()?;
+        }
+        let r = &mut self.reg;
+        match number {
+            spr::XER => r.xer = value & xer::IMPLEMENTED,
+            spr::LR => r.lr = value,
+            spr::CTR => r.ctr = value,
+            spr::DSISR => r.dsisr = value,
+            spr::DAR => r.dar = value,
+            spr::DEC => r.dec = value,
+            spr::SDR1 => r.sdr1 = value,
+            spr::SRR0 => r.srr0 = value,
+            spr::SRR1 => r.srr1 = value,
+            spr::SPRG0..=spr::SPRG3 => r.sprg[(number - spr::SPRG0) as usize] = value,
+            spr::EAR => r.ear = value,
+            spr::TBL_WRITE => r.tb = (r.tb & !0xFFFF_FFFF) | u64::from(value),
+            spr::TBU_WRITE => r.tb = (r.tb & 0xFFFF_FFFF) | (u64::from(value) << 32),
+            528..=535 => {
+                let index = (number - spr::IBAT0U) as usize;
+                r.ibat[index / 2][index % 2] = value;
+            }
+            536..=543 => {
+                let index = (number - spr::DBAT0U) as usize;
+                r.dbat[index / 2][index % 2] = value;
+            }
+            spr::DMISS => r.dmiss = value,
+            spr::DCMP => r.dcmp = value,
+            spr::HASH1 => r.hash1 = value,
+            spr::HASH2 => r.hash2 = value,
+            spr::IMISS => r.imiss = value,
+            spr::ICMP => r.icmp = value,
+            spr::RPA => r.rpa = value,
+            spr::HID0 => r.hid0 = value,
+            spr::IABR => r.iabr = value,
+            _ => return Err(Exception::Program(ProgramCause::Illegal)),
+        }
+        Ok(())
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per instruction, in table order"
+    )]
+    fn execute<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        op: Op,
+        i: Insn,
+        pc: u32,
+    ) -> Result<Flow, Exception> {
+        use Op as O;
+        let (rs, ra, rb) = (
+            self.reg.gpr[i.d()],
+            self.reg.gpr[i.a()],
+            self.reg.gpr[i.b()],
+        );
+        let ca = self.reg.carry();
+        let (rc, oe) = (i.rc(), i.oe());
+        match op {
+            O::Illegal => return Err(Exception::Program(ProgramCause::Illegal)),
+
+            // Integer arithmetic.
+            O::Addi => self.reg.gpr[i.d()] = self.base(i).wrapping_add(i.simm()),
+            O::Addis => self.reg.gpr[i.d()] = self.base(i).wrapping_add(i.uimm() << 16),
+            O::Addic => self.add(i, ra, i.simm(), 0, true, false, false),
+            O::AddicRc => self.add(i, ra, i.simm(), 0, true, false, true),
+            O::Subfic => self.add(i, !ra, i.simm(), 1, true, false, false),
+            O::Mulli => self.reg.gpr[i.d()] = ra.wrapping_mul(i.simm()),
+            O::Add => self.add(i, ra, rb, 0, false, oe, rc),
+            O::Addc => self.add(i, ra, rb, 0, true, oe, rc),
+            O::Adde => self.add(i, ra, rb, ca, true, oe, rc),
+            O::Addze => self.add(i, ra, 0, ca, true, oe, rc),
+            O::Addme => self.add(i, ra, u32::MAX, ca, true, oe, rc),
+            O::Subf => self.add(i, !ra, rb, 1, false, oe, rc),
+            O::Subfc => self.add(i, !ra, rb, 1, true, oe, rc),
+            O::Subfe => self.add(i, !ra, rb, ca, true, oe, rc),
+            O::Subfze => self.add(i, !ra, 0, ca, true, oe, rc),
+            O::Subfme => self.add(i, !ra, u32::MAX, ca, true, oe, rc),
+            O::Neg => self.add(i, !ra, 0, 1, false, oe, rc),
+            O::Mullw => {
+                let product = i64::from(ra as i32) * i64::from(rb as i32);
+                let result = product as u32;
+                if oe {
+                    self.reg.set_overflow(product != i64::from(result as i32));
+                }
+                self.reg.gpr[i.d()] = result;
+                if rc {
+                    self.reg.record(result);
+                }
+            }
+            O::Mulhw => {
+                let result = ((i64::from(ra as i32) * i64::from(rb as i32)) >> 32) as u32;
+                self.reg.gpr[i.d()] = result;
+                if rc {
+                    self.reg.record(result);
+                }
+            }
+            O::Mulhwu => {
+                let result = ((u64::from(ra) * u64::from(rb)) >> 32) as u32;
+                self.reg.gpr[i.d()] = result;
+                if rc {
+                    self.reg.record(result);
+                }
+            }
+            O::Divw | O::Divwu => {
+                let invalid = rb == 0 || (op == O::Divw && ra == 0x8000_0000 && rb == u32::MAX);
+                // Note 1: the undefined quotient is written as zero.
+                let result = if invalid {
+                    0
+                } else if op == O::Divw {
+                    ((ra as i32) / (rb as i32)) as u32
+                } else {
+                    ra / rb
+                };
+                if oe {
+                    self.reg.set_overflow(invalid);
+                }
+                self.reg.gpr[i.d()] = result;
+                if rc {
+                    self.reg.record(result);
+                }
+            }
+
+            // Logic. The source is rS (bits 6-10), the target rA.
+            O::Ori => self.logical(i, rs | i.uimm(), false),
+            O::Oris => self.logical(i, rs | (i.uimm() << 16), false),
+            O::Xori => self.logical(i, rs ^ i.uimm(), false),
+            O::Xoris => self.logical(i, rs ^ (i.uimm() << 16), false),
+            O::AndiRc => self.logical(i, rs & i.uimm(), true),
+            O::AndisRc => self.logical(i, rs & (i.uimm() << 16), true),
+            O::And => self.logical(i, rs & rb, rc),
+            O::Andc => self.logical(i, rs & !rb, rc),
+            O::Or => self.logical(i, rs | rb, rc),
+            O::Orc => self.logical(i, rs | !rb, rc),
+            O::Xor => self.logical(i, rs ^ rb, rc),
+            O::Nor => self.logical(i, !(rs | rb), rc),
+            O::Nand => self.logical(i, !(rs & rb), rc),
+            O::Eqv => self.logical(i, !(rs ^ rb), rc),
+            O::Extsb => self.logical(i, rs as u8 as i8 as i32 as u32, rc),
+            O::Extsh => self.logical(i, rs as u16 as i16 as i32 as u32, rc),
+            O::Cntlzw => self.logical(i, rs.leading_zeros(), rc),
+
+            // Rotates and shifts.
+            O::Rlwinm => {
+                let mask = rotate_mask(i.c() as u32, i.me());
+                self.logical(i, rs.rotate_left(i.b() as u32) & mask, rc);
+            }
+            O::Rlwnm => {
+                let mask = rotate_mask(i.c() as u32, i.me());
+                self.logical(i, rs.rotate_left(rb & 31) & mask, rc);
+            }
+            O::Rlwimi => {
+                let mask = rotate_mask(i.c() as u32, i.me());
+                self.logical(i, (rs.rotate_left(i.b() as u32) & mask) | (ra & !mask), rc);
+            }
+            O::Slw => {
+                let count = rb & 0x3F;
+                self.logical(i, if count > 31 { 0 } else { rs << count }, rc);
+            }
+            O::Srw => {
+                let count = rb & 0x3F;
+                self.logical(i, if count > 31 { 0 } else { rs >> count }, rc);
+            }
+            O::Sraw | O::Srawi => {
+                let count = if op == O::Sraw {
+                    rb & 0x3F
+                } else {
+                    i.b() as u32
+                };
+                let negative = rs & 0x8000_0000 != 0;
+                let (result, lost) = if count > 31 {
+                    (if negative { u32::MAX } else { 0 }, rs != 0)
+                } else {
+                    (
+                        ((rs as i32) >> count) as u32,
+                        rs & !(u32::MAX << count) != 0,
+                    )
+                };
+                self.reg.set_carry(negative && lost);
+                self.logical(i, result, rc);
+            }
+
+            // Compares.
+            O::Cmpi => self.compare_signed(i.crfd(), ra as i32, i.simm() as i32),
+            O::Cmpli => self.compare_unsigned(i.crfd(), ra, i.uimm()),
+            O::Cmp => self.compare_signed(i.crfd(), ra as i32, rb as i32),
+            O::Cmpl => self.compare_unsigned(i.crfd(), ra, rb),
+
+            // Condition register.
+            O::Crand
+            | O::Cror
+            | O::Crxor
+            | O::Crnand
+            | O::Crnor
+            | O::Creqv
+            | O::Crandc
+            | O::Crorc => {
+                let a = self.reg.cr_bit(i.a() as u32);
+                let b = self.reg.cr_bit(i.b() as u32);
+                let value = match op {
+                    O::Crand => a & b,
+                    O::Cror => a | b,
+                    O::Crxor => a ^ b,
+                    O::Crnand => !(a & b),
+                    O::Crnor => !(a | b),
+                    O::Creqv => !(a ^ b),
+                    O::Crandc => a & !b,
+                    _ => a | !b,
+                };
+                let mask = 0x8000_0000_u32 >> i.d();
+                self.reg.cr = (self.reg.cr & !mask) | if value { mask } else { 0 };
+            }
+            O::Mcrf => {
+                let value = (self.reg.cr >> (28 - 4 * i.crfs())) & 0xF;
+                self.reg.set_cr_field(i.crfd(), value);
+            }
+            O::Mcrxr => {
+                self.reg.set_cr_field(i.crfd(), self.reg.xer >> 28);
+                self.reg.xer &= 0x0FFF_FFFF;
+            }
+            O::Mfcr => self.reg.gpr[i.d()] = self.reg.cr,
+            O::Mtcrf => {
+                let mut mask = 0;
+                for field in 0..8_u32 {
+                    if i.crm() & (0x80_u32 >> field) != 0 {
+                        mask |= 0xF000_0000_u32 >> (4 * field);
+                    }
+                }
+                self.reg.cr = (self.reg.cr & !mask) | (rs & mask);
+            }
+
+            // Branches.
+            O::B => {
+                let target = if i.aa() {
+                    i.li()
+                } else {
+                    pc.wrapping_add(i.li())
+                };
+                if i.rc() {
+                    self.reg.lr = pc.wrapping_add(4);
+                }
+                return Ok(Flow::Jump(target));
+            }
+            O::Bc => {
+                let taken = self.branch_taken(i, true);
+                if i.rc() {
+                    self.reg.lr = pc.wrapping_add(4);
+                }
+                if taken {
+                    let target = if i.aa() {
+                        i.bd()
+                    } else {
+                        pc.wrapping_add(i.bd())
+                    };
+                    return Ok(Flow::Jump(target));
+                }
+            }
+            O::Bclr | O::Bcctr => {
+                let taken = self.branch_taken(i, op == O::Bclr);
+                let register = if op == O::Bclr {
+                    self.reg.lr
+                } else {
+                    self.reg.ctr
+                };
+                let target = register & !3;
+                if i.rc() {
+                    self.reg.lr = pc.wrapping_add(4);
+                }
+                if taken {
+                    return Ok(Flow::Jump(target));
+                }
+            }
+
+            // Traps and system linkage.
+            O::Twi => Self::trap(i.d() as u32, ra, i.simm())?,
+            O::Tw => Self::trap(i.d() as u32, ra, rb)?,
+            O::Sc => return Err(Exception::SystemCall),
+            O::Rfi => {
+                self.privileged()?;
+                // Note 3.
+                let keep = self.reg.msr & !(msr::SAVED | msr::TGPR | msr::POW);
+                let target = self.reg.srr0 & !3;
+                self.reg.set_msr(keep | (self.reg.srr1 & msr::SAVED));
+                return Ok(Flow::Jump(target));
+            }
+
+            // Register moves.
+            O::Mfmsr => {
+                self.privileged()?;
+                self.reg.gpr[i.d()] = self.reg.msr;
+            }
+            O::Mtmsr => {
+                self.privileged()?;
+                self.reg.set_msr(rs);
+            }
+            O::Mfspr => self.reg.gpr[i.d()] = self.read_spr(i.spr())?,
+            O::Mtspr => self.write_spr(i.spr(), rs)?,
+            O::Mftb => {
+                self.reg.gpr[i.d()] = match i.spr() {
+                    spr::TBL_READ => self.reg.tb as u32,
+                    spr::TBU_READ => (self.reg.tb >> 32) as u32,
+                    _ => return Err(Exception::Program(ProgramCause::Illegal)),
+                };
+            }
+            O::Mfsr => {
+                self.privileged()?;
+                self.reg.gpr[i.d()] = self.reg.sr[i.sr()];
+            }
+            O::Mtsr => {
+                self.privileged()?;
+                self.reg.sr[i.sr()] = rs;
+            }
+            O::Mfsrin => {
+                self.privileged()?;
+                self.reg.gpr[i.d()] = self.reg.sr[(rb >> 28) as usize];
+            }
+            O::Mtsrin => {
+                self.privileged()?;
+                self.reg.sr[(rb >> 28) as usize] = rs;
+            }
+
+            // Loads. Update forms write the address to rA afterwards.
+            O::Lbz | O::Lbzu | O::Lhz | O::Lhzu | O::Lha | O::Lhau | O::Lwz | O::Lwzu => {
+                let update = matches!(op, O::Lbzu | O::Lhzu | O::Lhau | O::Lwzu);
+                let base = if update { ra } else { self.base(i) };
+                let ea = base.wrapping_add(i.simm());
+                let size = match op {
+                    O::Lbz | O::Lbzu => Size::Byte,
+                    O::Lwz | O::Lwzu => Size::Word,
+                    _ => Size::Half,
+                };
+                let mut value = self.load(bus, ea, size)?;
+                if matches!(op, O::Lha | O::Lhau) {
+                    value = value as u16 as i16 as i32 as u32;
+                }
+                self.reg.gpr[i.d()] = value;
+                if update {
+                    self.reg.gpr[i.a()] = ea;
+                }
+            }
+            O::Lbzx
+            | O::Lbzux
+            | O::Lhzx
+            | O::Lhzux
+            | O::Lhax
+            | O::Lhaux
+            | O::Lwzx
+            | O::Lwzux
+            | O::Lhbrx
+            | O::Lwbrx
+            | O::Lwarx => {
+                let update = matches!(op, O::Lbzux | O::Lhzux | O::Lhaux | O::Lwzux);
+                let base = if update { ra } else { self.base(i) };
+                let ea = base.wrapping_add(rb);
+                let size = match op {
+                    O::Lbzx | O::Lbzux => Size::Byte,
+                    O::Lwzx | O::Lwzux | O::Lwbrx | O::Lwarx => Size::Word,
+                    _ => Size::Half,
+                };
+                let mut value = self.load(bus, ea, size)?;
+                match op {
+                    O::Lhax | O::Lhaux => value = value as u16 as i16 as i32 as u32,
+                    O::Lhbrx => value = u32::from((value as u16).swap_bytes()),
+                    O::Lwbrx => value = value.swap_bytes(),
+                    O::Lwarx => {
+                        self.reg.reserve_address = ea;
+                        self.reg.reserve_valid = true;
+                    }
+                    _ => {}
+                }
+                self.reg.gpr[i.d()] = value;
+                if update {
+                    self.reg.gpr[i.a()] = ea;
+                }
+            }
+
+            // Stores.
+            O::Stb | O::Stbu | O::Sth | O::Sthu | O::Stw | O::Stwu => {
+                let update = matches!(op, O::Stbu | O::Sthu | O::Stwu);
+                let base = if update { ra } else { self.base(i) };
+                let ea = base.wrapping_add(i.simm());
+                let size = match op {
+                    O::Stb | O::Stbu => Size::Byte,
+                    O::Sth | O::Sthu => Size::Half,
+                    _ => Size::Word,
+                };
+                self.store(bus, ea, size, rs)?;
+                if update {
+                    self.reg.gpr[i.a()] = ea;
+                }
+            }
+            O::Stbx
+            | O::Stbux
+            | O::Sthx
+            | O::Sthux
+            | O::Stwx
+            | O::Stwux
+            | O::Sthbrx
+            | O::Stwbrx => {
+                let update = matches!(op, O::Stbux | O::Sthux | O::Stwux);
+                let base = if update { ra } else { self.base(i) };
+                let ea = base.wrapping_add(rb);
+                let (size, value) = match op {
+                    O::Stbx | O::Stbux => (Size::Byte, rs),
+                    O::Sthx | O::Sthux => (Size::Half, rs),
+                    O::Sthbrx => (Size::Half, u32::from((rs as u16).swap_bytes())),
+                    O::Stwbrx => (Size::Word, rs.swap_bytes()),
+                    _ => (Size::Word, rs),
+                };
+                self.store(bus, ea, size, value)?;
+                if update {
+                    self.reg.gpr[i.a()] = ea;
+                }
+            }
+            O::Stwcx => {
+                let ea = self.base(i).wrapping_add(rb);
+                let reserved = self.reg.reserve_valid && self.reg.reserve_address == ea;
+                if reserved {
+                    self.store(bus, ea, Size::Word, rs)?;
+                }
+                self.reg.reserve_valid = false;
+                let so = u32::from(self.reg.xer & xer::SO != 0);
+                let equal = if reserved { cr::EQ } else { 0 };
+                self.reg.set_cr_field(0, equal | so);
+            }
+            O::Lmw => {
+                let mut ea = self.base(i).wrapping_add(i.simm());
+                let mut register = i.d();
+                while register < 32 {
+                    self.reg.gpr[register] = self.load(bus, ea, Size::Word)?;
+                    ea = ea.wrapping_add(4);
+                    register += 1;
+                }
+            }
+            O::Stmw => {
+                let mut ea = self.base(i).wrapping_add(i.simm());
+                let mut register = i.d();
+                while register < 32 {
+                    let value = self.reg.gpr[register];
+                    self.store(bus, ea, Size::Word, value)?;
+                    ea = ea.wrapping_add(4);
+                    register += 1;
+                }
+            }
+
+            // Cache and synchronisation. The caches are not modelled.
+            O::Sync | O::Isync | O::Eieio | O::Dcbt | O::Dcbtst | O::Dcbst | O::Dcbf | O::Icbi => {}
+            O::Dcbi | O::Tlbsync => self.privileged()?,
+            O::Dcbz => {
+                let ea = self.base(i).wrapping_add(rb) & !31;
+                for offset in 0..8 {
+                    self.store(bus, ea + 4 * offset, Size::Word, 0)?;
+                }
+            }
+
+            // Translation lookaside buffers.
+            O::Tlbie => {
+                self.privileged()?;
+                self.itlb.invalidate(rb);
+                self.dtlb.invalidate(rb);
+            }
+            O::Tlbld | O::Tlbli => {
+                self.privileged()?;
+                let way = self.reg.srr1 & crate::exception::tlb_miss::WAY != 0;
+                if op == O::Tlbld {
+                    self.dtlb.load(rb, way, self.reg.dcmp, self.reg.rpa);
+                } else {
+                    self.itlb.load(rb, way, self.reg.icmp, self.reg.rpa);
+                }
+            }
+
+            // Floating point: unavailable when MSR[FP] is clear, otherwise
+            // not implemented in this cut (KERNEL-GAP K1).
+            O::Lfs
+            | O::Lfsu
+            | O::Lfd
+            | O::Lfdu
+            | O::Stfs
+            | O::Stfsu
+            | O::Stfd
+            | O::Stfdu
+            | O::Lfsx
+            | O::Lfsux
+            | O::Lfdx
+            | O::Lfdux
+            | O::Stfsx
+            | O::Stfsux
+            | O::Stfdx
+            | O::Stfdux
+            | O::Stfiwx
+            | O::Fdivs
+            | O::Fsubs
+            | O::Fadds
+            | O::Fres
+            | O::Fmuls
+            | O::Fmsubs
+            | O::Fmadds
+            | O::Fnmsubs
+            | O::Fnmadds
+            | O::Fdiv
+            | O::Fsub
+            | O::Fadd
+            | O::Fsel
+            | O::Fmul
+            | O::Frsqrte
+            | O::Fmsub
+            | O::Fmadd
+            | O::Fnmsub
+            | O::Fnmadd
+            | O::Fcmpu
+            | O::Frsp
+            | O::Fctiw
+            | O::Fctiwz
+            | O::Fcmpo
+            | O::Mtfsb1
+            | O::Fneg
+            | O::Mcrfs
+            | O::Mtfsb0
+            | O::Fmr
+            | O::Mtfsfi
+            | O::Fnabs
+            | O::Fabs
+            | O::Mffs
+            | O::Mtfsf => {
+                if self.reg.msr & msr::FP == 0 {
+                    return Err(Exception::FpUnavailable);
+                }
+                return Ok(Flow::Unimplemented);
+            }
+
+            // Not implemented in this cut.
+            O::Lswi | O::Lswx | O::Stswi | O::Stswx | O::Eciwx | O::Ecowx | O::Tlbia => {
+                return Ok(Flow::Unimplemented);
+            }
+        }
+        Ok(Flow::Next)
+    }
+}

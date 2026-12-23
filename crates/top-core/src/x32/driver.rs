@@ -14,7 +14,7 @@ use crate::{ArbiterId, Exec, Execution, MdExt, System};
 use crate::{ResourceTable, exec::SchedulerPath};
 
 use super::cooperative::{next_irq, take_irqs};
-use super::{M_MASTERS, MASTERS, MIsland, S32xMachine, S32xProfile, XIsland, decode, rank};
+use super::{Harness, M_MASTERS, MASTERS, S32xMachine, S32xProfile, XIsland, decode, rank};
 use decode::{BUS_RESOURCES, CART_BUS, Route};
 
 const NEVER: u64 = u64::MAX;
@@ -171,15 +171,20 @@ pub(super) struct Receipt {
     pub cycle: Cycle,
 }
 
-impl MIsland {
-    fn advance_board<X: Exec>(&mut self, exec: &mut Execution<'_, X>, from: u64, limit: u64) {
-        if from < limit {
-            #[cfg(test)]
-            exec.path_hit(SchedulerPath::X32BoardAdvance);
-            exec.fault_window(from, limit, |exec, from| self.board.run_x32(exec, from));
-        }
+fn advance_board<X: Exec>(
+    md: &mut crate::MdMachine,
+    exec: &mut Execution<'_, X>,
+    from: u64,
+    limit: u64,
+) {
+    if from < limit {
+        #[cfg(test)]
+        exec.path_hit(SchedulerPath::X32BoardAdvance);
+        exec.fault_window(from, limit, |exec, from| md.run_x32(exec, from));
     }
+}
 
+impl Harness {
     fn run<X: Exec>(
         &mut self,
         exec: &Execution<'_, X>,
@@ -195,10 +200,6 @@ impl MIsland {
             #[cfg(test)]
             exec.path_hit(SchedulerPath::X32MPost);
         });
-    }
-
-    fn effect(&mut self, req: CycleReq) -> u32 {
-        latch(&mut self.port.latch, req)
     }
 }
 
@@ -316,7 +317,7 @@ impl Transfers {
         &mut self,
         at: u64,
         order: [usize; MASTERS],
-        m: &mut MIsland,
+        m: &mut super::Endpoint<M_MASTERS>,
         x: &mut XIsland,
         exec: &mut Execution<'_, X>,
     ) {
@@ -333,7 +334,7 @@ impl Transfers {
                 let data = if route.cart() {
                     #[cfg(test)]
                     exec.path_hit(SchedulerPath::X32MEffect);
-                    m.effect(req)
+                    latch(&mut m.latch, req)
                 } else {
                     #[cfg(test)]
                     exec.path_hit(SchedulerPath::X32XEffect);
@@ -366,7 +367,7 @@ impl Transfers {
             if i < M_MASTERS {
                 #[cfg(test)]
                 exec.path_hit(SchedulerPath::X32MResume);
-                m.port.resume(0, receipt);
+                m.resume(0, receipt);
             } else {
                 #[cfg(test)]
                 exec.path_hit(SchedulerPath::X32XResume);
@@ -563,15 +564,15 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
     ) {
         use super::map::CartridgeSlot;
 
-        if !machine.fixture_endpoints {
+        if !machine.slot.harness.fixture_endpoints {
             // Select once at cold power. A debugger or a save/load must never
             // reinterpret a live SH continuation on the other board.
             if from == 0 && machine.config.cooperative {
-                machine.x.cooperative.active = !exec.table.global;
+                machine.slot.island.cooperative.active = !exec.table.global;
             }
-            let slot = machine.x.pair.cartridge_slot;
+            let slot = machine.slot.island.pair.cartridge_slot;
             let pro = slot == CartridgeSlot::Pro;
-            match (machine.x.cooperative.active, pro) {
+            match (machine.slot.island.cooperative.active, pro) {
                 (true, false) => machine.run_cooperative::<_, false>(exec, from),
                 (true, true) => machine.run_cooperative::<_, true>(exec, from),
                 #[cfg(test)]
@@ -600,22 +601,24 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
                     );
                 }
             }
-            machine.m.board.materialize_adapter(exec);
+            machine.md.materialize_adapter(exec);
             return;
         }
-        let reverse = machine.m.board.reverse_rank();
+        let reverse = machine.md.reverse_rank();
         let mut order = core::array::from_fn(|i| i);
         order.sort_unstable_by_key(|i| rank(master_index(*i), reverse));
         let mut from = from;
         loop {
-            let m = machine.m.port.frontiers();
-            let x = machine.x.port.frontiers();
+            let m = machine.slot.harness.port.frontiers();
+            let x = machine.slot.island.port.frontiers();
             let deadline = machine
+                .slot
+                .harness
                 .transfers
                 .next_phase()
                 .min(exec.target)
                 .min(if GRID {
-                    machine.x.receiver.deadline()
+                    machine.slot.island.receiver.deadline()
                 } else {
                     NEVER
                 });
@@ -643,8 +646,8 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
             if at >= exec.target {
                 #[cfg(test)]
                 exec.path_hit(SchedulerPath::X32TargetCut);
-                machine.m.advance_board(exec, from, at);
-                machine.x.pair.run(exec, at);
+                advance_board(&mut machine.md, exec, from, at);
+                machine.slot.island.pair.run(exec, at);
                 break;
             }
 
@@ -659,19 +662,27 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
                 }
             }
             let next = at + 1;
-            machine.m.advance_board(exec, from, next);
-            machine.x.pair.run(exec, next);
+            advance_board(&mut machine.md, exec, from, next);
+            machine.slot.island.pair.run(exec, next);
             if at >= exec.target {
                 break;
             }
 
-            machine
-                .transfers
-                .settle(at, order, &mut machine.m, &mut machine.x, exec);
+            machine.slot.harness.transfers.settle(
+                at,
+                order,
+                &mut machine.slot.harness.port,
+                &mut machine.slot.island,
+                exec,
+            );
             // End receipts can expose starts at this very edge. Gather them
             // with the other starts before choosing either bus's winner.
-            let m_at = frontier(&machine.m.port.frontiers(), 0, super::M_MASK);
-            let x_at = frontier(&machine.x.port.frontiers(), M_MASTERS, super::X_MASK);
+            let m_at = frontier(&machine.slot.harness.port.frontiers(), 0, super::M_MASK);
+            let x_at = frontier(
+                &machine.slot.island.port.frontiers(),
+                M_MASTERS,
+                super::X_MASK,
+            );
             #[cfg(test)]
             if m_at == at && x_at == at {
                 exec.path_hit(SchedulerPath::X32Equality);
@@ -680,16 +691,20 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
             // The outboxes are independent, and accepting them cannot wake a slot.
             let (mut m_out, mut x_out) = (Outbox::new(), Outbox::new());
             if m_at == at {
-                machine.m.run(exec, [next; M_MASTERS], reverse, &mut m_out);
+                machine
+                    .slot
+                    .harness
+                    .run(exec, [next; M_MASTERS], reverse, &mut m_out);
             }
             if x_at == at {
                 machine
-                    .x
+                    .slot
+                    .island
                     .run(exec, [next; super::X_MASTERS], reverse, &mut x_out);
             }
-            machine.transfers.accept(m_out);
-            machine.transfers.accept(x_out);
-            machine.transfers.grant(at, order, exec);
+            machine.slot.harness.transfers.accept(m_out);
+            machine.slot.harness.transfers.accept(x_out);
+            machine.slot.harness.transfers.grant(at, order, exec);
             from = next;
         }
     }
@@ -1285,14 +1300,14 @@ pub(crate) struct Serial<
 impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_LINK, GRID, PEER> {
     fn serial<const SPLIT: bool, const PRO: bool>(&mut self) -> Serial<'_, GRID, PEER, SPLIT, PRO> {
         Serial {
-            md: &mut self.m.board,
-            x: &mut self.x,
-            map: &mut self.map,
-            comm_cycle: &mut self.comm_cycle,
-            pair_comm_cycle: &mut self.pair_comm_cycle,
-            irq_edges: &mut self.irq_edges,
-            sound_cart_end: &mut self.sound_cart_end,
-            overlay: &self.overlay,
+            md: &mut self.md,
+            x: &mut self.slot.island,
+            map: &mut self.slot.link.map,
+            comm_cycle: &mut self.slot.link.comm_cycle,
+            pair_comm_cycle: &mut self.slot.link.pair_comm_cycle,
+            irq_edges: &mut self.slot.link.irq_edges,
+            sound_cart_end: &mut self.slot.link.sound_cart_end,
+            overlay: &self.slot.harness.overlay,
             strict: self.config.strict,
             main_service: self.config.main_service,
             corrected_wdt: self.config.corrected_wdt,
@@ -3365,7 +3380,9 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             if let Some(req) = sh_irq_write {
                 let addr = req.addr & !0x2000_0000;
                 let tied = match addr {
-                    0x401a => changes.command_written == Some(from),
+                    0x401a => {
+                        changes.command_written == Some(from) || changes.command_read == Some(from)
+                    }
                     0x4014 => window.map.vres_at == Some(from),
                     0x401c => pwm_irq || external_irq,
                     0x4016 => raster_irq == Some(8) || external_irq,
@@ -3671,8 +3688,8 @@ fn split_cart_test_system() -> crate::System<crate::S32x> {
     )
     .unwrap();
     let m = &mut system.machine.sys;
-    m.x.pair.deliver_reset(true, 0).unwrap();
-    m.map.released = true;
+    m.slot.island.pair.deliver_reset(true, 0).unwrap();
+    m.slot.link.map.released = true;
     system
 }
 
@@ -3688,7 +3705,14 @@ fn first_cart_strobe(
             system.run_until(exec, target, &mut slot),
             crate::RunOutcome::Reached(target)
         );
-        if let Some(first) = system.machine.sys.x.cart_read.and_then(|read| read.early) {
+        if let Some(first) = system
+            .machine
+            .sys
+            .slot
+            .island
+            .cart_read
+            .and_then(|read| read.early)
+        {
             assert!(first >= at);
             return first;
         }
@@ -3704,7 +3728,7 @@ fn exact_pcb_rv_rise_between_words_only_stalls_the_second_word() {
     use crate::{Inspect, RunOutcome, TableKind, Time};
     let mut system = split_cart_test_system();
     let m = &mut system.machine.sys;
-    m.x.pair.cartridge_slot = CartridgeSlot::PagedRam;
+    m.slot.island.pair.cartridge_slot = CartridgeSlot::PagedRam;
     let pcb = PcbRamCart::new(
         PcbConfig {
             capacity: PcbCapacity::Mib4,
@@ -3713,24 +3737,33 @@ fn exact_pcb_rv_rise_between_words_only_stalls_the_second_word() {
         },
         &[0x12, 0x34, 0x56, 0x78],
     );
-    m.m.board.mount_pcb_ram_cart(pcb);
+    m.md.mount_pcb_ram_cart(pcb);
 
     let mut exact = Inspect::trace(crate::exec::Silent, TableKind::Exact);
     let first = first_cart_strobe(&mut system, &mut exact);
     let mut slot = system.slot();
-    system.machine.sys.map.rv = true;
+    system.machine.sys.slot.link.map.rv = true;
     let held = Time::md(first + 400);
     assert_eq!(
         system.run_until(&mut exact, held, &mut slot),
         RunOutcome::Reached(held)
     );
     let m = &mut system.machine.sys;
-    assert_eq!(m.x.cart_read.unwrap().high, Some(0x1234));
-    assert!(m.x.pair.cart_cycle().unwrap().timing().end.is_none());
-    let ram = &mut m.m.board.pcb_ram_cart_mut().unwrap().sram;
+    assert_eq!(m.slot.island.cart_read.unwrap().high, Some(0x1234));
+    assert!(
+        m.slot
+            .island
+            .pair
+            .cart_cycle()
+            .unwrap()
+            .timing()
+            .end
+            .is_none()
+    );
+    let ram = &mut m.md.pcb_ram_cart_mut().unwrap().sram;
     assert!(ram.set16(0, 0xabcd));
     assert!(ram.set16(2, 0x9abc));
-    m.map.rv = false;
+    m.slot.link.map.rv = false;
     let released = Time::md(first + 1000);
     assert_eq!(
         system.run_until(&mut exact, released, &mut slot),
@@ -3746,19 +3779,19 @@ fn exact_pro_latches_the_invalid_word_before_rv_falls() {
     use crate::{Inspect, RunOutcome, TableKind, Time};
     let mut system = split_cart_test_system();
     let m = &mut system.machine.sys;
-    m.x.pair.cartridge_slot = CartridgeSlot::Pro;
+    m.slot.island.pair.cartridge_slot = CartridgeSlot::Pro;
     let mut cart =
         crate::x32::pro::Cart::new(crate::ProMount::default(), None, &[], false).unwrap();
     assert!(cart.ram.set16(2, 0x1234));
-    m.m.board.mount_pro(cart);
-    m.map.rv = true;
+    m.md.mount_pro(cart);
+    m.slot.link.map.rv = true;
     let mut exact = Inspect::trace(crate::exec::Silent, TableKind::Exact);
     let first = first_cart_strobe(&mut system, &mut exact);
     let m = &mut system.machine.sys;
-    let grant = m.x.pair.cart_cycle().unwrap().timing().grant;
+    let grant = m.slot.island.pair.cart_cycle().unwrap().timing().grant;
     let tick = u64::from(top_time::SH2_TICKS);
     assert_eq!(first, super::cart_ready_edge(grant, tick) + 2 * tick);
-    m.map.rv = false;
+    m.slot.link.map.rv = false;
     let end = Time::md(first + 1000);
     let mut slot = system.slot();
     assert_eq!(

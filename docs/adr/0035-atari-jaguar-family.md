@@ -459,6 +459,8 @@ corresponding serializers land, with identity goldens in
 | `JJRY` / `[4]` | Timer and UART state, JINTCTRL/DINT delivery, SSI shift/holding registers, pins, divider, word clock ownership and next edge. Wave backing stays external. |
 | `JPRT` / `[5]`, `JCRT` / `[6]` | Port topology, input/row latch, rotary/mouse armed state and queues. Cart/timing selection and Microwire command/write-enable/busy state. Cart EEPROM memory key 16. |
 | `JBUT` / `[7]`, `JDRV` / `[7,1]` | CD board selection, Butch command/reply handshake, FIFO and subcode, IRQs, serial route, tray, media generation, staged sector and pending drives/seek deadlines. Drive memory key 16 for staged sector data. |
+| `JSKB` / `[6,1]` | Only with a Skunkboard: mode, reset latch, bank, controller address, flash command step, lock and running operation. Memory keys 16 and 17 for its flash, saved as changes against the image, and its controller RAM. |
+| `JGDV` / `[6,2]` | Only with a GameDrive: page banks, write enable, link and handshake lines, packet position, running exchange and the stand-in GDBIOS port. Memory key 16 for its 16 MiB, saved as changes against the image. |
 | `JNVM` / `[7,2]` | Separate CD EEPROM and optional Memory Track flash command, page/sector staging, busy/poll and pending completion. Memory keys 16 and 17 for CD EEPROM and Memory Track flash. |
 | `JAUD` / `[8]` | Resampler, partial interval coverage, held pair, accumulators and next canonical index. |
 

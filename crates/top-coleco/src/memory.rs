@@ -146,3 +146,85 @@ impl Memory {
         &mut self.ram
     }
 }
+
+#[cfg(test)]
+mod tests {
+    extern crate alloc;
+
+    use alloc::{sync::Arc, vec::Vec};
+
+    use super::*;
+    use crate::sgm::{FIRMWARE_HIDDEN, FIRMWARE_SELECT_PORT, RAM_ENABLE_PORT, SuperGameModule};
+
+    const RAM_ID: MemId = MemId {
+        path: [0; 4],
+        key: 1,
+    };
+
+    #[test]
+    fn stock_map() {
+        assert_eq!(decode(0x0000, None), Region::Firmware(0));
+        assert_eq!(decode(0x1fff, None), Region::Firmware(0x1fff));
+        assert_eq!(decode(0x2000, None), Region::Expansion(0x2000));
+        assert_eq!(decode(0x5fff, None), Region::Expansion(0x5fff));
+        assert_eq!(decode(0x6000, None), Region::Ram(0));
+        assert_eq!(decode(0x7000, None), Region::Ram(0));
+        assert_eq!(decode(0x73ff, None), Region::Ram(0x3ff));
+        assert_eq!(decode(0x7fff, None), Region::Ram(0x3ff));
+        assert_eq!(decode(0x8000, None), Region::Cartridge(0x8000));
+        assert_eq!(decode(0xffff, None), Region::Cartridge(0xffff));
+    }
+
+    #[test]
+    fn module_latches_replace_ram_and_firmware_independently() {
+        let mut module = SuperGameModule::new(PowerOn::default(), RAM_ID);
+        let idle = Some(module.state());
+        assert_eq!(decode(0x0000, idle), Region::Firmware(0));
+        assert_eq!(decode(0x2000, idle), Region::Expansion(0x2000));
+        assert_eq!(decode(0x7000, idle), Region::Ram(0));
+        let _ = module.write_port(RAM_ENABLE_PORT, 1);
+        let upper = Some(module.state());
+        assert_eq!(decode(0x0000, upper), Region::Firmware(0));
+        assert_eq!(decode(0x2000, upper), Region::ModuleRam(0x2000));
+        assert_eq!(decode(0x7fff, upper), Region::ModuleRam(0x7fff));
+        let _ = module.write_port(FIRMWARE_SELECT_PORT, FIRMWARE_HIDDEN);
+        let both = Some(module.state());
+        assert_eq!(decode(0x0000, both), Region::ModuleRam(0));
+        assert_eq!(decode(0x1fff, both), Region::ModuleRam(0x1fff));
+        assert_eq!(decode(0x8000, both), Region::Cartridge(0x8000));
+    }
+
+    #[test]
+    fn ram_mirrors_and_firmware_socket() {
+        let mut image = Vec::from([0u8; FIRMWARE_LEN]);
+        image[0x69] = 60;
+        let mut memory = Memory::new(Some(Arc::from(image)), PowerOn::default(), RAM_ID).unwrap();
+        assert_eq!(memory.firmware(0x69), 60);
+        let (Region::Ram(nominal), Region::Ram(mirror)) =
+            (decode(0x7123, None), decode(0x6523, None))
+        else {
+            panic!("both addresses select the RAM");
+        };
+        memory.write_ram(nominal, 0x5a);
+        assert_eq!(memory.read_ram(mirror), 0x5a);
+        assert_eq!(memory.ram().len(), RAM_LEN);
+    }
+
+    #[test]
+    fn firmware_is_required_and_sized() {
+        let role = FirmwareRole::Console;
+        assert!(matches!(
+            Memory::new(None, PowerOn::default(), RAM_ID),
+            Err(LaunchError::MissingFirmware { role: found }) if found == role
+        ));
+        let short: Arc<[u8]> = Arc::from(Vec::from([0u8; 16]));
+        assert!(matches!(
+            Memory::new(Some(short), PowerOn::default(), RAM_ID),
+            Err(LaunchError::WrongFirmwareSize {
+                actual: 16,
+                expected: FIRMWARE_LEN,
+                ..
+            })
+        ));
+    }
+}
