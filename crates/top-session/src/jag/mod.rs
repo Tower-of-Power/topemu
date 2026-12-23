@@ -47,8 +47,9 @@ pub use debug::{DSP, DSP_SPACE, GPU, GPU_SPACE, TIMING_DEBUGGER_REQUIRES_EXACT};
 
 pub use options::{
     CD_SPEED_CLAIM_REFUSAL, CD_SPEED_KEY, CLOCK_SCALE_CLAIM_REFUSAL, CLOCK_SCALE_KEY,
-    EXECUTION_PROFILE_KEY, IDLE_LOOP_CLAIM_REFUSAL, IDLE_LOOP_KEY, JagReplayIdentity,
-    PLAY_CLAIM_REFUSAL, SIDELOAD_CLAIM_REFUSAL, UNQUALIFIED_CLAIM_REFUSAL, option_schema,
+    DEVELOPMENT_BOARD_CLAIM_REFUSAL, EXECUTION_PROFILE_KEY, IDLE_LOOP_CLAIM_REFUSAL, IDLE_LOOP_KEY,
+    JagReplayIdentity, PLAY_CLAIM_REFUSAL, SIDELOAD_CLAIM_REFUSAL, UNQUALIFIED_CLAIM_REFUSAL,
+    option_schema,
 };
 
 pub use top_core::jag::{STATE_REQUIRES_EXACT, STATE_REQUIRES_OLDER_PLAY, STATE_REQUIRES_PLAY};
@@ -69,6 +70,8 @@ const MOTION_LIMIT: i32 = 64;
 const INPUT_LIMIT: usize = 1024;
 /// Integrity report key that labels an uploaded executable (ADR-0035).
 pub const SIDELOAD_OPTION: &str = "jag-development-sideload";
+/// The board around the cartridge image; standard when it is not reported.
+pub const CARTRIDGE_BOARD_KEY: &str = "jag_cartridge_board";
 type InputQueue = VecDeque<(Time, Input)>;
 const CAPS: SessionCaps = SessionCaps {
     probe: true,
@@ -856,6 +859,9 @@ impl CoreSession for JagSession {
         let insert = self
             .events
             .partition_point(|(previous, _)| previous.edge <= at.edge);
+        if matches!(input, Input::Reset) {
+            self.debug.search = None;
+        }
         self.events.insert(insert, (at, input));
         self.debug.invalidate_resume();
         Ok(())
@@ -940,6 +946,12 @@ impl CoreSession for JagSession {
         };
         if self.system.jag_is_sideload() {
             report.options.push((SIDELOAD_OPTION.into(), "on".into()));
+            report.enhancements.push(EnhancementClass::MachineAltering);
+        }
+        if let Some(board) = options::development_board(self.system.jag_cartridge_board()) {
+            report
+                .options
+                .push((CARTRIDGE_BOARD_KEY.into(), board.into()));
             report.enhancements.push(EnhancementClass::MachineAltering);
         }
         if let Some(depth) = self.run_ahead {

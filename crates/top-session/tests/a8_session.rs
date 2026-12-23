@@ -8,10 +8,10 @@ use top_core::{
     cartridge::a8::{Fact, Scheme, resolve},
 };
 use top_host_api::{
-    AddressSpace, AudioSink, BeamTarget, CoreSession, DebugError, Effect, EffectSink,
-    ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, PcmBatch, PortSet, Probe, ResetKind,
-    Rule, RuleOptions, RuleSelector, RuleTrigger, RunControl, RunOutcome, SourceId, StateContext,
-    StateError, StepUnit, StopDetail, StopReason, Time, VideoOut, a8,
+    A8Storage, AddressSpace, AudioSink, BeamTarget, CoreSession, DebugError, Effect, EffectSink,
+    ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, LastWriter, PcmBatch, PortSet, Probe,
+    ResetKind, Rule, RuleOptions, RuleSelector, RuleTrigger, RunControl, RunOutcome, SourceId,
+    StateContext, StateError, StepUnit, StopDetail, StopReason, Time, VideoOut, WriterOrigin, a8,
 };
 use top_session::{
     FrameDigests, IntegrityClaim,
@@ -1119,4 +1119,174 @@ fn the_probe_is_closed_to_what_the_board_does_not_offer() {
     );
     machine.set_run_ahead(Some(NonZeroU8::MIN)).unwrap();
     assert!(machine.probe().is_none());
+}
+
+/// Selects the self-test ROM through the PIA and writes DRAM once.
+fn self_test() -> A8Session {
+    let code = [
+        0x78, // SEI.
+        0xa9, 0x04, 0x8d, 0x03, 0xd3, // PBCTL: select the output latch.
+        0xa9, 0x7f, 0x8d, 0x01, 0xd3, // PORTB latch.
+        0xa9, 0x00, 0x8d, 0x03, 0xd3, // PBCTL: select the direction register.
+        0xa9, 0xff, 0x8d, 0x01, 0xd3, // $D812: all outputs.
+        0xa9, 0x04, 0x8d, 0x03, 0xd3, // PBCTL.
+        0x8d, 0x00, 0x06, // $D81A: STA $0600.
+        0x4c, 0x1d, 0xd8, // JMP $D81D.
+    ];
+    let mut os = vec![0xea; 0x4000];
+    os[0x1800..0x1800 + code.len()].copy_from_slice(&code);
+    os[0x3ffc..0x3ffe].copy_from_slice(&0xd800_u16.to_le_bytes());
+    A8Session::boot(
+        config(VideoStandard::Ntsc),
+        RomImages {
+            os: Some(os.into()),
+            ..RomImages::default()
+        },
+        A8FirmwareOrigin::Test,
+        None,
+        NonZeroU64::MIN,
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_map_and_the_last_writers_are_inspected_without_a_side_effect() {
+    const DRAM: AddressSpace = AddressSpace(1);
+    let mut straight = self_test();
+    let expected = frame(&mut straight);
+    let state = straight.save_bytes(FILE).unwrap();
+
+    let mut machine = self_test();
+    assert!(
+        machine
+            .a8_ext()
+            .unwrap()
+            .a8_system()
+            .unwrap()
+            .portb_writer
+            .is_none()
+    );
+    assert_eq!(
+        machine.last_writer(DRAM, 0x600),
+        Err(DebugError::Unavailable)
+    );
+    machine.set_last_writer_tracking(true).unwrap();
+    assert!(!machine.armed());
+    assert_eq!(frame(&mut machine), expected);
+
+    let origin = |writer: LastWriter| match writer {
+        LastWriter::Covered { write, .. } => Some((write.origin, write.value)),
+        LastWriter::UnknownBeforeCoverage { .. } => None,
+    };
+    let view = machine.a8_ext().unwrap().a8_system().unwrap();
+    assert_eq!((view.pia[1].output, view.pia[1].direction), (0x7f, 0xff));
+    assert_eq!(view.pia[1].control & 0x3f, 4);
+    assert_eq!(view.mapping & 0xc3, 0x43);
+    assert_eq!(
+        origin(view.portb_writer.unwrap()),
+        Some((WriterOrigin::Instruction { pc: 0xd812 }, 0xff))
+    );
+    let ranges: Vec<_> = view
+        .ranges
+        .iter()
+        .map(|range| (range.first, range.last, range.storage))
+        .collect();
+    assert_eq!(
+        ranges,
+        [
+            (0x0000, 0x4fff, A8Storage::Ram),
+            (0x5000, 0x57ff, A8Storage::SelfTest),
+            (0x5800, 0xbfff, A8Storage::Ram),
+            (0xc000, 0xcfff, A8Storage::Os),
+            (0xd000, 0xd0ff, A8Storage::Gtia),
+            (0xd100, 0xd1ff, A8Storage::Expansion),
+            (0xd200, 0xd2ff, A8Storage::Pokey),
+            (0xd300, 0xd3ff, A8Storage::Pia),
+            (0xd400, 0xd4ff, A8Storage::Antic),
+            (0xd500, 0xd5ff, A8Storage::CartridgeControl),
+            (0xd600, 0xd7ff, A8Storage::Expansion),
+            (0xd800, 0xffff, A8Storage::Os),
+        ]
+    );
+    assert_eq!(
+        origin(machine.last_writer(DRAM, 0x600).unwrap()),
+        Some((WriterOrigin::Instruction { pc: 0xd81a }, 4))
+    );
+    assert_eq!(origin(machine.last_writer(DRAM, 0x601).unwrap()), None);
+    assert_eq!(
+        machine.last_writer_storage(AddressSpace(0), 0x600),
+        Some((DRAM, 0x600))
+    );
+    // The self-test ROM covers this DRAM.
+    assert_eq!(machine.last_writer_storage(AddressSpace(0), 0x5000), None);
+    let mut byte = [0];
+    Probe::peek(&machine, DRAM, 0x600, &mut byte).unwrap();
+    assert_eq!(byte, [4]);
+    assert_eq!(machine.save_bytes(FILE).unwrap(), state);
+
+    // A load starts the coverage again.
+    machine.load_bytes(FILE, &state).unwrap();
+    assert_eq!(machine.last_writer_tracking(), Some(true));
+    assert_eq!(origin(machine.last_writer(DRAM, 0x600).unwrap()), None);
+}
+
+#[test]
+fn edits_reach_dram_undo_and_never_pass_through_a_rom() {
+    const BUS: AddressSpace = AddressSpace(0);
+    const DRAM: AddressSpace = AddressSpace(1);
+    let mut straight = self_test();
+    frame(&mut straight);
+    let mut machine = self_test();
+    frame(&mut machine);
+    let state = machine.save_bytes(FILE).unwrap();
+    let read = |machine: &A8Session, address| {
+        let mut byte = [0];
+        Probe::peek(machine, DRAM, address, &mut byte).unwrap();
+        byte[0]
+    };
+
+    // The self-test ROM covers the DRAM at $5000. Only the physical view edits it.
+    assert_eq!(
+        machine.edit_memory(BUS, 0x5000, &[1]),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(
+        machine.edit_memory(BUS, 0x4fff, &[1, 2]),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(
+        machine.edit_memory(DRAM, 0xffff, &[1, 2]),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(machine.save_bytes(FILE).unwrap(), state);
+
+    let covered = read(&machine, 0x5000);
+    machine.edit_memory(DRAM, 0x5000, &[!covered]).unwrap();
+    assert_eq!(read(&machine, 0x5000), !covered);
+    machine.undo_mutation().unwrap();
+    assert_eq!(read(&machine, 0x5000), covered);
+    machine.redo_mutation().unwrap();
+    assert_eq!(read(&machine, 0x5000), !covered);
+    machine.undo_mutation().unwrap();
+    assert_eq!(machine.save_bytes(FILE).unwrap(), state);
+    assert_eq!(frame(&mut machine), frame(&mut straight));
+}
+
+#[test]
+fn a_freeze_holds_its_byte_until_it_is_removed_or_a_state_loads() {
+    const DRAM: AddressSpace = AddressSpace(1);
+    let mut machine = self_test();
+    let state = machine.save_bytes(FILE).unwrap();
+    let id = machine.add_freeze(DRAM, 0x700, 1).unwrap();
+    assert_eq!(machine.freezes()[0].id, id);
+    let held = machine.freezes()[0].bytes[0];
+    machine.edit_memory(DRAM, 0x700, &[!held]).unwrap();
+    frame(&mut machine);
+    let mut byte = [0];
+    Probe::peek(&machine, DRAM, 0x700, &mut byte).unwrap();
+    assert_eq!(byte, [held]);
+    // A prediction would write the byte on a cut it throws away.
+    assert!(machine.set_run_ahead(Some(NonZeroU8::MIN)).is_err());
+    machine.load_bytes(FILE, &state).unwrap();
+    assert!(machine.freezes().is_empty());
 }

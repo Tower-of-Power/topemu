@@ -1,0 +1,37 @@
+---
+system: cdi
+component: "SCC68070 timing"
+question: "At which clock inside an instruction's total time does each bus cycle occur?"
+impact: medium
+impact_note: "races between the processor and the video chip or the CD interface"
+filed_from: "[SCC68070 timing](../../crates/top-scc68070/src/timing.rs)"
+---
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-4601 — Position of bus cycles inside an instruction
+
+## Question
+
+At which clock inside an instruction's total time does each bus cycle occur?
+
+## Why it matters
+
+The video chip gives the processor one DRAM access per 16 chip clocks while it is fetching, so
+the wait added to an instruction depends on when its accesses fall. A register write seen by the
+video chip one line early or late changes the picture.
+
+## What the references say
+
+Philips Semiconductors, *SCC68070 Product specification*, April 1993, Tables 11–23 give one
+clock total per instruction and addressing mode, and state that a bus cycle takes 4 clocks
+(official). No bus-cycle-level sequence is published, and no micro-program description was
+found.
+
+## Current behaviour
+
+Not implemented. Plan decision D7: accesses are issued in documented order from the start of the
+instruction's time, with the memory wait added per access; to be registered as a hack when the
+engine lands.
+
+## How to resolve
+
+Logic capture of the address strobe on a real player running a known instruction sequence.

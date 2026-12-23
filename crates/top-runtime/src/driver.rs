@@ -43,6 +43,7 @@ pub(crate) struct Endpoints {
     /// Configured Mega Net server; see [`crate::meganet::server_address`].
     pub(crate) meganet_server: Option<String>,
     pub(crate) achievement_hook: Option<Box<dyn crate::AchievementHook>>,
+    pub(crate) content: Vec<top_host_api::wire::Entry>,
 }
 
 #[derive(Clone, Copy)]
@@ -222,6 +223,8 @@ pub(crate) struct Opened {
     pub(crate) pce_save_dir: Option<PathBuf>,
     /// Backup files the game runs without.
     pub(crate) refused: Vec<io::Error>,
+    /// The host's rows of the active-entry list.
+    pub(crate) content: Vec<top_host_api::wire::Entry>,
 }
 
 /// Open the files, build the session on this thread and pair the two.
@@ -237,6 +240,7 @@ pub(crate) fn open_session<S: RuntimeSession + 'static>(
             saves: std::mem::take(&mut saves),
             pce_save_dir,
             refused,
+            content: Vec::new(),
         })
         .inspect_err(|_| abandon(std::mem::take(&mut saves)))
 }
@@ -858,7 +862,7 @@ impl Driver<'_> {
                     let _ = reply.send(self.session.hosted_snapshot());
                 }
                 Ok(Message::Inspect(read)) => {
-                    let inspected = crate::Inspected::of(&mut *self.session);
+                    let inspected = crate::Inspected::of(&mut *self.session, &self.io.content);
                     read(self.session.core().probe().map(|probe| &*probe), inspected);
                 }
                 Ok(Message::Mld(operation)) => {
@@ -3034,6 +3038,7 @@ mod tests {
                 playback: PlaybackConfig::default(),
                 meganet_server: None,
                 achievement_hook: None,
+                content: Vec::new(),
             },
             Box::<crate::NullAudioDevice>::default(),
             AudioConfig::default(),
@@ -3256,6 +3261,7 @@ mod tests {
                     playback: PlaybackConfig::default(),
                     meganet_server: None,
                     achievement_hook: None,
+                    content: Vec::new(),
                 },
                 Box::<crate::NullAudioDevice>::default(),
                 AudioConfig::default(),
@@ -3329,6 +3335,7 @@ mod tests {
                 playback: PlaybackConfig::default(),
                 meganet_server: None,
                 achievement_hook: None,
+                content: Vec::new(),
             },
             Box::<crate::NullAudioDevice>::default(),
             AudioConfig::default(),
@@ -3435,6 +3442,7 @@ mod tests {
                 playback: PlaybackConfig::default(),
                 meganet_server: None,
                 achievement_hook: None,
+                content: Vec::new(),
             },
             Box::<crate::NullAudioDevice>::default(),
             AudioConfig::default(),
@@ -3492,6 +3500,7 @@ mod tests {
                 playback: PlaybackConfig::default(),
                 meganet_server: None,
                 achievement_hook: None,
+                content: Vec::new(),
             },
             Box::<crate::NullAudioDevice>::default(),
             AudioConfig::default(),
@@ -3569,6 +3578,7 @@ mod tests {
                 playback: PlaybackConfig::default(),
                 meganet_server: None,
                 achievement_hook: None,
+                content: Vec::new(),
             },
             Box::<crate::NullAudioDevice>::default(),
             AudioConfig::default(),

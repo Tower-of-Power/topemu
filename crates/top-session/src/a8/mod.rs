@@ -33,7 +33,9 @@ mod cheats;
 mod claims;
 mod debug;
 mod input;
+mod memory;
 mod movie;
+mod mutation;
 mod observe;
 mod palette;
 mod present;
@@ -175,6 +177,7 @@ pub struct A8Staging {
     equality: Slot<Machine>,
     inspect: Option<top_core::Inspect<observe::A8Observer>>,
     debug_serial: u64,
+    memory: mutation::Memory,
     partial: Option<(FieldTarget, av::FieldPrefix)>,
     picture: Picture,
     ahead: Option<Prediction>,
@@ -234,6 +237,7 @@ impl SessionSystem for System<A8> {
             equality: self.slot(),
             inspect: None,
             debug_serial: 0,
+            memory: mutation::Memory::default(),
             partial: None,
             picture: Picture::default(),
             ahead: None,
@@ -419,7 +423,7 @@ impl A8Session {
     pub fn set_run_ahead(&mut self, depth: Option<NonZeroU8>) -> Result<(), A8Refusal> {
         if depth.is_some() {
             self.check_operation(A8Operation::Predict)?;
-            if self.staging.inspect.is_some() {
+            if self.staging.inspect.is_some() || !self.staging.memory.freezes.is_empty() {
                 return Err(A8Refusal {
                     claim: self.active_integrity_claim(),
                     reason: A8RefusalReason::DebugAttachment,
@@ -443,11 +447,14 @@ impl A8Session {
     }
 
     fn play_to(&mut self, field: FieldTarget, target: Time) -> Result<(), StopReason> {
-        let staged = &mut *self.staging;
-        let previous = staged.partial.map(|(_, prefix)| prefix);
+        let previous = self.staging.partial.map(|(_, prefix)| prefix);
         if previous.is_none() {
             cheats::apply_ram(&mut self.system, &self.cheats)
                 .map_err(|_| stopped(self.system.cut(), field.target))?;
+            self.apply_freezes();
+        }
+        let staged = &mut *self.staging;
+        if previous.is_none() {
             self.capture.view = None;
             self.field_info = None;
             self.digests = None;

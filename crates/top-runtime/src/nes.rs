@@ -377,6 +377,7 @@ pub fn fds_side_labels(side_count: usize) -> Vec<String> {
 
 /// Short human-readable mapper label for status bar and library details.
 #[must_use]
+#[allow(clippy::too_many_lines, reason = "one table names every board")]
 pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
     match (mapper, submapper) {
         (0, _) => "NROM",
@@ -434,6 +435,7 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (93, _) => "Sunsoft-2",
         (94, _) => "HVC-UN1ROM",
         (113, _) => "HES multicart",
+        (77, _) => "74x161/161/21/138",
         (118, _) => "TxSROM",
         (119, _) => "TQROM",
         (140, _) => "Jaleco JF-11/14",
@@ -444,15 +446,25 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (36, _) => "TXC 01-22000-400",
         (132, _) => "TXC 01-22003-400",
         (136, _) => "Sachen 3011",
+        (83, _) => "Cony / Yoko",
         (147, _) => "Sachen 3018",
         (172, _) => "Super Mega P-4070",
         (173, _) => "Idea-Tek (TXC 05-00002-010)",
         (13, _) => "CPROM",
+        (45, _) => "GA23C multicart",
         (74, _) => "Waixing 43-393",
+        (112, _) => "Mapper 112",
+        (215, 1) => "UNL-8237A",
+        (215, _) => "UNL-8237",
         (114, _) => "MMC3 clone (114)",
         (115, _) => "Kasheng SFC-02B",
         (189, _) => "TXC 01-22017-000",
         (192, _) => "Waixing FS308",
+        (121, _) => "Kasheng A9711 / A9713",
+        (195, _) => "Waixing FS303",
+        (199, _) => "Waixing FS309",
+        (224, _) => "Jncota KT-008",
+        (268, _) => "AA6023",
         (137, _) => "Sachen 8259D",
         (138, _) => "Sachen 8259B",
         (139, _) => "Sachen 8259C",
@@ -467,6 +479,10 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (47, _) => "Nintendo NES-QJ",
         (76, _) => "Namcot 3446",
         (95, _) => "Namcot 3425",
+        (162, _) => "Waixing FS304",
+        (163, _) => "Nanjing FC-001",
+        (178, _) => "Waixing FS305 / NJ0430",
+        (551, _) => "Jncota FS305 variant (551)",
         (177, _) => "Hengge BNROM with WRAM banks",
         (227, _) => "Address-latch multicart (227)",
         (240, _) => "GNROM with WRAM (240)",

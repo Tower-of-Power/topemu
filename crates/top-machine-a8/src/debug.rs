@@ -20,18 +20,25 @@
 //! `Context::interrupt` reports an NMI as `Nmi` and any `/IRQ` as `Pokey`. The
 //! PIA shares that line and the board does not say which chip pulled it.
 
-use top_6502::{Direction, Proposal};
+extern crate alloc;
+
+use alloc::vec::Vec;
+
+pub use top_6502::DebugRegister;
+use top_6502::{DebugPokeError, Direction, Proposal};
 use top_a8::mmu::{Io, Region};
 use top_antic::Beam;
 use top_bus::{
     CycleBacking, Observer, ProbeEvent,
     a5200::{BIOS_BACKING, Context, Interrupt, Position, RAM_BACKING, ROM_BACKING},
 };
-use top_core::{Exec, Execution};
+use top_core::{Exec, Execution, System};
+use top_pia::Side;
 
 use crate::{
-    Machine,
+    A8, Machine,
     machine::{SLOT_TICKS, previous},
+    run::owner::KEY,
 };
 
 pub const CARTRIDGE: u8 = ROM_BACKING;
@@ -49,7 +56,52 @@ pub(crate) struct Facts {
     pub write: bool,
 }
 
+/// One PIA port, read without acknowledging its interrupt flags.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PiaPort {
+    /// The byte SALLY would read at the port address.
+    pub read: u8,
+    pub output: u8,
+    pub direction: u8,
+    pub control: u8,
+    pub irq: bool,
+}
+
 impl Machine {
+    /// The select SALLY and ANTIC share at an address.
+    #[must_use]
+    pub fn region(&self, address: u16) -> Region {
+        self.board.decode(address)
+    }
+
+    /// All DRAM, whatever PORTB maps over it.
+    #[must_use]
+    pub fn ram(&self) -> &[u8] {
+        self.board.ram().bytes()
+    }
+
+    /// PORTB as the memory mapper senses it.
+    #[must_use]
+    pub const fn mapping_levels(&self) -> u8 {
+        self.board.state().portb()
+    }
+
+    /// Port A, then port B.
+    #[must_use]
+    pub fn pia_ports(&self, at: u64) -> [PiaPort; 2] {
+        [(Side::A, 0xd300), (Side::B, 0xd301)].map(|(side, address)| {
+            let pia = self.board.pia();
+            let drive = pia.port(side);
+            PiaPort {
+                read: self.peek(at, address).value,
+                output: drive.value,
+                direction: drive.mask,
+                control: self.peek(at, address + 2).value,
+                irq: pia.irq(side),
+            }
+        })
+    }
+
     /// The storage mapped at a CPU address.
     #[must_use]
     pub fn backing(&self, address: u16) -> Option<CycleBacking> {
@@ -158,5 +210,103 @@ impl Machine {
             ..Facts::default()
         };
         self.probe(run, event, slot, Some(request.pin_address), facts);
+    }
+}
+
+/// Rejection before a debugger edit changes the machine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MutationError {
+    Provisional,
+    InvalidTarget,
+    Unavailable,
+}
+
+impl From<DebugPokeError> for MutationError {
+    fn from(error: DebugPokeError) -> Self {
+        match error {
+            DebugPokeError::InvalidTarget => Self::InvalidTarget,
+            DebugPokeError::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
+/// Debugger edits of physical storage. None of them issues a bus strobe.
+pub trait A8DebugExt {
+    /// Write DRAM ranges as one edit. Reports whether a byte changed.
+    ///
+    /// # Errors
+    /// Refuses a provisional cut and ranges that overlap, are out of order or
+    /// leave DRAM. Nothing changes on error.
+    fn a8_debug_write(&mut self, writes: &[(usize, Vec<u8>)]) -> Result<bool, MutationError>;
+
+    /// Poke SALLY's registers as one edit. Returns the old and new value of
+    /// each register that changed.
+    ///
+    /// # Errors
+    /// `Unavailable` away from an instruction boundary, and `InvalidTarget` for
+    /// a value wider than its register. Nothing changes on error.
+    fn a8_debug_poke(
+        &mut self,
+        pokes: &[(DebugRegister, u32)],
+    ) -> Result<Vec<(DebugRegister, u16, u16)>, MutationError>;
+}
+
+impl A8DebugExt for System<A8> {
+    fn a8_debug_write(&mut self, writes: &[(usize, Vec<u8>)]) -> Result<bool, MutationError> {
+        self.access(&KEY).edit_with(
+            |_| MutationError::Provisional,
+            |machine| {
+                let ram = machine.board.ram_mut();
+                let mut previous_end = 0;
+                for (start, bytes) in writes {
+                    if *start < previous_end {
+                        return Err(MutationError::InvalidTarget);
+                    }
+                    previous_end = start
+                        .checked_add(bytes.len())
+                        .filter(|&end| end <= ram.len())
+                        .ok_or(MutationError::InvalidTarget)?;
+                }
+                let mut changed = false;
+                for (start, bytes) in writes {
+                    if ram.bytes()[*start..*start + bytes.len()] != bytes[..] {
+                        let stored = ram.write(*start, bytes);
+                        debug_assert!(stored);
+                        changed = true;
+                    }
+                }
+                Ok((changed, changed))
+            },
+        )
+    }
+
+    fn a8_debug_poke(
+        &mut self,
+        pokes: &[(DebugRegister, u32)],
+    ) -> Result<Vec<(DebugRegister, u16, u16)>, MutationError> {
+        self.access(&KEY).edit_with(
+            |_| MutationError::Provisional,
+            |machine| {
+                let cpu = &mut machine.cpu;
+                if !cpu.debug_between_instructions() {
+                    return Err(MutationError::Unavailable);
+                }
+                let mut plan: Vec<(DebugRegister, u16, u16)> = Vec::new();
+                for &(register, value) in pokes {
+                    let after = register.masked(value)?;
+                    if let Some(entry) = plan.iter_mut().find(|(id, _, _)| *id == register) {
+                        entry.2 = after;
+                    } else {
+                        plan.push((register, cpu.debug_register(register), after));
+                    }
+                }
+                plan.retain(|(_, before, after)| before != after);
+                for &(register, _, after) in &plan {
+                    cpu.debug_poke(register, u32::from(after))?;
+                }
+                let changed = !plan.is_empty();
+                Ok((plan, changed))
+            },
+        )
     }
 }

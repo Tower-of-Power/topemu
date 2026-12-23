@@ -62,7 +62,7 @@
 //!    U-4851 (filed with the board).
 //! 5. **INTBACK.** IREG0 selects the status block, IREG1 the peripheral
 //!    options (port modes, optimisation, peripheral data enable) and IREG2
-//!    must be F0h. The status block is: OREG0 flags (bit 7 SETTIME was never
+//!    must be `F0h`. The status block is: OREG0 flags (bit 7 SETTIME was never
 //!    done, bit 6 reset button masked), OREG1..7 the clock in BCD (year
 //!    high, year low, weekday and month, day, hour, minute, second), OREG8
 //!    the cartridge code, OREG9 the area code, OREG10 and OREG11 system
@@ -361,7 +361,7 @@ impl Smpc {
         &self.state
     }
 
-    /// Byte read at `offset` (0..=7Fh). Even offsets and write-only
+    /// Byte read at `offset` (0 to `7Fh`). Even offsets and write-only
     /// registers return `None`; the board decides the bus value (U-4801).
     /// `pins` are the levels on the two ports, 7 bits each, used when a pin
     /// is an input.
