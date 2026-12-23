@@ -10,7 +10,7 @@
 - Evidence: the charge-waiver experiment reached 28.4 pages per 60 fields. This is an emulator measurement. The enhancement makes no hardware timing claim.
 - Hypothesis about the real hardware behaviour: none. This is an intentional enhancement. The standard +6 and +12 charges remain the default.
 - Evidence that would settle it: none is needed for the enhancement. Hardware timing of through reads and cold cache fills can refine the standard charges separately, under [U-0049](../unknowns/U-0049-x32-bus-contention-exact-cycles.md).
-- Issue: #278 (legacy #794)
+- Issue: #2261
 
 Enable the checkbox under **Game Settings → Machine** for the selected 32X
 cartridge. The change applies at the next start. The Play engine can carry
