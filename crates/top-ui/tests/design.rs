@@ -411,6 +411,30 @@ fn running_game_shows_toolbar_and_status() {
     state.dump("running");
 }
 
+/// The toolbar the player keeps during play (#2120): in its own room above
+/// the picture, first with the menu bar over it as play starts, then alone.
+#[test]
+fn player_keeps_the_toolbar_during_play() {
+    let mut gallery = gallery();
+    gallery.shell.library.view.toolbar_in_play = true;
+    let model = ShellModel {
+        audience: top_ui::shell::Audience::Player,
+        motion: top_ui::motion::Motion::REDUCED,
+        ..running(&EMPTY)
+    };
+    let starting = gallery.settled(model);
+    starting.node(Role::Button, "View");
+    starting.dump("toolbar-in-play-menu-bar");
+    for _ in 0..180 {
+        gallery.frame(model, [], |_, _| {});
+    }
+    let alone = gallery.see().frame(model, [], |_, _| {});
+    alone.node(Role::Toolbar, "Emulator commands");
+    assert!(alone.find(Role::Button, "View").is_none());
+    assert_eq!(alone.output.video_rect, starting.output.video_rect);
+    alone.dump("toolbar-in-play");
+}
+
 #[test]
 #[allow(clippy::too_many_lines)]
 fn settings_window_opens_from_the_toolbar() {
@@ -5565,7 +5589,7 @@ fn tdo_missing_kanji_firmware_gallery() {
     let lines = [top_i18n::t!(
         "tdo-firmware-required",
         role = "3DO Kanji ROM2",
-        files = "panafz1j-kanji.bin, panafz1-kanji.bin"
+        model = "Panasonic FZ-1J (Japan)"
     )];
     let message = Message {
         title: "Synthetic Opera Volume did not start",
