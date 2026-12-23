@@ -73,7 +73,7 @@ pub(super) fn run() {
     let row = &args[2];
     let length: u32 = args[3].parse().unwrap();
     let (mut session, ids) = load(row);
-    let mut movie = schedule(row);
+    let mut movie = super::movie().unwrap_or_else(|| schedule(row));
     if env::var_os("TOP_X32_NEUTRAL").is_some() && row == "star-wars" {
         movie.retain(|&f, _| f < 2500);
     }
