@@ -243,6 +243,7 @@
 //! - U-2839: Interlace, HDB2 split and VDE/VI edge cases.
 //! - U-2840: Exact CRY coefficient and mixed-mode output bits.
 //! - U-2841: PIT readback and reload phase.
+//! - U-3700: OLP, OBF, OB, HC and VC reset values.
 //!
 //! ## References
 //!
@@ -326,7 +327,7 @@ enum Phase {
     ScaleWriteback = 7,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 struct Row {
     #[id(1)]
     attributes: u64,
@@ -350,6 +351,20 @@ struct Row {
 }
 
 impl Row {
+    /// No bitmap row in progress. The attribute phrase fills it.
+    const EMPTY: Self = Self {
+        attributes: 0,
+        fetched: 0,
+        x: 0,
+        plot: None,
+        ahead: None,
+        bit: 0,
+        scale: None,
+        // Horizontal phase starts at zero (note 4).
+        hphase: 0,
+        cooldown: false,
+    };
+
     fn new(attributes: u64) -> Self {
         let x = (attributes & 0x0fff) as i16;
         let depth = ((attributes >> 12) & 7) as usize;
@@ -360,7 +375,7 @@ impl Row {
                 (attributes >> 49).to_le_bytes()[0]
                     & FIRSTPIX_MASKS.as_slice().get(depth).copied().unwrap_or(0),
             ),
-            ..Self::default()
+            ..Self::EMPTY
         }
     }
 
@@ -547,7 +562,7 @@ fn add_cry(dst: u16, src: u16) -> u16 {
 
 /// One display-start pass. The board supplies arbiter receipts and system
 /// ticks. A buffered phrase lets plotting overlap the next image fetch.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct ObjectProcessor {
     #[id(1)]
     olp: u32,
@@ -573,7 +588,31 @@ pub struct ObjectProcessor {
     remaining: u16,
 }
 
+impl Default for ObjectProcessor {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
+
 impl ObjectProcessor {
+    pub const RESET: Self = Self {
+        // Provisional: the specification has no reset values for OLP, OBF and
+        // the readable OB latch (U-3700).
+        olp: 0,
+        ob: 0,
+        obf: false,
+        // Idle until the first display start begins a pass, which latches VC
+        // and reloads the cursor and the object limit.
+        pass: None,
+        vc: 0,
+        cursor: 0,
+        phase: Phase::Idle,
+        header: 0,
+        row: Row::EMPTY,
+        remaining: 0,
+        unsupported: None,
+    };
+
     /// Vertical count latched for the active pass (note 1).
     #[must_use]
     pub const fn latched_vc(&self) -> u16 {
@@ -660,7 +699,7 @@ impl ObjectProcessor {
 
     fn next(&mut self, cursor: u32) {
         self.header = 0;
-        self.row = Row::default();
+        self.row = Row::EMPTY;
         self.phase = if cursor == 0 || self.remaining == 0 {
             self.cursor = 0;
             self.remaining = 0;
@@ -885,14 +924,14 @@ impl ObjectProcessor {
                             _ => false,
                         }
                 }
-                Phase::Attributes => bitmap && self.row == Row::default(),
+                Phase::Attributes => bitmap && self.row == Row::EMPTY,
                 Phase::Scale => {
                     bitmap
                         && kind == 1
                         && self.row.depth() < 6
                         && self.row == Row::new(self.row.attributes)
                 }
-                _ => self.header == 0 && self.row == Row::default(),
+                _ => self.header == 0 && self.row == Row::EMPTY,
             }
     }
 }

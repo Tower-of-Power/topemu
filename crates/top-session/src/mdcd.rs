@@ -20,7 +20,7 @@ use top_host_api::{
 
 use crate::{
     Capture, FrameDigests, MdSettings, NativeSession, SessionSystem, Surface,
-    md::{ASPECT, NoMemory, PCM_RATE, RASTER_ROWS, event_error, md_buttons, md_port},
+    md::{NoMemory, PCM_RATE, RASTER_ROWS, event_error, md_buttons, md_port},
     project,
     settings::{APERTURE_KEY, DAC_PROFILE_KEY},
     system::stopped,
@@ -247,9 +247,7 @@ impl NativeSession<MdCd> {
         let (last, first) = system.video_field_rows(top_host_api::Parity::Progressive);
         surface.set_md_raster_order(last, first);
         let crop_active = settings.value(APERTURE_KEY) == Some("active");
-        if crop_active {
-            surface.set_active_area(Some(system.video_active_area()));
-        }
+        surface.show_area(system.video_active_area(), crop_active);
         let ld = system.cd_board() == top_core::CdBoard::SegaPac;
         Self {
             staging: Box::new(system.staging(fingerprint)),
@@ -434,7 +432,11 @@ impl CoreSession for NativeSession<MdCd> {
             max_width: u32::from(crate::system::LINE_TICKS / 6),
             // 313 rows at the largest internal resolution.
             max_height: u32::from(RASTER_ROWS) * 4,
-            aspect: ASPECT,
+            aspect: if self.staging.ld.is_some() {
+                crate::mld::aspect(self.crop_active)
+            } else {
+                self.surface.aspect()
+            },
             fps: Ratio {
                 numerator: self.ticks_per_second().get() / 3,
                 denominator: NonZeroU64::new(3420 * lines).unwrap(),
@@ -674,7 +676,7 @@ impl CoreSession for NativeSession<MdCd> {
                 self.profile,
             );
             self.surface
-                .set_active_area(self.crop_active.then(|| self.system.video_active_area()));
+                .show_area(self.system.video_active_area(), self.crop_active);
             let info = self.field_info.insert(info);
             // Bob and weave expect native rows.
             let hd = self

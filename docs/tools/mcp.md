@@ -9,6 +9,10 @@ The server drives the same session and debugger as the desktop app. Emulated
 time passes only inside a `run.*` call, so every other tool sees a stopped
 machine.
 
+The [agent skills](../../skills/README.md) teach a coding agent to use this
+server. They link to [Support by system](#support-by-system), so keep that
+heading and its table current.
+
 ## Running
 
 ```sh
@@ -149,7 +153,7 @@ debugger tools depend on the system:
 | Mega CD | Main 68000, Z80 and sub 68000: breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. No code and data log. Mega LD has no debugger. |
 | 32X cartridge | Both SH-2s, with execution breakpoints and steps only |
 | 32X CD | Breakpoints and steps on the main 68000 and the Z80. No trace or code and data log. |
-| SNES | Registers and memory reads only. The session that plays games has no rules, steps, disassembly, trace, log or memory writes. |
+| SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |
 | NES, Famicom Disk System, 3DO | None |
 
 Within a row, each processor decides which watch shapes, conditions and step

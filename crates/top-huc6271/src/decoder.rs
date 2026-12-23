@@ -97,13 +97,33 @@ impl Phase {
 }
 
 /// Side-effect-free register readback for the debugger.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Registers {
     pub hscroll: u16,
     pub control: u16,
     pub null_yuv: [u16; 3],
     pub hsync: u16,
 }
+
+impl Registers {
+    const RESET: Self = Self {
+        // Reset clears HSCROLL, CONTROL and the three null registers (crate
+        // header, "Ports"), so decoding starts disabled.
+        hscroll: 0,
+        control: 0,
+        null_yuv: [0; 3],
+        // The spec gives no reset value for HSYNC. It has no known effect and
+        // the port is write only, so no program can see this zero.
+        hsync: 0,
+    };
+}
+
+impl Default for Registers {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
+
 pod_struct!(Registers {
     1 => hscroll: u16, 2 => control: u16, 3 => null_yuv: [u16; 3], 4 => hsync: u16,
 });

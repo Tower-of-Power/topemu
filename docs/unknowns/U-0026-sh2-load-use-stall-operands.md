@@ -30,4 +30,4 @@ Self-measuring SH-2 ROM (E1.7, FRT/HV-timed): run load-use pairs in all operand 
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-sh7604/src/master.rs` (`Config::load_source_stalls`). The 32X selects it in `crates/top-core/src/x32/pair.rs` (`CONFIG`).
