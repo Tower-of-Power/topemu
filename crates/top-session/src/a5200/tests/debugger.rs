@@ -7,7 +7,8 @@ use top_core::a5200::{
 };
 use top_host_api::{
     A5200_IRQ_POKEY, A5200_NMI_DLI, A5200_NMI_VBI, AccessFilter, AccessKind, AccessPhase,
-    AccessSpace, BeamTarget, Rule, RuleOptions, RuleSelector, RuleTrigger, StepUnit, StopDetail,
+    AccessSpace, BeamTarget, Rule, RuleHitCategory, RuleOptions, RuleSelector, RuleTrigger,
+    StepUnit, StopDetail,
 };
 
 use crate::a5200::debug::{BUS, SALLY};
@@ -394,6 +395,50 @@ fn pokey_irq_break_reports_handler_entry_before_its_first_instruction() {
             pc: 0xb017
         }
     )));
+}
+
+#[test]
+fn a_condition_that_cannot_be_evaluated_disables_the_rule() {
+    let mut session = fixture();
+    let start = session
+        .save_bytes(StateContext::SameBinary)
+        .unwrap()
+        .to_vec();
+    let id = session
+        .set_rule(Rule {
+            source: SALLY,
+            selector: RuleSelector::Conditional {
+                trigger: RuleTrigger::Pc(0xb006),
+                options: RuleOptions {
+                    condition: Some("cpu.A / 0 == 0".into()),
+                    ..RuleOptions::default()
+                },
+            },
+        })
+        .unwrap();
+    // The loop meets the address again, but the rule fails only once.
+    for _ in 0..2 {
+        field(&mut session);
+        let status = session.rule_status(id).unwrap();
+        assert!(status.disabled);
+        assert_eq!((status.unavailable, status.matches), (1, 0));
+        assert!(matches!(
+            status.last.unwrap().category,
+            RuleHitCategory::Unavailable {
+                reason: "division by zero",
+                ..
+            }
+        ));
+        assert_eq!(session.rule_hits().len(), 1);
+        assert!(!session.armed());
+    }
+    session
+        .load_bytes(StateContext::SameBinary, &start)
+        .unwrap();
+    assert!(session.armed());
+    assert!(session.rule_hits().is_empty());
+    field(&mut session);
+    assert_eq!(session.rule_status(id).unwrap().unavailable, 1);
 }
 
 #[test]
