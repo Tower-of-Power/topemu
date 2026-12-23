@@ -53,7 +53,7 @@ pub struct MountedMedia {
     pub media_digest: [u8; 32],
     /// Identity of the validated 128 KiB regional CD BIOS.
     pub bios: CdBiosIdentity,
-    /// Playable profile (`msu-md-physical-nonstrict-v14`) or `None` for strict.
+    /// Playable profile (`msu-md-physical-nonstrict-v15`) or `None` for strict.
     pub profile: Option<&'static str>,
 }
 
