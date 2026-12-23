@@ -10,7 +10,7 @@ use top_host_api::{entry_binds, wire::Entry};
 pub use top_workbench::{BenchMovie, Divergence, FileError, Outcome};
 use top_workbench::{Console, Manifest, Medium, SeatIdentity, SeatIndex, SeatManifest};
 
-pub(crate) use deck::{Deck, Door, MovieState, Playback, SEAT, door};
+pub(crate) use deck::{Deck, Door, MovieState, Playback, SEAT, door, patches};
 pub use deck::{MovieCommand, MovieEvent, MovieMode, MovieRefusal, MovieStatus};
 
 use crate::{RuntimeSession, session::Inspected};

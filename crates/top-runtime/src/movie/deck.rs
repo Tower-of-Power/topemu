@@ -14,7 +14,8 @@
 //! | `RuntimeRewind::rewind` | `Rewind`, `RewindHold` | goes back | seeks |
 //! | `undo_user_load` | `UndoLoad` | refused | refused |
 //! | `set_port_device` | `SetPortDevice` | recorded | the log only |
-//! | `set_cheats`, `set_gba_cheats` | `SetCheats`, `SetGbaCheats` | refused | refused |
+//! | `set_cheats` | `SetCheats` | recorded | the log only |
+//! | `set_gba_cheats` | `SetGbaCheats` | refused | refused |
 //! | `swipe_gba_cards` | `SwipeGbaCards` | refused | refused |
 //! | `edit_palette` | `Palette` | refused | refused |
 //! | `neogeo_cabinet` | `NeoGeoCabinet` | refused | refused |
@@ -24,7 +25,7 @@
 //! | `presenter_session().meganet_exchange` | the modem | no movie starts | no movie starts |
 //!
 //! The rest reads, presents, captures or acknowledges a write of a save file.
-//! Cheats open with ADR-0042 §4, step 11.
+//! No session with a movie takes the lists of the Game Boy Advance yet.
 //!
 //! The rewind history of a movie starts with it, and the deck keeps the
 //! position of every cut that the history can hold. A cut it does not know is
@@ -32,7 +33,8 @@
 //! playback.
 use std::{collections::VecDeque, fmt};
 
-use top_host_api::{EventError, StateError, Time, WorkspaceCommand};
+use top_cheats::{Patch, Patches};
+use top_host_api::{EventError, HostEventKind, StateError, Time, WorkspaceCommand};
 use top_workbench::{
     BenchMovie, Divergence, MovieDefect, Outcome, Player, Position, Record, Recorder, SeatIndex,
     TaintReason,
@@ -201,11 +203,10 @@ pub(crate) enum Door {
 /// A new command does not compile until it is placed here.
 pub(crate) const fn door(command: &Command) -> Door {
     match command {
-        Command::Input(_) | Command::SetPortDevice { .. } => Door::Event,
+        Command::Input(_) | Command::SetPortDevice { .. } | Command::SetCheats(_) => Door::Event,
         Command::StartGdb { .. } => Door::Write,
         Command::Workspace(action) if writes(action) => Door::Write,
-        Command::SetCheats(_)
-        | Command::SetGbaCheats(_)
+        Command::SetGbaCheats(_)
         | Command::SwipeGbaCards(_)
         | Command::Palette(_)
         | Command::NeoGeoCabinet(_)
@@ -267,6 +268,12 @@ const fn writes(action: &WorkspaceCommand) -> bool {
         | WorkspaceCommand::NeoSystemLiveDips(_) => true,
         action => action.requires_pause(),
     }
+}
+
+/// The set that a cheat event holds. `None` for a code this build cannot read.
+pub(crate) fn patches(codes: &[String]) -> Option<Patches> {
+    let patches: Result<Vec<Patch>, _> = codes.iter().map(|code| code.parse()).collect();
+    patches.ok().map(Patches::from_patches)
 }
 
 fn tainted(movie: &BenchMovie) -> bool {
@@ -371,6 +378,22 @@ impl MovieState {
             Deck::Recording(recorder) => Some(recorder.position()),
             Deck::Playing(playback) => Some(playback.player.position()),
         }
+    }
+
+    /// The cheats in force where the movie stands. Every movie starts without
+    /// any. `None` without a movie.
+    pub(crate) fn cheats(&self) -> Option<Patches> {
+        let (movie, at) = (self.movie()?, self.position()?);
+        let fed = usize::try_from(at.records).unwrap_or(usize::MAX);
+        let mut records = movie.log.records().iter().take(fed).rev();
+        let codes = records.find_map(|record| match record {
+            Record::Input { event, .. } => match &event.kind {
+                HostEventKind::Cheats { codes } => Some(codes),
+                _ => None,
+            },
+            _ => None,
+        });
+        Some(codes.and_then(|codes| patches(codes)).unwrap_or_default())
     }
 
     /// The machine stands at the cut `edge`, which the rewind history may now
