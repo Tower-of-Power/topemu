@@ -22,7 +22,7 @@ use top_core::{
     tdo::{
         DRAM_LEN, NVRAM_LEN, PBUS_SLOTS, Tdo, TdoConfig, TdoDisc, TdoFaultProbe, TdoFirmware,
         TdoFirmwareClass, TdoFrameDisposition, TdoMachine, TdoProfile, VRAM_LEN,
-        debug::{Outcome, Stop, SwiResolver, SwiTrace, Taps},
+        debug::{DebugState, Outcome, Stop, SwiResolver, SwiTrace, Taps},
         prelude::*,
     },
 };
@@ -40,6 +40,7 @@ use crate::{
     system::profiled_play,
 };
 
+mod cdl;
 mod cheats;
 mod debug;
 mod faults;
@@ -52,7 +53,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-pub use debug::{ARM60, ARM60_BUS, DRAM, DSPP, DSPP_DATA, DSPP_PROGRAM, VRAM};
+pub use debug::{ARM60, ARM60_BUS, DRAM, DSPP, DSPP_DATA, DSPP_PROGRAM, ROM_WINDOW, VRAM};
 pub use input::{TdoInput, TdoMovieEntry};
 pub use movie::TdoMovie;
 pub use nvram::{TdoLaunchError, TdoNvramProfiles, TdoNvramStatus, tdo_nvram_filename};
@@ -579,6 +580,12 @@ impl TdoSession {
     /// before `stop`, or on it when the event is due there.
     fn advance_debugged(&mut self, stop: Time, record: bool) -> Result<Vec<Stop>, StateError> {
         let mut issues = Vec::new();
+        let mut touches = Vec::new();
+        let ram = self
+            .debug
+            .cdl
+            .is_some()
+            .then(|| DebugState::ram_map(&self.system));
         let swi = match self.portfolio_swi_resolver {
             Some(resolve) if record => Some((&mut self.portfolio_swi, resolve)),
             _ => None,
@@ -591,6 +598,7 @@ impl TdoSession {
             pcm,
             Taps {
                 instructions: self.debug.trace.is_some().then_some(&mut issues),
+                touches: self.debug.cdl.is_some().then_some(&mut touches),
                 faults: self.faults.as_deref_mut().filter(|_| record),
                 swi,
             },
@@ -601,6 +609,10 @@ impl TdoSession {
             _ => return Err(StateError::Invalid),
         };
         self.capture.prefix = Some(video.prefix());
+        if let Some(log) = self.debug.cdl.as_mut() {
+            let ram = ram.filter(|ram| *ram == DebugState::ram_map(&self.system));
+            cdl::record(log, &touches, ram);
+        }
         if let Some(trace) = self.debug.trace.as_mut() {
             for issue in issues {
                 debug::record(trace, issue);

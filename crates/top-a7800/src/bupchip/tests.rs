@@ -704,3 +704,21 @@ fn chunk_layout_is_locked() {
         top_state::file::layout::<State>(),
     );
 }
+
+#[test]
+fn the_inspector_shows_the_song_and_its_voices() {
+    let mut chip = device(&ramp(), &[(HELD, 0)], &[&[NOTE]]);
+    assert_eq!(chip.player().song(), None);
+    assert!(chip.player().voices().iter().all(|voice| !voice.active));
+    send(&mut chip, PLAY);
+    frames(&mut chip, 3);
+    let player = chip.player();
+    assert_eq!((player.song(), player.amplitude()), (Some(0), 127));
+    let voices = player.voices();
+    assert!(voices[0].active && voices[0].sounding);
+    assert_eq!((voices[0].instrument, voices[0].level), (0, 127));
+    assert_eq!((voices[0].pan, voices[1].active), ([127; 2], false));
+    send(&mut chip, PAUSE);
+    frames(&mut chip, TICK);
+    assert!(chip.player().paused());
+}
