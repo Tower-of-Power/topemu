@@ -11,13 +11,14 @@
 //! run while an on-chip interrupt or DMA is enabled, or while a sampled level
 //! could still be accepted.
 //!
-//! Only register forms, branches and loads that hit the cache run here. Any
-//! other instruction leaves the run after its issue, before it changes
+//! Only register forms, multiplies, system register moves, branches and loads
+//! that hit the cache run here. `LDC Rm,SR` does not: it can unmask the sampled
+//! level. Any other instruction leaves the run after its issue, before it changes
 //! anything, and the turn loop continues it from that phase.
 use super::{FetchLine, Phase, PlayState, TICK};
 use crate::cache;
 use crate::decode::{class, classes, decode};
-use crate::isa::Load;
+use crate::isa::{Action, Load};
 use crate::master::Sh7604;
 
 impl Sh7604 {
@@ -30,6 +31,7 @@ impl Sh7604 {
         let mut hint = *line;
         let mut issued = 0;
         let mut retired = 0;
+        let mut defer = s.irq_defer;
         let phase = loop {
             if issued == limit {
                 break Phase::Issue;
@@ -77,13 +79,22 @@ impl Sh7604 {
                 let value = cache::get(&self.data, cache::index(way, addr), operand.size);
                 load.writeback(&mut s.regs, word, value);
                 s.regs.pc = s.slot.take().unwrap_or(pc.wrapping_add(2));
+            } else if kind & class::INTERNAL != 0
+                && let Action::Retire { slot_target, .. } =
+                    s.regs
+                        .execute_decoded(op, word, s.slot, 0, s.values, self.config.isa)
+            {
+                s.slot = slot_target;
             } else {
                 break Phase::Execute;
             }
+            // No level can be accepted inside the run, so only the last
+            // instruction's deferral is ever read.
+            defer = kind & class::SYSTEM_TRANSFER != 0;
             retired += 1;
         };
         if retired != 0 {
-            s.irq_defer = false;
+            s.irq_defer = defer;
             self.retired = self.retired.wrapping_add(retired);
         }
         *line = hint;
