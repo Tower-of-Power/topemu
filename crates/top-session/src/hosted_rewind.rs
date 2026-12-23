@@ -61,6 +61,10 @@ impl Entry {
 /// Rewind history for a hosted core whose state can be saved to a byte buffer.
 pub struct HostedRewindRing {
     entries: VecDeque<Entry>,
+    /// State bytes of the newest entry, so that the next delta does not have to
+    /// rebuild them from the keyframe. Only read while `key_next` is false.
+    /// One image of working memory, not part of the byte limit.
+    last: Vec<u8>,
     branch: Arc<()>,
     key_next: bool,
     bytes: usize,
@@ -76,6 +80,7 @@ impl HostedRewindRing {
     pub fn new(byte_limit: usize, field_limit: usize) -> Self {
         Self {
             entries: VecDeque::new(),
+            last: Vec::new(),
             branch: Arc::new(()),
             key_next: true,
             bytes: 0,
@@ -168,6 +173,8 @@ impl HostedRewindRing {
         };
         let overhead = full_cost.saturating_sub(state_bytes.len());
         let (distance, raw) = self.choose_payload(state_bytes, full_cost, overhead);
+        self.last.clear();
+        self.last.extend_from_slice(state_bytes);
         let raw = Arc::new(raw);
         // choose_payload has already made room for this entry.
         self.bytes += overhead + raw.len();
@@ -239,6 +246,7 @@ impl HostedRewindRing {
     }
 
     fn fork(&mut self) {
+        self.last = Vec::new();
         self.branch = Arc::new(());
         self.key_next = true;
     }
@@ -313,8 +321,7 @@ impl HostedRewindRing {
         if self.key_next || distance >= KEY_INTERVAL {
             return None;
         }
-        let previous = self.restore(self.entries.len().saturating_sub(1)).ok()?;
-        encode_delta(&previous, state).map(|delta| (distance, delta))
+        encode_delta(&self.last, state).map(|delta| (distance, delta))
     }
 
     fn restore(&self, target: usize) -> Result<Vec<u8>, StateError> {
@@ -338,6 +345,7 @@ impl HostedRewindRing {
 // Each packet covers 1–128 bytes. A clear high bit skips unchanged bytes.
 // A set high bit is followed by that many XOR bytes.
 const XOR_RUN: u8 = 0x80;
+const RUN: usize = 128;
 
 fn encode_delta(previous: &[u8], current: &[u8]) -> Option<Box<[u8]>> {
     if current.len() != previous.len() || current.is_empty() {
@@ -348,12 +356,22 @@ fn encode_delta(previous: &[u8], current: &[u8]) -> Option<Box<[u8]>> {
     let mut remaining = current;
     while let (Some(&old), Some(&new)) = (previous.first(), remaining.first()) {
         let changed = old != new;
-        let count = previous
-            .iter()
-            .zip(remaining)
-            .take(128)
-            .take_while(|(old, new)| (*old != *new) == changed)
-            .count();
+        // Most of a machine's memory is the same as one field ago. Settle a
+        // full unchanged run with one slice comparison.
+        let still = previous
+            .get(..RUN)
+            .zip(remaining.get(..RUN))
+            .is_some_and(|(old, new)| old == new);
+        let count = if still {
+            RUN
+        } else {
+            previous
+                .iter()
+                .zip(remaining)
+                .take(RUN)
+                .take_while(|(old, new)| (*old != *new) == changed)
+                .count()
+        };
         let data_len = if changed { count } else { 0 };
         if delta.len().checked_add(1)?.checked_add(data_len)? >= current.len() {
             return None;
@@ -581,6 +599,92 @@ mod tests {
         let (cut, bytes, _) = ring.rewind(live, KEY_INTERVAL + 1).unwrap();
         assert_eq!(cut, Time::nes((KEY_INTERVAL - 1) as u64));
         assert_eq!(bytes.as_slice(), target.as_slice());
+    }
+
+    /// The packet format written one byte at a time.
+    fn plain_delta(previous: &[u8], current: &[u8]) -> Vec<u8> {
+        let mut delta = Vec::new();
+        let mut at = 0;
+        while at < current.len() {
+            let changed = previous[at] != current[at];
+            let mut end = at;
+            while end < current.len()
+                && end - at < 128
+                && (previous[end] != current[end]) == changed
+            {
+                end += 1;
+            }
+            delta.push(u8::try_from(end - at - 1).unwrap() | if changed { XOR_RUN } else { 0 });
+            if changed {
+                delta.extend((at..end).map(|i| previous[i] ^ current[i]));
+            }
+            at = end;
+        }
+        delta
+    }
+
+    #[test]
+    fn delta_runs_split_as_in_the_byte_format() {
+        let previous = [0x5a; 1000];
+        // Changed ranges around the 128-byte run limit and the image ends.
+        for ranges in [
+            &[][..],
+            &[0..1],
+            &[999..1000],
+            &[127..128],
+            &[128..129],
+            &[1..129, 257..258],
+            &[5..200, 328..329, 457..460],
+            &[0..127, 128..255, 872..1000],
+        ] {
+            let mut current = previous;
+            for range in ranges {
+                current[range.clone()].fill(0xa5);
+            }
+            assert_eq!(
+                encode_delta(&previous, &current).unwrap().as_ref(),
+                plain_delta(&previous, &current),
+                "{ranges:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn stored_payloads_match_a_rebuild_of_the_previous_cut() {
+        let mut ring = HostedRewindRing::new(4 * 1024, 3 * KEY_INTERVAL);
+        let mut state = [0; 1024];
+        let mut evicted = false;
+        for index in 0..4 * KEY_INTERVAL {
+            let cut = Time::nes(index as u64);
+            let previous = ring
+                .entries
+                .len()
+                .checked_sub(1)
+                .map(|newest| ring.restore(newest).unwrap());
+            // Two branches: the first cut after a rewind must be a keyframe.
+            let rewound = index == 100;
+            if rewound {
+                assert!(ring.rewind(Time::nes(index as u64 - 1), 1).is_ok());
+            }
+            state[index * 7 % 1024] ^= u8::try_from(index % 255 + 1).unwrap();
+            let capture = ring.capture(cut, &state, None).unwrap();
+            let newest = ring.entries.back().unwrap();
+            if newest.distance == 0 {
+                assert_eq!(capture.bytes(), &state);
+            } else {
+                assert!(!rewound);
+                assert_eq!(capture.bytes(), plain_delta(&previous.unwrap(), &state));
+            }
+            assert_eq!(ring.restore(ring.entries.len() - 1).unwrap(), state);
+            // Leave some raw, as when the worker is busy.
+            if index % 3 != 0
+                && let Some(result) = capture.compress()
+            {
+                assert!(ring.accept(result));
+            }
+            evicted |= ring.usage().2;
+        }
+        assert!(evicted);
     }
 
     #[test]
