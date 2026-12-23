@@ -109,6 +109,19 @@ pub struct ProfileCallNode {
     pub self_cost: ProfileCost,
 }
 
+/// One bar of a flame graph: a call path placed under its caller.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProfileFlameBar {
+    /// Index of the node in [`ProfileCallTree::nodes`].
+    pub node: usize,
+    /// Row of the bar. A path start is row zero.
+    pub depth: usize,
+    /// Ticks from the left edge of the graph to the start of the bar.
+    pub start: u64,
+    /// Width of the bar: the node's ticks with its callees.
+    pub ticks: u64,
+}
+
 /// The call tree of one CPU, built from observed call, exception, interrupt
 /// and return boundaries. The same function reached through two different
 /// chains of callers is two nodes. A recursive call is a deeper node, so the
@@ -208,6 +221,38 @@ impl ProfileCallTree {
             );
         }
         rows
+    }
+
+    /// The layout of a flame graph, in depth-first order: every node is a bar
+    /// as wide as its inclusive ticks, its callees start at its left edge,
+    /// heaviest first, and what is left on the right is its own cost. Path
+    /// starts sit side by side on row zero.
+    #[must_use]
+    pub fn flame(&self) -> Vec<ProfileFlameBar> {
+        let inclusive = self.inclusive();
+        let depths = self.depths();
+        // Where the next callee of each node starts.
+        let mut next: Vec<u64> = Vec::new();
+        next.resize(self.nodes.len(), 0);
+        let mut top = 0_u64;
+        let mut bars = Vec::with_capacity(self.nodes.len());
+        for index in self.depth_first() {
+            let ticks = inclusive[index].ticks;
+            let slot = match self.nodes[index].parent.filter(|&parent| parent < index) {
+                Some(parent) => &mut next[parent],
+                None => &mut top,
+            };
+            let start = *slot;
+            *slot = start.saturating_add(ticks);
+            next[index] = start;
+            bars.push(ProfileFlameBar {
+                node: index,
+                depth: depths[index],
+                start,
+                ticks,
+            });
+        }
+        bars
     }
 
     /// The frame name of one node in an export: its label, or its address in
@@ -461,6 +506,25 @@ mod tests {
             .filter_map(|line| line.rsplit(' ').next()?.parse::<u64>().ok())
             .sum();
         assert_eq!(sum, 65);
+    }
+
+    #[test]
+    fn flame_bars_nest_callees_at_the_left_of_their_caller() {
+        let bars: Vec<(usize, usize, u64, u64)> = tree()
+            .flame()
+            .iter()
+            .map(|bar| (bar.node, bar.depth, bar.start, bar.ticks))
+            .collect();
+        assert_eq!(
+            bars,
+            [
+                (0, 0, 0, 62),
+                (2, 1, 0, 40),
+                (1, 1, 40, 12),
+                (3, 2, 40, 7),
+                (4, 3, 40, 7),
+            ]
+        );
     }
 
     #[test]

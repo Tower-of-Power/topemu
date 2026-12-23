@@ -279,6 +279,15 @@ fn call_tree(
                     ),
                 );
             }
+            let frame_label = |index: usize| {
+                let node = &calls.nodes[index];
+                node.symbol
+                    .is_none()
+                    .then(|| name(node.entry))
+                    .flatten()
+                    .unwrap_or_else(|| calls.frame(index, digits))
+            };
+            flame(ui, calls, &frame_label);
             ui.weak(
                 "A path starts at the function running when its calls were first seen. Inclusive adds the callees on that path.",
             );
@@ -294,12 +303,7 @@ fn call_tree(
                     for row in range {
                         let index = rows[row];
                         let node = &calls.nodes[index];
-                        let label = node
-                            .symbol
-                            .is_none()
-                            .then(|| name(node.entry))
-                            .flatten()
-                            .unwrap_or_else(|| calls.frame(index, digits));
+                        let label = frame_label(index);
                         // Zero is a path start, or a profiler that does not count calls per path.
                         let entries = if node.entries == 0 {
                             String::new()
@@ -316,4 +320,82 @@ fn call_tree(
                     }
                 });
         });
+}
+
+/// Height of one row of the flame graph.
+const FLAME_ROW: f32 = 16.;
+
+/// The call tree as a flame graph: one bar per call path under its caller, as
+/// wide as its ticks with callees. The bars use one hue. The stronger fill
+/// marks a path whose own instructions are at least half of its cost, which is
+/// where the time is spent. Names are drawn in the text colours and the full
+/// figures are on hover.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "tick counts and row numbers become screen positions"
+)]
+fn flame(ui: &mut Ui, calls: &ProfileCallTree, label: &dyn Fn(usize) -> String) {
+    let bars = calls.flame();
+    let total = bars
+        .iter()
+        .filter(|bar| bar.depth == 0)
+        .fold(0_u64, |sum, bar| sum.saturating_add(bar.ticks));
+    let rows = bars.iter().map(|bar| bar.depth + 1).max().unwrap_or(0);
+    if total == 0 || rows == 0 {
+        return;
+    }
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), FLAME_ROW * rows as f32),
+        egui::Sense::hover(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Image, true, "Flame graph of the call tree")
+    });
+    let visuals = ui.visuals();
+    let (quiet, hot) = (visuals.widgets.inactive.bg_fill, visuals.selection.bg_fill);
+    let (ink, hot_ink) = (visuals.text_color(), visuals.selection.stroke.color);
+    let surface = visuals.extreme_bg_color;
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 2., surface);
+    let scale = rect.width() / total as f32;
+    let font = egui::FontId::monospace(10.);
+    let pointer = response.hover_pos();
+    let mut hovered = None;
+    for bar in &bars {
+        let wide = bar.ticks as f32 * scale;
+        if wide < 1. {
+            continue;
+        }
+        let corner = egui::pos2(
+            rect.left() + bar.start as f32 * scale,
+            rect.top() + FLAME_ROW * bar.depth as f32,
+        );
+        // Two pixels of the surface separate a bar from its neighbours.
+        let cell =
+            egui::Rect::from_min_size(corner, egui::vec2((wide - 2.).max(1.), FLAME_ROW - 2.));
+        let own = calls.nodes[bar.node].self_cost.ticks;
+        let is_hot = own >= bar.ticks.saturating_sub(own);
+        painter.rect_filled(cell, 2., if is_hot { hot } else { quiet });
+        if wide > 48. {
+            painter.with_clip_rect(cell).text(
+                cell.left_center() + egui::vec2(3., 0.),
+                egui::Align2::LEFT_CENTER,
+                label(bar.node),
+                font.clone(),
+                if is_hot { hot_ink } else { ink },
+            );
+        }
+        if pointer.is_some_and(|position| cell.contains(position)) {
+            hovered = Some(*bar);
+        }
+    }
+    if let Some(bar) = hovered {
+        let own = calls.nodes[bar.node].self_cost.ticks;
+        response.on_hover_text(format!(
+            "{}\n{} ticks with callees, {:.1}% of the capture\n{own} ticks of its own",
+            label(bar.node),
+            bar.ticks,
+            bar.ticks as f32 * 100. / total as f32
+        ));
+    }
 }
