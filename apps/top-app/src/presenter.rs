@@ -703,6 +703,15 @@ pub(crate) fn shell_status<'a>(
         loose_cartridge: false,
         no_disc: false,
         patched_rom: false,
+        can_record_movie: false,
+        movie: status
+            .movie
+            .filter(|movie| movie.mode == top_runtime::movie::MovieMode::Recording)
+            .map(|movie| shell::MovieReading {
+                turn: movie.turn,
+                rerecords: movie.rerecords,
+                tainted: movie.tainted,
+            }),
         can_link_gg: false,
         linked_gg: None,
         cd: None,

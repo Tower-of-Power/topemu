@@ -468,16 +468,27 @@ pub(crate) fn save_screenshot(
     stamp: &str,
     png: &[u8],
 ) -> io::Result<PathBuf> {
+    save_stamped(dir, title, stamp, "png", png)
+}
+
+/// Write a file of a game that never replaces an earlier one.
+pub(crate) fn save_stamped(
+    dir: &Path,
+    title: &str,
+    stamp: &str,
+    extension: &str,
+    bytes: &[u8],
+) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let prefix = format!("{} {stamp}", migration::safe_stem(title));
     let mut temp = NamedTempFile::new_in(dir)?;
-    temp.write_all(png)?;
+    temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
     for n in 1u32.. {
         let name = if n == 1 {
-            format!("{prefix}.png")
+            format!("{prefix}.{extension}")
         } else {
-            format!("{prefix} ({n}).png")
+            format!("{prefix} ({n}).{extension}")
         };
         let path = dir.join(name);
         match temp.persist_noclobber(&path) {
@@ -486,7 +497,7 @@ pub(crate) fn save_screenshot(
             Err(error) => return Err(error.error),
         }
     }
-    Err(io::Error::other("No available screenshot filename"))
+    Err(io::Error::other("No available file name"))
 }
 
 /// Run the native file manager away from the render thread.
