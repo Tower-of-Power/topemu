@@ -2,14 +2,15 @@
 use super::PaletteEdit;
 use super::sms_faults::{Anchor, PALETTE_CODE, Spacing};
 use super::{
-    DEBUG_PAUSE, FIELD_PAUSE, PauseHandle, VDP, Z80, Z80_SPACE, field_stop, z80_registers,
+    DEBUG_PAUSE, FIELD_PAUSE, PauseHandle, VDP, Z80, Z80_SPACE, field_stop, memory_search::Search,
+    z80_registers,
 };
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use top_core::{Inspect, ProbeEvent, StopSite, System, TableKind};
 use top_host_api::{
     AddressSpace, CpuAccess, CpuActivity, DebugCpu, DebugError, DebugStop, LastWriter, ListingLine,
-    Location, Probe, Register, Rule, RuleId, RuleSelector, SourceId, StepUnit, StopDetail,
-    StopReason, Time,
+    Location, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchSummary,
+    Probe, Register, Rule, RuleId, RuleSelector, SourceId, StepUnit, StopDetail, StopReason, Time,
 };
 use top_probe::listing::{self, Cpu};
 
@@ -186,6 +187,7 @@ pub(crate) struct SmsDebugger {
     locks: [Option<u16>; 32],
     originals: [Option<u16>; 32],
     lock_retry: bool,
+    search: Option<Search>,
 }
 
 impl Default for SmsDebugger {
@@ -197,12 +199,14 @@ impl Default for SmsDebugger {
             locks: [None; 32],
             originals: [None; 32],
             lock_retry: false,
+            search: None,
         }
     }
 }
 
 impl SmsDebugger {
     pub(crate) fn loaded(&mut self) {
+        self.search = None;
         self.exec.invalidate_history();
         self.cancel_step();
         self.pause.update(DEBUG_PAUSE | FIELD_PAUSE, false);
@@ -812,6 +816,46 @@ impl Probe for crate::SmsSession {
             pc = next;
         }
         Ok(lines)
+    }
+    fn memory_search_start(
+        &mut self,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_sms_debug()?;
+        let bytes = storage(&self.system, request.space).ok_or(DebugError::InvalidTarget)?;
+        let search = Search::start(request, self.cut(), bytes)?;
+        let summary = search.summary();
+        self.staging.debug.search = Some(search);
+        Ok(summary)
+    }
+    fn memory_search_refine(
+        &mut self,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_sms_debug()?;
+        let cut = self.cut();
+        let search = self
+            .staging
+            .debug
+            .search
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?;
+        let bytes = storage(&self.system, search.space()).ok_or(DebugError::Unavailable)?;
+        search.refine(refinement, cut, bytes)
+    }
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        self.admit_sms_debug()?;
+        let search = self.staging.debug.search.as_ref();
+        search.ok_or(DebugError::Unavailable)?.page(offset, limit)
+    }
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.admit_sms_debug()?;
+        self.staging.debug.search = None;
+        Ok(())
     }
     fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
         Err(DebugError::Unsupported)
