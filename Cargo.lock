@@ -4066,6 +4066,7 @@ dependencies = [
  "top-systems",
  "top-test-pattern",
  "top-time",
+ "top-workbench",
  "ureq",
 ]
 

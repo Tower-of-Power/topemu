@@ -122,15 +122,29 @@ impl InputRouter {
         Ok(())
     }
 
+    /// Every port of `seat` with the player who drives it and how that player's
+    /// buttons are rebound. A host whose seats read the controls through their
+    /// own layouts routes with this and sends direct events.
+    pub fn sources(&self, seat: SeatIndex) -> impl Iterator<Item = (usize, u8, &PadMap)> {
+        self.routes
+            .iter()
+            .enumerate()
+            .flat_map(move |(player, route)| {
+                route
+                    .targets()
+                    .into_iter()
+                    .filter(move |&(target, _)| target == seat)
+                    .map(move |(_, port)| (player, port, route.map()))
+            })
+    }
+
     /// The whole pad state of every routed port of `seat`, in player order.
-    /// A player absent from `pads` holds nothing.
+    /// A player absent from `pads` sends nothing.
     #[must_use]
     pub fn events_for(&self, seat: SeatIndex, pads: &[u16]) -> Vec<HostEvent> {
         let mut events = Vec::new();
-        for (player, route) in self.routes.iter().enumerate() {
-            let buttons = route
-                .map()
-                .apply(pads.get(player).copied().unwrap_or_default());
+        for (route, &buttons) in self.routes.iter().zip(pads) {
+            let buttons = route.map().apply(buttons);
             for (target, port) in route.targets() {
                 if target == seat {
                     events.push(pad(port, buttons));

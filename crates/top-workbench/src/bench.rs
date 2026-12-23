@@ -20,10 +20,13 @@ use crate::{
 /// The controls of every host player at one bench instant.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct HostSample {
-    /// Held buttons per player, routed by the [`InputRouter`].
+    /// Held buttons per player, routed by the [`InputRouter`]. For a host whose
+    /// pads mean the same on every seat; others route by
+    /// [`InputRouter::sources`] and fill `direct`. A player who is not in the
+    /// list sends nothing.
     pub pads: Vec<u16>,
     /// Events the host has already translated for one seat, such as relative
-    /// motion, a key or a disc change. They bypass the router.
+    /// motion, a key or a disc change. The bench does not route them.
     pub direct: Vec<(SeatIndex, HostEvent)>,
 }
 
