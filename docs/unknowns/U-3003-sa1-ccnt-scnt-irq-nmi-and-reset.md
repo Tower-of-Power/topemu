@@ -4,14 +4,14 @@ component: "SA-1 interrupts and reset"
 question: "Does writing `0` to `CCNT`/`SCNT` IRQ/NMI bits clear the latch, how does NMI re-arm, do overrides apply in emulation mode, and what resets on `CCNT.5` (`1 -> 0`)?"
 impact: high
 impact_note: "every SA-1 inter-CPU handshake, vector switch, and reset sequence"
-filed_from: "[SA-1 coprocessor specification](../../crates/top-core/src/snes/chips/sa1.rs) (issue #904) on 2026-12-20"
+filed_from: "[SA-1 coprocessor specification](../../crates/top-snes/src/chips/sa1.rs) (issue #904) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3003 — CCNT/SCNT write-zero semantics, NMI re-arming, emulation-mode vectors, and CCNT.5 reset scope
 
 - System — `snes`
 - Impact — high
-- Source keys and contract — SA-1 coprocessor specification (`crates/top-core/src/snes/chips/sa1.rs`), S-SNES-SA1 #904, M-SNES epic #651
+- Source keys and contract — SA-1 coprocessor specification (`crates/top-snes/src/chips/sa1.rs`), S-SNES-SA1 #904, M-SNES epic #651
 
 ## Question
 
@@ -31,4 +31,4 @@ Run an inter-CPU probe ROM on real SA-1 hardware that writes `CCNT = $80` then `
 
 ## Current implementation choice
 
-Follow Mesen2's full 65C816 reset on `CCNT.5` (`1 -> 0`) and native-only vector override while recording the `CCNT`/`SCNT` write-zero and NMI-edge divergences between Mesen2 and ares/bsnes/MAME (`crates/top-core/src/snes/chips/sa1.rs`, notes 9–10).
+Follow Mesen2's full 65C816 reset on `CCNT.5` (`1 -> 0`) and native-only vector override while recording the `CCNT`/`SCNT` write-zero and NMI-edge divergences between Mesen2 and ares/bsnes/MAME (`crates/top-snes/src/chips/sa1.rs`, notes 9–10).

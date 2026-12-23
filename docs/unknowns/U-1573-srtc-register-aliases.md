@@ -34,4 +34,4 @@ The plain board cut excludes the clock device. The chip cut starts with the
 documented port pair and the evidenced SRAM window.
 
 Filed from the [content spec](../../crates/top-cart/src/snes/mod.rs) and
-[cartridge bus spec](../../crates/top-core/src/snes/cart.rs) in #859.
+[cartridge bus spec](../../crates/top-snes/src/cart.rs) in #859.

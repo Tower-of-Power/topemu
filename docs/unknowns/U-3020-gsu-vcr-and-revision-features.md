@@ -10,7 +10,7 @@ impact_note: "revision probes and exact board profiles (complements U-1577)."
 
 - System — `snes`
 - Impact — low
-- Source keys and contract — S-SNES-GSU (issue #911), `crates/top-core/src/snes/chips/superfx.rs`, M-SNES epic #651
+- Source keys and contract — S-SNES-GSU (issue #911), `crates/top-snes/src/chips/superfx.rs`, M-SNES epic #651
 
 ## Question
 
@@ -30,4 +30,4 @@ Read `$303B` and time `FMULT`/`MULT` with `CFGR.MS0` toggled on verified cartrid
 
 ## Current implementation choice
 
-Follow the Mesen2 baseline (`VCR = $04` and `CFGR.MS0` functional) until per-revision measurements confirm exact `VCR` values and `MS0` gating (`crates/top-core/src/snes/chips/superfx.rs`, §8).
+Follow the Mesen2 baseline (`VCR = $04` and `CFGR.MS0` functional) until per-revision measurements confirm exact `VCR` values and `MS0` gating (`crates/top-snes/src/chips/superfx.rs`, §8).

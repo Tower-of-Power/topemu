@@ -15,9 +15,9 @@ use top_time::Time;
 use super::super::{Board, audio::AudioClock};
 
 /// Common subticks per 48,000 Hz output interval (`44,100 / gcd(44,100, 48,000) = 147`).
-pub(in crate::snes) const SUBTICKS_PER_OUT: u16 = 147;
+pub const SUBTICKS_PER_OUT: u16 = 147;
 /// Common subticks per 44,100 Hz MSU-1 input frame (`48,000 / gcd(44,100, 48,000) = 160`).
-pub(in crate::snes) const SUBTICKS_PER_IN: u64 = 160;
+pub const SUBTICKS_PER_IN: u64 = 160;
 
 const STATUS_DATA_BUSY: u8 = 0x80;
 const STATUS_AUDIO_BUSY: u8 = 0x40;
@@ -145,7 +145,7 @@ impl Msu1Scalars {
     }
 
     /// Warm reset preserving the power-on 44.1 kHz / 48 kHz audio timeline.
-    pub(in crate::snes) fn reset(&mut self, manifest: &Msu1Manifest) {
+    pub fn reset(&mut self, manifest: &Msu1Manifest) {
         let sample_edge = self.sample_edge;
         let resampler_elapsed = self.resampler_elapsed;
         let resampler_area = self.resampler_area;
@@ -208,7 +208,7 @@ impl Msu1Scalars {
     }
 
     /// Apply one guest write to `$2000..=$2007` (`cart.rs` §§5–6).
-    pub(in crate::snes) fn write_register(&mut self, reg: u16, data: u8, manifest: &Msu1Manifest) {
+    pub fn write_register(&mut self, reg: u16, data: u8, manifest: &Msu1Manifest) {
         match reg {
             0x2000..=0x2003 => {
                 let mut bytes = self.seek_latch.to_le_bytes();
@@ -290,7 +290,7 @@ impl Msu1Scalars {
     ///
     /// Reads PCM from `source` BEFORE mutating any guest or resampler state so
     /// a host cache miss or I/O error leaves the machine 100% unchanged.
-    pub(in crate::snes) fn step_sample_edge(
+    pub fn step_sample_edge(
         &mut self,
         subtick: u16,
         dsp_muted: bool,
@@ -339,7 +339,7 @@ impl Msu1Scalars {
     /// Close the current 48 kHz output interval (`147` subticks) and return the
     /// box-integrated MSU-1 stereo sample before final summing with S-DSP.
     #[must_use]
-    pub(in crate::snes) fn close_output_interval(&mut self) -> [i16; 2] {
+    pub fn close_output_interval(&mut self) -> [i16; 2] {
         self.integrate_to(SUBTICKS_PER_OUT);
         let divisor = i64::from(SUBTICKS_PER_OUT);
         let stereo = self.resampler_area.map(|area| {
@@ -353,7 +353,7 @@ impl Msu1Scalars {
 
     /// Structural scalar invariants checked on savestate validation.
     #[must_use]
-    pub(in crate::snes) fn valid(&self, master: u64) -> bool {
+    pub fn valid(&self, master: u64) -> bool {
         self.data_cursor <= MSU1_MAX_DATA_LEN
             && !(self.track_error && self.playing)
             && self.sample_edge >= 1
@@ -368,7 +368,7 @@ impl Msu1Scalars {
 
     /// Cut-time audio phase consistency against the board clock and S-DSP mixer.
     #[must_use]
-    pub(in crate::snes) fn valid_cut(&self, board: Board, mixer: SnesMixer, cut: Time) -> bool {
+    pub fn valid_cut(&self, board: Board, mixer: SnesMixer, cut: Time) -> bool {
         let clock = AudioClock::new(board);
         let width = u128::from(clock.width());
         let cut_coord = clock.position(cut) * u128::from(SUBTICKS_PER_OUT);
@@ -389,13 +389,13 @@ impl Msu1Scalars {
 
 /// Non-serialized host attachment holding the immutable [`Msu1Source`] and
 /// single-edge pre-flight scratch (never live at any cut).
-pub(in crate::snes) struct Msu1Device {
+pub struct Msu1Device {
     source: Arc<dyn Msu1Source>,
     preflight_data: Option<(u64, u8)>,
 }
 
 impl Msu1Device {
-    pub(in crate::snes) fn new(source: Arc<dyn Msu1Source>) -> Result<Self, Msu1ManifestError> {
+    pub fn new(source: Arc<dyn Msu1Source>) -> Result<Self, Msu1ManifestError> {
         source.manifest().validate()?;
         Ok(Self {
             source,
@@ -404,21 +404,18 @@ impl Msu1Device {
     }
 
     #[must_use]
-    pub(in crate::snes) fn manifest(&self) -> &Msu1Manifest {
+    pub fn manifest(&self) -> &Msu1Manifest {
         self.source.manifest()
     }
 
     #[must_use]
-    pub(in crate::snes) fn source(&self) -> &dyn Msu1Source {
+    pub fn source(&self) -> &dyn Msu1Source {
         &*self.source
     }
 
     /// Replace the host media provider after verifying exact immutable manifest
     /// identity, with zero guest-visible side effects (`cart.rs` §8).
-    pub(in crate::snes) fn rebind(
-        &mut self,
-        source: Arc<dyn Msu1Source>,
-    ) -> Result<(), Msu1ManifestError> {
+    pub fn rebind(&mut self, source: Arc<dyn Msu1Source>) -> Result<(), Msu1ManifestError> {
         source.manifest().validate()?;
         if source.manifest() != self.source.manifest() {
             return Err(Msu1ManifestError::ManifestMismatch);
@@ -430,10 +427,7 @@ impl Msu1Device {
 
     /// Pre-flight the imminent `$2001` read BEFORE any master-edge side effect
     /// commits, so a host cache miss pauses cleanly without partial-edge mutation.
-    pub(in crate::snes) fn preflight_data_read(
-        &mut self,
-        state: &Msu1Scalars,
-    ) -> Result<(), Msu1ReadError> {
+    pub fn preflight_data_read(&mut self, state: &Msu1Scalars) -> Result<(), Msu1ReadError> {
         if state.data_busy() || state.data_cursor >= self.source.manifest().data().len {
             self.preflight_data = None;
             return Ok(());
@@ -448,13 +442,13 @@ impl Msu1Device {
         Ok(())
     }
 
-    pub(in crate::snes) fn clear_preflight(&mut self) {
+    pub fn clear_preflight(&mut self) {
         self.preflight_data = None;
     }
 
     /// Consume one byte from `$2001`, advancing `data_cursor` only when in-range
     /// and ready (`cart.rs` §5).
-    pub(in crate::snes) fn read_data(&mut self, state: &mut Msu1Scalars) -> u8 {
+    pub fn read_data(&mut self, state: &mut Msu1Scalars) -> u8 {
         if state.data_busy() || state.data_cursor >= self.source.manifest().data().len {
             self.preflight_data = None;
             return 0;
@@ -492,7 +486,7 @@ fn scale_volume(sample: [i16; 2], volume: u8) -> [i16; 2] {
 /// Wide stereo accumulation of S-DSP and MSU-1 with a single final `i16` saturation
 /// (`cart.rs` §7).
 #[must_use]
-pub(in crate::snes) fn mix_stereo(sdsp: [i16; 2], msu1: [i16; 2]) -> [i16; 2] {
+pub fn mix_stereo(sdsp: [i16; 2], msu1: [i16; 2]) -> [i16; 2] {
     [0, 1].map(|ch| {
         let sum = i32::from(sdsp[ch]) + i32::from(msu1[ch]);
         let clamped = sum.clamp(i32::from(i16::MIN), i32::from(i16::MAX));

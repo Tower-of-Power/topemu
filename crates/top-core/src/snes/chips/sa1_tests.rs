@@ -5,7 +5,6 @@ use core::num::NonZeroU64;
 use top_state::file::Directory;
 use top_time::Time;
 
-use super::*;
 use crate::{
     System,
     snes::{
@@ -13,6 +12,8 @@ use crate::{
         board::PowerOnPolicy, cart::Mapper,
     },
 };
+use top_snes::chips::sa1::{IRAM_LEN, Math, RESULT_MASK, Sa1Cycle, plane_offset};
+use top_w65c816::CycleKind;
 
 fn fixture(program: &[u8], bwram: usize, battery: bool) -> System<Snes> {
     let mut rom = vec![0xdb; 0x10_0000];

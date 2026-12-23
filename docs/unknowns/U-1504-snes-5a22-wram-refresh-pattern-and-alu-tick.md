@@ -4,14 +4,14 @@ component: "5A22 WRAM refresh"
 question: "Does the 40-clock WRAM refresh stall expose 5-3 sub-bursts or fixed H=530 on Rev 1, and does the mul/div ALU tick during refresh?"
 impact: medium
 impact_note: "hardware math crossing scanline midpoint and coprocessor refresh observation."
-filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-core/src/snes/board.rs) specifications (issue #778) on 2026-12-20"
+filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-snes/src/board.rs) specifications (issue #778) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1504 — 5A22 WRAM refresh 5-3 burst pattern, rev 1 vs rev 2 position, and ALU ticking during refresh
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — 5A22 board specification (`crates/top-core/src/snes/board.rs`), S-SNES-CPU #778, M-SNES epic #651
+- Source keys and contract — 5A22 board specification (`crates/top-snes/src/board.rs`), S-SNES-CPU #778, M-SNES epic #651
 
 ## Question
 

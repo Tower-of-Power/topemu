@@ -386,16 +386,16 @@
 //!
 //! # Known unknowns
 //!
-//! - [U-3045](../../../../../docs/unknowns/U-3045-bsx-mcc-register-decode.md) — MCC aliasing, reset, pending latches, /IRQ and $0F.
-//! - [U-3046](../../../../../docs/unknowns/U-3046-bsx-mcc-memory-map.md) — map edges, holes and PSRAM overlay transitions.
-//! - [U-3047](../../../../../docs/unknowns/U-3047-bsx-flash-command-timing.md) — Type 1 flash commands and status/busy timing.
-//! - [U-3048](../../../../../docs/unknowns/U-3048-bsx-flash-protection.md) — write gating, block lock and /WP.
-//! - [U-3049](../../../../../docs/unknowns/U-3049-bsx-offline-receiver.md) — receiver idle bits, absent channel and time reply.
-//! - [U-3050](../../../../../docs/unknowns/U-3050-bsx-direct-handoff.md) — stock-to-program handoff state for direct launch.
-//! - [U-3051](../../../../../docs/unknowns/U-3051-bsx-broadcast-dependencies.md) — per-revision broadcast dependencies and offline progress.
-//! - [U-3052](../../../../../docs/unknowns/U-3052-bsx-pack-technology.md) — alternate pack types, wiring and RAM-pack provenance.
-//! - [U-3053](../../../../../docs/unknowns/U-3053-sufami-slot-decode.md) — full decode, absent-slot BIOS behavior and physical SRAM capacities.
-//! - [U-3054](../../../../../docs/unknowns/U-3054-bsx-rev0-identity.md) — verified Rev 0 identity and compatibility.
+//! - [U-3045](../../../../docs/unknowns/U-3045-bsx-mcc-register-decode.md) — MCC aliasing, reset, pending latches, /IRQ and $0F.
+//! - [U-3046](../../../../docs/unknowns/U-3046-bsx-mcc-memory-map.md) — map edges, holes and PSRAM overlay transitions.
+//! - [U-3047](../../../../docs/unknowns/U-3047-bsx-flash-command-timing.md) — Type 1 flash commands and status/busy timing.
+//! - [U-3048](../../../../docs/unknowns/U-3048-bsx-flash-protection.md) — write gating, block lock and /WP.
+//! - [U-3049](../../../../docs/unknowns/U-3049-bsx-offline-receiver.md) — receiver idle bits, absent channel and time reply.
+//! - [U-3050](../../../../docs/unknowns/U-3050-bsx-direct-handoff.md) — stock-to-program handoff state for direct launch.
+//! - [U-3051](../../../../docs/unknowns/U-3051-bsx-broadcast-dependencies.md) — per-revision broadcast dependencies and offline progress.
+//! - [U-3052](../../../../docs/unknowns/U-3052-bsx-pack-technology.md) — alternate pack types, wiring and RAM-pack provenance.
+//! - [U-3053](../../../../docs/unknowns/U-3053-sufami-slot-decode.md) — full decode, absent-slot BIOS behavior and physical SRAM capacities.
+//! - [U-3054](../../../../docs/unknowns/U-3054-bsx-rev0-identity.md) — verified Rev 0 identity and compatibility.
 //!
 //! # References
 //!
@@ -452,10 +452,10 @@
 //!     Satellaview and Sufami Turbo sections (`readme_unix.html:299–342`).
 //!     No snes9x source or runtime comparison was used.
 //! 11. `TopEmu`, [S-SNES-SYS #865](https://github.com/Tower-of-Power/topemu/issues/865),
-//!     crates/top-core/src/snes/sys.rs:66–83,116–131,534–555
+//!     crates/top-snes/src/sys.rs:66–83,116–131,534–555
 //!     for the board and connector and
-//!     [U-1596](../../../../../docs/unknowns/U-1596-snes-expansion-port-soundlink-and-irq-contract.md).
-//! 12. `TopEmu`, [clean-room policy](../../../../../docs/process/CLEAN-ROOM.md),
+//!     [U-1596](../../../../docs/unknowns/U-1596-snes-expansion-port-soundlink-and-irq-contract.md).
+//! 12. `TopEmu`, [clean-room policy](../../../../docs/process/CLEAN-ROOM.md),
 //!     SNES reference settings and Stage 1/Stage 2 separation.
 //! 13. `LuigiBlood`, `ikari_01` and Martin Korth, [BS-X Satellaview Datapak discussion](https://forums.nesdev.org/viewtopic.php?t=14493)
 //!     and [Data Packs](https://wiki.superfamicom.org/data-packs), board and
@@ -543,7 +543,7 @@ use top_cart::snes::{
 };
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
 
-use crate::snes::{
+use crate::{
     Board,
     cart::{Cartridge, mirror},
 };
@@ -797,7 +797,7 @@ impl BsxMccScalars {
 
 /// Decoded BS-X cartridge target outside WRAM and console I/O (notes 3–4).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::snes) enum BsxCartTarget {
+pub enum BsxCartTarget {
     BaseRom(usize),
     Psram(usize),
     Hole,
@@ -808,7 +808,7 @@ pub(in crate::snes) enum BsxCartTarget {
 /// Side-effect-free MCC cartridge decode implementing the exact priority order:
 /// Base ROM overlay > PSRAM > Memory Hole > Memory Pack (notes 3–4).
 #[must_use]
-pub(in crate::snes) fn decode_cart_target(
+pub fn decode_cart_target(
     mcc: BsxMccScalars,
     address: u32,
     base_rom_len: usize,
@@ -939,7 +939,7 @@ fn decode_pack_raw(hirom: bool, gb: u8, offset: u16) -> Option<usize> {
 
 /// Decode BS-X Town SRAM window `$10–$1F:$5000–$5FFF` (32 KiB mirrored at `$18–$1F`, note 4).
 #[must_use]
-pub(in crate::snes) fn decode_town_sram_offset(address: u32) -> Option<usize> {
+pub fn decode_town_sram_offset(address: u32) -> Option<usize> {
     let [lo, hi, bank, _] = address.to_le_bytes();
     let offset = u16::from_le_bytes([lo, hi]);
     if (0x10..=0x1F).contains(&bank) && (0x5000..=0x5FFF).contains(&offset) {
@@ -1476,26 +1476,26 @@ impl BsxScalars {
 /// Copyable snapshot of BS-X mapping state for side-effect-free debugger address
 /// classification (`SnesAddressMap`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::snes) struct BsxAddressMap {
-    pub(in crate::snes) mcc: BsxMccScalars,
-    pub(in crate::snes) base_rom_len: usize,
-    pub(in crate::snes) pack_kind: BsxPackKind,
-    pub(in crate::snes) pack_len: usize,
+pub struct BsxAddressMap {
+    pub mcc: BsxMccScalars,
+    pub base_rom_len: usize,
+    pub pack_kind: BsxPackKind,
+    pub pack_len: usize,
 }
 
 /// Mounted BS-X base cartridge + Memory Pack storage and immutable metadata.
-pub(in crate::snes) struct BsxCartridge {
-    pub(in crate::snes) psram: MemBlock,
-    pub(in crate::snes) flash: Option<MemBlock>,
-    pub(in crate::snes) mask_rom: Option<Box<[u8]>>,
-    pub(in crate::snes) identity: BsxBootIdentity,
-    pub(in crate::snes) broadcast_status: BsxBroadcastStatus,
+pub struct BsxCartridge {
+    pub psram: MemBlock,
+    pub flash: Option<MemBlock>,
+    pub mask_rom: Option<Box<[u8]>>,
+    pub identity: BsxBootIdentity,
+    pub broadcast_status: BsxBroadcastStatus,
 }
 
 impl BsxCartridge {
     /// Construct and validate a BS-X composition before mutating machine state.
     #[allow(clippy::result_large_err)]
-    pub(in crate::snes) fn build(
+    pub fn build(
         board: Board,
         base_rom: &VerifiedBsxBaseRom,
         composition: BsxComposition<'_>,
@@ -1556,7 +1556,7 @@ impl BsxCartridge {
 
     /// Copy the pack image into PSRAM after cold power-on RAM policy fill when a
     /// verified direct-boot entry targets PSRAM execution.
-    pub(in crate::snes) fn init_direct_psram(&mut self) {
+    pub fn init_direct_psram(&mut self) {
         let Some(entry) = self.identity.direct_entry else {
             return;
         };
@@ -1575,17 +1575,17 @@ impl BsxCartridge {
     }
 
     #[must_use]
-    pub(in crate::snes) const fn clock_seed(&self) -> BsxClockSeed {
+    pub const fn clock_seed(&self) -> BsxClockSeed {
         self.identity.clock_seed
     }
 
     #[must_use]
-    pub(in crate::snes) const fn direct_entry(&self) -> Option<BsxDirectEntry> {
+    pub const fn direct_entry(&self) -> Option<BsxDirectEntry> {
         self.identity.direct_entry
     }
 
     #[must_use]
-    pub(in crate::snes) fn pack_len(&self) -> usize {
+    pub fn pack_len(&self) -> usize {
         if let Some(flash) = &self.flash {
             flash.len()
         } else if let Some(rom) = &self.mask_rom {
@@ -1596,7 +1596,7 @@ impl BsxCartridge {
     }
 
     #[must_use]
-    pub(in crate::snes) fn pack_bytes(&self) -> Option<&[u8]> {
+    pub fn pack_bytes(&self) -> Option<&[u8]> {
         if let Some(flash) = &self.flash {
             Some(flash.bytes())
         } else {
@@ -1605,16 +1605,12 @@ impl BsxCartridge {
     }
 
     #[must_use]
-    pub(in crate::snes) fn writable_flash_bytes(&self) -> Option<&[u8]> {
+    pub fn writable_flash_bytes(&self) -> Option<&[u8]> {
         self.flash.as_ref().map(MemBlock::bytes)
     }
 
     #[must_use]
-    pub(in crate::snes) fn address_map(
-        &self,
-        scalars: &BsxScalars,
-        base_rom_len: usize,
-    ) -> BsxAddressMap {
+    pub fn address_map(&self, scalars: &BsxScalars, base_rom_len: usize) -> BsxAddressMap {
         BsxAddressMap {
             mcc: scalars.mcc,
             base_rom_len,
@@ -1625,7 +1621,7 @@ impl BsxCartridge {
 
     /// Peek MCC `$00–$0F:$5000` or Town SRAM `$10–$1F:$5000–$5FFF`.
     #[must_use]
-    pub(in crate::snes) fn peek_mcc_or_sram(
+    pub fn peek_mcc_or_sram(
         scalars: &BsxScalars,
         sram: &MemBlock,
         address: u32,
@@ -1643,7 +1639,7 @@ impl BsxCartridge {
     }
 
     /// Write MCC `$00–$0F:$5000` or Town SRAM `$10–$1F:$5000–$5FFF`.
-    pub(in crate::snes) fn write_mcc_or_sram(
+    pub fn write_mcc_or_sram(
         scalars: &mut BsxScalars,
         sram: &mut MemBlock,
         address: u32,
@@ -1665,12 +1661,7 @@ impl BsxCartridge {
 
     /// Side-effect-free peek of cartridge space decoded by the MCC.
     #[must_use]
-    pub(in crate::snes) fn peek_cart(
-        &self,
-        scalars: &BsxScalars,
-        cart: &Cartridge,
-        address: u32,
-    ) -> Option<u8> {
+    pub fn peek_cart(&self, scalars: &BsxScalars, cart: &Cartridge, address: u32) -> Option<u8> {
         match decode_cart_target(
             scalars.mcc,
             address,
@@ -1690,7 +1681,7 @@ impl BsxCartridge {
     }
 
     /// Guest read of cartridge space decoded by the MCC (consumes one-shot flash status).
-    pub(in crate::snes) fn read_cart(
+    pub fn read_cart(
         &self,
         scalars: &mut BsxScalars,
         cart: &Cartridge,
@@ -1715,7 +1706,7 @@ impl BsxCartridge {
     }
 
     /// Guest write to cartridge space decoded by the MCC (PSRAM and Type 1 Flash).
-    pub(in crate::snes) fn write_cart(
+    pub fn write_cart(
         &mut self,
         scalars: &mut BsxScalars,
         base_rom_len: usize,

@@ -448,14 +448,14 @@
 //! - [U-3016] — Console reset retention and DSP phase.
 //! - [U-3017] — Fixed-point multiplier endpoint.
 //!
-//! [U-3010]: ../../../../../docs/unknowns/U-3010-nec-seta-clocks.md
-//! [U-3011]: ../../../../../docs/unknowns/U-3011-nec-board-selects.md
-//! [U-3012]: ../../../../../docs/unknowns/U-3012-nec-host-strobes.md
-//! [U-3013]: ../../../../../docs/unknowns/U-3013-nec-alu-flags.md
-//! [U-3014]: ../../../../../docs/unknowns/U-3014-nec-pointer-widths.md
-//! [U-3015]: ../../../../../docs/unknowns/U-3015-nec-sideband-pins.md
-//! [U-3016]: ../../../../../docs/unknowns/U-3016-nec-reset.md
-//! [U-3017]: ../../../../../docs/unknowns/U-3017-nec-product-endpoint.md
+//! [U-3010]: ../../../../docs/unknowns/U-3010-nec-seta-clocks.md
+//! [U-3011]: ../../../../docs/unknowns/U-3011-nec-board-selects.md
+//! [U-3012]: ../../../../docs/unknowns/U-3012-nec-host-strobes.md
+//! [U-3013]: ../../../../docs/unknowns/U-3013-nec-alu-flags.md
+//! [U-3014]: ../../../../docs/unknowns/U-3014-nec-pointer-widths.md
+//! [U-3015]: ../../../../docs/unknowns/U-3015-nec-sideband-pins.md
+//! [U-3016]: ../../../../docs/unknowns/U-3016-nec-reset.md
+//! [U-3017]: ../../../../docs/unknowns/U-3017-nec-product-endpoint.md
 //!
 //! # References
 //!
@@ -607,7 +607,7 @@ use top_state::{MemBlock, MemClass, MemId, pod_struct};
 use top_time::{DomainId, Time};
 use top_upd77c25::{Core, Memory as NecMemory, Variant, unpack_program_word};
 
-use crate::snes::Board;
+use crate::Board;
 
 /// Pre-allocated volatile Data RAM block ID for DSP-n (`uPD7725`).
 ///
@@ -804,8 +804,8 @@ impl NecDspScalars {
     }
 }
 
-/// Runtime NEC DSP device owned by [`crate::snes::Machine`].
-pub(crate) struct NecDsp {
+/// Runtime NEC DSP device owned by `top_core::snes::Machine`.
+pub struct NecDsp {
     identity: NecBootIdentity,
     prog_bytes: Box<[u8]>,
     prog_words: Box<[u32]>,
@@ -813,11 +813,11 @@ pub(crate) struct NecDsp {
     data_words: Box<[u16]>,
     /// Volatile Data RAM for DSP-n (`key: 12`, 512 bytes); empty for SETA
     /// (which uses durable `cart.sram` at `key: 2`).
-    pub(crate) dram: MemBlock,
+    pub dram: MemBlock,
 }
 
 impl NecDsp {
-    pub(crate) fn from_verified(spec: NecBoardSpec, verified: VerifiedNecFirmware) -> Self {
+    pub fn from_verified(spec: NecBoardSpec, verified: VerifiedNecFirmware) -> Self {
         let prog_words: Vec<u32> = verified
             .program_le
             .chunks_exact(3)
@@ -852,27 +852,27 @@ impl NecDsp {
     }
 
     #[must_use]
-    pub(crate) const fn identity(&self) -> NecBootIdentity {
+    pub const fn identity(&self) -> NecBootIdentity {
         self.identity
     }
 
     #[must_use]
-    pub(crate) const fn variant(&self) -> Variant {
+    pub const fn variant(&self) -> Variant {
         chip_variant(self.identity.chip)
     }
 
     #[must_use]
-    pub(crate) fn prog_bytes(&self) -> &[u8] {
+    pub fn prog_bytes(&self) -> &[u8] {
         &self.prog_bytes
     }
 
     #[must_use]
-    pub(crate) fn data_bytes(&self) -> &[u8] {
+    pub fn data_bytes(&self) -> &[u8] {
         &self.data_bytes
     }
 
     #[must_use]
-    pub(crate) fn dram_bytes<'a>(&'a self, cart_sram: &'a MemBlock) -> &'a [u8] {
+    pub fn dram_bytes<'a>(&'a self, cart_sram: &'a MemBlock) -> &'a [u8] {
         if matches!(self.identity.bus_map, NecBusMap::Seta) {
             cart_sram.bytes()
         } else {
@@ -881,13 +881,13 @@ impl NecDsp {
     }
 
     #[must_use]
-    pub(crate) fn prog_word(&self, pc: u16) -> u32 {
+    pub fn prog_word(&self, pc: u16) -> u32 {
         let index = usize::from(pc & self.variant().prog_mask());
         self.prog_words.get(index).copied().unwrap_or(0)
     }
 
     #[must_use]
-    pub(crate) fn is_rqm_self_loop(&self, core: &Core, cart_sram: &MemBlock) -> bool {
+    pub fn is_rqm_self_loop(&self, core: &Core, cart_sram: &MemBlock) -> bool {
         let ram = if matches!(self.identity.bus_map, NecBusMap::Seta) {
             cart_sram.bytes()
         } else {
@@ -901,7 +901,7 @@ impl NecDsp {
         core.is_rqm_self_loop(self.variant(), &view)
     }
 
-    pub(crate) fn step_one(&mut self, core: &mut Core, cart_sram: &mut MemBlock) {
+    pub fn step_one(&mut self, core: &mut Core, cart_sram: &mut MemBlock) {
         let variant = self.variant();
         let ram = if matches!(self.identity.bus_map, NecBusMap::Seta) {
             cart_sram

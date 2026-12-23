@@ -63,6 +63,7 @@ members = [
     "crates/top-psg",
     "crates/top-hucpsg",
     "crates/top-pce",
+    "crates/top-snes",
     "crates/top-vectors",
     "crates/top-w65c816",
     "crates/top-gsu",

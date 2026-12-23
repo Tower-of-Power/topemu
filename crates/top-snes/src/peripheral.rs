@@ -48,10 +48,10 @@ pod_struct!(SnesGunInput {
 });
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct Peripheral {
-    pub(super) kind: SnesPeripheral,
-    pub(super) guns: [SnesGunInput; 2],
-    pub(super) mouse: SnesMouseInput,
+pub struct Peripheral {
+    pub kind: SnesPeripheral,
+    pub guns: [SnesGunInput; 2],
+    pub mouse: SnesMouseInput,
     shift: u32,
     sensitivity: u8,
     directions: [bool; 2],
@@ -67,7 +67,7 @@ pod_struct!(Peripheral {
 });
 
 impl Peripheral {
-    pub(super) fn set_kind(&mut self, kind: SnesPeripheral) {
+    pub fn set_kind(&mut self, kind: SnesPeripheral) {
         if self.kind != kind {
             *self = Self {
                 kind,
@@ -77,13 +77,13 @@ impl Peripheral {
         }
     }
 
-    pub(super) fn mouse_input(&mut self, input: SnesMouseInput) {
+    pub fn mouse_input(&mut self, input: SnesMouseInput) {
         self.mouse.dx = self.mouse.dx.saturating_add(input.dx);
         self.mouse.dy = self.mouse.dy.saturating_add(input.dy);
         self.mouse.buttons = input.buttons;
     }
 
-    pub(super) fn latch(&mut self, display_end: u16) {
+    pub fn latch(&mut self, display_end: u16) {
         self.shift = match self.kind {
             SnesPeripheral::Pad | SnesPeripheral::Multitap => return,
             SnesPeripheral::Mouse => self.mouse_report(),
@@ -92,7 +92,7 @@ impl Peripheral {
         };
     }
 
-    pub(super) fn bit(&self, strobe: bool) -> u8 {
+    pub fn bit(&self, strobe: bool) -> u8 {
         if strobe {
             match self.kind {
                 SnesPeripheral::SuperScope => u8::from(self.scope_fire()),
@@ -103,7 +103,7 @@ impl Peripheral {
         }
     }
 
-    pub(super) fn clock(&mut self, strobe: bool) -> u8 {
+    pub fn clock(&mut self, strobe: bool) -> u8 {
         let bit = self.bit(strobe);
         if !strobe {
             self.shift = (self.shift << 1) | 1;
@@ -113,7 +113,7 @@ impl Peripheral {
         bit
     }
 
-    pub(super) fn latch_target(&self, display_end: u16) -> Option<[u16; 2]> {
+    pub fn latch_target(&self, display_end: u16) -> Option<[u16; 2]> {
         match self.kind {
             SnesPeripheral::SuperScope if self.guns[0].buttons & 3 != 0 => {
                 let [x, y] = onscreen(self.guns[0], display_end)?;
