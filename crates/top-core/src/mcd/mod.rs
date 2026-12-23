@@ -659,7 +659,7 @@ impl Stream {
 }
 
 /// Mega Drive with a Mega CD attached, in cartridge-boot or disc-boot mode.
-pub struct MdCd;
+pub type MdCd = md::TowerOf<md::ConsoleSlot, MegaCdUnit>;
 
 pub(crate) enum DiscSet {
     Cd(Vec<CdToc>),
@@ -1257,9 +1257,15 @@ const AUDIT: ResourceTable = ResourceTable {
     ..FAST
 };
 
-impl Composition for MdCd {
+impl md::ExpansionSide for MegaCdUnit {
+    const SLICES_TIME: bool = true;
+}
+
+impl md::Shape for (md::ConsoleSlot, MegaCdUnit) {
     type Machine = CdMachine;
-    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
+    fn console(machine: &CdMachine) -> &MdMachine {
+        &machine.md
+    }
     fn table(kind: TableKind) -> &'static ResourceTable {
         match kind {
             TableKind::Fast => static_table!(FAST),
@@ -1267,26 +1273,13 @@ impl Composition for MdCd {
             TableKind::Audit => static_table!(AUDIT),
         }
     }
-    fn master_rank(machine: &CdMachine, master: u8) -> u8 {
-        crate::Md::master_rank(&machine.md, master)
-    }
-    fn device_can_stop(_machine: &Self::Machine) -> bool {
-        true
-    }
     fn reference_bounds(m: &CdMachine, from: Time, target: Time) -> Option<(u64, u64)> {
         m.config.reference_bounds(from, target)
     }
     fn scalar_seed(m: &CdMachine) -> CdScalars {
-        CdScalars::capture(
-            &m.md,
-            &m.expansion.island.c,
-            &m.config,
-            m.expansion.island.next_sub,
-            m.expansion.link.dma_latch,
-            &m.expansion.link.crossings,
-        )
+        m.expansion.capture(&m.md, &m.config)
     }
-    fn run_interval<X: Exec>(
+    fn enter<X: Exec>(
         m: &mut CdMachine,
         exec: &mut Execution<'_, X>,
         from: u64,
@@ -1294,10 +1287,6 @@ impl Composition for MdCd {
     ) -> Result<(), (Time, crate::RunFault)> {
         m.expansion.island.frame_cache = None;
         m.advance(exec, from, target)
-    }
-    fn run<X: Exec>(m: &mut CdMachine, exec: &mut Execution<'_, X>, from: u64) {
-        m.advance(exec, from, Time::md(exec.target))
-            .expect("use domain-qualified CD entry");
     }
 }
 

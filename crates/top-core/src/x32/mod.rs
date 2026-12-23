@@ -483,7 +483,8 @@ const _: () = {
 /// Cartridge 32X composition marker.
 /// `SCI_LINK` selects the SCI cross-connection (U-0057). `GRID=false`
 /// retains the pre-contract-B identity and receiver for legacy File replay.
-pub struct S32xProfile<const SCI_LINK: bool, const GRID: bool = true, const PEER: bool = false>;
+pub type S32xProfile<const SCI_LINK: bool, const GRID: bool = true, const PEER: bool = false> =
+    md::TowerOf<S32xUnit<SCI_LINK, GRID, PEER, Harness>, md::NoExpansion>;
 
 /// Original 4d composition with the two SH-2 serial ports disconnected.
 pub type S32x = S32xProfile<false>;
@@ -511,12 +512,21 @@ const PEER_WIRED_AUDIT: ResourceTable = ResourceTable {
     ..GRID_WIRED_AUDIT
 };
 
-impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Composition
-    for S32xProfile<SCI_LINK, GRID, PEER>
+impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool, H: 'static> md::SlotSide
+    for S32xUnit<SCI_LINK, GRID, PEER, H>
+{
+    const ADDS_MASTERS: bool = true;
+}
+
+impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> md::Shape
+    for (S32xUnit<SCI_LINK, GRID, PEER, Harness>, md::NoExpansion)
 {
     type Machine = S32xMachine<SCI_LINK, GRID, PEER>;
-    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
     const SINGLE_STEP: bool = PEER;
+
+    fn console(machine: &Self::Machine) -> &MdMachine {
+        &machine.md
+    }
 
     fn table(kind: TableKind) -> &'static ResourceTable {
         if PEER {
@@ -578,14 +588,6 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Composition
         }
     }
 
-    fn master_rank(machine: &Self::Machine, master: u8) -> u8 {
-        if machine.md.reverse_rank() {
-            u8::MAX - master
-        } else {
-            master
-        }
-    }
-
     fn admits<X: Exec>(machine: &Self::Machine, _: &X, kind: TableKind) -> bool {
         Self::state_refusal(machine).is_none() || (!X::STEPPED && kind == TableKind::Fast)
     }
@@ -598,7 +600,12 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Composition
         Self::state_refusal(machine).is_none()
     }
 
-    fn run<X: Exec>(machine: &mut Self::Machine, exec: &mut Execution<'_, X>, from: u64) {
+    fn enter<X: Exec>(
+        machine: &mut Self::Machine,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+        _target: top_time::Time,
+    ) -> Result<(), (top_time::Time, crate::RunFault)> {
         if exec.exact() && machine.slot.island.pair.fast_cartridge_rom {
             exec.stop_device(
                 from,
@@ -607,9 +614,10 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Composition
                     VideoHacks::STRICT.with(HackId::X32FastCartridgeRom, true),
                 ),
             );
-            return;
+            return Ok(());
         }
-        Self::run_admitted(machine, exec, from);
+        S32xProfile::<SCI_LINK, GRID, PEER>::run_admitted(machine, exec, from);
+        Ok(())
     }
 }
 
