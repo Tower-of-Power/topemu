@@ -9,9 +9,9 @@ use std::{fmt, num::NonZeroU64};
 use sha2::{Digest as _, Sha256};
 use top_core::cartridge::Format;
 use top_session::{DebugSession, MdLoadError, MdSettings};
-use top_workbench::{Console, SeatManifest};
+use top_workbench::{BenchMovie, Console, Manifest, SeatManifest};
 
-use crate::movie::{self, Mismatch};
+use crate::movie::{self, BadManifest, Mismatch};
 
 /// Names in the manifest of a Mega Drive. They are part of the movie format.
 pub const CARTRIDGE: &str = "cartridge";
@@ -38,6 +38,8 @@ pub enum ReplayLaunchError {
     /// The row does not describe one Mega Drive with one cartridge.
     Unsupported,
     Load(MdLoadError),
+    /// The manifest disagrees with itself.
+    Manifest(BadManifest),
     /// The machine was built and is not the movie's.
     Mismatch(Mismatch),
 }
@@ -47,12 +49,34 @@ impl fmt::Display for ReplayLaunchError {
         match self {
             Self::Unsupported => f.write_str("the movie is not of a single Mega Drive cartridge"),
             Self::Load(error) => write!(f, "the movie's cartridge does not start: {error:?}"),
+            Self::Manifest(error) => error.fmt(f),
             Self::Mismatch(mismatch) => mismatch.fmt(f),
         }
     }
 }
 
 impl std::error::Error for ReplayLaunchError {}
+
+/// Power on the machine that `movie` was made on, once its manifest agrees
+/// with itself. See [`from_manifest`].
+///
+/// # Errors
+/// Refuses a movie without a manifest or of several machines, a damaged
+/// manifest, and whatever [`from_manifest`] refuses.
+pub fn from_movie(
+    movie: &BenchMovie,
+    media: MdMedia<'_>,
+    user: &MdSettings,
+) -> Result<DebugSession, ReplayLaunchError> {
+    let Manifest::Bound { seats, .. } = &movie.manifest else {
+        return Err(ReplayLaunchError::Unsupported);
+    };
+    let [row] = &seats[..] else {
+        return Err(ReplayLaunchError::Unsupported);
+    };
+    movie::check_digests(&movie.manifest).map_err(ReplayLaunchError::Manifest)?;
+    from_manifest(row, media, user)
+}
 
 /// Power on the machine that `row` describes. Everything that binds comes from
 /// the movie; `user` gives the presentation and is not changed.

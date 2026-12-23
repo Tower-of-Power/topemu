@@ -709,6 +709,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     _ => {}
                 }
             }
+            Event::Movie(event) => self.movie_event(event),
             Event::Stopped(stop) => {
                 let live_m92_error = game
                     .live_m92
