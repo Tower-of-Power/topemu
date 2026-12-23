@@ -1,21 +1,24 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Applies an IPS, BPS, UPS or xdelta file from the player's disk to a game, in
-//! memory. The patched image starts the way an entry of the ROM hacks browser
-//! does, so its own hash names its saves, states and settings, and neither the
-//! game's file nor the patch is written.
+//! memory. The file may be a ZIP that holds one of them. The patched image
+//! starts the way an entry of the ROM hacks browser does, so its own hash names
+//! its saves, states and settings, and neither the game's file nor the patch is
+//! written.
 use super::{
     Desktop,
     hack_browser::{Base, Patched, Target},
 };
 use crate::launch;
 use std::{
-    fs::File,
-    io::{self, Read as _},
+    io,
     path::Path,
     sync::mpsc::{Receiver, TryRecvError},
     thread,
 };
-use top_content::patch;
+use top_content::{
+    patch,
+    patch_file::{self, PatchFile},
+};
 use top_i18n::t;
 use top_runtime::{config::Config, input::InputProvider};
 use top_ui::game_list::GameId;
@@ -94,7 +97,10 @@ fn apply(target: &Target, config: &Config, path: &Path) -> io::Result<Applied> {
     if !launch::is_single_rom(&target.source) {
         return Err(io::Error::other(t!("shell-notice-patch-not-one-rom")));
     }
-    let patch = read_patch(path)?;
+    let PatchFile {
+        title,
+        bytes: patch,
+    } = patch_file::read(path)?;
     let format = patch::detect(&patch)
         .ok_or(patch::PatchError::UnknownFormat)
         .map_err(io::Error::other)?;
@@ -113,29 +119,12 @@ fn apply(target: &Target, config: &Config, path: &Path) -> io::Result<Applied> {
         key: crate::game_key(&bytes),
         patched: Patched {
             source,
-            title: path
-                .file_stem()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-                .into_owned(),
+            title,
             bytes,
             card,
         },
         unchecked: !checked,
     })
-}
-
-/// Read a patch no larger than the largest image one may produce.
-fn read_patch(path: &Path) -> io::Result<Vec<u8>> {
-    let limit = patch::MAX_OUTPUT_BYTES;
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(limit as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > limit {
-        return Err(io::ErrorKind::FileTooLarge.into());
-    }
-    Ok(bytes)
 }
 
 #[cfg(test)]
