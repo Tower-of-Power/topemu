@@ -35,6 +35,7 @@ use top_state::Scratch;
 use crate::{FrameDigests, WriteAck, md::event_error, system::stopped};
 
 mod line;
+mod rewind;
 
 const WIDTH: usize = 160;
 const HEIGHT: usize = 144;
@@ -176,6 +177,7 @@ pub struct GbPairSession {
     writer_epoch: u64,
     movie: Option<GbPairMovie>,
     prediction: Option<Box<Slot<GbPairMachine>>>,
+    rewind: Option<crate::rewind::Ring>,
     /// The phone on the adapter, if a telephone line is plugged in.
     handset: Option<Handset>,
     /// The end of the sound that [`Self::advance_on_line`] has handed out.
@@ -232,6 +234,7 @@ impl GbPairSession {
             writer_epoch: 0,
             movie: None,
             prediction: None,
+            rewind: None,
             handset: None,
             played: 0,
         };
@@ -579,6 +582,19 @@ impl GbPairSession {
         self.system
             .gb_pair_decode(payload, &mut self.scratch)
             .map_err(state_error)?;
+        if let Some(ring) = &mut self.rewind {
+            ring.clear();
+        }
+        if ctx == StateContext::File {
+            self.writers_detached = true;
+            self.movie = None;
+        }
+        self.restored();
+        Ok(())
+    }
+
+    /// Drop the output of the replaced timeline and show the restored cut.
+    fn restored(&mut self) {
         self.capture = SliceOutput::default();
         self.capture_phase = None;
         self.audio.1.clear();
@@ -588,13 +604,8 @@ impl GbPairSession {
         }
         self.field = None;
         self.digests = None;
-        if ctx == StateContext::File {
-            self.writers_detached = true;
-            self.movie = None;
-        }
         self.refresh_levels();
         self.compose();
-        Ok(())
     }
 }
 

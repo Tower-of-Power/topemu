@@ -154,6 +154,19 @@ pub(super) fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>,
                 if at >= end {
                     break;
                 }
+                #[cfg(feature = "jag-play-stats")]
+                if let Some(stats) = &mut machine.board.play_counters {
+                    let count = if video_at <= at {
+                        &mut stats.edges.video
+                    } else if at >= due {
+                        &mut stats.edges.peripheral
+                    } else if at == device {
+                        &mut stats.edges.bus
+                    } else {
+                        &mut stats.edges.actor
+                    };
+                    *count = count.saturating_add(1);
+                }
                 if at == video_at || at == effect || machine.board.state.reset == Some(at) {
                     video::advance(&mut machine.board, period, at, &mut machine.av.video);
                 }
@@ -334,6 +347,14 @@ pub(super) fn risc_edge(
                 }
             }
         } else if cpu.running() {
+            #[cfg(feature = "jag-play-stats")]
+            if let Some(stats) = &mut board.play_counters {
+                let count = match variant {
+                    Variant::Dsp => &mut stats.cpu.dsp_edge,
+                    Variant::Gpu => &mut stats.cpu.gpu_edge,
+                };
+                *count = count.saturating_add(1);
+            }
             cpu.align_play_clock(clock);
             let was = cpu.now();
             core::mem::swap(cpu, spare);

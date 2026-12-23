@@ -935,6 +935,158 @@ fn assert_chip_read(cart: &NesBoard, addr: u16, value: u8, mask: u8) {
 }
 
 board_case!(
+    mapper_083_banks_mirroring_and_ram,
+    (83, 0, 16, 32, 0, 0),
+    |cart| {
+        // Mode 0: base bank, then the last bank of the 256 KiB block.
+        assert_prg(cart, 0xe001, 31);
+        write(cart, 0x8000, 5);
+        assert_prg(cart, 0x8001, 10);
+        assert_prg(cart, 0xa001, 11);
+        assert_prg(cart, 0xc001, 30);
+        write(cart, 0x8100, 0x08);
+        assert_prg(cart, 0xc001, 10);
+        assert_prg(cart, 0xe001, 11);
+        for (addr, value) in [(0x8300, 3), (0x8301, 4), (0x8302, 0xe5), (0x8303, 7)] {
+            write(cart, addr, value);
+        }
+        for mode in [0x10, 0x18] {
+            write(cart, 0x8100, mode);
+            for (addr, page) in [(0x8001, 3), (0xa001, 4), (0xc001, 5), (0xe001, 31)] {
+                assert_prg(cart, addr, page);
+            }
+        }
+        assert_eq!(cart.peek_cpu(0x6001, 0), CpuReadResult::OpenBus);
+        write(cart, 0x8100, 0x20);
+        assert_prg(cart, 0x6001, 7);
+        for slot in 0..8u8 {
+            write(cart, 0x8310 + u16::from(slot), 0xf0 + slot);
+        }
+        for slot in 0..8u8 {
+            assert_eq!(cart.peek_ppu(u16::from(slot) << 10, &CIRAM), 0xf0 + slot);
+        }
+        for (mode, mirroring) in [
+            (1, Mirroring::Horizontal),
+            (2, Mirroring::OneScreenLow),
+            (3, Mirroring::OneScreenHigh),
+            (0, Mirroring::Vertical),
+        ] {
+            write(cart, 0x8100, mode);
+            assert_eq!(cart.mirroring(), mirroring);
+        }
+        for index in 0..4u8 {
+            write(cart, 0x5100 + u16::from(index), 0xa0 + index);
+        }
+        cart.reset_m2_only();
+        for index in 0..4u8 {
+            assert_eq!(
+                cart.peek_cpu(0x5100 + u16::from(index), 0),
+                CpuReadResult::Driven(0xa0 + index)
+            );
+        }
+        assert_chip_read(cart, 0x5000, 0, 3);
+        assert_eq!(cart.peek_cpu(0x4100, 0), CpuReadResult::OpenBus);
+    }
+);
+
+board_case!(
+    mapper_083_irq_counts_both_ways_and_from_a12,
+    (83, 0, 16, 32, 0, 0),
+    |cart| {
+        // Without bit 7 of the mode register a load does not start the counter.
+        write(cart, 0x8100, 0x40);
+        write(cart, 0x8200, 1);
+        write(cart, 0x8201, 0);
+        cart.tick_m2(0);
+        assert!(!cart.irq_asserted());
+        write(cart, 0x8100, 0xc0);
+        write(cart, 0x8200, 2);
+        write(cart, 0x8201, 0);
+        cart.tick_m2(0);
+        assert!(!cart.irq_asserted());
+        cart.tick_m2(0);
+        assert!(cart.irq_asserted());
+        // Only the low byte acknowledges, and counting has stopped.
+        write(cart, 0x8201, 0);
+        assert!(cart.irq_asserted());
+        write(cart, 0x8200, 0xfe);
+        assert!(!cart.irq_asserted());
+        write(cart, 0x8100, 0x80);
+        write(cart, 0x8201, 0xff);
+        cart.tick_m2(0);
+        assert!(!cart.irq_asserted());
+        cart.tick_m2(0);
+        assert!(cart.irq_asserted());
+        // Rising edges of A12, not a level and not M2.
+        write(cart, 0x8318, 0xff);
+        write(cart, 0x8100, 0xc0);
+        write(cart, 0x8200, 2);
+        write(cart, 0x8201, 0);
+        for addr in [0x0000, 0x1000, 0x1ff0, 0x0ff0] {
+            cart.tick_m2(0);
+            cart.observe_ppu_addr(addr, 0);
+        }
+        assert!(!cart.irq_asserted());
+        cart.observe_ppu_addr(0x1000, 0);
+        assert!(cart.irq_asserted());
+    }
+);
+
+board_case!(
+    mapper_083_1_two_kib_chr_banks,
+    (83, 1, 16, 32, 0, 0),
+    |cart| {
+        for (addr, value) in [
+            (0x8310, 1),
+            (0x8311, 5),
+            (0x8312, 0x40),
+            (0x8316, 9),
+            (0x8317, 0x0f),
+        ] {
+            write(cart, addr, value);
+        }
+        for (slot, page) in [2, 3, 10, 11, 18, 19, 30, 31].into_iter().enumerate() {
+            let addr = u16::try_from(slot).unwrap() << 10;
+            assert_eq!(cart.peek_ppu(addr, &CIRAM), page);
+        }
+    }
+);
+
+board_case!(
+    mapper_083_2_multicart_and_banked_ram,
+    (83, 2, 32, 32, 0x90, 0),
+    |cart| {
+        write(cart, 0x8000, 0x52);
+        assert_prg(cart, 0x8001, 36);
+        assert_prg(cart, 0xc001, 62);
+        // The board forces RAM into the low window.
+        write(cart, 0x8100, 0x20);
+        write(cart, 0x6000, 0xaa);
+        assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::Driven(0xaa));
+        write(cart, 0x8000, 0x12);
+        assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::Driven(0));
+        write(cart, 0x8000, 0x52);
+        assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::Driven(0xaa));
+    }
+);
+
+board_case!(
+    mapper_083_3_inner_block_is_128_kib,
+    (83, 3, 16, 32, 0, 0),
+    |cart| {
+        write(cart, 0x8000, 1);
+        assert_prg(cart, 0x8001, 2);
+        assert_prg(cart, 0xe001, 15);
+        write(cart, 0x8000, 9);
+        assert_prg(cart, 0xc001, 30);
+        write(cart, 0x8300, 0x15);
+        write(cart, 0x8100, 0x10);
+        assert_prg(cart, 0x8001, 21);
+        assert_prg(cart, 0xe001, 31);
+    }
+);
+
+board_case!(
     mapper_132_txc_adder_and_banks,
     (132, 0, 4, 4, 0, 0),
     |cart| {
@@ -2084,6 +2236,136 @@ fn waixing_boards_default_their_chr_ram() {
         assert!(board.battery());
     }
 }
+
+board_case!(
+    mapper_112_scrambled_registers,
+    (112, 0, 8, 16, 0, 0),
+    |cart| {
+        for (index, value) in (0..).zip([5, 6, 11, 20, 30, 31, 32, 33]) {
+            write(cart, 0x8000, index);
+            write(cart, 0xa000, value);
+        }
+        // Odd addresses and $C000 have no register.
+        for addr in [0x8001, 0xa001, 0xc000, 0xe001] {
+            write(cart, addr, 1);
+        }
+        assert_prg_pages(cart, [5, 6, 14, 15]);
+        let chr = [0, 0x400, 0x800, 0xc00, 0x1000, 0x1400, 0x1800, 0x1c00];
+        assert_eq!(
+            chr.map(|addr| cart.peek_ppu(addr, &CIRAM)),
+            [10, 11, 20, 21, 30, 31, 32, 33]
+        );
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
+        write(cart, 0xe000, 1);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+    }
+);
+
+fn ga23c(cart: &mut NesBoard, registers: [u8; 4]) {
+    write(cart, 0x6001, 0);
+    for value in registers {
+        write(cart, 0x6000, value);
+    }
+}
+
+board_case!(
+    mapper_045_ga23c_outer_registers,
+    (45, 0, 64, 128, 0, 0),
+    |cart| {
+        mmc3_banks(cart, [2, 4, 0x86, 7, 8, 9, 5, 6]);
+        assert_prg_pages(cart, [5, 6, 62, 63]);
+        // 128 KiB PRG-ROM at 640 KiB, and 128 KiB CHR-ROM at 384 KiB.
+        ga23c(cart, [0x80, 0x50, 0x1e, 0x30]);
+        assert_prg_pages(cart, [85, 86, 94, 95]);
+        assert_eq!(first_chr_page(cart), Some(0x182));
+        let NesBoard::Tier2(board) = &*cart else {
+            panic!("mapper 45 is a tier-2 board");
+        };
+        assert_eq!(board.mapped_chr_page(0x1000), Some(0x186));
+        // Values 7 to 0 use no MMC3 bit, and 8 uses one.
+        ga23c(cart, [0x40, 0, 0x07, 0]);
+        assert_eq!(first_chr_page(cart), Some(0x40));
+        // The fifth write reaches the first register again.
+        write(cart, 0x6ffe, 0x20);
+        assert_eq!(first_chr_page(cart), Some(0x20));
+        // $7000 is outside the mask. Bit 7 of the last register does not lock.
+        ga23c(cart, [0, 0, 0x0f, 0x80]);
+        write(cart, 0x7000, 0x10);
+        assert_eq!(first_chr_page(cart), Some(2));
+        write(cart, 0x6000, 0x10);
+        assert_eq!(first_chr_page(cart), Some(0x12));
+        ga23c(cart, [0, 0x10, 0x0f, 0x70]);
+        for value in [1, 2, 3, 4] {
+            write(cart, 0x6000, value);
+        }
+        assert_prg_pages(cart, [21, 22, 30, 31]);
+        cart.reset_m2_only();
+        assert_prg_pages(cart, [5, 6, 62, 63]);
+        write(cart, 0x6000, 0);
+        write(cart, 0x6000, 0x40);
+        assert_prg_pages(cart, [69, 70, 126, 127]);
+    }
+);
+
+board_case!(
+    mapper_215_outer_banks_and_override,
+    (215, 0, 64, 128, 0, 0),
+    |cart| {
+        mmc3_banks(cart, [0x82, 4, 6, 7, 8, 9, 5, 22]);
+        // $5001 starts at $0F: the last 256 KiB of both 1 MiB ROMs.
+        assert_prg_pages(cart, [101, 118, 126, 127]);
+        assert_eq!(first_chr_page(cart), Some(0x382));
+        write(cart, 0x5ff1, 0x26);
+        assert_prg_pages(cart, [69, 86, 94, 95]);
+        assert_eq!(first_chr_page(cart), Some(0x182));
+        write(cart, 0x5000, 0x40);
+        assert_prg_pages(cart, [69, 70, 78, 79]);
+        assert_eq!(first_chr_page(cart), Some(0x182));
+        write(cart, 0x5001, 0x16);
+        assert_prg_pages(cart, [85, 86, 94, 95]);
+        assert_eq!(first_chr_page(cart), Some(0x102));
+        write(cart, 0x5000, 0x83);
+        assert_prg_pages(cart, [70, 71, 70, 71]);
+        write(cart, 0x5000, 0xa3);
+        assert_prg_pages(cart, [68, 69, 70, 71]);
+        cart.reset_m2_only();
+        assert_prg_pages(cart, [100, 101, 102, 103]);
+    }
+);
+
+board_case!(
+    mapper_215_submapper_1_shared_bank_bits,
+    (215, 1, 64, 128, 0, 0),
+    |cart| {
+        // D1 and D0 are PRG A19-A18; D2 and D1 are CHR A19-A18.
+        for (value, prg, chr) in [(1, 32, 0), (2, 64, 0x100), (4, 0, 0x200), (6, 64, 0x300)] {
+            write(cart, 0x5001, value);
+            assert_prg(cart, 0x8001, prg);
+            assert_eq!(first_chr_page(cart), Some(chr));
+        }
+    }
+);
+
+board_case!(
+    mapper_215_scrambling_modes,
+    (215, 0, 16, 32, 0, 0),
+    |cart| {
+        // Mode, index port, data port, and the written index of PRG register 6.
+        for (mode, select, data, index) in [
+            (0, 0x8000, 0x8001, 6),
+            (1, 0xa000, 0xc000, 2),
+            (2, 0x8000, 0x8001, 6),
+            (3, 0x8001, 0xa000, 1),
+            (4, 0xa000, 0x8001, 4),
+            (7, 0x8000, 0x8001, 6),
+        ] {
+            write(cart, 0x5007, mode);
+            write(cart, select, index);
+            write(cart, data, mode + 10);
+            assert_prg(cart, 0x8001, mode + 10);
+        }
+    }
+);
 
 board_case!(
     mapper_087_jaleco_swapped_chr_bits,

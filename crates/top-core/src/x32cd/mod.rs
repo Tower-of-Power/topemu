@@ -812,7 +812,7 @@ impl S32xCdFirmware {
 }
 
 /// One Mega Drive with both the 32X and Mega CD attached.
-pub struct S32xCd;
+pub type S32xCd = md::TowerOf<S32xUnit, MegaCdUnit>;
 
 // 0x32434401 is reserved for the complete C4b contract.
 const BEHAVIOUR_EPOCH: u32 = 0x3243_440a;
@@ -1084,16 +1084,15 @@ impl Stateful for Machine {
     }
 }
 
-impl Composition for S32xCd {
+impl md::Shape for (S32xUnit, MegaCdUnit) {
     type Machine = Machine;
-    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
+
+    fn console(machine: &Machine) -> &crate::MdMachine {
+        &machine.md
+    }
 
     fn table(kind: TableKind) -> &'static ResourceTable {
         ids::tables(kind).0
-    }
-
-    fn master_rank(machine: &Machine, master: u8) -> u8 {
-        crate::application_rank(master, machine.md.reverse_rank())
     }
 
     fn scalar_seed(m: &Machine) -> Scalars {
@@ -1151,10 +1150,6 @@ impl Composition for S32xCd {
             .is_some_and(crate::x32::pro::Cart::mark_graphics)
     }
 
-    fn device_can_stop(_: &Machine) -> bool {
-        true
-    }
-
     fn reference_bounds(m: &Machine, from: crate::Time, target: crate::Time) -> Option<(u64, u64)> {
         m.config.cd.reference_bounds(from, target)
     }
@@ -1162,17 +1157,13 @@ impl Composition for S32xCd {
         Some((m.config.cd.timebase(), m.md.reverse_rank()))
     }
 
-    fn run_interval<X: Exec>(
+    fn enter<X: Exec>(
         m: &mut Machine,
         exec: &mut Execution<'_, X>,
         from: u64,
         target: crate::Time,
     ) -> Result<(), (crate::Time, crate::RunFault)> {
         m.advance(exec, from, target)
-    }
-    fn run<X: Exec>(m: &mut Machine, exec: &mut Execution<'_, X>, from: u64) {
-        m.advance(exec, from, crate::Time::md(exec.target))
-            .expect("use domain-qualified 32X CD entry");
     }
 }
 

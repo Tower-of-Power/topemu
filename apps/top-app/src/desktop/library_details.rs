@@ -247,7 +247,7 @@ fn read_board(config: &Config, key: &str, family: Family, source: &Source) -> Op
             Some(crate::launch::gb::cartridge_status(config, key, &bytes, source).0)
         }
         Family::Lynx => Some(crate::launch::lynx::cartridge_status(config, key, &bytes).0),
-        Family::Jaguar => Some(crate::launch::jag::cartridge_status(&bytes, source).0),
+        Family::Jaguar => Some(crate::launch::jag::cartridge_status(config, key, &bytes, source).0),
         Family::Atari7800 => crate::launch::a7800::describe_board_short(config, key, &bytes),
         Family::GameBoyAdvance => {
             if crate::library::is_gsf_path(source.game_path()) {
