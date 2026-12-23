@@ -1,6 +1,6 @@
 # Action name, continuation revision, comma-separated Cond values
 # behaviour_rev <revision> [<new digest> <same-continuation reason>]
-behaviour_rev 2 d5d2520f001bcc0c Refresh the digest left stale since the initial import (#258). The changes since then add module-header spec docs, debugger register pokes that refuse any position but an instruction boundary, observer hooks gated on B::ACCESS_PROBES, B::ACCESS_PROBE_STATUS and B::STACK_BOUNDARIES, and interrupt_accepted, whose default forwards to interrupt_at. No saved continuation changes meaning.
+behaviour_rev 2 f9b9741463913c0c Refresh the source digest for wide timing, Jaguar debugger and machine options changes, and the optional Jaguar polling budget. The ordinary run path and saved continuations retain their meanings.
 AbcdPreStep1Idle 2 Next
 AbcdPreStep2ReadByte 2 Next
 AbcdPreStep3ReadByte 2 Next

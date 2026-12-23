@@ -2,7 +2,7 @@
 //! Map Tom blitter slots to the shared arbiter and its effect edges.
 use top_bus::CycleKind;
 use top_state::Pod;
-use top_tom::blitter::{Action, Blitter as Engine, Image, Transfer, Unsupported};
+use top_tom::blitter::{Action, Blitter as Engine, BurstRefusal, Image, Transfer, Unsupported};
 
 use super::{
     bus::{Arbiter, Beat, BusState, arbiter::Request, deadline},
@@ -49,7 +49,8 @@ impl Device for Blitter {
     }
 
     fn effects(&mut self, at: u64, signals: &mut Signals) {
-        if self.next_local == Some(at) {
+        // A transfer fence is consumed when posting the pending slot.
+        if self.next_local == Some(at) && !matches!(self.engine.action(), Action::Transfer(_)) {
             self.next_local = None;
             if self.engine.active() {
                 #[cfg(feature = "jag-play-stats")]
@@ -68,6 +69,10 @@ impl Device for Blitter {
             return;
         }
         if let Some(req) = self.request(at) {
+            if self.next_local.is_some_and(|due| at < due) {
+                return;
+            }
+            self.next_local = None;
             bus.post(req);
             self.posted_at = Some(at);
         } else if self.next_local.is_none() && self.engine.action() == Action::Tick {
@@ -156,6 +161,10 @@ impl Blitter {
             if let Some(stats) = &mut self.stats {
                 stats.cause = None;
             }
+        } else if let Err(BurstRefusal::BusTarget { prefix_clocks }) = result
+            && prefix_clocks != 0
+        {
+            self.next_local = Some(deadline(at, prefix_clocks, period));
         }
         #[cfg(feature = "jag-play-stats")]
         if let Err(reason) = result
@@ -255,7 +264,7 @@ impl Blitter {
         raster: &top_tom::raster::Raster,
         debug: &mut impl Capture,
     ) {
-        match (was, self.engine.active()) {
+        match (was, self.active()) {
             (false, true) => {
                 debug.push(DebugEvent::BlitStart {
                     vc: raster.read(6).unwrap_or_default(),
@@ -284,7 +293,7 @@ impl Blitter {
         let valid = match engine.action() {
             Action::Idle => state.posted_at.is_none(),
             Action::Stopped => state.next_local.is_none() && state.posted_at.is_none(),
-            Action::Transfer(_) => state.next_local.is_none() && state.posted_at.is_some(),
+            Action::Transfer(_) => state.next_local.is_some() != state.posted_at.is_some(),
             Action::Tick => state.next_local.is_some() && state.posted_at.is_none(),
         };
         valid.then_some(Self {
@@ -313,10 +322,11 @@ impl Blitter {
     }
 
     pub fn valid_at(&self, bus: &BusState, cut: u64, period: u64, play: bool) -> bool {
-        (!self.play_busy() || play)
-            && self.next_local.is_none_or(|t| {
-                t >= cut && t % period == 0 && (self.play_busy() || t - cut < period)
-            })
+        let play_delay = self.next_local.is_some() && self.engine.action() != Action::Tick;
+        (!play_delay || play)
+            && self
+                .next_local
+                .is_none_or(|t| t >= cut && t % period == 0 && (play_delay || t - cut < period))
             && self.posted_at.is_none_or(|t| t < cut && t % period == 0)
             && bus.matches_dma(BLITTER, self.posted_at.and_then(|t| self.request(t)))
     }

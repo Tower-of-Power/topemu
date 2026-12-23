@@ -158,6 +158,54 @@ fn run(cpu: &mut M68000, pins: &mut impl Bus, inputs: &Inputs, until: u64) -> St
 }
 
 #[test]
+fn play_polling_preserves_the_cut_state_and_respects_stamp_changes() {
+    use top_state::Stateful;
+
+    // TST.W (A0) / BEQ.B to TST, or MOVE.W D0,(A0) / BRA.B to MOVE.
+    let read = (0x4a50, 0x67fc);
+    let write = (0x3080, 0x60fc);
+    for (program, variable_stamp) in [(read, false), (write, false), (read, true)] {
+        let pins = || Pins {
+            words: BTreeMap::from([(0x1000, program.0.into()), (0x1002, program.1.into())]),
+            ..Pins::new()
+        };
+        let inputs = Inputs::default();
+        let limit = Limit {
+            until: 513,
+            steps: u32::MAX,
+        };
+        let mut exact = cpu(program.0, program.1, 0x2700);
+        let mut polling = cpu(program.0, program.1, 0x2700);
+        let mut exact_pins = pins();
+        let mut polling_pins = pins();
+        assert_eq!(exact.run(&mut exact_pins, &inputs, limit), Stop::Bound);
+        let stop = polling.run_polling(&mut polling_pins, &inputs, limit, |pins, _| {
+            Some(if variable_stamp {
+                pins.requests.len()
+            } else {
+                pins.requests
+                    .iter()
+                    .filter(|req| req.kind.is_write())
+                    .count()
+            })
+        });
+        assert_eq!(stop, Stop::Bound);
+        let snapshot = |cpu: &M68000| {
+            let mut scalars = M68000::scalar_seed(cpu.registers(), 0);
+            cpu.save_scalars(&mut scalars);
+            scalars
+        };
+        assert!(snapshot(&exact) == snapshot(&polling));
+        if program == read && !variable_stamp {
+            assert!(polling_pins.requests.len() < exact_pins.requests.len());
+            assert!(snapshot(&exact).active_grant().is_some());
+        } else {
+            assert_eq!(polling_pins.requests, exact_pins.requests);
+        }
+    }
+}
+
+#[test]
 fn tas_uses_locked_read_and_write_with_two_clocks_between() {
     for allow_rmw_write in [true, false] {
         let mut cpu = cpu(0x4ad0, 0x4e71, 0x201f);

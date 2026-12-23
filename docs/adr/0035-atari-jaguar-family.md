@@ -233,7 +233,8 @@ For a same-tick handoff, check the following at `t−1/t/t+1` on the
 reference grid by moving a fixture-owned input or ready edge to retain
 real CPU/arbiter phase. Use sentinel payloads and compare ordered traces
 of request, grant, effect, sample, end and IRQ in uninterrupted, split,
-restored, observed, Exact and Play runs. Include a split at t itself.
+restored, observed, Exact-pass and Play-pass runs of the Exact machine profile.
+Include a split at t itself.
 
 | Fixed event and competing edge | t−1 | t | t+1 |
 | --- | --- | --- | --- |

@@ -455,6 +455,24 @@ impl Raster {
         pit.min(u64::from(clocks))
     }
 
+    /// Distance from the sampled edge to the next HDB with these registers.
+    /// A later video register write can move the handoff.
+    #[must_use]
+    pub fn clocks_to_next_hdb(&self) -> Option<u64> {
+        let hp = self.reg(HP);
+        if self.reg(VMODE) & 1 == 0 || self.next.hc & HP_MASK > hp {
+            return None;
+        }
+        let line = 2 * (hp + 1);
+        let next = self.linear_h(self.next.hc);
+        [self.reg(0x38), self.reg(0x3a)]
+            .into_iter()
+            .filter(|&compare| compare & HP_MASK <= hp)
+            .map(|compare| 1 + (self.linear_h(compare) + line - next) % line)
+            .min()
+            .map(u64::from)
+    }
+
     fn scanout_limit(&self, limit: u64) -> u16 {
         let h = self.next.hc;
         let pit = if self.pit_left == 0 {

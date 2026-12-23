@@ -1525,7 +1525,8 @@ impl M68000 {
 impl M68000 {
     /// Run a Play budget with stable inputs. A repeated backward boundary
     /// with the same CPU state and bus stamp can retire whole iterations.
-    /// The stamp must change across writes and omit variable-cost periods.
+    /// Reads must be side-effect-free while a stamp is available. The stamp
+    /// must change across writes and omit periods with variable costs or data.
     pub fn run_polling<B: Bus, T: Copy + Eq>(
         &mut self,
         bus: &mut B,

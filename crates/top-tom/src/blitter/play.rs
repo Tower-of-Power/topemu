@@ -23,7 +23,10 @@ pub enum BurstRefusal {
     /// The programmed iteration budget exceeds the inline limit.
     IterationLimit,
     /// The board declined to service a transfer inline.
-    BusTarget,
+    BusTarget {
+        /// Tom clocks spent on the prefix already retired inline.
+        prefix_clocks: u64,
+    },
     /// There is no runnable command.
     NotRunning,
 }
@@ -31,7 +34,8 @@ pub enum BurstRefusal {
 impl Blitter {
     /// Complete a bounded command and return the total number of Tom clocks.
     /// The callback returns the data and its transfer cost, or declines a slot
-    /// that must use the exact bus. A declined slot is left pending.
+    /// that must use the exact bus. A declined slot is left pending and
+    /// earlier transfers and ticks have already retired.
     ///
     /// # Errors
     /// Gives the first reason the command could not finish inline.
@@ -72,7 +76,9 @@ impl Blitter {
         loop {
             let data = match op.action_with_ink::<INK>(generators, phrase, width) {
                 Action::Transfer(slot) => {
-                    let (data, ticks) = transfer(slot).ok_or(BurstRefusal::BusTarget)?;
+                    let (data, ticks) = transfer(slot).ok_or(BurstRefusal::BusTarget {
+                        prefix_clocks: clocks,
+                    })?;
                     clocks += ticks.max(1);
                     data
                 }

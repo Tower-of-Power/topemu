@@ -5,30 +5,40 @@
 use super::{FLAG_REFLECT, FLAG_TRANS, Interrupt, ObjectProcessor, Phase, Raster, Row, Transfer};
 
 impl ObjectProcessor {
-    /// Run a line until STOP, a GPU suspension or a phrase the caller
-    /// leaves to the timed engine. Return the transfer occupancy and IRQ.
+    /// Run a line until STOP, a GPU suspension, the clock budget, or a
+    /// phrase the caller leaves to the timed engine. Count plot ticks and
+    /// transfer clocks against the budget. The adapter may commit a phrase
+    /// only if its occupancy fits in the supplied remainder. Return the bus
+    /// occupancy and any IRQ.
     pub fn play_line(
         &mut self,
         raster: &mut Raster,
         at: u64,
-        mut transfer: impl FnMut(Transfer) -> Option<(u64, u64)>,
+        budget: u64,
+        mut transfer: impl FnMut(Transfer, u64) -> Option<(u64, u64)>,
     ) -> (u64, Option<Interrupt>) {
         let Some(pass) = self.pass.filter(|pass| pass.start == at) else {
             return (0, None);
         };
         let hc = raster.read(4).unwrap_or_default();
         let mut clocks = 0;
-        while !self.idle() {
+        let mut remaining = budget;
+        while !self.idle() && remaining != 0 {
             if self.phase == Phase::Pixels && self.row.plot.is_some() {
-                if !self.row.play_words(raster, at, pass) {
+                if remaining >= 2 && self.row.play_words(raster, at, pass) {
+                    remaining -= 2;
+                    if self.row.finished() {
+                        self.begin_writeback();
+                    }
+                } else {
+                    remaining -= 1;
                     self.tick_pixels(raster, at);
-                } else if self.row.finished() {
-                    self.begin_writeback();
                 }
             } else if let Some(phrase) = self.transfer() {
-                let Some((data, cost)) = transfer(phrase) else {
+                let Some((data, cost)) = transfer(phrase, remaining) else {
                     break;
                 };
+                remaining -= cost;
                 clocks += cost;
                 if let Some(irq) = self.complete(data, hc) {
                     return (clocks, Some(irq));

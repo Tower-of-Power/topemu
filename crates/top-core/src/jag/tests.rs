@@ -801,6 +801,47 @@ fn effects() -> (FittedBoard, Arbiter) {
 }
 
 #[test]
+fn play_op_leaves_a_phrase_tied_to_wrapped_hdb_for_the_timed_bus() {
+    let (mut board, mut bus) = effects();
+    bus.refresh_config(0x110c, 8);
+    let raster = &mut board.tom.raster;
+    for (reg, value) in [
+        (0x04, 0x402), // HC starts at HDB1 in the second half.
+        (0x28, 1),
+        (0x2e, 7),
+        (0x38, 0x402),
+        (0x3a, 1), // HDB2 follows after wrapping to the first half.
+        (0x48, 32),
+    ] {
+        raster.write(reg, value, u16::MAX);
+    }
+    board.op.engine.write(0x20, 0x2000, u16::MAX);
+    let branch = (0x401_u64 << 24) | (0x7ff << 3) | 3;
+    assert!(board.dram.write(0x2000, &branch.to_be_bytes()));
+    assert!(board.dram.write(0x2008, &0x0c_u64.to_be_bytes()));
+    let mut signals = Signals::default();
+    for at in 129..=136 {
+        board.tom.raster.tick(at, 1, &mut ());
+        board
+            .op
+            .sample_video(at, &board.tom.raster, &mut bus, &mut ());
+        super::play::video::handoff(&mut board, &mut bus, at, &mut signals);
+        if at == 129 {
+            assert_eq!(board.tom.raster.clocks_to_next_hdb(), Some(7));
+            assert_eq!(board.op.engine.transfer().unwrap().address, 0x2008);
+            assert_eq!(bus.release(), 134);
+        }
+        assert_eq!(signals.tom & (1 << 2), 0);
+    }
+    // The branch retired inline at the first HDB. The tied STOP was not
+    // applied. The next HDB supersedes that pass and allows refresh to win.
+    assert_eq!(bus.release(), 134);
+    assert_eq!(board.op.engine.transfer().unwrap().address, 0x2000);
+    bus.refresh(136, true);
+    assert_eq!(bus.winner(136, false, [false; 2], None), Some(REFRESH));
+}
+
+#[test]
 fn page_and_lane_effects_and_op_gpu_ordering() {
     for ready in [9, 10, 11] {
         let (mut board, mut bus) = effects();
@@ -1651,6 +1692,87 @@ fn play_blitter_fallback_counts_commands_and_exact_service() {
     let mut tools = measured.jag_file_tools().unwrap();
     measured.jag_load_file(&image, &mut tools).unwrap();
     assert_eq!(measured.jag_blitter_fallback_stats(), Some(stats));
+}
+
+#[test]
+fn play_blitter_preserves_a_declined_prefix_and_observes_one_end() {
+    use super::{blitter::Blitter, debug::Capture, device::Device};
+
+    #[derive(Default)]
+    struct Ends(Vec<bool>);
+
+    impl Capture for Ends {
+        const ENABLED: bool = true;
+
+        fn push(&mut self, event: DebugEvent) {
+            if let DebugEvent::BlitEnd { aborted } = event {
+                self.0.push(aborted);
+            }
+        }
+    }
+
+    for dest in [0xf0_0400, 0x1800] {
+        let at = 10;
+        let (mut board, mut bus) = effects();
+        assert!(board.dram.write(0x1700, &[0x12, 0x34]));
+        for (reg, value) in [
+            (0x00, dest),
+            (0x04, 0x1_1020),
+            (0x24, 0x1700),
+            (0x28, 0x1_1020),
+            (0x3c, 0x1_0001),
+            (0x38, 0x0180_0001_u32),
+        ] {
+            let [a, b, c, d] = value.to_be_bytes();
+            mmio(
+                &mut board,
+                &mut bus,
+                0xf0_2200 + reg,
+                u16::from_be_bytes([a, b]),
+                CycleKind::Write,
+                at,
+            );
+            mmio(
+                &mut board,
+                &mut bus,
+                0xf0_2202 + reg,
+                u16::from_be_bytes([c, d]),
+                CycleKind::Write,
+                at,
+            );
+        }
+        super::play::blit::launch(&mut board, &mut bus, at);
+        let blitter = &mut board.blitter;
+        let due = blitter.deadline().unwrap();
+        assert!(due > at);
+        let mut ends = Ends::default();
+        blitter.observe_edge(true, true, &board.tom.raster, &mut ends);
+        assert!(ends.0.is_empty());
+
+        let mut restored = Blitter::from_state(&blitter.state()).unwrap();
+        assert!(restored.valid_at(&bus.state, at + 1, bus.period, true));
+        assert!(!restored.valid_at(&bus.state, at + 1, bus.period, false));
+        restored.post(due - 1, &mut bus);
+        assert!(restored.posted().is_none());
+        let mut signals = Signals::default();
+        restored.effects(due, &mut signals);
+        restored.post(due, &mut bus);
+        restored.observe_edge(true, false, &board.tom.raster, &mut ends);
+        assert_eq!(restored.deadline(), None);
+
+        if dest == 0xf0_0400 {
+            // Cold source phrase (five clocks) plus one turnaround tick.
+            assert_eq!(due, at + 6);
+            assert_eq!(restored.posted().unwrap().1.address, dest);
+            assert_eq!(signals.gpu, 0);
+            assert!(ends.0.is_empty());
+        } else {
+            assert_eq!(&board.dram.bytes()[0x1800..0x1802], &[0x12, 0x34]);
+            assert!(restored.posted().is_none());
+            assert_eq!(signals.gpu, 1 << 4);
+            assert_eq!(ends.0, [false]);
+        }
+    }
 }
 
 #[test]

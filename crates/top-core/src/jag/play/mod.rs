@@ -1,35 +1,53 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Jaguar's opt-in Play schedule. The public cut grid is anchored to
-//! power-on, with at most 64 system clocks of rounding at each cut. Within
-//! a turn, device effects and IRQs are sampled at guest deadlines. Work
-//! charged beyond an instruction's issue edge is recorded in the existing
-//! core clock. We finish pending Exact transfers before switching a core
-//! to inline memory, and single-step stays on the exact RISC pipeline.
+//! Jaguar's opt-in Play schedule on the same board and register map as Exact.
+//! Observed and stepped execution passes use the Exact schedule.
 //!
-//! Tom visits HDB, half-line and PIT edges directly. The OP draws into
-//! its write bank at HDB and charges the shared release clock. Branches
-//! see the HDB counter throughout that pass. Inline scanout remains stable
-//! between device edges, and samples through a tied video MMIO access
-//! before applying its write. This keeps mid-line video writes visible;
-//! Play keeps them visible during the current half-line.
+//! ## Scheduling rules and quirks
 //!
-//! A DRAM blit applies its writes at launch. IDLE and the GPU interrupt
-//! wait until its charged end. The unboosted 68000 waits for the blitter.
-//! Collision control, large commands and non-DRAM slots use the slot
-//! schedule. DRAM prefixes already completed inline stay visible.
+//! 1. Publish at power-on-anchored 64-system-clock boundaries. Device edges
+//!    can shorten a CPU budget without changing the publication grid. This
+//!    is an emulator policy selected during the Play trials [1].
+//! 2. Device effects precede tied DSP, GPU and 68000 work. In a budget these
+//!    masters see ordinary memory in that order. Effects of an instruction
+//!    group use its first issue edge. Device accesses and IRQ recognition
+//!    are sync points. Earlier masters can have advanced farther when a
+//!    later master reaches one. Pending Exact transfers drain before their
+//!    masters switch to inline memory.
+//! 3. Tom advances HDB, half-line and PIT edges directly. At HDB, the Object
+//!    Processor can draw a prefix on a free bus. It counts phrase occupancy
+//!    and plot ticks against the time until the next HDB, leaving the edge
+//!    free for arbitration. Only phrase occupancy extends the release time.
+//!    A declined phrase and the rest of the pass use the timed engine. An
+//!    earlier HDB after a register write cannot stack debt on a busy bus.
+//!    Inline scanout samples through a tied video MMIO access before its write.
+//! 4. A completed inline blit applies its writes at launch. IDLE and the
+//!    GPU IRQ wait until its charged end. The unboosted 68000 waits for that
+//!    deadline. The GPU and DSP keep running during an inline blit. A refused
+//!    burst retains its retired prefix and its clocks delay posting the first
+//!    exact slot. Collision control, zero outer count, unsupported targets
+//!    and commands over 262,144 iterations can require timed slots. The
+//!    iteration cap bounds synchronous host work from a single command.
+//! 5. Inline transfers to lower-priority initiators wait up to 64 clocks
+//!    for shared bus release. This one-turn cap bounds the delay charged to
+//!    a single inline access while the scheduler handles bus progress.
+//! 6. Jerry and CD preserve the word strobes, receive latches, FIFO pairs
+//!    and frame publications. A quiet word body is shifted arithmetically
+//!    up to a device effect or a cut. With routed CD data and Jerry on its
+//!    internal clock, sample the data pin at each Jerry half-edge.
 //!
-//! Device effects precede tied DSP, GPU and 68000 work. Between device
-//! deadlines each master runs a budget in this order. A device access or
-//! IRQ recognition is a sync point. Earlier masters can have spent more
-//! of the turn than a later master when it reaches a sync point. Ordinary
-//! memory is shared in this deterministic order, with no rollback.
-//! Instruction groups apply memory effects at their first issue edge.
-//! Host collisions delay
-//! instructions while a restored Exact transaction is still draining.
-//! Jerry and CD preserve the word strobes, receive latches, FIFO pairs
-//! and frame publications. A quiet word body is shifted arithmetically
-//! up to a device effect or a cut. With routed CD data and Jerry on its
-//! internal clock, sample the live data pin at each Jerry half-edge.
+//! ## Known unknowns
+//!
+//! Exact models hardware ordering [2]. The Play order and inline timings are
+//! approximations. The supported timing margin for mid-pass changes to HDB
+//! and for GPU/DSP contention during a long inline blit remains unmeasured.
+//!
+//! ## References
+//!
+//! [1] TopEmu Jaguar Play trials, `9a3f7164c` and `767c236a6`,
+//! `crates/top-core/src/jag/play/mod.rs` (`TURN_CLOCKS`). The 256-clock trial
+//! changed native A/V digests in five of six scenes, so Play retained 64.
+//! [2] ADR-0035, "Bus, execution and tie policy revision 1", and the Jaguar
+//! family module references for clocks and arbitration constraints.
 pub(super) mod blit;
 #[cfg(feature = "jag-play-stats")]
 pub(super) mod blitter_stats;

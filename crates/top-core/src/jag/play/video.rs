@@ -52,12 +52,16 @@ pub(in crate::jag) fn handoff(
     at: u64,
     signals: &mut Signals,
 ) {
-    if !board.op.can_draw_inline(at) {
+    if !board.op.can_draw_inline(at) || !bus.can_inline_op(at) {
         return;
     }
+    let Some(clocks) = board.tom.raster.clocks_to_next_hdb() else {
+        return;
+    };
     let mut engine = core::mem::take(&mut board.op.engine);
     let mut raster = core::mem::replace(&mut board.tom.raster, Raster::new(false));
-    let (clocks, irq) = engine.play_line(&mut raster, at, |slot| {
+    // Leave the next HDB free for arbitration even if every pass overruns.
+    let (clocks, irq) = engine.play_line(&mut raster, at, clocks - 1, |slot, remaining| {
         let kind = if slot.write.is_some() {
             CycleKind::Write
         } else {
@@ -80,8 +84,7 @@ pub(in crate::jag) fn handoff(
         ) {
             return None;
         }
-        let (data, _, cost) = bus.play_transfer(req, board, at, None);
-        Some((data, cost))
+        bus.play_op_transfer(req, board, at, remaining)
     });
     board.tom.raster = raster;
     board.op.engine = engine;

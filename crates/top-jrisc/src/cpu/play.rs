@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Architectural interpreter for the Jaguar Play timing spike.
+//! Architectural interpreter for the Jaguar Play profile.
 //!
 //! ISA and register semantics come from the parent module specification.
 //! Each instruction retires atomically and debits a clock cost. Load issue

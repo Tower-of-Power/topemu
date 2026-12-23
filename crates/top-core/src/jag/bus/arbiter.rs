@@ -339,9 +339,19 @@ impl Arbiter {
         }
     }
 
+    /// Inline an OP prefix only on an unreserved bus with no pending grant.
+    pub fn can_inline_op(&self, at: u64) -> bool {
+        self.state.active.is_none()
+            && self.state.release <= at
+            && !self.state.tas
+            && self.state.refresh_at != Some(at)
+            && !self.can_grant(at)
+    }
+
     pub fn charge_play(&mut self, at: u64, clocks: u64) {
         if clocks != 0 {
-            self.state.release = deadline(at.max(self.state.release), clocks, self.period);
+            debug_assert!(self.state.active.is_none() && self.state.release <= at);
+            self.state.release = deadline(at, clocks, self.period);
         }
     }
 
@@ -533,6 +543,35 @@ impl Arbiter {
             .is_some_and(|grant| grant.req.owner == CPU)
             || self.state.pending[usize::from(CPU)].is_some()
             || self.state.receipts[usize::from(CPU)].is_some()
+    }
+
+    /// Complete a bounded, aligned OP phrase. Near the end of the line,
+    /// price its beats against temporary row history before committing it.
+    pub fn play_op_transfer(
+        &mut self,
+        req: Request,
+        board: &mut Board,
+        at: u64,
+        limit: u64,
+    ) -> Option<(u64, u64)> {
+        debug_assert_eq!((req.owner, req.width, req.addr & 7), (OP, 8, 0));
+        // A phrase has at most eight beats. The slowest inline target is
+        // the one-byte console ROM at ten system clocks per beat.
+        if limit < 80 {
+            let rows = self.state.rows;
+            let (mut offset, mut clocks) = (0, 0);
+            while offset < req.width && clocks <= limit {
+                let (beat, end) = self.beat(req, offset, 0, 0, board, &mut ());
+                offset += beat.len;
+                clocks += end / self.period;
+            }
+            self.state.rows = rows;
+            if clocks > limit {
+                return None;
+            }
+        }
+        let (data, _, clocks) = self.play_transfer(req, board, at, None);
+        Some((data, clocks))
     }
 
     /// Perform the same physical beats inline and return their occupancy in

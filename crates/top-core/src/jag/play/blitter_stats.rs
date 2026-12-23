@@ -30,7 +30,7 @@ impl BlitterFallbackStats {
             BurstRefusal::CollisionStop => Some(&mut self.collision_stop),
             BurstRefusal::ZeroOuterCount => Some(&mut self.zero_outer_count),
             BurstRefusal::IterationLimit => Some(&mut self.iteration_limit),
-            BurstRefusal::BusTarget => Some(&mut self.bus_target),
+            BurstRefusal::BusTarget { .. } => Some(&mut self.bus_target),
             BurstRefusal::NotRunning => None,
         }
     }
