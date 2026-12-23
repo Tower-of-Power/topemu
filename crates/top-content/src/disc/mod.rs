@@ -140,7 +140,7 @@ pub use family::{
 };
 pub use import::{
     DiscFileProbe, ImportOptions, ResidentDisc, StreamOptions, import_cooked_iso, import_cue,
-    probe_disc_file, stream_disc,
+    probe_disc, probe_disc_file, stream_disc,
 };
 pub use model::{
     AudioCounts, CANON_SCHEMA, DECODER, DECODER_FEATURES, DECODER_OPTIONS, DiscManifest,

@@ -67,7 +67,7 @@ pub use disc::{
     SegaDiscTargetHint, SessionCatalogue, SessionDiagnostic, StreamOptions, TRACK_META_BOUND,
     TRIM_POLICY, TextRecord, TrimRecord, cue_bin_members, cue_watch_paths, disc_read_time,
     identify_disc, import_cooked_iso, import_cue, import_mdplus_cue, import_pro_cue,
-    open_paired_disc, probe_disc_file, read_disc_playlist, stream_disc,
+    open_paired_disc, probe_disc, probe_disc_file, read_disc_playlist, stream_disc,
 };
 pub use identify::{
     AtariChoice, AtariResolution, AtariResolveError, CartridgeLaunch, DeclaredSystem, Family,

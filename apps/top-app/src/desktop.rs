@@ -934,7 +934,7 @@ struct Desktop<I = SdlInput> {
     consoles: HashMap<String, crate::launch::GameConsole>,
     disc_prompt: Option<(
         top_content::Source,
-        launch::ngcd::Choice,
+        launch::ngcd::Candidate,
         crate::load_error::Problem,
     )>,
     lynx_geometry_prompt: Option<(
