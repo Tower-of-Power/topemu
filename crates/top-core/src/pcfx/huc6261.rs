@@ -907,10 +907,8 @@ impl Huc6261 {
             let ok = self
                 .line
                 .update(VDC_OFFSET + start * 4, count * 4, |bytes| {
-                    for (word, (&lower, &upper)) in
-                        bytes.as_chunks_mut::<4>().0.iter_mut().zip(pairs)
-                    {
-                        *word = Self::vdc_dot_bytes(lower, upper);
+                    for (word, (&lower, &upper)) in bytes.chunks_exact_mut(4).zip(pairs) {
+                        word.copy_from_slice(&Self::vdc_dot_bytes(lower, upper));
                     }
                 });
             debug_assert!(ok);
