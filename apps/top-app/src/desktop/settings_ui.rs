@@ -728,7 +728,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         launch::a7800::cartridge_page(&mut page, config, &key, &bytes);
                     } else if resolution.family == Family::Jaguar {
                         (page.in_use, page.problem) =
-                            launch::jag::cartridge_status(&bytes, &source);
+                            launch::jag::cartridge_status(config, &key, &bytes, &source);
                     } else if resolution.family == Family::Lynx {
                         (page.in_use, page.problem) =
                             launch::lynx::cartridge_status(config, &key, &bytes);
