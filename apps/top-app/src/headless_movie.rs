@@ -13,7 +13,6 @@
 use std::{ffi::OsString, fs, io, num::NonZeroU64, path::Path};
 
 use top_content::{Family, Source};
-use top_core::cartridge::Format;
 use top_runtime::{
     Command, CommandError, Event, MonotonicClock, NullAudioDevice, Reply, Runtime, RuntimeOptions,
     atomic_replace,
@@ -21,7 +20,7 @@ use top_runtime::{
     launch::md::{MdMedia, from_movie},
     movie::{BenchMovie, MovieCommand, MovieEvent, Outcome},
 };
-use top_session::DebugSession;
+use top_session::{DebugSession, Format};
 
 use crate::launch;
 
@@ -132,8 +131,10 @@ impl Machine {
             ..RuntimeOptions::default()
         };
         let clock = MonotonicClock::default();
+        // Nobody looks at the pictures.
+        let (runtime, _) = Runtime::spawn_with(clock, None, options, move |_| build())?;
         Ok(Self {
-            runtime: Runtime::spawn_with(clock, None, options, move |_| build())?,
+            runtime,
             tag: 0,
             paused: None,
         })
