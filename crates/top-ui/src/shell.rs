@@ -382,6 +382,8 @@ pub enum ShellCommand {
         japan: bool,
     },
     FindHacks(Option<GameId>),
+    /// Choose a local patch file for a library game, or the running one.
+    ApplyPatchFile(Option<GameId>),
     /// Choose a file for the patched ROM the running game started from.
     ExportPatchedRom,
     FindLibraryHack(GameId, usize),
@@ -514,6 +516,7 @@ fn library_command(command: GameListCommand) -> ShellCommand {
     match command {
         GameListCommand::LinkGameGears(id) => ShellCommand::LinkGameGears(Some(id)),
         GameListCommand::FindHacks(id) => ShellCommand::FindHacks(Some(id)),
+        GameListCommand::ApplyPatchFile(id) => ShellCommand::ApplyPatchFile(Some(id)),
         GameListCommand::FindHack(id, index) => ShellCommand::FindLibraryHack(id, index),
         GameListCommand::GameSettings(id) => ShellCommand::OpenLibraryGameSettings(id),
         GameListCommand::Reveal(id) => ShellCommand::RevealLibraryGame(id),
@@ -2564,6 +2567,13 @@ impl Shell {
                             &t!("shell-menu-rom-hacks"),
                             model.game.is_some(),
                             ShellCommand::FindHacks(None),
+                            out,
+                        );
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-apply-patch-file"),
+                            model.game.is_some(),
+                            ShellCommand::ApplyPatchFile(None),
                             out,
                         );
                     }

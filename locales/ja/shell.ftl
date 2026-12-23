@@ -60,6 +60,8 @@ shell-menu-living-room = リビング
 
 # Context: Tools menu item that looks up fan-made ROM hacks of the running game. Never the emulator's Accuracy workarounds. Room: ~24 characters.
 shell-menu-rom-hacks = ROM ハック…
+# Context: Tools menu item and item of a library game's context menu. Asks for an IPS, BPS or UPS file and starts the game with it applied. Room: ~28 characters.
+shell-menu-apply-patch-file = パッチファイルを適用…
 # Context: Tools menu item, shown while a patched game runs. Asks where to write a copy of the patched ROM. Room: ~28 characters.
 shell-menu-export-patched-rom = パッチ適用済み ROM をエクスポート…
 
@@ -91,6 +93,14 @@ shell-notice-lock-off = 時間の固定を解除しました。それぞれの�
 shell-notice-both-saved = 両方の画面: スロット { $slot } にセーブしました
 # Context: Short-lived notice; $slot is the slot's number. Room: one line.
 shell-notice-both-loaded = 両方の画面: スロット { $slot } をロードしました
+# Context: Notice when Apply patch file failed; $error is one sentence saying why, sometimes technical and in English. Room: one or two lines.
+shell-notice-patch-failed = パッチを適用できませんでした。{ $error }
+# Context: The reason in shell-notice-patch-failed when the game is a disc, a PC-FX program or a Neo Geo set. Room: one or two lines.
+shell-notice-patch-not-one-rom = 対象は 1 つの ROM ファイルのゲームです。ディスクや Neo Geo のセットには使えません。
+# Context: The reason in shell-notice-patch-failed when the patched ROM equals the original. "It" is the patch. Room: one line.
+shell-notice-patch-no-change = このゲームは変更されません。
+# Context: Notice after a game started with an IPS patch, a format without a checksum of the ROM. Room: two lines.
+shell-notice-patch-unchecked = IPS パッチは正しい ROM かどうかを確認できません。ゲームが正しく動かない場合は、別のバージョンを試してください。
 # Context: Short-lived notice after Export patched ROM wrote the file; $file is its name. Room: one line.
 shell-notice-patched-rom-exported = { $file } をエクスポートしました
 # Context: Notice when the file chosen for Export patched ROM is the unpatched game itself, which is never overwritten. Room: one or two lines.

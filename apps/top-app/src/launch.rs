@@ -258,6 +258,16 @@ fn stage_tray(
     })
 }
 
+/// Whether the game is one ROM image, which a cartridge patch can change: not
+/// a disc, a PC-FX program or a Neo Geo set. Reads the disk.
+pub(crate) fn is_single_rom(source: &Source) -> bool {
+    source.member.is_some()
+        || !(mld::is_mmi(&source.path)
+            || pcfx::is_huexe(&source.path)
+            || disc_launch_path(&source.path)
+            || neogeo::scan_file(&source.path).is_some())
+}
+
 pub(crate) fn disc_launch_path(path: &Path) -> bool {
     if path.extension().is_some_and(|ext| {
         ["cue", "iso", "chd", "m3u"]

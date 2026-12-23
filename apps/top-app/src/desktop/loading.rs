@@ -298,6 +298,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.xband_prompt = None;
         self.xband_file_picker = None;
         self.tape_picker = None;
+        self.patch_file = None;
     }
 
     pub(super) fn begin_game_picker(&mut self) {

@@ -60,6 +60,8 @@ shell-menu-living-room = Sala de estar
 
 # Context: Tools menu item that looks up fan-made ROM hacks of the running game. Never the emulator's Accuracy workarounds. Room: ~24 characters.
 shell-menu-rom-hacks = ROM hacks…
+# Context: Tools menu item and item of a library game's context menu. Asks for an IPS, BPS or UPS file and starts the game with it applied. Room: ~28 characters.
+shell-menu-apply-patch-file = Aplicar arquivo de patch…
 # Context: Tools menu item, shown while a patched game runs. Asks where to write a copy of the patched ROM. Room: ~28 characters.
 shell-menu-export-patched-rom = Exportar ROM com patch…
 
@@ -92,6 +94,14 @@ shell-notice-lock-off = Tempo destravado. Cada jogo corre por conta própria.
 shell-notice-both-saved = As duas telas: slot { $slot } salvo
 # Context: Short-lived notice; $slot is the slot's number. Room: one line.
 shell-notice-both-loaded = As duas telas: slot { $slot } carregado
+# Context: Notice when Apply patch file failed; $error is one sentence saying why, sometimes technical and in English. Room: one or two lines.
+shell-notice-patch-failed = O patch não foi aplicado. { $error }
+# Context: The reason in shell-notice-patch-failed when the game is a disc, a PC-FX program or a Neo Geo set. Room: one or two lines.
+shell-notice-patch-not-one-rom = Isso funciona com jogos de um único arquivo ROM, não com discos nem conjuntos de Neo Geo.
+# Context: The reason in shell-notice-patch-failed when the patched ROM equals the original. "It" is the patch. Room: one line.
+shell-notice-patch-no-change = Ele não muda este jogo.
+# Context: Notice after a game started with an IPS patch, a format without a checksum of the ROM. Room: two lines.
+shell-notice-patch-unchecked = Patches IPS não sabem se esta é a ROM certa. Se o jogo falhar, tente outra versão dele.
 # Context: Short-lived notice after Export patched ROM wrote the file; $file is its name. Room: one line.
 shell-notice-patched-rom-exported = { $file } exportado
 # Context: Notice when the file chosen for Export patched ROM is the unpatched game itself, which is never overwritten. Room: one or two lines.

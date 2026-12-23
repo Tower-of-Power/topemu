@@ -333,6 +333,23 @@ pub fn choose_picture(
     )
 }
 
+/// Choose an IPS, BPS or UPS patch with the native file picker.
+/// # Errors
+/// Returns an error initiating the dialog.
+pub fn choose_patch(
+    window: &Window,
+    finished: impl FnOnce(io::Result<Option<PathBuf>>) + Send + 'static,
+) -> io::Result<()> {
+    choose_file(
+        window,
+        &[sdl3::dialog::DialogFileFilter {
+            name: "IPS, BPS, UPS",
+            pattern: "ips;bps;ups",
+        }],
+        finished,
+    )
+}
+
 /// Choose a tracker project with the native file picker.
 /// # Errors
 /// Returns an error initiating the dialog.
