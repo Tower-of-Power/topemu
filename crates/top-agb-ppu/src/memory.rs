@@ -205,6 +205,23 @@ impl AgbPpu {
         reply
     }
 
+    /// What [`Self::mmio`] reads on every later cycle before
+    /// [`Self::next_strobe`], without settling the device.
+    ///
+    /// The line and the blanking flags only change at strobes. The line match
+    /// flag changes on the cycle after a line begins, which is a strobe only
+    /// if its interrupt is enabled.
+    #[must_use]
+    pub fn peek_unsettled(&self, offset: u16, size: Size) -> MmioReply {
+        let mut reply = self.peek_mmio(offset, size);
+        let base = &self.state.base;
+        if base.cycle == 0 && offset & !(size as u16 - 1) == 4 {
+            let matched = base.regs[2] >> 8 == u16::from(base.line);
+            reply.value = reply.value & !4 | u32::from(matched) << 2;
+        }
+        reply
+    }
+
     fn write_mmio(&mut self, offset: u16, size: Size, value: u32) {
         let base = offset & !(size as u16 - 1);
         let mut compare = false;

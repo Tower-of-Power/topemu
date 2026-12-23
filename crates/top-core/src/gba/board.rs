@@ -882,6 +882,11 @@ impl Transfer {
         }
     }
 
+    /// The CPU's program counter was in the BIOS at the grant.
+    fn in_bios(&self) -> bool {
+        Region::at(self.context.pc, self.wram) == Region::Bios
+    }
+
     fn beat_addr(self) -> u32 {
         aligned(self.req.addr, self.req.size).wrapping_add(u32::from(self.index) * 2)
     }
@@ -1066,6 +1071,19 @@ impl Board {
                 let duty = pak_wait(self.waitcnt, window, true) * tx.count;
                 self.prefetch.arm(tx.beat_addr() + 2, tx.req.size, duty);
             }
+        }
+    }
+
+    /// One byte of the I/O registers that hold what was last written or
+    /// raised, whatever the clock.
+    fn latched_io(&self, dma: &Dma, post: bool, offset: u16) -> Option<u8> {
+        match offset {
+            0xb0..=0xdf => dma.read(offset),
+            0x130..=0x133 | 0x200..=0x203 | 0x208..=0x209 => self.irq.read(offset),
+            0x204..=0x205 => Some(self.waitcnt.to_le_bytes()[usize::from(offset & 1)]),
+            0x206..=0x207 | 0x20a..=0x20b | 0x301..=0x303 => Some(0),
+            0x300 => Some(u8::from(post)),
+            _ => None,
         }
     }
 
@@ -2020,7 +2038,7 @@ impl Machine {
             Region::Bios if write.is_none() => read_bios(
                 &self.bios,
                 &mut self.firmware.protected_word,
-                tx,
+                tx.in_bios(),
                 addr,
                 size,
             ),
@@ -2364,14 +2382,9 @@ impl Machine {
             0..=0x57 => self.devices.ppu.peek_mmio(offset, size),
             0x60..=0xa7 => self.devices.sound.peek(MasterCycle(at), offset, size),
             _ => read_mmio_lanes(offset, size, |lane| match lane {
-                0xb0..=0xdf => self.dma.read(lane),
                 0x100..=0x10f => Some(self.timers.read(at, lane)),
                 0x120..=0x12f | 0x134..=0x15b => self.devices.sio.read(lane),
-                0x130..=0x133 | 0x200..=0x203 | 0x208..=0x209 => self.board.irq.read(lane),
-                0x204..=0x205 => Some(self.board.waitcnt.to_le_bytes()[usize::from(lane & 1)]),
-                0x206..=0x207 | 0x20a..=0x20b | 0x301..=0x303 => Some(0),
-                0x300 => Some(u8::from(self.firmware.post)),
-                _ => None,
+                _ => self.board.latched_io(&self.dma, self.firmware.post, lane),
             }),
         }
     }
@@ -2706,8 +2719,9 @@ impl Machine {
 }
 
 /// The BIOS drives its word only while the CPU executes there.
-fn read_bios(bios: &[u8], protected: &mut u32, tx: &Transfer, addr: u32, size: Size) -> u32 {
-    if Region::at(tx.context.pc, tx.wram) == Region::Bios {
+/// `inside` is whether its program counter is there.
+fn read_bios(bios: &[u8], protected: &mut u32, inside: bool, addr: u32, size: Size) -> u32 {
+    if inside {
         *protected = read_bytes(bios, (addr & 0x3ffc) as usize, Size::Long);
     }
     extract(*protected, addr, size)

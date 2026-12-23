@@ -73,6 +73,16 @@ impl Slot {
         self.0.as_ref().and_then(|pak| pak.plain_read(halfword))
     }
 
+    /// `len` bytes at a bus address if [`Self::plain_read`] answers all of
+    /// them from one stretch of the image.
+    pub(super) fn plain_run(&self, addr: u32, len: u32) -> Option<&[u8]> {
+        // The three wait-state windows of the Game Pak.
+        if !matches!(addr >> 25, 4..=6) {
+            return None;
+        }
+        self.0.as_ref()?.plain_run(addr & 0x01ff_ffff, len)
+    }
+
     pub(super) fn rom_beat(&mut self, at: GbaCut, beat: PakBeat, op: RomOp) -> CartAccess<u16> {
         match &mut self.0 {
             Some(pak) => pak.rom_beat(at, beat, op),

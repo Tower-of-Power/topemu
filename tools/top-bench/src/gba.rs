@@ -8,6 +8,8 @@
 //!   `HBlank` DMA, a Direct Sound FIFO and a CPU loop with prefetch.
 //! - `gba-literal`: the heavy program with a literal load and a ROM table read
 //!   in each iteration, and a `VBlank` handler entered through the BIOS.
+//! - `gba-dma`: two 512-word DMA3 copies without a pause, ROM to EWRAM and
+//!   EWRAM to IWRAM.
 //! - `gba-bios`: the open BIOS in its wait loop, with an empty slot.
 //! - `gba-rom`: the file named by `TOP_GBA_BENCH_ROM`. The report holds only
 //!   the hash.
@@ -129,11 +131,28 @@ const LITERAL: [u32; 203] = [
     0x0300_7ffc, 0xa660_0004, 0x0201_0000, 0x0001_0003, 0x0003_0001,
 ];
 
+/// Two endless 512-word DMA3 copies, ROM to EWRAM and EWRAM to IWRAM.
+const DMA: [u32; 13] = [
+    0xe3a0_0301, // MOV r0, #0x04000000
+    0xe280_00d4, // ADD r0, r0, #0xd4
+    0xe3a0_1302, // MOV r1, #0x08000000
+    0xe3a0_2402, // MOV r2, #0x02000000
+    0xe3a0_3484, // MOV r3, #0x84000000
+    0xe383_3c02, // ORR r3, r3, #0x200
+    0xe3a0_5402, // MOV r5, #0x02000000
+    0xe3a0_6403, // MOV r6, #0x03000000
+    0xe1a0_7003, // MOV r7, r3
+    0xe880_000e, // STMIA r0, {r1-r3}
+    0xe880_00e0, // STMIA r0, {r5-r7}
+    0xeaff_fffc, // B back two instructions
+    0x0000_0000,
+];
+
 pub(super) fn is_workload(name: &str) -> bool {
     name == "gba-bios"
         || matches!(
             name.strip_suffix(DESKTOP).unwrap_or(name),
-            "gba-idle" | "gba-light" | "gba-heavy" | "gba-literal" | "gba-rom"
+            "gba-idle" | "gba-light" | "gba-heavy" | "gba-literal" | "gba-dma" | "gba-rom"
         )
 }
 
@@ -146,6 +165,11 @@ fn image(name: &str) -> Result<Vec<u8>, String> {
         "gba-light" => bytes(&LIGHT),
         "gba-heavy" => bytes(&HEAVY),
         "gba-literal" => bytes(&LITERAL),
+        "gba-dma" => {
+            let mut rom = bytes(&DMA);
+            rom.resize(0x800, 0x5a);
+            rom
+        }
         "gba-rom" => {
             let path = std::env::var_os("TOP_GBA_BENCH_ROM")
                 .ok_or("gba-rom needs a file in TOP_GBA_BENCH_ROM")?;
