@@ -4,7 +4,7 @@
 //! # Used in
 //!
 //! Mega Drive / Genesis (NTSC and PAL), including Mega CD, 32X and combined compositions.
-//! Peripheral protocols live in the `pad`, `nibble`, `gun`, `keyboard` and `uart` submodule headers;
+//! Peripheral protocols live in the `activator`, `pad`, `nibble`, `gun`, `keyboard` and `uart` submodule headers;
 //! bus lane handling is owned by the MD bus header in `crates/top-core/src/md/board.rs`.
 //!
 //! # Overview
@@ -106,7 +106,7 @@
 //! 2. **Legacy pads and accessory notes.**
 //!
 //! - **Master System passive pad.** With MD parallel pins as inputs, D5/D4 are button 2/1 and D3–D0 Right/Left/Down/Up, active low. TH is left open on the passive pad and changing its level does not change the data. A native MD three-button pad can supply SMS button 1/2 via B/C when the SMS host leaves TH high. Software that drives TH low can see A/Start and two forced-low direction lines from the MD pad, so reverse compatibility depends on software port configuration. On the MD compatibility-mode I/O route, the PBC TH control is separate from the 68000 register map above. \[24\] Control Pad and PAL VA1 schematic (`official` for pad wiring), \[29\] and \[8\] 386–421, 442–450 (`single-source` for compatibility findings).
-//! - **Activator.** Uses TH to delimit a transaction and D0/D1 handshake instead of TR/TL. GX represents the ring as sixteen active-low sensor bits returned through D5–D2 in four groups. Its reset phase drives identification on D2 and later D1 acknowledges D0. No timing claim beyond the GX behavior is made here. \[30\] 47–113 (`single-source`).
+//! - **Activator.** Sixteen sensors behind a D0/D1 handshake, with a 3-button pad mode. See the `activator` submodule header.
 //! - **XBAND modem and keyboard.** A separate cartridge/modem system and keyboard protocol. No assumption that either implements the direct MD UART or Saturn keyboard packet is required. See \[13\] 1372–1432, 1719–1784 and \[28\] (`single-source` documentation leads).
 //!
 //!
@@ -229,6 +229,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+mod activator;
 pub mod cassette;
 mod gun;
 mod keyboard;
@@ -249,7 +250,7 @@ pub use peripheral::{sms_pad_pins, sms_paddle_pins};
 pub use shutter::ShutterEye;
 
 use nibble::{Pins, TapSlot};
-use peripheral::PeripheralV1;
+use peripheral::{PeripheralV1, PeripheralV2};
 use port::{History, Port};
 use top_bus::{CycleKind, CycleReq, CycleStatus, Device, LineId, LineSink, Response, Size, Target};
 use top_state::{MemBlock, StateError, Stateful, file, pod_enum, pod_struct};
@@ -350,9 +351,20 @@ macro_rules! accessories {
         pub enum Accessory {
             $($kind = $id,)+
             XbandKeyboard = 13,
+            Activator = 14,
         }
 
-        pod_enum!(Accessory: u8 { $($kind = $id,)+ XbandKeyboard = 13 });
+        pod_enum!(Accessory: u8 { $($kind = $id,)+ XbandKeyboard = 13, Activator = 14 });
+
+        // The kinds of the two older MDIO File layouts, kept for migration.
+        #[derive(Clone, Copy)]
+        #[repr(u8)]
+        pub(crate) enum AccessoryV2 {
+            $($kind = $id,)+
+            XbandKeyboard = 13,
+        }
+
+        pod_enum!(AccessoryV2: u8 { $($kind = $id,)+ XbandKeyboard = 13 });
 
         #[derive(Clone, Copy)]
         #[repr(u8)]
@@ -362,7 +374,16 @@ macro_rules! accessories {
 
         pod_enum!(AccessoryV1: u8 { $($kind = $id,)+ });
 
-        impl From<AccessoryV1> for Accessory {
+        impl From<AccessoryV2> for Accessory {
+            fn from(kind: AccessoryV2) -> Self {
+                match kind {
+                    $(AccessoryV2::$kind => Self::$kind,)+
+                    AccessoryV2::XbandKeyboard => Self::XbandKeyboard,
+                }
+            }
+        }
+
+        impl From<AccessoryV1> for AccessoryV2 {
             fn from(kind: AccessoryV1) -> Self {
                 match kind {
                     $(AccessoryV1::$kind => Self::$kind,)+
@@ -507,6 +528,8 @@ pub enum Event {
     /// A complete AT Set 2 make or break sequence, padded with zero bytes.
     XbandKey([u8; 8]),
     TenKey([u8; 10]),
+    /// Broken beams of the Activator ring, one bit per sensor.
+    Activator(u16),
     EaAttach {
         sockets: Option<[Socket; 4]>,
         held: [u16; 4],
@@ -590,7 +613,44 @@ macro_rules! io_payload {
 }
 
 io_payload!(pub IoState, Port);
+io_payload!(IoStateV2, Port<PeripheralV2>);
 io_payload!(IoStateV1, Port<PeripheralV1>);
+
+macro_rules! io_migration {
+    ($name:ident: $old:ident => $new:ident, $version:literal, $previous:expr) => {
+        /// Read the older payload through its own schema, then widen it.
+        fn $name(prior: file::Prior<'_>, current: &mut $new) -> Result<(), file::Error> {
+            let mut old = $old {
+                reached: current.reached,
+                ports: current.ports.map(Port::convert),
+                ea: current.ea,
+                disk_present: current.disk_present,
+                hl: current.hl,
+                registers: current.registers,
+            };
+            prior.decode(
+                &file::Schema {
+                    tag: Io::CHUNK,
+                    version: $version,
+                    previous: $previous,
+                },
+                &mut old,
+            )?;
+            *current = $new {
+                reached: old.reached,
+                ports: old.ports.map(Port::convert),
+                ea: old.ea,
+                disk_present: old.disk_present,
+                hl: old.hl,
+                registers: old.registers,
+            };
+            Ok(())
+        }
+    };
+}
+
+io_migration!(from_v1: IoStateV1 => IoStateV2, 1, None);
+io_migration!(from_v2: IoStateV2 => IoState, 2, Some(from_v1));
 
 /// Passive MD device. Advance exclusively to an edge before sampling or
 /// delivering changes at that edge. The MD composition routes /HL to the
@@ -982,7 +1042,7 @@ impl Stateful for Io {
     type Scalars = IoState;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"MDIO";
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
 
     fn config(&self) -> &Config {
         &self.cfg
@@ -1002,6 +1062,8 @@ impl Stateful for Io {
             || state.ports.iter().enumerate().any(|(i, port)| {
                 let device = &port.peripheral;
                 !port.uart.valid()
+                    || device.kind != Accessory::Activator
+                        && device.activator != activator::Activator::power()
                     || if device.kind == Accessory::XbandKeyboard {
                         i != PortId::Two as usize || !device.xband.valid()
                     } else {
@@ -1025,7 +1087,7 @@ impl Stateful for Io {
 }
 
 impl IoState {
-    /// Visit MDIO at the composition's instance path, accepting v1 Files.
+    /// Visit MDIO at the composition's instance path, accepting v1 and v2 Files.
     ///
     /// # Errors
     /// Invalid or incompatible file chunks are rejected by the visitor.
@@ -1039,33 +1101,7 @@ impl IoState {
             &file::Schema {
                 tag: Io::CHUNK,
                 version: Io::VERSION,
-                previous: Some(|prior, current: &mut Self| {
-                    let mut old = IoStateV1 {
-                        reached: current.reached,
-                        ports: current.ports.map(Port::convert),
-                        ea: current.ea,
-                        disk_present: current.disk_present,
-                        hl: current.hl,
-                        registers: current.registers,
-                    };
-                    prior.decode(
-                        &file::Schema {
-                            tag: Io::CHUNK,
-                            version: 1,
-                            previous: None,
-                        },
-                        &mut old,
-                    )?;
-                    *current = Self {
-                        reached: old.reached,
-                        ports: old.ports.map(Port::convert),
-                        ea: old.ea,
-                        disk_present: old.disk_present,
-                        hl: old.hl,
-                        registers: old.registers,
-                    };
-                    Ok(())
-                }),
+                previous: Some(from_v2),
             },
             self,
         )
@@ -1074,11 +1110,12 @@ impl IoState {
 
 #[cfg(test)]
 #[test]
-fn xband_file_layouts_are_registered() {
+fn file_layouts_are_registered() {
     assert_eq!(file::layout::<IoStateV1>(), 0xcad6_54e7_ac7e_aa5a);
+    assert_eq!(file::layout::<IoStateV2>(), 0xeb01_5abe_1563_2681);
     let digest = file::layout::<IoState>();
     assert!(
-        file::locked_layout(*b"MDIO", 2) == Some(digest),
-        "append schema: 4d44494f 2 {digest:016x}"
+        file::locked_layout(*b"MDIO", 3) == Some(digest),
+        "append schema: 4d44494f 3 {digest:016x}"
     );
 }

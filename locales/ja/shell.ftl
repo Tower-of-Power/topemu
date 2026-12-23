@@ -119,6 +119,8 @@ shell-notice-lock-media = 「{ $title }」は、このモードでは再起動�
 shell-notice-lock-no-state = 「{ $title }」の現在の位置を保持できませんでした。少し動かしてから、もう一度お試しください。
 # Context: Short-lived notice when an Atari 5200 game starts on the built-in open BIOS because the original one is not available. Room: one or two lines.
 shell-notice-a5200-open-bios = 純正 BIOS が利用できないため、内蔵の Atari 5200 オープン BIOS を使用します。
+# Context: Short-lived notice when the player opens an archive that holds several games and the first one starts; $title is that game's name. Room: two lines.
+shell-notice-archive-first = 「{ $title }」を起動しました。このアーカイブに含まれる複数のゲームの最初の 1 本です。ほかのゲームを選ぶには、フォルダーをライブラリに追加してください。
 
 ## Quick menu and background session (UX-A4).
 
@@ -952,8 +954,8 @@ shell-cheats-no-rom = このセッションでは ROM コードを使えませ�
 shell-cheats-add-title = コードを追加
 # Context: Placeholder of the cheat name field. "Infinite rings" is an example cheat name. Room: ~36 characters.
 shell-cheats-name-hint = 名前（例: リング無限）
-# Context: Placeholder of the cheat code field. SCRA-BJX0 is an example code, never translated. Room: ~36 characters.
-shell-cheats-code-hint = コード（例: SCRA-BJX0）
+# Context: Placeholder of the cheat code field. $code is an example code. Room: ~36 characters.
+shell-cheats-code-hint = コード（例: { $code }）
 # Context: Cheat code format: Game Genie, a product name, normally kept. Room: ~20 characters.
 shell-cheats-kind-game-genie = Game Genie
 # Context: Cheat code format: Pro Action Replay, a product name, normally kept. Room: ~20 characters.
@@ -1795,6 +1797,14 @@ debug-fxga-command = Aurora コマンド { $code } · データ { $words } ワ�
 
 # Context: Debugger tab that opens the panel listing likely bugs in the running game (the guest), not faults of the emulator. Room: ~24 characters.
 debug-guest-faults = プログラムの不具合
+# Context: Guest faults debugger panel: button that empties the list and lets every rule report again. Room: ~24 characters.
+debug-guest-fault-again = 再検出を許可
+# Context: Guest faults debugger panel: note above the findings, on systems where the detectors have no start button. Room: one or two lines.
+debug-guest-fault-open = このページを開いている間だけ検出します。各ルールの報告は1回です。
+# Context: Guest faults debugger panel: note when reads of memory the game never wrote cannot be detected. Room: one or two lines.
+debug-guest-fault-no-ram = 未初期化メモリの検査は無効です。電源投入時から検出が動作している必要があります。
+# Context: Guest faults debugger panel: empty state while the detectors run. Room: one line.
+debug-guest-fault-empty = まだ検出されていません。
 # Context: Button in the Atari 5200 code and data coverage panel: copy the disassembly as source for the MADS assembler (a program name). Room: ~24 characters.
 shell-a5200-cdl-copy-mads = MADS ソースをコピー
 # Context: Note in the Atari 5200 code and data coverage panel after the assembler source was copied. Room: one line.

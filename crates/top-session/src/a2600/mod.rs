@@ -737,7 +737,8 @@ impl A2600Session {
     /// console's RIOT RAM at the start of every field; ROM patches cannot be
     /// installed live (they change the cartridge image, see
     /// [`apply_a2600_rom_patches`]) and are dropped. Cheats are
-    /// machine-altering: an active claim refuses them.
+    /// machine-altering: an active claim refuses them. A changed set ends a
+    /// recording, whose replay would not carry it.
     pub fn set_cheats(&mut self, mut patches: top_cheats::Patches) -> top_cheats::Support {
         let support = top_cheats::Support {
             rom: false,
@@ -745,6 +746,10 @@ impl A2600Session {
         };
         patches.retain_supported(support);
         self.cheats_active = !patches.is_empty() || self.settings.patched_rom;
+        if patches != self.cheats {
+            self.movie = None;
+            self.port_movie = None;
+        }
         self.cheats = patches;
         support
     }
@@ -1372,7 +1377,7 @@ pub fn a2600_option_schema(host: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) 
                 &jacks,
                 "joystick",
             );
-            row.enhancement = None;
+            row.enhancement = Some(EnhancementClass::Configuration);
             defs.push(row);
         }
     }
@@ -1391,7 +1396,7 @@ pub fn a2600_option_schema(host: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) 
             &[("0", "Off"), ("1", "1 field"), ("2", "2 fields")],
             "0",
         );
-        run_ahead.enhancement = Some(EnhancementClass::Configuration);
+        run_ahead.enhancement = Some(EnhancementClass::InformedPresentation);
         defs.push(run_ahead);
     }
     if host {

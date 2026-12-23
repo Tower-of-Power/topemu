@@ -17,7 +17,7 @@ mod events;
 mod fonts;
 mod game_runtime;
 mod game_switch;
-mod gb_camera;
+pub(crate) mod gb_camera;
 mod gb_pair;
 mod gba_link;
 mod gba_sensors;
@@ -743,6 +743,8 @@ struct Running {
     a7800_audio_panel: bool,
     jag_device_capture: Option<top_host_api::JagDeviceCapture>,
     jag_bus_timeline_capture: bool,
+    /// The command that stops the guest-fault detectors the open page started.
+    guest_faults_capture: Option<fn(bool) -> top_host_api::WorkspaceCommand>,
     event_feed: Option<events::Reader>,
     refresh: bool,
     display_rate: Option<Ratio>,
@@ -856,6 +858,10 @@ struct Desktop<I = SdlInput> {
     frontend_sleep: Duration,
     recording_conversion: Duration,
     launch_id: u64,
+    /// Runs once a switch has queued its hold and before it waits for the
+    /// answer, so a test can order the core's work against that point.
+    #[cfg(test)]
+    after_hold_sent: Option<game_switch::AfterHoldSent>,
     presenter: Presenter<SdlBackend>,
     bridge: UiBridge,
     shell: Shell,
@@ -867,6 +873,9 @@ struct Desktop<I = SdlInput> {
     vdp_viewers: top_ui::vdp::Viewers,
     events: top_ui::events::Viewer,
     settings_window: SettingsWindow,
+    /// How often a pass built the settings pages.
+    #[cfg(test)]
+    settings_page_builds: std::cell::Cell<usize>,
     neogeo_manager: top_ui::neogeo_manager::ManagerWindow,
     neogeo_manager_note: Option<String>,
     controls_layout: input::Layout,
@@ -910,6 +919,10 @@ struct Desktop<I = SdlInput> {
     folders: Folders,
     location_choice: (Sender<LocationChoice>, Receiver<LocationChoice>),
     pick_location: Option<DataFolder>,
+    /// The custom shader preset's file dialog: its answer, and whether to
+    /// open it.
+    shader_choice: (Sender<FileChoice>, Receiver<FileChoice>),
+    pick_shader: bool,
     /// A missing library file the player asked to locate: the picker opens
     /// on the next pass that has the window (UX-A5).
     locate_missing: Option<top_content::Source>,
@@ -922,6 +935,9 @@ struct Desktop<I = SdlInput> {
     continue_playing: recent_saves::ContinuePlaying,
     frame_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     loading: Option<loading::Load>,
+    /// The file last asked for as a whole, without naming a game inside it.
+    /// `switch` takes it; a caller that starts a game some other way clears it.
+    opened_whole: Option<PathBuf>,
     load_trace: crate::load_trace::Trace,
     picker_trace: Option<crate::load_trace::Trace>,
     picker_span: Option<crate::load_trace::Span>,
@@ -1126,6 +1142,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             achievements,
             libretro: libretro::DesktopLibretro::default(),
             launch_id: 0,
+            #[cfg(test)]
+            after_hold_sent: None,
             performance: None,
             recording: None,
             last_present: None,
@@ -1148,6 +1166,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             vdp_viewers: top_ui::vdp::Viewers::default(),
             events: top_ui::events::Viewer::default(),
             settings_window: SettingsWindow::default(),
+            #[cfg(test)]
+            settings_page_builds: std::cell::Cell::new(0),
             neogeo_manager: top_ui::neogeo_manager::ManagerWindow::default(),
             neogeo_manager_note: None,
             soundtrack: soundtrack::Player::default(),
@@ -1183,12 +1203,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             locate_missing: None,
             relink_missing: None,
             location_choice: mpsc::channel(),
+            shader_choice: mpsc::channel(),
+            pick_shader: false,
             library: Scanner::default(),
             library_settings: None,
             library_data: library_data::LibraryData::default(),
             continue_playing: recent_saves::ContinuePlaying::default(),
             frame_wake: None,
             loading: None,
+            opened_whole: None,
             load_trace: crate::load_trace::Trace::default(),
             picker_trace: None,
             picker_span: None,
@@ -1467,6 +1490,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Ok((location, choice)) = self.location_choice.1.try_recv() {
             match choice {
                 Ok(Some(path)) => self.change_location(location, Some(path)),
+                Ok(None) => (),
+                Err(error) => self.report(error),
+            }
+            changed = true;
+        }
+        if let Ok(choice) = self.shader_choice.1.try_recv() {
+            match choice {
+                Ok(Some(path)) => self.set_shader_file(Some(path)),
                 Ok(None) => (),
                 Err(error) => self.report(error),
             }
@@ -1763,6 +1794,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             top_platform_sdl::choose_folder(window, move |choice| {
                 let _ = sender.send((location, choice));
             });
+        }
+        if std::mem::take(&mut self.pick_shader) {
+            let sender = self.shader_choice.0.clone();
+            if let Err(error) = top_platform_sdl::choose_shader_preset(window, move |choice| {
+                let _ = sender.send(choice);
+            }) {
+                self.report(error);
+            }
         }
         if let Some(missing) = self.locate_missing.take() {
             self.begin_game_picker();

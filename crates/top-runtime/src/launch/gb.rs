@@ -968,7 +968,7 @@ pub fn gb_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             values: vec![val("0", "Off"), val("1", "One frame"), val("2", "Two frames")],
             default: "0".into(),
             takes_effect_on_load: false,
-            enhancement: Some(EnhancementClass::MachineAltering),
+            enhancement: Some(EnhancementClass::InformedPresentation),
         },
         OptionDef {
             key: GB_PALETTE_KEY.into(),
@@ -1451,7 +1451,7 @@ pub fn save_filename(rom: &[u8], board: &BoardProfile, profile: GbProfile) -> Op
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::fs;
     use top_host_api::{AudioSink, EffectSink, ExecutionPhase, PcmBatch, VideoOut};
@@ -1464,7 +1464,7 @@ mod tests {
         fn stage(&mut self, _: top_host_api::Effect) {}
     }
 
-    fn synthetic_rom(
+    pub(crate) fn synthetic_rom(
         title: &str,
         cgb_flag: u8,
         sgb_enhanced: bool,

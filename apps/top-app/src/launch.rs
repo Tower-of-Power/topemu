@@ -1725,6 +1725,7 @@ fn stage_bytes_with_key(
                     FamilyError::Foreign(
                         top_content::Foreign::OtherSystem(_)
                             | top_content::Foreign::NotCartridge
+                            | top_content::Foreign::NotJaguar
                             | top_content::Foreign::DiscFile(_)
                             | top_content::Foreign::Archive(_)
                     )
@@ -1783,7 +1784,9 @@ fn stage_bytes_with_key(
                     error,
                     FamilyError::Ambiguous { .. }
                         | FamilyError::AmbiguousAtari
-                        | FamilyError::Foreign(top_content::Foreign::NotCartridge)
+                        | FamilyError::Foreign(
+                            top_content::Foreign::NotCartridge | top_content::Foreign::NotJaguar
+                        )
                 ),
                 ..refuse(Some(&key), load_error::family_problem(error))
             };
@@ -1834,6 +1837,18 @@ fn stage_bytes_with_key(
         return nes::stage(config, folders, source, key, bytes, resolution);
     }
     if resolution.family == Family::Jaguar {
+        let extension = source.game_path().extension().and_then(|ext| ext.to_str());
+        let media = top_content::jaguar::classify_declared(extension, &bytes, bytes.len() as u64);
+        // These need a development boot ROM and an upload, which the desktop
+        // cannot arrange yet. As a cartridge they would only show a black screen.
+        if media != top_content::jaguar::Media::Cartridge {
+            return Err(refuse(
+                Some(&key),
+                load_error::unsupported_family(top_session::UnsupportedCartridgeFamily(
+                    "Jaguar executable and headerless",
+                )),
+            ));
+        }
         return jag::stage_cartridge(config, folders, source, key, &bytes, resolution);
     }
     if resolution.family == Family::Lynx {
@@ -2688,7 +2703,8 @@ impl Staged {
     }
 
     /// SHA-1 of the primary cartridge bytes the session starts with, or the
-    /// catalogue identity of a PC Engine disc.
+    /// catalogue identity of a PC Engine disc. A Neo Geo game is named by its
+    /// normalized 68000 program.
     pub fn rom_sha1(&self) -> String {
         if let Some(sha1) = self.pce_disc_sha1() {
             return sha1.into();
@@ -2699,6 +2715,7 @@ impl Staged {
             Launch::Libretro(hosted) => hosted.rom_bytes.as_deref().unwrap_or(&[]),
             Launch::Nes(nes) => nes.canonical_payload(),
             Launch::Pce(pce) => pce.canonical_rom_bytes(),
+            Launch::NeoGeo(neogeo) => neogeo.cheat_program().unwrap_or(&[]),
             Launch::Jag(jag) => jag
                 .launch
                 .cartridge
@@ -2707,6 +2724,11 @@ impl Staged {
             _ => self.bytes.as_slice(),
         };
         crate::games_index::rom_sha1(bytes)
+    }
+
+    /// Whether [`Self::rom_sha1`] names one game, so its cheats have a place.
+    pub(crate) fn names_one_game(&self) -> bool {
+        !matches!(&self.launch, Launch::NeoGeo(neogeo) if neogeo.cheat_program().is_none())
     }
 
     pub(crate) fn pce_disc_sha1(&self) -> Option<&str> {

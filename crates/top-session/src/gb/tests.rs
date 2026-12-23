@@ -798,3 +798,18 @@ fn shoulder_presses_switch_the_gba_view_and_leave_the_game_boy_view_alone() {
     assert_eq!(press(&mut session, 0), GbScreen::Stretched);
     assert_eq!(press(&mut session, R), GbScreen::Centred);
 }
+
+/// The schema the running session publishes, which the active-entry list
+/// reads, not the one of the settings page.
+#[test]
+fn every_session_option_has_a_class() {
+    for def in super::host::option_schema() {
+        assert!(def.enhancement.is_some(), "{} has no class", def.key);
+        if def.key.ends_with("run_ahead") {
+            assert_eq!(
+                def.enhancement,
+                Some(top_host_api::EnhancementClass::InformedPresentation)
+            );
+        }
+    }
+}

@@ -10,6 +10,13 @@ const A12_HIGH: u8 = 8;
 const CPU_MODE: u8 = 16;
 const FORCE_CLOCK: u8 = 32;
 
+/// `Irq::width` bit of the Sunsoft-3: the next `$C800` write loads the low byte.
+const LOW_BYTE: u8 = 1;
+
+/// `VRC3` control bits that [`Irq::width`] holds, at their register positions.
+const VRC3_ENABLE_AFTER_ACK: u8 = 1;
+const VRC3_BYTE_MODE: u8 = 4;
+
 /// Side-effect-free peek snapshot of a Tier-2 mapper IRQ counter.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Tier2IrqDebug {
@@ -75,7 +82,22 @@ const fn limits(mapper: u16, submapper: u8) -> Option<Limits> {
             latch: 255,
             counter: 256,
         },
+        105 => Limits {
+            flags: PENDING,
+            latch: 0,
+            counter: 0,
+            ..Limits::M2
+        },
         65 => Limits::M2,
+        67 => Limits {
+            width: LOW_BYTE,
+            latch: 0,
+            ..Limits::M2
+        },
+        73 => Limits {
+            width: VRC3_BYTE_MODE | VRC3_ENABLE_AFTER_ACK,
+            ..Limits::M2
+        },
         _ => return None,
     })
 }
@@ -227,6 +249,29 @@ impl Irq {
         }
     }
 
+    /// `reg` is the register address with the low 12 bits clear.
+    pub(super) fn write_vrc3(&mut self, reg: u16, value: u8) {
+        match reg {
+            0x8000..=0xb000 => {
+                let shift = ((reg >> 12) & 3) * 4;
+                self.latch = (self.latch & !(15 << shift)) | (u16::from(value & 15) << shift);
+            }
+            0xc000 => {
+                self.acknowledge();
+                self.width = value & (VRC3_BYTE_MODE | VRC3_ENABLE_AFTER_ACK);
+                self.enable(value & 2 != 0);
+                if self.has(ENABLED) {
+                    self.counter = self.latch;
+                }
+            }
+            0xd000 => {
+                self.acknowledge();
+                self.enable(self.width & VRC3_ENABLE_AFTER_ACK != 0);
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn write_tc0690(&mut self, reg: u16, value: u8, submapper: u8) {
         match reg {
             0xc000 => {
@@ -264,6 +309,32 @@ impl Irq {
                 self.acknowledge();
             }
             0xe001 => self.enable(true),
+            _ => {}
+        }
+    }
+
+    /// Drive the request of the `NES-EVENT` timer, which has no other state
+    /// here.
+    pub(super) fn set_event(&mut self, pending: bool) {
+        if pending {
+            self.flags |= PENDING;
+        } else {
+            self.flags &= !PENDING;
+        }
+    }
+
+    /// Sunsoft-3 IRQ registers. `reg` is the address masked with `$F800`.
+    pub(super) fn write_sunsoft3(&mut self, reg: u16, value: u8) {
+        match reg {
+            0xc800 => {
+                set_byte(&mut self.counter, self.width & LOW_BYTE == 0, value);
+                self.width ^= LOW_BYTE;
+            }
+            0xd800 => {
+                self.width = 0;
+                self.enable(value & 0x10 != 0);
+            }
+            _ if reg & 0x0800 == 0 => self.acknowledge(),
             _ => {}
         }
     }
@@ -340,6 +411,13 @@ impl Irq {
                     self.flags = (self.flags | PENDING) & !ENABLED;
                 }
             }
+            67 if self.has(ENABLED) => {
+                if self.counter == 0 {
+                    self.flags = (self.flags | PENDING) & !ENABLED;
+                }
+                self.counter = self.counter.wrapping_sub(1);
+            }
+            73 if self.has(ENABLED) => self.tick_vrc3(),
             _ => {}
         }
     }
@@ -358,6 +436,20 @@ impl Irq {
         self.counter = (self.counter & !mask) | next;
         if next == 0 {
             self.flags |= PENDING;
+        }
+    }
+
+    fn tick_vrc3(&mut self) {
+        let mask = if self.width & VRC3_BYTE_MODE != 0 {
+            0x00ff
+        } else {
+            0xffff
+        };
+        if self.counter & mask == mask {
+            self.counter = (self.counter & !mask) | (self.latch & mask);
+            self.flags |= PENDING;
+        } else {
+            self.counter += 1;
         }
     }
 }

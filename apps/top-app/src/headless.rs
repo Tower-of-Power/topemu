@@ -382,10 +382,13 @@ struct Runner<'a, B> {
 }
 
 fn report_cd_import(prepared: &top_runtime::PreparedMdCd) {
-    if prepared.manifest.provenance.files.iter().any(|f| {
-        f.audio
-            .is_some_and(|a| a.trim != top_content::TrimRecord::NotApplicable)
-    }) {
+    if prepared
+        .manifest
+        .provenance
+        .files
+        .iter()
+        .any(|f| f.audio.is_some_and(|a| a.trim.is_mp3()))
+    {
         eprintln!("topemu: MP3 cross-platform normalization is unqualified");
     }
     if !prepared.manifest.provenance.source_status.is_empty() {
@@ -941,7 +944,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         self.game = Some(GameRuntime::new(runtime));
         self.breakpoint = None;
         self.mars_view = None;
-        self.presenter.picture = None;
+        self.presenter.picture.set(None);
         self.presenter.video_rotation = top_gfx::Rotation::R0;
         self.transcript.a8_frames.extend(frames);
         self.field_step_only = true;
@@ -1213,7 +1216,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         self.breakpoint = None;
         self.field_step_only = false;
         self.mars_view = None;
-        self.presenter.picture = None;
+        self.presenter.picture.set(None);
         Ok(())
     }
 
@@ -1332,7 +1335,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         self.breakpoint = None;
         self.field_step_only = false;
         self.mars_view = None;
-        self.presenter.picture = None;
+        self.presenter.picture.set(None);
         Ok(())
     }
 
@@ -1420,7 +1423,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         self.breakpoint = None;
         self.field_step_only = true;
         self.mars_view = None;
-        self.presenter.picture = None;
+        self.presenter.picture.set(None);
         self.presenter.video_rotation = top_gfx::Rotation::R0;
         Ok(())
     }

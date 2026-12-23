@@ -11,7 +11,7 @@ use top_time::A7800Timebase;
 
 use crate::{board::Bus, cart::CartridgeInspect, guest::GuestRam};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Control {
     #[id(1)]
     pub bits: u8,
@@ -19,7 +19,22 @@ pub struct Control {
     pub writes: u8,
 }
 
+impl Default for Control {
+    fn default() -> Self {
+        Self::COLD
+    }
+}
+
 impl Control {
+    /// Only a power cycle gives these values.
+    pub const COLD: Self = Self {
+        // `INPTCTRL` powers on unlocked, with MARIA off, the BIOS mapped and
+        // MARIA's picture selected (`board.rs`, consensus [1][2][6]).
+        bits: 0,
+        // The `HALT` gate counts writes since power-on (`board.rs` quirk 11).
+        writes: 0,
+    };
+
     pub const fn locked(self) -> bool {
         self.bits & 1 != 0
     }

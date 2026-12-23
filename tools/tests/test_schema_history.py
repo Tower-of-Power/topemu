@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Exercise the gate against real legacy and partitioned Git trees."""
 
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -83,6 +84,39 @@ class History(unittest.TestCase):
         self.check(mixed, "move legacy")
         self.legacy.unlink()
         self.check(mixed, "mixed legacy")
+
+    def test_condition_ids_are_append_only(self):
+        self.a.write_text(FIRST)
+        no_register = self.commit()
+        program = self.root / "crates/top-cpu/microprogram.json"
+        program.parent.mkdir(parents=True)
+
+        def ids(**conditions):
+            program.write_text(json.dumps({"condition_ids": conditions}))
+
+        # Retired stays in the map after its last use.
+        ids(Next=0, Retired=1, Taken=2)
+        self.check(no_register)
+        base = self.commit()
+        self.check(base)
+        ids(New=3, Next=0, Retired=1, Taken=2)
+        self.check(base)
+
+        for changed, error in (
+            (dict(Next=2, Retired=1, Taken=0), "Next must keep id 0"),  # swap
+            (dict(Next=0, Retired=1, Taken=3), "Taken must keep id 2"),  # renumber
+            (dict(Next=0, Retired=1), "Taken must keep id 2"),  # removal
+            (dict(Next=0, Retired=1, Branch=2), "Taken must keep id 2"),  # rename
+            (dict(Next=0, New=1, Taken=2), "Retired must keep id 1"),  # reuse, name dropped
+            (dict(Next=0, Retired=1, New=1, Taken=2), "duplicate condition id"),  # reuse
+        ):
+            with self.subTest(changed):
+                ids(**changed)
+                self.check(base, error)
+        program.write_text("{}")
+        self.check(base, "append-only")
+        program.unlink()
+        self.check(base, "append-only")
 
     def test_only_direct_visible_regular_files_count(self):
         self.a.write_text(FIRST)

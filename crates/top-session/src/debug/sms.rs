@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::PaletteEdit;
+use super::sms_faults::{Anchor, Spacing};
 use super::{
     DEBUG_PAUSE, FIELD_PAUSE, PauseHandle, VDP, Z80, Z80_SPACE, field_stop, z80_registers,
 };
@@ -16,7 +17,7 @@ use top_core::{
     CycleKind, Flow, Observer, Rewind, RuleMatch, SubmitError,
     sms::{LINE_TICKS, Sms, SmsDebugExt, SmsDebugMemory, SmsExt, SmsInput, SmsVdpRevision},
 };
-use top_host_api::{AccessKind, AccessPhase, AccessSpace, SmsVdpDebug};
+use top_host_api::{AccessKind, AccessPhase, AccessSpace, SmsFaultsView, SmsProbeExt, SmsVdpDebug};
 use top_probe::Z80Access;
 
 const PORTS: AddressSpace = AddressSpace(2);
@@ -49,6 +50,7 @@ pub(crate) struct MuxSms {
     rules: BTreeMap<RuleId, Rule>,
     step: Option<(RuleId, StepUnit)>,
     last_apply: Option<(Time, u32, u32)>,
+    faults: Option<Spacing>,
 }
 
 impl Observer for MuxSms {
@@ -63,6 +65,9 @@ impl Observer for MuxSms {
     }
 
     fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        if let Some(faults) = &mut self.faults {
+            faults.event(event);
+        }
         let access = Z80Access::from_event(*event).map(|a| {
             let space = AccessSpace::Architectural(if a.port { PORTS } else { Z80_SPACE });
             let kind = match a.kind {
@@ -165,12 +170,12 @@ impl Observer for MuxSms {
 }
 
 impl Rewind for MuxSms {
-    type Mark = Option<(Time, u32, u32)>;
+    type Mark = (Option<(Time, u32, u32)>, Option<Spacing>);
     fn mark(&mut self) -> Self::Mark {
-        self.last_apply
+        (self.last_apply, self.faults)
     }
     fn rewind(&mut self, mark: &Self::Mark) {
-        self.last_apply = *mark;
+        (self.last_apply, self.faults) = *mark;
     }
 }
 
@@ -201,6 +206,25 @@ impl SmsDebugger {
         self.exec.invalidate_history();
         self.cancel_step();
         self.pause.update(DEBUG_PAUSE | FIELD_PAUSE, false);
+        if let Some(faults) = &mut self.exec.obs.faults {
+            faults.gap();
+        }
+    }
+
+    /// Give the detectors the raster position and VDP state the next run starts from.
+    pub(crate) fn anchor_faults(&mut self, system: &System<Sms>) {
+        if let Some(faults) = &mut self.exec.obs.faults {
+            let vdp = system.sms_debug_vdp();
+            faults.anchor(Anchor {
+                field_origin: system.sms_field_origin(),
+                field_ticks: system.sms_board().field_ticks(),
+                height: vdp.height,
+                r1: vdp.registers[1],
+                command: vdp
+                    .second_command_byte
+                    .then_some(vdp.address.to_le_bytes()[0]),
+            });
+        }
     }
 
     pub(crate) fn clear_palette_edits(&mut self) {
@@ -222,10 +246,12 @@ impl SmsDebugger {
     }
 
     pub(crate) fn cpu_armed(&self) -> bool {
-        self.exec
-            .obs
-            .step
-            .is_some_and(|(_, unit)| matches!(unit, StepUnit::Instruction { .. }))
+        self.exec.obs.faults.is_some()
+            || self
+                .exec
+                .obs
+                .step
+                .is_some_and(|(_, unit)| matches!(unit, StepUnit::Instruction { .. }))
             || self
                 .exec
                 .obs
@@ -432,6 +458,7 @@ impl crate::SmsSession {
                 self.clear_cheats_for_integrity();
                 self.staging.debug.loaded();
                 self.staging.debug.exec.obs.rules.clear();
+                self.staging.debug.exec.obs.faults = None;
                 self.staging.debug.clear_palette_edits();
                 self.system.sms_discard_debug_edits();
                 self.integrity_gate.force_without_claim();
@@ -461,6 +488,7 @@ impl crate::SmsSession {
         self.clear_cheats_for_integrity();
         self.staging.debug.loaded();
         self.staging.debug.exec.obs.rules.clear();
+        self.staging.debug.exec.obs.faults = None;
         self.staging.debug.clear_palette_edits();
         self.system.sms_discard_debug_edits();
         self.integrity_gate.enter(claim);
@@ -555,7 +583,54 @@ fn storage(system: &System<Sms>, space: AddressSpace) -> Option<&[u8]> {
     Some(system.sms_debug_memory(STORAGE[index].2))
 }
 
+impl SmsProbeExt for crate::SmsSession {
+    fn sms_faults_tracking(&self) -> Option<bool> {
+        self.admit_sms_debug().ok()?;
+        Some(self.staging.debug.exec.obs.faults.is_some())
+    }
+
+    fn set_sms_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_sms_debug()?;
+        let game_gear = self.board().is_gg();
+        let faults = &mut self.staging.debug.exec.obs.faults;
+        if enabled != faults.is_some() {
+            *faults = enabled.then(|| Spacing::new(game_gear));
+        }
+        Ok(())
+    }
+
+    fn sms_faults_view(&self) -> Result<SmsFaultsView, DebugError> {
+        self.admit_sms_debug()?;
+        self.staging
+            .debug
+            .exec
+            .obs
+            .faults
+            .as_ref()
+            .map(Spacing::view)
+            .ok_or(DebugError::Unavailable)
+    }
+
+    fn clear_sms_faults(&mut self) -> Result<(), DebugError> {
+        self.admit_sms_debug()?;
+        self.staging
+            .debug
+            .exec
+            .obs
+            .faults
+            .as_mut()
+            .map(Spacing::clear)
+            .ok_or(DebugError::Unavailable)
+    }
+}
+
 impl Probe for crate::SmsSession {
+    fn sms_ext(&self) -> Option<&dyn SmsProbeExt> {
+        Some(self)
+    }
+    fn sms_ext_mut(&mut self) -> Option<&mut dyn SmsProbeExt> {
+        Some(self)
+    }
     fn sms_vdp(&self) -> Option<SmsVdpDebug<'_>> {
         self.admit_sms_debug().ok()?;
         let v = self.system.sms_debug_vdp();

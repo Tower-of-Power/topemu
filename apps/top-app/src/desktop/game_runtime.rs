@@ -72,7 +72,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if new_picture {
             drop(game.load_wait.take());
             if game.core.diagnostic_log.is_some()
-                && let Some(frame) = &self.presenter.picture
+                && let Some(frame) = self.presenter.picture.as_ref()
             {
                 game.diagnostic_run.video_mode(frame.as_frame());
             }
@@ -132,7 +132,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if new_picture || !status.paused {
             self.vdp_viewers.clear_preview();
-            self.presenter.preview = None;
+            self.presenter.preview.set(None);
         }
         super::vdp::sync_capture(game, self.vdp_viewers.palette_open());
         let viewers_open = self.vdp_viewers.any_open();
@@ -258,6 +258,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let action = top_host_api::WorkspaceCommand::JagBusTimeline(jag_bus_timeline);
             match game.core.send(Command::Workspace(action)) {
                 Ok(_) => game.jag_bus_timeline_capture = jag_bus_timeline,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
+        let guest_faults = request.as_ref().is_some_and(ViewRequest::guest_faults);
+        if !status.rewinding
+            && guest_faults != game.guest_faults_capture.is_some()
+            && let Some(switch) = game.guest_faults_capture.or(game.view.fault_switch())
+        {
+            match game.core.send(Command::Workspace(switch(guest_faults))) {
+                Ok(_) => {
+                    game.guest_faults_capture = guest_faults.then_some(switch);
+                    game.refresh = true;
+                }
                 Err(error) => super::say(&error.to_string()),
             }
         }
@@ -1101,7 +1114,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             debugger::Command::Continue | debugger::Command::Step(_)
         ) {
             self.vdp_viewers.clear_preview();
-            self.presenter.preview = None;
+            self.presenter.preview.set(None);
         }
         let Some(game) = &mut self.game else {
             return Ok(());

@@ -85,8 +85,8 @@ impl PpuCore {
             self.obj_fetch_spr_rem = self.obj_selected_count;
             self.obj_fetch_col = 0;
             self.obj_fetch_count = 0;
-            self.obj_setup_pos = ObjSetupPos::default();
-            self.obj_in_flight = ObjFetchJob::default();
+            self.obj_setup_pos = ObjSetupPos::NONE;
+            self.obj_in_flight = ObjFetchJob::NONE;
         }
 
         // 2. BG map, offset, and character word fetches on visible lines (H=0..=263, spec §§2, 5).
@@ -108,7 +108,7 @@ impl PpuCore {
     fn begin_line(&mut self, raster: Raster) {
         self.staged_pixel = None;
         self.staged_half = None;
-        self.bg_slots = [[BgTileSlot::default(); 4]; 4];
+        self.bg_slots = [[BgTileSlot::EMPTY; 4]; 4];
         self.opt_h_word = 0;
         self.opt_v_word = 0;
         self.mosaic_h_rem = 0;
@@ -116,13 +116,13 @@ impl PpuCore {
         self.prev_main_bgr = 0;
         self.prev_main_eligible = false;
         self.prev_sub_covered = false;
-        self.obj_eval_sample = ObjEvalSample::default();
+        self.obj_eval_sample = ObjEvalSample::NONE;
         self.obj_selected_count = 0;
         self.obj_fetch_spr_rem = 0;
         self.obj_fetch_col = 0;
         self.obj_fetch_count = 0;
-        self.obj_setup_pos = ObjSetupPos::default();
-        self.obj_in_flight = ObjFetchJob::default();
+        self.obj_setup_pos = ObjSetupPos::NONE;
+        self.obj_in_flight = ObjFetchJob::NONE;
 
         if raster.v == 0 {
             self.obj_range_overflow = false;
@@ -218,7 +218,7 @@ impl PpuCore {
     }
 
     fn step_obj_setup_even(&mut self, ram: &PpuRam) {
-        self.obj_setup_pos = ObjSetupPos::default();
+        self.obj_setup_pos = ObjSetupPos::NONE;
         while self.obj_fetch_spr_rem > 0 {
             let spr_idx = usize::from(self.obj_fetch_spr_rem - 1);
             let entry = self.obj_selected[spr_idx];
@@ -1328,7 +1328,7 @@ impl PpuCore {
         let obj_interlace = raster.obj_interlace();
         let cur_y = raster.v.to_le_bytes()[0];
         let start = self.obj_eval_start;
-        let mut last = ObjEvalSample::default();
+        let mut last = ObjEvalSample::NONE;
         for k in 0..128_u8 {
             let entry = start.wrapping_add(k) & 0x7f;
             let low_base = usize::from(entry) * 4;

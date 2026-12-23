@@ -1,13 +1,46 @@
 // SPDX-License-Identifier: MPL-2.0
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering, fence},
-    mpsc,
+use serde::{Deserialize, Serialize};
+use std::{
+    fmt,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering, fence},
+        mpsc,
+    },
 };
 use top_gfx::{FramePacket, Mailbox, MailboxPacket, OwnedFrame};
 use top_host_api::{FrameRef, Parity};
 
 use top_session::{SealedField, SealedFieldResolver};
+
+/// Pictures the core has handed to the shell since the game started.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PictureActivity {
+    /// Pictures put in the mailbox, duplicates included.
+    pub posted: u64,
+    /// Pictures whose pixels were copied out of the session on the core
+    /// thread, and the bytes of those copies. A Mega Drive picture travels as
+    /// shared colour codes and is not copied.
+    pub copied: u64,
+    pub copied_bytes: u64,
+    /// Pictures that a newer one replaced before the shell took them. Two can
+    /// wait at once, so the older one counts when the shell takes the newer.
+    pub displaced: u64,
+}
+
+impl fmt::Display for PictureActivity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Pictures: posted {} | copied {}, {} MiB | displaced {}",
+            self.posted,
+            self.copied,
+            crate::rewind_worker::Mib(self.copied_bytes),
+            self.displaced,
+        )
+    }
+}
 
 pub(crate) enum Picture {
     Frame(FramePacket),
@@ -97,6 +130,8 @@ impl FrameReceiver {
 
 pub(crate) struct FrameSender {
     pub duplicated: u64,
+    /// Without `displaced`, which the mailbox counts.
+    activity: PictureActivity,
     pub timing: Option<crate::performance::FieldTiming>,
     mailbox: Arc<Mailbox<Delivery>>,
     woken: Arc<AtomicBool>,
@@ -122,6 +157,7 @@ pub(crate) fn frames_with_wake(
     (
         FrameSender {
             duplicated: 0,
+            activity: PictureActivity::default(),
             timing: None,
             mailbox: Arc::clone(&mailbox),
             woken: Arc::clone(&woken),
@@ -143,7 +179,16 @@ pub(crate) fn frames_with_wake(
 }
 
 impl FrameSender {
+    pub(crate) fn activity(&self) -> PictureActivity {
+        PictureActivity {
+            displaced: self.dropped(),
+            ..self.activity
+        }
+    }
+
     pub(crate) fn copy(&mut self, frame: FrameRef<'_>) -> OwnedFrame {
+        self.activity.copied += 1;
+        self.activity.copied_bytes += frame.pixels.len() as u64;
         refill(
             self.spare.take().or_else(|| self.returned.try_recv().ok()),
             frame,
@@ -172,6 +217,7 @@ impl FrameSender {
         if matches!(packet, Picture::Frame(FramePacket::Duplicate)) {
             self.duplicated += 1;
         }
+        self.activity.posted += 1;
         let delivery = Delivery {
             picture: packet,
             ticket,
@@ -251,7 +297,17 @@ mod tests {
             format: PixelFormat::Rgb565,
             ..original
         };
+        assert_eq!(video.activity().copied_bytes, 32);
         let reused = video.copy(smaller);
+        assert_eq!(
+            video.activity(),
+            PictureActivity {
+                posted: 1,
+                copied: 2,
+                copied_bytes: 40,
+                displaced: 0,
+            }
+        );
         assert_eq!(allocation, reused.as_frame().pixels.as_ptr());
         assert_eq!(reused.as_frame(), smaller);
     }
@@ -267,7 +323,9 @@ mod tests {
             });
             video.post(Picture::Frame(FramePacket::Duplicate), None, Some(ticket));
         }
+        assert_eq!(video.activity().posted, 2);
         assert!(matches!(receiver.take_for_present(), Some((_, Some(2)))));
+        assert_eq!(video.activity().displaced, 1);
         assert_eq!(
             receiver.timing.take().unwrap().emulation,
             Duration::from_millis(9)

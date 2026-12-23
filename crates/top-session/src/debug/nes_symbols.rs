@@ -152,6 +152,32 @@ impl Symbols {
             .chain(self.table.at(NesLocation::Cpu(pc)))
     }
 
+    /// The name at or below a CPU address, or below a byte of PRG ROM.
+    pub(crate) fn name_at(
+        &self,
+        view: NesDebugView<'_>,
+        pc: u16,
+        rom: Option<u32>,
+    ) -> Option<(String, u32)> {
+        let label = if let Some(offset) = rom {
+            let location = NesLocation::PrgRom(offset);
+            display_label(self.table.at(location), Some(location), pc)
+        } else {
+            display_label(self.at(view, pc), self.mapped(view, pc), pc)
+        };
+        label.map(|(name, offset)| (String::from(&*name), offset))
+    }
+
+    /// The CPU address where a named location is mapped now.
+    pub(crate) fn address_of(&self, view: NesDebugView<'_>, name: &str) -> Option<u16> {
+        self.table
+            .lookup(name)
+            .find_map(|symbol| match symbol.location {
+                NesLocation::Cpu(address) | NesLocation::InternalRam(address) => Some(address),
+                location => (0x4020..=u16::MAX).find(|&pc| self.mapped(view, pc) == Some(location)),
+            })
+    }
+
     pub(crate) fn disassemble(&self, view: NesDebugView<'_>, pc: u16) -> Option<NesListingRow> {
         let bytes = instruction_bytes(view, pc);
         let row = decode(pc, &bytes)?;
@@ -217,18 +243,9 @@ impl Symbols {
         let mut listing = Vec::new();
         for _ in 0..count {
             let row = self.disassemble(view, pc).ok_or(DebugError::Unavailable)?;
-            listing.push(ListingLine {
-                pc: u32::from(pc),
-                bytes: row.bytes[..usize::from(row.len)].to_vec(),
-                label: row
-                    .label
-                    .map(|(name, offset)| (String::from(&*name), offset)),
-                text: row.text,
-                target: row
-                    .operand_label
-                    .map(|(name, offset)| (String::from(&*name), offset)),
-            });
-            let Some(next) = pc.checked_add(u16::from(row.len)) else {
+            let next = pc.checked_add(u16::from(row.len));
+            listing.push(row.into());
+            let Some(next) = next else {
                 break;
             };
             pc = next;

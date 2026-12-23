@@ -183,6 +183,10 @@ pub struct Config {
     /// Lock the picture to the display's refresh when the presenter can.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub vsync: bool,
+    /// The preset file the shader choice `custom` draws with. Only the
+    /// desktop host reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shader_file: Option<PathBuf>,
     /// Interface language: a BCP 47 tag such as "pt-BR", or empty for Auto
     /// (follow the system). Only the desktop host reads it; the runtime
     /// stores the text and never interprets it (ADR-0023).
@@ -315,6 +319,7 @@ impl Default for Config {
             audio_device: String::new(),
             audio_latency_ms: 0,
             vsync: true,
+            shader_file: None,
             language: String::new(),
             start_in_living_room: false,
             living_room_sounds: false,
