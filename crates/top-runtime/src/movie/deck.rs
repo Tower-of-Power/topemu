@@ -10,7 +10,9 @@
 //! | `run_field` | the turn | counted | after the records of the turn |
 //! | `core().push_event` | input latch, `Input` | recorded | the log only |
 //! | `core().probe()` | `Workspace` edits, `with_probe`, GDB | taint | refused |
-//! | `load_user`, `undo_user_load`, `RuntimeRewind::rewind` | `Load`, `UndoLoad`, `Rewind`, `RewindHold` | refused | refused |
+//! | `load_user` | `Load` | goes back to the anchor of that state file | seeks to it |
+//! | `RuntimeRewind::rewind` | `Rewind`, `RewindHold` | goes back | seeks |
+//! | `undo_user_load` | `UndoLoad` | refused | refused |
 //! | `set_port_device` | `SetPortDevice` | refused | refused |
 //! | `set_cheats`, `set_gba_cheats` | `SetCheats`, `SetGbaCheats` | refused | refused |
 //! | `swipe_gba_cards` | `SwipeGbaCards` | refused | refused |
@@ -22,9 +24,13 @@
 //! | `presenter_session().meganet_exchange` | the modem | no movie starts | no movie starts |
 //!
 //! The rest reads, presents, captures or acknowledges a write of a save file.
-//! Loads and rewinds open with ADR-0042 §4, step 8, port devices with step 10
-//! and cheats with step 11.
-use std::fmt;
+//! Port devices open with ADR-0042 §4, step 10, and cheats with step 11.
+//!
+//! The rewind history of a movie starts with it, and the deck keeps the
+//! position of every cut that the history can hold. A cut it does not know is
+//! off the timeline: that taints a recording and ends the comparison of a
+//! playback.
+use std::{collections::VecDeque, fmt};
 
 use top_host_api::{EventError, StateError, Time, WorkspaceCommand};
 use top_workbench::{
@@ -136,6 +142,8 @@ pub enum MovieRefusal {
     StartElsewhere,
     /// The machine counts time differently.
     Clock,
+    /// The state file was not saved on the movie's timeline.
+    OffTimeline,
     /// A playback on another law cannot be taken over.
     Unchecked,
     /// The machine cannot be hashed here.
@@ -163,6 +171,7 @@ impl fmt::Display for MovieRefusal {
             Self::Binding => "the movie is not in the state for this binding",
             Self::StartElsewhere => "the start state is kept outside the movie",
             Self::Clock => "the movie runs on another clock",
+            Self::OffTimeline => "the state was not saved during this movie",
             Self::Unchecked => "an unchecked playback cannot be taken over",
             Self::Hash(error) => return write!(f, "the machine cannot be hashed: {error:?}"),
             Self::Manifest(error) => return error.fmt(f),
@@ -183,6 +192,8 @@ pub(crate) enum Door {
     Event,
     /// As a write of the debugger.
     Write,
+    /// To a cut that the movie has.
+    Back,
     /// By a route that no movie holds.
     Closed,
 }
@@ -202,10 +213,8 @@ pub(crate) const fn door(command: &Command) -> Door {
         | Command::ImportCdBram(_)
         | Command::ImportPceSave(..)
         | Command::SetIntegrityMode(_)
-        | Command::Load(_)
-        | Command::UndoLoad
-        | Command::Rewind { .. }
-        | Command::RewindHold(true) => Door::Closed,
+        | Command::UndoLoad => Door::Closed,
+        Command::Load(_) | Command::Rewind { .. } | Command::RewindHold(true) => Door::Back,
         Command::Movie(_)
         | Command::NativeCapture
         | Command::CapturePalettePixels(_)
@@ -261,6 +270,11 @@ const fn writes(action: &WorkspaceCommand) -> bool {
     }
 }
 
+fn tainted(movie: &BenchMovie) -> bool {
+    let mut records = movie.log.records().iter();
+    records.any(|record| matches!(record, Record::Taint { .. }))
+}
+
 pub(crate) struct Playback {
     pub(crate) player: Player,
     /// Another law, or a machine that could not be hashed on the way.
@@ -288,7 +302,13 @@ pub(crate) struct MovieState {
     tainted: bool,
     /// The cut at power-on.
     pub(crate) origin: Time,
+    /// The edges of the cuts that the rewind history can hold, and where the
+    /// movie stood there. Oldest first.
+    track: VecDeque<(u64, Position)>,
 }
+
+/// More cuts than the longest rewind history holds at any field rate.
+const TRACK: usize = crate::PlaybackConfig::MAX_REWIND_SECONDS as usize * 240;
 
 impl MovieState {
     pub(crate) const fn new(origin: Time) -> Self {
@@ -298,6 +318,7 @@ impl MovieState {
             turn_open: false,
             tainted: false,
             origin,
+            track: VecDeque::new(),
         }
     }
 
@@ -326,11 +347,94 @@ impl MovieState {
             Deck::Recording(recorder) => Some(recorder.movie()),
             Deck::Playing(playback) => Some(playback.player.movie()),
         };
-        self.tainted = movie.is_some_and(|movie| {
-            let mut records = movie.log.records().iter();
-            records.any(|record| matches!(record, Record::Taint { .. }))
-        });
+        self.tainted = movie.is_some_and(tainted);
         self.deck = deck;
+        self.forget();
+    }
+
+    /// The rewind history starts again.
+    pub(crate) fn forget(&mut self) {
+        self.track.clear();
+    }
+
+    /// The active movie as far as it goes.
+    pub(crate) fn movie(&self) -> Option<&BenchMovie> {
+        match &self.deck {
+            Deck::Idle => None,
+            Deck::Recording(recorder) => Some(recorder.movie()),
+            Deck::Playing(playback) => Some(playback.player.movie()),
+        }
+    }
+
+    fn position(&self) -> Option<Position> {
+        match &self.deck {
+            Deck::Idle => None,
+            Deck::Recording(recorder) => Some(recorder.position()),
+            Deck::Playing(playback) => Some(playback.player.position()),
+        }
+    }
+
+    /// The machine stands at the cut `edge`, which the rewind history may now
+    /// hold.
+    pub(crate) fn note_cut(&mut self, edge: u64) {
+        let Some(at) = self.position().filter(|_| !self.turn_open) else {
+            return;
+        };
+        if self.track.back().is_none_or(|&(last, _)| last < edge) {
+            if self.track.len() == TRACK {
+                self.track.pop_front();
+            }
+            self.track.push_back((edge, at));
+        }
+    }
+
+    /// Whether the movie has `fields` cuts before `edge`.
+    pub(crate) fn reaches(&self, edge: u64, fields: usize) -> bool {
+        self.idle() || self.track.partition_point(|&(cut, _)| cut < edge) >= fields
+    }
+
+    /// The machine went back to the cut `edge`.
+    pub(crate) fn rewound(&mut self, edge: u64) {
+        if self.idle() {
+            return;
+        }
+        let known = self.track.iter().rposition(|&(cut, _)| cut == edge);
+        let at = known.map(|index| {
+            self.track.truncate(index + 1);
+            self.track[index].1
+        });
+        if !at.is_some_and(|at| self.move_to(at)) {
+            self.lost();
+        }
+    }
+
+    /// Continue from a position of the movie. False if it has no such one.
+    pub(crate) fn move_to(&mut self, at: Position) -> bool {
+        let moved = match &mut self.deck {
+            Deck::Idle => return true,
+            Deck::Recording(recorder) => recorder.go_back(at).is_ok(),
+            Deck::Playing(playback) => playback.player.seek(at).is_ok(),
+        };
+        if moved && self.tainted {
+            // The record that tainted a recording may be gone.
+            self.tainted = self.movie().is_some_and(tainted);
+        }
+        moved
+    }
+
+    /// The machine is somewhere that the movie does not have.
+    fn lost(&mut self) {
+        match &mut self.deck {
+            Deck::Idle => {}
+            Deck::Recording(recorder) => {
+                recorder.taint(SEAT, TaintReason::OTHER);
+                self.tainted = true;
+            }
+            Deck::Playing(playback) => {
+                playback.player.stop_comparing();
+                playback.unchecked = true;
+            }
+        }
     }
 
     /// The debugger changed the machine.

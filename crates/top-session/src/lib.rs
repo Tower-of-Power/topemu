@@ -338,7 +338,7 @@ pub fn cartridge_territories(prefix: &[u8], len: u64) -> Option<Territories> {
     let header = top_core::cartridge::header_from_prefix(prefix, usize::try_from(len).ok()?)?;
     top_core::cartridge::Header::new(&header).territories()
 }
-pub use top_state::file::Directory;
+pub use top_state::{file::Directory, xxh64};
 pub use video::{
     DacProfile, DacTable, MEASURED, PLACEHOLDER, Surface, SurfaceDigest, TI_COMPONENT, TI_COMPOSITE,
 };

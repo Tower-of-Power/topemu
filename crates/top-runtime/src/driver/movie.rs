@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Recording and playing a movie in the driver of a single game (ADR-0042
 //! §2.10). A turn is a complete field.
+use top_session::xxh64;
 use top_workbench::{
     ANCHOR_INTERVAL, BenchFile, BenchIdentity, BenchMovie, Cue, InputRouter, LAW_REVISION,
     Manifest, Mark, MovieStart, PlacedSeat, Player, Position, Record, Recorder, Route, SeatClock,
@@ -51,6 +52,7 @@ impl Driver<'_> {
                 }
                 Ok(())
             }
+            (Deck::Recording(_) | Deck::Playing(_), Door::Back) => Ok(()),
             (Deck::Recording(_) | Deck::Playing(_), _) => Err(MovieRefusal::Active),
         }
     }
@@ -151,6 +153,8 @@ impl Driver<'_> {
             Recorder::new(manifest, start, ANCHOR_INTERVAL).map_err(MovieRefusal::Defect)?;
         recorder.anchor(marks, None).map_err(MovieRefusal::Defect)?;
         self.movie.begin(Deck::Recording(Box::new(recorder)));
+        // What ran before the movie is out of its reach.
+        self.configure_rewind();
         Ok(())
     }
 
@@ -230,7 +234,69 @@ impl Driver<'_> {
             ended: false,
             diverged: None,
         })));
+        self.configure_rewind();
         Ok(())
+    }
+
+    /// Load a state file. During a movie it must be one that was saved on its
+    /// timeline, and the movie goes on from there.
+    pub(super) fn load_state(&mut self, bytes: &[u8]) -> Result<(), CommandError> {
+        let Some(movie) = self.movie.movie() else {
+            self.load_file(bytes)?;
+            self.after_load();
+            return Ok(());
+        };
+        // Known before the machine is touched.
+        let file = Some(xxh64(0, bytes));
+        let anchor = movie.anchors.iter().rev().find(|a| a.saved == file);
+        let Some(anchor) = anchor.cloned() else {
+            return Err(MovieRefusal::OffTimeline.into());
+        };
+        if self.movie.turn_open {
+            return Err(MovieRefusal::InsideField.into());
+        }
+        let before = crate::session::checkpoint(&mut *self.session).map_err(MovieRefusal::Hash)?;
+        self.load_file(bytes)?;
+        self.after_load();
+        let same = self.marks().is_ok_and(|live| {
+            let place = |mark: &Mark| (mark.edge, mark.state);
+            let expected = anchor.seats.iter().map(|mark| mark.as_ref().map(place));
+            expected.eq(live.iter().map(|mark| mark.as_ref().map(place)))
+        });
+        if !same || !self.movie.move_to(anchor.at) {
+            crate::session::restore(&mut *self.session, &before).map_err(CommandError::Load)?;
+            self.after_load();
+            self.configure_rewind();
+            return Err(MovieRefusal::OffTimeline.into());
+        }
+        // The history before the load is of another stretch of the timeline.
+        self.configure_rewind();
+        Ok(())
+    }
+
+    fn load_file(&mut self, bytes: &[u8]) -> Result<(), CommandError> {
+        if self.pce_save_dir.is_some() {
+            self.load_pce_file(bytes)
+        } else {
+            self.session.load_user(bytes).map_err(CommandError::Load)
+        }
+    }
+
+    /// Save a state. A recording remembers the file, so that it can go back to
+    /// it.
+    pub(super) fn save_state(&mut self, label: &str) -> Result<Reply, CommandError> {
+        let marks = if self.movie.recorder().is_some() && !self.movie.turn_open {
+            self.marks().ok()
+        } else {
+            None
+        };
+        let bytes = self.session.save_user(label).map_err(CommandError::State)?;
+        if let (Some(marks), Some(recorder)) = (marks, self.movie.recorder())
+            && let Err(error) = recorder.anchor(marks, Some(xxh64(0, &bytes)))
+        {
+            crate::diagnostic_log(&format!("movie anchor: {error:?}"));
+        }
+        Ok(Reply::State(bytes))
     }
 
     /// Whether the machine is the movie's (V1). True if it is, but for the law,
@@ -299,6 +365,7 @@ impl Driver<'_> {
         let recorder =
             Recorder::resume(movie, at, ANCHOR_INTERVAL).map_err(MovieRefusal::Defect)?;
         self.movie.begin(Deck::Recording(Box::new(recorder)));
+        self.configure_rewind();
         Ok(())
     }
 

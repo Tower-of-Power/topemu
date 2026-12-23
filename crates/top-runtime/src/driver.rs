@@ -1247,22 +1247,13 @@ impl Driver<'_> {
                     .ok_or(CommandError::State(StateError::Unsupported));
             }
             Command::Save { label } => {
-                return self
-                    .session
-                    .save_user(&label)
-                    .map(Reply::State)
-                    .map_err(CommandError::State);
+                return self.save_state(&label);
             }
             Command::Load(bytes) => {
                 if self.integrity_active() {
                     return Err(CommandError::Load(GuardError::Load(StateError::Refused)));
                 }
-                if self.pce_save_dir.is_some() {
-                    self.load_pce_file(&bytes)?;
-                } else {
-                    self.session.load_user(&bytes).map_err(CommandError::Load)?;
-                }
-                self.after_load();
+                self.load_state(&bytes)?;
             }
             Command::UndoLoad => {
                 if self.integrity_active() {
@@ -2193,6 +2184,7 @@ impl Driver<'_> {
         };
         worker.store(native);
         let capture = native.capture_rewind();
+        self.movie.note_cut(self.session.cut().edge);
         match capture {
             Ok(Some(capture)) => worker.offer(capture),
             Ok(None) => {}
@@ -2218,6 +2210,12 @@ impl Driver<'_> {
             let fields = u128::from(seconds) * u128::from(rate.numerator)
                 / u128::from(rate.denominator.get());
             let fields = usize::try_from(fields).unwrap_or(usize::MAX).max(1);
+            if !self.movie.idle() {
+                // Some sessions keep the old fields, and the movie would no
+                // longer know where they stand.
+                native.disable_rewind();
+                self.movie.forget();
+            }
             if !native.configure_rewind(PlaybackConfig::REWIND_BYTES, fields) {
                 self.status.rewind_memory_limited = true;
                 return;
@@ -2299,11 +2297,15 @@ impl Driver<'_> {
     }
 
     fn restore_rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        if !self.movie.reaches(self.session.cut().edge, fields) {
+            return Err(StateError::Refused);
+        }
         let native = self
             .session
             .rewind_session()
             .ok_or(StateError::Unsupported)?;
         native.rewind(fields)?;
+        self.movie.rewound(self.session.cut().edge);
         let packet = restored_picture(&mut *self.session, &mut self.io.video);
         if let Some(packet) = packet {
             self.io.video.timing = None;
