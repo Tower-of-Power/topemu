@@ -362,6 +362,7 @@ pub trait TdoDebugExt: Sized {
 
     /// Advance a retained interval and publish its video, indexed audio and
     /// SWI entries. Call the ordinary Play entry point for speculative runs.
+    #[allow(clippy::too_many_arguments)]
     fn run_tdo_until_av_with_swi(
         &mut self,
         exec: &mut impl Exec,
@@ -374,6 +375,7 @@ pub trait TdoDebugExt: Sized {
     ) -> RunOutcome<Infallible>;
 
     /// Advance one retained interval with both passive captures enabled.
+    #[allow(clippy::too_many_arguments)]
     fn run_tdo_until_av_with_faults_and_swi(
         &mut self,
         exec: &mut impl Exec,

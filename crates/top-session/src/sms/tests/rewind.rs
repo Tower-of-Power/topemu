@@ -49,10 +49,10 @@ fn rewind_restores_state_picture_and_the_fields_after_it() {
             session.rewind(back).unwrap();
             let (cut, state, picture, _) = &cuts[target];
             assert_eq!(session.cut(), *cut);
-            assert!(bytes(&mut session, StateContext::SameBinary) == *state);
+            assert_eq!(bytes(&mut session, StateContext::SameBinary), *state);
             let shown = session.restored_picture().unwrap();
             assert_eq!(shown.field.unwrap().end, *cut);
-            assert!(shown.pixels == picture.as_slice());
+            assert_eq!(shown.pixels, picture.as_slice());
             assert!(session.slot_ready());
             session.save_named_slot("rewound").unwrap();
         }
@@ -60,8 +60,8 @@ fn rewind_restores_state_picture_and_the_fields_after_it() {
             assert_eq!(capture(&mut session, ExecutionPhase::Retained), *pcm);
             assert_eq!(session.cut(), *cut);
             assert!(session.restored_picture().is_none());
-            assert!(bytes(&mut session, StateContext::SameBinary) == *state);
-            assert!(pixels(&session) == *picture);
+            assert_eq!(bytes(&mut session, StateContext::SameBinary), *state);
+            assert_eq!(pixels(&session), *picture);
         }
         // The cut at power-on has no picture.
         session.rewind(session.rewind_available()).unwrap();

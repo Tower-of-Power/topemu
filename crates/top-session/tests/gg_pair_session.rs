@@ -571,7 +571,7 @@ fn straight_file_netplay_rewind_and_corrected_replay_agree() {
     assert_ne!(newest.bytes().len(), rewound.positional_len());
     rewound.rewind(1).unwrap();
     assert_eq!(rewound.state_hash().unwrap(), checkpoint_hash);
-    assert!(rewound.retained_picture().unwrap().pixels == shown.as_slice());
+    assert_eq!(rewound.retained_picture().unwrap().pixels, shown.as_slice());
     assert!(rewound.slot_ready());
     assert_eq!(rewound.rewind_storage().0, 2);
 

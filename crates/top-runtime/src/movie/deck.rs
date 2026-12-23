@@ -287,6 +287,7 @@ pub(crate) struct Playback {
     pub(crate) unchecked: bool,
     pub(crate) ended: bool,
     /// After a difference, the last anchor that matched.
+    #[allow(clippy::option_option)] // The outer one says whether it differed.
     pub(crate) diverged: Option<Option<Position>>,
 }
 

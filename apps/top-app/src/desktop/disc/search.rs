@@ -95,6 +95,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         });
     }
 
+    #[allow(clippy::result_large_err)] // Cold launch-error path.
     pub(in crate::desktop) fn poll_disc_search(&mut self) -> bool {
         let Some(search) = &self.disc_search else {
             return false;

@@ -691,6 +691,7 @@ impl TdoMachine {
 
     /// Advance the PBUS wire, commit held PBUS, CLIO audio, or MADAM CEL DMA beats, and
     /// arbitrate a free RAM slot (PBUS channel 8 > CLIO audio > MADAM CEL > fresh ARM60).
+    #[allow(clippy::too_many_lines)]
     fn service_dma<B: Exec, D: Tap, const PLAY: bool>(
         &mut self,
         run: &mut Execution<'_, B>,
@@ -2021,6 +2022,7 @@ impl<X: Exec, D: super::debug::Tap, const MODE: u8> Bus for TdoArmBus<'_, '_, X,
         })
     }
 
+    #[allow(clippy::too_many_lines)]
     fn finish(&mut self, _master: MasterId, seq: u32) -> Finish {
         let b = self.bus.board;
         let Some((kind, size)) = self.due_cycle(seq) else {

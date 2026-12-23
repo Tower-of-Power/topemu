@@ -422,7 +422,10 @@ fn lynx_rewind_and_run_ahead_match_the_retained_timeline() {
     }
     predicted.rewind(2).unwrap();
     assert_eq!(predicted.state_hash().unwrap(), trace[1]);
-    assert!(predicted.retained_picture().unwrap().pixels == shown[1].as_slice());
+    assert_eq!(
+        predicted.retained_picture().unwrap().pixels,
+        shown[1].as_slice()
+    );
     for expected in &trace[2..] {
         field(&mut predicted, &mut Output::default());
         assert_eq!(predicted.state_hash().unwrap(), *expected);

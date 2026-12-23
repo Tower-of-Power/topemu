@@ -292,7 +292,7 @@ const OS_VERSION: u32 = 0x0000_027C;
 fn relocatable_version_24_gets_boot_data() {
     let system = boot_system((24, 225), true);
     assert_entered(&system, RELOCATABLE, 0x101, BOOT_DATA);
-    assert_eq!(system.tdo_peek_word(OS_VERSION), (24 << 8) | 225);
+    assert_eq!(system.tdo_peek_word(OS_VERSION), 24 * 256 + 225);
     // The gap below each next file is cleared, the kernel's stack room included.
     assert_eq!(system.tdo_peek_word(0x0001_7FFC), 0);
     assert_eq!(system.tdo_peek_word(0x0002_7FFC), 0);
@@ -303,14 +303,14 @@ fn relocatable_version_24_gets_boot_data() {
 fn relocatable_version_23_gets_the_old_form() {
     let system = boot_system((23, 10), true);
     assert_entered(&system, RELOCATABLE, 0x100, LABEL);
-    assert_eq!(system.tdo_peek_word(OS_VERSION), (23 << 8) | 10);
+    assert_eq!(system.tdo_peek_word(OS_VERSION), 23 * 256 + 10);
 }
 
 #[test]
 fn fixed_kernel_gets_the_old_form() {
     let system = boot_system((20, 20), false);
     assert_entered(&system, FIXED, 0x100, LABEL);
-    assert_eq!(system.tdo_peek_word(OS_VERSION), (20 << 8) | 20);
+    assert_eq!(system.tdo_peek_word(OS_VERSION), 20 * 256 + 20);
     // In address order: kernel, helper code, operator, filesystem.
     assert_eq!(system.tdo_peek_word(0x0001_DFFC), 0);
     assert_eq!(system.tdo_peek_word(0x0001_FFFC), 0);

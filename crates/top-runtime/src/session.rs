@@ -2822,7 +2822,11 @@ impl RuntimeSession for LinkedGbSession {
 
     fn finish_console(&mut self) -> io::Result<()> {
         let result = self.commit_durable();
-        result.and(self.mobile.take().map_or(Ok(()), |mobile| mobile.close()))
+        result.and(
+            self.mobile
+                .take()
+                .map_or(Ok(()), crate::gb_mobile::MemoryFile::close),
+        )
     }
 }
 
