@@ -4,14 +4,13 @@
 //! (ADR-0025 §§1, 5, 6, 7).
 
 use std::{
-    fmt, fs,
-    io::{self, Read},
+    fmt, io,
     num::NonZeroU64,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use top_content::firmware::{gb as firmware, snes as firmware_snes};
+use top_content::firmware::{gb as firmware, images, snes as firmware_snes};
 pub use top_core::cartridge::gb::{ResolveError, UnsupportedMapper};
 pub use top_core::gb::{BootClass, BootSource, GbProfile};
 pub use top_core::snes::SgbModel;
@@ -706,44 +705,21 @@ pub fn resolve_blend(choice: Option<&str>) -> u8 {
 }
 
 fn read_firmware_bytes(path: &Path) -> io::Result<(Vec<u8>, u64)> {
-    let file = fs::File::open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(io::Error::other("Choose a regular file."));
-    }
-    let file_len = meta.len();
-    let cap = u64::try_from(firmware::COLOR_BIOS_LEN).unwrap_or(u64::MAX) * 8;
-    let mut bytes = Vec::new();
     // Cap reads well above COLOR_BIOS_LEN while returning the true file length for diagnostics.
-    file.take(cap).read_to_end(&mut bytes)?;
-    Ok((bytes, file_len))
+    images::read(path, firmware::COLOR_BIOS_LEN as u64 * 8)
 }
 
 /// Scan `folder` for catalogued Game Boy boot ROM images matching `role`,
-/// returning `(official, open)` paths sorted deterministically.
+/// returning `(official, open)` paths, loose files before archive members.
 #[must_use]
 pub fn scan_role_in_folder(
     folder: &Path,
     role: firmware::Role,
 ) -> (Option<PathBuf>, Option<PathBuf>) {
-    let mut entries: Vec<PathBuf> = fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            entry
-                .file_type()
-                .is_ok_and(|kind| kind.is_file() || kind.is_symlink())
-        })
-        .map(|entry| entry.path())
-        .collect();
-    entries.sort();
     let mut official = None;
     let mut open = None;
-    for path in entries {
-        if let Ok(Some(entry)) = firmware::inspect(&path)
-            && entry.role == role
-        {
+    for (entry, path) in firmware::scan(folder) {
+        if entry.role == role {
             match entry.class {
                 firmware::Class::Official if official.is_none() => official = Some(path),
                 firmware::Class::Open if open.is_none() => open = Some(path),
@@ -1475,8 +1451,9 @@ pub fn save_filename(rom: &[u8], board: &BoardProfile, profile: GbProfile) -> Op
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::fs;
     use top_host_api::{AudioSink, EffectSink, ExecutionPhase, PcmBatch, VideoOut};
 
     struct Discard;
@@ -1487,14 +1464,13 @@ mod tests {
         fn stage(&mut self, _: top_host_api::Effect) {}
     }
 
-    fn synthetic_rom(
+    pub(crate) fn synthetic_rom(
         title: &str,
         cgb_flag: u8,
         sgb_enhanced: bool,
         cart_type: u8,
         ram: u8,
     ) -> Vec<u8> {
-        let mut rom = vec![0u8; 0x8000];
         // Valid Nintendo logo so header recognition succeeds without assume_gb.
         const LOGO: [u8; 48] = [
             0xce, 0xed, 0x66, 0x66, 0xcc, 0x0d, 0x00, 0x0b, 0x03, 0x73, 0x00, 0x83, 0x00, 0x0c,
@@ -1502,6 +1478,7 @@ mod tests {
             0xdd, 0xdd, 0xd9, 0x99, 0xbb, 0xbb, 0x67, 0x63, 0x6e, 0x0e, 0xec, 0xcc, 0xdd, 0xdc,
             0x99, 0x9f, 0xbb, 0xb9, 0x33, 0x3e,
         ];
+        let mut rom = vec![0u8; 0x8000];
         rom[0x100..0x102].copy_from_slice(&[0x18, 0xfe]); // JR -2
         rom[0x104..0x134].copy_from_slice(&LOGO);
         let bytes = title.as_bytes();

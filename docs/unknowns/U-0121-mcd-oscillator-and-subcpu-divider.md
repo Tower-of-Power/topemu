@@ -35,6 +35,6 @@ A frequency counter on the Mega CD crystal and on the sub-CPU clock pin, MCD1 an
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-core/src/mcd/mod.rs` (`SUB_PERIOD`).
 
 ADR interim (`docs/adr/0002-timebase-and-scheduling.md` §2.2): use 50 MHz and a sub-CPU divider of 4, tagged `placeholder`, not as a board measurement. Do not treat the 68000 spec's `official` tag on those two cells as settling the conflict.

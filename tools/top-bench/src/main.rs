@@ -197,6 +197,11 @@ struct Row {
     budget: Option<u64>,
 }
 
+#[allow(clippy::cast_precision_loss)]
+fn regressed(actual: u64, base: u64, threshold: f64) -> bool {
+    actual as f64 > base as f64 * (1. + threshold / 100.)
+}
+
 fn compare(old: &Report, now: &Report, threshold: f64) -> Result<(), String> {
     if (
         old.version,
@@ -225,6 +230,18 @@ fn compare(old: &Report, now: &Report, threshold: f64) -> Result<(), String> {
         return Err("incompatible baseline, workload or final state".into());
     }
     let mut failures = Vec::new();
+    // Plain Play runs without hooks, so its total can grow while every
+    // instrumented row holds. Some workloads never measure it.
+    if let Some(base) = old.plain_instructions_per_second {
+        let actual = now
+            .plain_instructions_per_second
+            .ok_or("run lacks plain retired instructions")?;
+        if regressed(actual, base, threshold) {
+            failures.push(format!(
+                "Plain Play: {actual} (baseline {base}, threshold {threshold}%)"
+            ));
+        }
+    }
     for (name, row) in &now.stages {
         let baseline = &old.stages[name];
         let base = baseline
@@ -233,9 +250,8 @@ fn compare(old: &Report, now: &Report, threshold: f64) -> Result<(), String> {
         let actual = row
             .instructions_per_second
             .ok_or("run lacks retired instructions")?;
-        #[allow(clippy::cast_precision_loss)]
-        let regressed = actual as f64 > base as f64 * (1. + threshold / 100.);
-        if regressed || baseline.budget.is_some_and(|limit| actual > limit) {
+        if regressed(actual, base, threshold) || baseline.budget.is_some_and(|limit| actual > limit)
+        {
             failures.push(format!(
                 "{name}: {actual} (baseline {base}, threshold {threshold}%, budget {:?})",
                 baseline.budget
@@ -510,6 +526,38 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn report(plain: Option<u64>) -> Report {
+        Report {
+            version: 1,
+            target: String::new(),
+            cpu: None,
+            sha1: String::new(),
+            firmware_sha1: None,
+            warmup: 1,
+            fields: 1,
+            ticks: 1,
+            hz: 1,
+            width: 0,
+            vdp_columns: 0,
+            state: 0,
+            plain_instructions_per_second: plain,
+            plain_ms_per_field: 0.,
+            profiled_ms_per_field: None,
+            stages: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn compare_checks_the_plain_rate() {
+        let base = report(Some(1000));
+        assert!(compare(&base, &report(Some(1020)), 3.).is_ok());
+        let error = compare(&base, &report(Some(1040)), 3.).unwrap_err();
+        assert!(error.starts_with("Plain Play: 1040 (baseline 1000"));
+        assert!(compare(&base, &report(None), 3.).is_err());
+        assert!(compare(&report(None), &report(Some(1040)), 3.).is_ok());
+    }
+
     #[test]
     fn profiling_preserves_every_field_and_counts_replayable_work() {
         let rom = cartridge("dual").unwrap();

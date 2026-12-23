@@ -804,7 +804,93 @@ impl DebugObserver for StageObserver<'_, '_> {
     fn cpu_access(&mut self, beat: BusBeat) -> bool {
         self.inner.cpu_access(beat)
     }
+
+    fn wants_echo_writes(&self) -> bool {
+        self.inner.wants_echo_writes()
+    }
+
+    fn echo_write(&mut self, at: Time, address: u16, value: u8) {
+        self.inner.echo_write(at, address, value);
+    }
+
+    fn wants_trace(&self) -> bool {
+        self.inner.wants_trace()
+    }
+
+    fn cpu_execute(&self, pc: u32) -> bool {
+        self.inner.cpu_execute(pc)
+    }
+
+    fn apu_execute(&self, pc: u16) -> bool {
+        self.inner.apu_execute(pc)
+    }
+
+    fn cpu_fetch(
+        &mut self,
+        at: Time,
+        pc: u32,
+        opcode: u8,
+        pins: top_w65c816::CycleProposal,
+        pre_regs: top_w65c816::Registers,
+    ) {
+        self.inner.cpu_fetch(at, pc, opcode, pins, pre_regs);
+    }
+
+    fn cpu_interrupt_start(&mut self, pre_pc: u32, pre_s: u16) {
+        self.inner.cpu_interrupt_start(pre_pc, pre_s);
+    }
+
+    fn cpu_retired(
+        &mut self,
+        at: Time,
+        next_pc: u32,
+        regs: top_w65c816::Registers,
+        dormant: top_w65c816::Dormant,
+    ) -> bool {
+        self.inner.cpu_retired(at, next_pc, regs, dormant)
+    }
+
+    fn cpu_interrupt(
+        &mut self,
+        at: Time,
+        vector: u16,
+        handler_pc: u32,
+        regs: top_w65c816::Registers,
+    ) -> bool {
+        self.inner.cpu_interrupt(at, vector, handler_pc, regs)
+    }
+
+    fn cpu_wake(&mut self, at: Time, next_pc: u32, regs: top_w65c816::Registers) -> bool {
+        self.inner.cpu_wake(at, next_pc, regs)
+    }
+
+    fn apu_access(
+        &mut self,
+        at: Time,
+        cycle: SpcCycle,
+        role: top_spc700::CycleRole,
+        ipl_enabled: bool,
+        aram_writable: bool,
+        pre_regs: top_spc700::Registers,
+    ) -> bool {
+        self.inner
+            .apu_access(at, cycle, role, ipl_enabled, aram_writable, pre_regs)
+    }
+
+    fn apu_retired(
+        &mut self,
+        at: Time,
+        regs: top_spc700::Registers,
+        halted: Option<top_spc700::Halt>,
+    ) -> bool {
+        self.inner.apu_retired(at, regs, halted)
+    }
+
+    fn apu_reset(&mut self, at: Time) {
+        self.inner.apu_reset(at);
+    }
 }
+
 /// Whether the current cut lies on an exact physical raster wrap boundary
 /// (`V=0, H=0` on `DomainId::SnesMaster`).
 pub(super) fn at_field_boundary(system: &System<Snes>) -> bool {

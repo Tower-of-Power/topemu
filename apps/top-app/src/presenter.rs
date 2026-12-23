@@ -653,6 +653,7 @@ pub(crate) fn shell_status<'a>(
         stick_calibration: false,
         loose_cartridge: false,
         no_disc: false,
+        patched_rom: false,
         can_link_gg: false,
         linked_gg: None,
         cd: None,

@@ -16,9 +16,14 @@ pub enum DiscClass {
     Flac,
     /// An MPEG audio file, including one with an ID3 tag.
     Mp3,
+    /// An Ogg stream.
+    Ogg,
     /// A CHD compressed hunk image.
     Chd,
 }
+
+/// Capture pattern and version of an Ogg page.
+const OGG_PAGE: &[u8] = b"OggS\0";
 
 /// Classify a disc from a path and a content prefix.
 ///
@@ -34,6 +39,9 @@ pub fn classify_disc(path: &Path, head: &[u8]) -> Option<DiscClass> {
     }
     if is_mp3(head) {
         return Some(DiscClass::Mp3);
+    }
+    if head.starts_with(OGG_PAGE) {
+        return Some(DiscClass::Ogg);
     }
     if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WAVE") {
         return Some(DiscClass::Wave);
@@ -60,6 +68,9 @@ pub(crate) fn binary_conflict(head: &[u8]) -> Option<&'static str> {
     }
     if is_mp3(head) {
         return Some("MP3");
+    }
+    if head.starts_with(OGG_PAGE) {
+        return Some("OGG");
     }
     None
 }
