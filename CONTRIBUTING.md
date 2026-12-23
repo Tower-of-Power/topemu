@@ -47,6 +47,11 @@ that family's hardware inside it, as the Atari 7800 has the Atari 2600's. It
 is not a way to share convenient code, and containment cannot form a cycle.
 Adding an entry needs the architecture guardian's agreement in the pull request.
 
+CD media types (`CdMedia`, `FrameSource`, `MediaFault`, disc layout, sector
+evidence, Mode 1 error correction and ISO 9660 discovery) live in `top-disc`,
+a chip-layer crate. Family and machine crates name it directly; `top-core`
+re-exports the same types.
+
 ## Machine assemblies and consumer imports
 
 A `top-machine-<family>` crate declares `layer = "machine"` under
