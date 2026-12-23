@@ -6,7 +6,7 @@ use core::num::NonZeroU64;
 use top_core::{
     Accessory, Attachment, Board, CdBios, CdLoadError, CdRegion, CdToc, HackId, InputEvent, Md,
     MdCd, MdLoadError, MdOptions, Mode1Config, PbcHost, PbcLoadError, PbcMedia, PortId, System,
-    VideoHacks, WordRamProfile,
+    VideoHackDefaults, VideoHacks, WordRamProfile,
     cartridge::{Board as CartBoard, Format, sms},
 };
 
@@ -1222,7 +1222,7 @@ impl MdSettings {
     /// Regional CD BIOS slot implied by the selected machine region.
     #[must_use]
     pub fn cd_region(&self) -> Option<CdRegion> {
-        CdRegion::from_board(self.load_board())
+        top_core::cd_region_from_board(self.load_board())
     }
 
     /// Select the regional board straps for an explicit BIOS launch.

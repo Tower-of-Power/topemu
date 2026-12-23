@@ -399,8 +399,7 @@ pub const LD_OUTPUT_OFFSET: u16 = 0x1940;
 /// Registers in each bank.
 pub const LD_REGISTER_COUNT: u16 = 32;
 
-/// Boot ROM length of every NEC PAC row.
-pub const NEC_PAC_BIOS_LEN: usize = 0x8_0000;
+pub use top_pce::cd::NEC_PAC_BIOS_LEN;
 
 /// Composite raster width in master-clock samples.
 pub const COMPOSITE_WIDTH: usize = 1176;

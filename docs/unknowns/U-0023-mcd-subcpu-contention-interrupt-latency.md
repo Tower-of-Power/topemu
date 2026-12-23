@@ -32,7 +32,7 @@ Self-measuring ROM (E1.7): sub-CPU busy-loops with calibrated iteration counts w
 
 ## Current implementation choice
 
-Strict mode follows [`crates/top-core/src/mcd/gate.rs` §4.2](../../crates/top-core/src/mcd/gate.rs) (2026-12-10). Control writes are compared on effective state, with power-on SBRQ = 1. Writes that leave the Sub held, or release it, apply at their effect (G/B `consensus`). The stop remains only where a write asks a **running** Sub for its bus or asserts reset on it, and where a Main INT2 request coincides with a level-2 IACK (U-0124). Non-strict profiles apply every control write at its effect. Contention cycle-stealing is unmodelled beyond the Word RAM/refresh profile. No hack is registered.
+Strict mode follows [`crates/top-mcd/src/gate.rs` §4.2](../../crates/top-mcd/src/gate.rs) (2026-12-10). Control writes are compared on effective state, with power-on SBRQ = 1. Writes that leave the Sub held, or release it, apply at their effect (G/B `consensus`). The stop remains only where a write asks a **running** Sub for its bus or asserts reset on it, and where a Main INT2 request coincides with a level-2 IACK (U-0124). Non-strict profiles apply every control write at its effect. Contention cycle-stealing is unmodelled beyond the Word RAM/refresh profile. No hack is registered.
 
 ## Open spec-review point: reset after a bus request
 

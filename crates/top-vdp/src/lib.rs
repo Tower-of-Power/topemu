@@ -50,7 +50,7 @@
 //! `crates/top-vdp/src/ports/pbc.rs`. Field prediction is in
 //! `crates/top-vdp/src/field.rs`. [`Ports::render_until`] outputs timestamped
 //! spans to a session-owned sink and [`Ports::step_video`] exposes the same
-//! path one DAC sample at a time. [`VideoHacks::default`] selects the
+//! path one DAC sample at a time. [`VideoHackDefaults::DEFAULT`] selects the
 //! registered timing and picture hypotheses; strict mode reports each disabled
 //! [`HackId`] required by the next dot. Undefined DMA destinations stop in
 //! [`DmaPhase::Unsupported`].
@@ -1408,7 +1408,7 @@ pub mod sms;
 pub mod ti;
 pub use ports::{
     CommitPreview, DebugView, DmaPhase, DotSink, FifoEntryView, FifoView, HackId, PortRead,
-    PortScalars, PortView, Ports, RenderError, VideoDot, VideoHacks,
+    PortScalars, PortView, Ports, RenderError, VideoDot, VideoHackDefaults, VideoHacks,
 };
 pub use slots::{Access, Line, Width};
 pub use ti::TiVdp;

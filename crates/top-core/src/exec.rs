@@ -334,8 +334,11 @@ pub trait Composition: 'static {
     /// Development serial oracle uses the same one-step policy on every entry.
     #[doc(hidden)]
     const SINGLE_STEP: bool = false;
-    #[doc(hidden)]
-    const REFERENCE_DOMAIN: DomainId = DomainId::Md;
+    /// Domain of the board's reference grid. Its tag is part of the saved
+    /// format, so an existing composition keeps the one it has.
+    const REFERENCE_DOMAIN: DomainId;
+    /// Whether a profiled run reports the time spent saving its recovery state.
+    const PROFILE_RECOVERY: bool = false;
     /// The returned address is the table's identity: hand out a `static`
     /// (see `static_table!`), never `&CONST`.
     fn table(kind: TableKind) -> &'static ResourceTable;
@@ -364,12 +367,6 @@ pub trait Composition: 'static {
     #[must_use]
     fn device_can_stop(_machine: &Self::Machine) -> bool {
         false
-    }
-
-    #[doc(hidden)]
-    #[must_use]
-    fn device_stop_source() -> top_bus::SourceId {
-        crate::md::VDP_FAULT_SOURCE
     }
 
     /// The grid a machine runs on. A composition with one grid per board
@@ -1410,7 +1407,7 @@ pub enum RunOutcome<R> {
     },
     DeviceStopped {
         cut: Time,
-        errors: Vec<(top_bus::SourceId, top_vdp::RenderError)>,
+        errors: Vec<(top_bus::SourceId, top_bus::DeviceError)>,
         stops: Vec<StopRequest<R>>,
     },
     UnknownHardware {
@@ -1475,15 +1472,6 @@ pub(crate) struct Boundary {
 }
 
 impl Boundary {
-    pub(crate) fn new(
-        master: u8,
-        edge: u64,
-        handler_pc: Option<u32>,
-        accepted_at: Option<Time>,
-    ) -> Self {
-        Self::with_time(master, Time::md(edge), handler_pc, accepted_at)
-    }
-
     pub(crate) fn with_time(
         master: u8,
         at: Time,
@@ -1640,6 +1628,17 @@ impl Receipts {
     }
 }
 
+/// A device fault that ends execution at an exclusive edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceStop {
+    /// Reference time the retained prefix must not reach past.
+    pub at: Time,
+    /// Device or master that reported the fault.
+    pub source: top_bus::SourceId,
+    /// Reported reason.
+    pub error: top_bus::DeviceError,
+}
+
 /// Observations produced by a finished execution pass.
 pub struct PassReport<R> {
     /// Exclusive stop bound at completion.
@@ -1652,8 +1651,8 @@ pub struct PassReport<R> {
     pub hits: Vec<Hit<R>>,
     /// First audit failure, if any.
     pub audit_error: Option<AuditError>,
-    /// Device fault and its reference edge, if any.
-    pub device_stop: Option<(u64, top_vdp::RenderError)>,
+    /// Device fault, if any.
+    pub device_stop: Option<DeviceStop>,
     /// Proposed receipt update to accept with the retained machine prefix.
     pub receipts: ReceiptUpdate,
 }
@@ -1706,7 +1705,7 @@ pub struct Execution<'a, X: Exec> {
     pub(crate) requests: Vec<Hit<Reason<X>>>,
     pub(crate) boundaries: Boundaries,
     pub(crate) audit_error: Option<AuditError>,
-    pub(crate) device_stop: Option<(u64, top_vdp::RenderError)>,
+    pub(crate) device_stop: Option<DeviceStop>,
     pub(crate) frontier_at_target: bool,
     pub(crate) through: Option<u64>,
     pub(crate) last_commit: [u64; MAX_MASTERS],
@@ -1736,17 +1735,9 @@ pub enum Pass {
     Ties,
     /// Retain forward announcements without lowering the scheduler target.
     Retain,
-    /// Old stop policy for internal tests.
-    #[cfg(test)]
-    #[doc(hidden)]
-    Legacy,
 }
 
 impl<'a, X: Exec> Execution<'a, X> {
-    pub(crate) fn new(exec: &'a mut X, target: u64, table: &'static ResourceTable) -> Self {
-        Self::new_reference(exec, Time::md(target), table)
-    }
-
     /// Start an ordinary pass in the target's reference domain.
     #[inline]
     #[must_use]
@@ -1819,7 +1810,8 @@ impl<'a, X: Exec> Execution<'a, X> {
 
     pub(crate) fn retain_sh_boundary(&mut self, master: u8, at: u64) {
         if self.pass == Pass::Run && self.combined_boundary_horizon().is_some_and(|h| at > h) {
-            self.boundaries[usize::from(master) * 2] = Some(Boundary::new(master, at, None, None));
+            self.boundaries[usize::from(master) * 2] =
+                Some(Boundary::with_time(master, self.time(at), None, None));
         }
     }
 
@@ -1927,7 +1919,7 @@ impl<'a, X: Exec> Execution<'a, X> {
 
     #[cfg(test)]
     pub(crate) fn for_test(exec: &'a mut X, target: u64, table: &'static ResourceTable) -> Self {
-        Self::new(exec, target, table)
+        Self::new_reference(exec, Time::md(target), table)
     }
 
     pub(crate) fn with_matches<R>(&mut self)
@@ -1995,13 +1987,8 @@ impl<X: Exec> Execution<'_, X> {
         let target = self.target;
         self.target = limit.min(target);
         run(self, from);
-        #[cfg(test)]
-        if self.pass == Pass::Legacy && self.device_stop.is_none() {
-            self.target = target.min(self.stop_at.saturating_add(1));
-            return;
-        }
-        self.target = if let Some((at, _)) = self.device_stop {
-            at
+        self.target = if let Some(stop) = self.device_stop {
+            stop.at.edge
         } else {
             target
         };
@@ -2024,7 +2011,9 @@ impl<X: Exec> Execution<'_, X> {
         let target = self.target;
         self.target = limit.min(target);
         let result = run(self);
-        self.target = self.device_stop.map_or(target, |(at, _)| at.min(target));
+        self.target = self
+            .device_stop
+            .map_or(target, |stop| stop.at.edge.min(target));
         result
     }
 
@@ -2070,11 +2059,15 @@ impl<X: Exec> Execution<'_, X> {
         X::OBSERVED && self.table.x32_cart_trace
     }
 
-    /// Record a device fault and lower the stop bound to its edge.
+    /// Record a device fault from `source` and lower the stop bound to its edge.
     #[inline]
-    pub fn stop_device(&mut self, at: u64, error: top_vdp::RenderError) {
+    pub fn stop_device(&mut self, at: u64, source: top_bus::SourceId, error: top_bus::DeviceError) {
         self.stop_at = self.stop_at.min(at);
-        self.device_stop = Some((at, error));
+        self.device_stop = Some(DeviceStop {
+            at: self.time(at),
+            source,
+            error,
+        });
     }
 
     #[cfg(feature = "x32-bench")]
@@ -2418,10 +2411,7 @@ impl<X: Exec> Execution<'_, X> {
         ) -> Flow<Reason<X>>,
     ) {
         if X::OBSERVED {
-            let collecting = self.filter.is_some();
-            #[cfg(test)]
-            let collecting = collecting || self.pass == Pass::Legacy;
-            if !collecting {
+            if self.filter.is_none() {
                 if commit.is_some()
                     && let ProbeEvent::InsnEnd { master, at } = *event
                     && matches!(master, 3 | 4)
@@ -2532,11 +2522,6 @@ impl<X: Exec> Execution<'_, X> {
                 // Both CPUs can write continuation scalars before they observe the lowered bound.
                 self.verify_cut(hit.cut.edge);
             }
-        }
-        #[cfg(test)]
-        if self.pass == Pass::Legacy && hit.cut.edge <= self.stop_at {
-            self.stop_at = hit.cut.edge;
-            self.target = self.target.min(hit.cut.edge.saturating_add(1));
         }
         self.requests.push(hit);
     }
@@ -3024,7 +3009,8 @@ impl<C: Composition> System<C> {
         let Some(target) = C::normalize_target(&self.machine.sys, target) else {
             return RunOutcome::InvalidTarget;
         };
-        let Some((md_from, md_target)) = C::reference_bounds(&self.machine.sys, from, target)
+        let Some((reference_from, reference_target)) =
+            C::reference_bounds(&self.machine.sys, from, target)
         else {
             return RunOutcome::InvalidTarget;
         };
@@ -3058,14 +3044,15 @@ impl<C: Composition> System<C> {
             exec,
             Time {
                 domain: C::reference_domain(&self.machine.sys),
-                edge: md_target,
+                edge: reference_target,
             },
             table,
         );
         run.irq_at = self.receipts.irq_at;
         run.seed_cd_for::<C>(&self.machine.sys, &self.receipts.cd);
         self.machine.begin_provisional();
-        if let Err((cut, fault)) = C::run_interval(&mut self.machine.sys, &mut run, md_from, target)
+        if let Err((cut, fault)) =
+            C::run_interval(&mut self.machine.sys, &mut run, reference_from, target)
         {
             let mark = mark
                 .as_ref()
@@ -3074,7 +3061,7 @@ impl<C: Composition> System<C> {
                 &mut run,
                 recovery,
                 mark,
-                (from, md_from),
+                (from, reference_from),
                 (cut, fault),
             ) {
                 Ok((cut, fault)) => fault.outcome(cut),
@@ -3090,20 +3077,20 @@ impl<C: Composition> System<C> {
             }
             return RunOutcome::AuditError(error);
         }
-        if let Some((edge, error)) = run.device_stop {
+        if let Some(stop) = run.device_stop {
             return self.retain_device_stop(
                 &mut run,
                 recovery,
                 mark.as_ref(),
-                (from, md_from),
-                (edge, error),
+                (from, reference_from),
+                stop,
             );
         }
         if X::STEPPED && run.cd.is_some() {
             self.receipts.retain_exact(&run, target);
         } else {
             self.receipts
-                .retain(&run.boundaries, run.irq_at, run.time(md_target));
+                .retain(&run.boundaries, run.irq_at, run.time(reference_target));
         }
         self.machine.set_cut(target);
         RunOutcome::Reached(target)
@@ -3114,13 +3101,13 @@ impl<C: Composition> System<C> {
         run: &mut Execution<'_, X>,
         recovery: &mut Slot<C::Machine>,
         mark: Option<&RunMark<<X::Obs as Rewind>::Mark>>,
-        (from, md_from): (Time, u64),
-        (edge, mut error): (u64, top_vdp::RenderError),
+        (from, reference_from): (Time, u64),
+        mut stop: DeviceStop,
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind,
     {
-        let mut cut = run.time(edge);
+        let mut cut = stop.at;
         if let Some(mark) = mark {
             loop {
                 mark.restore(run.exec);
@@ -3132,13 +3119,13 @@ impl<C: Composition> System<C> {
                 retained.irq_at = self.receipts.irq_at;
                 retained.seed_cd_for::<C>(&self.machine.sys, &self.receipts.cd);
                 if let Err(fault) =
-                    C::run_interval(&mut self.machine.sys, &mut retained, md_from, cut)
+                    C::run_interval(&mut self.machine.sys, &mut retained, reference_from, cut)
                 {
                     return match self.retain_fault_prefix(
                         run,
                         recovery,
                         mark,
-                        (from, md_from),
+                        (from, reference_from),
                         fault,
                     ) {
                         Ok((cut, fault)) => fault.outcome(cut),
@@ -3152,11 +3139,11 @@ impl<C: Composition> System<C> {
                         Err(error) => RunOutcome::StateError(error),
                     };
                 }
-                if let Some((earlier, earlier_err)) = retained.device_stop
-                    && earlier < cut.edge
+                if let Some(earlier) = retained.device_stop
+                    && earlier.at.edge < cut.edge
                 {
-                    cut = run.time(earlier);
-                    error = earlier_err;
+                    cut = earlier.at;
+                    stop = earlier;
                     continue;
                 }
                 self.receipts.retain_exact(&retained, cut);
@@ -3166,7 +3153,7 @@ impl<C: Composition> System<C> {
         self.machine.set_cut(cut);
         RunOutcome::DeviceStopped {
             cut,
-            errors: alloc::vec![(C::device_stop_source(), error)],
+            errors: alloc::vec![(stop.source, stop.error)],
             stops: Vec::new(),
         }
     }
@@ -3177,11 +3164,7 @@ impl<C: Composition> System<C> {
         recovery: &mut Slot<C::Machine>,
     ) -> Result<(), StateError> {
         use crate::profile::{Hooks, Stage};
-        let _scope = matches!(
-            C::reference_domain(&self.machine.sys),
-            DomainId::Ngcd | DomainId::NgMvs | DomainId::NgAes
-        )
-        .then(|| exec.hooks().scope(Stage::Recovery));
+        let _scope = C::PROFILE_RECOVERY.then(|| exec.hooks().scope(Stage::Recovery));
         if C::mark_private_recovery(&mut self.machine.sys) {
             top_state::save(&mut self.machine, recovery)
         } else {
@@ -3194,7 +3177,7 @@ impl<C: Composition> System<C> {
         run: &mut Execution<'_, X>,
         recovery: &mut Slot<C::Machine>,
         mark: &RunMark<<X::Obs as Rewind>::Mark>,
-        (from, md_from): (Time, u64),
+        (from, reference_from): (Time, u64),
         mut stop: (Time, RunFault),
     ) -> Result<(Time, RunFault), StateError>
     where
@@ -3212,7 +3195,7 @@ impl<C: Composition> System<C> {
             retained.irq_at = self.receipts.irq_at;
             retained.seed_cd_for::<C>(&self.machine.sys, &self.receipts.cd);
             self.machine.begin_provisional();
-            match C::run_interval(&mut self.machine.sys, &mut retained, md_from, stop.0) {
+            match C::run_interval(&mut self.machine.sys, &mut retained, reference_from, stop.0) {
                 Ok(()) if retained.device_stop.is_none() => {
                     self.receipts.retain_exact(&retained, stop.0);
                     self.machine.set_cut(stop.0);
@@ -3245,33 +3228,6 @@ impl<C: Composition> System<C> {
                 }
             }
         }
-    }
-
-    // The serial fixture still exercises the pre-ADR 0013 crossing path.
-    #[cfg(test)]
-    pub(crate) fn legacy_stop<X: Exec>(
-        &mut self,
-        exec: &mut X,
-        target: Time,
-        recovery: &mut Slot<C::Machine>,
-    ) -> Time
-    where
-        X::Obs: Rewind,
-    {
-        let from = self.cut();
-        self.save(recovery).unwrap();
-        let table = C::table(exec.table_kind());
-        let mark = RunMark::take(exec);
-        let mut run = Execution::new(exec, target.edge, table);
-        run.pass = Pass::Legacy;
-        C::run(&mut self.machine.sys, &mut run, from.edge);
-        let cut = Time::md(run.stop_at);
-        self.load(recovery).unwrap();
-        mark.restore(run.exec);
-        let mut retained = Execution::new(run.exec, cut.edge, table);
-        C::run(&mut self.machine.sys, &mut retained, from.edge);
-        self.machine.set_cut(cut);
-        cut
     }
 
     /// # Errors
@@ -3509,10 +3465,10 @@ where
     if let Some(error) = report.audit_error {
         return Err(RunOutcome::AuditError(error));
     }
-    if let Some((edge, error)) = report.device_stop {
+    if let Some(stop) = report.device_stop {
         return Err(RunOutcome::DeviceStopped {
-            cut: Time { edge, ..target },
-            errors: alloc::vec![(C::device_stop_source(), error)],
+            cut: stop.at,
+            errors: alloc::vec![(stop.source, stop.error)],
             stops: Vec::new(),
         });
     }
@@ -3649,15 +3605,10 @@ pub fn site_order(site: StopSite) -> u8 {
     }
 }
 
-pub(crate) fn device_errors(
-    error: top_vdp::RenderError,
-) -> Vec<(top_bus::SourceId, top_vdp::RenderError)> {
-    alloc::vec![(crate::md::VDP_FAULT_SOURCE, error)]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::md::MdPass;
 
     #[derive(Default)]
     struct CdTrace {
