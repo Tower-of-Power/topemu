@@ -81,8 +81,10 @@
 //!    audio wiring and is not in this crate yet.
 //! 7. The cartridge connector has no address bus: data, the five ROMC lines,
 //!    the two clocks, INT REQ and power. A cartridge is a set of F8 memory
-//!    devices ([`slot::Cartridge`]); [`board::Board`] walks the CPU, the two
-//!    firmware chips and the cartridge in every machine cycle. Neither
+//!    devices ([`slot::Cartridge`]): a row of 3851 chips ([`slot::PsuSet`])
+//!    or a 3853 with ordinary memory behind it ([`smi_board::SmiBoard`]).
+//!    [`board::Board`] walks the CPU, the two firmware chips and the
+//!    cartridge in every machine cycle. Neither
 //!    firmware chip has its interrupt pins wired; INT REQ comes only from the
 //!    connector. \[2] sheet 1 (derived), \[4] `Pinouts`.
 //!
@@ -116,6 +118,7 @@ extern crate alloc;
 pub mod board;
 pub mod ports;
 pub mod slot;
+pub mod smi_board;
 pub mod timing;
 pub mod tone;
 pub mod video;
