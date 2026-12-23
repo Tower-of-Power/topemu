@@ -449,8 +449,6 @@
 //! 8. Host disc/tray/streaming contract: `crates/top-content/src/disc/stream.rs`, `crates/top-content/src/disc/mod.rs`, `crates/top-content/src/disc/pairing.rs`.
 mod bios;
 mod bram;
-#[cfg(test)]
-use crate::cdrom as ecc;
 use crate::exec::static_table;
 pub use bios::{
     CD_BIOS_LEN, CD_BOOT_NONSTRICT_PROFILE, CdBios, CdBiosError, CdBiosIdentity, CdBiosStatus,
@@ -458,6 +456,8 @@ pub use bios::{
     Mode1Config, Mode2Config, cd_region_from_board, check_cartridge_conflict,
 };
 pub use bram::{CD_BRAM_LEN, CdBramError};
+#[cfg(test)]
+use top_disc::cdrom as ecc;
 #[cfg(test)]
 mod cdd_tests;
 pub use top_disc::{CdMedia, CdSector, CdToc, CdTrack, Frame, FrameSource, MediaFault, SectorKind};
