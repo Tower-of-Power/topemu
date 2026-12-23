@@ -676,6 +676,8 @@
 //!    part of the pair fingerprint only while an adapter is attached.
 //! 5. The answers of an outside service enter only at a cut
 //!    (`gb_pair_deliver_mobile`), and a movie records them as inputs.
+//! 6. The pair reports a waiting request and a closed line as output, with
+//!    the tick. A telephone line between two pairs needs that tick.
 //!
 //! ## 12. Where the references disagree
 //!
@@ -801,8 +803,8 @@ use top_gb::{
     printer::{PRINTER_RAM, Packet, Printer},
 };
 pub use top_mobile_adapter::{
-    Adapter, Fitting, MEMORY_BYTES, MobileAdapter, Phone, ServiceAnswer, ServiceEvent,
-    ServiceRequest,
+    Adapter, Exchange, Fitting, Handset, LINE_LATENCY_TICKS, MEMORY_BYTES, MobileAdapter, Phone,
+    ServiceAnswer, ServiceEvent, ServiceRequest, Signal,
 };
 
 use super::{
@@ -873,6 +875,8 @@ pub trait GbPairOutput {
     fn pcm(&mut self, _seat: GbSeat, _batch: PcmBatch<'_>) {}
     fn picture(&mut self, _seat: GbSeat, _boundary: GbFrameBoundary, _pixels: &[u8]) {}
     fn printed(&mut self, _page: PrintedPage) {}
+    /// The attached Mobile Adapter GB did something that its phone must know.
+    fn phone(&mut self, _at: u64, _signal: Signal<'_>) {}
 }
 
 impl GbPairOutput for () {}
@@ -1464,7 +1468,11 @@ impl GbPairMachine {
         }
         self.deliver(at, out);
         self.printer.advance(at);
+        let before = (self.mobile.deadline() <= at).then(|| self.mobile.mark());
         self.mobile.advance(at);
+        if let Some(signal) = before.and_then(|mark| self.mobile.signal(mark)) {
+            out.phone(at, signal);
+        }
         self.infrared.receive(&mut self.boards, self.config.1);
         let topology = self.topology();
         let drives = self.bridge.drives;
@@ -1536,7 +1544,11 @@ impl GbPairMachine {
                     }
                 }
                 SerialTopology::MobileAdapter(attached) if attached == seat => {
+                    let before = self.mobile.mark();
                     self.mobile.shift(self.config.1.mobile, bit, at);
+                    if let Some(signal) = self.mobile.signal(before) {
+                        out.phone(at, signal);
+                    }
                 }
                 SerialTopology::Disconnected
                 | SerialTopology::Printer(_)

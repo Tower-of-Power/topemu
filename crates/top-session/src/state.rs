@@ -1269,7 +1269,7 @@ impl crate::GgPairSession {
     }
 }
 pub(crate) struct MarsStates<const PEER: bool> {
-    pub(crate) rewind: Option<crate::rewind::Ring<crate::video::MarsSnapshot>>,
+    pub(crate) rewind: Option<crate::rewind::Ring<crate::cd_rewind::FieldPicture>>,
     file: Option<top_core::S32xFileTools<false, true, PEER>>,
     pub(crate) scratch: Scratch<top_core::S32xMachine<false, true, PEER>>,
     bytes: Vec<u8>,

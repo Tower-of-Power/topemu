@@ -82,7 +82,8 @@ def profile(args):
     # PlayPort instantiation requires an admitted slice to execute guest work.
     result["md_play_port_samples"] = sum(
         count for symbol, count in counts.items()
-        if "play::PlayPort<top_core::md::adapter::Devices32x" in symbol
+        if ("play::PlayPort<top_core::md::attached::Attached<"
+            "top_core::md::adapter::AdapterEdge") in symbol
         and "top_core::exec::Play," in symbol
     )
     result.update(samples=samples, samples_by_component=groups, top_symbols=counts.most_common(45),

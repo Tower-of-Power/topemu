@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bit-exact parity tests comparing `SnesAvStage` Play fast path (`&mut ()`)
 //! against the reference clock-by-clock slow path (`ForceSlow`). A console with
-//! a light gun takes the reference loop either way; there the pair compares a
-//! quiet run, which skips the per-edge observer hooks, with one that calls them.
+//! an armed external latch takes the reference loop either way; there the pair
+//! compares a quiet run, which skips the per-edge observer hooks, with one that
+//! calls them.
 
 use core::{cell::Cell, num::NonZeroU64};
 use top_core::{
@@ -606,9 +607,9 @@ fn play_fast_matches_slow_mode1_multilayer_mode7_flip_and_hirom() {
 
 /// DSP-1 on the light fixture. The microprogram publishes a word and loops
 /// without the self-poll that the board skips, so every instruction executes.
-/// The S-CPU reads the data port while it runs. A light gun in port 2 keeps the
-/// console in the reference loop.
-fn boot_dsp1(light_gun: bool) -> System<Snes> {
+/// The S-CPU reads the data port while it runs. `reference_loop` arms an external
+/// latch on a line that no field has, which keeps the console in that loop.
+fn boot_dsp1(reference_loop: bool) -> System<Snes> {
     let rom = build_rom_with(setup_mode1_dma, |code, _| {
         for _ in 0..8 {
             code.extend([0xaf, 0x00, 0x80, 0x30, 0x8d, 0x10, 0x00]); // LDA $308000 / STA $0010
@@ -655,13 +656,8 @@ fn boot_dsp1(light_gun: bool) -> System<Snes> {
     )
     .unwrap();
     let _ = sys.snes_pad(0, Some(0));
-    if light_gun {
-        assert!(sys.snes_set_peripheral(1, SnesPeripheral::SuperScope));
-        let aim = SnesGunInput {
-            aim: Some([128, 100]),
-            buttons: 0,
-        };
-        assert!(sys.snes_gun(false, aim));
+    if reference_loop {
+        assert!(sys.snes_schedule_external_latch(312, 0));
     }
     sys
 }
@@ -761,6 +757,57 @@ fn play_fast_matches_slow_spc7110_without_a_clock() {
     });
 }
 
+/// The gun latches the counters while the CPU strobes the ports, reads the
+/// counters back and moves bit 7 of `$4201`, which gates the latch.
+#[test]
+fn play_fast_matches_slow_light_guns() {
+    let rom = build_rom_with(setup_mode1_dma, |code, _| {
+        push_write(code, 0x2100, 0x0f);
+        push_write(code, 0x4200, 1);
+        let start = code.len();
+        push_write(code, 0x4016, 1);
+        push_write(code, 0x4016, 0);
+        for (from, to) in (0x213c..0x2140).zip(0x0010..) {
+            push_copy(code, from, to);
+        }
+        code.extend([0xee, 0x20, 0x00]); // INC $0020
+        push_copy(code, 0x0020, 0x4201);
+        let back = u8::try_from(256 - (code.len() + 2 - start)).unwrap();
+        code.extend([0x80, back]); // BRA start
+    });
+    for kind in [
+        SnesPeripheral::SuperScope,
+        SnesPeripheral::Justifier,
+        SnesPeripheral::DualJustifier,
+    ] {
+        let boot = || {
+            let mut sys = System::snes_boot(
+                Board::Ntsc3Chip213,
+                LOROM,
+                rom.clone(),
+                0,
+                PowerOnPolicy::Zeroed,
+                INSTANCE,
+            )
+            .unwrap();
+            assert!(sys.snes_set_peripheral(1, kind));
+            for (secondary, aim) in [(false, [128, 100]), (true, [40, 180])] {
+                let input = SnesGunInput {
+                    aim: Some(aim),
+                    buttons: 1,
+                };
+                let accepted = sys.snes_gun(secondary, input);
+                assert_eq!(
+                    accepted,
+                    !secondary || kind == SnesPeripheral::DualJustifier
+                );
+            }
+            sys
+        };
+        assert_systems_match(&mut boot(), &mut boot(), 6);
+    }
+}
+
 #[test]
 fn quiet_reference_run_matches_the_observed_loop() {
     let (mut quiet, mut observed) = (boot_dsp1(true), boot_dsp1(true));
@@ -825,8 +872,8 @@ impl DebugObserver for Heard {
 fn an_observer_armed_after_a_quiet_run_hears_every_hook() {
     const CUT: u64 = 150_000;
     const END: u64 = 170_000;
-    let listen = |light_gun: bool, before: &mut dyn DebugObserver| {
-        let mut sys = boot_dsp1(light_gun);
+    let listen = |reference_loop: bool, before: &mut dyn DebugObserver| {
+        let mut sys = boot_dsp1(reference_loop);
         let mut stage = SnesAvStage::new();
         let mut run = |target, observer: &mut dyn DebugObserver| {
             assert!(matches!(
@@ -844,10 +891,10 @@ fn an_observer_armed_after_a_quiet_run_hears_every_hook() {
         run(END, &mut heard);
         heard
     };
-    // Without the gun, the quiet part runs in the Play fast path.
-    for light_gun in [false, true] {
-        let heard = listen(light_gun, &mut ());
-        assert_eq!(heard, listen(light_gun, &mut ForceSlow));
+    // Without the latch, the quiet part runs in the Play fast path.
+    for reference_loop in [false, true] {
+        let heard = listen(reference_loop, &mut ());
+        assert_eq!(heard, listen(reference_loop, &mut ForceSlow));
         assert_eq!(heard.master_edges, END - CUT);
         for count in [
             heard.apu_edges,

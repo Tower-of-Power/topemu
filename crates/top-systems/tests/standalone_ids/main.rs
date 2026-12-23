@@ -4,3 +4,4 @@
 mod a2600;
 mod a8;
 mod common;
+mod tdo;

@@ -175,7 +175,7 @@ pub struct A8Staging {
     picture: Picture,
     ahead: Option<Prediction>,
     identity: A8Identity,
-    ports: [PortDevice; 3],
+    ports: [PortDevice; 4],
     generation: u64,
     recording: Option<A8Movie>,
     playback: Option<movie::Playback>,
@@ -233,11 +233,15 @@ impl SessionSystem for System<A8> {
             picture: Picture::default(),
             ahead: None,
             identity,
-            ports: [(0, "Disconnected"), (1, "Joystick"), (2, "Paddle Pair")].map(|(id, label)| {
-                PortDevice {
-                    id,
-                    label: label.into(),
-                }
+            ports: [
+                (0, "Disconnected"),
+                (1, "Joystick"),
+                (2, "Paddle Pair"),
+                (3, "XG-1"),
+            ]
+            .map(|(id, label)| PortDevice {
+                id,
+                label: label.into(),
             }),
             generation: 0,
             recording: None,
@@ -770,6 +774,7 @@ impl PortSet for A8Session {
             0 => a8::Controller::Empty,
             1 => a8::Controller::Joystick,
             2 => a8::Controller::Paddles,
+            3 => a8::Controller::LightGun,
             _ => return Err(ControlError::Invalid),
         };
         self.push_event(HostEvent {
