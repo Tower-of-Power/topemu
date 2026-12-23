@@ -116,7 +116,6 @@ fn a_breakpoint_stops_inside_the_field_and_changes_nothing_it_shows() {
     let rows = debugged.listing(ARM60, ROM + 0x64, 2).unwrap();
     assert_eq!(rows[1].pc, IDLE);
     assert!(rows[0].text.starts_with("str"), "{}", rows[0].text);
-    assert_eq!((rows[0].target, rows[1].target), (None, Some(IDLE)));
 
     // The rest of the field, and the next one.
     for _ in 0..2 {

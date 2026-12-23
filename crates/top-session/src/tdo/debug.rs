@@ -274,18 +274,6 @@ fn compile(rule: &Rule) -> Result<MachineRule, DebugError> {
     }
 }
 
-/// The text of an instruction and the address it branches to.
-fn decoded(cpu: Cpu, pc: u32, bytes: &[u8]) -> Option<(String, Option<u32>)> {
-    match cpu {
-        Cpu::Arm => decode::arm(pc, bytes).map(|row| (row.text, row.target)),
-        Cpu::Dspp => {
-            let word = u16::from_be_bytes(bytes.get(..2)?.try_into().ok()?);
-            let row = decode::dspp(word);
-            Some((row.text, row.target.map(u32::from)))
-        }
-    }
-}
-
 fn stop_detail(stop: &Stop, source: SourceId) -> StopDetail {
     let event = stop.event;
     if let Some(step) = stop.step {
@@ -681,13 +669,13 @@ impl Probe for TdoSession {
                 Err(error) if lines.is_empty() => return Err(error),
                 Err(_) => break,
             };
-            let (text, target) = decoded(cpu, pc, &bytes).unwrap_or_default();
+            let text = self.disassemble(master, pc, &bytes).unwrap_or_default();
             lines.push(ListingLine {
                 pc,
                 bytes,
                 label: None,
                 text,
-                target,
+                target: None,
             });
             let Some(next) = pc.checked_add(step) else {
                 break;
@@ -698,7 +686,13 @@ impl Probe for TdoSession {
     }
 
     fn disassemble(&self, master: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {
-        decoded(cpu(master).ok()?, pc, bytes).map(|(text, _)| text)
+        match cpu(master).ok()? {
+            Cpu::Arm => decode::arm(pc, bytes).map(|row| row.text),
+            Cpu::Dspp => {
+                let word = u16::from_be_bytes(bytes.get(..2)?.try_into().ok()?);
+                Some(decode::dspp(word).text)
+            }
+        }
     }
 
     fn last_writer(&self, _storage: AddressSpace, _offset: u64) -> Result<LastWriter, DebugError> {
