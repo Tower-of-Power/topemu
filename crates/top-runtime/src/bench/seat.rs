@@ -5,7 +5,7 @@ use std::{io, path::PathBuf, sync::Arc, time::Duration};
 use sha2::{Digest, Sha256};
 use top_host_api::{
     EventError, FrameOutputs, HostEvent, Ratio, RunOutcome, StateContext, StateError, StateSource,
-    StopReason, Time, VideoOut,
+    StopReason, Time, VideoOut, wire::Entry,
 };
 use top_session::{Directory, EffectJournal, GuardError, SealedField, guarded_load, inspect_slot};
 use top_workbench::{
@@ -26,6 +26,8 @@ pub(super) struct FieldSeat {
     pub(super) session: Box<dyn RuntimeSession>,
     identity: SeatIdentity,
     manifest: Option<SeatManifest>,
+    /// The host's rows of the active-entry list.
+    pub(super) content: Vec<Entry>,
     journal: EffectJournal,
     /// Fields run here, for the journal and the controls. Not machine state.
     field: u64,
@@ -70,8 +72,9 @@ impl FieldSeat {
             saves,
             pce_save_dir,
             refused,
+            content,
         } = opened;
-        let manifest = movie::seat_manifest(&mut *session, &system);
+        let manifest = movie::seat_manifest(&mut *session, &system, &content);
         let identity = match &manifest {
             Some(row) => movie::seat_identity(row),
             None => SeatIdentity {
@@ -85,6 +88,7 @@ impl FieldSeat {
             session,
             identity,
             manifest,
+            content,
             journal: EffectJournal::default(),
             field: 0,
             saves,
@@ -376,6 +380,7 @@ mod tests {
             saves: Vec::new(),
             pce_save_dir: None,
             refused: Vec::new(),
+            content: Vec::new(),
         };
         FieldSeat::open(opened, "pattern".into(), [1; 32], [2; 32])
             .unwrap()

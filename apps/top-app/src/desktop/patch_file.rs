@@ -121,6 +121,7 @@ fn apply(target: &Target, config: &Config, path: &Path) -> io::Result<Applied> {
             source,
             title,
             bytes,
+            lineage: vec![launch::sha256(&base), launch::sha256(&patch)],
             card,
         },
         unchecked: !checked,

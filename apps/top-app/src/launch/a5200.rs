@@ -414,6 +414,7 @@ pub(super) fn stage(
         mdplus: None,
         mdplus_off: None,
         patch_title: None,
+        content: Vec::new(),
         source,
         key,
         files,

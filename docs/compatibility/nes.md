@@ -109,9 +109,9 @@ and use the aggregate tier counts and percentages from the report.
 
 ## Implemented tier-2 cartridge mappers
 
-The staged loader and core implement 73 tier-2 mapper IDs. Together with the
+The staged loader and core implement 78 tier-2 mapper IDs. Together with the
 19 Tier 1 Core IDs and five Tier 1 Expansion Audio IDs, these account for
-97 cartridge mapper IDs.
+102 cartridge mapper IDs.
 The census reports `implemented_tier_2` as a count and percentage of all
 scanned files based on mapper ID. Retail file coverage remains unmeasured.
 
@@ -138,8 +138,10 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 | Namco 3433/3443, 3453, 175 and 340 | 88.0, 154.0, 210.0/1/2 |
 | Namcot 3446 and 3425 | 76.0, 95.0 |
 | Camerica Quattro | 232.0/1 |
+| Waixing FS304 and FS305, Nanjing FC-001, Jncota | 162.0, 178.0, 163.0, 551.0 |
 | Sachen 8259A/B/C/D | 141.0, 138.0, 139.0, 137.0 |
 | Sachen SA-015/SA-630 and SA-020A | 150.0, 243.0 |
+| TXC 05-00002-010 and JV001 boards | 36.0, 132.0, 173.0, 136.0, 147.0, 172.0 |
 | Waixing 43-393 and FS308 (MMC3 clones with CHR-RAM) | 74.0, 192.0 |
 | TXC 01-22017-000, Kasheng SFC-02B and scrambled MMC3 clones | 189.0, 115.0, 114.0/1 |
 | GA23C multicart, UNL-8237 and UNL-8237A | 45.0, 215.0/1 |
