@@ -745,7 +745,7 @@ fn staged(config: &Config, staging: Staging) -> Staged {
         key,
         files,
         board: BoardStatus {
-            short: name,
+            short: format!("{name} · {execution}"),
             full: format!("{full} · {execution}"),
             source: BoardSource::Explicit,
             sms_profile: None,
@@ -1054,6 +1054,7 @@ impl Args {
                 .or(self.sideload)
                 .unwrap_or_else(|| PathBuf::from(&name)),
         );
+        let execution = profile_label(self.machine_options.execution);
         Ok(Staged {
             trace: crate::load_trace::Trace::start(),
             discovery: None,
@@ -1064,12 +1065,8 @@ impl Args {
             key,
             files,
             board: BoardStatus {
-                short: name.clone(),
-                full: format!(
-                    "{name} · {} · {}",
-                    region.to_ascii_uppercase(),
-                    profile_label(self.machine_options.execution),
-                ),
+                short: format!("{name} · {execution}"),
+                full: format!("{name} · {} · {execution}", region.to_ascii_uppercase()),
                 source: BoardSource::Explicit,
                 sms_profile: None,
             },
