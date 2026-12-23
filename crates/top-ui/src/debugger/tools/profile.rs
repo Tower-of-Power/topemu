@@ -175,7 +175,7 @@ fn table(
     };
     if count == 0 {
         ui.label("Run or step the selected CPU to collect samples.");
-        call_tree(ui, cpu, &data.calls);
+        call_tree(ui, cpu, &data.calls, name);
         return;
     }
     if *hot {
@@ -233,12 +233,18 @@ fn table(
                 }
             }
         });
-    call_tree(ui, cpu, &data.calls);
+    call_tree(ui, cpu, &data.calls, name);
 }
 
 /// The call tree of the selected CPU, heaviest path first, with the export of
 /// its folded stacks. Nothing is shown where the profiler keeps no call tree.
-fn call_tree(ui: &mut Ui, cpu: &DebugCpu, calls: &ProfileCallTree) {
+/// `name` labels an entry the profiler left without a symbol.
+fn call_tree(
+    ui: &mut Ui,
+    cpu: &DebugCpu,
+    calls: &ProfileCallTree,
+    name: &dyn Fn(ProfileAddress) -> Option<String>,
+) {
     if calls.is_empty() {
         return;
     }
@@ -254,7 +260,13 @@ fn call_tree(ui: &mut Ui, cpu: &DebugCpu, calls: &ProfileCallTree) {
                     )
                     .clicked()
                 {
-                    ui.ctx().copy_text(calls.folded(digits));
+                    let mut named = calls.clone();
+                    for node in &mut named.nodes {
+                        if node.symbol.is_none() {
+                            node.symbol = name(node.entry);
+                        }
+                    }
+                    ui.ctx().copy_text(named.folded(digits));
                 }
                 ui.weak(format!("{} call paths", calls.nodes.len()));
             });
@@ -282,13 +294,23 @@ fn call_tree(ui: &mut Ui, cpu: &DebugCpu, calls: &ProfileCallTree) {
                     for row in range {
                         let index = rows[row];
                         let node = &calls.nodes[index];
+                        let label = node
+                            .symbol
+                            .is_none()
+                            .then(|| name(node.entry))
+                            .flatten()
+                            .unwrap_or_else(|| calls.frame(index, digits));
+                        // Zero is a path start, or a profiler that does not count calls per path.
+                        let entries = if node.entries == 0 {
+                            String::new()
+                        } else {
+                            node.entries.to_string()
+                        };
                         ui.monospace(format!(
-                            "{:>12} {:>12} {:>10}   {:indent$}{}",
+                            "{:>12} {:>12} {entries:>10}   {:indent$}{label}",
                             inclusive[index].ticks,
                             node.self_cost.ticks,
-                            node.entries,
                             "",
-                            calls.frame(index, digits),
                             indent = depths[index] * 2,
                         ));
                     }
