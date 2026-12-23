@@ -22,7 +22,7 @@
 //!    After expiry, the tied MMIO effect sees the reloaded counter. (U-2841)
 //!
 //! **Known unknowns:** U-2838 (alias/clear order), U-2839 (raster edges),
-//! U-2840 (colour), U-2841 (PIT readback/reload).
+//! U-2840 (colour), U-2841 (PIT readback/reload), U-3700 (HC/VC reset).
 //!
 //! **References:** [OP spec](crate::op), references 1, 3, 5 and 6.
 
