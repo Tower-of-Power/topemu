@@ -2,9 +2,9 @@
 use super::{LISTING_ROWS, memory, memory_bounds, parse_address};
 use std::collections::HashMap;
 use top_host_api::{
-    AddressSpace, DebugCpu, DebugError, FieldInfo, LastWriter, ListingLine, Location,
-    NgpBiosLogView, NgpHardwareView, NgpProbeExt, NgpProfilerView, Probe, Register, Rule, RuleId,
-    RuleSelector, SourceId, SourceView, StepUnit, Time, TraceCpuMask, WriterOrigin,
+    AddressSpace, DebugCpu, DebugError, FieldInfo, LastWriter, ListingLine, Location, MdProbeExt,
+    NgpBiosLogView, NgpHardwareView, NgpProbeExt, NgpProfilerView, Probe, Register, RegisterFlag,
+    Rule, RuleId, RuleSelector, SourceId, SourceView, StepUnit, Time, TraceCpuMask, WriterOrigin,
 };
 
 /// An owned request for the debugger's visible data. Capture it on the core
@@ -240,6 +240,7 @@ impl ViewRequest {
                 .field()
                 .map(|field| field.info)
                 .or_else(|| probe.field_info()),
+            md_raster_line: probe.md_ext().and_then(MdProbeExt::md_raster_line),
             iterations: probe.ngp_ext().and_then(NgpProbeExt::ngp_iterations),
             steps_fields: probe.steps_fields(),
             trace_cpus: probe.trace_cpus(),
@@ -292,6 +293,8 @@ struct CpuView {
     location: Result<Location, DebugError>,
     listing: Result<Vec<ListingLine>, DebugError>,
     registers: Result<Vec<Register>, DebugError>,
+    /// The registers that have named bits.
+    flags: HashMap<&'static str, &'static [RegisterFlag]>,
 }
 
 impl CpuView {
@@ -312,6 +315,13 @@ impl CpuView {
             .and_then(|pc| probe.listing(master, pc, LISTING_ROWS));
         let history = probe.call_history(master);
         let navigation = history.is_some() || probe.supports_navigation(master);
+        let registers = probe.registers(master);
+        let flags = registers
+            .iter()
+            .flatten()
+            .map(|register| (register.name, probe.register_flags(master, register.name)))
+            .filter(|(_, flags)| !flags.is_empty())
+            .collect();
         Self {
             history,
             navigation,
@@ -325,7 +335,8 @@ impl CpuView {
             ram_watch: probe.ram_write_watch(master),
             location,
             listing,
-            registers: probe.registers(master),
+            registers,
+            flags,
         }
     }
 }
@@ -360,6 +371,8 @@ pub struct View {
     rule_hits: Vec<top_host_api::RuleHit>,
     armed: bool,
     field: Option<FieldInfo>,
+    /// The Mega Drive raster line at the captured cut.
+    md_raster_line: Option<u16>,
     /// `Some` when the session can report each element of a block repeat, and whether that is on.
     iterations: Option<bool>,
     /// Whether Step field is a real command. Captured with the view the desktop paints.
@@ -429,6 +442,10 @@ impl View {
 }
 
 impl Probe for View {
+    fn md_ext(&self) -> Option<&dyn MdProbeExt> {
+        self.md_raster_line.map(|_| self as &dyn MdProbeExt)
+    }
+
     fn ngp_ext(&self) -> Option<&dyn NgpProbeExt> {
         self.iterations.map(|_| self as &dyn NgpProbeExt)
     }
@@ -517,6 +534,12 @@ impl Probe for View {
     fn registers(&self, source: SourceId) -> Result<Vec<Register>, DebugError> {
         self.cpu(source)?.registers.clone()
     }
+    fn register_flags(&self, source: SourceId, register: &str) -> &'static [RegisterFlag] {
+        self.cpu(source)
+            .ok()
+            .and_then(|view| view.flags.get(register).copied())
+            .unwrap_or_default()
+    }
     fn rule_status(&self, id: RuleId) -> Option<top_host_api::RuleStatus> {
         self.rule_status.get(&id).copied()
     }
@@ -595,6 +618,12 @@ impl Probe for View {
     }
     fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
+    }
+}
+
+impl MdProbeExt for View {
+    fn md_raster_line(&self) -> Option<u16> {
+        self.md_raster_line
     }
 }
 

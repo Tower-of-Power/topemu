@@ -98,6 +98,14 @@ impl NativeSession<S32xCd> {
 }
 
 impl Probe for NativeSession<S32xCd> {
+    fn register_flags(
+        &self,
+        master: SourceId,
+        register: &str,
+    ) -> &'static [top_host_api::RegisterFlag] {
+        crate::debug::register_flags(master, register)
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
     }
