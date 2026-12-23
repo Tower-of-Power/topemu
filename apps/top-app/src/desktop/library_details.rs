@@ -40,6 +40,13 @@ impl Details {
         let links = &facts.variants.get(index)?.links;
         Some(links.iter().map(|link| link.path.clone()).collect())
     }
+
+    /// Where a listed pack from outside the Packs folder lies.
+    pub fn added_pack(&self, id: GameId, index: usize) -> Option<PathBuf> {
+        let key = (id, SidebarData::Variants);
+        let (_, facts) = self.cache.iter().find(|(cached, _)| *cached == key)?;
+        Some(facts.added_packs.get(index)?.path.clone())
+    }
 }
 
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
@@ -133,6 +140,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         &config,
                         &source,
                         &folders.path(DataFolder::Packs, &config),
+                        super::variants::added(&config, key),
                     ),
                 };
                 if send.send(facts).is_ok()

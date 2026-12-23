@@ -384,6 +384,7 @@ pub use ngcd::NgcdMixer;
 mod pcm;
 mod snes;
 pub use fm::FmReconstruction;
+pub use md::filter::{MdBoardFilter, MdOutputFilter};
 pub use pcm::{PcmInput, StereoBox};
 pub use snes::{SnesMixer, SnesSample};
 mod psg;
@@ -578,24 +579,58 @@ impl MdMixer {
         fm_sum: [i32; 2],
         projection: MdProjection,
     ) -> (u64, [i64; 2]) {
+        let (fm, psg) = self.sources(psg_milli, fm_sum, projection);
+        (self.finish_sample(), Self::gains(fm, psg, mix))
+    }
+
+    /// [`Self::sample_projected_base`] with the board output filter between
+    /// each source's base conversion and its percentage (`md::filter`). The
+    /// bypass gives the same values and keeps no history.
+    pub fn sample_filtered_base(
+        &mut self,
+        psg_milli: i32,
+        mix: MdAudioMix,
+        fm_sum: [i32; 2],
+        projection: MdProjection,
+        filter: &mut MdOutputFilter,
+    ) -> (u64, [i64; 2]) {
+        let (fm, psg) = self.sources(psg_milli, fm_sum, projection);
+        let (fm, psg) = filter.apply(fm, psg);
+        (self.finish_sample(), Self::gains(fm, psg, mix))
+    }
+
+    /// The base conversion of each source: FM per side and mono PSG, each
+    /// truncated toward zero once.
+    fn sources(
+        &self,
+        psg_milli: i32,
+        fm_sum: [i32; 2],
+        projection: MdProjection,
+    ) -> ([i64; 2], i64) {
         let count = i64::from(self.count.max(1));
         let (fm_numerator, fm_divisor, psg_numerator, psg_divisor) = match projection {
             MdProjection::RawSlots => (32, 1, 32_767, 48_000),
             MdProjection::CompleteFrames => (32, 24, 32_767, 48_000),
             MdProjection::Reference => (2528, 15 * 24, 2_588_593, 720_000),
         };
-        // Truncate each rational source conversion once, then its percentage.
-        // Expansion sources retain their own units; cancellation precedes clamp.
         let psg = i64::from(psg_milli) * psg_numerator / psg_divisor;
-        let base = core::array::from_fn(|i| {
-            let fm = i64::from(fm_sum[i]) * fm_numerator / (count * fm_divisor);
-            fm * i64::from(mix.fm_percent) / 100 + psg * i64::from(mix.psg_percent) / 100
-        });
+        let fm = fm_sum.map(|sum| i64::from(sum) * fm_numerator / (count * fm_divisor));
+        (fm, psg)
+    }
+
+    /// Each source's percentage, truncated once. Expansion sources retain
+    /// their own units; cancellation precedes the clamp.
+    fn gains(fm: [i64; 2], psg: i64, mix: MdAudioMix) -> [i64; 2] {
+        let psg = psg * i64::from(mix.psg_percent) / 100;
+        fm.map(|side| side * i64::from(mix.fm_percent) / 100 + psg)
+    }
+
+    fn finish_sample(&mut self) -> u64 {
         let index = self.index;
         self.sum = [0; 2];
         self.count = 0;
         self.index += 1;
-        (index, base)
+        index
     }
 
     /// Add expansion stereo units to a pre-expansion base sample and clamp once.
