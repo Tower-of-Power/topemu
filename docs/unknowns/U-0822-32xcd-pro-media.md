@@ -50,5 +50,5 @@ and bank 31 markers after a return to the menu and cold restart.
 C9b uses the fork's MD+ command subset, CUE numbering, and EDIO ports in
 the explicit PRO board. The command queue, playback cursor, SD bytes, and
 in-flight EDIO transactions are saved. The bounded card uses the capacity
-rule in [RAM carts §6](../../crates/top-core/src/x32/pro/edio.rs).
+rule in [RAM carts §6](../../crates/top-cart/src/x32/edio.rs).
 Hardware confirmation is open.

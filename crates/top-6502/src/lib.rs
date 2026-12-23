@@ -252,7 +252,7 @@
 //! #### Atari 7800 per-access clock (S-A78-SALLY, #569)
 //!
 //! MARIA supplies SALLY's clock. One MARIA dot is two oscillator master
-//! ticks. The board in `top-core/src/a7800/board.rs` owns the address decode.
+//! ticks. The board in `top-a7800/src/board.rs` owns the address decode.
 //! The 7800 uses the shared SALLY registers and bus signals above.
 //! \[37]\[38]\[41] (period document and independent models, high for
 //! steady-state rates).

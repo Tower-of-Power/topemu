@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Two independent CPU buses, shared board effects ordered by the scheduler.
 use super::{
-    Grid, MAIN, NgcdMachine, SOUND, VRAM_HYPOTHESIS,
+    Grid, HYPOTHESIS_SOURCE, MAIN, NgcdMachine, SOUND, VRAM_HYPOTHESIS,
     board::{Controls, Memory},
     dma::{self, Dma, Start},
     later,
@@ -204,6 +204,7 @@ impl NgcdMachine {
         }
         exec.stop_device(
             at,
+            HYPOTHESIS_SOURCE,
             top_vdp::RenderError::DisabledHacks(crate::VideoHacks::STRICT.with(id, true)),
         );
         true

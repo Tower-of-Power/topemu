@@ -39,6 +39,7 @@ use crate::exec::{
     DebugHistory, Hit, IssuedAccess, MAX_MASTERS, MasterActivity, Pass, RunMark, flatten,
     match_announced, site_order, take_ties,
 };
+use crate::md::MdPass;
 use crate::{Composition, Exec, Execution, Rewind, RunOutcome, SubmitError, System};
 
 impl System<Sms> {

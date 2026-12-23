@@ -566,9 +566,9 @@ impl<X: Exec, const MASTER: u8> Bus for SmsBus<'_, '_, X, MASTER> {
     fn retain_boundary(&mut self, master: u8, at: u64, handler_pc: Option<u32>) {
         debug_assert_eq!(master, CPU);
         let index = usize::from(MASTER) * 2 + usize::from(handler_pc.is_some());
-        self.exec.boundaries[index] = Some(Boundary::new(
+        self.exec.boundaries[index] = Some(Boundary::with_time(
             MASTER,
-            at,
+            Time::md(at),
             handler_pc,
             self.exec.irq_at[usize::from(MASTER)],
         ));
@@ -601,6 +601,7 @@ mod tests {
         tests::{Entry, Trace, hash, read_mem, run, write_mem},
     };
     use super::*;
+    use crate::md::MdPass;
     use crate::{Inspect, Play, Rewind, TableKind};
     use alloc::{vec, vec::Vec};
     use top_cart::sms::{Board, SegaWiring, SramSize};
