@@ -750,7 +750,7 @@ fn ngp_board_identity() {
         INSTANCE,
     )
     .unwrap();
-    assert_eq!(system.ngp_state_identity().1, 8);
+    assert_eq!(system.ngp_state_identity().1, 9);
     assert_eq!(Ngp::REFERENCE_DOMAIN, top_time::DomainId::Ngp);
     for kind in KINDS {
         assert_eq!(Ngp::table(kind).fingerprint(), 0x6a0c_15a5_9d00_97da);
@@ -1334,6 +1334,23 @@ fn game_boy_cartridge_chunk_layout() {
     assert_eq!(layout::<GbMixer>(), 0xcc53_72d1_ba2d_aa51);
     assert_eq!(SgbCoreDevice::VERSION, 1);
     assert_eq!(layout::<SgbScalars>(), 0x5350_d8a5_5065_8ae2);
+}
+
+#[test]
+fn game_boy_pair_chunk_layout() {
+    use top_state::file;
+
+    let layouts = top_core::gb::pair::pair_layouts();
+    assert_eq!(
+        layouts,
+        [
+            (*b"GBPR", 2, 0x347b_9f11_ba2c_cb15),
+            (*b"GBMA", 1, 0x4607_ed55_76a0_af51),
+        ]
+    );
+    for (tag, version, layout) in layouts {
+        file::assert_locked_layout(tag, version, layout);
+    }
 }
 
 #[test]
@@ -2401,6 +2418,7 @@ fn atari_7800_board_chunk_registration() {
             (*b"A7EX", 1),
             (*b"A7XM", 1),
             (*b"A7AC", 1),
+            (*b"A7BC", 1),
         ]
     );
     for (tag, version, layout) in layouts {

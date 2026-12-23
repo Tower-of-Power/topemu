@@ -3,8 +3,8 @@
 
 use super::A2600Sound;
 
-/// Bits 0–1 select TIA, 2–9 cartridge POKEYs, 10–13 XM POKEY, and
-/// 14–21 XM YM2151.
+/// Bits 0–1 select TIA, 2–9 cartridge POKEYs, 10–13 XM POKEY,
+/// 14–21 XM YM2151 and 22 the `BupChip`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct A7800AudioMix {
     pub muted: u32,

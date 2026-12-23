@@ -97,11 +97,11 @@ macro_rules! store_forms {
     };
 }
 
-pub(crate) fn store(op: I) -> bool {
+pub(crate) const fn store(op: I) -> bool {
     matches!(op, store_forms!())
 }
 
-pub(crate) fn branch(op: I) -> bool {
+pub(crate) const fn branch(op: I) -> bool {
     matches!(
         op,
         I::Bra
@@ -219,7 +219,7 @@ enum LoadMode {
 
 impl Load {
     #[inline]
-    pub(crate) fn decode(op: I) -> Option<Self> {
+    pub(crate) const fn decode(op: I) -> Option<Self> {
         use LoadMode as M;
         use Size as S;
         let (size, mode) = match op {

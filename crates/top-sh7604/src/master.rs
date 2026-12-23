@@ -16,7 +16,7 @@ use crate::{
     cache::{self, CacheControl},
     isa::{Action, IsaHypotheses, Operand, Registers},
 };
-pub use play::{Admission, PlayPort, PlayState};
+pub use play::{Admission, FetchLine, PlayPort, PlayState};
 use top_bus::{Access, AsyncIn, Bus, CycleKind, CycleReq, Finish, Limit, Master, Size, Stop};
 use top_state::{MemBlock, StateError, Stateful, pod_enum, pod_struct};
 use top_time::{SH2_TICKS, Time};

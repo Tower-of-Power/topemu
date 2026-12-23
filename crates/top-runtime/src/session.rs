@@ -12,6 +12,7 @@ use top_session::{
     A2600Session, DebugSession, GgPairSession, GgSeat, GuardError, PauseHandle, WriteAck,
     guarded_load,
 };
+use top_workbench::{Console, ReplayLaw};
 
 /// What a session says about its own settings, read at one command boundary.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -106,6 +107,14 @@ runtime_rewind!(
     top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>,
     <top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>>::integrity_mode,
     const PEER: bool
+);
+runtime_rewind!(
+    top_session::NativeSession<top_core::MdCd>,
+    <top_session::NativeSession<top_core::MdCd>>::integrity_mode
+);
+runtime_rewind!(
+    top_session::NativeSession<top_core::S32xCd>,
+    <top_session::NativeSession<top_core::S32xCd>>::integrity_mode
 );
 runtime_rewind!(
     top_session::NgcdSession,
@@ -203,6 +212,28 @@ pub trait RuntimeSession {
     fn diagnostic_epoch(&self) -> Option<u32> {
         None
     }
+
+    /// The state hash at the current cut (ADR-0003 §7). It changes nothing.
+    ///
+    /// # Errors
+    /// Refuses a cut without one. A session that never has one cannot record.
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        Err(StateError::Unsupported)
+    }
+
+    /// What the results depend on besides the inputs. `None` for a session
+    /// that cannot record.
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        None
+    }
+
+    /// What the machine holds, read before its first field: the durable images
+    /// are those it starts with. `None` for a session that cannot record. The
+    /// entries of the manifest are those of [`Inspected`].
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        None
+    }
+
     /// Rotation requested by the core for presentation.
     fn video_rotation(&self) -> top_gfx::Rotation {
         top_gfx::Rotation::R0
@@ -2456,10 +2487,13 @@ impl RuntimeRewind for top_session::NesSession {
 struct LinkedGbSession {
     pair: top_session::gb_pair::GbPairSession,
     saves: [Option<PathBuf>; 2],
+    mobile: Option<crate::gb_mobile::MemoryFile>,
 }
 
 impl crate::Runtime {
-    /// Start a paused pair with an independent durable worker for each battery slot.
+    /// Start a paused pair with an independent durable worker for each battery
+    /// slot and for the memory of an attached Mobile Adapter GB. The receiver
+    /// reports failures of the last one.
     ///
     /// # Errors
     /// Returns runtime startup or battery-slot errors.
@@ -2468,15 +2502,29 @@ impl crate::Runtime {
         pair: top_session::gb_pair::GbPairSession,
         folder: &Path,
         options: crate::RuntimeOptions,
-    ) -> io::Result<(Self, crate::FrameReceiver)> {
+    ) -> io::Result<(
+        Self,
+        crate::FrameReceiver,
+        std::sync::mpsc::Receiver<io::Error>,
+    )> {
         use top_core::gb::pair::GbSeat;
         let saves = GbSeat::ALL.map(|seat| {
             pair.battery_save_filename(seat)
                 .map(|name| folder.join(name))
         });
-        Self::spawn_with(clock, None, options, move |_| {
-            Ok(LinkedGbSession { pair, saves })
-        })
+        let mobile = pair.mobile_save_filename().map(|name| folder.join(name));
+        let (failures, notices) = std::sync::mpsc::channel();
+        let (runtime, frames) = Self::spawn_with(clock, None, options, move |_| {
+            let mobile = mobile
+                .map(|path| crate::gb_mobile::MemoryFile::open(path, failures))
+                .transpose()?;
+            Ok(LinkedGbSession {
+                pair,
+                saves,
+                mobile,
+            })
+        })?;
+        Ok((runtime, frames, notices))
     }
 }
 
@@ -2520,6 +2568,30 @@ impl RuntimeSession for LinkedGbSession {
 
     fn acknowledge_save_ram_at(&mut self, seat: GgSeat, id: u64, ack: WriteAck) {
         self.pair.acknowledge_save(gb_seat(seat), id, ack);
+    }
+
+    fn run_field<'frame>(
+        &'frame mut self,
+        journal: &mut top_session::EffectJournal,
+        index: u64,
+        control: top_host_api::RunControl,
+        out: &mut top_host_api::FrameOutputs<'_, 'frame>,
+    ) -> top_host_api::RunOutcome {
+        if let Some(mobile) = &mut self.mobile {
+            mobile.poll(&mut self.pair);
+        }
+        journal.run_frame(index, &mut self.pair, control, out)
+    }
+
+    fn commit_durable(&mut self) -> io::Result<()> {
+        self.mobile
+            .as_mut()
+            .map_or(Ok(()), |mobile| mobile.flush(&mut self.pair))
+    }
+
+    fn finish_console(&mut self) -> io::Result<()> {
+        let result = self.commit_durable();
+        result.and(self.mobile.take().map_or(Ok(()), |mobile| mobile.close()))
     }
 }
 

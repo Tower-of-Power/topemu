@@ -1609,10 +1609,12 @@ pub trait Observer {
     const BUS_STREAMS: bool = true;
     /// MD CPU bus subscription from [`bus_probes`].
     const BUS_PROBES: u8 = bus_probes::ALL;
-    /// Whether this observer wants the data reads that an SH-2 answers from its
-    /// cache, as [`ProbeEvent::After`] at the edge of the read. Default false:
-    /// other observers keep the bus stream they had, and no code is generated.
-    const CACHED_READS: bool = false;
+    /// Whether this observer wants the SH-2 data accesses that no bus event
+    /// shows, as [`ProbeEvent::After`]: reads that the cache answers on the
+    /// serial driver, and every data access on the turn interpreter, which has
+    /// no bus events. Default false: other observers keep the stream they had,
+    /// and no code is generated.
+    const SH2_DATA: bool = false;
     const MD_RAM_WRITES: bool = false;
     fn md_ram_write(&mut self, _: MdRamWrite) {}
     const STACK_BOUNDARIES: bool = false;

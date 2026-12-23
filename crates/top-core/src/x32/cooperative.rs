@@ -43,10 +43,13 @@ impl MainService {
 /// Silent execution compiles out the SH probe sites.
 pub(crate) trait Probes {
     const ENABLED: bool;
+    /// Whether the observer wants the data accesses of the turn interpreter.
+    const DATA: bool = false;
     fn probe(&mut self, event: &top_bus::ProbeEvent);
 }
 impl<X: Exec> Probes for Execution<'_, X> {
     const ENABLED: bool = X::OBSERVED;
+    const DATA: bool = X::OBSERVED && <X::Obs as top_bus::Observer>::SH2_DATA;
     fn probe(&mut self, event: &top_bus::ProbeEvent) {
         Execution::probe(self, event);
     }
@@ -200,6 +203,11 @@ impl<H: Host, P: Hooks> Board<'_, H, P> {
             self.dispatch(to);
         }
         self.dev.cursor = self.dev.cursor.max(to);
+    }
+    /// No event is due before this edge, and [`Self::clock`] up to it is idle.
+    #[inline]
+    pub fn quiet_until(&self) -> u64 {
+        self.dev.next
     }
     #[inline(never)]
     fn dispatch(&mut self, to: u64) {
@@ -431,14 +439,23 @@ impl XIsland {
             video: &mut self.video,
             dev: &mut self.cooperative.devices,
         };
+        // Only these turns run the two CPUs until this returns, so each keeps
+        // its last fetched line from turn to turn, and none outlives the call.
+        let mut lines = [top_sh7604::FetchLine::default(); 2];
         self.cooperative
             .turns
             .catch_up(at, |chip, state, start, end| {
                 board.dev.turn_cursor = start;
                 board.clock(start);
-                let outcome = self
-                    .pair
-                    .direct_turn(chip, state, start, end, &mut board, probes);
+                let outcome = self.pair.direct_turn(
+                    chip,
+                    state,
+                    &mut lines[chip],
+                    start,
+                    end,
+                    &mut board,
+                    probes,
+                );
                 board.debit(outcome);
                 outcome
             });

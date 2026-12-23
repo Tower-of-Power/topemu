@@ -4,13 +4,16 @@
 
 use top_bus::CycleKind;
 
-use crate::jag::{
-    board::Board,
-    bus::{Arbiter, Target, arbiter::Request},
-    machine::BLITTER,
+use crate::{
+    jag::{
+        board::Board,
+        bus::{Arbiter, Target, arbiter::Request},
+        machine::BLITTER,
+    },
+    profile::{Hooks, Stage},
 };
 
-pub(in crate::jag) fn launch(board: &mut Board, bus: &mut Arbiter, at: u64) {
+pub(in crate::jag) fn launch(board: &mut Board, bus: &mut Arbiter, at: u64, hooks: impl Hooks) {
     if !board.blitter.can_burst() {
         return;
     }
@@ -31,6 +34,7 @@ pub(in crate::jag) fn launch(board: &mut Board, bus: &mut Arbiter, at: u64) {
                 return None;
             }
         }
+        hooks.work(Stage::JagBlitter, 1);
         if let Some(result) = bus.play_dram(
             board,
             BLITTER,

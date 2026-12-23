@@ -3,8 +3,8 @@
 //! The board owns the continuation alongside the two independent clocks.
 #![allow(clippy::cast_possible_truncation)]
 use super::{Action, CycleKind, Operand, Sh7604, Size, cache};
-use crate::decode::{decode, system_transfer};
-use crate::isa::{Load, branch, register_only, store};
+use crate::decode::{class, classes, decode};
+use crate::isa::Load;
 use top_state::{pod_enum, pod_struct};
 
 const TICK: u64 = top_time::SH2_TICKS as u64;
@@ -23,9 +23,20 @@ pub enum Admission {
 pub trait PlayPort {
     const OBSERVED: bool;
     const PRO_CART: bool = false;
+    /// Whether [`Self::accessed`] does anything.
+    const DATA: bool = false;
     fn instruction(&mut self, pc: u32, at: u64);
     fn retired(&mut self, at: u64);
+    /// A data access of the CPU, not of its DMAC, completed in this tick.
+    /// `data` is the write payload or the value read.
+    fn accessed(&mut self, _op: Operand, _data: u32, _at: u64) {}
     fn interrupt(&mut self, at: u64) -> u8;
+    /// The last edge at which [`Self::interrupt`] must still answer as it
+    /// just did, if this CPU makes no bus access until then. An edge in the
+    /// past promises nothing.
+    fn quiet_until(&self) -> u64 {
+        0
+    }
     fn acknowledge_reset(&mut self);
     fn requests(&self) -> [bool; 2];
     fn release_pwm(&mut self);
@@ -216,6 +227,55 @@ fn read(address: u32, size: Size) -> Operand {
     }
 }
 
+/// The cache line of the last fetch hit: a derived hint, never saved.
+///
+/// While it holds, the next fetch from the line needs no way search, and no
+/// LRU update either: repeating the newest touch of a set changes nothing.
+/// A matching tag alone would not be enough for that, so the hint ends with
+/// every access that can change the set: a purge, an address or data array
+/// access, a cache control access, and a hit or fill in the same set.
+///
+/// The owner keeps one per CPU across consecutive turns and must start from
+/// the default whenever anything but [`Sh7604::play_turn`] ran on that CPU.
+#[derive(Clone, Copy)]
+pub struct FetchLine {
+    /// Line address, or an odd value that no line has.
+    base: u32,
+    index: usize,
+}
+
+impl Default for FetchLine {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+impl FetchLine {
+    const NONE: Self = Self { base: 1, index: 0 };
+
+    #[inline]
+    fn get(self, pc: u32) -> Option<usize> {
+        (pc & !15 == self.base).then_some(self.index | (pc & 15) as usize)
+    }
+
+    #[inline]
+    fn cached_access(&mut self, addr: u32) {
+        if (addr ^ self.base) & 0x3f0 == 0 {
+            *self = Self::NONE;
+        }
+    }
+
+    /// Any access that leaves the resident path, before it takes effect.
+    #[inline]
+    fn access(&mut self, addr: u32) {
+        match addr >> 29 {
+            0 => self.cached_access(addr),
+            1 => {} // Cache-through: neither looks up nor allocates.
+            _ => *self = Self::NONE,
+        }
+    }
+}
+
 impl Sh7604 {
     // Paid clocks can cross a public cut. Deliver the entire step once,
     // before sampling its effect. No periodic offer inside a multi-clock step.
@@ -257,11 +317,13 @@ impl Sh7604 {
         &mut self,
         p: &mut PlayState,
         port: &mut P,
+        hint: &mut FetchLine,
         start: u64,
         until: u64,
         released: bool,
     ) -> u64 {
         if !released {
+            *hint = FetchLine::NONE;
             if !p.held {
                 self.reset(false);
                 self.s.peripherals.dma = crate::dma::Dma::POWER;
@@ -283,6 +345,7 @@ impl Sh7604 {
                 return self.s.now;
             }
         }
+        let mut line = *hint;
         loop {
             let s = &mut self.s;
             match p.phase {
@@ -304,6 +367,35 @@ impl Sh7604 {
 
                             continue;
                         }
+                        let mask = (s.regs.sr >> 4) as u8 & 15;
+                        // Code outside the cached region would leave the run at once.
+                        if !P::OBSERVED
+                            && s.regs.pc >> 29 == 0
+                            && s.cache.ccr & 1 != 0
+                            && (level == 0 || level != 14 && level <= mask)
+                            && !s.peripherals.dma.play_enabled()
+                            && !s.peripherals.play_interrupts_enabled()
+                        {
+                            let samples = port.quiet_until().saturating_sub(s.now) / TICK + 1;
+                            let cut = (until - 1).saturating_sub(s.now) / TICK;
+                            let offer = u64::from(p.peer.saturating_sub(1));
+                            let limit = samples.min(cut).min(offer) as u8;
+                            if limit != 0 {
+                                let first = s.now;
+                                let (issued, phase) = self.quiet_run(&mut line, limit);
+                                self.settle_run(p, issued);
+                                if issued > 1 {
+                                    let last = first + u64::from(issued - 1) * TICK;
+                                    let same = port.interrupt(last);
+                                    debug_assert_eq!(same, level, "a quiet run was not quiet");
+                                }
+                                if issued > 1 || phase == Phase::Issue {
+                                    port.release_pwm();
+                                }
+                                p.phase = phase;
+                                continue;
+                            }
+                        }
                         p.phase = Phase::Fetch;
                         // Specialize the one-clock issue step. Multi-clock
                         // transfers still use the same endpoint below.
@@ -323,10 +415,17 @@ impl Sh7604 {
                             port.instruction(pc, s.now);
                         }
                         s.operand = 0;
-                        if pc >> 29 == 0
+                        if let Some(index) = line.get(pc) {
+                            s.word = cache::get(&self.data, index, Size::Word) as u16;
+                            p.phase = Phase::Execute;
+                        } else if pc >> 29 == 0
                             && s.cache.ccr & 1 != 0
                             && let Some(way) = s.cache.play_hit(pc)
                         {
+                            line = FetchLine {
+                                base: pc & !15,
+                                index: cache::index(way, pc & !15),
+                            };
                             s.word =
                                 cache::get(&self.data, cache::index(way, pc), Size::Word) as u16;
                             p.phase = Phase::Execute;
@@ -344,8 +443,9 @@ impl Sh7604 {
                         }
                     }
                     let op = decode(s.word);
+                    let kind = classes(op);
                     let pc = s.regs.pc;
-                    if register_only(op) {
+                    if kind & class::REGISTER != 0 {
                         s.regs.register_effect(op, s.word);
                         s.regs.pc = s.slot.take().unwrap_or(pc.wrapping_add(2));
                     } else if matches!(op, crate::decode::Instruction::Sleep) && s.slot.is_none() {
@@ -354,9 +454,11 @@ impl Sh7604 {
                         if p.irq {
                             s.regs.pc = pc.wrapping_add(2);
                         }
-                    } else if s.slot.is_none() && branch(op) {
+                    } else if s.slot.is_none() && kind & class::BRANCH != 0 {
                         (s.regs.pc, s.slot, _) = s.regs.branch_flow(op, s.word, false);
-                    } else if let Some(load) = Load::decode(op) {
+                    } else if kind & class::LOAD != 0
+                        && let Some(load) = Load::decode(op)
+                    {
                         let value = if s.operand == 0 {
                             let base = s.slot.map_or(pc.wrapping_add(4), |v| v.wrapping_add(2));
                             let operand = load.address(&s.regs, s.word, base);
@@ -366,10 +468,19 @@ impl Sh7604 {
                                 && s.cache.ccr & 1 != 0
                                 && let Some(way) = s.cache.play_hit(addr)
                             {
-                                cache::get(&self.data, cache::index(way, addr), operand.size)
+                                line.cached_access(addr);
+                                let value =
+                                    cache::get(&self.data, cache::index(way, addr), operand.size);
+                                if P::DATA {
+                                    port.accessed(operand, value, s.now);
+                                }
+                                value
                             } else if let Some(value) = p.immediate_sdram(port, operand, s.now) {
                                 s.values[0] = value;
                                 s.operand = 1;
+                                if P::DATA {
+                                    port.accessed(operand, value, s.now);
+                                }
                                 value
                             } else {
                                 p.begin(operand, Phase::Execute);
@@ -380,7 +491,7 @@ impl Sh7604 {
                         };
                         load.writeback(&mut s.regs, s.word, value);
                         s.regs.pc = s.slot.take().unwrap_or(pc.wrapping_add(2));
-                    } else if store(op) {
+                    } else if kind & class::STORE != 0 {
                         if s.operand == 0 {
                             let operand = s.regs.store_operand(op, s.word);
                             let Some(value) = p.immediate_sdram(port, operand, s.now) else {
@@ -389,6 +500,9 @@ impl Sh7604 {
                             };
                             s.values[0] = value;
                             s.operand = 1;
+                            if P::DATA {
+                                port.accessed(operand, operand.data, s.now);
+                            }
                         }
                         s.regs.pc = s.slot.take().unwrap_or(pc.wrapping_add(2));
                     } else {
@@ -417,7 +531,7 @@ impl Sh7604 {
                             }
                         }
                     }
-                    s.irq_defer = system_transfer(op);
+                    s.irq_defer = kind & class::SYSTEM_TRANSFER != 0;
                     self.retired = self.retired.wrapping_add(1);
                     if P::OBSERVED {
                         port.retired(s.now);
@@ -478,12 +592,16 @@ impl Sh7604 {
                     Phase::Issue,
                 ),
                 Phase::Memory => {
+                    if let Some(op) = p.op {
+                        line.access(op.address);
+                    }
                     if self.play_memory(p, port, until) && (self.s.now > start || p.owed != 0) {
                         break;
                     }
                 }
             }
         }
+        *hint = line;
         self.s.now.min(until)
     }
 }
@@ -503,9 +621,14 @@ impl Sh7604 {
         }
     }
 
-    fn finish_play_access(&mut self, p: &mut PlayState, value: u32) {
+    fn finish_play_access<P: PlayPort>(&mut self, p: &mut PlayState, port: &mut P, value: u32) {
         let s = &mut self.s;
         let op = p.op.take().expect("active access");
+        if P::DATA && op.kind != CycleKind::Fetch && !matches!(p.resume, Phase::Read | Phase::Write)
+        {
+            let data = if op.kind.is_write() { op.data } else { value };
+            port.accessed(op, data, s.now);
+        }
         p.phase = p.resume;
         p.index = 0;
         p.fill = None;
@@ -607,7 +730,7 @@ impl Sh7604 {
                 }
             };
             if let Some(value) = value {
-                self.finish_play_access(p, value);
+                self.finish_play_access(p, port, value);
                 return false;
             }
             if physical.wrapping_sub(0x0600_0000) <= 0x4_0000 - op.size as u32 {
@@ -624,7 +747,7 @@ impl Sh7604 {
                     self.s.now,
                     dma,
                 );
-                self.finish_play_access(p, value);
+                self.finish_play_access(p, port, value);
                 return false;
             }
             p.beat = Beat::Admit;
@@ -655,7 +778,7 @@ impl Sh7604 {
             }
             self.s.cache.play_fill(addr, way);
             let value = cache::get(&self.data, cache::index(way, addr), op.size);
-            self.finish_play_access(p, value);
+            self.finish_play_access(p, port, value);
             return false;
         }
         let offset = u32::from(p.index) * 2;
@@ -749,7 +872,7 @@ impl Sh7604 {
             return tail != 0 && self.play_charge(p, tail, until);
         }
         if p.fill.is_none() && (op.size != Size::Long || p.index == 2) {
-            self.finish_play_access(p, p.value);
+            self.finish_play_access(p, port, p.value);
         }
         if comm && !write {
             p.peer = 10;
@@ -775,6 +898,9 @@ impl PlayState {
             && self.phase != Phase::Boot
     }
 }
+
+#[path = "play_quiet.rs"]
+mod quiet;
 
 #[cfg(test)]
 #[path = "play_tests.rs"]

@@ -2,7 +2,7 @@
 //! MCU §§12, 19. Full-scale battery and spare inputs (U-1315, U-1320).
 use super::{Interrupts, Pod, Source};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub(super) struct Adc {
     #[id(1)]
     mode: u8,
@@ -17,6 +17,16 @@ pub(super) struct Adc {
 }
 
 impl Adc {
+    /// No conversion runs. The result registers are indeterminate at reset
+    /// (register map, U-3695).
+    pub const RESET: Self = Self {
+        mode: 0,
+        channel: 0,
+        remaining: 0,
+        end: false,
+        results: [0; 4],
+    };
+
     fn first(self) -> u8 {
         if self.mode & 16 == 0 {
             self.mode & 3

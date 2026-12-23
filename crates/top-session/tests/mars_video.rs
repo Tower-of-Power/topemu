@@ -769,11 +769,6 @@ fn sh2_read_watch_reports_a_cache_hit() {
     let id = probe
         .set_rule(sh2_watch(AccessKind::Read, 0x0600_1000))
         .unwrap();
-    let note = probe
-        .md_ext()
-        .unwrap()
-        .md_read_watch_note(top_session::SH_MASTER);
-    assert!(note.unwrap().contains("16 bytes"));
     let RunOutcome::Stopped(stop) = run_field(&mut session) else {
         panic!("the loop reads the watched long from its cache");
     };

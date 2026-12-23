@@ -66,9 +66,11 @@ impl CacheControl {
         }
         self.ccr = value & 0xcf;
     }
+    #[inline]
     pub(crate) fn set(addr: u32) -> usize {
         (addr as usize >> 4) & 63
     }
+    #[inline]
     fn tag(addr: u32) -> u32 {
         addr & 0x1fff_fc00
     }
@@ -78,6 +80,7 @@ impl CacheControl {
             .iter()
             .position(|tags| tags[Self::set(addr)] == Self::tag(addr) | 4)
     }
+    #[inline]
     pub fn touch(&mut self, addr: u32, way: usize) {
         let lru = &mut self.lru[Self::set(addr)];
         let (clear, set) = [(0x38, 0), (0x06, 0x20), (0x01, 0x14), (0, 0x0b)][way & 3];
@@ -159,6 +162,7 @@ pub const fn fill_address(addr: u32, beat: u8) -> u32 {
 pub(crate) fn ram(path: [u8; 4]) -> MemBlock {
     MemBlock::new(MemId { path, key: 1 }, MemClass::Volatile, 4096)
 }
+#[inline]
 pub(crate) fn index(way: usize, addr: u32) -> usize {
     ((way & 3) << 10) | (addr as usize & 1023)
 }

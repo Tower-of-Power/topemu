@@ -1,0 +1,1039 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The debugger probe of the session that plays.
+//!
+//! [`DebugState`] keeps the rules and finds the stops. This module gives it the
+//! retained timeline: a field advances through it while a rule, a step or the
+//! trace is on, and through the plain run otherwise. Prediction and
+//! speculative fields never reach it.
+//!
+//! The ARM60 bus is one byte space. The DSPP counts in 16-bit words, so its
+//! instruction addresses, rules and stops are word addresses. Its two memory
+//! views are byte offsets into big-endian words, like every other memory view.
+//!
+//! A stop stands on an exclusive cut before the field ends. The session keeps
+//! the picture and sound so far and goes on from there. A step that does not
+//! arrive ends after [`STEP_FIELDS`] fields.
+//!
+//! DRAM and VRAM are also physical views, whatever the ARM60 bus maps now. The
+//! memory search and the freezes work on them. A freeze is written back at the
+//! start of each field, like a cheat, and rests while a movie records or plays.
+//!
+//! Not offered: the code and data log, and the last writer of an address.
+
+use alloc::{borrow::Cow, boxed::Box, string::String, vec::Vec};
+use core::ops::RangeInclusive;
+
+use top_core::tdo::{
+    DRAM_LEN, VRAM_LEN,
+    debug::{
+        Access, Cpu, DebugState, Error, Issue, Phase, RamBlock, Rule as MachineRule, Space, Step,
+        Stop,
+    },
+    prelude::*,
+};
+use top_host_api::{
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, DebugStop,
+    FreezeEntry, LastWriter, ListingLine, Location, MAX_TRACE_BYTES, MemorySearchPage,
+    MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, Probe,
+    Register, RegisterPoke, Rule, RuleAction, RuleId, RuleOptions, RuleSelector, RuleTrigger,
+    SourceId, StepUnit, StopDetail, Time, TraceConfig, TraceCpuMask, TraceEntry, TraceLogView,
+    TraceRegisters,
+};
+use top_probe::tdo as decode;
+
+use super::TdoSession;
+use crate::debug::{
+    STEP_FIELDS,
+    memory_search::Search,
+    mutation::{MAX_FREEZE_BYTES, MAX_FREEZE_ENTRIES},
+    trace::TraceBuffer,
+};
+
+/// The ARM60, and its bus as a byte space.
+pub const ARM60: SourceId = SourceId(0x3344_0000);
+pub const ARM60_BUS: AddressSpace = AddressSpace(0x3344_0000);
+/// The DSPP, its N-memory and its data addresses.
+pub const DSPP: SourceId = SourceId(0x3344_0001);
+pub const DSPP_PROGRAM: AddressSpace = AddressSpace(0x3344_0001);
+pub const DSPP_DATA: AddressSpace = AddressSpace(0x3344_0002);
+/// The RAM blocks at their physical offsets.
+pub const DRAM: AddressSpace = AddressSpace(0x3344_0003);
+pub const VRAM: AddressSpace = AddressSpace(0x3344_0004);
+
+// `Probe::trace_cpu_choices` pairs these with `CPUS` in order.
+const ARM60_TRACE: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);
+const DSPP_TRACE: TraceCpuMask = TraceCpuMask::from_bits(1 << 5);
+
+const CPUS: [DebugCpu; 2] = [
+    DebugCpu {
+        source: ARM60,
+        name: "ARM60",
+        address_digits: 8,
+        space: ARM60_BUS,
+        ram_start: 0,
+    },
+    DebugCpu {
+        source: DSPP,
+        name: "DSPP",
+        address_digits: 3,
+        space: DSPP_PROGRAM,
+        ram_start: 0,
+    },
+];
+const SOURCES: [(SourceId, &str); 2] = [(ARM60, "ARM60"), (DSPP, "DSPP")];
+const SPACES: [(AddressSpace, &str); 5] = [
+    (ARM60_BUS, "ARM60 bus"),
+    (DSPP_PROGRAM, "DSPP program"),
+    (DSPP_DATA, "DSPP data"),
+    (DRAM, "DRAM"),
+    (VRAM, "VRAM"),
+];
+const ARM_REGISTERS: [&str; 17] = [
+    "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14",
+    "r15", "cpsr",
+];
+const DSPP_WORDS: u32 = 0x400;
+const DSPP_BYTES: u64 = 0x800;
+
+/// A step and the fields it can still run.
+pub(super) struct LiveStep {
+    id: RuleId,
+    unit: StepUnit,
+    source: SourceId,
+    pub(super) remaining: u8,
+}
+
+/// The debugger of a [`TdoSession`], idle until a rule, a step or the trace.
+pub(super) struct LiveDebug {
+    pub(super) state: Box<DebugState>,
+    rules: Vec<(RuleId, Rule)>,
+    pub(super) trace: Option<TraceBuffer>,
+    /// The last step asked for. Stale once [`DebugState`] has none pending.
+    pub(super) step: Option<LiveStep>,
+    search: Option<Search>,
+    freezes: Vec<FreezeEntry>,
+    next_freeze: u64,
+    epoch: u64,
+    next_seq: u64,
+}
+
+impl LiveDebug {
+    pub(super) fn new() -> Self {
+        Self {
+            state: Box::new(DebugState::new(false)),
+            rules: Vec::new(),
+            trace: None,
+            step: None,
+            search: None,
+            freezes: Vec::new(),
+            next_freeze: 0,
+            epoch: 0,
+            next_seq: 0,
+        }
+    }
+
+    /// Whether a retained field has to go through the debugger.
+    pub(super) fn active(&self) -> bool {
+        self.state.armed() || self.trace.is_some()
+    }
+
+    /// The machine moved to another point of its timeline. Rules and freezes
+    /// stay.
+    pub(super) fn moved(&mut self) {
+        self.search = None;
+        self.state.forget_cut();
+        self.clear_trace();
+    }
+
+    /// Another machine took the place of this one. Rules and freezes stay.
+    pub(super) fn replaced(&mut self) {
+        self.search = None;
+        self.state.rebind();
+        self.clear_trace();
+    }
+
+    fn clear_trace(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        if let Some(trace) = &mut self.trace {
+            trace.clear(self.epoch);
+        }
+    }
+}
+
+/// Keep an instruction if its processor is traced.
+pub(super) fn record(trace: &mut TraceBuffer, issue: Issue) {
+    let event = issue.event;
+    let (mask, source) = match event.space.cpu() {
+        Cpu::Arm => (ARM60_TRACE, ARM60),
+        Cpu::Dspp => (DSPP_TRACE, DSPP),
+    };
+    let config = trace.config();
+    if !config.cpus.contains(mask) {
+        return;
+    }
+    let word = event.value.to_be_bytes();
+    let mut bytes = [0; MAX_TRACE_BYTES];
+    let len = match event.space.cpu() {
+        Cpu::Arm => {
+            bytes[..4].copy_from_slice(&word);
+            4
+        }
+        Cpu::Dspp => {
+            bytes[..2].copy_from_slice(&word[2..]);
+            2
+        }
+    };
+    trace.record(TraceEntry {
+        seq: 0,
+        cut: event.at,
+        source,
+        pc: event.address,
+        bank: None,
+        bytes,
+        len,
+        registers: issue
+            .arm
+            .filter(|_| config.capture_registers)
+            .map(|(args, sp, cpsr)| TraceRegisters::GbaArm { args, sp, cpsr }),
+        snes: None,
+    });
+}
+
+fn map_error(error: &Error) -> DebugError {
+    match error {
+        Error::Integrity => DebugError::Refused,
+        Error::InvalidRule | Error::InvalidTarget => DebugError::InvalidTarget,
+        Error::UnknownRule => DebugError::UnknownRule,
+        Error::Unavailable | Error::State(_) => DebugError::Unavailable,
+    }
+}
+
+fn address(value: u64) -> Result<u32, DebugError> {
+    u32::try_from(value).map_err(|_| DebugError::InvalidTarget)
+}
+
+fn cpu(source: SourceId) -> Result<Cpu, DebugError> {
+    match source {
+        ARM60 => Ok(Cpu::Arm),
+        DSPP => Ok(Cpu::Dspp),
+        _ => Err(DebugError::InvalidTarget),
+    }
+}
+
+fn space(id: AddressSpace) -> Result<Space, DebugError> {
+    match id {
+        ARM60_BUS => Ok(Space::Arm),
+        DSPP_PROGRAM => Ok(Space::Program),
+        DSPP_DATA => Ok(Space::Data),
+        _ => Err(DebugError::InvalidTarget),
+    }
+}
+
+const fn ram_block(id: AddressSpace) -> Option<RamBlock> {
+    match id {
+        DRAM => Some(RamBlock::Dram),
+        VRAM => Some(RamBlock::Vram),
+        _ => None,
+    }
+}
+
+const fn space_id(space: Space) -> AddressSpace {
+    match space {
+        Space::Arm => ARM60_BUS,
+        Space::Program => DSPP_PROGRAM,
+        Space::Data => DSPP_DATA,
+    }
+}
+
+/// An instruction address that `cpu` can hold.
+fn check_pc(cpu: Cpu, pc: u32) -> Result<(), DebugError> {
+    let valid = match cpu {
+        Cpu::Arm => pc.trailing_zeros() >= 2,
+        Cpu::Dspp => pc < DSPP_WORDS,
+    };
+    valid.then_some(()).ok_or(DebugError::InvalidTarget)
+}
+
+/// The rule of [`DebugState`] that `rule` asks for.
+fn compile(rule: &Rule) -> Result<MachineRule, DebugError> {
+    let cpu = cpu(rule.source)?;
+    let execute = |pc: u32| -> Result<MachineRule, DebugError> {
+        check_pc(cpu, pc)?;
+        Ok(MachineRule {
+            space: match cpu {
+                Cpu::Arm => Space::Arm,
+                Cpu::Dspp => Space::Program,
+            },
+            access: Access::Execute,
+            addresses: pc..=pc,
+            phase: Phase::Pre,
+            value: None,
+            status: None,
+        })
+    };
+    match &rule.selector {
+        RuleSelector::Instruction { pc } => execute(*pc),
+        RuleSelector::Conditional {
+            trigger: RuleTrigger::Pc(pc),
+            options,
+        } if *options == RuleOptions::default() => execute(*pc),
+        RuleSelector::Access {
+            space: AccessSpace::Architectural(id),
+            addresses,
+            kind,
+            lanes: 0,
+            phase,
+            value,
+            status: None,
+            action: RuleAction::Stop,
+        } => {
+            let space = space(*id)?;
+            if space.cpu() != cpu {
+                return Err(DebugError::InvalidTarget);
+            }
+            Ok(MachineRule {
+                space,
+                access: match kind {
+                    AccessKind::Read => Access::Read,
+                    AccessKind::Write => Access::Write,
+                    AccessKind::Execute => Access::Execute,
+                },
+                addresses: address(*addresses.start())?..=address(*addresses.end())?,
+                // An instruction stop always stands before the instruction.
+                phase: match (kind, phase) {
+                    (AccessKind::Execute, _) | (_, AccessPhase::Pre) => Phase::Pre,
+                    (_, AccessPhase::Post) => Phase::Post,
+                },
+                value: value.map(address).transpose()?,
+                status: None,
+            })
+        }
+        _ => Err(DebugError::Unsupported),
+    }
+}
+
+fn stop_detail(stop: &Stop, source: SourceId) -> StopDetail {
+    let event = stop.event;
+    if let Some(step) = stop.step {
+        return StopDetail::Step(match step {
+            Step::Into => StepUnit::Instruction { master: source },
+            Step::Over => StepUnit::Over { master: source },
+            Step::Out => StepUnit::Out { master: source },
+            Step::To(pc) => StepUnit::RunTo { master: source, pc },
+        });
+    }
+    if event.access == Access::Execute {
+        return StopDetail::Instruction { pc: event.address };
+    }
+    StopDetail::Access {
+        space: AccessSpace::Architectural(space_id(event.space)),
+        address: u64::from(event.address),
+        kind: if event.access == Access::Write {
+            AccessKind::Write
+        } else {
+            AccessKind::Read
+        },
+        lanes: match (event.space, event.units) {
+            (Space::Arm, 1) => 8 >> (event.address & 3),
+            (Space::Arm, _) => 15,
+            _ => 3,
+        },
+        phase: if stop.pending {
+            AccessPhase::Pre
+        } else {
+            AccessPhase::Post
+        },
+        value: Some(u64::from(event.value)),
+        status: event.status.map(|status| status as u32),
+    }
+}
+
+impl TdoSession {
+    /// Whether this session lets a debugger in. Every debugger entry asks
+    /// here, except a pause, so a machine that cannot be debugged (such as one
+    /// that runs a fast profile, ADR-0026) is refused in this one place.
+    pub(super) fn admit_debug(&self) -> Result<(), DebugError> {
+        if self.integrity_mode() {
+            return Err(DebugError::Refused);
+        }
+        Ok(())
+    }
+
+    /// Admission of an edit. A movie holds the only inputs of its timeline.
+    fn admit_edit(&self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if self.recording.is_some() || self.playback.is_some() {
+            return Err(DebugError::RefusedBecause(
+                "A 3DO movie is recording or playing.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Edits made by a host or a debugger since power-on.
+    #[must_use]
+    pub const fn outside_writes(&self) -> u64 {
+        self.gate.outside_writes
+    }
+
+    /// Write the frozen bytes back at the start of a field.
+    pub(super) fn apply_freezes(&mut self) {
+        if self.debug.freezes.is_empty() || self.recording.is_some() || self.playback.is_some() {
+            return;
+        }
+        let mut changed = false;
+        for freeze in &self.debug.freezes {
+            let Ok(offset) = u32::try_from(freeze.address) else {
+                continue;
+            };
+            let (ram, base) = if freeze.space == VRAM {
+                (self.system.tdo_vram(), 0x0020_0000)
+            } else {
+                (self.system.tdo_dram(), 0)
+            };
+            let start = offset as usize;
+            if ram.get(start..start + freeze.bytes.len()) != Some(freeze.bytes.as_slice()) {
+                changed |= self.system.tdo_write_host_ram(base + offset, &freeze.bytes);
+            }
+        }
+        if changed {
+            self.gate.record_outside_write();
+        }
+    }
+
+    /// The bytes of a view that a search or a freeze can use.
+    fn storage(&self, space: AddressSpace) -> Result<Cow<'_, [u8]>, DebugError> {
+        match space {
+            DRAM => Ok(Cow::Borrowed(self.system.tdo_dram())),
+            VRAM => Ok(Cow::Borrowed(self.system.tdo_vram())),
+            DSPP_PROGRAM => {
+                let mut bytes = [0; 0x800];
+                self.peek(space, 0, &mut bytes)?;
+                Ok(Cow::Owned(bytes.to_vec()))
+            }
+            ARM60_BUS => Err(DebugError::RefusedBecause(
+                "Use the DRAM or VRAM memory instead of the ARM60 bus.",
+            )),
+            _ => Err(DebugError::InvalidTarget),
+        }
+    }
+
+    fn edited(&mut self, changed: Result<bool, Error>) -> Result<(), DebugError> {
+        if changed.map_err(|error| map_error(&error))? {
+            self.gate.record_outside_write();
+        }
+        Ok(())
+    }
+
+    /// Describe the stops at the current cut.
+    pub(super) fn debug_stops(&self, stops: &[Stop]) -> Vec<DebugStop> {
+        stops
+            .iter()
+            .map(|stop| {
+                let source = match stop.event.space.cpu() {
+                    Cpu::Arm => ARM60,
+                    Cpu::Dspp => DSPP,
+                };
+                DebugStop {
+                    source,
+                    at: stop.event.at,
+                    occurrence: stop.occurrence,
+                    rule_id: stop.rule,
+                    pending: stop.pending,
+                    detail: stop_detail(stop, source),
+                    location: self.location(source).ok(),
+                    activity: None,
+                }
+            })
+            .collect()
+    }
+
+    /// Count a finished field against a pending step. The step that used its
+    /// last one is cancelled, and the stop that says so comes back.
+    pub(super) fn step_limit(&mut self) -> Option<DebugStop> {
+        if !self.debug.state.step_pending() {
+            self.debug.step = None;
+        }
+        let step = self.debug.step.as_mut()?;
+        step.remaining = step.remaining.saturating_sub(1);
+        if step.remaining != 0 {
+            return None;
+        }
+        let step = self.debug.step.take()?;
+        self.debug.state.cancel_step();
+        Some(DebugStop {
+            source: step.source,
+            at: self.cut(),
+            occurrence: 0,
+            rule_id: step.id,
+            pending: false,
+            detail: StopDetail::StepLimit {
+                unit: step.unit,
+                fields: STEP_FIELDS,
+            },
+            location: self.location(step.source).ok(),
+            activity: None,
+        })
+    }
+
+    fn peek_unit(&self, space: Space, address: u32) -> Result<u32, DebugError> {
+        self.debug
+            .state
+            .peek(&self.system, space, address)
+            .map_err(|error| map_error(&error))
+    }
+
+    /// The bytes of the instruction word at `pc`.
+    fn instruction_bytes(&self, cpu: Cpu, pc: u32) -> Result<Vec<u8>, DebugError> {
+        check_pc(cpu, pc)?;
+        match cpu {
+            Cpu::Arm => {
+                let mut bytes = [0; 4];
+                self.peek(ARM60_BUS, u64::from(pc), &mut bytes)?;
+                Ok(bytes.to_vec())
+            }
+            Cpu::Dspp => {
+                let mut bytes = [0; 2];
+                self.peek(DSPP_PROGRAM, u64::from(pc) * 2, &mut bytes)?;
+                Ok(bytes.to_vec())
+            }
+        }
+    }
+
+    fn edit_dspp_program(&mut self, offset: u64, bytes: &[u8]) -> Result<(), DebugError> {
+        let end = offset
+            .checked_add(bytes.len() as u64)
+            .ok_or(DebugError::InvalidTarget)?;
+        if offset % 2 != 0 || bytes.len() % 2 != 0 || end > DSPP_BYTES {
+            return Err(DebugError::InvalidTarget);
+        }
+        let first = u16::try_from(offset / 2).map_err(|_| DebugError::InvalidTarget)?;
+        let mut changed = false;
+        let mut result = Ok(());
+        for (word, pair) in (first..).zip(bytes.chunks_exact(2)) {
+            let value = u16::from_be_bytes([pair[0], pair[1]]);
+            match self
+                .debug
+                .state
+                .write_dspp_program(&mut self.system, word, value)
+            {
+                Ok(new) => changed |= new,
+                Err(error) => {
+                    result = Err(map_error(&error));
+                    break;
+                }
+            }
+        }
+        // One edit, however many words it has.
+        self.edited(Ok(changed))?;
+        result
+    }
+}
+
+impl Probe for TdoSession {
+    fn cpus(&self) -> &[DebugCpu] {
+        &CPUS
+    }
+
+    fn sources(&self) -> &[(SourceId, &'static str)] {
+        &SOURCES
+    }
+
+    fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
+        &SPACES
+    }
+
+    fn memory_len(&self, space: AddressSpace) -> Option<u64> {
+        match space {
+            ARM60_BUS => Some(1 << 32),
+            DSPP_PROGRAM | DSPP_DATA => Some(DSPP_BYTES),
+            DRAM => Some(DRAM_LEN as u64),
+            VRAM => Some(VRAM_LEN as u64),
+            _ => None,
+        }
+    }
+
+    fn editable_spaces(&self) -> Vec<AddressSpace> {
+        [DRAM, VRAM, DSPP_PROGRAM].into()
+    }
+
+    fn ram_write_watch(&self, master: SourceId) -> Option<(RangeInclusive<u64>, u8)> {
+        (master == ARM60).then_some((0..=u64::from(u32::MAX), 0))
+    }
+
+    fn supports_navigation(&self, master: SourceId) -> bool {
+        cpu(master).is_ok()
+    }
+
+    fn steps_fields(&self) -> bool {
+        false
+    }
+
+    fn armed(&self) -> bool {
+        self.debug.state.armed()
+    }
+
+    fn rules(&self) -> Vec<(RuleId, Rule)> {
+        self.debug.rules.clone()
+    }
+
+    fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
+        self.admit_debug()?;
+        let compiled = compile(&rule)?;
+        let id = self
+            .debug
+            .state
+            .set_rule(compiled)
+            .map_err(|error| map_error(&error))?;
+        self.debug.rules.push((id, rule));
+        Ok(id)
+    }
+
+    fn replace_rule(&mut self, id: RuleId, rule: Rule) -> Result<RuleId, DebugError> {
+        self.admit_debug()?;
+        if !self.debug.rules.iter().any(|(known, _)| *known == id) {
+            return Err(DebugError::UnknownRule);
+        }
+        let fresh = self.set_rule(rule)?;
+        self.clear_rule(id)?;
+        Ok(fresh)
+    }
+
+    fn clear_rule(&mut self, id: RuleId) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug
+            .state
+            .clear_rule(id)
+            .map_err(|error| map_error(&error))?;
+        self.debug.rules.retain(|(known, _)| *known != id);
+        Ok(())
+    }
+
+    fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
+        self.admit_debug()?;
+        let (master, step) = match unit {
+            StepUnit::Instruction { master } => (master, Step::Into),
+            StepUnit::Over { master } => (master, Step::Over),
+            StepUnit::Out { master } => (master, Step::Out),
+            StepUnit::RunTo { master, pc } => {
+                check_pc(cpu(master)?, pc)?;
+                (master, Step::To(pc))
+            }
+            _ => return Err(DebugError::Unsupported),
+        };
+        let id = self
+            .debug
+            .state
+            .step(&self.system, cpu(master)?, step)
+            .map_err(|error| map_error(&error))?;
+        self.debug.step = Some(LiveStep {
+            id,
+            unit,
+            source: master,
+            remaining: STEP_FIELDS,
+        });
+        Ok(id)
+    }
+
+    fn pause(&mut self) -> Result<Time, DebugError> {
+        // The host's own pause comes through here, also during a claim.
+        self.debug.state.cancel_step();
+        Ok(self.cut())
+    }
+
+    fn peek(&self, id: AddressSpace, start: u64, out: &mut [u8]) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if let Some(block) = ram_block(id) {
+            let ram = match block {
+                RamBlock::Dram => self.system.tdo_dram(),
+                RamBlock::Vram => self.system.tdo_vram(),
+            };
+            let bytes = usize::try_from(start)
+                .ok()
+                .and_then(|start| ram.get(start..start.checked_add(out.len())?))
+                .ok_or(DebugError::InvalidTarget)?;
+            out.copy_from_slice(bytes);
+            return Ok(());
+        }
+        let space = space(id)?;
+        let len = self.memory_len(id).ok_or(DebugError::InvalidTarget)?;
+        if start
+            .checked_add(out.len() as u64)
+            .is_none_or(|end| end > len)
+        {
+            return Err(DebugError::InvalidTarget);
+        }
+        let mut bytes = Vec::with_capacity(out.len());
+        for offset in (start..len).take(out.len()) {
+            bytes.push(if space == Space::Arm {
+                self.peek_unit(space, address(offset)?)?.to_be_bytes()[3]
+            } else {
+                let word = self.peek_unit(space, address(offset / 2)?)?.to_be_bytes();
+                word[if offset % 2 == 0 { 2 } else { 3 }]
+            });
+        }
+        out.copy_from_slice(&bytes);
+        Ok(())
+    }
+
+    fn registers(&self, master: SourceId) -> Result<Vec<Register>, DebugError> {
+        self.admit_debug()?;
+        let state = &self.debug.state;
+        match cpu(master)? {
+            Cpu::Arm => {
+                let (regs, cpsr) = state
+                    .arm_registers(&self.system)
+                    .map_err(|error| map_error(&error))?;
+                Ok(ARM_REGISTERS
+                    .into_iter()
+                    .zip(regs.into_iter().chain([cpsr]))
+                    .map(|(name, value)| Register {
+                        name,
+                        value: u64::from(value),
+                        bits: 32,
+                    })
+                    .collect())
+            }
+            Cpu::Dspp => {
+                let pc = state
+                    .dspp_instruction(&self.system)
+                    .map_err(|error| map_error(&error))?;
+                let pipe = state
+                    .dspp_registers(&self.system)
+                    .map_err(|error| map_error(&error))?;
+                let (rbase, rmap) = pipe.register_mapping();
+                let acc = u32::from_ne_bytes(pipe.accumulator().to_ne_bytes()) & 0xf_ffff;
+                Ok([
+                    ("PC", u64::from(pc), 10),
+                    ("NR", u64::from(pipe.nr()), 16),
+                    ("SUBR", u64::from(pipe.subr()), 10),
+                    ("RBASE", u64::from(rbase), 8),
+                    ("RMAP", u64::from(rmap), 3),
+                    ("OP_MASK", u64::from(pipe.operand_mask()), 5),
+                    ("ACC", u64::from(acc), 20),
+                    ("FLAGS", u64::from(pipe.flags()), 5),
+                ]
+                .into_iter()
+                .map(|(name, value, bits)| Register { name, value, bits })
+                .collect())
+            }
+        }
+    }
+
+    fn location(&self, master: SourceId) -> Result<Location, DebugError> {
+        self.admit_debug()?;
+        let cpu = cpu(master)?;
+        let state = &self.debug.state;
+        let pc = match cpu {
+            Cpu::Arm => state
+                .arm_instruction(&self.system)
+                .map_err(|error| map_error(&error))?
+                .ok_or(DebugError::Unavailable)?,
+            Cpu::Dspp => state
+                .dspp_instruction(&self.system)
+                .map_err(|error| map_error(&error))?,
+        };
+        let bytes = self.instruction_bytes(cpu, pc).unwrap_or_default();
+        Ok(Location {
+            pc,
+            complete: !bytes.is_empty(),
+            bytes,
+            label: None,
+        })
+    }
+
+    /// The operand words of a DSPP instruction get rows of their own, decoded
+    /// as instructions: how many follow depends on the operand mask at run time.
+    fn listing(
+        &self,
+        master: SourceId,
+        pc: u32,
+        rows: usize,
+    ) -> Result<Vec<ListingLine>, DebugError> {
+        self.admit_debug()?;
+        let cpu = cpu(master)?;
+        let (mut pc, step) = match cpu {
+            Cpu::Arm => (pc & !3, 4),
+            Cpu::Dspp => (pc, 1),
+        };
+        let mut lines = Vec::new();
+        while lines.len() < rows {
+            let bytes = match self.instruction_bytes(cpu, pc) {
+                Ok(bytes) => bytes,
+                Err(error) if lines.is_empty() => return Err(error),
+                Err(_) => break,
+            };
+            let text = self.disassemble(master, pc, &bytes).unwrap_or_default();
+            lines.push(ListingLine {
+                pc,
+                bytes,
+                label: None,
+                text,
+                target: None,
+            });
+            let Some(next) = pc.checked_add(step) else {
+                break;
+            };
+            pc = next;
+        }
+        Ok(lines)
+    }
+
+    fn disassemble(&self, master: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {
+        match cpu(master).ok()? {
+            Cpu::Arm => decode::arm(pc, bytes).map(|row| row.text),
+            Cpu::Dspp => {
+                let word = u16::from_be_bytes(bytes.get(..2)?.try_into().ok()?);
+                Some(decode::dspp(word).text)
+            }
+        }
+    }
+
+    fn last_writer(&self, _storage: AddressSpace, _offset: u64) -> Result<LastWriter, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    fn write(
+        &mut self,
+        _space: AddressSpace,
+        _address: u64,
+        _lanes: u8,
+        _value: u64,
+        _at: Time,
+    ) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    fn write_bytes(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+        at: Time,
+    ) -> Result<(), DebugError> {
+        self.admit_edit()?;
+        if at != self.cut() {
+            return Err(DebugError::InvalidTarget);
+        }
+        self.edit_memory(space, address, bytes)
+    }
+
+    fn edit_memory(
+        &mut self,
+        id: AddressSpace,
+        start: u64,
+        bytes: &[u8],
+    ) -> Result<(), DebugError> {
+        self.admit_edit()?;
+        if let Some(block) = ram_block(id) {
+            let offset = usize::try_from(start).map_err(|_| DebugError::InvalidTarget)?;
+            let changed = self
+                .debug
+                .state
+                .write_ram(&mut self.system, block, offset, bytes);
+            return self.edited(changed);
+        }
+        match space(id)? {
+            Space::Arm => {
+                let changed =
+                    self.debug
+                        .state
+                        .write_arm_ram(&mut self.system, address(start)?, bytes);
+                self.edited(changed)
+            }
+            Space::Program => self.edit_dspp_program(start, bytes),
+            Space::Data => Err(DebugError::RefusedBecause(
+                "The DSPP data addresses are read-only here.",
+            )),
+        }
+    }
+
+    fn poke_registers(&mut self, pokes: &[RegisterPoke]) -> Result<(), DebugError> {
+        self.admit_edit()?;
+        let mut values = Vec::with_capacity(pokes.len());
+        for poke in pokes {
+            if cpu(poke.master)? != Cpu::Arm {
+                return Err(DebugError::RefusedBecause(
+                    "The DSPP registers are read-only here.",
+                ));
+            }
+            let index = ARM_REGISTERS
+                .iter()
+                .position(|name| *name == poke.name)
+                .ok_or(DebugError::InvalidTarget)?;
+            values.push((index, address(poke.value)?));
+        }
+        let changed = self.debug.state.poke_arm(&mut self.system, &values);
+        self.edited(changed)
+    }
+
+    fn memory_search_start(
+        &mut self,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_debug()?;
+        let search = Search::start(request, self.cut(), &self.storage(request.space)?)?;
+        let summary = search.summary();
+        self.debug.search = Some(search);
+        Ok(summary)
+    }
+
+    fn memory_search_refine(
+        &mut self,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_debug()?;
+        let mut search = self.debug.search.take().ok_or(DebugError::Unavailable)?;
+        let result = self
+            .storage(search.space())
+            .and_then(|storage| search.refine(refinement, self.cut(), &storage));
+        self.debug.search = Some(search);
+        result
+    }
+
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        self.admit_debug()?;
+        self.debug
+            .search
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .page(offset, limit)
+    }
+
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.search = None;
+        Ok(())
+    }
+
+    fn freeze_memory_search_result(
+        &mut self,
+        revision: &MemorySearchRevision,
+        address: u64,
+    ) -> Result<u64, DebugError> {
+        self.admit_debug()?;
+        let search = self.debug.search.as_ref().ok_or(DebugError::Unavailable)?;
+        let space = search.space();
+        let len = search.verify_freeze(revision, self.cut(), address, &self.storage(space)?)?;
+        self.add_freeze(space, address, len)
+    }
+
+    fn add_freeze(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        len: u64,
+    ) -> Result<u64, DebugError> {
+        self.admit_edit()?;
+        if space == DSPP_PROGRAM {
+            return Err(DebugError::RefusedBecause(
+                "A freeze works on DRAM and VRAM only.",
+            ));
+        }
+        let start = usize::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+        let len = usize::try_from(len)
+            .ok()
+            .filter(|len| (1..=MAX_FREEZE_BYTES).contains(len))
+            .ok_or(DebugError::InvalidTarget)?;
+        let end = start.checked_add(len).ok_or(DebugError::InvalidTarget)?;
+        let bytes = self
+            .storage(space)?
+            .get(start..end)
+            .ok_or(DebugError::InvalidTarget)?
+            .to_vec();
+        let debug = &mut self.debug;
+        let frozen: usize = debug.freezes.iter().map(|entry| entry.bytes.len()).sum();
+        if debug.freezes.len() >= MAX_FREEZE_ENTRIES || frozen + len > MAX_FREEZE_BYTES {
+            return Err(DebugError::QueueFull);
+        }
+        let id = debug
+            .next_freeze
+            .checked_add(1)
+            .ok_or(DebugError::QueueFull)?;
+        debug.next_freeze = id;
+        debug.freezes.push(FreezeEntry {
+            id,
+            space,
+            address,
+            bytes,
+        });
+        Ok(id)
+    }
+
+    fn remove_freeze(&mut self, id: u64) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let freezes = &mut self.debug.freezes;
+        let index = freezes
+            .iter()
+            .position(|entry| entry.id == id)
+            .ok_or(DebugError::InvalidTarget)?;
+        freezes.remove(index);
+        Ok(())
+    }
+
+    fn freezes(&self) -> Vec<FreezeEntry> {
+        self.debug.freezes.clone()
+    }
+
+    fn clear_freezes(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.freezes.clear();
+        Ok(())
+    }
+
+    fn trace_cpus(&self) -> TraceCpuMask {
+        ARM60_TRACE.union(DSPP_TRACE)
+    }
+
+    fn trace_config(&self) -> Option<TraceConfig> {
+        self.debug.trace.as_ref().map(TraceBuffer::config)
+    }
+
+    fn set_trace_logging(&mut self, config: Option<TraceConfig>) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let supported = self.trace_cpus();
+        let debug = &mut self.debug;
+        let Some(config) = config else {
+            if let Some(trace) = debug.trace.take() {
+                debug.next_seq = trace.next_seq();
+                debug.epoch = debug.epoch.wrapping_add(1);
+            }
+            return Ok(());
+        };
+        if !config.is_valid_for(supported) {
+            return Err(DebugError::InvalidTarget);
+        }
+        let epoch = debug.epoch.wrapping_add(1);
+        if let Some(trace) = &mut debug.trace {
+            if trace.reconfigure(config, epoch) {
+                debug.epoch = epoch;
+            }
+        } else {
+            debug.trace = Some(TraceBuffer::new(config, epoch, debug.next_seq));
+            debug.epoch = epoch;
+        }
+        Ok(())
+    }
+
+    fn trace_log(&self) -> Result<TraceLogView, DebugError> {
+        self.admit_debug()?;
+        Ok(self
+            .debug
+            .trace
+            .as_ref()
+            .map_or_else(TraceLogView::default, TraceBuffer::view))
+    }
+
+    fn clear_trace_log(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if self.debug.trace.is_none() {
+            return Err(DebugError::Unavailable);
+        }
+        self.debug.clear_trace();
+        Ok(())
+    }
+}
