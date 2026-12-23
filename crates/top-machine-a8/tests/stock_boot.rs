@@ -176,7 +176,9 @@ fn assert_screen(system: &mut System<A8>) {
 /// The firmware in `TOP_A8_FIRMWARE_DIR`, or a printed SKIP.
 fn stock_images() -> Option<RomImages> {
     let Some(directory) = env::var_os(FIRMWARE) else {
-        writeln!(io::stderr(), "SKIP Atari XEGS stock boot: set {FIRMWARE} to the directory holding combined XEGS firmware ({COMBINED_SHA1}) or its OS, BASIC and game slices").unwrap();
+        // Written to the handle, because the test harness hides `eprintln!` of a passing test.
+        let mut stderr = io::stderr();
+        writeln!(stderr, "SKIP Atari XEGS stock boot: set {FIRMWARE} to the directory holding combined XEGS firmware ({COMBINED_SHA1}) or its OS, BASIC and game slices").unwrap();
         return None;
     };
     Some(images(Path::new(&directory)))
