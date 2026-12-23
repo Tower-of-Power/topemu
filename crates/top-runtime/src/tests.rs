@@ -1383,6 +1383,16 @@ fn scan_identifies_renamed_files_with_or_without_a_dat() {
     fs::write(subdir.join("notes.txt"), b"abc").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(&scratch.0, subdir.join("loop")).unwrap();
+    #[cfg(unix)]
+    {
+        let links = Scratch::new();
+        std::os::unix::fs::symlink(subdir.join("renamed.BIN"), links.0.join("link.bin")).unwrap();
+        std::os::unix::fs::symlink(links.0.join("none"), links.0.join("broken.md")).unwrap();
+        let found = scan(&links.0, &GameDb::default()).unwrap();
+        assert!(found.skipped.is_empty());
+        assert_eq!(found.files.len(), 1);
+        assert_eq!(found.files[0].path, links.0.join("link.bin"));
+    }
     let mut db = GameDb::default();
     let unknown = scan(&scratch.0, &db).unwrap().files;
     assert_eq!(unknown.len(), 2);

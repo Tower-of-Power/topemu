@@ -333,6 +333,7 @@ pub(crate) fn load_state(server: &mut Server, args: &Args) -> Result<Output> {
     session.machine.load_state(state)?;
     session.frame = frame;
     session.stopped = None;
+    session.forget_condition_faults();
     session.seen.clear();
     Ok(session.status().into())
 }

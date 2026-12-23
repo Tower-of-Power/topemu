@@ -379,6 +379,22 @@ fn nes_session_cheats_track_outside_writes_and_respect_integrity_claims() {
     assert!(claimed.cheats().is_empty());
 }
 
+#[test]
+fn switching_cheats_on_or_off_ends_the_recording() {
+    let rom = banked_board_rom(1, 0x07);
+    let ram = top_cheats::Patches::from_patches([top_cheats::Patch::RamByte {
+        address: 0x10,
+        value: 5,
+    }]);
+    let mut session = NesSession::boot(NesConfig::ntsc(), &rom, NonZeroU64::MIN).unwrap();
+    let none = top_cheats::Patches::new;
+    for (set, kept) in [(none(), true), (ram, false), (none(), false)] {
+        session.begin_movie().unwrap();
+        session.set_cheats(set);
+        assert_eq!(session.finish_movie().is_some(), kept);
+    }
+}
+
 fn banked_board_rom(mapper: u8, prg_ram_byte: u8) -> Vec<u8> {
     const PRG_LEN: usize = 32 * 1024;
     let mut image = vec![0; 16 + PRG_LEN];

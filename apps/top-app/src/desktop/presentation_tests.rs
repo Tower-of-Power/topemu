@@ -297,6 +297,41 @@ fn video_page_names_the_renderer_and_why_vsync_is_not_locking() {
 }
 
 #[test]
+fn the_custom_shader_file_persists_and_its_error_reaches_the_video_page() {
+    use crate::shading::CUSTOM;
+    let scratch = Scratch::new("desktop-custom-shader");
+    let root = scratch.0.join("config");
+    let mut app = desktop(&root);
+    let file = |page: top_ui::settings::VideoPage| page.shader_file.unwrap();
+    assert!(file(app.video_page()).path.is_none());
+
+    let preset = scratch.0.join("mine.slangp");
+    app.set_shader_file(Some(preset.clone()));
+    assert_eq!(
+        file(app.video_page()).path,
+        Some(preset.display().to_string())
+    );
+    let reopened = ConfigFile::open(root.join("config.toml")).unwrap();
+    assert_eq!(reopened.settings.shader_file.as_ref(), Some(&preset));
+    drop(reopened);
+
+    // A preset that was turned off says why, and only for this choice.
+    app.shader_off = Some(("scale4x", "Too slow.".into()));
+    assert!(file(app.video_page()).error.is_none());
+    app.shader_off = Some((CUSTOM, "Line 3 is wrong.".into()));
+    assert_eq!(
+        file(app.video_page()).error.as_deref(),
+        Some("Line 3 is wrong.")
+    );
+
+    // Choosing a file, the same one too, tries again.
+    app.set_shader_file(Some(preset));
+    assert!(app.shader_off.is_none());
+    app.settings_edit(SettingsEdit::ClearShaderFile, &[]);
+    assert!(file(app.video_page()).path.is_none());
+}
+
+#[test]
 fn the_vsync_toggle_persists_and_reaches_the_video_page() {
     let scratch = Scratch::new("desktop-vsync-toggle");
     let root = scratch.0.join("config");
