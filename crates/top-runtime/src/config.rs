@@ -7,6 +7,8 @@ mod games;
 mod layout;
 #[cfg(test)]
 mod living_room_tests;
+#[cfg(test)]
+mod preserve_tests;
 mod region;
 
 use crate::{
@@ -181,6 +183,10 @@ pub struct Config {
     /// Lock the picture to the display's refresh when the presenter can.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub vsync: bool,
+    /// The preset file the shader choice `custom` draws with. Only the
+    /// desktop host reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shader_file: Option<PathBuf>,
     /// Interface language: a BCP 47 tag such as "pt-BR", or empty for Auto
     /// (follow the system). Only the desktop host reads it; the runtime
     /// stores the text and never interprets it (ADR-0023).
@@ -313,6 +319,7 @@ impl Default for Config {
             audio_device: String::new(),
             audio_latency_ms: 0,
             vsync: true,
+            shader_file: None,
             language: String::new(),
             start_in_living_room: false,
             living_room_sounds: false,
@@ -668,7 +675,9 @@ impl ConfigFile {
                 };
                 layers.push((layout, bindings, game_bindings));
             }
+            let written = fields.clone();
             file.settings = fields.try_into().map_err(invalid)?;
+            restore_untyped(&mut file.settings, &written);
             if file.settings.version > current_version() {
                 file.warnings
                     .push(ConfigWarning::NewerVersion(file.settings.version));
@@ -699,8 +708,11 @@ impl ConfigFile {
             };
             let mut kept = Vec::new();
             for (index, row) in rows.into_iter().enumerate() {
-                match row.clone().try_into() {
-                    Ok(row) => kept.push(row),
+                match row.clone().try_into::<RowOverride>() {
+                    Ok(mut read) => {
+                        restore(&mut read.extra, row.as_table());
+                        kept.push(read);
+                    }
                     Err(reason) => {
                         self.warnings.push(ConfigWarning::GameBinding {
                             game: game.clone(),
@@ -716,8 +728,11 @@ impl ConfigFile {
         }
         if let Some(bindings) = bindings {
             for (index, row) in bindings.into_iter().enumerate() {
-                match row.clone().try_into() {
-                    Ok(binding) => self.settings.bindings_mut(layout).push(binding),
+                match row.clone().try_into::<Binding>() {
+                    Ok(mut read) => {
+                        restore(&mut read.extra, row.as_table());
+                        self.settings.bindings_mut(layout).push(read);
+                    }
                     Err(reason) => {
                         self.warnings.push(ConfigWarning::Binding {
                             row: index + 1,
@@ -833,34 +848,26 @@ impl ConfigFile {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)] // One entry per controller layout.
+    /// Whether the file already holds these settings. NaN never equals
+    /// itself, so settings that compare unequal are compared as written.
+    fn unchanged(&self) -> io::Result<bool> {
+        let Some(saved) = &self.saved else {
+            return Ok(false);
+        };
+        Ok(*saved == self.settings
+            || toml::to_string(saved).map_err(invalid)?
+                == toml::to_string(&self.settings).map_err(invalid)?)
+    }
+
     fn queue_save(&mut self, preserve_defaults: bool) -> io::Result<bool> {
         let worker = self.worker.as_ref().ok_or_else(|| worker_gone(()))?;
-        if !self.split_needed && self.saved.as_ref() == Some(&self.settings) {
+        if !self.split_needed && self.unchanged()? {
             return Ok(false);
         }
-        let mut fields = toml::Table::try_from(&self.settings).map_err(invalid)?;
-        // Older configs inherit the defaults for new systems without writing
-        // their binding tables during an unrelated edit.
-        for layout in [
-            Layout::MasterSystem,
-            Layout::GameGear,
-            Layout::NeoGeoCd,
-            Layout::Atari2600,
-            Layout::NeoGeoPocket,
-            Layout::NeoGeo,
-            Layout::GameBoy,
-            Layout::GameBoyAdvance,
-            Layout::Lynx,
-            Layout::Snes,
-            Layout::Libretro,
-            Layout::Nes,
-            Layout::PcEngine,
-            Layout::Atari7800,
-            Layout::PcFx,
-            Layout::Atari5200,
-            Layout::Jaguar,
-        ] {
+        let mut fields = encode(&self.settings)?;
+        // A file without a system's binding rows inherits its defaults, and
+        // an unrelated edit does not write them.
+        for layout in Layout::ALL {
             let (key, _) = layout.config_keys();
             if !self.document.contains_key(key)
                 && self.settings.bindings(layout) == layout.defaults()
@@ -878,7 +885,7 @@ impl ConfigFile {
         // An omitted entry already inherits its default. Keep it omitted
         // when an edit elsewhere leaves that inherited value alone.
         if preserve_defaults && let Some(saved) = &self.saved {
-            let previous = toml::Table::try_from(saved).map_err(invalid)?;
+            let previous = encode(saved)?;
             fields.retain(|key, value| {
                 self.document.contains_key(key) || previous.get(key) != Some(value)
             });
@@ -949,6 +956,36 @@ impl ConfigFile {
             superseded,
         });
         Ok(true)
+    }
+}
+
+/// The settings as TOML values. This goes through text because
+/// `Table::try_from` turns a date into a table under a private key.
+fn encode(settings: &Config) -> io::Result<toml::Table> {
+    toml::from_str(&toml::to_string(settings).map_err(invalid)?).map_err(invalid)
+}
+
+/// Put back the values of the untyped tables as the file has them.
+/// Deserializing from a `toml::Table` hands their dates over as strings.
+fn restore_untyped(settings: &mut Config, written: &toml::Table) {
+    let table = |key: &str| written.get(key).and_then(toml::Value::as_table);
+    restore(&mut settings.extra, Some(written));
+    restore(&mut settings.bios, table("bios"));
+    restore(&mut settings.library_view, table("library_view"));
+    restore(
+        &mut settings.retroachievements.extra,
+        table("retroachievements"),
+    );
+    restore(&mut settings.libretro.extra, table("libretro"));
+}
+
+/// Give each entry of `read` its value in `written`, the table it came from.
+fn restore(read: &mut toml::Table, written: Option<&toml::Table>) {
+    let Some(written) = written else { return };
+    for (key, value) in read.iter_mut() {
+        if let Some(original) = written.get(key) {
+            value.clone_from(original);
+        }
     }
 }
 

@@ -34,4 +34,4 @@ Run a writer on one CPU and a tight reader on the other. Sweep flag byte writes,
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour). ADR-0002 §3.2 is the model rule for an exact coincidence: the sample sees the prior state. It is not a measured hold time.
+The current choice is implemented in `crates/top-core/src/mcd/mod.rs` (`Unknown::MailboxRace`). ADR-0002 §3.2 is the model rule for an exact coincidence: the sample sees the prior state. It is not a measured hold time.

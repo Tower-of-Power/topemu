@@ -20,7 +20,7 @@ use crate::{Play, RunOutcome, System};
 
 const PROFILE: TdoProfile = TdoProfile::Fz1Usa;
 const RACE_CHECKPOINT: u32 = 2880;
-const RACE_VID2: u64 = 0x6218_b0c9_efba_861a;
+const RACE_VID2: u64 = 0x1109_0854_6fff_1966;
 const RACE_FIELDS: u32 = 90;
 
 // Host RetroPad bits, mapped onto the retail 3DO pad.
@@ -101,7 +101,7 @@ fn fz1_usa_stock_bios_roadrash_milestone_d() {
         let raw = profiles.image(PROFILE).unwrap();
         assert_eq!(raw, system.tdo_nvram());
         let nvram = xxh64(0, raw);
-        assert_eq!(nvram, 0xf997_4309_7774_fc4d, "epoch 16 NVRAM, held={held}");
+        assert_eq!(nvram, 0xf997_4309_7774_fc4d, "epoch 17 NVRAM, held={held}");
         let restored = profiles
             .power_on(
                 TdoConfig::stock(PROFILE),
@@ -118,24 +118,24 @@ fn fz1_usa_stock_bios_roadrash_milestone_d() {
     };
     let neutral = run(false);
     let controlled = run(true);
-    // ADR-0026 GAME1 fixed points at field 2970, measured in epoch 16.
+    // ADR-0026 GAME1 fixed points at field 2970, measured in epoch 17.
     assert_eq!(
         (neutral.vid2, neutral.aud1, neutral.file),
         (
-            0x78c8_c806_86c7_2e34,
-            0xf9df_216c_18df_5db2,
-            0x1578_9755_842c_aa72
+            0x663c_5896_e5f4_403e,
+            0xfda3_d8ea_23ef_f1e7,
+            0x31e2_02fd_3920_af25
         ),
-        "epoch 16 neutral race"
+        "epoch 17 neutral race"
     );
     assert_eq!(
         (controlled.vid2, controlled.aud1, controlled.file),
         (
-            0xcc65_5273_b14a_b404,
-            0x42af_cd50_5d37_7c2c,
-            0x4006_909b_6a01_bc2a
+            0x562f_2399_0be8_2d91,
+            0x2a06_5b69_ea9f_1c3f,
+            0xb65b_1aec_8be8_3059
         ),
-        "epoch 16 controlled race"
+        "epoch 17 controlled race"
     );
     assert_ne!(controlled.vid2, neutral.vid2);
     assert_ne!(controlled.aud1, neutral.aud1);
@@ -281,26 +281,26 @@ fn fz1_usa_stock_bios_nfs_gameplay() {
             disc_env: "TOP_3DO_NFS_DISC",
             disc_sha256: "f852481f203c60c4b648d510d6adcd2f1e7a4551ac1da1d5df31f55e7f8660ee",
             checkpoint: 2640,
-            checkpoint_vid2: 0x71f8_eecc_40d8_f779,
+            checkpoint_vid2: 0x35c9_f404_556d_b400,
             branch_fields: 90,
             expected: [
                 FieldEvidence {
-                    vid2: 0x5712_5ad9_a851_579c,
-                    visible_dots: 152_766,
-                    aud1: 0x9634_b73d_53cb_c9a7,
+                    vid2: 0xe42e_125b_67a7_4bb9,
+                    visible_dots: 153_403,
+                    aud1: 0x9f7a_125a_edb9_9eb4,
                     first_sample: Some(2_185_385),
                     samples: 799,
                     active_samples: 799,
-                    file: 0xcb33_5640_46f3_eaf4,
+                    file: 0x45b3_0f5f_8a8a_8249,
                 },
                 FieldEvidence {
-                    vid2: 0x052f_5c6f_fa60_cc29,
-                    visible_dots: 152_766,
-                    aud1: 0x3eea_4989_7fd1_2292,
+                    vid2: 0x4f04_cb52_8a0b_1a74,
+                    visible_dots: 153_403,
+                    aud1: 0x42af_936e_aba6_4038,
                     first_sample: Some(2_185_385),
                     samples: 799,
                     active_samples: 799,
-                    file: 0xc5c1_af4b_9f72_ac68,
+                    file: 0xea87_6bc1_4c70_19a3,
                 },
             ],
             pbus: [&[0x80, 0x00], &[0x85, 0x00]],
@@ -330,26 +330,26 @@ fn fz1_usa_stock_bios_maddog_gameplay() {
             disc_env: "TOP_3DO_MADDOG_DISC",
             disc_sha256: "118f9bf87a06a0f617c518411dcb54292697aea0d12fc65fd7f68e7a96792289",
             checkpoint: 1200,
-            checkpoint_vid2: 0x7d23_3f43_dcae_0e69,
+            checkpoint_vid2: 0xabda_e1dc_d9a2_9c5a,
             branch_fields: 90,
             expected: [
                 FieldEvidence {
-                    vid2: 0x9b9c_a467_ba53_ce63,
-                    visible_dots: 151_934,
-                    aud1: 0x5af4_e305_0652_7bc8,
+                    vid2: 0x7f1a_b977_443b_d85c,
+                    visible_dots: 151_297,
+                    aud1: 0xbfca_4d68_19c2_c500,
                     first_sample: Some(1_032_233),
                     samples: 799,
-                    active_samples: 799,
-                    file: 0xc729_387a_777f_6102,
+                    active_samples: 798,
+                    file: 0x0369_30ce_4943_1c40,
                 },
                 FieldEvidence {
-                    vid2: 0x1155_8147_cef5_1c3e,
-                    visible_dots: 151_934,
-                    aud1: 0x3b9c_c153_9b15_4530,
+                    vid2: 0xb916_2dd8_8043_9073,
+                    visible_dots: 151_054,
+                    aud1: 0xa5c5_6d20_df8c_df07,
                     first_sample: Some(1_032_233),
                     samples: 799,
-                    active_samples: 799,
-                    file: 0x0dad_d7bf_7e9e_3791,
+                    active_samples: 798,
+                    file: 0x7db0_bbc5_5e7d_b6da,
                 },
             ],
             pbus: [
@@ -377,33 +377,33 @@ fn fz1_usa_stock_bios_ssf2t_gameplay() {
     const R: u16 = 1 << 11;
     // Physical X exits the animated logo. A selects Super Battle, Turbo 1,
     // and Ryu. The retail fighting stick is connected at the title menu.
-    // This route starts a human-controlled Ryu–Ken match on epoch 16.
+    // This route starts a human-controlled Ryu–Ken match on epoch 17.
     const PRESSES: &[(u32, u16)] = &[(3242, X_STOP), (3422, A), (3660, A), (3962, A)];
     run_gameplay_gate(
         &GameplayGate {
             disc_env: "TOP_3DO_SSF2T_DISC",
             disc_sha256: "be7fa7077f08f9763a2446673505bbeb629d597b62835e71cd5f3603201b3ecb",
             checkpoint: 5220,
-            checkpoint_vid2: 0xb4fd_ca84_6b8a_6c1c,
+            checkpoint_vid2: 0x6090_7b8a_7483_9f48,
             branch_fields: 120,
             expected: [
                 FieldEvidence {
-                    vid2: 0xa6b7_6714_16a7_2358,
-                    visible_dots: 132_953,
-                    aud1: 0x523e_aace_d164_650c,
+                    vid2: 0x1b00_911e_8d6f_fe2c,
+                    visible_dots: 130_404,
+                    aud1: 0x1cab_31b6_3213_35ed,
                     first_sample: Some(4_275_473),
                     samples: 799,
                     active_samples: 799,
-                    file: 0x8b93_b664_d02f_9401,
+                    file: 0xc8f8_b626_079a_19b7,
                 },
                 FieldEvidence {
-                    vid2: 0x4a36_c344_9590_b2bc,
-                    visible_dots: 132_953,
-                    aud1: 0x0e65_bbe7_693a_fff9,
+                    vid2: 0xdba6_52c7_99d2_4fee,
+                    visible_dots: 130_404,
+                    aud1: 0x8a28_3594_da98_411a,
                     first_sample: Some(4_275_473),
                     samples: 799,
                     active_samples: 799,
-                    file: 0x4b8d_d864_d6db_e528,
+                    file: 0x7b36_99a2_14d9_03ba,
                 },
             ],
             pbus: [&[0x80, 0x00], &[0x80, 0x4c]],
@@ -498,7 +498,7 @@ fn run_gameplay_gate(
         assert!(system.tdo_set_controller(0, Some(branch_input(gate.branch_fields - 1, held))));
         let start = file_bytes(&system);
         let actual = capture_field(&mut system, &mut arena, FieldRun::Uninterrupted);
-        assert_eq!(actual, gate.expected[usize::from(held)], "epoch 16 gameplay, held={held}");
+        assert_eq!(actual, gate.expected[usize::from(held)], "epoch 17 gameplay, held={held}");
         for mode in [FieldRun::Split, FieldRun::Restored] {
             system.tdo_load_file(&start, &mut tools).unwrap();
             assert_eq!(capture_field(&mut system, &mut arena, mode), actual);
