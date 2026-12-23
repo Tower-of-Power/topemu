@@ -311,6 +311,9 @@ impl NesMachine {
             .restore(&src.cpu)
             .expect("validated Ricoh CPU snapshot");
         self.ppu.state = src.ppu;
+        if let Some(extra) = &mut self.extra_sprites {
+            extra.clear();
+        }
         self.apu
             .restore(&src.apu)
             .expect("validated NES APU snapshot");

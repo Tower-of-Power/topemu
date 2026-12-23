@@ -127,6 +127,33 @@ fn rewind_and_prediction_keep_the_authoritative_cut_and_digests() {
 }
 
 #[test]
+fn a_rewind_cut_keeps_the_picture_as_packed_codes() {
+    let mut session = fixture(|_| {});
+    assert!(session.configure_rewind(8 << 20, 4));
+    run(&mut session);
+    let shown = session.retained_picture().unwrap();
+    let pixels = shown.pixels.to_vec();
+    let shape = (shown.width, shown.height, shown.pitch, shown.field.copied());
+
+    let capture = session.capture_rewind().unwrap().unwrap();
+    let codes = session.picture.codes.clone();
+    let raw = session.rewind_storage().1;
+    assert!(session.accept_rewind(capture.compress().unwrap()));
+    let packed = session.rewind_storage().1;
+    assert!(packed + 2 * codes.len() < raw, "{packed} of {raw}");
+
+    run(&mut session);
+    session.rewind(1).unwrap();
+    assert!(session.picture.codes == codes);
+    let back = session.retained_picture().unwrap();
+    assert_eq!(
+        (back.width, back.height, back.pitch, back.field.copied()),
+        shape
+    );
+    assert!(back.pixels == pixels.as_slice());
+}
+
+#[test]
 fn file_and_positional_refusals_are_atomic() {
     for context in [StateContext::File, StateContext::SameBinary] {
         let mut original = fixture(|_| {});
