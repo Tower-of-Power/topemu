@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Passive guest fault controls and retained findings.
+//!
+//! [`show`] has a button that starts and stops the detectors. [`show_open`] has none: the
+//! host starts them when the page opens and stops them when it closes.
 
 use egui::Ui;
 use top_host_api::{GuestFaultsView, WorkspaceCommand as Action, guest};
@@ -105,6 +108,44 @@ pub(super) fn show(
             let notice = guest::notice(found);
             notice_row(ui, notice.title, &notice.body, "Copy prompt", prompt);
         }
+    }
+    action
+}
+
+/// The page of a family whose detectors run while it is open.
+pub(super) fn show_open(
+    ui: &mut Ui,
+    view: Option<&GuestFaultsView>,
+    clear: &Action,
+) -> Option<Action> {
+    let mut action = None;
+    ui.horizontal_wrapped(|ui| {
+        if view.is_some() && ui.button(t!("debug-guest-fault-again")).clicked() {
+            action = Some(clear.clone());
+        }
+        ui.weak(t!("debug-guest-fault-open"));
+    });
+    let Some(view) = view else {
+        return action;
+    };
+    if !view.ram_armed {
+        ui.weak(t!("debug-guest-fault-no-ram"));
+    }
+    if view.found.is_empty() {
+        ui.label(t!("debug-guest-fault-empty"));
+    }
+    for found in &view.found {
+        let notice = guest::notice(found);
+        let copy = t!("shell-guest-copy-prompt");
+        notice_row(ui, notice.title, &notice.body, &copy, || {
+            guest::prompt(
+                found,
+                &guest::PromptContext {
+                    rom_sha1: None,
+                    symbol: &|_, _| None,
+                },
+            )
+        });
     }
     action
 }
