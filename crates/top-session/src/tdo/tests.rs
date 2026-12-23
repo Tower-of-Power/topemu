@@ -834,29 +834,34 @@ fn portfolio_swi_and_guest_faults_share_retained_execution() {
 fn reference_line_firmware(pal: bool, hdelay: u32, lead: u32, rows: u32) -> TdoFirmware {
     const BITMAP: u32 = 1 << 21;
     let program = [
-        0xe28f_803c_u32,      // adr r8, consts
-        0xe8b8_00cf,          // ldmia r8!, {r0-r3, r6, r7}
-        0xe480_2004,          // fill: str r2, [r0], #4
-        0xe150_0001,          // cmp r0, r1
-        0x3aff_fffc,          // blo fill
-        0xe1a0_4003,          // mov r4, r3
-        0xe3a0_5028,          // mov r5, #40
-        0xe498_2004,          // copy: ldr r2, [r8], #4
-        0xe484_2004,          // str r2, [r4], #4
-        0xe255_5001,          // subs r5, r5, #1
-        0x1aff_fffb,          // bne copy
-        0xe3a0_1634,          // mov r1, #0x03400000
+        0xe28f_f403_u32, // add pc, pc, #0x03000000 ; the first DRAM write drops the overlay
+        0xe1a0_0000,     // nop
+        0xe28f_8048,     // adr r8, consts
+        0xe8b8_00cf,     // ldmia r8!, {r0-r3, r6, r7}
+        0xe1a0_9002,     // mov r9, r2
+        0xe1a0_a002,     // mov r10, r2
+        0xe1a0_b002,     // mov r11, r2
+        0xe8a0_0e04,     // fill: stmia r0!, {r2, r9-r11}
+        0xe150_0001,     // cmp r0, r1
+        0x3aff_fffc,     // blo fill
+        0xe1a0_4003,     // mov r4, r3
+        0xe3a0_5028,     // mov r5, #40
+        0xe498_2004,     // copy: ldr r2, [r8], #4
+        0xe484_2004,     // str r2, [r4], #4
+        0xe255_5001,     // subs r5, r5, #1
+        0x1aff_fffb,     // bne copy
+        0xe3a0_1634,     // mov r1, #0x03400000
         0xe3a0_2000 | hdelay, // mov r2, #hdelay
-        0xe581_2080,          // str r2, [r1, #0x80] ; HDELAY
-        0xe586_3580,          // str r3, [r6, #0x580]
-        0xe586_7008,          // str r7, [r6, #8]
-        0xeaff_fffe,          // b .
-        0x0020_0000,          // framebuffer
-        0x0024_0000,          // framebuffer end
-        0x7fff_7fff,          // white
-        0x0025_0000,          // display list
-        0x0330_0000,          // MADAM
-        0x0000_6000,          // MCTL: CLUT and video DMA
+        0xe581_2080,     // str r2, [r1, #0x80] ; HDELAY
+        0xe586_3580,     // str r3, [r6, #0x580]
+        0xe586_7008,     // str r7, [r6, #8]
+        0xeaff_fffe,     // b .
+        0x0020_0000,     // framebuffer
+        0x0024_0000,     // framebuffer end
+        0x7fff_7fff,     // white
+        0x0025_0000,     // display list
+        0x0330_0000,     // MADAM
+        0x0000_6000,     // MCTL: CLUT and video DMA
     ];
     let (modulo, wide) = if pal { (1 << 23, 1 << 27) } else { (0, 0) };
     let mut words = program.to_vec();
@@ -874,6 +879,21 @@ fn reference_line_firmware(pal: bool, hdelay: u32, lead: u32, rows: u32) -> TdoF
         ]);
     }
     firmware(&words)
+}
+
+/// Runs until the boot code has installed its display list, then one more
+/// whole field.
+fn show_picture(session: &mut TdoSession) {
+    let lit = |session: &mut TdoSession| {
+        let _ = run(session, ExecutionPhase::Retained);
+        let picture = session.retained_picture().unwrap();
+        picture.pixels.chunks_exact(4).any(|dot| dot[0] != 0)
+    };
+    assert!(
+        (0..60).any(|_| lit(session)),
+        "the display list never showed"
+    );
+    assert!(lit(session));
 }
 
 #[test]
@@ -894,21 +914,23 @@ fn the_picture_is_the_active_area_without_the_reference_line() {
                 None,
             )
             .unwrap();
-            for _ in 0..12 {
-                let _ = run(&mut session, ExecutionPhase::Retained);
-            }
+            show_picture(&mut session);
             for _field in 0..2 {
                 let _ = run(&mut session, ExecutionPhase::Retained);
                 let picture = session.retained_picture().unwrap();
                 assert_eq!(picture.width, u32::from(width));
                 assert_eq!(picture.height, u32::from(height));
                 let pitch = usize::from(width) * 4;
+                let lit = |row: &[u8]| row.chunks_exact(4).any(|dot| dot[0] != 0);
+                let mut rows = picture.pixels.chunks_exact(pitch);
+                let first = rows.clone().position(lit);
+                let last = rows.rposition(lit);
                 for (y, row) in picture.pixels.chunks_exact(pitch).enumerate() {
                     let edge = y == 0 || y + 1 == usize::from(height);
                     let lit = !(short == 1 && edge);
                     assert!(
                         row.chunks_exact(4).all(|dot| (dot[0] != 0) == lit),
-                        "{profile:?} short {short} row {y}"
+                        "{profile:?} short {short} row {y}, lit rows {first:?} to {last:?}"
                     );
                 }
             }
@@ -934,9 +956,7 @@ fn a_picture_that_starts_early_loses_only_the_dots_left_of_the_window() {
         None,
     )
     .unwrap();
-    for _ in 0..13 {
-        let _ = run(&mut session, ExecutionPhase::Retained);
-    }
+    show_picture(&mut session);
     let picture = session.retained_picture().unwrap();
     for row in picture.pixels.chunks_exact(640 * 4) {
         for (x, dot) in row.chunks_exact(4).enumerate() {
