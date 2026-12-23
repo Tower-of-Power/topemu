@@ -63,10 +63,31 @@ development units.
 | `top-gfx` and a Metal backend | shared | 3D draw path for the GPU renderer (KERNEL-GAP G3). | gap |
 | network crates | chip | Modem data pump, RTL8139 and its bridge (later group NET). | later |
 
-Dependencies follow the lint: chip crates depend on foundation crates only
-(`top-pvr2` does not depend on `top-holly`: the snapshot type lives in
-`top-pvr2` and `top-holly` fills it); `top-dc` on the chip crates;
-`top-machine-dc` on all of them and on `top-core`.
+Dependencies follow the lint: chip crates depend on foundation crates only;
+`top-dc` on the chip crates; `top-machine-dc` on all of them and on
+`top-core`.
+
+Open point of D6, for the integration step. Neither `top-holly` nor
+`top-pvr2` may depend on the other, yet both need the parameter, region,
+object-list and texture formats: the tile accelerator to size and bin
+parameters, the renderer to read them back. The skeleton put those formats in
+`top-holly` (`ta`, `region`, `texture`). When `top-pvr2` is created (PVR-01)
+one of these must be chosen: (a) the formats move to `top-pvr2` and the
+machine crate hands the tile accelerator the few size rules it needs; (b) a
+small format-only chip crate that both use, if the lint gains that edge;
+(c) one crate after all, with the renderer behind a module boundary and the
+snapshot as its only input. The author's preference is (b), then (c).
+
+### Skeleton state after the run of 2026-12-23
+
+Merged, never compiled, none a workspace member: `top-sh7750` (register
+model, exception model, decode table, register-only semantics, on-chip
+register map: SH4-01..03 and part of SH4-04, SH4-05), `top-holly` (HOL-01,
+HOL-02, the data half of HOL-03), `top-maple` (MPL-01, MPL-03, data half of
+MPL-04), `top-gdrom` (GD-01), `top-aica` (AICA-01), `top-dc` (BRD-01). Not
+started: `top-pvr2`, `top-machine-dc`. Each crate's first ticket after
+integration is a compile-and-clippy pass and the re-read of its "recalled"
+tables (R-01, R-02, R-04, R-05, R-06).
 
 ## Foundations needed from the shared architecture
 
