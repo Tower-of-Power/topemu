@@ -8,7 +8,7 @@ use top_state::{FieldDef, Get, Pod, Put, StateError};
 use super::sys::Board;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) struct Raster(top_sppu::Raster);
+pub struct Raster(top_sppu::Raster);
 
 impl Deref for Raster {
     type Target = top_sppu::Raster;
@@ -56,39 +56,32 @@ impl Pod for Raster {
 }
 
 impl Raster {
-    pub(super) fn cold() -> Self {
+    pub fn cold() -> Self {
         Self(top_sppu::Raster::cold())
     }
 
-    pub(super) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.0.reset();
     }
 
-    pub(super) const fn inner(self) -> top_sppu::Raster {
+    pub const fn inner(self) -> top_sppu::Raster {
         self.0
     }
 
-    pub(super) const fn inner_mut(&mut self) -> &mut top_sppu::Raster {
+    pub const fn inner_mut(&mut self) -> &mut top_sppu::Raster {
         &mut self.0
     }
 
-    pub(super) const fn valid(self, board: Board) -> bool {
+    pub const fn valid(self, board: Board) -> bool {
         self.0.valid(board.pal())
     }
 
-    pub(super) fn advance(&mut self, board: Board) {
+    pub fn advance(&mut self, board: Board) {
         self.0.advance(board.pal());
-    }
-
-    #[cfg(test)]
-    pub(super) fn write(&mut self, address: u16, value: u8) {
-        if address == 0x2133 {
-            self.0.setini = value;
-        }
     }
 }
 
-pub(super) const fn profile(board: Board) -> PpuProfile {
+pub const fn profile(board: Board) -> PpuProfile {
     PpuProfile {
         pal: board.pal(),
         ppu1_version: 1,

@@ -508,7 +508,7 @@
 //!    ARM core inside `top-core::snes::chips::st018`. Keep all SNES-specific
 //!    state (128 KiB program ROM view, 32 KiB data ROM view, 16 KiB work RAM,
 //!    `$4000_0000` internal I/O, `$3800–$3804` S-CPU bridge, clock adapter,
-//!    and firmware role binding) inside `crates/top-core/src/snes/chips/st018.rs`.
+//!    and firmware role binding) inside `crates/top-snes/src/chips/st018.rs`.
 //!
 //! # Known unknowns
 //!
@@ -592,7 +592,7 @@
 //!    first-hand citations), `crates/top-arm/src/armv3.rs:1–647`.
 //! 10. `TopEmu` SNES cartridge content and bus specs,
 //!     `crates/top-cart/src/snes/mod.rs:243,275–292,304`,
-//!     `crates/top-core/src/snes/cart.rs`, `crates/top-core/src/snes/board.rs`.
+//!     `crates/top-snes/src/cart.rs`, `crates/top-snes/src/board.rs`.
 //! 11. `TopEmu` SNES firmware role hash inventory,
 //!     `corpus/firmware/snes-inventory.toml:147–168` (`snes-st018-program`,
 //!     `snes-st018-data`).
@@ -691,11 +691,11 @@ use top_arm::{
     armv3::{Arm60, Arm60Config, Arm60State},
 };
 use top_bus::Master;
-pub(in crate::snes) use top_cart::snes::St018FirmwareError;
+pub use top_cart::snes::St018FirmwareError;
 use top_cart::snes::{St018FirmwareSpec, VerifiedSt018Firmware};
 use top_state::{MemBlock, MemClass, MemId, Pod, Stateful};
 
-use crate::snes::machine::{offset, system_bank};
+use crate::decode::{offset, system_bank};
 
 const MASTER: top_bus::MasterId = 0;
 const CONFIG: Arm60Config = Arm60Config::st018(MASTER);
@@ -712,11 +712,11 @@ const RAM_ID: MemId = MemId {
 
 /// ARM continuation, bridge latches and the next console master cycle.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(in crate::snes) struct St018Scalars {
+pub struct St018Scalars {
     #[id(1)]
-    pub(in crate::snes) arm: Arm60State,
+    pub arm: Arm60State,
     #[id(2)]
-    pub(in crate::snes) next_cycle: u64,
+    pub next_cycle: u64,
     #[id(3)]
     held: bool,
     #[id(4)]
@@ -735,7 +735,7 @@ impl Default for St018Scalars {
 
 impl St018Scalars {
     #[must_use]
-    pub(in crate::snes) const fn cold(master: u64) -> Self {
+    pub const fn cold(master: u64) -> Self {
         Self {
             arm: Arm60::power_on(CONFIG),
             next_cycle: master,
@@ -747,7 +747,7 @@ impl St018Scalars {
     }
 
     #[must_use]
-    pub(in crate::snes) fn valid(&self, master: u64) -> bool {
+    pub fn valid(&self, master: u64) -> bool {
         // A whole instruction may cross the cut. Allow a 16-register transfer
         // or a full Booth multiply, plus the initial/branch refill.
         (master.saturating_sub(1)..=master.saturating_add(20)).contains(&self.next_cycle)
@@ -759,12 +759,12 @@ impl St018Scalars {
     }
 
     #[must_use]
-    pub(in crate::snes) const fn pc(&self) -> Option<u32> {
+    pub const fn pc(&self) -> Option<u32> {
         Arm60::from_st018_state(MASTER, self.arm).synchronous_pc()
     }
 
     #[must_use]
-    pub(in crate::snes) fn prefetched_opcode(&self, address: u32) -> Option<u32> {
+    pub fn prefetched_opcode(&self, address: u32) -> Option<u32> {
         let arm = Arm60::from_st018_state(MASTER, self.arm);
         if arm.synchronous_pc() == Some(address) {
             arm.synchronous_opcode()
@@ -774,7 +774,7 @@ impl St018Scalars {
     }
 
     #[must_use]
-    pub(in crate::snes) fn runnable(&mut self, target: u64) -> bool {
+    pub fn runnable(&mut self, target: u64) -> bool {
         if self.held {
             self.next_cycle = self.next_cycle.max(target);
         }
@@ -786,7 +786,7 @@ impl St018Scalars {
     }
 
     #[must_use]
-    pub(in crate::snes) const fn peek_host(&self, reg: u16, mdr: u8) -> u8 {
+    pub const fn peek_host(&self, reg: u16, mdr: u8) -> u8 {
         match reg & 6 {
             0 => self.arm_to_cpu,
             4 => self.status(),
@@ -795,7 +795,7 @@ impl St018Scalars {
     }
 
     #[must_use]
-    pub(in crate::snes) fn read_host(&mut self, reg: u16, mdr: u8) -> u8 {
+    pub fn read_host(&mut self, reg: u16, mdr: u8) -> u8 {
         let data = self.peek_host(reg, mdr);
         match reg & 6 {
             0 => self.flags &= !ARM_TO_CPU,
@@ -805,7 +805,7 @@ impl St018Scalars {
         data
     }
 
-    pub(in crate::snes) fn write_host(&mut self, reg: u16, data: u8) {
+    pub fn write_host(&mut self, reg: u16, data: u8) {
         match reg & 6 {
             2 => {
                 self.cpu_to_arm = data;
@@ -823,20 +823,20 @@ impl St018Scalars {
 }
 
 #[must_use]
-pub(in crate::snes) fn is_host_window(address: u32) -> bool {
+pub fn is_host_window(address: u32) -> bool {
     system_bank(address) && offset(address) & 0xff00 == 0x3800
 }
 
-pub(in crate::snes) struct St018 {
-    pub(in crate::snes) ram: MemBlock,
-    pub(in crate::snes) program: Box<[u8]>,
-    pub(in crate::snes) data: Box<[u8]>,
-    pub(in crate::snes) identity: St018FirmwareSpec,
+pub struct St018 {
+    pub ram: MemBlock,
+    pub program: Box<[u8]>,
+    pub data: Box<[u8]>,
+    pub identity: St018FirmwareSpec,
 }
 
 impl St018 {
     #[must_use]
-    pub(in crate::snes) fn new(firmware: VerifiedSt018Firmware) -> Self {
+    pub fn new(firmware: VerifiedSt018Firmware) -> Self {
         let (program, data, identity) = firmware.into_parts();
         Self {
             ram: MemBlock::new(RAM_ID, MemClass::Volatile, RAM_BYTES),
@@ -846,7 +846,7 @@ impl St018 {
         }
     }
 
-    pub(in crate::snes) fn step(&mut self, s: &mut St018Scalars) {
+    pub fn step(&mut self, s: &mut St018Scalars) {
         let mut arm = Arm60::from_st018_state(MASTER, s.arm);
         let before = arm.now();
         arm.step_bus(&mut ArmBus { chip: self, s }, Lines::default());
@@ -855,7 +855,7 @@ impl St018 {
     }
 
     #[must_use]
-    pub(in crate::snes) fn peek(&self, s: &St018Scalars, address: u32, size: Size) -> u32 {
+    pub fn peek(&self, s: &St018Scalars, address: u32, size: Size) -> u32 {
         match address >> 28 {
             0x0 => read_mirrored(&self.program, address, size),
             0x4 => match address & 0x3f {

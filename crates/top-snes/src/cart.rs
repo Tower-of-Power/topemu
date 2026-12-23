@@ -328,27 +328,27 @@ use top_state::{MemBlock, MemClass, MemId};
 
 /// Resolved physical cartridge region selected by an A-bus address.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Select {
+pub enum Select {
     Rom(usize),
     Sram(usize),
 }
 
-pub(super) struct Cartridge {
-    pub(super) rom: Box<[u8]>,
-    pub(super) sram: MemBlock,
-    pub(super) mapper: Mapper,
-    pub(super) nec_bus: Option<NecBusMap>,
-    pub(super) gsu: Option<Attachment>,
+pub struct Cartridge {
+    pub rom: Box<[u8]>,
+    pub sram: MemBlock,
+    pub mapper: Mapper,
+    pub nec_bus: Option<NecBusMap>,
+    pub gsu: Option<Attachment>,
     /// Session-side Game Genie ROM read patches (never serialized).
-    pub(super) cheats: top_cheats::Patches,
+    pub cheats: top_cheats::Patches,
 }
 
 impl Cartridge {
-    pub(super) fn new(mapper: Mapper, rom: Box<[u8]>, sram: usize) -> Self {
+    pub fn new(mapper: Mapper, rom: Box<[u8]>, sram: usize) -> Self {
         Self::new_with_nec(mapper, rom, sram, None)
     }
 
-    pub(super) fn new_with_nec(
+    pub fn new_with_nec(
         mapper: Mapper,
         rom: Box<[u8]>,
         sram: usize,
@@ -382,16 +382,16 @@ impl Cartridge {
     }
 
     #[must_use]
-    pub(super) fn nec_target(&self, address: u32) -> Option<NecBusTarget> {
+    pub fn nec_target(&self, address: u32) -> Option<NecBusTarget> {
         self.nec_bus.and_then(|bus| bus.decode(address))
     }
 
-    pub(super) fn iram_is_battery(&self) -> bool {
+    pub fn iram_is_battery(&self) -> bool {
         matches!(self.mapper, Mapper::Sa1 { battery: true }) && self.sram.is_empty()
     }
 
     #[inline]
-    pub(super) fn read_rom(&self, address: u32, offset: usize) -> Option<u8> {
+    pub fn read_rom(&self, address: u32, offset: usize) -> Option<u8> {
         let byte = self.rom.get(offset).copied()?;
         if self.cheats.rom_is_empty() {
             Some(byte)
@@ -405,14 +405,14 @@ impl Cartridge {
     }
 
     #[inline]
-    pub(super) fn cheats_empty(&self) -> bool {
+    pub fn cheats_empty(&self) -> bool {
         self.cheats.rom_is_empty()
     }
 
     /// Fast side-effect-free ROM lookup for plain boards and non-conflicting
     /// Super FX reads (returns `None` for SRAM, I/O, cheats, or special boards).
     #[inline]
-    pub(super) fn read_plain_rom(&self, address: u32, gsu: Option<&GsuScalars>) -> Option<u8> {
+    pub fn read_plain_rom(&self, address: u32, gsu: Option<&GsuScalars>) -> Option<u8> {
         if self.nec_bus.is_some() || !self.cheats.rom_is_empty() || self.rom.is_empty() {
             return None;
         }
@@ -484,7 +484,7 @@ impl Cartridge {
         self.rom.get(idx).copied()
     }
 
-    pub(super) fn select(&self, address: u32) -> Option<Select> {
+    pub fn select(&self, address: u32) -> Option<Select> {
         if self.nec_target(address).is_some() {
             return None;
         }
@@ -496,7 +496,7 @@ impl Cartridge {
         select(self.mapper, self.rom.len(), ram_len, address)
     }
 
-    pub(super) fn gsu_bus(&self) -> Option<GsuBus<'_, &MemBlock, &MemBlock>> {
+    pub fn gsu_bus(&self) -> Option<GsuBus<'_, &MemBlock, &MemBlock>> {
         Some(GsuBus {
             rom: &self.rom,
             ram: &self.sram,
@@ -504,7 +504,7 @@ impl Cartridge {
         })
     }
 
-    pub(super) fn gsu_bus_mut(&mut self) -> Option<GsuBus<'_, &mut MemBlock, &mut MemBlock>> {
+    pub fn gsu_bus_mut(&mut self) -> Option<GsuBus<'_, &mut MemBlock, &mut MemBlock>> {
         Some(GsuBus {
             rom: &self.rom,
             ram: &mut self.sram,
@@ -512,7 +512,7 @@ impl Cartridge {
         })
     }
 
-    pub(super) fn write_sram(&mut self, offset: usize, data: u8) {
+    pub fn write_sram(&mut self, offset: usize, data: u8) {
         if matches!(self.mapper, Mapper::Obc1 { .. }) {
             misc::obc1_write(&mut self.sram, offset, data);
         } else {
@@ -521,7 +521,7 @@ impl Cartridge {
         }
     }
 
-    pub(super) fn read(&self, address: u32, gsu: Option<&GsuScalars>) -> Option<u8> {
+    pub fn read(&self, address: u32, gsu: Option<&GsuScalars>) -> Option<u8> {
         match self.select(address)? {
             Select::Rom(offset) => {
                 if gsu.is_some_and(GsuScalars::rom_conflict) {
@@ -544,12 +544,7 @@ impl Cartridge {
     }
 }
 
-pub(super) fn select(
-    mapper: Mapper,
-    rom_len: usize,
-    sram_bytes: usize,
-    address: u32,
-) -> Option<Select> {
+pub fn select(mapper: Mapper, rom_len: usize, sram_bytes: usize, address: u32) -> Option<Select> {
     let [lo, hi, bank, _] = address.to_le_bytes();
     let offset = usize::from(u16::from_le_bytes([lo, hi]));
     let upper = offset >= 0x8000;
@@ -614,7 +609,7 @@ pub(super) fn select(
 }
 
 /// Fold binary-decoded tails before selecting the physical byte (cart §2).
-pub(super) fn mirror(mut address: usize, mut len: usize) -> usize {
+pub fn mirror(mut address: usize, mut len: usize) -> usize {
     address &= len.next_power_of_two() - 1;
     let mut base = 0;
     while address >= len {

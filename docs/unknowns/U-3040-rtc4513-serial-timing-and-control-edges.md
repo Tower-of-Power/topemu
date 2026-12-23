@@ -4,14 +4,14 @@ component: "Epson RTC-4513"
 question: "What are the exact `$4842.7` serial busy window, `$4840` readback, `RATE=3` hourly period, `30ADJ` 125 µs window, `TEST` behaviour, and live `24/12` switching effects?"
 impact: medium
 impact_note: "Far East of Eden Zero polls `$4842.7`; Mesen2 omits most RTC-4513 control bits"
-filed_from: "[SNES miscellaneous chips specification](../../crates/top-core/src/snes/chips/misc.rs) (S-SNES-MISC #915: S-DD1, SPC7110 + RTC-4513, OBC1, S-RTC) on 2026-12-20"
+filed_from: "[SNES miscellaneous chips specification](../../crates/top-snes/src/chips/misc.rs) (S-SNES-MISC #915: S-DD1, SPC7110 + RTC-4513, OBC1, S-RTC) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3040 — Epson RTC-4513 serial busy latency, `$4840` readback, `RATE=3` period, `30ADJ`, `TEST`, and `24/12` switching
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — [SNES miscellaneous chips specification](../../crates/top-core/src/snes/chips/misc.rs), S-SNES-MISC #915, M-SNES epic #651
+- Source keys and contract — [SNES miscellaneous chips specification](../../crates/top-snes/src/chips/misc.rs), S-SNES-MISC #915, M-SNES epic #651
 
 ## Question
 

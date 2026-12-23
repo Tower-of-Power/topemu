@@ -14,16 +14,16 @@ use top_audio::{SnesMixer, SnesSample};
 use top_time::{DomainId, Time};
 
 #[derive(Clone, Copy)]
-pub(super) struct AudioClock {
-    pub(super) master: u64,
-    pub(super) apu: u64,
+pub struct AudioClock {
+    pub master: u64,
+    pub apu: u64,
     width: u64,
     denominator: u64,
 }
 
 impl AudioClock {
     // The reduced APU/master ratio and the APU ticks per 48 kHz interval.
-    pub(super) const fn new(board: Board) -> Self {
+    pub const fn new(board: Board) -> Self {
         let (master, apu, numerator, denominator) = match board {
             Board::Ntsc3Chip21332040 => (125_312, 109_375, 12_816, 25),
             Board::Pal3Chip21332040 => (820_224, 709_379, 12_816, 25),
@@ -38,15 +38,15 @@ impl AudioClock {
         }
     }
 
-    pub(super) const fn width(self) -> u64 {
+    pub const fn width(self) -> u64 {
         self.width
     }
 
-    pub(super) const fn denominator(self) -> u64 {
+    pub const fn denominator(self) -> u64 {
         self.denominator
     }
 
-    pub(super) fn position(self, at: Time) -> u128 {
+    pub fn position(self, at: Time) -> u128 {
         let factor = if at.domain == DomainId::SnesApu {
             self.apu
         } else {
@@ -55,11 +55,11 @@ impl AudioClock {
         u128::from(at.edge) * u128::from(factor * self.denominator)
     }
 
-    pub(super) fn start(self, mixer: SnesMixer) -> u128 {
+    pub fn start(self, mixer: SnesMixer) -> u128 {
         u128::from(mixer.index()) * u128::from(self.width)
     }
 
-    pub(super) fn publish(
+    pub fn publish(
         self,
         mixer: &mut SnesMixer,
         at: Time,
@@ -76,12 +76,12 @@ impl AudioClock {
         }
     }
 
-    pub(super) fn change(self, mixer: &mut SnesMixer, at: Time, pair: [i16; 2]) {
+    pub fn change(self, mixer: &mut SnesMixer, at: Time, pair: [i16; 2]) {
         let elapsed = self.position(at).saturating_sub(self.start(*mixer));
         mixer.change(u64::try_from(elapsed).unwrap_or_default(), pair);
     }
 
-    pub(super) fn valid(self, mixer: SnesMixer, cut: Time) -> bool {
+    pub fn valid(self, mixer: SnesMixer, cut: Time) -> bool {
         let start = self.start(mixer);
         let position = self.position(cut);
         mixer.valid(self.width)

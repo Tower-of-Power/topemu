@@ -10,7 +10,7 @@ impact_note: "resolves open-bus/$00/$FF divergences and confirms whether STAT.2 
 
 - System — `snes`
 - Impact — low
-- Source keys and contract — [ST018 specification](../../crates/top-core/src/snes/chips/st018.rs), S-SNES-ST018 #920, M-SNES epic #651
+- Source keys and contract — [ST018 specification](../../crates/top-snes/src/chips/st018.rs), S-SNES-ST018 #920, M-SNES epic #651
 
 ## Question
 

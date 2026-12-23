@@ -15,7 +15,7 @@ use top_cart::snes::{
 };
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
 
-use crate::snes::cart::{Cartridge, mirror};
+use crate::cart::{Cartridge, mirror};
 
 /// Pre-allocated durable Slot A SRAM block ID (`MemId` key `24`).
 pub const SUFAMI_SLOT_A_SRAM_MEM_ID: MemId = MemId {
@@ -233,7 +233,7 @@ impl SufamiTurboScalars {
 
 /// Decoded Sufami Turbo cartridge target outside console WRAM and I/O (`bsx_st.rs` notes 9–10).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::snes) enum SufamiTarget {
+pub enum SufamiTarget {
     BiosRom(usize),
     SlotARom(usize),
     SlotBRom(usize),
@@ -252,7 +252,7 @@ pub(in crate::snes) enum SufamiTarget {
 /// - `$70–$73 / $F0–$F3`: Slot B SRAM (open bus when empty or battery-less)
 #[must_use]
 #[allow(clippy::similar_names)]
-pub(in crate::snes) fn decode_target(
+pub fn decode_target(
     address: u32,
     bios_rom_len: usize,
     slot_a_rom_len: usize,
@@ -314,31 +314,31 @@ pub(in crate::snes) fn decode_target(
 /// debugger address classification (`SnesAddressMap`).
 #[allow(clippy::struct_field_names)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::snes) struct SufamiAddressMap {
-    pub(in crate::snes) bios_rom_len: usize,
-    pub(in crate::snes) slot_a_rom_len: usize,
-    pub(in crate::snes) slot_a_sram_len: usize,
-    pub(in crate::snes) slot_b_rom_len: usize,
-    pub(in crate::snes) slot_b_sram_len: usize,
+pub struct SufamiAddressMap {
+    pub bios_rom_len: usize,
+    pub slot_a_rom_len: usize,
+    pub slot_a_sram_len: usize,
+    pub slot_b_rom_len: usize,
+    pub slot_b_sram_len: usize,
 }
 
 /// Populated mini-cartridge ROM and optional durable SRAM storage for one socket.
-pub(in crate::snes) struct SufamiSlotStorage {
-    pub(in crate::snes) rom: Box<[u8]>,
-    pub(in crate::snes) sram: Option<MemBlock>,
+pub struct SufamiSlotStorage {
+    pub rom: Box<[u8]>,
+    pub sram: Option<MemBlock>,
 }
 
 /// Mounted Sufami Turbo adapter slot storage and immutable boot identity.
-pub(in crate::snes) struct SufamiTurboCartridge {
-    pub(in crate::snes) slot_a: Option<SufamiSlotStorage>,
-    pub(in crate::snes) slot_b: Option<SufamiSlotStorage>,
-    pub(in crate::snes) identity: SufamiBootIdentity,
+pub struct SufamiTurboCartridge {
+    pub slot_a: Option<SufamiSlotStorage>,
+    pub slot_b: Option<SufamiSlotStorage>,
+    pub identity: SufamiBootIdentity,
 }
 
 impl SufamiTurboCartridge {
     /// Validate and construct a Sufami Turbo composition before mutating machine state.
     #[allow(clippy::result_large_err)]
-    pub(in crate::snes) fn build(
+    pub fn build(
         bios: &VerifiedSufamiBios,
         composition: SufamiComposition<'_>,
     ) -> Result<(Self, SufamiTurboScalars, Mapper), SufamiBootError> {
@@ -386,7 +386,7 @@ impl SufamiTurboCartridge {
     }
 
     #[must_use]
-    pub(in crate::snes) fn slot_rom(&self, slot: SufamiSlotId) -> Option<&[u8]> {
+    pub fn slot_rom(&self, slot: SufamiSlotId) -> Option<&[u8]> {
         match slot {
             SufamiSlotId::SlotA => self.slot_a.as_ref().map(|s| s.rom.as_ref()),
             SufamiSlotId::SlotB => self.slot_b.as_ref().map(|s| s.rom.as_ref()),
@@ -394,7 +394,7 @@ impl SufamiTurboCartridge {
     }
 
     #[must_use]
-    pub(in crate::snes) fn slot_sram(&self, slot: SufamiSlotId) -> Option<&[u8]> {
+    pub fn slot_sram(&self, slot: SufamiSlotId) -> Option<&[u8]> {
         match slot {
             SufamiSlotId::SlotA => self
                 .slot_a
@@ -409,10 +409,7 @@ impl SufamiTurboCartridge {
         }
     }
 
-    pub(in crate::snes) fn slot_sram_block_mut(
-        &mut self,
-        slot: SufamiSlotId,
-    ) -> Option<&mut MemBlock> {
+    pub fn slot_sram_block_mut(&mut self, slot: SufamiSlotId) -> Option<&mut MemBlock> {
         match slot {
             SufamiSlotId::SlotA => self.slot_a.as_mut().and_then(|s| s.sram.as_mut()),
             SufamiSlotId::SlotB => self.slot_b.as_mut().and_then(|s| s.sram.as_mut()),
@@ -420,7 +417,7 @@ impl SufamiTurboCartridge {
     }
 
     #[must_use]
-    pub(in crate::snes) fn address_map(&self, bios_rom_len: usize) -> SufamiAddressMap {
+    pub fn address_map(&self, bios_rom_len: usize) -> SufamiAddressMap {
         SufamiAddressMap {
             bios_rom_len,
             slot_a_rom_len: self.identity.slot_a.rom_len,
@@ -432,7 +429,7 @@ impl SufamiTurboCartridge {
 
     /// Side-effect-free peek (and guest read) of Sufami Turbo cartridge windows.
     #[must_use]
-    pub(in crate::snes) fn peek_cart(&self, cart: &Cartridge, address: u32) -> Option<u8> {
+    pub fn peek_cart(&self, cart: &Cartridge, address: u32) -> Option<u8> {
         match decode_target(
             address,
             cart.rom.len(),
@@ -450,7 +447,7 @@ impl SufamiTurboCartridge {
     }
 
     /// Guest write to Sufami Turbo cartridge windows (only fitted Slot A/B SRAM accepts writes).
-    pub(in crate::snes) fn write_cart(&mut self, bios_rom_len: usize, address: u32, data: u8) {
+    pub fn write_cart(&mut self, bios_rom_len: usize, address: u32, data: u8) {
         let Some(target) = decode_target(
             address,
             bios_rom_len,

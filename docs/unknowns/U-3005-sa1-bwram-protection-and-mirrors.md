@@ -4,14 +4,14 @@ component: "SA-1 BW-RAM and I-RAM"
 question: "Does `BWPA = 0` protect 256 B or 0 B, does protection block bitmap writes, does `$50–$5F` mirror BW-RAM on all silicon, and what do `$0800–$0FFF`/`$3800–$3FFF` return?"
 impact: medium
 impact_note: "BW-RAM protection boundaries, bitmap buffers, and memory-mirror probes"
-filed_from: "[SA-1 coprocessor specification](../../crates/top-core/src/snes/chips/sa1.rs) (issue #904) on 2026-12-20"
+filed_from: "[SA-1 coprocessor specification](../../crates/top-snes/src/chips/sa1.rs) (issue #904) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3005 — BW-RAM protection boundaries, bitmap-write protection, $50–$5F mirror, and unmapped I-RAM upper half
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — SA-1 coprocessor specification (`crates/top-core/src/snes/chips/sa1.rs`), S-SNES-SA1 #904, M-SNES epic #651
+- Source keys and contract — SA-1 coprocessor specification (`crates/top-snes/src/chips/sa1.rs`), S-SNES-SA1 #904, M-SNES epic #651
 
 ## Question
 
@@ -31,4 +31,4 @@ Run a hardware memory-probe ROM on an SA-1 cartridge testing `BWPA = 0` at `$40:
 
 ## Current implementation choice
 
-Follow Mesen2: protect `256 << min(BWPA, 10)` bytes when `!SWEN && !CWEN` across both linear and bitmap windows, mirror SA-1 `$50–$5F` to linear BW-RAM, and return `$00` on `$0800–$0FFF`/`$3800–$3FFF` (`crates/top-core/src/snes/chips/sa1.rs`, notes 2–3).
+Follow Mesen2: protect `256 << min(BWPA, 10)` bytes when `!SWEN && !CWEN` across both linear and bitmap windows, mirror SA-1 `$50–$5F` to linear BW-RAM, and return `$00` on `$0800–$0FFF`/`$3800–$3FFF` (`crates/top-snes/src/chips/sa1.rs`, notes 2–3).
