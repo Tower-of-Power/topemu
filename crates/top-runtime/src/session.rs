@@ -12,6 +12,7 @@ use top_session::{
     A2600Session, DebugSession, GgPairSession, GgSeat, GuardError, PauseHandle, WriteAck,
     guarded_load,
 };
+use top_workbench::{Console, ReplayLaw};
 
 /// What a session says about its own settings, read at one command boundary.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -211,6 +212,28 @@ pub trait RuntimeSession {
     fn diagnostic_epoch(&self) -> Option<u32> {
         None
     }
+
+    /// The state hash at the current cut (ADR-0003 §7). It changes nothing.
+    ///
+    /// # Errors
+    /// Refuses a cut without one. A session that never has one cannot record.
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        Err(StateError::Unsupported)
+    }
+
+    /// What the results depend on besides the inputs. `None` for a session
+    /// that cannot record.
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        None
+    }
+
+    /// What the machine holds, read before its first field: the durable images
+    /// are those it starts with. `None` for a session that cannot record. The
+    /// entries of the manifest are those of [`Inspected`].
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        None
+    }
+
     /// Rotation requested by the core for presentation.
     fn video_rotation(&self) -> top_gfx::Rotation {
         top_gfx::Rotation::R0
