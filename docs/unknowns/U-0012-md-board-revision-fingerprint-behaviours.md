@@ -33,4 +33,4 @@ Self-measuring fingerprint ROM (E1.7, shared with the ASIC-differences unknown):
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+one baseline serves every revision: 40 words of VSRAM, and `$FF` on undriven Z80 reads. TAS write-back to work RAM is off unless the board option `tas_work_ram_write` selects it (`crates/top-md/src/board.rs`). No hack is registered.

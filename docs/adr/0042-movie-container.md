@@ -14,6 +14,10 @@
   [ADR-0013](0013-debugger-stop-and-replay.md),
   [ADR-0022](0022-retroachievements.md) §5,
   [ADR-0040](0040-multi-machine-bench.md) §2.5, §2.9 and §2.10
+- Amends: [ADR-0003](0003-state-model.md) §10 (admission of host events
+  while a movie is active, §6 decision 13) and
+  [ADR-0040](0040-multi-machine-bench.md) §2.10 (the bench movie grows to
+  version 2; the seat digests of I4 follow the manifest, §6 decision 3)
 - Issues: #162 (movie format and recording) and #175 (enhancement layer and
   policy: the list of active entries recorded in movies and states), design
   step only. #163 (input roll, scripting) is a consumer and is not designed
@@ -41,7 +45,8 @@
   the sequence (§4, §6 decision 3)
 
 Every statement about today's code was read at commit `26162cf19` and carries
-a `file:line`. Nothing here was compiled or run. Every layout and signature is
+a `file:line`. Line numbers, in code and in other ADRs, are those of that
+commit. Nothing here was compiled or run. Every layout and signature is
 a proposal until the step that lands it pins it with a golden test. What could
 not be checked is marked **UNVERIFIED** and collected in §7.
 

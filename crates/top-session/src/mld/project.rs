@@ -1,16 +1,37 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native, single-field, integer projection per crates/top-mld/src/video.rs notes 1-6.
-use crate::{DacProfile, MD_VIDEO, md::ASPECT, video::colour};
+use crate::{
+    DacProfile, MD_VIDEO,
+    md::ASPECT,
+    video::{colour, raster_aspect},
+};
 use alloc::{sync::Arc, vec, vec::Vec};
 use top_core::{
     LdLine, LdRun, LdVideo, PictureKey,
     av::{Field, PixelCode, SourceLine, SourceSpan},
 };
-use top_host_api::{FieldInfo, FrameRef, PixelFormat};
+use top_host_api::{FieldInfo, FrameRef, PixelFormat, Ratio};
 use top_state::{Put, Xxh64};
 
 pub const COMPOSITOR_REVISION: u32 = 1;
 const FULL: usize = 1495;
+const FULL_ROWS: usize = 262;
+const ACTIVE: usize = 1280;
+const ACTIVE_ROWS: usize = 224;
+
+/// The aspect of the active picture, or of the whole mixed picture with the
+/// same pixel shape (ADR-0005 §3.2).
+pub(crate) const fn aspect(active: bool) -> Ratio {
+    if active {
+        ASPECT
+    } else {
+        raster_aspect(
+            ASPECT,
+            [FULL as u64, ACTIVE as u64],
+            [FULL_ROWS as u64, ACTIVE_ROWS as u64],
+        )
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Pass {
@@ -91,6 +112,7 @@ pub struct Projection {
     pixels: Vec<u8>,
     width: u32,
     height: u32,
+    aspect: Ratio,
     digest: u64,
 }
 
@@ -103,7 +125,7 @@ impl Projection {
             height: self.height,
             pitch: self.width * 4,
             format: PixelFormat::Xrgb8888,
-            aspect: ASPECT,
+            aspect: self.aspect,
             field: Some(&self.info),
         }
     }
@@ -196,9 +218,9 @@ impl Request {
     fn resolve(&self, decoder: &mut impl Decoder) -> Result<Projection, Fault> {
         let Settings { dac, active, h40 } = self.field.settings;
         let (left, top, width, height) = if active {
-            (105, 30, 1280, 224)
+            (105, 30, ACTIVE, ACTIVE_ROWS)
         } else {
-            (0, 0, FULL, 262)
+            (0, 0, FULL, FULL_ROWS)
         };
         let mut pixels = vec![0; width * height * 4];
         let table = dac.table(MD_VIDEO);
@@ -288,6 +310,7 @@ impl Request {
             pixels,
             width,
             height,
+            aspect: aspect(active),
             digest,
         })
     }
