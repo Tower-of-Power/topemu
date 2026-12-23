@@ -40,7 +40,7 @@ mod observe;
 mod palette;
 mod pokey;
 mod present;
-mod rules;
+pub(crate) mod rules;
 mod state;
 mod symbols;
 #[cfg(test)]
