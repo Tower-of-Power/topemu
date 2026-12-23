@@ -1383,7 +1383,7 @@ XorByteIndexAddressStep3 1 7429b834501b9c8d
 XorByteOpcodeStep1 1 e1b6e9f3cb4c4627
 # tlcs900 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 4 4544b3b443c56cbc
+behaviour_rev 4 d800ed85bfcd8527
 Adc 1 68ca01f27e49357e
 Add 1 1494cfb11195fa78
 And 1 191258950077e4b0

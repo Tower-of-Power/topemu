@@ -27,7 +27,7 @@ use super::{
     dmg07::{Dmg07Hub, Dmg07Options, GbQuadIdentity, GbQuadMachine, GbQuadOutput, GbQuadSeat},
     pair::{
         GbPairIdentity, GbPairLcd, GbPairMachine, GbPairOptions, GbPairOutput, GbSeat,
-        IrCapabilities, MEMORY_BYTES, MobileAdapter, SerialTopology,
+        IrCapabilities, MEMORY_BYTES, MobileAdapter, SerialTopology, ServiceEvent,
     },
     sgb::SgbClock,
 };
@@ -502,10 +502,14 @@ pub trait GbPairExt: Sized {
     ///
     /// # Errors
     /// Rejects a pair without an adapter and a pair that has already run.
-    fn gb_pair_load_mobile_memory(
-        &mut self,
-        memory: [u8; MEMORY_BYTES],
-    ) -> Result<(), StateError>;
+    fn gb_pair_load_mobile_memory(&mut self, memory: [u8; MEMORY_BYTES]) -> Result<(), StateError>;
+
+    /// Give the adapter an event of its outside service at the current cut.
+    ///
+    /// # Errors
+    /// Rejects a provisional cut, a pair without an adapter, and an event that
+    /// the adapter does not wait for. A rejected event changes nothing.
+    fn gb_pair_deliver_mobile(&mut self, event: &ServiceEvent) -> Result<(), StateError>;
 
     #[must_use]
     fn gb_pair_ir(&self, seat: GbSeat) -> IrCapabilities;

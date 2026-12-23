@@ -674,6 +674,8 @@
 //! 4. Its whole state, with the 256-byte configuration memory, is the
 //!    `GBMA` part of the pair snapshot. The adapter's colour and phone are
 //!    part of the pair fingerprint only while an adapter is attached.
+//! 5. The answers of an outside service enter only at a cut
+//!    (`gb_pair_deliver_mobile`), and a movie records them as inputs.
 //!
 //! ## 12. Where the references disagree
 //!
@@ -798,7 +800,10 @@ use top_gb::{
     link::IrReceiver,
     printer::{PRINTER_RAM, Packet, Printer},
 };
-pub use top_mobile_adapter::{Adapter, Fitting, MEMORY_BYTES, MobileAdapter, Phone};
+pub use top_mobile_adapter::{
+    Adapter, Fitting, MEMORY_BYTES, MobileAdapter, Phone, ServiceAnswer, ServiceEvent,
+    ServiceRequest,
+};
 
 use super::{
     GB_PIXEL_BLANK, Gb, GbCart, GbFrameBoundary, GbHostEvent, GbHostInputKind, GbInput, GbOutput,
@@ -1742,10 +1747,7 @@ impl GbPairExt for System<GbPair> {
             .then_some(&machine.mobile)
     }
 
-    fn gb_pair_load_mobile_memory(
-        &mut self,
-        memory: [u8; MEMORY_BYTES],
-    ) -> Result<(), StateError> {
+    fn gb_pair_load_mobile_memory(&mut self, memory: [u8; MEMORY_BYTES]) -> Result<(), StateError> {
         self.state().canonical()?;
         if self.gb_pair_mobile().is_none() || self.cut() != Time::gb(0) {
             return Err(StateError::InvalidScalar);
@@ -1753,6 +1755,17 @@ impl GbPairExt for System<GbPair> {
         self.access(&KEY)
             .drive(|m| m.mobile = MobileAdapter::with_memory(memory));
         Ok(())
+    }
+
+    fn gb_pair_deliver_mobile(&mut self, event: &ServiceEvent) -> Result<(), StateError> {
+        self.state().canonical()?;
+        if self.gb_pair_mobile().is_none() {
+            return Err(StateError::InvalidScalar);
+        }
+        let at = self.cut().edge;
+        self.access(&KEY)
+            .drive(|m| m.mobile.deliver(m.config.1.mobile, event, at))
+            .map_err(|_| StateError::InvalidScalar)
     }
 
     fn gb_pair_ir(&self, seat: GbSeat) -> IrCapabilities {

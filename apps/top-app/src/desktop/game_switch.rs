@@ -4,7 +4,7 @@ use std::{
     io::{self, Write as _},
     path::Path,
     sync::mpsc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use top_content::{MemberId, Source};
 use top_platform_sdl::SdlAudio;
@@ -19,7 +19,9 @@ use top_ui::{
 };
 
 use super::{
-    CartridgeChoice, Desktop, Dialog, Running, performance, playback, slots,
+    CartridgeChoice, Desktop, Dialog, Running,
+    leaving::PATIENCE,
+    performance, playback, slots,
     starting::{After, NewCore, Start, Starting},
 };
 use crate::{
@@ -185,6 +187,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.loading = None;
         self.discard_start("superseded");
         let opened_whole = self.opened_whole.take();
+        if let Err(error) = self.save_is_free(&staged.files.save) {
+            self.refused(staged.refusal(&error));
+            return Ok(());
+        }
         if self.bench().is_some() {
             // Nobody joins a running bench, and screen 2 is to play on.
             self.regroup(false, super::locked::Second::Keep);
@@ -939,9 +945,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // The core may wait for room in the event queue before it reaches
         // the hold, so keep draining while waiting.
         let mut events = Vec::new();
+        let asked = Instant::now();
         let result = loop {
             match reply.recv_timeout(Duration::from_millis(2)) {
                 Ok(result) => break result,
+                Err(mpsc::RecvTimeoutError::Timeout) if asked.elapsed() > PATIENCE => {
+                    // If the core goes on after all, it takes the hold first.
+                    if !game.paused() {
+                        let _ = game.send_pause(Command::Resume, false);
+                    }
+                    break Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "The running game did not respond.",
+                    ));
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => game.core.drain(&mut events),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     break Err(io::Error::new(
@@ -1144,7 +1161,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 if let Some(line) = game.input_latency.finish() {
                     log.detail(format_args!("{line}"));
                 }
-                let (mut status, closed) = game.core.runtime.shutdown_with_status();
+                let (mut status, closed) = self.stop_game(game.core.runtime, &game.files.save);
                 status.dropped_frames = game.core.frames.dropped();
                 let outcome = if let Err(error) = &closed {
                     log.detail(format_args!("Runtime shutdown failed: {error}"));
@@ -1157,7 +1174,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
                 closed
             } else {
-                game.core.runtime.shutdown()
+                self.stop_game(game.core.runtime, &game.files.save).1
             };
             if was_ngcd {
                 self.bios.invalidate_ngcd_status();
