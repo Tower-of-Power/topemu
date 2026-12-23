@@ -712,7 +712,7 @@ const fn in_init(skctl: u8) -> bool {
 }
 
 /// Complete digital and analog-approximation state at a native half-clock cut.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PokeyState {
     half_clock: u64,
     audctl: u8,
@@ -742,6 +742,51 @@ pod_struct!(PokeyState {
     11 => pots: Pots,
     12 => serial: Serial,
 });
+
+impl PokeyState {
+    /// Cold profile of quirk 1 (U-1935).
+    const COLD: Self = Self {
+        half_clock: 0,
+        // The control registers are zero, which selects INIT.
+        audctl: 0,
+        skctl: 0,
+        irqen: 0,
+        // The idle transmitter pulls IRQST[3] low.
+        irqst: 0xf7,
+        // Keys released, SID high, and the framing-error latch still set.
+        skstat: 0x7f,
+        timers: Timers::COLD,
+        audio: Audio::COLD,
+        noise: Noise::COLD,
+        keyboard: Keyboard::COLD,
+        pots: Pots::COLD,
+        serial: Serial::COLD,
+    };
+
+    /// A zeroed buffer to save or decode into. This is not a chip state.
+    const BLANK: Self = Self {
+        half_clock: 0,
+        audctl: 0,
+        skctl: 0,
+        irqen: 0,
+        irqst: 0,
+        skstat: 0,
+        timers: Timers::COLD,
+        audio: Audio::BLANK,
+        noise: Noise::BLANK,
+        keyboard: Keyboard::COLD,
+        pots: Pots::COLD,
+        serial: Serial::BLANK,
+    };
+}
+
+impl Default for PokeyState {
+    /// A zeroed buffer for `save_scalars` or a decoder to overwrite. The
+    /// power-on state is the one [`Pokey::new`] starts with.
+    fn default() -> Self {
+        Self::BLANK
+    }
+}
 
 /// Passive audio and timer view for a fitted POKEY.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -777,16 +822,9 @@ impl Pokey {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            state: PokeyState {
-                irqst: 0xf7,
-                skstat: 0x7f,
-                noise: Noise::cold(),
-                audio: Audio::cold(),
-                serial: Serial::cold(),
-                ..PokeyState::default()
-            },
+            state: PokeyState::COLD,
             output: AudioOutput::default(),
-            pot_clock: PotClock::new(&Pots::default()),
+            pot_clock: PotClock::new(&Pots::COLD),
         }
     }
 

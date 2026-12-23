@@ -10,6 +10,10 @@ const A12_HIGH: u8 = 8;
 const CPU_MODE: u8 = 16;
 const FORCE_CLOCK: u8 = 32;
 
+/// `VRC3` control bits that [`Irq::width`] holds, at their register positions.
+const VRC3_ENABLE_AFTER_ACK: u8 = 1;
+const VRC3_BYTE_MODE: u8 = 4;
+
 /// Side-effect-free peek snapshot of a Tier-2 mapper IRQ counter.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Tier2IrqDebug {
@@ -76,6 +80,10 @@ const fn limits(mapper: u16, submapper: u8) -> Option<Limits> {
             counter: 256,
         },
         65 => Limits::M2,
+        73 => Limits {
+            width: VRC3_BYTE_MODE | VRC3_ENABLE_AFTER_ACK,
+            ..Limits::M2
+        },
         _ => return None,
     })
 }
@@ -227,6 +235,29 @@ impl Irq {
         }
     }
 
+    /// `reg` is the register address with the low 12 bits clear.
+    pub(super) fn write_vrc3(&mut self, reg: u16, value: u8) {
+        match reg {
+            0x8000..=0xb000 => {
+                let shift = ((reg >> 12) & 3) * 4;
+                self.latch = (self.latch & !(15 << shift)) | (u16::from(value & 15) << shift);
+            }
+            0xc000 => {
+                self.acknowledge();
+                self.width = value & (VRC3_BYTE_MODE | VRC3_ENABLE_AFTER_ACK);
+                self.enable(value & 2 != 0);
+                if self.has(ENABLED) {
+                    self.counter = self.latch;
+                }
+            }
+            0xd000 => {
+                self.acknowledge();
+                self.enable(self.width & VRC3_ENABLE_AFTER_ACK != 0);
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn write_tc0690(&mut self, reg: u16, value: u8, submapper: u8) {
         match reg {
             0xc000 => {
@@ -340,6 +371,7 @@ impl Irq {
                     self.flags = (self.flags | PENDING) & !ENABLED;
                 }
             }
+            73 if self.has(ENABLED) => self.tick_vrc3(),
             _ => {}
         }
     }
@@ -358,6 +390,20 @@ impl Irq {
         self.counter = (self.counter & !mask) | next;
         if next == 0 {
             self.flags |= PENDING;
+        }
+    }
+
+    fn tick_vrc3(&mut self) {
+        let mask = if self.width & VRC3_BYTE_MODE != 0 {
+            0x00ff
+        } else {
+            0xffff
+        };
+        if self.counter & mask == mask {
+            self.counter = (self.counter & !mask) | (self.latch & mask);
+            self.flags |= PENDING;
+        } else {
+            self.counter += 1;
         }
     }
 }

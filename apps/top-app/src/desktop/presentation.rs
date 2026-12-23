@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use std::{io, time::Duration};
+use std::{io, path::PathBuf, time::Duration};
 use top_gfx::{GfxBackend, Loss, PresentFeedback, Rect, Vsync};
 use top_host_api::Ratio;
 use top_i18n::t;
@@ -99,7 +99,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 return;
             }
         }
-        if want == self.gl.as_ref().map(|screen| screen.preset) {
+        let stale = self.gl.as_ref().is_some_and(|screen| screen.stale);
+        if !stale && want == self.gl.as_ref().map(|screen| screen.preset) {
             return;
         }
         let retire = self.load_trace.step("gpu_previous_presenter_retire");
@@ -109,8 +110,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.restore_sdl(window);
         }
         let Some(name) = want else { return };
+        let file = self.config.settings.shader_file.clone();
+        if name == shading::CUSTOM && file.is_none() {
+            self.turn_off(name, t!("settings-video-shader-file-missing"));
+            return;
+        }
         let (width, height) = window.size_in_pixels();
-        match gl::compile_traced(window, name, [width, height], self.load_trace.clone()) {
+        match gl::compile_traced(
+            window,
+            name,
+            file,
+            [width, height],
+            self.load_trace.clone(),
+        ) {
             Ok(compile) => {
                 self.presenter.defer_load_finish = true;
                 self.builds.start(compile);
@@ -449,9 +461,50 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    /// The Video page's read-only facts: the presenter in use and `VSync`.
+    /// Choose or clear the file of the custom preset: saved, and drawn at
+    /// once when the preset is in effect. Choosing the same file again reads
+    /// it again.
+    pub(super) fn set_shader_file(&mut self, file: Option<PathBuf>) {
+        self.config.settings.shader_file = file;
+        self.save_config();
+        if matches!(self.shader_off, Some((shading::CUSTOM, _))) {
+            self.shader_off = None;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            if self.builds.current() == Some(shading::CUSTOM) {
+                self.builds.supersede();
+                self.clear_compile_notice();
+            }
+            if let Some(screen) = &mut self.gl {
+                screen.stale |= screen.preset == shading::CUSTOM;
+            }
+        }
+    }
+
+    /// Why the custom preset is not drawn, while it is the one in effect.
+    fn shader_file_error(&self) -> Option<String> {
+        if let Some((shading::CUSTOM, reason)) = &self.shader_off {
+            return Some(reason.clone());
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(screen) = &self.gl
+            && screen.preset == shading::CUSTOM
+        {
+            return screen.build_failure().map(str::to_owned);
+        }
+        None
+    }
+
+    /// The Video page's facts: the presenter in use, `VSync`, and the custom
+    /// shader preset.
     pub(super) fn video_page(&self) -> top_ui::settings::VideoPage {
-        let shader_off = self.shader_off.as_ref().map(|(preset, _)| *preset);
+        // The custom preset has its own error line on this page.
+        let shader_off = self
+            .shader_off
+            .as_ref()
+            .map(|(preset, _)| *preset)
+            .filter(|preset| *preset != shading::CUSTOM);
         top_ui::settings::VideoPage {
             renderer: renderer_label(
                 self.gl_active(),
@@ -464,6 +517,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.gl_active() || self.compare.is_some(),
                 self.vsync_refused,
             ),
+            shader_file: Some(top_ui::settings::ShaderFilePage {
+                path: self
+                    .config
+                    .settings
+                    .shader_file
+                    .as_ref()
+                    .map(|path| path.display().to_string()),
+                error: self.shader_file_error(),
+            }),
         }
     }
 

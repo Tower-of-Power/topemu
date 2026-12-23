@@ -57,7 +57,8 @@ pub enum Action {
     Remove(usize),
 }
 
-/// The code formats, each with its name's message id.
+/// The code formats of the consoles that had a Game Genie and a RAM cheat
+/// device, each with its name's message id.
 const KINDS: [(Kind, &str); 3] = [
     (Kind::GameGenie, "shell-cheats-kind-game-genie"),
     (Kind::Par, "shell-cheats-kind-par"),
@@ -92,12 +93,64 @@ const GBA_KINDS: [(Kind, &str); 8] = [
     (Kind::Rom, "shell-cheats-kind-rom"),
 ];
 
-/// The formats the add form offers for `system`.
+/// Consoles without a code device: raw RAM writes only.
+const RAM_KINDS: [(Kind, &str); 1] = [(Kind::Ram, "shell-cheats-kind-ram")];
+
+/// Consoles without a code device whose cartridge bytes can be patched
+/// while the game runs.
+const RAM_ROM_KINDS: [(Kind, &str); 2] = [
+    (Kind::Ram, "shell-cheats-kind-ram"),
+    (Kind::Rom, "shell-cheats-kind-rom"),
+];
+
+/// The formats the add form offers for `system`: those [`decode`] accepts
+/// for it and its session can apply to a running game.
 fn kinds(system: System) -> &'static [(Kind, &'static str)] {
-    if system == System::GameBoyAdvance {
-        &GBA_KINDS
-    } else {
-        &KINDS
+    match system {
+        System::GameBoyAdvance => &GBA_KINDS,
+        System::MegaDrive | System::MasterSystem | System::GameBoy | System::Snes | System::Nes => {
+            &KINDS
+        }
+        System::Lynx | System::Atari5200 | System::AtariXegs => &RAM_ROM_KINDS,
+        // Atari 2600 and 7800 ROM codes change the image a session powers on
+        // with, so a running game cannot take them.
+        System::Atari2600
+        | System::Atari7800
+        | System::NeoGeo
+        | System::NeoGeoPocket
+        | System::PcEngine
+        | System::Tdo => &RAM_KINDS,
+    }
+}
+
+/// Whether `kind` patches cartridge reads.
+const fn patches_rom(kind: Kind) -> bool {
+    matches!(kind, Kind::GameGenie | Kind::Rom)
+}
+
+/// A well-formed code in the given format, shown in the empty code field.
+/// Every example passes the add form for its system.
+const fn example(system: System, kind: Kind) -> &'static str {
+    match (system, kind) {
+        (System::MasterSystem | System::GameBoy, Kind::GameGenie) => "00A-BCD",
+        (System::Snes, Kind::GameGenie) => "DDB4-6F07",
+        (System::Nes, Kind::GameGenie) => "SXIOPO",
+        (_, Kind::GameGenie) => "SCRA-BJX0",
+        (System::MasterSystem, Kind::Par) => "00C01005",
+        (System::GameBoy, Kind::Par) => "010500C1",
+        (System::Snes, Kind::Par) => "7E001005",
+        (System::Nes, Kind::Par) => "00001005",
+        (System::MasterSystem | System::GameBoy, _) => "C010:05",
+        (System::Snes, _) => "7E0010:05",
+        (System::NeoGeo, _) => "100010:05",
+        (System::NeoGeoPocket, _) => "4010:05",
+        (System::PcEngine, _) => "2010:05",
+        (System::Atari7800, _) => "1810:05",
+        (System::Atari2600, _) => "80:05",
+        (System::Atari5200, Kind::Rom) => "0:4010:05",
+        (System::Lynx, Kind::Rom) => "0:00:010:05",
+        (System::MegaDrive, _) => "FF0010:05",
+        _ => "0010:05",
     }
 }
 
@@ -145,7 +198,11 @@ impl Panel {
             if self.support.is_none() {
                 ui.label(text::help(t!("shell-cheats-unsupported")));
                 ui.add_space(space::SM);
-            } else if !self.support.rom {
+            } else if !self.support.rom
+                && kinds(self.system)
+                    .iter()
+                    .any(|&(kind, _)| patches_rom(kind))
+            {
                 ui.label(text::help(t!("shell-cheats-no-rom")));
                 ui.add_space(space::SM);
             }
@@ -159,12 +216,18 @@ impl Panel {
                     .hint_text(t!("shell-cheats-name-hint"))
                     .desired_width(f32::INFINITY),
             );
+            let kinds = kinds(self.system);
+            // The host may have swapped systems since the last frame.
+            self.kind = self.kind.min(kinds.len() - 1);
             let editor = if self.system == System::GameBoyAdvance {
                 egui::TextEdit::multiline(&mut self.code)
                     .desired_rows(4)
                     .hint_text(t!("shell-cheats-list-hint"))
             } else {
-                egui::TextEdit::singleline(&mut self.code).hint_text(t!("shell-cheats-code-hint"))
+                egui::TextEdit::singleline(&mut self.code).hint_text(t!(
+                    "shell-cheats-code-hint",
+                    code = example(self.system, kinds[self.kind].0)
+                ))
             };
             ui.add_enabled(
                 !self.support.is_none(),
@@ -172,9 +235,6 @@ impl Panel {
                     .desired_width(f32::INFINITY)
                     .font(egui::TextStyle::Monospace),
             );
-            let kinds = kinds(self.system);
-            // The host may have swapped systems since the last frame.
-            self.kind = self.kind.min(kinds.len() - 1);
             egui::ComboBox::from_id_salt("cheat kind")
                 .selected_text(t!(kinds[self.kind].1))
                 .show_ui(ui, |ui| {
@@ -242,11 +302,10 @@ impl Panel {
                     });
                     if entry.user {
                         ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                            // Always available: a code the session refuses
+                            // must not outlive the player's wish to drop it.
                             if ui
-                                .add_enabled(
-                                    !self.support.is_none(),
-                                    egui::Button::new(t!("shell-cheats-remove")),
-                                )
+                                .button(t!("shell-cheats-remove"))
                                 .on_hover_text(t!("shell-cheats-remove-hint"))
                                 .clicked()
                             {
@@ -274,7 +333,7 @@ impl Panel {
             validate(self.system, patch).map_err(|error| error.to_string())?;
         }
         match kind {
-            Kind::GameGenie if !self.support.rom => {
+            _ if patches_rom(kind) && !self.support.rom => {
                 return Err(t!("shell-cheats-error-no-rom"));
             }
             Kind::Par | Kind::Ram if !self.support.ram => {
@@ -312,6 +371,62 @@ mod tests {
         );
         panel.code = "SCRA-BJXI".into();
         assert!(panel.validate().unwrap_err().contains('I'));
+    }
+
+    #[test]
+    fn every_offered_format_accepts_its_example() {
+        for system in [
+            System::MegaDrive,
+            System::MasterSystem,
+            System::GameBoy,
+            System::Snes,
+            System::Nes,
+            System::Lynx,
+            System::Atari2600,
+            System::Atari5200,
+            System::Atari7800,
+            System::AtariXegs,
+            System::NeoGeo,
+            System::NeoGeoPocket,
+            System::PcEngine,
+            System::Tdo,
+        ] {
+            for (index, &(kind, _)) in kinds(system).iter().enumerate() {
+                let code = example(system, kind);
+                let panel = Panel {
+                    system,
+                    name: "Example".into(),
+                    code: code.into(),
+                    kind: index,
+                    ..Panel::default()
+                };
+                assert_eq!(
+                    panel.validate(),
+                    Ok(Action::Add {
+                        name: "Example".into(),
+                        kind,
+                        code: code.into(),
+                    }),
+                    "{system:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_rom_code_needs_rom_support() {
+        let panel = Panel {
+            system: System::AtariXegs,
+            support: Support {
+                rom: false,
+                ram: true,
+            },
+            name: "Example".into(),
+            code: "0010:05".into(),
+            kind: 1,
+            ..Panel::default()
+        };
+        assert_eq!(panel.validate(), Err(t!("shell-cheats-error-no-rom")));
     }
 
     #[test]

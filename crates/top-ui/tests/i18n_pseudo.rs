@@ -1109,6 +1109,7 @@ impl SettingsFixture {
                 renderer: "SDL (opengl)".into(),
                 vsync: true,
                 vsync_note: None,
+                shader_file: Some(top_ui::settings::ShaderFilePage::default()),
             },
             audio: AudioOutputPage {
                 drivers: vec!["pulseaudio".into()],
