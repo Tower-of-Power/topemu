@@ -218,22 +218,15 @@ pub(crate) fn library_save_files(
     key: &str,
 ) -> Option<GameFiles> {
     let files = folders.library_save_files(config, key)?;
-    Some(profiled_files(
-        folders,
-        config,
-        key,
-        execution_profile(config, key),
-        files,
-    ))
+    profiled_files(folders, config, key, execution_profile(config, key), files).ok()
 }
 
 pub(crate) fn has_play_slots(folders: &Folders, config: &Config, key: &str) -> bool {
-    GameFiles::profile_slots(
-        &folders.path(DataFolder::States, config),
-        key,
-        slot_profile(execution_profile(config, key)),
-    )
-    .is_some_and(|slots| slots.iter().any(|slot| slot.is_file()))
+    let Some(tag) = slot_profile(execution_profile(config, key)) else {
+        return false;
+    };
+    GameFiles::profile_slots(&folders.path(DataFolder::States, config), key, tag)
+        .is_ok_and(|slots| slots.iter().any(|slot| slot.is_file()))
 }
 
 fn profiled_files(
@@ -242,7 +235,7 @@ fn profiled_files(
     key: &str,
     profile: ExecutionProfile,
     files: GameFiles,
-) -> GameFiles {
+) -> io::Result<GameFiles> {
     files.with_slot_profile(
         &folders.path(DataFolder::States, config),
         key,
@@ -256,15 +249,17 @@ fn direct_files(
     key: &str,
     profile: ExecutionProfile,
     save: PathBuf,
-) -> GameFiles {
+) -> io::Result<GameFiles> {
     let states = folders.path(DataFolder::States, config);
-    let slots = GameFiles::profile_slots(&states, key, slot_profile(profile))
-        .unwrap_or_else(|| GameFiles::numbered_slots(&states, key));
-    GameFiles {
+    let slots = match slot_profile(profile) {
+        Some(tag) => GameFiles::profile_slots(&states, key, tag)?,
+        None => GameFiles::numbered_slots(&states, key),
+    };
+    Ok(GameFiles {
         save,
         slots,
         notice: None,
-    }
+    })
 }
 
 fn board_status(name: &str, detail: &str, profile: ExecutionProfile) -> BoardStatus {
@@ -773,7 +768,7 @@ struct Staging {
     discs: Arc<[CdMedia]>,
 }
 
-fn staged(config: &Config, folders: &Folders, staging: Staging) -> Staged {
+fn staged(config: &Config, folders: &Folders, staging: Staging) -> Result<Staged, Refusal> {
     let Staging {
         source,
         key,
@@ -793,7 +788,12 @@ fn staged(config: &Config, folders: &Folders, staging: Staging) -> Staged {
         boot = machine.boot
     );
     let machine_options = machine_options(config, &key);
-    let files = profiled_files(folders, config, &key, machine_options.execution, files);
+    let files = profiled_files(folders, config, &key, machine_options.execution, files).map_err(
+        |error| {
+            let problem = crate::load_error::from_start(&error, source.game_path());
+            Refusal::new(&source, Some(key.clone()), problem)
+        },
+    )?;
     let launch = JagLaunch {
         firmware: machine.firmware,
         machine_options,
@@ -805,7 +805,7 @@ fn staged(config: &Config, folders: &Folders, staging: Staging) -> Staged {
         ports: ports(config, &key),
         run_ahead: run_ahead(config, &key),
     };
-    Staged {
+    Ok(Staged {
         trace: Trace::start(),
         discovery: None,
         mdplus_off: None,
@@ -822,7 +822,7 @@ fn staged(config: &Config, folders: &Folders, staging: Staging) -> Staged {
         launch: Launch::Jag(Box::new(Start { launch, discs })),
         save_enabled: false,
         bytes: Vec::new(),
-    }
+    })
 }
 
 pub(super) fn stage_cartridge(
@@ -864,7 +864,7 @@ pub(super) fn stage_cartridge(
         saves.join("jag-cd-butch2-memory-track-absent.srm"),
     ];
     debug_assert_eq!(resolution.family, top_content::Family::Jaguar);
-    Ok(staged(
+    staged(
         config,
         folders,
         Staging {
@@ -877,7 +877,7 @@ pub(super) fn stage_cartridge(
             save_paths,
             discs: Arc::from([]),
         },
-    ))
+    )
 }
 
 pub(super) fn stage_disc(
@@ -909,7 +909,7 @@ pub(super) fn stage_disc(
     // One CD unit keeps its saves for every disc.
     files.save.clone_from(&save_paths[1]);
     let discs = Arc::from([disc.into_parts().0]);
-    Ok(staged(
+    staged(
         config,
         folders,
         Staging {
@@ -922,7 +922,7 @@ pub(super) fn stage_disc(
             save_paths,
             discs,
         },
-    ))
+    )
 }
 
 #[derive(Default)]
@@ -1117,7 +1117,7 @@ impl Args {
             &key,
             self.machine_options.execution,
             save_paths[0].clone(),
-        );
+        )?;
         let source = Source::file(
             self.cart
                 .or(self.sideload)
@@ -1483,7 +1483,8 @@ mod tests {
             &key,
             ExecutionProfile::Play,
             exact.clone(),
-        );
+        )
+        .unwrap();
         let library = library_save_files(&folders, &config, &key).unwrap();
         assert_eq!(library.slots, play.slots);
         assert_eq!(play.save, exact.save);
@@ -1500,6 +1501,28 @@ mod tests {
             exact.slots
         );
         assert_eq!(fs::read(&exact.slots[0]).unwrap(), b"exact checkpoint");
+    }
+
+    #[test]
+    fn play_slot_paths_reject_invalid_keys() {
+        let scratch = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(scratch.path().to_owned());
+        let config = Config::default();
+        let files = folders.game(&config, &"a".repeat(64), None).unwrap();
+        let key = "../invalid";
+        let profile = ExecutionProfile::Play;
+        assert_eq!(
+            profiled_files(&folders, &config, key, profile, files.clone())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            direct_files(&folders, &config, key, profile, files.save)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 
     #[test]

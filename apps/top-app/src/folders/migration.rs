@@ -45,11 +45,15 @@ impl GameFiles {
     pub(crate) fn profile_slots(
         states: &Path,
         key: &str,
-        tag: Option<&'static str>,
-    ) -> Option<[PathBuf; 10]> {
-        let tag = tag?;
-        (Path::new(key).file_name()?.to_str()? == key)
-            .then(|| Self::numbered_slots(&states.join(tag), key))
+        tag: &'static str,
+    ) -> io::Result<[PathBuf; 10]> {
+        if Path::new(key).file_name() != Some(std::ffi::OsStr::new(key)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid game identity",
+            ));
+        }
+        Ok(Self::numbered_slots(&states.join(tag), key))
     }
 
     pub(crate) fn with_slot_profile(
@@ -57,11 +61,11 @@ impl GameFiles {
         states: &Path,
         key: &str,
         tag: Option<&'static str>,
-    ) -> Self {
-        if let Some(slots) = Self::profile_slots(states, key, tag) {
-            self.slots = slots;
+    ) -> io::Result<Self> {
+        if let Some(tag) = tag {
+            self.slots = Self::profile_slots(states, key, tag)?;
         }
-        self
+        Ok(self)
     }
 
     fn paths(&self) -> impl Iterator<Item = &PathBuf> {
