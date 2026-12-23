@@ -267,7 +267,9 @@ impl NesSession {
     pub fn nes_evaluate(&self, text: &str) -> Result<i64, DebugError> {
         self.debug_admit()?;
         NesExpression::compile(text)
-            .map_err(|_| DebugError::InvalidTarget)?
+            .map_err(|error| DebugError::InvalidCondition {
+                offset: error.offset,
+            })?
             .evaluate(NesExpressionContext {
                 view: self.system.nes_debug_view(),
                 tick: self.cut().edge,
@@ -372,10 +374,17 @@ impl NesSession {
         Ok(())
     }
 
-    /// Whether the instruction about to run is a return.
+    /// Whether the instruction about to run, or running now, is a return.
     fn next_returns(&self) -> bool {
         let view = self.system.nes_debug_view();
-        self.system.cpu_between_instructions() && returns(view, view.registers().pc)
+        let pc = if self.system.cpu_between_instructions() {
+            Some(view.registers().pc)
+        } else {
+            self.debugger
+                .as_ref()
+                .and_then(|debug| debug.inspect.obs.last_pc)
+        };
+        pc.is_some_and(|pc| returns(view, pc))
     }
 
     /// Run to the end of `step`, or to an intervening breakpoint. A step that
@@ -384,20 +393,16 @@ impl NesSession {
     /// # Errors
     /// Refuses claim/recording mode or an invalid execution horizon.
     pub fn nes_step(&mut self, step: NesStep) -> Result<NesFrameRun<NesStop>, DebugError> {
-        let target = horizon(&self.system).map_err(|_| DebugError::InvalidTarget)?;
+        self.debug_admit()?;
         let start = self.cut();
         let returning = self.next_returns();
         self.attach_debug()?.arm(step, start, returning)?;
         loop {
+            let target = horizon(&self.system).map_err(|_| DebugError::InvalidTarget)?;
             let result = self.nes_debug_continue(target)?;
-            let armed = self
-                .debugger
-                .as_ref()
-                .is_some_and(|debug| debug.inspect.obs.step.is_some());
-            if !armed
-                || !result.frame_cut
-                || !matches!(result.outcome, RunOutcome::Reached(cut) if cut != target)
-            {
+            let debug = self.debugger.as_mut().ok_or(DebugError::Unavailable)?;
+            let expired = debug.expired.take().is_some();
+            if expired || !matches!(result.outcome, RunOutcome::Reached(_)) {
                 return Ok(result);
             }
         }

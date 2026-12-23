@@ -31,14 +31,18 @@ impl EffectSink for NoEffects {
 /// `$C000`: `LDA #$42`, `STA $07`, `JSR $C00A`, `JMP $C007`.
 /// `$C00A`: `INC $08`, `LDA $07`, `RTS`.
 fn session() -> NesSession {
+    boot(&[
+        0xa9, 0x42, 0x85, 0x07, 0x20, 0x0a, 0xc0, 0x4c, 0x07, 0xc0, 0xe6, 0x08, 0xa5, 0x07, 0x60,
+    ])
+}
+
+fn boot(code: &[u8]) -> NesSession {
     let mut rom = vec![0xea; 16 + 0x4000 + 0x2000];
     rom[..16].fill(0);
     rom[..4].copy_from_slice(b"NES\x1a");
     rom[4] = 1;
     rom[5] = 1;
-    rom[16..31].copy_from_slice(&[
-        0xa9, 0x42, 0x85, 0x07, 0x20, 0x0a, 0xc0, 0x4c, 0x07, 0xc0, 0xe6, 0x08, 0xa5, 0x07, 0x60,
-    ]);
+    rom[16..16 + code.len()].copy_from_slice(code);
     rom[16 + 0x3ffa..16 + 0x4000].copy_from_slice(&[0, 0xc0, 0, 0xc0, 0, 0xc0]);
     NesSession::boot(NesConfig::ntsc(), &rom, NonZeroU64::MIN).unwrap()
 }
@@ -290,7 +294,12 @@ fn writes_need_an_instruction_boundary_and_leave_nothing_attached() {
     let mut nes = session();
     step(&mut nes, StepUnit::Instruction { master: CPU });
     let at = nes.cut();
+    assert_eq!(
+        Probe::write(&mut nes, BUS, 9, 0, 0x55, at),
+        Err(DebugError::InvalidTarget)
+    );
     Probe::write(&mut nes, BUS, 0x0809, 1, 0x55, at).unwrap();
+    assert!(nes.debugger.is_none());
     let mut byte = [0];
     Probe::peek(&nes, WRAM, 9, &mut byte).unwrap();
     assert_eq!(byte, [0x55]);
@@ -344,4 +353,47 @@ fn views_read_the_live_machine() {
         Probe::registers(&nes, SourceId(1)),
         Err(DebugError::InvalidTarget)
     );
+}
+
+#[test]
+fn refused_writes_keep_prediction() {
+    let mut nes = session();
+    step(&mut nes, StepUnit::Instruction { master: CPU });
+    nes.release_idle();
+    nes.set_run_ahead(1).unwrap();
+    for bytes in [&[0][..], &[]] {
+        assert_eq!(nes.edit_memory(PRG_ROM, 0, bytes), Err(DebugError::Refused));
+    }
+    assert_eq!(nes.edit_memory(BUS, 0x2000, &[0]), Err(DebugError::Refused));
+    assert!(nes.debugger.is_none());
+    assert_eq!(nes.run_ahead.map(core::num::NonZeroU8::get), Some(1));
+}
+
+#[test]
+fn a_rule_that_acts_once_ignores_later_matches_at_the_same_cut() {
+    let mut point = Point {
+        rule: breakpoint(0xc000),
+        action: RuleAction::Stop,
+        every: None,
+        once: true,
+        status: RuleStatus::default(),
+    };
+    let at = Time::nes(5);
+    assert!(point.act(1, at).is_some());
+    assert!(point.act(1, at).is_none());
+    assert_eq!((point.status.matches, point.status.actions), (1, 1));
+}
+
+#[test]
+fn step_out_follows_a_stack_pointer_that_wraps() {
+    // LDX #$00; TXS; JSR $C009; JMP $C006; RTS.
+    let mut nes = boot(&[0xa2, 0x00, 0x9a, 0x20, 0x09, 0xc0, 0x4c, 0x06, 0xc0, 0x60]);
+    step(
+        &mut nes,
+        StepUnit::RunTo {
+            master: CPU,
+            pc: 0xc009,
+        },
+    );
+    assert_eq!(step(&mut nes, StepUnit::Out { master: CPU }), 0xc006);
 }

@@ -777,7 +777,8 @@ impl NesSharedObserver {
                 NesStep::RunTo { pc: to } => pc == to,
                 NesStep::Out { s: from } => {
                     let returned = core::mem::replace(&mut obs.returning, returns(view, pc));
-                    returned && s > from
+                    // The stack pointer wraps inside page one.
+                    returned && (1..=127).contains(&s.wrapping_sub(from))
                 }
                 NesStep::Scanline | NesStep::Frame => false,
             };
