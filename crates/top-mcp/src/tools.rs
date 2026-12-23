@@ -147,11 +147,15 @@ const CDL_START: &[Param] = &[
 pub(crate) const TOOLS: &[Tool] = &[
     tool(
         "session.load_rom",
-        "Open a cartridge or disc image, stopped before its first frame. Replaces the open session. Saves are discarded unless base_dir is given.",
+        "Open a cartridge or disc image, stopped before its first frame unless initial fields are requested. Replaces the open session. Saves are discarded unless base_dir is given.",
         &[
-            Param::new("path", Kind::Text, "The game file.")
-                .or(&["rom"])
-                .required(),
+            Param::new(
+                "path",
+                Kind::Text,
+                "The game file. Set to - for an Atari XEGS launch without a cartridge.",
+            )
+            .or(&["rom"])
+            .required(),
             Param::new(
                 "system",
                 Kind::Text,
@@ -161,6 +165,11 @@ pub(crate) const TOOLS: &[Tool] = &[
                 "bios",
                 Kind::Text,
                 "A firmware image. Its folder is searched for what the game needs.",
+            ),
+            Param::new(
+                "a8",
+                Kind::Any,
+                "Atari XEGS options with system a8: cart_type, video, port1, port2, boot, boot_keys, seed, bios, bios_dir, basic, game, testboot, frames, input_script, state_in, state_out, ram_cheats and rom_cheats.",
             ),
             Param::new(
                 "base_dir",

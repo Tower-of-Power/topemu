@@ -48,7 +48,7 @@ impl DisplayList {
             .and_then(|i| view.screen_memory.get(i))
         {
             ui.collapsing(t!("debug-a5200-screen-memory"), |ui| {
-                show_memory(ui, memory)
+                show_memory(ui, memory);
             });
         }
         ui.collapsing(t!("debug-a5200-charset"), |ui| {
@@ -96,7 +96,9 @@ impl DisplayList {
             if self.texture.as_ref().is_none_or(|(old, _)| *old != key) {
                 let pixels = picture
                     .xrgb
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|p| {
                         let [b, g, r, _] =
                             u32::from_ne_bytes([p[0], p[1], p[2], p[3]]).to_le_bytes();

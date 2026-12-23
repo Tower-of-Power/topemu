@@ -4,7 +4,7 @@
 //! 1. Stock DAC samples arrive on the `16.9344 MHz / 384 = 44,100 Hz` `AUDWS`
 //!    grid (`cdda_pair`) and canonical stereo PCM is emitted on the power-on
 //!    anchored `48,000 Hz` grid (`output_pair`, `output_pair / cdda_pair = 147 / 160`).
-//! 2. Derived `AUDOUT` dividers (`8 * (BITCLKR + 1) * (WRDREL + 1)` `XACLK` ticks)
+//! 2. Derived `AUDOUT` dividers (`4 * (BITCLKR + 1) * (WRDREL + 1)` `XACLK` ticks)
 //!    adjust the `AUDWS` sample interval while preserving the canonical 48 kHz
 //!    output index grid.
 //! 3. When digital output (`AUDOUT` bit 31) is disabled, digital silence `[0, 0]`
@@ -39,8 +39,8 @@ pub const RESAMPLER_DEN: u16 = 160;
 
 const Q15_HALF: i64 = 1 << 14;
 const Q15_MASK: i64 = (1 << 15) - 1;
-const MIN_XACLK_DIVIDER: u64 = 8;
-const MAX_XACLK_DIVIDER: u64 = 8 * 16 * 256;
+const MIN_XACLK_DIVIDER: u64 = 4;
+const MAX_XACLK_DIVIDER: u64 = 4 * 16 * 256;
 
 #[allow(clippy::cast_lossless, reason = "const integer widening")]
 const _: () = assert!(FIR_PHASES == RESAMPLER_DEN as usize);

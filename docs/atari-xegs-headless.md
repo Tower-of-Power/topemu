@@ -1,0 +1,62 @@
+# Atari XEGS headless tools
+
+Run a raw or CART cartridge file with `top-run --a8 cartridge.car 120 --bios firmware.bin`.
+Use `-` in place of the cartridge to leave the slot empty. When the resolver
+reports ambiguity, supply `--cart-type ID` using one of its listed CART type IDs.
+Use `--bios-dir DIR` to resolve stock firmware by hash from a directory. The
+combined XEGS image supplies OS, BASIC and built-in game. With a standalone OS,
+`--basic FILE` and `--game FILE` supply the other sockets. `--testboot FILE`
+accepts a project-authored 16 KiB test OS for local execution.
+
+`--video ntsc|pal` selects the television standard. `--port1` and `--port2`
+accept `empty`, `joystick` and `paddles`. The defaults are NTSC, joystick in
+port 1 and port 2 disconnected. `--boot normal|basic|game` selects the
+firmware boot path. Repeat `--boot-key start|select|option` for keys held at
+power-on, and release them through the input script. The default power-on seed
+is fixed. Use `--seed host` to draw one or `--seed DECIMAL` to set its value.
+
+Use `--input-script FILE` with a JSON array of input reports. `frame` is
+zero-based within this run. Optional `tick` is an offset from that frame's
+starting cut. Report ports are zero-based. Joystick booleans omitted from a
+report are released.
+
+```json
+[
+  {"frame": 0, "op": "attach", "port": 1, "device": "paddles"},
+  {"frame": 0, "op": "paddles", "port": 1, "positions": [30, 200], "buttons": [false, true]},
+  {"frame": 1, "tick": 100, "op": "joystick", "port": 0, "left": true},
+  {"frame": 2, "op": "console", "key": "start", "pressed": false},
+  {"frame": 3, "op": "reset"},
+  {"frame": 4, "op": "power"}
+]
+```
+
+Power is a standalone report at the start of its frame. Attachment reports
+take effect before control levels at the same tick.
+
+Each line of run output includes the cut, the state hash, and the canonical
+video and audio digests. Use `--state-out FILE` and `--state-in FILE` to split
+a run. Keep the same firmware, cartridge, video, boot profile, boot ports,
+seed value and cheats when restoring. Use the printed numeric seed if the
+first run drew a host seed. Offset frame numbers in the input script for the
+second run by the number of frames already completed.
+Boot keys apply to a cold boot only and are refused with a state.
+
+Repeat `--ram-cheat ADDRESS:BYTE` to freeze physical RAM bytes at each field.
+Repeat `--rom-cheat OFFSET:BYTE` to patch physical cartridge bytes. Values
+are hexadecimal. Cartridge offsets are zero-based within the mounted,
+CPU-order image. The CART header is outside that address space.
+
+## Application and MCP
+
+`topemu --headless --a8` accepts the same arguments as `top-run --a8`.
+In a JSON headless script, `open_a8` takes an `options` object. Use
+`cartridge`, `frames` and the snake-case forms of the command-line options.
+`boot_keys`, `ram_cheats` and `rom_cheats` take arrays. Initial scripted field
+digests appear in `a8_frames` in the transcript. Other headless commands can
+then step, save, load or capture the open session.
+
+For MCP, call `session.load_rom` with `system: "a8"`, `path` set to the
+cartridge file or `"-"`, and an optional `a8` object with the same options.
+Omit `frames` to open at the boot cut and advance with `run.step_frames`, which
+reports the last retained field’s video and audio digests.

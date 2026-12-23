@@ -289,32 +289,111 @@ impl VdlpState {
     }
 
     pub(crate) fn render_dot(&mut self, input: VdlpDot) -> Option<PixelCode> {
-        self.render_dot_from(input.overlay, |_, previous, tap| {
-            let words = if previous {
-                input.previous
-            } else {
-                input.current
-            };
-            words[tap]
-        })
-    }
-
-    pub(crate) fn render_dot_from(
-        &mut self,
-        overlay: Option<Rgb>,
-        mut read: impl FnMut(u16, bool, usize) -> u16,
-    ) -> Option<PixelCode> {
+        let overlay = input.overlay;
         let x = self.source_column()?;
-        let h = u8::from(self.line.double_horizontal && self.dot & 1 != 0);
+        let h = u32::from(self.line.double_horizontal && self.dot & 1 != 0);
         self.advance_dot();
         let rgb = if self.line.blank || self.display & NULL != 0 {
             None
         } else if self.bitmap {
-            Some(self.filter(x, h, overlay, &mut read))
+            let context = self.dot_context(x, h, self.random);
+            let resolve = |clut, display, word| {
+                let resolved = sample(clut, display, word).dithered(context.noise);
+                select_overlay(resolved, display, overlay)
+            };
+            Some(self.filter(
+                context,
+                |tap| resolve(&self.current, self.display, input.current[tap]),
+                |tap| resolve(&self.previous, self.previous_display, input.previous[tap]),
+            ))
         } else {
-            Some(background(&self.current, self.display, overlay).rgb)
+            Some(background(&self.current, self.display, overlay).rgb())
         };
         Some(PixelCode::rgb888(TDO_CLIO_SOURCE_ID, rgb))
+    }
+
+    /// Renders the next `output.len()` dots of the line without an overlay,
+    /// with the same result as one [`Self::render_dot`] each. `read` returns
+    /// the source sample at a column of the current or previous (`true`) row.
+    /// `row_pixels` bounds the right neighbor. Each source sample is resolved
+    /// once and shared by the dots that use it.
+    ///
+    /// # Panics
+    /// The run must end within the line.
+    pub(crate) fn render_dots(
+        &mut self,
+        output: &mut [PixelCode],
+        row_pixels: u16,
+        mut read: impl FnMut(u16, bool) -> u16,
+    ) {
+        let end = usize::from(self.dot) + output.len();
+        assert!(end <= usize::from(self.line.dots()));
+        let end = u16::try_from(end).unwrap_or(u16::MAX);
+        let flat = if self.line.blank || self.display & NULL != 0 {
+            Some(None)
+        } else if self.bitmap {
+            None
+        } else {
+            Some(Some(background(&self.current, self.display, None).rgb()))
+        };
+        if let Some(rgb) = flat {
+            output.fill(PixelCode::rgb888(TDO_CLIO_SOURCE_ID, rgb));
+            self.discard_dots(self.dot, end);
+            return;
+        }
+        let Some(mut x) = self.source_column() else {
+            return;
+        };
+
+        let width = self.line.width;
+        let mut current = RowTaps::default();
+        let mut previous = RowTaps::default();
+        // The previous row is needed only if a path enables the V filter.
+        let window = if self.display & BYPASS != 0 {
+            self.display >> 13
+        } else {
+            0
+        };
+        let vertical =
+            self.display & V_INHIBIT == 0 && (self.display >> 2 | window) & FILTER_V != 0;
+        let mut seek = |x: u16, step: bool| {
+            current.seek(x, step, width, row_pixels, |x| {
+                sample(&self.current, self.display, read(x, false))
+            });
+            if vertical {
+                previous.seek(x, step, width, row_pixels, |x| {
+                    sample(&self.previous, self.previous_display, read(x, true))
+                });
+            }
+            (current.0, previous.0)
+        };
+
+        let mut rows = seek(x, false);
+        let mut random = self.random;
+        let mut dot = self.dot;
+        for pixel in output {
+            let column = if self.line.double_horizontal {
+                dot / 2
+            } else {
+                dot
+            };
+            if column != x {
+                x = column;
+                rows = seek(x, true);
+            }
+            let h = u32::from(self.line.double_horizontal && dot & 1 != 0);
+            dot += 1;
+            random = next_rand(random);
+            let context = self.dot_context(x, h, random);
+            let rgb = self.filter(
+                context,
+                |tap| rows.0[tap].dithered(context.noise),
+                |tap| rows.1[tap].dithered(context.noise),
+            );
+            *pixel = PixelCode::rgb888(TDO_CLIO_SOURCE_ID, Some(rgb));
+        }
+        self.dot = dot;
+        self.random = random;
     }
 
     pub(crate) fn advance_dot(&mut self) {
@@ -434,58 +513,132 @@ fn resolve_selectors(old: u32, mut new: u32) -> u32 {
     new
 }
 
-#[derive(Clone, Copy)]
-struct Sample {
-    rgb: Rgb,
-    keyed: bool,
-    h: u8,
-    v: u8,
-    filter_h: bool,
-    filter_v: bool,
+/// Path control bits after selecting the normal or window field.
+const FILTER_H: u32 = 1;
+const FILTER_V: u32 = 2;
+
+/// One resolved source sample packed in a word: `0xRRGGBB` below its flags.
+#[derive(Clone, Copy, Default)]
+struct Sample(u32);
+
+impl Sample {
+    const RGB: u32 = 0x00ff_ffff;
+    const KEYED: u32 = 1 << 24;
+    /// Bypass expansion takes its low bits from the dot's noise.
+    const DITHER: u32 = 1 << 25;
+    const FILTER_H: u32 = 1 << 26;
+    const FILTER_V: u32 = 1 << 27;
+    const H_SHIFT: u32 = 28;
+    const V_SHIFT: u32 = 29;
+
+    const fn new(rgb: Rgb, flags: u32) -> Self {
+        let [r, g, b] = rgb;
+        Self(u32::from_be_bytes([0, r, g, b]) | flags)
+    }
+
+    const fn has(self, flag: u32) -> bool {
+        self.0 & flag != 0
+    }
+
+    const fn h(self) -> u32 {
+        self.0 >> Self::H_SHIFT & 1
+    }
+
+    const fn v(self) -> u32 {
+        self.0 >> Self::V_SHIFT & 1
+    }
+
+    const fn rgb(self) -> Rgb {
+        let [_, r, g, b] = self.0.to_be_bytes();
+        [r, g, b]
+    }
+
+    const fn with_rgb(self, rgb: u32) -> Self {
+        Self(self.0 & !Self::RGB | rgb)
+    }
+
+    /// Merges the dot's packed noise into the low bits of a dithered sample.
+    const fn dithered(self, noise: u32) -> Self {
+        if self.has(Self::DITHER) {
+            Self(self.0 | noise)
+        } else {
+            self
+        }
+    }
+}
+
+/// Resolved left, center and right samples around one source column.
+#[derive(Default)]
+struct RowTaps([Sample; 3]);
+
+impl RowTaps {
+    /// Moves to column `x`. `step` means the taps hold column `x - 1`.
+    fn seek(
+        &mut self,
+        x: u16,
+        step: bool,
+        width: u16,
+        row_pixels: u16,
+        mut resolve: impl FnMut(u16) -> Sample,
+    ) {
+        let [_, center, right] = self.0;
+        // Outer neighbors are ignored by the filter, so keep any value there.
+        if step {
+            self.0[0] = center;
+        } else if x != 0 {
+            self.0[0] = resolve(x - 1);
+        }
+        self.0[1] = if step && x < row_pixels {
+            right
+        } else {
+            resolve(x)
+        };
+        if x + 1 < width {
+            self.0[2] = resolve((x + 1).min(row_pixels.max(1) - 1));
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
 struct DotContext {
     edge: bool,
-    h: u8,
-    overlay: Option<Rgb>,
-    noise: Rgb,
+    h: u32,
+    /// Three bits of dither noise per channel, packed like [`Sample`].
+    noise: u32,
 }
 
 impl VdlpState {
-    fn filter(
-        &self,
-        x: u16,
-        h: u8,
-        overlay: Option<Rgb>,
-        read: &mut impl FnMut(u16, bool, usize) -> u16,
-    ) -> Rgb {
-        let random = self.random;
-        let context = DotContext {
+    fn dot_context(&self, x: u16, h: u32, random: u32) -> DotContext {
+        DotContext {
             edge: x == 0 || x + 1 == self.line.width,
             h,
-            overlay,
-            noise: core::array::from_fn(|i| (random >> (i * 3)).to_le_bytes()[0] & 7),
-        };
-        let current = filter_horizontal(&self.current, self.display, context, |tap| {
-            read(x, false, tap)
-        });
-        let v = u8::from(self.line.odd);
-        if !current.filter_v || current.v == v || self.display & V_INHIBIT != 0 {
-            return current.rgb;
+            noise: (random & 7) << 16 | (random >> 3 & 7) << 8 | random >> 6 & 7,
         }
-        let previous = filter_horizontal(&self.previous, self.previous_display, context, |tap| {
-            read(x, true, tap)
-        });
+    }
+
+    /// Resolves one dot. The closures supply the left, center or right
+    /// (0, 1 or 2) sample of the current and previous rows.
+    fn filter(
+        &self,
+        context: DotContext,
+        current: impl Fn(usize) -> Sample,
+        previous: impl Fn(usize) -> Sample,
+    ) -> Rgb {
+        let current = filter_horizontal(context, current);
+        let v = u32::from(self.line.odd);
+        if !current.has(Sample::FILTER_V) || current.v() == v || self.display & V_INHIBIT != 0 {
+            return current.rgb();
+        }
+        let previous = filter_horizontal(context, previous);
         // Place the supplied V neighbor at the next cell on the side of
         // the output slot. Subpositions then determine anchor separation.
-        let distance = neighbor_distance(current.v, previous.v, v);
-        interpolate(current, previous, distance).rgb
+        let distance = neighbor_distance(current.v(), previous.v(), v);
+        interpolate(current, previous, distance).rgb()
     }
 }
 
 /// Distance between anchors when the target slot lies one step from center.
-fn neighbor_distance(center: u8, neighbor: u8, slot: u8) -> u8 {
+fn neighbor_distance(center: u32, neighbor: u32, slot: u32) -> u32 {
     if slot > center {
         2 + neighbor - center
     } else {
@@ -493,72 +646,69 @@ fn neighbor_distance(center: u8, neighbor: u8, slot: u8) -> u8 {
     }
 }
 
-fn filter_horizontal(
-    clut: &Clut,
-    display: u32,
-    context: DotContext,
-    mut read: impl FnMut(usize) -> u16,
-) -> Sample {
-    let center = sample(clut, display, read(1), context);
-    if context.edge || !center.filter_h || center.h == context.h {
+fn filter_horizontal(context: DotContext, taps: impl Fn(usize) -> Sample) -> Sample {
+    let center = taps(1);
+    if context.edge || !center.has(Sample::FILTER_H) || center.h() == context.h {
         return center;
     }
-    let word = if context.h > center.h {
-        read(2)
-    } else {
-        read(0)
-    };
-    let other = sample(clut, display, word, context);
-    let distance = neighbor_distance(center.h, other.h, context.h);
+    let other = taps(if context.h > center.h() { 2 } else { 0 });
+    let distance = neighbor_distance(center.h(), other.h(), context.h);
     interpolate(center, other, distance)
 }
 
-fn interpolate(mut center: Sample, other: Sample, distance: u8) -> Sample {
-    if center.keyed {
-        if !other.keyed {
-            center.rgb = other.rgb;
-            center.keyed = false;
-        }
-    } else if !other.keyed {
-        let distance = u16::from(distance);
-        center.rgb = core::array::from_fn(|i| {
-            let sum = u16::from(center.rgb[i]) * (distance - 1) + u16::from(other.rgb[i]);
-            (sum / distance).to_le_bytes()[0]
-        });
+fn interpolate(center: Sample, other: Sample, distance: u32) -> Sample {
+    if other.has(Sample::KEYED) {
+        return center;
     }
-    center
+    let (near, far) = (center.0 & Sample::RGB, other.0 & Sample::RGB);
+    if center.has(Sample::KEYED) {
+        return Sample(center.0 & !Sample::KEYED).with_rgb(far);
+    }
+    debug_assert!(matches!(distance, 2 | 3));
+    center.with_rgb(if distance == 2 {
+        // Truncated mean of each channel.
+        (near & far) + ((near ^ far) & 0x00fe_fefe) / 2
+    } else {
+        blend_third(near, far)
+    })
+}
+
+/// `(2 * near + far) / 3` for each channel, truncated. Channels are spread to
+/// 21-bit lanes, where `sum * 683 >> 11` divides sums up to 765 exactly.
+fn blend_third(near: u32, far: u32) -> u32 {
+    const LANES: u64 = 0xff << 42 | 0xff << 21 | 0xff;
+    let spread = |rgb: u32| {
+        let rgb = u64::from(rgb);
+        rgb & 0xff | (rgb & 0xff00) << 13 | (rgb & 0x00ff_0000) << 26
+    };
+    let blend = (((spread(near) * 2 + spread(far)) * 683) >> 11) & LANES;
+    let [b, ..] = blend.to_le_bytes();
+    let [g, ..] = (blend >> 21).to_le_bytes();
+    let [r, ..] = (blend >> 42).to_le_bytes();
+    u32::from_be_bytes([0, r, g, b])
 }
 
 fn background(clut: &Clut, display: u32, overlay: Option<Rgb>) -> Sample {
-    select_overlay(
-        Sample {
-            rgb: clut.background,
-            keyed: display & (FORCE_KEY | BACKGROUND_KEY) != 0,
-            h: 0,
-            v: 0,
-            filter_h: false,
-            filter_v: false,
-        },
-        display,
-        overlay,
-    )
+    let keyed = display & (FORCE_KEY | BACKGROUND_KEY) != 0;
+    let sample = Sample::new(clut.background, if keyed { Sample::KEYED } else { 0 });
+    select_overlay(sample, display, overlay)
 }
 
-fn select_overlay(mut sample: Sample, display: u32, overlay: Option<Rgb>) -> Sample {
-    if sample.keyed && display & DIGITAL_OVERLAY != 0 {
-        if let Some(rgb) = overlay {
-            sample.rgb = rgb;
-            sample.keyed = false;
+fn select_overlay(sample: Sample, display: u32, overlay: Option<Rgb>) -> Sample {
+    match overlay {
+        Some(rgb) if sample.has(Sample::KEYED) && display & DIGITAL_OVERLAY != 0 => {
+            Sample::new(rgb, sample.0 & !(Sample::RGB | Sample::KEYED))
         }
+        _ => sample,
     }
-    sample
 }
 
-fn sample(clut: &Clut, display: u32, word: u16, context: DotContext) -> Sample {
+/// Resolves one source word, before the dot's dither noise and overlay.
+fn sample(clut: &Clut, display: u32, word: u16) -> Sample {
     let window = display & BYPASS != 0 && word & 0x8000 != 0;
     let path = if window { display >> 13 } else { display >> 2 };
-    let live_bit0 = u8::from(word & 1 != 0);
-    let live_bit15 = u8::from(word & 0x8000 != 0);
+    let live_bit0 = u32::from(word & 1);
+    let live_bit15 = u32::from(word >> 15);
     let (h, v) = if path & (1 << 8) != 0 {
         (live_bit15, live_bit0)
     } else {
@@ -568,7 +718,7 @@ fn sample(clut: &Clut, display: u32, word: u16, context: DotContext) -> Sample {
     let five_bits = |shift: u32| ((word >> shift) & 31).to_le_bytes()[0];
     let blue_lsb = match (path >> 2) & 3 {
         1 => u8::from(word & (1 << 5) != 0),
-        2 => live_bit0,
+        2 => u8::from(word & 1 != 0),
         _ => 0,
     };
     let pens = [five_bits(10), five_bits(5), (five_bits(0) & !1) | blue_lsb];
@@ -576,27 +726,27 @@ fn sample(clut: &Clut, display: u32, word: u16, context: DotContext) -> Sample {
     let rgb = if zero {
         clut.background
     } else if window {
-        let noise = (display & DITHER != 0).then_some(context.noise);
-        bypass(pens, display & REPLICATE != 0, noise)
+        let replicate = display & (DITHER | REPLICATE) == REPLICATE;
+        bypass(pens, replicate)
     } else {
         clut.lookup(pens)
     };
 
-    select_overlay(
-        Sample {
-            rgb,
-            keyed: display & FORCE_KEY != 0 || (zero && display & BACKGROUND_KEY != 0),
-            h: subposition(path >> 4, h),
-            v: subposition(path >> 6, v),
-            filter_h: path & 1 != 0,
-            filter_v: path & 2 != 0,
-        },
-        display,
-        context.overlay,
+    let flag = |set: bool, flag: u32| if set { flag } else { 0 };
+    let keyed = display & FORCE_KEY != 0 || (zero && display & BACKGROUND_KEY != 0);
+    let dither = window && !zero && display & DITHER != 0;
+    Sample::new(
+        rgb,
+        flag(keyed, Sample::KEYED)
+            | flag(dither, Sample::DITHER)
+            | flag(path & FILTER_H != 0, Sample::FILTER_H)
+            | flag(path & FILTER_V != 0, Sample::FILTER_V)
+            | subposition(path >> 4, h) << Sample::H_SHIFT
+            | subposition(path >> 6, v) << Sample::V_SHIFT,
     )
 }
 
-fn subposition(selector: u32, live: u8) -> u8 {
+fn subposition(selector: u32, live: u32) -> u32 {
     match selector & 3 {
         1 => 1,
         2 => live,

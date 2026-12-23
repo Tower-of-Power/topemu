@@ -127,6 +127,13 @@ impl A8Session {
         {
             return Err(A8MovieError::Busy);
         }
+        // The movie format does not carry patches, so neither side may use them.
+        if !self.cheats.is_empty() {
+            return Err(A8MovieError::Refused(A8Refusal {
+                claim: None,
+                reason: super::A8RefusalReason::Cheats,
+            }));
+        }
         self.integrity_gate
             .check_entry(self.cut().edge)
             .map_err(|_| A8MovieError::DirtyBoot)
@@ -168,13 +175,13 @@ impl A8Session {
     /// # Errors
     /// Requires compatible identity, valid events, and a clean cold boot.
     pub fn start_movie(&mut self, movie: A8Movie, verify: bool) -> Result<(), A8MovieError> {
-        self.check_movie_entry()?;
-        if movie.identity != *self.boot_identity() {
-            return Err(A8MovieError::Identity);
-        }
         if verify {
             self.check_claim(IntegrityClaim::Verify)
                 .map_err(A8MovieError::Refused)?;
+        }
+        self.check_movie_entry()?;
+        if movie.identity != *self.boot_identity() {
+            return Err(A8MovieError::Identity);
         }
         movie.validate()?;
         self.staging.rewind.clear();
