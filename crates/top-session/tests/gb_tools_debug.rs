@@ -32,11 +32,11 @@ impl top_host_api::EffectSink for Sink {
     fn stage(&mut self, _: top_host_api::Effect) {}
 }
 
-fn finalize_header(rom: &mut [u8], cgb_flag: u8, cart_type: u8, rom_code: u8, ram_code: u8) {
+fn finalize_header(rom: &mut [u8], cgb_flag: u8, cart_type: u8, rom_code: u8, ram_size_code: u8) {
     rom[0x0143] = cgb_flag;
     rom[0x0147] = cart_type;
     rom[0x0148] = rom_code;
-    rom[0x0149] = ram_code;
+    rom[0x0149] = ram_size_code;
     rom[0x014d] = rom[0x0134..0x014d]
         .iter()
         .fold(0u8, |sum, &byte| sum.wrapping_sub(byte).wrapping_sub(1));
@@ -47,13 +47,13 @@ fn make_rom(
     cgb_flag: u8,
     cart_type: u8,
     rom_code: u8,
-    ram_code: u8,
+    ram_size_code: u8,
     code_at_0150: &[u8],
 ) -> Vec<u8> {
     let mut rom = vec![0u8; banks * 0x4000];
     rom[0x0100..0x0103].copy_from_slice(&[0xc3, 0x50, 0x01]); // JP $0150
     rom[0x0150..0x0150 + code_at_0150.len()].copy_from_slice(code_at_0150);
-    finalize_header(&mut rom, cgb_flag, cart_type, rom_code, ram_code);
+    finalize_header(&mut rom, cgb_flag, cart_type, rom_code, ram_size_code);
     rom
 }
 
