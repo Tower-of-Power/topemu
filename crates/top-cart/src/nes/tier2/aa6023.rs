@@ -46,7 +46,7 @@
 //!    holds its IRQ output inactive in this mode \[2]\[3].
 //! 2. **Lockout:** writes to `+0`, `+1` and `+3` have no effect while N is set
 //!    and NROM mode is off. `+2` stays writable \[1].
-//! 3. **Polarity of TTT:** the wiki page says that the three bits are ANDed with
+//! 3. **Polarity of TTT:** the wiki page says that the three bits go through an AND with
 //!    the CHR bank \[1]. Both data sheets name them active-low enables \[2]\[3],
 //!    which also gives the power-on value a use. The data sheets win here
 //!    (`conflicting-sources`).

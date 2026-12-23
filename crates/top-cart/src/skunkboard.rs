@@ -498,7 +498,7 @@ impl Skunkboard {
             // The upper window is half the size of a bank.
             (Mode::Large, _) => self.flash_or_status(offset & (WINDOW_LEN | OFFSET) & !1),
             (Mode::Write | Mode::Read, false) => {
-                self.flash_or_status(u32::from(self.state.bank) * UPPER | address)
+                self.flash_or_status((u32::from(self.state.bank) * UPPER) | address)
             }
         }
     }
@@ -557,7 +557,11 @@ impl Skunkboard {
         }
         match self.state.mode {
             Mode::Write if !self.state.reset => {
-                self.flash_write(u32::from(self.state.bank) * UPPER | offset & !1, value, at);
+                self.flash_write(
+                    (u32::from(self.state.bank) * UPPER) | (offset & !1),
+                    value,
+                    at,
+                );
             }
             Mode::Hpi if !self.state.reset => {
                 let index = usize::from(self.state.hpi);
@@ -897,8 +901,8 @@ mod tests {
                 board.advance(2 * ERASE_MICROS);
             }
             assert_eq!(original.state(), copy.state());
-            assert!(original.flash.bytes() == copy.flash.bytes());
-            assert!(original.ram.bytes() == copy.ram.bytes());
+            assert_eq!(original.flash.bytes(), copy.flash.bytes());
+            assert_eq!(original.ram.bytes(), copy.ram.bytes());
         }
         assert!(State::POWER_ON.valid_at(0, RATE));
         let mut wrong = State::POWER_ON;
