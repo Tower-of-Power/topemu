@@ -9,6 +9,9 @@ needs them.
 
 ## BupChip and Souper
 
+The [BupChip specification](../specs/a7800/bupchip.md) supersedes this section
+where they differ. It uses the hardware author's own files.
+
 PenguiNet identifies a separate microcontroller running a modified BupBoop
 1.2.2cz, with 256 KiB of music data alongside the 512 KiB game ROM. The retail
 cartridge mixes to mono and the Windows release outputs stereo. The published
