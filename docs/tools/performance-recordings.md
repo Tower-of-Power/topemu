@@ -76,6 +76,18 @@ are CPU wall times, **not GPU execution timestamps or physical scanout times**.
   speed below the audio threshold, and `recovering` marks the hold after
   speed is back in range. Device-rate conversion runs independently of band
   selection. Input latency fields are described below.
+  `present_submitted_ns` is the clock just before the present call, on the
+  clock of `host_ns`. `vblank_estimate_ns` is the presenter's estimate of the
+  display boundary by which the next field must be submitted. It is an
+  estimate from a validated cadence of synchronized presentations, never a
+  measured scanout time, and it is null on the timer and until sixteen
+  presentations in a row hold one grid of the announced refresh period (see
+  the header of `crates/top-gfx/src/refresh.rs`, which also gives the
+  procedure to validate it on a real display from these three fields).
+  The summary sets each estimate against the next presentation:
+  `vblank_estimate.submit_margin_ms` is how long before the estimated
+  boundary that picture was submitted, and `vblank_estimate.return_after_ms`
+  how long after the boundary its present call came back.
 * `sample`: the existing once-per-30-fields core instrumentation, independent
   of whether that picture survives the mailbox. Contains `host_ns`, the
   runtime `field` counter, `wall_ms` (estimated exclusive stage CPU wall times),

@@ -15,6 +15,7 @@ mod load_trace;
 mod mcp;
 mod pack;
 mod pairing;
+mod patch_text;
 mod presenter;
 mod shading;
 #[cfg(all(test, target_os = "linux"))]

@@ -26,6 +26,8 @@ use crate::{folders::Folders, load_error};
 /// The image that a chain of overlays makes.
 pub(crate) struct Overlaid {
     pub image: Vec<u8>,
+    /// SHA-256 of the base, then the digest of each pack.
+    pub lineage: Vec<[u8; 32]>,
     /// The packs' names, in the order they apply.
     pub title: String,
     pub source: Source,
@@ -79,8 +81,9 @@ pub(crate) fn link(
     family: top_content::Family,
 ) -> io::Result<(Vec<u8>, Pack)> {
     let mut pack = crate::pack::open(path)?;
-    let image = rom_overlay::apply(&mut pack, beneath, family)
-        .map_err(|error| io::Error::other(crate::pack::printable(&error.to_string())))?;
+    let image = rom_overlay::apply(&mut pack, beneath, family).map_err(|error| {
+        io::Error::other(crate::pack::printable(&crate::patch_text::overlay(&error)))
+    })?;
     Ok((image, pack))
 }
 
@@ -97,13 +100,19 @@ pub(crate) fn apply(config: &Config, base: &Source, packs: &[PathBuf]) -> io::Re
         card,
     } = Base::read(config, base)?;
     let mut names = Vec::with_capacity(packs.len());
+    let mut lineage = vec![super::sha256(&image)];
     for path in packs {
-        let (result, pack) = link(path, &image, family)?;
+        let (result, mut pack) = link(path, &image, family)?;
         image = result;
+        let digest = pack
+            .digest()
+            .map_err(|error| io::Error::other(crate::pack::printable(&error.to_string())))?;
+        lineage.push(digest.0);
         names.push(pack.manifest().name.clone());
     }
     Ok(Overlaid {
         image,
+        lineage,
         title: names.join(" + "),
         source,
         family,
@@ -126,6 +135,7 @@ pub(crate) fn stage(
     }
     let Overlaid {
         image,
+        lineage,
         title,
         source,
         family,
@@ -144,7 +154,7 @@ pub(crate) fn stage(
         ),
     };
     let mut staged = staged.map_err(|refusal| io::Error::other(refusal.problem.summary))?;
-    staged.set_patch(title, image);
+    staged.set_patch(title, image, lineage);
     Ok(staged)
 }
 
@@ -259,6 +269,8 @@ mod tests {
         assert_eq!(staged.key, crate::game_key(&result));
         assert_eq!(staged.rom_sha1(), rom_sha1(&result));
         assert_eq!(staged.patch_title.as_deref(), Some("first + second"));
+        // The base, the two packs and the result.
+        assert_eq!(staged.content[0].digests.len(), 4);
         assert_ne!(staged.files.save, original.files.save);
         assert_eq!(staged.take_patch_bytes().as_deref(), Some(&result));
         assert_eq!(fs::read(&rom).unwrap(), base);

@@ -183,6 +183,7 @@ impl<'a> Rig<'a> {
                 playback: PlaybackConfig::default(),
                 meganet_server: None,
                 achievement_hook: None,
+                content: Vec::new(),
             },
             Box::new(device.clone()),
             AudioConfig::default(),

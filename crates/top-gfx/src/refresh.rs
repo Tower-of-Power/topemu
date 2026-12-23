@@ -63,7 +63,10 @@
 //! 1. Run a game whose field rate the display matches, with `VSync` on and
 //!    the performance overlay or a recording open, for a minute.
 //! 2. Log, per presentation, the submit time, the return time and the
-//!    estimate. The estimate must be present after sixteen presentations
+//!    estimate: the `frame` rows of a performance recording carry them as
+//!    `present_submitted_ns`, `host_ns` and `vblank_estimate_ns`
+//!    (`docs/tools/performance-recordings.md`).
+//!    The estimate must be present after sixteen presentations
 //!    and stay present; every return must fall within an eighth of a period
 //!    after a grid point.
 //! 3. Submit later and later within the field (a deliberate delay before
