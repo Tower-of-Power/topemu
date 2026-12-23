@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Decode rows of the instructions added after `ARMv4T`.
+//!
+//! One row is `(mask, value)` over the 32-bit ARM instruction word (or the 16-bit Thumb
+//! word), the mnemonic group, and the first architecture level that has it. A word matches a
+//! row when `word & mask == value`. Rows are ordered so that a more specific row comes
+//! before a more general one that it overlaps; the generator of the real decode table
+//! (ticket A-01) must keep that order or prove the rows disjoint.
+//!
+//! The condition field (bits 31:28) is outside every mask except for the unconditional
+//! instructions, whose rows include `1111`.
+//!
+//! Provenance: encoding diagrams of the manual, part A chapters A3, A4 and A7, written from
+//! the author's recollection in a time-boxed session. Every row is to be re-read against the
+//! manual by ticket R-13 before code is generated from this table (U-5403).
+
+/// Architecture level at which an instruction first exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum Level {
+    /// `ARMv5T`.
+    V5T = 0,
+    /// `ARMv5TE`.
+    V5TE = 1,
+    /// `ARMv5TEJ`.
+    V5TEJ = 2,
+    /// `ARMv6`.
+    V6 = 3,
+    /// `ARMv6K` (ARM1136 r1 and later; U-5401).
+    V6K = 4,
+}
+
+/// One decode row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Row {
+    pub mask: u32,
+    pub value: u32,
+    pub name: &'static str,
+    pub level: Level,
+}
+
+const fn row(mask: u32, value: u32, name: &'static str, level: Level) -> Row {
+    Row {
+        mask,
+        value,
+        name,
+        level,
+    }
+}
+
+/// ARM-state additions.
+pub const ARM_ROWS: &[Row] = &[
+    // Unconditional space (cond = 1111).
+    row(0xFE00_0000, 0xFA00_0000, "BLX imm", Level::V5T),
+    row(0xFD70_F000, 0xF550_F000, "PLD", Level::V5TE),
+    row(0xFFFF_FDFF, 0xF101_0000, "SETEND", Level::V6),
+    row(0xFFF1_FE20, 0xF100_0000, "CPS", Level::V6),
+    row(0xFE5F_FFE0, 0xF84D_0500, "SRS", Level::V6),
+    row(0xFE50_FFFF, 0xF810_0A00, "RFE", Level::V6),
+    row(0xFFFF_FFFF, 0xF57F_F01F, "CLREX", Level::V6K),
+    // Miscellaneous instructions in the data-processing space.
+    row(0x0FFF_FFF0, 0x012F_FF30, "BLX reg", Level::V5T),
+    row(0x0FFF_FFF0, 0x012F_FF20, "BXJ", Level::V5TEJ),
+    row(0x0FFF_0FF0, 0x016F_0F10, "CLZ", Level::V5T),
+    row(0xFFF0_00F0, 0xE120_0070, "BKPT", Level::V5T),
+    row(0x0FF0_0FF0, 0x0100_0050, "QADD", Level::V5TE),
+    row(0x0FF0_0FF0, 0x0120_0050, "QSUB", Level::V5TE),
+    row(0x0FF0_0FF0, 0x0140_0050, "QDADD", Level::V5TE),
+    row(0x0FF0_0FF0, 0x0160_0050, "QDSUB", Level::V5TE),
+    row(0x0FF0_0090, 0x0100_0080, "SMLAxy", Level::V5TE),
+    row(0x0FF0_00B0, 0x0120_0080, "SMLAWy", Level::V5TE),
+    row(0x0FF0_00B0, 0x0120_00A0, "SMULWy", Level::V5TE),
+    row(0x0FF0_0090, 0x0140_0080, "SMLALxy", Level::V5TE),
+    row(0x0FF0_0090, 0x0160_0080, "SMULxy", Level::V5TE),
+    row(0x0E10_00F0, 0x0000_00D0, "LDRD", Level::V5TE),
+    row(0x0E10_00F0, 0x0000_00F0, "STRD", Level::V5TE),
+    row(0x0FF0_0000, 0x0C40_0000, "MCRR", Level::V5TE),
+    row(0x0FF0_0000, 0x0C50_0000, "MRRC", Level::V5TE),
+    row(0x0FF0_00F0, 0x0040_0090, "UMAAL", Level::V6),
+    row(0x0FF0_0FFF, 0x0190_0F9F, "LDREX", Level::V6),
+    row(0x0FF0_0FF0, 0x0180_0F90, "STREX", Level::V6),
+    row(0x0FF0_0FFF, 0x01B0_0F9F, "LDREXD", Level::V6K),
+    row(0x0FF0_0FF0, 0x01A0_0F90, "STREXD", Level::V6K),
+    row(0x0FF0_0FFF, 0x01D0_0F9F, "LDREXB", Level::V6K),
+    row(0x0FF0_0FF0, 0x01C0_0F90, "STREXB", Level::V6K),
+    row(0x0FF0_0FFF, 0x01F0_0F9F, "LDREXH", Level::V6K),
+    row(0x0FF0_0FF0, 0x01E0_0F90, "STREXH", Level::V6K),
+    // Media space (bits 27:25 = 011, bit 4 = 1). Specific rows first.
+    row(0x0FFF_0FF0, 0x06BF_0F30, "REV", Level::V6),
+    row(0x0FFF_0FF0, 0x06BF_0FB0, "REV16", Level::V6),
+    row(0x0FFF_0FF0, 0x06FF_0FB0, "REVSH", Level::V6),
+    row(0x0FF0_0FF0, 0x06A0_0F30, "SSAT16", Level::V6),
+    row(0x0FF0_0FF0, 0x06E0_0F30, "USAT16", Level::V6),
+    row(0x0FF0_0FF0, 0x0680_0FB0, "SEL", Level::V6),
+    row(0x0FF0_03F0, 0x0680_0070, "SXTAB16/SXTB16", Level::V6),
+    row(0x0FF0_03F0, 0x06A0_0070, "SXTAB/SXTB", Level::V6),
+    row(0x0FF0_03F0, 0x06B0_0070, "SXTAH/SXTH", Level::V6),
+    row(0x0FF0_03F0, 0x06C0_0070, "UXTAB16/UXTB16", Level::V6),
+    row(0x0FF0_03F0, 0x06E0_0070, "UXTAB/UXTB", Level::V6),
+    row(0x0FF0_03F0, 0x06F0_0070, "UXTAH/UXTH", Level::V6),
+    row(0x0FF0_0070, 0x0680_0010, "PKHBT", Level::V6),
+    row(0x0FF0_0070, 0x0680_0050, "PKHTB", Level::V6),
+    row(0x0FE0_0030, 0x06A0_0010, "SSAT", Level::V6),
+    row(0x0FE0_0030, 0x06E0_0010, "USAT", Level::V6),
+    // Parallel add and subtract: prefix in bits 22:20, operation in bits 7:5. The prefix
+    // values 000 and 100 and the operations 101 and 110 are rejected by
+    // `simd::Prefix::from_bits` and `simd::Op::from_bits`.
+    row(0x0F80_0010, 0x0600_0010, "parallel add/sub", Level::V6),
+    row(0x0FF0_00D0, 0x0700_0010, "SMLAD/SMUAD", Level::V6),
+    row(0x0FF0_00D0, 0x0700_0050, "SMLSD/SMUSD", Level::V6),
+    row(0x0FF0_00D0, 0x0740_0010, "SMLALD", Level::V6),
+    row(0x0FF0_00D0, 0x0740_0050, "SMLSLD", Level::V6),
+    row(0x0FF0_00D0, 0x0750_0010, "SMMLA/SMMUL", Level::V6),
+    row(0x0FF0_00D0, 0x0750_00D0, "SMMLS", Level::V6),
+    row(0x0FF0_00F0, 0x0780_0010, "USADA8/USAD8", Level::V6),
+];
+
+/// Thumb-state additions (16-bit words in the low half).
+pub const THUMB_ROWS: &[Row] = &[
+    row(0xFF87, 0x4780, "BLX reg", Level::V5T),
+    row(0xF800, 0xE800, "BLX suffix", Level::V5T),
+    row(0xFF00, 0xBE00, "BKPT", Level::V5T),
+    row(0xFFC0, 0x4600, "CPY", Level::V6),
+    row(0xFFC0, 0xB200, "SXTH", Level::V6),
+    row(0xFFC0, 0xB240, "SXTB", Level::V6),
+    row(0xFFC0, 0xB280, "UXTH", Level::V6),
+    row(0xFFC0, 0xB2C0, "UXTB", Level::V6),
+    row(0xFFC0, 0xBA00, "REV", Level::V6),
+    row(0xFFC0, 0xBA40, "REV16", Level::V6),
+    row(0xFFC0, 0xBAC0, "REVSH", Level::V6),
+    row(0xFFF7, 0xB650, "SETEND", Level::V6),
+    row(0xFFE8, 0xB660, "CPS", Level::V6),
+];
+
+/// The first row of `rows` that `word` matches at or below `level`.
+#[must_use]
+pub fn lookup(rows: &'static [Row], word: u32, level: Level) -> Option<&'static Row> {
+    rows.iter()
+        .find(|r| r.level <= level && word & r.mask == r.value)
+}

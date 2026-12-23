@@ -65,8 +65,8 @@ pub use options::{
     ResolvedTdoSettings, TDO_ARM_CLOCK_KEY, TDO_ARM_OVERCLOCK_CLAIM_REFUSAL,
     TDO_CD_SPEED_CLAIM_REFUSAL, TDO_CD_SPEED_KEY, TDO_CEL_SPEED_KEY, TDO_FAST_CD_WARNING,
     TDO_FAST_CEL_CLAIM_REFUSAL, TDO_OPEN_FIRMWARE_CLAIM_REFUSAL, TDO_PATCHED_NORSA_CLAIM_REFUSAL,
-    TDO_RUN_AHEAD_CLAIM_REFUSAL, TdoReplayIdentity, tdo_arm_clock_option, tdo_cd_speed_option,
-    tdo_cel_speed_option, tdo_option_schema,
+    TDO_RUN_AHEAD_CLAIM_REFUSAL, TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL, TdoReplayIdentity,
+    tdo_arm_clock_option, tdo_cd_speed_option, tdo_cel_speed_option, tdo_option_schema,
 };
 pub use presentation::{TDO_RGB_REVISION, TdoPresentation};
 pub use state::TdoCheckpoint;
@@ -972,6 +972,12 @@ impl CoreSession for TdoSession {
                 report
                     .options
                     .push(("tdo_open_firmware".into(), "enabled".into()));
+                report.enhancements.push(EnhancementClass::Configuration);
+            }
+            TdoFirmwareClass::TopEmuOpenRom => {
+                report
+                    .options
+                    .push(("tdo_topemu_open_rom".into(), "enabled".into()));
                 report.enhancements.push(EnhancementClass::Configuration);
             }
         }

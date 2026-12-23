@@ -280,7 +280,7 @@ impl Place {
         self,
         paths: (Option<SavePath>, AuxiliaryPaths),
         create: impl FnOnce(Option<&[u8]>, [Option<&[u8]>; 2]) -> io::Result<S> + Send + 'static,
-        endpoints: Endpoints,
+        mut endpoints: Endpoints,
     ) -> io::Result<(thread::Thread, Closed)> {
         let Self {
             bench,
@@ -290,7 +290,8 @@ impl Place {
             options,
         } = self;
         let starter: Starter = Box::new(move || {
-            let opened = driver::open_session(paths, create)?;
+            let mut opened = driver::open_session(paths, create)?;
+            opened.content = std::mem::take(&mut endpoints.content);
             let (seat, refused) = FieldSeat::open(opened, system, media, options)?;
             Ok(NewSeat {
                 seat,

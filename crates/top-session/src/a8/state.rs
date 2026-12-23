@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 //! XEGS state, checkpoints and retained rewind cuts.
 
-use alloc::{vec, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, VecDeque},
+    vec,
+    vec::Vec,
+};
 use top_core::{
     ProbeEvent, ResumeSet, Slot,
     a8::{A8SessionExt, FieldTarget, Machine},
     av,
 };
-use top_host_api::{StateContext, StateError};
+use top_host_api::{RuleHit, RuleId, RuleStatus, StateContext, StateError};
 use top_state::file::{self, Directory};
 
 use super::{A8Identity, A8Operation, A8Session};
@@ -34,6 +38,8 @@ struct ObserverCheckpoint {
     stop_pc: Option<u16>,
     resume: ResumeSet,
     journal: Vec<ProbeEvent>,
+    statuses: BTreeMap<RuleId, RuleStatus>,
+    hits: VecDeque<RuleHit>,
 }
 
 impl A8Session {
@@ -57,6 +63,8 @@ impl A8Session {
                 stop_pc: inspect.obs.stop_pc,
                 resume: inspect.resume.clone(),
                 journal: inspect.obs.journal.clone(),
+                statuses: inspect.obs.statuses.clone(),
+                hits: inspect.obs.hits.clone(),
             }
         });
         Ok(A8Checkpoint {
@@ -88,7 +96,13 @@ impl A8Session {
         self.digests = checkpoint.digests;
         self.field_info = self.capture.view.map(|(info, _, _)| info);
         if let (Some(inspect), Some(observer)) = (&mut self.staging.inspect, &checkpoint.observer) {
-            inspect.obs.journal.clone_from(&observer.journal);
+            let obs = &mut inspect.obs;
+            obs.journal.clone_from(&observer.journal);
+            // Rules replaced since the checkpoint keep no history from it.
+            obs.statuses.clone_from(&observer.statuses);
+            obs.statuses.retain(|id, _| obs.rules.contains_key(id));
+            obs.hits.clone_from(&observer.hits);
+            obs.hits.retain(|hit| obs.rules.contains_key(&hit.rule_id));
             // The refreshed machine history still represents the checkpoint's
             // pending occurrence. A different rule gets no waiver.
             if inspect.obs.stop_pc == observer.stop_pc {
@@ -261,11 +275,13 @@ impl A8Session {
     }
 
     fn clear_output(&mut self) {
+        let cut = self.cut();
         self.staging.partial = None;
         if let Some(inspect) = &mut self.staging.inspect {
             inspect.invalidate_history();
-            inspect.obs.journal.clear();
+            inspect.obs.clear_history(cut);
         }
+        self.detach_idle_observer();
         self.staging.picture.clear();
         self.capture.view = None;
         self.field_info = None;

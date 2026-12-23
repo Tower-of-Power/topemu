@@ -35,3 +35,7 @@ debug-sms-fault-spacing-text = 画面のライン { $line } で、Z80 が { $mea
 debug-sms-fault-palette = 画面の描画中にパレットを変更しました
 # Context: Master System Guest faults panel, description (also in the copied prompt): $line and $column are the position in the picture. Room: a paragraph.
 debug-sms-fault-palette-text = 画面のライン { $line }、ピクセル { $column } の付近で、Z80 がカラーメモリーに書き込みました。Sega の Game Gear の資料では、画面の描画中にパレットへ書き込むと画面がちらつきます。色は保存されます。垂直帰線期間または水平帰線期間に書き込んでください。
+# Context: Master System Guest faults panel, title: the game read an I/O port that no device on this console answers. Room: ~48 characters.
+debug-sms-fault-port = 応答のないポートを読み取りました
+# Context: Master System Guest faults panel, description (also in the copied prompt): $port is a hexadecimal port number such as $DE. $DC and $DD are port numbers, keep them. Room: a paragraph.
+debug-sms-fault-port-text = Z80 が I/O ポート { $port } を読みましたが、この本体ではどのデバイスも応答しません。値は本体のモデルによって変わるため、実機では動作が変わる可能性があります。コントローラーは $DC と $DD で読んでください。

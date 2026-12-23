@@ -24,6 +24,7 @@ mod jag_metrics;
 mod lynx_audio;
 mod lynx_buffers;
 mod lynx_events;
+mod lynx_mikey;
 mod neo_bus;
 mod neo_events;
 mod neo_faults;
@@ -117,6 +118,8 @@ pub(super) enum Panel {
     LynxAudio,
     /// The Atari Lynx displayed, draw and collision buffers with Mikey's palette.
     LynxBuffers,
+    /// Mikey's timers, interrupts, LCD position, UART and I/O pins.
+    LynxMikey,
     PceAudio,
     PceCd,
     PceTiming,
@@ -296,6 +299,7 @@ pub(super) enum Data {
     LynxAudio(Option<Box<top_host_api::LynxAudioView>>),
     /// In the order of `LynxTrackedBuffer::ALL`.
     LynxBuffers(Box<[Option<top_host_api::LynxBufferView>; 3]>),
+    LynxMikey(Option<Box<top_host_api::LynxMikeyView>>),
     PceAudio(Box<top_host_api::PceAudioView>),
     PceCd(Box<top_host_api::PceCdView>),
     PceTiming(Box<top_host_api::PceTimingView>),
@@ -505,6 +509,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.lynx_buffers_supported() {
         panels.push(Panel::LynxBuffers);
+    }
+    if probe.lynx_ext().is_some() {
+        panels.push(Panel::LynxMikey);
     }
     if probe.gb_apu_supported() {
         panels.push(Panel::GbApu);
@@ -853,6 +860,9 @@ impl Request {
                 top_host_api::LynxTrackedBuffer::ALL
                     .map(|buffer| probe.lynx_buffer_view(buffer.follow_mode()).ok()),
             )),
+            Panel::LynxMikey => {
+                Data::LynxMikey(probe.lynx_ext()?.lynx_mikey_view().ok().map(Box::new))
+            }
             Panel::GbApu => Data::GbApu(probe.gb_apu_view().ok().map(Box::new)),
             Panel::Gtia => Data::Gtia {
                 view: probe.gtia_view().ok().map(Box::new),
@@ -966,6 +976,12 @@ impl Request {
                         clear: Box::new(Action::Family(top_host_api::FamilyCommand::Tdo(
                             TdoCommand::ClearFaults,
                         ))),
+                    }
+                } else if let Some(ngp) = ngp_faults(probe) {
+                    Data::OpenFaults {
+                        view: ngp.ngp_faults_view().ok().map(Box::new),
+                        memory_rule: false,
+                        clear: Box::new(ngp::command(NgpCommand::ClearFaults)),
                     }
                 } else if let Some(on) = sms_faults(probe) {
                     Data::SmsFaults {
@@ -1260,6 +1276,7 @@ impl Tools {
                 (Panel::GbApu, "APU"),
                 (Panel::LynxAudio, "Mikey audio"),
                 (Panel::LynxBuffers, "Buffers"),
+                (Panel::LynxMikey, "Mikey"),
                 (Panel::NeoSystem, "System"),
                 (Panel::Events, "Events"),
                 (Panel::GbEvents, "GB events"),
@@ -1669,6 +1686,10 @@ impl Tools {
                 self.lynx_buffers.show(ui, views);
                 None
             }
+            (Panel::LynxMikey, Data::LynxMikey(view)) => {
+                lynx_mikey::show(ui, view.as_deref());
+                None
+            }
             (Panel::A7800Audio, Data::A7800Audio(view)) => a7800_audio::show(ui, view),
             (Panel::GbApu, Data::GbApu(view)) => gb_apu::show(ui, view.as_deref()),
             (
@@ -1852,6 +1873,8 @@ pub(super) fn fault_switch(probe: &dyn Probe) -> Option<fn(bool) -> Action> {
         Some(nes_faults)
     } else if probe.tdo_ext().is_some() {
         Some(tdo_faults)
+    } else if ngp_faults(probe).is_some() {
+        Some(|on| ngp::command(NgpCommand::Faults(on)))
     } else {
         None
     }
@@ -1867,6 +1890,13 @@ const fn nes_faults(on: bool) -> Action {
 
 const fn snes_faults(on: bool) -> Action {
     Action::Family(top_host_api::FamilyCommand::Snes(SnesCommand::Faults(on)))
+}
+
+/// The Pocket's extension, when its session has the detectors.
+fn ngp_faults(probe: &dyn Probe) -> Option<&dyn NgpProbeExt> {
+    probe
+        .ngp_ext()
+        .filter(|ngp| ngp.ngp_faults_tracking().is_some())
 }
 
 /// Whether the Master System detectors run, when the session has them.
