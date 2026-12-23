@@ -674,6 +674,8 @@
 //! 4. Its whole state, with the 256-byte configuration memory, is the
 //!    `GBMA` part of the pair snapshot. The adapter's colour and phone are
 //!    part of the pair fingerprint only while an adapter is attached.
+//! 5. The answers of an outside service enter only at a cut
+//!    (`gb_pair_deliver_mobile`), and a movie records them as inputs.
 //!
 //! ## 12. Where the references disagree
 //!
