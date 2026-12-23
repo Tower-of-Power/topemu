@@ -21,6 +21,8 @@ pub struct ViewRequest {
     pub(super) vdp: Option<crate::vdp::Capture>,
     pub(super) windows: Vec<Option<memory::Request>>,
     pub(super) console: bool,
+    /// The storage, address and length of each RAM watch on screen.
+    pub(super) watches: Vec<(AddressSpace, u64, usize)>,
 }
 
 impl ViewRequest {
@@ -132,6 +134,7 @@ impl ViewRequest {
             vdp: Some(capture),
             windows: Vec::new(),
             console: false,
+            watches: Vec::new(),
         }
     }
     #[must_use]
@@ -166,6 +169,12 @@ impl ViewRequest {
             .filter_map(|cpu| Some((cpu.source, probe.io_space(cpu.source)?)))
             .collect();
         let mut memory = memory::Bytes::new();
+        for (space, start, len) in self.watches {
+            let mut bytes = vec![0; len];
+            if probe.peek(space, start, &mut bytes).is_ok() {
+                memory.extend((start..).zip(bytes).map(|(at, byte)| ((space, at), byte)));
+            }
+        }
         let mut addresses = HashMap::new();
         let writer_tracking = probe.last_writer_tracking();
         let mut writers = HashMap::new();
