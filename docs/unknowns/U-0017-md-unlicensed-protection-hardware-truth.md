@@ -31,4 +31,4 @@ Per-family hardware work, not one ROM: dump/validate each protection family's re
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+the Realtec, multicart, Radica, WD1601 and SF-001/002/004 mappers in `crates/top-cart/src/board.rs` follow the reference models cited in `crates/top-cart/src/mapper.rs`, except that the CPU reset pulse of the Realtec reference model is not reproduced. Protection-dependent low-ROM paging has no model, and no hack is registered.
