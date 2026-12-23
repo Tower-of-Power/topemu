@@ -87,6 +87,7 @@ fn companion(rom: &Path) -> Result<Option<Music>, String> {
         })
         .collect();
     files.sort();
+    let mut unusable = None;
     for path in files {
         let Some(cdf) = read(&path, MAX_CDF_BYTES)
             .ok()
@@ -97,11 +98,15 @@ fn companion(rom: &Path) -> Result<Option<Music>, String> {
         if !describes(&path, &cdf, rom) || cdf.music.is_empty() {
             continue;
         }
-        return load(folder, &cdf)
-            .map(Some)
-            .map_err(|error| format!("{}: {error}", name(&path)));
+        match load(folder, &cdf) {
+            Ok(music) => return Ok(Some(music)),
+            // A later file may still be good. The first error is reported.
+            Err(error) => {
+                unusable.get_or_insert_with(|| format!("{}: {error}", name(&path)));
+            }
+        }
     }
-    Ok(None)
+    unusable.map_or(Ok(None), Err)
 }
 
 fn name(path: &Path) -> String {
@@ -230,6 +235,13 @@ mod tests {
         let (samples, instruments, song) = (pack(b"CSMP"), pack(b"CINS"), pack(b"CMUS"));
         let expected = Music::new(Board::Sublet, &samples, &instruments, &[&song]).unwrap();
         assert_eq!(music.identity(), expected.identity());
+        // An unusable list does not hide a good one behind it.
+        write(
+            "aa.cdf",
+            b"ProSystem\nSUBLET\nOld\ngame.a78\ngone.smp\ngone.ins",
+        );
+        assert!(found(&image, Some(&rom)).unwrap().is_some());
+        fs::remove_file(dir.path().join("aa.cdf")).unwrap();
         // An image inside an archive has no folder.
         assert!(found(&image, None).unwrap().is_none());
 
