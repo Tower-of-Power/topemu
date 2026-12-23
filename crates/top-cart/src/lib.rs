@@ -1496,7 +1496,7 @@ impl Cartridge {
         let data = u16::from_be_bytes([hi.unwrap_or(0), lo.unwrap_or(0)]);
         let mask = u16::from_be_bytes([hi.map_or(0, |_| 0xff), lo.map_or(0, |_| 0xff)]);
         match self.data_poll(addr) {
-            Some((lane, status)) => (data & !lane | status, mask & !(lane & 0x7f7f)),
+            Some((lane, status)) => ((data & !lane) | status, mask & !(lane & 0x7f7f)),
             None => (data, mask),
         }
     }

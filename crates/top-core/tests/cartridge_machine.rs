@@ -966,6 +966,10 @@ fn svp_states_do_not_cross_between_internal_rom_and_cartridge_boot() {
 
     let mut rom = header();
     emit(&mut rom, &[0x4e72, 0x2700]);
+    // The cartridge boot enters at word $0400, a branch to itself.
+    rom.resize(0x1000, 0);
+    rom[0x1c8..0x1d0].copy_from_slice(&[b'S', b'V', 0, 1, 0, 0, 0x04, 0]);
+    rom[0x800..0x804].copy_from_slice(&[0x4c, 0, 0x04, 0]);
     let open = |irom: &[u8], instance| {
         System::load_image(
             Board::EARLY_NTSC,
@@ -984,8 +988,10 @@ fn svp_states_do_not_cross_between_internal_rom_and_cartridge_boot() {
         )
         .unwrap()
     };
-    // Synthetic internal ROM with a zero entry vector.
-    let irom: &[u8] = &[0; 2048];
+    // Synthetic internal ROM: only the reset vector, to the same loop.
+    let mut irom = [0; 2048];
+    irom[0x7f8..0x7fa].copy_from_slice(&[0x04, 0]);
+    let irom = &irom[..];
     for (with, without) in [(irom, &[][..]), (&[][..], irom)] {
         let mut writer = open(with, 1);
         let mut reader = open(without, 2);
@@ -993,7 +999,10 @@ fn svp_states_do_not_cross_between_internal_rom_and_cartridge_boot() {
             writer.using_svp_cartridge_boot(),
             reader.using_svp_cartridge_boot()
         );
-        writer.run_until(&mut Play, Time::md(10_000), &mut writer.slot());
+        assert_eq!(
+            writer.run_until(&mut Play, Time::md(10_000), &mut writer.slot()),
+            RunOutcome::Reached(Time::md(10_000))
+        );
         let before = machine_hash(&mut reader);
 
         let mut tools = writer.file_tools(0).unwrap();
