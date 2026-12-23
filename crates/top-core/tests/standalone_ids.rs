@@ -614,9 +614,9 @@ fn mld_authored_tables_files_and_probes() {
     assert_rows(
         &pac_rows(make, 0b1001),
         &[
-            "Fast table=0cb0cf9edb6a1c68 identity=d858f0704b6211dd641fe81e83edc05c trace=61bac23be3b31a4c file=e97093ec821aaee2",
-            "Exact table=84cb618c5e940aab identity=d858f0704b6211dd641fe81e83edc05c trace=61bac23be3b31a4c file=e97093ec821aaee2",
-            "Audit table=f2febc0192369782 identity=d858f0704b6211dd641fe81e83edc05c trace=80cc66b77184875a file=e97093ec821aaee2",
+            "Fast table=0cb0cf9edb6a1c68 identity=75cf6630873740a3d27e5b052da4c5d7 trace=61bac23be3b31a4c file=1209c02eb9268f2e",
+            "Exact table=84cb618c5e940aab identity=75cf6630873740a3d27e5b052da4c5d7 trace=61bac23be3b31a4c file=1209c02eb9268f2e",
+            "Audit table=f2febc0192369782 identity=75cf6630873740a3d27e5b052da4c5d7 trace=80cc66b77184875a file=1209c02eb9268f2e",
         ],
     );
 }
