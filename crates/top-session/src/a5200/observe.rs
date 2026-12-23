@@ -35,19 +35,16 @@ use alloc::{
 use top_core::a5200::chips::Mixer;
 use top_core::a5200::debug_bus::{Context, Detail, Event as BoardEvent, Interrupt, Position};
 use top_core::{Apply, Event, Flow, Observer, ProbeEvent, Rewind, RuleMatch, Time};
-use top_host_api::{
-    AccessPhase, AccessSpace, RuleHit, RuleHitCategory, RuleId, RuleStatus, StopDetail,
-};
-use top_probe::{a5200::A5200Symbols, expression::Unavailable};
+use top_host_api::{AccessPhase, AccessSpace, RuleHit, RuleId, RuleStatus, StopDetail};
+use top_probe::a5200::A5200Symbols;
 
-use super::debug::{BUS, SALLY};
+use super::debug::BUS;
 use super::gtia::Render;
 use super::pokey::{Monitor, MonitorMark};
 use super::rules::{self, ArmedRule, PendingStep};
 
 const MAX_PROBES: usize = 4 * 114 * 263;
 const MAX_EVENTS: usize = 8 * 114 * 263;
-const MAX_HITS: usize = 128;
 
 /// The only observer used by the session's observed scheduler.
 #[derive(Default)]
@@ -340,56 +337,13 @@ impl Observer for A5200SharedObserver {
                 reason: StopDetail::Step(step.unit),
             });
         }
-        for (&id, rule) in &self.rules {
-            if waived.contains(&id) {
-                continue;
-            }
-            let Some(detail) = rule.matches(&sample) else {
-                continue;
-            };
-            let status = self.statuses.entry(id).or_default();
-            if status.disabled {
-                continue;
-            }
-            let action = match rule.evaluate(&sample, ctx) {
-                Ok(false) => continue,
-                Ok(true) => {
-                    status.matches = status.matches.saturating_add(1);
-                    if !rule.acts_on(status.matches) {
-                        continue;
-                    }
-                    match rule.action() {
-                        top_host_api::RuleAction::Stop => RuleHitCategory::Stop,
-                        top_host_api::RuleAction::Mark => RuleHitCategory::Mark,
-                    }
-                }
-                Err(error) => {
-                    status.unavailable = status.unavailable.saturating_add(1);
-                    RuleHitCategory::Unavailable {
-                        offset: error.offset,
-                        reason: match error.reason {
-                            Unavailable::DivisionByZero => "division by zero",
-                            Unavailable::ByteBudget => "peek byte budget",
-                            _ => "operand unavailable",
-                        },
-                    }
-                }
-            };
-            let hit = RuleHit {
-                rule_id: id,
-                source: u16::try_from(SALLY.0).unwrap_or_default(),
-                at: Time::md(sample.at),
-                occurrence: 0,
-                category: action,
-            };
-            Self::record(status, &mut self.hits, hit, rule.once());
-            if action == RuleHitCategory::Stop {
-                stops.push(RuleMatch {
-                    rule_id: id,
-                    reason: detail,
-                });
-            }
-        }
+        rules::match_rules(
+            (&self.rules, &mut self.statuses, &mut self.hits),
+            &sample,
+            ctx,
+            waived,
+            &mut stops,
+        );
         if stops.is_empty() {
             Flow::Continue
         } else {
@@ -399,39 +353,12 @@ impl Observer for A5200SharedObserver {
 }
 
 impl A5200SharedObserver {
-    fn record(status: &mut RuleStatus, hits: &mut VecDeque<RuleHit>, hit: RuleHit, once: bool) {
-        if matches!(hit.category, RuleHitCategory::Stop | RuleHitCategory::Mark) {
-            status.actions = status.actions.saturating_add(1);
-            status.disabled = once;
-        } else {
-            // A condition that cannot be evaluated switches its rule off.
-            status.disabled = true;
-        }
-        status.last = Some(hit);
-        if hits.len() == MAX_HITS {
-            hits.pop_front();
-        }
-        hits.push_back(hit);
-    }
-
-    // Frontier probes are evaluated on a disposable cut. Commit their stop
-    // action here, and let the one-use receipt suppress it on the next run.
     pub(super) fn commit_pending(&mut self, id: RuleId, at: Time, occurrence: u64) {
-        if let Some(rule) = self.rules.get(&id) {
-            let status = self.statuses.entry(id).or_default();
-            status.matches = status.matches.saturating_add(1);
-            Self::record(
-                status,
-                &mut self.hits,
-                RuleHit {
-                    rule_id: id,
-                    source: 0,
-                    at,
-                    occurrence,
-                    category: RuleHitCategory::Stop,
-                },
-                rule.once(),
-            );
-        }
+        rules::commit_pending(
+            (&self.rules, &mut self.statuses, &mut self.hits),
+            id,
+            at,
+            occurrence,
+        );
     }
 }
