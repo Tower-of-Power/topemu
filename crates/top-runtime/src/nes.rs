@@ -434,7 +434,6 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (93, _) => "Sunsoft-2",
         (94, _) => "HVC-UN1ROM",
         (113, _) => "HES multicart",
-        (77, _) => "74x161/161/21/138",
         (118, _) => "TxSROM",
         (119, _) => "TQROM",
         (140, _) => "Jaleco JF-11/14",

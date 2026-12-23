@@ -37,8 +37,8 @@ mod system;
 
 pub(super) use system::{KEY, drive, finish_pcm, validate_target};
 
-pub(super) const POLICY: &[u8] = b"tdo/epoch-17/tie-11";
-pub(super) const BEHAVIOUR_EPOCH: u32 = 17;
+pub(super) const POLICY: &[u8] = b"tdo/epoch-18/tie-11";
+pub(super) const BEHAVIOUR_EPOCH: u32 = 18;
 crate::register_masters!(Slot {
     Arm,
     Pbus,

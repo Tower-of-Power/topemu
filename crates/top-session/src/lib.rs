@@ -135,7 +135,7 @@ pub use settings::X32CD_PROFILE_KEY;
 mod md;
 mod md_replay;
 mod mdcd;
-pub use md_replay::{MdFirmwareIdentity, MediumIdentity};
+pub use md_replay::CartridgeIdentity;
 pub mod mld;
 pub use mld::MldSession;
 pub mod nes;
