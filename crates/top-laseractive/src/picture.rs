@@ -36,3 +36,37 @@ impl Picture {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_media::{ACTIVE, LEAD_IN, LEAD_OUT, sides};
+
+    #[test]
+    fn key_splits_the_stored_index_at_the_region_boundaries() {
+        let sides = sides();
+        let end = LEAD_IN + ACTIVE;
+        for (index, region, local) in [
+            (0, LdRegion::LeadIn, 0),
+            (LEAD_IN - 1, LdRegion::LeadIn, LEAD_IN - 1),
+            (LEAD_IN, LdRegion::Active, 0),
+            (end - 1, LdRegion::Active, ACTIVE - 1),
+            (end, LdRegion::LeadOut, 0),
+            (end + LEAD_OUT - 1, LdRegion::LeadOut, LEAD_OUT - 1),
+        ] {
+            let picture = Picture {
+                side: 0,
+                index,
+                field: None,
+            };
+            assert_eq!(
+                picture.key(&sides),
+                PictureKey {
+                    side: sides[0].identity,
+                    region,
+                    index: local
+                }
+            );
+        }
+    }
+}

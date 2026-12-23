@@ -169,7 +169,7 @@ fn integrate(sum: &mut [i64; 2], held: [i16; 2], duration: i64) {
 
 /// Exact integer box projection of a stereo hold on a shared reference grid.
 /// The caller supplies the number of grid ticks in a canonical interval.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct StereoBox {
     index: u64,
     at: u64,
@@ -179,7 +179,22 @@ pub struct StereoBox {
 
 pod_struct!(StereoBox {1=>index:u64,2=>at:u64,3=>sum:[i64;2],4=>held:[i16;2]});
 
+impl Default for StereoBox {
+    /// An empty first interval that opens at grid tick zero, holding silence
+    /// until the source drives a level.
+    fn default() -> Self {
+        Self::SILENT
+    }
+}
+
 impl StereoBox {
+    const SILENT: Self = Self {
+        index: 0,
+        at: 0,
+        sum: [0; 2],
+        held: [0; 2],
+    };
+
     #[must_use]
     pub fn deadline(self, period: u64) -> u64 {
         self.index.saturating_add(1).saturating_mul(period)

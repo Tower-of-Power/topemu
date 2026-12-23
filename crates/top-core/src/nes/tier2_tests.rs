@@ -18,7 +18,7 @@ const CHR_BANK: usize = 0x0400;
 const CIRAM: [u8; 2048] = [0; 2048];
 
 struct Image {
-    mapper: u8,
+    mapper: u16,
     submapper: u8,
     prg_16k: u8,
     chr_8k: u8,
@@ -34,9 +34,10 @@ impl Image {
         rom[..4].copy_from_slice(b"NES\x1a");
         rom[4] = self.prg_16k;
         rom[5] = self.chr_8k;
-        rom[6] = (self.mapper << 4) | if self.prg_memory & 0xf0 != 0 { 2 } else { 0 };
-        rom[7] = (self.mapper & 0xf0) | 8;
-        rom[8] = self.submapper << 4;
+        let [low, high] = self.mapper.to_le_bytes();
+        rom[6] = (low << 4) | if self.prg_memory & 0xf0 != 0 { 2 } else { 0 };
+        rom[7] = (low & 0xf0) | 8;
+        rom[8] = (self.submapper << 4) | high;
         rom[10] = self.prg_memory;
         rom[11] = self.chr_ram;
         for (index, bank) in rom[16..16 + prg].chunks_exact_mut(PRG_BANK).enumerate() {
@@ -626,7 +627,7 @@ fn serial_read(cart: &mut NesBoard) -> u8 {
     value
 }
 
-fn bandai_eeprom(mapper: u8, submapper: u8, prg_memory: u8) {
+fn bandai_eeprom(mapper: u16, submapper: u8, prg_memory: u8) {
     let rom = Image {
         mapper,
         submapper,
