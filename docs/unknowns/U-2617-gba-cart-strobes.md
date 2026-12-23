@@ -23,3 +23,7 @@ during a width and DMA-channel sweep.
 
 **Current implementation choice.** Apply board timing, width and lane rules from the
 reference.
+
+A fixed DMA source on the last unit of a 128 KiB block is N on every unit, by the rule that
+the public test ROMs confirm for incrementing and decrementing sources. No test measures the
+fixed case.

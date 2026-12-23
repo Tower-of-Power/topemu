@@ -11,26 +11,24 @@ use top_madam::{
     MatrixPhase,
 };
 use top_state::{
-    Form, Pod, Put, Scratch, StateError, Stateful,
+    Pod, Put, Scratch, StateError, Stateful,
     file::{
-        self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
-        Medium, PowerOn, Schema, Visitor,
+        Directory, Error, FileMachine, Identity, IdentityField, Medium, PowerOn, Schema, Visitor,
     },
 };
+use top_tdo::audio::{AUDIO_CHUNK, AUDIO_VERSION, TdoAudioState};
+use top_tdo::pbus_chain::{PBUS_CHUNK, PBUS_VERSION, TdoPbusState};
 use top_time::{TdoStandard, TdoTimebase, Time};
 
 use super::{
-    audio::{AUDIO_CHUNK, AUDIO_VERSION, TdoAudioState},
     bus::{self, TdoBoardState},
     config::{ROM_LEN, TdoConfig, TdoFirmware},
-    machine::{BEHAVIOUR_EPOCH, POLICY, Tdo, TdoMachine},
-    pbus_chain::{PBUS_CHUNK, PBUS_VERSION, TdoPbusState},
+    machine::{BEHAVIOUR_EPOCH, POLICY, TdoMachine},
     xbus::{
         DRIVE_CHUNK, DRIVE_VERSION, MeiDriveState, TdoDisc, XBUS_CHUNK, XBUS_VERSION,
         XbusFabricState,
     },
 };
-use crate::System;
 
 /// Board chunk tag (`TDOB`, path `[0, 0, 0, 0]`).
 pub const BOARD_CHUNK: [u8; 4] = *b"TDOB";
@@ -57,9 +55,9 @@ pub struct TdoParameters {
     pub(super) config: TdoConfig,
     pub(super) has_disc: bool,
     pub(super) disc_lead_out: u32,
-    media: [Medium; 3],
-    media_len: usize,
-    identity_bytes: [u8; 113],
+    pub(super) media: [Medium; 3],
+    pub(super) media_len: usize,
+    pub(super) identity_bytes: [u8; 113],
 }
 
 impl TdoParameters {
@@ -139,7 +137,7 @@ impl TdoParameters {
         fingerprint
     }
 
-    fn with_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+    pub(super) fn with_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
         f(&Identity {
             major: 0,
             release: 1,
@@ -426,109 +424,10 @@ fn visit<T: Pod>(
     )
 }
 
-/// Reusable File serializer and decode staging area for [`System<Tdo>`].
+/// Reusable File serializer and decode staging area for [`System<Tdo>`](crate::System).
 pub struct TdoFileTools {
-    scratch: Scratch<TdoMachine>,
-    directory: Directory,
+    pub(super) scratch: Scratch<TdoMachine>,
+    pub(super) directory: Directory,
     /// Upper bound in bytes required for `tdo_save_file`.
     pub bound: usize,
-}
-
-impl System<Tdo> {
-    /// Upper bound in bytes required for `tdo_save_positional`.
-    #[must_use]
-    pub const fn tdo_positional_len(&self) -> usize {
-        top_state::size_bound(&self.machine)
-    }
-
-    /// Encodes a bounded `Positional` snapshot of the current cut into `out`.
-    ///
-    /// # Errors
-    /// Refuses a provisional cut or short output buffer.
-    pub fn tdo_save_positional(
-        &self,
-        out: &mut [u8],
-        scratch: &mut Scratch<TdoMachine>,
-    ) -> Result<(), StateError> {
-        top_state::encode(&self.machine, Form::Positional, out, scratch)
-    }
-
-    /// Decodes and validates a `Positional` snapshot before committing live state.
-    ///
-    /// # Errors
-    /// Refuses incompatible identity or invalid input without mutating live state.
-    pub fn tdo_load_positional(
-        &mut self,
-        input: &[u8],
-        scratch: &mut Scratch<TdoMachine>,
-    ) -> Result<(), StateError> {
-        top_state::decode(&mut self.machine, Form::Positional, input, scratch)?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
-    }
-
-    /// Allocates reusable scratch and chunk-directory buffers for File save/load.
-    ///
-    /// # Errors
-    /// Refuses unrepresentable state buffer sizes.
-    pub fn tdo_file_tools(&self) -> Result<TdoFileTools, Error> {
-        let mut scratch = self.state_scratch();
-        let (bound, chunks) = self
-            .machine
-            .sys
-            .parameters
-            .with_identity(|id| file::buffer_requirements(&self.machine, id, &mut scratch))?;
-        Ok(TdoFileTools {
-            scratch,
-            directory: Directory::try_new(chunks)?,
-            bound,
-        })
-    }
-
-    /// Encodes a versioned `File` savestate into `out` and returns bytes written.
-    ///
-    /// # Errors
-    /// Refuses a provisional cut, unregistered schema, or short buffer.
-    pub fn tdo_save_file(&self, out: &mut [u8], tools: &mut TdoFileTools) -> Result<usize, Error> {
-        self.machine
-            .sys
-            .parameters
-            .with_identity(|id| file::encode(&self.machine, id, out, &mut tools.scratch))
-    }
-
-    /// Validates and restores a versioned `File` savestate atomically.
-    ///
-    /// # Errors
-    /// Refuses mismatched identity, unknown schema, or invalid state without
-    /// mutating live state.
-    pub fn tdo_load_file(
-        &mut self,
-        input: &[u8],
-        tools: &mut TdoFileTools,
-    ) -> Result<LoadReport, Error> {
-        let params = &self.machine.sys.parameters;
-        let identity_copy = TdoParameters {
-            config: params.config,
-            has_disc: params.has_disc,
-            disc_lead_out: params.disc_lead_out,
-            media: params.media.each_ref().map(|medium| Medium {
-                hash: medium.hash,
-                len: medium.len,
-            }),
-            media_len: params.media_len,
-            identity_bytes: params.identity_bytes,
-        };
-        let report = identity_copy.with_identity(|id| {
-            file::decode(
-                &mut self.machine,
-                id,
-                input,
-                &mut tools.scratch,
-                &mut tools.directory,
-                MediaPolicy::Require,
-            )
-        })?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(report)
-    }
 }

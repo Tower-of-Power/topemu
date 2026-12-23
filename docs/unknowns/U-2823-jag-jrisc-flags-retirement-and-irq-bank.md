@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "FLAGS retirement and IRQ bank timing"
 question: "When do the flags, register-bank selection and interrupt mask become visible after stores and control transfers?"
 impact: high

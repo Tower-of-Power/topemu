@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Divider mode, remainder and restart"
 question: "What is the exact remainder/restart edge and what quotient and remainder survive the consecutive-divider fault?"
 impact: medium

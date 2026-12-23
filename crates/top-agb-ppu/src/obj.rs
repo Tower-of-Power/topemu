@@ -81,14 +81,18 @@ impl SpriteView {
             && self.x() + i16::from(w) > 0
     }
 
-    fn texel_coords(self, pos: u8, line: u8, mosaic_y: u8) -> Option<(u8, u8)> {
-        let (w, h) = self.texture_size();
+    fn local_y(self, line: u8, mosaic_y: u8) -> u8 {
         let y = line.wrapping_sub(self.y());
-        let y = if self.attr0 & 0x1000 != 0 && self.mode() != 2 {
+        if self.attr0 & 0x1000 != 0 && self.mode() != 2 {
             y.saturating_sub(mosaic_y)
         } else {
             y
-        };
+        }
+    }
+
+    fn texel_coords(self, pos: u8, line: u8, mosaic_y: u8) -> Option<(u8, u8)> {
+        let (w, h) = self.texture_size();
+        let y = self.local_y(line, mosaic_y);
         if self.affine() {
             let (bw, bh) = self.bounds();
             let dx = i32::from(pos) - i32::from(bw / 2);
@@ -281,20 +285,94 @@ impl AgbPpu {
     }
 
     pub(super) fn object_slot(&mut self, s: u16) {
+        self.object_span(s, s + 1);
+    }
+
+    /// Run the even slots from `first`, which is even, up to `end`.
+    pub(super) fn object_span(&mut self, first: u16, end: u16) {
         let mut engine = self.state.base.objects;
-        if s >= engine.budget() {
-            return;
-        }
-        if s == 1192 {
-            self.advance_obj_y(engine.target);
-        }
-        if let Some(draw) = engine.draw {
-            engine.draw = self.draw_slot(draw, engine.target);
-        }
-        if self.evaluate_slot(&mut engine) {
-            self.state.base.busy |= OAM_BUSY;
+        let end = end.min(engine.budget());
+        let mut s = first;
+        while s < end {
+            if s == 1192 {
+                self.advance_obj_y(engine.target);
+            }
+            let held = engine.held_slots();
+            if held > 1 {
+                let until = if s < 1192 { end.min(1192) } else { end };
+                let slots = (until - s).div_ceil(2).min(held);
+                if let Some(draw) = engine.draw {
+                    engine.draw = self.draw_slots(draw, engine.target, slots);
+                }
+                engine.hold = engine
+                    .hold
+                    .saturating_sub(u8::try_from(slots).unwrap_or(u8::MAX));
+                s += 2 * slots;
+                continue;
+            }
+            if let Some(draw) = engine.draw {
+                engine.draw = self.draw_slot(draw, engine.target);
+            }
+            if self.evaluate_slot(&mut engine) {
+                self.state.base.busy |= OAM_BUSY;
+            }
+            s += 2;
         }
         self.state.base.objects = engine;
+    }
+
+    /// Tile slots of one object while the evaluator is held. Leaves the busy
+    /// flag of a slot in the middle of the run, so the caller settles the
+    /// next cycle.
+    fn draw_slots(&mut self, mut draw: Draw, line: u8, slots: u16) -> Option<Draw> {
+        let sprite = draw.sprite;
+        let mut slots = slots;
+        if !sprite.affine() || draw.delay {
+            while slots > 0 {
+                draw = self.draw_slot(draw, line)?;
+                slots -= 1;
+                if sprite.affine() {
+                    break;
+                }
+            }
+            if slots == 0 {
+                return Some(draw);
+            }
+        }
+
+        // The transform is linear in the box position.
+        let (width, height) = sprite.texture_size();
+        let (box_width, box_height) = sprite.bounds();
+        let row = sprite.local_y(line, self.state.compose.obj_sample_y);
+        let dx = i32::from(draw.pos) - i32::from(box_width / 2);
+        let dy = i32::from(row) - i32::from(box_height / 2);
+        let [pa, pb, pc, pd] = sprite.matrix.map(i32::from);
+        let mut across = 128 * i32::from(width) + pa * dx + pb * dy;
+        let mut down = 128 * i32::from(height) + pc * dx + pd * dy;
+        let linear = self.state.base.regs[0] & 0x40 != 0;
+        let depth8 = sprite.depth8();
+        let end = box_width.min(
+            draw.pos
+                .saturating_add(u8::try_from(slots).unwrap_or(u8::MAX)),
+        );
+        for pos in draw.pos..end {
+            if let (Ok(x), Ok(y)) = (u8::try_from(across >> 8), u8::try_from(down >> 8)) {
+                if x < width && y < height {
+                    let addr = sprite.pattern_address(x, y, linear);
+                    let [byte, _] = self.sample_obj_pattern(addr, false).to_le_bytes();
+                    let raw = if depth8 {
+                        byte
+                    } else {
+                        (byte >> ((x & 1) * 4)) & 15
+                    };
+                    self.plot_object(sprite, pos, raw);
+                }
+            }
+            across += pa;
+            down += pc;
+        }
+        draw.pos = end;
+        (end < box_width).then_some(draw)
     }
 
     fn evaluate_slot(&self, engine: &mut ObjEngine) -> bool {
@@ -403,6 +481,20 @@ impl Draw {
 impl ObjEngine {
     fn budget(self) -> u16 {
         if self.free { 964 } else { 1232 }
+    }
+
+    /// Slots on which the evaluator does nothing. Unlimited after the last
+    /// entry.
+    fn held_slots(&self) -> u16 {
+        if self.overlap {
+            0
+        } else if self.hold != 0 {
+            u16::from(self.hold)
+        } else if self.pending.is_none() && self.next_entry >= 128 {
+            u16::MAX
+        } else {
+            0
+        }
     }
 
     fn start_draw(&mut self, sprite: SpriteView) {

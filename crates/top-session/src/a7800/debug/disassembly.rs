@@ -49,7 +49,7 @@ impl Record {
         let tag = self.reads[1].byte;
         let kind = if tag & 0x5f == 0 {
             MariaRecord::Terminator
-        } else if tag & 31 == 0 {
+        } else if tag.trailing_zeros() >= 5 {
             MariaRecord::LongHeader
         } else {
             MariaRecord::ShortHeader

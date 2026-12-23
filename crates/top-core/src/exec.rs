@@ -8,12 +8,20 @@ use top_bus::{
 use top_state::{Cursor, HashCache, Pending, Put, Scratch, Slot, StateError, Stateful, Synced};
 use top_time::{DomainId, DomainTimebase, Time, Timebase};
 
-use crate::x32cd::ids::{self, CD_SLOTS, LocalMaster};
+use crate::{
+    MachineOwner,
+    run::{StopPlan, StopWorkspace},
+    x32cd::ids::{self, CD_SLOTS, LocalMaster},
+};
 
+/// Scheduling policy selected by an execution policy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TableKind {
+    /// Use the board's declared dependencies.
     Fast,
+    /// Use the board's exact scheduling table.
     Exact,
+    /// Check the board's declared dependencies during execution.
     Audit,
 }
 
@@ -51,7 +59,8 @@ impl Resource {
     pub(crate) const COUNT: usize = Self::SlaveSh2Private as usize + 1;
 }
 
-pub(crate) const MAX_MASTERS: usize = u8::BITS as usize;
+/// Maximum number of masters representable by a resource mask.
+pub const MAX_MASTERS: usize = u8::BITS as usize;
 
 const fn master_mask(masters: usize) -> u8 {
     u8::MAX >> (MAX_MASTERS - masters)
@@ -66,30 +75,34 @@ const fn master_mask(masters: usize) -> u8 {
 /// off (opt-level 2 and up), a generic `table()` then returns a different
 /// address for the same table depending on its caller, and every borrow
 /// looks like a policy change (#266). A block-local `static` is one item.
+#[macro_export]
 macro_rules! static_table {
     ($table:expr) => {{
-        static STATIC_TABLE: $crate::exec::ResourceTable = $table;
+        static STATIC_TABLE: $crate::ResourceTable = $table;
         &STATIC_TABLE
     }};
 }
-pub(crate) use static_table;
+pub(crate) use crate::static_table;
 
-/// Declare dense master IDs in stable identity order. Append only. Changing
-/// COUNT changes Exact masks and the table fingerprint, requiring an epoch,
-/// schema.lock and standalone identity review. Adding channels under an
-/// existing master leaves these masks alone. `ResourceTable::exact` asserts
-/// at const evaluation that the count fits the eight-bit master mask.
+/// Declare dense master IDs in stable identity order, with an associated
+/// `COUNT`. Append new masters only after reviewing the table fingerprint
+/// and savestate identity. The count is checked at compile time.
+#[macro_export]
 macro_rules! register_masters {
-    ($name:ident { $($slot:ident),+ $(,)? }) => {
+    ($vis:vis $name:ident { $($slot:ident),+ $(,)? }) => {
+        #[doc = "Dense master IDs in stable identity order."]
         #[repr(u8)]
-        enum $name { $($slot),+ }
+        $vis enum $name { $(#[doc = "Registered master slot."] $slot),+ }
 
         impl $name {
-            const COUNT: usize = [$(Self::$slot),+].len();
+            #[doc = "Number of registered masters."]
+            $vis const COUNT: usize = [$(Self::$slot),+].len();
         }
+
+        const _: () = assert!($name::COUNT <= $crate::MAX_MASTERS);
     };
 }
-pub(crate) use register_masters;
+pub(crate) use crate::register_masters;
 
 /// Static touch and influence sets for a composition (ADR-0002 §3).
 /// Rows are indexed by stable resource and master IDs. Resources beyond the
@@ -125,6 +138,71 @@ impl ResourceTable {
         }
     }
 
+    /// Declare a Fast table with one toucher mask per resource and one
+    /// influencer mask per master slot. Validate it with [`Self::closed`]
+    /// against the composition's registered master count.
+    #[must_use]
+    pub const fn declared(
+        touchers: &'static [u8],
+        influencers: [u8; MAX_MASTERS],
+        describe: fn(u64) -> u64,
+    ) -> Self {
+        Self {
+            touchers,
+            influencers,
+            global: false,
+            x32_cart_trace: false,
+            audit: false,
+            describe,
+        }
+    }
+
+    /// Enable dependency auditing.
+    #[must_use]
+    pub const fn with_audit(mut self) -> Self {
+        self.audit = true;
+        self
+    }
+
+    /// Enable global scheduling. Non-audit tables must satisfy the exact
+    /// mask requirements checked by [`Self::closed`].
+    #[must_use]
+    pub const fn with_global_schedule(mut self) -> Self {
+        self.global = true;
+        self
+    }
+
+    /// Select the serialized cartridge observation stream for boards that
+    /// support it. This flag does not contribute to the fingerprint.
+    #[must_use]
+    pub const fn with_serial_stream(mut self, enabled: bool) -> Self {
+        self.x32_cart_trace = enabled;
+        self
+    }
+
+    /// Whether the table uses global scheduling.
+    #[inline]
+    #[must_use]
+    pub const fn is_global(&self) -> bool {
+        self.global
+    }
+
+    /// Whether the table enables auditing.
+    #[inline]
+    #[must_use]
+    pub const fn is_audit(&self) -> bool {
+        self.audit
+    }
+
+    /// Incorporate the board's declared policy into an existing digest seed.
+    #[inline]
+    #[must_use]
+    pub fn describe_policy(&self, seed: u64) -> u64 {
+        (self.describe)(seed)
+    }
+
+    /// Mask of masters touching this resource, or zero for an absent row.
+    #[inline]
     #[must_use]
     pub const fn touchers(&self, resource: Resource) -> u8 {
         let i = resource as usize;
@@ -135,6 +213,8 @@ impl ResourceTable {
         }
     }
 
+    /// Mask of masters influencing this master, or zero for an invalid slot.
+    #[inline]
     #[must_use]
     pub fn influencers(&self, master: u8) -> u8 {
         self.influencers
@@ -249,6 +329,7 @@ impl ArbiterId {
 
 /// A statically assembled machine and its resource tables.
 pub trait Composition: 'static {
+    /// Board state governed by this composition.
     type Machine: Stateful;
     /// Development serial oracle uses the same one-step policy on every entry.
     #[doc(hidden)]
@@ -328,9 +409,10 @@ pub trait Composition: 'static {
         Ok(())
     }
 
+    /// Initial scalar storage for state operations on this board.
     fn scalar_seed(machine: &Self::Machine) -> <Self::Machine as Stateful>::Scalars;
 
-    #[doc(hidden)]
+    /// Execute from the supplied entry edge up to the exclusive pass bound.
     fn run<X: Exec>(machine: &mut Self::Machine, exec: &mut Execution<'_, X>, from: u64);
 }
 
@@ -587,8 +669,11 @@ impl<'a, X: Exec> Exec for SingleStep<'a, X> {
 
 /// Observer journals must follow the machine when a pass is discarded.
 pub trait Rewind {
+    /// Observer checkpoint for a potentially disposable interval.
     type Mark;
+    /// Capture the current journal position.
     fn mark(&mut self) -> Self::Mark;
+    /// Restore the captured journal position.
     fn rewind(&mut self, to: &Self::Mark);
 }
 
@@ -613,6 +698,7 @@ impl Observer for Silent {
 }
 
 /// Fast execution with no observer or instruction-step budget.
+/// Unobserved execution without a stop matcher or instrumentation.
 pub struct Play;
 
 const PLAY_STEPS: NonZeroU32 = NonZeroU32::MAX;
@@ -787,6 +873,7 @@ pub(crate) struct DebugHistory {
     pub(crate) admissions: u64,
 }
 
+/// Observed execution with optional stop matching and deterministic counters.
 pub struct Inspect<O: Observer> {
     pub obs: O,
     pub table: TableKind,
@@ -1354,16 +1441,25 @@ pub enum SubmitError {
     Invalid,
 }
 
-pub(crate) type Reason<X> = <<X as Exec>::Obs as Observer>::Reason;
+/// The stop reason returned by an execution policy's observer.
+pub type Reason<X> = <<X as Exec>::Obs as Observer>::Reason;
 
-pub(crate) struct Hit<R> {
-    pub(crate) site: StopSite,
-    pub(crate) source: top_bus::SourceId,
-    pub(crate) at: Time,
-    pub(crate) cut: Time,
-    pub(crate) occurrence: u64,
-    pub(crate) reason: R,
-    pub(crate) pending: bool,
+/// A matched stop candidate with an exclusive scheduler cut.
+pub struct Hit<R> {
+    /// Site that produced the match.
+    pub site: StopSite,
+    /// Master or device that produced the match.
+    pub source: top_bus::SourceId,
+    /// Observed instant.
+    pub at: Time,
+    /// Exclusive cut requested by the match.
+    pub cut: Time,
+    /// Ordinal among otherwise identical sites at the observed instant.
+    pub occurrence: u64,
+    /// Observer's match payload.
+    pub reason: R,
+    /// Whether the matching occurrence can still be resumed at the cut.
+    pub pending: bool,
 }
 
 /// A commit may announce a boundary beyond the command's horizon. Keep
@@ -1443,6 +1539,125 @@ impl Boundary {
     }
 }
 
+/// Read-only view of a boundary announced by an earlier commit.
+#[derive(Clone, Copy)]
+pub struct Receipt(Boundary);
+
+impl Receipt {
+    /// Announced instant in the pass's reference domain.
+    #[must_use]
+    pub const fn at(self) -> Time {
+        self.0.at
+    }
+
+    /// Occurrence ordinal for the boundary.
+    #[must_use]
+    pub const fn occurrence(self) -> u64 {
+        self.0.occurrence
+    }
+
+    /// Announced probe.
+    #[must_use]
+    pub fn event(self) -> ProbeEvent {
+        self.0.event()
+    }
+
+    /// Interrupt acceptance instant, if known for this handler entry.
+    #[must_use]
+    pub fn accepted_at(self) -> Option<Time> {
+        self.0.handler.and_then(|(_, accepted_at)| accepted_at)
+    }
+}
+
+/// Proposed receipt and interrupt context from a finished pass.
+pub struct ReceiptUpdate {
+    domain: DomainId,
+    boundaries: Boundaries,
+    irq_at: [Option<Time>; MAX_MASTERS],
+}
+
+/// Accepted boundary history for a composition with a single reference domain.
+/// Keep it with the current machine history and clear it on history replacement.
+#[derive(Default)]
+pub struct Receipts {
+    domain: Option<DomainId>,
+    boundaries: Boundaries,
+    irq_at: [Option<Time>; MAX_MASTERS],
+}
+
+impl Receipts {
+    /// Create empty receipt history.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            domain: None,
+            boundaries: [None; MAX_MASTERS * 2],
+            irq_at: [None; MAX_MASTERS],
+        }
+    }
+
+    /// View the retained forward announcements.
+    pub fn announcements(&self) -> impl Iterator<Item = Receipt> + '_ {
+        self.boundaries.iter().flatten().copied().map(Receipt)
+    }
+
+    /// Accept an update from the pass whose machine prefix was retained.
+    /// The cut must be in the update's reference domain. Returns whether the
+    /// update was accepted. Boundaries at or before the cut have been consumed.
+    pub fn accept(&mut self, update: &ReceiptUpdate, cut: Time) -> bool {
+        if update.domain != cut.domain {
+            return false;
+        }
+        if self.domain != Some(cut.domain) {
+            self.boundaries = [None; MAX_MASTERS * 2];
+        }
+        retain_boundaries(&mut self.boundaries, &update.boundaries, cut.edge);
+        self.domain = Some(cut.domain);
+        self.irq_at = update.irq_at;
+        true
+    }
+
+    /// Match announcements through the inclusive target against current rules.
+    /// Any observer or counter changes made while matching are rolled back.
+    pub fn match_through<O, R>(
+        &self,
+        policy: &mut Inspect<O>,
+        target: Time,
+    ) -> Vec<Hit<Vec<RuleMatch<R>>>>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
+        if self.domain != Some(target.domain)
+            || !O::ENABLED
+            || !self
+                .announcements()
+                .any(|receipt| receipt.at().edge <= target.edge)
+        {
+            return Vec::new();
+        }
+        let entry = RunMark::take(policy);
+        match_announced(policy, &self.boundaries, target.edge, &entry)
+    }
+}
+
+/// Observations produced by a finished execution pass.
+pub struct PassReport<R> {
+    /// Exclusive stop bound at completion.
+    pub stop_at: u64,
+    /// Furthest recorded execution edge.
+    pub through: Option<u64>,
+    /// Whether the checked frontier was at the target.
+    pub frontier_at_target: bool,
+    /// Stop candidates gathered during the pass.
+    pub hits: Vec<Hit<R>>,
+    /// First audit failure, if any.
+    pub audit_error: Option<AuditError>,
+    /// Device fault and its reference edge, if any.
+    pub device_stop: Option<(u64, top_vdp::RenderError)>,
+    /// Proposed receipt update to accept with the retained machine prefix.
+    pub receipts: ReceiptUpdate,
+}
+
 /// Resumed exact matching, installed only by `with_exact_matches`. The
 /// `Rewind` bound cannot live on every `Exec` observer, so the triple
 /// (match privately, rewind, publish resumed) is carried as a cold
@@ -1478,7 +1693,9 @@ fn run_exact_probe<O: Observer>(
 /// An observer without a stop matcher never enters the armed collector.
 type Filter<R> = fn(&mut R, StopSite, Time, u64, &ResumeSet) -> bool;
 
-#[doc(hidden)]
+/// Run-local scheduling bounds, observation and stop collection for a board
+/// implementing [Composition]. Built-in policies use compile-time guards
+/// to elide disabled instrumentation.
 pub struct Execution<'a, X: Exec> {
     pub(crate) domain: DomainId,
     pub(crate) exec: &'a mut X,
@@ -1506,15 +1723,22 @@ pub struct Execution<'a, X: Exec> {
     cd: Option<alloc::boxed::Box<CdObservations>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Pass {
+/// Selects how an interval announces boundaries and handles stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pass {
+    /// Ordinary execution.
     Run,
+    /// Collect hits and lower the scheduler target to the first cut.
     Armed,
-    // Retains forward announcements without lowering an island window.
+    /// Discover hits and retain forward boundary announcements.
     Scan,
+    /// Check additional hits at the retained cut.
     Ties,
+    /// Retain forward announcements without lowering the scheduler target.
     Retain,
+    /// Old stop policy for internal tests.
     #[cfg(test)]
+    #[doc(hidden)]
     Legacy,
 }
 
@@ -1523,11 +1747,10 @@ impl<'a, X: Exec> Execution<'a, X> {
         Self::new_reference(exec, Time::md(target), table)
     }
 
-    pub(crate) fn new_reference(
-        exec: &'a mut X,
-        target: Time,
-        table: &'static ResourceTable,
-    ) -> Self {
+    /// Start an ordinary pass in the target's reference domain.
+    #[inline]
+    #[must_use]
+    pub fn new_reference(exec: &'a mut X, target: Time, table: &'static ResourceTable) -> Self {
         Self {
             domain: target.domain,
             exec,
@@ -1616,10 +1839,89 @@ impl<'a, X: Exec> Execution<'a, X> {
         }
     }
 
-    pub(crate) const fn time(&self, edge: u64) -> Time {
+    /// Qualify a local edge with the pass's reference domain.
+    #[inline]
+    #[must_use]
+    pub const fn time(&self, edge: u64) -> Time {
         Time {
             domain: self.domain,
             edge,
+        }
+    }
+
+    /// Current exclusive scheduler target, including any active window.
+    #[inline]
+    #[must_use]
+    pub const fn target(&self) -> u64 {
+        self.target
+    }
+
+    /// Current exclusive stop bound.
+    #[inline]
+    #[must_use]
+    pub const fn stop_at(&self) -> u64 {
+        self.stop_at
+    }
+
+    /// Current observation pass.
+    #[inline]
+    #[must_use]
+    pub const fn pass(&self) -> Pass {
+        self.pass
+    }
+
+    /// Resource table selected for this pass.
+    #[inline]
+    #[must_use]
+    pub const fn table(&self) -> &'static ResourceTable {
+        self.table
+    }
+
+    /// Borrow the policy for board-specific observation.
+    #[inline]
+    #[must_use]
+    pub fn policy(&self) -> &X {
+        self.exec
+    }
+
+    /// Mutably borrow the policy for board-specific observation.
+    #[inline]
+    pub fn policy_mut(&mut self) -> &mut X {
+        self.exec
+    }
+
+    /// Configure stop collection for an interval using the current rule set.
+    /// Call before running any board work. Accepted receipts from the same
+    /// reference domain supply the interrupt acceptance context.
+    #[must_use]
+    pub fn with_rule_matches<R>(mut self, from: u64, pass: Pass, receipts: &Receipts) -> Self
+    where
+        X::Obs: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
+        self.from = from;
+        self.pass = pass;
+        if receipts.domain == Some(self.domain) {
+            self.irq_at = receipts.irq_at;
+        }
+        self.with_exact_matches();
+        self
+    }
+
+    /// Finish the interval and return the collected report and receipt update.
+    #[must_use]
+    pub fn finish(self) -> PassReport<Reason<X>> {
+        PassReport {
+            stop_at: self.stop_at,
+            through: self.through,
+            frontier_at_target: self.frontier_at_target,
+            hits: self.requests,
+            audit_error: self.audit_error,
+            device_stop: self.device_stop,
+            receipts: ReceiptUpdate {
+                domain: self.domain,
+                boundaries: self.boundaries,
+                irq_at: self.irq_at,
+            },
         }
     }
 
@@ -1705,19 +2007,62 @@ impl<X: Exec> Execution<'_, X> {
         };
     }
 
-    pub(crate) fn verify_cut(&mut self, edge: u64) {
+    /// Lower the stop bound, leaving the scheduler target unchanged.
+    #[inline]
+    pub fn limit_stop(&mut self, edge: u64) {
+        self.stop_at = self.stop_at.min(edge);
+    }
+
+    /// Run with a temporarily reduced scheduler target. On return, restore
+    /// the enclosing target while preserving stricter recorded fault bounds.
+    ///
+    /// # Panics
+    /// Propagates a panic from `run`. The enclosing target is restored only
+    /// on normal return.
+    #[inline]
+    pub fn with_window<T>(&mut self, limit: u64, run: impl FnOnce(&mut Self) -> T) -> T {
+        let target = self.target;
+        self.target = limit.min(target);
+        let result = run(self);
+        self.target = self.device_stop.map_or(target, |(at, _)| at.min(target));
+        result
+    }
+
+    /// Record the furthest edge executed, independently of pass kind.
+    #[inline]
+    pub fn note_executed(&mut self, edge: u64) {
+        self.through = self.through.max(Some(edge));
+    }
+
+    /// Record the latest edge at which a master committed an effect.
+    ///
+    /// # Panics
+    /// Panics if `master` is outside [`MAX_MASTERS`].
+    #[inline]
+    pub fn note_commit(&mut self, master: u8, edge: u64) {
+        self.last_commit[usize::from(master)] = edge;
+    }
+
+    /// Record speculative execution through this edge in an observed armed pass.
+    #[inline]
+    pub fn verify_cut(&mut self, edge: u64) {
         if X::OBSERVED && self.pass == Pass::Armed {
             self.through = self.through.max(Some(edge));
         }
     }
 
-    pub(crate) fn check_frontier(&mut self, edge: u64) {
+    /// Record whether an observed discovery or retention pass reached its target.
+    #[inline]
+    pub fn check_frontier(&mut self, edge: u64) {
         if X::OBSERVED && matches!(self.pass, Pass::Armed | Pass::Scan | Pass::Retain) {
             self.frontier_at_target = edge == self.target;
         }
     }
 
-    pub(crate) fn checking_ties(&self) -> bool {
+    /// Whether the pass checks for equal-cut hits.
+    #[inline]
+    #[must_use]
+    pub fn checking_ties(&self) -> bool {
         X::OBSERVED && matches!(self.pass, Pass::Ties | Pass::Scan)
     }
 
@@ -1725,7 +2070,9 @@ impl<X: Exec> Execution<'_, X> {
         X::OBSERVED && self.table.x32_cart_trace
     }
 
-    pub(crate) fn stop_device(&mut self, at: u64, error: top_vdp::RenderError) {
+    /// Record a device fault and lower the stop bound to its edge.
+    #[inline]
+    pub fn stop_device(&mut self, at: u64, error: top_vdp::RenderError) {
         self.stop_at = self.stop_at.min(at);
         self.device_stop = Some((at, error));
     }
@@ -1738,15 +2085,23 @@ impl<X: Exec> Execution<'_, X> {
     }
 
     /// Use the collapsed table for an inspected pass or a serial oracle.
-    pub(crate) fn exact(&self) -> bool {
+    #[inline]
+    #[must_use]
+    pub fn exact(&self) -> bool {
         X::STEPPED && self.table.global
     }
 
-    pub(crate) fn stopping(&self) -> bool {
+    /// Whether the policy can request stops.
+    #[inline]
+    #[must_use]
+    pub fn stopping(&self) -> bool {
         X::OBSERVED && self.exec.stopping()
     }
 
-    pub(crate) fn steps(&self) -> u32 {
+    /// Maximum CPU steps per invocation for this policy.
+    #[inline]
+    #[must_use]
+    pub fn steps(&self) -> u32 {
         if X::STEPPED {
             self.exec.steps().get()
         } else {
@@ -1763,7 +2118,9 @@ impl<X: Exec> Execution<'_, X> {
         }
     }
 
-    pub(crate) fn count(&mut self, update: impl FnOnce(&mut Counters)) {
+    /// Update the instrumentation counters if enabled by the policy.
+    #[inline]
+    pub fn count(&mut self, update: impl FnOnce(&mut Counters)) {
         if X::COUNTED
             && let Some(counters) = self.exec.counters()
         {
@@ -1771,11 +2128,16 @@ impl<X: Exec> Execution<'_, X> {
         }
     }
 
-    pub(crate) fn audit(&self) -> bool {
+    /// Whether this stepped pass audits resource declarations.
+    #[inline]
+    #[must_use]
+    pub fn audit(&self) -> bool {
         X::STEPPED && self.table.audit
     }
 
-    pub(crate) fn audit_access(
+    /// Record the first missing dependency declaration during an audit.
+    #[inline]
+    pub fn audit_access(
         &mut self,
         storage: Storage,
         master: u8,
@@ -1833,7 +2195,9 @@ impl<X: Exec> Execution<'_, X> {
         );
     }
 
-    pub(crate) fn event(&mut self, master: u8, event: &Event) {
+    /// Deliver a master event to the enabled observer.
+    #[inline]
+    pub fn event(&mut self, master: u8, event: &Event) {
         if X::OBSERVED
             && let Some(obs) = self.exec.observer()
         {
@@ -1872,7 +2236,9 @@ impl<X: Exec> Execution<'_, X> {
         }
     }
 
-    pub(crate) fn apply(&mut self, resource: u16, event: &Apply) {
+    /// Deliver a resource application to the enabled observer.
+    #[inline]
+    pub fn apply(&mut self, resource: u16, event: &Apply) {
         if X::OBSERVED
             && let Some(obs) = self.exec.observer()
         {
@@ -1908,7 +2274,9 @@ impl<X: Exec> Execution<'_, X> {
         );
     }
 
-    pub(crate) fn reserve(&mut self, resource: u16, reservation: &Reservation) {
+    /// Deliver a resource reservation to the enabled observer.
+    #[inline]
+    pub fn reserve(&mut self, resource: u16, reservation: &Reservation) {
         if X::OBSERVED
             && let Some(obs) = self.exec.observer()
         {
@@ -1916,13 +2284,23 @@ impl<X: Exec> Execution<'_, X> {
         }
     }
 
-    pub(crate) fn probe(&mut self, event: &ProbeEvent) {
+    /// Deliver an execution probe and collect any stop matches.
+    ///
+    /// # Panics
+    /// Panics during match collection if the probe master is outside [`MAX_MASTERS`].
+    #[inline]
+    pub fn probe(&mut self, event: &ProbeEvent) {
         self.probe_committed(event, None);
     }
 
+    /// Deliver a probe announced by an earlier commit. The commit edge can
+    /// move the requested cut and make the boundary eligible for retention.
+    ///
+    /// # Panics
+    /// Panics during match collection if the probe master is outside [`MAX_MASTERS`].
     #[allow(clippy::inline_always)] // Specialize the miss path at each CPU probe site.
     #[inline(always)]
-    pub(crate) fn probe_committed(&mut self, event: &ProbeEvent, commit: Option<u64>) {
+    pub fn probe_committed(&mut self, event: &ProbeEvent, commit: Option<u64>) {
         if X::OBSERVED {
             self.probe_using::<false>(event, commit, |obs, resumed, exact, _| {
                 if resumed && let Some(probe) = exact {
@@ -1932,6 +2310,49 @@ impl<X: Exec> Execution<'_, X> {
                 }
             });
         }
+    }
+
+    /// Deliver a board-specific probe using the kernel's occurrence, resume
+    /// and cut bookkeeping. The callback receives the resume flag and waived
+    /// rule IDs, and is responsible for matching any still-active rules.
+    ///
+    /// # Panics
+    /// Panics during match collection if the probe master is outside [`MAX_MASTERS`].
+    #[inline]
+    pub fn probe_contextual(
+        &mut self,
+        event: &ProbeEvent,
+        commit: Option<u64>,
+        probe: impl FnOnce(&mut X::Obs, bool, &[u64]) -> Flow<Reason<X>>,
+    ) {
+        self.probe_using::<true>(event, commit, |obs, resumed, _, waived| {
+            probe(obs, resumed, waived)
+        });
+    }
+
+    /// Submit a board-generated hit to a pass with rule matching enabled.
+    /// Ignores invalid masters, foreign domains and cuts before the observation.
+    /// Only hits at their own cut can remain pending and receive resume waivers.
+    pub fn insert_hit<R>(&mut self, mut hit: Hit<Vec<RuleMatch<R>>>)
+    where
+        X::Obs: Observer<Reason = Vec<RuleMatch<R>>>,
+    {
+        if self.filter.is_none()
+            || hit.reason.is_empty()
+            || hit.at.domain != self.domain
+            || hit.cut.domain != self.domain
+            || hit.cut.edge < hit.at.edge
+            || matches!(hit.source, top_bus::SourceId::Master(id) if usize::from(id) >= MAX_MASTERS)
+        {
+            return;
+        }
+        hit.pending &= hit.cut == hit.at;
+        let resumed = hit.pending
+            && self
+                .exec
+                .resume_set()
+                .is_some_and(|set| set.includes(hit.site, hit.at, hit.occurrence));
+        self.collect_hit(hit, resumed);
     }
 
     pub(crate) fn a5200_timing(
@@ -2460,6 +2881,12 @@ pub(crate) struct BoundaryHistory {
     pub(crate) irq_at: [Option<Time>; MAX_MASTERS],
 }
 
+fn retain_boundaries(retained: &mut Boundaries, announced: &Boundaries, cut: u64) {
+    for (old, new) in retained.iter_mut().zip(announced) {
+        *old = new.or(*old).filter(|b| b.at.edge > cut);
+    }
+}
+
 impl BoundaryHistory {
     const fn new(epoch: u64) -> Self {
         Self {
@@ -2476,9 +2903,7 @@ impl BoundaryHistory {
         irq_at: [Option<Time>; MAX_MASTERS],
         cut: Time,
     ) {
-        for (old, new) in self.boundaries.iter_mut().zip(announced) {
-            *old = new.or(*old).filter(|b| b.at.edge > cut.edge);
-        }
+        retain_boundaries(&mut self.boundaries, announced, cut.edge);
         self.irq_at = irq_at;
     }
 
@@ -2928,13 +3353,182 @@ impl<C: Composition> System<C> {
     }
 }
 
-pub(crate) struct RunMark<M> {
+/// Run an owner-supplied plan with an armed pass, exclusive-prefix replay
+/// when speculative work crosses the cut, and a disposable equal-cut probe.
+/// Targets must already be on the machine's reference grid. Both slots are
+/// checked and entry recovery is saved even for a zero-length interval.
+/// Fault outcomes report the fault location after restoring entry state.
+/// A recovery error takes precedence over an execution or equality error.
+///
+/// # Panics
+/// A [Stateful] implementation must keep its instance and block layouts fixed.
+#[must_use]
+pub fn run_stoppable<C, O, R, P>(
+    system: &mut System<C>,
+    _key: &C::Key,
+    inspect: &mut Inspect<O>,
+    target: Time,
+    mut workspace: StopWorkspace<'_, C::Machine>,
+    plan: &mut P,
+) -> RunOutcome<R>
+where
+    C: MachineOwner,
+    O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    P: StopPlan<C, O, R>,
+{
+    let from = system.cut();
+    if C::reference_bounds(system.machine(), from, target) != Some((from.edge, target.edge)) {
+        return RunOutcome::InvalidTarget;
+    }
+    if !inspect.stopping() || !C::admits(system.machine(), inspect, inspect.table_kind()) {
+        return RunOutcome::InvalidPolicy;
+    }
+    if let Err(error) = workspace
+        .equality
+        .check(system.state())
+        .and_then(|()| system.save(workspace.recovery))
+    {
+        return RunOutcome::StateError(error);
+    }
+    if from == target {
+        return RunOutcome::Reached(from);
+    }
+
+    let table = C::table(inspect.table_kind());
+    inspect.prepare_history(system.history_stamp(), |a, b| a == b);
+    let entry = RunMark::take(inspect);
+    let output = plan.mark_output();
+    let result = (|| {
+        let mut report = stop_pass(
+            system,
+            inspect,
+            (from, target, table),
+            Pass::Armed,
+            &workspace,
+            plan,
+        )?;
+        let cut = Time {
+            edge: report.stop_at,
+            ..target
+        };
+        let mut ties = Vec::new();
+        take_ties(&mut report.hits, cut.edge, &mut ties);
+
+        if report.through.is_some_and(|at| at >= cut.edge) {
+            entry.restore(inspect);
+            plan.rewind_output(&output);
+            if let Err(error) = top_state::load(&mut system.machine, workspace.recovery) {
+                // Entry recovery has already failed and the journals are rewound.
+                return Ok(RunOutcome::StateError(error));
+            }
+            report = stop_pass(
+                system,
+                inspect,
+                (from, cut, table),
+                Pass::Retain,
+                &workspace,
+                plan,
+            )?;
+            // Endpoint hits from discarded state must be rediscovered.
+            ties.retain(|hit| hit.at.edge < cut.edge);
+        }
+
+        system.machine.set_cut(cut);
+        if let Some(target) = plan.equality_target(system.machine(), cut) {
+            system
+                .save(workspace.equality)
+                .map_err(RunOutcome::StateError)?;
+            let mark = RunMark::take(inspect);
+            let mut instant = stop_pass(
+                system,
+                inspect,
+                (cut, target, table),
+                Pass::Ties,
+                &workspace,
+                plan,
+            )?;
+            take_ties(&mut instant.hits, cut.edge, &mut ties);
+            mark.restore(inspect);
+            top_state::load(&mut system.machine, workspace.equality)
+                .map_err(RunOutcome::StateError)?;
+        }
+
+        let mut stops = flatten(ties, |_| None);
+        plan.finish_stops(system.machine(), from, cut, &mut stops);
+        if let Some(receipts) = workspace.receipts.as_deref_mut() {
+            receipts.accept(&report.receipts, cut);
+        }
+        inspect.accept_history(system.history_stamp(), cut != from);
+        plan.publish(&mut system.machine.sys, cut);
+        Ok(if stops.is_empty() {
+            RunOutcome::Reached(cut)
+        } else {
+            RunOutcome::Stopped { cut, stops }
+        })
+    })();
+
+    result.unwrap_or_else(|failure| {
+        entry.restore(inspect);
+        plan.rewind_output(&output);
+        match top_state::load(&mut system.machine, workspace.recovery) {
+            Ok(()) => failure,
+            Err(error) => RunOutcome::StateError(error),
+        }
+    })
+}
+
+type StopPassResult<R> = Result<PassReport<Vec<RuleMatch<R>>>, RunOutcome<R>>;
+
+fn stop_pass<C, O, R, P>(
+    system: &mut System<C>,
+    inspect: &mut Inspect<O>,
+    (from, target, table): (Time, Time, &'static ResourceTable),
+    pass: Pass,
+    workspace: &StopWorkspace<'_, C::Machine>,
+    plan: &mut P,
+) -> StopPassResult<R>
+where
+    C: Composition,
+    O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    P: StopPlan<C, O, R>,
+{
+    let run = Execution::new_reference(inspect, target, table);
+    let mut run = if let Some(receipts) = workspace.receipts.as_deref() {
+        run.with_rule_matches(from.edge, pass, receipts)
+    } else {
+        let mut run = run;
+        run.from = from.edge;
+        run.pass = pass;
+        run.with_matches();
+        run
+    };
+    system.machine.begin_provisional();
+    plan.execute(&mut system.machine.sys, &mut run, from, target)
+        .map_err(|(at, fault)| fault.outcome(at))?;
+    let report = run.finish();
+    if let Some(error) = report.audit_error {
+        return Err(RunOutcome::AuditError(error));
+    }
+    if let Some((edge, error)) = report.device_stop {
+        return Err(RunOutcome::DeviceStopped {
+            cut: Time { edge, ..target },
+            errors: alloc::vec![(C::device_stop_source(), error)],
+            stops: Vec::new(),
+        });
+    }
+    Ok(report)
+}
+
+/// Checkpoint for an execution policy's observer and counters.
+pub struct RunMark<M> {
     observer: Option<M>,
     counters: Option<Counters>,
 }
 
 impl<M> RunMark<M> {
-    pub(crate) fn take<X: Exec>(exec: &mut X) -> Self
+    /// Capture the current observer and counter positions.
+    #[must_use]
+    pub fn take<X: Exec>(exec: &mut X) -> Self
     where
         X::Obs: Rewind<Mark = M>,
     {
@@ -2944,7 +3538,8 @@ impl<M> RunMark<M> {
         }
     }
 
-    pub(crate) fn restore<X: Exec>(&self, exec: &mut X)
+    /// Restore the observer and counters to the captured positions.
+    pub fn restore<X: Exec>(&self, exec: &mut X)
     where
         X::Obs: Rewind<Mark = M>,
     {
@@ -2986,11 +3581,15 @@ where
     announced
 }
 
-pub(crate) fn take_ties<R>(hits: &mut Vec<Hit<R>>, cut: u64, ties: &mut Vec<Hit<R>>) {
+/// Move hits at the given cut into `ties` and discard earlier hits.
+/// The order of the remaining hits is unspecified.
+pub fn take_ties<R>(hits: &mut Vec<Hit<R>>, cut: u64, ties: &mut Vec<Hit<R>>) {
     take_ties_by(hits, ties, |at| at.edge.cmp(&cut));
 }
 
-pub(crate) fn take_ties_by<R>(
+/// Move hits that compare equal into `ties` and discard earlier hits.
+/// The order of the remaining hits is unspecified.
+pub fn take_ties_by<R>(
     hits: &mut Vec<Hit<R>>,
     ties: &mut Vec<Hit<R>>,
     compare: impl Fn(Time) -> Ordering,
@@ -3009,7 +3608,10 @@ pub(crate) fn take_ties_by<R>(
     }
 }
 
-pub(crate) fn flatten<R>(
+/// Expand each hit into one stop request per matched rule, sampling
+/// activity once per hit.
+#[must_use]
+pub fn flatten<R>(
     hits: Vec<Hit<Vec<RuleMatch<R>>>>,
     activity: impl Fn(&Hit<Vec<RuleMatch<R>>>) -> Option<crate::MasterActivity>,
 ) -> Vec<StopRequest<R>> {
@@ -3030,7 +3632,9 @@ pub(crate) fn flatten<R>(
         .collect()
 }
 
-pub(crate) fn site_order(site: StopSite) -> u8 {
+/// Ordering rank for stop sites at the same instant.
+#[must_use]
+pub fn site_order(site: StopSite) -> u8 {
     match site {
         StopSite::Observed { .. }
         | StopSite::Probe(ProbeEvent::After { .. } | ProbeEvent::AfterWithStatus { .. })

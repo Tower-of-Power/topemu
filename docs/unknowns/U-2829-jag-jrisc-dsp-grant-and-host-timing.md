@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "External arbitration and Jerry host access"
 question: "Which grant and strobe phases expose Jerry’s delayed write, DMAEN hang and IOSPEED slave-read restriction?"
 impact: high

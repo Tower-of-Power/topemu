@@ -64,6 +64,7 @@ struct Tx {
     access: u32,
 }
 
+#[derive(Clone)]
 struct Case {
     initial: VState,
     fin: VState,
@@ -535,6 +536,16 @@ mod gba {
             .collect()
     }
 
+    /// An executed MSR that writes the CPSR control field with an invalid mode.
+    fn enters_invalid_mode(case: &Case) -> bool {
+        let (op, fin) = (case.initial.pipe[0], case.fin.cpsr);
+        case.initial.cpsr & 0x20 == 0
+            && op & 0x0db1_f000 == 0x0121_f000
+            && case.initial.cpsr & 0x1f != 0x10
+            && fin & 0x1f != case.initial.cpsr & 0x1f
+            && top_arm::Mode::from_bits(fin).is_none()
+    }
+
     fn run_case(case: &Case) -> Result<(), String> {
         let mut regs = load(&case.initial).state;
         if top_arm::Mode::from_bits(regs.cpsr).is_none() {
@@ -571,7 +582,18 @@ mod gba {
         let actual = dump(&Cpu {
             state: cpu.snapshot().architecture,
         });
-        check_case(case, &actual, &bus.log, &expected, false)
+        let mut wanted = case.clone();
+        if enters_invalid_mode(case) {
+            // GBA-6: an invalid mode selects a cleared bank. The generator of
+            // these vectors kept the old one (U-2603). The vector layout holds
+            // the user R13 and R14, which the switch must preserve.
+            let visible = &cpu.snapshot().architecture.r[8..15];
+            if visible.iter().any(|&value| value != 0) {
+                return Err(format!("invalid bank is not cleared: {visible:08x?}"));
+            }
+            wanted.fin.r[8..13].fill(0);
+        }
+        check_case(&wanted, &actual, &bus.log, &expected, false)
     }
 
     #[test]
@@ -589,6 +611,7 @@ mod gba {
             Some(n) => n,
             None => 2000,
         };
+        let mut failed = Vec::new();
         let mut count = 0;
         for line in include_str!("vectors.sha256").lines() {
             let (hash, name) = line.split_once("  ").unwrap();
@@ -601,13 +624,21 @@ mod gba {
             let digest = String::from_utf8(digest.stdout).unwrap();
             assert_eq!(digest.split_whitespace().next(), Some(hash), "{name}");
             let cases = parse(&std::fs::read(path).unwrap(), limit).unwrap();
+            let mut bad = 0;
             for (index, case) in cases.iter().enumerate() {
                 if let Err(why) = run_case(case) {
-                    panic!("{name} [{index}] {:08x}: {why}", case.initial.pipe[0]);
+                    if bad < 2 {
+                        println!("{name} [{index}] {:08x}: {why}", case.initial.pipe[0]);
+                    }
+                    bad += 1;
                 }
+            }
+            if bad > 0 {
+                failed.push(format!("{name}: {bad} of {}", cases.len()));
             }
             count += cases.len();
         }
+        assert!(failed.is_empty(), "failing files: {failed:?}");
         if count == 0 {
             eprintln!("skipping GBA vectors: no matching pinned files");
         }

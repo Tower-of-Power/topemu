@@ -59,7 +59,7 @@ and refresh dispatch delays by U-0024. The CDC contention replay requires
 the live 5c requester.
 
 The same waiting state covers an idle 2M TVBA write before Main grants
-Word RAM to Sub in non-strict execution. See [graphics G8 and G10](../../crates/top-core/src/mcd/graphics.rs).
+Word RAM to Sub in non-strict execution. See [graphics G8 and G10](../../crates/top-mcd/src/graphics.rs).
 To isolate the initial latch on hardware, start from PRG RAM while Main
 holds 2M, sample GRON and V, change the vector in Word RAM on Main, then
 assert DMNA and check the rendered dot and IRQ1 timing. Strict execution

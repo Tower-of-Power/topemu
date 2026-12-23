@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Counter sign transitions and hung transfers"
 question: "What count transitions end an inner loop, and what writes and recovery are visible during a persistent phrase hang?"
 impact: medium

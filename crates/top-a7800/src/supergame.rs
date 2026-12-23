@@ -65,12 +65,21 @@ mod tests {
             .collect::<alloc::vec::Vec<_>>();
         let mut rom = Rom::new(Scheme::SuperGame(LowRom::Extra), &payload).unwrap();
         assert_eq!(rom.read(BusMaster::Maria, 0x8000), Some(0));
+        let cold = rom.sally_rom_windows().unwrap();
+        assert_eq!(rom.read_sally_window(&cold, 0x8000), Some(0));
         rom.write(0xbfff, 0);
         assert_eq!(rom.read(BusMaster::Maria, 0x8000), Some(1));
         rom.write(0x8000, 0xff);
         assert_eq!(rom.read(BusMaster::Sally, 0xbfff), Some(8));
         assert_eq!(rom.read(BusMaster::Maria, 0x4000), Some(0));
         assert_eq!(rom.read(BusMaster::Sally, 0xc000), Some(8));
+        let selected = rom.sally_rom_windows().unwrap();
+        for address in [0x3fff, 0x4000, 0x7fff, 0x8000, 0xbfff, 0xc000, 0xffff] {
+            assert_eq!(
+                rom.read_sally_window(&selected, address),
+                rom.read(BusMaster::Sally, address)
+            );
+        }
     }
 
     #[test]

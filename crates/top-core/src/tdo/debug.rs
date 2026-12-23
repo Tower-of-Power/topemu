@@ -11,7 +11,7 @@
 //! each completed sample reports its actual X25M issue budget. Partial
 //! samples at the start of capture are omitted.
 
-mod swi;
+pub(super) mod swi;
 
 pub use swi::{ArmMemory, SwiContext, SwiEntry, SwiEvent, SwiResolver, SwiTrace};
 
@@ -31,13 +31,10 @@ use top_time::Time;
 use super::{
     Tdo, TdoMachine,
     bus::TdoTarget,
-    machine::{TABLE, VideoOut},
+    machine::{VideoOut, drive},
     video::{NoVideo, SinkOut},
 };
-use crate::{
-    Play, System,
-    exec::{Composition, Execution},
-};
+use crate::System;
 
 pub(super) trait Tap: DsppObserver {
     const FAULTS: bool = false;
@@ -866,7 +863,7 @@ impl VideoJournal {
 /// Non-generic controller for an owned 3DO system. Integrity is fixed at
 /// attachment so every view, mutation and debugger command shares the gate.
 pub struct Debugger {
-    system: System<Tdo>,
+    pub(super) system: System<Tdo>,
     integrity: bool,
     recording: bool,
     rules: BTreeMap<u64, Rule>,
@@ -1245,15 +1242,6 @@ impl Debugger {
         Ok(outcome)
     }
 
-    fn validate_target(&self, target: Time) -> Result<Time, Error> {
-        let from = self.cut();
-        if Tdo::reference_bounds(&self.system.machine.sys, from, target).is_none() {
-            return Err(Error::InvalidTarget);
-        }
-        self.system.machine.canonical()?;
-        Ok(from)
-    }
-
     fn play(
         &mut self,
         from: Time,
@@ -1430,33 +1418,14 @@ enum Capture {
     Pcm,
 }
 
-fn drive(
-    system: &mut System<Tdo>,
-    from: Time,
-    target: Time,
-    video: &mut impl VideoOut,
-    pcm: bool,
-    tap: &mut impl Tap,
-) {
-    if pcm {
-        let bus = &mut system.machine.sys.bus;
-        bus.pcm.arm(bus.audio.output_index);
-    }
-    system.machine.begin_provisional();
-    let mut play = Play;
-    let mut run = Execution::new_reference(&mut play, target, &TABLE);
-    let reached = system.machine.sys.run_loop(&mut run, from.edge, video, tap);
-    system.machine.set_cut(Time::tdo(reached));
-}
-
 #[cfg(test)]
 mod tests {
     use alloc::vec;
     use core::num::NonZeroU64;
 
     use super::*;
-    use crate::RunOutcome;
     use crate::tdo::{ROM_LEN, TdoConfig, TdoFirmware, TdoProfile};
+    use crate::{Play, RunOutcome};
 
     const ROM_PC: u32 = 0x0300_0040;
     const HORIZON: Time = Time::tdo(32_000_000);

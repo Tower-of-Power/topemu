@@ -3,7 +3,7 @@
 //! circuit. The baseline is a single-speed drive with an LC8951 and LC7883;
 //! mechanism and board revision stay in machine identity. The gate array
 //! owns register addresses, lanes, interrupt masks, memory ownership and
-//! arbitration (`crate::mcd::gate`); the names here identify transactions at
+//! arbitration (`top_mcd::gate`); the names here identify transactions at
 //! that boundary.
 //!
 //! # Used in

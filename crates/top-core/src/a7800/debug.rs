@@ -4,11 +4,11 @@
 use alloc::vec::Vec;
 use top_bus::{
     a7800::A7800Device,
-    av::{FrameSink, PixelCode, Span},
+    av::{FrameSink, PixelCode, Retain, Span},
 };
 use top_time::{A7800Timebase, Time};
 
-use crate::{Rewind, Slot, System, a2600::Retain};
+use crate::{Rewind, Slot, System};
 
 use top_bus::a7800::A7800Probe as _;
 

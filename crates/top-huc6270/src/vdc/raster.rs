@@ -4,6 +4,15 @@ use super::{BXR, BYR, Beam, CR, DCR, HDR, HSR, MWR, Pixel, RCR, RasterTick, VCR,
 use crate::state::wire_fields;
 
 pub(super) const NEVER: u64 = u64::MAX;
+
+/// The first of `times` at or after `now`, or `NEVER`. An earlier time wraps
+/// past the distance to `NEVER`.
+pub(super) fn first_from<const N: usize>(now: u64, times: [u64; N]) -> u64 {
+    now + times
+        .into_iter()
+        .fold(NEVER - now, |first, at| first.min(at.wrapping_sub(now)))
+}
+
 const HSW: u8 = 0;
 const HDS: u8 = 1;
 const HDW: u8 = 2;
@@ -190,17 +199,17 @@ impl Raster {
 
     /// First scheduled raster edge at or after `now`.
     pub(super) fn next_event_from(&self, now: u64) -> u64 {
-        [
-            self.h_edge,
-            self.byr_at,
-            self.bxr_at,
-            self.irq_at,
-            self.render_at,
-            self.rcr_at,
-        ]
-        .into_iter()
-        .filter(|&at| at >= now)
-        .fold(NEVER, u64::min)
+        first_from(
+            now,
+            [
+                self.h_edge,
+                self.byr_at,
+                self.bxr_at,
+                self.irq_at,
+                self.render_at,
+                self.rcr_at,
+            ],
+        )
     }
 
     pub(super) const fn synced(&self) -> bool {
@@ -641,5 +650,18 @@ impl Vdc {
         let x = r.x;
         r.x = (x + 1).min(1024);
         self.mix_dot(x)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NEVER, first_from};
+
+    #[test]
+    fn first_from_skips_earlier_times() {
+        assert_eq!(first_from(5, [4, 9, 7, 0]), 7);
+        assert_eq!(first_from(5, [5, NEVER]), 5);
+        assert_eq!(first_from(5, [4, NEVER, 0]), NEVER);
+        assert_eq!(first_from(0, [NEVER, 0]), 0);
     }
 }

@@ -300,6 +300,10 @@ const fn fitted(fit: Fit) -> [bool; 2] {
 }
 
 impl ConnectorSound {
+    pub(super) fn fitted(&self) -> bool {
+        self.fit != Fit::None
+    }
+
     pub(super) fn new(config: BoardConfig, len: usize) -> Self {
         Self {
             chips: fitted(config.pokey).map(|present| present.then(Pokey::new)),
@@ -447,7 +451,9 @@ impl ConnectorSound {
 
 impl Machine {
     pub(super) fn cartridge_irq_low(&self) -> bool {
-        !self.bus.control.fallback() && self.bus.cart.irq_low(self.bus.sound.irq())
+        self.bus.sound.fitted()
+            && !self.bus.control.fallback()
+            && self.bus.cart.irq_low(self.bus.sound.irq())
     }
 }
 

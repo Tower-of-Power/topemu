@@ -71,3 +71,13 @@ fn wrong_field_binding_is_detected() {
     };
     board.blocks(|_| {});
 }
+
+#[test]
+fn an_out_of_range_update_leaves_the_block_unchanged() {
+    let mut ram = block(FIRST);
+    assert!(ram.update(6, 2, |bytes| bytes.fill(0x5a)));
+    for (at, len) in [(7, 2), (8, 1), (usize::MAX, 2)] {
+        assert!(!ram.update(at, len, |_| panic!("refused range reached the edit")));
+    }
+    assert_eq!(ram.bytes(), [0, 0, 0, 0, 0, 0, 0x5a, 0x5a]);
+}

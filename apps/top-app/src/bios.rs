@@ -689,6 +689,15 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
             .into_iter()
             .any(|slot| key == slot.key()),
         System::Atari5200 => key == Slot::A5200Stock.key(),
+        System::Atari8Bit => [
+            Slot::A8EarlyOs,
+            Slot::A8XlXeOs,
+            Slot::A8Basic,
+            Slot::A8XegsGame,
+            Slot::A8XegsCombined,
+        ]
+        .into_iter()
+        .any(|slot| key == slot.key()),
         System::Lynx => key == Slot::LynxBoot.key(),
         System::Jaguar => jag::Slot::from_key(key).is_some_and(jag::Slot::cartridge),
         System::JaguarCd => jag::Slot::from_key(key).is_some(),
@@ -753,6 +762,14 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Required for Stock BIOS mode and integrity claims.",
         ),
         Slot::A5200Open => ("Atari 5200 open BIOS", "Built-in Atari 5200 monitor."),
+        Slot::A8EarlyOs => ("Atari 400/800 OS", "Verified 10 KiB 400/800 OS ROM."),
+        Slot::A8XlXeOs => ("Atari XL/XE/XEGS OS", "Verified 16 KiB XL/XE/XEGS OS ROM."),
+        Slot::A8Basic => ("Atari BASIC", "Verified 8 KiB BASIC ROM."),
+        Slot::A8XegsGame => ("Atari XEGS built-in game", "Verified 8 KiB game ROM."),
+        Slot::A8XegsCombined => (
+            "Atari XEGS combined firmware",
+            "Verified 32 KiB ROM containing the game, BASIC and OS.",
+        ),
         Slot::LynxBoot => (
             "Atari Lynx boot ROM",
             "Required for stock Atari Lynx cartridges.",

@@ -2,8 +2,8 @@
 system: gba
 component: "FIFO byte and halfword writes"
 question: "Which lanes survive a byte or halfword store, and which register keeps those lanes across writes and ring wraps?"
-impact: unrated
-filed_from: "[GBA sound specification](../../crates/top-core/src/gba/sound.rs) (S-GBA-SOUND #470)"
+impact: low
+filed_from: "[GBA sound specification](../../crates/top-gba/src/sound.rs) (S-GBA-SOUND #470)"
 ---
 # U-2646 — FIFO byte and halfword writes
 
@@ -17,4 +17,4 @@ filed_from: "[GBA sound specification](../../crates/top-core/src/gba/sound.rs) (
 
 **Current implementation choice.** Use the NanoBoyAdvance narrow-store reference behavior provisionally, including halfword narrowing. Full 32-bit writes retain all four bytes.
 
-Reference revisions and line numbers are in the [sound spec](../../crates/top-core/src/gba/sound.rs) and [native PSG spec](../../crates/top-gb-apu/src/lib.rs).
+Reference revisions and line numbers are in the [sound spec](../../crates/top-gba/src/sound.rs) and [native PSG spec](../../crates/top-gb-apu/src/lib.rs).

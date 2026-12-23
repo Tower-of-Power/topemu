@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Timing comparison"
 question: "How closely do the fitted 68000 and contention costs agree across PAL and additional NTSC boards?"
 impact: medium

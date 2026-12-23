@@ -123,7 +123,14 @@ impl AgbPpu {
     pub(super) fn affine_slot(&mut self, cycle: u16) {
         let mode = self.video_mode();
         let bg = if cycle & 2 == 0 { 3 } else { 2 };
-        if !(32..=1006).contains(&cycle) || !is_affine(mode, bg) || !self.enabled(0x100 << bg) {
+        if is_affine(mode, bg) && self.enabled(0x100 << bg) {
+            self.affine_fetch(mode, bg, cycle);
+        }
+    }
+
+    /// One slot of an enabled affine or bitmap layer.
+    pub(super) fn affine_fetch(&mut self, mode: u8, bg: usize, cycle: u16) {
+        if !(32..=1006).contains(&cycle) {
             return;
         }
         let x = usize::from((cycle - 32) / 4);
@@ -142,6 +149,26 @@ impl AgbPpu {
             let pixel = self.affine_pattern(layer);
             if x < WIDTH {
                 self.state.affine[layer].pixels[x] = pixel;
+            }
+        }
+    }
+
+    /// The four slots of whole dots `first..=last`, dot `n` being cycles
+    /// `4n` to `4n + 3`, for the tiled layers enabled in `on` (BG3, BG2).
+    /// Same order and result as [`Self::affine_fetch`] on each cycle. Dot 251
+    /// is cut short by HBlank and belongs to the per-cycle path.
+    pub(super) fn affine_dots(&mut self, on: [bool; 2], first: u16, last: u16) {
+        for dot in first.max(8)..=last.min(250) {
+            for (slot, layer) in [(0, 1), (1, 0)] {
+                if !on[slot] {
+                    continue;
+                }
+                self.affine_map(layer);
+                let pixel = self.affine_pattern(layer);
+                let x = usize::from(dot - 8);
+                if x < WIDTH {
+                    self.state.affine[layer].pixels[x] = pixel;
+                }
             }
         }
     }

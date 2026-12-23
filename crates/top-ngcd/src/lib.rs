@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Neo Geo CD family hardware modules (ADR-0016).
 //!
-//! [`irq`] holds the LC8953/LC98000 interrupt latches, masks, pending flags,
+//! [`profile`] describes the board and region. [`irq`] holds the LC8953/LC98000 interrupt latches, masks, pending flags,
 //! priority and vector selection for the 68000. CPU acknowledge timing, board
 //! decode, drive and decoder orchestration, `System` and `Composition`
 //! integration stay in `top-core::ngcd`, which re-exports these items so
@@ -16,6 +16,7 @@
 #![allow(clippy::must_use_candidate, clippy::missing_panics_doc)]
 
 pub mod irq;
+pub mod profile;
 
 #[cfg(test)]
 mod irq_tests;

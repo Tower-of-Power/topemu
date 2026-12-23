@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "ROM0 decode"
 question: "Where does the fitted 128 KiB console ROM mirror on retail K and M boards?"
 impact: medium

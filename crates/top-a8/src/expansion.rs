@@ -31,7 +31,7 @@
 //! 65XE, 800XE, 130XE (replacing its own 64 KiB of banks) and XEGS
 //! (U-3304). It changes neither firmware nor controller wiring.
 //!
-//! See `crates/top-core/src/a8/mod.rs`, "Extended RAM decode", and ADR-0039 §2.
+//! See `crates/top-machine-a8/src/lib.rs`, "Extended RAM decode", and ADR-0039 §2.
 
 /// A RAM upgrade fitted in place of the model's stock population.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

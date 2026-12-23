@@ -8,6 +8,15 @@ use top_time::A7800Timebase;
 
 pub(super) const RATE: u32 = A7800Timebase::AUDIO_HZ;
 
+fn grid_tick(index: u64, hz: u64) -> u64 {
+    let rate = u64::from(RATE);
+    // The fractional term is bounded by the board oscillator times RATE.
+    // Splitting the quotient keeps the same floor and saturating endpoint.
+    (index / rate)
+        .saturating_mul(hz)
+        .saturating_add((index % rate) * hz / rate)
+}
+
 #[derive(Clone, Copy, Default, Pod)]
 pub(super) struct Mixer {
     #[id(1)]
@@ -22,7 +31,7 @@ pub(super) struct Mixer {
 
 impl Mixer {
     pub(super) fn next(self, hz: u64) -> u64 {
-        top_audio::grid_tick(self.index, hz)
+        grid_tick(self.index, hz)
     }
 
     fn integrate(&mut self, at: u64, connector_level: i32) {
@@ -32,7 +41,7 @@ impl Mixer {
     }
 
     pub(super) fn width(self, hz: u64) -> u64 {
-        self.at - top_audio::grid_tick(self.index.saturating_sub(1), hz)
+        self.at - grid_tick(self.index.saturating_sub(1), hz)
     }
 
     pub(super) fn close(&mut self, hz: u64) -> (u64, [i16; 2]) {
@@ -59,7 +68,7 @@ impl Mixer {
         if u128::from(self.index) != expected || self.at != cut || self.tia_level != tia_level {
             return false;
         }
-        let start = top_audio::grid_tick(self.index.saturating_sub(1), hz);
+        let start = grid_tick(self.index.saturating_sub(1), hz);
         if start > cut || cut > self.next(hz) {
             return false;
         }

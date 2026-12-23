@@ -22,6 +22,7 @@ pub use debug::*;
 pub use top_bus::av::{Level, RumbleMotor};
 pub use top_time::{DomainId, Time};
 pub mod a5200;
+pub mod a8;
 
 /// Registered SVP clock enhancement, shared by session and host settings.
 pub const SVP_CLOCK_KEY: &str = "HACK-0021";
@@ -518,6 +519,8 @@ pub enum HostEventKind {
     },
     /// Absolute CX52 controls and guest key and trigger levels.
     Atari5200(a5200::ControllerInput),
+    /// Atari 8-bit computer keyboard, console or paddle levels.
+    Atari8Bit(a8::Input),
     /// Atari 7800 momentary Pause switch (active-low SWCHB D3).
     AtariPause {
         pressed: bool,

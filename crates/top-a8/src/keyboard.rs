@@ -11,7 +11,7 @@
 //! 3. An unplugged XEGS panel opens both returns. POKEY owns debounce,
 //!    modifier sampling, KBCODE and IRQs.
 //!
-//! References: ADR-0039 §3, the keyboard panel note in `top-core/src/a8/mod.rs`,
+//! References: ADR-0039 §3, the keyboard panel note in `top-machine-a8/src/lib.rs`,
 //! and the computer keyboard note in `top-pokey/src/lib.rs`.
 
 /// Ordinary physical matrix contacts, encoded by their row and column.

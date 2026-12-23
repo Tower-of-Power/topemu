@@ -9,16 +9,15 @@ use core::num::NonZeroU64;
 
 use top_bus::{
     Apply, Class, CycleKind, Event, Flow, Observer, ProbeEvent, SourceId as BusSourceId,
-    av::{AudioSink, PcmBatch, SourceId, audio_digest},
+    av::{AudioSink, PcmBatch, audio_digest},
 };
 use top_madam::{AUDIO_INTER_BURST_B_TICKS, COLD_PBUS_LEN, mctl};
 use top_state::{StateError, xxh64};
-use top_time::{TdoStandard, TdoTimebase, Time};
+use top_time::Time;
 
 use super::{
-    AUDIO_DMA_MASTER_ID, AUDIO_RATE, RESAMPLER_DEN, RESAMPLER_NUM, ROM_LEN, TDO_AUDIO_SOURCE_ID,
-    Tdo, TdoAudioState, TdoConfig, TdoFirmware, TdoProfile,
-    audio::round_q15_to_i16,
+    AUDIO_DMA_MASTER_ID, AUDIO_RATE, RESAMPLER_DEN, ROM_LEN, Tdo, TdoConfig, TdoFirmware,
+    TdoProfile,
     tests::{boot_synthetic, file_bytes, positional_bytes, run_to},
 };
 use crate::{Inspect, Play, Rewind, RunOutcome, System, TableKind};
@@ -220,50 +219,7 @@ fn read_dram_word(sys: &System<Tdo>, addr: u32) -> u32 {
 }
 
 #[test]
-fn resampler_ratio_unity_dc_rounding_and_digital_enable() {
-    assert_eq!(TDO_AUDIO_SOURCE_ID, SourceId::TdoClio);
-    assert_eq!(AUDIO_RATE, 48_000);
-    assert_eq!((RESAMPLER_NUM, RESAMPLER_DEN), (147, 160));
-
-    // Exact round-to-nearest-even and final i16 saturation.
-    assert_eq!(round_q15_to_i16(1 << 14), 0);
-    assert_eq!(round_q15_to_i16(3 << 14), 2);
-    assert_eq!(round_q15_to_i16(-(1 << 14)), 0);
-    assert_eq!(round_q15_to_i16(-(3 << 14)), -2);
-    assert_eq!(
-        round_q15_to_i16(i64::from(i16::MAX) * 32_768 + 65_536),
-        i16::MAX
-    );
-    assert_eq!(
-        round_q15_to_i16(i64::from(i16::MIN) * 32_768 - 65_536),
-        i16::MIN
-    );
-
-    // Exact 147/160 phase wrap and unity DC gain on both NTSC and PAL grids.
-    for standard in [TdoStandard::Ntsc, TdoStandard::Pal] {
-        let tb = TdoTimebase::new(standard);
-        let dac_p = u64::from(tb.cdda_pair());
-        let out_p = u64::from(tb.output_pair());
-        let mut audio = TdoAudioState::power_on(tb);
-        let level = [12_345i16, -23_456i16];
-        for i in 0..8u64 {
-            audio.push_dac_sample(i * dac_p, dac_p, level);
-        }
-        let base_tick = 7 * dac_p;
-        audio.output_index = 0;
-        audio.phase_num = 0;
-        for step in 0..160u64 {
-            let at = base_tick + step * out_p;
-            while audio.next_dac_tick <= at {
-                let next_at = audio.next_dac_tick;
-                audio.push_dac_sample(next_at, dac_p, level);
-            }
-            assert_eq!(audio.emit_sample(at), level);
-        }
-        assert_eq!(audio.output_index, 160);
-        assert_eq!(audio.phase_num, 0);
-    }
-
+fn digital_output_enable_gates_dac_samples() {
     // Digital output enable gating: AUDOUT=0 emits digital silence; enabling AUDOUT emits tone.
     let mut sys = boot_synthetic(TdoProfile::Fz1Usa, IDLE_ROM);
     load_dspp_program(&mut sys, DSPP_CONST_DAC);
