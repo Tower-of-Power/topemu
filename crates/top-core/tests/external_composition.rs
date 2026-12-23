@@ -969,6 +969,28 @@ fn accepted_receipts_carry_announcements_and_interrupts_between_passes() {
 }
 
 #[test]
+fn a_finished_pass_reports_the_interrupt_acceptance_of_each_master() {
+    let mut system = system(4);
+    let update = announce(&mut system, time(4), |run| {
+        run.set_interrupt_acceptance(0, Some(2));
+        run.set_interrupt_acceptance(1, Some(1));
+        run.set_interrupt_acceptance(1, Some(3));
+    });
+    assert_eq!(update.interrupt_acceptance(0), Some(time(2)));
+    assert_eq!(update.interrupt_acceptance(1), Some(time(3)));
+    assert_eq!(update.interrupt_acceptance(2), None);
+    assert_eq!(update.interrupt_acceptance(u8::MAX), None);
+    assert!(system.access(&KEY).accept_receipts(&update));
+
+    // A later pass keeps the instant it started from until it changes it.
+    let update = announce(&mut system, time(5), |run| {
+        run.set_interrupt_acceptance(1, None);
+    });
+    assert_eq!(update.interrupt_acceptance(0), Some(time(2)));
+    assert_eq!(update.interrupt_acceptance(1), None);
+}
+
+#[test]
 fn forgetting_announcements_keeps_the_accepted_ones() {
     let mut system = system(4);
     let update = announce(&mut system, time(4), |run| {

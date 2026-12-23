@@ -1397,6 +1397,17 @@ pub struct ReceiptUpdate {
     irq_at: [Option<Time>; MAX_MASTERS],
 }
 
+impl ReceiptUpdate {
+    /// When this master last accepted an interrupt, as the pass left it. The
+    /// instant can come from an earlier pass whose receipts this pass started
+    /// from. Returns `None` when a matched handler entry or a reset has consumed
+    /// it, and for a master outside [`MAX_MASTERS`].
+    #[must_use]
+    pub fn interrupt_acceptance(&self, master: u8) -> Option<Time> {
+        self.irq_at.get(usize::from(master)).copied().flatten()
+    }
+}
+
 /// Accepted boundary history for a composition with a single reference domain.
 /// Keep it with the current machine history and clear it on history replacement.
 /// The [`run`](crate::run) module explains when to keep one and when to use the
