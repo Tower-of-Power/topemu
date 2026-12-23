@@ -290,6 +290,7 @@ struct CpuView {
     source: Option<SourceView>,
     branch_step: bool,
     ram_watch: Option<(std::ops::RangeInclusive<u64>, u8)>,
+    read_watch_note: Option<&'static str>,
     location: Result<Location, DebugError>,
     listing: Result<Vec<ListingLine>, DebugError>,
     registers: Result<Vec<Register>, DebugError>,
@@ -333,6 +334,7 @@ impl CpuView {
             source: probe.source_view(master, current_pc, interleaved),
             branch_step: probe.steps_branch_delay_slot(master),
             ram_watch: probe.ram_write_watch(master),
+            read_watch_note: probe.md_ext().and_then(|md| md.md_read_watch_note(master)),
             location,
             listing,
             registers,
@@ -443,7 +445,12 @@ impl View {
 
 impl Probe for View {
     fn md_ext(&self) -> Option<&dyn MdProbeExt> {
-        self.md_raster_line.map(|_| self as &dyn MdProbeExt)
+        let answers = self.md_raster_line.is_some()
+            || self
+                .cpus()
+                .iter()
+                .any(|cpu| self.md_read_watch_note(cpu.source).is_some());
+        answers.then_some(self as &dyn MdProbeExt)
     }
 
     fn ngp_ext(&self) -> Option<&dyn NgpProbeExt> {
@@ -624,6 +631,10 @@ impl Probe for View {
 impl MdProbeExt for View {
     fn md_raster_line(&self) -> Option<u16> {
         self.md_raster_line
+    }
+
+    fn md_read_watch_note(&self, source: SourceId) -> Option<&'static str> {
+        self.cpu(source).ok()?.read_watch_note
     }
 }
 
