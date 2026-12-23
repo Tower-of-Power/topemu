@@ -377,8 +377,10 @@ fn positional_file_and_slot_states_restore_exactly_and_refuse_atomically() {
         Err(StateError::Unsupported)
     );
 
-    // Another console, another cartridge and another clock origin are other
-    // machines: the identity check refuses them, in both forms.
+    // Another console, another cartridge and another firmware are other
+    // machines: the identity check refuses them, in both forms. The clock of
+    // the launch is not part of the identity
+    // (`a_file_of_an_earlier_launch_loads_and_keeps_its_own_clock`).
     let others = vec![
         boot_with(Model::Ngp, bios(false), game(), RtcChoice::Fixed(CAL), None),
         boot_with(
@@ -386,24 +388,6 @@ fn positional_file_and_slot_states_restore_exactly_and_refuse_atomically() {
             bios(false),
             cartridge(cart(b"TOPEMU GAME2", &writes(1, 0xb5))),
             RtcChoice::Fixed(CAL),
-            None,
-        ),
-        boot_with(
-            Model::Ngpc,
-            bios(false),
-            game(),
-            RtcChoice::Fixed([0x25, 0x01, 0x02, 0x03, 0x04, 0x05, 4]),
-            None,
-        ),
-        // The same calendar under the other policy, and another firmware.
-        boot_with(
-            Model::Ngpc,
-            bios(false),
-            game(),
-            RtcChoice::Host {
-                now: NOW,
-                calendar: CAL,
-            },
             None,
         ),
         boot_with(
@@ -1285,7 +1269,7 @@ fn the_firmware_classes_come_from_the_catalogue_hashes() {
     let s = session();
     assert_eq!(s.replay_identity().firmware, NgpFirmwareClass::Unrecognized);
     assert_eq!(s.replay_identity().model, Model::Ngpc);
-    assert_eq!(s.replay_identity().behaviour_epoch, 8);
+    assert_eq!(s.replay_identity().behaviour_epoch, 9);
     assert_eq!(NgpFirmwareClass::Stock.as_str(), "stock");
     assert_eq!(NgpFirmwareClass::Hle.as_str(), "hle");
 }
