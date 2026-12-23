@@ -1964,6 +1964,136 @@ fn waixing_boards_default_their_chr_ram() {
 }
 
 board_case!(
+    mapper_112_scrambled_registers,
+    (112, 0, 8, 16, 0, 0),
+    |cart| {
+        for (index, value) in (0..).zip([5, 6, 11, 20, 30, 31, 32, 33]) {
+            write(cart, 0x8000, index);
+            write(cart, 0xa000, value);
+        }
+        // Odd addresses and $C000 have no register.
+        for addr in [0x8001, 0xa001, 0xc000, 0xe001] {
+            write(cart, addr, 1);
+        }
+        assert_prg_pages(cart, [5, 6, 14, 15]);
+        let chr = [0, 0x400, 0x800, 0xc00, 0x1000, 0x1400, 0x1800, 0x1c00];
+        assert_eq!(
+            chr.map(|addr| cart.peek_ppu(addr, &CIRAM)),
+            [10, 11, 20, 21, 30, 31, 32, 33]
+        );
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
+        write(cart, 0xe000, 1);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+    }
+);
+
+fn ga23c(cart: &mut NesBoard, registers: [u8; 4]) {
+    write(cart, 0x6001, 0);
+    for value in registers {
+        write(cart, 0x6000, value);
+    }
+}
+
+board_case!(
+    mapper_045_ga23c_outer_registers,
+    (45, 0, 64, 128, 0, 0),
+    |cart| {
+        mmc3_banks(cart, [2, 4, 0x86, 7, 8, 9, 5, 6]);
+        assert_prg_pages(cart, [5, 6, 62, 63]);
+        // 128 KiB PRG-ROM at 640 KiB, and 128 KiB CHR-ROM at 384 KiB.
+        ga23c(cart, [0x80, 0x50, 0x1e, 0x30]);
+        assert_prg_pages(cart, [85, 86, 94, 95]);
+        assert_eq!(first_chr_page(cart), Some(0x182));
+        let NesBoard::Tier2(board) = &*cart else {
+            panic!("mapper 45 is a tier-2 board");
+        };
+        assert_eq!(board.mapped_chr_page(0x1000), Some(0x186));
+        // Values 7 to 0 use no MMC3 bit, and 8 uses one.
+        ga23c(cart, [0x40, 0, 0x07, 0]);
+        assert_eq!(first_chr_page(cart), Some(0x40));
+        // The fifth write reaches the first register again.
+        write(cart, 0x6ffe, 0x20);
+        assert_eq!(first_chr_page(cart), Some(0x20));
+        // $7000 is outside the mask. Bit 7 of the last register does not lock.
+        ga23c(cart, [0, 0, 0x0f, 0x80]);
+        write(cart, 0x7000, 0x10);
+        assert_eq!(first_chr_page(cart), Some(2));
+        write(cart, 0x6000, 0x10);
+        assert_eq!(first_chr_page(cart), Some(0x12));
+        ga23c(cart, [0, 0x10, 0x0f, 0x70]);
+        for value in [1, 2, 3, 4] {
+            write(cart, 0x6000, value);
+        }
+        assert_prg_pages(cart, [21, 22, 30, 31]);
+        cart.reset_m2_only();
+        assert_prg_pages(cart, [5, 6, 62, 63]);
+        write(cart, 0x6000, 0);
+        write(cart, 0x6000, 0x40);
+        assert_prg_pages(cart, [69, 70, 126, 127]);
+    }
+);
+
+board_case!(
+    mapper_215_outer_banks_and_override,
+    (215, 0, 64, 128, 0, 0),
+    |cart| {
+        mmc3_banks(cart, [0x82, 4, 6, 7, 8, 9, 5, 22]);
+        // $5001 starts at $0F: the last 256 KiB of both 1 MiB ROMs.
+        assert_prg_pages(cart, [101, 118, 126, 127]);
+        assert_eq!(first_chr_page(cart), Some(0x382));
+        write(cart, 0x5ff1, 0x26);
+        assert_prg_pages(cart, [69, 86, 94, 95]);
+        assert_eq!(first_chr_page(cart), Some(0x182));
+        write(cart, 0x5000, 0x40);
+        assert_prg_pages(cart, [69, 70, 78, 79]);
+        assert_eq!(first_chr_page(cart), Some(0x182));
+        write(cart, 0x5001, 0x16);
+        assert_prg_pages(cart, [85, 86, 94, 95]);
+        assert_eq!(first_chr_page(cart), Some(0x102));
+        write(cart, 0x5000, 0x83);
+        assert_prg_pages(cart, [70, 71, 70, 71]);
+        write(cart, 0x5000, 0xa3);
+        assert_prg_pages(cart, [68, 69, 70, 71]);
+        cart.reset_m2_only();
+        assert_prg_pages(cart, [100, 101, 102, 103]);
+    }
+);
+
+board_case!(
+    mapper_215_submapper_1_shared_bank_bits,
+    (215, 1, 64, 128, 0, 0),
+    |cart| {
+        // D1 and D0 are PRG A19-A18; D2 and D1 are CHR A19-A18.
+        for (value, prg, chr) in [(1, 32, 0), (2, 64, 0x100), (4, 0, 0x200), (6, 64, 0x300)] {
+            write(cart, 0x5001, value);
+            assert_prg(cart, 0x8001, prg);
+            assert_eq!(first_chr_page(cart), Some(chr));
+        }
+    }
+);
+
+board_case!(
+    mapper_215_scrambling_modes,
+    (215, 0, 16, 32, 0, 0),
+    |cart| {
+        // Mode, index port, data port, and the written index of PRG register 6.
+        for (mode, select, data, index) in [
+            (0, 0x8000, 0x8001, 6),
+            (1, 0xa000, 0xc000, 2),
+            (2, 0x8000, 0x8001, 6),
+            (3, 0x8001, 0xa000, 1),
+            (4, 0xa000, 0x8001, 4),
+            (7, 0x8000, 0x8001, 6),
+        ] {
+            write(cart, 0x5007, mode);
+            write(cart, select, index);
+            write(cart, data, mode + 10);
+            assert_prg(cart, 0x8001, mode + 10);
+        }
+    }
+);
+
+board_case!(
     mapper_087_jaleco_swapped_chr_bits,
     (87, 0, 1, 4, 0, 0),
     |cart| {
