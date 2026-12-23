@@ -60,9 +60,20 @@ impl ClockScale {
     }
 }
 
+/// Construction-time Jaguar scheduler profile. Each profile has its own state identity.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExecutionProfile {
+    /// Exact board scheduling.
+    #[default]
+    Exact,
+    /// Opt-in scheduling with 64-system-clock publication turns.
+    Play,
+}
+
 /// Launch-time configuration. Non-stock choices require a new machine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct JagOptions {
+    pub execution: ExecutionProfile,
     pub cd_speed: CdSpeed,
     pub clock_scale: ClockScale,
     pub idle_loop_skip: bool,

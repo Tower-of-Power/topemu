@@ -493,6 +493,8 @@
 mod address;
 mod colour;
 mod interpolate;
+mod play;
+pub use play::BurstRefusal;
 mod registers;
 mod schedule;
 mod snapshot;
