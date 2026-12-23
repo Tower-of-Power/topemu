@@ -22,8 +22,9 @@
 //!   field without a header returns to the timer in the same step. The queued
 //!   audio stays, and the next field starts one period after this one. A
 //!   discontinuity (load, resume, rewind), a withdrawn refresh or fast-forward
-//!   also returns to the timer, with the usual audio flush. Sixteen new
-//!   qualified fields are needed to lock again.
+//!   also ends the lock, with the usual audio flush (a resume after a user
+//!   pause keeps what is queued). Sixteen new qualified fields are needed to
+//!   lock again.
 //! - **Swap does not block.** The shared speed check (`VSYNC_SPEED_LIMIT`)
 //!   still drops the refresh and falls back to the timer.
 //!
