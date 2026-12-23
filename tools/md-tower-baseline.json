@@ -1,8 +1,9 @@
 {
   "about": "ADR-0041 baseline for migration steps 3 to 6: invariant I-1 (section 2.3.1) and performance (section 5). Compare a step with these numbers, built and run the same way.",
-  "commit": "3984fb9b977f95d6f68a474bddad9a95390bf3e9",
+  "how_to_re_record": "tools/md-tower-record.py; its header lists the builds, the inputs and the media variables.",
+  "commit": "fd465113c3f2b05d98a9b621cb90e3b54d0e16d3",
   "date": "2026-12-23",
-  "commit_note": "main after steps 1 and 2 (#2056, #2073, #2080) and the LaserActive and Mega CD device moves (#2081, #2087).",
+  "commit_note": "Refresh after the 32X cartridge read path (#2157), the 32X page wrap (#2176) and the colour source hoist (#2181). The first record, at 3984fb9b977f95d6f68a474bddad9a95390bf3e9, is in the history of this file (#2170, #2184). Main has moved since: see `stale` in the 32X sections and `n0_reason` of topemu.",
   "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
   "profile": "release (fat LTO, codegen-units=1)",
   "host_target": "x86_64-unknown-linux-gnu",
@@ -14,9 +15,9 @@
     "binaries": {
       "topemu": {
         "build_command": "cargo build --locked --release -p top-app --bin topemu",
-        "binary_sha256": "3403ee3a63525582c25ed7c591c036b78400b4dda71d11e5e6fa804eea15560a",
+        "binary_sha256": "160facb23d8ffe479a59c07260274c1640a08150759bb4a17c5ed94474ee4eb5",
         "n0": 89,
-        "n0_reason": "88 measured, plus one observed Mega CD run for the debugger (#2202), accepted by the architecture guardian on 2026-12-23. Not measured yet.",
+        "n0_reason": "88 measured at fd465113c, plus one observed Mega CD run for the debugger (#2202), accepted by the architecture guardian on 2026-12-23. Not measured yet.",
         "run_window": {
           "distinct": 83,
           "symbols": 88
@@ -39,7 +40,7 @@
       },
       "md-bench": {
         "build_command": "cargo build --locked --release -p md-bench",
-        "binary_sha256": "38aaa674883af4b62cc32714a6600637369aa2b5ec3bf03103ea967a6f04e1d8",
+        "binary_sha256": "e9ba38be102cbd6ce7eb2ffb75aca759f2134e75d4265dc25843df9dd251f68b",
         "n0": 24,
         "run_window": {
           "distinct": 22,
@@ -53,7 +54,7 @@
       },
       "x32-bench": {
         "build_command": "cargo build --locked --release -p top-bench --features x32-bench --bin x32-bench",
-        "binary_sha256": "355331583a748848bf65047bff64f84e4a5b6a616729ccfb709c34d9706f8944",
+        "binary_sha256": "c93c8d000ecc8879f22bacfb4b07aa4b8a3d7840bae31a45806e9c44da038d7b",
         "n0": 66,
         "run_window": {
           "distinct": 64,
@@ -98,75 +99,87 @@
         "x32-bench shows eleven of the fifteen: it does not contain Devices32xCd. md-bench shows two, plus its own DormantMaster and () wrappers, which are outside the invariant.",
         "run_window can be inlined into its caller. LOOKAHEAD cannot be read for such a copy, but every wrapper and PBC value in the binary also has a surviving run_window symbol."
       ]
-    }
+    },
+    "commit": "fd465113c3f2b05d98a9b621cb90e3b54d0e16d3"
   },
   "md_bench_gate": {
     "command": "TOP_MD_TESTROM_DIR=DIR taskset -c 7 python3 tools/md-bench-gate.py --binary target/release/md-bench",
     "inputs": "The cartridges pinned by cartridge_sha256 in tools/md-bench-baseline.json, built from testroms (full-machine, ordinary, game-workloads).",
-    "protocol": "median of 9 runs of 3 emulated seconds, user-mode instructions",
+    "protocol": "median of 9 runs of 3 emulated seconds, user-mode instructions; one pass",
     "rows": {
       "full": {
-        "median_instructions": 18576243902,
-        "per_emulated_second": 6192081300.67,
-        "change_from_md_bench_baseline_percent": -16.06
+        "median_instructions": 18553146312,
+        "per_emulated_second": 6184382104.0,
+        "change_from_md_bench_baseline_percent": -16.16
       },
       "ordinary": {
-        "median_instructions": 11930438063,
-        "per_emulated_second": 3976812687.67,
-        "change_from_md_bench_baseline_percent": -30.03
+        "median_instructions": 11908121048,
+        "per_emulated_second": 3969373682.67,
+        "change_from_md_bench_baseline_percent": -30.16
       },
       "both": {
-        "median_instructions": 12195504596,
-        "per_emulated_second": 4065168198.67,
-        "change_from_md_bench_baseline_percent": 7.14
+        "median_instructions": 12192206447,
+        "per_emulated_second": 4064068815.67,
+        "change_from_md_bench_baseline_percent": 7.11
       },
       "game": {
-        "median_instructions": 15269940890,
-        "per_emulated_second": 5089980296.67,
-        "change_from_md_bench_baseline_percent": -22.87
+        "median_instructions": 15247999683,
+        "per_emulated_second": 5082666561.0,
+        "change_from_md_bench_baseline_percent": -22.98
       },
       "game-nosram": {
-        "median_instructions": 15269853445,
-        "per_emulated_second": 5089951148.33,
-        "change_from_md_bench_baseline_percent": -22.87
+        "median_instructions": 15247916804,
+        "per_emulated_second": 5082638934.67,
+        "change_from_md_bench_baseline_percent": -22.98
       },
       "full-sinks": {
-        "median_instructions": 19240455032,
-        "per_emulated_second": 6413485010.67,
-        "change_from_md_bench_baseline_percent": -15.94
+        "median_instructions": 19217351163,
+        "per_emulated_second": 6405783721.0,
+        "change_from_md_bench_baseline_percent": -16.04
       },
       "game-sinks": {
-        "median_instructions": 15825191502,
-        "per_emulated_second": 5275063834.0,
-        "change_from_md_bench_baseline_percent": -22.49
+        "median_instructions": 15803261637,
+        "per_emulated_second": 5267753879.0,
+        "change_from_md_bench_baseline_percent": -22.6
       },
       "full-session": {
-        "median_instructions": 19390704543,
-        "per_emulated_second": 6463568181.0
+        "median_instructions": 19670455378,
+        "per_emulated_second": 6556818459.33,
+        "over_sinks_percent": 2.36
       },
       "game-session": {
-        "median_instructions": 16021993764,
-        "per_emulated_second": 5340664588.0
+        "median_instructions": 16260276489,
+        "per_emulated_second": 5420092163.0,
+        "over_sinks_percent": 2.89
       },
       "h40-resolver": {
-        "median_instructions": 820897694,
-        "per_field": 4560542.74,
+        "median_instructions": 618376008,
+        "per_field": 3435422.27,
         "budget_per_field": 3000000
       },
       "h32-resolver": {
-        "median_instructions": 579697429,
-        "per_field": 3220541.27,
+        "median_instructions": 394868700,
+        "per_field": 2193715.0,
         "budget_per_field": 1850000
       }
     },
-    "result_on_this_commit": "FAIL, in both passes: both, h40-resolver and h32-resolver are over the limits recorded on 2026-12-08. These are known excesses of main, not of a migration step.",
     "suspects": {
-      "h40-resolver, h32-resolver": "CONFIRMED in part: 44c393102 put the choice of the Jaguar decoder inside the colour conversion of each dot. This commit with only that choice moved out of the dot loop (#2181) measures 3481809 per field on h40-resolver and 2284898 on h32-resolver. The rest of the excess has no known cause (#2182).",
-      "both": "UNCONFIRMED suspect: 325523456, which widened clock and raster timing. The baseline commit 83a6c941 is outside the public history."
+      "h40-resolver, h32-resolver": "44c393102 was one confirmed cause and #2181 removed it. The rest of the excess has no known cause (#2182).",
+      "both": "UNCONFIRMED suspect: 325523456, which widened clock and raster timing. The baseline commit 83a6c941 is outside the public history.",
+      "full-session, game-session": "Over the 2% limit on top of the sinks rows; they were 0.78% and 1.24% over at 3984fb9b9. Sampling full-session in both binaries shows that code outside the machine crates did not grow (3.87 to 3.91 million instructions per field). The increase is in the machine code: at 3984fb9b9 the compiler inlined play::run and M68000::request into MdIsland::run in the session path, and here it does not. The commit that changed this is not known (#2211)."
     },
-    "note": "tools/md-bench-baseline.json is not refreshed here. Its other rows are 16 to 30% above this commit, so a PASS against it does not show that a step is neutral."
+    "note": "tools/md-bench-baseline.json is not refreshed here. Its other rows are 16 to 30% above this commit, so a PASS against it does not show that a step is neutral.",
+    "over_the_limit": [
+      "both",
+      "h40-resolver",
+      "h32-resolver",
+      "full-session",
+      "game-session"
+    ],
+    "commit": "fd465113c3f2b05d98a9b621cb90e3b54d0e16d3"
   },
   "x32_bench": {
+    "stale": "STALE: measured at fd465113c, before #2242 (2879b3671), which changes the 32X costs and final states. Do not compare a later commit with these rows until they are recorded again.",
     "command": "TOP_X32_REPORT=OUT.json TOP_MCD_FIXTURE_DIR=DIR TOP_X32_CORPUS=DIR python3 -c \"import importlib.util as u;s=u.spec_from_file_location('m','tools/md-profile.py');m=u.module_from_spec(s);s.loader.exec_module(m);m.WORKLOADS+=('ROW',);print(m.gate_count('target/release/x32-bench','ROW',seconds=FIELDS,runs=3,cpu=CPU))\"",
     "environment": {
       "TOP_X32_REPORT": "output file for the report that holds final_hash",
@@ -178,16 +191,16 @@
       "synthetic": {
         "fields": 300,
         "warmup_fields": 60,
-        "median_instructions": 77497736148,
-        "per_field": 258325787.2,
+        "median_instructions": 77318649421,
+        "per_field": 257728831.4,
         "final_hash": "a4c078f3191bb1d6",
         "program_sha1": "f65a0684a0868499140d9df6331303a4f2757b14"
       },
       "md": {
         "fields": 300,
         "warmup_fields": 60,
-        "median_instructions": 19347160528,
-        "per_field": 64490535.1,
+        "median_instructions": 18963579985,
+        "per_field": 63211933.3,
         "final_hash": "3ea105c0eb6c6d9a",
         "native_digests": "Some(FrameDigests { vid2: 12494277567444012396, aud1: 5041280995283656354 })",
         "program_sha1": "c7eb8ad6f776e0899be15c15890b1246318590bf"
@@ -195,8 +208,8 @@
       "pbc": {
         "fields": 300,
         "warmup_fields": 60,
-        "median_instructions": 42812229329,
-        "per_field": 142707431.1,
+        "median_instructions": 42462744839,
+        "per_field": 141542482.8,
         "final_hash": "658f3b39d8f667d7",
         "native_digests": "Some(FrameDigests { vid2: 11893557156655582978, aud1: 2753764190126351329 })",
         "program_sha1": "e6514865404c7bcceff3c711d5b499907412ce78"
@@ -204,8 +217,8 @@
       "mode1": {
         "fields": 300,
         "warmup_fields": 60,
-        "median_instructions": 17864283238,
-        "per_field": 59547610.8,
+        "median_instructions": 17502510456,
+        "per_field": 58341701.5,
         "final_hash": "1b3bfa56a4f805c6",
         "native_digests": "Some(FrameDigests { vid2: 5153563383025452125, aud1: 5041280995283656354 })",
         "program_sha1": "2a46a528309c97d37696336f7966d205328eb4fc"
@@ -213,8 +226,8 @@
       "mode1-active": {
         "fields": 300,
         "warmup_fields": 60,
-        "median_instructions": 39255650845,
-        "per_field": 130852169.5,
+        "median_instructions": 38901085495,
+        "per_field": 129670285.0,
         "final_hash": "91eb1fcdedcd41e4",
         "native_digests": "Some(FrameDigests { vid2: 5153563383025452125, aud1: 5041280995283656354 })",
         "program_sha1": "8e394b8bcc43e5185fcca784f9551819891cb203"
@@ -222,8 +235,8 @@
       "sonic2": {
         "fields": 300,
         "warmup_fields": 720,
-        "median_instructions": 25761729590,
-        "per_field": 85872432.0,
+        "median_instructions": 25755510739,
+        "per_field": 85851702.5,
         "final_hash": "5a496c3e6c8bd24d",
         "native_digests": "Some(FrameDigests { vid2: 11264583294670241571, aud1: 12146995790307612554 })",
         "program_sha1": "14dd06fc3aa19a59a818ea1f6de150c9061b14d4"
@@ -231,55 +244,60 @@
       "after-burner": {
         "fields": 300,
         "warmup_fields": 720,
-        "median_instructions": 92215814780,
-        "per_field": 307386049.3,
+        "median_instructions": 91722345633,
+        "per_field": 305741152.1,
         "final_hash": "c9b5e97993df4b25",
         "program_sha1": "9cf575feb036e2f26e78350154d5eb2fd3825325"
       },
       "virtua-racing": {
         "fields": 240,
         "warmup_fields": 720,
-        "median_instructions": 72592115310,
-        "per_field": 302467147.1,
+        "median_instructions": 71845810398,
+        "per_field": 299357543.3,
         "final_hash": "53d21dce4e22145c",
         "program_sha1": "18dfdeb50780c2623e60a6587d7ed701a1cf81f1"
       }
     },
-    "missing": "No row runs the combined 32X + Mega CD machine, so that machine has no performance baseline. A headless benchmark mode that covers it is planned."
+    "missing": "No row runs the combined 32X + Mega CD machine, so that machine has no performance baseline. A headless benchmark mode that covers it is planned.",
+    "commit": "fd465113c3f2b05d98a9b621cb90e3b54d0e16d3"
   },
   "x32_play_price": {
+    "stale": "STALE: measured at fd465113c, before #2242 (2879b3671), which changes the 32X costs and final states. Do not compare a later commit with these rows until they are recorded again.",
     "command": "TOP_X32_CORPUS=DIR python3 tools/x32-play-price.py target/release/x32-bench GUEST.json --cpu 7 --row ROW",
     "protocol": "one run; the total is counted, the split per component is sampled",
     "rows": {
       "after-burner": {
         "fields": 300,
-        "instructions": 92215823563,
-        "samples": 46107,
+        "instructions": 91722407101,
+        "samples": 45861,
         "millions_per_field": {
-          "32X devices/output": 35.65,
-          "Coordination": 8.78,
-          "MD island": 99.42,
-          "Other": 5.24,
-          "SH cores": 158.29
+          "32X devices/output": 33.94,
+          "Coordination": 8.64,
+          "MD island": 98.54,
+          "Other": 5.77,
+          "SH cores": 158.85
         },
         "final_hash": "c9b5e97993df4b25"
       },
       "virtua-racing": {
         "fields": 240,
-        "instructions": 72592173963,
-        "samples": 36296,
+        "instructions": 71845795789,
+        "samples": 35922,
         "millions_per_field": {
-          "32X devices/output": 28.41,
-          "Coordination": 11.28,
-          "MD island": 84.82,
-          "Other": 5.38,
-          "SH cores": 172.58
+          "32X devices/output": 27.98,
+          "Coordination": 10.59,
+          "MD island": 80.65,
+          "Other": 5.53,
+          "SH cores": 174.6
         },
         "final_hash": "53d21dce4e22145c"
       }
-    }
+    },
+    "commit": "fd465113c3f2b05d98a9b621cb90e3b54d0e16d3"
   },
   "sh2_pair_bench": {
+    "commit": "3984fb9b977f95d6f68a474bddad9a95390bf3e9",
+    "measured_before": "These rows are older than the rest of this file: they were measured before #2157, which changed the SH-2 cartridge read path. Whoever changes the SH-2 pair path measures before and after with this same LTO-off recipe.",
     "command": "CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 taskset -c CPU python3 tools/sh2-pair-bench.py",
     "profile": "release with LTO off, codegen-units=1. This is its own recipe.",
     "note": "Never compare these rows with the shipping rows in this file, with tools/sh2-pair-bench-baseline.json or with a build that uses another number of codegen units. The tool compares with that baseline file and reported FAIL on all ten rows (+4.85 to +13.57%); the recipes differ, so this does not show a regression, and it does not rule one out.",
