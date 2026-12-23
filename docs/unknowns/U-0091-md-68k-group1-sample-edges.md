@@ -34,6 +34,6 @@ A cycle-stepped diff against FX68K with IPL toggled inside the idle run, per opc
 
 ## Current implementation choice
 
-The current choice is implemented in `crates/top-m68000/src/engine.rs` (`sample_due_here`).
+The current choice is implemented in `crates/top-m68000/src/engine.rs` (`UopFlags::POLL`), from the poll marks in `crates/top-m68000/microprogram.json`.
 
 Spec interim (`crates/top-m68000/src/lib.rs` §6.3): the §6.1 rows are the specified positions. Class C samples on the prefetch before the trailing idles. Do not sample again on those idles. The rest of the map, and the bus-error half, are not adopted.

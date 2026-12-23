@@ -30,4 +30,4 @@ Self-measuring SH-2 ROM (E1.7): divisor-0, INT_MIN/-1 and quotient-overflow vect
 
 ## Current implementation choice
 
-The current choice is implemented in `crates/top-sh7604/src/master.rs` (`Config::divide_partial`).
+The current choice is implemented in `crates/top-sh7604/src/master.rs` (`Config::divide_partial`). The 32X selects it in `crates/top-core/src/x32/pair.rs` (`CONFIG`).

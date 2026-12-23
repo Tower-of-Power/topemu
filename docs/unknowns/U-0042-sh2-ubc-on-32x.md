@@ -30,4 +30,4 @@ Document route: 32X service-manual pinout/schematics. Software survey: scan the 
 
 ## Current implementation choice
 
-The current choice is implemented in `crates/top-sh7604/src/master.rs` (`Config::external_break`).
+The current choice is implemented in `crates/top-sh7604/src/master.rs` (`Config::external_break`). The 32X selects it in `crates/top-core/src/x32/pair.rs` (`CONFIG`).

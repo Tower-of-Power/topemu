@@ -30,4 +30,4 @@ Self-measuring SH-2 ROM (E1.7): time RTE-plus-slot sequences against BRA-plus-sl
 
 ## Current implementation choice
 
-The current choice is implemented in `crates/top-sh7604/src/master.rs` (`Config::rte_id_stall`).
+The current choice is implemented in `crates/top-sh7604/src/master.rs` (`Config::rte_id_stall`). The 32X selects it in `crates/top-core/src/x32/pair.rs` (`CONFIG`).

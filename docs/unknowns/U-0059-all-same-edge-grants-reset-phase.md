@@ -35,6 +35,6 @@ Hardware-lab: phase-swept contention ROMs (E1.7) on each composition (68K/Z80, d
 
 ## Current implementation choice
 
-The current choice is implemented in `crates/top-core/src/md/mod.rs` (`clock`).
+The current choice is implemented in `crates/top-bus/src/lib.rs` (`TiePolicy`), with the Mega Drive clock phase in `crates/top-core/src/md/mod.rs` (`clock`).
 
 ADR interim (`docs/adr/0002-timebase-and-scheduling.md` §0 decision 7 and §8): grant ties, reset phases, and synchroniser depths are `TiePolicy` configuration. Defaults are holder-then-rank on each bus, all phases and crossing delays 0. The 68000 spec does not pick an E-clock phase. FX68K's power-up clear is a lead, not the adopted phase.

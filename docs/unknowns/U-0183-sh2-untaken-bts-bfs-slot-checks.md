@@ -33,4 +33,4 @@ Put a branch, and separately an undefined opcode, in the successor of BT/S and o
 
 ## Current implementation choice
 
-The current choice is implemented in `crates/top-sh7604/src/isa.rs` (`IsaHypotheses::untaken_slot`).
+The current choice is implemented in `crates/top-sh7604/src/isa.rs` (`IsaHypotheses::untaken_slot`). The 32X selects it in `crates/top-core/src/x32/pair.rs` (`CONFIG`).

@@ -30,4 +30,4 @@ Self-measuring SH-2 ROM (E1.7): fill all ways, purge one line, then force evicti
 
 ## Current implementation choice
 
-The current choice is implemented in `crates/top-sh7604/src/master.rs` (`Config::purge_resets_lru`).
+The current choice is implemented in `crates/top-sh7604/src/master.rs` (`Config::purge_resets_lru`). The 32X selects it in `crates/top-core/src/x32/pair.rs` (`CONFIG`).

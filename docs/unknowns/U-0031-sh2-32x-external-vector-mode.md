@@ -31,4 +31,4 @@ Document route: 32X service-manual schematics (docs-census §3.17) for the IVECF
 
 ## Current implementation choice
 
-The current choice is implemented in `crates/top-sh7604/src/master.rs` (`Config::external_vectors`).
+The current choice is implemented in `crates/top-sh7604/src/master.rs` (`Config::external_vectors`). The 32X selects it in `crates/top-core/src/x32/pair.rs` (`CONFIG`).

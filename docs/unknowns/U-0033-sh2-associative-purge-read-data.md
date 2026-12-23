@@ -31,4 +31,4 @@ Self-measuring SH-2 ROM (E1.7): write known SDRAM patterns, read purge space in 
 
 ## Current implementation choice
 
-The current choice is implemented in `crates/top-sh7604/src/master.rs` (`Config::purge_read`).
+The current choice is implemented in `crates/top-sh7604/src/master.rs` (`Config::purge_read`). The 32X selects it in `crates/top-core/src/x32/pair.rs` (`CONFIG`).
