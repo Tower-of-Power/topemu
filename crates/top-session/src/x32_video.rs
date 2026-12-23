@@ -39,7 +39,7 @@ impl crate::NativeSession<S32xCd> {
         let (last, first) = self.system.video_field_rows(field.info.parity);
         self.surface.set_md_raster_order(last, first);
         self.surface
-            .set_active_area(self.crop_active.then(|| self.system.video_active_area()));
+            .show_area(self.system.video_active_area(), self.crop_active);
         let info = self.field_info.insert(field.info);
         let layers = (self.staging.view != crate::S32xView::Composite)
             .then(|| self.staging.layers.field())

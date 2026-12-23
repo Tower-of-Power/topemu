@@ -463,6 +463,18 @@ fn video_off_skips_surface_resolution() {
     assert_eq!(session.surface_digest().unwrap().profile, SYNTHETIC.id);
 }
 
+/// Every grid spans the whole 3420-clock line here, and the active picture is
+/// 2560 of those clocks wide.
+fn full_raster_aspect(pal: bool, v30: bool) -> Ratio {
+    let rows = match (pal, v30) {
+        (true, _) => 313,
+        (false, false) => 262,
+        (false, true) => 512,
+    };
+    let active = if v30 { 240 } else { 224 };
+    crate::video::raster_aspect(ASPECT, [3420, 2560], [rows, active])
+}
+
 #[test]
 fn md_modes_advertise_the_resolved_field_geometry() {
     for (pal, v30, mode, width, heights) in [
@@ -544,7 +556,7 @@ fn md_modes_advertise_the_resolved_field_geometry() {
             };
             assert_eq!(frame.width, width, "PAL={pal}, V30={v30}, mode={mode:#x}");
             assert_eq!(frame.pitch, width * 4);
-            assert_eq!(frame.aspect, ASPECT);
+            assert_eq!(frame.aspect, full_raster_aspect(pal, v30));
             assert!(frame.pixels.iter().any(|&byte| byte != 0));
             // VDP spec, Vertical counter: the jump target and the 13 lines
             // after it are blanked, as are the three lines before the jump.
@@ -721,6 +733,7 @@ fn md_active_crop_matches_picture_on_direct_and_desktop_delivery() {
             ] {
                 assert!(border.chunks_exact(4).all(|pixel| pixel == red));
             }
+            let full = (full.aspect, full.width, full.height);
             let packet = desktop.sealed_video().unwrap();
             let sealed = packet.resolve(&mut surface);
             assert_eq!(direct.run_frame(ctl, &mut out), RunOutcome::FrameDone);
@@ -728,6 +741,12 @@ fn md_active_crop_matches_picture_on_direct_and_desktop_delivery() {
                 panic!("missing direct picture");
             };
             for frame in [sealed, frame] {
+                assert_eq!(frame.aspect, ASPECT);
+                assert_eq!(
+                    crate::video::tests::pixel_shape((frame.aspect, frame.width, frame.height)),
+                    crate::video::tests::pixel_shape(full),
+                    "PAL={pal}, {dots} dots"
+                );
                 check_crop_pixels(frame, width, height, pitch, cells_per_dot);
             }
             let digests = aperture.digests().expect("complete full-aperture field");

@@ -23,7 +23,7 @@ pub enum PcfxPortDevice {
 
 pod_enum!(PcfxPortDevice: u8 { None = 0, Pad = 1, Mouse = 2 });
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub(super) struct Port {
     #[id(1)]
     pub device: PcfxPortDevice,
@@ -44,6 +44,21 @@ pub(super) struct Port {
 }
 
 impl Port {
+    const POWER_ON: Self = Self {
+        // The host plugs a device in after power-on. An empty port has no input.
+        device: PcfxPortDevice::None,
+        buttons: 0,
+        x: 0,
+        y: 0,
+        // Control, END and the data latch are zero at power-on only (board
+        // note 21). The manual starts IOS and MOD at 1 (U-1715).
+        control: 0,
+        end: false,
+        data: 0,
+        // No transfer has been triggered.
+        deadline: None,
+    };
+
     pub fn set_device(&mut self, device: PcfxPortDevice) {
         self.device = device;
         self.buttons = 0;
@@ -79,7 +94,7 @@ impl Port {
     }
 }
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub(super) struct KPort {
     #[id(1)]
     pub ports: [Port; 2],
@@ -88,6 +103,13 @@ pub(super) struct KPort {
 }
 
 impl KPort {
+    /// Cold start. A machine reset only drops the interrupt line (board note 21).
+    pub const POWER_ON: Self = Self {
+        ports: [Port::POWER_ON; 2],
+        // The line follows END, and neither port has completed a transfer.
+        irq: false,
+    };
+
     pub fn next_edge(self) -> u64 {
         self.ports
             .iter()

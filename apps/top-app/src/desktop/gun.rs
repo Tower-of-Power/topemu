@@ -237,7 +237,9 @@ impl Presentation {
                 }
             }),
             geometry: app.presenter.picture.as_ref().and_then(|p| p.gun_geometry),
-            enabled: focused && !app.ui_owns_input(),
+            // A captured pointer reaches the Sports Pad as raw mouse motion,
+            // and the picture no longer sees its button releases.
+            enabled: focused && !app.ui_owns_input() && !(sports_pad && app.shell.mouse_captured()),
             picking: app.vdp_viewers.picking_screen(),
             fixed_keys: [Key::Enter, Key::C].map(|key| {
                 app.shell
