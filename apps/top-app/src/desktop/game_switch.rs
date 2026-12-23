@@ -1134,6 +1134,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.xband_prompt = None;
         self.xband_file_picker = None;
         self.tape_picker = None;
+        self.patch_file = None;
         self.game.take().map_or(Ok(()), |mut game| {
             let was_ngcd = game.ngcd;
             if game.is_tdo() {
