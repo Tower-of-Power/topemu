@@ -618,6 +618,18 @@ impl NesExt for System<Nes> {
         &self.machine().cheats
     }
 
+    fn nes_show_extra_sprites(&mut self, show: bool) {
+        if show != self.nes_shows_extra_sprites() {
+            self.access(&owner::KEY).with_auxiliary(|machine| {
+                machine.extra_sprites = show.then(Box::default);
+            });
+        }
+    }
+
+    fn nes_shows_extra_sprites(&self) -> bool {
+        self.machine().extra_sprites.is_some()
+    }
+
     fn apply_cheat_ram(&mut self, patches: &top_cheats::Patches) -> bool {
         let pages = self.machine().cheat_ram_pages(patches);
         let mut changed = false;

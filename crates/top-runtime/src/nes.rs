@@ -25,10 +25,10 @@ pub use top_core::nes::{ExpansionAudioRouting, FdsLoadError, NromPrgRamPolicy};
 use top_core::nes::{FdsBoard, NesBoard, NesBootMedia, NesConfig, NesConsoleProfile, NesTapeImage};
 use top_host_api::DebugError;
 use top_session::{
-    IntegrityClaim, NES_EXPANSION_AUDIO_MOD_KEY, NES_JOYPAD, NES_OVERCLOCK_KEY,
-    NES_SPRITE_LIMIT_KEY, Nes3dView, NesAspectMode, NesBootError, NesBootOptions, NesConsoleChoice,
-    NesCropPreset, NesCustomPalette, NesPalError, NesPaletteMode, NesPowerOnRamChoice,
-    NesRegionChoice, NesSession, NtscFilter, PAL_EXPANDED_BYTES,
+    IntegrityClaim, NES_EXPANSION_AUDIO_MOD_KEY, NES_JOYPAD, NES_SPRITE_LIMIT_KEY, Nes3dView,
+    NesAspectMode, NesBootError, NesBootOptions, NesConsoleChoice, NesCropPreset, NesCustomPalette,
+    NesPalError, NesPaletteMode, NesPowerOnRamChoice, NesRegionChoice, NesSession, NtscFilter,
+    PAL_EXPANDED_BYTES,
 };
 
 /// Explicit NES cartridge board/submapper override stored in `config.game_boards`.
@@ -709,10 +709,8 @@ pub fn collect_non_stock_options<'a>(
         _ => None,
     };
     let mut machine_altering = Vec::new();
-    for key in [NES_SPRITE_LIMIT_KEY, NES_OVERCLOCK_KEY] {
-        if get(key) == Some("on") {
-            machine_altering.push(key.to_owned());
-        }
+    if get(NES_SPRITE_LIMIT_KEY) == Some("on") {
+        machine_altering.push(NES_SPRITE_LIMIT_KEY.to_owned());
     }
     (expansion_routing, machine_altering)
 }
@@ -1025,7 +1023,7 @@ mod tests {
             ));
 
             let hack_launch = NesLaunch {
-                machine_altering_options: vec![NES_OVERCLOCK_KEY.into()],
+                machine_altering_options: vec![NES_SPRITE_LIMIT_KEY.into()],
                 claim: Some(claim),
                 ..NesLaunch::default()
             };
@@ -1082,7 +1080,6 @@ mod tests {
         for (tag, key, value) in [
             (2, NES_EXPANSION_AUDIO_MOD_KEY, "nes001-mod"),
             (3, NES_SPRITE_LIMIT_KEY, "on"),
-            (4, NES_OVERCLOCK_KEY, "on"),
             (5, NES_RUN_AHEAD_KEY, "1"),
         ] {
             let ev = HostEvent {
