@@ -1832,6 +1832,9 @@ impl Shell {
     fn menu_or_dialog_open(&self, ui: &Ui, model: &ShellModel<'_>) -> bool {
         egui::Popup::is_any_open(ui.ctx())
             || self.picker.is_open()
+            // These two are drawn later in the pass that opens them.
+            || self.palette.is_open()
+            || self.open_sc_input_menu
             || model.host_overlay
             || model.quick_menu.is_some()
             || !ui.memory(|memory| memory.is_above_modal_layer(ui.layer_id()))

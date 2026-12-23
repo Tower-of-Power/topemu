@@ -465,6 +465,13 @@ fn fullscreen_cursor_stays_while_a_menu_or_dialog_is_open() {
     script.tick += 121;
     assert_eq!(script.frame(fullscreen, []).cursor_icon, CursorIcon::None);
 
+    // The command palette shows it on the pass that opens the palette.
+    assert_ne!(
+        script.frame(fullscreen, palette_events()).cursor_icon,
+        CursorIcon::None
+    );
+    script.press(fullscreen, Key::Escape);
+
     // A dialog the host draws keeps it too.
     let dialog = ShellModel {
         host_overlay: true,
