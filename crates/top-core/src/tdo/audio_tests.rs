@@ -317,6 +317,28 @@ fn end_to_end_arm_dspp_ei_eo_dma_and_48khz_aud1_pcm() {
 }
 
 #[test]
+fn a_debugger_sees_every_audio_dma_write_to_ram() {
+    use super::debug::{RamWriter, checked_ram_writes};
+
+    let mut sys = boot_synthetic(TdoProfile::Fz1Usa, ROM_END_TO_END_AUDIO);
+    let end = 22 * u64::from(sys.tdo_timebase().cdda_pair());
+    let writes = checked_ram_writes(&mut sys, Time::tdo(end));
+    let audio: Vec<_> = writes
+        .iter()
+        .filter(|write| write.writer == RamWriter::AudioDma)
+        .map(|write| (write.offset, u32::from_be_bytes(write.bytes)))
+        .collect();
+    assert_eq!(
+        audio,
+        [
+            (0x0600, 0x2000_2000),
+            (0x0604, 0x2000_2000),
+            (0x0608, 0x2000_2000)
+        ]
+    );
+}
+
+#[test]
 fn dspp_underflow_overflow_overrun_flush_dmanfw_and_ei_modes() {
     let mut sys = boot_synthetic(TdoProfile::Fz1Usa, IDLE_ROM);
     load_dspp_program(&mut sys, DSPP_EI_POP_DAC);
