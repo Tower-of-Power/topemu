@@ -73,10 +73,18 @@ debug-jag-bios-seek = シークのみ
 
 # Context: Jaguar General tab, the circuit board the cartridge image is put on. Room: ~24 characters.
 option-jag-cartridge-board = カートリッジ基板
-    .help = GameDrive は、このカートリッジ用に作られた自作ソフト（最大 16 MB）向けです。ファームウェアの呼び出しは { -product-name } が代わりに処理し、メモリーカードはありません。Hardcore モードでは使えません。
+    .help = Skunkboard と GameDrive は自作ソフト向けです。Skunkboard には「設定 → BIOS」でファームウェアが必要です。緑の画面で上を押すとゲームが始まります。4 MB を超える場合は A と上を押します。GameDrive は最大 16 MB のイメージに対応し、メモリーカードはありません。Hardcore モードでは使えません。
 # Context: Cartridge board choice: the board games were sold on.
 option-jag-cartridge-board-standard = 標準
+# Context: Cartridge board choice: Skunkboard is a product name.
+option-jag-cartridge-board-skunkboard = Skunkboard
 # Context: Cartridge board choice: GameDrive is a product name.
 option-jag-cartridge-board-gamedrive = GameDrive
-# Context: Launch-failure reason: the GameDrive board is chosen and Hardcore is on. Room: a paragraph.
-jaguar-board-hardcore = GameDrive カートリッジは RetroAchievements の Hardcore モードでは実行できません。Hardcore をオフにするか、カートリッジ基板で「標準」を選んでください。
+# Context: Launch-failure reason: a development board is chosen and Hardcore is on. $board is Skunkboard or GameDrive. Room: a paragraph.
+jaguar-board-hardcore = { $board } カートリッジは RetroAchievements の Hardcore モードでは実行できません。Hardcore をオフにするか、カートリッジ基板で「標準」を選んでください。
+# Context: BIOS settings row and launch-failure text: the Skunkboard development cartridge's own program. Room: ~32 characters.
+settings-bios-slot-jag-skunkboard = Skunkboard ファームウェア
+# Context: BIOS settings row, description of the Skunkboard firmware. Room: one line.
+jaguar-bios-skunkboard-detail = Skunkboard のフラッシュにあるプログラム。任意で、この基板に設定したゲームが使います。
+# Context: Launch-failure reason: the Skunkboard is chosen without its firmware. $folder is a path. Room: a paragraph.
+jaguar-need-skunkboard = このゲームは Skunkboard に設定されていますが、Skunkboard のファームウェアが見つかりません。「設定 → BIOS」で選ぶか、BIOS フォルダー（{ $folder }）に入れてください。カートリッジ基板で「標準」を選ぶこともできます。
