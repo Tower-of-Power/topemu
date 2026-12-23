@@ -2,11 +2,13 @@
 //! The Pocket as the desktop runs it: the store behind a worker, the writer's
 //! jobs pumped every pass of the core loop, and a close that waits for the
 //! confirmed images. Project-authored bytes only: the paired reset stub and a
-//! tiny guest program, no firmware and no game.
+//! tiny guest program, no firmware and no game. One test also runs the stock
+//! BIOS images when `NGP_BIOS_DIR` names a folder that holds them.
+use sha1::{Digest, Sha1};
 use std::{thread, time::Duration};
 use top_host_api::{
-    AudioSink, Effect, EffectSink, ExecutionPhase, FrameOutputs, MemoryMap, PcmBatch, RunControl,
-    RunOutcome, VideoOut,
+    AudioSink, Effect, EffectSink, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind,
+    MemoryMap, PcmBatch, RunControl, RunOutcome, VideoOut,
 };
 use top_runtime::{
     ConsoleOff, NgpDesktop, NgpLaunch, RuntimeSession,
@@ -135,4 +137,108 @@ fn a_hold_waits_for_the_confirmed_images_and_the_game_keeps_running() {
     assert!(manifest.exists(), "the hold published the profile");
     field(&mut desktop);
     assert_eq!(desktop.console_off(), None);
+}
+
+/// A cartridge that stores `$A5` at `$4000`, feeds the watchdog and calls the
+/// BIOS shutdown (`SWI 1`, call 0) when `$6F85` asks for it, after clearing
+/// `$4000`, so that the next launch starts without the mark.
+fn cooperative_cart() -> Vec<u8> {
+    let program = [
+        0xf1, 0x6f, 0x00, 0x00, 0x4e, // LD (006Fh),4Eh
+        0x06, 0x00, // EI 0
+        0xf1, 0x00, 0x40, 0x00, 0xa5, // LD (4000h),A5h
+        0xf1, 0x6f, 0x00, 0x00, 0x4e, // loop: LD (006Fh),4Eh
+        0xc1, 0x85, 0x6f, 0x3f, 0x00, // CP (6F85h),0
+        0x66, 0x0a, // JR Z,+10
+        0xf1, 0x00, 0x40, 0x00, 0x00, // LD (4000h),0
+        0xc7, 0x31, 0x03, 0x00, // LD RW3,0
+        0xf9, // SWI 1
+        0x68, 0xe8, // JR loop
+    ];
+    let mut image = cart(0);
+    image[64..64 + program.len()].copy_from_slice(&program);
+    image
+}
+
+/// The default RetroPad A bit, which the Pocket reads as its A button.
+const PAD_A: u16 = 1 << 8;
+
+fn pad(desktop: &mut NgpDesktop, buttons: u16) {
+    desktop
+        .core()
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Pad { port: 0, buttons },
+        })
+        .unwrap();
+}
+
+/// Fields until the cartridge runs, tapping A once a second if `answer`.
+fn fields_to_cartridge(desktop: &mut NgpDesktop, answer: bool, limit: u64) -> Option<u64> {
+    for n in 0..limit {
+        if answer && n % 60 == 0 {
+            pad(desktop, PAD_A);
+        } else if answer && n % 60 == 6 {
+            pad(desktop, 0);
+        }
+        field(desktop);
+        desktop.poll_durable();
+        if work_ram_first_byte(desktop) == 0xa5 {
+            return Some(n);
+        }
+    }
+    None
+}
+
+/// #2175: a launch with a stock BIOS and an empty store reaches the setup
+/// screens and then the cartridge, and the next launch skips the setup.
+fn stock_launch(model: top_content::firmware::ngp::Role, sha1: &str) {
+    let Some(folder) = std::env::var_os("NGP_BIOS_DIR") else {
+        println!("SKIPPED {sha1}: NGP_BIOS_DIR is not set");
+        return;
+    };
+    let bios = std::fs::read_dir(folder)
+        .unwrap()
+        .filter_map(|entry| std::fs::read(entry.unwrap().path()).ok())
+        .find(|bytes| format!("{:x}", Sha1::digest(bytes)) == sha1)
+        .expect("NGP_BIOS_DIR holds the image");
+    let start = || NgpLaunch {
+        model,
+        bios: Some(bios.clone().into()),
+        cartridge: Some(cartridge(cooperative_cart())),
+        rtc: NgpRtcChoice::Fixed(FIXED_CALENDAR),
+        factory: false,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut desktop = NgpDesktop::open(dir.path(), start()).unwrap();
+    let setup = fields_to_cartridge(&mut desktop, true, 3_000);
+    assert!(setup.is_some(), "the setup leads to the cartridge");
+    for _ in 0..120 {
+        field(&mut desktop);
+        desktop.poll_durable();
+    }
+    desktop.finish_console().unwrap();
+    assert_eq!(desktop.console_off(), Some(ConsoleOff::PoweredOff));
+    drop(desktop);
+
+    let mut again = NgpDesktop::open(dir.path(), start()).unwrap();
+    assert_eq!(work_ram_first_byte(&again), 0);
+    let direct = fields_to_cartridge(&mut again, false, 1_200);
+    assert!(direct.is_some(), "the setup is not asked for again");
+}
+
+#[test]
+fn a_stock_color_bios_launches_and_keeps_its_setup() {
+    stock_launch(
+        top_content::firmware::ngp::Role::Ngpc,
+        "edc13192054a59be49c6d55f83b70e2510968e86",
+    );
+}
+
+#[test]
+fn a_stock_monochrome_bios_launches_and_keeps_its_setup() {
+    stock_launch(
+        top_content::firmware::ngp::Role::Ngp,
+        "470781ddb614d4eca11e5a3d8a97be0e04314af6",
+    );
 }
