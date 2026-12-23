@@ -516,6 +516,14 @@
 //!   service only. **Official external width / single-source (VJ) local
 //!   values and external misalignment.** [1](#references) [2](#references)
 //!   [4](#references) [6](#references) U-2824/U-2825.
+//! - A core's own address space also holds board devices on its local bus:
+//!   the blitter registers ($F02200–$F0229F) for the GPU, Jerry's audio
+//!   registers ($F1A124–$F1AFFF) and the wave ROM for the DSP. These use
+//!   the local slot and its latency, never the gateway (consensus of the
+//!   register maps and the VJ timing analysis). Atari's own JPEG decoder
+//!   polls `B_CMD` and overwrites the loaded register at once, which is
+//!   safe for a local load and would trip note 10 as an external one.
+//!   [1](#references) [2](#references) [7](#references)
 //! - In the table, `L` is load writeback at cycle 3 or 4 from local RAM,
 //!   or a grant-dependent completion for external loads. `S` is store
 //!   visibility after the local RAM service or the external write cycle,
@@ -525,9 +533,14 @@
 //!   data. Local indexed loads write back on cycle 5 or 6. Issue is distinct
 //!   from access and retirement. One local transfer may be pending. Two
 //!   external loads can be outstanding, subject to gateway backpressure.
-//!   Preserve ordering through the gateway: a store waits for older
-//!   external loads in the normal path, and later accesses wait on a busy
-//!   gateway. The DSP erratum in note 12 applies separately. **Official
+//!   Preserve ordering through the gateway: every store, also a local or
+//!   indexed one, waits for older external loads (the GPU code of a released
+//!   3D engine reuses the stored register right away), and later accesses wait on a busy
+//!   gateway. A load waits for an older load into the same register, also
+//!   when the older one is external and the newer one is local: the Jaguar CD
+//!   boot code's I²S handler reads a serial register and then its own
+//!   return address into one register.
+//!   The DSP erratum in note 12 applies separately. **Official
 //!   stage timings and queue bounds / single-source (VJ timing analysis)
 //!   local-store estimate.** [1](#references) [2](#references) [7](#references) U-2820.
 //! - When a request is external, submit the master, physical byte address,
@@ -680,7 +693,10 @@
 //! are already read. Atari v8 requires at least one filler instruction.
 //! The Software Reference budgets two fillers for plain stores and four
 //! for indexed ones. VJ preserves the old bank for the next instruction's
-//! source and destination operands, then changes to the new bank. Host
+//! source and destination operands, then changes to the new bank. A
+//! FLAGS load right after an ALU instruction returns that instruction's
+//! flags: a released RNC unpacker emulates the 68000 byte carry with
+//! `ADD`, `LOAD FLAGS`, `STORE FLAGS`. Host
 //! writes select the bank immediately. In a taken pair following a
 //! FLAGS store, JUMP latches its target from the old bank and the slot
 //! uses the new bank. When the slot itself stores FLAGS, the target

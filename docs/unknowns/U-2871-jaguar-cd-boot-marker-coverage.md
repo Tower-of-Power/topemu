@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Boot-marker coverage"
 question: "Which verified pressings or dump variants fall outside the bounded marker probe?"
 impact: low

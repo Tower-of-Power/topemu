@@ -4,6 +4,10 @@
 //! The Atari 2600 jack models provide the compatible controllers. The
 //! SNES2Atari adapter clocks its serial register from RIOT port A (§6).
 
+use top_a2600::{
+    COLOUR_TICKS,
+    io::{self as a2600, A2600InputChange, Jack, mates},
+};
 use top_bus::av::VideoStandard;
 use top_cart::a7800::Controller;
 use top_maria::{Beam, ColourCode};
@@ -11,10 +15,7 @@ use top_state::Pod;
 use top_time::{A7800Timebase, Time};
 
 use super::{A7800, PowerOnError, System, gun::Gun};
-use crate::{
-    SubmitError,
-    a2600::{self, A2600InputChange, COLOUR_TICKS, Jack, mates},
-};
+use crate::SubmitError;
 
 /// A timestamped board input. Ports are 0 (left) and 1 (right).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -214,6 +215,11 @@ pub(super) struct InputEdge {
 }
 
 impl InputEdge {
+    pub(super) fn attaches_gun(self) -> bool {
+        self.attaches()
+            .is_some_and(|(_, device)| device == Device::LightGun)
+    }
+
     /// The port this edge samples or attaches; the console switches have none.
     fn port(self) -> Option<usize> {
         match self.target {
@@ -531,7 +537,7 @@ impl Ports {
             })
     }
 
-    pub(super) fn has_gun(self) -> bool {
+    pub(super) fn has_gun(&self) -> bool {
         self.devices.contains(&Device::LightGun)
     }
 
@@ -577,7 +583,7 @@ impl Ports {
         }
     }
 
-    pub(super) fn swcha(self) -> u8 {
+    pub(super) fn swcha(&self) -> u8 {
         let mates = mates(&self.jacks);
         let [left, right] = [0, 1].map(|port| match self.devices[port] {
             Device::ProLine => !(self.pads[port].to_le_bytes()[0] >> 4) & 15,
@@ -588,7 +594,7 @@ impl Ports {
     }
 
     /// The level of INPT0 to INPT3 while the ports are not dumped.
-    pub(super) fn analog(self, index: u8, at: u64, standard: VideoStandard) -> bool {
+    pub(super) fn analog(&self, index: u8, at: u64, standard: VideoStandard) -> bool {
         let port = usize::from(index / 2);
         match self.devices[port] {
             // Pin 5 (even) is the right button and pin 9 the left.
@@ -597,7 +603,7 @@ impl Ports {
         }
     }
 
-    pub(super) fn trigger_pins(self, riot: top_riot::Registers, tia_selected: bool) -> u8 {
+    pub(super) fn trigger_pins(&self, riot: top_riot::Registers, tia_selected: bool) -> u8 {
         let outputs = riot.port_a_outputs();
         let port = riot.view();
         let driven_low = port.direction[1] & !port.latch[1];
@@ -659,7 +665,7 @@ impl System<A7800> {
     /// # Errors
     /// Refuses a foreign or past timestamp, a port that does not exist or
     /// does not hold the matching device, or a full queue.
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines)] // One arm per input event.
     pub fn a7800_submit_input(&mut self, at: Time, input: Input) -> Result<(), SubmitError> {
         if !A7800Timebase::is_live(at) {
             return Err(SubmitError::Invalid);

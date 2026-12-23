@@ -778,6 +778,7 @@ mod compose;
 mod inspect;
 mod memory;
 mod obj;
+mod span;
 mod state;
 mod text;
 mod timing;

@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Exercises the ownership boundary using only public kernel and state APIs.
+//! Exercises composition using only public kernel and foundation APIs.
 
 use core::num::NonZeroU64;
 
+use top_core::run::{
+    Hit, MAX_MASTERS, Pass, Receipts, RunMark, StopPlan, StopWorkspace, flatten, run_stoppable,
+    site_order, take_ties, take_ties_by,
+};
 use top_core::{
-    Composition, Exec, Execution, Inspect, MachineOwner, ProbeEvent, Resource, ResourceTable,
-    Silent, StateError, StopRequest, StopSite, SubmitError, System, TableKind, Time,
+    Composition, Event, Exec, Execution, Flow, Inspect, MachineOwner, Observer, Play, ProbeEvent,
+    Resource, ResourceTable, Rewind, RuleMatch, RunFault, RunOutcome, Silent, SourceId, StateError,
+    StopRequest, StopSite, SubmitError, System, TableKind, Time,
 };
 use top_state::{
     Form, MachineIdentity, MemBlock, MemClass, MemId, PageImportError, Pod, Stateful, Synced,
@@ -74,14 +79,35 @@ impl Stateful for Machine {
 
 struct Synthetic;
 
-static TABLE: ResourceTable =
-    ResourceTable::exact::<1, { Resource::Global as usize + 1 }>(|seed| seed);
+mod declaration {
+    use top_core as kernel;
+
+    kernel::register_masters!(pub Master { Cpu, Video });
+
+    pub const FAST: kernel::ResourceTable =
+        kernel::ResourceTable::declared(&[0b11], [0b11; kernel::MAX_MASTERS], |seed| seed ^ 5);
+
+    pub fn fast<const SLOT: u8>() -> &'static kernel::ResourceTable {
+        assert!(usize::from(SLOT) < Master::COUNT);
+        kernel::static_table!(FAST)
+    }
+
+    pub const EXACT: &kernel::ResourceTable =
+        kernel::static_table!(kernel::ResourceTable::exact::<
+            { Master::COUNT },
+            { kernel::Resource::Global as usize + 1 },
+        >(|seed| seed,));
+}
 
 impl Composition for Synthetic {
     type Machine = Machine;
 
-    fn table(_: TableKind) -> &'static ResourceTable {
-        &TABLE
+    fn table(kind: TableKind) -> &'static ResourceTable {
+        match kind {
+            TableKind::Fast => declaration::fast::<0>(),
+            TableKind::Audit => top_core::static_table!(declaration::FAST.with_audit()),
+            TableKind::Exact => declaration::EXACT,
+        }
     }
 
     fn state_refusal(machine: &Machine) -> Option<&'static str> {
@@ -92,7 +118,23 @@ impl Composition for Synthetic {
         machine.scalars
     }
 
-    fn run<X: Exec>(_: &mut Machine, _: &mut Execution<'_, X>, _: u64) {}
+    fn run<X: Exec>(machine: &mut Machine, run: &mut Execution<'_, X>, from: u64) {
+        let target = run.target();
+        if from < target {
+            let ticks = (target - from).to_le_bytes()[0];
+            machine.scalars.value = machine.scalars.value.wrapping_add(ticks);
+            let master = declaration::Master::Cpu as u8;
+            run.note_commit(master, from);
+            run.probe_committed(
+                &ProbeEvent::InsnEnd {
+                    master,
+                    at: target.saturating_add(1),
+                },
+                Some(from),
+            );
+            run.check_frontier(target);
+        }
+    }
 }
 
 impl MachineOwner for Synthetic {
@@ -287,6 +329,60 @@ fn page_import_uses_tracked_writes_and_typed_errors() {
 }
 
 #[test]
+fn page_patch_uses_tracked_writes_and_keeps_history() {
+    let mut system = system(4);
+    system
+        .access(&KEY)
+        .edit::<_, StateError>(|_| Ok(((), true)))
+        .unwrap();
+    system
+        .access(&KEY)
+        .admit::<_, StateError>(|_| Ok(()))
+        .unwrap();
+    let history = system.history_stamp();
+    let (mut scratch, mut cache) = system.hash_tools();
+    let initial_hash = system.state_hash(&mut scratch, &mut cache).unwrap();
+
+    let mut access = system.access(&KEY);
+    assert_eq!(
+        access.patch_page(BLOCK, 1, &[1, 2]),
+        Err(PageImportError::InvalidPage)
+    );
+    assert_eq!(
+        access.patch_page(BLOCK, 0, &[1]),
+        Err(PageImportError::InvalidLength)
+    );
+    assert_eq!(
+        access.patch_page(MemId { key: 2, ..BLOCK }, 0, &[1, 2]),
+        Err(PageImportError::MissingBlock)
+    );
+    assert_eq!(access.patch_page(BLOCK, 0, &[0, 0]), Ok(false));
+    assert_eq!(access.patch_page(BLOCK, 0, &[1, 2]), Ok(true));
+    assert_eq!(access.patch_page(BLOCK, 0, &[1, 2]), Ok(false));
+    assert_eq!(system.machine().bytes.bytes(), &[1, 2]);
+    assert!(system.history_stamp() == history);
+    // The primed cache rehashes a page only when its stamp has moved.
+    assert_ne!(
+        system.state_hash(&mut scratch, &mut cache).unwrap(),
+        initial_hash
+    );
+}
+
+#[test]
+fn driven_levels_change_canonical_state_and_keep_history() {
+    let mut system = system(4);
+    system.access(&KEY).begin_pass().commit(time(17));
+    let history = system.history_stamp();
+    let previous = system
+        .access(&KEY)
+        .drive(|machine| core::mem::replace(&mut machine.scalars.value, 9));
+    assert_eq!(previous, 0);
+    assert_eq!(system.machine().scalars.value, 9);
+    assert_eq!(system.cut(), time(17));
+    assert!(system.history_stamp() == history);
+}
+
+#[test]
 fn provisional_pass_requires_commit_or_recovery() {
     let mut system = system(4);
     {
@@ -323,6 +419,10 @@ fn provisional_pass_requires_commit_or_recovery() {
         assert_eq!(access.canonical(), Err(StateError::Provisional));
         assert_eq!(
             access.import_page(BLOCK, 0, &[0, 0]),
+            Err(PageImportError::Provisional)
+        );
+        assert_eq!(
+            access.patch_page(BLOCK, 0, &[0, 0]),
             Err(PageImportError::Provisional)
         );
         assert_eq!(
@@ -416,4 +516,312 @@ fn inspection_resumes_only_at_the_accepted_history() {
         inspect.prepare_history(current, same_instant);
         assert!(!inspect.resumed(&pending));
     }
+}
+
+#[test]
+fn declare_and_validate_resource_tables() {
+    use declaration::Master;
+
+    const BAD_TOUCHER: ResourceTable = ResourceTable::declared(&[0b100], [0; MAX_MASTERS], |x| x);
+    const BAD_INFLUENCER: ResourceTable =
+        ResourceTable::declared(&[1], [0b100; MAX_MASTERS], |x| x);
+    const OPEN: ResourceTable = ResourceTable::declared(&[0b11], [0; MAX_MASTERS], |x| x);
+
+    assert_eq!(Master::COUNT, 2);
+    assert_eq!([Master::Cpu as u8, Master::Video as u8], [0, 1]);
+    let fast = Synthetic::table(TableKind::Fast);
+    assert!(core::ptr::eq(fast, declaration::fast::<1>()));
+    assert!(fast.closed(Master::COUNT));
+    assert_eq!(fast.touchers(Resource::Main), 0b11);
+    assert_eq!(fast.influencers(Master::Video as u8), 0b11);
+    assert_eq!(fast.describe_policy(2), 7);
+    assert!(!fast.is_audit());
+    assert!(Synthetic::table(TableKind::Audit).is_audit());
+    assert!(Synthetic::table(TableKind::Exact).is_global());
+
+    assert!(!BAD_TOUCHER.closed(Master::COUNT));
+    assert!(!BAD_INFLUENCER.closed(Master::COUNT));
+    assert!(!OPEN.closed(Master::COUNT));
+    assert!(
+        !declaration::FAST
+            .with_global_schedule()
+            .closed(Master::COUNT)
+    );
+    assert_eq!(
+        fast.fingerprint(),
+        declaration::FAST.with_serial_stream(true).fingerprint()
+    );
+}
+
+#[derive(Default)]
+struct Journal {
+    probes: Vec<(ProbeEvent, bool)>,
+}
+
+impl Observer for Journal {
+    type Reason = Vec<RuleMatch<()>>;
+    const ENABLED: bool = true;
+
+    fn event(&mut self, _: u8, _: &Event) {}
+
+    fn apply(&mut self, _: u16, _: &top_core::Apply) {}
+
+    fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
+        self.probes.push((*event, resumed));
+        if resumed {
+            Flow::Continue
+        } else {
+            Flow::Stop(matches())
+        }
+    }
+}
+
+impl Rewind for Journal {
+    type Mark = usize;
+
+    fn mark(&mut self) -> usize {
+        self.probes.len()
+    }
+
+    fn rewind(&mut self, to: &usize) {
+        self.probes.truncate(*to);
+    }
+}
+
+fn matches() -> Vec<RuleMatch<()>> {
+    vec![
+        RuleMatch {
+            rule_id: 1,
+            reason: (),
+        },
+        RuleMatch {
+            rule_id: 2,
+            reason: (),
+        },
+    ]
+}
+
+#[test]
+fn match_retained_receipts_at_the_equal_cut_without_publishing() {
+    let mut system = system(4);
+    let mut inspect = Inspect::trace(Journal::default(), TableKind::Fast);
+    let table = Synthetic::table(TableKind::Fast);
+    let mut receipts = Receipts::new();
+    let mut run = Execution::new_reference(&mut inspect, time(4), table).with_rule_matches(
+        0,
+        Pass::Retain,
+        &receipts,
+    );
+    let mark = RunMark::take(run.policy_mut());
+    let mut access = system.access(&KEY);
+    let mut pass = access.begin_pass();
+    Synthetic::run(pass.machine_mut(), &mut run, 0);
+    run.count(|counts| counts.masters[0].steps += 1);
+    let report = run.finish();
+    assert!(report.frontier_at_target);
+    pass.commit(time(4));
+    assert!(receipts.accept(&report.receipts, time(4)));
+
+    assert_eq!(receipts.announcements().next().unwrap().at(), time(5));
+    assert!(receipts.match_through(&mut inspect, time(4)).is_empty());
+    let mut hits = receipts.match_through(&mut inspect, time(5));
+    assert_eq!(hits.len(), 1);
+    assert_eq!(
+        inspect.obs.probes,
+        [(receipts.announcements().next().unwrap().event(), false)]
+    );
+    let mut ties = Vec::new();
+    take_ties(&mut hits, 4, &mut ties);
+    assert!(ties.is_empty());
+    take_ties_by(&mut hits, &mut ties, |cut| cut.edge.cmp(&5));
+    assert!(hits.is_empty());
+    assert_eq!(site_order(ties[0].site), 1);
+    assert_eq!(flatten(ties, |_| None).len(), 2);
+
+    assert_eq!(inspect.counters.masters[0].steps, 1);
+    mark.restore(&mut inspect);
+    assert!(inspect.obs.probes.is_empty());
+    assert_eq!(inspect.counters.masters[0].steps, 0);
+}
+
+#[test]
+fn filter_resumed_hits_and_reduce_the_armed_cut() {
+    let mut inspect = Inspect::trace(Journal::default(), TableKind::Fast);
+    let site = StopSite::Observed { kind: 1 };
+    let source = SourceId::Device(0);
+    let at = time(7);
+    inspect.resume.replace(&[StopRequest {
+        site,
+        source,
+        at,
+        occurrence: 0,
+        rule_id: 1,
+        reason: (),
+        pending: true,
+        activity: None,
+    }]);
+
+    let table = Synthetic::table(TableKind::Fast);
+    let mut run = Execution::new_reference(&mut inspect, time(10), table).with_rule_matches(
+        2,
+        Pass::Armed,
+        &Receipts::new(),
+    );
+    assert_eq!(run.pass(), Pass::Armed);
+    assert!(core::ptr::eq(run.table(), table));
+    run.limit_stop(9);
+    run.limit_stop(10);
+    assert_eq!(run.stop_at(), 9);
+    run.with_window(8, |run| assert_eq!(run.target(), 8));
+    assert_eq!(run.target(), 10);
+    let at_cut = |cut, reason| Hit {
+        site,
+        source,
+        at,
+        cut: time(cut),
+        occurrence: 0,
+        reason,
+        pending: true,
+    };
+    run.insert_hit(at_cut(6, matches()));
+    run.insert_hit(at_cut(
+        7,
+        vec![RuleMatch {
+            rule_id: 1,
+            reason: (),
+        }],
+    ));
+    assert_eq!(run.stop_at(), 9);
+    run.insert_hit(at_cut(7, matches()));
+    assert_eq!(run.target(), 7);
+    let report = run.finish();
+    assert_eq!(report.stop_at, 7);
+    assert_eq!(report.through, Some(7));
+    assert_eq!(report.hits.len(), 1);
+    assert_eq!(
+        report.hits[0].reason,
+        [RuleMatch {
+            rule_id: 2,
+            reason: ()
+        }]
+    );
+}
+
+#[derive(Default)]
+struct StagedOutput {
+    passes: Vec<Time>,
+    published: Option<Time>,
+}
+
+impl StopPlan<Synthetic, Journal, ()> for StagedOutput {
+    type OutputMark = usize;
+
+    fn mark_output(&mut self) -> usize {
+        self.passes.len()
+    }
+
+    fn rewind_output(&mut self, mark: &usize) {
+        self.passes.truncate(*mark);
+    }
+
+    fn execute(
+        &mut self,
+        machine: &mut Machine,
+        run: &mut Execution<'_, Inspect<Journal>>,
+        from: Time,
+        target: Time,
+    ) -> Result<(), (Time, RunFault)> {
+        Synthetic::run(machine, run, from.edge);
+        if run.pass() != Pass::Ties {
+            self.passes.push(target);
+            run.count(|counts| counts.masters[0].steps += 1);
+        }
+        let kind = match run.pass() {
+            Pass::Armed => 1,
+            Pass::Ties => 2,
+            _ => return Ok(()),
+        };
+        run.note_executed(target.edge - 1);
+        run.insert_hit(Hit {
+            site: StopSite::Observed { kind },
+            source: SourceId::Device(0),
+            at: time(4),
+            cut: time(4),
+            occurrence: 0,
+            reason: matches(),
+            pending: true,
+        });
+        Ok(())
+    }
+
+    fn equality_target(&self, _: &Machine, cut: Time) -> Option<Time> {
+        Some(time(cut.edge + 1))
+    }
+
+    fn publish(&mut self, _: &mut Machine, cut: Time) {
+        assert!(self.published.replace(cut).is_none());
+    }
+}
+
+#[test]
+fn standard_driver_replays_the_prefix_and_recovers_ties() {
+    let mut stopped = system(8);
+    let mut straight = system(8);
+    let mut inspect = Inspect::trace(Journal::default(), TableKind::Fast);
+    inspect.stopping = true;
+    let mut receipts = Receipts::new();
+    let mut output = StagedOutput::default();
+    let workspace = StopWorkspace {
+        recovery: &mut stopped.slot(),
+        equality: &mut stopped.slot(),
+        receipts: Some(&mut receipts),
+    };
+    let RunOutcome::Stopped { cut, stops } = run_stoppable(
+        &mut stopped,
+        &KEY,
+        &mut inspect,
+        time(10),
+        workspace,
+        &mut output,
+    ) else {
+        panic!("armed run should stop");
+    };
+    assert_eq!(cut, time(4));
+    assert_eq!(stopped.cut(), cut);
+    assert_eq!(stops.len(), 2);
+    for (stop, rule) in stops.iter().zip(matches()) {
+        assert_eq!(stop.site, StopSite::Observed { kind: 2 });
+        assert_eq!(stop.at, cut);
+        assert!(stop.pending);
+        assert_eq!(stop.rule_id, rule.rule_id);
+    }
+
+    assert_eq!(output.passes, [cut]);
+    assert_eq!(output.published, Some(cut));
+    assert_eq!(inspect.counters.masters[0].steps, 1);
+    let receipt = receipts.announcements().next().unwrap();
+    assert_eq!(receipt.at(), time(5));
+    assert_eq!(inspect.obs.probes, [(receipt.event(), false)]);
+    assert_eq!(
+        straight.run_until(&mut Play, cut, &mut straight.slot()),
+        RunOutcome::Reached(cut)
+    );
+    let mut scratch = stopped.state_scratch();
+    let mut stopped_bytes = vec![0; top_state::size_bound(stopped.state())];
+    let mut straight_bytes = stopped_bytes.clone();
+    top_state::encode(
+        stopped.state(),
+        Form::Positional,
+        &mut stopped_bytes,
+        &mut scratch,
+    )
+    .unwrap();
+    top_state::encode(
+        straight.state(),
+        Form::Positional,
+        &mut straight_bytes,
+        &mut scratch,
+    )
+    .unwrap();
+    assert_eq!(stopped_bytes, straight_bytes);
 }

@@ -57,19 +57,28 @@ impl Vdc {
         };
         let mut now = first.master;
         while now < end {
-            let event = self
-                .s
-                .raster
-                .next_event_from(now)
-                .min(self.s.render.next_event_from(now));
-            // Dots with no memory service only shift pixels out.
-            if !self.s.transfer.busy() && !self.s.transfer.dma() {
-                let stop = event.min(end);
+            let idle = !self.s.transfer.busy() && !self.s.transfer.dma();
+            let raster = self.s.raster.next_event_from(now);
+            let event = if idle {
+                // Slots only read VRAM, so they cannot move the raster or
+                // sprite deadlines. The window close still needs a full edge.
+                let stop = raster.min(self.s.render.next_non_slot_from(now)).min(end);
+                while let Some(at) = self.s.render.next_bg_slot(now, stop) {
+                    while *next_dot < at {
+                        emit(self.dot());
+                        *next_dot += d;
+                    }
+                    self.bg_slot(tick(at));
+                    now = at + 1;
+                }
                 while *next_dot < stop {
                     emit(self.dot());
                     *next_dot += d;
                 }
-            }
+                stop
+            } else {
+                raster.min(self.s.render.next_event_from(now))
+            };
             let next = event.min(*next_dot);
             if next >= end {
                 break;
@@ -92,7 +101,7 @@ impl Vdc {
             }
             now = next + 1;
         }
-        if now < end {
+        if self.s.raster.now() != end - 1 {
             self.transfer_count = 0;
             self.observe_reads = false;
             self.update_position(tick(end - 1));

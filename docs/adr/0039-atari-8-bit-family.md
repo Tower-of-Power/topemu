@@ -29,7 +29,7 @@ boot. [oracles] and its linked recipes specify the available inputs.
 
 | Owner | Boundary |
 | --- | --- |
-| `top-core::a8` | `System<A8>`, composition, scheduler calls, execution/state adapters and observer wiring. Only `run.rs`, `state.rs` and `debug.rs` implement inherent system methods or consume private execution internals. |
+| `top-machine-a8` | `System<A8>` assembly, composition, scheduler calls, execution/state adapters and observer wiring. It uses the public kernel API and owns the A8 system extension traits. The `top-systems` facade re-exports it as `a8`. |
 | `top-a8` | Kernel-free motherboard units and wiring. Own `BoardProfile`, MMU/RAM, PIA wiring, input-level wiring, keyboard, physical SIO units, connectors and attachment graphs. Use `no_std`, workspace lints and forbid unsafe code. |
 | `top-6502`, `top-antic`, `top-gtia`, `top-pokey`, `top-pia` | Own their respective registers, clocks, pipelines, pin state and state codecs. The assembly routes their pins. |
 | `top-sio` | Own SIO wire levels and reduction, timed 8N1 primitives and pure media layouts. `top-a8` owns the independent drive/recorder/printer units which use these primitives. The assembly supplies the connector clock scale. |
@@ -47,13 +47,11 @@ downstream ROM windows while still routing /CCTL. Board-specific
 restrictions such as the 800 right slot and XL/XE trigger wiring live at
 the motherboard. PBI/ECI devices and a general plug-in ABI are outside this scope.
 
-Assembly placement in `top-core` is provisional pending a public kernel
-API. Moving it to a separate crate preserves tags, paths, chunk layouts,
-event order and digests. Declare the allowed dependencies of `top-a8` under
-`[package.metadata.top-arch]` in its `Cargo.toml`. Keep A8 hooks out of the shared scheduler, observer and
-central debugger traits. Debug issues extend
-`top-host-api/src/debug/family/a8.rs` and use one non-generic session observer
-with one Inspect instantiation. `Play` compiles out observation.
+Declare the allowed dependencies of `top-a8` and `top-machine-a8` under
+`[package.metadata.top-arch]` in their respective manifests. Keep A8 hooks
+out of the shared scheduler, observer and central debugger traits. Debug
+issues extend `top-host-api/src/debug/family/a8.rs` and use one non-generic
+session observer with one Inspect instantiation. `Play` compiles out observation.
 
 ## 2. Clock, arbiter and cycle order
 
@@ -476,15 +474,15 @@ in serialized merges.
 | Issue | Files to own | Evidence |
 | --- | --- | --- |
 | #1817 | `top-core/src/atari8_bus/**`, 5200 arbiter integration | 5200 traces/state/IDs and scheduler budget unchanged |
-| #1818 | Workspace and crate registration, `tools/arch_lint.py`, `top-a8/Cargo.toml`, `top-a8/src/lib.rs`, family registration in `top-core/src/lib.rs`, host API input declarations in `top-host-api/src/a8.rs` and registrations, `top-content/src/{identify,firmware}.rs` and `firmware/a8.rs`, `top-cart/src/identify.rs`, shared machine/source ID registrations | Existing wire IDs unchanged, one library entry and typed format/firmware errors |
+| #1818 | Workspace and crate registration, `tools/arch_lint.py`, `top-a8/Cargo.toml`, `top-a8/src/lib.rs`, host API input declarations in `top-host-api/src/a8.rs` and registrations, `top-content/src/{identify,firmware}.rs` and `firmware/a8.rs`, `top-cart/src/identify.rs`, shared machine/source ID registrations | Existing wire IDs unchanged, one library entry and typed format/firmware errors |
 | #1819 | `top-pia/**`, PIA rows of shared schema | Native PIA vectors, mode/decay ties, restore at each phase |
-| #1820 | `top-core/src/a8/{mod,run,state}.rs`, `top-a8/src/{board,mmu,pia_wiring,profile}.rs`, family lock baseline, `top-core/tests/a8_identity.rs`, `top-core/src/a8/tests/banking.rs` and test module registration, `testroms/a8/banking/**` | Real XL/XE boot, synthetic CPU/ANTIC banking, mid-cycle restore |
-| #1821 | `top-a8/src/{keyboard,console}.rs`, `top-runtime/src/input/a8/keyboard.rs`, `top-core/src/a8/tests/keyboard.rs`, `testroms/a8/keyboard/**` | Contact graph, typing, Break, console keys and qualified reset inputs |
-| #1822 | `top-a8/src/early_board.rs` and `xegs.rs`, `top-core/src/a8/tests/{early_board,xegs}.rs` | Separate 800 I/O latch, four ports/right slot, RNMI, XEGS sense and missing ROM |
-| #1823 | `top-a8/src/timing.rs`, `top-core/src/a8/{output,video}.rs`, `top-session/src/a8/{present,palette}.rs`, `top-core/src/a8/tests/pal.rs` | Fixed geometry, register and VCOUNT witnesses, native vs PAL presentation comparison |
-| #1824 | `top-cart/src/a8/**`, shared CART envelope and 5200 resolver extraction, `top-core/src/a8/tests/cartridge.rs` | Resolver precedence and 5200 dispatch, tier 1 strobes, pure peeks, SDX downstream |
-| #1825 | `top-sio/src/{lib,bus,media,delta}.rs` and bus/ATR/XFD fixtures, `top-a8/src/{sio_port,drive}.rs` and drive fixtures, `top-core/src/a8/tests/sio.rs`, `testroms/a8/sio/**`. Move the drive-specific specification notes with the drive. | SIO tie matrix, command/mechanics vectors, expanded disk geometry and immutable base |
-| #1829 | `top-a8/src/controller.rs`, `top-runtime/src/input/a8/controller.rs`, `top-core/src/a8/tests/controllers.rs` | Direction wiring, trigger and timed POT scan |
+| #1820 | `top-machine-a8/src/{lib,run,state}.rs`, `top-a8/src/{board,mmu,pia_wiring,profile}.rs`, family lock baseline, `top-systems/tests/standalone_ids/a8.rs` and its module registration, `top-machine-a8/tests/banking.rs`, `testroms/a8/banking/**` | Real XL/XE boot, synthetic CPU/ANTIC banking, mid-cycle restore |
+| #1821 | `top-a8/src/{keyboard,console}.rs`, `top-runtime/src/input/a8/keyboard.rs`, `top-machine-a8/tests/keyboard.rs`, `testroms/a8/keyboard/**` | Contact graph, typing, Break, console keys and qualified reset inputs |
+| #1822 | `top-a8/src/early_board.rs` and `xegs.rs`, `top-machine-a8/tests/{early_board,xegs}.rs` | Separate 800 I/O latch, four ports/right slot, RNMI, XEGS sense and missing ROM |
+| #1823 | `top-a8/src/timing.rs`, `top-machine-a8/src/{output,video}.rs`, `top-session/src/a8/{present,palette}.rs`, `top-machine-a8/tests/pal.rs` | Fixed geometry, register and VCOUNT witnesses, native vs PAL presentation comparison |
+| #1824 | `top-cart/src/a8/**`, shared CART envelope and 5200 resolver extraction, `top-machine-a8/tests/cartridge.rs` | Resolver precedence and 5200 dispatch, tier 1 strobes, pure peeks, SDX downstream |
+| #1825 | `top-sio/src/{lib,bus,media,delta}.rs` and bus/ATR/XFD fixtures, `top-a8/src/{sio_port,drive}.rs` and drive fixtures, `top-machine-a8/tests/sio.rs`, `testroms/a8/sio/**`. Move the drive-specific specification notes with the drive. | SIO tie matrix, command/mechanics vectors, expanded disk geometry and immutable base |
+| #1829 | `top-a8/src/controller.rs`, `top-runtime/src/input/a8/controller.rs`, `top-machine-a8/tests/controllers.rs` | Direction wiring, trigger and timed POT scan |
 | #1830 | `top-session/src/a8/mod.rs` and session state/event/confirmation modules, `top-runtime/src/{input,launch}/a8.rs` and their root registrations, `tools/top-run/src/a8.rs` and command registration | Refusal table, boot identity and sidecar confirmation under rollback/stops |
 | #1826 | `top-sio/src/media/atx.rs` and ATX fixtures, protected-sector drive extensions | Weak-byte, long and duplicate cases by hash |
 | #1827 | `top-a8/src/recorder.rs`, `top-sio/src/media/cas.rs` and CAS fixtures | Timed SID, motor and transport replay |
@@ -502,7 +500,7 @@ they already cover the question.
 
 [M-A8 #1805]: https://github.com/Tower-of-Power/topemu/issues/1805
 [#1816]: https://github.com/Tower-of-Power/topemu/issues/1816
-[board]: ../../crates/top-core/src/a8/mod.rs
+[board]: ../../crates/top-machine-a8/src/lib.rs
 [PIA]: ../../crates/top-pia/src/lib.rs
 [SIO]: ../../crates/top-sio/src/lib.rs
 [media]: ../../crates/top-sio/src/media.rs

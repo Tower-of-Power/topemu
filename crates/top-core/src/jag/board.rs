@@ -456,6 +456,9 @@ impl Board {
             signals.gpu |= 1 << 1;
         }
         self.state.dint = dint;
+        if signals.gpu == 0 && signals.tom == 0 && self.int1.is_none() && !self.int2 && !self.iack {
+            return;
+        }
         for line in 0..5 {
             if signals.gpu & (1 << line) != 0 {
                 self.gpu.assert_irq(line);
@@ -479,9 +482,21 @@ impl Board {
         }
         bus.state.boost = !core::mem::take(&mut self.int2) && (raise || bus.state.boost);
     }
+
+    pub fn can_skip_clocks(&self, at: u64) -> bool {
+        !self.gpu_host_busy
+            && self.gpu.can_skip_idle_clocks()
+            && self.jerry.can_skip_clocks(self.state.dint)
+            && self.int1.is_none()
+            && !self.int2
+            && !self.iack
+            && self.cd.as_ref().is_none_or(|cd| !cd.chip.irq_pending())
+            && self.blitter.can_skip_clocks()
+            && self.op.can_skip_clocks(&self.tom.raster, at)
+    }
 }
 
-fn undriven(len: u8) -> u64 {
+pub(super) fn undriven(len: u8) -> u64 {
     u64::MAX >> (8 * (8 - u32::from(len)))
 }
 

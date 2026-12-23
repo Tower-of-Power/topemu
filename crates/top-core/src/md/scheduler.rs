@@ -2848,7 +2848,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
             for writer in 0..2 {
                 let record = &state.transactions[writer];
                 if let Some(edge) = record.pending_effect()
-                    && input.affected_by(state.route(writer).target, record.req().kind)
+                    && input.may_change(state.route(writer).target, record.req().kind)
                 {
                     floor = floor.min(edge);
                 }
@@ -3233,7 +3233,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 let target = effect.route.target;
                 let kind = effect.req.kind;
                 device_delivered |=
-                    Input::Ipl.affected_by(target, kind) || Input::Int.affected_by(target, kind);
+                    Input::Ipl.may_change(target, kind) || Input::Int.may_change(target, kind);
             }
             self.scheduling.dormant_effects &= !(1 << effect.req.master);
             self.effect_deadlines[usize::from(effect.req.master)] = NEVER;

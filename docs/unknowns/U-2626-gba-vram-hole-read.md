@@ -2,7 +2,7 @@
 system: gba
 component: "What bus data is returned for bitmap-mode offsets 0x18000..0x1BFFF"
 question: "What bus data is returned for bitmap-mode offsets 0x18000..0x1BFFF?"
-impact: unrated
+impact: low
 filed_from: "S-GBA-PPU (#468)"
 ---
 # U-2626 — What bus data is returned for bitmap-mode offsets 0x18000..0x1BFFF

@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Tom PIT"
 question: "Which counter bits can be read and when do byte or word writes restart phase?"
 impact: medium

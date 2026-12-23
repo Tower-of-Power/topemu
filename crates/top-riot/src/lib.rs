@@ -502,6 +502,48 @@ impl Riot {
             r.free_running |= r.wrapped;
         }
 
+        Self::clock_pa7(r, controller_pins);
+    }
+
+    /// Clock an interval without a CPU access or a change to the input pins.
+    pub fn clock_run(&mut self, cycles: u64, controller_pins: u8) {
+        if cycles == 0 {
+            return;
+        }
+        let r = &mut self.registers;
+        let divider = u64::from(r.divider);
+        let remaining = u64::from(r.remaining);
+        let prescaled = if let Some(after_first) = cycles.checked_sub(remaining) {
+            let extra = after_first & (divider - 1);
+            r.remaining = r.divider - u16::try_from(extra).unwrap_or_default();
+            1 + (after_first >> divider.trailing_zeros())
+        } else {
+            r.remaining -= u16::try_from(cycles).unwrap_or_default();
+            0
+        };
+        let start_count = u64::from(r.count);
+        if r.free_running {
+            r.wrapped = (cycles - 1).to_le_bytes()[0] == r.count;
+            r.count = r.count.wrapping_sub(cycles.to_le_bytes()[0]);
+        } else if prescaled > start_count {
+            let after_wrap = cycles - remaining - start_count * divider;
+            r.free_running = true;
+            r.wrapped = after_wrap.to_le_bytes()[0] == 0;
+            r.count = 255_u8.wrapping_sub(after_wrap.to_le_bytes()[0]);
+        } else {
+            r.wrapped = false;
+            r.count -= prescaled.to_le_bytes()[0];
+        }
+
+        Self::clock_pa7(r, controller_pins);
+        if cycles > 1 {
+            // After the second clock the synchronizer holds the static pin
+            // on both sides, so later clocks cannot latch a new edge.
+            Self::clock_pa7(r, controller_pins);
+        }
+    }
+
+    const fn clock_pa7(r: &mut Registers, controller_pins: u8) {
         r.pa7_flag |= r.pa7_sample != r.pa7_stable && r.pa7_sample == r.rising_edge;
         r.pa7_stable = r.pa7_sample;
         let a = r.ports[0];

@@ -12,7 +12,7 @@
 //! including the BIOS CD player) and cartridge boot (Mode 1, MSU-MD packs).
 //! Sector bytes themselves come from the frame source in
 //! `crates/top-content/src/disc/stream.rs` through the `FrameSource` trait
-//! in this module; the CDC delivery pipeline is `crate::mcd::cdc`.
+//! of `top-disc`; the CDC delivery pipeline is `crate::mcd::cdc`.
 //!
 //! # Overview
 //!
@@ -349,392 +349,10 @@
 //! 3. **K** — [mcd-verificator](https://github.com/krikzz/MEGA-PRO/tree/20c883bc043da2cfed0a5c3a1c93275140283504/mcd-verificator/src) at `20c883bc`; `single-source` author expectations.
 //! 4. **D** — archived project notes, Sega CD platform notes (one pickup, prior art, failure modes).
 use super::gate::{Unknown, merge};
-use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
-use sha2::{Digest, Sha256};
 use top_bus::CycleReq;
+pub use top_disc::{CdMedia, CdSector, CdToc, CdTrack, Frame, FrameSource, MediaFault, SectorKind};
 use top_state::pod_struct;
 use top_time::DriveClock;
-
-/// Positions are absolute 75 Hz frames, including the 150-frame MSF bias.
-#[derive(Clone, Copy, Debug)]
-pub struct CdTrack {
-    pub start: u32,
-    pub index_one: u32,
-    pub data: bool,
-}
-
-/// One normalized timeline frame, including any materialized pregap.
-#[derive(Clone)]
-pub struct CdSector {
-    /// Raw Mode 1/XA bytes or little-endian interleaved stereo PCM.
-    pub raw: [u8; 2352],
-    /// The 96 packed P–W symbols following the two sync symbols.
-    pub subcode: [u8; 96],
-}
-
-/// Main-channel interpretation supplied by the normalized frame source.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SectorKind {
-    Mode1,
-    Audio,
-}
-
-/// One normalized frame. Sources must fill every byte on success.
-#[derive(Clone)]
-pub struct Frame {
-    pub raw: [u8; 2352],
-    pub subcode: [u8; 96],
-    pub kind: SectorKind,
-}
-impl Default for Frame {
-    fn default() -> Self {
-        Self {
-            raw: [0; 2352],
-            subcode: [0; 96],
-            kind: SectorKind::Audio,
-        }
-    }
-}
-
-/// Host failure, never guest data or serialized machine state.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MediaFault {
-    pub frame: u32,
-    pub container: String,
-    pub path: String,
-    pub code: u32,
-    pub reason: String,
-}
-
-/// Immutable normalized media. Reads may block the host thread; guest time
-/// cannot advance until the entire requested frame is available. The host
-/// must validate container CRCs before returning success.
-pub trait FrameSource: Send + Sync {
-    /// Versioned canonical identity of the admitted source.
-    fn identity(&self) -> [u8; 32];
-    /// SHA-256 of raw bytes followed by subcode, computed with the identity pass.
-    fn media_digest(&self) -> [u8; 32];
-    /// Read one absolute timeline frame, including materialized gaps.
-    /// # Errors
-    /// Reports host I/O, CRC or identity failures without inventing bytes.
-    fn read(&self, frame: u32, out: &mut Frame) -> Result<(), MediaFault>;
-}
-
-/// Shared immutable timeline, identity and normalized frame provider.
-/// `CdToc` remains the resident import API's compatibility name.
-#[derive(Clone, Default)]
-pub struct CdMedia {
-    pub(super) tracks: Box<[CdTrack]>,
-    pub(super) lead_out: u32,
-    /// `Arc<Vec<_>>` so `Box<[CdSector]>` → `Vec` → `Arc` keeps the same
-    /// sector allocation. `Arc<[CdSector]>` would copy every byte.
-    pub(super) sectors: Arc<Vec<CdSector>>,
-    pub(super) media_digest: [u8; 32],
-    pub(super) fingerprint: Option<[u8; 32]>,
-    source: Option<Arc<dyn FrameSource>>,
-    layout: Option<Arc<crate::CdLayout>>,
-    evidence: Option<Arc<dyn crate::SectorEvidenceSource>>,
-}
-/// Compatibility name for resident CUE/BIN callers.
-pub type CdToc = CdMedia;
-impl CdMedia {
-    #[must_use]
-    /// Admission requires the first track to start at frame zero: importers
-    /// must materialize the initial pregap, rather than faulting on its reads.
-    pub fn new(tracks: Box<[CdTrack]>, lead_out: u32) -> Option<Self> {
-        Self::try_new(tracks, lead_out).ok()
-    }
-
-    /// Admit a timeline with a contextual explanation on failure.
-    /// # Errors
-    /// Refuses missing initial pregap or invalid track/index/lead-out bounds.
-    pub fn try_new(tracks: Box<[CdTrack]>, lead_out: u32) -> Result<Self, &'static str> {
-        if tracks.first().is_some_and(|track| track.start != 0) {
-            return Err("first track must start at frame 0; materialize the initial pregap");
-        }
-        if tracks.is_empty()
-            || tracks.len() > 99
-            || lead_out >= 450_000
-            || tracks[0].index_one != 150
-            || tracks.iter().enumerate().any(|(i, t)| {
-                t.start > t.index_one
-                    || t.index_one >= tracks.get(i + 1).map_or(lead_out, |next| next.start)
-            })
-        {
-            return Err("invalid CD timeline: tracks, INDEX 01 or lead-out");
-        }
-        Ok(Self {
-            tracks,
-            lead_out,
-            ..Self::default()
-        })
-    }
-    /// Admit tracks with a validated session-aware layout.
-    ///
-    /// # Errors
-    /// Refuses inconsistent legacy track descriptors and session extents.
-    pub fn with_layout(
-        tracks: Box<[CdTrack]>,
-        layout: Arc<crate::CdLayout>,
-    ) -> Result<Self, &'static str> {
-        if tracks.len() != layout.tracks().len()
-            || tracks.iter().zip(layout.tracks()).any(|(track, extent)| {
-                track.start != extent.start || track.index_one != extent.index_one
-            })
-        {
-            return Err("CD track descriptors disagree with layout");
-        }
-        let lead_out = layout
-            .sessions()
-            .last()
-            .ok_or("missing CD session")?
-            .lead_out;
-        Ok(Self {
-            tracks,
-            lead_out,
-            layout: Some(layout),
-            ..Self::default()
-        })
-    }
-
-    /// Session and index extents when supplied by the importer.
-    #[must_use]
-    pub fn layout(&self) -> Option<&Arc<crate::CdLayout>> {
-        self.layout.as_ref()
-    }
-
-    /// Read the equivalent raw BIN main channel, with explicit provenance.
-    /// Synthesized frames supply normalized bytes. Unavailable frames return
-    /// zero bytes with unavailable status. Subcode is kept in the frame's
-    /// separate field. Use the normalized reader for audio playback.
-    ///
-    /// # Errors
-    /// Reports an address outside the timeline or a provider fault.
-    pub fn read_raw(&self, frame: u32, out: &mut Frame) -> Result<crate::CdRawStatus, MediaFault> {
-        if !self.contains_frame(frame) {
-            return Err(normalized_fault(frame, "frame outside admitted media"));
-        }
-        let status = self
-            .layout()
-            .map_or(crate::CdRawStatus::Unavailable, |layout| {
-                layout
-                    .track_at(frame)
-                    .map_or(crate::CdRawStatus::Synthesized, |(_, track)| {
-                        track
-                            .raw_status(frame)
-                            .unwrap_or(crate::CdRawStatus::Unavailable)
-                    })
-            });
-        self.read_normalized(frame, out)?;
-        if status == crate::CdRawStatus::Unavailable {
-            out.raw.fill(0);
-        }
-        Ok(status)
-    }
-
-    /// Attach contiguous normalized sectors, beginning at the first track start,
-    /// or at frame 0 when the disc carries a session layout.
-    #[must_use]
-    pub fn with_sectors(mut self, sectors: Box<[CdSector]>) -> Option<Self> {
-        let start = self.first_frame()?;
-        if sectors.len() != (self.lead_out - start) as usize {
-            return None;
-        }
-        let mut hash = Sha256::new();
-        for sector in &sectors {
-            hash.update(sector.raw.as_slice());
-            hash.update(sector.subcode.as_slice());
-        }
-        self.source = None;
-        self.evidence = None;
-        self.media_digest = hash.finalize().into();
-        self.fingerprint = None;
-        self.sectors = Arc::new(Vec::from(sectors));
-        Some(self)
-    }
-
-    /// Attach an admitted immutable host provider. Both hashes come from the
-    /// provider's full timeline pass or its host-metadata identity cache. This
-    /// method trusts those hashes; it does not read or verify the source itself.
-    #[must_use]
-    pub fn with_frame_source(mut self, source: Arc<dyn FrameSource>) -> Option<Self> {
-        let fingerprint = source.identity();
-        if self.tracks.is_empty() || self.fingerprint.is_some_and(|id| id != fingerprint) {
-            return None;
-        }
-        self.fingerprint = Some(fingerprint);
-        self.media_digest = source.media_digest();
-        self.source = Some(source);
-        self.evidence = None;
-        self.sectors = Arc::new(Vec::new());
-        Some(self)
-    }
-
-    /// Attach an immutable NGCD sector-evidence view alongside the normalized media.
-    #[must_use]
-    pub fn with_evidence(mut self, evidence: Arc<dyn crate::SectorEvidenceSource>) -> Self {
-        self.evidence = Some(evidence);
-        self
-    }
-
-    /// Immutable NGCD sector-evidence view, when supplied by the importer.
-    #[must_use]
-    pub fn evidence(&self) -> Option<&Arc<dyn crate::SectorEvidenceSource>> {
-        self.evidence.as_ref()
-    }
-
-    pub(crate) fn contains_frame(&self, frame: u32) -> bool {
-        self.first_frame()
-            .is_some_and(|start| start <= frame && frame < self.lead_out)
-            && (self.source.is_some() || self.sector(frame).is_some())
-    }
-
-    pub(super) fn read_frame(&self, frame: u32, out: &mut Frame) -> Result<(), MediaFault> {
-        self.read_normalized(frame, out)?;
-        if self
-            .data_at(frame)
-            .is_some_and(|data| data != (out.kind == SectorKind::Mode1))
-        {
-            return Err(normalized_fault(
-                frame,
-                "frame kind disagrees with admitted timeline",
-            ));
-        }
-        Ok(())
-    }
-
-    /// Read an absolute timeline frame. The stored type of a CHD pregap may
-    /// differ from its program track.
-    ///
-    /// # Errors
-    /// Reports an invalid position or a media source failure.
-    ///
-    /// # Panics
-    /// Panics if a resident extent violates the validated media layout.
-    pub fn read_normalized(&self, frame: u32, out: &mut Frame) -> Result<(), MediaFault> {
-        if !self.contains_frame(frame) {
-            return Err(normalized_fault(frame, "frame outside admitted media"));
-        }
-        if let Some(source) = &self.source {
-            if Some(source.identity()) != self.fingerprint {
-                return Err(normalized_fault(frame, "media identity changed"));
-            }
-            source.read(frame, out).map_err(|mut error| {
-                error.frame = frame;
-                error
-            })?;
-        } else {
-            // The existing resident CUE path is a frame source too.
-            let sector = self.sector(frame).expect("validated resident extent");
-            out.raw = sector.raw;
-            out.subcode = sector.subcode;
-            out.kind = if self.data_at(frame).unwrap_or_default() {
-                SectorKind::Mode1
-            } else {
-                SectorKind::Audio
-            };
-        }
-        Ok(())
-    }
-
-    /// Absolute frame where the lead-out starts.
-    #[must_use]
-    pub const fn lead_out(&self) -> u32 {
-        self.lead_out
-    }
-
-    /// Tracks in number order.
-    #[must_use]
-    pub fn tracks(&self) -> &[CdTrack] {
-        &self.tracks
-    }
-
-    /// SHA-256 of each sector's raw bytes followed by its packed subcode.
-    #[must_use]
-    pub const fn media_digest(&self) -> [u8; 32] {
-        self.media_digest
-    }
-
-    /// Attach the versioned canonical fingerprint computed by the host
-    /// importer after all sectors have been finalized.
-    #[must_use]
-    pub fn with_fingerprint(mut self, fingerprint: [u8; 32]) -> Self {
-        self.fingerprint = Some(fingerprint);
-        self
-    }
-
-    /// Versioned canonical fingerprint, when supplied by a host importer.
-    #[must_use]
-    pub const fn fingerprint(&self) -> Option<[u8; 32]> {
-        self.fingerprint
-    }
-
-    /// Resident sectors, beginning at the first track start. Empty for an
-    /// external frame source; use `FrameSource::read` for container-independent reads.
-    #[must_use]
-    pub fn sectors(&self) -> &[CdSector] {
-        self.sectors.as_slice()
-    }
-    pub(crate) fn pcm_frame(&self, position: u64) -> Option<[i16; 2]> {
-        let sector = u32::try_from(position / 588).ok()?;
-        let offset = usize::try_from(position % 588).ok()? * 4;
-        let raw = &self.sector(sector)?.raw;
-        Some([
-            i16::from_le_bytes([raw[offset], raw[offset + 1]]),
-            i16::from_le_bytes([raw[offset + 2], raw[offset + 3]]),
-        ])
-    }
-    pub(super) fn sector(&self, pos: u32) -> Option<&CdSector> {
-        self.sectors
-            .get(pos.checked_sub(self.first_frame()?)? as usize)
-    }
-    fn first_frame(&self) -> Option<u32> {
-        self.tracks.first().map(|track| {
-            if self.layout.is_some() {
-                0
-            } else {
-                track.start
-            }
-        })
-    }
-
-    fn data_at(&self, frame: u32) -> Option<bool> {
-        if let Some(layout) = self.layout() {
-            return layout
-                .track_at(frame)
-                .map(|(number, _)| self.tracks[usize::from(number) - 1].data);
-        }
-        self.track(frame)
-            .checked_sub(1)
-            .map(|index| self.tracks[index].data)
-    }
-
-    fn track(&self, pos: u32) -> usize {
-        self.tracks.partition_point(|t| t.start <= pos)
-    }
-}
-
-fn normalized_fault(frame: u32, reason: &str) -> MediaFault {
-    MediaFault {
-        frame,
-        container: String::from("normalized"),
-        path: String::new(),
-        code: 0,
-        reason: String::from(reason),
-    }
-}
-
-impl FrameSource for CdMedia {
-    fn identity(&self) -> [u8; 32] {
-        self.fingerprint.unwrap_or(self.media_digest)
-    }
-    fn media_digest(&self) -> [u8; 32] {
-        self.media_digest
-    }
-    fn read(&self, frame: u32, out: &mut Frame) -> Result<(), MediaFault> {
-        self.read_frame(frame, out)
-    }
-}
 
 fn seek_frame(command: &[u8; 10]) -> Option<u32> {
     let pair = |i: usize| command[i] * 10 + command[i + 1];
@@ -913,7 +531,7 @@ impl Cdd {
     pub(super) fn tray(&mut self, toc: &CdToc, open: bool) {
         self.state = if open {
             5
-        } else if toc.tracks.is_empty() {
+        } else if toc.tracks().is_empty() {
             11
         } else {
             9
@@ -951,7 +569,7 @@ impl Cdd {
             1 => {
                 // `crates/top-core/src/mcd/cdd.rs` §7.1, disc-present replies (single-source G).
                 // Stop replies once with RS0=0, then parks a loaded drive in TOC.
-                self.state = if toc.tracks.is_empty() { 11 } else { 9 };
+                self.state = if toc.tracks().is_empty() { 11 } else { 9 };
                 self.seek_left = 0;
             }
             2 => {
@@ -959,7 +577,7 @@ impl Cdd {
                 self.track_query = c[4] * 10 + c[5];
             }
             3 | 4 => {
-                if let Some(pos) = seek_frame(&c).filter(|pos| *pos < toc.lead_out) {
+                if let Some(pos) = seek_frame(&c).filter(|pos| *pos < toc.lead_out()) {
                     self.target = pos;
                     self.state = 2;
                     self.after_seek = if c[0] == 3 { 1 } else { 4 };
@@ -976,19 +594,19 @@ impl Cdd {
             6 | 7 if self.state == 1 || self.state == 4 => {
                 self.state = if c[0] == 6 { 4 } else { 1 }
             }
-            8 | 9 if !toc.tracks.is_empty() && self.state != 5 => {
+            8 | 9 if !toc.tracks().is_empty() && self.state != 5 => {
                 self.state = 3;
                 self.after_seek = c[0];
             }
             6..=9 => self.state = 8,
             0xa => {
                 if self.state != 5 {
-                    self.state = if toc.tracks.is_empty() { 11 } else { 4 };
+                    self.state = if toc.tracks().is_empty() { 11 } else { 4 };
                     self.seek_left = 0;
                 }
             }
             0xc => {
-                self.state = if toc.tracks.is_empty() { 11 } else { 9 };
+                self.state = if toc.tracks().is_empty() { 11 } else { 9 };
                 self.pos = 150;
                 self.seek_left = 0;
             }
@@ -1003,7 +621,7 @@ impl Cdd {
 
     fn report(&mut self, toc: &CdToc) -> Result<(), Unknown> {
         let index = toc.track(self.pos);
-        let track = index.checked_sub(1).and_then(|i| toc.tracks.get(i));
+        let track = index.checked_sub(1).and_then(|i| toc.tracks().get(i));
         self.audio = self.state == 1 && track.is_some_and(|t| !t.data);
         let mut r = [0; 10];
         r[0] = self.state;
@@ -1031,15 +649,15 @@ impl Cdd {
             } else {
                 digits(u32::try_from(index).unwrap())
             }),
-            3 => msf(&mut r[2..8], toc.lead_out),
+            3 => msf(&mut r[2..8], toc.lead_out()),
             4 => {
                 r[3] = 1;
-                r[4..6].copy_from_slice(&digits(u32::try_from(toc.tracks.len()).unwrap()));
+                r[4..6].copy_from_slice(&digits(u32::try_from(toc.tracks().len()).unwrap()));
             }
             5 => {
                 if let Some(t) = usize::from(self.track_query)
                     .checked_sub(1)
-                    .and_then(|i| toc.tracks.get(i))
+                    .and_then(|i| toc.tracks().get(i))
                 {
                     msf(&mut r[2..8], t.index_one);
                     r[6] |= u8::from(t.data) * 8;
@@ -1057,7 +675,7 @@ impl Cdd {
     }
 
     fn refresh_reply(&mut self, toc: &CdToc) -> Result<(), Unknown> {
-        if self.state == 9 || toc.tracks.is_empty() && self.state != 5 {
+        if self.state == 9 || toc.tracks().is_empty() && self.state != 5 {
             // Idle TOC and no-disc replies retain the last report payload.
             self.packet[0] = self.state;
             self.packet[9] = checksum(&self.packet);
@@ -1114,7 +732,7 @@ impl Cdd {
             let valid_packet = packet[1] == 0 && checksum(&packet) == packet[9];
             let seek = matches!(op, 3 | 4);
             let frame = seek.then(|| seek_frame(&packet)).flatten();
-            let target = frame.filter(|f| *f < toc.lead_out);
+            let target = frame.filter(|f| *f < toc.lead_out());
             let track = if op == 2 && packet[3] == 5 {
                 Some(packet[4] * 10 + packet[5])
             } else {
@@ -1172,7 +790,7 @@ impl Cdd {
             match self.state {
                 1 => {
                     self.pos += 1;
-                    if self.pos >= toc.lead_out {
+                    if self.pos >= toc.lead_out() {
                         self.state = 12;
                     }
                 }
@@ -1184,8 +802,8 @@ impl Cdd {
                     }
                 }
                 3 if self.after_seek == 8 => {
-                    self.pos = self.pos.saturating_add(30).min(toc.lead_out);
-                    if self.pos == toc.lead_out {
+                    self.pos = self.pos.saturating_add(30).min(toc.lead_out());
+                    if self.pos == toc.lead_out() {
                         self.state = 12;
                     }
                 }
@@ -1201,7 +819,7 @@ impl Cdd {
                 && toc
                     .track(self.pos)
                     .checked_sub(1)
-                    .is_some_and(|i| !toc.tracks[i].data);
+                    .is_some_and(|i| !toc.tracks()[i].data);
             return Ok(false);
         }
         if self.nibble == 0 {
@@ -1215,7 +833,7 @@ impl Cdd {
                     self.packet[9] = 15;
                     self.audio = false;
                 } else if valid
-                    && toc.tracks.is_empty()
+                    && toc.tracks().is_empty()
                     && (matches!(op, 0..=2) || op == 0xa && self.state != 5)
                 {
                     if self.state != 5 {
@@ -1256,7 +874,7 @@ impl Cdd {
         self.nibble = (self.nibble + 1) % 10;
         let spacing = if self.nibble == 0 {
             self.receiving = false;
-            if self.commanded && toc.tracks.is_empty() && self.packet[0] == 0 {
+            if self.commanded && toc.tracks().is_empty() && self.packet[0] == 0 {
                 self.packet[0] = 11;
                 self.packet[9] = checksum(&self.packet);
             }
@@ -1276,7 +894,7 @@ impl Cdd {
             2 if self.seek_left == 1 && self.after_seek == 1 => self.target,
             _ => return None,
         };
-        (pos < toc.lead_out).then_some(pos)
+        (pos < toc.lead_out()).then_some(pos)
     }
     pub(super) fn deadline(&self) -> Option<u64> {
         match (self.sector, self.next) {
@@ -1340,7 +958,7 @@ impl Cdd {
             deemphasis: 0,
             gain_target: 1024,
             nibble: 0,
-            state: if toc.tracks.is_empty() { 11 } else { 9 },
+            state: if toc.tracks().is_empty() { 11 } else { 9 },
             format: 0,
             track_query: 0,
             pos: 150,
@@ -1603,25 +1221,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn admission_requires_materialized_initial_pregap() {
-        let error = CdToc::try_new(
-            alloc::vec![CdTrack {
-                start: 150,
-                index_one: 150,
-                data: true
-            }]
-            .into_boxed_slice(),
-            200,
-        )
-        .err()
-        .unwrap();
-        assert_eq!(
-            error,
-            "first track must start at frame 0; materialize the initial pregap"
-        );
-    }
-
     /// One data track whose lead-out lies beyond every BCD bound under test.
     fn long_toc() -> CdToc {
         let track = CdTrack {
@@ -1770,7 +1369,7 @@ mod tests {
         drive.format = 3;
         drive.report(&second).unwrap();
         let mut expected = [0; 6];
-        msf(&mut expected, second.lead_out);
+        msf(&mut expected, second.lead_out());
         assert_eq!(drive.packet[2..8], expected);
         drive.tray(&second, true);
         drive.tray(&CdToc::default(), false);
@@ -2132,37 +1731,42 @@ mod tests {
     #[test]
     fn ngcd_admission_rejects_a_noncanonical_program_origin() {
         use crate::ngcd::{Disc, DiscAdmissionError};
+        use crate::{CdIndex, CdLayout, CdRawStatus, CdSession, CdTrackExtent};
+        use alloc::{boxed::Box, sync::Arc};
         let track = CdTrack {
             start: 0,
-            index_one: 150,
+            index_one: 151,
             data: false,
         };
-        let mut media = CdMedia::try_new(Box::new([track]), 152).unwrap();
-        // Exercise the NGCD boundary independently of the shared constructor.
-        media.tracks[0].index_one = 151;
+        // The shared layout constructor admits this origin; NGCD must not.
+        let layout = CdLayout::new(
+            Box::new([CdSession {
+                first_track: 1,
+                last_track: 1,
+                start: 0,
+                lead_out: 152,
+            }]),
+            Box::new([CdTrackExtent {
+                start: 0,
+                stored_start: 0,
+                index_one: 151,
+                program_end: 152,
+                raw_program_end: 152,
+                end: 152,
+                indices: Box::new([CdIndex {
+                    number: 1,
+                    absolute: 151,
+                }]),
+                stored_pregap: CdRawStatus::Stored,
+                virtual_pregap: CdRawStatus::Synthesized,
+            }]),
+        )
+        .unwrap();
+        let media = CdMedia::with_layout(Box::new([track]), Arc::new(layout)).unwrap();
         assert!(matches!(
             Disc::new(media),
             Err(DiscAdmissionError::ProgramOrigin { absolute: 151 })
         ));
-    }
-
-    /// Track 1 starts its program at INDEX 01 = 00:02:00, INDEX 00 never
-    /// follows INDEX 01, and each INDEX 01 precedes the next track and the
-    /// lead-out.
-    #[test]
-    fn toc_rejects_inconsistent_layouts() {
-        let t = |start, index_one| CdTrack {
-            start,
-            index_one,
-            data: true,
-        };
-        let toc =
-            |tracks: alloc::vec::Vec<CdTrack>, end| CdToc::new(tracks.into_boxed_slice(), end);
-        assert!(toc(alloc::vec![t(0, 150), t(158, 160)], 170).is_some());
-        assert!(toc(alloc::vec![t(0, 151)], 170).is_none());
-        assert!(toc(alloc::vec![t(0, 150), t(161, 160)], 170).is_none());
-        assert!(toc(alloc::vec![t(0, 150), t(150, 160)], 170).is_none());
-        assert!(toc(alloc::vec![t(0, 150), t(158, 170)], 170).is_none());
     }
 }
 

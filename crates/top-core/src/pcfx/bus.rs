@@ -6,6 +6,7 @@ use alloc::boxed::Box;
 
 use top_bus::{PcfxBusRegion, PcfxStorage};
 use top_huc6270::Vdc;
+use top_huc6272::SCSI_PUMP_CLOCKS;
 use top_hucpsg::Psg;
 use top_state::{MemBlock, Pod};
 use top_time::PcfxTimebase;
@@ -281,14 +282,19 @@ impl BoardBus {
         (data, wait)
     }
 
-    /// Whether KING and the drive only count clocks, and for how many.
-    pub fn king_quiet_clocks(&mut self) -> u32 {
-        let target = top_huc6272::bus::ScsiBus::target(&self.drive.bus());
-        if self.king.board_quiet(target) {
-            self.drive.chip.quiet_clocks()
-        } else {
-            0
+    /// For how many clocks from `at` KING and the drive only count.
+    pub fn king_quiet_clocks(&mut self, at: u64) -> u32 {
+        let drive = self.drive.chip.quiet_clocks();
+        if drive == 0 {
+            return 0;
         }
+        let target = top_huc6272::bus::ScsiBus::target(&self.drive.bus());
+        let clock = (at - self.video.reset) / PcfxTimebase::CLOCK;
+        let [phase, ..] = (clock % u64::from(SCSI_PUMP_CLOCKS)).to_le_bytes();
+        let pump = (SCSI_PUMP_CLOCKS - u16::from(phase)) % SCSI_PUMP_CLOCKS;
+        self.king
+            .board_quiet_clocks(target, self.video.position(at), pump)
+            .min(drive)
     }
 
     pub fn validate_receipt(

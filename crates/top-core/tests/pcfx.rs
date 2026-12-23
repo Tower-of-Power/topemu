@@ -965,32 +965,65 @@ fn fxga_upload_runs_the_last_image_and_fills_unbacked_ram() {
 }
 
 /// Observes without stopping, which keeps the board on its per-clock path.
-struct Watcher;
+struct Watcher {
+    traps: u32,
+}
 
 impl Observer for Watcher {
     type Reason = ();
     const ENABLED: bool = true;
 
     fn event(&mut self, _: u8, _: &Event) {}
-    fn apply(&mut self, _: u16, _: &Apply) {}
+    fn apply(&mut self, resource: u16, effect: &Apply) {
+        if resource == debug::CPU_EXCEPTION && effect.written == 0xffc0 {
+            self.traps += 1;
+        }
+    }
 
     fn probe(&mut self, _: &ProbeEvent, _: bool) -> Flow<()> {
         Flow::Continue
     }
 }
 
-/// A loop over DRAM that reads the KING and VDC-A status ports on each turn,
-/// with both VDCs, the timer, the PSG and an ADPCM stream running.
-fn boot_busy() -> System<Pcfx> {
+/// How the program of [`boot_busy`] sets the CPU up.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Setup {
+    Uncached,
+    Cached,
+    /// The address trap is on and never matches.
+    TrapArmed,
+    /// The loop's branch traps, and the handler starts the program again.
+    TrapTaken,
+}
+
+/// A loop over DRAM and KRAM that reads the KING and VDC-A status ports on each
+/// turn, with both VDCs, the timer, the PSG and an ADPCM stream running.
+fn boot_busy(cpu: Setup) -> System<Pcfx> {
     let mut asm = fixture::Asm::new();
+    asm.op32(0x28, 0, 6, if cpu == Setup::Uncached { 0 } else { 2 }); // MOVEA: ICE.
+    asm.op16(0x1c, 24, 6); // LDSR: CHCW.
+    if matches!(cpu, Setup::TrapArmed | Setup::TrapTaken) {
+        // The loop's branch, or the reset value that nothing here runs.
+        let branch = if cpu == Setup::TrapTaken { 64 } else { 0 };
+        asm.op32(0x2f, 0, 7, 0xfff0); // MOVHI: the BIOS.
+        asm.op32(0x28, 7, 7, branch); // MOVEA
+        asm.op16(0x1c, 25, 7); // LDSR: ADTRE.
+        asm.op32(0x28, 0, 7, 0x3000); // MOVEA: AE and ID.
+        asm.op16(0x1c, 5, 7); // LDSR: PSW.
+    }
     asm.op32(0x28, 0, 1, 0x1000); // MOVEA: DRAM pointer.
+    asm.op32(0x28, 0, 8, 0x0e); // MOVEA: the KRAM data port.
     let top = asm.offset();
     asm.op16(0x11, 1, 2); // ADD
     asm.op32(0x37, 1, 2, 0); // ST.W
     asm.op32(0x33, 1, 3, 0); // LD.W
     asm.op32(0x39, 0, 4, 0x600); // IN.H: KING.
+    asm.op32(0x3d, 0, 8, 0x600); // OUT.H
+    asm.op32(0x3d, 0, 2, 0x604); // OUT.H: a posted KRAM write.
+    asm.op32(0x39, 0, 9, 0x604); // IN.H: a KRAM read that waits for both.
     asm.op32(0x37, 1, 3, 0x0ff8); // ST.W in the next DRAM page.
     asm.op32(0x39, 0, 5, 0x400); // IN.H: VDC-A, which drops its IRQ.
+    assert!(cpu != Setup::TrapTaken || asm.offset() == 64);
     asm.branch(
         5,
         i16::try_from(top).unwrap() - i16::try_from(asm.offset()).unwrap(),
@@ -1048,7 +1081,26 @@ fn boot_busy() -> System<Pcfx> {
 }
 
 #[test]
-fn coasting_equals_visiting_every_clock() {
+fn coasting_equals_visiting_every_clock_uncached() {
+    coast_against_every_clock(Setup::Uncached);
+}
+
+#[test]
+fn coasting_equals_visiting_every_clock_cached() {
+    coast_against_every_clock(Setup::Cached);
+}
+
+#[test]
+fn coasting_equals_visiting_every_clock_with_the_trap_armed() {
+    coast_against_every_clock(Setup::TrapArmed);
+}
+
+#[test]
+fn coasting_equals_visiting_every_clock_with_the_trap_taken() {
+    coast_against_every_clock(Setup::TrapTaken);
+}
+
+fn coast_against_every_clock(cpu: Setup) {
     let saved = |core: &System<Pcfx>| {
         let mut tools = core.pcfx_file_tools().unwrap();
         let mut image = vec![0; tools.bound];
@@ -1056,10 +1108,10 @@ fn coasting_equals_visiting_every_clock() {
         image.truncate(len);
         image
     };
-    let (mut fast, mut exact) = (boot_busy(), boot_busy());
+    let (mut fast, mut exact) = (boot_busy(cpu), boot_busy(cpu));
     assert_eq!(saved(&fast), saved(&exact));
     let (mut heard, mut expected) = (Pcm::default(), Pcm::default());
-    let mut watch = Inspect::trace(Watcher, TableKind::Exact);
+    let mut watch = Inspect::trace(Watcher { traps: 0 }, TableKind::Exact);
     let mut edge = fast.cut().edge;
     // Cuts off the clock grid, from a few clocks to several lines apart.
     for step in [1, 7, 97, 1009, 4099, 20_011, 65_537]
@@ -1077,8 +1129,12 @@ fn coasting_equals_visiting_every_clock() {
             exact.run_pcfx_with_output(&mut watch, cut, &mut expected),
             RunOutcome::Reached(cut)
         );
-        assert!(saved(&fast) == saved(&exact), "state at edge {edge}");
+        assert!(
+            saved(&fast) == saved(&exact),
+            "{cpu:?}, state at edge {edge}"
+        );
     }
+    assert_eq!(watch.obs.traps > 0, cpu == Setup::TrapTaken);
     assert_eq!(heard.0, expected.0);
     assert!(heard.0.iter().any(|&pair| pair != [0; 2]));
 }

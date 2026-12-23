@@ -12,13 +12,14 @@ use top_bus::{
     Size,
     av::{FrameSink, PcmBatch, PixelCode, Span},
 };
+use top_gba::link_cable::{BAUD, Cable, FRAME_BITS, Round};
 use top_state::{MachineIdentity, MemBlock, Pod, StateError, Stateful, Synced, file};
 use top_time::{DomainId, Time};
 
 use super::{
     GBA_BEHAVIOR_EPOCH, GbaConfig, GbaConfigError, GbaCut, GbaIdentity, GbaInputEvent, InputError,
     RunError, SeatId, SioPins, SioSignals, System,
-    board::{self, Machine},
+    board::{self, Lead, Machine, Overwritten},
     queue_seat_input,
     sio::Mode,
     state::Scalars,
@@ -27,6 +28,7 @@ use crate::exec::{Composition, Exec, Execution, ResourceTable, TableKind, static
 
 mod state;
 pub use state::{GbaLinkFileTools, GbaLinkSlot, gba_link_layout};
+pub use top_gba::link_cable::GbaLinkTopology;
 
 const MAX_SEATS: usize = 4;
 pub const GBA_LINK_TAG: [u8; 4] = *b"GBLK";
@@ -37,18 +39,6 @@ static TABLE: &ResourceTable = static_table!(ResourceTable::exact::<
     { board::MASTER_COUNT },
     { crate::exec::Resource::Global as usize + 1 },
 >(|seed| seed ^ 0x4742_4c4b_0001_0001));
-
-/// Routing of Normal / General-purpose data pins.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(u8)]
-pub enum GbaLinkTopology {
-    /// Each end receives the other end's SO. Requires two seats.
-    #[default]
-    Crossed,
-    /// Seat zero's SI is grounded in Normal mode. Each following seat
-    /// receives its predecessor's SO.
-    Chain,
-}
 
 pub struct GbaLinkConfig {
     pub instance: NonZeroU64,
@@ -107,88 +97,6 @@ impl FrameSink for SeatOutput<'_> {
     }
 }
 
-const BAUD: [u64; 4] = [9_600, 38_400, 57_600, 115_200];
-const BUDGET: [[u64; 4]; 4] = [
-    [31_976, 63_427, 94_884, 125_829],
-    [8_378, 16_241, 24_104, 31_457],
-    [5_750, 10_998, 16_241, 20_972],
-    [3_140, 5_755, 8_376, 10_486],
-];
-const FRAME_BITS: u8 = 18;
-
-/// Parent oscillator continuation. The next edge is derived from the exact
-/// bit index and baud, so fractional phase survives cuts and STOP.
-#[derive(Clone, Copy, Default, Pod)]
-struct Round {
-    #[id(1)]
-    start: u64,
-    #[id(2)]
-    baud: u8,
-    #[id(3)]
-    bit: u8,
-    #[id(4)]
-    children_busy: bool,
-    #[id(5)]
-    send: u16,
-    #[id(6)]
-    recv: u16,
-    #[id(7)]
-    error: bool,
-}
-
-impl Round {
-    fn bit_edge(self, bit: u8, seats: u8) -> u64 {
-        let total = seats * FRAME_BITS;
-        let budget = BUDGET[usize::from(self.baud)][usize::from(seats - 1)];
-        if bit == total {
-            return self.start.saturating_add(budget);
-        }
-        let cycles = |n| u64::from(n) * 16_777_216 / BAUD[usize::from(self.baud)];
-        let slack = budget.saturating_sub(cycles(total));
-        let gaps = u64::from(bit / FRAME_BITS);
-        self.start
-            .saturating_add(cycles(bit) + slack * gaps / u64::from(seats))
-    }
-
-    fn next(self, seats: u8) -> u64 {
-        if self.children_busy {
-            self.bit_edge(self.bit + 1, seats)
-        } else {
-            self.start.saturating_add(3)
-        }
-    }
-
-    const fn slot(self) -> usize {
-        (self.bit / FRAME_BITS) as usize
-    }
-
-    fn sd(self) -> bool {
-        match self.bit % FRAME_BITS {
-            0 => false,
-            17 => true,
-            bit => self.send & (1 << (bit - 1)) != 0,
-        }
-    }
-
-    fn sample(&mut self, sd: bool) {
-        match self.bit % FRAME_BITS {
-            0 => self.error |= sd,
-            17 => self.error |= !sd,
-            bit => self.recv |= u16::from(sd) << (bit - 1),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Pod)]
-struct Cable {
-    #[id(1)]
-    count: u8,
-    #[id(2)]
-    topology: u8,
-    #[id(3)]
-    round: Option<Round>,
-}
-
 #[derive(Clone, Copy, Pod)]
 pub struct GbaLinkScalars {
     #[id(1)]
@@ -208,6 +116,8 @@ pub struct GbaLinkMachine {
     config: MountedLink,
     cable: Cable,
     fingerprint: [u8; 16],
+    /// RAM overwritten by each seat's current lead. Empty between runs.
+    undo: [Vec<Overwritten>; MAX_SEATS],
 }
 
 pub struct GbaLink;
@@ -230,6 +140,7 @@ impl Composition for GbaLink {
 
     fn run<X: Exec>(m: &mut Self::Machine, exec: &mut Execution<'_, X>, _: u64) {
         loop {
+            m.run_quiet(exec.target, &mut ());
             let at = m.next();
             exec.check_frontier(at.min(exec.target));
             if at >= exec.target {
@@ -433,6 +344,124 @@ impl GbaLinkMachine {
         }
     }
 
+    /// Run the edges before `limit` on which no seat's devices and no wire
+    /// act. See `gba/quiet.rs`.
+    ///
+    /// Until a seat stores to an I/O register the others cannot notice it, so
+    /// each seat runs ahead on its own memory. The seats with the least
+    /// progress act next. When one of them is about to store, the seats ahead
+    /// fall back to that edge, which all of them then take together.
+    fn run_quiet(&mut self, limit: u64, out: &mut dyn GbaLinkOutput) {
+        let edge = |seat: &Machine| seat.firmware.power.next(seat.board.tick);
+        let first = edge(&self.seats[0]);
+        if self.seats.iter().any(|seat| edge(seat) != first)
+            || self.cable.round.is_none()
+                && self.seats.iter().any(|seat| seat.devices.sio.multi_busy())
+        {
+            return;
+        }
+        let wire = self
+            .cable
+            .round
+            .map_or(u64::MAX, |round| round.next(self.cable.count))
+            .saturating_sub(self.seats[0].board.tick);
+        let mut left = self.seats.iter().fold(wire, |left, seat| {
+            left.min(seat.quiet_end(limit).saturating_sub(seat.board.tick))
+        });
+        if left == 0 {
+            return;
+        }
+        let count = self.seats.len();
+        let mut starts = [0; MAX_SEATS];
+        let mut deadlines = [None; MAX_SEATS];
+        for (i, seat) in self.seats.iter().enumerate() {
+            starts[i] = seat.board.tick;
+            deadlines[i] = seat.devices.cart.next_deadline();
+        }
+        let mut leads = [const { None }; MAX_SEATS];
+        loop {
+            let at = self
+                .seats
+                .iter()
+                .zip(starts)
+                .map(|(seat, start)| seat.board.tick - start)
+                .min()
+                .unwrap_or(left);
+            if at >= left {
+                break;
+            }
+            let behind = |seat: &Machine, i: usize| seat.board.tick == starts[i] + at;
+            if (0..count).any(|i| behind(&self.seats[i], i) && self.seats[i].stores_io()) {
+                self.fall_back(&starts, &leads, at);
+                self.quiet_edge(out);
+                break;
+            }
+            for i in 0..count {
+                let seat = &mut self.seats[i];
+                if !behind(seat, i) {
+                    continue;
+                }
+                let end = starts[i] + left;
+                self.undo[i].clear();
+                let lead = seat.lead();
+                if seat.advance_alone(end, &mut self.undo[i]) {
+                    leads[i] = Some(lead);
+                } else {
+                    let (phase, _) = seat.quiet_bus(&mut SeatOutput {
+                        seat: seat_id(i),
+                        out,
+                    });
+                    seat.finish_edge(&phase, &mut None);
+                }
+                if !seat.stays_quiet(deadlines[i]) {
+                    // The next edge needs every seat.
+                    left = seat.board.tick - starts[i];
+                }
+            }
+        }
+        self.fall_back(&starts, &leads, left);
+        for (i, seat) in self.seats.iter_mut().enumerate() {
+            seat.settle(&mut SeatOutput {
+                seat: seat_id(i),
+                out,
+            });
+        }
+    }
+
+    /// Take the seats that ran past `at` back to it.
+    fn fall_back(&mut self, starts: &[u64; MAX_SEATS], leads: &[Option<Lead>; MAX_SEATS], at: u64) {
+        for (i, seat) in self.seats.iter_mut().enumerate() {
+            let end = starts[i] + at;
+            if seat.board.tick > end {
+                if let Some(lead) = &leads[i] {
+                    seat.fall_back(lead, &mut self.undo[i], end);
+                }
+            }
+        }
+    }
+
+    /// One bus edge of every seat, with the wires but no other device.
+    fn quiet_edge(&mut self, out: &mut dyn GbaLinkOutput) {
+        let mut phases = [const { None }; MAX_SEATS];
+        for (i, seat) in self.seats.iter_mut().enumerate() {
+            let mut out = SeatOutput {
+                seat: seat_id(i),
+                out,
+            };
+            phases[i] = Some(seat.quiet_bus(&mut out).0);
+        }
+        let seat = &self.seats[0];
+        let edge = seat.firmware.power.next(seat.board.tick);
+        let round = self.bus_wires(edge);
+        let writes = self.resolve::<false>(edge, false);
+        for (i, seat) in self.seats.iter_mut().enumerate() {
+            if let Some(phase) = &phases[i] {
+                seat.post_sio(edge, combine(round[i], writes[i]), phase.oscillator);
+                seat.finish_edge(phase, &mut None);
+            }
+        }
+    }
+
     fn step<const REVERSE: bool>(&mut self, edge: u64, out: &mut dyn GbaLinkOutput) {
         let count = self.seats.len();
         let mut cart_irqs = [0; MAX_SEATS];
@@ -560,6 +589,7 @@ impl System<GbaLink> {
             cable,
             fingerprint,
             seats,
+            undo: Default::default(),
         };
         let mut synced = Synced::new(
             machine,
@@ -727,7 +757,6 @@ impl System<GbaLink> {
         let machine = &mut self.machine.sys;
         loop {
             let anchor = &machine.seats[0];
-            let edge = machine.next();
             let boundary = anchor
                 .firmware
                 .power
@@ -739,6 +768,8 @@ impl System<GbaLink> {
                 ceiling.edge()
             };
             let end = limit.edge().min(target);
+            machine.run_quiet(end, out);
+            let edge = machine.next();
             if edge >= end {
                 let cut = GbaCut::new(end);
                 self.machine.set_cut(cut.into());

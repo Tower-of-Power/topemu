@@ -31,7 +31,7 @@
 //!    `crates/top-core/src/nes/dma.rs:212-300`,
 //!    `crates/top-core/src/nes/machine.rs:515-585`.
 //! 2. `crates/top-cart/src/nes/{n163,vrc6,fds,mmc5}.rs`,
-//!    `crates/top-core/src/nes/{sunsoft5b,vrc7_audio}.rs`.
+//!    `crates/top-nes/src/{sunsoft5b,vrc7_audio}.rs`.
 
 use top_apu::{ApuDebugSnapshot, ExpansionAudioRouting, NesMixerRevision, mix_versioned};
 use top_cart::nes::mmc5::mix_mmc5_audio;

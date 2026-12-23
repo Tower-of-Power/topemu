@@ -2,7 +2,7 @@
 system: gba
 component: "How do prohibited OBJ mode 3 and shape 3 affect draw and evaluation"
 question: "How do prohibited OBJ mode 3 and shape 3 affect draw and evaluation?"
-impact: unrated
+impact: low
 filed_from: "S-GBA-PPU (#468)"
 ---
 # U-2635 — How do prohibited OBJ mode 3 and shape 3 affect draw and evaluation

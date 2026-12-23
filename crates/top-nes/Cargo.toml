@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-nes"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "NES and Famicom family hardware modules for TopEmu"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-6502 = { path = "../top-6502" }
+top-apu = { path = "../top-apu" }
+top-ay = { path = "../top-ay" }
+top-bus = { path = "../top-bus" }
+top-cart = { path = "../top-cart", default-features = false }
+top-cheats = { path = "../top-cheats" }
+top-io = { path = "../top-io" }
+top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
+top-ym2413 = { path = "../top-ym2413" }
+
+[package.metadata.top-arch]
+layer = "family"
+deps = ["top-6502", "top-apu", "top-ay", "top-cart", "top-io", "top-ym2413"]

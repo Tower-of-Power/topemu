@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Jerry UART launch and baud-change phase"
 question: "When does an idle holding register launch a character, and can a new divider change a character in flight?"
 impact: low

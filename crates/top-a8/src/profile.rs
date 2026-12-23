@@ -3,7 +3,7 @@
 //!
 //! The model fixes the ROM sockets, controller jacks, reset circuit and bus
 //! pull-ups. Video standard and fitted RAM are independent launch inputs.
-//! See ADR-0039 §§1–3, 5 and the board table in `top-core/src/a8/mod.rs`.
+//! See ADR-0039 §§1–3, 5 and the board table in `top-machine-a8/src/lib.rs`.
 //! The 65XE and 800XE pull-up population remains provisional (U-3301).
 
 use core::{fmt, str::FromStr};

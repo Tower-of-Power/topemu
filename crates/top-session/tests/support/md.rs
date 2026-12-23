@@ -1520,7 +1520,7 @@ fn pbc_mode4_needs_no_registered_hack() {
     let rom = [0x3e, 4, 0xd3, 0xbf, 0x3e, 0x80, 0xd3, 0xbf, 0x76];
     assert_eq!(settings.value("HACK-0012"), None);
     assert_eq!(settings.value("HACK-0013"), None);
-    assert_eq!(MdSettings::default().value("HACK-0013"), Some("on"));
+    assert_eq!(MdSettings::default().value("HACK-0013"), Some("off"));
     for strict in ["off", "on"] {
         settings.select("md_strict_video", strict).unwrap();
         let mut session = settings

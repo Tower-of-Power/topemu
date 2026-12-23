@@ -122,6 +122,10 @@ impl Serial {
         }
     }
 
+    pub(crate) const fn quiet_without_pulses(&self, skctl: u8) -> bool {
+        self.tx_rising == 0 || in_init(skctl)
+    }
+
     pub(crate) fn clock(
         &mut self,
         pulses: [bool; 4],
@@ -130,7 +134,9 @@ impl Serial {
         skstat: &mut u8,
         irqen: u8,
     ) -> bool {
-        if !in_init(skctl) {
+        // Mode zero has no internal source, but a loaded transmit pipeline can still drain.
+        if (self.tx_rising != 0 || skctl & 0x70 != 0 && (pulses[1] || pulses[3])) && !in_init(skctl)
+        {
             self.clock_internal(pulses, skctl, irqst, skstat, irqen);
         }
         let resync = skctl & TWO_TONE != 0
@@ -235,5 +241,32 @@ impl Serial {
 
     pub(crate) const fn valid(&self) -> bool {
         self.tx_cell <= 10 && self.rx_cell <= 9 && self.tx_rising <= 3 && self.pins < 128
+    }
+}
+
+#[cfg(test)]
+mod reference {
+    use super::*;
+
+    impl Serial {
+        pub(crate) fn reference_clock(
+            &mut self,
+            pulses: [bool; 4],
+            skctl: u8,
+            irqst: &mut u8,
+            skstat: &mut u8,
+            irqen: u8,
+        ) -> bool {
+            if !in_init(skctl) {
+                self.clock_internal(pulses, skctl, irqst, skstat, irqen);
+            }
+            let resync = skctl & TWO_TONE != 0
+                && (pulses[1]
+                    || (pulses[0] && skctl & FORCE_BREAK == 0 && self.pins & TX_BIT != 0));
+            if resync {
+                self.pins ^= TWO_TONE_CLOCK;
+            }
+            resync
+        }
     }
 }

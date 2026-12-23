@@ -261,3 +261,15 @@ fn splits_and_restores_do_not_move_any_edge() {
     }
     assert_eq!(split, whole);
 }
+
+#[test]
+fn a_powered_state_stays_valid_at_every_tick() {
+    let mut apu = AgbApu::power_on([[0; 16]; 2]);
+    AgbApu::validate(&apu, &()).unwrap();
+    apu.write_reg(0x84, 0x80);
+    AgbApu::validate(&apu, &()).unwrap();
+    for tick in 0..40_000 {
+        apu.advance(1);
+        assert!(AgbApu::validate(&apu, &()).is_ok(), "tick {tick}: {apu:?}");
+    }
+}

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Controller jacks and the drive they put on the pot lines (board notes
-//! 6–10, ADR-0036 §3 and §6).
+//! 6–10, ADR-0036 §3 and §6). The devices are in `top_a5200::controller`.
 //!
 //! POKEY integrates charge once per input clock, at phi2. A change of
 //! drive between two input clocks splits that step at its timestamp: the
@@ -8,53 +8,12 @@
 //! hands POKEY the mean rate of that single step and restores the plain
 //! rate after the clock.
 
+pub use top_a5200::controller::Device;
+use top_a5200::controller::{Pad, charge_rate, cx52_count, cx53_count};
 use top_pokey::PotInput;
 use top_state::Pod;
 
-use super::state::Pad;
 use super::{COLOUR_TICKS, Config, Machine, SLOT_TICKS};
-
-/// What is plugged into one jack, fixed at cold entry.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(u8)]
-pub enum Device {
-    /// Open pot lines, no keys and an idle trigger.
-    Disconnected = 0,
-    /// The stock analog joystick with its keypad.
-    #[default]
-    Cx52 = 1,
-    /// The CX53 Trak-Ball, with the same keypad and buttons.
-    Trackball = 2,
-    /// Wico Command Control: an analog stick with the CX52's board signals.
-    Wico = 3,
-    /// Masterplay with a digital joystick: the CX52's board signals with
-    /// three positions per axis (U-1950).
-    Masterplay = 4,
-}
-
-impl Device {
-    /// Whether the jack's pots follow a stick on the `CONSOL[2]` supply.
-    const fn is_stick(self) -> bool {
-        matches!(self, Self::Cx52 | Self::Wico | Self::Masterplay)
-    }
-
-    /// Whether the device can put these guest positions on its pot lines. A
-    /// digital stick has its two ends, 0 and 255, and the centre, 128.
-    pub(super) const fn produces(self, axes: [u8; 2]) -> bool {
-        let [x, y] = axes;
-        !matches!(self, Self::Masterplay)
-            || (matches!(x, 0 | 128 | 255) && matches!(y, 0 | 128 | 255))
-    }
-
-    /// The adapter in front of the CX52 signals, as two identity bits.
-    const fn adapter_code(self) -> u8 {
-        match self {
-            Self::Wico => 1,
-            Self::Masterplay => 2,
-            Self::Disconnected | Self::Cx52 | Self::Trackball => 0,
-        }
-    }
-}
 
 impl Config {
     /// The device on a zero-based jack. Jacks the board lacks are empty.
@@ -106,6 +65,10 @@ impl PotDrive {
         done: 0,
     };
 
+    pub(super) const fn has_split(&self) -> bool {
+        self.done != 0
+    }
+
     pub(super) fn valid(&self, config: Config, pads: &[Pad; 4], consol: Option<u8>) -> bool {
         u64::from(self.done) < SLOT_TICKS
             && self.rate == pot_rates(config, pads, consol)
@@ -122,25 +85,6 @@ impl PotDrive {
 pub(super) const fn since_input_clock(at: u64) -> u8 {
     let [ticks, ..] = ((at % SLOT_TICKS + COLOUR_TICKS) % SLOT_TICKS).to_le_bytes();
     ticks
-}
-
-/// The rate that latches `count` in a slow scan.
-fn charge_rate(count: u32) -> u32 {
-    match PotInput::from_position(count << 16) {
-        PotInput::Charge(rate) => rate,
-        _ => 0,
-    }
-}
-
-/// Guest position 0–255 across the stick's 1–227 counts, rounded to nearest.
-fn cx52_count(position: u8) -> u32 {
-    1 + (u32::from(position) * 226 + 127) / 255
-}
-
-/// One motion unit moves the target one count from its centre, within the
-/// circuit's range (U-1949).
-fn cx53_count(motion: i16) -> u32 {
-    (114 + i32::from(motion)).clamp(38, 189).unsigned_abs()
 }
 
 /// The charge rate of every line for these pins. `CONSOL[2]` feeds the

@@ -48,7 +48,11 @@ impl GbaCpu {
                 } else {
                     let reg = c.list.trailing_zeros() as u8;
                     let value = match reg {
-                        15 => self.s.regs.r[15].wrapping_add(self.width()),
+                        // A base written back to R15 is stored as written.
+                        15 => self
+                            .s
+                            .pc_writeback
+                            .unwrap_or_else(|| self.s.regs.r[15].wrapping_add(self.width())),
                         _ if c.block & USER != 0 => self.user_read(reg),
                         _ => self.reg(reg),
                     };
@@ -107,7 +111,10 @@ impl GbaCpu {
     fn commit_writeback(&mut self) {
         if let Some(wb) = self.s.cont.writeback.take() {
             if wb.reg == 15 {
-                self.s.pc_writeback = Some(wb.value.wrapping_add(4));
+                // A single transfer branches one word past the written base;
+                // a block transfer branches to the base itself.
+                let single = !matches!(self.s.cont.body, Body::Block);
+                self.s.pc_writeback = Some(wb.value.wrapping_add(4 * u32::from(single)));
             } else if self.s.cont.block & USER != 0 {
                 self.user_write(wb.reg, wb.value);
             } else {
@@ -212,7 +219,7 @@ impl GbaCpu {
                 if c.body == Body::MultiplyLong {
                     let hi = c.rd_hi;
                     if c.rd != hi {
-                        self.reg_write(c.rd, c.result);
+                        self.result(c.rd, c.result);
                     }
                     self.result(hi, c.second_result);
                 } else {

@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "OP scaling"
 question: "Which FIRSTPIX and remainder phases apply at clipping, zero scale and scaled RGB24?"
 impact: medium

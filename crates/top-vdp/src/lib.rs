@@ -258,7 +258,7 @@
 //!
 //! A register write is a word store to the control port whose top two bits are `10`:
 //!
-//! ```
+//! ```text
 //! bit 15 14 | 13 | 12 11 10 9 8 | 7 6 5 4 3 2 1 0
 //!     1  0  |  x |   register    |      data
 //! ```
@@ -410,7 +410,7 @@
 //! register map, not source-derived pseudocode. `s` is log2 of the row stride in
 //! entries, `X` and `Y` are masks on cell coordinates. Addresses are byte addresses.
 //!
-//! ```
+//! ```text
 //! column = x AND X
 //! row = y AND Y
 //! offset = 2 * ((row * 2^s) + column)
@@ -1498,11 +1498,11 @@ impl Scalars {
     }
 
     /// Whether the Z80 INT line can stand asserted at this raster position.
-    /// The line rises at H=1 of the first blank line and falls at the next
-    /// V counter step (`Raster::z80_vint_edge`, `Raster::z80_vint_end`:
-    /// the step and the fall use one width, so they share a dot). While it
-    /// stands, V therefore still holds the first blank line, 192, 224 or 240,
-    /// whatever the mode registers have done since.
+    /// The line rises at H=1 of the first blank line and falls no later than
+    /// the next V counter step (`Raster::z80_vint_edge`,
+    /// `Raster::z80_vint_end`). While it stands, V therefore still holds the
+    /// first blank line, 192, 224 or 240, whatever the mode registers have
+    /// done since.
     #[must_use]
     pub const fn z80_int_may_stand(&self) -> bool {
         matches!(self.v, 192 | 224 | 240)
@@ -1556,6 +1556,23 @@ impl Raster {
 
     pub(crate) const fn mode4(&self) -> bool {
         self.state.reg[0] & 4 != 0 && self.state.reg[1] & 4 == 0
+    }
+
+    /// The port rules follow M5 alone (`mode4.rs`, native ports).
+    pub(crate) const fn mode5(&self) -> bool {
+        self.state.reg[1] & 4 != 0
+    }
+
+    /// Internal H at which V increments.
+    #[inline]
+    pub(crate) fn v_step(&self) -> u16 {
+        if self.mode4() {
+            mode4::NATIVE_V_STEP
+        } else if self.width() == Width::H32 {
+            0x10a
+        } else {
+            0x14a
+        }
     }
 
     fn clock_select(&self) -> u8 {
@@ -1619,7 +1636,17 @@ impl Raster {
         }
     }
     pub fn write_control(&mut self, word: u16) -> Control {
-        if self.state.second {
+        if !self.mode5() && word >> 14 != 2 {
+            // One word is the whole command. CD5 belongs to a running DMA.
+            self.state.second = false;
+            self.state.address = u32::from(word & 0x3fff);
+            self.state.code = (self.state.code & 0x20) | word.to_be_bytes()[0] >> 6;
+            return Control::Command {
+                address: self.state.address,
+                code: self.state.code,
+            };
+        }
+        if self.mode5() && self.state.second {
             self.state.second = false;
             self.state.address = (self.state.address & 0x3fff) | (u32::from(word & 7) << 14);
             let mask = if self.state.reg[1] & 16 != 0 {
@@ -1664,6 +1691,11 @@ impl Raster {
             }
         }
         self.state.reg[index] = data;
+        if !self.mode5() {
+            self.state.second = false;
+            self.state.address &= 0x3fff;
+            self.state.code &= 0x23;
+        }
         Control::Register
     }
 
@@ -1741,9 +1773,9 @@ impl Raster {
     /// Advance to the next pixel edge; the H40 hole has two single-pixel external counts.
     #[inline]
     pub fn tick_pixel(&mut self) {
-        let (jump_from, jump_to, v_step) = match self.width() {
-            Width::H32 => (0x127, 0x1d2, 0x10a),
-            Width::H40 => (0x16c, 0x1c9, 0x14a),
+        let (jump_from, jump_to) = match self.width() {
+            Width::H32 => (0x127, 0x1d2),
+            Width::H40 => (0x16c, 0x1c9),
         };
         let h = if self.state.h == jump_from
             || (self.mode4() && (jump_from..jump_to).contains(&self.state.h))
@@ -1755,7 +1787,7 @@ impl Raster {
         self.state.h = h;
         // The V step, VINT (0x000→0x001) and the odd toggle (0x001→0x002) are
         // the only per-pixel events; every other pixel only moves H.
-        if h == v_step {
+        if h == self.v_step() {
             self.advance_line();
         } else if matches!(h, 1 | 2) {
             self.first_blank_events(h);
@@ -1773,12 +1805,7 @@ impl Raster {
     /// Only these dot transitions can change V, vertical blank or pending IRQs.
     #[must_use]
     pub fn observation_transition_due(&self) -> bool {
-        self.state.h == 0
-            || self.state.h
-                == match self.width() {
-                    Width::H32 => 0x109,
-                    Width::H40 => 0x149,
-                }
+        self.state.h == 0 || self.state.h == self.v_step() - 1
     }
     #[must_use]
     pub fn observed_irq(&self) -> top_bus::observe::Irq {
@@ -1813,7 +1840,9 @@ impl Raster {
         self.state.h == 1 && self.state.v == self.active_lines()
     }
 
-    /// The interim Z80 INT profile ends at the next V-counter increment.
+    /// The interim Z80 INT profile ends at the Mode 5 V-counter increment of
+    /// the selected width. A switch from H40 to native Mode 4 can skip that
+    /// dot; the pulse then ends with the V step instead of outliving its line.
     #[must_use]
     pub fn z80_vint_end(&self) -> bool {
         self.state.h
@@ -1822,6 +1851,7 @@ impl Raster {
             } else {
                 0x10a
             }
+            || (self.mode4() && self.state.h == mode4::NATIVE_V_STEP)
     }
 
     #[must_use]
@@ -1829,6 +1859,10 @@ impl Raster {
         self.state.ipl()
     }
     pub fn acknowledge(&mut self, level: u8) {
+        // With M5 clear only a status read clears the requests.
+        if !self.mode5() {
+            return;
+        }
         self.state.pending &= !match level {
             // SPEC-QUESTION: 5 (U-0103), disputed level-4 acknowledge.
             4 if self.state.pending & 6 == 6
@@ -1843,7 +1877,8 @@ impl Raster {
         };
     }
     /// Only raster-owned status bits. Composition supplies DMA, FIFO, sprite
-    /// flags and bus residue. A status read consumes the command latch.
+    /// flags and bus residue. A status read consumes the command latch, and
+    /// with M5 clear also the pending interrupts.
     pub fn read_raster_status(&mut self, second_half_pixel: bool) -> u16 {
         self.cancel_command();
         let h = self.state.h;
@@ -1857,11 +1892,15 @@ impl Raster {
         };
         // SPEC-QUESTION: 6 (U-0001), use immediate display enable on status reads.
         let vblank = self.state.vblank || self.state.reg[1] & 64 == 0;
-        u16::from(self.config.region == Region::Pal)
+        let status = u16::from(self.config.region == Region::Pal)
             | u16::from(hblank) << 2
             | u16::from(vblank) << 3
             | u16::from(self.state.odd && self.interlace() & 1 != 0) << 4
-            | u16::from(self.state.pending & 4 != 0) << 7
+            | u16::from(self.state.pending & 4 != 0) << 7;
+        if !self.mode5() {
+            self.state.pending = 0;
+        }
+        status
     }
 }
 

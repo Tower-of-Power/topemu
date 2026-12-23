@@ -1,5 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari 7800 system composition. Hardware specifications live in the device and board modules.
+//!
+//! # Physical units
+//!
+//! | Unit | Connects through | Code |
+//! | --- | --- | --- |
+//! | Console: Sally, MARIA, TIA, RIOT, RAM, BIOS, `INPTCTRL` | owns every connector below | `board`, `decode`, `slots`, `batch`, `video`, `audio` |
+//! | Game cartridge: mapper, RAM and battery RAM | cartridge slot | `top-a7800`, `cart` |
+//! | Cartridge POKEY | the cartridge that carries it | `sound` |
+//! | High Score Cartridge | cartridge slot, passes a game cartridge through | `expansion` |
+//! | XM expansion module: RAM, POKEY, YM2151 | cartridge slot, passes a game cartridge through | `expansion` |
+//! | Joysticks, `ProLine` pads and the Atari 2600 devices | the two controller jacks | `ports` |
+//! | XG-1 light gun | a controller jack | `gun` |
+//! | `SaveKey` or `AtariVox` EEPROM | the right controller jack | `eeprom` |
+//!
+//! `mod`, `slots` and `state` hold the composition: execution, scheduling and
+//! savestates. `debug`, `guest`, `mutation` and `session` are observers and
+//! host access, not hardware.
 
 mod board;
 mod cart;
@@ -544,8 +561,7 @@ impl System<A7800> {
         )
     }
 
-    #[allow(clippy::too_many_arguments)] // Immutable launch media for both slot types.
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // Immutable launch media for both slot types.
     fn assemble(
         config: Config,
         payload: &[u8],

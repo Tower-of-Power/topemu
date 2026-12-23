@@ -358,7 +358,8 @@ impl Machine {
                 _ => None,
             };
             if due {
-                self.devices.video.service_raster(at, sink, observe, pac)
+                let line = pac.map(|pac| move |raster| pac.line(raster));
+                self.devices.video.service_raster(at, sink, observe, line)
             } else {
                 (None, [0; 2])
             }
@@ -409,12 +410,14 @@ impl Machine {
             fact(run, at, VIDEO, PceFact::Raster { field, line });
             if X::OBSERVED && X::Obs::PCE_DEBUG {
                 // A line starts at this exclusive edge, before its pixel and CPU effects.
-                run.probe(&ProbeEvent::Before {
-                    master: VIDEO,
-                    addr: u32::from(line),
-                    kind: CycleKind::Pin,
-                    at,
-                });
+                if X::OBSERVED {
+                    run.probe(&ProbeEvent::Before {
+                        master: VIDEO,
+                        addr: u32::from(line),
+                        kind: CycleKind::Pin,
+                        at,
+                    });
+                }
             }
             if pce_captures(run, Observer::wants_pce_capture)
                 && let Some(chips) = self.devices.video.chips()

@@ -1,30 +1,53 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Game Boy Advance family (M-GBA, epic #458).
 //!
-//! The submodule headers are the hardware specification. The board owns bus
+//! The unit headers are the hardware specification. The board owns bus
 //! arbitration, the reference grid and the attachment points in `devices`.
+//!
+//! ## Physical units
+//!
+//! Console units are in `top-gba` and Game Pak units in `top_cart::gba`; both
+//! keep their paths here by re-export. "Kernel" says whether a unit needs
+//! `crate::exec`.
+//!
+//! | Unit | Where | Connector | Kernel |
+//! |------|-------|-----------|--------|
+//! | Console board: CPU sequencing, RAM, bus arbitration | `board`, `board::{quiet, guest}`; `top_arm::gba` | owns the slots in `devices` | master list only |
+//! | Address decode and byte lanes | `top_gba::bus` | board bus | no |
+//! | DMA controller | `top_gba::dma` | `ports::DmaRequest`, board bus | no |
+//! | Timers | `top_gba::timers` | overflows by `ports::TimerId` | no |
+//! | Interrupt controller and keypad | `top_gba::irq` | request lines, CPU IRQ pin | no |
+//! | Halt, STOP and clock resume | `top_gba::power` | wake lines | no |
+//! | Game Pak prefetch buffer | `top_gba::prefetch` | Game Pak bus | no |
+//! | Picture chip and LCD timing | `top-agb-ppu` | video port and DMA requests | no |
+//! | Sound: PSG, FIFOs, PWM | `top_gba::sound`; `top-gb-apu` | timer overflows, `ports::FifoRequests` | no |
+//! | BIOS mask ROM, with the embedded open image | `top_gba::firmware` | board bus | no |
+//! | Serial port | `top_gba::sio` | `ports::{SioPins, SioDrive}` | no |
+//! | Link cable | `top_gba::link_cable` | one `SioPins` end per console | no |
+//! | Game Pak with its mapper and backup chip | `top_cart::gba::cart`, `cart::{backup, flash, eeprom}` | `ports::{RomOp, ByteOp, PakBeat, CartSignals}` | no |
+//! | Game Pak GPIO devices: clock, sensors, rumble | `cart::{gpio, rtc, sensors}` | the pak's GPIO pins | no |
+//! | GBA Video pak | `cart::video_pak` | Game Pak slot | no |
+//! | e-Reader and its cards | `cart::ereader` | Game Pak slot, card input | no |
+//! | Emulator debug-log ports (not hardware) | `top_gba::log_ports` | undecoded I/O | no |
+//! | One console, and two to four on a cable | this file, `link` | `Composition` | yes |
+//! | Launch, state, picture, debugger and cheats of those machines | `multiboot`, `state`, `link::state`, `frame`, `debug`, `cheats` | `System` | yes, except `multiboot` |
+//!
+//! Kernel contact is in this file, `link` (the two compositions), `board` (the
+//! master list) and the `impl System` blocks of `frame`, `state`,
+//! `link::state`, `debug` and `cheats`.
 
 pub mod board;
-pub mod cart;
 mod cheats;
 pub mod debug;
 mod devices;
-pub mod dma;
-pub mod firmware;
 mod frame;
-pub mod identity;
-pub mod irq;
 pub mod link;
-mod log_ports;
 pub mod multiboot;
-mod openbios;
-pub mod ports;
-mod power;
-mod prefetch;
-pub mod sio;
-pub mod sound;
 pub mod state;
-pub mod timers;
+
+pub use top_cart::gba::{cart, ports::InputError};
+use top_gba::{bus, log_ports, power, prefetch};
+pub use top_gba::{dma, firmware, identity, irq, ports, sio, sound, timers};
 
 pub use firmware::{
     BIOS_LEN, DIRECT_PRESET_REV, GbaEntry, GbaFirmwareError, GbaFirmwareSource, OPEN_BIOS_SHA256,
@@ -102,6 +125,9 @@ impl Composition for Gba {
 
     fn run<X: Exec>(m: &mut Self::Machine, exec: &mut Execution<'_, X>, _: u64) {
         loop {
+            if !X::OBSERVED {
+                m.run_quiet(exec.target, &mut ());
+            }
             let at = m.next();
             exec.check_frontier(at.min(exec.target));
             if at >= exec.target {
@@ -135,15 +161,6 @@ impl Composition for Gba {
             }
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InputError {
-    WrongSeat,
-    OutsideTimeline,
-    OutOfOrder,
-    QueueFull,
-    UnsupportedInput,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

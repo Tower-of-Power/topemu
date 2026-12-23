@@ -16,9 +16,10 @@ is suppressed while the window is extended. With b1 and b6 both low, does
 **Why it matters** — Code on an expanded XEGS reads different bytes in the
 window.
 
-**What the references say** — The board specification says the game follows
-b6 whenever BASIC is off, and that ROM suppression is applied before the
-priority check. It does not state whether a suppressed BASIC counts as off.
+**What the references say** — The
+[board specification](../../crates/top-machine-a8/src/lib.rs) says the game
+follows b6 whenever BASIC is off, and that ROM suppression is applied before
+the priority check. It does not state whether a suppressed BASIC counts as off.
 
 **How it could be settled** — A specification pass over the reference
 behaviour, or a test program on an expanded XEGS.

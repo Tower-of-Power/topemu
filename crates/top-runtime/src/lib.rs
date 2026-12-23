@@ -896,6 +896,9 @@ impl Runtime {
         };
         let core = thread::Builder::new()
             .name("top-core".into())
+            // A four-seat link composition builds its state by value; the
+            // default 2 MiB is too small for it in an unoptimized build.
+            .stack_size(8 * 1024 * 1024)
             .spawn(move || {
                 thread_priority::interactive();
                 driver::start(
