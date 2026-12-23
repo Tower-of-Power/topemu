@@ -1606,6 +1606,9 @@ pub trait Observer {
     /// producer erases its records, so Play has no draw-list code.
     const DRAW_LIST: bool = false;
     fn draw(&mut self, _record: av::draw::DrawRecord) {}
+    /// The display read `codes` for a raster line. Same subscription as
+    /// [`Self::draw`].
+    fn scan(&mut self, _scan: av::draw::Scan, _codes: &[u8]) {}
     /// Whether this observer consumes the per-cycle bus streams
     /// (`event`/`apply`/`reserve`). Observers that only match CPU probes
     /// set this to `false` so the scheduler can skip constructing bus
