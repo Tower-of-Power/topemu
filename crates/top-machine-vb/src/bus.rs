@@ -43,7 +43,7 @@ impl Parts {
             // zero; no retail pak answers in the expansion area.
             Region::Vsu | Region::Unmapped | Region::Expansion => 0,
             Region::Hardware => {
-                if offset & 3 == 0 {
+                if offset.trailing_zeros() >= 2 {
                     self.board.read_register(hardware_register(offset))
                 } else {
                     0
@@ -65,7 +65,7 @@ impl Parts {
                 self.vsu.write(u16::from_le_bytes([low, high]), value);
             }
             Region::Hardware => {
-                if offset & 3 == 0 {
+                if offset.trailing_zeros() >= 2 {
                     self.board.write_register(hardware_register(offset), value);
                 }
             }
