@@ -24,6 +24,12 @@ impl TdoSession {
         SUPPORT
     }
 
+    /// The enabled cheat patches.
+    #[must_use]
+    pub const fn cheats(&self) -> &Patches {
+        &self.cheats
+    }
+
     pub(super) fn taint_for_cheats(&mut self) {
         if !self.cheats.is_empty() {
             self.gate.record_outside_write();
