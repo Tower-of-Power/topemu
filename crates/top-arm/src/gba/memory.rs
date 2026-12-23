@@ -169,7 +169,7 @@ impl GbaCpu {
             list,
             block,
             size: Size::Long,
-            ..Continuation::default()
+            ..Continuation::IDLE
         });
     }
 

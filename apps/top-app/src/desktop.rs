@@ -396,6 +396,9 @@ impl shutdown::Shutdown for Desktop {
     fn settle_builds(&mut self, limit: Duration) -> bool {
         self.finish_shader_builds(limit)
     }
+    fn keep_builds(&mut self) {
+        self.keep_shader_builds();
+    }
     fn release_window(&mut self) {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
@@ -474,6 +477,10 @@ fn event_loop(
             editor.as_mut().map(music::EditorWindow::target),
         );
         drop(pump_span);
+        // The core latches as soon as this arrives, so it follows the pump
+        // that published the input of the last swap, and precedes every way
+        // out of the pass.
+        app.release_present();
         // Pump, including the runtime drain, precedes every skip, resize,
         // paused repaint and drawable frame. The core counts any wait for it.
         debug_assert_eq!(
@@ -639,7 +646,8 @@ fn event_loop(
         }
         // The synchronized swap already waited. Wait on SDL events instead of
         // sleeping blindly so OS input and newly posted frames wake at once.
-        if !synced || ticket.is_none() {
+        // A held acknowledgement goes out after the next pump, at once.
+        if !app.holds_present() && (!synced || ticket.is_none()) {
             let wait_instant = if painted { Instant::now() } else { now_instant };
             let max_wait = if drawable && !awaiting_field {
                 redraw_state.wait_cap(
@@ -881,6 +889,8 @@ struct Desktop<I = SdlInput> {
     /// `VSync` is on in the Video page, but the presenter refused it, so
     /// the timer paces (UX-A9).
     vsync_refused: bool,
+    /// The last synchronized picture, acknowledged after the next pump.
+    held_present: Option<presentation::HeldPresent>,
     /// Whether the UI has made its first pass, which makes the font atlas.
     laid_out: bool,
     /// The `gl` presenter, which has the window while a preset is in effect.
@@ -1156,6 +1166,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             shader: None,
             shader_off: None,
             vsync_refused: false,
+            held_present: None,
             laid_out: false,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             gl: None,

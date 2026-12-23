@@ -650,3 +650,464 @@ pub fn seek_ticks(old_aba: i32, target_aba: i32) -> u8 {
     let delta = radius(old_aba).abs_diff(radius(target_aba));
     20 + u8::try_from(delta * 10 / (34 << 32_u32)).unwrap()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_media::{
+        ACTIVE, DIGITAL_END, LEAD_IN, LEAD_OUT, TRACK_TWO, encoded, encoded_file, side, sides,
+    };
+    use alloc::vec::Vec;
+    use top_state::{Pod, StateError};
+
+    const PAIR: u64 = DriveClock::SAMPLE_EDGES;
+    /// Mechanism states from 4 up have a loaded disc (`Transport::valid`).
+    const LOADED: u8 = 4;
+
+    fn address(bytes: [u8; 4]) -> [u8; 32] {
+        let mut input = [0; 32];
+        input[8..12].copy_from_slice(&bytes);
+        input
+    }
+
+    /// A transport playing at `aba`, with its seek already finished.
+    fn playing(aba: i32) -> Transport {
+        let mut t = Transport::COLD;
+        t.seek(&side(LdFormat::Cav), aba, 0);
+        while t.seek_left != 0 {
+            t.service(true, true, t.service.unwrap());
+        }
+        t
+    }
+
+    /// One service tick or pair tick, whichever is due first.
+    fn step(t: &mut Transport) -> bool {
+        let service = t.service.unwrap();
+        match t.next_pair {
+            Some(edge) if edge < service => t.tick_pair(edge),
+            _ => {
+                t.service(true, true, service);
+                false
+            }
+        }
+    }
+
+    #[test]
+    fn cav_and_clv_addresses_follow_the_module_table() {
+        for (aba, reported) in [
+            (-1, 1),
+            (0, 1),
+            (1, 1),
+            (2, 2),
+            (4, 3),
+            (6, 3),
+            (7, 4),
+            (150, 61),
+            (151, 61),
+            (152, 62),
+        ] {
+            assert_eq!(reported_picture(aba), reported, "ABA {aba}");
+        }
+        let cav = |bytes, stop| video_aba(LdFormat::Cav, &address(bytes), stop);
+        let clv = |bytes, stop| video_aba(LdFormat::Clv, &address(bytes), stop);
+        for stop in [false, true] {
+            assert_eq!(cav([0, 0, 0x01, 0], stop), 0);
+            assert_eq!(cav([0, 0, 0x61, 0], stop), 150);
+            // 9,999 pictures after the first: 25,022.4975 sectors.
+            assert_eq!(cav([0x01, 0, 0, 0], stop), 25_022);
+            assert_eq!(clv([0, 0, 0x01, 0], stop), 75);
+            // The high nibble of the hour is not part of the address.
+            assert_eq!(clv([0xf1, 0, 0, 0], stop), 270_270);
+        }
+        // CLV 00:00:01:00 reads back as 00:00:01:01, one-based picture 31.
+        assert_eq!(reported_picture(75), 31);
+        // Every CAV picture seek must land on a sector of that same picture.
+        for picture in 1..=54_000_u32 {
+            let bytes = [bcd(picture / 10_000), bcd(picture / 100), bcd(picture), 0];
+            assert_eq!(reported_picture(cav(bytes, false)), picture);
+        }
+    }
+
+    #[test]
+    fn a_seek_clamps_picture_zero_and_a_stop_does_not() {
+        let zero = address([0; 4]);
+        assert_eq!(video_aba(LdFormat::Cav, &zero, false), 0);
+        assert_eq!(video_aba(LdFormat::Cav, &zero, true), -3);
+        assert_eq!(video_aba(LdFormat::Clv, &zero, true), 0);
+        // A CAV stop masks the high digit byte to its low nibble.
+        let high = address([0xf1, 0, 0, 0]);
+        assert_eq!(video_aba(LdFormat::Cav, &high, true), 25_022);
+    }
+
+    #[test]
+    fn picture_lookup_caps_at_the_region_ends() {
+        let mut side = side(LdFormat::Cav);
+        let end = LEAD_IN + ACTIVE;
+        for (aba, index) in [
+            (-7200, Some(LEAD_IN - 1)),
+            (-4, Some(1)),
+            (-2, Some(0)),
+            // The rounded address is zero here, which names no lead-in picture.
+            (-1, None),
+            (0, Some(LEAD_IN)),
+            (150, Some(LEAD_IN + 60)),
+            (183, Some(end - 1)),
+            (184, Some(end)),
+            (449_999, Some(end + LEAD_OUT - 1)),
+        ] {
+            assert_eq!(picture(&side, aba), index, "ABA {aba}");
+        }
+        // An absent region has no picture, instead of one out of range.
+        side.regions.lead_in = 0;
+        side.regions.lead_out = 0;
+        assert_eq!(picture(&side, -4), None);
+        assert_eq!(picture(&side, 183), Some(ACTIVE - 1));
+        assert_eq!(picture(&side, 184), None);
+    }
+
+    #[test]
+    fn landing_track_ends_at_the_track_and_disc_boundaries() {
+        let side = side(LdFormat::Cav);
+        let [two, end] = [TRACK_TWO, DIGITAL_END].map(|aba| i32::try_from(aba).unwrap());
+        for (aba, track) in [
+            (-1, None),
+            (0, Some(1)),
+            (two - 1, Some(1)),
+            (two, Some(2)),
+            (end - 1, Some(2)),
+            (end, None),
+        ] {
+            assert_eq!(landing_track(&side, aba), track, "ABA {aba}");
+        }
+        assert_eq!(msf(4500 + 75 * 2 + 3), [0x01, 0x02, 0x03]);
+    }
+
+    #[test]
+    fn seek_outside_the_tracks_does_not_start_playback() {
+        for (aba, marker) in [(-1, 0xa0), (i32::try_from(DIGITAL_END).unwrap(), 0xaa)] {
+            let t = playing(aba);
+            assert_eq!((t.aba, t.track, t.seek_left), (aba, marker, 0));
+            assert_eq!(t.next_pair, None);
+            assert!(t.valid(&sides(), Some(0), LOADED));
+        }
+    }
+
+    #[test]
+    fn seek_latency_follows_the_radial_distance() {
+        // Reference values come from the formula in quirk 8, not from the code.
+        for (from, to, ticks) in [
+            (0, 0, 20),
+            (0, 150, 20),
+            (0, 100_000, 24),
+            (LEAD_IN_LBA + 150, 449_999, 32),
+        ] {
+            assert_eq!(seek_ticks(from, to), ticks, "{from} to {to}");
+            assert_eq!(seek_ticks(to, from), ticks, "{to} to {from}");
+        }
+    }
+
+    #[test]
+    fn seek_counts_enabled_services_and_delivers_nothing_on_the_last() {
+        let mut t = Transport::COLD;
+        let at = 1000;
+        t.seek(&side(LdFormat::Cav), 150, at);
+        assert_eq!((t.aba, t.track, t.pair, t.seek_left), (150, 1, 0, 20));
+        assert_eq!(t.stationary, Some(3 * PAIR));
+        // Play during a seek changes the destination state only.
+        t.set_running(true, at);
+        assert_eq!(t.next_pair, None);
+        // A stopped host clock keeps the divider running without progress.
+        t.service(false, true, t.service.unwrap());
+        assert_eq!(t.seek_left, 20);
+        let mut last = 0;
+        for left in (0..20).rev() {
+            assert_eq!(t.next_pair, None);
+            last = t.service.unwrap();
+            t.service(true, true, last);
+            assert_eq!(t.seek_left, left);
+        }
+        let first = t.next_pair.unwrap();
+        assert!(first >= last + PAIR && first < last + 2 * PAIR);
+        assert_eq!(first % PAIR, 0);
+
+        // The same seek with pause requested ends without a pair clock.
+        t.seek(&side(LdFormat::Cav), 150, first);
+        while t.seek_left != 0 {
+            t.service(true, false, t.service.unwrap());
+        }
+        assert_eq!(t.next_pair, None);
+    }
+
+    #[test]
+    fn service_period_keeps_its_exact_fraction() {
+        let mut t = Transport::COLD;
+        t.restart_service(0);
+        for _ in 1..SERVICE_DENOMINATOR {
+            t.service(true, false, t.service.unwrap());
+        }
+        // 15,625 periods of 166,656 clocks at 12.5 MHz, on the 16.9344 MHz grid.
+        assert_eq!(t.service, Some(166_656 * 21_168));
+    }
+
+    #[test]
+    fn a_sector_lasts_588_pairs() {
+        let mut t = playing(150);
+        let first = t.next_pair.unwrap();
+        assert!(t.tick_pair(first));
+        for sector in 1..=2 {
+            for _ in 0..587 {
+                assert!(!t.tick_pair(t.next_pair.unwrap()));
+            }
+            assert!(t.tick_pair(t.next_pair.unwrap()));
+            assert_eq!(t.pair, 0);
+            assert_eq!(t.next_pair, Some(first + sector * 588 * PAIR + PAIR));
+        }
+    }
+
+    #[test]
+    fn rate_changes_move_the_pickup_as_the_mode_table_says() {
+        let mut t = playing(150);
+        let mut run = |mode, periods: usize| -> Vec<i32> {
+            t.change_mode(mode);
+            let mut aba = 150;
+            (0..periods)
+                .map(|_| {
+                    aba += t.stride();
+                    aba
+                })
+                .collect()
+        };
+        assert_eq!(run(0x00, 3), [151, 152, 153]);
+        assert_eq!(run(0x1d, 3), [151, 152, 153]);
+        assert_eq!(run(0x20, 3), [150, 150, 150]);
+        assert_eq!(run(0x21, 2), [151, 152]);
+        assert_eq!(run(0x22, 4), [150, 151, 151, 152]);
+        assert_eq!(run(0x2a, 4), [150, 149, 149, 148]);
+        assert_eq!(run(0x33, 3), [158, 166, 174]);
+        for (rate, stride) in [1, 2, 3, 8, 14, 20, 1, 1].into_iter().enumerate() {
+            let rate = u8::try_from(rate).unwrap();
+            assert_eq!(run(0x30 | rate, 1), [150 + stride]);
+            assert_eq!(run(0x38 | rate, 1), [150 - stride]);
+        }
+        // The slowest step moves on period 90. A rate change restarts the count.
+        let slow = run(0x27, 90);
+        assert_eq!((slow[88], slow[89]), (150, 151));
+        run(0x27, 89);
+        assert_eq!(run(0x22, 1), [150]);
+    }
+
+    #[test]
+    fn skip_admits_multiples_of_its_divisor_from_a_fresh_base() {
+        let mut t = Transport::COLD;
+        let admitted = |t: &mut Transport, from: u32| -> Vec<u32> {
+            (from..from + 9).filter(|&i| t.qualifies(i)).collect()
+        };
+        t.change_mode(0x13);
+        assert_eq!(admitted(&mut t, 61), [61, 65, 69]);
+        t.change_mode(0x12);
+        assert_eq!(admitted(&mut t, 62), [62, 64, 66, 68, 70]);
+        t.reset_skip();
+        assert_eq!(admitted(&mut t, 63), [63, 65, 67, 69, 71]);
+        // Index zero does not hold as a base: picture 1 becomes the next one.
+        t.change_mode(0x13);
+        assert_eq!(admitted(&mut t, 0), [0, 1, 5]);
+        // Outside the skip mode every picture qualifies.
+        t.change_mode(0x33);
+        assert_eq!(admitted(&mut t, 0).len(), 9);
+    }
+
+    #[test]
+    fn reported_rate_covers_stop_still_search_and_skip_direction() {
+        let mut t = Transport::COLD;
+        for (mode, reported) in [
+            (0x05, 0x00),
+            (0x13, 0x13),
+            (0x20, 0x20),
+            (0x28, 0x20),
+            (0x2b, 0x2b),
+            (0x35, 0x35),
+            (0x37, 0x36),
+            (0x3f, 0x3e),
+        ] {
+            t.change_mode(mode);
+            assert_eq!(t.rate(), reported, "mode {mode:02x}");
+        }
+        t.change_mode(0x11);
+        assert!(t.qualifies(61));
+        assert_eq!(t.rate(), 0x19);
+        assert!(t.qualifies(62));
+        assert_eq!(t.rate(), 0x11);
+        t.stopped = 3;
+        assert_eq!(t.rate(), 0x20);
+    }
+
+    #[test]
+    fn a_stop_holds_the_pair_clock_until_a_mode_change_releases_it() {
+        let mut t = playing(150);
+        t.stopped = 1;
+        t.set_running(true, 0);
+        assert_eq!(t.next_pair, None);
+        t.change_mode(0x33);
+        assert_eq!(t.stopped, 0);
+        t.set_running(true, PAIR + 1);
+        assert_eq!(t.next_pair, Some(2 * PAIR));
+        // Play while already playing keeps the pair phase.
+        t.set_running(true, 10 * PAIR);
+        assert_eq!(t.next_pair, Some(2 * PAIR));
+        t.set_running(false, 10 * PAIR);
+        assert_eq!(t.next_pair, None);
+    }
+
+    #[test]
+    fn detach_cancels_a_seek_and_keeps_only_a_held_picture() {
+        let sides = sides();
+        for hold in [false, true] {
+            let mut t = Transport::COLD;
+            t.seek(&sides[0], 300, 0);
+            t.target = Some(300);
+            t.programmed = Some(310);
+            t.analog_pair = [1, 2];
+            t.picture = Some(Picture::default());
+            t.picture_at = Some(5);
+            t.service(true, true, t.service.unwrap());
+            assert!(t.seek_left > 0);
+
+            t.detach(hold);
+            assert_eq!((t.aba, t.track, t.pair, t.seek_left), (0, 0, 0, 0));
+            assert_eq!((t.target, t.programmed), (None, None));
+            assert_eq!((t.stationary, t.delivery_side), (None, None));
+            assert_eq!((t.analog_pair, t.digital_pair), ([0; 2], [0; 2]));
+            assert_eq!(t.picture.is_some(), hold);
+            assert_eq!(t.picture_at.is_some(), hold);
+            assert!(t.valid(&sides, None, 0));
+            // No old seek completion arrives, and nothing plays without a disc.
+            t.service(true, true, t.service.unwrap());
+            t.set_running(true, 0);
+            assert_eq!(t.next_pair, None);
+        }
+    }
+
+    #[test]
+    fn restore_continues_a_seek_and_a_slow_step() {
+        let sides = sides();
+        let mut seeking = Transport::COLD;
+        seeking.seek(&sides[0], 300, 1000);
+        seeking.change_mode(0x13);
+        seeking.target = Some(300);
+        for _ in 0..7 {
+            seeking.service(true, true, seeking.service.unwrap());
+        }
+        let mut stepping = playing(150);
+        stepping.change_mode(0x25);
+        for _ in 0..1000 {
+            if step(&mut stepping) {
+                stepping.stride();
+            }
+        }
+        assert_ne!((stepping.pair, stepping.step_phase), (0, 0));
+
+        for saved in [seeking, stepping] {
+            let (raw, file) = (encoded(&saved), encoded_file(&saved));
+            let mut from_raw = Transport::COLD;
+            from_raw.get(&mut raw.as_slice()).unwrap();
+            let mut from_file = Transport::COLD;
+            from_file.get_file(&mut file.as_slice()).unwrap();
+            for mut restored in [from_raw, from_file] {
+                assert!(restored.valid(&sides, Some(0), LOADED));
+                assert_eq!(encoded(&restored), raw);
+                let mut original = saved;
+                for index in 0..12_000 {
+                    let start = step(&mut original);
+                    assert_eq!(step(&mut restored), start);
+                    if start {
+                        assert_eq!(restored.stride(), original.stride());
+                        assert_eq!(restored.qualifies(index), original.qualifies(index));
+                    }
+                }
+                assert!(original.next_pair.is_some());
+                assert_eq!(encoded(&restored), encoded(&original));
+            }
+        }
+    }
+
+    #[test]
+    fn a_truncated_restore_leaves_the_transport_unchanged() {
+        let raw = encoded(&playing(150));
+        let mut t = playing(300);
+        let before = encoded(&t);
+        assert_eq!(
+            t.get(&mut &raw[..raw.len() - 1]),
+            Err(StateError::Truncated)
+        );
+        assert_eq!(encoded(&t), before);
+    }
+
+    #[test]
+    fn restore_validation_rejects_impossible_states() {
+        let sides = sides();
+        let base = playing(150);
+        assert!(Transport::COLD.valid(&sides, None, 0));
+        assert!(base.valid(&sides, Some(0), LOADED));
+        // A moving pickup needs a loaded disc that exists.
+        assert!(!base.valid(&sides, Some(0), LOADED - 1));
+        assert!(!base.valid(&sides, None, LOADED));
+        assert!(!base.valid(&sides, Some(1), LOADED));
+
+        let picture = |side, index| {
+            Some(Picture {
+                side,
+                index,
+                field: None,
+            })
+        };
+        let with = |change: &dyn Fn(&mut Transport)| {
+            let mut t = base;
+            change(&mut t);
+            t.valid(&sides, Some(0), LOADED)
+        };
+        let count = LEAD_IN + ACTIVE + LEAD_OUT;
+        let accepted: [&dyn Fn(&mut Transport); 7] = [
+            &|t| t.aba = LEAD_IN_LBA + 150,
+            &|t| t.aba = 449_999,
+            &|t| t.pair = 587,
+            &|t| t.mode = 0x3f,
+            &|t| t.programmed = Some(-3),
+            &|t| t.delivery_side = Some(0),
+            &|t| t.picture = picture(0, count - 1),
+        ];
+        for (case, change) in accepted.into_iter().enumerate() {
+            assert!(with(change), "accepted case {case}");
+        }
+        let rejected: [&dyn Fn(&mut Transport); 18] = [
+            &|t| t.aba = LEAD_IN_LBA + 149,
+            &|t| t.aba = 450_000,
+            &|t| t.track = 100,
+            &|t| t.pair = 588,
+            &|t| t.step_phase = 90,
+            &|t| t.mode = 0x40,
+            &|t| t.target = Some(-1),
+            &|t| t.target = Some(450_000),
+            &|t| t.programmed = Some(-4),
+            &|t| t.service_fraction = SERVICE_DENOMINATOR,
+            &|t| t.stopped = 2,
+            // Playing during a seek, or while stopped.
+            &|t| t.seek_left = 1,
+            &|t| t.stopped = 1,
+            &|t| t.stationary = Some(PAIR + 1),
+            &|t| t.delivery_side = Some(1),
+            &|t| t.picture = picture(0, count),
+            &|t| t.displayed = picture(1, 0),
+            &|t| t.picture_at = Some(0),
+        ];
+        for (case, change) in rejected.into_iter().enumerate() {
+            assert!(!with(change), "rejected case {case}");
+        }
+        // The countdown bound applies on its own, with the pair clock stopped.
+        let mut t = base;
+        t.next_pair = None;
+        t.seek_left = 39;
+        assert!(t.valid(&sides, Some(0), LOADED));
+        t.seek_left = 40;
+        assert!(!t.valid(&sides, Some(0), LOADED));
+    }
+}

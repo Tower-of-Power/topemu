@@ -441,6 +441,11 @@ impl<'a> Saves<'a> {
         if job.disc == Some(DiscKind::PceCd) {
             return self.states.contains(&("pce".to_owned(), key.to_owned()));
         }
+        if (job.family == Some(Family::Jaguar) || job.disc == Some(DiscKind::JaguarCd))
+            && crate::launch::jag::has_play_slots(self.folders, self.config, key)
+        {
+            return true;
+        }
         match job.family {
             Some(
                 family
