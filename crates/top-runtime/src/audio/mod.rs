@@ -31,6 +31,9 @@
 //!    seldom evenly slow, so the queue has to be refilled within a few fields,
 //!    and the pitch is already off by more than this correction adds.
 //! 4. **Leaving.** After [`AudioConfig::hold`] at or above the threshold.
+//!    What is left of the stronger correction then glides back at
+//!    `CORRECTION_STEP`, a time constant of about eight fields. Until it has,
+//!    it can exceed `MAX_CORRECTION`.
 //!
 //! Frames that do not fit in the queue are dropped as a last resort, and
 //! counted in [`AudioStatus::dropped`].
