@@ -948,8 +948,11 @@ struct Desktop<I = SdlInput> {
     continue_playing: recent_saves::ContinuePlaying,
     frame_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     loading: Option<loading::Load>,
-    /// The launch after `loading`: a session that has yet to report what it runs with.
+    /// The launch after `loading`: its session is being built.
     starting: Option<starting::Starting>,
+    /// Whether `switch` waits for the session, as most tests want.
+    #[cfg(test)]
+    start_in_place: bool,
     /// Hung cores of closed games.
     left: Vec<leaving::Left>,
     /// The file last asked for as a whole, without naming a game inside it.
@@ -1230,6 +1233,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             frame_wake: None,
             loading: None,
             starting: None,
+            #[cfg(test)]
+            start_in_place: true,
             left: Vec::new(),
             opened_whole: None,
             load_trace: crate::load_trace::Trace::default(),
