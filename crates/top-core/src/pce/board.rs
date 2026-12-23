@@ -684,7 +684,7 @@ impl Pce {
 
     pub(super) fn power_on_ld_checked(
         firmware: &[u8],
-        region: crate::CdRegion,
+        region: super::ld::NecPacRegion,
         media: super::ld::LdBootMedia,
         hucard: Option<&[u8]>,
         accessories: PceAccessories,

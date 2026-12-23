@@ -306,6 +306,8 @@ shell-menu-hide-interface-shortcut = Esc beendet
 shell-menu-hide-interface-description = Blendet die Oberfläche für Aufnahmen aus. Drücke Escape, um sie zurückzuholen.
 # Context: View menu check item that shows or hides the toolbar. Room: ~16 characters.
 shell-menu-toolbar = Werkzeugleiste
+# Context: View menu, why the Toolbar check item is ticked and cannot be changed in fullscreen: tooltip and accessible description. Room: one line.
+shell-menu-toolbar-fullscreen = Im Vollbild erscheint die Werkzeugleiste immer zusammen mit der Menüleiste.
 # Context: View menu check item that shows or hides the cheats panel. Room: ~16 characters.
 shell-menu-cheats = Cheats
 # Context: View menu check item, Developer view only, that shows or hides the performance panel. Room: ~16 characters.

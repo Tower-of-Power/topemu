@@ -10,9 +10,9 @@ use top_content::{
 };
 use top_i18n::t;
 use top_runtime::{
-    NEC_PAC_BIOS_LEN, NEC_PACS, NecPac, PreparedPceCd, config::Config, identify_nec_pac,
+    NEC_PAC_BIOS_LEN, NEC_PACS, NecPac, NecPacRegion, PreparedPceCd, config::Config,
+    identify_nec_pac,
 };
-use top_session::CdRegion;
 use top_ui::{
     game_list::System,
     settings::{BiosRow, DataFolder},
@@ -58,7 +58,7 @@ pub(crate) fn inspect_bios(path: &Path) -> io::Result<()> {
 fn resolve_firmware(
     config: &Config,
     folder: &Path,
-    region: Option<CdRegion>,
+    region: Option<NecPacRegion>,
 ) -> io::Result<(NecPac, Vec<u8>)> {
     if let Some(path) = crate::bios::path(config, BIOS) {
         let (row, bytes) = read_firmware(path)?;
@@ -114,8 +114,8 @@ pub(super) fn stage(
     let refuse = |problem| Refusal::new(source, Some(key.clone()), problem);
     let media_error = |detail: String| refuse(Problem::new(t!("pce-ld-media-invalid"), detail));
     let region = match info.region_code.as_deref() {
-        Some("U") => Some(CdRegion::Usa),
-        Some("J") => Some(CdRegion::Japan),
+        Some("U") => Some(NecPacRegion::Usa),
+        Some("J") => Some(NecPacRegion::Japan),
         _ => None,
     };
     let bios = folders.path(DataFolder::Bios, config);

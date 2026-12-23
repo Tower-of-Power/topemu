@@ -18,7 +18,7 @@
 //! | Tennokoe 2 | `top_pce::tennokoe2` | rear expansion | No |
 //! | Controller port, pads, mouse and tap | `top_pce::input` | console | No |
 //! | Memory Base 128 | `top_pce::input::memory_base` | controller port, pass-through | No |
-//! | `LaserActive` NEC PAC | `top_pce::ld`, with the player of `top_laseractive`; firmware rows in `ld` | `LaserActive` player | No |
+//! | `LaserActive` NEC PAC | `top_pce::ld`, with the player of `top_laseractive` | `LaserActive` player | No |
 //!
 //! The kernel (`System`, `Execution`, `Composition`) is used by `board`,
 //! `run`, `state`, `debug` and `debug::storage`, through its public interface
@@ -26,8 +26,7 @@
 //! `board::owner` holds the key that changes a machine. No other
 //! family's machine is used. The disc types (`CdMedia`, `CdToc`, `Frame`) are
 //! those of `top_disc`, and the player that the NEC PAC shares with the Sega
-//! PAC is `top_laseractive`. The one name from another family is `CdRegion` of
-//! `top_mcd`, which the firmware rows in [`ld`] use.
+//! PAC is `top_laseractive`.
 
 pub mod board;
 pub mod cd;

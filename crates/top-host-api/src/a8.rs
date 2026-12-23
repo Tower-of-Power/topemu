@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari XEGS guest input levels (ADR-0039 §3).
 
+#[path = "a8_keyboard.rs"]
+pub mod keyboard;
+
 /// A keyboard switch as seen by the `POKEY` keyboard connector.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Key {
@@ -48,12 +51,49 @@ pub struct PaddleInput {
     pub buttons: [bool; 2],
 }
 
+/// The device to fit to a controller jack.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Controller {
+    Empty,
+    Joystick,
+    Paddles,
+}
+
+/// Contact levels of the joystick on one jack, true while closed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "five independent switch contacts"
+)]
+pub struct JoystickInput {
+    /// Zero-based physical jack. The board decides which jacks are fitted.
+    pub port: u8,
+    pub up: bool,
+    pub down: bool,
+    pub left: bool,
+    pub right: bool,
+    pub trigger: bool,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Input {
-    Key { key: Key, pressed: bool },
-    Console { key: ConsoleKey, pressed: bool },
+    Key {
+        key: Key,
+        pressed: bool,
+    },
+    Console {
+        key: ConsoleKey,
+        pressed: bool,
+    },
     KeyboardConnected(bool),
     Paddles(PaddleInput),
+    Joystick(JoystickInput),
+    /// Swap the device on a jack at the event tick. The new one starts
+    /// released. Levels for a device that is not fitted have no effect.
+    Attach {
+        port: u8,
+        device: Controller,
+    },
 }
 
 #[cfg(test)]

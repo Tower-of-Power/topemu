@@ -6,9 +6,9 @@ use core::num::NonZeroU64;
 use top_huc6280::Read;
 use top_pce::ld::{PacState, TAG};
 
-use super::{LdBootMedia, NEC_PAC_BIOS_LEN};
+use super::{LdBootMedia, NEC_PAC_BIOS_LEN, NecPacRegion};
 use crate::{
-    CdMedia, CdRegion, CdSector, CdTrack,
+    CdMedia, CdSector, CdTrack,
     pce::{Pce, PceAccessories, prelude::*, tests::tamper},
 };
 
@@ -40,7 +40,7 @@ fn nec_bank_and_cd_register_aliases_round_trip_through_pcld() {
     let media = LdBootMedia::Cd(Box::new([disc()]));
     let mut system = Pce::power_on_ld_checked(
         &vec![0; NEC_PAC_BIOS_LEN],
-        CdRegion::Japan,
+        NecPacRegion::Japan,
         media,
         None,
         PceAccessories::default(),
