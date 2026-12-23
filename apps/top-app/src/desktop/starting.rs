@@ -13,7 +13,7 @@
 use std::{io, path::PathBuf, sync::mpsc, thread, time::Duration};
 
 use top_content::Source;
-use top_host_api::Entry;
+use top_host_api::wire::Entry;
 use top_platform_sdl::SdlAudio;
 use top_runtime::{
     Command, CommandError, Event, RuntimeOptions,
