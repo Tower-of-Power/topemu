@@ -22,7 +22,8 @@
 //! register bits with the status write rule, and the decode tables.
 //! Module `compute` holds the first vector computations (logic, add and
 //! subtract with carry, absolute value, accumulator read) and module
-//! `multiply` the twelve fixed-point multiplies. The rest of
+//! `multiply` the twelve fixed-point multiplies, module `compare` the four
+//! compares and the merge. The rest of
 //! instruction execution is plan group RSP (`docs/research/n64/plan.md`).
 //!
 //! Evidence label: `doc-recalled` means stated from knowledge of \[1], whose
@@ -94,6 +95,7 @@
     reason = "register and instruction arithmetic uses explicit fixed-width bit patterns"
 )]
 
+pub mod compare;
 pub mod compute;
 mod decode;
 pub mod multiply;
