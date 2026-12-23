@@ -17,7 +17,9 @@ pub use top_core::{
     System,
     gb::{
         Gb, GbConfig, GbExt, GbPairExt, GbProfile,
-        pair::{GbPair, GbPairOptions, GbSeat, IrRoute, SerialTopology},
+        pair::{
+            Adapter, Fitting, GbPair, GbPairOptions, GbSeat, IrRoute, Phone, SerialTopology,
+        },
     },
 };
 use top_host_api::{
@@ -43,7 +45,7 @@ pub const GB_AUDIO_FOCUS_KEY: &str = "gb.link.audio";
 // A session's journal starts at cold boot and survives all state loads.
 const TIMELINE_EPOCH: u64 = 0;
 const PRINTER_SOURCE: u32 = u32::from_be_bytes(*b"GBPT");
-const FILE_HEADER: &[u8] = b"GBPR\x00\x01";
+const FILE_HEADER: &[u8] = b"GBPR\x00\x02";
 
 const fn ratio(numerator: u64, denominator: u64) -> Ratio {
     Ratio {

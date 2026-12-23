@@ -438,6 +438,7 @@ in the host and record the chosen seed before the machine starts.
 | `GBCT` | One cartridge instance with stable mapper ID, mapper-local versioned registers, in-flight operations and keyed SRAM/EEPROM/flash/RTC backing. Mapper-specific extensions get append-only chunk versions or new tags when introduced |
 | `GBIR`, `GBPT` | Optical endpoint/medium phases and printer hardware, each under a fitted peripheral instance |
 | `GBPR` | Pair delivery frontier, two ordered seat subtrees, bridge latches, in-flight wire edges and topology |
+| `GBMA` | Mobile Adapter GB on one seat of a pair: packet engine, session and its 256-byte configuration memory |
 | `GBSG` | Host composition adapter state when ICD2 ships, including clock mapping and latched lines |
 
 Use initial chunk version 1 for each at first implementation,

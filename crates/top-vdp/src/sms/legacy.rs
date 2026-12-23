@@ -119,7 +119,7 @@ impl Mode {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Cell {
     bits: u8,
     colours: u8,
@@ -127,7 +127,24 @@ struct Cell {
 
 pod_struct!(Cell { 1 => bits: u8, 2 => colours: u8 });
 
-#[derive(Clone, Copy, Default)]
+impl Cell {
+    /// No cell fetched yet: every pixel takes the background colour. A line
+    /// also starts here, because its first cell is fetched at the first
+    /// output dot (U-0400).
+    const EMPTY: Self = Self {
+        bits: 0,
+        colours: 0,
+    };
+}
+
+impl Default for Cell {
+    #[inline]
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Sprite {
     x: i16,
     zoom: bool,
@@ -137,13 +154,29 @@ struct Sprite {
 
 pod_struct!(Sprite { 1 => x: i16, 2 => zoom: bool, 3 => colour: u8 => 0..16, 4 => bits: u16 });
 
+impl Default for Sprite {
+    #[inline]
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
 impl Sprite {
+    /// An unfilled evaluation slot. A clear pattern row covers no pixel and
+    /// colour 0 is transparent, so the position and zoom have no effect.
+    const EMPTY: Self = Self {
+        x: 0,
+        zoom: false,
+        colour: 0,
+        bits: 0,
+    };
+
     fn covers(self, x: i16) -> bool {
         picture::sprite_covers(self.bits, x, self.x, self.zoom)
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct SpriteLine {
     rows: [Sprite; SPRITE_LIMIT],
     fifth: Option<u8>,
@@ -151,7 +184,20 @@ struct SpriteLine {
 
 pod_struct!(SpriteLine { 1 => rows: [Sprite; SPRITE_LIMIT], 2 => fifth: Option<u8> });
 
+impl Default for SpriteLine {
+    #[inline]
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
 impl SpriteLine {
+    /// A line with no selected sprite and no fifth-sprite overflow.
+    const EMPTY: Self = Self {
+        rows: [Sprite::EMPTY; SPRITE_LIMIT],
+        fifth: None,
+    };
+
     fn fetch(vram: &[u8], r: &[u8; 11], y: u16) -> Self {
         let sat = usize::from(r[5] & 0x7f) << 7;
         let patterns = usize::from(r[6] & 7) << 11;
@@ -217,7 +263,7 @@ impl SpriteLine {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(super) struct Picture {
     pub(super) mode: Mode,
     pub(super) next_mode: Mode,
@@ -233,6 +279,22 @@ pod_struct!(Picture {
 });
 
 impl Picture {
+    /// Cold state. The internal latches have no measured cold value
+    /// (U-0403), so these are the deterministic seeds of that entry.
+    pub(super) const POWER_ON: Self = Self {
+        // Both modes are decoded again before use: `mode` at dot 0 of the
+        // first line, `next_mode` at each line event.
+        mode: Mode::Mode4,
+        next_mode: Mode::Mode4,
+        // Mode bits that select the height while M4 is clear, taken when
+        // software clears it. Zero is the 192-line picture.
+        previous_mode4_bits: 0,
+        // Nothing has been evaluated or fetched yet.
+        current_sprites: SpriteLine::EMPTY,
+        next_sprites: SpriteLine::EMPTY,
+        cell: Cell::EMPTY,
+    };
+
     pub(super) fn from_v1(registers: &[u8; 11]) -> Self {
         let next_mode = Mode::select(registers);
         // Old states have no legacy cell or row latch. Finish any partial
@@ -251,6 +313,13 @@ impl Picture {
 
     pub(super) fn valid(self) -> bool {
         self.current_sprites.valid() && self.next_sprites.valid()
+    }
+}
+
+impl Default for Picture {
+    #[inline]
+    fn default() -> Self {
+        Self::POWER_ON
     }
 }
 

@@ -4,7 +4,7 @@ component: "Mobile Adapter GB: bit level"
 question: "How does the adapter handle an incomplete byte, the slow clock, and the exact clock edges?"
 impact: low
 impact_note: "consoles that stop a transfer; homebrew on the slow clock"
-filed_from: "[Mobile Adapter GB](../specs/gb/mobile-adapter.md) (issue #842)"
+filed_from: "[Mobile Adapter GB](../../crates/top-mobile-adapter/src/lib.rs) (issue #842)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3786 — Mobile Adapter GB: bit level
