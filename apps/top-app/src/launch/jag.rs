@@ -25,10 +25,11 @@ use top_runtime::{
     config::Config,
     launch::jag::{
         Board, BootError, Cartridge, CartridgeFormat, CdMedia, CdSpeed, ClockScale, Console,
-        Executable, Expansion, Firmware, JagLaunch, JagOptions, JagStandard, MAX_EXECUTABLE_LEN,
-        MemoryTrack, Profile, Role, Sideload, SideloadError,
+        Executable, ExecutionProfile, Expansion, Firmware, JagLaunch, JagOptions, JagStandard,
+        MAX_EXECUTABLE_LEN, MemoryTrack, Profile, Role, Sideload, SideloadError,
     },
 };
+use top_session::jag::EXECUTION_PROFILE_KEY;
 use top_ui::{
     game_list::System,
     settings::{BiosRow, DataFolder},
@@ -194,7 +195,18 @@ fn machine_options(config: &Config, game: &str) -> JagOptions {
             ClockScale::Stock
         },
         idle_loop_skip: option(config, game, "jag_idle_loop_skip") == Some("on"),
-        ..JagOptions::default()
+        execution: if option(config, game, EXECUTION_PROFILE_KEY) == Some("play") {
+            ExecutionProfile::Play
+        } else {
+            ExecutionProfile::Exact
+        },
+    }
+}
+
+fn profile_label(profile: ExecutionProfile) -> String {
+    match profile {
+        ExecutionProfile::Exact => t!("option-jag-execution-profile-exact"),
+        ExecutionProfile::Play => t!("option-jag-execution-profile-play"),
     }
 }
 
@@ -710,9 +722,11 @@ fn staged(config: &Config, staging: Staging) -> Staged {
         region = region_name(standard),
         boot = machine.boot
     );
+    let machine_options = machine_options(config, &key);
+    let execution = profile_label(machine_options.execution);
     let launch = JagLaunch {
         firmware: machine.firmware,
-        machine_options: machine_options(config, &key),
+        machine_options,
         cartridge,
         sideload: None,
         save_paths,
@@ -732,7 +746,7 @@ fn staged(config: &Config, staging: Staging) -> Staged {
         files,
         board: BoardStatus {
             short: name,
-            full,
+            full: format!("{full} · {execution}"),
             source: BoardSource::Explicit,
             sms_profile: None,
         },
@@ -934,6 +948,13 @@ impl Args {
                         _ => return Err(usage_error()),
                     };
                 }
+                "--execution-profile" => {
+                    launch.machine_options.execution = match value.to_str() {
+                        Some("exact") => ExecutionProfile::Exact,
+                        Some("play") => ExecutionProfile::Play,
+                        _ => return Err(usage_error()),
+                    };
+                }
                 "--region" => {
                     launch.pal = match value.to_str() {
                         Some("pal") => true,
@@ -1044,7 +1065,11 @@ impl Args {
             files,
             board: BoardStatus {
                 short: name.clone(),
-                full: format!("{name} · {}", region.to_ascii_uppercase()),
+                full: format!(
+                    "{name} · {} · {}",
+                    region.to_ascii_uppercase(),
+                    profile_label(self.machine_options.execution),
+                ),
                 source: BoardSource::Explicit,
                 sms_profile: None,
             },
@@ -1317,6 +1342,8 @@ mod tests {
             "5/4",
             "--idle-loop-skip",
             "on",
+            "--execution-profile",
+            "play",
         ]
         .map(OsString::from);
         assert_eq!(
@@ -1325,16 +1352,42 @@ mod tests {
                 cd_speed: CdSpeed::X2,
                 clock_scale: ClockScale::FiveFour,
                 idle_loop_skip: true,
-                ..JagOptions::default()
+                execution: ExecutionProfile::Play,
             },
         );
         for pair in [
             ["--cd-speed", "4x"],
             ["--clock-scale", "2/1"],
             ["--idle-loop-skip", "yes"],
+            ["--execution-profile", "fast"],
         ] {
             assert!(Args::parse(&pair.map(OsString::from)).is_err());
         }
+    }
+
+    #[test]
+    fn jaguar_game_options_override_the_global_execution_profile() {
+        let mut config = Config::default();
+        assert_eq!(
+            machine_options(&config, "game").execution,
+            ExecutionProfile::Exact
+        );
+        config
+            .options
+            .insert(EXECUTION_PROFILE_KEY.into(), "play".into());
+        config
+            .game_options
+            .entry("game".into())
+            .or_default()
+            .insert(EXECUTION_PROFILE_KEY.into(), "exact".into());
+        assert_eq!(
+            machine_options(&config, "game").execution,
+            ExecutionProfile::Exact
+        );
+        assert_eq!(
+            machine_options(&config, "other").execution,
+            ExecutionProfile::Play
+        );
     }
 
     #[test]

@@ -259,8 +259,11 @@ U-2853 and U-2862.
 
 ### Opt-in Play execution profile
 
-Select Play at power-on through the Jaguar machine options or use
-`top-run --jag … --turns`. Exact remains the default. Play schedules
+Select **Execution profile** in the advanced Jaguar General settings,
+globally or per game. The choice applies when the game is opened, and the
+running board detail shows the profile. Exact is the default.
+Use `topemu --jaguar … --execution-profile exact|play` for direct desktop
+launches or `top-run --jag … --turns` for headless Play runs. Play schedules
 instruction budgets and inline device work on 64-system-clock turns
 anchored to power-on. Public cuts round up to a turn boundary. The
 [Play scheduler](../../crates/top-core/src/jag/play/mod.rs) documents
@@ -277,6 +280,11 @@ Timing observation requires Exact. Play refuses breakpoints, access
 watches, instruction stepping, execution profiling and timing capture
 before changing guest state. Passive register and memory inspection,
 disassembly, and a pause at the retained cut remain available.
+
+Rewind, recordings and private peers use the running profile's identity.
+A recording carries the machine fingerprint and behaviour epoch of its
+profile. Integrity claims require Exact and a qualified firmware and media
+combination.
 
 Build `top-run` with `--features jag-play-stats` and add
 `--turns --play-fallback-stats` to an unobserved run. The counters cover

@@ -2991,6 +2991,7 @@ fn is_advanced_option(key: &str) -> bool {
         "md_board"
             | "md_tmss"
             | "32xcd_profile"
+            | "jag_execution_profile"
             | "pbc_host"
             | "pbc_slot"
             | "pbc_pad"

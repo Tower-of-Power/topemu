@@ -2,7 +2,7 @@
 //! Jaguar launch options and shared state, movie and peer admission.
 
 use alloc::{vec, vec::Vec};
-use top_core::jag::{CdSpeed, ClockScale, JagOptions};
+use top_core::jag::{CdSpeed, ClockScale, ExecutionProfile, JagOptions};
 use top_host_api::{
     DebugError, EnhancementClass, OptionCategory, OptionDef, OptionValue, StateError,
 };
@@ -13,10 +13,12 @@ use crate::IntegrityClaim;
 pub const CD_SPEED_KEY: &str = "jag_cd_speed";
 pub const CLOCK_SCALE_KEY: &str = "jag_clock_scale";
 pub const IDLE_LOOP_KEY: &str = "jag_idle_loop_skip";
+pub const EXECUTION_PROFILE_KEY: &str = "jag_execution_profile";
 
 pub const CD_SPEED_CLAIM_REFUSAL: &str = "Jaguar CD speed override changes the machine.";
 pub const CLOCK_SCALE_CLAIM_REFUSAL: &str = "Jaguar 5/4 clock scaling changes the machine.";
 pub const IDLE_LOOP_CLAIM_REFUSAL: &str = "Jaguar idle-loop skipping changes the machine.";
+pub const PLAY_CLAIM_REFUSAL: &str = "Jaguar Play changes the machine.";
 pub const UNQUALIFIED_CLAIM_REFUSAL: &str =
     "This Jaguar firmware and media row is not qualified for integrity claims.";
 
@@ -103,6 +105,8 @@ pub(super) const fn option_claim_refusal(options: JagOptions) -> Option<&'static
         Some(CLOCK_SCALE_CLAIM_REFUSAL)
     } else if options.idle_loop_skip {
         Some(IDLE_LOOP_CLAIM_REFUSAL)
+    } else if matches!(options.execution, ExecutionProfile::Play) {
+        Some(PLAY_CLAIM_REFUSAL)
     } else {
         None
     }
@@ -116,13 +120,20 @@ pub fn option_schema(cd_board: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) {
     schema(JagOptions::default(), cd_board, false)
 }
 
-pub(super) fn values(options: JagOptions) -> [(&'static str, &'static str); 3] {
+pub(super) fn values(options: JagOptions) -> [(&'static str, &'static str); 4] {
     [
         (CD_SPEED_KEY, options.cd_speed.key()),
         (CLOCK_SCALE_KEY, options.clock_scale.key()),
         (
             IDLE_LOOP_KEY,
             if options.idle_loop_skip { "on" } else { "off" },
+        ),
+        (
+            EXECUTION_PROFILE_KEY,
+            match options.execution {
+                ExecutionProfile::Exact => "exact",
+                ExecutionProfile::Play => "play",
+            },
         ),
     ]
 }
@@ -137,7 +148,13 @@ pub(super) fn schema(
         label: "Jaguar machine".into(),
         description: "Jaguar launch settings".into(),
     }];
-    let mut defs = Vec::new();
+    let mut defs = vec![definition(
+        EXECUTION_PROFILE_KEY,
+        "Execution profile",
+        "Exact enables the timing debugger. Play uses batched scheduling.",
+        &[("exact", "Exact"), ("play", "Play")],
+        options.execution == ExecutionProfile::Play,
+    )];
     if cd_board {
         let mut choices = vec![("native", "Guest-controlled")];
         if cd_override_available {
