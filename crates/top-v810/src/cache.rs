@@ -3,11 +3,22 @@
 
 use crate::ICACHE_ENTRIES;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Entry {
     tag: u32,
     valid: u8,
     words: [u32; 2],
+}
+
+impl Entry {
+    /// Reset and CHCW clear invalidate both sub-blocks (spec §5). The tag and
+    /// words of an invalid entry are only visible through a cache dump. Zero
+    /// keeps that dump deterministic; the raw payload is open (U-1702).
+    const EMPTY: Self = Self {
+        tag: 0,
+        valid: 0,
+        words: [0; 2],
+    };
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -22,11 +33,7 @@ const TAG_MASK: u32 = 0x003f_ffff;
 
 impl Cache {
     pub(crate) const EMPTY: Self = Self {
-        entries: [Entry {
-            tag: 0,
-            valid: 0,
-            words: [0; 2],
-        }; ICACHE_ENTRIES],
+        entries: [Entry::EMPTY; ICACHE_ENTRIES],
     };
 
     fn split(address: u32) -> (usize, u32, usize) {
@@ -81,7 +88,7 @@ impl Cache {
         if start < ICACHE_ENTRIES {
             let count = ((value >> 8) & 0xfff).min(ICACHE_ENTRIES as u32) as usize;
             for step in 0..count {
-                self.entries[(start + step) & (ICACHE_ENTRIES - 1)] = Entry::default();
+                self.entries[(start + step) & (ICACHE_ENTRIES - 1)] = Entry::EMPTY;
             }
         }
     }
