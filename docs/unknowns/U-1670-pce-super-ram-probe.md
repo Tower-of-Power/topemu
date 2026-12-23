@@ -4,7 +4,7 @@ component: "Super RAM"
 question: "Which addresses and mirrors identify each Super provider, and how does an onboard RAM-enable latch interact with a card in the same machine?"
 impact: high
 impact_note: "System 3 RAM detection and boot."
-filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493)"
+filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-pce/src/cd.rs) (#493)"
 ---
 # U-1670: Super RAM provider signatures and power-on enable
 
@@ -18,7 +18,7 @@ Onboard Super RAM and card expansion share $68..$7F but their probes distinguish
 
 ## What the references say
 
-Ares splits onboard and card probes and gates Duo RAM behind $AA then $55 at $18C0. MAME independently models card signatures and also shows the onboard-style prefix with zero size on a card alone. Mesen2 and Mednafen flatten the model. The revisions and source locations are listed in the [CD interface specification](../../crates/top-core/src/pce/cd.rs).
+Ares splits onboard and card probes and gates Duo RAM behind $AA then $55 at $18C0. MAME independently models card signatures and also shows the onboard-style prefix with zero size on a card alone. Mesen2 and Mednafen flatten the model. The revisions and source locations are listed in the [CD interface specification](../../crates/top-pce/src/cd.rs).
 
 ## How it could be settled
 

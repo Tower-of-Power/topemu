@@ -10,7 +10,7 @@ impact_note: a wrong row or a missing card stops boot
 
 - System — `pce`
 - Impact — medium
-- Source keys and contract — [pac-ld](../../crates/top-core/src/pce/ld.rs) quirks 25–26
+- Source keys and contract — [pac-ld](../../crates/top-pce/src/ld.rs) quirks 25–26
 
 ## Question
 

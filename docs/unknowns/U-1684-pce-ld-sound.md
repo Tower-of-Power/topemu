@@ -10,7 +10,7 @@ impact_note: audible only at rest or during fades
 
 - System — `pce`
 - Impact — low
-- Source keys and contract — [pac-ld](../../crates/top-core/src/pce/ld.rs) quirks 23–24
+- Source keys and contract — [pac-ld](../../crates/top-pce/src/ld.rs) quirks 23–24
 
 ## Question
 

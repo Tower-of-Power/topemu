@@ -7,9 +7,9 @@ use top_time::PceTimebase as Grid;
 
 use super::Drive;
 
-pub(in crate::pce) const PATH: [u8; 4] = *b"ADPC";
-pub(in crate::pce) const CHUNK: [u8; 4] = *b"PCAD";
-pub(in crate::pce) const RAM: MemId = MemId { path: PATH, key: 1 };
+pub const PATH: [u8; 4] = *b"ADPC";
+pub const CHUNK: [u8; 4] = *b"PCAD";
+pub const RAM: MemId = MemId { path: PATH, key: 1 };
 const LEN: usize = 0x1_0000;
 const LENGTH_MASK: u32 = 0x1_ffff;
 const RESET: u8 = 0x80;
@@ -78,7 +78,7 @@ pub struct AdpcmView {
 }
 
 impl AdpcmView {
-    pub(in crate::pce) fn valid(&self, cut: u64) -> bool {
+    pub fn valid(&self, cut: u64) -> bool {
         self.length <= LENGTH_MASK
             && self.flags & !(HALF | END) == 0
             && self.divider_minus_one < 16
@@ -194,7 +194,7 @@ impl AdpcmView {
     }
 }
 
-pub(in crate::pce) struct Adpcm {
+pub struct Adpcm {
     pub state: AdpcmView,
     pub ram: MemBlock,
     /// Address and nibble the last service decoded, for passive capture.

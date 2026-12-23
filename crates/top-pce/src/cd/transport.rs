@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! CD bus and drive continuation, following the specification in the parent module.
 
+use top_disc::{CdMedia, Frame, SectorKind};
 use top_state::{MemBlock, Pod};
 use top_time::PceTimebase as Grid;
 
@@ -11,10 +12,9 @@ use super::{
 use alloc::{boxed::Box, collections::VecDeque};
 
 use super::{PhaseRecord, SectorRecord, TransferView};
-use crate::{CdMedia, Frame};
 
-pub(in crate::pce) const PATH: [u8; 4] = *b"CD00";
-pub(in crate::pce) const CHUNK: [u8; 4] = *b"PCCD";
+pub const PATH: [u8; 4] = *b"CD00";
+pub const CHUNK: [u8; 4] = *b"PCCD";
 const DATA: u8 = 0x40;
 const STATUS: u8 = 0x20;
 const SUBCODE: u8 = 0x10;
@@ -75,7 +75,7 @@ struct PhaseEvent {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
-pub(in crate::pce) struct TrayEvent {
+pub struct TrayEvent {
     #[id(1)]
     pub at: u64,
     #[id(2)]
@@ -132,7 +132,7 @@ struct Wires {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
-pub(in crate::pce) struct DriveState {
+pub struct DriveState {
     #[id(1)]
     wire: Wires,
     #[id(2)]
@@ -209,13 +209,13 @@ impl DriveState {
 }
 
 #[derive(Default)]
-pub(in crate::pce) struct DebugHistory {
+pub struct DebugHistory {
     commands: VecDeque<CommandRecord>,
     pub trace: Option<Box<Trace>>,
 }
 
 #[derive(Default)]
-pub(in crate::pce) struct Trace {
+pub struct Trace {
     pub phases: VecDeque<PhaseRecord>,
     pub sectors: VecDeque<SectorRecord>,
 }
@@ -228,8 +228,8 @@ fn record<T>(history: &mut VecDeque<T>, row: T) {
     history.push_back(row);
 }
 
-pub(in crate::pce) struct Drive {
-    pub pac: Option<alloc::boxed::Box<crate::pce::ld::Pac>>,
+pub struct Drive {
+    pub pac: Option<alloc::boxed::Box<crate::ld::Pac>>,
     pub state: DriveState,
     pub staged: MemBlock,
     media: alloc::boxed::Box<[CdMedia]>,
@@ -877,7 +877,6 @@ impl Drive {
             );
         }
         if readable {
-            use crate::SectorKind;
             let offset = match (self.pac.is_some(), frame.kind, frame.raw[15]) {
                 (true, _, _) => 16,
                 (_, SectorKind::Audio, _) => 0,

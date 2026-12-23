@@ -4,28 +4,26 @@
 use alloc::boxed::Box;
 
 use top_bus::arbitration::DmaChannel;
-use top_pce::tennokoe2;
+use top_cart::pce::card::arcade::{ArcadeCard, PceArcadeView};
 use top_state::{MemBlock, MemClass, Pod};
 
-use super::{
-    board::QUEUE,
+use crate::{
     cd::{
-        self, CdBoard, CdBoot, CdView, Drive, DriveState, TrayEvent,
+        self, BRAM_START, BramState, CdBoard, CdBoot, CdView, Drive, DriveState, PORT_START,
+        STAGED, SUPER_END, SUPER_SIG, SUPER_START, SuperRam, SuperState, TrayEvent, WORK,
         adpcm::{Adpcm, AdpcmView},
-        board::{
-            BRAM_START, BramState, PORT_START, STAGED, SUPER_END, SUPER_SIG, SUPER_START, SuperRam,
-            SuperState, WORK, new_bram, peek_ram, write_ram,
-        },
+        new_bram, peek_ram, write_ram,
     },
-    decode::{PortRead, PortWrite},
+    clock::live_cut,
+    input::QUEUE,
     ld::{LD_INPUT_OFFSET, LD_OUTPUT_OFFSET, LD_REGISTER_COUNT},
-    mapper::arcade::{ArcadeCard, PceArcadeView},
+    port::{PortRead, PortWrite},
+    tennokoe2,
 };
-use crate::pce::board::Machine;
 
 const WORK_START: u32 = 0x10_0000;
 const SUPER_SIG_END: u32 = SUPER_SIG + 7;
-pub(super) const FADER_PORT: u32 = PORT_START + 15;
+pub const FADER_PORT: u32 = PORT_START + 15;
 
 const IO_START: u32 = 0x1f_e000;
 const LD_INPUT: u32 = IO_START + LD_INPUT_OFFSET as u32;
@@ -42,14 +40,14 @@ fn ld_register(address: u32) -> Option<(bool, usize)> {
     })
 }
 
-pub(super) enum Expansion {
+pub enum Expansion {
     Absent,
     Cd(Box<CdExpansion>),
     Tennokoe2(tennokoe2::Tennokoe2),
 }
 
 #[derive(Clone, Copy, Pod)]
-pub(super) struct CdState {
+pub struct CdState {
     #[id(1)]
     pub drive: DriveState,
     #[id(2)]
@@ -80,8 +78,8 @@ impl CdState {
             && padding.iter().all(|e| *e == TrayEvent::default())
             && live.iter().enumerate().all(|(i, e)| {
                 e.at >= cut
-                    && Machine::live_cut(e.at)
-                    && Machine::live_cut(e.at + 1)
+                    && live_cut(e.at)
+                    && live_cut(e.at + 1)
                     && e.ordinal < ordinal
                     && e.disc.is_none_or(|slot| usize::from(slot) < discs)
                     && live[..i].iter().all(|old| old.ordinal != e.ordinal)
@@ -96,21 +94,21 @@ impl CdState {
     }
 }
 
-pub(super) struct CdExpansion {
-    pub(super) board: CdBoard,
-    pub(super) drive: Drive,
-    pub(super) work: MemBlock,
-    pub(super) bram: MemBlock,
-    pub(super) gate: BramState,
-    pub(super) adpcm: Adpcm,
-    pub(super) super_ram: Option<SuperRam>,
-    pub(super) arcade: Option<ArcadeCard>,
+pub struct CdExpansion {
+    pub board: CdBoard,
+    pub drive: Drive,
+    pub work: MemBlock,
+    pub bram: MemBlock,
+    pub gate: BramState,
+    pub adpcm: Adpcm,
+    pub super_ram: Option<SuperRam>,
+    pub arcade: Option<ArcadeCard>,
     tray_queue_len: u8,
     tray_queue: [TrayEvent; QUEUE as usize],
 }
 
 impl CdExpansion {
-    pub(super) fn save(&self) -> CdState {
+    pub fn save(&self) -> CdState {
         CdState {
             drive: self.drive.state,
             tray_queue_len: self.tray_queue_len,
@@ -118,7 +116,7 @@ impl CdExpansion {
         }
     }
 
-    pub(super) fn restore(
+    pub fn restore(
         &mut self,
         state: &CdState,
         gate: BramState,
@@ -139,7 +137,7 @@ impl CdExpansion {
         }
     }
 
-    pub(super) fn enqueue(&mut self, e: TrayEvent) {
+    pub fn enqueue(&mut self, e: TrayEvent) {
         let len = self.queued();
         let index = self.tray_queue[..len].partition_point(|pending| pending.at <= e.at);
         self.tray_queue.copy_within(index..len, index + 1);
@@ -147,15 +145,15 @@ impl CdExpansion {
         self.tray_queue_len += 1;
     }
 
-    pub(super) const fn queued(&self) -> usize {
+    pub const fn queued(&self) -> usize {
         self.tray_queue_len as usize
     }
 
-    pub(super) fn next_tray(&self) -> Option<TrayEvent> {
+    pub fn next_tray(&self) -> Option<TrayEvent> {
         (self.tray_queue_len != 0).then_some(self.tray_queue[0])
     }
 
-    pub(super) fn apply_tray(&mut self) -> bool {
+    pub fn apply_tray(&mut self) -> bool {
         let len = self.queued();
         let event = self.tray_queue[0];
         let changed = self.drive.change_tray(event.open, event.disc);
@@ -169,7 +167,7 @@ impl CdExpansion {
         changed
     }
 
-    pub(super) fn view(&self) -> CdView {
+    pub fn view(&self) -> CdView {
         let mut view = self.drive.view(self.gate.locked);
         view.registers[3] |= self.adpcm.state.flags;
         for port in 9..=14 {
@@ -178,7 +176,7 @@ impl CdExpansion {
         view
     }
 
-    pub(super) fn cd_alias(&self, address: u32, read: bool) -> u32 {
+    pub fn cd_alias(&self, address: u32, read: bool) -> u32 {
         if self.drive.pac.is_some()
             && (PORT_START..LD_INPUT).contains(&address)
             && !((SUPER_SIG..=SUPER_SIG + 3).contains(&address) && (read || address == SUPER_SIG))
