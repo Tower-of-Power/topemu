@@ -64,11 +64,15 @@ a slow helper thread gets less work per field than it does in real time.
 `budget_ms` is the emulated time per field. A row fits when `field` stays under
 it. `audio_frames_per_field` comes from the declared rates. `state_bytes` is the
 size of a user save at the last field, and `rewind_cut_bytes` the mean size of
-a stored rewind cut.
+a stored rewind cut. A session that refuses the save has no size and gives the
+reason in `state_error`. With no `rewind_cut_bytes` in the row with rewind on,
+the session made no capture, and the table leaves the capture empty.
 
 ## Reading the numbers
 
 Instructions need Linux and a processor counter that the kernel grants; without
 one they are `null`. They do not depend on the load of the host. Milliseconds
-do: compare them only from an idle machine. Two builds compare when media,
+do: compare them only from an idle machine. The tool adds the host's one-minute
+load average at the start and the end of each row (`load`) and marks the row
+`busy` above 2; the census itself is a load of 1. Two builds compare when media,
 warm-up, fields and firmware are the same.

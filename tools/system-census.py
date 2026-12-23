@@ -26,14 +26,18 @@ See docs/tools/system-census.md.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import zipfile
 
 COMPANIONS = {".cue", ".gdi", ".toc"}
+# Above this load the times of a row are not to be trusted.
+BUSY = 2
 TRACKS = {".bin", ".iso", ".wav", ".img", ".sub"}
 
 
@@ -105,6 +109,33 @@ def settings(media, options, scratch):
     return path
 
 
+def load():
+    """One-minute load average of the host."""
+    return round(os.getloadavg()[0], 1)
+
+
+def census(command, timeout):
+    """Its rows, each with the load when it started and ended, and its error."""
+    rows = []
+    late = threading.Event()
+    with tempfile.TemporaryFile("w+") as messages, \
+            subprocess.Popen(command, stdout=subprocess.PIPE, stderr=messages, text=True) as run:
+        timer = threading.Timer(timeout, lambda: (late.set(), run.kill()))
+        timer.start()
+        started = load()
+        for line in run.stdout:
+            if line.endswith("}\n"):
+                ended = load()
+                rows.append(json.loads(line) | {"load": [started, ended]})
+                started = ended
+        code = run.wait()
+        timer.cancel()
+        messages.seek(0)
+        if late.is_set():
+            return rows, f"no result in {timeout} s"
+        return rows, None if code == 0 else messages.read().strip()
+
+
 def measure(args, work, path, firmware):
     with tempfile.TemporaryDirectory(dir=args.scratch, prefix="census-") as folder:
         folder = Path(folder)
@@ -120,16 +151,7 @@ def measure(args, work, path, firmware):
             command += ["--config", str(settings(media, work["options"], folder))]
         if args.stages:
             command.append("--stages")
-        try:
-            done = subprocess.run(command, capture_output=True, text=True,
-                                  timeout=args.timeout, check=False)
-            rows = [json.loads(line) for line in done.stdout.splitlines()]
-            error = None if done.returncode == 0 else done.stderr.strip()
-        except subprocess.TimeoutExpired as late:
-            output = late.stdout or b""
-            text = output if isinstance(output, str) else output.decode()
-            rows = [json.loads(line) for line in text.splitlines() if line.endswith("}")]
-            error = f"no result in {args.timeout} s"
+        rows, error = census(command, args.timeout)
         if error is not None:
             # The message of the program can hold a path; the rows are shared.
             error = error.replace(str(media), "MEDIA").replace(str(folder), "SCRATCH")
@@ -166,6 +188,12 @@ def summary(row):
             f"p50 {ms['p50']:.2f} p99 {ms['p99']:.2f} of {row['budget_ms']:.2f} ms")
 
 
+def host(row):
+    """The host's load around the row. The census itself is a load of one."""
+    started, ended = row["load"]
+    return f"{started} → {ended}" + (" busy" if max(started, ended) > BUSY else "")
+
+
 def verdict(row):
     """Against the budget of the row's own field rate, at p50 and p99."""
     ms, budget = row["field"]["ms"], row["budget_ms"]
@@ -181,6 +209,11 @@ def millions(spread, key="p50"):
         else f"{spread['instructions'][key] / 1e6:.2f}"
 
 
+def capture(row):
+    """The capture's cost, or `None` when the session made no rewind cut."""
+    return row["rewind_capture"] if row["rewind_cut_bytes"] else None
+
+
 def part(spread):
     return "–" if spread is None else f"{spread['ms']['p50']:.2f}"
 
@@ -194,7 +227,7 @@ def table(args):
     head = ["System", "Media SHA-1", "Rewind", "Budget ms", "Field p50 ms", "p99", "worst",
             "Machine", "Audio", "Rewind capture", "M instr p50", "p99", "worst",
             "Rewind M instr", "Other threads M instr", "PCM/field", "State KiB",
-            "Rewind cut KiB", "Verdict"]
+            "Rewind cut KiB", "Host load", "Verdict"]
     print("| " + " | ".join(head) + " |")
     print("|---|---|---|" + "---:|" * (len(head) - 4) + "---|")
     failed = []
@@ -215,15 +248,17 @@ def table(args):
         cells = [name, f"`{(row['data_sha1'] or row['sha1'])[:12]}`", "on" if row["rewind"] else "off",
                  f"{row['budget_ms']:.2f}", f"{ms['p50']:.2f}", f"{ms['p99']:.2f}",
                  f"{ms['worst']:.2f}", part(row["machine"]), part(row["audio"]),
-                 part(row["rewind_capture"]), millions(field), millions(field, "p99"),
-                 millions(field, "worst"), millions(row["rewind_capture"]),
+                 part(capture(row)), millions(field), millions(field, "p99"),
+                 millions(field, "worst"), millions(capture(row)),
                  "–" if other is None else f"{other / 1e6:.2f}",
-                 f"{row['audio_frames_per_field']:.0f}", size(row["state_bytes"]),
+                 f"{row['audio_frames_per_field']:.0f}", size(row["state_bytes"]) if row["state_bytes"] else "refused",
                  size(row["rewind_cut_bytes"]) + (" (limit)" if row["rewind_limited"] else ""),
-                 verdict(row)]
+                 host(row), verdict(row)]
         print("| " + " | ".join(cells) + " |")
     print("\nMachine holds the copy of the picture. Audio goes to a null device; the time of a real "
-          "device is not included. A disc is named by its data track.")
+          "device is not included. A disc is named by its data track. Host load is the "
+          "one-minute average when the row started and ended; do not trust the times of a busy row, "
+          "only its instructions.")
     for title, lines in (("Not measured", failed), ("Stages, share of the field", split)):
         if lines:
             print(f"\n{title}:\n")

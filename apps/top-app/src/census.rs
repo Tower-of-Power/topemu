@@ -474,7 +474,10 @@ struct Row {
     audio_frames_per_field: f64,
     /// The null device pulls what the runtime resampled; it plays nothing.
     device_time: &'static str,
-    state_bytes: usize,
+    /// `None` when the session refused to save; `state_error` says why.
+    state_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state_error: Option<String>,
     /// Mean stored bytes of a rewind cut, its picture included.
     rewind_cut_bytes: Option<usize>,
     /// The rewind ring reached its memory limit.
@@ -612,15 +615,12 @@ fn measure(
     })?;
     command(&mut game, Command::Pause)?;
     let status = game.runtime.status();
-    let Reply::State(state) = command(
+    let state = command(
         &mut game,
         Command::Save {
             label: "census".into(),
         },
-    )?
-    else {
-        return Err(io::Error::other("The session saved no state."));
-    };
+    );
     game.runtime.shutdown()?;
 
     let samples = readings.samples;
@@ -678,7 +678,11 @@ fn measure(
         other_threads_instructions: readings.other_threads,
         audio_frames_per_field: audio,
         device_time: "not included",
-        state_bytes: state.len(),
+        state_bytes: match &state {
+            Ok(Reply::State(state)) => Some(state.len()),
+            _ => None,
+        },
+        state_error: state.err().map(|error| error.to_string()),
         rewind_cut_bytes: rewind.then(|| bytes.checked_div(cuts)).flatten(),
         rewind_limited: status.rewind_memory_limited,
         stages,
