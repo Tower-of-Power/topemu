@@ -15,6 +15,7 @@ pub mod keyboard;
 pub mod observe;
 #[path = "debug/pcfx_timing.rs"]
 pub mod pcfx_timing;
+pub mod wire;
 
 pub use achievements::{AchievementConsole, AchievementMemory};
 pub use av::*;
@@ -309,8 +310,9 @@ pub mod lynx_buttons {
 
 /// Host events are the only way in for outside input (ADR-0003 §10).
 /// `CoreSession::reset` and the `MediaControl` setters push the same
-/// events, stamped at the current cut. Movie and netplay encodings must assign
-/// stable, explicit event tags independent of variant order.
+/// events, stamped at the current cut. Movies and netplay need stable, explicit
+/// event tags independent of variant order: a new variant also takes the next
+/// free tag in [`wire`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HostEventKind {
     /// The whole state of one pad. Bit `n` of `buttons` is libretro's

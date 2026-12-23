@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use crate::VideoHackDefaults;
 use crate::{Config, Level4Ack, PalInterlace, VideoDot};
 use alloc::vec::Vec;
 use top_bus::av::PixelCode;

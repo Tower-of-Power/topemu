@@ -6,9 +6,8 @@ use top_6502::Direction;
 use top_time::{A7800Timebase, Time};
 
 use super::{
-    A7800, A7800TimingProfile, BiosRole, BoardConfig, BusMaster, Config, FrameEnd, PowerOnError,
-    System,
-    board::Bios,
+    A7800, A7800TimingProfile, Bios, BiosRole, BoardConfig, BusMaster, Config, FrameEnd,
+    PowerOnError, System,
     decode::{Control, Decode, Target},
 };
 
@@ -38,7 +37,7 @@ pub(super) fn configured(config: Config, program: &[u8]) -> System<A7800> {
 
 fn sound_fixture(config: Config, program: &[u8], payload_len: usize) -> System<A7800> {
     let region = config.timing();
-    let len = BiosRole::for_region(region).len();
+    let len = BiosRole::for_region(region).image_len();
     let mut image = vec![0xea; len];
     image[..program.len()].copy_from_slice(program);
     let [lo, hi] = (u16::MAX - u16::try_from(len - 1).unwrap()).to_le_bytes();
@@ -149,7 +148,7 @@ fn bios_resolution_requires_the_region_hash() {
         let role = BiosRole::for_region(region);
         assert!(matches!(System::a7800_power_on(config, &[], &[], INSTANCE),
             Err(PowerOnError::BiosMissing(actual)) if actual == role));
-        let bad = vec![0; role.len()];
+        let bad = vec![0; role.image_len()];
         assert!(
             matches!(System::a7800_power_on(config, &[], &[&bad], INSTANCE),
             Err(PowerOnError::BiosWrong(actual)) if actual == role)
@@ -747,7 +746,7 @@ mod xm {
         config.cartridge.controllers[1] = Controller::AtariVox;
         config.cartridge.pokey = Pokey::At0450;
         let hsc = crate::a7800::expansion::HighScore::with_sram(media).unwrap();
-        let mut firmware = vec![0xea; BiosRole::for_region(region).len()];
+        let mut firmware = vec![0xea; BiosRole::for_region(region).image_len()];
         let length = firmware.len();
         firmware[..7].copy_from_slice(&[
             0xa9,

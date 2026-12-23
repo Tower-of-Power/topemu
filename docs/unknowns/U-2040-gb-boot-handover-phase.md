@@ -21,7 +21,7 @@ The open boot ROMs need an acceptance target for first-frame accesses, the first
 
 ## What the references say
 
-[R-SYS board](../../crates/top-core/src/gb/board.rs) notes 4–5 cite Pan Docs and the pinned Mooneye boot probes. Pan Docs reports entry-point I/O snapshots but leaves several timing-dependent values and OBP latches unspecified (single-source, with author-verified register probes). Mooneye records sample sequences and model expectations at M-cycle granularity. Whichboot v1.1 publishes native-mode snapshots and disagrees with Pan Docs on native AGB F ($80 in its fixture versus $00). It does not distinguish AGB0 from AGB. SameBoy initializes reset state and runs a boot image. mGBA can preload bootless snapshots, including fixed DIV phase and CPU values (single-source (mGBA)).
+[R-SYS board](../../crates/top-gb/src/board.rs) notes 4–5 cite Pan Docs and the pinned Mooneye boot probes. Pan Docs reports entry-point I/O snapshots but leaves several timing-dependent values and OBP latches unspecified (single-source, with author-verified register probes). Mooneye records sample sequences and model expectations at M-cycle granularity. Whichboot v1.1 publishes native-mode snapshots and disagrees with Pan Docs on native AGB F ($80 in its fixture versus $00). It does not distinguish AGB0 from AGB. SameBoy initializes reset state and runs a boot image. mGBA can preload bootless snapshots, including fixed DIV phase and CPU values (single-source (mGBA)).
 
 ## How it could be settled
 

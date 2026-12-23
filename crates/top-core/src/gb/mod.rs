@@ -1,29 +1,39 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Game Boy / Game Boy Color family — board composition.
 //!
-//! Placeholder for M-GB (epic #742). The research cuts write the system
-//! specifications into the submodules below. The family identity (domain id,
-//! family enum) belongs to the family ADR and the plumbing cut, not here.
+//! Physical units and connectors. Module paths are relative to this family
+//! unless a crate or another family is named.
+//!
+//! | Physical unit or connector | Implementation | Kernel contact |
+//! | --- | --- | --- |
+//! | DMG, Pocket, CGB and AGB compatibility board | `top-gb` board, boot, timer and PPU adapter; `Machine` in this module | Assembly only |
+//! | SM83, LCD controller and APU | `top-sm83`, `top-gb-ppu`, `top-gb-apu` | None |
+//! | Built-in controls and JOYP port | `top_gb::joypad` | None |
+//! | Cartridge slot and ROM/RAM or mapper boards | `cart` slot; media resolution and independent mappers in `top_cart::gb` | Admission via `SubmitError` |
+//! | Cartridge RTC, rumble, tilt/EEPROM, flash and camera | `top_cart::gb` modules `mbc3`, `mbc5`, `mbc7`, `mbc6`, `camera`, `huc` and `tama5` | None in the mapper units |
+//! | Sonar cartridge and sampled input | `cart::sonar` | Admission via `SubmitError` |
+//! | Barcode Boy reader | `barcode` | Admission via `SubmitError` |
+//! | Link port and shifter | `top_gb::serial` | None |
+//! | Two-seat cable and infrared path (CGB, HuC1, HuC3) | `top_gb::link` connector types and receiver; `pair` wiring | Wiring samples and drives the two machines |
+//! | Game Boy Printer | `top_gb::printer` | None |
+//! | DMG-07 four-player adapter and link cables | `top_gb::dmg07` hub; `dmg07` assembly | Quad assembly only |
+//! | Super Game Boy / SGB2 GB board and ICD2 interface | `sgb`; host ASIC in `snes::chips::sgb` | Embedded runner and state wiring |
 
 pub mod barcode;
-pub mod board;
-pub mod boot;
 pub mod cart;
 pub mod debug;
 pub mod debug_events;
 pub mod dmg07;
 mod fault_probe;
 pub mod gbs;
-pub mod joypad;
 pub mod pair;
-pub mod ppu_shell;
-pub mod serial;
 pub mod sgb;
 mod state;
-pub mod timer;
 
 #[cfg(test)]
 mod tests;
+
+pub use top_gb::{board, boot, joypad, ppu_shell, serial, timer};
 
 use alloc::{boxed::Box, vec::Vec};
 use core::{convert::Infallible, fmt, num::NonZeroU64};
@@ -1153,6 +1163,72 @@ impl System<Gb> {
             _ => None,
         };
         GbFrameRun { outcome, boundary }
+    }
+
+    /// Resolved firmware identity used by the session integrity gate.
+    #[must_use]
+    pub const fn gb_firmware(&self) -> (BootRole, BootClass, [u8; 20]) {
+        let boot = &self.machine.sys.boot;
+        (boot.role, boot.class, boot.sha1)
+    }
+
+    /// The deterministic RAM seed bound into the machine configuration.
+    #[must_use]
+    pub const fn gb_seed(&self) -> u64 {
+        self.machine.sys.parameters.seed
+    }
+
+    /// Install host-side Game Genie patches. The immutable cartridge and
+    /// its identity are kept intact.
+    pub fn gb_set_rom_cheats(&mut self, patches: top_cheats::Patches) {
+        self.machine.sys.cheats = patches;
+    }
+
+    /// Apply a `GameShark` RAM write at a logical frame opening. The selector
+    /// chooses a physical bank without changing the guest's bank registers.
+    pub fn gb_cheat_write(&mut self, address: u32, value: u8) {
+        let [lo, hi, selector, _] = address.to_le_bytes();
+        let addr = u16::from_le_bytes([lo, hi]);
+        let m = &mut self.machine.sys;
+        match addr {
+            0xa000..=0xbfff => m.write_cheated_sram(addr, selector & 15, value),
+            0xc000..=0xcfff => {
+                let _ = m.wram.set(usize::from(addr - 0xc000), value);
+            }
+            0xd000..=0xdfff => {
+                let bank = if selector & 0xf0 == 0x90 {
+                    usize::from((selector & 7).max(1))
+                } else {
+                    usize::from(m.board.effective_wram_bank())
+                };
+                let _ = m
+                    .wram
+                    .set(bank * 0x1000 + usize::from(addr - 0xd000), value);
+            }
+            0xff80..=0xfffe => {
+                let _ = m.hram.set(usize::from(addr - 0xff80), value);
+            }
+            _ => {}
+        }
+    }
+
+    /// Synthetic SGB-profile reference on the standalone clock and A/V path.
+    /// The provided boot stub must be project-authored test code.
+    ///
+    /// # Errors
+    /// Rejects an invalid test stub or cartridge.
+    pub fn gb_sgb_test_reference(
+        clock: sgb::SgbClock,
+        seed: u64,
+        stub: Box<[u8]>,
+        rom: Box<[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, GbPowerOnError> {
+        let profile = clock.profile();
+        let boot =
+            BootRom::resolve(profile, BootSource::TestStub(stub)).map_err(GbPowerOnError::Boot)?;
+        let cart = GbCart::new(rom, None, CART_RAM_ID).map_err(GbPowerOnError::Cart)?;
+        Self::gb_mount(profile, seed, boot, cart, instance)
     }
 }
 
@@ -3994,55 +4070,6 @@ impl Machine {
             0xff00..=0xff7f => self.read_io(addr),
             0xff80..=0xfffe => self.hram.get(usize::from(addr - 0xff80)).unwrap_or(0xff),
             0xffff => self.board.ie_reg,
-        }
-    }
-}
-
-impl System<Gb> {
-    /// Resolved firmware identity used by the session integrity gate.
-    #[must_use]
-    pub const fn gb_firmware(&self) -> (BootRole, BootClass, [u8; 20]) {
-        let boot = &self.machine.sys.boot;
-        (boot.role, boot.class, boot.sha1)
-    }
-
-    /// The deterministic RAM seed bound into the machine configuration.
-    #[must_use]
-    pub const fn gb_seed(&self) -> u64 {
-        self.machine.sys.parameters.seed
-    }
-
-    /// Install host-side Game Genie patches. The immutable cartridge and
-    /// its identity are kept intact.
-    pub fn gb_set_rom_cheats(&mut self, patches: top_cheats::Patches) {
-        self.machine.sys.cheats = patches;
-    }
-
-    /// Apply a `GameShark` RAM write at a logical frame opening. The selector
-    /// chooses a physical bank without changing the guest's bank registers.
-    pub fn gb_cheat_write(&mut self, address: u32, value: u8) {
-        let [lo, hi, selector, _] = address.to_le_bytes();
-        let addr = u16::from_le_bytes([lo, hi]);
-        let m = &mut self.machine.sys;
-        match addr {
-            0xa000..=0xbfff => m.write_cheated_sram(addr, selector & 15, value),
-            0xc000..=0xcfff => {
-                let _ = m.wram.set(usize::from(addr - 0xc000), value);
-            }
-            0xd000..=0xdfff => {
-                let bank = if selector & 0xf0 == 0x90 {
-                    usize::from((selector & 7).max(1))
-                } else {
-                    usize::from(m.board.effective_wram_bank())
-                };
-                let _ = m
-                    .wram
-                    .set(bank * 0x1000 + usize::from(addr - 0xd000), value);
-            }
-            0xff80..=0xfffe => {
-                let _ = m.hram.set(usize::from(addr - 0xff80), value);
-            }
-            _ => {}
         }
     }
 }

@@ -482,7 +482,9 @@ before commit. Failure preserves machine, sinks and durable storage.
 Media paths, transient renderer caches and debugger session history
 are outside the machine image.
 
-Paths without a crate prefix are under `crates/top-core/src/gba/`. Layouts
+Paths without a crate prefix are under `crates/top-core/src/gba/`, except that
+the console units are now in `crates/top-gba/src/` and `cart/` is in
+`crates/top-cart/src/gba/`. Layouts
 start at v1 unless specified. Each cut owns the tests for its part of the seam. #484 owns
 the shared registration/storage glue. Later cuts add their own payload
 and narrow wiring at the existing adapter. Workers can exercise device
@@ -566,17 +568,17 @@ Use differential Play/Exact and Mesen2 runs as additional evidence.
 [ADR-0032]: 0032-multi-master-dma-arbitration.md
 [ADR-0033]: 0033-pc-engine-family.md
 [board]: ../../crates/top-core/src/gba/board.rs
-[DMA]: ../../crates/top-core/src/gba/dma.rs
-[timers]: ../../crates/top-core/src/gba/timers.rs
-[IRQ]: ../../crates/top-core/src/gba/irq.rs
+[DMA]: ../../crates/top-gba/src/dma.rs
+[timers]: ../../crates/top-gba/src/timers.rs
+[IRQ]: ../../crates/top-gba/src/irq.rs
 [PPU]: ../../crates/top-agb-ppu/src/lib.rs
-[sound]: ../../crates/top-core/src/gba/sound.rs
+[sound]: ../../crates/top-gba/src/sound.rs
 [PSG]: ../../crates/top-gb-apu/src/lib.rs
-[cart]: ../../crates/top-core/src/gba/cart/mod.rs
-[backup]: ../../crates/top-core/src/gba/cart/backup.rs
-[e-Reader]: ../../crates/top-core/src/gba/cart/ereader.rs
-[Video Pak]: ../../crates/top-core/src/gba/cart/video_pak.rs
-[SIO]: ../../crates/top-core/src/gba/sio.rs
+[cart]: ../../crates/top-cart/src/gba/cart/mod.rs
+[backup]: ../../crates/top-cart/src/gba/cart/backup.rs
+[e-Reader]: ../../crates/top-cart/src/gba/cart/ereader.rs
+[Video Pak]: ../../crates/top-cart/src/gba/cart/video_pak.rs
+[SIO]: ../../crates/top-gba/src/sio.rs
 [ARM]: ../../crates/top-arm/src/armv4t.rs
 [ARM bus]: ../../crates/top-bus/src/arm.rs
-[firmware]: ../../crates/top-core/src/gba/firmware.rs
+[firmware]: ../../crates/top-gba/src/firmware.rs

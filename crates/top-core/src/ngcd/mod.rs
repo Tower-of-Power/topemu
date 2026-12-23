@@ -323,6 +323,7 @@ const fn batched<X: Exec>() -> bool {
 impl Composition for Ngcd {
     type Machine = NgcdMachine;
     const REFERENCE_DOMAIN: DomainId = DomainId::Ngcd;
+    const PROFILE_RECOVERY: bool = true;
 
     fn table(_kind: TableKind) -> &'static ResourceTable {
         &TABLE
@@ -336,10 +337,6 @@ impl Composition for Ngcd {
         !m.hypotheses.used(dma::HYPOTHESIS)
             || !m.hypotheses.used(VRAM_HYPOTHESIS)
             || !m.config.discs.is_empty()
-    }
-
-    fn device_stop_source() -> top_bus::SourceId {
-        HYPOTHESIS_SOURCE
     }
 
     fn run<X: Exec>(m: &mut NgcdMachine, exec: &mut Execution<'_, X>, from: u64) {

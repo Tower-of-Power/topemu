@@ -448,6 +448,7 @@ fn seed<const N: usize>(m: &MdIsland<N>) -> board::IslandScalars<N> {
 
 impl<const BOARD_ONLY: bool> Composition for Three<BOARD_ONLY> {
     type Machine = Fixture<BOARD_ONLY>;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
     fn table(kind: TableKind) -> &'static ResourceTable {
         match kind {
             TableKind::Fast => &THREE_FAST,
@@ -1337,6 +1338,7 @@ struct AuditMd<const MUTANT: u8>;
 
 impl<const MUTANT: u8> Composition for AuditMd<MUTANT> {
     type Machine = MdIsland;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
     fn scalar_seed(m: &MdIsland) -> LegacyScalars {
         seed(m)
     }
