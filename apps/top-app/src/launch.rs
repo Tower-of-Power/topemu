@@ -2095,6 +2095,10 @@ fn stage_pbc(
     })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Stage one 8-bit Sega cartridge in order."
+)]
 fn stage_sms(
     config: &Config,
     folders: &crate::folders::Folders,
@@ -2796,6 +2800,7 @@ impl Staged {
     /// deferred (`Neo Geo` cartridges per ADR-0022 §4 / `#960`).
     ///
     /// Must be called before [`Self::take_patch_bytes`], which moves `self.bytes`.
+    #[expect(clippy::too_many_lines, reason = "One arm per system.")]
     pub(crate) fn achievement_media(&self) -> Option<AchievementMedia<'_>> {
         use top_host_api::achievements::AchievementConsole;
         let path_hint = self.source.game_path().file_name().and_then(|n| n.to_str());
