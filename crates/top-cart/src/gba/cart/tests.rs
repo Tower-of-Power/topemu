@@ -1125,6 +1125,26 @@ fn plain_runs_are_plain_reads() {
             }
         }
     }
+    // Boards and states where something besides the ROM chip may answer.
+    let reader = CartWiring {
+        save: EReader::Japan.save(),
+        ereader: Some(EReader::Japan),
+        ..PLAIN
+    };
+    let mut busy = mount(rom.clone(), board(SaveHardware::Eeprom512B));
+    assert!(busy.plain_run(0, 4).is_some());
+    send(&mut busy, T0, "10 101011");
+    send(&mut busy, T0, &"0".repeat(65));
+    assert!(busy.next_deadline().is_some());
+    let shared = [
+        mount(rom.clone(), reader),
+        mount(rom.clone(), VIDEO_PAK),
+        busy,
+    ];
+    for (nth, cart) in shared.iter().enumerate() {
+        assert_eq!(cart.plain_read(0), None, "{nth}");
+        assert_eq!(cart.plain_run(0, 4), None, "{nth}");
+    }
     let mut cart = mount(rom, PLAIN);
     assert!(cart.plain_run(0, 4).is_some());
     cart.install_overlay(

@@ -455,6 +455,16 @@ mod tests {
                             "width {width} duty {duty} remaining {remaining} count {count} \
                              enabled {enabled} clocks {clocks}"
                         );
+                        // A refused image leaves everything alone. A run
+                        // that needs none of it cannot be refused.
+                        let (mut refused, mut latch) = (start, 0x1234);
+                        let left = if refused.advance(clocks, enabled, &mut latch, |_, _| None) {
+                            assert_eq!(step_latch, 0x1234);
+                            &steps
+                        } else {
+                            &start
+                        };
+                        assert_eq!((fields(&refused), latch), (fields(left), 0x1234));
                         stepped(&mut steps, 1, enabled, &mut step_latch, &rom);
                     }
                 }
