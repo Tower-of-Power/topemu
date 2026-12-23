@@ -1,4 +1,4 @@
-behaviour_rev 4 4544b3b443c56cbc Only debugger and board support was added since revision 4 was locked: instruction and block-repeat observer hooks that are off by default, register pokes admitted only between instructions, debugger edits of queued code bytes, read-only queries, and a power_on constructor that calls the existing reset. No instruction path or saved continuation changes meaning.
+behaviour_rev 4 d800ed85bfcd8527 Only debugger and board support was added since revision 4 was locked: instruction and block-repeat observer hooks that are off by default, register pokes admitted only between instructions, debugger edits of queued code bytes, read-only queries, a power_on constructor that calls the existing reset, and a power_on_at constructor that also sets the first PC and stack pointer. No instruction path or saved continuation changes meaning.
 Adc 1 Normal
 Add 1 Normal
 And 1 Normal
