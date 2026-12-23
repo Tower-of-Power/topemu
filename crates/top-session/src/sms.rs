@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use alloc::{boxed::Box, vec};
+use alloc::{boxed::Box, sync::Arc, vec};
 use core::num::{NonZeroU16, NonZeroU64};
 use top_core::{
     Play, Slot, System, av,
@@ -25,6 +25,9 @@ use crate::{
     video::anaglyph::EyeHistory,
 };
 
+mod rewind;
+pub(crate) use rewind::SmsRing;
+
 /// Native Master System or Game Gear session.
 ///
 /// [`ResetKind::Soft`] reapplies the selected boot mode while retaining the
@@ -44,6 +47,8 @@ pub struct SmsStaging {
     pub(crate) memory: crate::memory::SmsMemory,
     pub(crate) partial: Option<(SmsInterval, av::FieldPrefix)>,
     pub(crate) eyes: EyeHistory,
+    /// The picture a rewind went back to, shown until a field runs.
+    pub(crate) rewound: Option<Arc<crate::HostedRewindPicture>>,
 }
 
 #[derive(Clone, Copy)]
@@ -122,6 +127,7 @@ impl SessionSystem for System<Sms> {
             memory: crate::memory::SmsMemory::new(self),
             partial: None,
             eyes: EyeHistory::default(),
+            rewound: None,
         }
     }
 
@@ -773,6 +779,7 @@ impl SmsSession {
         out.video = VideoOut::None;
         self.digests = None;
         self.field_info = None;
+        self.staging.rewound = None;
         let partial = self.staging.partial.take();
         if partial.is_none() {
             self.staging.opening = None;
@@ -956,6 +963,7 @@ pub(crate) fn pad_bits(mask: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     mod anaglyph;
+    mod rewind;
 
     use alloc::{boxed::Box, vec::Vec};
     use top_core::cartridge::sms::{Board, SegaWiring, SramSize};
