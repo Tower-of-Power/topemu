@@ -226,6 +226,7 @@ impl RuleEntry {
                 Ok(_) => {}
                 Err(error) => {
                     status.unavailable = status.unavailable.saturating_add(1);
+                    status.disabled = true;
                     let reason = match error.reason {
                         Unavailable::DivisionByZero => "division by zero",
                         Unavailable::ByteBudget => "peek byte budget",
@@ -509,6 +510,12 @@ impl Watch {
         self.raster.clear();
         self.events.clear();
         self.reported.clear();
+        self.changes.clear();
+        self.hits.clear();
+        self.hit_journal.clear();
+        for rule in self.rules.values_mut() {
+            rule.status = RuleStatus::default();
+        }
         if let Some(console) = &mut self.console {
             console.clear();
         }

@@ -340,6 +340,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             SettingsEdit::AudioDevice(device) => self.set_audio_device(device),
             SettingsEdit::AudioLatency(milliseconds) => self.set_audio_latency(milliseconds),
             SettingsEdit::Vsync(enabled) => self.set_vsync(enabled),
+            SettingsEdit::BrowseShaderFile => self.pick_shader = true,
+            SettingsEdit::ClearShaderFile => self.set_shader_file(None),
             SettingsEdit::SaveDiagnosticLogs(enabled) => self.set_diagnostic_logs(enabled),
             SettingsEdit::AudioMuted(muted) => {
                 self.set_master_volume(top_runtime::MasterVolume::new(
