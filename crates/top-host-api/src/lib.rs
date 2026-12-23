@@ -521,7 +521,7 @@ pub enum HostEventKind {
     },
     /// Absolute CX52 controls and guest key and trigger levels.
     Atari5200(a5200::ControllerInput),
-    /// Atari XEGS keyboard, console or paddle levels.
+    /// Atari XEGS keyboard, console and controller levels, and jack swaps.
     Atari8Bit(a8::Input),
     /// Atari 7800 momentary Pause switch (active-low SWCHB D3).
     AtariPause {

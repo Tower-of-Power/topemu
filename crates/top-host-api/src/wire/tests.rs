@@ -288,6 +288,7 @@ fn nested() -> Vec<(HostEventKind, &'static str)> {
         })
     };
     let console = |key| a8(a8::Input::Console { key, pressed: true });
+    let attach = |device| a8(a8::Input::Attach { port: 0, device });
     vec![
         (K::AtariTape(TapeKey::Play), "0017 0001"),
         (K::AtariTape(TapeKey::Stop), "0017 0002"),
@@ -308,6 +309,20 @@ fn nested() -> Vec<(HostEventKind, &'static str)> {
             })),
             "0022 0004 01 0203 00 01",
         ),
+        (
+            a8(a8::Input::Joystick(a8::JoystickInput {
+                port: 1,
+                up: true,
+                down: false,
+                left: false,
+                right: true,
+                trigger: true,
+            })),
+            "0022 0005 01 01 00 00 01 01",
+        ),
+        (attach(a8::Controller::Empty), "0022 0006 00 0001"),
+        (attach(a8::Controller::Joystick), "0022 0006 00 0002"),
+        (attach(a8::Controller::Paddles), "0022 0006 00 0003"),
     ]
 }
 

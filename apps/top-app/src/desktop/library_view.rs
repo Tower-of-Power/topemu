@@ -71,6 +71,9 @@ pub(super) fn load(config: &Config) -> LibraryView {
     if let Some(toolbar) = table.get("toolbar").and_then(Value::as_bool) {
         view.toolbar = toolbar;
     }
+    if let Some(toolbar) = table.get("toolbar_in_play").and_then(Value::as_bool) {
+        view.toolbar_in_play = toolbar;
+    }
     if let Some(open) = table.get("systems_open").and_then(Value::as_bool) {
         view.systems_open = open;
     }
@@ -199,6 +202,9 @@ pub(super) fn store(config: &mut Config, old: LibraryView, view: LibraryView) {
     }
     if old.toolbar != view.toolbar {
         table.insert("toolbar".into(), view.toolbar.into());
+    }
+    if old.toolbar_in_play != view.toolbar_in_play {
+        table.insert("toolbar_in_play".into(), view.toolbar_in_play.into());
     }
     for column in Column::ALL {
         let key = column.key();
@@ -367,6 +373,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 details.disc = badge
                     .or_else(|| self.disc_reports.get(&game.source).cloned())
                     .or(details.disc);
+                details.disc_target = (game.disc == Some(ListedDisc::MegaCd))
+                    .then(|| crate::disc_target::choice(&game.disc_members, &self.config.settings));
                 Game {
                     id,
                     title: game.title(),
@@ -1047,6 +1055,9 @@ mod tests {
         view.mode = ViewMode::List;
         view.toggle(Column::Region);
         view.toolbar = false;
+        // Never asked for: quiet play (#2120).
+        assert!(!old.toolbar_in_play);
+        view.toolbar_in_play = true;
         view.systems_open = false;
         view.system = System::GameGear;
         view.performance = true;

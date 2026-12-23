@@ -573,6 +573,14 @@ CDC SRAM pointers, field 24 for the in-flight capture and field 25 for the
 last complete captured block. The captured bytes already live in saved CDC
 SRAM. Pre-release v10 and earlier identities are refused.
 
+The stopped-drive transport rules advance both non-strict identities to v15
+and the behaviour epoch to **29**, and 32X CD to `0x3243_4409`. The CDD
+accepts pause and resume in every closed-tray state with a disc, and a stop
+returns the head to 00:02:00. Field layouts are unchanged. Earlier
+identities are refused before scalar decoding.
+See [`crates/top-mcd/src/cdd.rs`, "Pause, resume and
+scan"](../../crates/top-mcd/src/cdd.rs).
+
 Front-panel media inputs are admitted only at the current exclusive cut.
 `CdSwapMovie` records admitted tray and disc-index events in cut/order with
 the machine fingerprint; replay requires that fingerprint and the exact cut.

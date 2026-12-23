@@ -55,7 +55,7 @@ use std::io::{self, Read};
 use std::path::Path;
 use top_core::av::{AudioSink, PcmBatch, audio_digest};
 use top_core::neogeo::board::BACKUP_RAM_BYTES;
-use top_core::neogeo::board_profile::{Board, Firmware as CoreFirmware, ZOOM_BYTES};
+use top_core::neogeo::board_profile::{Board, Firmware as CoreFirmware};
 use top_core::neogeo::prelude::*;
 use top_core::neogeo::{
     BoardVariant, CabinetBoot, CardBoot, Cartridge as CoreCartridge, Input, Pixel, Surface,
@@ -328,25 +328,13 @@ pub const fn board_of(row: Row) -> Board {
 
 /// Convert a resolved CORPUS0 firmware set into the core's [`CoreFirmware`].
 ///
-/// `000-lo.lo` is 128 KiB on disk; the LSPC lookup table uses its first
-/// 64 KiB ([`ZOOM_BYTES`]), matching the Neo Geo CD loader's convention.
-///
 /// # Errors
-/// Returns an error message when a role has an unexpected length for the board.
+/// Returns an error message when a role does not fit the board.
 pub fn core_firmware(board: Board, resolved: &ResolvedFirmware) -> Result<CoreFirmware, String> {
-    let fw = &resolved.firmware;
-    let l0 = fw
-        .l0()
-        .get(..ZOOM_BYTES)
-        .ok_or_else(|| format!("L0 image shorter than {ZOOM_BYTES} bytes"))?;
-    CoreFirmware::new(
-        board,
-        Box::from(fw.bios()),
-        fw.sm1().map(Box::from),
-        fw.sfix().map(Box::from),
-        Box::from(l0),
-    )
-    .map_err(|err| format!("core firmware error: {err:?}"))
+    resolved
+        .firmware
+        .to_core(board)
+        .map_err(|err| format!("core firmware error: {err}"))
 }
 
 /// Lower-case hex formatter for digest slices.

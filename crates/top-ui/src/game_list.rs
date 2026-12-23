@@ -69,6 +69,10 @@ pub struct DiscBadge {
     pub mega_cd_pairing: bool,
 }
 
+/// The console a Sega disc starts on. A disc announces itself as 32X CD with
+/// `SEGA 32X`, space padded to 16 bytes, at `$100` of its first sector. `Auto`
+/// follows that and the known retail releases. For any other 32X CD disc,
+/// such as most homebrew, the player chooses here.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DiscTargetChoice {
     Auto,
@@ -115,6 +119,8 @@ pub struct CartridgeDetails {
     pub recent_only: bool,
     pub missing: bool,
     pub disc: Option<DiscBadge>,
+    /// The stored "Disc system" choice of a Sega disc game. `None` hides it.
+    pub disc_target: Option<DiscTargetChoice>,
     /// Console form-factor badge shown alongside the system chip (e.g.
     /// `"NES-001"`, `"Famicom"`, `"Dendy"` on `"NES / Famicom"`, ADR-0029 §1.3).
     pub console_badge: Option<String>,

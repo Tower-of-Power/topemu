@@ -228,12 +228,14 @@
 #![forbid(unsafe_code)]
 
 mod cartridge;
+mod controllers;
 mod input;
 mod machine;
 mod run;
 mod state;
 mod video;
 
+pub use controllers::ControllerInput;
 pub use input::{ConsoleInput, InputError, KeyboardInput};
 pub use machine::{Config, Machine};
 pub use run::{A8, A8Ext, FieldTarget, PowerOnError};
@@ -242,6 +244,7 @@ pub use top_a8::{
     MACHINE_TAG,
     board::BusSample,
     console::ConsoleKey,
+    controller::{ControllerChange, ControllerKind, Direction, Joystick, Paddle},
     keyboard::{Key as MatrixKey, Modifier as KeyboardModifier},
     mmu::{Region, RomImages},
     profile::{BoardProfile, Boot, LaunchError, Model, VideoStandard},
