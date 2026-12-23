@@ -4,18 +4,36 @@
 //! A change takes effect at its tick, after the analogue levels before it
 //! have been integrated. The jacks and the pending changes are saved
 //! together, and the saved chips must hold the pins that the jacks drive.
+//!
+//! A light gun also watches the picture (controller peripherals §2). GTIA
+//! settles its colors in batches, so the board asks the arbiter for a pin
+//! deadline shortly after the last pixel of each aperture row. The batch
+//! before the deadline carries that pixel, and the calibrated sensor edge
+//! is always later. A sensor edge is a deadline of its own. It moves TRIGn,
+//! and latches the ANTIC pen position when it pulls the shared line low.
 
-use top_a8::controller::{ControllerChange, ControllerDevice, ControllerPort, PotDrive};
-use top_gtia::{Gtia, State as GtiaState};
+use top_a8::{
+    controller::{ControllerChange, ControllerDevice, ControllerKind, ControllerPort, PotDrive},
+    controller_peripherals::xg1::{SensorClock, Xg1Sensor},
+};
+use top_bus::av::PixelCode;
+use top_gtia::{ColourClock, Gtia, State as GtiaState};
 use top_pokey::{Pokey, PokeyState, PotInput};
 use top_state::{Pod, StateError, Stateful};
 
 use crate::{
     InputError, Machine, VideoStandard,
-    machine::{MAX_CUT, gtia_config},
+    machine::{COLOUR_TICKS, LINE_TICKS, MAX_CUT, SLOT_TICKS, gtia_config},
+    video,
 };
 
 pub(super) const CAPACITY: u16 = 64;
+
+/// Color clocks from the aimed one to its row's deadline. GTIA can hold a
+/// color for one clock and the board holds the last one for another.
+const SETTLE_CLOCKS: u64 = 4;
+/// The aperture rows, counted down from the aimed scanline.
+const APERTURE: core::ops::RangeInclusive<u64> = 2..=4;
 
 /// TRIG0 and GRACTL in the GTIA register file.
 const TRIG0: u16 = 0x10;
@@ -57,6 +75,9 @@ pub(super) struct Controllers {
     queue: [Stamped; CAPACITY as usize],
     #[id(3)]
     len: u16,
+    /// Optical state of the light gun on each jack, idle for other devices.
+    #[id(4)]
+    sensors: [Xg1Sensor; 2],
 }
 
 impl Controllers {
@@ -64,6 +85,7 @@ impl Controllers {
         jacks: [ControllerPort::EMPTY; 2],
         queue: [Stamped::EMPTY; CAPACITY as usize],
         len: 0,
+        sensors: [Xg1Sensor::IDLE; 2],
     };
 
     pub(super) fn fit_boot_ports(&mut self, ports: [top_a8::controller::ControllerKind; 2]) {
@@ -112,11 +134,65 @@ impl Controllers {
         self.queue.copy_within(1..len, 0);
         self.queue[len - 1] = Stamped::EMPTY;
         self.len -= 1;
-        self.jacks[usize::from(port)].apply(change);
+        let jack = &mut self.jacks[usize::from(port)];
+        let sensor = &mut self.sensors[usize::from(port)];
+        let aim = jack.gun_aim();
+        jack.apply(change);
+        if change.swaps() {
+            *sensor = Xg1Sensor::IDLE;
+        } else if jack.gun_aim() != aim {
+            sensor.retarget();
+        }
     }
 
     pub(super) fn devices(&self) -> [ControllerDevice; 2] {
-        self.jacks.map(ControllerPort::device)
+        core::array::from_fn(|port| match self.jacks[port].device() {
+            ControllerDevice::Xg1(mut gun) => {
+                gun.sensor = self.sensors[port];
+                ControllerDevice::Xg1(gun)
+            }
+            device => device,
+        })
+    }
+
+    /// Let each light gun look for a bright spot in a new field.
+    pub(super) fn begin_field(&mut self) {
+        for sensor in &mut self.sensors {
+            sensor.begin_field();
+        }
+    }
+
+    /// Whether any light gun pulls the line shared with the ANTIC pen input.
+    fn pen_low(&self) -> bool {
+        self.sensors.iter().any(|sensor| sensor.low())
+    }
+
+    /// Show the light guns consecutive color clocks of one line.
+    fn sense(&mut self, line_start: u64, scanline: u16, first: u8, words: &[PixelCode]) {
+        for (jack, sensor) in self.jacks.iter().zip(&mut self.sensors) {
+            let Some(aim) = jack.gun_aim() else {
+                continue;
+            };
+            for x in [aim[0] - 1, aim[0]] {
+                let Some(&PixelCode(code)) = x
+                    .checked_sub(first)
+                    .and_then(|index| words.get(usize::from(index)))
+                else {
+                    continue;
+                };
+                // GTIA still holds this color. It arrives with a later clock.
+                if code == 0 {
+                    continue;
+                }
+                let [low, high, ..] = code.to_le_bytes();
+                let at = SensorClock {
+                    line_start,
+                    scanline,
+                    x,
+                };
+                sensor.observe(aim, at, [low & 15, low >> 4], high & 15);
+            }
+        }
     }
 
     pub(super) fn validate(&self) -> Result<(), StateError> {
@@ -130,6 +206,12 @@ impl Controllers {
         for item in used {
             item.change.validate()?;
         }
+        for (jack, sensor) in self.jacks.iter().zip(self.sensors) {
+            sensor.validate()?;
+            if jack.kind() != ControllerKind::LightGun && sensor != Xg1Sensor::IDLE {
+                return Err(StateError::InvalidScalar);
+            }
+        }
         if used
             .iter()
             .all(|item| item.tick <= MAX_CUT && item.port < 2)
@@ -142,9 +224,18 @@ impl Controllers {
         }
     }
 
-    /// Whether every pending change is still ahead of an exclusive cut.
-    pub(super) const fn valid_at(&self, cut: u64) -> bool {
-        self.len == 0 || self.queue[0].tick >= cut
+    /// Whether every pending change and sensor edge is still ahead of an
+    /// exclusive cut. A sensor edge is never more than two lines away.
+    pub(super) fn valid_at(&self, cut: u64) -> bool {
+        (self.len == 0 || self.queue[0].tick >= cut)
+            && self
+                .sensors
+                .iter()
+                .filter_map(|sensor| sensor.next_deadline())
+                .all(|edge| {
+                    edge.checked_mul(COLOUR_TICKS)
+                        .is_some_and(|at| (cut..=cut.saturating_add(2 * LINE_TICKS)).contains(&at))
+                })
     }
 
     /// Whether the saved POKEY and GTIA hold the pins these jacks drive.
@@ -194,12 +285,81 @@ pub(super) fn pot_inputs(ports: [ControllerDevice; 2]) -> [PotInput; 8] {
 }
 
 impl Machine {
+    /// Find the first light gun deadline at or after `from`, on the color
+    /// clock grid. Call at the end of the state change that moves it.
+    pub(super) fn schedule_guns(&mut self, from: u64) {
+        let beam = self.antic.beam();
+        let half = u64::from(!self.bus.next_half.is_multiple_of(SLOT_TICKS));
+        let origin = self.bus.next_half - (2 * u64::from(beam.cycle) + half) * COLOUR_TICKS;
+        let field = self.profile().video().field_ticks();
+        let lines = field / LINE_TICKS;
+        let mut next = u64::MAX;
+        for (jack, sensor) in self.controllers.jacks.iter().zip(&self.controllers.sensors) {
+            if let Some(edge) = sensor.next_deadline() {
+                next = next.min(edge.saturating_mul(COLOUR_TICKS));
+            }
+            let Some([x, y]) = jack.gun_aim() else {
+                continue;
+            };
+            for row in APERTURE {
+                let ahead = (u64::from(y) + row + lines - u64::from(beam.line)) % lines;
+                let clocks = u64::from(x) + SETTLE_CLOCKS;
+                let at = origin.saturating_add(ahead * LINE_TICKS + clocks * COLOUR_TICKS);
+                next = next.min(if at < from {
+                    at.saturating_add(field)
+                } else {
+                    at
+                });
+            }
+        }
+        self.gun_edge = next;
+    }
+
+    /// Serve a due light gun deadline before the bus samples its pins.
+    pub(super) fn service_guns(&mut self, at: u64) {
+        let before = self.controllers.pen_low();
+        for sensor in &mut self.controllers.sensors {
+            sensor.advance_to(at / COLOUR_TICKS);
+        }
+        self.ports = self.controllers.devices();
+        self.publish_triggers();
+        if !before && self.controllers.pen_low() {
+            self.antic.light_pen(!at.is_multiple_of(SLOT_TICKS));
+        }
+        self.schedule_guns(at + 1);
+    }
+
+    /// Show the light guns the colors that GTIA resolved, before the board
+    /// replaces the one it was still holding.
+    #[inline]
+    pub(super) fn sense_light(
+        &mut self,
+        line_start: u64,
+        scanline: u16,
+        first: u8,
+        words: &[PixelCode],
+        held: Option<ColourClock>,
+    ) {
+        if self.gun_edge == u64::MAX {
+            return;
+        }
+        if let Some(held) = held
+            && let Some((start, line)) = self.output.video.held_line()
+        {
+            self.controllers
+                .sense(start / COLOUR_TICKS, line, held.x, &[video::pack(held)]);
+        }
+        self.controllers
+            .sense(line_start / COLOUR_TICKS, scanline, first, words);
+    }
+
     /// Apply one due change. Return whether a POT drive changed.
     pub(super) fn apply_controller(&mut self) -> bool {
         let pots = self.ports.map(ControllerDevice::pot_drives);
         self.controllers.step();
         self.ports = self.controllers.devices();
         self.publish_triggers();
+        self.schedule_guns(self.bus.next_half);
         pots != self.ports.map(ControllerDevice::pot_drives)
     }
 }
@@ -209,7 +369,10 @@ mod tests {
     extern crate alloc;
 
     use alloc::vec;
-    use top_a8::controller::{ControllerKind, Joystick, Paddle};
+    use top_a8::{
+        controller::{Joystick, Paddle},
+        controller_peripherals::xg1::Xg1Levels,
+    };
     use top_time::Time;
 
     use super::*;
@@ -317,6 +480,69 @@ mod tests {
         let mut hostile = cold;
         hostile.pokey = fitted.pokey;
         assert!(check(&machine, &hostile).is_err());
+    }
+
+    #[test]
+    fn a_light_gun_deadline_follows_its_aim_and_ends_with_the_gun() {
+        let mut machine = machine();
+        assert_eq!(machine.gun_edge, u64::MAX);
+        change(
+            &mut machine,
+            1,
+            ControllerChange::attach(ControllerKind::LightGun),
+        );
+        assert_eq!(machine.gun_edge, u64::MAX, "it points away at first");
+        let levels = Xg1Levels::new(Some([128, 100]), true).unwrap();
+        change(&mut machine, 1, ControllerChange::light_gun(levels));
+
+        let standard = machine.profile().video();
+        let lines = standard.field_ticks() / LINE_TICKS;
+        let ahead = (102 + lines - u64::from(machine.beam().line)) % lines;
+        let first = ahead * LINE_TICKS + 132 * COLOUR_TICKS;
+        assert_eq!(machine.gun_edge, first);
+        for deadline in [
+            first + LINE_TICKS,
+            first + 2 * LINE_TICKS,
+            first + standard.field_ticks(),
+        ] {
+            machine.schedule_guns(machine.gun_edge + 1);
+            assert_eq!(machine.gun_edge, deadline);
+        }
+        check(&machine, &machine.scalars()).unwrap();
+
+        change(
+            &mut machine,
+            1,
+            ControllerChange::attach(ControllerKind::Joystick),
+        );
+        assert_eq!(machine.gun_edge, u64::MAX);
+    }
+
+    #[test]
+    fn a_sensor_without_its_gun_or_out_of_reach_is_refused() {
+        let mut sensor = Xg1Sensor::IDLE;
+        for (x, luma) in [(127, [0, 15]), (128, [15, 15])] {
+            let at = SensorClock {
+                line_start: 0,
+                scanline: 102,
+                x,
+            };
+            sensor.observe([128, 100], at, luma, 1);
+        }
+        let edge = 171 * COLOUR_TICKS;
+        assert_eq!(sensor.next_deadline(), Some(171));
+
+        let mut jacks = Controllers::COLD;
+        jacks.sensors[0] = sensor;
+        assert!(jacks.validate().is_err());
+        jacks.fit_boot_ports([ControllerKind::LightGun, ControllerKind::Empty]);
+        jacks.validate().unwrap();
+        assert!(jacks.valid_at(edge));
+        assert!(!jacks.valid_at(edge + 1));
+        jacks.sensors[0].advance_to(171);
+        assert!(jacks.pen_low());
+        assert!(jacks.valid_at(edge + 1));
+        assert!(!jacks.valid_at(edge + 34 * COLOUR_TICKS + 1));
     }
 
     #[test]

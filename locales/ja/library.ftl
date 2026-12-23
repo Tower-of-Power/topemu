@@ -472,6 +472,20 @@ library-hacks-none = 登録されている ROM ハックはありません。
 library-hack-matches = あなたの ROM 用
 # Context: Game details, ROM hacks tab, under a hack: it needs a different dump of the game. Room: ~24 characters.
 library-hack-other-dump = 別のダンプが必要
+# Context: Game details, ROM hacks tab, under a button that starts the game with overlay packs from the Packs folder. Room: ~40 characters.
+library-variant-pack = パックフォルダーから
+# Context: Game details, ROM hacks tab, under the name of an overlay pack that cannot be applied; $error is one technical sentence in English. Room: two or three lines.
+library-variant-refused = 使用できません。{ $error }
+# Context: Game details, ROM hacks tab: a fold with the checksums of the original ROM, each pack and the result. Room: ~24 characters.
+library-variant-identity = チェックサム
+# Context: Game details, ROM hacks tab, checksum list: the ROM before any pack. Room: ~14 characters.
+library-variant-base = 元の ROM
+# Context: Game details, ROM hacks tab, checksum list: pack number $number, in the order they apply. Room: ~14 characters.
+library-variant-link = パック { $number }
+# Context: Game details, ROM hacks tab, checksum list: the ROM after every pack. Room: ~14 characters.
+library-variant-result = 結果
+# Context: Game details, ROM hacks tab: a fold listing packs of the Packs folder that have errors, for any game. Room: ~36 characters.
+library-packs-refused = エラーのあるパック
 # Context: Game details, Saves tab, before the host reports the game's saves. Room: one line.
 library-saves-checking = セーブファイルを確認中…
 # Context: Game details, Saves tab: the game's battery save. $value is a size or a dash. The three spaces align the value. Room: ~24 characters.

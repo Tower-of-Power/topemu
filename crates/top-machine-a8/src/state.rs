@@ -35,8 +35,8 @@ use crate::{
 
 const BOARD_CHUNK: [u8; 4] = *b"A8BD";
 const BOARD_VERSION: u16 = 1;
-const POSITIONAL_REVISION: u16 = 4;
-const WIRING: &[u8] = b"XEGS 64 KiB SALLY/ANTIC/GTIA/POKEY/PIA; detachable keyboard, console, two controller jacks (empty, joystick or paddle pair), primary cart slot";
+const POSITIONAL_REVISION: u16 = 5;
+const WIRING: &[u8] = b"XEGS 64 KiB SALLY/ANTIC/GTIA/POKEY/PIA; detachable keyboard, console, two controller jacks (empty, joystick, paddle pair or light gun), primary cart slot";
 
 /// Immutable launch inputs used by continuation validation.
 pub struct Parameters {
@@ -327,7 +327,7 @@ macro_rules! instances {
         $visit!(output, OutputState, [7, 0, 0, 0], *b"A8AV", 1_u16);
         $visit!(keyboard, KeyboardPanel, [8, 0, 0, 0], *b"A8KB", 1_u16);
         $visit!(mapper, MapperState, [9, 0, 0, 0], *b"A8MP", 1_u16);
-        $visit!(controllers, Controllers, [10, 0, 0, 0], *b"A8CT", 1_u16);
+        $visit!(controllers, Controllers, [10, 0, 0, 0], *b"A8CT", 2_u16);
     };
 }
 
@@ -407,6 +407,7 @@ impl Stateful for Machine {
         self.controllers = s.controllers;
         self.ports = s.controllers.devices();
         self.publish_pins = false;
+        self.schedule_guns(self.bus.next_half);
     }
 
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {

@@ -22,7 +22,7 @@ use super::{
     CartridgeChoice, Desktop, Dialog, Running,
     leaving::PATIENCE,
     performance, playback, slots,
-    starting::{After, Order, Setup, Start, Starting},
+    starting::{After, Order, Queued, Setup, Start, Starting},
 };
 use crate::{
     launch,
@@ -188,6 +188,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     ) -> io::Result<()> {
         self.loading = None;
         self.discard_start("superseded");
+        self.discard_screen_two();
         let opened_whole = self.opened_whole.take();
         if let Err(error) = self.save_is_free(&staged.files.save) {
             self.refused(staged.refusal(&error));
@@ -195,7 +196,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if self.bench().is_some() {
             // Nobody joins a running bench, and screen 2 is to play on.
-            self.regroup(false, super::locked::Second::Keep);
+            self.regroup(false, super::locked::Second::Keep, false);
+            if self.starting.is_some() || self.starting_two.is_some() {
+                self.queued = Some(Queued {
+                    pending: self.pending(&staged.source),
+                    staged,
+                    attachment,
+                    notice,
+                    opened_whole,
+                });
+                return Ok(());
+            }
         }
         let resume = match self.hold() {
             Ok(resume) => resume,
@@ -1052,6 +1063,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn close(&mut self) -> io::Result<()> {
         self.rumble = (0, 0);
         self.input.release_sc_capture();
+        let two = self.starting_two.take();
+        if two.is_some() {
+            self.queued = None;
+            self.abandon_bench();
+        }
         // Dropped on return, after the game below.
         let abandoned = self.take_start("closed");
         if abandoned.is_some() {

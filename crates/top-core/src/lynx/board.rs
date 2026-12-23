@@ -421,6 +421,31 @@ fn cold_cpu<P: Profile>(config: LynxConfig) -> Cpu<P> {
     cpu
 }
 
+/// The provisional part of `HACK-0029`: the state a BLL loader is assumed to
+/// hand to the program it received (`U-2258`, confidence `single-source`).
+/// Everything a hardware capture of that handoff would replace is in these
+/// three items and in the zero fill of DRAM in `reset_devices`. The header
+/// checks and the load itself follow from the file format.
+///
+/// Mikey writes, in order: `TIM0BKUP`, `TIM0CTLA`, `TIM0CNT`, `TIM2BKUP`,
+/// `TIM2CTLA`, `TIM2CNT`, `DISPCTL`, `PBKUP`. The palette `$FDA0..=$FDBF` is
+/// zeroed after them.
+const BLL_HANDOFF_MIKEY: [(u8, u8); 8] = [
+    (0x00, 0x9e),
+    (0x01, 0x18),
+    (0x02, 0x9e),
+    (0x08, 0x68),
+    (0x09, 0x1f),
+    (0x0a, 0x68),
+    (0x92, 0x09),
+    (0x93, 0x29),
+];
+
+/// `MAPCTL` at the handoff: the ROM and the vector overlays are off.
+const BLL_HANDOFF_MAPCTL: u8 = 0x0c;
+
+/// CPU registers at the handoff: `A`, `X` and `Y` clear, an empty stack and
+/// interrupts masked.
 fn bll_cpu<P: Profile>(load_addr: u16) -> Cpu<P> {
     Cpu::new(Registers {
         pc: load_addr,
@@ -499,14 +524,9 @@ impl Bus {
     }
 
     fn apply_bll_mikey(&mut self) {
-        self.mikey.write(0x00, 0x9e, false);
-        self.mikey.write(0x01, 0x18, false);
-        self.mikey.write(0x02, 0x9e, false);
-        self.mikey.write(0x08, 0x68, false);
-        self.mikey.write(0x09, 0x1f, false);
-        self.mikey.write(0x0a, 0x68, false);
-        self.mikey.write(0x92, 0x09, false);
-        self.mikey.write(0x93, 0x29, false);
+        for (register, value) in BLL_HANDOFF_MIKEY {
+            self.mikey.write(register, value, false);
+        }
         for pen in 0..16u8 {
             self.mikey.write(0xa0 + pen, 0, false);
             self.mikey.write(0xb0 + pen, 0, false);
@@ -549,7 +569,11 @@ impl Bus {
         self.suzy = Suzy::power_on();
         self.cart.reset_power_on();
         self.board = LynxBoard {
-            map: if self.bll.is_some() { 0x0c } else { 0 },
+            map: if self.bll.is_some() {
+                BLL_HANDOFF_MAPCTL
+            } else {
+                0
+            },
             map_written: self.bll.is_some(),
             bus_until: at,
             inputs: self.board.inputs,

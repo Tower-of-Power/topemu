@@ -63,7 +63,9 @@ mod shutdown;
 mod slots;
 mod soundtrack;
 mod starting;
+mod starting_two;
 mod tdo_nvram;
+mod variants;
 mod vdp;
 mod visual;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -950,6 +952,10 @@ struct Desktop<I = SdlInput> {
     loading: Option<loading::Load>,
     /// The launch after `loading`: its session is being built.
     starting: Option<starting::Starting>,
+    /// A launch that waits for `starting` and `starting_two`.
+    queued: Option<starting::Queued>,
+    /// `starting` for screen 2.
+    starting_two: Option<starting_two::StartingTwo>,
     /// Whether `switch` waits for the session, as most tests want.
     #[cfg(test)]
     start_in_place: bool,
@@ -1233,6 +1239,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             frame_wake: None,
             loading: None,
             starting: None,
+            queued: None,
+            starting_two: None,
             #[cfg(test)]
             start_in_place: true,
             left: Vec::new(),
@@ -1469,6 +1477,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut changed = self.poll_config_save(self.clock.now());
         changed |= self.poll_load();
         changed |= self.poll_start();
+        changed |= self.poll_screen_two();
+        changed |= self.poll_queued();
         changed |= self.poll_compare_picker();
         while let Ok((id, export, card, choice)) = self.bram_choices.1.try_recv() {
             if let Err(error) = choice.and_then(|path| {
@@ -1933,6 +1943,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::ApplyPatchFile(id) => self.choose_patch_file(id, window)?,
             ShellCommand::ExportPatchedRom => self.export_patched_rom(window)?,
             ShellCommand::FindLibraryHack(id, index) => self.find_library_hack(id, index)?,
+            ShellCommand::PlayVariant(id, index) => self.play_variant(id, index)?,
             ShellCommand::RevealLibraryGame(id) => self.reveal_library_game(id)?,
             ShellCommand::Launch(id) => self.launch(id),
             ShellCommand::ResumeFromState { game, slot } => self.resume_from_state(game, slot),

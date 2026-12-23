@@ -11,19 +11,7 @@ pub(crate) struct MarsPicture {
     height: u32,
     aspect: Option<Ratio>,
 }
-/// Active composite pixels only, independent of the desktop view or its clock grid.
-pub(crate) struct MarsSnapshot {
-    pub(crate) info: top_host_api::FieldInfo,
-    width: u32,
-    height: u32,
-    aspect: Ratio,
-    rgb: alloc::boxed::Box<[u8]>,
-}
-impl crate::rewind::RewindPicture for MarsSnapshot {
-    fn retained_bytes(&self) -> usize {
-        core::mem::size_of::<Self>() + self.rgb.len()
-    }
-}
+
 impl MarsPicture {
     pub(crate) fn digest(&self, profile: DacProfile) -> crate::SurfaceDigest {
         use top_state::{Pod, Xxh64};
@@ -116,38 +104,6 @@ impl MarsPicture {
         );
         layout.start_grid(period);
         layout.active = area;
-    }
-
-    pub(crate) fn snapshot(&self) -> MarsSnapshot {
-        MarsSnapshot {
-            info: self.info.unwrap(),
-            width: self.width,
-            height: self.height,
-            aspect: self.aspect.unwrap(),
-            rgb: self
-                .pixels
-                .chunks_exact(4)
-                .flat_map(|p| {
-                    let [_, r, g, b] = u32::from_ne_bytes(p.try_into().unwrap()).to_be_bytes();
-                    [r, g, b]
-                })
-                .collect(),
-        }
-    }
-
-    pub(crate) fn restore(&mut self, snapshot: &MarsSnapshot) {
-        self.composite_grid = None;
-        self.info = Some(snapshot.info);
-        self.width = snapshot.width;
-        self.height = snapshot.height;
-        self.aspect = Some(snapshot.aspect);
-        self.pixels.clear();
-        self.pixels.extend(
-            snapshot
-                .rgb
-                .chunks_exact(3)
-                .flat_map(|p| u32::from_be_bytes([0, p[0], p[1], p[2]]).to_ne_bytes()),
-        );
     }
 
     /// Show a stored picture without padding between its rows.

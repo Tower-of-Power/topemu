@@ -1629,27 +1629,23 @@ fn live_watch_and_logs_do_not_change_the_machine() {
     ));
 }
 
-/// A console with a light gun plays in the core's reference loop, which skips
-/// its per-edge hooks for a quiet observer. Arming a tool between two fields
+/// A console with an armed external latch plays in the core's reference loop,
+/// which skips its per-edge hooks for a quiet observer. Arming a tool between two fields
 /// must bring them all back, and removing it must leave the machine unchanged.
 #[test]
 fn live_tools_armed_after_a_quiet_field_hear_the_reference_loop() {
     let boot = || {
-        SnesSession::boot(SnesBoot {
-            board: Board::Ntsc3Chip213,
-            mapper: LOROM,
-            rom: all_devices_lorom(),
-            sram_len: 0x2000,
-            battery_backed: true,
-            initial_sram: None,
-            power: PowerOnPolicy::Zeroed,
-            instance: INSTANCE,
-            ipl: IplRequest::OpenIpl,
-            mode: BootMode::Play,
-            peripherals: [SnesPeripheral::Pad, SnesPeripheral::SuperScope],
-            machine_altering_options: Vec::new(),
-        })
-        .unwrap()
+        let mut session = boot_session(
+            Board::Ntsc3Chip213,
+            LOROM,
+            all_devices_lorom(),
+            0x2000,
+            true,
+            false,
+        );
+        // No field has this line, so the latch stays armed.
+        assert!(session.system_mut().snes_schedule_external_latch(312, 0));
+        session
     };
     let mut plain = boot();
     let mut debugged = boot();
