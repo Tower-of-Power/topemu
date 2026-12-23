@@ -228,7 +228,7 @@
 use alloc::{boxed::Box, collections::BTreeSet, sync::Arc, vec::Vec};
 use sha2::{Digest, Sha256};
 use top_bus::{CycleReq, Size};
-use top_cart::x32::{IDENTITY_MAP, cartfx, edio, music, orfx};
+use top_cart::x32::{IDENTITY_MAP, WRITE_ENABLE, cartfx, edio, music, orfx};
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
 use top_x32::m92;
 
@@ -244,7 +244,7 @@ const BANK_BYTES: usize = 0x8_0000;
 const CAPACITY: usize = 32 * BANK_BYTES;
 const M92_BANK: usize = 26;
 const X: u8 = 8;
-const W: u8 = 4;
+const W: u8 = WRITE_ENABLE;
 const L: u8 = 2;
 const C: u8 = 1;
 

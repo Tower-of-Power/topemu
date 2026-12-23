@@ -26,6 +26,9 @@ pub mod orfx;
 /// Bank registers after reset: window `n` selects bank `n`.
 pub const IDENTITY_MAP: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 
+/// Mapper control bit that lets the console write to the cartridge memory.
+pub const WRITE_ENABLE: u8 = 4;
+
 /// An FPGA model identified by the mounted configuration.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FpgaModel {
