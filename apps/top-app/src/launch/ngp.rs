@@ -595,6 +595,7 @@ pub(super) fn stage(
         family: resolution.family,
         svp_cartridge_boot: false,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::Ngp(Box::new(start)),
         // The store folder holds the saves, not a per-game file.
         save_enabled: false,

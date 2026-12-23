@@ -753,6 +753,7 @@ fn staged(config: &Config, staging: Staging) -> Staged {
         svp_cartridge_boot: false,
         family: top_content::Family::Jaguar,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::Jag(Box::new(Start { launch, discs })),
         save_enabled: false,
         bytes: Vec::new(),
@@ -1073,6 +1074,7 @@ impl Args {
             svp_cartridge_boot: false,
             family: top_content::Family::Jaguar,
             disc_targets: Vec::new(),
+            machine_key: None,
             launch: Launch::Jag(Box::new(Start {
                 launch: JagLaunch {
                     firmware,

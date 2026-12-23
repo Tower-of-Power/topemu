@@ -15,7 +15,7 @@ use top_runtime::{
     config::{Config, ConfigFile},
     firmware::{Dump, Folder, Slot},
 };
-use top_session::{MdSettings, SmsBios, SmsBoard, TMSS_KEY};
+use top_session::{CdRegion, MdSettings, SmsBios, SmsBoard, TMSS_KEY};
 use top_ui::settings::{AlternativeBoot, BiosEdit, BiosPage, BiosRow};
 
 use crate::launch::{a2600, gb, jag, neogeo, ngcd, ngp, pcecd, pceld, pcfx, tdo};
@@ -149,12 +149,28 @@ pub(crate) fn snes_stock_ipl(
     Ok(Some(ipl))
 }
 
+/// Mega CD regions in the order Automatic prefers them.
+const CD_REGIONS: [CdRegion; 3] = [CdRegion::Usa, CdRegion::Japan, CdRegion::Europe];
+
+/// [`x32cd_firmware`] for a 32X cartridge with the CD unit attached, with the
+/// rule of [`MdFirmware::fit_attached_cd`].
+pub(crate) fn attached_x32cd_firmware(
+    config: &Config,
+    default_folder: &Path,
+    settings: &mut MdSettings,
+) -> Result<(top_session::S32xCdFirmware, Dump), top_runtime::firmware::S32xCdFirmwareError> {
+    MdFirmware::resolve(Some(config), Path::new(""), Some(default_folder))
+        .fit_attached_cd(settings);
+    x32cd_firmware(config, default_folder, settings)
+}
+
 /// Firmware for one launch. Both the preflight and the runtime use these paths.
 #[derive(Clone, Default)]
 pub(crate) struct MdFirmware {
     pub tmss: Option<PathBuf>,
     pub svp: Option<PathBuf>,
-    cd: Option<PathBuf>,
+    /// By [`CD_REGIONS`].
+    cd: [Option<PathBuf>; 3],
     pub mars: [Option<PathBuf>; 3],
 }
 
@@ -163,7 +179,6 @@ impl MdFirmware {
         config: Option<&Config>,
         cart: &Path,
         default_folder: Option<&Path>,
-        settings: &MdSettings,
     ) -> Self {
         let folder = config
             .and_then(|config| path(config, FOLDER))
@@ -185,9 +200,32 @@ impl MdFirmware {
             },
             svp: resolve(Slot::Svp),
             mars: [Slot::Mars68k, Slot::MarsMaster, Slot::MarsSlave].map(resolve),
-            cd: settings
+            cd: CD_REGIONS.map(|region| resolve(Slot::for_cd(region))),
+        }
+    }
+
+    fn cd_for(&self, region: CdRegion) -> Option<&PathBuf> {
+        CD_REGIONS
+            .iter()
+            .position(|&other| other == region)
+            .and_then(|at| self.cd[at].as_ref())
+    }
+
+    /// A cartridge with the CD unit attached boots on its own, so under
+    /// Automatic a missing BIOS of the game's region is no reason to refuse:
+    /// the whole console, BIOS included, moves to a region that has one.
+    /// A chosen region stays, and so does a disc boot, whose disc has to
+    /// match.
+    pub(crate) fn fit_attached_cd(&self, settings: &mut MdSettings) {
+        if settings.region_is_automatic()
+            && settings
                 .cd_region()
-                .and_then(|region| resolve(Slot::for_cd(region))),
+                .is_some_and(|region| self.cd_for(region).is_none())
+            && let Some(region) = CD_REGIONS
+                .into_iter()
+                .find(|&region| self.cd_for(region).is_some())
+        {
+            settings.detect_region(Some(region));
         }
     }
 
@@ -195,7 +233,7 @@ impl MdFirmware {
         let region = settings.cd_region().ok_or_else(|| {
             io::Error::other("The selected machine region has no Mega CD BIOS slot.")
         })?;
-        self.cd.clone().ok_or_else(|| {
+        self.cd_for(region).cloned().ok_or_else(|| {
             io::Error::other(format!(
                 "Choose {} in Settings → BIOS.",
                 slot_label(Slot::for_cd(region)).0

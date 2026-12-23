@@ -361,13 +361,7 @@ impl Default for DesktopOptions {
                 .cloned()
                 .collect();
             if board == top_session::SmsBoard::Sms2ExportNtsc {
-                let tv = md
-                    .schema()
-                    .iter()
-                    .find(|option| option.key == "md_region")
-                    .expect("Mega Drive has a video standard option")
-                    .clone();
-                rows.push(tv);
+                rows.push(top_session::sms_tv_option());
             }
             rows.push(shader.clone());
             if !board.is_discrete_ti() {
@@ -716,6 +710,13 @@ impl DesktopOptions {
         self.tdo.rows = rows;
         if let Some(general) = self.tdo.categories.first_mut() {
             *general = category;
+        }
+    }
+
+    /// Name the region Automatic gave the game whose settings are shown.
+    pub fn set_automatic_region(&mut self, region: Option<top_session::CdRegion>) {
+        for page in [&mut self.md, &mut self.mars, &mut self.x32cd] {
+            page.md.detect_region(region);
         }
     }
 
@@ -1512,19 +1513,26 @@ mod tests {
     }
 
     #[test]
-    fn sms_game_settings_offer_the_same_video_standard_as_md() {
+    fn only_the_master_system_offers_a_video_standard() {
         let options = DesktopOptions::default();
         let find_tv = |system| {
             options
                 .for_system(system)
                 .schema()
                 .iter()
-                .find(|option| option.key == "md_region")
+                .find(|option| option.key == top_session::SMS_TV_KEY)
         };
         let sms = find_tv(System::MasterSystem).unwrap();
-        let md = find_tv(System::MegaDrive).unwrap();
-        assert_eq!(sms.values, md.values);
-        assert_eq!(sms.default, md.default);
+        for system in [
+            System::MegaDrive,
+            System::MegaCd,
+            System::S32x,
+            System::X32Cd,
+        ] {
+            assert!(find_tv(system).is_none());
+            let schema = options.for_system(system).schema();
+            assert!(schema.iter().any(|option| option.key == "md_region"));
+        }
         assert_eq!(sms.category.as_deref(), Some("general"));
         assert!(sms.takes_effect_on_load);
         assert!(find_tv(System::GameGear).is_none());

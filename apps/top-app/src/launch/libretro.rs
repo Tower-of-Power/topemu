@@ -418,6 +418,7 @@ pub(crate) fn stage_explicit(
         svp_cartridge_boot: false,
         family: Family::MegaDrive,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::Libretro(Box::new(LibretroLaunch {
             core_id,
             core_name,

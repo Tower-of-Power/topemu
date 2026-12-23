@@ -165,6 +165,7 @@ pub(super) fn stage(
         svp_cartridge_boot: false,
         family: Family::PcEngine,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::Pce(Box::new(pce::PceStart::disc(
             prepared,
             accessories,
