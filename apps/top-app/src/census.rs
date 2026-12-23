@@ -191,16 +191,13 @@ impl Instructions {
     #[cfg_attr(not(target_os = "linux"), allow(clippy::unused_self))]
     fn whole(&mut self) -> bool {
         #[cfg(target_os = "linux")]
-        {
-            let stopped = self
-                .counter
-                .as_mut()
-                .is_some_and(|counter| counter.disable().is_ok());
-            return stopped
-                && self
-                    .times()
-                    .is_some_and(|times| times.time_running == times.time_enabled);
-        }
+        return self
+            .counter
+            .as_mut()
+            .is_some_and(|counter| counter.disable().is_ok())
+            && self
+                .times()
+                .is_some_and(|times| times.time_running == times.time_enabled);
         #[cfg(not(target_os = "linux"))]
         false
     }
