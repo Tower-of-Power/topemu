@@ -113,6 +113,9 @@ mod exec;
 pub mod state;
 pub mod table;
 
+#[cfg(test)]
+mod tests;
+
 pub use bus::{Access, Bus};
 pub use exec::Step;
 pub use state::{Layout, Registers, Sm85, Snapshot, Standby, flag};
