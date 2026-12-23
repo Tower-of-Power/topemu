@@ -1012,11 +1012,18 @@ impl ResolvedCartridge<'_> {
     }
 }
 
+#[allow(
+    clippy::match_same_arms,
+    reason = "each board keeps its own arm, so that two boards never share a line"
+)]
 fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirroring {
     match (mapper, submapper, hint) {
-        (28 | 152 | 154, _, _) | (32, 1, _) | (78, 0 | 1, _) | (210, 2, _) => {
-            Mirroring::OneScreenLow
-        }
+        (28, _, _) => Mirroring::OneScreenLow,
+        (32, 1, _) => Mirroring::OneScreenLow,
+        (78, 0 | 1, _) => Mirroring::OneScreenLow,
+        (152, _, _) => Mirroring::OneScreenLow,
+        (154, _, _) => Mirroring::OneScreenLow,
+        (210, 2, _) => Mirroring::OneScreenLow,
         (_, _, Nametables::Fixed(mirroring)) => mirroring,
         (_, _, Nametables::MapperControlled) => Mirroring::Vertical,
     }
@@ -1604,7 +1611,7 @@ const fn infer_submapper(mapper: u16, submapper: u8, chr_len: usize) -> u8 {
 }
 
 fn default_bus_conflicts(mapper: u16, submapper: Resolved<u8>) -> Resolved<bool> {
-    if matches!(mapper, 70 | 78 | 93 | 148 | 152) {
+    if super::tier2::geometry::always_conflicts(mapper) {
         return Resolved::new(true, Provenance::Default);
     }
     if !matches!(mapper, 2 | 3 | 7 | 11 | 34 | 66 | 94 | 180)

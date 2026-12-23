@@ -17,7 +17,7 @@ use top_ui::{
     shell::ShellCommand,
 };
 
-use super::{Desktop, Running, playback};
+use super::{Desktop, Running, playback, recent_saves::ContinuePlaying};
 use crate::{launch, load_error, settings, shading};
 
 fn cartridge_board(
@@ -993,6 +993,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             options.remove(&change.key);
         }
+        if changed_key == top_host_api::JAG_EXECUTION_PROFILE_KEY {
+            self.invalidate_library_details();
+            self.continue_playing = ContinuePlaying::default();
+            self.shell.library.set_recent_saves([]);
+        }
         if scope.is_none()
             && matches!(
                 changed_key.as_str(),
@@ -1254,9 +1259,41 @@ fn cartridge_launch_options(
 
 /// The choices that decide which machine a Mega CD disc runs on. The game's
 /// key follows that machine, so they are kept under the disc's own key.
-pub(super) const MACHINE_KEYS: [&str; 2] = [top_session::MD_REGION_KEY, top_session::MD_BOARD_KEY];
+pub(super) const MACHINE_KEYS: [&str; 5] = {
+    use top_runtime::firmware::Slot;
+    [
+        top_session::MD_REGION_KEY,
+        top_session::MD_BOARD_KEY,
+        Slot::CdUsa.key(),
+        Slot::CdJapan.key(),
+        Slot::CdEurope.key(),
+    ]
+};
 
 type GameOptions = std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>;
+
+/// A disc without a BIOS has its settings open before its machine, and so its
+/// own key, is known. What was changed then moves to the game when it starts.
+/// [`MACHINE_KEYS`] stay with the disc.
+pub(super) fn adopt_disc_options(options: &mut GameOptions, disc: &str, game: &str) {
+    let Some(kept) = options.get_mut(disc) else {
+        return;
+    };
+    let (stay, moved): (
+        std::collections::BTreeMap<_, _>,
+        std::collections::BTreeMap<_, _>,
+    ) = std::mem::take(kept)
+        .into_iter()
+        .partition(|(name, _)| MACHINE_KEYS.contains(&name.as_str()));
+    if stay.is_empty() {
+        options.remove(disc);
+    } else {
+        *kept = stay;
+    }
+    if !moved.is_empty() {
+        options.entry(game.to_owned()).or_default().extend(moved);
+    }
+}
 
 /// Per-game options as the settings window reads them, by the game's key.
 pub(super) fn per_game_options<'a>(

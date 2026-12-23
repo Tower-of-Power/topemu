@@ -203,8 +203,12 @@ impl Running {
                             "unavailable"
                         }),
                     ));
+                    log.detail(format_args!("Board: {board}"));
+                    if let Some(profile) = self.diagnostic_media.execution_profile {
+                        log.detail(format_args!("Execution profile: {profile}"));
+                    }
                     log.detail(format_args!(
-                        "Board: {board}\nExecution profile: Play\nBehaviour epoch: {}",
+                        "Behaviour epoch: {}",
                         status
                             .behaviour_epoch
                             .map_or_else(|| "unknown".into(), |epoch| epoch.to_string()),

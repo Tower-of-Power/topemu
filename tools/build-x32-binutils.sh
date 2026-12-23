@@ -10,7 +10,8 @@ if [[ ${1:-} == --z80 ]]; then
     targets+=(z80)
     shift
 fi
-prefix=$(realpath -m "${1:-${TOP_X32_SDK:-$HOME/.local/opt/top-x32-binutils-2.44}}")
+prefix=${1:-${TOP_X32_SDK:-$HOME/.local/opt/top-x32-binutils-2.44}}
+[[ $prefix == /* ]] || prefix=$PWD/$prefix
 missing=()
 for arch in "${targets[@]}"; do
     if [[ ! -x "$prefix/bin/$arch-elf-as" || ! -x "$prefix/bin/$arch-elf-ld" || ! -x "$prefix/bin/$arch-elf-objcopy" ]]; then
@@ -21,6 +22,8 @@ if (( ! ${#missing[@]} )); then
     echo "binutils 2.44 already in $prefix"
     exit 0
 fi
+# macOS ships shasum instead.
+command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 "$@"; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/top-binutils.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 cd "$work"
@@ -31,7 +34,7 @@ for arch in "${missing[@]}"; do
     mkdir "$arch-build"
     (cd "$arch-build" && ../binutils-2.44/configure --target="$arch-elf" --prefix="$prefix" \
         --disable-nls --disable-gdb --disable-gprofng --disable-werror >/dev/null \
-        && make -j"$(nproc)" all-gas all-ld all-binutils >/dev/null \
+        && make -j"$(getconf _NPROCESSORS_ONLN)" all-gas all-ld all-binutils >/dev/null \
         && make install-gas install-ld install-binutils >/dev/null)
     rm -rf "$arch-build"
 done
