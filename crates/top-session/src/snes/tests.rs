@@ -1746,7 +1746,8 @@ fn guest_fault_detectors_are_off_until_asked_for() {
     assert!(assert_same_field(&mut watched, &mut plain).is_empty());
     let blocked = top_host_api::guest::GuestDiagnosticKind::SnesVramBlocked;
     assert_eq!(watched.take_guest_diagnostics()[0].kind, blocked);
-    let snes = watched.probe().unwrap().snes_ext_mut().unwrap();
+    let probe = watched.probe().unwrap();
+    let snes = probe.snes_ext_mut().unwrap();
     let view = snes.snes_faults_view().unwrap();
     assert!(view.ram_armed);
     assert_eq!(

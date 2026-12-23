@@ -170,10 +170,12 @@ impl SnesDebugSession {
         }
     }
 
-    /// The machine moved without the observer, so the record of written memory has holes.
+    /// The machine moved without the observer, so the record of written memory has holes and the
+    /// last instruction seen is not the cause of what comes next.
     pub(super) fn lose_initialisation(&mut self) {
         if let Some(faults) = &mut self.faults {
             faults.collector.initialised = None;
+            faults.collector.cpu_pc = None;
         }
     }
 }
