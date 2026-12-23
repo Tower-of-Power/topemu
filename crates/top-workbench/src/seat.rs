@@ -138,16 +138,6 @@ pub trait Seat {
     /// Advance to `bound` or to an earlier stop. Under [`TurnBound::Until`] a
     /// seat may yield at the first legal cut after it drove a connector.
     fn turn(&mut self, bound: TurnBound, out: &mut dyn SeatSink) -> TurnOutcome;
-    /// Begin a turn to the next field cut without waiting for its end
-    /// (§2.12). The seat already has the events of that turn. The next call
-    /// the bench makes is [`Self::turn`] with [`TurnBound::Field`], which
-    /// returns the outcome of this turn and only then hands `out` what it
-    /// emitted: nothing of a begun turn reaches the host earlier.
-    ///
-    /// A seat that runs on its own thread starts working here. Any other seat
-    /// does nothing and runs the turn when it is asked for. Both give the
-    /// same result, because the turn depends on the seat alone.
-    fn begin(&mut self) {}
     /// # Errors
     /// Returns an error if the seat cannot encode at this cut.
     fn checkpoint(&mut self) -> Result<SeatImage, StateError>;
