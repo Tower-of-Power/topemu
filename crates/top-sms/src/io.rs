@@ -760,7 +760,8 @@ impl GgIo {
         // The idle transmit buffer and serial control are seeds (U-0444).
         tx: 0,
         serial: 0,
-        // `MacDonald` lists $FF, every channel on both sides (U-0443).
+        // MacDonald lists $FF, every channel on both sides (single-source,
+        // section 5.1).
         stereo: 0xff,
     };
 
