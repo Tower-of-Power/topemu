@@ -1166,6 +1166,9 @@ changed the shape of every pixel.
 3. The raster rows are those of the progressive raster, 262 or 313. The one row
    more or less of an interlaced field does not move the rectangle.
 4. A 32X view with several panes multiplies the aspect by the number of panes.
+5. Mega LD follows the same rule, through the shared constant.
+6. Pixel shape is equal inside one mode only. 224 and 240 rows each fill 4:3,
+   so their pixels differ.
 
 | Full raster | H40 native grid | H32 and fine grid |
 | --- | --- | --- |
@@ -1175,8 +1178,7 @@ changed the shape of every pixel.
 
 **Consequences.** The default picture, the active area, does not change. The
 aspect is presentation: no digest of §6 and no savestate identity depends on
-it. Within one mode a pixel has one shape. Two modes can still differ, because
-224 and 240 rows fill the same height.
+it.
 
 **A different convention from the NES family.** Here the nominal active picture
 is 4:3. [ADR-0029](0029-nes-family.md) derives a pixel aspect from the Rec. 601
