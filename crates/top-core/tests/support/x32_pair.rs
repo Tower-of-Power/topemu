@@ -1678,7 +1678,7 @@ fn bench_profile<const LINK: bool>() {
     let fast = S32xProfile::<LINK>::table(TableKind::Fast);
     pair.run(&mut Execution::for_test(&mut Play, WARM, fast), WARM);
     if std::env::var_os("TOP_PAIR_MEASURE").is_none() {
-        let before = pair.cpu.each_ref().map(|cpu| cpu.retired());
+        let before = pair.cpu.each_ref().map(top_sh7604::Sh7604::retired);
         let exact = S32xProfile::<LINK>::table(TableKind::Exact);
         let mut count = Inspect::trace(Silent, TableKind::Exact);
         count.steps = NonZeroU32::MIN;

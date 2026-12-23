@@ -1360,7 +1360,7 @@ impl Sh2Pair {
     }
 
     pub(super) fn benchmark_retirements(&self) -> [u64; 2] {
-        self.cpu.each_ref().map(|cpu| cpu.retired())
+        self.cpu.each_ref().map(Sh7604::retired)
     }
 
     pub(super) fn blocks(&self, mut f: impl FnMut(&MemBlock)) {
