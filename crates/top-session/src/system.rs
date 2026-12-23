@@ -472,6 +472,16 @@ pub struct MdCdStaging {
     pub(crate) hd: Option<alloc::boxed::Box<crate::hd::Hd>>,
     /// Picture recovered by a rewind, shown until the next field runs.
     pub(crate) rewound: Option<crate::HostedRewindPicture>,
+    pub(crate) debug: Option<alloc::boxed::Box<crate::mdcd::debug::McdDebugger>>,
+}
+
+impl MdCdStaging {
+    fn note_firings(&mut self, firings: top_core::VideoHackFirings) {
+        if firings.reset {
+            self.fired_video_hacks = 0;
+        }
+        self.fired_video_hacks |= firings.hacks;
+    }
 }
 
 impl SessionSystem for System<MdCd> {
@@ -552,6 +562,7 @@ impl SessionSystem for System<MdCd> {
                     .is_some_and(|p| !p.starts_at_field_edge()),
             hd: None,
             rewound: None,
+            debug: None,
         }
     }
 
@@ -562,6 +573,14 @@ impl SessionSystem for System<MdCd> {
         video: &mut impl FrameSink,
         audio: &mut impl AudioSink,
     ) -> Result<(), StopReason> {
+        if let Some(debug) = &mut staging.debug {
+            if debug.active() {
+                let result = crate::mdcd::debug::play(self, target, staging, video, audio);
+                staging.note_firings(self.take_video_hack_firings());
+                return result;
+            }
+            debug.unobserved();
+        }
         macro_rules! run {
             ($exec:expr) => {
                 self.run_cd_with_output(
@@ -588,11 +607,7 @@ impl SessionSystem for System<MdCd> {
             (None, Some(hooks)) => profiled_play!(hooks, |exec| run!(exec)),
             (None, None) => run!(&mut Play),
         };
-        let firings = self.take_video_hack_firings();
-        if firings.reset {
-            staging.fired_video_hacks = 0;
-        }
-        staging.fired_video_hacks |= firings.hacks;
+        staging.note_firings(self.take_video_hack_firings());
         cd_outcome(outcome, self.cut(), target, 3)
     }
 }

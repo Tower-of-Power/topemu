@@ -11,7 +11,7 @@ use top_core::{
 };
 use top_host_api::{
     CoreSession, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, MediaControl, RunControl,
-    RunOutcome, StateError, VideoOut,
+    RunOutcome, StateError, StepUnit, VideoOut,
 };
 
 const FIELDS: usize = 10;
@@ -439,4 +439,19 @@ fn mega_cd_claims_refuse_rewind() {
 #[test]
 fn mega_cd_state_load_clears_the_history() {
     state_load_clears(&mut session());
+}
+
+/// The debugger must not keep a timeline from before the restore.
+#[test]
+fn mega_cd_rewind_resets_the_debugger_timeline() {
+    let mut s = session();
+    assert!(s.configure_rewind(BYTES, 10));
+    s.capture_rewind().unwrap().unwrap();
+    field(&mut s);
+    let master = crate::SUB_68K;
+    let probe = s.probe().unwrap();
+    probe.step(StepUnit::Instruction { master }).unwrap();
+    assert!(probe.armed());
+    s.rewind(1).unwrap();
+    assert!(!s.probe().unwrap().armed());
 }
