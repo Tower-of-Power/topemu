@@ -2906,6 +2906,12 @@ struct Port<'a, 'e, X: Exec> {
 
 impl<X: Exec> Bus for Port<'_, '_, X> {
     const OBSERVED: bool = X::OBSERVED;
+    const CACHED_READS: bool = X::OBSERVED && X::Obs::SH2_DATA;
+
+    fn cached_read(&mut self, event: &ProbeEvent) {
+        self.exec.probe(event);
+    }
+
     const BOUNDARY_RECEIPTS: bool = X::STEPPED;
 
     #[cfg(feature = "serial-measurement")]

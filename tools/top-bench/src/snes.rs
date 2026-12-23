@@ -177,9 +177,9 @@ fn sa1_workload(rom: &mut [u8]) {
 /// Word that the DSP-1 microprogram keeps publishing.
 const DSP1_WORD: u16 = 0x1234;
 
-/// The light cartridge with a DSP-1 beside it. The Play fast path refuses this
-/// board, so the workload measures the reference loop. The authored microprogram
-/// never settles into the self-poll that the board skips.
+/// The light cartridge with a DSP-1 beside it, which the Play fast path runs up
+/// to each host access. The authored microprogram never settles into the
+/// self-poll that the board skips.
 fn boot_dsp1(
     board: Board,
     rom: Box<[u8]>,

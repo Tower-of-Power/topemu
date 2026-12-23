@@ -22,7 +22,7 @@ use super::{
     CartridgeChoice, Desktop, Dialog, Running,
     leaving::PATIENCE,
     performance, playback, slots,
-    starting::{After, NewCore, Start, Starting},
+    starting::{After, Order, Setup, Start, Starting},
 };
 use crate::{
     launch,
@@ -53,6 +53,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             None
         };
         let mega_cd_retry = problem.mega_cd_retry.then(|| source.clone());
+        let find_disc = problem.find_disc.then(|| source.clone());
         let missing_file =
             (!problem.missing_file_actions().is_empty()).then(|| super::MissingFile {
                 source: source.clone(),
@@ -63,6 +64,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.dialog = Some(Dialog {
             cartridge_action: action,
             mega_cd_retry,
+            find_disc,
             missing_file,
             ..Dialog::launch_failure(super::LaunchFailure {
                 game: Some(name),
@@ -175,14 +177,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    /// Hold the running game and start `staged` in its place. A launch that
-    /// Hardcore depends on is still pending on return: `poll_start` finishes it.
+    /// Hold the running game and start building `staged` in its place. The
+    /// launch is pending on return: `poll_start` finishes it.
     #[allow(clippy::too_many_lines)] // Keep the hold and the runtime startup transactional.
     pub(super) fn switch(
         &mut self,
         staged: launch::Staged,
-        mut attachment: Option<super::disc::Attachment>,
-        mut notice: Option<String>,
+        attachment: Option<super::disc::Attachment>,
+        notice: Option<String>,
     ) -> io::Result<()> {
         self.loading = None;
         self.discard_start("superseded");
@@ -241,112 +243,61 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let focus = self.compare_focus(top_ui::shell::Screen::One);
         // A game on a bench runs when the bench does.
         let on_bench = self.forming.is_some();
-        loop {
-            let (mut options, audio, gate) = self.start_options(&staged, focus);
-            let cheats_span = staged.trace.step("cheat_lookup");
-            let cheats_enabled = super::cheats::has_enabled_user_cheats(
-                &self
-                    .folders
-                    .path(top_ui::settings::DataFolder::Config, &self.config.settings),
-                &staged.rom_sha1(),
-            );
-            drop(cheats_span);
-            let achievements_span = staged.trace.step("achievements_prepare");
-            let rewind_enabled = playback::config(&self.config.settings).rewind_enabled;
-            // A game on a bench earns no achievements (ADR-0040 §2.9).
-            if on_bench {
-                self.achievements.unload_game();
-            } else {
-                options.achievement_hook = self
-                    .achievements
-                    .launch_hook(&self.config.settings, staged.achievement_media().as_ref());
-            }
-            let judged = self.config.settings.retroachievements.enabled
-                && staged.achievement_media().is_some();
-            drop(achievements_span);
-            let startup_span = staged.trace.step("runtime_startup");
-            let result = if let Some(cd) = &attachment {
-                staged.spawn_with_media(self.clock.clone(), options, Some(cd.media.clone()))
-            } else {
-                staged.spawn(self.clock.clone(), options)
-            };
-            drop(startup_span);
-            // Keep the previous session held until the replacement accepts
-            // commands. Resume waits until the game is installed, so the
-            // inspection stands in for it: it changes nothing and fails, as
-            // Resume would, if the core thread has gone.
-            let wake = self.frame_wake.clone();
-            let result = result.and_then(|mut core| {
-                if on_bench {
-                    return Ok((core, None));
-                }
-                if self.shell.library.view.performance {
-                    core.send(Command::Performance(true))
-                        .map_err(|e| staged.refusal(&e))?;
-                }
-                let (answer, entries) = mpsc::channel();
-                core.runtime
-                    .inspect(move |_, inspected| {
-                        let _ = answer.send(inspected.entries);
-                        if judged && let Some(wake) = wake {
-                            wake();
-                        }
-                    })
-                    .map_err(|e| staged.refusal(&e))?;
-                if judged {
-                    // Hardcore is judged from the settings the session runs
-                    // with. `poll_start` takes them when they come.
-                    return Ok((core, Some(entries)));
-                }
-                self.judge(
-                    &staged,
-                    &mut core,
-                    cheats_enabled,
-                    rewind_enabled,
-                    Vec::new(),
-                )?;
-                Ok((core, None))
-            });
-            for line in self.achievements.drain_logs() {
-                self.diagnostic(format_args!("{line}"));
-            }
-            match result {
-                Ok((core, entries)) => {
-                    let start = Start {
-                        staged,
-                        core: NewCore::new(core),
-                        audio,
-                        gate,
-                        attachment,
-                        notice,
-                        opened_whole,
-                        diagnostic_run,
-                        on_bench,
-                    };
-                    let Some(entries) = entries else {
-                        return self.finish_switch(start);
-                    };
-                    self.starting = Some(Starting {
-                        before: self.before_start(),
-                        resume,
-                        cheats_enabled,
-                        rewind_enabled,
-                        entries,
-                        pending: self.pending(&start.staged.source),
-                        then: After::Nothing,
-                        start,
-                    });
-                    return Ok(());
-                }
-                Err(refusal) => {
-                    let cd = attachment.take();
-                    let Some(message) = self.start_failed(&staged, cd, refusal, resume) else {
-                        return Ok(());
-                    };
-                    notice = Some(message);
-                }
-            }
+        let (mut options, audio, gate) = self.start_options(&staged, focus);
+        let cheats_span = staged.trace.step("cheat_lookup");
+        let cheats_enabled = super::cheats::has_enabled_user_cheats(
+            &self
+                .folders
+                .path(top_ui::settings::DataFolder::Config, &self.config.settings),
+            &staged.rom_sha1(),
+        );
+        drop(cheats_span);
+        let achievements_span = staged.trace.step("achievements_prepare");
+        let rewind_enabled = playback::config(&self.config.settings).rewind_enabled;
+        // A game on a bench earns no achievements (ADR-0040 §2.9).
+        if on_bench {
+            self.achievements.unload_game();
+        } else {
+            options.achievement_hook = self
+                .achievements
+                .launch_hook(&self.config.settings, staged.achievement_media().as_ref());
         }
+        drop(achievements_span);
+        let order = Order {
+            clock: self.clock.clone(),
+            options,
+            media: attachment.as_ref().map(|cd| cd.media.clone()),
+            performance: self.shell.library.view.performance,
+            on_bench,
+        };
+        // Keep the previous session held until the replacement accepts
+        // commands. Resume waits until the game is installed, so the question
+        // `build` asks stands in for it.
+        self.starting = Some(Starting {
+            source: staged.source.clone(),
+            setup: Setup {
+                audio,
+                gate,
+                attachment,
+                notice,
+                opened_whole,
+                diagnostic_run,
+                on_bench,
+            },
+            before: self.before_start(),
+            config: self.config.settings.clone(),
+            resume,
+            cheats_enabled,
+            rewind_enabled,
+            pending: self.pending(&staged.source),
+            then: After::Nothing,
+            built: self.build(staged, order),
+        });
+        #[cfg(test)]
+        if self.start_in_place {
+            self.wait_for_start();
+        }
+        Ok(())
     }
 
     /// Judge Hardcore for a session that has started and tell it the result.
@@ -408,6 +359,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let Start {
             staged,
             core,
+            setup,
+        } = start;
+        let Setup {
             audio,
             gate,
             attachment,
@@ -415,7 +369,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             opened_whole,
             diagnostic_run,
             on_bench,
-        } = start;
+        } = setup;
         let core = core.into_inner();
         self.input.set_gun(None);
         if staged.pocket_factory()
@@ -1101,6 +1055,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // Dropped on return, after the game below.
         let abandoned = self.take_start("closed");
         if abandoned.is_some() {
+            self.abandon_bench();
             self.achievements.unload_game();
         }
         if self.loading.is_some()

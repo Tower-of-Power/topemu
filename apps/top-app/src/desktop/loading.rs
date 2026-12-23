@@ -159,6 +159,14 @@ impl Load {
     }
 }
 
+/// Whether a setting that preparation reads differs.
+pub(super) fn staging_changed(old: &Config, new: &Config) -> bool {
+    old.bios != new.bios
+        || old.options != new.options
+        || old.game_options != new.game_options
+        || old.game_boards != new.game_boards
+}
+
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// Discard publication rights, without waiting for or stopping the worker.
     pub(super) fn discard_load(&mut self, reason: &'static str) {
@@ -275,7 +283,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             return;
         }
         if let Some(starting) = &mut self.starting
-            && starting.start.staged.source == *source
+            && starting.source == *source
         {
             starting.pending.game = Some(id);
             return;
@@ -301,6 +309,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.pce_order_prompt = None;
         self.a7800_board_prompt = None;
         self.import = None;
+        self.disc_search = None;
         self.mdplus_failure = None;
         self.mdplus_prompt = None;
         self.mdplus_import = None;
@@ -579,13 +588,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         // Check before polling even an already-completed result: edits can
         // arrive between preparation and installation. Input/presentation
         // bindings are rebuilt at switch time; these tables affect staging.
-        if self.loading.as_ref().is_some_and(|load| {
-            let current = &self.config.settings;
-            load.settings.bios != current.bios
-                || load.settings.options != current.options
-                || load.settings.game_options != current.game_options
-                || load.settings.game_boards != current.game_boards
-        }) {
+        if self
+            .loading
+            .as_ref()
+            .is_some_and(|load| staging_changed(&load.settings, &self.config.settings))
+        {
             self.restart_load("settings_changed", Problem::settings_changed);
             return true;
         }
