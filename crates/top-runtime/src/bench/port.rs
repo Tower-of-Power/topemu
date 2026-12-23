@@ -142,6 +142,7 @@ impl SeatPort {
         self.shown.video_rotation = session.video_rotation();
         self.shown.dropped_frames = self.video.dropped();
         self.shown.duplicated_frames = self.video.duplicated;
+        self.shown.pictures = self.video.activity();
         driver::observe_session(session, &mut self.shown);
         self.shown = driver::live_status(session, &self.shown);
         let failures = seat.save_failures();

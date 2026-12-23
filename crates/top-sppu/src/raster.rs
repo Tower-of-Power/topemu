@@ -41,7 +41,7 @@ impl PpuProfile {
 
 /// Master-clock raster position, field parity, overscan/interlace latches,
 /// and H/V counter latch coordinates.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[allow(clippy::struct_excessive_bools)] // Independent hardware latches.
 pub struct Raster {
     pub h: u16,
@@ -80,8 +80,22 @@ impl Raster {
     #[must_use]
     pub fn cold() -> Self {
         Self {
+            // The beam starts at the top left of field 0.
+            h: 0,
+            v: 0,
+            field: false,
+            frame: 0,
+            // SETINI starts clear: 224 visible lines, no interlace.
             display_end: 225,
-            ..Self::default()
+            interlace: false,
+            setini: 0,
+            short_line: false,
+            // No H/V latch has happened, and both read phases are low.
+            h_latch: 0,
+            v_latch: 0,
+            h_high: false,
+            v_high: false,
+            latched: false,
         }
     }
 

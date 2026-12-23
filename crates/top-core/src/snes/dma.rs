@@ -90,7 +90,7 @@ struct Request {
 }
 pod_struct!(Request { 1 => at: u64, 2 => mask: u8, 3 => init: bool });
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Hdma {
     enable: u8,
     finished: u8,
@@ -102,6 +102,25 @@ struct Hdma {
     index: u8,
     resume: Phase,
     inidisp: bool,
+}
+
+impl Hdma {
+    /// No channel enabled and no request sampled. [`Dma::reset`] returns here.
+    const IDLE: Self = Self {
+        // HDMAEN ($420C) clears.
+        enable: 0,
+        finished: 0,
+        transfer: 0,
+        pending: None,
+        active: None,
+        // The sequencer enters at its alignment phase.
+        todo: 0,
+        phase: HdmaPhase::Align,
+        index: 0,
+        resume: Phase::Idle,
+        // Reset ends the S-CPU-A INIDISP latch (note 4, U-1505).
+        inidisp: false,
+    };
 }
 
 pod_struct!(Hdma {
@@ -155,7 +174,7 @@ impl Default for Dma {
             speed: 6,
             data: 0,
             index: 0,
-            hdma: Hdma::default(),
+            hdma: Hdma::IDLE,
         }
     }
 }

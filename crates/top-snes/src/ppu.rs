@@ -7,7 +7,7 @@ use top_state::{FieldDef, Get, Pod, Put, StateError};
 
 use super::sys::Board;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Raster(top_sppu::Raster);
 
 impl Deref for Raster {
