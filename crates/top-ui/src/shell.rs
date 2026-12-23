@@ -1079,6 +1079,11 @@ impl Shell {
         self.mouse_capture = capture;
     }
 
+    #[must_use]
+    pub fn mouse_captured(&self) -> bool {
+        self.mouse_capture == Some(true)
+    }
+
     pub fn set_sc_capture(&mut self, capture: Option<bool>) {
         self.sc_capture = capture;
         if capture.is_none() {
