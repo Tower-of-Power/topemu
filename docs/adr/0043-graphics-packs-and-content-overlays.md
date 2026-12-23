@@ -1162,7 +1162,7 @@ overlaid is U-3803.
 
 | Piece | Crate | Why there |
 |---|---|---|
-| Envelope: folder and zip reading, `pack.toml` parsing, validation, `pack-digest-v1`, PNG decoding to plain arrays | `top-content`, new module `pack` | Host file formats live here; it already has the zip and PNG dependencies (`crates/top-content/Cargo.toml:26` and `:30`). It gains `toml`, already in the workspace. |
+| Envelope: folder and zip reading, `pack.toml` parsing, validation, `pack-digest-v1`, PNG decoding to plain arrays | `top-content`, new module `pack` | Host file formats live here; it already reads zip archives (`crates/top-content/Cargo.toml:26`). `png` is a test-only dependency of the crate today (`:30`) and becomes a normal one; it gains `toml`, which other crates of the workspace already use. |
 | Cell and palette keys, rule matching, group matching, the two picture kinds in the mux | `top-enhance`, new module `pack` | It already repeats the mux with finer pixels. It stays `no_std`, integer-only and dependent on `top-bus` alone: it receives decoded pictures as arrays, never a file. |
 | Lending the observer to a run, painting the enlarged frame, the dump's collection of cells | `top-session`, the module that is `hd.rs` today, generalised to "presentation" | It owns the journal and the surface (`crates/top-session/src/hd.rs:19`). |
 | Sector layer, chain, result identity and its cache key | `top-content`, new module `disc/overlay` | It implements `FrameSource` beside the other providers and uses the importer's hashing pass. |
