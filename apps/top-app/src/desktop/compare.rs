@@ -193,6 +193,10 @@ impl<P> Gated<P> {
 }
 
 impl<P: InputProvider> InputProvider for Gated<P> {
+    fn stamp(&self) -> Option<top_runtime::input::InputStamp> {
+        // Closed, the inner provider was not sampled.
+        self.inner.stamp().filter(|_| self.open())
+    }
     fn gun(&mut self) -> Option<top_host_api::GunInput> {
         if self.open() { self.inner.gun() } else { None }
     }

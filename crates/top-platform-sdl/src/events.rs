@@ -20,7 +20,9 @@ use sdl3_sys::everything::{
     SDL_Event, SDL_EventType, SDL_GetClipboardText, SDL_GetPrimarySelectionText, SDL_PollEvent,
     SDL_SetClipboardText, SDL_WaitEventTimeout, SDL_free,
 };
-use top_runtime::{Event as RuntimeEvent, Runtime, gba_sensors::HostMotion, input::Control};
+use top_runtime::{
+    Event as RuntimeEvent, MonotonicClock, Runtime, gba_sensors::HostMotion, input::Control,
+};
 use top_ui::{
     CursorIcon, Key, MediaKey, Modifiers, PadDeviceId, PointerButton, ScrollUnit, UiBridge,
     UiEvent, UiFrame, accesskit::Rect,
@@ -318,6 +320,12 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
         self.mouse_remainder = [0.; 2];
         self.mouse.set_relative_mouse_mode(window, capture);
         self.controls.provider().set_mouse(None);
+    }
+
+    /// Time control changes on the clock the runtime paces with, so that a
+    /// recording can follow them to the screen.
+    pub fn set_clock(&mut self, clock: MonotonicClock) {
+        self.controls.set_clock(clock);
     }
 
     /// The provider that the runtime polls at field boundaries.

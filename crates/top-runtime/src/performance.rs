@@ -7,6 +7,7 @@ use std::{
 };
 pub use top_session::profile::{Callbacks, Hooks, Stage};
 
+pub mod latency;
 pub mod recording;
 
 pub const STAGES: usize = Stage::ALL.len();

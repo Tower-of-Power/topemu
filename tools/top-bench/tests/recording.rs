@@ -117,3 +117,68 @@ fn sample_slowdown_normalizes_each_stages_work() {
     assert!(text.contains("3 3000 9.000 3.000x"), "{text}");
     assert!(text.contains("4 4000 0.000 n/a"), "{text}");
 }
+
+/// A frame row as recorded before input was traced.
+const LEGACY_FRAME: &str = r#"{"type":"frame","host_ns":16000000,"interval_ms":16.0,"emulation_ms":3.0,"core_idle_ms":12.0,"drawable_wait_ms":null,"upload_encode_ms":2.0,"submit_present_ms":1.0,"frontend_ms":1.0,"frontend_sleep_ms":0.0,"audio_fill_samples":500,"underrun_events":0,"speed_percent":100.0,"audio_band":null,"pacing":null,"missed_deadlines":0,"timer_slips":0,"fast_forward":false,"rewind":false}"#;
+
+#[test]
+fn a_recording_without_input_latency_still_reads() {
+    let data = format!(
+        "{{\"type\":\"header\",\"version\":1,\"metadata\":{{}}}}\n{LEGACY_FRAME}\n{{\"type\":\"end\",\"dropped_rows\":0}}\n"
+    );
+    let mut out = Vec::new();
+    top_runtime::performance::recording::summarize(data.as_bytes(), &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("1 presented frames"), "{text}");
+    assert!(text.contains("Input latency: not recorded"), "{text}");
+}
+
+#[test]
+fn input_latency_prints_its_sample_counts_and_percentiles() {
+    use top_runtime::performance::latency::Latency;
+    let mut recording = Vec::new();
+    let mut write =
+        |row| top_runtime::performance::recording::write_row(&mut recording, &row).unwrap();
+    write(Row::Header {
+        version: 1,
+        metadata: serde_json::json!({}),
+    });
+    for change in 1..=4_u32 {
+        let ms = f64::from(change);
+        write(Row::Frame(Frame {
+            latency: Latency {
+                input_publication: Some(u64::from(change) + 10),
+                input_change: Some(u64::from(change)),
+                dequeue_to_latch_ms: Some(ms),
+                dequeue_to_return_ms: Some(ms + 16.),
+                missed_latch: Some(change == 4),
+                latch_to_submit_ms: Some(5.),
+                ..Latency::default()
+            },
+            ..Frame::default()
+        }));
+    }
+    // A new field without a change, then a redraw.
+    write(Row::Frame(Frame {
+        latency: Latency {
+            input_publication: Some(20),
+            ..Latency::default()
+        },
+        ..Frame::default()
+    }));
+    write(Row::Frame(Frame::default()));
+    write(Row::End { dropped_rows: 0 });
+    let mut out = Vec::new();
+    top_runtime::performance::recording::summarize(recording.as_slice(), &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.contains("Input latency: 4 control changes shown, 1 read before a latch that missed them; 5 pictures of a new field, 4 with a submit time"),
+        "{text}"
+    );
+    assert!(
+        text.contains("dequeue_to_latch_ms: p50=2.000 p95=4.000 p99=4.000 max=4.000"),
+        "{text}"
+    );
+    assert!(text.contains("dequeue_to_return_ms: p50=18.000"), "{text}");
+    assert!(!text.contains("input_change: p50"), "{text}");
+}

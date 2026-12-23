@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Frontend performance recording. No game data or filesystem paths in rows.
+use super::latency::Latency;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
@@ -41,6 +42,9 @@ pub struct Frame {
     pub timer_slips: Option<u64>,
     pub fast_forward: bool,
     pub rewind: bool,
+    /// Absent from recordings made before input was traced.
+    #[serde(flatten)]
+    pub latency: Latency,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -312,9 +316,30 @@ pub fn summarize(input: impl io::Read, out: &mut impl Write) -> io::Result<()> {
         frames.len(),
         samples.len()
     )?;
+    input_latency(&frames, out)?;
     distributions(&frames, &samples, out)?;
     sample_costs(&samples, out)?;
     incidents(&frames, out)
+}
+
+/// How many samples stand behind the latency distributions. Every column
+/// they count is printed with the others below.
+fn input_latency(frames: &[Frame], out: &mut impl Write) -> io::Result<()> {
+    let rows = || frames.iter().map(|frame| &frame.latency);
+    let fields = rows().filter(|row| row.input_publication.is_some()).count();
+    if fields == 0 {
+        return writeln!(out, "Input latency: not recorded");
+    }
+    let changes = rows().filter(|row| row.input_change.is_some()).count();
+    let submitted = rows()
+        .filter(|row| row.latch_to_submit_ms.is_some())
+        .count();
+    let missed = rows().filter(|row| row.missed_latch == Some(true)).count();
+    writeln!(
+        out,
+        "Input latency: {changes} control changes shown, {missed} read before a latch that missed them; \
+         {fields} pictures of a new field, {submitted} with a submit time"
+    )
 }
 
 fn distributions(frames: &[Frame], samples: &[Sample], out: &mut impl Write) -> io::Result<()> {
@@ -322,6 +347,10 @@ fn distributions(frames: &[Frame], samples: &[Sample], out: &mut impl Write) -> 
     for frame in frames {
         if let serde_json::Value::Object(fields) = serde_json::to_value(frame)? {
             for (name, value) in fields {
+                // Sequence numbers have no distribution.
+                if ["input_publication", "input_change"].contains(&name.as_str()) {
+                    continue;
+                }
                 if let Some(value) = value.as_f64() {
                     columns.entry(name).or_default().push(value);
                 }

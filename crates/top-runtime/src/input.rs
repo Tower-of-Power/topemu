@@ -1023,7 +1023,33 @@ pub struct ControlChange {
 
 /// Nonblocking core-thread view of the input device. A platform event pump
 /// can queue changes for this view without moving its device to the core thread.
+/// One change of a game control, on the runtime's host clock.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InputChange {
+    /// Counts the changes; says nothing about which control it was.
+    pub sequence: u64,
+    /// When the host read it from its event queue. The device or the system
+    /// may have held it for longer.
+    pub dequeued: std::time::Duration,
+    /// When the provider first offered it to a field.
+    pub published: std::time::Duration,
+}
+
+/// Which publication of the host's controls a poll sampled. Measurement
+/// only: it never reaches a session.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct InputStamp {
+    pub publication: u64,
+    /// The newest change it holds, if any was ever published.
+    pub change: Option<InputChange>,
+}
+
 pub trait InputProvider: Send {
+    /// The publication that the last poll sampled. `None` from a host that
+    /// does not number them.
+    fn stamp(&self) -> Option<InputStamp> {
+        None
+    }
     /// A complete pointer sample from the same host pump as the pad sample.
     fn gun(&mut self) -> Option<top_host_api::GunInput> {
         None
@@ -1126,6 +1152,11 @@ enum InputBoard {
 }
 
 impl Input {
+    /// The publication behind the last latch.
+    pub(crate) fn stamp(&self) -> Option<InputStamp> {
+        self.provider.stamp()
+    }
+
     #[must_use]
     pub fn new(provider: impl InputProvider + 'static, bindings: Vec<Binding>) -> Self {
         Self::for_layout(provider, bindings, Layout::MegaDrive)

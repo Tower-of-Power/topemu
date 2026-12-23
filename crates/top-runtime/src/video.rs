@@ -7,6 +7,7 @@ use std::sync::{
 use top_gfx::{FramePacket, Mailbox, MailboxPacket, OwnedFrame};
 use top_host_api::{FrameRef, Parity};
 
+use crate::performance::latency::{FieldInput, ShownInput};
 use top_session::{SealedField, SealedFieldResolver};
 
 pub(crate) enum Picture {
@@ -18,6 +19,7 @@ struct Delivery {
     picture: Picture,
     ticket: Option<u64>,
     timing: Option<crate::performance::FieldTiming>,
+    input: Option<FieldInput>,
 }
 
 impl MailboxPacket for Delivery {
@@ -36,6 +38,9 @@ pub struct FrameReceiver {
     codes: mpsc::SyncSender<Arc<SealedField>>,
     resolver: Option<SealedFieldResolver>,
     pub timing: Option<crate::performance::FieldTiming>,
+    /// The input behind the last packet taken, if it was a new picture.
+    pub input: Option<FieldInput>,
+    shown_input: ShownInput,
 }
 
 impl FrameReceiver {
@@ -53,6 +58,7 @@ impl FrameReceiver {
             picture,
             ticket,
             timing,
+            input,
         } = self.mailbox.take(|packet| match packet.picture {
             Picture::Frame(FramePacket::Software(frame)) => {
                 let _ = self.buffers.try_send(frame);
@@ -63,6 +69,10 @@ impl FrameReceiver {
             Picture::Frame(_) => {}
         })?;
         self.timing = timing;
+        // A repeated picture cannot show what its field latched.
+        self.input = input
+            .filter(|_| !matches!(picture, Picture::Frame(FramePacket::Duplicate)))
+            .and_then(|input| self.shown_input.take(input));
         let frame = match picture {
             Picture::Frame(frame) => frame,
             Picture::Native(field, lines) => {
@@ -98,6 +108,7 @@ impl FrameReceiver {
 pub(crate) struct FrameSender {
     pub duplicated: u64,
     pub timing: Option<crate::performance::FieldTiming>,
+    pub input: Option<FieldInput>,
     mailbox: Arc<Mailbox<Delivery>>,
     woken: Arc<AtomicBool>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -123,6 +134,7 @@ pub(crate) fn frames_with_wake(
         FrameSender {
             duplicated: 0,
             timing: None,
+            input: None,
             mailbox: Arc::clone(&mailbox),
             woken: Arc::clone(&woken),
             wake,
@@ -133,6 +145,8 @@ pub(crate) fn frames_with_wake(
         },
         FrameReceiver {
             timing: None,
+            input: None,
+            shown_input: ShownInput::default(),
             mailbox,
             woken,
             buffers,
@@ -176,6 +190,7 @@ impl FrameSender {
             picture: packet,
             ticket,
             timing: self.timing.take(),
+            input: self.input.take(),
         };
         let displaced = self.mailbox.post(delivery);
         fence(Ordering::SeqCst);
