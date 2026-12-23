@@ -558,7 +558,7 @@ mod player;
 mod tests;
 
 pub use data::{Board, Chunk, Music, MusicError, SONGS};
-pub use player::{Player, TICK_FRAMES};
+pub use player::{Player, TICK_FRAMES, VoiceView};
 
 use top_state::{Pod, file::Schema};
 
@@ -678,6 +678,12 @@ impl BupChip {
     pub fn level(&self) -> i32 {
         let [left, right] = self.state.held;
         i32::from(left) + i32::from(right)
+    }
+
+    /// The player behind the port, for inspection.
+    #[must_use]
+    pub const fn player(&self) -> &Player {
+        &self.state.player
     }
 
     #[must_use]

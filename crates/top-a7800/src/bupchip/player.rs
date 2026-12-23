@@ -439,6 +439,21 @@ pub struct Player {
     voices: [Voice; TRACKS],
 }
 
+/// What a debugger shows of one voice.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct VoiceView {
+    /// The instrument script runs.
+    pub active: bool,
+    /// The sample is switched on.
+    pub sounding: bool,
+    pub instrument: u8,
+    /// Integer part of the level, −128 to 127.
+    pub level: i8,
+    pub pan: [i8; 2],
+    /// Sample index of the next output frame.
+    pub position: u16,
+}
+
 impl Default for Player {
     fn default() -> Self {
         Self {
@@ -480,6 +495,35 @@ impl Player {
     #[must_use]
     pub const fn song(&self) -> Option<u8> {
         self.song
+    }
+
+    /// Music volume of all tracks, 0 to 127.
+    #[must_use]
+    pub const fn amplitude(&self) -> u8 {
+        self.amplitude
+    }
+
+    /// Whether the current tick is paused.
+    #[must_use]
+    pub const fn paused(&self) -> bool {
+        self.halted
+    }
+
+    #[must_use]
+    pub fn voices(&self) -> [VoiceView; TRACKS] {
+        core::array::from_fn(|i| {
+            let (voice, track) = (&self.voices[i], &self.tracks[i]);
+            let [level, _] = voice.level.to_be_bytes();
+            let [high, low, ..] = voice.position.to_be_bytes();
+            VoiceView {
+                active: voice.active,
+                sounding: voice.mode != Mode::Silent,
+                instrument: voice.instrument,
+                level: i8::from_be_bytes([level]),
+                pan: track.pan,
+                position: u16::from_be_bytes([high, low]),
+            }
+        })
     }
 
     /// The next stereo output frame.

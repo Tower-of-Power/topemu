@@ -20,7 +20,7 @@ recording first: the debugger refuses while either is on.
 | MARIA display list | Walk the zones, lines and objects MARIA read. |
 | DMA budget / events | See what each line's DMA cost and where register writes landed. |
 | Graphics | Look at the captured picture, graphics data, palettes and line buffers. |
-| 7800 audio | Read TIA, POKEY and YM2151 and mute or solo channels. |
+| 7800 audio | Read TIA, POKEY, YM2151 and BupChip and mute or solo channels. |
 | Atari 7800 memory | Browse memory, trace, code / data log, profiler and DASM export. |
 | Symbols and source | Follow your source and see the latest opcode fetches. |
 | Guest faults | Report behaviour that real hardware does not promise. |
@@ -154,6 +154,10 @@ The page reads the chips where the machine stopped.
   lower the real pitch.
 - **YM2151** (XM), when fitted: timers A and B, status and the left and right output,
   then per channel ALG, FB, L / R routing, KC, KF and **Key on** (M1, M2, C1, C2).
+- **BupChip** (Souper cartridges with their music data): the song number from 0, the
+  music volume, whether the game paused it and the left and right output, then per
+  voice the instrument, level, pan and sample position. A silent voice shows dashes.
+  Mute and solo act on the whole device.
 
 **Mute** and **Solo** change only what you hear. Mute wins over solo. They last while
 the page is selected.
