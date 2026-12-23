@@ -892,6 +892,11 @@ pub(crate) struct ScanInfo {
     pub publisher: Option<String>,
 }
 
+/// The key a set's settings and saves are stored under.
+pub(crate) fn settings_key(scan: &ScanInfo) -> String {
+    format!("neogeo-{}", scan.set)
+}
+
 /// Identify a Neo Geo cartridge file for the library scanner without reading member ROM bytes.
 pub(crate) fn scan_file(path: &Path) -> Option<ScanInfo> {
     let ext = path
@@ -1307,6 +1312,7 @@ pub(super) fn stage(
         family: Family::NeoGeo,
         svp_cartridge_boot: false,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::NeoGeo(Box::new(start)),
         save_enabled: false,
         bytes: Vec::new(),
@@ -1525,6 +1531,7 @@ pub(crate) fn stage_cabinet(
         family: Family::NeoGeo,
         svp_cartridge_boot: false,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::NeoGeo(Box::new(start)),
         save_enabled: false,
         bytes: Vec::new(),

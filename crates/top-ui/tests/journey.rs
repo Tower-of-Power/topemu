@@ -1591,48 +1591,53 @@ mod settings {
         let settings = s.picture();
         settings.image(
             "settings",
-            "9b3549fd8a82de4d2838115eb0006f31e8db34c5a0dc454e653665b86398d16f",
+            "b384093e90e41c5d0b8237c30ec57bb63bcd32292230b55007f7576137432384",
         );
         assert!(settings.shows("This game uses global settings."));
-        assert!(settings.shows("Applies at next start."));
+        assert!(settings.shows(
+"The console the game runs on. Automatic reads it from the game and prefers USA, then Japan, then Europe when the game allows several. Europe runs at 50 Hz, the others at 60 Hz. Applies at next start."
+));
         assert_eq!(settings.tree.focus, settings.node(Role::Tab, "General").0);
         let mut focused = settings;
-        let video_standard = focused.node(Role::ComboBox, "Video standard").0;
+        let region = focused.node(Role::ComboBox, "Region").0;
         for _ in 0..4 {
-            if focused.tree.focus == video_standard {
+            if focused.tree.focus == region {
                 break;
             }
             focused = s.frame(key(Key::Tab, Modifiers::NONE));
         }
-        assert_eq!(focused.tree.focus, video_standard);
+        assert_eq!(focused.tree.focus, region);
         s.frame(key(Key::Enter, Modifiers::NONE));
         s.frame([]);
-        for _ in 0..2 {
+        // The first press enters the menu at Automatic; Europe is the last.
+        for _ in 0..4 {
             s.frame(key(Key::ArrowDown, Modifiers::NONE));
         }
         let menu = s.frame([]);
-        assert_eq!(menu.tree.focus, menu.node(Role::Button, "PAL").0);
+        assert_eq!(menu.tree.focus, menu.node(Role::Button, "Europe").0);
         s.frame(key(Key::Enter, Modifiers::NONE));
         let selected = s.picture();
         selected.image(
             "edited",
-            "3fdd522eacb9fa9399c0e1c8e45c007dbb99fb51cb85f56f00deb6b26aa19ff9",
+            "ece2ee4e479a995454e245486e2400911e2ed394eaf3bf4de9bd0fd489fefd5a",
         );
         assert_eq!(
-            selected.node(Role::ComboBox, "Video standard").1.value(),
-            Some("PAL")
+            selected.node(Role::ComboBox, "Region").1.value(),
+            Some("Europe")
         );
         assert_eq!(
             selected.tree.focus,
-            selected.node(Role::ComboBox, "Video standard").0
+            selected.node(Role::ComboBox, "Region").0
         );
-        assert!(selected.shows("Applies at next start. Global: NTSC."));
+        assert!(selected.shows(
+"The console the game runs on. Automatic reads it from the game and prefers USA, then Japan, then Europe when the game allows several. Europe runs at 50 Hz, the others at 60 Hz. Applies at next start. Global: Automatic."
+));
         assert_eq!(
             s.changes,
             [SettingsChange {
                 game: Some("cafe-117".into()),
                 key: "md_region".into(),
-                value: Some("pal".into()),
+                value: Some("europe".into()),
                 apply: ApplySetting::NextStart,
             }]
         );
@@ -1787,7 +1792,7 @@ mod settings {
             let video = s.click(&general, Role::Tab, "Video");
             let audio = s.click(&video, Role::Tab, "Audio");
             for (state, everyday, advanced) in [
-                (&general, "Video standard", "Console board"),
+                (&general, "Region", "Console board"),
                 (&video, "Video area", "DAC profile"),
                 (&audio, "Mix profile", "FM channel 1"),
             ] {
@@ -1855,7 +1860,7 @@ mod settings {
         let hacks = s.picture();
         hacks.image(
             "hacks",
-            "c0b4ca1790a58b1a11a64d493d0981727bcd9b348ade186221c9440897fff822",
+            "455f6c5a1d0eb1b4154923bec288060d8ef959ae9ed5fdcb3c2267be92c6893c",
         );
         assert!(hacks.shows(
             "Integrity mode is on, so settings that change how the machine is emulated are locked."
@@ -1966,21 +1971,21 @@ mod settings {
         s.frame([]);
         s.frame(key(Key::F2, Modifiers::NONE));
         let opened = s.frame([]);
-        // Game settings open on the General tab with Video standard ready.
+        // Game settings open on the General tab with Region ready.
         assert_eq!(opened.tree.focus, opened.node(Role::Tab, "General").0);
         let controls = s.click(&opened, Role::Tab, "Controls");
         assert!(controls.shows("Controller 1"));
         let general = s.click(&controls, Role::Tab, "General");
-        assert!(general.shows("Video standard"));
+        assert!(general.shows("Region"));
         let mut focused = general;
-        let video_standard = focused.node(Role::ComboBox, "Video standard").0;
+        let region = focused.node(Role::ComboBox, "Region").0;
         for _ in 0..4 {
-            if focused.tree.focus == video_standard {
+            if focused.tree.focus == region {
                 break;
             }
             focused = s.frame(key(Key::Tab, Modifiers::NONE));
         }
-        assert_eq!(focused.tree.focus, video_standard);
+        assert_eq!(focused.tree.focus, region);
         // Escape in an open menu closes the menu only, and changes nothing.
         s.frame(key(Key::Enter, Modifiers::NONE));
         s.frame([]);
@@ -1989,13 +1994,10 @@ mod settings {
         let kept = s.frame([]);
         assert!(kept.shows("Settings"));
         assert_eq!(
-            kept.node(Role::ComboBox, "Video standard").1.value(),
-            Some("NTSC")
+            kept.node(Role::ComboBox, "Region").1.value(),
+            Some("Automatic")
         );
-        assert_eq!(
-            kept.tree.focus,
-            kept.node(Role::ComboBox, "Video standard").0
-        );
+        assert_eq!(kept.tree.focus, kept.node(Role::ComboBox, "Region").0);
         assert!(s.changes.is_empty());
     }
 
@@ -2202,7 +2204,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "cartridge page",
-            "fd128f5f4018d99069b3b4915ddc972c5b60285e6a758900bedd190f3cdcfb98",
+            "9b280e9af6e57e95fbea44ececa91e68234ef8a83e8d8ff3e9553c3ccdffb099",
         );
         let chosen = s.select(
             &page,

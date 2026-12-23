@@ -3069,6 +3069,13 @@ impl Chips {
             };
         }
         let cart = self.cart.native().ok_or(ShCartOpen::Undriven)?;
+        if matches!(
+            req.kind,
+            top_bus::CycleKind::Read | top_bus::CycleKind::Fetch
+        ) && let Some(bytes) = cart.rom_run(offset, req.size as u32)
+        {
+            return Ok(bytes.iter().fold(0, |v, &b| (v << 8) | u32::from(b)));
+        }
         let mut data = 0;
         let beats = if req.size == Size::Long { 2 } else { 1 };
         for beat in 0..beats {
@@ -3145,6 +3152,13 @@ impl Pulse {
 impl crate::x32::cooperative::Host for Chips {
     fn cart(&mut self, req: &top_bus::CycleReq, offset: u32, at: u64) -> u32 {
         self.read_sh_cart(req, offset, at).unwrap_or(0xffff)
+    }
+
+    fn cart_line(&self, offset: u32) -> Option<[u8; 16]> {
+        if self.pcb_ram_cart.is_some() {
+            return None;
+        }
+        self.cart.native()?.rom_run(offset, 16)?.try_into().ok()
     }
 
     fn pro_cart(&mut self, req: &top_bus::CycleReq, offset: u32, at: u64) -> u32 {

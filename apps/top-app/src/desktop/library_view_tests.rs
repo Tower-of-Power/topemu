@@ -806,6 +806,123 @@ fn a_missing_library_file_offers_locate_and_remove() {
     );
 }
 
+/// A library row as the scan leaves it, for a file that is not there.
+fn listed_row(system: top_ui::game_list::System) -> Option<crate::library::Listed> {
+    use crate::library::ListedDisc as Disc;
+    use top_content::Family;
+    use top_ui::game_list::System;
+
+    let (family, disc) = match system {
+        System::All => return None,
+        System::S32x => (Some(Family::S32x), None),
+        System::GameGear => (Some(Family::GameGear), None),
+        System::MasterSystem => (Some(Family::MasterSystem), None),
+        System::MegaDrive => (Some(Family::MegaDrive), None),
+        System::Sc3000 => (Some(Family::Sc3000), None),
+        System::Sg1000 => (Some(Family::Sg1000), None),
+        System::NeoGeo => (Some(Family::NeoGeo), None),
+        System::Atari2600 => (Some(Family::Atari2600), None),
+        System::Atari5200 => (Some(Family::Atari5200), None),
+        System::Atari7800 => (Some(Family::Atari7800), None),
+        System::Atari8Bit => (Some(Family::Atari8Bit), None),
+        System::Jaguar => (Some(Family::Jaguar), None),
+        System::Lynx => (Some(Family::Lynx), None),
+        System::NeoGeoPocket => (Some(Family::NeoGeoPocket), None),
+        System::NeoGeoPocketColor => (Some(Family::NeoGeoPocketColor), None),
+        System::GameBoy => (Some(Family::GameBoy), None),
+        System::GameBoyColor => (Some(Family::GameBoyColor), None),
+        System::Gba => (Some(Family::GameBoyAdvance), None),
+        System::Nes => (Some(Family::Nes), None),
+        System::Fds => (Some(Family::Fds), None),
+        System::Snes => (Some(Family::Snes), None),
+        System::PcEngine => (Some(Family::PcEngine), None),
+        System::SuperGrafx => (Some(Family::SuperGrafx), None),
+        System::MegaCd => (None, Some(Disc::MegaCd)),
+        System::X32Cd => (None, Some(Disc::X32Cd)),
+        System::MegaLd => (None, Some(Disc::MegaLd)),
+        System::NeoGeoCd => (None, Some(Disc::NeoGeoCd)),
+        System::Tdo => (None, Some(Disc::Tdo)),
+        System::PcEngineCd => (None, Some(Disc::PceCd)),
+        System::PcEngineLd => (None, Some(Disc::PceLd)),
+        System::PcFx => (None, Some(Disc::PcFx)),
+        System::JaguarCd => (None, Some(Disc::JaguarCd)),
+    };
+    Some(crate::library::Listed {
+        source: top_content::Source::file(Path::new(&format!("/absent/{}", system.info().key))),
+        size: 0,
+        family,
+        pbc: false,
+        disc,
+        candidate: None,
+        disc_members: Vec::new(),
+        xband_compatible: false,
+        snes_xband_fingerprint: None,
+        snes_xband_incompatible_board: None,
+        details: top_ui::game_list::CartridgeDetails::default(),
+        region: None,
+    })
+}
+
+/// Open a listed game's settings from the library, under `key`.
+fn open_listed_settings(app: &mut Desktop, id: top_ui::game_list::GameId, key: &str) {
+    let input = top_ui::UiInput {
+        size: [400, 300],
+        scale: 1.,
+        time: 0.,
+        focused: true,
+    };
+    let source = app.library.source_of(id).unwrap().clone();
+    let mut opener = None;
+    let mut frame = UiBridge::default().run(input, [], |ui| {
+        opener = Some(ui.button("Game settings"));
+    });
+    frame.textures.clear();
+    app.show_library_settings(&opener.unwrap(), id, key.to_owned(), source);
+}
+
+fn shows(frame: &UiFrame, text: &str) -> bool {
+    let tree = frame.accessibility.as_ref().expect("an accessibility tree");
+    tree.nodes
+        .iter()
+        .any(|(_, node)| node.label() == Some(text) || node.value() == Some(text))
+}
+
+/// #2130. A game that never ran has no key prefix or running session to tell
+/// its system, and its file may be out of reach.
+#[test]
+fn game_settings_show_the_system_the_library_lists_a_game_under() {
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("library-settings-system");
+    let mut app = desktop(&scratch.0.join("config"));
+    for (index, system) in System::ROWS.into_iter().enumerate() {
+        let Some(row) = listed_row(system) else {
+            continue;
+        };
+        let title = row.title();
+        let id = app.library.insert(row);
+        let key = format!("{index:064x}");
+        open_listed_settings(&mut app, id, &key);
+        assert_eq!(app.settings_window.game(), Some(key.as_str()));
+        assert_eq!(app.game_system(&key), Some(system), "{}", system.info().key);
+        // The Controls page follows the same system.
+        assert_eq!(app.selected_settings_system(), Some(system));
+        assert_eq!(
+            app.selected_layout(),
+            app.options.resolve(system).1.layout,
+            "{}",
+            system.info().key
+        );
+        // The window sizes itself in its first pass.
+        pass(&mut app, Vec::new());
+        let (frame, _) = pass(&mut app, Vec::new());
+        let short = system.info().short;
+        assert!(shows(&frame, &format!("{title} · {short}")), "{short}");
+        let tabs = top_i18n::t!("settings-system-tabs", system = short);
+        assert!(shows(&frame, &tabs), "{short}");
+    }
+}
+
 /// A file no system claims stays out of the library. One that fits two
 /// systems is listed, and moves to the system it runs as.
 #[test]

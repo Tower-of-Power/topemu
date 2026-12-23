@@ -46,10 +46,10 @@ def profile(args):
     spec = importlib.util.spec_from_file_location("md_profile", Path(__file__).with_name("md-profile.py"))
     md = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(md)
-    md.WORKLOADS += ("after-burner", "virtua-racing")
-    os.environ["TOP_X32_WARMUP"] = "720"
+    md.WORKLOADS += ("after-burner", "virtua-racing", "corpus")
+    os.environ["TOP_X32_WARMUP"] = str(args.warmup)
     os.environ["TOP_X32_REPORT"] = str(args.guest)
-    fields = 240 if args.row == "virtua-racing" else 300
+    fields = args.fields or (240 if args.row == "virtua-racing" else 300)
     result = md.measure(str(args.binary.resolve()), args.row, fields, cpu=args.cpu, sample=2_000_003)
     raw = subprocess.check_output(["nm", "-nS", "-C", "--defined-only", args.binary], text=True)
     symbols = []
@@ -73,7 +73,7 @@ def profile(args):
                 break
         counts[name] += n
     del result["segments"], result["delta"], result["seconds"], result["warmup"]
-    result.update(fields=fields, warmup_fields=720, sample_period=2_000_003)
+    result.update(fields=fields, warmup_fields=args.warmup, sample_period=2_000_003)
     groups = collections.Counter()
     for symbol, count in counts.items():
         groups[group(symbol)] += count
@@ -97,5 +97,8 @@ if __name__ == "__main__":
     cli.add_argument("binary", type=Path)
     cli.add_argument("guest", type=Path)
     cli.add_argument("--cpu", type=int, required=True)
-    cli.add_argument("--row", choices=("after-burner", "virtua-racing"), default="after-burner")
+    cli.add_argument("--row", choices=("after-burner", "virtua-racing", "corpus"), default="after-burner",
+                     help="corpus: the cartridge TOP_X32_CART names by SHA-1; see TOP_X32_MOVIE and TOP_X32_FAST_ROM")
+    cli.add_argument("--warmup", type=int, default=720)
+    cli.add_argument("--fields", type=int)
     profile(cli.parse_args())

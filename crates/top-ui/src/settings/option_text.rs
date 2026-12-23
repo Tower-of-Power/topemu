@@ -33,8 +33,8 @@
 //!    says which wording a key has, so the lookup never reads the English
 //!    label. A contextual id that is missing falls back to the schema's
 //!    English label, never to the context-free translation, whose meaning
-//!    differs (the supplied board of an export console is not the one of a
-//!    Japanese console).
+//!    differs ("Automatic (Europe)" names the region of one game, and
+//!    "Automatic" does not).
 //! 2. The generic off/on ids apply only to a two-choice option whose keys
 //!    are exactly `off` and `on`; a key-specific id still wins.
 //! 3. When an option applies is typed ([`ApplyTiming`]), not read from its
@@ -306,62 +306,55 @@ mod tests {
         assert_eq!(label_id("md_board", None), "option-md-board");
         assert_eq!(label_id("shader", Some("ngp")), "option-shader-for-ngp");
         assert_eq!(
-            value_id("md_board", "supplied", Some("japan")),
-            "option-md-board-supplied-for-japan"
+            value_id("md_region", "auto", Some("japan")),
+            "option-md-region-auto-for-japan"
         );
         assert_eq!(category_id("hacks"), "option-category-hacks");
     }
 
-    /// UX-B3: the supplied board is "(Export)" or "(Japan)" by its console;
-    /// the two wordings are two messages, translated apart.
+    /// Automatic names the region it gave the game, one message per region.
     #[test]
-    fn supplied_board_translates_by_its_context() {
+    fn automatic_region_translates_by_its_context() {
         let source = LocaleSnapshot::source();
         let pseudo = LocaleSnapshot::for_tag("en-XA");
-        let export = value_id("md_board", "supplied", Some("export"));
-        let japan = value_id("md_board", "supplied", Some("japan"));
-        assert_eq!(source.t(&export), "Supplied board (Export)");
-        assert_eq!(source.t(&japan), "Supplied board (Japan)");
-        assert_ne!(pseudo.t(&export), pseudo.t(&japan));
-        assert!(crate::i18n::is_pseudo_text(&pseudo.t(&japan)));
-
-        for (board, id, english) in [
+        let mut settings = top_session::MdSettings::default();
+        for (region, context, english) in [
+            (None, None, "Automatic"),
             (
-                top_core::Board {
-                    overseas: false,
-                    ..top_core::Board::EARLY_NTSC
-                },
-                &japan,
-                "Supplied board (Japan)",
+                Some(top_core::CdRegion::Japan),
+                Some("japan"),
+                "Automatic (Japan)",
             ),
             (
-                top_core::Board {
-                    boot_tmss: true,
-                    ..top_core::Board::EARLY_NTSC
-                },
-                &export,
-                "Supplied board (Export)",
+                Some(top_core::CdRegion::Usa),
+                Some("usa"),
+                "Automatic (USA)",
+            ),
+            (
+                Some(top_core::CdRegion::Europe),
+                Some("europe"),
+                "Automatic (Europe)",
             ),
         ] {
-            let settings = top_session::MdSettings::new(board, top_core::MdOptions::default());
+            settings.detect_region(region);
+            let options: &dyn OptionSet = &settings;
             let option = settings
                 .schema()
                 .iter()
-                .find(|option| option.key == "md_board")
+                .find(|option| option.key == "md_region")
                 .unwrap();
-            let supplied = option.values.iter().find(|v| v.key == "supplied").unwrap();
-            let options: &dyn OptionSet = &settings;
-            assert_eq!(value_label(Some(options), option, supplied), english);
-            let shown = with_locale(&pseudo, || value_label(Some(options), option, supplied));
-            assert_eq!(shown, pseudo.t(id));
-            // Without the schema's context the English label stays: the
-            // context-free id is never guessed.
-            assert_eq!(value_label(None, option, supplied), english);
+            let id = value_id("md_region", "auto", context);
+            let label = |locale| {
+                with_locale(locale, || {
+                    value_label(Some(options), option, &option.values[0])
+                })
+            };
+            assert_eq!(label(&source), english);
+            assert_eq!(label(&pseudo), pseudo.t(&id));
         }
     }
 
-    /// The Mega Drive schema's option and value ids never collide, in
-    /// either board context.
+    /// The Mega Drive schema's option and value ids never collide.
     #[test]
     fn md_schema_ids_are_distinct() {
         for board in [
@@ -429,7 +422,7 @@ mod tests {
             &[("off", "Off"), ("on", "On")],
         );
         let region = def(
-            "md_region",
+            "sms_tv",
             "Video standard",
             &[("ntsc", "NTSC"), ("pal", "PAL")],
         );

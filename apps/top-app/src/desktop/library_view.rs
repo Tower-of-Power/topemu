@@ -261,7 +261,7 @@ fn catalogue_system(disc: Option<ListedDisc>, game: &Listed) -> Option<System> {
 pub(super) struct PendingSettings {
     opener: top_ui::Response,
     id: GameId,
-    result: mpsc::Receiver<io::Result<(String, top_content::Source)>>,
+    result: mpsc::Receiver<io::Result<(crate::launch::GameConsole, top_content::Source)>>,
 }
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
@@ -492,7 +492,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)] // One settings key per kind of entry.
     pub(super) fn open_library_settings(&mut self, id: GameId, opener: &top_ui::Response) {
         self.library_settings = None;
         let Some(game) = self.library.game_of(id) else {
@@ -528,90 +527,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let worker = thread::Builder::new()
             .name("library game settings".into())
             .spawn(move || {
-                let settings = match disc {
-                    Some(ListedDisc::MegaCd | ListedDisc::X32Cd) => {
-                        crate::launch::stage_game_traced(
-                            &config,
-                            &folders,
-                            &source,
-                            None,
-                            &crate::load_trace::Trace::default(),
-                        )
-                        .map(|staged| (staged.key, staged.source))
-                        .map_err(|refusal| io::Error::other(refusal.problem.summary))
-                    }
-                    Some(ListedDisc::NeoGeoCd | ListedDisc::Tdo | ListedDisc::JaguarCd) => {
-                        crate::launch::ngcd::probe(
-                            &source.path,
-                            &top_content::ImportOptions::new(),
-                            &crate::launch::ngcd::stream_options(&folders, &config),
-                        )
-                        .map(|probe| {
-                            let key = match disc {
-                                Some(ListedDisc::Tdo) => crate::launch::tdo::disc_key(&probe.disc),
-                                Some(ListedDisc::JaguarCd) => {
-                                    crate::launch::jag::disc_key(&probe.disc)
-                                }
-                                _ => probe.key(),
-                            };
-                            (key, source)
-                        })
-                        .map_err(io::Error::other)
-                    }
-                    // Settings open without the System Card the start needs.
-                    Some(ListedDisc::PceCd) => {
-                        let streaming = crate::launch::ngcd::stream_options(&folders, &config);
-                        crate::launch::ngcd::probe(
-                            &source.path,
-                            &top_content::ImportOptions::new(),
-                            &streaming,
-                        )
-                        .and_then(|probe| {
-                            crate::launch::pcecd::disc_key(
-                                &probe.disc,
-                                streaming.cache_dir.as_deref(),
-                            )
-                        })
-                        .map(|key| (key, source))
-                        .map_err(io::Error::other)
-                    }
-                    Some(ListedDisc::PcFx) if crate::launch::pcfx::is_huexe(&source.path) => {
-                        crate::launch::pcfx::huexe_key(&source.path).map(|key| (key, source))
-                    }
-                    Some(ListedDisc::PcFx) => {
-                        // A playlist is keyed by the disc it boots.
-                        if crate::disc_target::is_playlist(&source.path) {
-                            top_content::read_disc_playlist(&source.path).and_then(|members| {
-                                members
-                                    .into_iter()
-                                    .next()
-                                    .ok_or_else(|| io::ErrorKind::NotFound.into())
-                            })
-                        } else {
-                            Ok(source.path.clone())
-                        }
-                        .and_then(|path| {
-                            crate::launch::ngcd::probe(
-                                &path,
-                                &top_content::ImportOptions::new(),
-                                &crate::launch::ngcd::stream_options(&folders, &config),
-                            )
-                            .map_err(io::Error::other)
-                        })
-                        .map(|probe| (crate::launch::pcfx::disc_key(&probe.disc), source))
-                    }
-                    Some(ListedDisc::PceLd) => {
-                        crate::launch::pceld::key_at(&source.path).map(|key| (key, source))
-                    }
-                    Some(ListedDisc::MegaLd) => {
-                        crate::launch::mld::game_key(&source.path).map(|key| (key, source))
-                    }
-                    Some(ListedDisc::Ambiguous) => {
-                        unreachable!("checked before spawning")
-                    }
-                    None => crate::launch::read(&source)
-                        .map(|(bytes, source)| (crate::game_key(&bytes), source)),
-                };
+                let settings = crate::launch::settings_key(&config, &folders, source, disc);
                 if send.send(settings).is_ok()
                     && let Some(wake) = wake
                 {
@@ -643,7 +559,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         let pending = self.library_settings.take().unwrap();
         match result {
-            Ok((key, source)) if self.library.source_of(pending.id) == Some(&source) => {
+            Ok((console, source)) if self.library.source_of(pending.id) == Some(&source) => {
+                let key = console.key.clone();
+                self.consoles.insert(key.clone(), console);
                 self.show_library_settings(&pending.opener, pending.id, key, source);
             }
             Ok(_) => {}
@@ -652,17 +570,23 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         true
     }
 
-    fn show_library_settings(
+    pub(super) fn show_library_settings(
         &mut self,
         opener: &top_ui::Response,
         id: GameId,
         key: String,
         source: top_content::Source,
     ) {
-        let title = self
-            .library
-            .game_of(id)
-            .map_or_else(|| source.title(), crate::library::Listed::title);
+        let title = match self.library.game_of(id) {
+            Some(game) => {
+                let disc = game.resolved_disc(&self.config.settings);
+                if let Some(system) = catalogue_system(disc, game) {
+                    self.listed_systems.insert(key.clone(), system);
+                }
+                game.title()
+            }
+            None => source.title(),
+        };
         self.settings_window.open_game(opener, key.clone(), title);
         self.known.insert(key, source);
     }

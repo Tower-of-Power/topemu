@@ -14,8 +14,8 @@ pub use a5200::{
     A5200Artifact, A5200Aspect, A5200Checkpoint, A5200Crop, A5200Identity, A5200Movie,
     A5200Palette, A5200Presentation, A5200Seed, A5200Session, A5200SharedObserver,
 };
-mod a8;
-pub use a8::{A8Crop, A8PalPicture, a8_pal_colour};
+pub mod a8;
+pub use a8::{A8Crop, A8NtscPicture, A8PalPicture, A8Session, a8_pal_colour};
 mod achievements;
 pub use a2600::{
     A2600_AMIGA_MOUSE, A2600_ASPECT_KEY, A2600_ATARI_MOUSE, A2600_BOOSTER_GRIP, A2600_COMPUMATE,
@@ -296,14 +296,16 @@ pub use board_choice::{
 };
 pub use settings::ProCdContent;
 pub use settings::{
-    GUN_CROSSHAIR_KEY, GUN_SHOT_MARKER_KEY, INTERLACE_KEY, MCD_RESOLUTION_KEY, MD_EA_TAP,
-    MD_MEGA_MOUSE, MD_PS2_HIGH, MD_PS2_LOW, MD_SATURN_KEYBOARD, MD_SEGA_MOUSE, MD_TEAM_PLAYER,
-    MD_TEN_KEY, MD_XBAND_KEYBOARD, MdSettings, MegaSdContent, MegaSdFirmware, Mode1Content,
-    PAD_KEYS, PbcLaunch, SMS_3D_DEFAULT, SMS_3D_KEY, SMS_ANAGLYPH_COLOUR_KEY, SMS_APERTURE_KEY,
-    SMS_GLASSES_KEY, SMS_PADDLE, SMS_PHASER, SMS_PORT_KEYS, SMS_SPORTS_PAD, SMS_SWAP_EYES_KEY,
-    SVP_CLOCK_KEY, SmsSettings, TMSS_KEY, X32_FAST_CARTRIDGE_ROM_KEY, X32CdMode1Content,
-    XbandSaveImages, fired_video_hack_titles, md_keyboard_device, md_port_choice, sms_3d_option,
-    sms_anaglyph_colour_option, sms_glasses_option, sms_swap_eyes_option, svp_clock_option,
+    GUN_CROSSHAIR_KEY, GUN_SHOT_MARKER_KEY, INTERLACE_KEY, MCD_RESOLUTION_KEY, MD_BOARD_KEY,
+    MD_EA_TAP, MD_MEGA_MOUSE, MD_PS2_HIGH, MD_PS2_LOW, MD_REGION_KEY, MD_SATURN_KEYBOARD,
+    MD_SEGA_MOUSE, MD_TEAM_PLAYER, MD_TEN_KEY, MD_XBAND_KEYBOARD, MdSettings, MegaSdContent,
+    MegaSdFirmware, Mode1Content, PAD_KEYS, PbcLaunch, SMS_3D_DEFAULT, SMS_3D_KEY,
+    SMS_ANAGLYPH_COLOUR_KEY, SMS_APERTURE_KEY, SMS_GLASSES_KEY, SMS_PADDLE, SMS_PHASER,
+    SMS_PORT_KEYS, SMS_SPORTS_PAD, SMS_SWAP_EYES_KEY, SMS_TV_KEY, SVP_CLOCK_KEY, SmsSettings,
+    TMSS_KEY, X32_FAST_CARTRIDGE_ROM_KEY, X32CdMode1Content, XbandSaveImages,
+    fired_video_hack_titles, md_keyboard_device, md_port_choice, sms_3d_option,
+    sms_anaglyph_colour_option, sms_glasses_option, sms_swap_eyes_option, sms_tv_option,
+    svp_clock_option,
 };
 pub use system::{MdCdStaging, MdStaging, MountedMedia, SessionSystem};
 pub use top_core::cartridge::{Format, Header, Image, Territories, header_from_prefix};

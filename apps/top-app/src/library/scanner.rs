@@ -189,6 +189,18 @@ impl Scanner {
         self.files.get(path).cloned()
     }
 
+    /// List a row no file backs.
+    #[cfg(test)]
+    pub(crate) fn insert(&mut self, game: Listed) -> GameId {
+        let id = self.id_for(&game.source);
+        let entry = FileEntry {
+            games: vec![game.clone()],
+            ..FileEntry::default()
+        };
+        Arc::make_mut(&mut self.files).insert(game.source.path, Arc::new(entry));
+        id
+    }
+
     pub(crate) fn id_for(&mut self, source: &Source) -> GameId {
         let id = GameId(self.ids.len() as u64 + 1);
         *self.ids.entry(source.clone()).or_insert(id)

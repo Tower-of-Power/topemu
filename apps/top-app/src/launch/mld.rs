@@ -218,6 +218,7 @@ fn stage_with(
         svp_cartridge_boot: false,
         family: Family::MegaDrive,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::Mld(Box::new(Media {
             title,
             titles,
