@@ -22,6 +22,7 @@ use crate::{
     diagnostics::{Buttons, Capture, Entry, FieldAccount, FieldParts},
     io_worker::{self, SaveWorker},
     pacing::{CadenceWindow, Pacer, SpeedMeter, VSYNC_SPEED_LIMIT, VsyncPacer, cadence_locks},
+    performance::recording::{Field as FieldRow, Row},
     rewind_worker::RewindWorker,
     video::FrameSender,
 };
@@ -630,6 +631,7 @@ impl Driver<'_> {
                     now,
                     speed,
                     self.audio.status(),
+                    (self.status.rewind_activity, self.io.video.activity()),
                 );
             }
             let retry = self.poll_save(now)?;
@@ -1843,6 +1845,7 @@ impl Driver<'_> {
         self.status.cut = self.session.cut();
         self.status.dropped_frames = self.io.video.dropped();
         self.status.duplicated_frames = self.io.video.duplicated;
+        self.status.pictures = self.io.video.activity();
         if self.report_core_shutdown() {
             return;
         }
@@ -1902,6 +1905,14 @@ impl Driver<'_> {
         let closed = self.account.open(self.clock.now());
         if let (Some(capture), Some(parts)) = (&self.diagnostics, closed) {
             capture.note(&*self.session, self.field, Entry::Field(parts));
+        }
+        if let (Some(sink), Some(parts)) = (&self.recording, closed) {
+            sink.push(Row::Field(FieldRow::new(
+                self.clock.now(),
+                self.field,
+                &parts,
+                &self.status,
+            )));
         }
         if let Some(live) = &mut self.performance {
             live.closed = closed;
@@ -2054,9 +2065,7 @@ impl Driver<'_> {
         let Some(native) = self.session.rewind_session() else {
             return;
         };
-        if let Some(result) = worker.poll() {
-            native.accept_rewind(result);
-        }
+        worker.store(native);
         let capture = native.capture_rewind();
         match capture {
             Ok(Some(capture)) => worker.offer(capture),
@@ -2090,6 +2099,9 @@ impl Driver<'_> {
             self.capture_rewind();
         } else {
             native.disable_rewind();
+            if let Some(worker) = &mut self.rewind {
+                worker.reset_activity();
+            }
             self.set_rewinding(false);
             self.rewind_status();
         }
@@ -2101,6 +2113,15 @@ impl Driver<'_> {
             let (cuts, bytes, limited) = native.rewind_storage();
             self.status.rewind_storage = (cuts, bytes);
             self.status.rewind_memory_limited = limited;
+            self.status.rewind_activity = crate::RewindActivity {
+                cuts,
+                bytes,
+                ..self
+                    .rewind
+                    .as_ref()
+                    .map(RewindWorker::activity)
+                    .unwrap_or_default()
+            };
         }
     }
 
@@ -2153,6 +2174,7 @@ impl Driver<'_> {
         self.refresh_av();
         self.status.dropped_frames = self.io.video.dropped();
         self.status.duplicated_frames = self.io.video.duplicated;
+        self.status.pictures = self.io.video.activity();
         self.rewind_status();
         Ok(())
     }
@@ -2850,7 +2872,7 @@ mod tests {
         );
     }
 
-    fn positional_bytes(core: &mut dyn CoreSession) -> Vec<u8> {
+    pub(super) fn positional_bytes(core: &mut dyn CoreSession) -> Vec<u8> {
         use top_host_api::{StateContext, StateError, StateSink};
 
         #[derive(Default)]
@@ -3577,5 +3599,7 @@ mod tests {
 
 #[cfg(test)]
 mod achievement_tests;
+#[cfg(test)]
+mod history_bench;
 #[cfg(test)]
 mod pause_tests;

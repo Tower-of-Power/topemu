@@ -5,7 +5,7 @@ use top_core::Time;
 pub use top_core::{DiagnosticEvent, Drive, DriveState, DriveStatus};
 use top_host_api::HostEventKind;
 
-use crate::{AudioBand, AudioStatus, RuntimeSession};
+use crate::{AudioBand, AudioStatus, PictureActivity, RewindActivity, RuntimeSession};
 
 const HEALTH_PERIOD: Duration = Duration::from_secs(5);
 
@@ -150,6 +150,9 @@ pub enum Entry {
         audio: AudioStatus,
         drive: Option<DriveStatus>,
     },
+    /// The counts so far, reported with [`Self::Health`] once there are any.
+    Rewind(RewindActivity),
+    Pictures(PictureActivity),
 }
 
 pub type Sink = Box<dyn Fn(Stamp, Entry) + Send>;
@@ -281,6 +284,7 @@ impl Capture {
         now: Duration,
         speed: f64,
         audio: AudioStatus,
+        (rewind, pictures): (RewindActivity, PictureActivity),
     ) {
         if now < self.deadline {
             return;
@@ -305,6 +309,12 @@ impl Capture {
                     .and_then(|m| m.diagnostic_drive()),
             },
         );
+        if rewind.full != 0 {
+            (self.sink)(stamp, Entry::Rewind(rewind));
+        }
+        if pictures.posted != 0 {
+            (self.sink)(stamp, Entry::Pictures(pictures));
+        }
         self.costs.clear();
     }
 }

@@ -81,6 +81,18 @@ are CPU wall times, **not GPU execution timestamps or physical scanout times**.
   runtime `field` counter, `wall_ms` (estimated exclusive stage CPU wall times),
   and `work` (deterministic unit counts indexed by `stage_names`). Runtime field counters
   may change across resets/restores; timestamps remain monotonic.
+* `field`: one row for **every completed core field** except the first, whether
+  or not the shell showed its picture. `field` is the counter `sample` uses.
+  `machine_ms`, `disc_ms`, `rewind_ms`, `audio_ms`, `other_ms` and `wait_ms`
+  add up to the time from the start of the field to `host_ns`, the start of the
+  next. `rewind_ms` covers saving the field into the rewind history, the
+  worker's result and dropped old cuts. It is not part of `emulation_ms`. The
+  NES, SNES, Game Boy, Neo Geo Pocket, Atari 2600 and Mega LD sessions capture
+  inside their field, so most of that cost is in their `machine_ms`.
+  `rewind` and `pictures` hold counts, not times: see `RewindActivity` and
+  `PictureActivity` in `top-runtime`. The CLI prints the times of full and
+  delta captures apart, and the counts at the last field. Recordings made
+  before this row existed have none.
 * `end`: `dropped_rows`, the number of rows rejected by the bounded writer
   channel. A nonzero value means the recording is incomplete. A missing end
   row means it was interrupted or writing failed; the CLI marks this explicitly.

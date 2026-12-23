@@ -453,6 +453,11 @@ fn rewind_run_ahead_and_confirmed_sram_persistence_with_separate_save_key() {
         let (outcome, _) = step_field(&mut session, ExecutionPhase::Retained);
         assert_eq!(outcome, RunOutcome::FrameDone);
         hashes.push(session.state_hash().unwrap());
+        // The field has captured itself; the worker gets those bytes.
+        let capture = session.capture_rewind().unwrap().unwrap();
+        if let Some(result) = capture.compress() {
+            assert!(session.accept_rewind(result));
+        }
     }
     // Confirmed write offer appears, retries after Incomplete, commits after Complete.
     let offer_id = session.save_write().expect("dirty SRAM offered").id();

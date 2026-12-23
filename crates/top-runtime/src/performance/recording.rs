@@ -17,6 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::{PictureActivity, RewindActivity, Status, diagnostics::FieldParts};
+
 pub const LIMIT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -43,6 +45,43 @@ pub struct Frame {
     pub rewind: bool,
 }
 
+/// The time of one completed core field up to the start of the next, and the
+/// counts at its end. Written for every field, whether or not the shell showed
+/// its picture. The parts add up to the interval between the two starts.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Field {
+    /// When the next field started.
+    pub host_ns: u64,
+    /// The same counter as [`Sample::field`].
+    pub field: u64,
+    pub machine_ms: f64,
+    pub disc_ms: f64,
+    pub rewind_ms: f64,
+    pub audio_ms: f64,
+    pub other_ms: f64,
+    pub wait_ms: f64,
+    pub rewind: RewindActivity,
+    pub pictures: PictureActivity,
+}
+
+impl Field {
+    pub(crate) fn new(now: Duration, field: u64, parts: &FieldParts, status: &Status) -> Self {
+        let ms = |part: Duration| part.as_secs_f64() * 1000.;
+        Self {
+            host_ns: u64::try_from(now.as_nanos()).unwrap_or(u64::MAX),
+            field,
+            machine_ms: ms(parts.machine),
+            disc_ms: ms(parts.disc),
+            rewind_ms: ms(parts.rewind),
+            audio_ms: ms(parts.audio),
+            other_ms: ms(parts.other),
+            wait_ms: ms(parts.wait),
+            rewind: status.rewind_activity,
+            pictures: status.pictures,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Sample {
     pub host_ns: u64,
@@ -60,6 +99,7 @@ pub enum Row {
     },
     Frame(Frame),
     Sample(Sample),
+    Field(Field),
     End {
         dropped_rows: u64,
     },
@@ -269,6 +309,7 @@ pub fn write_row(out: &mut impl Write, row: &Row) -> io::Result<()> {
 pub fn summarize(input: impl io::Read, out: &mut impl Write) -> io::Result<()> {
     let mut frames = Vec::new();
     let mut samples = Vec::new();
+    let mut fields = Vec::new();
     let mut ended = false;
     let mut header = false;
     for (line, text) in BufReader::new(input).lines().enumerate() {
@@ -293,6 +334,7 @@ pub fn summarize(input: impl io::Read, out: &mut impl Write) -> io::Result<()> {
         match row {
             Row::Frame(frame) => frames.push(frame),
             Row::Sample(sample) => samples.push(sample),
+            Row::Field(field) => fields.push(field),
             Row::End { dropped_rows } => {
                 ended = true;
                 writeln!(out, "Dropped rows: {dropped_rows}")?;
@@ -312,12 +354,18 @@ pub fn summarize(input: impl io::Read, out: &mut impl Write) -> io::Result<()> {
         frames.len(),
         samples.len()
     )?;
-    distributions(&frames, &samples, out)?;
+    distributions(&frames, &samples, &fields, out)?;
+    field_totals(&fields, out)?;
     sample_costs(&samples, out)?;
     incidents(&frames, out)
 }
 
-fn distributions(frames: &[Frame], samples: &[Sample], out: &mut impl Write) -> io::Result<()> {
+fn distributions(
+    frames: &[Frame],
+    samples: &[Sample],
+    fields: &[Field],
+    out: &mut impl Write,
+) -> io::Result<()> {
     let mut columns = std::collections::BTreeMap::<String, Vec<f64>>::new();
     for frame in frames {
         if let serde_json::Value::Object(fields) = serde_json::to_value(frame)? {
@@ -343,6 +391,35 @@ fn distributions(frames: &[Frame], samples: &[Sample], out: &mut impl Write) -> 
                 .push(value as f64);
         }
     }
+    for field in fields {
+        for (name, value) in [
+            ("machine", field.machine_ms),
+            ("disc", field.disc_ms),
+            ("rewind", field.rewind_ms),
+            ("audio", field.audio_ms),
+            ("other", field.other_ms),
+            ("wait", field.wait_ms),
+        ] {
+            columns
+                .entry(format!("field.{name}.ms"))
+                .or_default()
+                .push(value);
+        }
+    }
+    // The first row has no row before it to tell what its field captured.
+    for (before, field) in fields.iter().zip(fields.iter().skip(1)) {
+        let kind = if field.rewind.full > before.rewind.full {
+            "full"
+        } else if field.rewind.deltas > before.rewind.deltas {
+            "delta"
+        } else {
+            continue;
+        };
+        columns
+            .entry(format!("field.rewind.{kind}.ms"))
+            .or_default()
+            .push(field.rewind_ms);
+    }
     for (name, mut values) in columns {
         values.retain(|v| v.is_finite());
         values.sort_by(f64::total_cmp);
@@ -361,6 +438,17 @@ fn distributions(frames: &[Frame], samples: &[Sample], out: &mut impl Write) -> 
         )?;
     }
     Ok(())
+}
+
+/// The counts at the last recorded field.
+fn field_totals(fields: &[Field], out: &mut impl Write) -> io::Result<()> {
+    let Some(Field {
+        rewind, pictures, ..
+    }) = fields.last()
+    else {
+        return Ok(());
+    };
+    writeln!(out, "{} core fields\n{rewind}\n{pictures}", fields.len())
 }
 
 /// Compare each stage with its own median cost per deterministic work unit.

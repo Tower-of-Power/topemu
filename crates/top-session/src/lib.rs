@@ -282,7 +282,7 @@ pub use persistence::{
     GgPairBootError, PcbBatteryWrite, SavePage, SaveStoreId, SaveWrite, WriteAck,
     pcfx_backup_filename,
 };
-pub use rewind::{RewindCapture, RewindResult};
+pub use rewind::{RewindCapture, RewindCounters, RewindResult};
 pub use state::{GuardError, SlotInfo, guarded_load, inspect_slot};
 mod run_ahead;
 mod sealed;

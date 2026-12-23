@@ -595,9 +595,6 @@ fn native_with_video_registers(
     initial: Option<&[u8]>,
     registers: &[u16],
 ) -> top_session::DebugSession {
-    use top_core::{Board, MdOptions, System, cartridge::Format};
-    use top_session::DebugSession;
-
     let mut rom = vec![0; 0x800];
     rom[..8].copy_from_slice(&[0x00, 0xff, 0x10, 0x00, 0, 0, 2, 0]);
     rom[0x100..0x104].copy_from_slice(b"SEGA");
@@ -615,9 +612,25 @@ fn native_with_video_registers(
         0x4e, 0x72, 0x27, 0x00, // stop #$2700
         0x60, 0xfe, // bra.s *
     ]);
+    native_from_image(&rom, initial)
+}
+
+/// A machine that runs `program` from its reset vector.
+pub(crate) fn native_running(program: &[u8]) -> top_session::DebugSession {
+    let mut rom = vec![0; 0x800];
+    rom[..8].copy_from_slice(&[0x00, 0xff, 0x10, 0x00, 0, 0, 2, 0]);
+    rom[0x100..0x104].copy_from_slice(b"SEGA");
+    rom[0x200..0x200 + program.len()].copy_from_slice(program);
+    native_from_image(&rom, None)
+}
+
+fn native_from_image(rom: &[u8], initial: Option<&[u8]>) -> top_session::DebugSession {
+    use top_core::{Board, MdOptions, System, cartridge::Format};
+    use top_session::DebugSession;
+
     let mut system = System::load_image(
         Board::EARLY_NTSC,
-        &rom,
+        rom,
         Format::Auto,
         Box::new([]),
         &[],
