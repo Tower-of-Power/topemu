@@ -5,24 +5,24 @@
 //! each installed VDC together on the board master lattice.
 
 mod single;
-pub(super) mod supergrafx;
+pub mod supergrafx;
 
 use alloc::boxed::Box;
-use top_bus::av::{FrameSink, PixelCode, SourceId, Span};
+use top_bus::av::{FrameSink, PceLdLine, PixelCode, SourceId, Span};
 use top_huc6280::{Access, Direction, Target};
 use top_state::Pod;
 use top_time::PceTimebase as Grid;
 
-use super::decode::{PortRead, PortWrite};
-pub(super) use single::{
+use crate::port::{PortRead, PortWrite};
+pub use single::{
     Clock, Fitted, PALETTE, SATB, Saved, VCE_PATH, VDC_PATH, VRAM, VceImage, VdcImage,
 };
 
-pub(super) use supergrafx::{SATB1, SavedSecondary, VDC1_PATH, VPC_PATH, VRAM1};
+pub use supergrafx::{SATB1, SavedSecondary, VDC1_PATH, VPC_PATH, VRAM1};
 
-pub(super) const PATH: [u8; 4] = *b"VIDT";
-pub(super) const CHUNK: [u8; 4] = *b"PCVT";
-pub(super) const LINES: u16 = 262;
+pub const PATH: [u8; 4] = *b"VIDT";
+pub const CHUNK: [u8; 4] = *b"PCVT";
+pub const LINES: u16 = 262;
 const DOT: u64 = Grid::DOT[0];
 const DOTS: u16 = 341;
 const _: () = {
@@ -33,14 +33,14 @@ const _: () = {
 pub const PCE_BLANK: PixelCode = PixelCode(SourceId::PceVce.pixel_tag() | PixelCode::SOURCE_BLANK);
 
 #[derive(Clone, Copy)]
-pub(super) enum Port {
+pub enum Port {
     Vdc(u8),
     Vce(u8),
     St(u8),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
-pub(super) struct Raster {
+pub struct Raster {
     #[id(1)]
     pub field: u64,
     #[id(2)]
@@ -83,14 +83,14 @@ impl Raster {
     }
 }
 
-pub(super) enum Video {
+pub enum Video {
     Blank(Raster),
     Fitted(Box<Fitted>),
 }
 
 /// Which video edges a run stops at.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Pace {
+pub enum Pace {
     /// Every master edge.
     Every,
     /// Edges with work, each at its own time.
@@ -211,16 +211,18 @@ impl Video {
         !chips.ready(port, direction)
     }
 
+    /// Take the video edge at `at`. A fitted `LaserActive` picture supplies `ld`,
+    /// which is asked for the mix of each line at its first edge.
     pub fn service_raster(
         &mut self,
         at: u64,
         sink: &mut dyn FrameSink,
         observe: bool,
-        pac: Option<&mut super::ld::Pac>,
+        ld: Option<impl FnOnce(u16) -> PceLdLine>,
     ) -> (Option<(u64, u16)>, [u8; 2]) {
         let raster = match self {
             Self::Blank(raster) => raster,
-            Self::Fitted(chips) => return chips.edge(at, sink, observe, pac),
+            Self::Fitted(chips) => return chips.edge(at, sink, observe, ld),
         };
         let line = (raster.dot == 0).then_some((raster.field, raster.line));
         if sink.wants_pixels() {
@@ -237,6 +239,3 @@ impl Video {
         (line, [0; 2])
     }
 }
-
-#[cfg(test)]
-mod tests;

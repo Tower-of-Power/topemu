@@ -4,7 +4,9 @@
 //! The region strap is independent of cartridge dump bit order, which the
 //! image loader resolves before construction.
 
-use super::{PceController, mapper};
+use top_cart::pce::card;
+
+use crate::input::PceController;
 
 /// Base parts admitted to the HuCard profile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -63,22 +65,22 @@ impl PceProfile {
         }
     }
 
-    pub(super) const fn dual_video(self) -> bool {
+    pub const fn dual_video(self) -> bool {
         matches!(self.base, PceBase::SuperGrafx)
     }
 
-    pub(super) const fn japanese(self) -> bool {
+    pub const fn japanese(self) -> bool {
         matches!(self.region, PceRegion::Japan)
     }
 
-    pub(super) const fn identity(self) -> [u8; 9] {
+    pub const fn identity(self) -> [u8; 9] {
         // Base/strap, CPU/PSG, decode, controller, expansion, firmware, fill.
         [
             self.base as u8,
             self.region as u8,
             self.revision as u8,
             self.revision as u8,
-            mapper::code(self.mapper),
+            card::code(self.mapper),
             self.controller.code(),
             0,
             0,

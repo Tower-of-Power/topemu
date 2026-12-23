@@ -23,33 +23,33 @@ use top_hucpsg::{Psg, PsgScalars, Revision};
 use top_state::{MemId, Pod, StateError, Stateful};
 use top_time::PceTimebase as Grid;
 
-use super::{
-    decode::{PortRead, PortWrite},
+use crate::{
+    port::{PortRead, PortWrite},
     profile::{PceProfile, PceRevision},
 };
 
-pub(super) const PATH: [u8; 4] = *b"MIX0";
-pub(super) const CHUNK: [u8; 4] = *b"PCMX";
+pub const PATH: [u8; 4] = *b"MIX0";
+pub const CHUNK: [u8; 4] = *b"PCMX";
 /// Version 1 was the silent CORE1 timeline, under another identity.
-pub(super) const VERSION: u16 = 3;
+pub const VERSION: u16 = 3;
 /// The waveform block of the PSG instance.
-pub(super) const WAVE: MemId = MemId {
+pub const WAVE: MemId = MemId {
     path: Psg::PATH,
     key: 1,
 };
 /// Sound behaviour of the admitted profiles, bound into machine identity.
-pub(super) const POLICY: &[u8] = b"PSG 1; mixer 1; card output";
+pub const POLICY: &[u8] = b"PSG 1; mixer 1; card output";
 
 /// Saved continuation of the board sound path besides the chip itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
-pub(super) struct SoundState {
+pub struct SoundState {
     #[id(1)]
     mix: PceMixState,
     #[id(2)]
     ticks: u64,
 }
 
-pub(super) const fn revision(profile: PceProfile) -> Revision {
+pub const fn revision(profile: PceProfile) -> Revision {
     match profile.revision {
         PceRevision::Huc6280 => Revision::HuC6280,
         PceRevision::Huc6280A => Revision::HuC6280A,
@@ -101,12 +101,12 @@ fn published(_: u64, _: [i16; 2]) {
 }
 
 /// Derived host audio, excluded from every state codec.
-pub(super) struct Listening {
+pub struct Listening {
     audible: u8,
     mixer: PceMixer,
 }
 
-pub(super) struct Sound {
+pub struct Sound {
     pub listening: Option<Box<Listening>>,
     psg: Psg,
     mix: PceMixer,
