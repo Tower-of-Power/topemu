@@ -3,13 +3,13 @@
 //! circuit. The baseline is a single-speed drive with an LC8951 and LC7883;
 //! mechanism and board revision stay in machine identity. The gate array
 //! owns register addresses, lanes, interrupt masks, memory ownership and
-//! arbitration (`top_mcd::gate`); the names here identify transactions at
+//! arbitration (`crate::gate`); the names here identify transactions at
 //! that boundary.
 //!
 //! # Used in
 //!
 //! Mega Drive / Genesis with a Mega CD attachment. CDD packets, movement and
-//! the CD-DA fader are in `crate::mcd::cdd`; disc-image supply is in
+//! the CD-DA fader are in `crate::cdd`; disc-image supply is in
 //! `top-content` (`crates/top-content/src/disc/stream.rs`).
 //!
 //! # Overview
@@ -150,8 +150,8 @@
 //! 5. **E** — [ECMA-130, second edition](https://ecma-international.org/publications-and-standards/standards/ecma-130/), recording format and error coding; `official` for sector formats.
 //! 6. CDC bus captures (Word RAM, PRG-RAM, PCM, sub read) in the `MegaCD_MiSTer` logic-analyser archive at `a3a3da81` (URL in the notes); `hw-measured` for those traces.
 use super::gate::{Port, Unknown, merge};
-use crate::cdrom::edc;
-use top_bus::CycleReq;
+use top_bus::{CycleReq, telemetry};
+use top_disc::cdrom::{correct, edc};
 use top_state::{MemBlock, pod_struct};
 
 const fn status_edges(us: u64) -> u64 {
@@ -160,11 +160,11 @@ const fn status_edges(us: u64) -> u64 {
 
 const MONITOR_VALID_US: u16 = 2750;
 // End the monitor validity interval near the next normalized block sync.
-pub(super) const MONITOR_REPORT_BYTE: usize =
+pub const MONITOR_REPORT_BYTE: usize =
     2352 - (2352 * 75 * MONITOR_VALID_US as usize).div_ceil(1_000_000);
 
 #[derive(Clone, Copy)]
-pub(super) struct Cdc {
+pub struct Cdc {
     ar: u8,
     dest: u8,
     addr: u32,
@@ -197,7 +197,7 @@ pod_struct!(Cdc {1=>ar:u8=>0..16,2=>dest:u8=>0..8,3=>addr:u32,4=>dac:u16,5=>dbc:
     17=>end:bool,18=>next:Option<u64>,19=>valid_until:Option<u64>,20=>staged:Option<u16>,21=>grant:Option<u64>,22=>fifo:[u8;2],23=>buffered:u8=>0..3,
     24=>capture_start:Option<u16>,25=>captured:Option<u16>});
 
-pub(super) enum Beat {
+pub enum Beat {
     Pcm(usize, u8),
     Prg(usize, u16),
     Word(usize, u16),
@@ -268,11 +268,11 @@ impl Cdc {
     pub const fn decoding(&self) -> bool {
         self.ctrl[0] & 128 != 0
     }
-    pub(super) const fn writing(&self) -> bool {
+    pub const fn writing(&self) -> bool {
         self.ctrl[0] & 0x84 == 0x84
     }
     /// Earliest CD oscillator edge at which an active DMA transfer can raise DTEI (IRQ5).
-    pub(super) fn dtei_irq_edge(&self) -> Option<u64> {
+    pub fn dtei_irq_edge(&self) -> Option<u64> {
         if self.interface & 64 == 0 || self.end || self.ready {
             return None;
         }
@@ -593,8 +593,7 @@ impl Cdc {
         let mut corrected = false;
         let mut passed = check(raw);
         if !form2 && !mismatch && self.ctrl[0] & 0x20 != 0 && self.ctrl[0] & 3 != 0 {
-            corrected =
-                crate::cdrom::correct(&mut block, self.ctrl[0] & 1 != 0, self.ctrl[0] & 2 != 0);
+            corrected = correct(&mut block, self.ctrl[0] & 1 != 0, self.ctrl[0] & 2 != 0);
             passed = check(&block);
             if passed && corrected && self.ctrl[1] & 0x10 != 0 {
                 for (i, (&new, &old)) in block.iter().zip(raw).enumerate() {
@@ -610,18 +609,18 @@ impl Cdc {
         (block, passed, corrected)
     }
 
-    pub(super) fn diagnostic_sector(
+    pub fn diagnostic_sector(
         &self,
-        diagnostics: &mut crate::diagnostics::Ring,
+        diagnostics: &mut telemetry::Ring,
         index: usize,
         frame: u32,
         raw: &[u8; 2352],
     ) {
-        use crate::{DiagnosticEvent, Drive};
+        use telemetry::{DiagnosticEvent, Drive};
         if index == 0 && self.decoding() {
             diagnostics.push(DiagnosticEvent::SectorRead {
                 drive: Drive::Cdd,
-                lba: crate::diagnostics::lba(frame),
+                lba: telemetry::lba(frame),
             });
         }
         if index == 2351 && self.writing() {
@@ -629,7 +628,7 @@ impl Cdc {
             if no_sync || self.status[0] & 1 != 0 {
                 diagnostics.push(DiagnosticEvent::DecoderError {
                     drive: Drive::Cdd,
-                    lba: crate::diagnostics::lba(frame),
+                    lba: telemetry::lba(frame),
                     no_sync,
                 });
             }

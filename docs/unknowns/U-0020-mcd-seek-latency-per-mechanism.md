@@ -33,7 +33,7 @@ Self-measuring Mega CD ROM (E1.7, sub-CPU side): issue scripted seek/play/stop s
 ## Current implementation choice
 
 Both physical non-strict profiles use the adopted reference curve from
-[`crates/top-core/src/mcd/cdd.rs` §4.1](../../crates/top-core/src/mcd/cdd.rs):
+[`crates/top-mcd/src/cdd.rs` §4.1](../../crates/top-mcd/src/cdd.rs):
 `12 + floor(abs(target - current) * 120 / 270000)` report periods
 (`single-source`, G, cited there). This replaces the eleven-sector constant
 in profile v4. Generated-media tests pin zero, one-frame and 270,000-frame

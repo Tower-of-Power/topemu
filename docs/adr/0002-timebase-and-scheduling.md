@@ -1883,4 +1883,4 @@ the DAC control state. Only a mechanism profile with evidence for a speed
 change may schedule sectors 112,896 edges apart. Physical clock source and
 relative phase remain U-0025 and U-0121. The 384 Fs DAC input option is
 official, and its assignment to the mechanism is single-source.
-[Drive scheduling evidence](../../crates/top-core/src/mcd/cdd.rs)
+[Drive scheduling evidence](../../crates/top-mcd/src/cdd.rs)

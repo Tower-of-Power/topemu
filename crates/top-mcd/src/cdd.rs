@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! CDD packet and position state, CD-DA fader, subcode publication supply and
 //! the tray: the Mega CD optical drive's host-facing mailbox. The baseline
-//! is a single-speed drive with an LC8951 CDC (`crate::mcd::cdc`) and LC7883
+//! is a single-speed drive with an LC8951 CDC (`crate::cdc`) and LC7883
 //! DAC/fader; mechanism and board revision stay in machine identity. The
 //! gate array owns register addresses, lanes, interrupt masks, memory
-//! ownership and arbitration (`crate::mcd::gate`).
+//! ownership and arbitration (`crate::gate`).
 //!
 //! # Used in
 //!
@@ -12,7 +12,7 @@
 //! including the BIOS CD player) and cartridge boot (Mode 1, MSU-MD packs).
 //! Sector bytes themselves come from the frame source in
 //! `crates/top-content/src/disc/stream.rs` through the `FrameSource` trait
-//! of `top-disc`; the CDC delivery pipeline is `crate::mcd::cdc`.
+//! of `top-disc`; the CDC delivery pipeline is `crate::cdc`.
 //!
 //! # Overview
 //!
@@ -213,7 +213,7 @@
 //!
 //! For a loaded disc in a closed tray, use the following non-strict rules.
 //! The format numbers and field layout are defined in
-//! `crates/top-core/src/mcd/cdd.rs`.
+//! `crates/top-mcd/src/cdd.rs`.
 //! Report cadence and physical acquisition time remain
 //! U-0019 and
 //! U-0570.
@@ -222,7 +222,7 @@
 //! | Rule | Contract | Evidence |
 //! | Stop (TC0 = 1) with a disc | Return one stopped packet with RS0–RS8 = 0 and RS9 = `$F`. Mute playback and return the drive to reading TOC (state 9). A subsequent idle reply reports state 9. | G `cdd_process`, STOP <https://github.com/ekeeke/Genesis-Plus-GX/blob/2499cd3e/core/cd_hw/cdd.c#L2102-L2118>, as described in the admission finding, `single-source`. |
 //! | Poll (TC0 = 0) in reading TOC | RS0 = 9. Retain the previous RS1–RS8 payload and recompute RS9. | G and A idle payload rules above. Retaining the payload is `consensus`. |
-//! | Report request (TC0 = 2) in reading TOC | RS0 = 9. RS1 echoes format 3 for lead-out, 4 for first and last track, or 5 for a valid requested track start. Other supported selectors and out-of-range track starts report RS1 = `$F`. | Format fields and invalid track handling follow the CDD report table (`crates/top-core/src/mcd/cdd.rs`), `consensus` for the common fields and `single-source` G for out-of-range track. Answering formats 3–5 in state 9 is a compatibility rule based on USA, Europe and Japan BIOS observations in Tower. In the stalled trace the BIOSes read 4 and 3 with RS0 = 0 and kept polling. The corrected USA trace proceeded through 5 with RS0 = 9. Physical confirmation is `unknown` (U-0019). |
+//! | Report request (TC0 = 2) in reading TOC | RS0 = 9. RS1 echoes format 3 for lead-out, 4 for first and last track, or 5 for a valid requested track start. Other supported selectors and out-of-range track starts report RS1 = `$F`. | Format fields and invalid track handling follow the CDD report table (`crates/top-mcd/src/cdd.rs`), `consensus` for the common fields and `single-source` G for out-of-range track. Answering formats 3–5 in state 9 is a compatibility rule based on USA, Europe and Japan BIOS observations in Tower. In the stalled trace the BIOSes read 4 and 3 with RS0 = 0 and kept polling. The corrected USA trace proceeded through 5 with RS0 = 9. Physical confirmation is `unknown` (U-0019). |
 //! | Power-on or close the tray with a disc, including after a swap | The drive stays in state 9 until a command changes it. The normalized TOC is immediately available. There is no sector deadline for TOC acquisition. Keep the pre-command packet at power-on and return RS0 = 0 once on a guest close (TC0 = C). | G power/reset <https://github.com/ekeeke/Genesis-Plus-GX/blob/2499cd3e/core/cd_hw/cdd.c#L210-L232> and guest close <https://github.com/ekeeke/Genesis-Plus-GX/blob/2499cd3e/core/cd_hw/cdd.c#L2310-L2332>, and the host close/swap contract (`crates/top-content/src/disc/stream.rs`), `single-source`. Immediate availability and the absent acquisition deadline describe the instant baseline. Physical timing is `unknown` (U-0570). |
 //! ```
 //!
@@ -242,7 +242,7 @@
 //!
 //! ## 4. The BIOS CD player path, end to end
 //!
-//! Inventory against the current code (`crates/top-core/src/mcd/cdd.rs`,
+//! Inventory against the current code (`crates/top-mcd/src/cdd.rs`,
 //! `mod.rs`) and the CD/CB contracts:
 //!
 //! ```text
@@ -349,8 +349,11 @@
 //! 3. **K** — [mcd-verificator](https://github.com/krikzz/MEGA-PRO/tree/20c883bc043da2cfed0a5c3a1c93275140283504/mcd-verificator/src) at `20c883bc`; `single-source` author expectations.
 //! 4. **D** — archived project notes, Sega CD platform notes (one pickup, prior art, failure modes).
 use super::gate::{Unknown, merge};
-use top_bus::CycleReq;
-pub use top_disc::{CdMedia, CdSector, CdToc, CdTrack, Frame, FrameSource, MediaFault, SectorKind};
+use top_bus::{
+    CycleReq,
+    telemetry::{self, DiagnosticEvent, Drive, DriveState, DriveStatus},
+};
+use top_disc::CdToc;
 use top_state::pod_struct;
 use top_time::DriveClock;
 
@@ -361,13 +364,13 @@ fn seek_frame(command: &[u8; 10]) -> Option<u32> {
         .then(|| u32::from(minutes) * 4500 + u32::from(seconds) * 75 + u32::from(frames))
 }
 
-fn checksum(packet: &[u8; 10]) -> u8 {
+pub fn checksum(packet: &[u8; 10]) -> u8 {
     !packet[..9].iter().sum::<u8>() & 15
 }
 fn digits(n: u32) -> [u8; 2] {
     [u8::try_from(n / 10).unwrap(), (n % 10) as u8]
 }
-fn msf(out: &mut [u8], frames: u32) {
+pub fn msf(out: &mut [u8], frames: u32) {
     for (field, n) in out
         .chunks_exact_mut(2)
         .zip([frames / 4500, frames / 75 % 60, frames % 75])
@@ -377,22 +380,22 @@ fn msf(out: &mut [u8], frames: u32) {
 }
 #[derive(Clone, Copy)]
 #[allow(clippy::struct_excessive_bools)] // Independent mailbox and DAC pins.
-pub(super) struct Cdd {
+pub struct Cdd {
     tx: [u8; 10],
     rx: [u8; 10],
     packet: [u8; 10],
     hock: bool,
     sending: bool,
     receiving: bool,
-    pub(super) ssf: bool,
-    pub(super) deemphasis: u8,
-    pub(super) gain_target: u16,
-    pub(super) audio: bool,
+    pub ssf: bool,
+    pub deemphasis: u8,
+    pub gain_target: u16,
+    pub audio: bool,
     nibble: u8,
-    pub(super) state: u8,
+    pub state: u8,
     format: u8,
     track_query: u8,
-    pub(super) pos: u32,
+    pub pos: u32,
     target: u32,
     seek_left: u8,
     after_seek: u8,
@@ -405,25 +408,20 @@ pod_struct!(Cdd {1=>tx:[u8;10],2=>rx:[u8;10],3=>packet:[u8;10],4=>hock:bool,5=>s
     11=>track_query:u8,12=>pos:u32,13=>target:u32,14=>seek_left:u8,15=>after_seek:u8,
     16=>audio:bool,17=>next:Option<u64>,18=>sector:Option<u64>,19=>gain_target:u16,20=>commanded:bool,21=>deemphasis:u8=>0..4});
 
-const FIRST: u64 = 121_600;
-const STEP: u64 = 616;
-const PERIOD: u64 = DriveClock::SECTOR_EDGES;
+/// Drive edge of the first RS0 (U-0019 profile phase).
+pub const FIRST: u64 = 121_600;
+/// Drive edges between two reply nibbles (U-0019 profile phase).
+pub const STEP: u64 = 616;
+/// Drive edges between two exchanges, one per disc frame.
+pub const PERIOD: u64 = DriveClock::SECTOR_EDGES;
 impl Cdd {
-    #[cfg(test)]
-    pub(super) fn acquiring(&mut self, pos: u32, edge: u64) {
-        self.target = pos;
-        self.state = 2;
-        self.seek_left = 1;
-        self.after_seek = 1;
-        self.sector = Some(edge);
-    }
-    pub(super) fn valid_without_disc(&self) -> bool {
+    pub fn valid_without_disc(&self) -> bool {
         !matches!(self.state, 1..=4 | 8 | 9 | 12)
             && !self.audio
             && self.sector.is_none()
             && self.seek_left == 0
     }
-    pub(super) fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         self.tx
             .iter()
             .chain(&self.rx)
@@ -437,7 +435,7 @@ impl Cdd {
             && self.target < 450_000
             && matches!(self.after_seek, 0 | 1 | 4 | 8 | 9)
     }
-    pub(super) fn register(
+    pub fn register(
         &mut self,
         offset: u32,
         req: &CycleReq,
@@ -460,7 +458,7 @@ impl Cdd {
                     if gain > 1024 {
                         return Err(Unknown::Fader);
                     }
-                    // `crates/top-core/src/mcd/cdd.rs` §4: retain DEF without filtering on the default board.
+                    // `crates/top-mcd/src/cdd.rs` §4: retain DEF without filtering on the default board.
                     self.deemphasis = ((data >> 2) & 3) as u8;
                     self.gain_target = gain;
                     self.ssf = data & 2 != 0;
@@ -519,7 +517,7 @@ impl Cdd {
         }
     }
 
-    pub(super) fn reset(&mut self, toc: &CdToc) {
+    pub fn reset(&mut self, toc: &CdToc) {
         let open = self.state == 5;
         *self = Self::power(toc);
         if open {
@@ -527,8 +525,8 @@ impl Cdd {
         }
     }
 
-    /// Instant baseline mechanism (`crates/top-core/src/mcd/cdd.rs` §3.2; U-0570).
-    pub(super) fn tray(&mut self, toc: &CdToc, open: bool) {
+    /// Instant baseline mechanism (`crates/top-mcd/src/cdd.rs` §3.2; U-0570).
+    pub fn tray(&mut self, toc: &CdToc, open: bool) {
         self.state = if open {
             5
         } else if toc.tracks().is_empty() {
@@ -567,7 +565,7 @@ impl Cdd {
         match c[0] {
             0 => {}
             1 => {
-                // `crates/top-core/src/mcd/cdd.rs` §7.1, disc-present replies (single-source G).
+                // `crates/top-mcd/src/cdd.rs` §7.1, disc-present replies (single-source G).
                 // Stop replies once with RS0=0, then parks a loaded drive in TOC.
                 self.state = if toc.tracks().is_empty() { 11 } else { 9 };
                 self.seek_left = 0;
@@ -581,7 +579,7 @@ impl Cdd {
                     self.target = pos;
                     self.state = 2;
                     self.after_seek = if c[0] == 3 { 1 } else { 4 };
-                    // `crates/top-core/src/mcd/cdd.rs` §4.1, single-source (G); U-0020 stays open.
+                    // `crates/top-mcd/src/cdd.rs` §4.1, single-source (G); U-0020 stays open.
                     self.seek_left = u8::try_from(12 + self.pos.abs_diff(pos) * 120 / 270_000)
                         .expect("disc extent bounds seek latency");
                 } else {
@@ -686,8 +684,7 @@ impl Cdd {
     }
 
     /// The profile phases are the single-source MCD2 estimates in U-0019.
-    pub(super) fn diagnostic_status(&self, toc: &CdToc) -> crate::DriveStatus {
-        use crate::DriveState;
+    pub fn diagnostic_status(&self, toc: &CdToc) -> DriveStatus {
         let state = match self.state {
             0 => DriveState::Stopped,
             1 => DriveState::Playing,
@@ -707,19 +704,19 @@ impl Cdd {
         } else {
             self.pos
         };
-        crate::DriveStatus {
-            drive: crate::Drive::Cdd,
+        DriveStatus {
+            drive: Drive::Cdd,
             state,
             track: u8::try_from(toc.track(frame)).ok().filter(|n| *n > 0),
-            lba: crate::diagnostics::lba(frame),
+            lba: telemetry::lba(frame),
             audio: self.audio,
         }
     }
 
-    pub(super) fn tick_diagnostic(
+    pub fn tick_diagnostic(
         &mut self,
         toc: &CdToc,
-        diagnostics: &mut crate::diagnostics::Ring,
+        diagnostics: &mut telemetry::Ring,
     ) -> Result<bool, Unknown> {
         if !diagnostics.enabled() {
             return self.tick(toc);
@@ -742,12 +739,12 @@ impl Cdd {
             };
             let reply = result.is_ok().then_some(self.packet);
             diagnostics.drive_command(
-                crate::DiagnosticEvent::DriveCommand {
-                    drive: crate::Drive::Cdd,
+                DiagnosticEvent::DriveCommand {
+                    drive: Drive::Cdd,
                     op,
                     query: (op == 2).then_some(packet[3]),
                     track,
-                    lba: frame.map(crate::diagnostics::lba),
+                    lba: frame.map(telemetry::lba),
                     valid_packet,
                     invalid_target: seek && target.is_none(),
                     reply_status: reply.filter(|_| matches!(op, 0 | 2)).map(|r| [r[0], r[1]]),
@@ -761,22 +758,22 @@ impl Cdd {
         Ok(irq)
     }
 
-    pub(super) fn note_drive(&self, toc: &CdToc, diagnostics: &mut crate::diagnostics::Ring) {
+    pub fn note_drive(&self, toc: &CdToc, diagnostics: &mut telemetry::Ring) {
         let status = self.diagnostic_status(toc);
         diagnostics.drive_changed(status);
         diagnostics.changed(
-            crate::diagnostics::Signal::Mute,
-            crate::DiagnosticEvent::CddaMute {
-                drive: crate::Drive::Cdd,
+            telemetry::Signal::Mute,
+            DiagnosticEvent::CddaMute {
+                drive: Drive::Cdd,
                 muted: !status.audio || self.gain_target == 0,
             },
         );
     }
 
-    pub(super) fn note_fader(&self, diagnostics: &mut crate::diagnostics::Ring) {
+    pub fn note_fader(&self, diagnostics: &mut telemetry::Ring) {
         diagnostics.changed(
-            crate::diagnostics::Signal::Fader,
-            crate::DiagnosticEvent::Fader {
+            telemetry::Signal::Fader,
+            DiagnosticEvent::Fader {
                 gain: self.gain_target,
                 deemphasis: self.deemphasis,
                 soft: self.ssf,
@@ -784,7 +781,7 @@ impl Cdd {
         );
     }
 
-    pub(super) fn tick(&mut self, toc: &CdToc) -> Result<bool, Unknown> {
+    pub fn tick(&mut self, toc: &CdToc) -> Result<bool, Unknown> {
         let edge = self.deadline().expect("scheduled drive event");
         if self.sector == Some(edge) {
             match self.state {
@@ -885,7 +882,7 @@ impl Cdd {
         self.next = edge.checked_add(spacing);
         Ok(irq)
     }
-    pub(super) fn delivery(&self, toc: &CdToc) -> Option<u32> {
+    pub fn delivery(&self, toc: &CdToc) -> Option<u32> {
         if self.sector.is_none() || self.sector != self.deadline() {
             return None;
         }
@@ -896,7 +893,7 @@ impl Cdd {
         };
         (pos < toc.lead_out()).then_some(pos)
     }
-    pub(super) fn deadline(&self) -> Option<u64> {
+    pub fn deadline(&self) -> Option<u64> {
         match (self.sector, self.next) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -907,17 +904,17 @@ impl Cdd {
         frame.checked_mul(PERIOD).and_then(|v| v.checked_add(FIRST))
     }
 
-    pub(super) const fn pac_clock(&self) -> bool {
+    pub const fn pac_clock(&self) -> bool {
         self.hock
     }
 
-    pub(super) const fn pac_reply_pending(&self) -> bool {
+    pub const fn pac_reply_pending(&self) -> bool {
         self.hock && self.sending
     }
 
     // The PAC bridge owns movement. The mailbox consumes a pending request
     // and publishes its reply on the independently clocked service edge.
-    pub(super) fn pac_reply(&mut self, toc: &CdToc, state: u8, aba: i32) -> Result<bool, Unknown> {
+    pub fn pac_reply(&mut self, toc: &CdToc, state: u8, aba: i32) -> Result<bool, Unknown> {
         if !self.pac_reply_pending() {
             return Ok(false);
         }
@@ -939,14 +936,14 @@ impl Cdd {
         Ok(true)
     }
 
-    pub(super) fn power_pac(first_drive: u64) -> Self {
+    pub fn power_pac(first_drive: u64) -> Self {
         let mut cdd = Self::power(&CdToc::default());
         cdd.next = Self::first_exchange(first_drive);
         cdd.hock = cdd.next.is_some();
         cdd
     }
 
-    pub(super) fn power(toc: &CdToc) -> Self {
+    pub fn power(toc: &CdToc) -> Self {
         Self {
             tx: [15; 10],
             rx: [0, 0, 0, 0, 0, 0, 0, 0, 0, 15],
@@ -973,55 +970,55 @@ impl Cdd {
     }
 }
 
+/// State seeding for the assembly tests in `top-core`, which cut a machine at
+/// drive edges a guest program would take long to reach. Not device
+/// operations: no production code may call these.
+#[doc(hidden)]
+impl Cdd {
+    /// The next drive edge at `edge` acquires `pos` and plays.
+    pub fn acquiring(&mut self, pos: u32, edge: u64) {
+        self.target = pos;
+        self.state = 2;
+        self.seek_left = 1;
+        self.after_seek = 1;
+        self.sector = Some(edge);
+    }
+    /// Enables the mailbox with its next RS0 at `edge`, optionally with a
+    /// complete packet waiting to be taken there.
+    pub fn seed_exchange(&mut self, edge: u64, packet: Option<[u8; 10]>) {
+        (self.hock, self.next) = (true, Some(edge));
+        if let Some(packet) = packet {
+            (self.tx, self.sending) = (packet, true);
+        }
+    }
+    /// Takes `packet` at once, then schedules the next sector edge.
+    pub fn seed_command(
+        &mut self,
+        toc: &CdToc,
+        packet: [u8; 10],
+        sector: Option<u64>,
+    ) -> Result<(), Unknown> {
+        self.tx = packet;
+        self.command(toc)?;
+        self.sector = sector;
+        Ok(())
+    }
+    /// Sector edges left before a seek completes.
+    pub fn seek_left(&self) -> u8 {
+        self.seek_left
+    }
+    /// Index of the next status nibble.
+    pub fn reply_nibble(&self) -> u8 {
+        self.nibble
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use top_bus::{CycleKind, Size};
+    use top_disc::CdTrack;
 
-    #[test]
-    fn unknown_report_replays_to_the_drive_edge() {
-        use crate::{Inspect, Play, RunOutcome, Silent, TableKind, Time};
-        use core::num::NonZeroU32;
-        // A restored exchange can contain a reserved report selector.
-        let build = |id| {
-            let mut s = transport(&fixture_toc(), id);
-            let drive = &mut s.machine.sys.c.cdd;
-            drive.hock = true;
-            drive.next = Some(80);
-            drive.format = 7;
-            drive.state = 0;
-            drive.sector = None;
-            drive.sending = true;
-            drive.tx = [0; 10];
-            drive.tx[9] = 15;
-            s
-        };
-        let mut play = build(1);
-        let mut exact = build(2);
-        let mut inspect = Inspect::trace(Silent, TableKind::Exact);
-        inspect.steps = NonZeroU32::MIN;
-        let expected = RunOutcome::UnknownHardware {
-            cut: Time::drive(80),
-            evidence: Unknown::Cdd.evidence(),
-        };
-        let end = Time::md(1000);
-        assert_eq!(play.run_until(&mut Play, end, &mut play.slot()), expected);
-        assert_eq!(
-            exact.run_until(&mut inspect, end, &mut exact.slot()),
-            expected
-        );
-        assert_eq!(
-            super::super::tests::digest(&mut play),
-            super::super::tests::digest(&mut exact)
-        );
-        let mut tools = play.cd_file_tools().unwrap();
-        let mut bytes = alloc::vec![0; tools.size_bound()];
-        let n = play.save_cd_file(&mut bytes, &mut tools).unwrap();
-        let mut copy = build(3);
-        copy.load_cd_file(&bytes[..n], &mut tools).unwrap();
-        assert_eq!(copy.cut(), Time::drive(80));
-        assert_eq!(copy.run_until(&mut Play, end, &mut copy.slot()), expected);
-    }
     fn send(drive: &mut Cdd, mut packet: [u8; 10], strict: bool) -> Result<(), Unknown> {
         packet[9] = checksum(&packet);
         for (i, pair) in packet.chunks_exact(2).enumerate() {
@@ -1114,7 +1111,7 @@ mod tests {
         assert_eq!(drive.pos, 170);
     }
 
-    /// `crates/top-core/src/mcd/cdd.rs` §7.1: consensus initial/poll/report packets; stop is single-source G.
+    /// `crates/top-mcd/src/cdd.rs` §7.1: consensus initial/poll/report packets; stop is single-source G.
     #[test]
     fn no_disc_exchanges_are_command_replies_and_reset_zeroes_them() {
         let toc = CdToc::default();
@@ -1162,7 +1159,7 @@ mod tests {
         assert_eq!(exchange(&mut drive), zero);
     }
 
-    pub(super) fn fixture_toc() -> CdToc {
+    fn fixture_toc() -> CdToc {
         let t = |start, index_one, data| CdTrack {
             start,
             index_one,
@@ -1172,7 +1169,7 @@ mod tests {
         CdToc::new(tracks.into_boxed_slice(), 177).unwrap()
     }
 
-    /// `crates/top-core/src/mcd/cdd.rs` §7.1: reset packets, loaded STOP and TOC replies.
+    /// `crates/top-mcd/src/cdd.rs` §7.1: reset packets, loaded STOP and TOC replies.
     #[test]
     fn loaded_disc_reports_toc_after_first_command_and_after_stop() {
         let toc = fixture_toc();
@@ -1231,7 +1228,7 @@ mod tests {
         CdToc::new(alloc::vec![track].into_boxed_slice(), 400_000).unwrap()
     }
 
-    /// `crates/top-core/src/mcd/cdd.rs` "Report formats" (consensus rows) and the rule that all
+    /// `crates/top-mcd/src/cdd.rs` "Report formats" (consensus rows) and the rule that all
     /// ten nibbles sum to F modulo 16.
     #[test]
     fn report_payloads_follow_the_spec_table() {
@@ -1330,9 +1327,9 @@ mod tests {
         assert_eq!(drive.rx[9], checksum(&drive.rx));
     }
 
-    /// `crates/top-core/src/mcd/cdd.rs` "Command and status space"; the error states are the
+    /// `crates/top-mcd/src/cdd.rs` "Command and status space"; the error states are the
     /// U-0019 placeholder recovery.
-    /// `crates/top-core/src/mcd/cdd.rs` §3.2: instant host mechanism, fresh TOC on close (single-source G).
+    /// `crates/top-mcd/src/cdd.rs` §3.2: instant host mechanism, fresh TOC on close (single-source G).
     #[test]
     fn host_tray_mutes_stops_and_reads_the_selected_toc_again() {
         let first = fixture_toc();
@@ -1542,238 +1539,175 @@ mod tests {
         assert_eq!(drive.register(0x42, &write(0), 0, false), Err(Unknown::Cdd));
     }
 
-    pub(super) fn transport(toc: &CdToc, id: u64) -> crate::System<crate::MdCd> {
-        transport_with(toc, id, super::super::tests::loop_rom())
-    }
-
-    fn transport_with(
-        toc: &CdToc,
-        id: u64,
-        rom: alloc::vec::Vec<u8>,
-    ) -> crate::System<crate::MdCd> {
-        crate::System::<crate::MdCd>::power_on_cd_transport(
-            crate::Board::EARLY_NTSC,
-            rom.into_boxed_slice(),
-            0,
-            false,
-            core::num::NonZeroU64::new(id).unwrap(),
-            super::super::WordRamProfile::default(),
-            0,
-            toc.clone(),
-        )
-        .unwrap()
-    }
-
-    /// RS7 requests level 4 only through IEN4 (`$FF8033` bit 4), and one
-    /// RS7 is one request: an acknowledge leaves nothing pending until the
-    /// next exchange.
-    #[test]
-    fn drive_interrupt_needs_ien4_and_is_one_request() {
-        use crate::{Play, RunOutcome, Time};
-        let toc = fixture_toc();
-        for ien4 in [false, true] {
-            let mut s = transport(&toc, 1);
-            let board = &mut s.machine.sys;
-            (board.c.cdd.hock, board.c.cdd.next) = (true, Some(FIRST));
-            let mask = CycleReq {
-                kind: CycleKind::Write,
-                size: Size::Word,
-                data: u32::from(ien4) * 16,
-                ..CycleReq::default()
-            };
-            let port = super::super::gate::Port::Sub;
-            board.c.gate.register(port, 0x32, &mask, 0).unwrap();
-            let drive = board.config.drive;
-            let after_rs7 = Time::md(drive.md_ceiling(FIRST + 7 * STEP) + 64);
-            assert_eq!(
-                s.run_until(&mut Play, after_rs7, &mut s.slot()),
-                RunOutcome::Reached(after_rs7)
-            );
-            assert_eq!(s.machine.sys.c.gate.level(), if ien4 { 4 } else { 0 });
-            // A request while masked is not latched for a later enable.
-            let enable = CycleReq { data: 16, ..mask };
-            s.machine
-                .sys
-                .c
-                .gate
-                .register(port, 0x32, &enable, 0)
-                .unwrap();
-            assert_eq!(s.machine.sys.c.gate.level(), if ien4 { 4 } else { 0 });
-            s.machine.sys.c.gate.iack(4);
-            let before_next = Time::md(drive.md_ceiling(FIRST + PERIOD) - 1);
-            assert_eq!(
-                s.run_until(&mut Play, before_next, &mut s.slot()),
-                RunOutcome::Reached(before_next)
-            );
-            assert_eq!(s.machine.sys.c.gate.level(), 0);
+    fn write(data: u16) -> CycleReq {
+        CycleReq {
+            kind: CycleKind::Write,
+            size: Size::Word,
+            data: u32::from(data),
+            ..CycleReq::default()
         }
     }
-
-    /// A run ends with every drive edge before its cut applied, so a File
-    /// taken there is valid. An image whose drive deadline lies behind its
-    /// cut is rejected.
-    #[test]
-    fn drive_edges_before_a_cut_are_applied_and_checked_on_load() {
-        use crate::{Composition, MdCd, Play, RunOutcome, Time};
-        use top_state::file::FileMachine;
-        let toc = fixture_toc();
-        let mut s = transport(&toc, 1);
-        (s.machine.sys.c.cdd.hock, s.machine.sys.c.cdd.next) = (true, Some(80));
-        let cut = Time::md(s.machine.sys.config.drive.md_ceiling(80));
-        assert_eq!(
-            s.run_until(&mut Play, cut, &mut s.slot()),
-            RunOutcome::Reached(cut)
-        );
-        let drive = &s.machine.sys.c.cdd;
-        assert_eq!((drive.nibble, drive.next), (1, Some(80 + STEP)));
-        let mut tools = s.cd_file_tools().unwrap();
-        let mut bytes = alloc::vec![0; tools.size_bound()];
-        let n = s.save_cd_file(&mut bytes, &mut tools).unwrap();
-        let mut copy = transport(&toc, 2);
-        copy.load_cd_file(&bytes[..n], &mut tools).unwrap();
-        let config = &s.machine.sys.config;
-        let mut image = MdCd::scalar_seed(&s.machine.sys);
-        assert!(super::super::CdMachine::validate_image(&image, config, cut).is_ok());
-        image.board.cdd.next = Some(80);
-        assert!(super::super::CdMachine::validate_image(&image, config, cut).is_err());
-        // HOCK and a scheduled exchange go together; the seek continuation
-        // is play, pause or scan.
-        let seed = MdCd::scalar_seed(&s.machine.sys);
-        for forge in [|d: &mut Cdd| d.next = None, |d: &mut Cdd| d.after_seek = 2] {
-            let mut image = seed;
-            forge(&mut image.board.cdd);
-            assert!(
-                <super::super::CdMachine as top_state::Stateful>::validate(&image, config).is_err()
-            );
-        }
+    fn packet(op: u8, pos: u32) -> [u8; 10] {
+        let mut tx = [0; 10];
+        tx[0] = op;
+        msf(&mut tx[2..8], pos);
+        tx[9] = checksum(&tx);
+        tx
     }
-
-    /// A Sub stopped at mask 0 wakes on every RS7 and counts it. Play cut on
-    /// both sides of every drive edge of two exchanges matches one-step
-    /// Exact cut at the same instants, a File reload and an uncut run.
-    #[test]
-    fn stopped_sub_wakes_on_rs7_across_drive_edge_cuts() {
-        use crate::{Inspect, Play, RunOutcome, Silent, TableKind, Time};
-        use core::num::NonZeroU32;
-        let toc = fixture_toc();
-        let build = |id| {
-            // Main: MOVE.B #1,$A12001 releases the Sub; BRA.S *.
-            let mut rom = super::super::tests::loop_rom();
-            rom[0x100..0x10a].copy_from_slice(&[0x13, 0xfc, 0, 1, 0, 0xa1, 0x20, 1, 0x60, 0xfe]);
-            let mut s = transport_with(&toc, id, rom);
-            let sub: [(usize, &[u16]); 4] = [
-                (0, &[0x0007, 0xfff0, 0, 0x0200]),
-                (0x70, &[0, 0x0300]),
-                // MOVE.W #$10,$FF8032 (IEN4); MOVE.W #4,$FF8036 (HOCK);
-                // STOP #$2000; BRA.S to the STOP.
-                (
-                    0x200,
-                    &[
-                        0x33fc, 0x0010, 0x00ff, 0x8032, 0x33fc, 0x0004, 0x00ff, 0x8036, 0x4e72,
-                        0x2000, 0x60fa,
-                    ],
-                ),
-                // ADDQ.W #1,$0400.W; RTE.
-                (0x300, &[0x5278, 0x0400, 0x4e73]),
-            ];
-            for (at, words) in sub {
-                for (i, word) in words.iter().enumerate() {
-                    assert!(s.machine.sys.c.ram.set16(at + 2 * i, *word));
-                }
-            }
-            s
-        };
-        let mut play = build(1);
-        let mut exact = build(2);
-        let mut uncut = build(3);
-        let mut inspect = Inspect::trace(Silent, TableKind::Exact);
-        inspect.steps = NonZeroU32::MIN;
-        let drive = play.machine.sys.config.drive;
-        let mut cuts: alloc::vec::Vec<u64> = (0..2)
-            .flat_map(|k| (0..10).map(move |i| FIRST + k * PERIOD + i * STEP))
-            .flat_map(|edge| {
-                let c = drive.md_ceiling(edge);
-                [c - 1, c, c + 1]
-            })
-            .collect();
-        let end = drive.md_ceiling(FIRST + 2 * PERIOD) - 1;
-        cuts.push(end);
-        for (i, md) in cuts.into_iter().enumerate() {
-            let cut = Time::md(md);
-            assert_eq!(
-                play.run_until(&mut Play, cut, &mut play.slot()),
-                RunOutcome::Reached(cut)
-            );
-            assert_eq!(
-                exact.run_until(&mut inspect, cut, &mut exact.slot()),
-                RunOutcome::Reached(cut)
-            );
-            let tests = super::super::tests::digest;
-            assert_eq!(tests(&mut play), tests(&mut exact), "cut {md}");
-            if i % 5 == 4 {
-                let mut tools = play.cd_file_tools().unwrap();
-                let mut bytes = alloc::vec![0; tools.size_bound()];
-                let n = play.save_cd_file(&mut bytes, &mut tools).unwrap();
-                play = build(10 + md);
-                play.load_cd_file(&bytes[..n], &mut tools).unwrap();
-            }
-        }
-        let cut = Time::md(end);
-        assert_eq!(
-            uncut.run_until(&mut Play, cut, &mut uncut.slot()),
-            RunOutcome::Reached(cut)
-        );
-        let digest = super::super::tests::digest;
-        assert_eq!(digest(&mut play), digest(&mut uncut));
-        assert_eq!(play.machine.sys.c.ram.bytes()[0x400..0x402], [0, 2]);
-    }
-
-    #[test]
-    fn ngcd_admission_rejects_a_noncanonical_program_origin() {
-        use crate::ngcd::{Disc, DiscAdmissionError};
-        use crate::{CdIndex, CdLayout, CdRawStatus, CdSession, CdTrackExtent};
-        use alloc::{boxed::Box, sync::Arc};
+    /// One audio track with three program frames.
+    fn audio_toc() -> CdToc {
         let track = CdTrack {
             start: 0,
-            index_one: 151,
+            index_one: 150,
             data: false,
         };
-        // The shared layout constructor admits this origin; NGCD must not.
-        let layout = CdLayout::new(
-            Box::new([CdSession {
-                first_track: 1,
-                last_track: 1,
+        CdToc::new(alloc::vec![track].into_boxed_slice(), 153).unwrap()
+    }
+
+    /// HOCK and a scheduled exchange go together; the seek continuation is
+    /// play, pause or scan.
+    #[test]
+    fn validation_rejects_an_unscheduled_mailbox_and_an_unknown_seek_continuation() {
+        let mut drive = Cdd::power(&fixture_toc());
+        drive.seed_exchange(80, None);
+        assert!(drive.valid());
+        for forge in [|d: &mut Cdd| d.next = None, |d: &mut Cdd| d.after_seek = 2] {
+            let mut image = drive;
+            forge(&mut image);
+            assert!(!image.valid());
+        }
+    }
+
+    /// No-move is consensus G/A; paused/mute follows G (§6).
+    #[test]
+    fn track_jump_pauses_without_moving_and_strict_keeps_its_stop() {
+        let toc = audio_toc();
+        for state in [0, 1, 2, 3, 4] {
+            let mut d = Cdd::power(&toc);
+            (d.state, d.pos, d.audio, d.seek_left) = (state, 151, true, 7);
+            d.tx = packet(10, 0);
+            d.register(0x4a, &write(u16::from(d.tx[9])), 0, false)
+                .unwrap();
+            (d.hock, d.next) = (true, Some(80));
+            d.sector = None;
+            d.tick(&toc).unwrap();
+            assert_eq!((d.state, d.pos, d.audio, d.seek_left), (4, 151, false, 0));
+            assert_eq!((d.packet[0], d.packet[9]), (4, checksum(&d.packet)));
+            let mut strict = Cdd::power(&toc);
+            strict.tx = packet(10, 0);
+            assert_eq!(strict.register(0x4a, &write(0), 0, true), Err(Unknown::Cdd));
+        }
+    }
+
+    /// prior discussion: adopted admission policy, not a measured mechanism boundary.
+    #[test]
+    fn track_jump_keeps_an_open_tray_and_preserves_no_disc_reply_payload() {
+        let disc = audio_toc();
+        let empty = CdToc::default();
+        for (toc, state, expected) in [
+            (&disc, 5, 5),
+            (&empty, 5, 5),
+            (&empty, 11, 11),
+            (&empty, 0, 11),
+        ] {
+            let mut d = Cdd::power(toc);
+            (d.state, d.pos, d.seek_left) = (state, 151, 0);
+            d.packet = [11, 3, 1, 2, 3, 4, 5, 6, 7, 0];
+            let payload = d.packet[1..9].to_vec();
+            d.tx = packet(0xa, 0);
+            d.register(0x4a, &write(u16::from(d.tx[9])), 0, false)
+                .unwrap();
+            (d.hock, d.next, d.sector) = (true, Some(80), None);
+            d.tick(toc).unwrap();
+            assert_eq!(
+                (d.state, d.pos, d.packet[0], d.audio),
+                (expected, 151, expected, false)
+            );
+            assert_eq!(d.packet[9], checksum(&d.packet));
+            if expected == 11 {
+                assert_eq!(d.packet[1..9], payload);
+            }
+            let read = CycleReq::default();
+            assert_ne!(d.register(0x36, &read, 0, false).unwrap() & 0x100, 0);
+        }
+    }
+
+    /// The latency curve is single-source G (`crates/top-mcd/src/cdd.rs` §4.1), shared by MSU-MD.
+    #[test]
+    fn seek_latency_vectors_count_report_periods_in_both_directions() {
+        let toc = CdToc::new(
+            alloc::vec![CdTrack {
                 start: 0,
-                lead_out: 152,
-            }]),
-            Box::new([CdTrackExtent {
-                start: 0,
-                stored_start: 0,
-                index_one: 151,
-                program_end: 152,
-                raw_program_end: 152,
-                end: 152,
-                indices: Box::new([CdIndex {
-                    number: 1,
-                    absolute: 151,
-                }]),
-                stored_pregap: CdRawStatus::Stored,
-                virtual_pregap: CdRawStatus::Synthesized,
-            }]),
+                index_one: 150,
+                data: true
+            }]
+            .into_boxed_slice(),
+            449_999,
         )
         .unwrap();
-        let media = CdMedia::with_layout(Box::new([track]), Arc::new(layout)).unwrap();
-        assert!(matches!(
-            Disc::new(media),
-            Err(DiscAdmissionError::ProgramOrigin { absolute: 151 })
-        ));
+        for (from, to, reports) in [
+            (150, 150, 12),
+            (150, 151, 12),
+            (150, 2400, 13),
+            (150, 270_150, 132),
+            (270_150, 150, 132),
+            (150, 449_998, 211),
+        ] {
+            for (op, after) in [(3, 1), (4, 4)] {
+                let mut d = Cdd::power(&toc);
+                d.pos = from;
+                d.tx = packet(op, to);
+                d.command(&toc).unwrap();
+                assert_eq!(d.seek_left, reports);
+                for i in 1..=reports {
+                    d.sector = Some(u64::from(i) * PERIOD);
+                    d.tick(&toc).unwrap();
+                    assert_eq!(d.state, if i == reports { after } else { 2 });
+                    assert_eq!(d.pos, if i == reports { to } else { from });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pregap_relative_countdown_uses_timeline_for_stored_and_virtual_gaps() {
+        // Storage provenance is irrelevant to the normalized timeline: two
+        // INDEX 00 intervals, one per storage case from `crates/top-content/src/disc/stream.rs` S7.
+        let toc = CdToc::new(
+            alloc::vec![
+                CdTrack {
+                    start: 0,
+                    index_one: 150,
+                    data: true
+                },
+                CdTrack {
+                    start: 200,
+                    index_one: 350,
+                    data: false
+                },
+                CdTrack {
+                    start: 400,
+                    index_one: 550,
+                    data: false
+                },
+            ]
+            .into_boxed_slice(),
+            600,
+        )
+        .unwrap();
+        for start in [200, 400] {
+            let mut d = Cdd::power(&toc);
+            (d.state, d.format) = (4, 1);
+            for (position, expected) in [
+                (start, [0, 0, 0, 2, 0, 0]),
+                (start + 149, [0, 0, 0, 0, 0, 1]),
+                (start + 150, [0; 6]),
+                (start + 151, [0, 0, 0, 0, 0, 1]),
+            ] {
+                d.pos = position;
+                d.report(&toc).unwrap();
+                assert_eq!(d.packet[2..8], expected);
+            }
+        }
     }
 }
-
-#[cfg(test)]
-#[path = "cdd_media_tests.rs"]
-mod media_tests;
-
-#[cfg(test)]
-#[path = "cdd_player_tests.rs"]
-mod player_tests;

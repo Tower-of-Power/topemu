@@ -135,7 +135,7 @@
 //!
 //! 1. Core/host interface contract: `crates/top-disc/src/media.rs` (`CdMedia`, `FrameSource`, `MediaFault`).
 //! 2. Canonical fingerprint definition: `crates/top-content/src/disc/model.rs` (`disc-canon-v1`, `media_digest`).
-//! 3. **G** — Genesis Plus GX at `2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0` (libretro eject/image-index behaviour for tray events, in `crate::mcd::cdd`).
+//! 3. **G** — Genesis Plus GX at `2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0` (libretro eject/image-index behaviour for tray events, in `top_mcd::cdd`).
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
