@@ -533,8 +533,8 @@
 //!     which feed a **64-bit (2 stereo pairs) double-buffered output stack**
 //!     (`AudioOutStatus` at `0x0EB` reports `AUDLOCK`, `LFTFULL`, `RGTFULL`)
 //!     into CLIO's I2S serializer (`AUDOUT` at `0x0024`). On FZ-1, `XACLK =
-//!     16.9344 MHz = 384 * 44,100 Hz` drives `AUDBCK = 2.8224 MHz` (`BITCLKR =
-//!     2`) and `AUDWS = 44,100.000 Hz` (`WRDREL = 15`) into an AK4316 16-bit
+//!     16.9344 MHz = 384 * 44,100 Hz` gives `AUDBCK = 2.8224 MHz` (`BITCLKR =
+//!     5`, see `top-clio` quirk 16 and U-1058) and `AUDWS = 44,100.000 Hz` (`WRDREL = 15`) into an AK4316 16-bit
 //!     8x-oversampling stereo DAC (1.4 Vrms / 1 Vpp @ 600 Ohm, 3-pole analog
 //!     LPF). There is **no hardware master volume**: all channel and master
 //!     gain scaling occurs digitally inside DSPP, and hardware `ADBIO` bit 1
@@ -549,7 +549,7 @@
 //!     whose filter/phase history is persisted in savestate:
 //!     - Native DSPP DAC sample cadence is exact rational **44,100 Hz** (when
 //!       `AUDOUT` is enabled at standard FZ-1 `16.9344 MHz / 384` dividers;
-//!       generalize via `XACLK / (8 * (BITCLKR + 1) * (WRDREL + 1))` when
+//!       generalize via `XACLK / (4 * (BITCLKR + 1) * (WRDREL + 1))` when
 //!       enabled, outputting silence while `AUDOUT.ENABLE = 0` or `ADBIO`
 //!       mute is active).
 //!     - The native-to-canonical ratio is the exact rational `44,100 / 48,000

@@ -16,7 +16,7 @@ pub const INT0_EO_BASE: u32 = 12;
 pub const INT0_EI_BASE: u32 = 16;
 /// `AUDOUT` (`0x0024`) bit 31: digital I2S audio output enable.
 pub const AUDOUT_ENABLE: u32 = 1 << 31;
-/// Stock retail `AUDOUT` `XACLK` divider (`8 * (2 + 1) * (15 + 1) = 384`, 44,100 Hz).
+/// Stock retail `AUDOUT` `XACLK` divider (`4 * (5 + 1) * (15 + 1) = 384`, 44,100 Hz).
 pub const STOCK_AUDOUT_DIVIDER: u32 = 384;
 /// `DSPPGW` (`0x17FC`) bit 0: DSPP run gate (`GW`).
 pub const DSPPGW_RUN: u32 = 1 << 0;
@@ -169,15 +169,15 @@ impl Clio {
     }
 
     /// Returns the `XACLK` ticks per full stereo `AUDWS` period derived from
-    /// `AUDOUT`: `8 * (BITCLKR + 1) * (WRDREL + 1)`.
+    /// `AUDOUT`: `4 * (BITCLKR + 1) * (WRDREL + 1)` (crate header, quirk 16).
     ///
-    /// Retail FZ-1 `0xC002_0F0F` (`BITCLKR = 2`, `WRDREL = 15`) yields `384`
-    /// (`16,934,400 / 384 = 44,100 Hz`).
+    /// The retail boot word `0xC005_0F0F` (`BITCLKR = 5`, `WRDREL = 15`)
+    /// yields `384` (`16,934,400 / 384 = 44,100 Hz`).
     #[must_use]
     pub const fn audout_xaclk_divider(&self) -> u32 {
         let bitclkr = (self.state.audout >> 16) & 0x0F;
         let wrdrel = self.state.audout & 0xFF;
-        8 * (bitclkr + 1) * (wrdrel + 1)
+        4 * (bitclkr + 1) * (wrdrel + 1)
     }
 
     /// Latched `DSPPRLD` reload value (`0x39DC[15:0]` / `0x3FBC`).

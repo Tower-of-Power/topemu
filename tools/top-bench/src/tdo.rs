@@ -145,7 +145,7 @@ fn dspp_program(rom: &mut Vec<u32>) {
         let word = (u32::from(pair[0]) << 16) | u32::from(pair[1]);
         store(rom, CLIO + 0x1800 + 4 * index, word);
     }
-    store(rom, CLIO + 0x0024, 0xc002_0f0f); // AUDOUT, 44.1 kHz.
+    store(rom, CLIO + 0x0024, 0xc005_0f0f); // AUDOUT, 44.1 kHz.
     store(rom, CLIO + 0x17fc, 1); // DSPPGW.
     rom.push(0xeaff_fffe); // ARM remains in a branch loop.
 }

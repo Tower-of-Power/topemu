@@ -1057,7 +1057,7 @@ fn play_and_observed_field_av_agree_across_mid_scanline_restores() {
             let bus = &mut m.bus;
             bus.dspp.set_running(true);
             bus.sync_dspp_to_clio();
-            let _ = bus.clio.write_word(0x0024, 0xC002_0F0F);
+            let _ = bus.clio.write_word(0x0024, 0xC005_0F0F);
         });
         sys
     };
