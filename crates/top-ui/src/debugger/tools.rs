@@ -1156,6 +1156,10 @@ impl Debugger {
 }
 
 impl Tools {
+    pub(super) fn watches(&mut self) -> &mut watch_list::WatchList {
+        &mut self.search.watch
+    }
+
     pub(super) fn apply_preset(&mut self, preset: DebuggerPreset) {
         self.preset = Some(preset);
         self.preset_pending = true;

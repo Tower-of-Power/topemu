@@ -2,11 +2,11 @@
 #[cfg(feature = "md-bench")]
 use top_bus::{AsyncIn, Bus, Limit, Stop};
 
-use crate::exec::static_table;
+use crate::exec::{Composition, static_table};
 
 use super::{
-    Board, Box, Composition, EXACT, Execution, FAST, M68000, MdIsland, NonZeroU64, RESETS,
-    ResourceTable, System, TableKind, board, initial_main,
+    Board, Box, EXACT, Execution, FAST, M68000, MdIsland, NonZeroU64, RESETS, ResourceTable,
+    System, TableKind, board, initial_main,
 };
 
 #[cfg(feature = "md-bench")]

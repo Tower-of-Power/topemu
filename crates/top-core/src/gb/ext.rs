@@ -673,4 +673,18 @@ pub trait GbQuadExt: Sized {
         input: &[u8],
         scratch: &mut Scratch<GbQuadMachine>,
     ) -> Result<(), StateError>;
+
+    /// Length of the bare Positional image, which has no header or checksum.
+    #[must_use]
+    fn gb_quad_positional_len(&self) -> usize;
+
+    /// Restore a bare Positional image, as a rewind history keeps it.
+    ///
+    /// # Errors
+    /// Rejects malformed or incompatible data and leaves the machine as it is.
+    fn gb_quad_restore(
+        &mut self,
+        image: &[u8],
+        scratch: &mut Scratch<GbQuadMachine>,
+    ) -> Result<(), StateError>;
 }
