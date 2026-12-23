@@ -35,4 +35,11 @@ at field 90 and release at 100. Releasing at 120 reaches powered-on VRAM
 initialization. This is a fixture observation, not a measured debounce
 threshold. Compare both scripts on hardware.
 
+A later run (#2175) narrowed the boundary. With virgin RAM and a press at
+field 90, 21 to 25 fields held return to the wait and 26 to 30 switch the
+console on. The Color image `edc13192054a59be49c6d55f83b70e2510968e86` and the
+monochrome World image `470781ddb614d4eca11e5a3d8a97be0e04314af6` agree. The
+session holds Power for 30 fields (`top_ngp::persist::RELEASE_TICKS`). The
+hardware threshold is still unmeasured.
+
 See also [U-1320](U-1320-ngp-inputs.md).

@@ -359,9 +359,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         })
     }
 
-    /// Whether the mouse drives a jack: a Mega Drive or SNES mouse, a Neo Geo trackball
-    /// or dial, or an Atari 2600 paddle, driving controller, pointing device or
-    /// `MindLink`.
+    /// Whether the mouse drives a jack: a Mega Drive or SNES mouse, a Master
+    /// System Sports Pad, a Neo Geo trackball or dial, or an Atari 2600 paddle,
+    /// driving controller, pointing device or `MindLink`.
     pub(super) fn relative_mouse(&self) -> bool {
         self.game.as_ref().is_some_and(|game| {
             let status = game.core.runtime.status();
@@ -375,6 +375,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .into_iter()
                     .flatten()
                     .any(|device| (5..=7).contains(&device));
+            }
+            if game.family == top_content::Family::MasterSystem {
+                return [status.port_one_device, status.port_two_device]
+                    .contains(&Some(top_session::SMS_SPORTS_PAD));
             }
             if game.family == top_content::Family::Snes {
                 return [status.port_one_device, status.port_two_device]

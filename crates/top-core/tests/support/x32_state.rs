@@ -970,6 +970,82 @@ fn debugger_retains_av_prefix_and_replays_earliest_post_probe() {
     assert_eq!(joined.pcm, expected.pcm);
 }
 
+/// HACK-0027 refuses an Exact run. The debugger's one-edge pass is not one, so
+/// a stop reports the same CPU activity with the option on.
+#[test]
+fn debugger_same_edge_activity_survives_fast_cartridge_rom() {
+    struct CommWrite;
+    impl Observer for CommWrite {
+        const ENABLED: bool = true;
+        type Reason = Vec<crate::RuleMatch<()>>;
+        fn event(&mut self, _: u8, _: &Event) {}
+        fn apply(&mut self, _: u16, _: &Apply) {}
+        fn probe(&mut self, p: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
+            if !resumed
+                && let ProbeEvent::After {
+                    master: 0,
+                    kind: CycleKind::Write,
+                    addr: 0xa1_5128,
+                    ..
+                }
+                | ProbeEvent::AfterWithStatus {
+                    master: 0,
+                    kind: CycleKind::Write,
+                    addr: 0xa1_5128,
+                    ..
+                } = *p
+            {
+                return Flow::Stop(vec![crate::RuleMatch {
+                    rule_id: 1,
+                    reason: (),
+                }]);
+            }
+            Flow::Continue
+        }
+    }
+    impl crate::Rewind for CommWrite {
+        type Mark = ();
+        fn mark(&mut self) {}
+        fn rewind(&mut self, (): &()) {}
+    }
+    let stop = |fast| {
+        let mut sys = cold_start_probe(
+            MdOptions {
+                video_hacks: Some(MdOptions::DEFAULT_HACKS.with(HackId::X32FastCartridgeRom, fast)),
+                ..MdOptions::default()
+            },
+            false,
+        );
+        assert_eq!(sys.machine.sys.x.pair.fast_cartridge_rom, fast);
+        let mut exec = Inspect::trace(CommWrite, TableKind::Fast);
+        exec.stopping = true;
+        let RunOutcome::Stopped { cut, stops } = sys.run_stoppable(
+            &mut exec,
+            Time::md(60_000),
+            &mut sys.slot(),
+            &mut sys.slot(),
+            &mut (),
+            &mut (),
+        ) else {
+            panic!("missing COMM write")
+        };
+        // A global Exact run of the same machine stays refused.
+        let mut exact = Inspect::trace(Silent, TableKind::Exact);
+        let next = Time::md(cut.edge + 1);
+        let refused = matches!(
+            sys.run_until(&mut exact, next, &mut sys.slot()),
+            RunOutcome::DeviceStopped { .. }
+        );
+        assert_eq!(refused, fast);
+        (cut, stops)
+    };
+    let standard = stop(false);
+    let activity = standard.1[0].activity.as_ref().unwrap();
+    assert!(activity.access.is_some(), "the stopping write");
+    // No SH-2 reads the cartridge here, so the option changes no timing.
+    assert_eq!(stop(true), standard);
+}
+
 #[test]
 fn debugger_collects_coincident_sites_and_waives_only_that_occurrence() {
     let (events, _) = record(&mut overlap(1), 5_003);

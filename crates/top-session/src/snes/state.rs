@@ -61,13 +61,13 @@ impl SnesSession {
     /// exact physical SNES raster wrap (`V=0, H=0` on `SnesMaster`).
     #[must_use]
     pub fn slot_ready(&self) -> bool {
-        self.system.snes_at_field_boundary()
+        self.debug.system.snes_at_field_boundary()
     }
 
     /// Fixed byte length of one Positional image of this machine configuration.
     #[must_use]
     pub fn positional_len(&self) -> usize {
-        self.system.snes_positional_len()
+        self.debug.system.snes_positional_len()
     }
 
     /// Upper bound for any state image of this configuration (File or Positional).
@@ -75,14 +75,14 @@ impl SnesSession {
     /// # Errors
     /// Refuses a configuration whose File bound cannot be represented.
     pub fn host_state_size(&mut self) -> Result<usize, StateError> {
-        let bound = self.states.file(&self.system)?.0;
+        let bound = self.states.file(&self.debug.system)?.0;
         Ok(bound.max(self.positional_len()))
     }
 
     /// Allocate a private in-memory rollback slot bound to this composition.
     #[must_use]
     pub fn new_slot(&self) -> Slot<Machine> {
-        self.system.slot()
+        self.debug.system.slot()
     }
 
     /// Save a private in-memory rollback slot at the current cut.
@@ -90,7 +90,7 @@ impl SnesSession {
     /// # Errors
     /// Refuses an incompatible slot or a provisional cut.
     pub fn save_slot(&mut self, slot: &mut Slot<Machine>) -> Result<(), StateError> {
-        self.system.save(slot).map_err(positional_error)
+        self.debug.system.save(slot).map_err(positional_error)
     }
 
     /// Restore a private in-memory rollback slot. Refused while a claim is held.
@@ -102,7 +102,7 @@ impl SnesSession {
         if self.claim.is_some() {
             return Err(StateError::Refused);
         }
-        self.system.load(slot).map_err(positional_error)?;
+        self.debug.system.load(slot).map_err(positional_error)?;
         self.cold_boot_invalidated = true;
         self.states.undo = None;
         self.clear_rewind();
@@ -121,8 +121,8 @@ impl SnesSession {
         let thumb = self
             .retained_picture()
             .map_or_else(|| alloc::vec![0u8; 96 * 72 * 3], thumbnail);
-        let content = self.system.snes_media_digest();
-        let bound = self.states.file(&self.system)?.0;
+        let content = self.debug.system.snes_media_digest();
+        let bound = self.states.file(&self.debug.system)?.0;
         encode_slot(
             self.next_index,
             content,
@@ -130,7 +130,8 @@ impl SnesSession {
             &thumb,
             bound,
             |out, chunks| {
-                self.system
+                self.debug
+                    .system
                     .save_snes_file_with_session(out, &mut self.states.scratch, chunks)
             },
         )
@@ -146,22 +147,26 @@ impl SnesSession {
             return Err(StateError::Refused);
         }
         let info_next = {
-            let (_, directory) = self.states.file(&self.system)?;
+            let (_, directory) = self.states.file(&self.debug.system)?;
             let info = inspect_slot(bytes, directory)?;
-            if info.content != self.system.snes_media_digest() {
+            if info.content != self.debug.system.snes_media_digest() {
                 return Err(StateError::Incompatible);
             }
             info.field.wrapping_add(1)
         };
-        let mut before = self.system.slot();
-        self.system.save(&mut before).map_err(positional_error)?;
+        let mut before = self.debug.system.slot();
+        self.debug
+            .system
+            .save(&mut before)
+            .map_err(positional_error)?;
         let report = {
             let states = &mut *self.states;
-            let _ = states.file(&self.system)?;
+            let _ = states.file(&self.debug.system)?;
             let Some((_, directory)) = states.file.as_mut() else {
                 return Err(StateError::Invalid);
             };
-            self.system
+            self.debug
+                .system
                 .load_snes_file(bytes, &mut states.scratch, directory)
                 .map_err(file_error)?
         };
@@ -182,7 +187,7 @@ impl SnesSession {
             return Err(StateError::Refused);
         }
         let (slot, index) = self.states.undo.as_mut().ok_or(StateError::Invalid)?;
-        self.system.load(slot).map_err(positional_error)?;
+        self.debug.system.load(slot).map_err(positional_error)?;
         self.cold_boot_invalidated = true;
         self.next_index = *index;
         self.states.undo = None;
@@ -199,11 +204,12 @@ impl SnesSession {
     pub fn state_hash(&mut self) -> Result<StateHash, StateError> {
         let states = &mut *self.states;
         let hash = states.hash.get_or_insert_with(|| {
-            let (scratch, hash) = self.system.hash_tools();
+            let (scratch, hash) = self.debug.system.hash_tools();
             states.scratch = scratch;
             hash
         });
-        self.system
+        self.debug
+            .system
             .state_hash(&mut states.scratch, hash)
             .map_err(positional_error)
     }
@@ -215,10 +221,11 @@ impl SnesSession {
     ) -> Result<(), StateError> {
         match ctx {
             StateContext::File => {
-                let bound = self.states.file(&self.system)?.0;
+                let bound = self.states.file(&self.debug.system)?.0;
                 let states = &mut *self.states;
                 states.bytes.resize(bound, 0);
                 let used = self
+                    .debug
                     .system
                     .save_snes_file(&mut states.bytes, &mut states.scratch)
                     .map_err(file_error)?;
@@ -228,7 +235,8 @@ impl SnesSession {
                 let len = self.positional_len();
                 let states = &mut *self.states;
                 states.bytes.resize(len, 0);
-                self.system
+                self.debug
+                    .system
                     .save_snes_positional(&mut states.bytes, &mut states.scratch)
                     .map_err(positional_error)?;
                 sink.write(&states.bytes)
@@ -244,11 +252,12 @@ impl SnesSession {
         match ctx {
             StateContext::File => {
                 let states = &mut *self.states;
-                let _ = states.file(&self.system)?;
+                let _ = states.file(&self.debug.system)?;
                 let Some((_, directory)) = states.file.as_mut() else {
                     return Err(StateError::Invalid);
                 };
                 let report = self
+                    .debug
                     .system
                     .load_snes_file(input, &mut states.scratch, directory)
                     .map_err(file_error)?;
@@ -264,7 +273,8 @@ impl SnesSession {
                 if input.len() != self.positional_len() {
                     return Err(StateError::Invalid);
                 }
-                self.system
+                self.debug
+                    .system
                     .load_snes_positional(input, &mut self.states.scratch)
                     .map_err(positional_error)?;
                 self.cold_boot_invalidated = true;
@@ -336,7 +346,7 @@ impl SnesSession {
             return Ok(None);
         }
         ring.capture(
-            &mut self.system,
+            &mut self.debug.system,
             &mut states.scratch,
             (self.next_index, len),
             None,
@@ -375,7 +385,7 @@ impl SnesSession {
         let cut = self.cut();
         let states = &mut *self.states;
         let ring = states.rewind.as_mut().ok_or(StateError::Unsupported)?;
-        let system = &mut self.system;
+        let system = &mut self.debug.system;
         let (restored_index, _) = ring.restore_cut(cut, fields, |bytes| {
             system
                 .load_snes_positional(bytes, &mut states.scratch)
