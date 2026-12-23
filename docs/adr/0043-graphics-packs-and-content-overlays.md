@@ -1370,8 +1370,9 @@ and the only one whose result (the frame cost) could change the plan.
 ## 11. Alternatives rejected
 
 - **Adopt the HD pack format of the Mesen emulator.** As publicly described,
-  it is a line-based text file made for NES and PC Engine tiles, it stores the tile's
-  bytes in the file for games whose patterns live in RAM (case (h)), and its
+  it is a line-based text file made for NES and PC Engine tiles, it stores
+  the tile's bytes in the file for games whose patterns live in RAM (case
+  (h)), and its
   conditions include tests on machine memory, which §3.1 refuses. A converter
   from it to this format can be written for the systems of §3.8 when they
   arrive. This is recalled from the feature's public documentation, not
