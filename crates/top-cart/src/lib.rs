@@ -183,6 +183,7 @@ mod slot;
 pub mod sms;
 pub mod snes;
 mod transport;
+pub mod x32;
 pub mod x32cd;
 mod xband;
 pub mod xband_asic;

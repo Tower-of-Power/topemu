@@ -488,6 +488,7 @@ pub struct FrameWorkspace<'a> {
 
 impl Composition for A2600 {
     type Machine = Machine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
 
     fn table(kind: TableKind) -> &'static ResourceTable {
         match kind {
@@ -1436,7 +1437,7 @@ impl System<A2600> {
             RunOutcome::Reached(from)
         } else {
             self.machine.begin_provisional();
-            let mut run = Execution::new(exec, horizon.edge, &TABLE);
+            let mut run = Execution::new_reference(exec, horizon, &TABLE);
             self.machine.sys.render(&mut run, from.edge, true, output);
             let cut = Time::md(run.stop_at);
             self.machine.set_cut(cut);

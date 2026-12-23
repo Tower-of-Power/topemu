@@ -6,7 +6,7 @@ use alloc::{boxed::Box, sync::Arc};
 use core::num::NonZeroU64;
 pub use file::MdFileTools;
 pub use top_md::board::cartridge_ticks_per_ms;
-pub use top_vdp::{FieldInterval, HackId, RenderError, VideoHacks};
+pub use top_vdp::{FieldInterval, HackId, RenderError, VideoHackDefaults, VideoHacks};
 
 use top_bus::Observer;
 use top_bus::av::Level;
@@ -25,7 +25,7 @@ use top_time::Time;
 use top_vdp::VideoCursor;
 
 use super::{
-    Board, MAIN_CONFIG, Md, MdIsland, SOUND_CONFIG, board,
+    Board, MAIN_CONFIG, Md, MdIsland, SOUND_CONFIG, VDP_FAULT_SOURCE, board,
     chips::{self, Chips, TimingState},
     continuation_identity, initial_main,
 };
@@ -1664,7 +1664,7 @@ impl MdMachine {
         }
         self.island.defer_empty_adapter(to);
         if let Some((at, error)) = self.device_error() {
-            exec.stop_device(at, error);
+            exec.stop_device(at, VDP_FAULT_SOURCE, error);
         }
     }
 
@@ -1715,7 +1715,7 @@ impl MdMachine {
             }
         }
         if let Some((at, error)) = self.device_error() {
-            exec.stop_device(at, error);
+            exec.stop_device(at, VDP_FAULT_SOURCE, error);
         }
         reached
     }
@@ -1725,7 +1725,7 @@ impl MdMachine {
         super::scheduler::Runtime::new(&mut self.island, &mut self.chips, exec, from)
             .run_with_policy::<false>();
         if let Some((at, error)) = self.device_error() {
-            exec.stop_device(at, error);
+            exec.stop_device(at, VDP_FAULT_SOURCE, error);
         }
     }
 
