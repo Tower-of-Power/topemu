@@ -26,6 +26,7 @@ use super::{
     bus::{CpuTransfer, TdoBoardState, TdoBus, TdoTarget},
     debug::{Tap, TdoObserve},
     faults,
+    stages::{enter, enter_dspp},
     state::{TdoParameters, TdoScalars},
     video::{NoVideo, SinkOut},
 };
@@ -1054,7 +1055,7 @@ impl TdoMachine {
             if events.pcsc {
                 self.bus.madam.on_pcsc();
                 if events.watchdog_reset {
-                    self.catch_up_dspp_before(at, debug);
+                    self.catch_up_dspp_before(at, debug, run.exec.hooks());
                     self.apply_reset_at(at, true);
                 } else {
                     if events.field_end {

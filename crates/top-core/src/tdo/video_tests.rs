@@ -29,7 +29,7 @@ use super::{
     ARM_MASTER_ID, MADAM_SPORT_MASTER_ID, MADAM_VDL_MASTER_ID, ROM_LEN, Tdo, TdoConfig, TdoField,
     TdoFirmware, TdoProfile, TdoVideoArena, prelude::*, tests::tamper,
 };
-use crate::{Inspect, Rewind, RunOutcome, System, TableKind};
+use crate::{Inspect, Play, Rewind, RunOutcome, System, TableKind};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 
