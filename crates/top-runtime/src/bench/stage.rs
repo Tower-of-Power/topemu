@@ -697,6 +697,7 @@ impl<'a> Stage<'a> {
         if !self.paused {
             return Err(BenchCommandError::MustBePaused);
         }
+        self.rewinding = false;
         self.finish_field()?;
         self.settle(None);
         self.go_back(u64::MAX)?;
