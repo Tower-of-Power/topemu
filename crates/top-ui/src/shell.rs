@@ -387,6 +387,8 @@ pub enum ShellCommand {
     /// Choose a file for the patched ROM the running game started from.
     ExportPatchedRom,
     FindLibraryHack(GameId, usize),
+    /// Start a variant that packs make of a library game.
+    PlayVariant(GameId, usize),
     RevealLibraryGame(GameId),
     VolumeUp,
     VolumeDown,
@@ -518,6 +520,7 @@ fn library_command(command: GameListCommand) -> ShellCommand {
         GameListCommand::FindHacks(id) => ShellCommand::FindHacks(Some(id)),
         GameListCommand::ApplyPatchFile(id) => ShellCommand::ApplyPatchFile(Some(id)),
         GameListCommand::FindHack(id, index) => ShellCommand::FindLibraryHack(id, index),
+        GameListCommand::PlayVariant(id, index) => ShellCommand::PlayVariant(id, index),
         GameListCommand::GameSettings(id) => ShellCommand::OpenLibraryGameSettings(id),
         GameListCommand::Reveal(id) => ShellCommand::RevealLibraryGame(id),
         GameListCommand::Launch(id) => ShellCommand::Launch(id),
