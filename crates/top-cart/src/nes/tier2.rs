@@ -1609,7 +1609,7 @@ impl Tier2State {
                 let mut regs = self.regs;
                 regs.outer = 0;
                 self.mmc3.valid_tier2() && regs == Self::cold().regs
-            } else if matches!(self.mapper, 45 | 74 | 114 | 115 | 189 | 192 | 215) {
+            } else if matches!(self.mapper, 45 | 74 | 114 | 115 | 189 | 192 | 215 | 250) {
                 self.valid_mmc3_clone()
             } else if matches!(self.mapper, 121 | 195 | 199) {
                 self.valid_mmc3_board()
@@ -1677,7 +1677,7 @@ impl Tier2Board {
                 state.mmc3 = Mmc3State::cold(config.mirroring);
                 regs = Tier2State::cold().regs;
             }
-            37 | 47 | 45 | 74 | 114 | 115 | 189 | 192 | 215 | 224 | 268 => {
+            37 | 47 | 45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 | 224 | 268 => {
                 state.mmc3 = Mmc3State::cold(config.mirroring);
                 regs = Tier2State::cold().regs;
                 regs.mode = mmc3_clones::cold_mode(config.mapper);
@@ -1884,7 +1884,7 @@ impl Tier2Board {
         });
         let mmc3 = (matches!(
             mapper,
-            37 | 47 | 118 | 119 | 45 | 74 | 114 | 115 | 189 | 192 | 215
+            37 | 47 | 118 | 119 | 45 | 74 | 114 | 115 | 189 | 192 | 215 | 250
         ) || matches!(mapper, 121 | 176 | 195 | 199 | 224 | 268))
         .then_some(self.state.mmc3);
         let irq = irq::has_counter(mapper).then_some(self.state.irq.debug());
@@ -1920,7 +1920,7 @@ impl Tier2Board {
                 self.state.mmc3.a12_low_edges,
                 self.state.mmc3.a12_low_edges == 3,
             )),
-            37 | 47 | 45 | 74 | 114 | 115 | 189 | 192 | 215 | 224 | 268 => Some((
+            37 | 47 | 45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 | 224 | 268 => Some((
                 (self.state.mmc3.signals & 1) != 0,
                 self.state.mmc3.a12_low_edges,
                 self.state.mmc3.a12_low_edges == 3,
@@ -1987,7 +1987,7 @@ impl Tier2Board {
                 let swap = (self.state.mmc3.select & 0x40) != 0;
                 [swap, false, !swap, true]
             }
-            45 | 74 | 114 | 115 | 189 | 192 | 215 => self.mmc3_clone_prg_fixed(),
+            45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => self.mmc3_clone_prg_fixed(),
             121 | 195 | 199 => self.mmc3_board_prg_fixed(),
             176 => self.prg_fixed_8025(),
             224 | 268 => self.aa6023_prg_fixed(),
@@ -2031,7 +2031,7 @@ impl Tier2Board {
             || (state.mapper == 119 && state.mmc3.mirroring == Mirroring::FourScreen as u8)
             || (matches!(
                 state.mapper,
-                37 | 47 | 45 | 74 | 114 | 115 | 189 | 192 | 215 | 224 | 268
+                37 | 47 | 45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 | 224 | 268
             ) && state.mmc3.mirroring == Mirroring::FourScreen as u8)
             || (matches!(state.mapper, 121 | 195 | 199)
                 && state.mmc3.mirroring == Mirroring::FourScreen as u8)
@@ -2155,7 +2155,7 @@ impl Tier2Board {
             75 | 184 => usize::from(regs.chr[slot / 4]) * 4 + slot % 4,
             88 | 154 => paired_chr_bank(regs.chr, slot) | if slot >= 4 { 64 } else { 0 },
             118 | 119 => usize::from(self.state.mmc3.chr_bank(slot)),
-            45 | 74 | 114 | 115 | 189 | 192 | 215 => self.mmc3_clone_chr_bank(slot),
+            45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => self.mmc3_clone_chr_bank(slot),
             121 | 195 | 199 => self.mmc3_board_chr_bank(slot),
             176 => return self.chr_location_8025(slot),
             224 | 268 => self.aa6023_chr_bank(slot),
@@ -2217,7 +2217,7 @@ impl Tier2Board {
             16 | 18 | 32 | 33 | 48 | 64 | 65 | 80 | 88 | 118 | 119 | 154 | 159 | 207 | 210 => KIB,
             37 | 47 | 95 => KIB,
             112 => KIB,
-            45 | 74 | 114 | 115 | 189 | 192 | 215 => KIB,
+            45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => KIB,
             121 | 195 => KIB,
             176 => KIB,
             224 | 268 => KIB,
@@ -2303,7 +2303,7 @@ impl NesBoardTrait for Tier2Board {
             86 => self.write_jf13(addr, value),
             92 => self.write_jf17(addr, value),
             37 | 47 => self.write_mmc3_multicart(addr, value),
-            45 | 74 | 114 | 115 | 189 | 192 | 215 => self.write_mmc3_clone(addr, value),
+            45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => self.write_mmc3_clone(addr, value),
             121 | 195 | 199 => self.write_mmc3_board(addr, value),
             176 => self.write_8025(addr, value),
             224 | 268 => self.write_aa6023(addr, value),
@@ -2342,7 +2342,7 @@ impl NesBoardTrait for Tier2Board {
                 .state
                 .mmc3
                 .observe_a12(super::mmc3::Mmc3Revision::Standard, addr14),
-            45 | 74 | 114 | 115 | 189 | 192 | 215 => self
+            45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => self
                 .state
                 .mmc3
                 .observe_a12(mmc3_clones::revision(self.config.mapper), addr14),
@@ -2364,7 +2364,7 @@ impl NesBoardTrait for Tier2Board {
             83 | 264 => self.tick_yoko(),
             118 | 119 => self.state.mmc3.tick_a12_low(),
             37 | 47 => self.state.mmc3.tick_a12_low(),
-            45 | 74 | 114 | 115 | 189 | 192 | 215 => self.state.mmc3.tick_a12_low(),
+            45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => self.state.mmc3.tick_a12_low(),
             121 | 195 | 199 => self.state.mmc3.tick_a12_low(),
             176 => self.state.mmc3.tick_a12_low(),
             224 | 268 => self.state.mmc3.tick_a12_low(),
@@ -2520,7 +2520,7 @@ impl NesBoardTrait for Tier2Board {
         let raw = match self.config.mapper {
             119 => self.state.mmc3.mirroring,
             37 | 47 => self.state.mmc3.mirroring,
-            45 | 74 | 114 | 115 | 189 | 192 | 215 => self.state.mmc3.mirroring,
+            45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => self.state.mmc3.mirroring,
             121 | 195 | 199 => self.state.mmc3.mirroring,
             176 => return self.mirroring_8025(),
             224 | 268 => self.state.mmc3.mirroring,

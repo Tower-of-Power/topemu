@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Unlicensed boards around a clone of the `MMC3` (iNES mappers `45`, `74`,
-//! `114`, `115`, `189`, `192` and `215`, issue `#2131`).
+//! `114`, `115`, `189`, `192`, `215` and `250`, issue `#2131`).
 //!
 //! # Overview
 //!
@@ -13,6 +13,7 @@
 //! 114     SuperGame and Hosenkan boards        as 115, and scrambled MMC3 registers
 //! 45      GA23C multicarts                     four outer bank registers, lock
 //! 215     Sugar Softec UNL-8237, UNL-8237A     PRG override, outer banks, scrambling
+//! 250     Nitra boards                         registers read the address bus
 //! ```
 //!
 //! The `MMC3` part (banks, mirroring, RAM protection and the IRQ counter clocked by
@@ -51,6 +52,8 @@
 //!                                    CHR A20-A18 = D3, D2, D1
 //!                       c = CHR A17 and p = PRG A17, if C = 1
 //! $5007  W   .... .mmm  scrambling mode
+//!
+//! Mapper 250: CPU A10 takes the place of A0, and CPU A7-A0 the place of D7-D0
 //! ```
 //!
 //! # Scrambled registers of mapper 114 \[4]
@@ -116,6 +119,7 @@
 //! 114     0, 1       32-256 KiB  8-512 KiB   none     none
 //! 45      0          32-8192 KiB 8-4096 KiB  none     none
 //! 215     0, 1       32-2048 KiB 8-2048 KiB  none     none
+//! 250     0          32-512 KiB  1-256 KiB   none     none
 //! ```
 //!
 //! The PRG-ROM limits follow from the register widths. An iNES 1.0 header cannot
@@ -145,6 +149,9 @@
 //!   of its mode 1 is the inverse of the one of mapper 114, submapper 0, although
 //!   the addresses are the same. Each table is used as its page gives it.
 //!
+//! - Mapper 250: one cartridge has a multiplexer that puts banks 0 and 1 in
+//!   `$C000` and `$E000` \[8]. No header field names it, so it is not modelled.
+//!
 //! # References
 //!
 //! 1. **`NESdev` Wiki — iNES Mapper 074**, <https://www.nesdev.org/wiki/INES_Mapper_074>.
@@ -154,6 +161,8 @@
 //! 5. **`NESdev` Wiki — iNES Mapper 115**, <https://www.nesdev.org/wiki/INES_Mapper_115>.
 //! 6. **`NESdev` Wiki — iNES Mapper 045**, <https://www.nesdev.org/wiki/INES_Mapper_045>.
 //! 7. **`NESdev` Wiki — iNES Mapper 215**, <https://www.nesdev.org/wiki/INES_Mapper_215>.
+//! 8. **`NESdev` Wiki — iNES Mapper 250** (revision `21044`),
+//!    <https://www.nesdev.org/wiki/INES_Mapper_250>.
 //!
 //! # Provenance
 //!
@@ -305,6 +314,9 @@ impl Tier2Board {
     }
 
     fn unscrambled(&self, addr: u16, value: u8) -> (u16, u8) {
+        if self.config.mapper == 250 {
+            return ((addr & 0xe000) | ((addr >> 10) & 1), addr.to_le_bytes()[0]);
+        }
         let submapper = usize::from(self.config.submapper & 1);
         let mode = usize::from(self.state.regs.chr[0]);
         let (addresses, indices) = match (self.config.mapper, mode) {

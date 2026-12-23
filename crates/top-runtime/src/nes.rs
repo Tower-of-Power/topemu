@@ -477,6 +477,7 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (115, _) => "Kasheng SFC-02B",
         (189, _) => "TXC 01-22017-000",
         (192, _) => "Waixing FS308",
+        (250, _) => "Nitra MMC3",
         (121, _) => "Kasheng A9711 / A9713",
         (195, _) => "Waixing FS303",
         (176, _) => "8025 enhanced MMC3",
