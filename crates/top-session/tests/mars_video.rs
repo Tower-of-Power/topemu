@@ -378,3 +378,142 @@ fn gate_p_conformance_s32x() {
         Err(DebugError::IntegrityRequiresColdBoot)
     );
 }
+
+/// The fixture with every line-table entry pointing at the last words of the
+/// page, so no active row has a qualified 32X source.
+fn cartridge_past_page_end() -> Vec<u8> {
+    let mut cart = fixture::cartridge();
+    // The loader stores `MOVE.W #$0100,$A15188` one word at a time.
+    let register = cart
+        .windows(6)
+        .position(|w| w == [0x33, 0xfc, 0x51, 0x88, 0, 0xff])
+        .unwrap();
+    let data = register - 14;
+    assert_eq!(cart[data..data + 2], [1, 0]);
+    cart[data..data + 2].copy_from_slice(&[0xff, 0xf0]);
+    cart
+}
+
+#[derive(Default)]
+struct Saved(Vec<u8>);
+impl top_host_api::StateSink for Saved {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), top_host_api::StateError> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
+type Session = top_session::NativeSession<top_core::S32x>;
+
+fn open_past_page_end() -> Session {
+    top_session::MdSettings::default()
+        .load_s32x(
+            &cartridge_past_page_end(),
+            top_session::Format::Raw,
+            Box::default(),
+            fixture::firmware(),
+            core::num::NonZeroU64::MIN,
+            None,
+        )
+        .unwrap()
+}
+
+fn run_field(session: &mut Session) -> RunOutcome {
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut Discard,
+        effects: &mut Discard,
+    };
+    let control = RunControl {
+        video: true,
+        audio: false,
+        audio_never_needed: false,
+        phase: ExecutionPhase::Retained,
+    };
+    session.run_frame(control, &mut out)
+}
+
+/// A session whose last field finished without a qualified 32X source.
+fn unqualified_field() -> Session {
+    let mut session = open_past_page_end();
+    assert!(!session.slot_ready(), "no picture yet");
+    assert!(session.configure_rewind(64 * 1024 * 1024, 8));
+    for _ in 0..4 {
+        assert_eq!(run_field(&mut session), RunOutcome::FrameDone);
+    }
+    let info = *session.picture().unwrap().field.unwrap();
+    assert!(info.aligned && !info.complete, "{info:?}");
+    assert_eq!(session.digests(), None);
+    session
+}
+
+#[test]
+fn a_field_without_a_qualified_source_saves_a_slot_that_continues() {
+    let mut session = unqualified_field();
+    let mut unsaved = unqualified_field();
+    assert!(session.slot_ready());
+    let file = session.save_slot("past the page end").unwrap();
+    let mut restored = open_past_page_end();
+    restored.load_slot(&file).unwrap();
+    for _ in 0..3 {
+        let expected = unsaved.state_hash().unwrap();
+        for live in [&mut session, &mut restored] {
+            assert_eq!(live.state_hash().unwrap(), expected);
+            assert_eq!(run_field(live), RunOutcome::FrameDone);
+        }
+        assert_eq!(run_field(&mut unsaved), RunOutcome::FrameDone);
+    }
+}
+
+#[test]
+fn rewind_keeps_a_field_without_a_qualified_source_and_its_picture() {
+    let mut session = unqualified_field();
+    let state = session.state_hash().unwrap();
+    let info = *session.picture().unwrap().field.unwrap();
+    let shown = session.native_composite().unwrap().pixels.to_vec();
+    let before = session.rewind_storage().0;
+    assert!(session.capture_rewind().unwrap().is_some());
+    assert_eq!(session.rewind_storage().0, before + 1);
+
+    assert_eq!(run_field(&mut session), RunOutcome::FrameDone);
+    assert_ne!(session.state_hash().unwrap(), state);
+    session.rewind(1).unwrap();
+    assert_eq!(session.state_hash().unwrap(), state);
+    assert_eq!(session.picture().unwrap().field, Some(&info));
+    assert!(*session.native_composite().unwrap().pixels == *shown);
+    assert!(session.slot_ready());
+}
+
+#[test]
+fn a_stop_inside_a_field_still_refuses_slots_and_rewind() {
+    use top_host_api::{StateContext, StateError, StateSource, StepUnit};
+
+    let mut session = unqualified_field();
+    // The 68000 is in STOP by now. The SH-2s loop around SLEEP.
+    let master = top_session::SH_MASTER;
+    let probe = session.probe().unwrap();
+    probe.step(StepUnit::Instruction { master }).unwrap();
+    assert!(matches!(run_field(&mut session), RunOutcome::Stopped(_)));
+    assert!(!session.slot_ready());
+    assert_eq!(session.save_slot("inside"), Err(StateError::Invalid));
+    assert!(session.capture_rewind().unwrap().is_none());
+    let mut inside = Saved::default();
+    session.save_state(StateContext::File, &mut inside).unwrap();
+
+    // The stopped session kept the first part of its picture.
+    assert_eq!(run_field(&mut session), RunOutcome::FrameDone);
+    assert!(session.slot_ready());
+
+    // A session opened inside the field only ever sees its end.
+    let mut suffix = open_past_page_end();
+    suffix
+        .load_state(StateContext::File, StateSource::Bytes(&inside.0))
+        .unwrap();
+    assert_eq!(run_field(&mut suffix), RunOutcome::FrameDone);
+    assert_eq!(suffix.cut(), session.cut());
+    let info = suffix.picture().unwrap().field.unwrap();
+    assert!(!info.aligned && !info.complete, "{info:?}");
+    assert!(!suffix.slot_ready());
+    assert_eq!(run_field(&mut suffix), RunOutcome::FrameDone);
+    assert!(suffix.slot_ready());
+}
