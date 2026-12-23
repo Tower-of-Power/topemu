@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bounded physical memory search. A displayed row belongs to one sample.
+//! The RAM watch list is drawn below it and takes rows from the results.
 use super::super::{parse_address, space_digits};
 use egui::{Button, ComboBox, TextEdit, Ui};
 use top_host_api::{
@@ -19,6 +20,7 @@ pub(super) struct Search {
     format: MemorySearchFormat,
     value: String,
     comparison: Compare,
+    watch: super::watch_list::WatchList,
 }
 
 impl Default for Search {
@@ -35,11 +37,12 @@ impl Default for Search {
             },
             value: String::new(),
             comparison: Compare::Equal,
+            watch: super::watch_list::WatchList::default(),
         }
     }
 }
 
-fn input(ui: &mut Ui, label: &str, value: &mut String) {
+pub(super) fn input(ui: &mut Ui, label: &str, value: &mut String) {
     let title = ui.label(label);
     ui.add(
         TextEdit::singleline(value)
@@ -49,7 +52,7 @@ fn input(ui: &mut Ui, label: &str, value: &mut String) {
     .labelled_by(title.id);
 }
 
-fn storage(probe: &dyn Probe, space: AddressSpace) -> &'static str {
+pub(super) fn storage(probe: &dyn Probe, space: AddressSpace) -> &'static str {
     probe
         .address_spaces()
         .iter()
@@ -208,6 +211,19 @@ impl Search {
         offset: usize,
         page: Option<&MemorySearchPage>,
     ) -> Option<Action> {
+        let action = self.results(ui, probe, running, offset, page);
+        let watch = self.watch.show(ui, probe, running);
+        action.or(watch)
+    }
+
+    fn results(
+        &mut self,
+        ui: &mut Ui,
+        probe: &dyn Probe,
+        running: bool,
+        offset: usize,
+        page: Option<&MemorySearchPage>,
+    ) -> Option<Action> {
         ui.heading("Memory search");
         let Some(page) = page else {
             self.offset = 0;
@@ -252,6 +268,7 @@ impl Search {
                 ));
             }
         });
+        let mut watched = None;
         egui::Grid::new("search matches")
             .striped(true)
             .show(ui, |ui| {
@@ -266,9 +283,20 @@ impl Search {
                     if freeze.clicked() {
                         action = Some(Action::FreezeResult(summary.revision.clone(), row.address));
                     }
+                    let watch = ui.button("Watch");
+                    ui.ctx().accesskit_node_builder(watch.id, |node| {
+                        node.set_label(format!("Watch ${:0digits$X}", row.address));
+                    });
+                    if watch.clicked() {
+                        watched = Some(row.address);
+                    }
                     ui.end_row();
                 }
             });
+        if let Some(address) = watched {
+            self.watch
+                .add(summary.space, address, summary.format, String::new());
+        }
         action
     }
 }
