@@ -400,6 +400,35 @@ fn halves(words: &[u32]) -> Vec<u16> {
         .collect()
 }
 
+/// Run one program with and without batches under a collector. Returns the
+/// kinds of the facts both found.
+fn compare_facts(
+    code: &[u16],
+    prefetch: bool,
+    seed: u32,
+    prepare: impl Fn(&mut Machine),
+) -> Vec<Kind> {
+    let run = |batched| {
+        let mut system = rom_cpu(code, false, prefetch);
+        setup(&mut system, &prepare);
+        let mut out = Collector::new(batched);
+        while system.gba_cut() < cut(24_000) {
+            let field = system.gba_field();
+            system
+                .run_gba_field_prefix(field, cut(24_000), &mut out)
+                .unwrap();
+        }
+        (state(&mut system), out)
+    };
+    let ((batched, fast), (stepped, slow)) = (run(true), run(false));
+    assert!(batched == stepped, "{seed}");
+    assert!(fast.output == slow.output, "{seed}");
+    assert_eq!(fast.found, slow.found, "{seed}");
+    assert!(fast.written == slow.written, "{seed}");
+    assert!(fast.ram_facts < slow.ram_facts, "{seed}");
+    fast.found.iter().map(|found| found.kind).collect()
+}
+
 #[test]
 fn batched_accesses_report_the_same_guest_facts() {
     let mut kinds = Vec::new();
@@ -407,27 +436,9 @@ fn batched_accesses_report_the_same_guest_facts() {
         let mut random = Random(seed.wrapping_mul(0x9e37_79b9));
         let mut code = suspicious(&mut random);
         code.extend(program(random.next(), IO));
-        let run = |batched| {
-            let mut system = rom_cpu(&code, false, seed & 1 != 0);
-            setup(&mut system, |m| {
-                m.bios[0x18..0x1c].copy_from_slice(&0xe25e_f004_u32.to_le_bytes());
-            });
-            let mut out = Collector::new(batched);
-            while system.gba_cut() < cut(24_000) {
-                let field = system.gba_field();
-                system
-                    .run_gba_field_prefix(field, cut(24_000), &mut out)
-                    .unwrap();
-            }
-            (state(&mut system), out)
-        };
-        let ((batched, fast), (stepped, slow)) = (run(true), run(false));
-        assert!(batched == stepped, "{seed}");
-        assert!(fast.output == slow.output, "{seed}");
-        assert_eq!(fast.found, slow.found, "{seed}");
-        assert!(fast.written == slow.written, "{seed}");
-        assert!(fast.ram_facts < slow.ram_facts, "{seed}");
-        kinds.extend(fast.found.iter().map(|found| found.kind));
+        kinds.extend(compare_facts(&code, seed & 1 != 0, seed, |m| {
+            m.bios[0x18..0x1c].copy_from_slice(&0xe25e_f004_u32.to_le_bytes());
+        }));
     }
     for kind in [
         Kind::GbaMisalignedWord,
@@ -546,5 +557,63 @@ fn io_reads_match_single_steps() {
     }
     for seed in [0x1905, 0x1618, 0x2718] {
         compare_program(&picked_program(seed, &body), seed, |_| {});
+    }
+}
+
+/// Copies between RAM and the image in both widths and every direction, over
+/// block and image ends, onto their own source and into video memory, while
+/// another channel preempts them at each blank.
+#[test]
+fn dma_bursts_match_single_steps() {
+    const SOURCES: &[u32] = &[
+        0x0200_0100,
+        0x0200_0102,
+        0x0300_0200,
+        0x0800_0020,
+        0x0801_ffe0,
+        0x0a00_0011,
+        0x0000_0040,
+        0x0600_0100,
+    ];
+    const DESTS: &[u32] = &[
+        0x0200_1000,
+        0x0200_0104,
+        0x0300_1002,
+        0x0300_1000,
+        0x0600_0200,
+        0x0800_0000,
+    ];
+    for seed in [0x1905, 0x1618, 0x2718, 0x3141] {
+        let mut random = Random(seed);
+        let mut words = Vec::new();
+        load(&mut words, 10, 0x0400_0000);
+        load(&mut words, 9, 0x0300_0100);
+        let start = |words: &mut Vec<u32>, base: u32, values: [u32; 3]| {
+            for (register, value) in (base..).step_by(4).zip(values) {
+                load(words, 1, value);
+                // STR r1, [r10, #register]
+                words.push(0xe58a_1000 | register);
+            }
+        };
+        // Three words from RAM to RAM at each HBlank.
+        start(&mut words, 0xb0, [0x0300_0040, 0x0200_2000, 0xa600_0003]);
+        let top = words.len();
+        for _ in 0..12 {
+            let control = 0x8000_0000 | (random.next() & 0x45e0_0000);
+            let count = 1 + random.next() % 90;
+            let (source, dest) = (random.pick(SOURCES), random.pick(DESTS));
+            let base = random.pick(&[0xbc, 0xc8, 0xd4]);
+            start(&mut words, base, [source, dest, control | count]);
+            // LDR r3, [r9]; MUL r3, r3, r1; ADD r7, r3, r7, ROR #3
+            words.extend([0xe599_3000, 0xe003_0193, 0xe083_71e7]);
+        }
+        words.push(branch(words.len(), top));
+        let fill: Vec<u8> = (0..0x300).map(|_| random.next().to_le_bytes()[2]).collect();
+        let prepare = |m: &mut Machine| {
+            assert!(m.ewram.write(0, &fill));
+            assert!(m.iwram.write(0, &fill));
+        };
+        compare_program(&halves(&words), seed, prepare);
+        compare_facts(&halves(&words), true, seed, prepare);
     }
 }

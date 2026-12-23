@@ -133,18 +133,24 @@ impl Machine {
         let deadline = self.devices.cart.next_deadline();
         let facts = out.wants_gba_guest_facts();
         while self.board.tick < end {
+            let mut watch = if facts {
+                out.gba_memory_watch()
+            } else {
+                Some(GbaMemoryWatch::default())
+            };
             if self.cpu_alone()
-                && let Some(watch) = if facts {
-                    out.gba_memory_watch()
-                } else {
-                    Some(GbaMemoryWatch::default())
-                }
+                && let Some(watch) = watch.take()
                 && self.run_cpu(end, None, watch)
             {
                 if self.stays_quiet(deadline) {
                     continue;
                 }
                 break;
+            }
+            if let Some(watch) = watch
+                && self.run_dma(end, watch)
+            {
+                continue;
             }
             let next = self.idle_until(end);
             if next > self.board.tick {
@@ -368,6 +374,164 @@ impl Machine {
         true
     }
 
+    /// Finish the held DMA read and the units behind it that end before `end`,
+    /// except the last one of the burst, and start the next read. Returns
+    /// false if there is none.
+    ///
+    /// It covers bursts from RAM or plain ROM to RAM that own the bus alone:
+    /// the CPU waits for it or is halted, and no other channel is due.
+    /// Clocks and data are those of [`Machine::start_dma`], `Board::begin`,
+    /// `effect` and `complete_dma`. The only guest fact of such a burst is
+    /// that it writes work RAM.
+    fn run_dma(&mut self, end: u64, mut watch: GbaMemoryWatch<'_>) -> bool {
+        let Some((index, mut n, mut read_end)) = self.dma_alone() else {
+            return false;
+        };
+        let ch = usize::from(index);
+        let size = self.dma.channels[ch].size();
+        let count = if size == Size::Long { 2 } else { 1 };
+        let mut at = None;
+        loop {
+            let channel = self.dma.channels[ch];
+            if channel.remaining <= 1 || channel.control & 0x8000 == 0 {
+                break;
+            }
+            let (source, dest) = (aligned(channel.source, size), aligned(channel.dest, size));
+            let Some(write) = self.dma_ram_clocks(dest, count) else {
+                break;
+            };
+            let done = read_end + u64::from(write);
+            if done >= end {
+                break;
+            }
+            let region = Region::at(source, self.board.wram);
+            let read = match region {
+                _ if source < 0x0200_0000 => break,
+                Region::Ewram | Region::Iwram => self.dma_ram(region, source, size, None),
+                Region::Rom(_) => {
+                    let first = if n {
+                        (source >> 1) & 0x00ff_ffff
+                    } else {
+                        self.board.pak_latch
+                    };
+                    let Some(data) = pak_data(&self.devices.cart, first, count) else {
+                        break;
+                    };
+                    self.board.pak_latch = (first + u32::from(count)) & 0x00ff_ffff;
+                    self.dma.pak_sequential = true;
+                    data
+                }
+                _ => break,
+            };
+            let data = if size == Size::Word {
+                read * 0x1_0001
+            } else {
+                read
+            };
+            self.dma.channels[ch].data = data;
+            self.board.dma_latch = data;
+            let lanes = if size == Size::Word {
+                (data >> (8 * (channel.dest & 2))) & 0xffff
+            } else {
+                data
+            };
+            let region = Region::at(dest, self.board.wram);
+            self.dma_ram(region, dest, size, Some(lanes));
+            if let Some(written) = &mut watch.written {
+                let (byte, mask) = written_bits(region == Region::Iwram, dest, size);
+                written[byte] |= mask;
+            }
+            // The write, and the read before it unless that was held.
+            self.dma.seq = self.dma.seq.wrapping_add(1 + u32::from(at.is_some()));
+            let irq = self.dma.complete_unit(index, size);
+            debug_assert_eq!(irq, 0);
+            at = Some(done);
+
+            // The next read, granted as the write ends.
+            let next = self.dma.channels[ch];
+            n = !self.dma.pak_sequential || next.follows_block_end(self.board.wram);
+            let source = aligned(next.source, size);
+            let clocks = match Region::at(source, self.board.wram) {
+                Region::Rom(window) => {
+                    let first = pak_wait(self.board.waitcnt, window, !n);
+                    let second = pak_wait(self.board.waitcnt, window, true);
+                    Some(if count == 2 { first + second } else { first })
+                }
+                _ => self.dma_ram_clocks(source, count),
+            };
+            let Some(clocks) = clocks else {
+                break;
+            };
+            read_end = done + u64::from(clocks);
+        }
+        let Some(at) = at else {
+            return false;
+        };
+        // A Game Pak source stopped the prefetch stream when it began.
+        self.board.run_prefetch(
+            &mut self.devices.cart,
+            self.firmware.power,
+            self.board.tick - 1,
+            at,
+        );
+        self.board.held = None;
+        self.board.last_dma = true;
+        self.dma.unit = Some(index);
+        let source = self.dma.channels[ch].source;
+        self.start_dma(at, index, source, size, None, &mut None);
+        self.board.tick = at + 1;
+        true
+    }
+
+    /// The channel, burst start and end of a held DMA read that nothing but
+    /// the end of a stretch can keep from its next unit.
+    fn dma_alone(&self) -> Option<(u8, bool, u64)> {
+        let tx = self.board.held.as_ref()?;
+        let index = tx.dma_channel?;
+        let (power, dma) = (self.firmware.power, &self.dma);
+        let channel = &dma.channels[usize::from(index)];
+        let cpu_waits = if power.halted {
+            !self.board.irq.wake
+        } else {
+            self.board.posted.is_some()
+        };
+        let alone = cpu_waits
+            && tx.index == 0
+            && tx.req.kind == CycleKind::Read
+            && tx.req.addr == channel.source
+            && tx.req.size == channel.size()
+            && power.halt_at.is_none()
+            && power.halt_wake_at.is_none()
+            && !self.board.lock
+            && dma.segment == Some(index)
+            && dma.startup.is_none()
+            && dma.drain.is_none()
+            && dma.ready() == Some(index)
+            && dma.channels.iter().all(|other| other.ready.is_none());
+        alone.then_some((index, tx.n, tx.end?))
+    }
+
+    /// Clocks of a DMA access of `count` halfwords, or of one word, to RAM.
+    fn dma_ram_clocks(&self, addr: u32, count: u8) -> Option<u8> {
+        match Region::at(addr, self.board.wram) {
+            Region::Iwram => Some(1),
+            Region::Ewram => {
+                let wait = self.board.wait(Region::Ewram, false, self.identity.console);
+                (wait != 0).then_some(wait * count)
+            }
+            _ => None,
+        }
+    }
+
+    fn dma_ram(&mut self, region: Region, addr: u32, size: Size, write: Option<u32>) -> u32 {
+        let (ram, mask) = if region == Region::Iwram {
+            (&mut self.iwram, 0x7fff)
+        } else {
+            (&mut self.ewram, 0x3ffff)
+        };
+        ram_access(ram, (addr & mask) as usize, size, write)
+    }
+
     /// The bus phase of [`Machine::step`] without its device phases. Also
     /// returns whether an I/O write may have scheduled device work.
     pub(in crate::gba) fn quiet_bus(&mut self, out: &mut dyn FrameSink) -> (BusPhase, bool) {
@@ -411,6 +575,58 @@ impl Machine {
     }
 }
 
+impl Board {
+    /// Run the prefetch clocks after `from` up to `to`, while no access holds
+    /// the Game Pak bus.
+    fn run_prefetch(&mut self, cart: &mut Slot, power: Power, from: u64, to: u64) {
+        let enabled = self.waitcnt & WAIT_PREFETCH != 0;
+        let image = &*cart;
+        if !self
+            .prefetch
+            .advance(to - from, enabled, &mut self.pak_latch, |addr, len| {
+                image.plain_run(addr, len)
+            })
+        {
+            self.step_prefetch(cart, power, from, to, enabled);
+        }
+    }
+
+    /// [`Self::run_prefetch`] for a cartridge that has to see each read.
+    #[cold]
+    fn step_prefetch(
+        &mut self,
+        cart: &mut Slot,
+        power: Power,
+        mut from: u64,
+        to: u64,
+        enabled: bool,
+    ) {
+        while from < to {
+            let idle = self.prefetch.countdown().min(to - from);
+            self.prefetch.skip(idle);
+            from += idle;
+            if from < to {
+                from += 1;
+                let latch = &mut self.pak_latch;
+                self.prefetch.step(enabled, |read| {
+                    prefetch_beat(cart, latch, power, from, read, &mut None).data
+                });
+            }
+        }
+    }
+}
+
+/// Where [`GbaMemoryWatch::written`] keeps an aligned RAM access: the index of
+/// its byte and the bits in it.
+const fn written_bits(iwram: bool, addr: u32, size: Size) -> (usize, u8) {
+    let offset = if iwram {
+        0x40000 + (addr & 0x7fff)
+    } else {
+        addr & 0x3ffff
+    } as usize;
+    (offset / 8, ((1_u8 << size as u8) - 1) << (offset & 7))
+}
+
 /// The CPU's bus while nothing else can act before `end`: a memory access
 /// completes in the call that grants it.
 struct MemoryPort<'a> {
@@ -451,45 +667,9 @@ impl MemoryPort<'_> {
     #[inline]
     fn prefetch_to(&mut self, cycle: u64) {
         if self.prefetched < cycle {
-            self.catch_up(cycle);
-        }
-    }
-
-    /// The part of [`Self::prefetch_to`] with clocks to run.
-    fn catch_up(&mut self, cycle: u64) {
-        let enabled = self.board.waitcnt & WAIT_PREFETCH != 0;
-        let (board, cart) = (&mut *self.board, &*self.cart);
-        let clocks = cycle - self.prefetched;
-        if board
-            .prefetch
-            .advance(clocks, enabled, &mut board.pak_latch, |addr, len| {
-                cart.plain_run(addr, len)
-            })
-        {
+            self.board
+                .run_prefetch(self.cart, self.power, self.prefetched, cycle);
             self.prefetched = cycle;
-        } else {
-            self.prefetch_step_to(cycle, enabled);
-        }
-    }
-
-    /// [`Self::prefetch_to`] for a cartridge that has to see each read.
-    #[cold]
-    fn prefetch_step_to(&mut self, cycle: u64, enabled: bool) {
-        while self.prefetched < cycle {
-            let stream = &mut self.board.prefetch;
-            let idle = stream.countdown();
-            let left = cycle - self.prefetched;
-            stream.skip(idle.min(left));
-            if idle >= left {
-                self.prefetched = cycle;
-                break;
-            }
-            self.prefetched += idle + 1;
-            let (cart, latch) = (&mut *self.cart, &mut self.board.pak_latch);
-            let (power, at) = (self.power, self.prefetched);
-            stream.step(enabled, |read| {
-                prefetch_beat(cart, latch, power, at, read, &mut None).data
-            });
         }
     }
 
@@ -519,15 +699,8 @@ impl MemoryPort<'_> {
         let Some(written) = &mut self.watch.written else {
             return false;
         };
-        let addr = aligned(req.addr, req.size);
-        let offset = if iwram {
-            0x40000 + (addr & 0x7fff)
-        } else {
-            addr & 0x3ffff
-        } as usize;
-        // An aligned access stays inside one byte of the bitmap.
-        let mask = ((1_u8 << req.size as u8) - 1) << (offset & 7);
-        let bits = &mut written[offset / 8];
+        let (byte, mask) = written_bits(iwram, aligned(req.addr, req.size), req.size);
+        let bits = &mut written[byte];
         if req.kind.is_write() {
             *bits |= mask;
             false
