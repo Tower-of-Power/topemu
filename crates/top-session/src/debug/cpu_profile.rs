@@ -159,6 +159,7 @@ impl CpuProfile {
             functions,
             resets: self.resets,
             loss: self.loss.clone(),
+            ..ProfileCpu::default()
         }
     }
 }

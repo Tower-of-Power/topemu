@@ -17,7 +17,7 @@ use top_bus::{
     Apply, Class, CycleKind, Event, Flow, Observer, ProbeEvent, SourceId as BusSourceId,
     av::{
         AudioSink, Field, FrameSink, PcmBatch, PixelCode, SourceId, Span, audio_digest,
-        draw::{Dot, DrawRecord},
+        draw::{Dot, DrawRecord, Scan},
     },
 };
 use top_clio::VdlDmaControl;
@@ -401,7 +401,7 @@ fn synthetic_ccb_list_golden_renders_pixel_exact_through_vid2() {
 
 /// Collects the draw list of a run (ADR-0044).
 #[derive(Default)]
-struct DrawTrace(Vec<DrawRecord>);
+struct DrawTrace(Vec<DrawRecord>, Vec<(Scan, Vec<u8>)>);
 
 impl Observer for DrawTrace {
     type Reason = Infallible;
@@ -411,6 +411,10 @@ impl Observer for DrawTrace {
 
     fn draw(&mut self, record: DrawRecord) {
         self.0.push(record);
+    }
+
+    fn scan(&mut self, scan: Scan, codes: &[u8]) {
+        self.1.push((scan, codes.to_vec()));
     }
 
     fn event(&mut self, _: u8, _: &Event) {}
@@ -423,14 +427,15 @@ impl Observer for DrawTrace {
 }
 
 impl Rewind for DrawTrace {
-    type Mark = usize;
+    type Mark = (usize, usize);
 
-    fn mark(&mut self) -> usize {
-        self.0.len()
+    fn mark(&mut self) -> Self::Mark {
+        (self.0.len(), self.1.len())
     }
 
-    fn rewind(&mut self, to: &usize) {
-        self.0.truncate(*to);
+    fn rewind(&mut self, &(records, scans): &Self::Mark) {
+        self.0.truncate(records);
+        self.1.truncate(scans);
     }
 }
 
@@ -455,19 +460,19 @@ fn the_draw_list_reports_cel_writes_and_leaves_the_machine_alone() {
                 sys.run_until(&mut exec, target, &mut slot),
                 RunOutcome::Reached(target)
             );
-            exec.obs.0
+            (exec.obs.0, exec.obs.1)
         } else {
             assert_eq!(
                 sys.run_until(&mut Play, target, &mut slot),
                 RunOutcome::Reached(target)
             );
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         assert!(!sys.tdo_cel_busy());
         (positional_bytes(&sys), list)
     };
     let (native, _) = run(false);
-    let (tapped, list) = run(true);
+    let (tapped, (list, scans)) = run(true);
     assert!(native == tapped, "the draw list changed the machine");
 
     // The records name a surface first, with the corner format of the engine.
@@ -501,6 +506,18 @@ fn the_draw_list_reports_cel_writes_and_leaves_the_machine_alone() {
         .iter()
         .position(|record| matches!(record, DrawRecord::Quad(_)));
     assert!(matches!((first_quad, first_dot), (Some(quad), Some(dot)) if quad < dot));
+
+    // The display read the surface: each scanned line carries its codes, and
+    // one of them starts with the first pixel of the sprite.
+    assert!(!scans.is_empty());
+    assert!(
+        scans
+            .iter()
+            .all(|(scan, codes)| codes.len() == usize::from(scan.dots) * 2 && scan.big_endian)
+    );
+    assert!(scans.iter().any(|(_, codes)| {
+        matches!(codes[..], [high, low, ..] if u16::from_be_bytes([high, low]) & 0x7FFE == 0x7C00)
+    }));
 }
 
 #[test]

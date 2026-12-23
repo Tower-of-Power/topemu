@@ -260,18 +260,28 @@ because the record's version can be missing or 0.0 (V
 
 ### 4.3 Placement
 
-There are two cases. The kernel's relocation word selects one for **all** files.
+**Recommended rule: load every file at the address stored in front of it** (§4.1),
+for all discs. The stored addresses are consistent on all 622 surveyed discs, and
+the kernels ran from them (observed). Only two layouts exist:
+
+| File | Fixed kernel | Relocatable kernel |
+| --- | --- | --- |
+| Helper code | `0x1E000` | `0x14000` |
+| Kernel | `0x10000` | `0x18000` |
+| Operator | `0x20000` | `0x28000` |
+| Filesystem | `0x28000` | `0x38000` |
+
+Both are free of overlap for the *memory sizes* in the survey, including 10 KiB of
+stacks below the kernel. The search described below finds the operator and
+filesystem of a relocatable kernel at these addresses (inferred from their sizes).
+Still clear the gaps, taking the files in address order, and refuse a disc whose addresses fail the checks of §4.7.
+
+The rest of this section describes the constraints, and what stock does instead.
+The kernel's relocation word separates two cases.
 
 **Fixed kernel** (word `0x04` is a no-operation; versions before 23, observed).
-Load every file at the address stored in front of it (§4.1), and do not use the
-rules below. On all surveyed discs of this case:
-
-| File | Address |
-| --- | --- |
-| Kernel | `0x10000`, equal to its base address |
-| Helper code | `0x1E000` |
-| Operator | `0x20000` |
-| Filesystem | `0x28000` |
+The stored addresses are the only possible ones. The kernel's equals its base
+address.
 
 The kernel's stacks take up to 10 KiB below `0x10000`. The resident part, its stack,
 the label and the boot data must therefore end at or below `0xD800` (observed).
@@ -279,7 +289,7 @@ How V would load such a kernel is not shown: it ignores the stored addresses, bu
 it would run a newer kernel from the ROM instead.
 
 **Relocatable kernel** (word `0x04` is a branch; versions 23 and 24, observed). The
-rest of this section applies.
+stock loader chooses the addresses as follows.
 
 Stock uses `0xA0000` as a scratch area of up to `0x100000` bytes for the stored
 component, then copies each file to its place (V `dipir/dipir.h:44-45`). The open
@@ -798,8 +808,8 @@ Facts that speak for the path:
 
 Facts that speak against it, or must be settled first:
 
-- Older kernels need a second loading path at fixed addresses (§4.3), which limits
-  the resident part to `0xD800`.
+- Older kernels run only at fixed addresses (§4.3), which limits the resident part
+  to `0xD800`.
 - The kernel's signature question must be answered "valid" for files nobody
   checked. ADR-0026 must allow that explicitly.
 - Four stock settings are not in any source read: `MCTL` refresh bits, `SLTIME`,

@@ -24,6 +24,7 @@
 //! | [`NeoFaultKind::SpriteOverflow`] | More than 96 sprites eligible on a displayed line | LSPC §2.4, SNK Hardware pp. 4 and 18 (official) |
 //! | [`NeoFaultKind::CommandNmiDisabled`] | A sound command posted while the Z80 had its NMI disabled | S-NG-SYS quirk 10, U-2405 |
 //! | [`NeoFaultKind::LspcLowByteWrite`] | A 68000 byte write to the odd address of an LSPC register | S-NG-SYS quirk 8, LSPC §1 (consensus) |
+//! | [`NeoFaultKind::PaletteInPicture`] | A 68000 palette access while the beam draws the picture | LSPC §4, visibility contract, U-0734 (single-source) |
 //!
 //! Where the evidence leaves a point open the detector reports only what the evidence
 //! supports and the point is an unknown: U-2438 (the measurement points of SNK's access
@@ -46,16 +47,19 @@ pub enum NeoFaultKind {
     CommandNmiDisabled,
     /// A 68000 byte write to the odd address of an LSPC register, which the chip ignores.
     LspcLowByteWrite,
+    /// The 68000 used the palette RAM while the beam was drawing the picture.
+    PaletteInPicture,
 }
 
 impl NeoFaultKind {
     /// Every detector, in the order the view lists them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::VramSpacing,
         Self::WatchdogNearExpiry,
         Self::SpriteOverflow,
         Self::CommandNmiDisabled,
         Self::LspcLowByteWrite,
+        Self::PaletteInPicture,
     ];
 
     /// A stable identifier for logs and settings.
@@ -67,6 +71,7 @@ impl NeoFaultKind {
             Self::SpriteOverflow => "neo-sprite-overflow",
             Self::CommandNmiDisabled => "neo-command-nmi-disabled",
             Self::LspcLowByteWrite => "neo-lspc-low-byte-write",
+            Self::PaletteInPicture => "neo-palette-in-picture",
         }
     }
 
@@ -79,6 +84,7 @@ impl NeoFaultKind {
             Self::SpriteOverflow => "More than 96 sprites on a line",
             Self::CommandNmiDisabled => "Z80 command posted with the NMI disabled",
             Self::LspcLowByteWrite => "Byte write to the low half of an LSPC register",
+            Self::PaletteInPicture => "Palette access while the picture is drawn",
         }
     }
 
@@ -111,6 +117,12 @@ impl NeoFaultKind {
                  ignored, and one to the even address is copied into both halves of the \
                  register (consensus of MAME and Geolith). Registers need word writes."
             }
+            Self::PaletteInPicture => {
+                "LSPC spec, visibility contract: a palette access during active display takes the \
+                 colour output bus and shows the accessed colour for a moment (single source: \
+                 the NeoGeo Development Wiki). TopEmu does not draw this. The exact window is \
+                 U-0734."
+            }
         }
     }
 }
@@ -142,13 +154,14 @@ pub struct NeoFinding {
     pub pc: Option<u32>,
     /// The measured quantity of the first occurrence: CPU cycles between two accesses,
     /// ticks since the last kick, sprites on the line, the sound command, or the address of
-    /// the ignored LSPC write.
+    /// the ignored LSPC write or of the palette access.
     pub measured: u64,
     /// The bound the measurement crossed, in the same unit. Zero where there is none.
     pub bound: u64,
     /// The worst measurement seen: the smallest spacing, or the largest of the others.
     pub worst: u64,
-    /// The displayed line, for [`NeoFaultKind::SpriteOverflow`].
+    /// The displayed line, for [`NeoFaultKind::SpriteOverflow`] and
+    /// [`NeoFaultKind::PaletteInPicture`].
     pub line: Option<u16>,
     /// The interval broken, for [`NeoFaultKind::VramSpacing`].
     pub rule: Option<NeoSpacingRule>,
