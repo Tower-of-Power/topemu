@@ -149,6 +149,42 @@ fn raster_flags_and_irq_dma_strobes() {
     assert_eq!(ppu.peek_mmio(6, Size::Word).value, 0);
 }
 
+/// An unsettled read is what the settled device answers on every cycle up to
+/// its next strobe, across line, blank and match edges.
+#[test]
+fn unsettled_reads_hold_until_the_next_strobe() {
+    const READS: [(u16, Size); 6] = [
+        (0, Size::Long),
+        (4, Size::Byte),
+        (5, Size::Byte),
+        (4, Size::Word),
+        (4, Size::Long),
+        (6, Size::Word),
+    ];
+    let lines = [0, 1, 2, 159, 160, 226, 227];
+    for (line, status) in lines
+        .into_iter()
+        .flat_map(|line| [line, line + 1, 200].map(|target| (line, u32::from(target) << 8 | 0x18)))
+    {
+        let mut ppu = AgbPpu::new();
+        reg(&mut ppu, MasterCycle(0), 4, Size::Word, status);
+        let first = edge(line, 1000);
+        step(&mut ppu, first);
+        let mut at = first.0;
+        while at < first.0 + 1300 {
+            let strobe = ppu.next_strobe().0;
+            let held = READS.map(|(offset, size)| ppu.peek_unsettled(offset, size));
+            for later in at + 1..strobe {
+                step(&mut ppu, MasterCycle(later));
+                let settled = READS.map(|(offset, size)| ppu.peek_mmio(offset, size));
+                assert_eq!(held, settled, "line {line} status {status:#x} {at} {later}");
+            }
+            step(&mut ppu, MasterCycle(strobe));
+            at = strobe;
+        }
+    }
+}
+
 #[test]
 fn compare_write_only_requests_on_rising_match() {
     let mut ppu = AgbPpu::new();

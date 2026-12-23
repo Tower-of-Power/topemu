@@ -516,3 +516,32 @@ fn fetches_past_the_image_match_single_steps() {
     words.push(0xe12f_ff10); // BX r0
     compare_program(&halves(&words), 0x1905, |_| {});
 }
+
+/// Polls of I/O registers of every kind while lines, blanks and matches pass.
+#[test]
+fn io_reads_match_single_steps() {
+    let mut body = vec![
+        0xe3a0_4c00 | 1, // MOV r4, #0x100
+        0xe3a0_4c00 | 2, // MOV r4, #0x200
+        0xe3a0_4c00 | 5, // MOV r4, #0x500
+        0xe1ca_40b4,     // STRH r4, [r10, #4]
+        0xe1ca_40b8,     // STRH r4, [r10, #8]
+        0xe003_0793,     // MUL r3, r3, r7
+        0xe599_3000,     // LDR r3, [r9]
+        0xe59a_3005,     // LDR r3, [r10, #5]
+    ];
+    for offset in [
+        0x00, 0x04, 0x04, 0x04, 0x06, 0x08, 0x10, 0x48, 0x50, 0x84, 0xb8, 0xba, 0xde, 0x100, 0x102,
+        0x128, 0x130, 0x134, 0x200, 0x202, 0x204, 0x208, 0x300, 0x400, 0x800,
+    ] {
+        let split = (offset & 0xf0) << 4 | offset & 0xf;
+        // LDR, LDRB and, where its offset reaches, LDRH.
+        body.extend([0xe59a_3000 | offset & !3, 0xe5da_3000 | offset]);
+        if offset < 0x100 {
+            body.push(0xe1da_30b0 | split);
+        }
+    }
+    for seed in [0x1905, 0x1618, 0x2718] {
+        compare_program(&picked_program(seed, &body), seed, |_| {});
+    }
+}

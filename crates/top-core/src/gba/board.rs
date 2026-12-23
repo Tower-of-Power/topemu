@@ -1074,6 +1074,19 @@ impl Board {
         }
     }
 
+    /// One byte of the I/O registers that hold what was last written or
+    /// raised, whatever the clock.
+    fn latched_io(&self, dma: &Dma, post: bool, offset: u16) -> Option<u8> {
+        match offset {
+            0xb0..=0xdf => dma.read(offset),
+            0x130..=0x133 | 0x200..=0x203 | 0x208..=0x209 => self.irq.read(offset),
+            0x204..=0x205 => Some(self.waitcnt.to_le_bytes()[usize::from(offset & 1)]),
+            0x206..=0x207 | 0x20a..=0x20b | 0x301..=0x303 => Some(0),
+            0x300 => Some(u8::from(post)),
+            _ => None,
+        }
+    }
+
     fn wait(&self, region: Region, n: bool, console: GbaConsole) -> u8 {
         match region {
             Region::Rom(window) => pak_wait(self.waitcnt, window, !n),
@@ -2369,14 +2382,9 @@ impl Machine {
             0..=0x57 => self.devices.ppu.peek_mmio(offset, size),
             0x60..=0xa7 => self.devices.sound.peek(MasterCycle(at), offset, size),
             _ => read_mmio_lanes(offset, size, |lane| match lane {
-                0xb0..=0xdf => self.dma.read(lane),
                 0x100..=0x10f => Some(self.timers.read(at, lane)),
                 0x120..=0x12f | 0x134..=0x15b => self.devices.sio.read(lane),
-                0x130..=0x133 | 0x200..=0x203 | 0x208..=0x209 => self.board.irq.read(lane),
-                0x204..=0x205 => Some(self.board.waitcnt.to_le_bytes()[usize::from(lane & 1)]),
-                0x206..=0x207 | 0x20a..=0x20b | 0x301..=0x303 => Some(0),
-                0x300 => Some(u8::from(self.firmware.post)),
-                _ => None,
+                _ => self.board.latched_io(&self.dma, self.firmware.post, lane),
             }),
         }
     }

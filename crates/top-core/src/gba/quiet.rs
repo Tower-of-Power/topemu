@@ -13,6 +13,7 @@
 
 use alloc::vec::Vec;
 
+use top_agb_ppu::AgbPpu;
 use top_arm::gba::{GbaInputs, GbaState};
 use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, MasterId,
@@ -23,7 +24,8 @@ use top_time::gba::MasterCycle;
 
 use super::{
     Board, BusPhase, CYCLE, Context, Dma, Machine, PakWindow, PixelOutput, Power, Region, Slot,
-    Transfer, WAIT_PREFETCH, aligned, pak_wait, prefetch_beat, ram_access, read_bios,
+    Transfer, WAIT_PREFETCH, aligned, low_halfword, pak_wait, prefetch_beat, ram_access, read_bios,
+    read_mmio_lanes,
 };
 use crate::gba::{GbaConsole, GbaCut, cart::CartScalars, prefetch::Prefetch};
 
@@ -311,6 +313,9 @@ impl Machine {
         let mut port = MemoryPort {
             pc: context.pc,
             thumb: context.thumb,
+            ppu: &self.devices.ppu,
+            dma: &self.dma,
+            post: self.firmware.post,
             end,
             direct: false,
             result: None,
@@ -417,6 +422,9 @@ struct MemoryPort<'a> {
     /// turnaround, and its state.
     pc: u32,
     thumb: bool,
+    ppu: &'a AgbPpu,
+    dma: &'a Dma,
+    post: bool,
     /// The transfer that was held when the CPU's turn began.
     result: Option<(u32, Cycle)>,
     /// Collects overwritten RAM for a seat that may have to fall back.
@@ -607,8 +615,29 @@ impl MemoryPort<'_> {
         Some((clocks, data))
     }
 
+    /// An I/O read whose value no device can change before the stretch ends.
+    /// The rest, and reads that leave a lane to the open bus, wait for the
+    /// whole decode. So does a seat that runs ahead: another may still raise
+    /// an interrupt or end a transfer under it.
+    fn read_io(&self, addr: u32, size: Size) -> Option<u32> {
+        if self.undo.is_some() || addr & 0x00ff_0000 != 0 {
+            return None;
+        }
+        let offset = low_halfword(addr);
+        let reply = match offset {
+            0..=0x57 => self.ppu.peek_unsettled(offset, size),
+            0xb0..=0xdf | 0x130..=0x133 | 0x200..=0x20b | 0x300..=0x303 => {
+                read_mmio_lanes(offset, size, |lane| {
+                    self.board.latched_io(self.dma, self.post, lane)
+                })
+            }
+            _ => return None,
+        };
+        (reply.decoded_lanes == (1 << size as u8) - 1).then_some(reply.value)
+    }
+
     /// Answer the common accesses without a [`Transfer`]: the Game Pak's ROM,
-    /// the CPU's RAM and the BIOS from inside.
+    /// the CPU's RAM, the BIOS from inside and latched I/O registers.
     fn shortcut(&mut self, req: &CycleReq, at: u64) -> Option<Cycle> {
         let (size, addr) = (req.size, aligned(req.addr, req.size));
         let (clocks, data) = match Region::at(req.addr, self.board.wram) {
@@ -638,6 +667,13 @@ impl MemoryPort<'_> {
             {
                 let data = read_bios(self.bios, self.protected, true, addr, size);
                 (1, data)
+            }
+            Region::Io
+                if at + 1 < self.end
+                    && req.kind == CycleKind::Read
+                    && (size != Size::Long || addr == req.addr) =>
+            {
+                (1, self.read_io(addr, size)?)
             }
             // The rare unaligned word goes the way that reports it.
             Region::Rom(window)

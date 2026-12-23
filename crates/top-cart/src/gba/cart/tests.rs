@@ -1102,8 +1102,7 @@ fn plain_reads_past_the_image_are_bus_reads() {
             .chain(0x0801_e000..0x0801_e010)
             .step_by(2)
         {
-            let mut at = beat(address);
-            at.logical_size = Size::Word;
+            let at = beat(address);
             let read = cart.rom_beat(T0, at, RomOp::Read).data;
             assert_eq!(
                 cart.plain_read(at.halfword_addr),
