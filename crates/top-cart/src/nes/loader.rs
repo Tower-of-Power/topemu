@@ -1562,6 +1562,10 @@ fn resolve_prg_memory(
     (prg_ram_bytes, prg_nvram_bytes)
 }
 
+#[allow(
+    clippy::match_same_arms,
+    reason = "each board keeps its own arm, so that two boards never share a line"
+)]
 fn tier2_legacy_memory(
     inputs: &Inputs<'_>,
     input: &Parsed<'_>,
