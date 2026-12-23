@@ -308,7 +308,8 @@ pub struct NgpMovieEntry {
 }
 
 /// An input recording: the File checkpoint of the start, the boot and flash
-/// records a replay must agree on, and the accepted inputs in order.
+/// records only a verified replay must agree on, and the accepted inputs in
+/// order.
 pub struct NgpMovie {
     checkpoint: Vec<u8>,
     /// The boot record of the machine the recording started on.

@@ -319,9 +319,9 @@
 //!    details need measurement (U-1332/U-1333). \[1]\[2]\[3]\[8]\[9]\[10]\[16]
 //!
 //!    On a host relaunch with retained RAM, ares starts with stack $6C00
-//!    and enters vector 0 when $6C7A is nonzero, to let the BIOS perform
+//!    and enters system call 0 when $6C7A is nonzero, to let the BIOS perform
 //!    shutdown cleanup. MAME instead jumps to $FF1800 with NVRAM loaded.
-//!    These are relaunch conventions. TopEmu enters vector 0 in that case,
+//!    These are relaunch conventions. TopEmu enters system call 0 in that case,
 //!    for a launch with a retained profile and for a host reset, because the
 //!    reset target of every image in item 11 sets the clock to a fixed 1998
 //!    date and requests the first-boot setup. A continuous guest power cycle preserves
@@ -928,9 +928,9 @@ impl Config {
 /// only switched off never takes it. When `$6C7A` says the BIOS has run on
 /// this RAM, start in system call 0, which ends in the switched-off wait.
 ///
-/// The firmware of such a console was already running, so WDMOD keeps the value
-/// it left. It is the only MCU register the routine needs and does not write
-/// first (U-1332).
+/// The firmware of such a console was already running, so WDMOD starts at the
+/// value every stock image leaves in it, not at its reset value. It is the only
+/// MCU register the routine needs and does not write first (U-1332).
 fn start_cpu(config: &Config, memory: &Memory, mcu: &mut Mcu, release: u64) -> Cpu {
     const BIOS: u32 = 0xff_0000;
     const SHUTDOWN_VECTOR: usize = 0xfe00;
@@ -1905,8 +1905,9 @@ impl Machine {
     }
 
     /// Reset the board. The watchdog takes the reset vector. The host's reset,
-    /// which no Pocket button gives, switches the console off and keeps its
-    /// settings.
+    /// which no Pocket button gives, starts as a launch does, so a console that
+    /// has run keeps its settings. It wins over a watchdog reset at the same
+    /// tick.
     fn reset(&mut self, at: u64, host: bool) {
         let b = &mut self.board;
         let end = b.beat.as_mut().map_or(at, |beat| {
